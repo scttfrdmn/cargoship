@@ -19,6 +19,7 @@ import (
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/encryption"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/observability/bindguard"
 	"github.com/scttfrdmn/cargoship/pkg/observability/metrics"
@@ -190,9 +191,24 @@ Examples:
 				return fmt.Errorf("shard-count must be between 0 (auto) and 32")
 			}
 
+			// #1002: --incremental without a predecessor ran a full upload
+			// labelled incremental, with no parent to chain to.
+			if incrementalMode && prevManifest == "" {
+				return fmt.Errorf("%w: --incremental requires --prev-manifest (the manifest of the upload to compare against)", ErrUsage)
+			}
+			if prevManifest != "" && !incrementalMode {
+				return fmt.Errorf("%w: --prev-manifest is only used with --incremental", ErrUsage)
+			}
+
 			// Validate encryption flags (Issue #163)
 			if encryptManifest && kmsKeyID == "" {
 				return fmt.Errorf("--encrypt-manifest requires --kms-key-id to be set")
+			}
+			// #1037: direct mode names every object after its file, which is what
+			// --encrypt-manifest exists to hide.
+			if encryptManifest && (cmd.Flags().Changed("direct-upload") || cmd.Flags().Changed("force-direct-upload")) {
+				return fmt.Errorf("%w: --encrypt-manifest can't be combined with --direct-upload or --force-direct-upload: "+
+					"direct mode stores each file as an object named by its path, which would expose the names the manifest encryption hides", ErrUsage)
 			}
 
 			// Validate auto-tier flag (Issue #32)
@@ -325,19 +341,11 @@ Examples:
 			// v0.6.2: Create advanced transporter if requested
 			var transporter interface{} // s3transport.BasicTransporter
 			if transporterType != "" && transporterType != "none" {
-				// Create S3 config for transporter
-				s3Config := cargoconfig.S3Config{
-					Bucket:             bucket,
-					MultipartChunkSize: 64 * 1024 * 1024, // 64MB
-					Concurrency:        4,
-					KMSKeyID:           kmsKeyID, // Issue #163: KMS encryption
-				}
-
 				// Create transporter config
 				transporterConfig := pipeline.TransporterConfig{
 					Type:               pipeline.TransporterType(transporterType),
 					S3Client:           s3Client,
-					S3Config:           s3Config,
+					S3Config:           transporterS3Config(bucket, kmsKeyID, storageClass),
 					EnableOptimization: enableOptimization,
 					CongestionControl:  congestionControl,
 					DisableStaging:     disableStaging,
@@ -546,32 +554,36 @@ Examples:
 
 			// Issue #179: Incremental sync — determine which files need uploading.
 			var includeOnlyFiles []string
-			var prevUploadID string
-			if incrementalMode && prevManifest != "" {
-				prev, err := manifest.LoadManifestFromFile(prevManifest)
+			var prevUploadID, datasetID string
+			var versionOrdinal int
+			if incrementalMode {
+				plan, err := planIncremental(ctx, prevManifest, absPath, func(fctx context.Context, id string) (*manifest.Manifest, error) {
+					return manifest.DownloadFromS3(fctx, s3Client, bucket, prefix, id)
+				})
 				if err != nil {
-					return fmt.Errorf("load previous manifest: %w", err)
+					return err
 				}
-				prevUploadID = prev.UploadID
-
-				incScanner, err := pipeline.NewIncrementalScanner(prev, "")
-				if err != nil {
-					return fmt.Errorf("create incremental scanner: %w", err)
-				}
-
-				toUpload, scanErr := incScanner.FilterFiles(absPath)
-				if scanErr != nil && !quiet {
-					fmt.Printf("⚠️  Incremental scan errors (proceeding): %v\n", scanErr)
-				}
-				includeOnlyFiles = toUpload
+				includeOnlyFiles = plan.files
+				prevUploadID = plan.prevUploadID
+				datasetID, versionOrdinal = plan.datasetID, plan.versionOrdinal
 
 				if !quiet {
-					stats := incScanner.Stats()
+					stats := plan.stats
 					fmt.Printf("📊 Incremental Scan:\n")
 					fmt.Printf("   Files scanned:     %d\n", stats.FilesScanned)
 					fmt.Printf("   Unchanged (skip):  %d (%.2f GB saved)\n",
 						stats.FilesSkipped, float64(stats.BytesSaved)/(1024*1024*1024))
 					fmt.Printf("   Changed (upload):  %d\n\n", stats.FilesUploaded)
+				}
+				// #1002: an empty change set means there is nothing to upload. It
+				// reached the pipeline as an empty IncludeOnlyFiles, which the
+				// scanner reads as "every file", so it ran a full upload labelled
+				// incremental.
+				if len(includeOnlyFiles) == 0 {
+					if !quiet {
+						fmt.Printf("✅ No changes since upload %s: nothing to upload.\n", prevUploadID)
+					}
+					return nil
 				}
 			}
 
@@ -657,6 +669,10 @@ Examples:
 					return "full"
 				}(),
 				PreviousUploadID: prevUploadID,
+				// #1002: the delta joins its predecessor's dataset (#521); unset, it
+				// started a new dataset of its own as v1.
+				DatasetID:      datasetID,
+				VersionOrdinal: versionOrdinal,
 
 				// v0.6.2: Advanced transporter
 				Transporter: transporter,
@@ -721,6 +737,16 @@ Examples:
 				// Issue #185: DVC pipeline and Git metadata
 				DVCPipelineData: dvcPipelineData,
 				GitMetadataData: gitMetadataData,
+			}
+
+			// #1037: under --encrypt-manifest every file goes into chunks, whose keys
+			// name no file. The small-file fast path stored each file as an object
+			// named by its path, listable without KMS.
+			if encryptManifest {
+				pipeline.RequireChunkedUpload(pipelineConfig)
+				if !quiet {
+					fmt.Println("🔒 --encrypt-manifest: packing every file into chunks (direct upload would name objects after files)")
+				}
 			}
 
 			if !quiet {
@@ -855,7 +881,15 @@ Examples:
 			if dvcAuto && result.Success {
 				if m := pipe.GetManifest(); m != nil {
 					manifest.AnnotateFilesWithDVCStages(m.Files, absPath)
-					if rerr := m.UploadToS3(ctx, s3Client, true); rerr != nil {
+					// #1001: rewrite through the same encrypt-or-fail rule as the
+					// pipeline's own manifest upload; this used the plaintext
+					// UploadToS3 and left a readable manifest.json.gz next to the
+					// encrypted one.
+					var mk encryption.KMSClient // a nil *kms.Client must stay a nil interface
+					if kmsClient != nil {
+						mk = kmsClient
+					}
+					if rerr := rewriteFinalManifest(ctx, s3Client, mk, m, encryptManifest); rerr != nil {
 						_, _ = fmt.Fprintf(cmd.OutOrStderr(),
 							"⚠️  DVC annotation manifest re-upload failed: %v\n", rerr)
 					} else if !quiet {
@@ -1055,6 +1089,20 @@ Examples:
 	return cmd
 }
 
+// transporterS3Config is the S3 config the --transporter is built with. It
+// carries --storage-class as the transporter's default class (#1000: it was
+// omitted, so every chunk on the default staging path was stored STANDARD while
+// the manifest, estimate and budget used the requested class).
+func transporterS3Config(bucket, kmsKeyID, storageClass string) cargoconfig.S3Config {
+	return cargoconfig.S3Config{
+		Bucket:             bucket,
+		StorageClass:       cargoconfig.StorageClass(storageClass),
+		MultipartChunkSize: 64 * 1024 * 1024, // 64MB
+		Concurrency:        4,
+		KMSKeyID:           kmsKeyID, // Issue #163: KMS encryption
+	}
+}
+
 // parseS3Destination parses s3://bucket/prefix format
 func parseS3Destination(dest string) (bucket, prefix string, err error) {
 	if len(dest) < 5 || dest[:5] != "s3://" {
@@ -1120,6 +1168,44 @@ func promptForResume(state *resume.UploadState) bool {
 
 	// Empty or "y" means yes
 	return response == "" || response == "y" || response == "Y"
+}
+
+// incrementalPlan is what an `upload --incremental` run uploads and where the
+// new version sits in its dataset chain.
+type incrementalPlan struct {
+	files          []string // new or changed files, relative to the source root
+	prevUploadID   string
+	datasetID      string
+	versionOrdinal int
+	stats          pipeline.IncrementalStats
+}
+
+// planIncremental compares the source tree at absPath with the previous
+// upload's manifest (#179). A scan error fails the plan instead of proceeding
+// with a partial change list, which silently missed every change after the
+// error (#1002). The new version joins the predecessor's dataset (#521); fetch
+// reads chain members for a legacy predecessor with no recorded dataset ID.
+func planIncremental(ctx context.Context, prevManifestPath, absPath string, fetch manifest.ChainFetcher) (*incrementalPlan, error) {
+	prev, err := manifest.LoadManifestFromFile(prevManifestPath)
+	if err != nil {
+		return nil, fmt.Errorf("load previous manifest: %w", err)
+	}
+	sc, err := pipeline.NewIncrementalScanner(prev, "")
+	if err != nil {
+		return nil, fmt.Errorf("create incremental scanner: %w", err)
+	}
+	files, err := sc.FilterFiles(absPath)
+	if err != nil {
+		return nil, fmt.Errorf("incremental scan of %s failed, so the change set is incomplete; nothing was uploaded: %w", absPath, err)
+	}
+	datasetID, ordinal := manifest.NextVersion(ctx, prev, fetch)
+	return &incrementalPlan{
+		files:          files,
+		prevUploadID:   prev.UploadID,
+		datasetID:      datasetID,
+		versionOrdinal: ordinal,
+		stats:          sc.Stats(),
+	}, nil
 }
 
 // recordUploadCost records a completed upload's cost against its project budget
@@ -1217,6 +1303,23 @@ func formatDuration(d time.Duration) string {
 		return fmt.Sprintf("%.1f hours", d.Hours())
 	}
 	return fmt.Sprintf("%.1f days", d.Hours()/24)
+}
+
+// rewriteFinalManifest re-uploads a finalized manifest after a post-upload edit
+// (--dvc-auto) with the rule the pipeline's own manifest upload follows (#913):
+// an --encrypt-manifest upload's manifest is written encrypted, or the rewrite
+// fails; it is never written in plaintext (#1001).
+func rewriteFinalManifest(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, m *manifest.Manifest, encryptManifest bool) error {
+	if !encryptManifest {
+		return m.UploadToS3(ctx, s3Client, true)
+	}
+	if kmsClient == nil {
+		return fmt.Errorf("--encrypt-manifest is set but no KMS client is available; the manifest was not rewritten")
+	}
+	if m.Encryption == nil || !m.Encryption.ManifestEncrypted || m.Encryption.ManifestKMSKeyID == "" {
+		return fmt.Errorf("--encrypt-manifest is set but manifest %s has no manifest encryption settings; it was not rewritten", m.UploadID)
+	}
+	return m.UploadToS3WithEncryption(ctx, s3Client, kmsClient, true)
 }
 
 // resumeEncryption reconciles the encryption flags of a resuming `upload` with
