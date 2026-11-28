@@ -135,9 +135,10 @@ Examples:
 				return err
 			}
 
-			_ = outputDirHint // pre-populated in the TUI destination field if provided
-
-			result, err := tui.RunBrowser(m, s3Client)
+			// #972: the TUI only collects the selection and the destination
+			// (pre-filled from OUTPUT_DIR). The one restore is below, with the
+			// bucket override, existing-file policy and Glacier pre-flight.
+			result, err := tui.RunBrowser(m, outputDirHint)
 			if err != nil {
 				return fmt.Errorf("browser error: %w", err)
 			}
@@ -161,7 +162,9 @@ Examples:
 			// not the one recorded inside it. Without it the Glacier pre-flight
 			// below checks `bucket` while the download goes somewhere else — the
 			// same split that made #334 undetectable. (#335)
+			// SetPrefix: likewise the prefix it was read from (#1032).
 			se := manifest.NewSelectiveExtractor(m, s3Client, maxCacheBytes).SetBucket(bucket).
+				SetPrefix(actualPrefix).
 				SetExisting(existing.policy())
 
 			// Glacier pre-flight check on the chunks needed for selected files.
