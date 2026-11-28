@@ -85,6 +85,16 @@ the conflicting files are listed. Choose what you want:
 The same flags apply to `download`, `browse` and `restore jobs download`. In
 `cargoship shell`, use `get -f` to replace an existing file.
 
+### File permissions
+
+A restored file gets the permission bits it was archived with, so a `0600` key
+comes back `0600` and a `0755` script stays executable. Setuid, setgid and
+sticky bits are never restored. A file stored as its own object (the
+direct-upload layout) has no recorded mode: it keeps the mode of the file it
+replaces under `--overwrite`, and is otherwise created `0644`. While a file is
+being written it is a `0600` temporary file in the same directory, so it is
+never readable by others before its final mode is set.
+
 ```bash
 # Recreate the directory structure (default)
 cargoship restore s3://my-bucket/.../20260721-a1b2c3 ./out --file data/train.csv
@@ -164,6 +174,26 @@ cargoship restore jobs clean --older-than 72h
 `restore jobs download` takes `--cache-gb` to size the LRU chunk cache. See the
 [command reference](/reference/commands/inspect) for the complete `restore jobs`
 flags.
+
+A restore that has to wait like this exits **`75`**, not `0`: the retrieval is
+requested but nothing is restored yet, so a script can tell "restored" from
+"come back later". `browse` does the same without `--wait`, and so does
+`restore jobs download` on a job that is still pending. With `--json`, the
+restore prints a status object instead of the restore statistics:
+
+```json
+{"status":"pending","job_id":"20260721-a1b2c3-...","chunks_pending":4,"chunks_requested":4,"tier":"standard","retrieval_cost_usd":0.62}
+```
+
+If the job can't be saved, the restore exits `1` (the object carries an `error`
+field): the retrieval was requested, but nothing records the restore, so run it
+again once the chunks are accessible. See [Exit codes](/reference/exit-codes).
+
+::: warning Changed in v0.44.0
+Earlier versions exited `0` here, so `cargoship restore ... && rm -rf ./local`
+deleted the local copy with nothing restored
+([#979](https://github.com/scttfrdmn/cargoship/issues/979)).
+:::
 
 ## Best practices
 

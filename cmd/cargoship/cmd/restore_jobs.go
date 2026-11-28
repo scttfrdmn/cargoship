@@ -198,7 +198,8 @@ The job must be in 'ready' status (run 'restore jobs check' first if unsure).`,
 
 			switch job.Status {
 			case restore.JobStatusPendingGlacier:
-				return fmt.Errorf("job %s is still pending Glacier restoration — run 'restore jobs check' first", jobID)
+				// #979: the same "not yet" exit code as the restore that saved it.
+				return fmt.Errorf("%w: job %s is still pending Glacier restoration — run 'restore jobs check' first", ErrPending, jobID)
 			case restore.JobStatusComplete:
 				fmt.Printf("Job %s already completed (%d files, %s).\n",
 					jobID, job.FilesRestored, humanize.Bytes(uint64(job.BytesWritten)))
@@ -242,9 +243,9 @@ The job must be in 'ready' status (run 'restore jobs check' first if unsure).`,
 			}
 
 			maxCacheBytes := cacheGB * 1024 * 1024 * 1024
-			// SetBucket: fetch from the bucket in the job's own S3 URL, not the
-			// one recorded in the manifest (#335).
-			se := manifest.NewSelectiveExtractor(m, s3Client, maxCacheBytes).SetBucket(bucket).
+			// SetBucket/SetPrefix: fetch from where the job's manifest was read,
+			// not the location recorded in the manifest (#335, #1032).
+			se := manifest.NewSelectiveExtractor(m, s3Client, maxCacheBytes).SetBucket(bucket).SetPrefix(actualPrefix).
 				SetVerify(!job.NoVerify).
 				SetFlatten(job.Flatten).
 				SetExisting(existing.policy())
