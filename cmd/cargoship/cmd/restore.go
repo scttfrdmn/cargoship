@@ -164,11 +164,12 @@ Examples:
 			}
 
 			maxCacheBytes := cacheGB * 1024 * 1024 * 1024
-			// SetBucket: fetch from the bucket the manifest was just read from,
-			// not the stale name recorded inside it, so a copied or replicated
-			// archive restores from where it actually is (#335).
+			// SetBucket/SetPrefix: fetch from where the manifest was just read,
+			// not the stale location recorded inside it, so a copied or
+			// replicated archive restores from where it actually is (#335, #1032).
 			se := manifest.NewSelectiveExtractor(m, s3Client, maxCacheBytes).
 				SetBucket(bucket).
+				SetPrefix(actualPrefix).
 				SetVerify(!noVerify).
 				SetFlatten(flatten).
 				SetExisting(existing.policy())
@@ -224,16 +225,17 @@ Examples:
 				restoreTier = s3pkg.DefaultRestoreTier
 			}
 
+			// #973: check and cost-cap first, request retrieval only after the
+			// dry-run return below.
 			gr := s3pkg.NewGlacierRestorer(s3Client, restoreDays)
-			report, err := gr.CheckAndRestore(ctx, bucket, chunkKeys, restoreTier)
+			report, err := glacierPreflight(ctx, gr, bucket, chunkKeys, restoreTier, maxRestoreCost)
 			if err != nil {
-				return fmt.Errorf("glacier pre-flight check failed: %w", err)
+				return err
 			}
-
-			// Budget guard.
-			if maxRestoreCost > 0 && report.EstimatedCostUSD > maxRestoreCost {
-				return fmt.Errorf("estimated retrieval cost $%.4f exceeds --max-restore-cost $%.4f; aborting",
-					report.EstimatedCostUSD, maxRestoreCost)
+			if !dryRun {
+				if err := requestGlacierRestores(ctx, gr, bucket, report, restoreTier); err != nil {
+					return err
+				}
 			}
 
 			// Print Glacier status.
@@ -411,33 +413,80 @@ func allFilePaths(m *manifest.Manifest) []string {
 	return paths
 }
 
-// loadEffectiveManifest downloads the manifest for uploadID and, when it is an
-// incremental-sync delta (PreviousManifestID set), resolves the chain into the
-// full effective dataset (newest-wins per path + deletion tombstones), so the
-// caller sees every current file — not just that version's delta (#552).
-// Shared by `restore` and `browse` so they can't diverge on chain handling.
-// `verify` deliberately uses ResolveChain directly (it validates each version),
-// so it does not use this.
+// resolveEffectiveManifest downloads the manifest for uploadID and, when it is
+// an incremental-sync delta (PreviousManifestID set), resolves the chain into
+// the full effective dataset (newest-wins per path + deletion tombstones), so
+// the caller sees every current file — not just that version's delta (#552).
+// chained reports whether a chain was resolved. It prints nothing, for callers
+// whose stdout is machine-readable (dvc --json); loadEffectiveManifest is the
+// same with progress output.
+//
+// Every command that reads one version's files goes through here — restore,
+// browse, download, shell and dvc — so they can't diverge on chain handling;
+// download, shell and dvc used to read only the delta (#975). `verify`
+// deliberately uses ResolveChain directly (it validates each version).
+func resolveEffectiveManifest(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, actualPrefix, uploadID string) (m *manifest.Manifest, chained bool, err error) {
+	m, err = manifest.DownloadFromS3WithDecryption(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID)
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to load manifest: %w", err)
+	}
+	if m.PreviousManifestID == "" {
+		return m, false, nil
+	}
+	fetch := func(ctx context.Context, prevID string) (*manifest.Manifest, error) {
+		return manifest.DownloadFromS3WithDecryption(ctx, s3Client, kmsClient, bucket, actualPrefix, prevID)
+	}
+	merged, err := manifest.ResolveEffective(ctx, m, fetch)
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to resolve incremental version chain: %w", err)
+	}
+	return merged, true, nil
+}
+
+// loadEffectiveManifest is resolveEffectiveManifest with progress output.
 func loadEffectiveManifest(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, actualPrefix, uploadID string) (*manifest.Manifest, error) {
 	fmt.Printf("📥 Loading manifest: s3://%s/%s/uploads/%s\n", bucket, actualPrefix, uploadID)
-	m, err := manifest.DownloadFromS3WithDecryption(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID)
+	m, chained, err := resolveEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to load manifest: %w", err)
+		return nil, err
 	}
-	fmt.Printf("✅ Manifest loaded: %d files, %d chunks\n\n", m.TotalFiles, m.TotalChunks)
-
-	if m.PreviousManifestID != "" {
-		fetch := func(ctx context.Context, prevID string) (*manifest.Manifest, error) {
-			return manifest.DownloadFromS3WithDecryption(ctx, s3Client, kmsClient, bucket, actualPrefix, prevID)
-		}
-		merged, err := manifest.ResolveEffective(ctx, m, fetch)
-		if err != nil {
-			return nil, fmt.Errorf("failed to resolve incremental version chain: %w", err)
-		}
-		fmt.Printf("🔗 Resolved incremental version chain: %d files across the full dataset\n\n", merged.TotalFiles)
-		m = merged
+	if chained {
+		fmt.Printf("🔗 Resolved incremental version chain: %d files across the full dataset\n\n", m.TotalFiles)
+	} else {
+		fmt.Printf("✅ Manifest loaded: %d files, %d chunks\n\n", m.TotalFiles, m.TotalChunks)
 	}
 	return m, nil
+}
+
+// glacierPreflight checks the chunks a restore needs and applies the
+// --max-restore-cost cap (0 = no cap). It sends no RestoreObject: retrieval is
+// billed, so it is a separate step (requestGlacierRestores) that a caller takes
+// only once the cap and any --dry-run have had their say. Requesting while
+// estimating is how both checks came to run after the money was spent (#973).
+// Shared by restore and browse.
+func glacierPreflight(ctx context.Context, gr *s3pkg.GlacierRestorer, bucket string, keys []string, tier s3pkg.RestoreTier, maxCost float64) (*s3pkg.AccessibilityReport, error) {
+	report, err := gr.Check(ctx, bucket, keys, tier)
+	if err != nil {
+		return nil, fmt.Errorf("glacier pre-flight check failed: %w", err)
+	}
+	if maxCost > 0 && report.EstimatedCostUSD > maxCost {
+		return nil, fmt.Errorf("estimated retrieval cost $%.4f exceeds --max-restore-cost $%.4f; aborting (no retrieval was requested)",
+			report.EstimatedCostUSD, maxCost)
+	}
+	return report, nil
+}
+
+// requestGlacierRestores starts retrieval of the frozen chunks in report. Call
+// it only after glacierPreflight passed and the caller is not in a dry run.
+func requestGlacierRestores(ctx context.Context, gr *s3pkg.GlacierRestorer, bucket string, report *s3pkg.AccessibilityReport, tier s3pkg.RestoreTier) error {
+	if len(report.Frozen) == 0 {
+		return nil
+	}
+	if err := gr.RequestRestore(ctx, bucket, report, tier); err != nil {
+		return fmt.Errorf("glacier restore request failed after %d of %d chunk(s): %w",
+			len(report.JustRequested), len(report.Frozen), err)
+	}
+	return nil
 }
 
 // restoreOutcomeError converts restore statistics into the command's error
