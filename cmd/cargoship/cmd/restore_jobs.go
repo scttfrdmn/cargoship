@@ -141,6 +141,8 @@ are accessible. If a job ID is given, only that job is checked.`,
 				s3Client := s3.NewFromConfig(cfg)
 				gr := s3pkg.NewGlacierRestorer(s3Client, j.RestoreDays)
 
+				// The job's retrieval was approved when it was saved, so a chunk
+				// found frozen again (its restored copy expired) is re-requested.
 				report, err := gr.CheckAndRestore(context.Background(), j.Bucket, j.ChunkKeys, s3pkg.RestoreTier(j.Tier))
 				if err != nil {
 					fmt.Printf("  [%s] ⚠️  check failed: %v\n", j.ID, err)
@@ -240,9 +242,9 @@ The job must be in 'ready' status (run 'restore jobs check' first if unsure).`,
 			}
 
 			maxCacheBytes := cacheGB * 1024 * 1024 * 1024
-			// SetBucket: fetch from the bucket in the job's own S3 URL, not the
-			// one recorded in the manifest (#335).
-			se := manifest.NewSelectiveExtractor(m, s3Client, maxCacheBytes).SetBucket(bucket).
+			// SetBucket/SetPrefix: fetch from where the job's manifest was read,
+			// not the location recorded in the manifest (#335, #1032).
+			se := manifest.NewSelectiveExtractor(m, s3Client, maxCacheBytes).SetBucket(bucket).SetPrefix(actualPrefix).
 				SetVerify(!job.NoVerify).
 				SetFlatten(job.Flatten).
 				SetExisting(existing.policy())
