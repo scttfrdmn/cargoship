@@ -28,6 +28,12 @@ type Manager struct {
 	store         BudgetStore          // #246: durable budget limits + cost ledger
 	logger        *slog.Logger
 	awsConfig     aws.Config // Issue #147 Phase 4: Needed for alert notification
+
+	// baseline fingerprints the state this process last read from or wrote to
+	// the store; saveState persists only the delta from it (#1031).
+	baseline ledgerFingerprint
+	// saveWait backs off between merge-save attempts; nil = jittered backoff.
+	saveWait func(attempt int)
 }
 
 // BudgetTracker tracks budget usage and alerts
@@ -134,28 +140,31 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 	// Budgets from the config file (if any) take precedence over the persisted
 	// store for the same project ID; the recorded ledger seeds the reporter so
 	// `budget status` reflects prior uploads.
-	var loadedAlert *BudgetAlertConfig
-	if state, _, err := store.Load(); err != nil {
-		logger.Warn("failed to load persisted budget store", "error", err)
-	} else {
-		if len(state.ProjectBudgets) > 0 {
-			if cfg.ProjectBudgets == nil {
-				cfg.ProjectBudgets = make(map[string]config.ProjectBudget)
-			}
-			for id, b := range state.ProjectBudgets {
-				if _, exists := cfg.ProjectBudgets[id]; !exists {
-					cfg.ProjectBudgets[id] = b
-				}
-			}
-		}
-		// Seed the persisted global/team budget (#246 PR2) unless the config file
-		// already specifies one (config takes precedence, matching projects).
-		if state.GlobalBudget != nil && cfg.GlobalBudget == nil {
-			cfg.GlobalBudget = state.GlobalBudget
-		}
-		reporter.SeedRecords(state.Records)
-		loadedAlert = state.AlertConfig // #630: persisted alert config (may be nil)
+	//
+	// A store that cannot be read is fatal (#1031): continuing with an empty state
+	// would silently stop enforcing every budget, and the next save would replace
+	// the store with that empty state.
+	state, _, err := store.Load()
+	if err != nil {
+		return nil, fmt.Errorf("load budgets: %w", err)
 	}
+	if len(state.ProjectBudgets) > 0 {
+		if cfg.ProjectBudgets == nil {
+			cfg.ProjectBudgets = make(map[string]config.ProjectBudget)
+		}
+		for id, b := range state.ProjectBudgets {
+			if _, exists := cfg.ProjectBudgets[id]; !exists {
+				cfg.ProjectBudgets[id] = b
+			}
+		}
+	}
+	// Seed the persisted global/team budget (#246 PR2) unless the config file
+	// already specifies one (config takes precedence, matching projects).
+	if state.GlobalBudget != nil && cfg.GlobalBudget == nil {
+		cfg.GlobalBudget = state.GlobalBudget
+	}
+	reporter.SeedRecords(state.Records)
+	loadedAlert := state.AlertConfig // #630: persisted alert config (may be nil)
 
 	// #133/#630: build the alert notifier from the persisted config (secrets from
 	// env), else disabled defaults. A nil loadedAlert leaves m.alertConfig nil so
@@ -166,7 +175,7 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 	}
 	notifier := NewBudgetAlertNotifier(withSecretsFromEnv(effectiveAlert), awsCfg)
 
-	return &Manager{
+	m := &Manager{
 		config:        cfg,
 		pricingMgr:    pricingMgr,
 		reporter:      reporter,
@@ -176,35 +185,50 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 		store:         store,
 		logger:        logger.With("component", "cost-manager"),
 		awsConfig:     awsCfg, // Issue #147 Phase 4: For alert notification
-	}, nil
+	}
+	// Budgets that came from the config file are part of the baseline, so they
+	// are not copied into the store unless this process changes them.
+	m.baseline = fingerprintLedger(m.currentState())
+	return m, nil
 }
 
-// saveState writes the current project budgets and recorded cost ledger to the
-// store as one document (both halves together, so a limits update never clobbers
-// the recorded ledger and vice versa — #246). FIFO rotation bounds the ledger.
+// currentState is this process's in-memory view in store shape: project
+// budgets, the recorded ledger, the global budget, and the alert config (#630;
+// its secrets are json:"-" and never persisted).
+func (m *Manager) currentState() LedgerState {
+	return LedgerState{
+		Version:        StoreVersion,
+		ProjectBudgets: m.config.ProjectBudgets,
+		Records:        m.reporter.SnapshotRecords(),
+		GlobalBudget:   m.config.GlobalBudget,
+		AlertConfig:    m.alertConfig,
+	}
+}
+
+// saveState persists what this process changed since it last read or wrote the
+// store: budgets set or removed, spend records added or purged, and the global
+// budget and alert config. The change set is applied to a fresh read of the
+// store and written with a compare-and-swap, retrying on conflict, so another
+// process's concurrent budgets and spend survive (#1031). Budgets and ledger
+// stay one document (#246); the ledger is bounded FIFO. A store that cannot be
+// read is never written.
 func (m *Manager) saveState() error {
 	if m.store == nil {
 		m.store = localStore{}
 	}
-	records := m.reporter.SnapshotRecords()
-	if len(records) > maxLedgerRecords {
-		records = records[len(records)-maxLedgerRecords:]
+	if m.baseline.budgets == nil {
+		m.baseline = fingerprintLedger(LedgerState{})
 	}
-	state := LedgerState{
-		Version:        StoreVersion,
-		ProjectBudgets: m.config.ProjectBudgets,
-		Records:        records,
-		GlobalBudget:   m.config.GlobalBudget,
-		AlertConfig:    m.alertConfig, // #630: persist alert config alongside budgets (secrets are json:"-")
+	cur := m.currentState()
+	d := diffLedger(m.baseline, cur)
+	if d.empty() {
+		return nil
 	}
-	// Load the current token first so a Phase B S3 store can do a CAS write; the
-	// local store ignores it. A load error still attempts an unconditional save.
-	_, tok, err := m.store.Load()
-	if err != nil {
-		m.logger.Warn("budget store load before save failed", "error", err)
-		tok = ""
+	if err := saveMerged(m.store, d, m.saveWait); err != nil {
+		return err
 	}
-	return m.store.Save(state, tok)
+	m.baseline = fingerprintLedger(cur)
+	return nil
 }
 
 // persistLedger is the best-effort variant of saveState used on the
@@ -396,14 +420,21 @@ func (m *Manager) GetBudgetStatus() map[string]interface{} {
 		totalDays, _ := budgetPeriod.GetTotalDays(now)
 		burnRate, _ := budgetPeriod.CalculateBurnRate(currentSpend, now)
 		projectedSpend, _ := budgetPeriod.ProjectEndOfPeriodSpend(currentSpend, now)
-		willExceed, _, _ := budgetPeriod.WillExceedBudget(currentSpend, now)
 
-		budgetUsed := currentSpend / budgetPeriod.MaxBudget
-		remaining := budgetPeriod.MaxBudget - currentSpend
+		// A period MaxBudget of 0 has no cost cap (#1030/#988): report it as not
+		// over budget, matching enforcement, instead of a NaN/Inf ratio.
+		capped := budgetPeriod.MaxBudget > 0
+		var budgetUsed, remaining float64
+		willExceed := false
+		if capped {
+			willExceed, _, _ = budgetPeriod.WillExceedBudget(currentSpend, now)
+			budgetUsed = currentSpend / budgetPeriod.MaxBudget
+			remaining = budgetPeriod.MaxBudget - currentSpend
+		}
 
 		// Calculate target daily rate to stay within budget
 		targetDailyRate := 0.0
-		if daysRemaining > 0 {
+		if capped && daysRemaining > 0 {
 			targetDailyRate = remaining / float64(daysRemaining)
 		}
 
@@ -432,7 +463,7 @@ func (m *Manager) GetBudgetStatus() map[string]interface{} {
 
 			// Status flags
 			"over_budget":     budgetUsed > 1.0,
-			"alert_triggered": budgetUsed > budgetPeriod.AlertThreshold,
+			"alert_triggered": capped && budgetUsed > budgetPeriod.AlertThreshold,
 
 			// Grant-specific information
 			"grant_name":      budgetPeriod.GrantName,
@@ -440,6 +471,9 @@ func (m *Manager) GetBudgetStatus() map[string]interface{} {
 		}
 
 		// Add overage/savings information
+		if !capped {
+			return status
+		}
 		if willExceed {
 			overage := projectedSpend - budgetPeriod.MaxBudget
 			status["projected_overage"] = overage
@@ -457,10 +491,17 @@ func (m *Manager) GetBudgetStatus() map[string]interface{} {
 	return m.getLegacyBudgetStatus(currentSpend)
 }
 
-// getLegacyBudgetStatus provides backward compatibility with old monthly budget system
+// getLegacyBudgetStatus provides backward compatibility with old monthly budget
+// system. A MaxMonthlyBudget of 0 (the default) means no budget is set (#988):
+// usage reads 0 and nothing is over budget or alerting, matching enforcement.
 func (m *Manager) getLegacyBudgetStatus(currentSpend float64) map[string]interface{} {
-	budgetUsed := currentSpend / m.config.MaxMonthlyBudget
-	remaining := m.config.MaxMonthlyBudget - currentSpend
+	var budgetUsed, remaining float64
+	alerting := false
+	if m.config.MaxMonthlyBudget > 0 {
+		budgetUsed = currentSpend / m.config.MaxMonthlyBudget
+		remaining = m.config.MaxMonthlyBudget - currentSpend
+		alerting = budgetUsed > m.config.AlertThreshold
+	}
 
 	return map[string]interface{}{
 		"max_budget":       m.config.MaxMonthlyBudget,
@@ -470,7 +511,7 @@ func (m *Manager) getLegacyBudgetStatus(currentSpend float64) map[string]interfa
 		"alert_threshold":  m.config.AlertThreshold,
 		"currency":         m.config.Pricing.Currency,
 		"over_budget":      budgetUsed > 1.0,
-		"alert_triggered":  budgetUsed > m.config.AlertThreshold,
+		"alert_triggered":  alerting,
 	}
 }
 
@@ -509,8 +550,12 @@ func (m *Manager) PerformScheduledTasks(ctx context.Context) error {
 	return nil
 }
 
-// checkBudgetLimits checks if the operation would exceed budget limits
+// checkBudgetLimits checks if the operation would exceed the legacy monthly
+// budget. A MaxMonthlyBudget of 0 means none is set (#1030).
 func (m *Manager) checkBudgetLimits(additionalCost float64) error {
+	if m.config.MaxMonthlyBudget <= 0 {
+		return nil
+	}
 	currentSpend := m.GetCurrentMonthSpend()
 	projectedSpend := currentSpend + additionalCost
 
@@ -523,7 +568,12 @@ func (m *Manager) checkBudgetLimits(additionalCost float64) error {
 }
 
 // checkAndSendBudgetAlerts checks if budget alerts should be sent (Issue #133)
+// against the legacy monthly budget. With none set (#988) there is nothing to
+// alert on.
 func (m *Manager) checkAndSendBudgetAlerts(ctx context.Context) error {
+	if m.config.MaxMonthlyBudget <= 0 {
+		return nil
+	}
 	currentSpend := m.GetCurrentMonthSpend()
 	budgetUsed := currentSpend / m.config.MaxMonthlyBudget
 
@@ -602,8 +652,8 @@ func (m *Manager) GetPricingStats() map[string]interface{} {
 
 // ValidateConfig validates the cost configuration
 func (m *Manager) ValidateConfig() error {
-	if m.config.MaxMonthlyBudget <= 0 {
-		return fmt.Errorf("max_monthly_budget must be greater than 0")
+	if m.config.MaxMonthlyBudget < 0 {
+		return fmt.Errorf("max_monthly_budget cannot be negative (use 0 for no monthly budget)")
 	}
 
 	if m.config.AlertThreshold < 0 || m.config.AlertThreshold > 1 {
