@@ -27,7 +27,8 @@ key never leaves KMS and access is governed by IAM.
 ## Envelope-encrypt the manifest
 
 The [manifest](/intro/concepts) is the index of what's in your upload — file
-names, sizes, layout. SSE-KMS protects it at rest like any object, but you can
+names, sizes, layout. With `--kms-key-id` it is stored with SSE-KMS under the
+same key as the data, so reading it needs `kms:Decrypt` on that key. You can
 add a second layer that encrypts the manifest's contents with a KMS-derived data
 key (envelope encryption) so it's unreadable without an explicit decrypt:
 
@@ -44,6 +45,15 @@ from.
 
 Use this when even file *names and structure* are sensitive (e.g. clinical or
 proprietary datasets), not just file contents.
+
+With `--encrypt-manifest`, every file is packed into chunks, including small
+uploads that would otherwise take the direct-upload fast path. That path stores
+each file as its own object named by its path, so anyone allowed to list the
+bucket would see the names. Chunk keys (`uploads/<id>/shard-N/chunk-M.tar.zst`)
+name no file. `--direct-upload` and `--force-direct-upload` are refused with
+`--encrypt-manifest`. Objects written before v0.44.0 by a small encrypted upload
+still have path-named keys; to hide those names, re-upload the data and delete
+the old upload.
 
 ## GPG key pairs
 
