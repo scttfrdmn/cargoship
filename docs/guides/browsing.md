@@ -73,6 +73,10 @@ Keyboard controls:
 | `c` | Clear the selection |
 | `q` / `ctrl+c` | Quit without restoring |
 
+The output directory, when given, pre-fills the destination prompt. After you
+confirm, the browser closes and `browse` restores the selection once, with the
+same existing-file handling as `restore` (`--overwrite`, `--skip-existing`).
+
 Because `browse` restores, it supports the same Glacier options as
 [`restore`](/guides/restoring#glacier) — retrieval works even when files are in
 Glacier or Deep Archive:
@@ -89,6 +93,7 @@ cargoship browse s3://my-bucket/.../20260721-a1b2c3 --tier standard --wait
 - `--wait` — block until the Glacier thaw completes, then download.
 - `--restore-days` — days to keep the restored copy (default 7).
 - `--max-restore-cost` — abort if the estimated retrieval cost exceeds this USD limit.
+  The check runs before any retrieval is requested.
 - `--cache-gb`, `-r`/`--region` — as for `shell`.
 
 ## Which one to use
