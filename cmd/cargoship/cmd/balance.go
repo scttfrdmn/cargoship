@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -113,7 +114,7 @@ func runBalance(cmd *cobra.Command, args []string) error {
 
 	// If execute or dry-run, perform rebalancing
 	if balanceExecute || balanceDryRun {
-		return runRebalancing(ctx, m, s3Client, bucket, prefix, uploadID, balanceDryRun)
+		return runRebalancing(ctx, m, s3Client, kmsClient, bucket, prefix, uploadID, balanceDryRun)
 	}
 
 	// Otherwise, just analyze balance
@@ -135,7 +136,7 @@ func runBalance(cmd *cobra.Command, args []string) error {
 }
 
 // runRebalancing performs the rebalancing operation
-func runRebalancing(ctx context.Context, m *manifest.Manifest, s3Client *s3.Client, bucket, prefix, uploadID string, dryRun bool) error {
+func runRebalancing(ctx context.Context, m *manifest.Manifest, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID string, dryRun bool) error {
 	// Configure rebalancing
 	config := &pipeline.RebalanceConfig{
 		ImbalanceThreshold: balanceThreshold,
@@ -200,7 +201,22 @@ func runRebalancing(ctx context.Context, m *manifest.Manifest, s3Client *s3.Clie
 	// #903: delete the vacated source chunks only now that the manifest that no
 	// longer references them is stored.
 	if len(result.ObsoleteChunkKeys) > 0 {
-		deleted, errs := pipeline.DeleteObsoleteChunks(ctx, s3Client, bucket, result.ObsoleteChunkKeys)
+		all, unreadable, lerr := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
+		deletable, held := vacatedChunksToDelete(result.ObsoleteChunkKeys, all, uploadID, prefix)
+		switch {
+		case lerr != nil:
+			deletable = nil
+			_, _ = fmt.Fprintf(os.Stderr, "Warning: could not list the other uploads here (%v); left all %d vacated chunk(s) in place\n",
+				lerr, len(result.ObsoleteChunkKeys))
+		case len(unreadable) > 0:
+			deletable = nil
+			_, _ = fmt.Fprintf(os.Stderr, "Warning: %d upload manifest(s) here could not be read (%s), so another upload may still read the vacated chunks; left all %d in place\n",
+				len(unreadable), unreadableSummary(unreadable), len(result.ObsoleteChunkKeys))
+		case len(held) > 0:
+			_, _ = fmt.Fprintf(os.Stderr, "Warning: upload(s) %s still read some vacated chunks (a compacted version, or one that reuses this upload's data); left %d in place\n",
+				strings.Join(held, ", "), len(result.ObsoleteChunkKeys)-len(deletable))
+		}
+		deleted, errs := pipeline.DeleteObsoleteChunks(ctx, s3Client, bucket, deletable)
 		fmt.Printf("🧹 Deleted %d of %d vacated chunk(s)\n", deleted, len(result.ObsoleteChunkKeys))
 		for _, err := range errs {
 			_, _ = fmt.Fprintf(os.Stderr, "Warning: %v (left in place; nothing references it)\n", err)
@@ -209,6 +225,26 @@ func runRebalancing(ctx context.Context, m *manifest.Manifest, s3Client *s3.Clie
 
 	fmt.Printf("✅ Rebalancing complete!\n")
 	return nil
+}
+
+// vacatedChunksToDelete splits the chunk keys a rebalance of upload self
+// vacated into those no other manifest in all (read from readPrefix) names,
+// which are safe to delete, and reports the uploads that still name the rest
+// (#1022). A version that prune compacted names its former ancestors' chunks by
+// key, so deleting a chunk the rebalanced upload no longer needs could still
+// remove data that version reads.
+func vacatedChunksToDelete(keys []string, all []*manifest.Manifest, self, readPrefix string) (deletable, holders []string) {
+	holders = manifest.ReferencingUploads(keys, all, readPrefix, self)
+	if len(holders) == 0 {
+		return keys, nil
+	}
+	others := make([]*manifest.Manifest, 0, len(all))
+	for _, m := range all {
+		if m.UploadID != self {
+			others = append(others, m)
+		}
+	}
+	return keysNotNamedBy(keys, others, nil, readPrefix), holders
 }
 
 // inferStorageClass infers storage class from manifest metadata
