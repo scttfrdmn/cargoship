@@ -201,11 +201,15 @@ func compactVersion(ctx context.Context, s3Client *s3.Client, bucket, prefix, up
 
 	origKey := fmt.Sprintf("%s/uploads/%s/manifest.json.gz", prefix, uploadID)
 	bakKey := origKey + ".pre-compact.bak"
-	if _, err := s3Client.CopyObject(ctx, &s3.CopyObjectInput{
+	backup := &s3.CopyObjectInput{
 		Bucket:     aws.String(bucket),
 		CopySource: aws.String(bucket + "/" + origKey),
 		Key:        aws.String(bakKey),
-	}); err != nil {
+	}
+	if err := setBackupSSE(ctx, s3Client, bucket, origKey, target, backup); err != nil {
+		return err
+	}
+	if _, err := s3Client.CopyObject(ctx, backup); err != nil {
 		return fmt.Errorf("back up manifest before compaction: %w", err)
 	}
 	if err := merged.UploadToS3(ctx, s3Client, true); err != nil {
