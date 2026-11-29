@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -76,5 +78,27 @@ func TestDatasetMembers(t *testing.T) {
 	}
 	if got := datasetMembers(ctx, all, "l1"); got != "l1,l2" {
 		t.Errorf("datasetMembers(l1) = %q, want l1,l2", got)
+	}
+}
+
+// TestDeleteGuardRefusal: chain and reference dependents block the delete
+// first, then unreadable manifests; --force overrides both (#592, #919, #1022).
+func TestDeleteGuardRefusal(t *testing.T) {
+	deps := &deleteGuard{deps: []string{"u2"}, refs: []string{"u3", "u2"}}
+	unreadable := &deleteGuard{unreadable: []unreadableManifest{{UploadID: "u9", Err: errors.New("AccessDenied")}}}
+	if err := (&deleteGuard{}).refusal("u1", false); err != nil {
+		t.Errorf("nothing found, but refused: %v", err)
+	}
+	if err := deps.refusal("u1", false); err == nil || !strings.Contains(err.Error(), "2 dependent upload(s) (u2, u3)") {
+		t.Errorf("dependents refusal = %v", err)
+	}
+	if err := unreadable.refusal("u1", false); err == nil || !strings.Contains(err.Error(), "could not be read") {
+		t.Errorf("unreadable refusal = %v", err)
+	}
+	for _, g := range []*deleteGuard{deps, unreadable} {
+		if err := g.refusal("u1", true); err != nil {
+			t.Errorf("--force should override, got %v", err)
+		}
+		g.report("u1", true) // prints; must not panic
 	}
 }

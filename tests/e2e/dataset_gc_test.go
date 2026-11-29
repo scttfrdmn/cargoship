@@ -416,3 +416,36 @@ func TestPrune_RefusesARelocatedDataset(t *testing.T) {
 		t.Errorf("prune of a relocated dataset was not refused (err %v):\n%s", err, out)
 	}
 }
+
+// TestDelete_ReChecksDependentsAfterThePrompt is the #1025 regression. The
+// dependents guard ran before the confirmation prompt and nothing after it, so
+// a sync that chained a new version through the target while the operator read
+// the prompt was stranded by the delete.
+func TestDelete_ReChecksDependentsAfterThePrompt(t *testing.T) {
+	const bucket = "delete-recheck-after-prompt"
+	if err := createBucket(substrateURL, bucket); err != nil {
+		t.Fatalf("create bucket: %v", err)
+	}
+	src := t.TempDir()
+	dest := "s3://" + bucket + "/ds"
+	want := map[string]string{"base.txt": "cargoship-recheck-base\n", "late.txt": "cargoship-recheck-lands-at-the-prompt\n"}
+	writeFile(t, filepath.Join(src, "base.txt"), want["base.txt"])
+	v1 := gcSync(t, src, dest)
+	before := gcObjectsOf(t, bucket, "ds", v1)
+
+	var v2 string
+	out, err := gcRunAtPrompt(t, "Type 'yes' to confirm deletion", "yes", func() {
+		writeFile(t, filepath.Join(src, "late.txt"), want["late.txt"])
+		v2 = gcSync(t, src, dest)
+	}, "delete", "--bucket", bucket, "--prefix", "ds", "--upload-id", v1, "--region", "us-east-1")
+	if err == nil {
+		t.Errorf("delete went ahead although %s chained through %s during the prompt:\n%s", v2, v1, out)
+	}
+	if after := gcObjectsOf(t, bucket, "ds", v1); len(after) != len(before) {
+		t.Fatalf("v1's objects: %d before, %d after the delete; v2 is stranded\n%s", len(before), len(after), out)
+	}
+	if !strings.Contains(out, v2) {
+		t.Errorf("the refusal does not name the new dependent %s:\n%s", v2, out)
+	}
+	gcRestoreAll(t, want, dest+"/uploads/"+v2)
+}

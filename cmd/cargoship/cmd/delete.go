@@ -106,49 +106,13 @@ Examples:
 				fmt.Sprintf("%s/uploads/%s/manifest.encrypted.json.gz", prefix, uploadID),
 			)
 
-			// #592: chain-aware guard. Incremental sync uploads only changed files
-			// into a new uploads/<id>/ prefix; a later version's effective view still
-			// references this upload's chunk objects by S3Key, and its chain
-			// resolution walks this upload's manifest. Deleting an upload that a newer
-			// version chains through would make that version unrestorable — so refuse
-			// unless --force. Enumerate decryption-aware so encrypted-manifest chains
-			// are covered too.
-			allManifests, unreadable, listErr := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
-			if listErr != nil && !force {
-				return fmt.Errorf("unable to verify no other upload depends on %s (re-run with --force to skip this check): %w", uploadID, listErr)
+			// #592/#919/#1022: refuse a delete that would strand another upload.
+			// The same check runs again just before deleting (#1025).
+			guard, err := checkDeleteGuard(ctx, s3Client, kmsClient, bucket, prefix, m, keysToDelete, force)
+			if err != nil {
+				return err
 			}
-			deps := manifest.DependentUploads(m.UploadID, allManifests)
-			// #1022: the chain guard follows PreviousManifestID only. A version
-			// that prune compacted has no parent but names its former ancestors'
-			// objects by key, so deleting one of those ancestors removed data a
-			// surviving version reads. Refuse when any other manifest here names
-			// an object this delete would remove.
-			refs := manifest.ReferencingUploads(keysToDelete, allManifests, prefix, m.UploadID)
-			dependents := unionIDs(deps, refs)
-			blocked := (len(dependents) > 0 || len(unreadable) > 0) && !force
-			if len(unreadable) > 0 {
-				// #919: an unreadable manifest could belong to a version that chains
-				// through this upload; deleting would strand it.
-				fmt.Printf("\n⛔ %d upload manifest(s) here exist but could not be read, so whether they depend on %s is unknown:\n   %s\n",
-					len(unreadable), m.UploadID, unreadableSummary(unreadable))
-				if force {
-					fmt.Println("   --force set: proceeding anyway — any of them that depends on this upload WILL be corrupted.")
-				}
-			}
-			if len(deps) > 0 {
-				fmt.Printf("\n⛔ %d newer upload(s) chain through %s and reference its objects:\n   %s\n",
-					len(deps), m.UploadID, strings.Join(deps, ", "))
-			}
-			if len(refs) > 0 {
-				fmt.Printf("\n⛔ %d other upload(s) name objects %s stored (a compacted version, or one that reuses its data):\n   %s\n",
-					len(refs), m.UploadID, strings.Join(refs, ", "))
-			}
-			if len(dependents) > 0 {
-				fmt.Println("   Deleting it would make those uploads unrestorable.")
-				if force {
-					fmt.Println("   --force set: proceeding anyway — the dependent uploads above WILL be corrupted.")
-				}
-			}
+			guard.report(m.UploadID, force)
 
 			if relocated {
 				fmt.Printf("\n⚠️  Upload %s's manifest records prefix %q, but it was read from %q: it was copied or moved here.\n"+
@@ -187,7 +151,7 @@ Examples:
 					}
 				}
 				fmt.Printf("\nTotal: %d S3 objects\n", len(keysToDelete))
-				if blocked {
+				if guard.refusal(m.UploadID, force) != nil {
 					fmt.Println("\n⛔ This delete would be REFUSED without --force (dependent uploads exist).")
 				}
 				if relocated && !allowRelocated {
@@ -203,14 +167,8 @@ Examples:
 			}
 
 			// #592: refuse a chain-stranding delete before touching S3.
-			if blocked {
-				if len(dependents) == 0 {
-					return fmt.Errorf("refusing to delete %s: %d upload manifest(s) under this prefix could not be read, so a version that "+
-						"depends on it can't be ruled out (%s); fix access and retry, or re-run with --force to override",
-						m.UploadID, len(unreadable), unreadableSummary(unreadable))
-				}
-				return fmt.Errorf("refusing to delete %s: %d dependent upload(s) (%s) would be stranded; re-run with --force to override",
-					m.UploadID, len(dependents), strings.Join(dependents, ", "))
+			if err := guard.refusal(m.UploadID, force); err != nil {
+				return err
 			}
 
 			// Confirmation prompt (unless --force)
@@ -231,6 +189,19 @@ Examples:
 					fmt.Println("❌ Deletion cancelled")
 					return nil
 				}
+			}
+
+			// #1025: the operator can sit at the prompt for minutes, and an agent
+			// or a cron sync can chain a new version through this upload
+			// meanwhile. Re-list and re-check immediately before deleting, as
+			// prune re-checks before it rewrites or deletes anything.
+			again, err := checkDeleteGuard(ctx, s3Client, kmsClient, bucket, prefix, m, keysToDelete, force)
+			if err != nil {
+				return err
+			}
+			if err := again.refusal(m.UploadID, force); err != nil {
+				again.report(m.UploadID, force)
+				return fmt.Errorf("%w (found re-checking just before the delete: the uploads here changed while it waited for confirmation)", err)
 			}
 
 			// Delete all objects
@@ -347,6 +318,89 @@ func uploadObjectKeys(m *manifest.Manifest, readPrefix string) []string {
 		add(m.Chunks[i].S3Key)
 	}
 	return keys
+}
+
+// deleteGuard is what the checks before a delete found among the uploads under
+// the prefix.
+type deleteGuard struct {
+	deps       []string             // newer versions whose chain passes through the target (#592)
+	refs       []string             // other uploads whose own entries name an object the delete removes (#1022)
+	unreadable []unreadableManifest // manifests that exist but couldn't be read, so either could be true (#919)
+}
+
+// checkDeleteGuard lists every manifest under prefix and checks whether
+// deleting keys, upload m's objects, would strand another upload. Delete runs
+// it before the confirmation prompt and again just before deleting (#1025).
+// The listing is decryption-aware, so encrypted-manifest chains are covered.
+//
+// Incremental sync uploads only changed files into a new uploads/<id>/ prefix;
+// a later version's effective view still references this upload's objects by
+// S3Key, and its chain resolution walks this upload's manifest (#592). A
+// version that prune compacted has no parent, but names its former ancestors'
+// objects by key (#1022).
+func checkDeleteGuard(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string,
+	m *manifest.Manifest, keys []string, force bool) (*deleteGuard, error) {
+	all, unreadable, err := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
+	if err != nil {
+		if force {
+			return &deleteGuard{}, nil
+		}
+		return nil, fmt.Errorf("unable to verify no other upload depends on %s (re-run with --force to skip this check): %w", m.UploadID, err)
+	}
+	return &deleteGuard{
+		deps:       manifest.DependentUploads(m.UploadID, all),
+		refs:       manifest.ReferencingUploads(keys, all, prefix, m.UploadID),
+		unreadable: unreadable,
+	}, nil
+}
+
+// dependents is every upload the delete would strand: the chain dependents,
+// then the other uploads that name the target's objects.
+func (g *deleteGuard) dependents() []string { return unionIDs(g.deps, g.refs) }
+
+// report prints what the guard found about deleting uploadID.
+func (g *deleteGuard) report(uploadID string, force bool) {
+	if len(g.unreadable) > 0 {
+		// #919: an unreadable manifest could belong to a version that chains
+		// through this upload; deleting would strand it.
+		fmt.Printf("\n⛔ %d upload manifest(s) here exist but could not be read, so whether they depend on %s is unknown:\n   %s\n",
+			len(g.unreadable), uploadID, unreadableSummary(g.unreadable))
+		if force {
+			fmt.Println("   --force set: proceeding anyway — any of them that depends on this upload WILL be corrupted.")
+		}
+	}
+	if len(g.deps) > 0 {
+		fmt.Printf("\n⛔ %d newer upload(s) chain through %s and reference its objects:\n   %s\n",
+			len(g.deps), uploadID, strings.Join(g.deps, ", "))
+	}
+	if len(g.refs) > 0 {
+		fmt.Printf("\n⛔ %d other upload(s) name objects %s stored (a compacted version, or one that reuses its data):\n   %s\n",
+			len(g.refs), uploadID, strings.Join(g.refs, ", "))
+	}
+	if len(g.dependents()) > 0 {
+		fmt.Println("   Deleting it would make those uploads unrestorable.")
+		if force {
+			fmt.Println("   --force set: proceeding anyway — the dependent uploads above WILL be corrupted.")
+		}
+	}
+}
+
+// refusal returns the error that stops deleting uploadID, or nil when nothing
+// blocks it or force overrides it.
+func (g *deleteGuard) refusal(uploadID string, force bool) error {
+	if force {
+		return nil
+	}
+	if deps := g.dependents(); len(deps) > 0 {
+		return fmt.Errorf("refusing to delete %s: %d dependent upload(s) (%s) would be stranded; re-run with --force to override",
+			uploadID, len(deps), strings.Join(deps, ", "))
+	}
+	if len(g.unreadable) > 0 {
+		return fmt.Errorf("refusing to delete %s: %d upload manifest(s) under this prefix could not be read, so a version that "+
+			"depends on it can't be ruled out (%s); fix access and retry, or re-run with --force to override",
+			uploadID, len(g.unreadable), unreadableSummary(g.unreadable))
+	}
+	return nil
 }
 
 // unionIDs returns the IDs in a, then those in b not already listed.
