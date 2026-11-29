@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
@@ -79,16 +82,15 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		return manifest.DownloadFromS3(fctx, p.s3Client, p.bucket, p.prefix, id)
 	}
 	prev := resolvePreviousManifest(p, func() (*manifest.Manifest, error) {
-		latest, err := downloadLatestManifest(ctx, p.s3Client, p.bucket, p.prefix, p.sourcePath)
-		if err != nil {
-			return nil, err
-		}
 		// #691: the newest manifest lists only ITS OWN increment, so diffing against it
 		// marks everything stored by earlier versions as New and re-uploads the dataset.
 		// Resolve the chain to the effective dataset first — the same view restore and
-		// verify already use.
-		return manifest.ResolveEffective(ctx, latest, datasetFetch)
+		// verify already use, and the same lookup `cargoship sync` makes (#992).
+		return resolveSyncPredecessor(ctx, p.s3Client, p.bucket, p.prefix, p.sourcePath, datasetFetch)
 	})
+	if prev.err != nil {
+		return nil, prev.err
+	}
 	previousManifest := prev.manifest
 	syncType := prev.syncType()
 	deltaSource := prev.source
@@ -199,6 +201,7 @@ type previousManifestResolution struct {
 	manifest *manifest.Manifest
 	source   string // deltaSourceS3 | deltaSourceCache | deltaSourceNone
 	note     string // non-fatal cache problem worth logging
+	err      error  // the previous state exists but can't be read: fail the cycle
 }
 
 func (r previousManifestResolution) syncType() string {
@@ -217,7 +220,14 @@ func (r previousManifestResolution) syncType() string {
 //     mean a genuine full re-upload, otherwise there is no way to rebuild from scratch.
 //   - S3 first, always: it reflects what is actually stored. The cache only reflects
 //     what this agent believes it stored, so it must never override a readable S3.
-//   - cache only when S3 is unreadable: the write-only case this exists for.
+//     That includes a readable S3 that holds nothing for this source: a first sync.
+//   - cache only when S3 denies access: the write-only case this exists for (#1024).
+//     It used to be used on ANY error, so a broken chain (an ancestor deleted or
+//     lost) hid behind the cache, and the agent kept writing increments on an
+//     unrestorable HEAD while the heartbeat said OK.
+//   - any other S3 error fails the cycle (err): throttling, a KMS denial, a corrupt
+//     or archived manifest, a broken chain. Guessing would either diff against stale
+//     state or re-upload everything as a new chain (#992).
 //   - a rejected entry yields no manifest and a note. Failing closed means a needless
 //     full re-upload, which costs bandwidth; trusting a bad entry skips files, which
 //     loses data.
@@ -225,13 +235,23 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 	if p.force {
 		return previousManifestResolution{source: deltaSourceNone}
 	}
-	if pm, err := fromS3(); err == nil && pm != nil {
+	pm, err := fromS3()
+	switch {
+	case err == nil && pm != nil:
 		return previousManifestResolution{manifest: pm, source: deltaSourceS3}
+	case err == nil || errors.Is(err, errNoPreviousManifest):
+		return previousManifestResolution{source: deltaSourceNone}
+	case !isAccessDenied(err):
+		return previousManifestResolution{source: deltaSourceNone, err: fmt.Errorf(
+			"cannot read the previous backup state under s3://%s/%s: %w; refusing to back up on top of it "+
+				"(the manifest cache stands in only when S3 denies access). Fix the cause, or run "+
+				"`cargoship sync --force` once for this source and writer to start a new full version",
+			p.bucket, p.prefix, err)}
 	}
 	if p.manifestCache == nil {
 		return previousManifestResolution{source: deltaSourceNone}
 	}
-	pm, err := p.manifestCache.Load(cacheKeyFor(p), p.manifestCacheMaxAge)
+	pm, err = p.manifestCache.Load(cacheKeyFor(p), p.manifestCacheMaxAge)
 	switch {
 	case err == nil:
 		return previousManifestResolution{manifest: pm, source: deltaSourceCache}
@@ -241,6 +261,21 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 	default:
 		return previousManifestResolution{source: deltaSourceNone, note: err.Error()}
 	}
+}
+
+// isAccessDenied reports whether err is S3 refusing the request: what a
+// write-only identity gets for a List or a Get. A KMS denial on an SSE-KMS object
+// also comes back from S3 as AccessDenied.
+func isAccessDenied(err error) bool {
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.ErrorCode() {
+		case "AccessDenied", "Forbidden":
+			return true
+		}
+	}
+	var respErr *awshttp.ResponseError
+	return errors.As(err, &respErr) && respErr.HTTPStatusCode() == http.StatusForbidden
 }
 
 // cacheKeyFor builds the manifest-cache key for a sync. p.prefix is already
