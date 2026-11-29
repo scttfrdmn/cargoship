@@ -19,6 +19,24 @@ func writeRawName(t *testing.T, dir, name string) {
 	if err := os.WriteFile(filepath.Join(dir, name), []byte("cargoship-test latin-1 name\n"), 0o600); err != nil {
 		t.Skipf("this filesystem refuses the name %q: %v", name, err)
 	}
+	requireRawNameStored(t, dir, name)
+}
+
+// requireRawNameStored skips the test unless the filesystem stored name byte for
+// byte. NTFS names are UTF-16, so on Windows Go writes invalid UTF-8 as U+FFFD and
+// the scan never sees a non-UTF-8 name; such a filesystem can't hold one at all.
+func requireRawNameStored(t *testing.T, dir, name string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read %s: %v", dir, err)
+	}
+	for _, e := range entries {
+		if e.Name() == name {
+			return
+		}
+	}
+	t.Skipf("this filesystem rewrote the name %q (it cannot store names that are not valid UTF-8)", name)
 }
 
 // TestScanner_RefusesNonUTF8Names pins the upload side of #1003. The scanner
@@ -49,6 +67,7 @@ func TestScanner_RefusesNonUTF8Root(t *testing.T) {
 	if err := os.Mkdir(root, 0o750); err != nil {
 		t.Skipf("this filesystem refuses the name: %v", err)
 	}
+	requireRawNameStored(t, parent, "caf\xe9")
 	writePrefixedFiles(t, root, "f", 1, 64)
 
 	got, err := scanFiles(t, &ScannerConfig{RootPath: root, Workers: 2}, nil)
