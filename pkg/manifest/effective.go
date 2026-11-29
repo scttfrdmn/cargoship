@@ -29,6 +29,9 @@ type ChainFetcher func(ctx context.Context, uploadID string) (*Manifest, error)
 // the full logical file set so a single (synthetic) manifest again describes the
 // whole dataset.
 //
+// Each chunk keeps the format version of the manifest that wrote it
+// (ChunkEntry.WriterVersion), so readers apply that version's rules to it (#971).
+//
 // Merge rules:
 //   - Files are unioned newest-wins by Path: the newest manifest that contains a
 //     path supplies its FileEntry (so a modified file uses its latest bytes).
@@ -230,6 +233,11 @@ func MergeChain(chain []*Manifest) *Manifest {
 	for _, mm := range chain {
 		for _, c := range mm.Chunks {
 			if _, ok := chunkByKey[c.S3Key]; !ok {
+				// #971: the merged view takes the newest manifest's Version, so record
+				// the writer's own version on each chunk. A v0.16-v0.23 root's chunks
+				// carry the pre-#445 size estimate, which only that version marks as
+				// untrustworthy.
+				c.writerVersion = c.WriterVersion(mm.Version)
 				chunkByKey[c.S3Key] = c
 			}
 		}
