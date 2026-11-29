@@ -187,43 +187,6 @@ datasets and mixed direct/chunked chains are not yet supported.`,
 	return cmd
 }
 
-// relistUnchanged re-lists the manifests under prefix and returns them, or an
-// error if one became unreadable or dataset datasetID's versions are no longer
-// exactly those in before, the listing the prune plan was made from. step names
-// what the check guards, for the error.
-func relistUnchanged(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, datasetID string,
-	before []*manifest.Manifest, step string) ([]*manifest.Manifest, error) {
-	after, unreadable, err := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
-	if err != nil {
-		return nil, fmt.Errorf("re-list before %s: %w", step, err)
-	}
-	if len(unreadable) > 0 {
-		return nil, fmt.Errorf("a manifest became unreadable during prune (%s); aborting before %s", unreadableSummary(unreadable), step)
-	}
-	if datasetMembers(ctx, after, datasetID) != datasetMembers(ctx, before, datasetID) {
-		return nil, fmt.Errorf("the dataset changed during prune (a new version appeared, or one was removed); aborting before %s; re-run prune to plan against the current versions", step)
-	}
-	return after, nil
-}
-
-// datasetMembers returns the sorted, comma-joined upload IDs of dataset
-// datasetID's versions among all, for comparing two listings.
-func datasetMembers(ctx context.Context, all []*manifest.Manifest, datasetID string) string {
-	fetch := inMemoryFetch(all)
-	var ids []string
-	for _, m := range all {
-		id, err := manifest.DatasetIDOf(ctx, m, fetch)
-		if err != nil {
-			id = m.UploadID
-		}
-		if id == datasetID {
-			ids = append(ids, m.UploadID)
-		}
-	}
-	sort.Strings(ids)
-	return strings.Join(ids, ",")
-}
-
 // compactVersion rewrites the upload's manifest as a self-contained (full)
 // manifest — the merged effective view of its chain — so pruning its ancestors
 // won't strand it. The original manifest object is copied to a
@@ -277,6 +240,43 @@ func compactVersion(ctx context.Context, s3Client *s3.Client, bucket, prefix, up
 		return fmt.Errorf("compacted manifest %s records dataset %q after rewrite, want %q", uploadID, check.DatasetID, datasetID)
 	}
 	return nil
+}
+
+// relistUnchanged re-lists the manifests under prefix and returns them, or an
+// error if one became unreadable or dataset datasetID's versions are no longer
+// exactly those in before, the listing the prune plan was made from. step names
+// what the check guards, for the error.
+func relistUnchanged(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, datasetID string,
+	before []*manifest.Manifest, step string) ([]*manifest.Manifest, error) {
+	after, unreadable, err := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
+	if err != nil {
+		return nil, fmt.Errorf("re-list before %s: %w", step, err)
+	}
+	if len(unreadable) > 0 {
+		return nil, fmt.Errorf("a manifest became unreadable during prune (%s); aborting before %s", unreadableSummary(unreadable), step)
+	}
+	if datasetMembers(ctx, after, datasetID) != datasetMembers(ctx, before, datasetID) {
+		return nil, fmt.Errorf("the dataset changed during prune (a new version appeared, or one was removed); aborting before %s; re-run prune to plan against the current versions", step)
+	}
+	return after, nil
+}
+
+// datasetMembers returns the sorted, comma-joined upload IDs of dataset
+// datasetID's versions among all, for comparing two listings.
+func datasetMembers(ctx context.Context, all []*manifest.Manifest, datasetID string) string {
+	fetch := inMemoryFetch(all)
+	var ids []string
+	for _, m := range all {
+		id, err := manifest.DatasetIDOf(ctx, m, fetch)
+		if err != nil {
+			id = m.UploadID
+		}
+		if id == datasetID {
+			ids = append(ids, m.UploadID)
+		}
+	}
+	sort.Strings(ids)
+	return strings.Join(ids, ",")
 }
 
 // versionLabels renders a compact "vN(uploadID)" list for reporting.
