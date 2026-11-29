@@ -14,8 +14,18 @@ The delete command removes an entire upload from S3:
 
 WARNING: This operation is IRREVERSIBLE. All data will be permanently deleted.
 
+Before deleting, it refuses if the upload is still needed: if a newer
+version chains through it or another upload names its objects (a compacted
+version, or one that reuses its data), or if a manifest under the prefix can't
+be read, so a dependent can't be ruled out. It checks again just before
+deleting, after the confirmation prompt. If the uploads under the prefix
+can't be listed at all, it refuses outright.
+
 Use --dry-run to preview what would be deleted without actually deleting.
-Use --force to skip confirmation prompt (dangerous for automation).
+Use --yes to skip the confirmation prompt (for automation). It overrides none
+of the checks: --allow-dependents and --allow-unreadable each override one,
+and make whatever depends on the upload unrestorable. --force is a deprecated
+alias for --yes.
 
 Examples:
   # Delete an upload (with confirmation)
@@ -24,8 +34,9 @@ Examples:
   # Dry run to see what would be deleted
   cargoship delete --bucket my-bucket --upload-id 20231208-123456-abcd1234 --dry-run
 
-  # Force delete without confirmation (automation)
-  cargoship delete --bucket my-bucket --upload-id 20231208-123456-abcd1234 --force
+  # Delete without the confirmation prompt (automation); still refused if
+  # anything depends on the upload
+  cargoship delete --bucket my-bucket --upload-id 20231208-123456-abcd1234 --yes
 
 
 ```
@@ -35,14 +46,16 @@ cargoship delete [flags]
 ### Options
 
 ```
+      --allow-dependents   Delete even though newer versions chain through this upload or other uploads name its objects (they become unrestorable)
       --allow-relocated    Delete a copied or moved upload, whose manifest records a different prefix; only its objects under --prefix are removed
+      --allow-unreadable   Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable)
   -b, --bucket string      S3 bucket name (required)
       --dry-run            Show what would be deleted without actually deleting
-      --force              Skip confirmation prompt (dangerous)
   -h, --help               help for delete
   -p, --prefix string      S3 prefix for upload (default: empty)
   -r, --region string      AWS region (default "us-west-2")
   -u, --upload-id string   Upload ID to delete (required)
+  -y, --yes                Skip the confirmation prompt (for automation); overrides none of the safety checks
 ```
 
 ### Options inherited from parent commands
