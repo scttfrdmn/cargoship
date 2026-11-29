@@ -12,6 +12,15 @@ references the prior one. The exhaustive flag list lives in the
 cargoship sync SOURCE_DIR s3://BUCKET/PREFIX/
 ```
 
+`s3://BUCKET/PREFIX/` and `s3://BUCKET/PREFIX` name the same location, and
+`s3://BUCKET` syncs to the bucket root. Before v0.44.0 the trailing slash and the
+bucket root put the manifest at `PREFIX//uploads/…` and `/uploads/…`, where the
+next sync never looked, so every run was a full upload. Sync still reads those
+older manifests. One exception: a chunked sync written under a trailing-slash
+prefix stored its chunks at `PREFIX//uploads/…` keys that restore doesn't read.
+The next sync uploads a full version rather than build on that one, and prints
+a warning when it does.
+
 ## How change detection works
 
 A file is re-uploaded when either

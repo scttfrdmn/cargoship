@@ -319,7 +319,7 @@ func (b *Builder) SetShardCount(count int) {
 	for i := 0; i < count; i++ {
 		b.manifest.Shards[i] = ShardEntry{
 			ID:        i,
-			Prefix:    fmt.Sprintf("%s/uploads/%s/shard-%d", b.manifest.Prefix, b.manifest.UploadID, i),
+			Prefix:    UploadKey(b.manifest.Prefix, b.manifest.UploadID, fmt.Sprintf("shard-%d", i)),
 			ChunkKeys: make([]string, 0),
 		}
 	}
@@ -764,12 +764,12 @@ func (m *Manifest) UploadToS3(ctx context.Context, s3Client *s3.Client, compress
 
 	if compress {
 		data, err = m.ToJSONCompressed()
-		key = fmt.Sprintf("%s/uploads/%s/%s", m.Prefix, m.UploadID, ManifestFileNameGZ)
+		key = UploadKey(m.Prefix, m.UploadID, ManifestFileNameGZ)
 		contentType = "application/json"
 		contentEncoding = "gzip"
 	} else {
 		data, err = m.ToJSON()
-		key = fmt.Sprintf("%s/uploads/%s/%s", m.Prefix, m.UploadID, ManifestFileName)
+		key = UploadKey(m.Prefix, m.UploadID, ManifestFileName)
 		contentType = "application/json"
 	}
 
@@ -859,9 +859,9 @@ func (m *Manifest) UploadToS3WithEncryption(ctx context.Context, s3Client *s3.Cl
 	}
 
 	// Determine S3 key for encrypted manifest
-	key := fmt.Sprintf("%s/uploads/%s/manifest.encrypted.json", m.Prefix, m.UploadID)
+	key := UploadKey(m.Prefix, m.UploadID, EncryptedManifestFileName)
 	if compress {
-		key = fmt.Sprintf("%s/uploads/%s/manifest.encrypted.json.gz", m.Prefix, m.UploadID)
+		key = UploadKey(m.Prefix, m.UploadID, EncryptedManifestFileNameGZ)
 
 		// Compress the encrypted JSON
 		var buf bytes.Buffer
@@ -902,29 +902,37 @@ func (m *Manifest) UploadToS3WithEncryption(ctx context.Context, s3Client *s3.Cl
 // throttling) is an error. It used to fall through to the uncompressed name and
 // report NoSuchKey, so a damaged manifest looked absent, and the delete chain
 // guard skipped it as if the version didn't exist.
+//
+// #1012: the manifest is looked up at the normalized prefix first, then where a
+// writer before #1012 put it ("/uploads/…" at a bucket root, "<p>//uploads/…"
+// for a prefix typed with a trailing slash). Compressed before uncompressed at
+// each location.
 func DownloadFromS3(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID string) (*Manifest, error) {
-	// Try compressed version first
-	key := fmt.Sprintf("%s/uploads/%s/%s", prefix, uploadID, ManifestFileNameGZ)
-	data, err := downloadS3Object(ctx, s3Client, bucket, key)
-	if err == nil {
-		manifest, err := FromJSONCompressed(data)
-		if err != nil {
-			return nil, fmt.Errorf("manifest s3://%s/%s exists but could not be parsed: %w", bucket, key, err)
+	var notFound error
+	for _, base := range UploadsPrefixes(prefix) {
+		for _, name := range []string{ManifestFileNameGZ, ManifestFileName} {
+			key := base + uploadID + "/" + name
+			data, err := downloadS3Object(ctx, s3Client, bucket, key)
+			if err != nil {
+				if !isNotFound(err) {
+					return nil, fmt.Errorf("download manifest s3://%s/%s: %w", bucket, key, err)
+				}
+				if notFound == nil {
+					notFound = fmt.Errorf("failed to download manifest from S3: %w", err)
+				}
+				continue
+			}
+			if name == ManifestFileName {
+				return FromJSON(data)
+			}
+			manifest, err := FromJSONCompressed(data)
+			if err != nil {
+				return nil, fmt.Errorf("manifest s3://%s/%s exists but could not be parsed: %w", bucket, key, err)
+			}
+			return manifest, nil
 		}
-		return manifest, nil
 	}
-	if !isNotFound(err) {
-		return nil, fmt.Errorf("download manifest s3://%s/%s: %w", bucket, key, err)
-	}
-
-	// Fall back to uncompressed version
-	key = fmt.Sprintf("%s/uploads/%s/%s", prefix, uploadID, ManifestFileName)
-	data, err = downloadS3Object(ctx, s3Client, bucket, key)
-	if err != nil {
-		return nil, fmt.Errorf("failed to download manifest from S3: %w", err)
-	}
-
-	return FromJSON(data)
+	return nil, notFound
 }
 
 // DownloadFromS3WithDecryption downloads a manifest from S3 with optional KMS decryption (Issue #163)
@@ -940,21 +948,24 @@ func DownloadFromS3WithDecryption(ctx context.Context, s3Client *s3.Client, kmsC
 	// swapped in from another upload fails to decrypt.
 	expected := encryption.ManifestIdentity{UploadID: uploadID}
 
-	for _, name := range []string{"manifest.encrypted.json.gz", "manifest.encrypted.json"} {
-		key := fmt.Sprintf("%s/uploads/%s/%s", prefix, uploadID, name)
-		data, err := downloadS3Object(ctx, s3Client, bucket, key)
-		if err != nil {
-			if isNotFound(err) {
-				continue
+	// #1012: the normalized location first, then the legacy one (see DownloadFromS3).
+	for _, base := range UploadsPrefixes(prefix) {
+		for _, name := range []string{EncryptedManifestFileNameGZ, EncryptedManifestFileName} {
+			key := base + uploadID + "/" + name
+			data, err := downloadS3Object(ctx, s3Client, bucket, key)
+			if err != nil {
+				if isNotFound(err) {
+					continue
+				}
+				return nil, fmt.Errorf("download encrypted manifest s3://%s/%s: %w", bucket, key, err)
 			}
-			return nil, fmt.Errorf("download encrypted manifest s3://%s/%s: %w", bucket, key, err)
+			m, err := openEncryptedManifest(ctx, kmsClient, data, strings.HasSuffix(name, ".gz"), expected)
+			if err != nil {
+				return nil, fmt.Errorf("encrypted manifest s3://%s/%s exists but could not be read "+
+					"(the archive is not missing; check the KMS key and your access to it): %w", bucket, key, err)
+			}
+			return m, nil
 		}
-		m, err := openEncryptedManifest(ctx, kmsClient, data, strings.HasSuffix(name, ".gz"), expected)
-		if err != nil {
-			return nil, fmt.Errorf("encrypted manifest s3://%s/%s exists but could not be read "+
-				"(the archive is not missing; check the KMS key and your access to it): %w", bucket, key, err)
-		}
-		return m, nil
 	}
 
 	// No encrypted manifest: fall back to the regular (non-encrypted) one.
@@ -988,15 +999,30 @@ func openEncryptedManifest(ctx context.Context, kmsClient encryption.KMSClient, 
 }
 
 // DownloadPartialManifestFromS3 downloads a partial manifest from S3 (Issue #157: Resume capability)
+//
+// #1012: the normalized location first, then the legacy one, which is where the
+// pipeline still writes a bucket-root partial.
 func DownloadPartialManifestFromS3(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID string) (*Manifest, error) {
-	// Try partial manifest (compressed only)
-	key := fmt.Sprintf("%s/uploads/%s/manifest.partial.json.gz", prefix, uploadID)
-	data, err := downloadS3Object(ctx, s3Client, bucket, key)
+	data, err := downloadUploadObject(ctx, s3Client, bucket, prefix, uploadID, PartialManifestFileNameGZ)
 	if err != nil {
 		return nil, fmt.Errorf("failed to download partial manifest from S3: %w", err)
 	}
 
 	return FromJSONCompressed(data)
+}
+
+// downloadUploadObject reads object name of upload uploadID, trying each of its
+// candidate keys in turn (uploadKeyCandidates). Only not-found moves on to the
+// next key; the last not-found is returned when none exists.
+func downloadUploadObject(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID, name string) ([]byte, error) {
+	var err error
+	for _, key := range uploadKeyCandidates(prefix, uploadID, name) {
+		var data []byte
+		if data, err = downloadS3Object(ctx, s3Client, bucket, key); err == nil || !isNotFound(err) {
+			return data, err
+		}
+	}
+	return nil, err
 }
 
 // downloadS3Object downloads an object from S3

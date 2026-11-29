@@ -119,6 +119,9 @@ Examples:
 				return fmt.Errorf("invalid --writer-id: %w", err)
 			}
 			prefix = pipeline.WriterPrefix(prefix, resolvedWriterID)
+			// #1012: one form of the prefix for every key. As typed, "s3://b" and
+			// "s3://b/p/" put the manifest at "/uploads/…" and "p//uploads/…".
+			prefix = manifest.NormalizePrefix(prefix)
 
 			// #316: now that these flags do something, validate them the way
 			// upload does — an unknown strategy should be a usage error, not a
@@ -157,10 +160,14 @@ Examples:
 				previousManifest, err = resolveSyncPredecessor(ctx, s3Client, bucket, prefix, absPath, syncDatasetFetch)
 				switch {
 				case errors.Is(err, errNoPreviousManifest):
-					// S3 was read and holds nothing for this source: the first sync.
-					if !quiet {
+					// S3 was read and holds nothing usable for this source: the first sync.
+					var legacy *legacyChunksError
+					if errors.As(err, &legacy) {
+						_, _ = fmt.Fprintf(os.Stderr, "⚠️  %v\n", legacy)
+					} else if !quiet {
 						fmt.Println("📝 No previous manifest found - performing full sync")
 					}
+					previousManifest = nil
 					syncType = manifest.SyncTypeFull
 				case err != nil:
 					// #992: any other failure used to fall into the branch above and
@@ -400,7 +407,7 @@ type syncPipelineParams struct {
 func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	return &pipeline.PipelineConfig{
 		S3Bucket:          p.bucket,
-		S3Prefix:          p.prefix,
+		S3Prefix:          manifest.NormalizePrefix(p.prefix), // #1012: one form for every key
 		S3Region:          p.region,
 		WriterID:          p.writerID,
 		S3StorageClass:    p.storageClass,
@@ -472,12 +479,35 @@ func resolveSyncPredecessor(ctx context.Context, s3Client *s3.Client, bucket, pr
 	if err != nil {
 		return nil, err
 	}
-	eff, err := manifest.ResolveEffective(ctx, latest, fetch)
-	if err != nil {
-		return nil, fmt.Errorf("resolve the version chain of upload %s: %w", latest.UploadID, err)
+	chain := []*manifest.Manifest{latest}
+	if latest.PreviousManifestID != "" {
+		if chain, err = manifest.ResolveChain(ctx, latest, fetch); err != nil {
+			return nil, fmt.Errorf("resolve the version chain of upload %s: %w", latest.UploadID, err)
+		}
 	}
-	return eff, nil
+	for _, m := range chain {
+		if manifest.HasUnreachableLegacyChunks(m) {
+			return nil, &legacyChunksError{uploadID: m.UploadID, prefix: m.Prefix}
+		}
+	}
+	return manifest.MergeChain(chain), nil
 }
+
+// legacyChunksError means a version in the chain stored its chunks at keys a
+// restore can't reach (manifest.HasUnreachableLegacyChunks, #1012). Extending
+// that chain would leave every unchanged file in the new version pointing at
+// them, so the sync uploads a full version instead. It wraps
+// errNoPreviousManifest for that reason.
+type legacyChunksError struct {
+	uploadID, prefix string
+}
+
+func (e *legacyChunksError) Error() string {
+	return fmt.Sprintf("previous version %s was written under the prefix %q, so its chunks sit at \"//\" keys a restore "+
+		"can't reach (#1012); uploading a full version so this one restores", e.uploadID, e.prefix)
+}
+
+func (e *legacyChunksError) Unwrap() error { return errNoPreviousManifest }
 
 // previousManifestReadError is the error sync fails with when the previous state
 // exists but can't be read (#992).

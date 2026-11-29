@@ -457,80 +457,54 @@ func (e *UnreadableManifestsError) Unwrap() []error {
 // sync then diffed against an older version, or re-uploaded everything as a new
 // chain. A manifest deleted between the list and the read is skipped, since it
 // is genuinely gone.
+//
+// #1012: the prefix is normalized, the legacy "/uploads/" and "<p>//uploads/"
+// locations are listed too, and the upload ID is the segment right after the
+// list prefix, so a prefix with its own "uploads" segment parses correctly.
 func ListAllManifests(ctx context.Context, s3Client *s3.Client, bucket, prefix string) ([]*Manifest, error) {
+	var ids []string
+	seen := make(map[string]bool)
+	listPrefixes := UploadsPrefixes(prefix)
+	for _, listPrefix := range listPrefixes {
+		paginator := s3.NewListObjectsV2Paginator(s3Client, &s3.ListObjectsV2Input{
+			Bucket: aws.String(bucket),
+			Prefix: aws.String(listPrefix),
+		})
+		for paginator.HasMorePages() {
+			page, err := paginator.NextPage(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("failed to list S3 objects: %w", err)
+			}
+			for _, obj := range page.Contents {
+				uploadID, name, ok := UploadIDFromKey(listPrefix, aws.ToString(obj.Key))
+				if !ok || (name != ManifestFileNameGZ && name != ManifestFileName) {
+					continue
+				}
+				// An upload with both manifest.json.gz and manifest.json is one upload.
+				if !seen[uploadID] {
+					seen[uploadID] = true
+					ids = append(ids, uploadID)
+				}
+			}
+		}
+	}
+
 	var manifests []*Manifest
 	var unreadable []UnreadableManifest
-	seen := make(map[string]bool)
-
-	// List all objects under prefix/uploads/
-	listPrefix := prefix
-	if listPrefix != "" && !strings.HasSuffix(listPrefix, "/") {
-		listPrefix += "/"
-	}
-	listPrefix += "uploads/"
-
-	// Use S3 ListObjectsV2 to find all manifest files
-	paginator := s3.NewListObjectsV2Paginator(s3Client, &s3.ListObjectsV2Input{
-		Bucket: aws.String(bucket),
-		Prefix: aws.String(listPrefix),
-	})
-
-	for paginator.HasMorePages() {
-		page, err := paginator.NextPage(ctx)
+	for _, uploadID := range ids {
+		manifest, err := DownloadFromS3(ctx, s3Client, bucket, prefix, uploadID)
 		if err != nil {
-			return nil, fmt.Errorf("failed to list S3 objects: %w", err)
+			if isNotFound(err) {
+				continue // deleted since the list
+			}
+			unreadable = append(unreadable, UnreadableManifest{UploadID: uploadID, Err: err})
+			continue
 		}
-
-		for _, obj := range page.Contents {
-			key := aws.ToString(obj.Key)
-
-			// Check if this is a manifest file (manifest.json or manifest.json.gz)
-			if !strings.HasSuffix(key, ManifestFileName) && !strings.HasSuffix(key, ManifestFileNameGZ) {
-				continue
-			}
-
-			// Extract upload ID from key (format: prefix/uploads/{uploadID}/manifest.json)
-			parts := strings.Split(key, "/")
-			if len(parts) < 3 {
-				continue
-			}
-
-			// Find "uploads" in path and get next part as upload ID
-			uploadIDIdx := -1
-			for i, part := range parts {
-				if part == "uploads" && i+1 < len(parts) {
-					uploadIDIdx = i + 1
-					break
-				}
-			}
-
-			if uploadIDIdx == -1 {
-				continue
-			}
-
-			uploadID := parts[uploadIDIdx]
-			// An upload with both manifest.json.gz and manifest.json is one upload.
-			if seen[uploadID] {
-				continue
-			}
-			seen[uploadID] = true
-
-			// Download and parse the manifest
-			manifest, err := DownloadFromS3(ctx, s3Client, bucket, prefix, uploadID)
-			if err != nil {
-				if isNotFound(err) {
-					continue // deleted since the list
-				}
-				unreadable = append(unreadable, UnreadableManifest{UploadID: uploadID, Err: err})
-				continue
-			}
-
-			manifests = append(manifests, manifest)
-		}
+		manifests = append(manifests, manifest)
 	}
 
 	if len(unreadable) > 0 {
-		return manifests, &UnreadableManifestsError{Bucket: bucket, ListPrefix: listPrefix, Manifests: unreadable}
+		return manifests, &UnreadableManifestsError{Bucket: bucket, ListPrefix: listPrefixes[0], Manifests: unreadable}
 	}
 	return manifests, nil
 }

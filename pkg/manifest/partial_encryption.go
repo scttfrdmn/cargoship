@@ -86,8 +86,7 @@ func DecryptPartialManifest(ctx context.Context, kmsClient encryption.KMSClient,
 // before #913). A partial that exists but can't be decrypted is an error, never
 // a silent fallback.
 func DownloadPartialManifestFromS3WithDecryption(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, bucket, prefix, uploadID string) (*Manifest, error) {
-	key := fmt.Sprintf("%s/uploads/%s/%s", prefix, uploadID, PartialEncryptedManifestFileNameGZ)
-	data, err := downloadS3Object(ctx, s3Client, bucket, key)
+	data, err := downloadUploadObject(ctx, s3Client, bucket, prefix, uploadID, PartialEncryptedManifestFileNameGZ)
 	if err == nil {
 		return DecryptPartialManifest(ctx, kmsClient, data, uploadID)
 	}
