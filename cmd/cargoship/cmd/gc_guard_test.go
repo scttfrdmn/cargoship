@@ -41,18 +41,26 @@ func TestKeysNotNamedBy(t *testing.T) {
 }
 
 // TestVacatedChunksToDelete pins #1022 for balance: a vacated chunk another
-// upload still names stays; the upload that holds it is reported.
+// upload still names stays, and the upload that holds it is reported; when the
+// listing failed or a manifest is unreadable, every vacated chunk stays.
 func TestVacatedChunksToDelete(t *testing.T) {
 	v1, v2, v3, x1 := gcFixture()
 	all := []*manifest.Manifest{v1, v2, v3, x1}
 	keys := []string{"ds/uploads/u1/files/base", "ds/uploads/u1/files/a"}
-	deletable, holders := vacatedChunksToDelete(keys, all, "u1", "ds")
-	if !reflect.DeepEqual(deletable, []string{"ds/uploads/u1/files/a"}) || !reflect.DeepEqual(holders, []string{"u2"}) {
-		t.Errorf("vacatedChunksToDelete = %v held by %v, want [ds/uploads/u1/files/a] held by [u2]", deletable, holders)
+	deletable, warning := vacatedChunksToDelete(keys, all, nil, nil, "u1", "ds")
+	if !reflect.DeepEqual(deletable, []string{"ds/uploads/u1/files/a"}) || !strings.Contains(warning, "u2") {
+		t.Errorf("vacatedChunksToDelete = %v (%q), want [ds/uploads/u1/files/a] and a warning naming u2", deletable, warning)
 	}
-	deletable, holders = vacatedChunksToDelete(keys, []*manifest.Manifest{v1, x1}, "u1", "ds")
-	if !reflect.DeepEqual(deletable, keys) || holders != nil {
-		t.Errorf("nothing else names them: got %v held by %v", deletable, holders)
+	deletable, warning = vacatedChunksToDelete(keys, []*manifest.Manifest{v1, x1}, nil, nil, "u1", "ds")
+	if !reflect.DeepEqual(deletable, keys) || warning != "" {
+		t.Errorf("nothing else names them: got %v (%q)", deletable, warning)
+	}
+	unreadable := []unreadableManifest{{UploadID: "u9", Err: errors.New("AccessDenied")}}
+	if deletable, warning = vacatedChunksToDelete(keys, all, unreadable, nil, "u1", "ds"); deletable != nil || !strings.Contains(warning, "u9") {
+		t.Errorf("an unreadable manifest must keep every chunk: got %v (%q)", deletable, warning)
+	}
+	if deletable, warning = vacatedChunksToDelete(keys, nil, nil, errors.New("throttled"), "u1", "ds"); deletable != nil || !strings.Contains(warning, "throttled") {
+		t.Errorf("a failed listing must keep every chunk: got %v (%q)", deletable, warning)
 	}
 }
 
