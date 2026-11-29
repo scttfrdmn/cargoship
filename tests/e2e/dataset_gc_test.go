@@ -344,3 +344,75 @@ func objectExistsGC(t *testing.T, bucket, key string) bool {
 	_, err := fixtureS3Client().HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
 	return err == nil
 }
+
+// gcKeysUnder lists every key in bucket under prefix.
+func gcKeysUnder(t *testing.T, bucket, prefix string) []string {
+	t.Helper()
+	var keys []string
+	p := s3.NewListObjectsV2Paginator(fixtureS3Client(), &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(prefix)})
+	for p.HasMorePages() {
+		page, err := p.NextPage(context.Background())
+		if err != nil {
+			t.Fatalf("list %s: %v", prefix, err)
+		}
+		for _, o := range page.Contents {
+			keys = append(keys, aws.ToString(o.Key))
+		}
+	}
+	return keys
+}
+
+// TestDelete_RelocatedCopyLeavesTheOriginal is the #1023 regression. delete
+// resolved a copy's keys against the prefix recorded in its manifest, which is
+// the original's: deleting the copy at final/ removed the original's chunk at
+// staging/ and orphaned the copy's.
+func TestDelete_RelocatedCopyLeavesTheOriginal(t *testing.T) {
+	const bucket = "delete-relocated-copy"
+	if err := createBucket(substrateURL, bucket); err != nil {
+		t.Fatalf("create bucket: %v", err)
+	}
+	uploadID, _, content := uploadChunkedArchive(t, bucket, "staging")
+	original := gcKeysUnder(t, bucket, "staging/")
+	copyPrefix(t, bucket, "staging", "final")
+	args := []string{"delete", "--bucket", bucket, "--prefix", "final", "--upload-id", uploadID, "--region", "us-east-1"}
+
+	// A copy is refused unless the operator says it is one.
+	out, err := gcRun(t, "yes\n", args...)
+	if err == nil {
+		t.Errorf("delete of a relocated copy went ahead without --allow-relocated:\n%s", out)
+	}
+	if got := gcKeysUnder(t, bucket, "staging/"); len(got) != len(original) {
+		t.Fatalf("deleting the copy at final/ removed the original's objects: %d of %d left under staging/\n%s", len(got), len(original), out)
+	}
+
+	out, err = gcRun(t, "yes\n", append(args, "--allow-relocated")...)
+	if err != nil {
+		t.Fatalf("delete --allow-relocated of the copy failed: %v\n%s", err, out)
+	}
+	if left := gcKeysUnder(t, bucket, "final/"); len(left) != 0 {
+		t.Errorf("the copy's objects survived its delete: %v", left)
+	}
+	if got := gcKeysUnder(t, bucket, "staging/"); len(got) != len(original) {
+		t.Errorf("the original lost objects: %d of %d left", len(got), len(original))
+	}
+	want := map[string]string{"prefix-a.bin": string(content), "prefix-b.bin": string(content)}
+	gcRestoreAll(t, want, "s3://"+bucket+"/staging/uploads/"+uploadID)
+}
+
+// TestPrune_RefusesARelocatedDataset is the prune half of #1023: prune's plan
+// and compaction resolve keys at the prefix each manifest records, so pruning a
+// copy at final/ deleted the original's objects at staging/.
+func TestPrune_RefusesARelocatedDataset(t *testing.T) {
+	const bucket = "prune-relocated-dataset"
+	_, _, ids, _ := gcThreeVersions(t, bucket)
+	original := gcKeysUnder(t, bucket, "ds/")
+	copyPrefix(t, bucket, "ds", "final")
+
+	out, err := gcRun(t, "", "dataset", "prune", "s3://"+bucket+"/final", "--dataset-id", ids[0], "--keep-last", "1", "--force", "--region", "us-east-1")
+	if got := gcKeysUnder(t, bucket, "ds/"); len(got) != len(original) {
+		t.Errorf("pruning the copy at final/ removed the original's objects: %d of %d left under ds/\n%s", len(got), len(original), out)
+	}
+	if err == nil || !strings.Contains(out, "copied or moved") {
+		t.Errorf("prune of a relocated dataset was not refused (err %v):\n%s", err, out)
+	}
+}

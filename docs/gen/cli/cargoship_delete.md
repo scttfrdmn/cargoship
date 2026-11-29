@@ -35,6 +35,7 @@ cargoship delete [flags]
 ### Options
 
 ```
+      --allow-relocated    Delete a copied or moved upload, whose manifest records a different prefix; only its objects under --prefix are removed
   -b, --bucket string      S3 bucket name (required)
       --dry-run            Show what would be deleted without actually deleting
       --force              Skip confirmation prompt (dangerous)

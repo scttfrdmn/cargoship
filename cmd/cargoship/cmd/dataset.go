@@ -98,6 +98,14 @@ datasets and mixed direct/chunked chains are not yet supported.`,
 				if m.Encryption != nil && m.Encryption.ManifestEncrypted {
 					return fmt.Errorf("prune does not yet support encrypted-manifest datasets (version %s)", m.UploadID)
 				}
+				// #1023: the plan and the compaction resolve keys against the
+				// prefix each manifest records. For a dataset copied or moved
+				// here that is the original's prefix, so prune would delete the
+				// original's objects and write a compacted manifest naming them.
+				if strings.Trim(m.Prefix, "/") != strings.Trim(prefix, "/") {
+					return fmt.Errorf("prune does not yet support a copied or moved dataset: version %s records prefix %q but was read from %q "+
+						"(restore and verify read it from here; delete --allow-relocated removes it one upload at a time)", m.UploadID, m.Prefix, prefix)
+				}
 				members = append(members, m)
 			}
 
