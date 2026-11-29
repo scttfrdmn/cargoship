@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -98,4 +99,39 @@ func TestMergeChain_SubdirectorySyncCycles(t *testing.T) {
 	delta, err = ComputeDelta(local, eff, &SyncOptions{TrackDeletes: true})
 	require.NoError(t, err)
 	assert.False(t, delta.HasChanges(), "the third cycle sees nothing to do: %s", delta.SummaryString())
+}
+
+// TestMergeChain_ManifestNeverTombstonesWhatItStores pins the second half of
+// #1004: a manifest that both stored a path and recorded it deleted (as the
+// separator mismatch produced) dropped the file, because tombstones were applied
+// before the manifest's own files.
+func TestMergeChain_ManifestNeverTombstonesWhatItStores(t *testing.T) {
+	v1 := &Manifest{UploadID: "v1", Files: []FileEntry{{Path: "/src/a", Size: 1, S3Key: "uploads/v1/files/a"}}}
+	v2 := &Manifest{UploadID: "v2", PreviousManifestID: "v1", DeletedPaths: []string{"/src/a"},
+		Files: []FileEntry{{Path: "/src/a", Size: 2, S3Key: "uploads/v2/files/a"}}}
+	eff := MergeChain([]*Manifest{v2, v1})
+	require.Len(t, eff.Files, 1)
+	assert.Equal(t, "uploads/v2/files/a", eff.Files[0].S3Key)
+
+	// A newer version's tombstone still removes it.
+	v3 := &Manifest{UploadID: "v3", PreviousManifestID: "v2", DeletedPaths: []string{"/src/a"}}
+	assert.Empty(t, MergeChain([]*Manifest{v3, v2, v1}).Files)
+}
+
+// TestSameModTime_NTFSPrecision pins the #1004 comment: NTFS stores times in
+// 100 ns units, so a nanosecond mtime recorded on Linux or macOS comes back
+// truncated once the tree is restored onto NTFS. Without the tolerance every
+// file read as changed and sync re-uploaded the whole tree.
+func TestSameModTime_NTFSPrecision(t *testing.T) {
+	recorded := time.Date(2026, 3, 4, 5, 6, 7, 123456789, time.UTC)
+	ntfs := recorded.Truncate(100 * time.Nanosecond)
+	require.NotEqual(t, recorded, ntfs)
+
+	assert.True(t, sameModTime(ntfs, recorded), "an NTFS-truncated time is the same time")
+	assert.False(t, sameModTime(ntfs.Add(-100*time.Nanosecond), recorded), "an older copy is still a change")
+
+	entry := FileEntry{Path: "/src/a", Size: 5, ModTime: recorded}
+	assert.False(t, hasChanged(FileInfo{Path: "a", Size: 5, ModTime: ntfs}, entry, nil))
+	assert.False(t, FileChanged(5, ntfs, entry), "upload --incremental applies the same rule")
+	assert.True(t, FileChanged(6, ntfs, entry))
 }
