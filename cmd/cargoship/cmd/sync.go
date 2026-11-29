@@ -246,6 +246,25 @@ Examples:
 				return nil
 			}
 
+			// #1018: only deletions. Record them as a version of their own; the
+			// pipeline can't, because an empty include list uploads everything.
+			if len(changedFiles) == 0 && previousManifest != nil {
+				datasetID, versionOrdinal := manifest.NextVersion(ctx, previousManifest, syncDatasetFetch)
+				m, err := writeDeletionOnlyVersion(ctx, s3Client, deletionOnlyVersion{
+					bucket: bucket, prefix: prefix, region: region, sourcePath: absPath, writerID: resolvedWriterID,
+					previousUploadID: previousManifest.UploadID, deleted: delta.Deleted,
+					datasetID: datasetID, versionOrdinal: versionOrdinal,
+				})
+				if err != nil {
+					return fmt.Errorf("sync failed: %w", err)
+				}
+				if !quiet {
+					fmt.Printf("✅ Sync complete: recorded %d deletion(s) as upload %s (nothing to upload)\n",
+						len(delta.Deleted), m.UploadID)
+				}
+				return nil
+			}
+
 			// Step 4: Upload changed files using existing pipeline with file filtering
 			// Convert FileInfo to string paths for pipeline
 			var includeFiles []string

@@ -516,9 +516,12 @@ func (d *DeltaResult) TotalChanges() int {
 	return len(d.New) + len(d.Modified)
 }
 
-// HasChanges returns true if there are any files to sync
+// HasChanges reports whether the delta needs a new version: files to upload,
+// or deletions to record. Deleted is filled only under --track-deletes. A cycle
+// whose only change was a deletion used to count as unchanged, so it recorded
+// nothing and restoring the latest version brought the file back (#1018).
 func (d *DeltaResult) HasChanges() bool {
-	return d.TotalChanges() > 0
+	return d.TotalChanges() > 0 || len(d.Deleted) > 0
 }
 
 // GetChangedFiles returns all files that need to be uploaded (new + modified)
