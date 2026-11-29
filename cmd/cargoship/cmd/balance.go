@@ -202,19 +202,9 @@ func runRebalancing(ctx context.Context, m *manifest.Manifest, s3Client *s3.Clie
 	// longer references them is stored.
 	if len(result.ObsoleteChunkKeys) > 0 {
 		all, unreadable, lerr := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
-		deletable, held := vacatedChunksToDelete(result.ObsoleteChunkKeys, all, uploadID, prefix)
-		switch {
-		case lerr != nil:
-			deletable = nil
-			_, _ = fmt.Fprintf(os.Stderr, "Warning: could not list the other uploads here (%v); left all %d vacated chunk(s) in place\n",
-				lerr, len(result.ObsoleteChunkKeys))
-		case len(unreadable) > 0:
-			deletable = nil
-			_, _ = fmt.Fprintf(os.Stderr, "Warning: %d upload manifest(s) here could not be read (%s), so another upload may still read the vacated chunks; left all %d in place\n",
-				len(unreadable), unreadableSummary(unreadable), len(result.ObsoleteChunkKeys))
-		case len(held) > 0:
-			_, _ = fmt.Fprintf(os.Stderr, "Warning: upload(s) %s still read some vacated chunks (a compacted version, or one that reuses this upload's data); left %d in place\n",
-				strings.Join(held, ", "), len(result.ObsoleteChunkKeys)-len(deletable))
+		deletable, warning := vacatedChunksToDelete(result.ObsoleteChunkKeys, all, unreadable, lerr, uploadID, prefix)
+		if warning != "" {
+			_, _ = fmt.Fprintf(os.Stderr, "Warning: %s\n", warning)
 		}
 		deleted, errs := pipeline.DeleteObsoleteChunks(ctx, s3Client, bucket, deletable)
 		fmt.Printf("🧹 Deleted %d of %d vacated chunk(s)\n", deleted, len(result.ObsoleteChunkKeys))
@@ -227,16 +217,25 @@ func runRebalancing(ctx context.Context, m *manifest.Manifest, s3Client *s3.Clie
 	return nil
 }
 
-// vacatedChunksToDelete splits the chunk keys a rebalance of upload self
-// vacated into those no other manifest in all (read from readPrefix) names,
-// which are safe to delete, and reports the uploads that still name the rest
-// (#1022). A version that prune compacted names its former ancestors' chunks by
-// key, so deleting a chunk the rebalanced upload no longer needs could still
-// remove data that version reads.
-func vacatedChunksToDelete(keys []string, all []*manifest.Manifest, self, readPrefix string) (deletable, holders []string) {
-	holders = manifest.ReferencingUploads(keys, all, readPrefix, self)
+// vacatedChunksToDelete returns the chunk keys a rebalance of upload self
+// vacated that no other manifest in all (read from readPrefix) names, which are
+// safe to delete, and a warning when it keeps any (#1022). A version that prune
+// compacted names its former ancestors' chunks by key, so deleting a chunk the
+// rebalanced upload no longer needs could still remove data that version reads.
+// all, unreadable and listErr are the listing of the prefix: when it failed, or
+// a manifest could not be read, every vacated chunk stays.
+func vacatedChunksToDelete(keys []string, all []*manifest.Manifest, unreadable []unreadableManifest, listErr error,
+	self, readPrefix string) (deletable []string, warning string) {
+	switch {
+	case listErr != nil:
+		return nil, fmt.Sprintf("could not list the other uploads here (%v); left all %d vacated chunk(s) in place", listErr, len(keys))
+	case len(unreadable) > 0:
+		return nil, fmt.Sprintf("%d upload manifest(s) here could not be read (%s), so another upload may still read "+
+			"the vacated chunks; left all %d in place", len(unreadable), unreadableSummary(unreadable), len(keys))
+	}
+	holders := manifest.ReferencingUploads(keys, all, readPrefix, self)
 	if len(holders) == 0 {
-		return keys, nil
+		return keys, ""
 	}
 	others := make([]*manifest.Manifest, 0, len(all))
 	for _, m := range all {
@@ -244,7 +243,9 @@ func vacatedChunksToDelete(keys []string, all []*manifest.Manifest, self, readPr
 			others = append(others, m)
 		}
 	}
-	return keysNotNamedBy(keys, others, nil, readPrefix), holders
+	deletable = keysNotNamedBy(keys, others, nil, readPrefix)
+	return deletable, fmt.Sprintf("upload(s) %s still read some vacated chunks (a compacted version, or one that "+
+		"reuses this upload's data); left %d in place", strings.Join(holders, ", "), len(keys)-len(deletable))
 }
 
 // inferStorageClass infers storage class from manifest metadata
