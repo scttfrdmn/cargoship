@@ -1,6 +1,7 @@
 package cost
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -47,4 +48,20 @@ func TestBudgetStore_SaveOverwrites(t *testing.T) {
 	_, hasA := got["proj-a"]
 	assert.False(t, hasA, "proj-a should have been overwritten")
 	assert.Equal(t, float64(200), got["proj-b"].MaxBudget)
+}
+
+// TestStoreExists (#1078): callers that gate writes on budgets refuse only when
+// a store exists and can't be loaded, so "exists" must be exact.
+func TestStoreExists(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "budgets.json")
+	t.Setenv(budgetStoreEnvOverride, path)
+
+	assert.False(t, StoreExists(""), "no local file and no s3 spec: no store")
+	assert.True(t, StoreExists("s3://budgets/team"), "a configured s3 store counts")
+	assert.True(t, StoreExists("s3://"), "a configured but invalid s3 spec counts")
+
+	require.NoError(t, os.WriteFile(path, []byte("{not json"), 0o600))
+	assert.True(t, StoreExists(""), "a local file counts, parseable or not")
+	assert.True(t, StoreExists("not-an-s3-spec"), "a non-s3 spec selects the local store")
 }

@@ -231,13 +231,16 @@ Examples:
 			}
 
 			// #629: per-writer cap gate. Build the cost manager once; nil = enforcement
-			// off (either --ignore-budget or the manager couldn't load — fail-open, a
-			// backup shouldn't be blocked because cost tracking is unavailable).
+			// off (--ignore-budget, or no budget store exists). #1078: a budget store
+			// that exists but can't be loaded refuses the run: skipping the gate
+			// silently left every budget unenforced.
 			var costMgr *cost.Manager
 			if !ignoreBudget {
-				if mgr, mErr := loadCostManager(cmd.Context()); mErr == nil {
-					costMgr = mgr
+				mgr, mErr := loadBudgetGate(cmd.Context(), cmd.ErrOrStderr(), "run")
+				if mErr != nil {
+					return mErr
 				}
+				costMgr = mgr
 			}
 			// P1: one manifest-cache store shared by every source; the per-source key keeps
 			// their entries distinct. On by default -- a write-only writer cannot read its own
@@ -441,7 +444,7 @@ Examples:
 		"Shard distribution strategy (round-robin, hash, size, type, directory)")
 	cmd.Flags().IntVar(&compression, "compression-level", 0, "Fixed zstd level (1-22); 0 = content-aware per-chunk selection")
 	cmd.Flags().BoolVar(&trackDeletes, "track-deletes", false, "Record files deleted since the last backup in the manifest")
-	cmd.Flags().BoolVar(&ignoreBudget, "ignore-budget", false, "Skip the per-writer budget/volume cap check (#629)")
+	cmd.Flags().BoolVar(&ignoreBudget, "ignore-budget", false, "Skip the per-writer budget/volume cap check, including the refusal when the budget store can't be loaded (#629, #1078)")
 	cmd.Flags().BoolVar(&noManifestCache, "no-manifest-cache", false,
 		"Disable the local manifest cache. A write-only writer then has no previous manifest to diff against and re-uploads every file each cycle")
 	cmd.Flags().StringVar(&manifestCacheDir, "manifest-cache-dir", "",
