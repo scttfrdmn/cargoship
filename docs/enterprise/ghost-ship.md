@@ -117,7 +117,8 @@ cargoship ghostship init s3://backups/nas --writer-id lab-nas-1 \
 
 By default it makes no AWS calls — attach the emitted `iam-policy.json` to a new IAM
 identity with your own tooling. That policy is the genuine write-only footprint
-(`ghostship iam-policy --write-only` emits it standalone): `s3:PutObject` on the writer's
+(`ghostship iam-policy --write-only` emits it standalone): `s3:PutObject` and
+`s3:PutObjectTagging` (for the lifecycle tag every chunk carries) on the writer's
 own prefix, scoped `s3:ListBucket`, read-only `s3:GetObject` on its config, and
 `kms:GenerateDataKey` **without** `kms:Decrypt`. A compromised writer can neither read
 back, decrypt, nor delete any data. (Trade-off: without read access to its previous

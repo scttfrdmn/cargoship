@@ -52,6 +52,13 @@ type Archive struct {
 	// object and break ranged reads. CompressionType remains a private
 	// x-amz-meta-* annotation, unchanged.
 	ContentEncoding string
+
+	// Tagging, when non-empty, is the object's tag set in URL-encoded form
+	// ("key=value&..."), sent as x-amz-tagging on the PutObject or
+	// CreateMultipartUpload. The pipeline sets lifecycle.ChunkTagging on every
+	// chunk so lifecycle templates can transition chunks and never manifests
+	// (#1077). Left empty, the object is written untagged.
+	Tagging string
 }
 
 // UploadResult contains the result of an S3 upload
@@ -112,6 +119,10 @@ func (t *Transporter) putObjectInput(archive Archive, storageClass types.Storage
 	// chunks (see Archive.ContentEncoding) — CompressionType is NOT used here.
 	if archive.ContentEncoding != "" {
 		input.ContentEncoding = aws.String(archive.ContentEncoding)
+	}
+	// #1077: the caller's tag set (the chunk tag for pipeline chunks).
+	if archive.Tagging != "" {
+		input.Tagging = aws.String(archive.Tagging)
 	}
 
 	// Add KMS encryption if configured

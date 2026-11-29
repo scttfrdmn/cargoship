@@ -17,6 +17,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+
+	"github.com/scttfrdmn/cargoship/pkg/aws/lifecycle"
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 )
 
@@ -311,6 +313,8 @@ func (s *DirectUploaderStage) uploadFile(ctx context.Context, file chunking.File
 			Key:          aws.String(s3Key),
 			Body:         f,
 			StorageClass: s.config.StorageClass,
+			// #1077: a direct object is data, so lifecycle templates tier it too.
+			Tagging: aws.String(lifecycle.ChunkTagging),
 			// #1037: no cargoship-file-path. It held the file's absolute local
 			// path, which nothing reads, and it exposed every name to anyone who
 			// can HeadObject. The manifest records the path.

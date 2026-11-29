@@ -57,12 +57,48 @@ prefix-only rule can't tell them apart. A size threshold doesn't work either: a
 manifest for millions of files can be larger than a small dataset's last chunk.
 Tagging the chunks is the only filter that is exact.
 
-::: warning Untagged chunks don't transition
-Chunks without the `cargoship-object=chunk` tag, such as ones uploaded by
-earlier CargoShip versions, are left in their storage class. To include them,
-add the tag to those chunk objects (keys ending in `.tar` or `.tar.zst` under
-`uploads/<id>/shard-*/`). Don't tag manifests.
+`cargoship upload` (and `sync`, `ghostship run` and shard rebalancing) sets the
+tag on every data object it writes: packed chunks and direct-mode objects. The
+manifest writes never set it. Because each chunk is written with a tag, the
+uploading identity needs `s3:PutObjectTagging` as well as `s3:PutObject` (see
+[AWS setup](/start/aws-setup#minimal-iam-policy)).
+
+### Upgrading: tag archives uploaded before v0.44.0
+
+::: warning Run tag-existing once after upgrading
+Chunks uploaded by CargoShip before v0.44.0 don't carry the tag, so a template
+leaves them in the class they were uploaded in. Run `tag-existing` once for each
+prefix you archived to before v0.44.0:
+
+```bash
+cargoship lifecycle tag-existing s3://my-bucket/backup --dry-run   # see what it would tag
+cargoship lifecycle tag-existing s3://my-bucket/backup
+```
 :::
+
+`tag-existing` reads every upload's manifest under the prefix, decrypting it
+with KMS when it's encrypted. It tags only the chunk and direct-mode objects
+those manifests reference, resolved against the prefix you pass, so it works on
+an archive that has been copied or moved. It never tags a manifest, and it keeps
+any tags an object already has. Objects that already carry the tag are skipped,
+so running it again is safe.
+
+```
+s3://my-bucket/backup: 12 upload(s), 4810 data object(s) referenced
+  tagged:          4810
+  already tagged:  0
+  failed:          0
+```
+
+It exits non-zero if a manifest can't be read or an object can't be tagged,
+after tagging everything else, and lists each failure. `--json` prints the same
+report as JSON. The identity needs `s3:ListBucket`, `s3:GetObject`,
+`s3:GetObjectTagging` and `s3:PutObjectTagging` (plus `kms:Decrypt` for
+encrypted manifests); `--dry-run` needs no write access.
+
+An interrupted upload has only a partial manifest, so `tag-existing` skips it.
+Its chunks are tagged once it has been resumed and completed: run
+`tag-existing` again then.
 
 ### Expiration (compliance-retention)
 

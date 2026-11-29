@@ -58,9 +58,10 @@ func newGhostshipIAMPolicyCmd() *cobra.Command {
 s3://BUCKET/PREFIX. Attach the emitted policy to the IAM user or role that your
 writer runs as — a ghostship agent, or a cron'd 'cargoship sync --writer-id'.
 
-The policy grants only what a writer needs: PutObject/GetObject/AbortMultipartUpload
-scoped to writers/<id>/, plus ListBucket gated to that prefix. It is deliberately
-delete-free and cannot reach another writer's data — a compromised writer can only
+The policy grants only what a writer needs: PutObject/PutObjectTagging/GetObject/
+AbortMultipartUpload scoped to writers/<id>/, plus ListBucket gated to that prefix
+(PutObjectTagging is for the lifecycle tag every chunk is written with). It is
+deliberately delete-free and cannot reach another writer's data — a compromised writer can only
 append to its own subtree, never delete or overwrite backups. With --kms-key-arn it
 also grants kms:GenerateDataKey and kms:Decrypt on that one key (AWS requires both to
 multipart-upload SSE-KMS objects).
@@ -113,7 +114,7 @@ Examples:
 	cmd.Flags().StringVar(&writerID, "writer-id", "", "Writer identity to scope the policy to (writers/<id>/). 'auto' derives a stable per-host id; empty scopes to the base prefix")
 	cmd.Flags().StringVar(&kmsKeyARN, "kms-key-arn", "", "KMS key ARN for encrypted uploads; adds kms:GenerateDataKey (+kms:Decrypt unless --write-only) scoped to that key")
 	cmd.Flags().StringVarP(&output, "output", "o", "", "Write the policy JSON to this file instead of stdout")
-	cmd.Flags().BoolVar(&writeOnly, "write-only", false, "Emit the strict write-only policy: PutObject-only on data (no GetObject/Decrypt); incremental sync degrades to full re-scan each cycle")
+	cmd.Flags().BoolVar(&writeOnly, "write-only", false, "Emit the strict write-only policy: only PutObject and PutObjectTagging on data (no GetObject/Decrypt); incremental sync degrades to full re-scan each cycle")
 	return cmd
 }
 

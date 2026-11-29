@@ -65,6 +65,7 @@ bucket. A minimal policy:
       "Effect": "Allow",
       "Action": [
         "s3:PutObject",
+        "s3:PutObjectTagging",
         "s3:GetObject",
         "s3:DeleteObject",
         "s3:AbortMultipartUpload",
@@ -78,14 +79,18 @@ bucket. A minimal policy:
 
 Large files upload via S3 multipart, which is why the multipart actions are
 included (`s3:PutObject` authorizes create/upload-part; `AbortMultipartUpload`
-lets CargoShip clean up interrupted uploads).
+lets CargoShip clean up interrupted uploads). Every chunk is written with the
+`cargoship-object=chunk` tag that [lifecycle templates](/guides/cost/lifecycle)
+select on, and S3 checks `s3:PutObjectTagging` for a tagged upload: without it,
+uploads fail with `AccessDenied`.
 
 Add these only if you use the matching features:
 
 - **Glacier/Deep Archive restores** — `s3:RestoreObject`.
 - **KMS encryption** — `kms:GenerateDataKey`, `kms:Decrypt` on your key.
 - **Lifecycle policies** — `s3:PutLifecycleConfiguration`,
-  `s3:GetLifecycleConfiguration`.
+  `s3:GetLifecycleConfiguration`, and `s3:GetObjectTagging` for
+  `lifecycle tag-existing`.
 - **Real-time pricing / cost analysis** — `pricing:GetProducts` (and
   `ce:GetCostAndUsage` for some cost reports).
 - **CloudWatch alerts** — `cloudwatch:PutMetricData`.

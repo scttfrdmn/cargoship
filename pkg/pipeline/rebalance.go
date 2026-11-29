@@ -17,6 +17,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/klauspost/compress/zstd"
 
+	"github.com/scttfrdmn/cargoship/pkg/aws/lifecycle"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -671,6 +672,7 @@ func createAndUploadChunk(ctx context.Context, s3Client *s3.Client, bucket strin
 		Body:         bytes.NewReader(compressedData),
 		ContentType:  aws.String("application/x-tar"),
 		StorageClass: storageClass,
+		Tagging:      aws.String(lifecycle.ChunkTagging), // #1077
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to upload chunk to S3: %w", err)

@@ -19,6 +19,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	smithy "github.com/aws/smithy-go"
 	awsconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/lifecycle"
 	s3transport "github.com/scttfrdmn/cargoship/pkg/aws/s3"
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -513,6 +514,7 @@ func (s *S3MultiPrefixUploaderStage) uploadViaTransporter(ctx context.Context, s
 		Size:         atomic.LoadInt64(&job.ArchiveSize),
 		StorageClass: awsconfig.StorageClass(chunkStorageClass(s.config, &job.Chunk)),
 		Metadata:     metadata,
+		Tagging:      lifecycle.ChunkTagging, // #1077: lifecycle templates select chunks by this tag
 	}
 
 	// Upload via transporter.
@@ -590,6 +592,7 @@ func (s *S3MultiPrefixUploaderStage) uploadViaManager(ctx context.Context, s3Key
 		Body:         job.Archive,
 		StorageClass: tmtypes.StorageClass(string(chunkStorageClass(s.config, &job.Chunk))),
 		Metadata:     metadata,
+		Tagging:      aws.String(lifecycle.ChunkTagging), // #1077
 	}
 
 	// Add server-side encryption if configured

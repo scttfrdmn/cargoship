@@ -16,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	awsconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/lifecycle"
 	s3transport "github.com/scttfrdmn/cargoship/pkg/aws/s3"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/observability/tracing"
@@ -374,6 +375,7 @@ func (s *S3UploaderStage) uploadViaTransporter(ctx context.Context, s3Key string
 		Size:         atomic.LoadInt64(&job.ArchiveSize),
 		StorageClass: storageClass,
 		Metadata:     metadata,
+		Tagging:      lifecycle.ChunkTagging, // #1077: lifecycle templates select chunks by this tag
 	}
 
 	// Upload via transporter.
@@ -401,6 +403,7 @@ func (s *S3UploaderStage) uploadViaManager(ctx context.Context, s3Key string, jo
 		Body:         job.Archive,
 		StorageClass: tmtypes.StorageClass(string(storageClass)),
 		Metadata:     metadata,
+		Tagging:      aws.String(lifecycle.ChunkTagging), // #1077
 	}
 
 	// Add server-side encryption if configured

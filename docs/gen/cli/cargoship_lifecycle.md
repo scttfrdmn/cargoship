@@ -14,6 +14,10 @@ bucket in s3://bucket/prefix). Its transitions move only archive chunks, which
 carry the object tag cargoship-object=chunk. Manifests are never transitioned,
 so sync, list, info, verify and restore keep working without a thaw.
 
+Uploads tag their chunks since v0.44.0. For archives uploaded earlier, run
+'cargoship lifecycle tag-existing s3://bucket/prefix' once, or their chunks
+stay in the class they were uploaded in.
+
 The compliance-retention template also DELETES every object under the prefix,
 chunks and manifests, 2,555 days (about 7 years) after it was written. It needs
 a non-empty --prefix.

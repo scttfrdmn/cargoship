@@ -13,9 +13,10 @@ This emits artifacts only — it does not call AWS. Attach the emitted policy to
 IAM identity yourself (or use your own tooling), then fill in and sign the config. The
 writer runs in signed config-over-S3 (pull) mode.
 
-The emitted IAM policy is write-only and delete-free: PutObject on the writer's own
-prefix, ListBucket scoped to it, read-only on its config, and kms:GenerateDataKey (no
-Decrypt). A compromised writer can neither read back, decrypt, nor delete any data.
+The emitted IAM policy is write-only and delete-free: PutObject and PutObjectTagging
+(for the lifecycle chunk tag) on the writer's own prefix, ListBucket scoped to it,
+read-only on its config, and kms:GenerateDataKey (no Decrypt). A compromised writer
+can neither read back, decrypt, nor delete any data.
 
 Example:
   cargoship ghostship config-keygen --out ./keys

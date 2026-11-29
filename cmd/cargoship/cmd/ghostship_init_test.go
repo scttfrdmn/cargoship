@@ -31,8 +31,9 @@ func TestGhostshipInit_GeneratesBundle(t *testing.T) {
 		}
 	}
 
-	// The emitted policy is write-only: WriterObjectAccess is PutObject-only, and there
-	// is no DeleteObject or kms:Decrypt anywhere.
+	// The emitted policy is write-only: WriterObjectAccess is PutObject plus the
+	// PutObjectTagging chunk tags need (#1077), and there is no DeleteObject or
+	// kms:Decrypt anywhere.
 	policyBytes, _ := os.ReadFile(filepath.Join(out, "iam-policy.json"))
 	s := string(policyBytes)
 	for _, forbidden := range []string{"s3:DeleteObject", "kms:Decrypt", "s3:*", "kms:*"} {
@@ -51,8 +52,8 @@ func TestGhostshipInit_GeneratesBundle(t *testing.T) {
 	}
 	for _, st := range doc.Statement {
 		if st.Sid == "WriterObjectAccess" {
-			if len(st.Action) != 1 || st.Action[0] != "s3:PutObject" {
-				t.Errorf("write-only object actions = %v, want [s3:PutObject]", st.Action)
+			if want := []string{"s3:PutObject", "s3:PutObjectTagging"}; strings.Join(st.Action, ",") != strings.Join(want, ",") {
+				t.Errorf("write-only object actions = %v, want %v", st.Action, want)
 			}
 		}
 	}

@@ -8,9 +8,10 @@ Emit the least-privilege AWS IAM policy for one ghostship writer backing up to
 s3://BUCKET/PREFIX. Attach the emitted policy to the IAM user or role that your
 writer runs as — a ghostship agent, or a cron'd 'cargoship sync --writer-id'.
 
-The policy grants only what a writer needs: PutObject/GetObject/AbortMultipartUpload
-scoped to writers/&lt;id&gt;/, plus ListBucket gated to that prefix. It is deliberately
-delete-free and cannot reach another writer's data — a compromised writer can only
+The policy grants only what a writer needs: PutObject/PutObjectTagging/GetObject/
+AbortMultipartUpload scoped to writers/&lt;id&gt;/, plus ListBucket gated to that prefix
+(PutObjectTagging is for the lifecycle tag every chunk is written with). It is
+deliberately delete-free and cannot reach another writer's data — a compromised writer can only
 append to its own subtree, never delete or overwrite backups. With --kms-key-arn it
 also grants kms:GenerateDataKey and kms:Decrypt on that one key (AWS requires both to
 multipart-upload SSE-KMS objects).
@@ -30,7 +31,7 @@ cargoship ghostship iam-policy S3_URL [flags]
   -h, --help                 help for iam-policy
       --kms-key-arn string   KMS key ARN for encrypted uploads; adds kms:GenerateDataKey (+kms:Decrypt unless --write-only) scoped to that key
   -o, --output string        Write the policy JSON to this file instead of stdout
-      --write-only           Emit the strict write-only policy: PutObject-only on data (no GetObject/Decrypt); incremental sync degrades to full re-scan each cycle
+      --write-only           Emit the strict write-only policy: only PutObject and PutObjectTagging on data (no GetObject/Decrypt); incremental sync degrades to full re-scan each cycle
       --writer-id string     Writer identity to scope the policy to (writers/<id>/). 'auto' derives a stable per-host id; empty scopes to the base prefix
 ```
 
