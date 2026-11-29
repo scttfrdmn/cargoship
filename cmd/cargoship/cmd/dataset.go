@@ -112,13 +112,7 @@ datasets and mixed direct/chunked chains are not yet supported.`,
 			}
 
 			prunableObjs := plan.PrunableObjectKeys()
-			var manifestKeys []string
-			for _, m := range plan.Prune {
-				manifestKeys = append(manifestKeys,
-					fmt.Sprintf("%s/uploads/%s/manifest.json.gz", prefix, m.UploadID),
-					fmt.Sprintf("%s/uploads/%s/manifest.json", prefix, m.UploadID),
-				)
-			}
+			manifestKeys := prunedManifestKeys(prefix, plan)
 			deletionKeys := append(append([]string{}, prunableObjs...), manifestKeys...)
 
 			_, _ = fmt.Fprintf(out, "Dataset %s: keep %d newest, prune %d older version(s).\n", datasetID, len(plan.Keep), len(plan.Prune))
@@ -177,6 +171,26 @@ datasets and mixed direct/chunked chains are not yet supported.`,
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Preview what would be pruned without deleting")
 	cmd.Flags().BoolVar(&force, "force", false, "Skip the confirmation prompt")
 	return cmd
+}
+
+// prunedManifestKeys returns the manifest object keys of the pruned versions,
+// minus any key a kept version's effective view references (#1021). Before
+// #1020 a direct upload stored a root-level source file at
+// uploads/<id>/<relpath>, so a file named manifest.json sat at the pruned
+// version's uncompressed-manifest key; a kept version that never changed it
+// still reads it from there, and deleting it made that version unrestorable.
+func prunedManifestKeys(prefix string, plan *manifest.PrunePlan) []string {
+	var keys []string
+	for _, m := range plan.Prune {
+		for _, name := range []string{manifest.ManifestFileNameGZ, manifest.ManifestFileName} {
+			key := fmt.Sprintf("%s/uploads/%s/%s", prefix, m.UploadID, name)
+			if plan.KeepObjectKeys[key] {
+				continue
+			}
+			keys = append(keys, key)
+		}
+	}
+	return keys
 }
 
 // compactVersion rewrites the upload's manifest as a self-contained (full)

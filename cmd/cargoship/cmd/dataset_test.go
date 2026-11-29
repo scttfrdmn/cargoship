@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,5 +66,20 @@ func TestResolveSelector(t *testing.T) {
 	}
 	if _, err := resolveSelector(ctx, all, nil, "ds", "garbage"); err == nil {
 		t.Error("garbage selector should error")
+	}
+}
+
+// TestPrunedManifestKeys pins #1021: a pruned version's manifest keys are
+// deleted unless a kept version references the same key, as a pre-#1020 direct
+// upload's root-level manifest.json does.
+func TestPrunedManifestKeys(t *testing.T) {
+	plan := &manifest.PrunePlan{
+		Prune:          []*manifest.Manifest{{UploadID: "u2"}, {UploadID: "u1"}},
+		KeepObjectKeys: map[string]bool{"ds/uploads/u1/manifest.json": true, "ds/uploads/u3/files/a": true},
+	}
+	got := prunedManifestKeys("ds", plan)
+	want := []string{"ds/uploads/u2/manifest.json.gz", "ds/uploads/u2/manifest.json", "ds/uploads/u1/manifest.json.gz"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("prunedManifestKeys = %v, want %v (u1's manifest.json is a kept version's file)", got, want)
 	}
 }
