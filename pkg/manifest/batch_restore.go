@@ -740,6 +740,10 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 
 	// Group FileEntry pointers by S3 key (one S3 key == one chunk download).
 	chunkMap := make(map[string]*chunkGroup)
+	// Files restored by random access, grouped by the frame that holds them
+	// (#1036), in the order first requested.
+	frameMap := make(map[frameKey]*frameGroup)
+	var frameGroups []*frameGroup
 
 	// #341: every write below goes through this root, so a symlinked component
 	// inside destDir is refused rather than followed.
@@ -795,9 +799,18 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 		}
 		// #436: fetch and decode just this file's frame when the chunk carries a
 		// frame index; otherwise fall through to the whole-chunk group below. A
-		// direct object has no chunk, so tryFrameRestore declines it.
+		// direct object has no chunk, so frameFor declines it. #1036: files that
+		// share a frame share one fetch.
 		chunk := chunkByKey[entry.S3Key]
-		if se.tryFrameRestore(ctx, entry, chunk, root, destDir, stats) {
+		if fr := se.frameFor(entry, chunk); fr != nil {
+			k := frameKey{s3Key: chunk.S3Key, offset: fr.CompressedOffset}
+			g, ok := frameMap[k]
+			if !ok {
+				g = &frameGroup{chunk: chunk, frame: fr}
+				frameMap[k] = g
+				frameGroups = append(frameGroups, g)
+			}
+			g.files = append(g.files, entry)
 			continue
 		}
 		key := entry.S3Key
@@ -820,6 +833,17 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 	}
 	sem := make(chan struct{}, restoreConcurrency)
 	var wg sync.WaitGroup
+	// Frame groups share the pool: each is one ranged GET for its own files.
+	for _, g := range frameGroups {
+		g := g
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			se.restoreFrameGroup(ctx, g, root, destDir, stats)
+		}()
+	}
 	for _, grp := range groups {
 		grp := grp
 		wg.Add(1)
@@ -1434,37 +1458,68 @@ func findFrame(frames []FrameEntry, offset, size int64) *FrameEntry {
 	return nil
 }
 
-// tryFrameRestore restores a single whole file by fetching and decoding only the
-// zstd frame that contains it, instead of downloading the whole chunk (#436). It
-// returns handled=true when it took responsibility for the file (recording a
-// success or a definite failure in stats), and false when the file is not
-// eligible for random access — a non-zstd chunk, a chunk with no frame index, a
-// split-file part (which needs reassembly via the whole-chunk path), or a file
-// no single frame covers — so the caller falls back to the whole-chunk path.
-func (se *SelectiveExtractor) tryFrameRestore(ctx context.Context, entry *FileEntry, chunk *ChunkEntry, root *os.Root, destDir string, stats *RestoreStats) (handled bool) {
+// frameGroup collects the requested files that lie wholly within one frame of
+// a chunk, so the frame is fetched and decoded once for all of them (#1036).
+type frameGroup struct {
+	chunk *ChunkEntry
+	frame *FrameEntry
+	files []*FileEntry
+}
+
+// frameKey identifies one frame of one chunk.
+type frameKey struct {
+	s3Key  string
+	offset int64 // the frame's CompressedOffset
+}
+
+// frameFor returns the frame of chunk that holds all of entry, for restoring
+// it by fetching and decoding only that frame instead of the whole chunk
+// (#436). It returns nil when the file is not eligible for random access — a
+// non-zstd chunk, a chunk with no frame index, a split-file part (which needs
+// reassembly via the whole-chunk path), a duplicate, or a file no single frame
+// covers — and the whole-chunk path restores it instead.
+func (se *SelectiveExtractor) frameFor(entry *FileEntry, chunk *ChunkEntry) *FrameEntry {
 	if chunk == nil || len(chunk.Frames) == 0 || chunkCompression(chunk.S3Key, se.manifest.CompressionType) != "zstd" {
-		return false
+		return nil
 	}
 	if entry.TotalParts > 1 {
-		return false // split part: whole-chunk path reassembles it
+		return nil // split part: whole-chunk path reassembles it
 	}
 	if entry.IsDuplicate {
 		// #970: a duplicate has no offset of its own (its bytes sit at the
 		// original's), so slicing at its ArchiveOffset read the wrong bytes. The
 		// whole-chunk path finds the member by content instead.
-		return false
+		return nil
 	}
-	fr := findFrame(chunk.Frames, entry.ArchiveOffset, entry.Size)
-	if fr == nil {
-		return false
-	}
+	return findFrame(chunk.Frames, entry.ArchiveOffset, entry.Size)
+}
 
-	comp, partial, err := se.downloadChunkRange(ctx, entry.S3Key, fr.CompressedOffset, fr.CompressedSize)
-	if err != nil {
-		se.noteFailure(stats, 1, fmt.Errorf("%s: %w", entry.Path, err))
-		return true
+// frameGroupLabel names a frame group's files in an error: the first, and how
+// many more.
+func frameGroupLabel(files []*FileEntry) string {
+	if len(files) == 1 {
+		return files[0].Path
 	}
-	stats.ChunksDownloaded++
+	return fmt.Sprintf("%s and %d more file(s) in its frame", files[0].Path, len(files)-1)
+}
+
+// restoreFrameGroup restores a frame group's files by fetching and decoding
+// their frame once (#436, #1036), recording each success or failure in stats.
+// Safe to call concurrently across distinct groups.
+//
+// It used to run once per file, so N small files sharing a frame fetched and
+// decoded that frame N times: 1500 8 KiB files fetched 10.2 GB for 12 MB.
+func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGroup, root *os.Root, destDir string, stats *RestoreStats) {
+	fr, key := g.frame, g.chunk.S3Key
+	all := int64(len(g.files))
+	label := frameGroupLabel(g.files)
+
+	comp, partial, err := se.downloadChunkRange(ctx, key, fr.CompressedOffset, fr.CompressedSize)
+	if err != nil {
+		se.noteFailure(stats, all, fmt.Errorf("%s: %w", label, err))
+		return
+	}
+	atomic.AddInt64(&stats.ChunksDownloaded, 1)
 
 	// #439: when the frame carries a content checksum, verify the fetched
 	// compressed bytes before decoding — the strong per-range witness that
@@ -1473,20 +1528,20 @@ func (se *SelectiveExtractor) tryFrameRestore(ctx context.Context, entry *FileEn
 	if partial && fr.Checksum != "" {
 		if !canRecomputeChecksum(se.manifest.ChecksumAlgorithm) {
 			// CSH-SEC-005: unverifiable frame witness, fail closed
-			se.noteFailure(stats, 1, fmt.Errorf("%s: frame checksum algorithm %q cannot be verified", entry.Path, se.manifest.ChecksumAlgorithm))
-			return true
+			se.noteFailure(stats, all, fmt.Errorf("%s: frame checksum algorithm %q cannot be verified", label, se.manifest.ChecksumAlgorithm))
+			return
 		}
 		got := sha256.Sum256(comp)
 		if hex.EncodeToString(got[:]) != fr.Checksum {
-			se.noteFailure(stats, 1, fmt.Errorf("%s: frame checksum mismatch in %s", entry.Path, entry.S3Key))
-			return true
+			se.noteFailure(stats, all, fmt.Errorf("%s: frame checksum mismatch in %s", label, key))
+			return
 		}
 	}
 
 	raw, err := decodeZstdFrame(comp)
 	if err != nil {
-		se.noteFailure(stats, 1, fmt.Errorf("%s: %w", entry.Path, err))
-		return true
+		se.noteFailure(stats, all, fmt.Errorf("%s: %w", label, err))
+		return
 	}
 	// The decoded bytes start at fr.UncompressedOffset when the Range was honored;
 	// if the backend ignored it and returned the whole object, they start at 0.
@@ -1494,10 +1549,23 @@ func (se *SelectiveExtractor) tryFrameRestore(ctx context.Context, entry *FileEn
 	if partial {
 		decodedStart = fr.UncompressedOffset
 	}
+	for _, entry := range g.files {
+		n, err := se.writeFrameFile(raw, decodedStart, entry, root, destDir)
+		if err != nil {
+			se.noteFailure(stats, 1, err)
+			continue
+		}
+		atomic.AddInt64(&stats.Restored, 1)
+		atomic.AddInt64(&stats.Bytes, n)
+	}
+}
+
+// writeFrameFile writes entry from raw, decoded tar bytes that start at offset
+// decodedStart of its chunk's tar stream, and returns the bytes written.
+func (se *SelectiveExtractor) writeFrameFile(raw []byte, decodedStart int64, entry *FileEntry, root *os.Root, destDir string) (int64, error) {
 	sliceStart := entry.ArchiveOffset - decodedStart
 	if sliceStart < 0 || sliceStart+entry.Size > int64(len(raw)) {
-		se.noteFailure(stats, 1, fmt.Errorf("%s: not within its frame in %s (truncated or mismatched chunk)", entry.Path, entry.S3Key))
-		return true
+		return 0, fmt.Errorf("%s: not within its frame in %s (truncated or mismatched chunk)", entry.Path, entry.S3Key)
 	}
 	// #910: bound the slice by the tar header too. Archives written before #910
 	// recorded the scan-time size for a file that changed before archiving, so the
@@ -1506,9 +1574,8 @@ func (se *SelectiveExtractor) tryFrameRestore(ctx context.Context, entry *FileEn
 	// before ArchiveOffset; when it's in this frame, its size must agree.
 	hdr, hdrOK := tarHeaderBefore(raw, sliceStart)
 	if hdrOK && hdr.Size != 0 && hdr.Size != entry.Size {
-		se.noteFailure(stats, 1, fmt.Errorf("%s: the archive holds %d bytes but the manifest records %d "+
-			"(the file changed while it was being uploaded)", entry.Path, hdr.Size, entry.Size))
-		return true
+		return 0, fmt.Errorf("%s: the archive holds %d bytes but the manifest records %d "+
+			"(the file changed while it was being uploaded)", entry.Path, hdr.Size, entry.Size)
 	}
 	// #974: the same header carries the archived mode. When it lies in an
 	// earlier frame, restoreMode falls back as for a direct object.
@@ -1522,32 +1589,25 @@ func (se *SelectiveExtractor) tryFrameRestore(ctx context.Context, entry *FileEn
 	// recorded checksum. No algorithm pre-gate: checksumMismatch fails closed on
 	// an unverifiable algorithm (CSH-SEC-005).
 	if se.checksumMismatch(entry, content) {
-		se.noteFailure(stats, 1, fmt.Errorf("checksum mismatch for %s: stored data does not match manifest", entry.Path))
-		return true
+		return 0, fmt.Errorf("checksum mismatch for %s: stored data does not match manifest", entry.Path)
 	}
 
 	outPath, err := se.restorePath(destDir, entry.Path)
 	if err != nil {
-		se.noteFailure(stats, 1, fmt.Errorf("%s: %w", entry.Path, err))
-		return true
+		return 0, fmt.Errorf("%s: %w", entry.Path, err)
 	}
 	rel, err := destRelPath(destDir, outPath)
 	if err != nil {
-		se.noteFailure(stats, 1, fmt.Errorf("%s: %w", entry.Path, err))
-		return true
+		return 0, fmt.Errorf("%s: %w", entry.Path, err)
 	}
 	if err := prepareParents(root, rel); err != nil {
-		se.noteFailure(stats, 1, fmt.Errorf("%s: %w", entry.Path, err))
-		return true
+		return 0, fmt.Errorf("%s: %w", entry.Path, err)
 	}
 	if err := writeContained(root, rel, content, restoreMode(root, rel, hdrMode)); err != nil {
-		se.noteFailure(stats, 1, fmt.Errorf("%s: %w", entry.Path, err))
-		return true
+		return 0, fmt.Errorf("%s: %w", entry.Path, err)
 	}
 	restoreModTime(root, rel, entry.ModTime)
-	stats.Restored++
-	stats.Bytes += int64(len(content))
-	return true
+	return int64(len(content)), nil
 }
 
 // tarHeaderSizeBefore parses the tar header block that ends at dataStart in raw
