@@ -20,6 +20,7 @@ type deletionOnlyVersion struct {
 	deleted                []string
 	datasetID              string
 	versionOrdinal         int
+	enc                    syncEncryption // #990: as the pipeline would store it
 }
 
 // writeDeletionOnlyVersion records a version that stores no files and tombstones
@@ -44,8 +45,14 @@ func writeDeletionOnlyVersion(ctx context.Context, client *s3.Client, v deletion
 	b.SetDeletedPaths(v.deleted)
 	b.SetDatasetInfo(v.datasetID, v.versionOrdinal)
 	b.SetWriterID(v.writerID)
+	// #990: SSE-KMS under the data key, and envelope-encrypted when the sync
+	// encrypts its manifests, like every other version of the dataset.
+	b.SetEncryption(v.enc.kmsKeyID, v.enc.encryptManifest)
 	m := b.Finalize()
-	if err := m.UploadToS3(ctx, client, true); err != nil {
+	if v.enc.encryptManifest {
+		m.Encryption.ManifestKMSKeyID = v.enc.kmsKeyID
+	}
+	if err := m.UploadToS3WithEncryption(ctx, client, v.enc.manifestKMS(), true); err != nil {
 		return nil, fmt.Errorf("record deletions: %w", err)
 	}
 	return m, nil

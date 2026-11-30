@@ -128,10 +128,11 @@ func TestWriterIAMPolicy(t *testing.T) {
 		}
 	})
 
-	t.Run("write-only omits GetObject-on-data and Decrypt (#613)", func(t *testing.T) {
+	t.Run("write-only omits GetObject-on-data and direct Decrypt (#613, #990)", func(t *testing.T) {
+		const key = "arn:aws:kms:us-west-2:111122223333:key/abcd"
 		out, err := WriterIAMPolicy(WriterPolicyOptions{
 			Bucket: bucket, DataPrefix: "backups/writers/w1", ControlPrefix: "backups/fleet/w1",
-			KMSKeyARN: "arn:aws:kms:us-west-2:111122223333:key/abcd", WriteOnly: true,
+			KMSKeyARN: key, WriteOnly: true,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -140,9 +141,10 @@ func TestWriterIAMPolicy(t *testing.T) {
 
 		var doc struct {
 			Statement []struct {
-				Sid      string
-				Action   []string
-				Resource string
+				Sid       string
+				Action    []string
+				Resource  string
+				Condition map[string]map[string][]string
 			}
 		}
 		if err := json.Unmarshal([]byte(out), &doc); err != nil {
@@ -151,6 +153,16 @@ func TestWriterIAMPolicy(t *testing.T) {
 		byid := map[string][]string{}
 		for _, s := range doc.Statement {
 			byid[s.Sid] = s.Action
+			// #990: SSE-KMS multipart needs kms:Decrypt. It may only be granted
+			// through S3, never for the writer to call KMS itself.
+			if hasAll(s.Action, "kms:Decrypt") {
+				if s.Resource != key {
+					t.Errorf("%s: kms:Decrypt on %q, want only the fleet key", s.Sid, s.Resource)
+				}
+				if got := s.Condition["StringLike"]["kms:ViaService"]; len(got) != 1 || got[0] != "s3.*.amazonaws.com" {
+					t.Errorf("%s: write-only kms:Decrypt must be conditioned on kms:ViaService s3, got %v", s.Sid, s.Condition)
+				}
+			}
 		}
 		// Data object statement is PutObject, plus the PutObjectTagging the
 		// opt-in chunk tag needs (#1077). Nothing that reads or deletes.
@@ -162,12 +174,13 @@ func TestWriterIAMPolicy(t *testing.T) {
 			hasAll(byid["WriterObjectAccess"], "s3:GetObject") {
 			t.Error("write-only must not grant GetObject on the data prefix")
 		}
-		// KMS is GenerateDataKey-only (no Decrypt).
+		// GenerateDataKey for direct use (manifest envelope encryption) ...
 		if got := byid["WriterKMS"]; len(got) != 1 || got[0] != "kms:GenerateDataKey" {
 			t.Errorf("write-only KMS actions = %v, want [kms:GenerateDataKey]", got)
 		}
-		if strings.Contains(out, "kms:Decrypt") {
-			t.Errorf("write-only policy must not grant kms:Decrypt:\n%s", out)
+		// ... and Decrypt through S3, or every SSE-KMS multipart upload is denied.
+		if got := byid["WriterKMSDecryptViaS3"]; len(got) != 1 || got[0] != "kms:Decrypt" {
+			t.Errorf("write-only KMS-via-S3 actions = %v, want [kms:Decrypt]", got)
 		}
 		// Config read is still present (GetObject on the control prefix).
 		if got := byid["WriterConfigRead"]; len(got) != 1 || got[0] != "s3:GetObject" {

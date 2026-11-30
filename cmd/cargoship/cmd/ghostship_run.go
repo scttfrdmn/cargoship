@@ -38,7 +38,9 @@ func newGhostshipRunCmd() *cobra.Command {
 		compression   int
 		trackDeletes  bool
 		ignoreBudget  bool
-		tagChunks     bool // #1077: opt-in lifecycle tag
+		tagChunks     bool   // #1077: opt-in lifecycle tag
+		kmsKeyID      string // #990
+		encryptMan    bool   // #990
 
 		noManifestCache  bool
 		manifestCacheDir string
@@ -81,10 +83,13 @@ Examples:
 			if err := pipeline.ValidateShardStrategy(shardStrategy); err != nil {
 				return err
 			}
+			if encryptMan && kmsKeyID == "" && configURL == "" && configPath == "" {
+				return fmt.Errorf("%w: --encrypt-manifest requires --kms-key-id to be set", ErrUsage)
+			}
 			d := runDefaults{
 				region: region, storageClass: storageClass, shardCount: shardCount,
 				shardStrategy: shardStrategy, compression: compression, trackDeletes: trackDeletes,
-				tagChunks: tagChunks,
+				tagChunks: tagChunks, kmsKeyID: kmsKeyID, encryptManifest: encryptMan,
 			}
 
 			var (
@@ -233,7 +238,7 @@ Examples:
 					bucket: bucket, prefix: pipeline.WriterPrefix(prefix, writerID), sourcePath: sourceDir,
 					region: region, writerID: writerID, projectID: writerID, storageClass: storageClass, shardCount: shardCount,
 					shardStrategy: shardStrategy, compressionLevel: compression, trackDeletes: trackDeletes,
-					tagChunks: tagChunks,
+					tagChunks: tagChunks, enc: syncEncryption{kmsKeyID: kmsKeyID, encryptManifest: encryptMan},
 				}}
 			}
 
@@ -274,6 +279,9 @@ Examples:
 					srcs[i].s3Client = s3Client
 					srcs[i].costMgr = costMgr
 					srcs[i].manifestCache = mcStore
+					// #990: encrypts this source's manifests and decrypts an encrypted
+					// predecessor. Building it makes no request.
+					srcs[i].enc.kmsClient = newKMSClient(awsCfg, s3Client, srcs[i].bucket)
 				}
 			}
 			attachClients(sources)
@@ -452,7 +460,13 @@ Examples:
 	cmd.Flags().BoolVar(&once, "once", false, "Run a single cycle and exit (for cron / testing)")
 	cmd.Flags().StringVar(&flagWriterID, "writer-id", "", "Writer identity for fleet isolation (writers/<id>/). 'auto' derives a stable per-host id; overrides the config")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
-	cmd.Flags().StringVar(&storageClass, "storage-class", "STANDARD", "Default S3 storage class (per-source storage_class in config overrides)")
+	cmd.Flags().StringVar(&storageClass, "storage-class", "STANDARD",
+		"Default S3 storage class (a config's s3_config.storage_class, then per-source storage_class, override)")
+	// #990: a config's s3_config.kms_key_id / encrypt_manifest set the same.
+	cmd.Flags().StringVar(&kmsKeyID, "kms-key-id", "",
+		"AWS KMS key ID or ARN: data and manifests stored with SSE-KMS (a config's s3_config.kms_key_id sets it too; the two must agree)")
+	cmd.Flags().BoolVar(&encryptMan, "encrypt-manifest", false,
+		"Encrypt manifests with KMS envelope encryption (needs a KMS key); a config's encrypt_manifest: true also turns it on")
 	cmd.Flags().BoolVar(&tagChunks, "tag-chunks", false, tagChunksFlagHelp+"; a config's tag_chunks: true also turns it on") // #1077
 	cmd.Flags().IntVar(&shardCount, "shard-count", 10, "Number of shards for parallel uploads (1-100)")
 	cmd.Flags().StringVar(&shardStrategy, "shard-strategy", pipeline.ShardStrategyRoundRobin,
@@ -477,14 +491,39 @@ type runDefaults struct {
 	compression   int
 	trackDeletes  bool
 	tagChunks     bool // #1077: --tag-chunks; a config's tag_chunks also turns it on
+	// #990: --kms-key-id and --encrypt-manifest. A config's s3_config.kms_key_id
+	// sets the key too (the two must agree), and encrypt_manifest turns it on.
+	kmsKeyID        string
+	encryptManifest bool
+}
+
+// runEncryption resolves a config run's encryption from the signed config and
+// the flags (#990). The config's s3_config.kms_key_id used to be validated and
+// never applied, so fleet data was stored under the bucket's default
+// encryption whatever the config said.
+func runEncryption(cfg *launch.GhostShipConfig, d runDefaults) (syncEncryption, error) {
+	key := strings.TrimSpace(cfg.S3Config.KMSKeyID)
+	switch {
+	case key == "":
+		key = d.kmsKeyID
+	case d.kmsKeyID != "" && d.kmsKeyID != key:
+		return syncEncryption{}, fmt.Errorf("%w: --kms-key-id %s disagrees with the config's s3_config.kms_key_id %s",
+			ErrUsage, d.kmsKeyID, key)
+	}
+	enc := syncEncryption{kmsKeyID: key, encryptManifest: d.encryptManifest || cfg.EncryptManifest}
+	if enc.encryptManifest && key == "" {
+		return syncEncryption{}, fmt.Errorf("%w: encrypt_manifest needs a KMS key (s3_config.kms_key_id or --kms-key-id)", ErrUsage)
+	}
+	return enc, nil
 }
 
 // buildRunPlan turns a ghostship config into the per-source sync params for the
 // daemon loop (#604), pure and S3-free. Writer-id precedence: flagWriterID >
 // cfg.WriterID > cfg.ID > CARGOSHIP_WRITER_ID env. Each watch path becomes one
-// writer-scoped source under writers/<id>/ at the bucket root; per-source
-// storage_class overrides the run default. Returns a warning when archival_rules
-// are present (ignored in sync mode).
+// writer-scoped source under writers/<id>/ at the bucket root. Storage class:
+// per-source storage_class, else s3_config.storage_class, else the run default.
+// Encryption comes from runEncryption (#990). Returns a warning when
+// archival_rules are present (ignored in sync mode).
 func buildRunPlan(cfg *launch.GhostShipConfig, flagWriterID string, d runDefaults) (writerID string, sources []syncRunParams, warnings []string, err error) {
 	switch {
 	case flagWriterID != "":
@@ -499,10 +538,19 @@ func buildRunPlan(cfg *launch.GhostShipConfig, flagWriterID string, d runDefault
 	if err != nil {
 		return "", nil, nil, fmt.Errorf("resolve writer id: %w", err)
 	}
+	enc, err := runEncryption(cfg, d)
+	if err != nil {
+		return "", nil, nil, err
+	}
 
 	prefix := pipeline.WriterPrefix("", writerID)
 	for _, wp := range cfg.WatchPaths {
+		// #990: s3_config.storage_class is the config's box-wide default. It was
+		// validated and never applied.
 		sc := d.storageClass
+		if cfg.S3Config.StorageClass != "" {
+			sc = string(cfg.S3Config.StorageClass)
+		}
 		if wp.StorageClass != "" {
 			sc = wp.StorageClass
 		}
@@ -524,6 +572,7 @@ func buildRunPlan(cfg *launch.GhostShipConfig, flagWriterID string, d runDefault
 			// validated, and silently ignored — an operator could sign exclusions and the
 			// agent would back everything up anyway.
 			excludePatterns: wp.ExcludePatterns,
+			enc:             enc, // #990; attachClients adds the KMS client
 		})
 	}
 	if len(cfg.ArchivalRules) > 0 {

@@ -15,8 +15,10 @@ writer runs in signed config-over-S3 (pull) mode.
 
 The emitted IAM policy is write-only and delete-free: PutObject and PutObjectTagging
 (used only with tag_chunks) on the writer's own prefix, ListBucket scoped to it,
-read-only on its config, and kms:GenerateDataKey (no Decrypt). A compromised writer
-can neither read back, decrypt, nor delete any data.
+read-only on its config and, with --kms-key-arn, kms:GenerateDataKey plus kms:Decrypt
+only through S3 (SSE-KMS multipart uploads need it). A compromised writer can neither
+read back, decrypt, nor delete any data. --kms-key-arn also sets the config's
+s3_config.kms_key_id, so the agent stores data and manifests SSE-KMS under that key.
 
 Example:
   cargoship ghostship config-keygen --out ./keys
@@ -33,7 +35,7 @@ cargoship ghostship init S3_URL [flags]
 ```
   -h, --help                 help for init
       --image string         Container image to run in the emitted compose file (default "ghcr.io/scttfrdmn/cargoship:<this binary's version>")
-      --kms-key-arn string   Fleet KMS key ARN; adds kms:GenerateDataKey (write-only, no Decrypt) scoped to that key
+      --kms-key-arn string   Fleet KMS key ARN: the config's s3_config.kms_key_id, and kms:GenerateDataKey plus kms:Decrypt only through S3, scoped to that key
       --mint                 Provision the IAM identity live (create user + write-only policy + access key) and write credentials into the bundle; requires iam:Create* on the caller
       --out string           Directory to write the bundle into (default ./<writer-id>)
       --profile string       AWS profile to use for --mint

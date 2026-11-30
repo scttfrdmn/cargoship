@@ -7,11 +7,13 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/encryption"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
@@ -32,6 +34,8 @@ func NewSyncCmd() *cobra.Command {
 		quiet            bool
 		writerID         string
 		tagChunks        bool
+		kmsKeyID         string // #990
+		encryptManifest  bool   // #990
 	)
 
 	cmd := &cobra.Command{
@@ -67,6 +71,13 @@ Examples:
 
   # Force full sync (ignore previous manifest)
   cargoship sync /data s3://my-bucket/backups --force
+
+  # Store data and manifests under a KMS key, with the manifest envelope-encrypted
+  cargoship sync /data s3://my-bucket/backups --kms-key-id alias/backups --encrypt-manifest
+
+Once a dataset is encrypted, a sync without the same options is refused rather
+than writing its next version under weaker encryption; --force starts a new full
+version instead.
 `,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -88,6 +99,10 @@ Examples:
 			// panicked building the manifest (makeslice), and 0 silently became 8.
 			if shardCount < 1 || shardCount > 100 {
 				return fmt.Errorf("%w: --shard-count must be 1-100, got %d", ErrUsage, shardCount)
+			}
+			// #990: as in upload (#163).
+			if encryptManifest && kmsKeyID == "" {
+				return fmt.Errorf("%w: --encrypt-manifest requires --kms-key-id to be set", ErrUsage)
 			}
 
 			ctx := context.Background()
@@ -151,20 +166,18 @@ Examples:
 			}
 
 			s3Client := newS3Client(cfg)
+			// #990: the KMS client decrypts an encrypted predecessor's manifest and
+			// encrypts this version's. Building it makes no request. In the bucket's
+			// region, with the S3 client (#986).
+			kmsClient := newKMSClient(cfg, s3Client, bucket)
+			store := syncManifestStore{s3: s3Client, kms: kmsClient, bucket: bucket, prefix: prefix}
 
 			// Step 1: Try to download previous manifest (if exists and not forced)
 			var previousManifest *manifest.Manifest
 			var syncType string
 
-			// #691: the newest manifest lists only its own increment, so the delta must be
-			// computed against the chain-resolved dataset. Without this, the cycle after
-			// any incremental sync sees previously-stored files as New and re-uploads the
-			// whole source. Same fetcher the dataset-version resolution uses.
-			syncDatasetFetch := func(fctx context.Context, id string) (*manifest.Manifest, error) {
-				return manifest.DownloadFromS3(fctx, s3Client, bucket, prefix, id)
-			}
 			if !force {
-				previousManifest, err = resolveSyncPredecessor(ctx, s3Client, bucket, prefix, absPath, syncDatasetFetch)
+				previousManifest, err = resolveSyncPredecessor(ctx, store, absPath)
 				switch {
 				case errors.Is(err, errNoPreviousManifest):
 					// S3 was read and holds nothing usable for this source: the first sync.
@@ -183,6 +196,10 @@ Examples:
 					// chain.
 					return previousManifestReadError(bucket, prefix, err)
 				default:
+					// #990: don't quietly write the next version under weaker encryption.
+					if err := refuseEncryptionDowngrade(previousManifest, kmsKeyID, encryptManifest); err != nil {
+						return err
+					}
 					if !quiet {
 						fmt.Printf("✅ Found previous manifest: %s (%d files, %s)\n",
 							previousManifest.UploadID,
@@ -270,12 +287,13 @@ Examples:
 
 			// #1018: only deletions. Record them as a version of their own; the
 			// pipeline can't, because an empty include list uploads everything.
+			enc := syncEncryption{kmsKeyID: kmsKeyID, encryptManifest: encryptManifest, kmsClient: kmsClient} // #990
 			if len(changedFiles) == 0 && previousManifest != nil {
-				datasetID, versionOrdinal := manifest.NextVersion(ctx, previousManifest, syncDatasetFetch)
+				datasetID, versionOrdinal := manifest.NextVersion(ctx, previousManifest, store.fetcherFor(previousManifest))
 				m, err := writeDeletionOnlyVersion(ctx, s3Client, deletionOnlyVersion{
 					bucket: bucket, prefix: prefix, region: cargoconfig.ClientBucketRegion(s3Client, bucket), sourcePath: absPath, writerID: resolvedWriterID,
 					previousUploadID: previousManifest.UploadID, deleted: delta.Deleted,
-					datasetID: datasetID, versionOrdinal: versionOrdinal,
+					datasetID: datasetID, versionOrdinal: versionOrdinal, enc: enc,
 				})
 				if err != nil {
 					return fmt.Errorf("sync failed: %w", err)
@@ -307,7 +325,7 @@ Examples:
 			// #521: inherit the dataset chain identity from the predecessor so every
 			// version shares one DatasetID; a first sync (no predecessor) leaves it
 			// empty and the pipeline starts a new dataset (this upload = root, v1).
-			datasetID, versionOrdinal := manifest.NextVersion(ctx, previousManifest, syncDatasetFetch)
+			datasetID, versionOrdinal := manifest.NextVersion(ctx, previousManifest, store.fetcherFor(previousManifest))
 
 			pipelineConfig := newSyncPipelineConfig(syncPipelineParams{
 				bucket:           bucket,
@@ -328,6 +346,7 @@ Examples:
 				datasetID:        datasetID,      // #521
 				versionOrdinal:   versionOrdinal, // #521
 				s3Client:         s3Client,
+				enc:              enc, // #990
 			})
 			// Issue #30: AI file-type detection, if configured.
 			pipelineConfig.MagikaConfig = magikaConfigFromViper()
@@ -373,6 +392,10 @@ Examples:
 
 	cmd.Flags().StringVar(&storageClass, "storage-class", "STANDARD", "S3 storage class (STANDARD, GLACIER_IR, DEEP_ARCHIVE)")
 	cmd.Flags().BoolVar(&tagChunks, "tag-chunks", false, tagChunksFlagHelp) // #1077: opt-in
+	// #990: the same encryption options as upload.
+	cmd.Flags().StringVar(&kmsKeyID, "kms-key-id", "", "AWS KMS key ID or ARN for encryption (data and manifests stored with SSE-KMS)")
+	cmd.Flags().BoolVar(&encryptManifest, "encrypt-manifest", false,
+		"Encrypt the manifest with KMS envelope encryption (requires --kms-key-id); every file is then packed into chunks")
 	cmd.Flags().IntVar(&shardCount, "shard-count", 10, "Number of shards for parallel uploads (1-100)")
 	// #316: same wording as upload's flags, which these now share behavior with.
 	cmd.Flags().StringVar(&shardStrategy, "shard-strategy", pipeline.ShardStrategyRoundRobin,
@@ -424,6 +447,63 @@ type syncPipelineParams struct {
 	datasetID      string // #521: inherited dataset chain identity ("" = new dataset)
 	versionOrdinal int    // #521: this version's position in the chain
 	s3Client       *s3.Client
+	enc            syncEncryption // #990
+}
+
+// syncEncryption is how a sync stores a version (#990): data objects SSE-KMS
+// under kmsKeyID ("" = the bucket default), and with encryptManifest the
+// manifest envelope-encrypted under the same key. kmsClient encrypts that
+// manifest.
+type syncEncryption struct {
+	kmsKeyID        string
+	encryptManifest bool
+	kmsClient       *kms.Client
+}
+
+// apply sets the encryption fields of cfg, through the same KMSKeyID path
+// upload uses (#946), so every data object and manifest gets SSE-KMS.
+func (e syncEncryption) apply(cfg *pipeline.PipelineConfig) {
+	cfg.KMSKeyID = e.kmsKeyID
+	cfg.EncryptManifest = e.encryptManifest
+	if e.kmsClient != nil {
+		cfg.KMSClient = e.kmsClient
+	}
+	// #1037: the direct fast path names each object after its file, which an
+	// encrypted manifest exists to hide.
+	if e.encryptManifest {
+		pipeline.RequireChunkedUpload(cfg)
+	}
+}
+
+// manifestKMS returns the KMS client as an encryption.KMSClient: a nil
+// interface when there is none, never a typed nil.
+func (e syncEncryption) manifestKMS() encryption.KMSClient {
+	if e.kmsClient == nil {
+		return nil
+	}
+	return e.kmsClient
+}
+
+// refuseEncryptionDowngrade fails a sync that would write the next version of
+// an encrypted dataset with weaker encryption than prev's: under the bucket's
+// default encryption, or with a plaintext manifest listing the changed files
+// (#990). A different key is allowed (rotation). --force starts a new full
+// version instead, which is how to drop encryption deliberately.
+func refuseEncryptionDowngrade(prev *manifest.Manifest, kmsKeyID string, encryptManifest bool) error {
+	if prev == nil || prev.Encryption == nil {
+		return nil
+	}
+	if prev.Encryption.DataKMSKeyID != "" && kmsKeyID == "" {
+		return fmt.Errorf("%w: the previous version (upload %s) stored its data under KMS key %s; "+
+			"pass --kms-key-id to keep encrypting this dataset, or --force to start a new full version without it",
+			ErrUsage, prev.UploadID, prev.Encryption.DataKMSKeyID)
+	}
+	if prev.Encryption.ManifestEncrypted && !encryptManifest {
+		return fmt.Errorf("%w: the previous version (upload %s) has an encrypted manifest; "+
+			"pass --encrypt-manifest to keep its file names encrypted, or --force to start a new full version without it",
+			ErrUsage, prev.UploadID)
+	}
+	return nil
 }
 
 // newSyncPipelineConfig builds the pipeline config for `cargoship sync`.
@@ -475,6 +555,10 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	// #521: dataset-versioning identity, inherited from the predecessor.
 	cfg.DatasetID = p.datasetID
 	cfg.VersionOrdinal = p.versionOrdinal
+
+	// #990: sync used to set no KMS field, so every sync and ghostship version
+	// was stored under the bucket's default encryption.
+	p.enc.apply(cfg)
 	return cfg
 }
 
@@ -482,13 +566,40 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 // It is the only outcome that makes a sync a first, full sync (#992).
 var errNoPreviousManifest = errors.New("no previous manifest for this source")
 
+// syncManifestStore is where a sync's versions live: bucket/prefix, already
+// writer-folded and normalized.
+type syncManifestStore struct {
+	s3     *s3.Client
+	kms    *kms.Client // decrypts encrypted manifests (#990); nil = none available
+	bucket string
+	prefix string
+}
+
+func (s syncManifestStore) kmsClient() encryption.KMSClient {
+	return syncEncryption{kmsClient: s.kms}.manifestKMS()
+}
+
+// fetcherFor returns the chain fetcher for the dataset whose newest version is
+// head. A dataset with an encrypted manifest is read with decryption (#990);
+// any other with the plaintext read, since the decrypting one tries the
+// encrypted names first and so costs extra requests for every version.
+func (s syncManifestStore) fetcherFor(head *manifest.Manifest) manifest.ChainFetcher {
+	if head != nil && head.Encryption != nil && head.Encryption.ManifestEncrypted {
+		return func(ctx context.Context, id string) (*manifest.Manifest, error) {
+			return manifest.DownloadFromS3WithDecryption(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix, id)
+		}
+	}
+	return func(ctx context.Context, id string) (*manifest.Manifest, error) {
+		return manifest.DownloadFromS3(ctx, s.s3, s.bucket, s.prefix, id)
+	}
+}
+
 // downloadLatestManifest attempts to download the latest manifest for a source path (Issue #148)
 // Uses the new FindLatestManifestForSource function to search all manifests.
 // It returns errNoPreviousManifest when none exists; any other error means the
-// previous state couldn't be read.
-func downloadLatestManifest(ctx context.Context, s3Client *s3.Client, bucket, prefix, sourcePath string) (*manifest.Manifest, error) {
-	// Use FindLatestManifestForSource to search through all manifests
-	m, err := manifest.FindLatestManifestForSource(ctx, s3Client, bucket, prefix, sourcePath)
+// previous state couldn't be read. Encrypted manifests are read too (#990).
+func downloadLatestManifest(ctx context.Context, s syncManifestStore, sourcePath string) (*manifest.Manifest, error) {
+	m, err := manifest.FindLatestManifestForSourceWithDecryption(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix, sourcePath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find latest manifest: %w", err)
 	}
@@ -505,15 +616,14 @@ func downloadLatestManifest(ctx context.Context, s3Client *s3.Client, bucket, pr
 // errNoPreviousManifest when nothing is stored yet. A chain that can't be
 // resolved is an error of its own, never errNoPreviousManifest, even when the
 // missing ancestor reads as NoSuchKey.
-func resolveSyncPredecessor(ctx context.Context, s3Client *s3.Client, bucket, prefix, sourcePath string,
-	fetch manifest.ChainFetcher) (*manifest.Manifest, error) {
-	latest, err := downloadLatestManifest(ctx, s3Client, bucket, prefix, sourcePath)
+func resolveSyncPredecessor(ctx context.Context, s syncManifestStore, sourcePath string) (*manifest.Manifest, error) {
+	latest, err := downloadLatestManifest(ctx, s, sourcePath)
 	if err != nil {
 		return nil, err
 	}
 	chain := []*manifest.Manifest{latest}
 	if latest.PreviousManifestID != "" {
-		if chain, err = manifest.ResolveChain(ctx, latest, fetch); err != nil {
+		if chain, err = manifest.ResolveChain(ctx, latest, s.fetcherFor(latest)); err != nil {
 			return nil, fmt.Errorf("resolve the version chain of upload %s: %w", latest.UploadID, err)
 		}
 	}
