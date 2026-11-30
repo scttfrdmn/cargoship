@@ -1,0 +1,107 @@
+package pipeline
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+)
+
+// LegacyManifestAPI is the S3 surface RemoveLegacyManifests needs; *s3.Client
+// satisfies it.
+type LegacyManifestAPI interface {
+	HeadObject(ctx context.Context, in *s3.HeadObjectInput, optFns ...func(*s3.Options)) (*s3.HeadObjectOutput, error)
+	GetObject(ctx context.Context, in *s3.GetObjectInput, optFns ...func(*s3.Options)) (*s3.GetObjectOutput, error)
+	DeleteObject(ctx context.Context, in *s3.DeleteObjectInput, optFns ...func(*s3.Options)) (*s3.DeleteObjectOutput, error)
+}
+
+// RemoveLegacyManifests deletes the copies of an upload's manifest that a
+// writer before #1012 stored at the legacy location ("p//uploads/<id>/…", or
+// "/uploads/<id>/…" at a bucket root), once the manifest has been rewritten at
+// current, its normalized key. Call it only after that write succeeded.
+//
+// #1171: balance --execute on such an archive stored the updated manifest at
+// the normalized key and deleted the vacated chunks, but left the old manifest
+// at the legacy key. Listers that walk both forms saw a stale manifest naming
+// deleted chunks.
+//
+// Some S3-compatible stores fold "//" into "/", so the legacy key and current
+// can be one object. A legacy key that reports current's ETag is that object
+// and is left alone. A store can also fold only the object bodies (the test
+// emulator does): after deleting, current is read back, and if it no longer
+// holds what was written, restore stores it again.
+//
+// It returns the keys it deleted.
+func RemoveLegacyManifests(ctx context.Context, c LegacyManifestAPI, bucket, prefix, uploadID, current string,
+	restore func(context.Context) error) ([]string, error) {
+	head, err := c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(current)})
+	if err != nil {
+		return nil, fmt.Errorf("check the stored manifest %s before removing its legacy copies: %w", current, err)
+	}
+	etag, size := aws.ToString(head.ETag), aws.ToInt64(head.ContentLength)
+
+	var removed []string
+	normalized := manifest.UploadsPrefix(prefix)
+	for _, key := range manifest.ManifestObjectKeys(prefix, uploadID) {
+		if key == current || strings.HasPrefix(key, normalized) {
+			continue // the current location, not a legacy copy
+		}
+		h, err := c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+		if err != nil {
+			if isObjectNotFound(err) {
+				continue
+			}
+			return removed, fmt.Errorf("check legacy manifest %s: %w", key, err)
+		}
+		if aws.ToString(h.ETag) == etag {
+			continue // the store keeps both keys as one object: it is current
+		}
+		if _, err := c.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)}); err != nil {
+			return removed, fmt.Errorf("delete legacy manifest %s: %w", key, err)
+		}
+		removed = append(removed, key)
+	}
+	if len(removed) == 0 {
+		return nil, nil
+	}
+
+	if intact, err := objectHolds(ctx, c, bucket, current, size); err != nil || !intact {
+		if rerr := restore(ctx); rerr != nil {
+			return removed, fmt.Errorf("the manifest %s did not survive removing its legacy copies, and storing it again failed: %w", current, rerr)
+		}
+	}
+	return removed, nil
+}
+
+// objectHolds reports whether key reads back as size bytes.
+func objectHolds(ctx context.Context, c LegacyManifestAPI, bucket, key string, size int64) (bool, error) {
+	out, err := c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = out.Body.Close() }()
+	n, err := io.Copy(io.Discard, io.LimitReader(out.Body, size+1))
+	if err != nil {
+		return false, err
+	}
+	return n == size, nil
+}
+
+// isObjectNotFound reports whether err is S3's answer for a missing key.
+func isObjectNotFound(err error) bool {
+	var nf *types.NotFound
+	var nsk *types.NoSuchKey
+	if errors.As(err, &nf) || errors.As(err, &nsk) {
+		return true
+	}
+	var apiErr smithy.APIError
+	return errors.As(err, &apiErr) && (apiErr.ErrorCode() == "NotFound" || apiErr.ErrorCode() == "NoSuchKey")
+}
