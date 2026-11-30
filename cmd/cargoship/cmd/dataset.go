@@ -184,9 +184,16 @@ datasets and mixed direct/chunked chains are not yet supported.`,
 func prunedManifestKeys(prefix string, plan *manifest.PrunePlan) []string {
 	var keys []string
 	for _, m := range plan.Prune {
-		for _, name := range []string{manifest.ManifestFileNameGZ, manifest.ManifestFileName} {
-			key := fmt.Sprintf("%s/uploads/%s/%s", prefix, m.UploadID, name)
-			if plan.KeepObjectKeys[key] {
+		// #1012: every key the manifest may have, at the normalized location and
+		// the legacy one. "<prefix>/uploads/…" built by hand named only the legacy
+		// "/uploads/…" at a bucket root, so prune deleted a pruned version's data
+		// and left its manifest.
+		for _, key := range manifest.ManifestObjectKeys(prefix, m.UploadID) {
+			// A legacy key is skipped too when its normalized form is kept. S3
+			// keeps "p//uploads/x" and "p/uploads/x" apart, but stores that map
+			// keys onto a filesystem (the test emulator, MinIO in FS mode) don't,
+			// and there deleting the legacy twin deletes the kept file.
+			if plan.KeepObjectKeys[key] || plan.KeepObjectKeys[normalizedObjectKey(key)] {
 				continue
 			}
 			keys = append(keys, key)
@@ -215,7 +222,10 @@ func compactVersion(ctx context.Context, s3Client *s3.Client, bucket, prefix, up
 	merged.SyncType = manifest.SyncTypeFull
 	merged.Bucket, merged.Prefix, merged.UploadID = bucket, prefix, uploadID
 
-	origKey := fmt.Sprintf("%s/uploads/%s/manifest.json.gz", prefix, uploadID)
+	origKey, err := compactionSourceKey(ctx, s3Client, bucket, prefix, uploadID)
+	if err != nil {
+		return err
+	}
 	bakKey := origKey + ".pre-compact.bak"
 	backup := &s3.CopyObjectInput{
 		Bucket:     aws.String(bucket),
