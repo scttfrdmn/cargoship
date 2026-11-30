@@ -21,7 +21,7 @@ specifically need its lower-level streaming-pipeline tuning knobs.
 | Incremental sync | Yes (`--incremental`, `--prev-manifest`) | No |
 | DVC / Git metadata | Yes (`--dvc-auto`, `--git-metadata`, …) | No |
 | Explicit pipeline tuning | Via transporter flags | Yes (`--workers`, `--chunk-size-mb`, HTTP/2 knobs) |
-| Multiple source dirs | One source | Accepts multiple source dirs |
+| Multiple source dirs | One source | Several, each uploaded as its own upload (own upload ID and manifest) |
 
 ## When to use `create upload`
 
