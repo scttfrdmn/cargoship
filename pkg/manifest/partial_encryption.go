@@ -34,12 +34,21 @@ func (m *Manifest) EncryptedPartialBytes(ctx context.Context, kmsClient encrypti
 	if kmsClient == nil || kmsKeyID == "" {
 		return nil, fmt.Errorf("encrypt partial manifest: a KMS client and key are required")
 	}
+	if err := checkWriteCounts(partialWhat, m.UploadID, len(m.Files), len(m.Chunks)); err != nil {
+		return nil, err
+	}
 	plain, err := m.ToJSON()
 	if err != nil {
 		return nil, fmt.Errorf("serialize partial manifest: %w", err)
 	}
+	if err := checkWriteJSON(partialWhat, m.UploadID, len(plain)); err != nil {
+		return nil, err
+	}
 	return sealPartialJSON(ctx, kmsClient, kmsKeyID, m.UploadID, plain)
 }
+
+// partialWhat names a partial manifest in a write-limit error (#1035).
+const partialWhat = "partial manifest"
 
 // sealPartialJSON is EncryptedPartialBytes for a manifest already serialised
 // with ToJSON.
@@ -55,6 +64,9 @@ func sealPartialJSON(ctx context.Context, kmsClient encryption.KMSClient, kmsKey
 	if err != nil {
 		return nil, fmt.Errorf("marshal encrypted partial manifest: %w", err)
 	}
+	if err := checkWriteJSON(partialWhat, uploadID, len(wrapper)); err != nil {
+		return nil, err
+	}
 	var buf bytes.Buffer
 	zw := gzip.NewWriter(&buf)
 	if _, err := zw.Write(wrapper); err != nil {
@@ -62,6 +74,9 @@ func sealPartialJSON(ctx context.Context, kmsClient encryption.KMSClient, kmsKey
 	}
 	if err := zw.Close(); err != nil {
 		return nil, fmt.Errorf("compress encrypted partial manifest: %w", err)
+	}
+	if err := checkWriteObject(partialWhat, uploadID, buf.Len()); err != nil {
+		return nil, err
 	}
 	return buf.Bytes(), nil
 }

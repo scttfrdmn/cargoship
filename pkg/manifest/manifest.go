@@ -644,18 +644,19 @@ func (m *Manifest) ToJSONCompressed() ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal JSON: %w", err)
 	}
+	return gzipBytes(jsonData)
+}
 
+// gzipBytes returns data gzip-compressed.
+func gzipBytes(data []byte) ([]byte, error) {
 	var buf bytes.Buffer
 	gzipWriter := gzip.NewWriter(&buf)
-
-	if _, err := gzipWriter.Write(jsonData); err != nil {
+	if _, err := gzipWriter.Write(data); err != nil {
 		return nil, fmt.Errorf("failed to compress JSON: %w", err)
 	}
-
 	if err := gzipWriter.Close(); err != nil {
 		return nil, fmt.Errorf("failed to close gzip writer: %w", err)
 	}
-
 	return buf.Bytes(), nil
 }
 
@@ -756,25 +757,29 @@ func (m *Manifest) UploadToS3(ctx context.Context, s3Client *s3.Client, compress
 		return fmt.Errorf("refusing to write manifest %s in plaintext: it is marked encrypted (--encrypt-manifest)", m.UploadID)
 	}
 
-	var data []byte
-	var key string
-	var contentType string
-	var contentEncoding string
-	var err error
-
-	if compress {
-		data, err = m.ToJSONCompressed()
-		key = UploadKey(m.Prefix, m.UploadID, ManifestFileNameGZ)
-		contentType = "application/json"
-		contentEncoding = "gzip"
-	} else {
-		data, err = m.ToJSON()
-		key = UploadKey(m.Prefix, m.UploadID, ManifestFileName)
-		contentType = "application/json"
+	// #1035: refuse a manifest the readers would reject, before it is stored.
+	const what = "manifest"
+	if err := checkWriteCounts(what, m.UploadID, len(m.Files), len(m.Chunks)); err != nil {
+		return err
 	}
-
+	data, err := m.ToJSON()
 	if err != nil {
 		return fmt.Errorf("failed to serialize manifest: %w", err)
+	}
+	if err := checkWriteJSON(what, m.UploadID, len(data)); err != nil {
+		return err
+	}
+	key := UploadKey(m.Prefix, m.UploadID, ManifestFileName)
+	var contentEncoding string
+	if compress {
+		if data, err = gzipBytes(data); err != nil {
+			return fmt.Errorf("failed to serialize manifest: %w", err)
+		}
+		key = UploadKey(m.Prefix, m.UploadID, ManifestFileNameGZ)
+		contentEncoding = "gzip"
+	}
+	if err := checkWriteObject(what, m.UploadID, len(data)); err != nil {
+		return err
 	}
 
 	// Upload to S3
@@ -782,7 +787,7 @@ func (m *Manifest) UploadToS3(ctx context.Context, s3Client *s3.Client, compress
 		Bucket:      aws.String(m.Bucket),
 		Key:         aws.String(key),
 		Body:        bytes.NewReader(data),
-		ContentType: aws.String(contentType),
+		ContentType: aws.String("application/json"),
 	}
 
 	if contentEncoding != "" {
@@ -827,16 +832,22 @@ func (m *Manifest) UploadToS3WithEncryption(ctx context.Context, s3Client *s3.Cl
 		return fmt.Errorf("refusing to write manifest %s in plaintext: it is marked encrypted but no KMS client was given", m.UploadID)
 	}
 
-	// Serialize manifest to JSON
-	var manifestJSON []byte
-	var err error
-	if compress {
-		manifestJSON, err = m.ToJSONCompressed()
-	} else {
-		manifestJSON, err = m.ToJSON()
+	// Serialize manifest to JSON. #1035: refuse one the readers would reject.
+	const what = "encrypted manifest"
+	if err := checkWriteCounts(what, m.UploadID, len(m.Files), len(m.Chunks)); err != nil {
+		return err
 	}
+	manifestJSON, err := m.ToJSON()
 	if err != nil {
 		return fmt.Errorf("failed to serialize manifest: %w", err)
+	}
+	if err := checkWriteJSON(what, m.UploadID, len(manifestJSON)); err != nil {
+		return err
+	}
+	if compress {
+		if manifestJSON, err = gzipBytes(manifestJSON); err != nil {
+			return fmt.Errorf("failed to serialize manifest: %w", err)
+		}
 	}
 
 	// Encrypt the manifest using KMS envelope encryption, bound to this upload's
@@ -857,22 +868,20 @@ func (m *Manifest) UploadToS3WithEncryption(ctx context.Context, s3Client *s3.Cl
 	if err != nil {
 		return fmt.Errorf("failed to marshal encrypted manifest: %w", err)
 	}
+	if err := checkWriteJSON(what, m.UploadID, len(encryptedJSON)); err != nil {
+		return err
+	}
 
 	// Determine S3 key for encrypted manifest
 	key := UploadKey(m.Prefix, m.UploadID, EncryptedManifestFileName)
 	if compress {
 		key = UploadKey(m.Prefix, m.UploadID, EncryptedManifestFileNameGZ)
-
-		// Compress the encrypted JSON
-		var buf bytes.Buffer
-		gzipWriter := gzip.NewWriter(&buf)
-		if _, err := gzipWriter.Write(encryptedJSON); err != nil {
+		if encryptedJSON, err = gzipBytes(encryptedJSON); err != nil {
 			return fmt.Errorf("failed to compress encrypted manifest: %w", err)
 		}
-		if err := gzipWriter.Close(); err != nil {
-			return fmt.Errorf("failed to close gzip writer: %w", err)
-		}
-		encryptedJSON = buf.Bytes()
+	}
+	if err := checkWriteObject(what, m.UploadID, len(encryptedJSON)); err != nil {
+		return err
 	}
 
 	// Upload encrypted manifest to S3
