@@ -64,7 +64,22 @@ func WriteConfigSections(path string, cfg *Config, sections []string) (backup st
 // new config holds nothing CargoShip doesn't read. A new file starts with
 // header as a comment.
 func WriteConfigKeys(path string, keys map[string]string, header string) (backup string, err error) {
-	root := map[string]any{}
+	var full yaml.Node
+	if err := full.Encode(nestKeys(keys)); err != nil {
+		return "", fmt.Errorf("encode config keys: %w", err)
+	}
+	want := map[string]bool{}
+	for key := range keys {
+		top, _, _ := strings.Cut(key, ".")
+		want[top] = true
+	}
+	return writeMerged(path, &full, want, header)
+}
+
+// nestKeys turns dotted keys into nested maps: {"aws.region": "x"} becomes
+// {"aws": {"region": "x"}}.
+func nestKeys(keys map[string]string) map[string]any {
+	root := make(map[string]any, len(keys))
 	for key, value := range keys {
 		m := root
 		parts := strings.Split(key, ".")
@@ -78,15 +93,7 @@ func WriteConfigKeys(path string, keys map[string]string, header string) (backup
 		}
 		m[parts[len(parts)-1]] = value
 	}
-	var full yaml.Node
-	if err := full.Encode(root); err != nil {
-		return "", fmt.Errorf("encode config keys: %w", err)
-	}
-	want := map[string]bool{}
-	for top := range root {
-		want[top] = true
-	}
-	return writeMerged(path, &full, want, header)
+	return root
 }
 
 // writeMerged merges the top-level keys of full that want names into the YAML
