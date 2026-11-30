@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.0] - 2026-11-30
+
 The first milestone of the second deep correctness audit (#968). It fixes every critical and
 data-loss finding, the money-spending bugs, and the high-severity security findings. Each fix has a
 regression test that fails without it.
@@ -16,6 +18,19 @@ Two key layouts change for new uploads; this release reads both the old and the 
   read through the key the manifest records;
 - a bucket-root upload's manifest moves from `/uploads/` to `uploads/` (#1012), which earlier
   releases do not find.
+
+### Upgrade notes
+- **Chunks uploaded before this release with `--storage-class` may be stored as STANDARD** (#1000):
+  the default transporter dropped the class. Re-class the chunk objects in place, leaving the
+  manifests in STANDARD:
+  `aws s3 cp s3://BUCKET/PREFIX/uploads/ID/ s3://BUCKET/PREFIX/uploads/ID/ --recursive --exclude '*' --include '*.tar.zst' --include '*.tar' --storage-class DEEP_ARCHIVE --metadata-directive COPY`
+  (add `--sse aws:kms --sse-kms-key-id KEY` for KMS uploads). Check first with
+  `aws s3api head-object` (`StorageClass`).
+- **Archives synced to a trailing-slash prefix (`s3://bucket/prefix/`) restore only with this
+  release or later** (#1105): their chunks were stored at `prefix//uploads/…`.
+- **Lifecycle templates tier only tagged chunks.** Upload with `--tag-chunks` (needs
+  `s3:PutObjectTagging`), and run `cargoship lifecycle tag-existing s3://bucket/prefix` once for data
+  uploaded earlier (#1077).
 
 ### Behaviour changes
 - **`delete --force` no longer bypasses safety guards** (#1026). `--yes`/`-y` skips the prompt.
