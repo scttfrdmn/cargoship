@@ -1337,8 +1337,11 @@ func (dv *DeepVerifier) walkChunkFiles(chunk *ChunkEntry, decompressed io.Reader
 			// is treated the same way, so the file is counted once (#1046):
 			// restore takes the first.
 			if hdr.Typeflag == tar.TypeReg {
+				// Bounded by the member's own declared size: the tar reader stops
+				// there anyway, and CopyN also reports a truncated member as an
+				// error, so its hash is not recorded (Semgrep decompression-bomb).
 				h := sha256.New()
-				if _, err := io.Copy(h, tr); err == nil {
+				if _, err := io.CopyN(h, tr, hdr.Size); err == nil {
 					hashes[hex.EncodeToString(h.Sum(nil))] = true
 				}
 			}
