@@ -114,6 +114,14 @@ func runBalance(cmd *cobra.Command, args []string) error {
 
 	fmt.Printf("✓ Manifest loaded: %d files across %d shards\n\n", m.TotalFiles, m.ShardCount)
 
+	// #1023: rebalancing reads, writes and deletes chunks, and rewrites the
+	// manifest, at the prefix the manifest records. For an upload copied or
+	// moved here that is the original's, which --execute would modify.
+	if balanceExecute && strings.Trim(m.Prefix, "/") != strings.Trim(prefix, "/") {
+		return fmt.Errorf("refusing to rebalance %s: its manifest records prefix %q but was read from %q (a copied or moved upload), "+
+			"and rebalancing would modify the upload under %q", uploadID, m.Prefix, prefix, m.Prefix)
+	}
+
 	// If execute or dry-run, perform rebalancing
 	if balanceExecute || balanceDryRun {
 		return runRebalancing(ctx, m, s3Client, kmsClient, bucket, prefix, uploadID, balanceDryRun)
