@@ -109,7 +109,14 @@ Examples:
 				return fmt.Errorf("unable to verify no other upload depends on %s (re-run with --force to skip this check): %w", uploadID, listErr)
 			}
 			deps := manifest.DependentUploads(m.UploadID, allManifests)
-			blocked := (len(deps) > 0 || len(unreadable) > 0) && !force
+			// #1022: the chain guard follows PreviousManifestID only. A version
+			// that prune compacted has no parent but names its former ancestors'
+			// objects by key, so deleting one of those ancestors removed data a
+			// surviving version reads. Refuse when any other manifest here names
+			// an object this delete would remove.
+			refs := manifest.ReferencingUploads(keysToDelete, allManifests, prefix, m.UploadID)
+			dependents := unionIDs(deps, refs)
+			blocked := (len(dependents) > 0 || len(unreadable) > 0) && !force
 			if len(unreadable) > 0 {
 				// #919: an unreadable manifest could belong to a version that chains
 				// through this upload; deleting would strand it.
@@ -122,6 +129,12 @@ Examples:
 			if len(deps) > 0 {
 				fmt.Printf("\n⛔ %d newer upload(s) chain through %s and reference its objects:\n   %s\n",
 					len(deps), m.UploadID, strings.Join(deps, ", "))
+			}
+			if len(refs) > 0 {
+				fmt.Printf("\n⛔ %d other upload(s) name objects %s stored (a compacted version, or one that reuses its data):\n   %s\n",
+					len(refs), m.UploadID, strings.Join(refs, ", "))
+			}
+			if len(dependents) > 0 {
 				fmt.Println("   Deleting it would make those uploads unrestorable.")
 				if force {
 					fmt.Println("   --force set: proceeding anyway — the dependent uploads above WILL be corrupted.")
@@ -167,13 +180,13 @@ Examples:
 
 			// #592: refuse a chain-stranding delete before touching S3.
 			if blocked {
-				if len(deps) == 0 {
+				if len(dependents) == 0 {
 					return fmt.Errorf("refusing to delete %s: %d upload manifest(s) under this prefix could not be read, so a version that "+
 						"depends on it can't be ruled out (%s); fix access and retry, or re-run with --force to override",
 						m.UploadID, len(unreadable), unreadableSummary(unreadable))
 				}
 				return fmt.Errorf("refusing to delete %s: %d dependent upload(s) (%s) would be stranded; re-run with --force to override",
-					m.UploadID, len(deps), strings.Join(deps, ", "))
+					m.UploadID, len(dependents), strings.Join(dependents, ", "))
 			}
 
 			// Confirmation prompt (unless --force)
@@ -306,6 +319,47 @@ func uploadObjectKeys(m *manifest.Manifest) []string {
 		add(m.Chunks[i].S3Key)
 	}
 	return keys
+}
+
+// unionIDs returns the IDs in a, then those in b not already listed.
+func unionIDs(a, b []string) []string {
+	seen := make(map[string]bool, len(a)+len(b))
+	var out []string
+	for _, id := range append(append([]string{}, a...), b...) {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// keysNotNamedBy returns keys minus every object a manifest in all (read from
+// readPrefix) names in its own entries, skipping the manifests in except
+// (#1022). Prune uses it so an object another manifest here still reads (a
+// version an earlier aborted prune compacted, or a dataset that one split) is
+// never deleted with the versions being pruned.
+func keysNotNamedBy(keys []string, all, except []*manifest.Manifest, readPrefix string) []string {
+	skip := make(map[string]bool, len(except))
+	for _, m := range except {
+		skip[m.UploadID] = true
+	}
+	named := map[string]bool{}
+	for _, m := range all {
+		if skip[m.UploadID] {
+			continue
+		}
+		for _, k := range manifest.OwnObjectKeys(m, readPrefix) {
+			named[k] = true
+		}
+	}
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if !named[k] {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 // deleteS3Objects removes keys from bucket in batches of 1000 (the S3
