@@ -14,9 +14,12 @@ file entry with its stage name:
 cargoship upload ./data s3://my-bucket/dataset --dvc-auto
 ```
 
-CargoShip parses `dvc.yaml` (and `dvc.lock`), maps each output back to the stage
-that produced it, and stores that stage name on the file entry in the manifest.
-Once recorded, the `dvc` subcommands below can read it back.
+CargoShip reads the `dvc.yaml` at the top of the uploaded directory, matches each
+file against the stages' `outs` by its path relative to that directory, and
+stores the stage name on the file's entry in the manifest. An out with no file
+extension is treated as a directory, so every file under it takes the stage. A
+`dvc.yaml` anywhere else in the tree is not read. Once recorded, the `dvc`
+subcommands below can read it back.
 
 ## Inspecting stages
 

@@ -471,3 +471,53 @@ func TestAnnotateFilesWithDVCStages_NoDVCYAML(t *testing.T) {
 		t.Errorf("expected no DVCMetadata when dvc.yaml absent, got %v", files[0].DVCMetadata)
 	}
 }
+
+// TestAnnotateFilesWithDVCStages_AbsoluteEntryPaths pins #1085: an upload
+// records each file at its absolute walked path, and dvc.yaml's outs are
+// relative to the repository, so matching the two directly annotated nothing.
+func TestAnnotateFilesWithDVCStages_AbsoluteEntryPaths(t *testing.T) {
+	dir := t.TempDir()
+	data, err := os.ReadFile(filepath.Join("testdata", "dvc.yaml"))
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "dvc.yaml"), data, 0o644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+
+	files := []FileEntry{
+		{Path: filepath.Join(dir, "data", "processed", "features.csv")},
+		{Path: filepath.Join(dir, "models", "model.pkl")},
+		{Path: filepath.Join(dir, "data", "raw", "input.csv")}, // a dep, not an out
+	}
+	AnnotateFilesWithDVCStages(files, dir)
+
+	for i, want := range []string{"preprocess", "train"} {
+		if files[i].DVCMetadata == nil || files[i].DVCMetadata.Stage != want {
+			t.Errorf("%s: stage = %+v, want %s", files[i].Path, files[i].DVCMetadata, want)
+		}
+	}
+	if files[2].DVCMetadata != nil {
+		t.Errorf("%s is no stage's output, got %+v", files[2].Path, files[2].DVCMetadata)
+	}
+}
+
+// TestAnnotateFilesWithDVCStages_UncleanOuts: an out written "./x" or "dir/"
+// in dvc.yaml names the same path as "x" or "dir".
+func TestAnnotateFilesWithDVCStages_UncleanOuts(t *testing.T) {
+	dir := t.TempDir()
+	yml := "stages:\n  build:\n    cmd: make\n    outs:\n      - ./out/\n      - ./model.bin\n"
+	if err := os.WriteFile(filepath.Join(dir, "dvc.yaml"), []byte(yml), 0o644); err != nil {
+		t.Fatalf("write dvc.yaml: %v", err)
+	}
+	files := []FileEntry{
+		{Path: filepath.Join(dir, "out", "a.txt")},
+		{Path: filepath.Join(dir, "model.bin")},
+	}
+	AnnotateFilesWithDVCStages(files, dir)
+	for _, f := range files {
+		if f.DVCMetadata == nil || f.DVCMetadata.Stage != "build" {
+			t.Errorf("%s: stage = %+v, want build", f.Path, f.DVCMetadata)
+		}
+	}
+}
