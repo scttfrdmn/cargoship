@@ -27,8 +27,8 @@ func TestVerifyFiles_NoPerFileChecksum_CoveredByChunkDigest(t *testing.T) {
 		CompressionType: "zstd", ChecksumAlgorithm: ChecksumAlgorithmSHA256,
 		Chunks: []ChunkEntry{{ID: 0, S3Key: "chunk-0", Checksum: sha256hex(chunk)}},
 		Files: []FileEntry{
-			{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0"}, // no Checksum — the #548 shape
-			{Path: "b.txt", ChunkID: 0, S3Key: "chunk-0"},
+			{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Size: int64(len(fileA))}, // no Checksum — the #548 shape
+			{Path: "b.txt", ChunkID: 0, S3Key: "chunk-0", Size: int64(len(fileB))},
 		},
 	}
 
@@ -47,7 +47,8 @@ func TestVerifyFiles_NoPerFileChecksum_CoveredByChunkDigest(t *testing.T) {
 // Coverage must not paper over corruption. If the chunk's bytes do not match the
 // digest the manifest recorded, nothing vouches for the files inside it.
 func TestVerifyFiles_NoPerFileChecksum_CorruptChunkIsNotCovered(t *testing.T) {
-	chunk := makeTarZst(t, map[string][]byte{"a.txt": []byte("the stored bytes")})
+	stored := []byte("the stored bytes")
+	chunk := makeTarZst(t, map[string][]byte{"a.txt": stored})
 
 	dl := &fakeDownloader{objects: map[string][]byte{"pfx/chunk-0": chunk}}
 	m := &Manifest{
@@ -55,7 +56,7 @@ func TestVerifyFiles_NoPerFileChecksum_CorruptChunkIsNotCovered(t *testing.T) {
 		CompressionType: "zstd", ChecksumAlgorithm: ChecksumAlgorithmSHA256,
 		// A digest that is not this object's.
 		Chunks: []ChunkEntry{{ID: 0, S3Key: "chunk-0", Checksum: sha256hex([]byte("something else entirely"))}},
-		Files:  []FileEntry{{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0"}},
+		Files:  []FileEntry{{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Size: int64(len(stored))}},
 	}
 
 	res, err := NewDeepVerifier(m, dl).VerifyFiles(context.Background())
@@ -69,14 +70,15 @@ func TestVerifyFiles_NoPerFileChecksum_CorruptChunkIsNotCovered(t *testing.T) {
 // bytes. This is the case Unverifiable is actually for, and it must still fail —
 // otherwise #713's fix would turn a real gap into a false pass.
 func TestVerifyFiles_NoChecksumsAnywhere_StaysUnverifiable(t *testing.T) {
-	chunk := makeTarZst(t, map[string][]byte{"a.txt": []byte("unvouched-for bytes")})
+	stored := []byte("unvouched-for bytes")
+	chunk := makeTarZst(t, map[string][]byte{"a.txt": stored})
 
 	dl := &fakeDownloader{objects: map[string][]byte{"pfx/chunk-0": chunk}}
 	m := &Manifest{
 		Version: ManifestVersion, Bucket: "bkt", Prefix: "pfx",
 		CompressionType: "zstd", ChecksumAlgorithm: ChecksumAlgorithmSHA256,
 		Chunks: []ChunkEntry{{ID: 0, S3Key: "chunk-0"}}, // no Checksum, no Frames
-		Files:  []FileEntry{{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0"}},
+		Files:  []FileEntry{{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Size: int64(len(stored))}},
 	}
 
 	res, err := NewDeepVerifier(m, dl).VerifyFiles(context.Background())
@@ -90,14 +92,15 @@ func TestVerifyFiles_NoChecksumsAnywhere_StaysUnverifiable(t *testing.T) {
 // able to launder itself into a pass via chunk coverage. Without this, setting
 // checksum_algorithm to something unrecognised would make every file "covered".
 func TestVerifyFiles_UnknownAlgorithm_IsNotCovered(t *testing.T) {
-	chunk := makeTarZst(t, map[string][]byte{"a.txt": []byte("contents")})
+	stored := []byte("contents")
+	chunk := makeTarZst(t, map[string][]byte{"a.txt": stored})
 
 	dl := &fakeDownloader{objects: map[string][]byte{"pfx/chunk-0": chunk}}
 	m := &Manifest{
 		Version: ManifestVersion, Bucket: "bkt", Prefix: "pfx",
 		CompressionType: "zstd", ChecksumAlgorithm: "crc32-but-claimed",
 		Chunks: []ChunkEntry{{ID: 0, S3Key: "chunk-0", Checksum: sha256hex(chunk)}},
-		Files:  []FileEntry{{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0"}},
+		Files:  []FileEntry{{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Size: int64(len(stored))}},
 	}
 
 	res, err := NewDeepVerifier(m, dl).VerifyFiles(context.Background())
@@ -120,8 +123,8 @@ func TestVerifyFiles_PerFileChecksumStillTakesPrecedence(t *testing.T) {
 		CompressionType: "zstd", ChecksumAlgorithm: ChecksumAlgorithmSHA256,
 		Chunks: []ChunkEntry{{ID: 0, S3Key: "chunk-0", Checksum: sha256hex(chunk)}},
 		Files: []FileEntry{
-			{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Checksum: sha256hex(fileA)},
-			{Path: "b.txt", ChunkID: 0, S3Key: "chunk-0"},
+			{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Size: int64(len(fileA)), Checksum: sha256hex(fileA)},
+			{Path: "b.txt", ChunkID: 0, S3Key: "chunk-0", Size: int64(len(fileB))},
 		},
 	}
 
@@ -138,7 +141,8 @@ func TestVerifyFiles_PerFileChecksumStillTakesPrecedence(t *testing.T) {
 // the manifest does make a per-file claim about.
 func TestVerifyFiles_PerFileMismatchNotMaskedByChunkCoverage(t *testing.T) {
 	stored := []byte("what is actually stored")
-	chunk := makeTarZst(t, map[string][]byte{"a.txt": stored, "b.txt": []byte("other")})
+	other := []byte("other")
+	chunk := makeTarZst(t, map[string][]byte{"a.txt": stored, "b.txt": other})
 
 	dl := &fakeDownloader{objects: map[string][]byte{"pfx/chunk-0": chunk}}
 	m := &Manifest{
@@ -147,9 +151,10 @@ func TestVerifyFiles_PerFileMismatchNotMaskedByChunkCoverage(t *testing.T) {
 		// The chunk digest is correct for the object as stored...
 		Chunks: []ChunkEntry{{ID: 0, S3Key: "chunk-0", Checksum: sha256hex(chunk)}},
 		Files: []FileEntry{
-			// ...but the manifest claims a different hash for a.txt.
-			{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Checksum: sha256hex([]byte("a different file"))},
-			{Path: "b.txt", ChunkID: 0, S3Key: "chunk-0"},
+			// ...but the manifest claims a different hash for a.txt (of the
+			// same size, so it is the hash that fails, #1040).
+			{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Size: int64(len(stored)), Checksum: sha256hex([]byte("a different file"))},
+			{Path: "b.txt", ChunkID: 0, S3Key: "chunk-0", Size: int64(len(other))},
 		},
 	}
 
@@ -159,10 +164,10 @@ func TestVerifyFiles_PerFileMismatchNotMaskedByChunkCoverage(t *testing.T) {
 	assert.Equal(t, 1, res.Mismatched)
 }
 
-// chunkBytesMatchManifest is the gate the covered status hangs on, so the
+// chunkProof is the gate the covered status hangs on, so the
 // frame-index path gets a direct test: a framed chunk records no whole-object
 // checksum (#522), and coverage must require that EVERY frame carries one.
-func TestChunkBytesMatchManifest_FramedChunk(t *testing.T) {
+func TestChunkProof_FramedChunk(t *testing.T) {
 	// Two single-frame zstd streams concatenated: each is a valid frame, so the
 	// object tiles as two frames. makeTarZst emits one frame, so reuse it twice.
 	f1 := makeTarZst(t, map[string][]byte{"a.txt": []byte("frame one payload")})
@@ -182,14 +187,14 @@ func TestChunkBytesMatchManifest_FramedChunk(t *testing.T) {
 
 	t.Run("all frames checksummed and intact is covered", func(t *testing.T) {
 		dv := NewDeepVerifier(base, &fakeDownloader{})
-		assert.True(t, dv.chunkBytesMatchManifest(&ChunkEntry{Frames: frames}, object))
+		assert.True(t, proves(dv, &ChunkEntry{Frames: frames}, object))
 	})
 
 	t.Run("a frame with no checksum leaves its bytes unproven", func(t *testing.T) {
 		partial := []FrameEntry{frames[0], {CompressedOffset: frames[1].CompressedOffset,
 			CompressedSize: frames[1].CompressedSize, UncompressedSize: frames[1].UncompressedSize}}
 		dv := NewDeepVerifier(base, &fakeDownloader{})
-		assert.False(t, dv.chunkBytesMatchManifest(&ChunkEntry{Frames: partial}, object),
+		assert.False(t, proves(dv, &ChunkEntry{Frames: partial}, object),
 			"a checksum-less frame means part of the object is unverified, so files in it are not covered")
 	})
 
@@ -197,6 +202,36 @@ func TestChunkBytesMatchManifest_FramedChunk(t *testing.T) {
 		bad := append([]byte{}, object...)
 		bad[len(bad)-1] ^= 0xFF
 		dv := NewDeepVerifier(base, &fakeDownloader{})
-		assert.False(t, dv.chunkBytesMatchManifest(&ChunkEntry{Frames: frames}, bad))
+		assert.False(t, proves(dv, &ChunkEntry{Frames: frames}, bad))
 	})
+
+	t.Run("a truncated object is not covered", func(t *testing.T) {
+		dv := NewDeepVerifier(base, &fakeDownloader{})
+		assert.False(t, proves(dv, &ChunkEntry{Frames: frames}, object[:len(object)-1]))
+	})
+
+	t.Run("an unrecomputable algorithm proves nothing", func(t *testing.T) {
+		dv := NewDeepVerifier(&Manifest{ChecksumAlgorithm: "crc32-but-claimed"}, &fakeDownloader{})
+		assert.False(t, proves(dv, &ChunkEntry{Frames: frames}, object))
+		assert.False(t, proves(dv, &ChunkEntry{Checksum: sha256hex(object)}, object))
+	})
+
+	t.Run("a whole-object checksum", func(t *testing.T) {
+		dv := NewDeepVerifier(base, &fakeDownloader{})
+		assert.True(t, proves(dv, &ChunkEntry{Checksum: sha256hex(object)}, object))
+		assert.False(t, proves(dv, &ChunkEntry{Checksum: sha256hex(f1)}, object))
+		assert.False(t, proves(dv, &ChunkEntry{}, object), "no digest at all proves nothing")
+	})
+}
+
+// proves streams object through chunk's chunkProof, in uneven writes, and
+// returns its verdict.
+func proves(dv *DeepVerifier, chunk *ChunkEntry, object []byte) bool {
+	p := dv.newChunkProof(chunk)
+	for rest := object; len(rest) > 0; {
+		n := min(7, len(rest))
+		_, _ = p.Write(rest[:n])
+		rest = rest[n:]
+	}
+	return p.proven()
 }

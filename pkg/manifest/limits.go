@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"errors"
 	"fmt"
 	"io"
 )
@@ -51,6 +52,39 @@ func readAllLimited(r io.Reader, max int64, what string) ([]byte, error) {
 	return data, nil
 }
 
+// boundedBody is readAllLimited for a body that is consumed as it streams
+// rather than read into memory (#1034). A read that would take the body past
+// max bytes fails with the same "exceeds safety limit" error, and an end of
+// body before min bytes fails with short's error, so a consumer never sees a
+// clean EOF from an oversized or truncated object.
+type boundedBody struct {
+	body  io.ReadCloser
+	n     int64 // bytes read so far
+	max   int64
+	min   int64
+	what  string
+	short func(got int64) error
+}
+
+// Read implements io.Reader.
+func (b *boundedBody) Read(p []byte) (int, error) {
+	if room := b.max + 1 - b.n; int64(len(p)) > room {
+		p = p[:room]
+	}
+	n, err := b.body.Read(p)
+	b.n += int64(n)
+	if b.n > b.max {
+		return n, fmt.Errorf("%s exceeds safety limit of %d bytes (CSH-SEC-003)", b.what, b.max)
+	}
+	if err == io.EOF && b.n < b.min && b.short != nil {
+		return n, b.short(b.n)
+	}
+	return n, err
+}
+
+// Close closes the body.
+func (b *boundedBody) Close() error { return b.body.Close() }
+
 // objectReadLimit returns the byte cap for reading an object whose manifest-
 // declared size is expected (0 or negative = unknown → the finite MaxObjectBytes
 // fallback). A small slack is added so benign padding doesn't trip the cap.
@@ -85,4 +119,60 @@ func checkContentLength(contentLength *int64, limit int64, what string) error {
 			what, *contentLength, limit)
 	}
 	return nil
+}
+
+// manifestLimits are the bounds a manifest must fit for a reader to accept it.
+type manifestLimits struct {
+	files, chunks          int
+	jsonBytes, objectBytes int64
+}
+
+// writeLimits is what a manifest is checked against before it is written
+// (#1035): the readers' limits above, so an upload never stores a manifest that
+// restore, verify and info then refuse. Tests in this package lower it; nothing
+// else changes it.
+var writeLimits = manifestLimits{
+	files:       MaxManifestFiles,
+	chunks:      MaxManifestChunks,
+	jsonBytes:   MaxManifestJSONBytes,
+	objectBytes: MaxManifestObjectBytes,
+}
+
+// ErrManifestOverLimit marks a manifest that was not written because a reader
+// would reject it (#1035).
+var ErrManifestOverLimit = errors.New("manifest exceeds the readers' safety limits")
+
+// checkWriteCounts refuses to write a manifest of upload uploadID with more
+// files or chunks than a reader accepts (#1035). what names the manifest.
+func checkWriteCounts(what, uploadID string, files, chunks int) error {
+	if files > writeLimits.files {
+		return overLimit(what, uploadID, fmt.Sprintf("it lists %d files", files), int64(writeLimits.files))
+	}
+	if chunks > writeLimits.chunks {
+		return overLimit(what, uploadID, fmt.Sprintf("it lists %d chunks", chunks), int64(writeLimits.chunks))
+	}
+	return nil
+}
+
+// checkWriteJSON refuses manifest JSON, or the JSON wrapper of an encrypted
+// manifest, larger than a reader decompresses (#1035).
+func checkWriteJSON(what, uploadID string, n int) error {
+	if int64(n) > writeLimits.jsonBytes {
+		return overLimit(what, uploadID, fmt.Sprintf("its JSON is %d bytes", n), writeLimits.jsonBytes)
+	}
+	return nil
+}
+
+// checkWriteObject refuses a manifest object larger than a reader downloads
+// (#1035).
+func checkWriteObject(what, uploadID string, n int) error {
+	if int64(n) > writeLimits.objectBytes {
+		return overLimit(what, uploadID, fmt.Sprintf("the object is %d bytes", n), writeLimits.objectBytes)
+	}
+	return nil
+}
+
+func overLimit(what, uploadID, measured string, limit int64) error {
+	return fmt.Errorf("%w: not writing the %s of upload %s: %s, over the limit of %d, so restore, verify and info would reject it",
+		ErrManifestOverLimit, what, uploadID, measured, limit)
 }

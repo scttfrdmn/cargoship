@@ -112,7 +112,7 @@ Examples:
 				fmt.Printf("📥 Loading manifest: s3://%s/%s/uploads/%s/\n\n", bucket, prefix, uploadID)
 			}
 
-			m, err := manifest.DownloadFromS3WithDecryption(ctx, s3Client, kmsClient, bucket, prefix, uploadID)
+			m, src, err := manifest.DownloadFromS3WithSource(ctx, s3Client, kmsClient, bucket, prefix, uploadID)
 			if err != nil {
 				return fmt.Errorf("failed to download manifest from S3: %w", err)
 			}
@@ -144,6 +144,7 @@ Examples:
 			fmt.Printf("   Source:           %s\n", m.SourcePath)
 			fmt.Printf("   Hostname:         %s\n", m.Hostname)
 			fmt.Printf("   Manifest Version: %s\n", m.Version)
+			fmt.Printf("   Manifest Form:    %s\n", src) // #1039
 			if len(m.FormatFeatures) > 0 {
 				fmt.Printf("   Format Features:  %s\n", strings.Join(m.FormatFeatures, ", "))
 			}

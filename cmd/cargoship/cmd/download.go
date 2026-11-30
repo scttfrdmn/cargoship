@@ -168,6 +168,13 @@ Examples:
 
 			fmt.Printf("📦 Selected %d files (%s uncompressed)\n\n",
 				len(filesToDownload), humanize.Bytes(uint64(totalSize)))
+			// #983: --verbose was accepted and never read.
+			if verbose && !dryRun {
+				for _, file := range filesToDownload {
+					fmt.Printf("   %s (%s)\n", file.Path, humanize.Bytes(uint64(file.Size)))
+				}
+				fmt.Println()
+			}
 
 			// Step 3: Report the chunk fan-in, and for a dry run stop here.
 			// Chunks pack many files per S3 object, so the interesting number is
@@ -235,6 +242,14 @@ Examples:
 			fmt.Printf("   Duration: %s\n", duration.Round(time.Millisecond))
 			fmt.Printf("   Throughput: %.2f MB/s\n", throughput)
 			fmt.Printf("   Output directory: %s\n", outputDir)
+			// The error below names the first few reasons; --verbose lists every
+			// one recorded.
+			if verbose && len(stats.Errors) > 0 {
+				fmt.Fprintln(os.Stderr, "Failures:")
+				for _, reason := range stats.Errors {
+					fmt.Fprintf(os.Stderr, "   %s\n", reason)
+				}
+			}
 
 			return restoreOutcomeError(stats)
 		},
@@ -244,7 +259,7 @@ Examples:
 	cmd.Flags().StringSliceVar(&files, "files", nil, "Comma-separated list of exact file paths to download")
 	cmd.Flags().IntSliceVar(&shardIDs, "shard-ids", nil, "Comma-separated list of shard IDs to download (0-7)")
 	cmd.Flags().StringVarP(&region, "region", "r", "us-west-2", "AWS region")
-	cmd.Flags().BoolVar(&verbose, "verbose", false, "Show verbose output (list each file as extracted)")
+	cmd.Flags().BoolVar(&verbose, "verbose", false, "List each selected file before downloading, and every recorded failure after")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be downloaded without actually downloading")
 	cmd.Flags().IntVar(&workers, "workers", 4, "Number of parallel download workers (future use)")
 	cmd.Flags().BoolVar(&noVerify, "no-verify", false, "Skip restore-time checksum verification (faster, but won't detect corrupted stored data)")
@@ -287,7 +302,9 @@ func parseS3URL(s3URL string) (bucket, prefix string, err error) {
 	bucket = path[:slashIdx]
 	prefix = path[slashIdx+1:]
 
-	return bucket, prefix, nil
+	// #1118: one prefix form, as parseS3Destination returns (#1012). "s3://b//p"
+	// reached the readers and writers as "/p", a different S3 key prefix.
+	return bucket, manifest.NormalizePrefix(prefix), nil
 }
 
 // splitByStorage splits files into those packed in one of m's chunks, grouped

@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -103,15 +104,19 @@ func buildStdlibFramedChunkModes(t *testing.T, entries []framedFile, frameSize i
 // rangeDownloader serves a single object and (optionally) honors Range like S3:
 // a 206 with Content-Range for a byte range, a 200 with the whole object when
 // honor is false. It records how many bytes the last call served so a test can
-// prove random access fetched only one frame, not the whole chunk.
+// prove random access fetched only one frame, not the whole chunk. Safe for
+// concurrent use: frame groups are restored in parallel (#1036).
 type rangeDownloader struct {
 	object     []byte
 	honorRange bool
+	mu         sync.Mutex
 	lastServed int
 	calls      int
 }
 
 func (d *rangeDownloader) GetObject(_ context.Context, in *s3.GetObjectInput, _ ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	d.calls++
 	if in.Range == nil || !d.honorRange {
 		d.lastServed = len(d.object)

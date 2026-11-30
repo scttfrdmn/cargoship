@@ -27,29 +27,40 @@ func NewVerifyCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "verify [s3://bucket/prefix/uploads/upload-id]",
-		Short: "Verify dataset integrity using manifest checksums",
-		Long: `Verify the integrity of a CargoShip upload by validating the manifest and checksums.
+		Short: "Check an upload's manifest; with --deep, re-read and re-hash its stored data",
+		Long: `Verify the integrity of a CargoShip upload, at one of three depths.
 
-The verify command performs comprehensive integrity checks:
-- Downloads and validates manifest structure
-- Verifies manifest consistency (shard counts, file counts, size totals)
-- Checks for missing or corrupted metadata
-- Validates checksum coverage (if present)
+By default, verify checks the manifest only. It downloads the manifest and runs
+its validation: the version and metadata are present, and the shard counts,
+chunk and file references, file counts and size totals agree. It also reports
+which checksums the manifest records. It does NOT read the stored data, so it
+can't detect a chunk that is missing, corrupted or replaced in S3. A pass means
+the manifest is consistent, not that the data is intact.
 
-This is useful for:
-- Ensuring upload completed successfully
-- Detecting corrupted or incomplete uploads
-- Validating data integrity before restore
-- Compliance and audit requirements
+--deep checks the data. It downloads every stored object, recomputes its
+SHA-256 and compares it with the checksums recorded at upload time, then reads
+each chunk's files and checks each one. This is the check that proves the bytes
+in S3 are the bytes that were uploaded. It costs GET requests and the egress of
+the whole upload, and an object in GLACIER or DEEP_ARCHIVE has to be restored
+before it can be read.
+
+--quick checks less than the default: the manifest's version, metadata and
+shard counts only.
+
+For a version written by sync, verify validates each version of the chain, and
+--deep verifies the merged dataset that version restores.
 
 Examples:
-  # Verify using S3 URL
+  # Check the manifest (fast: reads no stored data)
   cargoship verify s3://my-bucket/cargoship/uploads/20231208-123456-abcd1234
 
-  # Verify using flags
+  # Re-read and re-hash the stored data
+  cargoship verify s3://my-bucket/cargoship/uploads/20231208-123456-abcd1234 --deep
+
+  # The same upload, addressed with flags
   cargoship verify --bucket my-bucket --prefix cargoship --upload-id 20231208-123456-abcd1234
 
-  # Quick validation (metadata only, fast)
+  # Metadata and shard counts only
   cargoship verify s3://my-bucket/cargoship/uploads/20231208-123456-abcd1234 --quick
 
   # Verbose output with detailed errors
@@ -58,6 +69,7 @@ Examples:
 Exit Codes:
   0 - All checks passed
   1 - Verification failed (errors found)
+  2 - Usage error (no bucket or upload ID, an invalid S3 URL, an unknown flag)
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
@@ -67,13 +79,13 @@ Exit Codes:
 				s3URL := args[0]
 				parsedBucket, parsedPath, err := manifest.ParseS3URL(s3URL)
 				if err != nil {
-					return fmt.Errorf("invalid S3 URL: %w", err)
+					return fmt.Errorf("%w: invalid S3 URL: %w", ErrUsage, err)
 				}
 
 				// Extract prefix and upload ID from path
 				parsedPrefix, parsedUploadID, err := parseUploadPath(parsedPath)
 				if err != nil {
-					return fmt.Errorf("invalid upload path in S3 URL: %w", err)
+					return fmt.Errorf("%w: invalid upload path in S3 URL: %w", ErrUsage, err)
 				}
 
 				// Override flags with parsed values (only if not already set)
@@ -90,10 +102,10 @@ Exit Codes:
 
 			// Validate required parameters
 			if bucket == "" {
-				return fmt.Errorf("bucket is required (provide S3 URL or use --bucket flag)")
+				return fmt.Errorf("%w: bucket is required (provide S3 URL or use --bucket flag)", ErrUsage)
 			}
 			if uploadID == "" {
-				return fmt.Errorf("upload-id is required (provide S3 URL or use --upload-id flag)")
+				return fmt.Errorf("%w: upload-id is required (provide S3 URL or use --upload-id flag)", ErrUsage)
 			}
 
 			// Load AWS config
@@ -111,12 +123,14 @@ Exit Codes:
 			// (manifest.encrypted.json.gz) manifests, so `verify` works on
 			// encrypted uploads instead of 404ing on the plaintext name (#474).
 			fmt.Printf("📥 Downloading manifest: s3://%s/%s/uploads/%s/\n", bucket, prefix, uploadID)
-			m, err := manifest.DownloadFromS3WithDecryption(ctx, s3Client, kmsClient, bucket, prefix, uploadID)
+			m, src, err := manifest.DownloadFromS3WithSource(ctx, s3Client, kmsClient, bucket, prefix, uploadID)
 			if err != nil {
 				return fmt.Errorf("failed to download manifest from S3: %w", err)
 			}
 
-			fmt.Printf("✅ Manifest downloaded successfully\n\n")
+			fmt.Printf("✅ Manifest downloaded successfully\n")
+			// #1039: say which form was verified; a plaintext manifest is not authenticated.
+			fmt.Printf("   Manifest form: %s\n\n", src)
 
 			// Validate manifest using the validation framework (Issue #91).
 			//
@@ -153,10 +167,9 @@ Exit Codes:
 				fmt.Printf("✅ All %d versions structurally valid\n\n", len(chain))
 				// Resolve the full current dataset for the summary + deep verify.
 				m = manifest.MergeChain(chain)
-				validationResult = &manifest.ValidationResult{
-					Valid:  true,
-					Checks: map[string]bool{"chain-structure": true, "dataset-completeness": true},
-				}
+				// #1046: dataset-completeness used to be hard-coded true. It is now
+				// checked against the merged dataset.
+				validationResult = validateChainDataset(chain, m)
 			} else {
 				fmt.Printf("🔍 Validating manifest integrity...\n")
 				validator := manifest.NewValidator(m)
@@ -228,6 +241,11 @@ Exit Codes:
 				// bytes. Saying "verified" here and then recommending --deep (which
 				// until #713 failed on healthy data) was actively misleading.
 				fmt.Printf("✅ Manifest is consistent and describes %s files\n", humanize.Comma(m.TotalFiles))
+				if len(m.Files) == 0 {
+					// #1046: say so, rather than leave "0 files" to be noticed.
+					fmt.Printf("⚠️  Note: %s. There is nothing in it to restore.\n", emptyUploadReason)
+					return nil
+				}
 				fmt.Printf("   💡 Run with --deep to download the stored data and check it against the manifest's checksums\n")
 				return nil
 			}
@@ -316,6 +334,13 @@ func deepVerifyPassed(chunks *manifest.DeepVerifyResult, files *manifest.FilesVe
 // prefix).
 func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, m *manifest.Manifest, bucket, prefix string, verbose bool) error {
 	fmt.Printf("🔬 Deep verification: re-downloading and checksumming stored data...\n")
+	// #1046: an empty upload failed here with no reason given. It still fails:
+	// a data check that read nothing can't pass, or a manifest stripped of its
+	// files would pass too. But it says why.
+	if len(m.Files) == 0 {
+		fmt.Printf("❌ Deep verification FAIL — %s, so there is no stored data to check\n", emptyUploadReason)
+		return fmt.Errorf("deep verification failed: %s", emptyUploadReason)
+	}
 	if m.ChecksumAlgorithm == "" {
 		fmt.Printf("⚠️  This manifest predates checksum capture (no algorithm recorded).\n")
 		fmt.Printf("    Deep verify cannot confirm data integrity for it.\n\n")
@@ -343,13 +368,15 @@ func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, m *manif
 				fmt.Printf("   ✗ chunk %d MISSING: %s (%s)\n", c.ChunkID, c.S3Key, c.Err)
 			case manifest.ChunkVerifyUnverifiable:
 				fmt.Printf("   ⚠ chunk %d UNVERIFIABLE: no checksum recorded\n", c.ChunkID)
+			case manifest.ChunkVerifyArchived:
+				fmt.Printf("   ⏸ chunk %d ARCHIVED: %s\n", c.ChunkID, c.Err)
 			}
 		}
 		fmt.Println()
 	}
 
-	fmt.Printf("📊 Deep Verify: %d OK, %d corrupted, %d missing, %d unverifiable (of %d chunks)\n",
-		result.OK, result.Mismatched, result.Missing, result.Unverifiable, result.TotalChunks)
+	fmt.Printf("📊 Deep Verify: %d OK, %d corrupted, %d missing, %d unverifiable%s (of %d chunks)\n",
+		result.OK, result.Mismatched, result.Missing, result.Unverifiable, archivedCount(result.Archived), result.TotalChunks)
 
 	// #724: a direct-upload dataset records no chunks, so there is nothing to verify
 	// at the chunk level. That is "not applicable", not a failure — reporting FAIL
@@ -396,6 +423,8 @@ func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, m *manif
 				} else {
 					fmt.Printf("   ⚠ %s UNVERIFIABLE: no per-file checksum, and its chunk's bytes could not be proven either\n", f.Path)
 				}
+			case manifest.ChunkVerifyArchived:
+				fmt.Printf("   ⏸ %s ARCHIVED: %s\n", f.Path, f.Detail)
 			case manifest.ChunkVerifyCoveredByChunk:
 				if verbose {
 					fmt.Printf("   ✓ %s (via chunk %d digest)\n", f.Path, f.ChunkID)
@@ -409,9 +438,9 @@ func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, m *manif
 		fmt.Println()
 	}
 
-	fmt.Printf("📊 File Verify: %d OK, %d covered by chunk digest, %d corrupted, %d missing, %d unverifiable (of %d files)\n",
+	fmt.Printf("📊 File Verify: %d OK, %d covered by chunk digest, %d corrupted, %d missing, %d unverifiable%s (of %d files)\n",
 		fileRes.OK, fileRes.CoveredByChunk, fileRes.Mismatched, fileRes.Missing,
-		fileRes.Unverifiable, fileRes.TotalFiles)
+		fileRes.Unverifiable, archivedCount(fileRes.Archived), fileRes.TotalFiles)
 
 	if deepVerifyPassed(result, fileRes) {
 		// Be explicit about the granularity actually proven. Uploads since #548
@@ -434,7 +463,65 @@ func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, m *manif
 	}
 
 	fmt.Printf("❌ Deep verification FAIL\n")
-	return fmt.Errorf("deep verification failed: chunks(%d corrupted, %d missing, %d unverifiable) files(%d corrupted, %d missing, %d unverifiable)",
-		result.Mismatched, result.Missing, result.Unverifiable,
-		fileRes.Mismatched, fileRes.Missing, fileRes.Unverifiable)
+	if result.Archived > 0 || fileRes.Archived > 0 {
+		// #1046: these objects are present, so this is not data loss, but nothing
+		// in them was read.
+		fmt.Printf("   ⏸ Archived objects (GLACIER or DEEP_ARCHIVE) can't be read until they are restored.\n")
+		fmt.Printf("     cargoship restore requests the retrieval; run verify --deep again once it completes.\n")
+	}
+	return fmt.Errorf("deep verification failed: chunks(%d corrupted, %d missing, %d unverifiable, %d archived) files(%d corrupted, %d missing, %d unverifiable, %d archived)",
+		result.Mismatched, result.Missing, result.Unverifiable, result.Archived,
+		fileRes.Mismatched, fileRes.Missing, fileRes.Unverifiable, fileRes.Archived)
+}
+
+// emptyUploadReason explains an upload that records no files (#1046).
+const emptyUploadReason = "this upload's manifest records no files (an upload of an empty directory, " +
+	"or one whose files weren't captured)"
+
+// archivedCount renders the archived counter for a summary line, only when
+// there is one, so the line reads as before in the common case.
+func archivedCount(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf(", %d archived (need a restore)", n)
+}
+
+// validateChainDataset checks the merged dataset of an incremental chain
+// (#1046). Each version passed the single-manifest validator already; what it
+// can't see is whether the merged view is backed by objects the chain records.
+// So every file of the dataset must name its object (S3Key), and that object
+// must be a chunk of some version, or a direct-upload object of a version that
+// stores its files one object per file. This replaced a hard-coded
+// "dataset-completeness: true".
+func validateChainDataset(chain []*manifest.Manifest, merged *manifest.Manifest) *manifest.ValidationResult {
+	res := &manifest.ValidationResult{Valid: true, Checks: map[string]bool{"chain-structure": true}}
+	stored := make(map[string]bool)
+	for _, v := range chain {
+		for _, c := range v.Chunks {
+			stored[c.S3Key] = true
+		}
+		if len(v.Chunks) == 0 {
+			for _, f := range v.Files {
+				if f.S3Key != "" {
+					stored[f.S3Key] = true
+				}
+			}
+		}
+	}
+	complete := true
+	for i, f := range merged.Files {
+		switch {
+		case f.S3Key == "":
+			res.AddError(fmt.Sprintf("file[%d].s3_key", i), "non-empty", "",
+				fmt.Sprintf("File %s names no stored object", f.Path))
+			complete = false
+		case !stored[f.S3Key]:
+			res.AddError(fmt.Sprintf("file[%d].s3_key", i), "a chunk or direct object of a version in the chain", f.S3Key,
+				fmt.Sprintf("File %s is stored in %s, which no version of the chain records", f.Path, f.S3Key))
+			complete = false
+		}
+	}
+	res.Checks["dataset-completeness"] = complete
+	return res
 }

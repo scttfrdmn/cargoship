@@ -585,7 +585,8 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string) error {
 			// #946: the KMS key and storage class apply to direct objects too.
 			SSEKMSKeyID:  p.config.dataKMSKeyID(),
 			StorageClass: types.StorageClass(p.config.S3StorageClass),
-			TagChunks:    p.config.TagChunks, // #1077: opt-in lifecycle tag
+			TierSelector: p.config.TierSelector, // #1014: --auto-tier picks per file
+			TagChunks:    p.config.TagChunks,    // #1077: opt-in lifecycle tag
 		}
 
 		p.directUploader, err = NewDirectUploaderStage(directConfig, p.chunkChan, p.resultChan)

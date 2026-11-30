@@ -74,18 +74,25 @@ Examples:
 
 			// Create migration request
 			req := &migration.MigrateRequest{
-				SourceArchive:    sourceArchive,
-				Destination:      destination,
-				Region:           region,
-				TempDir:          tempDir,
-				KeepTemp:         keepTemp,
-				DeleteOriginal:   deleteOriginal,
-				ShardCount:       shardCount,
-				CompressionLevel: compressionLevel,
-				StorageClass:     storageClass,
-				DryRun:           dryRun,
-				Quiet:            quiet,
-				SkipValidation:   skipValidation,
+				SourceArchive:  sourceArchive,
+				Destination:    destination,
+				Region:         region,
+				TempDir:        tempDir,
+				KeepTemp:       keepTemp,
+				DeleteOriginal: deleteOriginal,
+				ShardCount:     shardCount,
+				// #1038: an override, as in upload and sync (#316). Only an explicit
+				// --compression-level pins every chunk; unset is content-aware.
+				CompressionLevel: func() int {
+					if cmd.Flags().Changed("compression-level") {
+						return compressionLevel
+					}
+					return 0
+				}(),
+				StorageClass:   storageClass,
+				DryRun:         dryRun,
+				Quiet:          quiet,
+				SkipValidation: skipValidation,
 			}
 
 			// Handle dry run mode
@@ -111,7 +118,11 @@ Examples:
 				fmt.Printf("Source:      %s\n", sourceArchive)
 				fmt.Printf("Destination: %s\n", destination)
 				fmt.Printf("Shards:      %d\n", shardCount)
-				fmt.Printf("Compression: zstd level %d\n", compressionLevel)
+				if req.CompressionLevel != 0 {
+					fmt.Printf("Compression: zstd level %d\n", req.CompressionLevel)
+				} else {
+					fmt.Println("Compression: zstd, content-aware level per chunk")
+				}
 				fmt.Println()
 			}
 
@@ -151,7 +162,8 @@ Examples:
 	cmd.Flags().BoolVar(&keepTemp, "keep-temp", false, "Keep temporary files after migration")
 	cmd.Flags().BoolVar(&deleteOriginal, "delete-original", false, "Delete original archive after successful migration")
 	cmd.Flags().IntVar(&shardCount, "shard-count", 8, "Number of shards for CargoHold (1-100)")
-	cmd.Flags().IntVar(&compressionLevel, "compression-level", 3, "Zstd compression level (1-22)")
+	cmd.Flags().IntVar(&compressionLevel, "compression-level", 3,
+		"Fixed zstd compression level (1-22), overriding per-chunk content-aware selection. Unset = content-aware")
 	cmd.Flags().StringVar(&storageClass, "storage-class", "STANDARD", "S3 storage class (STANDARD, INTELLIGENT_TIERING, GLACIER_IR, DEEP_ARCHIVE)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Estimate migration without performing it")
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "Disable progress display")

@@ -39,7 +39,7 @@ cargoship migrate SOURCE_ARCHIVE DESTINATION [flags]
 ### Options
 
 ```
-      --compression-level int   Zstd compression level (1-22) (default 3)
+      --compression-level int   Fixed zstd compression level (1-22), overriding per-chunk content-aware selection. Unset = content-aware (default 3)
       --delete-original         Delete original archive after successful migration
       --dry-run                 Estimate migration without performing it
   -h, --help                    help for migrate

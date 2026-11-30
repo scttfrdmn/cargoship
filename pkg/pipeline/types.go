@@ -420,6 +420,41 @@ type PipelineConfig struct {
 	GitMetadataData *manifest.GitMetadata // Git repository state at upload time
 }
 
+// DefaultUploadPartSize is the multipart part size archive uploads use (64 MiB).
+const DefaultUploadPartSize int64 = 64 << 20
+
+// DefaultUploadConfig returns the PipelineConfig that every command writing an
+// archive starts from: upload, sync, resume, create upload and migrate (#1038).
+// It holds what an archive records and how it is stored; each command then sets
+// its source, destination, workers and flag values on top.
+//
+// Before this each command built its own literal, and a field one of them left
+// out took Go's zero value: create upload and migrate recorded no per-file
+// checksums and no frame index, so `migrate --delete-original` could delete an
+// original whose replacement couldn't be verified file by file, and sync
+// recorded no frame index.
+//
+// The defaults are:
+//   - real S3 (UseRealS3) with a manifest (EnableManifest)
+//   - per-file SHA-256 checksums (FileChecksums) and DefaultFrameSize frames
+//   - CompressionLevel 0, content-aware compression; a level pins every chunk (#316)
+//   - multi-prefix sharding, 2 workers per prefix, DefaultUploadPartSize parts
+//
+// Partial manifests, cleanup on failure and worker counts stay with each
+// command: sync runs as fleet agents that may not delete, and resume must keep
+// what earlier runs stored.
+func DefaultUploadConfig() *PipelineConfig {
+	return &PipelineConfig{
+		UseRealS3:         true,
+		EnableManifest:    true,
+		FileChecksums:     true,
+		FrameSize:         DefaultFrameSize,
+		EnableMultiPrefix: true,
+		WorkersPerPrefix:  2,
+		S3PartSize:        DefaultUploadPartSize,
+	}
+}
+
 // Progress represents current pipeline progress
 type Progress struct {
 	// Totals

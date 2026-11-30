@@ -49,3 +49,37 @@ func TestChunkStorageClass(t *testing.T) {
 		})
 	}
 }
+
+// TestDirectFileStorageClass pins #1014's direct-mode rule: a direct object is
+// one file, so --auto-tier picks its class from that file alone, and a tier the
+// tier-aware chunker pre-assigned still wins.
+func TestDirectFileStorageClass(t *testing.T) {
+	old := time.Now().Add(-400 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	recent := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	selector := &StorageTierSelector{
+		Enabled: true, DefaultClass: types.StorageClassStandard,
+		HotDays: 30, ColdDays: 90, ArchiveDays: 180, FallbackToMtime: true,
+	}
+	file := func(atime string) chunking.File {
+		return chunking.File{Metadata: map[string]string{"atime": atime}}
+	}
+	tests := []struct {
+		name        string
+		cfg         DirectUploaderConfig
+		preAssigned types.StorageClass
+		file        chunking.File
+		want        types.StorageClass
+	}{
+		{"configured class without a selector", DirectUploaderConfig{StorageClass: types.StorageClassStandardIa}, "", file(old), types.StorageClassStandardIa},
+		{"selector on an old file", DirectUploaderConfig{StorageClass: types.StorageClassStandard, TierSelector: selector}, "", file(old), types.StorageClassDeepArchive},
+		{"selector on a recent file", DirectUploaderConfig{StorageClass: types.StorageClassStandard, TierSelector: selector}, "", file(recent), types.StorageClassStandard},
+		{"pre-assigned tier wins", DirectUploaderConfig{StorageClass: types.StorageClassStandard, TierSelector: selector}, types.StorageClassGlacier, file(recent), types.StorageClassGlacier},
+		{"disabled selector", DirectUploaderConfig{StorageClass: types.StorageClassGlacierIr, TierSelector: &StorageTierSelector{}}, "", file(old), types.StorageClassGlacierIr},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &DirectUploaderStage{config: &tt.cfg}
+			assert.Equal(t, tt.want, s.fileStorageClass(tt.preAssigned, tt.file))
+		})
+	}
+}
