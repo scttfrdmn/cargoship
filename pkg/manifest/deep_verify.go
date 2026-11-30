@@ -268,6 +268,55 @@ func ResolveObjectKeyAt(recordedPrefix, readPrefix, bucket, s3Key string) string
 	return at + "/" + key
 }
 
+// LegacySlashedKey returns the second location of the object that resolved to
+// key under readPrefix: "<p>//<rest>" for the key "<p>/<rest>" (#1105). ok is
+// false when readPrefix is empty or key is not under it.
+//
+// Before #1012 the uploaders joined the prefix as typed, so a chunked archive
+// synced to "s3://b/p/" stored its chunks at "p//uploads/<id>/…" and recorded
+// the prefix "p/". ResolveObjectKey trims the prefix, as every other archive
+// needs, so it names "p/uploads/<id>/…", a different S3 object, and such an
+// archive could not be restored or verified. A bucket-root archive was never
+// written this way, which is why an empty prefix has no second location.
+func LegacySlashedKey(readPrefix, key string) (legacy string, ok bool) {
+	p := strings.Trim(readPrefix, "/")
+	if p == "" {
+		return "", false
+	}
+	rest, found := strings.CutPrefix(key, p+"/")
+	if !found || rest == "" || strings.HasPrefix(rest, "/") {
+		return "", false
+	}
+	return p + "//" + rest, true
+}
+
+// getStoredObject runs in, a GetObject for a key resolved under readPrefix.
+// When that key is NotFound it tries the key's LegacySlashedKey (#1105). A miss
+// at both is still a NotFound error, naming both keys, so a missing object
+// fails as loudly as before. Every restore and deep-verify read goes through
+// here, so they agree on where an object is.
+func getStoredObject(ctx context.Context, c S3Downloader, in *s3.GetObjectInput, readPrefix string) (*s3.GetObjectOutput, error) {
+	out, err := c.GetObject(ctx, in)
+	if err == nil || !isNotFound(err) {
+		return out, err
+	}
+	legacy, ok := LegacySlashedKey(readPrefix, aws.ToString(in.Key))
+	if !ok {
+		return nil, err
+	}
+	retry := *in
+	retry.Key = aws.String(legacy)
+	out, lerr := c.GetObject(ctx, &retry)
+	switch {
+	case lerr == nil:
+		return out, nil
+	case isNotFound(lerr):
+		return nil, fmt.Errorf("%w (and not at %q either)", err, legacy)
+	default:
+		return nil, fmt.Errorf("get %q: %w", legacy, lerr)
+	}
+}
+
 // stripURLScheme removes a leading scheme://host/ from an S3 key stored as a
 // full URL. Only a "://" in true scheme position counts: S3 permits ':' in
 // object keys, so matching "://" anywhere would mangle a legitimate key (a file
@@ -318,6 +367,24 @@ func (dv *DeepVerifier) objectKey(chunkKey string) string {
 		return ResolveObjectKeyAt(dv.manifest.Prefix, dv.prefix, dv.manifest.Bucket, chunkKey)
 	}
 	return ResolveObjectKey(dv.manifest.Prefix, dv.manifest.Bucket, chunkKey)
+}
+
+// readPrefix is the prefix object keys resolve under: SetPrefix's, else the
+// manifest's.
+func (dv *DeepVerifier) readPrefix() string {
+	if dv.prefixSet {
+		return dv.prefix
+	}
+	return dv.manifest.Prefix
+}
+
+// getObject fetches the object the manifest key s3Key names, at its legacy
+// location if need be (getStoredObject).
+func (dv *DeepVerifier) getObject(ctx context.Context, s3Key string) (*s3.GetObjectOutput, error) {
+	return getStoredObject(ctx, dv.s3Client, &s3.GetObjectInput{
+		Bucket: aws.String(dv.objectBucket()),
+		Key:    aws.String(dv.objectKey(s3Key)),
+	}, dv.readPrefix())
 }
 
 // verifiableWithSHA256 reports whether the manifest's checksum algorithm is
@@ -394,10 +461,7 @@ func (dv *DeepVerifier) verifyChunk(ctx context.Context, chunk *ChunkEntry) Chun
 		return cr
 	}
 
-	output, err := dv.s3Client.GetObject(ctx, &s3.GetObjectInput{
-		Bucket: aws.String(dv.objectBucket()),
-		Key:    aws.String(dv.objectKey(chunk.S3Key)),
-	})
+	output, err := dv.getObject(ctx, chunk.S3Key)
 	if err != nil {
 		cr.Status = ChunkVerifyMissing
 		cr.Err = err.Error()
@@ -735,9 +799,11 @@ func (dv *DeepVerifier) VerifyFiles(ctx context.Context) (*FilesVerifyResult, er
 		fileResults, err := dv.verifyChunkFiles(ctx, chunk, expected, offsets, seen, hashes)
 		held[key] = hashes
 		if err != nil {
-			// Chunk object unreadable: every file backed by it is missing.
+			// Chunk object unreadable: every file backed by it is missing. Marked
+			// seen so the closing sweep doesn't count it missing a second time.
 			for _, f := range dv.manifest.Files {
 				if f.S3Key == key && !f.IsDuplicate {
+					seen[fileKey{f.Path, f.PartIndex}] = true
 					result.Files = append(result.Files, FileVerifyResult{
 						Path: f.Path, ChunkID: f.ChunkID, Status: ChunkVerifyMissing,
 					})
@@ -849,10 +915,7 @@ func verifyDuplicate(f *FileEntry, held map[string]map[string]bool) FileVerifyRe
 func (dv *DeepVerifier) verifyStandaloneObject(ctx context.Context, f *FileEntry) FileVerifyResult {
 	fr := FileVerifyResult{Path: f.Path, ChunkID: f.ChunkID, Expected: f.Checksum}
 
-	out, err := dv.s3Client.GetObject(ctx, &s3.GetObjectInput{
-		Bucket: aws.String(dv.objectBucket()),
-		Key:    aws.String(dv.objectKey(f.S3Key)),
-	})
+	out, err := dv.getObject(ctx, f.S3Key)
 	if err != nil {
 		fr.Status = ChunkVerifyMissing
 		fr.Detail = fmt.Sprintf("object %s could not be fetched: %v", f.S3Key, err)
@@ -921,10 +984,7 @@ type chunkIdent struct {
 //
 // The SHA-256 of every file it reads in full is added to hashes (#970).
 func (dv *DeepVerifier) verifyChunkFiles(ctx context.Context, chunk *ChunkEntry, expected map[fileKey]string, offsets map[fileKey]int64, seen map[fileKey]bool, hashes map[string]bool) ([]FileVerifyResult, error) {
-	output, err := dv.s3Client.GetObject(ctx, &s3.GetObjectInput{
-		Bucket: aws.String(dv.objectBucket()),
-		Key:    aws.String(dv.objectKey(chunk.S3Key)),
-	})
+	output, err := dv.getObject(ctx, chunk.S3Key)
 	if err != nil {
 		return nil, fmt.Errorf("get chunk object: %w", err)
 	}

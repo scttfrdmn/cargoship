@@ -175,7 +175,7 @@ Examples:
 			chunkKeys := se.ChunkKeysForPaths(result.SelectedPaths)
 
 			// #973: the cost cap is applied before any retrieval is requested.
-			gr := s3pkg.NewGlacierRestorer(s3Client, restoreDays)
+			gr := chunkRestorer(s3Client, restoreDays, se)
 			report, err := glacierPreflight(ctx, gr, bucket, chunkKeys, restoreTier, maxRestoreCost)
 			if err != nil {
 				return err
