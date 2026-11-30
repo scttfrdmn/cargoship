@@ -6,11 +6,14 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -31,7 +34,19 @@ import (
 type glacierProxy struct {
 	restores atomic.Int64
 	url      string
+
+	mu    sync.Mutex
+	tiers []string // the <Tier> of each RestoreObject, in order (#998)
 }
+
+// sentTiers returns the retrieval tier of each RestoreObject sent.
+func (p *glacierProxy) sentTiers() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.tiers...)
+}
+
+var restoreTierRE = regexp.MustCompile(`<Tier>([^<]*)</Tier>`)
 
 func newGlacierProxy(t *testing.T) *glacierProxy {
 	t.Helper()
@@ -42,6 +57,12 @@ func newGlacierProxy(t *testing.T) *glacierProxy {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Query().Has("restore") {
 			p.restores.Add(1)
+			body, _ := io.ReadAll(r.Body)
+			if m := restoreTierRE.FindSubmatch(body); m != nil {
+				p.mu.Lock()
+				p.tiers = append(p.tiers, string(m[1]))
+				p.mu.Unlock()
+			}
 			w.WriteHeader(http.StatusAccepted)
 			return
 		}
@@ -56,6 +77,12 @@ func newGlacierProxy(t *testing.T) *glacierProxy {
 // in the GLACIER storage class, and returns the S3 URL of its upload and the
 // file's manifest path.
 func seedFrozenArchive(t *testing.T) (s3URL, filePath string) {
+	t.Helper()
+	return seedFrozenArchiveIn(t, s3types.StorageClassGlacier)
+}
+
+// seedFrozenArchiveIn is seedFrozenArchive with the chunk in storage class sc.
+func seedFrozenArchiveIn(t *testing.T, sc s3types.StorageClass) (s3URL, filePath string) {
 	t.Helper()
 	ctx := context.Background()
 	cfg := aws.Config{Region: testRegion, BaseEndpoint: aws.String(substrateURL),
@@ -73,7 +100,7 @@ func seedFrozenArchive(t *testing.T) (s3URL, filePath string) {
 		Bucket:       aws.String(bucket),
 		Key:          aws.String(prefix + "/" + chunkKey),
 		Body:         bytes.NewReader(body),
-		StorageClass: s3types.StorageClassGlacier,
+		StorageClass: sc,
 	})
 	require.NoError(t, err)
 

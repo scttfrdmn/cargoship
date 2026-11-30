@@ -110,7 +110,9 @@ must be **thawed** before download. `cargoship restore` requests that retrieval
 for you and reports the estimated cost:
 
 - `--tier` — retrieval speed: `expedited` (1–5 min), `standard` (3–5 h,
-  default), `bulk` (5–12 h). Faster tiers cost more.
+  default), `bulk` (5–12 h), in any case. Faster tiers cost more. S3 has no
+  expedited retrieval from DEEP_ARCHIVE, so `--tier expedited` is refused before
+  anything is requested when a chunk to restore is in DEEP_ARCHIVE.
 - `--wait` — block until the thaw finishes, then download automatically.
 - `--restore-days` — how many days to keep the restored copy available (default 7).
 - `--max-restore-cost` — abort if the estimated retrieval cost exceeds this USD limit.

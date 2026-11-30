@@ -140,7 +140,11 @@ are accessible. If a job ID is given, only that job is checked.`,
 
 				// The job's retrieval was approved when it was saved, so a chunk
 				// found frozen again (its restored copy expired) is re-requested.
-				report, err := gr.CheckAndRestore(context.Background(), j.Bucket, j.ChunkKeys, s3pkg.RestoreTier(j.Tier))
+				jobTier, tierErr := s3pkg.ParseRestoreTier(j.Tier) // #998: jobs saved before may hold "bulk"
+				if tierErr != nil {
+					jobTier = s3pkg.DefaultRestoreTier
+				}
+				report, err := gr.CheckAndRestore(context.Background(), j.Bucket, j.ChunkKeys, jobTier)
 				if err != nil {
 					fmt.Printf("  [%s] ⚠️  check failed: %v\n", j.ID, err)
 					continue
@@ -331,9 +335,9 @@ func newRestoreJobsCleanCmd() *cobra.Command {
 			age := 24 * time.Hour
 			if olderThan != "" {
 				var err error
-				age, err = time.ParseDuration(olderThan)
+				age, err = parseAge(olderThan)
 				if err != nil {
-					return fmt.Errorf("invalid --older-than %q: %w", olderThan, err)
+					return fmt.Errorf("%w: --older-than: %w", ErrUsage, err)
 				}
 			}
 

@@ -70,6 +70,27 @@ func ResolveConfigFile(explicit string) (path, warning string, err error) {
 	return "", "", nil
 }
 
+// WriteTarget returns the config file a command that writes the config (setup,
+// config --edit) should write. It is explicit when given (YAML only, as for
+// ResolveConfigFile); else the file ResolveConfigFile finds, so the change lands
+// in the config in use (#982); else ~/.cargoship.yaml. Writing a new
+// ~/.cargoship.yaml while another file was in use shadowed that file, since the
+// home directory's .yaml is searched first.
+func WriteTarget(explicit string) (string, error) {
+	path, _, err := ResolveConfigFile(explicit)
+	if err != nil {
+		return "", err
+	}
+	if path != "" {
+		return path, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("find the home directory: %w", err)
+	}
+	return filepath.Join(home, configBaseName+yamlExts[0]), nil
+}
+
 func isYAMLExt(ext string) bool {
 	for _, e := range yamlExts {
 		if ext == e {

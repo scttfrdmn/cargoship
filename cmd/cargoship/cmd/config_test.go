@@ -71,9 +71,9 @@ func TestGenerateConfig(t *testing.T) {
 
 	// Verify output contains expected content
 	assert.Contains(t, output, "# CargoShip Configuration Example")
-	assert.Contains(t, output, "# Save this to ~/.cargoship.yaml")
-	assert.Contains(t, output, "# To save this configuration:")
-	assert.Contains(t, output, "cargoship config --generate > ~/.cargoship.yaml")
+	// #998: the hint names a new file, never the live config.
+	assert.Contains(t, output, "cargoship config --generate > cargoship-example.yaml")
+	assert.NotContains(t, output, "> ~/.cargoship.yaml")
 }
 
 func TestShowConfigJSON(t *testing.T) {
