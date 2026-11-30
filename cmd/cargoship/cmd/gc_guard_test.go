@@ -89,24 +89,42 @@ func TestDatasetMembers(t *testing.T) {
 	}
 }
 
-// TestDeleteGuardRefusal: chain and reference dependents block the delete
-// first, then unreadable manifests; --force overrides both (#592, #919, #1022).
+// TestDeleteGuardRefusal pins #1026: each guard is overridden only by its own
+// flag, and skipping the prompt overrides none.
 func TestDeleteGuardRefusal(t *testing.T) {
 	deps := &deleteGuard{deps: []string{"u2"}, refs: []string{"u3", "u2"}}
 	unreadable := &deleteGuard{unreadable: []unreadableManifest{{UploadID: "u9", Err: errors.New("AccessDenied")}}}
-	if err := (&deleteGuard{}).refusal("u1", false); err != nil {
-		t.Errorf("nothing found, but refused: %v", err)
+	both := &deleteGuard{deps: []string{"u2"}, unreadable: unreadable.unreadable}
+	cases := []struct {
+		name string
+		g    *deleteGuard
+		o    guardOverrides
+		want string // substring of the refusal; "" = allowed
+	}{
+		{"clear", &deleteGuard{}, guardOverrides{}, ""},
+		{"dependents", deps, guardOverrides{}, "2 dependent upload(s) (u2, u3)"},
+		{"dependents, unreadable allowed", deps, guardOverrides{unreadable: true}, "--allow-dependents"},
+		{"dependents allowed", deps, guardOverrides{dependents: true}, ""},
+		{"unreadable", unreadable, guardOverrides{}, "--allow-unreadable"},
+		{"unreadable, dependents allowed", unreadable, guardOverrides{dependents: true}, "could not be read"},
+		{"unreadable allowed", unreadable, guardOverrides{unreadable: true}, ""},
+		{"both, one allowed", both, guardOverrides{dependents: true}, "--allow-unreadable"},
+		{"both allowed", both, guardOverrides{dependents: true, unreadable: true}, ""},
 	}
-	if err := deps.refusal("u1", false); err == nil || !strings.Contains(err.Error(), "2 dependent upload(s) (u2, u3)") {
-		t.Errorf("dependents refusal = %v", err)
-	}
-	if err := unreadable.refusal("u1", false); err == nil || !strings.Contains(err.Error(), "could not be read") {
-		t.Errorf("unreadable refusal = %v", err)
-	}
-	for _, g := range []*deleteGuard{deps, unreadable} {
-		if err := g.refusal("u1", true); err != nil {
-			t.Errorf("--force should override, got %v", err)
-		}
-		g.report("u1", true) // prints; must not panic
+	deps.report("u1", guardOverrides{dependents: true}) // prints; must not panic
+	both.report("u1", guardOverrides{unreadable: true})
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.g.refusal("u1", tc.o)
+			if tc.want == "" {
+				if err != nil {
+					t.Errorf("refusal = %v, want none", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("refusal = %v, want one containing %q", err, tc.want)
+			}
+		})
 	}
 }

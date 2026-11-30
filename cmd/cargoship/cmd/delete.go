@@ -26,10 +26,13 @@ func NewDeleteCmd() *cobra.Command {
 		prefix   string
 		uploadID string
 		region   string
-		force    bool
+		yes      bool
+		force    bool // deprecated alias for yes (#1026)
 		dryRun   bool
 
-		allowRelocated bool
+		allowDependents bool
+		allowUnreadable bool
+		allowRelocated  bool
 	)
 
 	cmd := &cobra.Command{
@@ -45,8 +48,18 @@ The delete command removes an entire upload from S3:
 
 WARNING: This operation is IRREVERSIBLE. All data will be permanently deleted.
 
+Before deleting, it refuses if the upload is still needed: if a newer
+version chains through it or another upload names its objects (a compacted
+version, or one that reuses its data), or if a manifest under the prefix can't
+be read, so a dependent can't be ruled out. It checks again just before
+deleting, after the confirmation prompt. If the uploads under the prefix
+can't be listed at all, it refuses outright.
+
 Use --dry-run to preview what would be deleted without actually deleting.
-Use --force to skip confirmation prompt (dangerous for automation).
+Use --yes to skip the confirmation prompt (for automation). It overrides none
+of the checks: --allow-dependents and --allow-unreadable each override one,
+and make whatever depends on the upload unrestorable. --force is a deprecated
+alias for --yes.
 
 Examples:
   # Delete an upload (with confirmation)
@@ -55,8 +68,9 @@ Examples:
   # Dry run to see what would be deleted
   cargoship delete --bucket my-bucket --upload-id 20231208-123456-abcd1234 --dry-run
 
-  # Force delete without confirmation (automation)
-  cargoship delete --bucket my-bucket --upload-id 20231208-123456-abcd1234 --force
+  # Delete without the confirmation prompt (automation); still refused if
+  # anything depends on the upload
+  cargoship delete --bucket my-bucket --upload-id 20231208-123456-abcd1234 --yes
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
@@ -68,6 +82,12 @@ Examples:
 			if uploadID == "" {
 				return fmt.Errorf("--upload-id is required")
 			}
+			// #1026: --force used to skip the prompt AND every guard. It now
+			// means --yes only; overriding a guard takes its own flag.
+			if force {
+				yes = true
+			}
+			overrides := guardOverrides{dependents: allowDependents, unreadable: allowUnreadable}
 
 			// Load AWS config
 			cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
@@ -109,17 +129,11 @@ Examples:
 
 			// #592/#919/#1022: refuse a delete that would strand another upload.
 			// The same check runs again just before deleting (#1025).
-			guard, err := checkDeleteGuard(ctx, s3Client, kmsClient, bucket, prefix, m, keysToDelete, force)
+			guard, err := checkDeleteGuard(ctx, s3Client, kmsClient, bucket, prefix, m, keysToDelete)
 			if err != nil {
 				return err
 			}
-			guard.report(m.UploadID, force)
-
-			if relocated {
-				fmt.Printf("\n⚠️  Upload %s's manifest records prefix %q, but it was read from %q: it was copied or moved here.\n"+
-					"   Only its objects under %q are deleted; anything still under %q is not touched.\n",
-					m.UploadID, m.Prefix, prefix, prefix, m.Prefix)
-			}
+			guard.report(m.UploadID, overrides)
 
 			if relocated {
 				fmt.Printf("\n⚠️  Upload %s's manifest records prefix %q, but it was read from %q: it was copied or moved here.\n"+
@@ -158,8 +172,8 @@ Examples:
 					}
 				}
 				fmt.Printf("\nTotal: %d S3 objects\n", len(keysToDelete))
-				if guard.refusal(m.UploadID, force) != nil {
-					fmt.Println("\n⛔ This delete would be REFUSED without --force (dependent uploads exist).")
+				if err := guard.refusal(m.UploadID, overrides); err != nil {
+					fmt.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
 				}
 				if relocated && !allowRelocated {
 					fmt.Println("\n⛔ This delete would be REFUSED without --allow-relocated (a copied or moved upload).")
@@ -174,12 +188,12 @@ Examples:
 			}
 
 			// #592: refuse a chain-stranding delete before touching S3.
-			if err := guard.refusal(m.UploadID, force); err != nil {
+			if err := guard.refusal(m.UploadID, overrides); err != nil {
 				return err
 			}
 
-			// Confirmation prompt (unless --force)
-			if !force {
+			// Confirmation prompt (unless --yes)
+			if !yes {
 				fmt.Printf("⚠️  WARNING: This will permanently delete %d S3 objects (%s)\n",
 					len(keysToDelete),
 					humanize.Bytes(uint64(totalCompressedSize)))
@@ -202,12 +216,12 @@ Examples:
 			// or a cron sync can chain a new version through this upload
 			// meanwhile. Re-list and re-check immediately before deleting, as
 			// prune re-checks before it rewrites or deletes anything.
-			again, err := checkDeleteGuard(ctx, s3Client, kmsClient, bucket, prefix, m, keysToDelete, force)
+			again, err := checkDeleteGuard(ctx, s3Client, kmsClient, bucket, prefix, m, keysToDelete)
 			if err != nil {
 				return err
 			}
-			if err := again.refusal(m.UploadID, force); err != nil {
-				again.report(m.UploadID, force)
+			if err := again.refusal(m.UploadID, overrides); err != nil {
+				again.report(m.UploadID, overrides)
 				return fmt.Errorf("%w (found re-checking just before the delete: the uploads here changed while it waited for confirmation)", err)
 			}
 
@@ -274,8 +288,13 @@ Examples:
 	cmd.Flags().StringVarP(&prefix, "prefix", "p", "", "S3 prefix for upload (default: empty)")
 	cmd.Flags().StringVarP(&uploadID, "upload-id", "u", "", "Upload ID to delete (required)")
 	cmd.Flags().StringVarP(&region, "region", "r", "us-west-2", "AWS region")
-	cmd.Flags().BoolVar(&force, "force", false, "Skip confirmation prompt (dangerous)")
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip the confirmation prompt (for automation); overrides none of the safety checks")
+	cmd.Flags().BoolVar(&force, "force", false, "Deprecated alias for --yes")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be deleted without actually deleting")
+	cmd.Flags().BoolVar(&allowDependents, "allow-dependents", false,
+		"Delete even though newer versions chain through this upload or other uploads name its objects (they become unrestorable)")
+	cmd.Flags().BoolVar(&allowUnreadable, "allow-unreadable", false,
+		"Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable)")
 	cmd.Flags().BoolVar(&allowRelocated, "allow-relocated", false,
 		"Delete a copied or moved upload, whose manifest records a different prefix; only its objects under --prefix are removed")
 
@@ -284,6 +303,10 @@ Examples:
 	}
 	if err := cmd.MarkFlagRequired("upload-id"); err != nil {
 		panic(fmt.Sprintf("failed to mark upload-id flag as required: %v", err))
+	}
+	if err := cmd.Flags().MarkDeprecated("force", "use --yes. --force now only skips the confirmation prompt; "+
+		"--allow-dependents and --allow-unreadable override the safety checks it used to skip"); err != nil {
+		panic(fmt.Sprintf("failed to deprecate the force flag: %v", err))
 	}
 
 	return cmd
@@ -335,10 +358,19 @@ type deleteGuard struct {
 	unreadable []unreadableManifest // manifests that exist but couldn't be read, so either could be true (#919)
 }
 
+// guardOverrides are the explicit flags that let a delete go ahead despite a
+// guard (#1026). Skipping the confirmation prompt is not one of them.
+type guardOverrides struct {
+	dependents bool // --allow-dependents
+	unreadable bool // --allow-unreadable
+}
+
 // checkDeleteGuard lists every manifest under prefix and checks whether
 // deleting keys, upload m's objects, would strand another upload. Delete runs
 // it before the confirmation prompt and again just before deleting (#1025).
-// The listing is decryption-aware, so encrypted-manifest chains are covered.
+// The listing is decryption-aware, so encrypted-manifest chains are covered. A
+// listing that fails is an error: whether anything depends on m is then
+// unknown, and no flag overrides that (#1026).
 //
 // Incremental sync uploads only changed files into a new uploads/<id>/ prefix;
 // a later version's effective view still references this upload's objects by
@@ -346,13 +378,11 @@ type deleteGuard struct {
 // version that prune compacted has no parent, but names its former ancestors'
 // objects by key (#1022).
 func checkDeleteGuard(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string,
-	m *manifest.Manifest, keys []string, force bool) (*deleteGuard, error) {
+	m *manifest.Manifest, keys []string) (*deleteGuard, error) {
 	all, unreadable, err := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
 	if err != nil {
-		if force {
-			return &deleteGuard{}, nil
-		}
-		return nil, fmt.Errorf("unable to verify no other upload depends on %s (re-run with --force to skip this check): %w", m.UploadID, err)
+		return nil, fmt.Errorf("unable to verify that no other upload depends on %s, so nothing was deleted; "+
+			"fix the listing (permissions, throttling) and retry: %w", m.UploadID, err)
 	}
 	return &deleteGuard{
 		deps:       manifest.DependentUploads(m.UploadID, all),
@@ -366,14 +396,14 @@ func checkDeleteGuard(ctx context.Context, s3Client *s3.Client, kmsClient *kms.C
 func (g *deleteGuard) dependents() []string { return unionIDs(g.deps, g.refs) }
 
 // report prints what the guard found about deleting uploadID.
-func (g *deleteGuard) report(uploadID string, force bool) {
+func (g *deleteGuard) report(uploadID string, o guardOverrides) {
 	if len(g.unreadable) > 0 {
 		// #919: an unreadable manifest could belong to a version that chains
 		// through this upload; deleting would strand it.
 		fmt.Printf("\n⛔ %d upload manifest(s) here exist but could not be read, so whether they depend on %s is unknown:\n   %s\n",
 			len(g.unreadable), uploadID, unreadableSummary(g.unreadable))
-		if force {
-			fmt.Println("   --force set: proceeding anyway — any of them that depends on this upload WILL be corrupted.")
+		if o.unreadable {
+			fmt.Println("   --allow-unreadable set: proceeding anyway — any of them that depends on this upload WILL be corrupted.")
 		}
 	}
 	if len(g.deps) > 0 {
@@ -386,25 +416,22 @@ func (g *deleteGuard) report(uploadID string, force bool) {
 	}
 	if len(g.dependents()) > 0 {
 		fmt.Println("   Deleting it would make those uploads unrestorable.")
-		if force {
-			fmt.Println("   --force set: proceeding anyway — the dependent uploads above WILL be corrupted.")
+		if o.dependents {
+			fmt.Println("   --allow-dependents set: proceeding anyway — the dependent uploads above WILL be corrupted.")
 		}
 	}
 }
 
 // refusal returns the error that stops deleting uploadID, or nil when nothing
-// blocks it or force overrides it.
-func (g *deleteGuard) refusal(uploadID string, force bool) error {
-	if force {
-		return nil
+// blocks it or each guard that does is explicitly overridden.
+func (g *deleteGuard) refusal(uploadID string, o guardOverrides) error {
+	if deps := g.dependents(); len(deps) > 0 && !o.dependents {
+		return fmt.Errorf("refusing to delete %s: %d dependent upload(s) (%s) would be stranded; "+
+			"re-run with --allow-dependents to delete it anyway", uploadID, len(deps), strings.Join(deps, ", "))
 	}
-	if deps := g.dependents(); len(deps) > 0 {
-		return fmt.Errorf("refusing to delete %s: %d dependent upload(s) (%s) would be stranded; re-run with --force to override",
-			uploadID, len(deps), strings.Join(deps, ", "))
-	}
-	if len(g.unreadable) > 0 {
+	if len(g.unreadable) > 0 && !o.unreadable {
 		return fmt.Errorf("refusing to delete %s: %d upload manifest(s) under this prefix could not be read, so a version that "+
-			"depends on it can't be ruled out (%s); fix access and retry, or re-run with --force to override",
+			"depends on it can't be ruled out (%s); fix access and retry, or re-run with --allow-unreadable to delete it anyway",
 			uploadID, len(g.unreadable), unreadableSummary(g.unreadable))
 	}
 	return nil

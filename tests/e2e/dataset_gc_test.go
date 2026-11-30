@@ -449,3 +449,39 @@ func TestDelete_ReChecksDependentsAfterThePrompt(t *testing.T) {
 	}
 	gcRestoreAll(t, want, dest+"/uploads/"+v2)
 }
+
+// TestDelete_YesSkipsOnlyThePrompt is the #1026 regression. --force was
+// documented as "skip the confirmation prompt" but also disabled the dependents
+// and unreadable-manifest guards, so a script that used it only to skip the
+// prompt deleted an upload newer versions chain through. --force is now a
+// deprecated alias for --yes, and neither bypasses a guard.
+func TestDelete_YesSkipsOnlyThePrompt(t *testing.T) {
+	const bucket = "delete-yes-guards"
+	_, dest, ids, head := gcThreeVersions(t, bucket)
+	args := func(extra ...string) []string {
+		return append([]string{"delete", "--bucket", bucket, "--prefix", "ds", "--upload-id", ids[0], "--region", "us-east-1"}, extra...)
+	}
+	before := gcObjectsOf(t, bucket, "ds", ids[0])
+
+	for _, skip := range []string{"--force", "--yes"} {
+		out, err := gcRun(t, "", args(skip)...)
+		if err == nil {
+			t.Errorf("delete %s of an upload that v2 and v3 chain through went ahead:\n%s", skip, out)
+		}
+		if after := gcObjectsOf(t, bucket, "ds", ids[0]); len(after) != len(before) {
+			t.Fatalf("delete %s removed v1's objects (%d of %d left), stranding v2 and v3:\n%s", skip, len(after), len(before), out)
+		}
+		if skip == "--force" && !strings.Contains(out, "deprecated") {
+			t.Errorf("--force does not say it is deprecated:\n%s", out)
+		}
+	}
+	gcRestoreAll(t, head, dest, "--dataset-id", ids[0])
+
+	// The explicit override still deletes.
+	if out, err := gcRun(t, "", args("--yes", "--allow-dependents")...); err != nil {
+		t.Fatalf("delete --yes --allow-dependents failed: %v\n%s", err, out)
+	}
+	if after := gcObjectsOf(t, bucket, "ds", ids[0]); len(after) != 0 {
+		t.Errorf("delete --yes --allow-dependents left v1's objects: %v", after)
+	}
+}
