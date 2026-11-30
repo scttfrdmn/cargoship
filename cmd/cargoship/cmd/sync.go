@@ -139,6 +139,17 @@ Examples:
 			if compressionLevel < 1 || compressionLevel > 22 {
 				return fmt.Errorf("compression-level must be between 1 and 22 (zstd range)")
 			}
+			// #989: the config file's storage.default_storage_class is the
+			// --storage-class default, storage.kms_key_id is sync's SSE-KMS key
+			// (sync has no --kms-key-id), and security.require_encryption
+			// refuses a sync without one.
+			settings := userSettings()
+			if !cmd.Flags().Changed("storage-class") && settings.StorageClass != "" {
+				storageClass = settings.StorageClass
+			}
+			if err := requireEncryption(settings, settings.KMSKeyID, "sync"); err != nil {
+				return err
+			}
 
 			if !quiet {
 				fmt.Printf("🔄 CargoShip Sync: %s → s3://%s/%s\n\n", absPath, bucket, prefix)
@@ -315,7 +326,8 @@ Examples:
 				region:           cargoconfig.ClientBucketRegion(s3Client, bucket), // #986: the bucket's, after any redirect
 				writerID:         resolvedWriterID,
 				storageClass:     storageClass,
-				tagChunks:        tagChunks, // #1077
+				kmsKeyID:         settings.KMSKeyID, // #989
+				tagChunks:        tagChunks,         // #1077
 				shardCount:       shardCount,
 				shardStrategy:    shardStrategy,
 				compressionLevel: effectiveCompression,
@@ -408,7 +420,8 @@ type syncPipelineParams struct {
 	region           string
 	writerID         string
 	storageClass     string
-	tagChunks        bool // #1077: opt-in lifecycle tag on data objects
+	kmsKeyID         string // #989: SSE-KMS key for data objects (storage.kms_key_id)
+	tagChunks        bool   // #1077: opt-in lifecycle tag on data objects
 	shardStrategy    string
 	sourcePath       string
 	previousUploadID string
@@ -446,6 +459,7 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	cfg.S3Region = p.region
 	cfg.WriterID = p.writerID
 	cfg.S3StorageClass = p.storageClass
+	cfg.KMSKeyID = p.kmsKeyID   // #989
 	cfg.TagChunks = p.tagChunks // #1077
 	cfg.ShardCount = p.shardCount
 	cfg.SourcePath = p.sourcePath

@@ -162,6 +162,10 @@ func initConfig() {
 		return
 	}
 	fmt.Fprintln(os.Stderr, "Using config file:", viper.ConfigFileUsed())
+	// #989: say which keys in the file have no effect, once per run.
+	if s, err := config.ReadFileSettings(path); err == nil {
+		warnUnreadConfigKeys(os.Stderr, s)
+	}
 }
 
 /*

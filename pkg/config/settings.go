@@ -1,0 +1,159 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"sort"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// readKeys are the config-file keys CargoShip reads (#989). A section name
+// (magika) covers every key under it. Every other key a file sets is reported
+// by FileSettings.Unread, because setting it has no effect.
+var readKeys = []string{
+	"aws.region",                    // the region, after --region (cmd/region.go)
+	"aws.profile",                   // the AWS profile, after --profile
+	"storage.kms_key_id",            // default for upload --kms-key-id; sync's KMS key
+	"storage.default_storage_class", // default for upload/sync --storage-class
+	"storage.sse_encryption",        // false contradicts security.require_encryption
+	"security.require_encryption",   // upload and sync refuse to run without a KMS key
+	"magika",                        // file-type detection (magika_config.go)
+}
+
+// costControlSection is the section whose budget keys live in the budget store,
+// not the config file (#1061).
+const costControlSection = "cost_control"
+
+// FileSettings are the settings a config file sets that CargoShip reads, and
+// the keys it sets that nothing reads (#989). A string left "" was not set in
+// the file; defaults are not filled in, so a caller can tell "not set" from a
+// value.
+type FileSettings struct {
+	// Path is the file read; "" when there is no config file.
+	Path string
+
+	Region       string // aws.region
+	Profile      string // aws.profile
+	KMSKeyID     string // storage.kms_key_id
+	StorageClass string // storage.default_storage_class
+
+	// RequireEncryption is security.require_encryption.
+	RequireEncryption bool
+	// SSEDisabled is true when the file sets storage.sse_encryption: false.
+	SSEDisabled bool
+
+	// Unread lists the keys the file sets that CargoShip doesn't read, as
+	// dotted paths, sorted. cost_control keys are in CostControl instead.
+	Unread []string
+	// CostControl lists the cost_control keys the file sets. Budgets are kept
+	// in the budget store (`cargoship budget set`), not read from here.
+	CostControl []string
+}
+
+// LoadFileSettings reads the config file ResolveConfigFile finds (or
+// explicit). With no config file it returns empty settings and no error.
+func LoadFileSettings(explicit string) (*FileSettings, error) {
+	path, _, err := ResolveConfigFile(explicit)
+	if err != nil {
+		return &FileSettings{}, err
+	}
+	if path == "" {
+		return &FileSettings{}, nil
+	}
+	return ReadFileSettings(path)
+}
+
+// ReadFileSettings reads the settings of the YAML config file at path.
+func ReadFileSettings(path string) (*FileSettings, error) {
+	s := &FileSettings{Path: path}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return s, fmt.Errorf("read %s: %w", path, err)
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return s, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if doc.Kind == 0 { // empty file
+		return s, nil
+	}
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		return s, fmt.Errorf("%s is not a YAML mapping", path)
+	}
+
+	leaves := map[string]*yaml.Node{}
+	flatten("", doc.Content[0], leaves)
+
+	str := func(key string) string {
+		if n, ok := leaves[key]; ok && n.Kind == yaml.ScalarNode {
+			return strings.TrimSpace(n.Value)
+		}
+		return ""
+	}
+	boolean := func(key string) (value, set bool) {
+		n, ok := leaves[key]
+		if !ok || n.Kind != yaml.ScalarNode {
+			return false, false
+		}
+		var b bool
+		if err := n.Decode(&b); err != nil {
+			return false, false
+		}
+		return b, true
+	}
+	s.Region = str("aws.region")
+	s.Profile = str("aws.profile")
+	s.KMSKeyID = str("storage.kms_key_id")
+	s.StorageClass = strings.ToUpper(str("storage.default_storage_class"))
+	s.RequireEncryption, _ = boolean("security.require_encryption")
+	if sse, set := boolean("storage.sse_encryption"); set && !sse {
+		s.SSEDisabled = true
+	}
+
+	for key := range leaves {
+		switch {
+		case isReadKey(key):
+		case key == costControlSection || strings.HasPrefix(key, costControlSection+"."):
+			s.CostControl = append(s.CostControl, key)
+		default:
+			s.Unread = append(s.Unread, key)
+		}
+	}
+	sort.Strings(s.Unread)
+	sort.Strings(s.CostControl)
+	return s, nil
+}
+
+// flatten records the leaf keys of mapping m under prefix. A sequence, a
+// scalar or an empty mapping is a leaf.
+func flatten(prefix string, m *yaml.Node, out map[string]*yaml.Node) {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		key := m.Content[i].Value
+		if prefix != "" {
+			key = prefix + "." + key
+		}
+		val := m.Content[i+1]
+		if val.Kind == yaml.MappingNode && len(val.Content) > 0 {
+			flatten(key, val, out)
+			continue
+		}
+		out[key] = val
+	}
+}
+
+func isReadKey(key string) bool {
+	for _, r := range readKeys {
+		if key == r || strings.HasPrefix(key, r+".") {
+			return true
+		}
+	}
+	return false
+}
+
+// ReadKeys returns the config-file keys CargoShip reads, for documentation and
+// messages. A section name covers every key under it.
+func ReadKeys() []string {
+	return append([]string(nil), readKeys...)
+}

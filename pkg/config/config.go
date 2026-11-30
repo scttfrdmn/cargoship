@@ -487,10 +487,11 @@ func parseBytes(s string) (int64, error) {
 func GenerateExampleConfig() string {
 	config := DefaultConfig()
 
-	// Add example values
-	config.AWS.Profile = "cargoship"
+	// Add example values. #989: aws.profile and storage.kms_key_id are read, so
+	// the example leaves them unset: placeholder values would select a profile
+	// and a key that don't exist in every command run with a copied example
+	// (and config --edit starts a missing config from this text).
 	config.Storage.DefaultBucket = "my-archive-bucket"
-	config.Storage.KMSKeyID = "arn:aws:kms:us-west-2:123456789012:key/12345678-1234-1234-1234-123456789012"
 	config.Storage.ObjectTagging = map[string]string{
 		"Environment": "production",
 		"Project":     "data-archive",

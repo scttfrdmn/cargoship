@@ -322,6 +322,12 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 	}
 	fmt.Println()
 
+	// #989: which keys in the file are read. Unread ones are listed, not
+	// refused: refusing them would break configs that worked before.
+	if s, err := config.LoadFileSettings(configFile); err == nil {
+		printConfigKeyReport(os.Stdout, s)
+	}
+
 	// Summary
 	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
 	fmt.Println("Validation Summary:")

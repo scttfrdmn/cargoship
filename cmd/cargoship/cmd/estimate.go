@@ -55,7 +55,7 @@ Examples:
 	cmd.Flags().StringVarP(&estimateFormat, "format", "f", "table", "Output format (table, json)")
 	cmd.Flags().StringVarP(&estimateStorageClass, "storage-class", "s", "", "Target storage class for estimation")
 	cmd.Flags().BoolVar(&showRecommendations, "show-recommendations", true, "Show cost optimization recommendations")
-	cmd.Flags().StringVar(&estimateRegion, "region", "", "AWS region for cost calculation (default: AWS_REGION / profile, else us-east-1)")
+	cmd.Flags().StringVar(&estimateRegion, "region", "", "AWS region for cost calculation (default: the config file's aws.region, else AWS_REGION / profile, else us-east-1)")
 	cmd.Flags().BoolVar(&useRealTimePricing, "real-time-pricing", false, "Use real-time AWS pricing (requires AWS credentials)")
 	cmd.Flags().BoolVar(&showParallelOptimization, "show-parallel", true, "Show parallel upload optimization recommendations")
 	cmd.Flags().IntVar(&estimateMaxPrefixes, "max-prefixes", 0, "Maximum prefixes for parallel upload analysis (0 = auto)")

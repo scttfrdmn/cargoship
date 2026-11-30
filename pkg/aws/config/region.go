@@ -5,11 +5,12 @@ package config
 // Every command resolves its region the same way:
 //
 //  1. an explicit --region flag;
-//  2. the SDK chain: AWS_REGION, AWS_DEFAULT_REGION, then the profile's region;
-//  3. the bucket's own region, from S3's x-amz-bucket-region answer;
-//  4. us-east-1.
+//  2. the config file's aws.region (#989);
+//  3. the SDK chain: AWS_REGION, AWS_DEFAULT_REGION, then the profile's region;
+//  4. the bucket's own region, from S3's x-amz-bucket-region answer;
+//  5. us-east-1.
 //
-// A configured region (1 or 2) is used as-is, with no lookup, so a correct one
+// A configured region (1 to 3) is used as-is, with no lookup, so a correct one
 // costs nothing. When it is not the bucket's region, S3 answers the first request
 // with a 301 PermanentRedirect that names the right region; the client made by
 // WithBucketRegionRedirect retries that request once in the bucket's region,
@@ -54,16 +55,20 @@ type RegionSource string
 
 // The region sources, in resolution order.
 const (
-	RegionFromFlag    RegionSource = "--region flag"
-	RegionFromSDK     RegionSource = "AWS_REGION / AWS_DEFAULT_REGION / profile"
-	RegionFromBucket  RegionSource = "bucket region"
-	RegionFromDefault RegionSource = "default (" + DefaultRegion + ")"
+	RegionFromFlag       RegionSource = "--region flag"
+	RegionFromConfigFile RegionSource = "config file aws.region"
+	RegionFromSDK        RegionSource = "AWS_REGION / AWS_DEFAULT_REGION / profile"
+	RegionFromBucket     RegionSource = "bucket region"
+	RegionFromDefault    RegionSource = "default (" + DefaultRegion + ")"
 )
 
 // RegionalConfigOptions are the inputs to LoadRegionalConfig.
 type RegionalConfigOptions struct {
 	// Region is an explicit region (the --region flag). It wins when set.
 	Region string
+	// ConfigRegion is the config file's aws.region (#989): used when Region
+	// is empty, ahead of the SDK chain.
+	ConfigRegion string
 	// Profile selects a shared-config profile; "" means the SDK's default
 	// (AWS_PROFILE, else "default").
 	Profile string
@@ -81,8 +86,12 @@ func LoadRegionalConfig(ctx context.Context, o RegionalConfigOptions) (aws.Confi
 	if o.Profile != "" {
 		opts = append(opts, awsconfig.WithSharedConfigProfile(o.Profile))
 	}
-	if o.Region != "" {
-		opts = append(opts, awsconfig.WithRegion(o.Region))
+	region, source := o.Region, RegionFromFlag
+	if region == "" {
+		region, source = o.ConfigRegion, RegionFromConfigFile
+	}
+	if region != "" {
+		opts = append(opts, awsconfig.WithRegion(region))
 	}
 	cfg, err := awsconfig.LoadDefaultConfig(ctx, opts...)
 	if err != nil {
@@ -93,8 +102,8 @@ func LoadRegionalConfig(ctx context.Context, o RegionalConfigOptions) (aws.Confi
 	}
 
 	switch {
-	case o.Region != "":
-		return cfg, RegionFromFlag, nil
+	case region != "":
+		return cfg, source, nil
 	case cfg.Region != "":
 		return cfg, RegionFromSDK, nil
 	}

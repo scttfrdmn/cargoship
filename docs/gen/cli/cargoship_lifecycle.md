@@ -57,7 +57,7 @@ cargoship lifecycle [flags]
       --import string         Import policy from file
       --list-templates        List available policy templates
       --prefix string         Upload prefix the template applies to (s3://bucket/PREFIX); required with --template, "" for the whole bucket
-      --region string         AWS region (default: AWS_REGION / profile, else the bucket's region)
+      --region string         AWS region (default: the config file's aws.region, else AWS_REGION / profile, else the bucket's region)
       --remove                Remove CargoShip's lifecycle rules (rules with other IDs are kept)
       --template string       Lifecycle policy template to apply
 ```

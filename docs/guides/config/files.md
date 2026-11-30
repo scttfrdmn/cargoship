@@ -1,30 +1,35 @@
 # Config files & precedence
 
 Most of the time you drive CargoShip with flags. For settings you'd otherwise
-repeat on every run — your region, storage class, budget limits, alert channels —
+repeat on every run — your region, AWS profile, storage class and KMS key —
 put them in a YAML config file instead. The `cargoship config` command generates,
 inspects, and validates it. See the
 [config command reference](/reference/commands/config) for the full flag list.
 
-## Precedence
+## What the file sets
 
-CargoShip resolves each setting from the first source that provides it, in this
-order:
+CargoShip reads these keys from the config file. A flag on the command line always
+wins over the file:
 
-1. **Command-line flags** — highest priority; always win.
-2. **Environment variables** — `CARGOSHIP_*`.
-3. **Configuration file** — the YAML file (see locations below).
-4. **Built-in defaults** — lowest priority.
+| Key | What it does |
+|-----|--------------|
+| `aws.region` | The region, after `--region` and before `AWS_REGION`, `AWS_DEFAULT_REGION` and the profile's region. See [how the region is chosen](/start/aws-setup#region). |
+| `aws.profile` | The AWS profile, after a command's `--profile` and before `AWS_PROFILE`. |
+| `storage.default_storage_class` | The default `--storage-class` of `upload` and `sync`. |
+| `storage.kms_key_id` | The default `--kms-key-id` of `upload`, and the SSE-KMS key `sync` stores data under (`sync` has no flag for it). |
+| `security.require_encryption` | When `true`, `upload` and `sync` refuse to run without a KMS key (from `--kms-key-id` or `storage.kms_key_id`). |
+| `storage.sse_encryption` | Only checked with `require_encryption`: `false` contradicts it, so the command refuses. |
+| `magika.*` | [Magika file-type detection](/guides/features/magika). |
 
-So a `--region` flag overrides `CARGOSHIP_REGION`, which overrides `region:` in
-the file, which overrides the built-in default. This lets you keep a stable base
-config and override per-run without editing files.
+Every other key is accepted, and `config --validate` checks its value, but it has
+**no effect**: no command reads it. So that a setting you rely on isn't silently
+ignored, each run names the file's unread keys on stderr, and
+`cargoship config --validate` lists them all (and still exits 0, so an existing
+config keeps working).
 
-::: tip Env vars for secrets and CI
-Environment variables sit above the file, which makes `CARGOSHIP_*` ideal for
-CI and for anything you don't want on disk. See
-[Environment variables](/reference/environment-variables) for the full list.
-:::
+`cost_control` is not read either. Budgets live in the budget store: set them with
+`cargoship budget set <project> --cost USD --volume GB`, or `budget set --global`
+for the org-wide ceiling. See [Budgets & volume quotas](/guides/cost/budgets).
 
 ## File locations
 
@@ -55,24 +60,20 @@ commented. To keep it, save it to a new file
 into your config, or run [`cargoship setup`](/guides/config/setup), which updates
 your config and keeps what it doesn't ask about. Don't redirect it onto an existing
 config: `>` empties the file before the example is written. It covers AWS (region, profile), storage/upload optimization,
-metrics, logging, security, and cost control. A trimmed example:
+metrics, logging and security. Most of those keys aren't read (see
+[What the file sets](#what-the-file-sets)), so delete the ones you don't need. A
+config that sets only keys CargoShip reads looks like:
 
 ```yaml
 aws:
   region: us-west-2
   profile: default
-
-cost_control:
-  enabled: true
-  max_budget: 10000.0
-  alert_threshold: 0.80
-  max_volume_gb: 5000.0
-  volume_alert_threshold: 0.75
+storage:
+  default_storage_class: INTELLIGENT_TIERING
+  kms_key_id: alias/archive
+security:
+  require_encryption: true
 ```
-
-Cost-control settings here are the **global** budget limits — see
-[Budgets & volume quotas](/guides/cost/budgets) for how they interact with
-per-project budgets.
 
 ## Show the active configuration
 
@@ -116,7 +117,8 @@ search above finds, or `--file`. With no config anywhere it creates
 - **Generate, don't hand-write** the first config — `--generate` gets the schema right.
 - **Keep machine-wide defaults in `~/.cargoship.yaml`**, per-project overrides in
   `./.cargoship.yaml`.
-- **Put secrets in env vars**, not the file — `CARGOSHIP_*` overrides the file anyway.
+- **Keep credentials out of the file**: use the AWS credential chain (`AWS_PROFILE`,
+  `aws configure`, an instance role). CargoShip doesn't read `aws.access_key_id`.
 - **Run `--show` when a setting seems ignored** — it reveals exactly what won after
   precedence.
 - **Run `--validate-detailed` after edits** and before big jobs to catch bad

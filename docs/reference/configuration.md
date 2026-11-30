@@ -23,17 +23,36 @@ Config files are discovered by name (`.cargoship.yaml`) in this order:
 The [interactive setup wizard](/guides/config/setup) (`cargoship setup`) writes
 `~/.cargoship.yaml` for you. You can also point at any file with `--file`.
 
+## Which keys are read
+
+Only these keys change what a command does; a command-line flag wins over each:
+
+| Key | What it does |
+|-----|--------------|
+| `aws.region` | The region, after `--region` and before `AWS_REGION`, `AWS_DEFAULT_REGION` and the profile's region. See [how the region is chosen](/start/aws-setup#region). |
+| `aws.profile` | The AWS profile, after a command's `--profile` and before `AWS_PROFILE`. |
+| `storage.default_storage_class` | The default `--storage-class` of `upload` and `sync`. |
+| `storage.kms_key_id` | The default `--kms-key-id` of `upload`, and the SSE-KMS key `sync` stores data under (`sync` has no flag for it). |
+| `security.require_encryption` | When `true`, `upload` and `sync` refuse to run without a KMS key (from `--kms-key-id` or `storage.kms_key_id`). |
+| `storage.sse_encryption` | Only checked with `require_encryption`: `false` contradicts it, so the command refuses. |
+| `magika.*` | [Magika file-type detection](/guides/features/magika). |
+
+Every other key below is accepted and validated but has **no effect**. Each run
+names a file's unread keys on stderr, and `cargoship config --validate` lists them
+(it still exits 0). `cost_control` isn't read: budgets live in the budget store
+(`cargoship budget set`).
+
 ## Schema
 
-The file has eight top-level sections. Defaults below are what CargoShip uses when
-a key is omitted.
+The file has eight top-level sections. Defaults below are the values
+`config --show` reports when a key is omitted.
 
 ### `aws`
 
 | Key | Type | Default | Notes |
 |-----|------|---------|-------|
-| `region` | string | `us-west-2` | **Required.** Default region for S3 operations. |
-| `profile` | string | — | Named AWS profile. |
+| `region` | string | — | **Read.** The region after `--region`; else `AWS_REGION` / the profile, else the bucket's own. |
+| `profile` | string | — | **Read.** The AWS profile, after a command's `--profile`. |
 | `access_key_id` | string | — | Prefer the credential chain; avoid committing keys. |
 | `secret_access_key` | string | — | |
 | `session_token` | string | — | For temporary credentials. |
@@ -48,9 +67,9 @@ a key is omitted.
 | Key | Type | Default | Notes |
 |-----|------|---------|-------|
 | `default_bucket` | string | — | Used when a command omits the bucket. |
-| `default_storage_class` | string | `INTELLIGENT_TIERING` | Must be one of the valid classes (see `security`). |
-| `kms_key_id` | string | — | KMS key for SSE-KMS / manifest encryption. |
-| `sse_encryption` | bool | `true` | Server-side encryption on by default. |
+| `default_storage_class` | string | — | **Read.** Default `--storage-class` of `upload` and `sync`. |
+| `kms_key_id` | string | — | **Read.** Default `--kms-key-id` of `upload`; `sync`'s SSE-KMS key. |
+| `sse_encryption` | bool | `true` | Checked only with `security.require_encryption` (`false` contradicts it). S3 always encrypts new objects. |
 | `object_tagging` | map | — | Tags applied to uploaded objects. |
 | `metadata_directive` | string | `REPLACE` | S3 metadata directive. |
 
@@ -93,7 +112,7 @@ a key is omitted.
 
 | Key | Type | Default | Notes |
 |-----|------|---------|-------|
-| `require_encryption` | bool | `false` | Refuse unencrypted uploads. |
+| `require_encryption` | bool | `false` | **Read.** `upload` and `sync` refuse to run without a KMS key. |
 | `allowed_regions` | list | — | Restrict which regions may be used. |
 | `allowed_storage_classes` | list | all six (below) | Restrict selectable classes. |
 | `max_file_size` | size | — | Reject files larger than this. |

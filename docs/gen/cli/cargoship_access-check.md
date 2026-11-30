@@ -49,7 +49,7 @@ cargoship access-check [s3://bucket/prefix] [flags]
       --kms-key-id string   KMS key ID/ARN/alias to inspect (default: the bucket's SSE-KMS key)
   -p, --prefix string       S3 prefix (for context; checks are bucket-level)
       --profile string      AWS profile
-  -r, --region string       AWS region (default: AWS_REGION / profile, else the bucket's region)
+  -r, --region string       AWS region (default: the config file's aws.region, else AWS_REGION / profile, else the bucket's region)
 ```
 
 ### Options inherited from parent commands

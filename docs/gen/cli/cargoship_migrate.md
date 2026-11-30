@@ -45,7 +45,7 @@ cargoship migrate SOURCE_ARCHIVE DESTINATION [flags]
   -h, --help                    help for migrate
       --keep-temp               Keep temporary files after migration
       --quiet                   Disable progress display
-  -r, --region string           AWS region (default: AWS_REGION / profile, else the bucket's region)
+  -r, --region string           AWS region (default: the config file's aws.region, else AWS_REGION / profile, else the bucket's region)
       --shard-count int         Number of shards for CargoHold (1-100) (default 8)
       --skip-validation         Skip pre-flight validation checks
       --storage-class string    S3 storage class (STANDARD, INTELLIGENT_TIERING, GLACIER_IR, DEEP_ARCHIVE) (default "STANDARD")

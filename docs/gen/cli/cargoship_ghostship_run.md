@@ -46,7 +46,7 @@ cargoship ghostship run [SOURCE_DIR S3_URL] [flags]
       --no-manifest-cache           Disable the local manifest cache. A write-only writer then has no previous manifest to diff against and re-uploads every file each cycle
       --once                        Run a single cycle and exit (for cron / testing)
       --public-key string           PEM ed25519 public key the pulled config must verify against (required with --config-url)
-  -r, --region string               AWS region (default: AWS_REGION / profile, else the bucket's region)
+  -r, --region string               AWS region (default: the config file's aws.region, else AWS_REGION / profile, else the bucket's region)
       --shard-count int             Number of shards for parallel uploads (1-100) (default 10)
       --shard-strategy string       Shard distribution strategy (round-robin, hash, size, type, directory) (default "round-robin")
       --storage-class string        Default S3 storage class (per-source storage_class in config overrides) (default "STANDARD")

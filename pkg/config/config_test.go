@@ -521,9 +521,14 @@ func TestGenerateExampleConfig(t *testing.T) {
 		t.Errorf("GenerateExampleConfig() missing security section")
 	}
 
-	// Check for example values
-	if !strings.Contains(example, "cargoship") {
-		t.Errorf("GenerateExampleConfig() missing example profile")
+	// #989: aws.profile and storage.kms_key_id are read, so a copied example
+	// must not select a profile or a key that doesn't exist.
+	s, err := readSettingsFromText(t, example)
+	if err != nil {
+		t.Fatalf("the example must parse: %v", err)
+	}
+	if s.Profile != "" || s.KMSKeyID != "" {
+		t.Errorf("the example sets aws.profile %q / storage.kms_key_id %q; placeholders there break every command", s.Profile, s.KMSKeyID)
 	}
 	if !strings.Contains(example, "my-archive-bucket") {
 		t.Errorf("GenerateExampleConfig() missing example bucket")
