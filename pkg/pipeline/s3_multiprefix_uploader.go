@@ -294,6 +294,12 @@ func (s *S3MultiPrefixUploaderStage) processJob(ctx context.Context, job *Job, p
 		return nil
 	}
 
+	// #1047: a chunk too big for any multipart upload fails here, once, before
+	// any of it is read; retrying could not help.
+	if _, err := chunkPartSize(s.config.PartSize, &job.Chunk); err != nil {
+		return err
+	}
+
 	// Upload with retries
 	var lastErr error
 	attempts := 0
@@ -496,11 +502,73 @@ func (s *S3MultiPrefixUploaderStage) uploadToS3(ctx context.Context, job *Job) e
 		"cargoship-archive":     "tar",
 	}
 
-	// Choose upload path: transporter (advanced) or the SDK transfer manager (basic)
-	if s.transporter != nil {
+	// #1047: a chunk is streamed, so the multipart upload can't size its parts
+	// from the object, and 10,000 parts of the configured size cap it (625 GiB
+	// at 64 MiB). A larger chunk used to fail only once that much had been sent.
+	// Scale the part size to the chunk up front, or refuse it before sending.
+	partSize, err := chunkPartSize(s.config.PartSize, &job.Chunk)
+	if err != nil {
+		return err
+	}
+
+	// Choose upload path: transporter (advanced) or the SDK transfer manager
+	// (basic). The transporter sends parts of its own configured size, so a
+	// chunk that needs bigger parts goes through the manager.
+	if s.transporter != nil && partSize <= s.transporterPartSize() {
 		return s.uploadViaTransporter(ctx, s3Key, job, metadata)
 	}
-	return s.uploadViaManager(ctx, s3Key, job, metadata)
+	return s.uploadViaManager(ctx, s3Key, job, metadata, partSize)
+}
+
+// S3 multipart limits (#1047).
+const (
+	maxUploadParts = 10_000  // parts per multipart upload
+	maxPartSize    = 5 << 30 // bytes per part
+)
+
+// archiveSizeBound is an upper bound on the bytes the archiver writes for chunk:
+// the files' bytes, a generous 4 KiB per file for its tar header, PAX records
+// and block padding, 1 MiB for the end-of-archive blocks and the padding
+// member's header, then a quarter more for archive padding (MaxPaddingRatio)
+// and 1/64 more for zstd's worst-case expansion and frame headers.
+func archiveSizeBound(chunk *chunking.Chunk) int64 {
+	var raw int64
+	for _, f := range chunk.Files {
+		n := f.Length
+		if n == 0 {
+			n = f.Size
+		}
+		raw += n + 4<<10
+	}
+	raw += 1 << 20
+	return raw + raw/4 + raw/64
+}
+
+// chunkPartSize returns the part size that uploads chunk in at most
+// maxUploadParts parts (#1047): configured, or for a chunk too big for it the
+// smallest whole number of MiB that fits. It fails, before anything is sent,
+// when even maxPartSize parts can't hold the chunk.
+func chunkPartSize(configured int64, chunk *chunking.Chunk) (int64, error) {
+	bound := archiveSizeBound(chunk)
+	const mib = 1 << 20
+	need := (bound + maxUploadParts - 1) / maxUploadParts
+	need = (need + mib - 1) / mib * mib
+	if need <= configured {
+		return configured, nil
+	}
+	if need > maxPartSize {
+		return 0, fmt.Errorf("chunk %d holds %d files of %d bytes, which can compress to more than S3's multipart limit "+
+			"of %d parts of 5 GiB; refusing it before upload (#1047)", chunk.ID, len(chunk.Files), chunk.TotalSize, maxUploadParts)
+	}
+	return need, nil
+}
+
+// transporterPartSize is the part size the configured transporter sends.
+func (s *S3MultiPrefixUploaderStage) transporterPartSize() int64 {
+	if n := s.transporter.GetConfig().MultipartChunkSize; n > 0 {
+		return n
+	}
+	return 64 << 20 // NewPipelineTransporter's default
 }
 
 // uploadViaTransporter uploads using advanced S3 transporter
@@ -592,8 +660,9 @@ func (s *S3MultiPrefixUploaderStage) maybeSignalThrottle(err error, job *Job) {
 	}
 }
 
-// uploadViaManager uploads using basic AWS SDK the SDK transfer manager (backward compatibility)
-func (s *S3MultiPrefixUploaderStage) uploadViaManager(ctx context.Context, s3Key string, job *Job, metadata map[string]string) error {
+// uploadViaManager uploads using basic AWS SDK the SDK transfer manager (backward
+// compatibility), in parts of partSize (chunkPartSize, #1047).
+func (s *S3MultiPrefixUploaderStage) uploadViaManager(ctx context.Context, s3Key string, job *Job, metadata map[string]string, partSize int64) error {
 	// Prepare upload input (#384: transfermanager types; string casts preserve
 	// identical StorageClass/SSE values).
 	input := &transfermanager.UploadObjectInput{
@@ -619,8 +688,14 @@ func (s *S3MultiPrefixUploaderStage) uploadViaManager(ctx context.Context, s3Key
 	// Replace Body with reader to ensure interface satisfaction
 	input.Body = reader
 
-	// Upload (handles multipart automatically)
-	_, err := s.uploader.UploadObject(ctx, input)
+	// Upload (handles multipart automatically). A larger part size costs memory:
+	// the manager buffers Concurrency+1 parts, so it is raised only for a chunk
+	// that needs it.
+	var opts []func(*transfermanager.Options)
+	if partSize > s.config.PartSize {
+		opts = append(opts, func(o *transfermanager.Options) { o.PartSizeBytes = partSize })
+	}
+	_, err := s.uploader.UploadObject(ctx, input, opts...)
 	if err != nil {
 		s.maybeSignalThrottle(err, job)
 		return fmt.Errorf("S3 upload failed for %s: %w", job.S3Key, err)

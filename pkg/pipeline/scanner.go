@@ -503,11 +503,17 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
+			// #1047: slash form, the form tar member names and the manifest's
+			// paths take. The archiver names members after Path and the manifest
+			// records it, so a Windows archive stored "C:\src\sub\a.txt", which
+			// restores on Unix as one file with backslashes in its name. ToSlash
+			// changes nothing on Unix, where a backslash is a name character, and
+			// Windows APIs accept either separator.
 			case fileChan <- chunking.File{
-				Path:      path,
+				Path:      filepath.ToSlash(path),
 				Size:      info.Size(),
 				ModTime:   mtime,
-				Directory: filepath.Dir(path),
+				Directory: filepath.ToSlash(filepath.Dir(path)),
 				Metadata:  metadata,
 			}:
 			}

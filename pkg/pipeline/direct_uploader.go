@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -22,12 +23,89 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 // DirectFilesSegment is the key segment direct-mode objects live under:
 // <prefix>/uploads/<upload-id>/files/<relative path> (#1020). It keeps source
 // files out of the namespace of CargoShip's own objects (manifest*.json*).
 const DirectFilesSegment = "files"
+
+// MaxSinglePutSize is the largest object one PutObject can write (5 GiB). Direct
+// mode stores each file with one PutObject, so it can't store a larger file
+// (#1047).
+const MaxSinglePutSize int64 = 5 << 30
+
+// errTooLargeForDirect is the error for a file direct mode can't store.
+func errTooLargeForDirect(path string, size int64) error {
+	return fmt.Errorf("%s is %d bytes, over the 5 GiB a single PutObject can write, so direct mode can't store it; "+
+		"upload without --direct-upload/--force-direct-upload to pack it into chunks (#1047)", path, size)
+}
+
+// oversizeDirectFile returns the first file under root, after the config's
+// exclusions and include list, that direct mode can't store (over
+// MaxSinglePutSize), or "" when there is none. Like the scan, it skips
+// directories, symlinks and other non-regular files.
+func oversizeDirectFile(root string, cfg *PipelineConfig) (string, int64, error) {
+	var include map[string]bool
+	if len(cfg.IncludeOnlyFiles) > 0 {
+		include = make(map[string]bool, len(cfg.IncludeOnlyFiles))
+		for _, rel := range cfg.IncludeOnlyFiles {
+			include[rel] = true
+		}
+	}
+	var found string
+	var size int64
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if path == root {
+				return err
+			}
+			return nil // the scan decides what an unreadable path means
+		}
+		rel, rerr := filepath.Rel(root, path)
+		if rerr != nil || rel == "." {
+			return nil
+		}
+		if manifest.MatchesExcludePattern(rel, cfg.ExcludePatterns) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		if include != nil && !include[rel] {
+			return nil
+		}
+		info, ierr := d.Info()
+		if ierr != nil || info.Size() <= MaxSinglePutSize {
+			return nil
+		}
+		found, size = path, info.Size()
+		return filepath.SkipAll
+	})
+	return found, size, err
+}
+
+// directModeFits checks, before anything is sent, that direct mode can store
+// every file under rootPath (#1047). When one is over MaxSinglePutSize, an
+// automatic choice of direct mode falls back to chunks (false, nil), and an
+// explicit --direct-upload or --force-direct-upload fails.
+func (p *Pipeline) directModeFits(rootPath string) (bool, error) {
+	big, size, err := oversizeDirectFile(rootPath, p.config)
+	switch {
+	case err != nil:
+		return false, fmt.Errorf("check file sizes for direct upload: %w", err)
+	case big == "":
+		return true, nil
+	case p.config.ForceDirectUpload || p.config.EnableDirectUpload:
+		return false, errTooLargeForDirect(big, size)
+	}
+	fmt.Printf("📦 Not using direct upload: %s is over the 5 GiB a single PutObject can write; packing files into chunks\n", big)
+	return false, nil
+}
 
 // RequireChunkedUpload makes cfg's upload pack every file into chunks: direct
 // mode is never chosen, automatically or otherwise. Direct mode stores each
@@ -266,6 +344,12 @@ func (s *DirectUploaderStage) submitFileUpload(ctx context.Context, file chunkin
 func (s *DirectUploaderStage) uploadFile(ctx context.Context, file chunking.File) error {
 	startTime := time.Now()
 
+	// #1047: refuse before sending. A file over the single-PUT limit used to be
+	// sent in full before S3 rejected it.
+	if file.Size > MaxSinglePutSize {
+		return errTooLargeForDirect(file.Path, file.Size)
+	}
+
 	// Build S3 key
 	s3Key := s.buildS3Key(file.Path)
 
@@ -342,6 +426,9 @@ func (s *DirectUploaderStage) putFile(ctx context.Context, f *os.File, file chun
 		return sentFile{}, fmt.Errorf("stat %s: %w", file.Path, err)
 	}
 	size := before.Size()
+	if size > MaxSinglePutSize { // grew past the limit since the scan (#1047)
+		return sentFile{}, errTooLargeForDirect(file.Path, size)
+	}
 	section := io.NewSectionReader(f, 0, size)
 	var body io.ReadSeeker = section
 	var hasher *sentBytesHasher
