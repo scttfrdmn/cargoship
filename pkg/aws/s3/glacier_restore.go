@@ -4,6 +4,7 @@ package s3
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 )
 
 // RestoreTier controls Glacier retrieval speed and cost.
@@ -123,6 +125,16 @@ type AccessibilityReport struct {
 	TotalSizeGB float64
 }
 
+// Keys returns the key of every object checked, in order: where each was
+// found, which can differ from the key asked for (GlacierRestorer.AltKey).
+func (r *AccessibilityReport) Keys() []string {
+	keys := make([]string, len(r.Objects))
+	for i := range r.Objects {
+		keys[i] = r.Objects[i].Key
+	}
+	return keys
+}
+
 // AllAccessible returns true when every key is immediately downloadable.
 func (r *AccessibilityReport) AllAccessible() bool {
 	return len(r.Frozen) == 0 && len(r.InProgress) == 0
@@ -134,6 +146,13 @@ type GlacierRestorer struct {
 	s3Client GlacierS3Client
 	// Days is how long a restored copy remains available after retrieval.
 	Days int32
+	// AltKey, when set, names a second location to look for a key whose
+	// HeadObject is NotFound. Check reports the key the object was found at,
+	// so RequestRestore, WaitForRestore and a saved restore job use it too. An
+	// archive written before #1012 under a prefix typed with a trailing slash
+	// keeps its chunks at "<p>//uploads/…", not where the manifest's keys
+	// resolve (#1105).
+	AltKey func(key string) (string, bool)
 }
 
 // NewGlacierRestorer creates a GlacierRestorer using the provided S3 client.
@@ -158,10 +177,11 @@ func (gr *GlacierRestorer) Check(ctx context.Context, bucket string, keys []stri
 	report := &AccessibilityReport{}
 
 	for _, key := range keys {
-		info, err := gr.headObject(ctx, bucket, key)
+		info, err := gr.locate(ctx, bucket, key)
 		if err != nil {
-			return nil, fmt.Errorf("HeadObject %q: %w", key, err)
+			return nil, err
 		}
+		key = info.Key
 		report.Objects = append(report.Objects, *info)
 		report.TotalSizeGB += float64(info.SizeBytes) / (1024 * 1024 * 1024)
 
@@ -265,6 +285,49 @@ func (gr *GlacierRestorer) WaitForRestore(ctx context.Context, bucket string, ke
 	}
 
 	return nil
+}
+
+// locate runs headObject on key and, when that is NotFound, on AltKey's
+// location for it. A miss at both is reported against key, naming both.
+func (gr *GlacierRestorer) locate(ctx context.Context, bucket, key string) (*GlacierObjectInfo, error) {
+	info, err := gr.headObject(ctx, bucket, key)
+	if err == nil {
+		return info, nil
+	}
+	alt, ok := "", false
+	if gr.AltKey != nil && isNotFound(err) {
+		alt, ok = gr.AltKey(key)
+	}
+	if !ok {
+		return nil, fmt.Errorf("HeadObject %q: %w", key, err)
+	}
+	info, altErr := gr.headObject(ctx, bucket, alt)
+	switch {
+	case altErr == nil:
+		return info, nil
+	case isNotFound(altErr):
+		return nil, fmt.Errorf("HeadObject %q (and %q): %w", key, alt, err)
+	default:
+		return nil, fmt.Errorf("HeadObject %q: %w", alt, altErr)
+	}
+}
+
+// isNotFound reports whether err is S3's "no such object". A HeadObject 404
+// has no body to carry a NoSuchKey code, so the SDK reports it as NotFound.
+func isNotFound(err error) bool {
+	var nf *s3types.NotFound
+	var nsk *s3types.NoSuchKey
+	if errors.As(err, &nf) || errors.As(err, &nsk) {
+		return true
+	}
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.ErrorCode() {
+		case "NotFound", "NoSuchKey", "404":
+			return true
+		}
+	}
+	return false
 }
 
 // headObject calls HeadObject and parses the result into a GlacierObjectInfo.

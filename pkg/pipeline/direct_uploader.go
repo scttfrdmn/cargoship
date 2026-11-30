@@ -20,6 +20,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 )
 
@@ -76,6 +77,8 @@ type DirectUploaderConfig struct {
 	// StorageClass sets the objects' class (#946: direct uploads applied neither).
 	SSEKMSKeyID  string
 	StorageClass types.StorageClass
+	// TagChunks writes each object with the lifecycle tag (PipelineConfig.TagChunks, #1077).
+	TagChunks bool
 }
 
 // DirectUploaderStage uploads files directly to S3 without archiving or compression
@@ -353,6 +356,9 @@ func (s *DirectUploaderStage) putFile(ctx context.Context, f *os.File, file chun
 		Body:          body, // seekable, so the SDK can sign it and rewind on retry
 		ContentLength: aws.Int64(size),
 		StorageClass:  s.config.StorageClass,
+		// #1077: a direct object is data, so with --tag-chunks lifecycle
+		// templates tier it too.
+		Tagging: chunkTagging(s.config.TagChunks),
 		// #1037: no cargoship-file-path. It held the file's absolute local
 		// path, which nothing reads, and it exposed every name to anyone who
 		// can HeadObject. The manifest records the path.

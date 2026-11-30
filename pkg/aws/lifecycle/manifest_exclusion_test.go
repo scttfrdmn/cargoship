@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -235,5 +236,20 @@ func TestTemplates_TagRulesDoNotAbortUploads(t *testing.T) {
 		if !hasAbort {
 			t.Errorf("%s: incomplete multipart uploads are no longer cleaned up", tmpl.ID)
 		}
+	}
+}
+
+// TestChunkTagging_EncodesTheChunkTag: the x-amz-tagging form the uploaders send
+// (#1077) must decode to exactly the tag the template rules select on.
+func TestChunkTagging_EncodesTheChunkTag(t *testing.T) {
+	v, err := url.ParseQuery(ChunkTagging)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v) != 1 || v.Get(ChunkTagKey) != ChunkTagValue {
+		t.Fatalf("ChunkTagging %q decodes to %v, want only %s=%s", ChunkTagging, v, ChunkTagKey, ChunkTagValue)
+	}
+	if enc := (url.Values{ChunkTagKey: {ChunkTagValue}}).Encode(); enc != ChunkTagging {
+		t.Fatalf("ChunkTagging %q is not URL-encoded", ChunkTagging)
 	}
 }

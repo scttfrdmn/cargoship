@@ -73,6 +73,10 @@ type UploadSettings struct {
 	Tags                map[string]string `json:"tags,omitempty"`
 	EnableDeduplication bool              `json:"enable_deduplication,omitempty"`
 
+	// TagChunks: the upload was run with --tag-chunks (#1077), so the chunks a
+	// resume writes carry the lifecycle tag too.
+	TagChunks bool `json:"tag_chunks,omitempty"`
+
 	// --auto-tier: the tier selector (nil when off) and the chunking strategy.
 	TierChunkingStrategy string        `json:"tier_chunking_strategy,omitempty"`
 	Tier                 *TierSettings `json:"tier,omitempty"`

@@ -120,6 +120,12 @@ Examples:
 					m.UploadID, m.Prefix, prefix, prefix, m.Prefix)
 			}
 
+			if relocated {
+				fmt.Printf("\n⚠️  Upload %s's manifest records prefix %q, but it was read from %q: it was copied or moved here.\n"+
+					"   Only its objects under %q are deleted; anything still under %q is not touched.\n",
+					m.UploadID, m.Prefix, prefix, prefix, m.Prefix)
+			}
+
 			// Calculate total size
 			var totalCompressedSize int64
 			for _, shard := range m.Shards {

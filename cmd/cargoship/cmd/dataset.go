@@ -121,13 +121,7 @@ datasets and mixed direct/chunked chains are not yet supported.`,
 			}
 
 			prunableObjs := plan.PrunableObjectKeys()
-			var manifestKeys []string
-			for _, m := range plan.Prune {
-				manifestKeys = append(manifestKeys,
-					fmt.Sprintf("%s/uploads/%s/manifest.json.gz", prefix, m.UploadID),
-					fmt.Sprintf("%s/uploads/%s/manifest.json", prefix, m.UploadID),
-				)
-			}
+			manifestKeys := prunedManifestKeys(prefix, plan)
 			deletionKeys := append(append([]string{}, prunableObjs...), manifestKeys...)
 
 			_, _ = fmt.Fprintf(out, "Dataset %s: keep %d newest, prune %d older version(s).\n", datasetID, len(plan.Keep), len(plan.Prune))
@@ -195,6 +189,26 @@ datasets and mixed direct/chunked chains are not yet supported.`,
 	return cmd
 }
 
+// prunedManifestKeys returns the manifest object keys of the pruned versions,
+// minus any key a kept version's effective view references (#1021). Before
+// #1020 a direct upload stored a root-level source file at
+// uploads/<id>/<relpath>, so a file named manifest.json sat at the pruned
+// version's uncompressed-manifest key; a kept version that never changed it
+// still reads it from there, and deleting it made that version unrestorable.
+func prunedManifestKeys(prefix string, plan *manifest.PrunePlan) []string {
+	var keys []string
+	for _, m := range plan.Prune {
+		for _, name := range []string{manifest.ManifestFileNameGZ, manifest.ManifestFileName} {
+			key := fmt.Sprintf("%s/uploads/%s/%s", prefix, m.UploadID, name)
+			if plan.KeepObjectKeys[key] {
+				continue
+			}
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
 // compactVersion rewrites the upload's manifest as a self-contained (full)
 // manifest — the merged effective view of its chain — so pruning its ancestors
 // won't strand it. The original manifest object is copied to a
@@ -219,6 +233,9 @@ func compactVersion(ctx context.Context, s3Client *s3.Client, bucket, prefix, up
 		return fmt.Errorf("resolve chain of %s: %w", uploadID, err)
 	}
 	merged := manifest.MergeChain(chain)
+	if err := recordRealChunkSizes(ctx, s3Client, bucket, prefix, merged); err != nil {
+		return fmt.Errorf("compaction of %s: %w", uploadID, err)
+	}
 	merged.PreviousManifestID = ""
 	merged.SyncType = manifest.SyncTypeFull
 	merged.Bucket, merged.Prefix, merged.UploadID = bucket, prefix, uploadID
@@ -226,11 +243,15 @@ func compactVersion(ctx context.Context, s3Client *s3.Client, bucket, prefix, up
 
 	origKey := fmt.Sprintf("%s/uploads/%s/manifest.json.gz", prefix, uploadID)
 	bakKey := origKey + ".pre-compact.bak"
-	if _, err := s3Client.CopyObject(ctx, &s3.CopyObjectInput{
+	backup := &s3.CopyObjectInput{
 		Bucket:     aws.String(bucket),
 		CopySource: aws.String(bucket + "/" + origKey),
 		Key:        aws.String(bakKey),
-	}); err != nil {
+	}
+	if err := setBackupSSE(ctx, s3Client, bucket, origKey, target, backup); err != nil {
+		return err
+	}
+	if _, err := s3Client.CopyObject(ctx, backup); err != nil {
 		return fmt.Errorf("back up manifest before compaction: %w", err)
 	}
 	if err := merged.UploadToS3(ctx, s3Client, true); err != nil {
