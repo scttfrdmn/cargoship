@@ -27,6 +27,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/klauspost/compress/zstd"
+	"golang.org/x/text/unicode/norm"
 )
 
 // DefaultChunkCacheSize is the default maximum in-memory cache size for
@@ -881,8 +882,14 @@ const maxListedCollisions = 10
 // (macOS, Windows) for README and readme from a case-sensitive source, so paths
 // are compared case-folded when destDir's filesystem ignores case. Parts of one
 // split file share a path legitimately and are not collisions.
+//
+// #981: likewise for Unicode normalization. A manifest from Linux can hold
+// café composed (NFC) and decomposed (NFD), two names there but one file on
+// macOS's APFS and HFS+, so paths are also compared in NFC when destDir's
+// filesystem treats the two forms as one.
 func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir string, entries []*FileEntry) error {
 	fold := caseInsensitive(root)
+	foldNorm := normalizationInsensitive(root)
 	owner := make(map[string]string, len(entries))
 	var collisions []string
 	n := 0
@@ -894,10 +901,7 @@ func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir strin
 		if err != nil {
 			continue // fails on its own later, with its own reason
 		}
-		key := out
-		if fold {
-			key = strings.ToLower(out)
-		}
+		key := outputKey(out, fold, foldNorm)
 		prev, seen := owner[key]
 		switch {
 		case !seen:
@@ -917,8 +921,45 @@ func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir strin
 	if fold {
 		hint += "; the destination filesystem ignores case"
 	}
+	if foldNorm {
+		hint += "; the destination filesystem ignores Unicode normalization (NFC/NFD)"
+	}
 	return fmt.Errorf("refusing to restore: %d output path collision(s), so a file would be silently lost (%s): %s",
 		n, hint, strings.Join(collisions, "; "))
+}
+
+// outputKey is the form in which checkOutputCollisions compares output paths:
+// in NFC when the destination ignores Unicode normalization, and lower-cased
+// when it ignores case.
+func outputKey(out string, foldCase, foldNorm bool) string {
+	if foldNorm {
+		out = norm.NFC.String(out)
+	}
+	if foldCase {
+		out = strings.ToLower(out)
+	}
+	return out
+}
+
+// normalizationInsensitive reports whether the filesystem holding root treats a
+// name's composed (NFC) and decomposed (NFD) forms as one name, by creating a
+// probe under the NFD form and looking it up under the NFC one. macOS's APFS
+// and HFS+ do. If the probe can't be created it assumes the platform default:
+// darwin's filesystems do, others don't.
+func normalizationInsensitive(root *os.Root) bool {
+	var suffix [6]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return runtime.GOOS == "darwin"
+	}
+	base := ".cargoship-norm-probe-" + hex.EncodeToString(suffix[:]) + "-"
+	f, err := root.OpenFile(base+"e\u0301", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600) // NFD é
+	if err != nil {
+		return runtime.GOOS == "darwin"
+	}
+	_ = f.Close()
+	defer func() { _ = root.Remove(base + "e\u0301") }()
+	_, err = root.Stat(base + "\u00e9") // NFC é
+	return err == nil
 }
 
 // caseInsensitive reports whether the filesystem holding root ignores case, by
