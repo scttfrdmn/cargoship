@@ -153,10 +153,9 @@ Exit Codes:
 				fmt.Printf("✅ All %d versions structurally valid\n\n", len(chain))
 				// Resolve the full current dataset for the summary + deep verify.
 				m = manifest.MergeChain(chain)
-				validationResult = &manifest.ValidationResult{
-					Valid:  true,
-					Checks: map[string]bool{"chain-structure": true, "dataset-completeness": true},
-				}
+				// #1046: dataset-completeness used to be hard-coded true. It is now
+				// checked against the merged dataset.
+				validationResult = validateChainDataset(chain, m)
 			} else {
 				fmt.Printf("🔍 Validating manifest integrity...\n")
 				validator := manifest.NewValidator(m)
@@ -228,6 +227,11 @@ Exit Codes:
 				// bytes. Saying "verified" here and then recommending --deep (which
 				// until #713 failed on healthy data) was actively misleading.
 				fmt.Printf("✅ Manifest is consistent and describes %s files\n", humanize.Comma(m.TotalFiles))
+				if len(m.Files) == 0 {
+					// #1046: say so, rather than leave "0 files" to be noticed.
+					fmt.Printf("⚠️  Note: %s. There is nothing in it to restore.\n", emptyUploadReason)
+					return nil
+				}
 				fmt.Printf("   💡 Run with --deep to download the stored data and check it against the manifest's checksums\n")
 				return nil
 			}
@@ -316,6 +320,13 @@ func deepVerifyPassed(chunks *manifest.DeepVerifyResult, files *manifest.FilesVe
 // prefix).
 func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, m *manifest.Manifest, bucket, prefix string, verbose bool) error {
 	fmt.Printf("🔬 Deep verification: re-downloading and checksumming stored data...\n")
+	// #1046: an empty upload failed here with no reason given. It still fails:
+	// a data check that read nothing can't pass, or a manifest stripped of its
+	// files would pass too. But it says why.
+	if len(m.Files) == 0 {
+		fmt.Printf("❌ Deep verification FAIL — %s, so there is no stored data to check\n", emptyUploadReason)
+		return fmt.Errorf("deep verification failed: %s", emptyUploadReason)
+	}
 	if m.ChecksumAlgorithm == "" {
 		fmt.Printf("⚠️  This manifest predates checksum capture (no algorithm recorded).\n")
 		fmt.Printf("    Deep verify cannot confirm data integrity for it.\n\n")
@@ -343,13 +354,15 @@ func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, m *manif
 				fmt.Printf("   ✗ chunk %d MISSING: %s (%s)\n", c.ChunkID, c.S3Key, c.Err)
 			case manifest.ChunkVerifyUnverifiable:
 				fmt.Printf("   ⚠ chunk %d UNVERIFIABLE: no checksum recorded\n", c.ChunkID)
+			case manifest.ChunkVerifyArchived:
+				fmt.Printf("   ⏸ chunk %d ARCHIVED: %s\n", c.ChunkID, c.Err)
 			}
 		}
 		fmt.Println()
 	}
 
-	fmt.Printf("📊 Deep Verify: %d OK, %d corrupted, %d missing, %d unverifiable (of %d chunks)\n",
-		result.OK, result.Mismatched, result.Missing, result.Unverifiable, result.TotalChunks)
+	fmt.Printf("📊 Deep Verify: %d OK, %d corrupted, %d missing, %d unverifiable%s (of %d chunks)\n",
+		result.OK, result.Mismatched, result.Missing, result.Unverifiable, archivedCount(result.Archived), result.TotalChunks)
 
 	// #724: a direct-upload dataset records no chunks, so there is nothing to verify
 	// at the chunk level. That is "not applicable", not a failure — reporting FAIL
@@ -396,6 +409,8 @@ func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, m *manif
 				} else {
 					fmt.Printf("   ⚠ %s UNVERIFIABLE: no per-file checksum, and its chunk's bytes could not be proven either\n", f.Path)
 				}
+			case manifest.ChunkVerifyArchived:
+				fmt.Printf("   ⏸ %s ARCHIVED: %s\n", f.Path, f.Detail)
 			case manifest.ChunkVerifyCoveredByChunk:
 				if verbose {
 					fmt.Printf("   ✓ %s (via chunk %d digest)\n", f.Path, f.ChunkID)
@@ -409,9 +424,9 @@ func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, m *manif
 		fmt.Println()
 	}
 
-	fmt.Printf("📊 File Verify: %d OK, %d covered by chunk digest, %d corrupted, %d missing, %d unverifiable (of %d files)\n",
+	fmt.Printf("📊 File Verify: %d OK, %d covered by chunk digest, %d corrupted, %d missing, %d unverifiable%s (of %d files)\n",
 		fileRes.OK, fileRes.CoveredByChunk, fileRes.Mismatched, fileRes.Missing,
-		fileRes.Unverifiable, fileRes.TotalFiles)
+		fileRes.Unverifiable, archivedCount(fileRes.Archived), fileRes.TotalFiles)
 
 	if deepVerifyPassed(result, fileRes) {
 		// Be explicit about the granularity actually proven. Uploads since #548
@@ -434,7 +449,65 @@ func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, m *manif
 	}
 
 	fmt.Printf("❌ Deep verification FAIL\n")
-	return fmt.Errorf("deep verification failed: chunks(%d corrupted, %d missing, %d unverifiable) files(%d corrupted, %d missing, %d unverifiable)",
-		result.Mismatched, result.Missing, result.Unverifiable,
-		fileRes.Mismatched, fileRes.Missing, fileRes.Unverifiable)
+	if result.Archived > 0 || fileRes.Archived > 0 {
+		// #1046: these objects are present, so this is not data loss, but nothing
+		// in them was read.
+		fmt.Printf("   ⏸ Archived objects (GLACIER or DEEP_ARCHIVE) can't be read until they are restored.\n")
+		fmt.Printf("     cargoship restore requests the retrieval; run verify --deep again once it completes.\n")
+	}
+	return fmt.Errorf("deep verification failed: chunks(%d corrupted, %d missing, %d unverifiable, %d archived) files(%d corrupted, %d missing, %d unverifiable, %d archived)",
+		result.Mismatched, result.Missing, result.Unverifiable, result.Archived,
+		fileRes.Mismatched, fileRes.Missing, fileRes.Unverifiable, fileRes.Archived)
+}
+
+// emptyUploadReason explains an upload that records no files (#1046).
+const emptyUploadReason = "this upload's manifest records no files (an upload of an empty directory, " +
+	"or one whose files weren't captured)"
+
+// archivedCount renders the archived counter for a summary line, only when
+// there is one, so the line reads as before in the common case.
+func archivedCount(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf(", %d archived (need a restore)", n)
+}
+
+// validateChainDataset checks the merged dataset of an incremental chain
+// (#1046). Each version passed the single-manifest validator already; what it
+// can't see is whether the merged view is backed by objects the chain records.
+// So every file of the dataset must name its object (S3Key), and that object
+// must be a chunk of some version, or a direct-upload object of a version that
+// stores its files one object per file. This replaced a hard-coded
+// "dataset-completeness: true".
+func validateChainDataset(chain []*manifest.Manifest, merged *manifest.Manifest) *manifest.ValidationResult {
+	res := &manifest.ValidationResult{Valid: true, Checks: map[string]bool{"chain-structure": true}}
+	stored := make(map[string]bool)
+	for _, v := range chain {
+		for _, c := range v.Chunks {
+			stored[c.S3Key] = true
+		}
+		if len(v.Chunks) == 0 {
+			for _, f := range v.Files {
+				if f.S3Key != "" {
+					stored[f.S3Key] = true
+				}
+			}
+		}
+	}
+	complete := true
+	for i, f := range merged.Files {
+		switch {
+		case f.S3Key == "":
+			res.AddError(fmt.Sprintf("file[%d].s3_key", i), "non-empty", "",
+				fmt.Sprintf("File %s names no stored object", f.Path))
+			complete = false
+		case !stored[f.S3Key]:
+			res.AddError(fmt.Sprintf("file[%d].s3_key", i), "a chunk or direct object of a version in the chain", f.S3Key,
+				fmt.Sprintf("File %s is stored in %s, which no version of the chain records", f.Path, f.S3Key))
+			complete = false
+		}
+	}
+	res.Checks["dataset-completeness"] = complete
+	return res
 }
