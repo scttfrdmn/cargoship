@@ -402,6 +402,10 @@ Examples:
 						// or the next cycle re-uploads everything, so it must be visible.
 						srcLog.Warn("manifest cache", "note", res.CacheNote, "delta_source", res.DeltaSource)
 					}
+					if res.CostNote != "" {
+						// #991: the writer's quota won't count this cycle.
+						srcLog.Warn("cost tracking failed", "err", res.CostNote)
+					}
 					if res.Result != nil {
 						ss.UploadID = res.Result.UploadID
 						ss.Files = res.Result.TotalFiles

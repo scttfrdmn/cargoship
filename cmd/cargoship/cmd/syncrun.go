@@ -68,6 +68,9 @@ type syncRunResult struct {
 	// save that failed. Empty when the cache behaved normally, including when it simply
 	// had no entry yet.
 	CacheNote string
+	// CostNote carries a failure to record the cycle's cost against the writer's
+	// budget (#991), for the caller to log. The bytes are in S3 either way.
+	CostNote string
 }
 
 // runOneSync performs exactly one incremental-sync cycle headlessly (no prints, no
@@ -183,6 +186,17 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		// never landed, and the next delta would skip them forever — the one failure mode
 		// of this feature that loses data rather than wasting bandwidth.
 		return res, fmt.Errorf("sync completed with %d error(s)", len(result.Errors))
+	}
+
+	// #991: record what this cycle stored against the writer, so its quota
+	// fills. The gate above used to be the only budget call, so a per-writer
+	// quota never filled. Only into an existing budget store: an agent with no
+	// budget doesn't start writing one.
+	if p.costMgr != nil && budgetStoreExists() {
+		if err := p.costMgr.RecordCompletedUpload(ctx, result.UploadID, result.TotalBytes,
+			cargoconfig.StorageClass(p.storageClass), p.region, result.UploadID, p.projectID, nil); err != nil {
+			res.CostNote = err.Error()
+		}
 	}
 
 	// Record what this cycle stored so the next one has a previous manifest even without

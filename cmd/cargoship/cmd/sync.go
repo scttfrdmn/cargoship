@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
@@ -19,6 +21,8 @@ import (
 // NewSyncCmd creates the 'sync' command for incremental uploads (Issue #148)
 func NewSyncCmd() *cobra.Command {
 	var (
+		projectID        string // #991: budget attribution
+		ignoreBudget     bool   // #991
 		storageClass     string
 		shardCount       int
 		shardStrategy    string
@@ -294,6 +298,22 @@ Examples:
 				includeFiles = append(includeFiles, file.Path)
 			}
 
+			// #991: the pre-write cap gate upload and ghostship run have (#629). Sync
+			// had none, so a cron'd sync ran past every volume quota and budget. The
+			// cycle adds the changed files' bytes. A budget store that can't be
+			// loaded refuses the sync (#1078); --ignore-budget skips the check.
+			var costMgr *cost.Manager
+			if !ignoreBudget {
+				if costMgr, err = loadBudgetGate(ctx, cmd.ErrOrStderr(), "sync"); err != nil {
+					return err
+				}
+				sizeGB := float64(totalSize) / (1024 * 1024 * 1024)
+				if err := enforceBudgetCaps(ctx, costMgr, projectID, sizeGB, cargoconfig.StorageClass(storageClass),
+					cargoconfig.ClientBucketRegion(s3Client, bucket)); err != nil {
+					return err
+				}
+			}
+
 			// #316: --compression-level is an override, so only an explicitly
 			// passed value is forwarded; 0 keeps content-aware per-chunk selection.
 			effectiveCompression := 0
@@ -354,6 +374,12 @@ Examples:
 			if err := syncResultError(result); err != nil {
 				return err
 			}
+			// #991: record what this sync stored, so its project's quota and the
+			// global ceiling fill. Best-effort: the bytes are already in S3.
+			recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
+				projectID: projectID, storageClass: storageClass, region: cargoconfig.ClientBucketRegion(s3Client, bucket),
+				uploadID: result.UploadID, bytes: result.TotalBytes,
+			})
 
 			// Success summary
 			if !quiet {
@@ -371,6 +397,11 @@ Examples:
 		},
 	}
 
+	// #991: the budget options upload has.
+	cmd.Flags().StringVar(&projectID, "project", "",
+		"Project ID the sync's volume and cost count against ('cargoship budget set <project>'); empty = the global ceiling only")
+	cmd.Flags().BoolVar(&ignoreBudget, "ignore-budget", false,
+		"Skip the pre-sync budget/volume cap check, including the refusal when the budget store can't be loaded (#991, #1078)")
 	cmd.Flags().StringVar(&storageClass, "storage-class", "STANDARD", "S3 storage class (STANDARD, GLACIER_IR, DEEP_ARCHIVE)")
 	cmd.Flags().BoolVar(&tagChunks, "tag-chunks", false, tagChunksFlagHelp) // #1077: opt-in
 	cmd.Flags().IntVar(&shardCount, "shard-count", 10, "Number of shards for parallel uploads (1-100)")
@@ -476,6 +507,44 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	cfg.DatasetID = p.datasetID
 	cfg.VersionOrdinal = p.versionOrdinal
 	return cfg
+}
+
+// completedCost is one finished upload or sync to record against a budget.
+type completedCost struct {
+	projectID    string
+	storageClass string
+	region       string
+	uploadID     string
+	bytes        int64
+}
+
+// budgetStoreExists reports whether there is a budget store to record into.
+func budgetStoreExists() bool {
+	return cost.StoreExists(budgetStoreSpec(cargoconfig.DefaultAWSConfig()))
+}
+
+// recordCompletedCost records c against its project and the global ceiling
+// (#991), so `budget status` and the next pre-write gate see it. It records
+// when c names a project, as upload does, or when a budget store exists, so the
+// global ceiling fills too; an unbudgeted sync never creates a store. mgr is
+// the manager the gate loaded, nil when the gate was skipped; one is loaded if
+// needed. Best-effort: a failure is a warning on warn, since the bytes are
+// already in S3.
+func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c completedCost) {
+	if c.projectID == "" && !budgetStoreExists() {
+		return
+	}
+	if mgr == nil {
+		var err error
+		if mgr, err = loadCostManager(ctx); err != nil {
+			_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: %v\n", err)
+			return
+		}
+	}
+	if err := mgr.RecordCompletedUpload(ctx, c.uploadID, c.bytes, cargoconfig.StorageClass(c.storageClass), c.region,
+		c.uploadID, c.projectID, nil); err != nil {
+		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking failed: %v\n", err)
+	}
 }
 
 // errNoPreviousManifest means S3 was read and holds no manifest for the source.

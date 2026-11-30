@@ -105,9 +105,11 @@ cargoship budget set my-project --cost 100 --volume 500   # $100 / 500 GB
 cargoship budget status
 ```
 
+Pass the same project to the scheduled job (`cargoship sync ... --project my-project`).
 CargoShip refuses a cycle that would exceed a configured quota *before* moving bytes,
-and can alert you through email/Slack/webhook/CloudWatch (`cargoship alerts configure`).
-See [Budgets & quotas](/guides/cost/budgets).
+records what each cycle stored, and can alert you through email/Slack/webhook/CloudWatch
+(`cargoship alerts configure`). A ghostship writer's budget is its writer id. See
+[Budgets & quotas](/guides/cost/budgets).
 
 ## Next
 

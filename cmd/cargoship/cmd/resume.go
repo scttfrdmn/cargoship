@@ -11,12 +11,14 @@ import (
 	"github.com/spf13/cobra"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // NewResumeCmd creates the 'resume' command for managing resumable uploads
 func NewResumeCmd() *cobra.Command {
+	var ignoreBudget bool // #991
 	cmd := &cobra.Command{
 		Use:   "resume [upload-id]",
 		Short: "Manage resumable uploads",
@@ -66,10 +68,31 @@ Each state file contains upload progress, configuration, and file hashes.
 				return nil
 			}
 
+			// #991: the pre-write cap gate upload has (#629), on what is left to
+			// upload, against the upload's own project. resume had none.
+			ctx := context.Background()
+			projectID := ""
+			if state.Settings != nil {
+				projectID = state.Settings.ProjectID
+			}
+			var costMgr *cost.Manager
+			if !ignoreBudget {
+				if costMgr, err = loadBudgetGate(ctx, cmd.ErrOrStderr(), "resume"); err != nil {
+					return err
+				}
+				remaining := state.TotalBytes - state.CompletedBytes
+				if remaining < 0 {
+					remaining = 0
+				}
+				sizeGB := float64(remaining) / (1024 * 1024 * 1024)
+				if err := enforceBudgetCaps(ctx, costMgr, projectID, sizeGB, cargoconfig.StorageClass(state.StorageClass), state.Region); err != nil {
+					return err
+				}
+			}
+
 			// Rebuild the S3 client and pipeline from the saved state, in resume
 			// mode: the pipeline downloads the S3 partial manifest for this upload
 			// ID and skips every chunk already uploaded, transferring only the rest.
-			ctx := context.Background()
 			httpConfig := cargoconfig.DefaultHTTPTransportConfig()
 			s3Client, err := cargoconfig.GetOrCreateS3Client(ctx, state.Bucket, state.Region, "", httpConfig)
 			if err != nil {
@@ -101,10 +124,22 @@ Each state file contains upload progress, configuration, and file hashes.
 			if !result.Success {
 				return fmt.Errorf("resume did not complete successfully")
 			}
+			// #991: an interrupted upload records no cost, so the completed upload
+			// is recorded whole, as upload would have.
+			uploaded := state.TotalBytes
+			if result.TotalBytes > uploaded {
+				uploaded = result.TotalBytes
+			}
+			recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
+				projectID: projectID, storageClass: state.StorageClass, region: state.Region,
+				uploadID: state.UploadID, bytes: uploaded,
+			})
 			fmt.Printf("✅ Upload %s resumed and completed.\n", uploadID)
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&ignoreBudget, "ignore-budget", false,
+		"Skip the pre-resume budget/volume cap check, including the refusal when the budget store can't be loaded (#991, #1078)")
 
 	// Add subcommands
 	cmd.AddCommand(newResumeListCmd())

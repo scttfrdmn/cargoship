@@ -35,7 +35,8 @@ cargoship resume [upload-id] [flags]
 ### Options
 
 ```
-  -h, --help   help for resume
+  -h, --help            help for resume
+      --ignore-budget   Skip the pre-resume budget/volume cap check, including the refusal when the budget store can't be loaded (#991, #1078)
 ```
 
 ### Options inherited from parent commands

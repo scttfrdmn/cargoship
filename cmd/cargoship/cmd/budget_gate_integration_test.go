@@ -59,6 +59,15 @@ func TestBudgetGate_RefusesWhenTheStoreCannotBeLoaded(t *testing.T) {
 					c.SetArgs(append([]string{src, "s3://" + e.bucket + "/" + prefix, "--region", testRegion, "--quiet"}, extra...))
 					return c.Execute()
 				}},
+				{"sync", "gate-sync", func(prefix string, extra ...string) error { // #991
+					c := NewSyncCmd()
+					var out bytes.Buffer
+					c.SetOut(&out)
+					c.SetErr(&out)
+					c.SilenceUsage = true
+					c.SetArgs(append([]string{src, "s3://" + e.bucket + "/" + prefix, "--region", testRegion, "--quiet"}, extra...))
+					return c.Execute()
+				}},
 				{"ghostship run", "gate-ghostship", func(prefix string, extra ...string) error {
 					c := NewGhostshipCmd()
 					var out bytes.Buffer

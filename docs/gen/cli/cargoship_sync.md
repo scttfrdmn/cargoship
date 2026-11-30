@@ -48,7 +48,9 @@ cargoship sync SOURCE_DIR S3_URL [flags]
       --dry-run                 Show what would be synced without uploading
       --force                   Force full sync (ignore previous manifest)
   -h, --help                    help for sync
+      --ignore-budget           Skip the pre-sync budget/volume cap check, including the refusal when the budget store can't be loaded (#991, #1078)
       --no-file-checksums       Disable per-file content checksums (faster, but 'verify --deep' can't confirm per-file integrity)
+      --project string          Project ID the sync's volume and cost count against ('cargoship budget set <project>'); empty = the global ceiling only
   -q, --quiet                   Quiet mode (minimal output)
   -r, --region string           AWS region (default: AWS_REGION / profile, else the bucket's region)
       --shard-count int         Number of shards for parallel uploads (1-100) (default 10)
