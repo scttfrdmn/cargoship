@@ -31,6 +31,55 @@ const (
 // DefaultRestoreTier is used when no tier is explicitly specified.
 const DefaultRestoreTier = RestoreTierStandard
 
+// ErrUnknownRestoreTier is returned by ParseRestoreTier for a name that is not a
+// retrieval tier.
+var ErrUnknownRestoreTier = errors.New("unknown Glacier retrieval tier")
+
+// ErrTierUnsupported is returned when a tier can't retrieve some of the objects
+// asked for: S3 has no Expedited retrieval from DEEP_ARCHIVE.
+var ErrTierUnsupported = errors.New("retrieval tier not available for this storage class")
+
+// ParseRestoreTier reads a --tier value, in any case; "" is the default tier
+// (#998). The help documents lowercase names, which matched no RestoreTier
+// constant, so expedited and bulk retrievals were sent, and priced, as Standard.
+func ParseRestoreTier(s string) (RestoreTier, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "":
+		return DefaultRestoreTier, nil
+	case "expedited":
+		return RestoreTierExpedited, nil
+	case "standard":
+		return RestoreTierStandard, nil
+	case "bulk":
+		return RestoreTierBulk, nil
+	}
+	return "", fmt.Errorf("%w %q (want expedited, standard or bulk)", ErrUnknownRestoreTier, s)
+}
+
+// CheckTier reports whether tier can retrieve every frozen object in r. S3 has
+// no Expedited retrieval from DEEP_ARCHIVE and rejects each such request, so
+// that is refused before any retrieval is requested (#998).
+func (r *AccessibilityReport) CheckTier(tier RestoreTier) error {
+	if tier != RestoreTierExpedited {
+		return nil
+	}
+	frozen := make(map[string]bool, len(r.Frozen))
+	for _, k := range r.Frozen {
+		frozen[k] = true
+	}
+	n := 0
+	for _, o := range r.Objects {
+		if frozen[o.Key] && o.StorageClass == string(s3types.StorageClassDeepArchive) {
+			n++
+		}
+	}
+	if n == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: expedited retrieval isn't available for DEEP_ARCHIVE, and %d of the %d chunk(s) to retrieve are in DEEP_ARCHIVE; "+
+		"use --tier standard (about 12 hours) or --tier bulk (about 48 hours)", ErrTierUnsupported, n, len(r.Frozen))
+}
+
 // DefaultRestoreDays is the number of days a restored copy remains available.
 const DefaultRestoreDays int32 = 7
 
@@ -214,6 +263,9 @@ func (gr *GlacierRestorer) Check(ctx context.Context, bucket string, keys []stri
 func (gr *GlacierRestorer) RequestRestore(ctx context.Context, bucket string, report *AccessibilityReport, tier RestoreTier) error {
 	if tier == "" {
 		tier = DefaultRestoreTier
+	}
+	if err := report.CheckTier(tier); err != nil {
+		return err
 	}
 	requested := make(map[string]bool, len(report.JustRequested))
 	for _, k := range report.JustRequested {

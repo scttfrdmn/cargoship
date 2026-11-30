@@ -103,6 +103,11 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("invalid S3 URL: %w", err)
 			}
+			// #998: parse --tier before any AWS call; a typo was sent as Standard.
+			restoreTier, err := s3pkg.ParseRestoreTier(tier)
+			if err != nil {
+				return fmt.Errorf("%w: --tier: %w", ErrUsage, err)
+			}
 
 			// --all restores the whole upload; it is standalone (validated before any
 			// AWS call so a bad flag combo fails fast, not after a manifest download).
@@ -220,11 +225,6 @@ Examples:
 			}
 
 			// Glacier pre-flight check when a tier is requested or as a safety check.
-			restoreTier := s3pkg.RestoreTier(tier)
-			if restoreTier == "" {
-				restoreTier = s3pkg.DefaultRestoreTier
-			}
-
 			// #973: check and cost-cap first, request retrieval only after the
 			// dry-run return below.
 			gr := chunkRestorer(s3Client, restoreDays, se)
@@ -384,7 +384,7 @@ Examples:
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, "LRU chunk cache size in GB (0 = default 10 GB)")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Output restore statistics as JSON")
-	cmd.Flags().StringVar(&tier, "tier", "", "Glacier retrieval tier: expedited, standard (default), bulk")
+	cmd.Flags().StringVar(&tier, "tier", "", "Glacier retrieval tier: expedited (not for DEEP_ARCHIVE), standard (default), bulk")
 	cmd.Flags().BoolVar(&wait, "wait", false, "Block until Glacier restoration completes before downloading")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be restored without downloading")
 	cmd.Flags().Float64Var(&maxRestoreCost, "max-restore-cost", 0, "Abort if estimated retrieval cost exceeds this USD amount")
@@ -502,6 +502,11 @@ func glacierPreflight(ctx context.Context, gr *s3pkg.GlacierRestorer, bucket str
 	report, err := gr.Check(ctx, bucket, keys, tier)
 	if err != nil {
 		return nil, fmt.Errorf("glacier pre-flight check failed: %w", err)
+	}
+	// #998: a tier S3 can't use for these chunks is refused before anything
+	// is requested, and in a dry run too.
+	if err := report.CheckTier(tier); err != nil {
+		return nil, fmt.Errorf("%w: --tier: %w", ErrUsage, err)
 	}
 	if maxCost > 0 && report.EstimatedCostUSD > maxCost {
 		return nil, fmt.Errorf("estimated retrieval cost $%.4f exceeds --max-restore-cost $%.4f; aborting (no retrieval was requested)",

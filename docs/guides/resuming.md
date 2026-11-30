@@ -63,7 +63,7 @@ cargoship resume clean --older-than 168h
 cargoship resume clean --completed
 ```
 
-- `--older-than` — age threshold as a Go duration (e.g. `24h`, `72h`, `168h`).
+- `--older-than` — age threshold as a Go duration (e.g. `24h`, `72h`, `168h`) or in days (`7d`, `1d12h`).
 - `--completed` — clean only uploads that finished successfully.
 
 ## Starting fresh
