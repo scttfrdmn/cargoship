@@ -7,6 +7,75 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+The second milestone of the audit-2 remediation (#968): verify and restore you can trust, and
+restore that scales. Each fix has a regression test that fails without it.
+
+### Behaviour changes
+- **`verify` says what it checks** (#1153). Plain `verify` checks only the manifest. `--deep` reads
+  and re-hashes the data. A missing bucket, a missing upload ID or a bad S3 URL now exits 2.
+- **`verify --deep` reports more accurately** (#1033, #1040, #980, #1046):
+  - A healthy sync chain no longer reports CORRUPTED.
+  - A member whose size disagrees with the manifest is CORRUPTED, with both sizes shown.
+  - Names like `x.part1.rar` verify as themselves.
+  - An unrestored Glacier object is ARCHIVED (counted separately), not MISSING.
+  - Chain completeness is a real check.
+- **Restore resolves a case- or normalization-only rename across versions newest-wins** (#1043). It
+  reports the older name as superseded (`superseded` in `--json`). `--as-of YYYY-MM-DD` is a local
+  day, through its last instant.
+- **Restore refuses NFC/NFD name collisions** on macOS's normalization-insensitive filesystems
+  (#981).
+- **A plaintext manifest that claims to be encrypted is refused** (#1039). `verify` and `info` say
+  which form they read.
+- **An over-limit manifest fails the upload** (#1035) instead of leaving an archive readers reject.
+- **`upload --incremental` refuses a `--prev-manifest` the destination doesn't hold** (exit 2)
+  (#1087).
+- **Flags that did nothing are wired, refused or deprecated** (#1044):
+  - `--direct-upload=false` works.
+  - `--shard-count` is validated: sync 1–100, upload 0–32.
+  - `--tracing` produces spans.
+  - `--transporter staging|adaptive` and `--disable-staging` are deprecated (they behave as
+    `basic`); the default transporter is `basic`.
+  - `--tag` without `--project` warns.
+  - `create --destination` moved to `create keys`.
+- **`--auto-tier` picks each direct-mode object's class** (#1014), so small uploads can now land in
+  GLACIER or DEEP_ARCHIVE too.
+- **`create upload dirA dirB` makes one upload per directory** (#1017).
+- **`create upload` and `migrate` record per-file checksums and frames** (#1038); `migrate
+  --compression-level` is honoured.
+- **Archives made on Windows use `/` names** (#1047), and restore on Unix rebuilds a Windows
+  archive's tree instead of flat files. Files too large for S3's part or object limits are refused
+  or re-planned before any bytes are sent.
+
+### Fixed: restore and verify
+- **Restore and `verify --deep` stream chunks** instead of holding them in memory (#1034). A 96 MiB
+  file needed about 335 MiB to restore and now needs about 5 MiB; deep verify of a 64 MiB member
+  went from 159 MiB to 1 MiB.
+- **Small-file restore fetches each frame once** for all the files it holds (#1036), instead of once
+  per file (it was 834× amplification).
+- **Pre-v0.24 plain `.tar` chunks of many small files restore** (#976).
+- **The whole-chunk checksum is verified** for files that have no checksum of their own (#978).
+- **`download --verbose` works,** and the shell reports failures and reaches every file of an upload
+  (#983).
+- **The restore dry run counts a prefixed or direct archive's data**, and a partial restore is no
+  longer reported complete (#1119).
+- **`balance` reads and cleans up chunks a pre-#1012 slashed-prefix sync stored at `p//uploads/`**
+  (#1121).
+
+### Fixed: security
+- **Git remote URLs lose any embedded credentials** before they're stored, and `config --show`
+  redacts `secret_access_key` and `session_token` (#1042).
+- **`verify --deep` bounds the superseded-member hash copy** by its declared size (#1168).
+
+### Fixed: other
+- **Leading-slash prefixes (`s3://b//p`) are normalized at every S3 URL parser** (#1118).
+- **`IncludeOnlyFiles` lookups are a set**, so the first sync of a large tree is linear (#1013).
+- **Upload, sync, resume, create and migrate build their pipeline config from one constructor**
+  (#1038).
+
+### Testing
+- **The e2e harness removes its built binary** (#1162).
+- **A budget-store lock test no longer flakes** under load (#1169).
+
 ## [0.44.1] - 2026-11-30
 
 Identical code to v0.44.0, released so that the current version carries a passing real-AWS
