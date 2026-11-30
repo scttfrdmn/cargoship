@@ -54,8 +54,8 @@ func TestVerifyFilesDuplicateChunkIDsAcrossShards(t *testing.T) {
 			{ID: 0, ShardID: 1, S3Key: "shard-1/chunk-0.tar.zst"}, // SAME id, different shard
 		},
 		Files: []FileEntry{
-			{Path: "a.txt", ChunkID: 0, ShardID: 0, S3Key: "shard-0/chunk-0.tar.zst", Checksum: sha256hex(a)},
-			{Path: "b.txt", ChunkID: 0, ShardID: 1, S3Key: "shard-1/chunk-0.tar.zst", Checksum: sha256hex(b)},
+			{Path: "a.txt", ChunkID: 0, ShardID: 0, S3Key: "shard-0/chunk-0.tar.zst", Size: int64(len(a)), Checksum: sha256hex(a)},
+			{Path: "b.txt", ChunkID: 0, ShardID: 1, S3Key: "shard-1/chunk-0.tar.zst", Size: int64(len(b)), Checksum: sha256hex(b)},
 		},
 	}
 

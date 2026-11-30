@@ -272,8 +272,8 @@ func TestVerifyFiles_AllOK(t *testing.T) {
 		CompressionType: "zstd", ChecksumAlgorithm: ChecksumAlgorithmSHA256,
 		Chunks: []ChunkEntry{{ID: 0, S3Key: "chunk-0"}},
 		Files: []FileEntry{
-			{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Checksum: sha256hex(fileA)},
-			{Path: "b.txt", ChunkID: 0, S3Key: "chunk-0", Checksum: sha256hex(fileB)},
+			{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Size: int64(len(fileA)), Checksum: sha256hex(fileA)},
+			{Path: "b.txt", ChunkID: 0, S3Key: "chunk-0", Size: int64(len(fileB)), Checksum: sha256hex(fileB)},
 		},
 	}
 
@@ -288,7 +288,7 @@ func TestVerifyFiles_AllOK(t *testing.T) {
 // if the surrounding chunk is otherwise readable.
 func TestVerifyFiles_DetectsCorruptedFile(t *testing.T) {
 	good := []byte("the real content")
-	tampered := []byte("the tampered content!!")
+	tampered := []byte("the fake content") // same length, so the hash is what fails
 	// Chunk actually stores the tampered bytes; manifest records the good hash.
 	chunk := makeTarZst(t, map[string][]byte{"a.txt": tampered})
 
@@ -297,7 +297,7 @@ func TestVerifyFiles_DetectsCorruptedFile(t *testing.T) {
 		Version: ManifestVersion, Bucket: "bkt", Prefix: "pfx",
 		CompressionType: "zstd", ChecksumAlgorithm: ChecksumAlgorithmSHA256,
 		Chunks: []ChunkEntry{{ID: 0, S3Key: "chunk-0"}},
-		Files:  []FileEntry{{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Checksum: sha256hex(good)}},
+		Files:  []FileEntry{{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Size: int64(len(good)), Checksum: sha256hex(good)}},
 	}
 
 	res, err := NewDeepVerifier(m, dl).VerifyFiles(context.Background())
@@ -318,7 +318,7 @@ func TestVerifyFiles_MissingFromChunk(t *testing.T) {
 		CompressionType: "zstd", ChecksumAlgorithm: ChecksumAlgorithmSHA256,
 		Chunks: []ChunkEntry{{ID: 0, S3Key: "chunk-0"}},
 		Files: []FileEntry{
-			{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Checksum: sha256hex(fileA)},
+			{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Size: int64(len(fileA)), Checksum: sha256hex(fileA)},
 			{Path: "b.txt", ChunkID: 0, S3Key: "chunk-0", Checksum: sha256hex([]byte("missing"))},
 		},
 	}
@@ -340,7 +340,7 @@ func TestVerifyFiles_Unverifiable(t *testing.T) {
 		Version: ManifestVersion, Bucket: "bkt", Prefix: "pfx",
 		CompressionType: "zstd", ChecksumAlgorithm: ChecksumAlgorithmSHA256,
 		Chunks: []ChunkEntry{{ID: 0, S3Key: "chunk-0"}},
-		Files:  []FileEntry{{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Checksum: ""}}, // no checksum
+		Files:  []FileEntry{{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Size: int64(len(fileA)), Checksum: ""}}, // no checksum
 	}
 
 	res, err := NewDeepVerifier(m, dl).VerifyFiles(context.Background())
@@ -361,7 +361,7 @@ func TestVerifyFiles_VerifiesDuplicatesThroughOriginal(t *testing.T) {
 		CompressionType: "zstd", ChecksumAlgorithm: ChecksumAlgorithmSHA256,
 		Chunks: []ChunkEntry{{ID: 0, S3Key: "chunk-0"}},
 		Files: []FileEntry{
-			{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Checksum: sha256hex(fileA)},
+			{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Size: int64(len(fileA)), Checksum: sha256hex(fileA)},
 			{Path: "dup.txt", ChunkID: 0, S3Key: "chunk-0", IsDuplicate: true, Checksum: sha256hex(fileA)},
 		},
 	}
@@ -395,8 +395,8 @@ func TestVerifyFiles_MergedChainCollidingIdents(t *testing.T) {
 			{ID: 0, ShardID: 0, S3Key: "u2/shard-0/chunk-0"},
 		},
 		Files: []FileEntry{
-			{Path: "a.txt", ChunkID: 0, ShardID: 0, S3Key: "u1/shard-0/chunk-0", Checksum: sha256hex(fileA)},
-			{Path: "b.txt", ChunkID: 0, ShardID: 0, S3Key: "u2/shard-0/chunk-0", Checksum: sha256hex(fileB)},
+			{Path: "a.txt", ChunkID: 0, ShardID: 0, S3Key: "u1/shard-0/chunk-0", Size: int64(len(fileA)), Checksum: sha256hex(fileA)},
+			{Path: "b.txt", ChunkID: 0, ShardID: 0, S3Key: "u2/shard-0/chunk-0", Size: int64(len(fileB)), Checksum: sha256hex(fileB)},
 		},
 	}
 	res, err := NewDeepVerifier(m, dl).VerifyFiles(context.Background())

@@ -657,6 +657,16 @@ func entryKeyOf(f *FileEntry) entryKey {
 	return entryKey{s3Key: f.S3Key, path: f.Path, part: f.PartIndex}
 }
 
+// recordedMemberSize is the size of the tar member the manifest says holds f:
+// its Length for a part of a split file, else its Size. It is the size restore
+// requires (checkMemberSize).
+func recordedMemberSize(f *FileEntry) int64 {
+	if f.TotalParts > 1 && f.Length > 0 {
+		return f.Length
+	}
+	return f.Size
+}
+
 // FileVerifyResult is the per-file outcome of file-level deep verification.
 type FileVerifyResult struct {
 	Path     string            `json:"path"`
@@ -1097,6 +1107,20 @@ func (dv *DeepVerifier) verifyChunkFiles(ctx context.Context, chunk *ChunkEntry,
 				})
 				continue
 			}
+		}
+
+		// #1040: the member must hold exactly the bytes the manifest records for
+		// the entry. Restore refuses a member whose size disagrees, so passing it
+		// here certified an archive restore can't read. Archives written before
+		// #910 can hold such members: the manifest kept the scan's size while
+		// the header took the size archived.
+		if want := recordedMemberSize(entry); hdr.Size != want {
+			results = append(results, FileVerifyResult{
+				Path: path, ChunkID: chunk.ID, Expected: exp, Status: ChunkVerifyMismatch,
+				Detail: fmt.Sprintf("the archive holds %d bytes but the manifest records %d "+
+					"(the file changed while it was being uploaded, or the chunk is corrupt)", hdr.Size, want),
+			})
+			continue
 		}
 
 		// Hash exactly the file's declared size via CopyN. The bound guards
