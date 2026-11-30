@@ -22,7 +22,7 @@ func TestUploadObjectKeys_DirectUpload(t *testing.T) {
 		},
 		// no Chunks → direct upload
 	}
-	got := uploadObjectKeys(m)
+	got := uploadObjectKeys(m, "")
 	want := map[string]bool{"pfx/a/f1.bin": true, "pfx/b/f2.bin": true}
 	if len(got) != len(want) {
 		t.Fatalf("got %d keys %v, want %d unique", len(got), got, len(want))
@@ -43,7 +43,7 @@ func TestUploadObjectKeys_Chunked(t *testing.T) {
 		},
 		Files: []manifest.FileEntry{{Path: "x", S3Key: "pfx/uploads/id/shard-0/chunk-0.tar.zst"}},
 	}
-	got := uploadObjectKeys(m)
+	got := uploadObjectKeys(m, "")
 	if len(got) != 2 {
 		t.Fatalf("got %d keys %v, want 2 chunk keys", len(got), got)
 	}
@@ -61,7 +61,7 @@ func TestUploadObjectKeys_ResolvesAgainstPrefix(t *testing.T) {
 			{ID: 1, S3Key: "uploads/id/shard-1/chunk-1.tar.zst"},
 		},
 	}
-	got := uploadObjectKeys(chunked)
+	got := uploadObjectKeys(chunked, "team/data")
 	want := []string{"team/data/uploads/id/shard-0/chunk-0.tar.zst", "team/data/uploads/id/shard-1/chunk-1.tar.zst"}
 	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
 		t.Errorf("chunked keys = %v, want %v", got, want)
@@ -74,9 +74,29 @@ func TestUploadObjectKeys_ResolvesAgainstPrefix(t *testing.T) {
 			{Path: "b", S3Key: "team/data/uploads/id/a", IsDuplicate: true},
 		},
 	}
-	got = uploadObjectKeys(direct)
+	got = uploadObjectKeys(direct, "team/data")
 	if len(got) != 1 || got[0] != "team/data/uploads/id/a" {
 		t.Errorf("direct keys = %v, want [team/data/uploads/id/a] (no double prefix, deduplicated)", got)
+	}
+}
+
+// TestUploadObjectKeys_ResolvesAtTheReadPrefix pins #1023: an upload copied to
+// a new prefix records the original's, and its keys must resolve to the copy's
+// objects, not the original's, whatever shape they were stored in.
+func TestUploadObjectKeys_ResolvesAtTheReadPrefix(t *testing.T) {
+	m := &manifest.Manifest{
+		Prefix: "staging", Bucket: "bkt",
+		Chunks: []manifest.ChunkEntry{{S3Key: "uploads/id/shard-0/chunk-0.tar.zst"}},
+	}
+	if got := uploadObjectKeys(m, "final"); len(got) != 1 || got[0] != "final/uploads/id/shard-0/chunk-0.tar.zst" {
+		t.Errorf("chunked keys of the copy = %v, want [final/uploads/id/shard-0/chunk-0.tar.zst]", got)
+	}
+	direct := &manifest.Manifest{
+		Prefix: "staging", Bucket: "bkt",
+		Files: []manifest.FileEntry{{Path: "a", S3Key: "staging/uploads/id/files/a"}},
+	}
+	if got := uploadObjectKeys(direct, "final/archive"); len(got) != 1 || got[0] != "final/archive/uploads/id/files/a" {
+		t.Errorf("direct keys of the copy = %v, want [final/archive/uploads/id/files/a]", got)
 	}
 }
 

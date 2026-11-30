@@ -170,40 +170,16 @@ Examples:
 				len(filesToDownload), humanize.Bytes(uint64(totalSize)))
 
 			// Step 3: Report the chunk fan-in, and for a dry run stop here.
-			// Chunked manifests pack many files per S3 object, so the interesting
-			// number is how many objects have to be fetched; direct-upload
-			// manifests (TotalChunks == 0) store one object per file.
-			if m.TotalChunks > 0 {
-				// Grouped by S3Key, not chunk ID: IDs repeat across the versions of
-				// an incremental chain's effective manifest (#554), which download
-				// now reads (#975).
-				chunkFiles := make(map[string][]manifest.FileEntry)
-				for _, file := range filesToDownload {
-					chunkFiles[file.S3Key] = append(chunkFiles[file.S3Key], file)
-				}
-
+			// Chunks pack many files per S3 object, so the interesting number is
+			// how many objects have to be fetched; a direct-upload file is its
+			// own object. Decided per file, as the extractor does: an
+			// incremental chain can mix both kinds (#1106).
+			chunkFiles, directFiles := splitByStorage(m, filesToDownload)
+			if len(chunkFiles) > 0 {
 				fmt.Printf("🎯 Need to download %d chunks (out of %d total)\n\n", len(chunkFiles), m.TotalChunks)
-
-				if dryRun {
-					fmt.Println("🔍 Dry run - would download:")
-					for key, files := range chunkFiles {
-						chunk := findChunk(m, key)
-						if chunk != nil {
-							fmt.Printf("\n  Chunk %d (s3://%s/%s, %s compressed):\n",
-								chunk.ID, bucket, chunk.S3Key, humanize.Bytes(uint64(chunk.CompressedSize)))
-							for _, file := range files {
-								fmt.Printf("    - %s (%s)\n", file.Path, humanize.Bytes(uint64(file.Size)))
-							}
-						}
-					}
-					fmt.Printf("\nTotal: %d files, %s\n", len(filesToDownload), humanize.Bytes(uint64(totalSize)))
-					return nil
-				}
-			} else if dryRun {
-				fmt.Println("🔍 Dry run - would download (direct-upload objects):")
-				for _, file := range filesToDownload {
-					fmt.Printf("    - %s (%s)\n", file.Path, humanize.Bytes(uint64(file.Size)))
-				}
+			}
+			if dryRun {
+				printDownloadPlan(m, bucket, chunkFiles, directFiles)
 				fmt.Printf("\nTotal: %d files, %s\n", len(filesToDownload), humanize.Bytes(uint64(totalSize)))
 				return nil
 			}
@@ -314,12 +290,51 @@ func parseS3URL(s3URL string) (bucket, prefix string, err error) {
 	return bucket, prefix, nil
 }
 
-// findChunk finds the chunk stored at s3Key in the manifest.
-func findChunk(m *manifest.Manifest, s3Key string) *manifest.ChunkEntry {
+// splitByStorage splits files into those packed in one of m's chunks, grouped
+// by chunk S3Key, and direct-upload files stored as objects of their own (a
+// file whose S3Key is no chunk's, #1106). Grouped by S3Key, not chunk ID: IDs
+// repeat across the versions of an incremental chain's effective manifest
+// (#554), which download reads (#975).
+func splitByStorage(m *manifest.Manifest, files []manifest.FileEntry) (chunkFiles map[string][]manifest.FileEntry, direct []manifest.FileEntry) {
+	chunkKeys := make(map[string]bool, len(m.Chunks))
 	for i := range m.Chunks {
-		if m.Chunks[i].S3Key == s3Key {
-			return &m.Chunks[i]
+		chunkKeys[m.Chunks[i].S3Key] = true
+	}
+	chunkFiles = make(map[string][]manifest.FileEntry)
+	for _, f := range files {
+		if chunkKeys[f.S3Key] {
+			chunkFiles[f.S3Key] = append(chunkFiles[f.S3Key], f)
+		} else {
+			direct = append(direct, f)
 		}
 	}
-	return nil
+	return chunkFiles, direct
+}
+
+// printDownloadPlan prints what a download would fetch: each chunk with its
+// files, then the direct-upload objects.
+func printDownloadPlan(m *manifest.Manifest, bucket string, chunkFiles map[string][]manifest.FileEntry, direct []manifest.FileEntry) {
+	if len(chunkFiles) > 0 {
+		fmt.Println("🔍 Dry run - would download:")
+		printed := make(map[string]bool, len(chunkFiles))
+		for i := range m.Chunks {
+			chunk := &m.Chunks[i]
+			files, ok := chunkFiles[chunk.S3Key]
+			if !ok || printed[chunk.S3Key] {
+				continue
+			}
+			printed[chunk.S3Key] = true
+			fmt.Printf("\n  Chunk %d (s3://%s/%s, %s compressed):\n",
+				chunk.ID, bucket, chunk.S3Key, humanize.Bytes(uint64(chunk.CompressedSize)))
+			for _, file := range files {
+				fmt.Printf("    - %s (%s)\n", file.Path, humanize.Bytes(uint64(file.Size)))
+			}
+		}
+	}
+	if len(direct) > 0 {
+		fmt.Println("🔍 Dry run - would download (direct-upload objects):")
+		for _, file := range direct {
+			fmt.Printf("    - %s (%s)\n", file.Path, humanize.Bytes(uint64(file.Size)))
+		}
+	}
 }

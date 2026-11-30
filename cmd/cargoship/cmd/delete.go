@@ -28,6 +28,8 @@ func NewDeleteCmd() *cobra.Command {
 		region   string
 		force    bool
 		dryRun   bool
+
+		allowRelocated bool
 	)
 
 	cmd := &cobra.Command{
@@ -84,10 +86,17 @@ Examples:
 				return fmt.Errorf("failed to download manifest from S3: %w", err)
 			}
 
+			// #1023: a copy or a move of an upload records the prefix it was
+			// written under, not the one it was just read from. Its keys are
+			// resolved at --prefix, so only the copy's objects are deleted; and
+			// because the operator may not know it is a copy, that takes
+			// --allow-relocated.
+			relocated := strings.Trim(m.Prefix, "/") != strings.Trim(prefix, "/")
+
 			// Build list of all S3 keys to delete: the upload's data objects
 			// (chunk objects, or one object per file for a direct upload — #487),
 			// then the manifest object(s).
-			keysToDelete := uploadObjectKeys(m)
+			keysToDelete := uploadObjectKeys(m, prefix)
 
 			// Add the manifest object(s): every key a final manifest of this
 			// upload may have, plaintext and encrypted (#479), compressed or not,
@@ -142,6 +151,12 @@ Examples:
 				}
 			}
 
+			if relocated {
+				fmt.Printf("\n⚠️  Upload %s's manifest records prefix %q, but it was read from %q: it was copied or moved here.\n"+
+					"   Only its objects under %q are deleted; anything still under %q is not touched.\n",
+					m.UploadID, m.Prefix, prefix, prefix, m.Prefix)
+			}
+
 			// Calculate total size
 			var totalCompressedSize int64
 			for _, shard := range m.Shards {
@@ -176,7 +191,16 @@ Examples:
 				if blocked {
 					fmt.Println("\n⛔ This delete would be REFUSED without --force (dependent uploads exist).")
 				}
+				if relocated && !allowRelocated {
+					fmt.Println("\n⛔ This delete would be REFUSED without --allow-relocated (a copied or moved upload).")
+				}
 				return nil
+			}
+
+			if relocated && !allowRelocated {
+				return fmt.Errorf("refusing to delete %s: its manifest records prefix %q but was read from %q, so it is a copied or moved upload; "+
+					"re-run with --allow-relocated to delete the objects under %q (anything under %q is not touched)",
+					m.UploadID, m.Prefix, prefix, prefix, m.Prefix)
 			}
 
 			// #592: refuse a chain-stranding delete before touching S3.
@@ -275,6 +299,8 @@ Examples:
 	cmd.Flags().StringVarP(&region, "region", "r", "us-west-2", "AWS region")
 	cmd.Flags().BoolVar(&force, "force", false, "Skip confirmation prompt (dangerous)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be deleted without actually deleting")
+	cmd.Flags().BoolVar(&allowRelocated, "allow-relocated", false,
+		"Delete a copied or moved upload, whose manifest records a different prefix; only its objects under --prefix are removed")
 
 	if err := cmd.MarkFlagRequired("bucket"); err != nil {
 		panic(fmt.Sprintf("failed to mark bucket flag as required: %v", err))
@@ -293,18 +319,20 @@ Examples:
 // the manifest object(s). Enumerating direct-upload file keys is what keeps
 // `delete` from orphaning a direct upload's objects (#487).
 //
-// Keys are resolved against the manifest's prefix with ResolveObjectKey, as
-// restore resolves them (#906). Manifest keys are prefix-relative; deleting them
-// raw missed every chunk of an upload under a prefix while reporting them deleted,
-// and could delete an unrelated object at the bucket root with the same key.
-func uploadObjectKeys(m *manifest.Manifest) []string {
+// Keys are resolved at readPrefix, the prefix the manifest was read from, as
+// restore resolves them (#906, #1023). Manifest keys are prefix-relative;
+// deleting them raw missed every chunk of an upload under a prefix while
+// reporting them deleted, and could delete an unrelated object at the bucket
+// root with the same key. Resolving them against the prefix recorded in the
+// manifest made a delete of a copy at a new prefix remove the ORIGINAL's objects.
+func uploadObjectKeys(m *manifest.Manifest, readPrefix string) []string {
 	seen := make(map[string]bool)
 	var keys []string
 	add := func(k string) {
 		if k == "" {
 			return
 		}
-		k = manifest.ResolveObjectKey(m.Prefix, m.Bucket, k)
+		k = manifest.ResolveObjectKeyAt(m.Prefix, readPrefix, m.Bucket, k)
 		if !seen[k] {
 			seen[k] = true
 			keys = append(keys, k)
