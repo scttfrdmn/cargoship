@@ -320,6 +320,9 @@ func (se *SelectiveExtractor) restorePath(destDir, entryPath string) (string, er
 	// Sanitize: slash-normalize, drop volume/leading slash and `.`/`..` segs.
 	rel = filepath.ToSlash(rel)
 	rel = strings.TrimPrefix(rel, filepath.VolumeName(entryPath))
+	if se.windowsSource(entryPath) {
+		rel = trimDrive(rel) // VolumeName knows drives only on Windows
+	}
 	rel = strings.TrimLeft(rel, "/")
 	var clean []string
 	for _, seg := range strings.Split(rel, "/") {
@@ -581,12 +584,56 @@ func writeContained(root *os.Root, relPath string, data []byte, mode os.FileMode
 	return a.commit()
 }
 
-// relativeEntryPath returns entryPath relative to the manifest's SourcePath (the
-// upload root) when it sits under it; otherwise it returns entryPath unchanged
-// (the sanitizer in restorePath still makes it destDir-safe). This is what makes
-// the default layout dataset-relative rather than rooted at "/".
+// relativeEntryPath returns entryPath, in slash form, relative to the
+// manifest's SourcePath (the upload root) when it sits under it; otherwise it
+// returns entryPath in slash form (the sanitizer in restorePath still makes it
+// destDir-safe). This is what makes the default layout dataset-relative rather
+// than rooted at "/".
 func (se *SelectiveExtractor) relativeEntryPath(entryPath string) string {
-	return RelativeToSource(se.manifest.SourcePath, entryPath)
+	return RelativeToSource(se.slashPath(se.manifest.SourcePath), se.slashPath(entryPath))
+}
+
+// windowsSourcePath reports whether p is an absolute Windows path: a drive
+// letter and separator (`C:\`, `C:/`), or a UNC path (`\\server\share`).
+func windowsSourcePath(p string) bool {
+	return (hasDrive(p) && len(p) > 2 && (p[2] == '\\' || p[2] == '/')) || strings.HasPrefix(p, `\\`)
+}
+
+// hasDrive reports whether p starts with a drive letter and colon ("C:").
+func hasDrive(p string) bool {
+	return len(p) >= 2 && p[1] == ':' && ('a' <= p[0] && p[0] <= 'z' || 'A' <= p[0] && p[0] <= 'Z')
+}
+
+// windowsSource reports whether the archive was written from a Windows source,
+// judged by the manifest's SourcePath, or by entryPath itself when the manifest
+// records none.
+func (se *SelectiveExtractor) windowsSource(entryPath string) bool {
+	if se.manifest.SourcePath != "" {
+		return windowsSourcePath(se.manifest.SourcePath)
+	}
+	return windowsSourcePath(entryPath)
+}
+
+// slashPath returns a manifest path in slash form (#1047). An archive written
+// on Windows can record `\`-separated names, and there `\` can only be a
+// separator: Windows forbids it in a name. On Unix, though, `\` is an ordinary
+// filename character, which filepath.ToSlash rightly leaves alone, so such an
+// archive restored every file flat, with the whole Windows path as its name.
+// Paths from any other source keep their `\`.
+func (se *SelectiveExtractor) slashPath(p string) string {
+	if se.windowsSource(p) {
+		return strings.ReplaceAll(p, `\`, "/")
+	}
+	return filepath.ToSlash(p)
+}
+
+// trimDrive removes a leading drive letter ("C:") from a Windows path in slash
+// form.
+func trimDrive(p string) string {
+	if hasDrive(p) {
+		return p[2:]
+	}
+	return p
 }
 
 // ChunkKeysForPaths returns the deduplicated set of S3 chunk keys that contain
@@ -1033,7 +1080,7 @@ func (se *SelectiveExtractor) resolveEntryErr(target string) (*FileEntry, error)
 	if strings.ContainsRune(clean, '/') {
 		var suffix []*FileEntry
 		for i := range se.manifest.Files {
-			p := filepath.ToSlash(se.manifest.Files[i].Path)
+			p := se.slashPath(se.manifest.Files[i].Path)
 			if p == clean {
 				return &se.manifest.Files[i], nil
 			}
@@ -1054,7 +1101,7 @@ func (se *SelectiveExtractor) resolveEntryErr(target string) (*FileEntry, error)
 	base := path.Base(clean)
 	var matches []*FileEntry
 	for i := range se.manifest.Files {
-		if path.Base(filepath.ToSlash(se.manifest.Files[i].Path)) == base && !containsPath(matches, se.manifest.Files[i].Path) {
+		if path.Base(se.slashPath(se.manifest.Files[i].Path)) == base && !containsPath(matches, se.manifest.Files[i].Path) {
 			matches = append(matches, &se.manifest.Files[i])
 		}
 	}
