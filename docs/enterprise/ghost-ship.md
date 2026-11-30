@@ -270,9 +270,13 @@ datasets; those are retained until that lands.)
 The agent's partial/rollback cleanup is intentionally disabled (it can't delete). Add an S3
 lifecycle rule so failed multipart uploads don't accrue cost forever:
 
-- `AbortIncompleteMultipartUpload` after e.g. 7 days.
+- `AbortIncompleteMultipartUpload` after e.g. 7 days, covering `<base>/writers/` (or the
+  whole bucket) with no tag or size filter. A rule scoped to other objects doesn't count.
 
-You can apply lifecycle rules with `cargoship lifecycle` or the AWS console/CLI.
+`ghostship init` writes this rule as `bucket-lifecycle.json`. Apply it with
+`cargoship lifecycle --bucket BUCKET --import bucket-lifecycle.json`, which merges it into
+the bucket's lifecycle configuration. `aws s3api put-bucket-lifecycle-configuration`
+replaces every rule on the bucket, so don't use it on a shared bucket.
 
 ### Immutability backstop (versioning + Object Lock)
 

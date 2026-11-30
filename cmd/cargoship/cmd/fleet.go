@@ -13,7 +13,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	s3pkg "github.com/scttfrdmn/cargoship/pkg/aws/s3"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 )
 
@@ -194,15 +193,17 @@ the bucket itself: S3 Versioning + Object Lock protect history even if a delete-
 credential is compromised, and a lifecycle AbortIncompleteMultipartUpload rule cleans up
 failed uploads the agent won't. This command checks all three and suggests remediation.
 
-Object Lock, versioning, and lifecycle are bucket-level, so any prefix in the S3 URL is
-ignored — the posture is reported for the whole bucket.
+S3_URL is the fleet's base prefix, as for 'fleet status'. Object Lock and versioning are
+bucket-level. The lifecycle check passes only for an enabled AbortIncompleteMultipartUpload
+rule that covers the agents' <base>/writers/ prefix, with no tag or size filter; a rule
+scoped to other objects doesn't clean up the writers' uploads.
 
 Examples:
   cargoship fleet lock-status s3://backups/nas
   cargoship fleet lock-status s3://backups/nas --json`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bucket, _, err := s3pkg.ParseS3URL(args[0])
+			bucket, base, err := parseS3URL(args[0]) // #1029: the lifecycle check is scoped to <base>/writers/
 			if err != nil {
 				return fmt.Errorf("invalid S3 target %q: %w", args[0], err)
 			}
@@ -216,7 +217,7 @@ Examples:
 			}
 			client := newS3Client(awsCfg)
 
-			report, err := fleet.AuditBucketImmutability(cmd.Context(), client, bucket)
+			report, err := fleet.AuditBucketImmutability(cmd.Context(), client, bucket, base)
 			if err != nil {
 				return fmt.Errorf("audit bucket immutability: %w", err)
 			}

@@ -193,7 +193,11 @@ cargoship fleet lock-status s3://backups/nas
 ```
 
 It reports versioning, Object Lock (mode + retention), and the abort-incomplete-MPU
-lifecycle rule, with remediation for anything missing. See the retention + immutability
+lifecycle rule, with remediation for anything missing. The lifecycle rule counts only if
+it covers the agents' `<base>/writers/` prefix with no tag or size filter; the
+`bucket-lifecycle.json` from `ghostship init` covers the whole bucket. Apply it with
+`cargoship lifecycle --bucket BUCKET --import bucket-lifecycle.json`, which keeps the
+bucket's other rules. See the retention + immutability
 section of [ghost-ship](/enterprise/ghost-ship).
 
 ## 9. Add more writers

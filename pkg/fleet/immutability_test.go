@@ -82,7 +82,7 @@ func TestAuditBucketImmutability_FullyProtected(t *testing.T) {
 			}},
 		},
 	}
-	r, err := AuditBucketImmutability(context.Background(), api, "b")
+	r, err := AuditBucketImmutability(context.Background(), api, "b", "nas")
 	if err != nil {
 		t.Fatalf("audit: %v", err)
 	}
@@ -100,7 +100,7 @@ func TestAuditBucketImmutability_NoBackstop(t *testing.T) {
 		objectLockErr: apiErr("ObjectLockConfigurationNotFoundError"),
 		lifecycleErr:  apiErr("NoSuchLifecycleConfiguration"),
 	}
-	r, _ := AuditBucketImmutability(context.Background(), api, "b")
+	r, _ := AuditBucketImmutability(context.Background(), api, "b", "nas")
 	if got := r.Worst(); got != SevCritical {
 		t.Fatalf("worst = %s, want CRITICAL", got)
 	}
@@ -175,5 +175,50 @@ func TestSeverity_JSONRoundTrip(t *testing.T) {
 		if got != s {
 			t.Errorf("round-trip %s -> %s", s, got)
 		}
+	}
+}
+
+// TestCheckLifecycleMPU_RuleMustCoverWriters pins #1029: any enabled abort rule
+// passed, whatever its filter, so a rule covering only archives/ reported OK
+// while the writers' multipart uploads under <base>/writers/ were never aborted.
+func TestCheckLifecycleMPU_RuleMustCoverWriters(t *testing.T) {
+	days := aws.Int32(7)
+	rule := func(f *s3types.LifecycleRuleFilter) s3types.LifecycleRule {
+		return s3types.LifecycleRule{ID: aws.String("r"), Status: s3types.ExpirationStatusEnabled, Filter: f,
+			AbortIncompleteMultipartUpload: &s3types.AbortIncompleteMultipartUpload{DaysAfterInitiation: days}}
+	}
+	tag := &s3types.Tag{Key: aws.String("k"), Value: aws.String("v")}
+	cases := []struct {
+		name string
+		rule s3types.LifecycleRule
+		ok   bool
+	}{
+		{"no filter", rule(nil), true},
+		{"empty filter", rule(&s3types.LifecycleRuleFilter{}), true},
+		{"whole bucket", rule(&s3types.LifecycleRuleFilter{Prefix: aws.String("")}), true},
+		{"the base", rule(&s3types.LifecycleRuleFilter{Prefix: aws.String("nas/")}), true},
+		{"the writers prefix", rule(&s3types.LifecycleRuleFilter{Prefix: aws.String("nas/writers/")}), true},
+		{"and with prefix only", rule(&s3types.LifecycleRuleFilter{And: &s3types.LifecycleRuleAndOperator{Prefix: aws.String("nas")}}), true},
+		{"another prefix", rule(&s3types.LifecycleRuleFilter{Prefix: aws.String("archives/")}), false},
+		{"one writer only", rule(&s3types.LifecycleRuleFilter{Prefix: aws.String("nas/writers/lab-1/")}), false},
+		{"tag filter", rule(&s3types.LifecycleRuleFilter{Tag: tag}), false},
+		{"size filter", rule(&s3types.LifecycleRuleFilter{ObjectSizeGreaterThan: aws.Int64(1)}), false},
+		{"and with tags", rule(&s3types.LifecycleRuleFilter{And: &s3types.LifecycleRuleAndOperator{Prefix: aws.String(""), Tags: []s3types.Tag{*tag}}}), false},
+		{"disabled", func() s3types.LifecycleRule { r := rule(nil); r.Status = s3types.ExpirationStatusDisabled; return r }(), false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			api := &fakePostureAPI{lifecycle: &s3.GetBucketLifecycleConfigurationOutput{Rules: []s3types.LifecycleRule{c.rule}}}
+			f := checkLifecycleMPU(context.Background(), api, "b", WritersPrefix("nas"))
+			if got := f.Severity == SevOK; got != c.ok {
+				t.Errorf("severity = %s (%s), want ok=%v", f.Severity, f.Summary, c.ok)
+			}
+		})
+	}
+	if got := WritersPrefix(""); got != "writers/" {
+		t.Errorf("WritersPrefix(\"\") = %q", got)
+	}
+	if got := WritersPrefix("/a/b/"); got != "a/b/writers/" {
+		t.Errorf("WritersPrefix(\"/a/b/\") = %q", got)
 	}
 }
