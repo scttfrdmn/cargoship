@@ -1,0 +1,62 @@
+package cmd
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+)
+
+// deletionOnlyVersion describes a sync version whose only change is deletions.
+type deletionOnlyVersion struct {
+	bucket, prefix, region string
+	sourcePath, writerID   string
+	previousUploadID       string
+	deleted                []string
+	datasetID              string
+	versionOrdinal         int
+}
+
+// writeDeletionOnlyVersion records a version that stores no files and tombstones
+// v.deleted, chained to its predecessor (#1018). A `--track-deletes` cycle whose
+// only change was deletions used to record nothing, so restoring "latest"
+// brought the deleted files back until something else changed. The pipeline
+// can't write this version: to its scanner an empty include list means "upload
+// everything", so the manifest is written directly.
+func writeDeletionOnlyVersion(ctx context.Context, client *s3.Client, v deletionOnlyVersion) (*manifest.Manifest, error) {
+	if v.previousUploadID == "" {
+		return nil, fmt.Errorf("record deletions: there is no previous version to delete from")
+	}
+	id, err := newSyncUploadID()
+	if err != nil {
+		return nil, err
+	}
+	b, err := manifest.NewBuilder(id, v.sourcePath, v.bucket, v.prefix, v.region)
+	if err != nil {
+		return nil, fmt.Errorf("record deletions: %w", err)
+	}
+	b.SetSyncInfo(manifest.SyncTypeIncremental, v.previousUploadID)
+	b.SetDeletedPaths(v.deleted)
+	b.SetDatasetInfo(v.datasetID, v.versionOrdinal)
+	b.SetWriterID(v.writerID)
+	m := b.Finalize()
+	if err := m.UploadToS3(ctx, client, true); err != nil {
+		return nil, fmt.Errorf("record deletions: %w", err)
+	}
+	return m, nil
+}
+
+// newSyncUploadID returns an upload ID in the pipeline's format: the UTC date and
+// four random bytes, e.g. 20251126-a3f9c2d1.
+func newSyncUploadID() (string, error) {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("generate upload ID: %w", err)
+	}
+	return time.Now().UTC().Format("20060102") + "-" + hex.EncodeToString(b[:]), nil
+}

@@ -125,6 +125,24 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 			DeltaSource: deltaSource, CacheNote: cacheNote}, nil
 	}
 
+	// #1018: only deletions. Record them as a version of their own; the pipeline
+	// can't, because an empty include list uploads everything.
+	if len(delta.GetChangedFiles()) == 0 && previousManifest != nil {
+		datasetID, versionOrdinal := manifest.NextVersion(ctx, previousManifest, datasetFetch)
+		m, err := writeDeletionOnlyVersion(ctx, p.s3Client, deletionOnlyVersion{
+			bucket: p.bucket, prefix: p.prefix, region: p.region, sourcePath: p.sourcePath, writerID: p.writerID,
+			previousUploadID: previousManifest.UploadID, deleted: delta.Deleted,
+			datasetID: datasetID, versionOrdinal: versionOrdinal,
+		})
+		if err != nil {
+			return nil, err
+		}
+		res := &syncRunResult{Delta: delta, Result: &pipeline.Result{Success: true, UploadID: m.UploadID},
+			SyncType: syncType, PrevUploadID: previousManifest.UploadID, DeltaSource: deltaSource, CacheNote: cacheNote}
+		cacheEffective(p, res, m, previousManifest)
+		return res, nil
+	}
+
 	// #629: pre-write cap gate — refuse a cycle that would exceed this writer's
 	// configured volume quota / cost budget, before any bytes move.
 	if p.costMgr != nil {
@@ -172,22 +190,32 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	// not fail a cycle whose bytes are already safely in S3.
 	if p.manifestCache != nil {
 		if m := pipe.GetManifest(); m != nil {
-			// #691: cache the EFFECTIVE dataset, not this cycle's increment. Merging the
-			// new manifest over the previous effective one is the same newest-wins
-			// operation MergeChain performs, done here with what is already in memory so
-			// a write-only agent never needs a read it does not have.
-			effective := m
-			if previousManifest != nil {
-				effective = manifest.MergeChain([]*manifest.Manifest{m, previousManifest})
-			}
-			if sErr := p.manifestCache.Save(cacheKeyFor(p), effective, versionpkg.Version); sErr != nil {
-				res.CacheNote = sErr.Error()
-			}
+			cacheEffective(p, res, m, previousManifest)
 		} else {
 			res.CacheNote = "pipeline reported success but exposed no manifest to cache"
 		}
 	}
 	return res, nil
+}
+
+// cacheEffective saves the dataset as of version m to the manifest cache, when
+// one is configured, and notes a failure on res.
+//
+// #691: cache the EFFECTIVE dataset, not this cycle's increment. Merging the new
+// manifest over the previous effective one is the same newest-wins operation
+// MergeChain performs, done here with what is already in memory so a write-only
+// agent never needs a read it does not have.
+func cacheEffective(p syncRunParams, res *syncRunResult, m, previous *manifest.Manifest) {
+	if p.manifestCache == nil {
+		return
+	}
+	effective := m
+	if previous != nil {
+		effective = manifest.MergeChain([]*manifest.Manifest{m, previous})
+	}
+	if sErr := p.manifestCache.Save(cacheKeyFor(p), effective, versionpkg.Version); sErr != nil {
+		res.CacheNote = sErr.Error()
+	}
 }
 
 // Delta sources reported in syncRunResult.DeltaSource and fleet.SourceStatus.
