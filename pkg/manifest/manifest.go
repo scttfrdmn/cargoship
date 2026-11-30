@@ -917,6 +917,12 @@ func (m *Manifest) UploadToS3WithEncryption(ctx context.Context, s3Client *s3.Cl
 // for a prefix typed with a trailing slash). Compressed before uncompressed at
 // each location.
 func DownloadFromS3(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID string) (*Manifest, error) {
+	m, _, err := downloadPlaintextManifest(ctx, s3Client, bucket, prefix, uploadID)
+	return m, err
+}
+
+// downloadPlaintextManifest is DownloadFromS3, also returning the key it read.
+func downloadPlaintextManifest(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID string) (*Manifest, string, error) {
 	var notFound error
 	for _, base := range UploadsPrefixes(prefix) {
 		for _, name := range []string{ManifestFileNameGZ, ManifestFileName} {
@@ -924,7 +930,7 @@ func DownloadFromS3(ctx context.Context, s3Client *s3.Client, bucket, prefix, up
 			data, err := downloadS3Object(ctx, s3Client, bucket, key)
 			if err != nil {
 				if !isNotFound(err) {
-					return nil, fmt.Errorf("download manifest s3://%s/%s: %w", bucket, key, err)
+					return nil, "", fmt.Errorf("download manifest s3://%s/%s: %w", bucket, key, err)
 				}
 				if notFound == nil {
 					notFound = fmt.Errorf("failed to download manifest from S3: %w", err)
@@ -932,16 +938,17 @@ func DownloadFromS3(ctx context.Context, s3Client *s3.Client, bucket, prefix, up
 				continue
 			}
 			if name == ManifestFileName {
-				return FromJSON(data)
+				manifest, err := FromJSON(data)
+				return manifest, key, err
 			}
 			manifest, err := FromJSONCompressed(data)
 			if err != nil {
-				return nil, fmt.Errorf("manifest s3://%s/%s exists but could not be parsed: %w", bucket, key, err)
+				return nil, "", fmt.Errorf("manifest s3://%s/%s exists but could not be parsed: %w", bucket, key, err)
 			}
-			return manifest, nil
+			return manifest, key, nil
 		}
 	}
-	return nil, notFound
+	return nil, "", notFound
 }
 
 // DownloadFromS3WithDecryption downloads a manifest from S3 with optional KMS decryption (Issue #163)
@@ -950,8 +957,22 @@ func DownloadFromS3(ctx context.Context, s3Client *s3.Client, bucket, prefix, up
 // key policy, a corrupt object), that error is returned. It used to be
 // swallowed, and the fallback to the plaintext name reported NoSuchKey, so the
 // user saw "manifest missing" for an archive that is intact, which invites
-// deleting it. The plaintext manifest is tried only when no encrypted one exists.
+// deleting it. The plaintext manifest is tried only when no encrypted one exists,
+// and is refused when it claims to be encrypted (#1039, see DownloadFromS3WithSource).
 func DownloadFromS3WithDecryption(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, bucket, prefix, uploadID string) (*Manifest, error) {
+	m, _, err := DownloadFromS3WithSource(ctx, s3Client, kmsClient, bucket, prefix, uploadID)
+	return m, err
+}
+
+// DownloadFromS3WithSource is DownloadFromS3WithDecryption, also reporting
+// which manifest object it read and in which form (#1039).
+//
+// #1039: with no encrypted manifest present it falls back to the plaintext one,
+// which nothing authenticates. A plaintext manifest that records manifest
+// encryption is refused with ErrManifestDowngrade: cargoship never writes one
+// (#1001), so it means the encrypted manifest was deleted and a plaintext one
+// planted in its place.
+func DownloadFromS3WithSource(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, bucket, prefix, uploadID string) (*Manifest, ManifestSource, error) {
 	// CSH-SEC-004: the identity a bound manifest must decrypt under is derived
 	// from the upload we are fetching, not from the ciphertext — so a manifest
 	// swapped in from another upload fails to decrypt.
@@ -966,19 +987,28 @@ func DownloadFromS3WithDecryption(ctx context.Context, s3Client *s3.Client, kmsC
 				if isNotFound(err) {
 					continue
 				}
-				return nil, fmt.Errorf("download encrypted manifest s3://%s/%s: %w", bucket, key, err)
+				return nil, ManifestSource{}, fmt.Errorf("download encrypted manifest s3://%s/%s: %w", bucket, key, err)
 			}
 			m, err := openEncryptedManifest(ctx, kmsClient, data, strings.HasSuffix(name, ".gz"), expected)
 			if err != nil {
-				return nil, fmt.Errorf("encrypted manifest s3://%s/%s exists but could not be read "+
+				return nil, ManifestSource{}, fmt.Errorf("encrypted manifest s3://%s/%s exists but could not be read "+
 					"(the archive is not missing; check the KMS key and your access to it): %w", bucket, key, err)
 			}
-			return m, nil
+			return m, ManifestSource{Bucket: bucket, Key: key, Encrypted: true}, nil
 		}
 	}
 
 	// No encrypted manifest: fall back to the regular (non-encrypted) one.
-	return DownloadFromS3(ctx, s3Client, bucket, prefix, uploadID)
+	m, key, err := downloadPlaintextManifest(ctx, s3Client, bucket, prefix, uploadID)
+	if err != nil {
+		return nil, ManifestSource{}, err
+	}
+	if claim := manifestEncryptionClaim(m); claim != "" {
+		return nil, ManifestSource{}, fmt.Errorf("%w: s3://%s/%s is plaintext but records %s, and upload %s has no encrypted manifest. "+
+			"cargoship never writes that, so the encrypted manifest may have been deleted and this one planted; it is not trusted",
+			ErrManifestDowngrade, bucket, key, claim, uploadID)
+	}
+	return m, ManifestSource{Bucket: bucket, Key: key}, nil
 }
 
 // openEncryptedManifest decodes and decrypts an encrypted manifest object.
