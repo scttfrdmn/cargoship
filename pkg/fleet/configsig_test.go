@@ -100,3 +100,60 @@ func TestLoadKeys_RejectNonPEMAndWrongType(t *testing.T) {
 		t.Error("expected error loading a public key as a private key")
 	}
 }
+
+// TestBoundConfigSignature pins #1027's format 2: the writer id and control
+// location are inside the signed message, so a field can't move between them.
+func TestBoundConfigSignature(t *testing.T) {
+	privPEM, pubPEM, err := GenerateConfigKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv, _ := LoadConfigPrivateKey(privPEM)
+	pub, _ := LoadConfigPublicKey(pubPEM)
+	data := []byte("id: box\n")
+
+	sig := SignBoundConfig(priv, data, "ab", "s3://b/c")
+	if !sig.Bound() || sig.WriterID != "ab" || sig.Control != "s3://b/c" {
+		t.Fatalf("sig = %+v", sig)
+	}
+	if bound, err := VerifyConfig(pub, data, sig, "ab", "s3://b/c"); err != nil || !bound {
+		t.Fatalf("VerifyConfig = %v, %v", bound, err)
+	}
+	if err := VerifyConfigBytes(pub, data, sig); err != nil {
+		t.Errorf("VerifyConfigBytes on a bound signature: %v", err)
+	}
+	// Splitting the same characters differently between the fields.
+	moved := sig
+	moved.WriterID, moved.Control = "a", "bs3://b/c"
+	if _, err := VerifyConfig(pub, data, moved, "a", "bs3://b/c"); err == nil {
+		t.Error("a signature must not verify with its fields re-split")
+	}
+	if _, err := VerifyConfig(pub, []byte("id: evil\n"), sig, "ab", "s3://b/c"); err == nil {
+		t.Error("a bound signature must still cover the config bytes")
+	}
+	// A format-1 signature over the bound message's bytes isn't a bound one.
+	if bound, err := VerifyConfig(pub, data, SignConfigBytes(priv, data), "ab", "s3://b/c"); err != nil || bound {
+		t.Errorf("format 1: bound=%v err=%v, want unbound and valid", bound, err)
+	}
+
+	future := sig
+	future.Format = 3
+	if _, err := VerifyConfig(pub, data, future, "ab", "s3://b/c"); err == nil || !strings.Contains(err.Error(), "format 3") {
+		t.Errorf("unknown format: err = %v", err)
+	}
+
+	// The sidecar round-trips its binding.
+	out, err := sig.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := ParseConfigSignature(out)
+	if err != nil || back != sig {
+		t.Errorf("round trip = %+v, %v; want %+v", back, err, sig)
+	}
+	// An old sidecar has no format and stays format 1.
+	old, err := ParseConfigSignature([]byte(`{"algorithm":"ed25519","key_id":"k","signature":"AAAA"}`))
+	if err != nil || old.Bound() {
+		t.Errorf("old sidecar = %+v, %v", old, err)
+	}
+}

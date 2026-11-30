@@ -140,9 +140,15 @@ Sign it (this refuses to sign a config with validation errors):
 
 ```bash
 cargoship ghostship sign-config ./lab-nas-1/config.yaml \
-  --key ./fleet-keys/config-signing-private.pem
-# writes ./lab-nas-1/config.yaml.sig
+  --key ./fleet-keys/config-signing-private.pem --config-url s3://backups/nas
+# writes ./lab-nas-1/config.yaml.sig, bound to writer lab-nas-1 at s3://backups/nas/fleet/lab-nas-1
 ```
+
+`--config-url` is the same `s3://BUCKET/BASE` the agent is started with. The signature
+covers the writer id and that control prefix, so the config verifies only for this
+writer: a copy under another writer's prefix is refused, though the whole fleet shares
+one key. Bump `version` on every change, since a writer refuses a version lower than the
+one it already runs, including after a restart.
 
 ## 5. Upload the signed config to the control prefix
 

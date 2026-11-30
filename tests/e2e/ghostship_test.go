@@ -297,7 +297,7 @@ func signAndUploadConfig(t *testing.T, client *s3.Client, bucket, base, writerID
 
 	box := filepath.Join(t.TempDir(), "config.yaml")
 	writeFile(t, box, configYAML)
-	runCargoship(t, "ghostship", "sign-config", box, "--key", priv)
+	runCargoship(t, "ghostship", "sign-config", box, "--key", priv, "--config-url", "s3://"+bucket+"/"+base, "--writer-id", writerID)
 
 	cp := base + "/fleet/" + writerID
 	putObjectFile(t, client, bucket, cp+"/config.yaml", box)
@@ -379,7 +379,7 @@ func signUploadConfig(t *testing.T, client *s3.Client, bucket, base, writerID, p
 	t.Helper()
 	box := filepath.Join(t.TempDir(), "config.yaml")
 	writeFile(t, box, configYAML)
-	runCargoship(t, "ghostship", "sign-config", box, "--key", privPath)
+	runCargoship(t, "ghostship", "sign-config", box, "--key", privPath, "--config-url", "s3://"+bucket+"/"+base, "--writer-id", writerID)
 	cp := base + "/fleet/" + writerID
 	putObjectFile(t, client, bucket, cp+"/config.yaml", box)
 	putObjectFile(t, client, bucket, cp+"/config.yaml.sig", box+".sig")

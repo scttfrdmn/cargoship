@@ -1,8 +1,9 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
-	"crypto/ed25519"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -42,6 +43,7 @@ func newGhostshipRunCmd() *cobra.Command {
 
 		noManifestCache  bool
 		manifestCacheDir string
+		baselineDir      string // #1027
 	)
 	cmd := &cobra.Command{
 		Use:   "run [SOURCE_DIR S3_URL]",
@@ -93,14 +95,16 @@ Examples:
 				effInterval   = interval
 				configVersion int
 				configError   string
-				runningCfg    *launch.GhostShipConfig // last-good config (pull mode), for scope-widening checks
 				err           error
 
 				// Set only in --config-url (pull) mode, so a per-cycle refresh can
-				// re-pull + re-verify the config against the same key/prefix.
-				pullBucket        string
-				pullControlPrefix string
-				pullPub           ed25519.PublicKey
+				// re-pull + re-verify the config against the same key/prefix, and
+				// check it against the last-good config the writer runs.
+				puller  *configPuller
+				running *adoptedConfig
+				// The pulled config refused at startup in favour of the baseline;
+				// --once reports it as the run's error (#1027).
+				startupRefusal error
 			)
 
 			// AWS client is built up front because --config-url pulls the config from S3
@@ -146,39 +150,47 @@ Examples:
 				if kerr != nil {
 					return fmt.Errorf("public key: %w", kerr)
 				}
-				controlPrefix := fleet.ControlPrefix(base, writerID)
-				pullBucket, pullControlPrefix, pullPub = bucket, controlPrefix, pub
-				raw, pErr := fleet.PullSignedConfig(cmd.Context(), s3Client, bucket, controlPrefix, pub)
-				if pErr != nil {
-					return fmt.Errorf("pull signed config: %w", pErr)
+				store, sErr := fleet.NewBaselineStore(baselineDir)
+				if sErr != nil {
+					return fmt.Errorf("fleet config baseline: %w", sErr)
 				}
-				cfg, uErr := unmarshalGhostshipConfig(raw)
-				if uErr != nil {
-					return uErr
+				puller = &configPuller{s3: s3Client, bucket: bucket, controlPrefix: fleet.ControlPrefix(base, writerID),
+					writerID: writerID, pub: pub, store: store, defaults: d}
+
+				// #1027: check the pulled config against the last one this writer
+				// adopted, persisted across restarts, not only against one held in
+				// memory since this process started. If it is refused, run that
+				// last-good config instead, as a refresh does; with no baseline there
+				// is nothing trusted to fall back to.
+				lastGood, note := puller.baseline()
+				if note != "" {
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", note)
 				}
-				issues := launch.ValidateConfig(cfg)
-				if hasConfigErrors(issues) {
-					for _, is := range issues {
-						if is.Severity == launch.SeverityError {
-							_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "config error: %s: %s\n", is.Field, is.Message)
-						}
+				next, pErr := puller.pull(cmd.Context(), lastGood)
+				switch {
+				case pErr == nil:
+					if sErr := puller.save(next, lastGood); sErr != nil {
+						_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v; a restart will check the next config against an older one\n", sErr)
 					}
-					return fmt.Errorf("invalid pulled config from s3://%s/%s", bucket, fleet.ConfigKey(controlPrefix))
+					running = next
+				case lastGood != nil:
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v; running the last config this writer adopted (version %d)\n",
+						pErr, lastGood.cfg.Version)
+					configError, startupRefusal = pErr.Error(), pErr
+					running = lastGood
+				default:
+					return pErr
 				}
-				var warnings []string
-				// Pin the data writer id to the bootstrap id, so the control prefix the
-				// config was pulled from and the writers/<id>/ data prefix always agree.
-				writerID, sources, warnings, err = buildRunPlan(cfg, writerID, d)
-				if err != nil {
-					return err
+				if !running.bound() {
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", unboundSignatureWarning)
 				}
-				configVersion = cfg.Version
-				runningCfg = cfg // baseline for scope-widening checks on refresh
-				for _, w := range warnings {
+				sources = running.sources
+				configVersion = running.cfg.Version
+				for _, w := range running.warnings {
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", w)
 				}
-				if !cmd.Flags().Changed("interval") && cfg.ScanInterval > 0 {
-					effInterval = cfg.ScanInterval
+				if !cmd.Flags().Changed("interval") && running.cfg.ScanInterval > 0 {
+					effInterval = running.cfg.ScanInterval
 				}
 			} else if configPath != "" {
 				if len(args) != 0 {
@@ -283,59 +295,42 @@ Examples:
 
 			// #614 slice 2b: in pull mode, re-pull + re-verify + re-validate the config
 			// each cycle and swap only if it is a valid signed config. On any failure
-			// (unreachable, unsigned, bad signature, invalid) keep running the last-good
-			// config and surface the error in the heartbeat — a fleet stays up on the last
-			// config it trusted rather than stopping or adopting a bad one. nil in the
-			// file/flag modes (config is static there).
+			// (unreachable, unsigned, bad signature, invalid, refused by
+			// refusePulledConfig) keep running the last-good config and surface the error
+			// in the heartbeat — a fleet stays up on the last config it trusted rather
+			// than stopping or adopting a bad one. nil in the file/flag modes (config is
+			// static there).
 			var refreshConfig func(context.Context)
-			if configURL != "" {
+			if puller != nil {
 				refreshConfig = func(ctx context.Context) {
-					raw, rErr := fleet.PullSignedConfig(ctx, s3Client, pullBucket, pullControlPrefix, pullPub)
+					next, rErr := puller.pull(ctx, running)
 					if rErr != nil {
 						configError = rErr.Error()
-						logger.Warn("config refresh failed; keeping last-good", "err", rErr, "running_version", configVersion)
+						logger.Warn("config refresh refused; keeping last-good", "err", rErr, "running_version", configVersion)
 						return
 					}
-					cfg, uErr := unmarshalGhostshipConfig(raw)
-					if uErr != nil {
-						configError = uErr.Error()
-						logger.Warn("config refresh: parse failed; keeping last-good", "err", uErr)
-						return
+					attachClients(next.sources)
+					changed := !bytes.Equal(next.raw, running.raw)
+					if next.cfg.Version != configVersion {
+						logger.Info("adopted new config", "version", next.cfg.Version, "previous_version", configVersion, "sources", len(next.sources))
 					}
-					if hasConfigErrors(launch.ValidateConfig(cfg)) {
-						configError = "pulled config failed validation"
-						logger.Warn("config refresh: invalid; keeping last-good", "running_version", configVersion)
-						return
-					}
-					// #614 slice 3: refuse a config that silently widens what this writer
-					// reads or deletes. A signature proves the operator authored it, but
-					// widening the footprint additionally requires an explicit, signed
-					// allow_scope_expansion — otherwise keep the last-good config.
-					if widenings := launch.WatchScopeWidenings(runningCfg, cfg); len(widenings) > 0 && !cfg.AllowScopeExpansion {
-						configError = "refusing config: widens scope without allow_scope_expansion (" + strings.Join(widenings, "; ") + ")"
-						logger.Warn("config refresh: scope widened without allow_scope_expansion; keeping last-good",
-							"widenings", strings.Join(widenings, "; "), "running_version", configVersion)
-						return
-					}
-					_, newSources, warnings, bErr := buildRunPlan(cfg, writerID, d)
-					if bErr != nil {
-						configError = bErr.Error()
-						logger.Warn("config refresh: plan failed; keeping last-good", "err", bErr)
-						return
-					}
-					attachClients(newSources)
-					if cfg.Version != configVersion {
-						logger.Info("adopted new config", "version", cfg.Version, "previous_version", configVersion, "sources", len(newSources))
-					}
-					if widenings := launch.WatchScopeWidenings(runningCfg, cfg); len(widenings) > 0 {
+					if widenings := launch.WatchScopeWidenings(running.cfg, next.cfg); len(widenings) > 0 {
 						logger.Warn("adopted config that widens scope (allow_scope_expansion=true)", "widenings", strings.Join(widenings, "; "))
 					}
-					for _, w := range warnings {
-						logger.Warn("config warning", "warning", w)
+					if changed {
+						for _, w := range next.warnings {
+							logger.Warn("config warning", "warning", w)
+						}
+						if !next.bound() {
+							logger.Warn(unboundSignatureWarning)
+						}
 					}
-					sources = newSources
-					configVersion = cfg.Version
-					runningCfg = cfg
+					if sErr := puller.save(next, running); sErr != nil {
+						logger.Warn("could not persist the adopted config; a restart will check the next config against an older one", "err", sErr)
+					}
+					sources = next.sources
+					configVersion = next.cfg.Version
+					running = next
 					configError = ""
 				}
 			}
@@ -442,7 +437,14 @@ Examples:
 			if !once {
 				logger.Info("ghostship started", "sources", len(sources), "interval", effInterval.String())
 			}
-			return runLoop(ctx, effInterval, once, cycle)
+			err = runLoop(ctx, effInterval, once, cycle)
+			if once && startupRefusal != nil {
+				// #1027: the cycle ran on the last-good config. Fail the run anyway, so
+				// cron or whatever runs --once sees that the published config was refused.
+				return errors.Join(fmt.Errorf("refused the pulled config, so this cycle ran the last config this writer adopted (version %d): %w",
+					running.cfg.Version, startupRefusal), err)
+			}
+			return err
 		},
 	}
 	cmd.Flags().StringVar(&configPath, "config", "", "Ghostship config file (fleet mode); backs up each watch_paths entry")
@@ -464,6 +466,8 @@ Examples:
 		"Disable the local manifest cache. A write-only writer then has no previous manifest to diff against and re-uploads every file each cycle")
 	cmd.Flags().StringVar(&manifestCacheDir, "manifest-cache-dir", "",
 		"Directory for the local manifest cache (default ~/.cargoship/manifest-cache)")
+	cmd.Flags().StringVar(&baselineDir, "config-baseline-dir", "",
+		"Directory holding the last signed config this writer adopted, which every pulled config is checked against (default ~/.cargoship/fleet-baseline)")
 	return cmd
 }
 

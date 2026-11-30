@@ -36,12 +36,20 @@ func ControlPrefix(base, writerID string) string {
 func ConfigKey(controlPrefix string) string    { return path.Join(controlPrefix, ConfigObjectName) }
 func ConfigSigKey(controlPrefix string) string { return path.Join(controlPrefix, configSigObjectName) }
 
-// PullSignedConfig fetches the config object and its detached signature from a
-// writer's control prefix and verifies the signature against pub. It fails closed: a
-// missing config, missing signature, or an invalid/wrong-key/tampered signature all
-// return an error and the verified bytes are never produced. Returns the raw config
-// bytes (the caller parses + validates them).
-func PullSignedConfig(ctx context.Context, api s3ReadAPI, bucket, controlPrefix string, pub ed25519.PublicKey) ([]byte, error) {
+// PulledConfig is a config fetched from a control prefix whose signature verified.
+type PulledConfig struct {
+	Raw       []byte          // the exact signed bytes (the caller parses + validates them)
+	Signature ConfigSignature // its signature sidecar
+	Bound     bool            // format 2: bound to this writer and control location (#1027)
+}
+
+// PullSignedConfig fetches the config object and its detached signature from
+// writerID's control prefix and verifies the signature against pub, bound to
+// writerID and this control location when it is format 2 (VerifyConfig). It fails
+// closed: a missing config, missing signature, or an invalid/wrong-key/tampered
+// signature, or one bound to another writer or location, all return an error and the
+// verified bytes are never produced.
+func PullSignedConfig(ctx context.Context, api s3ReadAPI, bucket, controlPrefix, writerID string, pub ed25519.PublicKey) (*PulledConfig, error) {
 	raw, err := getObjectBounded(ctx, api, bucket, ConfigKey(controlPrefix))
 	if err != nil {
 		return nil, fmt.Errorf("pull config: %w", err)
@@ -54,10 +62,11 @@ func PullSignedConfig(ctx context.Context, api s3ReadAPI, bucket, controlPrefix 
 	if err != nil {
 		return nil, err
 	}
-	if err := VerifyConfigBytes(pub, raw, sig); err != nil {
+	bound, err := VerifyConfig(pub, raw, sig, writerID, ControlLocation(bucket, controlPrefix))
+	if err != nil {
 		return nil, fmt.Errorf("verify config: %w", err)
 	}
-	return raw, nil
+	return &PulledConfig{Raw: raw, Signature: sig, Bound: bound}, nil
 }
 
 // getObjectBounded GETs an object and reads at most maxConfigBytes of its body.

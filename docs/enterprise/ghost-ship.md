@@ -185,7 +185,8 @@ attacker-substituted config can't tell a box what to back up.
 ```bash
 # once, on the control machine:
 cargoship ghostship config-keygen --out ./fleet-keys      # private + public PEM
-cargoship ghostship sign-config box.yaml --key ./fleet-keys/config-signing-private.pem
+cargoship ghostship sign-config box.yaml --key ./fleet-keys/config-signing-private.pem \
+  --config-url s3://backups/nas                            # binds it to lab-nas-1 there
 
 # upload the config + its signature to the control prefix:
 aws s3 cp box.yaml     s3://backups/nas/fleet/lab-nas-1/config.yaml
@@ -203,12 +204,36 @@ The config lives under a **control prefix** `fleet/<id>/`, separate from the
 bad rollout is visible fleet-wide. Verification is fail-closed: an unsigned, wrong-key,
 or tampered config is refused and nothing is backed up.
 
-**Keep-last-good.** When running (not `--once`), the agent re-pulls and re-verifies the
-config every cycle and swaps only if it is a valid signed config. If a refresh fails —
-S3 unreachable, unsigned, bad signature, or invalid — it keeps running the **last-good**
-config, keeps backing up, and reports `config_error` in its heartbeat (visible in
-`fleet status`) while still reporting the version it is actually running. Push a fixed,
-re-signed config and the next cycle adopts it automatically.
+**Bound to one writer.** `sign-config --config-url s3://BUCKET/BASE` signs the writer id
+(`--writer-id`, else the config's `writer_id`, else its `id`) and the control location
+`s3://BUCKET/BASE/fleet/<id>` together with the config bytes. An agent verifies against
+its own `--writer-id` and `--config-url`, so a config copied to another writer's control
+prefix, another base or another bucket is refused, even though the whole fleet shares
+one signing key. `validate-config --public-key` prints what a signature is bound to.
+
+**Keep-last-good.** The agent re-pulls and re-verifies the config every cycle and swaps
+only if it is a valid signed config. If a refresh fails — S3 unreachable, unsigned, bad
+signature, invalid, or refused by one of the checks below — it keeps running the
+**last-good** config, keeps backing up, and reports `config_error` in its heartbeat
+(visible in `fleet status`) while still reporting the version it is actually running.
+Push a fixed, re-signed config and the next cycle adopts it automatically.
+
+**The last-good config survives restarts.** Each adopted config, with its signature, is
+saved under `~/.cargoship/fleet-baseline/` (`--config-baseline-dir`; the compose file's
+`cargoship-state` volume keeps it). On start, and on every `--once` run, the pulled
+config is checked against that saved one exactly as a refresh is. If it is refused, the
+agent runs the saved config instead, and `--once` exits non-zero so cron notices. Only a
+writer with no saved config (its first start) has nothing to fall back to, and refuses
+to run. Three checks apply against the last-good config:
+
+- **No rollback.** A config whose `version` is lower than the one adopted is refused, so
+  an older signed config replayed into the control prefix can't take effect.
+- **No return to the old signature format.** Signatures made before v0.46.0 bind
+  nothing but the bytes. They are still accepted, with a warning, until the writer adopts
+  a bound one; after that an unbound config is refused. Upgrade the agents first, then
+  re-sign each config with `--config-url` (an older agent can't verify a bound
+  signature).
+- **No silent scope-widening** (below).
 
 **No silent scope-widening.** A signature proves the operator authored a config, but a
 pulled config that *widens* what the writer reads or deletes — adds/broadens a watch

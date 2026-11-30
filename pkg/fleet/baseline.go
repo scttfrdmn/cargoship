@@ -1,0 +1,131 @@
+package fleet
+
+import (
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// Baseline is the last signed config a writer adopted from its control prefix
+// (#1027). The agent checks every pulled config against it: scope widening,
+// version rollback, and a return to an unbound signature are all refused. It
+// used to live in memory only, so `ghostship run --once` and every restart
+// adopted whatever the control prefix held.
+type Baseline struct {
+	Control   string          `json:"control"`   // ControlLocation the config was pulled from
+	WriterID  string          `json:"writer_id"` // the agent's writer id
+	Version   int             `json:"version"`   // the config's version field
+	Config    []byte          `json:"config"`    // the exact signed bytes
+	Signature ConfigSignature `json:"signature"`
+	AdoptedAt time.Time       `json:"adopted_at"`
+}
+
+// Bound reports whether the baseline's signature was bound to the writer and
+// control location (format 2). Once it is, an unbound config is refused.
+func (b *Baseline) Bound() bool { return b.Signature.Bound() }
+
+// BaselineStore keeps one Baseline per writer and control location, as a file
+// under dir.
+type BaselineStore struct {
+	dir string
+}
+
+// DefaultBaselineDir is ~/.cargoship/fleet-baseline, next to the manifest cache,
+// so the compose file's state volume keeps it across container recreates.
+func DefaultBaselineDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("locate home directory: %w", err)
+	}
+	return filepath.Join(home, ".cargoship", "fleet-baseline"), nil
+}
+
+// NewBaselineStore returns a store under dir, DefaultBaselineDir when empty.
+func NewBaselineStore(dir string) (*BaselineStore, error) {
+	if dir == "" {
+		d, err := DefaultBaselineDir()
+		if err != nil {
+			return nil, err
+		}
+		dir = d
+	}
+	return &BaselineStore{dir: dir}, nil
+}
+
+// Path returns the file holding the baseline for writerID at control.
+func (s *BaselineStore) Path(control, writerID string) string {
+	sum := sha256.Sum256([]byte(control + "\x00" + writerID))
+	return filepath.Join(s.dir, hex.EncodeToString(sum[:16])+".json")
+}
+
+// ErrNoBaseline means the store holds no usable baseline for this writer.
+var ErrNoBaseline = errors.New("no fleet config baseline")
+
+// Load returns the baseline for writerID at control, re-verifying its
+// signature against pub. It returns an error wrapping ErrNoBaseline when there
+// is none. Any other error means a file exists but can't be trusted (unreadable,
+// for another writer, or signed by a key other than pub, as after a signing-key
+// rotation); the caller decides what that means.
+func (s *BaselineStore) Load(control, writerID string, pub ed25519.PublicKey) (*Baseline, error) {
+	path := s.Path(control, writerID)
+	data, err := os.ReadFile(path) // #nosec G304 -- a fixed name under the agent's own state directory
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w for writer %q at %s", ErrNoBaseline, writerID, control)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read fleet config baseline %s: %w", path, err)
+	}
+	var b Baseline
+	if err := json.Unmarshal(data, &b); err != nil {
+		return nil, fmt.Errorf("parse fleet config baseline %s: %w", path, err)
+	}
+	if b.Control != control || b.WriterID != writerID {
+		return nil, fmt.Errorf("fleet config baseline %s is for writer %q at %s, not writer %q at %s",
+			path, b.WriterID, b.Control, writerID, control)
+	}
+	if _, err := VerifyConfig(pub, b.Config, b.Signature, writerID, control); err != nil {
+		return nil, fmt.Errorf("fleet config baseline %s no longer verifies against the trusted public key: %w", path, err)
+	}
+	return &b, nil
+}
+
+// Save records b as the baseline for its writer and control location. It writes a
+// temporary file and renames it over the old one, so a crash leaves either the
+// old baseline or the new one.
+func (s *BaselineStore) Save(b Baseline) error {
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return fmt.Errorf("create fleet config baseline directory %s: %w", s.dir, err)
+	}
+	data, err := json.MarshalIndent(b, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal fleet config baseline: %w", err)
+	}
+	tmp, err := os.CreateTemp(s.dir, ".baseline-*.tmp")
+	if err != nil {
+		return fmt.Errorf("write fleet config baseline: %w", err)
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }() // no-op after the rename
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write fleet config baseline: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write fleet config baseline: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("write fleet config baseline: %w", err)
+	}
+	path := s.Path(b.Control, b.WriterID)
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return fmt.Errorf("write fleet config baseline %s: %w", path, err)
+	}
+	return nil
+}
