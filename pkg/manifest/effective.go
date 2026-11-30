@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sort"
+	"strconv"
 )
 
 // maxChainDepth bounds how many versions ResolveEffective will walk. A dataset
@@ -210,7 +211,11 @@ func MergeChain(chain []*Manifest) *Manifest {
 	//
 	// Paths are compared in slash form, so a Windows path recorded with either
 	// separator is one path (#1004).
-	fileByPath := make(map[string]FileEntry)
+	//
+	// #1018: a split file has one entry per part (FileEntry.PartIndex), all with
+	// its path. The version that decides a path supplies all of its parts; keying
+	// by path alone kept only the first part.
+	fileByPath := make(map[string][]FileEntry)
 	decided := make(map[string]bool)
 	for _, mm := range chain {
 		// #1004: a manifest never tombstones a path it also stores. Its tombstones
@@ -228,6 +233,8 @@ func MergeChain(chain []*Manifest) *Manifest {
 				decided[k] = true // tombstone: decided, not added
 			}
 		}
+		won := make(map[string]bool)   // paths this manifest decides
+		taken := make(map[string]bool) // path#part entries taken from it
 		for _, f := range mm.Files {
 			// #902: an entry with no S3Key was never stored (a failed run's manifest
 			// recorded it anyway). Letting it win would hide an older version's
@@ -235,10 +242,13 @@ func MergeChain(chain []*Manifest) *Manifest {
 			if f.S3Key == "" {
 				continue
 			}
-			if k := filepath.ToSlash(f.Path); !decided[k] {
-				decided[k] = true
-				fileByPath[k] = f
+			k := filepath.ToSlash(f.Path)
+			part := k + "#" + strconv.Itoa(f.PartIndex)
+			if (decided[k] && !won[k]) || taken[part] {
+				continue
 			}
+			decided[k], won[k], taken[part] = true, true, true
+			fileByPath[k] = append(fileByPath[k], f)
 		}
 	}
 
@@ -257,16 +267,20 @@ func MergeChain(chain []*Manifest) *Manifest {
 		}
 	}
 	needed := make(map[string]bool)
-	for _, f := range fileByPath {
-		needed[f.S3Key] = true
+	for _, parts := range fileByPath {
+		for _, f := range parts {
+			needed[f.S3Key] = true
+		}
 	}
 
 	eff := *newest // copy top-level metadata from the newest manifest
 	eff.Files = make([]FileEntry, 0, len(fileByPath))
 	var totalBytes int64
-	for _, f := range fileByPath {
-		eff.Files = append(eff.Files, f)
-		totalBytes += f.Size
+	for _, parts := range fileByPath {
+		for _, f := range parts {
+			eff.Files = append(eff.Files, f)
+			totalBytes += f.Size // a part's Size is its own length
+		}
 	}
 	eff.Chunks = make([]ChunkEntry, 0, len(needed))
 	for key := range needed {
@@ -276,7 +290,12 @@ func MergeChain(chain []*Manifest) *Manifest {
 	}
 
 	// Deterministic ordering so the reconstructed manifest is stable.
-	sort.Slice(eff.Files, func(i, j int) bool { return eff.Files[i].Path < eff.Files[j].Path })
+	sort.Slice(eff.Files, func(i, j int) bool {
+		if eff.Files[i].Path != eff.Files[j].Path {
+			return eff.Files[i].Path < eff.Files[j].Path
+		}
+		return eff.Files[i].PartIndex < eff.Files[j].PartIndex
+	})
 	sort.Slice(eff.Chunks, func(i, j int) bool { return eff.Chunks[i].S3Key < eff.Chunks[j].S3Key })
 
 	eff.TotalFiles = int64(len(eff.Files))

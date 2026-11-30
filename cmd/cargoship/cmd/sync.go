@@ -31,6 +31,7 @@ func NewSyncCmd() *cobra.Command {
 		noFileChecksums  bool
 		quiet            bool
 		writerID         string
+		tagChunks        bool
 	)
 
 	cmd := &cobra.Command{
@@ -261,6 +262,25 @@ Examples:
 				return nil
 			}
 
+			// #1018: only deletions. Record them as a version of their own; the
+			// pipeline can't, because an empty include list uploads everything.
+			if len(changedFiles) == 0 && previousManifest != nil {
+				datasetID, versionOrdinal := manifest.NextVersion(ctx, previousManifest, syncDatasetFetch)
+				m, err := writeDeletionOnlyVersion(ctx, s3Client, deletionOnlyVersion{
+					bucket: bucket, prefix: prefix, region: region, sourcePath: absPath, writerID: resolvedWriterID,
+					previousUploadID: previousManifest.UploadID, deleted: delta.Deleted,
+					datasetID: datasetID, versionOrdinal: versionOrdinal,
+				})
+				if err != nil {
+					return fmt.Errorf("sync failed: %w", err)
+				}
+				if !quiet {
+					fmt.Printf("✅ Sync complete: recorded %d deletion(s) as upload %s (nothing to upload)\n",
+						len(delta.Deleted), m.UploadID)
+				}
+				return nil
+			}
+
 			// Step 4: Upload changed files using existing pipeline with file filtering
 			// Convert FileInfo to string paths for pipeline
 			var includeFiles []string
@@ -289,6 +309,7 @@ Examples:
 				region:           region,
 				writerID:         resolvedWriterID,
 				storageClass:     storageClass,
+				tagChunks:        tagChunks, // #1077
 				shardCount:       shardCount,
 				shardStrategy:    shardStrategy,
 				compressionLevel: effectiveCompression,
@@ -345,6 +366,7 @@ Examples:
 	}
 
 	cmd.Flags().StringVar(&storageClass, "storage-class", "STANDARD", "S3 storage class (STANDARD, GLACIER_IR, DEEP_ARCHIVE)")
+	cmd.Flags().BoolVar(&tagChunks, "tag-chunks", false, tagChunksFlagHelp) // #1077: opt-in
 	cmd.Flags().IntVar(&shardCount, "shard-count", 10, "Number of shards for parallel uploads (1-100)")
 	// #316: same wording as upload's flags, which these now share behavior with.
 	cmd.Flags().StringVar(&shardStrategy, "shard-strategy", pipeline.ShardStrategyRoundRobin,
@@ -380,6 +402,7 @@ type syncPipelineParams struct {
 	region           string
 	writerID         string
 	storageClass     string
+	tagChunks        bool // #1077: opt-in lifecycle tag on data objects
 	shardStrategy    string
 	sourcePath       string
 	previousUploadID string
@@ -411,6 +434,7 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 		S3Region:          p.region,
 		WriterID:          p.writerID,
 		S3StorageClass:    p.storageClass,
+		TagChunks:         p.tagChunks, // #1077
 		EnableMultiPrefix: true,
 		ShardCount:        p.shardCount,
 		WorkersPerPrefix:  2,

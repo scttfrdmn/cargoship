@@ -15,6 +15,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
+	tmtypes "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -326,32 +327,11 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 		p.dedupEnabled = true
 	}
 
-	// Initialize local upload state if enabled (Issue #119: Enhanced resume)
+	// Initialize local upload state if enabled (Issue #119: Enhanced resume).
+	// #1011: it records the upload's settings so `cargoship resume` rebuilds the
+	// same upload.
 	if config.EnableLocalState && config.UseRealS3 {
-		uploadState := &resume.UploadState{
-			UploadID:        config.UploadID,
-			StartTime:       time.Now(),
-			LastSave:        time.Now(),
-			SourceDir:       config.SourcePath,
-			Bucket:          config.S3Bucket,
-			Prefix:          config.S3Prefix,
-			Region:          config.S3Region,
-			StorageClass:    config.S3StorageClass,
-			KMSKeyID:        config.KMSKeyID,
-			EncryptManifest: config.EncryptManifest,
-			ChunkSizeMB:     config.ForceChunkSizeMB,
-			ShardCount:      config.ShardCount,
-			Shards:          make([]resume.ShardState, config.ShardCount),
-		}
-
-		// Initialize shard states
-		for i := 0; i < config.ShardCount; i++ {
-			uploadState.Shards[i] = resume.ShardState{
-				ShardID: i,
-			}
-		}
-
-		p.uploadState = uploadState
+		p.uploadState = NewUploadState(config)
 	}
 
 	return p, nil
@@ -605,6 +585,7 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string) error {
 			// #946: the KMS key and storage class apply to direct objects too.
 			SSEKMSKeyID:  p.config.dataKMSKeyID(),
 			StorageClass: types.StorageClass(p.config.S3StorageClass),
+			TagChunks:    p.config.TagChunks, // #1077: opt-in lifecycle tag
 		}
 
 		p.directUploader, err = NewDirectUploaderStage(directConfig, p.chunkChan, p.resultChan)
@@ -692,6 +673,7 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string) error {
 				ServerSideEncryption: p.config.dataSSE(),
 				SSEKMSKeyId:          p.config.dataKMSKeyID(),
 				TierSelector:         p.config.TierSelector,
+				TagChunks:            p.config.TagChunks, // #1077: opt-in lifecycle tag
 				// #424: real congestion control on the multi-prefix upload path.
 				EnableOptimization: p.config.EnableOptimization,
 				CongestionControl:  p.config.CongestionControl,
@@ -764,6 +746,7 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string) error {
 				ServerSideEncryption: p.config.dataSSE(),
 				SSEKMSKeyId:          p.config.dataKMSKeyID(),
 				TierSelector:         p.config.TierSelector,
+				TagChunks:            p.config.TagChunks, // #1077: opt-in lifecycle tag
 				// #424: real congestion control on the multi-prefix upload path.
 				EnableOptimization: p.config.EnableOptimization,
 				CongestionControl:  p.config.CongestionControl,
@@ -814,6 +797,7 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string) error {
 				ServerSideEncryption: p.config.dataSSE(),
 				SSEKMSKeyId:          p.config.dataKMSKeyID(),
 				TierSelector:         p.config.TierSelector,
+				TagChunks:            p.config.TagChunks, // #1077: opt-in lifecycle tag
 				// #424: real congestion control on the multi-prefix upload path.
 				EnableOptimization: p.config.EnableOptimization,
 				CongestionControl:  p.config.CongestionControl,
@@ -1202,6 +1186,13 @@ func (p *Pipeline) savePartialManifest(ctx context.Context) error {
 			"cargoship-chunk-count":      fmt.Sprintf("%d", snap.Chunks),
 			"cargoship-last-updated":     time.Now().Format(time.RFC3339),
 		},
+	}
+	// #1016: the partial manifest lists every file stored so far, so it is stored
+	// under the data's KMS key, like the chunks and the final manifest (#946,
+	// #1084). It used to carry no SSE fields and land under the bucket default.
+	if sse := p.config.dataSSE(); sse != "" {
+		input.ServerSideEncryption = tmtypes.ServerSideEncryption(string(sse))
+		input.SSEKMSKeyID = aws.String(p.config.dataKMSKeyID())
 	}
 
 	_, err = uploader.UploadObject(ctx, input)

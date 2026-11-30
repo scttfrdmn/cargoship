@@ -41,7 +41,9 @@ func TestWriterIAMPolicy(t *testing.T) {
 		if obj.Effect != "Allow" || obj.Resource != "arn:aws:s3:::my-bucket/backups/writers/lab-nas-1/*" {
 			t.Errorf("object statement = %+v", obj)
 		}
-		if !hasAll(obj.Action, "s3:PutObject", "s3:GetObject", "s3:AbortMultipartUpload") {
+		// #1077: PutObjectTagging, or S3 denies every chunk PUT of a writer
+		// that opts in to the lifecycle chunk tag (tag_chunks).
+		if !hasAll(obj.Action, "s3:PutObject", "s3:PutObjectTagging", "s3:GetObject", "s3:AbortMultipartUpload") {
 			t.Errorf("object actions = %v", obj.Action)
 		}
 		list := doc.Statement[1]
@@ -150,9 +152,10 @@ func TestWriterIAMPolicy(t *testing.T) {
 		for _, s := range doc.Statement {
 			byid[s.Sid] = s.Action
 		}
-		// Data object statement is PutObject-only.
-		if got := byid["WriterObjectAccess"]; len(got) != 1 || got[0] != "s3:PutObject" {
-			t.Errorf("write-only data actions = %v, want [s3:PutObject]", got)
+		// Data object statement is PutObject, plus the PutObjectTagging the
+		// opt-in chunk tag needs (#1077). Nothing that reads or deletes.
+		if got := byid["WriterObjectAccess"]; len(got) != 2 || !hasAll(got, "s3:PutObject", "s3:PutObjectTagging") {
+			t.Errorf("write-only data actions = %v, want [s3:PutObject s3:PutObjectTagging]", got)
 		}
 		// GetObject is allowed ONLY on the config control prefix, never on data.
 		if strings.Contains(out, `"arn:aws:s3:::my-bucket/backups/writers/w1/*"`) &&

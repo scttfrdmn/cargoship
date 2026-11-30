@@ -21,8 +21,11 @@ volume and the next cycle is a full sync again.
 
 Two things to know:
 
-- **S3 always wins.** The cache is only consulted when the previous manifest cannot be
-  read. It is a fallback, never an override.
+- **S3 always wins.** The cache is consulted only when S3 denies access to the previous
+  manifest. It is a fallback, never an override. Any other read failure (throttling, a
+  corrupt manifest, a version chain with a missing ancestor) fails the cycle, and the
+  heartbeat shows the error. Before v0.44.0 the agent fell back to the cache and kept
+  writing versions on top of a chain it couldn't restore.
 - **It is trusted for 30 days.** The cache cannot tell that objects it vouches for were
   deleted or expired by a lifecycle rule, so it expires and forces a periodic full sync
   that re-establishes what is really there. A quiescent dataset therefore does one full

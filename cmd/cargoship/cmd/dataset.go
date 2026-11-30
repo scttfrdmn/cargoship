@@ -141,27 +141,33 @@ datasets and mixed direct/chunked chains are not yet supported.`,
 				}
 			}
 
-			// 1. Compact every kept version whose parent is pruned FIRST
-			//    (verified) so a mid-run failure never strands a kept version. A
-			//    forked dataset has one per branch (#1019).
+			// 1. Concurrency guard, BEFORE anything is rewritten (#1022): a
+			//    version that landed while the operator read the prompt stops
+			//    the prune with nothing changed. Compacting first and then
+			//    aborting left rewritten manifests that name their former
+			//    ancestors' objects by key, which the delete guard couldn't see.
+			if _, err := relistUnchanged(ctx, s3Client, kmsClient, bucket, prefix, datasetID, all, "rewriting anything"); err != nil {
+				return err
+			}
+			// 2. Compact every kept version whose parent is pruned (verified) so
+			//    a mid-run failure never strands a kept version. A forked dataset
+			//    has one per branch (#1019).
 			for _, id := range plan.CompactIDs {
-				if err := compactVersion(ctx, s3Client, bucket, prefix, id, fetch); err != nil {
+				if err := compactVersion(ctx, s3Client, bucket, prefix, id, datasetID, fetch); err != nil {
 					return fmt.Errorf("compaction of %s failed — nothing deleted: %w", id, err)
 				}
 				_, _ = fmt.Fprintf(out, "✅ Compacted upload %s (self-contained).\n", id)
 			}
-			// 2. Concurrency guard: refuse if a new version appeared meanwhile.
-			after, afterUnreadable, err := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
+			// 3. Check again: compaction takes time. Aborting here leaves the
+			//    compacted versions, which are valid and keep their dataset.
+			after, err := relistUnchanged(ctx, s3Client, kmsClient, bucket, prefix, datasetID, all, "any delete")
 			if err != nil {
-				return fmt.Errorf("re-list before delete: %w", err)
+				return err
 			}
-			if len(afterUnreadable) > 0 {
-				return fmt.Errorf("a manifest became unreadable during prune (%s); aborting before any delete", unreadableSummary(afterUnreadable))
-			}
-			if datasetHead(ctx, after, inMemoryFetch(after), datasetID) != datasetHead(ctx, all, fetch, datasetID) {
-				return fmt.Errorf("a new version appeared during prune; aborting before any delete")
-			}
-			// 3. Delete pruned objects (safe: none are in the kept mark set).
+			// 4. Delete the pruned objects that no kept version references and
+			//    no other manifest here names (#1022): a version compacted by an
+			//    earlier aborted prune, or a legacy dataset that one split in two.
+			deletionKeys = keysNotNamedBy(deletionKeys, after, plan.Prune, prefix)
 			deleted, err := deleteS3Objects(ctx, s3Client, bucket, deletionKeys)
 			_, _ = fmt.Fprintf(out, "✅ Pruned %d version(s); deleted %d object(s).\n", len(plan.Prune), deleted)
 			return err
@@ -208,7 +214,15 @@ func prunedManifestKeys(prefix string, plan *manifest.PrunePlan) []string {
 // ".pre-compact.bak" key first, and the rewrite is re-read and checked before
 // the caller deletes anything. Plaintext manifests only (callers refuse
 // encrypted datasets).
-func compactVersion(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID string, fetch manifest.ChainFetcher) error {
+//
+// The rewrite records datasetID, the dataset the version was resolved into
+// (#1022). A legacy version (written before #521) records none; its dataset is
+// its chain root's upload ID, so once compaction cleared its parent it became
+// its own dataset: the prune's re-check then always saw a different dataset and
+// aborted, and `dataset list` showed the dataset split in two. Its version
+// ordinal is kept as recorded: a legacy version has none, and giving the
+// compacted one an ordinal would rank it above the newer kept versions.
+func compactVersion(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID, datasetID string, fetch manifest.ChainFetcher) error {
 	target, err := fetch(ctx, uploadID)
 	if err != nil {
 		return fmt.Errorf("load compaction target %s: %w", uploadID, err)
@@ -221,6 +235,7 @@ func compactVersion(ctx context.Context, s3Client *s3.Client, bucket, prefix, up
 	merged.PreviousManifestID = ""
 	merged.SyncType = manifest.SyncTypeFull
 	merged.Bucket, merged.Prefix, merged.UploadID = bucket, prefix, uploadID
+	merged.DatasetID = datasetID
 
 	origKey, err := compactionSourceKey(ctx, s3Client, bucket, prefix, uploadID)
 	if err != nil {
@@ -249,17 +264,47 @@ func compactVersion(ctx context.Context, s3Client *s3.Client, bucket, prefix, up
 	if check.PreviousManifestID != "" {
 		return fmt.Errorf("compacted manifest %s is still chained after rewrite", uploadID)
 	}
+	if check.DatasetID != datasetID {
+		return fmt.Errorf("compacted manifest %s records dataset %q after rewrite, want %q", uploadID, check.DatasetID, datasetID)
+	}
 	return nil
 }
 
-// datasetHead returns the upload ID of the highest-ordinal (then most recent)
-// version of datasetID among all, or "" if none — used as a concurrency guard.
-func datasetHead(ctx context.Context, all []*manifest.Manifest, fetch manifest.ChainFetcher, datasetID string) string {
-	head, err := selectDatasetVersion(ctx, all, fetch, datasetID, 0, time.Time{})
+// relistUnchanged re-lists the manifests under prefix and returns them, or an
+// error if one became unreadable or dataset datasetID's versions are no longer
+// exactly those in before, the listing the prune plan was made from. step names
+// what the check guards, for the error.
+func relistUnchanged(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, datasetID string,
+	before []*manifest.Manifest, step string) ([]*manifest.Manifest, error) {
+	after, unreadable, err := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
 	if err != nil {
-		return ""
+		return nil, fmt.Errorf("re-list before %s: %w", step, err)
 	}
-	return head.UploadID
+	if len(unreadable) > 0 {
+		return nil, fmt.Errorf("a manifest became unreadable during prune (%s); aborting before %s", unreadableSummary(unreadable), step)
+	}
+	if datasetMembers(ctx, after, datasetID) != datasetMembers(ctx, before, datasetID) {
+		return nil, fmt.Errorf("the dataset changed during prune (a new version appeared, or one was removed); aborting before %s; re-run prune to plan against the current versions", step)
+	}
+	return after, nil
+}
+
+// datasetMembers returns the sorted, comma-joined upload IDs of dataset
+// datasetID's versions among all, for comparing two listings.
+func datasetMembers(ctx context.Context, all []*manifest.Manifest, datasetID string) string {
+	fetch := inMemoryFetch(all)
+	var ids []string
+	for _, m := range all {
+		id, err := manifest.DatasetIDOf(ctx, m, fetch)
+		if err != nil {
+			id = m.UploadID
+		}
+		if id == datasetID {
+			ids = append(ids, m.UploadID)
+		}
+	}
+	sort.Strings(ids)
+	return strings.Join(ids, ",")
 }
 
 // versionLabels renders a compact "vN(uploadID)" list for reporting.

@@ -84,7 +84,9 @@ cargoship sync ./my-data s3://my-bucket/backups/ --track-deletes
 ::: info Deletions are recorded, not purged
 `--track-deletes` marks files as deleted in the *new* manifest so restores from
 it won't include them. It does not delete chunk data from S3 — earlier versions
-in the chain still reference those chunks.
+in the chain still reference those chunks. A run whose only change is deletions
+still records a version, one that uploads nothing. Before v0.44.0 such a run
+recorded nothing, so the latest version still restored the deleted files.
 :::
 
 ::: warning Reclaim storage with `dataset prune`, not age-based expiration

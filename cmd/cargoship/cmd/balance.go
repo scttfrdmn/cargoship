@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -24,6 +25,7 @@ var (
 	balanceRegion    string
 	balanceExecute   bool
 	balanceDryRun    bool
+	balanceTagChunks bool
 )
 
 // NewBalanceCmd creates the balance command for analyzing shard balance
@@ -65,6 +67,7 @@ Examples:
 	cmd.Flags().StringVar(&balanceRegion, "region", "", "AWS region")
 	cmd.Flags().BoolVar(&balanceExecute, "execute", false, "Execute rebalancing (modifies data)")
 	cmd.Flags().BoolVar(&balanceDryRun, "dry-run", false, "Show rebalancing plan without executing")
+	cmd.Flags().BoolVar(&balanceTagChunks, "tag-chunks", false, tagChunksFlagHelp) // #1077
 
 	// Mark execute and dry-run as mutually exclusive
 	cmd.MarkFlagsMutuallyExclusive("execute", "dry-run")
@@ -113,7 +116,7 @@ func runBalance(cmd *cobra.Command, args []string) error {
 
 	// If execute or dry-run, perform rebalancing
 	if balanceExecute || balanceDryRun {
-		return runRebalancing(ctx, m, s3Client, bucket, prefix, uploadID, balanceDryRun)
+		return runRebalancing(ctx, m, s3Client, kmsClient, bucket, prefix, uploadID, balanceDryRun)
 	}
 
 	// Otherwise, just analyze balance
@@ -135,7 +138,7 @@ func runBalance(cmd *cobra.Command, args []string) error {
 }
 
 // runRebalancing performs the rebalancing operation
-func runRebalancing(ctx context.Context, m *manifest.Manifest, s3Client *s3.Client, bucket, prefix, uploadID string, dryRun bool) error {
+func runRebalancing(ctx context.Context, m *manifest.Manifest, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID string, dryRun bool) error {
 	// Configure rebalancing
 	config := &pipeline.RebalanceConfig{
 		ImbalanceThreshold: balanceThreshold,
@@ -147,6 +150,7 @@ func runRebalancing(ctx context.Context, m *manifest.Manifest, s3Client *s3.Clie
 		UploadID:           uploadID,
 		CompressionType:    m.CompressionType,
 		StorageClass:       inferStorageClass(m),
+		TagChunks:          balanceTagChunks, // #1077: opt-in lifecycle tag on new chunks
 	}
 
 	// Perform rebalancing
@@ -200,7 +204,12 @@ func runRebalancing(ctx context.Context, m *manifest.Manifest, s3Client *s3.Clie
 	// #903: delete the vacated source chunks only now that the manifest that no
 	// longer references them is stored.
 	if len(result.ObsoleteChunkKeys) > 0 {
-		deleted, errs := pipeline.DeleteObsoleteChunks(ctx, s3Client, bucket, result.ObsoleteChunkKeys)
+		all, unreadable, lerr := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
+		deletable, warning := vacatedChunksToDelete(result.ObsoleteChunkKeys, all, unreadable, lerr, uploadID, prefix)
+		if warning != "" {
+			_, _ = fmt.Fprintf(os.Stderr, "Warning: %s\n", warning)
+		}
+		deleted, errs := pipeline.DeleteObsoleteChunks(ctx, s3Client, bucket, deletable)
 		fmt.Printf("🧹 Deleted %d of %d vacated chunk(s)\n", deleted, len(result.ObsoleteChunkKeys))
 		for _, err := range errs {
 			_, _ = fmt.Fprintf(os.Stderr, "Warning: %v (left in place; nothing references it)\n", err)
@@ -209,6 +218,37 @@ func runRebalancing(ctx context.Context, m *manifest.Manifest, s3Client *s3.Clie
 
 	fmt.Printf("✅ Rebalancing complete!\n")
 	return nil
+}
+
+// vacatedChunksToDelete returns the chunk keys a rebalance of upload self
+// vacated that no other manifest in all (read from readPrefix) names, which are
+// safe to delete, and a warning when it keeps any (#1022). A version that prune
+// compacted names its former ancestors' chunks by key, so deleting a chunk the
+// rebalanced upload no longer needs could still remove data that version reads.
+// all, unreadable and listErr are the listing of the prefix: when it failed, or
+// a manifest could not be read, every vacated chunk stays.
+func vacatedChunksToDelete(keys []string, all []*manifest.Manifest, unreadable []unreadableManifest, listErr error,
+	self, readPrefix string) (deletable []string, warning string) {
+	switch {
+	case listErr != nil:
+		return nil, fmt.Sprintf("could not list the other uploads here (%v); left all %d vacated chunk(s) in place", listErr, len(keys))
+	case len(unreadable) > 0:
+		return nil, fmt.Sprintf("%d upload manifest(s) here could not be read (%s), so another upload may still read "+
+			"the vacated chunks; left all %d in place", len(unreadable), unreadableSummary(unreadable), len(keys))
+	}
+	holders := manifest.ReferencingUploads(keys, all, readPrefix, self)
+	if len(holders) == 0 {
+		return keys, ""
+	}
+	others := make([]*manifest.Manifest, 0, len(all))
+	for _, m := range all {
+		if m.UploadID != self {
+			others = append(others, m)
+		}
+	}
+	deletable = keysNotNamedBy(keys, others, nil, readPrefix)
+	return deletable, fmt.Sprintf("upload(s) %s still read some vacated chunks (a compacted version, or one that "+
+		"reuses this upload's data); left %d in place", strings.Join(holders, ", "), len(keys)-len(deletable))
 }
 
 // inferStorageClass infers storage class from manifest metadata
