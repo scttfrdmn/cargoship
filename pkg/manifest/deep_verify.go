@@ -467,13 +467,20 @@ type chunkProof struct {
 	n      int64                // bytes written
 }
 
-// newChunkProof returns the proof for chunk, which proves nothing when the
-// manifest's checksum algorithm can't be recomputed (CSH-SEC-005) or the chunk
-// records no digest that covers all of it.
+// newChunkProof returns the proof for chunk under the verifier's manifest
+// (chunkProofFor).
 func (dv *DeepVerifier) newChunkProof(chunk *ChunkEntry) *chunkProof {
+	return chunkProofFor(chunk, dv.verifiableWithSHA256())
+}
+
+// chunkProofFor returns the proof for chunk, which proves nothing when algoOK
+// is false (the manifest's checksum algorithm can't be recomputed, CSH-SEC-005)
+// or the chunk records no digest that covers all of it (canProve). Restore
+// checks a file with no checksum of its own by the same proof (#1167).
+func chunkProofFor(chunk *ChunkEntry, algoOK bool) *chunkProof {
 	p := &chunkProof{chunk: chunk}
 	switch {
-	case !dv.verifiableWithSHA256():
+	case !algoOK:
 	case chunk.Checksum != "":
 		p.whole = sha256.New()
 	case len(chunk.Frames) > 0:
@@ -498,6 +505,10 @@ func (p *chunkProof) Write(b []byte) (int, error) {
 	}
 	return len(b), nil
 }
+
+// canProve reports whether the chunk records a digest that covers all of it,
+// so that proven can come out true.
+func (p *chunkProof) canProve() bool { return p.whole != nil || p.frames != nil }
 
 // proven reports the verdict, once the whole object has been written.
 func (p *chunkProof) proven() bool {
