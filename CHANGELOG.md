@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.1] - 2026-11-30
+
+Identical code to v0.44.0, released so that the current version carries a passing real-AWS
+verification report.
+
+### Fixed
+- **The real-AWS verification run no longer fails on emulator-only tests** (#1136, #1125). v0.44.0's
+  run failed: 52 of 53 suites passed and the 20-file corpus round-tripped byte-identical. The
+  failing suite held four chunk-tag tests that read object tags, which the CI role is not granted.
+  Those tests now skip against real AWS. **No product code changed**: chunk tagging is opt-in
+  (`--tag-chunks`) and a default upload needs no tagging permission. The failed report stays
+  attached to the v0.44.0 release, and its row in the verification table is kept.
+
 ## [0.44.0] - 2026-11-30
 
 The first milestone of the second deep correctness audit (#968). It fixes every critical and
