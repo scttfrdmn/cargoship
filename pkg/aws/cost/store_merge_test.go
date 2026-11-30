@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -227,16 +228,19 @@ func TestLocalStore_WaitsForLiveLock(t *testing.T) {
 	lock := path + ".lock"
 	require.NoError(t, os.WriteFile(lock, []byte("123\n"), 0600))
 
-	released := make(chan struct{})
+	// releasing flips BEFORE the lock is removed, so a Save that waited for the
+	// lock always sees it set. The old version closed a channel AFTER the
+	// remove: a Save could take the lock and return in between, and the check
+	// failed spuriously under load. A Save that ignores the lock still returns
+	// while releasing is false, which is what this test catches.
+	var releasing atomic.Bool
 	go func() {
 		time.Sleep(50 * time.Millisecond)
+		releasing.Store(true)
 		_ = os.Remove(lock)
-		close(released)
 	}()
 	require.NoError(t, localStore{}.Save(LedgerState{}, ""), "a released lock lets the writer through")
-	select {
-	case <-released:
-	default:
+	if !releasing.Load() {
 		t.Fatal("Save went through while another writer held the lock")
 	}
 	_, err := os.Stat(lock)
