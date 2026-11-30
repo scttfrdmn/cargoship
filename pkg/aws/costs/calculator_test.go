@@ -3,10 +3,12 @@ package costs
 import (
 	"context"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	"github.com/scttfrdmn/cargoship/pkg/aws/s3"
 )
 
@@ -291,9 +293,16 @@ func TestEstimateArchives(t *testing.T) {
 	if estimate.TransferCosts.Total != 0 {
 		t.Errorf("Expected upload transfer cost = 0 (S3 ingress is free), got %v", estimate.TransferCosts.Total)
 	}
-	if estimate.TotalUploadCost != estimate.RequestCosts.Standard {
-		t.Errorf("Expected TotalUploadCost = RequestCosts.Standard (%v), got %v",
-			estimate.RequestCosts.Standard, estimate.TotalUploadCost)
+	// #995: each archive's PUT is priced in its own class (one STANDARD, one
+	// GLACIER), not every PUT at the STANDARD rate.
+	wantUpload := (pricingfallback.PutRequestPrice(config.StorageClassStandard) +
+		pricingfallback.PutRequestPrice(config.StorageClassGlacier)) / 1000
+	if math.Abs(estimate.TotalUploadCost-wantUpload) > 1e-12 {
+		t.Errorf("Expected TotalUploadCost = one STANDARD + one GLACIER PUT (%v), got %v",
+			wantUpload, estimate.TotalUploadCost)
+	}
+	if estimate.StorageClass != "" {
+		t.Errorf("archives in two classes: StorageClass = %q, want \"\"", estimate.StorageClass)
 	}
 
 	// Timestamp should be recent
@@ -665,5 +674,42 @@ func BenchmarkEstimateArchives(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// TestEstimateArchives_TotalsUseTheArchivesClass pins #995: the totals were the
+// cheapest of four classes whatever class the archives named, so
+// estimate --storage-class changed nothing in the headline.
+func TestEstimateArchives_TotalsUseTheArchivesClass(t *testing.T) {
+	calc := NewCalculator("us-east-1")
+	for _, class := range pricingfallback.Classes() {
+		t.Run(string(class), func(t *testing.T) {
+			archives := []s3.Archive{{Key: "a.tar.zst", Size: 10 << 30, StorageClass: class}}
+			e, err := calc.EstimateArchives(context.Background(), archives)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e.StorageClass != class {
+				t.Errorf("StorageClass = %q, want %q", e.StorageClass, class)
+			}
+			if want := 10 * pricingfallback.StoragePrice(class); math.Abs(e.TotalMonthlyCost-want) > 1e-9 {
+				t.Errorf("TotalMonthlyCost = %v, want %v", e.TotalMonthlyCost, want)
+			}
+			if want := pricingfallback.PutRequestPrice(class) / 1000; math.Abs(e.TotalUploadCost-want) > 1e-12 {
+				t.Errorf("TotalUploadCost = %v, want %v", e.TotalUploadCost, want)
+			}
+			if got := e.StorageCosts.For(class); math.Abs(got-e.TotalMonthlyCost) > 1e-9 {
+				t.Errorf("the table's %s row (%v) disagrees with the headline (%v)", class, got, e.TotalMonthlyCost)
+			}
+		})
+	}
+
+	// An archive with no class is priced as STANDARD, upload's default.
+	e, err := calc.EstimateArchives(context.Background(), []s3.Archive{{Key: "a", Size: 1 << 30}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.StorageClass != config.StorageClassStandard {
+		t.Errorf("no class: StorageClass = %q, want STANDARD", e.StorageClass)
 	}
 }

@@ -1,17 +1,18 @@
 # Estimating costs
 
 Before you commit to a large upload, `cargoship estimate` tells you what it will
-cost to store on S3 — across storage classes, with CargoShip's compression and
-chunking factored in. It's read-only and touches no data, so run it as often as
-you like.
+cost to store on S3, in the storage class you plan to use and in every other
+class beside it. It's read-only and touches no data, so run it as often as you
+like.
 
 ```bash
 cargoship estimate ./my-data
 ```
 
-CargoShip scans the directory, models how it will [compress](/guides/features/compression)
-and [chunk](/guides/features/sharding), and prints monthly storage, request, and
-transfer costs. For the full flag list, see the
+CargoShip scans the directory and prints monthly storage, request, and transfer
+costs. It prices the **uncompressed** size of your files. It doesn't model
+[compression](/guides/features/compression), so the stored size, and the bill, is
+usually lower than the estimate. For the full flag list, see the
 [cost command reference](/reference/commands/cost).
 
 ## Compare naive upload vs. CargoShip
@@ -23,10 +24,11 @@ compression save you versus uploading files as-is:
 cargoship estimate ./my-data --show-comparison
 ```
 
-This contrasts a "naive" upload (one S3 object per file, uncompressed) against
-CargoShip's approach (compressed `tar.zst` chunks). For datasets with many small
-files, the difference in **request costs** alone is often dramatic — thousands of
-PUT requests collapse into a handful of chunk uploads.
+This compares a "naive" upload (one S3 object per file) with CargoShip's
+`tar.zst` chunks, assuming about 100 files per chunk. Both sides use the
+uncompressed size. For datasets with many small files, the difference in
+**request costs** alone is often dramatic: thousands of PUT requests collapse
+into a handful of chunk uploads.
 
 ::: tip Why request count matters
 S3 bills per 1,000 PUT/GET requests. Ten thousand tiny files uploaded
@@ -40,15 +42,22 @@ dozen PUTs. `--show-comparison` makes that visible before you pay for it.
 cargoship estimate ./my-data --storage-class GLACIER
 ```
 
-Pass any S3 storage class to see its monthly cost. By default the estimate also
-prints recommendations across classes so you can weigh storage price against
-retrieval cost and latency. Common choices:
+`--storage-class` sets the class the headline totals (upload cost, monthly and
+annual storage) are priced in. It defaults to `STANDARD`, the same default as
+`upload`. The table above the totals prices the same data in every class, with
+the chosen class marked, so you can weigh storage price against retrieval cost
+and latency.
+
+Case doesn't matter, and `-` works for `_`, so `deep-archive` is `DEEP_ARCHIVE`.
+A class CargoShip doesn't model, such as `REDUCED_REDUNDANCY`, is a usage error
+(exit 2) rather than an estimate at the `STANDARD` price. The classes:
 
 | Class | Best for | Relative storage cost |
 |-------|----------|-----------------------|
 | `STANDARD` | Frequent access | Baseline |
 | `INTELLIGENT_TIERING` | Unknown / mixed access | Auto-tiers |
 | `STANDARD_IA` | Monthly access | Lower |
+| `ONEZONE_IA` | Re-creatable data, monthly access, one AZ | Lower |
 | `GLACIER_IR` | Archive, occasional instant retrieval | Much lower |
 | `GLACIER` | Cold archive (minutes to retrieve) | Very low |
 | `DEEP_ARCHIVE` | Compliance, rarely retrieved (hours) | Lowest |

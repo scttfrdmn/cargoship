@@ -455,6 +455,7 @@ func Test_validateStorageClass(t *testing.T) {
 		{"ONEZONE_IA", StorageClassOneZoneIA, false},
 		{"INTELLIGENT_TIERING", StorageClassIntelligentTiering, false},
 		{"GLACIER", StorageClassGlacier, false},
+		{"GLACIER_IR", StorageClassGlacierIR, false}, // #995
 		{"DEEP_ARCHIVE", StorageClassDeepArchive, false},
 		{"empty (allowed)", "", false},
 		{"invalid", "INVALID_CLASS", true},
