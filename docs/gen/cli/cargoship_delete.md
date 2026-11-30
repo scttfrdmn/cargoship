@@ -21,6 +21,9 @@ be read, so a dependent can't be ruled out. It checks again just before
 deleting, after the confirmation prompt. If the uploads under the prefix
 can't be listed at all, it refuses outright.
 
+The upload is named by its S3 URL, as upload prints it, or by --bucket,
+--prefix and --upload-id.
+
 Use --dry-run to preview what would be deleted without actually deleting.
 Use --yes to skip the confirmation prompt (for automation). It overrides none
 of the checks: --allow-dependents and --allow-unreadable each override one,
@@ -29,18 +32,21 @@ alias for --yes.
 
 Examples:
   # Delete an upload (with confirmation)
-  cargoship delete --bucket my-bucket --upload-id 20231208-123456-abcd1234
+  cargoship delete s3://my-bucket/cargoship/uploads/20231208-123456-abcd1234
+
+  # Using flags
+  cargoship delete --bucket my-bucket --prefix cargoship --upload-id 20231208-123456-abcd1234
 
   # Dry run to see what would be deleted
-  cargoship delete --bucket my-bucket --upload-id 20231208-123456-abcd1234 --dry-run
+  cargoship delete s3://my-bucket/cargoship/uploads/20231208-123456-abcd1234 --dry-run
 
   # Delete without the confirmation prompt (automation); still refused if
   # anything depends on the upload
-  cargoship delete --bucket my-bucket --upload-id 20231208-123456-abcd1234 --yes
+  cargoship delete s3://my-bucket/cargoship/uploads/20231208-123456-abcd1234 --yes
 
 
 ```
-cargoship delete [flags]
+cargoship delete [s3://bucket/prefix/uploads/upload-id] [flags]
 ```
 
 ### Options
@@ -49,12 +55,12 @@ cargoship delete [flags]
       --allow-dependents   Delete even though newer versions chain through this upload or other uploads name its objects (they become unrestorable)
       --allow-relocated    Delete a copied or moved upload, whose manifest records a different prefix; only its objects under --prefix are removed
       --allow-unreadable   Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable)
-  -b, --bucket string      S3 bucket name (required)
+  -b, --bucket string      S3 bucket name (or provide S3 URL as argument)
       --dry-run            Show what would be deleted without actually deleting
   -h, --help               help for delete
   -p, --prefix string      S3 prefix for upload (default: empty)
   -r, --region string      AWS region (default: AWS_REGION / profile, else the bucket's region)
-  -u, --upload-id string   Upload ID to delete (required)
+  -u, --upload-id string   Upload ID to delete (or provide S3 URL as argument)
   -y, --yes                Skip the confirmation prompt (for automation); overrides none of the safety checks
 ```
 

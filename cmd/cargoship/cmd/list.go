@@ -23,32 +23,36 @@ func NewListCmd() *cobra.Command {
 	)
 
 	cmd := &cobra.Command{
-		Use:   "list",
+		Use:   "list [s3://bucket/prefix/uploads/upload-id]",
 		Short: "List files from a CargoShip upload using the manifest",
+		Args:  cobra.MaximumNArgs(1),
 		Long: `Query and display files from a CargoShip upload without downloading archives.
 
 The list command downloads the lightweight manifest.json.gz file (~30KB) from S3
 and displays all uploaded files with their locations and metadata.
 
+The upload is named by its S3 URL, as upload prints it, or by --bucket,
+--prefix and --upload-id.
+
 Examples:
   # List all files from an upload
-  cargoship list --bucket my-bucket --upload-id 20231208-123456-abcd1234
+  cargoship list s3://my-bucket/cargoship/uploads/20231208-123456-abcd1234
+
+  # Using flags
+  cargoship list --bucket my-bucket --prefix cargoship --upload-id 20231208-123456-abcd1234
 
   # List files matching a pattern
-  cargoship list --bucket my-bucket --upload-id 20231208-123456-abcd1234 --pattern "*.log"
+  cargoship list s3://my-bucket/cargoship/uploads/20231208-123456-abcd1234 --pattern "*.log"
 
   # Verbose output with chunk and shard information
-  cargoship list --bucket my-bucket --upload-id 20231208-123456-abcd1234 --verbose
+  cargoship list s3://my-bucket/cargoship/uploads/20231208-123456-abcd1234 --verbose
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
 
-			// Validate required flags
-			if bucket == "" {
-				return fmt.Errorf("--bucket is required")
-			}
-			if uploadID == "" {
-				return fmt.Errorf("--upload-id is required")
+			// #994: the URL form upload prints as its next step, or the flags.
+			if err := resolveUploadTarget(args, &bucket, &prefix, &uploadID); err != nil {
+				return err
 			}
 
 			// Load AWS config
@@ -125,19 +129,12 @@ Examples:
 		},
 	}
 
-	cmd.Flags().StringVarP(&bucket, "bucket", "b", "", "S3 bucket name (required)")
+	cmd.Flags().StringVarP(&bucket, "bucket", "b", "", "S3 bucket name (or provide S3 URL as argument)")
 	cmd.Flags().StringVarP(&prefix, "prefix", "p", "", "S3 prefix for upload (default: empty)")
-	cmd.Flags().StringVarP(&uploadID, "upload-id", "u", "", "Upload ID to query (required)")
+	cmd.Flags().StringVarP(&uploadID, "upload-id", "u", "", "Upload ID to query (or provide S3 URL as argument)")
 	cmd.Flags().StringVar(&pattern, "pattern", "", "Filter files by glob pattern (e.g., '*.log')")
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "Show verbose output with full file details")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
-
-	if err := cmd.MarkFlagRequired("bucket"); err != nil {
-		panic(fmt.Sprintf("failed to mark bucket flag as required: %v", err))
-	}
-	if err := cmd.MarkFlagRequired("upload-id"); err != nil {
-		panic(fmt.Sprintf("failed to mark upload-id flag as required: %v", err))
-	}
 
 	return cmd
 }
