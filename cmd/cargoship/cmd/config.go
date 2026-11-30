@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"reflect"
 	"strings"
 
@@ -470,15 +469,11 @@ func isSecretKey(f reflect.StructField) bool {
 }
 
 func editConfig() error {
-	// Find config file
-	home, err := os.UserHomeDir()
+	// #982: edit the config in use (or --file), not always ~/.cargoship.yaml,
+	// which would shadow a ~/.cargoship.yml or ~/.config/cargoship one.
+	configPath, err := config.WriteTarget(configFile)
 	if err != nil {
-		return fmt.Errorf("failed to get home directory: %w", err)
-	}
-
-	configPath := configFile
-	if configPath == "" {
-		configPath = filepath.Join(home, ".cargoship.yaml")
+		return fmt.Errorf("%w: --file: %w", ErrUsage, err)
 	}
 
 	// Create config file if it doesn't exist

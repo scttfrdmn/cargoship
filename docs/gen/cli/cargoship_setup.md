@@ -12,8 +12,11 @@ This wizard will help you:
   • Set optimal upload parameters based on your use case
   • Test your configuration
 
-The wizard writes ~/.cargoship.yaml. If that file exists, its current values
-are the defaults, setup asks before changing it (or needs --force), only the
+The wizard writes the config file CargoShip reads: the first of
+~/.cargoship.yaml, ~/.cargoship.yml, ~/.config/cargoship/.cargoship.yaml (or
+.yml) and ./.cargoship.yaml (or .yml), else a new ~/.cargoship.yaml. A symlinked
+config is updated through the link. If the file exists, its current values are
+the defaults, setup asks before changing it (or needs --force), only the
 settings it asks about are updated, and the previous file is kept as .bak.
 
 Examples:
@@ -36,7 +39,7 @@ cargoship setup [flags]
       --force             Update an existing configuration file without asking
   -h, --help              help for setup
       --non-interactive   Accept every default without prompting (the existing file's values, if any)
-      --output string     Custom configuration file path (default: ~/.cargoship.yaml)
+      --output string     Configuration file to write (default: the config file in use, else ~/.cargoship.yaml)
 ```
 
 ### Options inherited from parent commands

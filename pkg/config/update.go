@@ -39,7 +39,16 @@ func ReadConfigFile(path string) (*Config, error) {
 // When the file exists its previous contents are kept at path+".bak", which is
 // returned. The new contents are written to a temporary file and renamed into
 // place, keeping the file's mode; a new file is created 0600.
+//
+// A path that is a symlink is written through: the file it points to is the
+// one updated, and backed up beside it (#982). Renaming over the link itself
+// replaced a dotfile manager's symlink with a regular file and left the real
+// config stale.
 func WriteConfigSections(path string, cfg *Config, sections []string) (backup string, err error) {
+	path, err = followSymlinks(path)
+	if err != nil {
+		return "", err
+	}
 	var full yaml.Node
 	if err := full.Encode(cfg); err != nil {
 		return "", fmt.Errorf("encode config: %w", err)
@@ -135,6 +144,31 @@ func mergeKey(m, key, val *yaml.Node) {
 		return
 	}
 	m.Content = append(m.Content, key, val)
+}
+
+// maxSymlinkHops bounds followSymlinks, so a link loop is an error, not a hang.
+const maxSymlinkHops = 40
+
+// followSymlinks returns the file path names: path itself when it is not a
+// symlink (or doesn't exist yet), else the file the link points to, through any
+// chain of links. A dangling link names the file to create. Only the file's own
+// links are followed, so the directories in the path are left as given.
+func followSymlinks(path string) (string, error) {
+	for range maxSymlinkHops {
+		fi, err := os.Lstat(path)
+		if err != nil || fi.Mode()&fs.ModeSymlink == 0 {
+			return path, nil
+		}
+		dest, err := os.Readlink(path)
+		if err != nil {
+			return "", fmt.Errorf("read link %s: %w", path, err)
+		}
+		if !filepath.IsAbs(dest) {
+			dest = filepath.Join(filepath.Dir(path), dest)
+		}
+		path = dest
+	}
+	return "", fmt.Errorf("resolve %s: too many levels of symbolic links", path)
 }
 
 // writeFileAtomic writes data to a temporary file beside path and renames it into
