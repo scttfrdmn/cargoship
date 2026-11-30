@@ -592,7 +592,7 @@ func runDatasetPruneGC(t *testing.T) {
 	// Plan keep-last-1: keep v3, prune v2+v1, compact v3.
 	plan, err := manifest.PlanKeepLast(ctx, members, 1, fetch)
 	require.NoError(t, err)
-	require.Equal(t, "20260103-p3", plan.CompactID, "HEAD must be compacted")
+	require.Equal(t, []string{"20260103-p3"}, plan.CompactIDs, "HEAD must be compacted")
 	prunable := plan.PrunableObjectKeys()
 	require.NotEmpty(t, prunable, "v1's superseded a.txt chunk should be prunable")
 

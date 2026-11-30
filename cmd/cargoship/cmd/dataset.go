@@ -48,11 +48,12 @@ func newDatasetPruneCmd() *cobra.Command {
 		Short: "Delete old versions of a dataset, keeping the newest N (garbage collection)",
 		Long: `Reclaim storage by deleting old versions of a dataset, keeping the newest N.
 
-Only objects no kept version still references are removed. The oldest kept
-version is first rewritten self-contained (compaction) so the pruned versions'
-manifests can be removed without breaking it; the original is backed up to a
-".pre-compact.bak" object first, and the rewrite is verified before anything is
-deleted.
+Only objects no kept version still references are removed. Each kept version
+whose parent is pruned (the oldest kept version, or the oldest of each branch
+when the dataset has forked) is first rewritten self-contained (compaction) so
+the pruned versions' manifests can be removed without breaking it; the original
+is backed up to a ".pre-compact.bak" object first, and the rewrite is verified
+before anything is deleted.
 
 WARNING: deletion is IRREVERSIBLE. Use --dry-run to preview. Encrypted-manifest
 datasets and mixed direct/chunked chains are not yet supported.`,
@@ -118,8 +119,8 @@ datasets and mixed direct/chunked chains are not yet supported.`,
 			_, _ = fmt.Fprintf(out, "Dataset %s: keep %d newest, prune %d older version(s).\n", datasetID, len(plan.Keep), len(plan.Prune))
 			_, _ = fmt.Fprintf(out, "  Keep:  %s\n", versionLabels(plan.Keep))
 			_, _ = fmt.Fprintf(out, "  Prune: %s\n", versionLabels(plan.Prune))
-			if plan.CompactID != "" {
-				_, _ = fmt.Fprintf(out, "  Compact: upload %s is rewritten self-contained (backup .pre-compact.bak) before its ancestors are removed.\n", plan.CompactID)
+			for _, id := range plan.CompactIDs {
+				_, _ = fmt.Fprintf(out, "  Compact: upload %s is rewritten self-contained (backup .pre-compact.bak) before its ancestors are removed.\n", id)
 			}
 			_, _ = fmt.Fprintf(out, "  Delete: %d data object(s) + %d pruned manifest(s).\n", len(prunableObjs), len(plan.Prune))
 
@@ -140,13 +141,14 @@ datasets and mixed direct/chunked chains are not yet supported.`,
 				}
 			}
 
-			// 1. Compact the oldest kept version FIRST (verified) so a mid-run
-			//    failure never strands a kept version.
-			if plan.CompactID != "" {
-				if err := compactVersion(ctx, s3Client, bucket, prefix, plan.CompactID, fetch); err != nil {
-					return fmt.Errorf("compaction failed — nothing deleted: %w", err)
+			// 1. Compact every kept version whose parent is pruned FIRST
+			//    (verified) so a mid-run failure never strands a kept version. A
+			//    forked dataset has one per branch (#1019).
+			for _, id := range plan.CompactIDs {
+				if err := compactVersion(ctx, s3Client, bucket, prefix, id, fetch); err != nil {
+					return fmt.Errorf("compaction of %s failed — nothing deleted: %w", id, err)
 				}
-				_, _ = fmt.Fprintf(out, "✅ Compacted upload %s (self-contained).\n", plan.CompactID)
+				_, _ = fmt.Fprintf(out, "✅ Compacted upload %s (self-contained).\n", id)
 			}
 			// 2. Concurrency guard: refuse if a new version appeared meanwhile.
 			after, afterUnreadable, err := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
