@@ -239,7 +239,8 @@ cargoship fleet monitor s3://my-bucket/backups --once     # alert on writers gon
 ```
 
 `fleet monitor` fires a stale-writer alert (and evaluates budgets) through the channels you
-configure with `cargoship alerts`; run it on a schedule from the control machine. Local
+configure with `cargoship alerts`; run it on a schedule from the control machine. With
+`--once` it exits 1 when a writer is stale or an alert or budget check fails. Local
 container health is still just:
 
 ```bash
