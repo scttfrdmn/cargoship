@@ -52,13 +52,16 @@ func readAllLimited(r io.Reader, max int64, what string) ([]byte, error) {
 	return data, nil
 }
 
-// boundedBody is readAllLimited for a body that is consumed as it streams
-// rather than read into memory (#1034). A read that would take the body past
-// max bytes fails with the same "exceeds safety limit" error, and an end of
-// body before min bytes fails with short's error, so a consumer never sees a
-// clean EOF from an oversized or truncated object.
-type boundedBody struct {
-	body  io.ReadCloser
+// limitedBody is readAllLimited for a body that is consumed as it streams
+// rather than read into memory (#1034). Restore (#1143) and deep verify (#1159)
+// both read chunk objects through it (#1163). A read that would take it past
+// max bytes fails with the same "exceeds safety limit" error (CSH-SEC-003), and
+// keeps failing, where io.LimitReader would end the stream with a clean EOF and
+// let an oversized object pass as a short one. With short set, an end of body
+// before min bytes fails with short's error, so a consumer never sees a clean
+// EOF from a truncated object either.
+type limitedBody struct {
+	r     io.Reader
 	n     int64 // bytes read so far
 	max   int64
 	min   int64
@@ -67,14 +70,17 @@ type boundedBody struct {
 }
 
 // Read implements io.Reader.
-func (b *boundedBody) Read(p []byte) (int, error) {
+func (b *limitedBody) Read(p []byte) (int, error) {
+	if b.n > b.max {
+		return 0, b.exceeded()
+	}
 	if room := b.max + 1 - b.n; int64(len(p)) > room {
 		p = p[:room]
 	}
-	n, err := b.body.Read(p)
+	n, err := b.r.Read(p)
 	b.n += int64(n)
 	if b.n > b.max {
-		return n, fmt.Errorf("%s exceeds safety limit of %d bytes (CSH-SEC-003)", b.what, b.max)
+		return n, b.exceeded()
 	}
 	if err == io.EOF && b.n < b.min && b.short != nil {
 		return n, b.short(b.n)
@@ -82,8 +88,17 @@ func (b *boundedBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// Close closes the body.
-func (b *boundedBody) Close() error { return b.body.Close() }
+func (b *limitedBody) exceeded() error {
+	return fmt.Errorf("%s exceeds safety limit of %d bytes (CSH-SEC-003)", b.what, b.max)
+}
+
+// Close closes the body, when it is one that closes.
+func (b *limitedBody) Close() error {
+	if c, ok := b.r.(io.Closer); ok {
+		return c.Close()
+	}
+	return nil
+}
 
 // objectReadLimit returns the byte cap for reading an object whose manifest-
 // declared size is expected (0 or negative = unknown → the finite MaxObjectBytes

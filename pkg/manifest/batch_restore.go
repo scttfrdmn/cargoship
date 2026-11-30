@@ -1310,7 +1310,7 @@ func (se *SelectiveExtractor) openChunkStream(ctx context.Context, s3Key string)
 		_ = out.Body.Close()
 		return nil, 0, truncatedObjectError(s3Key, size, want)
 	}
-	return &boundedBody{body: out.Body, max: limit, min: want, what: what,
+	return &limitedBody{r: out.Body, max: limit, min: want, what: what,
 		short: func(got int64) error { return truncatedObjectError(s3Key, got, want) }}, size, nil
 }
 
@@ -2294,15 +2294,32 @@ func copyContained(root *os.Root, src, rel string, mode os.FileMode) error {
 // up in an archive written before #910; the frame path refuses those the same
 // way. --no-verify restores the archived bytes as they are, without buffering.
 func checkMemberSize(hdr *tar.Header, entry *FileEntry) error {
-	want := entry.Size
-	if entry.TotalParts > 1 && entry.Length > 0 {
-		want = entry.Length
+	if detail := memberSizeMismatch(hdr.Size, entry); detail != "" {
+		return fmt.Errorf("%s: %s", entry.Path, detail)
 	}
-	if hdr.Size == want {
-		return nil
+	return nil
+}
+
+// memberSizeMismatch says how a tar member of size bytes disagrees with the
+// size the manifest records for entry's member (recordedMemberSize), or returns
+// "" when they agree. Restore (checkMemberSize) and deep verify (#1040) judge a
+// member by this one rule (#1163).
+func memberSizeMismatch(size int64, entry *FileEntry) string {
+	want := recordedMemberSize(entry)
+	if size == want {
+		return ""
 	}
-	return fmt.Errorf("%s: the archive holds %d bytes but the manifest records %d "+
-		"(the file changed while it was being uploaded, or the chunk is corrupt)", entry.Path, hdr.Size, want)
+	return fmt.Sprintf("the archive holds %d bytes but the manifest records %d "+
+		"(the file changed while it was being uploaded, or the chunk is corrupt)", size, want)
+}
+
+// recordedMemberSize is the size of the tar member the manifest says holds f:
+// its Length for a part of a split file, else its Size.
+func recordedMemberSize(f *FileEntry) int64 {
+	if f.TotalParts > 1 && f.Length > 0 {
+		return f.Length
+	}
+	return f.Size
 }
 
 // missingEntriesError reports requested entries that a chunk did not contain,
