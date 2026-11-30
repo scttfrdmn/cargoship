@@ -83,8 +83,7 @@ func ReadFileSettings(path string) (*FileSettings, error) {
 		return s, fmt.Errorf("%s is not a YAML mapping", path)
 	}
 
-	leaves := map[string]*yaml.Node{}
-	flatten("", doc.Content[0], leaves)
+	leaves := leafKeys(doc.Content[0])
 
 	str := func(key string) string {
 		if n, ok := leaves[key]; ok && n.Kind == yaml.ScalarNode {
@@ -124,6 +123,14 @@ func ReadFileSettings(path string) (*FileSettings, error) {
 	sort.Strings(s.Unread)
 	sort.Strings(s.CostControl)
 	return s, nil
+}
+
+// leafKeys returns the leaf keys of mapping m as dotted paths, each with its
+// value node.
+func leafKeys(m *yaml.Node) map[string]*yaml.Node {
+	out := map[string]*yaml.Node{}
+	flatten("", m, out)
+	return out
 }
 
 // flatten records the leaf keys of mapping m under prefix. A sequence, a
