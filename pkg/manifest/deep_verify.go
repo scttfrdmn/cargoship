@@ -2,19 +2,24 @@ package manifest
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -49,7 +54,37 @@ const (
 	// chunk implicates all its files rather than naming one. Reported under its
 	// own name so that distinction stays visible instead of being folded into OK.
 	ChunkVerifyCoveredByChunk ChunkVerifyStatus = "covered-by-chunk"
+	// ChunkVerifyArchived means the object exists but is in an archival storage
+	// class (GLACIER or DEEP_ARCHIVE) and has not been restored, so it can't be
+	// read (#1046). It is present, so it is not reported missing, but nothing
+	// was read, so it does not pass either.
+	ChunkVerifyArchived ChunkVerifyStatus = "archived"
 )
+
+// archivedObject reports whether err is S3's answer to a GetObject of an
+// archived object that has not been restored (403 InvalidObjectState), and
+// the storage class it names, when it names one.
+func archivedObject(err error) (storageClass string, ok bool) {
+	var ios *types.InvalidObjectState
+	if errors.As(err, &ios) {
+		return string(ios.StorageClass), true
+	}
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) && apiErr.ErrorCode() == "InvalidObjectState" {
+		return "", true
+	}
+	return "", false
+}
+
+// archivedDetail explains an archived object's status.
+func archivedDetail(what, s3Key, storageClass string) string {
+	class := "an archival storage class"
+	if storageClass != "" {
+		class = "the " + storageClass + " storage class"
+	}
+	return fmt.Sprintf("%s %s is in %s and can't be read until it is restored "+
+		"(cargoship restore requests the retrieval); run verify --deep again once it is", what, s3Key, class)
+}
 
 // ChunkVerifyResult is the per-chunk outcome of a deep verification.
 type ChunkVerifyResult struct {
@@ -70,15 +105,34 @@ type DeepVerifyResult struct {
 	Mismatched   int                 `json:"mismatched"`
 	Missing      int                 `json:"missing"`
 	Unverifiable int                 `json:"unverifiable"`
+	Archived     int                 `json:"archived"` // archived and not restored (#1046)
 	Chunks       []ChunkVerifyResult `json:"chunks"`
 }
 
 // Passed reports whether the deep verification is a clean pass: every chunk
 // verified OK, with no mismatches, missing objects, or unverifiable chunks.
 // Unverifiable counts as a failure in deep mode — the whole point is to confirm
-// data, and a manifest without checksums can't.
+// data, and a manifest without checksums can't. So does an archived chunk,
+// which could not be read.
 func (r *DeepVerifyResult) Passed() bool {
-	return r.Mismatched == 0 && r.Missing == 0 && r.Unverifiable == 0 && r.TotalChunks > 0
+	return r.Mismatched == 0 && r.Missing == 0 && r.Unverifiable == 0 && r.Archived == 0 && r.TotalChunks > 0
+}
+
+// add records one chunk's result in its counter.
+func (r *DeepVerifyResult) add(cr ChunkVerifyResult) {
+	switch cr.Status {
+	case ChunkVerifyOK:
+		r.OK++
+	case ChunkVerifyMismatch:
+		r.Mismatched++
+	case ChunkVerifyMissing:
+		r.Missing++
+	case ChunkVerifyUnverifiable:
+		r.Unverifiable++
+	case ChunkVerifyArchived:
+		r.Archived++
+	}
+	r.Chunks = append(r.Chunks, cr)
 }
 
 // NotApplicable reports that there was no chunk-level verification to perform
@@ -175,18 +229,7 @@ func (dv *DeepVerifier) VerifyChunks(ctx context.Context) (*DeepVerifyResult, er
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		cr := dv.verifyChunk(ctx, &chunks[i])
-		switch cr.Status {
-		case ChunkVerifyOK:
-			result.OK++
-		case ChunkVerifyMismatch:
-			result.Mismatched++
-		case ChunkVerifyMissing:
-			result.Missing++
-		case ChunkVerifyUnverifiable:
-			result.Unverifiable++
-		}
-		result.Chunks = append(result.Chunks, cr)
+		result.add(dv.verifyChunk(ctx, &chunks[i]))
 	}
 
 	return result, nil
@@ -398,13 +441,14 @@ func (dv *DeepVerifier) verifiableWithSHA256() bool {
 	return dv.manifest.ChecksumAlgorithm == ChecksumAlgorithmSHA256
 }
 
-// chunkBytesMatchManifest reports whether objectBytes are provably the bytes the
-// manifest recorded for this chunk, using digests already in the manifest and the
-// object this caller has in hand (no extra download).
+// chunkProof decides whether a chunk object is provably the bytes the manifest
+// recorded for it, from digests already in the manifest, as the object streams
+// through it (it is an io.Writer). VerifyFiles uses it to decide whether a file
+// lacking its own checksum is nonetheless covered (#713), without holding the
+// object (#1034).
 //
-// Used to decide whether a file lacking its own checksum is nonetheless covered
-// (#713). The bar is deliberately the same one verifyChunk applies, so a file is
-// never reported covered by a chunk that chunk-level verification would reject:
+// The bar is deliberately the same one verifyChunk applies, so a file is never
+// reported covered by a chunk that chunk-level verification would reject:
 //
 //   - a recorded whole-object checksum must match the object's hash, OR
 //   - the chunk must carry a frame index in which EVERY frame has a checksum,
@@ -413,37 +457,92 @@ func (dv *DeepVerifier) verifiableWithSHA256() bool {
 //
 // A frame index with any checksum-less frame is rejected: those bytes are
 // unverified, so files sitting in them are not covered. Frame-level coverage is
-// checked up front rather than read off the streaming verifier afterwards,
+// decided up front rather than read off the streaming verifier afterwards,
 // because frameStreamVerifier.hashing advances with each frame and ends up
 // describing the frame AFTER the last one consumed.
-func (dv *DeepVerifier) chunkBytesMatchManifest(chunk *ChunkEntry, objectBytes []byte) bool {
-	// An unknown or tampered algorithm cannot be recomputed, so nothing here
-	// proves anything (CSH-SEC-005).
-	if !dv.verifiableWithSHA256() {
-		return false
+type chunkProof struct {
+	chunk  *ChunkEntry
+	whole  hash.Hash            // set when the chunk records a whole-object checksum
+	frames *frameStreamVerifier // set when every frame records a checksum
+	n      int64                // bytes written
+}
+
+// newChunkProof returns the proof for chunk, which proves nothing when the
+// manifest's checksum algorithm can't be recomputed (CSH-SEC-005) or the chunk
+// records no digest that covers all of it.
+func (dv *DeepVerifier) newChunkProof(chunk *ChunkEntry) *chunkProof {
+	p := &chunkProof{chunk: chunk}
+	switch {
+	case !dv.verifiableWithSHA256():
+	case chunk.Checksum != "":
+		p.whole = sha256.New()
+	case len(chunk.Frames) > 0:
+		for i := range chunk.Frames {
+			if chunk.Frames[i].Checksum == "" {
+				return p
+			}
+		}
+		p.frames = newFrameStreamVerifier(chunk.Frames, true)
 	}
-	if chunk.Checksum != "" {
-		sum := sha256.Sum256(objectBytes)
-		return hex.EncodeToString(sum[:]) == chunk.Checksum
+	return p
+}
+
+// Write implements io.Writer. It never fails.
+func (p *chunkProof) Write(b []byte) (int, error) {
+	p.n += int64(len(b))
+	if p.whole != nil {
+		_, _ = p.whole.Write(b)
 	}
-	if len(chunk.Frames) == 0 {
-		return false
+	if p.frames != nil {
+		_, _ = p.frames.Write(b)
 	}
-	for i := range chunk.Frames {
-		if chunk.Frames[i].Checksum == "" {
+	return len(b), nil
+}
+
+// proven reports the verdict, once the whole object has been written.
+func (p *chunkProof) proven() bool {
+	switch {
+	case p.whole != nil:
+		return hex.EncodeToString(p.whole.Sum(nil)) == p.chunk.Checksum
+	case p.frames != nil:
+		if validateFrameTiling(p.chunk.Frames, p.n) != nil {
 			return false
 		}
+		// idx advances only on a frame that passed both magic and checksum, so a
+		// fully-advanced index with no error means every frame was proven.
+		return p.frames.err == nil && p.frames.idx == len(p.chunk.Frames)
 	}
-	if err := validateFrameTiling(chunk.Frames, int64(len(objectBytes))); err != nil {
-		return false
+	return false
+}
+
+// limitedBody fails a read that would take it past max bytes (CSH-SEC-003),
+// where io.LimitReader would end the stream with a clean EOF and let an
+// oversized object pass as a short one.
+type limitedBody struct {
+	r    io.Reader
+	n    int64
+	max  int64
+	what string
+}
+
+// Read implements io.Reader.
+func (b *limitedBody) Read(p []byte) (int, error) {
+	if b.n > b.max {
+		return 0, b.exceeded()
 	}
-	fv := newFrameStreamVerifier(chunk.Frames, true)
-	if _, err := fv.Write(objectBytes); err != nil {
-		return false
+	if room := b.max + 1 - b.n; int64(len(p)) > room {
+		p = p[:room]
 	}
-	// idx advances only on a frame that passed both magic and checksum, so a
-	// fully-advanced index with no error means every frame was proven.
-	return fv.err == nil && fv.idx == len(chunk.Frames)
+	n, err := b.r.Read(p)
+	b.n += int64(n)
+	if b.n > b.max {
+		return n, b.exceeded()
+	}
+	return n, err
+}
+
+func (b *limitedBody) exceeded() error {
+	return fmt.Errorf("%s exceeds safety limit of %d bytes (CSH-SEC-003)", b.what, b.max)
 }
 
 // verifyChunk fetches and hashes a single chunk object.
@@ -465,6 +564,10 @@ func (dv *DeepVerifier) verifyChunk(ctx context.Context, chunk *ChunkEntry) Chun
 	if err != nil {
 		cr.Status = ChunkVerifyMissing
 		cr.Err = err.Error()
+		if class, archived := archivedObject(err); archived {
+			cr.Status = ChunkVerifyArchived
+			cr.Err = archivedDetail("chunk", chunk.S3Key, class)
+		}
 		return cr
 	}
 	defer func() { _ = output.Body.Close() }()
@@ -657,6 +760,16 @@ func entryKeyOf(f *FileEntry) entryKey {
 	return entryKey{s3Key: f.S3Key, path: f.Path, part: f.PartIndex}
 }
 
+// recordedMemberSize is the size of the tar member the manifest says holds f:
+// its Length for a part of a split file, else its Size. It is the size restore
+// requires (checkMemberSize).
+func recordedMemberSize(f *FileEntry) int64 {
+	if f.TotalParts > 1 && f.Length > 0 {
+		return f.Length
+	}
+	return f.Size
+}
+
 // FileVerifyResult is the per-file outcome of file-level deep verification.
 type FileVerifyResult struct {
 	Path     string            `json:"path"`
@@ -684,7 +797,29 @@ type FilesVerifyResult struct {
 	// CoveredByChunk counts files proven via their chunk's digest because they
 	// carry no per-file checksum (#713). A pass, at chunk granularity.
 	CoveredByChunk int                `json:"covered_by_chunk"`
+	Archived       int                `json:"archived"` // archived and not restored (#1046)
 	Files          []FileVerifyResult `json:"files"`
+}
+
+// add records one file's result in its counter. Each file's one result goes
+// through here, which is what keeps the counters equal to the files reported
+// (#1046).
+func (r *FilesVerifyResult) add(fr FileVerifyResult) {
+	switch fr.Status {
+	case ChunkVerifyOK:
+		r.OK++
+	case ChunkVerifyMismatch:
+		r.Mismatched++
+	case ChunkVerifyMissing:
+		r.Missing++
+	case ChunkVerifyUnverifiable:
+		r.Unverifiable++
+	case ChunkVerifyCoveredByChunk:
+		r.CoveredByChunk++
+	case ChunkVerifyArchived:
+		r.Archived++
+	}
+	r.Files = append(r.Files, fr)
 }
 
 // Passed reports a clean file-level pass: every file's stored bytes were proven,
@@ -696,7 +831,7 @@ type FilesVerifyResult struct {
 // bug this replaced. Unverifiable still fails: that is the case where nothing
 // vouches for the bytes at all.
 func (r *FilesVerifyResult) Passed() bool {
-	return r.Mismatched == 0 && r.Missing == 0 && r.Unverifiable == 0 && r.TotalFiles > 0
+	return r.Mismatched == 0 && r.Missing == 0 && r.Unverifiable == 0 && r.Archived == 0 && r.TotalFiles > 0
 }
 
 // FullyVerifiedPerFile reports whether every file was proven by its OWN
@@ -707,18 +842,72 @@ func (r *FilesVerifyResult) FullyVerifiedPerFile() bool {
 	return r.Passed() && r.CoveredByChunk == 0
 }
 
-// tarNameToFileKey maps a tar entry name back to the key used in the manifest's
-// FileEntry checksum lookup. Split-file parts are stored under "path.partN" in
-// the tar (see archiver), which correspond to FileEntry{Path, PartIndex}. Whole
-// files use the plain path.
+// tarNameToFileKey parses the name a split-file part is stored under: the
+// archiver names part N of path "<path>.part<N>", which corresponds to
+// FileEntry{Path, PartIndex}. isPart is true only for a name of exactly that
+// shape, ^(.+)\.part(\d+)$, and the name is returned unchanged otherwise.
+//
+// The shape alone doesn't make a member a split part: "data.part2" can be a
+// whole file's own name. memberEntry decides from the manifest. This used to
+// take the last ".part" and Sscanf("%d") what followed, which accepts a numeric
+// prefix, so "x.part1.rar" read as part 1 of "x" and a multi-volume archive's
+// files were reported missing (#980).
 func tarNameToFileKey(tarName string) (path string, partIndex int, isPart bool) {
-	if i := strings.LastIndex(tarName, ".part"); i >= 0 {
-		var p int
-		if _, err := fmt.Sscanf(tarName[i+len(".part"):], "%d", &p); err == nil {
-			return tarName[:i], p, true
+	i := strings.LastIndex(tarName, ".part")
+	if i <= 0 {
+		return tarName, 0, false
+	}
+	digits := tarName[i+len(".part"):]
+	if digits == "" {
+		return tarName, 0, false
+	}
+	for j := 0; j < len(digits); j++ {
+		if digits[j] < '0' || digits[j] > '9' {
+			return tarName, 0, false
 		}
 	}
-	return tarName, 0, false
+	p, err := strconv.Atoi(digits)
+	if err != nil { // out of range
+		return tarName, 0, false
+	}
+	return tarName[:i], p, true
+}
+
+// paxPartIndex is the PAX record the archiver writes on every split-file part.
+const paxPartIndex = "CARGOSHIP.part_index"
+
+// memberEntry finds the entry of the dataset that the tar member hdr of the
+// chunk chunkKey holds. A member is a split part only when its name has the
+// part shape (tarNameToFileKey) AND the manifest records that path as split
+// (TotalParts > 1) in this chunk. Otherwise it is the whole file of its own
+// name. When both readings name an entry, the archiver's PAX record decides
+// (#980).
+func memberEntry(chunkKey string, hdr *tar.Header, expected map[entryKey]*FileEntry) (entryKey, *FileEntry, bool) {
+	wholeKey := entryKey{s3Key: chunkKey, path: hdr.Name}
+	whole, isWhole := expected[wholeKey]
+	isWhole = isWhole && whole.TotalParts <= 1
+
+	var partKey entryKey
+	var part *FileEntry
+	isSplit := false
+	if path, idx, ok := tarNameToFileKey(hdr.Name); ok {
+		partKey = entryKey{s3Key: chunkKey, path: path, part: idx}
+		part, isSplit = expected[partKey]
+		isSplit = isSplit && part.TotalParts > 1
+	}
+
+	switch {
+	case isSplit && isWhole:
+		if _, pax := hdr.PAXRecords[paxPartIndex]; pax {
+			return partKey, part, true
+		}
+		return wholeKey, whole, true
+	case isWhole:
+		return wholeKey, whole, true
+	case isSplit:
+		return partKey, part, true
+	}
+	return entryKey{}, nil, false
 }
 
 // VerifyFiles re-downloads each chunk, extracts every file, recomputes its
@@ -773,6 +962,9 @@ func (dv *DeepVerifier) VerifyFiles(ctx context.Context) (*FilesVerifyResult, er
 	// #970: the SHA-256 of every file each object was found to hold, so a
 	// duplicate can be checked against the bytes it would restore from.
 	held := make(map[string]map[string]bool)
+	// #1046: why an object could not be read in full, so a duplicate restoring
+	// from it is reported for the same reason.
+	failed := make(map[string]*chunkFailure)
 
 	for _, key := range keys {
 		if err := ctx.Err(); err != nil {
@@ -794,52 +986,34 @@ func (dv *DeepVerifier) VerifyFiles(ctx context.Context) (*FilesVerifyResult, er
 				if fr.Actual != "" {
 					held[key] = map[string]bool{fr.Actual: true}
 				}
-				switch fr.Status {
-				case ChunkVerifyOK:
-					result.OK++
-				case ChunkVerifyMismatch:
-					result.Mismatched++
-				case ChunkVerifyMissing:
-					result.Missing++
-				case ChunkVerifyUnverifiable:
-					result.Unverifiable++
-				case ChunkVerifyCoveredByChunk:
-					result.CoveredByChunk++
+				if fr.Status == ChunkVerifyArchived {
+					failed[key] = &chunkFailure{status: fr.Status, detail: fr.Detail}
 				}
-				result.Files = append(result.Files, fr)
+				result.add(fr)
 			}
 			continue
 		}
 		hashes := make(map[string]bool)
-		fileResults, err := dv.verifyChunkFiles(ctx, chunk, expected, seen, hashes)
+		fileResults, fail := dv.verifyChunkFiles(ctx, chunk, expected, seen, hashes)
+		// #1046: what the walk established before a failure stands. It used to
+		// be discarded, and every file of the chunk relabelled MISSING.
+		for _, fr := range fileResults {
+			result.add(fr)
+		}
 		held[key] = hashes
-		if err != nil {
-			// Chunk object unreadable: every file backed by it is missing. Marked
-			// seen so the closing sweep doesn't count it missing a second time.
-			for i := range dv.manifest.Files {
-				f := &dv.manifest.Files[i]
-				if f.S3Key == key && !f.IsDuplicate {
-					seen[entryKeyOf(f)] = true
-					result.Files = append(result.Files, FileVerifyResult{
-						Path: f.Path, ChunkID: f.ChunkID, Status: ChunkVerifyMissing,
-					})
-					result.Missing++
-				}
-			}
+		if fail == nil {
 			continue
 		}
-		for _, fr := range fileResults {
-			switch fr.Status {
-			case ChunkVerifyOK:
-				result.OK++
-			case ChunkVerifyMismatch:
-				result.Mismatched++
-			case ChunkVerifyUnverifiable:
-				result.Unverifiable++
-			case ChunkVerifyCoveredByChunk:
-				result.CoveredByChunk++
+		failed[key] = fail
+		// Each file the walk didn't reach takes the chunk's failure, once:
+		// marked seen so the closing sweep doesn't count it again (#1113).
+		for i := range dv.manifest.Files {
+			f := &dv.manifest.Files[i]
+			if f.S3Key != key || f.IsDuplicate || seen[entryKeyOf(f)] {
+				continue
 			}
-			result.Files = append(result.Files, fr)
+			seen[entryKeyOf(f)] = true
+			result.add(FileVerifyResult{Path: f.Path, ChunkID: f.ChunkID, Status: fail.status, Detail: fail.detail})
 		}
 	}
 
@@ -850,10 +1024,7 @@ func (dv *DeepVerifier) VerifyFiles(ctx context.Context) (*FilesVerifyResult, er
 			continue
 		}
 		if !seen[entryKeyOf(f)] {
-			result.Files = append(result.Files, FileVerifyResult{
-				Path: f.Path, ChunkID: f.ChunkID, Status: ChunkVerifyMissing,
-			})
-			result.Missing++
+			result.add(FileVerifyResult{Path: f.Path, ChunkID: f.ChunkID, Status: ChunkVerifyMissing})
 		}
 	}
 
@@ -867,18 +1038,7 @@ func (dv *DeepVerifier) VerifyFiles(ctx context.Context) (*FilesVerifyResult, er
 			continue
 		}
 		result.TotalFiles++
-		fr := verifyDuplicate(f, held)
-		switch fr.Status {
-		case ChunkVerifyOK:
-			result.OK++
-		case ChunkVerifyMismatch:
-			result.Mismatched++
-		case ChunkVerifyMissing:
-			result.Missing++
-		case ChunkVerifyUnverifiable:
-			result.Unverifiable++
-		}
-		result.Files = append(result.Files, fr)
+		result.add(verifyDuplicate(f, held, failed))
 	}
 
 	return result, nil
@@ -888,7 +1048,11 @@ func (dv *DeepVerifier) VerifyFiles(ctx context.Context) (*FilesVerifyResult, er
 // held by the object it restores from (its S3Key, which is the original's). The
 // duplicate's hash is always SHA-256 — the dedup index computes nothing else —
 // so it is compared directly with the SHA-256 of what was read.
-func verifyDuplicate(f *FileEntry, held map[string]map[string]bool) FileVerifyResult {
+//
+// An object that couldn't be read says nothing about the duplicate's content,
+// so the duplicate takes that object's failure from failed rather than being
+// reported as matching no file in it (#1046).
+func verifyDuplicate(f *FileEntry, held map[string]map[string]bool, failed map[string]*chunkFailure) FileVerifyResult {
 	hash := duplicateHash(f)
 	fr := FileVerifyResult{Path: f.Path, ChunkID: f.ChunkID, Expected: hash}
 	if hash == "" {
@@ -900,14 +1064,23 @@ func verifyDuplicate(f *FileEntry, held map[string]map[string]bool) FileVerifyRe
 	if !ok && f.OriginalS3Key != "" {
 		hashes, ok = held[f.OriginalS3Key]
 	}
+	fail := failed[f.S3Key]
+	if fail == nil && f.OriginalS3Key != "" {
+		fail = failed[f.OriginalS3Key]
+	}
 	switch {
-	case !ok:
-		fr.Status = ChunkVerifyMissing
-		fr.Detail = fmt.Sprintf("duplicate: the object holding its original (%s) was not read", f.S3Key)
 	case hashes[hash]:
 		fr.Status = ChunkVerifyOK
 		fr.Actual = hash
 		fr.Detail = fmt.Sprintf("duplicate: content found in %s", f.S3Key)
+	case fail != nil:
+		// The object wasn't read through, so not finding the content in what
+		// was read says nothing about the duplicate.
+		fr.Status = fail.status
+		fr.Detail = "duplicate: " + fail.detail
+	case !ok:
+		fr.Status = ChunkVerifyMissing
+		fr.Detail = fmt.Sprintf("duplicate: the object holding its original (%s) was not read", f.S3Key)
 	default:
 		fr.Status = ChunkVerifyMismatch
 		fr.Detail = fmt.Sprintf("duplicate: no file in %s holds its content", f.S3Key)
@@ -935,6 +1108,10 @@ func (dv *DeepVerifier) verifyStandaloneObject(ctx context.Context, f *FileEntry
 	if err != nil {
 		fr.Status = ChunkVerifyMissing
 		fr.Detail = fmt.Sprintf("object %s could not be fetched: %v", f.S3Key, err)
+		if class, archived := archivedObject(err); archived {
+			fr.Status = ChunkVerifyArchived
+			fr.Detail = archivedDetail("object", f.S3Key, class)
+		}
 		return fr
 	}
 	defer func() { _ = out.Body.Close() }()
@@ -994,6 +1171,48 @@ type chunkIdent struct {
 	shard, id int
 }
 
+// chunkFailure is why the files of a chunk could not all be checked: the
+// status each file the walk didn't reach takes, and why (#1046).
+type chunkFailure struct {
+	status ChunkVerifyStatus
+	detail string
+}
+
+// bodyReader records an error from the object body itself, so a read that
+// fails in transit is told apart from bytes that don't decode (#1046).
+type bodyReader struct {
+	r   io.Reader
+	err error
+}
+
+// Read implements io.Reader.
+func (b *bodyReader) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if err != nil && err != io.EOF && b.err == nil {
+		b.err = err
+	}
+	return n, err
+}
+
+// fetchFailure is the chunkFailure for a chunk object GetObject didn't return.
+func fetchFailure(s3Key string, err error) *chunkFailure {
+	if class, archived := archivedObject(err); archived {
+		return &chunkFailure{status: ChunkVerifyArchived, detail: archivedDetail("chunk", s3Key, class)}
+	}
+	return &chunkFailure{status: ChunkVerifyMissing, detail: fmt.Sprintf("chunk %s could not be fetched: %v", s3Key, err)}
+}
+
+// readFailure is the chunkFailure for a chunk object that was fetched but not
+// read through: MISSING when the body itself failed (a dropped connection),
+// CORRUPTED when the bytes that arrived are not the archive the manifest
+// describes.
+func readFailure(s3Key string, body *bodyReader, err error) *chunkFailure {
+	if body.err != nil {
+		return &chunkFailure{status: ChunkVerifyMissing, detail: fmt.Sprintf("chunk %s could not be read: %v", s3Key, body.err)}
+	}
+	return &chunkFailure{status: ChunkVerifyMismatch, detail: fmt.Sprintf("chunk %s is not a readable archive: %v", s3Key, err)}
+}
+
 // verifyChunkFiles downloads one chunk, walks its tar, and hashes each file
 // entry, comparing it to the entry the manifest expects THIS chunk to hold. It
 // marks seen keys so the caller can detect files that never appeared.
@@ -1001,54 +1220,95 @@ type chunkIdent struct {
 // The SHA-256 of every regular member it reads in full is added to hashes
 // (#970), including members no entry expects: a duplicate restores from any
 // member of its object whose content matches.
-func (dv *DeepVerifier) verifyChunkFiles(ctx context.Context, chunk *ChunkEntry, expected map[entryKey]*FileEntry, seen map[entryKey]bool, hashes map[string]bool) ([]FileVerifyResult, error) {
+//
+// When the chunk can't be read through, it returns the results it has and why
+// it stopped (#1046).
+func (dv *DeepVerifier) verifyChunkFiles(ctx context.Context, chunk *ChunkEntry, expected map[entryKey]*FileEntry, seen map[entryKey]bool, hashes map[string]bool) ([]FileVerifyResult, *chunkFailure) {
 	output, err := dv.getObject(ctx, chunk.S3Key)
 	if err != nil {
-		return nil, fmt.Errorf("get chunk object: %w", err)
+		return nil, fetchFailure(chunk.S3Key, err)
 	}
-	// Buffer the compressed object before decompressing. The tar/zstd readers
-	// need the complete stream; reading directly from the S3 body can surface a
-	// premature "unexpected EOF" on some endpoints. CSH-SEC-003: bound the read
-	// to the chunk's declared CompressedSize (finite fallback when undeclared) so
-	// a hostile object can't force an unbounded allocation.
+	defer func() { _ = output.Body.Close() }()
+	// CSH-SEC-003: bound the read to the chunk's declared CompressedSize (a
+	// finite fallback when undeclared), so a hostile object can't stream
+	// without end.
 	limit := objectReadLimit(chunk.CompressedSize)
 	if err := checkContentLength(output.ContentLength, limit, "chunk object "+chunk.S3Key); err != nil {
-		_ = output.Body.Close()
-		return nil, err
+		return nil, &chunkFailure{status: ChunkVerifyMismatch, detail: err.Error()}
 	}
-	objectBytes, err := readAllLimited(output.Body, limit, "chunk object "+chunk.S3Key)
-	_ = output.Body.Close()
-	if err != nil {
-		return nil, fmt.Errorf("read chunk object: %w", err)
-	}
-	body := bytes.NewReader(objectBytes)
 
-	// #713: decide once, from the bytes already in hand, whether this chunk is
-	// provably intact. Files with no per-file checksum are covered by it.
-	chunkCovered := dv.chunkBytesMatchManifest(chunk, objectBytes)
+	// #1034: the object streams through the proof hash, the decoder and the
+	// tar walk. It used to be read into memory first, so verifying one large
+	// file took more than twice its size in RAM. Whether the chunk is provably
+	// intact (#713) is known only once the whole object has gone past, so the
+	// status of files that rely on it is settled after the walk.
+	src := &bodyReader{r: output.Body}
+	proof := dv.newChunkProof(chunk)
+	in := io.TeeReader(&limitedBody{r: bufio.NewReaderSize(src, 256<<10), max: limit,
+		what: "chunk object " + chunk.S3Key}, proof)
 
 	// #452: decode by the chunk's key extension, not the manifest's top-level
 	// compression_type — a mixed upload holds both .tar.zst and plain .tar chunks.
 	var decompressed io.Reader
 	switch chunkCompression(chunk.S3Key, dv.manifest.CompressionType) {
 	case "zstd":
-		dec, err := zstd.NewReader(body)
+		// One goroutine: the decoder reads the object in the caller's, so it
+		// and the drain below never read it at once, and it reads ahead no
+		// more than a frame needs.
+		dec, err := zstd.NewReader(in, zstd.WithDecoderConcurrency(1))
 		if err != nil {
-			return nil, fmt.Errorf("zstd reader: %w", err)
+			return nil, readFailure(chunk.S3Key, src, fmt.Errorf("zstd reader: %w", err))
 		}
 		defer dec.Close()
 		decompressed = dec
 	case "gzip":
-		gz, err := gzip.NewReader(body)
+		gz, err := gzip.NewReader(in)
 		if err != nil {
-			return nil, fmt.Errorf("gzip reader: %w", err)
+			return nil, readFailure(chunk.S3Key, src, fmt.Errorf("gzip reader: %w", err))
 		}
 		defer func() { _ = gz.Close() }()
 		decompressed = gz
 	default: // "none" — a plain .tar chunk
-		decompressed = body
+		decompressed = in
 	}
 
+	results, fail := dv.walkChunkFiles(chunk, decompressed, src, expected, seen, hashes)
+
+	// Read the rest of the object (what follows the tar's end, or what a
+	// failed walk left) so the proof covers all of it. It is read raw, not
+	// decoded: the proof is over the stored bytes, and decoding whatever
+	// follows the tar's end would let a hostile chunk make verify decompress
+	// without end. Not after a body failure: there is nothing more to read.
+	if src.err == nil {
+		if _, err := io.Copy(io.Discard, in); err != nil && fail == nil {
+			fail = readFailure(chunk.S3Key, src, err)
+		}
+	}
+	covered := src.err == nil && proof.proven()
+	for i := range results {
+		if results[i].Status != chunkVerifyPending {
+			continue
+		}
+		// #713: no per-file checksum was recorded (the #548 framed-chunk case).
+		// A chunk whose bytes matched the digest the manifest recorded for it
+		// proves this file's bytes too.
+		results[i].Status = ChunkVerifyUnverifiable
+		if covered {
+			results[i].Status = ChunkVerifyCoveredByChunk
+		}
+	}
+	return results, fail
+}
+
+// chunkVerifyPending marks, inside walkChunkFiles, a file whose status rests
+// on its chunk's digest, which is known only once the whole object is read.
+// It never leaves verifyChunkFiles.
+const chunkVerifyPending ChunkVerifyStatus = "pending"
+
+// walkChunkFiles walks a chunk's tar stream and checks each member against the
+// entry the manifest expects the chunk to hold (verifyChunkFiles). A file with
+// no checksum of its own is returned as chunkVerifyPending.
+func (dv *DeepVerifier) walkChunkFiles(chunk *ChunkEntry, decompressed io.Reader, src *bodyReader, expected map[entryKey]*FileEntry, seen map[entryKey]bool, hashes map[string]bool) ([]FileVerifyResult, *chunkFailure) {
 	var results []FileVerifyResult
 	// #436: count uncompressed tar bytes so we can confirm each file's data begins
 	// exactly at its recorded archive_offset. After tr.Next() reads a header, the
@@ -1061,21 +1321,21 @@ func (dv *DeepVerifier) verifyChunkFiles(ctx context.Context, chunk *ChunkEntry,
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("tar read: %w", err)
+			return results, readFailure(chunk.S3Key, src, fmt.Errorf("tar read: %w", err))
 		}
 		dataOffset := cr.n // data starts here, right after the header
 		if hdr.Name == ".padding" {
 			continue // synthetic padding entry, not a real file
 		}
-		path, part, _ := tarNameToFileKey(hdr.Name)
-		k := entryKey{s3Key: chunk.S3Key, path: path, part: part}
-		entry, isExpected := expected[k]
-		if !isExpected {
+		k, entry, isExpected := memberEntry(chunk.S3Key, hdr, expected)
+		if !isExpected || seen[k] {
 			// #1033: no entry of the dataset is stored here under this name. On a
 			// chain this is the superseded copy of a file a later version
 			// modified, whose current entry names another object. It is not a
 			// file of the dataset, so it is not judged, but a duplicate may
-			// restore from it (#970).
+			// restore from it (#970). A second member of an entry already judged
+			// is treated the same way, so the file is counted once (#1046):
+			// restore takes the first.
 			if hdr.Typeflag == tar.TypeReg {
 				h := sha256.New()
 				if _, err := io.Copy(h, tr); err == nil {
@@ -1085,7 +1345,7 @@ func (dv *DeepVerifier) verifyChunkFiles(ctx context.Context, chunk *ChunkEntry,
 			continue
 		}
 		seen[k] = true
-		exp := entry.Checksum
+		path, exp := entry.Path, entry.Checksum
 
 		// #436: when a frame index is present, the recorded archive_offset must
 		// match where the file actually sits in the tar stream, or random-access
@@ -1099,16 +1359,32 @@ func (dv *DeepVerifier) verifyChunkFiles(ctx context.Context, chunk *ChunkEntry,
 			}
 		}
 
+		// #1040: the member must hold exactly the bytes the manifest records for
+		// the entry. Restore refuses a member whose size disagrees, so passing it
+		// here certified an archive restore can't read. Archives written before
+		// #910 can hold such members: the manifest kept the scan's size while
+		// the header took the size archived.
+		if want := recordedMemberSize(entry); hdr.Size != want {
+			results = append(results, FileVerifyResult{
+				Path: path, ChunkID: chunk.ID, Expected: exp, Status: ChunkVerifyMismatch,
+				Detail: fmt.Sprintf("the archive holds %d bytes but the manifest records %d "+
+					"(the file changed while it was being uploaded, or the chunk is corrupt)", hdr.Size, want),
+			})
+			continue
+		}
+
 		// Hash exactly the file's declared size via CopyN. The bound guards
 		// against a decompression bomb (a malicious manifest/chunk can't stream
 		// unbounded data through us) and surfaces a truncated entry as a
 		// mismatch. tar.Reader already caps reads at the entry boundary.
 		hasher := sha256.New()
 		if _, err := io.CopyN(hasher, tr, hdr.Size); err != nil {
-			// Short entry (fewer bytes than declared) — record a mismatch and
-			// keep going so the report still covers the remaining files.
+			// Short entry (fewer bytes than declared), or the body failed while
+			// it streamed. Record it and keep going so the report still covers
+			// the remaining files.
+			f := readFailure(chunk.S3Key, src, fmt.Errorf("read %s: %w", path, err))
 			results = append(results, FileVerifyResult{
-				Path: path, ChunkID: chunk.ID, Expected: exp, Status: ChunkVerifyMismatch,
+				Path: path, ChunkID: chunk.ID, Expected: exp, Status: f.status, Detail: f.detail,
 			})
 			continue
 		}
@@ -1117,11 +1393,8 @@ func (dv *DeepVerifier) verifyChunkFiles(ctx context.Context, chunk *ChunkEntry,
 
 		fr := FileVerifyResult{Path: path, ChunkID: chunk.ID, Expected: exp, Actual: actual}
 		switch {
-		case exp == "" && chunkCovered:
-			// #713: no per-file checksum was recorded (the #548 framed-chunk case),
-			// but this chunk's bytes matched the digest the manifest recorded for
-			// it, which proves this file's bytes too.
-			fr.Status = ChunkVerifyCoveredByChunk
+		case exp == "" && dv.verifiableWithSHA256():
+			fr.Status = chunkVerifyPending // covered by the chunk's digest, or not
 		case exp == "" || !dv.verifiableWithSHA256():
 			fr.Status = ChunkVerifyUnverifiable // CSH-SEC-005: unrecomputable algorithm is not a pass
 		case actual == exp:

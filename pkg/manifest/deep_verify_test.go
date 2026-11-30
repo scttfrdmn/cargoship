@@ -272,8 +272,8 @@ func TestVerifyFiles_AllOK(t *testing.T) {
 		CompressionType: "zstd", ChecksumAlgorithm: ChecksumAlgorithmSHA256,
 		Chunks: []ChunkEntry{{ID: 0, S3Key: "chunk-0"}},
 		Files: []FileEntry{
-			{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Checksum: sha256hex(fileA)},
-			{Path: "b.txt", ChunkID: 0, S3Key: "chunk-0", Checksum: sha256hex(fileB)},
+			{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Size: int64(len(fileA)), Checksum: sha256hex(fileA)},
+			{Path: "b.txt", ChunkID: 0, S3Key: "chunk-0", Size: int64(len(fileB)), Checksum: sha256hex(fileB)},
 		},
 	}
 
@@ -288,7 +288,7 @@ func TestVerifyFiles_AllOK(t *testing.T) {
 // if the surrounding chunk is otherwise readable.
 func TestVerifyFiles_DetectsCorruptedFile(t *testing.T) {
 	good := []byte("the real content")
-	tampered := []byte("the tampered content!!")
+	tampered := []byte("the fake content") // same length, so the hash is what fails
 	// Chunk actually stores the tampered bytes; manifest records the good hash.
 	chunk := makeTarZst(t, map[string][]byte{"a.txt": tampered})
 
@@ -297,7 +297,7 @@ func TestVerifyFiles_DetectsCorruptedFile(t *testing.T) {
 		Version: ManifestVersion, Bucket: "bkt", Prefix: "pfx",
 		CompressionType: "zstd", ChecksumAlgorithm: ChecksumAlgorithmSHA256,
 		Chunks: []ChunkEntry{{ID: 0, S3Key: "chunk-0"}},
-		Files:  []FileEntry{{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Checksum: sha256hex(good)}},
+		Files:  []FileEntry{{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Size: int64(len(good)), Checksum: sha256hex(good)}},
 	}
 
 	res, err := NewDeepVerifier(m, dl).VerifyFiles(context.Background())
@@ -318,7 +318,7 @@ func TestVerifyFiles_MissingFromChunk(t *testing.T) {
 		CompressionType: "zstd", ChecksumAlgorithm: ChecksumAlgorithmSHA256,
 		Chunks: []ChunkEntry{{ID: 0, S3Key: "chunk-0"}},
 		Files: []FileEntry{
-			{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Checksum: sha256hex(fileA)},
+			{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Size: int64(len(fileA)), Checksum: sha256hex(fileA)},
 			{Path: "b.txt", ChunkID: 0, S3Key: "chunk-0", Checksum: sha256hex([]byte("missing"))},
 		},
 	}
@@ -340,7 +340,7 @@ func TestVerifyFiles_Unverifiable(t *testing.T) {
 		Version: ManifestVersion, Bucket: "bkt", Prefix: "pfx",
 		CompressionType: "zstd", ChecksumAlgorithm: ChecksumAlgorithmSHA256,
 		Chunks: []ChunkEntry{{ID: 0, S3Key: "chunk-0"}},
-		Files:  []FileEntry{{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Checksum: ""}}, // no checksum
+		Files:  []FileEntry{{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Size: int64(len(fileA)), Checksum: ""}}, // no checksum
 	}
 
 	res, err := NewDeepVerifier(m, dl).VerifyFiles(context.Background())
@@ -361,7 +361,7 @@ func TestVerifyFiles_VerifiesDuplicatesThroughOriginal(t *testing.T) {
 		CompressionType: "zstd", ChecksumAlgorithm: ChecksumAlgorithmSHA256,
 		Chunks: []ChunkEntry{{ID: 0, S3Key: "chunk-0"}},
 		Files: []FileEntry{
-			{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Checksum: sha256hex(fileA)},
+			{Path: "a.txt", ChunkID: 0, S3Key: "chunk-0", Size: int64(len(fileA)), Checksum: sha256hex(fileA)},
 			{Path: "dup.txt", ChunkID: 0, S3Key: "chunk-0", IsDuplicate: true, Checksum: sha256hex(fileA)},
 		},
 	}
@@ -395,8 +395,8 @@ func TestVerifyFiles_MergedChainCollidingIdents(t *testing.T) {
 			{ID: 0, ShardID: 0, S3Key: "u2/shard-0/chunk-0"},
 		},
 		Files: []FileEntry{
-			{Path: "a.txt", ChunkID: 0, ShardID: 0, S3Key: "u1/shard-0/chunk-0", Checksum: sha256hex(fileA)},
-			{Path: "b.txt", ChunkID: 0, ShardID: 0, S3Key: "u2/shard-0/chunk-0", Checksum: sha256hex(fileB)},
+			{Path: "a.txt", ChunkID: 0, ShardID: 0, S3Key: "u1/shard-0/chunk-0", Size: int64(len(fileA)), Checksum: sha256hex(fileA)},
+			{Path: "b.txt", ChunkID: 0, ShardID: 0, S3Key: "u2/shard-0/chunk-0", Size: int64(len(fileB)), Checksum: sha256hex(fileB)},
 		},
 	}
 	res, err := NewDeepVerifier(m, dl).VerifyFiles(context.Background())
@@ -407,17 +407,157 @@ func TestVerifyFiles_MergedChainCollidingIdents(t *testing.T) {
 	assert.Zero(t, res.Mismatched)
 }
 
-// TestTarNameToFileKey covers whole-file and split-part name parsing.
+// TestTarNameToFileKey covers whole-file and split-part name parsing. Only a
+// name that is exactly "<path>.part<digits>" has the split-part shape (#980):
+// Sscanf's numeric-prefix match read "x.part1.rar" as part 1 of "x".
 func TestTarNameToFileKey(t *testing.T) {
-	p, part, isPart := tarNameToFileKey("dir/file.bin")
-	assert.Equal(t, "dir/file.bin", p)
-	assert.Equal(t, 0, part)
-	assert.False(t, isPart)
+	cases := []struct {
+		name   string
+		path   string
+		part   int
+		isPart bool
+	}{
+		{"dir/file.bin", "dir/file.bin", 0, false},
+		{"dir/big.bin.part3", "dir/big.bin", 3, true},
+		{"dir/big.bin.part0", "dir/big.bin", 0, true},
+		{"dir/big.bin.part12", "dir/big.bin", 12, true},
+		{"x.part1.part2", "x.part1", 2, true},
+		{"x.part1.rar", "x.part1.rar", 0, false},
+		{"x.part01.zip", "x.part01.zip", 0, false},
+		{"x.part1rar", "x.part1rar", 0, false},
+		{"x.part", "x.part", 0, false},
+		{"x.part-1", "x.part-1", 0, false},
+		{"x.part+1", "x.part+1", 0, false},
+		{"x.part 1", "x.part 1", 0, false},
+		{"x.part1 ", "x.part1 ", 0, false},
+		{"x.part99999999999999999999", "x.part99999999999999999999", 0, false},
+		{".part1", ".part1", 0, false},
+		{"dir/x.partial", "dir/x.partial", 0, false},
+	}
+	for _, tc := range cases {
+		path, part, isPart := tarNameToFileKey(tc.name)
+		assert.Equal(t, tc.path, path, tc.name)
+		assert.Equal(t, tc.part, part, tc.name)
+		assert.Equal(t, tc.isPart, isPart, tc.name)
+	}
+}
 
-	p, part, isPart = tarNameToFileKey("dir/big.bin.part3")
-	assert.Equal(t, "dir/big.bin", p)
-	assert.Equal(t, 3, part)
-	assert.True(t, isPart)
+// TestMemberEntry covers the manifest-aware member lookup (#980), including a
+// chunk that holds both a whole file named "v.part1" and part 1 of a split
+// file "v", where only the archiver's PAX record tells the members apart.
+func TestMemberEntry(t *testing.T) {
+	const key = "chunk-0"
+	wholeV := &FileEntry{Path: "v.part1", S3Key: key}
+	partV := &FileEntry{Path: "v", S3Key: key, PartIndex: 1, TotalParts: 2}
+	unsplit := &FileEntry{Path: "w", S3Key: key}
+	expected := map[entryKey]*FileEntry{
+		entryKeyOf(wholeV):  wholeV,
+		entryKeyOf(partV):   partV,
+		entryKeyOf(unsplit): unsplit,
+	}
+	pax := map[string]string{paxPartIndex: "1"}
+
+	cases := []struct {
+		name string
+		hdr  tar.Header
+		key  string
+		want *FileEntry
+	}{
+		{"both readings, no PAX record: the whole file", tar.Header{Name: "v.part1"}, key, wholeV},
+		{"both readings, PAX record: the split part", tar.Header{Name: "v.part1", PAXRecords: pax}, key, partV},
+		{"part shape, entry not split", tar.Header{Name: "w.part0"}, key, nil},
+		{"whole file", tar.Header{Name: "w"}, key, unsplit},
+		{"another chunk's entry", tar.Header{Name: "w"}, "chunk-1", nil},
+		{"unknown name", tar.Header{Name: "nope"}, key, nil},
+	}
+	for _, tc := range cases {
+		k, got, ok := memberEntry(tc.key, &tc.hdr, expected)
+		assert.Equal(t, tc.want != nil, ok, tc.name)
+		assert.Same(t, tc.want, got, tc.name)
+		if tc.want != nil {
+			assert.Equal(t, entryKeyOf(tc.want), k, tc.name)
+		}
+	}
+}
+
+// TestVerifyFiles_PartLikeNames is the #980 regression through VerifyFiles: a
+// whole file whose name merely looks like a split part verifies as itself, and
+// a real split part is matched only to an entry the manifest records as split.
+func TestVerifyFiles_PartLikeNames(t *testing.T) {
+	type member struct {
+		name    string
+		content []byte
+	}
+	whole := func(path string, c []byte) FileEntry {
+		return FileEntry{Path: path, S3Key: "chunk-0", Size: int64(len(c)), Checksum: sha256hex(c)}
+	}
+	part := func(path string, idx, total int, c []byte) FileEntry {
+		f := whole(path, c)
+		f.PartIndex, f.TotalParts, f.Length, f.Size = idx, total, int64(len(c)), 10*int64(len(c))
+		return f
+	}
+	rar1 := []byte("cargoship-980 volume one of a multi-volume rar")
+	rar2 := []byte("cargoship-980 volume two")
+	zip1 := []byte("cargoship-980 zip volume")
+	exact := []byte("cargoship-980 a whole file named like a part")
+	p0 := []byte("cargoship-980 part zero of a split file")
+	p1 := []byte("cargoship-980 part one")
+
+	cases := []struct {
+		name    string
+		members []member
+		files   []FileEntry
+		ok      int
+		missing int
+	}{
+		{
+			name:    "multi-volume archive names are whole files",
+			members: []member{{"data/x.part1.rar", rar1}, {"data/x.part2.rar", rar2}, {"data/y.part01.zip", zip1}},
+			files:   []FileEntry{whole("data/x.part1.rar", rar1), whole("data/x.part2.rar", rar2), whole("data/y.part01.zip", zip1)},
+			ok:      3,
+		},
+		{
+			name:    "a whole file named exactly like a part is not a split part",
+			members: []member{{"data/notes.part2", exact}},
+			files:   []FileEntry{whole("data/notes.part2", exact)},
+			ok:      1,
+		},
+		{
+			name:    "a split file's parts match its split entries",
+			members: []member{{"data/big.bin.part0", p0}, {"data/big.bin.part1", p1}},
+			files:   []FileEntry{part("data/big.bin", 0, 2, p0), part("data/big.bin", 1, 2, p1)},
+			ok:      2,
+		},
+		{
+			name:    "a part-shaped member does not stand in for an unsplit entry",
+			members: []member{{"data/z.part0", p1}},
+			files:   []FileEntry{whole("data/z", p1)},
+			missing: 1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			entries := make(map[string][]byte, len(tc.members))
+			for _, m := range tc.members {
+				entries[m.name] = m.content
+			}
+			chunk := makeTarZst(t, entries)
+			m := &Manifest{
+				Version: ManifestVersion, Bucket: "bkt", Prefix: "pfx",
+				CompressionType: "zstd", ChecksumAlgorithm: ChecksumAlgorithmSHA256,
+				Chunks: []ChunkEntry{{ID: 0, S3Key: "chunk-0", Checksum: sha256hex(chunk)}},
+				Files:  tc.files,
+			}
+			dl := &fakeDownloader{objects: map[string][]byte{"pfx/chunk-0": chunk}}
+			res, err := NewDeepVerifier(m, dl).VerifyFiles(context.Background())
+			require.NoError(t, err)
+			assert.Equal(t, tc.ok, res.OK, "%+v", res.Files)
+			assert.Equal(t, tc.missing, res.Missing, "%+v", res.Files)
+			assert.Zero(t, res.Mismatched, "%+v", res.Files)
+			assert.Len(t, res.Files, len(tc.files))
+			assert.Equal(t, tc.missing == 0, res.Passed())
+		})
+	}
 }
 
 // TestVerifyFiles_ChainKeepsSupersededCopy is the #1033 regression. A sync chain
