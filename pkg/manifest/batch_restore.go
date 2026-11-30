@@ -709,6 +709,8 @@ func (se *SelectiveExtractor) ExtractFileByHash(ctx context.Context, hash, destD
 type chunkGroup struct {
 	s3Key string
 	files []*FileEntry
+	// direct: the object is a direct upload's raw file, not a chunk (#1106).
+	direct bool
 }
 
 func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string, destDir string) (*RestoreStats, error) {
@@ -728,19 +730,18 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 	}
 	defer func() { _ = root.Close() }()
 
-	// Direct-upload manifests have no chunks: each file was stored as its own S3
-	// object (the object at FileEntry.S3Key IS the raw file, not a tar.zst chunk).
-	// Restore those by writing the downloaded bytes directly. (Issue #228)
-	directMode := len(se.manifest.Chunks) == 0
-
-	// #436: chunk-by-S3-key lookup for the random-access frame index. Keyed by
-	// S3Key (not chunk ID) so it's robust to how keys/ids are assigned.
-	var chunkByKey map[string]*ChunkEntry
-	if !directMode {
-		chunkByKey = make(map[string]*ChunkEntry, len(se.manifest.Chunks))
-		for i := range se.manifest.Chunks {
-			chunkByKey[se.manifest.Chunks[i].S3Key] = &se.manifest.Chunks[i]
-		}
+	// Chunks by S3Key. A file whose S3Key is a chunk's lives in that chunk, and
+	// the chunk's frame index serves random access (#436). Any other file was
+	// stored as its own object by a direct upload: that object IS the raw file,
+	// not a tar.zst chunk, so its bytes are written as they are (#228).
+	//
+	// #1106: decided per file, not per manifest. A merged chain whose base was
+	// chunked and whose delta went direct has both kinds, and treating the whole
+	// manifest as chunked opened every direct object as a tar ("magic number
+	// mismatch"). Deep verify draws the same line (#724).
+	chunkByKey := make(map[string]*ChunkEntry, len(se.manifest.Chunks))
+	for i := range se.manifest.Chunks {
+		chunkByKey[se.manifest.Chunks[i].S3Key] = &se.manifest.Chunks[i]
 	}
 
 	entries := make([]*FileEntry, len(targets))
@@ -774,13 +775,15 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 			continue
 		}
 		// #436: fetch and decode just this file's frame when the chunk carries a
-		// frame index; otherwise fall through to the whole-chunk group below.
-		if !directMode && se.tryFrameRestore(ctx, entry, chunkByKey[entry.S3Key], root, destDir, stats) {
+		// frame index; otherwise fall through to the whole-chunk group below. A
+		// direct object has no chunk, so tryFrameRestore declines it.
+		chunk := chunkByKey[entry.S3Key]
+		if se.tryFrameRestore(ctx, entry, chunk, root, destDir, stats) {
 			continue
 		}
 		key := entry.S3Key
 		if _, ok := chunkMap[key]; !ok {
-			chunkMap[key] = &chunkGroup{s3Key: key}
+			chunkMap[key] = &chunkGroup{s3Key: key, direct: chunk == nil}
 		}
 		chunkMap[key].files = append(chunkMap[key].files, entry)
 	}
@@ -805,7 +808,7 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			se.restoreGroup(ctx, grp, directMode, root, destDir, stats)
+			se.restoreGroup(ctx, grp, root, destDir, stats)
 		}()
 	}
 	wg.Wait()
@@ -968,7 +971,7 @@ func (se *SelectiveExtractor) noteFailure(stats *RestoreStats, n int64, err erro
 
 // restoreGroup downloads one chunk group (unless cached) and writes its files,
 // updating stats atomically. Safe to call concurrently across distinct groups.
-func (se *SelectiveExtractor) restoreGroup(ctx context.Context, grp *chunkGroup, directMode bool, root *os.Root, destDir string, stats *RestoreStats) {
+func (se *SelectiveExtractor) restoreGroup(ctx context.Context, grp *chunkGroup, root *os.Root, destDir string, stats *RestoreStats) {
 	data := se.cache.get(grp.s3Key)
 	if data == nil {
 		fetched, err := se.downloadChunk(ctx, grp.s3Key)
@@ -984,7 +987,7 @@ func (se *SelectiveExtractor) restoreGroup(ctx context.Context, grp *chunkGroup,
 	var restored int
 	var written int64
 	var err error
-	if directMode {
+	if grp.direct {
 		// One S3 object == one file; write the raw bytes.
 		restored, written, err = se.writeDirectFiles(data, grp.files, root, destDir)
 	} else {
