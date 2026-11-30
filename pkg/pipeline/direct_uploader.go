@@ -77,6 +77,10 @@ type DirectUploaderConfig struct {
 	// StorageClass sets the objects' class (#946: direct uploads applied neither).
 	SSEKMSKeyID  string
 	StorageClass types.StorageClass
+	// TierSelector, when enabled (--auto-tier), picks each object's class from
+	// its own file's access time, in place of StorageClass (#1014). A tier the
+	// tier-aware chunker pre-assigned to the file's chunk wins over both.
+	TierSelector *StorageTierSelector
 	// TagChunks writes each object with the lifecycle tag (PipelineConfig.TagChunks, #1077).
 	TagChunks bool
 }
@@ -209,8 +213,9 @@ func (s *DirectUploaderStage) dispatcher(ctx context.Context) {
 			for _, file := range job.Chunk.Files {
 				// Create a copy of job for each file to avoid race conditions
 				fileCopy := file
+				class := s.fileStorageClass(job.Chunk.PreAssignedTier, fileCopy)
 				fileWg.Add(1)
-				s.submitFileUpload(ctx, fileCopy, &fileWg, func(err error) {
+				s.submitFileUpload(ctx, fileCopy, class, &fileWg, func(err error) {
 					if err != nil {
 						jobErrMu.Lock()
 						if jobErr == nil {
@@ -241,12 +246,21 @@ func (s *DirectUploaderStage) dispatcher(ctx context.Context) {
 	}
 }
 
-// submitFileUpload submits a single file upload to the worker pool.
-// onDone is called with the upload error (nil on success) after the worker completes.
-func (s *DirectUploaderStage) submitFileUpload(ctx context.Context, file chunking.File, wg *sync.WaitGroup, onDone func(error)) {
+// fileStorageClass is the class file's direct object is stored in. A direct
+// object holds one file, so the chunk rule (selectStorageClass) applies to that
+// file alone (#1014): the chunk's pre-assigned tier, else the TierSelector's
+// pick for the file, else the configured class.
+func (s *DirectUploaderStage) fileStorageClass(preAssigned types.StorageClass, file chunking.File) types.StorageClass {
+	return selectStorageClass(s.config.StorageClass, s.config.TierSelector, preAssigned, []chunking.File{file})
+}
+
+// submitFileUpload submits a single file upload, stored in class, to the worker
+// pool. onDone is called with the upload error (nil on success) after the worker
+// completes.
+func (s *DirectUploaderStage) submitFileUpload(ctx context.Context, file chunking.File, class types.StorageClass, wg *sync.WaitGroup, onDone func(error)) {
 	err := s.pool.Submit(func(workerCtx context.Context) error {
 		defer wg.Done()
-		uploadErr := s.uploadFile(workerCtx, file)
+		uploadErr := s.uploadFile(workerCtx, file, class)
 		onDone(uploadErr)
 		return uploadErr
 	})
@@ -262,8 +276,8 @@ func (s *DirectUploaderStage) submitFileUpload(ctx context.Context, file chunkin
 	}
 }
 
-// uploadFile uploads a single file to S3
-func (s *DirectUploaderStage) uploadFile(ctx context.Context, file chunking.File) error {
+// uploadFile uploads a single file to S3 in storage class class.
+func (s *DirectUploaderStage) uploadFile(ctx context.Context, file chunking.File, class types.StorageClass) error {
 	startTime := time.Now()
 
 	// Build S3 key
@@ -291,7 +305,7 @@ func (s *DirectUploaderStage) uploadFile(ctx context.Context, file chunking.File
 			}
 		}
 
-		sent, err := s.putFile(ctx, f, file, s3Key)
+		sent, err := s.putFile(ctx, f, file, s3Key, class)
 		if err != nil {
 			lastErr = err
 			continue
@@ -336,7 +350,7 @@ type sentFile struct {
 // for the request rather than from an earlier pass, which a change in between
 // left describing other bytes. A stat after the PUT that differs means the file
 // changed while it was read; that attempt fails, so the caller sends it again.
-func (s *DirectUploaderStage) putFile(ctx context.Context, f *os.File, file chunking.File, s3Key string) (sentFile, error) {
+func (s *DirectUploaderStage) putFile(ctx context.Context, f *os.File, file chunking.File, s3Key string, class types.StorageClass) (sentFile, error) {
 	before, err := f.Stat()
 	if err != nil {
 		return sentFile{}, fmt.Errorf("stat %s: %w", file.Path, err)
@@ -355,7 +369,7 @@ func (s *DirectUploaderStage) putFile(ctx context.Context, f *os.File, file chun
 		Key:           aws.String(s3Key),
 		Body:          body, // seekable, so the SDK can sign it and rewind on retry
 		ContentLength: aws.Int64(size),
-		StorageClass:  s.config.StorageClass,
+		StorageClass:  class, // #1014: per file under --auto-tier
 		// #1077: a direct object is data, so with --tag-chunks lifecycle
 		// templates tier it too.
 		Tagging: chunkTagging(s.config.TagChunks),

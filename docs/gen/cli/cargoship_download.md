@@ -54,7 +54,7 @@ cargoship download S3_URL OUTPUT_DIR [flags]
   -r, --region string    AWS region (default "us-west-2")
       --shard-ids ints   Comma-separated list of shard IDs to download (0-7)
       --skip-existing    Keep files that already exist at the destination and restore the rest
-      --verbose          Show verbose output (list each file as extracted)
+      --verbose          List each selected file before downloading, and every recorded failure after
       --workers int      Number of parallel download workers (future use) (default 4)
 ```
 

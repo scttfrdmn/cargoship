@@ -54,6 +54,11 @@ type ScannerStage struct {
 	// overwrite earlier ones in S3, silently losing data on restore.
 	chunkIDSeq int64
 
+	// includeSet is IncludeOnlyFiles as a set, built once at construction; nil
+	// means no filter. The walk used to scan the slice for every file, which made
+	// a first sync of n files O(n²) (#1013).
+	includeSet map[string]struct{}
+
 	// Error from run() method
 	runError error
 
@@ -125,6 +130,7 @@ func NewScannerStage(config *ScannerConfig, output chan<- *Job, pipeline *Pipeli
 		strategy:          strategy,
 		compressedChunker: compressedChunker,
 		magikaDetector:    magikaDetector,
+		includeSet:        newIncludeSet(config.IncludeOnlyFiles),
 		stats: StageStats{
 			Name: "scanner",
 		},
@@ -340,13 +346,28 @@ func (s *ScannerStage) shouldExclude(path, rootPath string) bool {
 	return manifest.MatchesExcludePattern(relPath, s.config.ExcludePatterns)
 }
 
+// newIncludeSet returns the include list as a set, or nil when the list is empty
+// (no filter).
+func newIncludeSet(include []string) map[string]struct{} {
+	if len(include) == 0 {
+		return nil
+	}
+	set := make(map[string]struct{}, len(include))
+	for _, rel := range include {
+		set[rel] = struct{}{}
+	}
+	return set
+}
+
 // shouldInclude checks if a file should be included based on IncludeOnlyFiles filter (Issue #148)
 // Returns true if file should be included:
 // - If IncludeOnlyFiles is empty, all files are included
 // - If IncludeOnlyFiles is set, only files in the list are included
+//
+// The lookup is a set membership test, built once at construction (#1013).
 func (s *ScannerStage) shouldInclude(path string, rootPath string) bool {
 	// If no filter is set, include all files
-	if len(s.config.IncludeOnlyFiles) == 0 {
+	if s.includeSet == nil {
 		return true
 	}
 
@@ -357,14 +378,8 @@ func (s *ScannerStage) shouldInclude(path string, rootPath string) bool {
 		return false
 	}
 
-	// Check if this file is in the include list
-	for _, includePath := range s.config.IncludeOnlyFiles {
-		if relPath == includePath {
-			return true
-		}
-	}
-
-	return false
+	_, ok := s.includeSet[relPath]
+	return ok
 }
 
 // walkError decides what the walk does with a path it could not stat or read. It

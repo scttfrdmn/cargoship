@@ -14,6 +14,11 @@ architecture that provides:
 - Automatic compression (zstd)
 - Intelligent chunking and sharding
 
+Each SOURCE_DIR is uploaded as its own upload, with its own upload ID and
+manifest, one after another; the first failure stops the run. Unless --workers
+is set, worker counts are sized from the first directory. --resume and
+--upload-id name a single upload, so they take exactly one SOURCE_DIR.
+
 ```
 cargoship create upload SOURCE_DIR... [flags]
 ```
@@ -26,6 +31,9 @@ cargoship create upload SOURCE_DIR... [flags]
 
   # Upload with custom prefix
   cargoship create upload /path/to/data --bucket my-bucket --prefix backups/2025-12-05
+
+  # Two directories: two uploads, each with its own upload ID and manifest
+  cargoship create upload /data/run-1 /data/run-2 --bucket my-bucket
 
   # Quiet mode (no progress display)
   cargoship create upload /path/to/data --bucket my-bucket --quiet

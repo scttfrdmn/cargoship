@@ -1,8 +1,10 @@
 package cmd
 
 import (
+	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -619,153 +621,118 @@ Examples:
 				return fmt.Errorf("--tier-strategy=tier-aware requires --auto-tier to be enabled")
 			}
 
-			// Issue #168: Show cost warning and prompt for confirmation when using tier-aware
-			if tierStrategy == "tier-aware" && !skipConfirmation && !quiet {
-				fmt.Println("\n⚠️  TIER-AWARE CHUNKING: COST IMPLICATIONS WARNING")
-				fmt.Println("══════════════════════════════════════════════════")
-				fmt.Println("\nTier-aware chunking will assign files to cost-optimized storage tiers:")
-				fmt.Println("\n📦 STANDARD:")
-				fmt.Println("   • No minimum duration")
-				fmt.Println("   • Free retrieval")
-				fmt.Println("   • Immediate access")
-				fmt.Println("\n📦 STANDARD_IA (Infrequent Access):")
-				fmt.Println("   • 30-day minimum storage duration")
-				fmt.Println("   • $0.01/GB retrieval fee")
-				fmt.Println("   • Immediate access")
-				fmt.Println("\n🧊 GLACIER:")
-				fmt.Println("   • 90-day minimum storage duration (early deletion penalty applies)")
-				fmt.Println("   • $0.01/GB retrieval fee")
-				fmt.Println("   • 3-5 hour retrieval time (standard)")
-				fmt.Println("   • Best for: Data accessed <1x per year")
-				fmt.Println("\n❄️  DEEP_ARCHIVE:")
-				fmt.Println("   • 180-day minimum storage duration (early deletion penalty applies)")
-				fmt.Println("   • $0.02/GB retrieval fee")
-				fmt.Println("   • 12 hour retrieval time (standard)")
-				fmt.Println("   • Best for: Compliance/long-term archives accessed <1x per 5 years")
-				fmt.Println("\n💡 Important:")
-				fmt.Println("   • Frequent access can negate storage savings due to retrieval fees")
-				fmt.Println("   • Ensure 6+ month retention to avoid early deletion penalties")
-				fmt.Println("   • Total cost = storage + retrieval + data transfer")
-				fmt.Println("\n📚 More info: https://github.com/scttfrdmn/cargoship/issues/168")
-				fmt.Println("\nDo you understand these cost implications and wish to proceed? [y/N]: ")
-
-				var response string
-				_, _ = fmt.Scanln(&response) // Ignore error - empty input treated as "no"
-				response = strings.ToLower(strings.TrimSpace(response))
-
-				if response != "y" && response != "yes" {
-					return fmt.Errorf("tier-aware chunking cancelled by user (use --yes to skip this prompt)")
+			// Issue #168: Show the cost warning and ask for confirmation. #1014: every
+			// upload path now stores data in the class --auto-tier selects, with either
+			// strategy, so the prompt covers --auto-tier itself, not only tier-aware.
+			if autoTierMayArchive(tierSelector) && !skipConfirmation && !quiet {
+				if err := confirmAutoTier(cmd.InOrStdin(), cmd.OutOrStdout(), tierSelector, tierStrategy); err != nil {
+					return err
 				}
-				fmt.Println("✓ Proceeding with tier-aware chunking")
 			}
 
-			// Create pipeline config with CargoHold settings
-			pipelineConfig := &pipeline.PipelineConfig{
-				ScannerWorkers:       4,
-				ArchiverWorkers:      4,
-				UploaderWorkers:      4,
-				S3Bucket:             bucket,
-				S3Prefix:             prefix,
-				S3Region:             region,
-				WriterID:             resolvedWriterID,
-				UseRealS3:            true,
-				S3Client:             s3Client,
-				S3StorageClass:       storageClass,
-				TierSelector:         tierSelector,     // Issue #32: Automatic tier selection
-				TierChunkingStrategy: tierStrategy,     // Issue #164: Tier chunking strategy
-				S3PartSize:           64 * 1024 * 1024, // 64MB parts
+			// Create pipeline config with CargoHold settings. #1038: it starts from
+			// the archive defaults every upload command shares (real S3, manifest,
+			// checksums, frames, sharding); the flags below set the rest.
+			pipelineConfig := pipeline.DefaultUploadConfig()
+			pipelineConfig.ScannerWorkers = 4
+			pipelineConfig.ArchiverWorkers = 4
+			pipelineConfig.UploaderWorkers = 4
+			pipelineConfig.S3Bucket = bucket
+			pipelineConfig.S3Prefix = prefix
+			pipelineConfig.S3Region = region
+			pipelineConfig.WriterID = resolvedWriterID
+			pipelineConfig.S3Client = s3Client
+			pipelineConfig.S3StorageClass = storageClass
+			pipelineConfig.TierSelector = tierSelector         // Issue #32: Automatic tier selection
+			pipelineConfig.TierChunkingStrategy = tierStrategy // Issue #164: Tier chunking strategy
 
-				// Issue #163: KMS encryption configuration
-				KMSKeyID:        kmsKeyID,
-				EncryptManifest: encryptManifest,
-				KMSClient:       kmsClient,
+			// Issue #163: KMS encryption configuration
+			pipelineConfig.KMSKeyID = kmsKeyID
+			pipelineConfig.EncryptManifest = encryptManifest
+			pipelineConfig.KMSClient = kmsClient
 
-				// Issue #108: Deduplication configuration
-				EnableDeduplication: func() bool { v, _ := cmd.Flags().GetBool("enable-dedup"); return v }(),
+			// Issue #108: Deduplication configuration
+			pipelineConfig.EnableDeduplication = func() bool { v, _ := cmd.Flags().GetBool("enable-dedup"); return v }()
 
-				// Issue #179: Incremental sync configuration
-				IncludeOnlyFiles: includeOnlyFiles,
-				SyncType: func() string {
-					if incrementalMode {
-						return "incremental"
-					}
-					return "full"
-				}(),
-				PreviousUploadID: prevUploadID,
-				// #1002: the delta joins its predecessor's dataset (#521); unset, it
-				// started a new dataset of its own as v1.
-				DatasetID:      datasetID,
-				VersionOrdinal: versionOrdinal,
+			// Issue #179: Incremental sync configuration
+			pipelineConfig.IncludeOnlyFiles = includeOnlyFiles
+			pipelineConfig.SyncType = func() string {
+				if incrementalMode {
+					return "incremental"
+				}
+				return "full"
+			}()
+			pipelineConfig.PreviousUploadID = prevUploadID
+			// #1002: the delta joins its predecessor's dataset (#521); unset, it
+			// started a new dataset of its own as v1.
+			pipelineConfig.DatasetID = datasetID
+			pipelineConfig.VersionOrdinal = versionOrdinal
 
-				// v0.6.2: Advanced transporter
-				Transporter: transporter,
+			// v0.6.2: Advanced transporter
+			pipelineConfig.Transporter = transporter
 
-				// CargoHold sharding configuration (Issue #95)
-				EnableMultiPrefix: true,
-				ShardCount:        shardCount,
-				WorkersPerPrefix:  2,
+			// CargoHold sharding configuration (Issue #95)
+			pipelineConfig.ShardCount = shardCount
 
-				// #316: shard strategy and compression level now reach the
-				// archiver. Both flags were accepted and discarded before this.
-				ShardStrategy:    shardStrategy,
-				CompressionLevel: effectiveCompressionLevel,
+			// #316: shard strategy and compression level now reach the
+			// archiver. Both flags were accepted and discarded before this.
+			pipelineConfig.ShardStrategy = shardStrategy
+			pipelineConfig.CompressionLevel = effectiveCompressionLevel
 
-				// #436: random-access frame index size (0 = single frame/chunk).
-				FrameSize: int64(frameSizeBytes),
+			// #436: random-access frame index size (0 = single frame/chunk).
+			pipelineConfig.FrameSize = int64(frameSizeBytes)
 
-				// Progress tracking
-				EnableProgress:   !quiet,
-				ProgressInterval: 100 * 1000000, // 100ms in nanoseconds
+			// Progress tracking
+			pipelineConfig.EnableProgress = !quiet
+			pipelineConfig.ProgressInterval = 100 * 1000000 // 100ms in nanoseconds
 
-				// Chunking and buffering
-				ChunkBufferSize:   100,
-				ArchiveBufferSize: 100,
-				ResultBufferSize:  200,
+			// Chunking and buffering
+			pipelineConfig.ChunkBufferSize = 100
+			pipelineConfig.ArchiveBufferSize = 100
+			pipelineConfig.ResultBufferSize = 200
 
-				// Issue #30: AI file-type detection (nil unless the config has a
-				// `magika:` block), threaded through to the scanner.
-				MagikaConfig: magikaConfigFromViper(),
+			// Issue #30: AI file-type detection (nil unless the config has a
+			// `magika:` block), threaded through to the scanner.
+			pipelineConfig.MagikaConfig = magikaConfigFromViper()
 
-				// #424: real congestion control on the upload path (--optimization,
-				// --congestion-control). The multi-prefix uploader paces each stream
-				// through a BBR-fed pacer and backs off on S3 503 SlowDown.
-				EnableOptimization: enableOptimization,
-				CongestionControl:  congestionControl,
+			// #424: real congestion control on the upload path (--optimization,
+			// --congestion-control). The multi-prefix uploader paces each stream
+			// through a BBR-fed pacer and backs off on S3 503 SlowDown.
+			pipelineConfig.EnableOptimization = enableOptimization
+			pipelineConfig.CongestionControl = congestionControl
 
-				// Manifest generation
-				EnableManifest:              true,
-				EnablePartialManifest:       true,
-				PartialManifestSaveInterval: 30 * time.Second,
-				SourcePath:                  absPath,
+			// Manifest generation
+			pipelineConfig.EnablePartialManifest = true
+			pipelineConfig.PartialManifestSaveInterval = 30 * time.Second
+			pipelineConfig.SourcePath = absPath
 
-				// #271: per-file content checksums (on by default; --no-file-checksums opts out)
-				FileChecksums: func() bool { v, _ := cmd.Flags().GetBool("no-file-checksums"); return !v }(),
+			// #271: per-file content checksums (on by default; --no-file-checksums opts out)
+			pipelineConfig.FileChecksums = func() bool { v, _ := cmd.Flags().GetBool("no-file-checksums"); return !v }()
 
-				// Cleanup on failure
-				CleanupOnFailure: true,
+			// Cleanup on failure
+			pipelineConfig.CleanupOnFailure = true
 
-				// Issue #166: Direct upload optimization
-				// #1044: Changed() made --direct-upload=false force direct mode.
-				EnableDirectUpload:     directUpload,
-				ForceDirectUpload:      forceDirectUpload,
-				EnableAutoDirectUpload: true, // Auto-enable when thresholds met
-				// #316: these two were advertised but never read, so the
-				// pipeline always used its own defaults (500MB / 256 workers).
-				DirectUploadThresholdMB: func() int { v, _ := cmd.Flags().GetInt("direct-upload-threshold-mb"); return v }(),
-				DirectUploadWorkers:     func() int { v, _ := cmd.Flags().GetInt("direct-upload-workers"); return v }(),
+			// Issue #166: Direct upload optimization
+			// #1044: Changed() made --direct-upload=false force direct mode.
+			pipelineConfig.EnableDirectUpload = directUpload
+			pipelineConfig.ForceDirectUpload = forceDirectUpload
+			pipelineConfig.EnableAutoDirectUpload = true // Auto-enable when thresholds met
+			// #316: these two were advertised but never read, so the
+			// pipeline always used its own defaults (500MB / 256 workers).
+			pipelineConfig.DirectUploadThresholdMB = func() int { v, _ := cmd.Flags().GetInt("direct-upload-threshold-mb"); return v }()
+			pipelineConfig.DirectUploadWorkers = func() int { v, _ := cmd.Flags().GetInt("direct-upload-workers"); return v }()
 
-				// Issue #183: DVC budget integration
-				ProjectID: dvcProject,
-				Tags:      uploadTagMap,
+			// Issue #183: DVC budget integration
+			pipelineConfig.ProjectID = dvcProject
+			pipelineConfig.Tags = uploadTagMap
 
-				// Issue #185: DVC pipeline and Git metadata
-				DVCPipelineData: dvcPipelineData,
-				GitMetadataData: gitMetadataData,
+			// Issue #185: DVC pipeline and Git metadata
+			pipelineConfig.DVCPipelineData = dvcPipelineData
+			pipelineConfig.GitMetadataData = gitMetadataData
 
-				// #1044: --tracing set up the exporter but never turned the
-				// pipeline's spans on, so it exported nothing from the upload.
-				EnableTracing: enableTracing,
-			}
+			// #1044: --tracing set up the exporter but never turned the
+			// pipeline's spans on, so it exported nothing from the upload.
+			pipelineConfig.EnableTracing = enableTracing
 
 			// #1037: under --encrypt-manifest every file goes into chunks, whose keys
 			// name no file. The small-file fast path stored each file as an object
@@ -1022,7 +989,7 @@ Examples:
 	cmd.Flags().Bool("tag-chunks", false, tagChunksFlagHelp) // #1077: opt-in
 
 	// Issue #32: Automatic storage tier selection based on file access time
-	cmd.Flags().Bool("auto-tier", false, "Enable automatic storage tier selection based on file access time")
+	cmd.Flags().Bool("auto-tier", false, "Store each chunk (each file, in direct mode) in a class chosen from its files' last access: STANDARD, STANDARD_IA, GLACIER or DEEP_ARCHIVE. Asks for confirmation unless --yes or --tier-max STANDARD_IA")
 	cmd.Flags().Int("tier-hot-days", 30, "Days since access to consider 'hot' (STANDARD)")
 	cmd.Flags().Int("tier-cold-days", 90, "Days since access to consider 'cold' (GLACIER)")
 	cmd.Flags().Int("tier-archive-days", 180, "Days since access to consider 'archive' (DEEP_ARCHIVE)")
@@ -1035,7 +1002,7 @@ Examples:
   youngest-file: Conservative strategy - assigns tier based on youngest file per chunk (default)
   tier-aware:    Optimal cost - groups files by tier before chunking (30-60% savings)
 
-⚠️  WARNING: tier-aware uses GLACIER/DEEP_ARCHIVE with cost implications:
+⚠️  WARNING: --auto-tier, with either strategy, can store GLACIER/DEEP_ARCHIVE objects; tier-aware puts more data there:
   • GLACIER: 90-day minimum storage ($0.004/GB-month, $0.01/GB retrieval, 3-5hr access)
   • DEEP_ARCHIVE: 180-day minimum ($0.00099/GB-month, $0.02/GB retrieval, 12hr access)
   • Early deletion penalties apply if removed before minimum duration
@@ -1389,4 +1356,71 @@ func resumeEncryption(state *resume.UploadState, kmsKeyID string, encryptManifes
 		encryptManifest = true
 	}
 	return kmsKeyID, encryptManifest, nil
+}
+
+// autoTierMayArchive reports whether --auto-tier, as configured by sel, can store
+// data in GLACIER or DEEP_ARCHIVE: it is on, and --tier-max doesn't cap it at
+// STANDARD or STANDARD_IA. Those two classes have no restore delay, so only the
+// archive classes need the cost confirmation (#168, #1014).
+func autoTierMayArchive(sel *pipeline.StorageTierSelector) bool {
+	if sel == nil || !sel.Enabled {
+		return false
+	}
+	switch sel.MaxTier {
+	case types.StorageClassStandard, types.StorageClassStandardIa:
+		return false
+	}
+	return true
+}
+
+// confirmAutoTier prints what --auto-tier will do and reads a y/N answer from in
+// (#168). It returns an error unless the answer is yes. Every upload path,
+// chunked (#1054) and direct (#1014), stores data in the class the selector
+// picks, so the warning is for --auto-tier with either --tier-strategy.
+func confirmAutoTier(in io.Reader, out io.Writer, sel *pipeline.StorageTierSelector, strategy string) error {
+	p := func(format string, a ...any) { _, _ = fmt.Fprintf(out, format, a...) }
+	p("\n⚠️  --auto-tier: COST IMPLICATIONS WARNING\n")
+	p("══════════════════════════════════════════\n")
+	p("\n--auto-tier stores each chunk (each file, in direct mode) in a storage class\n")
+	p("chosen from how long ago its files were last accessed. It can write GLACIER and\n")
+	p("DEEP_ARCHIVE objects, which can't be read until they are restored.\n")
+	if strategy == "tier-aware" {
+		p("--tier-strategy tier-aware groups files by tier first, so more data lands in the colder classes.\n")
+	}
+	p("\n📦 STANDARD (accessed within %d days):\n", sel.HotDays)
+	p("   • No minimum duration\n")
+	p("   • Free retrieval\n")
+	p("   • Immediate access\n")
+	p("\n📦 STANDARD_IA (not accessed for %d days):\n", sel.HotDays)
+	p("   • 30-day minimum storage duration\n")
+	p("   • $0.01/GB retrieval fee\n")
+	p("   • Immediate access\n")
+	p("\n🧊 GLACIER (not accessed for %d days):\n", sel.ColdDays)
+	p("   • 90-day minimum storage duration (early deletion penalty applies)\n")
+	p("   • $0.01/GB retrieval fee\n")
+	p("   • 3-5 hour retrieval time (standard)\n")
+	p("   • Best for: Data accessed <1x per year\n")
+	p("\n❄️  DEEP_ARCHIVE (not accessed for %d days):\n", sel.ArchiveDays)
+	p("   • 180-day minimum storage duration (early deletion penalty applies)\n")
+	p("   • $0.02/GB retrieval fee\n")
+	p("   • 12 hour retrieval time (standard)\n")
+	p("   • Best for: Compliance/long-term archives accessed <1x per 5 years\n")
+	if sel.MaxTier != "" {
+		p("\n--tier-max caps every object at %s.\n", sel.MaxTier)
+	}
+	p("\n💡 Important:\n")
+	p("   • Frequent access can negate storage savings due to retrieval fees\n")
+	p("   • Ensure 6+ month retention to avoid early deletion penalties\n")
+	p("   • Total cost = storage + retrieval + data transfer\n")
+	p("   • --tier-max STANDARD_IA keeps everything immediately readable\n")
+	p("\n📚 More info: https://cargoship.app/guides/features/tiering\n")
+	p("\nDo you understand these cost implications and wish to proceed? [y/N]: \n")
+
+	line, _ := bufio.NewReader(in).ReadString('\n') // no answer reads as "no"
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "y", "yes":
+		p("✓ Proceeding with --auto-tier\n")
+		return nil
+	}
+	return fmt.Errorf("--auto-tier cancelled by user (use --yes to skip this prompt, or --tier-max STANDARD_IA to keep data out of the archive classes)")
 }

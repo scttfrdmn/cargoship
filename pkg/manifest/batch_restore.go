@@ -291,14 +291,21 @@ func (se *SelectiveExtractor) SetFlatten(f bool) *SelectiveExtractor {
 // disable integrity checking. Callers must NOT pre-gate on the algorithm; route
 // every checksummed entry through here so the fail-closed decision is honored.
 func (se *SelectiveExtractor) checksumMismatch(entry *FileEntry, content []byte) bool {
+	sum := sha256.Sum256(content)
+	return se.digestMismatch(entry, sum[:])
+}
+
+// digestMismatch is checksumMismatch for content already hashed: sum is its
+// SHA-256. The streaming paths hash bytes on their way to disk and decide with
+// this before committing the file (#1034).
+func (se *SelectiveExtractor) digestMismatch(entry *FileEntry, sum []byte) bool {
 	if !se.verify || entry.Checksum == "" {
 		return false
 	}
 	if !canRecomputeChecksum(se.manifest.ChecksumAlgorithm) {
 		return true // unverifiable algorithm: fail closed
 	}
-	sum := sha256.Sum256(content)
-	return hex.EncodeToString(sum[:]) != entry.Checksum
+	return hex.EncodeToString(sum) != entry.Checksum
 }
 
 // restorePath maps a manifest FileEntry.Path to a destination path under
@@ -561,6 +568,18 @@ func (a *atomicFile) commit() error {
 	return nil
 }
 
+// commitAs commits the file to rel, inside the same root, instead of the
+// destination it was created for, with mode's permission bits. Like
+// createAtomic it refuses a symlink at rel.
+func (a *atomicFile) commitAs(rel string, mode os.FileMode) error {
+	if fi, err := a.root.Lstat(rel); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		a.abort()
+		return fmt.Errorf("refusing to restore %s: destination path is a symlink", rel)
+	}
+	a.rel, a.mode = rel, mode&os.ModePerm
+	return a.commit()
+}
+
 // abort discards the temporary file. The destination is never touched.
 func (a *atomicFile) abort() {
 	_ = a.f.Close()
@@ -594,7 +613,7 @@ func (se *SelectiveExtractor) relativeEntryPath(entryPath string) string {
 // obtain the keys for a Glacier pre-flight check before calling BatchRestore.
 //
 // Keys are returned in RESOLVED form — the real object key within the bucket,
-// as downloadChunk would fetch it. Manifests record S3Key relative to the
+// as a restore fetches it. Manifests record S3Key relative to the
 // manifest Prefix, so the raw value addresses no object in a prefixed archive
 // and a pre-flight HeadObject on it 404s (#334).
 //
@@ -648,6 +667,43 @@ func (se *SelectiveExtractor) AllChunkKeys() []string {
 		keys = append(keys, se.resolveKey(c.S3Key))
 	}
 	return keys
+}
+
+// StoredBytes returns the stored size the manifest records for the objects at
+// keys, given as ChunkKeysForPaths and AllChunkKeys return them (resolved): a
+// chunk's CompressedSize, or a direct-upload file's Size. Each object counts
+// once, and a key the manifest doesn't record adds nothing.
+//
+// #1119: the restore dry run compared the manifest's RAW chunk keys with these
+// RESOLVED ones, which differ under any prefix, and never looked at direct
+// objects, so it reported 0 bytes for a prefixed or a direct archive.
+func (se *SelectiveExtractor) StoredBytes(keys []string) int64 {
+	want := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		want[k] = true
+	}
+	counted := make(map[string]bool, len(keys))
+	add := func(s3Key string, size int64) int64 {
+		k := se.resolveKey(s3Key)
+		if !want[k] || counted[k] {
+			return 0
+		}
+		counted[k] = true
+		return size
+	}
+	var total int64
+	chunks := make(map[string]bool, len(se.manifest.Chunks))
+	for i := range se.manifest.Chunks {
+		c := &se.manifest.Chunks[i]
+		chunks[c.S3Key] = true
+		total += add(c.S3Key, c.CompressedSize)
+	}
+	for i := range se.manifest.Files {
+		if f := &se.manifest.Files[i]; !chunks[f.S3Key] {
+			total += add(f.S3Key, f.Size)
+		}
+	}
+	return total
 }
 
 // resolveKey maps a manifest-recorded S3Key to the object key within the
@@ -721,6 +777,10 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 
 	// Group FileEntry pointers by S3 key (one S3 key == one chunk download).
 	chunkMap := make(map[string]*chunkGroup)
+	// Files restored by random access, grouped by the frame that holds them
+	// (#1036), in the order first requested.
+	frameMap := make(map[frameKey]*frameGroup)
+	var frameGroups []*frameGroup
 
 	// #341: every write below goes through this root, so a symlinked component
 	// inside destDir is refused rather than followed.
@@ -776,9 +836,18 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 		}
 		// #436: fetch and decode just this file's frame when the chunk carries a
 		// frame index; otherwise fall through to the whole-chunk group below. A
-		// direct object has no chunk, so tryFrameRestore declines it.
+		// direct object has no chunk, so frameFor declines it. #1036: files that
+		// share a frame share one fetch.
 		chunk := chunkByKey[entry.S3Key]
-		if se.tryFrameRestore(ctx, entry, chunk, root, destDir, stats) {
+		if fr := se.frameFor(entry, chunk); fr != nil {
+			k := frameKey{s3Key: chunk.S3Key, offset: fr.CompressedOffset}
+			g, ok := frameMap[k]
+			if !ok {
+				g = &frameGroup{chunk: chunk, frame: fr}
+				frameMap[k] = g
+				frameGroups = append(frameGroups, g)
+			}
+			g.files = append(g.files, entry)
 			continue
 		}
 		key := entry.S3Key
@@ -801,6 +870,17 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 	}
 	sem := make(chan struct{}, restoreConcurrency)
 	var wg sync.WaitGroup
+	// Frame groups share the pool: each is one ranged GET for its own files.
+	for _, g := range frameGroups {
+		g := g
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			se.restoreFrameGroup(ctx, g, root, destDir, stats)
+		}()
+	}
 	for _, grp := range groups {
 		grp := grp
 		wg.Add(1)
@@ -972,32 +1052,112 @@ func (se *SelectiveExtractor) noteFailure(stats *RestoreStats, n int64, err erro
 // restoreGroup downloads one chunk group (unless cached) and writes its files,
 // updating stats atomically. Safe to call concurrently across distinct groups.
 func (se *SelectiveExtractor) restoreGroup(ctx context.Context, grp *chunkGroup, root *os.Root, destDir string, stats *RestoreStats) {
-	data := se.cache.get(grp.s3Key)
-	if data == nil {
-		fetched, err := se.downloadChunk(ctx, grp.s3Key)
-		if err != nil {
-			se.noteFailure(stats, int64(len(grp.files)), err)
-			return
-		}
-		data = fetched
-		se.cache.put(grp.s3Key, data)
-		atomic.AddInt64(&stats.ChunksDownloaded, 1)
+	r, done, err := se.objectReader(ctx, grp.s3Key, stats)
+	if err != nil {
+		se.noteFailure(stats, int64(len(grp.files)), err)
+		return
 	}
+	defer done()
 
 	var restored int
 	var written int64
-	var err error
 	if grp.direct {
 		// One S3 object == one file; write the raw bytes.
-		restored, written, err = se.writeDirectFiles(data, grp.files, root, destDir)
+		restored, written, err = se.writeDirectFiles(r, grp.files, root, destDir)
 	} else {
-		restored, written, err = se.extractFromChunkData(data, grp.files, root, destDir)
+		restored, written, err = se.extractFromChunk(r, grp.s3Key, grp.files, root, destDir)
 	}
 	atomic.AddInt64(&stats.Restored, int64(restored))
 	atomic.AddInt64(&stats.Bytes, written)
 	if err != nil {
 		se.noteFailure(stats, int64(len(grp.files))-int64(restored), err)
 	}
+}
+
+// maxBufferedObject is the largest object restore reads into memory, and so
+// the largest it can cache. A larger one is decoded and written as it streams
+// in (#1034): one big file makes one big chunk, and holding it — then the file
+// again, to hash it — took 1.37 GB of memory to restore a 400 MiB file, so a
+// file that uploaded fine could not be restored on an ordinary host.
+const maxBufferedObject = 64 << 20
+
+// objectReader returns a reader over the object at s3Key and a func to call
+// when done with it (#1034). The bytes come from the cache; or from a download
+// held in memory and cached, when the object turns out to be at most
+// maxBufferedObject; or else straight from the response body. Either way the
+// read is bounded and checked as openChunkStream describes, so a body that is
+// cut short or runs past its bound fails the read in progress and the file
+// being written is discarded.
+func (se *SelectiveExtractor) objectReader(ctx context.Context, s3Key string, stats *RestoreStats) (io.Reader, func(), error) {
+	if data := se.cache.get(s3Key); data != nil {
+		return bytes.NewReader(data), func() {}, nil
+	}
+	body, size, err := se.openChunkStream(ctx, s3Key)
+	if err != nil {
+		return nil, nil, err
+	}
+	if size > maxBufferedObject {
+		atomic.AddInt64(&stats.ChunksDownloaded, 1)
+		return body, func() { _ = body.Close() }, nil
+	}
+	// Small, or of unreported size: read up to the buffering limit, and keep
+	// (and cache) the bytes when that turns out to be the whole object.
+	head, err := io.ReadAll(io.LimitReader(body, maxBufferedObject+1))
+	if err != nil {
+		_ = body.Close()
+		return nil, nil, fmt.Errorf("read S3 body %q: %w", s3Key, err)
+	}
+	atomic.AddInt64(&stats.ChunksDownloaded, 1)
+	if int64(len(head)) <= maxBufferedObject {
+		_ = body.Close()
+		se.cache.put(s3Key, head)
+		return bytes.NewReader(head), func() {}, nil
+	}
+	return io.MultiReader(bytes.NewReader(head), body), func() { _ = body.Close() }, nil
+}
+
+// openChunkStream opens the object at s3Key and returns its body and reported
+// size (-1 when unreported).
+//
+// CSH-SEC-003: the read is bounded to the manifest's declared object size (a
+// finite fallback when undeclared). #905: an object SHORTER than the manifest's
+// trusted size is refused too: a truncated or empty object (e.g. an upload
+// retry that re-sent a drained stream, #901) otherwise decodes to fewer
+// entries than the manifest promises. A reported size outside those bounds is
+// refused before any byte is read, and the body itself fails a read that
+// passes the limit, or a clean end short of the trusted size.
+func (se *SelectiveExtractor) openChunkStream(ctx context.Context, s3Key string) (io.ReadCloser, int64, error) {
+	// Normalize the stored key: some upload paths record ChunkEntry/FileEntry
+	// S3Key as a full URL or a bucket-qualified path (#273), which can't be used
+	// as an object key verbatim. getObject resolves every shape to the real
+	// object key relative to the bucket.
+	out, err := se.getObject(ctx, s3Key, nil)
+	if err != nil {
+		return nil, 0, fmt.Errorf("S3 GetObject %q: %w", s3Key, err)
+	}
+	what := "chunk object " + s3Key
+	limit := objectReadLimit(se.expectedObjectBytes(s3Key))
+	if err := checkContentLength(out.ContentLength, limit, what); err != nil {
+		_ = out.Body.Close()
+		return nil, 0, err
+	}
+	size := int64(-1)
+	if out.ContentLength != nil {
+		size = *out.ContentLength
+	}
+	want := se.trustedChunkSize(s3Key)
+	if want > 0 && size >= 0 && size < want {
+		_ = out.Body.Close()
+		return nil, 0, truncatedObjectError(s3Key, size, want)
+	}
+	return &boundedBody{body: out.Body, max: limit, min: want, what: what,
+		short: func(got int64) error { return truncatedObjectError(s3Key, got, want) }}, size, nil
+}
+
+// truncatedObjectError reports an object shorter than the manifest's record of
+// it (#905).
+func truncatedObjectError(s3Key string, got, want int64) error {
+	return fmt.Errorf("object %q is %d bytes but the manifest records %d: truncated or incomplete upload", s3Key, got, want)
 }
 
 // resolveEntry finds the manifest entry for a restore target. It tries an exact
@@ -1092,48 +1252,83 @@ func ambiguousTarget(target string, es []*FileEntry) error {
 	return fmt.Errorf("%s: matches %d files (%s); give more of the path", target, len(es), strings.Join(names, ", "))
 }
 
-// writeDirectFiles writes direct-upload objects (raw file bytes, one object per
-// file) to destDir. The output path is the file's basename (manifests may store
-// an absolute source path; we never write outside destDir). (Issue #228)
-func (se *SelectiveExtractor) writeDirectFiles(data []byte, files []*FileEntry, root *os.Root, destDir string) (int, int64, error) {
+// writeDirectFiles writes a direct-upload object (a file's raw bytes, one
+// object per file), read from r, to each of files under destDir. The output
+// path is dataset-relative and never outside destDir. (Issue #228)
+//
+// #1034: the object streams to the first file's temporary file, hashed on the
+// way, and is checked before that file is committed; any further entry for the
+// same object is copied from the committed file. Nothing holds the object in
+// memory.
+func (se *SelectiveExtractor) writeDirectFiles(r io.Reader, files []*FileEntry, root *os.Root, destDir string) (int, int64, error) {
 	var restored int
 	var totalBytes int64
+	var firstRel string // the committed copy later entries are written from
 	for _, entry := range files {
-		// #270: never write corrupt bytes. If the downloaded object doesn't
-		// match the recorded checksum, skip it and let the caller count it as
-		// failed rather than restoring a bad file.
-		if se.checksumMismatch(entry, data) {
-			return restored, totalBytes, fmt.Errorf("checksum mismatch for %s: stored object does not match manifest", entry.Path)
-		}
-		// #905: a direct object is the file's raw bytes, so its length must match
-		// the recorded size. Without this, a file with no recorded checksum and an
-		// empty or short object was written short and counted as restored. Part of
-		// verification: --no-verify restores the stored bytes as they are.
-		if se.verify && int64(len(data)) != entry.Size {
-			return restored, totalBytes, fmt.Errorf("%s: stored object is %d bytes but the manifest records %d", entry.Path, len(data), entry.Size)
-		}
-		// #282: preserve directory structure under destDir, escape-safe.
-		outPath, err := se.restorePath(destDir, entry.Path)
+		// #282: preserve directory structure under destDir, escape-safe. #341:
+		// resolve through the root so a symlinked parent or leaf inside destDir
+		// is refused instead of followed.
+		rel, err := se.prepareRestore(root, destDir, entry)
 		if err != nil {
 			return restored, totalBytes, err
 		}
-		// #341: resolve through the root so a symlinked parent or leaf inside
-		// destDir is refused instead of followed.
-		rel, err := destRelPath(destDir, outPath)
+		src := r
+		var srcFile *os.File
+		if firstRel != "" {
+			if srcFile, err = root.Open(firstRel); err != nil {
+				return restored, totalBytes, fmt.Errorf("read %s: %w", firstRel, err)
+			}
+			src = srcFile
+		}
+		n, err := se.writeDirectObject(src, entry, root, rel)
+		if srcFile != nil {
+			_ = srcFile.Close()
+		}
 		if err != nil {
-			return restored, totalBytes, err
-		}
-		if err := prepareParents(root, rel); err != nil {
-			return restored, totalBytes, err
-		}
-		if err := writeContained(root, rel, data, restoreMode(root, rel, 0)); err != nil {
 			return restored, totalBytes, err
 		}
 		restoreModTime(root, rel, entry.ModTime)
+		if firstRel == "" {
+			firstRel = rel
+		}
 		restored++
-		totalBytes += int64(len(data))
+		totalBytes += n
 	}
 	return restored, totalBytes, nil
+}
+
+// writeDirectObject streams a direct object from r to rel, committing it only
+// if it passes verification.
+func (se *SelectiveExtractor) writeDirectObject(r io.Reader, entry *FileEntry, root *os.Root, rel string) (int64, error) {
+	a, err := createAtomic(root, rel, restoreMode(root, rel, 0))
+	if err != nil {
+		return 0, err
+	}
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(a, h), r)
+	if err != nil {
+		a.abort()
+		return 0, fmt.Errorf("read %s: %w", entry.Path, err)
+	}
+	// #270: never write corrupt bytes. If the downloaded object doesn't match
+	// the recorded checksum, discard it and let the caller count it as failed
+	// rather than restoring a bad file.
+	if se.digestMismatch(entry, h.Sum(nil)) {
+		a.abort()
+		return 0, fmt.Errorf("checksum mismatch for %s: stored object does not match manifest", entry.Path)
+	}
+	// #905: a direct object is the file's raw bytes, so its length must match
+	// the recorded size. Without this, a file with no recorded checksum and an
+	// empty or short object was written short and counted as restored. Part of
+	// verification: --no-verify restores the stored bytes as they are.
+	if se.verify && n != entry.Size {
+		a.abort()
+		return 0, fmt.Errorf("%s: stored object is %d bytes but the manifest records %d", entry.Path, n, entry.Size)
+	}
+	if err := a.commit(); err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 // BatchRestoreByDVCStage restores all files tagged with the given DVC pipeline
@@ -1225,38 +1420,6 @@ func manifestAtLeast(version string, major, minor int) bool {
 	return gotMajor > major || (gotMajor == major && gotMinor >= minor)
 }
 
-// downloadChunk fetches the S3 object at s3Key from the manifest's bucket and
-// returns its raw bytes.
-func (se *SelectiveExtractor) downloadChunk(ctx context.Context, s3Key string) ([]byte, error) {
-	// Normalize the stored key: some upload paths record ChunkEntry/FileEntry
-	// S3Key as a full URL or a bucket-qualified path (#273), which can't be used
-	// as an object key verbatim. ResolveObjectKey maps all shapes to the real
-	// object key relative to the bucket.
-	out, err := se.getObject(ctx, s3Key, nil)
-	if err != nil {
-		return nil, fmt.Errorf("S3 GetObject %q: %w", s3Key, err)
-	}
-	defer func() { _ = out.Body.Close() }()
-	// CSH-SEC-003: bound the read to the manifest's declared object size (a
-	// finite fallback when undeclared), rejecting an object larger than declared.
-	limit := objectReadLimit(se.expectedObjectBytes(s3Key))
-	if err := checkContentLength(out.ContentLength, limit, "chunk object "+s3Key); err != nil {
-		return nil, err
-	}
-	data, err := readAllLimited(out.Body, limit, "chunk object "+s3Key)
-	if err != nil {
-		return nil, fmt.Errorf("read S3 body %q: %w", s3Key, err)
-	}
-	// #905: the read limit already rejects an object LARGER than declared; also
-	// reject a SHORTER one. A truncated or empty object (e.g. an upload retry
-	// that re-sent a drained stream, #901) otherwise decodes to fewer entries
-	// than the manifest promises.
-	if want := se.trustedChunkSize(s3Key); want > 0 && int64(len(data)) < want {
-		return nil, fmt.Errorf("object %q is %d bytes but the manifest records %d: truncated or incomplete upload", s3Key, len(data), want)
-	}
-	return data, nil
-}
-
 // ChunkCompression is the exported entry point to chunkCompression, for callers
 // outside this package (e.g. the rebalance path) that must decode a chunk by its
 // per-chunk key extension rather than the manifest's single top-level type (#452,
@@ -1290,14 +1453,6 @@ func chunkCompression(s3Key, manifestType string) string {
 			return "zstd"
 		}
 	}
-}
-
-// chunkKeyOf returns the S3 key shared by a group of files from the same chunk.
-func chunkKeyOf(files []*FileEntry) string {
-	if len(files) == 0 {
-		return ""
-	}
-	return files[0].S3Key
 }
 
 // downloadChunkRange fetches just the byte range [offset, offset+length) of the
@@ -1340,37 +1495,68 @@ func findFrame(frames []FrameEntry, offset, size int64) *FrameEntry {
 	return nil
 }
 
-// tryFrameRestore restores a single whole file by fetching and decoding only the
-// zstd frame that contains it, instead of downloading the whole chunk (#436). It
-// returns handled=true when it took responsibility for the file (recording a
-// success or a definite failure in stats), and false when the file is not
-// eligible for random access — a non-zstd chunk, a chunk with no frame index, a
-// split-file part (which needs reassembly via the whole-chunk path), or a file
-// no single frame covers — so the caller falls back to the whole-chunk path.
-func (se *SelectiveExtractor) tryFrameRestore(ctx context.Context, entry *FileEntry, chunk *ChunkEntry, root *os.Root, destDir string, stats *RestoreStats) (handled bool) {
+// frameGroup collects the requested files that lie wholly within one frame of
+// a chunk, so the frame is fetched and decoded once for all of them (#1036).
+type frameGroup struct {
+	chunk *ChunkEntry
+	frame *FrameEntry
+	files []*FileEntry
+}
+
+// frameKey identifies one frame of one chunk.
+type frameKey struct {
+	s3Key  string
+	offset int64 // the frame's CompressedOffset
+}
+
+// frameFor returns the frame of chunk that holds all of entry, for restoring
+// it by fetching and decoding only that frame instead of the whole chunk
+// (#436). It returns nil when the file is not eligible for random access — a
+// non-zstd chunk, a chunk with no frame index, a split-file part (which needs
+// reassembly via the whole-chunk path), a duplicate, or a file no single frame
+// covers — and the whole-chunk path restores it instead.
+func (se *SelectiveExtractor) frameFor(entry *FileEntry, chunk *ChunkEntry) *FrameEntry {
 	if chunk == nil || len(chunk.Frames) == 0 || chunkCompression(chunk.S3Key, se.manifest.CompressionType) != "zstd" {
-		return false
+		return nil
 	}
 	if entry.TotalParts > 1 {
-		return false // split part: whole-chunk path reassembles it
+		return nil // split part: whole-chunk path reassembles it
 	}
 	if entry.IsDuplicate {
 		// #970: a duplicate has no offset of its own (its bytes sit at the
 		// original's), so slicing at its ArchiveOffset read the wrong bytes. The
 		// whole-chunk path finds the member by content instead.
-		return false
+		return nil
 	}
-	fr := findFrame(chunk.Frames, entry.ArchiveOffset, entry.Size)
-	if fr == nil {
-		return false
-	}
+	return findFrame(chunk.Frames, entry.ArchiveOffset, entry.Size)
+}
 
-	comp, partial, err := se.downloadChunkRange(ctx, entry.S3Key, fr.CompressedOffset, fr.CompressedSize)
-	if err != nil {
-		se.noteFailure(stats, 1, fmt.Errorf("%s: %w", entry.Path, err))
-		return true
+// frameGroupLabel names a frame group's files in an error: the first, and how
+// many more.
+func frameGroupLabel(files []*FileEntry) string {
+	if len(files) == 1 {
+		return files[0].Path
 	}
-	stats.ChunksDownloaded++
+	return fmt.Sprintf("%s and %d more file(s) in its frame", files[0].Path, len(files)-1)
+}
+
+// restoreFrameGroup restores a frame group's files by fetching and decoding
+// their frame once (#436, #1036), recording each success or failure in stats.
+// Safe to call concurrently across distinct groups.
+//
+// It used to run once per file, so N small files sharing a frame fetched and
+// decoded that frame N times: 1500 8 KiB files fetched 10.2 GB for 12 MB.
+func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGroup, root *os.Root, destDir string, stats *RestoreStats) {
+	fr, key := g.frame, g.chunk.S3Key
+	all := int64(len(g.files))
+	label := frameGroupLabel(g.files)
+
+	comp, partial, err := se.downloadChunkRange(ctx, key, fr.CompressedOffset, fr.CompressedSize)
+	if err != nil {
+		se.noteFailure(stats, all, fmt.Errorf("%s: %w", label, err))
+		return
+	}
+	atomic.AddInt64(&stats.ChunksDownloaded, 1)
 
 	// #439: when the frame carries a content checksum, verify the fetched
 	// compressed bytes before decoding — the strong per-range witness that
@@ -1379,20 +1565,20 @@ func (se *SelectiveExtractor) tryFrameRestore(ctx context.Context, entry *FileEn
 	if partial && fr.Checksum != "" {
 		if !canRecomputeChecksum(se.manifest.ChecksumAlgorithm) {
 			// CSH-SEC-005: unverifiable frame witness, fail closed
-			se.noteFailure(stats, 1, fmt.Errorf("%s: frame checksum algorithm %q cannot be verified", entry.Path, se.manifest.ChecksumAlgorithm))
-			return true
+			se.noteFailure(stats, all, fmt.Errorf("%s: frame checksum algorithm %q cannot be verified", label, se.manifest.ChecksumAlgorithm))
+			return
 		}
 		got := sha256.Sum256(comp)
 		if hex.EncodeToString(got[:]) != fr.Checksum {
-			se.noteFailure(stats, 1, fmt.Errorf("%s: frame checksum mismatch in %s", entry.Path, entry.S3Key))
-			return true
+			se.noteFailure(stats, all, fmt.Errorf("%s: frame checksum mismatch in %s", label, key))
+			return
 		}
 	}
 
 	raw, err := decodeZstdFrame(comp)
 	if err != nil {
-		se.noteFailure(stats, 1, fmt.Errorf("%s: %w", entry.Path, err))
-		return true
+		se.noteFailure(stats, all, fmt.Errorf("%s: %w", label, err))
+		return
 	}
 	// The decoded bytes start at fr.UncompressedOffset when the Range was honored;
 	// if the backend ignored it and returned the whole object, they start at 0.
@@ -1400,10 +1586,23 @@ func (se *SelectiveExtractor) tryFrameRestore(ctx context.Context, entry *FileEn
 	if partial {
 		decodedStart = fr.UncompressedOffset
 	}
+	for _, entry := range g.files {
+		n, err := se.writeFrameFile(raw, decodedStart, entry, root, destDir)
+		if err != nil {
+			se.noteFailure(stats, 1, err)
+			continue
+		}
+		atomic.AddInt64(&stats.Restored, 1)
+		atomic.AddInt64(&stats.Bytes, n)
+	}
+}
+
+// writeFrameFile writes entry from raw, decoded tar bytes that start at offset
+// decodedStart of its chunk's tar stream, and returns the bytes written.
+func (se *SelectiveExtractor) writeFrameFile(raw []byte, decodedStart int64, entry *FileEntry, root *os.Root, destDir string) (int64, error) {
 	sliceStart := entry.ArchiveOffset - decodedStart
 	if sliceStart < 0 || sliceStart+entry.Size > int64(len(raw)) {
-		se.noteFailure(stats, 1, fmt.Errorf("%s: not within its frame in %s (truncated or mismatched chunk)", entry.Path, entry.S3Key))
-		return true
+		return 0, fmt.Errorf("%s: not within its frame in %s (truncated or mismatched chunk)", entry.Path, entry.S3Key)
 	}
 	// #910: bound the slice by the tar header too. Archives written before #910
 	// recorded the scan-time size for a file that changed before archiving, so the
@@ -1412,9 +1611,8 @@ func (se *SelectiveExtractor) tryFrameRestore(ctx context.Context, entry *FileEn
 	// before ArchiveOffset; when it's in this frame, its size must agree.
 	hdr, hdrOK := tarHeaderBefore(raw, sliceStart)
 	if hdrOK && hdr.Size != 0 && hdr.Size != entry.Size {
-		se.noteFailure(stats, 1, fmt.Errorf("%s: the archive holds %d bytes but the manifest records %d "+
-			"(the file changed while it was being uploaded)", entry.Path, hdr.Size, entry.Size))
-		return true
+		return 0, fmt.Errorf("%s: the archive holds %d bytes but the manifest records %d "+
+			"(the file changed while it was being uploaded)", entry.Path, hdr.Size, entry.Size)
 	}
 	// #974: the same header carries the archived mode. When it lies in an
 	// earlier frame, restoreMode falls back as for a direct object.
@@ -1428,32 +1626,25 @@ func (se *SelectiveExtractor) tryFrameRestore(ctx context.Context, entry *FileEn
 	// recorded checksum. No algorithm pre-gate: checksumMismatch fails closed on
 	// an unverifiable algorithm (CSH-SEC-005).
 	if se.checksumMismatch(entry, content) {
-		se.noteFailure(stats, 1, fmt.Errorf("checksum mismatch for %s: stored data does not match manifest", entry.Path))
-		return true
+		return 0, fmt.Errorf("checksum mismatch for %s: stored data does not match manifest", entry.Path)
 	}
 
 	outPath, err := se.restorePath(destDir, entry.Path)
 	if err != nil {
-		se.noteFailure(stats, 1, fmt.Errorf("%s: %w", entry.Path, err))
-		return true
+		return 0, fmt.Errorf("%s: %w", entry.Path, err)
 	}
 	rel, err := destRelPath(destDir, outPath)
 	if err != nil {
-		se.noteFailure(stats, 1, fmt.Errorf("%s: %w", entry.Path, err))
-		return true
+		return 0, fmt.Errorf("%s: %w", entry.Path, err)
 	}
 	if err := prepareParents(root, rel); err != nil {
-		se.noteFailure(stats, 1, fmt.Errorf("%s: %w", entry.Path, err))
-		return true
+		return 0, fmt.Errorf("%s: %w", entry.Path, err)
 	}
 	if err := writeContained(root, rel, content, restoreMode(root, rel, hdrMode)); err != nil {
-		se.noteFailure(stats, 1, fmt.Errorf("%s: %w", entry.Path, err))
-		return true
+		return 0, fmt.Errorf("%s: %w", entry.Path, err)
 	}
 	restoreModTime(root, rel, entry.ModTime)
-	stats.Restored++
-	stats.Bytes += int64(len(content))
-	return true
+	return int64(len(content)), nil
 }
 
 // tarHeaderSizeBefore parses the tar header block that ends at dataStart in raw
@@ -1509,9 +1700,14 @@ func duplicateHash(f *FileEntry) string {
 	return f.Checksum
 }
 
-// extractFromChunkData decompresses data (a compressed tar archive) and writes
-// the requested files to destDir. Returns the count of files written and total
-// bytes written.
+// extractFromChunk decodes the chunk object read from r (a compressed or plain
+// tar archive stored at s3Key) and writes the requested files to destDir.
+// Returns the count of files written and total bytes written.
+//
+// #1034: every member streams from the decoder to its temporary file, hashed on
+// the way, and is committed only once it has passed verification. Neither the
+// chunk nor any file in it is held in memory, so restoring a large file needs
+// no more memory than restoring a small one.
 //
 // A --enable-dedup duplicate has no tar member: its bytes are the original's,
 // stored under the original's name. The manifest records the duplicate's
@@ -1520,7 +1716,7 @@ func duplicateHash(f *FileEntry) string {
 // duplicate is matched by content: every member of the duplicate's size is
 // hashed, and one whose SHA-256 equals the duplicate's hash is written to the
 // duplicate's path. Matching on the duplicate's own path never found it (#970).
-func (se *SelectiveExtractor) extractFromChunkData(data []byte, files []*FileEntry, root *os.Root, destDir string) (int, int64, error) {
+func (se *SelectiveExtractor) extractFromChunk(r io.Reader, s3Key string, files []*FileEntry, root *os.Root, destDir string) (int, int64, error) {
 	want := make(map[string]*FileEntry, len(files))
 	dups := make(map[string][]*FileEntry) // content hash -> duplicates to write from it
 	dupSizes := make(map[int64]bool)
@@ -1533,14 +1729,13 @@ func (se *SelectiveExtractor) extractFromChunkData(data []byte, files []*FileEnt
 		want[f.Path] = f
 	}
 
-	r := bytes.NewReader(data)
 	var tarReader *tar.Reader
 
 	// #452: decode by the chunk's KEY EXTENSION, not the manifest's top-level
 	// compression_type. A mixed-compressibility upload holds both .tar.zst and
 	// plain .tar chunks under a single "zstd" compression_type, so decoding by
 	// that field wraps a zstd reader around a plain tar and restores nothing.
-	switch chunkCompression(chunkKeyOf(files), se.manifest.CompressionType) {
+	switch chunkCompression(s3Key, se.manifest.CompressionType) {
 	case "zstd":
 		dec, err := zstd.NewReader(r)
 		if err != nil {
@@ -1587,84 +1782,15 @@ func (se *SelectiveExtractor) extractFromChunkData(data []byte, files []*FileEnt
 			}
 			continue
 		}
-		// #282: same escape-safe, structure-preserving layout as the direct path.
-		outPath, err := se.restorePath(destDir, entry.Path)
+		// #282/#341: the same escape-safe, structure-preserving, symlink-refusing
+		// layout as the direct path.
+		rel, err := se.prepareRestore(root, destDir, entry)
 		if err != nil {
 			return restored, totalBytes, err
 		}
-		// #341: same root-relative, symlink-refusing write as the direct path.
-		rel, err := destRelPath(destDir, outPath)
+		written, _, err := se.streamMember(tarReader, hdr, entry, root, rel)
 		if err != nil {
 			return restored, totalBytes, err
-		}
-		if mkErr := prepareParents(root, rel); mkErr != nil {
-			return restored, totalBytes, mkErr
-		}
-
-		// Buffer + verify whenever the entry is checksummed and verification is on;
-		// checksumMismatch fails closed if the algorithm is unrecomputable
-		// (CSH-SEC-005) rather than streaming unchecked bytes to disk.
-		verifyThis := se.verify && entry.Checksum != ""
-
-		if verifyThis {
-			// #270: hash the extracted content and only write it if it matches
-			// the manifest, so restore never lands corrupt bytes on disk. CopyN
-			// both caps reads and detects a truncated entry. #985: the buffer is
-			// sized from hdr.Size, so the header must agree with the manifest
-			// before anything is allocated.
-			if err := checkMemberSize(hdr, entry); err != nil {
-				return restored, totalBytes, err
-			}
-			buf := make([]byte, 0, hdr.Size)
-			w := bytes.NewBuffer(buf)
-			if _, err := io.CopyN(w, tarReader, hdr.Size); err != nil {
-				return restored, totalBytes, fmt.Errorf("read %s: %w", entry.Path, err)
-			}
-			content := w.Bytes()
-			if se.checksumMismatch(entry, content) {
-				return restored, totalBytes, fmt.Errorf("checksum mismatch for %s: stored data does not match manifest", entry.Path)
-			}
-			if err := writeContained(root, rel, content, restoreMode(root, rel, hdr.Mode)); err != nil {
-				return restored, totalBytes, err
-			}
-			restoreModTime(root, rel, entry.ModTime)
-			restored++
-			totalBytes += int64(len(content))
-			delete(want, hdr.Name)
-			continue
-		}
-
-		f, err := createAtomic(root, rel, restoreMode(root, rel, hdr.Mode))
-		if err != nil {
-			return restored, totalBytes, err
-		}
-		// #337: CopyN, not Copy. A tar entry cut short mid-stream is
-		// indistinguishable from EOF to io.Copy, which returns nil having
-		// written a short file — so a truncated archive restored as a
-		// silently-incomplete file with a success exit code. CopyN is bounded by
-		// the declared size and returns io.EOF when the entry ends early.
-		//
-		// This is the path taken when no per-file checksum was recorded, which
-		// is precisely the case for archives written before #270 — and v0.14.0 /
-		// v0.15.0, which carry the #275 truncation bug, are exactly those. The
-		// archives most likely to be truncated took the one path that could not
-		// notice.
-		written, err := io.CopyN(f, tarReader, hdr.Size) // nosemgrep: go.lang.security.decompression_bomb.potential-dos-via-decompression-bomb -- bounded by the manifest's declared size
-		if err == nil {
-			err = f.commit() // #907: the Close error was discarded here
-		} else {
-			// Discard the partial copy. An absent file is a correct, loud
-			// outcome; a short one that looks complete is not. A file that
-			// already existed at this path is left untouched (#907).
-			f.abort()
-		}
-		if err != nil {
-			if err == io.EOF || err == io.ErrUnexpectedEOF {
-				return restored, totalBytes, fmt.Errorf(
-					"truncated archive: %s declares %d bytes but the stored chunk ended after %d",
-					entry.Path, hdr.Size, written)
-			}
-			return restored, totalBytes, fmt.Errorf("write %s: %w", outPath, err)
 		}
 		restoreModTime(root, rel, entry.ModTime)
 		restored++
@@ -1683,81 +1809,187 @@ func (se *SelectiveExtractor) extractFromChunkData(data []byte, files []*FileEnt
 		}
 	}
 	if len(want) > 0 {
-		return restored, totalBytes, missingEntriesError(want, chunkKeyOf(files))
+		return restored, totalBytes, missingEntriesError(want, s3Key)
 	}
 	return restored, totalBytes, nil
+}
+
+// prepareRestore returns entry's restore path relative to root, with its
+// parent directories in place.
+func (se *SelectiveExtractor) prepareRestore(root *os.Root, destDir string, entry *FileEntry) (string, error) {
+	outPath, err := se.restorePath(destDir, entry.Path)
+	if err != nil {
+		return "", err
+	}
+	rel, err := destRelPath(destDir, outPath)
+	if err != nil {
+		return "", err
+	}
+	if err := prepareParents(root, rel); err != nil {
+		return "", err
+	}
+	return rel, nil
+}
+
+// streamMember writes the tar member hdr, read from tr, to rel as entry's
+// content, and returns the bytes written and their SHA-256. The bytes stream
+// through the hasher into a temporary file, which is committed only when the
+// member is whole and, with verification on, matches entry's checksum
+// (#270, #1034); otherwise it is removed and the destination is untouched.
+//
+// #985: with verification on, the header's size must agree with the
+// manifest's before anything is read. --no-verify restores the archived bytes
+// as they are.
+func (se *SelectiveExtractor) streamMember(tr io.Reader, hdr *tar.Header, entry *FileEntry, root *os.Root, rel string) (int64, []byte, error) {
+	if se.verify && entry.Checksum != "" {
+		if err := checkMemberSize(hdr, entry); err != nil {
+			return 0, nil, err
+		}
+	}
+	f, err := createAtomic(root, rel, restoreMode(root, rel, hdr.Mode))
+	if err != nil {
+		return 0, nil, err
+	}
+	h := sha256.New()
+	// #337: CopyN, not Copy. A tar entry cut short mid-stream is
+	// indistinguishable from EOF to io.Copy, which returns nil having written a
+	// short file — so a truncated archive restored as a silently-incomplete file
+	// with a success exit code. CopyN is bounded by the declared size and
+	// returns io.EOF when the entry ends early.
+	//
+	// Archives written before #270 carry no per-file checksum, and v0.14.0 /
+	// v0.15.0, which carry the #275 truncation bug, are exactly those: for them
+	// the length is the only check.
+	written, err := io.CopyN(io.MultiWriter(f, h), tr, hdr.Size) // nosemgrep: go.lang.security.decompression_bomb.potential-dos-via-decompression-bomb -- bounded by the header's size, checked against the manifest's when verifying; streamed to disk, never buffered
+	if err != nil {
+		// Discard the partial copy. An absent file is a correct, loud outcome; a
+		// short one that looks complete is not. A file that already existed at
+		// this path is left untouched (#907).
+		f.abort()
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			return 0, nil, fmt.Errorf("truncated archive: %s declares %d bytes but the stored chunk ended after %d",
+				entry.Path, hdr.Size, written)
+		}
+		return 0, nil, fmt.Errorf("read %s: %w", entry.Path, err)
+	}
+	sum := h.Sum(nil)
+	// No algorithm pre-gate: digestMismatch fails closed on an algorithm it
+	// cannot recompute (CSH-SEC-005) rather than writing unchecked bytes.
+	if se.digestMismatch(entry, sum) {
+		f.abort()
+		return 0, nil, fmt.Errorf("checksum mismatch for %s: stored data does not match manifest", entry.Path)
+	}
+	if err := f.commit(); err != nil { // #907: the Close error was discarded here
+		return 0, nil, err
+	}
+	return written, sum, nil
 }
 
 // writeMemberAndDuplicates reads one tar member whose size matches a pending
 // duplicate, writes it to entry's path when the member was itself requested
 // (entry may be nil), and writes it to every pending duplicate whose content
-// hash it matches, removing those from dups. The member is buffered because one
-// read feeds several files and has to be hashed before any duplicate is
-// written; its size is a manifest-declared duplicate size (#970).
+// hash it matches, removing those from dups (#970).
+//
+// #1034: the member streams to a temporary file, hashed on the way, rather than
+// into memory: entry's own file when it was requested, else a scratch file at
+// the top of the destination that becomes the first matching duplicate or is
+// removed. Each further match is copied from the first file written.
 func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, hdr *tar.Header, entry *FileEntry, dups map[string][]*FileEntry, root *os.Root, destDir string) (int, int64, error) {
-	if entry != nil {
-		if err := checkMemberSize(hdr, entry); err != nil {
-			return 0, 0, err
-		}
-	}
-	var buf bytes.Buffer
-	if _, err := io.CopyN(&buf, tr, hdr.Size); err != nil {
-		name := hdr.Name
-		if entry != nil {
-			name = entry.Path
-		}
-		return 0, 0, fmt.Errorf("read %s: %w", name, err)
-	}
-	content := buf.Bytes()
 	var restored int
 	var written int64
+	var src string // a committed copy of the member, once one exists
+	var sum []byte
+	var scratch *atomicFile
 	if entry != nil {
-		if se.checksumMismatch(entry, content) {
-			return 0, 0, fmt.Errorf("checksum mismatch for %s: stored data does not match manifest", entry.Path)
-		}
-		if err := se.writeRestored(root, destDir, entry, content, hdr.Mode); err != nil {
+		rel, err := se.prepareRestore(root, destDir, entry)
+		if err != nil {
 			return 0, 0, err
 		}
+		n, s, err := se.streamMember(tr, hdr, entry, root, rel)
+		if err != nil {
+			return 0, 0, err
+		}
+		restoreModTime(root, rel, entry.ModTime)
 		restored++
-		written += int64(len(content))
+		written += n
+		src, sum = rel, s
+	} else {
+		var err error
+		if scratch, sum, err = spoolMember(tr, hdr, root); err != nil {
+			return 0, 0, err
+		}
+		// Whatever happens below, the scratch file does not outlive this call.
+		defer func() {
+			if scratch != nil {
+				scratch.abort()
+			}
+		}()
 	}
-	sum := sha256.Sum256(content)
-	hash := hex.EncodeToString(sum[:])
+
+	hash := hex.EncodeToString(sum)
 	for _, d := range dups[hash] {
 		// The content hash just matched, so this only fails for a duplicate whose
 		// recorded checksum disagrees with its own content hash.
-		if se.checksumMismatch(d, content) {
+		if se.digestMismatch(d, sum) {
 			return restored, written, fmt.Errorf("checksum mismatch for %s: stored data does not match manifest", d.Path)
 		}
-		if err := se.writeRestored(root, destDir, d, content, hdr.Mode); err != nil {
+		rel, err := se.prepareRestore(root, destDir, d)
+		if err != nil {
 			return restored, written, err
 		}
+		mode := restoreMode(root, rel, hdr.Mode)
+		if scratch != nil {
+			err = scratch.commitAs(rel, mode)
+			scratch = nil
+		} else {
+			err = copyContained(root, src, rel, mode)
+		}
+		if err != nil {
+			return restored, written, err
+		}
+		restoreModTime(root, rel, d.ModTime)
+		if src == "" {
+			src = rel
+		}
 		restored++
-		written += int64(len(content))
+		written += hdr.Size
 	}
 	delete(dups, hash)
 	return restored, written, nil
 }
 
-// writeRestored writes content to entry's restore path under destDir with the
-// archived mode hdrMode, then stamps the entry's modification time.
-func (se *SelectiveExtractor) writeRestored(root *os.Root, destDir string, entry *FileEntry, content []byte, hdrMode int64) error {
-	outPath, err := se.restorePath(destDir, entry.Path)
+// spoolMember streams the tar member hdr from tr to an uncommitted scratch file
+// at the top of root, returning it with the member's SHA-256.
+func spoolMember(tr io.Reader, hdr *tar.Header, root *os.Root) (*atomicFile, []byte, error) {
+	a, err := createAtomic(root, restoreTempPrefix+"member", 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	h := sha256.New()
+	if _, err := io.CopyN(io.MultiWriter(a, h), tr, hdr.Size); err != nil {
+		a.abort()
+		return nil, nil, fmt.Errorf("read %s: %w", hdr.Name, err)
+	}
+	return a, h.Sum(nil), nil
+}
+
+// copyContained writes a copy of the file at src to rel with mode's permission
+// bits, atomically, both inside root.
+func copyContained(root *os.Root, src, rel string, mode os.FileMode) error {
+	in, err := root.Open(src)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", src, err)
+	}
+	defer func() { _ = in.Close() }()
+	a, err := createAtomic(root, rel, mode)
 	if err != nil {
 		return err
 	}
-	rel, err := destRelPath(destDir, outPath)
-	if err != nil {
-		return err
+	if _, err := io.Copy(a, in); err != nil {
+		a.abort()
+		return fmt.Errorf("write %s: %w", rel, err)
 	}
-	if err := prepareParents(root, rel); err != nil {
-		return err
-	}
-	if err := writeContained(root, rel, content, restoreMode(root, rel, hdrMode)); err != nil {
-		return err
-	}
-	restoreModTime(root, rel, entry.ModTime)
-	return nil
+	return a.commit()
 }
 
 // checkMemberSize rejects a tar member whose header declares a size other than

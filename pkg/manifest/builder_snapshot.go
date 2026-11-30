@@ -50,6 +50,9 @@ func (b *Builder) ChunkCount() int {
 // Compressed returns the snapshot as a plaintext partial manifest object: the
 // same gzip-compressed JSON that ToJSONCompressed produces.
 func (s *BuildSnapshot) Compressed() ([]byte, error) {
+	if err := s.checkWriteLimits(); err != nil {
+		return nil, err
+	}
 	var buf bytes.Buffer
 	zw := gzip.NewWriter(&buf)
 	if _, err := zw.Write(s.JSON); err != nil {
@@ -58,11 +61,25 @@ func (s *BuildSnapshot) Compressed() ([]byte, error) {
 	if err := zw.Close(); err != nil {
 		return nil, fmt.Errorf("failed to close gzip writer: %w", err)
 	}
+	if err := checkWriteObject(partialWhat, s.UploadID, buf.Len()); err != nil {
+		return nil, err
+	}
 	return buf.Bytes(), nil
 }
 
 // Encrypted returns the snapshot as an encrypted partial manifest object, the
 // form EncryptedPartialBytes produces, sealed under kmsKeyID (#913).
 func (s *BuildSnapshot) Encrypted(ctx context.Context, kmsClient encryption.KMSClient, kmsKeyID string) ([]byte, error) {
+	if err := s.checkWriteLimits(); err != nil {
+		return nil, err
+	}
 	return sealPartialJSON(ctx, kmsClient, kmsKeyID, s.UploadID, s.JSON)
+}
+
+// checkWriteLimits refuses a snapshot a resume could not read back (#1035).
+func (s *BuildSnapshot) checkWriteLimits() error {
+	if err := checkWriteCounts(partialWhat, s.UploadID, s.Files, s.Chunks); err != nil {
+		return err
+	}
+	return checkWriteJSON(partialWhat, s.UploadID, len(s.JSON))
 }

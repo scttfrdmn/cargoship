@@ -106,12 +106,16 @@ func FuzzManifestRoundTrip(f *testing.F) {
 }
 
 // FuzzParseS3URL checks the S3 URL parser never panics and preserves its core
-// invariant: for any accepted s3:// URL, "s3://" + bucket + "/" + prefix (or
-// just "s3://" + bucket when prefix is empty) reconstructs the original.
+// invariant: for any accepted s3:// URL, the bucket is the first segment, and
+// the prefix is the rest of the URL in its one normalized form (#1118): no
+// leading or trailing slashes, so "s3://b//p/" and "s3://b/p" name the same
+// prefix.
 func FuzzParseS3URL(f *testing.F) {
 	f.Add("s3://bucket/prefix/key")
 	f.Add("s3://bucket")
 	f.Add("s3://bucket/")
+	f.Add("s3://bucket//")
+	f.Add("s3://bucket//p//")
 	f.Add("s3://")
 	f.Add("http://not-s3")
 	f.Add("")
@@ -122,20 +126,18 @@ func FuzzParseS3URL(f *testing.F) {
 		if err != nil {
 			return // rejected input; nothing more to check
 		}
-
-		var reconstructed string
-		if prefix == "" {
-			// Ambiguous: both "s3://bucket" and "s3://bucket/" parse to empty
-			// prefix. Accept either form.
-			if url != "s3://"+bucket && url != "s3://"+bucket+"/" {
-				t.Fatalf("empty-prefix reconstruct mismatch: url=%q bucket=%q", url, bucket)
-			}
-			return
+		if strings.Contains(bucket, "/") {
+			t.Fatalf("bucket %q of %q holds a slash", bucket, url)
 		}
-		reconstructed = "s3://" + bucket + "/" + prefix
-		if reconstructed != url {
-			t.Fatalf("reconstruct mismatch: url=%q -> bucket=%q prefix=%q -> %q",
-				url, bucket, prefix, reconstructed)
+		if prefix != NormalizePrefix(prefix) {
+			t.Fatalf("prefix %q of %q is not normalized", prefix, url)
+		}
+		rest, ok := strings.CutPrefix(url, "s3://"+bucket)
+		if !ok || (rest != "" && rest[0] != '/') {
+			t.Fatalf("reconstruct mismatch: url=%q -> bucket=%q", url, bucket)
+		}
+		if NormalizePrefix(rest) != prefix {
+			t.Fatalf("reconstruct mismatch: url=%q -> bucket=%q prefix=%q", url, bucket, prefix)
 		}
 	})
 }

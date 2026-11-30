@@ -636,10 +636,25 @@ func validateFrameTiling(frames []FrameEntry, objectSize int64) error {
 	return nil
 }
 
-// fileKey identifies a file (or split-file part) for checksum lookup.
-type fileKey struct {
-	path string
-	part int
+// entryKey identifies one stored file, or one part of a split file, within the
+// object that holds it.
+//
+// The object is part of the key because a merged chain (#552) can hold the same
+// path in more than one object (#1033). A sync keeps the base version's chunk
+// while it still holds an unchanged file, and that chunk also holds the OLD copy
+// of every file a later version modified. Keyed by path alone, the old copy was
+// checked against the new version's entry, so a healthy chain verified CORRUPTED
+// while restore, which reads each file from the object its entry names, was
+// byte-identical.
+type entryKey struct {
+	s3Key string
+	path  string
+	part  int
+}
+
+// entryKeyOf returns f's entryKey.
+func entryKeyOf(f *FileEntry) entryKey {
+	return entryKey{s3Key: f.S3Key, path: f.Path, part: f.PartIndex}
 }
 
 // FileVerifyResult is the per-file outcome of file-level deep verification.
@@ -720,15 +735,15 @@ func tarNameToFileKey(tarName string) (path string, partIndex int, isPart bool) 
 func (dv *DeepVerifier) VerifyFiles(ctx context.Context) (*FilesVerifyResult, error) {
 	result := &FilesVerifyResult{Algorithm: dv.manifest.ChecksumAlgorithm}
 
-	// Index expected checksums and (#436) recorded archive offsets by (path, partIndex).
-	expected := make(map[fileKey]string)
-	offsets := make(map[fileKey]int64)
-	for _, f := range dv.manifest.Files {
+	// Index the entries each object is expected to hold by (S3Key, path,
+	// partIndex), #1033.
+	expected := make(map[entryKey]*FileEntry)
+	for i := range dv.manifest.Files {
+		f := &dv.manifest.Files[i]
 		if f.IsDuplicate {
 			continue // deduplicated files aren't stored in a chunk of their own
 		}
-		expected[fileKey{f.Path, f.PartIndex}] = f.Checksum
-		offsets[fileKey{f.Path, f.PartIndex}] = f.ArchiveOffset
+		expected[entryKeyOf(f)] = f
 		result.TotalFiles++
 	}
 
@@ -754,7 +769,7 @@ func (dv *DeepVerifier) VerifyFiles(ctx context.Context) (*FilesVerifyResult, er
 	}
 	sort.Strings(keys)
 
-	seen := make(map[fileKey]bool)
+	seen := make(map[entryKey]bool)
 	// #970: the SHA-256 of every file each object was found to hold, so a
 	// duplicate can be checked against the bytes it would restore from.
 	held := make(map[string]map[string]bool)
@@ -775,7 +790,7 @@ func (dv *DeepVerifier) VerifyFiles(ctx context.Context) (*FilesVerifyResult, er
 					continue
 				}
 				fr := dv.verifyStandaloneObject(ctx, f)
-				seen[fileKey{f.Path, f.PartIndex}] = true
+				seen[entryKeyOf(f)] = true
 				if fr.Actual != "" {
 					held[key] = map[string]bool{fr.Actual: true}
 				}
@@ -796,14 +811,15 @@ func (dv *DeepVerifier) VerifyFiles(ctx context.Context) (*FilesVerifyResult, er
 			continue
 		}
 		hashes := make(map[string]bool)
-		fileResults, err := dv.verifyChunkFiles(ctx, chunk, expected, offsets, seen, hashes)
+		fileResults, err := dv.verifyChunkFiles(ctx, chunk, expected, seen, hashes)
 		held[key] = hashes
 		if err != nil {
 			// Chunk object unreadable: every file backed by it is missing. Marked
 			// seen so the closing sweep doesn't count it missing a second time.
-			for _, f := range dv.manifest.Files {
+			for i := range dv.manifest.Files {
+				f := &dv.manifest.Files[i]
 				if f.S3Key == key && !f.IsDuplicate {
-					seen[fileKey{f.Path, f.PartIndex}] = true
+					seen[entryKeyOf(f)] = true
 					result.Files = append(result.Files, FileVerifyResult{
 						Path: f.Path, ChunkID: f.ChunkID, Status: ChunkVerifyMissing,
 					})
@@ -828,12 +844,12 @@ func (dv *DeepVerifier) VerifyFiles(ctx context.Context) (*FilesVerifyResult, er
 	}
 
 	// Any expected file we never saw in its chunk's tar is missing.
-	for _, f := range dv.manifest.Files {
+	for i := range dv.manifest.Files {
+		f := &dv.manifest.Files[i]
 		if f.IsDuplicate {
 			continue
 		}
-		k := fileKey{f.Path, f.PartIndex}
-		if !seen[k] {
+		if !seen[entryKeyOf(f)] {
 			result.Files = append(result.Files, FileVerifyResult{
 				Path: f.Path, ChunkID: f.ChunkID, Status: ChunkVerifyMissing,
 			})
@@ -979,11 +995,13 @@ type chunkIdent struct {
 }
 
 // verifyChunkFiles downloads one chunk, walks its tar, and hashes each file
-// entry, comparing to the expected checksums. It marks seen keys so the caller
-// can detect files that never appeared.
+// entry, comparing it to the entry the manifest expects THIS chunk to hold. It
+// marks seen keys so the caller can detect files that never appeared.
 //
-// The SHA-256 of every file it reads in full is added to hashes (#970).
-func (dv *DeepVerifier) verifyChunkFiles(ctx context.Context, chunk *ChunkEntry, expected map[fileKey]string, offsets map[fileKey]int64, seen map[fileKey]bool, hashes map[string]bool) ([]FileVerifyResult, error) {
+// The SHA-256 of every regular member it reads in full is added to hashes
+// (#970), including members no entry expects: a duplicate restores from any
+// member of its object whose content matches.
+func (dv *DeepVerifier) verifyChunkFiles(ctx context.Context, chunk *ChunkEntry, expected map[entryKey]*FileEntry, seen map[entryKey]bool, hashes map[string]bool) ([]FileVerifyResult, error) {
 	output, err := dv.getObject(ctx, chunk.S3Key)
 	if err != nil {
 		return nil, fmt.Errorf("get chunk object: %w", err)
@@ -1050,18 +1068,30 @@ func (dv *DeepVerifier) verifyChunkFiles(ctx context.Context, chunk *ChunkEntry,
 			continue // synthetic padding entry, not a real file
 		}
 		path, part, _ := tarNameToFileKey(hdr.Name)
-		k := fileKey{path, part}
-		exp, isExpected := expected[k]
+		k := entryKey{s3Key: chunk.S3Key, path: path, part: part}
+		entry, isExpected := expected[k]
 		if !isExpected {
-			continue // not a manifest file we track (shouldn't happen)
+			// #1033: no entry of the dataset is stored here under this name. On a
+			// chain this is the superseded copy of a file a later version
+			// modified, whose current entry names another object. It is not a
+			// file of the dataset, so it is not judged, but a duplicate may
+			// restore from it (#970).
+			if hdr.Typeflag == tar.TypeReg {
+				h := sha256.New()
+				if _, err := io.Copy(h, tr); err == nil {
+					hashes[hex.EncodeToString(h.Sum(nil))] = true
+				}
+			}
+			continue
 		}
 		seen[k] = true
+		exp := entry.Checksum
 
 		// #436: when a frame index is present, the recorded archive_offset must
 		// match where the file actually sits in the tar stream, or random-access
 		// restore would read the wrong bytes.
 		if len(chunk.Frames) > 0 {
-			if wantOff := offsets[k]; wantOff != dataOffset {
+			if wantOff := entry.ArchiveOffset; wantOff != dataOffset {
 				results = append(results, FileVerifyResult{
 					Path: path, ChunkID: chunk.ID, Expected: exp, Status: ChunkVerifyMismatch,
 				})

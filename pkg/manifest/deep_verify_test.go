@@ -419,3 +419,77 @@ func TestTarNameToFileKey(t *testing.T) {
 	assert.Equal(t, 3, part)
 	assert.True(t, isPart)
 }
+
+// TestVerifyFiles_ChainKeepsSupersededCopy is the #1033 regression. A sync chain
+// retains the base chunk (it still holds an unchanged file), and that chunk also
+// holds the OLD copy of a file a later version modified. The merged manifest
+// points the modified file at the new chunk, so the old copy is not part of the
+// dataset and must not be checked against the new entry.
+func TestVerifyFiles_ChainKeepsSupersededCopy(t *testing.T) {
+	kept := []byte("cargoship-1033-kept: unchanged since the base version")
+	oldA := []byte("cargoship-1033-a: the base version's copy")
+	newA := []byte("cargoship-1033-a: the modified copy, a different length")
+	base := makeTarZst(t, map[string][]byte{"a.txt": oldA, "kept.txt": kept})
+	head := makeTarZst(t, map[string][]byte{"a.txt": newA})
+
+	merged := func() *Manifest {
+		return &Manifest{
+			Version: ManifestVersion, Bucket: "bkt", Prefix: "pfx",
+			CompressionType: "zstd", ChecksumAlgorithm: ChecksumAlgorithmSHA256,
+			Chunks: []ChunkEntry{
+				{ID: 0, S3Key: "uploads/base/shard-0/chunk-0.tar.zst", Checksum: sha256hex(base)},
+				{ID: 0, S3Key: "uploads/head/shard-0/chunk-0.tar.zst", Checksum: sha256hex(head)},
+			},
+			Files: []FileEntry{
+				{Path: "a.txt", S3Key: "uploads/head/shard-0/chunk-0.tar.zst", Size: int64(len(newA)), Checksum: sha256hex(newA)},
+				{Path: "kept.txt", S3Key: "uploads/base/shard-0/chunk-0.tar.zst", Size: int64(len(kept)), Checksum: sha256hex(kept)},
+			},
+		}
+	}
+
+	t.Run("healthy chain passes", func(t *testing.T) {
+		dl := &fakeDownloader{objects: map[string][]byte{
+			"pfx/uploads/base/shard-0/chunk-0.tar.zst": base,
+			"pfx/uploads/head/shard-0/chunk-0.tar.zst": head,
+		}}
+		res, err := NewDeepVerifier(merged(), dl).VerifyFiles(context.Background())
+		require.NoError(t, err)
+		assert.True(t, res.Passed(), "a healthy chain must pass: %+v", res)
+		assert.Equal(t, 2, res.TotalFiles)
+		assert.Equal(t, 2, res.OK, "each file is counted once, from the object its entry names")
+		assert.Zero(t, res.Mismatched)
+		assert.Len(t, res.Files, 2)
+	})
+
+	t.Run("the superseded copy does not stand in for a missing head", func(t *testing.T) {
+		dl := &fakeDownloader{objects: map[string][]byte{
+			"pfx/uploads/base/shard-0/chunk-0.tar.zst": base,
+		}}
+		res, err := NewDeepVerifier(merged(), dl).VerifyFiles(context.Background())
+		require.NoError(t, err)
+		assert.False(t, res.Passed())
+		assert.Equal(t, 1, res.OK, "kept.txt")
+		assert.Equal(t, 1, res.Missing, "a.txt's object is gone")
+		assert.Zero(t, res.Mismatched)
+		assert.Len(t, res.Files, 2)
+	})
+
+	// A --enable-dedup duplicate recorded by the base version restores from the
+	// base chunk's member, even after that member's own path was modified. It is
+	// still proven by that member's bytes.
+	t.Run("a base duplicate of the superseded copy still verifies", func(t *testing.T) {
+		m := merged()
+		m.Files = append(m.Files, FileEntry{
+			Path: "dup-of-old-a.txt", S3Key: "uploads/base/shard-0/chunk-0.tar.zst",
+			Size: int64(len(oldA)), IsDuplicate: true, Checksum: sha256hex(oldA),
+		})
+		dl := &fakeDownloader{objects: map[string][]byte{
+			"pfx/uploads/base/shard-0/chunk-0.tar.zst": base,
+			"pfx/uploads/head/shard-0/chunk-0.tar.zst": head,
+		}}
+		res, err := NewDeepVerifier(m, dl).VerifyFiles(context.Background())
+		require.NoError(t, err)
+		assert.True(t, res.Passed(), "%+v", res)
+		assert.Equal(t, 3, res.OK)
+	})
+}

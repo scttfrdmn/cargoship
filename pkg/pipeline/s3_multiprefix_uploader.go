@@ -549,15 +549,24 @@ func chunkTagging(tagChunks bool) *string {
 // class (--storage-class). Every chunk upload path uses it, so a requested class
 // can't be honoured on one path and dropped on another (#1000).
 func chunkStorageClass(cfg *S3UploaderConfig, chunk *chunking.Chunk) types.StorageClass {
-	if chunk.PreAssignedTier != "" {
-		return chunk.PreAssignedTier
+	return selectStorageClass(cfg.StorageClass, cfg.TierSelector, chunk.PreAssignedTier, chunk.Files)
+}
+
+// selectStorageClass is the one rule for the class a data object is stored in,
+// for chunk objects (chunkStorageClass) and direct-mode objects alike (#1014):
+// preAssigned when set, else the selector's pick for the most recently accessed
+// of files, else configured.
+func selectStorageClass(configured types.StorageClass, selector *StorageTierSelector,
+	preAssigned types.StorageClass, files []chunking.File) types.StorageClass {
+	if preAssigned != "" {
+		return preAssigned
 	}
-	if cfg.TierSelector == nil || !cfg.TierSelector.Enabled || len(chunk.Files) == 0 {
-		return cfg.StorageClass
+	if selector == nil || !selector.Enabled || len(files) == 0 {
+		return configured
 	}
 	// Conservative: if ANY file in the chunk is hot, the whole chunk stays hot.
 	var youngestAtime, youngestMtime time.Time
-	for _, file := range chunk.Files {
+	for _, file := range files {
 		atimeStr, ok := file.Metadata["atime"]
 		if !ok {
 			continue
@@ -571,7 +580,7 @@ func chunkStorageClass(cfg *S3UploaderConfig, chunk *chunking.Chunk) types.Stora
 			youngestMtime = file.ModTime
 		}
 	}
-	return cfg.TierSelector.SelectTier(youngestAtime, youngestMtime)
+	return selector.SelectTier(youngestAtime, youngestMtime)
 }
 
 // maybeSignalThrottle feeds an S3 server-side throttle (503 SlowDown /
