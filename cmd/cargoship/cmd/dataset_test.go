@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -78,8 +79,30 @@ func TestPrunedManifestKeys(t *testing.T) {
 		KeepObjectKeys: map[string]bool{"ds/uploads/u1/manifest.json": true, "ds/uploads/u3/files/a": true},
 	}
 	got := prunedManifestKeys("ds", plan)
-	want := []string{"ds/uploads/u2/manifest.json.gz", "ds/uploads/u2/manifest.json", "ds/uploads/u1/manifest.json.gz"}
+	want := append(manifest.ManifestObjectKeys("ds", "u2"), manifest.ManifestObjectKeys("ds", "u1")...)
+	// The kept file, and its legacy twin, which stores that map keys onto a
+	// filesystem treat as the same object.
+	want = slices.DeleteFunc(want, func(k string) bool { return k == "ds/uploads/u1/manifest.json" || k == "ds//uploads/u1/manifest.json" })
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("prunedManifestKeys = %v, want %v (u1's manifest.json is a kept version's file)", got, want)
+	}
+
+	// #1012: at a bucket root the keys are uploads/<id>/… and the legacy
+	// /uploads/<id>/…, never only the legacy one.
+	root := prunedManifestKeys("", &manifest.PrunePlan{Prune: []*manifest.Manifest{{UploadID: "u1"}}, KeepObjectKeys: map[string]bool{}})
+	if !slices.Contains(root, "uploads/u1/manifest.json.gz") || !slices.Contains(root, "/uploads/u1/manifest.json.gz") {
+		t.Errorf("bucket-root prunedManifestKeys = %v, want both the normalized and the legacy manifest key", root)
+	}
+}
+
+// TestIsFinalManifestName: the listing counts final manifests only.
+func TestIsFinalManifestName(t *testing.T) {
+	for name, want := range map[string]bool{
+		"manifest.json.gz": true, "manifest.json": true, "manifest.encrypted.json.gz": true, "manifest.encrypted.json": true,
+		"manifest.partial.json.gz": false, "files/manifest.json": false, "shard-0/chunk-0.tar.zst": false,
+	} {
+		if got := isFinalManifestName(name); got != want {
+			t.Errorf("isFinalManifestName(%q) = %v, want %v", name, got, want)
+		}
 	}
 }
