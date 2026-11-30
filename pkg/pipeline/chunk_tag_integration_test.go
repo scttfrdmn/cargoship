@@ -75,6 +75,13 @@ func assertChunkTags(t *testing.T, client *s3.Client, bucket, prefix string) (da
 
 func tagTestEnv(t *testing.T) (bucket, region string, cfg aws.Config) {
 	t.Helper()
+	// These tests read and write object tags (GetObjectTagging/PutObjectTagging),
+	// which the real-AWS CI role is not granted: on the v0.44.0 tag run every one
+	// failed with 403 AccessDenied. Tagging is opt-in (--tag-chunks) and needs no
+	// permission by default, so the emulator lane is where this is verified.
+	if substrateURL == "" {
+		t.Skip("needs the emulator: reads object tags, which the real-AWS CI role is not granted (s3:GetObjectTagging)")
+	}
 	bucket = os.Getenv("CARGOSHIP_TEST_BUCKET")
 	if bucket == "" {
 		bucket = "cargoship-pipeline-test"
