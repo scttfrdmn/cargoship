@@ -95,7 +95,7 @@ func ComputeDelta(localFiles []FileInfo, previousManifest *Manifest, opts *SyncO
 		for _, file := range previousManifest.Files {
 			// Key by the source-relative path so it matches ScanLocalFiles output;
 			// FileEntry.Path is stored as the full (source-prefixed) walked path (#624).
-			manifestFiles[RelativeToSource(previousManifest.SourcePath, file.Path)] = file
+			manifestFiles[deltaKey(RelativeToSource(previousManifest.SourcePath, file.Path))] = file
 		}
 	}
 
@@ -115,7 +115,8 @@ func ComputeDelta(localFiles []FileInfo, previousManifest *Manifest, opts *SyncO
 			continue
 		}
 
-		manifestFile, existsInManifest := manifestFiles[localFile.Path]
+		key := deltaKey(localFile.Path)
+		manifestFile, existsInManifest := manifestFiles[key]
 
 		if !existsInManifest {
 			// New file - doesn't exist in previous manifest
@@ -131,7 +132,7 @@ func ComputeDelta(localFiles []FileInfo, previousManifest *Manifest, opts *SyncO
 			}
 
 			// Mark as seen
-			delete(manifestFiles, localFile.Path)
+			delete(manifestFiles, key)
 		}
 	}
 
@@ -145,6 +146,16 @@ func ComputeDelta(localFiles []FileInfo, previousManifest *Manifest, opts *SyncO
 	}
 
 	return result, nil
+}
+
+// deltaKey is the form ComputeDelta matches a path in: slash-separated. The
+// previous manifest's side comes from RelativeToSource, in slash form; the local
+// scan's from filepath.Rel, in OS separators. Matching them raw made every file
+// below the top level New on every Windows sync (a full re-upload) and, with
+// --track-deletes, Deleted too (#1004). The delta still reports the OS form,
+// which is what the pipeline's include filter compares against.
+func deltaKey(p string) string {
+	return filepath.ToSlash(p)
 }
 
 // hasChanged determines if a local file has changed compared to manifest entry
@@ -172,14 +183,18 @@ func hasChanged(local FileInfo, manifest FileEntry, opts *SyncOptions) bool {
 
 // sameModTime reports whether a local modification time matches a recorded one.
 // Besides exact equality, it accepts the recorded time truncated to a coarser
-// filesystem's precision (1µs, 1s, or FAT's 2s). Restoring onto such a filesystem
-// rounds the time down, and that must not make every restored file look changed.
-// An older copy almost never lands exactly on that truncation.
+// filesystem's precision (NTFS's 100 ns, 1µs, 1s, or FAT's 2s). Restoring onto
+// such a filesystem rounds the time down, and that must not make every restored
+// file look changed. An older copy almost never lands exactly on that truncation.
+//
+// #1004: 100 ns was missing, so a tree recorded with nanosecond times on Linux or
+// macOS and restored onto NTFS read as changed in every file and was re-uploaded
+// in full by the next sync.
 func sameModTime(local, recorded time.Time) bool {
 	if local.Equal(recorded) {
 		return true
 	}
-	for _, d := range []time.Duration{time.Microsecond, time.Second, 2 * time.Second} {
+	for _, d := range []time.Duration{ntfsTimePrecision, time.Microsecond, time.Second, 2 * time.Second} {
 		if local.Equal(recorded.Truncate(d)) {
 			return true
 		}
