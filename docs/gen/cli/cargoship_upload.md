@@ -53,7 +53,7 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
 ### Options
 
 ```
-      --auto-tier                        Enable automatic storage tier selection based on file access time
+      --auto-tier                        Store each chunk (each file, in direct mode) in a class chosen from its files' last access: STANDARD, STANDARD_IA, GLACIER or DEEP_ARCHIVE. Asks for confirmation unless --yes or --tier-max STANDARD_IA
   -b, --bucket string                    S3 bucket name (or use s3:// URL in DESTINATION)
       --check-access                     Report the target bucket's access-control posture before uploading (see the 'access-check' command)
       --compression-level int            Fixed zstd compression level (1-22), overriding per-chunk content-aware selection. Unset = content-aware (default 3)
@@ -99,7 +99,7 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
                                            youngest-file: Conservative strategy - assigns tier based on youngest file per chunk (default)
                                            tier-aware:    Optimal cost - groups files by tier before chunking (30-60% savings)
 
-                                         ⚠️  WARNING: tier-aware uses GLACIER/DEEP_ARCHIVE with cost implications:
+                                         ⚠️  WARNING: --auto-tier, with either strategy, can store GLACIER/DEEP_ARCHIVE objects; tier-aware puts more data there:
                                            • GLACIER: 90-day minimum storage ($0.004/GB-month, $0.01/GB retrieval, 3-5hr access)
                                            • DEEP_ARCHIVE: 180-day minimum ($0.00099/GB-month, $0.02/GB retrieval, 12hr access)
                                            • Early deletion penalties apply if removed before minimum duration

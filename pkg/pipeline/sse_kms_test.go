@@ -49,7 +49,8 @@ func TestDirectUploader_AppliesKMSKeyAndStorageClass(t *testing.T) {
 				Workers: 1, MaxRetries: 1, SSEKMSKeyID: tc.key, StorageClass: tc.class, WorkerPool: pool,
 			}, make(chan *Job), make(chan *Job))
 			require.NoError(t, err)
-			require.NoError(t, stage.uploadFile(context.Background(), chunking.File{Path: path, Size: 4}))
+			file := chunking.File{Path: path, Size: 4}
+			require.NoError(t, stage.uploadFile(context.Background(), file, stage.fileStorageClass("", file)))
 
 			require.NotNil(t, client.last)
 			assert.Equal(t, tc.wantSSE, client.last.ServerSideEncryption)
