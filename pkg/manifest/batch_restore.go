@@ -1058,8 +1058,7 @@ func (se *SelectiveExtractor) objectReader(ctx context.Context, s3Key string, st
 // openChunkStream opens the object at s3Key and returns its body and reported
 // size (-1 when unreported).
 //
-// CSH-SEC-003: the read is bounded to the manifest's declared object size (a
-// finite fallback when undeclared). #905: an object SHORTER than the manifest's
+// CSH-SEC-003: the read is bounded as readLimit says. #905: an object SHORTER than the manifest's
 // trusted size is refused too: a truncated or empty object (e.g. an upload
 // retry that re-sent a drained stream, #901) otherwise decodes to fewer
 // entries than the manifest promises. A reported size outside those bounds is
@@ -1075,7 +1074,7 @@ func (se *SelectiveExtractor) openChunkStream(ctx context.Context, s3Key string)
 		return nil, 0, fmt.Errorf("S3 GetObject %q: %w", s3Key, err)
 	}
 	what := "chunk object " + s3Key
-	limit := objectReadLimit(se.expectedObjectBytes(s3Key))
+	limit := se.readLimit(s3Key, out.ContentLength)
 	if err := checkContentLength(out.ContentLength, limit, what); err != nil {
 		_ = out.Body.Close()
 		return nil, 0, err
@@ -1298,6 +1297,34 @@ func (se *SelectiveExtractor) BatchRestoreByCommit(ctx context.Context, commit, 
 	return se.BatchRestore(ctx, paths, destDir)
 }
 
+// readLimit returns the byte cap for reading the object at s3Key (CSH-SEC-003),
+// given the size the server reports for it (nil when unreported).
+//
+// A size the manifest vouches for bounds the read, plus objectSizeSlack: a
+// chunk's trusted size (trustedChunkSize), or a direct object's file size. A
+// chunk whose recorded size is only an estimate is bounded by the object's
+// reported size instead, within MaxObjectBytes. #976: before #445 (v0.24.0) a
+// chunk's CompressedSize was the uncompressed-content estimate, and a plain
+// .tar chunk of many small files is larger than that by its headers and
+// padding, 512 bytes and more a file, so its restore was refused as over the
+// limit. Whether a chunk's size is trusted depends on the version that wrote
+// the chunk, not the manifest it is read through (#971, #1101).
+func (se *SelectiveExtractor) readLimit(s3Key string, reported *int64) int64 {
+	for i := range se.manifest.Chunks {
+		if se.manifest.Chunks[i].S3Key != s3Key {
+			continue
+		}
+		if want := se.trustedChunkSize(s3Key); want > 0 {
+			return objectReadLimit(want)
+		}
+		if reported != nil && *reported >= 0 && *reported <= MaxObjectBytes {
+			return *reported
+		}
+		return MaxObjectBytes
+	}
+	return objectReadLimit(se.expectedObjectBytes(s3Key))
+}
+
 // expectedObjectBytes returns the size the manifest declares for the object at
 // s3Key — a chunk's CompressedSize, else a direct-upload file's Size — or 0 when
 // the manifest declares no size for it. Used to bound restore reads
@@ -1407,9 +1434,10 @@ func (se *SelectiveExtractor) downloadChunkRange(ctx context.Context, s3Key stri
 	}
 	defer func() { _ = out.Body.Close() }()
 	// CSH-SEC-003: a backend that ignores the Range returns the whole object, so
-	// bound by the chunk's declared size (which covers both the honored range and
-	// the whole-object fallback), with a finite fallback when undeclared.
-	limit := objectReadLimit(se.expectedObjectBytes(s3Key))
+	// bound by the chunk's size (which covers both the honored range and the
+	// whole-object fallback). A ranged response reports the range's length, not
+	// the object's, so it is not passed as the object's size.
+	limit := se.readLimit(s3Key, nil)
 	if err := checkContentLength(out.ContentLength, limit, "chunk object "+s3Key); err != nil {
 		return nil, false, err
 	}

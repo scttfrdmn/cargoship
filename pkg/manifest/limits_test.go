@@ -80,13 +80,15 @@ func readObject(se *SelectiveExtractor, key string) ([]byte, error) {
 }
 
 // TestDownloadChunk_RejectsOversizedObject is the CSH-SEC-003 regression: a chunk
-// object whose reported size exceeds the manifest's declared CompressedSize (plus
-// slack) is refused before its bytes are allocated.
+// object whose reported size exceeds the manifest's trusted CompressedSize (plus
+// slack) is refused before its bytes are allocated. The checksum is what makes
+// the size trusted (trustedChunkSize); an untrusted one gives way to the
+// object's own size (#976, TestReadLimit).
 func TestDownloadChunk_RejectsOversizedObject(t *testing.T) {
 	big := int64(5 << 20) // 5 MiB reported, well over declared 10 bytes + 1 MiB slack
 	m := &Manifest{
 		Version: ManifestVersion, Bucket: "b",
-		Chunks: []ChunkEntry{{ID: 0, S3Key: "chunk-0.tar.zst", CompressedSize: 10}},
+		Chunks: []ChunkEntry{{ID: 0, S3Key: "chunk-0.tar.zst", CompressedSize: 10, Checksum: "recorded"}},
 	}
 	se := NewSelectiveExtractor(m, &clMock{body: []byte("tiny"), contentLength: &big}, 0)
 
