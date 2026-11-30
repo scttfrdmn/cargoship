@@ -379,6 +379,10 @@ func (e *UnreadablePathsError) Error() string {
 // FindLatestManifestForSource finds the most recent manifest for a given source path from S3 (Issue #148)
 // This searches through all manifests in the bucket/prefix and returns the most recent one
 // that matches the source path. Returns nil if no matching manifest is found.
+//
+// #992: a manifest that is listed but can't be read is an error (see
+// ListAllManifests), never "not found". It could be this source's newest version, so
+// answering without it would make sync diff against an older one, or start over.
 func FindLatestManifestForSource(ctx context.Context, s3Client *s3.Client, bucket, prefix, sourcePath string) (*Manifest, error) {
 	// Get absolute path for consistent comparison
 	absSourcePath, err := filepath.Abs(sourcePath)
@@ -422,11 +426,59 @@ func FindLatestManifestForSource(ctx context.Context, s3Client *s3.Client, bucke
 	return latest, nil
 }
 
+// UnreadableManifest is a listed upload whose manifest exists but couldn't be read.
+type UnreadableManifest struct {
+	UploadID string
+	Err      error
+}
+
+// UnreadableManifestsError reports manifests that ListAllManifests listed but
+// couldn't read: a 403, a KMS denial, throttling, a corrupt object, or one over
+// the size and count limits (#992, #1035). It unwraps to each underlying error.
+type UnreadableManifestsError struct {
+	Bucket     string
+	ListPrefix string
+	Manifests  []UnreadableManifest
+}
+
+func (e *UnreadableManifestsError) Error() string {
+	const show = 5
+	parts := make([]string, 0, show+1)
+	for i, u := range e.Manifests {
+		if i == show {
+			parts = append(parts, fmt.Sprintf("and %d more", len(e.Manifests)-show))
+			break
+		}
+		parts = append(parts, fmt.Sprintf("%s (%v)", u.UploadID, u.Err))
+	}
+	return fmt.Sprintf("%d manifest(s) under s3://%s/%s exist but could not be read: %s",
+		len(e.Manifests), e.Bucket, e.ListPrefix, strings.Join(parts, "; "))
+}
+
+// Unwrap returns the underlying read errors, so errors.As sees an AccessDenied
+// or a NoSuchKey inside.
+func (e *UnreadableManifestsError) Unwrap() []error {
+	errs := make([]error, 0, len(e.Manifests))
+	for _, u := range e.Manifests {
+		errs = append(errs, u.Err)
+	}
+	return errs
+}
+
 // ListAllManifests lists and parses every completed-upload manifest under
 // s3://bucket/<prefix>/uploads/. Exported for the dashboard's completed-uploads
 // inventory (#449); also used internally by FindLatestManifestForSource.
+//
+// A manifest that is listed but can't be read makes it return an
+// *UnreadableManifestsError, along with the manifests it could read (#992). It
+// used to skip them silently, so an unreadable newest version was simply missing:
+// sync then diffed against an older version, or re-uploaded everything as a new
+// chain. A manifest deleted between the list and the read is skipped, since it
+// is genuinely gone.
 func ListAllManifests(ctx context.Context, s3Client *s3.Client, bucket, prefix string) ([]*Manifest, error) {
 	var manifests []*Manifest
+	var unreadable []UnreadableManifest
+	seen := make(map[string]bool)
 
 	// List all objects under prefix/uploads/
 	listPrefix := prefix
@@ -475,11 +527,19 @@ func ListAllManifests(ctx context.Context, s3Client *s3.Client, bucket, prefix s
 			}
 
 			uploadID := parts[uploadIDIdx]
+			// An upload with both manifest.json.gz and manifest.json is one upload.
+			if seen[uploadID] {
+				continue
+			}
+			seen[uploadID] = true
 
 			// Download and parse the manifest
 			manifest, err := DownloadFromS3(ctx, s3Client, bucket, prefix, uploadID)
 			if err != nil {
-				// Skip manifests that fail to download or parse
+				if isNotFound(err) {
+					continue // deleted since the list
+				}
+				unreadable = append(unreadable, UnreadableManifest{UploadID: uploadID, Err: err})
 				continue
 			}
 
@@ -487,6 +547,9 @@ func ListAllManifests(ctx context.Context, s3Client *s3.Client, bucket, prefix s
 		}
 	}
 
+	if len(unreadable) > 0 {
+		return manifests, &UnreadableManifestsError{Bucket: bucket, ListPrefix: listPrefix, Manifests: unreadable}
+	}
 	return manifests, nil
 }
 

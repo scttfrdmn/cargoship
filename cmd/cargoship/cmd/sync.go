@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,6 +46,9 @@ The sync command provides efficient incremental backups by:
 
 First sync uploads everything (like 'upload' command).
 Subsequent syncs only upload changed files, saving time and bandwidth.
+If a previous manifest exists but can't be read (access denied, throttling,
+a corrupt manifest, a broken version chain), sync fails without uploading;
+use --force for a deliberate full re-upload.
 
 Change detection compares SIZE and MODIFICATION TIME against the previous
 manifest. Content is not hashed, so an edit that preserves both size and mtime is
@@ -150,17 +154,21 @@ Examples:
 				return manifest.DownloadFromS3(fctx, s3Client, bucket, prefix, id)
 			}
 			if !force {
-				previousManifest, err = downloadLatestManifest(ctx, s3Client, bucket, prefix, absPath)
-				if err == nil {
-					previousManifest, err = manifest.ResolveEffective(ctx, previousManifest, syncDatasetFetch)
-				}
-				if err != nil {
-					// No previous manifest found - this is the first sync
+				previousManifest, err = resolveSyncPredecessor(ctx, s3Client, bucket, prefix, absPath, syncDatasetFetch)
+				switch {
+				case errors.Is(err, errNoPreviousManifest):
+					// S3 was read and holds nothing for this source: the first sync.
 					if !quiet {
 						fmt.Println("📝 No previous manifest found - performing full sync")
 					}
 					syncType = manifest.SyncTypeFull
-				} else {
+				case err != nil:
+					// #992: any other failure used to fall into the branch above and
+					// re-upload everything as a new chain, every run, for a 403, a KMS
+					// denial, throttling, an archived or corrupt manifest, or a broken
+					// chain.
+					return previousManifestReadError(bucket, prefix, err)
+				default:
 					if !quiet {
 						fmt.Printf("✅ Found previous manifest: %s (%d files, %s)\n",
 							previousManifest.UploadID,
@@ -431,8 +439,14 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	}
 }
 
+// errNoPreviousManifest means S3 was read and holds no manifest for the source.
+// It is the only outcome that makes a sync a first, full sync (#992).
+var errNoPreviousManifest = errors.New("no previous manifest for this source")
+
 // downloadLatestManifest attempts to download the latest manifest for a source path (Issue #148)
-// Uses the new FindLatestManifestForSource function to search all manifests
+// Uses the new FindLatestManifestForSource function to search all manifests.
+// It returns errNoPreviousManifest when none exists; any other error means the
+// previous state couldn't be read.
 func downloadLatestManifest(ctx context.Context, s3Client *s3.Client, bucket, prefix, sourcePath string) (*manifest.Manifest, error) {
 	// Use FindLatestManifestForSource to search through all manifests
 	m, err := manifest.FindLatestManifestForSource(ctx, s3Client, bucket, prefix, sourcePath)
@@ -441,10 +455,37 @@ func downloadLatestManifest(ctx context.Context, s3Client *s3.Client, bucket, pr
 	}
 
 	if m == nil {
-		return nil, fmt.Errorf("no manifest found for source path: %s", sourcePath)
+		return nil, fmt.Errorf("%w: %s", errNoPreviousManifest, sourcePath)
 	}
 
 	return m, nil
+}
+
+// resolveSyncPredecessor returns the dataset a sync diffs against: the newest
+// manifest for sourcePath, resolved through its version chain (#691). It returns
+// errNoPreviousManifest when nothing is stored yet. A chain that can't be
+// resolved is an error of its own, never errNoPreviousManifest, even when the
+// missing ancestor reads as NoSuchKey.
+func resolveSyncPredecessor(ctx context.Context, s3Client *s3.Client, bucket, prefix, sourcePath string,
+	fetch manifest.ChainFetcher) (*manifest.Manifest, error) {
+	latest, err := downloadLatestManifest(ctx, s3Client, bucket, prefix, sourcePath)
+	if err != nil {
+		return nil, err
+	}
+	eff, err := manifest.ResolveEffective(ctx, latest, fetch)
+	if err != nil {
+		return nil, fmt.Errorf("resolve the version chain of upload %s: %w", latest.UploadID, err)
+	}
+	return eff, nil
+}
+
+// previousManifestReadError is the error sync fails with when the previous state
+// exists but can't be read (#992).
+func previousManifestReadError(bucket, prefix string, err error) error {
+	return fmt.Errorf("cannot read the previous sync state under s3://%s/%s: %w. "+
+		"Refusing to treat it as a first sync: that would re-upload everything as a new chain and hide the problem. "+
+		"Fix the access or the damaged manifest, or rerun with --force to upload everything as a new full version",
+		bucket, prefix, err)
 }
 
 // syncResultError turns a pipeline run that returned no error but did not succeed
