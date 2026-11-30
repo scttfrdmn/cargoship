@@ -223,7 +223,7 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 					// Without the KMS settings an encrypted partial is invisible here,
 					// and the resume would restart the upload in plaintext under the
 					// same ID.
-					encKey := fmt.Sprintf("%s/uploads/%s/%s", config.S3Prefix, config.ResumeUploadID, manifest.PartialEncryptedManifestFileNameGZ)
+					encKey := manifest.UploadKey(config.S3Prefix, config.ResumeUploadID, manifest.PartialEncryptedManifestFileNameGZ)
 					if _, herr := config.S3Client.(*s3.Client).HeadObject(ctx, &s3.HeadObjectInput{
 						Bucket: aws.String(config.S3Bucket), Key: aws.String(encKey),
 					}); herr == nil {
@@ -494,11 +494,10 @@ func (p *Pipeline) shouldUseDirectUpload(fileCount int64, totalSize int64) bool 
 // (#904). An error other than not-found also stops the resume, since it means the
 // check could not rule out overwriting a completed upload.
 func refuseCompletedResume(ctx context.Context, client headObjectAPI, bucket, prefix, uploadID string) error {
-	for _, name := range []string{
-		manifest.ManifestFileNameGZ, manifest.ManifestFileName,
-		"manifest.encrypted.json.gz", "manifest.encrypted.json",
-	} {
-		key := fmt.Sprintf("%s/uploads/%s/%s", prefix, uploadID, name)
+	// #1012: every location a final manifest may have, current and legacy. The
+	// keys were built from the prefix as given, so at a bucket root this checked
+	// "/uploads/<id>/…" and missed a manifest at "uploads/<id>/…".
+	for _, key := range manifest.ManifestObjectKeys(prefix, uploadID) {
 		_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
 		if err == nil {
 			return fmt.Errorf("upload %s already completed (s3://%s/%s exists); refusing to resume it, "+
@@ -1076,8 +1075,8 @@ func (p *Pipeline) uploadManifest(ctx context.Context) error {
 			return fmt.Errorf("failed to upload encrypted manifest: %w", err)
 		}
 
-		fmt.Printf("✅ Encrypted manifest uploaded: s3://%s/%s/uploads/%s/manifest.encrypted.json.gz (%d files, %d chunks)\n",
-			p.config.S3Bucket, p.config.S3Prefix, p.config.UploadID, len(manifestData.Files), len(manifestData.Chunks))
+		fmt.Printf("✅ Encrypted manifest uploaded: s3://%s/%s (%d files, %d chunks)\n", p.config.S3Bucket,
+			manifest.UploadKey(p.config.S3Prefix, p.config.UploadID, manifest.EncryptedManifestFileNameGZ), len(manifestData.Files), len(manifestData.Chunks))
 	} else {
 		// Regular upload without encryption
 		err := manifestData.UploadToS3(ctx, s3Client, true)
@@ -1085,8 +1084,8 @@ func (p *Pipeline) uploadManifest(ctx context.Context) error {
 			return fmt.Errorf("failed to upload manifest: %w", err)
 		}
 
-		fmt.Printf("✅ Manifest uploaded: s3://%s/%s/uploads/%s/manifest.json.gz (%d files, %d chunks)\n",
-			p.config.S3Bucket, p.config.S3Prefix, p.config.UploadID, len(manifestData.Files), len(manifestData.Chunks))
+		fmt.Printf("✅ Manifest uploaded: s3://%s/%s (%d files, %d chunks)\n", p.config.S3Bucket,
+			manifest.UploadKey(p.config.S3Prefix, p.config.UploadID, manifest.ManifestFileNameGZ), len(manifestData.Files), len(manifestData.Chunks))
 	}
 
 	// Delete partial manifest after successful upload (Issue #157)
@@ -1103,10 +1102,12 @@ func (p *Pipeline) uploadManifest(ctx context.Context) error {
 // one last partial-manifest snapshot so resume starts from the latest state rather than
 // the last periodic save, and it leaves the local state file alone. With
 // CleanupOnFailure the uploaded chunks and the partial manifest are deleted next
-// anyway, so the snapshot is skipped.
+// anyway, so the snapshot is skipped. A resumed run is the exception: its cleanup
+// keeps the recorded chunks and the partial manifest (#1009), so the snapshot is
+// what records this run's chunks alongside the earlier runs'.
 func (p *Pipeline) keepResumeState(ctx context.Context) {
 	fmt.Println("Upload incomplete: the final manifest was not written, so the next run uploads the failed files again")
-	if !p.config.EnablePartialManifest || p.config.CleanupOnFailure {
+	if !p.config.EnablePartialManifest || (p.config.CleanupOnFailure && !p.resumeKeepsRecorded()) {
 		return
 	}
 	if err := p.savePartialManifest(ctx); err != nil {
@@ -1145,29 +1146,35 @@ func (p *Pipeline) savePartialManifest(ctx context.Context) error {
 
 	builder := p.manifestBuilder.(*manifest.Builder)
 
-	// Build current manifest state (non-finalized)
-	p.manifestMu.Lock()
-	manifestData := builder.Build()
-	p.manifestMu.Unlock()
-
 	// Skip if no chunks yet
-	if len(manifestData.Chunks) == 0 {
+	if builder.ChunkCount() == 0 {
 		return nil
 	}
 
-	// Serialize to JSON and compress with gzip. #913: an --encrypt-manifest
-	// upload's partial manifest is encrypted too; it used to be written in
-	// plaintext, leaving the full file list readable for an interrupted upload.
+	// Serialize the current (non-finalized) state. #1008: under the builder's
+	// lock, and under manifestMu so a chunk's records are all in or all out. This
+	// serialised builder.Build()'s result after the lock was released, while the
+	// uploaders kept appending to it: a data race that could save a torn resume
+	// snapshot or crash on a torn slice.
+	p.manifestMu.Lock()
+	snap, err := builder.SnapshotJSON()
+	p.manifestMu.Unlock()
+	if err != nil {
+		return fmt.Errorf("failed to serialize partial manifest: %w", err)
+	}
+
+	// Compress with gzip. #913: an --encrypt-manifest upload's partial manifest
+	// is encrypted too; it used to be written in plaintext, leaving the full file
+	// list readable for an interrupted upload.
 	var manifestBytes []byte
-	var err error
 	if p.config.EncryptManifest {
 		kmsClient, kerr := p.manifestKMS()
 		if kerr != nil {
 			return kerr
 		}
-		manifestBytes, err = manifestData.EncryptedPartialBytes(ctx, kmsClient, p.config.KMSKeyID)
+		manifestBytes, err = snap.Encrypted(ctx, kmsClient, p.config.KMSKeyID)
 	} else {
-		manifestBytes, err = manifestData.ToJSONCompressed()
+		manifestBytes, err = snap.Compressed()
 	}
 	if err != nil {
 		return fmt.Errorf("failed to serialize partial manifest: %w", err)
@@ -1191,8 +1198,8 @@ func (p *Pipeline) savePartialManifest(ctx context.Context) error {
 		Metadata: map[string]string{
 			"cargoship-manifest-version": "1.0-partial",
 			"cargoship-upload-id":        p.config.UploadID,
-			"cargoship-file-count":       fmt.Sprintf("%d", len(manifestData.Files)),
-			"cargoship-chunk-count":      fmt.Sprintf("%d", len(manifestData.Chunks)),
+			"cargoship-file-count":       fmt.Sprintf("%d", snap.Files),
+			"cargoship-chunk-count":      fmt.Sprintf("%d", snap.Chunks),
 			"cargoship-last-updated":     time.Now().Format(time.RFC3339),
 		},
 	}
@@ -1304,11 +1311,13 @@ func (p *Pipeline) deletePartialManifest(ctx context.Context) {
 // encrypted partial, and also cleans up a plaintext one left by a run before
 // #913, which exposed the file list.
 func (p *Pipeline) partialManifestKeys() []string {
-	base := fmt.Sprintf("%s/uploads/%s/", p.config.S3Prefix, p.config.UploadID)
+	// #1012: the normalized key, where readers look first ("uploads/<id>/…" at a
+	// bucket root, never "/uploads/<id>/…").
+	key := func(name string) string { return manifest.UploadKey(p.config.S3Prefix, p.config.UploadID, name) }
 	if p.config.EncryptManifest {
-		return []string{base + manifest.PartialEncryptedManifestFileNameGZ, base + manifest.PartialManifestFileNameGZ}
+		return []string{key(manifest.PartialEncryptedManifestFileNameGZ), key(manifest.PartialManifestFileNameGZ)}
 	}
-	return []string{base + manifest.PartialManifestFileNameGZ}
+	return []string{key(manifest.PartialManifestFileNameGZ)}
 }
 
 // manifestKMS returns the KMS client and checks the key that --encrypt-manifest
@@ -1497,6 +1506,30 @@ func (p *Pipeline) trackUploadedKey(s3Key string) {
 	p.uploadedKeys = append(p.uploadedKeys, s3Key)
 }
 
+// resumeKeepsRecorded reports whether this run resumed a saved upload, whose
+// partial manifest records chunks that earlier runs stored (#1009).
+func (p *Pipeline) resumeKeepsRecorded() bool {
+	return p.config.ResumeMode && p.manifestBuilder != nil
+}
+
+// recordedChunkKeys returns the prefix-relative keys of the chunks the manifest
+// records. It is called once the stages have finished, so nothing still writes to
+// the builder.
+func (p *Pipeline) recordedChunkKeys() map[string]bool {
+	builder, ok := p.manifestBuilder.(*manifest.Builder)
+	if !ok {
+		return nil
+	}
+	p.manifestMu.Lock()
+	defer p.manifestMu.Unlock()
+	chunks := builder.Build().Chunks
+	keys := make(map[string]bool, len(chunks))
+	for _, c := range chunks {
+		keys[c.S3Key] = true
+	}
+	return keys
+}
+
 // cleanupPartialUpload deletes uploaded chunks and partial manifest on failure (Issue #158)
 func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 	if !p.config.CleanupOnFailure || !p.config.UseRealS3 {
@@ -1509,11 +1542,31 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 	// missed every chunk of an upload under a prefix (while reporting them
 	// deleted) and could delete an unrelated object at the bucket root.
 	p.uploadedKeysMu.Lock()
-	keys := make([]string, 0, len(p.uploadedKeys)+1)
-	for _, k := range p.uploadedKeys {
+	tracked := append([]string(nil), p.uploadedKeys...)
+	p.uploadedKeysMu.Unlock()
+
+	// #1009: a resumed run keeps every chunk the manifest records and the partial
+	// manifest itself. That manifest is the only record of the chunks the earlier
+	// runs stored; deleting it orphaned them (billed, unreferenced) and threw the
+	// progress away. keepResumeState has just re-saved it with this run's chunks
+	// too, so only an object this run stored and nothing records is deleted.
+	resumed := p.resumeKeepsRecorded()
+	var recorded map[string]bool
+	if resumed {
+		recorded = p.recordedChunkKeys()
+	}
+	keys := make([]string, 0, len(tracked)+1)
+	kept := 0
+	for _, k := range tracked {
+		if recorded[k] {
+			kept++
+			continue
+		}
 		keys = append(keys, objectKeyFor(p.config.S3Prefix, k))
 	}
-	p.uploadedKeysMu.Unlock()
+	if kept > 0 {
+		fmt.Printf("\nKeeping the %d chunks this resumed run stored: the partial manifest records them for the next --resume\n", kept)
+	}
 
 	if len(keys) == 0 {
 		return nil
@@ -1522,7 +1575,9 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 	fmt.Printf("\n🧹 Cleaning up %d partial chunks...\n", len(keys))
 
 	// Add partial manifest to cleanup list
-	keys = append(keys, p.partialManifestKeys()...)
+	if !resumed {
+		keys = append(keys, p.partialManifestKeys()...)
+	}
 
 	// DeleteObjects supports up to 1000 keys per request
 	var deletedCount int

@@ -1163,14 +1163,18 @@ func (se *SelectiveExtractor) expectedObjectBytes(s3Key string) int64 {
 //
 // Direct-upload objects are not covered here; writeDirectFiles checks their size
 // against FileEntry.Size, under verification so --no-verify keeps its meaning.
+//
+// #971: the version is the one that wrote the chunk, not the manifest's. A
+// merged chain carries the newest manifest's Version, and judging an old root's
+// chunk by it trusted that chunk's 12 MiB estimate and failed the restore.
 func (se *SelectiveExtractor) trustedChunkSize(s3Key string) int64 {
-	if !manifestAtLeast(se.manifest.Version, 2, 1) {
-		return 0
-	}
 	for i := range se.manifest.Chunks {
 		c := &se.manifest.Chunks[i]
 		if c.S3Key != s3Key {
 			continue
+		}
+		if !manifestAtLeast(c.WriterVersion(se.manifest.Version), 2, 1) {
+			return 0
 		}
 		if c.Checksum == "" && len(c.Frames) == 0 {
 			return 0
