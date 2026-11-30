@@ -130,8 +130,8 @@ then inspect and restore by stage.
 
 ### Step 1 — Upload with `--dvc-auto`
 
-Run from a directory containing a `dvc.yaml`. CargoShip discovers the stages and
-tags each file entry with the stage that produced it:
+Upload a directory with a `dvc.yaml` at its top. CargoShip discovers the stages
+and tags each file entry with the stage that produced it:
 
 ```bash
 cargoship upload ./ml-project s3://ml-datasets/project-x/ \
@@ -140,7 +140,8 @@ cargoship upload ./ml-project s3://ml-datasets/project-x/ \
   --project project-x
 ```
 
-- `--dvc-auto` reads `dvc.yaml` and annotates each file with its stage name.
+- `--dvc-auto` reads that `dvc.yaml` and annotates each file under a stage's
+  `outs` (paths relative to the uploaded directory) with the stage's name.
 - `--git-metadata` embeds the commit/branch/tag/remote in the manifest, so the
   archive records exactly which code revision produced the data.
 

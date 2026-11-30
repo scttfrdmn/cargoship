@@ -5,6 +5,7 @@ import (
 	"crypto/md5" //nolint:gosec // MD5 used only as a content fingerprint, not for security
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -314,10 +315,19 @@ func BuildFileStageIndex(repoPath string) (map[string]string, error) {
 // path falls under a stage output discovered in dvc.yaml at repoPath.
 // Files not matching any stage output are left unchanged.
 // Index-build failures are silently ignored (graceful degradation).
+//
+// #1085: the outs in dvc.yaml are relative to repoPath, while an upload records
+// each entry at its absolute walked path, so an entry is matched by its path
+// relative to repoPath (an entry recorded relative is matched as it is).
+// Comparing the two directly matched nothing, and --dvc-auto annotated no file.
 func AnnotateFilesWithDVCStages(files []FileEntry, repoPath string) {
 	index, err := BuildFileStageIndex(repoPath)
 	if err != nil || len(index) == 0 {
 		return
+	}
+	root, err := filepath.Abs(filepath.Clean(repoPath))
+	if err != nil {
+		root = repoPath
 	}
 
 	// Collect sorted keys so deterministic first-match wins when multiple
@@ -330,16 +340,17 @@ func AnnotateFilesWithDVCStages(files []FileEntry, repoPath string) {
 
 	for i := range files {
 		f := &files[i]
+		rel := filepath.ToSlash(RelativeToSource(root, f.Path))
 		for _, key := range keys {
 			stageName := index[key]
 			var matched bool
 			if strings.HasSuffix(key, "/") {
 				// Directory output: prefix match.
-				dirPath := key[:len(key)-1]
-				matched = f.Path == dirPath || strings.HasPrefix(f.Path, dirPath+"/")
+				dirPath := path.Clean(key[:len(key)-1])
+				matched = rel == dirPath || strings.HasPrefix(rel, dirPath+"/")
 			} else {
 				// File output: exact match.
-				matched = f.Path == key
+				matched = rel == path.Clean(key)
 			}
 			if matched {
 				if f.DVCMetadata == nil {
