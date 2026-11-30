@@ -6,11 +6,12 @@ Delete old versions of a dataset, keeping the newest N (garbage collection)
 
 Reclaim storage by deleting old versions of a dataset, keeping the newest N.
 
-Only objects no kept version still references are removed. The oldest kept
-version is first rewritten self-contained (compaction) so the pruned versions'
-manifests can be removed without breaking it; the original is backed up to a
-".pre-compact.bak" object first, and the rewrite is verified before anything is
-deleted.
+Only objects no kept version still references are removed. Each kept version
+whose parent is pruned (the oldest kept version, or the oldest of each branch
+when the dataset has forked) is first rewritten self-contained (compaction) so
+the pruned versions' manifests can be removed without breaking it; the original
+is backed up to a ".pre-compact.bak" object first, and the rewrite is verified
+before anything is deleted.
 
 WARNING: deletion is IRREVERSIBLE. Use --dry-run to preview. Encrypted-manifest
 datasets and mixed direct/chunked chains are not yet supported.

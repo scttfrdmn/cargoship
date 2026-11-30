@@ -105,6 +105,15 @@ previous manifest and uploads everything, just like a first run:
 cargoship sync ./my-data s3://my-bucket/backups/ --force
 ```
 
+::: warning An unreadable previous manifest fails the sync
+Only a prefix that holds no manifest for the source is a first sync. If a
+previous manifest exists but can't be read (access denied, a KMS denial,
+throttling, an archived or corrupt manifest, or a version chain with a missing
+ancestor), `sync` exits non-zero and uploads nothing. It no longer re-uploads
+everything as a new chain. Fix the cause, or pass `--force` to upload a new full
+version on purpose.
+:::
+
 ## Sharding, compression & storage class
 
 Sync accepts the same tuning knobs as `upload`:

@@ -166,12 +166,14 @@ func (s *s3Store) projectKey(projectID string) string {
 // serves the cached state with an empty token (so a Save against it can only
 // create objects, never overwrite them off stale cache). An object that exists
 // but does not parse is an error wrapping ErrBudgetStoreCorrupt, and is never
-// papered over with the mirror.
+// papered over with the mirror. Nor is a mirror that was never written (#1078):
+// it would load as an empty state, and every budget would silently go
+// unenforced while S3 is down.
 func (s *s3Store) Load() (LedgerState, Token, error) {
 	state, tok, err := s.loadFromS3()
 	if err != nil {
 		if s.mirror != nil && !errors.Is(err, ErrBudgetStoreCorrupt) {
-			if ms, _, mErr := s.mirror.Load(); mErr == nil {
+			if ms, mTok, mErr := s.mirror.Load(); mErr == nil && mTok != localTokenAbsent {
 				return ms, "", nil // empty token: reads OK, writes must re-Load from S3
 			}
 		}
