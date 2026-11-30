@@ -120,9 +120,7 @@ datasets and mixed direct/chunked chains are not yet supported.`,
 				return nil
 			}
 
-			prunableObjs := plan.PrunableObjectKeys()
-			manifestKeys := prunedManifestKeys(prefix, plan)
-			deletionKeys := append(append([]string{}, prunableObjs...), manifestKeys...)
+			deletionKeys := pruneDeletionKeys(prefix, plan)
 
 			_, _ = fmt.Fprintf(out, "Dataset %s: keep %d newest, prune %d older version(s).\n", datasetID, len(plan.Keep), len(plan.Prune))
 			_, _ = fmt.Fprintf(out, "  Keep:  %s\n", versionLabels(plan.Keep))
@@ -130,7 +128,7 @@ datasets and mixed direct/chunked chains are not yet supported.`,
 			for _, id := range plan.CompactIDs {
 				_, _ = fmt.Fprintf(out, "  Compact: upload %s is rewritten self-contained (backup .pre-compact.bak) before its ancestors are removed.\n", id)
 			}
-			_, _ = fmt.Fprintf(out, "  Delete: %d data object(s) + %d pruned manifest(s).\n", len(prunableObjs), len(plan.Prune))
+			_, _ = fmt.Fprintf(out, "  Delete: %d data object(s) + %d pruned manifest(s).\n", len(plan.PrunableObjectKeys()), len(plan.Prune))
 
 			if dryRun {
 				_, _ = fmt.Fprintln(out, "\n🔍 Dry run — nothing deleted.")
@@ -195,6 +193,24 @@ datasets and mixed direct/chunked chains are not yet supported.`,
 // uploads/<id>/<relpath>, so a file named manifest.json sat at the pruned
 // version's uncompressed-manifest key; a kept version that never changed it
 // still reads it from there, and deleting it made that version unrestorable.
+// pruneDeletionKeys is every object a prune of plan deletes: the pruned versions'
+// data objects that no kept version needs, then their manifest objects.
+//
+// #1117: a version a pre-#1012 sync stored under "<prefix>//uploads/…" has its
+// chunks there (restore reads them there, #1113), so each data key's legacy
+// slashed form is deleted too; deleting one that doesn't exist is a no-op. A twin
+// a kept version names is left alone.
+func pruneDeletionKeys(prefix string, plan *manifest.PrunePlan) []string {
+	data := plan.PrunableObjectKeys()
+	keys := append([]string{}, data...)
+	for _, k := range data {
+		if legacy, ok := manifest.LegacySlashedKey(prefix, k); ok && !plan.KeepObjectKeys[legacy] {
+			keys = append(keys, legacy)
+		}
+	}
+	return append(keys, prunedManifestKeys(prefix, plan)...)
+}
+
 func prunedManifestKeys(prefix string, plan *manifest.PrunePlan) []string {
 	var keys []string
 	for _, m := range plan.Prune {

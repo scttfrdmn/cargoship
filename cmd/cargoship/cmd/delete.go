@@ -323,6 +323,14 @@ func uploadObjectKeys(m *manifest.Manifest, readPrefix string) []string {
 	}
 	for i := range m.Chunks {
 		add(m.Chunks[i].S3Key)
+		// #1117: a pre-#1012 sync to "s3://b/p/" stored the chunks at
+		// "p//uploads/…", where restore also reads them (#1113). Delete that
+		// form too, or the chunks are left behind, unreferenced and billed.
+		// Deleting a key that doesn't exist is a no-op.
+		if legacy, ok := manifest.LegacySlashedKey(readPrefix, manifest.ResolveObjectKeyAt(m.Prefix, readPrefix, m.Bucket, m.Chunks[i].S3Key)); ok && !seen[legacy] {
+			seen[legacy] = true
+			keys = append(keys, legacy)
+		}
 	}
 	return keys
 }

@@ -106,3 +106,29 @@ func TestIsFinalManifestName(t *testing.T) {
 		}
 	}
 }
+
+// TestPruneDeletionKeys_LegacySlashedChunks is the prune half of #1117: a
+// version a pre-#1012 sync stored under "ds//uploads/…" has its chunks there, so
+// prune must delete that form too or leave them behind, unreferenced and billed.
+// A twin whose key a kept version needs is never deleted.
+func TestPruneDeletionKeys_LegacySlashedChunks(t *testing.T) {
+	plan := &manifest.PrunePlan{
+		Prune: []*manifest.Manifest{{UploadID: "u1", Prefix: "ds", Chunks: []manifest.ChunkEntry{
+			{S3Key: "uploads/u1/shard-0/chunk-0.tar.zst"}, {S3Key: "uploads/u1/shard-0/chunk-1.tar.zst"},
+		}}},
+		KeepObjectKeys: map[string]bool{"ds//uploads/u1/shard-0/chunk-1.tar.zst": true},
+	}
+	got := pruneDeletionKeys("ds", plan)
+	if !slices.Contains(got, "ds/uploads/u1/shard-0/chunk-0.tar.zst") {
+		t.Errorf("the normalized chunk key is missing: %v", got)
+	}
+	if !slices.Contains(got, "ds//uploads/u1/shard-0/chunk-0.tar.zst") {
+		t.Errorf("the legacy p//uploads chunk key is not deleted (#1117): %v", got)
+	}
+	if slices.Contains(got, "ds//uploads/u1/shard-0/chunk-1.tar.zst") {
+		t.Errorf("a legacy key a kept version needs is deleted: %v", got)
+	}
+	if root := pruneDeletionKeys("", &manifest.PrunePlan{Prune: plan.Prune, KeepObjectKeys: map[string]bool{}}); slices.ContainsFunc(root, func(k string) bool { return strings.HasPrefix(k, "/") && strings.Contains(k, "shard-") }) {
+		t.Errorf("a bucket-root prune invented a legacy chunk key: %v", root)
+	}
+}
