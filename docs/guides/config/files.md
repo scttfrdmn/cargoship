@@ -102,7 +102,9 @@ worth running once after editing before a large batch job.
 cargoship config --edit
 ```
 
-Opens the config file in your default editor (`$EDITOR`).
+Opens the config file in use in your default editor (`$EDITOR`): the one the
+search above finds, or `--file`. With no config anywhere it creates
+`~/.cargoship.yaml` from the example first.
 
 ## Best practices
 

@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -48,8 +47,11 @@ This wizard will help you:
   • Set optimal upload parameters based on your use case
   • Test your configuration
 
-The wizard writes ~/.cargoship.yaml. If that file exists, its current values
-are the defaults, setup asks before changing it (or needs --force), only the
+The wizard writes the config file CargoShip reads: the first of
+~/.cargoship.yaml, ~/.cargoship.yml, ~/.config/cargoship/.cargoship.yaml (or
+.yml) and ./.cargoship.yaml (or .yml), else a new ~/.cargoship.yaml. A symlinked
+config is updated through the link. If the file exists, its current values are
+the defaults, setup asks before changing it (or needs --force), only the
 settings it asks about are updated, and the previous file is kept as .bak.
 
 Examples:
@@ -65,7 +67,7 @@ Examples:
 	}
 
 	cmd.Flags().BoolVar(&setupNonInteractive, "non-interactive", false, "Accept every default without prompting (the existing file's values, if any)")
-	cmd.Flags().StringVar(&setupOutputPath, "output", "", "Custom configuration file path (default: ~/.cargoship.yaml)")
+	cmd.Flags().StringVar(&setupOutputPath, "output", "", "Configuration file to write (default: the config file in use, else ~/.cargoship.yaml)")
 	cmd.Flags().BoolVar(&setupForce, "force", false, "Update an existing configuration file without asking")
 
 	return cmd
@@ -85,13 +87,11 @@ func runSetup(cmd *cobra.Command, args []string) error {
 func runSetupWith(in io.Reader, nonInteractive, force bool, outputPath string) error {
 	slog.Debug("Starting CargoShip setup wizard", "non-interactive", nonInteractive, "output-path", outputPath)
 
-	configPath := outputPath
-	if configPath == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return fmt.Errorf("failed to get home directory: %w", err)
-		}
-		configPath = filepath.Join(home, ".cargoship.yaml")
+	// #982: the config in use (or --output), not always ~/.cargoship.yaml,
+	// which would shadow a ~/.cargoship.yml or ~/.config/cargoship one.
+	configPath, err := cargoshipConfig.WriteTarget(outputPath)
+	if err != nil {
+		return fmt.Errorf("%w: --output: %w", ErrUsage, err)
 	}
 
 	fmt.Println("╔══════════════════════════════════════════════════════════════╗")
