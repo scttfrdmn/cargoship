@@ -150,6 +150,13 @@ func bindCreateKeys(createCmd *cobra.Command) {
 		panic(nerr)
 	}
 
+	// #1044: registered on `create keys`, its only reader. It used to be a
+	// persistent flag of `create`, so `create upload` accepted and ignored it.
+	createKeysCmd.PersistentFlags().StringP("destination", "d", "", "Directory to write files in to. Defaults to the current directory")
+	if oerr := createKeysCmd.MarkPersistentFlagDirname("destination"); oerr != nil {
+		panic(oerr)
+	}
+
 	createKeysCmd.PersistentFlags().StringP("email", "e", "", "Email of the key")
 	if eerr := createKeysCmd.RegisterFlagCompletionFunc("email", func(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
 		return nil, cobra.ShellCompDirectiveNoFileComp

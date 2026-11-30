@@ -64,7 +64,6 @@ cargoship create upload SOURCE_DIR... [flags]
 ```
       --allow-public-observability   Permit the pprof/Prometheus endpoints to bind a non-loopback (public) interface; they are unauthenticated, so this exposes them to the network
       --context string               Override execution context (local, repl)
-  -d, --destination string           Directory to write files in to. Defaults to the current directory
       --memory-limit string          Set a memory limit for the run. This will slow things down, but will less likely to OOM in certain situations. Avoid this unless you are having memory issues.
       --pprof                        Enable runtime profiling HTTP endpoint at localhost:6060
       --pprof-addr string            Address for runtime profiling HTTP endpoint (default "localhost:6060")

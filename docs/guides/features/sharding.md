@@ -63,9 +63,9 @@ Pin a specific count when benchmarking or when you know your workload:
 cargoship upload ./my-data s3://my-bucket/archives/ --shard-count 16
 ```
 
-Manual values are honored within the same 4–32 range. Raise it for very large
-datasets on a fast link; there's rarely a reason to lower it below the adaptive
-choice.
+Manual values from 1 to 32 are honored as given; 0 (or no flag) is automatic, and
+anything else is a usage error (exit 2). Raise it for very large datasets on a
+fast link; there's rarely a reason to lower it below the adaptive choice.
 
 ::: tip Leave it on auto
 The adaptive count is tuned to your actual file count, data size, and hardware.

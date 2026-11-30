@@ -20,12 +20,13 @@ cargoship create keys [flags]
 ### Options
 
 ```
-  -b, --bits int        Bit length of the key (default 4096)
-  -e, --email string    Email of the key
-  -h, --help            help for keys
-  -n, --name string     Name of the key
-      --no-passphrase   Generate an UNENCRYPTED private key (not recommended; the file is plaintext key material)
-      --type KeyType    key type (rsa, x25519) (default rsa)
+  -b, --bits int             Bit length of the key (default 4096)
+  -d, --destination string   Directory to write files in to. Defaults to the current directory
+  -e, --email string         Email of the key
+  -h, --help                 help for keys
+  -n, --name string          Name of the key
+      --no-passphrase        Generate an UNENCRYPTED private key (not recommended; the file is plaintext key material)
+      --type KeyType         key type (rsa, x25519) (default rsa)
 ```
 
 ### Options inherited from parent commands
@@ -33,7 +34,6 @@ cargoship create keys [flags]
 ```
       --allow-public-observability   Permit the pprof/Prometheus endpoints to bind a non-loopback (public) interface; they are unauthenticated, so this exposes them to the network
       --context string               Override execution context (local, repl)
-  -d, --destination string           Directory to write files in to. Defaults to the current directory
       --memory-limit string          Set a memory limit for the run. This will slow things down, but will less likely to OOM in certain situations. Avoid this unless you are having memory issues.
       --pprof                        Enable runtime profiling HTTP endpoint at localhost:6060
       --pprof-addr string            Address for runtime profiling HTTP endpoint (default "localhost:6060")

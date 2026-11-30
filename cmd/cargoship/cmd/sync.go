@@ -84,6 +84,12 @@ Examples:
 					"Use --force for a full re-upload when you need certainty")
 			}
 
+			// #1044: the help said 1-100 and nothing checked it. A negative count
+			// panicked building the manifest (makeslice), and 0 silently became 8.
+			if shardCount < 1 || shardCount > 100 {
+				return fmt.Errorf("%w: --shard-count must be 1-100, got %d", ErrUsage, shardCount)
+			}
+
 			ctx := context.Background()
 
 			// Parse arguments
