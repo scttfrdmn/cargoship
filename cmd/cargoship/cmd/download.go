@@ -302,7 +302,9 @@ func parseS3URL(s3URL string) (bucket, prefix string, err error) {
 	bucket = path[:slashIdx]
 	prefix = path[slashIdx+1:]
 
-	return bucket, prefix, nil
+	// #1118: one prefix form, as parseS3Destination returns (#1012). "s3://b//p"
+	// reached the readers and writers as "/p", a different S3 key prefix.
+	return bucket, manifest.NormalizePrefix(prefix), nil
 }
 
 // splitByStorage splits files into those packed in one of m's chunks, grouped
