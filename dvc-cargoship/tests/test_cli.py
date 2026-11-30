@@ -298,18 +298,33 @@ class TestUploadProjectAndTags:
 
     def test_single_tag(self):
         cli = self._cli()
-        cli.upload("/src", "s3://b/p", tags={"dvc_cache": "true"})
+        cli.upload("/src", "s3://b/p", project_id="dvc_cache", tags={"dvc_cache": "true"})
         args = cli.run.call_args[0]
         assert "--tag" in args
         assert "dvc_cache=true" in args
 
     def test_multiple_tags(self):
         cli = self._cli()
-        cli.upload("/src", "s3://b/p", tags={"dvc_cache": "true", "dvc_operation": "push"})
+        cli.upload(
+            "/src",
+            "s3://b/p",
+            project_id="dvc_cache",
+            tags={"dvc_cache": "true", "dvc_operation": "push"},
+        )
         args = cli.run.call_args[0]
         assert args.count("--tag") == 2
         assert "dvc_cache=true" in args
         assert "dvc_operation=push" in args
+
+    def test_no_tag_flags_without_project(self):
+        # Issue #1172: tags are recorded only on cost records, which need a
+        # project, and `cargoship upload` warns about --tag without --project.
+        # The remote passes its DVC tags on every push, so every push warned.
+        cli = self._cli()
+        cli.upload("/src", "s3://b/p", tags={"dvc_cache": "true", "dvc_operation": "push"})
+        args = cli.run.call_args[0]
+        assert "--tag" not in args
+        assert "--project" not in args
 
     def test_no_tag_flags_when_omitted(self):
         cli = self._cli()
