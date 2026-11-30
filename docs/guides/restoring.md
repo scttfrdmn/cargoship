@@ -59,6 +59,12 @@ recorded at upload time; on a mismatch CargoShip fails that file rather than
 writing corrupt data to disk. This is on by default and covers both direct and
 chunked storage.
 
+A file with no checksum of its own (an upload made with `--no-file-checksums`) is
+checked through its chunk instead. It is written aside and kept only once the
+whole chunk has matched what the manifest records for it: the chunk's SHA-256,
+or, for a chunk stored in frames, every frame's checksum. If the chunk doesn't
+match, none of those files is written.
+
 - `--no-verify` skips restore-time verification (faster, but a corrupted stored
   object would be written out silently). Leave it on unless you have a specific
   reason not to.

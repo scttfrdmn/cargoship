@@ -13,7 +13,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"os"
 	"path"
@@ -1918,14 +1917,13 @@ func (se *SelectiveExtractor) extractFromChunk(r io.Reader, s3Key string, files 
 		want[f.Path] = f
 	}
 
-	// #978: a file with no checksum of its own is checked by the chunk's
-	// whole-object checksum instead. Such files are written and held, and
-	// published only once every byte of the object has been hashed and matched.
-	witness := se.chunkWitness(s3Key, files)
-	var chunkHash hash.Hash
-	if witness != "" {
-		chunkHash = sha256.New()
-		r = io.TeeReader(r, chunkHash)
+	// #978: a file with no checksum of its own is checked by its chunk instead:
+	// the whole-object checksum, or a framed chunk's frame checksums (#1167).
+	// Such files are written and held, and published only once every byte of
+	// the object has gone through the proof and it holds.
+	proof := se.restoreProof(s3Key, files)
+	if proof != nil {
+		r = io.TeeReader(r, proof)
 	}
 	var held []heldFile
 	defer func() {
@@ -1978,7 +1976,7 @@ func (se *SelectiveExtractor) extractFromChunk(r io.Reader, s3Key string, files 
 			continue
 		}
 		if dupCandidate {
-			hold := chunkHash != nil && entry != nil && entry.Checksum == ""
+			hold := proof != nil && entry != nil && entry.Checksum == ""
 			n, w, h, err := se.writeMemberAndDuplicates(tarReader, hdr, entry, dups, root, destDir, hold)
 			restored += n
 			totalBytes += w
@@ -1999,7 +1997,7 @@ func (se *SelectiveExtractor) extractFromChunk(r io.Reader, s3Key string, files 
 		if err != nil {
 			return restored, totalBytes, err
 		}
-		hold := chunkHash != nil && entry.Checksum == ""
+		hold := proof != nil && entry.Checksum == ""
 		written, _, f, err := se.streamMember(tarReader, hdr, entry, root, rel, hold)
 		if err != nil {
 			return restored, totalBytes, err
@@ -2014,14 +2012,14 @@ func (se *SelectiveExtractor) extractFromChunk(r io.Reader, s3Key string, files 
 		totalBytes += written
 	}
 
-	if chunkHash != nil {
-		// Hash the rest of the object too: the tar walk ends at the archive's
+	if proof != nil {
+		// Prove the rest of the object too: the tar walk ends at the archive's
 		// end marker, and a decoder may stop short of the end of the stream.
 		stopDecoder()
 		if _, err := io.Copy(io.Discard, r); err != nil {
 			return restored, totalBytes, fmt.Errorf("read %s: %w", s3Key, err)
 		}
-		if hex.EncodeToString(chunkHash.Sum(nil)) != witness {
+		if !proof.proven() {
 			return restored, totalBytes, fmt.Errorf("chunk checksum mismatch in %s: the stored chunk does not match the manifest, "+
 				"so its %d file(s) with no checksum of their own were not restored", s3Key, len(held))
 		}
@@ -2061,15 +2059,18 @@ type heldFile struct {
 	n     int64 // bytes written
 }
 
-// chunkWitness returns the SHA-256 the chunk at s3Key must hash to when a
-// restore of files has to check it, else "" (#978). It has to when
-// verification is on and some file has nothing else to check it: no checksum
-// of its own, and not a duplicate (which is matched by its content hash).
-// The chunk must record a whole-object SHA-256, which every unframed chunk
-// written since #271 does.
-func (se *SelectiveExtractor) chunkWitness(s3Key string, files []*FileEntry) string {
+// restoreProof returns the proof the chunk at s3Key must pass when a restore of
+// files has to check it, else nil (#978). It has to when verification is on
+// and some file has nothing else to check it: no checksum of its own, and not
+// a duplicate (which is matched by its content hash). The proof is deep
+// verify's (chunkProofFor): the chunk's whole-object SHA-256, which every
+// unframed chunk written since #271 records, or, for a framed chunk, which
+// records none (#522), the checksums of all its frames (#1167). A file in a
+// framed chunk that spans frames is restored from the whole chunk, and was
+// written unchecked. A chunk that records neither has nothing to check against.
+func (se *SelectiveExtractor) restoreProof(s3Key string, files []*FileEntry) *chunkProof {
 	if !se.verify || se.manifest.ChecksumAlgorithm != ChecksumAlgorithmSHA256 {
-		return ""
+		return nil
 	}
 	need := false
 	for _, f := range files {
@@ -2079,14 +2080,17 @@ func (se *SelectiveExtractor) chunkWitness(s3Key string, files []*FileEntry) str
 		}
 	}
 	if !need {
-		return ""
+		return nil
 	}
 	for i := range se.manifest.Chunks {
-		if se.manifest.Chunks[i].S3Key == s3Key {
-			return se.manifest.Chunks[i].Checksum
+		if c := &se.manifest.Chunks[i]; c.S3Key == s3Key {
+			if p := chunkProofFor(c, true); p.canProve() {
+				return p
+			}
+			return nil
 		}
 	}
-	return ""
+	return nil
 }
 
 // prepareRestore returns entry's restore path relative to root, with its
