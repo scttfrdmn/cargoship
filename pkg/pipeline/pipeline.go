@@ -326,32 +326,11 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 		p.dedupEnabled = true
 	}
 
-	// Initialize local upload state if enabled (Issue #119: Enhanced resume)
+	// Initialize local upload state if enabled (Issue #119: Enhanced resume).
+	// #1011: it records the upload's settings so `cargoship resume` rebuilds the
+	// same upload.
 	if config.EnableLocalState && config.UseRealS3 {
-		uploadState := &resume.UploadState{
-			UploadID:        config.UploadID,
-			StartTime:       time.Now(),
-			LastSave:        time.Now(),
-			SourceDir:       config.SourcePath,
-			Bucket:          config.S3Bucket,
-			Prefix:          config.S3Prefix,
-			Region:          config.S3Region,
-			StorageClass:    config.S3StorageClass,
-			KMSKeyID:        config.KMSKeyID,
-			EncryptManifest: config.EncryptManifest,
-			ChunkSizeMB:     config.ForceChunkSizeMB,
-			ShardCount:      config.ShardCount,
-			Shards:          make([]resume.ShardState, config.ShardCount),
-		}
-
-		// Initialize shard states
-		for i := 0; i < config.ShardCount; i++ {
-			uploadState.Shards[i] = resume.ShardState{
-				ShardID: i,
-			}
-		}
-
-		p.uploadState = uploadState
+		p.uploadState = NewUploadState(config)
 	}
 
 	return p, nil
