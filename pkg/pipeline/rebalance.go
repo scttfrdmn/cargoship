@@ -494,10 +494,31 @@ func PrintShardBalance(balance *ShardBalance) {
 	fmt.Printf("─────────────────────────────────────────────\n\n")
 }
 
-// downloadAndExtractFiles downloads a chunk from S3 and extracts specific files
-//
-//nolint:unused // Will be used in full rebalancing execution implementation
-func downloadAndExtractFiles(ctx context.Context, s3Client *s3.Client, bucket string, chunkKey string, filesToExtract []manifest.FileEntry, compressionType string) ([]extractedFile, error) {
+// getChunkObject fetches the chunk object at key, resolved under readPrefix. When
+// key is NotFound it tries the key's manifest.LegacySlashedKey (#1121), as
+// restore does (#1113): an archive synced to "s3://b/p/" before #1012 stored its
+// chunks at "p//uploads/…", which ResolveObjectKey names "p/uploads/…". A miss at
+// both locations is still an error, naming both keys.
+func getChunkObject(ctx context.Context, s3Client *s3.Client, bucket, key, readPrefix string) (*s3.GetObjectOutput, error) {
+	out, err := s3Client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	if err == nil || !isNoSuchKeyErr(err) {
+		return out, err
+	}
+	legacy, ok := manifest.LegacySlashedKey(readPrefix, key)
+	if !ok {
+		return nil, err
+	}
+	out, lerr := s3Client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(legacy)})
+	if lerr != nil {
+		return nil, fmt.Errorf("%s: %w; at the pre-#1012 location %s: %w", key, err, legacy, lerr)
+	}
+	return out, nil
+}
+
+// downloadAndExtractFiles downloads a chunk from S3 and extracts specific files.
+// chunkKey is resolved under readPrefix, the manifest's prefix, which also names
+// the chunk's pre-#1012 location (getChunkObject).
+func downloadAndExtractFiles(ctx context.Context, s3Client *s3.Client, bucket, chunkKey, readPrefix string, filesToExtract []manifest.FileEntry, compressionType string) ([]extractedFile, error) {
 	// Build file lookup map
 	fileMap := make(map[string]manifest.FileEntry)
 	for _, file := range filesToExtract {
@@ -505,10 +526,7 @@ func downloadAndExtractFiles(ctx context.Context, s3Client *s3.Client, bucket st
 	}
 
 	// Download chunk from S3
-	result, err := s3Client.GetObject(ctx, &s3.GetObjectInput{
-		Bucket: aws.String(bucket),
-		Key:    aws.String(chunkKey),
-	})
+	result, err := getChunkObject(ctx, s3Client, bucket, chunkKey, readPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("failed to download chunk %s: %w", chunkKey, err)
 	}
@@ -741,8 +759,9 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 		// Download and extract files
 		// #903: S3Key is relative to the manifest's prefix; fetching it raw 404'd
 		// under any prefix.
+		// #1121: a pre-#1012 slashed-prefix chunk is found at its legacy key.
 		extracted, err := downloadAndExtractFiles(ctx, config.S3Client, config.Bucket,
-			manifest.ResolveObjectKey(m.Prefix, m.Bucket, chunk.S3Key), filesToExtract, config.CompressionType)
+			manifest.ResolveObjectKey(m.Prefix, m.Bucket, chunk.S3Key), m.Prefix, filesToExtract, config.CompressionType)
 		if err != nil {
 			return fmt.Errorf("failed to extract files from chunk %d: %w", sourceChunkID, err)
 		}
@@ -827,11 +846,18 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 	for _, f := range m.Files {
 		referenced[manifest.ResolveObjectKey(m.Prefix, m.Bucket, f.S3Key)] = true
 	}
+	// #1121: a chunk of a pre-#1012 slashed-prefix archive is stored at its
+	// legacy twin ("p//uploads/…"), so that key goes on the list too; deleting
+	// the one of the two that doesn't exist is a no-op.
+	legacyPrefix := m.Prefix != manifest.NormalizePrefix(m.Prefix)
 	kept := m.Chunks[:0]
 	for _, c := range m.Chunks {
 		key := manifest.ResolveObjectKey(m.Prefix, m.Bucket, c.S3Key)
 		if sourceChunkKeys[c.S3Key] && !referenced[key] {
 			result.ObsoleteChunkKeys = append(result.ObsoleteChunkKeys, key)
+			if legacy, ok := manifest.LegacySlashedKey(m.Prefix, key); ok && legacyPrefix {
+				result.ObsoleteChunkKeys = append(result.ObsoleteChunkKeys, legacy)
+			}
 			continue
 		}
 		kept = append(kept, c)
