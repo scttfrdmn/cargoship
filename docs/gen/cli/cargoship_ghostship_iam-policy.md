@@ -4,9 +4,17 @@ Emit a least-privilege, delete-free IAM policy for a fleet writer
 
 ### Synopsis
 
-Emit the least-privilege AWS IAM policy for one ghostship writer backing up to
+Emit the least-privilege AWS IAM policy for one ghostship writer of the fleet at
 s3://BUCKET/PREFIX. Attach the emitted policy to the IAM user or role that your
 writer runs as — a ghostship agent, or a cron'd 'cargoship sync --writer-id'.
+
+Where the writer's data goes depends on how it runs:
+  ghostship run --config-url s3://BUCKET/PREFIX  data at s3://BUCKET/writers/&lt;id&gt;/ (the default here,
+                                                and what 'ghostship init' emits; --write-only is
+                                                byte-for-byte init's policy)
+  cargoship sync / ghostship run SOURCE S3_URL   data at s3://BUCKET/PREFIX/writers/&lt;id&gt;/
+                                                (pass --data-under-base)
+Either way the signed config is read from PREFIX/fleet/&lt;id&gt;/.
 
 The policy grants only what a writer needs: PutObject/PutObjectTagging/GetObject/
 AbortMultipartUpload scoped to writers/&lt;id&gt;/, plus ListBucket gated to that prefix
@@ -29,6 +37,7 @@ cargoship ghostship iam-policy S3_URL [flags]
 ### Options
 
 ```
+      --data-under-base      Scope data to PREFIX/writers/<id>/, where 'cargoship sync --writer-id' and 'ghostship run SOURCE_DIR S3_URL' write, instead of the bucket-root writers/<id>/ a --config-url agent writes to
   -h, --help                 help for iam-policy
       --kms-key-arn string   KMS key ARN for encrypted uploads; adds kms:GenerateDataKey (+kms:Decrypt unless --write-only) scoped to that key
   -o, --output string        Write the policy JSON to this file instead of stdout
