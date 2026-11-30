@@ -249,41 +249,39 @@ func newResumePipelineConfig(state *resume.UploadState, s3Client *s3.Client, kms
 	if shardCount <= 0 {
 		shardCount = 8
 	}
-	cfg := &pipeline.PipelineConfig{
-		ScannerWorkers:  2,
-		ArchiverWorkers: 4,
-		UploaderWorkers: 4,
+	// #1038: the archive defaults every upload command shares;
+	// ApplyUploadSettings below restores the interrupted upload's own. Cleanup on
+	// failure stays off for a resume, as before.
+	cfg := pipeline.DefaultUploadConfig()
+	cfg.ScannerWorkers = 2
+	cfg.ArchiverWorkers = 4
+	cfg.UploaderWorkers = 4
 
-		S3Bucket:       state.Bucket,
-		S3Prefix:       state.Prefix,
-		S3Region:       state.Region,
-		S3StorageClass: state.StorageClass,
-		S3PartSize:     64 * 1024 * 1024,
-		KMSKeyID:       state.KMSKeyID, // #946: S3SSEKMSKeyId was never read
-		// #913: resumed uploads kept the data key but dropped manifest encryption,
-		// so an --encrypt-manifest upload resumed into a plaintext manifest.
-		EncryptManifest: state.EncryptManifest,
+	cfg.S3Bucket = state.Bucket
+	cfg.S3Prefix = state.Prefix
+	cfg.S3Region = state.Region
+	cfg.S3StorageClass = state.StorageClass
+	cfg.KMSKeyID = state.KMSKeyID // #946: S3SSEKMSKeyId was never read
+	// #913: resumed uploads kept the data key but dropped manifest encryption,
+	// so an --encrypt-manifest upload resumed into a plaintext manifest.
+	cfg.EncryptManifest = state.EncryptManifest
 
-		UseRealS3:  true,
-		S3Client:   s3Client,
-		SourcePath: state.SourceDir,
+	cfg.S3Client = s3Client
+	cfg.SourcePath = state.SourceDir
 
-		EnableMultiPrefix: true,
-		ShardCount:        shardCount,
-		// #904: the interrupted run's chunk size, so the re-scan groups files the
-		// same way and matching chunks can be skipped (0 = adaptive, as before).
-		ForceChunkSizeMB:      state.ChunkSizeMB,
-		WorkersPerPrefix:      2,
-		ArchiveBufferSize:     100,
-		EnableManifest:        true,
-		EnablePartialManifest: true,
+	cfg.ShardCount = shardCount
+	// #904: the interrupted run's chunk size, so the re-scan groups files the
+	// same way and matching chunks can be skipped (0 = adaptive, as before).
+	cfg.ForceChunkSizeMB = state.ChunkSizeMB
+	cfg.ArchiveBufferSize = 100
+	cfg.EnablePartialManifest = true
 
-		// #119: resume the prior upload — reuse its ID so the #157 partial-manifest
-		// skip machinery kicks in for chunks already uploaded.
-		UploadID:       state.UploadID,
-		ResumeMode:     true,
-		ResumeUploadID: state.UploadID,
-	}
+	// #119: resume the prior upload — reuse its ID so the #157 partial-manifest
+	// skip machinery kicks in for chunks already uploaded.
+	cfg.UploadID = state.UploadID
+	cfg.ResumeMode = true
+	cfg.ResumeUploadID = state.UploadID
+
 	// #1037: an --encrypt-manifest upload never uses direct mode, which names
 	// objects after files; its resume doesn't either.
 	if state.EncryptManifest {

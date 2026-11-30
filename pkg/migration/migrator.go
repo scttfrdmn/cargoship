@@ -226,9 +226,9 @@ func (m *Migrator) validate(ctx context.Context, req *MigrateRequest) error {
 		return fmt.Errorf("shard count must be between 1 and 100, got %d", req.ShardCount)
 	}
 
-	// Validate compression level
-	if req.CompressionLevel < 1 || req.CompressionLevel > 22 {
-		return fmt.Errorf("compression level must be between 1 and 22, got %d", req.CompressionLevel)
+	// Validate compression level: 0 is content-aware selection (#1038)
+	if req.CompressionLevel < 0 || req.CompressionLevel > 22 {
+		return fmt.Errorf("compression level must be between 1 and 22 (or 0 for content-aware), got %d", req.CompressionLevel)
 	}
 
 	return nil
@@ -306,49 +306,46 @@ func (m *Migrator) extractArchive(ctx context.Context, req *MigrateRequest, sour
 	return tempDir, extractStats, nil
 }
 
+// pipelineConfig is the PipelineConfig a migration uploads sourcePath with. It
+// starts from pipeline.DefaultUploadConfig, like every archive-writing command
+// (#1038): this literal used to leave out per-file checksums and frames, so a
+// migrated archive couldn't be verified file by file before --delete-original
+// removed the source, and it dropped --compression-level. A level of 0 keeps
+// content-aware compression; 1-22 pins every chunk to it (#316).
+func (m *Migrator) pipelineConfig(req *MigrateRequest, dest *S3Location, sourcePath string) *pipeline.PipelineConfig {
+	cfg := pipeline.DefaultUploadConfig()
+	cfg.ScannerWorkers = 4
+	cfg.ArchiverWorkers = 4
+	cfg.UploaderWorkers = 4
+	cfg.S3Bucket = dest.Bucket
+	cfg.S3Prefix = manifest.NormalizePrefix(dest.Key) // #1012: one form for every key
+	cfg.S3Region = req.Region
+	cfg.S3Client = m.s3Client
+	cfg.S3StorageClass = req.StorageClass
+	cfg.CompressionLevel = req.CompressionLevel
+
+	// CargoHold sharding
+	cfg.EnableArchiverSharding = true
+	cfg.ShardCount = req.ShardCount
+
+	cfg.EnablePartialManifest = true
+	cfg.SourcePath = sourcePath
+	cfg.CleanupOnFailure = true
+
+	// Progress tracking
+	cfg.EnableProgress = !req.Quiet
+	cfg.ProgressInterval = 100 * time.Millisecond
+	return cfg
+}
+
 // uploadCargoHold uploads the extracted files using the CargoHold pipeline
 func (m *Migrator) uploadCargoHold(ctx context.Context, req *MigrateRequest, dest *S3Location, sourcePath string) (*uploadStats, error) {
 	slog.Info("uploading to CargoHold format",
 		"destination", req.Destination,
 		"shards", req.ShardCount)
 
-	// Configure pipeline
-	pipelineConfig := &pipeline.PipelineConfig{
-		ScannerWorkers:  4,
-		ArchiverWorkers: 4,
-		UploaderWorkers: 4,
-		S3Bucket:        dest.Bucket,
-		S3Prefix:        dest.Key,
-		S3Region:        req.Region,
-		UseRealS3:       true,
-		S3Client:        m.s3Client,
-		S3StorageClass:  req.StorageClass,
-		S3PartSize:      64 * 1024 * 1024, // 64MB
-
-		// CargoHold sharding
-		EnableMultiPrefix:      true,
-		EnableArchiverSharding: true,
-		ShardCount:             req.ShardCount,
-		WorkersPerPrefix:       2,
-
-		// Manifest generation
-		EnableManifest:        true,
-		EnablePartialManifest: true,
-		SourcePath:            sourcePath,
-
-		// Cleanup on failure
-		CleanupOnFailure: true,
-
-		// Progress tracking
-		EnableProgress:   !req.Quiet,
-		ProgressInterval: 100 * time.Millisecond,
-	}
-
-	// Note: Compression level is handled by pipeline defaults (zstd level 3)
-	// Progress reporting is handled via EnableProgress flag
-
 	// Create and run pipeline
-	pipe, err := pipeline.NewPipeline(pipelineConfig)
+	pipe, err := pipeline.NewPipeline(m.pipelineConfig(req, dest, sourcePath))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create pipeline: %w", err)
 	}
@@ -371,8 +368,8 @@ func (m *Migrator) uploadCargoHold(ctx context.Context, req *MigrateRequest, des
 		ShardsCreated:    req.ShardCount,
 		ChunksCreated:    result.TotalChunks,
 		CompressionRatio: 0.0, // Not directly available from Result
-		ManifestLocation: fmt.Sprintf("s3://%s/%s/uploads/%s/manifest.json.gz",
-			dest.Bucket, dest.Key, result.UploadID),
+		ManifestLocation: fmt.Sprintf("s3://%s/%s", dest.Bucket,
+			manifest.UploadKey(dest.Key, result.UploadID, manifest.ManifestFileNameGZ)),
 		Manifest: pipe.GetManifest(),
 	}
 
