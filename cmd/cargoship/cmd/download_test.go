@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 // TestParseS3URL_Download tests S3 URL parsing for download command (Issue #96)
@@ -280,4 +282,30 @@ func TestDownloadCmd_VerifiesByDefault(t *testing.T) {
 	f := NewDownloadCmd().Flags().Lookup("no-verify")
 	require.NotNil(t, f)
 	assert.Equal(t, "false", f.DefValue, "verification must be on by default")
+}
+
+// TestSplitByStorage: a file is packed in a chunk only when its S3Key is that
+// chunk's; any other file is a direct-upload object, also in a manifest that
+// has chunks (a mixed incremental chain, #1106).
+func TestSplitByStorage(t *testing.T) {
+	m := &manifest.Manifest{Chunks: []manifest.ChunkEntry{
+		{ID: 0, S3Key: "uploads/base/shard-0/chunk-0.tar.zst"},
+		{ID: 1, S3Key: "uploads/base/shard-1/chunk-0.tar.zst"},
+	}}
+	files := []manifest.FileEntry{
+		{Path: "a", S3Key: "uploads/base/shard-0/chunk-0.tar.zst"},
+		{Path: "b", S3Key: "uploads/base/shard-0/chunk-0.tar.zst"},
+		{Path: "c", S3Key: "uploads/base/shard-1/chunk-0.tar.zst"},
+		{Path: "d", S3Key: "p/uploads/delta/files/d"},
+	}
+	chunked, direct := splitByStorage(m, files)
+	assert.Len(t, chunked, 2)
+	assert.Len(t, chunked["uploads/base/shard-0/chunk-0.tar.zst"], 2)
+	assert.Len(t, chunked["uploads/base/shard-1/chunk-0.tar.zst"], 1)
+	require.Len(t, direct, 1)
+	assert.Equal(t, "d", direct[0].Path)
+
+	chunked, direct = splitByStorage(&manifest.Manifest{}, files)
+	assert.Empty(t, chunked, "a manifest with no chunks stores every file directly")
+	assert.Len(t, direct, len(files))
 }
