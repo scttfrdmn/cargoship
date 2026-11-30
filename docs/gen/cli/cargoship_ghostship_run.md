@@ -50,6 +50,7 @@ cargoship ghostship run [SOURCE_DIR S3_URL] [flags]
       --shard-count int             Number of shards for parallel uploads (1-100) (default 10)
       --shard-strategy string       Shard distribution strategy (round-robin, hash, size, type, directory) (default "round-robin")
       --storage-class string        Default S3 storage class (per-source storage_class in config overrides) (default "STANDARD")
+      --tag-chunks                  Write every chunk and direct-mode object with the tag cargoship-object=chunk that lifecycle templates tier by (needs s3:PutObjectTagging; manifests are never tagged); a config's tag_chunks: true also turns it on
       --track-deletes               Record files deleted since the last backup in the manifest
       --writer-id string            Writer identity for fleet isolation (writers/<id>/). 'auto' derives a stable per-host id; overrides the config
 ```

@@ -71,7 +71,7 @@ The `./lab-nas-1/` bundle contains:
 
 Attach `iam-policy.json` to a new IAM user (or role) — with your own tooling, Terraform,
 or the console. That policy grants exactly: `s3:PutObject` and `s3:PutObjectTagging`
-(for the lifecycle tag every chunk carries) on `writers/lab-nas-1/*`,
+(used only with `tag_chunks: true`, for the lifecycle chunk tag) on `writers/lab-nas-1/*`,
 `s3:ListBucket` scoped to it, read-only `s3:GetObject` on `fleet/lab-nas-1/*`, and
 `kms:GenerateDataKey` on the fleet key. Nothing else.
 

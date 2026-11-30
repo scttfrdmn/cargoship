@@ -32,7 +32,7 @@ func TestGhostshipInit_GeneratesBundle(t *testing.T) {
 	}
 
 	// The emitted policy is write-only: WriterObjectAccess is PutObject plus the
-	// PutObjectTagging chunk tags need (#1077), and there is no DeleteObject or
+	// PutObjectTagging opt-in chunk tags need (#1077), and there is no DeleteObject or
 	// kms:Decrypt anywhere.
 	policyBytes, _ := os.ReadFile(filepath.Join(out, "iam-policy.json"))
 	s := string(policyBytes)

@@ -77,6 +77,12 @@ type GhostShipConfig struct {
 	// rule-based daemon.
 	WriterID string `json:"writer_id,omitempty" yaml:"writer_id,omitempty"`
 
+	// TagChunks makes `cargoship ghostship run` write every data object with the
+	// lifecycle tag cargoship-object=chunk that the lifecycle templates select on
+	// (#1077), like --tag-chunks. Off by default: a tagged PUT needs the writer to
+	// hold s3:PutObjectTagging. Manifests are never tagged.
+	TagChunks bool `json:"tag_chunks,omitempty" yaml:"tag_chunks,omitempty"`
+
 	// Archival configuration
 	S3Config           cargoshipconfig.S3Config `json:"s3_config" yaml:"s3_config"`
 	OptimizationConfig *s3optimization.Config   `json:"optimization_config" yaml:"optimization_config"`

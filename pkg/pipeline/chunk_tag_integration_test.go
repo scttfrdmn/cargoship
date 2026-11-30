@@ -88,75 +88,116 @@ func tagTestEnv(t *testing.T) (bucket, region string, cfg aws.Config) {
 	return bucket, region, cfg
 }
 
+// tagPathCase is one upload path: a transporter (or the SDK transfer manager),
+// multi-prefix or single-prefix sharding, direct mode, an encrypted manifest.
+type tagPathCase struct {
+	name        string
+	transporter string // "" = the SDK transfer manager
+	multiPrefix bool
+	direct      bool
+	encrypt     bool
+}
+
+// tagPathCases covers every path that writes a data object.
+var tagPathCases = []tagPathCase{
+	{name: "sdk multi-prefix", multiPrefix: true},
+	{name: "sdk single prefix"},
+	{name: "basic transporter", transporter: "basic", multiPrefix: true},
+	{name: "staging transporter", transporter: "staging", multiPrefix: true},
+	{name: "adaptive transporter", transporter: "adaptive", multiPrefix: true},
+	{name: "optimized transporter", transporter: "optimized", multiPrefix: true},
+	{name: "single-prefix transporter", transporter: "basic"},
+	{name: "direct upload", direct: true, multiPrefix: true},
+	{name: "encrypted manifest", multiPrefix: true, encrypt: true},
+}
+
+// runTagPathUpload uploads a small tree on tc's path, with mutate applied to the
+// config, and returns the prefix it wrote under.
+func runTagPathUpload(t *testing.T, client *s3.Client, cfg aws.Config, bucket, region string, tc tagPathCase, mutate func(*PipelineConfig)) string {
+	t.Helper()
+	src := t.TempDir()
+	writeRandomFiles(t, src, "f", 4, 8*1024)
+	prefix := fmt.Sprintf("chunk-tag-%d", time.Now().UnixNano())
+	pc := &PipelineConfig{
+		ScannerWorkers: 1, ArchiverWorkers: 1, UploaderWorkers: 1,
+		S3Bucket: bucket, S3Prefix: prefix, S3Region: region,
+		UseRealS3: true, S3Client: client, S3PartSize: 5 * 1024 * 1024,
+		UploadID:       fmt.Sprintf("u-%d", time.Now().UnixNano()),
+		EnableManifest: true, SourcePath: src,
+		EnableMultiPrefix: tc.multiPrefix, ShardCount: 4, WorkersPerPrefix: 1,
+	}
+	if tc.direct {
+		pc.ForceDirectUpload = true
+	} else {
+		pc.DirectUploadMaxFiles = 1 // force the chunked path
+	}
+	if tc.encrypt {
+		if substrateURL == "" {
+			t.Skip("needs the emulator: it creates a KMS key")
+		}
+		kc := kms.NewFromConfig(cfg)
+		key, err := kc.CreateKey(context.Background(), &kms.CreateKeyInput{})
+		require.NoError(t, err)
+		pc.KMSClient, pc.KMSKeyID, pc.EncryptManifest = kc, aws.ToString(key.KeyMetadata.Arn), true
+	}
+	if tc.transporter != "" {
+		tr, err := NewPipelineTransporter(TransporterConfig{
+			Type:     TransporterType(tc.transporter),
+			S3Client: client,
+			S3Config: awsconfig.S3Config{Bucket: bucket, MultipartChunkSize: 64 * 1024 * 1024, Concurrency: 4},
+		})
+		require.NoError(t, err)
+		pc.Transporter = tr
+	}
+	if mutate != nil {
+		mutate(pc)
+	}
+
+	p, err := NewPipeline(pc)
+	require.NoError(t, err)
+	r, err := p.Run(context.Background(), src)
+	require.NoError(t, err)
+	require.True(t, r.Success, "errors: %v", r.Errors)
+	return prefix
+}
+
+// TestUpload_DefaultUploadIsUntagged pins the opt-in half of #1077. A tagged
+// PUT needs s3:PutObjectTagging, so tagging by default would break every backup
+// that runs under a policy granting only s3:PutObject. Without TagChunks, no
+// object on any path carries a tag.
+func TestUpload_DefaultUploadIsUntagged(t *testing.T) {
+	bucket, region, cfg := tagTestEnv(t)
+	client := s3.NewFromConfig(cfg, func(o *s3.Options) { o.UsePathStyle = substrateURL != "" })
+	for _, tc := range tagPathCases {
+		t.Run(tc.name, func(t *testing.T) {
+			prefix := runTagPathUpload(t, client, cfg, bucket, region, tc, nil)
+			n := 0
+			p := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(prefix + "/")})
+			for p.HasMorePages() {
+				page, err := p.NextPage(context.Background())
+				require.NoError(t, err)
+				for _, obj := range page.Contents {
+					k := aws.ToString(obj.Key)
+					n++
+					assert.Empty(t, objectTags(t, client, bucket, k), "a default upload must not tag %s", k)
+				}
+			}
+			require.Positive(t, n)
+		})
+	}
+}
+
 // TestUpload_EveryDataObjectCarriesTheChunkTag pins #1077. The lifecycle
-// templates transition only objects tagged cargoship-object=chunk (#993), but no
-// upload path set the tag, so the templates transitioned nothing. Every data
-// object (packed chunks on every transporter, the SDK path with and without
-// multi-prefix sharding, and direct-mode objects) must carry it, and no manifest
-// may.
+// templates transition only objects tagged cargoship-object=chunk (#993). With
+// the opt-in, every data object (packed chunks on every transporter, the SDK
+// path with and without multi-prefix sharding, and direct-mode objects) must
+// carry it, and no manifest may.
 func TestUpload_EveryDataObjectCarriesTheChunkTag(t *testing.T) {
 	bucket, region, cfg := tagTestEnv(t)
 	client := s3.NewFromConfig(cfg, func(o *s3.Options) { o.UsePathStyle = substrateURL != "" })
-
-	for _, tc := range []struct {
-		name        string
-		transporter string // "" = the SDK transfer manager
-		multiPrefix bool
-		direct      bool
-		encrypt     bool
-	}{
-		{name: "sdk multi-prefix", multiPrefix: true},
-		{name: "sdk single prefix"},
-		{name: "basic transporter", transporter: "basic", multiPrefix: true},
-		{name: "staging transporter", transporter: "staging", multiPrefix: true},
-		{name: "adaptive transporter", transporter: "adaptive", multiPrefix: true},
-		{name: "optimized transporter", transporter: "optimized", multiPrefix: true},
-		{name: "single-prefix transporter", transporter: "basic"},
-		{name: "direct upload", direct: true, multiPrefix: true},
-		{name: "encrypted manifest", multiPrefix: true, encrypt: true},
-	} {
+	for _, tc := range tagPathCases {
 		t.Run(tc.name, func(t *testing.T) {
-			src := t.TempDir()
-			writeRandomFiles(t, src, "f", 4, 8*1024)
-			prefix := fmt.Sprintf("chunk-tag-%d", time.Now().UnixNano())
-			pc := &PipelineConfig{
-				ScannerWorkers: 1, ArchiverWorkers: 1, UploaderWorkers: 1,
-				S3Bucket: bucket, S3Prefix: prefix, S3Region: region,
-				UseRealS3: true, S3Client: client, S3PartSize: 5 * 1024 * 1024,
-				UploadID:       fmt.Sprintf("u-%d", time.Now().UnixNano()),
-				EnableManifest: true, SourcePath: src,
-				EnableMultiPrefix: tc.multiPrefix, ShardCount: 4, WorkersPerPrefix: 1,
-			}
-			if tc.direct {
-				pc.ForceDirectUpload = true
-			} else {
-				pc.DirectUploadMaxFiles = 1 // force the chunked path
-			}
-			if tc.encrypt {
-				if substrateURL == "" {
-					t.Skip("needs the emulator: it creates a KMS key")
-				}
-				kc := kms.NewFromConfig(cfg)
-				key, err := kc.CreateKey(context.Background(), &kms.CreateKeyInput{})
-				require.NoError(t, err)
-				pc.KMSClient, pc.KMSKeyID, pc.EncryptManifest = kc, aws.ToString(key.KeyMetadata.Arn), true
-			}
-			if tc.transporter != "" {
-				tr, err := NewPipelineTransporter(TransporterConfig{
-					Type:     TransporterType(tc.transporter),
-					S3Client: client,
-					S3Config: awsconfig.S3Config{Bucket: bucket, MultipartChunkSize: 64 * 1024 * 1024, Concurrency: 4},
-				})
-				require.NoError(t, err)
-				pc.Transporter = tr
-			}
-
-			p, err := NewPipeline(pc)
-			require.NoError(t, err)
-			r, err := p.Run(context.Background(), src)
-			require.NoError(t, err)
-			require.True(t, r.Success, "errors: %v", r.Errors)
-
+			prefix := runTagPathUpload(t, client, cfg, bucket, region, tc, func(pc *PipelineConfig) { pc.TagChunks = true })
 			data, manifests := assertChunkTags(t, client, bucket, prefix)
 			require.Positive(t, data, "the upload must have written data objects")
 			require.Positive(t, manifests, "the upload must have written a manifest")
@@ -164,9 +205,9 @@ func TestUpload_EveryDataObjectCarriesTheChunkTag(t *testing.T) {
 	}
 }
 
-// TestUpload_PartialManifestCarriesNoChunkTag: a failed run keeps a partial
-// manifest for resume. Its chunks carry the tag; the partial manifest doesn't
-// (#1077).
+// TestUpload_PartialManifestCarriesNoChunkTag: a failed --tag-chunks run keeps
+// a partial manifest for resume. Its chunks carry the tag; the partial manifest
+// doesn't (#1077).
 func TestUpload_PartialManifestCarriesNoChunkTag(t *testing.T) {
 	bucket, region, cfg := tagTestEnv(t)
 	transport := &failOneChunk{next: http.DefaultTransport}
@@ -184,7 +225,7 @@ func TestUpload_PartialManifestCarriesNoChunkTag(t *testing.T) {
 		ScannerWorkers: 2, ArchiverWorkers: 2, UploaderWorkers: 2,
 		S3Bucket: bucket, S3Prefix: prefix, S3Region: region,
 		UseRealS3: true, S3Client: client, S3PartSize: 5 * 1024 * 1024,
-		UploadID: uploadID, EnableManifest: true,
+		UploadID: uploadID, EnableManifest: true, TagChunks: true,
 		EnablePartialManifest: true, PartialManifestSaveInterval: time.Hour,
 		SourcePath: src, DirectUploadMaxFiles: 1,
 		ChunkingConfig: &chunking.ChunkingConfig{
@@ -208,17 +249,23 @@ func TestUpload_PartialManifestCarriesNoChunkTag(t *testing.T) {
 }
 
 // TestRebalance_NewChunkCarriesTheChunkTag: rebalance writes new chunk objects,
-// which must carry the tag like the uploader's (#1077).
+// tagged like the uploader's when it opts in and untagged otherwise (#1077).
 func TestRebalance_NewChunkCarriesTheChunkTag(t *testing.T) {
 	bucket, _, cfg := tagTestEnv(t)
 	client := s3.NewFromConfig(cfg, func(o *s3.Options) { o.UsePathStyle = substrateURL != "" })
-	key := fmt.Sprintf("chunk-tag-rebalance-%d/uploads/u-1/shard-0/chunk-rebalanced.tar.zst", time.Now().UnixNano())
-	t.Cleanup(func() {
-		_, _ = client.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
-	})
-	_, err := createAndUploadChunk(context.Background(), client, bucket, key, []extractedFile{
-		{Entry: manifest.FileEntry{Path: "a.txt", ModTime: time.Now()}, Data: []byte("cargoship-test rebalance a\n")},
-	}, "zstd", types.StorageClassStandard)
-	require.NoError(t, err)
-	assert.Equal(t, lifecycle.ChunkTagValue, objectTags(t, client, bucket, key)[lifecycle.ChunkTagKey])
+	for _, tagChunks := range []bool{false, true} {
+		key := fmt.Sprintf("chunk-tag-rebalance-%d/uploads/u-1/shard-0/chunk-rebalanced.tar.zst", time.Now().UnixNano())
+		t.Cleanup(func() {
+			_, _ = client.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+		})
+		_, err := createAndUploadChunk(context.Background(), client, bucket, key, []extractedFile{
+			{Entry: manifest.FileEntry{Path: "a.txt", ModTime: time.Now()}, Data: []byte("cargoship-test rebalance a\n")},
+		}, "zstd", types.StorageClassStandard, tagChunks)
+		require.NoError(t, err)
+		if tagChunks {
+			assert.Equal(t, lifecycle.ChunkTagValue, objectTags(t, client, bucket, key)[lifecycle.ChunkTagKey])
+		} else {
+			assert.Empty(t, objectTags(t, client, bucket, key), "rebalance must not tag without the opt-in")
+		}
+	}
 }

@@ -65,7 +65,6 @@ bucket. A minimal policy:
       "Effect": "Allow",
       "Action": [
         "s3:PutObject",
-        "s3:PutObjectTagging",
         "s3:GetObject",
         "s3:DeleteObject",
         "s3:AbortMultipartUpload",
@@ -79,18 +78,18 @@ bucket. A minimal policy:
 
 Large files upload via S3 multipart, which is why the multipart actions are
 included (`s3:PutObject` authorizes create/upload-part; `AbortMultipartUpload`
-lets CargoShip clean up interrupted uploads). Every chunk is written with the
-`cargoship-object=chunk` tag that [lifecycle templates](/guides/cost/lifecycle)
-select on, and S3 checks `s3:PutObjectTagging` for a tagged upload: without it,
-uploads fail with `AccessDenied`.
+lets CargoShip clean up interrupted uploads).
 
 Add these only if you use the matching features:
 
 - **Glacier/Deep Archive restores** — `s3:RestoreObject`.
 - **KMS encryption** — `kms:GenerateDataKey`, `kms:Decrypt` on your key.
 - **Lifecycle policies** — `s3:PutLifecycleConfiguration`,
-  `s3:GetLifecycleConfiguration`, and `s3:GetObjectTagging` for
-  `lifecycle tag-existing`.
+  `s3:GetLifecycleConfiguration`.
+- **Chunk tags for lifecycle tiering** — `s3:PutObjectTagging` if you upload with
+  `--tag-chunks` (ghostship: `tag_chunks: true`), since S3 denies a tagged upload
+  without it. Add `s3:GetObjectTagging` too for `lifecycle tag-existing`. A
+  default upload sends no tags and needs neither.
 - **Real-time pricing / cost analysis** — `pricing:GetProducts` (and
   `ce:GetCostAndUsage` for some cost reports).
 - **CloudWatch alerts** — `cloudwatch:PutMetricData`.

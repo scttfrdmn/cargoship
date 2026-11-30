@@ -13,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -233,5 +234,37 @@ func TestLifecycleTagExistingCmd(t *testing.T) {
 		err := c.Execute()
 		require.Error(t, err, args)
 		assert.ErrorIs(t, err, ErrUsage, args)
+	}
+}
+
+// fakeBucketLifecycle is a bucket with no lifecycle configuration that records
+// the rules applied to it.
+type fakeBucketLifecycle struct{ applied int }
+
+func (f *fakeBucketLifecycle) PutBucketLifecycleConfiguration(_ context.Context, _ *s3.PutBucketLifecycleConfigurationInput, _ ...func(*s3.Options)) (*s3.PutBucketLifecycleConfigurationOutput, error) {
+	f.applied++
+	return &s3.PutBucketLifecycleConfigurationOutput{}, nil
+}
+
+func (f *fakeBucketLifecycle) GetBucketLifecycleConfiguration(context.Context, *s3.GetBucketLifecycleConfigurationInput, ...func(*s3.Options)) (*s3.GetBucketLifecycleConfigurationOutput, error) {
+	return nil, &smithy.GenericAPIError{Code: "NoSuchLifecycleConfiguration"}
+}
+
+func (f *fakeBucketLifecycle) DeleteBucketLifecycle(context.Context, *s3.DeleteBucketLifecycleInput, ...func(*s3.Options)) (*s3.DeleteBucketLifecycleOutput, error) {
+	return &s3.DeleteBucketLifecycleOutput{}, nil
+}
+
+// TestApplyLifecycleTemplate_SaysOnlyTaggedDataTiers (#1077): chunk tagging is
+// opt-in, so a template tiers nothing an upload didn't tag. Applying one must
+// say so, and say how to tag new uploads and existing data.
+func TestApplyLifecycleTemplate_SaysOnlyTaggedDataTiers(t *testing.T) {
+	f := &fakeBucketLifecycle{}
+	tmpl, err := lifecycle.TemplateFor("archive-optimization", "backup")
+	require.NoError(t, err)
+	out := captureStdout(t, func() { err = applyLifecycleTemplate(context.Background(), lifecycle.NewManager(f, "b"), tmpl) })
+	require.NoError(t, err)
+	require.Equal(t, 1, f.applied)
+	for _, want := range []string{lifecycle.ChunkTagging, "--tag-chunks", "tag_chunks", "cargoship lifecycle tag-existing"} {
+		assert.Contains(t, out, want)
 	}
 }

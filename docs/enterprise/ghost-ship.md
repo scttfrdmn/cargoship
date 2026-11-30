@@ -34,6 +34,11 @@ watch_paths:
 scan_interval: 1h
 ```
 
+Add `tag_chunks: true` at the top level, or pass `ghostship run --tag-chunks`, to
+write every chunk with the `cargoship-object=chunk` tag. That tag is what
+[lifecycle templates](/guides/cost/lifecycle) tier by. It's off by default, and
+it uses the writer policy's `s3:PutObjectTagging` grant.
+
 `archival_rules` — the legacy per-file model (match by pattern + minimum age, pick a
 storage class, delete-after-archive) — are **advisory-only in sync mode**: `ghostship
 run` does directory sync and ignores them. They remain in the config schema for the
@@ -118,8 +123,8 @@ cargoship ghostship init s3://backups/nas --writer-id lab-nas-1 \
 By default it makes no AWS calls — attach the emitted `iam-policy.json` to a new IAM
 identity with your own tooling. That policy is the genuine write-only footprint
 (`ghostship iam-policy --write-only` emits it standalone): `s3:PutObject` and
-`s3:PutObjectTagging` (for the lifecycle tag every chunk carries) on the writer's
-own prefix, scoped `s3:ListBucket`, read-only `s3:GetObject` on its config, and
+`s3:PutObjectTagging` (used only with `tag_chunks: true`, for the lifecycle chunk tag) on
+the writer's own prefix, scoped `s3:ListBucket`, read-only `s3:GetObject` on its config, and
 `kms:GenerateDataKey` **without** `kms:Decrypt`. A compromised writer can neither read
 back, decrypt, nor delete any data. (Trade-off: without read access to its previous
 manifest, incremental sync degrades to a full re-scan each cycle.) The bundle README

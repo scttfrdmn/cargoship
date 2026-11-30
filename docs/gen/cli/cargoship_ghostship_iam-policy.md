@@ -10,7 +10,8 @@ writer runs as — a ghostship agent, or a cron'd 'cargoship sync --writer-id'.
 
 The policy grants only what a writer needs: PutObject/PutObjectTagging/GetObject/
 AbortMultipartUpload scoped to writers/&lt;id&gt;/, plus ListBucket gated to that prefix
-(PutObjectTagging is for the lifecycle tag every chunk is written with). It is
+(PutObjectTagging is used only when the writer opts in to lifecycle chunk tags
+with tag_chunks / --tag-chunks). It is
 deliberately delete-free and cannot reach another writer's data — a compromised writer can only
 append to its own subtree, never delete or overwrite backups. With --kms-key-arn it
 also grants kms:GenerateDataKey and kms:Decrypt on that one key (AWS requires both to

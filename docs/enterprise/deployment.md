@@ -16,7 +16,7 @@ Grant the minimum S3 actions plus the multipart actions CargoShip relies on:
     {
       "Effect": "Allow",
       "Action": [
-        "s3:PutObject", "s3:PutObjectTagging", "s3:GetObject", "s3:DeleteObject",
+        "s3:PutObject", "s3:GetObject", "s3:DeleteObject",
         "s3:ListBucket", "s3:GetBucketLocation",
         "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts",
         "s3:ListBucketMultipartUploads"
@@ -30,8 +30,10 @@ Grant the minimum S3 actions plus the multipart actions CargoShip relies on:
 }
 ```
 
-`s3:PutObjectTagging` is required: every chunk is uploaded with the lifecycle tag
-`cargoship-object=chunk`, and S3 denies a tagged upload without it.
+If you upload with `--tag-chunks`, so that
+[lifecycle templates](/guides/cost/lifecycle) can tier your chunks, add
+`s3:PutObjectTagging`: S3 denies a tagged upload without it. A default upload
+sends no tags and doesn't need it.
 
 Add `kms:GenerateDataKey`, `kms:Decrypt`, and `kms:DescribeKey` for encryption
 (see [Security model](/project/security)), `cloudwatch:PutMetricData` for metrics,

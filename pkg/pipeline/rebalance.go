@@ -17,7 +17,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/klauspost/compress/zstd"
 
-	"github.com/scttfrdmn/cargoship/pkg/aws/lifecycle"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -41,6 +40,7 @@ type RebalanceConfig struct {
 	UploadID        string             // Upload ID
 	CompressionType string             // Compression type (e.g., "zstd")
 	StorageClass    types.StorageClass // S3 storage class for new chunks
+	TagChunks       bool               // #1077: write new chunks with the lifecycle tag (--tag-chunks)
 }
 
 // ShardBalance represents the balance state of shards
@@ -589,7 +589,7 @@ func downloadAndExtractFiles(ctx context.Context, s3Client *s3.Client, bucket st
 }
 
 // createAndUploadChunk creates a tar.zst archive from extracted files and uploads to S3
-func createAndUploadChunk(ctx context.Context, s3Client *s3.Client, bucket string, s3Key string, files []extractedFile, compressionType string, storageClass types.StorageClass) (*manifest.ChunkEntry, error) {
+func createAndUploadChunk(ctx context.Context, s3Client *s3.Client, bucket string, s3Key string, files []extractedFile, compressionType string, storageClass types.StorageClass, tagChunks bool) (*manifest.ChunkEntry, error) {
 	// Create buffer for compressed archive
 	var buf bytes.Buffer
 
@@ -672,7 +672,7 @@ func createAndUploadChunk(ctx context.Context, s3Client *s3.Client, bucket strin
 		Body:         bytes.NewReader(compressedData),
 		ContentType:  aws.String("application/x-tar"),
 		StorageClass: storageClass,
-		Tagging:      aws.String(lifecycle.ChunkTagging), // #1077
+		Tagging:      chunkTagging(tagChunks), // #1077: opt-in lifecycle tag
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to upload chunk to S3: %w", err)
@@ -790,7 +790,7 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 
 		// Create chunk with extracted files
 		chunk, err := createAndUploadChunk(ctx, config.S3Client, config.Bucket,
-			manifest.ResolveObjectKey(m.Prefix, m.Bucket, relKey), files, config.CompressionType, config.StorageClass)
+			manifest.ResolveObjectKey(m.Prefix, m.Bucket, relKey), files, config.CompressionType, config.StorageClass, config.TagChunks)
 		if err != nil {
 			return fmt.Errorf("failed to create chunk for shard %d: %w", targetShardID, err)
 		}

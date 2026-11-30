@@ -606,6 +606,7 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string) error {
 			// #946: the KMS key and storage class apply to direct objects too.
 			SSEKMSKeyID:  p.config.dataKMSKeyID(),
 			StorageClass: types.StorageClass(p.config.S3StorageClass),
+			TagChunks:    p.config.TagChunks, // #1077: opt-in lifecycle tag
 		}
 
 		p.directUploader, err = NewDirectUploaderStage(directConfig, p.chunkChan, p.resultChan)
@@ -693,6 +694,7 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string) error {
 				ServerSideEncryption: p.config.dataSSE(),
 				SSEKMSKeyId:          p.config.dataKMSKeyID(),
 				TierSelector:         p.config.TierSelector,
+				TagChunks:            p.config.TagChunks, // #1077: opt-in lifecycle tag
 				// #424: real congestion control on the multi-prefix upload path.
 				EnableOptimization: p.config.EnableOptimization,
 				CongestionControl:  p.config.CongestionControl,
@@ -765,6 +767,7 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string) error {
 				ServerSideEncryption: p.config.dataSSE(),
 				SSEKMSKeyId:          p.config.dataKMSKeyID(),
 				TierSelector:         p.config.TierSelector,
+				TagChunks:            p.config.TagChunks, // #1077: opt-in lifecycle tag
 				// #424: real congestion control on the multi-prefix upload path.
 				EnableOptimization: p.config.EnableOptimization,
 				CongestionControl:  p.config.CongestionControl,
@@ -815,6 +818,7 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string) error {
 				ServerSideEncryption: p.config.dataSSE(),
 				SSEKMSKeyId:          p.config.dataKMSKeyID(),
 				TierSelector:         p.config.TierSelector,
+				TagChunks:            p.config.TagChunks, // #1077: opt-in lifecycle tag
 				// #424: real congestion control on the multi-prefix upload path.
 				EnableOptimization: p.config.EnableOptimization,
 				CongestionControl:  p.config.CongestionControl,

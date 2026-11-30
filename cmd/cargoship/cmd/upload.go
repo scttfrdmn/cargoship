@@ -772,6 +772,10 @@ Examples:
 				fmt.Printf("   Storage Class:     %s\n\n", storageClass)
 			}
 
+			// #1077: the lifecycle tag on data objects is opt-in, so a default
+			// upload never needs s3:PutObjectTagging.
+			pipelineConfig.TagChunks, _ = cmd.Flags().GetBool("tag-chunks")
+
 			// #119: resume the detected interrupted upload — reuse its UploadID so
 			// the pipeline loads that upload's S3 partial manifest and skips the
 			// chunks already uploaded, transferring only the remainder.
@@ -977,6 +981,7 @@ Examples:
 	cmd.Flags().StringVarP(&bucket, "bucket", "b", "", "S3 bucket name (or use s3:// URL in DESTINATION)")
 	cmd.Flags().StringVarP(&region, "region", "r", "us-west-2", "AWS region")
 	cmd.Flags().StringVar(&storageClass, "storage-class", "STANDARD", "S3 storage class (STANDARD, INTELLIGENT_TIERING, GLACIER, etc.)")
+	cmd.Flags().Bool("tag-chunks", false, tagChunksFlagHelp) // #1077: opt-in
 
 	// Issue #32: Automatic storage tier selection based on file access time
 	cmd.Flags().Bool("auto-tier", false, "Enable automatic storage tier selection based on file access time")

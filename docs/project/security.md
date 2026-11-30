@@ -70,7 +70,7 @@ Running a [ghostship fleet](/enterprise/ghost-ship) adds a distinct security pos
 unattended agents:
 
 - **Write-only, delete-free per-writer IAM.** Each agent gets `s3:PutObject` (and the
-  `s3:PutObjectTagging` its chunks' lifecycle tag needs) on its own `writers/<id>/` prefix, scoped `s3:ListBucket`, read-only `s3:GetObject` on its config
+  `s3:PutObjectTagging`, used only for the opt-in lifecycle chunk tag) on its own `writers/<id>/` prefix, scoped `s3:ListBucket`, read-only `s3:GetObject` on its config
   prefix, and `kms:GenerateDataKey` — **no `s3:DeleteObject`, no `kms:Decrypt`, no access
   to other writers**. A compromised agent can only append to its own subtree; it can't read
   back, decrypt, or delete. `cargoship ghostship iam-policy --write-only` emits it and

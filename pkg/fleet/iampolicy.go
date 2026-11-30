@@ -46,7 +46,7 @@ type WriterPolicyOptions struct {
 	// KMSKeyARN is the optional fleet customer master key.
 	KMSKeyARN string
 	// WriteOnly emits the strict write-only agent policy (#613): PutObject (plus the
-	// PutObjectTagging that chunk tags need, #1077) on the data prefix (no GetObject
+	// PutObjectTagging opt-in chunk tags need, #1077) on the data prefix (no GetObject
 	// on data, no AbortMultipartUpload) and, with a KMS key,
 	// kms:GenerateDataKey WITHOUT kms:Decrypt. This is the genuine write-only footprint —
 	// a compromised writer can neither read back nor delete any data. Trade-offs: it
@@ -82,9 +82,10 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 	}
 
 	// PutObject authorizes create/upload-part/complete-multipart. PutObjectTagging
-	// is what S3 checks for the x-amz-tagging header every chunk is written with
-	// (#1077): without it each chunk upload is denied. It can't delete anything and
-	// is scoped to the writer's own prefix like PutObject. The non-write-only
+	// is what S3 checks for the x-amz-tagging header a chunk carries when the writer
+	// opts in to lifecycle tags (tag_chunks / --tag-chunks, #1077); unused
+	// otherwise. It can't delete anything and is scoped to the writer's own prefix
+	// like PutObject. The non-write-only
 	// variant also grants GetObject (HeadObject skip-existing + reading this writer's
 	// own manifest chain for incremental sync) and AbortMultipartUpload (clean up its
 	// own stale uploads).

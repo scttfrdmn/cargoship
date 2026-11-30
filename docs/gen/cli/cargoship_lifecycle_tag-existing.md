@@ -1,14 +1,15 @@
 ## cargoship lifecycle tag-existing
 
-Tag the chunks of archives uploaded before v0.44.0 so lifecycle templates tier them
+Tag the chunks of existing archives so lifecycle templates tier them
 
 ### Synopsis
 
 Tag the data objects of existing archives with cargoship-object=chunk.
 
 The lifecycle templates transition only objects that carry that tag, so manifests
-are never moved to a colder class. CargoShip v0.44.0 and later tag every chunk
-and direct-mode object at upload. Run this once for archives uploaded earlier.
+are never moved to a colder class. Uploads are tagged only with --tag-chunks
+(ghostship: tag_chunks: true). Run this once for data uploaded without it,
+including every archive from before v0.44.0.
 
 It reads every upload's manifest under S3_URL (decrypting it with KMS when it
 is encrypted) and tags only the chunk and direct-mode objects the manifest

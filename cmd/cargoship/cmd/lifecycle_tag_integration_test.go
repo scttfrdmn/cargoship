@@ -70,28 +70,33 @@ func splitKeys(keys []string) (manifests, data []string) {
 	return manifests, data
 }
 
-// TestLifecycle_TagExisting pins #1077 end to end. `cargoship upload` must tag
-// every data object (direct-mode objects and packed chunks) with the chunk tag
-// the lifecycle templates select on, and never a manifest. For archives uploaded
-// before the tag existed, `lifecycle tag-existing` tags exactly the objects the
-// manifests reference: a dry run changes nothing, a real run merges the tag into
-// any existing tags and leaves manifests alone, and a second run is a no-op.
-func TestLifecycle_TagExisting(t *testing.T) {
-	e := newUploadEmulator(t)
+// sync runs `cargoship sync SRC s3://bucket/prefix ARGS...` in-process.
+func (e *uploadEmulator) sync(t *testing.T, src, prefix string, args ...string) error {
+	t.Helper()
+	var out bytes.Buffer
+	c := NewSyncCmd()
+	c.SetArgs(append([]string{src, "s3://" + e.bucket + "/" + prefix, "--region", testRegion, "--quiet"}, args...))
+	c.SetOut(&out)
+	c.SetErr(&out)
+	c.SilenceUsage = true
+	return c.Execute()
+}
+
+// uploadArchive writes two uploads under prefix: a direct-mode one and a packed
+// one with an encrypted manifest. It returns the manifest and data object keys.
+func (e *uploadEmulator) uploadArchive(t *testing.T, prefix string, args ...string) (manifests, data []string) {
+	t.Helper()
 	key := e.newKey(t)
-	prefix := "tag-existing"
 	src := writeSourceTree(t, map[string]string{
 		"a.txt":     "cargoship-test tag a\n",
 		"sub/b.txt": "cargoship-test tag b\n",
 	})
-	// A direct-mode upload, and a packed upload with an encrypted manifest (which
-	// tag-existing must decrypt to find its chunks).
-	_, err := e.upload(t, src, prefix, "--force-direct-upload")
+	_, err := e.upload(t, src, prefix, append([]string{"--force-direct-upload"}, args...)...)
 	require.NoError(t, err)
-	_, err = e.upload(t, src, prefix, "--kms-key-id", key, "--encrypt-manifest")
+	_, err = e.upload(t, src, prefix, append([]string{"--kms-key-id", key, "--encrypt-manifest"}, args...)...)
 	require.NoError(t, err)
 
-	manifests, data := splitKeys(e.keys(t, prefix))
+	manifests, data = splitKeys(e.keys(t, prefix))
 	require.Len(t, manifests, 2, "one manifest per upload")
 	var chunks, direct int
 	for _, k := range data {
@@ -103,20 +108,84 @@ func TestLifecycle_TagExisting(t *testing.T) {
 	}
 	require.Positive(t, chunks, "the packed upload must have written chunks: %v", data)
 	require.Equal(t, 2, direct, "the direct upload must have written one object per file: %v", data)
+	return manifests, data
+}
 
-	// What upload writes now.
+// TestUpload_TagChunksIsOptIn pins the CLI side of #1077. A tagged PUT needs
+// s3:PutObjectTagging, so a default upload or sync must write no tag at all (a
+// backup under a PutObject-only policy keeps working). --tag-chunks tags every
+// data object, direct and packed, and never a manifest.
+func TestUpload_TagChunksIsOptIn(t *testing.T) {
+	e := newUploadEmulator(t)
+
+	manifests, data := e.uploadArchive(t, "default")
+	for _, k := range append(append([]string{}, manifests...), data...) {
+		assert.Empty(t, e.tags(t, k), "a default upload must not tag %s", k)
+	}
+
+	manifests, data = e.uploadArchive(t, "opted-in", "--tag-chunks")
 	for _, k := range data {
-		assert.Equal(t, lifecycle.ChunkTagValue, e.tags(t, k)[lifecycle.ChunkTagKey], "upload must tag data object %s", k)
+		assert.Equal(t, lifecycle.ChunkTagValue, e.tags(t, k)[lifecycle.ChunkTagKey], "--tag-chunks must tag data object %s", k)
 	}
 	for _, k := range manifests {
-		assert.NotContains(t, e.tags(t, k), lifecycle.ChunkTagKey, "upload must never tag manifest %s", k)
+		assert.Empty(t, e.tags(t, k), "--tag-chunks must never tag manifest %s", k)
 	}
 
-	// Make it a pre-v0.44.0 archive: no chunk tags. One data object and one
-	// manifest carry someone else's tag, which must survive.
-	for _, k := range append(append([]string{}, manifests...), data...) {
-		e.setTags(t, k, nil)
+	src := writeSourceTree(t, map[string]string{"c.txt": "cargoship-test sync c\n"})
+	require.NoError(t, e.sync(t, src, "sync-default"))
+	for _, k := range e.keys(t, "sync-default") {
+		assert.Empty(t, e.tags(t, k), "a default sync must not tag %s", k)
 	}
+	require.NoError(t, e.sync(t, src, "sync-opted-in", "--tag-chunks"))
+	sm, sd := splitKeys(e.keys(t, "sync-opted-in"))
+	require.NotEmpty(t, sd)
+	for _, k := range sd {
+		assert.Equal(t, lifecycle.ChunkTagValue, e.tags(t, k)[lifecycle.ChunkTagKey], "sync --tag-chunks must tag %s", k)
+	}
+	for _, k := range sm {
+		assert.Empty(t, e.tags(t, k), "sync --tag-chunks must never tag manifest %s", k)
+	}
+
+	ghostship := func(prefix string, extra ...string) {
+		t.Helper()
+		var out bytes.Buffer
+		c := NewGhostshipCmd()
+		c.SetArgs(append([]string{"run", src, "s3://" + e.bucket + "/" + prefix, "--writer-id", "w1", "--once", "--region", testRegion}, extra...))
+		c.SetOut(&out)
+		c.SetErr(&out)
+		c.SilenceUsage = true
+		require.NoError(t, c.Execute(), out.String())
+	}
+	ghostship("gs-default")
+	for _, k := range e.keys(t, "gs-default") {
+		assert.Empty(t, e.tags(t, k), "a default ghostship run must not tag %s", k)
+	}
+	ghostship("gs-opted-in", "--tag-chunks")
+	gm, gd := splitKeys(e.keys(t, "gs-opted-in"))
+	require.NotEmpty(t, gd)
+	for _, k := range gd {
+		if strings.HasSuffix(k, "/status.json") {
+			continue // the fleet heartbeat is control, not archive data
+		}
+		assert.Equal(t, lifecycle.ChunkTagValue, e.tags(t, k)[lifecycle.ChunkTagKey], "ghostship run --tag-chunks must tag %s", k)
+	}
+	for _, k := range gm {
+		assert.Empty(t, e.tags(t, k), "ghostship run --tag-chunks must never tag manifest %s", k)
+	}
+}
+
+// TestLifecycle_TagExisting pins #1077 for archives uploaded without the tag
+// (before v0.44.0, or without --tag-chunks): `lifecycle tag-existing` tags
+// exactly the objects the manifests reference (decrypting an encrypted manifest
+// to find them). A dry run changes nothing, a real run merges the tag into any
+// existing tags and leaves manifests alone, and a second run is a no-op.
+func TestLifecycle_TagExisting(t *testing.T) {
+	e := newUploadEmulator(t)
+	prefix := "tag-existing"
+	manifests, data := e.uploadArchive(t, prefix)
+
+	// One data object and one manifest carry someone else's tag, which must
+	// survive.
 	e.setTags(t, data[0], map[string]string{"team": "genomics"})
 	e.setTags(t, manifests[0], map[string]string{"team": "genomics"})
 

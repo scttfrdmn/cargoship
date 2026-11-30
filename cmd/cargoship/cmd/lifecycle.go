@@ -49,9 +49,11 @@ bucket in s3://bucket/prefix). Its transitions move only archive chunks, which
 carry the object tag cargoship-object=chunk. Manifests are never transitioned,
 so sync, list, info, verify and restore keep working without a thaw.
 
-Uploads tag their chunks since v0.44.0. For archives uploaded earlier, run
-'cargoship lifecycle tag-existing s3://bucket/prefix' once, or their chunks
-stay in the class they were uploaded in.
+Chunks are tagged only when you opt in: upload or sync with --tag-chunks
+(ghostship: tag_chunks: true), which needs s3:PutObjectTagging. For data
+already uploaded without the tag, run 'cargoship lifecycle tag-existing
+s3://bucket/prefix' once. Untagged chunks stay in the class they were uploaded
+in.
 
 The compliance-retention template also DELETES every object under the prefix,
 chunks and manifests, 2,555 days (about 7 years) after it was written. It needs
@@ -223,6 +225,12 @@ func applyLifecycleTemplate(ctx context.Context, manager *lifecycle.Manager, tmp
 	}
 
 	fmt.Printf("✅ Lifecycle policy applied successfully!\n")
+	// #1077: chunk tagging is opt-in, so say what the template will and won't move.
+	fmt.Printf("\nℹ️  The template tiers only objects tagged %s. Uploads aren't tagged by default:\n", lifecycle.ChunkTagging)
+	fmt.Printf("   - upload or sync with --tag-chunks (ghostship config: tag_chunks: true); it needs s3:PutObjectTagging\n")
+	fmt.Printf("   - for data already uploaded, run: cargoship lifecycle tag-existing s3://%s/%s\n",
+		lifecycleBucket, lifecycle.NormalizePrefix(lifecyclePrefix))
+	fmt.Printf("   Untagged objects stay in the class they were uploaded in. Manifests are never tagged.\n")
 
 	// Show savings estimate if size provided
 	if lifecycleEstimateSize > 0 {
@@ -372,6 +380,11 @@ func showCurrentPolicy(ctx context.Context, manager *lifecycle.Manager) error {
 	return nil
 }
 
+// tagChunksFlagHelp is the --tag-chunks help shared by every command that
+// writes data objects (#1077).
+const tagChunksFlagHelp = "Write every chunk and direct-mode object with the tag " + lifecycle.ChunkTagging +
+	" that lifecycle templates tier by (needs s3:PutObjectTagging; manifests are never tagged)"
+
 // tagExistingWorkers bounds the concurrent tag reads and writes of tag-existing.
 const tagExistingWorkers = 16
 
@@ -400,12 +413,13 @@ func newLifecycleTagExistingCmd() *cobra.Command {
 	var dryRun, asJSON bool
 	cmd := &cobra.Command{
 		Use:   "tag-existing S3_URL",
-		Short: "Tag the chunks of archives uploaded before v0.44.0 so lifecycle templates tier them",
+		Short: "Tag the chunks of existing archives so lifecycle templates tier them",
 		Long: `Tag the data objects of existing archives with ` + lifecycle.ChunkTagging + `.
 
 The lifecycle templates transition only objects that carry that tag, so manifests
-are never moved to a colder class. CargoShip v0.44.0 and later tag every chunk
-and direct-mode object at upload. Run this once for archives uploaded earlier.
+are never moved to a colder class. Uploads are tagged only with --tag-chunks
+(ghostship: tag_chunks: true). Run this once for data uploaded without it,
+including every archive from before v0.44.0.
 
 It reads every upload's manifest under S3_URL (decrypting it with KMS when it
 is encrypted) and tags only the chunk and direct-mode objects the manifest

@@ -39,6 +39,7 @@ func newGhostshipRunCmd() *cobra.Command {
 		compression   int
 		trackDeletes  bool
 		ignoreBudget  bool
+		tagChunks     bool // #1077: opt-in lifecycle tag
 
 		noManifestCache  bool
 		manifestCacheDir string
@@ -84,6 +85,7 @@ Examples:
 			d := runDefaults{
 				region: region, storageClass: storageClass, shardCount: shardCount,
 				shardStrategy: shardStrategy, compression: compression, trackDeletes: trackDeletes,
+				tagChunks: tagChunks,
 			}
 
 			var (
@@ -223,6 +225,7 @@ Examples:
 					bucket: bucket, prefix: pipeline.WriterPrefix(prefix, writerID), sourcePath: sourceDir,
 					region: region, writerID: writerID, projectID: writerID, storageClass: storageClass, shardCount: shardCount,
 					shardStrategy: shardStrategy, compressionLevel: compression, trackDeletes: trackDeletes,
+					tagChunks: tagChunks,
 				}}
 			}
 
@@ -436,6 +439,7 @@ Examples:
 	cmd.Flags().StringVar(&flagWriterID, "writer-id", "", "Writer identity for fleet isolation (writers/<id>/). 'auto' derives a stable per-host id; overrides the config")
 	cmd.Flags().StringVarP(&region, "region", "r", "us-west-2", "AWS region")
 	cmd.Flags().StringVar(&storageClass, "storage-class", "STANDARD", "Default S3 storage class (per-source storage_class in config overrides)")
+	cmd.Flags().BoolVar(&tagChunks, "tag-chunks", false, tagChunksFlagHelp+"; a config's tag_chunks: true also turns it on") // #1077
 	cmd.Flags().IntVar(&shardCount, "shard-count", 10, "Number of shards for parallel uploads (1-100)")
 	cmd.Flags().StringVar(&shardStrategy, "shard-strategy", pipeline.ShardStrategyRoundRobin,
 		"Shard distribution strategy (round-robin, hash, size, type, directory)")
@@ -458,6 +462,7 @@ type runDefaults struct {
 	shardStrategy string
 	compression   int
 	trackDeletes  bool
+	tagChunks     bool // #1077: --tag-chunks; a config's tag_chunks also turns it on
 }
 
 // buildRunPlan turns a ghostship config into the per-source sync params for the
@@ -499,6 +504,8 @@ func buildRunPlan(cfg *launch.GhostShipConfig, flagWriterID string, d runDefault
 			shardStrategy:    d.shardStrategy,
 			compressionLevel: d.compression,
 			trackDeletes:     d.trackDeletes,
+			// #1077: opt-in lifecycle tag, from --tag-chunks or the signed config.
+			tagChunks: d.tagChunks || cfg.TagChunks,
 			// #710: honour the signed config's per-path exclusions. Previously accepted,
 			// validated, and silently ignored — an operator could sign exclusions and the
 			// agent would back everything up anyway.

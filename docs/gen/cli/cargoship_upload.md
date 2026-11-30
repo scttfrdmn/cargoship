@@ -90,6 +90,7 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
       --shard-strategy string            Shard distribution strategy (round-robin, hash, size, type, directory) (default "round-robin")
       --storage-class string             S3 storage class (STANDARD, INTELLIGENT_TIERING, GLACIER, etc.) (default "STANDARD")
       --tag stringArray                  Custom tag in key=value format, repeatable (e.g. --tag dvc_cache=true --tag env=prod)
+      --tag-chunks                       Write every chunk and direct-mode object with the tag cargoship-object=chunk that lifecycle templates tier by (needs s3:PutObjectTagging; manifests are never tagged)
       --tier-archive-days int            Days since access to consider 'archive' (DEEP_ARCHIVE) (default 180)
       --tier-cold-days int               Days since access to consider 'cold' (GLACIER) (default 90)
       --tier-hot-days int                Days since access to consider 'hot' (STANDARD) (default 30)

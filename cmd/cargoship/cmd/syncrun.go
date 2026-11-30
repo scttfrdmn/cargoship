@@ -28,6 +28,7 @@ type syncRunParams struct {
 	region           string
 	writerID         string
 	storageClass     string
+	tagChunks        bool // #1077: opt-in lifecycle tag (ghostship run --tag-chunks / tag_chunks)
 	shardCount       int
 	shardStrategy    string
 	compressionLevel int // 0 = content-aware per-chunk selection
@@ -276,6 +277,7 @@ func ghostshipPipelineParams(p syncRunParams, includeFiles []string, syncType, p
 		region:           p.region,
 		writerID:         p.writerID,
 		storageClass:     p.storageClass,
+		tagChunks:        p.tagChunks, // #1077
 		shardCount:       p.shardCount,
 		shardStrategy:    p.shardStrategy,
 		compressionLevel: p.compressionLevel,

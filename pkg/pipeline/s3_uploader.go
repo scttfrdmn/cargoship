@@ -16,7 +16,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	awsconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
-	"github.com/scttfrdmn/cargoship/pkg/aws/lifecycle"
 	s3transport "github.com/scttfrdmn/cargoship/pkg/aws/s3"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/observability/tracing"
@@ -35,6 +34,8 @@ type S3UploaderConfig struct {
 	StorageClass         types.StorageClass
 	ServerSideEncryption types.ServerSideEncryption
 	SSEKMSKeyId          string // Optional KMS key ID
+	// TagChunks writes each chunk with the lifecycle tag (PipelineConfig.TagChunks, #1077).
+	TagChunks bool
 
 	// Issue #32: Automatic storage tier selection based on file access time
 	TierSelector *StorageTierSelector // If nil, uses StorageClass for all uploads
@@ -375,7 +376,7 @@ func (s *S3UploaderStage) uploadViaTransporter(ctx context.Context, s3Key string
 		Size:         atomic.LoadInt64(&job.ArchiveSize),
 		StorageClass: storageClass,
 		Metadata:     metadata,
-		Tagging:      lifecycle.ChunkTagging, // #1077: lifecycle templates select chunks by this tag
+		Tagging:      aws.ToString(chunkTagging(s.config.TagChunks)), // #1077: opt-in lifecycle tag
 	}
 
 	// Upload via transporter.
@@ -403,7 +404,7 @@ func (s *S3UploaderStage) uploadViaManager(ctx context.Context, s3Key string, jo
 		Body:         job.Archive,
 		StorageClass: tmtypes.StorageClass(string(storageClass)),
 		Metadata:     metadata,
-		Tagging:      aws.String(lifecycle.ChunkTagging), // #1077
+		Tagging:      chunkTagging(s.config.TagChunks), // #1077: opt-in lifecycle tag
 	}
 
 	// Add server-side encryption if configured
