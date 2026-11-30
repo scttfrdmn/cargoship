@@ -282,6 +282,12 @@ type PipelineConfig struct {
 	// Deprecated: S3SSEKMSKeyId was never read (#946); set KMSKeyID. It is still
 	// honoured as a fallback so existing callers don't silently lose encryption.
 	S3SSEKMSKeyId string
+	// TagChunks writes every data object (packed chunk or direct-mode object)
+	// with the lifecycle tag cargoship-object=chunk that the lifecycle templates
+	// select on (#1077). Opt-in (--tag-chunks / tag_chunks): a tagged PUT needs
+	// s3:PutObjectTagging, so a default upload must not depend on it. Manifests
+	// are never tagged either way.
+	TagChunks bool
 
 	// Encryption configuration (Issue #163)
 	KMSKeyID        string      // KMS key ID or ARN for data chunk encryption

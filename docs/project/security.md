@@ -69,8 +69,8 @@ denies `s3:PutObject` unless `s3:x-amz-server-side-encryption` is `aws:kms`.
 Running a [ghostship fleet](/enterprise/ghost-ship) adds a distinct security posture for
 unattended agents:
 
-- **Write-only, delete-free per-writer IAM.** Each agent gets `s3:PutObject` on its own
-  `writers/<id>/` prefix, scoped `s3:ListBucket`, read-only `s3:GetObject` on its config
+- **Write-only, delete-free per-writer IAM.** Each agent gets `s3:PutObject` (and the
+  `s3:PutObjectTagging`, used only for the opt-in lifecycle chunk tag) on its own `writers/<id>/` prefix, scoped `s3:ListBucket`, read-only `s3:GetObject` on its config
   prefix, and `kms:GenerateDataKey` — **no `s3:DeleteObject`, no `kms:Decrypt`, no access
   to other writers**. A compromised agent can only append to its own subtree; it can't read
   back, decrypt, or delete. `cargoship ghostship iam-policy --write-only` emits it and

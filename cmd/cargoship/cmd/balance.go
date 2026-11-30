@@ -24,6 +24,7 @@ var (
 	balanceRegion    string
 	balanceExecute   bool
 	balanceDryRun    bool
+	balanceTagChunks bool
 )
 
 // NewBalanceCmd creates the balance command for analyzing shard balance
@@ -65,6 +66,7 @@ Examples:
 	cmd.Flags().StringVar(&balanceRegion, "region", "", "AWS region")
 	cmd.Flags().BoolVar(&balanceExecute, "execute", false, "Execute rebalancing (modifies data)")
 	cmd.Flags().BoolVar(&balanceDryRun, "dry-run", false, "Show rebalancing plan without executing")
+	cmd.Flags().BoolVar(&balanceTagChunks, "tag-chunks", false, tagChunksFlagHelp) // #1077
 
 	// Mark execute and dry-run as mutually exclusive
 	cmd.MarkFlagsMutuallyExclusive("execute", "dry-run")
@@ -147,6 +149,7 @@ func runRebalancing(ctx context.Context, m *manifest.Manifest, s3Client *s3.Clie
 		UploadID:           uploadID,
 		CompressionType:    m.CompressionType,
 		StorageClass:       inferStorageClass(m),
+		TagChunks:          balanceTagChunks, // #1077: opt-in lifecycle tag on new chunks
 	}
 
 	// Perform rebalancing

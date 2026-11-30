@@ -89,6 +89,12 @@ const (
 	ChunkTagKey = "cargoship-object"
 	// ChunkTagValue is the ChunkTagKey value for an archive chunk.
 	ChunkTagValue = "chunk"
+	// ChunkTagging is the chunk tag in the URL-encoded form the x-amz-tagging
+	// header takes (PutObjectInput.Tagging, CreateMultipartUploadInput.Tagging).
+	// Every write of a CargoShip data object (packed chunks and direct-mode
+	// objects) sets it; manifest writes never do (#1077). The key and value are
+	// URL-safe, so no escaping is needed.
+	ChunkTagging = ChunkTagKey + "=" + ChunkTagValue
 )
 
 // ComplianceRetentionDays is how long the compliance-retention template keeps

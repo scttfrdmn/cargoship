@@ -31,6 +31,7 @@ func NewSyncCmd() *cobra.Command {
 		noFileChecksums  bool
 		quiet            bool
 		writerID         string
+		tagChunks        bool
 	)
 
 	cmd := &cobra.Command{
@@ -282,6 +283,7 @@ Examples:
 				region:           region,
 				writerID:         resolvedWriterID,
 				storageClass:     storageClass,
+				tagChunks:        tagChunks, // #1077
 				shardCount:       shardCount,
 				shardStrategy:    shardStrategy,
 				compressionLevel: effectiveCompression,
@@ -338,6 +340,7 @@ Examples:
 	}
 
 	cmd.Flags().StringVar(&storageClass, "storage-class", "STANDARD", "S3 storage class (STANDARD, GLACIER_IR, DEEP_ARCHIVE)")
+	cmd.Flags().BoolVar(&tagChunks, "tag-chunks", false, tagChunksFlagHelp) // #1077: opt-in
 	cmd.Flags().IntVar(&shardCount, "shard-count", 10, "Number of shards for parallel uploads (1-100)")
 	// #316: same wording as upload's flags, which these now share behavior with.
 	cmd.Flags().StringVar(&shardStrategy, "shard-strategy", pipeline.ShardStrategyRoundRobin,
@@ -373,6 +376,7 @@ type syncPipelineParams struct {
 	region           string
 	writerID         string
 	storageClass     string
+	tagChunks        bool // #1077: opt-in lifecycle tag on data objects
 	shardStrategy    string
 	sourcePath       string
 	previousUploadID string
@@ -404,6 +408,7 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 		S3Region:          p.region,
 		WriterID:          p.writerID,
 		S3StorageClass:    p.storageClass,
+		TagChunks:         p.tagChunks, // #1077
 		EnableMultiPrefix: true,
 		ShardCount:        p.shardCount,
 		WorkersPerPrefix:  2,
