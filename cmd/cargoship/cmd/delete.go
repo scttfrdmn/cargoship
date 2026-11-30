@@ -115,7 +115,7 @@ Examples:
 			// Build list of all S3 keys to delete: the upload's data objects
 			// (chunk objects, or one object per file for a direct upload — #487),
 			// then the manifest object(s).
-			keysToDelete := uploadObjectKeys(m, prefix)
+			dataKeys := uploadObjectKeys(m, prefix)
 
 			// Add the manifest object(s): every key a final manifest of this
 			// upload may have, plaintext and encrypted (#479), compressed or not,
@@ -124,7 +124,8 @@ Examples:
 			// "/uploads/…" at a bucket root, so delete removed a root upload's
 			// data and left its manifest. Deleting a key that doesn't exist is a
 			// harmless no-op.
-			keysToDelete = append(keysToDelete, manifest.ManifestObjectKeys(prefix, uploadID)...)
+			manifestKeys := manifest.ManifestObjectKeys(prefix, uploadID)
+			keysToDelete := append(append([]string(nil), dataKeys...), manifestKeys...)
 
 			// #592/#919/#1022: refuse a delete that would strand another upload.
 			// The same check runs again just before deleting (#1025).
@@ -224,61 +225,53 @@ Examples:
 				return fmt.Errorf("%w (found re-checking just before the delete: the uploads here changed while it waited for confirmation)", err)
 			}
 
-			// Delete all objects
+			// Delete the data objects, then the manifest. #1029: a key S3
+			// refused used to end in "Deletion complete!" and exit 0. The
+			// manifest goes only once every data object is gone, so a re-run
+			// can still find what is left.
 			fmt.Printf("\n🗑️  Deleting %d objects...\n", len(keysToDelete))
 			startTime := time.Now()
 
-			// S3 DeleteObjects has a limit of 1000 keys per request
-			const batchSize = 1000
-			deletedCount := 0
-
-			for i := 0; i < len(keysToDelete); i += batchSize {
-				end := i + batchSize
-				if end > len(keysToDelete) {
-					end = len(keysToDelete)
-				}
-
-				batch := keysToDelete[i:end]
-				var objects []types.ObjectIdentifier
-				for _, key := range batch {
-					objects = append(objects, types.ObjectIdentifier{
-						Key: aws.String(key),
-					})
-				}
-
-				deleteInput := &s3.DeleteObjectsInput{
-					Bucket: aws.String(bucket),
-					Delete: &types.Delete{
-						Objects: objects,
-						Quiet:   aws.Bool(true), // Only report errors
-					},
-				}
-
-				deleteResult, err := s3Client.DeleteObjects(ctx, deleteInput)
+			progress := func(done int) { fmt.Printf("   Deleted %d/%d objects...\n", done, len(keysToDelete)) }
+			deletedCount, failed, err := deleteKeyBatches(ctx, s3Client, bucket, dataKeys, 0, progress)
+			if err != nil {
+				return fmt.Errorf("deletion incomplete: %d of %d objects deleted, the manifest was kept: %w", deletedCount, len(keysToDelete), err)
+			}
+			manifestKept := len(failed) > 0
+			if !manifestKept {
+				n, mfailed, err := deleteKeyBatches(ctx, s3Client, bucket, manifestKeys, deletedCount, progress)
+				deletedCount += n
 				if err != nil {
-					return fmt.Errorf("failed to delete batch %d-%d: %w", i, end, err)
+					return fmt.Errorf("deletion incomplete: %d of %d objects deleted: %w", deletedCount, len(keysToDelete), err)
 				}
-
-				// Check for errors
-				if len(deleteResult.Errors) > 0 {
-					fmt.Printf("⚠️  Encountered %d errors:\n", len(deleteResult.Errors))
-					for _, deleteErr := range deleteResult.Errors {
-						fmt.Printf("   - %s: %s\n", aws.ToString(deleteErr.Key), aws.ToString(deleteErr.Message))
-					}
-				}
-
-				deletedCount += len(batch) - len(deleteResult.Errors)
-				fmt.Printf("   Deleted %d/%d objects...\n", deletedCount, len(keysToDelete))
+				failed = append(failed, mfailed...)
 			}
 
 			duration := time.Since(startTime)
 
-			fmt.Printf("\n✅ Deletion complete!\n")
+			if len(failed) > 0 {
+				fmt.Printf("\n⚠️  Deletion incomplete: %d object(s) could not be deleted:\n", len(failed))
+				for i, e := range failed {
+					if i == 10 {
+						fmt.Printf("   ... and %d more\n", len(failed)-10)
+						break
+					}
+					fmt.Printf("   - %s: %s\n", aws.ToString(e.Key), aws.ToString(e.Message))
+				}
+			} else {
+				fmt.Printf("\n✅ Deletion complete!\n")
+			}
 			fmt.Printf("   Objects deleted:  %d objects\n", deletedCount)
 			fmt.Printf("   Space freed:      %s\n", humanize.Bytes(uint64(totalCompressedSize)))
 			fmt.Printf("   Duration:         %s\n", duration.Round(time.Millisecond))
 			fmt.Printf("   Upload ID:        %s\n", uploadID)
 
+			if len(failed) > 0 {
+				if manifestKept {
+					fmt.Printf("   The manifest was kept, so re-running this delete retries the rest.\n")
+				}
+				return fmt.Errorf("deletion incomplete: %d of %d object(s) of upload %s could not be deleted", len(failed), len(keysToDelete), uploadID)
+			}
 			return nil
 		},
 	}
@@ -309,6 +302,41 @@ Examples:
 	}
 
 	return cmd
+}
+
+// deleteKeyBatches deletes keys with DeleteObjects, 1,000 per request, and
+// returns how many were deleted and the per-key errors S3 reported. A request
+// that fails outright stops it with err. progress, when set, is called after
+// each batch with offset plus the count deleted so far.
+func deleteKeyBatches(ctx context.Context, client s3DeleteObjectsAPI, bucket string, keys []string, offset int, progress func(int)) (int, []types.Error, error) {
+	const batchSize = 1000 // the DeleteObjects limit
+	deleted := 0
+	var failed []types.Error
+	for i := 0; i < len(keys); i += batchSize {
+		end := min(i+batchSize, len(keys))
+		objects := make([]types.ObjectIdentifier, 0, end-i)
+		for _, key := range keys[i:end] {
+			objects = append(objects, types.ObjectIdentifier{Key: aws.String(key)})
+		}
+		out, err := client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
+			Bucket: aws.String(bucket),
+			Delete: &types.Delete{Objects: objects, Quiet: aws.Bool(true)}, // only errors come back
+		})
+		if err != nil {
+			return deleted, failed, fmt.Errorf("delete batch %d-%d: %w", i, end, err)
+		}
+		deleted += len(objects) - len(out.Errors)
+		failed = append(failed, out.Errors...)
+		if progress != nil {
+			progress(offset + deleted)
+		}
+	}
+	return deleted, failed, nil
+}
+
+// s3DeleteObjectsAPI is the DeleteObjects call; *s3.Client satisfies it.
+type s3DeleteObjectsAPI interface {
+	DeleteObjects(ctx context.Context, in *s3.DeleteObjectsInput, optFns ...func(*s3.Options)) (*s3.DeleteObjectsOutput, error)
 }
 
 // uploadObjectKeys returns the S3 keys of the data objects an upload stored: the
@@ -489,32 +517,15 @@ func keysNotNamedBy(keys []string, all, except []*manifest.Manifest, readPrefix 
 // DeleteObjects limit), returning the count successfully deleted. Per-key S3
 // errors are collected into the returned error but do not stop later batches.
 func deleteS3Objects(ctx context.Context, s3Client *s3.Client, bucket string, keys []string) (int, error) {
-	const batchSize = 1000
-	deleted := 0
-	var errs []string
-	for i := 0; i < len(keys); i += batchSize {
-		end := i + batchSize
-		if end > len(keys) {
-			end = len(keys)
-		}
-		batch := keys[i:end]
-		objects := make([]types.ObjectIdentifier, 0, len(batch))
-		for _, k := range batch {
-			objects = append(objects, types.ObjectIdentifier{Key: aws.String(k)})
-		}
-		out, err := s3Client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
-			Bucket: aws.String(bucket),
-			Delete: &types.Delete{Objects: objects, Quiet: aws.Bool(true)},
-		})
-		if err != nil {
-			return deleted, fmt.Errorf("delete batch %d-%d: %w", i, end, err)
-		}
-		deleted += len(batch) - len(out.Errors)
-		for _, e := range out.Errors {
+	deleted, failed, err := deleteKeyBatches(ctx, s3Client, bucket, keys, 0, nil)
+	if err != nil {
+		return deleted, err
+	}
+	if len(failed) > 0 {
+		errs := make([]string, 0, len(failed))
+		for _, e := range failed {
 			errs = append(errs, fmt.Sprintf("%s: %s", aws.ToString(e.Key), aws.ToString(e.Message)))
 		}
-	}
-	if len(errs) > 0 {
 		return deleted, fmt.Errorf("%d object(s) failed to delete: %s", len(errs), strings.Join(errs, "; "))
 	}
 	return deleted, nil

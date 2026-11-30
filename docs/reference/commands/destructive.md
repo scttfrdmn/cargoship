@@ -20,6 +20,11 @@ confirmation — reserve them for automation you trust, and prefer reviewing a
 - **`scuttle`** removes **all** CargoShip data under a bucket/prefix. It requires
   triple confirmation and is intended for tearing down an entire archive location.
 
+If S3 refuses any key (Object Lock, a bucket policy, a missing permission), both
+commands say the deletion is **incomplete**, list the keys, and exit 1. `delete`
+removes an upload's data objects before its manifest and keeps the manifest when
+any of them failed, so running the same `delete` again retries the rest.
+
 See [Clean up](/start/cleanup) for the recommended workflow.
 
 ::: tip Generated reference

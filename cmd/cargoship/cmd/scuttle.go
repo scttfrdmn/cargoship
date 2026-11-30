@@ -269,7 +269,12 @@ Examples:
 
 			duration := time.Since(startTime)
 
-			fmt.Printf("\n✅ Scuttle complete!\n")
+			// #1029: keys S3 refused used to end in "Scuttle complete!" and exit 0.
+			if errorCount > 0 {
+				fmt.Printf("\n⚠️  Scuttle incomplete!\n")
+			} else {
+				fmt.Printf("\n✅ Scuttle complete!\n")
+			}
 			fmt.Printf("   Objects deleted:  %s objects\n", humanize.Comma(int64(deletedCount)))
 			if errorCount > 0 {
 				fmt.Printf("   Errors:           %d errors\n", errorCount)
@@ -283,6 +288,7 @@ Examples:
 
 			if errorCount > 0 {
 				fmt.Printf("\n⚠️  Warning: %d objects failed to delete. You may need to re-run scuttle.\n", errorCount)
+				return fmt.Errorf("scuttle incomplete: %d of %d object(s) could not be deleted", errorCount, len(allObjects))
 			}
 
 			return nil
