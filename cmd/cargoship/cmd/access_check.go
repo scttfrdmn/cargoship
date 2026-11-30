@@ -8,11 +8,11 @@ import (
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/service/kms"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/spf13/cobra"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/access"
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	s3pkg "github.com/scttfrdmn/cargoship/pkg/aws/s3"
 )
 
@@ -84,33 +84,26 @@ Exit Codes:
 				return fmt.Errorf("unsupported --format %q (want table or json)", format)
 			}
 
-			cfg, err := loadAWSConfig(ctx, profile, region)
+			// #986: --region, else AWS_REGION / the profile, else the bucket's
+			// own region; a configured region that isn't the bucket's is
+			// corrected on the first request.
+			cfg, err := loadAWSConfigForProfile(ctx, profile, region, bucket)
 			if err != nil {
 				return fmt.Errorf("failed to load AWS config: %w", err)
 			}
-			s3Client := s3.NewFromConfig(cfg)
-
-			if region == "" {
-				detected, err := s3pkg.GetBucketRegion(ctx, s3Client, bucket)
-				if err != nil {
-					return fmt.Errorf("could not reach bucket %q (check the name, region, and credentials): %w", bucket, err)
-				}
-				region = detected
-				cfg.Region = region
-				s3Client = s3.NewFromConfig(cfg)
-			}
+			s3Client := newS3Client(cfg)
 
 			checker := &access.Checker{
 				S3:       s3Client,
 				STS:      sts.NewFromConfig(cfg),
-				KMS:      kms.NewFromConfig(cfg),
+				KMS:      newKMSClient(cfg, s3Client, bucket),
 				KMSKeyID: kmsKeyID,
 			}
 			report, err := checker.Check(ctx, bucket, prefix)
 			if err != nil {
 				return fmt.Errorf("access check failed: %w", err)
 			}
-			report.Region = region
+			report.Region = cargoconfig.ClientBucketRegion(s3Client, bucket)
 
 			if format == "json" {
 				enc := json.NewEncoder(os.Stdout)
@@ -124,7 +117,7 @@ Exit Codes:
 
 	cmd.Flags().StringVarP(&bucket, "bucket", "b", "", "S3 bucket name")
 	cmd.Flags().StringVarP(&prefix, "prefix", "p", "", "S3 prefix (for context; checks are bucket-level)")
-	cmd.Flags().StringVarP(&region, "region", "r", "", "AWS region (auto-detected if omitted)")
+	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().StringVar(&profile, "profile", "", "AWS profile")
 	cmd.Flags().StringVar(&kmsKeyID, "kms-key-id", "", "KMS key ID/ARN/alias to inspect (default: the bucket's SSE-KMS key)")
 	cmd.Flags().StringVar(&format, "format", "table", "output format: table or json")
@@ -137,7 +130,7 @@ Exit Codes:
 // checks against bucket/prefix, prints the report, and enforces failOn. It is
 // shared by the standalone `access-check` command and `upload --check-access`.
 func runAccessPreflight(ctx context.Context, s3api access.S3PolicyAPI, region, profile, kmsKeyID, bucket, prefix, failOn string) error {
-	cfg, err := loadAWSConfig(ctx, profile, region)
+	cfg, err := loadAWSConfigForProfile(ctx, profile, region, bucket)
 	if err != nil {
 		return fmt.Errorf("failed to load AWS config for access check: %w", err)
 	}

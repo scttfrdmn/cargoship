@@ -31,7 +31,7 @@ cargoship list [flags]
   -h, --help               help for list
       --pattern string     Filter files by glob pattern (e.g., '*.log')
   -p, --prefix string      S3 prefix for upload (default: empty)
-  -r, --region string      AWS region (default "us-west-2")
+  -r, --region string      AWS region (default: AWS_REGION / profile, else the bucket's region)
   -u, --upload-id string   Upload ID to query (required)
       --verbose            Show verbose output with full file details
 ```

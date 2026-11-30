@@ -8,9 +8,6 @@ import (
 	"strings"
 	"time"
 
-	awsconfig "github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/service/kms"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
@@ -133,12 +130,12 @@ are accessible. If a job ID is given, only that job is checked.`,
 			fmt.Printf("Checking %d pending job(s)…\n", len(pending))
 
 			for _, j := range pending {
-				cfg, err := awsconfig.LoadDefaultConfig(context.Background(), awsconfig.WithRegion(j.Region))
+				cfg, err := loadAWSConfig(context.Background(), j.Region, j.Bucket)
 				if err != nil {
 					fmt.Printf("  [%s] ⚠️  could not load AWS config: %v\n", j.ID, err)
 					continue
 				}
-				s3Client := s3.NewFromConfig(cfg)
+				s3Client := newS3Client(cfg)
 				gr := s3pkg.NewGlacierRestorer(s3Client, j.RestoreDays)
 
 				// The job's retrieval was approved when it was saved, so a chunk
@@ -220,12 +217,12 @@ The job must be in 'ready' status (run 'restore jobs check' first if unsure).`,
 				return err
 			}
 
-			cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(job.Region))
+			cfg, err := loadAWSConfig(ctx, job.Region, job.Bucket)
 			if err != nil {
 				return fmt.Errorf("load AWS config: %w", err)
 			}
-			s3Client := s3.NewFromConfig(cfg)
-			kmsClient := kms.NewFromConfig(cfg)
+			s3Client := newS3Client(cfg)
+			kmsClient := newKMSClient(cfg, s3Client, job.Bucket)
 
 			bucket, actualPrefix, uploadID, err := jobUploadLocation(job)
 			if err != nil {

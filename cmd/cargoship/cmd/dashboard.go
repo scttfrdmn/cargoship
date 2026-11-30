@@ -51,7 +51,7 @@ Navigation:
 
 	cmd.Flags().String("view", "overview", "Initial view (overview, costs, uploads, inventory, analyze, fleet)")
 	cmd.Flags().Duration("refresh", 0, "Data refresh interval (e.g. 5s, 1m; default 5s)")
-	cmd.Flags().String("region", "", "AWS region for the S3 target (auto-detected if empty)")
+	cmd.Flags().String("region", "", regionFlagUsage)
 	cmd.Flags().String("profile", "", "AWS profile for the S3 target")
 
 	return cmd
@@ -121,18 +121,14 @@ func s3Providers(ctx context.Context, cmd *cobra.Command, url string) (tui.Inven
 	profile, _ := cmd.Flags().GetString("profile")
 	region, _ := cmd.Flags().GetString("region")
 
-	awsCfg, err := loadAWSConfig(ctx, profile, region)
+	// #986: --region, else AWS_REGION / the profile, else the bucket's. The
+	// analyzer prices by region, so settle it on the bucket's real one.
+	awsCfg, err := loadAWSConfigForProfile(ctx, profile, region, bucket)
 	if err != nil {
 		return nil, nil, nil, "", fmt.Errorf("failed to load AWS config: %w", err)
 	}
-	client := s3.NewFromConfig(awsCfg)
-	if region == "" {
-		if r, err := s3pkg.GetBucketRegion(ctx, client, bucket); err == nil {
-			region = r
-			awsCfg.Region = r
-			client = s3.NewFromConfig(awsCfg)
-		}
-	}
+	client := newS3Client(awsCfg)
+	region = settleBucketRegion(ctx, client, bucket)
 
 	target := fmt.Sprintf("s3://%s/%s", bucket, prefix)
 	return dashInventory{client: client, bucket: bucket, prefix: prefix},

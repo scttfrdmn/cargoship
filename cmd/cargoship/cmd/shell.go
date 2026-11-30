@@ -13,9 +13,6 @@ import (
 	"strings"
 	"time"
 
-	awsconfig "github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/service/kms"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
@@ -71,7 +68,7 @@ Archive shell commands:
 		},
 	}
 
-	cmd.Flags().StringVarP(&region, "region", "r", "us-east-1", "AWS region")
+	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, "LRU chunk cache size in GB")
 	return cmd
 }
@@ -87,13 +84,13 @@ func runArchiveShell(ctx context.Context, s3URL, region string, cacheGB int64) e
 		return fmt.Errorf("invalid S3 URL: %w", err)
 	}
 
-	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(region))
+	cfg, err := loadAWSConfig(ctx, region, bucket)
 	if err != nil {
 		return fmt.Errorf("failed to load AWS config: %w", err)
 	}
 
-	s3Client := s3.NewFromConfig(cfg)
-	kmsClient := kms.NewFromConfig(cfg)
+	s3Client := newS3Client(cfg)
+	kmsClient := newKMSClient(cfg, s3Client, bucket)
 
 	var actualPrefix, uploadID string
 	if idx := strings.Index(prefix, "/uploads/"); idx != -1 {

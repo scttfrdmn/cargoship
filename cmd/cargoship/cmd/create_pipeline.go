@@ -62,7 +62,7 @@ is set, worker counts are sized from the first directory. --resume and
 	// S3 configuration flags
 	cmd.Flags().String("bucket", "", "S3 bucket name (required)")
 	cmd.Flags().String("prefix", "", "S3 key prefix (optional)")
-	cmd.Flags().String("region", "us-west-2", "AWS region")
+	cmd.Flags().String("region", "", regionFlagUsage)
 	cmd.Flags().String("storage-class", "STANDARD", "S3 storage class (STANDARD, INTELLIGENT_TIERING, GLACIER, etc.)")
 
 	// Progress and output flags
@@ -189,6 +189,13 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 		httpConfig.IdleConnTimeout = idleConnTimeout
 	}
 
+	// #986: --region, else AWS_REGION / the profile, else the bucket's region.
+	awsCfg, err := loadAWSConfig(ctx, region, bucket)
+	if err != nil {
+		return fmt.Errorf("failed to load AWS config: %w", err)
+	}
+	region = awsCfg.Region
+
 	// Create S3 client with optimized HTTP transport
 	s3Client, err := cargoconfig.GetOrCreateS3Client(ctx, bucket, region, "", httpConfig)
 	if err != nil {
@@ -202,6 +209,7 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("bucket %s is not accessible: %w", bucket, err)
 	}
+	region = cargoconfig.ClientBucketRegion(s3Client, bucket) // #986: after any redirect
 
 	// Get absolute paths for all source directories
 	var sourceDirs []string

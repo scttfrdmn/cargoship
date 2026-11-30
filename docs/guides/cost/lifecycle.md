@@ -185,7 +185,7 @@ cargoship lifecycle --bucket my-bucket --import policy.json
 cargoship lifecycle --bucket my-bucket --remove
 ```
 
-`--region` selects the region (default `us-east-1`), and `--profile` picks an AWS
+`--region` selects the region (default: `AWS_REGION` or the profile, else the bucket's region), and `--profile` picks an AWS
 credentials profile.
 
 ::: warning --remove clears CargoShip's rules

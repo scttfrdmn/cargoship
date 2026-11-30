@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"os"
 	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -98,7 +99,8 @@ func (c *S3ClientCache) GetOrCreate(ctx context.Context, key ClientCacheKey, htt
 		return nil, fmt.Errorf("failed to load AWS config for %s: %w", key.String(), err)
 	}
 
-	client := s3.NewFromConfig(cfg)
+	// #986: follow S3's wrong-region answers rather than failing on them.
+	client := s3.NewFromConfig(cfg, WithBucketRegionRedirect(os.Stderr))
 
 	// Cache both config and client
 	c.configs[keyHash] = cfg

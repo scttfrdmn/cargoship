@@ -110,7 +110,7 @@ func TestNewInfoCmd_Structure(t *testing.T) {
 	assert.Equal(t, "r", cmd.Flags().Lookup("region").Shorthand)
 
 	// Verify default values
-	assert.Equal(t, "us-west-2", cmd.Flags().Lookup("region").DefValue)
+	assert.Equal(t, "", cmd.Flags().Lookup("region").DefValue) // #986
 	assert.Equal(t, "false", cmd.Flags().Lookup("verbose").DefValue)
 	assert.Equal(t, "false", cmd.Flags().Lookup("json").DefValue)
 }

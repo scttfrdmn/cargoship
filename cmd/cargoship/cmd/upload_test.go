@@ -40,7 +40,7 @@ func TestNewUploadCmd_Structure(t *testing.T) {
 	assert.Equal(t, "r", cmd.Flags().Lookup("region").Shorthand)
 
 	// Verify default values
-	assert.Equal(t, "us-west-2", cmd.Flags().Lookup("region").DefValue)
+	assert.Equal(t, "", cmd.Flags().Lookup("region").DefValue) // #986
 	assert.Equal(t, "STANDARD", cmd.Flags().Lookup("storage-class").DefValue)
 	assert.Equal(t, "0", cmd.Flags().Lookup("shard-count").DefValue) // Issue #106: Auto-select by default
 	// #316: the default is round-robin, which is what the archiver has always

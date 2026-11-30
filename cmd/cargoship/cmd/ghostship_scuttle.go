@@ -67,7 +67,7 @@ Examples:
 				}
 				purgeBucket, purgeBase = b, strings.Trim(base, "/")
 			}
-			awsCfg, err := loadAWSConfig(cmd.Context(), profile, region)
+			awsCfg, err := loadAWSConfigForProfile(cmd.Context(), profile, region, purgeBucket)
 			if err != nil {
 				return fmt.Errorf("failed to load AWS config: %w", err)
 			}
@@ -78,7 +78,7 @@ Examples:
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Revoked IAM identity %s.\n", fleet.WriterIdentityName(id))
 
 			if purgeData != "" {
-				s3Client := s3.NewFromConfig(awsCfg)
+				s3Client := newS3Client(awsCfg)
 				total := 0
 				for _, pfx := range fleetPurgePrefixes(purgeBase, id) {
 					n, derr := purgeS3Prefix(cmd.Context(), s3Client, purgeBucket, pfx)
@@ -104,7 +104,7 @@ Examples:
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&region, "region", "r", "us-west-2", "AWS region")
+	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().StringVar(&profile, "profile", "", "AWS profile to use")
 	cmd.Flags().StringVar(&purgeData, "purge-data", "", "Also delete this writer's S3 data + config under s3://BUCKET/BASE (irreversible; needs --yes)")
 	cmd.Flags().BoolVar(&yes, "yes", false, "Confirm the irreversible --purge-data deletion")

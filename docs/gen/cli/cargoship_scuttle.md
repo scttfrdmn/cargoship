@@ -55,7 +55,7 @@ cargoship scuttle [flags]
       --force           Skip ALL confirmations (EXTREMELY DANGEROUS)
   -h, --help            help for scuttle
   -p, --prefix string   S3 prefix to delete (default: entire bucket)
-  -r, --region string   AWS region (default "us-west-2")
+  -r, --region string   AWS region (default: AWS_REGION / profile, else the bucket's region)
 ```
 
 ### Options inherited from parent commands

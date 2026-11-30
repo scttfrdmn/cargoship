@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/dustin/go-humanize"
@@ -70,7 +69,7 @@ datasets and mixed direct/chunked chains are not yet supported.`,
 			if err != nil {
 				return fmt.Errorf("invalid S3 URL: %w", err)
 			}
-			s3Client, kmsClient, err := datasetClients(ctx, region)
+			s3Client, kmsClient, err := datasetClients(ctx, region, bucket)
 			if err != nil {
 				return err
 			}
@@ -179,7 +178,7 @@ datasets and mixed direct/chunked chains are not yet supported.`,
 			return err
 		},
 	}
-	cmd.Flags().StringVarP(&region, "region", "r", "us-west-2", "AWS region")
+	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().StringVar(&datasetID, "dataset-id", "", "Dataset ID to prune (from 'cargoship dataset list')")
 	cmd.Flags().IntVar(&keepLast, "keep-last", 0, "Keep the newest N versions; delete older ones (required, >= 1)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Preview what would be pruned without deleting")
@@ -411,7 +410,7 @@ func newDatasetDiffCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("invalid S3 URL: %w", err)
 			}
-			s3Client, kmsClient, err := datasetClients(ctx, region)
+			s3Client, kmsClient, err := datasetClients(ctx, region, bucket)
 			if err != nil {
 				return err
 			}
@@ -464,7 +463,7 @@ func newDatasetDiffCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&region, "region", "r", "us-west-2", "AWS region")
+	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().StringVar(&datasetID, "dataset-id", "", "Dataset ID (from 'cargoship dataset list')")
 	cmd.Flags().StringVar(&fromSel, "from", "", "Baseline version: a number (v2 → 2) or a date (YYYY-MM-DD)")
 	cmd.Flags().StringVar(&toSel, "to", "", "Target version: a number or date; default HEAD (latest)")
@@ -489,13 +488,15 @@ func resolveSelector(ctx context.Context, all []*manifest.Manifest, fetch manife
 	return nil, fmt.Errorf("invalid version selector %q (use a number like 2, v2, or a date YYYY-MM-DD)", sel)
 }
 
-// datasetClients loads S3 + KMS clients for a region.
-func datasetClients(ctx context.Context, region string) (*s3.Client, *kms.Client, error) {
-	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
+// datasetClients loads S3 + KMS clients for bucket, in the region the --region
+// flag, the SDK chain or the bucket gives (#986).
+func datasetClients(ctx context.Context, region, bucket string) (*s3.Client, *kms.Client, error) {
+	cfg, err := loadAWSConfig(ctx, region, bucket)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to load AWS config: %w", err)
 	}
-	return s3.NewFromConfig(cfg), kms.NewFromConfig(cfg), nil
+	s3Client := newS3Client(cfg)
+	return s3Client, newKMSClient(cfg, s3Client, bucket), nil
 }
 
 // inMemoryFetch returns a ChainFetcher backed by the already-enumerated
@@ -536,7 +537,7 @@ func newDatasetListCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("invalid S3 URL: %w", err)
 			}
-			s3Client, kmsClient, err := datasetClients(ctx, region)
+			s3Client, kmsClient, err := datasetClients(ctx, region, bucket)
 			if err != nil {
 				return err
 			}
@@ -587,7 +588,7 @@ func newDatasetListCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&region, "region", "r", "us-west-2", "AWS region")
+	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output as JSON")
 	return cmd
 }
@@ -617,7 +618,7 @@ func newDatasetVersionsCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("invalid S3 URL: %w", err)
 			}
-			s3Client, kmsClient, err := datasetClients(ctx, region)
+			s3Client, kmsClient, err := datasetClients(ctx, region, bucket)
 			if err != nil {
 				return err
 			}
@@ -672,7 +673,7 @@ func newDatasetVersionsCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&region, "region", "r", "us-west-2", "AWS region")
+	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().StringVar(&datasetID, "dataset-id", "", "Dataset ID to list versions of (from 'cargoship dataset list')")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output as JSON")
 	return cmd

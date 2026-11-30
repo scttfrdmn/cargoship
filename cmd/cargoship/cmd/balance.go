@@ -7,8 +7,6 @@ import (
 	"os"
 	"strings"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -64,7 +62,7 @@ Examples:
 	cmd.Flags().StringVarP(&balanceFormat, "format", "f", "table", "Output format (table, json)")
 	cmd.Flags().Float64Var(&balanceThreshold, "threshold", 2.0, "Imbalance threshold (max/avg ratio)")
 	cmd.Flags().StringVar(&balanceProfile, "profile", "", "AWS profile to use")
-	cmd.Flags().StringVar(&balanceRegion, "region", "", "AWS region")
+	cmd.Flags().StringVar(&balanceRegion, "region", "", regionFlagUsage)
 	cmd.Flags().BoolVar(&balanceExecute, "execute", false, "Execute rebalancing (modifies data)")
 	cmd.Flags().BoolVar(&balanceDryRun, "dry-run", false, "Show rebalancing plan without executing")
 	cmd.Flags().BoolVar(&balanceTagChunks, "tag-chunks", false, tagChunksFlagHelp) // #1077
@@ -94,15 +92,16 @@ func runBalance(cmd *cobra.Command, args []string) error {
 
 	ctx := context.Background()
 
-	// Load AWS configuration
-	awsCfg, err := loadAWSConfigForBalance(ctx, balanceProfile, balanceRegion)
+	// Load AWS configuration (#986: --region, else AWS_REGION / the profile,
+	// else the bucket's region)
+	awsCfg, err := loadAWSConfigForProfile(ctx, balanceProfile, balanceRegion, bucket)
 	if err != nil {
 		return fmt.Errorf("failed to load AWS config: %w", err)
 	}
 
 	// Create S3 client
-	s3Client := s3.NewFromConfig(awsCfg)
-	kmsClient := kms.NewFromConfig(awsCfg)
+	s3Client := newS3Client(awsCfg)
+	kmsClient := newKMSClient(awsCfg, s3Client, bucket)
 
 	// Download manifest (decryption-aware: handles --encrypt-manifest uploads, #479)
 	fmt.Printf("📥 Downloading manifest from s3://%s/%s/uploads/%s/\n", bucket, prefix, uploadID)
@@ -319,26 +318,6 @@ func extractUploadID(fullPath string) (uploadID, prefix string, err error) {
 	}
 
 	return uploadID, prefix, nil
-}
-
-// loadAWSConfigForBalance loads AWS configuration for balance command
-func loadAWSConfigForBalance(ctx context.Context, profile, region string) (aws.Config, error) {
-	var opts []func(*awsconfig.LoadOptions) error
-
-	if profile != "" {
-		opts = append(opts, awsconfig.WithSharedConfigProfile(profile))
-	}
-
-	if region != "" {
-		opts = append(opts, awsconfig.WithRegion(region))
-	}
-
-	cfg, err := awsconfig.LoadDefaultConfig(ctx, opts...)
-	if err != nil {
-		return cfg, fmt.Errorf("failed to load AWS config: %w", err)
-	}
-
-	return cfg, nil
 }
 
 // outputBalanceJSON outputs balance analysis in JSON format

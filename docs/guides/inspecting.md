@@ -50,7 +50,7 @@ cargoship info --bucket my-bucket --prefix archives --upload-id 20260721-a1b2c3
 - `--verbose` adds per-shard statistics (chunk counts, per-shard sizes,
   compression) — handy before a `--shard-ids` download.
 - `--json` emits the manifest as JSON for scripting.
-- `-r`/`--region` selects the region (default `us-west-2`).
+- `-r`/`--region` selects the region (default: `AWS_REGION` or the profile, else the bucket's region; [how the region is chosen](/start/aws-setup#region)).
 
 ## list — enumerate files
 

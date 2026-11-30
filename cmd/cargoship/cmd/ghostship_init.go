@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 
 	"github.com/aws/aws-sdk-go-v2/service/iam"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/spf13/cobra"
 
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
@@ -118,7 +117,7 @@ Example:
 			// access key) and write the credentials into the bundle. Off by default so
 			// `init` makes no AWS calls unless asked.
 			if mint {
-				awsCfg, mErr := loadAWSConfig(cmd.Context(), profile, region)
+				awsCfg, mErr := loadAWSConfigForProfile(cmd.Context(), profile, region, bucket)
 				if mErr != nil {
 					return fmt.Errorf("mint: load AWS config: %w", mErr)
 				}
@@ -137,7 +136,7 @@ Example:
 					res.UserName, res.AccessKeyID, credsPath)
 				// Verify the bucket's access posture (#529 preflight; informational).
 				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Verifying bucket access posture:")
-				if pErr := runAccessPreflight(cmd.Context(), s3.NewFromConfig(awsCfg), region, profile, kmsKeyARN, bucket, dataPrefix, "none"); pErr != nil {
+				if pErr := runAccessPreflight(cmd.Context(), newS3Client(awsCfg), awsCfg.Region, profile, kmsKeyARN, bucket, dataPrefix, "none"); pErr != nil {
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "preflight: %v\n", pErr)
 				}
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Next: fill in + sign config.yaml, then 'docker compose up -d'. Revoke with 'cargoship ghostship scuttle %s'.\n", id)
@@ -164,7 +163,7 @@ Example:
 	// hypothetical: the v0.34.0 bump desynced this exact page and wedged the docs
 	// deploy. Display-only; the value in `image` is untouched.
 	cmd.Flags().Lookup("image").DefValue = "ghcr.io/scttfrdmn/cargoship:<this binary's version>"
-	cmd.Flags().StringVarP(&region, "region", "r", "us-west-2", "AWS region for the emitted compose file (and --mint calls)")
+	cmd.Flags().StringVarP(&region, "region", "r", "", "AWS region for the emitted compose file and --mint calls (default: the agent uses AWS_REGION, else the bucket's region)")
 	cmd.Flags().StringVar(&profile, "profile", "", "AWS profile to use for --mint")
 	cmd.Flags().BoolVar(&mint, "mint", false, "Provision the IAM identity live (create user + write-only policy + access key) and write credentials into the bundle; requires iam:Create* on the caller")
 	_ = cmd.MarkFlagRequired("public-key")
@@ -222,6 +221,17 @@ scan_interval: 1h
 `, id, bucket, base, id, bucket, base, id, id, id, bucket)
 }
 
+// composeRegionArgs is the compose file's --region argument. Only an explicit
+// `init --region` is baked in (#986); without one the agent resolves the region
+// itself (AWS_REGION, else the bucket's own region), so the bundle never pins a
+// region that isn't the bucket's.
+func composeRegionArgs(region string) string {
+	if region == "" {
+		return "      # No --region: the agent uses AWS_REGION if set, else the bucket's own region.\n"
+	}
+	return "      - --region\n      - " + region + "\n"
+}
+
 func initComposeYAML(id, bucket, base, image, region string) string {
 	return fmt.Sprintf(`# Deploy one write-only ghostship writer (see README.md in this bundle).
 #
@@ -253,9 +263,7 @@ services:
       - /etc/cargoship/config-signing-public.pem
       - --writer-id
       - %s
-      - --region
-      - %s
-      - --interval
+%s      - --interval
       - 1h
     volumes:
       - ./config-signing-public.pem:/etc/cargoship/config-signing-public.pem:ro
@@ -272,7 +280,7 @@ services:
     # The agent is outbound-only and opens no inbound port.
 volumes:
   cargoship-state:
-`, image, bucket, base, id, region)
+`, image, bucket, base, id, composeRegionArgs(region))
 }
 
 func initReadme(id, bucket, base string) string {

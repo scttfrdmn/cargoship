@@ -42,7 +42,7 @@ Nothing is written to local disk in between; data streams straight to S3.
 
 | Flag | Why you'd use it |
 |------|------------------|
-| `--region us-east-1` | Match your bucket's region (or set `AWS_REGION`). |
+| `--region us-east-1` | Rarely needed: without it CargoShip uses `AWS_REGION` or your profile's region, else the bucket's own ([how the region is chosen](/start/aws-setup#region)). |
 | `--storage-class INTELLIGENT_TIERING` | Let S3 tier cold data automatically. |
 | `--compression-level 9` | Pin every chunk to one level, replacing [content-aware selection](/guides/features/compression). |
 | `--shard-count 16` | Override the [adaptive shard count](/guides/features/sharding). |

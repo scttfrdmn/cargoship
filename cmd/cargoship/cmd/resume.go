@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/dustin/go-humanize"
@@ -83,11 +82,11 @@ Each state file contains upload progress, configuration, and file hashes.
 				if state.KMSKeyID == "" {
 					return fmt.Errorf("upload %s was started with --encrypt-manifest but its saved state has no KMS key", state.UploadID)
 				}
-				awsCfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(state.Region))
+				awsCfg, err := loadAWSConfig(ctx, state.Region, state.Bucket)
 				if err != nil {
 					return fmt.Errorf("failed to load AWS config for KMS: %w", err)
 				}
-				kmsClient = kms.NewFromConfig(awsCfg)
+				kmsClient = newKMSClient(awsCfg, s3Client, state.Bucket)
 			}
 
 			fmt.Printf("\n🔄 Resuming — already-uploaded chunks will be skipped.\n\n")

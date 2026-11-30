@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
 	"github.com/spf13/cobra"
 
@@ -38,7 +37,7 @@ Examples:
 	}
 
 	cmd.Flags().StringVar(&metricsNamespace, "namespace", "CargoShip/Test", "CloudWatch namespace for metrics")
-	cmd.Flags().StringVar(&metricsRegion, "region", "us-west-2", "AWS region for CloudWatch")
+	cmd.Flags().StringVar(&metricsRegion, "region", "", "AWS region for CloudWatch (default: AWS_REGION / profile, else us-east-1)")
 	cmd.Flags().BoolVar(&metricsTest, "test", false, "Send test metrics to CloudWatch")
 
 	return cmd
@@ -51,14 +50,14 @@ func runMetrics(cmd *cobra.Command, args []string) error {
 
 	fmt.Printf("🔍 Testing CloudWatch metrics integration...\n")
 	fmt.Printf("   Namespace: %s\n", metricsNamespace)
-	fmt.Printf("   Region: %s\n", metricsRegion)
 
-	// Load AWS config
+	// Load AWS config (#986: --region, else AWS_REGION / the profile).
 	ctx := context.Background()
-	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(metricsRegion))
+	cfg, err := loadAWSConfig(ctx, metricsRegion, "")
 	if err != nil {
 		return fmt.Errorf("failed to load AWS config: %w", err)
 	}
+	fmt.Printf("   Region: %s\n", cfg.Region)
 
 	// Create CloudWatch client
 	cloudwatchClient := cloudwatch.NewFromConfig(cfg)
@@ -66,7 +65,7 @@ func runMetrics(cmd *cobra.Command, args []string) error {
 	// Create metrics publisher
 	metricsConfig := metrics.MetricConfig{
 		Namespace:     metricsNamespace,
-		Region:        metricsRegion,
+		Region:        cfg.Region,
 		BatchSize:     5, // Small batch for testing
 		FlushInterval: 10 * time.Second,
 		Enabled:       true,

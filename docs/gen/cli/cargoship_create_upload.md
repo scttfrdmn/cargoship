@@ -58,7 +58,7 @@ cargoship create upload SOURCE_DIR... [flags]
       --prefix string                S3 key prefix (optional)
       --progress-format string       Progress output format: tui, json, text (default "tui")
       --quiet                        Disable progress display
-      --region string                AWS region (default "us-west-2")
+      --region string                AWS region (default: AWS_REGION / profile, else the bucket's region)
       --resume                       Resume a previous incomplete upload
       --shards int                   Number of S3 prefix shards for parallel uploads (default 8)
       --skip-existing                On resume, also require a skipped chunk's stored object to still exist in S3 at its recorded size (HeadObject check)

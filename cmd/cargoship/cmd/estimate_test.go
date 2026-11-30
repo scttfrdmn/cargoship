@@ -437,7 +437,7 @@ func TestEstimateCmd_FlagDefaults(t *testing.T) {
 	assert.Equal(t, "table", format)
 
 	region, _ := flags.GetString("region")
-	assert.Equal(t, "us-east-1", region)
+	assert.Equal(t, "", region) // #986: AWS_REGION / the profile decide
 
 	showRec, _ := flags.GetBool("show-recommendations")
 	assert.True(t, showRec)

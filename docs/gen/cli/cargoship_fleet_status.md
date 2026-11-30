@@ -25,7 +25,7 @@ cargoship fleet status S3_URL [flags]
   -h, --help             help for status
       --json             Emit the fleet status as JSON
       --profile string   AWS profile for the S3 target
-      --region string    AWS region for the S3 target (auto-detected if empty)
+      --region string    AWS region (default: AWS_REGION / profile, else the bucket's region)
 ```
 
 ### Options inherited from parent commands

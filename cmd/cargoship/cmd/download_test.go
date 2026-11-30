@@ -176,7 +176,7 @@ func TestDownloadCmd_RegionFlag(t *testing.T) {
 	flag := cmd.Flags().Lookup("region")
 	require.NotNil(t, flag, "region flag should exist")
 
-	assert.Equal(t, "us-west-2", flag.DefValue, "region should default to us-west-2")
+	assert.Equal(t, "", flag.DefValue, "#986: region defaults to \"\" (AWS_REGION / profile / the bucket decide)")
 	assert.Equal(t, "r", flag.Shorthand, "region should have -r shorthand")
 }
 

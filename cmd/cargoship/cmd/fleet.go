@@ -11,7 +11,6 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/spf13/cobra"
 
 	s3pkg "github.com/scttfrdmn/cargoship/pkg/aws/s3"
@@ -61,17 +60,12 @@ Examples:
 			profile, _ := cmd.Flags().GetString("profile")
 			region, _ := cmd.Flags().GetString("region")
 
-			awsCfg, err := loadAWSConfig(cmd.Context(), profile, region)
+			// #986: --region, else AWS_REGION / the profile, else the bucket's.
+			awsCfg, err := loadAWSConfigForProfile(cmd.Context(), profile, region, bucket)
 			if err != nil {
 				return fmt.Errorf("failed to load AWS config: %w", err)
 			}
-			client := s3.NewFromConfig(awsCfg)
-			if region == "" {
-				if r, rErr := s3pkg.GetBucketRegion(cmd.Context(), client, bucket); rErr == nil {
-					awsCfg.Region = r
-					client = s3.NewFromConfig(awsCfg)
-				}
-			}
+			client := newS3Client(awsCfg)
 
 			statuses, err := fleet.ListWriterStatuses(cmd.Context(), client, bucket, prefix)
 			if err != nil {
@@ -88,7 +82,7 @@ Examples:
 			return renderFleetTable(cmd, args[0], statuses, time.Now())
 		},
 	}
-	cmd.Flags().String("region", "", "AWS region for the S3 target (auto-detected if empty)")
+	cmd.Flags().String("region", "", regionFlagUsage)
 	cmd.Flags().String("profile", "", "AWS profile for the S3 target")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Emit the fleet status as JSON")
 	return cmd
@@ -125,22 +119,16 @@ Examples:
 			profile, _ := cmd.Flags().GetString("profile")
 			region, _ := cmd.Flags().GetString("region")
 
-			awsCfg, err := loadAWSConfig(cmd.Context(), profile, region)
+			// #986: --region, else AWS_REGION / the profile, else the bucket's.
+			awsCfg, err := loadAWSConfigForProfile(cmd.Context(), profile, region, bucket)
 			if err != nil {
 				return fmt.Errorf("failed to load AWS config: %w", err)
 			}
-			client := s3.NewFromConfig(awsCfg)
-			if region == "" {
-				if r, rErr := s3pkg.GetBucketRegion(cmd.Context(), client, bucket); rErr == nil {
-					region = r
-					awsCfg.Region = r
-					client = s3.NewFromConfig(awsCfg)
-				}
-			}
+			client := newS3Client(awsCfg)
 
 			// The Manager owns the notifier (built from the persisted alert config,
 			// #634); alerting is its whole purpose here, so a load failure is fatal.
-			mgr, mErr := loadCostManagerWithRegion(cmd.Context(), region)
+			mgr, mErr := loadCostManagerWithRegion(cmd.Context(), awsCfg.Region)
 			if mErr != nil {
 				return fmt.Errorf("load cost manager (needed for alerting): %w", mErr)
 			}
@@ -188,7 +176,7 @@ Examples:
 	cmd.Flags().DurationVar(&threshold, "threshold", 2*time.Hour, "Age since last check-in after which a writer is considered stale")
 	cmd.Flags().DurationVar(&interval, "interval", 15*time.Minute, "How often to check the fleet")
 	cmd.Flags().BoolVar(&once, "once", false, "Run a single check and exit (for cron / testing)")
-	cmd.Flags().String("region", "", "AWS region for the S3 target (auto-detected if empty)")
+	cmd.Flags().String("region", "", regionFlagUsage)
 	cmd.Flags().String("profile", "", "AWS profile for the S3 target")
 	return cmd
 }
@@ -221,17 +209,12 @@ Examples:
 			profile, _ := cmd.Flags().GetString("profile")
 			region, _ := cmd.Flags().GetString("region")
 
-			awsCfg, err := loadAWSConfig(cmd.Context(), profile, region)
+			// #986: --region, else AWS_REGION / the profile, else the bucket's.
+			awsCfg, err := loadAWSConfigForProfile(cmd.Context(), profile, region, bucket)
 			if err != nil {
 				return fmt.Errorf("failed to load AWS config: %w", err)
 			}
-			client := s3.NewFromConfig(awsCfg)
-			if region == "" {
-				if r, rErr := s3pkg.GetBucketRegion(cmd.Context(), client, bucket); rErr == nil {
-					awsCfg.Region = r
-					client = s3.NewFromConfig(awsCfg)
-				}
-			}
+			client := newS3Client(awsCfg)
 
 			report, err := fleet.AuditBucketImmutability(cmd.Context(), client, bucket)
 			if err != nil {
@@ -247,7 +230,7 @@ Examples:
 			return nil
 		},
 	}
-	cmd.Flags().String("region", "", "AWS region for the S3 target (auto-detected if empty)")
+	cmd.Flags().String("region", "", regionFlagUsage)
 	cmd.Flags().String("profile", "", "AWS profile for the S3 target")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Emit the posture report as JSON")
 	return cmd

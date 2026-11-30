@@ -5,9 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/service/kms"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
@@ -55,15 +52,15 @@ Examples:
 			}
 
 			// Load AWS config
-			cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
+			cfg, err := loadAWSConfig(ctx, region, bucket)
 			if err != nil {
 				return fmt.Errorf("failed to load AWS config: %w", err)
 			}
 
-			s3Client := s3.NewFromConfig(cfg)
+			s3Client := newS3Client(cfg)
 
 			// Create KMS client for encrypted manifest support (Issue #163)
-			kmsClient := kms.NewFromConfig(cfg)
+			kmsClient := newKMSClient(cfg, s3Client, bucket)
 
 			// Download manifest from S3 (supports both encrypted and regular manifests)
 			fmt.Printf("Downloading manifest: s3://%s/%s/uploads/%s/\n", bucket, prefix, uploadID)
@@ -133,7 +130,7 @@ Examples:
 	cmd.Flags().StringVarP(&uploadID, "upload-id", "u", "", "Upload ID to query (required)")
 	cmd.Flags().StringVar(&pattern, "pattern", "", "Filter files by glob pattern (e.g., '*.log')")
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "Show verbose output with full file details")
-	cmd.Flags().StringVarP(&region, "region", "r", "us-west-2", "AWS region")
+	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 
 	if err := cmd.MarkFlagRequired("bucket"); err != nil {
 		panic(fmt.Sprintf("failed to mark bucket flag as required: %v", err))

@@ -11,7 +11,7 @@ cargoship dvc status LOCAL_PATH S3_URL [flags]
 ```
   -h, --help            help for status
       --json            Output as JSON
-      --region string   AWS region (default "us-east-1")
+      --region string   AWS region (default: AWS_REGION / profile, else the bucket's region)
       --stage string    Filter to files from a specific DVC stage
 ```
 

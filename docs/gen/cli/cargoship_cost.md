@@ -36,7 +36,7 @@ cargoship cost [flags]
 ```
   -h, --help            help for cost
       --json            Output as JSON
-  -r, --region string   AWS region (default "us-west-2")
+  -r, --region string   AWS region (default: AWS_REGION / profile, else us-east-1; cost upload: else the bucket's region)
 ```
 
 ### Options inherited from parent commands
