@@ -113,10 +113,11 @@ func runArchiveShell(ctx context.Context, s3URL, region string, cacheGB int64) e
 	// SetBucket/SetPrefix: fetch from where the manifest was read, not the
 	// location baked into it at upload time (#335, #1032).
 	se := manifest.NewSelectiveExtractor(m, s3Client, maxCacheBytes).SetBucket(bucket).SetPrefix(actualPrefix)
-	vfs := archivefs.New(m)
+	view, paths := shellView(m)
 
 	sh := &archiveShell{
-		vfs:   vfs,
+		vfs:   archivefs.New(view),
+		paths: paths,
 		se:    se,
 		s3URL: s3URL,
 		cwd:   "",
@@ -128,14 +129,44 @@ func runArchiveShell(ctx context.Context, s3URL, region string, cacheGB int64) e
 	return sh.run(ctx)
 }
 
+// shellView returns a copy of m whose file paths are dataset-relative, the tree
+// the shell browses and a restore writes, and a map from each of those paths
+// back to the path m records, which is what a restore is asked for.
+//
+// A real upload records each file's absolute source path, and the archive
+// filesystem resolves every path the user types without its leading slash, so
+// browsing m itself matched nothing: ls at the root panicked, and stat, cat,
+// head and get found no file (#983).
+func shellView(m *manifest.Manifest) (*manifest.Manifest, map[string]string) {
+	view := *m
+	view.Files = make([]manifest.FileEntry, len(m.Files))
+	paths := make(map[string]string, len(m.Files))
+	for i, f := range m.Files {
+		rel := strings.TrimLeft(filepath.ToSlash(manifest.RelativeToSource(m.SourcePath, f.Path)), "/")
+		paths[rel] = f.Path
+		f.Path = rel
+		view.Files[i] = f
+	}
+	return &view, paths
+}
+
 // archiveShell holds the state for one interactive archive filesystem session.
 type archiveShell struct {
 	vfs   *archivefs.VirtualFS
+	paths map[string]string // shell path -> manifest path (see shellView); nil means the same
 	se    *manifest.SelectiveExtractor
 	s3URL string
 	cwd   string // current virtual directory ("" = root)
 	in    *bufio.Scanner
 	out   io.Writer
+}
+
+// manifestPath returns the path the manifest records for the shell path p.
+func (sh *archiveShell) manifestPath(p string) string {
+	if orig, ok := sh.paths[p]; ok {
+		return orig
+	}
+	return p
 }
 
 // writef writes a formatted string to the shell's output, discarding the error
@@ -251,7 +282,7 @@ func (sh *archiveShell) cmdLs(args []string) {
 
 	entries := sh.vfs.List(target)
 	if entries == nil {
-		sh.writef("ls: %s: no such file or directory\n", args[0])
+		sh.writef("ls: /%s: no such file or directory\n", target)
 		return
 	}
 	if len(entries) == 0 {
@@ -430,15 +461,29 @@ func (sh *archiveShell) cmdGet(ctx context.Context, args []string) {
 	if len(args) > 1 {
 		dest = args[1]
 	}
-	stats, err := sh.se.BatchRestore(ctx, []string{p}, dest)
+	stats, err := sh.se.BatchRestore(ctx, []string{sh.manifestPath(p)}, dest)
 	if err != nil {
 		sh.writef("get: restore failed: %v\n", err)
 		return
 	}
-	if stats.Restored > 0 {
+	// #983: a file that failed to restore used to print nothing at all.
+	switch {
+	case stats.Failed > 0:
+		sh.writef("get: %s: failed to restore: %s\n", args[0], failureReasons(stats))
+	case stats.Skipped > 0:
+		sh.writef("get: %s: kept the existing local file (get -f replaces it)\n", args[0])
+	case stats.Restored > 0:
 		local := filepath.Join(dest, filepath.FromSlash(p))
 		sh.writef("✅ Restored → %s\n", local)
 	}
+}
+
+// failureReasons joins a restore's recorded failure reasons for one line.
+func failureReasons(stats *manifest.RestoreStats) string {
+	if len(stats.Errors) == 0 {
+		return "no reason was recorded"
+	}
+	return strings.Join(stats.Errors, "; ")
 }
 
 // ---------------------------------------------------------------------------
@@ -454,8 +499,13 @@ func (sh *archiveShell) streamFile(ctx context.Context, cmdName, p string, fn fu
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	if _, err := sh.se.BatchRestore(ctx, []string{p}, tmpDir); err != nil {
+	stats, err := sh.se.BatchRestore(ctx, []string{sh.manifestPath(p)}, tmpDir)
+	if err != nil {
 		sh.writef("%s: restore failed: %v\n", cmdName, err)
+		return
+	}
+	if stats.Failed > 0 {
+		sh.writef("%s: %s: failed to restore: %s\n", cmdName, p, failureReasons(stats))
 		return
 	}
 	f, err := os.Open(filepath.Join(tmpDir, filepath.FromSlash(p)))
