@@ -274,6 +274,13 @@ type FileEntry struct {
 	OriginalShardID   int    `json:"original_shard_id,omitempty"`  // Shard ID of the original file
 	OriginalS3Key     string `json:"original_s3_key,omitempty"`    // S3 key of the original file
 	DeduplicationRefs int32  `json:"deduplication_refs,omitempty"` // Number of duplicates referencing this file
+
+	// chainDepth is how many versions older than the newest one of a merged
+	// chain the version that supplied this entry is (#1043): 0 for the newest,
+	// and for an entry read from its own manifest. MergeChain sets it, so a
+	// restore can tell names from different versions from names in one.
+	// Not serialized.
+	chainDepth int
 }
 
 // ChunkEntry represents a single chunk (tar.zst archive) in the manifest

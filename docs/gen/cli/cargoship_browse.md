@@ -40,7 +40,7 @@ cargoship browse S3_URL [OUTPUT_DIR] [flags]
 ### Options
 
 ```
-      --as-of string             With --dataset-id: browse the newest version at or before this date (YYYY-MM-DD)
+      --as-of string             With --dataset-id: browse the newest version made on or before this day (YYYY-MM-DD, in the local time zone)
       --cache-gb int             LRU chunk cache size in GB (default 10)
       --dataset-id string        Browse a version of this dataset (S3_URL is then the bucket/prefix); see 'cargoship dataset list'
   -h, --help                     help for browse

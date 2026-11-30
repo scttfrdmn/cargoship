@@ -96,13 +96,9 @@ Examples:
 				if version > 0 && asOfStr != "" {
 					return fmt.Errorf("--version and --as-of are mutually exclusive")
 				}
-				var asOf time.Time
-				if asOfStr != "" {
-					d, perr := time.Parse("2006-01-02", asOfStr)
-					if perr != nil {
-						return fmt.Errorf("invalid --as-of %q (use YYYY-MM-DD): %w", asOfStr, perr)
-					}
-					asOf = d.Add(24*time.Hour - time.Nanosecond)
+				asOf, perr := parseAsOf(asOfStr, time.Local)
+				if perr != nil {
+					return perr
 				}
 				all, lerr := listUploadManifests(ctx, s3Client, kmsClient, bucket, prefix)
 				if lerr != nil {
@@ -224,6 +220,7 @@ Examples:
 			if stats.Skipped > 0 {
 				fmt.Printf("   Kept (existing):   %d\n", stats.Skipped)
 			}
+			printSuperseded(stats)
 			if stats.Failed > 0 {
 				fmt.Printf("   Files failed:      %d\n", stats.Failed)
 			}
@@ -245,7 +242,7 @@ Examples:
 	cmd.Flags().Int32Var(&restoreDays, "restore-days", 7, "Days to keep Glacier restored copy available")
 	cmd.Flags().StringVar(&datasetID, "dataset-id", "", "Browse a version of this dataset (S3_URL is then the bucket/prefix); see 'cargoship dataset list'")
 	cmd.Flags().IntVar(&version, "version", 0, "With --dataset-id: the version ordinal to browse (default: latest)")
-	cmd.Flags().StringVar(&asOfStr, "as-of", "", "With --dataset-id: browse the newest version at or before this date (YYYY-MM-DD)")
+	cmd.Flags().StringVar(&asOfStr, "as-of", "", "With --dataset-id: browse the newest version made on or before this day (YYYY-MM-DD, in the local time zone)")
 
 	return cmd
 }
