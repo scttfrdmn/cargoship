@@ -495,3 +495,31 @@ func seedObject(f *fakeS3, key string, doc any) {
 	f.seq++
 	f.etags[key] = fmt.Sprintf("\"seed-%d\"", f.seq)
 }
+
+// unreachableS3 is an s3API whose every list fails, as when S3 can't be reached.
+type unreachableS3 struct{ *fakeS3 }
+
+func (unreachableS3) ListObjectsV2(context.Context, *s3.ListObjectsV2Input, ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
+	return nil, fmt.Errorf("dial tcp: no route to host")
+}
+
+// TestS3Store_UnreachableWithoutMirrorIsAnError pins the store half of #1078. An
+// S3 store that can't be reached fell back to the local mirror, and a mirror
+// that was never written loads as an empty state with no error, so upload and
+// ghostship run saw "no budgets" and enforced nothing. Only a mirror that exists
+// is a fallback.
+func TestS3Store_UnreachableWithoutMirrorIsAnError(t *testing.T) {
+	isolateBudgetStore(t)
+	s := newS3Store(context.Background(), unreachableS3{newFakeS3()}, "test-bucket", ".cargoship/", &localStore{})
+	_, _, err := s.Load()
+	require.Error(t, err, "an unreachable store with no cached copy can't be read")
+	assert.Contains(t, err.Error(), "no route to host")
+
+	// With a cached copy, offline reads still work.
+	cached := LedgerState{Version: StoreVersion, ProjectBudgets: map[string]config.ProjectBudget{"p": {ProjectID: "p", MaxBudget: 7}}}
+	require.NoError(t, (&localStore{}).Save(cached, ""))
+	got, tok, err := s.Load()
+	require.NoError(t, err)
+	assert.Equal(t, Token(""), tok, "a cached read can't be written back")
+	assert.Equal(t, 7.0, got.ProjectBudgets["p"].MaxBudget)
+}

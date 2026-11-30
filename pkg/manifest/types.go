@@ -302,6 +302,23 @@ type ChunkEntry struct {
 	// compressed object to its uncompressed tar span. Absent/nil means the chunk
 	// is a single continuous frame (the pre-2.1 layout) and must be read whole.
 	Frames []FrameEntry `json:"frames,omitempty"`
+
+	// writerVersion is the format version of the manifest that wrote this chunk.
+	// MergeChain sets it, because the merged view carries the newest manifest's
+	// Version while still holding older versions' chunks, and what a chunk's
+	// fields mean depends on its writer (#971). Empty means the chunk was read
+	// from the manifest it is used through. Not serialized.
+	writerVersion string
+}
+
+// WriterVersion returns the format version of the manifest that wrote c: the
+// one MergeChain recorded, or manifestVersion (the version of the manifest c is
+// read through) when c wasn't merged from another (#971).
+func (c *ChunkEntry) WriterVersion(manifestVersion string) string {
+	if c.writerVersion != "" {
+		return c.writerVersion
+	}
+	return manifestVersion
 }
 
 // FrameEntry maps one independent zstd frame within a chunk object to the tar

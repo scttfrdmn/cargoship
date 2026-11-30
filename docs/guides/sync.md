@@ -17,9 +17,15 @@ cargoship sync SOURCE_DIR s3://BUCKET/PREFIX/
 A file is re-uploaded when either
 
 - its **size** differs from the manifest, or
-- its **modification time** is newer than the manifest.
+- its **modification time** differs from the manifest. A time that is the recorded
+  one rounded down to a coarser filesystem's precision (NTFS's 100 ns, 1 µs, 1 s,
+  or FAT's 2 s) counts as the same, so a tree restored onto such a filesystem is
+  not re-uploaded.
 
-This is quick because it never re-reads file contents.
+This is quick because it never re-reads file contents. Paths are compared in slash
+form on every OS. Before v0.44.0, a Windows sync saw every file below the top level
+as new, re-uploaded it each run, and with `--track-deletes` also dropped it from
+every other version.
 
 ```bash
 cargoship sync ./my-data s3://my-bucket/backups/
@@ -96,6 +102,15 @@ previous manifest and uploads everything, just like a first run:
 ```bash
 cargoship sync ./my-data s3://my-bucket/backups/ --force
 ```
+
+::: warning An unreadable previous manifest fails the sync
+Only a prefix that holds no manifest for the source is a first sync. If a
+previous manifest exists but can't be read (access denied, a KMS denial,
+throttling, an archived or corrupt manifest, or a version chain with a missing
+ancestor), `sync` exits non-zero and uploads nothing. It no longer re-uploads
+everything as a new chain. Fix the cause, or pass `--force` to upload a new full
+version on purpose.
+:::
 
 ## Sharding, compression & storage class
 

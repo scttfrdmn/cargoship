@@ -40,7 +40,7 @@ cargoship ghostship run [SOURCE_DIR S3_URL] [flags]
       --config string               Ghostship config file (fleet mode); backs up each watch_paths entry
       --config-url string           Pull a signed config from S3 (s3://BUCKET/BASE); reads BASE/fleet/<id>/config.yaml, verified against --public-key
   -h, --help                        help for run
-      --ignore-budget               Skip the per-writer budget/volume cap check (#629)
+      --ignore-budget               Skip the per-writer budget/volume cap check, including the refusal when the budget store can't be loaded (#629, #1078)
       --interval duration           How often to run a backup cycle (overrides config scan_interval) (default 1h0m0s)
       --manifest-cache-dir string   Directory for the local manifest cache (default ~/.cargoship/manifest-cache)
       --no-manifest-cache           Disable the local manifest cache. A write-only writer then has no previous manifest to diff against and re-uploads every file each cycle

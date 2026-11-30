@@ -178,6 +178,13 @@ error, cargoship stops using it. `budget`, `cost` and `alerts` commands fail wit
 an error that names the file, and no cargoship command overwrites it. Repair the
 JSON, or move the file aside to start over with no budgets.
 
+`upload` and `ghostship run` check budgets before they write anything, so a
+store they can't load stops them too. That covers a store that can't be parsed,
+one they can't read, and an S3 store they can't reach with no local copy cached.
+They refuse to start rather than treat it as "no budgets". Fix the store, or
+pass `--ignore-budget` to go ahead without the budget check. With no store at
+all, there is nothing to enforce and they proceed.
+
 ## Common patterns
 
 **Per-grant tracking.** Give each grant its own project and budget, then check
