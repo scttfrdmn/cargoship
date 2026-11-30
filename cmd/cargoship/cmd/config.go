@@ -120,13 +120,17 @@ func runConfig(cmd *cobra.Command, args []string) error {
 func generateConfig() error {
 	example := config.GenerateExampleConfig()
 
+	// #998: the hint used to be `--generate > ~/.cargoship.yaml`, which
+	// truncates an existing config before the example is written (the #891
+	// class of loss). Point at a new file and at setup, which merges.
 	fmt.Printf("# CargoShip Configuration Example\n")
-	fmt.Printf("# Save this to ~/.cargoship.yaml to use as your configuration\n\n")
+	fmt.Printf("# Copy the keys you want into your config file, or run 'cargoship setup',\n")
+	fmt.Printf("# which updates your config and keeps what it doesn't ask about.\n\n")
 	fmt.Print(example)
 
-	// Optionally save to file
-	fmt.Printf("\n# To save this configuration:\n")
-	fmt.Printf("# cargoship config --generate > ~/.cargoship.yaml\n")
+	fmt.Printf("\n# To keep this example, save it to a NEW file:\n")
+	fmt.Printf("#   cargoship config --generate > cargoship-example.yaml\n")
+	fmt.Printf("# Don't redirect it onto an existing config: '>' empties the file first.\n")
 
 	return nil
 }

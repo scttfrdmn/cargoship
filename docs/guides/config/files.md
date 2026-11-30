@@ -49,8 +49,12 @@ parsed, CargoShip says so instead of silently running without it.
 cargoship config --generate
 ```
 
-Writes an example configuration with the common sections filled in and
-commented. It covers AWS (region, profile), storage/upload optimization,
+Prints an example configuration with the common sections filled in and
+commented. To keep it, save it to a new file
+(`cargoship config --generate > cargoship-example.yaml`) and copy the keys you want
+into your config, or run [`cargoship setup`](/guides/config/setup), which updates
+your config and keeps what it doesn't ask about. Don't redirect it onto an existing
+config: `>` empties the file before the example is written. It covers AWS (region, profile), storage/upload optimization,
 metrics, logging, security, and cost control. A trimmed example:
 
 ```yaml

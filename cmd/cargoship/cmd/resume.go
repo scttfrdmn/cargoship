@@ -191,9 +191,9 @@ Each file is typically 10-50 KB.
 			var err error
 
 			if olderThan != "" {
-				maxAge, err = time.ParseDuration(olderThan)
+				maxAge, err = parseAge(olderThan)
 				if err != nil {
-					return fmt.Errorf("invalid duration format: %w (example: 24h, 7d, 168h)", err)
+					return fmt.Errorf("%w: --older-than: %w", ErrUsage, err)
 				}
 			} else {
 				maxAge = 24 * time.Hour // Default: 24 hours

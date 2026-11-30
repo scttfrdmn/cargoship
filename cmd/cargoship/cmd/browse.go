@@ -78,6 +78,11 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("invalid S3 URL: %w", err)
 			}
+			// #998: parse --tier before the TUI and any AWS call.
+			restoreTier, err := s3pkg.ParseRestoreTier(tier)
+			if err != nil {
+				return fmt.Errorf("%w: --tier: %w", ErrUsage, err)
+			}
 
 			cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
 			if err != nil {
@@ -164,10 +169,6 @@ Examples:
 				SetExisting(existing.policy())
 
 			// Glacier pre-flight check on the chunks needed for selected files.
-			restoreTier := s3pkg.RestoreTier(tier)
-			if restoreTier == "" {
-				restoreTier = s3pkg.DefaultRestoreTier
-			}
 			chunkKeys := se.ChunkKeysForPaths(result.SelectedPaths)
 
 			// #973: the cost cap is applied before any retrieval is requested.
@@ -232,7 +233,7 @@ Examples:
 	cmd.Flags().StringVarP(&region, "region", "r", "us-east-1", "AWS region")
 	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, "LRU chunk cache size in GB")
 	existing.add(cmd)
-	cmd.Flags().StringVar(&tier, "tier", "", "Glacier retrieval tier: expedited, standard (default), bulk")
+	cmd.Flags().StringVar(&tier, "tier", "", "Glacier retrieval tier: expedited (not for DEEP_ARCHIVE), standard (default), bulk")
 	cmd.Flags().BoolVar(&wait, "wait", false, "Block until Glacier restoration completes before downloading")
 	cmd.Flags().Float64Var(&maxRestoreCost, "max-restore-cost", 0, "Abort if estimated retrieval cost exceeds this USD amount")
 	cmd.Flags().Int32Var(&restoreDays, "restore-days", 7, "Days to keep Glacier restored copy available")
