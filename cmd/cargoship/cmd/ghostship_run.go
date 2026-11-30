@@ -72,6 +72,12 @@ Examples:
   cargoship ghostship run --config-url s3://backups/nas --public-key /etc/cargoship/fleet.pub --writer-id lab-nas-1`,
 		Args: cobra.MaximumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// #1170: sync's check (#1154, #1044). The help said 1-100 and nothing
+			// checked it: 0 silently became the pipeline default, and a negative
+			// count panicked building the manifest (makeslice).
+			if shardCount < 1 || shardCount > 100 {
+				return fmt.Errorf("%w: --shard-count must be 1-100, got %d", ErrUsage, shardCount)
+			}
 			// #692: fail here, naming the file, rather than letting the AWS SDK fall
 			// through to EC2 IMDS and time out on an error that points nowhere near a
 			// credentials file the container user cannot read.
