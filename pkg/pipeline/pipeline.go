@@ -224,7 +224,7 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 					// Without the KMS settings an encrypted partial is invisible here,
 					// and the resume would restart the upload in plaintext under the
 					// same ID.
-					encKey := fmt.Sprintf("%s/uploads/%s/%s", config.S3Prefix, config.ResumeUploadID, manifest.PartialEncryptedManifestFileNameGZ)
+					encKey := manifest.UploadKey(config.S3Prefix, config.ResumeUploadID, manifest.PartialEncryptedManifestFileNameGZ)
 					if _, herr := config.S3Client.(*s3.Client).HeadObject(ctx, &s3.HeadObjectInput{
 						Bucket: aws.String(config.S3Bucket), Key: aws.String(encKey),
 					}); herr == nil {
@@ -474,11 +474,10 @@ func (p *Pipeline) shouldUseDirectUpload(fileCount int64, totalSize int64) bool 
 // (#904). An error other than not-found also stops the resume, since it means the
 // check could not rule out overwriting a completed upload.
 func refuseCompletedResume(ctx context.Context, client headObjectAPI, bucket, prefix, uploadID string) error {
-	for _, name := range []string{
-		manifest.ManifestFileNameGZ, manifest.ManifestFileName,
-		"manifest.encrypted.json.gz", "manifest.encrypted.json",
-	} {
-		key := fmt.Sprintf("%s/uploads/%s/%s", prefix, uploadID, name)
+	// #1012: every location a final manifest may have, current and legacy. The
+	// keys were built from the prefix as given, so at a bucket root this checked
+	// "/uploads/<id>/…" and missed a manifest at "uploads/<id>/…".
+	for _, key := range manifest.ManifestObjectKeys(prefix, uploadID) {
 		_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
 		if err == nil {
 			return fmt.Errorf("upload %s already completed (s3://%s/%s exists); refusing to resume it, "+
@@ -1060,8 +1059,8 @@ func (p *Pipeline) uploadManifest(ctx context.Context) error {
 			return fmt.Errorf("failed to upload encrypted manifest: %w", err)
 		}
 
-		fmt.Printf("✅ Encrypted manifest uploaded: s3://%s/%s/uploads/%s/manifest.encrypted.json.gz (%d files, %d chunks)\n",
-			p.config.S3Bucket, p.config.S3Prefix, p.config.UploadID, len(manifestData.Files), len(manifestData.Chunks))
+		fmt.Printf("✅ Encrypted manifest uploaded: s3://%s/%s (%d files, %d chunks)\n", p.config.S3Bucket,
+			manifest.UploadKey(p.config.S3Prefix, p.config.UploadID, manifest.EncryptedManifestFileNameGZ), len(manifestData.Files), len(manifestData.Chunks))
 	} else {
 		// Regular upload without encryption
 		err := manifestData.UploadToS3(ctx, s3Client, true)
@@ -1069,8 +1068,8 @@ func (p *Pipeline) uploadManifest(ctx context.Context) error {
 			return fmt.Errorf("failed to upload manifest: %w", err)
 		}
 
-		fmt.Printf("✅ Manifest uploaded: s3://%s/%s/uploads/%s/manifest.json.gz (%d files, %d chunks)\n",
-			p.config.S3Bucket, p.config.S3Prefix, p.config.UploadID, len(manifestData.Files), len(manifestData.Chunks))
+		fmt.Printf("✅ Manifest uploaded: s3://%s/%s (%d files, %d chunks)\n", p.config.S3Bucket,
+			manifest.UploadKey(p.config.S3Prefix, p.config.UploadID, manifest.ManifestFileNameGZ), len(manifestData.Files), len(manifestData.Chunks))
 	}
 
 	// Delete partial manifest after successful upload (Issue #157)
@@ -1303,11 +1302,13 @@ func (p *Pipeline) deletePartialManifest(ctx context.Context) {
 // encrypted partial, and also cleans up a plaintext one left by a run before
 // #913, which exposed the file list.
 func (p *Pipeline) partialManifestKeys() []string {
-	base := fmt.Sprintf("%s/uploads/%s/", p.config.S3Prefix, p.config.UploadID)
+	// #1012: the normalized key, where readers look first ("uploads/<id>/…" at a
+	// bucket root, never "/uploads/<id>/…").
+	key := func(name string) string { return manifest.UploadKey(p.config.S3Prefix, p.config.UploadID, name) }
 	if p.config.EncryptManifest {
-		return []string{base + manifest.PartialEncryptedManifestFileNameGZ, base + manifest.PartialManifestFileNameGZ}
+		return []string{key(manifest.PartialEncryptedManifestFileNameGZ), key(manifest.PartialManifestFileNameGZ)}
 	}
-	return []string{base + manifest.PartialManifestFileNameGZ}
+	return []string{key(manifest.PartialManifestFileNameGZ)}
 }
 
 // manifestKMS returns the KMS client and checks the key that --encrypt-manifest

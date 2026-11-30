@@ -98,13 +98,14 @@ Examples:
 			// then the manifest object(s).
 			keysToDelete := uploadObjectKeys(m, prefix)
 
-			// Add the manifest object(s): both the plaintext and encrypted names,
-			// since the upload may have used --encrypt-manifest (#479). Deleting a
-			// key that doesn't exist is a harmless no-op.
-			keysToDelete = append(keysToDelete,
-				fmt.Sprintf("%s/uploads/%s/manifest.json.gz", prefix, uploadID),
-				fmt.Sprintf("%s/uploads/%s/manifest.encrypted.json.gz", prefix, uploadID),
-			)
+			// Add the manifest object(s): every key a final manifest of this
+			// upload may have, plaintext and encrypted (#479), compressed or not,
+			// at the normalized location and where a writer before #1012 put it.
+			// Building "<prefix>/uploads/<id>/…" by hand named only the legacy
+			// "/uploads/…" at a bucket root, so delete removed a root upload's
+			// data and left its manifest. Deleting a key that doesn't exist is a
+			// harmless no-op.
+			keysToDelete = append(keysToDelete, manifest.ManifestObjectKeys(prefix, uploadID)...)
 
 			// #592/#919/#1022: refuse a delete that would strand another upload.
 			// The same check runs again just before deleting (#1025).
@@ -509,6 +510,17 @@ func unreadableSummary(u []unreadableManifest) string {
 	return strings.Join(parts, "; ")
 }
 
+// isFinalManifestName reports whether name, an object name inside an upload,
+// is one of its final manifest's names (not a partial manifest or a data file).
+func isFinalManifestName(name string) bool {
+	switch name {
+	case manifest.ManifestFileNameGZ, manifest.ManifestFileName,
+		manifest.EncryptedManifestFileNameGZ, manifest.EncryptedManifestFileName:
+		return true
+	}
+	return false
+}
+
 // listUploadManifests returns the readable manifests under prefix, skipping
 // any that can't be read. For read-only callers; anything that deletes uses
 // listUploadManifestsChecked.
@@ -523,43 +535,34 @@ func listUploadManifests(ctx context.Context, s3Client *s3.Client, kmsClient *km
 // couldn't read: throttling, a 403, an oversized object, or a KMS denial made the
 // guard skip a dependent version, and the delete then removed chunks it needs.
 // An upload with no final manifest at all (only a partial) is not unreadable.
+//
+// #1012: it lists the normalized uploads prefix and the legacy one (a bucket
+// root's "/uploads/", a "p/" prefix's "p//uploads/"), and takes the upload ID
+// from the segment right after the list prefix. Listing one location only hid
+// every version stored at the other from the delete guard, and finding the ID
+// by the first "uploads" segment misparsed a prefix that has one of its own.
 func listUploadManifestsChecked(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string) ([]*manifest.Manifest, []unreadableManifest, error) {
-	listPrefix := prefix
-	if listPrefix != "" && !strings.HasSuffix(listPrefix, "/") {
-		listPrefix += "/"
-	}
-	listPrefix += "uploads/"
-
 	seen := make(map[string]bool)
 	var ids []string
-	paginator := s3.NewListObjectsV2Paginator(s3Client, &s3.ListObjectsV2Input{
-		Bucket: aws.String(bucket),
-		Prefix: aws.String(listPrefix),
-	})
-	for paginator.HasMorePages() {
-		page, err := paginator.NextPage(ctx)
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to list uploads: %w", err)
-		}
-		for _, obj := range page.Contents {
-			key := aws.ToString(obj.Key)
-			// Only manifest objects tell us an upload's identity + chain. Match both
-			// plaintext and encrypted names.
-			base := key[strings.LastIndex(key, "/")+1:]
-			if !strings.HasPrefix(base, "manifest.") ||
-				(!strings.HasSuffix(base, ".json") && !strings.HasSuffix(base, ".json.gz")) {
-				continue
+	for _, listPrefix := range manifest.UploadsPrefixes(prefix) {
+		paginator := s3.NewListObjectsV2Paginator(s3Client, &s3.ListObjectsV2Input{
+			Bucket: aws.String(bucket),
+			Prefix: aws.String(listPrefix),
+		})
+		for paginator.HasMorePages() {
+			page, err := paginator.NextPage(ctx)
+			if err != nil {
+				return nil, nil, fmt.Errorf("failed to list uploads: %w", err)
 			}
-			// Extract the <id> segment after "uploads/".
-			parts := strings.Split(key, "/")
-			for i, p := range parts {
-				if p == "uploads" && i+1 < len(parts) {
-					if id := parts[i+1]; id != "" && !seen[id] {
-						seen[id] = true
-						ids = append(ids, id)
-					}
-					break
+			for _, obj := range page.Contents {
+				// Only final manifest objects tell us an upload's identity and
+				// chain: plaintext and encrypted, compressed or not.
+				id, name, ok := manifest.UploadIDFromKey(listPrefix, aws.ToString(obj.Key))
+				if !ok || !isFinalManifestName(name) || seen[id] {
+					continue
 				}
+				seen[id] = true
+				ids = append(ids, id)
 			}
 		}
 	}

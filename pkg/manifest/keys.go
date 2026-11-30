@@ -1,0 +1,98 @@
+package manifest
+
+import "strings"
+
+// Encrypted final-manifest object names (--encrypt-manifest, #163).
+const (
+	EncryptedManifestFileName   = "manifest.encrypted.json"
+	EncryptedManifestFileNameGZ = "manifest.encrypted.json.gz"
+)
+
+// NormalizePrefix returns prefix without leading or trailing slashes, the one
+// form every upload key is built from (#1012). S3 treats "p//uploads" and
+// "p/uploads" as different keys, so building keys from the prefix as typed put
+// a bucket-root manifest at "/uploads/…" and a "p/" manifest at "p//uploads/…",
+// where no lister looked.
+func NormalizePrefix(prefix string) string {
+	return strings.Trim(prefix, "/")
+}
+
+// UploadsPrefix returns the key prefix every upload under prefix lives in:
+// "<prefix>/uploads/", or "uploads/" at a bucket root.
+func UploadsPrefix(prefix string) string {
+	if p := NormalizePrefix(prefix); p != "" {
+		return p + "/uploads/"
+	}
+	return "uploads/"
+}
+
+// UploadKey returns the key of object name in upload uploadID under prefix.
+func UploadKey(prefix, uploadID, name string) string {
+	return UploadsPrefix(prefix) + uploadID + "/" + name
+}
+
+// legacyUploadsPrefix is where a writer before #1012 put an upload's manifests:
+// "%s/uploads/" filled with the prefix as given. That is "/uploads/" at a bucket
+// root and "<p>//uploads/" for a prefix typed with a trailing slash.
+func legacyUploadsPrefix(prefix string) string {
+	if p := NormalizePrefix(prefix); p != "" {
+		return p + "//uploads/"
+	}
+	return "/uploads/"
+}
+
+// UploadsPrefixes returns the uploads prefix for prefix followed by its legacy
+// form (see NormalizePrefix). Listers walk both so archives written before
+// #1012 stay visible.
+func UploadsPrefixes(prefix string) []string {
+	return []string{UploadsPrefix(prefix), legacyUploadsPrefix(prefix)}
+}
+
+// uploadKeyCandidates returns the keys object name of upload uploadID may have,
+// the current one first.
+func uploadKeyCandidates(prefix, uploadID, name string) []string {
+	bases := UploadsPrefixes(prefix)
+	keys := make([]string, len(bases))
+	for i, b := range bases {
+		keys[i] = b + uploadID + "/" + name
+	}
+	return keys
+}
+
+// ManifestObjectKeys returns every key a final manifest of uploadID may have
+// under prefix: plaintext and encrypted, compressed and not, current and legacy
+// location. Deleting an upload must remove all of them; deleting a key that
+// doesn't exist is a no-op.
+func ManifestObjectKeys(prefix, uploadID string) []string {
+	var keys []string
+	for _, name := range []string{ManifestFileNameGZ, ManifestFileName, EncryptedManifestFileNameGZ, EncryptedManifestFileName} {
+		keys = append(keys, uploadKeyCandidates(prefix, uploadID, name)...)
+	}
+	return keys
+}
+
+// UploadIDFromKey parses a key listed under listPrefix (one of UploadsPrefixes)
+// into its upload ID and the object name inside the upload. The ID is the first
+// segment after listPrefix, so a prefix that itself contains an "uploads"
+// segment ("team/uploads") is not misparsed (#1012). ok is false for a key
+// outside listPrefix or with no object name.
+func UploadIDFromKey(listPrefix, key string) (uploadID, name string, ok bool) {
+	rest, found := strings.CutPrefix(key, listPrefix)
+	if !found {
+		return "", "", false
+	}
+	uploadID, name, found = strings.Cut(rest, "/")
+	if !found || uploadID == "" || name == "" {
+		return "", "", false
+	}
+	return uploadID, name, true
+}
+
+// HasUnreachableLegacyChunks reports whether m's chunk objects were written
+// where a restore doesn't look. Before #1012 the uploader joined the prefix as
+// given ("p/" + "/" + key, so "p//uploads/…"), while readers resolve chunk keys
+// against the trimmed prefix ("p/uploads/…"). A direct upload records full
+// object keys, so only chunked uploads are affected.
+func HasUnreachableLegacyChunks(m *Manifest) bool {
+	return m != nil && len(m.Chunks) > 0 && m.Prefix != NormalizePrefix(m.Prefix)
+}

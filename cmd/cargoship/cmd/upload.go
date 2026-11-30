@@ -1137,12 +1137,9 @@ func parseS3Destination(dest string) (bucket, prefix string, err error) {
 	bucket = pathStr[:slashIdx]
 	prefix = pathStr[slashIdx+1:]
 
-	// Remove trailing slash from prefix
-	if len(prefix) > 0 && prefix[len(prefix)-1] == '/' {
-		prefix = prefix[:len(prefix)-1]
-	}
-
-	return bucket, prefix, nil
+	// #1012: one prefix form for every key ("s3://b/p/", "s3://b/p//" and
+	// "s3://b/p" are the same location).
+	return bucket, manifest.NormalizePrefix(prefix), nil
 }
 
 // promptForResume displays upload information and prompts user to resume
