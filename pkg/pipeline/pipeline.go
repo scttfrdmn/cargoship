@@ -15,6 +15,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
+	tmtypes "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -1203,6 +1204,13 @@ func (p *Pipeline) savePartialManifest(ctx context.Context) error {
 			"cargoship-chunk-count":      fmt.Sprintf("%d", snap.Chunks),
 			"cargoship-last-updated":     time.Now().Format(time.RFC3339),
 		},
+	}
+	// #1016: the partial manifest lists every file stored so far, so it is stored
+	// under the data's KMS key, like the chunks and the final manifest (#946,
+	// #1084). It used to carry no SSE fields and land under the bucket default.
+	if sse := p.config.dataSSE(); sse != "" {
+		input.ServerSideEncryption = tmtypes.ServerSideEncryption(string(sse))
+		input.SSEKMSKeyID = aws.String(p.config.dataKMSKeyID())
 	}
 
 	_, err = uploader.UploadObject(ctx, input)
