@@ -48,11 +48,12 @@ func newDatasetPruneCmd() *cobra.Command {
 		Short: "Delete old versions of a dataset, keeping the newest N (garbage collection)",
 		Long: `Reclaim storage by deleting old versions of a dataset, keeping the newest N.
 
-Only objects no kept version still references are removed. The oldest kept
-version is first rewritten self-contained (compaction) so the pruned versions'
-manifests can be removed without breaking it; the original is backed up to a
-".pre-compact.bak" object first, and the rewrite is verified before anything is
-deleted.
+Only objects no kept version still references are removed. Each kept version
+whose parent is pruned (the oldest kept version, or the oldest of each branch
+when the dataset has forked) is first rewritten self-contained (compaction) so
+the pruned versions' manifests can be removed without breaking it; the original
+is backed up to a ".pre-compact.bak" object first, and the rewrite is verified
+before anything is deleted.
 
 WARNING: deletion is IRREVERSIBLE. Use --dry-run to preview. Encrypted-manifest
 datasets and mixed direct/chunked chains are not yet supported.`,
@@ -112,20 +113,14 @@ datasets and mixed direct/chunked chains are not yet supported.`,
 			}
 
 			prunableObjs := plan.PrunableObjectKeys()
-			var manifestKeys []string
-			for _, m := range plan.Prune {
-				manifestKeys = append(manifestKeys,
-					fmt.Sprintf("%s/uploads/%s/manifest.json.gz", prefix, m.UploadID),
-					fmt.Sprintf("%s/uploads/%s/manifest.json", prefix, m.UploadID),
-				)
-			}
+			manifestKeys := prunedManifestKeys(prefix, plan)
 			deletionKeys := append(append([]string{}, prunableObjs...), manifestKeys...)
 
 			_, _ = fmt.Fprintf(out, "Dataset %s: keep %d newest, prune %d older version(s).\n", datasetID, len(plan.Keep), len(plan.Prune))
 			_, _ = fmt.Fprintf(out, "  Keep:  %s\n", versionLabels(plan.Keep))
 			_, _ = fmt.Fprintf(out, "  Prune: %s\n", versionLabels(plan.Prune))
-			if plan.CompactID != "" {
-				_, _ = fmt.Fprintf(out, "  Compact: upload %s is rewritten self-contained (backup .pre-compact.bak) before its ancestors are removed.\n", plan.CompactID)
+			for _, id := range plan.CompactIDs {
+				_, _ = fmt.Fprintf(out, "  Compact: upload %s is rewritten self-contained (backup .pre-compact.bak) before its ancestors are removed.\n", id)
 			}
 			_, _ = fmt.Fprintf(out, "  Delete: %d data object(s) + %d pruned manifest(s).\n", len(prunableObjs), len(plan.Prune))
 
@@ -146,13 +141,14 @@ datasets and mixed direct/chunked chains are not yet supported.`,
 				}
 			}
 
-			// 1. Compact the oldest kept version FIRST (verified) so a mid-run
-			//    failure never strands a kept version.
-			if plan.CompactID != "" {
-				if err := compactVersion(ctx, s3Client, bucket, prefix, plan.CompactID, fetch); err != nil {
-					return fmt.Errorf("compaction failed — nothing deleted: %w", err)
+			// 1. Compact every kept version whose parent is pruned FIRST
+			//    (verified) so a mid-run failure never strands a kept version. A
+			//    forked dataset has one per branch (#1019).
+			for _, id := range plan.CompactIDs {
+				if err := compactVersion(ctx, s3Client, bucket, prefix, id, fetch); err != nil {
+					return fmt.Errorf("compaction of %s failed — nothing deleted: %w", id, err)
 				}
-				_, _ = fmt.Fprintf(out, "✅ Compacted upload %s (self-contained).\n", plan.CompactID)
+				_, _ = fmt.Fprintf(out, "✅ Compacted upload %s (self-contained).\n", id)
 			}
 			// 2. Concurrency guard: refuse if a new version appeared meanwhile.
 			after, afterUnreadable, err := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
@@ -179,6 +175,26 @@ datasets and mixed direct/chunked chains are not yet supported.`,
 	return cmd
 }
 
+// prunedManifestKeys returns the manifest object keys of the pruned versions,
+// minus any key a kept version's effective view references (#1021). Before
+// #1020 a direct upload stored a root-level source file at
+// uploads/<id>/<relpath>, so a file named manifest.json sat at the pruned
+// version's uncompressed-manifest key; a kept version that never changed it
+// still reads it from there, and deleting it made that version unrestorable.
+func prunedManifestKeys(prefix string, plan *manifest.PrunePlan) []string {
+	var keys []string
+	for _, m := range plan.Prune {
+		for _, name := range []string{manifest.ManifestFileNameGZ, manifest.ManifestFileName} {
+			key := fmt.Sprintf("%s/uploads/%s/%s", prefix, m.UploadID, name)
+			if plan.KeepObjectKeys[key] {
+				continue
+			}
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
 // compactVersion rewrites the upload's manifest as a self-contained (full)
 // manifest — the merged effective view of its chain — so pruning its ancestors
 // won't strand it. The original manifest object is copied to a
@@ -201,11 +217,15 @@ func compactVersion(ctx context.Context, s3Client *s3.Client, bucket, prefix, up
 
 	origKey := fmt.Sprintf("%s/uploads/%s/manifest.json.gz", prefix, uploadID)
 	bakKey := origKey + ".pre-compact.bak"
-	if _, err := s3Client.CopyObject(ctx, &s3.CopyObjectInput{
+	backup := &s3.CopyObjectInput{
 		Bucket:     aws.String(bucket),
 		CopySource: aws.String(bucket + "/" + origKey),
 		Key:        aws.String(bakKey),
-	}); err != nil {
+	}
+	if err := setBackupSSE(ctx, s3Client, bucket, origKey, target, backup); err != nil {
+		return err
+	}
+	if _, err := s3Client.CopyObject(ctx, backup); err != nil {
 		return fmt.Errorf("back up manifest before compaction: %w", err)
 	}
 	if err := merged.UploadToS3(ctx, s3Client, true); err != nil {

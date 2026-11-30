@@ -3,6 +3,7 @@ package manifest
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 // buildChain3 builds a 3-version chunked dataset:
@@ -47,8 +48,8 @@ func TestPlanKeepLast(t *testing.T) {
 		t.Fatalf("Prune = %v, want [u2 u1]", ids(plan.Prune))
 	}
 	// HEAD (u3) chains through pruned ancestors → must be compacted.
-	if plan.CompactID != "u3" {
-		t.Errorf("CompactID = %q, want u3", plan.CompactID)
+	if len(plan.CompactIDs) != 1 || plan.CompactIDs[0] != "u3" {
+		t.Errorf("CompactIDs = %v, want [u3]", plan.CompactIDs)
 	}
 	// u3's effective view references k2 (current fileA) and k3 (fileB); both kept.
 	if !plan.KeepObjectKeys["k2"] || !plan.KeepObjectKeys["k3"] {
@@ -67,8 +68,8 @@ func TestPlanKeepLast_KeepAll(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PlanKeepLast: %v", err)
 	}
-	if len(plan.Prune) != 0 || plan.CompactID != "" || len(plan.PrunableObjectKeys()) != 0 {
-		t.Errorf("keep-all should prune nothing, got prune=%v compact=%q", ids(plan.Prune), plan.CompactID)
+	if len(plan.Prune) != 0 || len(plan.CompactIDs) != 0 || len(plan.PrunableObjectKeys()) != 0 {
+		t.Errorf("keep-all should prune nothing, got prune=%v compact=%v", ids(plan.Prune), plan.CompactIDs)
 	}
 }
 
@@ -121,5 +122,51 @@ func TestPlanKeepLast_ResolvesKeysAgainstPrefix(t *testing.T) {
 	if !plan.KeepObjectKeys["team/data/uploads/u2/shard-0/chunk-0.tar.zst"] ||
 		!plan.KeepObjectKeys["team/data/uploads/u3/shard-0/chunk-0.tar.zst"] {
 		t.Errorf("KeepObjectKeys must hold the resolved keys of u2 and u3; got %v", plan.KeepObjectKeys)
+	}
+}
+
+// TestPlanKeepLast_ForkedDatasetCompactsEveryBranch pins #1019. v1←v2←v3, then
+// v4a←v3 and v4b←v3 (two writers syncing from one parent). keep-last 2 keeps
+// both v4s; compacting only the oldest kept version left the HEAD (v4b) chained
+// to the pruned v3, and its restore failed on the deleted manifest.
+func TestPlanKeepLast_ForkedDatasetCompactsEveryBranch(t *testing.T) {
+	v1, v2, v3, _ := buildChain3()
+	v4a := &Manifest{
+		UploadID: "u4a", DatasetID: "u1", VersionOrdinal: 4, PreviousManifestID: "u3",
+		CreatedAt: time.Date(2026, 1, 4, 0, 0, 0, 0, time.UTC),
+		Files:     []FileEntry{fileEntry("c", "k4a", 4)},
+		Chunks:    []ChunkEntry{{S3Key: "k4a"}},
+	}
+	v4b := &Manifest{
+		UploadID: "u4b", DatasetID: "u1", VersionOrdinal: 4, PreviousManifestID: "u3",
+		CreatedAt: time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC),
+		Files:     []FileEntry{fileEntry("d", "k4b", 5)},
+		Chunks:    []ChunkEntry{{S3Key: "k4b"}},
+	}
+	fetch := chainFetch(map[string]*Manifest{"u1": v1, "u2": v2, "u3": v3, "u4a": v4a, "u4b": v4b})
+
+	plan, err := PlanKeepLast(context.Background(), []*Manifest{v1, v2, v3, v4a, v4b}, 2, fetch)
+	if err != nil {
+		t.Fatalf("PlanKeepLast: %v", err)
+	}
+	if got := ids(plan.Keep); len(got) != 2 || got[0] != "u4b" || got[1] != "u4a" {
+		t.Fatalf("Keep = %v, want [u4b u4a]", got)
+	}
+	if len(plan.CompactIDs) != 2 || plan.CompactIDs[0] != "u4b" || plan.CompactIDs[1] != "u4a" {
+		t.Errorf("CompactIDs = %v, want [u4b u4a]: both kept versions chain through the pruned u3", plan.CompactIDs)
+	}
+	for _, k := range []string{"k2", "k3", "k4a", "k4b"} {
+		if !plan.KeepObjectKeys[k] {
+			t.Errorf("KeepObjectKeys lacks %s, which a kept branch references", k)
+		}
+	}
+
+	// keep-last 3 adds v3: neither v4 needs compacting now, but v3 does.
+	plan, err = PlanKeepLast(context.Background(), []*Manifest{v1, v2, v3, v4a, v4b}, 3, fetch)
+	if err != nil {
+		t.Fatalf("PlanKeepLast: %v", err)
+	}
+	if len(plan.CompactIDs) != 1 || plan.CompactIDs[0] != "u3" {
+		t.Errorf("CompactIDs = %v, want [u3]: the v4s chain through the kept v3", plan.CompactIDs)
 	}
 }
