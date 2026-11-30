@@ -27,29 +27,40 @@ func NewVerifyCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "verify [s3://bucket/prefix/uploads/upload-id]",
-		Short: "Verify dataset integrity using manifest checksums",
-		Long: `Verify the integrity of a CargoShip upload by validating the manifest and checksums.
+		Short: "Check an upload's manifest; with --deep, re-read and re-hash its stored data",
+		Long: `Verify the integrity of a CargoShip upload, at one of three depths.
 
-The verify command performs comprehensive integrity checks:
-- Downloads and validates manifest structure
-- Verifies manifest consistency (shard counts, file counts, size totals)
-- Checks for missing or corrupted metadata
-- Validates checksum coverage (if present)
+By default, verify checks the manifest only. It downloads the manifest and runs
+its validation: the version and metadata are present, and the shard counts,
+chunk and file references, file counts and size totals agree. It also reports
+which checksums the manifest records. It does NOT read the stored data, so it
+can't detect a chunk that is missing, corrupted or replaced in S3. A pass means
+the manifest is consistent, not that the data is intact.
 
-This is useful for:
-- Ensuring upload completed successfully
-- Detecting corrupted or incomplete uploads
-- Validating data integrity before restore
-- Compliance and audit requirements
+--deep checks the data. It downloads every stored object, recomputes its
+SHA-256 and compares it with the checksums recorded at upload time, then reads
+each chunk's files and checks each one. This is the check that proves the bytes
+in S3 are the bytes that were uploaded. It costs GET requests and the egress of
+the whole upload, and an object in GLACIER or DEEP_ARCHIVE has to be restored
+before it can be read.
+
+--quick checks less than the default: the manifest's version, metadata and
+shard counts only.
+
+For a version written by sync, verify validates each version of the chain, and
+--deep verifies the merged dataset that version restores.
 
 Examples:
-  # Verify using S3 URL
+  # Check the manifest (fast: reads no stored data)
   cargoship verify s3://my-bucket/cargoship/uploads/20231208-123456-abcd1234
 
-  # Verify using flags
+  # Re-read and re-hash the stored data
+  cargoship verify s3://my-bucket/cargoship/uploads/20231208-123456-abcd1234 --deep
+
+  # The same upload, addressed with flags
   cargoship verify --bucket my-bucket --prefix cargoship --upload-id 20231208-123456-abcd1234
 
-  # Quick validation (metadata only, fast)
+  # Metadata and shard counts only
   cargoship verify s3://my-bucket/cargoship/uploads/20231208-123456-abcd1234 --quick
 
   # Verbose output with detailed errors
@@ -58,6 +69,7 @@ Examples:
 Exit Codes:
   0 - All checks passed
   1 - Verification failed (errors found)
+  2 - Usage error (no bucket or upload ID, an invalid S3 URL, an unknown flag)
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
@@ -67,13 +79,13 @@ Exit Codes:
 				s3URL := args[0]
 				parsedBucket, parsedPath, err := manifest.ParseS3URL(s3URL)
 				if err != nil {
-					return fmt.Errorf("invalid S3 URL: %w", err)
+					return fmt.Errorf("%w: invalid S3 URL: %w", ErrUsage, err)
 				}
 
 				// Extract prefix and upload ID from path
 				parsedPrefix, parsedUploadID, err := parseUploadPath(parsedPath)
 				if err != nil {
-					return fmt.Errorf("invalid upload path in S3 URL: %w", err)
+					return fmt.Errorf("%w: invalid upload path in S3 URL: %w", ErrUsage, err)
 				}
 
 				// Override flags with parsed values (only if not already set)
@@ -90,10 +102,10 @@ Exit Codes:
 
 			// Validate required parameters
 			if bucket == "" {
-				return fmt.Errorf("bucket is required (provide S3 URL or use --bucket flag)")
+				return fmt.Errorf("%w: bucket is required (provide S3 URL or use --bucket flag)", ErrUsage)
 			}
 			if uploadID == "" {
-				return fmt.Errorf("upload-id is required (provide S3 URL or use --upload-id flag)")
+				return fmt.Errorf("%w: upload-id is required (provide S3 URL or use --upload-id flag)", ErrUsage)
 			}
 
 			// Load AWS config
