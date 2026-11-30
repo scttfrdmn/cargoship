@@ -72,15 +72,17 @@ CargoShip can track S3 costs per project and stop uploads when a budget is
 exceeded. Set a budget, then point the remote at that project:
 
 ```bash
-cargoship budget set --project my_research_data --max-budget 500.00
+cargoship budget set my_research_data --cost 500
 dvc remote modify myremote project_id my_research_data
 dvc remote modify myremote enable_budget_check true
 ```
 
 Before each upload the plugin checks `cargoship budget status PROJECT --json`; if
-the project is over budget it raises `DVCBudgetExceededError`. All DVC uploads are
-tagged `dvc_cache=true`, `dvc_operation=push|pull`, and (if set)
-`dvc_project=PROJECT`, so you can separate DVC spend from direct uploads:
+the project is over budget it raises `DVCBudgetExceededError`. With `project_id`
+set, the cost records of DVC uploads are tagged `dvc_cache=true`,
+`dvc_operation=push|pull` and `dvc_project=PROJECT`, so you can separate DVC
+spend from direct uploads. Without a project there are no cost records to tag,
+so the plugin passes no tags:
 
 ```bash
 cargoship budget status my_research_data

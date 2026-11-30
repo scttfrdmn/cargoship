@@ -133,7 +133,9 @@ class CargoShipCLI:
             Custom key/value tags recorded in cost entries
             (``--tag key=value``, one flag per pair).
             DVC remotes automatically add ``dvc_cache=true`` and
-            ``dvc_operation=push``.
+            ``dvc_operation=push``. Passed only with *project_id*: cost
+            entries are kept per project, so without one the tags are
+            recorded nowhere, and ``cargoship upload`` warns about them.
         """
         args: List[str] = ["upload", source_dir, destination]
         if incremental:
@@ -146,8 +148,8 @@ class CargoShipCLI:
             args.append("--quiet")
         if project_id is not None:
             args += ["--project", project_id]
-        if tags:
-            for key, value in tags.items():
+            # Issue #1172: tags only mean something on a project's cost records.
+            for key, value in (tags or {}).items():
                 args += ["--tag", f"{key}={value}"]
         self.run(*args)
 
