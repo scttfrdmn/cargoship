@@ -166,6 +166,11 @@ type SelectiveExtractor struct {
 	s3Client S3Downloader
 	cache    *ChunkCache
 
+	// concurrency bounds how many chunk groups BatchRestore fetches and
+	// extracts at once; 0 means DefaultRestoreConcurrency. Set with
+	// SetConcurrency.
+	concurrency int
+
 	// errMu guards RestoreStats.Errors, which concurrent chunk groups append to.
 	errMu sync.Mutex
 
@@ -287,6 +292,22 @@ func (se *SelectiveExtractor) SetExisting(p ExistingFilePolicy) *SelectiveExtrac
 func (se *SelectiveExtractor) SetFlatten(f bool) *SelectiveExtractor {
 	se.flatten = f
 	return se
+}
+
+// SetConcurrency sets how many chunk groups (a chunk, or one direct-mode
+// object) BatchRestore downloads and extracts at once. n <= 0 restores the
+// default, DefaultRestoreConcurrency. Returns the receiver for chaining.
+func (se *SelectiveExtractor) SetConcurrency(n int) *SelectiveExtractor {
+	se.concurrency = n
+	return se
+}
+
+// poolSize is the BatchRestore worker count.
+func (se *SelectiveExtractor) poolSize() int {
+	if se.concurrency > 0 {
+		return se.concurrency
+	}
+	return DefaultRestoreConcurrency
 }
 
 // checksumMismatch reports whether restore-time verification is active for this
@@ -957,7 +978,7 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 	for _, grp := range chunkMap {
 		groups = append(groups, grp)
 	}
-	sem := make(chan struct{}, restoreConcurrency)
+	sem := make(chan struct{}, se.poolSize())
 	var wg sync.WaitGroup
 	// Frame groups share the pool: each is one ranged GET for its own files.
 	for _, g := range frameGroups {
@@ -1186,10 +1207,11 @@ func platformCaseInsensitive() bool {
 	return runtime.GOOS == "darwin" || runtime.GOOS == "windows"
 }
 
-// restoreConcurrency bounds how many chunk groups BatchRestore downloads and
-// extracts in parallel. Enough to hide per-request latency (the direct-upload
-// win) without holding too many decompressed chunks in memory at once.
-const restoreConcurrency = 16
+// DefaultRestoreConcurrency bounds how many chunk groups BatchRestore downloads
+// and extracts in parallel unless SetConcurrency says otherwise. Enough to hide
+// per-request latency (the direct-upload win) without holding too many
+// decompressed chunks in memory at once.
+const DefaultRestoreConcurrency = 16
 
 // noteFailure counts n files as failed and records why. Every failure path goes
 // through here so Failed and its reasons can't drift apart. Safe for concurrent
