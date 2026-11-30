@@ -1,9 +1,14 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -76,4 +81,76 @@ func TestEnforceBudgetCaps_NoBudgetNeverRefuses(t *testing.T) {
 	if err := enforceBudgetCaps(context.Background(), mgr, "nobudget", 100_000, "STANDARD", "us-east-1"); err != nil {
 		t.Fatalf("no budget configured must never refuse an upload, got: %v", err)
 	}
+}
+
+// TestLoadBudgetGate (#1078): the gate refuses when a budget store exists but
+// can't be loaded, and is off (with a warning) only when there is no store.
+func TestLoadBudgetGate(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("corrupt store refuses", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "budgets.json")
+		if err := os.WriteFile(p, []byte("{not json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CARGOSHIP_BUDGET_STORE", p)
+		mgr, err := loadBudgetGate(ctx, io.Discard, "upload")
+		if !errors.Is(err, cost.ErrBudgetStoreCorrupt) || mgr != nil {
+			t.Fatalf("got (%v, %v), want a nil manager and an ErrBudgetStoreCorrupt error", mgr, err)
+		}
+		for _, want := range []string{"refusing to upload", "--ignore-budget", p} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q does not mention %q", err, want)
+			}
+		}
+	})
+
+	t.Run("no store yet loads an empty manager", func(t *testing.T) {
+		t.Setenv("CARGOSHIP_BUDGET_STORE", filepath.Join(t.TempDir(), "budgets.json"))
+		mgr, err := loadBudgetGate(ctx, io.Discard, "upload")
+		if err != nil || mgr == nil {
+			t.Fatalf("got (%v, %v), want a manager", mgr, err)
+		}
+	})
+
+	t.Run("a load error with no store only warns", func(t *testing.T) {
+		t.Setenv("CARGOSHIP_BUDGET_STORE", filepath.Join(t.TempDir(), "budgets.json"))
+		empty := filepath.Join(t.TempDir(), "aws-config")
+		if err := os.WriteFile(empty, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("AWS_CONFIG_FILE", empty)
+		t.Setenv("AWS_SHARED_CREDENTIALS_FILE", empty)
+		t.Setenv("AWS_PROFILE", "cargoship-test-no-such-profile")
+		var warn bytes.Buffer
+		mgr, err := loadBudgetGate(ctx, &warn, "run")
+		if err != nil || mgr != nil {
+			t.Fatalf("got (%v, %v), want no manager and no error", mgr, err)
+		}
+		if !strings.Contains(warn.String(), "budget check skipped") {
+			t.Errorf("want a warning, got %q", warn.String())
+		}
+	})
+
+	t.Run("a load error with a store refuses", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "budgets.json")
+		if err := os.WriteFile(p, []byte(`{"version":1,"project_budgets":{}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CARGOSHIP_BUDGET_STORE", p)
+		empty := filepath.Join(t.TempDir(), "aws-config")
+		if err := os.WriteFile(empty, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("AWS_CONFIG_FILE", empty)
+		t.Setenv("AWS_SHARED_CREDENTIALS_FILE", empty)
+		t.Setenv("AWS_PROFILE", "cargoship-test-no-such-profile")
+		mgr, err := loadBudgetGate(ctx, io.Discard, "run")
+		if err == nil || mgr != nil {
+			t.Fatalf("got (%v, %v), want a refusal", mgr, err)
+		}
+		if !strings.Contains(err.Error(), "refusing to run") {
+			t.Errorf("error %q does not say what it refused", err)
+		}
+	})
 }

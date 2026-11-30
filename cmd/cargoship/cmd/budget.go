@@ -517,10 +517,20 @@ func loadCostManager(ctx context.Context) (*cost.Manager, error) {
 	// Load CargoShip config (use default for now)
 	cargoConfig := cargoconfig.DefaultAWSConfig()
 
-	// Resolve the budget-store location (#246 Phase B). Precedence: --store flag,
-	// then the config key, then the CARGOSHIP_BUDGET_STORE env (which may be an
-	// s3:// URL or a local path), then the local default. An empty spec selects
-	// the local store.
+	// Create cost manager
+	manager, err := cost.NewManagerWithStoreSpec(ctx, &cargoConfig.CostControl, awsCfg, nil, budgetStoreSpec(cargoConfig))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create cost manager: %w", err)
+	}
+
+	return manager, nil
+}
+
+// budgetStoreSpec resolves the budget-store location (#246 Phase B). Precedence:
+// --store flag, then the config key, then the CARGOSHIP_BUDGET_STORE env (which
+// may be an s3:// URL or a local path), then the local default. An empty spec
+// selects the local store.
+func budgetStoreSpec(cargoConfig *cargoconfig.AWSConfig) string {
 	spec := budgetStoreFlag
 	if spec == "" {
 		spec = cargoConfig.CostControl.BudgetStoreLocation
@@ -528,12 +538,5 @@ func loadCostManager(ctx context.Context) (*cost.Manager, error) {
 	if spec == "" {
 		spec = os.Getenv("CARGOSHIP_BUDGET_STORE")
 	}
-
-	// Create cost manager
-	manager, err := cost.NewManagerWithStoreSpec(ctx, &cargoConfig.CostControl, awsCfg, nil, spec)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create cost manager: %w", err)
-	}
-
-	return manager, nil
+	return spec
 }

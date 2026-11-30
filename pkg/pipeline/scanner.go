@@ -43,6 +43,10 @@ type ScannerStage struct {
 	jobsProcessed  int64
 	bytesProcessed int64
 
+	// skippedNonRegular counts the FIFOs, sockets and device nodes the walk
+	// skipped (#1010).
+	skippedNonRegular int64
+
 	// chunkIDSeq allocates globally-unique chunk IDs across batches. The chunker
 	// numbers chunks 0..k-1 within each batch, and batches are processed
 	// concurrently; without a global sequence, chunk IDs (and therefore the
@@ -253,6 +257,11 @@ func (s *ScannerStage) run(ctx context.Context) (err error) {
 		s.mu.Unlock()
 	}()
 
+	// #1003: a source path that isn't valid UTF-8 would corrupt every name under it.
+	if !manifest.StorablePathName(s.config.RootPath) {
+		return &manifest.NonUTF8PathsError{Root: s.config.RootPath}
+	}
+
 	// Stream files instead of loading all at once
 	fileChan, errChan := s.streamFiles(ctx, s.config.RootPath)
 
@@ -272,7 +281,12 @@ func (s *ScannerStage) run(ctx context.Context) (err error) {
 				// to select on errChan alongside fileChan, and could take the closed
 				// fileChan first and finish as if the walk had succeeded: the upload
 				// exited 0 without the files after the failure point.
-				if werr := <-errChan; werr != nil {
+				werr := <-errChan
+				// #1003: names that aren't valid UTF-8 were left out, and the walk
+				// went on, so every other file is still chunked and uploaded. The
+				// error then fails the run, which writes no final manifest (#999).
+				var badNames *manifest.NonUTF8PathsError
+				if werr != nil && !errors.As(werr, &badNames) {
 					return fmt.Errorf("failed to stream files: %w", werr)
 				}
 				// Issue #34 Phase 4.1: Submit final batch to pool
@@ -283,7 +297,7 @@ func (s *ScannerStage) run(ctx context.Context) (err error) {
 						return err
 					}
 				}
-				return nil
+				return werr
 			}
 
 			batch = append(batch, file)
@@ -381,12 +395,27 @@ func (s *ScannerStage) walkError(rootPath, path string, info os.FileInfo, err er
 	return err
 }
 
+// maxNamedNonUTF8 caps how many names that aren't valid UTF-8 the scan prints one
+// by one; the final error counts them all (#1003).
+const maxNamedNonUTF8 = 20
+
+// maxNamedNonRegular caps how many skipped non-regular files the scan names one
+// by one before it only counts them (#1010).
+const maxNamedNonRegular = 20
+
+// SkippedNonRegular returns how many FIFOs, sockets and device nodes the scan
+// skipped (#1010).
+func (s *ScannerStage) SkippedNonRegular() int64 {
+	return atomic.LoadInt64(&s.skippedNonRegular)
+}
+
 // streamFiles streams files from the root path via a channel instead of loading all into memory
 func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan chunking.File, <-chan error) {
 	fileChan := make(chan chunking.File, 100) // Buffer for 100 files
 	errChan := make(chan error, 1)
 
 	go func() {
+		var nonUTF8 []string // #1003: relative paths left out because of their names
 		err := filepath.Walk(rootPath, func(path string, info os.FileInfo, err error) error {
 			if err != nil {
 				return s.walkError(rootPath, path, info, err)
@@ -420,6 +449,33 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 
 			// Check include filter (Issue #148: Incremental sync)
 			if !s.shouldInclude(path, rootPath) {
+				return nil
+			}
+
+			// #1010: only a regular file can be archived; the delta scan has the same
+			// rule (#693). A FIFO, socket or device node used to be chunked: opening a
+			// FIFO blocks until a writer appears, which hung the upload, and a socket
+			// can't be opened, which failed it. Each is skipped, with a warning, and
+			// counted. A symlink only gets here with FollowSymlinks, which the open
+			// enforces separately.
+			if info.Mode()&os.ModeSymlink == 0 && !info.Mode().IsRegular() {
+				if n := atomic.AddInt64(&s.skippedNonRegular, 1); n <= maxNamedNonRegular {
+					fmt.Fprintf(os.Stderr, "⚠️  Skipping %q: not a regular file (%s)\n", path, info.Mode().Type())
+				}
+				return nil
+			}
+
+			// #1003: a name that isn't valid UTF-8 can't be stored in the manifest,
+			// whose JSON would replace the invalid bytes: the file would upload but not
+			// restore, and two such names could collapse to one. It is left out, named
+			// here, and the walk goes on; the scan then fails (see run).
+			if rel, relErr := filepath.Rel(rootPath, path); relErr == nil && !manifest.StorablePathName(rel) {
+				nonUTF8 = append(nonUTF8, rel)
+				if len(nonUTF8) <= maxNamedNonUTF8 {
+					fmt.Fprintf(os.Stderr, "⚠️  Not archiving %q: its name is not valid UTF-8 (see #1003)\n", rel)
+				} else if len(nonUTF8) == maxNamedNonUTF8+1 {
+					fmt.Fprintf(os.Stderr, "⚠️  More names that are not valid UTF-8; the final error counts them all\n")
+				}
 				return nil
 			}
 
@@ -458,6 +514,12 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 
 			return nil
 		})
+		if err == nil && len(nonUTF8) > 0 {
+			err = &manifest.NonUTF8PathsError{Root: rootPath, Paths: nonUTF8}
+		}
+		if n := atomic.LoadInt64(&s.skippedNonRegular); n > maxNamedNonRegular {
+			fmt.Fprintf(os.Stderr, "⚠️  Skipped %d files in all that are not regular files (FIFOs, sockets, devices)\n", n)
+		}
 
 		// #1005: the error goes out before either channel closes, and errChan closes
 		// before fileChan, so a receiver that sees fileChan close finds the error
