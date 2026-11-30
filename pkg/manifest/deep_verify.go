@@ -11,6 +11,7 @@ import (
 	"hash"
 	"io"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -717,18 +718,72 @@ func (r *FilesVerifyResult) FullyVerifiedPerFile() bool {
 	return r.Passed() && r.CoveredByChunk == 0
 }
 
-// tarNameToFileKey maps a tar entry name back to the key used in the manifest's
-// FileEntry checksum lookup. Split-file parts are stored under "path.partN" in
-// the tar (see archiver), which correspond to FileEntry{Path, PartIndex}. Whole
-// files use the plain path.
+// tarNameToFileKey parses the name a split-file part is stored under: the
+// archiver names part N of path "<path>.part<N>", which corresponds to
+// FileEntry{Path, PartIndex}. isPart is true only for a name of exactly that
+// shape, ^(.+)\.part(\d+)$, and the name is returned unchanged otherwise.
+//
+// The shape alone doesn't make a member a split part: "data.part2" can be a
+// whole file's own name. memberEntry decides from the manifest. This used to
+// take the last ".part" and Sscanf("%d") what followed, which accepts a numeric
+// prefix, so "x.part1.rar" read as part 1 of "x" and a multi-volume archive's
+// files were reported missing (#980).
 func tarNameToFileKey(tarName string) (path string, partIndex int, isPart bool) {
-	if i := strings.LastIndex(tarName, ".part"); i >= 0 {
-		var p int
-		if _, err := fmt.Sscanf(tarName[i+len(".part"):], "%d", &p); err == nil {
-			return tarName[:i], p, true
+	i := strings.LastIndex(tarName, ".part")
+	if i <= 0 {
+		return tarName, 0, false
+	}
+	digits := tarName[i+len(".part"):]
+	if digits == "" {
+		return tarName, 0, false
+	}
+	for j := 0; j < len(digits); j++ {
+		if digits[j] < '0' || digits[j] > '9' {
+			return tarName, 0, false
 		}
 	}
-	return tarName, 0, false
+	p, err := strconv.Atoi(digits)
+	if err != nil { // out of range
+		return tarName, 0, false
+	}
+	return tarName[:i], p, true
+}
+
+// paxPartIndex is the PAX record the archiver writes on every split-file part.
+const paxPartIndex = "CARGOSHIP.part_index"
+
+// memberEntry finds the entry of the dataset that the tar member hdr of the
+// chunk chunkKey holds. A member is a split part only when its name has the
+// part shape (tarNameToFileKey) AND the manifest records that path as split
+// (TotalParts > 1) in this chunk. Otherwise it is the whole file of its own
+// name. When both readings name an entry, the archiver's PAX record decides
+// (#980).
+func memberEntry(chunkKey string, hdr *tar.Header, expected map[entryKey]*FileEntry) (entryKey, *FileEntry, bool) {
+	wholeKey := entryKey{s3Key: chunkKey, path: hdr.Name}
+	whole, isWhole := expected[wholeKey]
+	isWhole = isWhole && whole.TotalParts <= 1
+
+	var partKey entryKey
+	var part *FileEntry
+	isSplit := false
+	if path, idx, ok := tarNameToFileKey(hdr.Name); ok {
+		partKey = entryKey{s3Key: chunkKey, path: path, part: idx}
+		part, isSplit = expected[partKey]
+		isSplit = isSplit && part.TotalParts > 1
+	}
+
+	switch {
+	case isSplit && isWhole:
+		if _, pax := hdr.PAXRecords[paxPartIndex]; pax {
+			return partKey, part, true
+		}
+		return wholeKey, whole, true
+	case isWhole:
+		return wholeKey, whole, true
+	case isSplit:
+		return partKey, part, true
+	}
+	return entryKey{}, nil, false
 }
 
 // VerifyFiles re-downloads each chunk, extracts every file, recomputes its
@@ -1077,9 +1132,7 @@ func (dv *DeepVerifier) verifyChunkFiles(ctx context.Context, chunk *ChunkEntry,
 		if hdr.Name == ".padding" {
 			continue // synthetic padding entry, not a real file
 		}
-		path, part, _ := tarNameToFileKey(hdr.Name)
-		k := entryKey{s3Key: chunk.S3Key, path: path, part: part}
-		entry, isExpected := expected[k]
+		k, entry, isExpected := memberEntry(chunk.S3Key, hdr, expected)
 		if !isExpected {
 			// #1033: no entry of the dataset is stored here under this name. On a
 			// chain this is the superseded copy of a file a later version
@@ -1095,7 +1148,7 @@ func (dv *DeepVerifier) verifyChunkFiles(ctx context.Context, chunk *ChunkEntry,
 			continue
 		}
 		seen[k] = true
-		exp := entry.Checksum
+		path, exp := entry.Path, entry.Checksum
 
 		// #436: when a frame index is present, the recorded archive_offset must
 		// match where the file actually sits in the tar stream, or random-access
