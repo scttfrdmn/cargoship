@@ -161,7 +161,10 @@ cargoship dvc status ./ml-project s3://ml-datasets/project-x/uploads/<id> --stag
 
 `dvc status` reports each file as `unchanged`, `modified`, or `missing` versus
 the manifest's content hashes — a quick way to see what's drifted since the
-archive was made. Add `--json` to any of these for scripting.
+archive was made. It looks each file up at its path relative to the uploaded
+directory, so pass the same directory you uploaded. A file whose entry has no
+content hash reports `cannot compare (no checksum)`. Add `--json` to any of
+these for scripting.
 
 ### Step 3 — Restore a whole stage, or a commit
 

@@ -61,3 +61,20 @@ func TestDVCRelPath(t *testing.T) {
 		assert.Equal(t, tc.want, got, tc.entry)
 	}
 }
+
+// TestDVCLocalPath pins #984: dvc status looks for an entry's local copy at its
+// path relative to the upload's source, not at its absolute path joined on.
+func TestDVCLocalPath(t *testing.T) {
+	local := filepath.Join(t.TempDir(), "checkout")
+	src := filepath.Join(string(filepath.Separator)+"home", "u", "data")
+	got, err := DVCLocalPath(src, local, filepath.Join(src, "sub", "a.csv"))
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(local, "sub", "a.csv"), got)
+
+	got, err = DVCLocalPath("", local, "rel/b.csv") // an entry recorded relative
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(local, "rel", "b.csv"), got)
+
+	_, err = DVCLocalPath(src, local, "../../etc/passwd")
+	assert.Error(t, err, "an entry leaving the local root is refused, as dvc export refuses it")
+}
