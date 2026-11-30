@@ -148,6 +148,11 @@ To pull provenance from one specific stage's `dvc.yaml` + `dvc.lock` instead,
 use `--dvc-stage <name>`. To emit `.dvc` sidecar files after upload, add
 `--generate-dvc-files`.
 
+The upload also records each file's MD5, the hash DVC compares, in the same pass
+that takes its SHA-256. The `.dvc` sidecars, `dvc status` and `restore --hash`
+all read it. It is recorded whenever per-file checksums are on (the default), so
+an upload made with `--no-file-checksums`, or before v0.46.0, has none.
+
 ### Step 2 — Inspect stages in the archive
 
 ```bash
@@ -187,6 +192,9 @@ checkout):
 ```bash
 cargoship dvc export s3://ml-datasets/project-x/uploads/<id> ./dvc-files
 ```
+
+It writes one `.dvc` file per file that has a recorded MD5, at the file's path
+relative to the upload's source.
 
 See [Go `dvc` command](/guides/dvc/command) for the full reference.
 

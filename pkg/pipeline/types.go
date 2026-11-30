@@ -63,6 +63,10 @@ type Job struct {
 	// into FileEntry.Checksum by the uploader when the chunk is recorded.
 	fileChecksums   map[string]string
 	fileChecksumsMu sync.Mutex
+	// #987: per-file MD5 (hex), the hash DVC compares, taken in the same pass as
+	// the SHA-256 and keyed by path. Whole files only: a split part has none.
+	// Guarded by fileChecksumsMu; read into FileEntry.ContentHash.
+	fileContentHashes map[string]string
 	// archived records, per file (keyed like fileChecksums), the size and
 	// modification time actually archived when they differ from the scan's (#910).
 	archived   map[string]archivedFile
@@ -144,6 +148,32 @@ func (j *Job) FileChecksums() map[string]string {
 	}
 	out := make(map[string]string, len(j.fileChecksums))
 	for k, v := range j.fileChecksums {
+		out[k] = v
+	}
+	return out
+}
+
+// SetFileContentHash records the MD5 of one archived whole file (#987;
+// thread-safe), keyed by path like SetFileChecksum.
+func (j *Job) SetFileContentHash(key, hexDigest string) {
+	j.fileChecksumsMu.Lock()
+	defer j.fileChecksumsMu.Unlock()
+	if j.fileContentHashes == nil {
+		j.fileContentHashes = make(map[string]string)
+	}
+	j.fileContentHashes[key] = hexDigest
+}
+
+// FileContentHashes returns a copy of the captured per-file MD5s, or nil if none
+// were captured (checksum capture disabled).
+func (j *Job) FileContentHashes() map[string]string {
+	j.fileChecksumsMu.Lock()
+	defer j.fileChecksumsMu.Unlock()
+	if len(j.fileContentHashes) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(j.fileContentHashes))
+	for k, v := range j.fileContentHashes {
 		out[k] = v
 	}
 	return out

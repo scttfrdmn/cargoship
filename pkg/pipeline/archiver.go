@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -987,6 +988,9 @@ type fileData struct {
 
 	// Phase 5: Support for partial file reads
 	File chunking.File // Full file metadata including offset/length for splits
+
+	// hashes holds Data's hashes when per-file checksums are on (#271, #987).
+	hashes *fileHasher
 }
 
 // addFilesWithParallelIO adds files to archive with parallel I/O optimization
@@ -1096,6 +1100,14 @@ func (s *ArchiverStage) addFilesWithParallelIO(tw *tar.Writer, fr *framer, job *
 					}
 				}
 
+				// #987: hash here, where the reads run in parallel, rather than in
+				// the sequential tar writer, so adding the MD5 for DVC doesn't
+				// slow the writer.
+				if fd.Err == nil && job != nil && s.config.FileChecksums {
+					fd.hashes = newFileHasher(fd.File)
+					_, _ = fd.hashes.Write(fd.Data)
+				}
+
 				// Signal that file has been read
 				close(fd.Done)
 			}
@@ -1137,7 +1149,7 @@ func (s *ArchiverStage) addFilesWithParallelIO(tw *tar.Writer, fr *framer, job *
 		}
 
 		// Write to tar sequentially (fast, data already in memory)
-		if err := s.addFileToArchiveFromMemoryWithMetadata(tw, fr, job, fd.File, fd.Info, fd.Data); err != nil {
+		if err := s.addFileToArchiveFromMemoryWithMetadata(tw, fr, job, fd.File, fd.Info, fd.Data, fd.hashes); err != nil {
 			close(fileChan)
 			return err
 		}
@@ -1254,12 +1266,12 @@ func (s *ArchiverStage) addFileToArchiveWithMetadata(tw *tar.Writer, fr *framer,
 	// frames rather than one unseekable frame; that copier also reads from an
 	// io.Reader, so it composes with the checksum TeeReader. Only the plain,
 	// checksum-off, unframed case keeps the platform zero-copy (splice/sendfile)
-	// fast path.
-	var hasher hash.Hash
+	// fast path. The same pass takes the file's MD5 for DVC (#987).
+	var hasher *fileHasher
 	counted := &countingReader{r: io.LimitReader(f, length)}
 	var src io.Reader = counted
 	if job != nil && s.config.FileChecksums {
-		hasher = sha256.New()
+		hasher = newFileHasher(file)
 		src = io.TeeReader(src, hasher)
 	}
 	var copied int64
@@ -1288,7 +1300,7 @@ func (s *ArchiverStage) addFileToArchiveWithMetadata(tw *tar.Writer, fr *framer,
 		return fmt.Errorf("%s changed while being archived: copied %d of %d bytes; upload it again", file.Path, copied, length)
 	}
 	if hasher != nil {
-		job.SetFileChecksum(fileChecksumKey(file), hex.EncodeToString(hasher.Sum(nil)))
+		hasher.record(job, file)
 	}
 
 	// #436: at this file boundary, cut a new zstd frame if the current one is full
@@ -1337,6 +1349,36 @@ func (s *ArchiverStage) copyFileFramed(tw *tar.Writer, fr *framer, r io.Reader) 
 	}
 }
 
+// fileHasher takes, in one pass over a file's bytes, the hashes the manifest
+// records for it: the SHA-256 (#271) and, for a whole file, the MD5 that DVC
+// compares (#987). A split part gets no MD5: DVC's covers the whole file, and
+// the parts are archived apart, in chunks of their own.
+type fileHasher struct {
+	io.Writer // both hashes
+	sha       hash.Hash
+	md5       hash.Hash // nil for a split part
+}
+
+// newFileHasher returns the hasher for file.
+func newFileHasher(file chunking.File) *fileHasher {
+	h := &fileHasher{sha: sha256.New()}
+	h.Writer = h.sha
+	if file.TotalParts <= 1 {
+		h.md5 = md5.New() //nolint:gosec // DVC's content hash, not a security use // nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5 -- DVC protocol hash, not security
+		h.Writer = io.MultiWriter(h.sha, h.md5)
+	}
+	return h
+}
+
+// record stores the hashes on job, keyed as fileChecksumKey keys file.
+func (h *fileHasher) record(job *Job, file chunking.File) {
+	key := fileChecksumKey(file)
+	job.SetFileChecksum(key, hex.EncodeToString(h.sha.Sum(nil)))
+	if h.md5 != nil {
+		job.SetFileContentHash(key, hex.EncodeToString(h.md5.Sum(nil)))
+	}
+}
+
 // fileChecksumKey returns the map key under which a file's (or split part's)
 // content hash is recorded on the job. Whole files key by path; split-file
 // parts key by "path#partIndex" so each part's hash is distinct (#271).
@@ -1347,8 +1389,10 @@ func fileChecksumKey(file chunking.File) string {
 	return file.Path
 }
 
-// addFileToArchiveFromMemoryWithMetadata adds a file to tar from in-memory data with metadata (Phase 5)
-func (s *ArchiverStage) addFileToArchiveFromMemoryWithMetadata(tw *tar.Writer, fr *framer, job *Job, file chunking.File, info os.FileInfo, data []byte) error {
+// addFileToArchiveFromMemoryWithMetadata adds a file to tar from in-memory data
+// with metadata (Phase 5). hashes, when non-nil, holds data's hashes, taken by
+// the reader, and is recorded on job.
+func (s *ArchiverStage) addFileToArchiveFromMemoryWithMetadata(tw *tar.Writer, fr *framer, job *Job, file chunking.File, info os.FileInfo, data []byte, hashes *fileHasher) error {
 	// Create tar header
 	header, err := tar.FileInfoHeader(info, "")
 	if err != nil {
@@ -1412,11 +1456,9 @@ func (s *ArchiverStage) addFileToArchiveFromMemoryWithMetadata(tw *tar.Writer, f
 		}
 	}
 
-	// #271: the file content is already in memory here, so hashing is a single
-	// extra pass with no additional I/O.
-	if job != nil && s.config.FileChecksums {
-		sum := sha256.Sum256(data)
-		job.SetFileChecksum(fileChecksumKey(file), hex.EncodeToString(sum[:]))
+	// #271: the reader hashed the content in memory, with no additional I/O.
+	if job != nil && hashes != nil {
+		hashes.record(job, file)
 	}
 
 	// #436: at this file boundary, cut a new zstd frame if the current one is full.

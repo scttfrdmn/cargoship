@@ -246,6 +246,7 @@ func (b *Builder) BindChunkFiles(chunkID, shardID int, s3Key string, files []Chu
 		// The caller sets this chunk's values next; clear them so a stale value
 		// can't survive when checksums or framing are off.
 		e.Checksum = ""
+		e.ContentHash = ""
 		e.ArchiveOffset = 0
 	}
 }
@@ -597,6 +598,9 @@ func (b *Builder) PatchDuplicateLocations(index *FileDeduplicationIndex) {
 		f.OriginalS3Key = orig.S3Key
 		f.OriginalChunkID = orig.ChunkID
 		f.OriginalShardID = orig.ShardID
+		if f.ContentHash == "" {
+			f.ContentHash = orig.ContentHash // #987: the same bytes, so the same MD5
+		}
 	}
 }
 

@@ -46,6 +46,7 @@ type captureBuilder struct {
 	mu           sync.Mutex
 	path, s3Key  string
 	checksum     string
+	contentHash  string
 	updateCalled bool
 }
 
@@ -53,6 +54,12 @@ func (c *captureBuilder) RecordDirectFile(path string, shardID int, s3Key, check
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.path, c.s3Key, c.checksum, c.updateCalled = path, s3Key, checksum, true
+}
+
+func (c *captureBuilder) SetFileContentHash(_, contentHash string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.contentHash = contentHash
 }
 
 // Multipart upload methods (not used by DirectUploaderStage but required by interface)
@@ -797,5 +804,13 @@ func TestDirectUploaderStage_RecordsChecksum(t *testing.T) {
 	}
 	if off.checksum != "" {
 		t.Errorf("FileChecksums=false: checksum = %q, want empty", off.checksum)
+	}
+
+	// #987: the MD5 for DVC is taken in the same pass, under the same setting.
+	if want := md5Hex(content); on.contentHash != want {
+		t.Errorf("FileChecksums=true: content hash = %q, want %q", on.contentHash, want)
+	}
+	if off.contentHash != "" {
+		t.Errorf("FileChecksums=false: content hash = %q, want empty", off.contentHash)
 	}
 }
