@@ -215,11 +215,7 @@ Examples:
 
 			// Same exit-code contract as `restore` (#336): BatchRestore counts
 			// per-file failures and continues, so err == nil on total failure.
-			if stats.Restored > 0 {
-				fmt.Printf("✅ Restore complete!\n")
-			} else {
-				fmt.Printf("❌ Restore failed: no files were restored\n")
-			}
+			fmt.Println(restoreBanner(stats))
 			fmt.Printf("   Files restored:    %d\n", stats.Restored)
 			if stats.Skipped > 0 {
 				fmt.Printf("   Kept (existing):   %d\n", stats.Skipped)

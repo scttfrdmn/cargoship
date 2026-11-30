@@ -669,6 +669,43 @@ func (se *SelectiveExtractor) AllChunkKeys() []string {
 	return keys
 }
 
+// StoredBytes returns the stored size the manifest records for the objects at
+// keys, given as ChunkKeysForPaths and AllChunkKeys return them (resolved): a
+// chunk's CompressedSize, or a direct-upload file's Size. Each object counts
+// once, and a key the manifest doesn't record adds nothing.
+//
+// #1119: the restore dry run compared the manifest's RAW chunk keys with these
+// RESOLVED ones, which differ under any prefix, and never looked at direct
+// objects, so it reported 0 bytes for a prefixed or a direct archive.
+func (se *SelectiveExtractor) StoredBytes(keys []string) int64 {
+	want := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		want[k] = true
+	}
+	counted := make(map[string]bool, len(keys))
+	add := func(s3Key string, size int64) int64 {
+		k := se.resolveKey(s3Key)
+		if !want[k] || counted[k] {
+			return 0
+		}
+		counted[k] = true
+		return size
+	}
+	var total int64
+	chunks := make(map[string]bool, len(se.manifest.Chunks))
+	for i := range se.manifest.Chunks {
+		c := &se.manifest.Chunks[i]
+		chunks[c.S3Key] = true
+		total += add(c.S3Key, c.CompressedSize)
+	}
+	for i := range se.manifest.Files {
+		if f := &se.manifest.Files[i]; !chunks[f.S3Key] {
+			total += add(f.S3Key, f.Size)
+		}
+	}
+	return total
+}
+
 // resolveKey maps a manifest-recorded S3Key to the object key within the
 // bucket, under the prefix set by SetPrefix or else the manifest's own. Single
 // place so the pre-flight and download paths cannot drift apart again (#334).

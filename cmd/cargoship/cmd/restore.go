@@ -248,16 +248,9 @@ Examples:
 			}
 
 			if dryRun {
-				// Calculate total restore size from manifest chunks.
-				var totalBytes int64
-				for _, c := range m.Chunks {
-					for _, key := range chunkKeys {
-						if c.S3Key == key {
-							totalBytes += c.CompressedSize
-							break
-						}
-					}
-				}
+				// #1119: chunkKeys are resolved keys; StoredBytes resolves the
+				// manifest's own keys to match, and counts direct objects too.
+				totalBytes := se.StoredBytes(chunkKeys)
 				fmt.Printf("\n📊 Dry-run summary:\n")
 				fmt.Printf("   Chunks:            %d\n", len(chunkKeys))
 				fmt.Printf("   Data (compressed): %s\n", humanize.Bytes(uint64(totalBytes)))
@@ -367,13 +360,7 @@ Examples:
 				return restoreOutcomeError(stats)
 			}
 
-			// No success banner when nothing came back — a total failure should
-			// not read as a completed restore.
-			if stats.Restored > 0 {
-				fmt.Printf("✅ Restore complete!\n")
-			} else {
-				fmt.Printf("❌ Restore failed: no files were restored\n")
-			}
+			fmt.Println(restoreBanner(stats))
 			fmt.Printf("   Files restored:    %d\n", stats.Restored)
 			if stats.Skipped > 0 {
 				fmt.Printf("   Kept (existing):   %d\n", stats.Skipped)
@@ -546,6 +533,21 @@ func restorePendingOutcome(jsonOutput bool, p pendingStatus, saveErr error) erro
 		return fmt.Errorf("%w%s", ErrSilent, p.Error)
 	}
 	return fmt.Errorf("%w%w", ErrSilent, ErrPending)
+}
+
+// restoreBanner is the first line of a restore's summary. It agrees with the
+// exit code restoreOutcomeError gives: complete only when no file failed. A
+// restore in which some files failed used to print "Restore complete!" above
+// its failure count (#1119).
+func restoreBanner(stats *manifest.RestoreStats) string {
+	switch {
+	case stats.Failed == 0:
+		return "✅ Restore complete!"
+	case stats.Restored == 0:
+		return "❌ Restore failed: no files were restored"
+	default:
+		return fmt.Sprintf("⚠️  Restore incomplete: %d of %d file(s) failed", stats.Failed, stats.Restored+stats.Failed)
+	}
 }
 
 // restoreOutcomeError converts restore statistics into the command's error
