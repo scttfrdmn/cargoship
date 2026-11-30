@@ -62,8 +62,13 @@ func TestUploadObjectKeys_ResolvesAgainstPrefix(t *testing.T) {
 		},
 	}
 	got := uploadObjectKeys(chunked, "team/data")
-	want := []string{"team/data/uploads/id/shard-0/chunk-0.tar.zst", "team/data/uploads/id/shard-1/chunk-1.tar.zst"}
-	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+	// Each chunk at its key and at the legacy "p//uploads" form a pre-#1012
+	// slashed-prefix sync stored it under (#1117).
+	want := []string{
+		"team/data/uploads/id/shard-0/chunk-0.tar.zst", "team/data//uploads/id/shard-0/chunk-0.tar.zst",
+		"team/data/uploads/id/shard-1/chunk-1.tar.zst", "team/data//uploads/id/shard-1/chunk-1.tar.zst",
+	}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("chunked keys = %v, want %v", got, want)
 	}
 
@@ -88,8 +93,8 @@ func TestUploadObjectKeys_ResolvesAtTheReadPrefix(t *testing.T) {
 		Prefix: "staging", Bucket: "bkt",
 		Chunks: []manifest.ChunkEntry{{S3Key: "uploads/id/shard-0/chunk-0.tar.zst"}},
 	}
-	if got := uploadObjectKeys(m, "final"); len(got) != 1 || got[0] != "final/uploads/id/shard-0/chunk-0.tar.zst" {
-		t.Errorf("chunked keys of the copy = %v, want [final/uploads/id/shard-0/chunk-0.tar.zst]", got)
+	if got := uploadObjectKeys(m, "final"); len(got) != 2 || got[0] != "final/uploads/id/shard-0/chunk-0.tar.zst" || got[1] != "final//uploads/id/shard-0/chunk-0.tar.zst" {
+		t.Errorf("chunked keys of the copy = %v, want the copy's key and its legacy slashed form (#1117)", got)
 	}
 	direct := &manifest.Manifest{
 		Prefix: "staging", Bucket: "bkt",
