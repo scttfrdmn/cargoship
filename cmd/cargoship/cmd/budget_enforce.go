@@ -2,10 +2,34 @@ package cmd
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 )
+
+// loadBudgetGate loads the cost manager the pre-write budget gate enforces
+// (#1078). upload and ghostship run used to drop a load error and write anyway,
+// so a budget store that exists but can't be read (corrupt, unreadable,
+// unreachable) meant no budget was enforced, silently. Now that is an error
+// naming --ignore-budget; action says what is refused ("upload", "run").
+//
+// With no budget store at all there is no budget to enforce, so a load failure
+// only warns on warn and returns a nil manager (enforceBudgetCaps is then a no-op).
+func loadBudgetGate(ctx context.Context, warn io.Writer, action string) (*cost.Manager, error) {
+	mgr, err := loadCostManager(ctx)
+	if err == nil {
+		return mgr, nil
+	}
+	if errors.Is(err, cost.ErrBudgetStoreCorrupt) || cost.StoreExists(budgetStoreSpec(cargoconfig.DefaultAWSConfig())) {
+		return nil, fmt.Errorf("refusing to %s: budgets can't be enforced because the budget store could not be loaded: %w "+
+			"(repair the store, or pass --ignore-budget to %s without the budget check)", action, err, action)
+	}
+	_, _ = fmt.Fprintf(warn, "⚠️  budget check skipped: there is no budget store, and the cost manager could not load: %v\n", err)
+	return nil, nil
+}
 
 // enforceBudgetCaps is the pre-write cost/volume gate (#629): it refuses an upload or
 // sync cycle that would exceed a configured volume quota or cost budget for projectID,

@@ -19,6 +19,8 @@ exposed in two places.
 
 <!-- @include: ../../gen/cli/cargoship_lifecycle.md -->
 
+<!-- @include: ../../gen/cli/cargoship_lifecycle_tag-existing.md -->
+
 <!-- @include: ../../gen/cli/cargoship_cost.md -->
 
 <!-- @include: ../../gen/cli/cargoship_cost_estimate.md -->

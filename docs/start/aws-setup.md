@@ -86,6 +86,10 @@ Add these only if you use the matching features:
 - **KMS encryption** — `kms:GenerateDataKey`, `kms:Decrypt` on your key.
 - **Lifecycle policies** — `s3:PutLifecycleConfiguration`,
   `s3:GetLifecycleConfiguration`.
+- **Chunk tags for lifecycle tiering** — `s3:PutObjectTagging` if you upload with
+  `--tag-chunks` (ghostship: `tag_chunks: true`), since S3 denies a tagged upload
+  without it. Add `s3:GetObjectTagging` too for `lifecycle tag-existing`. A
+  default upload sends no tags and needs neither.
 - **Real-time pricing / cost analysis** — `pricing:GetProducts` (and
   `ce:GetCostAndUsage` for some cost reports).
 - **CloudWatch alerts** — `cloudwatch:PutMetricData`.

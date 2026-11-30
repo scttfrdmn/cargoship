@@ -14,6 +14,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -654,31 +658,35 @@ func TestGhostshipRun_DisasterRecovery(t *testing.T) {
 // read because GetObject is denied; here it fails because the object is gone. Both land in
 // the same branch of resolvePreviousManifest (the S3 read returned an error), so this is a
 // faithful stand-in for the permission case, which the emulator cannot model — it has no IAM.
-func deleteManifestsUnder(t *testing.T, client *s3.Client, bucket, prefix string) {
+// readDenyingProxy fronts the emulator the way S3 looks to a write-only agent:
+// writes pass through, and every read of the archive (a list, or a GET or HEAD
+// under uploads/) gets S3's 403 AccessDenied. It returns the proxy's URL.
+//
+// #1024: the manifest cache stands in only for an access denial. This test used
+// to model write-only by deleting the manifests, which is a readable S3 holding
+// nothing, and the agent now (rightly) trusts that over the cache.
+func readDenyingProxy(t *testing.T) string {
 	t.Helper()
-	out, err := client.ListObjectsV2(context.Background(), &s3.ListObjectsV2Input{
-		Bucket: aws.String(bucket),
-		Prefix: aws.String(strings.TrimSuffix(prefix, "/") + "/uploads/"),
-	})
+	target, err := url.Parse(substrateURL)
 	if err != nil {
-		t.Fatalf("list for manifest deletion: %v", err)
+		t.Fatalf("parse emulator URL: %v", err)
 	}
-	deleted := 0
-	for _, o := range out.Contents {
-		key := aws.ToString(o.Key)
-		if !strings.Contains(filepath.Base(key), "manifest") {
-			continue
+	rp := httputil.NewSingleHostReverseProxy(target)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		read := r.Method == http.MethodGet || r.Method == http.MethodHead
+		if read && (r.URL.Query().Has("list-type") || strings.Contains(r.URL.Path, "/uploads/")) {
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusForbidden)
+			if r.Method == http.MethodGet {
+				_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>`+
+					`<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>`)
+			}
+			return
 		}
-		if _, dErr := client.DeleteObject(context.Background(), &s3.DeleteObjectInput{
-			Bucket: aws.String(bucket), Key: aws.String(key),
-		}); dErr != nil {
-			t.Fatalf("delete %s: %v", key, dErr)
-		}
-		deleted++
-	}
-	if deleted == 0 {
-		t.Fatalf("no manifest objects found under %s; the test would prove nothing", prefix)
-	}
+		rp.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
 }
 
 // TestGhostshipRun_WriteOnlyFallsBackToManifestCache is the end-to-end proof of P1: an
@@ -763,8 +771,8 @@ func TestGhostshipRun_WriteOnlyFallsBackToManifestCache(t *testing.T) {
 				}
 			}
 
-			// Take away the ability to read the previous manifest, then change the tree.
-			deleteManifestsUnder(t, client, bucket, prefix)
+			// Take away the ability to read the archive, then change the tree.
+			t.Setenv("AWS_ENDPOINT_URL", readDenyingProxy(t))
 			writeFile(t, filepath.Join(src, "c.txt"), "charlie")
 
 			out2 := run("second")
@@ -788,7 +796,6 @@ func TestGhostshipRun_WriteOnlyFallsBackToManifestCache(t *testing.T) {
 			// (With the cache off there is nothing to diff against, so a full re-upload
 			// is the correct behaviour and the assertion would be meaningless.)
 			if tc.cacheOn {
-				deleteManifestsUnder(t, client, bucket, prefix)
 				out3 := run("settle")
 				if !strings.Contains(out3, "no changes") {
 					t.Errorf("third cycle (cache path) must detect no changes; got:\n%s", out3)

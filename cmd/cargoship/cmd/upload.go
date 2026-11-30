@@ -772,6 +772,10 @@ Examples:
 				fmt.Printf("   Storage Class:     %s\n\n", storageClass)
 			}
 
+			// #1077: the lifecycle tag on data objects is opt-in, so a default
+			// upload never needs s3:PutObjectTagging.
+			pipelineConfig.TagChunks, _ = cmd.Flags().GetBool("tag-chunks")
+
 			// #119: resume the detected interrupted upload — reuse its UploadID so
 			// the pipeline loads that upload's S3 partial manifest and skips the
 			// chunks already uploaded, transferring only the remainder.
@@ -783,9 +787,15 @@ Examples:
 
 			// #629: pre-write cap gate — refuse an upload that would exceed the
 			// project's configured volume quota / cost budget, before any bytes move.
-			// No-op when no cap is set; --ignore-budget overrides.
+			// No-op when no cap is set; --ignore-budget overrides. #1078: a budget
+			// store that can't be loaded refuses the upload instead of skipping
+			// the gate.
 			if !ignoreBudget {
-				if mgr, mErr := loadCostManager(ctx); mErr == nil {
+				mgr, mErr := loadBudgetGate(ctx, cmd.ErrOrStderr(), "upload")
+				if mErr != nil {
+					return mErr
+				}
+				if mgr != nil {
 					var srcBytes int64
 					if sf, sErr := manifest.ScanLocalFiles(absPath); sErr == nil {
 						for _, f := range sf {
@@ -977,6 +987,7 @@ Examples:
 	cmd.Flags().StringVarP(&bucket, "bucket", "b", "", "S3 bucket name (or use s3:// URL in DESTINATION)")
 	cmd.Flags().StringVarP(&region, "region", "r", "us-west-2", "AWS region")
 	cmd.Flags().StringVar(&storageClass, "storage-class", "STANDARD", "S3 storage class (STANDARD, INTELLIGENT_TIERING, GLACIER, etc.)")
+	cmd.Flags().Bool("tag-chunks", false, tagChunksFlagHelp) // #1077: opt-in
 
 	// Issue #32: Automatic storage tier selection based on file access time
 	cmd.Flags().Bool("auto-tier", false, "Enable automatic storage tier selection based on file access time")
@@ -1076,7 +1087,7 @@ Examples:
 
 	// Issue #183: DVC budget integration
 	cmd.Flags().StringVar(&dvcProject, "project", "", "Project ID for cost tracking (e.g. 'dvc_cache' for DVC remotes)")
-	cmd.Flags().BoolVar(&ignoreBudget, "ignore-budget", false, "Skip the pre-upload budget/volume cap check (#629)")
+	cmd.Flags().BoolVar(&ignoreBudget, "ignore-budget", false, "Skip the pre-upload budget/volume cap check, including the refusal when the budget store can't be loaded (#629, #1078)")
 	cmd.Flags().StringArrayVar(&uploadTags, "tag", nil, "Custom tag in key=value format, repeatable (e.g. --tag dvc_cache=true --tag env=prod)")
 
 	// Issue #185: DVC pipeline metadata extraction

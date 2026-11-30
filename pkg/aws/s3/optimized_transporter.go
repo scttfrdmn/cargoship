@@ -106,6 +106,10 @@ func (t *OptimizedTransporter) putObjectInput(archive *Archive) *transfermanager
 	if archive.ContentEncoding != "" {
 		input.ContentEncoding = aws.String(archive.ContentEncoding)
 	}
+	// #1077: the caller's tag set (the chunk tag for pipeline chunks).
+	if archive.Tagging != "" {
+		input.Tagging = aws.String(archive.Tagging)
+	}
 
 	// Add KMS encryption if configured
 	if t.config.KMSKeyID != "" {
