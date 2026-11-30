@@ -660,6 +660,34 @@ func (se *SelectiveExtractor) resolveKey(s3Key string) string {
 	return ResolveObjectKey(se.manifest.Prefix, se.manifest.Bucket, s3Key)
 }
 
+// readPrefix is the prefix object keys resolve under: SetPrefix's, else the
+// manifest's.
+func (se *SelectiveExtractor) readPrefix() string {
+	if se.prefixSet {
+		return se.prefix
+	}
+	return se.manifest.Prefix
+}
+
+// LegacyObjectKey returns the pre-#1012 location of the object at key, a key
+// from ChunkKeysForPaths or AllChunkKeys, for a caller that must find it with
+// another S3 call: the Glacier pre-flight's HeadObject (#1105). The download
+// paths already try it themselves. See LegacySlashedKey.
+func (se *SelectiveExtractor) LegacyObjectKey(key string) (string, bool) {
+	return LegacySlashedKey(se.readPrefix(), key)
+}
+
+// getObject fetches the object the manifest key s3Key names, or the byte range
+// rng of it when rng is non-nil, at its legacy location if need be
+// (getStoredObject).
+func (se *SelectiveExtractor) getObject(ctx context.Context, s3Key string, rng *string) (*s3.GetObjectOutput, error) {
+	return getStoredObject(ctx, se.s3Client, &s3.GetObjectInput{
+		Bucket: aws.String(se.objectBucket()),
+		Key:    aws.String(se.resolveKey(s3Key)),
+		Range:  rng,
+	}, se.readPrefix())
+}
+
 // ExtractFileByHash locates a file by its MD5 ContentHash and extracts it to
 // destDir, preserving the original directory structure. It downloads only the
 // containing S3 chunk and scans the tar archive for the matching entry.
@@ -1201,10 +1229,7 @@ func (se *SelectiveExtractor) downloadChunk(ctx context.Context, s3Key string) (
 	// S3Key as a full URL or a bucket-qualified path (#273), which can't be used
 	// as an object key verbatim. ResolveObjectKey maps all shapes to the real
 	// object key relative to the bucket.
-	out, err := se.s3Client.GetObject(ctx, &s3.GetObjectInput{
-		Bucket: aws.String(se.objectBucket()),
-		Key:    aws.String(se.resolveKey(s3Key)),
-	})
+	out, err := se.getObject(ctx, s3Key, nil)
 	if err != nil {
 		return nil, fmt.Errorf("S3 GetObject %q: %w", s3Key, err)
 	}
@@ -1279,11 +1304,7 @@ func chunkKeyOf(files []*FileEntry) string {
 // caller compensates for.
 func (se *SelectiveExtractor) downloadChunkRange(ctx context.Context, s3Key string, offset, length int64) (data []byte, partial bool, err error) {
 	rng := fmt.Sprintf("bytes=%d-%d", offset, offset+length-1)
-	out, err := se.s3Client.GetObject(ctx, &s3.GetObjectInput{
-		Bucket: aws.String(se.objectBucket()),
-		Key:    aws.String(se.resolveKey(s3Key)),
-		Range:  aws.String(rng),
-	})
+	out, err := se.getObject(ctx, s3Key, aws.String(rng))
 	if err != nil {
 		return nil, false, fmt.Errorf("S3 GetObject %q range %s: %w", s3Key, rng, err)
 	}
