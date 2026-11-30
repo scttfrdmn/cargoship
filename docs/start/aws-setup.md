@@ -35,9 +35,10 @@ aws configure
 You usually don't need to set one. Every command picks its region in this order:
 
 1. the `--region`/`-r` flag;
-2. `aws.region` in your [CargoShip config file](/guides/config/files), if it sets one;
-3. `AWS_REGION`, then `AWS_DEFAULT_REGION`, then the region of your AWS profile
+2. `AWS_REGION`, then `AWS_DEFAULT_REGION`, then the region of your AWS profile
    (`aws configure` sets that one);
+3. `aws.region` in your [CargoShip config file](/guides/config/files), if it sets
+   one (the environment beats the file);
 4. the bucket's own region, which CargoShip asks S3 for;
 5. `us-east-1`.
 

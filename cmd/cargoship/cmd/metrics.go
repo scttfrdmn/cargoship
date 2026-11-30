@@ -37,7 +37,7 @@ Examples:
 	}
 
 	cmd.Flags().StringVar(&metricsNamespace, "namespace", "CargoShip/Test", "CloudWatch namespace for metrics")
-	cmd.Flags().StringVar(&metricsRegion, "region", "", "AWS region for CloudWatch (default: the config file's aws.region, else AWS_REGION / profile, else us-east-1)")
+	cmd.Flags().StringVar(&metricsRegion, "region", "", "AWS region for CloudWatch (default: AWS_REGION / profile, else the config file's aws.region, else us-east-1)")
 	cmd.Flags().BoolVar(&metricsTest, "test", false, "Send test metrics to CloudWatch")
 
 	return cmd

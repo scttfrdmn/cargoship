@@ -76,8 +76,8 @@ func ReadFileSettings(path string) (*FileSettings, error) {
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return s, fmt.Errorf("parse %s: %w", path, err)
 	}
-	if doc.Kind == 0 { // empty file
-		return s, nil
+	if doc.Kind == 0 || (doc.Kind == yaml.DocumentNode && len(doc.Content) == 0) {
+		return s, nil // empty, or only comments
 	}
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
 		return s, fmt.Errorf("%s is not a YAML mapping", path)
@@ -150,9 +150,11 @@ func flatten(prefix string, m *yaml.Node, out map[string]*yaml.Node) {
 	}
 }
 
+// isReadKey reports whether key is read: a read key, a key under a read
+// section, or an empty section that holds read keys (a bare "aws:").
 func isReadKey(key string) bool {
 	for _, r := range readKeys {
-		if key == r || strings.HasPrefix(key, r+".") {
+		if key == r || strings.HasPrefix(key, r+".") || strings.HasPrefix(r, key+".") {
 			return true
 		}
 	}

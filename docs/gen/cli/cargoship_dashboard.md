@@ -44,7 +44,7 @@ cargoship dashboard [s3://bucket[/prefix]] [flags]
   -h, --help               help for dashboard
       --profile string     AWS profile for the S3 target
       --refresh duration   Data refresh interval (e.g. 5s, 1m; default 5s)
-      --region string      AWS region (default: the config file's aws.region, else AWS_REGION / profile, else the bucket's region)
+      --region string      AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
       --view string        Initial view (overview, costs, uploads, inventory, analyze, fleet) (default "overview")
 ```
 

@@ -67,7 +67,7 @@ Examples:
 	}
 
 	// Global flags
-	cmd.PersistentFlags().StringVarP(&region, "region", "r", "", "AWS region (default: the config file's aws.region, else AWS_REGION / profile, else us-east-1; cost upload: else the bucket's region)")
+	cmd.PersistentFlags().StringVarP(&region, "region", "r", "", "AWS region (default: AWS_REGION / profile, else the config file's aws.region, else us-east-1; cost upload: else the bucket's region)")
 	cmd.PersistentFlags().BoolVar(&jsonOutput, "json", false, "Output as JSON")
 
 	// Estimate subcommand

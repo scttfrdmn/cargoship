@@ -71,7 +71,7 @@ Each state file contains upload progress, configuration, and file hashes.
 			// ID and skips every chunk already uploaded, transferring only the rest.
 			ctx := context.Background()
 			httpConfig := cargoconfig.DefaultHTTPTransportConfig()
-			s3Client, err := cargoconfig.GetOrCreateS3Client(ctx, state.Bucket, state.Region, userSettings().Profile, httpConfig) // #989
+			s3Client, err := cargoconfig.GetOrCreateS3Client(ctx, state.Bucket, state.Region, fileProfile(userSettings()), httpConfig) // #989
 			if err != nil {
 				return fmt.Errorf("failed to create S3 client: %w", err)
 			}

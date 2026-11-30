@@ -16,9 +16,9 @@ These are consumed by the AWS SDK, not read directly:
 
 | Variable | Purpose |
 |----------|---------|
-| `AWS_REGION` | Region for every command; `--region` and the config file's `aws.region` override it. Without any of them, CargoShip uses `AWS_DEFAULT_REGION`, then the profile's region, then the bucket's own region, then `us-east-1`. |
+| `AWS_REGION` | Region for every command; only `--region` overrides it. Without either, CargoShip uses `AWS_DEFAULT_REGION`, then the profile's region, then the config file's `aws.region`, then the bucket's own region, then `us-east-1`. |
 | `AWS_DEFAULT_REGION` | Used when `AWS_REGION` is unset. |
-| `AWS_PROFILE` | Named profile from `~/.aws/config` / `~/.aws/credentials`; a command's `--profile` and the config file's `aws.profile` override it. |
+| `AWS_PROFILE` | Named profile from `~/.aws/config` / `~/.aws/credentials`; a command's `--profile` overrides it, and it overrides the config file's `aws.profile`. |
 | `AWS_ACCESS_KEY_ID` | Access key (when not using a profile or role). |
 | `AWS_SECRET_ACCESS_KEY` | Secret key. |
 | `AWS_SESSION_TOKEN` | Session token for temporary credentials. |

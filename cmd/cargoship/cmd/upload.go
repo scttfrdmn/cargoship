@@ -287,7 +287,7 @@ Examples:
 				return fmt.Errorf("failed to load AWS config: %w", err)
 			}
 			region = awsCfg.Region
-			s3Client, err := cargoconfig.GetOrCreateS3Client(ctx, bucket, region, settings.Profile, httpConfig)
+			s3Client, err := cargoconfig.GetOrCreateS3Client(ctx, bucket, region, fileProfile(settings), httpConfig)
 			if err != nil {
 				return fmt.Errorf("failed to create S3 client: %w", err)
 			}

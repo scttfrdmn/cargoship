@@ -39,7 +39,7 @@ cargoship lifecycle tag-existing S3_URL [flags]
       --dry-run         Report what would be tagged without changing any tags
   -h, --help            help for tag-existing
       --json            Print the report as JSON
-      --region string   AWS region (default: the config file's aws.region, else AWS_REGION / profile, else the bucket's region)
+      --region string   AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
 ```
 
 ### Options inherited from parent commands

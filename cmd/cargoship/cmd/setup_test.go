@@ -28,9 +28,11 @@ func TestSetupCmdHelp(t *testing.T) {
 
 	// Verify help text contains key information
 	assert.Contains(t, help, "Interactive setup wizard")
-	assert.Contains(t, help, "AWS credentials")
+	assert.Contains(t, help, "credentials")
 	assert.Contains(t, help, "S3 bucket")
-	assert.Contains(t, help, "upload parameters")
+	assert.Contains(t, help, "storage class")
+	// #989: setup no longer writes upload parameters, which nothing reads.
+	assert.NotContains(t, help, "upload parameters")
 }
 
 func TestReadLine(t *testing.T) {

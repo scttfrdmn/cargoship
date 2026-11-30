@@ -26,7 +26,7 @@ cargoship estimate [path] [flags]
   -h, --help                       help for estimate
       --max-prefixes int           Maximum prefixes for parallel upload analysis (0 = auto)
       --real-time-pricing          Use real-time AWS pricing (requires AWS credentials)
-      --region string              AWS region for cost calculation (default: the config file's aws.region, else AWS_REGION / profile, else us-east-1)
+      --region string              AWS region for cost calculation (default: AWS_REGION / profile, else the config file's aws.region, else us-east-1)
       --show-comparison            Show cost comparison: naive upload vs CargoShip chunking (Issue #169)
       --show-parallel              Show parallel upload optimization recommendations (default true)
       --show-recommendations       Show cost optimization recommendations (default true)

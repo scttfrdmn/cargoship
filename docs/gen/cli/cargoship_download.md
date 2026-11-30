@@ -51,7 +51,7 @@ cargoship download S3_URL OUTPUT_DIR [flags]
       --no-verify        Skip restore-time checksum verification (faster, but won't detect corrupted stored data)
       --overwrite        Replace files that already exist at the destination (by default the restore is refused)
       --pattern string   Filter files by glob pattern (e.g., '*.log')
-  -r, --region string    AWS region (default: the config file's aws.region, else AWS_REGION / profile, else the bucket's region)
+  -r, --region string    AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
       --shard-ids ints   Comma-separated list of shard IDs to download (0-7)
       --skip-existing    Keep files that already exist at the destination and restore the rest
       --verbose          List each selected file before downloading, and every recorded failure after

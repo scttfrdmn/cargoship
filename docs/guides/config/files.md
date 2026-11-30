@@ -13,8 +13,8 @@ wins over the file:
 
 | Key | What it does |
 |-----|--------------|
-| `aws.region` | The region, after `--region` and before `AWS_REGION`, `AWS_DEFAULT_REGION` and the profile's region. See [how the region is chosen](/start/aws-setup#region). |
-| `aws.profile` | The AWS profile, after a command's `--profile` and before `AWS_PROFILE`. |
+| `aws.region` | The region when `--region`, `AWS_REGION`, `AWS_DEFAULT_REGION` and the profile's region give none (the environment beats the file). See [how the region is chosen](/start/aws-setup#region). |
+| `aws.profile` | The AWS profile when a command's `--profile`, `AWS_PROFILE` and `AWS_DEFAULT_PROFILE` name none. |
 | `storage.default_storage_class` | The default `--storage-class` of `upload` and `sync`. |
 | `storage.kms_key_id` | The default `--kms-key-id` of `upload`, and the SSE-KMS key `sync` stores data under (`sync` has no flag for it). |
 | `security.require_encryption` | When `true`, `upload` and `sync` refuse to run without a KMS key (from `--kms-key-id` or `storage.kms_key_id`). |
@@ -54,15 +54,13 @@ parsed, CargoShip says so instead of silently running without it.
 cargoship config --generate
 ```
 
-Prints an example configuration with the common sections filled in and
-commented. To keep it, save it to a new file
+Prints an example configuration: every key CargoShip reads, commented out, so
+saved as-is it changes nothing. Uncomment the keys you want. To keep it, save it to a new file
 (`cargoship config --generate > cargoship-example.yaml`) and copy the keys you want
 into your config, or run [`cargoship setup`](/guides/config/setup), which updates
 your config and keeps what it doesn't ask about. Don't redirect it onto an existing
-config: `>` empties the file before the example is written. It covers AWS (region, profile), storage/upload optimization,
-metrics, logging and security. Most of those keys aren't read (see
-[What the file sets](#what-the-file-sets)), so delete the ones you don't need. A
-config that sets only keys CargoShip reads looks like:
+config: `>` empties the file before the example is written. A config with those
+keys set looks like:
 
 ```yaml
 aws:

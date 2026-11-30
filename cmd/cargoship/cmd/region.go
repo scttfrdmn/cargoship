@@ -11,19 +11,21 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/config"
 )
 
 // regionFlagUsage is the help of every command's --region flag. The flag
 // defaults to "" on every command (#986); a baked-in default was passed to the
 // SDK as an explicit region and hid AWS_REGION and the profile's region.
-const regionFlagUsage = "AWS region (default: the config file's aws.region, else AWS_REGION / profile, else the bucket's region)"
+const regionFlagUsage = "AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)"
 
 // loadAWSConfig is the one way a command loads its AWS config (#986). The
-// region is, in order: regionFlag; the config file's aws.region (#989); the
-// SDK chain (AWS_REGION, AWS_DEFAULT_REGION, the profile's region); bucket's
-// own region, when bucket is set; us-east-1. The returned config's Region is
-// never empty. The profile is --profile, else the config file's aws.profile,
-// else the SDK's default.
+// region is, in order: regionFlag; the SDK chain (AWS_REGION,
+// AWS_DEFAULT_REGION, the profile's region); the config file's aws.region
+// (#989); bucket's own region, when bucket is set; us-east-1. The returned
+// config's Region is never empty. The profile is --profile, else AWS_PROFILE /
+// AWS_DEFAULT_PROFILE, else the config file's aws.profile, else "default".
+// The environment beats the file, as usual.
 //
 // A configured region that isn't the bucket's is corrected on the first
 // request by the clients newS3Client makes, not here, so a right one costs no
@@ -43,12 +45,13 @@ func loadAWSConfigForProfile(ctx context.Context, profile, regionFlag, bucket st
 
 // loadAWSConfigWith is loadAWSConfig with every option exposed.
 func loadAWSConfigWith(ctx context.Context, o cargoconfig.RegionalConfigOptions) (aws.Config, error) {
-	// #989: the config file's aws.region and aws.profile, below the flags.
+	// #989: the config file's aws.region and aws.profile, below the flags and
+	// the environment.
 	s := userSettings()
 	if o.ConfigRegion == "" {
 		o.ConfigRegion = s.Region
 	}
-	profileFromFile := o.Profile == "" && s.Profile != ""
+	profileFromFile := o.Profile == "" && fileProfile(s) != ""
 	if profileFromFile {
 		o.Profile = s.Profile
 	}
@@ -64,9 +67,18 @@ func loadAWSConfigWith(ctx context.Context, o cargoconfig.RegionalConfigOptions)
 	return cfg, nil
 }
 
+// fileProfile is the config file's aws.profile when the environment names no
+// profile (AWS_PROFILE, AWS_DEFAULT_PROFILE beat the file), else "".
+func fileProfile(s *config.FileSettings) string {
+	if os.Getenv("AWS_PROFILE") != "" || os.Getenv("AWS_DEFAULT_PROFILE") != "" {
+		return ""
+	}
+	return s.Profile
+}
+
 // resolveRegion returns the region of a command that names no bucket: the
-// --region flag, else the config file's aws.region, else the SDK chain's
-// region, else us-east-1.
+// --region flag, else the SDK chain's region, else the config file's
+// aws.region, else us-east-1.
 func resolveRegion(ctx context.Context, regionFlag string) string {
 	cfg, err := loadAWSConfig(ctx, regionFlag, "")
 	if err != nil {

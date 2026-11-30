@@ -5,8 +5,8 @@ package config
 // Every command resolves its region the same way:
 //
 //  1. an explicit --region flag;
-//  2. the config file's aws.region (#989);
-//  3. the SDK chain: AWS_REGION, AWS_DEFAULT_REGION, then the profile's region;
+//  2. the SDK chain: AWS_REGION, AWS_DEFAULT_REGION, then the profile's region;
+//  3. the config file's aws.region (#989): the environment beats the file;
 //  4. the bucket's own region, from S3's x-amz-bucket-region answer;
 //  5. us-east-1.
 //
@@ -66,8 +66,8 @@ const (
 type RegionalConfigOptions struct {
 	// Region is an explicit region (the --region flag). It wins when set.
 	Region string
-	// ConfigRegion is the config file's aws.region (#989): used when Region
-	// is empty, ahead of the SDK chain.
+	// ConfigRegion is the config file's aws.region (#989): used when neither
+	// Region nor the SDK chain gives one.
 	ConfigRegion string
 	// Profile selects a shared-config profile; "" means the SDK's default
 	// (AWS_PROFILE, else "default").
@@ -86,12 +86,8 @@ func LoadRegionalConfig(ctx context.Context, o RegionalConfigOptions) (aws.Confi
 	if o.Profile != "" {
 		opts = append(opts, awsconfig.WithSharedConfigProfile(o.Profile))
 	}
-	region, source := o.Region, RegionFromFlag
-	if region == "" {
-		region, source = o.ConfigRegion, RegionFromConfigFile
-	}
-	if region != "" {
-		opts = append(opts, awsconfig.WithRegion(region))
+	if o.Region != "" {
+		opts = append(opts, awsconfig.WithRegion(o.Region))
 	}
 	cfg, err := awsconfig.LoadDefaultConfig(ctx, opts...)
 	if err != nil {
@@ -102,10 +98,13 @@ func LoadRegionalConfig(ctx context.Context, o RegionalConfigOptions) (aws.Confi
 	}
 
 	switch {
-	case region != "":
-		return cfg, source, nil
+	case o.Region != "":
+		return cfg, RegionFromFlag, nil
 	case cfg.Region != "":
 		return cfg, RegionFromSDK, nil
+	case o.ConfigRegion != "":
+		cfg.Region = o.ConfigRegion
+		return cfg, RegionFromConfigFile, nil
 	}
 	if o.Bucket != "" {
 		if r, lookupErr := LookupBucketRegion(ctx, cfg, o.Bucket); lookupErr == nil {

@@ -28,7 +28,7 @@ cargoship dataset prune S3_URL --dataset-id ID --keep-last N [flags]
       --force               Skip the confirmation prompt
   -h, --help                help for prune
       --keep-last int       Keep the newest N versions; delete older ones (required, >= 1)
-  -r, --region string       AWS region (default: the config file's aws.region, else AWS_REGION / profile, else the bucket's region)
+  -r, --region string       AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
 ```
 
 ### Options inherited from parent commands

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -107,4 +108,78 @@ func TestLoadFileSettings_UsesTheResolvedFile(t *testing.T) {
 	if err != nil || s.Path != p || s.Region != "sa-east-1" {
 		t.Fatalf("got %+v, %v; want the region from %s", s, err, p)
 	}
+}
+
+// TestReadFileSettings_CommentsAndBareSections: a file of only comments (the
+// example), or with a bare section that would hold read keys, sets nothing and
+// warns about nothing.
+func TestReadFileSettings_CommentsAndBareSections(t *testing.T) {
+	for _, text := range []string{"# only\n# comments\n", "aws:\nstorage: {}\n# region: x\n"} {
+		s, err := readSettingsFromText(t, text)
+		if err != nil {
+			t.Fatalf("%q: %v", text, err)
+		}
+		if s.Region != "" || len(s.Unread) != 0 {
+			t.Fatalf("%q: %+v", text, s)
+		}
+	}
+}
+
+// TestWriteConfigKeys pins the writer setup uses (#989): only the given keys
+// are set, every other key and comment survives, a comment-only file keeps its
+// comments, and a new file starts with the header.
+func TestWriteConfigKeys(t *testing.T) {
+	t.Run("existing file", func(t *testing.T) {
+		p := writeSettingsFile(t, "# mine\naws:\n  region: us-west-2 # keep this comment\n  max_retries: 5\nupload:\n  chunk_size: 8MB\n")
+		backup, err := WriteConfigKeys(p, map[string]string{"aws.profile": "research", "storage.kms_key_id": "alias/k"}, "HEADER")
+		if err != nil || backup != p+".bak" {
+			t.Fatalf("WriteConfigKeys: %q, %v", backup, err)
+		}
+		data, _ := os.ReadFile(p)
+		for _, want := range []string{"# mine", "keep this comment", "max_retries: 5", "chunk_size: 8MB", "profile: research", "kms_key_id: alias/k"} {
+			if !strings.Contains(string(data), want) {
+				t.Errorf("missing %q in:\n%s", want, data)
+			}
+		}
+		if strings.Contains(string(data), "HEADER") {
+			t.Errorf("the header is for new files only:\n%s", data)
+		}
+	})
+	t.Run("new file", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "new.yaml")
+		backup, err := WriteConfigKeys(p, map[string]string{"aws.region": "eu-west-1"}, "written by setup")
+		if err != nil || backup != "" {
+			t.Fatalf("WriteConfigKeys: %q, %v", backup, err)
+		}
+		s, err := ReadFileSettings(p)
+		if err != nil || s.Region != "eu-west-1" || len(s.Unread) != 0 {
+			t.Fatalf("got %+v, %v", s, err)
+		}
+		data, _ := os.ReadFile(p)
+		if !strings.HasPrefix(string(data), "# written by setup") {
+			t.Errorf("want the header first:\n%s", data)
+		}
+	})
+	t.Run("new file, nothing chosen", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "new.yaml")
+		if _, err := WriteConfigKeys(p, nil, "written by setup"); err != nil {
+			t.Fatal(err)
+		}
+		if s, err := ReadFileSettings(p); err != nil || len(s.Unread) != 0 || s.Region != "" {
+			t.Fatalf("got %+v, %v", s, err)
+		}
+	})
+	t.Run("comment-only file", func(t *testing.T) {
+		p := writeSettingsFile(t, GenerateExampleConfig())
+		if _, err := WriteConfigKeys(p, map[string]string{"aws.region": "ap-south-1"}, ""); err != nil {
+			t.Fatal(err)
+		}
+		data, _ := os.ReadFile(p)
+		if !strings.Contains(string(data), "Uncomment and set") {
+			t.Errorf("the example's comments must survive:\n%s", data)
+		}
+		if s, err := ReadFileSettings(p); err != nil || s.Region != "ap-south-1" {
+			t.Fatalf("got %+v, %v", s, err)
+		}
+	})
 }

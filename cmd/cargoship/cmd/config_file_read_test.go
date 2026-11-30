@@ -104,18 +104,40 @@ const configUploadID = "s3://bkt/archives/uploads/20261130-120000-abcd1234"
 
 // TestConfigFile_RegionAndProfileAreRead pins #989: aws.region and aws.profile
 // in the config file were written by setup and validated, but no command read
-// them. aws.region now comes after --region and before AWS_REGION / the
-// profile; aws.profile selects the profile.
+// them. The environment beats the file, as usual: aws.region is used when
+// --region and the SDK chain (AWS_REGION, AWS_DEFAULT_REGION, the profile's
+// region) give none, and aws.profile when --profile and AWS_PROFILE are unset.
+// The file beating the environment would let a setup-written region hide
+// AWS_REGION, which is #986 again.
 func TestConfigFile_RegionAndProfileAreRead(t *testing.T) {
-	t.Run("aws.region beats AWS_REGION", func(t *testing.T) {
+	t.Run("aws.region applies when AWS_REGION is unset", func(t *testing.T) {
 		fake := configHome(t, "aws:\n  region: eu-west-2\n")
-		t.Setenv("AWS_REGION", "us-east-2")
 		_, _ = runWithConfig(t, "info", configUploadID)
 		reqs := fake.seen()
 		require.NotEmpty(t, reqs)
 		for _, r := range reqs {
 			assert.Equal(t, "eu-west-2", r.region, "%s %s", r.method, r.path)
 		}
+	})
+	t.Run("AWS_REGION beats aws.region", func(t *testing.T) {
+		fake := configHome(t, "aws:\n  region: eu-west-2\n")
+		t.Setenv("AWS_REGION", "us-east-2")
+		_, _ = runWithConfig(t, "info", configUploadID)
+		reqs := fake.seen()
+		require.NotEmpty(t, reqs)
+		for _, r := range reqs {
+			assert.Equal(t, "us-east-2", r.region, "%s %s", r.method, r.path)
+		}
+	})
+	t.Run("the profile's region beats aws.region", func(t *testing.T) {
+		fake := configHome(t, "aws:\n  region: eu-west-2\n")
+		profiles := filepath.Join(t.TempDir(), "config")
+		require.NoError(t, os.WriteFile(profiles, []byte("[default]\nregion = us-west-1\n"), 0o600))
+		t.Setenv("AWS_CONFIG_FILE", profiles)
+		_, _ = runWithConfig(t, "info", configUploadID)
+		reqs := fake.seen()
+		require.NotEmpty(t, reqs)
+		assert.Equal(t, "us-west-1", reqs[0].region)
 	})
 	t.Run("--region beats aws.region", func(t *testing.T) {
 		fake := configHome(t, "aws:\n  region: eu-west-2\n")
@@ -136,6 +158,19 @@ func TestConfigFile_RegionAndProfileAreRead(t *testing.T) {
 		reqs := fake.seen()
 		require.NotEmpty(t, reqs, "err %v, output:\n%s", err, out)
 		assert.Equal(t, "ap-south-1", reqs[0].region, "the research profile's region")
+	})
+	t.Run("AWS_PROFILE beats aws.profile", func(t *testing.T) {
+		fake := configHome(t, "aws:\n  profile: research\n")
+		profiles := filepath.Join(t.TempDir(), "config")
+		require.NoError(t, os.WriteFile(profiles, []byte(
+			"[profile research]\nregion = ap-south-1\naws_access_key_id = AKIDRESEARCH\naws_secret_access_key = secret\n"+
+				"[profile ops]\nregion = eu-north-1\naws_access_key_id = AKIDOPS\naws_secret_access_key = secret\n"), 0o600))
+		t.Setenv("AWS_CONFIG_FILE", profiles)
+		t.Setenv("AWS_PROFILE", "ops")
+		out, err := runWithConfig(t, "info", configUploadID)
+		reqs := fake.seen()
+		require.NotEmpty(t, reqs, "err %v, output:\n%s", err, out)
+		assert.Equal(t, "eu-north-1", reqs[0].region, "the ops profile's region, from AWS_PROFILE")
 	})
 	t.Run("a missing aws.profile names the config file", func(t *testing.T) {
 		fake := configHome(t, "aws:\n  profile: no-such-profile\n")

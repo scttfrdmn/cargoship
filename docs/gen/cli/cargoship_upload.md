@@ -82,7 +82,7 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
       --project string                   Project ID for cost tracking (e.g. 'dvc_cache' for DVC remotes)
       --prometheus-addr string           Prometheus metrics HTTP address (e.g., :9090)
       --quiet                            Disable progress display
-  -r, --region string                    AWS region (default: the config file's aws.region, else AWS_REGION / profile, else the bucket's region)
+  -r, --region string                    AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
       --resume                           Resume an interrupted upload of this source→destination without prompting (skips already-uploaded chunks)
       --shard-count int                  Shards for parallel uploads: 0 auto-selects 4-32 (falls back to 8), or set 1-32 manually
       --shard-strategy string            Shard distribution strategy (round-robin, hash, size, type, directory) (default "round-robin")

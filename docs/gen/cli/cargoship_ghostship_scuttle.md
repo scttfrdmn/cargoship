@@ -32,7 +32,7 @@ cargoship ghostship scuttle WRITER_ID [flags]
   -h, --help                help for scuttle
       --profile string      AWS profile to use
       --purge-data string   Also delete this writer's S3 data + config under s3://BUCKET/BASE (irreversible; needs --yes)
-  -r, --region string       AWS region (default: the config file's aws.region, else AWS_REGION / profile, else the bucket's region)
+  -r, --region string       AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
       --yes                 Confirm the irreversible --purge-data deletion
 ```
 

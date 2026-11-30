@@ -37,7 +37,7 @@ cargoship cost projects [flags]
       --pprof                        Enable runtime profiling HTTP endpoint at localhost:6060
       --pprof-addr string            Address for runtime profiling HTTP endpoint (default "localhost:6060")
       --profile                      Enable performance profiling. This will generate profile files in a temp directory
-  -r, --region string                AWS region (default: the config file's aws.region, else AWS_REGION / profile, else us-east-1; cost upload: else the bucket's region)
+  -r, --region string                AWS region (default: AWS_REGION / profile, else the config file's aws.region, else us-east-1; cost upload: else the bucket's region)
   -t, --trace                        Enable trace messages in output
   -v, --verbose                      Enable verbose output
 ```

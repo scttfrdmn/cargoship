@@ -17,9 +17,10 @@ func TestDefaultConfig(t *testing.T) {
 		return
 	}
 
-	// Test AWS defaults
-	if config.AWS.Region != "us-west-2" {
-		t.Errorf("DefaultConfig() AWS.Region = %v, want us-west-2", config.AWS.Region)
+	// Test AWS defaults. #989: no baked-in region; AWS_REGION / the profile,
+	// else the bucket, decide.
+	if config.AWS.Region != "" {
+		t.Errorf("DefaultConfig() AWS.Region = %v, want unset", config.AWS.Region)
 	}
 	if config.AWS.MaxRetries != 3 {
 		t.Errorf("DefaultConfig() AWS.MaxRetries = %v, want 3", config.AWS.MaxRetries)
@@ -32,8 +33,8 @@ func TestDefaultConfig(t *testing.T) {
 	}
 
 	// Test Storage defaults
-	if config.Storage.DefaultStorageClass != "INTELLIGENT_TIERING" {
-		t.Errorf("DefaultConfig() Storage.DefaultStorageClass = %v, want INTELLIGENT_TIERING", config.Storage.DefaultStorageClass)
+	if config.Storage.DefaultStorageClass != "" { // #989: the commands' STANDARD applies
+		t.Errorf("DefaultConfig() Storage.DefaultStorageClass = %v, want unset", config.Storage.DefaultStorageClass)
 	}
 	if !config.Storage.SSEEncryption {
 		t.Errorf("DefaultConfig() Storage.SSEEncryption = false, want true")
@@ -129,8 +130,8 @@ func TestManager_LoadConfig_NoFile(t *testing.T) {
 	}
 
 	config := manager.GetConfig()
-	if config.AWS.Region != "us-west-2" {
-		t.Errorf("LoadConfig with no file should use defaults")
+	if config.AWS.Region != "" || config.AWS.MaxRetries != 3 {
+		t.Errorf("LoadConfig with no file should use the defaults (no region, #989): %+v", config.AWS)
 	}
 }
 
@@ -227,14 +228,6 @@ func TestManager_LoadConfig_ValidationErrors(t *testing.T) {
 		configContent string
 		expectedError string
 	}{
-		{
-			name: "empty region",
-			configContent: `
-aws:
-  region: ""
-`,
-			expectedError: "aws.region is required",
-		},
 		{
 			name: "invalid storage class",
 			configContent: `
@@ -383,7 +376,8 @@ func TestManager_UpdateConfig_Invalid(t *testing.T) {
 	manager := NewManager()
 
 	updates := map[string]interface{}{
-		"aws.region": "", // Invalid - empty region
+		// An empty region is valid since #989; an unknown storage class isn't.
+		"storage.default_storage_class": "NOT_A_CLASS",
 	}
 
 	err := manager.UpdateConfig(updates)
@@ -501,37 +495,49 @@ func TestGenerateExampleConfig(t *testing.T) {
 		t.Errorf("GenerateExampleConfig() returned empty string")
 	}
 
-	// Check that it contains expected sections
-	if !strings.Contains(example, "aws:") {
-		t.Errorf("GenerateExampleConfig() missing aws section")
+	// #989: the example names every key CargoShip reads, and only those...
+	for _, key := range []string{"region:", "profile:", "default_storage_class:", "kms_key_id:", "require_encryption:", "magika:"} {
+		if !strings.Contains(example, key) {
+			t.Errorf("GenerateExampleConfig() doesn't show %s", key)
+		}
 	}
-	if !strings.Contains(example, "storage:") {
-		t.Errorf("GenerateExampleConfig() missing storage section")
-	}
-	if !strings.Contains(example, "upload:") {
-		t.Errorf("GenerateExampleConfig() missing upload section")
-	}
-	if !strings.Contains(example, "metrics:") {
-		t.Errorf("GenerateExampleConfig() missing metrics section")
-	}
-	if !strings.Contains(example, "logging:") {
-		t.Errorf("GenerateExampleConfig() missing logging section")
-	}
-	if !strings.Contains(example, "security:") {
-		t.Errorf("GenerateExampleConfig() missing security section")
+	for _, unread := range []string{"upload:", "metrics:", "logging:", "default_bucket:", "max_retries:"} {
+		if strings.Contains(example, unread) {
+			t.Errorf("GenerateExampleConfig() shows %s, which nothing reads", unread)
+		}
 	}
 
-	// #989: aws.profile and storage.kms_key_id are read, so a copied example
-	// must not select a profile or a key that doesn't exist.
+	// ...all commented out: saved as-is, it sets nothing, so no region,
+	// profile, storage class or key the user never chose takes effect, and no
+	// run warns about unread keys.
 	s, err := readSettingsFromText(t, example)
 	if err != nil {
 		t.Fatalf("the example must parse: %v", err)
 	}
-	if s.Profile != "" || s.KMSKeyID != "" {
-		t.Errorf("the example sets aws.profile %q / storage.kms_key_id %q; placeholders there break every command", s.Profile, s.KMSKeyID)
+	if s.Region != "" || s.Profile != "" || s.StorageClass != "" || s.KMSKeyID != "" || s.RequireEncryption {
+		t.Errorf("the saved example sets a read key: %+v", s)
 	}
-	if !strings.Contains(example, "my-archive-bucket") {
-		t.Errorf("GenerateExampleConfig() missing example bucket")
+	if len(s.Unread) != 0 || len(s.CostControl) != 0 {
+		t.Errorf("the saved example has unread keys: %v %v", s.Unread, s.CostControl)
+	}
+	// ...and a config --edit started from it loads and validates.
+	p := writeSettingsFile(t, example)
+	if err := NewManager().LoadConfig(p); err != nil {
+		t.Errorf("the example must load and validate: %v", err)
+	}
+}
+
+// TestManager_RegionAndStorageClassOptional pins #989: a config without
+// aws.region or storage.default_storage_class is valid; the commands resolve
+// both themselves.
+func TestManager_RegionAndStorageClassOptional(t *testing.T) {
+	p := writeSettingsFile(t, "aws:\n  profile: research\nstorage:\n  kms_key_id: alias/k\n")
+	if err := NewManager().LoadConfig(p); err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	p = writeSettingsFile(t, "storage:\n  default_storage_class: GLACIER_IR\n")
+	if err := NewManager().LoadConfig(p); err != nil {
+		t.Fatalf("GLACIER_IR is a storage class sync and upload accept: %v", err)
 	}
 }
 

@@ -29,8 +29,8 @@ Only these keys change what a command does; a command-line flag wins over each:
 
 | Key | What it does |
 |-----|--------------|
-| `aws.region` | The region, after `--region` and before `AWS_REGION`, `AWS_DEFAULT_REGION` and the profile's region. See [how the region is chosen](/start/aws-setup#region). |
-| `aws.profile` | The AWS profile, after a command's `--profile` and before `AWS_PROFILE`. |
+| `aws.region` | The region when `--region`, `AWS_REGION`, `AWS_DEFAULT_REGION` and the profile's region give none (the environment beats the file). See [how the region is chosen](/start/aws-setup#region). |
+| `aws.profile` | The AWS profile when a command's `--profile`, `AWS_PROFILE` and `AWS_DEFAULT_PROFILE` name none. |
 | `storage.default_storage_class` | The default `--storage-class` of `upload` and `sync`. |
 | `storage.kms_key_id` | The default `--kms-key-id` of `upload`, and the SSE-KMS key `sync` stores data under (`sync` has no flag for it). |
 | `security.require_encryption` | When `true`, `upload` and `sync` refuse to run without a KMS key (from `--kms-key-id` or `storage.kms_key_id`). |
@@ -51,8 +51,8 @@ The file has eight top-level sections. Defaults below are the values
 
 | Key | Type | Default | Notes |
 |-----|------|---------|-------|
-| `region` | string | — | **Read.** The region after `--region`; else `AWS_REGION` / the profile, else the bucket's own. |
-| `profile` | string | — | **Read.** The AWS profile, after a command's `--profile`. |
+| `region` | string | — | **Read.** Used when `--region`, `AWS_REGION` / `AWS_DEFAULT_REGION` and the profile give no region; else the bucket's own. |
+| `profile` | string | — | **Read.** Used when `--profile` and `AWS_PROFILE` name no profile. |
 | `access_key_id` | string | — | Prefer the credential chain; avoid committing keys. |
 | `secret_access_key` | string | — | |
 | `session_token` | string | — | For temporary credentials. |
@@ -148,8 +148,8 @@ AI file-type detection — see [Magika AI file detection](/guides/features/magik
 
 ## Validation
 
-`cargoship config --validate` enforces: `aws.region` is present;
-`storage.default_storage_class` is one of the six valid classes;
+`cargoship config --validate` enforces: `storage.default_storage_class`, when set,
+is one of the seven valid classes (`aws.region` is optional);
 `upload.max_concurrency` is 1–100; `metrics.namespace` is set when metrics are
 enabled; `logging.level` is one of debug/info/warn/error; `cargohold.shard_count`
 is 1–100 and `shard_strategy` is one of hash/size/type/directory;
@@ -157,8 +157,8 @@ is 1–100 and `shard_strategy` is one of hash/size/type/directory;
 `magika.timeout` parses as a duration.
 
 ::: tip
-`cargoship config --generate` writes a fully-commented example with every section,
-so you can start from a working file rather than build one by hand.
+`cargoship config --generate` prints every key CargoShip reads, commented out, so
+you can start from a working file rather than build one by hand.
 :::
 
 ## See also

@@ -44,7 +44,7 @@ cargoship info [s3://bucket/prefix/uploads/upload-id] [flags]
   -h, --help               help for info
       --json               Output manifest as JSON for scripting
   -p, --prefix string      S3 prefix for upload (default: empty)
-  -r, --region string      AWS region (default: the config file's aws.region, else AWS_REGION / profile, else the bucket's region)
+  -r, --region string      AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
   -u, --upload-id string   Upload ID to inspect (or provide S3 URL as argument)
       --verbose            Show detailed per-shard statistics
 ```
