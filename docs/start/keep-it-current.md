@@ -49,7 +49,8 @@ Useful flags:
 
 Restoring works exactly as in the previous step, and understands the version chain: with
 `--dataset-id <id>` you can add `--version N` or `--as-of YYYY-MM-DD` to restore an
-older state. See [Incremental sync](/guides/sync) and
+older state. `--as-of` names a day in your local time zone and includes every version
+made on it. See [Incremental sync](/guides/sync) and
 [dataset versioning](/guides/inspecting).
 
 ## Put it on a schedule

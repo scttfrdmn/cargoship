@@ -51,6 +51,13 @@ type RestoreStats struct {
 	// Errors holds the reasons behind Failed, at most maxRecordedErrors of them,
 	// so a failed restore says why instead of only how many (#905).
 	Errors []string
+	// Superseded is the number of files not restored because a NEWER version's
+	// file restores to the same path on this destination: a rename that changed
+	// only case or Unicode normalization, onto a filesystem that ignores the
+	// difference (#1043).
+	Superseded int64
+	// SupersededPaths names them, as "old (by new)", at most maxRecordedErrors.
+	SupersededPaths []string
 }
 
 // maxRecordedErrors caps RestoreStats.Errors so a restore of a huge, broken
@@ -875,18 +882,36 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 		entries[i], resolveErrs[i] = se.resolveEntryErr(target)
 	}
 	// #908: refuse before writing anything if two different files would land on
-	// the same output path, so one can't silently replace the other.
-	if err := se.checkOutputCollisions(root, destDir, entries); err != nil {
+	// the same output path, so one can't silently replace the other. #1043: an
+	// older version's name for a newer version's file is superseded instead.
+	superseded, err := se.checkOutputCollisions(root, destDir, entries)
+	if err != nil {
 		return nil, err
 	}
+	active := entries
+	if len(superseded) > 0 {
+		active = make([]*FileEntry, len(entries))
+		for i, e := range entries {
+			if e == nil || superseded[e.Path] == "" {
+				active[i] = e
+			}
+		}
+	}
 	// #915: decide about files already at the destination before writing any.
-	skip, err := se.checkExisting(root, destDir, entries)
+	skip, err := se.checkExisting(root, destDir, active)
 	if err != nil {
 		return nil, err
 	}
 
 	for i, target := range targets {
 		entry := entries[i]
+		if entry != nil && superseded[entry.Path] != "" {
+			stats.Superseded++
+			if len(stats.SupersededPaths) < maxRecordedErrors {
+				stats.SupersededPaths = append(stats.SupersededPaths, fmt.Sprintf("%s (by %s)", entry.Path, superseded[entry.Path]))
+			}
+			continue
+		}
 		if skip[i] {
 			stats.Skipped++
 			continue
@@ -1031,10 +1056,21 @@ const maxListedCollisions = 10
 // café composed (NFC) and decomposed (NFD), two names there but one file on
 // macOS's APFS and HFS+, so paths are also compared in NFC when destDir's
 // filesystem treats the two forms as one.
-func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir string, entries []*FileEntry) error {
+//
+// #1043: two names that differ only in case or normalization, from DIFFERENT
+// versions of a merged chain, are a rename across versions (Readme.md, then
+// README.md), not two files: the newer version's name wins, as MergeChain
+// resolves one path, and the older is returned as superseded, mapped to the
+// name that replaced it. Two such names from one version are two files on the
+// source and still a collision.
+func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir string, entries []*FileEntry) (superseded map[string]string, err error) {
 	fold := caseInsensitive(root)
 	foldNorm := normalizationInsensitive(root)
-	owner := make(map[string]string, len(entries))
+	type claim struct {
+		path, out string
+		depth     int
+	}
+	owner := make(map[string]claim, len(entries))
 	var collisions []string
 	n := 0
 	for _, e := range entries {
@@ -1049,17 +1085,37 @@ func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir strin
 		prev, seen := owner[key]
 		switch {
 		case !seen:
-			owner[key] = e.Path
-		case prev != e.Path:
+			owner[key] = claim{path: e.Path, out: out, depth: e.chainDepth}
+		case prev.path == e.Path:
+			// Parts of one split file, or one file named twice.
+		case prev.out != out && prev.depth != e.chainDepth:
+			// A rename across versions: the newer name wins.
+			if superseded == nil {
+				superseded = make(map[string]string)
+			}
+			if e.chainDepth < prev.depth {
+				superseded[prev.path] = e.Path
+				owner[key] = claim{path: e.Path, out: out, depth: e.chainDepth}
+			} else {
+				superseded[e.Path] = prev.path
+			}
+		default:
 			n++
 			if len(collisions) < maxListedCollisions {
 				rel, _ := filepath.Rel(destDir, out)
-				collisions = append(collisions, fmt.Sprintf("%s and %s both restore to %s", prev, e.Path, rel))
+				collisions = append(collisions, fmt.Sprintf("%s and %s both restore to %s", prev.path, e.Path, rel))
 			}
 		}
 	}
+	// A name superseded by one that was itself superseded points at the winner.
+	for old, by := range superseded {
+		for superseded[by] != "" && superseded[by] != old {
+			by = superseded[by]
+		}
+		superseded[old] = by
+	}
 	if n == 0 {
-		return nil
+		return superseded, nil
 	}
 	hint := "restore them to separate directories or without --flatten"
 	if fold {
@@ -1068,7 +1124,7 @@ func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir strin
 	if foldNorm {
 		hint += "; the destination filesystem ignores Unicode normalization (NFC/NFD)"
 	}
-	return fmt.Errorf("refusing to restore: %d output path collision(s), so a file would be silently lost (%s): %s",
+	return nil, fmt.Errorf("refusing to restore: %d output path collision(s), so a file would be silently lost (%s): %s",
 		n, hint, strings.Join(collisions, "; "))
 }
 

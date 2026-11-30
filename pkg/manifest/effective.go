@@ -217,7 +217,7 @@ func MergeChain(chain []*Manifest) *Manifest {
 	// by path alone kept only the first part.
 	fileByPath := make(map[string][]FileEntry)
 	decided := make(map[string]bool)
-	for _, mm := range chain {
+	for depth, mm := range chain {
 		// #1004: a manifest never tombstones a path it also stores. Its tombstones
 		// used to be applied before its files, so a version that listed a file in
 		// both (as the Windows separator mismatch produced) dropped it from the
@@ -248,6 +248,7 @@ func MergeChain(chain []*Manifest) *Manifest {
 				continue
 			}
 			decided[k], won[k], taken[part] = true, true, true
+			f.chainDepth = depth // #1043
 			fileByPath[k] = append(fileByPath[k], f)
 		}
 	}

@@ -128,13 +128,9 @@ Examples:
 				if version > 0 && asOfStr != "" {
 					return fmt.Errorf("--version and --as-of are mutually exclusive")
 				}
-				var asOf time.Time
-				if asOfStr != "" {
-					d, perr := time.Parse("2006-01-02", asOfStr)
-					if perr != nil {
-						return fmt.Errorf("invalid --as-of %q (use YYYY-MM-DD): %w", asOfStr, perr)
-					}
-					asOf = d.Add(24*time.Hour - time.Nanosecond) // inclusive of the whole day
+				asOf, perr := parseAsOf(asOfStr, time.Local)
+				if perr != nil {
+					return perr
 				}
 				all, lerr := listUploadManifests(ctx, s3Client, kmsClient, bucket, prefix)
 				if lerr != nil {
@@ -355,8 +351,8 @@ Examples:
 					errs = []string{}
 				}
 				errJSON, _ := json.Marshal(errs)
-				fmt.Printf(`{"restored":%d,"failed":%d,"skipped":%d,"bytes":%d,"chunks_downloaded":%d,"retrieval_cost_usd":%.4f,"errors":%s}`+"\n",
-					stats.Restored, stats.Failed, stats.Skipped, stats.Bytes, stats.ChunksDownloaded, report.EstimatedCostUSD, errJSON)
+				fmt.Printf(`{"restored":%d,"failed":%d,"skipped":%d,"superseded":%d,"bytes":%d,"chunks_downloaded":%d,"retrieval_cost_usd":%.4f,"errors":%s}`+"\n",
+					stats.Restored, stats.Failed, stats.Skipped, stats.Superseded, stats.Bytes, stats.ChunksDownloaded, report.EstimatedCostUSD, errJSON)
 				return restoreOutcomeError(stats)
 			}
 
@@ -365,6 +361,7 @@ Examples:
 			if stats.Skipped > 0 {
 				fmt.Printf("   Kept (existing):   %d\n", stats.Skipped)
 			}
+			printSuperseded(stats)
 			if stats.Failed > 0 {
 				fmt.Printf("   Files failed:      %d\n", stats.Failed)
 			}
@@ -397,10 +394,37 @@ Examples:
 	existing.add(cmd)
 	cmd.Flags().StringVar(&datasetID, "dataset-id", "", "Restore a version of this dataset (S3_URL is then the bucket/prefix); see 'cargoship dataset list'")
 	cmd.Flags().IntVar(&version, "version", 0, "With --dataset-id: the version ordinal to restore (default: latest)")
-	cmd.Flags().StringVar(&asOfStr, "as-of", "", "With --dataset-id: restore the newest version at or before this date (YYYY-MM-DD)")
+	cmd.Flags().StringVar(&asOfStr, "as-of", "", "With --dataset-id: restore the newest version made on or before this day (YYYY-MM-DD, in the local time zone)")
 
 	cmd.AddCommand(newRestoreJobsCmd())
 	return cmd
+}
+
+// parseAsOf parses an --as-of day, YYYY-MM-DD, as the end of that day in loc,
+// so the selection includes every version made on it (#1043). The day is the
+// user's: it used to be read as a UTC date, so west of UTC "as of today" could
+// pick yesterday's version, or none. An empty s is the zero time (no --as-of).
+func parseAsOf(s string, loc *time.Location) (time.Time, error) {
+	if s == "" {
+		return time.Time{}, nil
+	}
+	d, err := time.ParseInLocation("2006-01-02", s, loc)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("invalid --as-of %q (use YYYY-MM-DD): %w", s, err)
+	}
+	return d.AddDate(0, 0, 1).Add(-time.Nanosecond), nil // inclusive of the whole day
+}
+
+// printSuperseded reports files a restore didn't write because a newer
+// version's file took their path (#1043).
+func printSuperseded(stats *manifest.RestoreStats) {
+	if stats.Superseded == 0 {
+		return
+	}
+	fmt.Printf("   Older names kept out: %d (renamed by case or Unicode normalization in a later version, which this destination can't tell apart)\n", stats.Superseded)
+	for _, p := range stats.SupersededPaths {
+		fmt.Printf("     %s\n", p)
+	}
 }
 
 // allFilePaths returns every file path recorded in the manifest (the stored paths

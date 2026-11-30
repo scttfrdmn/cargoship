@@ -59,7 +59,7 @@ cargoship restore S3_URL OUTPUT_DIR [flags]
 
 ```
       --all                      Restore every file recorded in the upload's manifest (disaster recovery); cannot be combined with --hash/--file/--git-commit/--dvc-stage
-      --as-of string             With --dataset-id: restore the newest version at or before this date (YYYY-MM-DD)
+      --as-of string             With --dataset-id: restore the newest version made on or before this day (YYYY-MM-DD, in the local time zone)
       --cache-gb int             LRU chunk cache size in GB (0 = default 10 GB) (default 10)
       --dataset-id string        Restore a version of this dataset (S3_URL is then the bucket/prefix); see 'cargoship dataset list'
       --dry-run                  Show what would be restored without downloading
