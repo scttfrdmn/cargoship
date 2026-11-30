@@ -57,6 +57,9 @@ func TestMain(m *testing.M) {
 
 	code := m.Run()
 	cancel()
+	// The binary's temp dir is per run; os.Exit skips defers, so remove it here
+	// or every e2e run leaves a cargoship-e2e-bin* directory behind.
+	_ = os.RemoveAll(filepath.Dir(bin))
 	os.Exit(code)
 }
 
@@ -190,6 +193,7 @@ func buildCargoship() (string, error) {
 	cmd := exec.CommandContext(ctx, "go", "build", "-o", bin, "../../cmd/cargoship")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		_ = os.RemoveAll(dir)
 		return "", fmt.Errorf("%v\n%s", err, out)
 	}
 	return bin, nil
