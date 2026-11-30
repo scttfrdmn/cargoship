@@ -29,6 +29,9 @@ func noFetch(context.Context, string) (*manifest.Manifest, error) {
 	return nil, os.ErrNotExist
 }
 
+// anyLocation accepts every predecessor's location.
+func anyLocation(context.Context, *manifest.Manifest) error { return nil }
+
 // TestPlanIncremental pins #1002's plan: only new and changed files (a same-size
 // edit counts), and the version joins the predecessor's dataset.
 func TestPlanIncremental(t *testing.T) {
@@ -48,7 +51,7 @@ func TestPlanIncremental(t *testing.T) {
 			{Path: same, Size: sameInfo.Size(), ModTime: sameInfo.ModTime()},
 			{Path: edited, Size: editedInfo.Size(), ModTime: editedInfo.ModTime().Add(-time.Hour)},
 		}}
-	plan, err := planIncremental(context.Background(), writePrevManifest(t, prev), src, noFetch)
+	plan, err := planIncremental(context.Background(), writePrevManifest(t, prev), src, noFetch, anyLocation)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"edited.txt", "new.txt"}, plan.files)
 	assert.Equal(t, "u-prev", plan.prevUploadID)
@@ -57,7 +60,7 @@ func TestPlanIncremental(t *testing.T) {
 
 	// A predecessor with no dataset identity is its own root (#521).
 	prev.DatasetID, prev.VersionOrdinal = "", 0
-	plan, err = planIncremental(context.Background(), writePrevManifest(t, prev), src, noFetch)
+	plan, err = planIncremental(context.Background(), writePrevManifest(t, prev), src, noFetch, anyLocation)
 	require.NoError(t, err)
 	assert.Equal(t, "u-prev", plan.datasetID)
 	assert.Equal(t, 2, plan.versionOrdinal)
@@ -77,11 +80,11 @@ func TestPlanIncremental_ScanErrorFails(t *testing.T) {
 	require.NoError(t, os.Chmod(locked, 0))
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o750) })
 
-	_, err := planIncremental(context.Background(), writePrevManifest(t, &manifest.Manifest{UploadID: "u", SourcePath: src}), src, noFetch)
+	_, err := planIncremental(context.Background(), writePrevManifest(t, &manifest.Manifest{UploadID: "u", SourcePath: src}), src, noFetch, anyLocation)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "nothing was uploaded")
 
-	_, err = planIncremental(context.Background(), filepath.Join(t.TempDir(), "missing.json"), src, noFetch)
+	_, err = planIncremental(context.Background(), filepath.Join(t.TempDir(), "missing.json"), src, noFetch, anyLocation)
 	require.Error(t, err, "a missing previous manifest is an error")
 }
 
