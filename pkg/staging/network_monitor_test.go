@@ -324,20 +324,31 @@ func TestNetworkConditionMonitor_Start(t *testing.T) {
 	monitor := NewNetworkConditionMonitor(config)
 	monitor.updateInterval = time.Millisecond * 10 // Speed up for testing
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*50)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Start should not block and should stop when context is cancelled
 	done := make(chan struct{})
 	go func() {
 		monitor.Start(ctx)
 		close(done)
 	}()
 
+	// Start runs until its context is cancelled: it must still be running after
+	// several update ticks...
 	select {
 	case <-done:
-		// Good, Start() returned when context was cancelled
-	case <-time.After(time.Millisecond * 100):
+		t.Fatal("Start() returned before its context was cancelled")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// ...and return once it is. The bound is generous on purpose: Start's own
+	// work per tick is microseconds, but a loaded CI runner can take tens of
+	// milliseconds just to schedule the goroutine. The old 50ms margin past the
+	// deadline failed on macOS-latest for that reason alone.
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
 		t.Fatal("Start() did not return when context was cancelled")
 	}
 }
