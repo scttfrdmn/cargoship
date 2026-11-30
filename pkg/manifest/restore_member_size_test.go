@@ -52,7 +52,7 @@ func TestExtractFromChunkData_RejectsHostileMemberSize(t *testing.T) {
 
 		var n int
 		assert.NotPanics(t, func() {
-			n, _, err = se.extractFromChunkData(hostileSizeChunk(t, entry.Path, size), []*FileEntry{&m.Files[0]}, root, dest)
+			n, _, err = se.extractFromChunk(bytes.NewReader(hostileSizeChunk(t, entry.Path, size)), entry.S3Key, []*FileEntry{&m.Files[0]}, root, dest)
 		}, "header size %d", size)
 		_ = root.Close()
 		assert.Zero(t, n, "header size %d", size)

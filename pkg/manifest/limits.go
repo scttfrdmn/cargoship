@@ -51,6 +51,39 @@ func readAllLimited(r io.Reader, max int64, what string) ([]byte, error) {
 	return data, nil
 }
 
+// boundedBody is readAllLimited for a body that is consumed as it streams
+// rather than read into memory (#1034). A read that would take the body past
+// max bytes fails with the same "exceeds safety limit" error, and an end of
+// body before min bytes fails with short's error, so a consumer never sees a
+// clean EOF from an oversized or truncated object.
+type boundedBody struct {
+	body  io.ReadCloser
+	n     int64 // bytes read so far
+	max   int64
+	min   int64
+	what  string
+	short func(got int64) error
+}
+
+// Read implements io.Reader.
+func (b *boundedBody) Read(p []byte) (int, error) {
+	if room := b.max + 1 - b.n; int64(len(p)) > room {
+		p = p[:room]
+	}
+	n, err := b.body.Read(p)
+	b.n += int64(n)
+	if b.n > b.max {
+		return n, fmt.Errorf("%s exceeds safety limit of %d bytes (CSH-SEC-003)", b.what, b.max)
+	}
+	if err == io.EOF && b.n < b.min && b.short != nil {
+		return n, b.short(b.n)
+	}
+	return n, err
+}
+
+// Close closes the body.
+func (b *boundedBody) Close() error { return b.body.Close() }
+
 // objectReadLimit returns the byte cap for reading an object whose manifest-
 // declared size is expected (0 or negative = unknown → the finite MaxObjectBytes
 // fallback). A small slack is added so benign padding doesn't trip the cap.
