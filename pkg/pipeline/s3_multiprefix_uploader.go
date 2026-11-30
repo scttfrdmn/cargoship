@@ -19,6 +19,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	smithy "github.com/aws/smithy-go"
 	awsconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/lifecycle"
 	s3transport "github.com/scttfrdmn/cargoship/pkg/aws/s3"
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -513,6 +514,7 @@ func (s *S3MultiPrefixUploaderStage) uploadViaTransporter(ctx context.Context, s
 		Size:         atomic.LoadInt64(&job.ArchiveSize),
 		StorageClass: awsconfig.StorageClass(chunkStorageClass(s.config, &job.Chunk)),
 		Metadata:     metadata,
+		Tagging:      aws.ToString(chunkTagging(s.config.TagChunks)), // #1077: opt-in lifecycle tag
 	}
 
 	// Upload via transporter.
@@ -529,6 +531,16 @@ func (s *S3MultiPrefixUploaderStage) uploadViaTransporter(ctx context.Context, s
 	// sibling keys relative to the bucket). The object was written at
 	// Prefix + "/" + job.S3Key, so the relative key is correct as-is.
 	return nil
+}
+
+// chunkTagging is the x-amz-tagging value a data object is written with: the
+// lifecycle chunk tag when the upload opted in (--tag-chunks, #1077), else nil,
+// so a default upload sends no tag and never needs s3:PutObjectTagging.
+func chunkTagging(tagChunks bool) *string {
+	if !tagChunks {
+		return nil
+	}
+	return aws.String(lifecycle.ChunkTagging)
 }
 
 // chunkStorageClass returns the storage class a chunk object is written with:
@@ -590,6 +602,7 @@ func (s *S3MultiPrefixUploaderStage) uploadViaManager(ctx context.Context, s3Key
 		Body:         job.Archive,
 		StorageClass: tmtypes.StorageClass(string(chunkStorageClass(s.config, &job.Chunk))),
 		Metadata:     metadata,
+		Tagging:      chunkTagging(s.config.TagChunks), // #1077: opt-in lifecycle tag
 	}
 
 	// Add server-side encryption if configured

@@ -14,6 +14,9 @@ The sync command provides efficient incremental backups by:
 
 First sync uploads everything (like 'upload' command).
 Subsequent syncs only upload changed files, saving time and bandwidth.
+If a previous manifest exists but can't be read (access denied, throttling,
+a corrupt manifest, a broken version chain), sync fails without uploading;
+use --force for a deliberate full re-upload.
 
 Change detection compares SIZE and MODIFICATION TIME against the previous
 manifest. Content is not hashed, so an edit that preserves both size and mtime is
@@ -51,6 +54,7 @@ cargoship sync SOURCE_DIR S3_URL [flags]
       --shard-count int         Number of shards for parallel uploads (1-100) (default 10)
       --shard-strategy string   Shard distribution strategy (round-robin, hash, size, type, directory) (default "round-robin")
       --storage-class string    S3 storage class (STANDARD, GLACIER_IR, DEEP_ARCHIVE) (default "STANDARD")
+      --tag-chunks              Write every chunk and direct-mode object with the tag cargoship-object=chunk that lifecycle templates tier by (needs s3:PutObjectTagging; manifests are never tagged)
       --track-deletes           Track deleted files in manifest
       --writer-id string        Writer identity for fleet isolation: objects go under writers/<id>/. 'auto' derives a stable per-host id; empty = single-writer layout (default)
 ```

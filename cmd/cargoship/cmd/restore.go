@@ -231,7 +231,7 @@ Examples:
 
 			// #973: check and cost-cap first, request retrieval only after the
 			// dry-run return below.
-			gr := s3pkg.NewGlacierRestorer(s3Client, restoreDays)
+			gr := chunkRestorer(s3Client, restoreDays, se)
 			report, err := glacierPreflight(ctx, gr, bucket, chunkKeys, restoreTier, maxRestoreCost)
 			if err != nil {
 				return err
@@ -289,8 +289,10 @@ Examples:
 							GitCommit: gitCommit,
 							DVCStage:  dvcStage,
 						}
+						// The keys where the pre-flight found the chunks, so
+						// `restore jobs check` looks there too (#1105).
 						job, jobErr := jobStore.NewJob(s3URL, outputDir, region,
-							string(restoreTier), restoreDays, bucket, chunkKeys, sel,
+							string(restoreTier), restoreDays, bucket, report.Keys(), sel,
 							report.EstimatedCostUSD)
 						if jobErr == nil {
 							// #917: the download repeats THIS restore: the resolved
@@ -468,6 +470,15 @@ func loadEffectiveManifest(ctx context.Context, s3Client *s3.Client, kmsClient *
 		fmt.Printf("✅ Manifest loaded: %d files, %d chunks\n\n", m.TotalFiles, m.TotalChunks)
 	}
 	return m, nil
+}
+
+// chunkRestorer returns the Glacier restorer for the chunks se restores. It
+// also looks for a chunk at its pre-#1012 location, as se's downloads do, so
+// an archive synced to a slashed prefix passes the pre-flight (#1105).
+func chunkRestorer(c s3pkg.GlacierS3Client, days int32, se *manifest.SelectiveExtractor) *s3pkg.GlacierRestorer {
+	gr := s3pkg.NewGlacierRestorer(c, days)
+	gr.AltKey = se.LegacyObjectKey
+	return gr
 }
 
 // glacierPreflight checks the chunks a restore needs and applies the

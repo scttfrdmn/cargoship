@@ -3,10 +3,17 @@ package cmd
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
@@ -40,7 +47,12 @@ func s3Returns(m *manifest.Manifest) func() (*manifest.Manifest, error) {
 // accessDenied models the write-only case this feature exists for: the agent can PUT
 // but cannot GET its own previous manifest.
 func accessDenied() func() (*manifest.Manifest, error) {
-	return func() (*manifest.Manifest, error) { return nil, errors.New("AccessDenied") }
+	return s3Fails(fmt.Errorf("failed to find latest manifest: %w",
+		&smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}))
+}
+
+func s3Fails(err error) func() (*manifest.Manifest, error) {
+	return func() (*manifest.Manifest, error) { return nil, err }
 }
 
 // backdateCacheEntry rewrites the stored entry's cached_at to age it by d.
@@ -108,6 +120,7 @@ func TestResolvePreviousManifest(t *testing.T) {
 		wantSource string
 		wantUpload string // "" = expect no previous manifest
 		wantNote   bool
+		wantErr    bool // the cycle must fail
 	}{
 		{
 			name:       "S3 readable wins outright",
@@ -158,10 +171,62 @@ func TestResolvePreviousManifest(t *testing.T) {
 			wantNote:   true,
 		},
 		{
-			name:       "S3 returning a nil manifest without an error is not treated as readable",
+			// #1024: only access denial reaches the cache.
+			name:       "S3 returning a nil manifest without an error is a first sync, not a cache read",
 			withStore:  true,
 			seedCache:  cachedManifest("from-cache"),
 			fromS3:     s3Returns(nil),
+			wantSource: deltaSourceNone,
+		},
+		{
+			name:       "a readable S3 holding nothing for the source overrides the cache",
+			withStore:  true,
+			seedCache:  cachedManifest("from-cache"),
+			fromS3:     s3Fails(fmt.Errorf("%w: /share/data", errNoPreviousManifest)),
+			wantSource: deltaSourceNone,
+		},
+		{
+			name:      "a broken chain fails the cycle instead of hiding behind the cache",
+			withStore: true,
+			seedCache: cachedManifest("from-cache"),
+			fromS3: s3Fails(fmt.Errorf("resolve the version chain of upload v2: resolve chain: fetch ancestor %q: %w",
+				"v1", &types.NoSuchKey{})),
+			wantSource: deltaSourceNone,
+			wantErr:    true,
+		},
+		{
+			name:       "throttling fails the cycle",
+			withStore:  true,
+			seedCache:  cachedManifest("from-cache"),
+			fromS3:     s3Fails(&smithy.GenericAPIError{Code: "SlowDown"}),
+			wantSource: deltaSourceNone,
+			wantErr:    true,
+		},
+		{
+			name:      "an unreadable manifest that is not an access denial fails the cycle",
+			withStore: true,
+			seedCache: cachedManifest("from-cache"),
+			fromS3: s3Fails(&manifest.UnreadableManifestsError{Bucket: "b", ListPrefix: "p/uploads/",
+				Manifests: []manifest.UnreadableManifest{{UploadID: "v2", Err: errors.New("exists but could not be parsed")}}}),
+			wantSource: deltaSourceNone,
+			wantErr:    true,
+		},
+		{
+			name:      "manifests listed but not readable for lack of access use the cache",
+			withStore: true,
+			seedCache: cachedManifest("from-cache"),
+			fromS3: s3Fails(&manifest.UnreadableManifestsError{Bucket: "b", ListPrefix: "p/uploads/",
+				Manifests: []manifest.UnreadableManifest{{UploadID: "v2", Err: &smithy.GenericAPIError{Code: "AccessDenied"}}}}),
+			wantSource: deltaSourceCache,
+			wantUpload: "from-cache",
+		},
+		{
+			name:      "a bare HTTP 403 counts as access denied",
+			withStore: true,
+			seedCache: cachedManifest("from-cache"),
+			fromS3: s3Fails(&awshttp.ResponseError{ResponseError: &smithyhttp.ResponseError{
+				Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusForbidden}},
+				Err:      errors.New("forbidden")}}),
 			wantSource: deltaSourceCache,
 			wantUpload: "from-cache",
 		},
@@ -192,6 +257,9 @@ func TestResolvePreviousManifest(t *testing.T) {
 
 			got := resolvePreviousManifest(p, tc.fromS3)
 
+			if gotErr := got.err != nil; gotErr != tc.wantErr {
+				t.Errorf("err = %v, want an error: %v", got.err, tc.wantErr)
+			}
 			if got.source != tc.wantSource {
 				t.Errorf("source = %q, want %q", got.source, tc.wantSource)
 			}

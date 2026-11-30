@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sort"
+	"strconv"
 )
 
 // maxChainDepth bounds how many versions ResolveEffective will walk. A dataset
@@ -28,6 +30,9 @@ type ChainFetcher func(ctx context.Context, uploadID string) (*Manifest, error)
 // that hasn't changed since an earlier version. ResolveEffective reconstructs
 // the full logical file set so a single (synthetic) manifest again describes the
 // whole dataset.
+//
+// Each chunk keeps the format version of the manifest that wrote it
+// (ChunkEntry.WriterVersion), so readers apply that version's rules to it (#971).
 //
 // Merge rules:
 //   - Files are unioned newest-wins by Path: the newest manifest that contains a
@@ -203,14 +208,33 @@ func MergeChain(chain []*Manifest) *Manifest {
 	// mention is a file (include) or a delete (tombstone). `decided` records
 	// paths already resolved, so an older version can neither re-add a tombstoned
 	// path nor override a newer file.
-	fileByPath := make(map[string]FileEntry)
+	//
+	// Paths are compared in slash form, so a Windows path recorded with either
+	// separator is one path (#1004).
+	//
+	// #1018: a split file has one entry per part (FileEntry.PartIndex), all with
+	// its path. The version that decides a path supplies all of its parts; keying
+	// by path alone kept only the first part.
+	fileByPath := make(map[string][]FileEntry)
 	decided := make(map[string]bool)
 	for _, mm := range chain {
-		for _, p := range mm.DeletedPaths {
-			if !decided[p] {
-				decided[p] = true // tombstone: decided, not added
+		// #1004: a manifest never tombstones a path it also stores. Its tombstones
+		// used to be applied before its files, so a version that listed a file in
+		// both (as the Windows separator mismatch produced) dropped it from the
+		// dataset, and the next sync uploaded it again.
+		stores := make(map[string]bool, len(mm.Files))
+		for _, f := range mm.Files {
+			if f.S3Key != "" {
+				stores[filepath.ToSlash(f.Path)] = true
 			}
 		}
+		for _, p := range mm.DeletedPaths {
+			if k := filepath.ToSlash(p); !decided[k] && !stores[k] {
+				decided[k] = true // tombstone: decided, not added
+			}
+		}
+		won := make(map[string]bool)   // paths this manifest decides
+		taken := make(map[string]bool) // path#part entries taken from it
 		for _, f := range mm.Files {
 			// #902: an entry with no S3Key was never stored (a failed run's manifest
 			// recorded it anyway). Letting it win would hide an older version's
@@ -218,10 +242,13 @@ func MergeChain(chain []*Manifest) *Manifest {
 			if f.S3Key == "" {
 				continue
 			}
-			if !decided[f.Path] {
-				decided[f.Path] = true
-				fileByPath[f.Path] = f
+			k := filepath.ToSlash(f.Path)
+			part := k + "#" + strconv.Itoa(f.PartIndex)
+			if (decided[k] && !won[k]) || taken[part] {
+				continue
 			}
+			decided[k], won[k], taken[part] = true, true, true
+			fileByPath[k] = append(fileByPath[k], f)
 		}
 	}
 
@@ -230,21 +257,30 @@ func MergeChain(chain []*Manifest) *Manifest {
 	for _, mm := range chain {
 		for _, c := range mm.Chunks {
 			if _, ok := chunkByKey[c.S3Key]; !ok {
+				// #971: the merged view takes the newest manifest's Version, so record
+				// the writer's own version on each chunk. A v0.16-v0.23 root's chunks
+				// carry the pre-#445 size estimate, which only that version marks as
+				// untrustworthy.
+				c.writerVersion = c.WriterVersion(mm.Version)
 				chunkByKey[c.S3Key] = c
 			}
 		}
 	}
 	needed := make(map[string]bool)
-	for _, f := range fileByPath {
-		needed[f.S3Key] = true
+	for _, parts := range fileByPath {
+		for _, f := range parts {
+			needed[f.S3Key] = true
+		}
 	}
 
 	eff := *newest // copy top-level metadata from the newest manifest
 	eff.Files = make([]FileEntry, 0, len(fileByPath))
 	var totalBytes int64
-	for _, f := range fileByPath {
-		eff.Files = append(eff.Files, f)
-		totalBytes += f.Size
+	for _, parts := range fileByPath {
+		for _, f := range parts {
+			eff.Files = append(eff.Files, f)
+			totalBytes += f.Size // a part's Size is its own length
+		}
 	}
 	eff.Chunks = make([]ChunkEntry, 0, len(needed))
 	for key := range needed {
@@ -254,7 +290,12 @@ func MergeChain(chain []*Manifest) *Manifest {
 	}
 
 	// Deterministic ordering so the reconstructed manifest is stable.
-	sort.Slice(eff.Files, func(i, j int) bool { return eff.Files[i].Path < eff.Files[j].Path })
+	sort.Slice(eff.Files, func(i, j int) bool {
+		if eff.Files[i].Path != eff.Files[j].Path {
+			return eff.Files[i].Path < eff.Files[j].Path
+		}
+		return eff.Files[i].PartIndex < eff.Files[j].PartIndex
+	})
 	sort.Slice(eff.Chunks, func(i, j int) bool { return eff.Chunks[i].S3Key < eff.Chunks[j].S3Key })
 
 	eff.TotalFiles = int64(len(eff.Files))

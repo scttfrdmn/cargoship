@@ -208,25 +208,31 @@ func (st *StagingTransporter) uploadSmallFile(ctx context.Context, uploadCtx *St
 	return st.Upload(ctx, uploadCtx.Archive)
 }
 
+// createMultipartUploadInput builds the CreateMultipartUpload request for a
+// staged upload. Tags, storage class, metadata and SSE are fixed here: the parts
+// and the Complete call can't set them (#1077).
+func (st *StagingTransporter) createMultipartUploadInput(archive Archive, storageClass types.StorageClass) *s3.CreateMultipartUploadInput {
+	in := &s3.CreateMultipartUploadInput{
+		Bucket:       aws.String(st.Transporter.config.Bucket),
+		Key:          aws.String(archive.Key),
+		StorageClass: storageClass,
+		Metadata:     st.buildMetadata(archive),
+	}
+	if archive.Tagging != "" {
+		in.Tagging = aws.String(archive.Tagging)
+	}
+	if st.Transporter.config.KMSKeyID != "" {
+		in.ServerSideEncryption = types.ServerSideEncryptionAwsKms
+		in.SSEKMSKeyId = aws.String(st.Transporter.config.KMSKeyID)
+	}
+	return in
+}
+
 // uploadLargeFileWithStaging uploads large files using predictive staging.
 func (st *StagingTransporter) uploadLargeFileWithStaging(ctx context.Context, uploadCtx *StagedUploadContext, storageClass types.StorageClass) (*UploadResult, error) {
 	st.logger.Debug("uploading large file with staging", "size", uploadCtx.TotalSize)
 
-	// Create multipart upload
-	createInput := &s3.CreateMultipartUploadInput{
-		Bucket:       aws.String(st.Transporter.config.Bucket),
-		Key:          aws.String(uploadCtx.Archive.Key),
-		StorageClass: storageClass,
-		Metadata:     st.buildMetadata(uploadCtx.Archive),
-	}
-
-	// Add KMS encryption if configured
-	if st.Transporter.config.KMSKeyID != "" {
-		createInput.ServerSideEncryption = types.ServerSideEncryptionAwsKms
-		createInput.SSEKMSKeyId = aws.String(st.Transporter.config.KMSKeyID)
-	}
-
-	createResp, err := st.client.CreateMultipartUpload(ctx, createInput)
+	createResp, err := st.client.CreateMultipartUpload(ctx, st.createMultipartUploadInput(uploadCtx.Archive, storageClass))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create multipart upload: %w", err)
 	}

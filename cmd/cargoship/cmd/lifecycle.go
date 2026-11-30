@@ -2,17 +2,24 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
+	"sort"
 	"strings"
+	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/lifecycle"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 var (
@@ -41,6 +48,12 @@ A template applies to the prefix your uploads use (--prefix, the part after the
 bucket in s3://bucket/prefix). Its transitions move only archive chunks, which
 carry the object tag cargoship-object=chunk. Manifests are never transitioned,
 so sync, list, info, verify and restore keep working without a thaw.
+
+Chunks are tagged only when you opt in: upload or sync with --tag-chunks
+(ghostship: tag_chunks: true), which needs s3:PutObjectTagging. For data
+already uploaded without the tag, run 'cargoship lifecycle tag-existing
+s3://bucket/prefix' once. Untagged chunks stay in the class they were uploaded
+in.
 
 The compliance-retention template also DELETES every object under the prefix,
 chunks and manifests, 2,555 days (about 7 years) after it was written. It needs
@@ -76,6 +89,8 @@ Examples:
 	cmd.Flags().StringVar(&lifecycleImport, "import", "", "Import policy from file")
 	cmd.Flags().StringVar(&lifecycleRegion, "region", "us-east-1", "AWS region")
 	cmd.Flags().Float64Var(&lifecycleEstimateSize, "estimate-size", 0, "Data size in GB for savings estimation")
+
+	cmd.AddCommand(newLifecycleTagExistingCmd())
 
 	return cmd
 }
@@ -210,6 +225,12 @@ func applyLifecycleTemplate(ctx context.Context, manager *lifecycle.Manager, tmp
 	}
 
 	fmt.Printf("✅ Lifecycle policy applied successfully!\n")
+	// #1077: chunk tagging is opt-in, so say what the template will and won't move.
+	fmt.Printf("\nℹ️  The template tiers only objects tagged %s. Uploads aren't tagged by default:\n", lifecycle.ChunkTagging)
+	fmt.Printf("   - upload or sync with --tag-chunks (ghostship config: tag_chunks: true); it needs s3:PutObjectTagging\n")
+	fmt.Printf("   - for data already uploaded, run: cargoship lifecycle tag-existing s3://%s/%s\n",
+		lifecycleBucket, lifecycle.NormalizePrefix(lifecyclePrefix))
+	fmt.Printf("   Untagged objects stay in the class they were uploaded in. Manifests are never tagged.\n")
 
 	// Show savings estimate if size provided
 	if lifecycleEstimateSize > 0 {
@@ -357,6 +378,266 @@ func showCurrentPolicy(ctx context.Context, manager *lifecycle.Manager) error {
 	}
 
 	return nil
+}
+
+// tagChunksFlagHelp is the --tag-chunks help shared by every command that
+// writes data objects (#1077).
+const tagChunksFlagHelp = "Write every chunk and direct-mode object with the tag " + lifecycle.ChunkTagging +
+	" that lifecycle templates tier by (needs s3:PutObjectTagging; manifests are never tagged)"
+
+// tagExistingWorkers bounds the concurrent tag reads and writes of tag-existing.
+const tagExistingWorkers = 16
+
+// objectTaggingAPI is the S3 surface tag-existing reads and writes tags with.
+type objectTaggingAPI interface {
+	GetObjectTagging(ctx context.Context, in *s3.GetObjectTaggingInput, optFns ...func(*s3.Options)) (*s3.GetObjectTaggingOutput, error)
+	PutObjectTagging(ctx context.Context, in *s3.PutObjectTaggingInput, optFns ...func(*s3.Options)) (*s3.PutObjectTaggingOutput, error)
+}
+
+// tagExistingReport is what one tag-existing run found and did.
+type tagExistingReport struct {
+	Bucket            string   `json:"bucket"`
+	Prefix            string   `json:"prefix"`
+	DryRun            bool     `json:"dry_run"`
+	Uploads           int      `json:"uploads"`
+	Objects           int      `json:"objects"`
+	Tagged            int      `json:"tagged"`
+	AlreadyTagged     int      `json:"already_tagged"`
+	Failed            int      `json:"failed"`
+	Failures          []string `json:"failures,omitempty"`
+	UnreadableUploads []string `json:"unreadable_uploads,omitempty"`
+}
+
+func newLifecycleTagExistingCmd() *cobra.Command {
+	var region string
+	var dryRun, asJSON bool
+	cmd := &cobra.Command{
+		Use:   "tag-existing S3_URL",
+		Short: "Tag the chunks of existing archives so lifecycle templates tier them",
+		Long: `Tag the data objects of existing archives with ` + lifecycle.ChunkTagging + `.
+
+The lifecycle templates transition only objects that carry that tag, so manifests
+are never moved to a colder class. Uploads are tagged only with --tag-chunks
+(ghostship: tag_chunks: true). Run this once for data uploaded without it,
+including every archive from before v0.44.0.
+
+It reads every upload's manifest under S3_URL (decrypting it with KMS when it
+is encrypted) and tags only the chunk and direct-mode objects the manifest
+references, resolved against the prefix the manifest was read from. Manifests
+are never tagged. Tags already on an object are kept. Objects that already carry
+the tag are left alone, so running it again is safe.
+
+It exits non-zero if any manifest can't be read or any object can't be tagged,
+after tagging everything it could. The identity needs s3:ListBucket,
+s3:GetObject, s3:GetObjectTagging and s3:PutObjectTagging (and kms:Decrypt for
+encrypted manifests). --dry-run needs no write access.
+
+Examples:
+  # See what would be tagged
+  cargoship lifecycle tag-existing s3://my-bucket/backup --dry-run
+
+  # Tag them
+  cargoship lifecycle tag-existing s3://my-bucket/backup --region us-west-2`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			bucket, prefix, err := parseS3URL(args[0])
+			if err != nil || bucket == "" {
+				return fmt.Errorf("%w: invalid S3 URL %q: want s3://BUCKET[/PREFIX]", ErrUsage, args[0])
+			}
+			prefix = strings.Trim(prefix, "/")
+
+			ctx := cmd.Context()
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
+			if err != nil {
+				return fmt.Errorf("failed to load AWS config: %w", err)
+			}
+			if cfg.Region == "" {
+				cfg.Region = "us-east-1"
+			}
+			s3Client := s3.NewFromConfig(cfg)
+
+			manifests, unreadable, err := listUploadManifestsChecked(ctx, s3Client, kms.NewFromConfig(cfg), bucket, prefix)
+			if err != nil {
+				return err
+			}
+			report := &tagExistingReport{Bucket: bucket, Prefix: prefix, DryRun: dryRun, Uploads: len(manifests)}
+			for _, u := range unreadable {
+				report.UnreadableUploads = append(report.UnreadableUploads, fmt.Sprintf("%s: %v", u.UploadID, u.Err))
+			}
+			tagExistingObjects(ctx, s3Client, bucket, dataObjectKeys(manifests, prefix), dryRun, report)
+
+			if err := printTagExistingReport(cmd.OutOrStdout(), report, asJSON); err != nil {
+				return err
+			}
+			return tagExistingError(report, unreadable)
+		},
+	}
+	cmd.Flags().StringVar(&region, "region", "", "AWS region (default: from your AWS config, else us-east-1)")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Report what would be tagged without changing any tags")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "Print the report as JSON")
+	return cmd
+}
+
+// dataObjectKeys returns the distinct data objects the manifests reference:
+// chunk keys and per-file keys (direct-mode objects, or the chunk a packed
+// file sits in), resolved against readPrefix, the prefix the manifests were
+// read from. A key shaped like a manifest is never returned, whatever a
+// manifest says.
+func dataObjectKeys(manifests []*manifest.Manifest, readPrefix string) []string {
+	seen := make(map[string]bool)
+	var keys []string
+	add := func(m *manifest.Manifest, raw string) {
+		if raw == "" {
+			return
+		}
+		k := manifest.ResolveObjectKeyAt(m.Prefix, readPrefix, m.Bucket, raw)
+		if k == "" || seen[k] || isManifestObjectKey(k) {
+			return
+		}
+		seen[k] = true
+		keys = append(keys, k)
+	}
+	for _, m := range manifests {
+		for _, c := range m.Chunks {
+			add(m, c.S3Key)
+		}
+		for _, f := range m.Files {
+			add(m, f.S3Key)
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// isManifestObjectKey reports whether key is one of an upload's own objects
+// (manifest.json.gz, the partial and encrypted variants, a compaction backup):
+// a "manifest.*" name directly under uploads/<id>/. Direct-mode files live one
+// level down, under uploads/<id>/files/ (#1020).
+func isManifestObjectKey(key string) bool {
+	parts := strings.Split(key, "/")
+	n := len(parts)
+	return n >= 3 && parts[n-3] == "uploads" && strings.HasPrefix(parts[n-1], "manifest.")
+}
+
+// tagExistingObjects adds the chunk tag to each key that lacks it, keeping its
+// other tags, and records the outcome in report. In a dry run it only reads.
+func tagExistingObjects(ctx context.Context, api objectTaggingAPI, bucket string, keys []string, dryRun bool, report *tagExistingReport) {
+	type outcome struct {
+		tagged, already bool
+		err             error
+	}
+	results := make([]outcome, len(keys))
+	work := make(chan int)
+	var wg sync.WaitGroup
+	for w := 0; w < tagExistingWorkers && w < len(keys); w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range work {
+				already, err := addChunkTag(ctx, api, bucket, keys[i], dryRun)
+				results[i] = outcome{tagged: err == nil && !already, already: already, err: err}
+			}
+		}()
+	}
+	for i := range keys {
+		work <- i
+	}
+	close(work)
+	wg.Wait()
+
+	report.Objects = len(keys)
+	for i, r := range results {
+		switch {
+		case r.err != nil:
+			report.Failed++
+			report.Failures = append(report.Failures, fmt.Sprintf("%s: %v", keys[i], r.err))
+		case r.already:
+			report.AlreadyTagged++
+		case r.tagged:
+			report.Tagged++
+		}
+	}
+}
+
+// addChunkTag merges the chunk tag into key's tag set. PutObjectTagging
+// replaces the whole set, so the current tags are read first and kept. It
+// reports whether the object already carried the tag.
+func addChunkTag(ctx context.Context, api objectTaggingAPI, bucket, key string, dryRun bool) (bool, error) {
+	cur, err := api.GetObjectTagging(ctx, &s3.GetObjectTaggingInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	if err != nil {
+		return false, fmt.Errorf("read tags: %w", err)
+	}
+	set := make([]s3types.Tag, 0, len(cur.TagSet)+1)
+	for _, t := range cur.TagSet {
+		if aws.ToString(t.Key) == lifecycle.ChunkTagKey {
+			if aws.ToString(t.Value) == lifecycle.ChunkTagValue {
+				return true, nil
+			}
+			continue // a stale value of our key is replaced
+		}
+		set = append(set, t)
+	}
+	if dryRun {
+		return false, nil
+	}
+	set = append(set, s3types.Tag{Key: aws.String(lifecycle.ChunkTagKey), Value: aws.String(lifecycle.ChunkTagValue)})
+	if _, err := api.PutObjectTagging(ctx, &s3.PutObjectTaggingInput{
+		Bucket: aws.String(bucket), Key: aws.String(key), Tagging: &s3types.Tagging{TagSet: set},
+	}); err != nil {
+		return false, fmt.Errorf("write tags: %w", err)
+	}
+	return false, nil
+}
+
+// printTagExistingReport writes the report as text or JSON.
+func printTagExistingReport(w io.Writer, r *tagExistingReport, asJSON bool) error {
+	if asJSON {
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		return enc.Encode(r)
+	}
+	where := "s3://" + r.Bucket + "/" + r.Prefix
+	verb := "tagged"
+	if r.DryRun {
+		verb = "would tag"
+	}
+	_, _ = fmt.Fprintf(w, "%s: %d upload(s), %d data object(s) referenced\n", where, r.Uploads, r.Objects)
+	_, _ = fmt.Fprintf(w, "  %-16s %d\n", verb+":", r.Tagged)
+	_, _ = fmt.Fprintf(w, "  %-16s %d\n", "already tagged:", r.AlreadyTagged)
+	_, _ = fmt.Fprintf(w, "  %-16s %d\n", "failed:", r.Failed)
+	for _, f := range r.Failures {
+		_, _ = fmt.Fprintf(w, "    %s\n", f)
+	}
+	if len(r.UnreadableUploads) > 0 {
+		_, _ = fmt.Fprintf(w, "  unreadable manifests: %d (their objects were not tagged)\n", len(r.UnreadableUploads))
+		for _, u := range r.UnreadableUploads {
+			_, _ = fmt.Fprintf(w, "    %s\n", u)
+		}
+	}
+	if r.DryRun {
+		_, _ = fmt.Fprintln(w, "Dry run: no tags were changed.")
+	}
+	return nil
+}
+
+// tagExistingError is the run's failure, or nil when every manifest was read
+// and every referenced object carries the tag (or would, in a dry run).
+func tagExistingError(r *tagExistingReport, unreadable []unreadableManifest) error {
+	var parts []string
+	if r.Failed > 0 {
+		parts = append(parts, fmt.Sprintf("%d of %d data object(s) could not be tagged", r.Failed, r.Objects))
+	}
+	if len(unreadable) > 0 {
+		parts = append(parts, fmt.Sprintf("%d manifest(s) could not be read, so their objects were not tagged: %s",
+			len(unreadable), unreadableSummary(unreadable)))
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return fmt.Errorf("tag-existing: %s", strings.Join(parts, "; "))
 }
 
 func init() {

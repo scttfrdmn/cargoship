@@ -57,12 +57,69 @@ prefix-only rule can't tell them apart. A size threshold doesn't work either: a
 manifest for millions of files can be larger than a small dataset's last chunk.
 Tagging the chunks is the only filter that is exact.
 
-::: warning Untagged chunks don't transition
-Chunks without the `cargoship-object=chunk` tag, such as ones uploaded by
-earlier CargoShip versions, are left in their storage class. To include them,
-add the tag to those chunk objects (keys ending in `.tar` or `.tar.zst` under
-`uploads/<id>/shard-*/`). Don't tag manifests.
+::: warning Templates tier only tagged data, and tagging is opt-in
+A template moves nothing that doesn't carry `cargoship-object=chunk`, and
+uploads aren't tagged by default. To have a template tier your data:
+
+- **New uploads:** pass `--tag-chunks` to `upload`, `sync` or `ghostship run`.
+  In a ghostship fleet config, set `tag_chunks: true` instead. `balance
+  --execute --tag-chunks` tags the chunks a rebalance writes.
+- **Data already uploaded:** run `cargoship lifecycle tag-existing` once (see
+  below). This covers archives from before v0.44.0, and any upload made without
+  `--tag-chunks`.
+
+Untagged chunks stay in the storage class they were uploaded in.
 :::
+
+With `--tag-chunks`, every data object the upload writes gets the tag: packed
+chunks and direct-mode objects. Manifest writes never set it. A tagged upload
+needs `s3:PutObjectTagging` as well as `s3:PutObject` (see
+[AWS setup](/start/aws-setup#minimal-iam-policy)). Without the permission, every
+chunk upload fails with `AccessDenied`. That's why tagging is opt-in: a default
+upload sends no tag, so an identity with only `s3:PutObject` keeps working after
+an upgrade. `cargoship resume` keeps the setting of the upload it resumes.
+
+```bash
+cargoship upload ./data s3://my-bucket/backup --tag-chunks
+cargoship lifecycle --bucket my-bucket --prefix backup --template archive-optimization
+```
+
+### Tagging data that's already uploaded
+
+::: tip Upgrading from before v0.44.0
+Run `tag-existing` once for each prefix you archived to before you started
+using `--tag-chunks`:
+
+```bash
+cargoship lifecycle tag-existing s3://my-bucket/backup --dry-run   # see what it would tag
+cargoship lifecycle tag-existing s3://my-bucket/backup
+```
+:::
+
+`tag-existing` reads every upload's manifest under the prefix, decrypting it
+with KMS when it's encrypted. It tags only the chunk and direct-mode objects
+those manifests reference, resolved against the prefix you pass, so it works on
+an archive that has been copied or moved. It never tags a manifest, and it keeps
+any tags an object already has. Objects that already carry the tag are skipped,
+so running it again is safe. If you keep uploading without `--tag-chunks`, run it
+again after those uploads to tag their chunks too.
+
+```
+s3://my-bucket/backup: 12 upload(s), 4810 data object(s) referenced
+  tagged:          4810
+  already tagged:  0
+  failed:          0
+```
+
+It exits non-zero if a manifest can't be read or an object can't be tagged,
+after tagging everything else, and lists each failure. `--json` prints the same
+report as JSON. The identity needs `s3:ListBucket`, `s3:GetObject`,
+`s3:GetObjectTagging` and `s3:PutObjectTagging` (plus `kms:Decrypt` for
+encrypted manifests); `--dry-run` needs no write access.
+
+An interrupted upload has only a partial manifest, so `tag-existing` skips it.
+Its chunks are tagged once it has been resumed and completed: run
+`tag-existing` again then.
 
 ### Expiration (compliance-retention)
 
@@ -87,6 +144,11 @@ bucket (not allowed for `compliance-retention`).
    Aggressive cost optimization for long-term archival data
    Scope: s3://my-bucket/backup/ (transitions apply to objects tagged cargoship-object=chunk; manifests stay put)
 ✅ Lifecycle policy applied successfully!
+
+ℹ️  The template tiers only objects tagged cargoship-object=chunk. Uploads aren't tagged by default:
+   - upload or sync with --tag-chunks (ghostship config: tag_chunks: true); it needs s3:PutObjectTagging
+   - for data already uploaded, run: cargoship lifecycle tag-existing s3://my-bucket/backup/
+   Untagged objects stay in the class they were uploaded in. Manifests are never tagged.
 ```
 
 ## Estimating savings first

@@ -95,7 +95,7 @@ func ComputeDelta(localFiles []FileInfo, previousManifest *Manifest, opts *SyncO
 		for _, file := range previousManifest.Files {
 			// Key by the source-relative path so it matches ScanLocalFiles output;
 			// FileEntry.Path is stored as the full (source-prefixed) walked path (#624).
-			manifestFiles[RelativeToSource(previousManifest.SourcePath, file.Path)] = file
+			manifestFiles[deltaKey(RelativeToSource(previousManifest.SourcePath, file.Path))] = file
 		}
 	}
 
@@ -115,7 +115,8 @@ func ComputeDelta(localFiles []FileInfo, previousManifest *Manifest, opts *SyncO
 			continue
 		}
 
-		manifestFile, existsInManifest := manifestFiles[localFile.Path]
+		key := deltaKey(localFile.Path)
+		manifestFile, existsInManifest := manifestFiles[key]
 
 		if !existsInManifest {
 			// New file - doesn't exist in previous manifest
@@ -131,7 +132,7 @@ func ComputeDelta(localFiles []FileInfo, previousManifest *Manifest, opts *SyncO
 			}
 
 			// Mark as seen
-			delete(manifestFiles, localFile.Path)
+			delete(manifestFiles, key)
 		}
 	}
 
@@ -145,6 +146,16 @@ func ComputeDelta(localFiles []FileInfo, previousManifest *Manifest, opts *SyncO
 	}
 
 	return result, nil
+}
+
+// deltaKey is the form ComputeDelta matches a path in: slash-separated. The
+// previous manifest's side comes from RelativeToSource, in slash form; the local
+// scan's from filepath.Rel, in OS separators. Matching them raw made every file
+// below the top level New on every Windows sync (a full re-upload) and, with
+// --track-deletes, Deleted too (#1004). The delta still reports the OS form,
+// which is what the pipeline's include filter compares against.
+func deltaKey(p string) string {
+	return filepath.ToSlash(p)
 }
 
 // hasChanged determines if a local file has changed compared to manifest entry
@@ -172,14 +183,18 @@ func hasChanged(local FileInfo, manifest FileEntry, opts *SyncOptions) bool {
 
 // sameModTime reports whether a local modification time matches a recorded one.
 // Besides exact equality, it accepts the recorded time truncated to a coarser
-// filesystem's precision (1µs, 1s, or FAT's 2s). Restoring onto such a filesystem
-// rounds the time down, and that must not make every restored file look changed.
-// An older copy almost never lands exactly on that truncation.
+// filesystem's precision (NTFS's 100 ns, 1µs, 1s, or FAT's 2s). Restoring onto
+// such a filesystem rounds the time down, and that must not make every restored
+// file look changed. An older copy almost never lands exactly on that truncation.
+//
+// #1004: 100 ns was missing, so a tree recorded with nanosecond times on Linux or
+// macOS and restored onto NTFS read as changed in every file and was re-uploaded
+// in full by the next sync.
 func sameModTime(local, recorded time.Time) bool {
 	if local.Equal(recorded) {
 		return true
 	}
-	for _, d := range []time.Duration{time.Microsecond, time.Second, 2 * time.Second} {
+	for _, d := range []time.Duration{ntfsTimePrecision, time.Microsecond, time.Second, 2 * time.Second} {
 		if local.Equal(recorded.Truncate(d)) {
 			return true
 		}
@@ -225,6 +240,13 @@ func ScanLocalFilesExcluding(rootPath string, excludePatterns []string) ([]FileI
 	// the error names the full extent of the problem instead of whichever path happened
 	// to fail first.
 	var unreadable []string
+
+	// #1003: files whose names are not valid UTF-8, relative to absRoot. A root that
+	// is not valid UTF-8 would corrupt every name the same way, so it fails up front.
+	var nonUTF8 []string
+	if !StorablePathName(absRoot) {
+		return nil, &NonUTF8PathsError{Root: absRoot}
+	}
 
 	err = filepath.Walk(absRoot, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -304,6 +326,14 @@ func ScanLocalFilesExcluding(rootPath string, excludePatterns []string) ([]FileI
 			return nil
 		}
 
+		// #1003: a name that isn't valid UTF-8 can't be stored in a manifest, so the
+		// pipeline refuses it too. Collected, like unreadable paths, so the error names
+		// every one. Checked after the exclusions, which are the escape hatch.
+		if !StorablePathName(relPath) {
+			nonUTF8 = append(nonUTF8, relPath)
+			return nil
+		}
+
 		files = append(files, FileInfo{
 			Path:    relPath,
 			Size:    info.Size(),
@@ -326,6 +356,9 @@ func ScanLocalFilesExcluding(rootPath string, excludePatterns []string) ([]FileI
 	// or the version chain.
 	if len(unreadable) > 0 {
 		return nil, &UnreadablePathsError{Root: absRoot, Paths: unreadable}
+	}
+	if len(nonUTF8) > 0 {
+		return nil, &NonUTF8PathsError{Root: absRoot, Paths: nonUTF8}
 	}
 
 	return files, nil
@@ -361,6 +394,10 @@ func (e *UnreadablePathsError) Error() string {
 // FindLatestManifestForSource finds the most recent manifest for a given source path from S3 (Issue #148)
 // This searches through all manifests in the bucket/prefix and returns the most recent one
 // that matches the source path. Returns nil if no matching manifest is found.
+//
+// #992: a manifest that is listed but can't be read is an error (see
+// ListAllManifests), never "not found". It could be this source's newest version, so
+// answering without it would make sync diff against an older one, or start over.
 func FindLatestManifestForSource(ctx context.Context, s3Client *s3.Client, bucket, prefix, sourcePath string) (*Manifest, error) {
 	// Get absolute path for consistent comparison
 	absSourcePath, err := filepath.Abs(sourcePath)
@@ -404,11 +441,59 @@ func FindLatestManifestForSource(ctx context.Context, s3Client *s3.Client, bucke
 	return latest, nil
 }
 
+// UnreadableManifest is a listed upload whose manifest exists but couldn't be read.
+type UnreadableManifest struct {
+	UploadID string
+	Err      error
+}
+
+// UnreadableManifestsError reports manifests that ListAllManifests listed but
+// couldn't read: a 403, a KMS denial, throttling, a corrupt object, or one over
+// the size and count limits (#992, #1035). It unwraps to each underlying error.
+type UnreadableManifestsError struct {
+	Bucket     string
+	ListPrefix string
+	Manifests  []UnreadableManifest
+}
+
+func (e *UnreadableManifestsError) Error() string {
+	const show = 5
+	parts := make([]string, 0, show+1)
+	for i, u := range e.Manifests {
+		if i == show {
+			parts = append(parts, fmt.Sprintf("and %d more", len(e.Manifests)-show))
+			break
+		}
+		parts = append(parts, fmt.Sprintf("%s (%v)", u.UploadID, u.Err))
+	}
+	return fmt.Sprintf("%d manifest(s) under s3://%s/%s exist but could not be read: %s",
+		len(e.Manifests), e.Bucket, e.ListPrefix, strings.Join(parts, "; "))
+}
+
+// Unwrap returns the underlying read errors, so errors.As sees an AccessDenied
+// or a NoSuchKey inside.
+func (e *UnreadableManifestsError) Unwrap() []error {
+	errs := make([]error, 0, len(e.Manifests))
+	for _, u := range e.Manifests {
+		errs = append(errs, u.Err)
+	}
+	return errs
+}
+
 // ListAllManifests lists and parses every completed-upload manifest under
 // s3://bucket/<prefix>/uploads/. Exported for the dashboard's completed-uploads
 // inventory (#449); also used internally by FindLatestManifestForSource.
+//
+// A manifest that is listed but can't be read makes it return an
+// *UnreadableManifestsError, along with the manifests it could read (#992). It
+// used to skip them silently, so an unreadable newest version was simply missing:
+// sync then diffed against an older version, or re-uploaded everything as a new
+// chain. A manifest deleted between the list and the read is skipped, since it
+// is genuinely gone.
 func ListAllManifests(ctx context.Context, s3Client *s3.Client, bucket, prefix string) ([]*Manifest, error) {
 	var manifests []*Manifest
+	var unreadable []UnreadableManifest
+	seen := make(map[string]bool)
 
 	// List all objects under prefix/uploads/
 	listPrefix := prefix
@@ -457,11 +542,19 @@ func ListAllManifests(ctx context.Context, s3Client *s3.Client, bucket, prefix s
 			}
 
 			uploadID := parts[uploadIDIdx]
+			// An upload with both manifest.json.gz and manifest.json is one upload.
+			if seen[uploadID] {
+				continue
+			}
+			seen[uploadID] = true
 
 			// Download and parse the manifest
 			manifest, err := DownloadFromS3(ctx, s3Client, bucket, prefix, uploadID)
 			if err != nil {
-				// Skip manifests that fail to download or parse
+				if isNotFound(err) {
+					continue // deleted since the list
+				}
+				unreadable = append(unreadable, UnreadableManifest{UploadID: uploadID, Err: err})
 				continue
 			}
 
@@ -469,6 +562,9 @@ func ListAllManifests(ctx context.Context, s3Client *s3.Client, bucket, prefix s
 		}
 	}
 
+	if len(unreadable) > 0 {
+		return manifests, &UnreadableManifestsError{Bucket: bucket, ListPrefix: listPrefix, Manifests: unreadable}
+	}
 	return manifests, nil
 }
 
@@ -483,9 +579,12 @@ func (d *DeltaResult) TotalChanges() int {
 	return len(d.New) + len(d.Modified)
 }
 
-// HasChanges returns true if there are any files to sync
+// HasChanges reports whether the delta needs a new version: files to upload,
+// or deletions to record. Deleted is filled only under --track-deletes. A cycle
+// whose only change was a deletion used to count as unchanged, so it recorded
+// nothing and restoring the latest version brought the file back (#1018).
 func (d *DeltaResult) HasChanges() bool {
-	return d.TotalChanges() > 0
+	return d.TotalChanges() > 0 || len(d.Deleted) > 0
 }
 
 // GetChangedFiles returns all files that need to be uploaded (new + modified)

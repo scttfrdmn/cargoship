@@ -45,8 +45,9 @@ type WriterPolicyOptions struct {
 	ControlPrefix string
 	// KMSKeyARN is the optional fleet customer master key.
 	KMSKeyARN string
-	// WriteOnly emits the strict write-only agent policy (#613): PutObject-only on the
-	// data prefix (no GetObject on data, no AbortMultipartUpload) and, with a KMS key,
+	// WriteOnly emits the strict write-only agent policy (#613): PutObject (plus the
+	// PutObjectTagging opt-in chunk tags need, #1077) on the data prefix (no GetObject
+	// on data, no AbortMultipartUpload) and, with a KMS key,
 	// kms:GenerateDataKey WITHOUT kms:Decrypt. This is the genuine write-only footprint —
 	// a compromised writer can neither read back nor delete any data. Trade-offs: it
 	// assumes CargoShip's application-level (envelope) encryption rather than bucket
@@ -80,13 +81,17 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 		}
 	}
 
-	// PutObject authorizes create/upload-part/complete-multipart. The non-write-only
+	// PutObject authorizes create/upload-part/complete-multipart. PutObjectTagging
+	// is what S3 checks for the x-amz-tagging header a chunk carries when the writer
+	// opts in to lifecycle tags (tag_chunks / --tag-chunks, #1077); unused
+	// otherwise. It can't delete anything and is scoped to the writer's own prefix
+	// like PutObject. The non-write-only
 	// variant also grants GetObject (HeadObject skip-existing + reading this writer's
 	// own manifest chain for incremental sync) and AbortMultipartUpload (clean up its
 	// own stale uploads).
-	objectActions := []string{"s3:PutObject"}
+	objectActions := []string{"s3:PutObject", "s3:PutObjectTagging"}
 	if !o.WriteOnly {
-		objectActions = []string{"s3:PutObject", "s3:GetObject", "s3:AbortMultipartUpload"}
+		objectActions = []string{"s3:PutObject", "s3:PutObjectTagging", "s3:GetObject", "s3:AbortMultipartUpload"}
 	}
 
 	doc := policyDoc{

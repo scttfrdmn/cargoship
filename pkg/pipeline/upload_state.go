@@ -62,6 +62,7 @@ func UploadSettingsFromConfig(config *PipelineConfig) *resume.UploadSettings {
 		ProjectID:            config.ProjectID,
 		Tags:                 maps.Clone(config.Tags),
 		EnableDeduplication:  config.EnableDeduplication,
+		TagChunks:            config.TagChunks,
 		TierChunkingStrategy: config.TierChunkingStrategy,
 	}
 	if ts := config.TierSelector; ts != nil && ts.Enabled {
@@ -102,6 +103,7 @@ func ApplyUploadSettings(config *PipelineConfig, s *resume.UploadSettings) {
 	config.ProjectID = s.ProjectID
 	config.Tags = maps.Clone(s.Tags)
 	config.EnableDeduplication = s.EnableDeduplication
+	config.TagChunks = s.TagChunks
 	config.TierChunkingStrategy = s.TierChunkingStrategy
 	config.TierSelector = nil
 	if t := s.Tier; t != nil {
