@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/klauspost/compress/zstd"
@@ -650,7 +651,7 @@ func TestArchiverStage_Process_NoTruncation(t *testing.T) {
 
 	require.Len(t, got, nFiles, "all files must be present in the archive")
 	for path, size := range want {
-		assert.Equal(t, size, got[path], "file %q should be full length", path)
+		assert.Equal(t, size, got[filepath.ToSlash(path)], "file %q should be full length", path)
 	}
 }
 

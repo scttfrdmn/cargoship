@@ -66,7 +66,12 @@ already network-bound, adding shards does nothing.
 
 For batches of small files, archiving-and-compressing adds overhead that can cost
 more than it saves. Direct-upload mode bypasses the archive/compression pipeline
-and uploads objects directly with high worker concurrency. It kicks in
+and uploads objects directly with high worker concurrency. Each file is one
+`PutObject`, which S3 caps at 5 GiB, so automatic direct mode isn't chosen for a
+tree holding a larger file, and `--direct-upload` / `--force-direct-upload` refuse
+one before anything is sent. (Chunked uploads have no such cap: a chunk too big
+for 10,000 parts of 64 MiB, about 625 GiB, is sent with larger parts, up to S3's
+5 GiB per part, which costs that upload more buffer memory.) It kicks in
 automatically under a size threshold:
 
 ```bash

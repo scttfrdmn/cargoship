@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime/debug"
 	"strconv"
 	"sync/atomic"
@@ -267,7 +268,7 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 			// Normal mode (or resume with no saved progress) - create new builder
 			builder, err = manifest.NewBuilder(
 				config.UploadID,
-				config.SourcePath,
+				filepath.ToSlash(config.SourcePath), // #1047: the form the file paths take
 				config.S3Bucket,
 				config.S3Prefix,
 				config.S3Region,
@@ -554,6 +555,11 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string) error {
 			fmt.Printf("Warning: Failed to estimate workload, using standard upload path: %v\n", err)
 		} else {
 			useDirectUpload = p.shouldUseDirectUpload(fileCount, totalSize)
+			if useDirectUpload && totalSize > MaxSinglePutSize {
+				if useDirectUpload, err = p.directModeFits(rootPath); err != nil {
+					return err
+				}
+			}
 			if useDirectUpload {
 				avgSizeMB := float64(totalSize) / float64(fileCount) / (1024 * 1024)
 				fmt.Printf("📦 Using direct upload mode (fast path): %d files, %.2f MB total, %.2f MB avg\n",

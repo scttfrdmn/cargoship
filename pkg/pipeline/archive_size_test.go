@@ -82,7 +82,7 @@ func TestArchive_FileChangedSinceScanIsRecordedAsArchived(t *testing.T) {
 
 			job, got := archiveFiles(t, dir, files)
 			for p, want := range contents {
-				assert.Equal(t, want, got[p], "%s must be archived whole, as it is now", filepath.Base(p))
+				assert.Equal(t, want, got[filepath.ToSlash(p)], "%s must be archived whole, as it is now", filepath.Base(p))
 			}
 
 			bound := map[string]int64{}

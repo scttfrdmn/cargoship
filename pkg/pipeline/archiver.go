@@ -10,6 +10,7 @@ import (
 	"hash"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -1162,6 +1163,14 @@ func (s *ArchiverStage) addFilesWithParallelIO(tw *tar.Writer, fr *framer, job *
 	return nil
 }
 
+// archiveMemberPath is the tar member name for a file at path: path in slash
+// form (#1047). The scanner already emits slash paths; this keeps a chunk built
+// with OS-native paths from writing backslash names on Windows, which restore on
+// Unix as flat files with backslashes in their names. On Unix it is the identity.
+func archiveMemberPath(path string) string {
+	return filepath.ToSlash(path)
+}
+
 // addFileToArchiveWithMetadata adds a file to archive with full metadata support (Phase 5)
 // Supports partial file reads with offset/length for split files
 func (s *ArchiverStage) addFileToArchiveWithMetadata(tw *tar.Writer, fr *framer, job *Job, file chunking.File) error {
@@ -1216,7 +1225,7 @@ func (s *ArchiverStage) addFileToArchiveWithMetadata(tw *tar.Writer, fr *framer,
 
 	// For split files, modify the name to include part information
 	if file.TotalParts > 1 {
-		header.Name = fmt.Sprintf("%s.part%d", file.Path, file.PartIndex)
+		header.Name = fmt.Sprintf("%s.part%d", archiveMemberPath(file.Path), file.PartIndex)
 
 		// Add PAX records for split file metadata
 		if header.PAXRecords == nil {
@@ -1225,9 +1234,9 @@ func (s *ArchiverStage) addFileToArchiveWithMetadata(tw *tar.Writer, fr *framer,
 		header.PAXRecords["CARGOSHIP.part_index"] = fmt.Sprintf("%d", file.PartIndex)
 		header.PAXRecords["CARGOSHIP.total_parts"] = fmt.Sprintf("%d", file.TotalParts)
 		header.PAXRecords["CARGOSHIP.offset"] = fmt.Sprintf("%d", file.Offset)
-		header.PAXRecords["CARGOSHIP.original_path"] = file.Path
+		header.PAXRecords["CARGOSHIP.original_path"] = archiveMemberPath(file.Path)
 	} else {
-		header.Name = file.Path
+		header.Name = archiveMemberPath(file.Path)
 	}
 
 	// Write header
@@ -1368,7 +1377,7 @@ func (s *ArchiverStage) addFileToArchiveFromMemoryWithMetadata(tw *tar.Writer, f
 
 	// For split files, modify the name to include part information
 	if file.TotalParts > 1 {
-		header.Name = fmt.Sprintf("%s.part%d", file.Path, file.PartIndex)
+		header.Name = fmt.Sprintf("%s.part%d", archiveMemberPath(file.Path), file.PartIndex)
 
 		// Add PAX records for split file metadata
 		if header.PAXRecords == nil {
@@ -1377,9 +1386,9 @@ func (s *ArchiverStage) addFileToArchiveFromMemoryWithMetadata(tw *tar.Writer, f
 		header.PAXRecords["CARGOSHIP.part_index"] = fmt.Sprintf("%d", file.PartIndex)
 		header.PAXRecords["CARGOSHIP.total_parts"] = fmt.Sprintf("%d", file.TotalParts)
 		header.PAXRecords["CARGOSHIP.offset"] = fmt.Sprintf("%d", file.Offset)
-		header.PAXRecords["CARGOSHIP.original_path"] = file.Path
+		header.PAXRecords["CARGOSHIP.original_path"] = archiveMemberPath(file.Path)
 	} else {
-		header.Name = file.Path
+		header.Name = archiveMemberPath(file.Path)
 	}
 
 	// Write header
