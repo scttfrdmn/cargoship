@@ -225,6 +225,9 @@ func compactVersion(ctx context.Context, s3Client *s3.Client, bucket, prefix, up
 		return fmt.Errorf("resolve chain of %s: %w", uploadID, err)
 	}
 	merged := manifest.MergeChain(chain)
+	if err := recordRealChunkSizes(ctx, s3Client, bucket, prefix, merged); err != nil {
+		return fmt.Errorf("compaction of %s: %w", uploadID, err)
+	}
 	merged.PreviousManifestID = ""
 	merged.SyncType = manifest.SyncTypeFull
 	merged.Bucket, merged.Prefix, merged.UploadID = bucket, prefix, uploadID
