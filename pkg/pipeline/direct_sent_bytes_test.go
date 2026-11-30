@@ -52,11 +52,18 @@ func (c *changingS3Client) PutObject(_ context.Context, in *s3.PutObjectInput, _
 
 // sentBytesBuilder records what the direct uploader tells the manifest.
 type sentBytesBuilder struct {
-	mu       sync.Mutex
-	checksum string
-	size     int64
-	modTime  time.Time
-	calls    int
+	mu          sync.Mutex
+	checksum    string
+	contentHash string
+	size        int64
+	modTime     time.Time
+	calls       int
+}
+
+func (b *sentBytesBuilder) SetFileContentHash(_, contentHash string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.contentHash = contentHash
 }
 
 func (b *sentBytesBuilder) UpdateFileS3KeyByPath(_ string, _ int, _, checksum string) {

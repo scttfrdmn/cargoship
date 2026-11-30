@@ -39,6 +39,13 @@ cargoship restore s3://my-bucket/.../20260721-a1b2c3 ./out \
   --git-commit 4fa59ee
 ```
 
+`--hash` looks the hash up among the MD5s CargoShip records as it uploads each
+file, in the same pass that takes the file's SHA-256. They are recorded whenever
+per-file checksums are on, which is the default. An upload made with
+`--no-file-checksums`, or before v0.46.0, has none, so `--hash` finds nothing in
+it; restore by `--file` instead. When several files have the same content,
+`--hash` restores one of them.
+
 The `--git-commit` and `--dvc-stage` modes read the provenance metadata CargoShip
 records at upload time, so you can reconstruct exactly the inputs or outputs of a
 pipeline run. See [DVC integration](/reference/commands/dvc) for how stages are

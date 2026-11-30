@@ -46,10 +46,20 @@ archived manifest. `--stage` filters the comparison to files from one DVC stage;
 cargoship dvc export s3://my-bucket/dataset/uploads/20260721-a1b2c3 ./dvc-files
 ```
 
-Downloads the manifest and writes `.dvc` sidecar files. The output directory can
-be given as the second argument or with `--output-dir` (default `dvc-files`);
-`--cache-dir` sets the DVC cache directory recorded in the sidecars (default
-`.dvc/cache`).
+Downloads the manifest and writes one `.dvc` sidecar per file, at the file's
+path relative to the upload's source. Each records the file's MD5 (the hash DVC
+compares), its size, and the CargoShip object that holds it. The output
+directory can be given as the second argument or with `--output-dir` (default
+`dvc-files`). `--cache-dir` (default `.dvc/cache`) does not change the sidecars.
+`cargoship upload --generate-dvc-files` writes the same sidecars straight after
+an upload.
+
+CargoShip takes each file's MD5 as it uploads it, in the same pass that takes
+its SHA-256, whenever per-file checksums are on (the default). A file with no
+MD5, from an upload made with `--no-file-checksums` or before v0.46.0, gets no
+sidecar. The MD5 is of the file's raw bytes. DVC 2 hashed a text file after
+converting its CRLF line endings to LF, so a text file with CRLF line endings
+can look modified to DVC.
 
 ## Restoring by stage
 
