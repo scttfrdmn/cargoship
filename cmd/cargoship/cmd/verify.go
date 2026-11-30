@@ -111,12 +111,14 @@ Exit Codes:
 			// (manifest.encrypted.json.gz) manifests, so `verify` works on
 			// encrypted uploads instead of 404ing on the plaintext name (#474).
 			fmt.Printf("📥 Downloading manifest: s3://%s/%s/uploads/%s/\n", bucket, prefix, uploadID)
-			m, err := manifest.DownloadFromS3WithDecryption(ctx, s3Client, kmsClient, bucket, prefix, uploadID)
+			m, src, err := manifest.DownloadFromS3WithSource(ctx, s3Client, kmsClient, bucket, prefix, uploadID)
 			if err != nil {
 				return fmt.Errorf("failed to download manifest from S3: %w", err)
 			}
 
-			fmt.Printf("✅ Manifest downloaded successfully\n\n")
+			fmt.Printf("✅ Manifest downloaded successfully\n")
+			// #1039: say which form was verified; a plaintext manifest is not authenticated.
+			fmt.Printf("   Manifest form: %s\n\n", src)
 
 			// Validate manifest using the validation framework (Issue #91).
 			//
