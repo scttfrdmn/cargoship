@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"time"
@@ -29,12 +31,20 @@ architecture that provides:
 - Multi-prefix S3 parallel uploads (8x throughput improvement)
 - Zero local disk usage (streaming directly to S3)
 - Automatic compression (zstd)
-- Intelligent chunking and sharding`,
+- Intelligent chunking and sharding
+
+Each SOURCE_DIR is uploaded as its own upload, with its own upload ID and
+manifest, one after another; the first failure stops the run. Unless --workers
+is set, worker counts are sized from the first directory. --resume and
+--upload-id name a single upload, so they take exactly one SOURCE_DIR.`,
 		Example: `  # Upload a directory with progress tracking
   cargoship create upload /path/to/data --bucket my-bucket
 
   # Upload with custom prefix
   cargoship create upload /path/to/data --bucket my-bucket --prefix backups/2025-12-05
+
+  # Two directories: two uploads, each with its own upload ID and manifest
+  cargoship create upload /data/run-1 /data/run-2 --bucket my-bucket
 
   # Quiet mode (no progress display)
   cargoship create upload /path/to/data --bucket my-bucket --quiet
@@ -86,6 +96,13 @@ architecture that provides:
 }
 
 func createPipelinePreRunE(cmd *cobra.Command, args []string) error {
+	// #1017: each directory is its own upload, and --resume / --upload-id name
+	// one upload, so they can't apply to several directories.
+	if len(args) > 1 && (cmd.Flags().Changed("resume") || cmd.Flags().Changed("upload-id")) {
+		return fmt.Errorf("%w: --resume and --upload-id resume one upload, so they take exactly one SOURCE_DIR (got %d)",
+			ErrUsage, len(args))
+	}
+
 	// Validate source directories exist
 	for _, dir := range args {
 		info, err := os.Stat(dir)
@@ -280,40 +297,22 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 		fmt.Printf("✅ Detected upload ID: %s\n", detectedID)
 	}
 
-	// Create pipeline
-	pipe, err := pipeline.NewPipeline(pipelineConfig)
-	if err != nil {
-		return fmt.Errorf("failed to create pipeline: %w", err)
-	}
-
-	// Setup progress tracking based on format and terminal detection
-	if !quiet && progressFormat == "tui" {
-		// Check if stdout is a TTY (terminal detection)
-		if term.IsTerminal(int(os.Stdout.Fd())) {
-			// Register TUI progress callback
-			pipe.SetProgressCallback(func(p pipeline.Progress) {
-				// Clear line and move cursor to start
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\r\033[K")
-
-				// Calculate throughput
-				mbps := float64(p.BytesPerSecond) / (1024 * 1024)
-
-				// Render progress line
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-					"🚢 Uploading: %d files | %.2f GB | %d chunks | %.1f MB/s | %s elapsed",
-					p.FilesProcessed,
-					float64(p.BytesProcessed)/(1024*1024*1024),
-					p.ChunksCompleted,
-					mbps,
-					p.ElapsedTime.Round(1000000000), // Round to 1s
-				)
-			})
-		}
-		// Note: If not a TTY, progress display is automatically disabled (graceful fallback)
-	}
-
-	// Run pipeline for each source directory
+	// #1017: one pipeline, and so one upload with its own upload ID and manifest,
+	// per source directory, run one after another; the first failure stops the
+	// run. A Pipeline is single-use (its channels close when a run ends) and its
+	// SourcePath confines reads to one tree, so running one pipeline for a second
+	// directory panicked with "close of closed channel".
 	for _, sourceDir := range sourceDirs {
+		dirConfig := *pipelineConfig
+		dirConfig.SourcePath = sourceDir // replaces the first directory's, set above
+		pipe, err := pipeline.NewPipeline(&dirConfig)
+		if err != nil {
+			return fmt.Errorf("failed to create pipeline for %s: %w", sourceDir, err)
+		}
+		// Progress only on a TTY; otherwise the display is off (graceful fallback).
+		if !quiet && progressFormat == "tui" && term.IsTerminal(int(os.Stdout.Fd())) {
+			pipe.SetProgressCallback(createUploadProgress(cmd))
+		}
 
 		result, err := pipe.Run(ctx, sourceDir)
 		if err != nil {
@@ -403,6 +402,7 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 		// Print summary
 		if !quiet {
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\n✅ Upload complete: %s\n", sourceDir)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   Upload ID:  %s\n", result.UploadID)
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   Files:      %d\n", result.TotalFiles)
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   Size:       %.2f GB\n", float64(result.TotalBytes)/(1024*1024*1024))
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   Duration:   %v\n", result.TotalTime)
@@ -410,14 +410,54 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   S3 Location: s3://%s/%s\n", bucket, prefix)
 		}
 
-		// JSON output mode
+		// JSON output mode: one line per directory, naming its upload (#1017).
 		if progressFormat == "json" {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "{\"status\":\"success\",\"files\":%d,\"bytes\":%d,\"duration_seconds\":%.2f}\n",
-				result.TotalFiles, result.TotalBytes, result.TotalTime.Seconds())
+			line, err := json.Marshal(createUploadJSON{
+				Status: "success", Source: sourceDir, UploadID: result.UploadID,
+				Files: result.TotalFiles, Bytes: result.TotalBytes,
+				DurationSeconds: math.Round(result.TotalTime.Seconds()*100) / 100,
+			})
+			if err != nil {
+				return fmt.Errorf("encode the result for %s: %w", sourceDir, err)
+			}
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), string(line))
 		}
 	}
 
 	return nil
+}
+
+// createUploadJSON is the line `create upload --progress-format json` prints
+// for each directory it uploaded.
+type createUploadJSON struct {
+	Status          string  `json:"status"`
+	Source          string  `json:"source"`
+	UploadID        string  `json:"upload_id"`
+	Files           int64   `json:"files"`
+	Bytes           int64   `json:"bytes"`
+	DurationSeconds float64 `json:"duration_seconds"`
+}
+
+// createUploadProgress returns the TUI progress callback for one directory's
+// pipeline.
+func createUploadProgress(cmd *cobra.Command) func(pipeline.Progress) {
+	return func(p pipeline.Progress) {
+		// Clear line and move cursor to start
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\r\033[K")
+
+		// Calculate throughput
+		mbps := float64(p.BytesPerSecond) / (1024 * 1024)
+
+		// Render progress line
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+			"🚢 Uploading: %d files | %.2f GB | %d chunks | %.1f MB/s | %s elapsed",
+			p.FilesProcessed,
+			float64(p.BytesProcessed)/(1024*1024*1024),
+			p.ChunksCompleted,
+			mbps,
+			p.ElapsedTime.Round(1000000000), // Round to 1s
+		)
+	}
 }
 
 // autoDetectResumeUploadID finds the most recent incomplete upload (Issue #157)
