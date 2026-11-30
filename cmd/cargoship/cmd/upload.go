@@ -787,9 +787,15 @@ Examples:
 
 			// #629: pre-write cap gate — refuse an upload that would exceed the
 			// project's configured volume quota / cost budget, before any bytes move.
-			// No-op when no cap is set; --ignore-budget overrides.
+			// No-op when no cap is set; --ignore-budget overrides. #1078: a budget
+			// store that can't be loaded refuses the upload instead of skipping
+			// the gate.
 			if !ignoreBudget {
-				if mgr, mErr := loadCostManager(ctx); mErr == nil {
+				mgr, mErr := loadBudgetGate(ctx, cmd.ErrOrStderr(), "upload")
+				if mErr != nil {
+					return mErr
+				}
+				if mgr != nil {
 					var srcBytes int64
 					if sf, sErr := manifest.ScanLocalFiles(absPath); sErr == nil {
 						for _, f := range sf {
@@ -1081,7 +1087,7 @@ Examples:
 
 	// Issue #183: DVC budget integration
 	cmd.Flags().StringVar(&dvcProject, "project", "", "Project ID for cost tracking (e.g. 'dvc_cache' for DVC remotes)")
-	cmd.Flags().BoolVar(&ignoreBudget, "ignore-budget", false, "Skip the pre-upload budget/volume cap check (#629)")
+	cmd.Flags().BoolVar(&ignoreBudget, "ignore-budget", false, "Skip the pre-upload budget/volume cap check, including the refusal when the budget store can't be loaded (#629, #1078)")
 	cmd.Flags().StringArrayVar(&uploadTags, "tag", nil, "Custom tag in key=value format, repeatable (e.g. --tag dvc_cache=true --tag env=prod)")
 
 	// Issue #185: DVC pipeline metadata extraction

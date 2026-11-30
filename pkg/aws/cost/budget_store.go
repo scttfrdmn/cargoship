@@ -41,6 +41,23 @@ func budgetStorePath() (string, error) {
 	return filepath.Join(base, "budgets.json"), nil
 }
 
+// StoreExists reports whether the budget store spec names a store that has been
+// configured or written, so a caller can tell "no budget was ever set" apart from
+// "the budgets can't be read" (#1078). An s3:// spec always counts: the user
+// pointed CargoShip at that store. Otherwise it is the local store file, which
+// counts when it exists or when its presence can't be checked.
+func StoreExists(spec string) bool {
+	if isS3, _, _, err := parseStoreSpec(spec); isS3 || err != nil {
+		return true
+	}
+	path, err := budgetStorePath()
+	if err != nil {
+		return false // no home directory: no local store can exist
+	}
+	_, err = os.Stat(path)
+	return !errors.Is(err, fs.ErrNotExist)
+}
+
 // localStore is the default BudgetStore: a single JSON document on the local
 // filesystem at budgetStorePath, written atomically. Its Token is a content hash
 // of the file a Load read; Save takes a lock file, re-reads, and refuses with

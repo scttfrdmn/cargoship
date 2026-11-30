@@ -7,24 +7,32 @@ import (
 )
 
 // PrunePlan is a garbage-collection plan for one dataset (#521 phase 3): which
-// versions to keep vs prune, whether the oldest kept version must be compacted
-// into a self-contained manifest first, and the object keys that must survive
-// because a kept version's effective view still references them. It is computed
-// purely — no S3 mutation — so the deletion decision can be proven correct (and
+// versions to keep vs prune, which kept versions must be compacted into
+// self-contained manifests first, and the object keys that must survive because
+// a kept version's effective view still references them. It is computed purely
+// — no S3 mutation — so the deletion decision can be proven correct (and
 // previewed with --dry-run) before any object is removed.
 type PrunePlan struct {
-	Keep           []*Manifest     // versions retained (newest-first)
-	Prune          []*Manifest     // versions whose objects/manifest become deletion candidates (newest-first)
-	CompactID      string          // upload ID of the oldest kept version to rewrite self-contained; "" if none needed
+	Keep  []*Manifest // versions retained (newest-first)
+	Prune []*Manifest // versions whose objects/manifest become deletion candidates (newest-first)
+	// CompactIDs are the upload IDs of the kept versions whose parent is pruned,
+	// newest-first. Each must be rewritten self-contained before any pruned
+	// manifest is removed. A linear dataset has at most one; a forked one (two
+	// versions sharing a parent) can have several (#1019).
+	CompactIDs     []string
 	KeepObjectKeys map[string]bool // object keys (resolved, #906) a kept version's effective view references — MUST NOT be deleted
 }
 
 // PlanKeepLast computes a keep-last-N prune plan for the dataset `members` (all
 // versions, any order). It keeps the newest n by version ordinal (HEAD always
-// kept) and prunes the rest. Because the kept versions are contiguous from HEAD,
-// the oldest kept version's chain still walks the pruned ancestors, so it is
-// marked for compaction (rewrite as a self-contained manifest); after that the
-// pruned manifests are removable. KeepObjectKeys is the union of every kept
+// kept) and prunes the rest. Every kept version whose parent is pruned still
+// walks the pruned ancestors, so it is marked for compaction (rewrite as a
+// self-contained manifest); after that the pruned manifests are removable. In a
+// linear dataset that is only the oldest kept version, but a dataset forks when
+// two versions share a parent (overlapping syncs, or two agents under one
+// writer id), and then every branch's oldest kept version needs it: compacting
+// only the oldest overall left the HEAD chained to a deleted manifest (#1019).
+// KeepObjectKeys is the union of every kept
 // version's effective object keys (resolved via fetch) so an object that a
 // pruned version also lists is still protected when a kept version needs it.
 //
@@ -72,10 +80,18 @@ func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFe
 			plan.KeepObjectKeys[key] = true
 		}
 	}
-	// The oldest kept version chains through pruned ancestors → compact it so it
-	// no longer depends on a pruned manifest.
-	if oldestKept := plan.Keep[len(plan.Keep)-1]; oldestKept.PreviousManifestID != "" {
-		plan.CompactID = oldestKept.UploadID
+	// A kept version whose parent is pruned chains through pruned ancestors →
+	// compact it so it no longer depends on a pruned manifest. A kept version
+	// whose parent is kept needs nothing: its chain reaches a compacted or root
+	// version before it reaches a pruned one.
+	pruned := make(map[string]bool, len(plan.Prune))
+	for _, m := range plan.Prune {
+		pruned[m.UploadID] = true
+	}
+	for _, k := range plan.Keep {
+		if k.PreviousManifestID != "" && pruned[k.PreviousManifestID] {
+			plan.CompactIDs = append(plan.CompactIDs, k.UploadID)
+		}
 	}
 	return plan, nil
 }

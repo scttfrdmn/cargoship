@@ -14,6 +14,9 @@ The sync command provides efficient incremental backups by:
 
 First sync uploads everything (like 'upload' command).
 Subsequent syncs only upload changed files, saving time and bandwidth.
+If a previous manifest exists but can't be read (access denied, throttling,
+a corrupt manifest, a broken version chain), sync fails without uploading;
+use --force for a deliberate full re-upload.
 
 Change detection compares SIZE and MODIFICATION TIME against the previous
 manifest. Content is not hashed, so an edit that preserves both size and mtime is
