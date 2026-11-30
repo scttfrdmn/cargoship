@@ -69,6 +69,16 @@ func (m *clMock) GetObject(_ context.Context, _ *s3.GetObjectInput, _ ...func(*s
 	}, nil
 }
 
+// readObject reads the object at key the way a restore does, all of it.
+func readObject(se *SelectiveExtractor, key string) ([]byte, error) {
+	r, done, err := se.objectReader(context.Background(), key, &RestoreStats{})
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	return io.ReadAll(r)
+}
+
 // TestDownloadChunk_RejectsOversizedObject is the CSH-SEC-003 regression: a chunk
 // object whose reported size exceeds the manifest's declared CompressedSize (plus
 // slack) is refused before its bytes are allocated.
@@ -80,7 +90,7 @@ func TestDownloadChunk_RejectsOversizedObject(t *testing.T) {
 	}
 	se := NewSelectiveExtractor(m, &clMock{body: []byte("tiny"), contentLength: &big}, 0)
 
-	_, err := se.downloadChunk(context.Background(), "chunk-0.tar.zst")
+	_, err := readObject(se, "chunk-0.tar.zst")
 	if err == nil || !strings.Contains(err.Error(), "safety limit") {
 		t.Fatalf("oversized object must be refused, got %v", err)
 	}
@@ -97,7 +107,7 @@ func TestDownloadChunk_AllowsDeclaredSize(t *testing.T) {
 	}
 	se := NewSelectiveExtractor(m, &clMock{body: payload, contentLength: &n}, 0)
 
-	got, err := se.downloadChunk(context.Background(), "chunk-0.tar.zst")
+	got, err := readObject(se, "chunk-0.tar.zst")
 	if err != nil {
 		t.Fatalf("declared-size object must be read: %v", err)
 	}
