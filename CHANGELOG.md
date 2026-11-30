@@ -7,6 +7,112 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+The first milestone of the second deep correctness audit (#968). It fixes every critical and
+data-loss finding, the money-spending bugs, and the high-severity security findings. Each fix has a
+regression test that fails without it.
+
+Two key layouts change for new uploads; this release reads both the old and the new form:
+- direct-upload objects move into a `files/` sub-namespace (#1020), which earlier releases still
+  read through the key the manifest records;
+- a bucket-root upload's manifest moves from `/uploads/` to `uploads/` (#1012), which earlier
+  releases do not find.
+
+### Behaviour changes
+- **`delete --force` no longer bypasses safety guards** (#1026). `--yes`/`-y` skips the prompt.
+  `--allow-dependents` and `--allow-unreadable` override the dependents and unreadable-manifest
+  guards explicitly. `--force` is a deprecated alias for `--yes`. A failed listing is always fatal.
+- **`delete` refuses a copied or moved upload** unless `--allow-relocated` is given (#1023). Prune
+  and `balance --execute` refuse relocated data.
+- **`sync` fails on an unreadable previous manifest** (#992) instead of silently re-uploading
+  everything. Use `--force` for a deliberate full sync. Fleet agents fail the cycle (heartbeat not
+  OK) when the chain is broken, and use the manifest cache only when S3 denies access (#1024).
+- **`restore`/`browse` exit 75 (EX_TEMPFAIL) while chunks are still in Glacier** (#979). `--json`
+  prints a `pending` status.
+- **Restored files keep their archived permissions** (#974). `--overwrite` no longer turns a 0600
+  file into 0644.
+- **File names that aren't valid UTF-8 are refused** (#1003). They are named on stderr and the run
+  fails. Lossless storage is tracked in #1049.
+- **No hidden $1000/month budget** (#988). With no budget configured, uploads are never refused, and
+  a 0 limit means unlimited (#1030). A budget store that exists but can't be read stops `upload` and
+  `ghostship run` (#1078). Use `--ignore-budget` to override.
+- **Lifecycle templates never archive manifests** (#993), and they apply to your `--prefix`. They
+  tier only objects tagged `cargoship-object=chunk`. **Tagging is opt-in:** upload with
+  `--tag-chunks` (or `tag_chunks: true` in a fleet config, which needs `s3:PutObjectTagging`), and
+  run `cargoship lifecycle tag-existing` once for data uploaded before this release (#1077).
+- **`--encrypt-manifest` never uses direct upload** (#1037): small encrypted uploads are chunked, so
+  object keys don't reveal file names. Combining it with `--direct-upload` is a usage error.
+- **Manifest objects are stored with SSE-KMS under `--kms-key-id`** (#1016). Reading them needs
+  `kms:Decrypt` on that key.
+- **`upload --incremental` requires `--prev-manifest`** (#1002), and with no changes it uploads
+  nothing.
+- **`s3://b/p/` and `s3://b/p` are the same location** (#1012).
+
+### Fixed: data loss and unrestorable archives
+- **A scanner error wrote the final manifest; cleanup then deleted its chunks** (#999). A later sync
+  then treated those files as backed up.
+- **The scanner could lose a walk error** (exit 0 with files missing), or panic (#1005, #1006). It
+  now tolerates what the delta scan tolerates: excluded unreadable dirs, files deleted mid-walk
+  (#1007).
+- **A failed resume deleted the partial manifest** recording earlier runs' chunks (#1009).
+  `cargoship resume` now rebuilds every upload setting, including per-file checksums and exclude
+  patterns (#1011).
+- **Direct upload:** a source file named `manifest.json.gz` was overwritten by the manifest (#1020).
+  The recorded checksum could disagree with the stored bytes (#1015).
+- **Restore:**
+  - `--enable-dedup` duplicates from chunked uploads failed to restore (#970).
+  - Chains rooted in v0.16–v0.23 failed after a newer version was added (#971); prune compaction now
+    records real chunk sizes for them.
+  - Chains mixing chunked and direct uploads failed (#1106).
+  - Archives synced to a trailing-slash prefix were never restorable (#1105).
+- **Prune and delete:**
+  - Prune lost a forked dataset's HEAD (#1019).
+  - Prune deleted a kept file named `manifest.json` (#1021).
+  - An aborted prune plus a `delete` stranded later versions (#1022).
+  - Delete destroyed the original when deleting a relocated copy (#1023).
+  - Delete didn't re-check dependents after the prompt (#1025).
+  - Delete and prune left a slashed-prefix upload's `p//uploads` chunks behind (#1117).
+- **Bucket-root and trailing-slash prefixes made manifests invisible** (#1012). Every sync was then
+  a full re-upload, and the delete guard failed open.
+- **Windows:**
+  - The sync delta mixed `\` and `/` paths, causing full re-uploads, and `--track-deletes` dropped
+    subdirectory files (#1004).
+  - NTFS 100 ns timestamps read as changes.
+- **A deletion-only `--track-deletes` cycle recorded nothing** (#1018).
+
+### Fixed: cost
+- **`--storage-class` was ignored on the default transporter path:** chunks were stored and billed
+  as STANDARD (#1000). See the release notes for a recipe to re-class existing objects.
+  `--auto-tier` now applies its tiers on the chunked paths (#1014, partial).
+- **`restore --dry-run` and `--max-restore-cost` still requested Glacier retrievals** (#973).
+
+### Fixed: security
+- **Under `--encrypt-manifest`:**
+  - `--dvc-auto` wrote a plaintext manifest beside the encrypted one (#1001).
+  - Direct upload exposed file names in object keys and metadata (#1037).
+- **Partial and final manifest objects** weren't SSE-KMS under `--kms-key-id` (#1016). Neither was
+  prune's backup copy (#1086).
+- **Alert errors printed webhook and Slack URLs** (#1041). A failed alert also started the 24-hour
+  cooldown.
+- **The archiver's parallel path bypassed source containment** and hung on FIFOs (#1010).
+
+### Fixed: other
+- **Budget store:**
+  - Concurrent saves lost each other's budgets and spend (#1031).
+  - An unparseable store was silently wiped.
+  - Windows sharing errors broke saves.
+- **Others:**
+  - `browse` restored twice, from the wrong bucket (#972).
+  - `download`, `shell` and `dvc` read only a version's delta (#975).
+  - `verify --deep` and restore of a copied archive read the original (#1032).
+  - Tar member sizes are now checked before allocation (#985).
+  - Long file names (over ~219 bytes) failed to restore (#977).
+  - The partial-manifest save raced the uploaders (#1008).
+
+### Testing
+- **Tests no longer touch your real home directory or AWS profile** (#1048): `internal/testenv`
+  isolates every test binary, and a CI guard enforces it.
+- **Magika tests skip under `-short`.**
+
 ## [0.43.1] - 2026-11-26
 
 Identical code to v0.43.0, released so that the current version carries a passing real-AWS
