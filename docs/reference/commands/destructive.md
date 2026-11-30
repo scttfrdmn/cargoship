@@ -2,13 +2,21 @@
 
 ::: danger These commands permanently remove data from S3
 `delete` and `scuttle` cannot be undone. Always run with `--dry-run` first to
-preview exactly what will be removed. `--force` skips confirmation — reserve it
-for automation you trust, and prefer reviewing a `--dry-run` in the same script
-before the real run.
+preview exactly what will be removed. `delete --yes` and `scuttle --force` skip
+confirmation — reserve them for automation you trust, and prefer reviewing a
+`--dry-run` in the same script before the real run.
 :::
 
 - **`delete`** removes a **single upload** (by upload ID). Scoped — it won't touch
-  other uploads in the same bucket.
+  other uploads in the same bucket. It refuses to delete an upload that is still
+  needed — one a newer version chains through, or whose objects another upload
+  names — and checks again after the confirmation prompt. `--yes` skips only the
+  prompt; `--allow-dependents` overrides that refusal, and makes those uploads
+  unrestorable. It also refuses when a manifest under the prefix can't be read
+  (`--allow-unreadable` overrides), when the uploads can't be listed at all (no
+  override), and when the upload was copied or moved from another prefix
+  (`--allow-relocated` deletes only the copy). `--force` is a deprecated alias
+  for `--yes`.
 - **`scuttle`** removes **all** CargoShip data under a bucket/prefix. It requires
   triple confirmation and is intended for tearing down an entire archive location.
 
