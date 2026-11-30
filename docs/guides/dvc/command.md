@@ -37,8 +37,13 @@ cargoship dvc status ./data s3://my-bucket/dataset/uploads/20260721-a1b2c3 --sta
 ```
 
 Reports which local files are unchanged, modified, or missing relative to the
-archived manifest. `--stage` filters the comparison to files from one DVC stage;
-`--json` and `--region` behave as above.
+archived manifest. The local path stands for the directory that was uploaded:
+each file is looked up at its path relative to the upload's source, the same
+layout `dvc export` writes. A file is compared by its MD5. When the manifest
+records none for it (an upload made with `--no-file-checksums`), a file that is
+present reports `cannot compare (no checksum)` rather than `unchanged`.
+`--stage` filters the comparison to files from one DVC stage; `--json` and
+`--region` behave as above.
 
 ### `dvc export` — regenerate `.dvc` sidecar files
 
