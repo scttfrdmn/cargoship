@@ -559,7 +559,7 @@ Examples:
 			if incrementalMode {
 				plan, err := planIncremental(ctx, prevManifest, absPath, func(fctx context.Context, id string) (*manifest.Manifest, error) {
 					return manifest.DownloadFromS3(fctx, s3Client, bucket, prefix, id)
-				})
+				}, prevManifestLocated(s3Client, bucket, prefix))
 				if err != nil {
 					return err
 				}
@@ -1193,10 +1193,15 @@ type incrementalPlan struct {
 // with a partial change list, which silently missed every change after the
 // error (#1002). The new version joins the predecessor's dataset (#521); fetch
 // reads chain members for a legacy predecessor with no recorded dataset ID.
-func planIncremental(ctx context.Context, prevManifestPath, absPath string, fetch manifest.ChainFetcher) (*incrementalPlan, error) {
+// located checks that the predecessor is one the destination holds (#1087).
+func planIncremental(ctx context.Context, prevManifestPath, absPath string, fetch manifest.ChainFetcher,
+	located func(context.Context, *manifest.Manifest) error) (*incrementalPlan, error) {
 	prev, err := manifest.LoadManifestFromFile(prevManifestPath)
 	if err != nil {
 		return nil, fmt.Errorf("load previous manifest: %w", err)
+	}
+	if err := located(ctx, prev); err != nil {
+		return nil, err
 	}
 	sc, err := pipeline.NewIncrementalScanner(prev, "")
 	if err != nil {
@@ -1214,6 +1219,62 @@ func planIncremental(ctx context.Context, prevManifestPath, absPath string, fetc
 		versionOrdinal: ordinal,
 		stats:          sc.Stats(),
 	}, nil
+}
+
+// prevManifestLocated returns the check that --prev-manifest's upload is in the
+// destination (#1087). The new version chains to it, and restore fetches the
+// chain from the destination, so a parent from another bucket or prefix is one
+// restore can't find. The check looks for the upload's manifest in the
+// destination rather than comparing the bucket and prefix the manifest records,
+// so an archive that was copied or moved there (#1023) still chains.
+//
+// When the destination can't be checked (a write-only role has no
+// s3:GetObject, so HEAD is denied), the recorded location decides: the
+// destination's own manifest continues, with a warning, and any other is
+// refused.
+func prevManifestLocated(s3Client *s3.Client, bucket, prefix string) func(context.Context, *manifest.Manifest) error {
+	return func(ctx context.Context, prev *manifest.Manifest) error {
+		found, err := uploadManifestExists(ctx, s3Client, bucket, prefix, prev.UploadID)
+		if found {
+			return nil
+		}
+		written := fmt.Sprintf("s3://%s/%s", prev.Bucket, manifest.NormalizePrefix(prev.Prefix))
+		if err != nil {
+			if prev.Bucket == bucket && manifest.NormalizePrefix(prev.Prefix) == prefix {
+				fmt.Fprintf(os.Stderr, "⚠️  could not check that the --prev-manifest upload %s is in s3://%s/%s (%v); "+
+					"its manifest was written there, so continuing\n", prev.UploadID, bucket, prefix, err)
+				return nil
+			}
+			return fmt.Errorf("%w: --prev-manifest is upload %s, written to %s, not this upload's destination s3://%s/%s, "+
+				"and the destination could not be checked for it (%w). The new version would chain to a parent restore may not "+
+				"fetch from the destination; pass the manifest of an upload in the destination", ErrUsage,
+				prev.UploadID, written, bucket, prefix, err)
+		}
+		return fmt.Errorf("%w: --prev-manifest is upload %s (written to %s), and s3://%s/%s holds no manifest for it. "+
+			"The new version would chain to a parent restore can't fetch from the destination; "+
+			"pass the manifest of an upload in the destination", ErrUsage,
+			prev.UploadID, written, bucket, prefix)
+	}
+}
+
+// uploadManifestExists reports whether upload uploadID has a final manifest,
+// plaintext or encrypted, under bucket/prefix at either key layout (#1012).
+func uploadManifestExists(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID string) (bool, error) {
+	names := []string{manifest.ManifestFileNameGZ, manifest.EncryptedManifestFileNameGZ,
+		manifest.ManifestFileName, manifest.EncryptedManifestFileName}
+	for _, base := range manifest.UploadsPrefixes(prefix) {
+		for _, name := range names {
+			key := base + uploadID + "/" + name
+			_, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &bucket, Key: &key})
+			if err == nil {
+				return true, nil
+			}
+			if !manifest.IsNotFound(err) {
+				return false, fmt.Errorf("head s3://%s/%s: %w", bucket, key, err)
+			}
+		}
+	}
+	return false, nil
 }
 
 // recordUploadCost records a completed upload's cost against its project budget
