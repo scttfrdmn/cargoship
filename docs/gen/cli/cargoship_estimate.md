@@ -9,9 +9,19 @@ Estimate the cost of archiving data to AWS S3.
 This command analyzes the specified directory and provides detailed cost estimates
 for different storage classes, including storage, transfer, and request costs.
 
+The headline totals are priced in --storage-class (default STANDARD, upload's
+default); the table beside them prices the same data in every class. Sizes are
+the uncompressed size of the files: compression is not modelled, so the stored
+size, and the bill, is usually lower.
+
+--storage-class takes STANDARD, STANDARD_IA, ONEZONE_IA, INTELLIGENT_TIERING,
+GLACIER_IR, GLACIER or DEEP_ARCHIVE, in any case, with "-" for "_"
+(deep-archive). Any other class is a usage error.
+
 Examples:
   cargoship estimate ./research-data
   cargoship estimate /data --storage-class glacier --format json
+  cargoship estimate /data --storage-class deep-archive
   cargoship estimate . --show-recommendations --region us-west-2
 
 ```
@@ -31,7 +41,7 @@ cargoship estimate [path] [flags]
       --show-parallel              Show parallel upload optimization recommendations (default true)
       --show-recommendations       Show cost optimization recommendations (default true)
       --show-upload-optimization   Show intelligent upload sizing recommendations (default true)
-  -s, --storage-class string       Target storage class for estimation
+  -s, --storage-class string       Storage class the headline totals are priced in (STANDARD, STANDARD_IA, ONEZONE_IA, INTELLIGENT_TIERING, GLACIER_IR, GLACIER, DEEP_ARCHIVE) (default "STANDARD")
 ```
 
 ### Options inherited from parent commands

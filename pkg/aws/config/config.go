@@ -234,6 +234,7 @@ const (
 	StorageClassOneZoneIA          StorageClass = "ONEZONE_IA"
 	StorageClassIntelligentTiering StorageClass = "INTELLIGENT_TIERING"
 	StorageClassGlacier            StorageClass = "GLACIER"
+	StorageClassGlacierIR          StorageClass = "GLACIER_IR" // Glacier Instant Retrieval: no restore step (#995)
 	StorageClassDeepArchive        StorageClass = "DEEP_ARCHIVE"
 )
 

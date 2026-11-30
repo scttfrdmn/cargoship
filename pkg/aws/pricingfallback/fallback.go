@@ -13,6 +13,7 @@
 package pricingfallback
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
@@ -33,6 +34,10 @@ func StoragePrice(storageClass config.StorageClass) float64 {
 		// 0.0225 across the former stacks — #237.)
 		return 0.0225
 	case config.StorageClassGlacier:
+		return 0.004
+	case config.StorageClassGlacierIR:
+		// Glacier Instant Retrieval (#995). Unmodelled, it fell to the STANDARD
+		// default below, about 5.75x too high.
 		return 0.004
 	case config.StorageClassDeepArchive:
 		return 0.00099
@@ -77,6 +82,8 @@ func PutRequestPrice(storageClass config.StorageClass) float64 {
 		return 0.005
 	case config.StorageClassGlacier:
 		return 0.03
+	case config.StorageClassGlacierIR:
+		return 0.02
 	case config.StorageClassDeepArchive:
 		return 0.05
 	default:
@@ -107,12 +114,37 @@ func PutRequestPriceTable() map[config.StorageClass]float64 {
 	return m
 }
 
+// Classes returns every storage class the table models, from STANDARD down to
+// DEEP_ARCHIVE. A class outside this list is priced at the STANDARD default, so a
+// caller pricing a user-named class should refuse it rather than estimate it
+// (see ParseStorageClass).
+func Classes() []config.StorageClass { return allClasses() }
+
+// ParseStorageClass returns the modelled class a user's spelling names. It is
+// case-insensitive and accepts "-" for "_" (deep-archive is DEEP_ARCHIVE). A
+// class the table doesn't model is an error: pricing it would silently use the
+// STANDARD default (#995).
+func ParseStorageClass(name string) (config.StorageClass, error) {
+	want := config.StorageClass(strings.ReplaceAll(strings.ToUpper(strings.TrimSpace(name)), "-", "_"))
+	for _, c := range allClasses() {
+		if c == want {
+			return c, nil
+		}
+	}
+	names := make([]string, 0, len(allClasses()))
+	for _, c := range allClasses() {
+		names = append(names, string(c))
+	}
+	return "", fmt.Errorf("unknown storage class %q (one of: %s)", name, strings.Join(names, ", "))
+}
+
 func allClasses() []config.StorageClass {
 	return []config.StorageClass{
 		config.StorageClassStandard,
 		config.StorageClassStandardIA,
 		config.StorageClassOneZoneIA,
 		config.StorageClassIntelligentTiering,
+		config.StorageClassGlacierIR,
 		config.StorageClassGlacier,
 		config.StorageClassDeepArchive,
 	}

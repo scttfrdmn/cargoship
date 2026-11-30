@@ -16,6 +16,7 @@ func TestStoragePrice(t *testing.T) {
 		config.StorageClassOneZoneIA:          0.01,
 		config.StorageClassIntelligentTiering: 0.0225, // reconciled from 0.023 (#237)
 		config.StorageClassGlacier:            0.004,
+		config.StorageClassGlacierIR:          0.004, // #995: was the STANDARD default
 		config.StorageClassDeepArchive:        0.00099,
 	}
 	for sc, want := range cases {
@@ -43,6 +44,7 @@ func TestRequestPrice(t *testing.T) {
 		{"PUT", config.StorageClassOneZoneIA}:          0.01,
 		{"PUT", config.StorageClassIntelligentTiering}: 0.005,
 		{"PUT", config.StorageClassGlacier}:            0.03,
+		{"PUT", config.StorageClassGlacierIR}:          0.02, // #995
 		{"PUT", config.StorageClassDeepArchive}:        0.05,
 		{"COPY", config.StorageClassGlacier}:           0.03, // COPY/POST/LIST share the PUT tier
 		{"LIST", config.StorageClassDeepArchive}:       0.05,
@@ -81,5 +83,35 @@ func TestTables(t *testing.T) {
 	}
 	if len(st) != len(allClasses()) || len(rt) != len(allClasses()) {
 		t.Errorf("tables incomplete: storage=%d request=%d want=%d", len(st), len(rt), len(allClasses()))
+	}
+}
+
+// TestParseStorageClass pins #995: estimate upper-cased --storage-class, so
+// "deep-archive" became DEEP-ARCHIVE and matched nothing, and any unknown class
+// was priced at the STANDARD default.
+func TestParseStorageClass(t *testing.T) {
+	ok := map[string]config.StorageClass{
+		"STANDARD":            config.StorageClassStandard,
+		"standard-ia":         config.StorageClassStandardIA,
+		" onezone_ia ":        config.StorageClassOneZoneIA,
+		"Intelligent-Tiering": config.StorageClassIntelligentTiering,
+		"glacier_ir":          config.StorageClassGlacierIR,
+		"glacier-ir":          config.StorageClassGlacierIR,
+		"GLACIER":             config.StorageClassGlacier,
+		"deep-archive":        config.StorageClassDeepArchive,
+	}
+	for in, want := range ok {
+		got, err := ParseStorageClass(in)
+		if err != nil || got != want {
+			t.Errorf("ParseStorageClass(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "BOGUS", "REDUCED_REDUNDANCY", "EXPRESS_ONEZONE", "glacier flexible"} {
+		if got, err := ParseStorageClass(in); err == nil {
+			t.Errorf("ParseStorageClass(%q) = %q, want an error", in, got)
+		}
+	}
+	if len(Classes()) != 7 {
+		t.Errorf("Classes() = %v, want the 7 modelled classes", Classes())
 	}
 }
