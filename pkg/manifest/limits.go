@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"errors"
 	"fmt"
 	"io"
 )
@@ -85,4 +86,60 @@ func checkContentLength(contentLength *int64, limit int64, what string) error {
 			what, *contentLength, limit)
 	}
 	return nil
+}
+
+// manifestLimits are the bounds a manifest must fit for a reader to accept it.
+type manifestLimits struct {
+	files, chunks          int
+	jsonBytes, objectBytes int64
+}
+
+// writeLimits is what a manifest is checked against before it is written
+// (#1035): the readers' limits above, so an upload never stores a manifest that
+// restore, verify and info then refuse. Tests in this package lower it; nothing
+// else changes it.
+var writeLimits = manifestLimits{
+	files:       MaxManifestFiles,
+	chunks:      MaxManifestChunks,
+	jsonBytes:   MaxManifestJSONBytes,
+	objectBytes: MaxManifestObjectBytes,
+}
+
+// ErrManifestOverLimit marks a manifest that was not written because a reader
+// would reject it (#1035).
+var ErrManifestOverLimit = errors.New("manifest exceeds the readers' safety limits")
+
+// checkWriteCounts refuses to write a manifest of upload uploadID with more
+// files or chunks than a reader accepts (#1035). what names the manifest.
+func checkWriteCounts(what, uploadID string, files, chunks int) error {
+	if files > writeLimits.files {
+		return overLimit(what, uploadID, fmt.Sprintf("it lists %d files", files), int64(writeLimits.files))
+	}
+	if chunks > writeLimits.chunks {
+		return overLimit(what, uploadID, fmt.Sprintf("it lists %d chunks", chunks), int64(writeLimits.chunks))
+	}
+	return nil
+}
+
+// checkWriteJSON refuses manifest JSON, or the JSON wrapper of an encrypted
+// manifest, larger than a reader decompresses (#1035).
+func checkWriteJSON(what, uploadID string, n int) error {
+	if int64(n) > writeLimits.jsonBytes {
+		return overLimit(what, uploadID, fmt.Sprintf("its JSON is %d bytes", n), writeLimits.jsonBytes)
+	}
+	return nil
+}
+
+// checkWriteObject refuses a manifest object larger than a reader downloads
+// (#1035).
+func checkWriteObject(what, uploadID string, n int) error {
+	if int64(n) > writeLimits.objectBytes {
+		return overLimit(what, uploadID, fmt.Sprintf("the object is %d bytes", n), writeLimits.objectBytes)
+	}
+	return nil
+}
+
+func overLimit(what, uploadID, measured string, limit int64) error {
+	return fmt.Errorf("%w: not writing the %s of upload %s: %s, over the limit of %d, so restore, verify and info would reject it",
+		ErrManifestOverLimit, what, uploadID, measured, limit)
 }
