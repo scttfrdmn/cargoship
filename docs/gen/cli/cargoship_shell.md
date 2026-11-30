@@ -34,7 +34,7 @@ cargoship shell [S3_URL] [flags]
 ```
       --cache-gb int    LRU chunk cache size in GB (default 10)
   -h, --help            help for shell
-  -r, --region string   AWS region (default "us-east-1")
+  -r, --region string   AWS region (default: AWS_REGION / profile, else the bucket's region)
 ```
 
 ### Options inherited from parent commands

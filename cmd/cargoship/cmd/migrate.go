@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/dustin/go-humanize"
 	"github.com/scttfrdmn/cargoship/pkg/migration"
@@ -62,21 +61,24 @@ Examples:
 			sourceArchive := args[0]
 			destination := args[1]
 
-			// Load AWS configuration
+			// Load AWS configuration (#986: --region, else AWS_REGION / the
+			// profile, else the destination bucket's region). A malformed
+			// destination is reported by the migrator.
 			ctx := context.Background()
-			cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
+			destBucket, _, _ := parseS3URL(destination)
+			cfg, err := loadAWSConfig(ctx, region, destBucket)
 			if err != nil {
 				return fmt.Errorf("failed to load AWS config: %w", err)
 			}
 
 			// Create S3 client
-			s3Client := s3.NewFromConfig(cfg)
+			s3Client := newS3Client(cfg)
 
 			// Create migration request
 			req := &migration.MigrateRequest{
 				SourceArchive:  sourceArchive,
 				Destination:    destination,
-				Region:         region,
+				Region:         cfg.Region,
 				TempDir:        tempDir,
 				KeepTemp:       keepTemp,
 				DeleteOriginal: deleteOriginal,
@@ -157,7 +159,7 @@ Examples:
 	}
 
 	// Flags
-	cmd.Flags().StringVarP(&region, "region", "r", "us-west-2", "AWS region")
+	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().StringVar(&tempDir, "temp-dir", "", "Temporary directory for extraction (default: OS temp)")
 	cmd.Flags().BoolVar(&keepTemp, "keep-temp", false, "Keep temporary files after migration")
 	cmd.Flags().BoolVar(&deleteOriginal, "delete-original", false, "Delete original archive after successful migration")

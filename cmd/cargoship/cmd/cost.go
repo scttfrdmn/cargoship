@@ -11,9 +11,6 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/service/kms"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/spf13/cobra"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
@@ -70,7 +67,7 @@ Examples:
 	}
 
 	// Global flags
-	cmd.PersistentFlags().StringVarP(&region, "region", "r", "us-west-2", "AWS region")
+	cmd.PersistentFlags().StringVarP(&region, "region", "r", "", "AWS region (default: AWS_REGION / profile, else us-east-1; cost upload: else the bucket's region)")
 	cmd.PersistentFlags().BoolVar(&jsonOutput, "json", false, "Output as JSON")
 
 	// Estimate subcommand
@@ -95,7 +92,7 @@ Examples:
   cargoship cost estimate --size 1TB --region eu-west-1
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runCostEstimate(cmd.Context(), region, size, storageClass, operation, jsonOutput)
+			return runCostEstimate(cmd.Context(), resolveRegion(cmd.Context(), region), size, storageClass, operation, jsonOutput)
 		},
 	}
 	estimateCmd.Flags().StringVar(&size, "size", "", "Data size (e.g., 100GB, 500MB, 1TB) (required)")
@@ -177,7 +174,7 @@ Examples:
   cargoship cost pricing --json
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runPricing(cmd.Context(), region, jsonOutput)
+			return runPricing(cmd.Context(), resolveRegion(cmd.Context(), region), jsonOutput)
 		},
 	}
 
@@ -215,9 +212,9 @@ Examples:
 			formatFlag, _ := cmd.Flags().GetString("format")
 
 			if formatFlag == "compliance" || budgetFlag != "" {
-				return runComplianceReport(cmd.Context(), region, budgetFlag, grantFlag, agencyFlag, outputFile, jsonOutput || !textFlag)
+				return runComplianceReport(cmd.Context(), resolveRegion(cmd.Context(), region), budgetFlag, grantFlag, agencyFlag, outputFile, jsonOutput || !textFlag)
 			}
-			return runReport(cmd.Context(), region, period, outputFile, jsonOutput)
+			return runReport(cmd.Context(), resolveRegion(cmd.Context(), region), period, outputFile, jsonOutput)
 		},
 	}
 	reportCmd.Flags().StringVar(&period, "period", "month", "Report period (today, week, month, last_month)")
@@ -245,7 +242,7 @@ Examples:
   cargoship cost projects --json
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runProjectsList(cmd.Context(), region, jsonOutput)
+			return runProjectsList(cmd.Context(), resolveRegion(cmd.Context(), region), jsonOutput)
 		},
 	}
 
@@ -274,7 +271,7 @@ Examples:
 `,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runProjectSummary(cmd.Context(), region, args[0], period, jsonOutput)
+			return runProjectSummary(cmd.Context(), resolveRegion(cmd.Context(), region), args[0], period, jsonOutput)
 		},
 	}
 	projectCmd.Flags().StringVar(&period, "period", "all", "Report period (all, today, week, month, last_month)")
@@ -318,7 +315,7 @@ Examples:
 			}
 			model, _ := cmd.Flags().GetString("model")
 			days, _ := cmd.Flags().GetInt("days")
-			return runForecast(cmd.Context(), region, projectID, model, days, jsonOutput)
+			return runForecast(cmd.Context(), resolveRegion(cmd.Context(), region), projectID, model, days, jsonOutput)
 		},
 	}
 	forecastCmd.Flags().String("model", "linear", "Forecasting model (linear, exponential, moving_average, ensemble)")
@@ -358,7 +355,7 @@ Examples:
 				projectID = args[0]
 			}
 			days, _ := cmd.Flags().GetInt("days")
-			return runBurnrate(cmd.Context(), region, projectID, days, jsonOutput)
+			return runBurnrate(cmd.Context(), resolveRegion(cmd.Context(), region), projectID, days, jsonOutput)
 		},
 	}
 	burnrateCmd.Flags().Int("days", 90, "Number of days of historical data to analyze (7-365)")
@@ -404,7 +401,7 @@ Examples:
 			if budget <= 0 {
 				return fmt.Errorf("--budget is required and must be > 0")
 			}
-			return runExhaustion(cmd.Context(), region, projectID, budget, spent, jsonOutput)
+			return runExhaustion(cmd.Context(), resolveRegion(cmd.Context(), region), projectID, budget, spent, jsonOutput)
 		},
 	}
 	exhaustionCmd.Flags().Float64("budget", 0, "Total budget amount (required)")
@@ -452,7 +449,7 @@ Examples:
 				return fmt.Errorf("invalid storage class: %w", err)
 			}
 
-			return runBenchmarkCompare(cmd.Context(), region, tool, sizeGB, fileCount,
+			return runBenchmarkCompare(cmd.Context(), resolveRegion(cmd.Context(), region), tool, sizeGB, fileCount,
 				compressionRatio, dedupRatio, storageClass, showChart)
 		},
 	}
@@ -493,7 +490,7 @@ Examples:
 				return fmt.Errorf("--by-dvc-stage and --git-commit are mutually exclusive")
 			}
 
-			return runCostSummary(cmd.Context(), region, dvcStageFlag, gitCommitFlag, jsonOutput)
+			return runCostSummary(cmd.Context(), resolveRegion(cmd.Context(), region), dvcStageFlag, gitCommitFlag, jsonOutput)
 		},
 	}
 	summaryCmd.Flags().String("by-dvc-stage", "", "Aggregate costs for this DVC pipeline stage")
@@ -812,13 +809,13 @@ func parseStorageClass(class string) (cargoconfig.StorageClass, error) {
 
 func runCostUpload(ctx context.Context, region, bucket, prefix, uploadID string, showSavings, jsonOutput bool) error {
 	// Download manifest from S3
-	awsCfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
+	awsCfg, err := loadAWSConfig(ctx, region, bucket)
 	if err != nil {
 		return fmt.Errorf("failed to load AWS config: %w", err)
 	}
 
-	s3Client := s3.NewFromConfig(awsCfg)
-	kmsClient := kms.NewFromConfig(awsCfg)
+	s3Client := newS3Client(awsCfg)
+	kmsClient := newKMSClient(awsCfg, s3Client, bucket)
 
 	// Download manifest (decryption-aware: handles --encrypt-manifest uploads, #479).
 	m, err := manifest.DownloadFromS3WithDecryption(ctx, s3Client, kmsClient, bucket, prefix, uploadID)
@@ -1373,8 +1370,8 @@ func runExhaustion(ctx context.Context, region, projectID string, budget, spent 
 
 // loadCostManagerWithRegion loads cost manager with specific region
 func loadCostManagerWithRegion(ctx context.Context, region string) (*cost.Manager, error) {
-	// Load AWS config with region
-	awsCfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
+	// Load AWS config with region (#986: "" = AWS_REGION / the profile)
+	awsCfg, err := loadAWSConfig(ctx, region, "")
 	if err != nil {
 		return nil, fmt.Errorf("failed to load AWS config: %w", err)
 	}

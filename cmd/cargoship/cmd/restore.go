@@ -8,12 +8,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	s3pkg "github.com/scttfrdmn/cargoship/pkg/aws/s3"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/restore"
@@ -110,13 +110,13 @@ Examples:
 				return fmt.Errorf("--all cannot be combined with --hash/--file/--git-commit/--dvc-stage")
 			}
 
-			cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
+			cfg, err := loadAWSConfig(ctx, region, bucket)
 			if err != nil {
 				return fmt.Errorf("failed to load AWS config: %w", err)
 			}
 
-			s3Client := s3.NewFromConfig(cfg)
-			kmsClient := kms.NewFromConfig(cfg)
+			s3Client := newS3Client(cfg)
+			kmsClient := newKMSClient(cfg, s3Client, bucket)
 
 			// #521: version-aware restore. With --dataset-id the S3_URL is a
 			// bucket/prefix (not a specific /uploads/<id>); resolve the requested
@@ -280,7 +280,7 @@ Examples:
 						}
 						// The keys where the pre-flight found the chunks, so
 						// `restore jobs check` looks there too (#1105).
-						job, jobErr := jobStore.NewJob(s3URL, outputDir, region,
+						job, jobErr := jobStore.NewJob(s3URL, outputDir, cargoconfig.ClientBucketRegion(s3Client, bucket),
 							string(restoreTier), restoreDays, bucket, report.Keys(), sel,
 							report.EstimatedCostUSD)
 						if jobErr == nil {
@@ -381,7 +381,7 @@ Examples:
 	cmd.Flags().StringVar(&gitCommit, "git-commit", "", "Restore all files from this git commit SHA")
 	cmd.Flags().StringVar(&dvcStage, "dvc-stage", "", "Restore all files produced by this DVC pipeline stage")
 	cmd.Flags().BoolVar(&all, "all", false, "Restore every file recorded in the upload's manifest (disaster recovery); cannot be combined with --hash/--file/--git-commit/--dvc-stage")
-	cmd.Flags().StringVarP(&region, "region", "r", "us-east-1", "AWS region")
+	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, "LRU chunk cache size in GB (0 = default 10 GB)")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Output restore statistics as JSON")
 	cmd.Flags().StringVar(&tier, "tier", "", "Glacier retrieval tier: expedited, standard (default), bulk")

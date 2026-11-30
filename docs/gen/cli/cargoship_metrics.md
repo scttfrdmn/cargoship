@@ -25,7 +25,7 @@ cargoship metrics [flags]
 ```
   -h, --help               help for metrics
       --namespace string   CloudWatch namespace for metrics (default "CargoShip/Test")
-      --region string      AWS region for CloudWatch (default "us-west-2")
+      --region string      AWS region for CloudWatch (default: AWS_REGION / profile, else us-east-1)
       --test               Send test metrics to CloudWatch
 ```
 

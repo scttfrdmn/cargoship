@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -268,6 +267,12 @@ Examples:
 			httpConfig.OnCongestionError = func(err error) {
 				fmt.Fprintf(os.Stderr, "⚠️  %v\n", err)
 			}
+			// #986: --region, else AWS_REGION / the profile, else the bucket's region.
+			awsCfg, err := loadAWSConfig(ctx, region, bucket)
+			if err != nil {
+				return fmt.Errorf("failed to load AWS config: %w", err)
+			}
+			region = awsCfg.Region
 			s3Client, err := cargoconfig.GetOrCreateS3Client(ctx, bucket, region, "", httpConfig)
 			if err != nil {
 				return fmt.Errorf("failed to create S3 client: %w", err)
@@ -280,6 +285,9 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("bucket %s is not accessible: %w", bucket, err)
 			}
+			// #986: a configured region that isn't the bucket's was corrected by
+			// that request; the manifest, KMS and cost records use the bucket's.
+			region = cargoconfig.ClientBucketRegion(s3Client, bucket)
 
 			// Optional access-control posture preflight (#529): report whether
 			// the target bucket is exposed before writing to it, and (with
@@ -474,12 +482,8 @@ Examples:
 			// Create KMS client if encryption is enabled (Issue #163)
 			var kmsClient *kms.Client
 			if encryptManifest && kmsKeyID != "" {
-				// Use same config as S3 client for consistency
-				cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(region))
-				if err != nil {
-					return fmt.Errorf("failed to load AWS config for KMS: %w", err)
-				}
-				kmsClient = kms.NewFromConfig(cfg)
+				// In the bucket's region, with the S3 client (#986).
+				kmsClient = newKMSClient(awsCfg, s3Client, bucket)
 			}
 
 			// Issue #32: Build TierSelector if --auto-tier is enabled
@@ -984,7 +988,7 @@ Examples:
 	// one that disagrees with DESTINATION is a usage error.
 	cmd.Flags().StringP("bucket", "b", "", "Deprecated: give the bucket in DESTINATION (s3://bucket/prefix)")
 	_ = cmd.Flags().MarkDeprecated("bucket", "give the bucket in DESTINATION (s3://bucket/prefix)")
-	cmd.Flags().StringVarP(&region, "region", "r", "us-west-2", "AWS region")
+	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().StringVar(&storageClass, "storage-class", "STANDARD", "S3 storage class (STANDARD, INTELLIGENT_TIERING, GLACIER, etc.)")
 	cmd.Flags().Bool("tag-chunks", false, tagChunksFlagHelp) // #1077: opt-in
 

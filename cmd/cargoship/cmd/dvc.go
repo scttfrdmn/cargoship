@@ -9,9 +9,6 @@ import (
 	"sort"
 	"strings"
 
-	awsconfig "github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/service/kms"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/spf13/cobra"
 
 	"github.com/scttfrdmn/cargoship/pkg/archivefs"
@@ -87,7 +84,7 @@ func newDVCStagesCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&region, "region", "us-east-1", "AWS region")
+	cmd.Flags().StringVar(&region, "region", "", regionFlagUsage)
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Output as JSON")
 	return cmd
 }
@@ -155,7 +152,7 @@ func newDVCStatusCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&region, "region", "us-east-1", "AWS region")
+	cmd.Flags().StringVar(&region, "region", "", regionFlagUsage)
 	cmd.Flags().StringVar(&stageFilter, "stage", "", "Filter to files from a specific DVC stage")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Output as JSON")
 	return cmd
@@ -210,7 +207,7 @@ func newDVCExportCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&region, "region", "us-east-1", "AWS region")
+	cmd.Flags().StringVar(&region, "region", "", regionFlagUsage)
 	cmd.Flags().StringVar(&cacheDir, "cache-dir", ".dvc/cache", "Local DVC cache directory (recorded in manifest)")
 	cmd.Flags().StringVar(&outputDir, "output-dir", "", "Directory to write .dvc files (default: dvc-files)")
 	cmd.Flags().BoolVar(&force, "force", false, "Replace existing .dvc files (by default they are kept)")
@@ -231,12 +228,12 @@ func loadManifestFromS3URL(ctx context.Context, s3URL, region string) (*manifest
 		return nil, fmt.Errorf("invalid S3 URL: %w", err)
 	}
 
-	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(region))
+	cfg, err := loadAWSConfig(ctx, region, bucket)
 	if err != nil {
 		return nil, fmt.Errorf("load AWS config: %w", err)
 	}
-	s3Client := s3.NewFromConfig(cfg)
-	kmsClient := kms.NewFromConfig(cfg)
+	s3Client := newS3Client(cfg)
+	kmsClient := newKMSClient(cfg, s3Client, bucket)
 
 	var actualPrefix, uploadID string
 	if idx := strings.Index(prefix, "/uploads/"); idx != -1 {

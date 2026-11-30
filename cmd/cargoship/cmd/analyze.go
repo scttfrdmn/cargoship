@@ -7,13 +7,12 @@ import (
 	"os"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/costs"
 	s3pkg "github.com/scttfrdmn/cargoship/pkg/aws/s3"
 )
@@ -63,7 +62,7 @@ Examples:
 	}
 
 	cmd.Flags().StringVarP(&analyzeFormat, "format", "f", "table", "Output format (table, json)")
-	cmd.Flags().StringVar(&analyzeRegion, "region", "", "AWS region (auto-detected from bucket if not specified)")
+	cmd.Flags().StringVar(&analyzeRegion, "region", "", regionFlagUsage)
 	cmd.Flags().StringVar(&analyzeProfile, "profile", "", "AWS profile to use")
 	cmd.Flags().BoolVar(&showSavings, "show-savings", true, "Show savings comparison with CargoShip re-gration")
 	cmd.Flags().IntVar(&analyzeSampleSize, "sample-size", 10000, "Sample size for quick estimates (when --sampling enabled)")
@@ -103,33 +102,26 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 
 	ctx := context.Background()
 
-	// Load AWS configuration
-	awsCfg, err := loadAWSConfig(ctx, analyzeProfile, analyzeRegion)
+	// Load AWS configuration. #986: the region is --region, else AWS_REGION /
+	// the profile, else the bucket's own. Issue #170 Phase 3: a custom endpoint
+	// for an S3-compatible provider is set before the bucket-region lookup, so
+	// that lookup goes to the provider, not to AWS.
+	loadOpts := cargoconfig.RegionalConfigOptions{Region: analyzeRegion, Profile: analyzeProfile, Bucket: bucket}
+	if analyzeEndpointURL != "" {
+		loadOpts.LoadOptions = append(loadOpts.LoadOptions, awsconfig.WithBaseEndpoint(analyzeEndpointURL))
+		fmt.Printf("Using custom endpoint: %s\n", analyzeEndpointURL)
+	}
+	awsCfg, err := loadAWSConfigWith(ctx, loadOpts)
 	if err != nil {
 		return fmt.Errorf("failed to load AWS config: %w", err)
 	}
 
-	// Issue #170 Phase 3: Configure custom endpoint URL for S3-compatible providers
-	if analyzeEndpointURL != "" {
-		awsCfg.BaseEndpoint = aws.String(analyzeEndpointURL)
-		fmt.Printf("Using custom endpoint: %s\n", analyzeEndpointURL)
-	}
-
-	// Create S3 client
-	s3Client := s3.NewFromConfig(awsCfg)
-
-	// Auto-detect region if not specified
-	region := analyzeRegion
-	if region == "" {
-		region, err = s3pkg.GetBucketRegion(ctx, s3Client, bucket)
-		if err != nil {
-			return fmt.Errorf("failed to detect bucket region: %w", err)
-		}
-		fmt.Printf("Detected region: %s\n", region)
-
-		// Recreate client with correct region
-		awsCfg.Region = region
-		s3Client = s3.NewFromConfig(awsCfg)
+	// Create S3 client. The region prices the bucket, so settle it on the
+	// bucket's real region first.
+	s3Client := newS3Client(awsCfg)
+	region := settleBucketRegion(ctx, s3Client, bucket)
+	if analyzeRegion == "" {
+		fmt.Printf("Region: %s\n", region)
 	}
 
 	// Create bucket scanner
@@ -182,26 +174,6 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 	default:
 		return fmt.Errorf("unsupported format: %s", analyzeFormat)
 	}
-}
-
-// loadAWSConfig loads AWS configuration
-func loadAWSConfig(ctx context.Context, profile, region string) (aws.Config, error) {
-	var opts []func(*awsconfig.LoadOptions) error
-
-	if profile != "" {
-		opts = append(opts, awsconfig.WithSharedConfigProfile(profile))
-	}
-
-	if region != "" {
-		opts = append(opts, awsconfig.WithRegion(region))
-	}
-
-	cfg, err := awsconfig.LoadDefaultConfig(ctx, opts...)
-	if err != nil {
-		return cfg, fmt.Errorf("failed to load AWS config: %w", err)
-	}
-
-	return cfg, nil
 }
 
 // outputAnalysisJSON outputs analysis results in JSON format

@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	cargoshipConfig "github.com/scttfrdmn/cargoship/pkg/config"
@@ -577,15 +576,7 @@ func verifyAWSCredentials(region, profile string) error {
 
 	slog.Debug("Verifying AWS credentials via STS GetCallerIdentity", "region", region, "profile", profile)
 
-	var opts []func(*config.LoadOptions) error
-	if region != "" {
-		opts = append(opts, config.WithRegion(region))
-	}
-	if profile != "" {
-		opts = append(opts, config.WithSharedConfigProfile(profile))
-	}
-
-	cfg, err := config.LoadDefaultConfig(ctx, opts...)
+	cfg, err := loadAWSConfigForProfile(ctx, profile, region, "")
 	if err != nil {
 		slog.Error("Failed to load AWS config", "error", err)
 		return fmt.Errorf("failed to load AWS config: %w", err)
@@ -614,22 +605,14 @@ func verifyBucketAccess(region, profile, bucket string) error {
 
 	slog.Debug("Verifying S3 bucket access via HeadBucket", "bucket", bucket, "region", region, "profile", profile)
 
-	var opts []func(*config.LoadOptions) error
-	if region != "" {
-		opts = append(opts, config.WithRegion(region))
-	}
-	if profile != "" {
-		opts = append(opts, config.WithSharedConfigProfile(profile))
-	}
-
-	cfg, err := config.LoadDefaultConfig(ctx, opts...)
+	cfg, err := loadAWSConfigForProfile(ctx, profile, region, bucket)
 	if err != nil {
 		slog.Error("Failed to load AWS config for S3", "error", err)
 		return fmt.Errorf("failed to load AWS config: %w", err)
 	}
 
 	// Try to head the bucket
-	s3Client := s3.NewFromConfig(cfg)
+	s3Client := newS3Client(cfg)
 	output, err := s3Client.HeadBucket(ctx, &s3.HeadBucketInput{
 		Bucket: &bucket,
 	})

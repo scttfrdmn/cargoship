@@ -6,9 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/service/kms"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
@@ -97,15 +94,15 @@ Examples:
 			}
 
 			// Load AWS config
-			cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
+			cfg, err := loadAWSConfig(ctx, region, bucket)
 			if err != nil {
 				return fmt.Errorf("failed to load AWS config: %w", err)
 			}
 
-			s3Client := s3.NewFromConfig(cfg)
+			s3Client := newS3Client(cfg)
 
 			// Create KMS client for encrypted manifest support (Issue #163)
-			kmsClient := kms.NewFromConfig(cfg)
+			kmsClient := newKMSClient(cfg, s3Client, bucket)
 
 			// Download manifest from S3 (supports both encrypted and regular manifests)
 			if !json {
@@ -244,7 +241,7 @@ Examples:
 	cmd.Flags().StringVarP(&bucket, "bucket", "b", "", "S3 bucket name (or provide S3 URL as argument)")
 	cmd.Flags().StringVarP(&prefix, "prefix", "p", "", "S3 prefix for upload (default: empty)")
 	cmd.Flags().StringVarP(&uploadID, "upload-id", "u", "", "Upload ID to inspect (or provide S3 URL as argument)")
-	cmd.Flags().StringVarP(&region, "region", "r", "us-west-2", "AWS region")
+	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "Show detailed per-shard statistics")
 	cmd.Flags().BoolVar(&json, "json", false, "Output manifest as JSON for scripting")
 

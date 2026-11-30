@@ -46,7 +46,7 @@ extracted data/train.csv → ./train.csv (214 MB)
 cargoship:/$ exit
 ```
 
-Flags: `-r`/`--region` (default `us-east-1`) and `--cache-gb` to size the LRU
+Flags: `-r`/`--region` (default: `AWS_REGION` or the profile, else the bucket's region) and `--cache-gb` to size the LRU
 chunk cache (default 10 GB). Called without an S3 URL, `cargoship shell` starts
 the generic CargoShip REPL instead of an archive shell.
 

@@ -41,7 +41,7 @@ cargoship balance <s3://bucket/prefix/uploads/upload-id> [flags]
   -f, --format string     Output format (table, json) (default "table")
   -h, --help              help for balance
       --profile string    AWS profile to use
-      --region string     AWS region
+      --region string     AWS region (default: AWS_REGION / profile, else the bucket's region)
       --tag-chunks        Write every chunk and direct-mode object with the tag cargoship-object=chunk that lifecycle templates tier by (needs s3:PutObjectTagging; manifests are never tagged)
       --threshold float   Imbalance threshold (max/avg ratio) (default 2)
 ```

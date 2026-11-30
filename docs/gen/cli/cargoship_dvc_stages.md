@@ -11,7 +11,7 @@ cargoship dvc stages S3_URL [flags]
 ```
   -h, --help            help for stages
       --json            Output as JSON
-      --region string   AWS region (default "us-east-1")
+      --region string   AWS region (default: AWS_REGION / profile, else the bucket's region)
 ```
 
 ### Options inherited from parent commands

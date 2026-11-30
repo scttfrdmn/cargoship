@@ -53,7 +53,7 @@ func TestNewLifecycleCmd(t *testing.T) {
 
 	regionFlag := flags.Lookup("region")
 	require.NotNil(t, regionFlag)
-	assert.Equal(t, "us-east-1", regionFlag.DefValue)
+	assert.Equal(t, "", regionFlag.DefValue) // #986
 
 	estimateFlag := flags.Lookup("estimate-size")
 	require.NotNil(t, estimateFlag)

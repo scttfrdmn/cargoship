@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -90,13 +89,13 @@ Examples:
 			overrides := guardOverrides{dependents: allowDependents, unreadable: allowUnreadable}
 
 			// Load AWS config
-			cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
+			cfg, err := loadAWSConfig(ctx, region, bucket)
 			if err != nil {
 				return fmt.Errorf("failed to load AWS config: %w", err)
 			}
 
-			s3Client := s3.NewFromConfig(cfg)
-			kmsClient := kms.NewFromConfig(cfg)
+			s3Client := newS3Client(cfg)
+			kmsClient := newKMSClient(cfg, s3Client, bucket)
 
 			// Download manifest (decryption-aware: handles --encrypt-manifest uploads,
 			// #479 — a delete that can't read the manifest would orphan objects).
@@ -287,7 +286,7 @@ Examples:
 	cmd.Flags().StringVarP(&bucket, "bucket", "b", "", "S3 bucket name (required)")
 	cmd.Flags().StringVarP(&prefix, "prefix", "p", "", "S3 prefix for upload (default: empty)")
 	cmd.Flags().StringVarP(&uploadID, "upload-id", "u", "", "Upload ID to delete (required)")
-	cmd.Flags().StringVarP(&region, "region", "r", "us-west-2", "AWS region")
+	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip the confirmation prompt (for automation); overrides none of the safety checks")
 	cmd.Flags().BoolVar(&force, "force", false, "Deprecated alias for --yes")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be deleted without actually deleting")

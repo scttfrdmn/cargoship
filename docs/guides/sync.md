@@ -144,7 +144,7 @@ cargoship sync ./my-data s3://my-bucket/backups/ \
 - `--storage-class` — `STANDARD` (default), `GLACIER_IR`, `DEEP_ARCHIVE`, etc.
   See [Lifecycle & storage classes](/guides/cost/lifecycle).
 - `-q`/`--quiet` — minimal output for cron and scripts.
-- `-r`/`--region` — AWS region (default `us-west-2`); match your bucket.
+- `-r`/`--region` — AWS region (default: `AWS_REGION` or the profile, else the bucket's region).
 
 ## sync vs. upload --incremental
 

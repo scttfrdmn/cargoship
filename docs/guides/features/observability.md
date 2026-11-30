@@ -60,7 +60,7 @@ cargoship metrics --test --namespace "CargoShip/Prod" --region us-east-1
 
 - `--test` — publish test metrics to CloudWatch.
 - `--namespace` — CloudWatch namespace (default `CargoShip/Test`).
-- `--region` — AWS region for CloudWatch (default `us-west-2`).
+- `--region` — AWS region for CloudWatch (default: `AWS_REGION` or the profile, else `us-east-1`).
 
 ## See also
 

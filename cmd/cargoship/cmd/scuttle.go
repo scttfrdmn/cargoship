@@ -9,11 +9,12 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
+
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 )
 
 // NewScuttleCmd creates the 'scuttle' command for nuclear deletion
@@ -76,12 +77,12 @@ Examples:
 			}
 
 			// Load AWS config
-			cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
+			cfg, err := loadAWSConfig(ctx, region, bucket)
 			if err != nil {
 				return fmt.Errorf("failed to load AWS config: %w", err)
 			}
 
-			s3Client := s3.NewFromConfig(cfg)
+			s3Client := newS3Client(cfg)
 
 			prefix = scuttlePrefix(prefix) // #920: whole path segments only
 
@@ -126,7 +127,7 @@ Examples:
 			} else {
 				fmt.Printf("   Prefix:           (ALL OBJECTS IN BUCKET)\n")
 			}
-			fmt.Printf("   Region:           %s\n", region)
+			fmt.Printf("   Region:           %s\n", cargoconfig.ClientBucketRegion(s3Client, bucket))
 			fmt.Printf("   Objects:          %s objects\n", humanize.Comma(int64(len(allObjects))))
 			fmt.Printf("   Total Size:       %s\n", humanize.Bytes(uint64(totalSize)))
 			fmt.Println()
@@ -290,7 +291,7 @@ Examples:
 
 	cmd.Flags().StringVarP(&bucket, "bucket", "b", "", "S3 bucket name (required)")
 	cmd.Flags().StringVarP(&prefix, "prefix", "p", "", "S3 prefix to delete (default: entire bucket)")
-	cmd.Flags().StringVarP(&region, "region", "r", "us-west-2", "AWS region")
+	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().BoolVar(&force, "force", false, "Skip ALL confirmations (EXTREMELY DANGEROUS)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be deleted without actually deleting")
 

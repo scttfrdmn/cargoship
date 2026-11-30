@@ -11,8 +11,6 @@ import (
 	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/charmbracelet/lipgloss"
@@ -87,7 +85,7 @@ Examples:
 	cmd.Flags().BoolVar(&lifecycleRemove, "remove", false, "Remove CargoShip's lifecycle rules (rules with other IDs are kept)")
 	cmd.Flags().StringVar(&lifecycleExport, "export", "", "Export current policy to file")
 	cmd.Flags().StringVar(&lifecycleImport, "import", "", "Import policy from file")
-	cmd.Flags().StringVar(&lifecycleRegion, "region", "us-east-1", "AWS region")
+	cmd.Flags().StringVar(&lifecycleRegion, "region", "", regionFlagUsage)
 	cmd.Flags().Float64Var(&lifecycleEstimateSize, "estimate-size", 0, "Data size in GB for savings estimation")
 
 	cmd.AddCommand(newLifecycleTagExistingCmd())
@@ -119,12 +117,12 @@ func runLifecycle(cmd *cobra.Command, args []string) error {
 
 	// Create AWS S3 client
 	ctx := context.Background()
-	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(lifecycleRegion))
+	cfg, err := loadAWSConfig(ctx, lifecycleRegion, lifecycleBucket)
 	if err != nil {
 		return fmt.Errorf("failed to load AWS config: %w", err)
 	}
 
-	s3Client := s3.NewFromConfig(cfg)
+	s3Client := newS3Client(cfg)
 	manager := lifecycle.NewManager(s3Client, lifecycleBucket)
 
 	// Handle different operations
@@ -450,16 +448,13 @@ Examples:
 			if ctx == nil {
 				ctx = context.Background()
 			}
-			cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
+			cfg, err := loadAWSConfig(ctx, region, bucket)
 			if err != nil {
 				return fmt.Errorf("failed to load AWS config: %w", err)
 			}
-			if cfg.Region == "" {
-				cfg.Region = "us-east-1"
-			}
-			s3Client := s3.NewFromConfig(cfg)
+			s3Client := newS3Client(cfg)
 
-			manifests, unreadable, err := listUploadManifestsChecked(ctx, s3Client, kms.NewFromConfig(cfg), bucket, prefix)
+			manifests, unreadable, err := listUploadManifestsChecked(ctx, s3Client, newKMSClient(cfg, s3Client, bucket), bucket, prefix)
 			if err != nil {
 				return err
 			}
@@ -475,7 +470,7 @@ Examples:
 			return tagExistingError(report, unreadable)
 		},
 	}
-	cmd.Flags().StringVar(&region, "region", "", "AWS region (default: from your AWS config, else us-east-1)")
+	cmd.Flags().StringVar(&region, "region", "", regionFlagUsage)
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Report what would be tagged without changing any tags")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Print the report as JSON")
 	return cmd

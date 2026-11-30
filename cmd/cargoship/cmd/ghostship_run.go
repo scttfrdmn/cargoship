@@ -11,12 +11,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/launch"
@@ -105,12 +104,21 @@ Examples:
 			)
 
 			// AWS client is built up front because --config-url pulls the config from S3
-			// before sources are known.
-			awsCfg, cerr := config.LoadDefaultConfig(cmd.Context(), config.WithRegion(region))
+			// before sources are known. #986: --region, else AWS_REGION / the
+			// profile, else the bucket's own region (the --config-url bucket, or
+			// S3_URL's); malformed URLs are reported below.
+			var regionBucket string
+			switch {
+			case configURL != "":
+				regionBucket, _, _ = parseS3URL(configURL)
+			case len(args) == 2:
+				regionBucket, _, _ = parseS3URL(args[1])
+			}
+			awsCfg, cerr := loadAWSConfig(cmd.Context(), region, regionBucket)
 			if cerr != nil {
 				return fmt.Errorf("failed to load AWS config: %w", cerr)
 			}
-			s3Client := s3.NewFromConfig(awsCfg)
+			s3Client := newS3Client(awsCfg)
 
 			if configURL != "" {
 				if configPath != "" || len(args) != 0 {
@@ -260,6 +268,9 @@ Examples:
 			}
 			attachClients := func(srcs []syncRunParams) {
 				for i := range srcs {
+					if srcs[i].region == "" { // #986: no --region: the bucket's, after any redirect
+						srcs[i].region = cargoconfig.ClientBucketRegion(s3Client, srcs[i].bucket)
+					}
 					srcs[i].s3Client = s3Client
 					srcs[i].costMgr = costMgr
 					srcs[i].manifestCache = mcStore
@@ -440,7 +451,7 @@ Examples:
 	cmd.Flags().DurationVar(&interval, "interval", time.Hour, "How often to run a backup cycle (overrides config scan_interval)")
 	cmd.Flags().BoolVar(&once, "once", false, "Run a single cycle and exit (for cron / testing)")
 	cmd.Flags().StringVar(&flagWriterID, "writer-id", "", "Writer identity for fleet isolation (writers/<id>/). 'auto' derives a stable per-host id; overrides the config")
-	cmd.Flags().StringVarP(&region, "region", "r", "us-west-2", "AWS region")
+	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().StringVar(&storageClass, "storage-class", "STANDARD", "Default S3 storage class (per-source storage_class in config overrides)")
 	cmd.Flags().BoolVar(&tagChunks, "tag-chunks", false, tagChunksFlagHelp+"; a config's tag_chunks: true also turns it on") // #1077
 	cmd.Flags().IntVar(&shardCount, "shard-count", 10, "Number of shards for parallel uploads (1-100)")

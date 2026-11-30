@@ -7,11 +7,11 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
@@ -145,12 +145,12 @@ Examples:
 			}
 
 			// Load AWS config
-			cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
+			cfg, err := loadAWSConfig(ctx, region, bucket)
 			if err != nil {
 				return fmt.Errorf("failed to load AWS config: %w", err)
 			}
 
-			s3Client := s3.NewFromConfig(cfg)
+			s3Client := newS3Client(cfg)
 
 			// Step 1: Try to download previous manifest (if exists and not forced)
 			var previousManifest *manifest.Manifest
@@ -273,7 +273,7 @@ Examples:
 			if len(changedFiles) == 0 && previousManifest != nil {
 				datasetID, versionOrdinal := manifest.NextVersion(ctx, previousManifest, syncDatasetFetch)
 				m, err := writeDeletionOnlyVersion(ctx, s3Client, deletionOnlyVersion{
-					bucket: bucket, prefix: prefix, region: region, sourcePath: absPath, writerID: resolvedWriterID,
+					bucket: bucket, prefix: prefix, region: cargoconfig.ClientBucketRegion(s3Client, bucket), sourcePath: absPath, writerID: resolvedWriterID,
 					previousUploadID: previousManifest.UploadID, deleted: delta.Deleted,
 					datasetID: datasetID, versionOrdinal: versionOrdinal,
 				})
@@ -312,7 +312,7 @@ Examples:
 			pipelineConfig := newSyncPipelineConfig(syncPipelineParams{
 				bucket:           bucket,
 				prefix:           prefix,
-				region:           region,
+				region:           cargoconfig.ClientBucketRegion(s3Client, bucket), // #986: the bucket's, after any redirect
 				writerID:         resolvedWriterID,
 				storageClass:     storageClass,
 				tagChunks:        tagChunks, // #1077
@@ -379,7 +379,7 @@ Examples:
 		"Shard distribution strategy (round-robin, hash, size, type, directory)")
 	cmd.Flags().IntVar(&compressionLevel, "compression-level", 3,
 		"Fixed zstd compression level (1-22), overriding per-chunk content-aware selection. Unset = content-aware")
-	cmd.Flags().StringVarP(&region, "region", "r", "us-west-2", "AWS region")
+	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	// NOT IMPLEMENTED (#678). manifest.hasChanged accepts SyncOptions and never reads
 	// UseChecksum — detection is always size+mtime — so this flag silently did nothing
 	// while promising "guaranteed accuracy". An integrity option that quietly no-ops is

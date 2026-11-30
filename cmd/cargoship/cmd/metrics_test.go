@@ -32,7 +32,7 @@ func TestNewMetricsCmd(t *testing.T) {
 
 	regionFlag := flags.Lookup("region")
 	require.NotNil(t, regionFlag)
-	assert.Equal(t, "us-west-2", regionFlag.DefValue)
+	assert.Equal(t, "", regionFlag.DefValue) // #986
 
 	testFlag := flags.Lookup("test")
 	require.NotNil(t, testFlag)
@@ -358,7 +358,7 @@ func TestMetricsGlobalVariableScope(t *testing.T) {
 
 	region, err := cmd.Flags().GetString("region")
 	assert.NoError(t, err)
-	assert.Equal(t, "us-west-2", region)
+	assert.Equal(t, "", region) // #986
 
 	test, err := cmd.Flags().GetBool("test")
 	assert.NoError(t, err)

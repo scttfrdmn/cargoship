@@ -38,7 +38,7 @@ cargoship ghostship init S3_URL [flags]
       --out string           Directory to write the bundle into (default ./<writer-id>)
       --profile string       AWS profile to use for --mint
       --public-key string    Path to the config-signing public key (from 'ghostship config-keygen') to bake into the bundle (required)
-  -r, --region string        AWS region for the emitted compose file (and --mint calls) (default "us-west-2")
+  -r, --region string        AWS region for the emitted compose file and --mint calls (default: the agent uses AWS_REGION, else the bucket's region)
       --writer-id string     Writer identity for this bundle (writers/<id>/). 'auto' derives a stable per-host id
 ```
 

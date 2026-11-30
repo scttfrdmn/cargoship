@@ -8,9 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/service/kms"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
@@ -88,15 +85,15 @@ Examples:
 			}
 
 			// Load AWS config
-			cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
+			cfg, err := loadAWSConfig(ctx, region, bucket)
 			if err != nil {
 				return fmt.Errorf("failed to load AWS config: %w", err)
 			}
 
-			s3Client := s3.NewFromConfig(cfg)
+			s3Client := newS3Client(cfg)
 
 			// Create KMS client for encrypted manifest support (Issue #163)
-			kmsClient := kms.NewFromConfig(cfg)
+			kmsClient := newKMSClient(cfg, s3Client, bucket)
 
 			// Step 1: Parse prefix to extract uploadID
 			// Expected format: {prefix}/uploads/{uploadID}
@@ -258,7 +255,7 @@ Examples:
 	cmd.Flags().StringVar(&pattern, "pattern", "", "Filter files by glob pattern (e.g., '*.log')")
 	cmd.Flags().StringSliceVar(&files, "files", nil, "Comma-separated list of exact file paths to download")
 	cmd.Flags().IntSliceVar(&shardIDs, "shard-ids", nil, "Comma-separated list of shard IDs to download (0-7)")
-	cmd.Flags().StringVarP(&region, "region", "r", "us-west-2", "AWS region")
+	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "List each selected file before downloading, and every recorded failure after")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be downloaded without actually downloading")
 	cmd.Flags().IntVar(&workers, "workers", 4, "Number of parallel download workers (future use)")

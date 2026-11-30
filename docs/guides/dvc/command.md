@@ -27,8 +27,8 @@ cargoship dvc stages s3://my-bucket/dataset/uploads/20260721-a1b2c3
 ```
 
 Lists each DVC stage found in the manifest with its file count. Add `--json` for
-machine-readable output. Use `--region` if the bucket is not in the default
-region (this command defaults to `us-east-1`).
+machine-readable output. `--region` is rarely needed: without it the region comes
+from `AWS_REGION` or your profile, else the bucket's own ([how the region is chosen](/start/aws-setup#region)).
 
 ### `dvc status` — compare local files against the archive
 

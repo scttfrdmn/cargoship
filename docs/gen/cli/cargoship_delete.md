@@ -53,7 +53,7 @@ cargoship delete [flags]
       --dry-run            Show what would be deleted without actually deleting
   -h, --help               help for delete
   -p, --prefix string      S3 prefix for upload (default: empty)
-  -r, --region string      AWS region (default "us-west-2")
+  -r, --region string      AWS region (default: AWS_REGION / profile, else the bucket's region)
   -u, --upload-id string   Upload ID to delete (required)
   -y, --yes                Skip the confirmation prompt (for automation); overrides none of the safety checks
 ```

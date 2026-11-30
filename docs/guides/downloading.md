@@ -60,8 +60,9 @@ Pattern "*.csv" matched 128 files in 3 chunks (2 shards)
 Would download 3 chunks (412 MB) → ./reports. No data transferred (--dry-run).
 ```
 
-Add `--verbose` to list each file as it is extracted, and `-r`/`--region` to
-match your bucket's region (default `us-west-2`).
+Add `--verbose` to list each file as it is extracted. `-r`/`--region` is rarely
+needed: without it the region comes from `AWS_REGION` or your profile, else the
+bucket's own ([how the region is chosen](/start/aws-setup#region)).
 
 ## When to use restore instead
 

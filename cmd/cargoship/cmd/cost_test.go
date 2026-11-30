@@ -374,8 +374,8 @@ func TestNewCostCmd_PersistentFlags(t *testing.T) {
 	if regionFlag.Shorthand != "r" {
 		t.Errorf("expected region shorthand 'r', got %q", regionFlag.Shorthand)
 	}
-	if regionFlag.DefValue != "us-west-2" {
-		t.Errorf("expected region default 'us-west-2', got %q", regionFlag.DefValue)
+	if regionFlag.DefValue != "" { // #986: AWS_REGION / the profile decide
+		t.Errorf("expected region default \"\", got %q", regionFlag.DefValue)
 	}
 
 	// Test json flag

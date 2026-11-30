@@ -6,9 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/service/kms"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/spf13/cobra"
 
 	s3pkg "github.com/scttfrdmn/cargoship/pkg/aws/s3"
@@ -79,13 +76,13 @@ Examples:
 				return fmt.Errorf("invalid S3 URL: %w", err)
 			}
 
-			cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
+			cfg, err := loadAWSConfig(ctx, region, bucket)
 			if err != nil {
 				return fmt.Errorf("failed to load AWS config: %w", err)
 			}
 
-			s3Client := s3.NewFromConfig(cfg)
-			kmsClient := kms.NewFromConfig(cfg)
+			s3Client := newS3Client(cfg)
+			kmsClient := newKMSClient(cfg, s3Client, bucket)
 
 			// #603: version-aware browse. With --dataset-id the S3_URL is a
 			// bucket/prefix; resolve the requested version of the dataset to a
@@ -229,7 +226,7 @@ Examples:
 		},
 	}
 
-	cmd.Flags().StringVarP(&region, "region", "r", "us-east-1", "AWS region")
+	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, "LRU chunk cache size in GB")
 	existing.add(cmd)
 	cmd.Flags().StringVar(&tier, "tier", "", "Glacier retrieval tier: expedited, standard (default), bulk")
