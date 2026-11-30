@@ -27,7 +27,8 @@ type MigrateRequest struct {
 	// ShardCount is the number of shards for CargoHold (1-100, default: 8)
 	ShardCount int
 
-	// CompressionLevel is the zstd compression level (1-22, default: 3)
+	// CompressionLevel pins every chunk to this zstd level (1-22). 0, the
+	// default, keeps per-chunk content-aware selection, as upload does (#316, #1038).
 	CompressionLevel int
 
 	// StorageClass is the S3 storage class (default: STANDARD)

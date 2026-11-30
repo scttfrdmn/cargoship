@@ -636,108 +636,104 @@ Examples:
 				fmt.Println("✓ Proceeding with tier-aware chunking")
 			}
 
-			// Create pipeline config with CargoHold settings
-			pipelineConfig := &pipeline.PipelineConfig{
-				ScannerWorkers:       4,
-				ArchiverWorkers:      4,
-				UploaderWorkers:      4,
-				S3Bucket:             bucket,
-				S3Prefix:             prefix,
-				S3Region:             region,
-				WriterID:             resolvedWriterID,
-				UseRealS3:            true,
-				S3Client:             s3Client,
-				S3StorageClass:       storageClass,
-				TierSelector:         tierSelector,     // Issue #32: Automatic tier selection
-				TierChunkingStrategy: tierStrategy,     // Issue #164: Tier chunking strategy
-				S3PartSize:           64 * 1024 * 1024, // 64MB parts
+			// Create pipeline config with CargoHold settings. #1038: it starts from
+			// the archive defaults every upload command shares (real S3, manifest,
+			// checksums, frames, sharding); the flags below set the rest.
+			pipelineConfig := pipeline.DefaultUploadConfig()
+			pipelineConfig.ScannerWorkers = 4
+			pipelineConfig.ArchiverWorkers = 4
+			pipelineConfig.UploaderWorkers = 4
+			pipelineConfig.S3Bucket = bucket
+			pipelineConfig.S3Prefix = prefix
+			pipelineConfig.S3Region = region
+			pipelineConfig.WriterID = resolvedWriterID
+			pipelineConfig.S3Client = s3Client
+			pipelineConfig.S3StorageClass = storageClass
+			pipelineConfig.TierSelector = tierSelector         // Issue #32: Automatic tier selection
+			pipelineConfig.TierChunkingStrategy = tierStrategy // Issue #164: Tier chunking strategy
 
-				// Issue #163: KMS encryption configuration
-				KMSKeyID:        kmsKeyID,
-				EncryptManifest: encryptManifest,
-				KMSClient:       kmsClient,
+			// Issue #163: KMS encryption configuration
+			pipelineConfig.KMSKeyID = kmsKeyID
+			pipelineConfig.EncryptManifest = encryptManifest
+			pipelineConfig.KMSClient = kmsClient
 
-				// Issue #108: Deduplication configuration
-				EnableDeduplication: func() bool { v, _ := cmd.Flags().GetBool("enable-dedup"); return v }(),
+			// Issue #108: Deduplication configuration
+			pipelineConfig.EnableDeduplication = func() bool { v, _ := cmd.Flags().GetBool("enable-dedup"); return v }()
 
-				// Issue #179: Incremental sync configuration
-				IncludeOnlyFiles: includeOnlyFiles,
-				SyncType: func() string {
-					if incrementalMode {
-						return "incremental"
-					}
-					return "full"
-				}(),
-				PreviousUploadID: prevUploadID,
-				// #1002: the delta joins its predecessor's dataset (#521); unset, it
-				// started a new dataset of its own as v1.
-				DatasetID:      datasetID,
-				VersionOrdinal: versionOrdinal,
+			// Issue #179: Incremental sync configuration
+			pipelineConfig.IncludeOnlyFiles = includeOnlyFiles
+			pipelineConfig.SyncType = func() string {
+				if incrementalMode {
+					return "incremental"
+				}
+				return "full"
+			}()
+			pipelineConfig.PreviousUploadID = prevUploadID
+			// #1002: the delta joins its predecessor's dataset (#521); unset, it
+			// started a new dataset of its own as v1.
+			pipelineConfig.DatasetID = datasetID
+			pipelineConfig.VersionOrdinal = versionOrdinal
 
-				// v0.6.2: Advanced transporter
-				Transporter: transporter,
+			// v0.6.2: Advanced transporter
+			pipelineConfig.Transporter = transporter
 
-				// CargoHold sharding configuration (Issue #95)
-				EnableMultiPrefix: true,
-				ShardCount:        shardCount,
-				WorkersPerPrefix:  2,
+			// CargoHold sharding configuration (Issue #95)
+			pipelineConfig.ShardCount = shardCount
 
-				// #316: shard strategy and compression level now reach the
-				// archiver. Both flags were accepted and discarded before this.
-				ShardStrategy:    shardStrategy,
-				CompressionLevel: effectiveCompressionLevel,
+			// #316: shard strategy and compression level now reach the
+			// archiver. Both flags were accepted and discarded before this.
+			pipelineConfig.ShardStrategy = shardStrategy
+			pipelineConfig.CompressionLevel = effectiveCompressionLevel
 
-				// #436: random-access frame index size (0 = single frame/chunk).
-				FrameSize: int64(frameSizeBytes),
+			// #436: random-access frame index size (0 = single frame/chunk).
+			pipelineConfig.FrameSize = int64(frameSizeBytes)
 
-				// Progress tracking
-				EnableProgress:   !quiet,
-				ProgressInterval: 100 * 1000000, // 100ms in nanoseconds
+			// Progress tracking
+			pipelineConfig.EnableProgress = !quiet
+			pipelineConfig.ProgressInterval = 100 * 1000000 // 100ms in nanoseconds
 
-				// Chunking and buffering
-				ChunkBufferSize:   100,
-				ArchiveBufferSize: 100,
-				ResultBufferSize:  200,
+			// Chunking and buffering
+			pipelineConfig.ChunkBufferSize = 100
+			pipelineConfig.ArchiveBufferSize = 100
+			pipelineConfig.ResultBufferSize = 200
 
-				// Issue #30: AI file-type detection (nil unless the config has a
-				// `magika:` block), threaded through to the scanner.
-				MagikaConfig: magikaConfigFromViper(),
+			// Issue #30: AI file-type detection (nil unless the config has a
+			// `magika:` block), threaded through to the scanner.
+			pipelineConfig.MagikaConfig = magikaConfigFromViper()
 
-				// #424: real congestion control on the upload path (--optimization,
-				// --congestion-control). The multi-prefix uploader paces each stream
-				// through a BBR-fed pacer and backs off on S3 503 SlowDown.
-				EnableOptimization: enableOptimization,
-				CongestionControl:  congestionControl,
+			// #424: real congestion control on the upload path (--optimization,
+			// --congestion-control). The multi-prefix uploader paces each stream
+			// through a BBR-fed pacer and backs off on S3 503 SlowDown.
+			pipelineConfig.EnableOptimization = enableOptimization
+			pipelineConfig.CongestionControl = congestionControl
 
-				// Manifest generation
-				EnableManifest:              true,
-				EnablePartialManifest:       true,
-				PartialManifestSaveInterval: 30 * time.Second,
-				SourcePath:                  absPath,
+			// Manifest generation
+			pipelineConfig.EnablePartialManifest = true
+			pipelineConfig.PartialManifestSaveInterval = 30 * time.Second
+			pipelineConfig.SourcePath = absPath
 
-				// #271: per-file content checksums (on by default; --no-file-checksums opts out)
-				FileChecksums: func() bool { v, _ := cmd.Flags().GetBool("no-file-checksums"); return !v }(),
+			// #271: per-file content checksums (on by default; --no-file-checksums opts out)
+			pipelineConfig.FileChecksums = func() bool { v, _ := cmd.Flags().GetBool("no-file-checksums"); return !v }()
 
-				// Cleanup on failure
-				CleanupOnFailure: true,
+			// Cleanup on failure
+			pipelineConfig.CleanupOnFailure = true
 
-				// Issue #166: Direct upload optimization
-				EnableDirectUpload:     cmd.Flags().Changed("direct-upload"),
-				ForceDirectUpload:      cmd.Flags().Changed("force-direct-upload"),
-				EnableAutoDirectUpload: true, // Auto-enable when thresholds met
-				// #316: these two were advertised but never read, so the
-				// pipeline always used its own defaults (500MB / 256 workers).
-				DirectUploadThresholdMB: func() int { v, _ := cmd.Flags().GetInt("direct-upload-threshold-mb"); return v }(),
-				DirectUploadWorkers:     func() int { v, _ := cmd.Flags().GetInt("direct-upload-workers"); return v }(),
+			// Issue #166: Direct upload optimization
+			pipelineConfig.EnableDirectUpload = cmd.Flags().Changed("direct-upload")
+			pipelineConfig.ForceDirectUpload = cmd.Flags().Changed("force-direct-upload")
+			pipelineConfig.EnableAutoDirectUpload = true // Auto-enable when thresholds met
+			// #316: these two were advertised but never read, so the
+			// pipeline always used its own defaults (500MB / 256 workers).
+			pipelineConfig.DirectUploadThresholdMB = func() int { v, _ := cmd.Flags().GetInt("direct-upload-threshold-mb"); return v }()
+			pipelineConfig.DirectUploadWorkers = func() int { v, _ := cmd.Flags().GetInt("direct-upload-workers"); return v }()
 
-				// Issue #183: DVC budget integration
-				ProjectID: dvcProject,
-				Tags:      uploadTagMap,
+			// Issue #183: DVC budget integration
+			pipelineConfig.ProjectID = dvcProject
+			pipelineConfig.Tags = uploadTagMap
 
-				// Issue #185: DVC pipeline and Git metadata
-				DVCPipelineData: dvcPipelineData,
-				GitMetadataData: gitMetadataData,
-			}
+			// Issue #185: DVC pipeline and Git metadata
+			pipelineConfig.DVCPipelineData = dvcPipelineData
+			pipelineConfig.GitMetadataData = gitMetadataData
 
 			// #1037: under --encrypt-manifest every file goes into chunks, whose keys
 			// name no file. The small-file fast path stored each file as an object

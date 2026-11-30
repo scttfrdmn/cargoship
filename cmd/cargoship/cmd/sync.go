@@ -427,47 +427,49 @@ type syncPipelineParams struct {
 // uploader and skips the manifest — so sync would report success while
 // transferring nothing. Extracted from the command closure so a test can assert
 // the real-upload fields are set (the closure itself is not unit-testable).
+//
+// #1038: it starts from pipeline.DefaultUploadConfig, which sets UseRealS3, the
+// manifest and the archive format, including the frame index sync never had.
+// Sync keeps two choices of its own, as before: no partial manifests and no
+// cleanup on failure. Ghostship agents run sync with write-only credentials
+// (pkg/fleet's policy grants no s3:DeleteObject), and both need deletes.
 func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
-	return &pipeline.PipelineConfig{
-		S3Bucket:          p.bucket,
-		S3Prefix:          manifest.NormalizePrefix(p.prefix), // #1012: one form for every key
-		S3Region:          p.region,
-		WriterID:          p.writerID,
-		S3StorageClass:    p.storageClass,
-		TagChunks:         p.tagChunks, // #1077
-		EnableMultiPrefix: true,
-		ShardCount:        p.shardCount,
-		WorkersPerPrefix:  2,
-		EnableManifest:    true,
-		SourcePath:        p.sourcePath,
+	cfg := pipeline.DefaultUploadConfig()
+	cfg.S3Bucket = p.bucket
+	cfg.S3Prefix = manifest.NormalizePrefix(p.prefix) // #1012: one form for every key
+	cfg.S3Region = p.region
+	cfg.WriterID = p.writerID
+	cfg.S3StorageClass = p.storageClass
+	cfg.TagChunks = p.tagChunks // #1077
+	cfg.ShardCount = p.shardCount
+	cfg.SourcePath = p.sourcePath
 
-		// Real S3 upload — see the #425 note above.
-		UseRealS3: true,
-		S3Client:  p.s3Client,
+	// Real S3 upload — see the #425 note above.
+	cfg.S3Client = p.s3Client
 
-		// #316: forwarded sync flags.
-		ShardStrategy:    p.shardStrategy,
-		CompressionLevel: p.compressionLevel,
+	// #316: forwarded sync flags.
+	cfg.ShardStrategy = p.shardStrategy
+	cfg.CompressionLevel = p.compressionLevel
 
-		// #725: per-file content checksums. This MUST be set here: it was previously
-		// left at Go's zero value on this path, so `cargoship sync` and every
-		// ghostship fleet agent silently recorded NO per-file checksums, while
-		// upload.go set it from --no-file-checksums and the field documented itself as
-		// "on by default". The unattended write-only path — where nobody is watching
-		// and the operator cannot read objects back — had the weaker guarantee.
-		FileChecksums: p.fileChecksums,
+	// #725: per-file content checksums. This MUST be set here: it was previously
+	// left at Go's zero value on this path, so `cargoship sync` and every
+	// ghostship fleet agent silently recorded NO per-file checksums, while
+	// upload.go set it from --no-file-checksums and the field documented itself as
+	// "on by default". The unattended write-only path — where nobody is watching
+	// and the operator cannot read objects back — had the weaker guarantee.
+	cfg.FileChecksums = p.fileChecksums
 
-		// #148: incremental sync configuration.
-		IncludeOnlyFiles: p.includeFiles,
-		ExcludePatterns:  p.excludePatterns,
-		SyncType:         p.syncType,
-		PreviousUploadID: p.previousUploadID,
-		DeletedPaths:     p.deletedPaths,
+	// #148: incremental sync configuration.
+	cfg.IncludeOnlyFiles = p.includeFiles
+	cfg.ExcludePatterns = p.excludePatterns
+	cfg.SyncType = p.syncType
+	cfg.PreviousUploadID = p.previousUploadID
+	cfg.DeletedPaths = p.deletedPaths
 
-		// #521: dataset-versioning identity, inherited from the predecessor.
-		DatasetID:      p.datasetID,
-		VersionOrdinal: p.versionOrdinal,
-	}
+	// #521: dataset-versioning identity, inherited from the predecessor.
+	cfg.DatasetID = p.datasetID
+	cfg.VersionOrdinal = p.versionOrdinal
+	return cfg
 }
 
 // errNoPreviousManifest means S3 was read and holds no manifest for the source.

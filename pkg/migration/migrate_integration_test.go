@@ -23,6 +23,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+
 	substrate "github.com/scttfrdmn/substrate/emulator"
 )
 
@@ -99,6 +101,44 @@ func putTarGz(t *testing.T, client *s3.Client, key string, entries []entry) {
 		Bucket: aws.String(migrateBucket), Key: aws.String(key), Body: bytes.NewReader(buf.Bytes()),
 	})
 	require.NoError(t, err)
+}
+
+// TestMigrate_RecordsChecksumsAndFrames pins #1038: migrate built its
+// PipelineConfig without FileChecksums or FrameSize, so a migrated archive had
+// no per-file checksums and no frame index, and --delete-original deleted an
+// original whose replacement couldn't be verified file by file. The files are
+// large enough (>5 MiB on average) to take the chunked path, which frames.
+func TestMigrate_RecordsChecksumsAndFrames(t *testing.T) {
+	ctx := context.Background()
+	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion("us-east-1"))
+	require.NoError(t, err)
+	client := s3.NewFromConfig(cfg, func(o *s3.Options) { o.UsePathStyle = true })
+
+	var entries []entry
+	for i := 0; i < 2; i++ {
+		body := strings.Repeat(fmt.Sprintf("cargoship-test migrate frames file %d ", i), 200_000)
+		entries = append(entries, entry{tar.Header{Name: fmt.Sprintf("data/f%d.dat", i), Typeflag: tar.TypeReg, Mode: 0o644}, body})
+	}
+	key := fmt.Sprintf("legacy/frames-%d.tar.gz", time.Now().UnixNano())
+	putTarGz(t, client, key, entries)
+	prefix := fmt.Sprintf("migrated-frames-%d", time.Now().UnixNano())
+
+	res, err := NewMigrator(&MigratorConfig{S3Client: client}).Migrate(ctx, &MigrateRequest{
+		SourceArchive: fmt.Sprintf("s3://%s/%s", migrateBucket, key),
+		Destination:   fmt.Sprintf("s3://%s/%s", migrateBucket, prefix),
+		Region:        "us-east-1", TempDir: t.TempDir(), ShardCount: 4, CompressionLevel: 3,
+		SkipValidation: true, Quiet: true,
+	})
+	require.NoError(t, err)
+	require.True(t, res.Success, "errors: %v", res.Errors)
+
+	m, err := manifest.DownloadFromS3(ctx, client, migrateBucket, prefix, res.UploadID)
+	require.NoError(t, err)
+	require.Len(t, m.Files, 2)
+	for _, f := range m.Files {
+		assert.NotEmpty(t, f.Checksum, "%s: no per-file checksum recorded", f.Path)
+	}
+	assert.Contains(t, m.FormatFeatures, manifest.FormatFeatureFrames, "no frame index recorded")
 }
 
 // TestMigrate_DeleteOriginalOnlyWhenNothingIsLost pins #911. The extractor

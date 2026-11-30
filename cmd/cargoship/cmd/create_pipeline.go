@@ -222,48 +222,43 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 		fmt.Printf("⚙️  Using explicit worker configuration: %d\n", workers)
 	}
 
-	// Create pipeline config
-	pipelineConfig := &pipeline.PipelineConfig{
-		ScannerWorkers:  scannerWorkers,
-		ArchiverWorkers: archiverWorkers,
-		UploaderWorkers: uploaderWorkers,
-		S3Bucket:        bucket,
-		S3Prefix:        prefix,
-		S3Region:        region,
-		UseRealS3:       true,
-		S3Client:        s3Client,
-		S3StorageClass:  storageClass,
-		S3PartSize:      64 * 1024 * 1024, // 64MB parts
+	// Create pipeline config. #1038: from the archive defaults every upload
+	// command shares; this command left out per-file checksums and frames.
+	pipelineConfig := pipeline.DefaultUploadConfig()
+	pipelineConfig.ScannerWorkers = scannerWorkers
+	pipelineConfig.ArchiverWorkers = archiverWorkers
+	pipelineConfig.UploaderWorkers = uploaderWorkers
+	pipelineConfig.S3Bucket = bucket
+	pipelineConfig.S3Prefix = prefix
+	pipelineConfig.S3Region = region
+	pipelineConfig.S3Client = s3Client
+	pipelineConfig.S3StorageClass = storageClass
 
-		// Issue #30: AI file-type detection, if configured.
-		MagikaConfig: magikaConfigFromViper(),
+	// Issue #30: AI file-type detection, if configured.
+	pipelineConfig.MagikaConfig = magikaConfigFromViper()
 
-		// Multi-prefix optimization (Phase 3)
-		EnableMultiPrefix: true,
-		ShardCount:        shardCount,
-		WorkersPerPrefix:  2,
+	// Multi-prefix optimization (Phase 3)
+	pipelineConfig.ShardCount = shardCount
 
-		// Progress tracking
-		EnableProgress:   !quiet && progressFormat == "tui",
-		ProgressInterval: 100 * 1000000, // 100ms in nanoseconds
+	// Progress tracking
+	pipelineConfig.EnableProgress = !quiet && progressFormat == "tui"
+	pipelineConfig.ProgressInterval = 100 * 1000000 // 100ms in nanoseconds
 
-		// Chunking
-		ChunkBufferSize:   100,
-		ArchiveBufferSize: 100,
-		ResultBufferSize:  200,
+	// Chunking
+	pipelineConfig.ChunkBufferSize = 100
+	pipelineConfig.ArchiveBufferSize = 100
+	pipelineConfig.ResultBufferSize = 200
 
-		// Resume capability (Issue #157)
-		ResumeMode:                  resumeMode,
-		ResumeUploadID:              uploadID,
-		SkipExisting:                skipExisting,
-		EnablePartialManifest:       true,
-		PartialManifestSaveInterval: 30 * time.Second,
-		EnableManifest:              true,
-		SourcePath:                  sourceDirs[0], // Use first source dir for manifest
+	// Resume capability (Issue #157)
+	pipelineConfig.ResumeMode = resumeMode
+	pipelineConfig.ResumeUploadID = uploadID
+	pipelineConfig.SkipExisting = skipExisting
+	pipelineConfig.EnablePartialManifest = true
+	pipelineConfig.PartialManifestSaveInterval = 30 * time.Second
+	pipelineConfig.SourcePath = sourceDirs[0] // Use first source dir for manifest
 
-		// Cleanup configuration (Issue #158)
-		CleanupOnFailure: cleanupOnFailure,
-	}
+	// Cleanup configuration (Issue #158)
+	pipelineConfig.CleanupOnFailure = cleanupOnFailure
 
 	// Override chunk size if specified
 	if chunkSizeMB > 0 {
