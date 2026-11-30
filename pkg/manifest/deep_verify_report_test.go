@@ -143,6 +143,31 @@ func TestVerifyFiles_ChunkErrorsCountEachFileOnce(t *testing.T) {
 		}
 	})
 
+	t.Run("duplicates of a chunk that breaks mid-walk", func(t *testing.T) {
+		chunk := truncatedTarZst(t, first, second)
+		m := &Manifest{
+			Version: ManifestVersion, Bucket: "bkt", Prefix: "pfx",
+			CompressionType: "zstd", ChecksumAlgorithm: ChecksumAlgorithmSHA256,
+			Chunks: []ChunkEntry{{ID: 0, S3Key: "chunk-0"}},
+			Files: []FileEntry{
+				{Path: "first.txt", S3Key: "chunk-0", Size: int64(len(first)), Checksum: sha256hex(first)},
+				{Path: "dup-of-first.txt", S3Key: "chunk-0", Size: int64(len(first)), IsDuplicate: true, Checksum: sha256hex(first)},
+				{Path: "dup-of-third.txt", S3Key: "chunk-0", Size: int64(len(third)), IsDuplicate: true, Checksum: sha256hex(third)},
+			},
+		}
+		dl := &fakeDownloader{objects: map[string][]byte{"pfx/chunk-0": chunk}}
+		res, err := NewDeepVerifier(m, dl).VerifyFiles(context.Background())
+		require.NoError(t, err)
+		got := map[string]FileVerifyResult{}
+		for _, fr := range res.Files {
+			got[fr.Path] = fr
+		}
+		assert.Equal(t, ChunkVerifyOK, got["dup-of-first.txt"].Status, "its content was read before the break")
+		assert.Equal(t, ChunkVerifyMismatch, got["dup-of-third.txt"].Status)
+		assert.Contains(t, got["dup-of-third.txt"].Detail, "not a readable archive",
+			"the chunk's failure, not 'no file holds its content'")
+	})
+
 	t.Run("a member stored twice is counted once", func(t *testing.T) {
 		var raw bytes.Buffer
 		tw := tar.NewWriter(&raw)

@@ -943,8 +943,8 @@ func (dv *DeepVerifier) VerifyFiles(ctx context.Context) (*FilesVerifyResult, er
 		for _, fr := range fileResults {
 			result.add(fr)
 		}
+		held[key] = hashes
 		if fail == nil {
-			held[key] = hashes
 			continue
 		}
 		failed[key] = fail
@@ -1007,25 +1007,23 @@ func verifyDuplicate(f *FileEntry, held map[string]map[string]bool, failed map[s
 	if !ok && f.OriginalS3Key != "" {
 		hashes, ok = held[f.OriginalS3Key]
 	}
-	if !ok {
-		fail := failed[f.S3Key]
-		if fail == nil && f.OriginalS3Key != "" {
-			fail = failed[f.OriginalS3Key]
-		}
-		if fail != nil {
-			fr.Status = fail.status
-			fr.Detail = "duplicate: " + fail.detail
-			return fr
-		}
+	fail := failed[f.S3Key]
+	if fail == nil && f.OriginalS3Key != "" {
+		fail = failed[f.OriginalS3Key]
 	}
 	switch {
-	case !ok:
-		fr.Status = ChunkVerifyMissing
-		fr.Detail = fmt.Sprintf("duplicate: the object holding its original (%s) was not read", f.S3Key)
 	case hashes[hash]:
 		fr.Status = ChunkVerifyOK
 		fr.Actual = hash
 		fr.Detail = fmt.Sprintf("duplicate: content found in %s", f.S3Key)
+	case fail != nil:
+		// The object wasn't read through, so not finding the content in what
+		// was read says nothing about the duplicate.
+		fr.Status = fail.status
+		fr.Detail = "duplicate: " + fail.detail
+	case !ok:
+		fr.Status = ChunkVerifyMissing
+		fr.Detail = fmt.Sprintf("duplicate: the object holding its original (%s) was not read", f.S3Key)
 	default:
 		fr.Status = ChunkVerifyMismatch
 		fr.Detail = fmt.Sprintf("duplicate: no file in %s holds its content", f.S3Key)
