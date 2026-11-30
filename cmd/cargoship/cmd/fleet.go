@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os/signal"
 	"sort"
+	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -105,7 +106,8 @@ and budget alerts go out through the same configured channels (see 'cargoship al
 
 Alerts are de-duplicated per writer by the alert cooldown; a writer alerts at most
 once per cooldown window. With no alert channel configured, this still logs the fleet
-state on every pass. Runs on an interval; --once does a single pass (for cron).
+state on every pass. Runs on an interval; --once does a single pass (for cron), and
+exits 1 when a writer is stale or an alert or budget check fails.
 
 Examples:
   cargoship fleet monitor s3://backups/nas --threshold 2h --interval 15m
@@ -145,13 +147,14 @@ Examples:
 					return lErr
 				}
 				now := time.Now()
-				stale := 0
+				stale, alertFailures := 0, 0
 				for _, st := range statuses {
 					age := now.Sub(st.UpdatedAt)
 					if age > threshold {
 						stale++
 						logger.Warn("writer stale", "writer_id", st.WriterID, "host", st.Hostname, "age", humanizeAge(age))
 						if aErr := mgr.NotifyStaleWriter(ctx, st.WriterID, age, threshold); aErr != nil {
+							alertFailures++
 							logger.Error("failed to send stale-writer alert", "writer_id", st.WriterID, "err", aErr)
 						}
 						continue
@@ -161,10 +164,14 @@ Examples:
 				logger.Info("fleet check complete", "writers", len(statuses), "stale", stale)
 				// Evaluate budgets through the same notifier so one monitor loop covers
 				// both fleet-freshness and budget alerting.
-				if bErr := mgr.MonitorBudgets(ctx); bErr != nil {
+				bErr := mgr.MonitorBudgets(ctx)
+				if bErr != nil {
 					logger.Error("budget monitoring failed", "err", bErr)
 				}
-				return nil
+				// #1045: --once is for cron, and it exited 0 whatever it found. A
+				// pass that found a stale writer, or couldn't alert, fails. (The
+				// interval loop logs and carries on.)
+				return fleetCheckError(stale, len(statuses), alertFailures, bErr)
 			}
 
 			if !once {
@@ -234,6 +241,25 @@ Examples:
 	cmd.Flags().String("profile", "", "AWS profile for the S3 target")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Emit the posture report as JSON")
 	return cmd
+}
+
+// fleetCheckError is the result of one monitor pass: nil when every writer is
+// fresh and every alert and budget check went through.
+func fleetCheckError(stale, writers, alertFailures int, budgetErr error) error {
+	var problems []string
+	if stale > 0 {
+		problems = append(problems, fmt.Sprintf("%d of %d writer(s) stale", stale, writers))
+	}
+	if alertFailures > 0 {
+		problems = append(problems, fmt.Sprintf("%d stale-writer alert(s) failed to send", alertFailures))
+	}
+	if budgetErr != nil {
+		problems = append(problems, fmt.Sprintf("budget monitoring failed: %v", budgetErr))
+	}
+	if len(problems) == 0 {
+		return nil
+	}
+	return fmt.Errorf("fleet check: %s", strings.Join(problems, "; "))
 }
 
 // renderLockStatus prints the posture table, an overall rollup, and remediation for

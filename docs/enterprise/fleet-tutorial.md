@@ -180,6 +180,8 @@ cargoship dashboard     s3://backups/nas            # TUI; press 6 for the 🚢 
 
 `fleet monitor` fires a stale-writer alert (and evaluates budgets) through the channels
 you configure with `cargoship alerts`; run it on a schedule from the control machine.
+With `--once` it exits 1 when a writer is stale or an alert or budget check fails, so
+cron or a CI job can report it.
 Each writer reports the **config version** it is running, so a bad rollout is visible
 fleet-wide.
 
