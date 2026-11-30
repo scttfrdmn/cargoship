@@ -289,12 +289,9 @@ func parseBalanceS3URL(s3URL string) (bucket, prefix string, err error) {
 	bucket = path[:slashIdx]
 	prefix = path[slashIdx+1:]
 
-	// Remove trailing slash
-	if len(prefix) > 0 && prefix[len(prefix)-1] == '/' {
-		prefix = prefix[:len(prefix)-1]
-	}
-
-	return bucket, prefix, nil
+	// #1118: without leading or trailing slashes. Only one trailing slash
+	// used to be removed.
+	return bucket, manifest.NormalizePrefix(prefix), nil
 }
 
 // extractUploadID extracts upload ID and base prefix from a full path

@@ -54,7 +54,7 @@ Examples:
   cargoship fleet status s3://backups/nas --json`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bucket, prefix, err := s3pkg.ParseS3URL(args[0])
+			bucket, prefix, err := parseS3URL(args[0]) // #1118: the normalized prefix the agents write under
 			if err != nil {
 				return fmt.Errorf("invalid S3 target %q: %w", args[0], err)
 			}
@@ -118,7 +118,7 @@ Examples:
   cargoship fleet monitor s3://backups/nas --once`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bucket, prefix, err := s3pkg.ParseS3URL(args[0])
+			bucket, prefix, err := parseS3URL(args[0]) // #1118: the normalized prefix the agents write under
 			if err != nil {
 				return fmt.Errorf("invalid S3 target %q: %w", args[0], err)
 			}

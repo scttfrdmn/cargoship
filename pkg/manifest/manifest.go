@@ -1075,5 +1075,6 @@ func ParseS3URL(s3URL string) (bucket, prefix string, err error) {
 	bucket = path[:slashIdx]
 	prefix = path[slashIdx+1:]
 
-	return bucket, prefix, nil
+	// #1118: without surrounding slashes (see NormalizePrefix).
+	return bucket, NormalizePrefix(prefix), nil
 }
