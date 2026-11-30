@@ -35,8 +35,9 @@ func NewDeleteCmd() *cobra.Command {
 	)
 
 	cmd := &cobra.Command{
-		Use:   "delete",
+		Use:   "delete [s3://bucket/prefix/uploads/upload-id]",
 		Short: "Delete a CargoShip upload from S3",
+		Args:  cobra.MaximumNArgs(1),
 		Long: `Delete a complete CargoShip upload including all chunks, shards, and manifest.
 
 The delete command removes an entire upload from S3:
@@ -54,6 +55,9 @@ be read, so a dependent can't be ruled out. It checks again just before
 deleting, after the confirmation prompt. If the uploads under the prefix
 can't be listed at all, it refuses outright.
 
+The upload is named by its S3 URL, as upload prints it, or by --bucket,
+--prefix and --upload-id.
+
 Use --dry-run to preview what would be deleted without actually deleting.
 Use --yes to skip the confirmation prompt (for automation). It overrides none
 of the checks: --allow-dependents and --allow-unreadable each override one,
@@ -62,24 +66,24 @@ alias for --yes.
 
 Examples:
   # Delete an upload (with confirmation)
-  cargoship delete --bucket my-bucket --upload-id 20231208-123456-abcd1234
+  cargoship delete s3://my-bucket/cargoship/uploads/20231208-123456-abcd1234
+
+  # Using flags
+  cargoship delete --bucket my-bucket --prefix cargoship --upload-id 20231208-123456-abcd1234
 
   # Dry run to see what would be deleted
-  cargoship delete --bucket my-bucket --upload-id 20231208-123456-abcd1234 --dry-run
+  cargoship delete s3://my-bucket/cargoship/uploads/20231208-123456-abcd1234 --dry-run
 
   # Delete without the confirmation prompt (automation); still refused if
   # anything depends on the upload
-  cargoship delete --bucket my-bucket --upload-id 20231208-123456-abcd1234 --yes
+  cargoship delete s3://my-bucket/cargoship/uploads/20231208-123456-abcd1234 --yes
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
 
-			// Validate required flags
-			if bucket == "" {
-				return fmt.Errorf("--bucket is required")
-			}
-			if uploadID == "" {
-				return fmt.Errorf("--upload-id is required")
+			// #994: the URL form upload prints, or the flags.
+			if err := resolveUploadTarget(args, &bucket, &prefix, &uploadID); err != nil {
+				return err
 			}
 			// #1026: --force used to skip the prompt AND every guard. It now
 			// means --yes only; overriding a guard takes its own flag.
@@ -283,9 +287,9 @@ Examples:
 		},
 	}
 
-	cmd.Flags().StringVarP(&bucket, "bucket", "b", "", "S3 bucket name (required)")
+	cmd.Flags().StringVarP(&bucket, "bucket", "b", "", "S3 bucket name (or provide S3 URL as argument)")
 	cmd.Flags().StringVarP(&prefix, "prefix", "p", "", "S3 prefix for upload (default: empty)")
-	cmd.Flags().StringVarP(&uploadID, "upload-id", "u", "", "Upload ID to delete (required)")
+	cmd.Flags().StringVarP(&uploadID, "upload-id", "u", "", "Upload ID to delete (or provide S3 URL as argument)")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip the confirmation prompt (for automation); overrides none of the safety checks")
 	cmd.Flags().BoolVar(&force, "force", false, "Deprecated alias for --yes")
@@ -297,12 +301,6 @@ Examples:
 	cmd.Flags().BoolVar(&allowRelocated, "allow-relocated", false,
 		"Delete a copied or moved upload, whose manifest records a different prefix; only its objects under --prefix are removed")
 
-	if err := cmd.MarkFlagRequired("bucket"); err != nil {
-		panic(fmt.Sprintf("failed to mark bucket flag as required: %v", err))
-	}
-	if err := cmd.MarkFlagRequired("upload-id"); err != nil {
-		panic(fmt.Sprintf("failed to mark upload-id flag as required: %v", err))
-	}
 	if err := cmd.Flags().MarkDeprecated("force", "use --yes. --force now only skips the confirmation prompt; "+
 		"--allow-dependents and --allow-unreadable override the safety checks it used to skip"); err != nil {
 		panic(fmt.Sprintf("failed to deprecate the force flag: %v", err))

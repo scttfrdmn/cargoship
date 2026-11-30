@@ -9,7 +9,7 @@ analyzes how evenly chunks are spread across shards. Full flag lists live in the
 
 ```bash
 cargoship info   s3://my-bucket/archives/uploads/20260721-a1b2c3
-cargoship list   --bucket my-bucket --upload-id 20260721-a1b2c3
+cargoship list   s3://my-bucket/archives/uploads/20260721-a1b2c3
 cargoship balance s3://my-bucket/archives/uploads/20260721-a1b2c3
 ```
 
@@ -54,18 +54,21 @@ cargoship info --bucket my-bucket --prefix archives --upload-id 20260721-a1b2c3
 
 ## list — enumerate files
 
-`cargoship list` shows the files in an upload. It requires `--bucket`/`-b` and
-`--upload-id`/`-u`, with optional `--prefix`/`-p` for the S3 prefix:
+`cargoship list` shows the files in an upload. Name the upload by its S3 URL, as
+`upload` prints it, or with `--bucket`/`-b`, `--prefix`/`-p` and `--upload-id`/`-u`:
 
 ```bash
 # Everything in the upload
-cargoship list --bucket my-bucket --upload-id 20260721-a1b2c3
+cargoship list s3://my-bucket/archives/uploads/20260721-a1b2c3
+
+# The same upload, named with flags
+cargoship list --bucket my-bucket --prefix archives --upload-id 20260721-a1b2c3
 
 # Only files matching a glob
-cargoship list --bucket my-bucket --upload-id 20260721-a1b2c3 --pattern "*.csv"
+cargoship list s3://my-bucket/archives/uploads/20260721-a1b2c3 --pattern "*.csv"
 
 # Full detail (chunk & shard placement)
-cargoship list --bucket my-bucket --upload-id 20260721-a1b2c3 --verbose
+cargoship list s3://my-bucket/archives/uploads/20260721-a1b2c3 --verbose
 ```
 
 `--pattern` filters by glob; `--verbose` adds chunk and shard placement for each
