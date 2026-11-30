@@ -6,6 +6,11 @@ class. Cold data lands in cheaper, slower tiers (GLACIER, DEEP_ARCHIVE) while ho
 data stays instantly readable — cutting storage cost on archives that are rarely
 touched.
 
+The class applies to every object the upload writes. A chunked upload picks one
+class per chunk; a [direct-mode](/guides/uploading) upload, which stores each
+file as its own object, picks one class per file from that file's own access
+time.
+
 Enable it with `--auto-tier` on `cargoship upload` and choose a strategy:
 
 ```bash
@@ -39,8 +44,12 @@ example, prevents any chunk from being written to Glacier or Deep Archive.
 ## Cost confirmation
 
 ::: danger Cost implication
-`--tier-strategy tier-aware` prompts for confirmation before it runs because
-GLACIER and DEEP_ARCHIVE carry commitments that are easy to overlook:
+`--auto-tier` prompts for confirmation before it runs, with either strategy,
+because it can store GLACIER and DEEP_ARCHIVE objects, and those carry
+commitments that are easy to overlook. `youngest-file` puts a chunk in an archive
+class when all of its files are old; `tier-aware` puts more data there. There is
+no prompt when `--tier-max` is `STANDARD` or `STANDARD_IA`, since then nothing
+can reach an archive class.
 
 - **GLACIER** — 90-day minimum storage, per-GB retrieval charges, multi-hour
   restore times.

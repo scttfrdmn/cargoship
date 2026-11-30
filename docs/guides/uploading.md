@@ -37,9 +37,12 @@ cargoship upload ./my-data s3://my-bucket/archives/ \
 ```
 
 ::: warning Cost implication
-`--tier-strategy tier-aware` prompts for confirmation because it changes retrieval
-characteristics. Add `--yes` to accept in automation, and `--tier-max GLACIER` to
-cap how cold anything goes. See [Tier-aware storage](/guides/features/tiering).
+`--auto-tier` prompts for confirmation, with either `--tier-strategy`, because it
+can store GLACIER and DEEP_ARCHIVE objects (per chunk, or per file in direct mode),
+which must be restored before they can be read. Add `--yes` to accept in
+automation, and `--tier-max GLACIER` to cap how cold anything goes;
+`--tier-max STANDARD_IA` keeps everything readable and skips the prompt. See
+[Tier-aware storage](/guides/features/tiering).
 :::
 
 ## Sharding & compression
