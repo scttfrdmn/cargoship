@@ -164,10 +164,10 @@ func TestVerifyFiles_PerFileMismatchNotMaskedByChunkCoverage(t *testing.T) {
 	assert.Equal(t, 1, res.Mismatched)
 }
 
-// chunkBytesMatchManifest is the gate the covered status hangs on, so the
+// chunkProof is the gate the covered status hangs on, so the
 // frame-index path gets a direct test: a framed chunk records no whole-object
 // checksum (#522), and coverage must require that EVERY frame carries one.
-func TestChunkBytesMatchManifest_FramedChunk(t *testing.T) {
+func TestChunkProof_FramedChunk(t *testing.T) {
 	// Two single-frame zstd streams concatenated: each is a valid frame, so the
 	// object tiles as two frames. makeTarZst emits one frame, so reuse it twice.
 	f1 := makeTarZst(t, map[string][]byte{"a.txt": []byte("frame one payload")})
@@ -187,14 +187,14 @@ func TestChunkBytesMatchManifest_FramedChunk(t *testing.T) {
 
 	t.Run("all frames checksummed and intact is covered", func(t *testing.T) {
 		dv := NewDeepVerifier(base, &fakeDownloader{})
-		assert.True(t, dv.chunkBytesMatchManifest(&ChunkEntry{Frames: frames}, object))
+		assert.True(t, proves(dv, &ChunkEntry{Frames: frames}, object))
 	})
 
 	t.Run("a frame with no checksum leaves its bytes unproven", func(t *testing.T) {
 		partial := []FrameEntry{frames[0], {CompressedOffset: frames[1].CompressedOffset,
 			CompressedSize: frames[1].CompressedSize, UncompressedSize: frames[1].UncompressedSize}}
 		dv := NewDeepVerifier(base, &fakeDownloader{})
-		assert.False(t, dv.chunkBytesMatchManifest(&ChunkEntry{Frames: partial}, object),
+		assert.False(t, proves(dv, &ChunkEntry{Frames: partial}, object),
 			"a checksum-less frame means part of the object is unverified, so files in it are not covered")
 	})
 
@@ -202,6 +202,36 @@ func TestChunkBytesMatchManifest_FramedChunk(t *testing.T) {
 		bad := append([]byte{}, object...)
 		bad[len(bad)-1] ^= 0xFF
 		dv := NewDeepVerifier(base, &fakeDownloader{})
-		assert.False(t, dv.chunkBytesMatchManifest(&ChunkEntry{Frames: frames}, bad))
+		assert.False(t, proves(dv, &ChunkEntry{Frames: frames}, bad))
 	})
+
+	t.Run("a truncated object is not covered", func(t *testing.T) {
+		dv := NewDeepVerifier(base, &fakeDownloader{})
+		assert.False(t, proves(dv, &ChunkEntry{Frames: frames}, object[:len(object)-1]))
+	})
+
+	t.Run("an unrecomputable algorithm proves nothing", func(t *testing.T) {
+		dv := NewDeepVerifier(&Manifest{ChecksumAlgorithm: "crc32-but-claimed"}, &fakeDownloader{})
+		assert.False(t, proves(dv, &ChunkEntry{Frames: frames}, object))
+		assert.False(t, proves(dv, &ChunkEntry{Checksum: sha256hex(object)}, object))
+	})
+
+	t.Run("a whole-object checksum", func(t *testing.T) {
+		dv := NewDeepVerifier(base, &fakeDownloader{})
+		assert.True(t, proves(dv, &ChunkEntry{Checksum: sha256hex(object)}, object))
+		assert.False(t, proves(dv, &ChunkEntry{Checksum: sha256hex(f1)}, object))
+		assert.False(t, proves(dv, &ChunkEntry{}, object), "no digest at all proves nothing")
+	})
+}
+
+// proves streams object through chunk's chunkProof, in uneven writes, and
+// returns its verdict.
+func proves(dv *DeepVerifier, chunk *ChunkEntry, object []byte) bool {
+	p := dv.newChunkProof(chunk)
+	for rest := object; len(rest) > 0; {
+		n := min(7, len(rest))
+		_, _ = p.Write(rest[:n])
+		rest = rest[n:]
+	}
+	return p.proven()
 }
