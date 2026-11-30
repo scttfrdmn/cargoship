@@ -3,6 +3,7 @@ package manifest
 import (
 	"bytes"
 	"context"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,7 +28,8 @@ const gitTimeout = 15 * time.Second
 // for a legitimate reason:
 //   - Branch is empty when HEAD is in detached state
 //   - Tag is empty when no annotated or lightweight tag points exactly at HEAD
-//   - Remote is empty when no remote named "origin" is configured
+//   - Remote is empty when no remote named "origin" is configured, or when its
+//     URL holds credentials that can't be separated from it (see redactRemoteURL)
 //
 // The repoPath argument is sanitized with filepath.Clean + filepath.Abs before
 // being passed to git, preventing path-traversal sequences from reaching the
@@ -74,8 +76,9 @@ func ExtractGitMetadata(repoPath string) (*GitMetadata, error) {
 	}
 
 	// Fetch URL of the "origin" remote; fails when no origin is configured.
+	// #1042: without any credentials in it.
 	if remote, err := gitRun(ctx, absPath, "remote", "get-url", "origin"); err == nil {
-		meta.Remote = remote
+		meta.Remote = redactRemoteURL(remote)
 	}
 
 	// Dirty working tree: any output from git status --porcelain means changes.
@@ -84,6 +87,46 @@ func ExtractGitMetadata(repoPath string) (*GitMetadata, error) {
 	}
 
 	return meta, nil
+}
+
+// redactRemoteURL removes credentials from a git remote URL before it is
+// stored in the manifest (#1042). CI commonly clones from
+// https://<token>@host/… or https://user:<token>@host/…, and the manifest is
+// usually plaintext in S3.
+//
+// An ssh login name with no password (ssh://git@host/…) is no secret and is
+// kept. scp-style remotes (git@host:path) and local paths carry no password or
+// token and are returned as given. A URL that holds an '@' but can't be parsed
+// is dropped: its credentials can't be told apart from the rest, and an absent
+// remote is better than a leaked token.
+func redactRemoteURL(raw string) string {
+	if !strings.Contains(raw, "://") {
+		return raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		if strings.Contains(raw, "@") {
+			return ""
+		}
+		return raw
+	}
+	if u.User == nil {
+		return raw
+	}
+	if _, hasPassword := u.User.Password(); !hasPassword && isSSHScheme(u.Scheme) {
+		return raw
+	}
+	u.User = nil
+	return u.String()
+}
+
+// isSSHScheme reports whether a remote URL scheme is git over ssh.
+func isSSHScheme(scheme string) bool {
+	switch strings.ToLower(scheme) {
+	case "ssh", "git+ssh", "ssh+git":
+		return true
+	}
+	return false
 }
 
 // gitRun executes `git -C dir <args…>` with the given context and returns the

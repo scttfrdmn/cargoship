@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -415,7 +417,7 @@ func verifyS3BucketAccess(region, profile, bucket string) error {
 }
 
 func showConfig(manager *config.Manager) error {
-	cfg := manager.GetConfig()
+	cfg := redactedConfig(manager.GetConfig())
 
 	switch configFormat {
 	case "json":
@@ -435,6 +437,53 @@ func showConfig(manager *config.Manager) error {
 	default:
 		return fmt.Errorf("unsupported format: %s (use yaml or json)", configFormat)
 	}
+}
+
+// redactedValue replaces a secret in config --show output.
+const redactedValue = "[redacted]"
+
+// secretKeyWords mark a config key whose value is a credential.
+var secretKeyWords = []string{"secret", "token", "password", "passwd", "private_key", "api_key", "credential"}
+
+// redactedConfig returns a copy of cfg for printing, with the value of every
+// secret-like key replaced (#1042). config --show printed
+// aws.secret_access_key and aws.session_token verbatim, into terminals, logs
+// and support tickets.
+func redactedConfig(cfg *config.Config) *config.Config {
+	out := *cfg
+	redactSecrets(reflect.ValueOf(&out).Elem())
+	return &out
+}
+
+// redactSecrets replaces the non-empty string fields of struct v, and of the
+// structs it holds by value, whose key looks like a credential. v must be
+// addressable. Pointers are not followed, so the original is never changed.
+func redactSecrets(v reflect.Value) {
+	t := v.Type()
+	for i := range v.NumField() {
+		f := v.Field(i)
+		switch f.Kind() {
+		case reflect.Struct:
+			redactSecrets(f)
+		case reflect.String:
+			if f.String() != "" && f.CanSet() && isSecretKey(t.Field(i)) {
+				f.SetString(redactedValue)
+			}
+		}
+	}
+}
+
+// isSecretKey reports whether a config field's key (its yaml name, or its Go
+// name) looks like a credential.
+func isSecretKey(f reflect.StructField) bool {
+	name, _, _ := strings.Cut(f.Tag.Get("yaml"), ",")
+	name = strings.ToLower(name + " " + f.Name)
+	for _, w := range secretKeyWords {
+		if strings.Contains(name, w) || strings.Contains(name, strings.ReplaceAll(w, "_", "")) {
+			return true
+		}
+	}
+	return false
 }
 
 func editConfig() error {
