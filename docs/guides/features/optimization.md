@@ -83,22 +83,20 @@ cargoship upload ./data s3://my-bucket/data/ --force-direct-upload
 - `--direct-upload-workers` — worker count for direct mode (default 256).
 - `--force-direct-upload` — force it on regardless of thresholds.
 
-## Transporter and staging
+## Transporter and memory
 
-The `--transporter` flag selects the upload engine; the default `staging` uses
-adaptive staging to smooth throughput. On very memory-constrained machines you
-can disable staging to trade throughput for a smaller footprint:
+The `--transporter` flag selects the upload engine: `basic` (the default),
+`optimized`, or `none` (the SDK transfer manager, without a transporter).
+`staging` and `adaptive` are deprecated aliases of `basic`: they always uploaded
+through the basic transporter, so they now say so and run it. `--disable-staging`
+has no effect and says so. On a memory-constrained machine, cap memory instead:
 
 ```bash
-# Reduce memory use
-cargoship upload ./data s3://my-bucket/archives/ --disable-staging
-
 # Cap total memory (slower, avoids OOM on tight hosts)
 cargoship upload ./data s3://my-bucket/archives/ --memory-limit 2GB
 ```
 
-`--transporter` accepts `basic`, `staging` (default), `adaptive`, `optimized`, or
-`none`. The high-level `--optimization` flag (on by default) enables the bundle
+The high-level `--optimization` flag (on by default) enables the bundle
 of adaptive behaviors; leave it on unless you're isolating a variable in a
 benchmark.
 
@@ -160,8 +158,8 @@ levers above.
   bandwidth.
 - **Leave shard count on auto** unless a benchmark says otherwise.
 - **Use direct-upload for small-file batches** where archive overhead dominates.
-- **`--disable-staging` / `--memory-limit`** are for tight hosts — they trade speed
-  for safety, so only use them when memory is the constraint.
+- **`--memory-limit`** is for tight hosts — it trades speed
+  for safety, so only use it when memory is the constraint.
 - **Change one variable at a time** and time each run; keep the settings that
   actually moved the number.
 :::

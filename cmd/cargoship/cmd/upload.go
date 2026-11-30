@@ -33,7 +33,6 @@ import (
 // NewUploadCmd creates the 'upload' command for CargoHold uploads with sharding (Issue #95)
 func NewUploadCmd() *cobra.Command {
 	var (
-		bucket           string
 		region           string
 		storageClass     string
 		shardCount       int
@@ -41,13 +40,11 @@ func NewUploadCmd() *cobra.Command {
 		compressionLevel int
 		frameSize        string // #436: --frame-size, parsed to bytes (e.g. "16MiB", "0")
 		quiet            bool
-		interactive      bool // Issue #112: Interactive TUI mode
 
 		// v0.6.2: Advanced transporter configuration
 		transporterType    string
 		enableOptimization bool
 		congestionControl  string
-		disableStaging     bool
 
 		// Issue #155: Observability configuration
 		enableTracing     bool
@@ -188,9 +185,36 @@ Examples:
 				return fmt.Errorf("invalid --frame-size %q: %w", frameSize, err)
 			}
 
-			// Validate shard count (0 = auto, 4-32 = manual)
+			// Validate shard count: 0 = auto (4-32), 1-32 = manual. #1044: the
+			// message said 4-32 while 1-3 were accepted, and a bad value exited 1.
 			if shardCount < 0 || shardCount > 32 {
-				return fmt.Errorf("shard-count must be between 0 (auto) and 32")
+				return fmt.Errorf("%w: --shard-count must be 0 (automatic) or 1-32, got %d", ErrUsage, shardCount)
+			}
+
+			// #1044: --tag labels the cost record --project writes, and nothing
+			// else; without --project it was accepted and silently dropped. It
+			// warns rather than refuses because the DVC remote (dvc-cargoship)
+			// passes its dvc_cache/dvc_operation tags on every push, with or
+			// without a project, and refusing would break those pushes.
+			if len(uploadTags) > 0 && dvcProject == "" {
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "⚠️  --tag has no effect without --project: tags label the project's cost "+
+					"record, and are not stored in the manifest or on the objects")
+			}
+
+			// #1044: --bucket is deprecated, since DESTINATION names the bucket; one
+			// that disagrees with it was silently ignored.
+			if flagBucket, _ := cmd.Flags().GetString("bucket"); flagBucket != "" && flagBucket != bucket {
+				return fmt.Errorf("%w: --bucket %q disagrees with the destination's bucket %q; give the bucket in DESTINATION only",
+					ErrUsage, flagBucket, bucket)
+			}
+
+			// #1044: staging and adaptive never staged anything: their transporters
+			// uploaded through the embedded basic one. They are deprecated aliases.
+			switch transporterType {
+			case string(pipeline.TransporterStaging), string(pipeline.TransporterAdaptive):
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  --transporter %s is deprecated: it uploads exactly like basic, which is used instead\n",
+					transporterType)
+				transporterType = string(pipeline.TransporterBasic)
 			}
 
 			// #1002: --incremental without a predecessor ran a full upload
@@ -208,7 +232,10 @@ Examples:
 			}
 			// #1037: direct mode names every object after its file, which is what
 			// --encrypt-manifest exists to hide.
-			if encryptManifest && (cmd.Flags().Changed("direct-upload") || cmd.Flags().Changed("force-direct-upload")) {
+			// #1044: the flags' values, not Changed(): --direct-upload=false is "no".
+			directUpload, _ := cmd.Flags().GetBool("direct-upload")
+			forceDirectUpload, _ := cmd.Flags().GetBool("force-direct-upload")
+			if encryptManifest && (directUpload || forceDirectUpload) {
 				return fmt.Errorf("%w: --encrypt-manifest can't be combined with --direct-upload or --force-direct-upload: "+
 					"direct mode stores each file as an object named by its path, which would expose the names the manifest encryption hides", ErrUsage)
 			}
@@ -350,7 +377,6 @@ Examples:
 					S3Config:           transporterS3Config(bucket, kmsKeyID, storageClass),
 					EnableOptimization: enableOptimization,
 					CongestionControl:  congestionControl,
-					DisableStaging:     disableStaging,
 					Logger:             nil, // Use default logger
 				}
 
@@ -364,9 +390,6 @@ Examples:
 					fmt.Printf("🚀 Advanced Transporter: %s\n", transporterType)
 					if enableOptimization {
 						fmt.Printf("   Optimization:      enabled (%s)\n", congestionControl)
-					}
-					if !disableStaging && (transporterType == "staging" || transporterType == "adaptive") {
-						fmt.Printf("   Adaptive Staging:  enabled\n")
 					}
 					fmt.Printf("\n")
 				}
@@ -690,8 +713,9 @@ Examples:
 			pipelineConfig.CleanupOnFailure = true
 
 			// Issue #166: Direct upload optimization
-			pipelineConfig.EnableDirectUpload = cmd.Flags().Changed("direct-upload")
-			pipelineConfig.ForceDirectUpload = cmd.Flags().Changed("force-direct-upload")
+			// #1044: Changed() made --direct-upload=false force direct mode.
+			pipelineConfig.EnableDirectUpload = directUpload
+			pipelineConfig.ForceDirectUpload = forceDirectUpload
 			pipelineConfig.EnableAutoDirectUpload = true // Auto-enable when thresholds met
 			// #316: these two were advertised but never read, so the
 			// pipeline always used its own defaults (500MB / 256 workers).
@@ -705,6 +729,10 @@ Examples:
 			// Issue #185: DVC pipeline and Git metadata
 			pipelineConfig.DVCPipelineData = dvcPipelineData
 			pipelineConfig.GitMetadataData = gitMetadataData
+
+			// #1044: --tracing set up the exporter but never turned the
+			// pipeline's spans on, so it exported nothing from the upload.
+			pipelineConfig.EnableTracing = enableTracing
 
 			// #1037: under --encrypt-manifest every file goes into chunks, whose keys
 			// name no file. The small-file fast path stored each file as an object
@@ -951,7 +979,11 @@ Examples:
 		},
 	}
 
-	cmd.Flags().StringVarP(&bucket, "bucket", "b", "", "S3 bucket name (or use s3:// URL in DESTINATION)")
+	// #1044: DESTINATION (s3://bucket/prefix) always named the bucket, and the
+	// --bucket variable was shadowed by it, so the flag did nothing. Deprecated;
+	// one that disagrees with DESTINATION is a usage error.
+	cmd.Flags().StringP("bucket", "b", "", "Deprecated: give the bucket in DESTINATION (s3://bucket/prefix)")
+	_ = cmd.Flags().MarkDeprecated("bucket", "give the bucket in DESTINATION (s3://bucket/prefix)")
 	cmd.Flags().StringVarP(&region, "region", "r", "us-west-2", "AWS region")
 	cmd.Flags().StringVar(&storageClass, "storage-class", "STANDARD", "S3 storage class (STANDARD, INTELLIGENT_TIERING, GLACIER, etc.)")
 	cmd.Flags().Bool("tag-chunks", false, tagChunksFlagHelp) // #1077: opt-in
@@ -978,7 +1010,7 @@ Examples:
 
   See: https://github.com/scttfrdmn/cargoship/issues/168`)
 
-	cmd.Flags().IntVar(&shardCount, "shard-count", 0, "Shards for parallel uploads: 0 auto-selects 4-32 (falls back to 8), or set 4-32 manually")
+	cmd.Flags().IntVar(&shardCount, "shard-count", 0, "Shards for parallel uploads: 0 auto-selects 4-32 (falls back to 8), or set 1-32 manually")
 	// #316: the default is round-robin because that is what CargoShip has always
 	// done. It was previously labelled "hash" while the code did chunkID % count,
 	// so the advertised default named a strategy that was never implemented.
@@ -993,24 +1025,29 @@ Examples:
 	cmd.Flags().StringVar(&frameSize, "frame-size", "16MiB",
 		"Cut compressed chunks into random-access zstd frames every N bytes (e.g. 16MiB, 64MB); 0 disables framing")
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "Disable progress display")
-	cmd.Flags().BoolVar(&interactive, "interactive", false, "Enable interactive TUI mode with per-shard progress (Issue #112)")
 	// #316: --interactive has never had an implementation on the live upload
 	// path — the TUI it refers to (pkg/pipeline/progress.go) is only reachable
 	// from the ShardCoordinator subsystem, which has no production caller (#325).
-	// Hide it rather than keep advertising an inert flag; it stays accepted so
-	// existing scripts don't break. Unhide when real per-shard progress lands.
-	_ = cmd.Flags().MarkHidden("interactive")
+	// It stays accepted so existing scripts don't break. #1044: deprecated rather
+	// than hidden, so passing it says it does nothing instead of silently
+	// ignoring it. Undeprecate when real per-shard progress lands.
+	cmd.Flags().Bool("interactive", false, "Enable interactive TUI mode with per-shard progress (Issue #112)")
+	_ = cmd.Flags().MarkDeprecated("interactive", "it has no effect: per-shard interactive progress isn't implemented (#112)")
 
-	// v0.6.2: Advanced transporter flags
-	cmd.Flags().StringVar(&transporterType, "transporter", "staging", "S3 transporter type: basic, staging, adaptive, optimized, none")
+	// v0.6.2: Advanced transporter flags. #1044: staging and adaptive uploaded
+	// through the embedded basic transporter while starting stager goroutines, so
+	// they were basic under another name; they are now deprecated aliases of it.
+	cmd.Flags().StringVar(&transporterType, "transporter", string(pipeline.TransporterBasic),
+		"S3 transporter type: basic, optimized, none (staging and adaptive are deprecated aliases of basic)")
 	cmd.Flags().BoolVar(&enableOptimization, "optimization", true, "Enable optimization features (BBR/CUBIC, adaptive staging, BDP)")
 	cmd.Flags().StringVar(&congestionControl, "congestion-control", "auto", "TCP congestion control for S3 sockets (Linux): bbr, cubic, or auto (bbr when the kernel allows it, else the kernel default)")
-	cmd.Flags().BoolVar(&disableStaging, "disable-staging", false, "Disable adaptive staging (reduces memory usage)")
+	cmd.Flags().Bool("disable-staging", false, "Deprecated: has no effect")
+	_ = cmd.Flags().MarkDeprecated("disable-staging", "it has no effect: no transporter stages uploads (#1044); use --memory-limit to bound memory")
 
 	// Issue #155: Observability flags
 	cmd.Flags().BoolVar(&enableTracing, "tracing", false, "Enable distributed tracing")
-	cmd.Flags().StringVar(&tracingExporter, "tracing-exporter", "stdout", "Tracing exporter: stdout, jaeger, otlp, none")
-	cmd.Flags().StringVar(&tracingEndpoint, "tracing-endpoint", "", "Tracing endpoint URL (required for jaeger/otlp exporters)")
+	cmd.Flags().StringVar(&tracingExporter, "tracing-exporter", "stdout", "Tracing exporter: stdout, otlp, none")
+	cmd.Flags().StringVar(&tracingEndpoint, "tracing-endpoint", "", "Tracing endpoint URL (required for the otlp exporter)")
 	cmd.Flags().Float64Var(&tracingSampleRate, "tracing-sample-rate", 1.0, "Trace sampling rate (0.0-1.0, default: 1.0 = 100%)")
 	cmd.Flags().StringVar(&prometheusAddr, "prometheus-addr", "", "Prometheus metrics HTTP address (e.g., :9090)")
 
@@ -1055,7 +1092,7 @@ Examples:
 	// Issue #183: DVC budget integration
 	cmd.Flags().StringVar(&dvcProject, "project", "", "Project ID for cost tracking (e.g. 'dvc_cache' for DVC remotes)")
 	cmd.Flags().BoolVar(&ignoreBudget, "ignore-budget", false, "Skip the pre-upload budget/volume cap check, including the refusal when the budget store can't be loaded (#629, #1078)")
-	cmd.Flags().StringArrayVar(&uploadTags, "tag", nil, "Custom tag in key=value format, repeatable (e.g. --tag dvc_cache=true --tag env=prod)")
+	cmd.Flags().StringArrayVar(&uploadTags, "tag", nil, "Cost-record tag in key=value format, repeatable; has no effect without --project (e.g. --tag dvc_cache=true --tag env=prod)")
 
 	// Issue #185: DVC pipeline metadata extraction
 	cmd.Flags().StringVar(&dvcStage, "dvc-stage", "", "DVC pipeline stage name to extract provenance from (reads dvc.yaml + dvc.lock)")

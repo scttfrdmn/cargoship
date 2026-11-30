@@ -8,7 +8,7 @@ flags on `cargoship upload`.
 ```bash
 cargoship upload ./my-data s3://my-bucket/archives/ \
   --tracing --tracing-exporter otlp \
-  --tracing-endpoint http://localhost:4318 \
+  --tracing-endpoint localhost:4317 \
   --prometheus-addr :9090
 ```
 
@@ -18,18 +18,20 @@ Tracing instruments the pipeline with OpenTelemetry spans so you can follow a ru
 stage by stage in a tracing backend.
 
 - `--tracing` — enable distributed tracing.
-- `--tracing-exporter` — where spans go: `stdout` (default), `jaeger`, `otlp`, or
-  `none`.
-- `--tracing-endpoint` — collector URL; **required** for the `jaeger` and `otlp`
-  exporters (for example `http://localhost:4318` for an OTLP/HTTP collector).
+- `--tracing-exporter` — where spans go: `stdout` (default), `otlp`, or `none`.
+- `--tracing-endpoint` — collector address; **required** for the `otlp` exporter,
+  which speaks OTLP over gRPC without TLS (for example `localhost:4317`).
 - `--tracing-sample-rate` — fraction of traces to record, `0.0`–`1.0` (default
   `1.0`, meaning trace every run). Lower it for high-volume automation.
 
+The spans cover the upload as a whole (`upload`), each pipeline stage
+(`pipeline.<stage>`) and each chunk (`pipeline.job`).
+
 ```bash
-# Send spans straight to a local Jaeger instance
+# Send spans to a local Jaeger instance through its OTLP gRPC receiver
 cargoship upload ./my-data s3://my-bucket/archives/ \
-  --tracing --tracing-exporter jaeger \
-  --tracing-endpoint http://localhost:14268/api/traces
+  --tracing --tracing-exporter otlp \
+  --tracing-endpoint localhost:4317
 ```
 
 ## Prometheus metrics

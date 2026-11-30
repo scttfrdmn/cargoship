@@ -76,11 +76,6 @@ func NewRootCmdWithVersion(lo io.Writer, versionInfo string) *cobra.Command {
 
 	// Create stuff
 	createCmd := NewCreateCmd()
-
-	createCmd.PersistentFlags().StringP("destination", "d", "", "Directory to write files in to. Defaults to the current directory")
-	if oerr := createCmd.MarkPersistentFlagDirname("destination"); oerr != nil {
-		panic(oerr)
-	}
 	cmd.AddCommand(createCmd)
 
 	cmd.AddCommand(

@@ -54,14 +54,12 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
 
 ```
       --auto-tier                        Store each chunk (each file, in direct mode) in a class chosen from its files' last access: STANDARD, STANDARD_IA, GLACIER or DEEP_ARCHIVE. Asks for confirmation unless --yes or --tier-max STANDARD_IA
-  -b, --bucket string                    S3 bucket name (or use s3:// URL in DESTINATION)
       --check-access                     Report the target bucket's access-control posture before uploading (see the 'access-check' command)
       --compression-level int            Fixed zstd compression level (1-22), overriding per-chunk content-aware selection. Unset = content-aware (default 3)
       --congestion-control string        TCP congestion control for S3 sockets (Linux): bbr, cubic, or auto (bbr when the kernel allows it, else the kernel default) (default "auto")
       --direct-upload                    Enable direct upload mode (bypasses archiving/compression for small files)
       --direct-upload-threshold-mb int   Max total size in MB for auto direct upload (default: 500) (default 500)
       --direct-upload-workers int        Worker count for direct upload (default: 256) (default 256)
-      --disable-staging                  Disable adaptive staging (reduces memory usage)
       --dvc-auto                         Auto-discover DVC stages from dvc.yaml and annotate each file entry with its stage name
       --dvc-cache-dir string             Local DVC cache directory (recorded in manifest; default: .dvc/cache) (default ".dvc/cache")
       --dvc-output-dir string            Directory to write .dvc files (default: source directory)
@@ -86,10 +84,10 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
       --quiet                            Disable progress display
   -r, --region string                    AWS region (default "us-west-2")
       --resume                           Resume an interrupted upload of this source→destination without prompting (skips already-uploaded chunks)
-      --shard-count int                  Shards for parallel uploads: 0 auto-selects 4-32 (falls back to 8), or set 4-32 manually
+      --shard-count int                  Shards for parallel uploads: 0 auto-selects 4-32 (falls back to 8), or set 1-32 manually
       --shard-strategy string            Shard distribution strategy (round-robin, hash, size, type, directory) (default "round-robin")
       --storage-class string             S3 storage class (STANDARD, INTELLIGENT_TIERING, GLACIER, etc.) (default "STANDARD")
-      --tag stringArray                  Custom tag in key=value format, repeatable (e.g. --tag dvc_cache=true --tag env=prod)
+      --tag stringArray                  Cost-record tag in key=value format, repeatable; has no effect without --project (e.g. --tag dvc_cache=true --tag env=prod)
       --tag-chunks                       Write every chunk and direct-mode object with the tag cargoship-object=chunk that lifecycle templates tier by (needs s3:PutObjectTagging; manifests are never tagged)
       --tier-archive-days int            Days since access to consider 'archive' (DEEP_ARCHIVE) (default 180)
       --tier-cold-days int               Days since access to consider 'cold' (GLACIER) (default 90)
@@ -107,10 +105,10 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
 
                                            See: https://github.com/scttfrdmn/cargoship/issues/168 (default "youngest-file")
       --tracing                          Enable distributed tracing
-      --tracing-endpoint string          Tracing endpoint URL (required for jaeger/otlp exporters)
-      --tracing-exporter string          Tracing exporter: stdout, jaeger, otlp, none (default "stdout")
+      --tracing-endpoint string          Tracing endpoint URL (required for the otlp exporter)
+      --tracing-exporter string          Tracing exporter: stdout, otlp, none (default "stdout")
       --tracing-sample-rate float        Trace sampling rate (0.0-1.0, default: 1.0 = 100%) (default 1)
-      --transporter string               S3 transporter type: basic, staging, adaptive, optimized, none (default "staging")
+      --transporter string               S3 transporter type: basic, optimized, none (staging and adaptive are deprecated aliases of basic) (default "basic")
       --writer-id string                 Writer identity for fleet isolation: objects go under writers/<id>/. 'auto' derives a stable per-host id; empty = single-writer layout (default)
   -y, --yes                              Skip confirmation prompts (auto-accept warnings)
 ```

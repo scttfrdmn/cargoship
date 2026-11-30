@@ -52,8 +52,10 @@ cargoship upload ./rnaseq-liver \
   --tag user=james-kim --tag assay=rnaseq --tag tissue=liver
 ```
 
-`--tag key=value` is repeatable. Because the tags live in the manifest and on the
-objects, they show up in cost reporting later without any spreadsheet.
+`--tag key=value` is repeatable. The tags label the cost record that `--project`
+writes for the upload, so they show up in cost reporting later without any
+spreadsheet. They aren't stored in the manifest or on the objects, so `--tag`
+without `--project` does nothing, and the upload warns that it was ignored.
 
 ::: tip Train the lab on two rules
 1. **Always pass `--project <grant>`** — it's what makes spend attributable.

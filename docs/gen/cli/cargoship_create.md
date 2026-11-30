@@ -9,8 +9,7 @@ cargoship create [flags]
 ### Options
 
 ```
-  -d, --destination string   Directory to write files in to. Defaults to the current directory
-  -h, --help                 help for create
+  -h, --help   help for create
 ```
 
 ### Options inherited from parent commands
