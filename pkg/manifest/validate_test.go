@@ -579,13 +579,10 @@ func TestValidator_DirectUploadWarnings(t *testing.T) {
 		assert.Equal(t, []string{"No file checksums present (integrity verification unavailable)"}, messages(NewValidator(m).Validate()))
 	})
 
-	t.Run("chunked keeps its warnings", func(t *testing.T) {
+	t.Run("chunked without checksums keeps its warnings", func(t *testing.T) {
 		m := createValidManifest()
 		assert.False(t, m.IsDirectUpload())
-		m.ShardCount = 3
-		m.Shards = append(m.Shards, ShardEntry{ID: 2})
 		assert.Equal(t, []string{
-			"Shard 2 has no chunks",
 			"No file checksums present (integrity verification unavailable)",
 			"No chunk checksums present (integrity verification unavailable)",
 		}, messages(NewValidator(m).Validate()))
@@ -610,4 +607,111 @@ func TestManifest_DirectObjects(t *testing.T) {
 	objects, bytes = createValidManifest().DirectObjects()
 	assert.Zero(t, objects, "a chunked upload has no direct objects")
 	assert.Zero(t, bytes)
+}
+
+// framedUploadManifest is a chunked manifest as uploads write it since #522: each
+// chunk is framed, with a checksum on every frame and no whole-object one, and
+// every file has its own checksum. It has one more shard than chunks.
+func framedUploadManifest() *Manifest {
+	m := createValidManifest()
+	m.ChecksumAlgorithm = ChecksumAlgorithmSHA256
+	for i := range m.Chunks {
+		m.Chunks[i].Frames = []FrameEntry{
+			{CompressedOffset: 0, CompressedSize: 400, Checksum: "f0"},
+			{CompressedOffset: 400, CompressedSize: 100, Checksum: "f1"},
+		}
+	}
+	for i := range m.Files {
+		m.Files[i].Checksum = "abc123"
+	}
+	m.ShardCount = 3
+	m.Shards = append(m.Shards, ShardEntry{ID: 2})
+	return m
+}
+
+// TestValidator_ChunkedWarnings pins #1329: plain verify warned "No chunk
+// checksums present (integrity verification unavailable)" on every framed
+// upload, whose chunks carry a checksum per frame that verify --deep checks,
+// and "Shard N has no chunks" whenever an upload had fewer chunks than
+// shards. A manifest that truly lacks checksums, or a shard that records data
+// but no chunks, still warns.
+func TestValidator_ChunkedWarnings(t *testing.T) {
+	messages := func(r *ValidationResult) []string {
+		var out []string
+		for _, w := range r.Warnings {
+			out = append(out, w.Message)
+		}
+		return out
+	}
+	tests := []struct {
+		name   string
+		modify func(m *Manifest)
+		want   []string
+	}{
+		{"framed, every frame and file checksummed", func(*Manifest) {}, nil},
+		{"framed, files without their own checksums", func(m *Manifest) {
+			for i := range m.Files {
+				m.Files[i].Checksum = "" // proven by their chunk's frame digests
+			}
+		}, nil},
+		{"whole-object chunk checksums", func(m *Manifest) {
+			for i := range m.Chunks {
+				m.Chunks[i].Frames, m.Chunks[i].Checksum = nil, "def456"
+			}
+		}, nil},
+		{"a frame without a checksum", func(m *Manifest) {
+			m.Chunks[1].Frames[1].Checksum = ""
+		}, []string{"1 of 2 chunks have no checksum, so verify --deep can't check them"}},
+		{"no chunk checksums, files checksummed", func(m *Manifest) {
+			for i := range m.Chunks {
+				m.Chunks[i].Frames = nil
+			}
+		}, []string{"No chunk checksums present, so verify --deep can't check the chunk objects; it still checks each file's own checksum"}},
+		{"no checksums at all", func(m *Manifest) {
+			for i := range m.Chunks {
+				m.Chunks[i].Frames = nil
+			}
+			for i := range m.Files {
+				m.Files[i].Checksum = ""
+			}
+		}, []string{
+			"No file checksums present (integrity verification unavailable)",
+			"No chunk checksums present (integrity verification unavailable)",
+		}},
+		{"a shard that records files but no chunks", func(m *Manifest) {
+			m.Shards[2].FileCount = 4
+		}, []string{"Shard 2 has no chunks, though the manifest records data in it"}},
+		{"a shard a chunk names but that counts no chunks", func(m *Manifest) {
+			m.Shards[1].ChunkCount = 0
+		}, []string{"Shard 1 has no chunks, though the manifest records data in it"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := framedUploadManifest()
+			tt.modify(m)
+			r := NewValidator(m).Validate()
+			assert.True(t, r.Valid, "%v", r.Errors)
+			assert.Equal(t, tt.want, messages(r))
+		})
+	}
+
+	t.Run("quick validation", func(t *testing.T) {
+		assert.Empty(t, messages(NewValidator(framedUploadManifest()).ValidateQuick()), "an empty shard is not a warning")
+	})
+}
+
+// TestManifest_ChecksumCoverage counts what the manifest records, by the rule
+// verify --deep proves a chunk with: a whole-object checksum, or one on every
+// frame (#1329).
+func TestManifest_ChecksumCoverage(t *testing.T) {
+	m := framedUploadManifest()
+	m.Chunks = append(m.Chunks,
+		ChunkEntry{ID: 2, ShardID: 2, S3Key: "c2", Checksum: "whole"},
+		ChunkEntry{ID: 3, ShardID: 2, S3Key: "c3", Frames: []FrameEntry{{CompressedSize: 1, Checksum: "x"}, {CompressedSize: 1}}},
+		ChunkEntry{ID: 4, ShardID: 2, S3Key: "c4"},
+	)
+	m.Files[2].Checksum = ""
+	assert.Equal(t, ChecksumCoverage{Files: 3, FilesWithChecksum: 2, Chunks: 5, ChunksWhole: 1, ChunksFramed: 2},
+		m.ChecksumCoverage())
+	assert.Equal(t, 3, m.ChecksumCoverage().ChunksWithChecksum())
 }

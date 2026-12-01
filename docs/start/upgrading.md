@@ -34,7 +34,7 @@ release, check these once:
 | v0.43.0, with `--kms-key-id` | `aws s3api head-object` on an object of each direct, `--transporter none` or resumed upload: `SSEKMSKeyId` should be your key (#946). | Upload again, or copy the objects in place: `aws s3 cp s3://BUCKET/PREFIX/uploads/ID/ s3://BUCKET/PREFIX/uploads/ID/ --recursive --sse aws:kms --sse-kms-key-id KEY --metadata-directive COPY` (add the objects' `--storage-class`; a copy otherwise lands in STANDARD). |
 | v0.43.0, with `--encrypt-manifest` | Look for a plaintext `manifest.partial.json.gz` beside a completed upload's manifest (#913). | Delete it. |
 | v0.44.0, with `--storage-class` | `aws s3api head-object` on a chunk: `StorageClass` should be the class you asked for (#1000). | Re-class the chunks (below). |
-| v0.47.0, in direct mode | A [direct upload](/intro/concepts#direct-upload) (`cargoship info` shows `Total Chunks: 0`) made before v0.47.0 records no file modes, so its files restore as `0644` (#1241): a `0600` key comes back readable by every user, and a `0755` script loses `+x`. | After restoring, `chmod` the files that need it; or upload the tree again with v0.47.0, which records the modes. |
+| v0.47.0, in direct mode | A [direct upload](/intro/concepts#direct-upload) (`cargoship info` shows `Storage: direct (one object per file)`) made before v0.47.0 records no file modes, so its files restore as `0644` (#1241): a `0600` key comes back readable by every user, and a `0755` script loses `+x`. | After restoring, `chmod` the files that need it; or upload the tree again with v0.47.0, which records the modes. |
 
 To re-class chunks stored as STANDARD by mistake (#1000), copy them in place and
 leave the manifests in STANDARD. Add `--sse aws:kms --sse-kms-key-id KEY` for a

@@ -65,7 +65,11 @@ cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4
 That run was against a small [direct upload](/intro/how-it-works#small-uploads-direct-mode),
 which has no chunks or shards: each file is its own object, with its own
 checksum, and `Checksums` says how many files have one. A chunked upload's
-summary shows `Total Shards` and `Total Chunks` instead. `Manifest form` says which manifest was read: a plaintext
+summary shows `Total Shards` and `Total Chunks` as well, and its `Checksums`
+line counts chunks too, for example `sha256 for 186 of 186 chunks (per frame),
+9,914 of 9,914 files`: a framed chunk records a checksum per frame rather than
+one for the whole object, and `--deep` checks either. A shard with no chunks
+is normal when an upload has fewer chunks than shards. `Manifest form` says which manifest was read: a plaintext
 manifest isn't signed, so `verify` (even `--deep`) proves the data matches *that*
 manifest, not that the manifest is the one written at upload. An
 `--encrypt-manifest` manifest is authenticated by its KMS key.

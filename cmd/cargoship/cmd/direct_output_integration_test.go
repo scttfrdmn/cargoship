@@ -226,7 +226,8 @@ func TestChunkedUploadOutputUnchanged(t *testing.T) {
 		assert.Contains(t, out, "Total Chunks:     1\n")
 		assert.Contains(t, out, "Run with --deep to download the stored data and check it against the manifest's checksums")
 		assert.NotContains(t, out, "one object per file")
-		assert.NotContains(t, out, "Checksums:")
+		// #1329: a chunked upload's checksum line counts its chunks too.
+		assert.Contains(t, out, "Checksums:        sha256 for 1 of 1 chunks (per frame), 2 of 2 files\n")
 	})
 
 	t.Run("restore", func(t *testing.T) {

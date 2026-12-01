@@ -30,9 +30,11 @@ func NewVerifyCmd() *cobra.Command {
 By default, verify checks the manifest only. It downloads the manifest and runs
 its validation: the version and metadata are present, and the shard counts,
 chunk and file references, file counts and size totals agree. It also reports
-which checksums the manifest records. It does NOT read the stored data, so it
-can't detect a chunk that is missing, corrupted or replaced in S3. A pass means
-the manifest is consistent, not that the data is intact.
+which checksums the manifest records: each chunk's, either for the whole object
+or, for a framed chunk, one per frame, and each file's own. It warns only about
+data --deep would have no checksum to check. It does NOT read the stored data,
+so it can't detect a chunk that is missing, corrupted or replaced in S3. A pass
+means the manifest is consistent, not that the data is intact.
 
 --deep checks the data. It downloads every stored object, recomputes its
 SHA-256 and compares it with the checksums recorded at upload time, then reads
@@ -174,6 +176,7 @@ Exit Codes:
 				} else {
 					fmt.Printf("   Total Shards:     %d\n", m.ShardCount)
 					fmt.Printf("   Total Chunks:     %d\n", m.TotalChunks)
+					fmt.Printf("   Checksums:        %s\n", chunkedChecksumCoverage(m)) // #1329
 				}
 				fmt.Println()
 
@@ -472,17 +475,36 @@ func checksumName(m *manifest.Manifest) string {
 // directChecksumCoverage says how many of a direct upload's files carry their
 // own checksum, which is what verify --deep checks each object against (#1310).
 func directChecksumCoverage(m *manifest.Manifest) string {
-	n := 0
-	for i := range m.Files {
-		if m.Files[i].Checksum != "" {
-			n++
-		}
-	}
-	if n == 0 {
+	c := m.ChecksumCoverage()
+	if c.FilesWithChecksum == 0 {
 		return "none recorded, so verify --deep can't check the files"
 	}
-	return fmt.Sprintf("%s for %s of %s files", checksumName(m), humanize.Comma(int64(n)), humanize.Comma(int64(len(m.Files))))
+	return fmt.Sprintf("%s for %s of %s files", checksumName(m), comma(c.FilesWithChecksum), comma(c.Files))
 }
+
+// chunkedChecksumCoverage says what checksums a chunked upload records, which
+// verify --deep checks its chunks and files against (#1329). A framed chunk
+// records a checksum per frame, not one for the whole object.
+func chunkedChecksumCoverage(m *manifest.Manifest) string {
+	c := m.ChecksumCoverage()
+	if c.ChunksWithChecksum() == 0 && c.FilesWithChecksum == 0 {
+		return "none recorded, so verify --deep can't check the data"
+	}
+	var how string
+	switch {
+	case c.ChunksWhole > 0 && c.ChunksFramed > 0:
+		how = fmt.Sprintf(" (%s whole-object, %s per frame)", comma(c.ChunksWhole), comma(c.ChunksFramed))
+	case c.ChunksWhole > 0:
+		how = " (whole-object)"
+	case c.ChunksFramed > 0:
+		how = " (per frame)"
+	}
+	return fmt.Sprintf("%s for %s of %s chunks%s, %s of %s files", checksumName(m),
+		comma(c.ChunksWithChecksum()), comma(c.Chunks), how, comma(c.FilesWithChecksum), comma(c.Files))
+}
+
+// comma formats a count with thousands separators.
+func comma(n int) string { return humanize.Comma(int64(n)) }
 
 // emptyUploadReason explains an upload that records no files (#1046).
 const emptyUploadReason = "this upload's manifest records no files (an upload of an empty directory, " +
