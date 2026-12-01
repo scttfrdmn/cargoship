@@ -145,11 +145,15 @@ func newBudgetSetCmd(store *string) *cobra.Command {
 		Short: "Set budget and quota for a project",
 		Long: `Set cost budget and/or volume quota for a specific project.
 
+Only the flags you pass change. An existing budget keeps every limit and
+alert threshold you leave out; a new budget starts with the defaults below.
+
 Budget values:
 - Cost budget in USD (e.g., 1000 = $1000)
 - Volume quota in GB (e.g., 500 = 500GB)
 - Alert thresholds as percentages (0.0-1.0, e.g., 0.8 = 80%)
-- Use 0 for unlimited
+- Use 0 for unlimited: --cost 0 or --volume 0 removes that limit and keeps
+  the other
 
 Examples:
   # Set cost budget only
@@ -165,6 +169,12 @@ Examples:
   cargoship budget set project1 --cost 1000 --volume 500 \\
     --cost-alert 0.85 --volume-alert 0.75
 
+  # Raise the cost budget; the volume quota and alert thresholds are kept
+  cargoship budget set project1 --cost 2000
+
+  # Remove the volume quota only
+  cargoship budget set project1 --volume 0
+
   # Set unlimited
   cargoship budget set project1 --cost 0 --volume 0
 
@@ -173,23 +183,26 @@ Examples:
 `,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// #1307: only the flags passed change; the rest keep their values.
+			u := passedBudgetLimits(cmd, costBudget, volumeQuota, costAlertThreshold, volumeAlertThreshold)
 			if global {
 				if len(args) != 0 {
 					return fmt.Errorf("--global sets the org-wide budget; do not also pass a project ID")
 				}
-				return runGlobalBudgetSet(cmd.Context(), *store, costBudget, volumeQuota, costAlertThreshold, volumeAlertThreshold)
+				return runGlobalBudgetSet(cmd.Context(), *store, u)
 			}
 			if len(args) != 1 {
 				return fmt.Errorf("a project ID is required (or use --global for the org-wide budget)")
 			}
-			return runBudgetSet(cmd.Context(), *store, args[0], costBudget, volumeQuota, costAlertThreshold, volumeAlertThreshold)
+			return runBudgetSet(cmd.Context(), *store, args[0], u)
 		},
 	}
 
-	cmd.Flags().Float64Var(&costBudget, "cost", 0, "Maximum cost budget in USD (0 = unlimited)")
-	cmd.Flags().Float64Var(&volumeQuota, "volume", 0, "Maximum volume quota in GB (0 = unlimited)")
-	cmd.Flags().Float64Var(&costAlertThreshold, "cost-alert", 0.8, "Cost alert threshold (0.0-1.0, default 0.8)")
-	cmd.Flags().Float64Var(&volumeAlertThreshold, "volume-alert", 0.75, "Volume alert threshold (0.0-1.0, default 0.75)")
+	const keeps = "; unless passed, an existing budget keeps its own"
+	cmd.Flags().Float64Var(&costBudget, "cost", 0, "Maximum cost budget in USD (0 = unlimited)"+keeps)
+	cmd.Flags().Float64Var(&volumeQuota, "volume", 0, "Maximum volume quota in GB (0 = unlimited)"+keeps)
+	cmd.Flags().Float64Var(&costAlertThreshold, "cost-alert", cost.DefaultCostAlertThreshold, "Cost alert threshold (0.0-1.0)"+keeps)
+	cmd.Flags().Float64Var(&volumeAlertThreshold, "volume-alert", cost.DefaultVolumeAlertThreshold, "Volume alert threshold (0.0-1.0)"+keeps)
 	cmd.Flags().BoolVar(&global, "global", false, "Set the org/team-wide budget ceiling (across all projects) instead of a per-project budget")
 
 	return cmd
@@ -340,7 +353,28 @@ func runBudgetStatus(ctx context.Context, store, projectID string, jsonOutput bo
 	return nil
 }
 
-func runBudgetSet(ctx context.Context, store, projectID string, costBudget, volumeQuota, costAlert, volumeAlert float64) error {
+// passedBudgetLimits is the update a `budget set` asks for: the limits whose
+// flags were passed on the command line, and no others (#1307).
+func passedBudgetLimits(cmd *cobra.Command, costBudget, volumeQuota, costAlert, volumeAlert float64) cost.BudgetLimitsUpdate {
+	var u cost.BudgetLimitsUpdate
+	for _, f := range []struct {
+		name  string
+		value *float64
+		to    **float64
+	}{
+		{"cost", &costBudget, &u.MaxBudget},
+		{"volume", &volumeQuota, &u.MaxVolumeGB},
+		{"cost-alert", &costAlert, &u.AlertThreshold},
+		{"volume-alert", &volumeAlert, &u.VolumeAlertThreshold},
+	} {
+		if cmd.Flags().Changed(f.name) {
+			*f.to = f.value
+		}
+	}
+	return u
+}
+
+func runBudgetSet(ctx context.Context, store, projectID string, u cost.BudgetLimitsUpdate) error {
 	// Load cost manager
 	manager, err := loadCostManagerAt(ctx, store)
 	if err != nil {
@@ -348,38 +382,35 @@ func runBudgetSet(ctx context.Context, store, projectID string, costBudget, volu
 	}
 
 	// Set project budget
-	err = manager.SetProjectBudget(projectID, costBudget, volumeQuota, costAlert, volumeAlert)
+	b, err := manager.UpdateProjectBudget(projectID, u)
 	if err != nil {
 		return fmt.Errorf("failed to set project budget: %w", err)
 	}
 
 	fmt.Printf("✅ Budget set for project: %s\n", projectID)
-	if costBudget > 0 {
-		fmt.Printf("   Cost Budget:      $%.2f (alert at %.0f%%)\n", costBudget, costAlert*100)
-	} else {
-		fmt.Println("   Cost Budget:      unlimited")
-	}
-	if volumeQuota > 0 {
-		fmt.Printf("   Volume Quota:     %.2f GB (alert at %.0f%%)\n", volumeQuota, volumeAlert*100)
-	} else {
-		fmt.Println("   Volume Quota:     unlimited")
-	}
-
+	printBudgetLimits(b.MaxBudget, b.MaxVolumeGB, b.AlertThreshold, b.VolumeAlertThreshold)
 	return nil
 }
 
 // runGlobalBudgetSet sets the org/team-wide budget ceiling (#246 PR2).
-func runGlobalBudgetSet(ctx context.Context, store string, costBudget, volumeQuota, costAlert, volumeAlert float64) error {
+func runGlobalBudgetSet(ctx context.Context, store string, u cost.BudgetLimitsUpdate) error {
 	manager, err := loadCostManagerAt(ctx, store)
 	if err != nil {
 		return fmt.Errorf("failed to load cost manager: %w", err)
 	}
 
-	if err := manager.SetGlobalBudget(costBudget, volumeQuota, costAlert, volumeAlert); err != nil {
+	g, err := manager.UpdateGlobalBudget(u)
+	if err != nil {
 		return fmt.Errorf("failed to set global budget: %w", err)
 	}
 
 	fmt.Println("✅ Global (org/team-wide) budget set")
+	printBudgetLimits(g.MaxBudget, g.MaxVolumeGB, g.AlertThreshold, g.VolumeAlertThreshold)
+	return nil
+}
+
+// printBudgetLimits prints the limits a `budget set` left in place.
+func printBudgetLimits(costBudget, volumeQuota, costAlert, volumeAlert float64) {
 	if costBudget > 0 {
 		fmt.Printf("   Cost Budget:      $%.2f (alert at %.0f%%)\n", costBudget, costAlert*100)
 	} else {
@@ -390,7 +421,6 @@ func runGlobalBudgetSet(ctx context.Context, store string, costBudget, volumeQuo
 	} else {
 		fmt.Println("   Volume Quota:     unlimited")
 	}
-	return nil
 }
 
 // runGlobalBudgetStatus prints the org/team-wide budget status (#246 PR2).

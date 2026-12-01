@@ -116,9 +116,8 @@ supports that decision is what you've already seen:
 1. `cargoship cost projects` shows which grants are under- and over-spending.
 2. `cargoship cost forecast <id>` confirms the trend is real, not a one-off spike.
 3. Adjust the ceilings with `cargoship budget set` on the affected projects.
-   Pass every limit each time (`--cost`, `--volume` and both alert thresholds):
-   a limit you leave out goes back to its default, so `--cost` alone removes the
-   volume quota ([#1307](https://github.com/scttfrdmn/cargoship/issues/1307)).
+   Only the flags you pass change, so `--cost` alone raises the cost budget and
+   keeps the volume quota and alert thresholds.
 
 ## Recap
 

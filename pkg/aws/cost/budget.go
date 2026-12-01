@@ -552,17 +552,43 @@ func (m *Manager) ListProjectBudgets() []config.ProjectBudget {
 	return budgets
 }
 
-// SetProjectBudget creates or updates a project budget with cost and volume quota support
-func (m *Manager) SetProjectBudget(projectID string, maxBudget float64, maxVolumeGB float64, costAlertThreshold float64, volumeAlertThreshold float64) error {
-	if projectID == "" {
-		return fmt.Errorf("project ID cannot be empty")
+// Default alert thresholds of a budget created without its own (#1307).
+const (
+	// DefaultCostAlertThreshold is the cost alert fraction a new budget gets.
+	DefaultCostAlertThreshold = 0.8
+	// DefaultVolumeAlertThreshold is the volume alert fraction a new budget gets.
+	DefaultVolumeAlertThreshold = 0.75
+)
+
+// BudgetLimitsUpdate is a partial update to a budget's limits (#1307). A nil
+// field keeps the budget's current value, or for a budget that doesn't exist
+// yet its default: 0 (unlimited) for MaxBudget and MaxVolumeGB, and
+// DefaultCostAlertThreshold and DefaultVolumeAlertThreshold for the alerts. A
+// limit set to 0 is cleared (unlimited).
+type BudgetLimitsUpdate struct {
+	MaxBudget            *float64
+	MaxVolumeGB          *float64
+	AlertThreshold       *float64
+	VolumeAlertThreshold *float64
+}
+
+// apply writes the fields u sets into the four limits.
+func (u BudgetLimitsUpdate) apply(maxBudget, maxVolumeGB, alert, volumeAlert *float64) {
+	for _, f := range []struct{ from, to *float64 }{
+		{u.MaxBudget, maxBudget},
+		{u.MaxVolumeGB, maxVolumeGB},
+		{u.AlertThreshold, alert},
+		{u.VolumeAlertThreshold, volumeAlert},
+	} {
+		if f.from != nil {
+			*f.to = *f.from
+		}
 	}
-	// The project ID becomes part of an S3 object key when using the S3-backed
-	// store (#246); reject separators and control characters so it can't inject
-	// a key prefix or a malformed key.
-	if err := validateProjectID(projectID); err != nil {
-		return err
-	}
+}
+
+// validateBudgetLimits checks a budget's limits: maxima are 0 (unlimited) or
+// positive, and alert thresholds are fractions.
+func validateBudgetLimits(maxBudget, maxVolumeGB, costAlertThreshold, volumeAlertThreshold float64) error {
 	if maxBudget < 0 {
 		return fmt.Errorf("max budget cannot be negative (use 0 for unlimited)")
 	}
@@ -575,33 +601,67 @@ func (m *Manager) SetProjectBudget(projectID string, maxBudget float64, maxVolum
 	if volumeAlertThreshold < 0 || volumeAlertThreshold > 1 {
 		return fmt.Errorf("volume alert threshold must be between 0.0 and 1.0")
 	}
+	return nil
+}
+
+// SetProjectBudget creates or updates a project budget, setting all four of its
+// limits. Its other fields, such as the description, are kept.
+func (m *Manager) SetProjectBudget(projectID string, maxBudget float64, maxVolumeGB float64, costAlertThreshold float64, volumeAlertThreshold float64) error {
+	_, err := m.UpdateProjectBudget(projectID, BudgetLimitsUpdate{
+		MaxBudget:            &maxBudget,
+		MaxVolumeGB:          &maxVolumeGB,
+		AlertThreshold:       &costAlertThreshold,
+		VolumeAlertThreshold: &volumeAlertThreshold,
+	})
+	return err
+}
+
+// UpdateProjectBudget applies u to projectID's budget, creating the budget if
+// it doesn't exist, persists it, and returns it. Only the limits u sets change;
+// the others, and the budget's other fields, keep their values (#1307).
+func (m *Manager) UpdateProjectBudget(projectID string, u BudgetLimitsUpdate) (config.ProjectBudget, error) {
+	if projectID == "" {
+		return config.ProjectBudget{}, fmt.Errorf("project ID cannot be empty")
+	}
+	// The project ID becomes part of an S3 object key when using the S3-backed
+	// store (#246); reject separators and control characters so it can't inject
+	// a key prefix or a malformed key.
+	if err := validateProjectID(projectID); err != nil {
+		return config.ProjectBudget{}, err
+	}
+
+	b, exists := m.config.ProjectBudgets[projectID]
+	if !exists {
+		b = config.ProjectBudget{
+			AlertThreshold:       DefaultCostAlertThreshold,
+			VolumeAlertThreshold: DefaultVolumeAlertThreshold,
+		}
+	}
+	b.ProjectID = projectID
+	u.apply(&b.MaxBudget, &b.MaxVolumeGB, &b.AlertThreshold, &b.VolumeAlertThreshold)
+	if err := validateBudgetLimits(b.MaxBudget, b.MaxVolumeGB, b.AlertThreshold, b.VolumeAlertThreshold); err != nil {
+		return config.ProjectBudget{}, err
+	}
 
 	if m.config.ProjectBudgets == nil {
 		m.config.ProjectBudgets = make(map[string]config.ProjectBudget)
 	}
-
-	m.config.ProjectBudgets[projectID] = config.ProjectBudget{
-		ProjectID:            projectID,
-		MaxBudget:            maxBudget,
-		MaxVolumeGB:          maxVolumeGB,
-		AlertThreshold:       costAlertThreshold,
-		VolumeAlertThreshold: volumeAlertThreshold,
-	}
+	m.config.ProjectBudgets[projectID] = b
 
 	// Persist so the budget survives across CLI invocations (#241), carrying the
 	// recorded ledger through untouched so a limits update can't clobber it (#246).
 	if err := m.saveState(); err != nil {
-		return fmt.Errorf("persist project budget: %w", err)
+		return config.ProjectBudget{}, fmt.Errorf("persist project budget: %w", err)
 	}
 
 	m.logger.Info("Project budget updated",
 		"project_id", projectID,
-		"max_budget", maxBudget,
-		"max_volume_gb", maxVolumeGB,
-		"cost_alert_threshold", costAlertThreshold,
-		"volume_alert_threshold", volumeAlertThreshold)
+		"max_budget", b.MaxBudget,
+		"max_volume_gb", b.MaxVolumeGB,
+		"cost_alert_threshold", b.AlertThreshold,
+		"volume_alert_threshold", b.VolumeAlertThreshold)
 
-	return nil
+	return b, nil
 }
 
 // DeleteProjectBudget removes a project budget
@@ -631,40 +691,47 @@ func (m *Manager) RemoveProjectBudget(projectID string) error {
 }
 
 // SetGlobalBudget creates or updates the persisted org/team-wide budget ceiling
-// (#246 Phase B PR2). It caps aggregate spend/volume across ALL projects and is
-// enforced in addition to any per-project cap. maxBudget/maxVolumeGB of 0 mean
-// unlimited for that dimension.
+// (#246 Phase B PR2), setting all four of its limits. It caps aggregate
+// spend/volume across ALL projects and is enforced in addition to any
+// per-project cap. maxBudget/maxVolumeGB of 0 mean unlimited for that
+// dimension.
 func (m *Manager) SetGlobalBudget(maxBudget, maxVolumeGB, costAlertThreshold, volumeAlertThreshold float64) error {
-	if maxBudget < 0 {
-		return fmt.Errorf("max budget cannot be negative (use 0 for unlimited)")
+	_, err := m.UpdateGlobalBudget(BudgetLimitsUpdate{
+		MaxBudget:            &maxBudget,
+		MaxVolumeGB:          &maxVolumeGB,
+		AlertThreshold:       &costAlertThreshold,
+		VolumeAlertThreshold: &volumeAlertThreshold,
+	})
+	return err
+}
+
+// UpdateGlobalBudget applies u to the org/team-wide budget ceiling, creating it
+// if none is set, persists it, and returns it. Only the limits u sets change;
+// the others, and the description, keep their values (#1307).
+func (m *Manager) UpdateGlobalBudget(u BudgetLimitsUpdate) (config.GlobalBudget, error) {
+	g := config.GlobalBudget{
+		AlertThreshold:       DefaultCostAlertThreshold,
+		VolumeAlertThreshold: DefaultVolumeAlertThreshold,
 	}
-	if maxVolumeGB < 0 {
-		return fmt.Errorf("max volume cannot be negative (use 0 for unlimited)")
+	if m.config.GlobalBudget != nil {
+		g = *m.config.GlobalBudget
 	}
-	if costAlertThreshold < 0 || costAlertThreshold > 1 {
-		return fmt.Errorf("cost alert threshold must be between 0.0 and 1.0")
-	}
-	if volumeAlertThreshold < 0 || volumeAlertThreshold > 1 {
-		return fmt.Errorf("volume alert threshold must be between 0.0 and 1.0")
+	u.apply(&g.MaxBudget, &g.MaxVolumeGB, &g.AlertThreshold, &g.VolumeAlertThreshold)
+	if err := validateBudgetLimits(g.MaxBudget, g.MaxVolumeGB, g.AlertThreshold, g.VolumeAlertThreshold); err != nil {
+		return config.GlobalBudget{}, err
 	}
 
-	m.config.GlobalBudget = &config.GlobalBudget{
-		MaxBudget:            maxBudget,
-		MaxVolumeGB:          maxVolumeGB,
-		AlertThreshold:       costAlertThreshold,
-		VolumeAlertThreshold: volumeAlertThreshold,
-	}
-
+	m.config.GlobalBudget = &g
 	if err := m.saveState(); err != nil {
-		return fmt.Errorf("persist global budget: %w", err)
+		return config.GlobalBudget{}, fmt.Errorf("persist global budget: %w", err)
 	}
 
 	m.logger.Info("Global budget updated",
-		"max_budget", maxBudget,
-		"max_volume_gb", maxVolumeGB,
-		"cost_alert_threshold", costAlertThreshold,
-		"volume_alert_threshold", volumeAlertThreshold)
-	return nil
+		"max_budget", g.MaxBudget,
+		"max_volume_gb", g.MaxVolumeGB,
+		"cost_alert_threshold", g.AlertThreshold,
+		"volume_alert_threshold", g.VolumeAlertThreshold)
+	return g, nil
 }
 
 // GetGlobalTeamBudgetStatus returns the status of the persisted global/team
