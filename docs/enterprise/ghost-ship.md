@@ -1,28 +1,53 @@
-# ghost-ship
+# Fleet mode (ghostship)
 
-A ghost ship is an unattended, **write-only** CargoShip agent deployed to a remote box
-(a NAS, lab server, or workstation) that backs up its own directories to S3 on a
-schedule — no data round-trip through a central host, and no inbound network. Run a
-**fleet** of them against one bucket: each is isolated to its own `writers/<id>/`
-prefix, pulls a signed config from S3, and can only append to its own subtree — never
-read, decrypt, or delete anyone else's data.
+Fleet mode runs CargoShip as unattended, **write-only** backup agents. Each agent
+(`cargoship ghostship run`) runs on a remote box — a NAS, lab server, or
+workstation — and backs up that box's own directories to S3 on a schedule, with no
+data round-trip through a central host and no inbound network.
+
+A **fleet** is a set of these writers sharing one bucket and one config-signing
+key. Each writer:
+
+- writes only under its own `writers/<id>/` prefix;
+- pulls a signed config from S3;
+- can create, and **overwrite**, objects in its own prefix, but can't delete
+  anything, list or read other writers' data, or read back its own.
+
+To make a writer's history tamper-resistant, enable S3 Versioning and Object Lock
+on the bucket, and check them with `cargoship fleet lock-status`.
 
 For a step-by-step walkthrough, see the [fleet tutorial](/enterprise/fleet-tutorial).
 
+::: warning Where a signed-config agent's data lands
+An agent started with `ghostship run --config-url s3://BUCKET/BASE` reads its config
+from `BASE/fleet/<id>/` but writes its data and heartbeat to `writers/<id>/` at the
+**bucket root**, not under `BASE`
+([#958](https://github.com/scttfrdmn/cargoship/issues/958)). So for those agents:
+
+- point `fleet status`, `fleet monitor`, `fleet lock-status` and `dashboard` at
+  `s3://BUCKET`;
+- restore from `s3://BUCKET/writers/<id>/uploads/<upload-id>`;
+- prune with `cargoship dataset prune s3://BUCKET/writers/<id> …`.
+
+An agent started as `ghostship run SOURCE s3://BUCKET/BASE` writes under
+`BASE/writers/<id>/` instead. This page uses the signed-config form throughout.
+:::
+
 ## How it works
 
-Each ghost ship runs `cargoship ghostship run` — CargoShip's real incremental-sync
-engine, scheduled and headless. Every cycle it scans its `watch_paths`, uploads only
-what changed since its last manifest (chunked archives + manifests + dataset
-versioning), and writes a heartbeat you read with `cargoship fleet status`. Its config
-is pulled from S3 and signature-verified (see [Signed config over S3](#signed-config-over-s3-pull-mode)),
-and the writer's IAM is write-only and delete-free.
+Each agent runs `cargoship ghostship run` — CargoShip's real incremental-sync
+engine (`cargoship sync`), scheduled and headless. Every cycle it scans its
+`watch_paths`, uploads only what changed since its last manifest (chunked archives,
+manifests and dataset versioning), and writes a heartbeat you read with
+`cargoship fleet status`. Its config is pulled from S3 and signature-verified (see
+[Signed config over S3](#signed-config-over-s3-pull-mode)), and the writer's IAM is
+write-only and delete-free.
 
 ```yaml
 # box.yaml — a ghostship sync config. Sign it and upload to <base>/fleet/<id>/; the
 # agent pulls + verifies it. See the fleet tutorial for the full flow.
 id: lab-nas-1
-writer_id: lab-nas-1          # isolates this box under writers/lab-nas-1/
+writer_id: lab-nas-1          # this box writes under writers/lab-nas-1/ (bucket root)
 version: 1                    # bump on every change; reported in the heartbeat
 s3_config:
   bucket: backups
@@ -34,6 +59,8 @@ watch_paths:
   - path: /volume1/Documents
 scan_interval: 1h
 ```
+
+`s3_config.bucket` in the signed config decides which bucket the agent writes to.
 
 A writer id is 1 to 63 characters from `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`, and can't
 be only dots or contain `..`. It becomes a key segment, an IAM policy resource and an
@@ -133,8 +160,9 @@ identity with your own tooling. That policy is the genuine write-only footprint
 the writer's own prefix, scoped `s3:ListBucket`, read-only `s3:GetObject` on its config, and
 on the fleet key `kms:GenerateDataKey` plus `kms:Decrypt` **only through S3**
 (`kms:ViaService`), which AWS requires for an SSE-KMS multipart upload. A compromised
-writer can neither read back, decrypt, nor delete any data. (Without read access to its
-previous manifest, the agent diffs against its local manifest cache.) With `--kms-key-arn`
+writer can't read back, decrypt, or delete any data, though `s3:PutObject` lets it
+overwrite objects in its own prefix (Versioning keeps the old versions). Without read
+access to its previous manifest, the agent diffs against its local manifest cache. With `--kms-key-arn`
 the config skeleton also sets `s3_config.kms_key_id`, so the agent stores data and
 manifests under the key (see [Encryption](#encryption)). The bundle README walks through
 signing + uploading the config and `docker compose up -d`.
@@ -148,6 +176,22 @@ detaches + deletes the cargoship-managed policy, and deletes the user (idempoten
 the cargoship policy is deleted). `--purge-data s3://BUCKET/BASE --yes` additionally
 deletes that writer's `<BASE>/fleet/<id>/` config and any `<BASE>/writers/<id>/` data. The
 base is required, so the purge can't reach another fleet in the same bucket.
+
+For a writer you created yourself (without `--mint`), `ghostship iam-policy` emits the
+same policy `init` does. It scopes data to `writers/<id>/` at the bucket root, where a
+`--config-url` agent writes. Pass `--data-under-base` for a writer that runs
+`cargoship sync --writer-id` or `ghostship run SOURCE s3://BUCKET/BASE`.
+
+::: warning Regenerate policies made before v0.46.0
+A writer policy made with an earlier release has no `kms:Decrypt` through S3, so the
+agent can't write SSE-KMS data under the fleet key
+([#990](https://github.com/scttfrdmn/cargoship/issues/990)). Before `iam-policy`
+matched `init` in v0.46.0, a policy it emitted for `s3://BUCKET/BASE` covered only
+`BASE/writers/<id>/`, which a `--config-url` agent doesn't write to
+([#997](https://github.com/scttfrdmn/cargoship/issues/997)). Regenerate with
+`ghostship iam-policy … --write-only --kms-key-arn …` and replace the attached policy
+before adding `kms_key_id` to the writer's config.
+:::
 
 ::: warning Data written from a signed config
 An agent running `ghostship run --config-url` writes its backups to `writers/<id>/` at
@@ -168,20 +212,28 @@ credentials as a **file** (never env), and keeps a state volume. Deploy it with:
 docker compose -f ./lab-nas-1/compose.yaml up -d
 ```
 
-The image runs on QNAP Container Station / Synology Container Manager and any Docker
-host; mount the data directories read-only. The emitted compose sets `--region`
-explicitly (below) and `restart: unless-stopped`.
+The image (`ghcr.io/scttfrdmn/cargoship`) is published for `linux/amd64` and
+`linux/arm64`, so Docker picks the right one on QNAP Container Station, Synology
+Container Manager and any other Docker host. It runs as the non-root user
+`cargoship` (uid 65532, home `/home/cargoship`). Before you start it:
 
-::: warning Region and platform
-Set the region explicitly (the emitted compose passes `--region`; if you run the binary
-directly, set `AWS_DEFAULT_REGION` to the bucket's region). The AWS SDK prioritizes the
-environment variable over the config file, and a mismatch causes S3 301
-`PermanentRedirect` errors. QNAP/Synology are typically x86_64 — run images with
-`--platform linux/amd64` to avoid exec-format errors.
-:::
+- **Give the agent its credentials file.** `aws-credentials` is written 0600 and
+  owned by whoever ran `init`, so the container user can't read it until you run
+  `sudo chown 65532:65532 aws-credentials` (keep the mode 0600). Without it the agent
+  starts with no credentials and crash-loops on an EC2 IMDS error.
+- **Mount each `watch_paths` directory read-only**, at the same path the config
+  names. The emitted compose has a commented placeholder for this.
+- **Apply `bucket-lifecycle.json`** with `cargoship lifecycle --bucket BUCKET --import
+  bucket-lifecycle.json`, which merges it into the bucket's rules (see
+  [Lifecycle hygiene](#lifecycle-hygiene-the-agent-never-cleans-up)).
+
+The emitted compose sets `restart: unless-stopped`, and passes `--region` only if you
+gave `init` one. Without it the agent uses `AWS_REGION` if set, else the bucket's own
+region; since v0.46.0 a region that isn't the bucket's is corrected automatically.
 
 A plain `docker run` also works if you manage the config + credentials yourself
-(mount the signed config's public key + an `~/.aws/credentials` file, and invoke
+(mount the signed config's public key and a credentials file at
+`/home/cargoship/.aws/credentials`, and invoke
 `ghostship run --config-url s3://BUCKET/BASE --public-key … --writer-id …`).
 
 ## Signed config over S3 (pull mode)
@@ -206,7 +258,7 @@ cargoship ghostship run --config-url s3://backups/nas \
   --public-key /etc/cargoship/config-signing-public.pem --writer-id lab-nas-1 --once
 ```
 
-The config lives under a **control prefix** `fleet/<id>/`, separate from the
+The config lives under a **control prefix** `BASE/fleet/<id>/`, separate from the
 `writers/<id>/` data prefix, and the writer's IAM grants only read there
 (`cargoship ghostship iam-policy` emits it). Bump the config's `version` before signing
 — each writer reports the version it is running in its heartbeat (`fleet status`), so a
@@ -244,6 +296,14 @@ to run. Three checks apply against the last-good config:
   signature).
 - **No silent scope-widening** (below).
 
+::: warning Upgrade agents before re-signing
+Run v0.46.0 or later on every agent before you re-sign its config with
+`--config-url`. An older agent can't verify a bound signature, refuses the config, and
+keeps running its last-good one. Once an agent has adopted a bound config it refuses
+an unbound one, so an operator can't fall back to the old `sign-config` form for that
+writer ([#1027](https://github.com/scttfrdmn/cargoship/issues/1027)).
+:::
+
 **No silent scope-widening.** A signature proves the operator authored a config, but a
 pulled config that *widens* what the writer reads or deletes — adds/broadens a watch
 path, flips `recursive` on, adds includes, removes excludes, or enables
@@ -254,10 +314,20 @@ rollout that legitimately widens scope; you can validate this before deploy with
 `cargoship ghostship validate-config new.yaml --baseline deployed.yaml` (it prints
 `WIDENS-SCOPE:` lines).
 
+### The signing key
+
+- **`config-keygen` never overwrites** an existing key file, so it can't replace a
+  fleet's key by accident.
+- **Rotating the key** means generating a new pair, baking the new public key into
+  every agent's bundle (`config-signing-public.pem` and the `--public-key` mount),
+  redeploying them, and re-signing every config with the new private key.
+- **Losing the private key** freezes configuration: agents keep running their
+  last-good config, but you can't sign a change until you rotate.
+
 ## Security
 
 - Runs as a non-root user; data and AWS credentials are mounted read-only.
-- Outbound HTTPS to S3 only; a ghost ship opens no listening port.
+- Outbound HTTPS to S3 only; an agent opens no listening port.
 - Config is pulled read-only and signature-verified (see above); the writer cannot write
   its own control prefix.
 - Optional KMS encryption under a fleet key (see [Encryption](#encryption)).
@@ -290,27 +360,36 @@ watch path's own `storage_class` overrides it.
 ## Monitoring
 
 Each backup cycle writes a heartbeat to `writers/<id>/status.json`. Read the fleet from
-the control side (read-only — no agent identity needed):
+the control side (read-only — no agent identity needed). For signed-config agents,
+point the commands at the bucket root:
 
 ```bash
-cargoship fleet status  s3://my-bucket/backups            # last check-in, health, per writer
-cargoship fleet monitor s3://my-bucket/backups --once     # alert on writers gone stale
+cargoship fleet status  s3://my-bucket                # last check-in and health, per writer
+cargoship fleet status  s3://my-bucket --json         # also config_version, config_error, delta_source
+cargoship fleet monitor s3://my-bucket --once         # alert on writers gone stale
 ```
 
+The table shows each writer's host, age, health, source count and last error. The
+config version a writer runs, a failed config refresh (`config_error`) and where each
+cycle's delta came from (`delta_source`) are only in `--json`.
+
 `fleet monitor` fires a stale-writer alert (and evaluates budgets) through the channels you
-configure with `cargoship alerts`; run it on a schedule from the control machine. With
-`--once` it exits 1 when a writer is stale or an alert or budget check fails. Local
-container health is still just:
+configure with `cargoship alerts`; run it on a schedule from the control machine. The
+alert secrets must be in its environment (see
+[environment variables](/reference/environment-variables)). With `--once` it exits 1 when
+a writer is stale or an alert or budget check fails. On the box itself, use Compose:
 
 ```bash
-docker ps | grep cargoship-ghost
-docker logs cargoship-ghost-container --tail 20
+docker compose -f ./lab-nas-1/compose.yaml ps
+docker compose -f ./lab-nas-1/compose.yaml logs --tail 20
 ```
 
 ## Retention, lifecycle & immutability
 
-The agent is **write-only and delete-free** — its IAM policy grants no `s3:DeleteObject`, so
-a compromised agent can only append to its own prefix, never destroy history. The flip side:
+The agent is **write-only and delete-free** — its IAM policy grants no `s3:DeleteObject`.
+A compromised agent can't delete anything, but `s3:PutObject` lets it overwrite objects in
+its own prefix. Only S3 Versioning (with Object Lock) keeps the overwritten versions; see
+[the immutability backstop](#immutability-backstop-versioning-object-lock). The flip side:
 **all deletion happens on the control machine**, where the delete-capable credential lives.
 
 ### Control-side retention
@@ -318,10 +397,11 @@ a compromised agent can only append to its own prefix, never destroy history. Th
 Prune old dataset versions from the control machine, never the agent:
 
 ```bash
-cargoship dataset prune --dataset-id <id> --keep-last 30 --region <r>
+cargoship dataset list  s3://my-bucket/writers/lab-nas-1          # find the dataset id
+cargoship dataset prune s3://my-bucket/writers/lab-nas-1 --dataset-id <id> --keep-last 30 --dry-run
 ```
 
-`dataset prune` needs `s3:DeleteObjects` — exactly the permission the agent withholds — so it
+`dataset prune` needs `s3:DeleteObject` — exactly the permission the agent withholds — so it
 belongs to an operator role, not the fleet. (It does not yet support encrypted-manifest
 datasets; those are retained until that lands.)
 
@@ -330,13 +410,22 @@ datasets; those are retained until that lands.)
 The agent's partial/rollback cleanup is intentionally disabled (it can't delete). Add an S3
 lifecycle rule so failed multipart uploads don't accrue cost forever:
 
-- `AbortIncompleteMultipartUpload` after e.g. 7 days, covering `<base>/writers/` (or the
-  whole bucket) with no tag or size filter. A rule scoped to other objects doesn't count.
+- `AbortIncompleteMultipartUpload` after e.g. 7 days, covering the agents' `writers/`
+  prefix (at the bucket root for signed-config agents, `<base>/writers/` otherwise), or
+  the whole bucket, with no tag or size filter. A rule scoped to other objects doesn't
+  count.
 
-`ghostship init` writes this rule as `bucket-lifecycle.json`. Apply it with
+`ghostship init` writes a whole-bucket rule as `bucket-lifecycle.json`. Apply it with
 `cargoship lifecycle --bucket BUCKET --import bucket-lifecycle.json`, which merges it into
-the bucket's lifecycle configuration. `aws s3api put-bucket-lifecycle-configuration`
-replaces every rule on the bucket, so don't use it on a shared bucket.
+the bucket's lifecycle configuration and keeps every other rule.
+
+::: danger Don't apply it with the AWS CLI on a shared bucket
+`aws s3api put-bucket-lifecycle-configuration` **replaces** every lifecycle rule on the
+bucket, deleting other teams' rules (the class of bug CargoShip's own `lifecycle` command
+had until v0.43.0, #920). Before v0.46.0 the bundle README suggested exactly that command;
+if you followed it, check the bucket's rules with
+`aws s3api get-bucket-lifecycle-configuration --bucket BUCKET`.
+:::
 
 ### Immutability backstop (versioning + Object Lock)
 
@@ -350,7 +439,7 @@ code. Governance mode can be bypassed only by a principal holding
 Verify the backstop is actually in place (read-only, changes nothing):
 
 ```bash
-cargoship fleet lock-status s3://my-bucket/backups
+cargoship fleet lock-status s3://my-bucket
 ```
 
 It audits versioning, Object Lock (mode + default retention), and the abort-incomplete-MPU
@@ -366,38 +455,42 @@ key rotation, back up / multi-Region the key material, and guard its key policy 
 
 ## Disaster recovery: restore a writer to a new box
 
-A ghostship's backups do not depend on the box that wrote them. If a NAS/server dies,
+A writer's backups do not depend on the box that wrote them. If a NAS/server dies,
 recover its **entire** backup onto any machine with read access to the bucket (and, if the
 data is encrypted, `kms:Decrypt` on the key) — you do **not** need the old box, its
 writer id, or any local state.
 
-1. **Find the upload** — list the writer's uploads:
+1. **Find the upload** — each source's latest upload ID is in the heartbeat:
    ```bash
-   cargoship dashboard s3://my-bucket/backups
-   # or inspect the prefix directly:
-   #   s3://my-bucket/backups/writers/<writer-id>/uploads/<upload-id>/
+   cargoship fleet status s3://my-bucket --json      # sources[].upload_id
+   cargoship dataset list s3://my-bucket/writers/<writer-id>
+   # or list the prefix directly:
+   #   aws s3 ls s3://my-bucket/writers/<writer-id>/uploads/
    ```
 2. **Provision read / break-glass access** — a restore identity needs only
    `s3:GetObject` + `s3:ListBucket` on the writer's prefix (plus `kms:Decrypt` on the CMK
    if encrypted): the read-only inverse of the write-only policy that
    `cargoship ghostship iam-policy` emits.
-3. **Restore the whole upload** to a fresh directory:
+3. **Restore the whole upload** to a fresh, empty directory (restore refuses to replace
+   files that already exist):
    ```bash
-   cargoship restore s3://my-bucket/backups/writers/<writer-id>/uploads/<upload-id> ./restored --all
+   cargoship restore s3://my-bucket/writers/<writer-id>/uploads/<upload-id> ./restored --all
    ```
-   `--all` reconstructs every file in the upload. Restore is self-describing — the manifest
-   carries the chunk layout and (encrypted) data-key references; no writer identity or agent
-   state is consulted.
-4. **Verify** (optional):
+   `--all` reconstructs every file in the upload, merging the dataset's earlier versions.
+   Restore is self-describing — the manifest carries the chunk layout and (encrypted)
+   data-key references; no writer identity or agent state is consulted.
+4. **Verify the stored data** (optional; re-downloads and re-hashes it):
    ```bash
-   cargoship verify s3://my-bucket/backups/writers/<writer-id>/uploads/<upload-id>
+   cargoship verify s3://my-bucket/writers/<writer-id>/uploads/<upload-id> --deep
    ```
 
-This recovery path is exercised end-to-end in the emulator (`TestGhostshipRun_DisasterRecovery`)
-and against real S3 (writer-scoped round-trip), and is surfaced in the per-release
-[verification report](/project/verification-reports).
+This recovery path is exercised end-to-end in the emulator (`TestGhostshipRun_DisasterRecovery`).
+The per-release [verification report](/project/verification-reports) covers a
+writer-scoped round-trip on real S3 in the explicit-args layout, not a signed-config
+agent.
 
 ## See also
 
+- [Fleet tutorial](/enterprise/fleet-tutorial).
 - [Distributed / Enterprise overview](/enterprise/).
 - [QNAP / NAS deployment](/enterprise/qnap) — step-by-step QNAP guide.

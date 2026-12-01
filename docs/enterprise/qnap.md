@@ -3,7 +3,8 @@
 Deploy a CargoShip [fleet writer](/enterprise/ghost-ship) on a NAS: an unattended,
 **write-only** agent that backs up the NAS's own directories to S3 on a schedule, pulls
 a **signed** config from S3, and cannot read back, decrypt, or delete anything — not
-even its own data.
+even its own data. (It can overwrite objects in its own prefix; step 8 makes the
+history tamper-resistant.)
 
 Written for QNAP Container Station; Synology Container Manager is the same picture with
 its own volume paths. You drive setup from a **control machine** (your laptop) and the
@@ -31,10 +32,12 @@ Two things to know:
   that re-establishes what is really there. A quiescent dataset therefore does one full
   cycle a month by design.
 
-Use `--no-manifest-cache` to switch it off (every cycle becomes a full sync), or
-`--force` on a single run to rebuild from scratch if you ever suspect the cache. The
-heartbeat reports which source each cycle used — `delta_source` is `s3`, `cache` or
-`none`; a writer stuck on `none` is re-uploading everything.
+Use `--no-manifest-cache` to switch it off (every cycle becomes a full sync). If you
+ever suspect the cache, stop the agent and delete `manifest-cache/` from the
+`cargoship-state` volume: the next cycle is a full sync that rebuilds it.
+`ghostship run` has no `--force`. The heartbeat reports which source each cycle used —
+`delta_source` (in `cargoship fleet status --json`) is `s3`, `cache` or `none`; a writer
+stuck on `none` is re-uploading everything.
 :::
 
 ::: warning The non-strict policy is still an option
@@ -54,6 +57,8 @@ trusting local cached state.
 Like `init`, it scopes data to `writers/lab-nas-1/` at the bucket root, where a
 `--config-url` agent writes. For a cron'd `cargoship sync --writer-id lab-nas-1` to
 `s3://my-bucket/nas`, which writes under `nas/writers/lab-nas-1/`, add `--data-under-base`.
+A policy generated before v0.46.0 lacks the `kms:Decrypt`-through-S3 grant that SSE-KMS
+uploads need; regenerate it before you add `kms_key_id` to the config.
 :::
 
 ## Prerequisites
@@ -108,7 +113,8 @@ into `./lab-nas-1/aws-credentials` in standard credentials-file format.
 ## 3. Fill in and sign the config (control machine)
 
 Edit `./lab-nas-1/config.yaml` so `watch_paths` names the NAS paths to back up, **as the
-container will see them**:
+container will see them**. Synology shares live under `/volume1/…`; QNAP shares live
+under `/share/…` (for example `/share/Research`):
 
 ```yaml
 id: lab-nas-1
@@ -116,10 +122,11 @@ writer_id: lab-nas-1
 version: 1
 s3_config:
   bucket: my-bucket
+  kms_key_id: arn:aws:kms:us-west-2:123456789012:key/abcd-1234   # set by init --kms-key-arn
 watch_paths:
-  - path: /volume1/research-data
+  - path: /volume1/research-data          # QNAP: /share/research-data
     storage_class: STANDARD_IA
-    exclude_patterns: ["#recycle", "@eaDir", ".aws", ".ssh", ".DS_Store"]
+    exclude_patterns: ["#recycle", "@Recycle", "@eaDir", ".aws", ".ssh", ".DS_Store"]
   - path: /volume1/Documents
 scan_interval: 1h
 ```
@@ -142,6 +149,10 @@ cargoship ghostship sign-config ./lab-nas-1/config.yaml \
   --key ./fleet-keys/config-signing-private.pem --config-url s3://my-bucket/nas
 ```
 
+`--config-url` is required, and binds the signature to this writer and this control
+prefix. If the NAS already runs an agent older than v0.46.0, upgrade it before you
+re-sign: an older agent can't verify a bound signature and keeps its last-good config.
+
 Upload the config and its signature to the control prefix:
 
 ```bash
@@ -161,6 +172,7 @@ directory **read-only, at the same path** the config names:
       - cargoship-state:/home/cargoship/.cargoship
       - /volume1/research-data:/volume1/research-data:ro   # add these
       - /volume1/Documents:/volume1/Documents:ro
+      # QNAP: - /share/research-data:/share/research-data:ro
 ```
 
 Read-only is deliberate: the agent only ever reads your data.
@@ -170,6 +182,19 @@ on a write-only writer losing it costs a full re-upload of everything — not ju
 re-scan. If you recreate the container, keep the volume.
 
 ## 5. Deploy (on the NAS)
+
+Once per bucket, from the control machine, apply the bundle's lifecycle rule so
+interrupted multipart uploads are cleaned up:
+
+```bash
+cargoship lifecycle --bucket my-bucket --import ./lab-nas-1/bucket-lifecycle.json
+```
+
+It merges into the bucket's existing rules. Don't apply the file with
+`aws s3api put-bucket-lifecycle-configuration`, which **replaces** every rule on the
+bucket.
+
+Then copy the bundle to the NAS and start it:
 
 ```bash
 ssh admin@nas.local "mkdir -p ~/cargoship"
@@ -218,17 +243,20 @@ and nothing is uploaded. `restart: unless-stopped` brings it back after a NAS re
 ## 6. Watch it from the control machine
 
 You do not need to SSH in to see whether the fleet is healthy — every cycle writes a
-heartbeat to S3:
+heartbeat to S3. The agent writes it at the bucket root, under `writers/lab-nas-1/`
+([#958](https://github.com/scttfrdmn/cargoship/issues/958)), so point the read side
+there:
 
 ```bash
-cargoship fleet status  s3://my-bucket/nas          # age, health, config version
-cargoship fleet monitor s3://my-bucket/nas --once   # alert on writers gone stale
-cargoship dashboard     s3://my-bucket/nas          # TUI; press 6 for the Fleet tab
+cargoship fleet status  s3://my-bucket              # age, health, last error
+cargoship fleet status  s3://my-bucket --json       # also config version, config_error, delta_source
+cargoship fleet monitor s3://my-bucket --once       # alert on writers gone stale
+cargoship dashboard     s3://my-bucket              # TUI; press 6 for the Fleet tab
 ```
 
-Both are read-only and need no agent credentials. On the NAS itself, `docker logs -f
-cargoship-ghostship-1` is the local channel — the agent binds **no** port, so there is
-no health endpoint to curl.
+All are read-only and need no agent credentials. On the NAS itself, run
+`docker compose logs -f` in `~/cargoship` (on Synology, `docker-compose -p lab-nas-1 logs
+-f`) — the agent binds **no** port, so there is no health endpoint to curl.
 
 ## 7. Rehearse a restore before you trust it
 
@@ -236,9 +264,11 @@ A backup you have not restored is a hypothesis. Do this once, from the control m
 with a break-glass identity (bucket read + `kms:Decrypt` — *not* the writer's key):
 
 ```bash
-cargoship fleet status s3://my-bucket/nas --json   # find the writer's upload id
+cargoship fleet status s3://my-bucket --json       # sources[].upload_id
 cargoship restore s3://my-bucket/writers/lab-nas-1/uploads/<upload-id> ./restore-test --all
 ```
+
+Use a new, empty directory: restore refuses to replace files that already exist.
 
 Compare a few files against the NAS. Recovery never needs the original box, its writer
 id, or any local state.
@@ -249,10 +279,10 @@ The agent cannot delete, but a stolen *control* credential could. Enable S3 Vers
 Object Lock on the bucket and verify it:
 
 ```bash
-cargoship fleet lock-status s3://my-bucket/nas
+cargoship fleet lock-status s3://my-bucket
 ```
 
-See the retention and immutability section of [ghost-ship](/enterprise/ghost-ship) for
+See the retention and immutability section of [Fleet mode](/enterprise/ghost-ship) for
 the rest, including why pruning runs from the control machine and why losing the fleet
 CMK loses the data.
 
@@ -263,13 +293,14 @@ CMK loses the data.
 | `docker: command not found` over SSH | Container Station's docker is not on `PATH`; use the full path (`ls -d /share/*/.qpkg/container-station/bin/docker`). |
 | `exec format error` | An image built for the wrong arch. The published image is multi-arch — pull it rather than building locally, and don't pin an `-amd64`/`-arm64` suffixed tag by hand. |
 | `exec: cargoship: not found` | You are running a locally built image that has no binary in it. Pull `ghcr.io/scttfrdmn/cargoship:<version>`. |
-| S3 301 `PermanentRedirect` | Region mismatch. The emitted compose passes `--region`; make it the bucket's region. |
+| S3 301 `PermanentRedirect` | A region mismatch on an agent older than v0.46.0, which corrects it automatically. Set `--region` in the compose file to the bucket's region (`init --region` writes it), or upgrade. |
 | Credentials mounted but "no credentials" | Mounted at `/root/.aws`? The image runs as uid 65532 whose home is `/home/cargoship` — mount `/home/cargoship/.aws/credentials`. |
-| `Permission denied` reading `aws-credentials` | `chmod 600 ~/cargoship/aws-credentials` on the NAS. |
+| `Permission denied` reading `aws-credentials`, or an EC2 IMDS error | The container user can't read the file: `sudo chown 65532:65532 ~/cargoship/aws-credentials` on the NAS, keeping the mode 0600. |
 | Config refused: signature | The uploaded `config.yaml` no longer matches `config.yaml.sig`. Re-sign after **every** edit and upload both. |
 | Config refused: "widens scope" | You added a watch path (or enabled source deletion). That needs `allow_scope_expansion: true` in the signed config — deliberately, so a config pull cannot silently broaden what the NAS reads. |
-| Every cycle re-uploads everything | Check `delta_source` in `cargoship fleet status`. `none` every cycle means the manifest cache is not persisting — most often the `cargoship-state` volume is missing from the compose file, so the cache is recreated empty on each restart. A `manifest cache` warning in the agent log names the reason. Also expected for one cycle a month, when the 30-day trust window expires. |
-| `fleet status` shows nothing | No heartbeat yet (give it one interval), or you pointed it at the wrong base prefix — use the same `s3://bucket/base` you passed to `init`. |
+| Every cycle re-uploads everything | Check `delta_source` in `cargoship fleet status --json`. `none` every cycle means the manifest cache is not persisting — most often the `cargoship-state` volume is missing from the compose file, so the cache is recreated empty on each restart. A `manifest cache` warning in the agent log names the reason. Also expected for one cycle a month, when the 30-day trust window expires. |
+| `fleet status` shows nothing | No heartbeat yet (give it one interval), or you pointed it at the fleet base. A signed-config agent writes its heartbeat at the bucket root, so use `s3://my-bucket`, not `s3://my-bucket/nas` ([#958](https://github.com/scttfrdmn/cargoship/issues/958)). |
+| Cycle fails: `cannot read the previous backup state` | The previous manifest exists but can't be read, and S3 didn't deny access (throttling, a KMS error, a corrupt object, a broken chain). Since v0.44.0 the agent fails the cycle instead of writing a new version on top of it. Fix the cause shown in `fleet status`; the error names the one-off `cargoship sync --force` that starts a new full version. |
 | Writer shows `config_error` but stays healthy | Working as designed: a bad config refresh keeps the **last-good** config running. Fix and re-upload; the next cycle adopts it. |
 | Looking for a metrics or health endpoint | There isn't one. The agent is outbound-only; `fleet status` and `docker logs` are the status channels. |
 
@@ -278,7 +309,8 @@ CMK loses the data.
 - The agent runs as **non-root** (uid 65532) and mounts your data **read-only**.
 - Its IAM identity is **write-only and delete-free** — no `s3:DeleteObject`, no access to
   other writers, and (with `--write-only`) `kms:Decrypt` only through S3, for SSE-KMS
-  multipart uploads. A compromised NAS cannot destroy or read back your backups.
+  multipart uploads. A compromised NAS cannot delete or read back your backups. It can
+  overwrite objects in its own prefix, so enable Versioning and Object Lock (step 8).
 - With `--kms-key-arn`, the bundle's `config.yaml` sets `s3_config.kms_key_id`, so data and
   manifests are stored SSE-KMS under the fleet key. Add `encrypt_manifest: true` to also
   envelope-encrypt the manifests. Without a key, objects get the bucket's default encryption.
@@ -289,10 +321,10 @@ CMK loses the data.
   `cargoship ghostship scuttle lab-nas-1`. Adding `--purge-data s3://my-bucket/nas --yes`
   deletes its config. Its backups live at `writers/lab-nas-1/` in the bucket root, so the
   purge reports them and prints the command to delete them (see
-  [Ghost Ship](/enterprise/ghost-ship)).
+  [Fleet mode](/enterprise/ghost-ship)).
 
 ## See also
 
-- [ghost-ship](/enterprise/ghost-ship) — the fleet agent in full.
+- [Fleet mode (ghostship)](/enterprise/ghost-ship) — the fleet agent in full.
 - [Fleet tutorial](/enterprise/fleet-tutorial) — the same flow without NAS specifics.
 - [Deployment guide](/enterprise/deployment).

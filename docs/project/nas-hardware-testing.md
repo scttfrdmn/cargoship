@@ -102,10 +102,12 @@ periodic lane is the trend, not a single green run.
 **Cycle 1 — first sync**
 
 ```bash
-cargoship fleet status s3://THROWAWAY-BUCKET/nas --json
+cargoship fleet status s3://THROWAWAY-BUCKET --json   # the bucket root: see #958
 ```
 
-- [ ] the writer appears, healthy, with a recent heartbeat age
+- [ ] the writer appears, healthy, with a recent heartbeat age (a signed-config agent
+  writes its heartbeat to `writers/syno-1/` at the bucket root, so `fleet status` on the
+  fleet base `s3://THROWAWAY-BUCKET/nas` shows nothing)
 - [ ] `delta_source` is `none` (nothing to diff against yet — correct on a first cycle)
 - [ ] `sync_type` is `full`
 
