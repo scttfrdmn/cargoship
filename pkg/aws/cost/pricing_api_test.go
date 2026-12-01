@@ -140,7 +140,7 @@ func TestS3StorageVolumeType(t *testing.T) {
 		config.StorageClassStandardIA:         "Standard - Infrequent Access",
 		config.StorageClassOneZoneIA:          "One Zone - Infrequent Access",
 		config.StorageClassIntelligentTiering: "Intelligent-Tiering Frequent Access",
-		config.StorageClassGlacier:            "Glacier Instant Retrieval",
+		config.StorageClassGlacierIR:          "Glacier Instant Retrieval",
 		config.StorageClassDeepArchive:        "Glacier Deep Archive",
 	}
 	for sc, want := range cases {
@@ -151,6 +151,10 @@ func TestS3StorageVolumeType(t *testing.T) {
 
 	_, ok := s3StorageVolumeType(config.StorageClass("BOGUS"))
 	assert.False(t, ok, "unknown storage class must not map")
+	// GLACIER (Flexible Retrieval) has no verified volume type; it must not
+	// borrow Glacier Instant Retrieval's.
+	vt, ok := s3StorageVolumeType(config.StorageClassGlacier)
+	assert.False(t, ok, "GLACIER volume type = %q, want none", vt)
 }
 
 func TestS3RequestGroup(t *testing.T) {
@@ -181,10 +185,9 @@ func TestS3RequestGroup(t *testing.T) {
 		{config.StorageClassStandardIA, "S3-API-SIA-Tier1", "S3-API-SIA-Tier2"},
 		{config.StorageClassOneZoneIA, "S3-API-ZIA-Tier1", "S3-API-ZIA-Tier2"},
 		{config.StorageClassGlacierIR, "S3-API-GIR-Tier1", "S3-API-GIR-Tier2"}, // #1208
-		// Intelligent-Tiering and Deep Archive have no distinct request group;
-		// AWS prices them at the Standard rate.
+		// Intelligent-Tiering has no distinct request group; AWS prices it at
+		// the Standard rate.
 		{config.StorageClassIntelligentTiering, "S3-API-Tier1", "S3-API-Tier2"},
-		{config.StorageClassDeepArchive, "S3-API-Tier1", "S3-API-Tier2"},
 	}
 	for _, c := range classCases {
 		put, ok := s3RequestGroup("PUT", c.sc)
@@ -195,10 +198,13 @@ func TestS3RequestGroup(t *testing.T) {
 		assert.Equal(t, c.wantGet, get, "GET group for %s", c.sc)
 	}
 	// #1208: GLACIER has no verified request group, so it is priced from the
-	// static table rather than from Glacier Instant Retrieval's group.
-	for _, verb := range []string{"PUT", "GET"} {
-		group, ok := s3RequestGroup(verb, config.StorageClassGlacier)
-		assert.False(t, ok, "%s group for GLACIER = %q, want none", verb, group)
+	// static table rather than from Glacier Instant Retrieval's group. #1253:
+	// nor has DEEP_ARCHIVE, whose PUTs cost 10x Standard's.
+	for _, sc := range []config.StorageClass{config.StorageClassGlacier, config.StorageClassDeepArchive} {
+		for _, verb := range []string{"PUT", "GET"} {
+			group, ok := s3RequestGroup(verb, sc)
+			assert.False(t, ok, "%s group for %s = %q, want none", verb, sc, group)
+		}
 	}
 }
 
