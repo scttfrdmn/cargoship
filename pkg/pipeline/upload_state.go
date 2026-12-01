@@ -7,6 +7,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
@@ -116,6 +117,31 @@ func ApplyUploadSettings(config *PipelineConfig, s *resume.UploadSettings) {
 			MaxTier:         types.StorageClass(t.MaxTier),
 			DefaultClass:    types.StorageClass(t.DefaultClass),
 			FallbackToMtime: t.FallbackToMtime,
+		}
+	}
+}
+
+// keepStoredTransferMode makes a resumed upload store its files the way the
+// objects its partial manifest m records were stored: in chunks when m records
+// a chunk, directly when it records a stored file and no chunk (#1338). A
+// resume state saved before #1282 records no transfer mode, so the resume chose
+// again, and a choice the other way orphaned every object the interrupted run
+// had stored: no file of the final manifest pointed at them, so they were
+// billed, never restored, and never named by `delete`. When the state records
+// the mode, it agrees with m and this changes nothing. An --encrypt-manifest
+// upload stays chunked whatever m records (#1037).
+func keepStoredTransferMode(config *PipelineConfig, m *manifest.Manifest) {
+	if m == nil || config.EncryptManifest {
+		return
+	}
+	if len(m.Chunks) > 0 {
+		KeepTransferMode(config, resume.TransferModeChunked)
+		return
+	}
+	for _, f := range m.Files {
+		if f.S3Key != "" {
+			KeepTransferMode(config, resume.TransferModeDirect)
+			return
 		}
 	}
 }
