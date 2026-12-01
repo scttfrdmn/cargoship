@@ -48,3 +48,42 @@ func TestBalanceExecute_RefusesARelocatedCopy(t *testing.T) {
 	require.Error(t, err, "balance --execute of a relocated copy must be refused")
 	assert.Contains(t, err.Error(), "copied or moved")
 }
+
+// TestBalanceExecute_RefusesACopyInAnotherBucket pins #1209. A copy at the same
+// prefix in another bucket passed the #1023 prefix check, so `balance
+// --execute` moved and deleted chunks in the bucket it read the manifest from
+// (the copy's) but stored the updated manifest in the bucket the manifest
+// records (the original's), overwriting the original's manifest.
+func TestBalanceExecute_RefusesACopyInAnotherBucket(t *testing.T) {
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	copyBucket := e.bucket + "-copy"
+	_, err := e.s3.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(copyBucket)})
+	require.NoError(t, err)
+	const id = "20260101-xbucket"
+	newManifest := func(source string) *manifest.Manifest {
+		return &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: id, Bucket: e.bucket, Prefix: "data",
+			SourcePath: source, ShardCount: 1, TotalFiles: 1,
+			Shards: []manifest.ShardEntry{{ID: 0, FileCount: 1, ChunkCount: 1}},
+			Chunks: []manifest.ChunkEntry{{ID: 0, ShardID: 0, S3Key: "uploads/" + id + "/shard-0/chunk-0.tar.zst"}},
+			Files:  []manifest.FileEntry{{Path: "/src/a", Size: 1, S3Key: "uploads/" + id + "/shard-0/chunk-0.tar.zst"}}}
+	}
+	// The copy in copyBucket (it records e.bucket, like any copy), then the original.
+	require.NoError(t, newManifest("/the-copy").UploadToS3(ctx, e.s3, true))
+	_, err = e.s3.CopyObject(ctx, &s3.CopyObjectInput{Bucket: aws.String(copyBucket),
+		CopySource: aws.String(e.bucket + "/data/uploads/" + id + "/manifest.json.gz"),
+		Key:        aws.String("data/uploads/" + id + "/manifest.json.gz")})
+	require.NoError(t, err)
+	require.NoError(t, newManifest("/the-original").UploadToS3(ctx, e.s3, true))
+
+	c := NewBalanceCmd()
+	c.SetArgs([]string{"s3://" + copyBucket + "/data/uploads/" + id, "--execute", "--region", testRegion})
+	c.SilenceUsage, c.SilenceErrors = true, true
+	err = c.Execute()
+
+	orig, derr := manifest.DownloadFromS3(ctx, e.s3, e.bucket, "data", id)
+	require.NoError(t, derr)
+	assert.Equal(t, "/the-original", orig.SourcePath, "balance --execute of the copy rewrote the original's manifest in the other bucket")
+	require.Error(t, err, "balance --execute of a copy in another bucket must be refused")
+	assert.Contains(t, err.Error(), "copied or moved")
+}
