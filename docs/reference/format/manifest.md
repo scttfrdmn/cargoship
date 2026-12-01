@@ -59,11 +59,31 @@ type Manifest struct {
 	PreviousManifestID string `json:"previous_manifest_id,omitempty"` // For version chain in incremental syncs
 	SyncType           string `json:"sync_type,omitempty"`            // "full" or "incremental" (empty = full for backwards compat)
 
+	// Dataset versioning (Issue #521). DatasetID names the version chain this
+	// upload belongs to — it defaults to the chain root's UploadID (see
+	// DatasetIDOf), so every version of a dataset shares one ID. VersionOrdinal is
+	// this version's 1-based position in the chain. Both are omitempty and inert:
+	// a manifest without them (a legacy upload, or a user who never uses the
+	// `dataset` commands) behaves exactly as before; DatasetIDOf derives the
+	// identity lazily for legacy manifests.
+	DatasetID      string `json:"dataset_id,omitempty"`
+	VersionOrdinal int    `json:"version_ordinal,omitempty"`
+
+	// Writer isolation (Issue #520). WriterID names the agent/host that produced
+	// this upload in a shared bucket; when set, the upload's objects live under a
+	// `writers/<writer_id>/` key segment (see pipeline.WriterPrefix) so a fleet
+	// sharing one bucket/prefix never collides. Advisory attribution only: the key
+	// path is authoritative for location, and WriterID is deliberately NOT bound
+	// into the manifest encryption scheme (CSH-SEC-004) so relocation (#335) still
+	// works. Omitempty and inert — a manifest without it is a legacy single-writer
+	// upload and behaves exactly as before.
+	WriterID string `json:"writer_id,omitempty"`
+
 	// Paths removed in this incremental version relative to its predecessor
-	// (Issue #555, recorded only under `sync --track-deletes`). A chain reader
-	// treats these as tombstones: a path listed here is absent from the
-	// reconstructed dataset unless a still-newer version re-adds it. Omitted on
-	// full uploads and pre-#555 manifests.
+	// (Issue #555). Recorded only when the upload was run with delete tracking.
+	// The chain-merge (ResolveEffective) treats these as tombstones so a file
+	// deleted in a later version is dropped from the reconstructed dataset.
+	// Absent on pre-#555 manifests (treated as "no deletes").
 	DeletedPaths []string `json:"deleted_paths,omitempty"`
 
 	// S3 location
@@ -82,24 +102,37 @@ type Manifest struct {
 	CompressionLevel int     `json:"compression_level"` // Compression level used
 	CompressionRatio float64 `json:"compression_ratio"` // Actual compression ratio achieved
 
-	// Format features (#436) — e.g. ["frames"] when chunks carry a frame index
+	// ChecksumAlgorithm names the hash used for chunk (and per-file) checksums,
+	// e.g. "sha256" (#271). Empty on manifests written before checksum capture
+	// existed; verify --deep treats those as unverifiable rather than assuming.
+	ChecksumAlgorithm string `json:"checksum_algorithm,omitempty"`
+
+	// FormatFeatures lists optional format-2.1 capabilities present in this
+	// manifest, e.g. "frames" when chunks carry a random-access frame index
+	// (#436). Absent/empty means none; readers must ignore features they do not
+	// recognize. It is advisory — the presence of the underlying fields
+	// (ChunkEntry.Frames, FileEntry.ArchiveOffset) is authoritative.
 	FormatFeatures []string `json:"format_features,omitempty"`
 
 	// Encryption (Issue #163)
-	Encryption *EncryptionMetadata `json:"encryption,omitempty"`
+	Encryption *EncryptionMetadata `json:"encryption,omitempty"` // Encryption configuration if enabled
 
 	// Deduplication (Issue #108)
-	Deduplication *ManifestDeduplication `json:"deduplication,omitempty"`
+	Deduplication *ManifestDeduplication `json:"deduplication,omitempty"` // Deduplication metadata if enabled
 
 	// DVC integration (Issue #172) — all omitempty for v1.0 backward compatibility
-	VersionInfo      *VersionInfo      `json:"version_info,omitempty"`
-	GitMetadata      *GitMetadata      `json:"git_metadata,omitempty"`
-	DVCCompatibility *DVCCompatibility `json:"dvc_compatibility,omitempty"`
-	DVCPipeline      *DVCPipeline      `json:"dvc_pipeline,omitempty"`
+	VersionInfo      *VersionInfo      `json:"version_info,omitempty"`      // Dataset version and experiment metadata
+	GitMetadata      *GitMetadata      `json:"git_metadata,omitempty"`      // Git repository state at upload time
+	DVCCompatibility *DVCCompatibility `json:"dvc_compatibility,omitempty"` // DVC remote compatibility settings
+	DVCPipeline      *DVCPipeline      `json:"dvc_pipeline,omitempty"`      // DVC pipeline provenance (Issue #185)
 
-	// Collections
-	Files  []FileEntry  `json:"files"`
+	// Files - array of all files with their locations
+	Files []FileEntry `json:"files"`
+
+	// Chunks - array of all chunks with their metadata
 	Chunks []ChunkEntry `json:"chunks"`
+
+	// Shards - array of shard information
 	Shards []ShardEntry `json:"shards"`
 }
 ```
@@ -156,10 +189,21 @@ type FileEntry struct {
 }
 ```
 
+::: warning `path` is the absolute source path
+Despite the comment in the source, `path` holds each file's **absolute** path on
+the machine that uploaded it, in `/` form (`/home/alice/data/a.txt`, or
+`C:/src/a.txt` from Windows). Restore makes it relative to the manifest's
+`source_path` to rebuild the tree under the output directory. A plaintext
+manifest therefore reveals the uploader's directory layout, including user names
+in home-directory paths; use `--encrypt-manifest` if that matters.
+:::
+
 ::: warning Two different hashes — know which is which
 - `Checksum` is a **SHA256** and is the integrity signal for the file.
-- `ContentHash` is an **MD5** hex digest, present only for DVC compatibility.
-  It is **not** an integrity guarantee — do not use it for verification.
+- `ContentHash` is an **MD5** hex digest, recorded since v0.46.0 for
+  `restore --hash` and DVC compatibility (`dvc status`, `dvc export`,
+  `--generate-dvc-files`). Uploads written earlier don't have it. It is **not**
+  an integrity guarantee — do not use it for verification.
 :::
 
 ### The `Metadata` map
@@ -188,12 +232,16 @@ the duplicate to its real bytes without a second copy existing in S3.
 
 One entry per chunk (one `.tar.zst` or `.tar` object).
 
-::: warning Chunk identity is `(shard_id, id)` or `s3_key`, not `id` alone
-`ChunkEntry.id` restarts at 0 within each shard, so a multi-shard archive has
-several chunks with `id: 0`. A chunk's stable, unique identity is its **`s3_key`**
-(or the `(shard_id, id)` pair). A `FileEntry` therefore joins to its chunk on
-`(shard_id, chunk_id)` or on `s3_key` — never on `chunk_id` alone. Readers should
-key chunks by `s3_key`, which is unambiguous. (#494)
+::: warning Identify a chunk by `s3_key`
+Since v0.24.3 chunk IDs are unique within an upload, but not necessarily
+contiguous: a resumed upload numbers new chunks above the stored ones, and
+`balance --execute` adds `chunk-rebalance-{n}` objects. Archives written earlier
+can repeat an `id` across shards
+([#494](https://github.com/scttfrdmn/cargoship/issues/494)). A chunk's stable,
+unique identity is therefore its **`s3_key`**: join a `FileEntry` to its chunk on
+`s3_key` (or on `(shard_id, chunk_id)`), never on `chunk_id` alone. Like every
+recorded key, `s3_key` is normally relative to the manifest's `prefix`; see
+[the key scheme](/reference/format/archive-layout#s3-key-scheme).
 :::
 
 ```go
@@ -252,7 +300,7 @@ One entry per shard (S3 prefix), with rollup statistics.
 type ShardEntry struct {
 	// Shard identification
 	ID     int    `json:"id"`     // Shard ID (0-based)
-	Prefix string `json:"prefix"` // S3 prefix path (e.g. "uploads/20260721-abc123/shard-0")
+	Prefix string `json:"prefix"` // S3 prefix path (e.g. "uploads/20260721-a1b2c3d4/shard-0")
 
 	// Statistics
 	ChunkCount       int   `json:"chunk_count"`

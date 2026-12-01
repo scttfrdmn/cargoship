@@ -48,11 +48,26 @@ governs data/chunk encryption; `manifest_encrypted` governs the manifest wrapper
 
 ## Data encryption (chunks)
 
-When `data_kms_key_id` is set, chunk objects are written with S3 server-side
-encryption using that KMS key. The object layout is unchanged — a chunk is still
-a `.tar.zst` (or `.tar`) object — and decryption is handled by S3 on `GetObject`
-for any caller with `kms:Decrypt` on the key. No CargoShip-specific unwrapping is
-needed to read the bytes.
+When `data_kms_key_id` is set, the data objects (chunks, or direct-upload
+objects) are written with S3 server-side encryption using that KMS key. The
+object layout is unchanged — a chunk is still a `.tar.zst` (or `.tar`) object —
+and decryption is handled by S3 on `GetObject` for any caller with `kms:Decrypt`
+on the key. No CargoShip-specific unwrapping is needed to read the bytes.
+
+::: warning Archives written before v0.43.0 may not match their manifest
+Before v0.43.0 only the optional transporter applied `--kms-key-id`. Direct
+uploads, `--transporter none` and every resumed upload stored their data with the
+bucket's default encryption, while the manifest still set `data_kms_key_id`
+([#946](https://github.com/scttfrdmn/cargoship/issues/946)). Those objects keep
+the encryption they were stored with. A reader must not assume `data_kms_key_id`
+describes every object of an older archive: check an object with
+`aws s3api head-object` (`ServerSideEncryption`, `SSEKMSKeyId`).
+:::
+
+`sync` and fleet agents (`ghostship run`, with `s3_config.kms_key_id` in a signed
+config) write SSE-KMS data too since v0.46.0
+([#990](https://github.com/scttfrdmn/cargoship/issues/990)); earlier, their data
+always took the bucket's default encryption.
 
 The final manifest object (`manifest.json.gz`, or `manifest.encrypted.json.gz`
 under `--encrypt-manifest`) is written with SSE-KMS under the same key. Before
@@ -170,6 +185,30 @@ on miss:
 
 This mirrors CargoShip's own `DownloadFromS3WithDecryption`, which tries the
 encrypted variants first and falls back to the plaintext download.
+
+Two refusals protect a reader from a downgrade:
+
+- **A plaintext manifest that claims to be encrypted** (its `encryption` block
+  sets `manifest_encrypted`) is refused since v0.45.0
+  ([#1039](https://github.com/scttfrdmn/cargoship/issues/1039)).
+- **An encrypted manifest that exists but can't be decrypted** is reported with
+  the KMS error, not as a missing manifest (since v0.43.0,
+  [#912](https://github.com/scttfrdmn/cargoship/issues/912)). A reader should not
+  fall back to a plaintext variant in that case.
+
+### The partial manifest
+
+An upload in progress, or an interrupted one, has a **partial manifest** instead
+of a final one. For an `--encrypt-manifest` upload it is the same encrypted
+wrapper, gzip-compressed, at `manifest.partial.encrypted.json.gz`, bound to the
+identity `<upload-id>#partial` so it can't be presented as the final manifest.
+Before v0.43.0 the partial manifest was always written in plaintext
+(`manifest.partial.json.gz`), and a resumed encrypted upload could write its final
+manifest in plaintext
+([#913](https://github.com/scttfrdmn/cargoship/issues/913)). A current release
+deletes a leftover plaintext partial when the upload completes; for uploads that
+completed earlier, check for one with
+`aws s3 ls s3://BUCKET/PREFIX/uploads/ID/` and delete it.
 
 ## Wrapper example
 
