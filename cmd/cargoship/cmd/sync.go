@@ -165,8 +165,8 @@ version instead.
 			if err := pipeline.ValidateShardStrategy(shardStrategy); err != nil {
 				return err
 			}
-			if compressionLevel < 1 || compressionLevel > 22 {
-				return fmt.Errorf("compression-level must be between 1 and 22 (zstd range)")
+			if err := validateCompressionLevel(compressionLevel); err != nil {
+				return err
 			}
 			// #989: the config file's storage.default_storage_class is the
 			// --storage-class default, and security.require_encryption refuses a
@@ -375,12 +375,9 @@ version instead.
 				}
 			}
 
-			// #316: --compression-level is an override, so only an explicitly
-			// passed value is forwarded; 0 keeps content-aware per-chunk selection.
-			effectiveCompression := 0
-			if cmd.Flags().Changed("compression-level") {
-				effectiveCompression = compressionLevel
-			}
+			// #316: --compression-level is an override; 0, the default since
+			// #1254, keeps content-aware per-chunk selection.
+			effectiveCompression := compressionLevel
 			previousUploadID := ""
 			if previousManifest != nil {
 				previousUploadID = previousManifest.UploadID
@@ -413,6 +410,7 @@ version instead.
 			})
 			// Issue #30: AI file-type detection, if configured.
 			pipelineConfig.MagikaConfig = magikaConfigFromViper()
+			pipelineConfig.Quiet = quiet // #1254: the pipeline's own lines too
 
 			pipe, err := pipeline.NewPipeline(pipelineConfig)
 			if err != nil {
@@ -494,8 +492,7 @@ version instead.
 	// #316: same wording as upload's flags, which these now share behavior with.
 	cmd.Flags().StringVar(&shardStrategy, "shard-strategy", pipeline.ShardStrategyRoundRobin,
 		"Shard distribution strategy (round-robin, hash, size, type, directory)")
-	cmd.Flags().IntVar(&compressionLevel, "compression-level", 3,
-		"Fixed zstd compression level (1-22), overriding per-chunk content-aware selection. Unset = content-aware")
+	cmd.Flags().IntVar(&compressionLevel, "compression-level", 0, compressionLevelFlagHelp) // #1254
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	// NOT IMPLEMENTED (#678). manifest.hasChanged accepts SyncOptions and never reads
 	// UseChecksum — detection is always size+mtime — so this flag silently did nothing

@@ -30,7 +30,7 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
-// NewUploadCmd creates the 'upload' command for CargoHold uploads with sharding (Issue #95)
+// NewUploadCmd creates the 'upload' command: a sharded, chunked upload (Issue #95)
 func NewUploadCmd() *cobra.Command {
 	var (
 		region           string
@@ -94,11 +94,11 @@ func NewUploadCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "upload SOURCE_DIR DESTINATION",
-		Short: "Upload directory to S3 with CargoHold sharding",
-		Long: `Upload a directory to S3 using CargoHold's intelligent sharding system.
+		Short: "Upload a directory to S3 as compressed chunks spread over shards",
+		Long: `Upload a directory to S3 as compressed chunks spread over shards (S3 prefixes).
 
-CargoHold divides large datasets into multiple shards for parallel uploads,
-providing:
+Each upload divides the dataset's chunks among multiple shards for parallel
+uploads, providing:
 - Intelligent shard distribution (round-robin, hash, size, type, or directory)
 - Content-aware zstd compression, with an optional fixed-level override
 - Parallel uploads for maximum throughput
@@ -121,7 +121,8 @@ Compression:
   contains — level 1 for already-compressed data, up to level 9 for source
   code. Passing --compression-level overrides that and pins every chunk to one
   level. Note that zstd has only four internal levels, so values map in bands
-  (1-2, 3-5, 6-9, 10+); the effective setting is reported at upload start.
+  (1-2 fastest, 3-5 default, 6-8 better, 9-22 best); the effective setting is
+  reported at upload start.
 
 Examples:
   # Upload with defaults (auto shard count, round-robin, content-aware compression)
@@ -130,8 +131,9 @@ Examples:
   # Upload with custom shard count and strategy
   cargoship upload /data s3://my-bucket/dataset --shard-count 20 --shard-strategy size
 
-  # Pin every chunk to maximum compression (disables content-aware selection)
-  cargoship upload /data s3://my-bucket/dataset --compression-level 19
+  # Pin every chunk to zstd's best tier (disables content-aware selection;
+  # any level from 9 to 22 is the same tier)
+  cargoship upload /data s3://my-bucket/dataset --compression-level 9
 
   # Quiet mode (no progress display)
   cargoship upload /data s3://my-bucket/dataset --quiet
@@ -179,9 +181,9 @@ Examples:
 				return err
 			}
 
-			// Validate compression level (zstd range: 1-22, recommended: 1-19)
-			if compressionLevel < 1 || compressionLevel > 22 {
-				return fmt.Errorf("compression-level must be between 1 and 22 (zstd range)")
+			// Validate compression level: 0 is content-aware, 1-22 is zstd's range.
+			if err := validateCompressionLevel(compressionLevel); err != nil {
+				return err
 			}
 
 			// #436: parse --frame-size (accepts "16MiB", "64MB", "0", ...).
@@ -349,14 +351,9 @@ Examples:
 				return fmt.Errorf("failed to resolve path %s: %w", sourceDir, err)
 			}
 
-			// #316: --compression-level is an override, so only an explicitly
-			// passed value reaches the pipeline. Sending the flag's default (3)
-			// unconditionally would pin every chunk to level 3 and switch OFF
-			// content-aware compression for everyone who never touched the flag.
-			effectiveCompressionLevel := 0
-			if cmd.Flags().Changed("compression-level") {
-				effectiveCompressionLevel = compressionLevel
-			}
+			// #316: --compression-level is an override; 0, the default since
+			// #1254, keeps content-aware per-chunk selection.
+			effectiveCompressionLevel := compressionLevel
 
 			// Issue #106: Auto-detect optimal shard count if not specified
 			if shardCount == 0 {
@@ -691,7 +688,7 @@ Examples:
 				}
 			}
 
-			// Create pipeline config with CargoHold settings. #1038: it starts from
+			// Create the pipeline config. #1038: it starts from
 			// the archive defaults every upload command shares (real S3, manifest,
 			// checksums, frames, sharding); the flags below set the rest.
 			pipelineConfig := pipeline.DefaultUploadConfig()
@@ -732,7 +729,7 @@ Examples:
 			// v0.6.2: Advanced transporter
 			pipelineConfig.Transporter = transporter
 
-			// CargoHold sharding configuration (Issue #95)
+			// Sharding configuration (Issue #95)
 			pipelineConfig.ShardCount = shardCount
 
 			// #316: shard strategy and compression level now reach the
@@ -745,6 +742,7 @@ Examples:
 
 			// Progress tracking
 			pipelineConfig.EnableProgress = !quiet
+			pipelineConfig.Quiet = quiet                    // #1254: the pipeline's own lines too
 			pipelineConfig.ProgressInterval = 100 * 1000000 // 100ms in nanoseconds
 
 			// Chunking and buffering
@@ -818,7 +816,7 @@ Examples:
 			}
 
 			if !quiet {
-				fmt.Printf("🚢 CargoHold Upload Configuration:\n")
+				fmt.Printf("🚢 Upload Configuration:\n")
 				fmt.Printf("   Source:            %s\n", absPath)
 				fmt.Printf("   Destination:       s3://%s/%s\n", bucket, prefix)
 				// Show whether shard count was auto-selected or manual
@@ -1134,8 +1132,7 @@ Examples:
 	// silently redistribute every user's shards, so it stays opt-in.
 	cmd.Flags().StringVar(&shardStrategy, "shard-strategy", pipeline.ShardStrategyRoundRobin,
 		"Shard distribution strategy (round-robin, hash, size, type, directory)")
-	cmd.Flags().IntVar(&compressionLevel, "compression-level", 3,
-		"Fixed zstd compression level (1-22), overriding per-chunk content-aware selection. Unset = content-aware")
+	cmd.Flags().IntVar(&compressionLevel, "compression-level", 0, compressionLevelFlagHelp) // #1254
 	// #436: frame the compressed chunk stream for random-access single-file
 	// restore. 0 disables it (a single zstd frame per chunk, the pre-2.1 layout).
 	cmd.Flags().StringVar(&frameSize, "frame-size", "16MiB",
@@ -1156,7 +1153,7 @@ Examples:
 	// they were basic under another name; they are now deprecated aliases of it.
 	cmd.Flags().StringVar(&transporterType, "transporter", string(pipeline.TransporterBasic),
 		"S3 transporter type: basic, optimized, none (staging and adaptive are deprecated aliases of basic)")
-	cmd.Flags().BoolVar(&enableOptimization, "optimization", true, "Enable optimization features (BBR/CUBIC, adaptive staging, BDP)")
+	cmd.Flags().BoolVar(&enableOptimization, "optimization", true, "Pace each chunk upload with a BBR-fed congestion pacer that backs off on S3 503 SlowDown (--congestion-control picks the algorithm)")
 	cmd.Flags().StringVar(&congestionControl, "congestion-control", "auto", "TCP congestion control for S3 sockets (Linux): bbr, cubic, or auto (bbr when the kernel allows it, else the kernel default)")
 	cmd.Flags().Bool("disable-staging", false, "Deprecated: has no effect")
 	_ = cmd.Flags().MarkDeprecated("disable-staging", "it has no effect: no transporter stages uploads (#1044); use --memory-limit to bound memory")
@@ -1166,7 +1163,7 @@ Examples:
 	cmd.Flags().StringVar(&tracingExporter, "tracing-exporter", "stdout", "Tracing exporter: stdout, otlp, none")
 	cmd.Flags().StringVar(&tracingEndpoint, "tracing-endpoint", "", "Tracing endpoint URL (required for the otlp exporter)")
 	cmd.Flags().Float64Var(&tracingSampleRate, "tracing-sample-rate", 1.0, "Trace sampling rate (0.0-1.0, default: 1.0 = 100%)")
-	cmd.Flags().StringVar(&prometheusAddr, "prometheus-addr", "", "Prometheus metrics HTTP address (e.g., :9090)")
+	cmd.Flags().StringVar(&prometheusAddr, "prometheus-addr", "", "Prometheus metrics HTTP address (e.g., localhost:9090); a non-loopback address needs --allow-public-observability")
 
 	// Issue #163: Encryption flags
 	cmd.Flags().StringVar(&kmsKeyID, "kms-key-id", "", "AWS KMS key ID or ARN for encryption (data chunks encrypted with SSE-KMS)")

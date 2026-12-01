@@ -579,7 +579,7 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string) error {
 			}
 			if useDirectUpload {
 				avgSizeMB := float64(totalSize) / float64(fileCount) / (1024 * 1024)
-				fmt.Printf("📦 Using direct upload mode (fast path): %d files, %.2f MB total, %.2f MB avg\n",
+				p.infof("📦 Using direct upload mode (fast path): %d files, %.2f MB total, %.2f MB avg\n",
 					fileCount, float64(totalSize)/(1024*1024), avgSizeMB)
 			}
 		}
@@ -1066,7 +1066,7 @@ func (p *Pipeline) uploadManifest(ctx context.Context) error {
 
 		// Log deduplication statistics
 		if dedupMetadata.DuplicateFiles > 0 {
-			fmt.Printf("📊 Deduplication: %d/%d files were duplicates (%.1f%% space saved, %.2f MB saved)\n",
+			p.infof("📊 Deduplication: %d/%d files were duplicates (%.1f%% space saved, %.2f MB saved)\n",
 				dedupMetadata.DuplicateFiles,
 				dedupMetadata.UniqueFiles+dedupMetadata.DuplicateFiles,
 				dedupMetadata.DeduplicationPct,
@@ -1097,6 +1097,9 @@ func (p *Pipeline) uploadManifest(ctx context.Context) error {
 	// fall through to a plaintext upload whenever the KMS client or key was
 	// missing, and UploadToS3WithEncryption also went plaintext when the manifest
 	// had lost its Encryption block, as every resumed upload's had.
+	// #1254: the "Manifest uploaded" lines below print under --quiet too. Each
+	// is the one line that names the upload, and dvc-cargoship before v0.47.0
+	// reads the upload ID from it with --quiet (#1279 added upload --json).
 	if p.config.EncryptManifest {
 		kmsClient, err := p.manifestKMS()
 		if err != nil {

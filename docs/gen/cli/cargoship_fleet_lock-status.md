@@ -12,7 +12,7 @@ the bucket itself: S3 Versioning + Object Lock protect history even if a delete-
 credential is compromised, and a lifecycle AbortIncompleteMultipartUpload rule cleans up
 failed uploads the agent won't. This command checks all three and suggests remediation.
 
-S3_URL is the fleet's base prefix, as for 'fleet status'. Object Lock and versioning are
+S3_URL is as for 'fleet status' (s3://BUCKET for --config-url agents). Object Lock and versioning are
 bucket-level. The lifecycle check passes only for an enabled AbortIncompleteMultipartUpload
 rule that covers the agents' &lt;base&gt;/writers/ prefix, with no tag or size filter; a rule
 scoped to other objects doesn't clean up the writers' uploads.

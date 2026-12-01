@@ -7,7 +7,7 @@ Navigate a CargoShip archive or start an interactive shell
 When called with an S3 URL, opens an interactive filesystem shell for
 browsing and inspecting a CargoShip archive without downloading files.
 
-  cargoship shell s3://my-bucket/uploads/20240101-abc123
+  cargoship shell s3://my-bucket/uploads/20261201-a1b2c3d4
 
 When called without arguments, starts the generic CargoShip REPL.
 

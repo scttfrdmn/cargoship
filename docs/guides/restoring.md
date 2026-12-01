@@ -38,9 +38,9 @@ Pick **one** selection mode:
 - `--git-commit` — every file of an upload made at a given Git commit.
 - `--dvc-stage` — all files produced by a named DVC pipeline stage.
 
-`--all` can't be combined with the others. If you give more than one of the
-others anyway, only one applies, the first of `--hash`, `--dvc-stage`,
-`--git-commit` and `--file` in that order, so don't combine them.
+Give exactly one mode (`--file` can repeat). Since v0.47.0 a restore with two
+modes is refused (exit 2). It used to apply only the first of `--all`, `--hash`,
+`--dvc-stage`, `--git-commit` and `--file`, in that order, and ignore the rest.
 
 ```bash
 # Everything, into an empty directory

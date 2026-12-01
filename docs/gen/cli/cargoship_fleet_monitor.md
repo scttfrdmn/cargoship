@@ -10,6 +10,8 @@ threshold — a writer that is down, stuck, or offline can't report on itself, s
 runs on the control side. Each pass also evaluates budgets, so both fleet-freshness
 and budget alerts go out through the same configured channels (see 'cargoship alerts').
 
+S3_URL is as for 'fleet status': s3://BUCKET for agents run with --config-url.
+
 Alerts are de-duplicated per writer by the alert cooldown; a writer alerts at most
 once per cooldown window. With no alert channel configured, this still logs the fleet
 state on every pass. Runs on an interval; --once does a single pass (for cron), and

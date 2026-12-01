@@ -284,7 +284,7 @@ func (s *S3MultiPrefixUploaderStage) processJob(ctx context.Context, job *Job, p
 		// Update statistics (but not bytes processed since we didn't actually upload)
 		atomic.AddInt64(&s.jobsProcessed, 1)
 
-		fmt.Printf("⏭️  Skipped chunk %d (already uploaded)\n", job.Chunk.ID)
+		s.pipeline.infof("⏭️  Skipped chunk %d (already uploaded)\n", job.Chunk.ID)
 
 		// Record success in span
 		if jobSpan != nil && s.pipeline != nil && s.pipeline.tracer != nil {

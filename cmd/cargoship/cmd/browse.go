@@ -51,13 +51,13 @@ Glacier/Deep Archive:
 
 Examples:
   # Open the interactive browser
-  cargoship browse s3://my-bucket/uploads/20240101-abc123 ./restored
+  cargoship browse s3://my-bucket/uploads/20261201-a1b2c3d4 ./restored
 
   # Use a larger cache for big datasets
-  cargoship browse s3://my-bucket/uploads/20240101-abc123 ./restored --cache-gb 20
+  cargoship browse s3://my-bucket/uploads/20261201-a1b2c3d4 ./restored --cache-gb 20
 
   # Restore from Glacier with standard tier, wait for completion
-  cargoship browse s3://my-bucket/uploads/20240101-abc123 --tier standard --wait
+  cargoship browse s3://my-bucket/uploads/20261201-a1b2c3d4 --tier standard --wait
 `,
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {

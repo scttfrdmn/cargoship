@@ -62,10 +62,11 @@ type WriterPolicyOptions struct {
 // the least privilege it needs to back up to its own subtree of an S3 bucket, and
 // nothing more (#520/#613/#614).
 //
-// The policy is always deliberately delete-free and cross-writer-free — that absence,
-// together with the own-prefix scoping, is the durable ransomware guarantee: a
-// compromised writer can only append to its own prefix, never delete or overwrite
-// another writer's data. See WriterPolicyOptions.WriteOnly for the strict variant.
+// The policy is always deliberately delete-free and cross-writer-free: a
+// compromised writer can't delete anything or touch another writer's data. It
+// can overwrite its own objects (PutObject carries no if-none-match condition),
+// so only S3 Versioning or Object Lock on the bucket keeps their earlier bytes
+// (#1254). See WriterPolicyOptions.WriteOnly for the strict variant.
 func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 	if o.Bucket == "" {
 		return "", fmt.Errorf("bucket is required")

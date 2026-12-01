@@ -23,7 +23,7 @@ Examples:
   cargoship cost forecast
 
   # Generate forecast for specific project
-  cargoship cost forecast 20251206-abc123
+  cargoship cost forecast 20261201-a1b2c3d4
 
   # Forecast with specific model
   cargoship cost forecast --model linear

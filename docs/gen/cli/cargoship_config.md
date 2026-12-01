@@ -7,13 +7,15 @@ Manage CargoShip configuration
 Manage CargoShip configuration files and settings.
 
 CargoShip uses YAML configuration files to store settings for AWS, storage,
-upload optimization, metrics, logging, and security. Configuration can be
-loaded from multiple sources with the following precedence:
+upload optimization, metrics, logging, and security. A setting comes from, in
+order of precedence:
 
 1. Command line flags (highest priority)
-2. Environment variables (CARGOSHIP_*)
-3. Configuration file
-4. Built-in defaults (lowest priority)
+2. Configuration file
+3. Built-in defaults (lowest priority)
+
+No config key is read from the environment. For the region and the AWS
+profile, AWS_REGION and AWS_PROFILE beat the file, as in the AWS CLI.
 
 Configuration file locations (searched in order):
 - ~/.cargoship.yaml

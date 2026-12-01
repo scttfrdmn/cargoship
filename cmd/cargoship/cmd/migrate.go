@@ -34,14 +34,15 @@ func NewMigrateCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "migrate SOURCE_ARCHIVE DESTINATION",
-		Short: "Convert traditional archives to CargoHold sharded format",
-		Long: `Download a traditional tar.zst archive from S3 and re-upload
-using CargoHold's intelligent sharding system.
+		Short: "Convert a single tar.zst archive in S3 into a sharded CargoShip upload",
+		Long: `Download a traditional tar.zst archive from S3 and re-upload its files
+as a CargoShip upload: compressed chunks spread over shards (S3 prefixes),
+with a manifest.
 
 The migrate command:
 1. Downloads the traditional archive from S3
 2. Extracts files to a temporary location
-3. Re-uploads using CargoHold sharding with compression
+3. Re-uploads them as compressed, sharded chunks
 4. Generates a manifest for selective extraction
 5. Optionally deletes the original archive
 
@@ -66,6 +67,9 @@ Examples:
 		RunE: func(cmd *cobra.Command, args []string) error {
 			sourceArchive := args[0]
 			destination := args[1]
+			if err := validateCompressionLevel(compressionLevel); err != nil {
+				return err
+			}
 
 			// Load AWS configuration (#986: --region, else AWS_REGION / the
 			// profile, else the destination bucket's region). A malformed
@@ -89,18 +93,13 @@ Examples:
 				KeepTemp:       keepTemp,
 				DeleteOriginal: deleteOriginal,
 				ShardCount:     shardCount,
-				// #1038: an override, as in upload and sync (#316). Only an explicit
-				// --compression-level pins every chunk; unset is content-aware.
-				CompressionLevel: func() int {
-					if cmd.Flags().Changed("compression-level") {
-						return compressionLevel
-					}
-					return 0
-				}(),
-				StorageClass:   storageClass,
-				DryRun:         dryRun,
-				Quiet:          quiet,
-				SkipValidation: skipValidation,
+				// #1038: an override, as in upload and sync (#316); 0, the
+				// default, is content-aware.
+				CompressionLevel: compressionLevel,
+				StorageClass:     storageClass,
+				DryRun:           dryRun,
+				Quiet:            quiet,
+				SkipValidation:   skipValidation,
 			}
 
 			// Handle dry run mode
@@ -197,9 +196,8 @@ Examples:
 	cmd.Flags().StringVar(&tempDir, "temp-dir", "", "Temporary directory for extraction (default: OS temp)")
 	cmd.Flags().BoolVar(&keepTemp, "keep-temp", false, "Keep temporary files after migration")
 	cmd.Flags().BoolVar(&deleteOriginal, "delete-original", false, "Delete original archive after successful migration")
-	cmd.Flags().IntVar(&shardCount, "shard-count", 8, "Number of shards for CargoHold (1-100)")
-	cmd.Flags().IntVar(&compressionLevel, "compression-level", 3,
-		"Fixed zstd compression level (1-22), overriding per-chunk content-aware selection. Unset = content-aware")
+	cmd.Flags().IntVar(&shardCount, "shard-count", 8, "Number of shards (S3 prefixes) to spread chunks over (1-100)")
+	cmd.Flags().IntVar(&compressionLevel, "compression-level", 0, compressionLevelFlagHelp) // #1254
 	cmd.Flags().StringVar(&storageClass, "storage-class", "STANDARD", "S3 storage class (STANDARD, INTELLIGENT_TIERING, GLACIER_IR, DEEP_ARCHIVE)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Estimate migration without performing it")
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "Disable progress display")
@@ -252,7 +250,7 @@ func handleDryRun(ctx context.Context, s3Client *s3.Client, req *migration.Migra
 	}
 	fmt.Println()
 
-	fmt.Printf("🔧 CargoHold Configuration\n")
+	fmt.Printf("🔧 Sharding\n")
 	fmt.Printf("  Shards: %d\n", estimate.EstimatedShards)
 	fmt.Printf("  Estimated Chunks: ~%d\n", estimate.EstimatedChunks)
 	fmt.Println()
@@ -368,7 +366,7 @@ func displayResult(result *migration.MigrateResult, sourceArchive, destination s
 	}
 	fmt.Println()
 
-	fmt.Printf("📍 New CargoHold Format\n")
+	fmt.Printf("📍 New Upload\n")
 	// The upload's URL, the form verify, list and download take. The next
 	// steps used to pass the manifest object's URL, which they parse as upload
 	// ID "<id>/manifest.json.gz".

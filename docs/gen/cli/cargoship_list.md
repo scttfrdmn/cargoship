@@ -6,7 +6,7 @@ List files from a CargoShip upload using the manifest
 
 Query and display files from a CargoShip upload without downloading archives.
 
-The list command downloads the lightweight manifest.json.gz file (~30KB) from S3
+The list command downloads only the upload's manifest (none of its data) from S3
 and displays all uploaded files with their locations and metadata.
 
 The upload is named by its S3 URL, as upload prints it, or by --bucket,
@@ -14,16 +14,16 @@ The upload is named by its S3 URL, as upload prints it, or by --bucket,
 
 Examples:
   # List all files from an upload
-  cargoship list s3://my-bucket/cargoship/uploads/20231208-123456-abcd1234
+  cargoship list s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4
 
   # Using flags
-  cargoship list --bucket my-bucket --prefix cargoship --upload-id 20231208-123456-abcd1234
+  cargoship list --bucket my-bucket --prefix cargoship --upload-id 20261201-a1b2c3d4
 
   # List files matching a pattern
-  cargoship list s3://my-bucket/cargoship/uploads/20231208-123456-abcd1234 --pattern "*.log"
+  cargoship list s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4 --pattern "*.log"
 
   # Verbose output with chunk and shard information
-  cargoship list s3://my-bucket/cargoship/uploads/20231208-123456-abcd1234 --verbose
+  cargoship list s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4 --verbose
 
 
 ```

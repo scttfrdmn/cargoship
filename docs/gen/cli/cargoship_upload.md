@@ -1,13 +1,13 @@
 ## cargoship upload
 
-Upload directory to S3 with CargoHold sharding
+Upload a directory to S3 as compressed chunks spread over shards
 
 ### Synopsis
 
-Upload a directory to S3 using CargoHold's intelligent sharding system.
+Upload a directory to S3 as compressed chunks spread over shards (S3 prefixes).
 
-CargoHold divides large datasets into multiple shards for parallel uploads,
-providing:
+Each upload divides the dataset's chunks among multiple shards for parallel
+uploads, providing:
 - Intelligent shard distribution (round-robin, hash, size, type, or directory)
 - Content-aware zstd compression, with an optional fixed-level override
 - Parallel uploads for maximum throughput
@@ -30,7 +30,8 @@ Compression:
   contains — level 1 for already-compressed data, up to level 9 for source
   code. Passing --compression-level overrides that and pins every chunk to one
   level. Note that zstd has only four internal levels, so values map in bands
-  (1-2, 3-5, 6-9, 10+); the effective setting is reported at upload start.
+  (1-2 fastest, 3-5 default, 6-8 better, 9-22 best); the effective setting is
+  reported at upload start.
 
 Examples:
   # Upload with defaults (auto shard count, round-robin, content-aware compression)
@@ -39,8 +40,9 @@ Examples:
   # Upload with custom shard count and strategy
   cargoship upload /data s3://my-bucket/dataset --shard-count 20 --shard-strategy size
 
-  # Pin every chunk to maximum compression (disables content-aware selection)
-  cargoship upload /data s3://my-bucket/dataset --compression-level 19
+  # Pin every chunk to zstd's best tier (disables content-aware selection;
+  # any level from 9 to 22 is the same tier)
+  cargoship upload /data s3://my-bucket/dataset --compression-level 9
 
   # Quiet mode (no progress display)
   cargoship upload /data s3://my-bucket/dataset --quiet
@@ -71,7 +73,7 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
 ```
       --auto-tier                        Store each chunk (each file, in direct mode) in a class chosen from its files' last access: STANDARD, STANDARD_IA, GLACIER or DEEP_ARCHIVE. Asks for confirmation unless --yes or --tier-max STANDARD_IA; with neither and no terminal to ask on, it refuses (exit 2)
       --check-access                     Report the target bucket's access-control posture before uploading (see the 'access-check' command)
-      --compression-level int            Fixed zstd compression level (1-22), overriding per-chunk content-aware selection. Unset = content-aware (default 3)
+      --compression-level int            Fixed zstd compression level for every chunk (1-22), overriding the per-chunk content-aware selection; 0 is content-aware
       --congestion-control string        TCP congestion control for S3 sockets (Linux): bbr, cubic, or auto (bbr when the kernel allows it, else the kernel default) (default "auto")
       --direct-upload                    Store each file as its own object, without archiving or compression. Unset: chosen automatically for small trees; --direct-upload=false: never, pack every file into chunks
       --direct-upload-threshold-mb int   Max total size in MB for automatic direct upload; 0 turns automatic direct upload off (default 500)
@@ -93,10 +95,10 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
       --json                             Print one JSON result object on stdout when the run ends (progress and logs go to stderr)
       --kms-key-id string                AWS KMS key ID or ARN for encryption (data chunks encrypted with SSE-KMS)
       --no-file-checksums                Disable per-file content checksums (faster uploads, but 'verify --deep' can't confirm per-file integrity)
-      --optimization                     Enable optimization features (BBR/CUBIC, adaptive staging, BDP) (default true)
+      --optimization                     Pace each chunk upload with a BBR-fed congestion pacer that backs off on S3 503 SlowDown (--congestion-control picks the algorithm) (default true)
       --prev-manifest string             Path to previous manifest JSON (or .json.gz) for incremental sync
       --project string                   Project ID for cost tracking (e.g. 'dvc_cache' for DVC remotes)
-      --prometheus-addr string           Prometheus metrics HTTP address (e.g., :9090)
+      --prometheus-addr string           Prometheus metrics HTTP address (e.g., localhost:9090); a non-loopback address needs --allow-public-observability
       --quiet                            Disable progress display
   -r, --region string                    AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
       --resume                           Resume an interrupted upload of this source→destination without prompting (skips already-uploaded chunks)

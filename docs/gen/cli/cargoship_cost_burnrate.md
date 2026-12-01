@@ -19,7 +19,7 @@ Examples:
   cargoship cost burnrate
 
   # Analyze burn rate for specific project
-  cargoship cost burnrate 20251206-abc123
+  cargoship cost burnrate 20261201-a1b2c3d4
 
   # Analyze last 60 days
   cargoship cost burnrate --days 60

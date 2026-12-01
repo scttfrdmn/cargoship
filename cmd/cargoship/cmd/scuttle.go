@@ -29,13 +29,16 @@ func NewScuttleCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "scuttle",
-		Short: "🚨 NUCLEAR OPTION: Delete ALL CargoShip data from a bucket/prefix",
-		Long: `🚨 NUCLEAR OPTION: Delete ALL CargoShip uploads from a bucket or prefix.
+		Short: "🚨 NUCLEAR OPTION: Delete every object under a bucket or prefix",
+		Long: `🚨 NUCLEAR OPTION: Delete every object under a bucket or prefix.
 
-The scuttle command is the nuclear option that deletes EVERYTHING:
-- ALL uploads (all manifests, all chunks, all shards)
-- ALL data under the specified prefix
-- This operation is IRREVERSIBLE and PERMANENT
+The scuttle command is the nuclear option that deletes EVERYTHING it lists:
+- every object under the prefix (the whole bucket without --prefix), whether
+  CargoShip wrote it or not
+- that includes every upload's manifests, chunks and shards
+- This operation is IRREVERSIBLE and PERMANENT (on a versioned bucket it adds
+  delete markers; earlier object versions stay until a lifecycle rule or
+  another tool removes them)
 
 This command is named after "scuttling a ship" - deliberately sinking your own vessel.
 Use this when:
@@ -53,7 +56,6 @@ Safety features:
 - Requires typing "SCUTTLE" to confirm deletion
 - Shows detailed preview of what will be deleted
 - --dry-run to preview without deleting
-- Rate-limited to prevent accidental mass deletion
 
 Examples:
   # Scuttle all data in a bucket (with triple confirmation)

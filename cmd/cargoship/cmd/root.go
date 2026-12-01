@@ -90,7 +90,7 @@ func NewRootCmdWithVersion(lo io.Writer, versionInfo string) *cobra.Command {
 		NewContextCmd(),
 		NewShellCmd(),
 		NewDashboardCmd(),
-		NewUploadCmd(),      // Issue #95: Upload command with CargoHold sharding
+		NewUploadCmd(),      // Issue #95: sharded, chunked upload
 		NewSyncCmd(),        // Issue #148: Incremental sync command
 		NewMigrateCmd(),     // Issue #100: Migrate command for archive conversion
 		NewListCmd(),        // Issue #97: List uploaded files from manifest
