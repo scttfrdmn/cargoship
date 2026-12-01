@@ -93,7 +93,7 @@ cargoship verify s3://your-bucket/prefix/<upload-id> --deep
 ### Ghost Ship Configuration (`ghost_ship_config.yaml`)
 - **Watch Paths**: Directories to monitor for archival
 - **Archival Rules**: Conditions and actions for automatic archival
-- **S3 Configuration**: Bucket, region, optimization settings
+- **S3 Configuration**: Bucket, part sizes, optimization settings (the region comes from `AWS_REGION`, not the config)
 - **Performance Settings**: Concurrency, scan intervals
 
 ## Key Features
