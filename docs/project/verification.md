@@ -60,9 +60,17 @@ production soak time.
 
 ## Fleet mode (ghostship)
 
-Shipped in v0.32.0 (see [ghost-ship](/enterprise/ghost-ship)). Each agent runs the same
+Shipped in v0.32.0 (see [fleet mode](/enterprise/ghost-ship)). Each agent runs the same
 verified incremental-sync + restore engine; the fleet-specific trust claims below are
 gated by unit tests, the emulator E2E suite, and the per-release real-AWS round-trip.
+
+::: warning What the real-S3 evidence covers
+The per-release real-S3 round-trip writes in the explicit-args layout
+(`s3://BUCKET/BASE/writers/<id>/`). A signed-config agent writes at the bucket root
+instead ([#958](https://github.com/scttfrdmn/cargoship/issues/958)); signed config,
+heartbeats and that layout are covered by unit and emulator tests and by manual
+real-AWS runs, not by the per-release report.
+:::
 
 | Capability | Status | Evidence |
 |---|---|---|
@@ -73,7 +81,7 @@ gated by unit tests, the emulator E2E suite, and the per-release real-AWS round-
 | Immutability posture audit (`fleet lock-status`: versioning / Object Lock / abort-MPU) | Verified | `` `cmd:fleet` ``, `` `test:TestAuditBucketImmutability_NoBackstop` ``, `` `test:TestFleetLockStatus_Runs` `` |
 | Disaster recovery (`restore --all`, independent of the writer's identity) | Verified | `` `cmd:restore` ``, `` `test:TestGhostshipRun_DisasterRecovery` ``, real-S3 |
 | Live IAM minting / scuttle (`init --mint`, `scuttle`) | Verified | `` `test:TestMintWriter_HappyPath` ``, `` `test:TestScuttleWriterIAM_FullTeardown` ``, plus a manual real-IAM smoke (the live path is not CI-testable): mint → **12/12 permission assertions** → real cycle with the minted key → break-glass restore byte-identical → fail-closed re-mint → scuttle + idempotent re-scuttle. See [#655](https://github.com/scttfrdmn/cargoship/issues/655). |
-| **Write-only agent guarantee proven against real IAM** — the minted identity can append to its own prefix and read its own config, and nothing else | Verified | Real-IAM smoke [#655](https://github.com/scttfrdmn/cargoship/issues/655): `PutObject` own prefix ✅; **denied** GetObject-own-data, DeleteObject, bucket-wide ListBucket, cross-writer PutObject, DeleteBucket, and PutObject on its own config prefix. |
+| **Write-only agent guarantee proven against real IAM** — the minted identity can write (create or overwrite) in its own prefix and read its own config, and nothing else | Verified | Real-IAM smoke [#655](https://github.com/scttfrdmn/cargoship/issues/655): `PutObject` own prefix ✅; **denied** GetObject-own-data, DeleteObject, bucket-wide ListBucket, cross-writer PutObject, DeleteBucket, and PutObject on its own config prefix. |
 
 ## Throughput & scale (priority 2: performance)
 
@@ -82,9 +90,9 @@ gated by unit tests, the emulator E2E suite, and the per-release real-AWS round-
 | Multi-prefix sharding (parallel prefixes) | Verified | `` `make:torture` ``, `` `test:TestAdaptiveShardCalculator_CalculateOptimalShardCount_Integration` `` |
 | Content-aware compression + Magika detection | Verified | `` `test:TestArchiverStage_AnalyzeChunkContentTypesWithMagika` `` |
 | Real congestion control (BBR/CUBIC) moves bytes intact | Verified | `` `make:torture` `` |
-| Resumable uploads (skip already-uploaded chunks) | Verified | `` `cmd:resume` ``, `` `test:TestNewResumePipelineConfig_EnablesResume` ``, `` `make:torture` `` |
+| Resumable uploads (skip already-uploaded chunks) | Verified | `` `cmd:resume` ``, `` `test:TestNewResumePipelineConfig_EnablesResume` ``, `` `make:torture` ``. Resume bound files to the wrong chunks until v0.42.0 ([#904](https://github.com/scttfrdmn/cargoship/issues/904)) and dropped encryption until v0.43.0 ([#913](https://github.com/scttfrdmn/cargoship/issues/913)); scripts resume only with `--resume`. |
 | Internal throughput benchmarks | Verified | `` `cmd:benchmark` `` |
-| **Fastest mover for many-small-file workloads** — faster than `aws s3 cp`, `s5cmd`, `rclone` | Verified | Measured 2026-09-11 (5000-file corpus, LA→`us-west-2`): CargoShip **9.7 MB/s** vs s5cmd 2.2 / rclone 0.1 / tar 3.5 — packing avoids per-object latency. On **few-large** files s5cmd is faster (56 vs 47), so this is **not** a blanket claim. See [benchmarks](/reference/benchmarks). `` `script:benchmarks/cargohold/benchmarks.go` ``, `` `script:pkg/s3metrics/s3metrics.go` `` |
+| **Fastest of the movers tested for many-small-file workloads** — faster than `s5cmd`, `rclone` and `tar`+`aws s3 cp` | Verified (one run, v0.24.5-dev) | Measured 2026-09-11 (one run each, 5000-file 9.9 MB corpus, LA→`us-west-2`): CargoShip **9.7 MB/s** vs s5cmd 2.2 / rclone 0.1 / tar 3.5 — packing avoids per-object latency. Per-file `aws s3 cp` was not measured. On **few-large** files s5cmd is faster (56 vs 47), so this is **not** a blanket claim. See [benchmarks](/reference/benchmarks). `` `script:benchmarks/cargohold/benchmarks.go` ``, `` `script:pkg/s3metrics/s3metrics.go` `` |
 
 ## Cost efficiency (priority 3, tied to performance)
 
@@ -93,7 +101,7 @@ gated by unit tests, the emulator E2E suite, and the per-release real-AWS round-
 | Cost estimation before upload | Verified | `` `cmd:estimate` ``, `` `test:TestAnalyzeBurnRate_IncreasingPattern` `` |
 | Budgets & volume quotas | Verified | `` `cmd:budget` ``, `` `test:TestAlertCooldownPeriod` `` |
 | Packing many files into archives → far fewer S3 requests | Verified | `` `make:torture` `` (the pipeline packs; round-trip proves it) |
-| **Lowest S3 cost for many-small-file workloads** — fewest requests + bytes → dollars | Verified | Measured 2026-09-11 (5000-file corpus): **7 requests → $0.00003** vs s5cmd 5000 → $0.025 and rclone 15001 → $0.029 (≈700× fewer requests; competitor counts from CloudWatch, priced by `pkg/s3cost`). On few-large workloads request counts are negligible for all, so cost is competitive, not ahead; storage is equal on incompressible data. See [benchmarks](/reference/benchmarks). `` `script:pkg/s3cost/cost.go` ``, `` `script:benchmarks/cargohold/cloudwatch.go` `` |
+| **Far fewer S3 requests than per-file movers for many-small-file workloads** | Verified (one run, v0.24.5-dev) | Measured 2026-09-11 (5000-file corpus): **7 requests → $0.00003** vs s5cmd 5000 → $0.025 and rclone 15001 → $0.029 (≈700× fewer requests; competitor counts from CloudWatch, priced by `pkg/s3cost`). A single `tar` blob was cheaper still (4 requests, $0.00002), but can't restore one file without downloading everything. On few-large workloads request counts are negligible for all, so cost is competitive, not ahead; storage is equal on incompressible data. See [benchmarks](/reference/benchmarks). `` `script:pkg/s3cost/cost.go` ``, `` `script:benchmarks/cargohold/cloudwatch.go` `` |
 
 ## Experimental / not shipping
 
@@ -105,7 +113,7 @@ gated by unit tests, the emulator E2E suite, and the per-release real-AWS round-
 ---
 
 *Maintainers:* when you add a user-facing capability, add a row here with a real
-evidence token, or CI (`check-capabilities.sh`) will not fail — but the promise
-this page makes will be weaker. When you claim "fastest" or "most cost-efficient,"
+evidence token. CI (`check-capabilities.sh`) checks the tokens in existing rows
+but doesn't force a row for a new capability, so add one anyway. When you claim "fastest" or "most cost-efficient,"
 it must move from **Aspirational** to **Verified** with a comparative-benchmark
 citation, never before.

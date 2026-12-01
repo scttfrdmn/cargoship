@@ -1,10 +1,10 @@
 # Security model
 
 CargoShip encrypts data at rest using AWS Key Management Service (KMS). It offers
-two independent, composable layers — encrypt data chunks, encrypt the manifest, or
-both for complete at-rest protection of your data and its metadata. This page
+two independent, composable layers — encrypt the data objects, encrypt the
+manifest, or both for at-rest protection of your data and its metadata. This page
 covers the model and setup; for the day-to-day flags see
-[Encryption (KMS & GPG)](/guides/features/encryption).
+[Encryption](/guides/features/encryption).
 
 ::: info Not end-to-end encryption
 Data chunks use **SSE-KMS**, so S3 sees plaintext at write time and encrypts it
@@ -14,18 +14,39 @@ server-side — this is at-rest encryption, not end-to-end. The manifest layer
 
 ## Two encryption layers
 
-### Data chunk encryption (SSE-KMS)
+### Data encryption (SSE-KMS)
 
-Chunks (`tar.zst` objects) are encrypted server-side with SSE-KMS. It's enabled
-automatically when you pass `--kms-key-id`, has no client-side performance
-overhead (AWS handles it), and is logged to CloudTrail.
+With `--kms-key-id` (or `storage.kms_key_id` in the config file), every object an
+upload writes is encrypted server-side with SSE-KMS under that key: chunks,
+direct-upload objects, and the manifest objects themselves. It has no client-side
+performance overhead (AWS handles it), and is logged to CloudTrail. `upload`,
+`sync` and fleet agents (`s3_config.kms_key_id`) all take a key. Without one,
+objects get the bucket's default encryption.
+
+::: warning Data uploaded with older releases
+- **Before v0.43.0** only the optional transporter applied `--kms-key-id`. Direct
+  uploads, `--transporter none` and resumed uploads stored data with the bucket's
+  default encryption, while the manifest recorded KMS
+  ([#946](https://github.com/scttfrdmn/cargoship/issues/946)).
+- **Before v0.44.0** the manifest objects took the bucket default
+  ([#1016](https://github.com/scttfrdmn/cargoship/issues/1016)).
+- **Before v0.46.0** `sync` and fleet agents couldn't use a key at all
+  ([#990](https://github.com/scttfrdmn/cargoship/issues/990)).
+
+Objects keep the encryption they were stored with. Check one with
+`aws s3api head-object` (`ServerSideEncryption`, `SSEKMSKeyId`), and copy objects
+in place with `--sse aws:kms --sse-kms-key-id KEY` to re-encrypt them.
+:::
 
 ### Manifest encryption (envelope encryption)
 
-The manifest holds file metadata (paths, sizes, timestamps). With
+The manifest holds file metadata: absolute source paths (often including user
+names), sizes, timestamps, the host name and the source directory. With
 `--encrypt-manifest`, CargoShip encrypts it client-side with AES-256-GCM before
 upload, using a data key wrapped by your KMS CMK — so the manifest is never stored
-unencrypted and integrity is authenticated.
+unencrypted and integrity is authenticated. It also packs every file into chunks,
+so no object key names a file (#1037), and since v0.43.0 the partial manifest of an
+interrupted upload is encrypted too (#913).
 
 ```bash
 cargoship upload ./data s3://bucket/prefix \
@@ -48,8 +69,12 @@ aws kms create-alias --alias-name alias/cargoship-encryption --target-key-id KEY
 
 Grant least-privilege IAM permissions:
 
-- **Upload:** `kms:GenerateDataKey`, `kms:DescribeKey`
-- **Download:** `kms:Decrypt`, `kms:DescribeKey`
+- **Upload:** `kms:GenerateDataKey`, plus `kms:Decrypt`, which S3 needs to complete
+  an SSE-KMS multipart upload and which resume and `sync` need to read earlier
+  manifests.
+- **Download and restore:** `kms:Decrypt`.
+
+Add `kms:DescribeKey` if your tooling checks the key first.
 
 You can additionally enforce encryption on the bucket with an S3 bucket policy that
 denies `s3:PutObject` unless `s3:x-amz-server-side-encryption` is `aws:kms`.
@@ -64,24 +89,49 @@ denies `s3:PutObject` unless `s3:x-amz-server-side-encryption` is `aws:kms`.
 - Enable **CloudTrail** for a KMS audit trail.
 :::
 
+## What each credential can do
+
+| Identity | Can | Can't |
+|----------|-----|-------|
+| **Operator** (your normal upload role) | Upload, restore, `delete`, `dataset prune`, `lifecycle`, and `scuttle`, within its IAM grants | Whatever its IAM policy and the bucket's Object Lock forbid |
+| **Fleet agent**, strict `--write-only` policy | Create and **overwrite** objects in its own `writers/<id>/` prefix; read its own signed config | Delete anything; list or read other writers; read back or decrypt its own data |
+| **Restore-only reader** (break-glass) | `s3:GetObject` and `s3:ListBucket` on the data, and `kms:Decrypt` on the key | Write or delete anything |
+
+Without S3 Versioning, an overwrite by a compromised agent replaces the old object.
+With Versioning and Object Lock, the earlier versions survive; check the bucket with
+`cargoship fleet lock-status`.
+
+**What is plaintext.** Without `--encrypt-manifest`, a manifest's file paths, sizes and
+the host name are readable by anyone who can read the bucket, and direct-upload object
+keys are the files' paths. Alert secrets (SMTP password, webhook URLs) are never saved
+to disk; they are read from `CARGOSHIP_*` environment variables
+([list](/reference/environment-variables)).
+
 ## Fleet (ghostship) trust model
 
-Running a [ghostship fleet](/enterprise/ghost-ship) adds a distinct security posture for
+Running a [fleet](/enterprise/ghost-ship) adds a distinct security posture for
 unattended agents:
 
 - **Write-only, delete-free per-writer IAM.** Each agent gets `s3:PutObject` (and the
   `s3:PutObjectTagging`, used only for the opt-in lifecycle chunk tag) on its own `writers/<id>/` prefix, scoped `s3:ListBucket`, read-only `s3:GetObject` on its config
   prefix, and `kms:GenerateDataKey` — **no `s3:DeleteObject`, no `kms:Decrypt` of its own
   (only the one S3 makes for an SSE-KMS multipart upload, via `kms:ViaService`), no access
-  to other writers**. A compromised agent can only append to its own subtree; it can't read
-  back, decrypt, or delete. `cargoship ghostship iam-policy --write-only` emits it and
-  `ghostship init --mint` provisions it.
+  to other writers**. A compromised agent can't read back, decrypt, or delete, but
+  `s3:PutObject` lets it overwrite objects in its own prefix. `cargoship ghostship
+  iam-policy --write-only` emits the policy and `ghostship init --mint` provisions it.
+  A signed-config agent's prefix is `writers/<id>/` at the bucket root
+  ([#958](https://github.com/scttfrdmn/cargoship/issues/958)). Policies made before
+  v0.46.0 lack the `kms:Decrypt`-through-S3 grant, so regenerate them before adding a
+  key.
 - **Fleet data is CMK-encrypted only when the config names the key.** The signed config's
   `s3_config.kms_key_id` (which `ghostship init --kms-key-arn` writes) stores every data
   object and manifest SSE-KMS under the fleet key; `encrypt_manifest: true` also
   envelope-encrypts the manifests. Without a key, objects get the bucket's default
   encryption. `cargoship sync --kms-key-id [--encrypt-manifest]` does the same for a
   cron'd sync. A pulled config that drops either setting needs `allow_scope_expansion`.
+  On `main` (the release after v0.46.0), the heartbeat is SSE-KMS under the fleet key
+  too, so the control-side identity that runs `fleet status` or `fleet monitor` needs
+  `kms:Decrypt` on it (#1212).
 - **Signed config over S3.** Agents pull their config from a `fleet/<id>/` control prefix
   and verify an ed25519 signature against a baked public key (the operator holds the private
   key). Unsigned/tampered/wrong-key configs are refused; on a bad refresh the agent keeps the
@@ -107,11 +157,11 @@ envelope encryption allows cross-region uploads.
 
 ## Rotating GPG keys made before v0.23.0
 
-Private keys generated by `cargoship create keys` before v0.23.0 are
-**unencrypted**, and were written to `$TMPDIR` by default. If you hold such a key,
-see [Rotating a key generated before v0.23.0](/guides/features/encryption#rotating-pre-v0230-keys).
-Because archives are encrypted to the public key, rotating protects future
-uploads but does not protect data already uploaded to the old key.
+`cargoship create keys` generates an OpenPGP key pair. No CargoShip command encrypts
+archives with it; archive encryption is the KMS layers above. Private keys generated
+before v0.23.0 are **unencrypted**, and were written to `$TMPDIR` by default. If you
+hold such a key, treat it as exposed and see
+[Rotating a key generated before v0.23.0](/guides/features/encryption#rotating-pre-v0230-keys).
 
 ## Reporting a vulnerability
 
@@ -120,6 +170,6 @@ Report security issues privately via
 
 ## See also
 
-- [Encryption (KMS & GPG)](/guides/features/encryption).
+- [Encryption](/guides/features/encryption).
 - [Encryption metadata format](/reference/format/encryption).
 - [Costs & safety guarantees](/intro/costs-and-safety).

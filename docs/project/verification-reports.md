@@ -6,8 +6,13 @@ per-release evidence** that the claim actually held for each published version.
 
 Trust in a storage tool is not a one-time proof — it is the same routine,
 adversarial verification run again and again, in the open. Every CargoShip
-release is validated against **real AWS S3** before it ships, and the result is
+release tag runs a verification lane against **real AWS S3**, and the result is
 published as a dated report attached to the release.
+
+The lane runs alongside publishing rather than before it, and its report
+attaches to the release a few minutes after the release appears. A failure is
+recorded, not blocking: the release stays published with its failed report, as
+v0.43.0 and v0.44.0 did, and the next patch carries the fix.
 
 ## What each report contains
 
@@ -18,14 +23,16 @@ For a given version, the report records:
   nesting, unicode / spaces / dotfile names) uploaded through the real pipeline
   and restored through the real restore path, then compared by SHA-256.
 - **Storage paths exercised** — both `direct` (small files) and `chunked`
-  (`tar.zst` objects) must pass; the report names which ran.
+  (`tar.zst` objects) must pass; the report names which ran. The corpus is 20
+  files, 61 MB. It does **not** cover fleet signed-config mode, resume, KMS or
+  `--encrypt-manifest`, sync deltas, or Glacier retrieval; those are covered by
+  unit and emulator tests (and, for fleet mode, a manual real-AWS run).
 - **Integration suites** — the credential-gated `//go:build integration` suites
   that ran against real S3, with pass/fail counts.
 - **The date, version, and commit** the evidence was produced from.
 
-Crucially, the report is generated from the **exact test run that gated the
-release** — not a separate, later run — so the published numbers cannot drift
-from what actually passed.
+The report is generated from the **run on the release tag** — not a separate,
+later run — so the published numbers can't drift from what that run found.
 
 ## Published reports
 
@@ -93,13 +100,12 @@ introduced the lane; earlier versions have no published report.
 
 A row reading **⏳ Run in progress** means the tag was just pushed and the
 real-AWS lane has not finished. The row is added with the release commit rather
-than after the fact, so a release can never be published without its evidence
-being accounted for — but the numbers are deliberately left blank until the run
-produces them, because they come from that run and cannot be known in advance.
-If a row stays pending, the run has not passed and the release should be
-treated as unverified.
+than after the fact, so every release has a row — but the numbers are
+deliberately left blank until the run produces them, because they come from that
+run and cannot be known in advance. If a row stays pending, the run has not
+passed and the release should be treated as unverified.
 
-A row reading **❌ Failed** is kept, not removed: the run that gated that release
+A row reading **❌ Failed** is kept, not removed: the run on that release's tag
 failed, and its report is attached as evidence. The linked issue says why and what
 followed. v0.43.0 failed because four tests that need the local emulator also ran
 against real AWS (#965). Its corpus still round-tripped byte-identical, and v0.43.1
@@ -122,7 +128,10 @@ deleted with the distributed subsystem ([#340](https://github.com/scttfrdmn/carg
 which is the expected behaviour: the count tracks *packages*, and `pkg/launch`
 survived. It rose at v0.35.0 (50 → 51) when `pkg/manifestcache` was added for
 write-only incremental sync ([#604](https://github.com/scttfrdmn/cargoship/issues/604))
-— again a new package, not newly proven byte-identity. A drop that does *not*
+— again a new package, not newly proven byte-identity. It rose at v0.43.0 (51 → 52)
+when `pkg/migration` gained its first tests, and at v0.44.0 (52 → 53) when
+`internal/testenv` was added to keep tests out of the real home directory
+([#1048](https://github.com/scttfrdmn/cargoship/issues/1048)). A drop that does *not*
 correspond to a deletion would mean a suite stopped running, which is a regression.
 
 - Reports are also **attached to each
