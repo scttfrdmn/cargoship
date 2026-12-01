@@ -563,6 +563,20 @@ type Result struct {
 	// the CLI). The stored chunks are kept, with the partial manifest and the
 	// local state that record them, for --resume (#1244).
 	Interrupted bool
+	// DirectUpload is set when the run stored each file as its own object
+	// (direct mode) rather than packing files into chunks (#1294).
+	DirectUpload bool
+}
+
+// StoredObjects returns how many data objects the upload stored: one per file
+// in direct mode, one per chunk otherwise, counting the chunks a resume found
+// already stored. The budget recorder prices each one (#1294): S3 bills every
+// object at least its class's minimum size, and each is a PUT.
+func (r *Result) StoredObjects() int64 {
+	if r.DirectUpload {
+		return r.TotalFiles
+	}
+	return int64(r.TotalChunks)
 }
 
 // ScannerConfig configures the scanner stage

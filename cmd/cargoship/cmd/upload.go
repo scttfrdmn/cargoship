@@ -863,13 +863,16 @@ Examples:
 				}
 				if mgr != nil {
 					var srcBytes int64
-					if sf, sErr := manifest.ScanLocalFiles(absPath); sErr == nil {
+					sf, sErr := manifest.ScanLocalFiles(absPath)
+					if sErr == nil {
 						for _, f := range sf {
 							srcBytes += f.Size
 						}
 					}
-					sizeGB := float64(srcBytes) / (1024 * 1024 * 1024)
-					if err := enforceBudgetCaps(ctx, mgr, dvcProject, sizeGB, cargoconfig.StorageClass(storageClass), region); err != nil {
+					// #1294: a direct upload stores each file as its own object.
+					load := budgetLoad{sizeGB: float64(srcBytes) / (1024 * 1024 * 1024),
+						objects: gateObjects(ctx, pipelineConfig, absPath, len(sf))}
+					if err := enforceBudgetCaps(ctx, mgr, dvcProject, cargoconfig.StorageClass(storageClass), region, load); err != nil {
 						return err
 					}
 				}
@@ -1411,6 +1414,7 @@ func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storag
 		ctx,
 		result.UploadID,
 		result.TotalBytes,
+		result.StoredObjects(), // #1294: one per file in direct mode
 		cargoconfig.StorageClass(storageClass),
 		region,
 		result.UploadID,

@@ -144,7 +144,7 @@ func TestMonitorBudgets_UsesInternalNotifier(t *testing.T) {
 	ctx := context.Background()
 	oneTB := int64(1000 * 1024 * 1024 * 1024)
 	for i := 0; i < 5; i++ {
-		_ = reporter.RecordArchivalCost(ctx, "f.dat", oneTB, config.StorageClassStandard, "us-east-1", "job1", "project1", nil)
+		_ = reporter.RecordArchivalCost(ctx, "f.dat", oneTB, 0, config.StorageClassStandard, "us-east-1", "job1", "project1", nil)
 	}
 
 	require.NoError(t, mgr.MonitorBudgets(ctx))

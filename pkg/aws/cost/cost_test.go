@@ -148,7 +148,7 @@ func TestEstimateArchivalCost(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			estimate, err := pm.EstimateArchivalCost(ctx, tt.sizeGB, tt.storageClass, tt.region)
+			estimate, err := pm.EstimateArchivalCost(ctx, tt.sizeGB, 0, tt.storageClass, tt.region)
 
 			require.NoError(t, err)
 			assert.NotNil(t, estimate)
@@ -420,7 +420,7 @@ func TestRecordArchivalCost(t *testing.T) {
 	projectID := "test-project-20251206"
 	tags := map[string]string{"project": "test"}
 
-	err = reporter.RecordArchivalCost(ctx, fileName, sizeBytes, storageClass, region, jobID, projectID, tags)
+	err = reporter.RecordArchivalCost(ctx, fileName, sizeBytes, 0, storageClass, region, jobID, projectID, tags)
 	require.NoError(t, err)
 
 	assert.Equal(t, 1, len(reporter.costs))
@@ -773,7 +773,7 @@ func BenchmarkEstimateArchivalCost(b *testing.B) {
 
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
-			_, _ = pm.EstimateArchivalCost(ctx, 10.0, config.StorageClassStandard, "us-east-1")
+			_, _ = pm.EstimateArchivalCost(ctx, 10.0, 0, config.StorageClassStandard, "us-east-1")
 		}
 	})
 }

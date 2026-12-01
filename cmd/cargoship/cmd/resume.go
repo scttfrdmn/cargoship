@@ -84,8 +84,15 @@ Each state file contains upload progress, configuration, and file hashes.
 				if remaining < 0 {
 					remaining = 0
 				}
-				sizeGB := float64(remaining) / (1024 * 1024 * 1024)
-				if err := enforceBudgetCaps(ctx, costMgr, projectID, sizeGB, cargoconfig.StorageClass(state.StorageClass), state.Region); err != nil {
+				// #1294: the files left are one object each if the upload stores
+				// them directly. The plan needs no clients.
+				var objects int64
+				if costMgr != nil {
+					objects = gateObjects(ctx, newResumePipelineConfig(state, nil, nil), state.SourceDir,
+						int(max(state.TotalFiles-state.CompletedFiles, 0)))
+				}
+				load := budgetLoad{sizeGB: float64(remaining) / (1024 * 1024 * 1024), objects: objects}
+				if err := enforceBudgetCaps(ctx, costMgr, projectID, cargoconfig.StorageClass(state.StorageClass), state.Region, load); err != nil {
 					return err
 				}
 			}
@@ -132,7 +139,7 @@ Each state file contains upload progress, configuration, and file hashes.
 			}
 			recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 				projectID: projectID, storageClass: state.StorageClass, region: state.Region,
-				uploadID: state.UploadID, bytes: uploaded,
+				uploadID: state.UploadID, bytes: uploaded, objects: result.StoredObjects(),
 			})
 			fmt.Printf("✅ Upload %s resumed and completed.\n", uploadID)
 			return nil
