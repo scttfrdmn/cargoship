@@ -3,7 +3,7 @@
 ## Project Context
 CargoShip is a high-performance S3 upload optimization tool for large-scale data transfers with advanced staging, compression, and chunking. (Multi-region is an experimental/roadmap library, not a shipping upload feature — see the Multi-Region section.)
 
-**Current Version**: v0.45.0 (Released 2026-11-30)
+**Current Version**: v0.46.0 (Released 2026-12-01)
 
 ## Response Style
 - Concise by default. No explanations unless asked.
@@ -213,7 +213,8 @@ cargoship alerts configure email --smtp-host smtp.gmail.com
 cargoship ghostship config-keygen --out ./keys                # operator signing key (once)
 cargoship ghostship init s3://bucket/base --writer-id ID \
   --public-key ./keys/config-signing-public.pem [--mint]      # bundle; --mint provisions IAM live
-cargoship ghostship sign-config box.yaml --key ./keys/config-signing-private.pem
+cargoship ghostship sign-config box.yaml --key ./keys/config-signing-private.pem \
+  --config-url s3://bucket/base                               # bound to BASE/fleet/<id>/ (#1027)
 cargoship ghostship run --config-url s3://bucket/base \
   --public-key pub.pem --writer-id ID                         # agent: pull + verify signed config
 cargoship fleet status  s3://bucket/base                       # control side (read-only)

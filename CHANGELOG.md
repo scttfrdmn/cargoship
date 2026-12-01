@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.46.0] - 2026-12-01
+
 The third milestone of the audit-2 remediation (#968): documented features that silently did
 nothing now work. Each fix has a regression test that fails without it.
 
