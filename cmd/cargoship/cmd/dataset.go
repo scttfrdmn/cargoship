@@ -64,14 +64,14 @@ and --direct-upload, --force-direct-upload and --encrypt-manifest
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
 			if datasetID == "" {
-				return fmt.Errorf("--dataset-id is required (see 'cargoship dataset list')")
+				return fmt.Errorf("%w: --dataset-id is required (see 'cargoship dataset list')", ErrUsage)
 			}
 			if keepLast < 1 {
-				return fmt.Errorf("--keep-last must be >= 1")
+				return fmt.Errorf("%w: --keep-last must be >= 1", ErrUsage)
 			}
 			bucket, prefix, err := parseS3URL(args[0])
 			if err != nil {
-				return fmt.Errorf("invalid S3 URL: %w", err)
+				return fmt.Errorf("%w: invalid S3 URL: %w", ErrUsage, err) // #1309
 			}
 			s3Client, kmsClient, err := datasetClients(ctx, region, bucket)
 			if err != nil {
@@ -405,14 +405,14 @@ func newDatasetDiffCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
 			if datasetID == "" {
-				return fmt.Errorf("--dataset-id is required (see 'cargoship dataset list')")
+				return fmt.Errorf("%w: --dataset-id is required (see 'cargoship dataset list')", ErrUsage)
 			}
 			if fromSel == "" {
-				return fmt.Errorf("--from is required (a version number like 2, or a date YYYY-MM-DD)")
+				return fmt.Errorf("%w: --from is required (a version number like 2, or a date YYYY-MM-DD)", ErrUsage)
 			}
 			bucket, prefix, err := parseS3URL(args[0])
 			if err != nil {
-				return fmt.Errorf("invalid S3 URL: %w", err)
+				return fmt.Errorf("%w: invalid S3 URL: %w", ErrUsage, err) // #1309
 			}
 			s3Client, kmsClient, err := datasetClients(ctx, region, bucket)
 			if err != nil {
@@ -547,7 +547,7 @@ the newest version's changes ('dataset versions' lists those).`,
 			ctx := context.Background()
 			bucket, prefix, err := parseS3URL(args[0])
 			if err != nil {
-				return fmt.Errorf("invalid S3 URL: %w", err)
+				return fmt.Errorf("%w: invalid S3 URL: %w", ErrUsage, err) // #1309
 			}
 			s3Client, kmsClient, err := datasetClients(ctx, region, bucket)
 			if err != nil {
@@ -630,11 +630,11 @@ func newDatasetVersionsCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
 			if datasetID == "" {
-				return fmt.Errorf("--dataset-id is required (see 'cargoship dataset list')")
+				return fmt.Errorf("%w: --dataset-id is required (see 'cargoship dataset list')", ErrUsage)
 			}
 			bucket, prefix, err := parseS3URL(args[0])
 			if err != nil {
-				return fmt.Errorf("invalid S3 URL: %w", err)
+				return fmt.Errorf("%w: invalid S3 URL: %w", ErrUsage, err) // #1309
 			}
 			s3Client, kmsClient, err := datasetClients(ctx, region, bucket)
 			if err != nil {

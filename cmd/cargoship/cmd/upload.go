@@ -161,7 +161,7 @@ Examples:
 			// Parse destination (s3://bucket/prefix format)
 			bucket, prefix, err := parseS3Destination(destination)
 			if err != nil {
-				return fmt.Errorf("invalid destination: %w", err)
+				return fmt.Errorf("%w: invalid destination: %w", ErrUsage, err) // #1309
 			}
 
 			// #520 writer isolation: resolve the writer id (flag > CARGOSHIP_WRITER_ID
@@ -253,7 +253,7 @@ Examples:
 
 			// Validate encryption flags (Issue #163)
 			if encryptManifest && kmsKeyID == "" {
-				return fmt.Errorf("--encrypt-manifest requires --kms-key-id to be set")
+				return fmt.Errorf("%w: --encrypt-manifest requires --kms-key-id to be set", ErrUsage) // #1309
 			}
 			// #1037: direct mode names every object after its file, which is what
 			// --encrypt-manifest exists to hide.
@@ -1259,12 +1259,17 @@ func parseS3Destination(dest string) (bucket, prefix string, err error) {
 	}
 
 	if slashIdx == -1 {
-		// Just bucket, no prefix
-		return pathStr, "", nil
+		slashIdx = len(pathStr) // just bucket, no prefix
 	}
-
 	bucket = pathStr[:slashIdx]
-	prefix = pathStr[slashIdx+1:]
+	if bucket == "" {
+		// #1309: s3:// and s3:///p name no bucket; they reached S3 as a
+		// request with an empty bucket name.
+		return "", "", errNoBucket
+	}
+	if slashIdx < len(pathStr) {
+		prefix = pathStr[slashIdx+1:]
+	}
 
 	// #1012: one prefix form for every key ("s3://b/p/", "s3://b/p//" and
 	// "s3://b/p" are the same location).

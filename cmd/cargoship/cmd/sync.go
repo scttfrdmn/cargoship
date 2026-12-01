@@ -142,7 +142,7 @@ version instead.
 			// Parse S3 URL
 			bucket, prefix, err := parseS3URL(s3URL)
 			if err != nil {
-				return fmt.Errorf("invalid S3 URL: %w", err)
+				return fmt.Errorf("%w: invalid S3 URL: %w", ErrUsage, err) // #1309
 			}
 
 			// #520 writer isolation: resolve the writer id (flag > CARGOSHIP_WRITER_ID

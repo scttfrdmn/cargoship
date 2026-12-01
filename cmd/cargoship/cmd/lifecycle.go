@@ -102,7 +102,7 @@ func runLifecycle(cmd *cobra.Command, args []string) error {
 
 	// Validate required parameters
 	if lifecycleBucket == "" {
-		return fmt.Errorf("bucket name is required (use --bucket)")
+		return fmt.Errorf("%w: bucket name is required (use --bucket)", ErrUsage) // #1309
 	}
 
 	// Resolve a template before touching AWS, so a wrong --template or a

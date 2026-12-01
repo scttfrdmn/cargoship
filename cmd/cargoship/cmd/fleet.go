@@ -62,7 +62,7 @@ Examples:
 		RunE: func(cmd *cobra.Command, args []string) error {
 			bucket, prefix, err := parseS3URL(args[0]) // #1118: the normalized prefix the agents write under
 			if err != nil {
-				return fmt.Errorf("invalid S3 target %q: %w", args[0], err)
+				return fmt.Errorf("%w: invalid S3 target %q: %w", ErrUsage, args[0], err) // #1309
 			}
 			profile, _ := cmd.Flags().GetString("profile")
 			region, _ := cmd.Flags().GetString("region")
@@ -144,7 +144,7 @@ Examples:
 		RunE: func(cmd *cobra.Command, args []string) error {
 			bucket, prefix, err := parseS3URL(args[0]) // #1118: the normalized prefix the agents write under
 			if err != nil {
-				return fmt.Errorf("invalid S3 target %q: %w", args[0], err)
+				return fmt.Errorf("%w: invalid S3 target %q: %w", ErrUsage, args[0], err) // #1309
 			}
 			profile, _ := cmd.Flags().GetString("profile")
 			region, _ := cmd.Flags().GetString("region")
@@ -264,7 +264,7 @@ Examples:
 			}
 			bucket, base, err := parseS3URL(args[0]) // #1029: the lifecycle check is scoped to <base>/writers/
 			if err != nil {
-				return fmt.Errorf("invalid S3 target %q: %w", args[0], err)
+				return fmt.Errorf("%w: invalid S3 target %q: %w", ErrUsage, args[0], err) // #1309
 			}
 			profile, _ := cmd.Flags().GetString("profile")
 			region, _ := cmd.Flags().GetString("region")

@@ -115,12 +115,12 @@ Examples:
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if global {
 				if len(args) != 0 {
-					return fmt.Errorf("--global shows the org-wide budget; do not also pass a project ID")
+					return fmt.Errorf("%w: --global shows the org-wide budget; do not also pass a project ID", ErrUsage)
 				}
 				return runGlobalBudgetStatus(cmd.Context(), *store, jsonOutput)
 			}
 			if len(args) != 1 {
-				return fmt.Errorf("a project ID is required (or use --global for the org-wide budget)")
+				return fmt.Errorf("%w: a project ID is required (or use --global for the org-wide budget)", ErrUsage)
 			}
 			return runBudgetStatus(cmd.Context(), *store, args[0], jsonOutput)
 		},
@@ -189,12 +189,12 @@ Examples:
 			u := passedBudgetLimits(cmd, costBudget, volumeQuota, costAlertThreshold, volumeAlertThreshold)
 			if global {
 				if len(args) != 0 {
-					return fmt.Errorf("--global sets the org-wide budget; do not also pass a project ID")
+					return fmt.Errorf("%w: --global sets the org-wide budget; do not also pass a project ID", ErrUsage)
 				}
 				return runGlobalBudgetSet(cmd.Context(), *store, u)
 			}
 			if len(args) != 1 {
-				return fmt.Errorf("a project ID is required (or use --global for the org-wide budget)")
+				return fmt.Errorf("%w: a project ID is required (or use --global for the org-wide budget)", ErrUsage)
 			}
 			return runBudgetSet(cmd.Context(), *store, args[0], u)
 		},

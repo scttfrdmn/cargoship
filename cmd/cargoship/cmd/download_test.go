@@ -68,6 +68,10 @@ func TestParseS3URL_Download(t *testing.T) {
 			expectPrefix: "",
 			expectError:  true,
 		},
+		// #1309: a URL with no bucket reached S3 with an empty bucket name.
+		{name: "no bucket", s3URL: "s3://", expectError: true},
+		{name: "no bucket, with a prefix", s3URL: "s3:///data", expectError: true},
+		{name: "bucket with trailing slash", s3URL: "s3://my-bucket/", expectBucket: "my-bucket"},
 	}
 
 	for _, tt := range tests {
