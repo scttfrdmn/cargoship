@@ -52,8 +52,7 @@ func TestCostCommands_ReadTheConfiguredStore(t *testing.T) {
 	for _, args := range [][]string{
 		{"projects", "--json"},
 		{"project", "p1347", "--json"},
-		// Text, not --json: one record gives a NaN that --json can't encode (#1364).
-		{"burnrate", "p1347"},
+		{"burnrate", "p1347"}, // the text output names the project; --json does not
 	} {
 		out, err := runCost(t, append(args, "--region", "us-east-1")...)
 		if assert.NoError(t, err, "cost %v must find the project's spend", args) {

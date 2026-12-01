@@ -120,6 +120,12 @@ cargoship cost burnrate --days 90
 cargoship cost burnrate genomics-2026 --days 60
 ```
 
+With a single day of history there is no trend to fit: the direction is
+`insufficient_data`, the acceleration and strength are `0`, and the predicted
+rates are that day's rate. The forecast models, and `cost exhaustion`, need at
+least two days. With exactly two, a `linear` forecast has no confidence
+interval (`null` in `--json`), since two points fit the line exactly.
+
 ## Predict budget exhaustion
 
 Given a budget and current spend, predict the date it runs out:

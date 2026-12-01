@@ -233,20 +233,29 @@ func (fe *ForecastEngine) AnalyzeBurnRate(projectID string, days int) (*BurnRate
 		sumX2 += x * x
 	}
 
-	// Calculate slope (trend)
-	slope := (n*sumXY - sumX*sumY) / (n*sumX2 - sumX*sumX)
+	// Calculate slope (trend). #1364: one day of history has no x-range, and
+	// the slope was 0/0 = NaN, which --json can't encode. There is no trend to
+	// fit: the slope is 0 and the direction says why.
+	slope := 0.0
+	denom := n*sumX2 - sumX*sumX
+	if denom != 0 {
+		slope = (n*sumXY - sumX*sumY) / denom
+	}
 	analysis.AccelerationRate = slope
 
-	// Determine trend direction and strength
-	if math.Abs(slope) < 0.01*analysis.AverageDailyRate {
+	// Determine trend direction and strength. #1364: a zero average rate (no
+	// recorded cost) made the strength 0/0; a zero slope is stable.
+	switch {
+	case denom == 0:
+		analysis.TrendDirection = TrendInsufficientData
+	case slope == 0 || math.Abs(slope) < 0.01*analysis.AverageDailyRate:
 		analysis.TrendDirection = "stable"
-		analysis.TrendStrength = 0.0
-	} else if slope > 0 {
+	case slope > 0:
 		analysis.TrendDirection = "increasing"
-		analysis.TrendStrength = math.Min(1.0, math.Abs(slope)/analysis.AverageDailyRate)
-	} else {
+		analysis.TrendStrength = trendStrength(slope, analysis.AverageDailyRate)
+	default:
 		analysis.TrendDirection = "decreasing"
-		analysis.TrendStrength = math.Min(1.0, math.Abs(slope)/analysis.AverageDailyRate)
+		analysis.TrendStrength = trendStrength(slope, analysis.AverageDailyRate)
 	}
 
 	// Predict future burn rates using linear extrapolation
@@ -273,7 +282,83 @@ func (fe *ForecastEngine) AnalyzeBurnRate(projectID string, days int) (*BurnRate
 		}
 	}
 
+	analysis.dropNonFinite()
 	return analysis, nil
+}
+
+// TrendInsufficientData is BurnRateAnalysis.TrendDirection when the history
+// holds a single day, so there is no trend to fit: AccelerationRate and
+// TrendStrength are 0 and the predictions are that day's rate (#1364).
+const TrendInsufficientData = "insufficient_data"
+
+// trendStrength is the trend's strength, |slope| relative to the average daily
+// rate, capped at 1; 0 when the average is 0.
+func trendStrength(slope, avg float64) float64 {
+	if avg <= 0 {
+		return 0
+	}
+	return math.Min(1.0, math.Abs(slope)/avg)
+}
+
+// finite returns v, or 0 when it is NaN or ±Inf. It is the last guard before
+// JSON, which can't encode either (#1364).
+func finite(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return v
+}
+
+// finiteInterval returns ci, or nil (null in JSON) when any bound is NaN or
+// ±Inf: an interval that can't be computed is absent, not 0 (#1364).
+func finiteInterval(ci *ConfidenceInterval) *ConfidenceInterval {
+	if ci == nil {
+		return nil
+	}
+	for _, v := range []float64{ci.LowerBound, ci.UpperBound, ci.Prediction} {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return nil
+		}
+	}
+	return ci
+}
+
+// dropNonFinite is the last guard on a burn-rate analysis before it reaches
+// JSON (#1364). The known cases (one day, a zero average) are handled where
+// they arise; this keeps any other NaN or ±Inf from failing the encoding: such
+// a rate reads 0, and such a confidence interval is left out.
+func (a *BurnRateAnalysis) dropNonFinite() {
+	for _, p := range []*float64{
+		&a.CurrentDailyRate, &a.CurrentWeeklyRate, &a.CurrentMonthlyRate,
+		&a.AverageDailyRate, &a.MinDailyRate, &a.MaxDailyRate, &a.StdDevDailyRate, &a.Volatility,
+		&a.TrendStrength, &a.AccelerationRate,
+		&a.PredictedDailyRate30Days, &a.PredictedDailyRate60Days, &a.PredictedDailyRate90Days,
+	} {
+		*p = finite(*p)
+	}
+	for level, ci := range a.ConfidenceIntervals {
+		if finiteInterval(ci) == nil {
+			delete(a.ConfidenceIntervals, level)
+		}
+	}
+}
+
+// dropNonFinite is the last guard on a forecast before it reaches JSON
+// (#1364), as for BurnRateAnalysis: a NaN or ±Inf figure reads 0, and a
+// confidence interval with one is null.
+func (f *CostForecast) dropNonFinite() {
+	for _, p := range []*float64{
+		&f.BaseCost, &f.Predicted7Days, &f.Predicted14Days, &f.Predicted30Days, &f.Predicted60Days, &f.Predicted90Days,
+		&f.ModelAccuracy, &f.MeanAbsoluteError, &f.RootMeanSquaredError, &f.R2Score, &f.ExhaustionProbability,
+	} {
+		*p = finite(*p)
+	}
+	for day, v := range f.DailyForecasts {
+		f.DailyForecasts[day] = finite(v)
+	}
+	f.Confidence7Days = finiteInterval(f.Confidence7Days)
+	f.Confidence30Days = finiteInterval(f.Confidence30Days)
+	f.Confidence90Days = finiteInterval(f.Confidence90Days)
 }
 
 // GenerateForecast creates a cost forecast using the specified model
@@ -301,6 +386,7 @@ func (fe *ForecastEngine) GenerateForecast(projectID string, model ForecastModel
 	forecast.PartialHistory = fe.reporter.carriedOverlapsLocked(projectID,
 		time.Now().Add(-time.Duration(forecastHistoricalDays)*24*time.Hour), time.Time{})
 	fe.reporter.mu.RUnlock()
+	forecast.dropNonFinite()
 	return forecast, nil
 }
 
@@ -511,11 +597,17 @@ func (fe *ForecastEngine) generateLinearForecast(projectID string, forecastDays 
 		residual := c.cumulative - predicted
 		sumSquaredResiduals += residual * residual
 	}
-	stdError := math.Sqrt(sumSquaredResiduals / (n - 2))
+	// #1364: two days fit the line exactly and leave no residual degrees of
+	// freedom (n-2 = 0), so the standard error was 0/0 = NaN. There is then no
+	// confidence interval: the Confidence fields stay nil (null in JSON).
+	stdError := 0.0
+	if n > 2 {
+		stdError = math.Sqrt(sumSquaredResiduals / (n - 2))
+	}
 
 	// Confidence intervals at key time points (95% confidence, z = 1.96)
 	z := 1.96
-	if forecastDays >= 7 {
+	if n > 2 && forecastDays >= 7 {
 		margin := z * stdError * math.Sqrt(1+1/n+7*7/(n*sumX2/n))
 		forecast.Confidence7Days = &ConfidenceInterval{
 			ConfidenceLevel: 95,
@@ -524,7 +616,7 @@ func (fe *ForecastEngine) generateLinearForecast(projectID string, forecastDays 
 			UpperBound:      forecast.Predicted7Days + margin,
 		}
 	}
-	if forecastDays >= 30 {
+	if n > 2 && forecastDays >= 30 {
 		margin := z * stdError * math.Sqrt(1+1/n+30*30/(n*sumX2/n))
 		forecast.Confidence30Days = &ConfidenceInterval{
 			ConfidenceLevel: 95,
@@ -533,7 +625,7 @@ func (fe *ForecastEngine) generateLinearForecast(projectID string, forecastDays 
 			UpperBound:      forecast.Predicted30Days + margin,
 		}
 	}
-	if forecastDays >= 90 {
+	if n > 2 && forecastDays >= 90 {
 		margin := z * stdError * math.Sqrt(1+1/n+90*90/(n*sumX2/n))
 		forecast.Confidence90Days = &ConfidenceInterval{
 			ConfidenceLevel: 95,
@@ -808,7 +900,9 @@ func (fe *ForecastEngine) PredictBudgetExhaustion(projectID string, currentBudge
 			forecast.DaysUntilExhaustion = day
 
 			// Calculate exhaustion probability based on confidence intervals
-			if forecast.Confidence30Days != nil && day <= 30 {
+			// #1364: a zero-width interval made z a division by zero (0/0 is NaN).
+			if forecast.Confidence30Days != nil && day <= 30 &&
+				forecast.Confidence30Days.UpperBound > forecast.Confidence30Days.Prediction {
 				margin := forecast.Confidence30Days.UpperBound - forecast.Confidence30Days.Prediction
 				// Probability that cost exceeds budget (using normal distribution approximation)
 				z := (remainingBudget - predictedCost) / margin
