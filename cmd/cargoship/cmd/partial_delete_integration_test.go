@@ -152,8 +152,13 @@ func TestFleetLockStatus_MPURuleMustCoverTheFleet(t *testing.T) {
 		c := NewFleetCmd()
 		c.SetArgs([]string{"lock-status", "s3://" + e.bucket + "/nas", "--json", "--region", testRegion})
 		c.SetOut(&out)
-		c.SetErr(&out)
-		require.NoError(t, c.Execute(), out.String())
+		c.SetErr(&bytes.Buffer{})
+		c.SilenceUsage = true // as the root command does
+		// The emulator bucket has no versioning, so lock-status exits 1 on
+		// that CRITICAL finding (#1308); the report is still on stdout.
+		if err := c.Execute(); err != nil {
+			require.Equal(t, ExitError, ExitCode(err), "%v\n%s", err, out.String())
+		}
 		var r fleet.ImmutabilityReport
 		require.NoError(t, json.Unmarshal(out.Bytes(), &r), out.String())
 		for _, f := range r.Findings {

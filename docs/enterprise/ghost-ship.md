@@ -138,7 +138,25 @@ files are not merely skipped — they stop being reported as new work on every c
 pruned rather than walked, so a large excluded tree costs nothing per cycle.
 
 Changing `exclude_patterns` for a path that is already backed up stops those files
-being uploaded; with `track_deletes` on, the next cycle records them as deleted.
+being uploaded. If the agent runs with `ghostship run --track-deletes`, the next
+cycle also records them as deleted. Delete tracking is a flag of `ghostship run`,
+not a config key, and the `compose.yaml` that `init` writes doesn't pass it: add
+`- --track-deletes` to the service's `command:` list to turn it on.
+
+A `track_deletes:` key in a fleet config is one that nothing reads, and since
+v0.47.0 such keys are reported rather than silently dropped (#1306):
+
+- `ghostship validate-config` prints a `WARNING:` naming each one by its YAML path
+  and line, with a "did you mean" hint when it looks like a misspelling, such as
+  `exclude_pattern` for `exclude_patterns`. With `--strict` it fails (exit `1`).
+- `ghostship sign-config` refuses a config with any unknown key (exit `1`), and
+  writes no `.sig`.
+- `ghostship run` warns about each one. With `ghostship run --strict` it refuses
+  the config instead, and a refused pulled config falls back to the last-good one.
+- A config signed before v0.47.0 that has unknown keys still verifies and runs,
+  with a warning, until you fix it and re-sign.
+
+See also [Signed config over S3](#signed-config-over-s3-pull-mode) below.
 
 ## Provisioning a writer (`init`)
 
@@ -314,6 +332,13 @@ rollout that legitimately widens scope; you can validate this before deploy with
 `cargoship ghostship validate-config new.yaml --baseline deployed.yaml` (it prints
 `WIDENS-SCOPE:` lines).
 
+**No silently ignored keys.** A key no config field reads, such as `exclude_pattern`
+where `exclude_patterns` was meant, would be ignored, and the files it meant to exclude
+backed up. `validate-config` warns about each one by its path and line (`--strict`
+fails), and `sign-config` refuses to sign a config that has one. An agent running a
+config signed before v0.47.0 that has one warns about it on every start; with
+`ghostship run --strict` it refuses the config instead.
+
 ### The signing key
 
 - **`config-keygen` never overwrites** an existing key file, so it can't replace a
@@ -450,7 +475,9 @@ cargoship fleet lock-status s3://my-bucket
 ```
 
 It audits versioning, Object Lock (mode + default retention), and the abort-incomplete-MPU
-lifecycle rule, and prints remediation for anything missing.
+lifecycle rule, and prints remediation for anything missing. It exits `1` on any `CRITICAL`
+finding, so it works as a cron or CI check; `--fail-on warn` also fails on a `WARN` or
+`UNKNOWN` (see [exit codes](/reference/exit-codes)).
 
 ### CMK custody is the long-term recovery SPOF
 
@@ -499,5 +526,5 @@ agent.
 ## See also
 
 - [Fleet tutorial](/enterprise/fleet-tutorial).
-- [Distributed / Enterprise overview](/enterprise/).
+- [Fleet mode overview](/enterprise/).
 - [QNAP / NAS deployment](/enterprise/qnap) — step-by-step QNAP guide.

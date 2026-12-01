@@ -77,7 +77,8 @@ The `./lab-nas-1/` bundle contains:
 Attach `iam-policy.json` to a new IAM user (or role) — with your own tooling, Terraform,
 or the console. That policy grants exactly: `s3:PutObject` and `s3:PutObjectTagging`
 (used only with `tag_chunks: true`, for the lifecycle chunk tag) on `writers/lab-nas-1/*`,
-`s3:ListBucket` scoped to it, read-only `s3:GetObject` on `fleet/lab-nas-1/*`, and on
+`s3:ListBucket` scoped to it, read-only `s3:GetObject` on `nas/fleet/lab-nas-1/*` (the
+config under the fleet base), and on
 the fleet key `kms:GenerateDataKey` plus `kms:Decrypt` only through S3
 (`kms:ViaService`), which AWS requires for an SSE-KMS multipart upload. Nothing else.
 
@@ -164,7 +165,8 @@ Validate before you sign (no AWS calls):
 cargoship ghostship validate-config ./lab-nas-1/config.yaml
 ```
 
-Sign it (this refuses to sign a config with validation errors):
+Sign it (this refuses to sign a config with validation errors, or with a key the agent
+would ignore, such as a misspelled `exclude_patterns`):
 
 ```bash
 cargoship ghostship sign-config ./lab-nas-1/config.yaml \
@@ -269,7 +271,8 @@ cargoship fleet lock-status s3://backups
 ```
 
 It reports versioning, Object Lock (mode + retention), and the abort-incomplete-MPU
-lifecycle rule, with remediation for anything missing. The lifecycle rule counts only if
+lifecycle rule, with remediation for anything missing, and exits `1` on any `CRITICAL`
+finding, so you can schedule it as a check. The lifecycle rule counts only if
 it covers the agents' `writers/` prefix with no tag or size filter; the
 `bucket-lifecycle.json` you applied in step 6 covers the whole bucket. See the retention
 and immutability section of [Fleet mode](/enterprise/ghost-ship).

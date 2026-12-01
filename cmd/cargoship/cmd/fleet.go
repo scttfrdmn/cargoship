@@ -226,7 +226,10 @@ Examples:
 }
 
 func newFleetLockStatusCmd() *cobra.Command {
-	var asJSON bool
+	var (
+		asJSON bool
+		failOn string // #1308
+	)
 	cmd := &cobra.Command{
 		Use:   "lock-status S3_URL",
 		Short: "Audit a fleet bucket's immutability posture (versioning, Object Lock, lifecycle hygiene)",
@@ -243,11 +246,22 @@ bucket-level. The lifecycle check passes only for an enabled AbortIncompleteMult
 rule that covers the agents' <base>/writers/ prefix, with no tag or size filter; a rule
 scoped to other objects doesn't clean up the writers' uploads.
 
+Exit codes, for cron and CI: 0 when no finding is CRITICAL, 1 when one is (or the
+audit can't run at all), 2 for a usage error. WARN and UNKNOWN (a check that couldn't
+complete, e.g. access denied) exit 0 unless --fail-on lowers the bar: --fail-on unknown
+also fails on UNKNOWN, and --fail-on warn on any finding that isn't OK. The report is
+printed, or written to stdout with --json, whatever the exit code.
+
 Examples:
   cargoship fleet lock-status s3://backups/nas
-  cargoship fleet lock-status s3://backups/nas --json`,
+  cargoship fleet lock-status s3://backups/nas --json
+  cargoship fleet lock-status s3://backups/nas --fail-on warn   # CI: fail on anything not OK`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			threshold, ok := lockStatusFailOn(failOn)
+			if !ok {
+				return fmt.Errorf("%w: --fail-on must be critical, unknown or warn, got %q", ErrUsage, failOn)
+			}
 			bucket, base, err := parseS3URL(args[0]) // #1029: the lifecycle check is scoped to <base>/writers/
 			if err != nil {
 				return fmt.Errorf("invalid S3 target %q: %w", args[0], err)
@@ -270,16 +284,55 @@ Examples:
 			if asJSON {
 				enc := json.NewEncoder(cmd.OutOrStdout())
 				enc.SetIndent("", "  ")
-				return enc.Encode(report)
+				if err := enc.Encode(report); err != nil {
+					return fmt.Errorf("write report: %w", err)
+				}
+			} else {
+				renderLockStatus(cmd, report)
 			}
-			renderLockStatus(cmd, report)
-			return nil
+			return lockStatusVerdict(report, threshold, failOn)
 		},
 	}
 	cmd.Flags().String("region", "", regionFlagUsage)
 	cmd.Flags().String("profile", "", "AWS profile for the S3 target")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Emit the posture report as JSON")
+	cmd.Flags().StringVar(&failOn, "fail-on", "critical",
+		"Lowest severity that exits 1: critical, unknown (a check that couldn't complete) or warn")
 	return cmd
+}
+
+// lockStatusFailOn returns the lowest severity that fails the audit for a
+// --fail-on level (#1308), and whether the level is one.
+func lockStatusFailOn(level string) (fleet.Severity, bool) {
+	switch level {
+	case "critical":
+		return fleet.SevCritical, true
+	case "unknown":
+		return fleet.SevUnknown, true
+	case "warn":
+		return fleet.SevWarn, true
+	default:
+		return fleet.SevOK, false
+	}
+}
+
+// lockStatusVerdict is lock-status's exit status: an error naming every
+// finding at threshold or worse, or nil. It used to exit 0 whatever the
+// report said, so a cron or CI job never saw a CRITICAL bucket (#1308).
+func lockStatusVerdict(report fleet.ImmutabilityReport, threshold fleet.Severity, failOn string) error {
+	failing := report.AtLeast(threshold)
+	if len(failing) == 0 {
+		return nil
+	}
+	parts := make([]string, len(failing))
+	for i, f := range failing {
+		parts[i] = fmt.Sprintf("%s is %s (%s)", f.Check, f.Severity, f.Summary)
+	}
+	what := fmt.Sprintf("%d CRITICAL finding(s)", len(failing))
+	if threshold != fleet.SevCritical {
+		what = fmt.Sprintf("%d finding(s) at %s or worse (--fail-on %s)", len(failing), threshold, failOn)
+	}
+	return fmt.Errorf("fleet bucket %s: %s: %s", report.Bucket, what, strings.Join(parts, "; "))
 }
 
 // fleetCheckError is the result of one monitor pass: nil when every writer is

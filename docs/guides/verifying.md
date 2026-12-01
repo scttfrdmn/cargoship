@@ -5,7 +5,7 @@ levels" below. Plain `verify` and `--quick` read only the manifest. Only
 `--deep` reads the data:
 
 - **Plain `verify` checks the manifest only.** It downloads the manifest
-  (~30 KB) and confirms it is internally consistent: shard counts, file counts
+  (its size grows with the number of files) and confirms it is internally consistent: shard counts, file counts
   and size totals agree, and no metadata is missing or malformed. It doesn't
   download or hash any stored data, so it can't tell you whether a chunk in S3
   is missing, corrupted or replaced. A pass means the manifest is consistent,

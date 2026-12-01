@@ -31,7 +31,8 @@ which you pass with `--prefix`:
 The savings figures are fixed numbers from each template's definition, as
 `--list-templates` prints them, not measurements; what you save depends on how
 long the data stays and how often it is read. For a figure computed for your data
-size, use `--estimate-size` (below).
+size, use `--estimate-size` (below). The two can differ widely: for 100 GB,
+`intelligent-tiering`'s computed saving is 2.2%, against its stated ~25%.
 
 - **archive-optimization**: aggressive cost reduction for long-term archival
   data you rarely read.
@@ -177,9 +178,9 @@ cargoship lifecycle --bucket my-bucket --prefix backup --template intelligent-ti
 ```
 💰 Savings Estimate (100.0 GB):
    Current monthly cost: $2.30
-   Optimized monthly cost: $1.73
-   Monthly savings: $0.57 (24.8%)
-   Annual savings: $6.84
+   Optimized monthly cost: $2.25
+   Monthly savings: $0.05 (2.2%)
+   Annual savings: $0.60
 ```
 
 ## Exporting, importing & removing

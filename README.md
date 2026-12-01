@@ -16,7 +16,8 @@
 [![GitHub Pull Requests](https://img.shields.io/github/issues-pr/scttfrdmn/cargoship)](https://github.com/scttfrdmn/cargoship/pulls)
 
 **CargoShip's goal is to be the fastest and most efficient — in both S3
-operations and dollars — way to move data into and out of Amazon S3.** It packs
+operations and dollars — way to move many-file datasets into and out of Amazon
+S3.** It packs
 large directory trees into compressed, verifiable, portable archives streamed
 directly to S3, for research and technical datasets with many files, where
 ordinary copy tools create excessive S3 requests, give weak recovery guarantees,

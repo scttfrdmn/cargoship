@@ -75,7 +75,7 @@ itself reject, and a per-file checksum that *mismatches* always fails even when
 the surrounding chunk is intact.
 :::
 
-Uploads from v0.27.0 onward do not record a per-file SHA-256 on framed chunks, so
+Uploads from v0.27.0 to v0.37.x do not record a per-file SHA-256 on framed chunks, so
 **covered by chunk digest is the normal result for those datasets**, not an
 exception. Before this was implemented, deep verify reported every such file as
 unverifiable and exited non-zero — failing on healthy data
@@ -123,9 +123,8 @@ This is enforced, not just claimed:
   standard-library tooling (`gzip`, `json`, `tar`) plus `zstd` — none of
   CargoShip's own code — proving the spec is sufficient for a third party to
   recover data in any language.
-- **Version fixtures** (`v2.0`, `v2.1`) are checked in and must keep parsing and
-  validating, so a format-version bump can't silently orphan older archives. There
-  is no `2.2` fixture yet.
+- **Version fixtures** (`v2.0`, `v2.1`, `v2.2`) are checked in and must keep parsing and
+  validating, so a format-version bump can't silently orphan older archives.
 
 If CargoShip disappeared tomorrow, your data would still come back with common
 tools: `gzip`, `tar` and a JSON parser ship with every Unix system, and `zstd` is
@@ -204,7 +203,7 @@ Being explicit about the boundaries is part of the model:
   control credential can't destroy history within the retention window. The agent's config is pulled from S3 and **ed25519
   signature-verified** (keep-last-good on a bad refresh, and scope-widening
   requires an explicit signed opt-in), so a tampered config can't redirect what a
-  writer reads or deletes. See [ghost-ship](/enterprise/ghost-ship).
+  writer reads or deletes. See [fleet mode](/enterprise/ghost-ship).
 - **Not verification of data CargoShip never saw.** Deep verify confirms stored
   bytes match what was recorded *at upload time*. It cannot vouch for a file
   that was already corrupt on disk before upload — checksum what matters at the

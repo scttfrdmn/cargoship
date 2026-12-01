@@ -90,6 +90,18 @@ func (r ImmutabilityReport) Worst() Severity {
 	return worst
 }
 
+// AtLeast returns the findings of severity min or worse, in report order: the
+// ones that fail an audit run with that threshold (#1308).
+func (r ImmutabilityReport) AtLeast(min Severity) []ImmutabilityFinding {
+	var out []ImmutabilityFinding
+	for _, f := range r.Findings {
+		if f.Severity >= min {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 // BucketPostureAPI is the minimal read-only S3 surface the audit needs; *s3.Client
 // satisfies it. All three calls are GETs — the audit never mutates the bucket.
 type BucketPostureAPI interface {

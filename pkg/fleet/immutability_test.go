@@ -162,6 +162,43 @@ func TestAudit_AccessDeniedIsUnknown(t *testing.T) {
 	}
 }
 
+// TestImmutabilityReport_AtLeast is the #1308 decision on a faked audit: the
+// findings at or above a threshold are the ones that fail lock-status.
+func TestImmutabilityReport_AtLeast(t *testing.T) {
+	api := &fakePostureAPI{
+		versioning:    &s3.GetBucketVersioningOutput{},        // never enabled: CRITICAL
+		objectLockErr: apiErr("AccessDenied"),                 // UNKNOWN
+		lifecycleErr:  apiErr("NoSuchLifecycleConfiguration"), // WARN
+	}
+	r, err := AuditBucketImmutability(context.Background(), api, "b", "nas")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks := func(fs []ImmutabilityFinding) string {
+		var names []string
+		for _, f := range fs {
+			names = append(names, f.Check)
+		}
+		return strings.Join(names, ",")
+	}
+	for _, tc := range []struct {
+		min  Severity
+		want string
+	}{
+		{SevCritical, "versioning"},
+		{SevUnknown, "versioning,object-lock"},
+		{SevWarn, "versioning,object-lock,lifecycle-mpu"},
+		{SevOK, "versioning,object-lock,lifecycle-mpu"},
+	} {
+		if got := checks(r.AtLeast(tc.min)); got != tc.want {
+			t.Errorf("AtLeast(%s) = %q, want %q", tc.min, got, tc.want)
+		}
+	}
+	if got := (ImmutabilityReport{}).AtLeast(SevWarn); len(got) != 0 {
+		t.Errorf("an empty report has no failing findings, got %v", got)
+	}
+}
+
 func TestSeverity_JSONRoundTrip(t *testing.T) {
 	for _, s := range []Severity{SevOK, SevWarn, SevUnknown, SevCritical} {
 		b, err := json.Marshal(s)

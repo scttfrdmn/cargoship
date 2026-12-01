@@ -6,11 +6,11 @@ description: "Production autonomous archival for astrapi.local QNAP system"
 # S3 Configuration - Production S3 with corrected region
 s3_config:
   bucket: "cargoship-qnap-production"
-  region: "us-west-2"
+  # No region key: the region comes from AWS_REGION / AWS_DEFAULT_REGION
+  # (`cargoship ghostship run` also takes --region, else uses the bucket's own region).
   concurrency: 10
   multipart_threshold: 104857600  # 100MB
   multipart_chunk_size: 16777216  # 16MB
-  timeout: 600                    # 10 minutes for large files
 
 # S3 Optimization Configuration - 4.6x Performance Boost
 optimization_config:
@@ -19,8 +19,7 @@ optimization_config:
   predictive_mode: true
   max_connections: 20
   buffer_size: 8388608            # 8MB buffer
-  chunk_size_mb: 16
-  network_optimization: true
+  # Part size is s3_config.multipart_chunk_size, above.
 
 # Watch Paths - Production genomics data directories
 watch_paths:

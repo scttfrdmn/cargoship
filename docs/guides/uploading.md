@@ -18,7 +18,10 @@ CargoShip scans, chunks, shards, compresses, and uploads in parallel, then print
 the upload's `s3://…/uploads/<upload-id>` URL, which every later command takes. A
 small tree (at most 1,000 files, under 500 MB, under 5 MB per file on average) is
 stored as one object per file instead, a [direct upload](/intro/how-it-works#small-uploads-direct-mode).
-Symbolic links and empty directories aren't uploaded. See
+Only regular files are stored: symbolic links (which aren't followed), FIFOs,
+sockets, devices and empty directories aren't. Each skipped link or special file
+is named on stderr, and a source that holds nothing else fails with "nothing to
+upload" (exit `1`). See
 [How it works](/intro/how-it-works) for the pipeline, or
 [Your first upload](/start/first-upload) for a gentle walkthrough.
 
@@ -44,9 +47,11 @@ cargoship upload ./my-data s3://my-bucket/archives/ \
 ::: warning Cost implication
 `--auto-tier` prompts for confirmation, with either `--tier-strategy`, because it
 can store GLACIER and DEEP_ARCHIVE objects (per chunk, or per file in direct mode),
-which must be restored before they can be read. `--yes` accepts it, and so does
-`--quiet`, which skips the prompt too. `--tier-max GLACIER` caps how cold anything
-goes; `--tier-max STANDARD_IA` keeps everything readable and skips the prompt. See
+which must be restored before they can be read. Only `--yes`, or a `--tier-max`
+of `STANDARD_IA` or `STANDARD` (which keeps everything readable), skips the prompt. With
+neither and no terminal to ask on, as in cron or CI, the upload is refused with
+exit `2`; `--quiet` doesn't skip the prompt, and piping `y` into it doesn't
+answer it. `--tier-max GLACIER` caps how cold anything goes, but still asks. See
 [Tier-aware storage](/guides/features/tiering).
 :::
 
@@ -80,6 +85,7 @@ cargoship upload ./my-data s3://my-bucket/archives/ --enable-dedup
 ```
 
 Off by default. Worthwhile for datasets with redundant files; adds a hashing pass.
+It finds duplicates within one upload only, not against earlier uploads.
 
 ## Encryption
 
@@ -151,8 +157,44 @@ without `--project`. See [Budgets & quotas](/guides/cost/budgets) and
 ## If the upload is interrupted
 
 Re-run the same command to resume. In a script, add `--resume`: without a
-terminal to ask, a re-run starts a new upload instead. See
+terminal to ask, a re-run starts a new upload instead. Ctrl-C or `SIGTERM` saves
+the resume state and exits `130` or `143`. See
 [Resuming interrupted uploads](/guides/resuming).
+
+## JSON output for scripts
+
+`--json` prints one JSON object on stdout when the upload ends. Everything else
+(progress, notices, prompts and log lines) goes to stderr, so a script can read
+the new upload's ID without parsing the progress lines:
+
+```bash
+cargoship upload ./my-data s3://my-bucket/archives/ --json
+```
+
+```json
+{
+  "upload_id": "20261201-544576f6",
+  "bucket": "my-bucket",
+  "prefix": "archives",
+  "manifest_key": "archives/uploads/20261201-544576f6/manifest.json.gz",
+  "files": 2,
+  "bytes": 13,
+  "chunks": 0,
+  "direct": true,
+  "storage_class": "STANDARD",
+  "skipped": {
+    "symlinks": 0,
+    "special": 0
+  }
+}
+```
+
+`direct` says whether the files were stored one object each, and `skipped` counts
+the symbolic links and special files left out. An `--incremental` upload with
+nothing to upload prints `"unchanged": true` and an empty `upload_id`. A failure
+prints `{"error": …, "exit_code": …}` instead, with the same exit code as
+without `--json`. The [`--json` result](/reference/commands/upload#the-json-result-upload-sync)
+reference lists every field.
 
 ## Best practices
 
@@ -166,7 +208,8 @@ terminal to ask, a re-run starts a new upload instead. See
 - **Keep per-file checksums on** (the default) so `verify --deep` and restore can
   confirm per-file integrity; only add `--no-file-checksums` when speed wins.
 - **Tag `--project`** from day one so cost reporting is meaningful later.
-- **Use `--quiet`** in scripts and cron; keep the progress UI for interactive runs.
+- **Use `--json`** in scripts that need the upload ID, and `--quiet` in cron;
+  keep the progress UI for interactive runs.
 :::
 
 ## See also

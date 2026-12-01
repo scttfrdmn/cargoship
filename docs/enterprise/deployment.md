@@ -149,5 +149,5 @@ names.
 - [Install](/start/install) · [AWS setup & credentials](/start/aws-setup).
 - [Security model](/project/security).
 - [Troubleshooting](/reference/troubleshooting).
-- [Distributed / Enterprise overview](/enterprise/).
+- [Fleet mode overview](/enterprise/).
 - [Recovery & operations runbook](/reference/recovery).

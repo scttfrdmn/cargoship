@@ -8,6 +8,10 @@ Validate a ghostship config file before deploying it. Reports errors (an
 invalid config) and warnings (dangerous-but-permitted combinations, e.g.
 delete_after_archive with a broad matcher).
 
+An unknown key, such as exclude_pattern where exclude_patterns was meant, is a
+warning naming the key's path and line: the agent would ignore it. --strict
+fails on it, and sign-config refuses to sign a config that has one.
+
 With --baseline, also reports how CONFIG_FILE widens what a writer reads or
 deletes relative to the currently-deployed config (new/broadened watch paths,
 recursive flips, added includes, removed excludes, newly-enabled source deletion)
@@ -30,7 +34,7 @@ cargoship ghostship validate-config CONFIG_FILE [flags]
   -h, --help                help for validate-config
       --public-key string   Verify the config's detached signature against this PEM ed25519 public key (fails if invalid)
       --signature string    Path to the signature sidecar (default CONFIG_FILE.sig)
-      --strict              Treat warnings and scope-widenings as failures (non-zero exit)
+      --strict              Treat unknown keys, warnings and scope-widenings as failures (non-zero exit)
 ```
 
 ### Options inherited from parent commands
