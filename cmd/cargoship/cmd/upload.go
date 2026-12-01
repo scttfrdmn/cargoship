@@ -1071,7 +1071,8 @@ Examples:
 				fmt.Printf("   Average Throughput: %.2f MB/s\n\n", float64(result.TotalBytes)/(1024*1024)/result.TotalTime.Seconds())
 				fmt.Printf("📍 Location:\n")
 				fmt.Printf("   S3 URL:            s3://%s/%s\n", bucket, prefix)
-				fmt.Printf("   Manifest:          s3://%s/%s/uploads/%s/manifest.json.gz\n\n", bucket, prefix, result.UploadID)
+				// #1300: name the manifest this upload wrote (the encrypted one under --encrypt-manifest).
+				fmt.Printf("   Manifest:          s3://%s/%s\n\n", bucket, finalManifestKey(prefix, result.UploadID, encryptManifest))
 				fmt.Printf("💡 Next steps:\n")
 				for _, step := range uploadNextSteps(bucket, prefix, result.UploadID) {
 					fmt.Printf("   • %-18s %s\n", step.label, step.command)

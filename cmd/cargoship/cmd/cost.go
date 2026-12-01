@@ -641,10 +641,19 @@ func runPricing(ctx context.Context, region string, jsonOutput bool) error {
 	fmt.Printf("   Last Updated:     %s\n", pricing["last_updated"])
 	fmt.Println()
 
+	// #1300: when the prices came from more than one source, label each row.
+	sources, _ := pricing["price_sources"].(map[string]map[string]string)
+	rowSource := func(group, key string) string {
+		if pricing["source"] != "mixed" {
+			return ""
+		}
+		return "  (" + sources[group][key] + ")"
+	}
+
 	if storage, ok := pricing["storage_per_gb_month"].(map[string]float64); ok {
 		fmt.Printf("📦 %s\n", makeHeader("Storage Pricing (per GB per month)"))
 		for class, price := range storage {
-			fmt.Printf("   %-25s $%.6f\n", class, price)
+			fmt.Printf("   %-25s $%.6f%s\n", class, price, rowSource("storage_per_gb_month", class))
 		}
 		fmt.Println()
 	}
@@ -652,7 +661,7 @@ func runPricing(ctx context.Context, region string, jsonOutput bool) error {
 	if requests, ok := pricing["requests"].(map[string]float64); ok {
 		fmt.Printf("🔄 %s\n", makeHeader("Request Pricing"))
 		for reqType, price := range requests {
-			fmt.Printf("   %-25s $%.6f\n", reqType, price)
+			fmt.Printf("   %-25s $%.6f%s\n", reqType, price, rowSource("requests", reqType))
 		}
 		fmt.Println()
 	}

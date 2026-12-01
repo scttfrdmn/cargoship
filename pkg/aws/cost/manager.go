@@ -696,6 +696,10 @@ func (m *Manager) GetCurrentPricing(ctx context.Context, region string) (map[str
 		config.StorageClassDeepArchive,
 	}
 
+	// #1300: each price records where it came from. "source" used to say
+	// aws_pricing_api whenever the API was enabled in config, even when every
+	// lookup had failed over to the static table.
+	storageSources := make(map[string]string)
 	for _, class := range storageClasses {
 		price, err := m.pricingMgr.getStoragePrice(ctx, class, region)
 		if err != nil {
@@ -703,6 +707,7 @@ func (m *Manager) GetCurrentPricing(ctx context.Context, region string) (map[str
 			continue
 		}
 		storagePricing[string(class)] = price
+		storageSources[string(class)] = pricingSourceLabel(m.pricingMgr.storagePriceSource(class, region))
 	}
 
 	pricing["storage_per_gb_month"] = storagePricing
@@ -716,14 +721,19 @@ func (m *Manager) GetCurrentPricing(ctx context.Context, region string) (map[str
 	requestPricing["get_per_1000"] = getPrice
 
 	pricing["requests"] = requestPricing
+	requestSources := map[string]string{
+		"put_per_1000": pricingSourceLabel(m.pricingMgr.requestPriceSource("PUT", config.StorageClassStandard, region)),
+		"get_per_1000": pricingSourceLabel(m.pricingMgr.requestPriceSource("GET", config.StorageClassStandard, region)),
+	}
 
 	// Add metadata
 	pricing["region"] = region
 	pricing["currency"] = m.config.Pricing.Currency
 	pricing["last_updated"] = time.Now().Format(time.RFC3339)
-	pricing["source"] = "aws_pricing_api"
-	if !m.config.Pricing.UseAWSPricingAPI {
-		pricing["source"] = "fallback_pricing"
+	pricing["source"] = summarizePricingSources(storageSources, requestSources)
+	pricing["price_sources"] = map[string]map[string]string{
+		"storage_per_gb_month": storageSources,
+		"requests":             requestSources,
 	}
 
 	return pricing, nil
