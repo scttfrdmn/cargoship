@@ -314,6 +314,13 @@ rollout that legitimately widens scope; you can validate this before deploy with
 `cargoship ghostship validate-config new.yaml --baseline deployed.yaml` (it prints
 `WIDENS-SCOPE:` lines).
 
+**No silently ignored keys.** A key no config field reads, such as `exclude_pattern`
+where `exclude_patterns` was meant, would be ignored, and the files it meant to exclude
+backed up. `validate-config` warns about each one by its path and line (`--strict`
+fails), and `sign-config` refuses to sign a config that has one. An agent running a
+config signed before v0.47.0 that has one warns about it on every start; with
+`ghostship run --strict` it refuses the config instead.
+
 ### The signing key
 
 - **`config-keygen` never overwrites** an existing key file, so it can't replace a
