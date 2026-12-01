@@ -34,12 +34,9 @@ func requireEncryption(s *config.FileSettings, kmsKeyID, command string) error {
 	if kmsKeyID != "" {
 		return nil
 	}
-	how := "pass --kms-key-id or set storage.kms_key_id"
-	if command == "sync" {
-		how = "set storage.kms_key_id in the config file (sync has no --kms-key-id)"
-	}
-	return fmt.Errorf("%w: %s sets security.require_encryption, so %s needs a KMS key: %s",
-		ErrUsage, s.Path, command, how)
+	// sync has its own --kms-key-id since #990, so one message fits both.
+	return fmt.Errorf("%w: %s sets security.require_encryption, so %s needs a KMS key: pass --kms-key-id or set storage.kms_key_id",
+		ErrUsage, s.Path, command)
 }
 
 // maxKeysListed bounds the keys named in the once-per-run warning.
