@@ -50,8 +50,21 @@ above.
 
 The config file is **YAML only**. A `.cargoship.toml`, `.json` or other format
 is ignored with a warning saying what to rename it to, and `--file` with a
-non-YAML extension is a usage error. If a YAML config exists but can't be
-parsed, CargoShip says so instead of silently running without it.
+non-YAML extension is a usage error.
+
+If a YAML config exists but can't be read or parsed, every command refuses to
+run (exit `2`), naming the file and the parse error. Running without it would
+drop every key in it, `security.require_encryption` and the budget store
+included. `cargoship config --validate` and `config --edit` still run, so you
+can find and fix the problem; help and shell completion work too. With no
+config file at all, commands use their defaults.
+
+::: warning Changed in v0.47.0
+Such a file used to be reported with a warning, then ignored for the run
+([#1349](https://github.com/scttfrdmn/cargoship/issues/1349)). A syntax error
+anywhere in the file turned off `security.require_encryption`, so `upload` and
+`sync` ran without a KMS key.
+:::
 
 ## Generate a starter config
 

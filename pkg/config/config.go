@@ -236,7 +236,7 @@ func (m *Manager) LoadConfig(configPath string) error {
 	if resolved != "" {
 		m.viper.SetConfigFile(resolved)
 		if err := m.viper.ReadInConfig(); err != nil {
-			return fmt.Errorf("failed to read config file: %w", err)
+			return fmt.Errorf("failed to read config file %s: %w", resolved, err) // #1349: name it
 		}
 	}
 

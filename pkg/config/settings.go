@@ -1,11 +1,13 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"sort"
 	"strings"
 
+	"github.com/spf13/viper"
 	"gopkg.in/yaml.v3"
 )
 
@@ -74,6 +76,33 @@ func LoadFileSettings(explicit string) (*FileSettings, error) {
 		return &FileSettings{}, nil
 	}
 	return ReadFileSettings(path)
+}
+
+// ErrUnreadableConfig marks a config file that exists but can't be read or
+// parsed (#1349).
+var ErrUnreadableConfig = errors.New("the config file can't be read")
+
+// CheckConfigFile reports whether the config file ResolveConfigFile finds (or
+// explicit) can be read and parsed, by both readers that use it: the settings
+// (ReadFileSettings) and the magika section (viper). With no config file it
+// returns nil. An error names the file and the reason, and matches
+// ErrUnreadableConfig (#1349): such a file used to be warned about and then
+// ignored, dropping every key in it, security.require_encryption included.
+func CheckConfigFile(explicit string) error {
+	path, _, err := ResolveConfigFile(explicit)
+	if err != nil || path == "" {
+		return err
+	}
+	if _, err := ReadFileSettings(path); err != nil {
+		return fmt.Errorf("%w: %w", ErrUnreadableConfig, err)
+	}
+	v := viper.New()
+	v.SetConfigType("yaml")
+	v.SetConfigFile(path)
+	if err := v.ReadInConfig(); err != nil {
+		return fmt.Errorf("%w: read %s: %w", ErrUnreadableConfig, path, err)
+	}
+	return nil
 }
 
 // ReadFileSettings reads the settings of the YAML config file at path.

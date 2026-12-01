@@ -63,6 +63,11 @@ These changes are on `main` and ship in the release after v0.46.0 (v0.47.0). The
 - **Scripts that read stdout change.** The error line and log lines move to
   stderr (#894), and `upload` and `sync` gain `--json` (#1279). See
   [Output and scripts](#output-and-scripts).
+- **A config file that can't be parsed stops every command** (#1349), with exit
+  `2` naming the file and the parse error. It used to be ignored with a warning,
+  dropping every key in it, `security.require_encryption` included. Run
+  `cargoship config --validate` on each machine, fleet agents too, before you
+  upgrade. A missing file still means defaults.
 - **`--quiet` no longer gets past the `--auto-tier` prompt** (#1242). Add `--yes`.
 - **The dvc-cargoship plugin needs this release** (#1279): it reads the new
   upload's ID from `cargoship upload --json`.
