@@ -80,6 +80,12 @@ restore again later. See
   refused any key, `fleet monitor --once` when a writer is stale or an alert
   fails, `migrate` when it kept the original instead of deleting it, and
   `config --edit` when the edited file is invalid.
+- **`fleet lock-status` exits `1` on any `CRITICAL` finding** (since v0.47.0),
+  such as a fleet bucket without versioning or Object Lock, so a cron or CI
+  check fails on it. `OK`, `WARN` and `UNKNOWN` (a check that couldn't
+  complete, e.g. access denied) exit `0`. `--fail-on unknown` also fails on
+  `UNKNOWN`, and `--fail-on warn` on anything that isn't `OK`. The report is
+  printed, or written to stdout with `--json`, whatever the exit code.
 - Interrupting with `Ctrl-C` follows the shell's usual signal convention
   (`130` for `SIGINT`, `143` for `SIGTERM`). `upload` catches both, saves its
   resume state and then exits with that code; other commands are simply ended
@@ -90,6 +96,14 @@ The error line (`error executing command, quitting …`) and every log line used
 to go to stdout, ahead of any `--json` output and past `2>/dev/null`
 ([#894](https://github.com/scttfrdmn/cargoship/issues/894)). They now go to
 stderr. A script that read the error from stdout should read stderr.
+:::
+
+::: warning Changed in v0.47.0
+`fleet lock-status` used to exit `0` even when it reported `CRITICAL`
+([#1308](https://github.com/scttfrdmn/cargoship/issues/1308)), so a job that
+checked the exit code never saw an unprotected bucket. It now exits `1`. A
+script that ran it only for the report, and needs it to succeed, should accept
+`1` or check the `--json` report instead.
 :::
 
 ::: warning Changed in v0.44.0

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -88,6 +89,10 @@ func TestJSONOutput_StdoutIsOnlyJSON(t *testing.T) {
 		// wantErr: the command fails here (no cost records yet). Its stdout
 		// must then be empty: the error line belongs on stderr.
 		wantErr bool
+		// failsWithReport: the command exits 1 on its verdict, but stdout is
+		// still the JSON report (fleet lock-status on the emulator's
+		// unversioned bucket is CRITICAL, #1308).
+		failsWithReport bool
 	}{
 		{name: "info", args: []string{"info", url, "--region", "us-east-1", "--json"}},
 		{name: "estimate", args: []string{"estimate", estSrc, "--format", "json"}},
@@ -110,7 +115,7 @@ func TestJSONOutput_StdoutIsOnlyJSON(t *testing.T) {
 		{name: "dataset versions", args: []string{"dataset", "versions", syncURL, "--dataset-id", datasetID, "--region", "us-east-1", "--json"}},
 		{name: "dataset diff", args: []string{"dataset", "diff", syncURL, "--dataset-id", datasetID, "--from", "1", "--to", "2", "--region", "us-east-1", "--json"}},
 		{name: "fleet status", args: []string{"fleet", "status", fleetURL, "--region", "us-east-1", "--json"}},
-		{name: "fleet lock-status", args: []string{"fleet", "lock-status", fleetURL, "--region", "us-east-1", "--json"}},
+		{name: "fleet lock-status", args: []string{"fleet", "lock-status", fleetURL, "--region", "us-east-1", "--json"}, failsWithReport: true},
 		{name: "dvc stages", args: []string{"dvc", "stages", url, "--region", "us-east-1", "--json"}},
 		{name: "dvc status", args: []string{"dvc", "status", t.TempDir(), url, "--region", "us-east-1", "--json"}},
 		{name: "restore", args: []string{"restore", url, t.TempDir(), "--all", "--region", "us-east-1", "--json"}},
@@ -134,7 +139,12 @@ func TestJSONOutput_StdoutIsOnlyJSON(t *testing.T) {
 				}
 				return
 			}
-			if err != nil {
+			if tc.failsWithReport {
+				var exitErr *exec.ExitError
+				if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+					t.Fatalf("cargoship %v: want exit 1 on its verdict, got %v\nstdout:\n%s\nstderr:\n%s", tc.args, err, stdout, stderr)
+				}
+			} else if err != nil {
 				t.Fatalf("cargoship %v: %v\nstdout:\n%s\nstderr:\n%s", tc.args, err, stdout, stderr)
 			}
 			var v any
