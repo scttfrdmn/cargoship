@@ -216,6 +216,11 @@ type DirectUploaderStage struct {
 	mu     sync.RWMutex
 	stats  StageStats
 
+	// sent lists the key of every object this run sent a PUT for, so a failed
+	// upload's cleanup can delete them (#1338).
+	sentMu sync.Mutex
+	sent   []string
+
 	// Atomic counters
 	jobsProcessed  int64
 	filesProcessed int64
@@ -224,6 +229,11 @@ type DirectUploaderStage struct {
 
 	// Worker pool
 	pool *AdaptiveWorkerPool
+
+	// keys maps each object key this upload stores to the file it holds, so
+	// two files can't share one (#1335).
+	keysMu sync.Mutex
+	keys   map[string]string
 }
 
 // NewDirectUploaderStage creates a new direct uploader stage
@@ -408,6 +418,9 @@ func (s *DirectUploaderStage) uploadFile(ctx context.Context, file chunking.File
 
 	// Build S3 key
 	s3Key := s.buildS3Key(file.Path)
+	if err := s.claimKey(s3Key, file.Path); err != nil {
+		return err
+	}
 
 	// #1318: a resumed upload doesn't send a file the interrupted run stored.
 	// Its manifest entry, carried over from the partial manifest, stays as it
@@ -433,6 +446,10 @@ func (s *DirectUploaderStage) uploadFile(ctx context.Context, file chunking.File
 	defer func() {
 		_ = f.Close()
 	}()
+
+	// #1338: noted before the PUT, so cleanup also deletes an object S3 stored
+	// for a PUT this run then counted as failed.
+	s.noteSent(s3Key)
 
 	// Upload with retries
 	var lastErr error
@@ -655,7 +672,7 @@ func (s *DirectUploaderStage) buildS3Key(filePath string) string {
 	relPath := filepath.Base(filePath)
 	if s.config.SourcePath != "" {
 		if rel, err := filepath.Rel(s.config.SourcePath, filePath); err == nil &&
-			rel != "" && !strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel) {
+			rel != "" && !relEscapesRoot(rel) && !filepath.IsAbs(rel) {
 			relPath = rel
 		}
 	}
@@ -671,6 +688,35 @@ func (s *DirectUploaderStage) buildS3Key(filePath string) string {
 	}
 	segments = append(segments, relPath)
 	return path.Join(segments...)
+}
+
+// relEscapesRoot reports whether rel, a path filepath.Rel returned, leaves the
+// directory it is relative to: it is ".." or starts with a ".." segment. A name
+// that only starts with two dots, such as the "..data" directory of a
+// Kubernetes ConfigMap mount, stays inside. Testing the prefix ".." alone took
+// "..data/x.txt" for a path outside the source root, so it was keyed by its
+// basename, on the key "x.txt" has (#1335).
+func relEscapesRoot(rel string) bool {
+	return rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// claimKey records that this upload stores path at key, and refuses a key
+// another file of the upload already holds (#1335). Each file has its own key,
+// so a second file on one key could only overwrite the first: the upload would
+// report both stored while S3 kept one of them. The refusal comes before the
+// second file's PUT. Claiming the same file again is allowed.
+func (s *DirectUploaderStage) claimKey(key, path string) error {
+	s.keysMu.Lock()
+	defer s.keysMu.Unlock()
+	if s.keys == nil {
+		s.keys = make(map[string]string)
+	}
+	if other, ok := s.keys[key]; ok && other != path {
+		return fmt.Errorf("refusing to store %s: %s is already stored at s3 key %s in this upload, "+
+			"and storing both there would overwrite one with the other (#1335)", path, other, key)
+	}
+	s.keys[key] = path
+	return nil
 }
 
 // Process processes a single job (not used in direct mode, kept for interface compatibility)
@@ -710,6 +756,22 @@ func (s *DirectUploaderStage) GetUploadedFiles() int64 {
 // the interrupted run had stored them (#1318).
 func (s *DirectUploaderStage) GetSkippedFiles() int64 {
 	return atomic.LoadInt64(&s.filesSkipped)
+}
+
+// noteSent records that this run sends a PUT for key.
+func (s *DirectUploaderStage) noteSent(key string) {
+	s.sentMu.Lock()
+	defer s.sentMu.Unlock()
+	s.sent = append(s.sent, key)
+}
+
+// SentKeys returns the full object key of every file this run sent a PUT for,
+// stored or not. A file a resumed run skipped as already stored isn't listed.
+// A failed upload's cleanup deletes them (#1338).
+func (s *DirectUploaderStage) SentKeys() []string {
+	s.sentMu.Lock()
+	defer s.sentMu.Unlock()
+	return append([]string(nil), s.sent...)
 }
 
 // GetUploadedBytes returns total bytes uploaded

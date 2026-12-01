@@ -235,6 +235,7 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 				}
 				// Override UploadID with the resumed upload ID
 				config.UploadID = config.ResumeUploadID
+				keepStoredTransferMode(config, partialManifest) // #1338
 				// #1318: count the stored files; a direct upload's partial manifest
 				// also lists the files it scanned but hadn't stored.
 				fmt.Printf("📦 Resuming upload %s (%d files, %d chunks already uploaded)\n",
@@ -1707,22 +1708,29 @@ func (p *Pipeline) resumeKeepsRecorded() bool {
 	return p.config.ResumeMode && p.manifestBuilder != nil
 }
 
-// recordedChunkKeys returns the prefix-relative keys of the chunks the manifest
-// records. It is called once the stages have finished, so nothing still writes to
-// the builder.
-func (p *Pipeline) recordedChunkKeys() map[string]bool {
+// recordedKeys returns the prefix-relative keys of the chunks the manifest
+// records, and the full keys of the direct objects its files record (#1338).
+// It is called once the stages have finished, so nothing still writes to the
+// builder.
+func (p *Pipeline) recordedKeys() (chunks, files map[string]bool) {
 	builder, ok := p.manifestBuilder.(*manifest.Builder)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	p.manifestMu.Lock()
 	defer p.manifestMu.Unlock()
-	chunks := builder.Build().Chunks
-	keys := make(map[string]bool, len(chunks))
-	for _, c := range chunks {
-		keys[c.S3Key] = true
+	m := builder.Build()
+	chunks = make(map[string]bool, len(m.Chunks))
+	for _, c := range m.Chunks {
+		chunks[c.S3Key] = true
 	}
-	return keys
+	files = make(map[string]bool)
+	for _, f := range m.Files {
+		if f.S3Key != "" {
+			files[f.S3Key] = true
+		}
+	}
+	return chunks, files
 }
 
 // cleanupPartialUpload deletes uploaded chunks and partial manifest on failure (Issue #158)
@@ -1746,9 +1754,9 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 	// progress away. keepResumeState has just re-saved it with this run's chunks
 	// too, so only an object this run stored and nothing records is deleted.
 	resumed := p.resumeKeepsRecorded()
-	var recorded map[string]bool
+	var recorded, recordedFiles map[string]bool
 	if resumed {
-		recorded = p.recordedChunkKeys()
+		recorded, recordedFiles = p.recordedKeys()
 	} else {
 		// #1244: a fresh run's cleanup deletes its chunks and its partial
 		// manifest, so the local state, saved since the first chunk, would offer
@@ -1764,15 +1772,47 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 		}
 		keys = append(keys, objectKeyFor(p.config.S3Prefix, k))
 	}
+
+	// #1338: the direct uploader's objects, which it never tracked, so a failed
+	// direct upload deleted nothing: every stored file and the partial manifest
+	// stayed in S3 with no final manifest to find them by. Their keys are full
+	// keys. A resumed run keeps the ones the partial manifest records, as it
+	// keeps its chunks.
+	var sent []string
+	if p.directUploader != nil {
+		sent = p.directUploader.SentKeys()
+	}
+	seen := make(map[string]bool, len(sent))
+	files, keptFiles := 0, 0
+	for _, k := range sent {
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		if recordedFiles[k] {
+			keptFiles++
+			continue
+		}
+		keys = append(keys, k)
+		files++
+	}
+
 	if kept > 0 {
 		fmt.Printf("\nKeeping the %d chunks this resumed run stored: the partial manifest records them for the next --resume\n", kept)
+	}
+	if keptFiles > 0 {
+		fmt.Printf("\nKeeping the %d files this resumed run stored: the partial manifest records them for the next --resume\n", keptFiles)
 	}
 
 	if len(keys) == 0 {
 		return nil
 	}
 
-	fmt.Printf("\n🧹 Cleaning up %d partial chunks...\n", len(keys))
+	if files > 0 {
+		fmt.Printf("\n🧹 Cleaning up %d stored files...\n", files)
+	} else {
+		fmt.Printf("\n🧹 Cleaning up %d partial chunks...\n", len(keys))
+	}
 
 	// Add partial manifest to cleanup list
 	if !resumed {

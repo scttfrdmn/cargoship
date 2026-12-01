@@ -333,12 +333,26 @@ Four checks apply against the last-good config:
   The error names the SHA-256 of both, as `shasum -a 256 box.yaml` prints it. Re-signing
   the same bytes, in the bound format or with a rotated key, is not a change. An
   unversioned config counts as version 0, so to change one, give it `version: 1`.
+  `sign-config` warns when it signs an unversioned config, but still signs it.
 - **No return to the old signature format.** Signatures made before v0.46.0 bind
   nothing but the bytes. They are still accepted, with a warning, until the writer adopts
   a bound one; after that an unbound config is refused. Upgrade the agents first, then
   re-sign each config with `--config-url` (an older agent can't verify a bound
   signature).
 - **No silent scope-widening** (below).
+
+**Check a change before you deploy it.** `cargoship ghostship validate-config new.yaml
+--baseline deployed.yaml` applies all four checks against the config the writer runs.
+It exits `1` with an `ERROR:` line for each of the following, naming both versions or
+both SHA-256 digests:
+
+- a `version` below the baseline's;
+- a different config under the baseline's `version`;
+- a signature in the old format after a bound one. This is checked only when both
+  sidecars exist: `new.yaml.sig` (or `--signature`) and `deployed.yaml.sig`.
+
+A widening prints `WIDENS-SCOPE:` lines instead, since `allow_scope_expansion: true`
+permits it; `--strict` fails on those too.
 
 ::: warning Upgrade agents before re-signing
 Run v0.46.0 or later on every agent before you re-sign its config with
@@ -354,9 +368,8 @@ path, flips `recursive` on, adds includes, removes excludes, or enables
 `delete_after_archive` — is refused unless it also sets `allow_scope_expansion: true`
 (itself inside the signed bytes). Without that explicit opt-in the daemon keeps the
 last-good config and reports `config_error`. Set `allow_scope_expansion: true` on the
-rollout that legitimately widens scope; you can validate this before deploy with
-`cargoship ghostship validate-config new.yaml --baseline deployed.yaml` (it prints
-`WIDENS-SCOPE:` lines).
+rollout that legitimately widens scope. `validate-config --baseline` (above) prints a
+`WIDENS-SCOPE:` line for each widening before you deploy.
 
 **No silently ignored keys.** A key no config field reads, such as `exclude_pattern`
 where `exclude_patterns` was meant, would be ignored, and the files it meant to exclude

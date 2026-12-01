@@ -420,9 +420,15 @@ func (e *Extractor) createRegularFile(tarReader *tar.Reader, root *os.Root, relP
 // so relying on it alone lets a Unix-absolute target slip through on Windows and
 // vice versa (#563); this normalizes and checks every convention regardless of
 // the host OS.
+//
+// #1335: a ".." component, not any ".." in the name. A target such as
+// "..data/x.txt", the link a Kubernetes ConfigMap mount holds, stays inside and
+// is allowed; both separators are split on, so "..\x" is refused on any host.
 func symlinkTargetUnsafe(linkname string) bool {
-	if strings.Contains(linkname, "..") {
-		return true
+	for _, seg := range strings.FieldsFunc(linkname, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return true
+		}
 	}
 	if filepath.IsAbs(linkname) { // OS-native absolute (incl. Windows C:\, \\)
 		return true

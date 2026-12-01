@@ -73,6 +73,7 @@ func TestGhostshipValidateConfigCmd(t *testing.T) {
 	}
 
 	good := write("good.yaml", `id: nas-1
+version: 1
 s3_config:
   bucket: my-bucket
   storage_class: STANDARD
@@ -93,7 +94,10 @@ archival_rules:
   - name: docs
     storage_class: NOPE
 `)
+	// The next version, so --baseline sees only the widening (an edit under
+	// the same version is an error of its own, #1354).
 	widened := write("widened.yaml", `id: nas-1
+version: 2
 s3_config:
   bucket: my-bucket
   storage_class: STANDARD

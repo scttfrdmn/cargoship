@@ -72,6 +72,32 @@ func newConfigReference(cfg *launch.GhostShipConfig, raw []byte, sig fleet.Confi
 	return &configReference{cfg: cfg, digest: configDigest(raw), bound: bound}
 }
 
+// The rules below are the agent's (refusePulledConfig) and validate-config
+// --baseline's (#1354), so an operator learns before deploying what a writer
+// would refuse.
+
+// downgradesSignature reports whether sig is in the old, unbound format
+// although the referenced config was signed in a bound one (#1027).
+func (r *configReference) downgradesSignature(sig fleet.ConfigSignature) bool {
+	return r.bound && !sig.Bound()
+}
+
+// rollsBack reports whether next has a version below the referenced one
+// (#1027).
+func (r *configReference) rollsBack(next *launch.GhostShipConfig) bool {
+	return next.Version < r.cfg.Version
+}
+
+// reusesVersion reports whether next, as the exact bytes raw, is another
+// config under the referenced version (#1337), and returns raw's digest. A
+// version names one config: another one under it is an edit published without
+// a bump, or a replay of a config signed with that number before. The same
+// bytes, re-signed, are no change.
+func (r *configReference) reusesVersion(next *launch.GhostShipConfig, raw []byte) (digest string, reused bool) {
+	digest = configDigest(raw)
+	return digest, next.Version == r.cfg.Version && digest != r.digest
+}
+
 // configDigest names config bytes in a refusal: the hex SHA-256, as
 // `shasum -a 256` prints it.
 func configDigest(raw []byte) string {
@@ -219,21 +245,17 @@ func refusePulledConfig(prev *configReference, next *adoptedConfig) error {
 	if prev == nil {
 		return nil
 	}
-	if prev.bound && !next.bound() {
+	if prev.downgradesSignature(next.signature) {
 		return fmt.Errorf("refusing config version %d: its signature isn't bound to this writer and control prefix "+
 			"(the old format), and this writer already adopted a bound one; re-sign it with "+
 			"`cargoship ghostship sign-config --config-url` (#1027)", next.cfg.Version)
 	}
-	if next.cfg.Version < prev.cfg.Version {
+	if prev.rollsBack(next.cfg) {
 		return fmt.Errorf("refusing config version %d: this writer already adopted version %d, so it is a rollback "+
 			"or a replayed older config (#1027); publish the change with a version above %d",
 			next.cfg.Version, prev.cfg.Version, prev.cfg.Version)
 	}
-	// #1337: a version names one config. Another config under the same
-	// version is an edit published without a bump, or a replay of a config
-	// signed with that number before; either way the version no longer says
-	// what a writer runs. Re-signing the same bytes is no change.
-	if d := configDigest(next.raw); next.cfg.Version == prev.cfg.Version && d != prev.digest {
+	if d, reused := prev.reusesVersion(next.cfg, next.raw); reused {
 		return fmt.Errorf("refusing config version %d (sha256 %s): this writer already adopted a different config "+
 			"at version %d (sha256 %s), so it is an edit without a version bump or a replayed config (#1337); "+
 			"publish the change with a version above %d", next.cfg.Version, d, prev.cfg.Version, prev.digest, prev.cfg.Version)

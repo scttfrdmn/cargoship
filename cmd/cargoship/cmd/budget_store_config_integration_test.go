@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -99,18 +98,6 @@ func TestBudgetStore_SetWarnsWhenTheGatesReadAnotherStore(t *testing.T) {
 			}
 		})
 	}
-}
-
-// dataKeys drops the status object ghostship run writes for every cycle,
-// refused or not, from keys.
-func dataKeys(keys []string) []string {
-	var out []string
-	for _, k := range keys {
-		if !strings.HasSuffix(k, "/status.json") {
-			out = append(out, k)
-		}
-	}
-	return out
 }
 
 // runGated runs c with args, its output discarded, and returns its error.

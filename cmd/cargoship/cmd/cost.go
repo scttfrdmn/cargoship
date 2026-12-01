@@ -215,6 +215,15 @@ Examples:
 			textFlag, _ := cmd.Flags().GetBool("text")
 			formatFlag, _ := cmd.Flags().GetString("format")
 
+			// #1331: an unsupported value used to run the default instead (an NSF
+			// report for --agency DOE, the standard report for --format csv).
+			if formatFlag != "" && formatFlag != "compliance" {
+				return fmt.Errorf("%w: --format must be compliance (or omitted for the standard report), got %q", ErrUsage, formatFlag)
+			}
+			if a := strings.ToUpper(agencyFlag); a != "NSF" && a != "NIH" {
+				return fmt.Errorf("%w: --agency must be NSF or NIH, got %q", ErrUsage, agencyFlag)
+			}
+
 			if formatFlag == "compliance" || budgetFlag != "" {
 				return runComplianceReport(cmd.Context(), resolveRegion(cmd.Context(), region), budgetFlag, grantFlag, agencyFlag, outputFile, jsonOutput || !textFlag)
 			}
@@ -1630,8 +1639,10 @@ func runComplianceReport(ctx context.Context, region, budgetID, grantNumber, age
 	switch strings.ToUpper(agency) {
 	case "NIH":
 		report, err = costMgr.GenerateNIHComplianceReport(budgetID, grantNumber)
-	default: // NSF
+	case "NSF":
 		report, err = costMgr.GenerateNSFComplianceReport(budgetID, grantNumber)
+	default: // #1331: never a silent NSF report for another agency
+		return fmt.Errorf("%w: --agency must be NSF or NIH, got %q", ErrUsage, agency)
 	}
 	if err != nil {
 		return err

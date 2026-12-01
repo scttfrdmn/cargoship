@@ -45,11 +45,11 @@ Examples:
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id, err := pipeline.SanitizeWriterID(args[0])
 			if err != nil {
-				return fmt.Errorf("invalid writer id: %w", err)
+				return fmt.Errorf("%w: invalid writer id: %w", ErrUsage, err) // #1331
 			}
 			// Fail fast on the irreversible-delete confirmation, before any AWS call.
 			if purgeData != "" && !yes {
-				return fmt.Errorf("--purge-data deletes writer %q's backups irreversibly; pass --yes to confirm", id)
+				return fmt.Errorf("%w: --purge-data deletes writer %q's backups irreversibly; pass --yes to confirm", ErrUsage, id)
 			}
 			var purgeBucket, purgeBase string
 			if purgeData != "" {
@@ -62,8 +62,8 @@ Examples:
 					return fmt.Errorf("%w: invalid --purge-data URL: %w", ErrUsage, perr) // #1309
 				}
 				if strings.Trim(base, "/") == "" {
-					return fmt.Errorf("--purge-data needs the fleet base, s3://BUCKET/BASE (the same base given to 'ghostship init'), " +
-						"so only this fleet's objects are deleted")
+					return fmt.Errorf("%w: --purge-data needs the fleet base, s3://BUCKET/BASE (the same base given to 'ghostship init'), "+
+						"so only this fleet's objects are deleted", ErrUsage)
 				}
 				purgeBucket, purgeBase = b, strings.Trim(base, "/")
 			}

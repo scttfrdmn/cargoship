@@ -115,8 +115,25 @@ func (md *MagikaDetector) DetectBatch(ctx context.Context, paths []string) (map[
 	return md.detectUncached(ctx, paths)
 }
 
-// detectUncached runs Magika on uncached files
+// detectUncached runs Magika on uncached files, at most batch_size of them per
+// run (#1322: every path used to go to one run, whatever batch_size said). A
+// batch_size below 1 uses the default. Each run has its own timeout.
 func (md *MagikaDetector) detectUncached(ctx context.Context, paths []string) (map[string]*MagikaResult, error) {
+	size := md.config.BatchSize
+	if size < 1 {
+		size = config.DefaultConfig().Magika.BatchSize
+	}
+	resultMap := make(map[string]*MagikaResult, len(paths))
+	for start := 0; start < len(paths); start += size {
+		if err := md.runBatch(ctx, paths[start:min(start+size, len(paths))], resultMap); err != nil {
+			return nil, err
+		}
+	}
+	return resultMap, nil
+}
+
+// runBatch runs Magika once on paths and adds its results to resultMap.
+func (md *MagikaDetector) runBatch(ctx context.Context, paths []string, resultMap map[string]*MagikaResult) error {
 	// Build magika command.
 	// "--" terminates flag parsing so file paths starting with "-" are not
 	// misinterpreted as Magika flags (CWE-88).
@@ -133,19 +150,18 @@ func (md *MagikaDetector) detectUncached(ctx context.Context, paths []string) (m
 	if err != nil {
 		// Check if it's a context timeout
 		if cmdCtx.Err() == context.DeadlineExceeded {
-			return nil, fmt.Errorf("magika execution timed out after %s", md.config.Timeout)
+			return fmt.Errorf("magika execution timed out after %s", md.config.Timeout)
 		}
-		return nil, fmt.Errorf("magika execution failed: %w", err)
+		return fmt.Errorf("magika execution failed: %w", err)
 	}
 
 	// Parse JSON output
 	var results []MagikaResult
 	if err := json.Unmarshal(output, &results); err != nil {
-		return nil, fmt.Errorf("failed to parse magika output: %w", err)
+		return fmt.Errorf("failed to parse magika output: %w", err)
 	}
 
-	// Convert to map and cache
-	resultMap := make(map[string]*MagikaResult, len(results))
+	// Add to the map and cache
 	for i := range results {
 		resultMap[results[i].Path] = &results[i]
 		if md.config.EnableCache {
@@ -153,7 +169,7 @@ func (md *MagikaDetector) detectUncached(ctx context.Context, paths []string) (m
 		}
 	}
 
-	return resultMap, nil
+	return nil
 }
 
 // DetectSingle detects file type for a single file

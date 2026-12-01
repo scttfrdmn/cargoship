@@ -56,6 +56,12 @@ type DefaultFailoverManager struct {
 	// delays holds the simulated wall-clock pauses; see failoverDelays.
 	delays failoverDelays
 
+	// drainTimer starts a graceful drain's timer: the channel receives when d
+	// has passed, and the func stops the timer. It is realDrainTimer; a test
+	// supplies its own so it, not the wall clock, decides when a drain ends
+	// (#1332).
+	drainTimer func(d time.Duration) (<-chan time.Time, func() bool)
+
 	// mu protects concurrent access to failure tracking
 	mu sync.RWMutex
 
@@ -143,7 +149,14 @@ func NewFailoverManager(config *MultiRegionConfig, logger *log.Logger) FailoverM
 		failoverStatus:  make(map[string]string),
 		activeFailovers: make(map[string]*FailoverOperation),
 		delays:          defaultFailoverDelays(),
+		drainTimer:      realDrainTimer,
 	}
+}
+
+// realDrainTimer is drainTimer in production: a time.Timer for d.
+func realDrainTimer(d time.Duration) (<-chan time.Time, func() bool) {
+	t := time.NewTimer(d)
+	return t.C, t.Stop
 }
 
 // DetectFailure detects if a region has failed based on failure history and thresholds
@@ -463,8 +476,8 @@ func (f *DefaultFailoverManager) executeGracefulFailover(operation *FailoverOper
 	completionTimeout := time.NewTicker(5 * time.Second)
 	defer completionTimeout.Stop()
 
-	drainTimer := time.NewTimer(drainPeriod)
-	defer drainTimer.Stop()
+	drainDone, stopDrain := f.drainTimer(drainPeriod)
+	defer stopDrain()
 
 	drainComplete := false
 	for !drainComplete {
@@ -493,7 +506,7 @@ func (f *DefaultFailoverManager) executeGracefulFailover(operation *FailoverOper
 				drainComplete = true
 			}
 
-		case <-drainTimer.C:
+		case <-drainDone:
 			f.logger.Info("Drain period completed",
 				"region", operation.FromRegion,
 				"drain_period", drainPeriod)
