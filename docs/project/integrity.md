@@ -188,7 +188,8 @@ Being explicit about the boundaries is part of the model:
   versioning + Object Lock + the abort-incomplete-MPU lifecycle rule.
 - **Fleet mode narrows the write-access threat.** A ghostship agent's IAM is
   **write-only and delete-free** (PutObject on its own `writers/<id>/` prefix, no
-  `s3:DeleteObject`, no `kms:Decrypt`), so a compromised agent can append to its
+  `s3:DeleteObject`, and `kms:Decrypt` only through S3 for SSE-KMS multipart
+  uploads), so a compromised agent can append to its
   own subtree but cannot overwrite-and-rewrite history, read other writers, or
   delete anything. Combined with S3 Versioning + Object Lock on the bucket, even a
   stolen *delete-capable* control credential can't destroy history within the

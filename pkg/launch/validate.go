@@ -50,6 +50,9 @@ func ValidateConfig(c *GhostShipConfig) []ConfigIssue {
 	if sc := string(c.S3Config.StorageClass); sc != "" && !validStorageClasses[sc] {
 		add(SeverityError, "s3_config.storage_class", fmt.Sprintf("unknown storage class %q", sc))
 	}
+	if c.EncryptManifest && strings.TrimSpace(c.S3Config.KMSKeyID) == "" {
+		add(SeverityError, "encrypt_manifest", "encrypt_manifest requires s3_config.kms_key_id")
+	}
 
 	if len(c.WatchPaths) == 0 {
 		add(SeverityError, "watch_paths", "at least one watch path is required")
@@ -105,10 +108,11 @@ func ValidateConfig(c *GhostShipConfig) []ConfigIssue {
 }
 
 // WatchScopeWidenings reports the ways next broadens what a ghost ship reads or
-// deletes relative to prev (#614) — the primitive a config-pull loop uses to
-// refuse silent scope expansion. Results are human-readable and sorted; an empty
-// result means next does not widen prev. Narrowing (removing a path, adding an
-// exclude) is intentionally not reported.
+// deletes relative to prev (#614), or weakens how it encrypts what it writes
+// (#990) — the primitive a config-pull loop uses to refuse silent scope
+// expansion. Results are human-readable and sorted; an empty result means next
+// does not widen prev. Narrowing (removing a path, adding an exclude) is
+// intentionally not reported.
 func WatchScopeWidenings(prev, next *GhostShipConfig) []string {
 	var w []string
 
@@ -155,6 +159,18 @@ func WatchScopeWidenings(prev, next *GhostShipConfig) []string {
 				w = append(w, fmt.Sprintf("rule %q broadened path_pattern %q -> %q", nr.Name, pr.PathPattern, nr.PathPattern))
 			}
 		}
+	}
+
+	// #990: weakening encryption needs the same explicit authorization. A config
+	// that drops the fleet key stores every later version under the bucket's
+	// default encryption; one that drops encrypt_manifest lists file names in
+	// plaintext. Changing the key (rotation) is not a weakening.
+	if prev.S3Config.KMSKeyID != "" && next.S3Config.KMSKeyID == "" {
+		w = append(w, fmt.Sprintf("s3_config.kms_key_id removed (was %q): data would be stored under the bucket's default encryption",
+			prev.S3Config.KMSKeyID))
+	}
+	if prev.EncryptManifest && !next.EncryptManifest {
+		w = append(w, "encrypt_manifest turned off: manifests would list file names in plaintext")
 	}
 
 	sort.Strings(w)

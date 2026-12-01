@@ -21,7 +21,8 @@ path.
 - **The bucket**: one bucket, two prefixes per writer — `fleet/<id>/` (operator-written
   config, agent-read-only) and `writers/<id>/` (agent-written data).
 
-Trust rests on absence: the writer's policy has no `s3:DeleteObject`, no `kms:Decrypt`,
+Trust rests on absence: the writer's policy has no `s3:DeleteObject`, no `kms:Decrypt`
+of its own (only the one S3 makes on its behalf during an SSE-KMS multipart upload),
 and no access to other writers — so a compromised writer can only append to its own
 subtree.
 
@@ -62,7 +63,7 @@ The `./lab-nas-1/` bundle contains:
 | --- | --- |
 | `iam-policy.json` | The **write-only** IAM policy for this writer. |
 | `bucket-lifecycle.json` | Bucket rule that aborts incomplete multipart uploads. Apply once per bucket — the writer's own IAM cannot ([#715](https://github.com/scttfrdmn/cargoship/issues/715)). |
-| `config.yaml` | Config skeleton — fill in `watch_paths`, then sign + upload. |
+| `config.yaml` | Config skeleton — fill in `watch_paths`, then sign + upload. With `--kms-key-arn` it already sets `s3_config.kms_key_id`, so the agent stores data and manifests SSE-KMS under the fleet key. |
 | `config-signing-public.pem` | The public key the agent verifies against. |
 | `compose.yaml` | Runs the agent in signed config-over-S3 (pull) mode; credentials mount as a **file**, never env. |
 | `README.md` | These steps, specialized for this writer. |
@@ -72,8 +73,9 @@ The `./lab-nas-1/` bundle contains:
 Attach `iam-policy.json` to a new IAM user (or role) — with your own tooling, Terraform,
 or the console. That policy grants exactly: `s3:PutObject` and `s3:PutObjectTagging`
 (used only with `tag_chunks: true`, for the lifecycle chunk tag) on `writers/lab-nas-1/*`,
-`s3:ListBucket` scoped to it, read-only `s3:GetObject` on `fleet/lab-nas-1/*`, and
-`kms:GenerateDataKey` on the fleet key. Nothing else.
+`s3:ListBucket` scoped to it, read-only `s3:GetObject` on `fleet/lab-nas-1/*`, and on
+the fleet key `kms:GenerateDataKey` plus `kms:Decrypt` only through S3
+(`kms:ViaService`), which AWS requires for an SSE-KMS multipart upload. Nothing else.
 
 Put the resulting access key + secret in `./lab-nas-1/aws-credentials` (standard AWS
 credentials-file format). `compose.yaml` mounts it read-only into the container.
@@ -98,11 +100,12 @@ bucket with that writer name shares. The purge reports them and prints the
 :::
 
 ::: tip Write-only trade-off
-Without `GetObject` on its data, the agent can't re-read its previous manifest, so
-incremental sync degrades to a full re-scan each cycle. If you prefer incremental (at
-the cost of granting the writer read-back + `kms:Decrypt` on its own prefix), emit the
-non-strict policy with `cargoship ghostship iam-policy s3://backups/nas --writer-id
-lab-nas-1 --kms-key-arn …` (no `--write-only`).
+Without `GetObject` on its data, the agent can't re-read its previous manifest from
+S3, so it diffs against its local manifest cache (keep the `cargoship-state` volume).
+If you'd rather it re-read the chain from S3 (at the cost of granting the writer
+read-back + `kms:Decrypt` on its own prefix), emit the non-strict policy with
+`cargoship ghostship iam-policy s3://backups/nas --writer-id lab-nas-1 --kms-key-arn …`
+(no `--write-only`).
 :::
 
 ## 4. Fill in, validate, and sign the config
@@ -113,8 +116,11 @@ Edit `./lab-nas-1/config.yaml` — set `watch_paths` to what this box backs up:
 id: lab-nas-1
 writer_id: lab-nas-1
 version: 1
+encrypt_manifest: true          # optional: envelope-encrypt manifests (hides file names)
 s3_config:
   bucket: backups
+  kms_key_id: arn:aws:kms:us-west-2:123456789012:key/abcd-1234   # set by init --kms-key-arn
+  storage_class: STANDARD       # default for every watch path
 watch_paths:
   - path: /volume1/Documents
   - path: /volume1/Research
@@ -122,6 +128,13 @@ watch_paths:
     exclude_patterns: [".aws", ".ssh", "*.tmp"]
 scan_interval: 1h
 ```
+
+`s3_config.kms_key_id` stores every data object and manifest SSE-KMS under the fleet
+key; without it they get the bucket's default encryption. `encrypt_manifest: true` also
+envelope-encrypts each manifest and packs every file into chunks, so no object key names
+a file. A later config that drops either one is refused unless it sets
+`allow_scope_expansion: true`. The writer's heartbeat (`writers/<id>/status.json`) keeps
+the bucket's default encryption.
 
 `exclude_patterns` is how you keep things out of the archive — a NAS recycle bin can be
 most of a volume, and `.aws`/`.ssh` should never be backed up at all. A bare pattern

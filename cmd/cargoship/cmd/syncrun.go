@@ -45,6 +45,9 @@ type syncRunParams struct {
 	dryRun          bool
 	projectID       string        // #629: cost/cap attribution key (ghostship: the writer id)
 	costMgr         *cost.Manager // #629: pre-write cap gate; nil = enforcement off
+	// #990: the signed config's s3_config.kms_key_id and encrypt_manifest. The
+	// KMS client also decrypts an encrypted predecessor read from S3.
+	enc syncEncryption
 
 	// P1: local manifest cache. A write-only identity cannot GET its own previous
 	// manifest, so without this the delta is always computed against nil and every
@@ -78,21 +81,19 @@ type syncRunResult struct {
 // also treats a non-Success pipeline result as an error, so a daemon cycle that
 // fails is surfaced rather than silently logged as done.
 func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
-	// One fetcher for both chain resolution and NextVersion below.
-	datasetFetch := func(fctx context.Context, id string) (*manifest.Manifest, error) {
-		return manifest.DownloadFromS3(fctx, p.s3Client, p.bucket, p.prefix, id)
-	}
+	store := syncManifestStore{s3: p.s3Client, kms: p.enc.kmsClient, bucket: p.bucket, prefix: p.prefix}
 	prev := resolvePreviousManifest(p, func() (*manifest.Manifest, error) {
 		// #691: the newest manifest lists only ITS OWN increment, so diffing against it
 		// marks everything stored by earlier versions as New and re-uploads the dataset.
 		// Resolve the chain to the effective dataset first — the same view restore and
 		// verify already use, and the same lookup `cargoship sync` makes (#992).
-		return resolveSyncPredecessor(ctx, p.s3Client, p.bucket, p.prefix, p.sourcePath, datasetFetch)
+		return resolveSyncPredecessor(ctx, store, p.sourcePath)
 	})
 	if prev.err != nil {
 		return nil, prev.err
 	}
 	previousManifest := prev.manifest
+	datasetFetch := store.fetcherFor(previousManifest) // for NextVersion below
 	syncType := prev.syncType()
 	deltaSource := prev.source
 	cacheNote := prev.note
@@ -132,7 +133,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		m, err := writeDeletionOnlyVersion(ctx, p.s3Client, deletionOnlyVersion{
 			bucket: p.bucket, prefix: p.prefix, region: p.region, sourcePath: p.sourcePath, writerID: p.writerID,
 			previousUploadID: previousManifest.UploadID, deleted: delta.Deleted,
-			datasetID: datasetID, versionOrdinal: versionOrdinal,
+			datasetID: datasetID, versionOrdinal: versionOrdinal, enc: p.enc,
 		})
 		if err != nil {
 			return nil, err
@@ -362,5 +363,6 @@ func ghostshipPipelineParams(p syncRunParams, includeFiles []string, syncType, p
 		datasetID:        datasetID,
 		versionOrdinal:   versionOrdinal,
 		s3Client:         p.s3Client,
+		enc:              p.enc, // #990
 	}
 }

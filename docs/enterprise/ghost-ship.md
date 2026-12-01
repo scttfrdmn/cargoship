@@ -26,6 +26,7 @@ writer_id: lab-nas-1          # isolates this box under writers/lab-nas-1/
 version: 1                    # bump on every change; reported in the heartbeat
 s3_config:
   bucket: backups
+  kms_key_id: arn:aws:kms:us-west-2:123456789012:key/abcd   # optional: SSE-KMS under the fleet key
 watch_paths:
   - path: /volume1/research-data
     storage_class: STANDARD_IA
@@ -130,10 +131,13 @@ identity with your own tooling. That policy is the genuine write-only footprint
 (`ghostship iam-policy --write-only` emits it standalone): `s3:PutObject` and
 `s3:PutObjectTagging` (used only with `tag_chunks: true`, for the lifecycle chunk tag) on
 the writer's own prefix, scoped `s3:ListBucket`, read-only `s3:GetObject` on its config, and
-`kms:GenerateDataKey` **without** `kms:Decrypt`. A compromised writer can neither read
-back, decrypt, nor delete any data. (Trade-off: without read access to its previous
-manifest, incremental sync degrades to a full re-scan each cycle.) The bundle README
-walks through signing + uploading the config and `docker compose up -d`.
+on the fleet key `kms:GenerateDataKey` plus `kms:Decrypt` **only through S3**
+(`kms:ViaService`), which AWS requires for an SSE-KMS multipart upload. A compromised
+writer can neither read back, decrypt, nor delete any data. (Without read access to its
+previous manifest, the agent diffs against its local manifest cache.) With `--kms-key-arn`
+the config skeleton also sets `s3_config.kms_key_id`, so the agent stores data and
+manifests under the key (see [Encryption](#encryption)). The bundle README walks through
+signing + uploading the config and `docker compose up -d`.
 
 **`--mint` (turnkey provisioning).** If the control-machine credentials have
 `iam:Create*`, `ghostship init --mint` provisions the identity live: it creates the IAM
@@ -231,7 +235,32 @@ rollout that legitimately widens scope; you can validate this before deploy with
 - Outbound HTTPS to S3 only; a ghost ship opens no listening port.
 - Config is pulled read-only and signature-verified (see above); the writer cannot write
   its own control prefix.
-- Optional server-side encryption for archived files.
+- Optional KMS encryption under a fleet key (see [Encryption](#encryption)).
+
+### Encryption
+
+Fleet data is encrypted under a customer-managed KMS key only when the config names one:
+
+```yaml
+encrypt_manifest: true      # optional; needs kms_key_id
+s3_config:
+  bucket: backups
+  kms_key_id: arn:aws:kms:us-west-2:123456789012:key/abcd
+```
+
+- `s3_config.kms_key_id` stores every data object and manifest SSE-KMS under that key,
+  like `cargoship sync --kms-key-id`. Without it, objects get the bucket's default
+  encryption. `ghostship run --kms-key-id` sets the same for a flag-mode agent; when both
+  are given they must agree.
+- `encrypt_manifest: true` also envelope-encrypts each manifest (like
+  `--encrypt-manifest`) and packs every file into chunks, so no object key or manifest
+  readable without the key names a file.
+- A pulled config that drops `kms_key_id` or `encrypt_manifest` is refused unless it sets
+  `allow_scope_expansion: true`, like a scope widening.
+- The heartbeat (`writers/<id>/status.json`) keeps the bucket's default encryption.
+
+`s3_config.storage_class` is likewise the default storage class for every watch path; a
+watch path's own `storage_class` overrides it.
 
 ## Monitoring
 
@@ -304,9 +333,9 @@ lifecycle rule, and prints remediation for anything missing.
 
 ### CMK custody is the long-term recovery SPOF
 
-Use a **dedicated fleet CMK**: the agent gets `kms:GenerateDataKey` (+ `kms:Decrypt`, which
-AWS requires for SSE-KMS multipart uploads) on that one key; a separate restore/break-glass
-role holds `kms:Decrypt`. Be honest about the trade: with no scheduled deletion and immutable
+Use a **dedicated fleet CMK**: the agent gets `kms:GenerateDataKey` (+ `kms:Decrypt` only
+through S3, which AWS requires for SSE-KMS multipart uploads) on that one key; a separate
+restore/break-glass role holds `kms:Decrypt`. Be honest about the trade: with no scheduled deletion and immutable
 history, **losing the CMK means losing the data**. Treat the key as the crown jewel — enable
 key rotation, back up / multi-Region the key material, and guard its key policy accordingly.
 

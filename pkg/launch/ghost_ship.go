@@ -65,7 +65,8 @@ type GhostShipConfig struct {
 	// AllowScopeExpansion authorizes this config to widen what a writer reads or deletes
 	// relative to the config it replaces — adding/broadening watch paths, flipping
 	// recursive on, adding includes, removing excludes, or enabling delete_after_archive
-	// (see WatchScopeWidenings). It is authenticated (inside the signed bytes), so a
+	// — or to weaken its encryption, by dropping s3_config.kms_key_id or
+	// encrypt_manifest (see WatchScopeWidenings). It is authenticated (inside the signed bytes), so a
 	// pulled config that widens scope without this flag set to true is refused (#614): a
 	// signature alone can't silently expand a fleet's footprint. Set it deliberately on
 	// the rollout that widens.
@@ -82,6 +83,13 @@ type GhostShipConfig struct {
 	// (#1077), like --tag-chunks. Off by default: a tagged PUT needs the writer to
 	// hold s3:PutObjectTagging. Manifests are never tagged.
 	TagChunks bool `json:"tag_chunks,omitempty" yaml:"tag_chunks,omitempty"`
+
+	// EncryptManifest makes `cargoship ghostship run` envelope-encrypt every
+	// manifest under s3_config.kms_key_id, like `sync --encrypt-manifest` (#990),
+	// and pack every file into chunks so no object key names a file. It requires
+	// s3_config.kms_key_id. s3_config.kms_key_id alone stores data and manifests
+	// with SSE-KMS under that key.
+	EncryptManifest bool `json:"encrypt_manifest,omitempty" yaml:"encrypt_manifest,omitempty"`
 
 	// Archival configuration
 	S3Config           cargoshipconfig.S3Config `json:"s3_config" yaml:"s3_config"`

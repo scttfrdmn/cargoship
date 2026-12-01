@@ -32,30 +32,45 @@ func TestGhostshipInit_GeneratesBundle(t *testing.T) {
 	}
 
 	// The emitted policy is write-only: WriterObjectAccess is PutObject plus the
-	// PutObjectTagging opt-in chunk tags need (#1077), and there is no DeleteObject or
-	// kms:Decrypt anywhere.
+	// PutObjectTagging opt-in chunk tags need (#1077), there is no DeleteObject
+	// anywhere, and kms:Decrypt is granted only through S3, for SSE-KMS multipart
+	// uploads (#990).
 	policyBytes, _ := os.ReadFile(filepath.Join(out, "iam-policy.json"))
 	s := string(policyBytes)
-	for _, forbidden := range []string{"s3:DeleteObject", "kms:Decrypt", "s3:*", "kms:*"} {
+	for _, forbidden := range []string{"s3:DeleteObject", "s3:*", "kms:*"} {
 		if strings.Contains(s, forbidden) {
 			t.Errorf("write-only bundle policy must not contain %q:\n%s", forbidden, s)
 		}
 	}
 	var doc struct {
 		Statement []struct {
-			Sid    string
-			Action []string
+			Sid       string
+			Action    []string
+			Condition map[string]map[string][]string
 		}
 	}
 	if err := json.Unmarshal(policyBytes, &doc); err != nil {
 		t.Fatalf("iam-policy.json is not valid JSON: %v", err)
 	}
+	var decryptViaS3 bool
 	for _, st := range doc.Statement {
 		if st.Sid == "WriterObjectAccess" {
 			if want := []string{"s3:PutObject", "s3:PutObjectTagging"}; strings.Join(st.Action, ",") != strings.Join(want, ",") {
 				t.Errorf("write-only object actions = %v, want %v", st.Action, want)
 			}
 		}
+		for _, a := range st.Action {
+			if a != "kms:Decrypt" {
+				continue
+			}
+			if len(st.Condition["StringLike"]["kms:ViaService"]) == 0 {
+				t.Errorf("%s grants kms:Decrypt without a kms:ViaService condition", st.Sid)
+			}
+			decryptViaS3 = true
+		}
+	}
+	if !decryptViaS3 {
+		t.Error("a KMS bundle policy needs kms:Decrypt through S3, or SSE-KMS multipart uploads are denied (#990)")
 	}
 
 	// The baked public key matches the input.
@@ -78,6 +93,11 @@ func TestGhostshipInit_GeneratesBundle(t *testing.T) {
 	}
 	if cfg.WriterID != "lab-nas-1" || cfg.Version != 1 {
 		t.Errorf("config skeleton = %+v, want writer_id lab-nas-1 version 1", cfg)
+	}
+	// #990: --kms-key-arn used to shape the policy only, so the agent stored its
+	// data under the bucket's default encryption.
+	if cfg.S3Config.KMSKeyID != "arn:aws:kms:us-west-2:111122223333:key/abcd" {
+		t.Errorf("config skeleton s3_config.kms_key_id = %q, want the --kms-key-arn", cfg.S3Config.KMSKeyID)
 	}
 
 	// Compose wires the writer + config-url and mounts credentials as a file (no env).
