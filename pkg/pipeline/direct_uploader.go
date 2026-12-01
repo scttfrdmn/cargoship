@@ -128,6 +128,9 @@ type directManifestBuilder interface {
 	RecordDirectFile(path string, shardID int, s3Key, checksum string, size int64, modTime time.Time)
 	// SetFileContentHash records the MD5 of the bytes sent, for DVC (#987).
 	SetFileContentHash(path, contentHash string)
+	// SetFileMode records the file's Unix mode bits, which a direct object has
+	// no tar header to carry (#1241).
+	SetFileMode(path string, mode uint32)
 }
 
 // The pipeline finds the direct builder by asserting this interface on its
@@ -409,6 +412,7 @@ func (s *DirectUploaderStage) uploadFile(ctx context.Context, file chunking.File
 			if sent.contentHash != "" {
 				s.config.ManifestBuilder.SetFileContentHash(file.Path, sent.contentHash)
 			}
+			s.config.ManifestBuilder.SetFileMode(file.Path, sent.mode) // #1241
 		}
 
 		// Success
@@ -437,6 +441,7 @@ type sentFile struct {
 	contentHash string // MD5 of the same bytes, for DVC (#987); "" likewise
 	size        int64
 	modTime     time.Time
+	mode        uint32 // Unix mode bits, as a tar header records them (#1241)
 }
 
 // putFile sends f as it is now and reports what was sent (#1015). The size and
@@ -495,7 +500,7 @@ func (s *DirectUploaderStage) putFile(ctx context.Context, f *os.File, file chun
 		return sentFile{}, fmt.Errorf("%s changed while it was being uploaded (%d bytes, modified %s, became %d bytes, modified %s); upload it again",
 			file.Path, size, before.ModTime().Format(time.RFC3339Nano), after.Size(), after.ModTime().Format(time.RFC3339Nano))
 	}
-	sent := sentFile{size: size, modTime: before.ModTime()}
+	sent := sentFile{size: size, modTime: before.ModTime(), mode: manifest.UnixModeBits(before.Mode())}
 	if hasher != nil {
 		sum, ok := hasher.sum(size)
 		if !ok {

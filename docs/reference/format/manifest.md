@@ -171,6 +171,9 @@ type FileEntry struct {
 	// only for direct-upload files (each is its own object, no enclosing tar).
 	ArchiveOffset int64 `json:"archive_offset,omitempty"`
 
+	// Unix mode bits of a direct-upload file (#1241, since v0.47.0). See below.
+	Mode uint32 `json:"mode,omitempty"`
+
 	// Optional metadata
 	Checksum    string            `json:"checksum,omitempty"`     // SHA256 checksum (optional)
 	ContentHash string            `json:"content_hash,omitempty"` // MD5 hex digest for DVC compatibility (Issue #172)
@@ -197,6 +200,22 @@ the machine that uploaded it, in `/` form (`/home/alice/data/a.txt`, or
 manifest therefore reveals the uploader's directory layout, including user names
 in home-directory paths; use `--encrypt-manifest` if that matters.
 :::
+
+### `mode` (since v0.47.0)
+
+`mode` holds the source file's Unix mode bits, in the form a tar header records
+them: the permission bits, plus `0o4000` (setuid), `0o2000` (setgid) and
+`0o1000` (sticky). JSON writes it as a decimal integer, so `0755` appears as
+`493`. Only [direct-upload](/intro/concepts#direct-upload) entries carry it,
+since a direct object has no tar header; a chunked file's mode is in its tar
+header. Uploads written before v0.47.0 have no `mode`.
+
+Restore applies `mode` under the same rules as a tar header's mode (since
+v0.44.0): the permission bits only, never setuid, setgid or sticky. Without a
+recorded mode, a restored file keeps the mode of the file it replaces under
+`--overwrite`, or else gets `0644`. The field is additive and omitted when
+zero, so the manifest version stays `2.2`: a reader that predates it ignores the
+key and restores direct files as it always did.
 
 ::: warning Two different hashes — know which is which
 - `Checksum` is a **SHA256** and is the integrity signal for the file.

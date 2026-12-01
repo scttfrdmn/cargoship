@@ -47,6 +47,7 @@ type captureBuilder struct {
 	path, s3Key  string
 	checksum     string
 	contentHash  string
+	mode         uint32
 	updateCalled bool
 }
 
@@ -60,6 +61,12 @@ func (c *captureBuilder) SetFileContentHash(_, contentHash string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.contentHash = contentHash
+}
+
+func (c *captureBuilder) SetFileMode(_ string, mode uint32) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.mode = mode
 }
 
 // Multipart upload methods (not used by DirectUploaderStage but required by interface)

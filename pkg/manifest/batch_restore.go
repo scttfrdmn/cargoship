@@ -522,8 +522,9 @@ func archivedPerm(hdrMode int64) (perm os.FileMode, ok bool) {
 
 // restoreMode picks the permission bits for a restored file: the archived bits
 // when the archive recorded them, else the bits of the regular file being
-// replaced, else defaultRestoreMode. A direct-upload object has no tar header
-// and the manifest records no mode, so an --overwrite keeps the file's own
+// replaced, else defaultRestoreMode. A direct-upload object has no tar header;
+// its archived bits are the manifest's FileEntry.Mode since v0.47.0 (#1241).
+// An older direct upload records none, so an --overwrite keeps the file's own
 // mode rather than widening a 0600 file to 0644 (#974).
 func restoreMode(root *os.Root, relPath string, hdrMode int64) os.FileMode {
 	if perm, ok := archivedPerm(hdrMode); ok {
@@ -1481,7 +1482,9 @@ func (se *SelectiveExtractor) writeDirectFiles(r io.Reader, files []*FileEntry, 
 // writeDirectObject streams a direct object from r to rel, committing it only
 // if it passes verification.
 func (se *SelectiveExtractor) writeDirectObject(r io.Reader, entry *FileEntry, root *os.Root, rel string) (int64, error) {
-	a, err := createAtomic(root, rel, restoreMode(root, rel, 0))
+	// #1241: the recorded mode, under the tar-header rules (no setuid, setgid
+	// or sticky); 0 on an older upload.
+	a, err := createAtomic(root, rel, restoreMode(root, rel, int64(entry.Mode)))
 	if err != nil {
 		return 0, err
 	}

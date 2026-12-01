@@ -11,7 +11,7 @@ describes v0.46.0.
 |---|---|---|
 | Regular files' contents | **Yes** | Every byte, with a SHA-256 and an MD5 per file by default (`--no-file-checksums` turns the per-file ones off). |
 | Modification time | **Yes** | Recorded and restored. |
-| Permission bits | **Chunked uploads only** | Stored in each file's tar header and restored since v0.44.0, without setuid, setgid or sticky bits. A [direct upload](/intro/concepts#direct-upload) records no mode: its files restore as `0644`, or keep the mode of the file they replace under `--overwrite`. So a `0600` key or a `0755` script in a small upload comes back `0644`. |
+| Permission bits | **Yes** | Restored without setuid, setgid or sticky bits. A chunked upload stores them in each file's tar header (restored since v0.44.0). A [direct upload](/intro/concepts#direct-upload) records them in the manifest's [`mode`](/reference/format/manifest#mode-since-v0-47-0) field since v0.47.0. A direct upload made before v0.47.0 records no mode: its files restore as `0644`, or keep the mode of the file they replace under `--overwrite`, so a `0600` key or a `0755` script in it comes back `0644`. |
 | Symbolic links | **No** | Skipped without a warning. Neither the link nor what it points to is stored (the target is stored only if it is itself a regular file inside the tree). An upload whose files are all links finishes with 0 files. |
 | Empty directories | **No** | Not recorded. Restore creates only the directories that hold files. |
 | Hard links | **As copies** | Each name is stored as a separate, full copy and restores as a separate file. The link between them is lost. |

@@ -259,6 +259,13 @@ type FileEntry struct {
 	// bytes. Zero and absent on chunks written without a frame index.
 	ArchiveOffset int64 `json:"archive_offset,omitempty"`
 
+	// Mode is the source file's Unix mode bits, as a tar header records them:
+	// the permission bits plus setuid (0o4000), setgid (0o2000) and sticky
+	// (0o1000). Direct uploads record it since v0.47.0 (#1241), since their
+	// objects carry no tar header; a chunked file's mode is in its tar header.
+	// Zero means not recorded. Restore applies the permission bits only.
+	Mode uint32 `json:"mode,omitempty"`
+
 	// Optional metadata
 	Checksum    string            `json:"checksum,omitempty"`     // SHA256 checksum (optional)
 	ContentHash string            `json:"content_hash,omitempty"` // MD5 hex digest for DVC compatibility (Issue #172)

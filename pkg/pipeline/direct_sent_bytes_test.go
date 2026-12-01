@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 // changingS3Client stores what each PutObject reads from its body. Before
@@ -57,6 +59,7 @@ type sentBytesBuilder struct {
 	contentHash string
 	size        int64
 	modTime     time.Time
+	mode        uint32
 	calls       int
 }
 
@@ -64,6 +67,12 @@ func (b *sentBytesBuilder) SetFileContentHash(_, contentHash string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.contentHash = contentHash
+}
+
+func (b *sentBytesBuilder) SetFileMode(_ string, mode uint32) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.mode = mode
 }
 
 func (b *sentBytesBuilder) UpdateFileS3KeyByPath(_ string, _ int, _, checksum string) {
@@ -228,4 +237,21 @@ func TestSentBytesHasher(t *testing.T) {
 	require.NoError(t, err)
 	_, ok = h.sum(size)
 	assert.False(t, ok)
+}
+
+// TestDirectUpload_RecordsFileMode pins #1241's upload side: a direct object
+// has no tar header, so the manifest entry carries the file's mode bits.
+func TestDirectUpload_RecordsFileMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Unix permission bits")
+	}
+	src := t.TempDir()
+	for _, mode := range []os.FileMode{0o600, 0o755, os.ModeSetuid | 0o750} {
+		p := filepath.Join(src, "f-"+mode.String())
+		require.NoError(t, os.WriteFile(p, []byte("cargoship-test mode\n"), 0o600))
+		require.NoError(t, os.Chmod(p, mode))
+		b := &sentBytesBuilder{}
+		require.NoError(t, runDirectUpload(t, &changingS3Client{}, b, src, chunking.File{Path: p, Size: 20}))
+		assert.Equal(t, manifest.UnixModeBits(mode), b.mode, "mode %s", mode)
+	}
 }
