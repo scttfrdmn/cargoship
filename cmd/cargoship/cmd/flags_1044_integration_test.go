@@ -82,7 +82,7 @@ func TestUpload_ShardCountOutOfRangeIsUsage(t *testing.T) {
 
 // TestUpload_TagNeedsProject pins #1044: --tag only labels the cost record that
 // --project writes, so without --project it was accepted and silently dropped.
-// It now says so. It still uploads: the DVC remote passes its tags on every push.
+// It now says so. It still uploads, since the tags are only a label (#1191).
 func TestUpload_TagNeedsProject(t *testing.T) {
 	e := newUploadEmulator(t)
 	src := t.TempDir()
