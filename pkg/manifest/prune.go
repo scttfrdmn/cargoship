@@ -23,6 +23,31 @@ type PrunePlan struct {
 	KeepObjectKeys map[string]bool // object keys (resolved, #906) a kept version's effective view references — MUST NOT be deleted
 }
 
+// mixedChainIssue tracks pruning a dataset that mixes direct and chunked
+// versions (#1269).
+const mixedChainIssue = "https://github.com/scttfrdmn/cargoship/issues/1269"
+
+// mixedChainError is prune's refusal of a dataset whose versions a and b were
+// stored in different modes (#1251). It used to blame "the direct fast path for
+// a small delta" and call the limitation "tracked for a follow-up". The mode is
+// chosen from the whole source tree (startStages estimates the root and ignores
+// IncludeOnlyFiles), and nothing tracked it.
+func mixedChainError(a, b *Manifest) error {
+	mode := func(m *Manifest) string {
+		if len(m.Chunks) == 0 {
+			return "direct"
+		}
+		return "chunked"
+	}
+	return fmt.Errorf("dataset mixes direct-upload and chunked versions (version %d (upload %s) is %s, "+
+		"version %d (upload %s) is %s), which prune can't compact yet; refusing to prune. The mode is chosen "+
+		"for each version from the whole source tree, not from its delta, so a chain mixes when the tree crosses "+
+		"a direct-mode threshold between versions (1,000 files, 500 MB in total, or a 5 MB average file size), or "+
+		"when a version was uploaded with --direct-upload, --force-direct-upload or --encrypt-manifest. Every "+
+		"version is still fully restorable. Pruning a mixed chain is tracked in %s",
+		a.VersionOrdinal, a.UploadID, mode(a), b.VersionOrdinal, b.UploadID, mode(b), mixedChainIssue)
+}
+
 // PlanKeepLast computes a keep-last-N prune plan for the dataset `members` (all
 // versions, any order). It keeps the newest n by version ordinal (HEAD always
 // kept) and prunes the rest. Every kept version whose parent is pruned still
@@ -50,7 +75,7 @@ func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFe
 	direct := len(members[0].Chunks) == 0
 	for _, m := range members {
 		if (len(m.Chunks) == 0) != direct {
-			return nil, fmt.Errorf("dataset mixes direct-upload and chunked versions, which this first cut of prune cannot compact safely; refusing to prune (a version chain can become mixed when the pipeline auto-selects the direct fast path for a small delta but packs a larger one — this is a known limitation, tracked for a follow-up; the data itself is fully restorable)")
+			return nil, mixedChainError(members[0], m)
 		}
 	}
 

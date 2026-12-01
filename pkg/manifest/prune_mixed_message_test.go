@@ -1,0 +1,34 @@
+package manifest
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// TestPlanKeepLast_MixedChainMessage pins #1251. The refusal said a chain
+// mixes "when the pipeline auto-selects the direct fast path for a small delta
+// but packs a larger one", and that this was "tracked for a follow-up". The
+// mode is chosen from the whole source tree, not the delta, and no issue
+// tracked it. The message now gives the real causes, names the versions that
+// differ, and links the tracking issue.
+func TestPlanKeepLast_MixedChainMessage(t *testing.T) {
+	v1, v2, v3, fetch := buildChain3()
+	v2.Chunks = nil // v2 went direct
+	_, err := PlanKeepLast(context.Background(), []*Manifest{v1, v2, v3}, 1, fetch)
+	require.Error(t, err)
+	msg := err.Error()
+	assert.NotContains(t, msg, "small delta", "the mode is chosen from the whole tree, not the delta")
+	assert.NotContains(t, msg, "tracked for a follow-up")
+	for _, want := range []string{
+		"whole source tree",
+		"--direct-upload", "--force-direct-upload", "--encrypt-manifest",
+		"version 1 (upload u1) is chunked", "version 2 (upload u2) is direct",
+		"fully restorable",
+		"https://github.com/scttfrdmn/cargoship/issues/1269",
+	} {
+		assert.Contains(t, msg, want)
+	}
+}
