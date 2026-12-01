@@ -22,6 +22,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	smithy "github.com/aws/smithy-go"
 	s3transport "github.com/scttfrdmn/cargoship/pkg/aws/s3"
+	"github.com/scttfrdmn/cargoship/pkg/chunking"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/observability/tracing"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
@@ -234,8 +235,10 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 				}
 				// Override UploadID with the resumed upload ID
 				config.UploadID = config.ResumeUploadID
+				// #1318: count the stored files; a direct upload's partial manifest
+				// also lists the files it scanned but hadn't stored.
 				fmt.Printf("📦 Resuming upload %s (%d files, %d chunks already uploaded)\n",
-					config.ResumeUploadID, len(partialManifest.Files), len(partialManifest.Chunks))
+					config.ResumeUploadID, builder.StoredFileCount(), len(partialManifest.Chunks))
 			case isNoSuchKeyErr(downloadErr):
 				// #119: no saved progress in S3 — the run was interrupted before
 				// the first partial-manifest save, or already completed. Resume as
@@ -650,6 +653,15 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string) error {
 			StorageClass: types.StorageClass(p.config.S3StorageClass),
 			TierSelector: p.config.TierSelector, // #1014: --auto-tier picks per file
 			TagChunks:    p.config.TagChunks,    // #1077: opt-in lifecycle tag
+			OnFileStored: p.markFirstStored,     // #1318: first resume-state save on the first file
+		}
+		if p.resumeIdx != nil {
+			// #1318: skip the files the interrupted run stored, as the chunked
+			// path skips its stored chunks (#904).
+			head, _ := p.config.S3Client.(headObjectAPI)
+			directConfig.Stored = func(ctx context.Context, f chunking.File, key string) (bool, error) {
+				return p.directFileStored(ctx, f, key, head, p.config.S3Bucket)
+			}
 		}
 
 		p.directUploader, err = NewDirectUploaderStage(directConfig, p.chunkChan, p.resultChan)
@@ -1305,8 +1317,11 @@ func (p *Pipeline) savePartialManifest(ctx context.Context) error {
 
 	builder := p.manifestBuilder.(*manifest.Builder)
 
-	// Skip if no chunks yet
-	if builder.ChunkCount() == 0 {
+	// Skip if nothing is stored yet: no chunk and no direct-mode file. A direct
+	// upload stores files without chunks, so checking chunks alone meant its
+	// partial manifest was never written, and its resume sent every file again
+	// (#1318).
+	if builder.ChunkCount() == 0 && builder.StoredFileCount() == 0 {
 		return nil
 	}
 

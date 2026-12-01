@@ -195,6 +195,13 @@ type DirectUploaderConfig struct {
 	TierSelector *StorageTierSelector
 	// TagChunks writes each object with the lifecycle tag (PipelineConfig.TagChunks, #1077).
 	TagChunks bool
+	// Stored, on a resumed upload, reports whether the interrupted run already
+	// stored file, unchanged, at key, so it is not sent again (#1318). Nil
+	// sends every file.
+	Stored func(ctx context.Context, file chunking.File, key string) (bool, error)
+	// OnFileStored, when set, is called after each file is stored, so the
+	// first resume-state save happens once the first file lands (#1244, #1318).
+	OnFileStored func()
 }
 
 // DirectUploaderStage uploads files directly to S3 without archiving or compression
@@ -212,6 +219,7 @@ type DirectUploaderStage struct {
 	// Atomic counters
 	jobsProcessed  int64
 	filesProcessed int64
+	filesSkipped   int64 // stored by the interrupted run this one resumes (#1318)
 	bytesProcessed int64
 
 	// Worker pool
@@ -401,6 +409,20 @@ func (s *DirectUploaderStage) uploadFile(ctx context.Context, file chunking.File
 	// Build S3 key
 	s3Key := s.buildS3Key(file.Path)
 
+	// #1318: a resumed upload doesn't send a file the interrupted run stored.
+	// Its manifest entry, carried over from the partial manifest, stays as it
+	// was recorded.
+	if s.config.Stored != nil {
+		stored, err := s.config.Stored(ctx, file, s3Key)
+		if err != nil {
+			return err
+		}
+		if stored {
+			atomic.AddInt64(&s.filesSkipped, 1)
+			return nil
+		}
+	}
+
 	// Open the file through a root anchored at the source dir so a path swapped
 	// to a symlink after scanning can't redirect the read outside the tree
 	// (CSH-SEC-001).
@@ -437,6 +459,9 @@ func (s *DirectUploaderStage) uploadFile(ctx context.Context, file chunking.File
 				s.config.ManifestBuilder.SetFileContentHash(file.Path, sent.contentHash)
 			}
 			s.config.ManifestBuilder.SetFileMode(file.Path, sent.mode) // #1241
+		}
+		if s.config.OnFileStored != nil {
+			s.config.OnFileStored()
 		}
 
 		// Success
@@ -668,6 +693,7 @@ func (s *DirectUploaderStage) Stats() StageStats {
 	// Add custom metadata
 	stats.Metadata = map[string]interface{}{
 		"files_uploaded":  atomic.LoadInt64(&s.filesProcessed),
+		"files_skipped":   atomic.LoadInt64(&s.filesSkipped),
 		"worker_count":    s.pool.GetWorkerCount(),
 		"throughput_mbps": float64(s.pool.GetThroughput()) / (1024 * 1024),
 	}
@@ -678,6 +704,12 @@ func (s *DirectUploaderStage) Stats() StageStats {
 // GetUploadedFiles returns total files uploaded
 func (s *DirectUploaderStage) GetUploadedFiles() int64 {
 	return atomic.LoadInt64(&s.filesProcessed)
+}
+
+// GetSkippedFiles returns how many files a resumed upload didn't send because
+// the interrupted run had stored them (#1318).
+func (s *DirectUploaderStage) GetSkippedFiles() int64 {
+	return atomic.LoadInt64(&s.filesSkipped)
 }
 
 // GetUploadedBytes returns total bytes uploaded

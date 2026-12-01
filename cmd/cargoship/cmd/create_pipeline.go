@@ -85,7 +85,7 @@ is set, worker counts are sized from the first directory. --resume and
 	// Resume capability flags (Issue #157)
 	cmd.Flags().Bool("resume", false, "Resume a previous incomplete upload")
 	cmd.Flags().String("upload-id", "", "Upload ID to resume (auto-detect if not specified)")
-	cmd.Flags().Bool("skip-existing", false, "On resume, also require a skipped chunk's stored object to still exist in S3 at its recorded size (HeadObject check)")
+	cmd.Flags().Bool("skip-existing", false, "On resume, also require a skipped chunk's (or direct-mode file's) stored object to still exist in S3 at its recorded size (HeadObject check)")
 
 	// Cleanup flags (Issue #158)
 	cmd.Flags().Bool("cleanup-on-failure", true, "Automatically delete partial uploads on error")
