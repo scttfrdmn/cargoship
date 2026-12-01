@@ -23,6 +23,11 @@ before it can be read.
 --quick checks less than the default: the manifest's version, metadata and
 shard counts only.
 
+A direct upload stores each file as its own object, with no chunks or shards.
+Its manifest records each file's SHA-256 checksum. The default check reports
+how many files have one, and --deep downloads each file's object and checks it
+against it.
+
 For a version written by sync, verify validates each version of the chain, and
 --deep verifies the merged dataset that version restores.
 

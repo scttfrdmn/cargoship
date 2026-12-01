@@ -28,7 +28,10 @@ cargoship estimate ./my-data --show-comparison
 
 This compares a "naive" upload (one S3 object per file) with CargoShip's
 `tar.zst` chunks, assuming about 100 files per chunk. Both sides use the
-uncompressed size. For datasets with many small files, the difference in
+uncompressed size. A small tree that `upload` would store as a
+[direct upload](/intro/how-it-works#small-uploads-direct-mode), one object per
+file, is priced that way: no savings, plus what `--direct-upload=false` would
+cost. For datasets with many small files, the difference in
 **request costs** alone is often dramatic: thousands of PUT requests collapse
 into a handful of chunk uploads.
 

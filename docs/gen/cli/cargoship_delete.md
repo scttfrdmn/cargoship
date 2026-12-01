@@ -8,9 +8,11 @@ Delete a complete CargoShip upload including all chunks, shards, and manifest.
 
 The delete command removes an entire upload from S3:
 1. Downloads manifest to identify all S3 objects
-2. Deletes all chunk archives across all shards
-3. Deletes the manifest file
-4. Shows summary of deleted objects and saved costs
+2. Lists them, so it counts and deletes only the objects that exist
+3. Deletes its data objects: the chunk archives across all shards, or a
+   direct upload's one object per file
+4. Deletes the manifest file
+5. Shows summary of deleted objects and the space freed
 
 WARNING: This operation is IRREVERSIBLE. All data will be permanently deleted.
 

@@ -55,18 +55,17 @@ cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4
    Upload ID:        20260721-a1b2c3d4
    Total Files:      4 files
    Total Size:       37 B
-   Total Shards:     4
-   Total Chunks:     0
-
-⚠️  Warnings: 5
-   💡 Use --verbose to see detailed warnings
+   Storage:          direct (one object per file)
+   Checksums:        sha256 for 4 of 4 files
 
 ✅ Manifest is consistent and describes 4 files
-   💡 Run with --deep to download the stored data and check it against the manifest's checksums
+   💡 Run with --deep to download each file's object and check it against its sha256 checksum
 ```
 
 That run was against a small [direct upload](/intro/how-it-works#small-uploads-direct-mode),
-which has no chunks. `Manifest form` says which manifest was read: a plaintext
+which has no chunks or shards: each file is its own object, with its own
+checksum, and `Checksums` says how many files have one. A chunked upload's
+summary shows `Total Shards` and `Total Chunks` instead. `Manifest form` says which manifest was read: a plaintext
 manifest isn't signed, so `verify` (even `--deep`) proves the data matches *that*
 manifest, not that the manifest is the one written at upload. An
 `--encrypt-manifest` manifest is authenticated by its KMS key.

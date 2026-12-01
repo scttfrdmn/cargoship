@@ -13,6 +13,10 @@ The info command downloads only the upload's manifest, none of its data, and dis
 - Compression settings (algorithm, level, ratio achieved)
 - Storage location (bucket, prefix, region)
 
+A direct upload stores each file as its own object, not compressed, so for one
+info shows the stored size and object count in place of the compression and
+shard statistics.
+
 This is useful for:
 - Inspecting upload metadata before downloading
 - Verifying upload completed successfully

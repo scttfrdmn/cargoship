@@ -31,9 +31,12 @@ Examples:
 JSON output (--json):
   stdout is one JSON object; the progress line goes to stderr. Fields:
   upload_id, bucket, prefix, created_at, completed_at (once complete),
-  total_files, total_bytes, compressed_bytes, chunks and shards (the whole
-  upload), pattern (with --pattern), and files: the listed files, each with
-  path, size, mod_time, chunk_id, shard_id and s3_key.
+  total_files, total_bytes, compressed_bytes, direct, stored_bytes, chunks
+  and shards (the whole upload), pattern (with --pattern), and files: the
+  listed files, each with path, size, mod_time, chunk_id, shard_id and s3_key.
+  direct is true for an upload that stores each file as its own object, not
+  compressed; its stored_bytes is the files' size, and a chunked upload's is
+  compressed_bytes.
 
 
 ```

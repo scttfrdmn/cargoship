@@ -263,8 +263,14 @@ Examples:
 					})
 				}
 				fmt.Printf("\n📊 Dry-run summary:\n")
-				fmt.Printf("   Chunks:            %d\n", len(chunkKeys))
-				fmt.Printf("   Data (compressed): %s\n", humanize.Bytes(uint64(totalBytes)))
+				if m.IsDirectUpload() {
+					// #1310: the keys are the files' own objects, stored as they are.
+					fmt.Printf("   Objects:           %d\n", len(chunkKeys))
+					fmt.Printf("   Data (stored):     %s\n", humanize.Bytes(uint64(totalBytes)))
+				} else {
+					fmt.Printf("   Chunks:            %d\n", len(chunkKeys))
+					fmt.Printf("   Data (compressed): %s\n", humanize.Bytes(uint64(totalBytes)))
+				}
 				if report.EstimatedCostUSD > 0 {
 					fmt.Printf("   Retrieval cost:    $%.4f USD (%s tier)\n", report.EstimatedCostUSD, restoreTier)
 				}
@@ -381,7 +387,7 @@ Examples:
 				fmt.Printf("   Files failed:      %d\n", stats.Failed)
 			}
 			fmt.Printf("   Data written:      %s\n", humanize.Bytes(uint64(stats.Bytes)))
-			fmt.Printf("   Chunks downloaded: %d\n", stats.ChunksDownloaded)
+			fmt.Print(downloadedLine(m, stats.ChunksDownloaded)) // #1310
 			if report.EstimatedCostUSD > 0 {
 				fmt.Printf("   Retrieval cost:    $%.4f USD\n", report.EstimatedCostUSD)
 			}
@@ -499,10 +505,21 @@ func loadEffectiveManifestTo(ctx context.Context, w io.Writer, s3Client *s3.Clie
 	}
 	if chained {
 		_, _ = fmt.Fprintf(w, "🔗 Resolved incremental version chain: %d files across the full dataset\n\n", m.TotalFiles)
+	} else if m.IsDirectUpload() {
+		_, _ = fmt.Fprintf(w, "✅ Manifest loaded: %d files, %s\n\n", m.TotalFiles, manifest.DirectStorageLabel) // #1310
 	} else {
 		_, _ = fmt.Fprintf(w, "✅ Manifest loaded: %d files, %d chunks\n\n", m.TotalFiles, m.TotalChunks)
 	}
 	return m, nil
+}
+
+// downloadedLine is a restore summary's count of the objects it fetched:
+// chunks, or for a direct upload the files' own objects (#1310).
+func downloadedLine(m *manifest.Manifest, n int64) string {
+	if m.IsDirectUpload() {
+		return fmt.Sprintf("   Objects downloaded: %d\n", n)
+	}
+	return fmt.Sprintf("   Chunks downloaded: %d\n", n)
 }
 
 // chunkRestorer returns the Glacier restorer for the chunks se restores. It

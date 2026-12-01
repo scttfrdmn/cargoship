@@ -52,7 +52,8 @@ cargoship info s3://my-bucket/archives/uploads/20260721-a1b2c3d4
 (Abridged; `info` also prints compression settings and storage-efficiency
 figures.) `Manifest Form` says whether the manifest was plaintext or envelope
 encrypted. A [direct upload](/intro/how-it-works#small-uploads-direct-mode) shows
-0 chunks.
+`Storage: direct (one object per file)` and its stored size and object count
+instead of the compression and shard figures.
 
 You can address the upload with an S3 URL (shown above) or with flags for
 backward compatibility:

@@ -312,7 +312,7 @@ The job must be in 'ready' status (run 'restore jobs check' first if unsure).`,
 				fmt.Printf("   Files failed:      %d\n", stats.Failed)
 			}
 			fmt.Printf("   Data written:      %s\n", humanize.Bytes(uint64(stats.Bytes)))
-			fmt.Printf("   Chunks downloaded: %d\n", stats.ChunksDownloaded)
+			fmt.Print(downloadedLine(m, stats.ChunksDownloaded)) // #1310
 			fmt.Printf("   Output directory:  %s\n", job.OutputDir)
 			return restoreOutcomeError(stats)
 		},

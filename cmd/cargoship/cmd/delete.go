@@ -42,9 +42,11 @@ func NewDeleteCmd() *cobra.Command {
 
 The delete command removes an entire upload from S3:
 1. Downloads manifest to identify all S3 objects
-2. Deletes all chunk archives across all shards
-3. Deletes the manifest file
-4. Shows summary of deleted objects and saved costs
+2. Lists them, so it counts and deletes only the objects that exist
+3. Deletes its data objects: the chunk archives across all shards, or a
+   direct upload's one object per file
+4. Deletes the manifest file
+5. Shows summary of deleted objects and the space freed
 
 WARNING: This operation is IRREVERSIBLE. All data will be permanently deleted.
 
@@ -126,18 +128,32 @@ Examples:
 			// at the normalized location and where a writer before #1012 put it.
 			// Building "<prefix>/uploads/<id>/…" by hand named only the legacy
 			// "/uploads/…" at a bucket root, so delete removed a root upload's
-			// data and left its manifest. Deleting a key that doesn't exist is a
-			// harmless no-op.
+			// data and left its manifest. Only the keys that exist are counted
+			// and deleted (#1310).
 			manifestKeys := manifest.ManifestObjectKeys(prefix, uploadID)
 			keysToDelete := append(append([]string(nil), dataKeys...), manifestKeys...)
 
 			// #592/#919/#1022: refuse a delete that would strand another upload.
-			// The same check runs again just before deleting (#1025).
+			// The same check runs again just before deleting (#1025). It is
+			// given every key the upload may have, so it guards them all.
 			guard, err := checkDeleteGuard(ctx, s3Client, kmsClient, bucket, prefix, m, keysToDelete)
 			if err != nil {
 				return err
 			}
 			guard.report(m.UploadID, overrides)
+
+			// #1310: count, list and delete the objects that exist. Most of the
+			// keys above are names the upload may have used (the manifest's
+			// other forms, the pre-#1012 locations), and counting them all
+			// reported "9 S3 objects" for a direct upload that holds 2.
+			present, err := existingObjects(ctx, s3Client, bucket, prefix, keysToDelete)
+			if err != nil {
+				return fmt.Errorf("unable to list the objects of upload %s, so nothing was deleted: %w", m.UploadID, err)
+			}
+			gone := missingDataObjects(m, prefix, present)
+			dataKeys, manifestKeys = present.only(dataKeys), present.only(manifestKeys)
+			objectKeys := append(append([]string(nil), dataKeys...), manifestKeys...)
+			storedSize := present.total(objectKeys)
 
 			if relocated {
 				fmt.Printf("\n⚠️  Upload %s's manifest records prefix %q, but it was read from %q: it was copied or moved here.\n"+
@@ -145,20 +161,27 @@ Examples:
 					m.UploadID, m.Prefix, prefix, prefix, m.Prefix)
 			}
 
-			// Calculate total size
-			var totalCompressedSize int64
-			for _, shard := range m.Shards {
-				totalCompressedSize += shard.CompressedSize
-			}
-
 			// Show what will be deleted
 			fmt.Printf("\n⚠️  Will delete upload: %s\n", m.UploadID)
 			fmt.Printf("   Files:            %s files\n", humanize.Comma(m.TotalFiles))
-			fmt.Printf("   Size:             %s (uncompressed)\n", humanize.Bytes(uint64(m.TotalBytes)))
-			fmt.Printf("   Compressed:       %s\n", humanize.Bytes(uint64(totalCompressedSize)))
-			fmt.Printf("   Shards:           %d shards\n", m.ShardCount)
-			fmt.Printf("   Chunks:           %d chunks\n", m.TotalChunks)
-			fmt.Printf("   S3 Objects:       %d objects\n", len(keysToDelete))
+			if m.IsDirectUpload() {
+				// #1310: no compressed size, shards or chunks to report.
+				fmt.Printf("   Size:             %s\n", humanize.Bytes(uint64(m.TotalBytes)))
+				fmt.Printf("   Storage:          %s\n", manifest.DirectStorageLabel)
+			} else {
+				var totalCompressedSize int64
+				for _, shard := range m.Shards {
+					totalCompressedSize += shard.CompressedSize
+				}
+				fmt.Printf("   Size:             %s (uncompressed)\n", humanize.Bytes(uint64(m.TotalBytes)))
+				fmt.Printf("   Compressed:       %s\n", humanize.Bytes(uint64(totalCompressedSize)))
+				fmt.Printf("   Shards:           %d shards\n", m.ShardCount)
+				fmt.Printf("   Chunks:           %d chunks\n", m.TotalChunks)
+			}
+			fmt.Printf("   S3 Objects:       %d objects (%s)\n", len(objectKeys), humanize.Bytes(uint64(storedSize)))
+			if gone > 0 {
+				fmt.Printf("   Already gone:     %d data object(s) the manifest names are not in S3\n", gone)
+			}
 			fmt.Printf("   Created:          %s (%s)\n", // #1254: humanize.Time says "ago"
 				m.CreatedAt.Format(time.RFC3339),
 				humanize.Time(m.CreatedAt))
@@ -167,15 +190,15 @@ Examples:
 			// Dry run - just show what would be deleted
 			if dryRun {
 				fmt.Println("🔍 Dry run - would delete:")
-				for i, key := range keysToDelete {
+				for i, key := range objectKeys {
 					if i < 10 {
 						fmt.Printf("   - s3://%s/%s\n", bucket, key)
 					} else if i == 10 {
-						fmt.Printf("   ... and %d more objects\n", len(keysToDelete)-10)
+						fmt.Printf("   ... and %d more objects\n", len(objectKeys)-10)
 						break
 					}
 				}
-				fmt.Printf("\nTotal: %d S3 objects\n", len(keysToDelete))
+				fmt.Printf("\nTotal: %d S3 objects\n", len(objectKeys))
 				if err := guard.refusal(m.UploadID, overrides); err != nil {
 					fmt.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
 				}
@@ -199,8 +222,8 @@ Examples:
 			// Confirmation prompt (unless --yes)
 			if !yes {
 				fmt.Printf("⚠️  WARNING: This will permanently delete %d S3 objects (%s)\n",
-					len(keysToDelete),
-					humanize.Bytes(uint64(totalCompressedSize)))
+					len(objectKeys),
+					humanize.Bytes(uint64(storedSize)))
 				fmt.Printf("   Type 'yes' to confirm deletion: ")
 
 				reader := bufio.NewReader(os.Stdin)
@@ -233,22 +256,24 @@ Examples:
 			// refused used to end in "Deletion complete!" and exit 0. The
 			// manifest goes only once every data object is gone, so a re-run
 			// can still find what is left.
-			fmt.Printf("\n🗑️  Deleting %d objects...\n", len(keysToDelete))
+			fmt.Printf("\n🗑️  Deleting %d objects...\n", len(objectKeys))
 			startTime := time.Now()
 
-			progress := func(done int) { fmt.Printf("   Deleted %d/%d objects...\n", done, len(keysToDelete)) }
+			progress := func(done int) { fmt.Printf("   Deleted %d/%d objects...\n", done, len(objectKeys)) }
 			deletedCount, failed, err := deleteKeyBatches(ctx, s3Client, bucket, dataKeys, 0, progress)
 			if err != nil {
-				return fmt.Errorf("deletion incomplete: %d of %d objects deleted, the manifest was kept: %w", deletedCount, len(keysToDelete), err)
+				return fmt.Errorf("deletion incomplete: %d of %d objects deleted, the manifest was kept: %w", deletedCount, len(objectKeys), err)
 			}
+			attempted := dataKeys
 			manifestKept := len(failed) > 0
 			if !manifestKept {
 				n, mfailed, err := deleteKeyBatches(ctx, s3Client, bucket, manifestKeys, deletedCount, progress)
 				deletedCount += n
 				if err != nil {
-					return fmt.Errorf("deletion incomplete: %d of %d objects deleted: %w", deletedCount, len(keysToDelete), err)
+					return fmt.Errorf("deletion incomplete: %d of %d objects deleted: %w", deletedCount, len(objectKeys), err)
 				}
 				failed = append(failed, mfailed...)
+				attempted = objectKeys
 			}
 
 			duration := time.Since(startTime)
@@ -266,7 +291,7 @@ Examples:
 				fmt.Printf("\n✅ Deletion complete!\n")
 			}
 			fmt.Printf("   Objects deleted:  %d objects\n", deletedCount)
-			fmt.Printf("   Space freed:      %s\n", humanize.Bytes(uint64(totalCompressedSize)))
+			fmt.Printf("   Space freed:      %s\n", humanize.Bytes(uint64(present.total(attempted)-present.total(failedKeys(failed)))))
 			fmt.Printf("   Duration:         %s\n", duration.Round(time.Millisecond))
 			fmt.Printf("   Upload ID:        %s\n", uploadID)
 
@@ -274,7 +299,7 @@ Examples:
 				if manifestKept {
 					fmt.Printf("   The manifest was kept, so re-running this delete retries the rest.\n")
 				}
-				return fmt.Errorf("deletion incomplete: %d of %d object(s) of upload %s could not be deleted", len(failed), len(keysToDelete), uploadID)
+				return fmt.Errorf("deletion incomplete: %d of %d object(s) of upload %s could not be deleted", len(failed), len(objectKeys), uploadID)
 			}
 			return nil
 		},
@@ -351,36 +376,170 @@ type s3DeleteObjectsAPI interface {
 // root with the same key. Resolving them against the prefix recorded in the
 // manifest made a delete of a copy at a new prefix remove the ORIGINAL's objects.
 func uploadObjectKeys(m *manifest.Manifest, readPrefix string) []string {
-	seen := make(map[string]bool)
 	var keys []string
-	add := func(k string) {
-		if k == "" {
-			return
+	for _, g := range uploadObjectKeyGroups(m, readPrefix) {
+		keys = append(keys, g...)
+	}
+	return keys
+}
+
+// uploadObjectKeyGroups is uploadObjectKeys with each data object's keys
+// grouped: its key, then the other key it may be stored at (#1117). A key
+// appears in one group only.
+func uploadObjectKeyGroups(m *manifest.Manifest, readPrefix string) [][]string {
+	seen := make(map[string]bool)
+	var groups [][]string
+	add := func(g []string, k string) []string {
+		if k == "" || seen[k] {
+			return g
 		}
-		k = manifest.ResolveObjectKeyAt(m.Prefix, readPrefix, m.Bucket, k)
-		if !seen[k] {
-			seen[k] = true
-			keys = append(keys, k)
-		}
+		seen[k] = true
+		return append(g, k)
 	}
 	if len(m.Chunks) == 0 {
 		for i := range m.Files {
-			add(m.Files[i].S3Key)
+			if g := add(nil, resolveAt(m, readPrefix, m.Files[i].S3Key)); g != nil {
+				groups = append(groups, g)
+			}
 		}
-		return keys
+		return groups
 	}
 	for i := range m.Chunks {
-		add(m.Chunks[i].S3Key)
+		key := resolveAt(m, readPrefix, m.Chunks[i].S3Key)
+		g := add(nil, key)
 		// #1117: a pre-#1012 sync to "s3://b/p/" stored the chunks at
 		// "p//uploads/…", where restore also reads them (#1113). Delete that
 		// form too, or the chunks are left behind, unreferenced and billed.
-		// Deleting a key that doesn't exist is a no-op.
-		if legacy, ok := manifest.LegacySlashedKey(readPrefix, manifest.ResolveObjectKeyAt(m.Prefix, readPrefix, m.Bucket, m.Chunks[i].S3Key)); ok && !seen[legacy] {
-			seen[legacy] = true
-			keys = append(keys, legacy)
+		if legacy, ok := manifest.LegacySlashedKey(readPrefix, key); ok && key != "" {
+			g = add(g, legacy)
+		}
+		if g != nil {
+			groups = append(groups, g)
 		}
 	}
+	return groups
+}
+
+// resolveAt resolves an entry's object key where the manifest was read from;
+// an empty key stays empty.
+func resolveAt(m *manifest.Manifest, readPrefix, key string) string {
+	if key == "" {
+		return ""
+	}
+	return manifest.ResolveObjectKeyAt(m.Prefix, readPrefix, m.Bucket, key)
+}
+
+// missingDataObjects counts the data objects of m that are at none of their
+// keys (#1310): the manifest names them, but they are already gone.
+func missingDataObjects(m *manifest.Manifest, readPrefix string, present existingSet) int {
+	n := 0
+	for _, g := range uploadObjectKeyGroups(m, readPrefix) {
+		if len(present.only(g)) == 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// existingSet maps the key of each object that exists to its size.
+type existingSet map[string]int64
+
+// only returns the keys that exist, in order.
+func (s existingSet) only(keys []string) []string {
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if _, ok := s[k]; ok {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// total returns the size of the keys that exist.
+func (s existingSet) total(keys []string) int64 {
+	var n int64
+	for _, k := range keys {
+		n += s[k]
+	}
+	return n
+}
+
+// failedKeys returns the keys of the per-key errors S3 reported.
+func failedKeys(failed []types.Error) []string {
+	keys := make([]string, 0, len(failed))
+	for _, e := range failed {
+		keys = append(keys, aws.ToString(e.Key))
+	}
 	return keys
+}
+
+// s3ListObjectsAPI is the ListObjectsV2 call; *s3.Client satisfies it.
+type s3ListObjectsAPI interface {
+	ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, optFns ...func(*s3.Options)) (*s3.ListObjectsV2Output, error)
+}
+
+// existingObjects returns which of keys exist in bucket, with their sizes
+// (#1310). A key inside an upload under prefix (<prefix>/uploads/<id>/, or the
+// legacy form) is looked for in one LIST of that upload's objects, so an
+// upload's keys cost a LIST request per 1,000 objects, not a request each. Any
+// other key is looked for by a LIST with the key as its prefix. Listing needs
+// s3:ListBucket, as delete's guard already does; a HEAD of a missing key
+// without it returns 403, not 404.
+func existingObjects(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, keys []string) (existingSet, error) {
+	want := make(map[string]bool, len(keys))
+	roots := make(map[string]bool)
+	var rootOrder, loose []string
+	for _, k := range keys {
+		if want[k] {
+			continue
+		}
+		want[k] = true
+		root, ok := uploadRootOf(prefix, k)
+		switch {
+		case !ok:
+			loose = append(loose, k)
+		case !roots[root]:
+			roots[root] = true
+			rootOrder = append(rootOrder, root)
+		}
+	}
+	found := make(existingSet)
+	for _, root := range rootOrder {
+		p := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
+		for p.HasMorePages() {
+			page, err := p.NextPage(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
+			}
+			for _, o := range page.Contents {
+				if k := aws.ToString(o.Key); want[k] {
+					found[k] = aws.ToInt64(o.Size)
+				}
+			}
+		}
+	}
+	for _, k := range loose {
+		// The key itself sorts first among the keys it prefixes.
+		out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(k), MaxKeys: aws.Int32(1)})
+		if err != nil {
+			return nil, fmt.Errorf("list s3://%s/%s: %w", bucket, k, err)
+		}
+		if len(out.Contents) > 0 && aws.ToString(out.Contents[0].Key) == k {
+			found[k] = aws.ToInt64(out.Contents[0].Size)
+		}
+	}
+	return found, nil
+}
+
+// uploadRootOf returns the key prefix of the upload under prefix that key is
+// in, "<uploads prefix><id>/", current or legacy (manifest.UploadsPrefixes).
+func uploadRootOf(prefix, key string) (string, bool) {
+	for _, lp := range manifest.UploadsPrefixes(prefix) {
+		if id, _, ok := manifest.UploadIDFromKey(lp, key); ok {
+			return lp + id + "/", true
+		}
+	}
+	return "", false
 }
 
 // deleteGuard is what the checks before a delete found among the uploads under

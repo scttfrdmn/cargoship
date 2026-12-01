@@ -1069,7 +1069,13 @@ Examples:
 				fmt.Printf("📊 Summary:\n")
 				fmt.Printf("   Files Uploaded:    %d\n", result.TotalFiles)
 				fmt.Printf("   Total Size:        %.2f GB\n", float64(result.TotalBytes)/(1024*1024*1024))
-				fmt.Printf("   Shards Created:    %d\n", shardCount)
+				if pipe.UsedDirectUpload() {
+					// #1310: no shards or chunks were made; each file is an object.
+					fmt.Printf("   Storage:           %s\n", manifest.DirectStorageLabel)
+					fmt.Printf("   Objects Stored:    %d\n", directObjectsStored(pipe.GetManifest(), result))
+				} else {
+					fmt.Printf("   Shards Created:    %d\n", shardCount)
+				}
 				fmt.Printf("   Duration:          %v\n", result.TotalTime)
 				fmt.Printf("   Average Throughput: %.2f MB/s\n\n", float64(result.TotalBytes)/(1024*1024)/result.TotalTime.Seconds())
 				fmt.Printf("📍 Location:\n")
@@ -1633,4 +1639,13 @@ func uploadNextSteps(bucket, prefix, uploadID string) []uploadNextStep {
 		{label: "View info:", command: "cargoship info " + u},
 		{label: "List files:", command: "cargoship list " + u},
 	}
+}
+
+// directObjectsStored is how many objects a direct upload stored, one per
+// file (#1310): counted from its manifest, else the run's file count.
+func directObjectsStored(m *manifest.Manifest, result *pipeline.Result) int64 {
+	if n, _ := m.DirectObjects(); n > 0 {
+		return int64(n)
+	}
+	return result.TotalFiles
 }

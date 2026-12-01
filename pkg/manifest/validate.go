@@ -184,8 +184,9 @@ func (v *Validator) validateShardConsistency(result *ValidationResult) {
 			valid = false
 		}
 
-		// Check shard has chunks
-		if shard.ChunkCount <= 0 {
+		// Check shard has chunks. A direct upload stores no chunks, so its
+		// shards are empty by design (#1310).
+		if shard.ChunkCount <= 0 && !v.manifest.IsDirectUpload() {
 			result.AddWarning(fmt.Sprintf("shard[%d].chunk_count", i),
 				">0",
 				fmt.Sprintf("%d", shard.ChunkCount),
@@ -416,14 +417,25 @@ func (v *Validator) validateChecksums(result *ValidationResult) {
 	}
 
 	// Report checksum coverage
-	if checksumCount == 0 {
+	direct := v.manifest.IsDirectUpload()
+	switch {
+	case checksumCount == 0:
 		result.AddWarning("file_checksums",
 			fmt.Sprintf("%d checksums", len(v.manifest.Files)),
 			"0 checksums",
 			"No file checksums present (integrity verification unavailable)")
+	case direct && checksumCount < len(v.manifest.Files):
+		// #1310: a direct upload's file checksums are its only ones, so a
+		// file without one can't be checked.
+		missing := len(v.manifest.Files) - checksumCount
+		result.AddWarning("file_checksums",
+			fmt.Sprintf("%d checksums", len(v.manifest.Files)),
+			fmt.Sprintf("%d checksums", checksumCount),
+			fmt.Sprintf("%d of %d files have no checksum, so verify --deep can't check their objects", missing, len(v.manifest.Files)))
 	}
 
-	if chunkChecksumCount == 0 {
+	// #1310: a direct upload has no chunks, so no chunk checksums to miss.
+	if chunkChecksumCount == 0 && !direct {
 		result.AddWarning("chunk_checksums",
 			fmt.Sprintf("%d checksums", len(v.manifest.Chunks)),
 			"0 checksums",

@@ -42,11 +42,12 @@ func corruptObjectsContaining(t *testing.T, bucket, sub string) int {
 	return n
 }
 
-// dryRunDataLine returns the dry run's "Data (compressed)" line.
+// dryRunDataLine returns the dry run's data total: "Data (compressed)" for
+// chunks, "Data (stored)" for a direct upload's files (#1310).
 func dryRunDataLine(t *testing.T, out string) string {
 	t.Helper()
 	for _, line := range strings.Split(out, "\n") {
-		if strings.Contains(line, "Data (compressed):") {
+		if strings.Contains(line, "Data (compressed):") || strings.Contains(line, "Data (stored):") {
 			return strings.TrimSpace(line)
 		}
 	}
