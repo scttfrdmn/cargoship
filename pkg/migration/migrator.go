@@ -28,6 +28,12 @@ type MigratorConfig struct {
 
 	// ProgressCallback is called with progress updates (optional)
 	ProgressCallback func(ProgressUpdate)
+
+	// BeforeUpload, if set, is called once the archive is extracted, with the
+	// bytes of the regular files it holds, before anything is written to the
+	// destination. An error refuses the migration: nothing is uploaded, and
+	// Migrate returns the error wrapped. The CLI's budget gate uses it (#1249).
+	BeforeUpload func(ctx context.Context, extractedBytes int64) error
 }
 
 // NewMigrator creates a new migrator instance
@@ -104,6 +110,14 @@ func (m *Migrator) Migrate(ctx context.Context, req *MigrateRequest) (*MigrateRe
 			}
 		}
 	}()
+
+	// #1249: the caller's pre-write check (the budget gate), now that the
+	// size to store is known and before any of it is written.
+	if m.config != nil && m.config.BeforeUpload != nil {
+		if err := m.config.BeforeUpload(ctx, extractStats.BytesExtracted); err != nil {
+			return nil, fmt.Errorf("refused before upload: %w", err)
+		}
+	}
 
 	// Phase 4: Re-upload via Pipeline
 	m.sendProgress(ProgressUpdate{

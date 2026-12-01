@@ -43,7 +43,9 @@ cargoship migrate SOURCE_ARCHIVE DESTINATION [flags]
       --delete-original         Delete original archive after successful migration
       --dry-run                 Estimate migration without performing it
   -h, --help                    help for migrate
+      --ignore-budget           Skip the pre-upload budget/volume cap check, including the refusal when the budget store can't be loaded (#1249, #1078)
       --keep-temp               Keep temporary files after migration
+      --project string          Project ID the migration's volume and cost count against ('cargoship budget set <project>'); empty = the global ceiling only
       --quiet                   Disable progress display
   -r, --region string           AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
       --shard-count int         Number of shards for CargoHold (1-100) (default 8)
