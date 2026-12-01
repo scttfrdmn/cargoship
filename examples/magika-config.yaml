@@ -37,8 +37,8 @@ magika:
   # Caches detection results to avoid re-running Magika on same files
   enable_cache: true
 
-  # Use MIME type output instead of content type label (default: false)
-  # Note: When using --json mode, MIME type is always included
+  # Also record Magika's MIME type ("magika_mime") in file metadata, beside
+  # the content type label (default: false). Compression uses the label.
   use_mime_type: false
 
   # Include confidence scores in metadata (default: false)
