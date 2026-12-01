@@ -364,22 +364,23 @@ func newRestoreJobsCleanCmd() *cobra.Command {
 
 // jobUploadLocation returns where a job's upload lives: the location the
 // restore resolved (#917), or, for a job saved before that, the one parsed from
-// its S3 URL.
+// its S3 URL by the rule restore uses (#1238).
 func jobUploadLocation(job *restore.Job) (bucket, prefix, uploadID string, err error) {
-	bucket, urlPrefix, err := parseS3URL(job.S3URL)
-	if err != nil {
-		return "", "", "", fmt.Errorf("invalid S3 URL in job: %w", err)
+	if job.UploadID != "" {
+		// The URL may be a --dataset-id restore's s3://bucket/prefix.
+		if bucket, _, err = parseS3URL(job.S3URL); err != nil {
+			return "", "", "", fmt.Errorf("invalid S3 URL in job: %w", err)
+		}
+		prefix, uploadID = job.Prefix, job.UploadID
+	} else if bucket, prefix, uploadID, err = parseUploadURL(job.S3URL); err != nil {
+		// %v: a bad URL in a saved job is not a usage error of this command.
+		return "", "", "", fmt.Errorf("job %s: its S3 URL %q names no upload (%v); re-run the restore with the "+
+			"upload's s3://bucket/prefix/uploads/<id> URL", job.ID, job.S3URL, err)
 	}
 	if job.Bucket != "" {
 		bucket = job.Bucket
 	}
-	if job.UploadID != "" {
-		return bucket, job.Prefix, job.UploadID, nil
-	}
-	if idx := strings.Index(urlPrefix, "/uploads/"); idx != -1 {
-		return bucket, urlPrefix[:idx], urlPrefix[idx+9:], nil
-	}
-	return bucket, "", urlPrefix, nil
+	return bucket, prefix, uploadID, nil
 }
 
 // jobOutputDir is where a job's download writes: override if given, else the

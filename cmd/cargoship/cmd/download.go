@@ -71,11 +71,10 @@ Examples:
 				return fmt.Errorf("%w: --workers must be at least 1 (got %d)", ErrUsage, workers)
 			}
 
-			// Parse S3 URL
-			s3URL := args[0]
-			bucket, prefix, err := parseS3URL(s3URL)
+			// #1238: the upload's URL, parsed as info parses it.
+			bucket, actualPrefix, uploadID, err := parseUploadURL(args[0])
 			if err != nil {
-				return fmt.Errorf("invalid S3 URL: %w", err)
+				return err
 			}
 
 			// Get output directory (optional for dry-run)
@@ -98,19 +97,7 @@ Examples:
 			// Create KMS client for encrypted manifest support (Issue #163)
 			kmsClient := newKMSClient(cfg, s3Client, bucket)
 
-			// Step 1: Parse prefix to extract uploadID
-			// Expected format: {prefix}/uploads/{uploadID}
-			var actualPrefix, uploadID string
-			if idx := strings.Index(prefix, "/uploads/"); idx != -1 {
-				actualPrefix = prefix[:idx]
-				uploadID = prefix[idx+9:] // Skip "/uploads/"
-			} else {
-				// Fallback: assume entire prefix is the uploadID (backward compatibility)
-				actualPrefix = ""
-				uploadID = prefix
-			}
-
-			// Encrypted or plain, and for an incremental version the whole
+			// Step 1: Encrypted or plain, and for an incremental version the whole
 			// dataset rather than that version's delta (#975).
 			m, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID)
 			if err != nil {

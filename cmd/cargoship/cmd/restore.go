@@ -99,9 +99,11 @@ Examples:
 			s3URL := args[0]
 			outputDir := args[1]
 
-			bucket, prefix, err := parseS3URL(s3URL)
+			// #1238: an upload's URL, parsed as info parses it; with
+			// --dataset-id, the dataset's bucket and prefix.
+			bucket, prefix, uploadID, err := parseVersionedTarget(s3URL, datasetID)
 			if err != nil {
-				return fmt.Errorf("invalid S3 URL: %w", err)
+				return err
 			}
 			// #998: parse --tier before any AWS call; a typo was sent as Standard.
 			restoreTier, err := s3pkg.ParseRestoreTier(tier)
@@ -127,7 +129,6 @@ Examples:
 			// bucket/prefix (not a specific /uploads/<id>); resolve the requested
 			// version of the dataset to a concrete upload, then restore it via the
 			// existing path (chain-follow below still assembles the full dataset).
-			var actualPrefix, uploadID string
 			switch {
 			case datasetID != "":
 				if version > 0 && asOfStr != "" {
@@ -145,25 +146,16 @@ Examples:
 				if serr != nil {
 					return serr
 				}
-				actualPrefix, uploadID = prefix, sel.UploadID
+				uploadID = sel.UploadID
 				fmt.Printf("🎯 Dataset %s: restoring v%d (upload %s)\n", datasetID, sel.VersionOrdinal, uploadID)
-			default:
-				if version > 0 || asOfStr != "" {
-					return fmt.Errorf("--version/--as-of require --dataset-id")
-				}
-				// Parse upload ID from the prefix.
-				if idx := strings.Index(prefix, "/uploads/"); idx != -1 {
-					actualPrefix = prefix[:idx]
-					uploadID = prefix[idx+9:]
-				} else {
-					uploadID = prefix
-				}
+			case version > 0 || asOfStr != "":
+				return fmt.Errorf("--version/--as-of require --dataset-id")
 			}
 
 			// Load the manifest and, for an incremental sync, resolve the chain to
 			// the full effective dataset (#552). Shared with `browse` so the two
 			// can't diverge on chain handling.
-			m, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID)
+			m, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID)
 			if err != nil {
 				return err
 			}
@@ -174,7 +166,7 @@ Examples:
 			// replicated archive restores from where it actually is (#335, #1032).
 			se := manifest.NewSelectiveExtractor(m, s3Client, maxCacheBytes).
 				SetBucket(bucket).
-				SetPrefix(actualPrefix).
+				SetPrefix(prefix).
 				SetVerify(!noVerify).
 				SetFlatten(flatten).
 				SetExisting(existing.policy())
@@ -286,7 +278,7 @@ Examples:
 						if jobErr == nil {
 							// #917: the download repeats THIS restore: the resolved
 							// upload (a --dataset-id version) and its options.
-							job.Prefix, job.UploadID = actualPrefix, uploadID
+							job.Prefix, job.UploadID = prefix, uploadID
 							job.Flatten, job.NoVerify = flatten, noVerify
 							jobErr = jobStore.Save(job)
 						}
@@ -470,7 +462,7 @@ func resolveEffectiveManifest(ctx context.Context, s3Client *s3.Client, kmsClien
 
 // loadEffectiveManifest is resolveEffectiveManifest with progress output.
 func loadEffectiveManifest(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, actualPrefix, uploadID string) (*manifest.Manifest, error) {
-	fmt.Printf("📥 Loading manifest: s3://%s/%s/uploads/%s\n", bucket, actualPrefix, uploadID)
+	fmt.Printf("📥 Loading manifest: %s\n", uploadURL(bucket, actualPrefix, uploadID))
 	m, chained, err := resolveEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID)
 	if err != nil {
 		return nil, err

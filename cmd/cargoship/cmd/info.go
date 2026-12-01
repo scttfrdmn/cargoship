@@ -302,6 +302,32 @@ func resolveUploadTarget(args []string, bucket, prefix, uploadID *string) error 
 	return nil
 }
 
+// parseUploadURL resolves the S3_URL of a command that reads one upload
+// (restore, download, browse, shell, the dvc commands, and a restore job saved
+// before #917) by resolveUploadTarget, the rule info, list, delete and verify
+// use (#1238): s3://bucket/prefix/uploads/<id>, or s3://bucket/uploads/<id> for
+// an upload at a bucket root. Anything else, a bare upload ID included, is a
+// usage error. Those commands each had their own parse, which read
+// s3://bucket/prefix as the upload ID "prefix" and s3://bucket/uploads/<id> as
+// the upload ID "uploads/<id>", so both 404ed.
+func parseUploadURL(s3URL string) (bucket, prefix, uploadID string, err error) {
+	err = resolveUploadTarget([]string{s3URL}, &bucket, &prefix, &uploadID)
+	return bucket, prefix, uploadID, err
+}
+
+// parseVersionedTarget parses the S3_URL of restore or browse. With a
+// --dataset-id it is the dataset's s3://bucket/prefix, and the version picks
+// the upload; otherwise it is one upload's URL (parseUploadURL).
+func parseVersionedTarget(s3URL, datasetID string) (bucket, prefix, uploadID string, err error) {
+	if datasetID == "" {
+		return parseUploadURL(s3URL)
+	}
+	if bucket, prefix, err = parseS3URL(s3URL); err != nil {
+		return "", "", "", fmt.Errorf("%w: invalid S3 URL: %w", ErrUsage, err)
+	}
+	return bucket, prefix, "", nil
+}
+
 // uploadURL returns the s3://bucket/prefix/uploads/<id> URL that info, list,
 // verify and delete accept, without the empty segment a root prefix would add.
 func uploadURL(bucket, prefix, uploadID string) string {
