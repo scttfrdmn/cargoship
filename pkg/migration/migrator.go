@@ -33,7 +33,9 @@ type MigratorConfig struct {
 	// bytes of the regular files it holds, before anything is written to the
 	// destination. An error refuses the migration: nothing is uploaded, and
 	// Migrate returns the error wrapped. The CLI's budget gate uses it (#1249).
-	BeforeUpload func(ctx context.Context, extractedBytes int64) error
+	// objects is the data objects the upload will store: one per file when the
+	// pipeline will store them directly, else 0, not known (#1294).
+	BeforeUpload func(ctx context.Context, extractedBytes, objects int64) error
 }
 
 // NewMigrator creates a new migrator instance
@@ -114,7 +116,11 @@ func (m *Migrator) Migrate(ctx context.Context, req *MigrateRequest) (*MigrateRe
 	// #1249: the caller's pre-write check (the budget gate), now that the
 	// size to store is known and before any of it is written.
 	if m.config != nil && m.config.BeforeUpload != nil {
-		if err := m.config.BeforeUpload(ctx, extractStats.BytesExtracted); err != nil {
+		var objects int64
+		if direct, perr := pipeline.PlanDirectUpload(ctx, m.pipelineConfig(req, dest, tempDir), tempDir); perr == nil && direct {
+			objects = extractStats.FilesExtracted
+		}
+		if err := m.config.BeforeUpload(ctx, extractStats.BytesExtracted, objects); err != nil {
 			return nil, fmt.Errorf("refused before upload: %w", err)
 		}
 	}
@@ -137,6 +143,7 @@ func (m *Migrator) Migrate(ctx context.Context, req *MigrateRequest) (*MigrateRe
 	result.BytesUploaded = uploadResult.BytesUploaded
 	result.ShardsCreated = uploadResult.ShardsCreated
 	result.ChunksCreated = uploadResult.ChunksCreated
+	result.ObjectsStored = uploadResult.ObjectsStored
 	result.CompressionRatio = uploadResult.CompressionRatio
 	result.ManifestLocation = uploadResult.ManifestLocation
 
@@ -382,6 +389,7 @@ func (m *Migrator) uploadCargoHold(ctx context.Context, req *MigrateRequest, des
 		BytesUploaded:    result.TotalBytes, // Uncompressed bytes
 		ShardsCreated:    req.ShardCount,
 		ChunksCreated:    result.TotalChunks,
+		ObjectsStored:    result.StoredObjects(),
 		CompressionRatio: 0.0, // Not directly available from Result
 		ManifestLocation: fmt.Sprintf("s3://%s/%s", dest.Bucket,
 			manifest.UploadKey(dest.Key, result.UploadID, manifest.ManifestFileNameGZ)),
@@ -544,6 +552,7 @@ type uploadStats struct {
 	BytesUploaded    int64
 	ShardsCreated    int
 	ChunksCreated    int
+	ObjectsStored    int64 // pipeline.Result.StoredObjects (#1294)
 	CompressionRatio float64
 	ManifestLocation string
 	Manifest         *manifest.Manifest // the uploaded manifest, for verification (#911)

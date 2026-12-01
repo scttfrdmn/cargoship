@@ -246,11 +246,13 @@ func (m *Manager) persistLedger() {
 	}
 }
 
-// EstimateOperationCost estimates the cost of an operation before execution
-func (m *Manager) EstimateOperationCost(ctx context.Context, operation string, sizeGB float64, storageClass config.StorageClass, region string) (*CostEstimate, error) {
+// EstimateOperationCost estimates the cost of an operation before execution:
+// storing sizeGB as objects data objects, where 0 means the count isn't known
+// (EstimateArchivalCost then assumes about 100 MB per object).
+func (m *Manager) EstimateOperationCost(ctx context.Context, operation string, sizeGB float64, objects int64, storageClass config.StorageClass, region string) (*CostEstimate, error) {
 	switch operation {
 	case "upload", "archive":
-		return m.pricingMgr.EstimateArchivalCost(ctx, sizeGB, storageClass, region)
+		return m.pricingMgr.EstimateArchivalCost(ctx, sizeGB, objects, storageClass, region)
 	default:
 		return nil, fmt.Errorf("unsupported operation: %s", operation)
 	}
@@ -315,7 +317,7 @@ func (m *Manager) RecordOperationCost(ctx context.Context, operation string, fil
 	}
 
 	// ENFORCEMENT CHECK 2: Cost budget
-	estimate, err := m.pricingMgr.EstimateArchivalCost(ctx, sizeGB, storageClass, region)
+	estimate, err := m.pricingMgr.EstimateArchivalCost(ctx, sizeGB, 0, storageClass, region)
 	if err != nil {
 		m.logger.Warn("Failed to get cost estimate for budget enforcement", "error", err)
 		// Continue recording even if estimate fails (non-blocking)
@@ -343,7 +345,7 @@ func (m *Manager) RecordOperationCost(ctx context.Context, operation string, fil
 	}
 
 	// Both checks passed, record cost with reporter
-	err = m.reporter.RecordArchivalCost(ctx, fileName, sizeBytes, storageClass, region, jobID, projectID, tags)
+	err = m.reporter.RecordArchivalCost(ctx, fileName, sizeBytes, 0, storageClass, region, jobID, projectID, tags)
 	if err != nil {
 		return fmt.Errorf("failed to record cost: %w", err)
 	}
@@ -370,9 +372,11 @@ func (m *Manager) RecordOperationCost(ctx context.Context, operation string, fil
 // budgets (there is nothing left to block — the bytes are in S3), so an
 // over-budget upload is still recorded rather than silently dropped (#246).
 // It still fires budget alerts so an over-budget condition is surfaced. Returns
-// an error only if the cost couldn't be recorded at all.
-func (m *Manager) RecordCompletedUpload(ctx context.Context, fileName string, sizeBytes int64, storageClass config.StorageClass, region string, jobID string, projectID string, tags map[string]string) error {
-	if err := m.reporter.RecordArchivalCost(ctx, fileName, sizeBytes, storageClass, region, jobID, projectID, tags); err != nil {
+// an error only if the cost couldn't be recorded at all. objects is how many
+// data objects the upload stored (pipeline.Result.StoredObjects), 0 when not
+// known, as EstimateArchivalCost takes it (#1294).
+func (m *Manager) RecordCompletedUpload(ctx context.Context, fileName string, sizeBytes, objects int64, storageClass config.StorageClass, region string, jobID string, projectID string, tags map[string]string) error {
+	if err := m.reporter.RecordArchivalCost(ctx, fileName, sizeBytes, objects, storageClass, region, jobID, projectID, tags); err != nil {
 		return fmt.Errorf("failed to record cost: %w", err)
 	}
 	m.persistLedger()
@@ -696,6 +700,10 @@ func (m *Manager) GetCurrentPricing(ctx context.Context, region string) (map[str
 		config.StorageClassDeepArchive,
 	}
 
+	// #1300: each price records where it came from. "source" used to say
+	// aws_pricing_api whenever the API was enabled in config, even when every
+	// lookup had failed over to the static table.
+	storageSources := make(map[string]string)
 	for _, class := range storageClasses {
 		price, err := m.pricingMgr.getStoragePrice(ctx, class, region)
 		if err != nil {
@@ -703,6 +711,7 @@ func (m *Manager) GetCurrentPricing(ctx context.Context, region string) (map[str
 			continue
 		}
 		storagePricing[string(class)] = price
+		storageSources[string(class)] = pricingSourceLabel(m.pricingMgr.storagePriceSource(class, region))
 	}
 
 	pricing["storage_per_gb_month"] = storagePricing
@@ -716,14 +725,19 @@ func (m *Manager) GetCurrentPricing(ctx context.Context, region string) (map[str
 	requestPricing["get_per_1000"] = getPrice
 
 	pricing["requests"] = requestPricing
+	requestSources := map[string]string{
+		"put_per_1000": pricingSourceLabel(m.pricingMgr.requestPriceSource("PUT", config.StorageClassStandard, region)),
+		"get_per_1000": pricingSourceLabel(m.pricingMgr.requestPriceSource("GET", config.StorageClassStandard, region)),
+	}
 
 	// Add metadata
 	pricing["region"] = region
 	pricing["currency"] = m.config.Pricing.Currency
 	pricing["last_updated"] = time.Now().Format(time.RFC3339)
-	pricing["source"] = "aws_pricing_api"
-	if !m.config.Pricing.UseAWSPricingAPI {
-		pricing["source"] = "fallback_pricing"
+	pricing["source"] = summarizePricingSources(storageSources, requestSources)
+	pricing["price_sources"] = map[string]map[string]string{
+		"storage_per_gb_month": storageSources,
+		"requests":             requestSources,
 	}
 
 	return pricing, nil

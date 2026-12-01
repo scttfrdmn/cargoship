@@ -332,16 +332,15 @@ func initializeContextAwareness(cmd *cobra.Command) {
 		}
 	}
 
-	// Apply context-aware command filtering
-	filter := contextpkg.NewCommandFilter(logger)
-	filter.ApplyContextFiltering(cmd.Root())
+	// The context never hides commands (#1298): help and shell completion list
+	// every command in every context.
 
 	// Show context info in verbose mode
 	if verbose, _ := cmd.Flags().GetBool("verbose"); verbose {
 		currentCtx := contextManager.Current()
 		logger.Info("Current execution context",
 			"context", currentCtx,
-			"description", filter.GetContextDescription(currentCtx))
+			"description", contextpkg.FormatContext(currentCtx))
 	}
 }
 

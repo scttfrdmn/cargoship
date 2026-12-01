@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -205,19 +206,23 @@ func TestFleetMonitor_DetectsStale(t *testing.T) {
 }
 
 // TestFleetLockStatus_Runs proves the immutability posture audit runs end-to-end and
-// reports all three checks. The emulator may not implement versioning/Object Lock/
-// lifecycle, so those checks can come back UNKNOWN — the point is the command runs
-// read-only and renders every check rather than any specific verdict.
+// reports all three checks. A fresh emulator bucket has no versioning, so the audit
+// is CRITICAL and, since #1308, the binary exits 1: it used to exit 0, and a cron or
+// CI job checking the exit code never saw the unprotected bucket.
 func TestFleetLockStatus_Runs(t *testing.T) {
 	bucket := "gs-fleet-lock"
 	if err := createBucket(substrateURL, bucket); err != nil {
 		t.Fatalf("create bucket: %v", err)
 	}
-	out := runCargoship(t, "fleet", "lock-status", "s3://"+bucket+"/nas", "--region", "us-east-1")
-	for _, want := range []string{"versioning", "object-lock", "lifecycle-mpu", "Overall:"} {
+	out, err := runCargoshipAllowErr(t, "fleet", "lock-status", "s3://"+bucket+"/nas", "--region", "us-east-1")
+	for _, want := range []string{"versioning", "object-lock", "lifecycle-mpu", "Overall: CRITICAL"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("fleet lock-status output missing %q, got:\n%s", want, out)
 		}
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+		t.Fatalf("fleet lock-status on a CRITICAL bucket: want exit 1, got %v\n%s", err, out)
 	}
 }
 

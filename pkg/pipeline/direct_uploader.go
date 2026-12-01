@@ -128,6 +128,22 @@ func DisableAutoDirectUpload(cfg *PipelineConfig) {
 	cfg.DirectUploadMaxFiles = -1
 }
 
+// PlanDirectUpload reports whether an upload of rootPath with cfg will store
+// each file as its own object (direct mode) rather than pack files into chunks.
+// It is the choice the pipeline makes when it starts, on the same walk of
+// rootPath, with NewPipeline's defaults applied to a copy of cfg, so an estimate
+// made before the upload can count the objects it stores (#1294). It prints
+// nothing and doesn't change cfg. The error is one the upload would fail with
+// before storing anything: an explicit direct upload of a file over
+// MaxSinglePutSize.
+func PlanDirectUpload(ctx context.Context, cfg *PipelineConfig, rootPath string) (bool, error) {
+	c := *cfg
+	applyDirectUploadDefaults(&c)
+	c.Quiet = true
+	choice, err := (&Pipeline{config: &c}).chooseTransferMode(ctx, rootPath)
+	return choice.direct, err
+}
+
 // directManifestBuilder is the interface satisfied by *manifest.Builder for direct upload mode.
 // Using a minimal interface keeps direct_uploader.go decoupled from the concrete type.
 type directManifestBuilder interface {

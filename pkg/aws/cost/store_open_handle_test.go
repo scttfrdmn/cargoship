@@ -62,7 +62,7 @@ func TestManager_RecordPersistsWhileTheStoreIsOpen(t *testing.T) {
 	require.NoError(t, err)
 
 	holdOpen(t, path, 150*time.Millisecond)
-	require.NoError(t, mgr.RecordCompletedUpload(context.Background(), "f", gib, config.StorageClassStandard, "us-east-1", "job-open", "p", nil))
+	require.NoError(t, mgr.RecordCompletedUpload(context.Background(), "f", gib, 0, config.StorageClassStandard, "us-east-1", "job-open", "p", nil))
 
 	got, _, err := localStore{}.Load()
 	require.NoError(t, err)

@@ -136,26 +136,7 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 	// EnableCompressedAwareChunking and EnableArchivePadding are false by default (opt-in)
 	// ForceChunkSizeMB defaults to 0 (use adaptive sizing)
 
-	// Issue #166: Direct upload optimization defaults
-	if config.DirectUploadThresholdMB == 0 {
-		config.DirectUploadThresholdMB = 500 // Default: 500MB max for direct upload
-	}
-	if config.DirectUploadMaxFiles == 0 {
-		// #466: direct upload only pays off for a small number of files; beyond
-		// this, packing is faster and far cheaper (measured on real S3). This is a
-		// conservative cap — a measured crossover sweep can refine it later.
-		config.DirectUploadMaxFiles = 1000
-	}
-	if config.DirectUploadAvgSizeMB == 0 {
-		config.DirectUploadAvgSizeMB = 5.0 // Default: 5MB average file size threshold
-	}
-	if config.DirectUploadWorkers == 0 {
-		config.DirectUploadWorkers = 256 // Default: 256 workers (matches s5cmd)
-	}
-	// EnableAutoDirectUpload defaults to true for automatic optimization
-	if !config.EnableDirectUpload && !config.ForceDirectUpload {
-		config.EnableAutoDirectUpload = true
-	}
+	applyDirectUploadDefaults(config)
 
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -406,6 +387,7 @@ func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 	result.UploadedKeys = append([]string(nil), p.uploadedKeys...)
 	result.UploadID = p.config.UploadID
 	p.uploadedKeysMu.Unlock()
+	result.DirectUpload = p.UsedDirectUpload() // #1294
 
 	// A scanner error is already in result (#999); it is also returned.
 	// #1244: an interrupted run keeps what it stored for --resume, so neither
@@ -487,6 +469,66 @@ func (p *Pipeline) shouldUseDirectUpload(fileCount int64, totalSize int64) bool 
 	return underSizeThreshold && underFileCount && smallAvgSize
 }
 
+// applyDirectUploadDefaults fills in config's unset direct-upload thresholds
+// (Issue #166) and turns the automatic choice on unless direct mode was asked
+// for explicitly. NewPipeline applies them; so does PlanDirectUpload.
+func applyDirectUploadDefaults(config *PipelineConfig) {
+	if config.DirectUploadThresholdMB == 0 {
+		config.DirectUploadThresholdMB = 500 // Default: 500MB max for direct upload
+	}
+	if config.DirectUploadMaxFiles == 0 {
+		// #466: direct upload only pays off for a small number of files; beyond
+		// this, packing is faster and far cheaper (measured on real S3). This is a
+		// conservative cap — a measured crossover sweep can refine it later.
+		config.DirectUploadMaxFiles = 1000
+	}
+	if config.DirectUploadAvgSizeMB == 0 {
+		config.DirectUploadAvgSizeMB = 5.0 // Default: 5MB average file size threshold
+	}
+	if config.DirectUploadWorkers == 0 {
+		config.DirectUploadWorkers = 256 // Default: 256 workers (matches s5cmd)
+	}
+	// EnableAutoDirectUpload defaults to true for automatic optimization
+	if !config.EnableDirectUpload && !config.ForceDirectUpload {
+		config.EnableAutoDirectUpload = true
+	}
+}
+
+// transferChoice is how an upload stores its files, and the workload it was
+// chosen for.
+type transferChoice struct {
+	direct    bool  // one object per file; false packs files into chunks
+	fileCount int64 // the files and bytes the walk of the tree found
+	totalSize int64
+	walkErr   error // the walk failed, so the upload packs chunks
+}
+
+// chooseTransferMode is the transfer-mode choice for an upload of rootPath
+// (Issue #166): direct mode when the workload qualifies (shouldUseDirectUpload)
+// and direct mode can store every file (directModeFits), else chunks. Only a
+// real-S3 upload goes direct. The error is one the upload fails with. Both
+// startStages and PlanDirectUpload use it, so an estimate made before the
+// upload counts the objects the upload stores (#1294).
+func (p *Pipeline) chooseTransferMode(ctx context.Context, rootPath string) (transferChoice, error) {
+	var c transferChoice
+	if !p.config.UseRealS3 {
+		return c, nil
+	}
+	c.fileCount, c.totalSize, c.walkErr = EstimateWorkload(ctx, rootPath)
+	if c.walkErr != nil {
+		return c, nil
+	}
+	c.direct = p.shouldUseDirectUpload(c.fileCount, c.totalSize)
+	if c.direct && c.totalSize > MaxSinglePutSize {
+		fits, err := p.directModeFits(rootPath)
+		if err != nil {
+			return c, err
+		}
+		c.direct = fits
+	}
+	return c, nil
+}
+
 // startStages initializes and starts all pipeline stages
 // refuseCompletedResume returns an error if uploadID already has a final manifest
 // (#904). An error other than not-found also stops the resume, since it means the
@@ -563,26 +605,19 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string) error {
 
 	// Issue #166: Check if we should use direct upload (fast path for small files)
 	// Only check when using real S3 (not simulation mode)
-	useDirectUpload := false
-	if p.config.UseRealS3 {
-		// Estimate workload to determine upload strategy
-		fileCount, totalSize, err := EstimateWorkload(ctx, rootPath)
-		if err != nil {
-			// Log warning but continue with standard path
-			fmt.Printf("Warning: Failed to estimate workload, using standard upload path: %v\n", err)
-		} else {
-			useDirectUpload = p.shouldUseDirectUpload(fileCount, totalSize)
-			if useDirectUpload && totalSize > MaxSinglePutSize {
-				if useDirectUpload, err = p.directModeFits(rootPath); err != nil {
-					return err
-				}
-			}
-			if useDirectUpload {
-				avgSizeMB := float64(totalSize) / float64(fileCount) / (1024 * 1024)
-				p.infof("📦 Using direct upload mode (fast path): %d files, %.2f MB total, %.2f MB avg\n",
-					fileCount, float64(totalSize)/(1024*1024), avgSizeMB)
-			}
-		}
+	choice, err := p.chooseTransferMode(ctx, rootPath)
+	if err != nil {
+		return err
+	}
+	if choice.walkErr != nil {
+		// Log warning but continue with standard path
+		fmt.Printf("Warning: Failed to estimate workload, using standard upload path: %v\n", choice.walkErr)
+	}
+	useDirectUpload := choice.direct
+	if useDirectUpload {
+		avgSizeMB := float64(choice.totalSize) / float64(choice.fileCount) / (1024 * 1024)
+		p.infof("📦 Using direct upload mode (fast path): %d files, %.2f MB total, %.2f MB avg\n",
+			choice.fileCount, float64(choice.totalSize)/(1024*1024), avgSizeMB)
 	}
 
 	// #1282: record the mode, so a resume keeps it rather than choosing again.

@@ -59,20 +59,24 @@ Examples:
 	// --store selects where budgets persist (#246 Phase B). Default (empty) is
 	// the local file; an s3://bucket/prefix value stores budgets in S3 with
 	// optimistic-concurrency writes so they're durable and shareable across
-	// machines. Persistent so every subcommand inherits it.
-	cmd.PersistentFlags().StringVar(&budgetStoreFlag, "store", "",
+	// machines. Persistent so every subcommand inherits it. Each budget command
+	// tree owns its variable: `budget` and `cost budget` are separate trees, and
+	// a shared package-level flag variable is the #1297 shape.
+	var store string
+	cmd.PersistentFlags().StringVar(&store, "store", "",
 		"Budget store location: local (default) or s3://bucket/prefix for a shared, durable store")
 
 	// Add subcommands
-	cmd.AddCommand(newBudgetStatusCmd())
-	cmd.AddCommand(newBudgetSetCmd())
-	cmd.AddCommand(newBudgetListCmd())
-	cmd.AddCommand(newBudgetRemoveCmd())
+	cmd.AddCommand(newBudgetStatusCmd(&store))
+	cmd.AddCommand(newBudgetSetCmd(&store))
+	cmd.AddCommand(newBudgetListCmd(&store))
+	cmd.AddCommand(newBudgetRemoveCmd(&store))
 
 	return cmd
 }
 
-func newBudgetStatusCmd() *cobra.Command {
+// newBudgetStatusCmd builds `budget status`; store is the parent's --store value.
+func newBudgetStatusCmd(store *string) *cobra.Command {
 	var (
 		jsonOutput bool
 		global     bool
@@ -111,12 +115,12 @@ Examples:
 				if len(args) != 0 {
 					return fmt.Errorf("--global shows the org-wide budget; do not also pass a project ID")
 				}
-				return runGlobalBudgetStatus(cmd.Context(), jsonOutput)
+				return runGlobalBudgetStatus(cmd.Context(), *store, jsonOutput)
 			}
 			if len(args) != 1 {
 				return fmt.Errorf("a project ID is required (or use --global for the org-wide budget)")
 			}
-			return runBudgetStatus(cmd.Context(), args[0], jsonOutput)
+			return runBudgetStatus(cmd.Context(), *store, args[0], jsonOutput)
 		},
 	}
 
@@ -126,7 +130,8 @@ Examples:
 	return cmd
 }
 
-func newBudgetSetCmd() *cobra.Command {
+// newBudgetSetCmd builds `budget set`; store is the parent's --store value.
+func newBudgetSetCmd(store *string) *cobra.Command {
 	var (
 		costBudget           float64
 		volumeQuota          float64
@@ -172,12 +177,12 @@ Examples:
 				if len(args) != 0 {
 					return fmt.Errorf("--global sets the org-wide budget; do not also pass a project ID")
 				}
-				return runGlobalBudgetSet(cmd.Context(), costBudget, volumeQuota, costAlertThreshold, volumeAlertThreshold)
+				return runGlobalBudgetSet(cmd.Context(), *store, costBudget, volumeQuota, costAlertThreshold, volumeAlertThreshold)
 			}
 			if len(args) != 1 {
 				return fmt.Errorf("a project ID is required (or use --global for the org-wide budget)")
 			}
-			return runBudgetSet(cmd.Context(), args[0], costBudget, volumeQuota, costAlertThreshold, volumeAlertThreshold)
+			return runBudgetSet(cmd.Context(), *store, args[0], costBudget, volumeQuota, costAlertThreshold, volumeAlertThreshold)
 		},
 	}
 
@@ -190,7 +195,8 @@ Examples:
 	return cmd
 }
 
-func newBudgetListCmd() *cobra.Command {
+// newBudgetListCmd builds `budget list`; store is the parent's --store value.
+func newBudgetListCmd(store *string) *cobra.Command {
 	var jsonOutput bool
 
 	cmd := &cobra.Command{
@@ -212,7 +218,7 @@ Examples:
   cargoship budget list --json
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runBudgetList(cmd.Context(), jsonOutput)
+			return runBudgetList(cmd.Context(), *store, jsonOutput)
 		},
 	}
 
@@ -221,7 +227,8 @@ Examples:
 	return cmd
 }
 
-func newBudgetRemoveCmd() *cobra.Command {
+// newBudgetRemoveCmd builds `budget remove`; store is the parent's --store value.
+func newBudgetRemoveCmd(store *string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "remove <project-id>",
 		Short: "Remove budget for a project",
@@ -236,7 +243,7 @@ Examples:
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			projectID := args[0]
-			return runBudgetRemove(cmd.Context(), projectID)
+			return runBudgetRemove(cmd.Context(), *store, projectID)
 		},
 	}
 
@@ -245,9 +252,9 @@ Examples:
 
 // Implementation functions
 
-func runBudgetStatus(ctx context.Context, projectID string, jsonOutput bool) error {
+func runBudgetStatus(ctx context.Context, store, projectID string, jsonOutput bool) error {
 	// Load cost manager
-	manager, err := loadCostManager(ctx)
+	manager, err := loadCostManagerAt(ctx, store)
 	if err != nil {
 		return fmt.Errorf("failed to load cost manager: %w", err)
 	}
@@ -333,9 +340,9 @@ func runBudgetStatus(ctx context.Context, projectID string, jsonOutput bool) err
 	return nil
 }
 
-func runBudgetSet(ctx context.Context, projectID string, costBudget, volumeQuota, costAlert, volumeAlert float64) error {
+func runBudgetSet(ctx context.Context, store, projectID string, costBudget, volumeQuota, costAlert, volumeAlert float64) error {
 	// Load cost manager
-	manager, err := loadCostManager(ctx)
+	manager, err := loadCostManagerAt(ctx, store)
 	if err != nil {
 		return fmt.Errorf("failed to load cost manager: %w", err)
 	}
@@ -362,8 +369,8 @@ func runBudgetSet(ctx context.Context, projectID string, costBudget, volumeQuota
 }
 
 // runGlobalBudgetSet sets the org/team-wide budget ceiling (#246 PR2).
-func runGlobalBudgetSet(ctx context.Context, costBudget, volumeQuota, costAlert, volumeAlert float64) error {
-	manager, err := loadCostManager(ctx)
+func runGlobalBudgetSet(ctx context.Context, store string, costBudget, volumeQuota, costAlert, volumeAlert float64) error {
+	manager, err := loadCostManagerAt(ctx, store)
 	if err != nil {
 		return fmt.Errorf("failed to load cost manager: %w", err)
 	}
@@ -387,8 +394,8 @@ func runGlobalBudgetSet(ctx context.Context, costBudget, volumeQuota, costAlert,
 }
 
 // runGlobalBudgetStatus prints the org/team-wide budget status (#246 PR2).
-func runGlobalBudgetStatus(ctx context.Context, jsonOutput bool) error {
-	manager, err := loadCostManager(ctx)
+func runGlobalBudgetStatus(ctx context.Context, store string, jsonOutput bool) error {
+	manager, err := loadCostManagerAt(ctx, store)
 	if err != nil {
 		return fmt.Errorf("failed to load cost manager: %w", err)
 	}
@@ -443,9 +450,9 @@ func ceilingStatus(over, alert bool, overLabel string) string {
 	}
 }
 
-func runBudgetList(ctx context.Context, jsonOutput bool) error {
+func runBudgetList(ctx context.Context, store string, jsonOutput bool) error {
 	// Load cost manager
-	manager, err := loadCostManager(ctx)
+	manager, err := loadCostManagerAt(ctx, store)
 	if err != nil {
 		return fmt.Errorf("failed to load cost manager: %w", err)
 	}
@@ -513,9 +520,9 @@ func runBudgetList(ctx context.Context, jsonOutput bool) error {
 	return nil
 }
 
-func runBudgetRemove(ctx context.Context, projectID string) error {
+func runBudgetRemove(ctx context.Context, store, projectID string) error {
 	// Load cost manager
-	manager, err := loadCostManager(ctx)
+	manager, err := loadCostManagerAt(ctx, store)
 	if err != nil {
 		return fmt.Errorf("failed to load cost manager: %w", err)
 	}
@@ -538,13 +545,15 @@ func isDVCProject(id string) bool {
 	return id == "dvc_cache" || strings.HasPrefix(id, "dvc_")
 }
 
-// budgetStoreFlag holds the value of the `--store` persistent flag on the budget
-// command. Empty means "use the default" (config key, then CARGOSHIP_BUDGET_STORE
-// env, then the local file).
-var budgetStoreFlag string
-
-// Helper function to load cost manager
+// loadCostManager loads the cost manager from the default budget store (the
+// config key, then CARGOSHIP_BUDGET_STORE, then the local file).
 func loadCostManager(ctx context.Context) (*cost.Manager, error) {
+	return loadCostManagerAt(ctx, "")
+}
+
+// loadCostManagerAt loads the cost manager from the budget store named by store,
+// a `budget --store` value; empty selects the default, as budgetStoreSpec says.
+func loadCostManagerAt(ctx context.Context, store string) (*cost.Manager, error) {
 	// Load AWS config (#989: the config file's aws.region / aws.profile too)
 	awsCfg, err := loadAWSConfig(ctx, "", "")
 	if err != nil {
@@ -555,7 +564,7 @@ func loadCostManager(ctx context.Context) (*cost.Manager, error) {
 	cargoConfig := cargoconfig.DefaultAWSConfig()
 
 	// Create cost manager
-	manager, err := cost.NewManagerWithStoreSpec(ctx, &cargoConfig.CostControl, awsCfg, nil, budgetStoreSpec(cargoConfig))
+	manager, err := cost.NewManagerWithStoreSpec(ctx, &cargoConfig.CostControl, awsCfg, nil, budgetStoreSpec(store, cargoConfig))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create cost manager: %w", err)
 	}
@@ -564,11 +573,11 @@ func loadCostManager(ctx context.Context) (*cost.Manager, error) {
 }
 
 // budgetStoreSpec resolves the budget-store location (#246 Phase B). Precedence:
-// --store flag, then the config key, then the CARGOSHIP_BUDGET_STORE env (which
-// may be an s3:// URL or a local path), then the local default. An empty spec
-// selects the local store.
-func budgetStoreSpec(cargoConfig *cargoconfig.AWSConfig) string {
-	spec := budgetStoreFlag
+// store (the --store flag, empty when unset), then the config key, then the
+// CARGOSHIP_BUDGET_STORE env (which may be an s3:// URL or a local path), then
+// the local default. An empty spec selects the local store.
+func budgetStoreSpec(store string, cargoConfig *cargoconfig.AWSConfig) string {
+	spec := store
 	if spec == "" {
 		spec = cargoConfig.CostControl.BudgetStoreLocation
 	}

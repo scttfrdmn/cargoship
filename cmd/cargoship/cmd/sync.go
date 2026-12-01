@@ -359,22 +359,6 @@ version instead.
 				includeFiles = append(includeFiles, file.Path)
 			}
 
-			// #991: the pre-write cap gate upload and ghostship run have (#629). Sync
-			// had none, so a cron'd sync ran past every volume quota and budget. The
-			// cycle adds the changed files' bytes. A budget store that can't be
-			// loaded refuses the sync (#1078); --ignore-budget skips the check.
-			var costMgr *cost.Manager
-			if !ignoreBudget {
-				if costMgr, err = loadBudgetGate(ctx, cmd.ErrOrStderr(), "sync"); err != nil {
-					return err
-				}
-				sizeGB := float64(totalSize) / (1024 * 1024 * 1024)
-				if err := enforceBudgetCaps(ctx, costMgr, projectID, sizeGB, cargoconfig.StorageClass(storageClass),
-					cargoconfig.ClientBucketRegion(s3Client, bucket)); err != nil {
-					return err
-				}
-			}
-
 			// #316: --compression-level is an override; 0, the default since
 			// #1254, keeps content-aware per-chunk selection.
 			effectiveCompression := compressionLevel
@@ -412,6 +396,26 @@ version instead.
 			pipelineConfig.MagikaConfig = magikaConfigFromViper()
 			pipelineConfig.Quiet = quiet // #1254: the pipeline's own lines too
 
+			// #991: the pre-write cap gate upload and ghostship run have (#629). Sync
+			// had none, so a cron'd sync ran past every volume quota and budget. The
+			// cycle adds the changed files' bytes, as one object each when the
+			// pipeline will store them directly (#1294). A budget store that can't
+			// be loaded refuses the sync (#1078); --ignore-budget skips the check.
+			var costMgr *cost.Manager
+			if !ignoreBudget {
+				if costMgr, err = loadBudgetGate(ctx, cmd.ErrOrStderr(), "sync"); err != nil {
+					return err
+				}
+				if costMgr != nil {
+					load := budgetLoad{sizeGB: float64(totalSize) / (1024 * 1024 * 1024),
+						objects: gateObjects(ctx, pipelineConfig, absPath, len(changedFiles))}
+					if err := enforceBudgetCaps(ctx, costMgr, projectID, cargoconfig.StorageClass(storageClass),
+						cargoconfig.ClientBucketRegion(s3Client, bucket), load); err != nil {
+						return err
+					}
+				}
+			}
+
 			pipe, err := pipeline.NewPipeline(pipelineConfig)
 			if err != nil {
 				return fmt.Errorf("failed to create pipeline: %w", err)
@@ -439,7 +443,7 @@ version instead.
 			// global ceiling fill. Best-effort: the bytes are already in S3.
 			recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 				projectID: projectID, storageClass: storageClass, region: cargoconfig.ClientBucketRegion(s3Client, bucket),
-				uploadID: result.UploadID, bytes: result.TotalBytes,
+				uploadID: result.UploadID, bytes: result.TotalBytes, objects: result.StoredObjects(),
 			})
 
 			// Success summary
@@ -661,11 +665,12 @@ type completedCost struct {
 	region       string
 	uploadID     string
 	bytes        int64
+	objects      int64 // data objects stored (pipeline.Result.StoredObjects); 0 = not known (#1294)
 }
 
 // budgetStoreExists reports whether there is a budget store to record into.
 func budgetStoreExists() bool {
-	return cost.StoreExists(budgetStoreSpec(cargoconfig.DefaultAWSConfig()))
+	return cost.StoreExists(budgetStoreSpec("", cargoconfig.DefaultAWSConfig()))
 }
 
 // recordCompletedCost records c against its project and the global ceiling
@@ -686,7 +691,7 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 			return
 		}
 	}
-	if err := mgr.RecordCompletedUpload(ctx, c.uploadID, c.bytes, cargoconfig.StorageClass(c.storageClass), c.region,
+	if err := mgr.RecordCompletedUpload(ctx, c.uploadID, c.bytes, c.objects, cargoconfig.StorageClass(c.storageClass), c.region,
 		c.uploadID, c.projectID, nil); err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking failed: %v\n", err)
 	}

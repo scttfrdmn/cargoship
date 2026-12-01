@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
@@ -34,4 +36,11 @@ func TestRecordUploadCost_PersistsAcrossManagers(t *testing.T) {
 	spend := mgr.GetReporter().GetProjectCosts("proj-record")
 	assert.Greater(t, spend, 0.0, "recorded upload spend must persist and reload")
 	assert.InDelta(t, 10.0, mgr.GetReporter().GetProjectVolume("proj-record"), 1e-6)
+}
+
+// smallObjectsCost is what n objects under 128 KB cost in class at the fallback
+// prices: each is billed at the class's minimum size and is one PUT (#1294).
+func smallObjectsCost(n int, class cargoconfig.StorageClass) float64 {
+	minGB := float64(pricingfallback.MinBillableObjectBytes(class)) / (1 << 30)
+	return float64(n)*minGB*pricingfallback.StoragePrice(class) + float64(n)/1000*pricingfallback.PutRequestPrice(class)
 }

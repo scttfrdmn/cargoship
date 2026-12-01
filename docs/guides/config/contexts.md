@@ -1,8 +1,10 @@
 # Execution contexts
 
-A CargoShip **context** determines which commands are available and how the tool
-operates. Most users stay in `local` and never think about it. The current
-context is cached in `~/.cargoship-context` and persists between sessions.
+A CargoShip **context** records the operational mode the tool runs in. It never
+changes which commands are available: `cargoship help` and shell completion list
+every command in every context. Most users stay in `local` and never think about
+it. The current context is cached in `~/.cargoship-context` and persists between
+sessions.
 
 ## The two contexts
 

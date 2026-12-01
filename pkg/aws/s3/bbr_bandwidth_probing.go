@@ -9,6 +9,7 @@ package s3
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 )
@@ -73,12 +74,13 @@ type BBRBandwidthProber struct {
 	probeHistory      []BBRProbeEvent
 	adaptationHistory []BBRAdaptationEvent
 
-	// Context and synchronization
+	// Context and synchronization. mu guards every field above: the sample
+	// callbacks (OnPacket*) and the state-machine tick read and write the same
+	// estimates, so a second lock for the samples left them racing (#1299).
 	ctx      context.Context
 	cancel   context.CancelFunc
 	isActive bool
 	mu       sync.RWMutex
-	sampleMu sync.Mutex
 }
 
 // BBRState represents the current state of the BBR algorithm
@@ -327,8 +329,8 @@ func (bbr *BBRBandwidthProber) StopProbing() error {
 }
 
 func (bbr *BBRBandwidthProber) OnPacketSent(packetSize int64, sendTime time.Time) {
-	bbr.sampleMu.Lock()
-	defer bbr.sampleMu.Unlock()
+	bbr.mu.Lock()
+	defer bbr.mu.Unlock()
 
 	if bbr.firstSentTime.IsZero() {
 		bbr.firstSentTime = sendTime
@@ -341,8 +343,8 @@ func (bbr *BBRBandwidthProber) OnPacketSent(packetSize int64, sendTime time.Time
 }
 
 func (bbr *BBRBandwidthProber) OnPacketAcknowledged(packetSize int64, sendTime, ackTime time.Time, rtt time.Duration) {
-	bbr.sampleMu.Lock()
-	defer bbr.sampleMu.Unlock()
+	bbr.mu.Lock()
+	defer bbr.mu.Unlock()
 
 	// Update delivered bytes
 	bbr.deliveredBytes += packetSize
@@ -372,8 +374,8 @@ func (bbr *BBRBandwidthProber) OnPacketAcknowledged(packetSize int64, sendTime, 
 }
 
 func (bbr *BBRBandwidthProber) OnPacketLost(packetSize int64, sendTime time.Time) {
-	bbr.sampleMu.Lock()
-	defer bbr.sampleMu.Unlock()
+	bbr.mu.Lock()
+	defer bbr.mu.Unlock()
 
 	// Update loss tracking
 	bbr.consecutiveLossCount++
@@ -416,8 +418,11 @@ func (bbr *BBRBandwidthProber) GetMetrics() *BBRMetrics {
 	bbr.mu.RLock()
 	defer bbr.mu.RUnlock()
 
-	// Create a copy of current metrics
+	// Create a copy of current metrics, maps included: the state machine keeps
+	// incrementing the live ones after this returns.
 	metrics := *bbr.metrics
+	metrics.StateTransitions = maps.Clone(bbr.metrics.StateTransitions)
+	metrics.ModeTransitions = maps.Clone(bbr.metrics.ModeTransitions)
 	metrics.LastUpdate = time.Now()
 
 	return &metrics
@@ -433,11 +438,18 @@ func (bbr *BBRBandwidthProber) runBBRLoop() {
 		case <-bbr.ctx.Done():
 			return
 		case <-ticker.C:
-			if bbr.isActive {
+			if bbr.active() {
 				bbr.updateBBRState()
 			}
 		}
 	}
+}
+
+// active reports whether probing is on. StopProbing writes isActive under mu.
+func (bbr *BBRBandwidthProber) active() bool {
+	bbr.mu.RLock()
+	defer bbr.mu.RUnlock()
+	return bbr.isActive
 }
 
 func (bbr *BBRBandwidthProber) updateBBRState() {

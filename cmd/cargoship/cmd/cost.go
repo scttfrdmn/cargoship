@@ -31,8 +31,12 @@ func NewCostCmd() *cobra.Command {
 		operation    string
 
 		// Report flags
-		period     string
-		outputFile string
+		reportPeriod string
+		outputFile   string
+
+		// Project flags. Each subcommand binds its own variable: a shared one
+		// takes the default of whichever flag is defined last (#1297).
+		projectPeriod string
 	)
 
 	cmd := &cobra.Command{
@@ -214,10 +218,10 @@ Examples:
 			if formatFlag == "compliance" || budgetFlag != "" {
 				return runComplianceReport(cmd.Context(), resolveRegion(cmd.Context(), region), budgetFlag, grantFlag, agencyFlag, outputFile, jsonOutput || !textFlag)
 			}
-			return runReport(cmd.Context(), resolveRegion(cmd.Context(), region), period, outputFile, jsonOutput)
+			return runReport(cmd.Context(), resolveRegion(cmd.Context(), region), reportPeriod, outputFile, jsonOutput)
 		},
 	}
-	reportCmd.Flags().StringVar(&period, "period", "month", "Report period (today, week, month, last_month)")
+	reportCmd.Flags().StringVar(&reportPeriod, "period", "month", "Report period (today, week, month, last_month)")
 	reportCmd.Flags().StringVar(&outputFile, "output", "", "Output file path (default: stdout)")
 	reportCmd.Flags().String("budget", "", "Budget/project ID for compliance report")
 	reportCmd.Flags().String("grant", "", "Grant/award number (e.g., NSF-2024-12345, R01-GM123456)")
@@ -271,10 +275,10 @@ Examples:
 `,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runProjectSummary(cmd.Context(), resolveRegion(cmd.Context(), region), args[0], period, jsonOutput)
+			return runProjectSummary(cmd.Context(), resolveRegion(cmd.Context(), region), args[0], projectPeriod, jsonOutput)
 		},
 	}
-	projectCmd.Flags().StringVar(&period, "period", "all", "Report period (all, today, week, month, last_month)")
+	projectCmd.Flags().StringVar(&projectPeriod, "period", "all", "Report period (all, today, week, month, last_month)")
 
 	// Forecast subcommand (Issue #147 Phase 6)
 	forecastCmd := &cobra.Command{
@@ -556,7 +560,7 @@ func runCostEstimate(ctx context.Context, region, sizeStr, storageClassStr, oper
 	}
 
 	// Get estimate
-	estimate, err := costMgr.EstimateOperationCost(ctx, operation, sizeGB, storageClass, region)
+	estimate, err := costMgr.EstimateOperationCost(ctx, operation, sizeGB, 0, storageClass, region)
 	if err != nil {
 		return fmt.Errorf("failed to estimate cost: %w", err)
 	}
@@ -644,7 +648,7 @@ func runPricing(ctx context.Context, region string, jsonOutput bool) error {
 	if storage, ok := pricing["storage_per_gb_month"].(map[string]float64); ok {
 		fmt.Printf("📦 %s\n", makeHeader("Storage Pricing (per GB per month)"))
 		for class, price := range storage {
-			fmt.Printf("   %-25s $%.6f\n", class, price)
+			fmt.Printf("   %-25s $%.6f%s\n", class, price, pricingRowSource(pricing, "storage_per_gb_month", class))
 		}
 		fmt.Println()
 	}
@@ -652,12 +656,26 @@ func runPricing(ctx context.Context, region string, jsonOutput bool) error {
 	if requests, ok := pricing["requests"].(map[string]float64); ok {
 		fmt.Printf("🔄 %s\n", makeHeader("Request Pricing"))
 		for reqType, price := range requests {
-			fmt.Printf("   %-25s $%.6f\n", reqType, price)
+			fmt.Printf("   %-25s $%.6f%s\n", reqType, price, pricingRowSource(pricing, "requests", reqType))
 		}
 		fmt.Println()
 	}
 
 	return nil
+}
+
+// pricingRowSource labels one row of `cost pricing`'s table with where its
+// price came from, when the prices came from more than one source (#1300).
+// It is empty otherwise: the Source line already says it.
+func pricingRowSource(pricing map[string]interface{}, group, key string) string {
+	if pricing["source"] != "mixed" {
+		return ""
+	}
+	sources, _ := pricing["price_sources"].(map[string]map[string]string)
+	if src := sources[group][key]; src != "" {
+		return "  (" + src + ")"
+	}
+	return ""
 }
 
 func runReport(ctx context.Context, region, period, outputFile string, jsonOutput bool) error {

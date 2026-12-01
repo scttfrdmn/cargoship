@@ -46,6 +46,7 @@ func newGhostshipRunCmd() *cobra.Command {
 		noManifestCache  bool
 		manifestCacheDir string
 		baselineDir      string // #1027
+		strict           bool   // #1306: refuse a config with unknown keys
 	)
 	cmd := &cobra.Command{
 		Use:   "run [SOURCE_DIR S3_URL]",
@@ -69,6 +70,11 @@ With --config-url, the config is PULLED from BASE/fleet/<id>/config.yaml and mus
 verify against the ed25519 --public-key (the agent bakes only the public key). An
 unsigned, wrong-key, or tampered config is refused. Outbound-only: no inbound port.
 Stops cleanly on SIGINT/SIGTERM; --once runs a single cycle (for cron).
+
+A config key that no config field reads (a misspelling, such as exclude_pattern
+for exclude_patterns) is ignored, so each one is a warning naming its path and
+line. With --strict the config is refused instead: a pulled one then falls back
+to the last config this writer adopted, as any refused config does.
 
 Examples:
   cargoship ghostship run /volume1/Documents s3://backups/nas --writer-id lab-nas-1
@@ -166,7 +172,7 @@ Examples:
 					return fmt.Errorf("fleet config baseline: %w", sErr)
 				}
 				puller = &configPuller{s3: s3Client, bucket: bucket, controlPrefix: fleet.ControlPrefix(base, writerID),
-					writerID: writerID, pub: pub, store: store, defaults: d}
+					writerID: writerID, pub: pub, store: store, defaults: d, strict: strict}
 
 				// #1027: check the pulled config against the last one this writer
 				// adopted, persisted across restarts, not only against one held in
@@ -207,9 +213,12 @@ Examples:
 				if len(args) != 0 {
 					return fmt.Errorf("--config takes no positional args (got %d); use either --config or SOURCE_DIR S3_URL", len(args))
 				}
-				cfg, lerr := loadGhostshipConfigFile(configPath)
+				_, cfg, unknown, lerr := readGhostshipConfig(configPath)
 				if lerr != nil {
 					return lerr
+				}
+				if err := checkUnknownKeys(cmd.ErrOrStderr(), "config "+configPath, unknown, strict); err != nil {
+					return err
 				}
 				issues := launch.ValidateConfig(cfg)
 				if hasConfigErrors(issues) {
@@ -492,6 +501,8 @@ Examples:
 		"Directory for the local manifest cache (default ~/.cargoship/manifest-cache)")
 	cmd.Flags().StringVar(&baselineDir, "config-baseline-dir", "",
 		"Directory holding the last signed config this writer adopted, which every pulled config is checked against (default ~/.cargoship/fleet-baseline)")
+	cmd.Flags().BoolVar(&strict, "strict", false,
+		"Refuse a config (--config or --config-url) with a key no config field reads, instead of warning about it")
 	return cmd
 }
 

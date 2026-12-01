@@ -34,7 +34,7 @@ cargoship list s3://my-bucket/archives/uploads/20260721-a1b2c3d4 --pattern '*.fa
 `list` prints each file with the absolute path it had when it was uploaded.
 `--pattern` is a shell glob matched against that full path or the file's name, so
 `'*.fastq'` matches by name; to match a directory, give the full path, such as
-`'/data/run1/*.fastq'`.
+`'/data/run1/*.fastq'`. Add `--json` for one JSON document with the same files.
 
 ## Prove the data is intact
 

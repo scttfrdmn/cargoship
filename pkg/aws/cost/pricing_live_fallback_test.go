@@ -135,7 +135,7 @@ func TestLivePutPrice_ClassesWithAGroupUseIt(t *testing.T) {
 func TestEstimateArchivalCost_DeepArchiveRequestCost(t *testing.T) {
 	pm := newTestPricingManager(t, newFixturePricingClient(t))
 	// 10,000 GB at 100 MB per PUT is 102,400 PUTs.
-	est, err := pm.EstimateArchivalCost(context.Background(), 10000, config.StorageClassDeepArchive, "us-east-1")
+	est, err := pm.EstimateArchivalCost(context.Background(), 10000, 0, config.StorageClassDeepArchive, "us-east-1")
 	require.NoError(t, err)
 	assert.InDelta(t, 102.4*0.05, est.RequestCost, 1e-9)
 }

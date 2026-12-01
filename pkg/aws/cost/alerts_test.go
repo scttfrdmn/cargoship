@@ -228,7 +228,7 @@ func TestCheckBudgetStatusCostOverBudget(t *testing.T) {
 	ctx := context.Background()
 	fileSizeBytes := int64(2500 * 1024 * 1024 * 1024) // 2.5 TB per file
 	for i := 0; i < 10; i++ {
-		_ = reporter.RecordArchivalCost(ctx, "file.dat", fileSizeBytes, config.StorageClassStandard, "us-east-1", "job1", "project1", nil)
+		_ = reporter.RecordArchivalCost(ctx, "file.dat", fileSizeBytes, 0, config.StorageClassStandard, "us-east-1", "job1", "project1", nil)
 	}
 
 	// Check budget status
@@ -277,7 +277,7 @@ func TestCheckBudgetStatusCostThreshold(t *testing.T) {
 	ctx := context.Background()
 	fileSizeBytes := int64(2300 * 1024 * 1024 * 1024) // 2.3 TB per file
 	for i := 0; i < 8; i++ {
-		_ = reporter.RecordArchivalCost(ctx, "file.dat", fileSizeBytes, config.StorageClassStandard, "us-east-1", "job1", "project1", nil)
+		_ = reporter.RecordArchivalCost(ctx, "file.dat", fileSizeBytes, 0, config.StorageClassStandard, "us-east-1", "job1", "project1", nil)
 	}
 
 	// Check budget status
@@ -326,7 +326,7 @@ func TestCheckBudgetStatusVolumeOverQuota(t *testing.T) {
 	// Record archival that exceeds volume quota (150 GB > 100 GB)
 	reporter := manager.GetReporter()
 	ctx := context.Background()
-	_ = reporter.RecordArchivalCost(ctx, "file.dat", 150*1024*1024*1024, config.StorageClassStandard, "us-east-1", "job1", "project1", nil) // 150 GB
+	_ = reporter.RecordArchivalCost(ctx, "file.dat", 150*1024*1024*1024, 0, config.StorageClassStandard, "us-east-1", "job1", "project1", nil) // 150 GB
 
 	// Check budget status
 	alert, err := manager.CheckBudgetStatus(ctx, "project1")
@@ -373,7 +373,7 @@ func TestCheckBudgetStatusVolumeThreshold(t *testing.T) {
 	// Record archival that reaches volume alert threshold (80 GB > 75% of 100 GB)
 	reporter := manager.GetReporter()
 	ctx := context.Background()
-	_ = reporter.RecordArchivalCost(ctx, "file.dat", 80*1024*1024*1024, config.StorageClassStandard, "us-east-1", "job1", "project1", nil) // 80 GB
+	_ = reporter.RecordArchivalCost(ctx, "file.dat", 80*1024*1024*1024, 0, config.StorageClassStandard, "us-east-1", "job1", "project1", nil) // 80 GB
 
 	// Check budget status
 	alert, err := manager.CheckBudgetStatus(ctx, "project1")
@@ -418,7 +418,7 @@ func TestCheckBudgetStatusNoAlert(t *testing.T) {
 	// Record costs well below threshold
 	reporter := manager.GetReporter()
 	ctx := context.Background()
-	_ = reporter.RecordArchivalCost(ctx, "file.dat", 100, config.StorageClassStandard, "us-east-1", "job1", "project1", nil)
+	_ = reporter.RecordArchivalCost(ctx, "file.dat", 100, 0, config.StorageClassStandard, "us-east-1", "job1", "project1", nil)
 
 	// Check budget status
 	alert, err := manager.CheckBudgetStatus(ctx, "project1")
@@ -467,7 +467,7 @@ func TestCheckAndNotifyBudgetStatus(t *testing.T) {
 	ctx := context.Background()
 	fileSizeBytes := int64(1000 * 1024 * 1024 * 1024) // 1 TB per file
 	for i := 0; i < 5; i++ {
-		_ = reporter.RecordArchivalCost(ctx, "file.dat", fileSizeBytes, config.StorageClassStandard, "us-east-1", "job1", "project1", nil)
+		_ = reporter.RecordArchivalCost(ctx, "file.dat", fileSizeBytes, 0, config.StorageClassStandard, "us-east-1", "job1", "project1", nil)
 	}
 
 	// Create notifier
@@ -535,11 +535,11 @@ func TestMonitorAllBudgets(t *testing.T) {
 	ctx := context.Background()
 	fileSizeBytes1 := int64(1000 * 1024 * 1024 * 1024) // 1 TB per file
 	for i := 0; i < 5; i++ {
-		_ = reporter.RecordArchivalCost(ctx, "file1.dat", fileSizeBytes1, config.StorageClassStandard, "us-east-1", "job1", "project1", nil)
+		_ = reporter.RecordArchivalCost(ctx, "file1.dat", fileSizeBytes1, 0, config.StorageClassStandard, "us-east-1", "job1", "project1", nil)
 	}
 	fileSizeBytes2 := int64(2000 * 1024 * 1024 * 1024) // 2 TB per file
 	for i := 0; i < 5; i++ {
-		_ = reporter.RecordArchivalCost(ctx, "file2.dat", fileSizeBytes2, config.StorageClassStandard, "us-east-1", "job2", "project2", nil)
+		_ = reporter.RecordArchivalCost(ctx, "file2.dat", fileSizeBytes2, 0, config.StorageClassStandard, "us-east-1", "job2", "project2", nil)
 	}
 
 	// Create notifier

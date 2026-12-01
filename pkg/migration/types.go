@@ -70,6 +70,11 @@ type MigrateResult struct {
 	// ChunksCreated is the number of chunks created
 	ChunksCreated int
 
+	// ObjectsStored is the number of data objects the upload stored: one per
+	// file in direct mode, one per chunk otherwise (#1294). The budget recorder
+	// prices each one.
+	ObjectsStored int64
+
 	// CompressionRatio is the achieved compression ratio
 	CompressionRatio float64
 

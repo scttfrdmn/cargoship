@@ -863,13 +863,16 @@ Examples:
 				}
 				if mgr != nil {
 					var srcBytes int64
-					if sf, sErr := manifest.ScanLocalFiles(absPath); sErr == nil {
+					sf, sErr := manifest.ScanLocalFiles(absPath)
+					if sErr == nil {
 						for _, f := range sf {
 							srcBytes += f.Size
 						}
 					}
-					sizeGB := float64(srcBytes) / (1024 * 1024 * 1024)
-					if err := enforceBudgetCaps(ctx, mgr, dvcProject, sizeGB, cargoconfig.StorageClass(storageClass), region); err != nil {
+					// #1294: a direct upload stores each file as its own object.
+					load := budgetLoad{sizeGB: float64(srcBytes) / (1024 * 1024 * 1024),
+						objects: gateObjects(ctx, pipelineConfig, absPath, len(sf))}
+					if err := enforceBudgetCaps(ctx, mgr, dvcProject, cargoconfig.StorageClass(storageClass), region, load); err != nil {
 						return err
 					}
 				}
@@ -1071,7 +1074,8 @@ Examples:
 				fmt.Printf("   Average Throughput: %.2f MB/s\n\n", float64(result.TotalBytes)/(1024*1024)/result.TotalTime.Seconds())
 				fmt.Printf("📍 Location:\n")
 				fmt.Printf("   S3 URL:            s3://%s/%s\n", bucket, prefix)
-				fmt.Printf("   Manifest:          s3://%s/%s/uploads/%s/manifest.json.gz\n\n", bucket, prefix, result.UploadID)
+				// #1300: name the manifest this upload wrote (the encrypted one under --encrypt-manifest).
+				fmt.Printf("   Manifest:          s3://%s/%s\n\n", bucket, finalManifestKey(prefix, result.UploadID, encryptManifest))
 				fmt.Printf("💡 Next steps:\n")
 				for _, step := range uploadNextSteps(bucket, prefix, result.UploadID) {
 					fmt.Printf("   • %-18s %s\n", step.label, step.command)
@@ -1411,6 +1415,7 @@ func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storag
 		ctx,
 		result.UploadID,
 		result.TotalBytes,
+		result.StoredObjects(), // #1294: one per file in direct mode
 		cargoconfig.StorageClass(storageClass),
 		region,
 		result.UploadID,
