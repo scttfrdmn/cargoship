@@ -114,10 +114,25 @@ run_tests() {
     # Use -p=4 to limit parallel packages and -parallel=4 to limit concurrent tests per package
     # This reduces memory pressure while still maintaining reasonable speed
     # Exclude examples directory from coverage (they're demos, not production code)
-    if ! timeout 120s go test -short -timeout=100s -p=4 -parallel=4 -cover $(go list ./... | grep -v '/examples/') > test_output.tmp 2>&1; then
-        log_error "Tests failed:"
+    #
+    # ONE run produces both the per-package coverage lines and the profile the
+    # ratchet reads (#1215). A second, unguarded run used to recompute the
+    # profile; under `set -e`, its 120s timeout on a loaded machine exited the
+    # hook silently, right after "Running tests…". The budget is configurable
+    # (CARGOSHIP_HOOK_TEST_TIMEOUT, seconds) and a timeout says so.
+    local test_timeout="${CARGOSHIP_HOOK_TEST_TIMEOUT:-300}"
+    local rc=0
+    timeout "${test_timeout}s" go test -short -timeout="${test_timeout}s" -p=4 -parallel=4 \
+        -cover -coverprofile=coverage.out $(go list ./... | grep -v '/examples/') > test_output.tmp 2>&1 || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        if [ "$rc" -eq 124 ]; then
+            log_error "Tests did not finish within ${test_timeout}s (machine under load?). Partial output:"
+            log_error "Raise the budget with CARGOSHIP_HOOK_TEST_TIMEOUT=<seconds> and retry."
+        else
+            log_error "Tests failed:"
+        fi
         cat test_output.tmp
-        rm -f test_output.tmp
+        rm -f test_output.tmp coverage.out
         exit 1
     fi
     
@@ -139,10 +154,7 @@ run_tests() {
         fi
     done < test_output.tmp
     
-    # Calculate overall project coverage using go tool cover (skip integration tests)
-    # Use same parallelism settings to avoid memory issues
-    # Exclude examples directory from coverage (they're demos, not production code)
-    timeout 120s go test -short -timeout=100s -p=4 -parallel=4 -coverprofile=coverage.out $(go list ./... | grep -v '/examples/') > /dev/null 2>&1
+    # Overall project coverage, from the profile the single run above wrote.
     local project_coverage=0
     if [ -f coverage.out ]; then
         project_coverage=$(go tool cover -func=coverage.out | grep '^total:' | awk '{print $3}' | sed 's/%//')
