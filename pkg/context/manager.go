@@ -1,4 +1,8 @@
-// Package context provides execution context management for CargoShip CLI
+// Package context provides execution context management for CargoShip CLI.
+//
+// A context never changes which commands exist, nor which ones help and shell
+// completion list (#1298). The allow-list filter that used to hide commands
+// dated from the removed agent/controller contexts and hid most of the CLI.
 package context
 
 import (
