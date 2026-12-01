@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import subprocess
 import threading
@@ -24,11 +23,6 @@ class CargoShipCLIError(Exception):
     """Raised when a ``cargoship`` subprocess command fails or its output can't be read."""
 
 
-# ``upload`` prints the key of the manifest it wrote, which names the upload:
-# "Manifest uploaded: s3://b/p/uploads/<id>/manifest.json.gz (3 files, 0 chunks)".
-_UPLOAD_ID_RE = re.compile(r"(?:^|/)uploads/([^/\s]+)/manifest[\w.]*")
-
-
 def upload_url(destination: str, upload_id: str) -> str:
     """Return the URL of upload *upload_id* under *destination* (``s3://bucket/prefix``)."""
     return f"{destination.rstrip('/')}/uploads/{upload_id}"
@@ -37,8 +31,9 @@ def upload_url(destination: str, upload_id: str) -> str:
 def parse_json(stdout: str) -> Any:
     """Parse a ``--json`` command's stdout, skipping log lines printed before it.
 
-    The CLI's first run in a fresh home logs to stdout ahead of the JSON
-    (#894), so the document is taken from the first line that starts one.
+    Before v0.47.0 the CLI logged to stdout, so its first run in a fresh home
+    printed a log line ahead of the JSON (#894). The document is taken from the
+    first line that starts one.
     """
     try:
         return json.loads(stdout)
@@ -167,8 +162,10 @@ class CargoShipCLI:
     ) -> str:
         """Upload *source_dir* to *destination* (``s3://bucket/prefix``).
 
-        Returns the new upload's ID, read from the manifest key ``upload``
-        prints.
+        Returns the new upload's ID, read from the result object
+        ``upload --json`` prints (#1279). That needs CargoShip v0.47.0 or
+        later; an older binary rejects ``--json`` and this raises
+        :class:`CargoShipCLIError` saying so.
 
         Parameters
         ----------
@@ -202,7 +199,7 @@ class CargoShipCLI:
             archive (a symlink, for one) and still exits 0, so without this
             check a push can record nothing and look successful (#1240).
         """
-        args: List[str] = ["upload", source_dir, destination]
+        args: List[str] = ["upload", source_dir, destination, "--json"]
         if incremental:
             args.append("--incremental")
         if prev_manifest is not None:
@@ -216,14 +213,23 @@ class CargoShipCLI:
             # Issue #1172: tags only mean something on a project's cost records.
             for key, value in (tags or {}).items():
                 args += ["--tag", f"{key}={value}"]
-        result = self.run(*args)
-        ids = _UPLOAD_ID_RE.findall(f"{result.stdout}\n{result.stderr}")
-        if not ids:
+        try:
+            result = self.run(*args)
+        except CargoShipCLIError as exc:
+            if "unknown flag: --json" in str(exc):
+                raise CargoShipCLIError(
+                    f"{self.binary} has no 'upload --json': dvc-cargoship needs CargoShip v0.47.0 or later"
+                ) from exc
+            raise
+        data = parse_json(result.stdout)
+        upload_id = data.get("upload_id") if isinstance(data, dict) else None
+        if not upload_id:
+            # An incremental upload with nothing to upload reports
+            # "unchanged" and makes no upload.
             raise CargoShipCLIError(
-                f"cargoship upload to {destination} printed no upload ID:\n"
+                f"cargoship upload to {destination} reported no upload ID:\n"
                 f"stdout: {result.stdout}\nstderr: {result.stderr}"
             )
-        upload_id = ids[-1]
         if expect_keys is not None:
             self._check_recorded(destination, upload_id, expect_keys)
         return upload_id

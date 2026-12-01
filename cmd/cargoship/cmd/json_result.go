@@ -1,0 +1,160 @@
+package cmd
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+
+	"github.com/spf13/cobra"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
+)
+
+// uploadJSONFlagHelp is the --json flag's help on upload and sync.
+const uploadJSONFlagHelp = "Print one JSON result object on stdout when the run ends (progress and logs go to stderr)"
+
+// uploadJSONHelp documents the --json result in upload's and sync's help.
+const uploadJSONHelp = `
+JSON output (--json):
+  stdout is one JSON object, printed when the run ends; everything else goes
+  to stderr. Fields: upload_id, bucket, prefix (with any writers/<id>/),
+  manifest_key, files, bytes and chunks (what this upload's manifest records:
+  the changed files only, for an incremental run), direct, storage_class
+  (empty with auto_tier), skipped {symlinks, special}, and previous_upload_id
+  for an incremental run. sync adds dataset_id and version, and deleted with
+  --track-deletes. When there is nothing to upload, upload_id is empty and
+  unchanged is true. A sync --dry-run sets dry_run, with files and bytes the
+  changes it would upload. On failure the object is {"error", "exit_code",
+  "upload_id" once the run has one}, and the exit code is the same as without
+  --json.
+`
+
+// uploadResult is the JSON document `upload --json` and `sync --json` print
+// on stdout when they finish (#1279). Scripts read the new upload's ID from
+// it instead of scraping the "Manifest uploaded: …" progress line.
+type uploadResult struct {
+	// UploadID is the upload this run wrote. It is empty when nothing was
+	// uploaded (Unchanged, DryRun).
+	UploadID string `json:"upload_id"`
+	Bucket   string `json:"bucket"`
+	// Prefix is the prefix the upload is under, including any writers/<id>/
+	// segment.
+	Prefix string `json:"prefix"`
+	// ManifestKey is the key of the upload's final manifest (the encrypted
+	// form under --encrypt-manifest). Empty when nothing was uploaded.
+	ManifestKey string `json:"manifest_key"`
+	// Files, Bytes and Chunks are what this upload's manifest records. For an
+	// incremental upload or sync, that is the changed files only.
+	Files  int64 `json:"files"`
+	Bytes  int64 `json:"bytes"`
+	Chunks int   `json:"chunks"`
+	// Direct is true when the files were stored as one object each rather than
+	// packed into chunks.
+	Direct bool `json:"direct"`
+	// StorageClass is the class the data was stored in. It is empty with
+	// AutoTier, which picks a class per chunk (per file, in direct mode).
+	StorageClass string         `json:"storage_class"`
+	AutoTier     bool           `json:"auto_tier,omitempty"`
+	Skipped      skippedEntries `json:"skipped"`
+
+	// DatasetID and Version are the dataset version the run wrote (sync), or
+	// the one that is still current (sync, Unchanged).
+	DatasetID string `json:"dataset_id,omitempty"`
+	Version   int    `json:"version,omitempty"`
+	// PreviousUploadID is the upload this one follows, for an incremental run.
+	PreviousUploadID string `json:"previous_upload_id,omitempty"`
+	// Deleted counts the deletions a sync recorded (with --track-deletes).
+	Deleted int `json:"deleted,omitempty"`
+	// Unchanged is true when there was nothing to upload, so no upload was
+	// made.
+	Unchanged bool `json:"unchanged,omitempty"`
+	// DryRun is true for `sync --dry-run`: nothing was uploaded.
+	DryRun bool `json:"dry_run,omitempty"`
+}
+
+// skippedEntries counts the entries the scan left out: they are not stored.
+type skippedEntries struct {
+	Symlinks int64 `json:"symlinks"`
+	// Special counts FIFOs, sockets and device nodes.
+	Special int64 `json:"special"`
+}
+
+// uploadErrorResult is what `upload --json` and `sync --json` print on stdout
+// when they fail. The exit code is the same as without --json.
+type uploadErrorResult struct {
+	Error    string `json:"error"`
+	ExitCode int    `json:"exit_code"`
+	// UploadID is set once the run has one: an interrupted or failed upload
+	// can be resumed by it.
+	UploadID string `json:"upload_id,omitempty"`
+}
+
+// setFromPipeline fills the fields the pipeline knows after a successful run.
+func (r *uploadResult) setFromPipeline(pipe *pipeline.Pipeline, result *pipeline.Result, encryptManifest bool) {
+	r.UploadID = result.UploadID
+	r.Files, r.Bytes = result.TotalFiles, result.TotalBytes
+	if m := pipe.GetManifest(); m != nil {
+		r.Files, r.Bytes, r.Chunks = m.TotalFiles, m.TotalBytes, len(m.Chunks)
+	}
+	r.Direct = pipe.UsedDirectUpload()
+	r.Skipped.Symlinks, r.Skipped.Special = pipe.SkippedEntries()
+	r.ManifestKey = finalManifestKey(r.Prefix, r.UploadID, encryptManifest)
+}
+
+// finalManifestKey is the key the final manifest of uploadID is written to.
+func finalManifestKey(prefix, uploadID string, encrypted bool) string {
+	name := manifest.ManifestFileNameGZ
+	if encrypted {
+		name = manifest.EncryptedManifestFileNameGZ
+	}
+	return manifest.UploadKey(prefix, uploadID, name)
+}
+
+// runWithJSONResult runs run for a --json upload or sync: everything the run
+// prints goes to stderr, and stdout gets one JSON document when it returns,
+// result's value on success or an uploadErrorResult on failure (#1279). The
+// returned error is run's, so the exit code is unchanged.
+//
+// upload, sync and pkg/pipeline print progress with fmt.Printf in about a
+// hundred places, so rather than thread a writer through each of them, the
+// run sees stderr as its stdout: os.Stdout and the command's out writer both
+// point at stderr until run returns. A print added later is then on stderr
+// too, not in the JSON. The logger is pointed at stderr as well, and left
+// there, so the error line main logs after a failure isn't on stdout either
+// (#894 makes stderr the logger's writer for every command).
+func runWithJSONResult(cmd *cobra.Command, result *uploadResult, run func() error) error {
+	setupLogging(cmd.ErrOrStderr())
+	stdout := cmd.OutOrStdout()
+	realStdout := os.Stdout
+	os.Stdout = os.Stderr
+	cmd.SetOut(cmd.ErrOrStderr())
+	err := run()
+	cmd.SetOut(stdout)
+	os.Stdout = realStdout
+
+	if err != nil {
+		writeJSONError(stdout, err, result.UploadID)
+		return err
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	if encErr := enc.Encode(result); encErr != nil {
+		return fmt.Errorf("write the JSON result: %w", encErr)
+	}
+	return nil
+}
+
+// writeJSONError prints err as an uploadErrorResult. uploadID is used when err
+// doesn't name an upload itself.
+func writeJSONError(w io.Writer, err error, uploadID string) {
+	var interrupted *InterruptedError
+	if errors.As(err, &interrupted) && interrupted.UploadID != "" {
+		uploadID = interrupted.UploadID
+	}
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(uploadErrorResult{Error: err.Error(), ExitCode: ExitCode(err), UploadID: uploadID})
+}
