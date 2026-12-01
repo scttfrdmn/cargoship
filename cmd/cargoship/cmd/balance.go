@@ -341,28 +341,13 @@ func parseBalanceS3URL(s3URL string) (bucket, prefix string, err error) {
 // extractUploadID extracts upload ID and base prefix from a full path
 // Input:  "data/uploads/20261201-a1b2c3d4"
 // Output: "20261201-a1b2c3d4", "data"
+//
+// It is parseUploadPath, the rule every other command uses: balance had its own
+// split at the first "/uploads/", which misread a prefix with an "uploads"
+// segment of its own (#1340).
 func extractUploadID(fullPath string) (uploadID, prefix string, err error) {
-	// Find "/uploads/" in the path
-	uploadsIdx := -1
-	for i := 0; i < len(fullPath)-8; i++ {
-		if fullPath[i:i+9] == "/uploads/" {
-			uploadsIdx = i
-			break
-		}
-	}
-
-	if uploadsIdx == -1 {
-		return "", "", fmt.Errorf("path must contain /uploads/")
-	}
-
-	prefix = fullPath[:uploadsIdx]
-	uploadID = fullPath[uploadsIdx+9:] // Skip "/uploads/"
-
-	if uploadID == "" {
-		return "", "", fmt.Errorf("upload ID cannot be empty")
-	}
-
-	return uploadID, prefix, nil
+	prefix, uploadID, err = parseUploadPath(fullPath)
+	return uploadID, prefix, err
 }
 
 // outputBalanceJSON outputs balance analysis in JSON format

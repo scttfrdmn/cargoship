@@ -255,49 +255,47 @@ func makeHeader(title string) string {
 //   - "uploads/upload-id" (no prefix)
 //   - "prefix/uploads/upload-id" (with prefix)
 //   - "prefix/subdir/uploads/upload-id" (nested prefix)
+//
+// The split is at the LAST "/uploads/" (#1340). A prefix may have an "uploads"
+// segment of its own (team/uploads, allowed since #1012), and an upload ID
+// never contains "/", so splitting at the first one read
+// "team/uploads/uploads/<id>" as prefix "team" and upload ID "uploads/<id>". A
+// trailing slash is dropped; anything after the ID (an object key's path) is
+// an error.
 func parseUploadPath(path string) (prefix, uploadID string, err error) {
+	path = strings.TrimSuffix(path, "/")
 	if path == "" {
 		return "", "", fmt.Errorf("path cannot be empty")
 	}
 
-	// Find "/uploads/" in the path
-	uploadsMarker := "/uploads/"
-	idx := -1
-	for i := 0; i <= len(path)-len(uploadsMarker); i++ {
-		if path[i:i+len(uploadsMarker)] == uploadsMarker {
-			idx = i
-			break
-		}
-	}
-
-	// Handle "uploads/upload-id" (starts with uploads/)
-	if idx == -1 {
-		if len(path) >= 8 && path[:8] == "uploads/" {
-			// No prefix
-			uploadID = path[8:]
-			if uploadID == "" {
-				return "", "", fmt.Errorf("upload ID cannot be empty")
-			}
-			return "", uploadID, nil
-		}
+	const uploadsMarker = "/uploads/"
+	switch idx := strings.LastIndex(path, uploadsMarker); {
+	case idx >= 0:
+		prefix, uploadID = path[:idx], path[idx+len(uploadsMarker):]
+	case strings.HasPrefix(path, "uploads/"): // an upload at a bucket root
+		uploadID = strings.TrimPrefix(path, "uploads/")
+	default:
 		return "", "", fmt.Errorf("path must contain '/uploads/' or start with 'uploads/'")
 	}
 
-	// Extract prefix and upload ID
-	prefix = path[:idx]
-	uploadID = path[idx+len(uploadsMarker):]
-
-	if uploadID == "" {
+	// "uploads" is the marker, never an ID: "team/uploads/uploads/" names no
+	// upload, though its trailing slash is gone by now.
+	if uploadID == "" || uploadID == "uploads" {
 		return "", "", fmt.Errorf("upload ID cannot be empty")
 	}
-
+	if strings.Contains(uploadID, "/") {
+		return "", "", fmt.Errorf("the path must end at the upload ID (prefix/uploads/<id>); %q is not an upload ID", uploadID)
+	}
 	return prefix, uploadID, nil
 }
 
 // resolveUploadTarget fills bucket, prefix and uploadID from the
 // s3://bucket/prefix/uploads/<id> URL in args, the form upload prints as its
-// next step (#98, #994). A flag that was given wins over the URL. With neither,
-// or with a malformed URL, it is a usage error.
+// next step (#98, #994). A flag given with the URL must agree with it: a flag
+// used to win silently, so `delete s3://b/p/uploads/A --upload-id B` deleted B
+// (#1340), and a conflict is now a usage error, as it is for upload (#1044).
+// With neither the URL nor the flags, or with a malformed URL, it is a usage
+// error.
 func resolveUploadTarget(args []string, bucket, prefix, uploadID *string) error {
 	if len(args) > 0 {
 		parsedBucket, parsedPath, err := manifest.ParseS3URL(args[0])
@@ -310,14 +308,25 @@ func resolveUploadTarget(args []string, bucket, prefix, uploadID *string) error 
 		if err != nil {
 			return fmt.Errorf("%w: invalid upload path in S3 URL: %w", ErrUsage, err)
 		}
-		if *bucket == "" {
-			*bucket = parsedBucket
-		}
-		if *prefix == "" {
-			*prefix = parsedPrefix
-		}
-		if *uploadID == "" {
-			*uploadID = parsedUploadID
+		for _, f := range []struct {
+			flag      string
+			value     *string
+			fromURL   string
+			normalize func(string) string
+		}{
+			{"--bucket", bucket, parsedBucket, nil},
+			{"--prefix", prefix, parsedPrefix, manifest.NormalizePrefix},
+			{"--upload-id", uploadID, parsedUploadID, nil},
+		} {
+			given, want := *f.value, f.fromURL
+			if f.normalize != nil {
+				given, want = f.normalize(given), f.normalize(want)
+			}
+			if *f.value != "" && given != want {
+				return fmt.Errorf("%w: %s %q disagrees with %s, which names %q; drop the flag, or name the upload by flags alone",
+					ErrUsage, f.flag, *f.value, args[0], f.fromURL)
+			}
+			*f.value = f.fromURL
 		}
 	}
 	if *bucket == "" {

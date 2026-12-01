@@ -56,7 +56,9 @@ func TestResolveUploadTarget(t *testing.T) {
 		{name: "url at root", args: []string{"s3://b/uploads/u1"}, want: [3]string{"b", "", "u1"}},
 		{name: "url with trailing slash", args: []string{"s3://b/p/uploads/u1/"}, want: [3]string{"b", "p", "u1"}},
 		{name: "flags only", bucket: "b", prefix: "p", uploadID: "u1", want: [3]string{"b", "p", "u1"}},
-		{name: "flag wins", args: []string{"s3://b/p/uploads/u1"}, uploadID: "u2", want: [3]string{"b", "p", "u2"}},
+		// #1340: a flag that disagrees with the URL used to win silently.
+		{name: "a flag that disagrees is a usage error", args: []string{"s3://b/p/uploads/u1"}, uploadID: "u2", wantUsage: true},
+		{name: "a flag that agrees", args: []string{"s3://b/p/uploads/u1"}, uploadID: "u1", want: [3]string{"b", "p", "u1"}},
 		{name: "nothing", wantUsage: true},
 		{name: "no upload id", bucket: "b", wantUsage: true},
 		{name: "not s3", args: []string{"https://b/p/uploads/u1"}, wantUsage: true},
