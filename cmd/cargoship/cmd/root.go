@@ -57,7 +57,13 @@ func NewRootCmdWithVersion(lo io.Writer, versionInfo string) *cobra.Command {
 		Long: paragraph(fmt.Sprintf(`The %s 🚢 tool ships your data to AWS with intelligence and efficiency. Built for enterprise-scale archiving with cost optimization and observability.`,
 			makeGradientText(lipgloss.NewStyle(), "cargoship"),
 		)),
-		PersistentPreRun:  globalPersistentPreRun,
+		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseUnreadableConfig(cmd); err != nil {
+				return err
+			}
+			globalPersistentPreRun(cmd, args)
+			return nil
+		},
 		PersistentPostRun: globalPersistentPostRun,
 		SilenceUsage:      true, // Usage too heavy to print out every time this thing fails
 		SilenceErrors:     true, // We have a wrapper using our logger to do this
@@ -256,6 +262,35 @@ func uint64ToInt64(u uint64) (int64, error) {
 		return 0, errors.New("value out of range for int64")
 	}
 	return int64(u), nil
+}
+
+// refuseUnreadableConfig refuses to run cmd when the config file exists but
+// can't be read or parsed (#1349). Such a file used to be reported with a
+// warning and then ignored, so every key in it was dropped for the run:
+// security.require_encryption, storage.kms_key_id and the budget store among
+// them, and a typo turned encryption enforcement off. A missing file still
+// means defaults.
+//
+// The config command is let through, since its --validate and --edit are how
+// the file gets fixed, and so are help and shell completion.
+func refuseUnreadableConfig(cmd *cobra.Command) error {
+	top := cmd
+	for top.HasParent() && top.Parent().HasParent() {
+		top = top.Parent()
+	}
+	switch top.Name() {
+	case "config", "help", "completion", cobra.ShellCompRequestCmd, cobra.ShellCompNoDescRequestCmd:
+		return nil
+	}
+	if !top.HasParent() { // the bare root, which prints help
+		return nil
+	}
+	if err := config.CheckConfigFile(cfgFile); err != nil {
+		return fmt.Errorf("%w: refusing to run: %w. Every setting in it would be ignored, security.require_encryption "+
+			"and the budget store included; fix it ('cargoship config --validate' shows the problem, 'config --edit' opens it) "+
+			"or move it aside", ErrUsage, err)
+	}
+	return nil
 }
 
 func globalPersistentPreRun(cmd *cobra.Command, _ []string) {
