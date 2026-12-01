@@ -5,6 +5,10 @@ offers two ways in: a filesystem-style shell and a full terminal UI. Both read
 the manifest, so navigation is instant and no chunks download until you extract a
 file. The full flag lists live in the [command reference](/reference/commands/inspect).
 
+Both take the upload's URL as `upload` prints it:
+`s3://BUCKET/PREFIX/uploads/UPLOAD_ID`, or `s3://BUCKET/uploads/UPLOAD_ID` at the
+root of a bucket. A URL without `uploads/UPLOAD_ID` is a usage error (exit 2).
+
 ## Shell
 
 `cargoship shell` opens an interactive prompt against an archive. It behaves like

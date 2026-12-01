@@ -2,6 +2,7 @@ package testenv
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -120,5 +121,32 @@ func TestSweepStaleHomes(t *testing.T) {
 		if _, err := os.Stat(keep); err != nil {
 			t.Errorf("%s must be kept: %v", keep, err)
 		}
+	}
+}
+
+// TestIsolateClearsGitRepoRedirects pins #1255. Git exports GIT_DIR and its
+// relatives to every process it spawns, and they beat `git -C dir` and
+// cmd.Dir, so a test that runs git from the pre-commit hook operates on the
+// developer's real checkout: a test identity was written to the repo's
+// .git/config that way. Isolate must clear them for the whole test binary.
+// Isolate runs once per process, so this checks it in a fresh one.
+func TestIsolateClearsGitRepoRedirects(t *testing.T) {
+	vars := []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"}
+	if os.Getenv("TESTENV_GIT_CHILD") == "1" {
+		Isolate()
+		for _, name := range vars {
+			if v, ok := os.LookupEnv(name); ok {
+				t.Errorf("%s=%s survived Isolate", name, v)
+			}
+		}
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestIsolateClearsGitRepoRedirects$", "-test.count=1")
+	cmd.Env = append(os.Environ(), "TESTENV_GIT_CHILD=1")
+	for _, name := range vars {
+		cmd.Env = append(cmd.Env, name+"="+filepath.Join(t.TempDir(), "not-a-repo"))
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("child test binary: %v\n%s", err, out)
 	}
 }

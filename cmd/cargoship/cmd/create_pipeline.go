@@ -15,6 +15,7 @@ import (
 	"golang.org/x/term"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
@@ -89,6 +90,12 @@ is set, worker counts are sized from the first directory. --resume and
 	// Cleanup flags (Issue #158)
 	cmd.Flags().Bool("cleanup-on-failure", true, "Automatically delete partial uploads on error")
 	cmd.Flags().Bool("no-cleanup", false, "Disable automatic cleanup on failure (for debugging)")
+
+	// #1249: the budget options upload has.
+	cmd.Flags().String("project", "",
+		"Project ID the upload's volume and cost count against ('cargoship budget set <project>'); empty = the global ceiling only")
+	cmd.Flags().Bool("ignore-budget", false,
+		"Skip the pre-upload budget/volume cap check, including the refusal when the budget store can't be loaded (#1249, #1078)")
 
 	// Mark required flags
 	_ = cmd.MarkFlagRequired("bucket")
@@ -219,6 +226,34 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("failed to resolve path %s: %w", dir, err)
 		}
 		sourceDirs = append(sourceDirs, absPath)
+	}
+
+	// #1249: the pre-write cap gate upload has (#629). create upload made no
+	// budget call, so it ran past every project and global cap. The whole run
+	// is checked before the first directory, so a refused run writes nothing.
+	// A budget store that can't be loaded refuses it (#1078); --ignore-budget
+	// skips the check.
+	projectID, _ := cmd.Flags().GetString("project")
+	ignoreBudget, _ := cmd.Flags().GetBool("ignore-budget")
+	var costMgr *cost.Manager
+	if !ignoreBudget {
+		if costMgr, err = loadBudgetGate(ctx, cmd.ErrOrStderr(), "upload"); err != nil {
+			return err
+		}
+		if costMgr != nil {
+			var srcBytes int64
+			for _, dir := range sourceDirs {
+				if files, sErr := manifest.ScanLocalFiles(dir); sErr == nil {
+					for _, f := range files {
+						srcBytes += f.Size
+					}
+				}
+			}
+			sizeGB := float64(srcBytes) / (1024 * 1024 * 1024)
+			if err := enforceBudgetCaps(ctx, costMgr, projectID, sizeGB, cargoconfig.StorageClass(storageClass), region); err != nil {
+				return err
+			}
+		}
 	}
 
 	// Apply adaptive worker scaling if --workers not explicitly set
@@ -405,6 +440,15 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 
 			return fmt.Errorf("pipeline completed with %d errors", len(result.Errors))
 		}
+
+		// #1249: record what this upload stored, so its project's quota and the
+		// global ceiling fill, under the rule upload and sync follow: with
+		// --project, or into an existing budget store. Best-effort: the bytes
+		// are already in S3.
+		recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
+			projectID: projectID, storageClass: storageClass, region: region,
+			uploadID: result.UploadID, bytes: result.TotalBytes,
+		})
 
 		// Print newline after progress display (if TUI mode was active)
 		if !quiet && progressFormat == "tui" && term.IsTerminal(int(os.Stdout.Fd())) {

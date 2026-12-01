@@ -2,19 +2,71 @@
 
 All public methods translate to ``cargoship <subcommand>`` invocations and
 raise :class:`CargoShipCLIError` on non-zero exit codes.
+
+A remote ``s3://bucket/prefix`` holds one CargoShip upload per push, each at
+``s3://bucket/prefix/uploads/<id>`` (``s3://bucket/uploads/<id>`` at a bucket
+root). ``info`` and ``restore`` take that per-upload URL: they refuse the bare
+remote URL (#1240), so every call here that reads an upload names it.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
-from typing import Any, Dict, List, Optional
+import threading
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 
 class CargoShipCLIError(Exception):
-    """Raised when a ``cargoship`` subprocess command exits with a non-zero code."""
+    """Raised when a ``cargoship`` subprocess command fails or its output can't be read."""
+
+
+# ``upload`` prints the key of the manifest it wrote, which names the upload:
+# "Manifest uploaded: s3://b/p/uploads/<id>/manifest.json.gz (3 files, 0 chunks)".
+_UPLOAD_ID_RE = re.compile(r"(?:^|/)uploads/([^/\s]+)/manifest[\w.]*")
+
+
+def upload_url(destination: str, upload_id: str) -> str:
+    """Return the URL of upload *upload_id* under *destination* (``s3://bucket/prefix``)."""
+    return f"{destination.rstrip('/')}/uploads/{upload_id}"
+
+
+def parse_json(stdout: str) -> Any:
+    """Parse a ``--json`` command's stdout, skipping log lines printed before it.
+
+    The CLI's first run in a fresh home logs to stdout ahead of the JSON
+    (#894), so the document is taken from the first line that starts one.
+    """
+    try:
+        return json.loads(stdout)
+    except json.JSONDecodeError:
+        pass
+    decoder = json.JSONDecoder()
+    lines = stdout.splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith(("{", "[")):
+            try:
+                value, _ = decoder.raw_decode("".join(lines[i:]).lstrip())
+                return value
+            except json.JSONDecodeError:
+                continue
+    raise CargoShipCLIError(f"no JSON in cargoship output:\n{stdout}")
+
+
+def relative_key(manifest: Dict[str, Any], recorded_path: str) -> str:
+    """Return *recorded_path* relative to the directory the upload was made from.
+
+    Manifests record each file's absolute source path; the remote's keys are
+    relative to the staging directory that was uploaded.
+    """
+    path = recorded_path.replace("\\", "/")
+    root = str(manifest.get("source_path", "")).replace("\\", "/").rstrip("/")
+    if root and path.startswith(root + "/"):
+        return path[len(root) + 1:]
+    return path.lstrip("/")
 
 
 class CargoShipCLI:
@@ -23,7 +75,7 @@ class CargoShipCLI:
     Usage::
 
         cli = CargoShipCLI.find()               # discovers binary on PATH
-        cli.upload("/data", "s3://my-bucket/pfx")
+        upload_id = cli.upload("/data", "s3://my-bucket/pfx")
         entries = cli.list_files("s3://my-bucket/pfx")
 
     All methods raise :class:`CargoShipCLIError` on non-zero exit codes.
@@ -33,6 +85,9 @@ class CargoShipCLI:
 
     def __init__(self, binary: str = "cargoship") -> None:
         self.binary = binary
+        # Uploads are immutable, so a manifest read once is good for good.
+        self._manifests: Dict[str, Dict[str, Any]] = {}
+        self._manifests_lock = threading.Lock()
 
     # ------------------------------------------------------------------
     # Discovery
@@ -108,8 +163,12 @@ class CargoShipCLI:
         quiet: bool = True,
         project_id: Optional[str] = None,
         tags: Optional[Dict[str, str]] = None,
-    ) -> None:
+        expect_keys: Optional[Iterable[str]] = None,
+    ) -> str:
         """Upload *source_dir* to *destination* (``s3://bucket/prefix``).
+
+        Returns the new upload's ID, read from the manifest key ``upload``
+        prints.
 
         Parameters
         ----------
@@ -136,6 +195,12 @@ class CargoShipCLI:
             ``dvc_operation=push``. Passed only with *project_id*: cost
             entries are kept per project, so without one the tags are
             recorded nowhere, and ``cargoship upload`` warns about them.
+        expect_keys:
+            Paths, relative to *source_dir*, that the upload must record.
+            After the upload, its manifest is read back and any missing key
+            raises :class:`CargoShipCLIError`. ``upload`` skips what it can't
+            archive (a symlink, for one) and still exits 0, so without this
+            check a push can record nothing and look successful (#1240).
         """
         args: List[str] = ["upload", source_dir, destination]
         if incremental:
@@ -151,7 +216,29 @@ class CargoShipCLI:
             # Issue #1172: tags only mean something on a project's cost records.
             for key, value in (tags or {}).items():
                 args += ["--tag", f"{key}={value}"]
-        self.run(*args)
+        result = self.run(*args)
+        ids = _UPLOAD_ID_RE.findall(f"{result.stdout}\n{result.stderr}")
+        if not ids:
+            raise CargoShipCLIError(
+                f"cargoship upload to {destination} printed no upload ID:\n"
+                f"stdout: {result.stdout}\nstderr: {result.stderr}"
+            )
+        upload_id = ids[-1]
+        if expect_keys is not None:
+            self._check_recorded(destination, upload_id, expect_keys)
+        return upload_id
+
+    def _check_recorded(self, destination: str, upload_id: str, keys: Iterable[str]) -> None:
+        """Raise unless upload *upload_id* records every one of *keys*."""
+        wanted = {k.replace("\\", "/").lstrip("/") for k in keys}
+        recorded = {e["path"] for e in self.upload_files(destination, upload_id)}
+        missing = sorted(wanted - recorded)
+        if missing:
+            shown = ", ".join(missing[:5]) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
+            raise CargoShipCLIError(
+                f"upload {upload_url(destination, upload_id)} recorded "
+                f"{len(wanted) - len(missing)} of the {len(wanted)} file(s) staged; missing: {shown}"
+            )
 
     def budget_status(
         self,
@@ -169,13 +256,10 @@ class CargoShipCLI:
             return {}
         try:
             result = self.run("budget", "status", project_id, "--json")
+            data = parse_json(result.stdout)
         except CargoShipCLIError:
             return {}
-        try:
-            data = json.loads(result.stdout)
-            return data if isinstance(data, dict) else {}
-        except json.JSONDecodeError:
-            return {}
+        return data if isinstance(data, dict) else {}
 
     def cost_estimate(
         self,
@@ -200,57 +284,104 @@ class CargoShipCLI:
         ]
         try:
             result = self.run(*args)
+            data = parse_json(result.stdout)
         except CargoShipCLIError:
             return {}
-        try:
-            data = json.loads(result.stdout)
-            return data if isinstance(data, dict) else {}
-        except json.JSONDecodeError:
-            return {}
+        return data if isinstance(data, dict) else {}
 
-    def list_files(
-        self,
-        destination: str,
-        upload_id: Optional[str] = None,
-    ) -> List[Dict[str, Any]]:
-        """Return file entries from the latest manifest at *destination*.
+    def list_uploads(self, destination: str) -> List[str]:
+        """Return the IDs of the uploads under *destination*, newest first.
 
-        Each entry is a dict with at least ``path``, ``size``, and
-        ``content_hash`` keys (matching CargoShip's ``--json`` output).
-
-        Returns an empty list when the remote has no uploads or the command
-        fails so that callers can treat a missing remote as an empty cache.
-
-        Implemented on top of ``cargoship info --json``: that command takes the
-        S3 URL as a positional argument and emits the full manifest as JSON
-        (whose ``files`` array holds the file entries). The ``cargoship list``
-        command, by contrast, requires ``--bucket``/``--upload-id`` flags and
-        prints human-readable text, not JSON.
+        Calls ``cargoship dataset list <destination> --json``. Each upload the
+        remote makes is its own dataset, so the datasets' head uploads are
+        its uploads. Raises :class:`CargoShipCLIError` when the remote can't
+        be listed: an unreadable remote is not an empty one.
         """
-        manifest = self.info(destination, upload_id=upload_id)
-        files = manifest.get("files", [])
-        return files if isinstance(files, list) else []
+        result = self.run("dataset", "list", destination, "--json")
+        data = parse_json(result.stdout)
+        if data is None:
+            return []
+        if not isinstance(data, list):
+            raise CargoShipCLIError(f"cargoship dataset list printed {type(data).__name__}, not a list")
+        return [str(d["head_upload_id"]) for d in data if isinstance(d, dict) and d.get("head_upload_id")]
 
     def info(
         self,
         destination: str,
         upload_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Return upload metadata for *destination* as a dict.
+        """Return the manifest of an upload as a dict.
 
-        Returns an empty dict when the command fails.
+        *destination* is the upload's URL (``s3://bucket/prefix/uploads/<id>``),
+        or the remote's ``s3://bucket/prefix`` with *upload_id*. Calls
+        ``cargoship info <url> --json``; raises :class:`CargoShipCLIError` on
+        failure.
         """
-        args: List[str] = ["info", destination, "--json"]
-        if upload_id is not None:
-            args += ["--upload-id", upload_id]
-        try:
-            result = self.run(*args)
-        except CargoShipCLIError:
-            return {}
-        try:
-            return json.loads(result.stdout)
-        except json.JSONDecodeError:
-            return {}
+        url = upload_url(destination, upload_id) if upload_id else destination
+        with self._manifests_lock:
+            cached = self._manifests.get(url)
+        if cached is not None:
+            return cached
+        result = self.run("info", url, "--json")
+        manifest = parse_json(result.stdout)
+        if not isinstance(manifest, dict):
+            raise CargoShipCLIError(f"cargoship info {url} printed {type(manifest).__name__}, not a manifest")
+        with self._manifests_lock:
+            self._manifests[url] = manifest
+        return manifest
+
+    def upload_files(self, destination: str, upload_id: str) -> List[Dict[str, Any]]:
+        """Return the file entries of one upload under *destination*.
+
+        Each entry is the manifest's (``path``, ``size``, ``content_hash``...)
+        with ``path`` made relative to the uploaded directory, plus
+        ``upload_id`` and ``recorded_path`` (the path as the manifest holds it).
+        """
+        manifest = self.info(destination, upload_id=upload_id)
+        entries: List[Dict[str, Any]] = []
+        for f in manifest.get("files") or []:
+            if not isinstance(f, dict) or not f.get("path"):
+                continue
+            entry = dict(f)
+            entry["recorded_path"] = f["path"]
+            entry["path"] = relative_key(manifest, str(f["path"]))
+            entry["upload_id"] = upload_id
+            entries.append(entry)
+        return entries
+
+    def list_files(
+        self,
+        destination: str,
+        upload_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Return the file entries stored under *destination* (``s3://bucket/prefix``).
+
+        With *upload_id*, the files of that upload; otherwise those of every
+        upload under *destination*, since each push is an upload of its own.
+        A path stored by more than one upload is taken from the newest. See
+        :meth:`upload_files` for the entries' keys.
+
+        Raises :class:`CargoShipCLIError` when the remote can't be read, rather
+        than returning an empty list a caller would take for an empty cache.
+        """
+        ids = [upload_id] if upload_id else self.list_uploads(destination)
+        by_path: Dict[str, Dict[str, Any]] = {}
+        for uid in ids:
+            for entry in self.upload_files(destination, uid):
+                by_path.setdefault(entry["path"], entry)
+        return list(by_path.values())
+
+    def locate(self, destination: str, keys: Iterable[str]) -> Dict[str, Tuple[str, str]]:
+        """Map each of *keys* stored under *destination* to (upload ID, recorded path).
+
+        Keys the remote doesn't hold are left out.
+        """
+        wanted = {k.replace("\\", "/").lstrip("/") for k in keys}
+        return {
+            e["path"]: (e["upload_id"], e["recorded_path"])
+            for e in self.list_files(destination)
+            if e["path"] in wanted
+        }
 
     def restore(
         self,
@@ -260,27 +391,35 @@ class CargoShipCLI:
         file_path: Optional[str] = None,
         content_hash: Optional[str] = None,
         upload_id: Optional[str] = None,
+        flatten: bool = False,
     ) -> None:
-        """Restore files from *destination* into *target_dir*.
+        """Restore files from an upload into *target_dir*.
 
         Parameters
         ----------
         destination:
-            S3 source URL (``s3://bucket/prefix``).
+            The upload's URL (``s3://bucket/prefix/uploads/<id>``), or the
+            remote's ``s3://bucket/prefix`` with *upload_id*.
         target_dir:
             Local directory to restore files into.
         file_path:
-            Restore a specific file by its relative path (``--file <path>``).
+            Restore a specific file (``--file <path>``): its recorded path, a
+            unique path suffix or a unique file name.
         content_hash:
             Restore the file matching this MD5 hash (``--hash <md5>``).
         upload_id:
-            Restore from a specific upload ID (``--upload-id <id>``).
+            The upload to restore from, under *destination*.
+        flatten:
+            Pass ``--flatten``: write files into *target_dir* by file name
+            instead of recreating their directories.
         """
-        args: List[str] = ["restore", destination, target_dir]
+        url = upload_url(destination, upload_id) if upload_id else destination
+        args: List[str] = ["restore", url, target_dir]
         if file_path is not None:
             args += ["--file", file_path]
         if content_hash is not None:
             args += ["--hash", content_hash]
-        if upload_id is not None:
-            args += ["--upload-id", upload_id]
+        if flatten:
+            args.append("--flatten")
         self.run(*args)
+

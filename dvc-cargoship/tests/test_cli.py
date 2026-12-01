@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from dvc_cargoship.cli import CargoShipCLI, CargoShipCLIError
+from dvc_cargoship.cli import CargoShipCLI, CargoShipCLIError, parse_json, relative_key, upload_url
 
 
 # ---------------------------------------------------------------------------
@@ -102,17 +102,41 @@ class TestRun:
 # CargoShipCLI.upload()
 # ---------------------------------------------------------------------------
 
+# What `cargoship upload` prints when it has written a manifest.
+_UPLOADED = "✅ Manifest uploaded: s3://b/p/uploads/20261201-abcd1234/manifest.json.gz (1 files, 0 chunks)\n"
+
+
+def _manifest(source: str, *paths: str, **extra) -> str:
+    """`cargoship info --json` output for a manifest of *paths* under *source*."""
+    files = [{"path": f"{source}/{p}", "size": 1, "content_hash": "h-" + p} for p in paths]
+    return json.dumps({"source_path": source, "files": files, **extra})
+
 
 class TestUpload:
-    def _cli(self):
+    def _cli(self, stdout: str = _UPLOADED):
         cli = CargoShipCLI(binary="cargoship")
-        cli.run = MagicMock(return_value=_make_completed())
+        cli.run = MagicMock(return_value=_make_completed(stdout=stdout))
         return cli
 
     def test_basic_upload(self):
         cli = self._cli()
         cli.upload("/data", "s3://b/p")
         cli.run.assert_called_once_with("upload", "/data", "s3://b/p", "--quiet")
+
+    def test_returns_upload_id(self):
+        assert self._cli().upload("/data", "s3://b/p") == "20261201-abcd1234"
+
+    def test_upload_id_at_bucket_root_and_encrypted(self):
+        out = "✅ Encrypted manifest uploaded: s3://b/uploads/u-9/manifest.encrypted.json.gz (2 files, 0 chunks)\n"
+        assert self._cli(stdout=out).upload("/data", "s3://b") == "u-9"
+
+    def test_upload_id_after_log_lines(self):
+        out = "10:46PM INFO cargoship: First run detected\n" + _UPLOADED
+        assert self._cli(stdout=out).upload("/data", "s3://b/p") == "20261201-abcd1234"
+
+    def test_no_upload_id_is_an_error(self):
+        with pytest.raises(CargoShipCLIError, match="printed no upload ID"):
+            self._cli(stdout="done\n").upload("/data", "s3://b/p")
 
     def test_incremental_flag(self):
         cli = self._cli()
@@ -140,57 +164,144 @@ class TestUpload:
         assert "--quiet" not in args
 
 
+class TestUploadExpectKeys:
+    """#1240: upload skips what it can't archive and exits 0, so a push checks
+    the manifest it wrote against what it staged."""
+
+    def _cli(self, manifest: str):
+        cli = CargoShipCLI(binary="cargoship")
+        cli.run = MagicMock(side_effect=[_make_completed(stdout=_UPLOADED), _make_completed(stdout=manifest)])
+        return cli
+
+    def test_all_recorded(self):
+        cli = self._cli(_manifest("/stage", "files/md5/ab/c1", "files/md5/cd/e2"))
+        assert cli.upload("/stage", "s3://b/p", expect_keys=["files/md5/ab/c1", "files/md5/cd/e2"]) == "20261201-abcd1234"
+        assert cli.run.call_args_list[1][0] == ("info", "s3://b/p/uploads/20261201-abcd1234", "--json")
+
+    def test_fewer_recorded_fails(self):
+        cli = self._cli(_manifest("/stage"))
+        with pytest.raises(CargoShipCLIError, match=r"recorded 0 of the 2 file\(s\) staged; missing: a, b"):
+            cli.upload("/stage", "s3://b/p", expect_keys=["a", "b"])
+
+    def test_unreadable_manifest_fails(self):
+        cli = CargoShipCLI(binary="cargoship")
+        cli.run = MagicMock(side_effect=[_make_completed(stdout=_UPLOADED), CargoShipCLIError("404")])
+        with pytest.raises(CargoShipCLIError):
+            cli.upload("/stage", "s3://b/p", expect_keys=["a"])
+
+
 # ---------------------------------------------------------------------------
-# CargoShipCLI.list_files()
+# JSON output and keys
 # ---------------------------------------------------------------------------
+
+
+class TestParseJSON:
+    def test_plain(self):
+        assert parse_json('{"a": 1}') == {"a": 1}
+
+    def test_after_log_lines(self):
+        # #894: a first run in a fresh home logs to stdout before the JSON.
+        out = '10:46PM INFO cargoship: First run detected, creating default context\n[{"a": 1}]\n'
+        assert parse_json(out) == [{"a": 1}]
+
+    def test_no_json(self):
+        with pytest.raises(CargoShipCLIError, match="no JSON"):
+            parse_json("nothing here")
+
+
+class TestRelativeKey:
+    def test_under_source(self):
+        assert relative_key({"source_path": "/stage/"}, "/stage/files/md5/ab/c") == "files/md5/ab/c"
+
+    def test_windows_paths(self):
+        assert relative_key({"source_path": "C:\\stage"}, "C:\\stage\\files\\x") == "files/x"
+
+    def test_outside_source(self):
+        assert relative_key({"source_path": "/stage"}, "/other/x") == "other/x"
+
+    def test_upload_url(self):
+        assert upload_url("s3://b/p/", "u1") == "s3://b/p/uploads/u1"
+        assert upload_url("s3://b", "u1") == "s3://b/uploads/u1"
+
+
+# ---------------------------------------------------------------------------
+# CargoShipCLI.list_uploads() / list_files() / locate()
+# ---------------------------------------------------------------------------
+
+
+def _remote_cli(uploads: dict, listing=None):
+    """A CLI whose `dataset list` names *uploads* (id -> info JSON), newest first."""
+    cli = CargoShipCLI(binary="cargoship")
+    if listing is None:
+        listing = json.dumps([{"dataset_id": u, "head_upload_id": u} for u in uploads])
+
+    def run(*args, **_):
+        if args[:2] == ("dataset", "list"):
+            return _make_completed(stdout=listing)
+        if args[0] == "info":
+            return _make_completed(stdout=uploads[args[1].rsplit("/", 1)[1]])
+        raise AssertionError(f"unexpected cargoship {args}")
+
+    cli.run = MagicMock(side_effect=run)
+    return cli
+
+
+class TestListUploads:
+    def test_ids_newest_first(self):
+        cli = _remote_cli({"u2": "{}", "u1": "{}"})
+        assert cli.list_uploads("s3://b/p") == ["u2", "u1"]
+        cli.run.assert_called_once_with("dataset", "list", "s3://b/p", "--json")
+
+    def test_empty_remote(self):
+        assert _remote_cli({}, listing="[]\n").list_uploads("s3://b/p") == []
+
+    def test_unreadable_remote_raises(self):
+        # The old list_files swallowed this and the remote looked empty (#1240).
+        cli = CargoShipCLI(binary="cargoship")
+        cli.run = MagicMock(side_effect=CargoShipCLIError("NoSuchBucket"))
+        with pytest.raises(CargoShipCLIError):
+            cli.list_uploads("s3://b/p")
+
+    def test_not_a_list_raises(self):
+        with pytest.raises(CargoShipCLIError, match="not a list"):
+            _remote_cli({}, listing='{"a": 1}').list_uploads("s3://b/p")
 
 
 class TestListFiles:
-    # list_files() is implemented on top of `cargoship info --json`: it returns
-    # the manifest's "files" array. (The `cargoship list` command takes
-    # --bucket/--upload-id flags and prints human-readable text, not JSON, so it
-    # is not usable here.)
-    def _cli(self, stdout: str = "{}", returncode: int = 0):
-        cli = CargoShipCLI(binary="cargoship")
-        cli.run = MagicMock(return_value=_make_completed(returncode=returncode, stdout=stdout))
-        return cli
+    def test_union_of_uploads_with_relative_keys(self):
+        cli = _remote_cli({
+            "u2": _manifest("/tmp/stage-2", "files/md5/cd/e2"),
+            "u1": _manifest("/tmp/stage-1", "files/md5/ab/c1"),
+        })
+        got = {e["path"]: e for e in cli.list_files("s3://b/p")}
+        assert set(got) == {"files/md5/ab/c1", "files/md5/cd/e2"}
+        assert got["files/md5/ab/c1"]["upload_id"] == "u1"
+        assert got["files/md5/ab/c1"]["recorded_path"] == "/tmp/stage-1/files/md5/ab/c1"
+        assert got["files/md5/ab/c1"]["content_hash"] == "h-files/md5/ab/c1"
 
-    def test_returns_files_from_manifest(self):
-        entries = [{"path": "a.txt", "size": 100, "content_hash": "abc"}]
-        cli = self._cli(stdout=json.dumps({"upload_id": "u-1", "files": entries}))
-        result = cli.list_files("s3://b/p")
-        assert result == entries
+    def test_newest_upload_wins_a_key(self):
+        cli = _remote_cli({"u2": _manifest("/s2", "k"), "u1": _manifest("/s1", "k")})
+        (entry,) = cli.list_files("s3://b/p")
+        assert entry["upload_id"] == "u2"
 
-    def test_returns_empty_list_when_no_files_key(self):
-        cli = self._cli(stdout=json.dumps({"upload_id": "u-1"}))
-        assert cli.list_files("s3://b/p") == []
+    def test_one_upload(self):
+        cli = _remote_cli({"u1": _manifest("/s1", "a", "b")})
+        assert sorted(e["path"] for e in cli.list_files("s3://b/p", upload_id="u1")) == ["a", "b"]
+        cli.run.assert_called_once_with("info", "s3://b/p/uploads/u1", "--json")
 
-    def test_returns_empty_list_on_cli_error(self):
-        cli = CargoShipCLI(binary="cargoship")
-        cli.run = MagicMock(side_effect=CargoShipCLIError("fail"))
-        assert cli.list_files("s3://b/p") == []
+    def test_manifest_without_files(self):
+        assert _remote_cli({"u1": json.dumps({"upload_id": "u1"})}).list_files("s3://b/p") == []
 
-    def test_returns_empty_list_on_invalid_json(self):
-        cli = self._cli(stdout="not-json")
-        assert cli.list_files("s3://b/p") == []
-
-    def test_returns_empty_list_when_files_not_list(self):
-        cli = self._cli(stdout='{"files": {"key": "value"}}')
-        assert cli.list_files("s3://b/p") == []
-
-    def test_includes_upload_id(self):
-        cli = self._cli()
-        cli.list_files("s3://b/p", upload_id="u-123")
-        args = cli.run.call_args[0]
-        assert "--upload-id" in args
-        assert "u-123" in args
-
-    def test_basic_args(self):
-        # Delegates to `info`: positional S3 URL + --json.
-        cli = self._cli()
+    def test_manifest_is_read_once(self):
+        cli = _remote_cli({"u1": _manifest("/s1", "a")})
         cli.list_files("s3://b/p")
-        args = cli.run.call_args[0]
-        assert args == ("info", "s3://b/p", "--json")
+        cli.list_files("s3://b/p")
+        infos = [c for c in cli.run.call_args_list if c[0][0] == "info"]
+        assert len(infos) == 1
+
+    def test_locate(self):
+        cli = _remote_cli({"u1": _manifest("/s1", "a", "b")})
+        assert cli.locate("s3://b/p", ["b", "/zz"]) == {"b": ("u1", "/s1/b")}
 
 
 # ---------------------------------------------------------------------------
@@ -207,24 +318,29 @@ class TestInfo:
     def test_returns_parsed_dict(self):
         data = {"upload_id": "u-1", "file_count": 5}
         cli = self._cli(stdout=json.dumps(data))
-        result = cli.info("s3://b/p")
+        result = cli.info("s3://b/p/uploads/u-1")
         assert result == data
+        cli.run.assert_called_once_with("info", "s3://b/p/uploads/u-1", "--json")
 
-    def test_returns_empty_dict_on_cli_error(self):
-        cli = CargoShipCLI(binary="cargoship")
-        cli.run = MagicMock(side_effect=CargoShipCLIError("fail"))
-        assert cli.info("s3://b/p") == {}
-
-    def test_returns_empty_dict_on_invalid_json(self):
-        cli = self._cli(stdout="bad-json")
-        assert cli.info("s3://b/p") == {}
-
-    def test_includes_upload_id(self):
+    def test_upload_id_names_the_upload_url(self):
+        # #1240: `info` refuses s3://b/p, and --upload-id doesn't rescue it.
         cli = self._cli()
         cli.info("s3://b/p", upload_id="u-42")
-        args = cli.run.call_args[0]
-        assert "--upload-id" in args
-        assert "u-42" in args
+        cli.run.assert_called_once_with("info", "s3://b/p/uploads/u-42", "--json")
+
+    def test_raises_on_cli_error(self):
+        cli = CargoShipCLI(binary="cargoship")
+        cli.run = MagicMock(side_effect=CargoShipCLIError("fail"))
+        with pytest.raises(CargoShipCLIError):
+            cli.info("s3://b/p/uploads/u")
+
+    def test_raises_on_invalid_json(self):
+        with pytest.raises(CargoShipCLIError):
+            self._cli(stdout="bad-json").info("s3://b/p/uploads/u")
+
+    def test_raises_when_not_a_manifest(self):
+        with pytest.raises(CargoShipCLIError, match="not a manifest"):
+            self._cli(stdout="[1]").info("s3://b/p/uploads/u")
 
 
 # ---------------------------------------------------------------------------
@@ -240,36 +356,43 @@ class TestRestore:
 
     def test_basic_restore(self):
         cli = self._cli()
-        cli.restore("s3://b/p", "/tmp/out")
+        cli.restore("s3://b/p/uploads/u", "/tmp/out")
         args = cli.run.call_args[0]
-        assert args == ("restore", "s3://b/p", "/tmp/out")
+        assert args == ("restore", "s3://b/p/uploads/u", "/tmp/out")
 
     def test_file_path_flag(self):
         cli = self._cli()
-        cli.restore("s3://b/p", "/tmp/out", file_path="data/a.txt")
+        cli.restore("s3://b/p/uploads/u", "/tmp/out", file_path="data/a.txt")
         args = cli.run.call_args[0]
         assert "--file" in args
         assert "data/a.txt" in args
 
     def test_content_hash_flag(self):
         cli = self._cli()
-        cli.restore("s3://b/p", "/tmp/out", content_hash="deadbeef")
+        cli.restore("s3://b/p/uploads/u", "/tmp/out", content_hash="deadbeef")
         args = cli.run.call_args[0]
         assert "--hash" in args
         assert "deadbeef" in args
 
-    def test_upload_id_flag(self):
+    def test_upload_id_names_the_upload_url(self):
+        # #1240: restore has no --upload-id flag; the upload is in the URL.
         cli = self._cli()
         cli.restore("s3://b/p", "/tmp/out", upload_id="u-99")
         args = cli.run.call_args[0]
-        assert "--upload-id" in args
-        assert "u-99" in args
+        assert args == ("restore", "s3://b/p/uploads/u-99", "/tmp/out")
+        assert "--upload-id" not in args
+
+    def test_flatten_flag(self):
+        cli = self._cli()
+        cli.restore("s3://b/p", "/tmp/out", upload_id="u", file_path="/s/a/b", flatten=True)
+        args = cli.run.call_args[0]
+        assert args[-1] == "--flatten"
 
     def test_raises_on_failure(self):
         cli = CargoShipCLI(binary="cargoship")
         cli.run = MagicMock(side_effect=CargoShipCLIError("not found"))
         with pytest.raises(CargoShipCLIError):
-            cli.restore("s3://b/p", "/tmp/out", file_path="missing.txt")
+            cli.restore("s3://b/p/uploads/u", "/tmp/out", file_path="missing.txt")
 
 
 # ---------------------------------------------------------------------------
@@ -280,7 +403,7 @@ class TestRestore:
 class TestUploadProjectAndTags:
     def _cli(self):
         cli = CargoShipCLI(binary="cargoship")
-        cli.run = MagicMock(return_value=MagicMock(returncode=0))
+        cli.run = MagicMock(return_value=_make_completed(stdout=_UPLOADED))
         return cli
 
     def test_project_id_flag(self):

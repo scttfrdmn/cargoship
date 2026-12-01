@@ -43,6 +43,11 @@ type priceListItem struct {
 // s3StorageVolumeType maps a CargoShip storage class to the AWS Price List
 // `volumeType` attribute for the S3 Storage product family. Values verified
 // against the live Pricing API (us-east-1).
+//
+// "Glacier Instant Retrieval" is GLACIER_IR. It was mapped to GLACIER (Flexible
+// Retrieval), so GLACIER got GIR's storage price and GLACIER_IR none: the
+// storage half of #1208. GLACIER has no verified volume type here, so it
+// returns false and the caller uses the static table.
 func s3StorageVolumeType(storageClass config.StorageClass) (string, bool) {
 	switch storageClass {
 	case config.StorageClassStandard:
@@ -53,7 +58,7 @@ func s3StorageVolumeType(storageClass config.StorageClass) (string, bool) {
 		return "One Zone - Infrequent Access", true
 	case config.StorageClassIntelligentTiering:
 		return "Intelligent-Tiering Frequent Access", true
-	case config.StorageClassGlacier:
+	case config.StorageClassGlacierIR:
 		return "Glacier Instant Retrieval", true
 	case config.StorageClassDeepArchive:
 		return "Glacier Deep Archive", true
@@ -72,15 +77,19 @@ func s3StorageVolumeType(storageClass config.StorageClass) (string, bool) {
 //	One Zone-IA          S3-API-ZIA-Tier1 / S3-API-ZIA-Tier2
 //	Glacier Instant Retr S3-API-GIR-Tier1 / S3-API-GIR-Tier2
 //
-// Intelligent-Tiering and Deep Archive have no distinct request group in the
-// API; AWS prices their PUT/GET at the Standard rate, so they map to the base
-// S3-API-Tier{1,2} groups. Group names verified against the live Pricing API
-// (us-east-1).
+// Intelligent-Tiering has no distinct request group; AWS prices its PUT and GET
+// at the Standard rate, so it maps to the base S3-API-Tier{1,2} groups. Group
+// names verified against the live Pricing API (us-east-1).
 //
 // #1208: GIR is Glacier Instant Retrieval (GLACIER_IR). It was mapped to GLACIER
 // (Flexible Retrieval), which then got GIR's price, while GLACIER_IR got
 // Standard's. GLACIER has no verified group here, so it returns false and the
 // caller uses the static table.
+//
+// #1253: DEEP_ARCHIVE fell to the Standard group too, so its PUTs were priced at
+// $0.005 per 1,000 where S3 charges $0.05. It has no verified group either, so
+// it returns false and is priced from the table, like GLACIER. An archival
+// class is priced from the API only through a group verified to be its own.
 func s3RequestGroup(requestType string, storageClass config.StorageClass) (string, bool) {
 	var tier string
 	switch requestType {
@@ -99,11 +108,11 @@ func s3RequestGroup(requestType string, storageClass config.StorageClass) (strin
 		return "S3-API-ZIA-" + tier, true
 	case config.StorageClassGlacierIR:
 		return "S3-API-GIR-" + tier, true
-	case config.StorageClassGlacier:
+	case config.StorageClassGlacier, config.StorageClassDeepArchive:
 		return "", false
 	default:
-		// Standard, Intelligent-Tiering, Deep Archive, and unknown classes use
-		// the base Standard request group.
+		// Standard, Intelligent-Tiering and unknown classes use the base
+		// Standard request group.
 		return "S3-API-" + tier, true
 	}
 }

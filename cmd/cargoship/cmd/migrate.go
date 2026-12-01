@@ -9,6 +9,8 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/migration"
 )
@@ -26,6 +28,8 @@ func NewMigrateCmd() *cobra.Command {
 		dryRun           bool
 		quiet            bool
 		skipValidation   bool
+		projectID        string // #1249
+		ignoreBudget     bool   // #1249
 	)
 
 	cmd := &cobra.Command{
@@ -113,6 +117,24 @@ Examples:
 				migratorConfig.ProgressCallback = displayProgress
 			}
 
+			// #1249: the pre-write cap gate upload has (#629). migrate made no
+			// budget call, so it ran past every project and global cap. The
+			// extracted size is checked before anything is uploaded. A budget
+			// store that can't be loaded refuses the migration (#1078);
+			// --ignore-budget skips the check.
+			var costMgr *cost.Manager
+			if !ignoreBudget {
+				if costMgr, err = loadBudgetGate(ctx, cmd.ErrOrStderr(), "migrate"); err != nil {
+					return err
+				}
+				if costMgr != nil {
+					migratorConfig.BeforeUpload = func(ctx context.Context, extractedBytes int64) error {
+						sizeGB := float64(extractedBytes) / (1024 * 1024 * 1024)
+						return enforceBudgetCaps(ctx, costMgr, projectID, sizeGB, cargoconfig.StorageClass(storageClass), cfg.Region)
+					}
+				}
+			}
+
 			migrator := migration.NewMigrator(migratorConfig)
 
 			// Display migration start
@@ -134,6 +156,16 @@ Examples:
 			result, err := migrator.Migrate(ctx, req)
 			if err != nil {
 				return fmt.Errorf("migration failed: %w", err)
+			}
+
+			// #1249: record what the migration stored, under the rule upload
+			// and sync follow: with --project, or into an existing budget store.
+			// The upload is in S3 even if --delete-original was then refused.
+			if result.UploadID != "" {
+				recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
+					projectID: projectID, storageClass: storageClass, region: cfg.Region,
+					uploadID: result.UploadID, bytes: result.BytesUploaded,
+				})
 			}
 
 			// Display result
@@ -172,6 +204,11 @@ Examples:
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Estimate migration without performing it")
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "Disable progress display")
 	cmd.Flags().BoolVar(&skipValidation, "skip-validation", false, "Skip pre-flight validation checks")
+	// #1249: the budget options upload has.
+	cmd.Flags().StringVar(&projectID, "project", "",
+		"Project ID the migration's volume and cost count against ('cargoship budget set <project>'); empty = the global ceiling only")
+	cmd.Flags().BoolVar(&ignoreBudget, "ignore-budget", false,
+		"Skip the pre-upload budget/volume cap check, including the refusal when the budget store can't be loaded (#1249, #1078)")
 
 	return cmd
 }

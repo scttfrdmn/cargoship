@@ -3,7 +3,6 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -71,9 +70,11 @@ Examples:
 				outputDirHint = args[1]
 			}
 
-			bucket, prefix, err := parseS3URL(s3URL)
+			// #1238: an upload's URL, parsed as info parses it; with
+			// --dataset-id, the dataset's bucket and prefix.
+			bucket, prefix, uploadID, err := parseVersionedTarget(s3URL, datasetID)
 			if err != nil {
-				return fmt.Errorf("invalid S3 URL: %w", err)
+				return err
 			}
 			// #998: parse --tier before the TUI and any AWS call.
 			restoreTier, err := s3pkg.ParseRestoreTier(tier)
@@ -92,7 +93,6 @@ Examples:
 			// #603: version-aware browse. With --dataset-id the S3_URL is a
 			// bucket/prefix; resolve the requested version of the dataset to a
 			// concrete upload, then browse its effective view (mirrors restore).
-			var actualPrefix, uploadID string
 			switch {
 			case datasetID != "":
 				if version > 0 && asOfStr != "" {
@@ -110,25 +110,17 @@ Examples:
 				if serr != nil {
 					return serr
 				}
-				actualPrefix, uploadID = prefix, sel.UploadID
+				uploadID = sel.UploadID
 				fmt.Printf("🎯 Dataset %s: browsing v%d (upload %s)\n", datasetID, sel.VersionOrdinal, uploadID)
-			default:
-				if version > 0 || asOfStr != "" {
-					return fmt.Errorf("--version/--as-of require --dataset-id")
-				}
-				if idx := strings.Index(prefix, "/uploads/"); idx != -1 {
-					actualPrefix = prefix[:idx]
-					uploadID = prefix[idx+9:]
-				} else {
-					uploadID = prefix
-				}
+			case version > 0 || asOfStr != "":
+				return fmt.Errorf("--version/--as-of require --dataset-id")
 			}
 
 			// Load the manifest and, for an incremental sync, resolve the chain to
 			// the full effective dataset (#552/#603) — so the browser lists (and
 			// can restore) every current file, not just this version's delta.
 			// Shared with `restore` via loadEffectiveManifest.
-			m, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID)
+			m, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID)
 			if err != nil {
 				return err
 			}
@@ -162,7 +154,7 @@ Examples:
 			// same split that made #334 undetectable. (#335)
 			// SetPrefix: likewise the prefix it was read from (#1032).
 			se := manifest.NewSelectiveExtractor(m, s3Client, maxCacheBytes).SetBucket(bucket).
-				SetPrefix(actualPrefix).
+				SetPrefix(prefix).
 				SetExisting(existing.policy())
 
 			// Glacier pre-flight check on the chunks needed for selected files.

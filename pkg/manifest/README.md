@@ -209,7 +209,7 @@ bucket, prefix, err := manifest.ParseS3URL("s3://my-bucket")
 ```go
 type FileEntry struct {
     // File information
-    Path    string    // Relative path from source root
+    Path    string    // Absolute source path, in / form
     Size    int64     // File size in bytes
     ModTime time.Time // Last modification time
 

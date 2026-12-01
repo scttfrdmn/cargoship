@@ -241,10 +241,17 @@ version instead.
 				fmt.Println("\n🔍 Scanning local filesystem...")
 			}
 
-			localFiles, err := manifest.ScanLocalFiles(absPath)
+			tree, err := manifest.ScanLocalTree(absPath, nil)
 			if err != nil {
 				return fmt.Errorf("failed to scan local files: %w", err)
 			}
+			// #1239: name what the scan skipped, and refuse a tree with nothing
+			// else in it; it printed "No changes detected" and exited 0.
+			warnSkipped(os.Stderr, tree)
+			if err := tree.NothingToUpload(absPath); err != nil {
+				return err
+			}
+			localFiles := tree.Files
 
 			if !quiet {
 				fmt.Printf("✅ Scanned %d files\n", len(localFiles))
@@ -736,6 +743,19 @@ func (e *legacyChunksError) Error() string {
 }
 
 func (e *legacyChunksError) Unwrap() error { return errNoPreviousManifest }
+
+// warnSkipped names, on w, the entries a delta scan skipped, as the upload
+// scanner does (#1010, #1239): the first manifest.MaxNamedSkipped one by one,
+// then a count.
+func warnSkipped(w io.Writer, tree *manifest.LocalTree) {
+	for _, e := range tree.Skipped {
+		_, _ = fmt.Fprintf(w, "⚠️  Skipping %q: %s\n", e.Path, e.Reason())
+	}
+	if total := tree.Symlinks + tree.NonRegular; total > int64(len(tree.Skipped)) {
+		_, _ = fmt.Fprintf(w, "⚠️  Skipped %d entries in all: %d symbolic links (not followed) and %d "+
+			"other files that are not regular files (FIFOs, sockets, devices)\n", total, tree.Symlinks, tree.NonRegular)
+	}
+}
 
 // previousManifestReadError is the error sync fails with when the previous state
 // exists but can't be read (#992).

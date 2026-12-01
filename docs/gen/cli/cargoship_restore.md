@@ -8,7 +8,8 @@ Restore targeted files from a CargoShip archive without downloading the whole da
 
 Restoration modes (pick one or combine --file with others):
   --hash        : Restore a single file by its MD5 content hash
-  --file        : Restore one or more exact file paths
+  --file        : Restore one or more files by path: the recorded path, a
+                  unique path suffix, or a unique file name
   --git-commit  : Restore all files from a specific git commit
   --dvc-stage   : Restore all files produced by a DVC pipeline stage
   --all         : Restore every file in the upload (disaster recovery)
@@ -64,7 +65,7 @@ cargoship restore S3_URL OUTPUT_DIR [flags]
       --dataset-id string        Restore a version of this dataset (S3_URL is then the bucket/prefix); see 'cargoship dataset list'
       --dry-run                  Show what would be restored without downloading
       --dvc-stage string         Restore all files produced by this DVC pipeline stage
-      --file stringArray         Exact file path(s) to restore (repeatable)
+      --file stringArray         File path(s) to restore (repeatable): the recorded path, a unique path suffix, or a unique file name
       --flatten                  Write restored files by basename into the output dir instead of recreating their directory structure
       --git-commit string        Restore all files from this git commit SHA
       --hash string              MD5 content hash of the file to restore

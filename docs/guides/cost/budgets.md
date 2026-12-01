@@ -2,9 +2,11 @@
 
 Budgets turn cost tracking into cost *control*. CargoShip enforces two
 independent limits per project — a **cost budget** in USD and a **volume quota**
-in GB — and refuses an `upload`, `sync`, `resume` or `ghostship run` cycle before
-it starts if it would exceed either one. No data is transferred and no charges are
-incurred for a refused run. `create upload` and `migrate` don't check budgets.
+in GB — and refuses an `upload`, `create upload`, `migrate`, `sync`, `resume` or
+`ghostship run` cycle before it writes anything if it would exceed either one.
+Nothing is uploaded and no storage charges are incurred for a refused run.
+(`migrate` checks once it has downloaded and extracted the archive, the first
+point at which it knows the size it would store.)
 
 "Spend" here is CargoShip's own **estimate**, at list prices, recorded when an
 upload or sync completes. It isn't your AWS bill: retrieval, data transfer out,
@@ -52,9 +54,10 @@ estimate of each upload's cost (see above). Alerts by default at 80% of the limi
 before compression. Alerts by default at 75% of the limit.
 
 Both limits are **cumulative**: they are compared with everything recorded for
-the project since its first record, and they don't reset each month. The daily
-rates and `Projected Total` in `budget status` project that total to the end of
-the current month.
+the project since its first record, and they never reset. `budget status`
+reports those same totals. Its daily rates are averaged over the project's
+recorded history, from the date of its first record through today, and its
+projection carries those rates 30 days forward.
 
 Set either or both. Use `0` for unlimited on either axis:
 
@@ -112,7 +115,7 @@ cargoship budget set <project-id> [flags]
 cargoship budget set clinical-2026 --cost 25000 --volume 15000 \
   --cost-alert 0.90 --volume-alert 0.85
 
-# Raise a budget mid-period when funds are approved
+# Raise a budget when more funds are approved
 cargoship budget set clinical-2026 --cost 30000
 
 # Remove all limits (make unlimited)
@@ -132,36 +135,47 @@ cargoship budget status genomics-2026
 ```
 Budget Status for Project: genomics-2026
 
+History: since 2026-10-12 (50 days). Budgets are cumulative and never reset.
+
 === Cost Budget ===
   Maximum Budget:    $5000.00
   Current Spending:  $1250.50
   Remaining:         $3749.50
   Usage:             25.0%
-  Daily Burn Rate:   $125.05/day
-  Projected Total:   $3751.50
+  Daily Burn Rate:   $25.01/day
+  Projected in 30d:  $2000.80
   Status:            ✅ OK
 
 === Volume Quota ===
   Maximum Volume:    2000.00 GB
-  Current Volume:    480.25 GB
-  Remaining:         1519.75 GB
+  Current Volume:    480.00 GB
+  Remaining:         1520.00 GB
   Usage:             24.0%
-  Daily Rate:        48.02 GB/day
-  Projected Total:   1440.60 GB
+  Daily Rate:        9.60 GB/day
+  Projected in 30d:  768.00 GB
   Status:            ✅ OK
 ```
 
-The status includes a **daily burn rate** and a **projected end-of-period total**
-for both cost and volume — so you're warned when the *trajectory* will exceed a
-limit even if today's usage is fine. A status can read `WILL EXCEED` (projection
-over limit), `ALERT TRIGGERED` (past the alert threshold), or `OVER BUDGET`
-(already over).
+The totals are everything recorded for the project, the same figures the
+budget check uses. The **daily burn rate** is that total divided by the
+calendar days of the project's history, from its first record through today.
+**Projected in 30d** carries that rate 30 days forward, so you're warned when
+the *trajectory* will pass a limit even if today's usage is fine. A status can
+read `WILL EXCEED` (the 30-day projection is over the limit), `ALERT TRIGGERED`
+(past the alert threshold), or `OVER BUDGET` (already over).
 
 Add `--json` for programmatic use:
 
 ```bash
 cargoship budget status genomics-2026 --json
 ```
+
+In the JSON, `period_type` is `cumulative`, `period_start` is the date of the
+project's first record (empty before any), and `period_end` is empty because
+the budget never ends. `days_elapsed` and `total_days` are the calendar days of
+that history, and `days_remaining` is 0. `projected_eop_spend` and
+`projected_eop_volume` are the totals `projection_days` (30) from today, and
+`target_daily_rate` is the daily spend that would reach the budget at that point.
 
 ## Listing and removing
 
@@ -194,8 +208,8 @@ error, cargoship stops using it. `budget`, `cost` and `alerts` commands fail wit
 an error that names the file, and no cargoship command overwrites it. Repair the
 JSON, or move the file aside to start over with no budgets.
 
-`upload`, `sync`, `resume` and `ghostship run` check budgets before they write
-anything, so a store they can't load stops them too. That covers a store that
+`upload`, `create upload`, `migrate`, `sync`, `resume` and `ghostship run` check
+budgets before they write anything, so a store they can't load stops them too. That covers a store that
 can't be parsed, one they can't read, and an S3 store they can't reach with no
 local copy cached. They refuse to start rather than treat it as "no budgets".
 Fix the store, or pass `--ignore-budget` to go ahead without the budget check.
@@ -206,12 +220,14 @@ What each one checks, and records once it has stored its data:
 | Command | Checked against | Size checked | Recorded |
 |---|---|---|---|
 | `upload --project P` | `P`, then the global ceiling | the source | with `--project`, or whenever a budget store exists |
+| `create upload --project P` | `P`, then the global ceiling | all the `SOURCE_DIR`s together, before the first | each directory's upload, under the same rule as `upload` |
+| `migrate --project P` | `P`, then the global ceiling | the files extracted from the archive | under the same rule as `upload` |
 | `sync --project P` | `P`, then the global ceiling | the new and changed files | with `--project`, or whenever a budget store exists |
 | `resume ID` | the upload's own `--project`, then the global ceiling | what is left to upload | the whole upload, under the same rule as `sync` |
 | `ghostship run` | the writer id, then the global ceiling | each cycle's changes | each cycle, when a budget store exists, so a per-writer quota fills |
 
-Without `--project`, only the global ceiling applies. `create upload` and
-`migrate` neither check nor record budgets.
+Without `--project`, only the global ceiling applies. Each of these takes
+`--ignore-budget` to skip the check.
 
 ## Common patterns
 
@@ -241,7 +257,9 @@ cargoship budget set clinical-trial --cost 25000 --cost-alert 0.90
 ```
 
 When an upload is blocked, your options are to raise the budget (if funds
-allow), remove some data, or defer to the next period.
+allow), upload less, or pass `--ignore-budget` to go ahead deliberately. Waiting
+doesn't help: budgets never reset, and deleting data already uploaded doesn't
+lower the recorded total.
 
 ## Exporting for external monitoring
 
@@ -269,8 +287,8 @@ Every checked run goes through this sequence before transferring data:
 
 When the run completes, its estimated cost and size are recorded in the budget
 store; nothing is reconciled with your AWS bill afterwards. Only recorded runs
-count, as the table above says; `create upload`, `migrate` and other tools are
-never recorded. Programmatic access to
+count, as the table above says; other tools are never recorded. Programmatic
+access to
 the same checks (`CheckProjectBudget`, `CheckProjectVolumeQuota`,
 `SetProjectBudget`, `GetProjectBudgetStatus`) lives in the
 `github.com/scttfrdmn/cargoship/pkg/aws/cost` package.
@@ -287,7 +305,7 @@ the same checks (`CheckProjectBudget`, `CheckProjectVolumeQuota`,
   alerts for high-risk projects.
 - **Set a global budget** (`budget set --global`) so uploads without a project
   budget still hit a ceiling.
-- **Watch `Projected Total`, not just current usage** — the burn-rate projection
+- **Watch `Projected in 30d`, not just current usage** — the burn-rate projection
   catches trouble before you hit the wall.
 - **Wire `--json` status into your monitoring** for a single pane of glass.
 :::

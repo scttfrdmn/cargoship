@@ -8,14 +8,31 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 )
 
-// BudgetStatus represents the current status of a budget
+// periodCumulative is the PeriodType of a project budget status. A project
+// budget is cumulative: the gate compares everything recorded for the project
+// with its limits, and nothing resets (#1247).
+const periodCumulative = "cumulative"
+
+// projectionDays is how many days ahead a project budget status carries its
+// daily rates.
+const projectionDays = 30
+
+// BudgetStatus represents the current status of a budget.
+//
+// For a project budget (PeriodType "cumulative") the window is the project's
+// recorded history: PeriodStart is the date of its first record, PeriodEnd is
+// empty because the budget never ends, DaysElapsed and TotalDays are the
+// calendar days from PeriodStart through today, and DaysRemaining is 0. The
+// daily rates are the totals averaged over those days, and the projected
+// figures carry them ProjectionDays forward from today. For a legacy budget
+// period, the fields describe that period.
 type BudgetStatus struct {
 	// Budget identification
 	ProjectID   string `json:"project_id,omitempty"` // Empty for global budget
 	BudgetType  string `json:"budget_type"`          // "global" or "project"
-	PeriodType  string `json:"period_type"`          // e.g., "monthly", "quarterly", "grant"
-	PeriodStart string `json:"period_start"`         // ISO 8601 date
-	PeriodEnd   string `json:"period_end"`           // ISO 8601 date
+	PeriodType  string `json:"period_type"`          // "cumulative" for a project; a legacy period's type otherwise
+	PeriodStart string `json:"period_start"`         // ISO 8601 date; a project's first record ("" before any)
+	PeriodEnd   string `json:"period_end"`           // ISO 8601 date; "" for a cumulative budget
 
 	// Budget limits and usage
 	MaxBudget       float64 `json:"max_budget"`
@@ -24,16 +41,17 @@ type BudgetStatus struct {
 	BudgetUsed      float64 `json:"budget_used"`     // Percentage (0.0-1.0)
 	AlertThreshold  float64 `json:"alert_threshold"` // Percentage (0.0-1.0)
 
-	// Time tracking
+	// Time tracking, in calendar days
 	DaysElapsed   int `json:"days_elapsed"`
 	DaysRemaining int `json:"days_remaining"`
 	TotalDays     int `json:"total_days"`
 
 	// Burn rate and projections
 	DailyBurnRate     float64 `json:"daily_burn_rate"`
-	ProjectedEOPSpend float64 `json:"projected_eop_spend"` // End of period
-	WillExceedBudget  bool    `json:"will_exceed_budget"`
-	TargetDailyRate   float64 `json:"target_daily_rate"` // To stay within budget
+	ProjectedEOPSpend float64 `json:"projected_eop_spend"` // At the period's end; for a project, ProjectionDays from today
+	WillExceedBudget  bool    `json:"will_exceed_budget"`  // ProjectedEOPSpend is over MaxBudget
+	TargetDailyRate   float64 `json:"target_daily_rate"`   // The daily spend that would reach MaxBudget at the projection's end
+	ProjectionDays    int     `json:"projection_days,omitempty"`
 
 	// Status flags
 	OverBudget     bool   `json:"over_budget"`
@@ -47,7 +65,7 @@ type BudgetStatus struct {
 	VolumeUsed           float64 `json:"volume_used,omitempty"`            // Percentage (0.0-1.0)
 	VolumeAlertThreshold float64 `json:"volume_alert_threshold,omitempty"` // Percentage (0.0-1.0)
 	DailyVolumeBurnRate  float64 `json:"daily_volume_burn_rate,omitempty"` // GB/day
-	ProjectedEOPVolume   float64 `json:"projected_eop_volume,omitempty"`   // GB
+	ProjectedEOPVolume   float64 `json:"projected_eop_volume,omitempty"`   // GB, projected as ProjectedEOPSpend is
 	WillExceedVolume     bool    `json:"will_exceed_volume,omitempty"`
 	OverVolume           bool    `json:"over_volume,omitempty"`
 	VolumeAlertTriggered bool    `json:"volume_alert_triggered,omitempty"`
@@ -306,77 +324,66 @@ func (m *Manager) checkBudgetPeriod(additionalCost float64) error {
 	return nil
 }
 
-// GetProjectBudgetStatus returns the current budget status for a project
+// GetProjectBudgetStatus returns the current budget status for a project.
+//
+// A project budget is cumulative (#1247): CheckProjectBudget and
+// CheckProjectVolumeQuota compare everything recorded for the project with its
+// limits, and nothing resets. The status reports those same totals over the
+// project's recorded history, from the date of its first record through today,
+// in calendar days. The daily rates are averaged over that history, and the
+// projection carries them projectionDays forward. It used to place the
+// all-time totals in a monthly period and divide them by the days elapsed this
+// month, so spend from earlier months inflated the burn rate and the
+// projection, and a budget never reset as the period implied.
 func (m *Manager) GetProjectBudgetStatus(projectID string) (*BudgetStatus, error) {
-	// Check if project has a specific budget configured
-	projectBudget, hasProjectBudget := m.config.ProjectBudgets[projectID]
+	return m.projectBudgetStatusAt(projectID, time.Now())
+}
 
+// projectBudgetStatusAt is GetProjectBudgetStatus as of now.
+func (m *Manager) projectBudgetStatusAt(projectID string, now time.Time) (*BudgetStatus, error) {
+	projectBudget, hasProjectBudget := m.config.ProjectBudgets[projectID]
 	if !hasProjectBudget {
 		return nil, fmt.Errorf("no budget configured for project: %s", projectID)
 	}
 
-	// Get current project spending and volume
+	// The totals the gate enforces. A budget can be set before any spend is
+	// recorded (fresh `budget set`), in which case there is no history yet and
+	// nothing to average or project (#241).
 	currentSpend := m.reporter.GetProjectCosts(projectID)
-
-	// Calculate current volume for project. A budget can be set before any spend
-	// is recorded (fresh `budget set`), in which case there are no cost records
-	// yet — treat that as zero volume rather than an error. (#241)
-	var currentVolumeGB float64
-	if projectSummary, err := m.reporter.GetProjectSummary(projectID); err == nil {
-		currentVolumeGB = projectSummary.TotalSizeGB
+	currentVolumeGB := m.reporter.GetProjectVolume(projectID)
+	var historyStart string
+	historyDays := 0
+	if summary, err := m.reporter.GetProjectSummary(projectID); err == nil {
+		first := summary.FirstUpload.In(now.Location())
+		historyStart = first.Format("2006-01-02")
+		// The first record's date is day 1; a clock behind the record still
+		// leaves one day to divide by.
+		historyDays = max(config.CalendarDaysBetween(first, now)+1, 1)
 	}
 
-	now := time.Now()
-
-	// Determine which budget period to use
-	var budgetPeriod *config.BudgetPeriod
-	if projectBudget.BudgetPeriod != nil {
-		// Project has its own budget period
-		budgetPeriod = projectBudget.BudgetPeriod
-	} else if len(m.config.BudgetPeriods) > 0 {
-		// Inherit from global active budget period
-		activeIndex := m.config.ActiveBudgetPeriodIndex
-		if activeIndex < 0 || activeIndex >= len(m.config.BudgetPeriods) {
-			activeIndex = 0
-		}
-		budgetPeriod = &m.config.BudgetPeriods[activeIndex]
-	} else {
-		// No budget period available, create a default monthly period
-		budgetPeriod = &config.BudgetPeriod{
-			Type:           "monthly",
-			MaxBudget:      projectBudget.MaxBudget,
-			AlertThreshold: projectBudget.AlertThreshold,
-		}
+	burnRate := 0.0
+	if historyDays > 0 {
+		burnRate = currentSpend / float64(historyDays)
 	}
-
-	// Get period bounds
-	start, end, err := budgetPeriod.GetPeriodBounds(now)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get budget period bounds: %w", err)
-	}
-
-	daysElapsed, _ := budgetPeriod.GetDaysElapsed(now)
-	daysRemaining, _ := budgetPeriod.GetDaysRemaining(now)
-	totalDays, _ := budgetPeriod.GetTotalDays(now)
-	burnRate, _ := budgetPeriod.CalculateBurnRate(currentSpend, now)
-	projectedSpend, _ := budgetPeriod.ProjectEndOfPeriodSpend(currentSpend, now)
+	projectedSpend := currentSpend + burnRate*projectionDays
 
 	// Cost usage only exists against a cost cap. A MaxBudget of 0 is unlimited
 	// (#1030): it reads as not over budget, as enforcement treats it, rather
 	// than as a NaN/Inf ratio that `budget status --json` cannot encode.
-	var budgetUsed, remaining float64
+	var budgetUsed, remaining, targetDailyRate float64
 	willExceed := false
 	if projectBudget.MaxBudget > 0 {
-		willExceed, _, _ = budgetPeriod.WillExceedBudget(currentSpend, now)
 		budgetUsed = currentSpend / projectBudget.MaxBudget
 		remaining = projectBudget.MaxBudget - currentSpend
+		willExceed = projectedSpend > projectBudget.MaxBudget
+		targetDailyRate = max(remaining, 0) / projectionDays
 	}
 
-	// Calculate volume metrics
+	// Volume metrics
 	volumeUsed := 0.0
 	volumeRemaining := 0.0
 	dailyVolumeBurnRate := 0.0
-	projectedEOPVolume := 0.0
+	projectedVolume := 0.0
 	volumeAlertTriggered := false
 	overVolume := false
 	willExceedVolume := false
@@ -386,37 +393,31 @@ func (m *Manager) GetProjectBudgetStatus(projectID string) (*BudgetStatus, error
 		volumeRemaining = projectBudget.MaxVolumeGB - currentVolumeGB
 		overVolume = volumeUsed > 1.0
 		volumeAlertTriggered = volumeUsed > projectBudget.VolumeAlertThreshold
-
-		// Calculate daily volume burn rate
-		if daysElapsed > 0 {
-			dailyVolumeBurnRate = currentVolumeGB / float64(daysElapsed)
+		if historyDays > 0 {
+			dailyVolumeBurnRate = currentVolumeGB / float64(historyDays)
 		}
-
-		// Project end-of-period volume
-		if totalDays > 0 {
-			projectedEOPVolume = (currentVolumeGB / float64(daysElapsed)) * float64(totalDays)
-			willExceedVolume = projectedEOPVolume > projectBudget.MaxVolumeGB
-		}
+		projectedVolume = currentVolumeGB + dailyVolumeBurnRate*projectionDays
+		willExceedVolume = projectedVolume > projectBudget.MaxVolumeGB
 	}
 
-	// Calculate target daily rate to stay within budget
-	targetDailyRate := 0.0
-	if daysRemaining > 0 && projectBudget.MaxBudget > 0 {
-		targetDailyRate = remaining / float64(daysRemaining)
-	}
-
-	// Determine alert threshold (project-specific or period default)
+	// A legacy budget period configured for the project, or the active global
+	// one, still supplies a default alert threshold and a grant name. It no
+	// longer bounds the totals: enforcement never honoured it.
+	period := m.configuredBudgetPeriod(projectBudget)
 	alertThreshold := projectBudget.AlertThreshold
-	if alertThreshold == 0 {
-		alertThreshold = budgetPeriod.AlertThreshold
+	grantName := ""
+	if period != nil {
+		if alertThreshold == 0 {
+			alertThreshold = period.AlertThreshold
+		}
+		grantName = period.GrantName
 	}
 
-	status := &BudgetStatus{
+	return &BudgetStatus{
 		ProjectID:   projectID,
 		BudgetType:  "project",
-		PeriodType:  string(budgetPeriod.Type),
-		PeriodStart: start.Format("2006-01-02"),
-		PeriodEnd:   end.Format("2006-01-02"),
+		PeriodType:  periodCumulative,
+		PeriodStart: historyStart,
 
 		MaxBudget:       projectBudget.MaxBudget,
 		CurrentSpend:    currentSpend,
@@ -425,14 +426,14 @@ func (m *Manager) GetProjectBudgetStatus(projectID string) (*BudgetStatus, error
 		AlertThreshold:  alertThreshold,
 		Currency:        m.config.Pricing.Currency,
 
-		DaysElapsed:   daysElapsed,
-		DaysRemaining: daysRemaining,
-		TotalDays:     totalDays,
+		DaysElapsed: historyDays,
+		TotalDays:   historyDays,
 
 		DailyBurnRate:     burnRate,
 		ProjectedEOPSpend: projectedSpend,
 		WillExceedBudget:  willExceed,
 		TargetDailyRate:   targetDailyRate,
+		ProjectionDays:    projectionDays,
 
 		OverBudget:     budgetUsed > 1.0,
 		AlertTriggered: projectBudget.MaxBudget > 0 && budgetUsed > alertThreshold,
@@ -442,17 +443,31 @@ func (m *Manager) GetProjectBudgetStatus(projectID string) (*BudgetStatus, error
 		CurrentVolumeGB:      currentVolumeGB,
 		VolumeRemaining:      volumeRemaining,
 		VolumeUsed:           volumeUsed,
+		VolumeAlertThreshold: projectBudget.VolumeAlertThreshold,
 		DailyVolumeBurnRate:  dailyVolumeBurnRate,
-		ProjectedEOPVolume:   projectedEOPVolume,
+		ProjectedEOPVolume:   projectedVolume,
 		OverVolume:           overVolume,
 		VolumeAlertTriggered: volumeAlertTriggered,
 		WillExceedVolume:     willExceedVolume,
 
-		GrantName:      budgetPeriod.GrantName,
-		EnableRollover: budgetPeriod.EnableRollover,
-	}
+		GrantName: grantName,
+	}, nil
+}
 
-	return status, nil
+// configuredBudgetPeriod returns the legacy budget period that applies to a
+// project budget: its own, else the active global one, else nil.
+func (m *Manager) configuredBudgetPeriod(pb config.ProjectBudget) *config.BudgetPeriod {
+	if pb.BudgetPeriod != nil {
+		return pb.BudgetPeriod
+	}
+	if len(m.config.BudgetPeriods) == 0 {
+		return nil
+	}
+	i := m.config.ActiveBudgetPeriodIndex
+	if i < 0 || i >= len(m.config.BudgetPeriods) {
+		i = 0
+	}
+	return &m.config.BudgetPeriods[i]
 }
 
 // GetGlobalBudgetStatus returns the current global budget status

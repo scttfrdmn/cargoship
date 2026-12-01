@@ -41,7 +41,8 @@ The download command provides efficient selective extraction by:
 
 Selective extraction options:
   --pattern    : Glob pattern matching (e.g., "*.log", "data/*.csv")
-  --files      : Comma-separated list of exact file paths
+  --files      : Comma-separated file paths, matched as restore --file matches:
+                 the recorded path, a unique path suffix, or a unique file name
   --shard-ids  : Only download specific shard IDs (0-7 by default)
 
 Examples:
@@ -71,11 +72,10 @@ Examples:
 				return fmt.Errorf("%w: --workers must be at least 1 (got %d)", ErrUsage, workers)
 			}
 
-			// Parse S3 URL
-			s3URL := args[0]
-			bucket, prefix, err := parseS3URL(s3URL)
+			// #1238: the upload's URL, parsed as info parses it.
+			bucket, actualPrefix, uploadID, err := parseUploadURL(args[0])
 			if err != nil {
-				return fmt.Errorf("invalid S3 URL: %w", err)
+				return err
 			}
 
 			// Get output directory (optional for dry-run)
@@ -98,46 +98,47 @@ Examples:
 			// Create KMS client for encrypted manifest support (Issue #163)
 			kmsClient := newKMSClient(cfg, s3Client, bucket)
 
-			// Step 1: Parse prefix to extract uploadID
-			// Expected format: {prefix}/uploads/{uploadID}
-			var actualPrefix, uploadID string
-			if idx := strings.Index(prefix, "/uploads/"); idx != -1 {
-				actualPrefix = prefix[:idx]
-				uploadID = prefix[idx+9:] // Skip "/uploads/"
-			} else {
-				// Fallback: assume entire prefix is the uploadID (backward compatibility)
-				actualPrefix = ""
-				uploadID = prefix
-			}
-
-			// Encrypted or plain, and for an incremental version the whole
+			// Step 1: Encrypted or plain, and for an incremental version the whole
 			// dataset rather than that version's delta (#975).
 			m, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID)
 			if err != nil {
 				return err
 			}
 
+			// One extractor selects and downloads. Both storage layouts go
+			// through it: `download` used to carry its own tar loop for the
+			// chunked case, which joined the untrusted tar header name onto the
+			// output directory with no containment check (a live copy of the
+			// #282 path traversal) and, never routed through the shared code,
+			// also missed verify-on-restore (#283) and the dataset-relative
+			// layout (#287). One extraction path, one sanitizer. (#311)
+			extractor := manifest.NewSelectiveExtractor(m, s3Client, 0).
+				SetBucket(bucket).       // where the manifest actually came from (#335)
+				SetPrefix(actualPrefix). // and the prefix it came from (#1032)
+				SetVerify(!noVerify).
+				SetFlatten(flatten).
+				SetExisting(existing.policy()).
+				SetConcurrency(workers) // #1173: --workers was accepted and never read
+
 			// Step 2: Determine which files to download based on filters
 			query := manifest.NewManifestQuery(m)
 			var filesToDownload []manifest.FileEntry
 
 			if len(files) > 0 {
-				// Download specific files by exact path
-				var missing []string
-				for _, filePath := range files {
-					file := query.FindFile(filePath)
-					if file != nil {
-						filesToDownload = append(filesToDownload, *file)
-					} else {
-						missing = append(missing, filePath)
-						fmt.Printf("⚠️  Warning: file not found in manifest: %s\n", filePath)
-					}
+				// #1250: matched as restore --file matches, not by exact path.
+				selected, missing, err := selectFilesByPath(extractor, files)
+				if err != nil {
+					return err
+				}
+				for _, p := range missing {
+					fmt.Printf("⚠️  Warning: file not found in manifest: %s\n", p)
 				}
 				// #983: a selection that selects nothing is a failure, not an
 				// empty success a script can't tell from a real download.
-				if len(filesToDownload) == 0 {
+				if len(selected) == 0 {
 					return fmt.Errorf("none of the requested --files are in the manifest: %s", strings.Join(missing, ", "))
 				}
+				filesToDownload = selected
 			} else if pattern != "" {
 				// Download files matching pattern
 				filesToDownload = query.ListFiles(pattern)
@@ -197,26 +198,11 @@ Examples:
 			}
 
 			// Step 5: Download and extract through the shared SelectiveExtractor.
-			//
-			// Both storage layouts go through the same extractor. `download`
-			// used to carry its own tar loop for the chunked case, which joined
-			// the untrusted tar header name onto the output directory with no
-			// containment check — a live copy of the #282 path traversal — and,
-			// because it was never routed through the shared code, also missed
-			// verify-on-restore (#283) and the dataset-relative layout (#287).
-			// One extraction path, one sanitizer. (#311)
 			startTime := time.Now()
 			targets := make([]string, len(filesToDownload))
 			for i, file := range filesToDownload {
 				targets[i] = file.Path
 			}
-			extractor := manifest.NewSelectiveExtractor(m, s3Client, 0).
-				SetBucket(bucket).       // where the manifest actually came from (#335)
-				SetPrefix(actualPrefix). // and the prefix it came from (#1032)
-				SetVerify(!noVerify).
-				SetFlatten(flatten).
-				SetExisting(existing.policy()).
-				SetConcurrency(workers) // #1173: --workers was accepted and never read
 			stats, err := extractor.BatchRestore(ctx, targets, outputDir)
 			if err != nil {
 				return fmt.Errorf("failed to download files: %w", err)
@@ -257,7 +243,7 @@ Examples:
 	}
 
 	cmd.Flags().StringVar(&pattern, "pattern", "", "Filter files by glob pattern (e.g., '*.log')")
-	cmd.Flags().StringSliceVar(&files, "files", nil, "Comma-separated list of exact file paths to download")
+	cmd.Flags().StringSliceVar(&files, "files", nil, "Comma-separated file paths to download: the recorded path, a unique path suffix, or a unique file name (as restore --file)")
 	cmd.Flags().IntSliceVar(&shardIDs, "shard-ids", nil, "Comma-separated list of shard IDs to download (0-7)")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "List each selected file before downloading, and every recorded failure after")
@@ -307,6 +293,33 @@ func parseS3URL(s3URL string) (bucket, prefix string, err error) {
 	// #1118: one prefix form, as parseS3Destination returns (#1012). "s3://b//p"
 	// reached the readers and writers as "/p", a different S3 key prefix.
 	return bucket, manifest.NormalizePrefix(prefix), nil
+}
+
+// selectFilesByPath resolves each --files path by the rule restore --file
+// uses (#1250): the recorded path, a unique path suffix, or a unique file name.
+// download used to accept only the exact recorded path, which is the uploading
+// host's absolute path, so the relative form its own help showed matched
+// nothing. A path that matches several files refuses the whole selection, as
+// restore does (#921), so nothing is downloaded for an ambiguous name. Paths
+// that match nothing are returned in missing. Two paths naming one file select
+// it once.
+func selectFilesByPath(se *manifest.SelectiveExtractor, paths []string) (selected []manifest.FileEntry, missing []string, err error) {
+	seen := make(map[string]bool, len(paths))
+	for _, p := range paths {
+		entry, rerr := se.ResolveFile(p)
+		if rerr != nil {
+			return nil, nil, fmt.Errorf("--files %w", rerr)
+		}
+		if entry == nil {
+			missing = append(missing, p)
+			continue
+		}
+		if !seen[entry.Path] {
+			seen[entry.Path] = true
+			selected = append(selected, *entry)
+		}
+	}
+	return selected, missing, nil
 }
 
 // splitByStorage splits files into those packed in one of m's chunks, grouped

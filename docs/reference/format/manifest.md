@@ -150,7 +150,7 @@ One entry per file (or per part, for [split files](/reference/format/split-files
 ```go
 type FileEntry struct {
 	// File information
-	Path    string    `json:"path"`     // Relative path from source root
+	Path    string    `json:"path"`     // Absolute source path, in / form (see below)
 	Size    int64     `json:"size"`     // File size in bytes
 	ModTime time.Time `json:"mod_time"` // Last modification time
 
@@ -193,7 +193,7 @@ type FileEntry struct {
 ```
 
 ::: warning `path` is the absolute source path
-Despite the comment in the source, `path` holds each file's **absolute** path on
+`path` holds each file's **absolute** path on
 the machine that uploaded it, in `/` form (`/home/alice/data/a.txt`, or
 `C:/src/a.txt` from Windows). Restore makes it relative to the manifest's
 `source_path` to rebuild the tree under the output directory. A plaintext

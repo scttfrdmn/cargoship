@@ -53,12 +53,12 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
 ### Options
 
 ```
-      --auto-tier                        Store each chunk (each file, in direct mode) in a class chosen from its files' last access: STANDARD, STANDARD_IA, GLACIER or DEEP_ARCHIVE. Asks for confirmation unless --yes or --tier-max STANDARD_IA
+      --auto-tier                        Store each chunk (each file, in direct mode) in a class chosen from its files' last access: STANDARD, STANDARD_IA, GLACIER or DEEP_ARCHIVE. Asks for confirmation unless --yes or --tier-max STANDARD_IA; with neither and no terminal to ask on, it refuses (exit 2)
       --check-access                     Report the target bucket's access-control posture before uploading (see the 'access-check' command)
       --compression-level int            Fixed zstd compression level (1-22), overriding per-chunk content-aware selection. Unset = content-aware (default 3)
       --congestion-control string        TCP congestion control for S3 sockets (Linux): bbr, cubic, or auto (bbr when the kernel allows it, else the kernel default) (default "auto")
-      --direct-upload                    Enable direct upload mode (bypasses archiving/compression for small files)
-      --direct-upload-threshold-mb int   Max total size in MB for auto direct upload (default: 500) (default 500)
+      --direct-upload                    Store each file as its own object, without archiving or compression. Unset: chosen automatically for small trees; --direct-upload=false: never, pack every file into chunks
+      --direct-upload-threshold-mb int   Max total size in MB for automatic direct upload; 0 turns automatic direct upload off (default 500)
       --direct-upload-workers int        Worker count for direct upload (default: 256) (default 256)
       --dvc-auto                         Auto-discover DVC stages from dvc.yaml and annotate each file entry with its stage name
       --dvc-output-dir string            Directory to write .dvc files (default: source directory)

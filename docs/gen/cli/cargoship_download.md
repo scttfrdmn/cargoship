@@ -13,7 +13,8 @@ The download command provides efficient selective extraction by:
 
 Selective extraction options:
   --pattern    : Glob pattern matching (e.g., "*.log", "data/*.csv")
-  --files      : Comma-separated list of exact file paths
+  --files      : Comma-separated file paths, matched as restore --file matches:
+                 the recorded path, a unique path suffix, or a unique file name
   --shard-ids  : Only download specific shard IDs (0-7 by default)
 
 Examples:
@@ -45,7 +46,7 @@ cargoship download S3_URL OUTPUT_DIR [flags]
 
 ```
       --dry-run          Show what would be downloaded without actually downloading
-      --files strings    Comma-separated list of exact file paths to download
+      --files strings    Comma-separated file paths to download: the recorded path, a unique path suffix, or a unique file name (as restore --file)
       --flatten          Write downloaded files by basename into the output dir instead of recreating their directory structure
   -h, --help             help for download
       --no-verify        Skip restore-time checksum verification (faster, but won't detect corrupted stored data)

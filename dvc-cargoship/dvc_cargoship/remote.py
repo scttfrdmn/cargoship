@@ -19,6 +19,12 @@ Small files (below *small_file_threshold*) are buffered in a
 :class:`~dvc_cargoship.perf.BatchUploadBuffer` and sent as a single
 ``cargoship upload`` call, eliminating per-file invocation overhead.
 
+**Layout** — every push (a large file, or a flush of small ones) is one
+CargoShip upload under ``s3://bucket/prefix/uploads/<id>``, recording each file
+at its key relative to the remote (``files/md5/ab/cdef…``). The remote's
+contents are the union of those uploads. A push is checked against the manifest
+it wrote, so a push that records fewer files than it staged fails (#1240).
+
 Downloads are accelerated with :func:`~dvc_cargoship.perf.parallel_restore`
 when :meth:`get_files` is called with multiple targets.
 
@@ -44,6 +50,7 @@ from .perf import (
     _DEFAULT_SMALL_FILE_THRESHOLD,
     parallel_restore,
     parse_size,
+    stage_file,
 )
 
 _PROTOCOL = "cargoship"
@@ -107,6 +114,10 @@ class CargoShipFileSystem(AbstractFileSystem):
         # Lazy batch buffer — created on first small-file put_file
         self._batch: Optional[BatchUploadBuffer] = None
 
+        # The remote's file entries by key, read once and dropped on every
+        # write (see _entries).
+        self._listing: Optional[Dict[str, Dict[str, Any]]] = None
+
     # ------------------------------------------------------------------
     # Lazy CLI accessor (enables unit-test injection)
     # ------------------------------------------------------------------
@@ -127,6 +138,7 @@ class CargoShipFileSystem(AbstractFileSystem):
             self._batch.close()
             self._batch = None
         self.__budget = None
+        self._listing = None
 
     # ------------------------------------------------------------------
     # Budget helpers (Issue #183)
@@ -176,11 +188,13 @@ class CargoShipFileSystem(AbstractFileSystem):
         called explicitly after a sequence of :meth:`put_file` calls.
         """
         if self._batch is not None:
+            self._listing = None
             self._batch.flush()
 
     def close(self) -> None:
         """Flush pending uploads and release resources."""
         if self._batch is not None:
+            self._listing = None
             self._batch.close()
             self._batch = None
 
@@ -222,6 +236,19 @@ class CargoShipFileSystem(AbstractFileSystem):
             key = key[len(self._prefix):].lstrip("/")
         return key
 
+    def _entries(self) -> Dict[str, Dict[str, Any]]:
+        """Return the remote's file entries by key, across all its uploads.
+
+        Read with one ``cargoship dataset list`` plus an ``info`` per upload,
+        and kept until the next write, so DVC's per-object ``exists`` calls
+        don't each list the remote again.
+        """
+        if self._listing is None:
+            self._listing = {
+                e["path"]: e for e in self.cli.list_files(self._destination_url())
+            }
+        return self._listing
+
     # ------------------------------------------------------------------
     # fsspec AbstractFileSystem interface
     # ------------------------------------------------------------------
@@ -232,16 +259,18 @@ class CargoShipFileSystem(AbstractFileSystem):
         detail: bool = True,
         **kwargs: Any,
     ) -> List[Any]:
-        """List files under *path* by querying the latest CargoShip manifest.
+        """List files under *path*, across every upload the remote holds.
 
-        Returns a list of dicts (when *detail=True*) or path strings.
-        Returns an empty list when the remote has no uploads or is unreachable.
+        Returns a list of dicts (when *detail=True*) or path strings, empty
+        when the remote has no uploads. Raises
+        :class:`~dvc_cargoship.cli.CargoShipCLIError` when the remote can't be
+        read: it used to return an empty list then, so an unreadable remote
+        looked like an empty cache (#1240).
         """
-        entries = self.cli.list_files(self._destination_url())
         filter_prefix = self._relative_key(path)
 
         results: List[Any] = []
-        for entry in entries:
+        for entry in self._entries().values():
             entry_key = entry.get("path", "")
             if filter_prefix and not entry_key.startswith(filter_prefix):
                 continue
@@ -276,7 +305,7 @@ class CargoShipFileSystem(AbstractFileSystem):
         raise FileNotFoundError(f"No such file in CargoShip remote: {path!r}")
 
     def exists(self, path: str, **kwargs: Any) -> bool:
-        """Return *True* when *path* is present in the latest CargoShip manifest."""
+        """Return *True* when the remote holds *path*."""
         try:
             self.info(path)
             return True
@@ -291,13 +320,16 @@ class CargoShipFileSystem(AbstractFileSystem):
         proceeds.  :class:`~dvc_cargoship.budget.DVCBudgetExceededError` is
         raised if the project is over budget.
 
-        **Small files** (below *small_file_threshold*) are symlinked into a
-        shared staging directory and deferred until the buffer is flushed via
-        :meth:`flush_batch` or :meth:`close`.  The batch upload is tagged
-        ``dvc_cache=true, dvc_operation=push``.
+        **Small files** (below *small_file_threshold*) are hard-linked (or
+        copied) into a shared staging directory and deferred until the buffer
+        is flushed via :meth:`flush_batch` or :meth:`close`.  The batch upload
+        is tagged ``dvc_cache=true, dvc_operation=push``.
 
         **Large files** are uploaded immediately via a per-file
         ``cargoship upload`` call, also tagged with DVC metadata.
+
+        Either way the file is stored at its key relative to the remote, and
+        the upload is checked to have recorded it.
         """
         file_size = os.path.getsize(lpath)
 
@@ -306,35 +338,47 @@ class CargoShipFileSystem(AbstractFileSystem):
         if checker is not None:
             checker.check_upload(size_bytes=file_size, operation="push")
 
+        rel_key = (self._relative_key(rpath) or os.path.basename(lpath)).lstrip("/")
+        self._listing = None
         if self._batch_buffer.should_buffer(file_size):
-            rel_key = self._relative_key(rpath) or os.path.basename(lpath)
             self._batch_buffer.add(lpath, rel_key)
         else:
             with tempfile.TemporaryDirectory(prefix="dvc-cargoship-put-") as staging:
-                dest_name = os.path.basename(lpath)
-                shutil.copy2(lpath, os.path.join(staging, dest_name))
+                # At its key, not its local name: the key is what ls and
+                # get_file look for (a DVC key is files/md5/ab/cdef…).
+                dest = os.path.join(staging, *rel_key.split("/"))
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                stage_file(lpath, dest)
                 self.cli.upload(
                     staging,
                     self._destination_url(),
                     quiet=True,
                     project_id=self._project_id or None,
                     tags=self._dvc_tags("push"),
+                    expect_keys=[rel_key],
                 )
 
     def get_file(self, rpath: str, lpath: str, **kwargs: Any) -> None:
         """Download the remote file at *rpath* to *lpath*.
 
-        Calls ``cargoship restore`` with the file's relative key.  The binary
-        must have the ``restore --file <path>`` subcommand available.
+        Finds the upload that stores the file, then calls ``cargoship restore``
+        on that upload's URL with the file's recorded path and ``--flatten``.
+        Raises :class:`FileNotFoundError` when the remote doesn't hold it.
         """
-        rel_key = self._relative_key(rpath)
+        rel_key = self._relative_key(rpath).lstrip("/")
+        entry = self._entries().get(rel_key)
+        if entry is None:
+            raise FileNotFoundError(f"No such file in CargoShip remote: {rpath!r}")
+        recorded = str(entry["recorded_path"])
         with tempfile.TemporaryDirectory(prefix="dvc-cargoship-get-") as staging:
             self.cli.restore(
                 self._destination_url(),
                 staging,
-                file_path=rel_key,
+                file_path=recorded,
+                upload_id=entry["upload_id"],
+                flatten=True,
             )
-            restored = os.path.join(staging, os.path.basename(rel_key))
+            restored = os.path.join(staging, os.path.basename(recorded.replace("\\", "/")))
             if not os.path.exists(restored):
                 raise FileNotFoundError(
                     f"cargoship restore did not produce expected file: {restored!r}"
@@ -364,14 +408,21 @@ class CargoShipFileSystem(AbstractFileSystem):
             Optional progress callback ``(completed: int) -> None``.
         """
         pairs = [
-            (self._relative_key(rp), lp) for rp, lp in zip(rpaths, lpaths)
+            (self._relative_key(rp).lstrip("/"), lp) for rp, lp in zip(rpaths, lpaths)
         ]
+        entries = self._entries()
+        locations = {
+            k: (entries[k]["upload_id"], str(entries[k]["recorded_path"]))
+            for k, _ in pairs
+            if k in entries
+        }
         results = parallel_restore(
             self.cli,
             self._destination_url(),
             pairs,
             workers=self._download_workers,
             progress_callback=callback,
+            locations=locations,
         )
         errors = {k: v for k, v in results.items() if v is not None}
         if errors:
@@ -419,9 +470,8 @@ class CargoShipFileSystem(AbstractFileSystem):
             Optional callable ``(count: int) -> None`` invoked periodically
             with the number of paths yielded so far.
         """
-        entries = self.cli.list_files(self._destination_url())
         paths: List[str] = []
-        for entry in entries:
+        for entry in self._entries().values():
             p = entry.get("path", "")
             if not p:
                 continue

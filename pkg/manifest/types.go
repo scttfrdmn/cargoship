@@ -235,7 +235,14 @@ type EncryptionMetadata struct {
 // FileEntry represents a single file in the manifest
 type FileEntry struct {
 	// File information
-	Path    string    `json:"path"`     // Relative path from source root
+	//
+	// Path is the file's absolute source path in slash form, as the scanner
+	// records it ("/home/alice/data/a.txt", or "C:/src/a.txt" from Windows;
+	// #1047), and also its tar member name in a chunk (a split file's parts add
+	// ".partN"). Restore makes it relative to Manifest.SourcePath. A plaintext
+	// manifest therefore shows the uploader's directory names; see the privacy
+	// note in docs/intro/data-safety.md (#1256).
+	Path    string    `json:"path"`
 	Size    int64     `json:"size"`     // File size in bytes
 	ModTime time.Time `json:"mod_time"` // Last modification time
 

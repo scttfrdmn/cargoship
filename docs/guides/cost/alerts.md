@@ -1,12 +1,14 @@
 # Alerts & notifications
 
 When a [budget](/guides/cost/budgets) crosses its alert threshold, its hard
-limit, or its projected exhaustion, CargoShip can notify you over four channels:
+limit, or is projected to pass that limit within 30 days, CargoShip can notify
+you over four channels:
 email (SMTP), Slack, custom webhooks, and AWS CloudWatch. Alerts are delivered
 independently — one channel failing doesn't block the others.
 
 Alerts aren't sent by a background service. Budget alerts are checked by the
-process that records spend, right after an `upload`, `sync`, `resume` or
+process that records spend, right after an `upload`, `create upload`, `migrate`,
+`sync`, `resume` or
 `ghostship run` cycle completes; stale-writer alerts come from
 `cargoship fleet monitor`. Nothing is sent between those runs.
 
@@ -21,7 +23,8 @@ immediately**; `alerts disable` turns it off again. Test a channel
 ::: danger Secrets aren't saved: set them in the environment
 `--smtp-password` and `--webhook-url` are used only by the command you type them
 into; they are never written to disk. Every process that sends alerts (the
-`upload`, `sync` and `ghostship run` processes, and `fleet monitor`) must find them
+`upload`, `create upload`, `migrate`, `sync`, `resume` and `ghostship run`
+processes, and `fleet monitor`) must find them
 in its environment instead:
 
 | Variable | Channel |
@@ -47,8 +50,8 @@ Alerts fire on these conditions:
 | `volume_threshold` | Volume crosses the volume alert threshold (e.g. 75%) |
 | `cost_over_budget` | Spend exceeds the maximum budget |
 | `volume_over_quota` | Volume exceeds the maximum quota |
-| `budget_projection` | Forecast shows the budget will be exhausted |
-| `volume_projection` | Forecast shows the quota will be exhausted |
+| `budget_projection` | At the burn rate over the project's history, spend passes the budget within 30 days |
+| `volume_projection` | At the volume rate over the project's history, volume passes the quota within 30 days |
 | `stale_writer` | A fleet writer's heartbeat is overdue (sent by `fleet monitor`, per writer) |
 
 Each carries a severity: `info` (below threshold), `warning` (past threshold,
@@ -149,11 +152,13 @@ it, which you can alarm on with `aws cloudwatch put-metric-alarm`:
 |---|---|---|---|
 | `cost_threshold`, `cost_over_budget` | `BudgetUsagePercent` | Percent | `AlertType`, `ProjectID` |
 | `volume_threshold`, `volume_over_quota` | `VolumeUsagePercent` | Percent | `AlertType`, `ProjectID` |
+| `budget_projection` | `BudgetProjectedPercent` | Percent | `AlertType`, `ProjectID` |
+| `volume_projection` | `VolumeProjectedPercent` | Percent | `AlertType`, `ProjectID` |
 | `stale_writer` | `WriterStaleSeconds` | Seconds | `AlertType`, `WriterID` |
 
-Projection alerts (`budget_projection`, `volume_projection`) aren't published to
-CloudWatch. A global alert has no `ProjectID` dimension. Requires
-`cloudwatch:PutMetricData` in your IAM policy.
+The projected metrics are the projected spend or volume as a percentage of the
+limit, so they are over 100 when the projection passes it. A global alert has
+no `ProjectID` dimension. Requires `cloudwatch:PutMetricData` in your IAM policy.
 
 ## Test, enable, disable
 

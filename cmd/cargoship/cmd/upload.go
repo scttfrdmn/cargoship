@@ -3,6 +3,7 @@ package cmd
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -253,6 +254,20 @@ Examples:
 			if encryptManifest && (directUpload || forceDirectUpload) {
 				return fmt.Errorf("%w: --encrypt-manifest can't be combined with --direct-upload or --force-direct-upload: "+
 					"direct mode stores each file as an object named by its path, which would expose the names the manifest encryption hides", ErrUsage)
+			}
+			// #1243: --direct-upload is tri-state. Unset is automatic, true forces
+			// direct mode, and an explicit false packs every file into chunks. False
+			// used to mean only "not forced", and automatic direct mode stayed on.
+			noDirectUpload := cmd.Flags().Changed("direct-upload") && !directUpload
+			if noDirectUpload && forceDirectUpload {
+				return fmt.Errorf("%w: --direct-upload=false and --force-direct-upload contradict each other", ErrUsage)
+			}
+			// #1243: 0 turns automatic direct mode off, since no tree fits under a
+			// 0 MB limit; it used to be replaced by the 500 MB default.
+			directThresholdMB, _ := cmd.Flags().GetInt("direct-upload-threshold-mb")
+			if directThresholdMB < 0 {
+				return fmt.Errorf("%w: --direct-upload-threshold-mb must be 0 (no automatic direct upload) or more, got %d",
+					ErrUsage, directThresholdMB)
 			}
 
 			// Validate auto-tier flag (Issue #32)
@@ -644,7 +659,14 @@ Examples:
 			// Issue #168: Show the cost warning and ask for confirmation. #1014: every
 			// upload path now stores data in the class --auto-tier selects, with either
 			// strategy, so the prompt covers --auto-tier itself, not only tier-aware.
-			if autoTierMayArchive(tierSelector) && !skipConfirmation && !quiet {
+			// #1242: only --yes, or a --tier-max that keeps data out of the archive
+			// classes, skips it. --quiet, an output preference, used to skip it too.
+			if autoTierMayArchive(tierSelector) && !skipConfirmation {
+				if !isInteractive(cmd.InOrStdin()) {
+					return fmt.Errorf("%w: --auto-tier can store GLACIER and DEEP_ARCHIVE objects, and there is no terminal "+
+						"to confirm that on: pass --yes to accept, or --tier-max STANDARD_IA to keep data out of the archive classes",
+						ErrUsage)
+				}
 				if err := confirmAutoTier(cmd.InOrStdin(), cmd.OutOrStdout(), tierSelector, tierStrategy); err != nil {
 					return err
 				}
@@ -739,8 +761,19 @@ Examples:
 			pipelineConfig.EnableAutoDirectUpload = true // Auto-enable when thresholds met
 			// #316: these two were advertised but never read, so the
 			// pipeline always used its own defaults (500MB / 256 workers).
-			pipelineConfig.DirectUploadThresholdMB = func() int { v, _ := cmd.Flags().GetInt("direct-upload-threshold-mb"); return v }()
+			pipelineConfig.DirectUploadThresholdMB = directThresholdMB
 			pipelineConfig.DirectUploadWorkers = func() int { v, _ := cmd.Flags().GetInt("direct-upload-workers"); return v }()
+			// #1243: an explicit --direct-upload=false never uses direct mode, and
+			// threshold 0 turns only the automatic choice off.
+			switch {
+			case noDirectUpload:
+				pipeline.RequireChunkedUpload(pipelineConfig)
+				if !quiet {
+					fmt.Println("📦 --direct-upload=false: packing every file into chunks")
+				}
+			case directThresholdMB == 0:
+				pipeline.DisableAutoDirectUpload(pipelineConfig)
+			}
 
 			// Issue #183: DVC budget integration
 			pipelineConfig.ProjectID = dvcProject
@@ -867,6 +900,12 @@ Examples:
 						uploadID = result.UploadID
 					}
 					metricsCollector.RecordUploadError(ctx, uploadID, "pipeline_error", "pipeline")
+				}
+				// #1239: the source held entries but none the upload can store. The
+				// error says so in full; "pipeline failed" would suggest a fault.
+				var nothing *manifest.NothingToUploadError
+				if errors.As(err, &nothing) {
+					return nothing
 				}
 				return fmt.Errorf("pipeline failed: %w", err)
 			}
@@ -1013,7 +1052,7 @@ Examples:
 	cmd.Flags().Bool("tag-chunks", false, tagChunksFlagHelp) // #1077: opt-in
 
 	// Issue #32: Automatic storage tier selection based on file access time
-	cmd.Flags().Bool("auto-tier", false, "Store each chunk (each file, in direct mode) in a class chosen from its files' last access: STANDARD, STANDARD_IA, GLACIER or DEEP_ARCHIVE. Asks for confirmation unless --yes or --tier-max STANDARD_IA")
+	cmd.Flags().Bool("auto-tier", false, "Store each chunk (each file, in direct mode) in a class chosen from its files' last access: STANDARD, STANDARD_IA, GLACIER or DEEP_ARCHIVE. Asks for confirmation unless --yes or --tier-max STANDARD_IA; with neither and no terminal to ask on, it refuses (exit 2)")
 	cmd.Flags().Int("tier-hot-days", 30, "Days since access to consider 'hot' (STANDARD)")
 	cmd.Flags().Int("tier-cold-days", 90, "Days since access to consider 'cold' (GLACIER)")
 	cmd.Flags().Int("tier-archive-days", 180, "Days since access to consider 'archive' (DEEP_ARCHIVE)")
@@ -1099,9 +1138,9 @@ Examples:
 	cmd.Flags().String("fail-on", "none", "With --check-access, abort if the worst finding is at least this severe: none, unknown, warn, critical (warn/critical do NOT trip on checks that couldn't be evaluated — use 'unknown' to also fail when a check was denied)")
 
 	// Issue #166: Direct upload optimization (fast path for small files)
-	cmd.Flags().Bool("direct-upload", false, "Enable direct upload mode (bypasses archiving/compression for small files)")
+	cmd.Flags().Bool("direct-upload", false, "Store each file as its own object, without archiving or compression. Unset: chosen automatically for small trees; --direct-upload=false: never, pack every file into chunks")
 	cmd.Flags().Bool("force-direct-upload", false, "Force direct upload regardless of thresholds (for benchmarking)")
-	cmd.Flags().Int("direct-upload-threshold-mb", 500, "Max total size in MB for auto direct upload (default: 500)")
+	cmd.Flags().Int("direct-upload-threshold-mb", 500, "Max total size in MB for automatic direct upload; 0 turns automatic direct upload off")
 	cmd.Flags().Int("direct-upload-workers", 256, "Worker count for direct upload (default: 256)")
 
 	// Issue #179: Incremental sync flags
@@ -1457,6 +1496,17 @@ func autoTierMayArchive(sel *pipeline.StorageTierSelector) bool {
 		return false
 	}
 	return true
+}
+
+// isInteractive reports whether in can answer a prompt: a terminal, or a reader
+// a caller set with cmd.SetIn (a test's scripted answer). A file that isn't a
+// terminal (a pipe, /dev/null, a cron job's stdin) can't (#1242).
+func isInteractive(in io.Reader) bool {
+	f, ok := in.(*os.File)
+	if !ok {
+		return true
+	}
+	return term.IsTerminal(int(f.Fd()))
 }
 
 // confirmAutoTier prints what --auto-tier will do and reads a y/N answer from in

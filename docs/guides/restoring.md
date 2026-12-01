@@ -15,6 +15,14 @@ else the bucket's own ([how the region is chosen](/start/aws-setup#region)).
 cargoship restore S3_URL OUTPUT_DIR [selection flags]
 ```
 
+`S3_URL` is the upload's URL as `upload` prints it:
+`s3://BUCKET/PREFIX/uploads/UPLOAD_ID`, or `s3://BUCKET/uploads/UPLOAD_ID` for an
+upload made to the root of a bucket. `info`, `list`, `verify`, `delete`,
+`download`, `browse`, `shell` and the `dvc` commands take the same URL. A URL
+without `uploads/UPLOAD_ID` is refused with a usage error (exit 2); the one
+exception is [`--dataset-id`](#restoring-a-dataset-version), where `S3_URL` is the
+dataset's bucket and prefix.
+
 ```bash
 cargoship restore s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./out \
   --file data/train.csv --file models/model.pkl
