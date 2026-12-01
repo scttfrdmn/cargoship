@@ -233,7 +233,7 @@ dedicated struct fields. Notably:
 | Key | Meaning |
 |-----|---------|
 | `magika_type` | AI-detected content type (Magika label, e.g. `python`). |
-| `magika_mime` | AI-detected MIME type. |
+| `magika_mime` | AI-detected MIME type, recorded when `magika.use_mime_type` is true. |
 | `magika_score` | Magika confidence score. |
 | `content_hash` | MD5 content hash (also surfaced in the `ContentHash` field). |
 | `atime` | Access time, when captured. |

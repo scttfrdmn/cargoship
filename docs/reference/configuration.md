@@ -46,7 +46,7 @@ Only these keys change what a command does; a command-line flag wins over each:
 | `storage.kms_key_id` | The default `--kms-key-id` of `upload` and `sync`. |
 | `security.require_encryption` | When `true`, `upload` and `sync` refuse to run without a KMS key (from `--kms-key-id` or `storage.kms_key_id`). |
 | `storage.sse_encryption` | Only checked with `require_encryption`: `false` contradicts it, so the command refuses. |
-| `magika.*` | [Magika file-type detection](/guides/features/magika), except `batch_size` and `use_mime_type`, which have no effect (see [`magika`](#magika)). |
+| `magika.*` | [Magika file-type detection](/guides/features/magika) (see [`magika`](#magika)). |
 
 Every other key below is accepted and validated but has **no effect**. Each run
 names a file's unread keys on stderr, and `cargoship config --validate` lists them
@@ -150,17 +150,15 @@ instead. The commands' own defaults are adaptive shards for `upload` (10 for
 ### `magika`
 
 AI file-type detection — see [Magika AI file detection](/guides/features/magika).
-`config --validate` counts the whole section as read, so it doesn't list
-`batch_size` or `use_mime_type`, but neither changes anything.
 
 | Key | Read | Type | Default | Notes |
 |-----|------|------|---------|-------|
 | `enabled` | **Yes** | bool | `false` | Opt-in; requires `pip install magika`. |
 | `binary_path` | **Yes** | string | — | Auto-discovered on `PATH` if empty. |
-| `batch_size` | No | int | `100` | Validated (1–10000), but has no effect: Magika is run on the scanner's own batches, of up to 1,000 files. |
+| `batch_size` | **Yes** | int | `100` | Files per Magika run (1–10000): the scanner's batches, of up to 1,000 files, are split into runs of this many. |
 | `timeout` | **Yes** | duration | `30s` | Per-batch timeout. |
 | `enable_cache` | **Yes** | bool | `true` | Cache detection results. |
-| `use_mime_type` | No | bool | `false` | Has no effect: the MIME type is recorded whenever Magika reports one, beside the content label. |
+| `use_mime_type` | **Yes** | bool | `false` | Also record the MIME type Magika reports (`magika_mime`), beside the content label. |
 | `include_scores` | **Yes** | bool | `false` | Include confidence scores. |
 
 ## Validation
