@@ -1,10 +1,15 @@
 # Analyzing existing S3 spend
 
 `cargoship analyze` scans an S3 bucket you already have, calculates what it costs
-today, and estimates how much re-archiving it in CargoShip's chunked, compressed
-format could save. It works against AWS S3 and S3-compatible providers (Wasabi,
-Backblaze B2, MinIO). The full flag list lives in the
-[command reference](/reference/commands/cost).
+today, and estimates how much packing its objects into CargoShip chunks could save.
+It works against AWS S3 and S3-compatible providers (Wasabi, Backblaze B2, MinIO).
+The full flag list lives in the [command reference](/reference/commands/cost).
+
+The projection assumes the **same total size**: it doesn't model compression. The
+savings come from having far fewer objects: fewer requests, no per-object minimum
+billable size (128 KB in STANDARD_IA, ONEZONE_IA and GLACIER_IR), and fewer
+Intelligent-Tiering monitoring fees. A bucket of large objects in STANDARD shows
+little or no saving.
 
 ```bash
 cargoship analyze s3://BUCKET[/PREFIX]
@@ -19,41 +24,36 @@ cargoship analyze s3://my-bucket/data
 
 CargoShip walks the bucket, tallies object counts, sizes, and storage-class
 distribution, computes the current monthly cost, and projects the cost after
-re-archiving:
+re-archiving. An abridged run:
 
 ```
-═══════════════════════════════════════════════════════════
-📊 S3 COST ANALYSIS
-═══════════════════════════════════════════════════════════
-
-Bucket: s3://my-bucket
-Region: us-west-2
-
 📦 Bucket Statistics:
    Total Objects:        1,284,905
    Total Size:           4.7 TB
    Average Object Size:  3.8 MB
 
-📏 Size Distribution:
-   Small (<1 MB):        902,110
-   Medium (1-100 MB):    378,220
-   Large (100MB-1GB):    4,401
-   Huge (>1 GB):         174
-
-═══════════════════════════════════════════════════════════
 💰 CURRENT MONTHLY COSTS
 ═══════════════════════════════════════════════════════════
+
    Storage Cost:         $110.79
+   Monitoring Fees:      $3.21  (INTELLIGENT_TIERING)
    Request Costs:        $6.42  (estimated)
 
-═══════════════════════════════════════════════════════════
 🎯 CARGOSHIP SAVINGS POTENTIAL
 ═══════════════════════════════════════════════════════════
-📦 After CargoShip Re-archiving (Estimated):
+
+📦 After CargoShip Re-gration (Estimated):
 ├─ Chunks:                18,300 (from 1,284,905 objects)
-├─ Total Size:            2.9 TB (compressed)
-└─ Projected Monthly Cost: $71.04
+├─ Total Size:            4.7 TB (same)
+└─ Projected Monthly Cost: $110.84
+   ├─ Storage:            $110.79 (same)
+   ├─ Monitoring fees:    $0.05  (98.4% reduction!)
+   └─ Request costs:      FREE (amortized)
 ```
+
+The full output also shows the size and storage-class distribution, the one-time
+migration cost and payback period, and recommendations.
+
 
 The savings comparison is shown by default; pass `--show-savings=false` to
 suppress it and see only the current-cost breakdown.

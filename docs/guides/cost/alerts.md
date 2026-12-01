@@ -5,11 +5,34 @@ limit, or its projected exhaustion, CargoShip can notify you over four channels:
 email (SMTP), Slack, custom webhooks, and AWS CloudWatch. Alerts are delivered
 independently — one channel failing doesn't block the others.
 
-::: warning Opt-in, disabled by default
-Every alert channel is **off until you configure and enable it**. This is a
-deliberate security default: CargoShip never sends anything outbound (or handles
-your SMTP password / webhook URL) until you explicitly turn a channel on. See
+Alerts aren't sent by a background service. Budget alerts are checked by the
+process that records spend, right after an `upload`, `sync`, `resume` or
+`ghostship run` cycle completes; stale-writer alerts come from
+`cargoship fleet monitor`. Nothing is sent between those runs.
+
+::: warning Opt-in, off until you configure a channel
+Every alert channel is **off until you configure it**, so CargoShip sends nothing
+outbound by default. `alerts configure <channel>` turns that channel **on
+immediately**; `alerts disable` turns it off again. Test a channel
+(`alerts test --channel …`) right after configuring it. See
 [Security best practices](#security) below.
+:::
+
+::: danger Secrets aren't saved: set them in the environment
+`--smtp-password` and `--webhook-url` are used only by the command you type them
+into; they are never written to disk. Every process that sends alerts (the
+`upload`, `sync` and `ghostship run` processes, and `fleet monitor`) must find them
+in its environment instead:
+
+| Variable | Channel |
+|---|---|
+| `CARGOSHIP_SMTP_PASSWORD` | email |
+| `CARGOSHIP_SLACK_WEBHOOK_URL` | Slack |
+| `CARGOSHIP_WEBHOOK_URL` | custom webhook |
+
+Without them, Slack and webhook channels can't deliver, and nor can email to a
+server that needs a password; you just won't see the alert arrive. Typing `--smtp-password` on a command line also puts the password in your
+shell history; prefer setting the variable from a secrets manager.
 :::
 
 For the full flag list, see the [cost command reference](/reference/commands/cost).
@@ -26,15 +49,15 @@ Alerts fire on these conditions:
 | `volume_over_quota` | Volume exceeds the maximum quota |
 | `budget_projection` | Forecast shows the budget will be exhausted |
 | `volume_projection` | Forecast shows the quota will be exhausted |
+| `stale_writer` | A fleet writer's heartbeat is overdue (sent by `fleet monitor`, per writer) |
 
 Each carries a severity: `info` (below threshold), `warning` (past threshold,
 under max), or `critical` (over max / action required). Slack messages are
 color-coded by severity.
 
-Alerts cover each project budget and the global budgets: the org-wide ceiling
-(`budget set --global`, cost and volume) and a legacy monthly budget or budget
-periods from the cost-control config. A global alert has `is_global: true` and
-no project; the alert config's `send_global_alerts` (on by default) controls it.
+Alerts cover each project budget and the org-wide ceiling (`budget set --global`,
+cost and volume). A global alert has `is_global: true` and no project; global
+alerts are on by default.
 
 ## Email (SMTP)
 
@@ -51,7 +74,7 @@ cargoship alerts configure email \
 | Flag | Notes |
 |------|-------|
 | `--smtp-host` / `--smtp-port` | Server and port. `587` for TLS (STARTTLS), `465` for SSL |
-| `--smtp-username` / `--smtp-password` | Auth credentials |
+| `--smtp-username` / `--smtp-password` | Auth credentials (the password isn't saved; set `CARGOSHIP_SMTP_PASSWORD`) |
 | `--smtp-from` | From address |
 | `--recipients` | Comma-separated recipient list |
 | `--smtp-use-tls` | TLS on by default (`true`) |
@@ -79,7 +102,8 @@ cargoship alerts configure slack \
 
 Create the webhook URL in your Slack workspace under **Incoming Webhooks**
 (`https://api.slack.com/apps` → create app → activate Incoming Webhooks → add to
-a channel). `--channel` and `--username` are optional overrides.
+a channel). `--channel` and `--username` are optional overrides. The URL isn't
+saved; set `CARGOSHIP_SLACK_WEBHOOK_URL` wherever alerts are sent.
 
 ## Custom webhook
 
@@ -87,12 +111,15 @@ Send alerts as an HTTP POST with a JSON body to any endpoint:
 
 ```bash
 cargoship alerts configure webhook \
-  --webhook-url "https://your-server.com/api/alerts" \
-  --headers "Authorization: Bearer token123,X-API-Key: key456"
+  --webhook-url "https://your-server.com/api/alerts"
 ```
 
-The payload includes the alert type, severity, project ID, cost and volume
-metrics, a recommendation, and an `action_required` flag:
+The URL isn't saved; set `CARGOSHIP_WEBHOOK_URL` wherever alerts are sent. There
+is no option for custom request headers, so authenticate the endpoint with a
+secret in the URL or at a proxy in front of it.
+
+The payload is a JSON `POST` with the alert type, severity, project ID, cost and
+volume metrics, a recommendation, and an `action_required` flag:
 
 ```json
 {
@@ -112,20 +139,27 @@ metrics, a recommendation, and an `action_required` flag:
 ## CloudWatch
 
 ```bash
-cargoship alerts configure cloudwatch \
-  --namespace "CargoShip/Production" \
-  --metric-name "BudgetAlert"
+cargoship alerts configure cloudwatch --namespace "CargoShip/Production"
 ```
 
-Each alert publishes a metric (dimensioned by project, alert type, and severity)
-that you can alarm on with `aws cloudwatch put-metric-alarm`. Requires
+`--namespace` defaults to `CargoShip/Budget`. Each alert publishes one metric to
+it, which you can alarm on with `aws cloudwatch put-metric-alarm`:
+
+| Alert types | Metric | Unit | Dimensions |
+|---|---|---|---|
+| `cost_threshold`, `cost_over_budget` | `BudgetUsagePercent` | Percent | `AlertType`, `ProjectID` |
+| `volume_threshold`, `volume_over_quota` | `VolumeUsagePercent` | Percent | `AlertType`, `ProjectID` |
+| `stale_writer` | `WriterStaleSeconds` | Seconds | `AlertType`, `WriterID` |
+
+Projection alerts (`budget_projection`, `volume_projection`) aren't published to
+CloudWatch. A global alert has no `ProjectID` dimension. Requires
 `cloudwatch:PutMetricData` in your IAM policy.
 
 ## Test, enable, disable
 
-Configuring a channel stores its settings; you still enable it, and you should
-test it first. Testing works even before a channel is enabled, so you can verify
-credentials safely.
+Configuring a channel stores its settings (not its secrets) and turns it on. Test
+it straight away; `alerts disable` turns a channel off without losing its
+settings, and `alerts enable` turns it back on.
 
 ```bash
 # Test all configured channels
@@ -152,9 +186,9 @@ secret, never appear in an error or in `alerts config` output, so the logs of
 a long-running `fleet monitor` stay safe to share.
 
 ::: tip Cooldown prevents spam
-Alerts have a cooldown period (24h by default) so a project sitting just over a
-threshold doesn't notify on every upload. Shorten it for critical projects,
-lengthen it for stable ones.
+Alerts have a 24-hour cooldown, per project (or the global budget) and channel, so
+a project sitting just over a threshold doesn't notify on every upload. No command
+changes the cooldown.
 
 The cooldown is tracked per channel and starts only when that channel delivers.
 If an alert fails, for example because Slack is unreachable, the next check
@@ -167,17 +201,23 @@ retries it, and channels that already delivered aren't sent the alert again.
   port (587 TLS vs 465 SSL) and that outbound SMTP isn't firewalled.
 - **Slack test passes but no message** — verify the webhook URL and that the
   channel name includes `#`; regenerate the webhook if it was revoked.
-- **Webhook 401/403** — add auth via `--headers`.
+- **No alert arrives at all** — check that the channel's secret variable
+  (`CARGOSHIP_SMTP_PASSWORD`, `CARGOSHIP_SLACK_WEBHOOK_URL`,
+  `CARGOSHIP_WEBHOOK_URL`) is set in the environment of the process that records
+  spend, such as the cron job or the ghostship container, not just in your shell.
+- **Webhook 401/403** — the webhook sends no custom headers; put the credential in
+  the URL or authenticate at a proxy.
 - **CloudWatch metrics missing** — confirm `cloudwatch:PutMetricData` permission
   and that `AWS_REGION` matches where you're looking.
 
 ## Security
 
 ::: tip
-- **Keep channels disabled until tested** — the opt-in default is a feature; don't
-  bypass it in automation.
+- **Test each channel as soon as you configure it**, since configuring turns it on.
 - **Never commit credentials.** SMTP passwords and webhook URLs are secrets — pass
-  them from a secrets manager or environment, not a checked-in config.
+  them from a secrets manager through the environment variables above, not on a
+  command line or in a checked-in file.
+
 - **Use a dedicated sender** (`cargoship-alerts@…`) and a dedicated Slack channel,
   not a personal account or a busy general channel.
 - **Keep TLS on** for email and HTTPS for webhooks; authenticate webhook

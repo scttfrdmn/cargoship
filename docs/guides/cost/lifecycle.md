@@ -21,12 +21,17 @@ cargoship lifecycle --list-templates
 CargoShip ships four templates. Each one applies to the prefix you upload to,
 which you pass with `--prefix`:
 
-| Template | Chunk transitions | Expiration | Est. monthly savings |
-|----------|-------------------|------------|----------------------|
+| Template | Chunk transitions | Expiration | Stated savings |
+|----------|-------------------|------------|----------------|
 | `archive-optimization` | Standard-IA at 30d → Glacier at 90d → Deep Archive at 365d | none | ~60% |
 | `intelligent-tiering` | Intelligent-Tiering immediately (day 0) | none | ~25% |
 | `compliance-retention` | Standard-IA at 30d → Glacier at 90d → Deep Archive at 365d | **deletes every object under the prefix at 2,555d (7 years)** | ~65% |
 | `fast-access` | Standard-IA at 90d → Glacier at 365d | none | ~30% |
+
+The savings figures are fixed numbers from each template's definition, as
+`--list-templates` prints them, not measurements; what you save depends on how
+long the data stays and how often it is read. For a figure computed for your data
+size, use `--estimate-size` (below).
 
 - **archive-optimization**: aggressive cost reduction for long-term archival
   data you rarely read.
@@ -129,6 +134,14 @@ upload's manifests expire together with its chunks, so no upload is left
 half-deleted. Because the template deletes data, it needs a non-empty
 `--prefix` and won't apply to a whole bucket.
 
+::: danger Don't put a `sync` dataset under compliance-retention
+A newer version of a `sync` dataset reuses the unchanged objects of older
+versions. Expiring objects by age deletes those shared objects too, so a version
+written last week becomes unrestorable once the first version's objects turn 7
+years old. Use `compliance-retention` only for independent uploads, and reclaim
+space in a dataset with [`dataset prune`](/guides/sync#tracking-deletions).
+:::
+
 ## Applying a policy
 
 ```bash
@@ -222,8 +235,11 @@ at upload time:
 - **`upload --storage-class`** picks the class objects land in immediately.
 - **[Tier-aware storage](/guides/features/tiering)** assigns classes per chunk by
   file age at upload time.
-- **`lifecycle`** transitions objects between classes automatically as they age,
-  regardless of how they were uploaded.
+- **`lifecycle`** transitions chunks between classes automatically as they age,
+  whatever class they were uploaded in, as long as they carry the
+  `cargoship-object=chunk` tag (upload with `--tag-chunks`, or run
+  `lifecycle tag-existing`).
+
 
 Common classes: `STANDARD`, `INTELLIGENT_TIERING`, `STANDARD_IA`, `GLACIER` /
 `GLACIER_IR`, `DEEP_ARCHIVE`.

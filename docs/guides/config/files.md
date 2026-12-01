@@ -14,7 +14,7 @@ wins over the file:
 | Key | What it does |
 |-----|--------------|
 | `aws.region` | The region when `--region`, `AWS_REGION`, `AWS_DEFAULT_REGION` and the profile's region give none (the environment beats the file). See [how the region is chosen](/start/aws-setup#region). |
-| `aws.profile` | The AWS profile when a command's `--profile`, `AWS_PROFILE` and `AWS_DEFAULT_PROFILE` name none. |
+| `aws.profile` | The AWS profile when `AWS_PROFILE` and `AWS_DEFAULT_PROFILE` name none (and, on the few commands with an AWS `--profile NAME` flag, such as `analyze` and `balance`, when that isn't given). The global `--profile` flag is CPU profiling, not an AWS profile. |
 | `storage.default_storage_class` | The default `--storage-class` of `upload` and `sync`. |
 | `storage.kms_key_id` | The default `--kms-key-id` of `upload` and `sync`. |
 | `security.require_encryption` | When `true`, `upload` and `sync` refuse to run without a KMS key (from `--kms-key-id` or `storage.kms_key_id`). |
@@ -41,7 +41,11 @@ CargoShip searches these paths in order and uses the first that exists:
 
 `.cargoship.yml` is accepted in each location too. A project-local
 `./.cargoship.yaml` is handy for per-dataset defaults committed alongside the
-data. Point at an explicit file anywhere with `--file`.
+data. Only the first file found is used; files are not merged.
+
+`--file` points `cargoship config` (for `--show`, `--validate` and `--edit`) at an
+explicit file. Other commands have no flag for this: they always use the search
+above.
 
 The config file is **YAML only**. A `.cargoship.toml`, `.json` or other format
 is ignored with a warning saying what to rename it to, and `--file` with a
@@ -80,10 +84,12 @@ cargoship config --show
 cargoship config --show --format json
 ```
 
-Prints the fully-resolved configuration — after precedence is applied — so you
-can confirm what CargoShip will actually use. Invaluable when a flag or env var
-isn't taking effect as expected. Default output is YAML; `--format json` for
-machine parsing.
+Prints the config file merged with the built-in default of every schema key,
+with `secret_access_key` and `session_token` redacted. Default output is YAML;
+`--format json` for machine parsing. It shows the file, not what a command will
+end up using: it doesn't apply flags or environment variables such as
+`AWS_REGION`, and most of the keys it lists are read by no command. To see which
+keys take effect, run `cargoship config --validate`.
 
 ## Validate before you rely on it
 
@@ -95,9 +101,11 @@ cargoship config --validate --file ~/.cargoship.yaml
 cargoship config --validate-detailed
 ```
 
-`--validate` checks the file parses and matches the schema. `--validate-detailed`
-goes further and confirms credentials work and target buckets are reachable —
-worth running once after editing before a large batch job.
+`--validate` checks the file parses and its values are valid, and lists which of
+its keys CargoShip reads and which have no effect. `--validate-detailed` also
+tests your AWS credentials. It tests bucket access only for a
+`storage.default_bucket` in the file, a key nothing else reads; use
+`cargoship access-check s3://BUCKET/PREFIX` to check a bucket you actually use.
 
 ## Editing
 
@@ -117,10 +125,10 @@ search above finds, or `--file`. With no config anywhere it creates
   `./.cargoship.yaml`.
 - **Keep credentials out of the file**: use the AWS credential chain (`AWS_PROFILE`,
   `aws configure`, an instance role). CargoShip doesn't read `aws.access_key_id`.
-- **Run `--show` when a setting seems ignored** — it reveals exactly what won after
-  precedence.
+- **Run `--validate` when a setting seems ignored** — it lists the keys that have
+  no effect.
 - **Run `--validate-detailed` after edits** and before big jobs to catch bad
-  credentials or bucket names early.
+  credentials early.
 :::
 
 ## See also
@@ -128,5 +136,6 @@ search above finds, or `--file`. With no config anywhere it creates
 - [Environment variables](/reference/environment-variables) — the `CARGOSHIP_*` list.
 - [Configuration schema](/reference/configuration) — every field explained.
 - [Interactive setup wizard](/guides/config/setup) — guided first-time setup.
-- [Budgets & volume quotas](/guides/cost/budgets) — global cost-control settings.
+- [Budgets & volume quotas](/guides/cost/budgets) — budgets live in the budget store, not this file.
+
 - Reference: [Configuration & context commands](/reference/commands/config).
