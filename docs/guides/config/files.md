@@ -16,7 +16,7 @@ wins over the file:
 | `aws.region` | The region when `--region`, `AWS_REGION`, `AWS_DEFAULT_REGION` and the profile's region give none (the environment beats the file). See [how the region is chosen](/start/aws-setup#region). |
 | `aws.profile` | The AWS profile when a command's `--profile`, `AWS_PROFILE` and `AWS_DEFAULT_PROFILE` name none. |
 | `storage.default_storage_class` | The default `--storage-class` of `upload` and `sync`. |
-| `storage.kms_key_id` | The default `--kms-key-id` of `upload`, and the SSE-KMS key `sync` stores data under (`sync` has no flag for it). |
+| `storage.kms_key_id` | The default `--kms-key-id` of `upload` and `sync`. |
 | `security.require_encryption` | When `true`, `upload` and `sync` refuse to run without a KMS key (from `--kms-key-id` or `storage.kms_key_id`). |
 | `storage.sse_encryption` | Only checked with `require_encryption`: `false` contradicts it, so the command refuses. |
 | `magika.*` | [Magika file-type detection](/guides/features/magika). |

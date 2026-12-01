@@ -57,7 +57,7 @@ cargoship sync SOURCE_DIR S3_URL [flags]
       --force                   Force full sync (ignore previous manifest)
   -h, --help                    help for sync
       --ignore-budget           Skip the pre-sync budget/volume cap check, including the refusal when the budget store can't be loaded (#991, #1078)
-      --kms-key-id string       AWS KMS key ID or ARN for encryption (data and manifests stored with SSE-KMS)
+      --kms-key-id string       AWS KMS key ID or ARN for encryption (data and manifests stored with SSE-KMS); default: the config file's storage.kms_key_id
       --no-file-checksums       Disable per-file content checksums (faster, but 'verify --deep' can't confirm per-file integrity)
       --project string          Project ID the sync's volume and cost count against ('cargoship budget set <project>'); empty = the global ceiling only
   -q, --quiet                   Quiet mode (minimal output)

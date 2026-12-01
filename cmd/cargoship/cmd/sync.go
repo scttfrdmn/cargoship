@@ -104,9 +104,17 @@ version instead.
 			if shardCount < 1 || shardCount > 100 {
 				return fmt.Errorf("%w: --shard-count must be 1-100, got %d", ErrUsage, shardCount)
 			}
+			// #989/#990: the config file's storage.kms_key_id is the --kms-key-id
+			// default, as for upload. It used to be set on the pipeline config apart
+			// from --kms-key-id, whose empty default then overwrote it, so a
+			// configured key encrypted nothing.
+			settings := userSettings()
+			if !cmd.Flags().Changed("kms-key-id") && settings.KMSKeyID != "" {
+				kmsKeyID = settings.KMSKeyID
+			}
 			// #990: as in upload (#163).
 			if encryptManifest && kmsKeyID == "" {
-				return fmt.Errorf("%w: --encrypt-manifest requires --kms-key-id to be set", ErrUsage)
+				return fmt.Errorf("%w: --encrypt-manifest requires --kms-key-id (or storage.kms_key_id in the config file) to be set", ErrUsage)
 			}
 
 			ctx := context.Background()
@@ -159,14 +167,12 @@ version instead.
 				return fmt.Errorf("compression-level must be between 1 and 22 (zstd range)")
 			}
 			// #989: the config file's storage.default_storage_class is the
-			// --storage-class default, storage.kms_key_id is sync's SSE-KMS key
-			// (sync has no --kms-key-id), and security.require_encryption
-			// refuses a sync without one.
-			settings := userSettings()
+			// --storage-class default, and security.require_encryption refuses a
+			// sync with no KMS key, from --kms-key-id or the file (above).
 			if !cmd.Flags().Changed("storage-class") && settings.StorageClass != "" {
 				storageClass = settings.StorageClass
 			}
-			if err := requireEncryption(settings, settings.KMSKeyID, "sync"); err != nil {
+			if err := requireEncryption(settings, kmsKeyID, "sync"); err != nil {
 				return err
 			}
 
@@ -364,8 +370,7 @@ version instead.
 				region:           cargoconfig.ClientBucketRegion(s3Client, bucket), // #986: the bucket's, after any redirect
 				writerID:         resolvedWriterID,
 				storageClass:     storageClass,
-				kmsKeyID:         settings.KMSKeyID, // #989
-				tagChunks:        tagChunks,         // #1077
+				tagChunks:        tagChunks, // #1077
 				shardCount:       shardCount,
 				shardStrategy:    shardStrategy,
 				compressionLevel: effectiveCompression,
@@ -436,7 +441,7 @@ version instead.
 	cmd.Flags().StringVar(&storageClass, "storage-class", "STANDARD", "S3 storage class (STANDARD, GLACIER_IR, DEEP_ARCHIVE)")
 	cmd.Flags().BoolVar(&tagChunks, "tag-chunks", false, tagChunksFlagHelp) // #1077: opt-in
 	// #990: the same encryption options as upload.
-	cmd.Flags().StringVar(&kmsKeyID, "kms-key-id", "", "AWS KMS key ID or ARN for encryption (data and manifests stored with SSE-KMS)")
+	cmd.Flags().StringVar(&kmsKeyID, "kms-key-id", "", "AWS KMS key ID or ARN for encryption (data and manifests stored with SSE-KMS); default: the config file's storage.kms_key_id")
 	cmd.Flags().BoolVar(&encryptManifest, "encrypt-manifest", false,
 		"Encrypt the manifest with KMS envelope encryption (requires --kms-key-id); every file is then packed into chunks")
 	cmd.Flags().IntVar(&shardCount, "shard-count", 10, "Number of shards for parallel uploads (1-100)")
@@ -474,8 +479,7 @@ type syncPipelineParams struct {
 	region           string
 	writerID         string
 	storageClass     string
-	kmsKeyID         string // #989: SSE-KMS key for data objects (storage.kms_key_id)
-	tagChunks        bool   // #1077: opt-in lifecycle tag on data objects
+	tagChunks        bool // #1077: opt-in lifecycle tag on data objects
 	shardStrategy    string
 	sourcePath       string
 	previousUploadID string
@@ -570,7 +574,6 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	cfg.S3Region = p.region
 	cfg.WriterID = p.writerID
 	cfg.S3StorageClass = p.storageClass
-	cfg.KMSKeyID = p.kmsKeyID   // #989
 	cfg.TagChunks = p.tagChunks // #1077
 	cfg.ShardCount = p.shardCount
 	cfg.SourcePath = p.sourcePath

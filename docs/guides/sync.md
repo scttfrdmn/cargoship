@@ -156,7 +156,9 @@ cargoship sync ./my-data s3://my-bucket/backups/ \
 ```
 
 - `--kms-key-id` stores every data object and manifest with SSE-KMS under the key.
-  Without it, objects get the bucket's default encryption.
+  It defaults to the config file's `storage.kms_key_id`. With neither, objects get the
+  bucket's default encryption, and a config file with `security.require_encryption:
+  true` refuses the sync.
 - `--encrypt-manifest` (needs `--kms-key-id`) also envelope-encrypts each manifest and
   packs every file into chunks. The next sync decrypts the previous manifest to compute
   its delta, so the caller needs `kms:Decrypt` on the key.
