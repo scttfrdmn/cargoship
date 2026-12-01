@@ -7,7 +7,18 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
+
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
+
+// interruptedRun reports whether a run that caught sig (nil if none) ended as
+// an interruption: a signal arrived and the run did not complete. A signal that
+// lands after the final manifest is written, before the handler is released,
+// doesn't undo the upload. Reporting it as interrupted exited 130 and told the
+// user to --resume an upload that had completed, which the resume then refused.
+func interruptedRun(sig os.Signal, result *pipeline.Result, err error) bool {
+	return sig != nil && (err != nil || result == nil || !result.Success)
+}
 
 // InterruptedError reports an upload that SIGINT or SIGTERM stopped (#1244).
 // The chunks it stored, its partial manifest and its local resume state are

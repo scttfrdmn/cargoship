@@ -863,11 +863,17 @@ Examples:
 			runCtx, caughtSignal, stopSignals := cancelOnSignal(ctx)
 			result, err := pipe.Run(runCtx, absPath)
 			stopSignals()
-			if sig := caughtSignal(); sig != nil {
+			sig := caughtSignal()
+			if interruptedRun(sig, result, err) {
 				if metricsCollector != nil {
 					metricsCollector.RecordUploadError(ctx, pipelineConfig.UploadID, "interrupted", "pipeline")
 				}
 				return &InterruptedError{Signal: sig, UploadID: pipelineConfig.UploadID}
+			}
+			if sig != nil {
+				// The run had already completed: the upload stands.
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  %s arrived after upload %s completed; the upload is complete\n",
+					signalName(sig), pipelineConfig.UploadID)
 			}
 			if err != nil {
 				// Record error metrics if enabled. result may be nil when the
