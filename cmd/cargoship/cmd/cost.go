@@ -31,8 +31,12 @@ func NewCostCmd() *cobra.Command {
 		operation    string
 
 		// Report flags
-		period     string
-		outputFile string
+		reportPeriod string
+		outputFile   string
+
+		// Project flags. Each subcommand binds its own variable: a shared one
+		// takes the default of whichever flag is defined last (#1297).
+		projectPeriod string
 	)
 
 	cmd := &cobra.Command{
@@ -214,10 +218,10 @@ Examples:
 			if formatFlag == "compliance" || budgetFlag != "" {
 				return runComplianceReport(cmd.Context(), resolveRegion(cmd.Context(), region), budgetFlag, grantFlag, agencyFlag, outputFile, jsonOutput || !textFlag)
 			}
-			return runReport(cmd.Context(), resolveRegion(cmd.Context(), region), period, outputFile, jsonOutput)
+			return runReport(cmd.Context(), resolveRegion(cmd.Context(), region), reportPeriod, outputFile, jsonOutput)
 		},
 	}
-	reportCmd.Flags().StringVar(&period, "period", "month", "Report period (today, week, month, last_month)")
+	reportCmd.Flags().StringVar(&reportPeriod, "period", "month", "Report period (today, week, month, last_month)")
 	reportCmd.Flags().StringVar(&outputFile, "output", "", "Output file path (default: stdout)")
 	reportCmd.Flags().String("budget", "", "Budget/project ID for compliance report")
 	reportCmd.Flags().String("grant", "", "Grant/award number (e.g., NSF-2024-12345, R01-GM123456)")
@@ -271,10 +275,10 @@ Examples:
 `,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runProjectSummary(cmd.Context(), resolveRegion(cmd.Context(), region), args[0], period, jsonOutput)
+			return runProjectSummary(cmd.Context(), resolveRegion(cmd.Context(), region), args[0], projectPeriod, jsonOutput)
 		},
 	}
-	projectCmd.Flags().StringVar(&period, "period", "all", "Report period (all, today, week, month, last_month)")
+	projectCmd.Flags().StringVar(&projectPeriod, "period", "all", "Report period (all, today, week, month, last_month)")
 
 	// Forecast subcommand (Issue #147 Phase 6)
 	forecastCmd := &cobra.Command{
