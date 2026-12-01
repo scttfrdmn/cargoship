@@ -216,6 +216,11 @@ type DirectUploaderStage struct {
 	mu     sync.RWMutex
 	stats  StageStats
 
+	// sent lists the key of every object this run sent a PUT for, so a failed
+	// upload's cleanup can delete them (#1338).
+	sentMu sync.Mutex
+	sent   []string
+
 	// Atomic counters
 	jobsProcessed  int64
 	filesProcessed int64
@@ -433,6 +438,10 @@ func (s *DirectUploaderStage) uploadFile(ctx context.Context, file chunking.File
 	defer func() {
 		_ = f.Close()
 	}()
+
+	// #1338: noted before the PUT, so cleanup also deletes an object S3 stored
+	// for a PUT this run then counted as failed.
+	s.noteSent(s3Key)
 
 	// Upload with retries
 	var lastErr error
@@ -710,6 +719,22 @@ func (s *DirectUploaderStage) GetUploadedFiles() int64 {
 // the interrupted run had stored them (#1318).
 func (s *DirectUploaderStage) GetSkippedFiles() int64 {
 	return atomic.LoadInt64(&s.filesSkipped)
+}
+
+// noteSent records that this run sends a PUT for key.
+func (s *DirectUploaderStage) noteSent(key string) {
+	s.sentMu.Lock()
+	defer s.sentMu.Unlock()
+	s.sent = append(s.sent, key)
+}
+
+// SentKeys returns the full object key of every file this run sent a PUT for,
+// stored or not. A file a resumed run skipped as already stored isn't listed.
+// A failed upload's cleanup deletes them (#1338).
+func (s *DirectUploaderStage) SentKeys() []string {
+	s.sentMu.Lock()
+	defer s.sentMu.Unlock()
+	return append([]string(nil), s.sent...)
 }
 
 // GetUploadedBytes returns total bytes uploaded
