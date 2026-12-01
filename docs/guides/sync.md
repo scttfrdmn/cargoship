@@ -21,6 +21,27 @@ prefix stored its chunks at `PREFIX//uploads/…` keys that restore doesn't read
 The next sync uploads a full version rather than build on that one, and prints
 a warning when it does.
 
+## How sync finds the previous version
+
+Each sync lists the manifests under the prefix and builds on the newest one whose
+recorded source is the same **absolute** path as this run's source (a relative path
+is resolved first). That includes a plain `cargoship upload` of the same directory
+to the same prefix, so a first sync after an upload is incremental.
+
+It matches by path, not by machine or dataset name, which has consequences:
+
+- **Moving or remounting the source** (a new mount point, a renamed parent
+  directory) means nothing matches, so the next sync uploads everything as a new
+  dataset. Keep the absolute path stable in scheduled runs.
+- **Two machines syncing the same path** (say `/data`) to one prefix build on each
+  other's versions. Give each machine its own prefix, or its own `--writer-id`,
+  which puts its uploads under `writers/<id>/`.
+- **Two syncs of one source at the same time** both build on the same version, which
+  forks the dataset. Each version restores, but neither has the other's changes.
+
+If a matching manifest exists but can't be read, sync fails rather than starting
+over; see [Forcing a full re-sync](#forcing-a-full-re-sync).
+
 ## How change detection works
 
 A file is re-uploaded when either
@@ -64,11 +85,20 @@ cargoship sync ./my-data s3://my-bucket/backups/ --dry-run
 ```
 
 ```
-Comparing ./my-data against previous manifest...
-  new:      42 files   (1.2 GB)
-  changed:   7 files   (318 MB)
-  unchanged: 9,914 files (skipped)
-Would upload 49 files (1.5 GB) across 10 shards. No changes made (--dry-run).
+🔄 CargoShip Sync: /home/me/my-data → s3://my-bucket/backups
+
+✅ Found previous manifest: 20260721-a1b2c3d4 (4 files, 37 B)
+
+🔍 Scanning local filesystem...
+✅ Scanned 5 files
+
+📊 Computing delta...
+✅ Delta: New: 1, Modified: 0, Deleted: 0, Same: 4
+
+📦 Ready to sync 1 files (4 B)
+   ├─ New: 1 files
+
+🔍 Dry run - no files uploaded
 ```
 
 ## Tracking deletions
@@ -97,7 +127,19 @@ cargoship dataset prune s3://my-bucket/backups/ --dataset-id <id> --keep-last 5
 ```
 
 `dataset prune` deletes only objects that no retained version still references
-(see [dataset versioning](/guides/inspecting)). **Do not** apply an age-based S3
+(see [dataset versioning](/guides/inspecting#datasets-and-versions)).
+
+It doesn't yet handle two kinds of dataset, and refuses them rather than risk
+them:
+
+- **Mixed chains.** Each sync decides between [direct upload](/intro/how-it-works#small-uploads-direct-mode)
+  and chunks from the size of the whole source tree. A dataset that starts small
+  (direct versions) and later grows past the thresholds (chunked versions), or the
+  reverse, mixes the two, and then `prune` refuses it. The data stays fully
+  restorable.
+- **Encrypted manifests** (`--encrypt-manifest`).
+
+**Do not** apply an age-based S3
 lifecycle *expiration* rule to an active dataset's `uploads/` prefix: because an
 incremental version reuses unchanged objects from older versions, expiring
 objects by age can make a currently-retained version unrestorable. S3 lifecycle
@@ -125,7 +167,7 @@ version on purpose.
 
 ## Sharding, compression & storage class
 
-Sync accepts the same tuning knobs as `upload`:
+Sync takes a subset of `upload`'s tuning flags:
 
 ```bash
 cargoship sync ./my-data s3://my-bucket/backups/ \
@@ -143,8 +185,26 @@ cargoship sync ./my-data s3://my-bucket/backups/ \
   automatic selection. See [Compression](/guides/features/compression).
 - `--storage-class` — `STANDARD` (default), `GLACIER_IR`, `DEEP_ARCHIVE`, etc.
   See [Lifecycle & storage classes](/guides/cost/lifecycle).
+- `--tag-chunks` — tag data objects so [lifecycle templates](/guides/cost/lifecycle)
+  can tier them (needs `s3:PutObjectTagging`).
 - `-q`/`--quiet` — minimal output for cron and scripts.
 - `-r`/`--region` — AWS region (default: `AWS_REGION` or the profile, else the bucket's region).
+
+`sync` has no `--auto-tier`, `--enable-dedup`, `--tag`, `--resume`, `--git-metadata`
+or DVC flags, and doesn't auto-select the shard count.
+
+## Budgets
+
+`--project ID` counts the sync against that project's [budget](/guides/cost/budgets).
+The size checked is the new and changed files, and a run that would exceed a limit is
+refused before anything is uploaded. The global ceiling (`budget set --global`)
+applies with or without `--project`. `--ignore-budget` skips the check.
+
+## When a sync fails
+
+A sync that fails exits non-zero and writes no new version: the latest version is
+still the last good one. There is nothing to resume. Run `sync` again and it
+compares against the last good version, so it uploads whatever is still missing.
 
 ## Encryption
 
@@ -168,10 +228,12 @@ cargoship sync ./my-data s3://my-bucket/backups/ \
 ## sync vs. upload --incremental
 
 Both do incremental transfers. Reach for `sync` when you want a repeatable
-directory-mirroring workflow that manages the manifest chain for you. Reach for
+directory-mirroring workflow that finds the previous version for you. Reach for
 [`upload --incremental`](/guides/uploading#incremental-sync) when you already
 hold a specific previous manifest and want to layer one incremental pass on top
-of it.
+of it. They detect changes differently: `sync` compares size and modification time
+only, while `upload --incremental` reads every same-size file and compares its
+MD5 with the previous manifest's, which catches an edit that kept both.
 
 ## Best practices
 
@@ -189,6 +251,6 @@ of it.
 ## See also
 
 - [Uploading data](/guides/uploading) — one-shot uploads and the `--incremental` flag.
-- [Resuming interrupted uploads](/guides/resuming) — recover a sync that was cut off.
+- [Resuming interrupted uploads](/guides/resuming) — for `upload`; a failed sync just runs again.
 - [Concepts: upload & manifest](/intro/concepts#manifest) — what a sync produces.
 - Reference: [Uploading & sync commands](/reference/commands/upload).

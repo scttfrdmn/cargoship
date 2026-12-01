@@ -13,7 +13,7 @@ cargoship download S3_URL OUTPUT_DIR
 ## Downloading a whole upload
 
 ```bash
-cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3 ./restored
+cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./restored
 ```
 
 CargoShip reads the manifest, downloads every chunk, decompresses, and
@@ -27,22 +27,30 @@ skips the rest.
 
 ```bash
 # By glob pattern
-cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3 ./logs \
+cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./logs \
   --pattern "*.log"
 
-# By exact paths (comma-separated)
-cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3 ./reports \
-  --files "data/report.csv,data/summary.csv"
+# By exact recorded paths (comma-separated)
+cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./reports \
+  --files "/home/me/my-data/data/report.csv,/home/me/my-data/data/summary.csv"
 
 # By shard ID
-cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3 ./restored \
+cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./restored \
   --shard-ids 0,2,4
 ```
 
-- `--pattern` — a single glob (e.g. `"*.log"`, `"data/*.csv"`).
-- `--files` — comma-separated list of exact paths within the archive.
+- `--pattern` — a single shell glob, matched against each file's **name** or its
+  full recorded path. Manifests record absolute source paths, so `"*.log"` matches
+  by name, but `"data/*.csv"` matches nothing; write the full path instead
+  (`"/home/me/my-data/data/*.csv"`). `*` doesn't cross a `/`.
+- `--files` — comma-separated list of paths exactly as the manifest records them,
+  which is the absolute path at upload time. Run `cargoship list` to see them.
+  (`restore --file` is more forgiving: it also takes a relative path or a file
+  name.)
 - `--shard-ids` — comma-separated shard IDs; useful when you already know a
   shard's contents from [`cargoship info --verbose`](/guides/inspecting).
+
+A selection that matches nothing is an error (exit 1), not an empty download.
 
 ## Preview with --dry-run
 
@@ -50,19 +58,33 @@ Always safe to run first: `--dry-run` resolves your selection against the
 manifest and reports what would download without transferring anything.
 
 ```bash
-cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3 ./reports \
-  --pattern "*.csv" --dry-run
+cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./reports \
+  --pattern "*.txt" --dry-run
 ```
 
+For a small direct upload, that prints:
+
 ```
-Loaded manifest: 9,914 files across 10 shards
-Pattern "*.csv" matched 128 files in 3 chunks (2 shards)
-Would download 3 chunks (412 MB) → ./reports. No data transferred (--dry-run).
+📥 Loading manifest: s3://my-bucket/archives/uploads/20260721-a1b2c3d4
+✅ Manifest loaded: 4 files, 0 chunks
+
+📦 Selected 3 files (19 B uncompressed)
+
+🔍 Dry run - would download (direct-upload objects):
+    - /home/me/my-data/a.txt (6 B)
+    - /home/me/my-data/hard.txt (6 B)
+    - /home/me/my-data/sub/b.txt (7 B)
+
+Total: 3 files, 19 B
 ```
 
-Add `--verbose` to list each file as it is extracted. `-r`/`--region` is rarely
-needed: without it the region comes from `AWS_REGION` or your profile, else the
-bucket's own ([how the region is chosen](/start/aws-setup#region)).
+Files land under `OUTPUT_DIR` at their paths relative to the uploaded directory.
+`--verbose` lists each selected file before downloading, and every recorded
+failure after. `--workers` sets how many chunks (or direct-mode objects) download
+and extract in parallel (default 16). `-r`/`--region` is rarely needed: without it
+the region comes from `AWS_REGION` or your profile, else the bucket's own
+([how the region is chosen](/start/aws-setup#region)).
+
 
 ## When to use restore instead
 

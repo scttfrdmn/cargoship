@@ -11,7 +11,7 @@ file. The full flag lists live in the [command reference](/reference/commands/in
 a tiny Unix shell over the manifest:
 
 ```bash
-cargoship shell s3://my-bucket/archives/uploads/20260721-a1b2c3
+cargoship shell s3://my-bucket/archives/uploads/20260721-a1b2c3d4
 ```
 
 Commands available at the prompt:
@@ -26,25 +26,34 @@ Commands available at the prompt:
 | `find PATTERN` | Glob search (e.g. `*.csv`, `data/*.parquet`) |
 | `stage list` | List all DVC pipeline stages and their file counts |
 | `stage NAME` | List files belonging to a DVC stage |
-| `get FILE [dst]` | Extract a single file locally (default: current directory) |
+| `get [-f] FILE [dst]` | Extract a single file into `dst` (default: current directory), at its relative path; `-f` replaces an existing file |
 | `help` | Show the command list |
 | `exit` / `quit` | Leave the shell |
 
 A short session looks like this:
 
 ```
-cargoship:/$ ls data
-train.csv   test.csv   features/
-cargoship:/$ stat data/train.csv
-  path:   data/train.csv
-  size:   214 MB
-  hash:   d8e8fca2dc0f896fd7cb4cb0031ba249
-  chunk:  shard-03/chunk-012
-  stage:  preprocess
-cargoship:/$ get data/train.csv ./
-extracted data/train.csv → ./train.csv (214 MB)
-cargoship:/$ exit
+CargoShip Archive Shell  —  type 'help' for commands, 'exit' to quit.
+
+archive:/> ls
+  sub/
+  a.txt                                            6 B  [hash:b1946ac9…]
+  run.sh                                          18 B  [hash:46bbbe8a…]
+archive:/> stat sub/b.txt
+  Path:      sub/b.txt
+  Size:      7 B
+  Modified:  2026-11-30 20:37:52
+  Hash:      59d0d19fc45ca69230d858f60a5557f8
+  Chunk:     archives/uploads/20260721-a1b2c3d4/files/sub/b.txt
+archive:/> get sub/b.txt ./got
+✅ Restored → got/sub/b.txt
+archive:/> exit
+Goodbye.
 ```
+
+`Hash` is the file's MD5. Paths in the shell are relative to the uploaded
+directory. Like `restore`, `get` refuses to replace an existing file unless you
+pass `-f`.
 
 Flags: `-r`/`--region` (default: `AWS_REGION` or the profile, else the bucket's region) and `--cache-gb` to size the LRU
 chunk cache (default 10 GB). Called without an S3 URL, `cargoship shell` starts
@@ -56,7 +65,7 @@ the generic CargoShip REPL instead of an archive shell.
 select files, search, filter by DVC stage or Git commit, and confirm a restore:
 
 ```bash
-cargoship browse s3://my-bucket/archives/uploads/20260721-a1b2c3 ./restored
+cargoship browse s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./restored
 ```
 
 Keyboard controls:
@@ -79,17 +88,24 @@ same existing-file handling as `restore` (`--overwrite`, `--skip-existing`).
 
 Because `browse` restores, it supports the same Glacier options as
 [`restore`](/guides/restoring#glacier) — retrieval works even when files are in
-Glacier or Deep Archive:
+Glacier or Deep Archive. Without `--wait`, a selection that is still archived exits
+`75` with a saved job, as `restore` does:
+
 
 ```bash
 # Larger cache for a big dataset
-cargoship browse s3://my-bucket/.../20260721-a1b2c3 ./restored --cache-gb 20
+cargoship browse s3://my-bucket/.../20260721-a1b2c3d4 ./restored --cache-gb 20
 
 # Restore from Glacier, standard tier, wait for the thaw
-cargoship browse s3://my-bucket/.../20260721-a1b2c3 --tier standard --wait
+cargoship browse s3://my-bucket/.../20260721-a1b2c3d4 --tier standard --wait
 ```
 
-- `--tier` — `expedited`, `standard` (default), `bulk`.
+- `--tier` — `expedited` (not for DEEP_ARCHIVE), `standard` (default), `bulk`.
+- `--overwrite` / `--skip-existing` — as for `restore`; without either, a restore
+  that would replace a file is refused.
+- `--dataset-id` with `--version N` or `--as-of YYYY-MM-DD` — browse a version of a
+  `sync` dataset; `S3_URL` is then the bucket and prefix (see
+  [Restoring a dataset version](/guides/restoring#restoring-a-dataset-version)).
 - `--wait` — block until the Glacier thaw completes, then download.
 - `--restore-days` — days to keep the restored copy (default 7).
 - `--max-restore-cost` — abort if the estimated retrieval cost exceeds this USD limit.

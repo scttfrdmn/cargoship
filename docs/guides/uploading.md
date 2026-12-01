@@ -15,7 +15,10 @@ cargoship upload ./my-data s3://my-bucket/archives/
 ```
 
 CargoShip scans, chunks, shards, compresses, and uploads in parallel, then prints
-an [upload ID](/intro/concepts#upload-id). See
+the upload's `s3://…/uploads/<upload-id>` URL, which every later command takes. A
+small tree (at most 1,000 files, under 500 MB, under 5 MB per file on average) is
+stored as one object per file instead, a [direct upload](/intro/how-it-works#small-uploads-direct-mode).
+Symbolic links and empty directories aren't uploaded. See
 [How it works](/intro/how-it-works) for the pipeline, or
 [Your first upload](/start/first-upload) for a gentle walkthrough.
 
@@ -28,8 +31,10 @@ cargoship upload ./my-data s3://my-bucket/archives/ \
 
 Common choices: `STANDARD` (default), `INTELLIGENT_TIERING` (S3 auto-tiers cold
 data), `GLACIER` / `GLACIER_IR`, `DEEP_ARCHIVE` (cheapest storage, slowest and
-priciest retrieval). To assign classes **per chunk by file age**, use tier-aware
-storage:
+priciest retrieval). The class applies to the data objects; manifests are always
+stored in `STANDARD`, so `list`, `info`, `verify` and `sync` never need a thaw. The
+config file's `storage.default_storage_class` sets the default. To assign classes
+**per chunk by file age**, use tier-aware storage:
 
 ```bash
 cargoship upload ./my-data s3://my-bucket/archives/ \
@@ -39,9 +44,9 @@ cargoship upload ./my-data s3://my-bucket/archives/ \
 ::: warning Cost implication
 `--auto-tier` prompts for confirmation, with either `--tier-strategy`, because it
 can store GLACIER and DEEP_ARCHIVE objects (per chunk, or per file in direct mode),
-which must be restored before they can be read. Add `--yes` to accept in
-automation, and `--tier-max GLACIER` to cap how cold anything goes;
-`--tier-max STANDARD_IA` keeps everything readable and skips the prompt. See
+which must be restored before they can be read. `--yes` accepts it, and so does
+`--quiet`, which skips the prompt too. `--tier-max GLACIER` caps how cold anything
+goes; `--tier-max STANDARD_IA` keeps everything readable and skips the prompt. See
 [Tier-aware storage](/guides/features/tiering).
 :::
 
@@ -59,10 +64,12 @@ cargoship upload ./my-data s3://my-bucket/archives/ \
 
 - `--shard-strategy` — `round-robin` (default), `hash`, `size`, `type`,
   `directory`. See [Sharding](/guides/features/sharding).
-- `--compression-level` — Zstandard 1–22 (higher = smaller + more CPU). This
-  **overrides** content-aware selection and pins every chunk to one level,
-  including chunks CargoShip would otherwise leave nearly uncompressed. Omit it
-  to keep per-chunk selection. See [Compression](/guides/features/compression).
+- `--compression-level` — Zstandard 1–22 (higher = smaller + more CPU; the range
+  maps onto four effective levels). This **overrides** content-aware selection and
+  pins every compressed chunk to one level, including chunks CargoShip would
+  otherwise compress lightly. A chunk whose files are mostly already compressed is
+  still stored as plain `.tar`. Omit it to keep per-chunk selection. See
+  [Compression](/guides/features/compression).
 
 ## Deduplication
 
@@ -72,7 +79,7 @@ Skip storing identical files more than once:
 cargoship upload ./my-data s3://my-bucket/archives/ --enable-dedup
 ```
 
-Worthwhile for datasets with redundant files; adds a hashing pass.
+Off by default. Worthwhile for datasets with redundant files; adds a hashing pass.
 
 ## Encryption
 
@@ -81,15 +88,20 @@ cargoship upload ./my-data s3://my-bucket/archives/ \
   --kms-key-id alias/my-key --encrypt-manifest
 ```
 
-Data chunks are written with SSE-KMS; `--encrypt-manifest` additionally
-envelope-encrypts the manifest. See [Encryption](/guides/features/encryption).
+Data objects and manifests are written with SSE-KMS under the key;
+`--encrypt-manifest` also envelope-encrypts the manifest, and packs every file into
+chunks so no object key names a file. Without `--kms-key-id` (or the config file's
+`storage.kms_key_id`), objects get only the bucket's default encryption, and a
+config file with `security.require_encryption: true` refuses the upload. See
+[Encryption](/guides/features/encryption).
 
 ## Integrity checksums
 
 Every upload records a SHA-256 checksum at two levels: per stored chunk, and
-**per file**. These are what let [`verify --deep`](/guides/verifying) confirm the
-stored bytes still match, and what [restore](/guides/restoring) checks as it
-writes files back. Per-file checksums are **on by default**.
+**per file**, plus each file's MD5 (for `restore --hash` and the DVC commands).
+These are what let [`verify --deep`](/guides/verifying) confirm the stored bytes
+still match, and what [restore](/guides/restoring) checks as it writes files back.
+Per-file checksums are **on by default**.
 
 ```bash
 # Faster uploads, but verify --deep can no longer confirm per-file integrity
@@ -109,30 +121,46 @@ cargoship upload ./my-data s3://my-bucket/archives/ \
   --incremental --prev-manifest ./manifest.json.gz
 ```
 
-`--incremental` needs `--prev-manifest`. A file counts as changed when it is new
-or its size or modification time differs from the previous manifest, which is the
-same rule `sync` uses. If nothing has changed, the upload writes nothing and exits
-0. The new version joins the previous upload's dataset as its next version.
+`--incremental` needs `--prev-manifest`, a local copy of a manifest the destination
+holds (download it with `aws s3 cp`). A file is uploaded when it is new or its size
+differs. A same-size file is read and its MD5 compared with the one the previous
+manifest recorded, so an edit that keeps both size and modification time is caught;
+when the previous manifest has no MD5 (an upload made before v0.46.0 or with
+`--no-file-checksums`), a changed modification time counts instead. If nothing has
+changed, the upload writes nothing and exits 0. The new version joins the previous
+upload's dataset as its next version.
 
 For a dedicated sync workflow (including delete tracking), see
 [Incremental sync](/guides/sync).
 
 ## Cost tracking
 
-Tag an upload to a project so its spend rolls up in reports and budgets:
+Tag an upload to a project so it counts against that project's budget, and its
+estimated spend rolls up in reports:
 
 ```bash
 cargoship upload ./my-data s3://my-bucket/archives/ --project genomics-2026
 ```
 
-Then see [Budgets & quotas](/guides/cost/budgets) and
+The budget is checked before anything is uploaded; `--ignore-budget` skips the
+check. A global ceiling (`budget set --global`) applies with or without
+`--project`. `--tag key=value` adds labels to the cost record, and has no effect
+without `--project`. See [Budgets & quotas](/guides/cost/budgets) and
 [Cost management](/guides/cost/management).
+
+## If the upload is interrupted
+
+Re-run the same command to resume. In a script, add `--resume`: without a
+terminal to ask, a re-run starts a new upload instead. See
+[Resuming interrupted uploads](/guides/resuming).
 
 ## Best practices
 
 ::: tip
 - **Estimate first** for large datasets: `cargoship estimate ./my-data --show-comparison`.
-- **Set a region default** (`AWS_REGION`) or pass `--region` to match your bucket.
+- **Let the region resolve itself**: CargoShip uses `--region`, then `AWS_REGION`
+  or your profile, then the bucket's own region.
+- **Pass `--resume` in scripts** so a re-run after an interruption resumes.
 - **Leave shard count on auto** unless benchmarking — it's tuned to your workload.
 - **Turn on `--enable-dedup`** only when you expect duplicate files; it costs a hash pass.
 - **Keep per-file checksums on** (the default) so `verify --deep` and restore can
