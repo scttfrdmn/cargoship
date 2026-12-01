@@ -179,6 +179,7 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 		errors: []error{},
 
 		firstStored: make(chan struct{}),
+		saversStop:  make(chan struct{}),
 	}
 
 	// Initialize tracer if enabled (Issue #155)
@@ -369,13 +370,23 @@ func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 	}
 
 	// Start partial manifest saving if enabled (Issue #157: Resume capability)
+	// #1244: waitForCompletion halts both savers before it writes the outcome.
+	defer p.haltSavers()
 	if p.config.EnablePartialManifest && p.manifestBuilder != nil && p.config.UseRealS3 {
-		go p.savePartialManifestPeriodically(ctx)
+		p.saversWG.Add(1)
+		go func() {
+			defer p.saversWG.Done()
+			p.savePartialManifestPeriodically(ctx)
+		}()
 	}
 
 	// Start local state saving if enabled (Issue #119: Enhanced resume)
 	if p.config.EnableLocalState && p.uploadState != nil {
-		go p.saveLocalStatePeriodically(ctx)
+		p.saversWG.Add(1)
+		go func() {
+			defer p.saversWG.Done()
+			p.saveLocalStatePeriodically(ctx)
+		}()
 	}
 
 	// Start all stages
@@ -945,6 +956,9 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 
 	result.TotalTime = time.Since(result.Progress.StartTime)
 
+	// #1244: every chunk is in; no periodic save may land after the outcome below.
+	p.haltSavers()
+
 	// #1244: the caller cancelled the run (SIGINT or SIGTERM in the CLI). The
 	// uploaders drop their queued jobs on cancellation without reporting them, so
 	// a run whose scan had finished still looked successful here, and only the
@@ -1137,6 +1151,19 @@ func (p *Pipeline) markFirstStored() {
 	p.firstStoredOnce.Do(func() { close(p.firstStored) })
 }
 
+// haltSavers stops the resume-state savers and waits for a save in flight
+// (#1244). The final manifest deletes the partial manifest and the local state,
+// and a first-chunk save that was still running then put them back, so the next
+// `upload --resume` found a completed upload to refuse. The failure paths save
+// their own last snapshot after this.
+func (p *Pipeline) haltSavers() {
+	if p.saversStop == nil {
+		return
+	}
+	p.saversStopOnce.Do(func() { close(p.saversStop) })
+	p.saversWG.Wait()
+}
+
 // interruptSaveTimeout bounds the resume-state save after an interrupt, which
 // runs on a context the interrupt didn't cancel.
 const interruptSaveTimeout = 30 * time.Second
@@ -1185,16 +1212,17 @@ func (p *Pipeline) savePartialManifestPeriodically(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-p.saversStop:
+			return
 		case <-first:
 			first = nil // once
-			if err := p.savePartialManifest(ctx); err != nil {
-				fmt.Printf("Warning: Failed to save partial manifest: %v\n", err)
-			}
 		case <-ticker.C:
-			if err := p.savePartialManifest(ctx); err != nil {
-				// Log warning but don't fail the upload
-				fmt.Printf("Warning: Failed to save partial manifest: %v\n", err)
-			}
+		}
+		// An interrupt cancels a save in flight; the interrupted run saves its
+		// own snapshot afterwards, so that is not worth a warning.
+		if err := p.savePartialManifest(ctx); err != nil && ctx.Err() == nil {
+			// Log warning but don't fail the upload
+			fmt.Printf("Warning: Failed to save partial manifest: %v\n", err)
 		}
 	}
 }
@@ -1297,16 +1325,15 @@ func (p *Pipeline) saveLocalStatePeriodically(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-p.saversStop:
+			return
 		case <-first:
 			first = nil // once
-			if err := p.saveLocalState(); err != nil {
-				fmt.Printf("Warning: Failed to save local state: %v\n", err)
-			}
 		case <-ticker.C:
-			if err := p.saveLocalState(); err != nil {
-				// Log warning but don't fail the upload
-				fmt.Printf("Warning: Failed to save local state: %v\n", err)
-			}
+		}
+		if err := p.saveLocalState(); err != nil {
+			// Log warning but don't fail the upload
+			fmt.Printf("Warning: Failed to save local state: %v\n", err)
 		}
 	}
 }

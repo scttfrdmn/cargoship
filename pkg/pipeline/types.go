@@ -284,6 +284,13 @@ type Pipeline struct {
 	firstStored     chan struct{}
 	firstStoredOnce sync.Once
 
+	// The resume-state savers run until haltSavers, which waits for a save in
+	// flight, so none lands after the final manifest has deleted the partial
+	// manifest and the local state (#1244).
+	saversStop     chan struct{}
+	saversStopOnce sync.Once
+	saversWG       sync.WaitGroup
+
 	// Cleanup tracking (Issue #158)
 	resumeIdx      *resumeIndex // #904: stored state of a resumed upload (nil unless ResumeMode)
 	uploadedKeys   []string     // All uploaded S3 keys for cleanup on failure

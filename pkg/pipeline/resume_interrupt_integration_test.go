@@ -231,3 +231,68 @@ func TestUpload_FailedRunCleanupRemovesResumeState(t *testing.T) {
 	_, err = resume.LoadState(uploadID)
 	assert.Error(t, err, "a cleaned-up run must leave no resume state")
 }
+
+// slowPartialManifest delays every partial-manifest request, so a save started
+// on the first chunk is still in flight when a small upload completes.
+type slowPartialManifest struct {
+	next  http.RoundTripper
+	delay time.Duration
+}
+
+func (s *slowPartialManifest) RoundTrip(r *http.Request) (*http.Response, error) {
+	if strings.Contains(r.URL.Path, "manifest.partial") {
+		time.Sleep(s.delay)
+	}
+	return s.next.RoundTrip(r)
+}
+
+// TestUpload_CompletedRunLeavesNoResumeState pins the race the first-chunk save
+// opened (#1244): the save started when the first chunk landed could finish
+// after the completed upload deleted the partial manifest and the local state,
+// leaving both behind. The next `upload --resume` then found the state and
+// refused the completed upload. The savers are now stopped, and an in-flight
+// save waited for, before the final manifest is written.
+func TestUpload_CompletedRunLeavesNoResumeState(t *testing.T) {
+	bucket := os.Getenv("CARGOSHIP_TEST_BUCKET")
+	if bucket == "" {
+		bucket = "cargoship-pipeline-test"
+	}
+	region := os.Getenv("AWS_REGION")
+	if region == "" {
+		region = "us-east-1"
+	}
+	ctx := context.Background()
+	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
+	require.NoError(t, err)
+	pathStyle := func(o *s3.Options) { o.UsePathStyle = substrateURL != "" }
+	plain := s3.NewFromConfig(cfg, pathStyle)
+	slow := s3.NewFromConfig(cfg, pathStyle, func(o *s3.Options) {
+		o.HTTPClient = &http.Client{Transport: &slowPartialManifest{next: http.DefaultTransport, delay: 300 * time.Millisecond}}
+	})
+
+	src := t.TempDir()
+	writePrefixedFiles(t, src, "a", 4, 40*1024)
+	prefix := fmt.Sprintf("resume-race-%d", time.Now().UnixNano())
+	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
+	t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+	p, err := NewPipeline(&PipelineConfig{
+		ScannerWorkers: 1, ArchiverWorkers: 1, UploaderWorkers: 1,
+		S3Bucket: bucket, S3Prefix: prefix, S3Region: region,
+		UseRealS3: true, S3Client: slow, S3PartSize: 5 * 1024 * 1024,
+		UploadID: uploadID, EnableManifest: true, EnablePartialManifest: true,
+		PartialManifestSaveInterval: time.Hour, LocalStateSaveInterval: time.Hour,
+		CleanupOnFailure: true, SourcePath: src, DirectUploadMaxFiles: 1,
+		EnableMultiPrefix: true, ShardCount: 1, WorkersPerPrefix: 1,
+	})
+	require.NoError(t, err)
+	r, err := p.Run(ctx, src)
+	require.NoError(t, err)
+	require.True(t, r.Success, "errors: %v", r.Errors)
+
+	time.Sleep(time.Second) // longer than the delayed save: anything it would write has landed
+	_, err = plain.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket),
+		Key: aws.String(manifest.UploadKey(prefix, uploadID, manifest.PartialManifestFileNameGZ))})
+	assert.Error(t, err, "a completed upload must leave no partial manifest")
+	_, err = resume.LoadState(uploadID)
+	assert.Error(t, err, "a completed upload must leave no resume state")
+}
