@@ -12,10 +12,15 @@ An unknown key, such as exclude_pattern where exclude_patterns was meant, is a
 warning naming the key's path and line: the agent would ignore it. --strict
 fails on it, and sign-config refuses to sign a config that has one.
 
-With --baseline, also reports how CONFIG_FILE widens what a writer reads or
-deletes relative to the currently-deployed config (new/broadened watch paths,
-recursive flips, added includes, removed excludes, newly-enabled source deletion)
-— the check the fleet's config-over-S3 pull will enforce.
+With --baseline, also checks CONFIG_FILE against the currently-deployed config
+as an agent running it checks a pulled config. It reports how CONFIG_FILE widens
+what a writer reads or deletes (new/broadened watch paths, recursive flips, added
+includes, removed excludes, newly-enabled source deletion), which needs
+allow_scope_expansion. It fails on what the agent refuses outright: a version
+below the baseline's, a different config under the baseline's version, and a
+signature in the old, unbound format after a bound one. The signature formats
+are compared when both sidecars exist: CONFIG_FILE.sig (or --signature) and
+BASELINE.sig.
 
 Read-only: no AWS calls, no network.
 
@@ -30,7 +35,7 @@ cargoship ghostship validate-config CONFIG_FILE [flags]
 ### Options
 
 ```
-      --baseline string     Path to the currently-deployed config; report how CONFIG_FILE widens watch scope vs it
+      --baseline string     Path to the currently-deployed config; report how CONFIG_FILE widens watch scope vs it, and fail on a rollback, a reused version or an unbound signature
   -h, --help                help for validate-config
       --public-key string   Verify the config's detached signature against this PEM ed25519 public key (fails if invalid)
       --signature string    Path to the signature sidecar (default CONFIG_FILE.sig)

@@ -1,8 +1,10 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -155,10 +157,15 @@ An unknown key, such as exclude_pattern where exclude_patterns was meant, is a
 warning naming the key's path and line: the agent would ignore it. --strict
 fails on it, and sign-config refuses to sign a config that has one.
 
-With --baseline, also reports how CONFIG_FILE widens what a writer reads or
-deletes relative to the currently-deployed config (new/broadened watch paths,
-recursive flips, added includes, removed excludes, newly-enabled source deletion)
-— the check the fleet's config-over-S3 pull will enforce.
+With --baseline, also checks CONFIG_FILE against the currently-deployed config
+as an agent running it checks a pulled config. It reports how CONFIG_FILE widens
+what a writer reads or deletes (new/broadened watch paths, recursive flips, added
+includes, removed excludes, newly-enabled source deletion), which needs
+allow_scope_expansion. It fails on what the agent refuses outright: a version
+below the baseline's, a different config under the baseline's version, and a
+signature in the old, unbound format after a bound one. The signature formats
+are compared when both sidecars exist: CONFIG_FILE.sig (or --signature) and
+BASELINE.sig.
 
 Read-only: no AWS calls, no network.
 
@@ -175,11 +182,16 @@ Examples:
 
 			// Signature verification (fail-closed): with --public-key, the config's
 			// detached signature must verify against the trusted key, or this errors.
+			var (
+				sig    fleet.ConfigSignature
+				signed bool // sig was read: verified, or (with --baseline) parsed
+			)
 			if publicKey != "" {
-				sig, err := verifyConfigSignature(raw, args[0], publicKey, sigPath)
+				sig, err = verifyConfigSignature(raw, args[0], publicKey, sigPath)
 				if err != nil {
 					return fmt.Errorf("signature: %w", err)
 				}
+				signed = true
 				// #1027: say what the signature is bound to, since that decides which
 				// agent accepts it.
 				if sig.Bound() {
@@ -203,9 +215,9 @@ Examples:
 				_, _ = fmt.Fprintf(out, "%s: %s: %s\n", strings.ToUpper(string(is.Severity)), is.Field, is.Message)
 			}
 
-			var widenings []string
+			var widenings, refusals []string
 			if baseline != "" {
-				base, err := loadGhostshipConfigFile(baseline)
+				baseRaw, base, _, err := readGhostshipConfig(baseline) // the deployed config's unknown keys don't matter here
 				if err != nil {
 					return fmt.Errorf("baseline: %w", err)
 				}
@@ -213,16 +225,44 @@ Examples:
 				for _, wd := range widenings {
 					_, _ = fmt.Fprintf(out, "WIDENS-SCOPE: %s\n", wd)
 				}
+				// #1354: what an agent running the baseline refuses outright.
+				baseSig, baseSigned, err := readSignatureSidecar(baseline + ".sig")
+				if err != nil {
+					return fmt.Errorf("baseline signature: %w", err)
+				}
+				if !signed {
+					named := sigPath != ""
+					if !named {
+						sigPath = args[0] + ".sig"
+					}
+					if sig, signed, err = readSignatureSidecar(sigPath); err != nil {
+						return fmt.Errorf("signature: %w", err)
+					}
+					if named && !signed {
+						return fmt.Errorf("signature: %s does not exist", sigPath)
+					}
+				}
+				refusals = baselineRefusals(newConfigReference(base, baseRaw, baseSig), cfg, raw, sig, baseSigned && signed)
+				for _, r := range refusals {
+					_, _ = fmt.Fprintf(out, "ERROR: %s\n", r)
+				}
 			}
 
-			if errCount == 0 && warnCount == 0 && len(widenings) == 0 && len(unknown) == 0 {
+			if errCount == 0 && warnCount == 0 && len(widenings) == 0 && len(unknown) == 0 && len(refusals) == 0 {
 				_, _ = fmt.Fprintln(out, "OK: config is valid")
 			}
 			if len(unknown) > 0 && !strict {
 				_, _ = fmt.Fprintln(out, "NOTE: sign-config refuses a config with unknown keys; fix or remove them")
 			}
+			var failures []string
 			if errCount > 0 {
-				return fmt.Errorf("%d validation error(s)", errCount)
+				failures = append(failures, fmt.Sprintf("%d validation error(s)", errCount))
+			}
+			if len(refusals) > 0 {
+				failures = append(failures, fmt.Sprintf("%d error(s) against the baseline", len(refusals)))
+			}
+			if len(failures) > 0 {
+				return errors.New(strings.Join(failures, " and "))
 			}
 			if strict && (warnCount > 0 || len(widenings) > 0 || len(unknown) > 0) {
 				return fmt.Errorf("--strict: %d unknown key(s), %d warning(s), %d scope-widening(s)",
@@ -231,7 +271,8 @@ Examples:
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&baseline, "baseline", "", "Path to the currently-deployed config; report how CONFIG_FILE widens watch scope vs it")
+	cmd.Flags().StringVar(&baseline, "baseline", "",
+		"Path to the currently-deployed config; report how CONFIG_FILE widens watch scope vs it, and fail on a rollback, a reused version or an unbound signature")
 	cmd.Flags().BoolVar(&strict, "strict", false, "Treat unknown keys, warnings and scope-widenings as failures (non-zero exit)")
 	cmd.Flags().StringVar(&publicKey, "public-key", "", "Verify the config's detached signature against this PEM ed25519 public key (fails if invalid)")
 	cmd.Flags().StringVar(&sigPath, "signature", "", "Path to the signature sidecar (default CONFIG_FILE.sig)")
@@ -263,6 +304,47 @@ func verifyConfigSignature(raw []byte, configPath, publicKeyPath, sigPath string
 		return fleet.ConfigSignature{}, err
 	}
 	return sig, fleet.VerifyConfigBytes(pub, raw, sig)
+}
+
+// readSignatureSidecar parses the signature sidecar at path, without
+// verifying it, for its format. signed is false when there is no file; one
+// that is there but doesn't parse is an error.
+func readSignatureSidecar(path string) (sig fleet.ConfigSignature, signed bool, err error) {
+	data, err := os.ReadFile(path) // #nosec G304 -- an operator-supplied sidecar next to the config (CLI arg)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fleet.ConfigSignature{}, false, nil
+	}
+	if err != nil {
+		return fleet.ConfigSignature{}, false, fmt.Errorf("read %s: %w", path, err)
+	}
+	sig, err = fleet.ParseConfigSignature(data)
+	if err != nil {
+		return fleet.ConfigSignature{}, false, fmt.Errorf("%s: %w", path, err)
+	}
+	return sig, true, nil
+}
+
+// baselineRefusals returns why an agent that adopted the baseline ref would
+// refuse next, as the exact bytes raw signed with sig, apart from a scope
+// widening, which is reported on its own (#1354). These are the checks of
+// refusePulledConfig. The signature formats are compared only when sigsKnown:
+// both configs have a sidecar.
+func baselineRefusals(ref *configReference, next *launch.GhostShipConfig, raw []byte, sig fleet.ConfigSignature, sigsKnown bool) []string {
+	var out []string
+	if sigsKnown && ref.downgradesSignature(sig) {
+		out = append(out, "signature: the config is signed in the old, unbound format, and the baseline's signature is bound: "+
+			"an agent that adopted the baseline refuses it (#1027); re-sign it with `cargoship ghostship sign-config --config-url`")
+	}
+	if ref.rollsBack(next) {
+		out = append(out, fmt.Sprintf("version: version %d is below the baseline's version %d: an agent that adopted the "+
+			"baseline refuses it as a rollback (#1027); set version: %d or above", next.Version, ref.cfg.Version, ref.cfg.Version+1))
+	}
+	if d, reused := ref.reusesVersion(next, raw); reused {
+		out = append(out, fmt.Sprintf("version: version %d is the baseline's version, but the content differs (sha256 %s; "+
+			"baseline sha256 %s): an agent that adopted the baseline refuses it (#1337); set version: %d or above",
+			next.Version, d, ref.digest, ref.cfg.Version+1))
+	}
+	return out
 }
 
 func newGhostshipConfigKeygenCmd() *cobra.Command {
@@ -348,7 +430,9 @@ is --writer-id, else the config's writer_id, else its id.
 
 Writes a signature sidecar (default CONFIG_FILE.sig) that travels with the config.
 Bump the config's 'version' field before signing: each rollout is identifiable in
-writer heartbeats, and an agent refuses a version lower than the one it runs.
+writer heartbeats, and an agent refuses a version lower than the one it runs, or
+a different config under the same version. A config with no version is signed
+with a warning: once an agent adopts it, its next change needs version: 1.
 
 Example:
   cargoship ghostship sign-config ghost_ship.yaml --key config-signing-private.pem \
@@ -401,6 +485,13 @@ Example:
 			}
 			if len(refusals) > 0 {
 				return fmt.Errorf("refusing to sign: %s", strings.Join(refusals, " and "))
+			}
+			// #1354: a warning, not a refusal. An unversioned config is valid and
+			// safe to run; it just can't be changed under the same number (#1337).
+			if cfg.Version <= 0 {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "WARNING: version: the config is unversioned (version %d). An agent that "+
+					"adopts it refuses any other config at version %d (#1337), so its next change needs version: %d or above; "+
+					"set version: 1 now\n", cfg.Version, cfg.Version, cfg.Version+1)
 			}
 			privPEM, err := os.ReadFile(keyPath)
 			if err != nil {
@@ -463,13 +554,6 @@ func writeNewFile(path string, data []byte, perm os.FileMode) error {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
 	return f.Close()
-}
-
-// loadGhostshipConfigFile reads and YAML-decodes a ghostship config file,
-// ignoring any unknown keys (for a --baseline: the config already deployed).
-func loadGhostshipConfigFile(path string) (*launch.GhostShipConfig, error) {
-	_, cfg, _, err := readGhostshipConfig(path)
-	return cfg, err
 }
 
 // readGhostshipConfig returns the raw config bytes (needed for signature
