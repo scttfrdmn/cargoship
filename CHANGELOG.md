@@ -7,6 +7,338 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.47.0] - 2026-12-01
+
+The fourth milestone of the audit-2 remediation (#968): the docs overhaul (#969), and the defects
+that checking every page against the CLI turned up. Many have the recurring shape: a flag, config
+key or store that was accepted, then read by nothing. Each fix has a regression test that fails
+without it. The archive and manifest formats are unchanged (2.2). New direct uploads add an optional
+per-file `mode`, which earlier releases ignore.
+
+### Upgrade notes
+- **Upgrade every machine and fleet agent that shares a budget store at the same time** (#1275,
+  #1285). Past 10,000 spend records, the oldest are folded into a carried-forward total per project.
+  A cargoship older than v0.47.0 drops those totals when it saves the store, so recorded spend and
+  volume go down and budgets stop less than they should.
+- **Run `cargoship config --validate` on every machine first**, fleet agents and cron hosts
+  included (#1349, #1360). A config file that can't be read or parsed now stops every command with
+  exit 2. It used to be skipped with a warning, which dropped every key in it,
+  `security.require_encryption` included. A missing file still means defaults.
+- **Fleet configs:**
+  - `ghostship sign-config` refuses a config with a key nothing reads (#1306, #1314). Run
+    `ghostship validate-config` on each config, fix or remove the keys it names, then re-sign.
+    Configs signed earlier still run, with a warning.
+  - An agent refuses a different config at the version it already runs, including an unversioned
+    config edited in place (#1337, #1350). Bump `version` to change a config.
+  - `fleet lock-status` exits 1 on a CRITICAL finding (#1308, #1320).
+- **Scripts that read stdout:** the error line, log lines and flag-deprecation notices go to stderr
+  (#894, #1288; #1341, #1358). `upload`, `sync` (#1279, #1295) and `list` (#1300, #1312) gain
+  `--json`. Read the upload ID from `--json`, not from the `Manifest uploaded` line.
+- **Many command-line mistakes now exit 2, not 1** (#1309, #1326; #1331, #1346; #1348, #1366).
+  Treat them as fatal in retry loops.
+- **The dvc-cargoship plugin needs CargoShip v0.47.0** (#1240, #1268; #1279, #1295): it reads the
+  upload ID from `upload --json`. Upgrade both together.
+- **Budgets:**
+  - `budget set` is a partial update (#1307, #1321): it changes only the limits you pass.
+  - `budget --store` and `cost_control.budget_store_location` are honoured by the budget gates
+    (#1330, #1343) and the cost reports (#1347, #1365). A budget kept in a store the gates didn't
+    read is now enforced, so an upload that used to go through can be refused.
+- **`--auto-tier` needs `--yes` when there is no terminal** (#1242, #1274). `--quiet` no longer
+  skips the prompt.
+- **Direct uploads made before v0.47.0 restore every file as 0644** (#1241, #1264): they recorded no
+  modes. `chmod` the files that need it after a restore, or upload again.
+- **Check your data for two data-loss bugs:**
+  - **A direct upload of a tree with a top-level directory whose name starts with `..`** (#1335,
+    #1345), such as the `..data/` or `..2026_01_01_…/` of a Kubernetes ConfigMap or Secret mount,
+    stored each file in it under its file name alone. The file could overwrite another file of that
+    name, or be overwritten by it, and the upload still reported success. Every earlier release
+    with direct mode has this bug. Run `cargoship verify --deep` on such uploads, and upload again
+    any that fails.
+  - **`sync` or `ghostship run` of a source that is a symbolic link to a directory backed up
+    nothing** (#1336, #1351). It reported "No changes detected", with a healthy heartbeat, on every
+    run. Point it at the directory itself and sync again.
+
+### Behaviour changes
+- **Output and exit codes:**
+  - The error line, log lines (INFO, WARN, ERRO) and flag-deprecation notices go to stderr, not
+    stdout (#894, #1288; #1341, #1358). With `--json`, `restore`, `balance --format json` and
+    `analyze --format json` print their progress on stderr too, and `restore --json --dry-run`
+    prints JSON.
+  - More command-line mistakes exit 2, not 1, with a `usage error:` prefix, before any AWS call
+    (#1309, #1326; #1331, #1346; #1348, #1366). Among them:
+    - `budget set` or `budget status` with no project and no `--global`;
+    - `upload --encrypt-manifest` without `--kms-key-id`;
+    - a malformed S3 URL, including one with no bucket (`s3://`, `s3:///p`);
+    - an invalid `--writer-id`, `--frame-size` or `--shard-strategy`;
+    - `upload`'s `--tier-max`, `--tier-strategy` and `--tag` mistakes, and `--auto-tier` with
+      `--storage-class`;
+    - `ghostship run` and `ghostship scuttle` flag mistakes, and the `cost` subcommands' flag
+      mistakes.
+  - `cost report` refuses a `--format` other than `compliance`, and an `--agency` other than NSF or
+    NIH (#1331, #1346). `--agency DOE` produced an NSF report.
+  - `restore`, `download`, `browse`, `shell` and the `dvc` commands read their URL as `info` does
+    (#1238, #1259). The bucket-root URL `s3://BUCKET/uploads/ID` works. A URL without `uploads/ID`
+    is a usage error; it was read as an upload ID.
+  - An upload URL is split at its last `/uploads/`, and a `--bucket`, `--prefix` or `--upload-id`
+    that disagrees with the URL exits 2 (#1340, #1353). The flag used to win, so
+    `delete s3://b/p/uploads/A --upload-id B` deleted B.
+- **Config:**
+  - A config file that can't be read or parsed stops every command with exit 2 (#1349, #1360).
+  - An environment variable named after a config key, such as `CARGOSHIP_AWS.REGION` or `MAGIKA`,
+    no longer overrides the file (#1256, #1292).
+  - `--context` applies to one invocation and is never saved (#1315, #1327). `cargoship shell` no
+    longer leaves the stored context at `repl`.
+  - `magika.batch_size` and `magika.use_mime_type` take effect (#1322, #1352). `magika_mime` is
+    recorded only with `use_mime_type: true`.
+- **Uploads and sync:**
+  - A source with nothing to upload fails (#1239, #1261; #1303, #1305). A tree holding only
+    symbolic links, or only FIFOs, sockets and devices, exits 1 and writes no manifest, and a
+    `ghostship run` cycle over it fails. Each skipped entry is named on stderr. A `sync` source that
+    is a symbolic link to a directory is refused the same way (#1336, #1351).
+  - `--direct-upload=false` packs every file into chunks, and `--direct-upload-threshold-mb 0` turns
+    automatic direct mode off (#1243, #1267). A negative threshold, or `--direct-upload=false` with
+    `--force-direct-upload`, exits 2.
+  - The direct-mode choice counts dotfiles, as the upload stores them (#1283, #1284). A tree near a
+    threshold can now be packed instead, and a dataset whose next version flips mode becomes a mixed
+    chain, which `dataset prune` refuses.
+  - New direct uploads record each file's mode, and restore applies it (#1241, #1264). Setuid,
+    setgid and sticky are never restored.
+  - Ctrl-C or SIGTERM saves `upload`'s resume state, keeps the stored chunks and exits 130 or 143
+    (#1244, #1271). The state is first saved after the first chunk, not after 30 seconds.
+  - A resumed upload keeps its transfer mode (#1282, #1286). `upload --resume` with a mode flag that
+    contradicts the saved upload exits 2.
+  - `--auto-tier` without a terminal needs `--yes` (#1242, #1274). `--quiet` and a piped `y` no
+    longer get past the prompt, and a run without `--yes` exits 2 and uploads nothing.
+  - `--compression-level` defaults to 0, content-aware, on `upload`, `sync` and `migrate` (#1254,
+    #1296). An out-of-range value exits 2.
+  - `--quiet` drops the pipeline's informational lines on `upload`, `sync`, `create upload` and
+    `migrate` (#1254, #1296). The `✅ Manifest uploaded` line still prints.
+- **Restore and inspection:**
+  - `download --files` matches as `restore --file` does: the recorded path, a unique suffix or a
+    unique name (#1250, #1262). An ambiguous path is refused before anything downloads.
+  - `restore` needs exactly one mode (#1254, #1296). Two modes, or none, exit 2 before any AWS call.
+  - With `XDG_DATA_HOME` set, restore jobs live in `$XDG_DATA_HOME/cargoship/restore-jobs` (#1245,
+    #1263). The first restore command moves the jobs saved in the old place.
+  - Direct uploads are reported as one object per file, not as chunks and shards, by `verify`,
+    `info`, `list`, the upload summary, restore, browse and download (#1310, #1325). `delete` counts
+    and deletes only the objects that exist, for every upload, and needs its listing to succeed.
+  - `dataset list` FILES and SIZE are the whole dataset, not the newest version's changes (#1254,
+    #1296). `dvc status` prints each file's local path.
+- **Budgets and cost:**
+  - `budget set` changes only the limits you pass, on a project or `--global` (#1307, #1321). On an
+    existing budget, `budget set` with no flags prints the limits and changes nothing.
+  - The budget gates read the configured store: `CARGOSHIP_BUDGET_STORE`, else the config file's
+    `cost_control.budget_store_location`, else the default store (#1330, #1343). `budget --store X`
+    says on stderr when the gates read another store. A relative `budget_store_location` exits 2.
+  - `budget --store` with a local path reads and writes that file (#1317, #1324). A `gs://`,
+    `S3://` or `file://` store, or `s3://` with no bucket, exits 2.
+  - The `cost` reports, the dashboard's cost views and `fleet monitor` read the store the gates use
+    (#1347, #1365). With an S3 store they need S3 access.
+  - `budget status` reports the cumulative totals it enforces, with no monthly period (#1247,
+    #1265). The burn rate and the 30-day projection come from that history.
+  - Totals carry trimmed records forward (#1275, #1285). `cost project` breakdowns show a
+    `(carried forward)` line, and the `--json` of forecasts, burn rates, `cost report` and DVC stage
+    summaries gains `partial_history` (#1291, #1293).
+  - `create upload` and `migrate` are budget-gated and recorded (#1249, #1270). `migrate` checks
+    after its download and extraction, so a refused migration has read the source but writes
+    nothing.
+  - An upload without `--project` counts toward the global budget when a store exists (#1211,
+    #1220). `budget status --global` shows the volume ceiling.
+  - Estimates, the budget gate and recorded spend count more of what S3 bills, so they go up; see
+    "Fixed: budgets and cost" below. A budget can be reached sooner.
+  - `cost report` with no `--period` reports the current month (#1297, #1301).
+- **Fleet:**
+  - `ghostship sign-config` refuses a config with an unknown key, and `validate-config --strict`
+    fails on one (#1306, #1314). `ghostship run` warns, or refuses with the new `--strict`.
+  - An agent refuses a different config at the version it has adopted (#1337, #1350). A saved
+    config that can no longer run, or a damaged saved-config file, still guards: the pulled config
+    is refused instead of adopted.
+  - `ghostship validate-config --baseline` exits 1 for what an agent would refuse: a rollback, a
+    different config at the same version, or an unbound signature after a bound one (#1354, #1357).
+    `sign-config` warns about an unversioned config.
+  - `fleet lock-status` exits 1 on a CRITICAL finding (#1308, #1320).
+  - A fleet writer with a KMS key stores its heartbeat SSE-KMS under it (#1212, #1219). Readers need
+    `kms:Decrypt`, and a heartbeat that can't be read makes `fleet status` and `fleet monitor` exit
+    1 instead of skipping the writer.
+  - `balance --execute` refuses an upload copied to another bucket (#1209, #1218).
+
+### Added
+- **`upload --json` and `sync --json`** (#1279, #1295). One result object on stdout when the run
+  ends: the upload ID, bucket, prefix, manifest key, counts, mode, storage class and skipped
+  entries. `sync` adds the dataset ID and version. A failure prints `{"error", "exit_code"}`.
+- **`list --json`** (#1300, #1312), with `direct` and `stored_bytes` (#1310, #1325).
+- **`ghostship run --strict`** refuses a config with unknown keys (#1306, #1314).
+- **`fleet lock-status --fail-on critical|unknown|warn`** (#1308, #1320), default `critical`.
+- **`verify` prints a `Checksums:` line** saying what the manifest records (#1329, #1333).
+- **`cost pricing --json` gains `price_sources`** (#1300, #1312).
+- **`estimate --show-comparison` shows the upload mode** (#1310, #1325). With `--format json` it
+  adds `upload_mode` and, for a direct tree, `packed_upload_cost`.
+- **`context show` adds a `Stored:` line** when `--context` overrides it (#1315, #1327).
+- **CloudWatch publishes `BudgetProjectedPercent` and `VolumeProjectedPercent`** (#1248, #1266). A
+  webhook's projection alert gains `projected_spend` or `projected_volume_gb`.
+- **`dvc status --json` adds `local_path`** beside the recorded `path` (#1254, #1296).
+
+### Fixed: data loss and orphaned objects
+- **A direct upload could store two files on one key** (#1335, #1345), overwriting one of them. A
+  file whose key another file of the upload holds is now refused before its PUT. `migrate` also
+  extracts a Kubernetes mount's `x.txt -> ..data/x.txt` links, which it refused.
+- **`sync` and fleet agents stored nothing from a symlinked root** (#1336, #1351).
+- **`balance --execute` on a copy in another bucket overwrote the original's manifest** (#1209,
+  #1218), while it moved the copy's chunks.
+- **A failed direct upload left its files in S3** (#1338, #1356), unreferenced and billed, with no
+  manifest for `delete` to find. It now deletes them and its partial manifest, as a failed chunked
+  upload does.
+- **A resumed upload could switch between direct and chunked** (#1282, #1286; #1338, #1356). The
+  objects stored in the first mode were then referenced by nothing: billed, and never restored. A
+  resume of a state saved by v0.46.0 or earlier, which records no mode, keeps the mode of the
+  objects already stored.
+- **A resumed direct upload re-sent every file** (#1318, #1328): a direct upload saved no partial
+  manifest. It now saves one after its first file, periodically and on an interrupt.
+- **An interrupted upload saved nothing** (#1244, #1271), and a cancelled run whose scan had
+  finished went on to try to write a final manifest listing files whose chunks were never sent.
+- **`upload` hung before it started on a source holding a FIFO** (#1283, #1284), in the automatic
+  shard calculation.
+
+### Fixed: budgets and cost
+- **Raising one limit with `budget set` removed the others** (#1307, #1321), so raising a cost
+  budget turned volume enforcement off, and the description was dropped. Two overlapping partial
+  updates of one budget lost one of them (#1339, #1361).
+- **Budgets set with `budget --store`, or in `cost_control.budget_store_location`, were never
+  enforced** (#1330, #1343), unless `CARGOSHIP_BUDGET_STORE` named the same store. A local-path
+  `--store` was ignored in favour of the default file (#1317, #1324), and the cost reports read only
+  the local file (#1347, #1365).
+- **Trimming the ledger at 10,000 records lowered every total** (#1275, #1285), so a project at 95%
+  of its budget could fall below it and keep uploading.
+- **`budget status` divided all-time spend by this month's days** (#1247, #1265), so a project with
+  older spend read `WILL EXCEED`.
+- **`create upload` and `migrate` bypassed budgets and recorded nothing** (#1249, #1270), and an
+  upload without `--project` never counted toward the global ceiling (#1211, #1220).
+- **Estimates, the budget gate and recorded spend were too low:**
+  - `--real-time-pricing` took the Price List's per-request price for a per-1,000 price, 1,000× low
+    (#1252, #1258).
+  - DEEP_ARCHIVE PUTs were priced at the Standard rate on the live path, 10× low (#1253, #1260).
+  - The Glacier Instant Retrieval request tier was read as GLACIER (#1208, #1224).
+  - `--real-time-pricing` took storage prices by a shared attribute, at a random tier, from the
+    first page only (#1277, #1289).
+  - The Intelligent-Tiering monitoring fee was dropped, ONEZONE_IA and GLACIER_IR had no 128 KB
+    minimum, and GET had one price for every class (#1276, #1287).
+  - The gate and recorded spend ignored minimum object sizes and the monitoring fee, and LIST had
+    one flat price (#1291, #1293).
+  - Every upload was modelled as one object per 100 MB, so many small files in direct mode were
+    priced far below what S3 bills (#1294, #1311).
+- **CloudWatch projection alerts failed** on every check (#1248, #1266).
+- **`cost report` with no `--period` failed** with `unsupported period: all` (#1297, #1301). A
+  `--store` value no longer leaks into later store loads in the same process.
+- **`cost pricing` reported `aws_pricing_api`** after every lookup had fallen back to the table
+  (#1300, #1312).
+- **`cost estimate --storage-class GLACIER_IR` was refused** (#1348, #1366).
+- **`cost burnrate`, `cost forecast --model linear` and `cost exhaustion` failed with `--json`** on a
+  short history (`json: unsupported value: NaN`) (#1364, #1368). One or two days now give a zero
+  trend, `insufficient_data` and `null` confidence intervals.
+
+### Fixed: verify, restore and output
+- **Plain `verify` warned falsely on every chunked upload** (#1329, #1333): "No chunk checksums
+  present" for framed chunks, and one "Shard N has no chunks" per empty shard.
+- **`verify --deep` marked a framed chunk with no frame checksums OK** (#1334, #1344). It is now
+  STRUCTURE ONLY; PASS/FAIL and the exit code are unchanged.
+- **Direct uploads were described as chunks** (#1310, #1325): `verify` gave false warnings, `info`
+  showed "0 B compressed", and `delete` counted objects that didn't exist.
+- **An upload under a prefix with an `uploads` segment resolved every object key wrong** (#1340,
+  #1353), so restore and `verify --deep` failed and `delete` called the upload relocated. `balance`
+  now accepts the bucket-root URL.
+- **`download --files` never matched a relative path** (#1250, #1262), including its own help's
+  example.
+- **`cargoship help` and shell completion hid most commands** (#1298, #1302): the default context
+  listed 9 of 33.
+- **`benchmark` showed impossible speeds, and its `--format json` wasn't valid JSON** (#1246,
+  #1273).
+- **`upload`'s summary named `manifest.json.gz` under `--encrypt-manifest`** (#1300, #1312), an
+  object that doesn't exist.
+- **`info`, `delete` and `resume` printed "ago ago"** (#1254, #1296).
+
+### Fixed: DVC and fleet
+- **The dvc-cargoship remote drove CLI forms the binary refuses** (#1240, #1268): listing was always
+  empty, pulls failed, and a batched push recorded no files.
+- **DVC 3 reported CRLF text files as modified** (#1189, #1229): generated `.dvc` files now record
+  `hash: md5`.
+- **A fleet whose heartbeats a reader couldn't decrypt looked empty** (#1212, #1219).
+- **The shipped ghostship example configs carried keys nothing reads, and one didn't parse**
+  (#1323). They now validate and sign.
+
+### Fixed: other
+- **A data race in the upload pacer's bandwidth prober** (#1299, #1304). Pacing is unchanged.
+- **`profile collect --output-dir` and `profile list --dir` shared one variable** (#1318, #1328).
+
+### Changed
+- **`dvc export --cache-dir` and `upload --dvc-cache-dir` are deprecated** (#1188, #1232). They
+  never had an effect.
+- **Help text matches the CLI** (#1254, #1296): the compression bands (1–2, 3–5, 6–8, 9–22);
+  `restore --tier`'s Deep Archive timings; the `--prometheus-addr` example (`localhost:9090`);
+  `--optimization`; `scuttle`'s scope; the `fleet` commands' `S3_URL`; and real upload IDs in
+  examples. "CargoHold" is retired.
+- **`dataset prune`'s mixed-chain refusal gives the real causes** (#1251, #1280).
+- **`verify`'s missing-target errors match `info`, `list` and `delete`** (#1210, #1226).
+- **`analyze` says "migrating to CargoShip"**, not "re-gration" (#1300, #1312; #1254, #1296).
+
+### Removed
+- **`CARGOSHIP_COMPRESSION_HISTORY`** (#1256, #1292). No command used it.
+- **`CARGOSHIP_REPL_MODE`** from the docs (#1315, #1327). Nothing read it.
+- **`man` and `mddocs` from help and completion** (#1298, #1302).
+- **`upload`'s "Expected S3 capacity" line** (#1254, #1296).
+- **The scheduled 365-day cost-record purge** (#1278, #1290). Nothing called it, and it would have
+  lowered cumulative totals.
+
+### Security
+- **A config file with a syntax error turned `security.require_encryption` off** (#1349, #1360).
+  The file was skipped with a warning, and an upload stored its data without a KMS key. The command
+  now refuses to run.
+- **A misspelled fleet-config key was dropped silently** (#1306, #1314). With `exclude_pattern`
+  for `exclude_patterns`, a signed config backed up the `.ssh` it meant to exclude.
+- **A fleet agent whose saved config could no longer run adopted any pulled config** (#1337,
+  #1350): a replayed older version, an unbound signature or a wider scope. A damaged saved-config
+  file was ignored the same way.
+- **Fleet heartbeats ignored the fleet's KMS key** (#1212, #1219).
+- **`ghostship iam-policy` overstated what its policy prevents** (#1254, #1296). A writer can't
+  delete, but it can overwrite its own objects. Only S3 Versioning or Object Lock keeps the old
+  bytes, which `fleet lock-status` checks.
+
+### Documentation
+- **Every docs page was checked against v0.46 behaviour and corrected** (#969): getting started
+  (#1222), the intro pages and a new "What is and isn't backed up" page (#1223), the core workflow
+  guides (#1227), the config and cost guides (#1230), the feature and DVC guides (#1235), the
+  tutorials (#1236), the reference pages (#1221), the archive and manifest spec (#1225), fleet
+  (#1107, #1228), security and contributing (#1237), and the maturity, integrity and verification
+  claims (#1233).
+- **A new "Upgrading and behaviour changes" page** lists every user-visible change per release from
+  v0.40 (#1233, #1257, #1313).
+- **The technical-writer re-review's P1 and P2 items** (#969, #1316, #1319).
+- **The v0.46.0 verification-report row** (#1217).
+
+### Testing
+- **Tests write no git identity**, and `testenv.Isolate()` clears `GIT_DIR` and its relatives
+  (#1255, #1272).
+- **An integration race lane** in CI (#1299, #1304).
+- **dvc-cargoship is tested against the real binary** (#1240, #1268).
+- **A manifest 2.2 fixture**, and `FileEntry.Path`'s comment says the path is absolute (#1256,
+  #1281).
+- **The failover timeout test is driven from a channel**, not wall time (#1332, #1355).
+- **The integration build compiles again** after two PRs each added a `dataKeys` helper (#1362,
+  #1363).
+
+### Internal
+- **The pre-commit hook runs the suite once** and reports a timeout (`CARGOSHIP_HOOK_TEST_TIMEOUT`)
+  instead of exiting silently (#1215, #1216).
+- **`check-nested-modules.sh` loads every package** (#1203, #1231), so a missing transitive `go.sum`
+  entry fails it.
+- **`verify` resolves its URL with `resolveUploadTarget`** (#1210, #1226).
+- **Hygiene:** dead cost calculators and a test's deprecated `math/rand.Read` are gone (#1278,
+  #1290). The `--tag`-without-`--project` comment gives the current reason (#1191, #1234).
+- **Library API:**
+  - `fleet.WriteStatus` takes a KMS key ID (#1212, #1219).
+  - The cost methods take an object count (#1294, #1311).
+  - `manifest.DVCGenerateOptions` loses `CacheDir` (#1188, #1232).
+  - Unused exported cost constants are removed (#1276, #1287).
+
 ## [0.46.0] - 2026-12-01
 
 The third milestone of the audit-2 remediation (#968): documented features that silently did
