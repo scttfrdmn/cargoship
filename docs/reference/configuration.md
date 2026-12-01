@@ -30,7 +30,9 @@ Config files are discovered by name (`.cargoship.yaml`) in this order:
 3. `./.cargoship.yaml` (current directory)
 
 The [interactive setup wizard](/guides/config/setup) (`cargoship setup`) writes
-`~/.cargoship.yaml` for you. You can also point at any file with `--file`.
+`~/.cargoship.yaml` for you. `cargoship config --show`, `--validate` and `--edit`
+take another file with `cargoship config --file`; other commands read only the
+file found by name.
 
 ## Which keys are read
 
@@ -44,7 +46,7 @@ Only these keys change what a command does; a command-line flag wins over each:
 | `storage.kms_key_id` | The default `--kms-key-id` of `upload` and `sync`. |
 | `security.require_encryption` | When `true`, `upload` and `sync` refuse to run without a KMS key (from `--kms-key-id` or `storage.kms_key_id`). |
 | `storage.sse_encryption` | Only checked with `require_encryption`: `false` contradicts it, so the command refuses. |
-| `magika.*` | [Magika file-type detection](/guides/features/magika). |
+| `magika.*` | [Magika file-type detection](/guides/features/magika), except `batch_size` and `use_mime_type`, which have no effect (see [`magika`](#magika)). |
 
 Every other key below is accepted and validated but has **no effect**. Each run
 names a file's unread keys on stderr, and `cargoship config --validate` lists them
@@ -58,74 +60,74 @@ The file has eight top-level sections. Defaults below are the values
 
 ### `aws`
 
-| Key | Type | Default | Notes |
-|-----|------|---------|-------|
-| `region` | string | — | **Read.** Used when `--region`, `AWS_REGION` / `AWS_DEFAULT_REGION` and the profile give no region; else the bucket's own. |
-| `profile` | string | — | **Read.** Used when `--profile` and `AWS_PROFILE` name no profile. |
-| `access_key_id` | string | — | Prefer the credential chain; avoid committing keys. |
-| `secret_access_key` | string | — | |
-| `session_token` | string | — | For temporary credentials. |
-| `s3_endpoint` | string | — | S3-compatible endpoint override (Wasabi, B2, MinIO). |
-| `use_path_style` | bool | `false` | Path-style S3 addressing (needed by some S3-compatible providers). |
-| `max_retries` | int | `3` | SDK retry attempts. |
-| `retry_max_delay` | duration | `30s` | Max backoff between retries. |
-| `request_timeout` | duration | `5m` | Per-request timeout. |
+| Key | Read | Type | Default | Notes |
+|-----|------|------|---------|-------|
+| `region` | **Yes** | string | — | Used when `--region`, `AWS_REGION` / `AWS_DEFAULT_REGION` and the profile give no region; else the bucket's own. |
+| `profile` | **Yes** | string | — | Used when `--profile` and `AWS_PROFILE` name no profile. |
+| `access_key_id` | No | string | — | Credentials come from the AWS credential chain (environment, profile, role). Don't put keys in the file. |
+| `secret_access_key` | No | string | — | |
+| `session_token` | No | string | — | |
+| `s3_endpoint` | No | string | — | Set [`AWS_ENDPOINT_URL`](/reference/environment-variables) for an S3-compatible endpoint (Wasabi, B2, MinIO). |
+| `use_path_style` | No | bool | `false` | Path-style addressing isn't set from the file. |
+| `max_retries` | No | int | `3` | SDK retry attempts. |
+| `retry_max_delay` | No | duration | `30s` | Max backoff between retries. |
+| `request_timeout` | No | duration | `5m` | Per-request timeout. |
 
 ### `storage`
 
-| Key | Type | Default | Notes |
-|-----|------|---------|-------|
-| `default_bucket` | string | — | Used when a command omits the bucket. |
-| `default_storage_class` | string | — | **Read.** Default `--storage-class` of `upload` and `sync`. |
-| `kms_key_id` | string | — | **Read.** Default `--kms-key-id` of `upload`; `sync`'s SSE-KMS key. |
-| `sse_encryption` | bool | `true` | Checked only with `security.require_encryption` (`false` contradicts it). S3 always encrypts new objects. |
-| `object_tagging` | map | — | Tags applied to uploaded objects. |
-| `metadata_directive` | string | `REPLACE` | S3 metadata directive. |
+| Key | Read | Type | Default | Notes |
+|-----|------|------|---------|-------|
+| `default_bucket` | No | string | — | Every command takes the bucket from its `s3://` URL. |
+| `default_storage_class` | **Yes** | string | — | Default `--storage-class` of `upload` and `sync`. |
+| `kms_key_id` | **Yes** | string | — | Default `--kms-key-id` of `upload`; `sync`'s SSE-KMS key. |
+| `sse_encryption` | **Yes** | bool | `true` | Checked only with `security.require_encryption` (`false` contradicts it). S3 always encrypts new objects. |
+| `object_tagging` | No | map | — | No tags are written from it. `--tag-chunks` writes the one tag lifecycle templates use. |
+| `metadata_directive` | No | string | `REPLACE` | S3 metadata directive. |
 
 ### `upload`
 
-| Key | Type | Default | Notes |
-|-----|------|---------|-------|
-| `max_concurrency` | int | `8` | Parallel upload workers (1–100). |
-| `chunk_size` | size | `16MB` | Target chunk size. |
-| `enable_adaptive_sizing` | bool | `true` | Auto-tune chunk size to the workload. |
-| `max_prefixes` | int | `8` | Upper bound on parallel S3 prefixes. |
-| `prefix_pattern` | string | `hash` | Prefix distribution pattern. |
-| `compression_type` | string | `zstd` | Archive compression algorithm. |
-| `compression_level` | int | `3` | Zstandard level (1–22). |
-| `checksum_algorithm` | string | `SHA256` | Integrity checksum. |
-| `memory_limit` | size | — | Optional cap on pipeline memory. |
+| Key | Read | Type | Default | Notes |
+|-----|------|------|---------|-------|
+| `max_concurrency` | No | int | `8` | Parallel upload workers (1–100). |
+| `chunk_size` | No | size | `16MB` | Target chunk size. |
+| `enable_adaptive_sizing` | No | bool | `true` | Auto-tune chunk size to the workload. |
+| `max_prefixes` | No | int | `8` | Upper bound on parallel S3 prefixes. |
+| `prefix_pattern` | No | string | `hash` | Prefix distribution pattern. |
+| `compression_type` | No | string | `zstd` | Archive compression algorithm. |
+| `compression_level` | No | int | `3` | Zstandard level (1–22). |
+| `checksum_algorithm` | No | string | `SHA256` | Integrity checksum. |
+| `memory_limit` | No | size | — | Optional cap on pipeline memory. |
 
 ### `metrics`
 
-| Key | Type | Default | Notes |
-|-----|------|---------|-------|
-| `enabled` | bool | `true` | Publish CloudWatch metrics. |
-| `namespace` | string | `CargoShip/Production` | **Required when enabled.** |
-| `flush_interval` | duration | `30s` | How often metrics are flushed. |
-| `batch_size` | int | `20` | Metrics per batch. |
-| `region` | string | — | Defaults to `aws.region`. |
-| `dry_run` | bool | `false` | Compute but don't publish metrics. |
+| Key | Read | Type | Default | Notes |
+|-----|------|------|---------|-------|
+| `enabled` | No | bool | `true` | Publish CloudWatch metrics. |
+| `namespace` | No | string | `CargoShip/Production` | **Required when enabled.** |
+| `flush_interval` | No | duration | `30s` | How often metrics are flushed. |
+| `batch_size` | No | int | `20` | Metrics per batch. |
+| `region` | No | string | — | Defaults to `aws.region`. |
+| `dry_run` | No | bool | `false` | Compute but don't publish metrics. |
 
 ### `logging`
 
-| Key | Type | Default | Notes |
-|-----|------|---------|-------|
-| `level` | string | `info` | One of `debug`, `info`, `warn`, `error`. |
-| `structured` | bool | `false` | JSON structured logs. |
-| `timestamp` | bool | `true` | Include timestamps. |
-| `caller` | bool | `false` | Include caller file/line. |
-| `output` | string | — | Log destination (default stderr). |
+| Key | Read | Type | Default | Notes |
+|-----|------|------|---------|-------|
+| `level` | No | string | `info` | One of `debug`, `info`, `warn`, `error`. |
+| `structured` | No | bool | `false` | JSON structured logs. |
+| `timestamp` | No | bool | `true` | Include timestamps. |
+| `caller` | No | bool | `false` | Include caller file/line. |
+| `output` | No | string | — | Log destination (default stderr). |
 
 ### `security`
 
-| Key | Type | Default | Notes |
-|-----|------|---------|-------|
-| `require_encryption` | bool | `false` | **Read.** `upload` and `sync` refuse to run without a KMS key. |
-| `allowed_regions` | list | — | Restrict which regions may be used. |
-| `allowed_storage_classes` | list | all seven (below) | Restrict selectable classes. |
-| `max_file_size` | size | — | Reject files larger than this. |
-| `blocked_extensions` | list | — | Reject these file extensions. |
+| Key | Read | Type | Default | Notes |
+|-----|------|------|---------|-------|
+| `require_encryption` | **Yes** | bool | `false` | `upload` and `sync` refuse to run without a KMS key. |
+| `allowed_regions` | No | list | — | Not enforced. |
+| `allowed_storage_classes` | No | list | six of the classes below (all but `GLACIER_IR`) | Not enforced. |
+| `max_file_size` | No | size | — | Not enforced. |
+| `blocked_extensions` | No | list | — | Not enforced. |
 
 Valid storage classes: `STANDARD`, `STANDARD_IA`, `ONEZONE_IA`,
 `INTELLIGENT_TIERING`, `GLACIER_IR`, `GLACIER`, `DEEP_ARCHIVE`.
@@ -138,26 +140,28 @@ Sharding settings ("CargoHold" is an old name for sharding) — see
 instead. The commands' own defaults are adaptive shards for `upload` (10 for
 `sync`), `round-robin`, and content-aware compression.
 
-| Key | Type | Default | Notes |
-|-----|------|---------|-------|
-| `enable` | bool | `true` | |
-| `shard_count` | int | `10` | Shards (1–100). |
-| `shard_strategy` | string | `hash` | One of `round-robin`, `hash`, `size`, `type`, `directory`. |
-| `compression_level` | int | `3` | Zstandard level (1–22). |
+| Key | Read | Type | Default | Notes |
+|-----|------|------|---------|-------|
+| `enable` | No | bool | `true` | |
+| `shard_count` | No | int | `10` | Shards (1–100). |
+| `shard_strategy` | No | string | `hash` | One of `round-robin`, `hash`, `size`, `type`, `directory`. |
+| `compression_level` | No | int | `3` | Zstandard level (1–22). |
 
 ### `magika`
 
 AI file-type detection — see [Magika AI file detection](/guides/features/magika).
+`config --validate` counts the whole section as read, so it doesn't list
+`batch_size` or `use_mime_type`, but neither changes anything.
 
-| Key | Type | Default | Notes |
-|-----|------|---------|-------|
-| `enabled` | bool | `false` | Opt-in; requires `pip install magika`. |
-| `binary_path` | string | — | Auto-discovered on `PATH` if empty. |
-| `batch_size` | int | `100` | Files per batch (1–10000). |
-| `timeout` | duration | `30s` | Per-batch timeout. |
-| `enable_cache` | bool | `true` | Cache detection results. |
-| `use_mime_type` | bool | `false` | Report MIME type instead of content label. |
-| `include_scores` | bool | `false` | Include confidence scores. |
+| Key | Read | Type | Default | Notes |
+|-----|------|------|---------|-------|
+| `enabled` | **Yes** | bool | `false` | Opt-in; requires `pip install magika`. |
+| `binary_path` | **Yes** | string | — | Auto-discovered on `PATH` if empty. |
+| `batch_size` | No | int | `100` | Validated (1–10000), but has no effect: Magika is run on the scanner's own batches, of up to 1,000 files. |
+| `timeout` | **Yes** | duration | `30s` | Per-batch timeout. |
+| `enable_cache` | **Yes** | bool | `true` | Cache detection results. |
+| `use_mime_type` | No | bool | `false` | Has no effect: the MIME type is recorded whenever Magika reports one, beside the content label. |
+| `include_scores` | **Yes** | bool | `false` | Include confidence scores. |
 
 ## Validation
 

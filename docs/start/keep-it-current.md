@@ -140,7 +140,8 @@ Scheduled backups run without you watching, so set the guardrails once:
 
 ```bash
 cargoship budget set my-project --cost 100 --volume 500   # $100 / 500 GB
-cargoship budget status
+cargoship budget status my-project
+cargoship budget status --global                          # the org-wide ceiling
 ```
 
 Pass the same project to the scheduled job (`cargoship sync ... --project my-project`).

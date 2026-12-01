@@ -1,17 +1,17 @@
 # dvc-cargoship
 
 A [DVC](https://dvc.org) remote plugin that routes cache operations through
-[CargoShip](https://github.com/scttfrdmn/cargoship) for high-performance
-bulk S3 uploads.
+[CargoShip](https://github.com/scttfrdmn/cargoship) for bulk S3 uploads.
 
 CargoShip archives data into compressed, sharded `tar.zst` chunks and streams
-them to S3 with parallel uploads and intelligent deduplication.  When used as
-a DVC remote, large datasets push 5–8× faster than the native S3 remote and
-incremental syncs skip unchanged files entirely.
+them to S3 with parallel uploads (a small upload is stored one object per file
+instead). When used as a DVC remote, `dvc push` runs `cargoship upload`,
+batching small cache files into one upload, and `dvc pull` runs
+`cargoship restore`. No speed-up over DVC's native S3 remote has been measured.
 
 ## Requirements
 
-- Python 3.9+
+- Python 3.11+
 - DVC 3.x (`pip install dvc`)
 - CargoShip v0.47.0 or later on PATH ([download releases](https://github.com/scttfrdmn/cargoship/releases)). A push reads the new upload's ID from `cargoship upload --json`, which older versions don't have.
 - AWS credentials accessible to the CargoShip binary (env vars, `~/.aws/credentials`, or IAM role)

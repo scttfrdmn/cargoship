@@ -26,6 +26,53 @@ Flag tables below are generated from the CLI and kept in sync by a drift check.
 
 <!-- @include: ../../gen/cli/cargoship_resume_clean.md -->
 
+## The `--json` result (`upload`, `sync`)
+
+With `--json` (since v0.47.0), `upload` and `sync` print one JSON object on stdout
+when the run ends. Everything else they print, including progress, notices,
+prompts and log lines, goes to stderr, so stdout parses as one document. The
+exit code is the same as without `--json`. The
+[dvc-cargoship plugin](/guides/dvc/plugin) reads the upload ID from it.
+
+| Field | Type | Meaning |
+|-------|------|---------|
+| `upload_id` | string | The upload this run wrote. Empty when nothing was uploaded (`unchanged`, `dry_run`). |
+| `bucket` | string | The destination bucket. |
+| `prefix` | string | The prefix the upload is under, including any `writers/<id>/` segment. Empty at the bucket root. |
+| `manifest_key` | string | The key of the final manifest: `…/manifest.json.gz`, or `…/manifest.encrypted.json.gz` with `--encrypt-manifest`. Empty when nothing was uploaded. |
+| `files`, `bytes` | number | What this upload's manifest records. For `upload --incremental` and every `sync` after the first, that is the new and changed files only. For `sync --dry-run`, the changes it would upload. |
+| `chunks` | number | Chunks stored. `0` for a direct upload. |
+| `direct` | boolean | `true` when each file was stored as its own object (a [direct upload](/intro/concepts#direct-upload)) rather than packed into chunks. |
+| `storage_class` | string | The class the data was stored in. Empty with `--auto-tier`, which picks a class per chunk (per file in direct mode). |
+| `auto_tier` | boolean | `true` with `--auto-tier`; omitted otherwise. |
+| `skipped.symlinks`, `skipped.special` | number | Entries the scan left out and didn't store: symbolic links, and FIFOs, sockets and devices. |
+| `previous_upload_id` | string | The upload this one builds on, for an incremental run. Omitted otherwise. |
+| `dataset_id`, `version` | string, number | `sync` only: the dataset version written, or the current one when `unchanged`. |
+| `deleted` | number | `sync --track-deletes` only: the deletions recorded. Omitted when `0`. |
+| `unchanged` | boolean | `true` when there was nothing to upload, so no upload was made. Omitted otherwise. |
+| `dry_run` | boolean | `true` for `sync --dry-run`: nothing was uploaded. Omitted otherwise. |
+
+On failure, stdout gets an error object instead:
+
+```json
+{
+  "error": "nothing to upload: 1 symbolic link skipped, and /data/links holds no regular files. ...",
+  "exit_code": 1,
+  "upload_id": "20261201-a8b01285"
+}
+```
+
+`upload_id` is there once the run has one. An interrupted upload (`exit_code`
+`130` or `143`) can be continued with `--resume`; see
+[exit codes](/reference/exit-codes).
+
+```bash
+out=$(cargoship upload ./data s3://my-bucket/archives/ --json) || {
+  echo "upload failed: $(jq -r .error <<<"$out")" >&2; exit 1; }
+id=$(jq -r .upload_id <<<"$out")
+cargoship verify "s3://my-bucket/archives/uploads/$id" --deep
+```
+
 ## Fleet (ghostship)
 
 <!-- @include: ../../gen/cli/cargoship_ghostship.md -->

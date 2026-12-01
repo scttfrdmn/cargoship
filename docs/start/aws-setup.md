@@ -42,7 +42,9 @@ aws configure
 You usually don't need to set one, and you don't need to pass `--region` on every
 command. Every command picks its region in this order:
 
-1. the `--region`/`-r` flag;
+1. the `--region` flag (`-r` on most commands; `analyze`, `balance`,
+   `create upload`, `dashboard`, `estimate`, `fleet`, `lifecycle`, `metrics` and
+   the `dvc` commands take only `--region`);
 2. `AWS_REGION`, then `AWS_DEFAULT_REGION`, then the region of your AWS profile
    (`aws configure` sets that one);
 3. `aws.region` in your [CargoShip config file](/guides/config/files), if it sets

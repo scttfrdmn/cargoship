@@ -138,7 +138,12 @@ files are not merely skipped — they stop being reported as new work on every c
 pruned rather than walked, so a large excluded tree costs nothing per cycle.
 
 Changing `exclude_patterns` for a path that is already backed up stops those files
-being uploaded; with `track_deletes` on, the next cycle records them as deleted.
+being uploaded. If the agent runs with `ghostship run --track-deletes`, the next
+cycle also records them as deleted. Delete tracking is a flag of `ghostship run`,
+not a config key, and the `compose.yaml` that `init` writes doesn't pass it: add
+`- --track-deletes` to the service's `command:` list to turn it on. A
+`track_deletes:` key in a fleet config is accepted without error but does
+nothing (#1306).
 
 ## Provisioning a writer (`init`)
 

@@ -17,7 +17,7 @@ compressed. A file larger than a chunk is split across several (see
 [split-file records](/reference/format/split-files)). Chunk IDs are unique within
 an upload but not necessarily contiguous.
 
-**Dataset** — A chain of [versions](#version) of one source directory, made by
+<a id="dataset"></a>**Dataset** — A chain of [versions](#version) of one source directory, made by
 repeated `cargoship sync` runs (or `upload --incremental`). Each version records
 its predecessor, and restore merges the chain newest-wins. `cargoship dataset …`
 lists, diffs and prunes datasets.
@@ -105,10 +105,10 @@ S3, under `…/uploads/<upload-id>/`: the UTC date and 8 random hex digits, e.g.
 `20260721-a1b2c3d4`. You pass it, usually inside the `s3://…/uploads/<id>` URL
 that `upload` prints, to inspection and restore commands.
 
-**Version** — One upload within a [dataset](#dataset), with a 1-based ordinal.
+<a id="version"></a>**Version** — One upload within a [dataset](#dataset), with a 1-based ordinal.
 `restore --dataset-id ID` with `--version N` or `--as-of YYYY-MM-DD` selects one.
 
-**Writer** — An identity that writes into a shared bucket under its own
+<a id="writer"></a>**Writer** — An identity that writes into a shared bucket under its own
 `writers/<id>/` key segment, set with `--writer-id` (or a fleet config's
 `writer_id`). In fleet mode each writer has its own write-only IAM identity.
 

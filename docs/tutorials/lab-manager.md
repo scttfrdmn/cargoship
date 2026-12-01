@@ -123,7 +123,7 @@ cargoship cost project nih-r01     # one project's detail
 For sponsor-facing compliance output tied to a grant/award number:
 
 ```bash
-cargoship cost report --grant R01-GM123456 --agency NIH \
+cargoship cost report --budget nih-r01 --grant R01-GM123456 --agency NIH \
   --format compliance --text --output nih-r01-2026-05.txt
 ```
 
