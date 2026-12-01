@@ -19,9 +19,16 @@ CargoShip resolves credentials in the usual order:
 
 1. Environment variables — `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
    `AWS_SESSION_TOKEN`.
-2. A named profile — `AWS_PROFILE`, or `--profile` on commands that support it.
+2. A named profile — `AWS_PROFILE`, else `aws.profile` in your
+   [CargoShip config file](/guides/config/files).
 3. Shared config/credentials files — `~/.aws/credentials`, `~/.aws/config`.
 4. IAM roles — EC2 instance profiles, ECS task roles, or SSO.
+
+A few commands (`analyze`, `balance`, `access-check`, `dashboard`, the `fleet`
+commands, `ghostship init` and `ghostship scuttle`) also take `--profile NAME`.
+On every other command, the global `--profile` flag is unrelated: it switches on
+CPU and memory profiling and takes no value. Use `AWS_PROFILE` to pick a profile
+there.
 
 The quickest way to get set up locally:
 
@@ -32,7 +39,8 @@ aws configure
 
 ## Region
 
-You usually don't need to set one. Every command picks its region in this order:
+You usually don't need to set one, and you don't need to pass `--region` on every
+command. Every command picks its region in this order:
 
 1. the `--region`/`-r` flag;
 2. `AWS_REGION`, then `AWS_DEFAULT_REGION`, then the region of your AWS profile
@@ -52,6 +60,14 @@ export AWS_REGION=us-west-2
 ```
 
 Commands that name no bucket (`estimate`, `metrics`, `cost`) use steps 1, 2, 3 and 5.
+
+::: info Before v0.46.0
+Each command had its own `--region` default (us-west-2 for some, us-east-1 for
+others), and that default hid `AWS_REGION` and your profile's region. If an old
+script passes `--region` everywhere to work around that, it still works, but it's
+no longer needed.
+:::
+
 
 ## Minimal IAM policy
 
@@ -116,11 +132,17 @@ upload-only roles.
 ## Verify access
 
 ```bash
-aws s3 ls s3://my-bucket/          # can you see the bucket?
-cargoship config --validate-detailed   # checks creds + bucket access
+aws s3 ls s3://my-bucket/                        # can you see the bucket?
+cargoship config --validate-detailed             # do your AWS credentials work?
+cargoship access-check s3://my-bucket/archives   # is the bucket publicly exposed?
 ```
+
+`config --validate-detailed` tests your credentials. `access-check` is a read-only
+report on the bucket's public-access settings, policy, ACLs and default KMS key; it
+changes nothing.
+
 
 ## Next
 
 - [Your first upload](/start/first-upload)
-- [Config files & precedence](/guides/config/files) — persist region, bucket, and defaults.
+- [Config files & precedence](/guides/config/files) — persist your region, profile, storage class and KMS key.

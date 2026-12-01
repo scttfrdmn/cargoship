@@ -27,7 +27,22 @@ cargoship sync ./my-data s3://my-bucket/archives
 The first run has nothing to compare against, so it uploads everything (a *full*
 sync). Every run after that is *incremental* — it reads the last manifest, computes a
 delta, and skips unchanged files. Each sync writes a new manifest that chains to the
-previous one, so your history stays restorable version by version.
+previous one, so your history stays restorable version by version. If you already
+uploaded this directory to this prefix with `cargoship upload`, the first sync builds
+on that upload instead of starting over.
+
+A file counts as changed when its size or modification time differs from the last
+version. Contents aren't hashed, so an edit that keeps both is missed; `--force`
+re-uploads everything.
+
+::: warning The previous version is found by absolute path
+`sync` looks for the newest manifest under the prefix whose recorded source is the
+same **absolute** path as this run's (a relative path is resolved first). Sync the
+same data from a different path, such as a moved directory or a different mount
+point, and it finds nothing, so it uploads everything as a new dataset. Use the same
+absolute path in every scheduled run. If a previous manifest exists but can't be
+read, `sync` fails and uploads nothing.
+:::
 
 Look before you leap:
 
@@ -45,13 +60,24 @@ Useful flags:
 | ~~`--checksum`~~ | **Not implemented; rejected with an error** ([#678](https://github.com/scttfrdmn/cargoship/issues/678)). Detection is size+mtime only — use `--force` to re-baseline a tree whose timestamps you do not trust. |
 | `--track-deletes` | Record files deleted locally, so restores reflect removals (opt-in; default is additive). |
 | `--force` | Ignore the previous manifest and do a full sync. |
+| `--project ID` | Count the sync against a [budget](/guides/cost/budgets). |
+| `--kms-key-id KEY` | Store data and manifests with SSE-KMS under your key; add `--encrypt-manifest` to encrypt the manifests too. |
 | `-q, --quiet` | Minimal output, for cron and scripts. |
 
-Restoring works exactly as in the previous step, and understands the version chain: with
-`--dataset-id <id>` you can add `--version N` or `--as-of YYYY-MM-DD` to restore an
-older state. `--as-of` names a day in your local time zone and includes every version
-made on it. See [Incremental sync](/guides/sync) and
-[dataset versioning](/guides/inspecting).
+Restoring works exactly as in the previous step, and understands the version chain.
+Restoring the URL of any version restores the whole dataset as of that version, not
+just the files that sync uploaded. To pick a version by number or date, name the
+dataset instead:
+
+```bash
+cargoship dataset list s3://my-bucket/archives          # dataset IDs and version counts
+cargoship restore s3://my-bucket/archives ./restored-v3 --all \
+  --dataset-id 20260721-a1b2c3d4 --version 3
+```
+
+`--as-of YYYY-MM-DD` instead of `--version` restores the newest version made on or
+before that day, in your local time zone. See [Incremental sync](/guides/sync) and
+[dataset versioning](/guides/inspecting#datasets-and-versions).
 
 ## Put it on a schedule
 
@@ -65,9 +91,18 @@ at 02:00:
 0 2 * * * /usr/local/bin/cargoship sync /home/me/my-data s3://my-bucket/archives --quiet >> /var/log/cargoship.log 2>&1
 ```
 
-Use an absolute binary path and make sure the AWS credentials the cron user sees are
-the ones you configured in [AWS setup](/start/aws-setup) (cron has a minimal
-environment — `AWS_PROFILE`/`AWS_REGION` may need setting in the crontab).
+Use an absolute binary path and an absolute source path, and make sure the AWS
+credentials the cron user sees are the ones you configured in
+[AWS setup](/start/aws-setup) (cron has a minimal environment — `AWS_PROFILE` may
+need setting in the crontab). A failed sync writes no version and exits non-zero, so
+alert on the exit code. There's nothing to resume after a failed sync: the next run
+compares against the last good version and uploads what's still missing.
+
+::: tip Scheduling `upload` instead?
+`sync` is the command for schedules. If a script re-runs `cargoship upload` after an
+interruption, add `--resume`: without a terminal to ask, `upload` doesn't resume on
+its own, and starts a new upload instead.
+:::
 
 macOS launchd and systemd timers work equally well; there's nothing CargoShip-specific
 about them.
@@ -84,12 +119,15 @@ cargoship ghostship run ./my-data s3://my-bucket/archives \
   --writer-id my-box --interval 1h
 ```
 
-Each agent is isolated to its own `writers/<id>/` prefix, can be given a
-**write-only, delete-free** identity (it cannot read back, decrypt, or delete),
-reports a heartbeat you read with `cargoship fleet status`, and can pull a **signed**
-config from S3 instead of a local file. See the
-[fleet tutorial](/enterprise/fleet-tutorial) for the full walkthrough, or
-[ghost-ship](/enterprise/ghost-ship) for the reference.
+Each agent writes only under its own `writers/<id>/` prefix (here
+`s3://my-bucket/archives/writers/my-box/`), reports a heartbeat you read with
+`cargoship fleet status s3://my-bucket/archives`, and can pull a **signed** config
+from S3 instead of a local file. It can run as a **delete-free** identity that can't
+list or read other writers' data. That identity can still overwrite objects in its
+own prefix, so turn on S3 Versioning and Object Lock if its history must be
+tamper-proof (`cargoship fleet lock-status` checks). Agents encrypt with
+`--kms-key-id` like `sync`. See the [fleet tutorial](/enterprise/fleet-tutorial) for
+the full walkthrough, or the [ghostship reference](/enterprise/ghost-ship).
 
 ::: tip Which do I want?
 One machine you administer → **cron + `sync`**. Several machines backing themselves up
@@ -106,10 +144,13 @@ cargoship budget status
 ```
 
 Pass the same project to the scheduled job (`cargoship sync ... --project my-project`).
-CargoShip refuses a cycle that would exceed a configured quota *before* moving bytes,
-records what each cycle stored, and can alert you through email/Slack/webhook/CloudWatch
-(`cargoship alerts configure`). A ghostship writer's budget is its writer id. See
-[Budgets & quotas](/guides/cost/budgets).
+`upload`, `sync`, `resume` and `ghostship run` refuse a run that would exceed a
+configured quota *before* moving bytes, and record what each run stored. A global
+ceiling (`budget set --global`) applies to every run, with or without `--project`. A
+ghostship writer's budget is its writer id. "Spend" here is CargoShip's estimate at
+list prices, not your AWS bill. Alerts can reach you by email, Slack, webhook or
+CloudWatch (`cargoship alerts configure`). See [Budgets & quotas](/guides/cost/budgets).
+
 
 ## Next
 

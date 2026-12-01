@@ -26,7 +26,7 @@ const LATEST_RELEASE =
 // One global sidebar (keyed on '/') applied to every page, so the whole site
 // reads as a single progressive-disclosure path: Introduction → Get Started →
 // Tutorials → Core Workflows → Cost & Budget → Features → DVC → Configuration →
-// Reference → Format Spec → Distributed → Project. This is deliberate — a single
+// Reference → Format Spec → Fleet mode → Project. This is deliberate — a single
 // mental model rather than a different sidebar per section. The `llms.txt`
 // generator (buildEnd, below) walks this exact structure so the manifest can't
 // drift from the nav.
@@ -46,9 +46,9 @@ const sidebar = {
       text: 'Get Started',
       collapsed: false,
       items: [
-        { text: 'Quick Start', link: '/start/quickstart' },
+        { text: 'Quick Start (one page)', link: '/start/quickstart' },
         { text: 'Install', link: '/start/install' },
-        { text: 'AWS setup & credentials', link: '/start/aws-setup' },
+        { text: 'AWS setup, credentials & region', link: '/start/aws-setup' },
         { text: 'Your first upload', link: '/start/first-upload' },
         { text: 'Verify & restore it', link: '/start/verify-and-restore' },
         { text: 'Keep it current', link: '/start/keep-it-current' },
@@ -82,6 +82,7 @@ const sidebar = {
         { text: 'Restoring files (incl. Glacier)', link: '/guides/restoring' },
         { text: 'Browsing archives (TUI/shell)', link: '/guides/browsing' },
         { text: 'Resuming interrupted uploads', link: '/guides/resuming' },
+        { text: 'Running in production', link: '/enterprise/deployment' },
       ],
     },
     {
@@ -103,13 +104,13 @@ const sidebar = {
         { text: 'Compression & content-aware', link: '/guides/features/compression' },
         { text: 'Magika AI file detection', link: '/guides/features/magika' },
         { text: 'Multi-prefix sharding', link: '/guides/features/sharding' },
-        { text: 'Multi-region (LB & failover)', link: '/guides/features/multi-region' },
-        { text: 'Encryption (KMS & GPG)', link: '/guides/features/encryption' },
+        { text: 'Encryption (KMS)', link: '/guides/features/encryption' },
         { text: 'Tier-aware storage', link: '/guides/features/tiering' },
         { text: 'Performance tuning', link: '/guides/features/optimization' },
         { text: 'Running on EC2', link: '/guides/features/ec2' },
         { text: 'Observability & tracing', link: '/guides/features/observability' },
         { text: 'Benchmarking', link: '/guides/features/benchmarking' },
+        { text: 'Multi-region (experimental library)', link: '/guides/features/multi-region' },
       ],
     },
     {
@@ -163,20 +164,19 @@ const sidebar = {
         { text: 'Format spec overview', link: '/reference/format/' },
         { text: 'Archive layout & shard keys', link: '/reference/format/archive-layout' },
         { text: 'Compression levels', link: '/reference/format/compression' },
-        { text: 'Manifest schema (v2.0)', link: '/reference/format/manifest' },
+        { text: 'Manifest schema (v2.2)', link: '/reference/format/manifest' },
         { text: 'Encryption metadata', link: '/reference/format/encryption' },
         { text: 'Split-file PAX records', link: '/reference/format/split-files' },
         { text: 'Reading archives (Go library)', link: '/reference/format/library-api' },
       ],
     },
     {
-      text: 'Distributed / Enterprise',
+      text: 'Fleet mode (ghostship)',
       collapsed: true,
       items: [
         { text: 'Overview', link: '/enterprise/' },
-        { text: 'ghost-ship', link: '/enterprise/ghost-ship' },
+        { text: 'ghostship reference', link: '/enterprise/ghost-ship' },
         { text: 'Fleet tutorial (end-to-end)', link: '/enterprise/fleet-tutorial' },
-        { text: 'Deployment guide', link: '/enterprise/deployment' },
         { text: 'QNAP / NAS deployment', link: '/enterprise/qnap' },
       ],
     },
@@ -189,7 +189,7 @@ const sidebar = {
         { text: 'Beta tester brief', link: '/project/beta-testing' },
         { text: 'NAS hardware test runbook', link: '/project/nas-hardware-testing' },
         { text: 'Capability verification', link: '/project/verification' },
-        { text: 'Roadmap (removed & deferred)', link: '/project/roadmap' },
+        { text: 'Removed & deferred capabilities', link: '/project/roadmap' },
         { text: 'Security model', link: '/project/security' },
         { text: 'Integrity model', link: '/project/integrity' },
         { text: 'Verification reports', link: '/project/verification-reports' },
@@ -254,7 +254,8 @@ export default defineConfig({
 
   // The vendored cobra fragments are @included by the reference command pages —
   // don't build them as standalone routes.
-  srcExclude: ['gen/**'],
+  // project/ideas/ holds design notes that are in no nav and aren't user docs.
+  srcExclude: ['gen/**', 'project/ideas/**'],
 
   head: [
     ['link', { rel: 'preconnect', href: 'https://fonts.googleapis.com' }],

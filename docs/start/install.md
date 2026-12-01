@@ -93,17 +93,15 @@ attaches a `com.apple.quarantine` attribute to anything a browser downloads.
 Gatekeeper's response to a quarantined, un-notarized binary is not a warning dialog —
 it **SIGKILLs the process**, which surfaces as a bare `zsh: killed` or `Killed: 9` with
 no explanation. If `cargoship` appears to do nothing at all on an older release, that is
-what happened. Either upgrade, or clear the attribute yourself:
+what happened:
 
 ```bash
 xattr -p com.apple.quarantine /usr/local/bin/cargoship   # prints a value if quarantined
-xattr -d com.apple.quarantine /usr/local/bin/cargoship   # remove it
 ```
 
-**Verify the download before stripping quarantine** (next section). Removing that
-attribute is exactly what you would do to run a tampered binary too, so do it only after
-the cosign and checksum verification has passed — that check, not Gatekeeper, is what
-establishes the binary came from this project's release workflow.
+The fix is to upgrade to a notarized release (v0.40.0 or later). Don't strip the
+quarantine attribute to make an old binary run: that is also exactly how a tampered
+binary would get past Gatekeeper, and CargoShip handles your AWS credentials.
 
 `go install` avoids this on any version, because you compile the binary yourself. Homebrew
 installs CargoShip as a cask from v0.40.0 on, and a cask *does* quarantine what it
@@ -145,15 +143,34 @@ cosign verify-blob \
 
 ## Docker
 
-Run CargoShip in a container without installing anything locally. Mount your data
-and your AWS credentials:
+Every release publishes a multi-arch image (`linux/amd64`, `linux/arm64`) to the
+GitHub Container Registry as `ghcr.io/scttfrdmn/cargoship`, tagged `latest` and with
+each release's version (without the `v`). Its entrypoint is `cargoship`, and it runs
+as a non-root user, uid 65532, whose home is `/home/cargoship`.
+
+Mount your data read-only and pass AWS credentials in the environment:
 
 ```bash
 docker run --rm \
-  -v $(pwd):/data \
-  -v ~/.aws:/root/.aws \
-  scttfrdmn/cargoship:latest upload /data s3://my-bucket/archives/
+  -v "$PWD":/data:ro \
+  -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_REGION \
+  ghcr.io/scttfrdmn/cargoship:latest upload /data s3://my-bucket/archives/
 ```
+
+Pin a release tag instead of `latest` for repeatable runs. Two things to know:
+
+- **The files must be readable by uid 65532**, or the upload fails on the first file
+  it can't open. If they aren't, run the container as yourself with
+  `--user "$(id -u):$(id -g)" -e HOME=/tmp`. `HOME` has to move too, because the
+  image's home directory belongs to uid 65532 and CargoShip writes its state files
+  there.
+- **To use `~/.aws` instead of environment variables**, mount it at
+  `/home/cargoship/.aws:ro`, not `/root/.aws`. A credentials file is usually mode
+  `0600` and owned by you, so uid 65532 can't read it; give the container a copy it
+  can read, or use the environment variables above.
+
+For unattended backup agents built on this image, use `cargoship ghostship init`,
+which writes a ready-made compose file; see the [fleet tutorial](/enterprise/fleet-tutorial).
 
 ## Verify
 

@@ -10,7 +10,7 @@
 [![GitHub Release](https://img.shields.io/github/v/release/scttfrdmn/cargoship?include_prereleases)](https://github.com/scttfrdmn/cargoship/releases)
 [![Go Report Card](https://goreportcard.com/badge/github.com/scttfrdmn/cargoship)](https://goreportcard.com/report/github.com/scttfrdmn/cargoship)
 [![codecov](https://codecov.io/gh/scttfrdmn/cargoship/branch/main/graph/badge.svg)](https://codecov.io/gh/scttfrdmn/cargoship)
-[![Security](https://img.shields.io/badge/security-gosec-brightgreen)](https://github.com/securecodewarrior/gosec)
+[![Security](https://github.com/scttfrdmn/cargoship/actions/workflows/security.yml/badge.svg)](https://github.com/scttfrdmn/cargoship/actions/workflows/security.yml)
 [![Build Status](https://github.com/scttfrdmn/cargoship/actions/workflows/test.yml/badge.svg)](https://github.com/scttfrdmn/cargoship/actions)
 [![GitHub Issues](https://img.shields.io/github/issues/scttfrdmn/cargoship)](https://github.com/scttfrdmn/cargoship/issues)
 [![GitHub Pull Requests](https://img.shields.io/github/issues-pr/scttfrdmn/cargoship)](https://github.com/scttfrdmn/cargoship/pulls)
@@ -22,19 +22,22 @@ directly to S3, for research and technical datasets with many files, where
 ordinary copy tools create excessive S3 requests, give weak recovery guarantees,
 or make storage costs hard to predict.
 
-That goal is an explicit aim, not a blanket claim: where it has been *measured*
-against `aws s3 cp` / `s5cmd` / `rclone` is recorded honestly in the
-[capability matrix](https://cargoship.app/project/verification) and
-[benchmarks](https://cargoship.app/reference/benchmarks) — today, fastest and
-cheapest on many-small-file workloads, competitive on few-large.
+That goal is an aim, not a blanket claim. Where it has been *measured* against
+`s5cmd` and `rclone` is recorded in the
+[capability matrix](https://cargoship.app/project/verification) and the
+[benchmarks](https://cargoship.app/reference/benchmarks). On a many-small-file
+corpus (5,000 files, 9.9 MB, one run) CargoShip was the fastest tool tested and
+made about 700× fewer S3 requests than `s5cmd`. **On a few large files, `s5cmd`
+is faster.** If your data is a handful of big files, CargoShip's value is the
+manifest, verification and cost tracking, not speed.
 
 ## Why not plain `aws s3 cp` or `rclone`?
 
 Those tools copy files one-to-one, which turns a million-file dataset into a
 million S3 requests with no packaging, manifest, or cost model. CargoShip packs
-files into compressed archives, shards uploads across S3 prefixes for
-throughput, records a verifiable manifest, and can estimate cost before you
-commit. See the [feature comparison](https://cargoship.app/reference/comparison)
+files into compressed archives, spreads the upload across S3 prefixes for
+concurrency, records a manifest you can verify against, and can estimate cost
+before you commit. See the [feature comparison](https://cargoship.app/reference/comparison)
 for a side-by-side breakdown.
 
 ## Installation
@@ -64,29 +67,37 @@ for more options.
 A complete round trip: estimate, upload, inspect, verify, and restore a single file.
 
 ```bash
-# 1. Estimate cost before uploading
-cargoship estimate /data/project-2024 --storage-class deep-archive
+# 1. Estimate storage cost before uploading (prices the uncompressed size)
+cargoship estimate /data/project-2024 --storage-class DEEP_ARCHIVE
 
-# 2. Upload a directory to S3 (canonical command)
+# 2. Upload a directory to S3
 cargoship upload /data/project-2024 s3://my-bucket/project-2024 \
   --storage-class INTELLIGENT_TIERING
 
-# 🚢 Uploading: 1234 files | 5.67 GB | 89 chunks | 123.4 MB/s | 1m30s elapsed
-# ✅ Upload Complete!  Upload ID: 20260721-123456-abcd1234
+# ✅ Upload complete!
+# ...
+# 💡 Next steps:
+#    • Verify upload:     cargoship verify s3://my-bucket/project-2024/uploads/20260721-a1b2c3d4
 
-# Steps 3–5 address the upload by its ID (printed above), as
+# Steps 3–5 address the upload by the URL that upload prints:
 #   s3://<bucket>/<prefix>/uploads/<upload-id>
 
 # 3. Inspect what was uploaded, straight from the manifest (no download)
-cargoship info s3://my-bucket/project-2024/uploads/20260721-123456-abcd1234
+cargoship info s3://my-bucket/project-2024/uploads/20260721-a1b2c3d4
 
-# 4. Verify the archive against its manifest checksums
-cargoship verify s3://my-bucket/project-2024/uploads/20260721-123456-abcd1234
+# 4. Prove the data is intact: download it and re-hash it against the manifest
+cargoship verify --deep s3://my-bucket/project-2024/uploads/20260721-a1b2c3d4
 
 # 5. Restore a single file (OUTPUT_DIR is positional) without pulling the whole archive
-cargoship restore s3://my-bucket/project-2024/uploads/20260721-123456-abcd1234 ./restored/ \
+cargoship restore s3://my-bucket/project-2024/uploads/20260721-a1b2c3d4 ./restored/ \
   --file results/summary.csv
 ```
+
+Plain `cargoship verify`, without `--deep`, checks only that the manifest is
+consistent; it reads none of the stored data. Upload IDs have the form
+`YYYYMMDD-` plus 8 hex digits. The region comes from `--region`, then
+`AWS_REGION` or your profile, then the bucket itself, so you rarely need to pass
+it.
 
 See the [quick start](https://cargoship.app/start/quickstart) for a guided
 walkthrough and the [command reference](https://cargoship.app/reference/) for
@@ -105,15 +116,19 @@ cargoship upload /data/project-2024 s3://my-bucket/project-2024 --shard-count 16
 | `cargoship estimate` | Model storage cost before uploading |
 | `cargoship upload` | Pack, compress, and stream a directory to S3 |
 | `cargoship info` | Inspect an archive from its manifest, no download |
-| `cargoship verify` | Check archive contents against manifest checksums |
-| `cargoship restore` | Restore all or selected files from an archive |
+| `cargoship verify` | Check the manifest; `--deep` downloads and re-hashes the data |
+| `cargoship restore` | Restore all (`--all`) or selected files from an upload |
 | `cargoship budget` | Set and monitor per-project cost and volume budgets |
 | `cargoship lifecycle` | Manage S3 lifecycle policies for stored archives |
 
 ## Key differentiators
 
-- **Zero-disk streaming pipeline** — files stream from disk through compression
-  to S3 with no local staging; memory stays bounded to `chunk_size × workers`.
+- **Streaming pipeline** — files stream from disk through compression to S3. No
+  staging copy of your data is written to local disk (CargoShip keeps only small
+  state files, such as resume state and the cost ledger, under `~/.cargoship/`),
+  and memory stays bounded to about `chunk_size × workers`. A small upload (up to
+  1,000 files, under 500 MB, averaging under 5 MB a file) skips packing and stores
+  each file as its own object instead.
 - **Multi-prefix sharding** — chunks are distributed across S3 prefixes, each
   with its own upload workers, so the shard count sets upload concurrency. CargoShip automatically
   selects between 4 and 32 shards when `--shard-count` is 0 (the default); if
@@ -122,9 +137,10 @@ cargoship upload /data/project-2024 s3://my-bucket/project-2024 --shard-count 16
 - **Content-aware compression** — zstd compresses text and code well and skips
   already-compressed data. See [compression](https://cargoship.app/guides/features/compression).
 - **Cost and budget controls** — estimate spend before uploading and enforce
-  per-project cost and volume budgets. See [budgets](https://cargoship.app/guides/cost/budgets).
-- **Open, portable format** — archives are `tar.zst` with a JSON manifest, both
-  readable with standard tools. See the [format spec](https://cargoship.app/reference/format/).
+  per-project cost and volume budgets on `upload`, `sync` and fleet agents. See
+  [budgets](https://cargoship.app/guides/cost/budgets).
+- **Open, portable format** — archives are `tar.zst` (or plain `.tar`) objects
+  with a gzipped JSON manifest. See the [format spec](https://cargoship.app/reference/format/).
 
 CargoShip suits research data, analytics output, long-term backup and
 compliance retention, and cold-tier data-lake migration — anywhere a large file
@@ -132,12 +148,18 @@ count and predictable cost matter more than one-to-one file copies.
 
 ## Safety and portability
 
-CargoShip never modifies source files; it only reads them. Archives use the
-open `tar.zst` format alongside a plain JSON manifest, so your data stays
-recoverable with standard tools (`tar`, `zstd`, `jq`) even without CargoShip
-installed. The manifest records per-file checksums, letting `cargoship verify`
-confirm integrity after upload and letting `cargoship restore` pull a single
-file without downloading the whole archive. The
+CargoShip only reads your source files. The one exception is
+`upload --generate-dvc-files`, which writes `.dvc` files into the source
+directory unless you pass `--dvc-output-dir`.
+
+Archives use the open `tar.zst` format alongside a JSON manifest, so your data
+stays recoverable with standard tools even without CargoShip installed: `gunzip`
+the manifest, read it with `jq`, then unpack the chunks with `tar` and `zstd`.
+A small upload's files are stored as plain objects, a file split across chunks
+has to be concatenated, and an encrypted manifest needs its KMS key. By default
+the manifest records a SHA-256 for every chunk and file, so
+`cargoship verify --deep` can prove the stored bytes are intact and
+`cargoship restore` checks each file as it writes it. The
 [format spec](https://cargoship.app/reference/format/) documents the layout in
 full.
 
@@ -177,10 +199,11 @@ Full documentation lives at **[cargoship.app](https://cargoship.app)**.
 
 ## Project status and license
 
-CargoShip is at **v0.46.0** and is a community-maintained v0.x project — the CLI
-and archive format are usable in production, with compatibility caveats tracked
-on the [maturity page](https://cargoship.app/project/maturity). To report a
-security issue, see [SECURITY.md](SECURITY.md).
+CargoShip is at **v0.46.0**, a community-maintained v0.x beta. The archive format
+is stable, and archives stay readable when you upgrade; CLI behaviour can still
+change between minor releases. Compatibility caveats are tracked on the
+[maturity page](https://cargoship.app/project/maturity). To report a security
+issue, see [SECURITY.md](SECURITY.md).
 
 Licensed under the Apache License 2.0; see [LICENSE](LICENSE). Originally
 inspired by Duke University's [SuitcaseCTL](https://gitlab.oit.duke.edu/devil-ops/suitcasectl)
