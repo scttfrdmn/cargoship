@@ -9,11 +9,11 @@ description: "Autonomous archival agent running on astrapi NAS for CargoShip"
 # S3 Configuration
 s3_config:
   bucket: "cargoship-autonomous-archive"
-  region: "us-west-2"
+  # No region key: the region comes from AWS_REGION / AWS_DEFAULT_REGION
+  # (`cargoship ghostship run` also takes --region, else uses the bucket's own region).
   concurrency: 10
   multipart_threshold: 104857600  # 100MB
   multipart_chunk_size: 16777216  # 16MB
-  timeout: 300                    # 5 minutes
 
 # S3 Optimization Configuration
 optimization_config:
@@ -22,8 +22,7 @@ optimization_config:
   predictive_mode: true
   max_connections: 20
   buffer_size: 2097152  # 2MB
-  chunk_size_mb: 16
-  network_optimization: true
+  # Part size is s3_config.multipart_chunk_size, above.
 
 # Watch Paths - directories to monitor for archival
 watch_paths:
@@ -44,7 +43,7 @@ watch_paths:
   - path: "/volume1/Public/Projects/Completed"
     include_patterns: ["*.zip", "*.tar.gz", "*.7z"]
     exclude_patterns: ["temp*", "backup*"]
-    min_age: "7d"          # Archive completed projects after 7 days
+    min_age: "168h"        # Archive completed projects after 7 days (Go durations have no "d")
     storage_class: "DEEP_ARCHIVE"
     recursive: true
 
@@ -97,7 +96,7 @@ archival_rules:
     path_pattern: "/volume1/Public/Projects/Completed/**"
     file_pattern: "*"
     min_size: 1048576     # Minimum 1MB
-    min_age: "7d"
+    min_age: "168h"
     storage_class: "DEEP_ARCHIVE"
     compression: "gzip"
     encryption: true

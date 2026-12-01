@@ -9,11 +9,11 @@ description: "Production ghost ship running on Synology NAS with Container Manag
 # S3 Configuration - Real AWS S3
 s3_config:
   bucket: "cargoship-qnap-production"
-  region: "us-west-2"
+  # No region key: the region comes from AWS_REGION / AWS_DEFAULT_REGION
+  # (`cargoship ghostship run` also takes --region, else uses the bucket's own region).
   concurrency: 15                 # Higher for production
   multipart_threshold: 104857600  # 100MB
   multipart_chunk_size: 16777216  # 16MB
-  timeout: 600                    # 10 minutes for large files
 
 # S3 Optimization Configuration - Tuned for Synology networking
 optimization_config:
@@ -22,8 +22,7 @@ optimization_config:
   predictive_mode: true
   max_connections: 25             # Higher for production bandwidth
   buffer_size: 4194304            # 4MB buffer
-  chunk_size_mb: 32               # Larger chunks for high bandwidth
-  network_optimization: true
+  # Part size is s3_config.multipart_chunk_size, above.
 
 # Watch Paths - Synology directories using volume paths
 watch_paths:
