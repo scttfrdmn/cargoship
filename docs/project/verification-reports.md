@@ -12,7 +12,7 @@ published as a dated report attached to the release.
 The lane runs alongside publishing rather than before it, and its report
 attaches to the release a few minutes after the release appears. A failure is
 recorded, not blocking: the release stays published with its failed report, as
-v0.43.0 and v0.44.0 did, and the next patch carries the fix.
+v0.43.0, v0.44.0 and v0.47.0 did, and the next patch carries the fix.
 
 ## What each report contains
 
@@ -41,6 +41,7 @@ release assets to find the evidence.
 
 | Version | Date | Files | Bytes | Paths | Suites | Result | Report |
 |---------|------|-------|-------|-------|--------|--------|--------|
+| v0.47.1 | 2026-12-01 | — | — | — | — | ⏳ Run in progress | — |
 | v0.47.0 | 2026-12-01 | 20 | 61.01 MB | direct, chunked | 52 / 1 | ❌ Failed ([#1371](https://github.com/scttfrdmn/cargoship/issues/1371)) | [`v0.47.0-2026-12-01.md`](https://github.com/scttfrdmn/cargoship/releases/download/v0.47.0/v0.47.0-2026-12-01.md) |
 | v0.46.0 | 2026-12-01 | 20 | 61.01 MB | direct, chunked | 53 / 0 | ✅ Passed | [`v0.46.0-2026-12-01.md`](https://github.com/scttfrdmn/cargoship/releases/download/v0.46.0/v0.46.0-2026-12-01.md) |
 | v0.45.0 | 2026-11-30 | 20 | 61.01 MB | direct, chunked | 53 / 0 | ✅ Passed | [`v0.45.0-2026-11-30.md`](https://github.com/scttfrdmn/cargoship/releases/download/v0.45.0/v0.45.0-2026-11-30.md) |
@@ -112,7 +113,9 @@ followed. v0.43.0 failed because four tests that need the local emulator also ra
 against real AWS (#965). Its corpus still round-tripped byte-identical, and v0.43.1
 ships the test fix with a passing report. v0.44.0 failed the same way: four new
 chunk-tag tests read object tags, which the CI role is not granted (#1136). Its
-corpus also round-tripped byte-identical, and v0.44.1 ships the test fix.
+corpus also round-tripped byte-identical, and v0.44.1 ships the test fix. v0.47.0 failed on a test that
+assumed path-style S3 URLs, which only the emulator uses (#1371). Its corpus also
+round-tripped byte-identical, and v0.47.1 ships the test fix.
 
 The corpus is fixed, so the file and byte counts are expected to be identical
 across releases — what each row attests is that *that build* preserved them. A

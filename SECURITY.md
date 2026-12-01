@@ -62,7 +62,7 @@ workflow*.
 SBOMs alike.
 
 ```bash
-TAG=v0.47.0
+TAG=v0.47.1
 gh release download "$TAG" --repo scttfrdmn/cargoship \
   --pattern 'checksums.txt' --pattern 'checksums.txt.sigstore.json' \
   --pattern 'cargoship_*'

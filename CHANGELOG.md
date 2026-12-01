@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.47.1] - 2026-12-01
+
+Identical code to v0.47.0, released so that the current version carries a passing real-AWS
+verification report.
+
+### Fixed
+- **The real-AWS verification run no longer fails on a test's URL-style assumption** (#1371,
+  #1372). v0.47.0's run failed: 52 of 53 suites passed, and the 20-file corpus round-tripped
+  byte-identical. `TestUpload_InterruptKeepsResumeState` read the stored chunk's key from the
+  request path as if every request were path-style (`/bucket/key`), as the emulator's are. Real S3
+  is virtual-hosted (`/key`), so the test looked up the key with a leading `/` and missed it. **No
+  product code changed**: on real S3 the interrupted upload kept its chunk, and `--resume` skipped
+  it and completed. The failed report stays attached to the v0.47.0 release, and its row in the
+  verification table is kept.
+
 ## [0.47.0] - 2026-12-01
 
 The fourth milestone of the audit-2 remediation (#968): the docs overhaul (#969), and the defects
