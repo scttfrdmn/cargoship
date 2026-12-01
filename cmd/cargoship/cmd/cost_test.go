@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -629,5 +630,84 @@ func TestRunCostHistory_RendersRecords(t *testing.T) {
 	s := out.String()
 	if !strings.Contains(s, "abc123") || !strings.Contains(s, "ratio=0.400") {
 		t.Errorf("expected record details in output, got: %q", s)
+	}
+}
+
+// TestCostReportAndProject_DefaultPeriods pins #1297: `cost report` and `cost
+// project` bound --period to one shared variable, so project's default "all"
+// overwrote report's default "month" and a bare `cost report` failed with
+// "unsupported period: all".
+func TestCostReportAndProject_DefaultPeriods(t *testing.T) {
+	run := func(args ...string) (string, error) {
+		t.Helper()
+		var err error
+		out := captureStdout(t, func() {
+			c := NewCostCmd()
+			c.SetOut(io.Discard)
+			c.SetErr(io.Discard)
+			c.SetArgs(args)
+			err = c.Execute()
+		})
+		return out, err
+	}
+
+	out, err := run("report")
+	if err != nil {
+		t.Fatalf("cost report with no flags: %v", err)
+	}
+	if !strings.Contains(out, "Cost Report\033[0m - month") {
+		t.Errorf("cost report should default to the month period, got: %q", out)
+	}
+
+	out, err = run("report", "--json")
+	if err != nil {
+		t.Fatalf("cost report --json with no period: %v", err)
+	}
+	if !strings.Contains(out, `"period": "month"`) {
+		t.Errorf("cost report --json should report the month period, got: %q", out)
+	}
+
+	c := NewCostCmd()
+	for sub, want := range map[string]string{"report": "month", "project": "all"} {
+		found, _, err := c.Find([]string{sub})
+		if err != nil {
+			t.Fatalf("find %s: %v", sub, err)
+		}
+		if got := found.Flags().Lookup("period").DefValue; got != want {
+			t.Errorf("cost %s --period default = %q, want %q", sub, got, want)
+		}
+	}
+}
+
+// TestBudgetStoreFlag_NotShared is the other #1297 shared flag global: `budget
+// --store` and `cost budget --store` both wrote one package-level variable, so
+// a value parsed by one command leaked into every later cost-manager load in
+// the process, including the upload and sync gates, which have no --store.
+func TestBudgetStoreFlag_NotShared(t *testing.T) {
+	t.Setenv("CARGOSHIP_BUDGET_STORE", t.TempDir()+"/budgets.json")
+	const badStore = "s3://" // rejected before any network call: missing bucket
+
+	for _, args := range [][]string{
+		{"budget", "--store", badStore, "list"},
+		{"cost", "budget", "--store", badStore, "list"},
+	} {
+		var c *cobra.Command
+		if args[0] == "budget" {
+			c = NewBudgetCmd()
+		} else {
+			c = NewCostCmd()
+		}
+		c.SetOut(io.Discard)
+		c.SetErr(io.Discard)
+		c.SetArgs(args[1:])
+		var err error
+		captureStdout(t, func() { err = c.Execute() })
+		if err == nil || !strings.Contains(err.Error(), "missing bucket") {
+			t.Fatalf("%v: --store %q should reach the store resolver, got err=%v", args, badStore, err)
+		}
+	}
+
+	if _, err := loadCostManager(t.Context()); err != nil {
+		t.Errorf("a later default cost-manager load inherited an earlier --store: %v", err)
 	}
 }

@@ -665,7 +665,7 @@ type completedCost struct {
 
 // budgetStoreExists reports whether there is a budget store to record into.
 func budgetStoreExists() bool {
-	return cost.StoreExists(budgetStoreSpec(cargoconfig.DefaultAWSConfig()))
+	return cost.StoreExists(budgetStoreSpec("", cargoconfig.DefaultAWSConfig()))
 }
 
 // recordCompletedCost records c against its project and the global ceiling
