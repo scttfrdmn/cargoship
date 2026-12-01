@@ -227,7 +227,8 @@ func (c *Calculator) calculateTransferCost(ctx context.Context, sizeGB float64) 
 	return chargeableGB * 0.09 // $0.09/GB for data transfer out
 }
 
-// calculateRequestCost calculates PUT request costs
+// calculateRequestCost calculates PUT request costs. Both the live
+// PriceData.RequestPrice and the fallback table are USD per 1,000 requests.
 func (c *Calculator) calculateRequestCost(ctx context.Context, numRequests int, storageClass config.StorageClass) float64 {
 	// Use real-time pricing if available
 	if c.pricingService != nil {

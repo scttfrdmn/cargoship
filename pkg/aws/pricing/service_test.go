@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +17,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/pricing/types"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
 // MockPricingClient implements the PricingClient interface for testing
@@ -193,7 +197,7 @@ func TestService_GetPricing_CacheHit(t *testing.T) {
 		},
 		TransferPrice: 0.09,
 		RequestPrice: map[config.StorageClass]float64{
-			config.StorageClassStandard: 0.0005,
+			config.StorageClassStandard: 0.005, // per 1,000
 		},
 		Region:    "us-east-1",
 		UpdatedAt: time.Now(),
@@ -807,11 +811,13 @@ func TestService_parseS3RequestProduct(t *testing.T) {
 		expected    map[config.StorageClass]float64
 	}{
 		{
+			// #1252: the Price List value is per request; RequestPrice is per
+			// 1,000 requests, so $0.000005 per request is $0.005 per 1,000.
 			name:        "Standard PUT product (Tier1)",
 			product:     createMockRequestProduct("S3-API-Tier1", "0.000005"),
 			expectError: false,
 			expected: map[config.StorageClass]float64{
-				config.StorageClassStandard: 0.000005,
+				config.StorageClassStandard: 0.005,
 			},
 		},
 		{
@@ -819,7 +825,7 @@ func TestService_parseS3RequestProduct(t *testing.T) {
 			product:     createMockRequestProduct("S3-API-GIR-Tier1", "0.00002"),
 			expectError: false,
 			expected: map[config.StorageClass]float64{
-				config.StorageClassGlacierIR: 0.00002,
+				config.StorageClassGlacierIR: 0.02,
 			},
 		},
 		{
@@ -852,7 +858,7 @@ func TestService_parseS3RequestProduct(t *testing.T) {
 
 			if !tt.expectError {
 				for class, expectedPrice := range tt.expected {
-					if actualPrice, exists := priceData.RequestPrice[class]; !exists || actualPrice != expectedPrice {
+					if actualPrice, exists := priceData.RequestPrice[class]; !exists || math.Abs(actualPrice-expectedPrice) > 1e-12 {
 						t.Errorf("parseS3RequestProduct() price for %v = %v, want %v", class, actualPrice, expectedPrice)
 					}
 				}
@@ -986,5 +992,65 @@ func BenchmarkService_extractStorageClass(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		_ = service.extractStorageClass(attributes)
+	}
+}
+
+// recordedRequestProducts returns the Price List "API Request" products in
+// testdata, each as the JSON string GetProducts returns.
+func recordedRequestProducts(t *testing.T) []string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "pricelist-s3-api-request-us-east-1.json"))
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	var docs []json.RawMessage
+	if err := json.Unmarshal(raw, &docs); err != nil {
+		t.Fatalf("parse fixture: %v", err)
+	}
+	products := make([]string, len(docs))
+	for i, d := range docs {
+		products[i] = string(d)
+	}
+	return products
+}
+
+// TestService_RequestPricesArePerThousand is #1252: the Price List prices a
+// request in USD per request, and PriceData.RequestPrice is USD per 1,000. The
+// parsed price was stored as is, so it was 1,000x too low next to the fallback
+// table, which is per 1,000.
+func TestService_RequestPricesArePerThousand(t *testing.T) {
+	products := recordedRequestProducts(t)
+	svc := NewService(&MockPricingClient{
+		getProductsFunc: func(_ context.Context, in *pricing.GetProductsInput, _ ...func(*pricing.Options)) (*pricing.GetProductsOutput, error) {
+			for _, f := range in.Filters {
+				if aws.ToString(f.Field) == "productFamily" && aws.ToString(f.Value) == "API Request" {
+					return &pricing.GetProductsOutput{PriceList: products}, nil
+				}
+			}
+			return &pricing.GetProductsOutput{}, nil
+		},
+	})
+
+	data, err := svc.GetPricing(context.Background(), "us-east-1")
+	if err != nil {
+		t.Fatalf("GetPricing: %v", err)
+	}
+	want := map[config.StorageClass]float64{
+		config.StorageClassStandard:   0.005,
+		config.StorageClassStandardIA: 0.01,
+		config.StorageClassOneZoneIA:  0.01,
+		config.StorageClassGlacierIR:  0.02,
+	}
+	if len(data.RequestPrice) != len(want) {
+		t.Errorf("RequestPrice = %v, want exactly %v", data.RequestPrice, want)
+	}
+	for class, w := range want {
+		got, ok := data.RequestPrice[class]
+		if !ok || math.Abs(got-w) > 1e-12 {
+			t.Errorf("RequestPrice[%s] = %v, want %v per 1,000", class, got, w)
+		}
+		if fb := pricingfallback.PutRequestPrice(class); math.Abs(got-fb) > 1e-12 {
+			t.Errorf("RequestPrice[%s] = %v live, %v in the fallback table", class, got, fb)
+		}
 	}
 }

@@ -30,14 +30,23 @@ type Service struct {
 	cacheExpiry time.Duration
 }
 
-// PriceData contains pricing information for AWS services
+// PriceData contains pricing information for AWS services.
 type PriceData struct {
-	StoragePrice  map[config.StorageClass]float64 `json:"storage_price"`
-	TransferPrice float64                         `json:"transfer_price"`
-	RequestPrice  map[config.StorageClass]float64 `json:"request_price"`
-	Region        string                          `json:"region"`
-	UpdatedAt     time.Time                       `json:"updated_at"`
+	// StoragePrice is USD per GB-month, by storage class.
+	StoragePrice map[config.StorageClass]float64 `json:"storage_price"`
+	// TransferPrice is USD per GB transferred out.
+	TransferPrice float64 `json:"transfer_price"`
+	// RequestPrice is USD per 1,000 PUT-tier (PUT, COPY, POST, LIST) requests,
+	// by storage class: the unit of the pricingfallback table. The Price List
+	// prices a request in USD per request; parseS3RequestProduct converts it
+	// (#1252). A class missing from the map has no live price.
+	RequestPrice map[config.StorageClass]float64 `json:"request_price"`
+	Region       string                          `json:"region"`
+	UpdatedAt    time.Time                       `json:"updated_at"`
 }
+
+// requestsPerPriceUnit is how many requests one RequestPrice value prices.
+const requestsPerPriceUnit = 1000
 
 // NewService creates a new pricing service
 func NewService(client PricingClient) *Service {
@@ -287,9 +296,12 @@ func (s *Service) parseS3RequestProduct(product string, priceData *PriceData) er
 		return fmt.Errorf("unknown request type")
 	}
 
-	price := s.extractPriceFromTerms(productData)
-	if price > 0 {
-		priceData.RequestPrice[config.StorageClass(storageClass)] = price
+	// The Price List value is USD per request. RequestPrice is per 1,000, the
+	// unit of the fallback table and of Calculator.calculateRequestCost; storing
+	// the value as is priced 1,000 STANDARD PUTs at $0.000005 (#1252).
+	perRequest := s.extractPriceFromTerms(productData)
+	if perRequest > 0 {
+		priceData.RequestPrice[config.StorageClass(storageClass)] = perRequest * requestsPerPriceUnit
 	}
 
 	return nil
@@ -438,10 +450,10 @@ func (s *Service) setFallbackStoragePricing(priceData *PriceData, region string)
 	}
 }
 
-// setFallbackRequestPricing sets fallback request pricing from the canonical
-// table. This previously carried its own copy of the request prices that was
-// 10x too low across the board (Standard 0.0005 vs the correct 0.005) — the same
-// class of bug as #233, in a third location (#237).
+// setFallbackRequestPricing sets fallback request pricing, per 1,000 requests,
+// from the canonical table. This previously carried its own copy of the request
+// prices that was 10x too low across the board (Standard 0.0005 vs the correct
+// 0.005) — the same class of bug as #233, in a third location (#237).
 func (s *Service) setFallbackRequestPricing(priceData *PriceData) {
 	priceData.RequestPrice = pricingfallback.PutRequestPriceTable()
 }
