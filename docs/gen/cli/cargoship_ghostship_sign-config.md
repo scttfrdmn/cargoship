@@ -17,7 +17,9 @@ is --writer-id, else the config's writer_id, else its id.
 
 Writes a signature sidecar (default CONFIG_FILE.sig) that travels with the config.
 Bump the config's 'version' field before signing: each rollout is identifiable in
-writer heartbeats, and an agent refuses a version lower than the one it runs.
+writer heartbeats, and an agent refuses a version lower than the one it runs, or
+a different config under the same version. A config with no version is signed
+with a warning: once an agent adopts it, its next change needs version: 1.
 
 Example:
   cargoship ghostship sign-config ghost_ship.yaml --key config-signing-private.pem \
