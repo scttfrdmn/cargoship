@@ -8,7 +8,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/spf13/cobra"
 
-	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/aws/costs"
 	s3pkg "github.com/scttfrdmn/cargoship/pkg/aws/s3"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -85,7 +84,7 @@ func runDashboard(cmd *cobra.Command, args []string) error {
 	var costProvider tui.CostProvider
 	if awsCfg, cargoConfig, err := loadAWSConfigForCost(ctx, ""); err != nil {
 		logger.Warn("cost views unavailable: could not load AWS config", "error", err)
-	} else if mgr, err := cost.NewManager(&cargoConfig.CostControl, awsCfg, logger); err != nil {
+	} else if mgr, err := newSpendManager(ctx, cargoConfig, awsCfg, logger); err != nil { // #1347: the gates' store
 		logger.Warn("cost views unavailable: could not create cost manager", "error", err)
 	} else {
 		costProvider = mgr

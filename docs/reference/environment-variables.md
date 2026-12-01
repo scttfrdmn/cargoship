@@ -44,7 +44,7 @@ These are the only `CARGOSHIP_*` variables CargoShip reads.
 | Variable | Read by | Purpose |
 |----------|---------|---------|
 | `CARGOSHIP_WRITER_ID` | `upload`, `sync`, `ghostship run` | Default writer identity when `--writer-id` (and a fleet config's `writer_id`/`id`) is unset. `auto` derives one from the host. |
-| `CARGOSHIP_BUDGET_STORE` | `budget`, `alerts`, `upload`, `create upload`, `migrate`, `sync`, `resume`, `ghostship run`, `fleet monitor` | Where the budget store lives when `--store` isn't given: a local path, or an `s3://…` URL to share budgets across machines. It overrides the config file's `cost_control.budget_store_location`. |
+| `CARGOSHIP_BUDGET_STORE` | `budget`, `alerts`, `cost`, `dashboard`, `upload`, `create upload`, `migrate`, `sync`, `resume`, `ghostship run`, `fleet monitor` | Where the budget store lives when `--store` isn't given: a local path, or an `s3://…` URL to share budgets across machines. It overrides the config file's `cost_control.budget_store_location`. |
 | `CARGOSHIP_SMTP_PASSWORD` | alert delivery | SMTP password for email alerts. |
 | `CARGOSHIP_SLACK_WEBHOOK_URL` | alert delivery | Slack webhook URL. |
 | `CARGOSHIP_WEBHOOK_URL` | alert delivery | Custom webhook URL. |
