@@ -207,10 +207,14 @@ The store keeps the latest 10,000 spend records. When a save goes over that,
 the oldest records are folded into a carried-forward total for their project
 (spend, volume, record count, and the dates of the first and last), so the
 totals, the history's start date and the burn rate stay the same. Only the
-per-record detail is gone: reports and forecasts that break spend down by
-region, storage class, DVC stage or day cover the kept records. A cargoship
-older than 0.47.0 drops those carried-forward totals when it saves, so update
-every machine that shares an S3 store.
+per-record detail is gone. A project's breakdowns by region, storage class and
+DVC stage show the carried-forward spend as one `(carried forward)` entry, so
+they still add up to the total. Forecasts, burn-rate analyses, period reports
+and DVC stage summaries are built from the kept records; in `--json` output
+they carry `"partial_history": true` when their window reaches back into the
+carried-forward records. A cargoship older than 0.47.0 drops those
+carried-forward totals when it saves, so update every machine that shares an
+S3 store.
 
 If the store exists but can't be parsed, for example after a hand edit or a disk
 error, cargoship stops using it. `budget`, `cost` and `alerts` commands fail with

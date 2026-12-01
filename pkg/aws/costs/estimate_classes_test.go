@@ -89,6 +89,24 @@ func TestEstimateWithComparison_MonitoringOnlyFor128KBObjects(t *testing.T) {
 	}
 }
 
+// TestEstimateWithComparison_ListPricedPerClass is #1291: LIST requests are
+// billed at each class's PUT-tier rate, not a flat $0.005 per 1,000.
+func TestEstimateWithComparison_ListPricedPerClass(t *testing.T) {
+	calc := NewCalculator("us-east-1")
+	const files = 100000 // 100 LISTs naive, the 20-a-month floor chunked
+	for _, class := range pricingfallback.Classes() {
+		cmp, err := calc.EstimateWithComparison(context.Background(), files, 100, class)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved := cmp.SavingsBreakdown.ListRequestsSaved
+		want := float64(saved) / 1000 * pricingfallback.PutRequestPrice(class)
+		if got := cmp.SavingsBreakdown.ListRequestCostSaved; !near(got, want) {
+			t.Errorf("%s: %d fewer LISTs save $%v, want $%v at the class's PUT-tier rate", class, saved, got, want)
+		}
+	}
+}
+
 func near(a, b float64) bool {
 	d := a - b
 	return d < 1e-12 && d > -1e-12
