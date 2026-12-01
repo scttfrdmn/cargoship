@@ -38,6 +38,9 @@ type Manager struct {
 	contextFile string
 	current     *ContextInfo
 	logger      *slog.Logger
+	// override is the context set by Override, for this Manager only; empty
+	// when none is.
+	override ExecutionContext
 }
 
 // NewManager creates a new context manager
@@ -136,8 +139,9 @@ func (m *Manager) SwitchTo(ctx ExecutionContext) error {
 		}
 	}
 
-	previousContext := m.current.Current
+	previousContext, previousOverride := m.current.Current, m.override
 	m.current.Current = ctx
+	m.override = "" // an explicit switch replaces an override
 
 	// Update working directory if switching to local
 	if ctx == ContextLocal {
@@ -149,7 +153,7 @@ func (m *Manager) SwitchTo(ctx ExecutionContext) error {
 	// Save the updated context
 	if err := m.Save(); err != nil {
 		// Rollback on save failure
-		m.current.Current = previousContext
+		m.current.Current, m.override = previousContext, previousOverride
 		return fmt.Errorf("failed to save context switch: %w", err)
 	}
 
@@ -157,14 +161,41 @@ func (m *Manager) SwitchTo(ctx ExecutionContext) error {
 	return nil
 }
 
-// Current returns the current execution context
-func (m *Manager) Current() ExecutionContext {
+// Override sets the context this Manager reports, without saving it: the
+// stored context is unchanged, so it applies to this process only. The global
+// --context flag and the interactive shell use it, since each applies to one
+// invocation (#1315); SwitchTo is what persists a context.
+func (m *Manager) Override(ctx ExecutionContext) error {
+	if !isValidContext(ctx) {
+		return fmt.Errorf("invalid context: %s", ctx)
+	}
+	m.override = ctx
+	return nil
+}
+
+// Overridden reports whether Override set the context this Manager reports.
+func (m *Manager) Overridden() bool {
+	return m.override != ""
+}
+
+// Stored returns the context saved in the context file, ignoring any
+// override.
+func (m *Manager) Stored() ExecutionContext {
 	ctx, err := m.Load()
 	if err != nil {
 		m.logger.Warn("Failed to load context, defaulting to local", "error", err)
 		return ContextLocal
 	}
 	return ctx.Current
+}
+
+// Current returns the current execution context: the override, if one is
+// set, else the stored context.
+func (m *Manager) Current() ExecutionContext {
+	if m.override != "" {
+		return m.override
+	}
+	return m.Stored()
 }
 
 // SetEndpoint updates the connection endpoint for the current context.
@@ -198,7 +229,7 @@ func (m *Manager) Reset() error {
 		return fmt.Errorf("failed to remove context file: %w", err)
 	}
 
-	m.current = nil
+	m.current, m.override = nil, ""
 	m.logger.Info("Context reset to default")
 	return nil
 }

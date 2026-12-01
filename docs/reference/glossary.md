@@ -38,8 +38,8 @@ under 5 MB; `--direct-upload=false` turns it off.
 **Download** — Pulling files that are already in an immediately-readable storage
 class ([`cargoship download`](/guides/downloading)). Contrast with *restore*.
 
-**Execution context** — The mode CargoShip runs in (`local` or `repl`), detected
-automatically or set with `--context`. See [Execution contexts](/guides/config/contexts).
+**Execution context** — The mode CargoShip runs in (`local` or `repl`), saved by
+`cargoship context switch`, or set for one command with `--context`. See [Execution contexts](/guides/config/contexts).
 
 **File entry** — One record in the manifest for one source file: its path (the
 absolute source path, from which restore recreates the tree relative to the

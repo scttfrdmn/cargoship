@@ -49,7 +49,6 @@ These are the only `CARGOSHIP_*` variables CargoShip reads.
 | `CARGOSHIP_SLACK_WEBHOOK_URL` | alert delivery | Slack webhook URL. |
 | `CARGOSHIP_WEBHOOK_URL` | alert delivery | Custom webhook URL. |
 | `CARGOSHIP_GPG_PASSPHRASE` | `create keys` | Passphrase for the generated key, for non-interactive use. |
-| `CARGOSHIP_REPL_MODE` | context detection | Selects the `repl` [execution context](/guides/config/contexts). |
 | `CARGOSHIP_UPLOAD_HISTORY` | upload | `1`/`true` (or a file path) records a metadata-only history of each upload's parameters and outcome. Off by default. |
 
 ::: warning Alert secrets come only from the environment

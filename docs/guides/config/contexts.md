@@ -41,18 +41,16 @@ without changing the stored default:
 cargoship --context repl <command>
 ```
 
-## Automatic detection
+The flag isn't saved: the next command without it runs in the stored context.
+`cargoship --context repl context show` reports both. An unknown context is a
+usage error (exit 2) for the `context` commands; other commands log it and run
+in the stored context.
 
-When no context is cached, CargoShip infers one from environment variables:
+`cargoship shell` (with no S3 URL) runs its session in the `repl` context in the
+same way, without saving it. A `context switch` typed in the shell is saved.
 
-| Variable | Resulting context |
-|----------|-------------------|
-| `CARGOSHIP_REPL_MODE` set | `repl` |
-| *(none set)* | `local` |
-
-See [Environment variables](/reference/environment-variables) for the full list.
+No environment variable selects a context.
 
 ## See also
 
 - Reference: [Configuration & context commands](/reference/commands/config).
-- Reference: [Environment variables](/reference/environment-variables).

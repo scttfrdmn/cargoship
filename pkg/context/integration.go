@@ -3,7 +3,6 @@ package context
 
 import (
 	"log/slog"
-	"os"
 )
 
 // GetContextPrompt returns a prompt string for the current context (for REPL use)
@@ -19,15 +18,4 @@ func GetContextPrompt(logger *slog.Logger) string {
 	default:
 		return "cargoship> "
 	}
-}
-
-// DetectContextFromEnvironment attempts to detect context from environment variables
-func DetectContextFromEnvironment() ExecutionContext {
-	// Check for common environment variables that indicate context
-	if os.Getenv("CARGOSHIP_REPL_MODE") != "" {
-		return ContextREPL
-	}
-
-	// Default to local
-	return ContextLocal
 }

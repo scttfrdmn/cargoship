@@ -230,3 +230,18 @@ func TestShowHelp_ListsEveryVisibleCommand(t *testing.T) {
 		})
 	}
 }
+
+// TestEnterREPLContext_IsNotSaved pins #1315: starting the shell switched to
+// the repl context and saved it, so it stayed repl after the shell exited. The
+// session runs in repl; the stored context is unchanged.
+func TestEnterREPLContext_IsNotSaved(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	shell := NewShell(&cobra.Command{Use: "cargoship"}, logger)
+	t.Cleanup(func() { _ = shell.contextManager.Reset() })
+	require.NoError(t, shell.contextManager.SwitchTo(context.ContextLocal))
+
+	shell.enterREPLContext()
+	assert.Equal(t, "repl> ", shell.getPrompt())
+	assert.Equal(t, context.ContextLocal, context.NewManager(logger).Current(),
+		"a command run after the shell must not find the shell's context")
+}

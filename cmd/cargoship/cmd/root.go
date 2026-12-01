@@ -319,17 +319,12 @@ func toPTR[V any](v V) *V {
 func initializeContextAwareness(cmd *cobra.Command) {
 	logger := slog.Default()
 
-	// Create context manager
-	contextManager := contextpkg.NewManager(logger)
-
-	// Handle --context flag if provided
-	if contextFlag, _ := cmd.Flags().GetString("context"); contextFlag != "" {
-		targetContext := contextpkg.ExecutionContext(contextFlag)
-		if err := contextManager.SwitchTo(targetContext); err != nil {
-			logger.Error("Failed to switch context", "context", contextFlag, "error", err)
-		} else {
-			logger.Debug("Context switched via flag", "context", targetContext)
-		}
+	// #1315: --context applies to this invocation only; it used to switch
+	// and save the context, so it stuck for every later command.
+	contextManager, err := newContextManager(cmd)
+	if err != nil {
+		logger.Error("Ignoring --context", "error", err)
+		contextManager = contextpkg.NewManager(logger)
 	}
 
 	// The context never hides commands (#1298): help and shell completion list

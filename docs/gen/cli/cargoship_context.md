@@ -13,7 +13,10 @@ Context determines the operational mode:
 A context never hides commands: help and shell completion list every command
 in every context.
 
-The current context is cached in ~/.cargoship-context and persists between sessions.
+The current context is cached in ~/.cargoship-context and persists between
+sessions. context switch and context reset change it. The global --context
+flag sets the context for one command without saving it, and the interactive
+shell runs in the repl context for its session without saving it.
 
 ```
 cargoship context [flags]

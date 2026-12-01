@@ -242,3 +242,37 @@ func TestFormatContext(t *testing.T) {
 		assert.Equal(t, tt.expected, result)
 	}
 }
+
+// TestOverride pins #1315: an override sets the context this manager reports
+// and is never saved, so another manager (a later command) still reads the
+// stored context. An explicit switch or reset replaces it.
+func TestOverride(t *testing.T) {
+	file := filepath.Join(t.TempDir(), ".cargoship-context")
+	newManager := func() *Manager {
+		m := NewManager(slog.New(slog.DiscardHandler))
+		m.contextFile = file
+		return m
+	}
+
+	m := newManager()
+	require.NoError(t, m.Override(ContextREPL))
+	assert.True(t, m.Overridden())
+	assert.Equal(t, ContextREPL, m.Current())
+	assert.Equal(t, ContextLocal, m.Stored())
+	assert.Equal(t, ContextLocal, newManager().Current(), "an override must not be saved")
+	data, err := os.ReadFile(file)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), `"repl"`)
+
+	assert.Error(t, m.Override("agent"))
+	assert.Equal(t, ContextREPL, m.Current(), "a rejected override leaves the last one")
+
+	require.NoError(t, m.SwitchTo(ContextLocal))
+	assert.False(t, m.Overridden(), "an explicit switch replaces the override")
+	assert.Equal(t, ContextLocal, m.Current())
+
+	require.NoError(t, m.Override(ContextREPL))
+	require.NoError(t, m.Reset())
+	assert.False(t, m.Overridden())
+	assert.Equal(t, ContextLocal, m.Current())
+}
