@@ -130,3 +130,38 @@ func TestScanLocalTree_DirectoriesAreNotSkipped(t *testing.T) {
 	assert.Empty(t, tree.Skipped)
 	assert.NoError(t, tree.NothingToUpload(onlyDirs), "a tree of empty directories is an empty tree, as for upload")
 }
+
+// TestScanLocalTree_SymlinkedRoot pins #1336: a source that is itself a
+// symbolic link to a directory is skipped like any other link, as the upload
+// scanner skips it, so sync and the ghostship cycle refuse it the way upload
+// does. The walk didn't follow the root and skipped it as ".", so the scan saw
+// nothing and sync reported everything up to date.
+func TestScanLocalTree_SymlinkedRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires privilege on Windows")
+	}
+	target := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(target, "a.txt"), []byte("cargoship-test\n"), 0o600))
+	link := filepath.Join(t.TempDir(), "link")
+	require.NoError(t, os.Symlink(target, link))
+
+	tree, err := ScanLocalTree(link, nil)
+	require.NoError(t, err)
+	assert.Empty(t, tree.Files, "a symbolic link is not followed, the root included")
+	assert.Equal(t, int64(1), tree.Symlinks)
+	require.Len(t, tree.Skipped, 1)
+	assert.Equal(t, link, tree.Skipped[0].Path)
+	var nothing *NothingToUploadError
+	require.ErrorAs(t, tree.NothingToUpload(link), &nothing, "a symlinked root must not look like an empty tree")
+}
+
+// TestScanLocalTree_FileRoot: a source that is a regular file, not a
+// directory, is refused. The walk skipped the root as ".", so a ghostship
+// watch_paths entry naming a file reported no changes forever (#1336).
+func TestScanLocalTree_FileRoot(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "a.txt")
+	require.NoError(t, os.WriteFile(f, []byte("cargoship-test\n"), 0o600))
+	_, err := ScanLocalTree(f, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "is not a directory")
+}

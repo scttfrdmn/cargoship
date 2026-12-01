@@ -310,8 +310,21 @@ func ScanLocalTree(rootPath string, excludePatterns []string) (*LocalTree, error
 			return fmt.Errorf("failed to get relative path: %w", err)
 		}
 
-		// Skip root directory itself
+		// The root itself. #1336: filepath.Walk doesn't follow a root that is a
+		// symbolic link, and this returned nil for it as for a directory, so a
+		// source that is a link to a directory saw no entries: sync reported
+		// everything up to date and every ghostship cycle "no changes", while
+		// nothing was stored. It is skipped as the links under it are, and as the
+		// upload scanner skips it, so NothingToUpload refuses it the way upload
+		// does. A root that is a file can't be a source tree either.
 		if relPath == "." {
+			switch {
+			case info.IsDir():
+			case info.Mode()&os.ModeSymlink != 0:
+				tree.skip(path, info.Mode())
+			default:
+				return fmt.Errorf("source path %s is not a directory", absRoot)
+			}
 			return nil
 		}
 
