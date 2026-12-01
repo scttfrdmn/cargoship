@@ -24,6 +24,11 @@ const (
 	// saved restore job (or the same restore, later) completes it (#979). 75
 	// is EX_TEMPFAIL from sysexits.h, the conventional "try again later" code.
 	ExitPending = 75
+	// ExitInterrupted and ExitTerminated are returned when SIGINT or SIGTERM
+	// stopped an upload, which saved its resume state first (#1244): 128 plus
+	// the signal number, as a shell reports a process that a signal ended.
+	ExitInterrupted = 130
+	ExitTerminated  = 143
 )
 
 // ErrUsage marks an error as the caller's mistake rather than a runtime failure,
@@ -87,6 +92,10 @@ var usagePatterns = []string{
 func ExitCode(err error) int {
 	if err == nil {
 		return ExitOK
+	}
+	var interrupted *InterruptedError // #1244: 130 for SIGINT, 143 for SIGTERM
+	if errors.As(err, &interrupted) {
+		return interrupted.ExitCode()
 	}
 	if errors.Is(err, ErrPending) {
 		return ExitPending

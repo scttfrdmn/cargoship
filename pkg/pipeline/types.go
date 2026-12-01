@@ -279,6 +279,18 @@ type Pipeline struct {
 	uploadState   interface{} // *resume.UploadState for local state persistence (type: *github.com/scttfrdmn/cargoship/pkg/resume.UploadState)
 	uploadStateMu sync.Mutex  // Protects uploadState updates
 
+	// firstStored closes when the first chunk (or direct file) is stored, so the
+	// resume state is saved then, not first at the 30 s tick (#1244).
+	firstStored     chan struct{}
+	firstStoredOnce sync.Once
+
+	// The resume-state savers run until haltSavers, which waits for a save in
+	// flight, so none lands after the final manifest has deleted the partial
+	// manifest and the local state (#1244).
+	saversStop     chan struct{}
+	saversStopOnce sync.Once
+	saversWG       sync.WaitGroup
+
 	// Cleanup tracking (Issue #158)
 	resumeIdx      *resumeIndex // #904: stored state of a resumed upload (nil unless ResumeMode)
 	uploadedKeys   []string     // All uploaded S3 keys for cleanup on failure
@@ -542,6 +554,10 @@ type Result struct {
 	FailedJobs     []*Job   // Issue #103: Track failed jobs for detailed error reporting
 	UploadedKeys   []string // Issue #158: Track all uploaded S3 keys for cleanup on failure
 	UploadID       string   // Issue #158: Upload ID for cleanup operations
+	// Interrupted is set when the caller cancelled the run (SIGINT or SIGTERM in
+	// the CLI). The stored chunks are kept, with the partial manifest and the
+	// local state that record them, for --resume (#1244).
+	Interrupted bool
 }
 
 // ScannerConfig configures the scanner stage

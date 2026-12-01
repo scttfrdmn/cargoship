@@ -12,7 +12,8 @@ and uploads whatever is still missing.
 
 ## How it works
 
-While an upload runs, CargoShip saves two checkpoints **every 30 seconds**:
+While an upload runs, CargoShip saves two checkpoints, first as soon as the first
+chunk is stored and then **every 30 seconds**:
 
 - a small local state file in `~/.cargoship/state/`, keyed by upload ID, holding the
   source, destination and upload settings, and how far the upload got;
@@ -20,10 +21,16 @@ While an upload runs, CargoShip saves two checkpoints **every 30 seconds**:
   (`uploads/<id>/manifest.partial.json.gz`, or `manifest.partial.encrypted.json.gz`
   for an encrypted upload) recording which chunks are stored.
 
-Resuming reads the partial manifest, skips those chunks, and uploads the rest. Up
-to 30 seconds of work is done again, and an upload killed before its first
-checkpoint has nothing to resume and starts over. When the upload completes, the
-partial manifest and the local state are removed.
+**Ctrl-C (`SIGINT`) or `SIGTERM`** stops the upload cleanly: it saves both
+checkpoints as they are at that moment, keeps the chunks already stored, and exits
+`130` (`SIGINT`) or `143` (`SIGTERM`) with a message naming `--resume`. A second
+Ctrl-C ends it at once. Before v0.47.0 the first checkpoint waited for the first
+30-second tick and a signal saved nothing, so an upload killed early had nothing to
+resume.
+
+Resuming reads the partial manifest, skips those chunks, and uploads the rest.
+After a crash or `kill -9`, up to 30 seconds of work is done again. When the upload
+completes, the partial manifest and the local state are removed.
 
 ## Re-run the same command
 
@@ -34,8 +41,9 @@ What happens next depends on where it runs:
   `Resume this upload? [Y/n]`.
 - **In a script, cron job or CI** (no terminal on stdin), it doesn't ask and
   doesn't resume. It prints `Non-interactive terminal detected - skipping resume
-  prompt` and starts a **new** upload with a new ID. The partial upload stays in S3,
-  and is billed, until you resume or delete it.
+  prompt and starting a fresh upload`, names `--resume`, and starts a **new**
+  upload with a new ID. The partial upload stays in S3, and is billed, until you
+  resume or delete it.
 
 So in automation, always pass `--resume`:
 
