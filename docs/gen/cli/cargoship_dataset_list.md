@@ -11,7 +11,7 @@ cargoship dataset list S3_URL [flags]
 ```
   -h, --help            help for list
       --json            Output as JSON
-  -r, --region string   AWS region (default: AWS_REGION / profile, else the bucket's region)
+  -r, --region string   AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
 ```
 
 ### Options inherited from parent commands

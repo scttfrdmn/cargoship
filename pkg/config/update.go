@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -45,10 +46,6 @@ func ReadConfigFile(path string) (*Config, error) {
 // replaced a dotfile manager's symlink with a regular file and left the real
 // config stale.
 func WriteConfigSections(path string, cfg *Config, sections []string) (backup string, err error) {
-	path, err = followSymlinks(path)
-	if err != nil {
-		return "", err
-	}
 	var full yaml.Node
 	if err := full.Encode(cfg); err != nil {
 		return "", fmt.Errorf("encode config: %w", err)
@@ -56,6 +53,56 @@ func WriteConfigSections(path string, cfg *Config, sections []string) (backup st
 	want := make(map[string]bool, len(sections))
 	for _, s := range sections {
 		want[s] = true
+	}
+	return writeMerged(path, &full, want, "")
+}
+
+// WriteConfigKeys sets each dotted key in keys (aws.region, storage.kms_key_id)
+// to its value in the YAML file at path, and leaves every other key, section
+// and comment as it was, exactly as WriteConfigSections does (backup, mode,
+// symlinks). setup writes only the keys the user chose this way (#989), so a
+// new config holds nothing CargoShip doesn't read. A new file starts with
+// header as a comment.
+func WriteConfigKeys(path string, keys map[string]string, header string) (backup string, err error) {
+	var full yaml.Node
+	if err := full.Encode(nestKeys(keys)); err != nil {
+		return "", fmt.Errorf("encode config keys: %w", err)
+	}
+	want := map[string]bool{}
+	for key := range keys {
+		top, _, _ := strings.Cut(key, ".")
+		want[top] = true
+	}
+	return writeMerged(path, &full, want, header)
+}
+
+// nestKeys turns dotted keys into nested maps: {"aws.region": "x"} becomes
+// {"aws": {"region": "x"}}.
+func nestKeys(keys map[string]string) map[string]any {
+	root := make(map[string]any, len(keys))
+	for key, value := range keys {
+		m := root
+		parts := strings.Split(key, ".")
+		for _, p := range parts[:len(parts)-1] {
+			next, ok := m[p].(map[string]any)
+			if !ok {
+				next = map[string]any{}
+				m[p] = next
+			}
+			m = next
+		}
+		m[parts[len(parts)-1]] = value
+	}
+	return root
+}
+
+// writeMerged merges the top-level keys of full that want names into the YAML
+// file at path and writes it back, keeping a backup. header is the comment a
+// new file starts with ("" for none).
+func writeMerged(path string, full *yaml.Node, want map[string]bool, header string) (backup string, err error) {
+	path, err = followSymlinks(path)
+	if err != nil {
+		return "", err
 	}
 
 	mode := fs.FileMode(0o600)
@@ -77,8 +124,17 @@ func WriteConfigSections(path string, cfg *Config, sections []string) (backup st
 			return "", fmt.Errorf("parse %s (left unchanged): %w", path, err)
 		}
 	}
-	if doc.Kind == 0 {
+	// A file of only comments (the commented-out example) parses to no
+	// document; its text is kept above the new keys.
+	var keepText []byte
+	if doc.Kind == 0 || (doc.Kind == yaml.DocumentNode && len(doc.Content) == 0) {
+		if len(bytes.TrimSpace(old)) > 0 {
+			keepText = append(bytes.TrimRight(old, "\n"), '\n')
+		}
 		doc = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
+		if old == nil {
+			doc.HeadComment = header
+		}
 	}
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
 		return "", fmt.Errorf("%s is not a YAML mapping (left unchanged)", path)
@@ -110,7 +166,7 @@ func WriteConfigSections(path string, cfg *Config, sections []string) (backup st
 			return "", fmt.Errorf("back up %s (left unchanged): %w", path, err)
 		}
 	}
-	if err := writeFileAtomic(path, buf.Bytes(), mode); err != nil {
+	if err := writeFileAtomic(path, append(keepText, buf.Bytes()...), mode); err != nil {
 		return backup, err
 	}
 	return backup, nil

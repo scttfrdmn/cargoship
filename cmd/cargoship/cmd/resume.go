@@ -94,7 +94,7 @@ Each state file contains upload progress, configuration, and file hashes.
 			// mode: the pipeline downloads the S3 partial manifest for this upload
 			// ID and skips every chunk already uploaded, transferring only the rest.
 			httpConfig := cargoconfig.DefaultHTTPTransportConfig()
-			s3Client, err := cargoconfig.GetOrCreateS3Client(ctx, state.Bucket, state.Region, "", httpConfig)
+			s3Client, err := cargoconfig.GetOrCreateS3Client(ctx, state.Bucket, state.Region, fileProfile(userSettings()), httpConfig) // #989
 			if err != nil {
 				return fmt.Errorf("failed to create S3 client: %w", err)
 			}

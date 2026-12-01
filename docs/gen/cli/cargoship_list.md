@@ -37,7 +37,7 @@ cargoship list [s3://bucket/prefix/uploads/upload-id] [flags]
   -h, --help               help for list
       --pattern string     Filter files by glob pattern (e.g., '*.log')
   -p, --prefix string      S3 prefix for upload (default: empty)
-  -r, --region string      AWS region (default: AWS_REGION / profile, else the bucket's region)
+  -r, --region string      AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
   -u, --upload-id string   Upload ID to query (or provide S3 URL as argument)
       --verbose            Show verbose output with full file details
 ```

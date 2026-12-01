@@ -1,0 +1,98 @@
+package cmd
+
+import (
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/scttfrdmn/cargoship/pkg/config"
+)
+
+// userSettings returns what the config file in use sets that CargoShip reads
+// (#989): the file ResolveConfigFile finds, the one initConfig reported. A
+// missing or unreadable file gives empty settings; initConfig has said why.
+func userSettings() *config.FileSettings {
+	s, err := config.LoadFileSettings(cfgFile)
+	if err != nil || s == nil {
+		return &config.FileSettings{}
+	}
+	return s
+}
+
+// requireEncryption enforces the config file's security.require_encryption
+// (#989) for command, which will encrypt its data under kmsKeyID ("" = none).
+// The key used to be validated and then read by nothing, so a user who set it
+// got no enforcement at all.
+func requireEncryption(s *config.FileSettings, kmsKeyID, command string) error {
+	if !s.RequireEncryption {
+		return nil
+	}
+	if s.SSEDisabled {
+		return fmt.Errorf("%w: %s sets security.require_encryption and also storage.sse_encryption: false; remove one of them",
+			ErrUsage, s.Path)
+	}
+	if kmsKeyID != "" {
+		return nil
+	}
+	how := "pass --kms-key-id or set storage.kms_key_id"
+	if command == "sync" {
+		how = "set storage.kms_key_id in the config file (sync has no --kms-key-id)"
+	}
+	return fmt.Errorf("%w: %s sets security.require_encryption, so %s needs a KMS key: %s",
+		ErrUsage, s.Path, command, how)
+}
+
+// maxKeysListed bounds the keys named in the once-per-run warning.
+const maxKeysListed = 8
+
+// warnUnreadConfigKeys tells w which keys the config file sets that nothing
+// reads (#989), and where budgets live instead of cost_control. It prints
+// nothing for a file whose every key is read.
+func warnUnreadConfigKeys(w io.Writer, s *config.FileSettings) {
+	if len(s.Unread) > 0 {
+		_, _ = fmt.Fprintf(w, "Warning: %s sets %d key(s) CargoShip doesn't read, so they have no effect: %s. "+
+			"'cargoship config --validate' lists them.\n", s.Path, len(s.Unread), summarizeKeys(s.Unread))
+	}
+	if len(s.CostControl) > 0 {
+		_, _ = fmt.Fprintf(w, "Warning: %s: %s\n", s.Path, costControlNote)
+	}
+}
+
+// costControlNote says where budgets are set, for a file with cost_control keys.
+const costControlNote = "cost_control in the config file is not read; budgets live in the budget store. " +
+	"Set one with 'cargoship budget set <project> --cost USD --volume GB' (or 'budget set --global'), " +
+	"and pick the store with 'budget --store' or CARGOSHIP_BUDGET_STORE."
+
+// summarizeKeys joins keys for a one-line message, naming at most
+// maxKeysListed of them.
+func summarizeKeys(keys []string) string {
+	if len(keys) <= maxKeysListed {
+		return strings.Join(keys, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(keys[:maxKeysListed], ", "), len(keys)-maxKeysListed)
+}
+
+// printConfigKeyReport is config --validate's account of which keys in the
+// file are read (#989). Unread keys are listed, not refused: refusing them
+// would break configs that worked before.
+func printConfigKeyReport(w io.Writer, s *config.FileSettings) {
+	if s.Path == "" {
+		return
+	}
+	_, _ = fmt.Fprintln(w, "Keys CargoShip reads from this file:")
+	_, _ = fmt.Fprintf(w, "  %s\n", strings.Join(config.ReadKeys(), ", "))
+	if len(s.Unread) > 0 {
+		_, _ = fmt.Fprintf(w, "⚠️  Keys set here that CargoShip doesn't read (no effect):\n")
+		for _, k := range s.Unread {
+			_, _ = fmt.Fprintf(w, "  - %s\n", k)
+		}
+	}
+	if len(s.CostControl) > 0 {
+		_, _ = fmt.Fprintf(w, "⚠️  cost_control keys (not read):\n")
+		for _, k := range s.CostControl {
+			_, _ = fmt.Fprintf(w, "  - %s\n", k)
+		}
+		_, _ = fmt.Fprintf(w, "  %s\n", costControlNote)
+	}
+	_, _ = fmt.Fprintln(w)
+}

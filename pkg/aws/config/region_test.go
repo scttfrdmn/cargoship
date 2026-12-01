@@ -139,6 +139,7 @@ func TestLoadRegionalConfig_ResolutionOrder(t *testing.T) {
 	tests := []struct {
 		name        string
 		flag        string
+		fileRegion  string // the config file's aws.region (#989)
 		profileOpt  string
 		env         map[string]string
 		config      string
@@ -148,6 +149,15 @@ func TestLoadRegionalConfig_ResolutionOrder(t *testing.T) {
 		wantSource  RegionSource
 		wantLookups int
 	}{
+		{name: "flag beats the config file", flag: "eu-north-1", fileRegion: "eu-south-1",
+			env: map[string]string{"AWS_REGION": "eu-central-1"}, wantRegion: "eu-north-1", wantSource: RegionFromFlag},
+		{name: "AWS_REGION beats the config file", fileRegion: "eu-south-1",
+			env: map[string]string{"AWS_REGION": "eu-central-1"}, bucket: "bkt", bucketIn: "eu-west-3",
+			wantRegion: "eu-central-1", wantSource: RegionFromSDK},
+		{name: "the profile's region beats the config file", fileRegion: "eu-south-1", config: profiles,
+			bucket: "bkt", bucketIn: "eu-west-3", wantRegion: "ap-southeast-2", wantSource: RegionFromSDK},
+		{name: "the config file when the SDK chain has no region", fileRegion: "eu-south-1",
+			bucket: "bkt", bucketIn: "eu-west-3", wantRegion: "eu-south-1", wantSource: RegionFromConfigFile},
 		{name: "flag beats env and profile", flag: "eu-north-1",
 			env: map[string]string{"AWS_REGION": "eu-central-1"}, config: profiles, bucket: "bkt", bucketIn: "eu-west-3",
 			wantRegion: "eu-north-1", wantSource: RegionFromFlag},
@@ -185,7 +195,7 @@ func TestLoadRegionalConfig_ResolutionOrder(t *testing.T) {
 			}
 
 			cfg, source, err := LoadRegionalConfig(context.Background(), RegionalConfigOptions{
-				Region: tt.flag, Profile: tt.profileOpt, Bucket: tt.bucket,
+				Region: tt.flag, ConfigRegion: tt.fileRegion, Profile: tt.profileOpt, Bucket: tt.bucket,
 			})
 			if err != nil {
 				t.Fatalf("LoadRegionalConfig: %v", err)

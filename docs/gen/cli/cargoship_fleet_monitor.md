@@ -30,7 +30,7 @@ cargoship fleet monitor S3_URL [flags]
       --interval duration    How often to check the fleet (default 15m0s)
       --once                 Run a single check and exit (for cron / testing)
       --profile string       AWS profile for the S3 target
-      --region string        AWS region (default: AWS_REGION / profile, else the bucket's region)
+      --region string        AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
       --threshold duration   Age since last check-in after which a writer is considered stale (default 2h0m0s)
 ```
 

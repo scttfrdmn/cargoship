@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -22,10 +23,6 @@ var (
 	setupOutputPath     string
 	setupForce          bool
 )
-
-// setupSections are the top-level config sections setup asks about. Only these
-// are written back; everything else in an existing file is kept (#909).
-var setupSections = []string{"aws", "storage", "upload", "metrics", "logging"}
 
 // Credential and bucket checks, as variables so tests can run setup without AWS.
 var (
@@ -41,10 +38,13 @@ func NewSetupCmd() *cobra.Command {
 		Long: `Interactive setup wizard that guides you through CargoShip configuration.
 
 This wizard will help you:
-  • Configure AWS credentials and region
-  • Verify S3 bucket access
-  • Set optimal upload parameters based on your use case
+  • Choose an AWS region and profile (or leave them to AWS_REGION / AWS_PROFILE)
+  • Verify your credentials and access to an S3 bucket
+  • Choose a default storage class and KMS key for upload and sync
   • Test your configuration
+
+It writes only the settings you choose, all of them keys CargoShip reads; an
+empty answer leaves a setting unset (or, for an existing file, as it was).
 
 The wizard writes the config file CargoShip reads: the first of
 ~/.cargoship.yaml, ~/.cargoship.yml, ~/.config/cargoship/.cargoship.yaml (or
@@ -105,15 +105,16 @@ func runSetupWith(in io.Reader, nonInteractive, force bool, outputPath string) e
 		reader = bufio.NewReader(strings.NewReader("")) // every prompt takes its default
 	}
 
-	cfg := cargoshipConfig.DefaultConfig()
+	answers := setupAnswers{}
 	_, statErr := os.Stat(configPath)
 	existing := statErr == nil
 	if existing {
-		loaded, err := cargoshipConfig.ReadConfigFile(configPath)
+		loaded, err := cargoshipConfig.ReadFileSettings(configPath)
 		if err != nil {
 			return fmt.Errorf("setup will not overwrite a configuration it can't read; fix or move it first: %w", err)
 		}
-		cfg = loaded
+		answers = setupAnswers{Region: loaded.Region, Profile: loaded.Profile,
+			StorageClass: loaded.StorageClass, KMSKeyID: loaded.KMSKeyID}
 		if !force {
 			if nonInteractive {
 				return fmt.Errorf("%s already exists; re-run with --force to update it "+
@@ -130,37 +131,14 @@ func runSetupWith(in io.Reader, nonInteractive, force bool, outputPath string) e
 		return fmt.Errorf("check %s: %w", configPath, statErr)
 	}
 
-	if Verbose {
-		slog.Info("Starting configuration",
-			"existing", existing,
-			"region", cfg.AWS.Region,
-			"storage-class", cfg.Storage.DefaultStorageClass,
-			"max-concurrency", cfg.Upload.MaxConcurrency,
-			"chunk-size", cfg.Upload.ChunkSize)
-	}
-
 	// Step 1: AWS Configuration
-	if err := setupAWS(reader, cfg); err != nil {
-		return fmt.Errorf("AWS configuration failed: %w", err)
-	}
+	setupAWS(reader, &answers)
 
 	// Step 2: S3 Storage Configuration
-	if err := setupStorage(reader, cfg, existing); err != nil {
-		return fmt.Errorf("storage configuration failed: %w", err)
-	}
+	setupStorage(reader, &answers)
 
-	// Step 3: Upload Optimization
-	if err := setupUpload(reader, cfg, existing); err != nil {
-		return fmt.Errorf("upload configuration failed: %w", err)
-	}
-
-	// Step 4: Optional Features
-	if err := setupOptionalFeatures(reader, cfg, existing); err != nil {
-		return fmt.Errorf("optional features configuration failed: %w", err)
-	}
-
-	// Step 5: Test Configuration
-	if err := testConfiguration(cfg); err != nil {
+	// Step 3: Test Configuration
+	if err := testConfiguration(&answers); err != nil {
 		fmt.Printf("\n⚠️  Warning: Configuration test failed: %v\n", err)
 		fmt.Println("You can still save the configuration and fix issues later.")
 		if !nonInteractive && !confirmDefault(reader, "Continue anyway?", true) {
@@ -170,8 +148,8 @@ func runSetupWith(in io.Reader, nonInteractive, force bool, outputPath string) e
 		fmt.Println("\n✅ Configuration test passed!")
 	}
 
-	// Step 6: Save Configuration
-	backup, err := saveConfiguration(cfg, configPath)
+	// Step 4: Save Configuration
+	backup, err := saveConfiguration(&answers, configPath)
 	if err != nil {
 		return fmt.Errorf("failed to save configuration: %w", err)
 	}
@@ -195,7 +173,57 @@ func runSetupWith(in io.Reader, nonInteractive, force bool, outputPath string) e
 	return nil
 }
 
-func setupAWS(reader *bufio.Reader, cfg *cargoshipConfig.Config) error {
+// setupAnswers are the settings setup asks about: the config keys CargoShip
+// reads (#989). An empty field is unset and is not written, so a new config
+// holds only what the user chose: no baked-in region (which would apply when
+// AWS_REGION and the profile name none) or storage class, and no key that
+// nothing reads (which would warn on every run).
+type setupAnswers struct {
+	Region       string // aws.region
+	Profile      string // aws.profile
+	StorageClass string // storage.default_storage_class
+	KMSKeyID     string // storage.kms_key_id
+
+	// bucket is checked for access but not saved: no command reads
+	// storage.default_bucket; each names its bucket in its s3:// URL.
+	bucket string
+}
+
+// setupStorageClasses are the choices for storage.default_storage_class.
+var setupStorageClasses = []struct{ class, note string }{
+	{"STANDARD", "frequent access; the commands' default"},
+	{"INTELLIGENT_TIERING", "automatic cost optimization"},
+	{"STANDARD_IA", "infrequent access"},
+	{"GLACIER_IR", "archive with millisecond retrieval"},
+	{"GLACIER", "long-term archive, restore before reading"},
+	{"DEEP_ARCHIVE", "lowest cost, restore takes hours"},
+}
+
+// setupStorageClass reads a storage-class answer: a menu number or a class name.
+func setupStorageClass(choice string) (string, bool) {
+	for i, sc := range setupStorageClasses {
+		if choice == strconv.Itoa(i+1) || strings.EqualFold(choice, sc.class) {
+			return sc.class, true
+		}
+	}
+	return "", false
+}
+
+// setupPrompt prints label with the current value as the default, or hint when
+// there is none, and returns the answer: the typed value, else the current one.
+func setupPrompt(reader *bufio.Reader, label, current, hint string) string {
+	if current != "" {
+		fmt.Printf("%s [%s]: ", label, current)
+	} else {
+		fmt.Printf("%s (%s): ", label, hint)
+	}
+	if v := readLine(reader); v != "" {
+		return v
+	}
+	return current
+}
+
+func setupAWS(reader *bufio.Reader, a *setupAnswers) {
 	slog.Debug("Starting AWS configuration step")
 
 	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
@@ -203,51 +231,29 @@ func setupAWS(reader *bufio.Reader, cfg *cargoshipConfig.Config) error {
 	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
 	fmt.Println()
 
-	// Region
-	fmt.Printf("AWS Region [%s]: ", cfg.AWS.Region)
-	region := readLine(reader)
-	if region != "" {
-		slog.Debug("User provided custom region", "region", region)
-		cfg.AWS.Region = region
-	} else {
-		slog.Debug("Using default region", "region", cfg.AWS.Region)
-	}
-
-	// Profile
-	if cfg.AWS.Profile != "" {
-		fmt.Printf("AWS Profile [%s]: ", cfg.AWS.Profile)
-	} else {
-		fmt.Print("AWS Profile (leave empty for default credentials): ")
-	}
-	profile := readLine(reader)
-	if profile != "" {
-		slog.Debug("User provided AWS profile", "profile", profile)
-		cfg.AWS.Profile = profile
-	} else {
-		slog.Debug("Using default credentials chain")
-	}
+	a.Region = setupPrompt(reader, "AWS Region", a.Region, "empty: AWS_REGION or your AWS profile's region")
+	a.Profile = setupPrompt(reader, "AWS Profile", a.Profile, "empty: AWS_PROFILE, else the default credentials")
 
 	// Verify AWS credentials
 	fmt.Println("\nVerifying AWS credentials...")
-	slog.Debug("Attempting to verify AWS credentials", "region", cfg.AWS.Region, "profile", cfg.AWS.Profile)
+	slog.Debug("Attempting to verify AWS credentials", "region", a.Region, "profile", a.Profile)
 
-	if err := setupVerifyCredentials(cfg.AWS.Region, cfg.AWS.Profile); err != nil {
+	if err := setupVerifyCredentials(a.Region, a.Profile); err != nil {
 		slog.Warn("AWS credential verification failed", "error", err)
 		fmt.Printf("⚠️  Warning: Could not verify AWS credentials: %v\n", err)
 		fmt.Println("You may need to configure AWS credentials before using CargoShip.")
 		fmt.Println("See: https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-files.html")
 	} else {
-		slog.Info("AWS credentials verified successfully", "region", cfg.AWS.Region, "profile", cfg.AWS.Profile)
+		slog.Info("AWS credentials verified successfully", "region", a.Region, "profile", a.Profile)
 		fmt.Println("✅ AWS credentials verified")
 	}
 
 	fmt.Println()
-	return nil
 }
 
-// setupStorage asks for the storage settings. With keep (an existing file), an
-// empty answer keeps the current value instead of applying the wizard default.
-func setupStorage(reader *bufio.Reader, cfg *cargoshipConfig.Config, keep bool) error {
+// setupStorage asks for the storage settings. An empty answer keeps the current
+// value, which for a new file is "unset".
+func setupStorage(reader *bufio.Reader, a *setupAnswers) {
 	slog.Debug("Starting S3 storage configuration step")
 
 	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
@@ -255,284 +261,99 @@ func setupStorage(reader *bufio.Reader, cfg *cargoshipConfig.Config, keep bool) 
 	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
 	fmt.Println()
 
-	// Default bucket
-	if cfg.Storage.DefaultBucket != "" {
-		fmt.Printf("Default S3 Bucket [%s]: ", cfg.Storage.DefaultBucket)
-	} else {
-		fmt.Print("Default S3 Bucket (optional): ")
-	}
-	bucket := readLine(reader)
-	if bucket != "" {
-		slog.Debug("User provided S3 bucket", "bucket", bucket)
-		cfg.Storage.DefaultBucket = bucket
-
-		// Verify bucket access
+	// A bucket to check, not to save.
+	fmt.Print("S3 bucket to check access to (optional; not saved): ")
+	if bucket := readLine(reader); bucket != "" {
+		a.bucket = bucket
 		fmt.Println("\nVerifying bucket access...")
-		slog.Debug("Attempting to verify S3 bucket access", "bucket", bucket, "region", cfg.AWS.Region)
-
-		if err := setupVerifyBucket(cfg.AWS.Region, cfg.AWS.Profile, bucket); err != nil {
+		if err := setupVerifyBucket(a.Region, a.Profile, bucket); err != nil {
 			slog.Warn("S3 bucket verification failed", "error", err, "bucket", bucket)
 			fmt.Printf("⚠️  Warning: Could not access bucket: %v\n", err)
 			fmt.Println("Make sure the bucket exists and you have proper permissions.")
 		} else {
-			slog.Info("S3 bucket access verified successfully", "bucket", bucket)
 			fmt.Println("✅ Bucket access verified")
 		}
+	}
+
+	// Default storage class
+	fmt.Println("\nDefault storage class for upload and sync:")
+	for i, sc := range setupStorageClasses {
+		fmt.Printf("  %d. %s (%s)\n", i+1, sc.class, sc.note)
+	}
+	if a.StorageClass != "" {
+		fmt.Printf("Choose a default storage class [keep %s]: ", a.StorageClass)
 	} else {
-		slog.Debug("No default bucket specified")
+		fmt.Print("Choose a default storage class (empty: none; the commands use STANDARD): ")
 	}
-
-	// Storage class
-	fmt.Println("\nS3 Storage Classes:")
-	fmt.Println("  1. INTELLIGENT_TIERING (recommended - automatic cost optimization)")
-	fmt.Println("  2. STANDARD (frequent access)")
-	fmt.Println("  3. STANDARD_IA (infrequent access)")
-	fmt.Println("  4. GLACIER (long-term archive)")
-	fmt.Println("  5. DEEP_ARCHIVE (lowest cost, rare access)")
-	if keep {
-		fmt.Printf("Choose storage class [keep %s]: ", cfg.Storage.DefaultStorageClass)
-	} else {
-		fmt.Printf("Choose storage class [1]: ")
-	}
-	choice := readLine(reader)
-
-	storageClasses := map[string]string{
-		"1": "INTELLIGENT_TIERING",
-		"2": "STANDARD",
-		"3": "STANDARD_IA",
-		"4": "GLACIER",
-		"5": "DEEP_ARCHIVE",
-		"":  "INTELLIGENT_TIERING", // default
-	}
-
-	if choice == "" && keep {
-		slog.Debug("Keeping storage class", "storage-class", cfg.Storage.DefaultStorageClass)
-	} else if class, ok := storageClasses[choice]; ok {
-		slog.Debug("Storage class selected", "choice", choice, "storage-class", class)
-		cfg.Storage.DefaultStorageClass = class
-	} else {
-		slog.Warn("Invalid storage class choice, using default", "choice", choice, "default", "INTELLIGENT_TIERING")
-		cfg.Storage.DefaultStorageClass = "INTELLIGENT_TIERING"
-	}
-
-	// Encryption
-	if confirmDefault(reader, "Enable server-side encryption?", !keep || cfg.Storage.SSEEncryption) {
-		slog.Debug("Server-side encryption enabled")
-		cfg.Storage.SSEEncryption = true
-	} else {
-		slog.Debug("Server-side encryption disabled")
-		cfg.Storage.SSEEncryption = false
-	}
-
-	fmt.Println()
-	return nil
-}
-
-// setupUpload asks for the upload profile. With keep, an empty answer keeps the
-// current settings.
-func setupUpload(reader *bufio.Reader, cfg *cargoshipConfig.Config, keep bool) error {
-	slog.Debug("Starting upload optimization step")
-
-	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-	fmt.Println("Step 3: Upload Optimization")
-	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-	fmt.Println()
-
-	fmt.Println("What type of files will you primarily upload?")
-	fmt.Println("  1. Large files (>1GB) - videos, archives, datasets")
-	fmt.Println("  2. Medium files (100MB-1GB) - documents, images")
-	fmt.Println("  3. Small files (<100MB) - logs, configs, code")
-	fmt.Println("  4. Mixed sizes")
-	if keep {
-		fmt.Printf("Choose file size profile [keep current: %d workers, %s chunks]: ", cfg.Upload.MaxConcurrency, cfg.Upload.ChunkSize)
-	} else {
-		fmt.Printf("Choose file size profile [4]: ")
-	}
-	sizeProfile := readLine(reader)
-
-	if sizeProfile == "" && keep {
-		fmt.Println("\n✅ Keeping the current upload settings")
-	} else {
-		applySizeProfile(cfg, sizeProfile)
-	}
-
-	// Compression
-	fmt.Println("\nCompression options:")
-	fmt.Println("  1. zstd (recommended - fast and efficient)")
-	fmt.Println("  2. gzip (compatible, slower)")
-	fmt.Println("  3. none (no compression)")
-	if keep {
-		fmt.Printf("Choose compression [keep %s]: ", cfg.Upload.CompressionType)
-	} else {
-		fmt.Printf("Choose compression [1]: ")
-	}
-	compressionChoice := readLine(reader)
-
-	compressionMap := map[string]string{
-		"1": "zstd",
-		"2": "gzip",
-		"3": "none",
-		"":  "zstd",
-	}
-
-	if compressionChoice == "" && keep {
-		slog.Debug("Keeping compression", "algorithm", cfg.Upload.CompressionType)
-	} else if compression, ok := compressionMap[compressionChoice]; ok {
-		slog.Debug("Compression algorithm selected", "choice", compressionChoice, "algorithm", compression)
-		cfg.Upload.CompressionType = compression
-	} else {
-		slog.Warn("Invalid compression choice, using default", "choice", compressionChoice, "default", "zstd")
-		cfg.Upload.CompressionType = "zstd"
-	}
-
-	if Verbose {
-		slog.Info("Upload optimization configured",
-			"max-concurrency", cfg.Upload.MaxConcurrency,
-			"chunk-size", cfg.Upload.ChunkSize,
-			"compression", cfg.Upload.CompressionType,
-			"adaptive-sizing", cfg.Upload.EnableAdaptiveSizing)
-	}
-
-	fmt.Println()
-	return nil
-}
-
-// setupOptionalFeatures asks about metrics and logging. With keep, an empty
-// answer keeps the current value.
-func setupOptionalFeatures(reader *bufio.Reader, cfg *cargoshipConfig.Config, keep bool) error {
-	slog.Debug("Starting optional features configuration step")
-
-	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-	fmt.Println("Step 4: Optional Features")
-	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-	fmt.Println()
-
-	// CloudWatch metrics
-	if confirmDefault(reader, "Enable CloudWatch metrics?", !keep || cfg.Metrics.Enabled) {
-		cfg.Metrics.Enabled = true
-		slog.Debug("CloudWatch metrics enabled")
-		fmt.Print("Metrics namespace [CargoShip/Production]: ")
-		namespace := readLine(reader)
-		if namespace != "" {
-			slog.Debug("Custom metrics namespace specified", "namespace", namespace)
-			cfg.Metrics.Namespace = namespace
+	if choice := readLine(reader); choice != "" {
+		if class, ok := setupStorageClass(choice); ok {
+			a.StorageClass = class
 		} else {
-			slog.Debug("Using default metrics namespace", "namespace", "CargoShip/Production")
+			fmt.Printf("⚠️  %q is not one of the choices; the storage class is unchanged\n", choice)
 		}
-	} else {
-		cfg.Metrics.Enabled = false
-		slog.Debug("CloudWatch metrics disabled")
 	}
 
-	// Logging level
-	fmt.Println("\nLogging levels:")
-	fmt.Println("  1. debug (detailed logs)")
-	fmt.Println("  2. info (standard logs)")
-	fmt.Println("  3. warn (warnings only)")
-	fmt.Println("  4. error (errors only)")
-	if keep {
-		fmt.Printf("Choose log level [keep %s]: ", cfg.Logging.Level)
-	} else {
-		fmt.Printf("Choose log level [2]: ")
-	}
-	logChoice := readLine(reader)
-
-	logLevelMap := map[string]string{
-		"1": "debug",
-		"2": "info",
-		"3": "warn",
-		"4": "error",
-		"":  "info",
-	}
-
-	if logChoice == "" && keep {
-		slog.Debug("Keeping log level", "level", cfg.Logging.Level)
-	} else if level, ok := logLevelMap[logChoice]; ok {
-		slog.Debug("Log level selected", "choice", logChoice, "level", level)
-		cfg.Logging.Level = level
-	} else {
-		slog.Warn("Invalid log level choice, using default", "choice", logChoice, "default", "info")
-		cfg.Logging.Level = "info"
-	}
-
-	if Verbose {
-		slog.Info("Optional features configured",
-			"metrics-enabled", cfg.Metrics.Enabled,
-			"metrics-namespace", cfg.Metrics.Namespace,
-			"log-level", cfg.Logging.Level)
-	}
+	// SSE-KMS key
+	a.KMSKeyID = setupPrompt(reader, "\nKMS key for SSE-KMS encryption (ID, ARN or alias)", a.KMSKeyID,
+		"optional; empty: S3's default encryption")
 
 	fmt.Println()
-	return nil
 }
 
-func testConfiguration(cfg *cargoshipConfig.Config) error {
+func testConfiguration(a *setupAnswers) error {
 	slog.Debug("Starting configuration validation step")
 
 	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-	fmt.Println("Step 5: Testing Configuration")
+	fmt.Println("Step 3: Testing Configuration")
 	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
 	fmt.Println()
 
-	// Test AWS credentials
 	fmt.Print("Testing AWS credentials... ")
-	slog.Debug("Testing AWS credentials", "region", cfg.AWS.Region, "profile", cfg.AWS.Profile)
-
-	if err := setupVerifyCredentials(cfg.AWS.Region, cfg.AWS.Profile); err != nil {
+	if err := setupVerifyCredentials(a.Region, a.Profile); err != nil {
 		fmt.Println("❌")
 		slog.Error("AWS credentials test failed", "error", err)
 		return err
 	}
 	fmt.Println("✅")
-	slog.Info("AWS credentials test passed")
 
-	// Test bucket access (if configured)
-	if cfg.Storage.DefaultBucket != "" {
+	if a.bucket != "" {
 		fmt.Printf("Testing bucket access... ")
-		slog.Debug("Testing S3 bucket access", "bucket", cfg.Storage.DefaultBucket)
-
-		if err := setupVerifyBucket(cfg.AWS.Region, cfg.AWS.Profile, cfg.Storage.DefaultBucket); err != nil {
+		if err := setupVerifyBucket(a.Region, a.Profile, a.bucket); err != nil {
 			fmt.Println("❌")
-			slog.Error("S3 bucket access test failed", "error", err, "bucket", cfg.Storage.DefaultBucket)
+			slog.Error("S3 bucket access test failed", "error", err, "bucket", a.bucket)
 			return err
 		}
 		fmt.Println("✅")
-		slog.Info("S3 bucket access test passed", "bucket", cfg.Storage.DefaultBucket)
-	} else {
-		slog.Debug("Skipping bucket access test (no bucket configured)")
 	}
-
-	slog.Info("Configuration validation completed successfully")
 	return nil
 }
 
-// saveConfiguration writes setup's sections into path, keeping everything else
-// in an existing file, and returns the backup of the previous file ("" if new).
-func saveConfiguration(cfg *cargoshipConfig.Config, path string) (string, error) {
-	slog.Debug("Saving configuration", "path", path)
+// setupHeader starts a config file setup creates.
+const setupHeader = "CargoShip configuration, written by 'cargoship setup'. It holds only keys\n" +
+	"CargoShip reads; 'cargoship config --generate' shows them all."
 
-	if Verbose {
-		slog.Info("Configuration summary",
-			"aws-region", cfg.AWS.Region,
-			"aws-profile", cfg.AWS.Profile,
-			"default-bucket", cfg.Storage.DefaultBucket,
-			"storage-class", cfg.Storage.DefaultStorageClass,
-			"sse-encryption", cfg.Storage.SSEEncryption,
-			"max-concurrency", cfg.Upload.MaxConcurrency,
-			"chunk-size", cfg.Upload.ChunkSize,
-			"compression", cfg.Upload.CompressionType,
-			"adaptive-sizing", cfg.Upload.EnableAdaptiveSizing,
-			"metrics-enabled", cfg.Metrics.Enabled,
-			"log-level", cfg.Logging.Level)
+// saveConfiguration writes the answers that are set into path, keeping
+// everything else in an existing file, and returns the backup of the previous
+// file ("" if new).
+func saveConfiguration(a *setupAnswers, path string) (string, error) {
+	keys := map[string]string{}
+	for key, value := range map[string]string{
+		"aws.region":                    a.Region,
+		"aws.profile":                   a.Profile,
+		"storage.default_storage_class": a.StorageClass,
+		"storage.kms_key_id":            a.KMSKeyID,
+	} {
+		if value != "" {
+			keys[key] = value
+		}
 	}
+	slog.Debug("Saving configuration", "path", path, "keys", len(keys))
 
-	backup, err := cargoshipConfig.WriteConfigSections(path, cfg, setupSections)
+	backup, err := cargoshipConfig.WriteConfigKeys(path, keys, setupHeader)
 	if err != nil {
 		slog.Error("Failed to save configuration", "error", err, "path", path)
 		return "", err
 	}
-
-	slog.Info("Configuration saved successfully", "path", path)
 	return backup, nil
 }
 
@@ -630,33 +451,4 @@ func verifyBucketAccess(region, profile, bucket string) error {
 
 func init() {
 	// This command will be added to root in root.go
-}
-
-// applySizeProfile applies the upload settings for a file size profile choice;
-// anything other than 1-3 is the mixed profile.
-func applySizeProfile(cfg *cargoshipConfig.Config, sizeProfile string) {
-	switch sizeProfile {
-	case "1": // Large files
-		cfg.Upload.MaxConcurrency = 16
-		cfg.Upload.ChunkSize = "32MB"
-		slog.Info("Configured for large files", "max-concurrency", 16, "chunk-size", "32MB")
-		fmt.Println("\n✅ Configured for large files (high concurrency, large chunks)")
-	case "2": // Medium files
-		cfg.Upload.MaxConcurrency = 8
-		cfg.Upload.ChunkSize = "16MB"
-		slog.Info("Configured for medium files", "max-concurrency", 8, "chunk-size", "16MB")
-		fmt.Println("\n✅ Configured for medium files (balanced settings)")
-	case "3": // Small files
-		cfg.Upload.MaxConcurrency = 4
-		cfg.Upload.ChunkSize = "8MB"
-		slog.Info("Configured for small files", "max-concurrency", 4, "chunk-size", "8MB")
-		fmt.Println("\n✅ Configured for small files (lower concurrency, small chunks)")
-	default: // Mixed or unspecified
-		cfg.Upload.MaxConcurrency = 8
-		cfg.Upload.ChunkSize = "16MB"
-		cfg.Upload.EnableAdaptiveSizing = true
-		slog.Info("Configured for mixed files", "max-concurrency", 8, "chunk-size", "16MB", "adaptive-sizing", true)
-		fmt.Println("\n✅ Configured for mixed files (adaptive sizing enabled)")
-
-	}
 }

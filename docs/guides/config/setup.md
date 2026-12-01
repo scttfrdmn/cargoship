@@ -2,10 +2,13 @@
 
 `cargoship setup` is an interactive wizard that walks you through configuring
 CargoShip for the first time. It's the easiest way to get from a fresh install to
-a working upload without reading through every flag: it configures your AWS
-credentials and region, verifies S3 bucket access, suggests sensible upload
-parameters for your use case, and tests the result — then writes it all to the
-config file CargoShip reads: the first `.cargoship.yaml` or `.cargoship.yml` in your
+a working upload without reading through every flag. It asks for your AWS
+region and profile (leave them empty to keep using `AWS_REGION` and `AWS_PROFILE`),
+checks your credentials and access to a bucket, asks for a default storage class
+and KMS key for `upload` and `sync`, and tests the result. It writes only the
+settings you choose, all of them [keys CargoShip reads](/guides/config/files#what-the-file-sets),
+so a new config has no baked-in region or storage class and nothing that has no
+effect. It writes them to the config file CargoShip reads: the first `.cargoship.yaml` or `.cargoship.yml` in your
 home directory, `~/.config/cargoship/` or the working directory (see
 [config files](/guides/config/files)), else a new `~/.cargoship.yaml`. If that file is a
 symlink, as a dotfile manager makes, setup updates the file it points to and keeps
@@ -29,8 +32,9 @@ If the config file already exists, setup treats its current values as the
 defaults, so pressing Enter at a prompt keeps what you have. Before changing
 anything it asks you to type `yes` (or pass `--force`), and `--non-interactive`
 refuses to touch an existing file without `--force`. Setup updates only the
-settings it asks about (the `aws`, `storage`, `upload`, `metrics` and `logging`
-sections). Everything else in the file, such as `cost_control` budgets, keys it
+settings it asks about (`aws.region`, `aws.profile`,
+`storage.default_storage_class` and `storage.kms_key_id`). The bucket it checks is
+not saved. Everything else in the file, such as `cost_control` budgets, keys it
 doesn't know and your comments, is kept, and the previous file is saved next to
 it with a `.bak` suffix.
 

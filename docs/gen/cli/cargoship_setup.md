@@ -7,10 +7,13 @@ Interactive setup wizard for CargoShip configuration
 Interactive setup wizard that guides you through CargoShip configuration.
 
 This wizard will help you:
-  • Configure AWS credentials and region
-  • Verify S3 bucket access
-  • Set optimal upload parameters based on your use case
+  • Choose an AWS region and profile (or leave them to AWS_REGION / AWS_PROFILE)
+  • Verify your credentials and access to an S3 bucket
+  • Choose a default storage class and KMS key for upload and sync
   • Test your configuration
+
+It writes only the settings you choose, all of them keys CargoShip reads; an
+empty answer leaves a setting unset (or, for an existing file, as it was).
 
 The wizard writes the config file CargoShip reads: the first of
 ~/.cargoship.yaml, ~/.cargoship.yml, ~/.config/cargoship/.cargoship.yaml (or

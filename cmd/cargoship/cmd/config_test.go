@@ -244,6 +244,13 @@ func TestEditConfigNoEditor(t *testing.T) {
 	// Set empty PATH to ensure no editors are found
 	_ = os.Setenv("PATH", "")
 
+	// editConfig creates the example config before it looks for an editor; keep
+	// that out of the HOME every other test in the package shares, where it
+	// became "the config in use" once commands read the file (#989).
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
 	err := editConfig()
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "no editor found")
