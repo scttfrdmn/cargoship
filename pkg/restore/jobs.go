@@ -6,10 +6,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -94,16 +97,28 @@ type Store struct {
 
 // DefaultStoreDir returns the default job store directory:
 // $XDG_DATA_HOME/cargoship/restore-jobs or ~/.cargoship/restore-jobs.
+//
+// #1245: with XDG_DATA_HOME set it used to return $XDG_DATA_HOME/restore-jobs,
+// straight in the shared data directory, unlike every other CargoShip store.
+// NewDefaultStore moves jobs saved there.
 func DefaultStoreDir() (string, error) {
-	base := os.Getenv("XDG_DATA_HOME")
-	if base == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("get home dir: %w", err)
-		}
-		base = filepath.Join(home, ".cargoship")
+	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
+		return filepath.Join(xdg, "cargoship", "restore-jobs"), nil
 	}
-	return filepath.Join(base, "restore-jobs"), nil
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("get home dir: %w", err)
+	}
+	return filepath.Join(home, ".cargoship", "restore-jobs"), nil
+}
+
+// legacyXDGStoreDir is where releases before #1245 kept restore jobs when
+// XDG_DATA_HOME was set, or "" when it isn't.
+func legacyXDGStoreDir() string {
+	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
+		return filepath.Join(xdg, "restore-jobs")
+	}
+	return ""
 }
 
 // NewStore creates a Store rooted at dir, creating the directory if needed.
@@ -114,13 +129,66 @@ func NewStore(dir string) (*Store, error) {
 	return &Store{dir: dir}, nil
 }
 
-// NewDefaultStore creates a Store at the default directory.
+// NewDefaultStore creates a Store at the default directory. Jobs a release
+// before #1245 saved in $XDG_DATA_HOME/restore-jobs are moved into it first,
+// so a pending Glacier restore isn't stranded by the upgrade.
 func NewDefaultStore() (*Store, error) {
 	dir, err := DefaultStoreDir()
 	if err != nil {
 		return nil, err
 	}
-	return NewStore(dir)
+	s, err := NewStore(dir)
+	if err != nil {
+		return nil, err
+	}
+	if legacy := legacyXDGStoreDir(); legacy != "" {
+		if err := s.adoptLegacyJobs(legacy); err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
+}
+
+// adoptLegacyJobs moves the restore jobs in legacy into s, once. legacy is in
+// the shared XDG data directory, so a file is moved only when it is a restore
+// job: JSON whose id is its file name and whose s3_url is an S3 URL. Anything
+// else is left where it is, and so is a job s already has under the same ID
+// (the copy in s is the newer one). legacy is removed once it is empty.
+func (s *Store) adoptLegacyJobs(legacy string) error {
+	if fi, err := os.Lstat(legacy); errors.Is(err, fs.ErrNotExist) || (err == nil && !fi.IsDir()) {
+		return nil // nothing saved there, or not ours
+	}
+	entries, err := os.ReadDir(legacy)
+	if err != nil {
+		return fmt.Errorf("read restore jobs saved in %s: %w", legacy, err)
+	}
+	for _, e := range entries {
+		id, ok := strings.CutSuffix(e.Name(), ".json")
+		if !ok || !e.Type().IsRegular() || !isLegacyJob(filepath.Join(legacy, e.Name()), id) {
+			continue
+		}
+		if _, err := os.Lstat(s.jobPath(id)); err == nil {
+			continue
+		}
+		if err := os.Rename(filepath.Join(legacy, e.Name()), s.jobPath(id)); err != nil {
+			return fmt.Errorf("move restore job %s from %s to %s: %w", id, legacy, s.dir, err)
+		}
+	}
+	_ = os.Remove(legacy) // only succeeds when nothing else is left in it
+	return nil
+}
+
+// isLegacyJob reports whether the file at p is a restore job saved under id.
+func isLegacyJob(p, id string) bool {
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return false
+	}
+	var job Job
+	if json.Unmarshal(data, &job) != nil {
+		return false
+	}
+	return job.ID == id && strings.HasPrefix(job.S3URL, "s3://")
 }
 
 // Save writes a job to disk, creating or overwriting the job file.

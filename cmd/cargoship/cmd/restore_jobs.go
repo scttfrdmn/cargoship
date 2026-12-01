@@ -25,8 +25,9 @@ func newRestoreJobsCmd() *cobra.Command {
 objects need time to be retrieved before they can be downloaded.
 
 When 'cargoship restore' requests a Glacier restore without --wait, it saves a
-job to ~/.cargoship/restore-jobs/ and prints a job ID. Use these subcommands to
-track the job and trigger the download once the objects are ready.`,
+job to $XDG_DATA_HOME/cargoship/restore-jobs/ (~/.cargoship/restore-jobs/ when
+XDG_DATA_HOME is unset) and prints a job ID. Use these subcommands to track the
+job and trigger the download once the objects are ready.`,
 	}
 	cmd.AddCommand(
 		newRestoreJobsListCmd(),
