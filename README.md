@@ -172,6 +172,7 @@ Full documentation lives at **[cargoship.app](https://cargoship.app)**.
 - [Installation](https://cargoship.app/start/install) — get CargoShip running in your environment
 - [AWS Setup & Credentials](https://cargoship.app/start/aws-setup) — credentials and minimal IAM policy
 - [How It Works](https://cargoship.app/intro/how-it-works) — the streaming pipeline, explained
+- [What Is and Isn't Backed Up](https://cargoship.app/intro/data-safety) — symlinks, permissions, ownership, and what `verify` proves
 - [Command Reference](https://cargoship.app/reference/) — every command and flag
 
 ### Guides & tutorials

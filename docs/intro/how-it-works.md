@@ -19,26 +19,46 @@ An upload flows through four stages, connected by in-memory pipes
    metadata       shards                          PutObject
 ```
 
-1. **Scanner** walks the source directory, collecting each file's path, size,
-   modification time, and (optionally) a content hash and AI-detected type.
+1. **Scanner** walks the source directory, collecting each regular file's path,
+   size and modification time, and (optionally) an AI-detected content type.
+   Symbolic links and empty directories are skipped; see
+   [What is and isn't backed up](/intro/data-safety).
 2. **Chunker** groups files into *chunks* — the unit that becomes one S3 object —
-   and assigns each chunk to a *shard* (an S3 key prefix) for parallelism.
+   and assigns each chunk to a *shard* (an S3 key prefix).
 3. **Archiver** streams each chunk into a `tar` container, compressing with
-   Zstandard at a level chosen for the chunk's content type.
+   Zstandard at a level chosen for the chunk's content, and takes each file's
+   SHA-256 and MD5 as it goes.
 4. **Uploader** sends chunks to S3 concurrently, spread across shard prefixes,
    and records the result in the manifest.
 
 Because stages are connected by pipes, a chunk is being uploaded while the next
 one is still being archived and the scanner is still walking — nothing waits for
-the whole dataset, and **nothing is staged to local disk**. Memory use is bounded
-by roughly `chunk_size × workers`, not by the dataset size.
+the whole dataset, and **no staging copy of your data is written to local disk**.
+Memory use is bounded by roughly `chunk_size × workers`, not by the dataset size.
+CargoShip does keep small state files under `~/.cargoship/`: the resume state of
+a running upload, the budget and cost ledger, and caches.
+
+## Small uploads: direct mode
+
+Packing pays off when there are many files. For a small tree, `upload`, `sync`
+and `create upload` skip it automatically and use **direct upload**: each file is stored as its own
+S3 object, uncompressed, with no chunks and no shards. Direct mode is chosen when
+all three hold:
+
+- at most 1,000 files,
+- under 500 MB in total (`--direct-upload-threshold-mb` changes this),
+- under 5 MB per file on average.
+
+`--encrypt-manifest` never uses direct mode, because direct object keys name your
+files.
 
 ## What lands in S3
 
-A completed upload has a predictable layout under a single **upload ID**:
+A completed upload has a predictable layout under a single **upload ID**, the
+date plus 8 hex digits. A chunked upload:
 
 ```
-s3://my-bucket/archives/uploads/20260721-a1b2c3/
+s3://my-bucket/archives/uploads/20260721-a1b2c3d4/
 ├── manifest.json.gz                     # the index of everything
 ├── shard-0/
 │   ├── chunk-0.tar.zst
@@ -49,34 +69,55 @@ s3://my-bucket/archives/uploads/20260721-a1b2c3/
 └── … (shards 2..N)
 ```
 
-- Each **chunk** is a standard `tar.zst` object (or plain `.tar` when its contents
-  are already-compressed formats).
-- Chunks are spread across **shards** (`shard-0`, `shard-1`, …) so uploads and
-  restores parallelize across S3 prefixes.
-- The **manifest** is a JSON document mapping every original file to its chunk,
-  shard, and S3 key, along with sizes, hashes, and compression details.
+A direct upload:
+
+```
+s3://my-bucket/archives/uploads/20260721-a1b2c3d4/
+├── manifest.json.gz
+└── files/
+    ├── results/summary.csv              # one object per file, at its relative path
+    └── notes.txt
+```
+
+- Each **chunk** is a standard `tar.zst` object (or plain `.tar` when most of its
+  files are already-compressed formats).
+- Chunks are spread across **shards** (`shard-0`, `shard-1`, …); see
+  [Why sharding matters](#why-sharding-matters).
+- The **manifest** is a gzipped JSON document mapping every original file to its
+  chunk, shard, and S3 key, along with sizes, checksums, and compression details.
+  With `--encrypt-manifest` it is stored as `manifest.encrypted.json.gz` instead.
+- A fleet writer (`--writer-id`) puts the same layout under `writers/<id>/`, for
+  example `s3://my-bucket/archives/writers/lab-nas-1/uploads/…`.
 
 This layout is a documented, open format — see the
 [Archive & Manifest Format Spec](/reference/format/). You can extract your data
-with standard `tar`/`zstd` tooling even if CargoShip isn't installed.
+with standard tools even if CargoShip isn't installed: `gunzip` the manifest, then
+unpack the chunks with `tar` and `zstd`.
 
 ## Why sharding matters
 
-S3 scales request throughput per key **prefix**. By writing chunks under multiple
-prefixes (`shard-0`, `shard-1`, …) instead of one, CargoShip parallelizes the
-request rate rather than serializing through a single prefix. The
-[shard count is chosen adaptively](/guides/features/sharding) (4–32) from the
-workload's file count, size, and your machine's resources — or you can set it
-manually.
+Each shard has its own upload workers: 2 per shard, each sending 4 parts at once.
+So the shard count sets how many uploads are in flight, which is what fills a fast
+link. The [shard count is chosen adaptively](/guides/features/sharding) (4–32)
+from the workload's file count, size, and your machine's resources, or you can set
+it with `--shard-count`.
+
+Spreading keys across prefixes also lets S3 partition them independently. Don't
+read the shard count as multiplying S3's request ceiling, though: S3 reaches its
+per-prefix request rates only after it has partitioned a prefix under sustained
+load, and a new prefix starts far lower. CargoShip makes few, large requests, so it
+rarely gets near those limits.
 
 ## The manifest is the source of truth
 
 Every later operation reads the manifest:
 
 - [`cargoship list` / `info`](/guides/inspecting) — see what's in an upload without downloading.
-- [`cargoship verify`](/guides/verifying) — check integrity against recorded checksums.
+- [`cargoship verify`](/guides/verifying) — check that the manifest is consistent;
+  `verify --deep` downloads the stored data and re-hashes it against the manifest's
+  checksums.
 - [`cargoship restore` / `download`](/guides/restoring) — pull specific files back,
-  resolving each to its chunk and shard.
+  resolving each to its chunk and shard, and check each one as it is written.
 - [`cargoship shell` / `browse`](/guides/browsing) — navigate the archive interactively.
 
 ## Next
@@ -86,3 +127,5 @@ You have the mental model. Now get a working upload:
 - [Quick Start](/start/quickstart) — zero to a verified upload in minutes.
 - [Concepts & terminology](/intro/concepts) — precise definitions of upload ID,
   chunk, shard, manifest, and more.
+- [What is and isn't backed up](/intro/data-safety) — symlinks, permissions,
+  ownership, and what `verify` proves.

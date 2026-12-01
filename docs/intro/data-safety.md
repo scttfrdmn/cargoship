@@ -1,0 +1,132 @@
+# What is and isn't backed up
+
+A backup tool is only as good as your knowledge of what it leaves out. This page
+lists, precisely, what an upload records, what a restore gives back, what each
+`verify` mode proves, and what CargoShip does **not** guarantee. Everything here
+describes v0.46.0.
+
+## What an upload records
+
+| Item | Backed up? | Details |
+|---|---|---|
+| Regular files' contents | **Yes** | Every byte, with a SHA-256 and an MD5 per file by default (`--no-file-checksums` turns the per-file ones off). |
+| Modification time | **Yes** | Recorded and restored. |
+| Permission bits | **Chunked uploads only** | Stored in each file's tar header and restored since v0.44.0, without setuid, setgid or sticky bits. A [direct upload](/intro/concepts#direct-upload) records no mode: its files restore as `0644`, or keep the mode of the file they replace under `--overwrite`. So a `0600` key or a `0755` script in a small upload comes back `0644`. |
+| Symbolic links | **No** | Skipped without a warning. Neither the link nor what it points to is stored (the target is stored only if it is itself a regular file inside the tree). An upload whose files are all links finishes with 0 files. |
+| Empty directories | **No** | Not recorded. Restore creates only the directories that hold files. |
+| Hard links | **As copies** | Each name is stored as a separate, full copy and restores as a separate file. The link between them is lost. |
+| Ownership (user, group) | **No** | A chunked upload's tar headers carry the uid and gid, but restore never applies them: restored files belong to whoever runs the restore. |
+| Extended attributes, ACLs, file flags, macOS resource forks and Finder metadata | **No** | Not read. |
+| Sparse files | **At full size** | Holes are read as zeros, stored, and written back as zeros, so a restored sparse file takes its full size on disk. |
+| FIFOs, sockets, device nodes | **No** | Skipped with a warning naming each one. |
+| Files deleted while the scan runs | **No** | Skipped. |
+| Files that can't be read | **The upload fails** | For example, permission denied. It exits 1 and writes no final manifest. |
+| Names that aren't valid UTF-8 | **The upload fails** | Each one is named on stderr, and the run writes no final manifest (since v0.44.0). Storing such names losslessly is tracked in [#1049](https://github.com/scttfrdmn/cargoship/issues/1049). |
+
+CargoShip doesn't snapshot your filesystem. A file that is being written while it
+is uploaded can be captured part-way through. For data that changes during a
+backup, upload from a filesystem snapshot, or pause the writers.
+
+### Paths and privacy
+
+The manifest records each file's **absolute** source path (for example
+`/home/alice/projects/run1/data.csv`), the source directory, and the host name
+of the machine that uploaded it. Restore recreates files at their paths relative
+to the uploaded directory, so the absolute path doesn't leak into where files
+land. But a plaintext manifest is readable by anyone who can read the bucket, so
+user names, host names and directory names are visible to them. A direct upload
+also puts each relative path in an object key (`uploads/<id>/files/<path>`).
+
+`--encrypt-manifest` (with `--kms-key-id`) envelope-encrypts the manifest and
+always packs files into chunks, so no object key or readable object names a file.
+See [Encryption](/guides/features/encryption).
+
+## What restore gives back
+
+- **Files at their relative paths** under the output directory, with their
+  modification times. Absolute paths and `..` can't escape the output directory.
+- **Only verified bytes.** Each file's SHA-256 is checked as it is written. A
+  file with no checksum of its own is checked through its chunk's (or frame's)
+  checksum before it is kept. `--no-verify` turns this off.
+- **Atomically.** Each file is written to a `0600` temporary file in the same
+  directory and renamed into place only when it is complete and has matched. A
+  failed restore leaves any existing file as it was.
+- **Nothing replaced silently.** If a file to be written already exists, the
+  whole restore is refused before anything is written, unless you pass
+  `--overwrite` or `--skip-existing`. Two files of one version whose names would
+  become one file on the destination (`README` and `readme` on a case-insensitive
+  filesystem such as macOS or Windows, or two Unicode forms of `café` on macOS) are
+  refused too.
+
+## What `verify` proves
+
+| Check | Reads your data? | A pass means |
+|---|---|---|
+| `verify --quick` | No | The manifest's version, metadata and shard counts are present. |
+| `verify` | No | The manifest is internally consistent: shard, chunk and file counts, references and size totals agree, and it says which checksums it records. |
+| `verify --deep` | Yes, every stored object | Every chunk and file in S3 hashes to the checksum the manifest recorded at upload. An object that is missing, corrupted, or still in Glacier or Deep Archive fails the check. |
+| `restore` | Yes, what it restores | The files it wrote match their recorded checksums. |
+
+Plain `verify` and `--quick` can't detect a missing, damaged or replaced chunk:
+only `--deep` (or a restore) reads the data. `--deep` costs a GET request per
+object and the transfer of the whole upload.
+
+A pass proves the stored bytes match the **manifest**. A plaintext manifest isn't
+signed (`info` and `verify` say `plaintext (not authenticated)`), so someone who
+can write to the bucket could replace both data and manifest consistently. An
+envelope-encrypted manifest is authenticated by its KMS key. To protect history
+against tampering, use S3 Versioning and Object Lock.
+
+## What CargoShip guarantees
+
+- **Failures are loud.** An unreadable file, a failed chunk, a scan error or an
+  unstorable name fails the upload with a non-zero exit, and no final manifest is
+  written, so nothing later mistakes a partial upload for a complete one. A failed
+  new upload deletes the objects it had uploaded.
+- **`sync` doesn't silently start over.** If the previous version's manifest
+  exists but can't be read, `sync` fails instead of re-uploading everything as a
+  new dataset. `--force` does a full upload on purpose.
+- **`delete` doesn't strand other versions.** It refuses to delete an upload that
+  a newer version or another upload depends on, or when it can't read a manifest
+  under the prefix, unless you override that check by name.
+- **Restore is atomic per file and refuses to replace files**, as above, and exits
+  `75` rather than `0` while Glacier data is still being retrieved.
+- **The format stays readable.** Archives written by earlier releases restore with
+  later ones; see the [format spec](/reference/format/).
+
+## What CargoShip does not guarantee
+
+- **Versioned buckets keep deleted data.** On a bucket with S3 Versioning, `delete`,
+  `scuttle` and `dataset prune` only add delete markers: the old versions remain,
+  and are billed, until a lifecycle rule removes them.
+- **One writer per dataset.** `sync` finds the previous version by the source's
+  absolute path, not by machine. Two machines syncing the same path (say `/data`)
+  to one prefix build one mixed dataset, and two syncs of one source running at
+  once fork it. Give each machine its own prefix, or its own `--writer-id`.
+- **Leftover multipart uploads.** An upload that is killed (Ctrl-C, a crash, a
+  power cut) can leave incomplete multipart uploads. Their parts are billed,
+  invisible to `aws s3 ls`, and not removed by `delete`, `scuttle` or
+  `aws s3 rm --recursive`. Every CargoShip [lifecycle template](/guides/cost/lifecycle)
+  adds a rule that aborts them; otherwise see
+  [Orphaned multipart uploads](/reference/recovery#orphaned-s3-multipart-uploads).
+- **Your KMS key is your data.** Objects stored under `--kms-key-id`, and every
+  `--encrypt-manifest` manifest, can't be read without that key. If the key is
+  deleted (after its waiting period) or you lose access to it, the data is
+  unrecoverable. Without `--kms-key-id`, objects get only the bucket's default
+  encryption.
+- **Edits that keep size and modification time.** `sync` compares only size and
+  modification time, so it misses such an edit. `--force` re-uploads everything.
+- **Fleet writers can overwrite their own history.** A ghostship agent's identity
+  can't delete or read other writers' data, but it can overwrite objects in its
+  own prefix. Turn on S3 Versioning and Object Lock if that history must be
+  tamper-proof; `cargoship fleet lock-status` checks.
+- **Cold data needs a thaw.** Objects in GLACIER or DEEP_ARCHIVE can't be
+  verified or restored until a paid retrieval completes.
+
+## See also
+
+- [Costs & safety guarantees](/intro/costs-and-safety) — what you pay for, and the
+  destructive commands.
+- [Integrity model](/project/integrity) — the checksums behind `verify --deep` and
+  restore.
+- [Verifying integrity](/guides/verifying) and [Restoring files](/guides/restoring).
