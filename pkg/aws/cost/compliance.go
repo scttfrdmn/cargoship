@@ -128,7 +128,10 @@ func (cr *CostReporter) buildComplianceReport(budgetID, grantNumber, reportType 
 		}
 	}
 
-	if len(records) == 0 {
+	// Records the ledger cap trimmed still count toward the totals and the
+	// period (#1275); their per-stage and per-commit detail is gone.
+	carried := cr.carried[budgetID]
+	if len(records) == 0 && carried.Records == 0 {
 		return nil, fmt.Errorf("no cost records found for budget ID: %s", budgetID)
 	}
 
@@ -137,10 +140,20 @@ func (cr *CostReporter) buildComplianceReport(budgetID, grantNumber, reportType 
 		GeneratedAt:    time.Now().UTC(),
 		GrantNumber:    grantNumber,
 		BudgetID:       budgetID,
-		Currency:       records[0].Currency,
-		PeriodStart:    records[0].Timestamp,
-		PeriodEnd:      records[0].Timestamp,
+		Currency:       "USD",
+		TotalFiles:     int64(carried.Records),
+		TotalSizeGB:    carried.SizeGB,
+		TotalCost:      carried.Cost,
+		PeriodStart:    carried.First,
+		PeriodEnd:      carried.Last,
 		CostByDVCStage: make(map[string]float64),
+	}
+	if len(records) > 0 {
+		report.Currency = records[0].Currency
+		if carried.Records == 0 {
+			report.PeriodStart = records[0].Timestamp
+			report.PeriodEnd = records[0].Timestamp
+		}
 	}
 
 	commitSet := make(map[string]bool)

@@ -203,6 +203,15 @@ and the spend it recorded), merged onto the latest copy of the store with a
 compare-and-swap write, so one process never reverts or deletes another's
 budgets or spend.
 
+The store keeps the latest 10,000 spend records. When a save goes over that,
+the oldest records are folded into a carried-forward total for their project
+(spend, volume, record count, and the dates of the first and last), so the
+totals, the history's start date and the burn rate stay the same. Only the
+per-record detail is gone: reports and forecasts that break spend down by
+region, storage class, DVC stage or day cover the kept records. A cargoship
+older than 0.47.0 drops those carried-forward totals when it saves, so update
+every machine that shares an S3 store.
+
 If the store exists but can't be parsed, for example after a hand edit or a disk
 error, cargoship stops using it. `budget`, `cost` and `alerts` commands fail with
 an error that names the file, and no cargoship command overwrites it. Repair the

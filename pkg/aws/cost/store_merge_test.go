@@ -344,10 +344,75 @@ func TestTrimLedger_KeepsNewest(t *testing.T) {
 	for i := 0; i < maxLedgerRecords+1; i++ {
 		records = append(records, rec(fmt.Sprintf("r%d", i), int64(i)))
 	}
-	out := trimLedger(records)
+	out, carried := trimLedger(records, len(records), maxLedgerRecords, nil)
 	require.Len(t, out, maxLedgerRecords)
 	assert.Equal(t, "newest", out[len(out)-1].JobID)
 	assert.Equal(t, "r2", out[0].JobID, "the two oldest are dropped")
+	assert.Equal(t, CarriedTotals{Records: 2, Cost: 2, First: time.Unix(0, 0).UTC(), Last: time.Unix(1, 0).UTC()}, carried["p"],
+		"and carried forward (#1275)")
+}
+
+// TestTrimLedger_NeverFoldsThisSavesRecords: a save trims the oldest records it
+// read from the store, never its own additions, even older ones: a partly
+// applied s3 save finds its additions among the store's records on retry, so
+// one folded away would be appended again (#1275).
+func TestTrimLedger_NeverFoldsThisSavesRecords(t *testing.T) {
+	records := make([]CostRecord, 0, maxLedgerRecords+2)
+	for i := 0; i < maxLedgerRecords; i++ {
+		records = append(records, rec(fmt.Sprintf("r%d", i), int64(100+i)))
+	}
+	records = append(records, rec("mine-old", 1), rec("mine-older", 0))
+	out, carried := trimLedger(records, maxLedgerRecords, maxLedgerRecords, nil)
+	require.Len(t, out, maxLedgerRecords)
+	assert.Equal(t, 2, carried["p"].Records)
+	assert.Equal(t, time.Unix(100, 0).UTC(), carried["p"].First, "the two oldest persisted records are folded")
+	jobs := map[string]bool{}
+	for _, r := range out {
+		jobs[r.JobID] = true
+	}
+	assert.True(t, jobs["mine-old"] && jobs["mine-older"], "this save's additions are kept")
+
+	// A save adding more than the cap folds every persisted record and keeps
+	// its own: the ledger stays over the cap until a later save.
+	big := make([]CostRecord, 0, maxLedgerRecords+3)
+	big = append(big, rec("persisted", 5))
+	for i := 0; i < maxLedgerRecords+2; i++ {
+		big = append(big, rec(fmt.Sprintf("n%d", i), int64(i)))
+	}
+	out, carried = trimLedger(big, 1, maxLedgerRecords, map[string]CarriedTotals{"p": {Records: 7, Cost: 7}})
+	assert.Len(t, out, maxLedgerRecords+2)
+	assert.Equal(t, 8, carried["p"].Records, "folded into the carried totals passed in")
+	assert.InDelta(t, 8.0, carried["p"].Cost, 1e-9)
+}
+
+// TestLedgerDelta_TrimCarriesForwardOnce: applyTo folds what it trims into the
+// carried totals it read, and applying the same delta again (a retry after a
+// partial write) neither re-adds the record nor re-folds anything.
+func TestLedgerDelta_TrimCarriesForwardOnce(t *testing.T) {
+	persisted := make([]CostRecord, maxLedgerRecords)
+	for i := range persisted {
+		persisted[i] = rec(fmt.Sprintf("r%d", i), int64(10+i))
+	}
+	base := fingerprintLedger(LedgerState{Records: persisted})
+	cur := LedgerState{Records: append(append([]CostRecord{}, persisted...), rec("mine", 1))}
+	d := diffLedger(base, cur)
+
+	fresh := LedgerState{Records: persisted, Carried: map[string]CarriedTotals{"p": {Records: 5, Cost: 5, First: time.Unix(2, 0).UTC(), Last: time.Unix(3, 0).UTC()}}}
+	out := d.applyTo(fresh)
+	require.Len(t, out.Records, maxLedgerRecords)
+	assert.Equal(t, 6, out.Carried["p"].Records)
+	assert.Equal(t, time.Unix(2, 0).UTC(), out.Carried["p"].First)
+	assert.Equal(t, time.Unix(10, 0).UTC(), out.Carried["p"].Last, "the oldest persisted record, not ours")
+	assert.Equal(t, 5, fresh.Carried["p"].Records, "the state read is not written into")
+
+	again := d.applyTo(out)
+	assert.Len(t, again.Records, maxLedgerRecords)
+	assert.Equal(t, out.Carried, again.Carried, "a retry folds nothing more")
+	total := again.Carried["p"].Cost
+	for _, r := range again.Records {
+		total += r.Cost
+	}
+	assert.InDelta(t, float64(5+maxLedgerRecords+1), total, 1e-9, "every record counted once")
 }
 
 func TestSaveMerged_LocalStore(t *testing.T) {
