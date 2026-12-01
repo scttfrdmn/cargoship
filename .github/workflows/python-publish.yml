@@ -1,9 +1,10 @@
 name: Publish dvc-cargoship to PyPI
 
 # Triggers:
-#   - Pull request touching dvc-cargoship/: run tests, build the wheel/sdist,
-#     and validate the artifacts with `twine check` (no upload — PRs never
-#     publish, so nothing irreversible happens off a PR).
+#   - Pull request touching dvc-cargoship/, or the Go CLI the plugin drives:
+#     run tests, build the wheel/sdist, and validate the artifacts with
+#     `twine check` (no upload — PRs never publish, so nothing irreversible
+#     happens off a PR).
 #   - Tag  dvc-cargoship/v*.*.*          : publish the release wheel to PyPI.
 
 on:
@@ -16,6 +17,18 @@ on:
     paths:
       - 'dvc-cargoship/**'
       - '.github/workflows/python-publish.yml'
+      # tests/test_real_cli.py runs the plugin against the cargoship built from
+      # this tree (#1240), so a change to the CLI runs it too.
+      - 'cmd/**'
+      - 'pkg/**'
+      - 'internal/**'
+      - 'tests/emulator/**'
+      - 'go.mod'
+      - 'go.sum'
+
+env:
+  # The exact patch every workflow pins (see test.yml).
+  GO_VERSION: '1.27.4'
 
 defaults:
   run:
@@ -45,7 +58,29 @@ jobs:
       - name: Install package and dev dependencies
         run: uv pip install --system -e ".[dev]"
 
+      # The rest of the suite mocks the CLI, and the plugin's old mock-binary
+      # test implemented the CLI the plugin assumed rather than the real one.
+      # That is how the plugin came to fail three ways against the v0.46 binary
+      # with CI green (#1240). Build the real binary and the emulator launcher
+      # so tests/test_real_cli.py runs against both; CARGOSHIP_REQUIRE_REAL_CLI
+      # makes a missing binary fail the job instead of skipping those tests.
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Build cargoship and the S3 emulator
+        working-directory: ${{ github.workspace }}
+        run: |
+          go build -o "$RUNNER_TEMP/bin/cargoship" ./cmd/cargoship
+          go build -tags e2e -o "$RUNNER_TEMP/bin/substrate-emulator" ./tests/emulator
+
       - name: Run tests
+        env:
+          CARGOSHIP_TEST_BIN: ${{ runner.temp }}/bin/cargoship
+          CARGOSHIP_TEST_EMULATOR: ${{ runner.temp }}/bin/substrate-emulator
+          CARGOSHIP_REQUIRE_REAL_CLI: '1'
         run: uv run pytest tests/ -v --tb=short
 
   # -----------------------------------------------------------------------

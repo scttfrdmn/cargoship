@@ -1,8 +1,8 @@
 """Performance helpers for the CargoShip DVC remote.
 
 - :func:`parse_size` — convert human-readable size strings to bytes.
-- :class:`BatchUploadBuffer` — aggregate small files via symlinks, then flush
-  as a single ``cargoship upload`` operation.
+- :class:`BatchUploadBuffer` — stage small files as hard links (or copies),
+  then flush them as a single ``cargoship upload`` operation.
 - :func:`parallel_restore` — restore multiple files from an S3 remote
   concurrently using a thread-pool.
 """
@@ -13,7 +13,7 @@ import os
 import shutil
 import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Set, Tuple
 
 if TYPE_CHECKING:
     from .cli import CargoShipCLI
@@ -73,18 +73,37 @@ def parse_size(s: str) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Staging
+# ---------------------------------------------------------------------------
+
+
+def stage_file(src: str, dest: str) -> None:
+    """Put a copy of the file *src* at *dest* for ``cargoship upload``.
+
+    A hard link when the filesystem allows one, else a copy; never a symlink.
+    ``upload`` skips symlinks, so a staging directory of symlinks uploaded a
+    manifest with no files and still exited 0 (#1240).
+    """
+    try:
+        os.link(src, dest)
+    except OSError:
+        shutil.copy2(src, dest)
+
+
+# ---------------------------------------------------------------------------
 # Batch upload buffer
 # ---------------------------------------------------------------------------
 
 
 class BatchUploadBuffer:
-    """Accumulate small files via symlinks and upload them as one batch.
+    """Accumulate small files in a staging directory and upload them as one batch.
 
     Instead of invoking ``cargoship upload`` once per file (expensive for small
-    files), files are symlinked into a shared staging directory.  When the
-    buffer is flushed — either explicitly via :meth:`flush` / :meth:`close` or
-    automatically when *auto_flush_bytes* is exceeded — a single
-    ``cargoship upload`` call transfers all buffered files.
+    files), files are hard-linked (or copied) into a shared staging directory
+    (see :func:`stage_file`).  When the buffer is flushed — either explicitly
+    via :meth:`flush` / :meth:`close` or automatically when *auto_flush_bytes*
+    is exceeded — a single ``cargoship upload`` call transfers all buffered
+    files, and the upload must record every one of them.
 
     Parameters
     ----------
@@ -128,6 +147,7 @@ class BatchUploadBuffer:
         self._staging_path: Optional[str] = None
         self._buffered_bytes: int = 0
         self._file_count: int = 0
+        self._keys: Set[str] = set()
 
     # ------------------------------------------------------------------
     # Public API
@@ -140,9 +160,8 @@ class BatchUploadBuffer:
     def add(self, local_path: str, relative_key: str) -> None:
         """Stage *local_path* under *relative_key* for the next batch upload.
 
-        Creates a symlink (or copy on filesystems that do not support symlinks)
-        in the shared staging directory, preserving the relative directory
-        structure of *relative_key*.
+        Hard-links (or copies) the file into the shared staging directory,
+        preserving the relative directory structure of *relative_key*.
 
         Auto-flushes the buffer if the total staged bytes reach
         *auto_flush_bytes*.
@@ -162,14 +181,14 @@ class BatchUploadBuffer:
         if dest_dir:
             os.makedirs(dest_dir, exist_ok=True)
 
-        abs_src = os.path.abspath(local_path)
-        try:
-            os.symlink(abs_src, dest)
-        except (OSError, NotImplementedError):
-            shutil.copy2(local_path, dest)
+        if rel in self._keys:
+            os.remove(dest)  # the later put of the same key wins
+        else:
+            self._file_count += 1
+            self._keys.add(rel)
+        stage_file(local_path, dest)
 
         self._buffered_bytes += os.path.getsize(local_path)
-        self._file_count += 1
 
         if self._buffered_bytes >= self._auto_flush_bytes:
             self.flush()
@@ -187,7 +206,10 @@ class BatchUploadBuffer:
     def flush(self) -> None:
         """Upload all buffered files as a single ``cargoship upload`` call.
 
-        Does nothing when the buffer is empty.
+        Does nothing when the buffer is empty. Raises
+        :class:`~dvc_cargoship.cli.CargoShipCLIError` when the upload fails or
+        records fewer files than were staged; the files stay buffered, so a
+        later flush tries again.
         """
         if self._staging is None or self._file_count == 0:
             return
@@ -198,6 +220,7 @@ class BatchUploadBuffer:
             quiet=True,
             project_id=self._project_id,
             tags=self._tags if self._tags else None,
+            expect_keys=sorted(self._keys),
         )
         self._reset()
 
@@ -247,6 +270,7 @@ class BatchUploadBuffer:
         self._staging_path = None
         self._buffered_bytes = 0
         self._file_count = 0
+        self._keys = set()
 
 
 # ---------------------------------------------------------------------------
@@ -261,6 +285,7 @@ def parallel_restore(
     *,
     workers: int = _DEFAULT_DOWNLOAD_WORKERS,
     progress_callback: Optional[Callable[[int], None]] = None,
+    locations: Optional[Dict[str, Tuple[str, str]]] = None,
 ) -> Dict[str, Optional[Exception]]:
     """Restore multiple files from *destination* concurrently.
 
@@ -272,7 +297,7 @@ def parallel_restore(
     cli:
         :class:`~dvc_cargoship.cli.CargoShipCLI` instance.
     destination:
-        S3 source URL (``s3://bucket/prefix``).
+        The remote's S3 URL (``s3://bucket/prefix``).
     files:
         List of ``(relative_key, local_path)`` pairs to restore.
     workers:
@@ -280,6 +305,11 @@ def parallel_restore(
     progress_callback:
         Optional callable invoked with the running total of completed
         files (both successes and failures) after each file finishes.
+    locations:
+        Where each key is stored: ``rel_key -> (upload_id, recorded_path)``,
+        as :meth:`~dvc_cargoship.cli.CargoShipCLI.locate` returns. Looked up
+        when not given. A key with no location fails with
+        :class:`FileNotFoundError`.
 
     Returns
     -------
@@ -287,6 +317,8 @@ def parallel_restore(
         Maps each *relative_key* to ``None`` (success) or the
         :class:`Exception` that was raised during restoration.
     """
+    if locations is None and files:
+        locations = cli.locate(destination, [k for k, _ in files])
 
     def _restore_one(
         rel_key: str,
@@ -294,8 +326,14 @@ def parallel_restore(
     ) -> Tuple[str, Optional[Exception]]:
         with tempfile.TemporaryDirectory(prefix="dvc-cargoship-par-") as staging:
             try:
-                cli.restore(destination, staging, file_path=rel_key)
-                restored = os.path.join(staging, os.path.basename(rel_key))
+                where = (locations or {}).get(rel_key.lstrip("/"))
+                if where is None:
+                    raise FileNotFoundError(f"not in the CargoShip remote {destination}: {rel_key!r}")
+                upload_id, recorded = where
+                # The recorded path matches exactly; --flatten puts the file
+                # at staging/<name> instead of its source-relative path.
+                cli.restore(destination, staging, file_path=recorded, upload_id=upload_id, flatten=True)
+                restored = os.path.join(staging, os.path.basename(recorded.replace("\\", "/")))
                 if not os.path.exists(restored):
                     raise FileNotFoundError(
                         f"cargoship restore did not produce expected file: {restored!r}"
