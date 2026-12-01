@@ -283,7 +283,9 @@ s3_config:
 - A pulled config that drops `kms_key_id` or `encrypt_manifest` is refused unless it sets
   `allow_scope_expansion: true`, like a scope widening.
 - The heartbeat (`writers/<id>/status.json`) is stored SSE-KMS under the same key. The
-  writer policy's `kms:GenerateDataKey` on that key covers it.
+  writer policy's `kms:GenerateDataKey` on that key covers it. Reading heartbeats
+  (`fleet status`, `fleet monitor`, the dashboard) needs `kms:Decrypt` on the key; a
+  heartbeat the control side can't read is reported as an error, not skipped.
 
 `s3_config.storage_class` is likewise the default storage class for every watch path; a
 watch path's own `storage_class` overrides it.

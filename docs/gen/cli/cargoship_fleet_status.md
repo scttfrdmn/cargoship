@@ -9,7 +9,9 @@ long ago it last checked in, whether its most recent cycle was healthy, and its
 per-source counts.
 
 S3_URL is the fleet's base prefix (the same destination the agents back up to, not a
-writers/&lt;id&gt;/ sub-prefix). Writers with no readable heartbeat are omitted.
+writers/&lt;id&gt;/ sub-prefix). Writers that have not written a heartbeat yet are
+omitted. A heartbeat that exists but can't be read (a fleet with a KMS key needs
+kms:Decrypt on it) is reported after the others, and the command exits 1.
 
 Examples:
   cargoship fleet status s3://backups/nas
