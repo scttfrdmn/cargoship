@@ -57,6 +57,9 @@ type ledgerDelta struct {
 	globalBudget  *config.GlobalBudget
 	alertChanged  bool
 	alertConfig   *BudgetAlertConfig
+
+	// maxRecords bounds the ledger applyTo writes; 0 = maxLedgerRecords.
+	maxRecords int
 }
 
 // canonicalJSON renders v for equality checks. Marshal errors cannot occur for
@@ -147,7 +150,8 @@ func (d ledgerDelta) empty() bool {
 // applyTo returns fresh with d applied: budgets set or removed, records
 // appended or removed, and the global budget and alert config replaced if this
 // process changed them. Everything else is kept from fresh, so another
-// process's concurrent changes survive. The ledger is then bounded FIFO.
+// process's concurrent changes survive. The ledger is then bounded FIFO, the
+// trimmed records folded into fresh's carried totals (#1275).
 func (d ledgerDelta) applyTo(fresh LedgerState) LedgerState {
 	out := LedgerState{
 		Version:        StoreVersion,
@@ -176,6 +180,7 @@ func (d ledgerDelta) applyTo(fresh LedgerState) LedgerState {
 		}
 		records = append(records, r)
 	}
+	persisted := len(records)
 	// An added record already in fresh beyond the fingerprint's count is one this
 	// process wrote on an earlier, partially applied attempt: skip that many.
 	inFresh := countRecords(records)
@@ -192,7 +197,11 @@ func (d ledgerDelta) applyTo(fresh LedgerState) LedgerState {
 		}
 		records = append(records, r)
 	}
-	out.Records = trimLedger(records)
+	limit := d.maxRecords
+	if limit <= 0 {
+		limit = maxLedgerRecords
+	}
+	out.Records, out.Carried = trimLedger(records, persisted, limit, cloneCarried(fresh.Carried))
 
 	if d.globalChanged {
 		out.GlobalBudget = d.globalBudget
@@ -203,15 +212,37 @@ func (d ledgerDelta) applyTo(fresh LedgerState) LedgerState {
 	return out
 }
 
-// trimLedger bounds the ledger at maxLedgerRecords, dropping the oldest records
-// (#246). Records merged from several writers are not in time order, so order
-// by timestamp before cutting.
-func trimLedger(records []CostRecord) []CostRecord {
-	if len(records) <= maxLedgerRecords {
-		return records
+// trimLedger bounds the ledger at limit records (maxLedgerRecords outside
+// tests), dropping the oldest (#246) and folding each into carried under its
+// project ID, so the spend and volume it recorded still count (#1275). It
+// returns the kept records and carried, allocated if it was nil and a record
+// was folded.
+//
+// records[:persisted] were read from the store and records[persisted:] are this
+// save's additions, which are never folded. The s3 store writes several objects,
+// and a save that lands partly and retries recognises its own additions only by
+// finding them among the store's records. An addition folded by the save that
+// first wrote it would be missing from them and appended a second time. So the
+// oldest persisted records are trimmed, and if a save adds more records than the
+// cap, the ledger stays over the cap until a later save. Records merged from
+// several writers are not in time order, so the persisted ones are ordered by
+// timestamp before cutting.
+func trimLedger(records []CostRecord, persisted, limit int, carried map[string]CarriedTotals) ([]CostRecord, map[string]CarriedTotals) {
+	trim := min(len(records)-limit, persisted)
+	if trim <= 0 {
+		return records, carried
 	}
-	sort.SliceStable(records, func(i, j int) bool { return records[i].Timestamp.Before(records[j].Timestamp) })
-	return records[len(records)-maxLedgerRecords:]
+	old := records[:persisted]
+	sort.SliceStable(old, func(i, j int) bool { return old[i].Timestamp.Before(old[j].Timestamp) })
+	if carried == nil {
+		carried = make(map[string]CarriedTotals)
+	}
+	for _, r := range old[:trim] {
+		c := carried[r.ProjectID]
+		c.add(r)
+		carried[r.ProjectID] = c
+	}
+	return records[trim:], carried
 }
 
 // saveMerged applies d to a fresh read of store and writes the result with the

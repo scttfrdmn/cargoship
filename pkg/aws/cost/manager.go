@@ -13,8 +13,9 @@ import (
 )
 
 // maxLedgerRecords bounds the persisted cost ledger. When the recorded history
-// exceeds this, the oldest records are dropped (FIFO) before a save so the store
-// file can't grow without limit (#246).
+// exceeds this, a save trims the oldest records (FIFO) so the store can't grow
+// without limit (#246), folding each into its project's carried totals so no
+// total goes down (#1275).
 const maxLedgerRecords = 10000
 
 // Manager provides integrated cost management functionality
@@ -34,6 +35,8 @@ type Manager struct {
 	baseline ledgerFingerprint
 	// saveWait backs off between merge-save attempts; nil = jittered backoff.
 	saveWait func(attempt int)
+	// ledgerCap bounds the persisted ledger; 0 = maxLedgerRecords.
+	ledgerCap int
 }
 
 // BudgetTracker tracks budget usage and alerts
@@ -164,6 +167,7 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 		cfg.GlobalBudget = state.GlobalBudget
 	}
 	reporter.SeedRecords(state.Records)
+	reporter.SeedCarried(state.Carried)
 	loadedAlert := state.AlertConfig // #630: persisted alert config (may be nil)
 
 	// #133/#630: build the alert notifier from the persisted config (secrets from
@@ -210,8 +214,9 @@ func (m *Manager) currentState() LedgerState {
 // budget and alert config. The change set is applied to a fresh read of the
 // store and written with a compare-and-swap, retrying on conflict, so another
 // process's concurrent budgets and spend survive (#1031). Budgets and ledger
-// stay one document (#246); the ledger is bounded FIFO. A store that cannot be
-// read is never written.
+// stay one document (#246); the ledger is bounded FIFO, its trimmed records
+// carried forward as totals (#1275). A store that cannot be read is never
+// written.
 func (m *Manager) saveState() error {
 	if m.store == nil {
 		m.store = localStore{}
@@ -224,6 +229,7 @@ func (m *Manager) saveState() error {
 	if d.empty() {
 		return nil
 	}
+	d.maxRecords = m.ledgerCap
 	if err := saveMerged(m.store, d, m.saveWait); err != nil {
 		return err
 	}
