@@ -25,8 +25,8 @@ This enables granular cost control where operations can be blocked if they would
 EITHER cost budgets OR volume quotas.
 
 Features:
-- Set cost budgets per project (e.g., $1000/month)
-- Set volume quotas per project (e.g., 500GB/month)
+- Set cost budgets per project (e.g., $1000), cumulative and never reset
+- Set volume quotas per project (e.g., 500GB), cumulative and never reset
 - Separate alert thresholds for cost vs volume
 - Hierarchical enforcement (project limits, then global limits)
 - Real-time budget status with burn rate tracking
@@ -83,13 +83,16 @@ func newBudgetStatusCmd() *cobra.Command {
 		Short: "Show budget status for a project",
 		Long: `Display detailed budget status for a specific project.
 
+Budgets are cumulative: spending and volume count everything recorded for the
+project since its first upload, and they never reset.
+
 Shows:
 - Maximum cost budget and current spending
 - Maximum volume quota and current usage
 - Remaining budget/quota
 - Usage percentages
-- Daily burn rates
-- Projected end-of-period usage
+- Daily burn rates, averaged over the project's recorded history
+- Usage projected 30 days ahead at those rates
 - Alert status
 
 Examples:
@@ -271,6 +274,14 @@ func runBudgetStatus(ctx context.Context, projectID string, jsonOutput bool) err
 	}
 	fmt.Printf("Budget Status for Project: %s%s\n\n", projectID, dvcNote)
 
+	// #1247: the totals are cumulative, as the gate enforces them.
+	if status.PeriodStart != "" {
+		fmt.Printf("History: since %s (%d days). Budgets are cumulative and never reset.\n\n", status.PeriodStart, status.DaysElapsed)
+	} else {
+		fmt.Println("History: nothing recorded yet. Budgets are cumulative and never reset.")
+		fmt.Println()
+	}
+
 	// Cost budget section
 	fmt.Println("=== Cost Budget ===")
 	if status.MaxBudget > 0 {
@@ -279,7 +290,7 @@ func runBudgetStatus(ctx context.Context, projectID string, jsonOutput bool) err
 		fmt.Printf("  Remaining:         $%.2f\n", status.BudgetRemaining)
 		fmt.Printf("  Usage:             %.1f%%\n", status.BudgetUsed*100)
 		fmt.Printf("  Daily Burn Rate:   $%.2f/day\n", status.DailyBurnRate)
-		fmt.Printf("  Projected Total:   $%.2f\n", status.ProjectedEOPSpend)
+		fmt.Printf("  Projected in %dd:  $%.2f\n", status.ProjectionDays, status.ProjectedEOPSpend)
 
 		if status.OverBudget {
 			fmt.Println("  Status:            ⚠️  OVER BUDGET")
@@ -304,7 +315,7 @@ func runBudgetStatus(ctx context.Context, projectID string, jsonOutput bool) err
 		fmt.Printf("  Remaining:         %.2f GB\n", status.VolumeRemaining)
 		fmt.Printf("  Usage:             %.1f%%\n", status.VolumeUsed*100)
 		fmt.Printf("  Daily Rate:        %.2f GB/day\n", status.DailyVolumeBurnRate)
-		fmt.Printf("  Projected Total:   %.2f GB\n", status.ProjectedEOPVolume)
+		fmt.Printf("  Projected in %dd:  %.2f GB\n", status.ProjectionDays, status.ProjectedEOPVolume)
 
 		if status.OverVolume {
 			fmt.Println("  Status:            ⚠️  OVER QUOTA")

@@ -52,9 +52,10 @@ estimate of each upload's cost (see above). Alerts by default at 80% of the limi
 before compression. Alerts by default at 75% of the limit.
 
 Both limits are **cumulative**: they are compared with everything recorded for
-the project since its first record, and they don't reset each month. The daily
-rates and `Projected Total` in `budget status` project that total to the end of
-the current month.
+the project since its first record, and they never reset. `budget status`
+reports those same totals. Its daily rates are averaged over the project's
+recorded history, from the date of its first record through today, and its
+projection carries those rates 30 days forward.
 
 Set either or both. Use `0` for unlimited on either axis:
 
@@ -112,7 +113,7 @@ cargoship budget set <project-id> [flags]
 cargoship budget set clinical-2026 --cost 25000 --volume 15000 \
   --cost-alert 0.90 --volume-alert 0.85
 
-# Raise a budget mid-period when funds are approved
+# Raise a budget when more funds are approved
 cargoship budget set clinical-2026 --cost 30000
 
 # Remove all limits (make unlimited)
@@ -132,36 +133,47 @@ cargoship budget status genomics-2026
 ```
 Budget Status for Project: genomics-2026
 
+History: since 2026-10-12 (50 days). Budgets are cumulative and never reset.
+
 === Cost Budget ===
   Maximum Budget:    $5000.00
   Current Spending:  $1250.50
   Remaining:         $3749.50
   Usage:             25.0%
-  Daily Burn Rate:   $125.05/day
-  Projected Total:   $3751.50
+  Daily Burn Rate:   $25.01/day
+  Projected in 30d:  $2000.80
   Status:            ✅ OK
 
 === Volume Quota ===
   Maximum Volume:    2000.00 GB
-  Current Volume:    480.25 GB
-  Remaining:         1519.75 GB
+  Current Volume:    480.00 GB
+  Remaining:         1520.00 GB
   Usage:             24.0%
-  Daily Rate:        48.02 GB/day
-  Projected Total:   1440.60 GB
+  Daily Rate:        9.60 GB/day
+  Projected in 30d:  768.00 GB
   Status:            ✅ OK
 ```
 
-The status includes a **daily burn rate** and a **projected end-of-period total**
-for both cost and volume — so you're warned when the *trajectory* will exceed a
-limit even if today's usage is fine. A status can read `WILL EXCEED` (projection
-over limit), `ALERT TRIGGERED` (past the alert threshold), or `OVER BUDGET`
-(already over).
+The totals are everything recorded for the project, the same figures the
+budget check uses. The **daily burn rate** is that total divided by the
+calendar days of the project's history, from its first record through today.
+**Projected in 30d** carries that rate 30 days forward, so you're warned when
+the *trajectory* will pass a limit even if today's usage is fine. A status can
+read `WILL EXCEED` (the 30-day projection is over the limit), `ALERT TRIGGERED`
+(past the alert threshold), or `OVER BUDGET` (already over).
 
 Add `--json` for programmatic use:
 
 ```bash
 cargoship budget status genomics-2026 --json
 ```
+
+In the JSON, `period_type` is `cumulative`, `period_start` is the date of the
+project's first record (empty before any), and `period_end` is empty because
+the budget never ends. `days_elapsed` and `total_days` are the calendar days of
+that history, and `days_remaining` is 0. `projected_eop_spend` and
+`projected_eop_volume` are the totals `projection_days` (30) from today, and
+`target_daily_rate` is the daily spend that would reach the budget at that point.
 
 ## Listing and removing
 
@@ -241,7 +253,9 @@ cargoship budget set clinical-trial --cost 25000 --cost-alert 0.90
 ```
 
 When an upload is blocked, your options are to raise the budget (if funds
-allow), remove some data, or defer to the next period.
+allow), upload less, or pass `--ignore-budget` to go ahead deliberately. Waiting
+doesn't help: budgets never reset, and deleting data already uploaded doesn't
+lower the recorded total.
 
 ## Exporting for external monitoring
 
@@ -287,7 +301,7 @@ the same checks (`CheckProjectBudget`, `CheckProjectVolumeQuota`,
   alerts for high-risk projects.
 - **Set a global budget** (`budget set --global`) so uploads without a project
   budget still hit a ceiling.
-- **Watch `Projected Total`, not just current usage** — the burn-rate projection
+- **Watch `Projected in 30d`, not just current usage** — the burn-rate projection
   catches trouble before you hit the wall.
 - **Wire `--json` status into your monitoring** for a single pane of glass.
 :::
