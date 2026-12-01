@@ -232,27 +232,14 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 	// budget call, so it ran past every project and global cap. The whole run
 	// is checked before the first directory, so a refused run writes nothing.
 	// A budget store that can't be loaded refuses it (#1078); --ignore-budget
-	// skips the check.
+	// skips the check. The caps are checked once the pipeline config is built,
+	// below.
 	projectID, _ := cmd.Flags().GetString("project")
 	ignoreBudget, _ := cmd.Flags().GetBool("ignore-budget")
 	var costMgr *cost.Manager
 	if !ignoreBudget {
 		if costMgr, err = loadBudgetGate(ctx, cmd.ErrOrStderr(), "upload"); err != nil {
 			return err
-		}
-		if costMgr != nil {
-			var srcBytes int64
-			for _, dir := range sourceDirs {
-				if files, sErr := manifest.ScanLocalFiles(dir); sErr == nil {
-					for _, f := range files {
-						srcBytes += f.Size
-					}
-				}
-			}
-			sizeGB := float64(srcBytes) / (1024 * 1024 * 1024)
-			if err := enforceBudgetCaps(ctx, costMgr, projectID, sizeGB, cargoconfig.StorageClass(storageClass), region); err != nil {
-				return err
-			}
 		}
 	}
 
@@ -348,6 +335,30 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 		}
 		pipelineConfig.ResumeUploadID = detectedID
 		fmt.Printf("✅ Detected upload ID: %s\n", detectedID)
+	}
+
+	// #1249: the caps, for every directory's upload together. #1294: each is
+	// priced on its own, as one object per file when the pipeline will store
+	// that directory's files directly.
+	if costMgr != nil {
+		loads := make([]budgetLoad, 0, len(sourceDirs))
+		for _, dir := range sourceDirs {
+			files, sErr := manifest.ScanLocalFiles(dir)
+			if sErr != nil {
+				continue
+			}
+			var dirBytes int64
+			for _, f := range files {
+				dirBytes += f.Size
+			}
+			dirConfig := *pipelineConfig
+			dirConfig.SourcePath = dir
+			loads = append(loads, budgetLoad{sizeGB: float64(dirBytes) / (1024 * 1024 * 1024),
+				objects: gateObjects(ctx, &dirConfig, dir, len(files))})
+		}
+		if err := enforceBudgetCaps(ctx, costMgr, projectID, cargoconfig.StorageClass(storageClass), region, loads...); err != nil {
+			return err
+		}
 	}
 
 	// #1017: one pipeline, and so one upload with its own upload ID and manifest,
@@ -453,7 +464,7 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 		// are already in S3.
 		recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 			projectID: projectID, storageClass: storageClass, region: region,
-			uploadID: result.UploadID, bytes: result.TotalBytes,
+			uploadID: result.UploadID, bytes: result.TotalBytes, objects: result.StoredObjects(),
 		})
 
 		// Print newline after progress display (if TUI mode was active)

@@ -127,9 +127,9 @@ Examples:
 					return err
 				}
 				if costMgr != nil {
-					migratorConfig.BeforeUpload = func(ctx context.Context, extractedBytes int64) error {
-						sizeGB := float64(extractedBytes) / (1024 * 1024 * 1024)
-						return enforceBudgetCaps(ctx, costMgr, projectID, sizeGB, cargoconfig.StorageClass(storageClass), cfg.Region)
+					migratorConfig.BeforeUpload = func(ctx context.Context, extractedBytes, objects int64) error {
+						load := budgetLoad{sizeGB: float64(extractedBytes) / (1024 * 1024 * 1024), objects: objects}
+						return enforceBudgetCaps(ctx, costMgr, projectID, cargoconfig.StorageClass(storageClass), cfg.Region, load)
 					}
 				}
 			}
@@ -163,7 +163,7 @@ Examples:
 			if result.UploadID != "" {
 				recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 					projectID: projectID, storageClass: storageClass, region: cfg.Region,
-					uploadID: result.UploadID, bytes: result.BytesUploaded,
+					uploadID: result.UploadID, bytes: result.BytesUploaded, objects: result.ObjectsStored,
 				})
 			}
 

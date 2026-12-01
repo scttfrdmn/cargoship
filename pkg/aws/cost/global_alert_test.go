@@ -25,7 +25,7 @@ func TestCheckBudgetStatus_Global(t *testing.T) {
 	const tb = int64(1024 * 1024 * 1024 * 1024)
 	spend := func(t *testing.T, m *Manager, project string, bytes int64) {
 		t.Helper()
-		require.NoError(t, m.GetReporter().RecordArchivalCost(ctx, "f", bytes, config.StorageClassStandard, "us-east-1", "job", project, nil))
+		require.NoError(t, m.GetReporter().RecordArchivalCost(ctx, "f", bytes, 0, config.StorageClassStandard, "us-east-1", "job", project, nil))
 	}
 
 	t.Run("legacy monthly budget over", func(t *testing.T) {
@@ -123,7 +123,7 @@ func TestCheckAndNotifyBudgetStatus_GlobalReachesTheNotifier(t *testing.T) {
 	t.Setenv(budgetStoreEnvOverride, filepath.Join(t.TempDir(), "budgets.json"))
 	m, err := NewManager(&config.CostControlConfig{MaxMonthlyBudget: 10, AlertThreshold: 0.8}, aws.Config{}, nil)
 	require.NoError(t, err)
-	require.NoError(t, m.GetReporter().RecordArchivalCost(ctx, "f", 2*1024*1024*1024*1024, config.StorageClassStandard, "us-east-1", "job", "", nil))
+	require.NoError(t, m.GetReporter().RecordArchivalCost(ctx, "f", 2*1024*1024*1024*1024, 0, config.StorageClassStandard, "us-east-1", "job", "", nil))
 
 	require.NoError(t, m.CheckAndNotifyBudgetStatus(ctx, "", notifier))
 	require.Len(t, got, 1, "the global alert must be sent")

@@ -153,19 +153,6 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		return res, nil
 	}
 
-	// #629: pre-write cap gate — refuse a cycle that would exceed this writer's
-	// configured volume quota / cost budget, before any bytes move.
-	if p.costMgr != nil {
-		var deltaBytes int64
-		for _, f := range delta.GetChangedFiles() {
-			deltaBytes += f.Size
-		}
-		sizeGB := float64(deltaBytes) / (1024 * 1024 * 1024)
-		if err := enforceBudgetCaps(ctx, p.costMgr, p.projectID, sizeGB, cargoconfig.StorageClass(p.storageClass), p.region); err != nil {
-			return nil, err
-		}
-	}
-
 	includeFiles := make([]string, 0, len(delta.GetChangedFiles()))
 	for _, f := range delta.GetChangedFiles() {
 		includeFiles = append(includeFiles, f.Path)
@@ -177,6 +164,21 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	pc := newSyncPipelineConfig(ghostshipPipelineParams(p, includeFiles, syncType,
 		previousUploadID, delta.Deleted, datasetID, versionOrdinal))
 	pc.MagikaConfig = magikaConfigFromViper()
+
+	// #629: pre-write cap gate — refuse a cycle that would exceed this writer's
+	// configured volume quota / cost budget, before any bytes move. #1294: the
+	// changed files are one object each when the pipeline stores them directly.
+	if p.costMgr != nil {
+		var deltaBytes int64
+		for _, f := range delta.GetChangedFiles() {
+			deltaBytes += f.Size
+		}
+		load := budgetLoad{sizeGB: float64(deltaBytes) / (1024 * 1024 * 1024),
+			objects: gateObjects(ctx, pc, p.sourcePath, len(includeFiles))}
+		if err := enforceBudgetCaps(ctx, p.costMgr, p.projectID, cargoconfig.StorageClass(p.storageClass), p.region, load); err != nil {
+			return nil, err
+		}
+	}
 
 	pipe, err := pipeline.NewPipeline(pc)
 	if err != nil {
@@ -200,7 +202,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	// quota never filled. Only into an existing budget store: an agent with no
 	// budget doesn't start writing one.
 	if p.costMgr != nil && budgetStoreExists() {
-		if err := p.costMgr.RecordCompletedUpload(ctx, result.UploadID, result.TotalBytes,
+		if err := p.costMgr.RecordCompletedUpload(ctx, result.UploadID, result.TotalBytes, result.StoredObjects(),
 			cargoconfig.StorageClass(p.storageClass), p.region, result.UploadID, p.projectID, nil); err != nil {
 			res.CostNote = err.Error()
 		}

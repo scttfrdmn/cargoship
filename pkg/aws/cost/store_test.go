@@ -148,7 +148,7 @@ func TestManager_TwoProcessDurability(t *testing.T) {
 	mgrA, err := NewManager(testCostConfig(), aws.Config{}, nil)
 	require.NoError(t, err)
 	const sizeBytes = int64(20 * 1024 * 1024 * 1024) // 20 GB
-	require.NoError(t, mgrA.RecordCompletedUpload(ctx, "upload-1", sizeBytes, config.StorageClassStandard, "us-east-1", "upload-1", "proj-x", nil))
+	require.NoError(t, mgrA.RecordCompletedUpload(ctx, "upload-1", sizeBytes, 0, config.StorageClassStandard, "us-east-1", "upload-1", "proj-x", nil))
 	spentA := mgrA.reporter.GetProjectCosts("proj-x")
 	require.Greater(t, spentA, 0.0, "recording should produce non-zero spend")
 

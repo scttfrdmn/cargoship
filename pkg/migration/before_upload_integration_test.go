@@ -40,11 +40,11 @@ func TestMigrate_BeforeUploadGatesTheUpload(t *testing.T) {
 	}{{"refused", refused}, {"allowed", nil}} {
 		t.Run(tc.name, func(t *testing.T) {
 			prefix := fmt.Sprintf("migrated-gate-%s-%d", tc.name, time.Now().UnixNano())
-			var got int64 = -1
+			var got, gotObjects int64 = -1, -1
 			res, err := NewMigrator(&MigratorConfig{
 				S3Client: client,
-				BeforeUpload: func(_ context.Context, n int64) error {
-					got = n
+				BeforeUpload: func(_ context.Context, n, objects int64) error {
+					got, gotObjects = n, objects
 					return tc.gateErr
 				},
 			}).Migrate(ctx, &MigrateRequest{
@@ -54,6 +54,8 @@ func TestMigrate_BeforeUploadGatesTheUpload(t *testing.T) {
 				SkipValidation: true, Quiet: true,
 			})
 			assert.EqualValues(t, len("cargoship-test aaaa")+len("cargoship-test bbbbbbbb"), got, "the hook gets the extracted bytes")
+			// #1294: two small files are stored directly, one object each.
+			assert.EqualValues(t, 2, gotObjects, "the hook gets the objects a direct upload stores")
 
 			out, lerr := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(migrateBucket), Prefix: aws.String(prefix + "/")})
 			require.NoError(t, lerr)
@@ -66,6 +68,7 @@ func TestMigrate_BeforeUploadGatesTheUpload(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, res.Success, "errors: %v", res.Errors)
 			assert.NotEmpty(t, out.Contents)
+			assert.EqualValues(t, 2, res.ObjectsStored, "the result counts the objects stored, for the budget recorder")
 		})
 	}
 }
