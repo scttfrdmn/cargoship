@@ -17,7 +17,7 @@ Retrying is only ever sensible for `1`.
 ## In scripts
 
 ```bash
-cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3 --deep
+cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4 --deep
 case $? in
   0) echo "verified" ;;
   1) echo "verification failed or could not run — investigate, maybe retry" ; exit 1 ;;
@@ -26,16 +26,23 @@ esac
 ```
 
 Because `2` signals a malformed command rather than a transient failure, a retry
-loop should treat it as fatal:
+loop should treat it as fatal. Pass `--resume`, so a retry continues an
+interrupted upload: without it, each attempt in a script starts a new upload
+under a new ID.
 
 ```bash
 for attempt in 1 2 3; do
-  cargoship upload ./data s3://my-bucket/archives/ && break
+  cargoship upload ./data s3://my-bucket/archives/ --resume && break
   status=$?
   [ "$status" -eq 2 ] && { echo "not retryable"; exit 2; }
   sleep $((attempt * 5))
 done
 ```
+
+A `1` from a refusal, such as a restore into a directory that already holds the
+files, or a `sync` whose previous manifest can't be read, fails the same way on
+every retry. Read the message before retrying; the
+[recovery runbook](/reference/recovery) covers each one.
 
 ## Pending restores (`75`)
 
@@ -44,7 +51,7 @@ retrieval, saves a restore job and exits `75` (`EX_TEMPFAIL` in `sysexits.h`,
 "try again later"). Nothing was written. Finish it once the retrieval is done:
 
 ```bash
-cargoship restore s3://my-bucket/archives/uploads/20260721-a1b2c3 ./out --all --json > status.json
+cargoship restore s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./out --all --json > status.json
 case $? in
   0)  echo "restored" ;;
   75) echo "retrieval requested, job $(jq -r .job_id status.json)" ;;  # later: restore jobs download <id>
@@ -64,6 +71,10 @@ restore again later. See
   [Verifying uploads](/guides/verifying).
 - Commands that print their own diagnostics (again, `verify`) report failure
   through the exit code without an extra error line. The code is still `1`.
+- **Partial failures exit `1`** (since v0.46.0): `delete` and `scuttle` when S3
+  refused any key, `fleet monitor --once` when a writer is stale or an alert
+  fails, `migrate` when it kept the original instead of deleting it, and
+  `config --edit` when the edited file is invalid.
 - Interrupting with `Ctrl-C` follows the shell's usual signal convention
   (`130` for `SIGINT`) rather than these codes.
 

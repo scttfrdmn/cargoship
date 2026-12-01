@@ -1,8 +1,10 @@
 # Command reference
 
 Every user-facing `cargoship` command, grouped by task. The flag tables on these
-pages are **generated directly from the CLI**, so they always match the version
-you have installed.
+pages are **generated directly from the CLI** of the release the page was built
+from. The site's root pages track the newest release and `/dev/` tracks `main`
+(switch with the version menu). If you run an older release,
+`cargoship <command> --help` is the authority.
 
 ::: tip Generated reference
 The synopsis, examples, and flag list for each command are produced by
@@ -16,16 +18,33 @@ binary actually accepts.
 | Page | Commands |
 |------|----------|
 | [Uploading & sync](/reference/commands/upload) | `upload`, `create upload`, `sync`, `migrate`, `resume` |
-| [Inspection & retrieval](/reference/commands/inspect) | `list`, `info`, `verify`, `balance`, `download`, `restore`, `browse`, `shell` |
+| [Fleet (ghostship)](/reference/commands/upload#fleet-ghostship) | `ghostship init`, `ghostship run`, `ghostship sign-config`, `ghostship iam-policy`, `ghostship scuttle`, `fleet status`, `fleet monitor`, `fleet lock-status` |
+| [Inspection & retrieval](/reference/commands/inspect) | `list`, `info`, `verify`, `access-check`, `balance`, `download`, `restore`, `restore jobs …`, `browse`, `shell`, `dataset …` |
 | [Cost, budget & alerts](/reference/commands/cost) | `estimate`, `analyze`, `cost …`, `budget …`, `alerts …`, `lifecycle` |
 | [DVC](/reference/commands/dvc) | `dvc stages`, `dvc status`, `dvc export` |
 | [Configuration & context](/reference/commands/config) | `config`, `setup`, `context …` |
-| [Destructive operations](/reference/commands/destructive) | `delete`, `scuttle` |
+| [Destructive operations](/reference/commands/destructive) | `delete`, `scuttle`, and every other command that removes data |
 | [Diagnostics & utilities](/reference/commands/diagnostics) | `benchmark`, `dashboard`, `profile …`, `create keys`, `metrics` |
 | [Global flags](/reference/commands/global-flags) | flags available on every command |
 
+## Addressing an upload
+
+Commands name an upload in one of three ways:
+
+| Form | Commands |
+|------|----------|
+| The S3 URL `upload` prints, `s3://BUCKET/PREFIX/uploads/UPLOAD_ID` | `info`, `list`, `verify`, `delete`, `balance`, `download`, `restore`, `browse`, `shell`, `dvc …` |
+| Flags: `--bucket BUCKET --prefix PREFIX --upload-id UPLOAD_ID` | `info`, `list`, `verify`, `delete` (the URL form was added to `list` and `delete` in v0.46.0) |
+| A dataset: the prefix URL `s3://BUCKET/PREFIX` plus `--dataset-id ID` | `dataset …`, and `restore` or `browse` with `--dataset-id` |
+
+An upload ID is the UTC date and 8 hex digits, such as `20260721-a1b2c3d4`.
+With `--quiet`, `upload` prints nothing, so find an ID later with
+`aws s3 ls s3://BUCKET/PREFIX/uploads/`, or for `sync` datasets with
+`cargoship dataset list s3://BUCKET/PREFIX`.
+
 ## Other references
 
+- [Exit codes](/reference/exit-codes)
 - [Environment variables](/reference/environment-variables)
 - [Configuration schema](/reference/configuration)
 - [CargoShip vs. other tools](/reference/comparison)

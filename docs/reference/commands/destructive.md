@@ -1,35 +1,62 @@
 # Destructive operations
 
-::: danger These commands permanently remove data from S3
-`delete` and `scuttle` cannot be undone. Always run with `--dry-run` first to
-preview exactly what will be removed. `delete --yes` and `scuttle --force` skip
-confirmation — reserve them for automation you trust, and prefer reviewing a
-`--dry-run` in the same script before the real run.
+::: danger These commands permanently remove data
+Nothing below can be undone. Preview with `--dry-run` where the command has one,
+and reserve the confirmation-skipping flags (`delete --yes`, `scuttle --force`,
+`dataset prune --force`) for automation you trust, after a `--dry-run` in the
+same script.
 :::
 
-- **`delete`** removes a **single upload** (by upload ID). Scoped — it won't touch
-  other uploads in the same bucket. It refuses to delete an upload that is still
-  needed — one a newer version chains through, or whose objects another upload
-  names — and checks again after the confirmation prompt. `--yes` skips only the
-  prompt; `--allow-dependents` overrides that refusal, and makes those uploads
-  unrestorable. It also refuses when a manifest under the prefix can't be read
-  (`--allow-unreadable` overrides), when the uploads can't be listed at all (no
-  override), and when the upload was copied or moved from another prefix
-  (`--allow-relocated` deletes only the copy). `--force` is a deprecated alias
-  for `--yes`.
-- **`scuttle`** removes **all** CargoShip data under a bucket/prefix. It requires
-  triple confirmation and is intended for tearing down an entire archive location.
+## Every command that removes data
 
-If S3 refuses any key (Object Lock, a bucket policy, a missing permission), both
-commands say the deletion is **incomplete**, list the keys, and exit 1. `delete`
-removes an upload's data objects before its manifest and keeps the manifest when
-any of them failed, so running the same `delete` again retries the rest.
+| Command | What it removes | Preview | Guards |
+|---------|-----------------|---------|--------|
+| `delete` | One upload: its chunks, direct-upload objects and manifest. | `--dry-run` | Prompt (`--yes` skips it). Refuses if a newer version or another upload depends on it, if a manifest under the prefix can't be read, if the uploads can't be listed, or if the upload was copied or moved from another prefix. |
+| `scuttle` | **Every object** under `--prefix`, or in the whole bucket without one, including data CargoShip didn't write. | `--dry-run` | Type the bucket name, then `SCUTTLE`, then `yes` (`--force` skips all three). A prefix matches whole path segments only, so `backup` doesn't match `backup-2024/`. |
+| `dataset prune` | The versions of a dataset older than the newest `--keep-last` N, and every object no kept version references. | `--dry-run` | Prompt (`--force` skips it). Refuses if a manifest can't be read, or the data was copied or moved. A kept version whose parent goes is rewritten self-contained first, after backing it up to `.pre-compact.bak`. Encrypted-manifest datasets and mixed direct/chunked chains aren't supported. |
+| `balance --execute` | Source chunks no file references any more, after the rebalanced manifest is stored. | `--dry-run` | Refuses encrypted uploads and copied or moved data. |
+| `migrate --delete-original` | The original `tar.zst` archive. | `--dry-run` | Deletes it only if every file is in the new upload at its size; otherwise keeps it and exits `1`. |
+| `ghostship scuttle` | A minted writer's IAM user, access keys and CargoShip policy. With `--purge-data s3://BUCKET/BASE`, also `<BASE>/writers/<id>/` and `<BASE>/fleet/<id>/`. | none | `--purge-data` needs `--yes` and the fleet base. Data a signed-config agent wrote at the bucket root is reported, not deleted. |
+| `lifecycle --template` | Objects, later, through S3: `compliance-retention` **expires every object** under the prefix after 2555 days. | `--list-templates` | Merges into the bucket's rules; rules with other IDs are kept. |
+| `lifecycle --remove` | CargoShip's lifecycle rules (IDs starting `cargoship-`). | none | Other rules are kept. If the current rules can't be read, nothing is written. |
+| `restore --overwrite`, `download --overwrite`, `browse --overwrite`, `restore jobs download --overwrite`, shell `get -f` | Local files at the destination, replaced by the archived copy. | `restore --dry-run` | Without the flag, a restore that would replace a file is refused before anything is written. Each file is replaced atomically. |
+| `resume clean` | Local resume state. Without `--completed`, also the state of **interrupted** uploads, whose objects then stay in S3 with nothing pointing at them. | none | |
+| `restore jobs clean` | Local records of deferred restore jobs. | none | |
+
+- **`delete` in detail.** It refuses to delete an upload that is still needed:
+  one a newer version chains through, or whose objects another upload names. It
+  checks again after the confirmation prompt. `--yes` skips only the prompt.
+  - `--allow-dependents` overrides the dependents refusal, and makes those
+    uploads unrestorable.
+  - `--allow-unreadable` overrides the refusal when a manifest under the prefix
+    can't be read.
+  - `--allow-relocated` deletes only the copy of an upload that was copied or
+    moved from another prefix.
+  - A failed listing has no override.
+  - `--force` is a deprecated alias for `--yes`; before v0.44.0 it also bypassed
+    the guards.
+- **Incomplete deletes are reported.** If S3 refuses any key (Object Lock, a
+  bucket policy, a missing permission), `delete` and `scuttle` say the deletion
+  is **incomplete**, list the keys, and exit `1`. `delete` removes an upload's
+  data objects before its manifest, and keeps the manifest when any of them
+  failed, so running the same `delete` again retries the rest.
+
+::: warning Versioned and Object Lock buckets
+CargoShip deletes the current version of each key only. On a bucket with S3
+Versioning, `delete`, `scuttle` and `dataset prune` add delete markers: the
+earlier versions remain, and are billed, until a lifecycle rule or you remove
+them. Object Lock keeps locked versions regardless.
+:::
 
 See [Clean up](/start/cleanup) for the recommended workflow.
 
 ::: tip Generated reference
 Flag tables below are generated from the CLI and kept in sync by a drift check.
 :::
+
+The flags of `dataset prune` and `balance` are on the
+[inspection page](/reference/commands/inspect), and those of `ghostship scuttle` on
+the [uploading page](/reference/commands/upload#fleet-ghostship).
 
 [[toc]]
 

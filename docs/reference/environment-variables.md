@@ -1,12 +1,15 @@
 # Environment variables
 
-CargoShip reads two families of environment variables: the standard `AWS_*`
-variables (via the AWS SDK credential chain) and its own `CARGOSHIP_*` settings.
+CargoShip reads the standard `AWS_*` variables (through the AWS SDK) and a short,
+fixed list of its own `CARGOSHIP_*` variables. Everything else is set with flags,
+or with the few [configuration-file keys](/reference/configuration#which-keys-are-read)
+that are read.
 
 ::: info Precedence
-Settings resolve highest-priority first: **command-line flags → environment
-variables → configuration file → built-in defaults.** See
-[Config files & precedence](/guides/config/files).
+A command-line flag always wins. For the region and the AWS profile, the
+environment beats the config file. No config-file key can be set through an
+environment variable: `CARGOSHIP_REGION`, `CARGOSHIP_LOG_LEVEL` and the like have
+no effect.
 :::
 
 ## AWS & standard variables
@@ -22,7 +25,7 @@ These are consumed by the AWS SDK, not read directly:
 | `AWS_ACCESS_KEY_ID` | Access key (when not using a profile or role). |
 | `AWS_SECRET_ACCESS_KEY` | Secret key. |
 | `AWS_SESSION_TOKEN` | Session token for temporary credentials. |
-| `AWS_ENDPOINT_URL` | S3-compatible endpoint override (Wasabi, B2, MinIO). |
+| `AWS_ENDPOINT_URL` | S3-compatible endpoint override (Wasabi, B2, MinIO), or a local emulator. `LOCALSTACK_ENDPOINT` is read when it is unset, for backward compatibility. |
 
 CargoShip also honors a few standard tool/runtime variables:
 
@@ -30,57 +33,45 @@ CargoShip also honors a few standard tool/runtime variables:
 |----------|---------|
 | `EDITOR` / `VISUAL` | Editor launched by `cargoship config --edit`. |
 | `GOMEMLIMIT` / `GOGC` | Go runtime memory/GC tuning, respected if set. |
-| `XDG_DATA_HOME` | Base directory for restore-job state (see [Restoring](/guides/restoring)). |
+| `XDG_DATA_HOME` | Base directory for restore-job state, the budget store and the history files (see [Restoring](/guides/restoring)). |
 
 See [AWS setup & credentials](/start/aws-setup) for the minimal IAM policy.
 
 ## CargoShip variables
 
-::: warning Few CARGOSHIP_* variables are read explicitly
-For normal `cargoship upload` work, prefer flags or the
-[configuration file](/reference/configuration) — see the caveat on config-key
-variables below.
+These are the only `CARGOSHIP_*` variables CargoShip reads.
 
-The `CARGOSHIP_AGENT_*`, `CARGOSHIP_WATCH_PATHS`, `CARGOSHIP_DESTINATION`, and
-`CARGOSHIP_CONTROLLER_URL` variables previously documented here were read only by
-the `cargoship-launch` binary, which was **removed in v0.20.0** along with the
-controller ([#340](https://github.com/scttfrdmn/cargoship/issues/340)). Setting
-them now has no effect. `CARGOSHIP_TLS_INSECURE` went the same way: it relaxed
-certificate checks on the agent's outbound controller connection only, and
-nothing reads it now.
+| Variable | Read by | Purpose |
+|----------|---------|---------|
+| `CARGOSHIP_WRITER_ID` | `upload`, `sync`, `ghostship run` | Default writer identity when `--writer-id` (and a fleet config's `writer_id`/`id`) is unset. `auto` derives one from the host. |
+| `CARGOSHIP_BUDGET_STORE` | `budget`, `upload`, `sync`, `ghostship run`, `fleet monitor` | Where the budget store lives when `--store` isn't given: a local path, or an `s3://…` URL to share budgets across machines. |
+| `CARGOSHIP_SMTP_PASSWORD` | alert delivery | SMTP password for email alerts. |
+| `CARGOSHIP_SLACK_WEBHOOK_URL` | alert delivery | Slack webhook URL. |
+| `CARGOSHIP_WEBHOOK_URL` | alert delivery | Custom webhook URL. |
+| `CARGOSHIP_GPG_PASSPHRASE` | `create keys` | Passphrase for the generated key, for non-interactive use. |
+| `CARGOSHIP_REPL_MODE` | context detection | Selects the `repl` [execution context](/guides/config/contexts). |
+| `CARGOSHIP_UPLOAD_HISTORY` | upload | `1`/`true` (or a file path) records a metadata-only history of each upload's parameters and outcome. Off by default. |
+
+::: warning Alert secrets come only from the environment
+`cargoship alerts configure` never saves an SMTP password or a webhook URL. Every
+process that sends alerts, such as a scheduled `fleet monitor`, needs the three
+alert variables above in its own environment; without them a configured channel
+delivers nothing. Passing the secret as a flag also leaves it in your shell
+history.
 :::
 
-### Distributed agents
+### Removed variables
 
-| Variable | Purpose |
-|----------|---------|
-| `AWS_PROFILE` | Credential profile a ghost ship uses for S3. |
+`CARGOSHIP_COMPRESSION_HISTORY` fed the staging transporter's compression
+predictor. Since v0.45.0 `--transporter staging` is an alias of `basic`, so the
+variable has no effect.
 
-### Execution-context detection
-
-Force the [execution context](/guides/config/contexts) instead of auto-detecting:
-
-| Variable | Effect |
-|----------|--------|
-| `CARGOSHIP_REPL_MODE` | Run in REPL context. |
-
-`CARGOSHIP_AGENT_MODE` was read here to select the `agent` context, which was
-removed with the agent/controller runtime in v0.20.0
-([#340](https://github.com/scttfrdmn/cargoship/issues/340)); nothing reads it
-now.
-
-### Config-key variables (limited)
-
-CargoShip enables viper's `AutomaticEnv` with a `CARGOSHIP_` prefix, so some
-config keys can be set as environment variables (e.g. `CARGOSHIP_LOG_LEVEL`).
-
-::: warning Nested keys don't reliably bind
-There is **no env-key replacer** configured, so nested config keys such as
-`upload.chunk_size` do **not** map cleanly to `CARGOSHIP_UPLOAD_CHUNK_SIZE`. Treat
-only the explicitly-listed variables above as guaranteed. For anything under a
-config section, use the [configuration file](/reference/configuration) or a
-command-line flag instead.
-:::
+The `CARGOSHIP_AGENT_*`, `CARGOSHIP_WATCH_PATHS`, `CARGOSHIP_DESTINATION`,
+`CARGOSHIP_CONTROLLER_URL`, `CARGOSHIP_TLS_INSECURE` and `CARGOSHIP_AGENT_MODE`
+variables were read only by the `cargoship-launch` agent and controller, which
+were **removed in v0.20.0**
+([#340](https://github.com/scttfrdmn/cargoship/issues/340)). Setting them has no
+effect.
 
 ## See also
 
