@@ -149,3 +149,32 @@ func TestResume_EnforcesBudget(t *testing.T) {
 	assert.Equal(t, "resproj", quota.ProjectID)
 	assert.Empty(t, e.keys(t, "resume-budget"), "nothing may be written over the quota")
 }
+
+// TestUpload_RecordsUnprojectedIntoAnExistingStore pins #1211: upload recorded
+// its cost only with --project, so an upload without one never counted toward
+// the global ceiling. #1204's rule applies: it records into an existing budget
+// store, and an unbudgeted upload never creates one.
+func TestUpload_RecordsUnprojectedIntoAnExistingStore(t *testing.T) {
+	e := newUploadEmulator(t)
+	src := budgetSource(t)
+
+	t.Run("no store: none is created", func(t *testing.T) {
+		store := filepath.Join(t.TempDir(), "budgets.json")
+		t.Setenv("CARGOSHIP_BUDGET_STORE", store)
+		_, err := e.upload(t, src, fmt.Sprintf("up-nostore-%d", time.Now().UnixNano()))
+		require.NoError(t, err)
+		_, err = os.Stat(store)
+		assert.True(t, os.IsNotExist(err), "an unbudgeted upload must not create a budget store")
+	})
+
+	t.Run("existing store: the global ceiling fills", func(t *testing.T) {
+		useBudgetStore(t)
+		runBudgetCmd(t, "set", "--global", "--volume", "1000")
+		_, err := e.upload(t, src, fmt.Sprintf("up-global-%d", time.Now().UnixNano()))
+		require.NoError(t, err)
+		mgr, err := loadCostManager(context.Background())
+		require.NoError(t, err)
+		assert.Positive(t, mgr.GetGlobalTeamBudgetStatus().CurrentVolumeGB,
+			"an upload without --project must count toward the global ceiling")
+	})
+}

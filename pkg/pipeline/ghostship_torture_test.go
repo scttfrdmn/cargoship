@@ -437,7 +437,7 @@ func runGhostshipHeartbeatCoexistence(t *testing.T, rng *rand.Rand) {
 		WriterID: writerID, Hostname: "torture", InstanceID: "inst-1",
 		CargoshipVersion: "torture", UpdatedAt: time.Now(),
 		Sources: []fleet.SourceStatus{{Path: srcDir, OK: true, UploadID: v1, Files: int64(len(corpus))}},
-	}), "heartbeat write should succeed")
+	}, ""), "heartbeat write should succeed")
 
 	// The heartbeat is physically inside the data prefix.
 	hbKey := fleet.StatusKey(up.effPrefix())

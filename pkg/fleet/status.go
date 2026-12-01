@@ -4,14 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"path"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 const (
@@ -19,6 +22,30 @@ const (
 	// maxStatusBytes bounds an untrusted heartbeat read.
 	maxStatusBytes = 1 << 20 // 1 MiB
 )
+
+// UnreadableHeartbeatsError names the writers whose heartbeat exists but could
+// not be read, keyed by writer ID, with each read error. ListWriterStatuses
+// returns it together with the heartbeats it did read. Since #1212 a fleet with
+// a KMS key stores heartbeats SSE-KMS, so a control identity without
+// kms:Decrypt on that key can't read them; skipping them silently made such a
+// fleet look empty to fleet status and fleet monitor.
+type UnreadableHeartbeatsError struct {
+	Writers map[string]error
+}
+
+func (e *UnreadableHeartbeatsError) Error() string {
+	ids := make([]string, 0, len(e.Writers))
+	for id := range e.Writers {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	parts := make([]string, 0, len(ids))
+	for _, id := range ids {
+		parts = append(parts, fmt.Sprintf("%s: %v", id, e.Writers[id]))
+	}
+	return fmt.Sprintf("could not read the heartbeat of %d writer(s) (a fleet with a KMS key needs kms:Decrypt on it to read them): %s",
+		len(ids), strings.Join(parts, "; "))
+}
 
 // SourceStatus is the last-known state of one backed-up source directory (#615).
 type SourceStatus struct {
@@ -92,17 +119,25 @@ func StatusKey(writerPrefix string) string {
 
 // WriteStatus PUTs a writer's heartbeat to <writerPrefix>/status.json. writerPrefix is
 // the folded prefix (writers/<id>); one small PutObject, no read (write-only-friendly).
-func WriteStatus(ctx context.Context, api s3PutAPI, bucket, writerPrefix string, st WriterStatus) error {
+// kmsKeyID is the fleet key the writer stores its data under: when set, the heartbeat
+// is stored SSE-KMS under it too, not under the bucket default (#1212). The writer
+// policy's kms:GenerateDataKey on that key already covers this PUT.
+func WriteStatus(ctx context.Context, api s3PutAPI, bucket, writerPrefix string, st WriterStatus, kmsKeyID string) error {
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal writer status: %w", err)
 	}
-	if _, err := api.PutObject(ctx, &s3.PutObjectInput{
+	in := &s3.PutObjectInput{
 		Bucket:      aws.String(bucket),
 		Key:         aws.String(StatusKey(writerPrefix)),
 		Body:        bytes.NewReader(data),
 		ContentType: aws.String("application/json"),
-	}); err != nil {
+	}
+	if kmsKeyID != "" {
+		in.ServerSideEncryption = types.ServerSideEncryptionAwsKms
+		in.SSEKMSKeyId = aws.String(kmsKeyID)
+	}
+	if _, err := api.PutObject(ctx, in); err != nil {
 		return fmt.Errorf("put writer status: %w", err)
 	}
 	return nil
@@ -110,7 +145,10 @@ func WriteStatus(ctx context.Context, api s3PutAPI, bucket, writerPrefix string,
 
 // ListWriterStatuses enumerates writers under <basePrefix>/writers/ and returns each
 // one's heartbeat. basePrefix is the fleet's shared base prefix (NOT writer-folded).
-// Writers whose status.json is missing or unparseable are skipped.
+// A writer with no status.json yet, or an unparseable (untrusted) one, is skipped.
+// A heartbeat that exists but can't be read (access denied, no kms:Decrypt on the
+// fleet key) is reported: the heartbeats that were read come back together with an
+// *UnreadableHeartbeatsError naming the rest.
 func ListWriterStatuses(ctx context.Context, api s3ReadAPI, bucket, basePrefix string) ([]WriterStatus, error) {
 	listPrefix := path.Join(basePrefix, "writers") + "/"
 	pager := s3.NewListObjectsV2Paginator(api, &s3.ListObjectsV2Input{
@@ -119,6 +157,7 @@ func ListWriterStatuses(ctx context.Context, api s3ReadAPI, bucket, basePrefix s
 		Delimiter: aws.String("/"),
 	})
 	var out []WriterStatus
+	unreadable := map[string]error{}
 	for pager.HasMorePages() {
 		page, err := pager.NextPage(ctx)
 		if err != nil {
@@ -127,14 +166,25 @@ func ListWriterStatuses(ctx context.Context, api s3ReadAPI, bucket, basePrefix s
 		for _, cp := range page.CommonPrefixes {
 			writerPrefix := strings.TrimSuffix(aws.ToString(cp.Prefix), "/") // <basePrefix>/writers/<id>
 			st, err := getWriterStatus(ctx, api, bucket, writerPrefix)
-			if err != nil {
-				continue // skip writers without a readable heartbeat
+			switch {
+			case err == nil:
+				out = append(out, st)
+			case errors.Is(err, errSkipHeartbeat):
+				// no heartbeat yet, or an unparseable one
+			default:
+				unreadable[path.Base(writerPrefix)] = err
 			}
-			out = append(out, st)
 		}
+	}
+	if len(unreadable) > 0 {
+		return out, &UnreadableHeartbeatsError{Writers: unreadable}
 	}
 	return out, nil
 }
+
+// errSkipHeartbeat marks a writer ListWriterStatuses skips: one with no
+// heartbeat yet, or with one that doesn't parse.
+var errSkipHeartbeat = errors.New("no usable heartbeat")
 
 func getWriterStatus(ctx context.Context, api s3ReadAPI, bucket, writerPrefix string) (WriterStatus, error) {
 	obj, err := api.GetObject(ctx, &s3.GetObjectInput{
@@ -142,6 +192,10 @@ func getWriterStatus(ctx context.Context, api s3ReadAPI, bucket, writerPrefix st
 		Key:    aws.String(StatusKey(writerPrefix)),
 	})
 	if err != nil {
+		var nsk *types.NoSuchKey
+		if errors.As(err, &nsk) {
+			return WriterStatus{}, fmt.Errorf("%w: %w", errSkipHeartbeat, err)
+		}
 		return WriterStatus{}, err
 	}
 	defer func() { _ = obj.Body.Close() }()
@@ -151,7 +205,9 @@ func getWriterStatus(ctx context.Context, api s3ReadAPI, bucket, writerPrefix st
 	}
 	var st WriterStatus
 	if err := json.Unmarshal(data, &st); err != nil {
-		return WriterStatus{}, err
+		// An untrusted body (oversized ones are truncated so they fail here
+		// too): skipped, as before, so one writer can't break the fleet view.
+		return WriterStatus{}, fmt.Errorf("%w: %w", errSkipHeartbeat, err)
 	}
 	return st, nil
 }

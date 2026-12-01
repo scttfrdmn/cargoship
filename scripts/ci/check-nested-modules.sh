@@ -21,9 +21,18 @@
 # expensive thing to diagnose from a red X, and it fires on the dependency PRs
 # where a red X is most likely to be waved through as noise.
 #
-# This checks the same property directly and says so in one line. It uses
-# `go list` in the default read-only mode, which is exactly what CI does: the
-# point is to fail when go.mod would need editing, not to edit it.
+# This checks the same property directly and says so in one line. It loads every
+# package the module builds, dependencies and test imports included
+# (`go list -deps -test ./...`), in the default read-only mode, which is exactly
+# what CI does: the point is to fail when go.mod or go.sum would need editing,
+# not to edit them.
+#
+# #1203: it used to run `go list ./...`, which loads only the module's own
+# packages. A package one of them imports through the replaced root is never
+# loaded, so a go.sum entry missing for it went unseen: #1179 added a
+# service/kms import to pkg/aws/config, benchmarks/cargohold builds
+# pkg/aws/config, its go.sum had no service/kms line, and this check passed
+# while govulncheck failed.
 #
 # Fix when this fails: `cd <dir> && go mod tidy`, for each reported directory.
 #
@@ -49,10 +58,11 @@ for mod in "${mods[@]}"; do
   # GOFLAGS is cleared deliberately: an ambient -mod=mod in the environment would
   # let the toolchain silently REWRITE go.mod and report success, turning this
   # check into a no-op. Read-only is the whole point.
-  if ( cd "$dir" && GOFLAGS= go list ./... >/dev/null 2>&1 ); then
+  if errs="$(cd "$dir" && GOFLAGS='' go list -deps -test ./... 2>&1 >/dev/null)"; then
     echo "ok:     $dir"
   else
     echo "STALE:  $dir"
+    printf '%s\n' "$errs" | head -n 3 | sed 's/^/          /'
     stale+=("$dir")
   fi
 done
@@ -61,7 +71,7 @@ if [ ${#stale[@]} -gt 0 ]; then
   echo
   echo "::error::${#stale[@]} nested module(s) are out of sync with the root go.mod"
   echo "These modules 'replace' the root, so a root dependency bump must be"
-  echo "propagated into their indirect pins. To fix:"
+  echo "propagated into their indirect pins and go.sum. To fix:"
   for dir in "${stale[@]}"; do
     echo "  (cd $dir && go mod tidy)"
   done

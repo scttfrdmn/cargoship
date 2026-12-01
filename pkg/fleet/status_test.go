@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,14 +17,42 @@ import (
 
 // fakePutAPI captures the last PutObject call.
 type fakePutAPI struct {
-	key  string
-	body []byte
+	key      string
+	body     []byte
+	sse      s3types.ServerSideEncryption
+	kmsKeyID string
 }
 
 func (f *fakePutAPI) PutObject(_ context.Context, in *s3.PutObjectInput, _ ...func(*s3.Options)) (*s3.PutObjectOutput, error) {
 	f.key = aws.ToString(in.Key)
 	f.body, _ = io.ReadAll(in.Body)
+	f.sse, f.kmsKeyID = in.ServerSideEncryption, aws.ToString(in.SSEKMSKeyId)
 	return &s3.PutObjectOutput{}, nil
+}
+
+// TestWriteStatus_Encryption pins #1212: a fleet writer with a KMS key stores its
+// heartbeat SSE-KMS under that key; without one it keeps the bucket default.
+func TestWriteStatus_Encryption(t *testing.T) {
+	const key = "arn:aws:kms:us-east-1:123456789012:key/fleet"
+	tests := []struct {
+		name    string
+		kmsKey  string
+		wantSSE s3types.ServerSideEncryption
+	}{
+		{"fleet key", key, s3types.ServerSideEncryptionAwsKms},
+		{"no key: bucket default", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := &fakePutAPI{}
+			if err := WriteStatus(context.Background(), api, "bucket", "writers/w1", WriterStatus{WriterID: "w1"}, tt.kmsKey); err != nil {
+				t.Fatalf("WriteStatus: %v", err)
+			}
+			if api.sse != tt.wantSSE || api.kmsKeyID != tt.kmsKey {
+				t.Errorf("SSE = %q key %q, want %q key %q", api.sse, api.kmsKeyID, tt.wantSSE, tt.kmsKey)
+			}
+		})
+	}
 }
 
 func TestWriteStatus_KeyAndRoundTrip(t *testing.T) {
@@ -34,7 +64,7 @@ func TestWriteStatus_KeyAndRoundTrip(t *testing.T) {
 		UpdatedAt:  time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC),
 		Sources:    []SourceStatus{{Path: "/data", OK: true, Files: 3, Bytes: 42}},
 	}
-	if err := WriteStatus(context.Background(), api, "bucket", "archives/writers/lab-nas-1", st); err != nil {
+	if err := WriteStatus(context.Background(), api, "bucket", "archives/writers/lab-nas-1", st, ""); err != nil {
 		t.Fatalf("WriteStatus: %v", err)
 	}
 	if want := "archives/writers/lab-nas-1/status.json"; api.key != want {
@@ -52,10 +82,12 @@ func TestWriteStatus_KeyAndRoundTrip(t *testing.T) {
 	}
 }
 
-// fakeReadAPI serves a fixed set of CommonPrefixes and per-key object bodies.
+// fakeReadAPI serves a fixed set of CommonPrefixes and per-key object bodies,
+// and fails GetObject with getErrs[key] when one is set.
 type fakeReadAPI struct {
 	commonPrefixes []string
 	objects        map[string][]byte
+	getErrs        map[string]error
 	gotListPrefix  string
 }
 
@@ -69,6 +101,9 @@ func (f *fakeReadAPI) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input
 }
 
 func (f *fakeReadAPI) GetObject(_ context.Context, in *s3.GetObjectInput, _ ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
+	if err := f.getErrs[aws.ToString(in.Key)]; err != nil {
+		return nil, err
+	}
 	body, ok := f.objects[aws.ToString(in.Key)]
 	if !ok {
 		return nil, &s3types.NoSuchKey{}
@@ -120,6 +155,36 @@ func TestListWriterStatuses(t *testing.T) {
 	}
 	if byID["b"].Healthy() {
 		t.Errorf("writer b has a failed source; should be unhealthy")
+	}
+}
+
+// TestListWriterStatuses_ReportsUnreadableHeartbeat pins the #1212 follow-on: a
+// heartbeat stored SSE-KMS can't be read by a control identity without
+// kms:Decrypt on the fleet key, and every read error used to drop the writer
+// silently, so fleet status and fleet monitor saw a KMS fleet as empty.
+func TestListWriterStatuses_ReportsUnreadableHeartbeat(t *testing.T) {
+	denied := errors.New("api error AccessDenied: kms:Decrypt not allowed")
+	api := &fakeReadAPI{
+		commonPrefixes: []string{"nas/writers/a/", "nas/writers/kms/", "nas/writers/missing/"},
+		objects: map[string][]byte{
+			"nas/writers/a/status.json": mustJSON(t, WriterStatus{WriterID: "a", Sources: []SourceStatus{{OK: true}}}),
+		},
+		getErrs: map[string]error{"nas/writers/kms/status.json": denied},
+	}
+	got, err := ListWriterStatuses(context.Background(), api, "bucket", "nas")
+	var unreadable *UnreadableHeartbeatsError
+	if !errors.As(err, &unreadable) {
+		t.Fatalf("ListWriterStatuses error = %v, want an UnreadableHeartbeatsError naming writer kms", err)
+	}
+	if len(unreadable.Writers) != 1 || !errors.Is(unreadable.Writers["kms"], denied) {
+		t.Errorf("unreadable = %v, want only writer kms with the read error", unreadable.Writers)
+	}
+	if !strings.Contains(err.Error(), "kms:Decrypt") {
+		t.Errorf("error %q should point at kms:Decrypt", err)
+	}
+	// The readable writer is still returned; the one with no heartbeat yet is skipped.
+	if len(got) != 1 || got[0].WriterID != "a" {
+		t.Errorf("got %+v, want only writer a", got)
 	}
 }
 
