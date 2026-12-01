@@ -15,14 +15,42 @@ import (
 
 // fakePutAPI captures the last PutObject call.
 type fakePutAPI struct {
-	key  string
-	body []byte
+	key      string
+	body     []byte
+	sse      s3types.ServerSideEncryption
+	kmsKeyID string
 }
 
 func (f *fakePutAPI) PutObject(_ context.Context, in *s3.PutObjectInput, _ ...func(*s3.Options)) (*s3.PutObjectOutput, error) {
 	f.key = aws.ToString(in.Key)
 	f.body, _ = io.ReadAll(in.Body)
+	f.sse, f.kmsKeyID = in.ServerSideEncryption, aws.ToString(in.SSEKMSKeyId)
 	return &s3.PutObjectOutput{}, nil
+}
+
+// TestWriteStatus_Encryption pins #1212: a fleet writer with a KMS key stores its
+// heartbeat SSE-KMS under that key; without one it keeps the bucket default.
+func TestWriteStatus_Encryption(t *testing.T) {
+	const key = "arn:aws:kms:us-east-1:123456789012:key/fleet"
+	tests := []struct {
+		name    string
+		kmsKey  string
+		wantSSE s3types.ServerSideEncryption
+	}{
+		{"fleet key", key, s3types.ServerSideEncryptionAwsKms},
+		{"no key: bucket default", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := &fakePutAPI{}
+			if err := WriteStatus(context.Background(), api, "bucket", "writers/w1", WriterStatus{WriterID: "w1"}, tt.kmsKey); err != nil {
+				t.Fatalf("WriteStatus: %v", err)
+			}
+			if api.sse != tt.wantSSE || api.kmsKeyID != tt.kmsKey {
+				t.Errorf("SSE = %q key %q, want %q key %q", api.sse, api.kmsKeyID, tt.wantSSE, tt.kmsKey)
+			}
+		})
+	}
 }
 
 func TestWriteStatus_KeyAndRoundTrip(t *testing.T) {
@@ -34,7 +62,7 @@ func TestWriteStatus_KeyAndRoundTrip(t *testing.T) {
 		UpdatedAt:  time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC),
 		Sources:    []SourceStatus{{Path: "/data", OK: true, Files: 3, Bytes: 42}},
 	}
-	if err := WriteStatus(context.Background(), api, "bucket", "archives/writers/lab-nas-1", st); err != nil {
+	if err := WriteStatus(context.Background(), api, "bucket", "archives/writers/lab-nas-1", st, ""); err != nil {
 		t.Fatalf("WriteStatus: %v", err)
 	}
 	if want := "archives/writers/lab-nas-1/status.json"; api.key != want {

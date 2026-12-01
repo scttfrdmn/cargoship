@@ -24,7 +24,7 @@ func TestFleetMonitorOnce_StaleWriterFails(t *testing.T) {
 		require.NoError(t, fleet.WriteStatus(ctx, e.s3, e.bucket, "nas/writers/"+id, fleet.WriterStatus{
 			WriterID: id, Hostname: "host-" + id, UpdatedAt: time.Now().Add(-age),
 			Sources: []fleet.SourceStatus{{Path: "/data", OK: true}},
-		}))
+		}, ""))
 	}
 	monitor := func() (string, error) {
 		t.Helper()

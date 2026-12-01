@@ -12,6 +12,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 const (
@@ -92,17 +93,25 @@ func StatusKey(writerPrefix string) string {
 
 // WriteStatus PUTs a writer's heartbeat to <writerPrefix>/status.json. writerPrefix is
 // the folded prefix (writers/<id>); one small PutObject, no read (write-only-friendly).
-func WriteStatus(ctx context.Context, api s3PutAPI, bucket, writerPrefix string, st WriterStatus) error {
+// kmsKeyID is the fleet key the writer stores its data under: when set, the heartbeat
+// is stored SSE-KMS under it too, not under the bucket default (#1212). The writer
+// policy's kms:GenerateDataKey on that key already covers this PUT.
+func WriteStatus(ctx context.Context, api s3PutAPI, bucket, writerPrefix string, st WriterStatus, kmsKeyID string) error {
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal writer status: %w", err)
 	}
-	if _, err := api.PutObject(ctx, &s3.PutObjectInput{
+	in := &s3.PutObjectInput{
 		Bucket:      aws.String(bucket),
 		Key:         aws.String(StatusKey(writerPrefix)),
 		Body:        bytes.NewReader(data),
 		ContentType: aws.String("application/json"),
-	}); err != nil {
+	}
+	if kmsKeyID != "" {
+		in.ServerSideEncryption = types.ServerSideEncryptionAwsKms
+		in.SSEKMSKeyId = aws.String(kmsKeyID)
+	}
+	if _, err := api.PutObject(ctx, in); err != nil {
 		return fmt.Errorf("put writer status: %w", err)
 	}
 	return nil
