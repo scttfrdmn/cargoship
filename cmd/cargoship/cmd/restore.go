@@ -118,7 +118,7 @@ Examples:
 			// --all restores the whole upload; it is standalone (validated before any
 			// AWS call so a bad flag combo fails fast, not after a manifest download).
 			if all && (hash != "" || len(filePaths) > 0 || gitCommit != "" || dvcStage != "") {
-				return fmt.Errorf("--all cannot be combined with --hash/--file/--git-commit/--dvc-stage")
+				return fmt.Errorf("%w: --all cannot be combined with --hash/--file/--git-commit/--dvc-stage", ErrUsage) // #1309
 			}
 			// #1254: the modes are a switch, so a second one was ignored without
 			// a word. Refuse the combination, as for --all, and no mode at all,

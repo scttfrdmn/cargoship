@@ -59,7 +59,7 @@ Example:
 		RunE: func(cmd *cobra.Command, args []string) error {
 			bucket, base, err := parseS3URL(args[0])
 			if err != nil {
-				return fmt.Errorf("invalid S3 URL: %w", err)
+				return fmt.Errorf("%w: invalid S3 URL: %w", ErrUsage, err) // #1309
 			}
 			id, err := pipeline.ResolveWriterID(writerID)
 			if err != nil {

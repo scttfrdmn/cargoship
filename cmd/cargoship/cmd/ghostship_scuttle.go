@@ -59,7 +59,7 @@ Examples:
 				// writer deleted fleet B's backups.
 				b, base, perr := parseS3URL(purgeData)
 				if perr != nil {
-					return fmt.Errorf("invalid --purge-data URL: %w", perr)
+					return fmt.Errorf("%w: invalid --purge-data URL: %w", ErrUsage, perr) // #1309
 				}
 				if strings.Trim(base, "/") == "" {
 					return fmt.Errorf("--purge-data needs the fleet base, s3://BUCKET/BASE (the same base given to 'ghostship init'), " +

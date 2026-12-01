@@ -1609,11 +1609,11 @@ func runCostSummary(ctx context.Context, region, dvcStage, gitCommit string, jso
 
 // runComplianceReport implements `cargoship cost report --format compliance` (Issue #187).
 func runComplianceReport(ctx context.Context, region, budgetID, grantNumber, agency, outputFile string, jsonOutput bool) error {
-	if budgetID == "" {
-		return fmt.Errorf("--budget is required for compliance reports")
+	if budgetID == "" { // #1309: the command line's mistakes exit 2
+		return fmt.Errorf("%w: --budget is required for compliance reports", ErrUsage)
 	}
 	if grantNumber == "" {
-		return fmt.Errorf("--grant is required for compliance reports")
+		return fmt.Errorf("%w: --grant is required for compliance reports", ErrUsage)
 	}
 
 	awsCfg, cargoConfig, err := loadAWSConfigForCost(ctx, region)

@@ -228,6 +228,10 @@ func TestParseS3Destination(t *testing.T) {
 			destination: "",
 			expectError: true,
 		},
+		// #1309: a destination with no bucket reached S3 with an empty bucket name.
+		{name: "invalid - no bucket", destination: "s3://", expectError: true},
+		{name: "invalid - no bucket, with a prefix", destination: "s3:///dataset", expectError: true},
+		{name: "bucket only", destination: "s3://my-bucket", expectBucket: "my-bucket"},
 	}
 
 	for _, tt := range tests {

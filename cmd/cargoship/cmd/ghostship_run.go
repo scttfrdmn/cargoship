@@ -150,7 +150,7 @@ Examples:
 				}
 				bucket, base, perr := parseS3URL(configURL)
 				if perr != nil {
-					return fmt.Errorf("invalid --config-url: %w", perr)
+					return fmt.Errorf("%w: invalid --config-url: %w", ErrUsage, perr) // #1309
 				}
 				writerID, err = pipeline.ResolveWriterID(flagWriterID)
 				if err != nil {
@@ -255,7 +255,7 @@ Examples:
 				}
 				bucket, prefix, perr := parseS3URL(s3URL)
 				if perr != nil {
-					return fmt.Errorf("invalid S3 URL: %w", perr)
+					return fmt.Errorf("%w: invalid S3 URL: %w", ErrUsage, perr) // #1309
 				}
 				writerID, err = pipeline.ResolveWriterID(flagWriterID)
 				if err != nil {

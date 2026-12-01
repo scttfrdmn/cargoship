@@ -2,9 +2,9 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -257,6 +257,9 @@ Examples:
 	return cmd
 }
 
+// errNoBucket is the parse error of an s3:// URL that names no bucket.
+var errNoBucket = errors.New("URL names no bucket: want s3://BUCKET[/PREFIX]")
+
 // parseS3URL parses s3://bucket/prefix/uploads/upload-id format
 func parseS3URL(s3URL string) (bucket, prefix string, err error) {
 	if len(s3URL) < 5 || s3URL[:5] != "s3://" {
@@ -265,13 +268,6 @@ func parseS3URL(s3URL string) (bucket, prefix string, err error) {
 
 	// Remove s3:// prefix
 	path := s3URL[5:]
-
-	// Split bucket and prefix
-	parts := filepath.SplitList(path)
-	if len(parts) == 0 {
-		// No slashes - just bucket
-		return path, "", nil
-	}
 
 	// Find first slash
 	slashIdx := -1
@@ -283,12 +279,17 @@ func parseS3URL(s3URL string) (bucket, prefix string, err error) {
 	}
 
 	if slashIdx == -1 {
-		// No slash found - just bucket
-		return path, "", nil
+		slashIdx = len(path) // no slash: just a bucket
 	}
-
 	bucket = path[:slashIdx]
-	prefix = path[slashIdx+1:]
+	if bucket == "" {
+		// #1309: s3:// and s3:///p name no bucket; they reached S3 as a
+		// request with an empty bucket name.
+		return "", "", errNoBucket
+	}
+	if slashIdx < len(path) {
+		prefix = path[slashIdx+1:]
+	}
 
 	// #1118: one prefix form, as parseS3Destination returns (#1012). "s3://b//p"
 	// reached the readers and writers as "/p", a different S3 key prefix.
