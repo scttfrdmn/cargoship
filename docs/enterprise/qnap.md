@@ -139,7 +139,7 @@ Check it, then sign it:
 ```bash
 cargoship ghostship validate-config ./lab-nas-1/config.yaml
 cargoship ghostship sign-config ./lab-nas-1/config.yaml \
-  --key ./fleet-keys/config-signing-private.pem
+  --key ./fleet-keys/config-signing-private.pem --config-url s3://my-bucket/nas
 ```
 
 Upload the config and its signature to the control prefix:

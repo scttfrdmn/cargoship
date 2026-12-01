@@ -88,7 +88,8 @@ cargoship ghostship config-keygen --out ./fleet-keys
 cargoship ghostship init s3://THROWAWAY-BUCKET/nas --writer-id syno-1 \
   --public-key ./fleet-keys/config-signing-public.pem --mint --out ./syno-1
 # edit ./syno-1/config.yaml so watch_paths names /volume1/cargoship-test
-cargoship ghostship sign-config ./syno-1/config.yaml --key ./fleet-keys/config-signing-private.pem
+cargoship ghostship sign-config ./syno-1/config.yaml --key ./fleet-keys/config-signing-private.pem \
+  --config-url s3://THROWAWAY-BUCKET/nas
 # upload config + .sig to s3://THROWAWAY-BUCKET/nas/fleet/syno-1/
 # add the read-only data mount to compose.yaml, scp the bundle, docker compose up -d
 ```

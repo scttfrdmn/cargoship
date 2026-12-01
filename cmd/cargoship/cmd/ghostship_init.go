@@ -217,8 +217,8 @@ func initConfigYAML(id, bucket, base, kmsKeyARN string) string {
 	return fmt.Sprintf(`# CargoShip ghostship config for writer %q.
 # 1. Set watch_paths below to the directories this box backs up.
 # 2. Bump 'version' on every change.
-# 3. Sign it:   cargoship ghostship sign-config config.yaml --key <your-private-key.pem>
-# 4. Upload it: aws s3 cp config.yaml     s3://%s/%s/fleet/%s/config.yaml
+# 3. Sign it:   cargoship ghostship sign-config config.yaml --key <your-private-key.pem> --config-url s3://%[2]s/%[3]s
+# 4. Upload it: aws s3 cp config.yaml     s3://%[2]s/%[3]s/fleet/%[4]s/config.yaml
 #               aws s3 cp config.yaml.sig s3://%s/%s/fleet/%s/config.yaml.sig
 id: %s
 writer_id: %s
@@ -308,7 +308,8 @@ func initReadme(id, bucket, base string) string {
 		"2. Put its access key + secret in `./aws-credentials` (standard AWS credentials\n"+
 		"   file format). It is mounted read-only into the container — never passed as env.\n"+
 		"3. **Fill in** `config.yaml` `watch_paths`, then **sign** it with your private key:\n"+
-		"   `cargoship ghostship sign-config config.yaml --key <private-key.pem>`\n"+
+		"   `cargoship ghostship sign-config config.yaml --key <private-key.pem> --config-url s3://%s/%s`\n"+
+		"   The signature is bound to this writer and its control prefix, so it verifies nowhere else.\n"+
 		"4. **Upload** the config + signature to the control prefix:\n"+
 		"   - `aws s3 cp config.yaml     s3://%s/%s/fleet/%s/config.yaml`\n"+
 		"   - `aws s3 cp config.yaml.sig s3://%s/%s/fleet/%s/config.yaml.sig`\n"+
@@ -329,5 +330,5 @@ func initReadme(id, bucket, base string) string {
 		"   which is a standalone binary there rather than a `docker` subcommand.\n\n"+
 		"The agent pulls + verifies its config every cycle (keep-last-good), writes only to\n"+
 		"its own `writers/%s/` prefix, and cannot read back, decrypt, or delete any data.\n",
-		id, bucket, base, id, bucket, base, id, bucket, id)
+		id, bucket, base, bucket, base, id, bucket, base, id, bucket, id)
 }

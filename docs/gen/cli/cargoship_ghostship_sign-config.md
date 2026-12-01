@@ -8,12 +8,18 @@ Produce a detached signature over a ghostship config so agents can verify it
 came from the operator. The config is validated first — a config with validation
 errors is refused, so you never sign a broken config.
 
+The signature is bound to one writer and the control prefix it pulls from
+(BASE/fleet/&lt;id&gt;/ in --config-url), so the config verifies only there (#1027): a
+copy under another writer's prefix, or in another bucket, is refused. The writer
+is --writer-id, else the config's writer_id, else its id.
+
 Writes a signature sidecar (default CONFIG_FILE.sig) that travels with the config.
-Bump the config's 'version' field before signing so each rollout is identifiable in
-writer heartbeats.
+Bump the config's 'version' field before signing: each rollout is identifiable in
+writer heartbeats, and an agent refuses a version lower than the one it runs.
 
 Example:
-  cargoship ghostship sign-config ghost_ship.yaml --key config-signing-private.pem
+  cargoship ghostship sign-config ghost_ship.yaml --key config-signing-private.pem \
+    --config-url s3://backups/nas
 
 ```
 cargoship ghostship sign-config CONFIG_FILE [flags]
@@ -22,9 +28,11 @@ cargoship ghostship sign-config CONFIG_FILE [flags]
 ### Options
 
 ```
-  -h, --help            help for sign-config
-      --key string      Path to the ed25519 private key PEM (required)
-  -o, --output string   Write the signature to this path (default CONFIG_FILE.sig)
+      --config-url string   The fleet's s3://BUCKET/BASE, as given to 'ghostship run --config-url' (required): the signature is bound to BASE/fleet/<id>/
+  -h, --help                help for sign-config
+      --key string          Path to the ed25519 private key PEM (required)
+  -o, --output string       Write the signature to this path (default CONFIG_FILE.sig)
+      --writer-id string    Writer to bind the signature to (default: the config's writer_id, else its id)
 ```
 
 ### Options inherited from parent commands

@@ -86,7 +86,10 @@ unattended agents:
   and verify an ed25519 signature against a baked public key (the operator holds the private
   key). Unsigned/tampered/wrong-key configs are refused; on a bad refresh the agent keeps the
   last-good config; widening what a writer reads or deletes requires an explicit signed
-  `allow_scope_expansion`.
+  `allow_scope_expansion`. The signature binds the writer id and control prefix, so one
+  writer's config doesn't verify for another. The last-good config is saved locally, so a
+  restart or a `--once` run still refuses a widening, a lower `version` (a replayed older
+  config), or an unbound old-format signature once a bound one was adopted.
 - **Break-glass restore is separate.** Recovery uses a distinct role with bucket read +
   `kms:Decrypt`, never the write-only agent identity — so decryption capability isn't sitting
   on the backup boxes.

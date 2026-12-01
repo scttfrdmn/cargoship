@@ -167,10 +167,17 @@ Examples:
 			// Signature verification (fail-closed): with --public-key, the config's
 			// detached signature must verify against the trusted key, or this errors.
 			if publicKey != "" {
-				if err := verifyConfigSignature(raw, args[0], publicKey, sigPath); err != nil {
+				sig, err := verifyConfigSignature(raw, args[0], publicKey, sigPath)
+				if err != nil {
 					return fmt.Errorf("signature: %w", err)
 				}
-				_, _ = fmt.Fprintln(out, "SIGNATURE: ok")
+				// #1027: say what the signature is bound to, since that decides which
+				// agent accepts it.
+				if sig.Bound() {
+					_, _ = fmt.Fprintf(out, "SIGNATURE: ok (bound to writer %q at %s)\n", sig.WriterID, sig.Control)
+				} else {
+					_, _ = fmt.Fprintln(out, "SIGNATURE: ok (old format: bound to no writer or control prefix; re-sign with sign-config --config-url)")
+				}
 			}
 
 			var errCount, warnCount int
@@ -215,28 +222,30 @@ Examples:
 }
 
 // verifyConfigSignature verifies raw config bytes against a trusted PEM public key,
-// reading the detached signature from sigPath (default configPath + ".sig").
-func verifyConfigSignature(raw []byte, configPath, publicKeyPath, sigPath string) error {
+// reading the detached signature from sigPath (default configPath + ".sig"), and
+// returns the signature. A bound signature is checked against the writer and
+// location it names.
+func verifyConfigSignature(raw []byte, configPath, publicKeyPath, sigPath string) (fleet.ConfigSignature, error) {
 	pubPEM, err := os.ReadFile(publicKeyPath)
 	if err != nil {
-		return fmt.Errorf("read public key %s: %w", publicKeyPath, err)
+		return fleet.ConfigSignature{}, fmt.Errorf("read public key %s: %w", publicKeyPath, err)
 	}
 	pub, err := fleet.LoadConfigPublicKey(pubPEM)
 	if err != nil {
-		return err
+		return fleet.ConfigSignature{}, err
 	}
 	if sigPath == "" {
 		sigPath = configPath + ".sig"
 	}
 	sigData, err := os.ReadFile(sigPath)
 	if err != nil {
-		return fmt.Errorf("read signature %s: %w", sigPath, err)
+		return fleet.ConfigSignature{}, fmt.Errorf("read signature %s: %w", sigPath, err)
 	}
 	sig, err := fleet.ParseConfigSignature(sigData)
 	if err != nil {
-		return err
+		return fleet.ConfigSignature{}, err
 	}
-	return fleet.VerifyConfigBytes(pub, raw, sig)
+	return sig, fleet.VerifyConfigBytes(pub, raw, sig)
 }
 
 func newGhostshipConfigKeygenCmd() *cobra.Command {
@@ -301,8 +310,10 @@ Example:
 
 func newGhostshipSignConfigCmd() *cobra.Command {
 	var (
-		keyPath string
-		outPath string
+		keyPath   string
+		outPath   string
+		configURL string
+		writerID  string
 	)
 	cmd := &cobra.Command{
 		Use:   "sign-config CONFIG_FILE",
@@ -311,18 +322,46 @@ func newGhostshipSignConfigCmd() *cobra.Command {
 came from the operator. The config is validated first — a config with validation
 errors is refused, so you never sign a broken config.
 
+The signature is bound to one writer and the control prefix it pulls from
+(BASE/fleet/<id>/ in --config-url), so the config verifies only there (#1027): a
+copy under another writer's prefix, or in another bucket, is refused. The writer
+is --writer-id, else the config's writer_id, else its id.
+
 Writes a signature sidecar (default CONFIG_FILE.sig) that travels with the config.
-Bump the config's 'version' field before signing so each rollout is identifiable in
-writer heartbeats.
+Bump the config's 'version' field before signing: each rollout is identifiable in
+writer heartbeats, and an agent refuses a version lower than the one it runs.
 
 Example:
-  cargoship ghostship sign-config ghost_ship.yaml --key config-signing-private.pem`,
+  cargoship ghostship sign-config ghost_ship.yaml --key config-signing-private.pem \
+    --config-url s3://backups/nas`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			raw, cfg, err := readGhostshipConfig(args[0])
 			if err != nil {
 				return err
 			}
+			if configURL == "" {
+				return fmt.Errorf("%w: --config-url is required: the signature binds the config to its writer and to "+
+					"the control prefix the agent pulls it from (#1027); pass the s3://BUCKET/BASE given to 'ghostship init' "+
+					"and 'ghostship run --config-url'", ErrUsage)
+			}
+			bucket, base, err := parseS3URL(configURL)
+			if err != nil {
+				return fmt.Errorf("%w: invalid --config-url: %w", ErrUsage, err)
+			}
+			id := writerID
+			for _, candidate := range []string{cfg.WriterID, cfg.ID} {
+				if id == "" {
+					id = candidate
+				}
+			}
+			if id == "auto" {
+				return fmt.Errorf("%w: --writer-id auto derives an id from the host it runs on; give the writer's own id", ErrUsage)
+			}
+			if id, err = pipeline.SanitizeWriterID(id); err != nil {
+				return fmt.Errorf("%w: the writer to bind the signature to (--writer-id, else the config's writer_id or id): %w", ErrUsage, err)
+			}
+			control := fleet.ControlLocation(bucket, fleet.ControlPrefix(base, id))
 			var errCount int
 			for _, is := range launch.ValidateConfig(cfg) {
 				if is.Severity == launch.SeverityError {
@@ -341,7 +380,7 @@ Example:
 			if err != nil {
 				return err
 			}
-			sig := fleet.SignConfigBytes(priv, raw)
+			sig := fleet.SignBoundConfig(priv, raw, id, control)
 			sigData, err := sig.Marshal()
 			if err != nil {
 				return err
@@ -354,12 +393,16 @@ Example:
 			if err := os.WriteFile(outPath, append(sigData, '\n'), 0o644); err != nil {
 				return fmt.Errorf("write signature %s: %w", outPath, err)
 			}
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Wrote signature %s (key id %s, config version %d)\n", outPath, sig.KeyID, cfg.Version)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Wrote signature %s (key id %s, config version %d, bound to writer %q at %s)\n",
+				outPath, sig.KeyID, cfg.Version, id, control)
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&keyPath, "key", "", "Path to the ed25519 private key PEM (required)")
 	cmd.Flags().StringVarP(&outPath, "output", "o", "", "Write the signature to this path (default CONFIG_FILE.sig)")
+	cmd.Flags().StringVar(&configURL, "config-url", "",
+		"The fleet's s3://BUCKET/BASE, as given to 'ghostship run --config-url' (required): the signature is bound to BASE/fleet/<id>/")
+	cmd.Flags().StringVar(&writerID, "writer-id", "", "Writer to bind the signature to (default: the config's writer_id, else its id)")
 	_ = cmd.MarkFlagRequired("key")
 	return cmd
 }
