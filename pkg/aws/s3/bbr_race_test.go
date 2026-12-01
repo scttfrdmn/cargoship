@@ -115,3 +115,33 @@ func TestBBRProber_GetMetricsReturnsACopy(t *testing.T) {
 		t.Fatalf("writing the snapshot changed the prober: ModeTransitions[drain] = %d, want 0", got)
 	}
 }
+
+// TestBBRProber_LoopTicksWhileActive: runBBRLoop now reads isActive through
+// active(), under mu (#1299). It must still advance the state machine while
+// probing is on, and active() must follow StartProbing and StopProbing.
+func TestBBRProber_LoopTicksWhileActive(t *testing.T) {
+	bbr := NewBBRBandwidthProber(context.Background(), nil)
+	if bbr.active() {
+		t.Fatal("active before StartProbing")
+	}
+	if err := bbr.StartProbing(); err != nil {
+		t.Fatalf("StartProbing: %v", err)
+	}
+	if !bbr.active() {
+		t.Fatal("not active after StartProbing")
+	}
+	// The loop ticks every 100 ms; each tick counts a probe.
+	deadline := time.Now().Add(5 * time.Second)
+	for bbr.GetMetrics().TotalProbes == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the BBR loop never advanced the state machine")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := bbr.StopProbing(); err != nil {
+		t.Fatalf("StopProbing: %v", err)
+	}
+	if bbr.active() {
+		t.Fatal("still active after StopProbing")
+	}
+}
