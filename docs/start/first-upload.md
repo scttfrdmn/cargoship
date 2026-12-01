@@ -21,22 +21,42 @@ cargoship upload ./my-data s3://my-bucket/archives/
 Two positional arguments:
 
 - **`./my-data`** — the source directory to archive (walked recursively).
-- **`s3://my-bucket/archives/`** — the destination bucket and key prefix. You can
-  also give `--bucket my-bucket` and let the prefix default.
+- **`s3://my-bucket/archives/`** — the destination bucket and key prefix.
+  `s3://my-bucket/archives/` and `s3://my-bucket/archives` are the same location,
+  and `s3://my-bucket` uploads to the bucket root.
 
 ## What CargoShip does
 
-1. **Scans** `./my-data`, recording each file's path, size, and modification time.
+1. **Scans** `./my-data`, recording each regular file's path, size and modification
+   time. Symbolic links and empty directories are skipped, and a file whose name
+   isn't valid UTF-8 fails the run.
 2. **Chunks** the files into archive-sized groups and **shards** them across S3
    prefixes for parallel upload.
 3. **Compresses** each chunk with Zstandard, choosing a level suited to the
-   content (already-compressed data is stored without re-compression).
-4. **Uploads** chunks concurrently and writes a **manifest** describing where
-   everything went.
-5. Prints an **upload ID** like `20260721-a1b2c3`. Save it — that's how you refer
-   to this upload from now on.
+   content (a chunk of mostly already-compressed files is stored as plain `.tar`).
+4. **Uploads** chunks concurrently, then writes a **manifest** describing where
+   everything went. By default the manifest records a SHA-256 and an MD5 for every
+   file.
+5. Prints a summary with the upload's `s3://…/uploads/<upload-id>` URL and the
+   commands to verify, inspect and list it. The upload ID is the date plus 8 hex
+   digits, like `20260721-a1b2c3d4`. Save the URL: that's how you refer to this
+   upload from now on.
 
-Nothing is written to local disk in between; data streams straight to S3.
+No staging copy of your data is written to local disk; it streams straight to S3.
+CargoShip does keep small state files under `~/.cargoship/`: resume state while
+the upload runs, a cost ledger, and caches.
+
+::: info Small uploads skip packing
+When a tree has at most 1,000 files, under 500 MB in total and under 5 MB per file
+on average, `upload` and `sync` use **direct upload**: each file becomes its own
+S3 object under `uploads/<upload-id>/files/`, uncompressed, with no chunks or
+shards. Most first test uploads take this path; the output says
+`Using direct upload mode`. Everything else on these pages works the same either
+way. `--encrypt-manifest` always packs, so object keys never reveal file names.
+:::
+
+The full layout of both forms is under
+[What lands in S3](/intro/how-it-works#what-lands-in-s3).
 
 ## Useful flags for a first real run
 
@@ -44,12 +64,34 @@ Nothing is written to local disk in between; data streams straight to S3.
 |------|------------------|
 | `--region us-east-1` | Rarely needed: without it CargoShip uses `AWS_REGION` or your profile's region, else the bucket's own ([how the region is chosen](/start/aws-setup#region)). |
 | `--storage-class INTELLIGENT_TIERING` | Let S3 tier cold data automatically. |
-| `--compression-level 9` | Pin every chunk to one level, replacing [content-aware selection](/guides/features/compression). |
+| `--compression-level 9` | Pin every compressed chunk to one level, replacing [content-aware selection](/guides/features/compression). |
 | `--shard-count 16` | Override the [adaptive shard count](/guides/features/sharding). |
-| `--project my-study` | Tag spend for [budgets & cost reports](/guides/cost/budgets). |
-| `--quiet` | Suppress the progress display (good for scripts/logs). |
+| `--project my-study` | Count the upload against a [budget](/guides/cost/budgets) and in cost reports. |
+| `--kms-key-id alias/my-key` | Store data and manifests with SSE-KMS under your key ([Encryption](/guides/features/encryption)). |
+| `--quiet` | Suppress the progress display and the summary (good for scripts and logs). |
 
 The full flag list is in the [upload command reference](/reference/commands/upload).
+
+## Find your upload later
+
+The upload ID is printed once, at the end. To find it again, list the uploads
+under the prefix:
+
+```bash
+cargoship dataset list s3://my-bucket/archives
+aws s3 ls s3://my-bucket/archives/uploads/
+```
+
+`dataset list` shows each upload as a dataset whose ID is its upload ID. A series
+of `sync` runs appears as one dataset with several versions; see
+[Keep it current](/start/keep-it-current).
+
+## If it's interrupted
+
+If the upload is killed part-way (Ctrl-C, a crash, a closed SSH session), run the
+same command again. In a terminal you're asked whether to resume; in a script, add
+`--resume`, or a new upload starts and the partial one stays in S3, billed. See
+[Resuming interrupted uploads](/guides/resuming).
 
 ## Preview cost first (optional)
 
@@ -57,8 +99,9 @@ The full flag list is in the [upload command reference](/reference/commands/uplo
 cargoship estimate ./my-data --show-comparison
 ```
 
-This shows projected storage/request cost and how CargoShip's chunking compares to
-a naive per-file upload — without touching S3.
+This shows projected storage and request cost, and how CargoShip's chunking
+compares with a naive per-file upload, without touching S3. It prices the
+uncompressed size, so the real bill is usually lower.
 
 ## Which upload command?
 

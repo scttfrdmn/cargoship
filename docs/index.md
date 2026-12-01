@@ -21,13 +21,13 @@ hero:
 
 features:
   - icon: 🚢
-    title: Zero-disk streaming pipeline
-    details: Scanner → Chunker → Archiver → Uploader, connected over io.Pipe. Data streams directly to S3 without staging to local disk, so memory stays bounded regardless of dataset size.
+    title: Streaming pipeline
+    details: Scanner → Chunker → Archiver → Uploader, connected over io.Pipe. No staging copy of your data is written to local disk, and memory stays bounded regardless of dataset size.
     link: /intro/how-it-works
     linkText: How it works
   - icon: ⚡
-    title: Multi-prefix parallel sharding
-    details: CargoHold spreads chunks across multiple S3 prefixes with an adaptive shard count (4–32), parallelizing request throughput instead of funnelling through one key space.
+    title: Multi-prefix sharding
+    details: Chunks are spread across several S3 prefixes, each with its own upload workers, so the adaptive shard count (4–32) sets how many uploads run at once.
     link: /guides/features/sharding
     linkText: Learn more
   - icon: 🗜️
@@ -37,28 +37,30 @@ features:
     linkText: Learn more
   - icon: 💰
     title: Cost & budget controls
-    details: Estimate before you upload, track spend by project, set dual cost + volume quotas, and forecast burn-down with multiple models.
+    details: Estimate before you upload, set cost and volume budgets that upload, sync and fleet agents enforce, and track estimated spend by project.
     link: /guides/cost/estimate
     linkText: Learn more
   - icon: 🔒
     title: Encryption & integrity
-    details: SSE and KMS-envelope-encrypted manifests, optional GPG, and manifest-checksum verification that proves a round trip on restore.
+    details: SSE-KMS for data and manifests, optional envelope-encrypted manifests, and per-file SHA-256 checksums that verify --deep and restore check against the stored bytes.
     link: /guides/features/encryption
     linkText: Learn more
   - icon: 📖
     title: Open, portable format
-    details: Plain tar.zst objects plus a documented JSON manifest (v2.0). Extract your data with standard tools even without CargoShip installed.
+    details: Plain tar.zst objects plus a documented JSON manifest (v2.2). Extract your data with standard tools even without CargoShip installed.
     link: /reference/format/
     linkText: Read the spec
 ---
 
 ## Get where you're going
 
-CargoShip ships large research and backup datasets to Amazon S3 quickly, cheaply,
-and reversibly. Pick the path that fits you:
+CargoShip archives large research and backup datasets to Amazon S3 and gets them
+back. It is built for trees of many files, where packing them into chunks saves
+time and S3 requests. Pick the path that fits you:
 
 - **New here?** Start with [How it works](/intro/how-it-works) for the mental model,
-  then run the [Quick Start](/start/quickstart) to get a verified upload in a few minutes.
+  then run the [Quick Start](/start/quickstart) to upload, verify and restore in a
+  few minutes.
 - **Know what you want?** Jump to a [use-case tutorial](/tutorials/) (genomics, imaging,
   ML/DVC, lab data) or the [command reference](/reference/).
 - **Building tooling on top?** Read the [canonical archive & manifest format spec](/reference/format/).

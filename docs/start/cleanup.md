@@ -10,40 +10,66 @@ If your first upload was just a test, here's how to remove it — safely.
 
 ## Preview first
 
-Every destructive command supports `--dry-run`, which shows exactly what would be
-removed without touching anything:
+`delete` supports `--dry-run`, which lists every object it would remove without
+touching anything:
 
 ```bash
-cargoship delete s3://my-bucket/archives/uploads/20260721-a1b2c3 --dry-run
+cargoship delete s3://my-bucket/archives/uploads/20260721-a1b2c3d4 --dry-run
 ```
 
 ## Delete one upload
 
 ```bash
-cargoship delete s3://my-bucket/archives/uploads/20260721-a1b2c3
+cargoship delete s3://my-bucket/archives/uploads/20260721-a1b2c3d4
 ```
 
 The flag form names the same upload:
-`cargoship delete --bucket my-bucket --prefix archives --upload-id 20260721-a1b2c3`.
+`cargoship delete --bucket my-bucket --prefix archives --upload-id 20260721-a1b2c3d4`.
 
-This removes the chunks and manifest for that single upload ID. You'll be prompted
-to confirm. `delete` is scoped to one upload — it won't touch other uploads in the
-same bucket, and it refuses to delete one that a newer version of the dataset
-still needs.
+This removes the chunks (or, for a small upload, the per-file objects) and the
+manifest of that one upload ID, after a confirmation prompt. `delete` is scoped to
+one upload: it won't touch other uploads in the same bucket. It refuses, before and
+again after the prompt, when something still needs the upload: a newer version of a
+`sync` dataset that chains through it, another upload that reuses its objects, or a
+manifest under the prefix it can't read (so it can't rule out a dependent). The
+error names the upload that blocks it. `--allow-dependents` and `--allow-unreadable`
+override those two checks, and leave whatever depended on the upload unrestorable.
 
-::: danger scuttle removes everything
-[`cargoship scuttle`](/reference/commands/destructive) deletes **all** CargoShip
-data under a bucket/prefix, not just one upload. It requires triple confirmation
-and should be reserved for tearing down a whole archive location. Always
-`--dry-run` it first.
+::: warning Versioned buckets keep the data
+On a bucket with S3 Versioning (or Object Lock), `delete` and `scuttle` only add
+delete markers. The old versions stay, and are billed, until a lifecycle rule or
+you remove them. An interrupted multipart upload isn't removed either; see
+[Orphaned multipart uploads](/reference/recovery#orphaned-s3-multipart-uploads) for
+finding and aborting those.
 :::
+
+::: danger scuttle deletes everything under the prefix
+[`cargoship scuttle`](/reference/commands/destructive) deletes **every object**
+under `--prefix`, or in the whole bucket when you give no prefix, including data
+CargoShip didn't write. It isn't limited to one upload, or to CargoShip's objects.
+It asks you to type the bucket name and `SCUTTLE`, and `--force` skips both. Always
+run it with `--dry-run` first and read the list.
+:::
+
+Other commands also remove data. `dataset prune`, `balance --execute` and
+`migrate --delete-original` support `--dry-run`. These don't, so check their target
+before you run them:
+
+- `ghostship scuttle --purge-data` deletes a fleet writer's data and config.
+- `lifecycle --template compliance-retention` adds an expiration rule that deletes
+  everything under the prefix after 7 years, and `lifecycle --remove` deletes
+  CargoShip's lifecycle rules.
+- `resume clean` deletes local resume state, including that of interrupted uploads
+  you might still want to resume.
+- `restore --overwrite` replaces local files.
 
 ## Automation
 
-For scripted teardown, `delete --yes` skips the confirmation prompt; it still
-refuses to strand another upload. Only use it when
-you're certain of the target — prefer running a `--dry-run` in the same script and
-reviewing its output before the real run.
+For scripted teardown, `delete --yes` skips the confirmation prompt. It overrides
+none of the checks above, so it still refuses to strand another upload. Only use it
+when you're certain of the target: prefer running a `--dry-run` in the same script
+and reviewing its output before the real run. `delete` exits non-zero if any object
+couldn't be deleted.
 
 ## You're done with the basics
 
