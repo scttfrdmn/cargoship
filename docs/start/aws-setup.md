@@ -37,10 +37,12 @@ You usually don't need to set one. Every command picks its region in this order:
 1. the `--region`/`-r` flag;
 2. `AWS_REGION`, then `AWS_DEFAULT_REGION`, then the region of your AWS profile
    (`aws configure` sets that one);
-3. the bucket's own region, which CargoShip asks S3 for;
-4. `us-east-1`.
+3. `aws.region` in your [CargoShip config file](/guides/config/files), if it sets
+   one (the environment beats the file);
+4. the bucket's own region, which CargoShip asks S3 for;
+5. `us-east-1`.
 
-If the region from step 1 or 2 isn't the bucket's, S3 says where the bucket is and
+If the region from steps 1 to 3 isn't the bucket's, S3 says where the bucket is and
 CargoShip retries there, with a note on stderr like
 `Note: bucket my-bucket is in eu-west-1, not us-west-2; using eu-west-1.` Set
 `AWS_REGION` (or pass `--region`) to the bucket's region to skip that extra request:
@@ -49,7 +51,7 @@ CargoShip retries there, with a note on stderr like
 export AWS_REGION=us-west-2
 ```
 
-Commands that name no bucket (`estimate`, `metrics`, `cost`) use steps 1, 2 and 4.
+Commands that name no bucket (`estimate`, `metrics`, `cost`) use steps 1, 2, 3 and 5.
 
 ## Minimal IAM policy
 

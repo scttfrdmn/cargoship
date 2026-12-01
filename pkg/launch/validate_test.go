@@ -65,6 +65,7 @@ func TestValidateConfig(t *testing.T) {
 		{"min>max age", func(c *GhostShipConfig) {
 			c.ArchivalRules[0].MinAge, c.ArchivalRules[0].MaxAge = 2*time.Hour, time.Hour
 		}, "max_age"},
+		{"encrypt_manifest without a key", func(c *GhostShipConfig) { c.EncryptManifest = true }, "encrypt_manifest"}, // #990
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -144,6 +145,40 @@ func TestWatchScopeWidenings(t *testing.T) {
 			}
 		})
 	}
+
+	// #990: weakening encryption needs allow_scope_expansion like widening does.
+	t.Run("encryption weakening", func(t *testing.T) {
+		const key = "arn:aws:kms:us-east-1:111122223333:key/k"
+		enc := func(k string, manifest bool) *GhostShipConfig {
+			c := validConfig()
+			c.S3Config.KMSKeyID, c.EncryptManifest = k, manifest
+			return c
+		}
+		for _, tc := range []struct {
+			name       string
+			prev, next *GhostShipConfig
+			want       []string
+		}{
+			{"unchanged", enc(key, true), enc(key, true), nil},
+			{"rotated key", enc(key, true), enc(key+"2", true), nil},
+			{"turned on", enc("", false), enc(key, true), nil},
+			{"key dropped", enc(key, false), enc("", false), []string{"s3_config.kms_key_id removed"}},
+			{"manifest encryption dropped", enc(key, true), enc(key, false), []string{"encrypt_manifest turned off"}},
+			{"both dropped", enc(key, true), enc("", false), []string{"encrypt_manifest turned off", "s3_config.kms_key_id removed"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				w := WatchScopeWidenings(tc.prev, tc.next)
+				if len(w) != len(tc.want) {
+					t.Fatalf("widenings = %v, want %v", w, tc.want)
+				}
+				for i, want := range tc.want {
+					if !strings.Contains(w[i], want) {
+						t.Errorf("widening %d = %q, want it to contain %q", i, w[i], want)
+					}
+				}
+			})
+		}
+	})
 
 	// Narrowing must NOT be reported.
 	t.Run("narrowing is not a widening", func(t *testing.T) {

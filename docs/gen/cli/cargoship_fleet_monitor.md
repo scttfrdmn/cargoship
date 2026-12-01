@@ -12,7 +12,8 @@ and budget alerts go out through the same configured channels (see 'cargoship al
 
 Alerts are de-duplicated per writer by the alert cooldown; a writer alerts at most
 once per cooldown window. With no alert channel configured, this still logs the fleet
-state on every pass. Runs on an interval; --once does a single pass (for cron).
+state on every pass. Runs on an interval; --once does a single pass (for cron), and
+exits 1 when a writer is stale or an alert or budget check fails.
 
 Examples:
   cargoship fleet monitor s3://backups/nas --threshold 2h --interval 15m
@@ -29,7 +30,7 @@ cargoship fleet monitor S3_URL [flags]
       --interval duration    How often to check the fleet (default 15m0s)
       --once                 Run a single check and exit (for cron / testing)
       --profile string       AWS profile for the S3 target
-      --region string        AWS region (default: AWS_REGION / profile, else the bucket's region)
+      --region string        AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
       --threshold duration   Age since last check-in after which a writer is considered stale (default 2h0m0s)
 ```
 

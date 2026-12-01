@@ -7,7 +7,6 @@ import (
 	"os"
 	"strings"
 
-	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/spf13/cobra"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
@@ -508,8 +507,8 @@ var budgetStoreFlag string
 
 // Helper function to load cost manager
 func loadCostManager(ctx context.Context) (*cost.Manager, error) {
-	// Load AWS config
-	awsCfg, err := config.LoadDefaultConfig(ctx)
+	// Load AWS config (#989: the config file's aws.region / aws.profile too)
+	awsCfg, err := loadAWSConfig(ctx, "", "")
 	if err != nil {
 		return nil, fmt.Errorf("failed to load AWS config: %w", err)
 	}

@@ -35,6 +35,13 @@ Examples:
   # Force full sync (ignore previous manifest)
   cargoship sync /data s3://my-bucket/backups --force
 
+  # Store data and manifests under a KMS key, with the manifest envelope-encrypted
+  cargoship sync /data s3://my-bucket/backups --kms-key-id alias/backups --encrypt-manifest
+
+Once a dataset is encrypted, a sync without the same options is refused rather
+than writing its next version under weaker encryption; --force starts a new full
+version instead.
+
 
 ```
 cargoship sync SOURCE_DIR S3_URL [flags]
@@ -46,11 +53,13 @@ cargoship sync SOURCE_DIR S3_URL [flags]
       --checksum                NOT IMPLEMENTED (#678): rejected if set. Change detection is size+mtime; use --force for a full re-upload
       --compression-level int   Fixed zstd compression level (1-22), overriding per-chunk content-aware selection. Unset = content-aware (default 3)
       --dry-run                 Show what would be synced without uploading
+      --encrypt-manifest        Encrypt the manifest with KMS envelope encryption (requires --kms-key-id); every file is then packed into chunks
       --force                   Force full sync (ignore previous manifest)
   -h, --help                    help for sync
+      --kms-key-id string       AWS KMS key ID or ARN for encryption (data and manifests stored with SSE-KMS)
       --no-file-checksums       Disable per-file content checksums (faster, but 'verify --deep' can't confirm per-file integrity)
   -q, --quiet                   Quiet mode (minimal output)
-  -r, --region string           AWS region (default: AWS_REGION / profile, else the bucket's region)
+  -r, --region string           AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
       --shard-count int         Number of shards for parallel uploads (1-100) (default 10)
       --shard-strategy string   Shard distribution strategy (round-robin, hash, size, type, directory) (default "round-robin")
       --storage-class string    S3 storage class (STANDARD, GLACIER_IR, DEEP_ARCHIVE) (default "STANDARD")

@@ -71,10 +71,17 @@ unattended agents:
 
 - **Write-only, delete-free per-writer IAM.** Each agent gets `s3:PutObject` (and the
   `s3:PutObjectTagging`, used only for the opt-in lifecycle chunk tag) on its own `writers/<id>/` prefix, scoped `s3:ListBucket`, read-only `s3:GetObject` on its config
-  prefix, and `kms:GenerateDataKey` — **no `s3:DeleteObject`, no `kms:Decrypt`, no access
+  prefix, and `kms:GenerateDataKey` — **no `s3:DeleteObject`, no `kms:Decrypt` of its own
+  (only the one S3 makes for an SSE-KMS multipart upload, via `kms:ViaService`), no access
   to other writers**. A compromised agent can only append to its own subtree; it can't read
   back, decrypt, or delete. `cargoship ghostship iam-policy --write-only` emits it and
   `ghostship init --mint` provisions it.
+- **Fleet data is CMK-encrypted only when the config names the key.** The signed config's
+  `s3_config.kms_key_id` (which `ghostship init --kms-key-arn` writes) stores every data
+  object and manifest SSE-KMS under the fleet key; `encrypt_manifest: true` also
+  envelope-encrypts the manifests. Without a key, objects get the bucket's default
+  encryption. `cargoship sync --kms-key-id [--encrypt-manifest]` does the same for a
+  cron'd sync. A pulled config that drops either setting needs `allow_scope_expansion`.
 - **Signed config over S3.** Agents pull their config from a `fleet/<id>/` control prefix
   and verify an ed25519 signature against a baked public key (the operator holds the private
   key). Unsigned/tampered/wrong-key configs are refused; on a bad refresh the agent keeps the
@@ -86,8 +93,8 @@ unattended agents:
 - **Break-glass restore is separate.** Recovery uses a distinct role with bucket read +
   `kms:Decrypt`, never the write-only agent identity — so decryption capability isn't sitting
   on the backup boxes.
-- **CMK-custody is the long-term SPOF.** Use a dedicated fleet CMK (agent = `GenerateDataKey`
-  only; break-glass role = `Decrypt`). With no scheduled deletion and immutable history,
+- **CMK-custody is the long-term SPOF.** Use a dedicated fleet CMK (agent = `GenerateDataKey`,
+  plus `Decrypt` only through S3; break-glass role = `Decrypt`). With no scheduled deletion and immutable history,
   **losing the CMK means losing the data** — enable key rotation and back up / multi-Region the
   key material. Verify the bucket's immutability posture with `cargoship fleet lock-status`.
 

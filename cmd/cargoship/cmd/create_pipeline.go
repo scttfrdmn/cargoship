@@ -197,7 +197,7 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 	region = awsCfg.Region
 
 	// Create S3 client with optimized HTTP transport
-	s3Client, err := cargoconfig.GetOrCreateS3Client(ctx, bucket, region, "", httpConfig)
+	s3Client, err := cargoconfig.GetOrCreateS3Client(ctx, bucket, region, fileProfile(userSettings()), httpConfig) // #989
 	if err != nil {
 		return fmt.Errorf("failed to create S3 client: %w", err)
 	}

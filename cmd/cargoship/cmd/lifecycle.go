@@ -70,9 +70,10 @@ Examples:
   # Estimate savings for a policy
   cargoship lifecycle --bucket my-bucket --prefix backup --template intelligent-tiering --estimate-size 100
 
-  # Export current policy
+  # Back up the bucket's lifecycle rules, and restore them later
   cargoship lifecycle --bucket my-bucket --export policy.json
-  
+  cargoship lifecycle --bucket my-bucket --import policy.json
+
   # Remove lifecycle policy
   cargoship lifecycle --bucket my-bucket --remove`,
 		RunE: runLifecycle,
@@ -83,8 +84,8 @@ Examples:
 	cmd.Flags().StringVar(&lifecycleTemplate, "template", "", "Lifecycle policy template to apply")
 	cmd.Flags().BoolVar(&lifecycleListOnly, "list-templates", false, "List available policy templates")
 	cmd.Flags().BoolVar(&lifecycleRemove, "remove", false, "Remove CargoShip's lifecycle rules (rules with other IDs are kept)")
-	cmd.Flags().StringVar(&lifecycleExport, "export", "", "Export current policy to file")
-	cmd.Flags().StringVar(&lifecycleImport, "import", "", "Import policy from file")
+	cmd.Flags().StringVar(&lifecycleExport, "export", "", "Export the bucket's lifecycle rules to a file, as S3 returns them")
+	cmd.Flags().StringVar(&lifecycleImport, "import", "", "Import rules from a file (an --export, or a template); rules with other IDs are kept")
 	cmd.Flags().StringVar(&lifecycleRegion, "region", "", regionFlagUsage)
 	cmd.Flags().Float64Var(&lifecycleEstimateSize, "estimate-size", 0, "Data size in GB for savings estimation")
 
@@ -257,37 +258,25 @@ func removeLifecyclePolicy(ctx context.Context, manager *lifecycle.Manager) erro
 	return nil
 }
 
-// exportLifecyclePolicy exports the current policy to a file
+// exportLifecyclePolicy writes the bucket's lifecycle rules to a file, every
+// field as S3 returned it, so --import restores them (#996: it wrote an empty
+// rule list and printed the bucket's rule count).
 func exportLifecyclePolicy(ctx context.Context, manager *lifecycle.Manager, filename string) error {
 	fmt.Printf("📤 Exporting current lifecycle policy to %s...\n", filename)
 
-	// Get current policy
-	currentPolicy, err := manager.GetCurrentPolicy(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to get current policy: %w", err)
-	}
-
-	// Convert to our template format (simplified)
-	template := lifecycle.PolicyTemplate{
-		ID:          "exported-policy",
-		Name:        "Exported Policy",
-		Description: "Exported from S3 bucket",
-		Rules:       []lifecycle.LifecycleRule{}, // Would need conversion logic
-	}
-
-	// Export to JSON
-	jsonData, err := manager.ExportPolicy(template)
+	data, n, err := manager.ExportConfiguration(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to export policy: %w", err)
 	}
-
-	// Write to file
-	if err := os.WriteFile(filename, []byte(jsonData), 0644); err != nil {
+	if err := os.WriteFile(filename, data, 0o600); err != nil {
 		return fmt.Errorf("failed to write file: %w", err)
 	}
 
 	fmt.Printf("✅ Policy exported successfully!\n")
-	fmt.Printf("   Rules: %d\n", len(currentPolicy.Rules))
+	fmt.Printf("   Rules: %d\n", n)
+	if n == 0 {
+		fmt.Printf("   The bucket has no lifecycle rules.\n")
+	}
 	return nil
 }
 
@@ -299,6 +288,18 @@ func importLifecyclePolicy(ctx context.Context, manager *lifecycle.Manager, file
 	data, err := os.ReadFile(filename)
 	if err != nil {
 		return fmt.Errorf("failed to read file: %w", err)
+	}
+
+	// #996: a file --export wrote restores the rules it holds, merged into
+	// the bucket's like a template (other rules stay).
+	if lifecycle.IsExportedConfiguration(data) {
+		n, err := manager.ImportConfiguration(ctx, data)
+		if err != nil {
+			return fmt.Errorf("failed to import policy: %w", err)
+		}
+		fmt.Printf("✅ Policy imported and applied successfully!\n")
+		fmt.Printf("   Rules: %d (rules with other IDs were kept)\n", n)
+		return nil
 	}
 
 	// Import policy

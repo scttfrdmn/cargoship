@@ -14,14 +14,17 @@ Every destructive command supports `--dry-run`, which shows exactly what would b
 removed without touching anything:
 
 ```bash
-cargoship delete --bucket my-bucket --prefix archives --upload-id 20260721-a1b2c3 --dry-run
+cargoship delete s3://my-bucket/archives/uploads/20260721-a1b2c3 --dry-run
 ```
 
 ## Delete one upload
 
 ```bash
-cargoship delete --bucket my-bucket --prefix archives --upload-id 20260721-a1b2c3
+cargoship delete s3://my-bucket/archives/uploads/20260721-a1b2c3
 ```
+
+The flag form names the same upload:
+`cargoship delete --bucket my-bucket --prefix archives --upload-id 20260721-a1b2c3`.
 
 This removes the chunks and manifest for that single upload ID. You'll be prompted
 to confirm. `delete` is scoped to one upload — it won't touch other uploads in the

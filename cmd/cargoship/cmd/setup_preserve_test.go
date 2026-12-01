@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
+
+	cargoshipConfig "github.com/scttfrdmn/cargoship/pkg/config"
 )
 
 const userConfig = `# my CargoShip settings - do not lose
@@ -148,25 +150,73 @@ func TestSetup_InteractiveChangesOnlyWhatIsAnswered(t *testing.T) {
 	require.Contains(t, m, "cost_control")
 }
 
-// TestSetup_FreshConfigUsesWizardDefaults: with no file, the wizard's own
-// defaults apply as before and the new file is private.
-func TestSetup_FreshConfigUsesWizardDefaults(t *testing.T) {
+// TestSetup_FreshConfigBakesInNothing pins #989: a new config written with
+// every default holds no region and no storage class. setup used to write
+// aws.region: us-west-2 and INTELLIGENT_TIERING, which would now take effect
+// without the user ever choosing them, plus upload, metrics and logging keys
+// that nothing reads and that would warn on every run. The new file is private.
+func TestSetup_FreshConfigBakesInNothing(t *testing.T) {
 	stubSetupAWS(t)
 	path := filepath.Join(t.TempDir(), "sub", ".cargoship.yaml")
 
 	require.NoError(t, runSetupWith(strings.NewReader(""), true, false, path))
 
-	m := readYAML(t, path)
-	assert.Equal(t, "INTELLIGENT_TIERING", section(t, m, "storage")["default_storage_class"])
-	assert.Equal(t, "zstd", section(t, m, "upload")["compression_type"])
-	assert.Equal(t, "info", section(t, m, "logging")["level"])
-	_, err := os.Stat(path + ".bak")
+	s, err := cargoshipConfig.ReadFileSettings(path)
+	require.NoError(t, err)
+	assert.Empty(t, s.Region, "no baked-in region")
+	assert.Empty(t, s.StorageClass, "no baked-in storage class")
+	assert.Empty(t, s.Unread, "a fresh setup config must hold only keys CargoShip reads")
+	assert.Empty(t, s.CostControl)
+	_, err = os.Stat(path + ".bak")
 	assert.True(t, os.IsNotExist(err), "no backup for a new file")
 	if runtime.GOOS != "windows" {
 		fi, err := os.Stat(path)
 		require.NoError(t, err)
 		assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
 	}
+}
+
+// TestSetup_FreshConfigHoldsOnlyWhatWasChosen: the answers given are written,
+// as the keys CargoShip reads; a bucket checked for access is not saved.
+func TestSetup_FreshConfigHoldsOnlyWhatWasChosen(t *testing.T) {
+	stubSetupAWS(t)
+	path := filepath.Join(t.TempDir(), ".cargoship.yaml")
+	// region, profile, bucket to check, storage class (menu 2), KMS key
+	answers := "eu-west-1\nresearch\nlab-archive\n2\nalias/lab\n"
+
+	require.NoError(t, runSetupWith(strings.NewReader(answers), false, false, path))
+
+	s, err := cargoshipConfig.ReadFileSettings(path)
+	require.NoError(t, err)
+	assert.Equal(t, "eu-west-1", s.Region)
+	assert.Equal(t, "research", s.Profile)
+	assert.Equal(t, "INTELLIGENT_TIERING", s.StorageClass)
+	assert.Equal(t, "alias/lab", s.KMSKeyID)
+	assert.Empty(t, s.Unread, "storage.default_bucket and the rest are read by nothing, so not written")
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "lab-archive")
+	assert.Contains(t, string(raw), "written by 'cargoship setup'")
+}
+
+// TestSetup_FreshConfigWarnsAboutNothing: a run with a config setup just wrote
+// prints no unread-key warning (#989).
+func TestSetup_FreshConfigWarnsAboutNothing(t *testing.T) {
+	stubSetupAWS(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Chdir(t.TempDir())
+	require.NoError(t, runSetupWith(strings.NewReader("eu-west-1\n\n\n3\n\n"), false, false, ""))
+	require.FileExists(t, filepath.Join(home, ".cargoship.yaml"))
+
+	var runErr error
+	stderr := captureStderr(t, func() {
+		captureStdout(t, func() { _, runErr = runWithConfig(t, "config", "--show") })
+	})
+	require.NoError(t, runErr)
+	assert.Contains(t, stderr, "Using config file")
+	assert.NotContains(t, stderr, "Warning:", "stderr:\n%s", stderr)
 }
 
 func TestSetup_UnreadableConfigIsNotOverwritten(t *testing.T) {

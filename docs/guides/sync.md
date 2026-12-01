@@ -146,6 +146,23 @@ cargoship sync ./my-data s3://my-bucket/backups/ \
 - `-q`/`--quiet` — minimal output for cron and scripts.
 - `-r`/`--region` — AWS region (default: `AWS_REGION` or the profile, else the bucket's region).
 
+## Encryption
+
+`sync` takes upload's [KMS options](/guides/features/encryption):
+
+```bash
+cargoship sync ./my-data s3://my-bucket/backups/ \
+  --kms-key-id alias/my-key --encrypt-manifest
+```
+
+- `--kms-key-id` stores every data object and manifest with SSE-KMS under the key.
+  Without it, objects get the bucket's default encryption.
+- `--encrypt-manifest` (needs `--kms-key-id`) also envelope-encrypts each manifest and
+  packs every file into chunks. The next sync decrypts the previous manifest to compute
+  its delta, so the caller needs `kms:Decrypt` on the key.
+- Once a dataset is encrypted, a sync without the same options fails rather than writing
+  the next version under weaker encryption. `--force` starts a new full version instead.
+
 ## sync vs. upload --incremental
 
 Both do incremental transfers. Reach for `sync` when you want a repeatable

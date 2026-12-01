@@ -8,6 +8,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
+	iamtypes "github.com/aws/aws-sdk-go-v2/service/iam/types"
 	smithy "github.com/aws/smithy-go"
 )
 
@@ -38,6 +39,7 @@ type IAMWriterAPI interface {
 	DetachUserPolicy(ctx context.Context, in *iam.DetachUserPolicyInput, optFns ...func(*iam.Options)) (*iam.DetachUserPolicyOutput, error)
 	DeletePolicy(ctx context.Context, in *iam.DeletePolicyInput, optFns ...func(*iam.Options)) (*iam.DeletePolicyOutput, error)
 	DeleteUser(ctx context.Context, in *iam.DeleteUserInput, optFns ...func(*iam.Options)) (*iam.DeleteUserOutput, error)
+	ListPolicies(ctx context.Context, in *iam.ListPoliciesInput, optFns ...func(*iam.Options)) (*iam.ListPoliciesOutput, error)
 }
 
 // MintResult is a freshly-minted writer identity. SecretAccessKey is returned exactly
@@ -111,6 +113,10 @@ func MintWriter(ctx context.Context, api IAMWriterAPI, writerID, policyDoc strin
 // idempotent — a missing user (already scuttled) is not an error. It only DELETES the
 // policy cargoship created for this writer; any other attached policy is detached but
 // left intact.
+//
+// The policy is deleted even when the user is missing or doesn't hold it (#1029): a
+// --mint that created the policy and then failed at CreateUser or AttachUserPolicy
+// left it behind, and every later mint stopped at "policy already exists".
 func ScuttleWriterIAM(ctx context.Context, api IAMWriterAPI, writerID string) error {
 	if writerID == "" {
 		return errors.New("writer id is required")
@@ -120,7 +126,7 @@ func ScuttleWriterIAM(ctx context.Context, api IAMWriterAPI, writerID string) er
 	keys, err := api.ListAccessKeys(ctx, &iam.ListAccessKeysInput{UserName: aws.String(name)})
 	if err != nil {
 		if isNoSuchEntity(err) {
-			return nil // user already gone
+			return deleteOwnPolicy(ctx, api, name, "") // user already gone; its policy may not be
 		}
 		return fmt.Errorf("list access keys for %s: %w", name, err)
 	}
@@ -156,14 +162,51 @@ func ScuttleWriterIAM(ctx context.Context, api IAMWriterAPI, writerID string) er
 		}
 	}
 
-	if ownPolicyARN != "" {
-		if _, err := api.DeletePolicy(ctx, &iam.DeletePolicyInput{PolicyArn: aws.String(ownPolicyARN)}); err != nil {
-			if !isNoSuchEntity(err) {
-				return fmt.Errorf("delete policy %s: %w", ownPolicyARN, err)
-			}
+	return deleteOwnPolicy(ctx, api, name, ownPolicyARN)
+}
+
+// deleteOwnPolicy deletes the customer-managed policy cargoship created for the
+// writer identity name. arn is its ARN when the caller found it attached to the
+// user; otherwise the policy is looked up by name under iamPath, and none is not an
+// error.
+func deleteOwnPolicy(ctx context.Context, api IAMWriterAPI, name, arn string) error {
+	if arn == "" {
+		found, err := findOwnPolicy(ctx, api, name)
+		if err != nil {
+			return err
+		}
+		if found == "" {
+			return nil
+		}
+		arn = found
+	}
+	if _, err := api.DeletePolicy(ctx, &iam.DeletePolicyInput{PolicyArn: aws.String(arn)}); err != nil {
+		if !isNoSuchEntity(err) {
+			return fmt.Errorf("delete policy %s: %w", arn, err)
 		}
 	}
 	return nil
+}
+
+// findOwnPolicy returns the ARN of the local policy named name under iamPath, or ""
+// if there is none.
+func findOwnPolicy(ctx context.Context, api IAMWriterAPI, name string) (string, error) {
+	pager := iam.NewListPoliciesPaginator(api, &iam.ListPoliciesInput{
+		Scope:      iamtypes.PolicyScopeTypeLocal,
+		PathPrefix: aws.String(iamPath),
+	})
+	for pager.HasMorePages() {
+		page, err := pager.NextPage(ctx)
+		if err != nil {
+			return "", fmt.Errorf("look up policy %s: %w", name, err)
+		}
+		for _, p := range page.Policies {
+			if aws.ToString(p.PolicyName) == name {
+				return aws.ToString(p.Arn), nil
+			}
+		}
+	}
+	return "", nil
 }
 
 func iamErrCode(err error) string {

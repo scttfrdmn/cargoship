@@ -55,7 +55,7 @@ func TestInitReadmeRendersBucketInLifecycleStep(t *testing.T) {
 		t.Fatalf("format verb mismatch in README:\n%s", out)
 	}
 	for _, want := range []string{
-		"--bucket my-bucket --lifecycle-configuration file://bucket-lifecycle.json",
+		"cargoship lifecycle --bucket my-bucket --import bucket-lifecycle.json",
 		"s3://my-bucket/nas/base/fleet/lab-nas-1/config.yaml",
 		"writers/lab-nas-1/",
 		"bucket-lifecycle.json` — bucket rule",
@@ -64,5 +64,10 @@ func TestInitReadmeRendersBucketInLifecycleStep(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("README missing %q", want)
 		}
+	}
+	// #1029: put-bucket-lifecycle-configuration replaces every rule on the
+	// bucket (the #920 class); the README must not send operators to it.
+	if strings.Contains(out, "put-bucket-lifecycle-configuration") {
+		t.Error("README tells the operator to run put-bucket-lifecycle-configuration, which replaces the bucket's other rules")
 	}
 }

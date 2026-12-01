@@ -38,7 +38,7 @@ cargoship sync ./my-data s3://my-bucket/backups/ --track-deletes
 
 ```bash
 cargoship info   s3://my-bucket/archives/uploads/20260721-a1b2c3
-cargoship list   --bucket my-bucket --upload-id 20260721-a1b2c3 --pattern "*.csv"
+cargoship list   s3://my-bucket/archives/uploads/20260721-a1b2c3 --pattern "*.csv"
 cargoship balance s3://my-bucket/archives/uploads/20260721-a1b2c3
 ```
 

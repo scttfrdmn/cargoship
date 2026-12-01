@@ -6,10 +6,11 @@ package config
 //
 //  1. an explicit --region flag;
 //  2. the SDK chain: AWS_REGION, AWS_DEFAULT_REGION, then the profile's region;
-//  3. the bucket's own region, from S3's x-amz-bucket-region answer;
-//  4. us-east-1.
+//  3. the config file's aws.region (#989): the environment beats the file;
+//  4. the bucket's own region, from S3's x-amz-bucket-region answer;
+//  5. us-east-1.
 //
-// A configured region (1 or 2) is used as-is, with no lookup, so a correct one
+// A configured region (1 to 3) is used as-is, with no lookup, so a correct one
 // costs nothing. When it is not the bucket's region, S3 answers the first request
 // with a 301 PermanentRedirect that names the right region; the client made by
 // WithBucketRegionRedirect retries that request once in the bucket's region,
@@ -54,16 +55,20 @@ type RegionSource string
 
 // The region sources, in resolution order.
 const (
-	RegionFromFlag    RegionSource = "--region flag"
-	RegionFromSDK     RegionSource = "AWS_REGION / AWS_DEFAULT_REGION / profile"
-	RegionFromBucket  RegionSource = "bucket region"
-	RegionFromDefault RegionSource = "default (" + DefaultRegion + ")"
+	RegionFromFlag       RegionSource = "--region flag"
+	RegionFromConfigFile RegionSource = "config file aws.region"
+	RegionFromSDK        RegionSource = "AWS_REGION / AWS_DEFAULT_REGION / profile"
+	RegionFromBucket     RegionSource = "bucket region"
+	RegionFromDefault    RegionSource = "default (" + DefaultRegion + ")"
 )
 
 // RegionalConfigOptions are the inputs to LoadRegionalConfig.
 type RegionalConfigOptions struct {
 	// Region is an explicit region (the --region flag). It wins when set.
 	Region string
+	// ConfigRegion is the config file's aws.region (#989): used when neither
+	// Region nor the SDK chain gives one.
+	ConfigRegion string
 	// Profile selects a shared-config profile; "" means the SDK's default
 	// (AWS_PROFILE, else "default").
 	Profile string
@@ -97,6 +102,9 @@ func LoadRegionalConfig(ctx context.Context, o RegionalConfigOptions) (aws.Confi
 		return cfg, RegionFromFlag, nil
 	case cfg.Region != "":
 		return cfg, RegionFromSDK, nil
+	case o.ConfigRegion != "":
+		cfg.Region = o.ConfigRegion
+		return cfg, RegionFromConfigFile, nil
 	}
 	if o.Bucket != "" {
 		if r, lookupErr := LookupBucketRegion(ctx, cfg, o.Bucket); lookupErr == nil {

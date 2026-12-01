@@ -240,32 +240,44 @@ func (m *Manager) ApplyPolicy(ctx context.Context, template PolicyTemplate) erro
 		awsRules = append(awsRules, awsRule)
 	}
 
-	// #920: merge into the bucket's existing configuration instead of replacing
-	// it. PutBucketLifecycleConfiguration replaces the WHOLE configuration, so
-	// applying a template deleted every other team's rules on a shared bucket.
-	// Rules CargoShip manages (ID prefix "cargoship-") and rules with the same ID
-	// as one being applied are replaced; everything else is kept.
-	existing, err := m.currentRules(ctx)
+	return m.applyRules(ctx, awsRules, "", true)
+}
+
+// applyRules writes rules into the bucket's lifecycle configuration.
+//
+// #920: it merges into the existing configuration instead of replacing it.
+// PutBucketLifecycleConfiguration replaces the WHOLE configuration, so applying
+// a template deleted every other team's rules on a shared bucket. Rules with
+// the same ID as one being applied are replaced, and with replaceManaged so are
+// the rules CargoShip manages (ID prefix "cargoship-"), so a bucket carries one
+// template at a time. Everything else is kept. So is the bucket's
+// TransitionDefaultMinimumObjectSize, unless minSize sets a new one.
+func (m *Manager) applyRules(ctx context.Context, rules []types.LifecycleRule, minSize types.TransitionDefaultMinimumObjectSize, replaceManaged bool) error {
+	cur, err := m.currentConfiguration(ctx)
 	if err != nil {
 		return err
 	}
-	applying := make(map[string]bool, len(awsRules))
-	for _, r := range awsRules {
+	applying := make(map[string]bool, len(rules))
+	for _, r := range rules {
 		applying[aws.ToString(r.ID)] = true
 	}
-	merged := make([]types.LifecycleRule, 0, len(existing)+len(awsRules))
-	for _, r := range existing {
+	merged := make([]types.LifecycleRule, 0, len(cur.Rules)+len(rules))
+	for _, r := range cur.Rules {
 		id := aws.ToString(r.ID)
-		if applying[id] || isManagedRule(id) {
+		if applying[id] || (replaceManaged && isManagedRule(id)) {
 			continue
 		}
 		merged = append(merged, r)
 	}
-	merged = append(merged, awsRules...)
+	merged = append(merged, rules...)
+	if minSize == "" {
+		minSize = cur.TransitionDefaultMinimumObjectSize
+	}
 
 	_, err = m.s3Client.PutBucketLifecycleConfiguration(ctx, &s3.PutBucketLifecycleConfigurationInput{
-		Bucket:                 aws.String(m.bucket),
-		LifecycleConfiguration: &types.BucketLifecycleConfiguration{Rules: merged},
+		Bucket:                             aws.String(m.bucket),
+		LifecycleConfiguration:             &types.BucketLifecycleConfiguration{Rules: merged},
+		TransitionDefaultMinimumObjectSize: minSize,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to apply lifecycle policy: %w", err)
@@ -278,21 +290,11 @@ const managedRulePrefix = "cargoship-"
 
 func isManagedRule(id string) bool { return strings.HasPrefix(id, managedRulePrefix) }
 
-// currentRules returns the bucket's lifecycle rules, or none if it has no
-// configuration. Any other error stops the change, since writing without the
-// current rules would drop them.
-func (m *Manager) currentRules(ctx context.Context) ([]types.LifecycleRule, error) {
-	out, err := m.s3Client.GetBucketLifecycleConfiguration(ctx, &s3.GetBucketLifecycleConfigurationInput{
-		Bucket: aws.String(m.bucket),
-	})
-	if err != nil {
-		var apiErr smithy.APIError
-		if errors.As(err, &apiErr) && apiErr.ErrorCode() == "NoSuchLifecycleConfiguration" {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("read the bucket's current lifecycle rules (not changing them without): %w", err)
-	}
-	return out.Rules, nil
+// isNoLifecycleConfiguration reports whether err is S3 saying the bucket has
+// no lifecycle configuration.
+func isNoLifecycleConfiguration(err error) bool {
+	var apiErr smithy.APIError
+	return errors.As(err, &apiErr) && apiErr.ErrorCode() == "NoSuchLifecycleConfiguration"
 }
 
 // GetCurrentPolicy retrieves the current lifecycle policy
@@ -317,10 +319,11 @@ func (m *Manager) GetCurrentPolicy(ctx context.Context) (*types.BucketLifecycleC
 // other teams depend on. The configuration is deleted only when no other rule
 // remains.
 func (m *Manager) RemovePolicy(ctx context.Context) error {
-	existing, err := m.currentRules(ctx)
+	cur, err := m.currentConfiguration(ctx)
 	if err != nil {
 		return err
 	}
+	existing := cur.Rules
 	var kept []types.LifecycleRule
 	for _, r := range existing {
 		if !isManagedRule(aws.ToString(r.ID)) {
@@ -335,8 +338,9 @@ func (m *Manager) RemovePolicy(ctx context.Context) error {
 		return err
 	}
 	_, err = m.s3Client.PutBucketLifecycleConfiguration(ctx, &s3.PutBucketLifecycleConfigurationInput{
-		Bucket:                 aws.String(m.bucket),
-		LifecycleConfiguration: &types.BucketLifecycleConfiguration{Rules: kept},
+		Bucket:                             aws.String(m.bucket),
+		LifecycleConfiguration:             &types.BucketLifecycleConfiguration{Rules: kept},
+		TransitionDefaultMinimumObjectSize: cur.TransitionDefaultMinimumObjectSize,
 	})
 	return err
 }

@@ -193,8 +193,12 @@ func TestFleetMonitor_DetectsStale(t *testing.T) {
 	runCargoship(t, "ghostship", "run", src, "s3://"+bucket+"/nas",
 		"--writer-id", "mon-1", "--once", "--region", "us-east-1")
 
-	out := runCargoship(t, "fleet", "monitor", "s3://"+bucket+"/nas",
+	// #1045: --once is for cron, so a pass that finds a stale writer exits 1.
+	out, err := runCargoshipAllowErr(t, "fleet", "monitor", "s3://"+bucket+"/nas",
 		"--once", "--threshold", "1ns", "--interval", "1h", "--region", "us-east-1")
+	if err == nil {
+		t.Fatalf("fleet monitor --once exited 0 with a stale writer:\n%s", out)
+	}
 	if !strings.Contains(out, "writer stale") || !strings.Contains(out, "mon-1") {
 		t.Fatalf("fleet monitor should flag mon-1 as stale, got:\n%s", out)
 	}

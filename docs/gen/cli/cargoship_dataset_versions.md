@@ -12,7 +12,7 @@ cargoship dataset versions S3_URL --dataset-id ID [flags]
       --dataset-id string   Dataset ID to list versions of (from 'cargoship dataset list')
   -h, --help                help for versions
       --json                Output as JSON
-  -r, --region string       AWS region (default: AWS_REGION / profile, else the bucket's region)
+  -r, --region string       AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
 ```
 
 ### Options inherited from parent commands

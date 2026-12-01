@@ -7,13 +7,13 @@ import (
 	"log/slog"
 	"os/signal"
 	"sort"
+	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 
-	s3pkg "github.com/scttfrdmn/cargoship/pkg/aws/s3"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 )
 
@@ -105,7 +105,8 @@ and budget alerts go out through the same configured channels (see 'cargoship al
 
 Alerts are de-duplicated per writer by the alert cooldown; a writer alerts at most
 once per cooldown window. With no alert channel configured, this still logs the fleet
-state on every pass. Runs on an interval; --once does a single pass (for cron).
+state on every pass. Runs on an interval; --once does a single pass (for cron), and
+exits 1 when a writer is stale or an alert or budget check fails.
 
 Examples:
   cargoship fleet monitor s3://backups/nas --threshold 2h --interval 15m
@@ -145,13 +146,14 @@ Examples:
 					return lErr
 				}
 				now := time.Now()
-				stale := 0
+				stale, alertFailures := 0, 0
 				for _, st := range statuses {
 					age := now.Sub(st.UpdatedAt)
 					if age > threshold {
 						stale++
 						logger.Warn("writer stale", "writer_id", st.WriterID, "host", st.Hostname, "age", humanizeAge(age))
 						if aErr := mgr.NotifyStaleWriter(ctx, st.WriterID, age, threshold); aErr != nil {
+							alertFailures++
 							logger.Error("failed to send stale-writer alert", "writer_id", st.WriterID, "err", aErr)
 						}
 						continue
@@ -161,10 +163,14 @@ Examples:
 				logger.Info("fleet check complete", "writers", len(statuses), "stale", stale)
 				// Evaluate budgets through the same notifier so one monitor loop covers
 				// both fleet-freshness and budget alerting.
-				if bErr := mgr.MonitorBudgets(ctx); bErr != nil {
+				bErr := mgr.MonitorBudgets(ctx)
+				if bErr != nil {
 					logger.Error("budget monitoring failed", "err", bErr)
 				}
-				return nil
+				// #1045: --once is for cron, and it exited 0 whatever it found. A
+				// pass that found a stale writer, or couldn't alert, fails. (The
+				// interval loop logs and carries on.)
+				return fleetCheckError(stale, len(statuses), alertFailures, bErr)
 			}
 
 			if !once {
@@ -194,15 +200,17 @@ the bucket itself: S3 Versioning + Object Lock protect history even if a delete-
 credential is compromised, and a lifecycle AbortIncompleteMultipartUpload rule cleans up
 failed uploads the agent won't. This command checks all three and suggests remediation.
 
-Object Lock, versioning, and lifecycle are bucket-level, so any prefix in the S3 URL is
-ignored — the posture is reported for the whole bucket.
+S3_URL is the fleet's base prefix, as for 'fleet status'. Object Lock and versioning are
+bucket-level. The lifecycle check passes only for an enabled AbortIncompleteMultipartUpload
+rule that covers the agents' <base>/writers/ prefix, with no tag or size filter; a rule
+scoped to other objects doesn't clean up the writers' uploads.
 
 Examples:
   cargoship fleet lock-status s3://backups/nas
   cargoship fleet lock-status s3://backups/nas --json`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bucket, _, err := s3pkg.ParseS3URL(args[0])
+			bucket, base, err := parseS3URL(args[0]) // #1029: the lifecycle check is scoped to <base>/writers/
 			if err != nil {
 				return fmt.Errorf("invalid S3 target %q: %w", args[0], err)
 			}
@@ -216,7 +224,7 @@ Examples:
 			}
 			client := newS3Client(awsCfg)
 
-			report, err := fleet.AuditBucketImmutability(cmd.Context(), client, bucket)
+			report, err := fleet.AuditBucketImmutability(cmd.Context(), client, bucket, base)
 			if err != nil {
 				return fmt.Errorf("audit bucket immutability: %w", err)
 			}
@@ -234,6 +242,25 @@ Examples:
 	cmd.Flags().String("profile", "", "AWS profile for the S3 target")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Emit the posture report as JSON")
 	return cmd
+}
+
+// fleetCheckError is the result of one monitor pass: nil when every writer is
+// fresh and every alert and budget check went through.
+func fleetCheckError(stale, writers, alertFailures int, budgetErr error) error {
+	var problems []string
+	if stale > 0 {
+		problems = append(problems, fmt.Sprintf("%d of %d writer(s) stale", stale, writers))
+	}
+	if alertFailures > 0 {
+		problems = append(problems, fmt.Sprintf("%d stale-writer alert(s) failed to send", alertFailures))
+	}
+	if budgetErr != nil {
+		problems = append(problems, fmt.Sprintf("budget monitoring failed: %v", budgetErr))
+	}
+	if len(problems) == 0 {
+		return nil
+	}
+	return fmt.Errorf("fleet check: %s", strings.Join(problems, "; "))
 }
 
 // renderLockStatus prints the posture table, an overall rollup, and remediation for

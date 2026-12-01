@@ -225,6 +225,20 @@ Examples:
 				return fmt.Errorf("%w: --prev-manifest is only used with --incremental", ErrUsage)
 			}
 
+			// #989: the config file's storage.default_storage_class and
+			// storage.kms_key_id are the flags' defaults, and
+			// security.require_encryption refuses an upload without a key.
+			settings := userSettings()
+			if autoTier, _ := cmd.Flags().GetBool("auto-tier"); !autoTier && !cmd.Flags().Changed("storage-class") && settings.StorageClass != "" {
+				storageClass = settings.StorageClass
+			}
+			if !cmd.Flags().Changed("kms-key-id") && settings.KMSKeyID != "" {
+				kmsKeyID = settings.KMSKeyID
+			}
+			if err := requireEncryption(settings, kmsKeyID, "upload"); err != nil {
+				return err
+			}
+
 			// Validate encryption flags (Issue #163)
 			if encryptManifest && kmsKeyID == "" {
 				return fmt.Errorf("--encrypt-manifest requires --kms-key-id to be set")
@@ -273,7 +287,7 @@ Examples:
 				return fmt.Errorf("failed to load AWS config: %w", err)
 			}
 			region = awsCfg.Region
-			s3Client, err := cargoconfig.GetOrCreateS3Client(ctx, bucket, region, "", httpConfig)
+			s3Client, err := cargoconfig.GetOrCreateS3Client(ctx, bucket, region, fileProfile(settings), httpConfig)
 			if err != nil {
 				return fmt.Errorf("failed to create S3 client: %w", err)
 			}
@@ -974,9 +988,9 @@ Examples:
 				fmt.Printf("   S3 URL:            s3://%s/%s\n", bucket, prefix)
 				fmt.Printf("   Manifest:          s3://%s/%s/uploads/%s/manifest.json.gz\n\n", bucket, prefix, result.UploadID)
 				fmt.Printf("💡 Next steps:\n")
-				fmt.Printf("   • Verify upload:   cargoship verify s3://%s/%s/uploads/%s\n", bucket, prefix, result.UploadID)
-				fmt.Printf("   • View info:       cargoship info s3://%s/%s/uploads/%s\n", bucket, prefix, result.UploadID)
-				fmt.Printf("   • List files:      cargoship list s3://%s/%s/uploads/%s\n", bucket, prefix, result.UploadID)
+				for _, step := range uploadNextSteps(bucket, prefix, result.UploadID) {
+					fmt.Printf("   • %-18s %s\n", step.label, step.command)
+				}
 			}
 
 			return nil
@@ -1488,4 +1502,21 @@ func confirmAutoTier(in io.Reader, out io.Writer, sel *pipeline.StorageTierSelec
 		return nil
 	}
 	return fmt.Errorf("--auto-tier cancelled by user (use --yes to skip this prompt, or --tier-max STANDARD_IA to keep data out of the archive classes)")
+}
+
+// uploadNextStep is one "Next steps" line printed after a successful upload.
+type uploadNextStep struct {
+	label   string
+	command string
+}
+
+// uploadNextSteps returns the follow-up commands upload suggests. Each one must
+// run as printed (#994: list rejected the URL form it was given here).
+func uploadNextSteps(bucket, prefix, uploadID string) []uploadNextStep {
+	u := uploadURL(bucket, prefix, uploadID)
+	return []uploadNextStep{
+		{label: "Verify upload:", command: "cargoship verify " + u},
+		{label: "View info:", command: "cargoship info " + u},
+		{label: "List files:", command: "cargoship list " + u},
+	}
 }
