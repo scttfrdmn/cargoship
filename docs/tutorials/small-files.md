@@ -85,16 +85,22 @@ cargoship cost benchmark-compare --tool cargoship --size-gb 50 --files 5000000 \
 }
 ```
 
-CargoShip packs the 5,000,000 files into ~170 chunk objects, so the PUT cost
+The model packs the 5,000,000 files into ~170 chunk objects, so the PUT cost
 collapses from **$25.00 to under a tenth of a cent** — `request_reduction` of
 **4,999,830** fewer requests. Combined with compression on the stored bytes, the
 **first-year total cost drops ~88%** (`$38.80 → $4.60`).
 
-| | Naive (`aws s3 cp`) | CargoShip |
+Most of that 88% comes from the request savings, which hold for any small-file
+tree. The rest comes from `--compression-ratio 3.0`, a figure **you** supply: JSON
+or CSV records often compress that well, images and already-compressed formats
+don't. Run `cargoship estimate` on a sample of your data, or upload a sample and
+check `cargoship info`, for a ratio you can defend.
+
+| | Naive (`aws s3 cp`) | CargoShip (modelled) |
 |---|---|---|
 | Objects PUT | 5,000,000 | ~170 |
 | Upload request cost | **$25.00** | **$0.0009** |
-| First-year total (TCO) | $38.80 | $4.60 |
+| First-year total (TCO), at 3:1 compression | $38.80 | $4.60 |
 
 ::: tip These are your prices, not ours
 `benchmark-compare` uses the same pricing engine as `cargoship estimate`. With
@@ -146,11 +152,25 @@ The `--show-comparison` block reports:
 reduction for this workload. The same ratio holds as you scale to millions —
 that's the whole point.
 
-::: tip Bonus: the minimum-size penalty
-Archive tiers (Glacier, Deep Archive) bill a **minimum billable object size**
-(e.g. 128 KB) per object. A tree of sub-KB files on Glacier is charged as if each
-were 128 KB — a 100×+ storage penalty on tiny files. Packing them into large
-chunks eliminates it, on top of the request savings above.
+::: info Two models, two chunk counts
+`estimate --show-comparison` assumes 100 files per chunk, while
+`cost benchmark-compare` sizes chunks by bytes (about 300 MB each), which is why
+the two examples give different chunk counts. A real upload's count depends on your
+file sizes; `cargoship info` reports it afterwards. Either way the PUT count falls
+by orders of magnitude.
+:::
+
+::: tip Bonus: the per-object minimums
+Colder classes charge small objects extra, in two different ways:
+
+- **STANDARD_IA, ONEZONE_IA and GLACIER_IR** bill a **minimum object size of
+  128 KB**. A tree of sub-KB files there is charged as if each were 128 KB — a
+  100×+ storage penalty on tiny files.
+- **GLACIER (Flexible Retrieval) and DEEP_ARCHIVE** add about **40 KB of metadata
+  per object** (8 KB at STANDARD rates, 32 KB at the archive rate).
+
+Packing files into large chunks makes both negligible, on top of the request
+savings above.
 :::
 
 ## Do the real upload
@@ -163,9 +183,13 @@ cargoship upload /tmp/smallfiles-demo s3://my-bucket/small-files/ \
 ```
 
 CargoShip scans, chunks, compresses, and streams — no per-file PUT storm, no
-local scratch space. You get an [upload ID](/intro/concepts#upload-id), a
+local staging copy. You get an [upload ID](/intro/concepts#upload-id), a
 verifiable [manifest](/reference/format/manifest), and single-file
 [selective restore](/guides/restoring) from within a chunk.
+
+Very small trees are the exception: an upload of up to 1000 files (under 500 MB,
+averaging under 5 MB) uses **direct upload**, one object per file, so it doesn't
+save requests. This 10,000-file demo is packed.
 
 ## When this applies (and when it doesn't)
 

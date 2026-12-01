@@ -6,18 +6,20 @@ and when it isn't.
 
 The short version: `rclone` and `aws s3 cp` upload **one object per file**.
 CargoShip groups files into compressed, sharded archives and writes a manifest —
-far fewer S3 requests, built-in compression, deduplication, and incremental sync.
-That's a big win for **archival and backup**, and the wrong trade for **serving
-individual files directly from S3**.
+far fewer S3 requests on trees of many files, built-in compression, optional
+deduplication (`--enable-dedup`), and incremental sync. That's a big win for
+**archival and backup** of many-file trees, and the wrong trade for **serving
+individual files directly from S3**. On a few large files, a parallel mover such
+as `s5cmd` was faster in our [benchmark](/reference/benchmarks).
 
 ## The core difference
 
 | | `rclone` / `aws s3 cp` | CargoShip |
 |--|------------------------|-----------|
-| Storage layout | one S3 object per file | compressed `tar.zst` chunks + manifest |
-| S3 requests | one (or more) per file | a handful per upload |
+| Storage layout | one S3 object per file | compressed `tar.zst` chunks + manifest (small uploads: one object per file, plus the manifest) |
+| S3 requests | one (or more) per file | a handful per chunked upload; one per file for a small, direct upload |
 | Compression | none | Zstandard, content-aware |
-| Dedup / incremental | limited / hash-based | content dedup + manifest-based incremental |
+| Dedup / incremental | limited / hash-based | opt-in content dedup (`--enable-dedup`) + manifest-based incremental (`sync`) |
 | Individual file serving | yes, direct | no — restore first |
 
 `rclone` leaves files individually addressable in S3 (good for static hosting).
@@ -45,13 +47,12 @@ cargoship upload /local/path s3://bucket/prefix/ --region us-west-2
 # rclone
 rclone sync /local/path myremote:bucket/prefix
 
-# CargoShip — upload only new/changed files against a prior manifest
-cargoship upload /local/path s3://bucket/prefix/ \
-  --incremental --prev-manifest ./manifest.json.gz
+# CargoShip — upload only new/changed files, as a new version of the dataset
+cargoship sync /local/path s3://bucket/prefix/
 ```
 
-For a dedicated sync workflow (including delete tracking) see
-[Incremental sync](/guides/sync).
+`sync` finds the previous version itself and records each run as a version you can
+restore. See [Incremental sync](/guides/sync), including delete tracking.
 
 ### Preview before uploading (dry-run)
 
@@ -83,13 +84,15 @@ cargoship list s3://bucket/prefix/uploads/<id> --pattern '*.log'
 # rclone
 rclone copy myremote:bucket/prefix /local/restore-path
 
-# CargoShip — whole upload, or a single file by path
-cargoship restore s3://bucket/prefix/uploads/<id> /local/restore-path
+# CargoShip — whole upload (--all), or a single file by path
+cargoship restore s3://bucket/prefix/uploads/<id> /local/restore-path --all
 cargoship restore s3://bucket/prefix/uploads/<id> /local/restore-path \
   --file path/to/one/file.txt
 ```
 
-See [Restoring files](/guides/restoring).
+Unlike `rclone copy`, restore refuses to replace files that already exist at the
+destination; add `--skip-existing` or `--overwrite` if that's what you want. See
+[Restoring files](/guides/restoring).
 
 ## Config and environment
 
@@ -101,9 +104,9 @@ export AWS_REGION=us-west-2
 export AWS_PROFILE=default
 ```
 
-Named profiles are set via `AWS_PROFILE` (or `--region` for the region), not a
-CargoShip-specific config. See [AWS setup](/start/aws-setup) and
-[Config files & precedence](/guides/config/files).
+`--region` overrides `AWS_REGION`, and without either CargoShip uses your profile's
+region, then the config file's `aws.region`, then the bucket's own region. See
+[AWS setup](/start/aws-setup) and [Config files & precedence](/guides/config/files).
 
 ## Common patterns
 
@@ -114,16 +117,17 @@ CargoShip-specific config. See [AWS setup](/start/aws-setup) and
 DATE=$(date +%F)
 rclone sync /var/backups myremote:backups/$DATE --transfers 4 --progress
 
-# CargoShip
-DATE=$(date +%F)
-cargoship upload /var/backups s3://backups/$DATE/ \
+# CargoShip: one dataset, a new version each night (only changed files)
+cargoship sync /var/backups s3://backups/nightly/ \
   --storage-class GLACIER_IR \
   --quiet
 ```
 
 `--quiet` suppresses the progress UI for cron/logs; `--storage-class GLACIER_IR`
 sends rarely-touched backups to a cheaper class. Fewer requests and built-in
-compression are where the cost reduction comes from.
+compression are where the cost reduction comes from. Prefer `sync` to a dated
+`upload`: each `upload` is a full copy. If you do run `upload` from cron, add
+`--resume`, or an interrupted run is abandoned and the next starts over.
 
 ### Large dataset upload
 
@@ -140,15 +144,22 @@ workload); the flag is there for benchmarking.
 
 ### Limiting bandwidth
 
-CargoShip has no built-in `--bwlimit`. Constrain it at the OS level:
+CargoShip has no built-in `--bwlimit`. Lowering `--shard-count` reduces how many
+parts are in flight; for a hard cap, shape traffic at the OS or network level, for
+example with `tc` on Linux:
 
 ```bash
 # rclone
 rclone copy ./data myremote:bucket/prefix --bwlimit 10M
 
-# CargoShip via trickle (Linux/macOS)
-trickle -s -u 10240 cargoship upload ./data s3://bucket/prefix/
+# CargoShip: fewer parts in flight
+cargoship upload ./data s3://bucket/prefix/ --shard-count 4
 ```
+
+`trickle` doesn't work: it injects a library that intercepts C library socket
+calls. On Linux the CargoShip binaries are static Go programs that bypass the C
+library, and the notarized macOS binaries run with the hardened runtime, which
+ignores injected libraries.
 
 ## When to keep rclone
 
@@ -180,7 +191,7 @@ No need to download whole archives or hand-extract `tar.zst` chunks.
 
 - [ ] Confirm the use case is archival/backup, not direct file serving.
 - [ ] Test on a small directory; compare `cargoship estimate` output to your bill.
-- [ ] Verify the round trip: `cargoship verify` then a `cargoship restore`.
+- [ ] Verify the round trip: `cargoship verify --deep`, then a `cargoship restore --all` into an empty directory.
 - [ ] Replace `rclone`/`aws s3 cp` calls in scripts with `cargoship upload`.
 - [ ] Add `--project` tags if you want [cost reporting](/guides/cost/management).
 

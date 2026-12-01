@@ -72,16 +72,19 @@ after:
 cd /data/confocal/experiment-2026-05-15
 sha256sum *.tif > /tmp/before.sha256
 
-# Validate the archive against its manifest
-cargoship verify s3://cellbio-imaging/confocal/experiment-2026-05-15/uploads/<id>
+# Re-download the stored data and re-hash it against the manifest
+cargoship verify s3://cellbio-imaging/confocal/experiment-2026-05-15/uploads/<id> --deep
 
-# Restore and re-checksum
+# Restore everything into a new, empty directory, and re-checksum
 cargoship restore s3://cellbio-imaging/confocal/experiment-2026-05-15/uploads/<id> \
-  /tmp/restore
+  /tmp/restore --all
 cd /tmp/restore && sha256sum -c /tmp/before.sha256
 ```
 
-Matching checksums are your proof of lossless preservation. See
+Restore needs a selection (`--all` restores every file) and refuses to replace
+files that already exist, so use a fresh directory. Files land relative to the
+uploaded directory, which is why `sha256sum -c` finds them. Matching checksums are
+your proof of lossless preservation. See
 [Verifying integrity](/guides/verifying) and [Restoring files](/guides/restoring).
 
 ## Step 4 — High-content screening: many small files
@@ -98,9 +101,11 @@ cargoship upload /data/screening/drug-campaign-2026-Q2 \
 ```
 
 The [adaptive shard count](/guides/features/sharding) rises with file count, and
-grouping tens of thousands of small images into a handful of compressed chunks
-collapses what would be tens of thousands of PUT requests into a few — which is
-also where the cost savings come from (fewer requests, smaller objects).
+grouping tens of thousands of small images into a handful of chunks collapses what
+would be tens of thousands of PUT requests into a few. That is where the savings
+come from: fewer requests, and fewer objects below the minimum billable size of
+the colder classes. The objects aren't smaller. PNG and JPEG are already
+compressed, so a chunk made mostly of them is stored as a plain `.tar`.
 
 ## Step 5 — Keep storage costs down
 
@@ -113,8 +118,9 @@ cargoship upload ./old-campaigns s3://cellbio-imaging/archive/ \
 ```
 
 `INTELLIGENT_TIERING` lets S3 move cold objects down automatically with no
-retrieval penalty for the occasional access — a good default for imaging you
-might revisit. For age-based per-chunk placement into Glacier, use
+retrieval charge for the occasional access (S3 adds a small per-object monitoring
+fee, which `estimate` doesn't model) — a good default for imaging you might
+revisit. For age-based per-chunk placement into Glacier, use
 `--auto-tier --tier-strategy tier-aware` (see [Tiering](/guides/features/tiering)).
 
 ::: warning
@@ -126,7 +132,7 @@ Don't send data you cite in an active paper to `DEEP_ARCHIVE`. See
 ## Recap
 
 - Zstandard is lossless — pixels and metadata survive exactly. Prove it with
-  `sha256sum` around a `restore`.
+  `verify --deep`, and `sha256sum` around a `restore --all`.
 - Compress raw TIFF; use `--compression-level 1` for CZI/ND2/LIF to save CPU.
 - Many-small-file screening sets are handled by automatic chunking + sharding.
 - Cold campaigns → `INTELLIGENT_TIERING` or age-based tiering.

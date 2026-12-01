@@ -27,7 +27,7 @@ The plugin is a Python package; CargoShip itself is the Go binary it shells out
 to. You need both.
 
 ```bash
-pip install dvc-cargoship          # DVC 3.x, Python 3.9+
+pip install dvc-cargoship          # DVC 3.x, Python 3.11+
 cargoship --version                # binary must be on PATH
 ```
 
@@ -179,11 +179,18 @@ provenance rather than by path:
 
 ```bash
 # Everything produced by the "train" stage
-cargoship restore s3://ml-datasets/project-x/uploads/<id> ./out --dvc-stage train
+cargoship restore s3://ml-datasets/project-x/uploads/<id> ./out-train --dvc-stage train
 
-# Everything from a specific git commit
-cargoship restore s3://ml-datasets/project-x/uploads/<id> ./out --git-commit 9f3a2c1
+# Everything from a specific git commit (the full 40-character SHA)
+cargoship restore s3://ml-datasets/project-x/uploads/<id> ./out-commit \
+  --git-commit 9f3a2c1e4b5d6a7f8091a2b3c4d5e6f708192a3b
 ```
+
+`--git-commit` needs the **full** SHA, exactly as recorded, and works only for an
+upload made with `--git-metadata`; a short SHA matches nothing. Since one upload
+records one commit, it restores the whole upload. Each restore goes into its own
+empty directory here, because restore refuses to replace files that already exist
+(`--skip-existing` and `--overwrite` change that).
 
 You can still restore by path (`--file`) or content hash (`--hash`) as usual —
 see [Restoring files](/guides/restoring).
@@ -208,7 +215,7 @@ See [Go `dvc` command](/guides/dvc/command) for the full reference.
 
 | You want… | Use |
 |-----------|-----|
-| `dvc push`/`dvc pull` to just get faster | Path A — the plugin remote |
+| `dvc push`/`dvc pull` through CargoShip archives | Path A — the plugin remote |
 | DVC spend tracked as a budgeted project | Path A — `project_id` + `enable_budget_check` |
 | Provenance (stage, git commit) baked into a CargoShip archive | Path B — `--dvc-auto --git-metadata` |
 | Restore data by stage or commit, not path | Path B — `restore --dvc-stage` / `--git-commit` |

@@ -14,6 +14,15 @@ CargoShip attributes cost by **project**. Give each grant a stable project ID an
 have everyone pass it on every upload — that single convention is what makes
 budgets, reports, and forecasts work.
 
+::: warning What "spend" means here
+CargoShip's cost figures are **estimates at list prices**, recorded by CargoShip
+when an upload, sync or fleet cycle finishes. They are not your AWS bill: they
+don't include retrieval, egress, KMS requests, or anything done outside CargoShip.
+They are also kept per machine, in the local budget store, unless everyone shares
+one with `--store s3://BUCKET/PREFIX` (or `CARGOSHIP_BUDGET_STORE`). Reconcile with
+AWS Cost Explorer for sponsor reporting.
+:::
+
 | Grant | Project ID | Bucket |
 |-------|-----------|--------|
 | NIH R01 | `nih-r01` | `chen-lab-nih-r01` |
@@ -132,7 +141,8 @@ cargoship cost exhaustion nsf-grant --budget 1200
 
 `forecast` projects spend forward, `burnrate` shows the daily rate, and
 `exhaustion` estimates when a budget runs out at the current pace — the early
-warning that lets you rebalance uploads across the month.
+warning that lets you rebalance uploads across the month. The forecasts are
+experimental projections of the recorded history; use them as a rough guide.
 
 ## Recap
 
