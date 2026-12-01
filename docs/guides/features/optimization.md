@@ -1,10 +1,17 @@
 # Performance tuning
 
-CargoShip's defaults are tuned to be fast on most workloads — adaptive
+CargoShip's defaults are tuned to be fast on many-file workloads — adaptive
 [sharding](/guides/features/sharding), streaming [compression](/guides/features/compression),
-and adaptive staging all work without configuration. This guide covers the knobs
+and request pacing all work without configuration. This guide covers the knobs
 worth reaching for when you're pushing a large or unusual workload, and how to
 tell which one to turn.
+
+::: info Few large files
+On a handful of large files there's little for packing to save, and a plain
+parallel copier such as `s5cmd` measured faster than CargoShip
+([benchmarks](/reference/benchmarks)). CargoShip's value there is the manifest,
+verification and cost tracking rather than speed.
+:::
 
 ::: tip Measure before you tune
 Change one thing at a time and time it. The right settings depend on your link
@@ -25,16 +32,17 @@ Every upload is limited by one of three things. Identify which before tuning:
 - **CPU-bound** — cores pegged, link underused. Compress *lighter* so the
   pipeline can feed the network.
 - **Request/latency-bound** — many tiny files, low throughput despite spare CPU
-  and bandwidth. Let CargoShip pack files into chunks (it does this by default)
-  and consider direct-upload mode for small batches.
+  and bandwidth. Let CargoShip pack files into chunks, which it does by default;
+  don't force direct upload, which sends one request per file.
 
-Run with `--verbose` to see per-stage progress and spot which stage is starving
-the others.
+[Prometheus metrics or tracing](/guides/features/observability) show which stage
+is starving the others.
 
 ## Compression vs. bandwidth
 
-The single biggest lever. `--compression-level` (zstd 1–22, default 3) trades CPU
-for smaller uploads:
+The single biggest lever. `--compression-level` (zstd 1–22) pins every compressed
+chunk to one level, trading CPU for smaller uploads. Without it, CargoShip picks a
+level per chunk from its content, from 1 to 9.
 
 ```bash
 # Network-bound: send less
@@ -62,31 +70,41 @@ cargoship upload ./big-dataset s3://my-bucket/archives/ --shard-count 24
 More shards add upload concurrency; they don't create bandwidth. If you're
 already network-bound, adding shards does nothing.
 
-## Direct-upload mode for small files
+## Direct-upload mode for small trees
 
-For batches of small files, archiving-and-compressing adds overhead that can cost
-more than it saves. Direct-upload mode bypasses the archive/compression pipeline
-and uploads objects directly with high worker concurrency. Each file is one
-`PutObject`, which S3 caps at 5 GiB, so automatic direct mode isn't chosen for a
-tree holding a larger file, and `--direct-upload` / `--force-direct-upload` refuse
-one before anything is sent. (Chunked uploads have no such cap: a chunk too big
-for 10,000 parts of 64 MiB, about 625 GiB, is sent with larger parts, up to S3's
-5 GiB per part, which costs that upload more buffer memory.) It kicks in
-automatically under a size threshold:
+Direct-upload mode bypasses the archive/compression pipeline and stores each file
+as its own object, uploaded with high worker concurrency. For a handful of files
+that is quicker than packing; for many files it is slower and far more expensive,
+because every file costs a request. On real S3, packing 5,000 tiny files was
+measured about 830× cheaper in request cost than one object per file
+([#466](https://github.com/scttfrdmn/cargoship/issues/466)).
+
+So CargoShip chooses direct mode automatically only when a tree has **at most
+1,000 files, under 500 MB in total, and under 5 MB per file on average**. Each
+direct object is one `PutObject`, which S3 caps at 5 GiB, so automatic direct mode
+isn't chosen for a tree holding a larger file, and `--direct-upload` /
+`--force-direct-upload` refuse one before anything is sent. (Chunked uploads have
+no such cap: a chunk too big for 10,000 parts of 64 MiB, about 625 GiB, is sent
+with larger parts, up to S3's 5 GiB per part, which costs that upload more buffer
+memory.)
 
 ```bash
-# Tune the auto threshold (default 500 MB total)
-cargoship upload ./many-small-files s3://my-bucket/data/ \
+# Raise the total-size limit for automatic direct mode (default 500 MB)
+cargoship upload ./a-few-big-files s3://my-bucket/data/ \
   --direct-upload-threshold-mb 1000
 
-# Force it on regardless of size (benchmarking)
+# Force it on regardless of the thresholds (benchmarking)
 cargoship upload ./data s3://my-bucket/data/ --force-direct-upload
 ```
 
-- `--direct-upload` — enable direct mode.
-- `--direct-upload-threshold-mb` — max total size for *automatic* direct upload (default 500).
+- `--direct-upload` / `--force-direct-upload` — use direct mode whatever the
+  thresholds say.
+- `--direct-upload-threshold-mb` — max total size for *automatic* direct upload
+  (default 500). The 1,000-file and 5 MB-average limits are fixed.
 - `--direct-upload-workers` — worker count for direct mode (default 256).
-- `--force-direct-upload` — force it on regardless of thresholds.
+
+There's no switch to turn automatic direct mode off; `--direct-upload=false` only
+leaves it unforced. `--encrypt-manifest` always packs.
 
 ## Transporter and memory
 
@@ -162,7 +180,8 @@ levers above.
 - **Network-bound? Compress harder. CPU-bound? Compress lighter.** Shards don't add
   bandwidth.
 - **Leave shard count on auto** unless a benchmark says otherwise.
-- **Use direct-upload for small-file batches** where archive overhead dominates.
+- **Let CargoShip pack many small files**; don't force direct upload for them.
+
 - **`--memory-limit`** is for tight hosts — it trades speed
   for safety, so only use it when memory is the constraint.
 - **Change one variable at a time** and time each run; keep the settings that

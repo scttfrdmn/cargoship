@@ -12,18 +12,20 @@ For where shards land in the archive layout, see the
 
 - **Parallelism.** Each shard runs 2 upload workers, and each upload sends 4
   parts at once. So 4 shards keep up to 32 parts in flight, and 32 shards up to
-  256. Per-connection S3 throughput is limited (roughly 75–90 MB/s per stream),
-  so concurrency is what fills a fast link.
+  256. One S3 connection carries only a fraction of a fast link, so concurrency
+  is what fills it.
 - **Spread across prefixes.** S3 scales request capacity per prefix, so spreading
   writes across prefixes keeps any one prefix from becoming a hot spot.
 
 ### S3's per-prefix limits are not instant
 
-AWS documents roughly **3,500 PUT/s and 5,500 GET/s per prefix**. Those rates are
-reached only **after** S3 has scaled a prefix's partitions, which it does
-gradually under sustained load. A new bucket or a new prefix starts far lower.
-In aws-elastic-gcs's measurements, small-object writes into a new bucket drew
-**503 `SlowDown` at about 50 PUT/s**.
+AWS documents about **3,500 PUT/s and at least 11,000 GET/HEAD requests per second
+per partitioned prefix**. (The GET/HEAD figure was raised from 5,500 in November
+2026; PUT is unchanged.) Those rates apply only **after** S3 has partitioned a
+prefix, which it does gradually under sustained load. A new bucket or a new prefix
+starts far lower. In aws-elastic-gcs's measurements, small-object writes into a new
+bucket drew **503 `SlowDown` at about 50 PUT/s**.
+
 
 CargoShip is mostly insulated from this. It packs files into large chunks, so it
 makes few requests: 64 MB parts at 10 Gbps is about 20 PUT/s. When S3 does

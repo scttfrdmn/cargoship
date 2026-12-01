@@ -26,7 +26,7 @@ subcommands below can read it back.
 ### `dvc stages` — list pipeline stages
 
 ```bash
-cargoship dvc stages s3://my-bucket/dataset/uploads/20260721-a1b2c3
+cargoship dvc stages s3://my-bucket/dataset/uploads/20260721-a1b2c3d4
 ```
 
 Lists each DVC stage found in the manifest with its file count. Add `--json` for
@@ -36,7 +36,7 @@ from `AWS_REGION` or your profile, else the bucket's own ([how the region is cho
 ### `dvc status` — compare local files against the archive
 
 ```bash
-cargoship dvc status ./data s3://my-bucket/dataset/uploads/20260721-a1b2c3 --stage train
+cargoship dvc status ./data s3://my-bucket/dataset/uploads/20260721-a1b2c3d4 --stage train
 ```
 
 Reports which local files are unchanged, modified, or missing relative to the
@@ -48,10 +48,16 @@ present reports `cannot compare (no checksum)` rather than `unchanged`.
 `--stage` filters the comparison to files from one DVC stage; `--json` and
 `--region` behave as above.
 
+`dvc status` covers only the files the manifest records: a file added locally
+since the upload isn't listed. Each line names the file by the path recorded at
+upload, not by its path under the local directory you passed. Reading a file to
+hash it costs local disk I/O for the whole tree, but no S3 transfer beyond the
+manifest.
+
 ### `dvc export` — regenerate `.dvc` sidecar files
 
 ```bash
-cargoship dvc export s3://my-bucket/dataset/uploads/20260721-a1b2c3 ./dvc-files
+cargoship dvc export s3://my-bucket/dataset/uploads/20260721-a1b2c3d4 ./dvc-files
 ```
 
 Downloads the manifest and writes one `.dvc` sidecar per file, at the file's

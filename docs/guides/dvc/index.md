@@ -26,8 +26,13 @@ upload flag). See [Go `dvc` command](/guides/dvc/command) for the full workflow.
 
 The `dvc-cargoship` plugin registers CargoShip as a DVC *remote* (the
 `cargoship://` URL scheme) so `dvc push` / `dvc pull` route cache operations
-through CargoShip's chunked, compressed, parallel uploads — with optional per-project
-budget checks.
+through CargoShip uploads, with optional per-project budget checks.
+
+::: danger The plugin doesn't work with CargoShip v0.46.0
+Its listing and `dvc pull` calls fail, and a batched small-file push can store
+nothing. See the [plugin page](/guides/dvc/plugin) for details; until it's fixed,
+keep DVC's own `s3://` remote and use path A to archive with CargoShip.
+:::
 
 ```bash
 pip install dvc-cargoship
@@ -42,7 +47,9 @@ configuration, and remote setup.
 ## Which should I use?
 
 - Want to **version and track cache** through DVC's own `push`/`pull` commands?
-  Use the **Python plugin (path B)**.
+  That's what the **Python plugin (path B)** is for, but see the warning above:
+  today, use DVC's own `s3://` remote.
+
 - Want to **archive a dataset with CargoShip** while preserving which pipeline
   stage produced each file, then inspect or restore by stage? Use the **Go `dvc`
   command (path A)**.

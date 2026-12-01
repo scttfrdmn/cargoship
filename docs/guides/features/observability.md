@@ -9,7 +9,7 @@ flags on `cargoship upload`.
 cargoship upload ./my-data s3://my-bucket/archives/ \
   --tracing --tracing-exporter otlp \
   --tracing-endpoint localhost:4317 \
-  --prometheus-addr :9090
+  --prometheus-addr localhost:9090
 ```
 
 ## Distributed tracing
@@ -41,9 +41,15 @@ Prometheus format for the duration of the run. Point a Prometheus scrape or a
 Grafana dashboard at it:
 
 ```bash
-cargoship upload ./my-data s3://my-bucket/archives/ --prometheus-addr :9090
+cargoship upload ./my-data s3://my-bucket/archives/ --prometheus-addr localhost:9090
 # metrics available at http://localhost:9090/metrics
 ```
+
+The endpoint is unauthenticated, so it must bind a loopback address: an address
+such as `:9090` or `0.0.0.0:9090`, which listens on every interface, is refused.
+To let a Prometheus server on another host scrape it, add
+`--allow-public-observability`, and keep the port behind a firewall. The same rule
+applies to the `--pprof-addr` profiling endpoint.
 
 ## CloudWatch metrics
 

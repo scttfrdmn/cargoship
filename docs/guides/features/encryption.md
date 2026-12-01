@@ -1,18 +1,20 @@
-# Encryption (KMS & GPG)
+# Encryption (KMS)
 
-CargoShip encrypts data at two layers you control independently: the S3 objects
-themselves (via AWS KMS) and, on top of that, the manifest (via KMS envelope
-encryption). For portable, provider-independent encryption it can also use GPG
-key pairs it generates for you.
+CargoShip encrypts with AWS KMS, at two layers you control independently: the S3
+objects themselves (SSE-KMS) and, on top of that, the manifest's contents (KMS
+envelope encryption). It doesn't encrypt anything client-side with keys of its
+own: `cargoship create keys` makes an OpenPGP key pair, but no command encrypts
+archives with it (see [GPG key pairs](#gpg-key-pairs)).
 
 How the encryption metadata is recorded in the archive — so a reader knows how to
 decrypt — is documented in the [encryption format spec](/reference/format/encryption).
 This guide is about turning it on.
 
-## SSE-KMS for data chunks
+## SSE-KMS for data and manifests
 
-Point CargoShip at a KMS key and every uploaded chunk is written with server-side
-encryption (SSE-KMS):
+Point CargoShip at a KMS key and every object the upload writes — chunks, or the
+per-file objects of a [direct upload](/intro/how-it-works#small-uploads-direct-mode),
+and the manifests — is stored with server-side encryption under that key:
 
 ```bash
 cargoship upload ./my-data s3://my-bucket/archives/ \
@@ -21,16 +23,34 @@ cargoship upload ./my-data s3://my-bucket/archives/ \
 
 `--kms-key-id` accepts a key ID, ARN, or alias. S3 encrypts each object at rest
 with that key; decryption on download is transparent to anyone with `kms:Decrypt`
-permission on the key. This is the recommended baseline for sensitive data — the
-key never leaves KMS and access is governed by IAM.
+permission on the key, which reading a manifest now needs too. The key never
+leaves KMS and access is governed by IAM.
+
+- **Defaults from the config file.** `storage.kms_key_id` in your
+  [config file](/guides/config/files) is the default `--kms-key-id` for `upload`
+  and `sync`. With `security.require_encryption: true`, an `upload` or `sync`
+  without a key is refused.
+- **Without a key**, objects get only the bucket's default encryption (SSE-S3,
+  or whatever the bucket is configured with).
+- **The IAM identity** needs `kms:GenerateDataKey` and `kms:Decrypt` on the key:
+  S3 needs both to write a multipart SSE-KMS object.
+
+::: warning Uploads before v0.43.0 may not be under your key
+Before v0.43.0, `--kms-key-id` reached only the chunked upload path. Direct uploads,
+`--transporter none` and every resumed upload were stored with the bucket's default
+encryption while the manifest said KMS. Those objects keep that encryption. Check
+with `aws s3api head-object` (`ServerSideEncryption`, `SSEKMSKeyId`), and copy them
+in place with `--sse aws:kms --sse-kms-key-id KEY` to re-encrypt. Before v0.44.0,
+manifest objects themselves weren't stored under the key either.
+:::
 
 ## Envelope-encrypt the manifest
 
-The [manifest](/intro/concepts) is the index of what's in your upload — file
-names, sizes, layout. With `--kms-key-id` it is stored with SSE-KMS under the
-same key as the data, so reading it needs `kms:Decrypt` on that key. You can
-add a second layer that encrypts the manifest's contents with a KMS-derived data
-key (envelope encryption) so it's unreadable without an explicit decrypt:
+The [manifest](/intro/concepts#manifest) is the index of what's in your upload —
+file paths, sizes, layout. With `--kms-key-id` it is stored with SSE-KMS under the
+same key as the data. You can add a second layer that encrypts the manifest's
+contents with a KMS-derived data key (envelope encryption), so it's unreadable
+without an explicit decrypt:
 
 ```bash
 cargoship upload ./my-data s3://my-bucket/archives/ \
@@ -39,12 +59,15 @@ cargoship upload ./my-data s3://my-bucket/archives/ \
 
 ::: warning `--encrypt-manifest` requires `--kms-key-id`
 Manifest envelope encryption is built on the same KMS key, so you must supply
-`--kms-key-id`. Without it, `--encrypt-manifest` has nothing to derive a data key
-from.
+`--kms-key-id`. Asking for it without a usable key fails the upload; it never
+falls back to a plaintext manifest.
 :::
 
 Use this when even file *names and structure* are sensitive (e.g. clinical or
-proprietary datasets), not just file contents.
+proprietary datasets), not just file contents. The final manifest is stored as
+`manifest.encrypted.json.gz`, and the partial manifest of a running upload as
+`manifest.partial.encrypted.json.gz`. An encrypted manifest is also authenticated:
+`info` and `verify` report it as `encrypted (KMS envelope, authenticated)`.
 
 With `--encrypt-manifest`, every file is packed into chunks, including small
 uploads that would otherwise take the direct-upload fast path. That path stores
@@ -53,16 +76,46 @@ bucket would see the names. Chunk keys (`uploads/<id>/shard-N/chunk-M.tar.zst`)
 name no file. `--direct-upload` and `--force-direct-upload` are refused with
 `--encrypt-manifest`. Objects written before v0.44.0 by a small encrypted upload
 still have path-named keys; to hide those names, re-upload the data and delete
-the old upload.
+the old upload. Before v0.43.0, an encrypted upload could also leave a plaintext
+`manifest.partial.json.gz` behind, or a plaintext final manifest after a resume;
+delete any you find.
+
+## Resume, sync and fleet agents
+
+- **Resume** uses the key and `--encrypt-manifest` setting the upload started with.
+  A different `--kms-key-id` is refused.
+- **`sync`** takes `--kms-key-id` and `--encrypt-manifest` too. The next sync
+  decrypts the previous manifest to compute its delta, so it needs `kms:Decrypt`.
+  Once a dataset is encrypted, a sync without the same options is refused rather
+  than writing its next version under weaker encryption; `--force` starts a new full
+  version instead.
+- **`ghostship run`** takes `--kms-key-id` and `--encrypt-manifest`, or
+  `s3_config.kms_key_id` and `encrypt_manifest: true` in its fleet config. A signed
+  config that drops either is refused unless it sets `allow_scope_expansion: true`.
+  Writers provisioned before v0.46.0 need their IAM policy regenerated
+  (`cargoship ghostship iam-policy --kms-key-arn …`) before they can use a key.
+
+## Losing the key
+
+Every object stored under `--kms-key-id`, and every `--encrypt-manifest` manifest,
+is unreadable without that key. If the key is disabled, deleted (KMS deletes a key
+only after a waiting period of 7 to 30 days), or its policy stops granting you
+`kms:Decrypt`, the data can't be restored. Protect the key with the same care as
+the data, and keep restore roles' `kms:Decrypt` grants in place.
 
 ## GPG key pairs
 
-For encryption that doesn't depend on AWS KMS — portable archives, offline
-recipients, or an existing GPG workflow — CargoShip can generate key pairs:
+`cargoship create keys` generates an OpenPGP key pair:
 
 ```bash
 cargoship create keys --name "Data Archive" --email archive@example.com
 ```
+
+**No CargoShip command encrypts archives with these keys.** `upload`, `sync` and
+`ghostship run` have no recipient or public-key option. Use the key pair with your
+own OpenPGP tools if you need it; for encrypting CargoShip archives, use KMS as
+described above. (The legacy suitcase format, removed in v0.6.0, could encrypt to a
+GPG key.)
 
 | Flag | Meaning | Default |
 |------|---------|---------|
@@ -71,11 +124,7 @@ cargoship create keys --name "Data Archive" --email archive@example.com
 | `--name` | Name attached to the key | — |
 | `--email` | Email attached to the key | — |
 | `--no-passphrase` | Generate an **unencrypted** private key | `false` |
-| `-d, --destination` | Directory to write the key files (inherited) | current directory |
-
-This writes a private/public key pair you can use to encrypt archives for a
-specific recipient, independent of any cloud KMS. `x25519` produces smaller,
-modern keys; `rsa` at 4096 bits maximizes compatibility.
+| `-d, --destination` | Directory to write the key files | current directory |
 
 ### Passphrase protection
 
@@ -92,8 +141,8 @@ history, in `ps` output, and in CI logs that echo command lines.
 
 ::: warning `--no-passphrase` writes plaintext key material
 `--no-passphrase` generates an unencrypted private key. Anyone who can read the
-file can decrypt every archive it protects. Use it only where the file itself is
-already protected by something else, and never on a shared filesystem.
+file can decrypt whatever was encrypted to it. Use it only where the file itself
+is already protected by something else, and never on a shared filesystem.
 :::
 
 Existing `private.key` / `public.key` files are never overwritten — the command
@@ -111,22 +160,10 @@ location you chose. Two consequences worth being blunt about:
   have been readable by others, and may also have been deleted from under you by
   a cleanup job.
 
-No upgrade can fix a file already on disk. Rotation is a manual step.
-
-#### What rotation does and does not achieve
-
-Archives are encrypted to the **public** key; the private key only decrypts. So:
-
-| | Effect of rotating |
-|---|---|
-| Archives you upload *after* rotating | Protected by the new key. |
-| Archives already uploaded with the old key | **Still decryptable with the old private key.** A new key cannot retroactively protect them. |
-
-If an old private key may have been exposed, treat every archive encrypted to it
-as exposed too. Rotating limits future damage; it does not undo past exposure.
-To actually protect that existing data, re-encrypt it to the new key (download,
-then re-upload with the new `--public-key`) and delete the old objects — or, if
-the data is still sensitive enough to warrant it, treat it as disclosed.
+No upgrade can fix a file already on disk. Rotation is a manual step. Treat
+anything encrypted to an old public key (by your own tools, or by a pre-v0.6.0
+suitcase archive) as exposed if the private key may have been read: rotating limits
+future damage, but can't undo past exposure.
 
 #### Steps
 
@@ -163,10 +200,9 @@ the data is still sensitive enough to warrant it, treat it as disclosed.
    command above, can answer this.
    :::
 
-4. **Distribute the new public key** to whoever uploads on your behalf, and
-   update any `--public-key` arguments.
+4. **Distribute the new public key** to whoever encrypts data for you.
 
-5. **Re-encrypt anything that still matters**, per the table above.
+5. **Re-encrypt anything that still matters** to the new key.
 
 6. **Destroy the old private keys** once you are certain nothing you still need
    is encrypted only to them. On macOS and Linux:
@@ -180,34 +216,21 @@ the data is still sensitive enough to warrant it, treat it as disclosed.
    physical media destruction rather than `rm`.
 
 ::: tip Verify before you delete
-Do step 6 last. If an archive you still need is encrypted only to the old key,
-destroying that key destroys your access to the archive.
+Do step 6 last. If something you still need is encrypted only to the old key,
+destroying that key destroys your access to it.
 :::
-
-## KMS or GPG?
-
-| | SSE-KMS | GPG |
-|---|---------|-----|
-| Key management | AWS KMS, IAM-governed | You manage the key files |
-| Best for | AWS-native workflows, audited access | Portable / offline / cross-provider |
-| Manifest layer | `--encrypt-manifest` | via recipient key |
-| Setup | A KMS key + IAM | `cargoship create keys` |
-
-Most AWS users want SSE-KMS. Reach for GPG when the archive must be decryptable
-outside AWS or by a specific keyholder.
 
 ## Best practices
 
 ::: tip
 - **Use SSE-KMS with a dedicated key** for sensitive data — access is auditable
   and revocable through IAM/KMS.
+- **Set `storage.kms_key_id` and `security.require_encryption: true`** in the
+  config file so no upload or sync goes out unencrypted by mistake.
 - **Add `--encrypt-manifest`** when file names or directory structure are
   themselves sensitive, not just contents.
-- **Grant `kms:Decrypt` narrowly** — only the roles that must restore the data.
-- **Prefer `x25519`** for new GPG keys; use `rsa 4096` only when a recipient needs
-  broad compatibility.
-- **Store private keys in a secrets manager**, never alongside the archive or in
-  version control.
+- **Grant `kms:Decrypt` narrowly** — only the roles that must restore the data —
+  and never schedule the key for deletion while data depends on it.
 :::
 
 ## See also

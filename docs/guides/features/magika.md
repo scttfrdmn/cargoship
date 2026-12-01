@@ -4,7 +4,7 @@ Magika is Google's deep-learning file-type detector. When enabled, CargoShip run
 it during the scan stage to identify content by what a file actually *is* rather
 than by its extension — so it recognizes source code in a `.bin`, a misnamed file
 with no extension, and 200+ content types that extension matching misses. Better
-detection means CargoShip picks a smarter compression level per file.
+detection means CargoShip picks a better compression level for each chunk.
 
 Magika is **opt-in** and disabled by default. It requires the Magika CLI on your
 PATH:
@@ -51,20 +51,23 @@ All settings live in the [configuration schema](/reference/configuration).
 
 CargoShip batches scanned files, runs `magika --json` over each batch, and stores
 the detected content label with the file. The compression selector then maps that
-label to a content class and a compression level:
+label to a content class. A chunk's level comes from the class that holds most of
+its bytes:
 
-| Detected content | Class | Compression |
+| Detected content | Class | zstd level |
 |------------------|-------|-------------|
-| `python`, `go`, `javascript`, `json`, `yaml`, `sql`, ... | Code | Highest (already-text data compresses well) |
-| `txt`, `markdown`, `csv`, `log`, `toml`, ... | Text | High |
-| `pdf`, `docx`, `xlsx`, `epub`, ... | Document | Moderate |
-| `jpeg`, `png`, `webp`, `heic`, ... | Image | Minimal (already compressed) |
-| `mp4`, `mp3`, and other media / archives | Media / Archive | Skipped (already compressed) |
+| `python`, `go`, `javascript`, `json`, `yaml`, `sql`, ... | Code | 9 |
+| `txt`, `markdown`, `csv`, `log`, `toml`, ... | Text | 6 |
+| `pdf`, `docx`, `xlsx`, `epub`, ... | Document | 6 |
+| `jpeg`, `png`, `webp`, `heic`, ... | Image | 1 |
+| `mp4`, `mp3`, and other media / archives | Media / Archive | 1 |
 
 Detection identifies content that extensions miss — code inside a `.bin`, or a
-file with no extension at all — so CargoShip spends CPU only where compression
-actually helps. See [Compression](/reference/format/compression) for the full
-class-to-level mapping.
+file with no extension at all — so the level fits what the chunk actually holds.
+Magika doesn't change the separate decision to store a chunk as plain `.tar`
+because most of its files are already compressed: that one goes by file
+extension. See [Compression](/guides/features/compression) for both steps.
+
 
 ::: info Graceful fallback
 Magika never blocks an upload. If the binary is missing, fails, or times out,
