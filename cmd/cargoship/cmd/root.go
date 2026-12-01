@@ -118,6 +118,7 @@ func NewRootCmdWithVersion(lo io.Writer, versionInfo string) *cobra.Command {
 
 	// cmd.SetContext(context.WithValue(context.Background(), inventory.LogWriterKey, lo))
 	cmd.SetOut(lo)
+	flagNoticesToStderr(cmd) // #1341
 
 	// Mark flag-parse failures as usage errors so main can exit 2 rather than
 	// lumping them in with runtime failures.
@@ -132,6 +133,28 @@ func init() {
 	// Here you will define your flags and configuration settings.
 	// Cobra supports persistent flags, which, if defined here,
 	// will be global for your application.
+}
+
+// flagNoticesToStderr points the flag set of c and every command under it at
+// that command's error output, so pflag's notices ("Flag --x has been
+// deprecated") go to stderr (#1341). cobra collects them in a buffer and prints
+// it with c.Print, which writes to the root's output, stdout: `upload --json
+// --interactive` printed the notice ahead of its JSON object, and a script's
+// parse of stdout failed.
+func flagNoticesToStderr(c *cobra.Command) {
+	c.Flags().SetOutput(errOutput{c})
+	for _, sub := range c.Commands() {
+		flagNoticesToStderr(sub)
+	}
+}
+
+// errOutput writes to its command's error output, looked up on each write so a
+// later SetErr is honoured.
+type errOutput struct{ c *cobra.Command }
+
+// Write writes p to the command's error output.
+func (w errOutput) Write(p []byte) (int, error) {
+	return w.c.ErrOrStderr().Write(p)
 }
 
 // initConfig reads in the config file, if there is one.

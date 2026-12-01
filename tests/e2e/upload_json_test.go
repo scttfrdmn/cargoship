@@ -119,6 +119,26 @@ func TestUploadJSON_ResultOnStdout(t *testing.T) {
 		}
 	})
 
+	t.Run("deprecated flag", func(t *testing.T) {
+		// #1341: cobra printed "Flag --interactive has been deprecated" on stdout,
+		// ahead of the JSON object, so a script's parse of stdout failed.
+		stdout, stderr, err := runStdoutStderr(t, "upload", src, "s3://"+bucket+"/deprecated", "--region", "us-east-1",
+			"--json", "--interactive")
+		if err != nil {
+			t.Fatalf("upload --json --interactive: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+		}
+		var r uploadJSON
+		if derr := json.Unmarshal([]byte(stdout), &r); derr != nil {
+			t.Fatalf("stdout is not one JSON object (%v)\nstdout:\n%s\nstderr:\n%s", derr, stdout, stderr)
+		}
+		if r.UploadID == "" || r.Files != 2 {
+			t.Errorf("upload_id=%q files=%d, want an upload of 2 files", r.UploadID, r.Files)
+		}
+		if !strings.Contains(stderr, "Flag --interactive has been deprecated") {
+			t.Errorf("the deprecation notice is not on stderr:\n%s", stderr)
+		}
+	})
+
 	t.Run("chunked", func(t *testing.T) {
 		r := runJSON(t, true, "upload", src, "s3://"+bucket+"/chunked", "--region", "us-east-1", "--direct-upload=false", "--json")
 		if r.Direct || r.Chunks < 1 || r.Files != 2 {

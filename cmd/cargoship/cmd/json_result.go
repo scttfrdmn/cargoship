@@ -128,12 +128,18 @@ func finalManifestKey(prefix, uploadID string, encrypted bool) string {
 func runWithJSONResult(cmd *cobra.Command, result *uploadResult, run func() error) error {
 	setupLogging(cmd.ErrOrStderr())
 	stdout := cmd.OutOrStdout()
-	realStdout := os.Stdout
-	os.Stdout = os.Stderr
-	cmd.SetOut(cmd.ErrOrStderr())
-	err := run()
-	cmd.SetOut(stdout)
-	os.Stdout = realStdout
+	err := func() error {
+		realStdout := os.Stdout
+		os.Stdout = os.Stderr
+		cmd.SetOut(cmd.ErrOrStderr())
+		// #1341: restored by defer, so a panic in run can't leave the process's
+		// stdout pointing at stderr.
+		defer func() {
+			cmd.SetOut(stdout)
+			os.Stdout = realStdout
+		}()
+		return run()
+	}()
 
 	if err != nil {
 		writeJSONError(stdout, err, result.UploadID)
