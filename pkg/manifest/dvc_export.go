@@ -58,11 +58,6 @@ type DVCMeta struct {
 
 // DVCGenerateOptions configures .dvc file generation.
 type DVCGenerateOptions struct {
-	// CacheDir is the local DVC cache directory (e.g., ".dvc/cache").
-	// When non-empty it is recorded in the manifest's DVCCompatibility block.
-	// It does not affect the generated .dvc files.
-	CacheDir string
-
 	// Overwrite replaces an existing .dvc file. By default it is kept, since it
 	// may be a git-tracked file carrying fields CargoShip doesn't write
 	// (remote:, deps) (#916).
@@ -85,7 +80,10 @@ type DVCGenerateOptions struct {
 // without a hash are silently skipped because dvc status requires the md5
 // field to function.
 //
-// The function returns the number of .dvc files written.
+// The function returns the number of .dvc files written. It does not modify m.
+// It used to set m.DVCCompatibility (files generated, the DVC cache directory),
+// but neither caller writes the manifest back afterwards, so that record was
+// never stored (#1188).
 func (m *Manifest) GenerateDVCFiles(outputDir string, opts *DVCGenerateOptions) (int, error) {
 	if opts == nil {
 		opts = &DVCGenerateOptions{}
@@ -121,16 +119,6 @@ func (m *Manifest) GenerateDVCFiles(outputDir string, opts *DVCGenerateOptions) 
 		}
 		written += n
 	}
-
-	// Record that .dvc files were generated in the manifest's compatibility block.
-	if m.DVCCompatibility == nil {
-		m.DVCCompatibility = &DVCCompatibility{}
-	}
-	m.DVCCompatibility.DVCFilesGenerated = true
-	if opts.CacheDir != "" {
-		m.DVCCompatibility.CacheDir = opts.CacheDir
-	}
-
 	return written, nil
 }
 

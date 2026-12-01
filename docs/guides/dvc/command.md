@@ -58,9 +58,9 @@ Downloads the manifest and writes one `.dvc` sidecar per file, at the file's
 path relative to the upload's source. Each records the file's MD5 (the hash DVC
 compares), its size, and the CargoShip object that holds it. The output
 directory can be given as the second argument or with `--output-dir` (default
-`dvc-files`). `--cache-dir` (default `.dvc/cache`) does not change the sidecars.
-`cargoship upload --generate-dvc-files` writes the same sidecars straight after
-an upload.
+`dvc-files`). `cargoship upload --generate-dvc-files` writes the same sidecars
+straight after an upload. The `--cache-dir` and `--dvc-cache-dir` flags those
+two commands used to list are deprecated: they never had an effect.
 
 CargoShip takes each file's MD5 as it uploads it, in the same pass that takes
 its SHA-256, whenever per-file checksums are on (the default). A file with no

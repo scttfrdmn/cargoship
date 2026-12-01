@@ -167,7 +167,7 @@ func TestDVCExport_GeneratesFiles(t *testing.T) {
 	dir := t.TempDir()
 	m := buildDVCManifest()
 
-	n, err := m.GenerateDVCFiles(dir, &manifest.DVCGenerateOptions{CacheDir: ".dvc/cache"})
+	n, err := m.GenerateDVCFiles(dir, nil)
 	if err != nil {
 		t.Fatalf("GenerateDVCFiles: %v", err)
 	}
