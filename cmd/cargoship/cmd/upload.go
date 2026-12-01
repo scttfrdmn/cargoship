@@ -192,9 +192,12 @@ Examples:
 
 			// #1044: --tag labels the cost record --project writes, and nothing
 			// else; without --project it was accepted and silently dropped. It
-			// warns rather than refuses because the DVC remote (dvc-cargoship)
-			// passes its dvc_cache/dvc_operation tags on every push, with or
-			// without a project, and refusing would break those pushes.
+			// warns rather than refuses (#1191): the tags are only a label, so
+			// the upload still stores everything it was asked to, and refusing
+			// would fail that upload over a label. dvc-cargoship passes --tag
+			// only with a project since #1181, but it is installed from a
+			// checkout, so an older copy that tags every push can outlive a CLI
+			// upgrade.
 			if len(uploadTags) > 0 && dvcProject == "" {
 				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "⚠️  --tag has no effect without --project: tags label the project's cost "+
 					"record, and are not stored in the manifest or on the objects")
