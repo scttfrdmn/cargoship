@@ -82,3 +82,38 @@ func TestMagikaDetector_BatchSize(t *testing.T) {
 		})
 	}
 }
+
+// TestMagikaDetector_BatchErrors: a Magika run that fails, prints something
+// that isn't JSON, or outlasts its timeout fails the whole call, as the single
+// run did before batching (#1322).
+func TestMagikaDetector_BatchErrors(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake magika is a shell script")
+	}
+	dir := t.TempDir()
+	var paths []string
+	for _, name := range []string{"a", "b"} {
+		p := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(p, []byte("cargoship-test "+name), 0o600))
+		paths = append(paths, p)
+	}
+
+	for _, tc := range []struct {
+		name, script, timeout, want string
+	}{
+		{"a failed run", "#!/bin/sh\nexit 3\n", "30s", "magika execution failed"},
+		{"output that isn't JSON", "#!/bin/sh\necho not-json\n", "30s", "failed to parse magika output"},
+		{"a run past its timeout", "#!/bin/sh\nexec sleep 5\n", "50ms", "timed out after 50ms"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := filepath.Join(t.TempDir(), "magika")
+			require.NoError(t, os.WriteFile(bin, []byte(tc.script), 0o755)) //nolint:gosec // an executable test fixture
+			d, err := NewMagikaDetector(config.MagikaConfig{Enabled: true, BinaryPath: bin, BatchSize: 1, Timeout: tc.timeout})
+			require.NoError(t, err)
+
+			results, err := d.DetectBatch(context.Background(), paths)
+			require.ErrorContains(t, err, tc.want)
+			assert.Empty(t, results)
+		})
+	}
+}
