@@ -102,7 +102,8 @@ cargoship resume clean --completed
 
 ```bash
 cargoship budget set genomics-2026 --cost 1000 --volume 500   # USD / GB; 0 = unlimited
-cargoship budget status
+cargoship budget status genomics-2026
+cargoship budget status --global                              # the org-wide ceiling
 cargoship cost projects
 cargoship cost forecast --model ensemble
 cargoship analyze s3://my-bucket

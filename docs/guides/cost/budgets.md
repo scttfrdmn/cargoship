@@ -115,12 +115,21 @@ cargoship budget set <project-id> [flags]
 cargoship budget set clinical-2026 --cost 25000 --volume 15000 \
   --cost-alert 0.90 --volume-alert 0.85
 
-# Raise a budget when more funds are approved
-cargoship budget set clinical-2026 --cost 30000
+# Raise a budget when more funds are approved: repeat every limit (see below)
+cargoship budget set clinical-2026 --cost 30000 --volume 15000 \
+  --cost-alert 0.90 --volume-alert 0.85
 
 # Remove all limits (make unlimited)
 cargoship budget set clinical-2026 --cost 0 --volume 0
 ```
+
+::: warning `budget set` replaces the whole budget
+Each `budget set` writes every limit, and a flag you leave out takes its default:
+no volume quota (`0`, unlimited), no cost budget, and alerts at `0.8` and `0.75`.
+So `budget set clinical-2026 --cost 30000` on its own raises the cost budget **and
+removes the 15000 GB volume quota** (#1307). Pass every limit each time, and check
+the result with `cargoship budget status clinical-2026`.
+:::
 
 Alert thresholds decide *when you're warned*, not when uploads are blocked —
 blocking always happens at 100% of the limit. Lower thresholds for high-risk

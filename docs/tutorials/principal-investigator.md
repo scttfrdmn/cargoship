@@ -89,6 +89,7 @@ spend tied to the award. Generate a compliance report:
 
 ```bash
 cargoship cost report \
+  --budget nsf-grant \
   --grant NSF-DBI-2024-12345 \
   --agency NSF \
   --format compliance \
@@ -96,6 +97,7 @@ cargoship cost report \
   --output nsf-dbi-renewal-2026.txt
 ```
 
+- `--budget` names the project the report covers; a compliance report needs it.
 - `--grant` stamps the award/grant number onto the report.
 - `--agency` selects the funding-agency format (`NSF` or `NIH`).
 - `--format compliance` switches on compliance mode; add `--text` for a
@@ -113,8 +115,10 @@ supports that decision is what you've already seen:
 
 1. `cargoship cost projects` shows which grants are under- and over-spending.
 2. `cargoship cost forecast <id>` confirms the trend is real, not a one-off spike.
-3. Adjust the ceilings with `cargoship budget set <id> --cost <new>` on the
-   affected projects.
+3. Adjust the ceilings with `cargoship budget set` on the affected projects.
+   Pass every limit each time (`--cost`, `--volume` and both alert thresholds):
+   a limit you leave out goes back to its default, so `--cost` alone removes the
+   volume quota ([#1307](https://github.com/scttfrdmn/cargoship/issues/1307)).
 
 ## Recap
 

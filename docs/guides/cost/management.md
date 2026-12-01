@@ -5,7 +5,11 @@ cost and helps you understand where the money goes. Each record is CargoShip's
 estimate at list prices, made when an upload or sync completes, not a figure from
 your AWS bill. Everything is organized around **projects**: an upload's cost is
 recorded under the [project](/intro/concepts#project) you pass with `--project`,
-and costs roll up per project. An `upload` without `--project` records nothing.
+and costs roll up per project. An `upload` without `--project` records nothing
+until a budget store exists (after the first `budget set`). From then on it is
+recorded with no project, and counts toward the
+[global ceiling](/guides/cost/budgets#projects-vs-global-budgets) but toward no
+project's budget.
 
 The `cargoship cost` command tree covers reporting, forecasting, and burn-rate
 analysis. For the exhaustive flag list, see the

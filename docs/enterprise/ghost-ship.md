@@ -138,7 +138,25 @@ files are not merely skipped — they stop being reported as new work on every c
 pruned rather than walked, so a large excluded tree costs nothing per cycle.
 
 Changing `exclude_patterns` for a path that is already backed up stops those files
-being uploaded; with `track_deletes` on, the next cycle records them as deleted.
+being uploaded. If the agent runs with `ghostship run --track-deletes`, the next
+cycle also records them as deleted. Delete tracking is a flag of `ghostship run`,
+not a config key, and the `compose.yaml` that `init` writes doesn't pass it: add
+`- --track-deletes` to the service's `command:` list to turn it on.
+
+A `track_deletes:` key in a fleet config is one that nothing reads, and since
+v0.47.0 such keys are reported rather than silently dropped (#1306):
+
+- `ghostship validate-config` prints a `WARNING:` naming each one by its YAML path
+  and line, with a "did you mean" hint when it looks like a misspelling, such as
+  `exclude_pattern` for `exclude_patterns`. With `--strict` it fails (exit `1`).
+- `ghostship sign-config` refuses a config with any unknown key (exit `1`), and
+  writes no `.sig`.
+- `ghostship run` warns about each one. With `ghostship run --strict` it refuses
+  the config instead, and a refused pulled config falls back to the last-good one.
+- A config signed before v0.47.0 that has unknown keys still verifies and runs,
+  with a warning, until you fix it and re-sign.
+
+See also [Signed config over S3](#signed-config-over-s3-pull-mode) below.
 
 ## Provisioning a writer (`init`)
 

@@ -72,10 +72,11 @@ restore again later. See
   [Verifying uploads](/guides/verifying).
 - Commands that print their own diagnostics (again, `verify`) report failure
   through the exit code without an extra error line. The code is still `1`.
-- **The error line, log lines and warnings go to stderr** (since v0.47.0).
-  stdout carries help, shell completions and each command's results, so with
-  `--json` (or `--format json`) stdout is the JSON document alone, and
-  `2>/dev/null` hides the diagnostics.
+- **The error line and log lines go to stderr** (since v0.47.0), so
+  `2>/dev/null` hides them. With `--json` (or `--format json`), stdout is the
+  JSON document alone: progress and notices go to stderr too. Without it, a
+  command's own progress lines and most of its `⚠️` notices still print to
+  stdout, beside its results.
 - **Partial failures exit `1`** (since v0.46.0): `delete` and `scuttle` when S3
   refused any key, `fleet monitor --once` when a writer is stale or an alert
   fails, `migrate` when it kept the original instead of deleting it, and

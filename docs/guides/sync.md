@@ -181,14 +181,21 @@ cargoship sync ./my-data s3://my-bucket/backups/ \
 - `--shard-strategy` — `round-robin` (default), `hash`, `size`, `type`,
   `directory`. See [Sharding](/guides/features/sharding).
 - `--compression-level` — Zstandard 1–22. Passing it **overrides** content-aware
-  per-chunk selection and pins every chunk to that level; omit it to keep
-  automatic selection. See [Compression](/guides/features/compression).
+  per-chunk selection and pins every chunk to that level; omit it (or pass `0`,
+  the default) to keep automatic selection. See [Compression](/guides/features/compression).
 - `--storage-class` — `STANDARD` (default), `GLACIER_IR`, `DEEP_ARCHIVE`, etc.
   See [Lifecycle & storage classes](/guides/cost/lifecycle).
 - `--tag-chunks` — tag data objects so [lifecycle templates](/guides/cost/lifecycle)
   can tier them (needs `s3:PutObjectTagging`).
+- `--no-file-checksums` — skip the per-file SHA-256 and MD5. Faster, but
+  `verify --deep` can't confirm each file of that version, and `restore --hash`
+  and the DVC commands can't use it. Chunk checksums are still recorded. See
+  [Integrity checksums](/guides/uploading#integrity-checksums).
+- `--json` — print one JSON result object on stdout when the run ends; see
+  [JSON output](#json-output).
 - `-q`/`--quiet` — minimal output for cron and scripts.
-- `-r`/`--region` — AWS region (default: `AWS_REGION` or the profile, else the bucket's region).
+- `-r`/`--region` — AWS region (default: `AWS_REGION` or the profile, else the
+  config file's `aws.region`, else the bucket's region).
 
 `sync` has no `--auto-tier`, `--enable-dedup`, `--tag`, `--resume`, `--git-metadata`
 or DVC flags, and doesn't auto-select the shard count.
@@ -205,6 +212,50 @@ applies with or without `--project`. `--ignore-budget` skips the check.
 A sync that fails exits non-zero and writes no new version: the latest version is
 still the last good one. There is nothing to resume. Run `sync` again and it
 compares against the last good version, so it uploads whatever is still missing.
+
+## JSON output
+
+`--json` prints one JSON object on stdout when the sync ends, and sends
+everything else (progress, notices, log lines) to stderr. It has `upload`'s
+fields plus the dataset's `dataset_id` and `version`:
+
+```bash
+cargoship sync ./my-data s3://my-bucket/backups/ --json
+```
+
+```json
+{
+  "upload_id": "20261201-50eeb87a",
+  "bucket": "my-bucket",
+  "prefix": "backups",
+  "manifest_key": "backups/uploads/20261201-50eeb87a/manifest.json.gz",
+  "files": 1,
+  "bytes": 4,
+  "chunks": 0,
+  "direct": true,
+  "storage_class": "STANDARD",
+  "skipped": {
+    "symlinks": 0,
+    "special": 0
+  },
+  "dataset_id": "20261201-e0cd34f0",
+  "version": 2,
+  "previous_upload_id": "20261201-e0cd34f0"
+}
+```
+
+- `files` and `bytes` are this version's new and changed files, not the whole
+  dataset.
+- With nothing to upload, `upload_id` is empty, `"unchanged": true` is set, and
+  `dataset_id` and `version` name the current version.
+- `--dry-run` sets `"dry_run": true`, with `files` and `bytes` the changes it
+  would upload.
+- `--track-deletes` adds `deleted`, the deletions this version records.
+- A failure prints `{"error": …, "exit_code": …}` instead, with the same exit code
+  as without `--json`.
+
+The [`--json` result](/reference/commands/upload#the-json-result-upload-sync)
+reference lists every field.
 
 ## Encryption
 
