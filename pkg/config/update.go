@@ -13,9 +13,7 @@ import (
 )
 
 // ReadConfigFile returns the defaults overlaid with the settings in the YAML file
-// at path. Unlike Manager.LoadConfig it reads only the file: environment
-// overrides are not folded in, so a caller that writes the result back (setup)
-// can't persist a value that came from the environment.
+// at path. Unlike Manager.LoadConfig it doesn't validate the result.
 func ReadConfigFile(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {

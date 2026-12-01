@@ -62,10 +62,6 @@ history.
 
 ### Removed variables
 
-`CARGOSHIP_COMPRESSION_HISTORY` fed the staging transporter's compression
-predictor. Since v0.45.0 `--transporter staging` is an alias of `basic`, so the
-variable has no effect.
-
 The `CARGOSHIP_AGENT_*`, `CARGOSHIP_WATCH_PATHS`, `CARGOSHIP_DESTINATION`,
 `CARGOSHIP_CONTROLLER_URL`, `CARGOSHIP_TLS_INSECURE` and `CARGOSHIP_AGENT_MODE`
 variables were read only by the `cargoship-launch` agent and controller, which
