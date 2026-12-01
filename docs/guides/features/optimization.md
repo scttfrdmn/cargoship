@@ -181,7 +181,6 @@ levers above.
   bandwidth.
 - **Leave shard count on auto** unless a benchmark says otherwise.
 - **Let CargoShip pack many small files**; don't force direct upload for them.
-
 - **`--memory-limit`** is for tight hosts — it trades speed
   for safety, so only use it when memory is the constraint.
 - **Change one variable at a time** and time each run; keep the settings that

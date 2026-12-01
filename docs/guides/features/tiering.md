@@ -68,7 +68,6 @@ quiet scripted upload can write DEEP_ARCHIVE objects without asking; set
   restore times.
 - **DEEP_ARCHIVE** — 180-day minimum storage, higher per-GB retrieval, a restore
   of up to about 12 hours (standard) or 48 hours (bulk).
-
 - **Early deletion penalties** apply if an object is removed before its minimum
   duration.
 

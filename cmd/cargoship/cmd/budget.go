@@ -399,10 +399,37 @@ func runGlobalBudgetStatus(ctx context.Context, jsonOutput bool) error {
 		fmt.Printf("  Current Spending:  $%.2f\n", status.CurrentSpend)
 		fmt.Printf("  Remaining:         $%.2f\n", status.BudgetRemaining)
 		fmt.Printf("  Usage:             %.1f%%\n", status.BudgetUsed*100)
+		fmt.Println("  Status:            " + ceilingStatus(status.OverBudget, status.AlertTriggered, "OVER BUDGET"))
 	} else {
 		fmt.Println("  No global cost budget set (unlimited)")
 	}
+
+	// #1211: the volume ceiling, which the gate enforces and the JSON reports
+	// (#1079), was missing from the text.
+	fmt.Println()
+	fmt.Println("=== Volume Ceiling ===")
+	if status.MaxVolumeGB > 0 {
+		fmt.Printf("  Maximum Volume:    %.2f GB\n", status.MaxVolumeGB)
+		fmt.Printf("  Current Volume:    %.2f GB\n", status.CurrentVolumeGB)
+		fmt.Printf("  Remaining:         %.2f GB\n", status.VolumeRemaining)
+		fmt.Printf("  Usage:             %.1f%%\n", status.VolumeUsed*100)
+		fmt.Println("  Status:            " + ceilingStatus(status.OverVolume, status.VolumeAlertTriggered, "OVER CEILING"))
+	} else {
+		fmt.Println("  No global volume ceiling set (unlimited)")
+	}
 	return nil
+}
+
+// ceilingStatus is the Status line of a global ceiling section.
+func ceilingStatus(over, alert bool, overLabel string) string {
+	switch {
+	case over:
+		return "⚠️  " + overLabel
+	case alert:
+		return "⚠️  ALERT TRIGGERED"
+	default:
+		return "✅ OK"
+	}
 }
 
 func runBudgetList(ctx context.Context, jsonOutput bool) error {

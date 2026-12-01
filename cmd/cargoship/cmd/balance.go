@@ -113,12 +113,10 @@ func runBalance(cmd *cobra.Command, args []string) error {
 
 	fmt.Printf("✓ Manifest loaded: %d files across %d shards\n\n", m.TotalFiles, m.ShardCount)
 
-	// #1023: rebalancing reads, writes and deletes chunks, and rewrites the
-	// manifest, at the prefix the manifest records. For an upload copied or
-	// moved here that is the original's, which --execute would modify.
-	if balanceExecute && strings.Trim(m.Prefix, "/") != strings.Trim(prefix, "/") {
-		return fmt.Errorf("refusing to rebalance %s: its manifest records prefix %q but was read from %q (a copied or moved upload), "+
-			"and rebalancing would modify the upload under %q", uploadID, m.Prefix, prefix, m.Prefix)
+	if balanceExecute {
+		if err := refuseRelocatedRebalance(m, bucket, prefix); err != nil {
+			return err
+		}
 	}
 
 	// If execute or dry-run, perform rebalancing
@@ -142,6 +140,26 @@ func runBalance(cmd *cobra.Command, args []string) error {
 	default:
 		return fmt.Errorf("unsupported format: %s", balanceFormat)
 	}
+}
+
+// refuseRelocatedRebalance returns an error when the manifest of uploadID was
+// read from somewhere other than the bucket and prefix it records: an upload
+// copied or moved there. Rebalancing resolves chunks at the recorded prefix and
+// stores the updated manifest at the recorded bucket and prefix, so --execute
+// of a copy would rewrite the original's manifest (#1023 for the prefix, #1209
+// for the bucket) while moving and deleting chunks where it was read.
+func refuseRelocatedRebalance(m *manifest.Manifest, bucket, prefix string) error {
+	recordedBucket := m.Bucket
+	if recordedBucket == "" {
+		recordedBucket = bucket
+	}
+	samePrefix := strings.Trim(m.Prefix, "/") == strings.Trim(prefix, "/")
+	if recordedBucket == bucket && samePrefix {
+		return nil
+	}
+	return fmt.Errorf("refusing to rebalance %s: its manifest records s3://%s/%s but was read from s3://%s/%s "+
+		"(a copied or moved upload), and rebalancing would modify the upload at s3://%s/%s",
+		m.UploadID, recordedBucket, m.Prefix, bucket, prefix, recordedBucket, m.Prefix)
 }
 
 // runRebalancing performs the rebalancing operation
@@ -211,15 +229,11 @@ func runRebalancing(ctx context.Context, m *manifest.Manifest, s3Client *s3.Clie
 	// #1171: a pre-#1012 archive also has the old manifest at the legacy
 	// "p//uploads/<id>/" key, which names the chunks deleted below. Remove it
 	// first; if that fails, keep the chunks so the old manifest stays valid.
-	// UploadToS3 wrote to the bucket the manifest records; clean up only when
-	// that is the bucket it was read from.
-	var legacy []string
-	var lerr error
-	if m.Bucket == "" || m.Bucket == bucket {
-		current := manifest.UploadKey(m.Prefix, m.UploadID, manifest.ManifestFileNameGZ)
-		legacy, lerr = pipeline.RemoveLegacyManifests(ctx, s3Client, bucket, m.Prefix, m.UploadID, current,
-			func(ctx context.Context) error { return m.UploadToS3(ctx, s3Client, true) })
-	}
+	// refuseRelocatedRebalance ensured the bucket UploadToS3 wrote to (the one
+	// the manifest records) is the one it was read from (#1209).
+	current := manifest.UploadKey(m.Prefix, m.UploadID, manifest.ManifestFileNameGZ)
+	legacy, lerr := pipeline.RemoveLegacyManifests(ctx, s3Client, bucket, m.Prefix, m.UploadID, current,
+		func(ctx context.Context) error { return m.UploadToS3(ctx, s3Client, true) })
 	for _, key := range legacy {
 		fmt.Printf("🧹 Removed the pre-#1012 manifest s3://%s/%s\n", bucket, key)
 	}

@@ -180,6 +180,34 @@ func TestGenerateDVCFiles_YAMLContainsRequiredFields(t *testing.T) {
 	assert.Contains(t, content, "upload_id: test-upload")
 }
 
+// TestGenerateDVCFiles_DVC3HashScheme pins #1189. DVC 3 reads an out without
+// `hash: md5` as a 2.x entry, whose md5 is "md5-dos2unix": taken after turning a
+// text file's CRLF into LF. ContentHash is the MD5 of the raw bytes, so for a
+// text file with CRLF line endings DVC 3 (3.67.1, the version dvc-cargoship
+// locks) computed a different hash and reported the file modified. Every out
+// must say `hash: md5`.
+func TestGenerateDVCFiles_DVC3HashScheme(t *testing.T) {
+	dir := t.TempDir()
+	m := makeTestManifest([]FileEntry{
+		{Path: "crlf.txt", Size: 20, ContentHash: "a775daabdb44c57a65eaadeef4edfe51", S3Key: "k"},
+		{Path: "sub/model.bin", Size: 7, ContentHash: "bc141bd1a40959c68fe18bb1b3896c38"},
+	})
+	n, err := m.GenerateDVCFiles(dir, nil)
+	require.NoError(t, err)
+	require.Equal(t, 2, n)
+
+	for _, name := range []string{"crlf.txt.dvc", filepath.Join("sub", "model.bin.dvc")} {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		require.NoError(t, err)
+		var f struct {
+			Outs []map[string]any `yaml:"outs"`
+		}
+		require.NoError(t, yaml.Unmarshal(data, &f), name)
+		require.Len(t, f.Outs, 1, name)
+		assert.Equal(t, "md5", f.Outs[0]["hash"], "%s: DVC 3 treats an out without hash: md5 as md5-dos2unix\n%s", name, data)
+	}
+}
+
 func TestGenerateDVCFiles_PathInDVCIsBasenameOnly(t *testing.T) {
 	dir := t.TempDir()
 	m := makeTestManifest([]FileEntry{
@@ -197,48 +225,21 @@ func TestGenerateDVCFiles_PathInDVCIsBasenameOnly(t *testing.T) {
 	assert.NotContains(t, string(data), "data/subdir")
 }
 
-// --- DVCCompatibility metadata ---
+// --- The manifest is not modified ---
 
-func TestGenerateDVCFiles_SetsCompatibilityFlag(t *testing.T) {
-	dir := t.TempDir()
-	m := makeTestManifest([]FileEntry{
-		{Path: "f.txt", Size: 1, ContentHash: "abc"},
-	})
-	assert.Nil(t, m.DVCCompatibility)
-
-	_, err := m.GenerateDVCFiles(dir, nil)
-	require.NoError(t, err)
-
-	require.NotNil(t, m.DVCCompatibility)
-	assert.True(t, m.DVCCompatibility.DVCFilesGenerated)
-}
-
-func TestGenerateDVCFiles_StoresCacheDir(t *testing.T) {
-	dir := t.TempDir()
-	m := makeTestManifest([]FileEntry{
-		{Path: "f.txt", Size: 1, ContentHash: "abc"},
-	})
-
-	opts := &DVCGenerateOptions{CacheDir: ".dvc/cache"}
-	_, err := m.GenerateDVCFiles(dir, opts)
-	require.NoError(t, err)
-
-	require.NotNil(t, m.DVCCompatibility)
-	assert.Equal(t, ".dvc/cache", m.DVCCompatibility.CacheDir)
-}
-
-func TestGenerateDVCFiles_CompatibilitySetEvenWithZeroWritten(t *testing.T) {
-	dir := t.TempDir()
-	// All entries lack ContentHash — nothing written, but flag must still be set.
-	m := makeTestManifest([]FileEntry{
-		{Path: "x.bin", Size: 5, ContentHash: ""},
-	})
-
-	n, err := m.GenerateDVCFiles(dir, nil)
-	require.NoError(t, err)
-	assert.Equal(t, 0, n)
-	require.NotNil(t, m.DVCCompatibility)
-	assert.True(t, m.DVCCompatibility.DVCFilesGenerated)
+// TestGenerateDVCFiles_LeavesManifestUnchanged pins #1188: GenerateDVCFiles
+// set DVCCompatibility on the manifest it was given, which neither caller
+// stores, so the record (and the --cache-dir it carried) never left memory.
+func TestGenerateDVCFiles_LeavesManifestUnchanged(t *testing.T) {
+	for _, files := range [][]FileEntry{
+		{{Path: "f.txt", Size: 1, ContentHash: "abc"}},
+		{{Path: "x.bin", Size: 5, ContentHash: ""}}, // nothing written
+	} {
+		m := makeTestManifest(files)
+		_, err := m.GenerateDVCFiles(t.TempDir(), nil)
+		require.NoError(t, err)
+		assert.Nil(t, m.DVCCompatibility)
+	}
 }
 
 // --- Idempotency ---

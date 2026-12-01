@@ -49,7 +49,6 @@ configuration, and remote setup.
 - Want to **version and track cache** through DVC's own `push`/`pull` commands?
   That's what the **Python plugin (path B)** is for, but see the warning above:
   today, use DVC's own `s3://` remote.
-
 - Want to **archive a dataset with CargoShip** while preserving which pipeline
   stage produced each file, then inspect or restore by stage? Use the **Go `dvc`
   command (path A)**.

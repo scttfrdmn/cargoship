@@ -62,7 +62,9 @@ Every limit that applies is checked, and an upload must fit all of them:
    volume limits are checked.
 2. **Global budget**: an org-wide ceiling on total spend and volume across all
    projects. It's checked for every upload, whether or not the project has its
-   own budget. Set it with `--global`:
+   own budget. Once a budget store exists (after the first `budget set`), every
+   completed upload and sync counts toward it, with or without `--project`. Set
+   it with `--global`:
 
 ```bash
 cargoship budget set --global --cost 10000 --volume 5000

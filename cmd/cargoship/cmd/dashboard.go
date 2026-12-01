@@ -11,7 +11,6 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/aws/costs"
 	s3pkg "github.com/scttfrdmn/cargoship/pkg/aws/s3"
-	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/tui"
 )
@@ -144,7 +143,7 @@ type dashFleet struct {
 }
 
 func (d dashFleet) ListWriters(ctx context.Context) ([]tui.WriterSummary, error) {
-	statuses, err := fleet.ListWriterStatuses(ctx, d.client, d.bucket, d.prefix)
+	statuses, unreadable, err := listWriterStatuses(ctx, d.client, d.bucket, d.prefix)
 	if err != nil {
 		return nil, err
 	}
@@ -160,6 +159,12 @@ func (d dashFleet) ListWriters(ctx context.Context) ([]tui.WriterSummary, error)
 			LastError:     firstSourceError(st.Sources),
 			UpdatedAt:     st.UpdatedAt,
 		})
+	}
+	// #1212: a writer whose heartbeat can't be read is shown, unhealthy.
+	if unreadable != nil {
+		for id, rerr := range unreadable.Writers {
+			out = append(out, tui.WriterSummary{WriterID: id, LastError: "heartbeat unreadable: " + rerr.Error()})
+		}
 	}
 	return out, nil
 }
