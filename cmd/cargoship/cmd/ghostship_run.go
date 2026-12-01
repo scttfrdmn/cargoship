@@ -177,13 +177,17 @@ Examples:
 				// #1027: check the pulled config against the last one this writer
 				// adopted, persisted across restarts, not only against one held in
 				// memory since this process started. If it is refused, run that
-				// last-good config instead, as a refresh does; with no baseline there
-				// is nothing trusted to fall back to.
-				lastGood, note := puller.baseline()
+				// last-good config instead, as a refresh does. #1337: a saved config
+				// that can't run still guards; one that can't be read refuses the
+				// pulled config. Only a first start has nothing to check against.
+				ref, lastGood, note, bErr := puller.baseline()
+				if bErr != nil {
+					return bErr
+				}
 				if note != "" {
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", note)
 				}
-				next, pErr := puller.pull(cmd.Context(), lastGood)
+				next, pErr := puller.pull(cmd.Context(), ref)
 				switch {
 				case pErr == nil:
 					if sErr := puller.save(next, lastGood); sErr != nil {
@@ -195,6 +199,9 @@ Examples:
 						pErr, lastGood.cfg.Version)
 					configError, startupRefusal = pErr.Error(), pErr
 					running = lastGood
+				case ref != nil:
+					return fmt.Errorf("%w; the last config this writer adopted can't run either (see the warning above), "+
+						"so there is none to fall back to", pErr)
 				default:
 					return pErr
 				}
@@ -326,7 +333,7 @@ Examples:
 			var refreshConfig func(context.Context)
 			if puller != nil {
 				refreshConfig = func(ctx context.Context) {
-					next, rErr := puller.pull(ctx, running)
+					next, rErr := puller.pull(ctx, running.reference())
 					if rErr != nil {
 						configError = rErr.Error()
 						logger.Warn("config refresh refused; keeping last-good", "err", rErr, "running_version", configVersion)

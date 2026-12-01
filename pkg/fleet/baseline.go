@@ -65,14 +65,23 @@ func (s *BaselineStore) Path(control, writerID string) string {
 	return filepath.Join(s.dir, hex.EncodeToString(sum[:16])+".json")
 }
 
-// ErrNoBaseline means the store holds no usable baseline for this writer.
+// ErrNoBaseline means the store holds no baseline file for this writer, as on
+// its first start.
 var ErrNoBaseline = errors.New("no fleet config baseline")
+
+// ErrBaselineUnverified means a baseline file is intact and for this writer
+// and control location, but its signature no longer verifies against the
+// trusted key, as after a signing-key rotation (#1337). Load returns the
+// baseline together with an error wrapping it: the config must not run, but
+// it still records what the writer last adopted.
+var ErrBaselineUnverified = errors.New("no longer verifies against the trusted public key")
 
 // Load returns the baseline for writerID at control, re-verifying its
 // signature against pub. It returns an error wrapping ErrNoBaseline when there
-// is none. Any other error means a file exists but can't be trusted (unreadable,
-// for another writer, or signed by a key other than pub, as after a signing-key
-// rotation); the caller decides what that means.
+// is none, and the baseline with an error wrapping ErrBaselineUnverified when
+// its signature doesn't verify against pub. Any other error means a file
+// exists but records nothing trustworthy (unreadable, damaged, or for another
+// writer or location); the caller decides what that means.
 func (s *BaselineStore) Load(control, writerID string, pub ed25519.PublicKey) (*Baseline, error) {
 	path := s.Path(control, writerID)
 	data, err := os.ReadFile(path) // #nosec G304 -- a fixed name under the agent's own state directory
@@ -91,7 +100,7 @@ func (s *BaselineStore) Load(control, writerID string, pub ed25519.PublicKey) (*
 			path, b.WriterID, b.Control, writerID, control)
 	}
 	if _, err := VerifyConfig(pub, b.Config, b.Signature, writerID, control); err != nil {
-		return nil, fmt.Errorf("fleet config baseline %s no longer verifies against the trusted public key: %w", path, err)
+		return &b, fmt.Errorf("fleet config baseline %s %w: %w", path, ErrBaselineUnverified, err)
 	}
 	return &b, nil
 }
