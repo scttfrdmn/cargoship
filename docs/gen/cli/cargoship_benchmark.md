@@ -10,6 +10,12 @@ This command tests various compression algorithms (gzip, zlib, zstd, lz4, s2)
 with different compression levels to help you choose the best algorithm based
 on your performance and size requirements.
 
+The table shows, for each algorithm and level, the compressed size, the
+compression ratio, the time, and the speed: the input size in MB divided by
+the time. The efficiency score is 10 x the ratio plus the speed in MB/s; the
+highest is starred and named "Best Overall". With --format json, stdout holds
+only the JSON document and progress goes to stderr.
+
 Examples:
   # Benchmark with random data
   cargoship benchmark --size 10MB
