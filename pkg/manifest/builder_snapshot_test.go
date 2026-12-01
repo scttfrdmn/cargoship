@@ -9,6 +9,7 @@ import (
 	"io"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -79,4 +80,17 @@ func TestBuilderSnapshotJSON_ConcurrentWriters(t *testing.T) {
 		assert.Equal(t, snap.Chunks, len(m.Chunks))
 	}
 	wg.Wait()
+}
+
+// TestBuilderStoredFileCount: a direct upload stores files with no chunks, so
+// the partial-manifest save counts the files that have an S3 key (#1318).
+func TestBuilderStoredFileCount(t *testing.T) {
+	b, err := NewBuilder("u-1", "/src", "bucket", "prefix", "us-east-1")
+	require.NoError(t, err)
+	b.AddFileBatch([]FileEntry{{Path: "/src/a", Size: 3}, {Path: "/src/b", Size: 4}})
+	assert.Zero(t, b.StoredFileCount(), "scanned but not stored")
+
+	b.RecordDirectFile("/src/a", 0, "prefix/uploads/u-1/files/a", "", 3, time.Time{})
+	assert.Equal(t, 1, b.StoredFileCount())
+	assert.Zero(t, b.ChunkCount(), "a direct file is stored without a chunk")
 }

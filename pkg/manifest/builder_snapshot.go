@@ -47,6 +47,21 @@ func (b *Builder) ChunkCount() int {
 	return len(b.manifest.Chunks)
 }
 
+// StoredFileCount returns how many file entries record a stored object (an S3
+// key) so far (thread-safe). A direct upload stores its files with no chunks,
+// so ChunkCount alone can't tell whether it has stored anything (#1318).
+func (b *Builder) StoredFileCount() int {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	n := 0
+	for i := range b.manifest.Files {
+		if b.manifest.Files[i].S3Key != "" {
+			n++
+		}
+	}
+	return n
+}
+
 // Compressed returns the snapshot as a plaintext partial manifest object: the
 // same gzip-compressed JSON that ToJSONCompressed produces.
 func (s *BuildSnapshot) Compressed() ([]byte, error) {

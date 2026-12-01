@@ -13,17 +13,20 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var (
-	profileOutputDir string
-	profileDuration  int
-	profileMemory    bool
-	profileCPU       bool
-	profileGoroutine bool
-	profileBlock     bool
-	profileMutex     bool
-	profileTrace     bool
-	profileAllocs    bool
-)
+// profileCollectOptions are the flags of `profile collect`. Each profile
+// subcommand owns its flag variables (#1318): `collect --output-dir` and `list
+// --dir` were bound to one package-level variable, the #1297 shape.
+type profileCollectOptions struct {
+	outputDir string
+	duration  int
+	memory    bool
+	cpu       bool
+	goroutine bool
+	block     bool
+	mutex     bool
+	trace     bool
+	allocs    bool
+}
 
 // NewProfileCmd creates a command for performance profiling operations
 func NewProfileCmd() *cobra.Command {
@@ -71,6 +74,7 @@ Examples:
 }
 
 func newProfileCollectCmd() *cobra.Command {
+	var o profileCollectOptions
 	cmd := &cobra.Command{
 		Use:   "collect",
 		Short: "Collect performance profiles",
@@ -78,31 +82,36 @@ func newProfileCollectCmd() *cobra.Command {
 
 By default, profiles are saved to a temporary directory. Use --output-dir
 to specify a custom location.`,
-		RunE: runProfileCollect,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runProfileCollect(&o)
+		},
 	}
 
-	cmd.Flags().StringVarP(&profileOutputDir, "output-dir", "o", "", "Output directory for profile files (default: temp dir)")
-	cmd.Flags().IntVarP(&profileDuration, "duration", "d", 30, "Duration in seconds for CPU profiling")
-	cmd.Flags().BoolVar(&profileCPU, "cpu", false, "Collect CPU profile")
-	cmd.Flags().BoolVar(&profileMemory, "memory", false, "Collect memory profile")
-	cmd.Flags().BoolVar(&profileGoroutine, "goroutine", false, "Collect goroutine profile")
-	cmd.Flags().BoolVar(&profileBlock, "block", false, "Collect blocking operations profile")
-	cmd.Flags().BoolVar(&profileMutex, "mutex", false, "Collect mutex contention profile")
-	cmd.Flags().BoolVar(&profileTrace, "trace", false, "Collect execution trace")
-	cmd.Flags().BoolVar(&profileAllocs, "allocs", false, "Collect allocation profile")
+	cmd.Flags().StringVarP(&o.outputDir, "output-dir", "o", "", "Output directory for profile files (default: temp dir)")
+	cmd.Flags().IntVarP(&o.duration, "duration", "d", 30, "Duration in seconds for CPU profiling")
+	cmd.Flags().BoolVar(&o.cpu, "cpu", false, "Collect CPU profile")
+	cmd.Flags().BoolVar(&o.memory, "memory", false, "Collect memory profile")
+	cmd.Flags().BoolVar(&o.goroutine, "goroutine", false, "Collect goroutine profile")
+	cmd.Flags().BoolVar(&o.block, "block", false, "Collect blocking operations profile")
+	cmd.Flags().BoolVar(&o.mutex, "mutex", false, "Collect mutex contention profile")
+	cmd.Flags().BoolVar(&o.trace, "trace", false, "Collect execution trace")
+	cmd.Flags().BoolVar(&o.allocs, "allocs", false, "Collect allocation profile")
 
 	return cmd
 }
 
 func newProfileListCmd() *cobra.Command {
+	var dir string
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List available profile files",
 		Long:  `List all profile files in the default profile directory.`,
-		RunE:  runProfileList,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runProfileList(dir)
+		},
 	}
 
-	cmd.Flags().StringVarP(&profileOutputDir, "dir", "d", "", "Directory to list profiles from (default: temp dir)")
+	cmd.Flags().StringVarP(&dir, "dir", "d", "", "Directory to list profiles from (default: temp dir)")
 
 	return cmd
 }
@@ -119,11 +128,11 @@ goroutines, and GC statistics.`,
 	return cmd
 }
 
-func runProfileCollect(cmd *cobra.Command, args []string) error {
+func runProfileCollect(o *profileCollectOptions) error {
 	slog.Info("Starting profile collection")
 
 	// Determine output directory
-	outDir := profileOutputDir
+	outDir := o.outputDir
 	if outDir == "" {
 		var err error
 		outDir, err = os.MkdirTemp("", "cargoship-profile-*")
@@ -144,8 +153,8 @@ func runProfileCollect(cmd *cobra.Command, args []string) error {
 	var collected []string
 
 	// CPU profile
-	if profileCPU {
-		if err := collectCPUProfile(outDir, profileDuration); err != nil {
+	if o.cpu {
+		if err := collectCPUProfile(outDir, o.duration); err != nil {
 			slog.Error("Failed to collect CPU profile", "error", err)
 		} else {
 			collected = append(collected, "CPU")
@@ -153,7 +162,7 @@ func runProfileCollect(cmd *cobra.Command, args []string) error {
 	}
 
 	// Memory profile
-	if profileMemory {
+	if o.memory {
 		if err := collectMemoryProfile(outDir); err != nil {
 			slog.Error("Failed to collect memory profile", "error", err)
 		} else {
@@ -162,7 +171,7 @@ func runProfileCollect(cmd *cobra.Command, args []string) error {
 	}
 
 	// Goroutine profile
-	if profileGoroutine {
+	if o.goroutine {
 		if err := collectGoroutineProfile(outDir); err != nil {
 			slog.Error("Failed to collect goroutine profile", "error", err)
 		} else {
@@ -171,7 +180,7 @@ func runProfileCollect(cmd *cobra.Command, args []string) error {
 	}
 
 	// Block profile
-	if profileBlock {
+	if o.block {
 		if err := collectBlockProfile(outDir); err != nil {
 			slog.Error("Failed to collect block profile", "error", err)
 		} else {
@@ -180,7 +189,7 @@ func runProfileCollect(cmd *cobra.Command, args []string) error {
 	}
 
 	// Mutex profile
-	if profileMutex {
+	if o.mutex {
 		if err := collectMutexProfile(outDir); err != nil {
 			slog.Error("Failed to collect mutex profile", "error", err)
 		} else {
@@ -189,8 +198,8 @@ func runProfileCollect(cmd *cobra.Command, args []string) error {
 	}
 
 	// Execution trace
-	if profileTrace {
-		if err := collectExecutionTrace(outDir, profileDuration); err != nil {
+	if o.trace {
+		if err := collectExecutionTrace(outDir, o.duration); err != nil {
 			slog.Error("Failed to collect execution trace", "error", err)
 		} else {
 			collected = append(collected, "Trace")
@@ -198,7 +207,7 @@ func runProfileCollect(cmd *cobra.Command, args []string) error {
 	}
 
 	// Allocation profile
-	if profileAllocs {
+	if o.allocs {
 		if err := collectAllocProfile(outDir); err != nil {
 			slog.Error("Failed to collect allocation profile", "error", err)
 		} else {
@@ -395,8 +404,9 @@ func collectAllocProfile(outDir string) error {
 	return nil
 }
 
-func runProfileList(cmd *cobra.Command, args []string) error {
-	dir := profileOutputDir
+// runProfileList lists the profile files in dir (`profile list --dir`), or in
+// the temp dir when dir is empty.
+func runProfileList(dir string) error {
 	if dir == "" {
 		dir = os.TempDir()
 	}

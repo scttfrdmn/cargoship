@@ -132,3 +132,45 @@ func chunkFiles(files []chunking.File) []manifest.ChunkFile {
 	}
 	return out
 }
+
+// storedDirectFile returns the stored entry of a direct-mode file: the object
+// the interrupted run stored for it at key, recorded with the file's current
+// size and modification time (#1318).
+func (ix *resumeIndex) storedDirectFile(f chunking.File, key string) (manifest.FileEntry, bool) {
+	if ix == nil {
+		return manifest.FileEntry{}, false
+	}
+	e, ok := ix.entries[chunkFileKey(f.Path, f.PartIndex)]
+	if !ok || e.S3Key != key || e.Size != f.Size || !e.ModTime.Equal(f.ModTime) {
+		return manifest.FileEntry{}, false
+	}
+	return e, true
+}
+
+// directFileStored reports whether a resumed direct upload may skip sending
+// file, because the interrupted run stored it, unchanged, at key (#1318: every
+// file was sent again). With SkipExisting the object must also still exist in S3
+// at its recorded size, as alreadyStored requires of a chunk.
+func (p *Pipeline) directFileStored(ctx context.Context, file chunking.File, key string, client headObjectAPI, bucket string) (bool, error) {
+	if p == nil || p.config == nil || !p.config.ResumeMode {
+		return false, nil
+	}
+	e, ok := p.resumeIdx.storedDirectFile(file, key)
+	if !ok {
+		return false, nil
+	}
+	if !p.config.SkipExisting {
+		return true, nil
+	}
+	if client == nil {
+		return false, nil // can't check: send it again
+	}
+	out, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	if err != nil {
+		if isNoSuchKeyErr(err) {
+			return false, nil // recorded but gone: send it again
+		}
+		return false, fmt.Errorf("check stored file %s: %w", key, err)
+	}
+	return aws.ToInt64(out.ContentLength) == e.Size, nil
+}
