@@ -40,6 +40,8 @@ func NewSyncCmd() *cobra.Command {
 		tagChunks        bool
 		kmsKeyID         string // #990
 		encryptManifest  bool   // #990
+		jsonOut          bool   // #1279: print jsonRes on stdout at the end
+		jsonRes          uploadResult
 	)
 
 	cmd := &cobra.Command{
@@ -82,7 +84,7 @@ Examples:
 Once a dataset is encrypted, a sync without the same options is refused rather
 than writing its next version under weaker encryption; --force starts a new full
 version instead.
-`,
+` + uploadJSONHelp,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// #678: refuse --checksum rather than accepting it and doing nothing.
@@ -175,6 +177,7 @@ version instead.
 			if err := requireEncryption(settings, kmsKeyID, "sync"); err != nil {
 				return err
 			}
+			jsonRes.Bucket, jsonRes.Prefix, jsonRes.StorageClass = bucket, prefix, storageClass
 
 			if !quiet {
 				fmt.Printf("🔄 CargoShip Sync: %s → s3://%s/%s\n\n", absPath, bucket, prefix)
@@ -252,6 +255,7 @@ version instead.
 				return err
 			}
 			localFiles := tree.Files
+			jsonRes.Skipped = skippedEntries{Symlinks: tree.Symlinks, Special: tree.NonRegular}
 
 			if !quiet {
 				fmt.Printf("✅ Scanned %d files\n", len(localFiles))
@@ -276,10 +280,20 @@ version instead.
 				fmt.Printf("✅ Delta: %s\n", delta.SummaryString())
 			}
 
+			if previousManifest != nil {
+				jsonRes.PreviousUploadID = previousManifest.UploadID
+			}
+
 			// Check if there are any changes
 			if !delta.HasChanges() {
 				if !quiet {
 					fmt.Println("\n✨ No changes detected - everything is up to date!")
+				}
+				jsonRes.Unchanged = true
+				if jsonOut && previousManifest != nil {
+					// #1279: the current version, which this sync leaves as it is.
+					id, next := manifest.NextVersion(ctx, previousManifest, store.fetcherFor(previousManifest))
+					jsonRes.DatasetID, jsonRes.Version = id, next-1
 				}
 				return nil
 			}
@@ -310,6 +324,9 @@ version instead.
 			// Dry run - stop here
 			if dryRun {
 				fmt.Println("🔍 Dry run - no files uploaded")
+				// #1279: files and bytes are what the sync would upload.
+				jsonRes.DryRun = true
+				jsonRes.Files, jsonRes.Bytes, jsonRes.Deleted = int64(len(changedFiles)), totalSize, len(delta.Deleted)
 				return nil
 			}
 
@@ -330,6 +347,8 @@ version instead.
 					fmt.Printf("✅ Sync complete: recorded %d deletion(s) as upload %s (nothing to upload)\n",
 						len(delta.Deleted), m.UploadID)
 				}
+				jsonRes.UploadID, jsonRes.ManifestKey = m.UploadID, finalManifestKey(prefix, m.UploadID, encryptManifest)
+				jsonRes.DatasetID, jsonRes.Version, jsonRes.Deleted = datasetID, versionOrdinal, len(delta.Deleted)
 				return nil
 			}
 
@@ -399,6 +418,7 @@ version instead.
 			if err != nil {
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}
+			jsonRes.UploadID = pipelineConfig.UploadID // #1279: a failure can name it
 
 			// Inform user about filtered upload
 			if !quiet {
@@ -436,8 +456,27 @@ version instead.
 				fmt.Printf("   Location: s3://%s/%s\n", bucket, prefix)
 			}
 
+			// #1279: the tree scan's skip counts stand; the pipeline scanned only
+			// the changed files.
+			skipped := jsonRes.Skipped
+			jsonRes.setFromPipeline(pipe, result, encryptManifest)
+			jsonRes.Skipped = skipped
+			// A first sync starts a dataset of its own: this upload, v1.
+			jsonRes.DatasetID, jsonRes.Version, jsonRes.Deleted = datasetID, versionOrdinal, len(delta.Deleted)
+			if jsonRes.DatasetID == "" {
+				jsonRes.DatasetID = result.UploadID
+			}
 			return nil
 		},
+	}
+	// #1279: with --json, stdout is one result object and the run's own
+	// output goes to stderr.
+	runSync := cmd.RunE
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		if !jsonOut {
+			return runSync(cmd, args)
+		}
+		return runWithJSONResult(cmd, &jsonRes, func() error { return runSync(cmd, args) })
 	}
 
 	// #991: the budget options upload has.
@@ -473,6 +512,7 @@ version instead.
 	cmd.Flags().BoolVar(&noFileChecksums, "no-file-checksums", false,
 		"Disable per-file content checksums (faster, but 'verify --deep' can't confirm per-file integrity)")
 	cmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "Quiet mode (minimal output)")
+	cmd.Flags().BoolVar(&jsonOut, "json", false, uploadJSONFlagHelp) // #1279
 	// Issue #520: writer isolation (fleet).
 	cmd.Flags().StringVar(&writerID, "writer-id", "", "Writer identity for fleet isolation: objects go under writers/<id>/. 'auto' derives a stable per-host id; empty = single-writer layout (default)")
 

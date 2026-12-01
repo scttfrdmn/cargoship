@@ -13,7 +13,7 @@ incremental syncs skip unchanged files entirely.
 
 - Python 3.9+
 - DVC 3.x (`pip install dvc`)
-- CargoShip binary on PATH ([download releases](https://github.com/scttfrdmn/cargoship/releases))
+- CargoShip v0.47.0 or later on PATH ([download releases](https://github.com/scttfrdmn/cargoship/releases)). A push reads the new upload's ID from `cargoship upload --json`, which older versions don't have.
 - AWS credentials accessible to the CargoShip binary (env vars, `~/.aws/credentials`, or IAM role)
 
 ## Installation
