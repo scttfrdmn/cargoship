@@ -71,38 +71,10 @@ Exit Codes:
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
 
-			// Parse S3 URL from positional argument if provided (Issue #98)
-			if len(args) > 0 {
-				s3URL := args[0]
-				parsedBucket, parsedPath, err := manifest.ParseS3URL(s3URL)
-				if err != nil {
-					return fmt.Errorf("%w: invalid S3 URL: %w", ErrUsage, err)
-				}
-
-				// Extract prefix and upload ID from path
-				parsedPrefix, parsedUploadID, err := parseUploadPath(parsedPath)
-				if err != nil {
-					return fmt.Errorf("%w: invalid upload path in S3 URL: %w", ErrUsage, err)
-				}
-
-				// Override flags with parsed values (only if not already set)
-				if bucket == "" {
-					bucket = parsedBucket
-				}
-				if prefix == "" {
-					prefix = parsedPrefix
-				}
-				if uploadID == "" {
-					uploadID = parsedUploadID
-				}
-			}
-
-			// Validate required parameters
-			if bucket == "" {
-				return fmt.Errorf("%w: bucket is required (provide S3 URL or use --bucket flag)", ErrUsage)
-			}
-			if uploadID == "" {
-				return fmt.Errorf("%w: upload-id is required (provide S3 URL or use --upload-id flag)", ErrUsage)
+			// The S3 URL argument (Issue #98) or the flags, parsed the way info,
+			// list and delete parse them (#1210).
+			if err := resolveUploadTarget(args, &bucket, &prefix, &uploadID); err != nil {
+				return err
 			}
 
 			// Load AWS config

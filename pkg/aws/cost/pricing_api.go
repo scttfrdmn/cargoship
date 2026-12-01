@@ -76,6 +76,11 @@ func s3StorageVolumeType(storageClass config.StorageClass) (string, bool) {
 // API; AWS prices their PUT/GET at the Standard rate, so they map to the base
 // S3-API-Tier{1,2} groups. Group names verified against the live Pricing API
 // (us-east-1).
+//
+// #1208: GIR is Glacier Instant Retrieval (GLACIER_IR). It was mapped to GLACIER
+// (Flexible Retrieval), which then got GIR's price, while GLACIER_IR got
+// Standard's. GLACIER has no verified group here, so it returns false and the
+// caller uses the static table.
 func s3RequestGroup(requestType string, storageClass config.StorageClass) (string, bool) {
 	var tier string
 	switch requestType {
@@ -92,8 +97,10 @@ func s3RequestGroup(requestType string, storageClass config.StorageClass) (strin
 		return "S3-API-SIA-" + tier, true
 	case config.StorageClassOneZoneIA:
 		return "S3-API-ZIA-" + tier, true
-	case config.StorageClassGlacier:
+	case config.StorageClassGlacierIR:
 		return "S3-API-GIR-" + tier, true
+	case config.StorageClassGlacier:
+		return "", false
 	default:
 		// Standard, Intelligent-Tiering, Deep Archive, and unknown classes use
 		// the base Standard request group.

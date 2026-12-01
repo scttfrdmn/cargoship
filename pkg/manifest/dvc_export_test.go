@@ -180,6 +180,34 @@ func TestGenerateDVCFiles_YAMLContainsRequiredFields(t *testing.T) {
 	assert.Contains(t, content, "upload_id: test-upload")
 }
 
+// TestGenerateDVCFiles_DVC3HashScheme pins #1189. DVC 3 reads an out without
+// `hash: md5` as a 2.x entry, whose md5 is "md5-dos2unix": taken after turning a
+// text file's CRLF into LF. ContentHash is the MD5 of the raw bytes, so for a
+// text file with CRLF line endings DVC 3 (3.67.1, the version dvc-cargoship
+// locks) computed a different hash and reported the file modified. Every out
+// must say `hash: md5`.
+func TestGenerateDVCFiles_DVC3HashScheme(t *testing.T) {
+	dir := t.TempDir()
+	m := makeTestManifest([]FileEntry{
+		{Path: "crlf.txt", Size: 20, ContentHash: "a775daabdb44c57a65eaadeef4edfe51", S3Key: "k"},
+		{Path: "sub/model.bin", Size: 7, ContentHash: "bc141bd1a40959c68fe18bb1b3896c38"},
+	})
+	n, err := m.GenerateDVCFiles(dir, nil)
+	require.NoError(t, err)
+	require.Equal(t, 2, n)
+
+	for _, name := range []string{"crlf.txt.dvc", filepath.Join("sub", "model.bin.dvc")} {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		require.NoError(t, err)
+		var f struct {
+			Outs []map[string]any `yaml:"outs"`
+		}
+		require.NoError(t, yaml.Unmarshal(data, &f), name)
+		require.Len(t, f.Outs, 1, name)
+		assert.Equal(t, "md5", f.Outs[0]["hash"], "%s: DVC 3 treats an out without hash: md5 as md5-dos2unix\n%s", name, data)
+	}
+}
+
 func TestGenerateDVCFiles_PathInDVCIsBasenameOnly(t *testing.T) {
 	dir := t.TempDir()
 	m := makeTestManifest([]FileEntry{

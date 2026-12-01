@@ -339,7 +339,9 @@ func (s *Service) extractStorageClassFromRequest(attributes map[string]interface
 	case "S3-API-ZIA-Tier1":
 		return string(config.StorageClassOneZoneIA)
 	case "S3-API-GIR-Tier1":
-		return string(config.StorageClassGlacier)
+		// #1208: Glacier Instant Retrieval. It was mapped to GLACIER, so live
+		// pricing gave GLACIER the GIR PUT price and GLACIER_IR none.
+		return string(config.StorageClassGlacierIR)
 	default:
 		// Other Tier1 groups (FSx, Express One Zone, etc.) aren't storage
 		// classes CargoShip models; skip them.

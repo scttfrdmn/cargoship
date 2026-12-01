@@ -446,7 +446,7 @@ Examples:
 					UpdatedAt:        time.Now(),
 					Sources:          sts,
 				}
-				if werr := fleet.WriteStatus(ctx, sources[0].s3Client, sources[0].bucket, sources[0].prefix, st); werr != nil {
+				if werr := fleet.WriteStatus(ctx, sources[0].s3Client, sources[0].bucket, sources[0].prefix, st, sources[0].enc.kmsKeyID); werr != nil {
 					logger.Warn("failed to write heartbeat", "err", werr)
 				}
 				return firstErr
