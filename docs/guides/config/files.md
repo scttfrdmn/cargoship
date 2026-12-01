@@ -20,6 +20,7 @@ wins over the file:
 | `security.require_encryption` | When `true`, `upload` and `sync` refuse to run without a KMS key (from `--kms-key-id` or `storage.kms_key_id`). |
 | `storage.sse_encryption` | Only checked with `require_encryption`: `false` contradicts it, so the command refuses. |
 | `magika.*` | [Magika file-type detection](/guides/features/magika). |
+| `cost_control.budget_store_location` | The budget store the budget-checked commands enforce from, when `CARGOSHIP_BUDGET_STORE` is unset. See [where budgets are stored](/guides/cost/budgets#where-budgets-are-stored). |
 
 Every other key is accepted, and `config --validate` checks its value, but it has
 **no effect**: no command reads it. So that a setting you rely on isn't silently
@@ -27,7 +28,7 @@ ignored, each run names the file's unread keys on stderr, and
 `cargoship config --validate` lists them all (and still exits 0, so an existing
 config keeps working).
 
-`cost_control` is not read either. Budgets live in the budget store: set them with
+The rest of `cost_control` is not read either. Budgets live in the budget store: set them with
 `cargoship budget set <project> --cost USD --volume GB`, or `budget set --global`
 for the org-wide ceiling. See [Budgets & volume quotas](/guides/cost/budgets).
 

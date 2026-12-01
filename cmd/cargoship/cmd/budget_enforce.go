@@ -24,7 +24,7 @@ func loadBudgetGate(ctx context.Context, warn io.Writer, action string) (*cost.M
 	if err == nil {
 		return mgr, nil
 	}
-	if errors.Is(err, cost.ErrBudgetStoreCorrupt) || cost.StoreExists(budgetStoreSpec("", cargoconfig.DefaultAWSConfig())) {
+	if errors.Is(err, cost.ErrBudgetStoreCorrupt) || budgetStoreExists() {
 		return nil, fmt.Errorf("refusing to %s: budgets can't be enforced because the budget store could not be loaded: %w "+
 			"(repair the store, or pass --ignore-budget to %s without the budget check)", action, err, action)
 	}
