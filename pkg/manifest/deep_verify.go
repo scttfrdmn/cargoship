@@ -59,6 +59,14 @@ const (
 	// read (#1046). It is present, so it is not reported missing, but nothing
 	// was read, so it does not pass either.
 	ChunkVerifyArchived ChunkVerifyStatus = "archived"
+	// ChunkVerifyStructureOnly means the chunk was read and its frame index
+	// checked (the frames tile the object and each begins with the zstd
+	// magic), but it records no digest covering all of it: no whole-object
+	// checksum, and at least one frame without a checksum. Nothing was
+	// compared, so it is not OK (#1334). It doesn't fail the chunk phase:
+	// such a chunk's files are proven only by checksums of their own, and
+	// VerifyFiles reports the rest unverifiable.
+	ChunkVerifyStructureOnly ChunkVerifyStatus = "structure-only"
 )
 
 // archivedObject reports whether err is S3's answer to a GetObject of an
@@ -95,25 +103,31 @@ type ChunkVerifyResult struct {
 	Actual   string            `json:"actual,omitempty"`
 	SizeGot  int64             `json:"size_got,omitempty"`
 	Err      string            `json:"error,omitempty"`
+	// Detail explains a ChunkVerifyStructureOnly result.
+	Detail string `json:"detail,omitempty"`
 }
 
 // DeepVerifyResult aggregates the outcome of a data-level verification.
 type DeepVerifyResult struct {
-	Algorithm    string              `json:"algorithm"`
-	TotalChunks  int                 `json:"total_chunks"`
-	OK           int                 `json:"ok"`
-	Mismatched   int                 `json:"mismatched"`
-	Missing      int                 `json:"missing"`
-	Unverifiable int                 `json:"unverifiable"`
-	Archived     int                 `json:"archived"` // archived and not restored (#1046)
-	Chunks       []ChunkVerifyResult `json:"chunks"`
+	Algorithm    string `json:"algorithm"`
+	TotalChunks  int    `json:"total_chunks"`
+	OK           int    `json:"ok"`
+	Mismatched   int    `json:"mismatched"`
+	Missing      int    `json:"missing"`
+	Unverifiable int    `json:"unverifiable"`
+	Archived     int    `json:"archived"` // archived and not restored (#1046)
+	// StructureOnly counts chunks whose structure was checked with no
+	// checksum to compare (#1334).
+	StructureOnly int                 `json:"structure_only"`
+	Chunks        []ChunkVerifyResult `json:"chunks"`
 }
 
-// Passed reports whether the deep verification is a clean pass: every chunk
-// verified OK, with no mismatches, missing objects, or unverifiable chunks.
+// Passed reports whether the chunk phase is a clean pass: no mismatches,
+// missing objects, unverifiable or archived chunks.
 // Unverifiable counts as a failure in deep mode — the whole point is to confirm
 // data, and a manifest without checksums can't. So does an archived chunk,
-// which could not be read.
+// which could not be read. A structure-only chunk doesn't fail it (#1334): its
+// files are proven, or reported unverifiable, by VerifyFiles.
 func (r *DeepVerifyResult) Passed() bool {
 	return r.Mismatched == 0 && r.Missing == 0 && r.Unverifiable == 0 && r.Archived == 0 && r.TotalChunks > 0
 }
@@ -131,6 +145,8 @@ func (r *DeepVerifyResult) add(cr ChunkVerifyResult) {
 		r.Unverifiable++
 	case ChunkVerifyArchived:
 		r.Archived++
+	case ChunkVerifyStructureOnly:
+		r.StructureOnly++
 	}
 	r.Chunks = append(r.Chunks, cr)
 }
@@ -598,8 +614,33 @@ func (dv *DeepVerifier) verifyChunk(ctx context.Context, chunk *ChunkEntry) Chun
 		}
 	}
 
+	// #1334: the frame checks compare a digest only for a frame that records
+	// one. A chunk is OK only when a recorded digest covers all of it, by the
+	// rule its files are proven by (chunkProofFor); otherwise only its
+	// structure was checked.
+	if !chunkProofFor(chunk, true).canProve() {
+		cr.Status = ChunkVerifyStructureOnly
+		cr.Detail = structureOnlyDetail(chunk.Frames)
+		return cr
+	}
+
 	cr.Status = ChunkVerifyOK
 	return cr
+}
+
+// structureOnlyDetail explains a ChunkVerifyStructureOnly result for a chunk
+// with these frames and no whole-object checksum.
+func structureOnlyDetail(frames []FrameEntry) string {
+	missing := 0
+	for i := range frames {
+		if frames[i].Checksum == "" {
+			missing++
+		}
+	}
+	if missing == len(frames) {
+		return "structure checked, no checksum to compare"
+	}
+	return fmt.Sprintf("structure checked; %d of %d frames have no checksum to compare", missing, len(frames))
 }
 
 // countingReader counts the bytes read through it, so a tar walk can report the
