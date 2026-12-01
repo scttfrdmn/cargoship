@@ -5,6 +5,8 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,9 +26,10 @@ import (
 // operator signing key, and `ghostship run --config-url ... --once` as a
 // restart of the agent each time.
 type fleetPull struct {
-	e         *uploadEmulator
-	priv, pub string
-	base      string
+	e           *uploadEmulator
+	priv, pub   string
+	base        string
+	baselineDir string // --config-baseline-dir, kept across runOnce calls
 }
 
 func newFleetPull(t *testing.T) *fleetPull {
@@ -36,7 +39,7 @@ func newFleetPull(t *testing.T) *fleetPull {
 	out, err := runGhostship(t, "config-keygen", "--out", dir)
 	require.NoError(t, err, out)
 	return &fleetPull{e: e, priv: filepath.Join(dir, "config-signing-private.pem"),
-		pub: filepath.Join(dir, "config-signing-public.pem"), base: "nas"}
+		pub: filepath.Join(dir, "config-signing-public.pem"), base: "nas", baselineDir: t.TempDir()}
 }
 
 // publish signs cfgYAML as the operator would for writer signedFor, and
@@ -78,11 +81,28 @@ func (f *fleetPull) publishUnbound(t *testing.T, writer, cfgYAML string) {
 }
 
 // runOnce starts the agent for one cycle, as cron or a container restart does.
-func (f *fleetPull) runOnce(t *testing.T, writerID string) (string, error) {
+func (f *fleetPull) runOnce(t *testing.T, writerID string, extra ...string) (string, error) {
 	t.Helper()
-	return runGhostship(t, "run", "--config-url", "s3://"+f.e.bucket+"/"+f.base, "--public-key", f.pub,
+	args := []string{"run", "--config-url", "s3://" + f.e.bucket + "/" + f.base, "--public-key", f.pub,
 		"--writer-id", writerID, "--once", "--ignore-budget", "--region", testRegion,
-		"--manifest-cache-dir", t.TempDir())
+		"--manifest-cache-dir", t.TempDir(), "--config-baseline-dir", f.baselineDir}
+	return runGhostship(t, append(args, extra...)...)
+}
+
+// baselineFile is the file holding writerID's saved baseline.
+func (f *fleetPull) baselineFile(t *testing.T, writerID string) string {
+	t.Helper()
+	store, err := fleet.NewBaselineStore(f.baselineDir)
+	require.NoError(t, err)
+	return store.Path(fleet.ControlLocation(f.e.bucket, fleet.ControlPrefix(f.base, writerID)), writerID)
+}
+
+// savedBaseline reads writerID's saved baseline file.
+func (f *fleetPull) savedBaseline(t *testing.T, writerID string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(f.baselineFile(t, writerID))
+	require.NoError(t, err)
+	return data
 }
 
 // status reads writer's heartbeat.
@@ -231,4 +251,115 @@ func TestGhostshipRun_OldFormatSignatureMigration(t *testing.T) {
 	st := f.status(t, "w1")
 	assert.Equal(t, 2, st.ConfigVersion)
 	assert.Contains(t, st.ConfigError, "isn't bound")
+}
+
+// TestGhostshipRun_BaselineThatCantRunStillGuards pins #1337: a saved baseline
+// that no longer built a plan (here an unknown key, under --strict) was
+// dropped, and the pulled config checked against nothing. A replayed older
+// config that added a watch path was adopted and overwrote the baseline.
+func TestGhostshipRun_BaselineThatCantRunStillGuards(t *testing.T) {
+	f := newFleetPull(t)
+	src1 := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test a\n"})
+	src2 := writeSourceTree(t, map[string]string{"secret.txt": "cargoship-test secret\n"})
+
+	// Without --strict the agent adopts v5, which carries a key nothing reads.
+	f.publishSignedBeforeStrictKeys(t, "w1", f.config("w1", 5, "track_deletes: true\n", src1))
+	out, err := f.runOnce(t, "w1")
+	require.NoError(t, err, out)
+	saved := f.savedBaseline(t, "w1")
+
+	for _, tc := range []struct {
+		name    string
+		publish func()
+		want    string
+	}{
+		{"rollback", func() { f.publish(t, "w1", "w1", f.config("w1", 3, "", src1, src2)) }, "already adopted version 5"},
+		{"widening", func() { f.publish(t, "w1", "w1", f.config("w1", 6, "", src1, src2)) }, "widens scope"},
+		{"unbound", func() { f.publishUnbound(t, "w1", f.config("w1", 6, "", src1)) }, "isn't bound"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.publish()
+			out, err := f.runOnce(t, "w1", "--strict")
+			require.Error(t, err, "the pulled config must be checked against the saved v5:\n%s", out)
+			assert.Contains(t, err.Error(), tc.want)
+			// The warning names the saved baseline as what can't run, not the
+			// pulled config.
+			assert.Contains(t, out, "the last config this writer adopted (version 5")
+			assert.Equal(t, saved, f.savedBaseline(t, "w1"), "the baseline must be unchanged")
+			st := f.status(t, "w1")
+			assert.Equal(t, 5, st.ConfigVersion, "nothing else may run")
+			assert.Equal(t, []string{src1}, sourcePaths(st), "src2 must not be backed up")
+		})
+	}
+
+	// The fix the operator publishes, without the key, is adopted under
+	// --strict and replaces the baseline.
+	f.publish(t, "w1", "w1", f.config("w1", 6, "", src1))
+	out, err = f.runOnce(t, "w1", "--strict")
+	require.NoError(t, err, out)
+	assert.Equal(t, 6, f.status(t, "w1").ConfigVersion)
+	assert.NotEqual(t, saved, f.savedBaseline(t, "w1"))
+}
+
+// TestGhostshipRun_DamagedBaselineRefusesThePulledConfig pins #1337: a
+// baseline file that exists but can't be read was ignored, and the pulled
+// config adopted as on a first start, rollback or not.
+func TestGhostshipRun_DamagedBaselineRefusesThePulledConfig(t *testing.T) {
+	f := newFleetPull(t)
+	src1 := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test a\n"})
+	src2 := writeSourceTree(t, map[string]string{"secret.txt": "cargoship-test secret\n"})
+
+	f.publish(t, "w1", "w1", f.config("w1", 5, "", src1))
+	out, err := f.runOnce(t, "w1")
+	require.NoError(t, err, out)
+
+	path := f.baselineFile(t, "w1")
+	require.NoError(t, os.WriteFile(path, []byte("{not json"), 0o600))
+	f.publish(t, "w1", "w1", f.config("w1", 3, "", src1, src2))
+	out, err = f.runOnce(t, "w1")
+	require.Error(t, err, "with no trustworthy baseline the pulled config can't be checked, so it must be refused:\n%s", out)
+	assert.Contains(t, err.Error(), "remove "+path, "the error says how to start over")
+	assert.Equal(t, "{not json", string(f.savedBaseline(t, "w1")), "the damaged file is left for the operator")
+	st := f.status(t, "w1")
+	assert.Equal(t, 5, st.ConfigVersion)
+	assert.Equal(t, []string{src1}, sourcePaths(st))
+
+	// Removing the file starts over: the pulled config is adopted, as on a
+	// first start.
+	require.NoError(t, os.Remove(path))
+	f.publish(t, "w1", "w1", f.config("w1", 6, "", src1))
+	out, err = f.runOnce(t, "w1")
+	require.NoError(t, err, out)
+	assert.Equal(t, 6, f.status(t, "w1").ConfigVersion)
+}
+
+// TestGhostshipRun_RefusesADifferentConfigAtTheSameVersion (#1337): a version
+// number names one config, so an edit published without a version bump, or a
+// replay of another config signed with the same number, is refused.
+func TestGhostshipRun_RefusesADifferentConfigAtTheSameVersion(t *testing.T) {
+	f := newFleetPull(t)
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test a\n"})
+
+	v4 := f.config("w1", 4, "", src)
+	f.publish(t, "w1", "w1", v4)
+	out, err := f.runOnce(t, "w1")
+	require.NoError(t, err, out)
+	out, err = f.runOnce(t, "w1")
+	require.NoError(t, err, "the same config again is no change:\n%s", out)
+
+	edited := f.config("w1", 4, "description: edited without a version bump\n", src)
+	f.publish(t, "w1", "w1", edited)
+	out, err = f.runOnce(t, "w1")
+	require.Error(t, err, "a different config at version 4 must be refused:\n%s", out)
+	st := f.status(t, "w1")
+	assert.Equal(t, 4, st.ConfigVersion)
+	for _, cfg := range []string{v4, edited} {
+		sum := sha256.Sum256([]byte(cfg))
+		assert.Contains(t, st.ConfigError, hex.EncodeToString(sum[:]), "the error names both digests")
+	}
+
+	f.publish(t, "w1", "w1", f.config("w1", 5, "description: edited\n", src))
+	out, err = f.runOnce(t, "w1")
+	require.NoError(t, err, out)
+	assert.Equal(t, 5, f.status(t, "w1").ConfigVersion)
 }
