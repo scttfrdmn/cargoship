@@ -47,15 +47,14 @@ type WriterPolicyOptions struct {
 	KMSKeyARN string
 	// WriteOnly emits the strict write-only agent policy (#613): PutObject (plus the
 	// PutObjectTagging opt-in chunk tags need, #1077) on the data prefix (no GetObject
-	// on data, no AbortMultipartUpload) and, with a KMS key,
-	// kms:GenerateDataKey WITHOUT kms:Decrypt. This is the genuine write-only footprint —
-	// a compromised writer can neither read back nor delete any data. Trade-offs: it
-	// assumes CargoShip's application-level (envelope) encryption rather than bucket
-	// SSE-KMS (which needs Decrypt for multipart), and incremental sync degrades to a
-	// full re-scan each cycle because the previous manifest can't be re-read from S3
-	// (a local manifest cache restores incremental — future work). When false, the
-	// policy is delete-free but grants GetObject on the writer's own prefix (chain
-	// re-read) and kms:Decrypt (SSE-KMS multipart).
+	// on data, no AbortMultipartUpload) and, with a KMS key, kms:GenerateDataKey plus
+	// kms:Decrypt only when S3 calls it on the writer's behalf (kms:ViaService), which
+	// SSE-KMS multipart uploads need (#990). This is the genuine write-only footprint —
+	// a compromised writer can neither read back, decrypt, nor delete any data. The
+	// previous manifest can't be re-read from S3, so incremental sync relies on the
+	// agent's local manifest cache. When false, the policy is delete-free but grants
+	// GetObject on the writer's own prefix (chain re-read) and kms:Decrypt outright
+	// (SSE-KMS multipart, and reading back its own encrypted manifests).
 	WriteOnly bool
 }
 
@@ -127,9 +126,15 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 	}
 
 	if o.KMSKeyARN != "" {
-		// GenerateDataKey for manifest/data envelope encryption. The non-write-only
-		// variant also grants Decrypt, which AWS requires to multipart-upload SSE-KMS
-		// objects. Scoped to the one fleet key.
+		// GenerateDataKey for SSE-KMS data and for manifest envelope encryption,
+		// which calls KMS directly. Scoped to the one fleet key.
+		//
+		// #990: Decrypt too, which AWS requires to multipart-upload an SSE-KMS
+		// object (S3 decrypts the data key for each part); every chunk over one
+		// part is a multipart upload. The non-write-only variant grants it outright
+		// (it also reads back its own encrypted manifests). The write-only variant
+		// grants it only through S3 (kms:ViaService), so the writer still can't
+		// decrypt anything itself, and it can't read any object back to ask S3 to.
 		kmsActions := []string{"kms:GenerateDataKey"}
 		if !o.WriteOnly {
 			kmsActions = []string{"kms:GenerateDataKey", "kms:Decrypt"}
@@ -140,6 +145,17 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 			Action:   kmsActions,
 			Resource: o.KMSKeyARN,
 		})
+		if o.WriteOnly {
+			doc.Statement = append(doc.Statement, statement{
+				Sid:      "WriterKMSDecryptViaS3",
+				Effect:   "Allow",
+				Action:   []string{"kms:Decrypt"},
+				Resource: o.KMSKeyARN,
+				Condition: map[string]condKeys{
+					"StringLike": {"kms:ViaService": {"s3.*.amazonaws.com"}},
+				},
+			})
+		}
 	}
 
 	out, err := json.MarshalIndent(doc, "", "  ")

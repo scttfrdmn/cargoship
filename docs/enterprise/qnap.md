@@ -50,6 +50,10 @@ That grants `GetObject` on **its own prefix only** (plus `kms:Decrypt` on the on
 key). It is still delete-free and still cannot touch another writer's data. This is no
 longer required for incremental sync — it is a choice between trusting S3 reads and
 trusting local cached state.
+
+Like `init`, it scopes data to `writers/lab-nas-1/` at the bucket root, where a
+`--config-url` agent writes. For a cron'd `cargoship sync --writer-id lab-nas-1` to
+`s3://my-bucket/nas`, which writes under `nas/writers/lab-nas-1/`, add `--data-under-base`.
 :::
 
 ## Prerequisites
@@ -273,8 +277,11 @@ CMK loses the data.
 
 - The agent runs as **non-root** (uid 65532) and mounts your data **read-only**.
 - Its IAM identity is **write-only and delete-free** — no `s3:DeleteObject`, no access to
-  other writers, and (with `--write-only`) no `kms:Decrypt`. A compromised NAS cannot
-  destroy or read back your backups.
+  other writers, and (with `--write-only`) `kms:Decrypt` only through S3, for SSE-KMS
+  multipart uploads. A compromised NAS cannot destroy or read back your backups.
+- With `--kms-key-arn`, the bundle's `config.yaml` sets `s3_config.kms_key_id`, so data and
+  manifests are stored SSE-KMS under the fleet key. Add `encrypt_manifest: true` to also
+  envelope-encrypt the manifests. Without a key, objects get the bucket's default encryption.
 - Credentials arrive as a **mounted file**, never environment variables, which would
   otherwise be visible in `docker inspect` and NAS UI panels.
 - No inbound port is opened or needed.

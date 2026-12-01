@@ -675,6 +675,17 @@ func (m *Manager) GetGlobalTeamBudgetStatus() *BudgetStatus {
 		status.OverBudget = status.CurrentSpend > gb.MaxBudget
 		status.AlertTriggered = gb.AlertThreshold > 0 && status.BudgetUsed >= gb.AlertThreshold
 	}
+	// #1079: the volume ceiling too, which checkGlobalVolumeCeiling enforces
+	// but the status (and so the global alert) never reported.
+	status.MaxVolumeGB = gb.MaxVolumeGB
+	status.VolumeAlertThreshold = gb.VolumeAlertThreshold
+	if gb.MaxVolumeGB > 0 {
+		status.CurrentVolumeGB = m.totalVolumeGB()
+		status.VolumeRemaining = gb.MaxVolumeGB - status.CurrentVolumeGB
+		status.VolumeUsed = status.CurrentVolumeGB / gb.MaxVolumeGB
+		status.OverVolume = status.CurrentVolumeGB > gb.MaxVolumeGB
+		status.VolumeAlertTriggered = gb.VolumeAlertThreshold > 0 && status.VolumeUsed >= gb.VolumeAlertThreshold
+	}
 	return status
 }
 

@@ -27,6 +27,8 @@ type fakeIAM struct {
 	detached        []string
 	deletedPolicies []string
 	deletedUser     bool
+
+	localPolicies []iamtypes.Policy // returned by ListPolicies (Scope=Local)
 }
 
 func (f *fakeIAM) CreatePolicy(_ context.Context, in *iam.CreatePolicyInput, _ ...func(*iam.Options)) (*iam.CreatePolicyOutput, error) {
@@ -83,6 +85,17 @@ func (f *fakeIAM) DeletePolicy(_ context.Context, in *iam.DeletePolicyInput, _ .
 func (f *fakeIAM) DeleteUser(_ context.Context, in *iam.DeleteUserInput, _ ...func(*iam.Options)) (*iam.DeleteUserOutput, error) {
 	f.deletedUser = true
 	return &iam.DeleteUserOutput{}, nil
+}
+
+func (f *fakeIAM) ListPolicies(_ context.Context, in *iam.ListPoliciesInput, _ ...func(*iam.Options)) (*iam.ListPoliciesOutput, error) {
+	f.calls = append(f.calls, "ListPolicies:"+aws.ToString(in.PathPrefix))
+	var out []iamtypes.Policy
+	for _, p := range f.localPolicies {
+		if strings.HasPrefix(aws.ToString(p.Path), aws.ToString(in.PathPrefix)) {
+			out = append(out, p)
+		}
+	}
+	return &iam.ListPoliciesOutput{Policies: out}, nil
 }
 
 func iamAPIErr(code string) error { return &smithy.GenericAPIError{Code: code, Message: code} }
@@ -168,5 +181,50 @@ func TestScuttleWriterIAM_MissingUserIsIdempotent(t *testing.T) {
 	}
 	if f.deletedUser {
 		t.Error("should not attempt DeleteUser when the user is already gone")
+	}
+}
+
+// orphanPolicy is the policy a partial --mint left behind: created, then
+// CreateUser (or AttachUserPolicy) failed, so no user holds it.
+func orphanPolicy(name string) iamtypes.Policy {
+	return iamtypes.Policy{PolicyName: aws.String(name), Path: aws.String("/cargoship/"),
+		Arn: aws.String("arn:aws:iam::123456789012:policy/cargoship/" + name)}
+}
+
+// TestScuttleWriterIAM_DeletesOrphanPolicyWhenUserMissing pins #1029: after a
+// partial --mint (policy created, CreateUser failed) scuttle returned success
+// at the missing user and left the policy, so minting again looped on "policy
+// already exists — scuttle first".
+func TestScuttleWriterIAM_DeletesOrphanPolicyWhenUserMissing(t *testing.T) {
+	name := "cargoship-writer-w2"
+	f := &fakeIAM{
+		listKeysErr: iamAPIErr("NoSuchEntity"),
+		localPolicies: []iamtypes.Policy{
+			orphanPolicy(name),
+			orphanPolicy("cargoship-writer-w20"), // another writer's: kept
+		},
+	}
+	if err := ScuttleWriterIAM(context.Background(), f, "w2"); err != nil {
+		t.Fatalf("ScuttleWriterIAM: %v", err)
+	}
+	if len(f.deletedPolicies) != 1 || f.deletedPolicies[0] != aws.ToString(orphanPolicy(name).Arn) {
+		t.Errorf("deleted policies = %v, want only the orphan %s", f.deletedPolicies, name)
+	}
+}
+
+// TestScuttleWriterIAM_DeletesUnattachedOwnPolicy: the user exists but the
+// policy was never attached (AttachUserPolicy failed), so it isn't among the
+// user's attached policies. It is deleted too.
+func TestScuttleWriterIAM_DeletesUnattachedOwnPolicy(t *testing.T) {
+	name := "cargoship-writer-w3"
+	f := &fakeIAM{localPolicies: []iamtypes.Policy{orphanPolicy(name)}}
+	if err := ScuttleWriterIAM(context.Background(), f, "w3"); err != nil {
+		t.Fatalf("ScuttleWriterIAM: %v", err)
+	}
+	if !f.deletedUser {
+		t.Error("the user should be deleted")
+	}
+	if len(f.deletedPolicies) != 1 || f.deletedPolicies[0] != aws.ToString(orphanPolicy(name).Arn) {
+		t.Errorf("deleted policies = %v, want the unattached %s", f.deletedPolicies, name)
 	}
 }

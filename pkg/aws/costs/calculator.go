@@ -4,7 +4,6 @@ package costs
 import (
 	"context"
 	"fmt"
-	"math"
 	"time"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
@@ -45,10 +44,14 @@ type CostEstimate struct {
 	// Request costs (one-time)
 	RequestCosts CostBreakdown `json:"request_costs"`
 
-	// Total costs
+	// Total costs, priced in each archive's own storage class (#995)
 	TotalUploadCost  float64 `json:"total_upload_cost"`  // One-time upload cost
 	TotalMonthlyCost float64 `json:"total_monthly_cost"` // Monthly storage cost
 	TotalAnnualCost  float64 `json:"total_annual_cost"`  // Annual cost projection
+
+	// StorageClass is the class the totals are priced in, or "" when the
+	// archives use more than one.
+	StorageClass config.StorageClass `json:"storage_class,omitempty"`
 
 	// Optimization recommendations
 	Recommendations []Recommendation `json:"recommendations"`
@@ -66,9 +69,55 @@ type CostBreakdown struct {
 	StandardIA         float64 `json:"standard_ia"`
 	OneZoneIA          float64 `json:"onezone_ia"`
 	IntelligentTiering float64 `json:"intelligent_tiering"`
+	GlacierIR          float64 `json:"glacier_ir"`
 	Glacier            float64 `json:"glacier"`
 	DeepArchive        float64 `json:"deep_archive"`
 	Total              float64 `json:"total"`
+}
+
+// set records cost under its storage class and adds it to Total.
+func (b *CostBreakdown) set(class config.StorageClass, cost float64) {
+	switch class {
+	case config.StorageClassStandard:
+		b.Standard = cost
+	case config.StorageClassStandardIA:
+		b.StandardIA = cost
+	case config.StorageClassOneZoneIA:
+		b.OneZoneIA = cost
+	case config.StorageClassIntelligentTiering:
+		b.IntelligentTiering = cost
+	case config.StorageClassGlacierIR:
+		b.GlacierIR = cost
+	case config.StorageClassGlacier:
+		b.Glacier = cost
+	case config.StorageClassDeepArchive:
+		b.DeepArchive = cost
+	default:
+		return
+	}
+	b.Total += cost
+}
+
+// For returns the cost recorded for a storage class.
+func (b CostBreakdown) For(class config.StorageClass) float64 {
+	switch class {
+	case config.StorageClassStandard:
+		return b.Standard
+	case config.StorageClassStandardIA:
+		return b.StandardIA
+	case config.StorageClassOneZoneIA:
+		return b.OneZoneIA
+	case config.StorageClassIntelligentTiering:
+		return b.IntelligentTiering
+	case config.StorageClassGlacierIR:
+		return b.GlacierIR
+	case config.StorageClassGlacier:
+		return b.Glacier
+	case config.StorageClassDeepArchive:
+		return b.DeepArchive
+	default:
+		return 0
+	}
 }
 
 // Recommendation represents a cost optimization suggestion
@@ -94,73 +143,44 @@ func (c *Calculator) EstimateArchives(ctx context.Context, archives []s3.Archive
 	}
 	estimate.TotalSizeGB = float64(totalSizeBytes) / (1024 * 1024 * 1024)
 
-	// Calculate costs for each storage class
-	for _, storageClass := range []config.StorageClass{
-		config.StorageClassStandard,
-		config.StorageClassStandardIA,
-		config.StorageClassOneZoneIA,
-		config.StorageClassIntelligentTiering,
-		config.StorageClassGlacier,
-		config.StorageClassDeepArchive,
-	} {
-		storageCost := c.calculateStorageCost(ctx, estimate.TotalSizeGB, storageClass)
+	// Price the whole set in every modelled class, for the comparison table.
+	for _, storageClass := range pricingfallback.Classes() {
 		// #451: S3 data transfer IN (upload/ingress) is FREE — only storage,
 		// requests, and transfer OUT (egress/retrieval) are billed. The upload
 		// estimate must not charge for ingress; egress is modeled separately for
 		// the retrieval path (calculateRestoreCost). The one-time upload cost is
 		// the PUT request cost alone.
-		transferCost := 0.0
-		requestCost := c.calculateRequestCost(ctx, len(archives), storageClass)
-
-		switch storageClass {
-		case config.StorageClassStandard:
-			estimate.StorageCosts.Standard = storageCost
-			estimate.TransferCosts.Standard = transferCost
-			estimate.RequestCosts.Standard = requestCost
-		case config.StorageClassStandardIA:
-			estimate.StorageCosts.StandardIA = storageCost
-			estimate.TransferCosts.StandardIA = transferCost
-			estimate.RequestCosts.StandardIA = requestCost
-		case config.StorageClassOneZoneIA:
-			estimate.StorageCosts.OneZoneIA = storageCost
-			estimate.TransferCosts.OneZoneIA = transferCost
-			estimate.RequestCosts.OneZoneIA = requestCost
-		case config.StorageClassIntelligentTiering:
-			estimate.StorageCosts.IntelligentTiering = storageCost
-			estimate.TransferCosts.IntelligentTiering = transferCost
-			estimate.RequestCosts.IntelligentTiering = requestCost
-		case config.StorageClassGlacier:
-			estimate.StorageCosts.Glacier = storageCost
-			estimate.TransferCosts.Glacier = transferCost
-			estimate.RequestCosts.Glacier = requestCost
-		case config.StorageClassDeepArchive:
-			estimate.StorageCosts.DeepArchive = storageCost
-			estimate.TransferCosts.DeepArchive = transferCost
-			estimate.RequestCosts.DeepArchive = requestCost
-		}
+		estimate.StorageCosts.set(storageClass, c.calculateStorageCost(ctx, estimate.TotalSizeGB, storageClass))
+		estimate.TransferCosts.set(storageClass, 0.0)
+		estimate.RequestCosts.set(storageClass, c.calculateRequestCost(ctx, len(archives), storageClass))
 	}
 
-	// Calculate totals
-	estimate.StorageCosts.Total = estimate.StorageCosts.Standard + estimate.StorageCosts.StandardIA +
-		estimate.StorageCosts.OneZoneIA + estimate.StorageCosts.IntelligentTiering +
-		estimate.StorageCosts.Glacier + estimate.StorageCosts.DeepArchive
-
-	estimate.TransferCosts.Total = estimate.TransferCosts.Standard + estimate.TransferCosts.StandardIA +
-		estimate.TransferCosts.OneZoneIA + estimate.TransferCosts.IntelligentTiering +
-		estimate.TransferCosts.Glacier + estimate.TransferCosts.DeepArchive
-
-	estimate.RequestCosts.Total = estimate.RequestCosts.Standard + estimate.RequestCosts.StandardIA +
-		estimate.RequestCosts.OneZoneIA + estimate.RequestCosts.IntelligentTiering +
-		estimate.RequestCosts.Glacier + estimate.RequestCosts.DeepArchive
-
-	// For intelligent estimation, use the most cost-effective storage class
-	minMonthlyCost := math.Min(
-		math.Min(estimate.StorageCosts.Standard, estimate.StorageCosts.StandardIA),
-		math.Min(estimate.StorageCosts.Glacier, estimate.StorageCosts.DeepArchive),
-	)
-
-	estimate.TotalUploadCost = estimate.TransferCosts.Standard + estimate.RequestCosts.Standard
-	estimate.TotalMonthlyCost = minMonthlyCost
+	// #995: the totals are priced in the class each archive is stored in. They
+	// used to be the cheapest of four classes whatever the archives said, so
+	// estimate --storage-class changed nothing in the headline. An archive with
+	// no class is priced as STANDARD, upload's default.
+	bytesByClass := map[config.StorageClass]int64{}
+	countByClass := map[config.StorageClass]int{}
+	var classes []config.StorageClass
+	for _, archive := range archives {
+		class := archive.StorageClass
+		if class == "" {
+			class = config.StorageClassStandard
+		}
+		if _, seen := countByClass[class]; !seen {
+			classes = append(classes, class)
+		}
+		bytesByClass[class] += archive.Size
+		countByClass[class]++
+	}
+	for _, class := range classes {
+		sizeGB := float64(bytesByClass[class]) / (1024 * 1024 * 1024)
+		estimate.TotalMonthlyCost += c.calculateStorageCost(ctx, sizeGB, class)
+		estimate.TotalUploadCost += c.calculateRequestCost(ctx, countByClass[class], class)
+	}
+	if len(classes) == 1 {
+		estimate.StorageClass = classes[0]
+	}
 	estimate.TotalAnnualCost = estimate.TotalMonthlyCost * 12
 
 	// Generate recommendations
@@ -231,7 +251,8 @@ func (c *Calculator) generateRecommendations(archives []s3.Archive, estimate *Co
 	for _, archive := range archives {
 		if archive.Size > 1024*1024*1024 && archive.AccessPattern == "archive" { // > 1GB
 			sizeGB := float64(archive.Size) / (1024 * 1024 * 1024)
-			monthlySavings := sizeGB * (0.023 - 0.00099) // Standard vs Deep Archive
+			monthlySavings := sizeGB * (pricingfallback.StoragePrice(config.StorageClassStandard) -
+				pricingfallback.StoragePrice(config.StorageClassDeepArchive))
 
 			if monthlySavings > 1.0 { // Only recommend if saves > $1/month
 				recommendations = append(recommendations, Recommendation{
@@ -430,6 +451,7 @@ type TCOScenario struct {
 // Issue #169: Minimum object size penalties
 const (
 	MinObjectSizeStandardIA  = 128 * 1024 // 128 KB
+	MinObjectSizeGlacierIR   = 128 * 1024 // 128 KB (#995)
 	MinObjectSizeGlacier     = 40 * 1024  // 40 KB
 	MinObjectSizeDeepArchive = 40 * 1024  // 40 KB
 )
@@ -446,6 +468,7 @@ const (
 	GetRequestCostStandardIA         = 0.001
 	GetRequestCostOneZoneIA          = 0.001
 	GetRequestCostIntelligentTiering = 0.0004
+	GetRequestCostGlacierIR          = 0.01   // No restore step; reads are billed at this rate (#995)
 	GetRequestCostGlacier            = 0.0004 // After restore
 	GetRequestCostDeepArchive        = 0.0002 // After restore
 
@@ -671,6 +694,8 @@ func (c *Calculator) calculateChargedSize(fileCount int, totalSizeGB float64, st
 	switch storageClass {
 	case config.StorageClassStandardIA:
 		minSizeBytes = MinObjectSizeStandardIA
+	case config.StorageClassGlacierIR:
+		minSizeBytes = MinObjectSizeGlacierIR
 	case config.StorageClassGlacier:
 		minSizeBytes = MinObjectSizeGlacier
 	case config.StorageClassDeepArchive:
@@ -701,6 +726,7 @@ func (c *Calculator) calculateGetRequestCost(numRequests int, storageClass confi
 		config.StorageClassStandardIA:         GetRequestCostStandardIA,
 		config.StorageClassOneZoneIA:          GetRequestCostOneZoneIA,
 		config.StorageClassIntelligentTiering: GetRequestCostIntelligentTiering,
+		config.StorageClassGlacierIR:          GetRequestCostGlacierIR,
 		config.StorageClassGlacier:            GetRequestCostGlacier,
 		config.StorageClassDeepArchive:        GetRequestCostDeepArchive,
 	}
@@ -865,6 +891,8 @@ func (c *Calculator) calculateEarlyDeletionPenalty(
 		penalty.MinimumDays = MinStorageDurationStandardIA
 	case config.StorageClassOneZoneIA:
 		penalty.MinimumDays = MinStorageDurationOneZoneIA
+	case config.StorageClassGlacierIR:
+		penalty.MinimumDays = MinStorageDurationGlacierIR
 	case config.StorageClassGlacier:
 		penalty.MinimumDays = MinStorageDurationGlacier
 	case config.StorageClassDeepArchive:

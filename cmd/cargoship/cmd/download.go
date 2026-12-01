@@ -67,6 +67,9 @@ Examples:
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
+			if workers < 1 {
+				return fmt.Errorf("%w: --workers must be at least 1 (got %d)", ErrUsage, workers)
+			}
 
 			// Parse S3 URL
 			s3URL := args[0]
@@ -212,7 +215,8 @@ Examples:
 				SetPrefix(actualPrefix). // and the prefix it came from (#1032)
 				SetVerify(!noVerify).
 				SetFlatten(flatten).
-				SetExisting(existing.policy())
+				SetExisting(existing.policy()).
+				SetConcurrency(workers) // #1173: --workers was accepted and never read
 			stats, err := extractor.BatchRestore(ctx, targets, outputDir)
 			if err != nil {
 				return fmt.Errorf("failed to download files: %w", err)
@@ -258,7 +262,8 @@ Examples:
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "List each selected file before downloading, and every recorded failure after")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be downloaded without actually downloading")
-	cmd.Flags().IntVar(&workers, "workers", 4, "Number of parallel download workers (future use)")
+	cmd.Flags().IntVar(&workers, "workers", manifest.DefaultRestoreConcurrency,
+		"Chunks (or direct-mode objects) to download and extract in parallel")
 	cmd.Flags().BoolVar(&noVerify, "no-verify", false, "Skip restore-time checksum verification (faster, but won't detect corrupted stored data)")
 	cmd.Flags().BoolVar(&flatten, "flatten", false, "Write downloaded files by basename into the output dir instead of recreating their directory structure")
 	existing.add(cmd)

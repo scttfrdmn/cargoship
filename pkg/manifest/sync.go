@@ -12,6 +12,8 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+
+	"github.com/scttfrdmn/cargoship/pkg/encryption"
 )
 
 // SyncType constants for manifest sync types (Issue #148)
@@ -399,6 +401,21 @@ func (e *UnreadablePathsError) Error() string {
 // ListAllManifests), never "not found". It could be this source's newest version, so
 // answering without it would make sync diff against an older one, or start over.
 func FindLatestManifestForSource(ctx context.Context, s3Client *s3.Client, bucket, prefix, sourcePath string) (*Manifest, error) {
+	return findLatestManifestForSource(ctx, s3Client, bucket, prefix, sourcePath, plaintextManifests)
+}
+
+// FindLatestManifestForSourceWithDecryption is FindLatestManifestForSource that
+// also considers encrypted manifests (--encrypt-manifest), decrypting them with
+// kmsClient (#990). Without it a sync whose versions are encrypted never finds
+// its predecessor and uploads everything again as a new chain. An encrypted
+// manifest that can't be decrypted, including when kmsClient is nil, is
+// reported in the *UnreadableManifestsError like any other unreadable manifest.
+func FindLatestManifestForSourceWithDecryption(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient,
+	bucket, prefix, sourcePath string) (*Manifest, error) {
+	return findLatestManifestForSource(ctx, s3Client, bucket, prefix, sourcePath, decryptingManifests(kmsClient))
+}
+
+func findLatestManifestForSource(ctx context.Context, s3Client *s3.Client, bucket, prefix, sourcePath string, r manifestReader) (*Manifest, error) {
 	// Get absolute path for consistent comparison
 	absSourcePath, err := filepath.Abs(sourcePath)
 	if err != nil {
@@ -406,7 +423,7 @@ func FindLatestManifestForSource(ctx context.Context, s3Client *s3.Client, bucke
 	}
 
 	// List all manifests in the bucket/prefix
-	manifests, err := ListAllManifests(ctx, s3Client, bucket, prefix)
+	manifests, err := listAllManifests(ctx, s3Client, bucket, prefix, r)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list manifests: %w", err)
 	}
@@ -495,8 +512,49 @@ func (e *UnreadableManifestsError) Unwrap() []error {
 // locations are listed too, and the upload ID is the segment right after the
 // list prefix, so a prefix with its own "uploads" segment parses correctly.
 func ListAllManifests(ctx context.Context, s3Client *s3.Client, bucket, prefix string) ([]*Manifest, error) {
+	return listAllManifests(ctx, s3Client, bucket, prefix, plaintextManifests)
+}
+
+// manifestReader is how a lister reads the final manifests it finds.
+type manifestReader struct {
+	encrypted bool                 // also list and read encrypted manifests
+	kmsClient encryption.KMSClient // decrypts them; nil makes each one unreadable
+}
+
+// plaintextManifests reads plaintext final manifests only.
+var plaintextManifests = manifestReader{}
+
+// decryptingManifests also reads encrypted final manifests, with kmsClient.
+func decryptingManifests(kmsClient encryption.KMSClient) manifestReader {
+	return manifestReader{encrypted: true, kmsClient: kmsClient}
+}
+
+// kind reports whether name is a final manifest this reader reads, and
+// whether it is an encrypted one.
+func (r manifestReader) kind(name string) (isManifest, encrypted bool) {
+	switch name {
+	case ManifestFileNameGZ, ManifestFileName:
+		return true, false
+	case EncryptedManifestFileNameGZ, EncryptedManifestFileName:
+		return r.encrypted, true
+	}
+	return false, false
+}
+
+// download reads upload uploadID's manifest. Only an upload listed with an
+// encrypted manifest takes the decrypting read, which tries the encrypted names
+// first, so listing plaintext uploads costs no extra requests.
+func (r manifestReader) download(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID string, encrypted bool) (*Manifest, error) {
+	if encrypted {
+		return DownloadFromS3WithDecryption(ctx, s3Client, r.kmsClient, bucket, prefix, uploadID)
+	}
+	return DownloadFromS3(ctx, s3Client, bucket, prefix, uploadID)
+}
+
+func listAllManifests(ctx context.Context, s3Client *s3.Client, bucket, prefix string, r manifestReader) ([]*Manifest, error) {
 	var ids []string
 	seen := make(map[string]bool)
+	encrypted := make(map[string]bool)
 	listPrefixes := UploadsPrefixes(prefix)
 	for _, listPrefix := range listPrefixes {
 		paginator := s3.NewListObjectsV2Paginator(s3Client, &s3.ListObjectsV2Input{
@@ -510,9 +568,14 @@ func ListAllManifests(ctx context.Context, s3Client *s3.Client, bucket, prefix s
 			}
 			for _, obj := range page.Contents {
 				uploadID, name, ok := UploadIDFromKey(listPrefix, aws.ToString(obj.Key))
-				if !ok || (name != ManifestFileNameGZ && name != ManifestFileName) {
+				if !ok {
 					continue
 				}
+				isManifest, isEncrypted := r.kind(name)
+				if !isManifest {
+					continue
+				}
+				encrypted[uploadID] = encrypted[uploadID] || isEncrypted
 				// An upload with both manifest.json.gz and manifest.json is one upload.
 				if !seen[uploadID] {
 					seen[uploadID] = true
@@ -525,7 +588,7 @@ func ListAllManifests(ctx context.Context, s3Client *s3.Client, bucket, prefix s
 	var manifests []*Manifest
 	var unreadable []UnreadableManifest
 	for _, uploadID := range ids {
-		manifest, err := DownloadFromS3(ctx, s3Client, bucket, prefix, uploadID)
+		manifest, err := r.download(ctx, s3Client, bucket, prefix, uploadID, encrypted[uploadID])
 		if err != nil {
 			if isNotFound(err) {
 				continue // deleted since the list

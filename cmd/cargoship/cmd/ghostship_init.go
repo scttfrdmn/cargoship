@@ -45,8 +45,10 @@ writer runs in signed config-over-S3 (pull) mode.
 
 The emitted IAM policy is write-only and delete-free: PutObject and PutObjectTagging
 (used only with tag_chunks) on the writer's own prefix, ListBucket scoped to it,
-read-only on its config, and kms:GenerateDataKey (no Decrypt). A compromised writer
-can neither read back, decrypt, nor delete any data.
+read-only on its config and, with --kms-key-arn, kms:GenerateDataKey plus kms:Decrypt
+only through S3 (SSE-KMS multipart uploads need it). A compromised writer can neither
+read back, decrypt, nor delete any data. --kms-key-arn also sets the config's
+s3_config.kms_key_id, so the agent stores data and manifests SSE-KMS under that key.
 
 Example:
   cargoship ghostship config-keygen --out ./keys
@@ -99,7 +101,7 @@ Example:
 			files := map[string][]byte{
 				"iam-policy.json":           []byte(policy + "\n"),
 				"bucket-lifecycle.json":     []byte(initBucketLifecycleJSON()),
-				"config.yaml":               []byte(initConfigYAML(id, bucket, base)),
+				"config.yaml":               []byte(initConfigYAML(id, bucket, base, kmsKeyARN)),
 				"config-signing-public.pem": pubPEM,
 				"compose.yaml":              []byte(initComposeYAML(id, bucket, base, image, region)),
 				"README.md":                 []byte(initReadme(id, bucket, base)),
@@ -149,7 +151,8 @@ Example:
 		},
 	}
 	cmd.Flags().StringVar(&writerID, "writer-id", "", "Writer identity for this bundle (writers/<id>/). 'auto' derives a stable per-host id")
-	cmd.Flags().StringVar(&kmsKeyARN, "kms-key-arn", "", "Fleet KMS key ARN; adds kms:GenerateDataKey (write-only, no Decrypt) scoped to that key")
+	cmd.Flags().StringVar(&kmsKeyARN, "kms-key-arn", "",
+		"Fleet KMS key ARN: the config's s3_config.kms_key_id, and kms:GenerateDataKey plus kms:Decrypt only through S3, scoped to that key")
 	cmd.Flags().StringVar(&publicKey, "public-key", "", "Path to the config-signing public key (from 'ghostship config-keygen') to bake into the bundle (required)")
 	cmd.Flags().StringVar(&outDir, "out", "", "Directory to write the bundle into (default ./<writer-id>)")
 	// Must name a PUBLISHED image: the emitted compose file is meant to be run as-is
@@ -203,7 +206,14 @@ func initBucketLifecycleJSON() string {
 `
 }
 
-func initConfigYAML(id, bucket, base string) string {
+// initConfigYAML is the bundle's config skeleton. With a fleet key (#990) it
+// sets s3_config.kms_key_id, so the agent stores data and manifests SSE-KMS
+// under that key; --kms-key-arn used to shape the IAM policy only.
+func initConfigYAML(id, bucket, base, kmsKeyARN string) string {
+	kms := ""
+	if kmsKeyARN != "" {
+		kms = "  kms_key_id: " + kmsKeyARN + "   # data and manifests: SSE-KMS under the fleet key\n"
+	}
 	return fmt.Sprintf(`# CargoShip ghostship config for writer %q.
 # 1. Set watch_paths below to the directories this box backs up.
 # 2. Bump 'version' on every change.
@@ -215,10 +225,11 @@ writer_id: %s
 version: 1
 s3_config:
   bucket: %s
+%s# encrypt_manifest: true   # with kms_key_id: also envelope-encrypt manifests, hiding file names
 watch_paths:
   - path: /data   # TODO: set the directory to back up
 scan_interval: 1h
-`, id, bucket, base, id, bucket, base, id, id, id, bucket)
+`, id, bucket, base, id, bucket, base, id, id, id, bucket, kms)
 }
 
 // composeRegionArgs is the compose file's --region argument. Only an explicit
@@ -308,7 +319,9 @@ func initReadme(id, bucket, base string) string {
 		"   `chown 65532:65532 aws-credentials`   (keep 0600)\n"+
 		"6. **Apply the bucket lifecycle rule** (once per bucket, as an operator — the writer's\n"+
 		"   own policy excludes `s3:AbortMultipartUpload` by design, so it cannot do this):\n"+
-		"   `aws s3api put-bucket-lifecycle-configuration --bucket %s --lifecycle-configuration file://bucket-lifecycle.json`\n"+
+		"   `cargoship lifecycle --bucket %s --import bucket-lifecycle.json`\n"+
+		"   This merges the rule into the bucket's lifecycle configuration and keeps every other\n"+
+		"   rule on it. Don't apply the file with the AWS CLI: that replaces all the bucket's rules.\n"+
 		"   Without it, a cycle interrupted mid-upload leaves incomplete multipart uploads that\n"+
 		"   are billed indefinitely, are invisible to `aws s3 ls`, and survive\n"+
 		"   `aws s3 rm --recursive`. Confirm with `cargoship fleet lock-status`.\n"+

@@ -50,13 +50,22 @@ func newGhostshipIAMPolicyCmd() *cobra.Command {
 		kmsKeyARN string
 		output    string
 		writeOnly bool
+		underBase bool // #997
 	)
 	cmd := &cobra.Command{
 		Use:   "iam-policy S3_URL",
 		Short: "Emit a least-privilege, delete-free IAM policy for a fleet writer",
-		Long: `Emit the least-privilege AWS IAM policy for one ghostship writer backing up to
+		Long: `Emit the least-privilege AWS IAM policy for one ghostship writer of the fleet at
 s3://BUCKET/PREFIX. Attach the emitted policy to the IAM user or role that your
 writer runs as — a ghostship agent, or a cron'd 'cargoship sync --writer-id'.
+
+Where the writer's data goes depends on how it runs:
+  ghostship run --config-url s3://BUCKET/PREFIX  data at s3://BUCKET/writers/<id>/ (the default here,
+                                                and what 'ghostship init' emits; --write-only is
+                                                byte-for-byte init's policy)
+  cargoship sync / ghostship run SOURCE S3_URL   data at s3://BUCKET/PREFIX/writers/<id>/
+                                                (pass --data-under-base)
+Either way the signed config is read from PREFIX/fleet/<id>/.
 
 The policy grants only what a writer needs: PutObject/PutObjectTagging/GetObject/
 AbortMultipartUpload scoped to writers/<id>/, plus ListBucket gated to that prefix
@@ -81,7 +90,7 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("invalid --writer-id: %w", err)
 			}
-			eff := pipeline.WriterPrefix(prefix, resolvedWriterID)
+			eff := iamPolicyDataPrefix(prefix, resolvedWriterID, underBase)
 			var ctrl string
 			if resolvedWriterID != "" {
 				ctrl = fleet.ControlPrefix(prefix, resolvedWriterID)
@@ -108,14 +117,18 @@ Examples:
 				who = "(single-writer / base prefix)"
 			}
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
-				"\nAttach this policy to the IAM user/role writer %q runs as. It is delete-free and scoped to writers/<id>/ — a compromised writer can only append to its own prefix.\n", who)
+				"\nAttach this policy to the IAM user/role writer %q runs as. It is delete-free and scoped to s3://%s/%s/ — a compromised writer can only append to its own prefix.\n",
+				who, bucket, eff)
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&underBase, "data-under-base", false,
+		"Scope data to PREFIX/writers/<id>/, where 'cargoship sync --writer-id' and 'ghostship run SOURCE_DIR S3_URL' write, "+
+			"instead of the bucket-root writers/<id>/ a --config-url agent writes to")
 	cmd.Flags().StringVar(&writerID, "writer-id", "", "Writer identity to scope the policy to (writers/<id>/). 'auto' derives a stable per-host id; empty scopes to the base prefix")
-	cmd.Flags().StringVar(&kmsKeyARN, "kms-key-arn", "", "KMS key ARN for encrypted uploads; adds kms:GenerateDataKey (+kms:Decrypt unless --write-only) scoped to that key")
+	cmd.Flags().StringVar(&kmsKeyARN, "kms-key-arn", "", "KMS key ARN for encrypted uploads; adds kms:GenerateDataKey and kms:Decrypt (only through S3 with --write-only) scoped to that key")
 	cmd.Flags().StringVarP(&output, "output", "o", "", "Write the policy JSON to this file instead of stdout")
-	cmd.Flags().BoolVar(&writeOnly, "write-only", false, "Emit the strict write-only policy: only PutObject and PutObjectTagging on data (no GetObject/Decrypt); incremental sync degrades to full re-scan each cycle")
+	cmd.Flags().BoolVar(&writeOnly, "write-only", false, "Emit the strict write-only policy: only PutObject and PutObjectTagging on data (no GetObject, and kms:Decrypt only through S3); a ghostship agent then diffs against its local manifest cache")
 	return cmd
 }
 
@@ -349,6 +362,20 @@ Example:
 	cmd.Flags().StringVarP(&outPath, "output", "o", "", "Write the signature to this path (default CONFIG_FILE.sig)")
 	_ = cmd.MarkFlagRequired("key")
 	return cmd
+}
+
+// iamPolicyDataPrefix is the data prefix `ghostship iam-policy` scopes a writer
+// to (#997). A --config-url agent, the one `ghostship init` provisions, writes at
+// the bucket-root writers/<id>/ (buildRunPlan, ghostship_init.go), so that is
+// the default; the policy used to scope prefix/writers/<id>/ and denied every
+// write such an agent made. underBase selects prefix/writers/<id>/, where `sync
+// --writer-id` and a flag-mode `ghostship run` write. With no writer id the data
+// is the prefix itself. #958 tracks moving config-mode data under the prefix.
+func iamPolicyDataPrefix(prefix, writerID string, underBase bool) string {
+	if writerID == "" || underBase {
+		return pipeline.WriterPrefix(prefix, writerID)
+	}
+	return pipeline.WriterPrefix("", writerID)
 }
 
 // writeNewFile writes data to path with perm, failing if the file already exists

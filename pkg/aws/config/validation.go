@@ -212,6 +212,7 @@ func validateStorageClass(class StorageClass) error {
 		StorageClassOneZoneIA:          true,
 		StorageClassIntelligentTiering: true,
 		StorageClassGlacier:            true,
+		StorageClassGlacierIR:          true,
 		StorageClassDeepArchive:        true,
 	}
 
@@ -220,7 +221,7 @@ func validateStorageClass(class StorageClass) error {
 	}
 
 	if !validClasses[class] {
-		return fmt.Errorf("invalid storage class '%s', must be one of: STANDARD, STANDARD_IA, ONEZONE_IA, INTELLIGENT_TIERING, GLACIER, DEEP_ARCHIVE", class)
+		return fmt.Errorf("invalid storage class '%s', must be one of: STANDARD, STANDARD_IA, ONEZONE_IA, INTELLIGENT_TIERING, GLACIER, GLACIER_IR, DEEP_ARCHIVE", class)
 	}
 
 	return nil

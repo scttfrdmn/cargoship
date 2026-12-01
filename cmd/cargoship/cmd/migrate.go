@@ -7,8 +7,10 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/dustin/go-humanize"
-	"github.com/scttfrdmn/cargoship/pkg/migration"
 	"github.com/spf13/cobra"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/migration"
 )
 
 // NewMigrateCmd creates the migrate command
@@ -285,15 +287,23 @@ func displayProgress(update migration.ProgressUpdate) {
 		fmt.Printf("\r🧹 %s...                           ", update.Message)
 
 	case migration.PhaseComplete:
-		fmt.Printf("\r✅ %s                              \n", update.Message)
+		// #1045: no checkmark here. The migrator reports this phase whether or
+		// not the migration succeeded; displayResult gives the verdict.
+		fmt.Printf("\r%s                              \n", update.Message)
 	}
 }
 
 // displayResult displays the migration result
 func displayResult(result *migration.MigrateResult, sourceArchive, destination string) {
 	fmt.Println()
-	fmt.Println("✅ Migration Complete!")
-	fmt.Println("=====================")
+	// #1045: this printed "Migration Complete!" before Success was checked.
+	if result.Success {
+		fmt.Println("✅ Migration Complete!")
+		fmt.Println("=====================")
+	} else {
+		fmt.Println("⚠️  Migration incomplete")
+		fmt.Println("========================")
+	}
 	fmt.Println()
 
 	fmt.Printf("📊 Summary\n")
@@ -322,8 +332,14 @@ func displayResult(result *migration.MigrateResult, sourceArchive, destination s
 	fmt.Println()
 
 	fmt.Printf("📍 New CargoHold Format\n")
-	parsedDest, _ := migration.ParseS3URL(destination)
-	fmt.Printf("  Location: s3://%s/%s/uploads/%s\n", parsedDest.Bucket, parsedDest.Key, result.UploadID)
+	// The upload's URL, the form verify, list and download take. The next
+	// steps used to pass the manifest object's URL, which they parse as upload
+	// ID "<id>/manifest.json.gz".
+	upload := result.UploadID
+	if parsedDest, err := migration.ParseS3URL(destination); err == nil {
+		upload = "s3://" + parsedDest.Bucket + "/" + manifest.UploadsPrefix(parsedDest.Key) + result.UploadID
+	}
+	fmt.Printf("  Location: %s\n", upload)
 	fmt.Printf("  Manifest: %s\n", result.ManifestLocation)
 	fmt.Printf("  Shards:   shard-0 through shard-%d\n", result.ShardsCreated-1)
 	fmt.Println()
@@ -331,8 +347,8 @@ func displayResult(result *migration.MigrateResult, sourceArchive, destination s
 	// Note: Temp directory cleanup is handled by the migrator based on --keep-temp flag
 
 	fmt.Printf("💡 Next Steps\n")
-	fmt.Printf("  • Verify migration: cargoship verify %s\n", result.ManifestLocation)
-	fmt.Printf("  • List files:       cargoship list %s\n", result.ManifestLocation)
-	fmt.Printf("  • Download files:   cargoship download %s ./restored\n", result.ManifestLocation)
+	fmt.Printf("  • Verify migration: cargoship verify %s\n", upload)
+	fmt.Printf("  • List files:       cargoship list %s\n", upload)
+	fmt.Printf("  • Download files:   cargoship download %s ./restored\n", upload)
 	fmt.Println()
 }

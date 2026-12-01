@@ -37,8 +37,9 @@ Examples:
   # Estimate savings for a policy
   cargoship lifecycle --bucket my-bucket --prefix backup --template intelligent-tiering --estimate-size 100
 
-  # Export current policy
+  # Back up the bucket's lifecycle rules, and restore them later
   cargoship lifecycle --bucket my-bucket --export policy.json
+  cargoship lifecycle --bucket my-bucket --import policy.json
 
   # Remove lifecycle policy
   cargoship lifecycle --bucket my-bucket --remove
@@ -52,9 +53,9 @@ cargoship lifecycle [flags]
 ```
       --bucket string         S3 bucket name (required unless listing templates)
       --estimate-size float   Data size in GB for savings estimation
-      --export string         Export current policy to file
+      --export string         Export the bucket's lifecycle rules to a file, as S3 returns them
   -h, --help                  help for lifecycle
-      --import string         Import policy from file
+      --import string         Import rules from a file (an --export, or a template); rules with other IDs are kept
       --list-templates        List available policy templates
       --prefix string         Upload prefix the template applies to (s3://bucket/PREFIX); required with --template, "" for the whole bucket
       --region string         AWS region (default: AWS_REGION / profile, else the bucket's region)

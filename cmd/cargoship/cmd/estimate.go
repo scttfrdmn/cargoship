@@ -18,6 +18,7 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/costs"
 	pricingpkg "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	"github.com/scttfrdmn/cargoship/pkg/aws/s3"
 )
 
@@ -44,16 +45,27 @@ func NewEstimateCmd() *cobra.Command {
 This command analyzes the specified directory and provides detailed cost estimates
 for different storage classes, including storage, transfer, and request costs.
 
+The headline totals are priced in --storage-class (default STANDARD, upload's
+default); the table beside them prices the same data in every class. Sizes are
+the uncompressed size of the files: compression is not modelled, so the stored
+size, and the bill, is usually lower.
+
+--storage-class takes STANDARD, STANDARD_IA, ONEZONE_IA, INTELLIGENT_TIERING,
+GLACIER_IR, GLACIER or DEEP_ARCHIVE, in any case, with "-" for "_"
+(deep-archive). Any other class is a usage error.
+
 Examples:
   cargoship estimate ./research-data
   cargoship estimate /data --storage-class glacier --format json
+  cargoship estimate /data --storage-class deep-archive
   cargoship estimate . --show-recommendations --region us-west-2`,
 		Args: cobra.ExactArgs(1),
 		RunE: runEstimate,
 	}
 
 	cmd.Flags().StringVarP(&estimateFormat, "format", "f", "table", "Output format (table, json)")
-	cmd.Flags().StringVarP(&estimateStorageClass, "storage-class", "s", "", "Target storage class for estimation")
+	cmd.Flags().StringVarP(&estimateStorageClass, "storage-class", "s", string(config.StorageClassStandard),
+		"Storage class the headline totals are priced in (STANDARD, STANDARD_IA, ONEZONE_IA, INTELLIGENT_TIERING, GLACIER_IR, GLACIER, DEEP_ARCHIVE)")
 	cmd.Flags().BoolVar(&showRecommendations, "show-recommendations", true, "Show cost optimization recommendations")
 	cmd.Flags().StringVar(&estimateRegion, "region", "", "AWS region for cost calculation (default: AWS_REGION / profile, else us-east-1)")
 	cmd.Flags().BoolVar(&useRealTimePricing, "real-time-pricing", false, "Use real-time AWS pricing (requires AWS credentials)")
@@ -69,6 +81,13 @@ Examples:
 func runEstimate(cmd *cobra.Command, args []string) error {
 	sourcePath := args[0]
 
+	// #995: an unknown class was priced at the STANDARD default without a
+	// word, and "deep-archive" matched nothing.
+	storageClass, err := pricingfallback.ParseStorageClass(estimateStorageClass)
+	if err != nil {
+		return fmt.Errorf("%w: --storage-class: %w", ErrUsage, err)
+	}
+
 	// Validate path exists
 	if _, err := os.Stat(sourcePath); os.IsNotExist(err) {
 		return fmt.Errorf("path does not exist: %s", sourcePath)
@@ -78,6 +97,9 @@ func runEstimate(cmd *cobra.Command, args []string) error {
 	archives, fileCount, err := createMockArchives(sourcePath)
 	if err != nil {
 		return fmt.Errorf("failed to analyze directory: %w", err)
+	}
+	for i := range archives {
+		archives[i].StorageClass = storageClass
 	}
 
 	if len(archives) == 0 {
@@ -101,12 +123,6 @@ func runEstimate(cmd *cobra.Command, args []string) error {
 	// Issue #169: Show comparison if requested
 	var comparison *costs.ComparisonEstimate
 	if showComparison {
-		// Determine storage class for comparison
-		storageClass := config.StorageClassIntelligentTiering
-		if estimateStorageClass != "" {
-			storageClass = config.StorageClass(strings.ToUpper(estimateStorageClass))
-		}
-
 		// Calculate comparison
 		totalSizeGB := float64(archives[0].Size) / (1024 * 1024 * 1024)
 		comparison, err = calculator.EstimateWithComparison(ctx, fileCount, totalSizeGB, storageClass)
@@ -165,20 +181,16 @@ func createMockArchives(sourcePath string) ([]s3.Archive, int, error) {
 		return nil, 0, err
 	}
 
-	// Create mock archive (simplified - in reality we'd use the inventory system)
+	// Create mock archive (simplified - in reality we'd use the inventory system).
+	// Its size is the uncompressed total: compression is not modelled (#995).
 	archive := s3.Archive{
 		Key:             filepath.Base(sourcePath) + ".tar.zst",
 		Size:            totalSize,
-		StorageClass:    config.StorageClassIntelligentTiering,
+		StorageClass:    config.StorageClassStandard, // upload's default; runEstimate sets --storage-class
 		OriginalSize:    totalSize,
 		CompressionType: "zstd",
 		AccessPattern:   "unknown", // Default for estimation
 		RetentionDays:   365,       // Default 1 year retention
-	}
-
-	// Override storage class if specified
-	if estimateStorageClass != "" {
-		archive.StorageClass = config.StorageClass(strings.ToUpper(estimateStorageClass))
 	}
 
 	archives = append(archives, archive)
@@ -255,6 +267,8 @@ func generateUploadOptimization(archives []s3.Archive) *s3.UploadRecommendations
 func outputJSON(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimization, uploadOpt *s3.UploadRecommendations, comparison *costs.ComparisonEstimate) error {
 	output := map[string]interface{}{
 		"cost_estimate": estimate,
+		// #995: every size and cost is for the uncompressed data.
+		"size_basis": "uncompressed",
 	}
 
 	if parallelOpt != nil {
@@ -282,50 +296,62 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 		Foreground(lipgloss.Color("12")). // Blue
 		MarginBottom(1)
 
-	fmt.Println(headerStyle.Render(fmt.Sprintf("📊 Cost Estimate for %s (%.1f GB)",
+	fmt.Println(headerStyle.Render(fmt.Sprintf("📊 Cost Estimate for %s (%.1f GB uncompressed)",
 		sourcePath, estimate.TotalSizeGB)))
 
 	// Storage costs table
-	fmt.Println("\n💾 Monthly Storage Costs by Class:")
+	fmt.Println("\n💾 Monthly Storage Costs by Class (uncompressed size):")
 	fmt.Printf("%-20s %12s %12s %12s\n", "Storage Class", "Monthly Cost", "Annual Cost", "Cost per GB")
 	fmt.Println(strings.Repeat("-", 60))
 
 	storageOptions := []struct {
-		name    string
-		monthly float64
+		name  string
+		class config.StorageClass
 	}{
-		{"Standard", estimate.StorageCosts.Standard},
-		{"Standard-IA", estimate.StorageCosts.StandardIA},
-		{"One Zone-IA", estimate.StorageCosts.OneZoneIA},
-		{"Intelligent Tiering", estimate.StorageCosts.IntelligentTiering},
-		{"Glacier", estimate.StorageCosts.Glacier},
-		{"Deep Archive", estimate.StorageCosts.DeepArchive},
+		{"Standard", config.StorageClassStandard},
+		{"Standard-IA", config.StorageClassStandardIA},
+		{"One Zone-IA", config.StorageClassOneZoneIA},
+		{"Intelligent Tiering", config.StorageClassIntelligentTiering},
+		{"Glacier IR", config.StorageClassGlacierIR},
+		{"Glacier", config.StorageClassGlacier},
+		{"Deep Archive", config.StorageClassDeepArchive},
 	}
 
 	for _, option := range storageOptions {
-		annual := option.monthly * 12
-		perGB := option.monthly / estimate.TotalSizeGB
+		monthly := estimate.StorageCosts.For(option.class)
+		perGB := "-"
+		if estimate.TotalSizeGB > 0 {
+			perGB = fmt.Sprintf("$%.4f", monthly/estimate.TotalSizeGB)
+		}
+		marker := ""
+		if option.class == estimate.StorageClass {
+			marker = "  <- --storage-class"
+		}
 
-		fmt.Printf("%-20s %12s %12s %12s\n",
+		fmt.Printf("%-20s %12s %12s %12s%s\n",
 			option.name,
-			fmt.Sprintf("$%.2f", option.monthly),
-			fmt.Sprintf("$%.2f", annual),
-			fmt.Sprintf("$%.4f", perGB),
+			fmt.Sprintf("$%.2f", monthly),
+			fmt.Sprintf("$%.2f", monthly*12),
+			perGB,
+			marker,
 		)
 	}
 
 	// Transfer + request costs. #451: S3 data transfer IN is free, so upload
 	// incurs no transfer charge — the one-time upload cost is the PUT requests.
-	fmt.Printf("\n🌐 Upload Data Transfer: $%.2f (S3 ingress is free)\n", estimate.TransferCosts.Standard)
-	fmt.Printf("📋 Request Costs: $%.2f (one-time)\n", estimate.RequestCosts.Standard)
+	fmt.Printf("\n🌐 Upload Data Transfer: $%.2f (S3 ingress is free)\n", estimate.TransferCosts.For(estimate.StorageClass))
+	fmt.Printf("📋 Request Costs: $%.2f (one-time)\n", estimate.TotalUploadCost)
 
-	// Summary
-	fmt.Println("\n📈 Cost Summary:")
+	// Summary. #995: priced in --storage-class; it was the cheapest of four
+	// classes whatever the flag said.
+	fmt.Printf("\n📈 Cost Summary (%s, uncompressed size):\n", estimate.StorageClass)
 	fmt.Printf("%-30s %12s\n", "Cost Type", "Amount")
 	fmt.Println(strings.Repeat("-", 45))
 	fmt.Printf("%-30s %12s\n", "Upload Cost (one-time)", fmt.Sprintf("$%.2f", estimate.TotalUploadCost))
-	fmt.Printf("%-30s %12s\n", "Monthly Storage (optimized)", fmt.Sprintf("$%.2f", estimate.TotalMonthlyCost))
+	fmt.Printf("%-30s %12s\n", fmt.Sprintf("Monthly Storage (%s)", estimate.StorageClass), fmt.Sprintf("$%.2f", estimate.TotalMonthlyCost))
 	fmt.Printf("%-30s %12s\n", "Annual Storage (projected)", fmt.Sprintf("$%.2f", estimate.TotalAnnualCost))
+	fmt.Println("   Compression is not modelled: these are for the uncompressed size, so the")
+	fmt.Println("   stored size, and the bill, is usually lower.")
 
 	// Recommendations
 	if showRecommendations && len(estimate.Recommendations) > 0 {
@@ -385,7 +411,8 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 	// Metadata
 	fmt.Printf("\n📋 Analysis Details:\n")
 	fmt.Printf("   Region: %s\n", estimate.Region)
-	fmt.Printf("   Total Size: %s\n", humanize.Bytes(uint64(estimate.TotalSizeGB*1024*1024*1024)))
+	fmt.Printf("   Total Size: %s (uncompressed)\n", humanize.Bytes(uint64(estimate.TotalSizeGB*1024*1024*1024)))
+	fmt.Printf("   Storage Class: %s\n", estimate.StorageClass)
 	fmt.Printf("   Archives: %d\n", estimate.ArchiveCount)
 	fmt.Printf("   Calculated: %s\n", estimate.CalculatedAt.Format("2006-01-02 15:04:05 MST"))
 

@@ -208,6 +208,30 @@ func runRebalancing(ctx context.Context, m *manifest.Manifest, s3Client *s3.Clie
 		return fmt.Errorf("failed to upload manifest (no chunks were deleted; the previous manifest is intact): %w", err)
 	}
 
+	// #1171: a pre-#1012 archive also has the old manifest at the legacy
+	// "p//uploads/<id>/" key, which names the chunks deleted below. Remove it
+	// first; if that fails, keep the chunks so the old manifest stays valid.
+	// UploadToS3 wrote to the bucket the manifest records; clean up only when
+	// that is the bucket it was read from.
+	var legacy []string
+	var lerr error
+	if m.Bucket == "" || m.Bucket == bucket {
+		current := manifest.UploadKey(m.Prefix, m.UploadID, manifest.ManifestFileNameGZ)
+		legacy, lerr = pipeline.RemoveLegacyManifests(ctx, s3Client, bucket, m.Prefix, m.UploadID, current,
+			func(ctx context.Context) error { return m.UploadToS3(ctx, s3Client, true) })
+	}
+	for _, key := range legacy {
+		fmt.Printf("🧹 Removed the pre-#1012 manifest s3://%s/%s\n", bucket, key)
+	}
+	if lerr != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "Warning: %v\n", lerr)
+		if len(result.ObsoleteChunkKeys) > 0 {
+			_, _ = fmt.Fprintf(os.Stderr, "Warning: left the %d vacated chunk(s) in place: an older manifest of this upload may still name them\n",
+				len(result.ObsoleteChunkKeys))
+		}
+		return fmt.Errorf("rebalanced, but a pre-#1012 manifest of %s could not be removed: %w", m.UploadID, lerr)
+	}
+
 	// #903: delete the vacated source chunks only now that the manifest that no
 	// longer references them is stored.
 	if len(result.ObsoleteChunkKeys) > 0 {
