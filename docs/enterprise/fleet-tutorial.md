@@ -77,7 +77,8 @@ The `./lab-nas-1/` bundle contains:
 Attach `iam-policy.json` to a new IAM user (or role) — with your own tooling, Terraform,
 or the console. That policy grants exactly: `s3:PutObject` and `s3:PutObjectTagging`
 (used only with `tag_chunks: true`, for the lifecycle chunk tag) on `writers/lab-nas-1/*`,
-`s3:ListBucket` scoped to it, read-only `s3:GetObject` on `fleet/lab-nas-1/*`, and on
+`s3:ListBucket` scoped to it, read-only `s3:GetObject` on `nas/fleet/lab-nas-1/*` (the
+config under the fleet base), and on
 the fleet key `kms:GenerateDataKey` plus `kms:Decrypt` only through S3
 (`kms:ViaService`), which AWS requires for an SSE-KMS multipart upload. Nothing else.
 

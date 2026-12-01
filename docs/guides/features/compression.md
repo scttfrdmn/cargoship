@@ -64,13 +64,13 @@ mostly already-compressed files is stored as plain `.tar` whatever level you pas
 Omit the flag to keep automatic per-chunk selection, which is the recommended
 default.
 
-It accepts zstd levels 1–22 (1–19 recommended). Higher levels compress more but
+It accepts zstd levels 1–22, and `0`, the default, for content-aware selection. Higher levels compress more but
 cost more CPU, and past a point the extra compression is slower to produce than
 the bandwidth it saves.
 
 ::: warning Levels map to four bands
 Go's zstd implementation exposes four internal levels, so the 1–22 range
-collapses into four distinct behaviors: **1–2**, **3–5**, **6–9**, and **10+**.
+collapses into four distinct behaviors: **1–2**, **3–5**, **6–8**, and **9+**.
 Level 12 and level 19 produce identical output. CargoShip prints the effective
 setting at upload start so you can see which band you landed in.
 :::
@@ -79,8 +79,8 @@ setting at upload start so you can see which band you landed in.
 |-------|-------|----------|
 | 1–2 | Fastest | CPU-bound uploads, mostly-compressed data |
 | 3–5 | Fast | Streaming-friendly throughput |
-| 6–9 | Slower | Balanced general use, text-heavy data |
-| 10+ | Slowest | Cold archives you write once |
+| 6–8 | Slower | Balanced general use, text-heavy data |
+| 9+ | Slowest | Cold archives you write once |
 
 ::: tip Total time, not just ratio
 The fastest level isn't always the fastest *upload*. On a slow link a higher

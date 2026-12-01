@@ -499,5 +499,5 @@ agent.
 ## See also
 
 - [Fleet tutorial](/enterprise/fleet-tutorial).
-- [Distributed / Enterprise overview](/enterprise/).
+- [Fleet mode overview](/enterprise/).
 - [QNAP / NAS deployment](/enterprise/qnap) — step-by-step QNAP guide.

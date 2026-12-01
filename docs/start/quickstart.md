@@ -71,8 +71,10 @@ ends with a summary and the commands for the next steps:
 
 `20260721-a1b2c3d4` is the **upload ID** (the date plus 8 hex digits). The
 `s3://…/uploads/<upload-id>` URL is how every later command refers to this
-upload, so keep it. With `--quiet` nothing is printed; you can find the ID later
-with `aws s3 ls s3://my-bucket/archives/uploads/`.
+upload, so keep it. `--quiet` drops the progress lines but still prints the
+`✅ Manifest uploaded: s3://…/uploads/<upload-id>/manifest.json.gz` line, and
+`--json` prints the ID as `upload_id`. You can also find it later with
+`aws s3 ls s3://my-bucket/archives/uploads/`.
 
 ::: tip
 Not sure what it'll cost first? Run `cargoship estimate ./my-data` before

@@ -28,8 +28,10 @@ Two positional arguments:
 ## What CargoShip does
 
 1. **Scans** `./my-data`, recording each regular file's path, size and modification
-   time. Symbolic links and empty directories are skipped, and a file whose name
-   isn't valid UTF-8 fails the run.
+   time. Symbolic links (which aren't followed), FIFOs, sockets, devices and empty
+   directories are skipped, and each skipped link or special file is named in a
+   warning on stderr. A source that holds nothing else fails with "nothing to
+   upload", and a file whose name isn't valid UTF-8 fails the run.
 2. **Chunks** the files into archive-sized groups and **shards** them across S3
    prefixes for parallel upload.
 3. **Compresses** each chunk with Zstandard, choosing a level suited to the

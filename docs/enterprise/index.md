@@ -1,10 +1,10 @@
-# Distributed / Enterprise
+# Fleet mode overview
 
-Most of CargoShip is a single command you run on one machine. Distributed mode is
-for a different problem: archiving research data that lives on NAS boxes and file
+Most of CargoShip is a single command you run on one machine. Fleet mode is for a
+different problem: archiving research data that lives on NAS boxes and file
 servers around a lab, without pulling it all back to one host first.
 
-Today that means **fleet mode**: unattended, write-only agents (`cargoship ghostship
+**Fleet mode** runs unattended, write-only agents (`cargoship ghostship
 run`) deployed to remote boxes (NAS, lab servers, workstations) that back up their own
 directories to S3 on a schedule, straight from the box with no data round-trip. Each
 agent writes under its own `writers/<id>/` prefix, pulls a **signed** config from S3,

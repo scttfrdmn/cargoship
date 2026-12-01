@@ -2,8 +2,8 @@
 
 A backup tool is only as good as your knowledge of what it leaves out. This page
 lists, precisely, what an upload records, what a restore gives back, what each
-`verify` mode proves, and what CargoShip does **not** guarantee. Everything here
-describes v0.46.0.
+`verify` mode proves, and what CargoShip does **not** guarantee. It describes the
+behaviour of v0.47.0; where earlier releases differ, the row says so.
 
 ## What an upload records
 

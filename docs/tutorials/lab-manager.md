@@ -97,7 +97,9 @@ cargoship upload ./project-with-shared-refs \
 ```
 
 `--enable-dedup` adds a hashing pass and skips storing identical files more than
-once — 10–30% savings on datasets with redundancy. Better still, keep genuinely
+once **within that one upload**; it doesn't look at earlier uploads, so five
+students' separate uploads still store five copies. What it saves depends on how
+much of the tree is duplicated. Better still, keep genuinely
 shared references (genomes, annotations, compound libraries) in **one** prefix
 everyone reads from, instead of copying them into each project. See
 [Deduplication](/guides/uploading#deduplication).

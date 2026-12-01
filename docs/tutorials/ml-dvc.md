@@ -154,7 +154,7 @@ that takes its SHA-256. The `.dvc` sidecars, `dvc status` and `restore --hash`
 all read it. It is recorded whenever per-file checksums are on (the default), so
 an upload made with `--no-file-checksums`, or before v0.46.0, has none.
 
-### Step 2 — Inspect stages in the archive
+### Step 2 — Inspect stages in the upload
 
 ```bash
 # List pipeline stages and how many files each produced

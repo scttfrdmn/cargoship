@@ -80,6 +80,7 @@ cargoship upload ./my-data s3://my-bucket/archives/ --enable-dedup
 ```
 
 Off by default. Worthwhile for datasets with redundant files; adds a hashing pass.
+It finds duplicates within one upload only, not against earlier uploads.
 
 ## Encryption
 

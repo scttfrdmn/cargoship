@@ -1,7 +1,7 @@
 ---
 prev:
-  text: Keep it current
-  link: /start/keep-it-current
+  text: Upgrading & behaviour changes
+  link: /start/upgrading
 ---
 
 # Clean up
