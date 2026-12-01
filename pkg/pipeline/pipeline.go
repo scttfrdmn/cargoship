@@ -177,6 +177,8 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 		},
 
 		errors: []error{},
+
+		firstStored: make(chan struct{}),
 	}
 
 	// Initialize tracer if enabled (Issue #155)
@@ -395,18 +397,22 @@ func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 	p.uploadedKeysMu.Unlock()
 
 	// A scanner error is already in result (#999); it is also returned.
+	// #1244: an interrupted run keeps what it stored for --resume, so neither
+	// path cleans it up.
 	if scannerErr := p.scanner.Error(); scannerErr != nil {
 		// Issue #158: Cleanup partial upload on failure
-		if err := p.cleanupPartialUpload(ctx); err != nil {
-			// Log but don't override the original error
-			fmt.Printf("Warning: Cleanup failed: %v\n", err)
+		if !result.Interrupted {
+			if err := p.cleanupPartialUpload(ctx); err != nil {
+				// Log but don't override the original error
+				fmt.Printf("Warning: Cleanup failed: %v\n", err)
+			}
 		}
 
 		return result, scannerErr
 	}
 
 	// Issue #158: Check if upload failed and cleanup if needed
-	if !result.Success {
+	if !result.Success && !result.Interrupted {
 		if err := p.cleanupPartialUpload(ctx); err != nil {
 			fmt.Printf("Warning: Cleanup failed: %v\n", err)
 		}
@@ -917,6 +923,8 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 			p.mu.Lock()
 			p.errors = append(p.errors, job.Error)
 			p.mu.Unlock()
+		} else {
+			p.markFirstStored() // #1244: the uploader recorded it before sending the job on
 		}
 
 		// Update progress
@@ -936,6 +944,20 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 	p.progress.mu.RUnlock()
 
 	result.TotalTime = time.Since(result.Progress.StartTime)
+
+	// #1244: the caller cancelled the run (SIGINT or SIGTERM in the CLI). The
+	// uploaders drop their queued jobs on cancellation without reporting them, so
+	// a run whose scan had finished still looked successful here, and only the
+	// cancelled context stopped the final manifest from being written over the
+	// missing files. An interrupted run writes no final manifest, keeps what it
+	// stored, and saves the state that records it.
+	if ctx.Err() != nil {
+		result.Success = false
+		result.Interrupted = true
+		result.Errors = append(result.Errors, fmt.Errorf("upload interrupted: %w", ctx.Err()))
+		p.saveInterruptedState(ctx)
+		return result
+	}
 
 	// #999: a failed scan fails the run just as a failed chunk does, and it must do
 	// so here, before the manifest decision below. The scanner error used to be
@@ -1106,7 +1128,49 @@ func (p *Pipeline) keepResumeState(ctx context.Context) {
 	}
 }
 
-// savePartialManifestPeriodically periodically saves the partial manifest to S3 (Issue #157: Resume capability)
+// markFirstStored records that the first chunk (or direct file) is stored, which
+// triggers the first resume-state save (#1244).
+func (p *Pipeline) markFirstStored() {
+	if p.firstStored == nil {
+		return
+	}
+	p.firstStoredOnce.Do(func() { close(p.firstStored) })
+}
+
+// interruptSaveTimeout bounds the resume-state save after an interrupt, which
+// runs on a context the interrupt didn't cancel.
+const interruptSaveTimeout = 30 * time.Second
+
+// saveInterruptedState saves the partial manifest and the local resume state of
+// a run the caller cancelled (#1244), so `--resume` continues from what it
+// stored. ctx is already cancelled; the saves get a bounded one of their own.
+func (p *Pipeline) saveInterruptedState(ctx context.Context) {
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
+	defer cancel()
+	saved := false
+	if p.config.EnablePartialManifest && p.manifestBuilder != nil && p.config.UseRealS3 {
+		if err := p.savePartialManifest(saveCtx); err != nil {
+			fmt.Printf("Warning: failed to save the partial manifest for resume: %v\n", err)
+		} else {
+			saved = true
+		}
+	}
+	if p.config.EnableLocalState && p.uploadState != nil {
+		if err := p.saveLocalState(); err != nil {
+			fmt.Printf("Warning: failed to save the local resume state: %v\n", err)
+		} else {
+			saved = true
+		}
+	}
+	if saved {
+		fmt.Printf("\nUpload %s interrupted: the chunks stored so far are kept and the resume state is saved; "+
+			"run the same command with --resume to continue it\n", p.config.UploadID)
+	}
+}
+
+// savePartialManifestPeriodically saves the partial manifest to S3 once the
+// first chunk is stored, then on every tick (Issue #157: Resume capability;
+// #1244: the first save waited for the first 30 s tick).
 func (p *Pipeline) savePartialManifestPeriodically(ctx context.Context) {
 	interval := p.config.PartialManifestSaveInterval
 	if interval == 0 {
@@ -1116,10 +1180,16 @@ func (p *Pipeline) savePartialManifestPeriodically(ctx context.Context) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
+	first := p.firstStored
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-first:
+			first = nil // once
+			if err := p.savePartialManifest(ctx); err != nil {
+				fmt.Printf("Warning: Failed to save partial manifest: %v\n", err)
+			}
 		case <-ticker.C:
 			if err := p.savePartialManifest(ctx); err != nil {
 				// Log warning but don't fail the upload
@@ -1210,7 +1280,9 @@ func (p *Pipeline) savePartialManifest(ctx context.Context) error {
 	return nil
 }
 
-// saveLocalStatePeriodically saves upload state to local disk periodically (Issue #119)
+// saveLocalStatePeriodically saves upload state to local disk once the first
+// chunk is stored, then on every tick (Issue #119; #1244: the first save waited
+// for the first 30 s tick, so a run killed before it left nothing to resume).
 func (p *Pipeline) saveLocalStatePeriodically(ctx context.Context) {
 	interval := p.config.LocalStateSaveInterval
 	if interval == 0 {
@@ -1220,10 +1292,16 @@ func (p *Pipeline) saveLocalStatePeriodically(ctx context.Context) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
+	first := p.firstStored
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-first:
+			first = nil // once
+			if err := p.saveLocalState(); err != nil {
+				fmt.Printf("Warning: Failed to save local state: %v\n", err)
+			}
 		case <-ticker.C:
 			if err := p.saveLocalState(); err != nil {
 				// Log warning but don't fail the upload
@@ -1263,14 +1341,21 @@ func (p *Pipeline) saveLocalState() error {
 
 // deleteLocalState removes the local state file after successful completion (Issue #119)
 func (p *Pipeline) deleteLocalState() {
-	if p.uploadState == nil {
+	var uploadID string
+	switch {
+	case p.uploadState != nil:
+		p.uploadStateMu.Lock()
+		uploadID = p.uploadState.(*resume.UploadState).UploadID
+		p.uploadStateMu.Unlock()
+	case p.config.ResumeMode:
+		// #1244: a resumed run keeps no state of its own; the file is the
+		// interrupted run's. Left behind once the upload completed, it made the
+		// next `upload --resume` refuse the completed upload.
+		uploadID = p.config.ResumeUploadID
+	}
+	if uploadID == "" {
 		return
 	}
-
-	p.uploadStateMu.Lock()
-	state := p.uploadState.(*resume.UploadState)
-	uploadID := state.UploadID
-	p.uploadStateMu.Unlock()
 
 	if err := resume.DeleteState(uploadID); err != nil {
 		// Log but don't fail - state cleanup is not critical
@@ -1552,6 +1637,11 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 	var recorded map[string]bool
 	if resumed {
 		recorded = p.recordedChunkKeys()
+	} else {
+		// #1244: a fresh run's cleanup deletes its chunks and its partial
+		// manifest, so the local state, saved since the first chunk, would offer
+		// to resume an upload with nothing left to resume.
+		defer p.deleteLocalState()
 	}
 	keys := make([]string, 0, len(tracked)+1)
 	kept := 0

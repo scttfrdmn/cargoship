@@ -855,8 +855,20 @@ Examples:
 				}
 			}
 
-			// Run pipeline
-			result, err := pipe.Run(ctx, absPath)
+			// Run pipeline. #1244: SIGINT or SIGTERM cancels the run, which keeps
+			// what it stored and saves the resume state, and the upload exits 130
+			// or 143. It used to run on a context nothing cancelled, so a signal
+			// killed it mid-run and saved nothing. Only the run is covered: Ctrl-C
+			// at a prompt still ends the process at once.
+			runCtx, caughtSignal, stopSignals := cancelOnSignal(ctx)
+			result, err := pipe.Run(runCtx, absPath)
+			stopSignals()
+			if sig := caughtSignal(); sig != nil {
+				if metricsCollector != nil {
+					metricsCollector.RecordUploadError(ctx, pipelineConfig.UploadID, "interrupted", "pipeline")
+				}
+				return &InterruptedError{Signal: sig, UploadID: pipelineConfig.UploadID}
+			}
 			if err != nil {
 				// Record error metrics if enabled. result may be nil when the
 				// pipeline fails before producing one (e.g. stage startup), so
@@ -1189,8 +1201,9 @@ func promptForResume(state *resume.UploadState) bool {
 	// Check if terminal is interactive
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
 		// Non-interactive mode - don't resume by default
-		fmt.Println("\n⚠️  Non-interactive terminal detected - skipping resume prompt")
-		fmt.Println("   Use --force-restart to explicitly start fresh")
+		// #1244: name --resume, the flag a cron job needs to continue it.
+		fmt.Println("\n⚠️  Non-interactive terminal detected - skipping resume prompt and starting a fresh upload")
+		fmt.Println("   Use --resume to continue the interrupted upload, or --force-restart to start fresh without this check")
 		return false
 	}
 
