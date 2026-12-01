@@ -106,7 +106,7 @@ approval workflows. The default `--format table` is meant for humans.
 
 ## Other options
 
-- `--region` — region for pricing (default: `AWS_REGION` or the profile, else `us-east-1`); match your target bucket.
+- `--region` — region for pricing (default: `AWS_REGION` or the profile, else the config file's `aws.region`, else `us-east-1`); match your target bucket.
 - `--bandwidth` — network bandwidth in MB/s to model upload time (0 = auto-detect).
 - `--show-recommendations` / `--show-parallel` / `--show-upload-optimization` — on by
   default; each adds an advisory section (storage-class picks, parallel-upload

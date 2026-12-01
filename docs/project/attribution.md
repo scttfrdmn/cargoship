@@ -17,20 +17,19 @@ their work in research data archiving, which made this project possible.
 
 ## Concepts inherited from SuitcaseCTL
 
-Several architectural patterns carried over from SuitcaseCTL and were evolved for
-AWS-native operation:
+Early CargoShip carried over several architectural patterns from SuitcaseCTL.
+Some evolved into today's design; others were later removed:
 
-- **Porter pattern** — central orchestration of archiving with a functional-options
-  API.
-- **Inventory system** — file discovery and metadata collection, extended with cost
-  estimation and AWS metadata.
 - **Suitcase metaphor** — breaking large datasets into manageable compressed chunks,
-  now tuned for S3 object sizing.
+  now tuned for S3 object sizing. It lives on as the chunker.
 - **Pluggable transport** — a modular transport layer, evolved into native AWS SDK
   integration.
-- **Travel-agent pattern** — cloud-based orchestration and monitoring.
-- **Hierarchical configuration** — Viper-based config with environment-variable
-  support.
+- **Hierarchical configuration** — Viper-based config files. The environment-variable
+  overrides were removed; no config key is read from the environment.
+- **Porter pattern**, **inventory system** and **travel-agent pattern** — central
+  orchestration, file discovery and a status channel. They were removed in the
+  legacy cleanup (#120) and replaced by the streaming pipeline; see the
+  [roadmap](/project/roadmap).
 
 ## Acknowledgments
 

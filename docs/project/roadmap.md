@@ -63,7 +63,7 @@ carried real, exploitable defects — an unauthenticated remote-code-execution
 path and an auth-bypass. It was removed as part of the v0.20.0 attack-surface
 reduction (#340): the concrete deletion of `cmd/controller`, `cmd/launch-server`,
 and `pkg/controller` landed in #343 (commit `97ca253`), and the parallel
-`agent` execution surface that duplicated the ghost-ship implementation was
+`agent` execution surface that duplicated the legacy `cmd/ghost-ship` daemon was
 deleted afterward in #350 (commit `ec70d57`). Because it removed a genuine
 network attack surface (JWT auth + websocket control channel), it is a net
 security improvement that it is gone.
@@ -107,7 +107,7 @@ and the control-side `cargoship fleet` (`status`/`monitor`/`lock-status`) + dash
 to its own `writers/<id>/` prefix, with a write-only/delete-free IAM identity and a
 signed config it pulls from S3 (validate + keep-last-good + no silent scope-widening).
 It is gated by the same real-AWS round-trip verification as the core upload path. See
-[ghost-ship](/enterprise/ghost-ship) and the [fleet tutorial](/enterprise/fleet-tutorial).
+[fleet mode](/enterprise/ghost-ship) and the [fleet tutorial](/enterprise/fleet-tutorial).
 
 **Not this — the legacy per-file archival daemon** (`cmd/ghost-ship/main.go` + the
 `pkg/launch` job-queue core: `GhostShip`, `WatchPath`, `FileWatcher`, `JobState`) is a

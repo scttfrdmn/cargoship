@@ -1,7 +1,7 @@
 # Downloading & extracting
 
 `cargoship download` pulls files out of an upload and extracts them locally. It
-first fetches the lightweight manifest (~30 KB), works out which chunks hold the
+first fetches the manifest (its size grows with the number of files), works out which chunks hold the
 files you asked for, and downloads only those chunks — so retrieving a handful of
 files from a large archive never requires downloading the whole thing. The full
 flag list lives in the [command reference](/reference/commands/inspect).
