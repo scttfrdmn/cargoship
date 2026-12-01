@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -202,4 +203,41 @@ func TestRunOneSync_DeletionOnlyVersionKeepsEncryption(t *testing.T) {
 	require.Len(t, m.DeletedPaths, 1)
 	assert.Equal(t, "b.txt", filepath.Base(m.DeletedPaths[0]))
 	assert.NotEmpty(t, m.PreviousManifestID, "it must extend the encrypted chain")
+}
+
+// TestGhostshipRun_HeartbeatUsesFleetKMSKey pins #1212: after #990 a cycle stored
+// data and manifests SSE-KMS under the fleet key, but the writer's heartbeat
+// (writers/<id>/status.json) was still written under the bucket default.
+func TestGhostshipRun_HeartbeatUsesFleetKMSKey(t *testing.T) {
+	e := newUploadEmulator(t) // skips when substrateURL == "" (KMS needs the emulator)
+	ctx := context.Background()
+	key := e.newKey(t)
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test a\n"})
+	abs, err := filepath.Abs(src)
+	require.NoError(t, err)
+	cfgPath := filepath.Join(t.TempDir(), "box.yaml")
+	require.NoError(t, os.WriteFile(cfgPath, []byte(fmt.Sprintf(`id: box
+writer_id: w-hb
+version: 1
+s3_config:
+  bucket: %s
+  kms_key_id: %s
+watch_paths:
+  - path: %s
+`, e.bucket, key, abs)), 0o600))
+
+	var out bytes.Buffer
+	c := NewGhostshipCmd()
+	c.SetArgs([]string{"run", "--config", cfgPath, "--once", "--ignore-budget", "--region", testRegion,
+		"--manifest-cache-dir", t.TempDir()})
+	c.SetOut(&out)
+	c.SetErr(&out)
+	c.SilenceUsage = true
+	require.NoError(t, c.Execute(), out.String())
+
+	hb := fleet.StatusKey("writers/w-hb")
+	h, err := e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(hb)})
+	require.NoError(t, err, "the cycle must write a heartbeat at %s", hb)
+	assert.Equal(t, types.ServerSideEncryptionAwsKms, h.ServerSideEncryption, "%s must be SSE-KMS", hb)
+	assert.Equal(t, key, aws.ToString(h.SSEKMSKeyId), "%s must be under the fleet key", hb)
 }

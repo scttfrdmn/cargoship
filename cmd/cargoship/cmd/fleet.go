@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os/signal"
@@ -12,6 +13,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/spf13/cobra"
 
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
@@ -46,7 +48,9 @@ long ago it last checked in, whether its most recent cycle was healthy, and its
 per-source counts.
 
 S3_URL is the fleet's base prefix (the same destination the agents back up to, not a
-writers/<id>/ sub-prefix). Writers with no readable heartbeat are omitted.
+writers/<id>/ sub-prefix). Writers that have not written a heartbeat yet are
+omitted. A heartbeat that exists but can't be read (a fleet with a KMS key needs
+kms:Decrypt on it) is reported after the others, and the command exits 1.
 
 Examples:
   cargoship fleet status s3://backups/nas
@@ -67,7 +71,7 @@ Examples:
 			}
 			client := newS3Client(awsCfg)
 
-			statuses, err := fleet.ListWriterStatuses(cmd.Context(), client, bucket, prefix)
+			statuses, unreadable, err := listWriterStatuses(cmd.Context(), client, bucket, prefix)
 			if err != nil {
 				return fmt.Errorf("list writer statuses: %w", err)
 			}
@@ -77,15 +81,35 @@ Examples:
 			if asJSON {
 				enc := json.NewEncoder(cmd.OutOrStdout())
 				enc.SetIndent("", "  ")
-				return enc.Encode(statuses)
+				if err := enc.Encode(statuses); err != nil {
+					return err
+				}
+			} else if err := renderFleetTable(cmd, args[0], statuses, time.Now()); err != nil {
+				return err
 			}
-			return renderFleetTable(cmd, args[0], statuses, time.Now())
+			if unreadable != nil {
+				return unreadable
+			}
+			return nil
 		},
 	}
 	cmd.Flags().String("region", "", regionFlagUsage)
 	cmd.Flags().String("profile", "", "AWS profile for the S3 target")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Emit the fleet status as JSON")
 	return cmd
+}
+
+// listWriterStatuses is fleet.ListWriterStatuses with the writers whose
+// heartbeat could not be read split out of the error, so the callers still
+// show the ones that were read (#1212). unreadable is nil when every heartbeat
+// was read.
+func listWriterStatuses(ctx context.Context, client *s3.Client, bucket, prefix string) (
+	statuses []fleet.WriterStatus, unreadable *fleet.UnreadableHeartbeatsError, err error) {
+	statuses, err = fleet.ListWriterStatuses(ctx, client, bucket, prefix)
+	if errors.As(err, &unreadable) {
+		return statuses, unreadable, nil
+	}
+	return statuses, nil, err
 }
 
 func newFleetMonitorCmd() *cobra.Command {
@@ -140,10 +164,19 @@ Examples:
 			defer stop()
 
 			check := func(ctx context.Context) error {
-				statuses, lErr := fleet.ListWriterStatuses(ctx, client, bucket, prefix)
+				statuses, unreadable, lErr := listWriterStatuses(ctx, client, bucket, prefix)
 				if lErr != nil {
 					logger.Error("failed to list writer statuses", "err", lErr)
 					return lErr
+				}
+				// #1212: a writer whose heartbeat can't be read (no kms:Decrypt on
+				// the fleet key) can't be checked for staleness; it fails the pass.
+				var unreadableErr error
+				if unreadable != nil {
+					unreadableErr = unreadable
+					for id, rerr := range unreadable.Writers {
+						logger.Error("writer heartbeat unreadable", "writer_id", id, "err", rerr)
+					}
 				}
 				now := time.Now()
 				stale, alertFailures := 0, 0
@@ -170,7 +203,7 @@ Examples:
 				// #1045: --once is for cron, and it exited 0 whatever it found. A
 				// pass that found a stale writer, or couldn't alert, fails. (The
 				// interval loop logs and carries on.)
-				return fleetCheckError(stale, len(statuses), alertFailures, bErr)
+				return errors.Join(fleetCheckError(stale, len(statuses), alertFailures, bErr), unreadableErr)
 			}
 
 			if !once {
