@@ -24,7 +24,10 @@ Context determines the operational mode:
 A context never hides commands: help and shell completion list every command
 in every context.
 
-The current context is cached in ~/.cargoship-context and persists between sessions.`,
+The current context is cached in ~/.cargoship-context and persists between
+sessions. context switch and context reset change it. The global --context
+flag sets the context for one command without saving it, and the interactive
+shell runs in the repl context for its session without saving it.`,
 		Example: `  # Show current context
   cargoship context
 
@@ -53,13 +56,41 @@ The current context is cached in ~/.cargoship-context and persists between sessi
 	return cmd
 }
 
+// newContextManager returns the context manager for this invocation, with the
+// global --context flag applied in memory: it sets the context for this one
+// command and is never saved to ~/.cargoship-context (#1315). Only `context
+// switch` and `context reset` change the stored context. An unknown context is
+// a usage error.
+func newContextManager(cmd *cobra.Command) (*context.Manager, error) {
+	manager := context.NewManager(slog.Default())
+	flag, _ := cmd.Flags().GetString("context") // absent when the command runs outside the root
+	if flag == "" {
+		return manager, nil
+	}
+	if err := manager.Override(context.ExecutionContext(flag)); err != nil {
+		return nil, fmt.Errorf("%w: --context %q is not a context; valid contexts: %s",
+			ErrUsage, flag, formatContextList(context.GetAvailableContexts()))
+	}
+	return manager, nil
+}
+
+// printOverride says that --context set the context, when it did.
+func printOverride(manager *context.Manager) {
+	if manager.Overridden() {
+		fmt.Printf("   (set by --context for this command only; the stored context is %s)\n", manager.Stored())
+	}
+}
+
 // showCurrentContext displays the current context (default action)
 func showCurrentContext(cmd *cobra.Command, args []string) error {
-	logger := slog.Default()
-	manager := context.NewManager(logger)
+	manager, err := newContextManager(cmd)
+	if err != nil {
+		return err
+	}
 
 	currentCtx := manager.Current()
 	fmt.Printf("Current context: %s\n", currentCtx)
+	printOverride(manager)
 
 	return nil
 }
@@ -161,8 +192,10 @@ func switchContext(cmd *cobra.Command, args []string) error {
 
 // listContexts displays all available contexts
 func listContexts(cmd *cobra.Command, args []string) error {
-	logger := slog.Default()
-	manager := context.NewManager(logger)
+	manager, err := newContextManager(cmd)
+	if err != nil {
+		return err
+	}
 
 	currentCtx := manager.Current()
 	contexts := context.GetAvailableContexts()
@@ -179,13 +212,16 @@ func listContexts(cmd *cobra.Command, args []string) error {
 	}
 
 	fmt.Printf("\nCurrent context: %s\n", currentCtx)
+	printOverride(manager)
 	return nil
 }
 
 // showContextDetails displays detailed context information
 func showContextDetails(cmd *cobra.Command, args []string) error {
-	logger := slog.Default()
-	manager := context.NewManager(logger)
+	manager, err := newContextManager(cmd)
+	if err != nil {
+		return err
+	}
 
 	// Load full context info
 	info, err := manager.Load()
@@ -193,9 +229,13 @@ func showContextDetails(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to load context details: %w", err)
 	}
 
+	currentCtx := manager.Current()
 	fmt.Printf("Context Details:\n")
-	fmt.Printf("  Current:     %s\n", info.Current)
-	fmt.Printf("  Description: %s\n", context.FormatContext(info.Current))
+	fmt.Printf("  Current:     %s\n", currentCtx)
+	if manager.Overridden() {
+		fmt.Printf("  Stored:      %s (--context sets the current one for this command only)\n", info.Current)
+	}
+	fmt.Printf("  Description: %s\n", context.FormatContext(currentCtx))
 	fmt.Printf("  Last Used:   %s\n", info.LastUsed.Format("2006-01-02 15:04:05"))
 	fmt.Printf("  Version:     %s\n", info.Version)
 

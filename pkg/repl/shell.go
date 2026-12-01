@@ -37,14 +37,21 @@ func NewShell(rootCmd *cobra.Command, logger *slog.Logger) *Shell {
 	}
 }
 
+// enterREPLContext runs the session in the REPL context. It used to switch
+// and save it, so the stored context stayed repl after the shell exited
+// (#1315); the override lasts for this session only. The shell's own
+// `context switch` still saves a choice.
+func (s *Shell) enterREPLContext() {
+	if err := s.contextManager.Override(context.ContextREPL); err != nil {
+		s.logger.Warn("Failed to enter the REPL context", "error", err)
+	}
+}
+
 // Start begins the interactive shell session
 func (s *Shell) Start() error {
 	s.running = true
 
-	// Set context to REPL mode
-	if err := s.contextManager.SwitchTo(context.ContextREPL); err != nil {
-		s.logger.Warn("Failed to switch to REPL context", "error", err)
-	}
+	s.enterREPLContext()
 
 	// Setup signal handling
 	sigChan := make(chan os.Signal, 1)
