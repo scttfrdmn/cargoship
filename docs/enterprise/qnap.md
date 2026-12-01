@@ -254,7 +254,10 @@ cargoship fleet monitor s3://my-bucket --once       # alert on writers gone stal
 cargoship dashboard     s3://my-bucket              # TUI; press 6 for the Fleet tab
 ```
 
-All are read-only and need no agent credentials. On the NAS itself, run
+All are read-only and need no agent credentials. With a fleet key, the heartbeat is
+stored SSE-KMS under it, so the reading identity needs `kms:Decrypt` on the key; an
+unreadable heartbeat makes `fleet status` exit 1 and is listed after the others. On the
+NAS itself, run
 `docker compose logs -f` in `~/cargoship` (on Synology, `docker-compose -p lab-nas-1 logs
 -f`) — the agent binds **no** port, so there is no health endpoint to curl.
 
@@ -299,6 +302,7 @@ CMK loses the data.
 | Config refused: signature | The uploaded `config.yaml` no longer matches `config.yaml.sig`. Re-sign after **every** edit and upload both. |
 | Config refused: "widens scope" | You added a watch path (or enabled source deletion). That needs `allow_scope_expansion: true` in the signed config — deliberately, so a config pull cannot silently broaden what the NAS reads. |
 | Every cycle re-uploads everything | Check `delta_source` in `cargoship fleet status --json`. `none` every cycle means the manifest cache is not persisting — most often the `cargoship-state` volume is missing from the compose file, so the cache is recreated empty on each restart. A `manifest cache` warning in the agent log names the reason. Also expected for one cycle a month, when the 30-day trust window expires. |
+| `fleet status` reports a heartbeat it can't read, and exits 1 | The heartbeat is SSE-KMS under the fleet key. Give the control identity `kms:Decrypt` on the key. |
 | `fleet status` shows nothing | No heartbeat yet (give it one interval), or you pointed it at the fleet base. A signed-config agent writes its heartbeat at the bucket root, so use `s3://my-bucket`, not `s3://my-bucket/nas` ([#958](https://github.com/scttfrdmn/cargoship/issues/958)). |
 | Cycle fails: `cannot read the previous backup state` | The previous manifest exists but can't be read, and S3 didn't deny access (throttling, a KMS error, a corrupt object, a broken chain). Since v0.44.0 the agent fails the cycle instead of writing a new version on top of it. Fix the cause shown in `fleet status`; the error names the one-off `cargoship sync --force` that starts a new full version. |
 | Writer shows `config_error` but stays healthy | Working as designed: a bad config refresh keeps the **last-good** config running. Fix and re-upload; the next cycle adopts it. |

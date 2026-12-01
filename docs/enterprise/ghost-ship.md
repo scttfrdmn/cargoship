@@ -362,9 +362,10 @@ watch path's own `storage_class` overrides it.
 
 ## Monitoring
 
-Each backup cycle writes a heartbeat to `writers/<id>/status.json`. Read the fleet from
-the control side (read-only — no agent identity needed). For signed-config agents,
-point the commands at the bucket root:
+Each backup cycle writes a heartbeat to `writers/<id>/status.json`, SSE-KMS under the
+fleet key when the config names one. Read the fleet from the control side (read-only — no
+agent identity needed, but `kms:Decrypt` on the fleet key for a KMS fleet). For
+signed-config agents, point the commands at the bucket root:
 
 ```bash
 cargoship fleet status  s3://my-bucket                # last check-in and health, per writer
@@ -374,7 +375,10 @@ cargoship fleet monitor s3://my-bucket --once         # alert on writers gone st
 
 The table shows each writer's host, age, health, source count and last error. The
 config version a writer runs, a failed config refresh (`config_error`) and where each
-cycle's delta came from (`delta_source`) are only in `--json`.
+cycle's delta came from (`delta_source`) are only in `--json`. A heartbeat that exists but
+can't be read, usually for lack of `kms:Decrypt`, is reported after the others, and
+`fleet status` exits 1; `fleet monitor` fails that pass. A writer that hasn't written a
+heartbeat yet is simply not listed.
 
 `fleet monitor` fires a stale-writer alert (and evaluates budgets) through the channels you
 configure with `cargoship alerts`; run it on a schedule from the control machine. The

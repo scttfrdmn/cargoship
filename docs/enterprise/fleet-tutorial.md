@@ -147,8 +147,9 @@ scan_interval: 1h
 key; without it they get the bucket's default encryption. `encrypt_manifest: true` also
 envelope-encrypts each manifest and packs every file into chunks, so no object key names
 a file. A later config that drops either one is refused unless it sets
-`allow_scope_expansion: true`. The writer's heartbeat (`writers/<id>/status.json`) keeps
-the bucket's default encryption.
+`allow_scope_expansion: true`. The writer's heartbeat (`writers/<id>/status.json`) is
+stored SSE-KMS under the same key, so the identity that reads the fleet in step 7 needs
+`kms:Decrypt` on it.
 
 `exclude_patterns` is how you keep things out of the archive — a NAS recycle bin can be
 most of a volume, and `.aws`/`.ssh` should never be backed up at all. A bare pattern
@@ -237,8 +238,9 @@ Its data also lands at `writers/lab-nas-1/` in the bucket root.
 
 ## 7. Watch the fleet
 
-From the control machine (read-only — needs only bucket read/list). The agents write
-their heartbeats at the bucket root, so point the commands there:
+From the control machine (read-only — bucket read/list, plus `kms:Decrypt` on the fleet
+key for a KMS fleet). The agents write their heartbeats at the bucket root, so point the
+commands there:
 
 ```bash
 cargoship fleet status  s3://backups                # every writer: age, health, last error
@@ -250,7 +252,9 @@ cargoship dashboard     s3://backups                # TUI; press 6 for the 🚢 
 `fleet monitor` fires a stale-writer alert (and evaluates budgets) through the channels
 you configure with `cargoship alerts`; run it on a schedule from the control machine.
 With `--once` it exits 1 when a writer is stale or an alert or budget check fails, so
-cron or a CI job can report it. The alert secrets (`CARGOSHIP_SMTP_PASSWORD`,
+cron or a CI job can report it. `fleet status` also exits 1 when a heartbeat exists but
+can't be read, which for a KMS fleet usually means the reading identity lacks
+`kms:Decrypt`. The alert secrets (`CARGOSHIP_SMTP_PASSWORD`,
 `CARGOSHIP_SLACK_WEBHOOK_URL`, `CARGOSHIP_WEBHOOK_URL`) must be in that job's
 environment; they are never saved. Each writer reports the **config version** it is
 running (in `--json`), so a bad rollout is visible fleet-wide.
