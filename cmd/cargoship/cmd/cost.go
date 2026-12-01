@@ -695,7 +695,7 @@ func runReport(ctx context.Context, region, period, outputFile string, jsonOutpu
 	}
 
 	// Create cost manager
-	costMgr, err := cost.NewManager(&cargoConfig.CostControl, awsCfg, slog.Default())
+	costMgr, err := newSpendManager(ctx, cargoConfig, awsCfg, slog.Default())
 	if err != nil {
 		return fmt.Errorf("failed to create cost manager: %w", err)
 	}
@@ -949,7 +949,7 @@ func runProjectsList(ctx context.Context, region string, jsonOutput bool) error 
 	}
 
 	// Create cost manager
-	costMgr, err := cost.NewManager(&cargoConfig.CostControl, awsCfg, slog.Default())
+	costMgr, err := newSpendManager(ctx, cargoConfig, awsCfg, slog.Default())
 	if err != nil {
 		return fmt.Errorf("failed to create cost manager: %w", err)
 	}
@@ -999,7 +999,7 @@ func runProjectSummary(ctx context.Context, region, projectID, period string, js
 	}
 
 	// Create cost manager
-	costMgr, err := cost.NewManager(&cargoConfig.CostControl, awsCfg, slog.Default())
+	costMgr, err := newSpendManager(ctx, cargoConfig, awsCfg, slog.Default())
 	if err != nil {
 		return fmt.Errorf("failed to create cost manager: %w", err)
 	}
@@ -1407,12 +1407,28 @@ func loadCostManagerWithRegion(ctx context.Context, region string) (*cost.Manage
 	cargoConfig := cargoconfig.DefaultAWSConfig()
 
 	// Create cost manager
-	costMgr, err := cost.NewManager(&cargoConfig.CostControl, awsCfg, nil)
+	costMgr, err := newSpendManager(ctx, cargoConfig, awsCfg, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create cost manager: %w", err)
 	}
 
 	return costMgr, nil
+}
+
+// newSpendManager builds the cost manager that the cost commands, dashboard
+// and fleet monitor read recorded spend and budgets from: the store the budget
+// gates enforce from (gateBudgetStore: CARGOSHIP_BUDGET_STORE, else the config
+// file's cost_control.budget_store_location, else the default file). They used
+// cost.NewManager, which reads only the local default store, so with an s3://
+// store or the config key they reported from a different store than the one
+// budgets are enforced from (#1347). Commands that only price (cost estimate,
+// cost pricing) keep cost.NewManager: they need no store.
+func newSpendManager(ctx context.Context, cargoConfig *cargoconfig.AWSConfig, awsCfg aws.Config, logger *slog.Logger) (*cost.Manager, error) {
+	gate, err := gateBudgetStore()
+	if err != nil {
+		return nil, err
+	}
+	return cost.NewManagerWithStoreSpec(ctx, &cargoConfig.CostControl, awsCfg, logger, gate.spec)
 }
 
 // runBenchmarkCompare calculates cost comparison for benchmark scenarios (Issue #165)
@@ -1549,7 +1565,7 @@ func runCostSummary(ctx context.Context, region, dvcStage, gitCommit string, jso
 		return err
 	}
 
-	costMgr, err := cost.NewManager(&cargoConfig.CostControl, awsCfg, slog.Default())
+	costMgr, err := newSpendManager(ctx, cargoConfig, awsCfg, slog.Default())
 	if err != nil {
 		return fmt.Errorf("failed to create cost manager: %w", err)
 	}
@@ -1630,7 +1646,7 @@ func runComplianceReport(ctx context.Context, region, budgetID, grantNumber, age
 		return err
 	}
 
-	costMgr, err := cost.NewManager(&cargoConfig.CostControl, awsCfg, slog.Default())
+	costMgr, err := newSpendManager(ctx, cargoConfig, awsCfg, slog.Default())
 	if err != nil {
 		return fmt.Errorf("failed to create cost manager: %w", err)
 	}

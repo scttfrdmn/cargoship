@@ -210,7 +210,7 @@ cost_control:
 ```
 
 `upload`, `create upload`, `migrate`, `sync`, `resume` and `ghostship run`
-enforce budgets from that store, and `budget` and `alerts` use it.
+enforce budgets from that store, and `budget`, `alerts`, the `cost` reports (such as `cost projects` and `cost forecast`), `dashboard` and `fleet monitor` read it.
 `cargoship budget --store X` reads and writes `X` for that one command only. When
 `X` isn't the store the budget-checked commands enforce from, it says so on
 stderr and says how to point them at `X`.
