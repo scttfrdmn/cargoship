@@ -81,15 +81,20 @@ func TestGetAWSRequestPrice_ScalesToPerThousand(t *testing.T) {
 }
 
 func TestGetAWSRequestPrice_UsesClassGroup(t *testing.T) {
-	// A Glacier PUT must query the S3-API-GIR-Tier1 group, so a fake returning
+	// A Glacier IR PUT must query the S3-API-GIR-Tier1 group, so a fake returning
 	// only that product resolves; a Standard query against the same fake would
 	// too (the fake ignores filters), so assert the price flows through.
 	pm := newTestPricingManager(t, &fakePricingClient{
 		products: []string{requestProduct("S3-API-GIR-Tier1", "0.0000200000")},
 	})
-	price, err := pm.getAWSRequestPrice(context.Background(), "PUT", config.StorageClassGlacier, "us-east-1")
+	price, err := pm.getAWSRequestPrice(context.Background(), "PUT", config.StorageClassGlacierIR, "us-east-1")
 	require.NoError(t, err)
 	assert.InDelta(t, 0.02, price, 1e-9) // $0.00002/request → $0.02/1,000
+
+	// #1208: GLACIER (Flexible Retrieval) is not GIR. It has no verified group,
+	// so the live lookup refuses and the caller uses the static table.
+	_, err = pm.getAWSRequestPrice(context.Background(), "PUT", config.StorageClassGlacier, "us-east-1")
+	assert.Error(t, err, "GLACIER must not be priced from the Glacier Instant Retrieval group")
 }
 
 func TestGetAWSRequestPrice_UnmappedType(t *testing.T) {
@@ -175,7 +180,7 @@ func TestS3RequestGroup(t *testing.T) {
 		{config.StorageClassStandard, "S3-API-Tier1", "S3-API-Tier2"},
 		{config.StorageClassStandardIA, "S3-API-SIA-Tier1", "S3-API-SIA-Tier2"},
 		{config.StorageClassOneZoneIA, "S3-API-ZIA-Tier1", "S3-API-ZIA-Tier2"},
-		{config.StorageClassGlacier, "S3-API-GIR-Tier1", "S3-API-GIR-Tier2"},
+		{config.StorageClassGlacierIR, "S3-API-GIR-Tier1", "S3-API-GIR-Tier2"}, // #1208
 		// Intelligent-Tiering and Deep Archive have no distinct request group;
 		// AWS prices them at the Standard rate.
 		{config.StorageClassIntelligentTiering, "S3-API-Tier1", "S3-API-Tier2"},
@@ -188,6 +193,12 @@ func TestS3RequestGroup(t *testing.T) {
 		get, ok := s3RequestGroup("GET", c.sc)
 		assert.True(t, ok)
 		assert.Equal(t, c.wantGet, get, "GET group for %s", c.sc)
+	}
+	// #1208: GLACIER has no verified request group, so it is priced from the
+	// static table rather than from Glacier Instant Retrieval's group.
+	for _, verb := range []string{"PUT", "GET"} {
+		group, ok := s3RequestGroup(verb, config.StorageClassGlacier)
+		assert.False(t, ok, "%s group for GLACIER = %q, want none", verb, group)
 	}
 }
 

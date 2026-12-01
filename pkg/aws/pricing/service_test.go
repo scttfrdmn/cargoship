@@ -134,7 +134,7 @@ func createMockDataTransferProduct(price string) string {
 
 // createMockRequestProduct builds a Price List "API Request" product keyed by
 // the `group` attribute — which is how the real API distinguishes request
-// pricing by storage class (e.g. S3-API-GIR-Tier1 = Glacier PUT). The
+// pricing by storage class (e.g. S3-API-GIR-Tier1 = Glacier Instant Retrieval PUT). The
 // storageClass attribute is empty for this family in the real API (#252).
 func createMockRequestProduct(group, price string) string {
 	product := map[string]interface{}{
@@ -412,7 +412,7 @@ func TestService_extractStorageClassFromRequest(t *testing.T) {
 		{
 			name:       "Glacier IR PUT",
 			attributes: map[string]interface{}{"group": "S3-API-GIR-Tier1"},
-			expected:   string(config.StorageClassGlacier),
+			expected:   string(config.StorageClassGlacierIR), // #1208: GIR is Glacier Instant Retrieval, not GLACIER
 		},
 		{
 			name:       "GET (Tier2) is skipped — not PUT pricing",
@@ -815,11 +815,11 @@ func TestService_parseS3RequestProduct(t *testing.T) {
 			},
 		},
 		{
-			name:        "Glacier PUT product",
+			name:        "Glacier IR PUT product (#1208)",
 			product:     createMockRequestProduct("S3-API-GIR-Tier1", "0.00002"),
 			expectError: false,
 			expected: map[config.StorageClass]float64{
-				config.StorageClassGlacier: 0.00002,
+				config.StorageClassGlacierIR: 0.00002,
 			},
 		},
 		{
@@ -854,6 +854,12 @@ func TestService_parseS3RequestProduct(t *testing.T) {
 				for class, expectedPrice := range tt.expected {
 					if actualPrice, exists := priceData.RequestPrice[class]; !exists || actualPrice != expectedPrice {
 						t.Errorf("parseS3RequestProduct() price for %v = %v, want %v", class, actualPrice, expectedPrice)
+					}
+				}
+				// #1208: one product prices one class, and no other.
+				for class, price := range priceData.RequestPrice {
+					if _, want := tt.expected[class]; !want {
+						t.Errorf("parseS3RequestProduct() also priced %v at %v", class, price)
 					}
 				}
 			}
