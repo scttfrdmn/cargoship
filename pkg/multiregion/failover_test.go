@@ -929,22 +929,44 @@ func TestFailoverScenarios_CrossRegionRetry(t *testing.T) {
 }
 
 func TestFailoverScenarios_TimeoutHandling(t *testing.T) {
-	t.Run("failover timeout", func(t *testing.T) {
+	// #1332: "failover timeout" raced a real 25 ms drain against a real 50 ms
+	// deadline. The drain ended ~16 ms before the deadline at worst (200 runs,
+	// -race, GOMAXPROCS=1, loaded machine), and a stalled runner or Windows
+	// timer rounding left both select cases ready, so the deadline could win.
+	// The test now ends the drain itself through drainTimer, and neither
+	// subtest races the clock.
+	t.Run("a timeout shorter than the drain cap halves the drain", func(t *testing.T) {
 		config := createValidMultiRegionConfig()
-		config.Failover.FailoverTimeout = 50 * time.Millisecond // Very short timeout
-		logger := log.New(nil)
-		manager := NewFailoverManager(config, logger).(*DefaultFailoverManager)
-		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-		defer cancel()
+		config.Failover.FailoverTimeout = 10 * time.Minute
+		manager := NewFailoverManager(config, log.New(nil)).(*DefaultFailoverManager)
+		manager.delays = fastFailoverDelays()
+		manager.delays.maxDrain = time.Hour // the timeout is shorter than the cap
+		var asked time.Duration
+		manager.drainTimer = func(d time.Duration) (<-chan time.Time, func() bool) {
+			asked = d
+			done := make(chan time.Time, 1)
+			done <- time.Now() // the drain is over at once; the deadline is minutes away
+			return done, func() bool { return true }
+		}
 
-		fromRegion := "timeout-source"
-		toRegion := "timeout-target"
+		require.NoError(t, manager.ExecuteFailover(context.Background(), "timeout-source", "timeout-target"))
+		assert.Equal(t, 5*time.Minute, asked, "the drain must be half the timeout, so it ends inside it")
+	})
 
-		// Execute failover that should timeout
-		err := manager.ExecuteFailover(ctx, fromRegion, toRegion)
-		// Note: Current implementation uses sleep simulation, so this should actually succeed
-		// In real implementation, this would test actual timeout scenarios
-		assert.NoError(t, err)
+	t.Run("the timeout ends a drain that outlasts it", func(t *testing.T) {
+		config := createValidMultiRegionConfig()
+		config.Failover.FailoverTimeout = 50 * time.Millisecond
+		manager := NewFailoverManager(config, log.New(nil)).(*DefaultFailoverManager)
+		manager.drainTimer = func(time.Duration) (<-chan time.Time, func() bool) {
+			// The drain never ends, so the 50 ms deadline is the only case that
+			// can fire before the 5 s transfer poll, 100 times later.
+			return make(chan time.Time), func() bool { return true }
+		}
+
+		err := manager.ExecuteFailover(context.Background(), "timeout-source", "timeout-target")
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		status, _ := manager.GetFailoverStatus(context.Background())
+		assert.NotContains(t, status, "timeout-source", "a failover that timed out must not be recorded as done")
 	})
 
 	t.Run("context cancellation during failover", func(t *testing.T) {
