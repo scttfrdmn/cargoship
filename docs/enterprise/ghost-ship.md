@@ -34,6 +34,11 @@ watch_paths:
 scan_interval: 1h
 ```
 
+A writer id is 1 to 63 characters from `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`, and can't
+be only dots or contain `..`. It becomes a key segment, an IAM policy resource and an
+IAM user name, so anything else (`*`, `?`, `${…}`, `.`) is refused rather than
+widening the writer's scope. `--writer-id auto` derives a valid one from the host.
+
 Add `tag_chunks: true` at the top level, or pass `ghostship run --tag-chunks`, to
 write every chunk with the `cargoship-object=chunk` tag. That tag is what
 [lifecycle templates](/guides/cost/lifecycle) tier by. It's off by default, and

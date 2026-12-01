@@ -39,10 +39,17 @@ func WriterPrefix(base, writerID string) string {
 }
 
 // SanitizeWriterID validates an operator-supplied writer id for use in an S3 key
-// segment (#520). It rejects — rather than silently rewrites — ids containing a
-// path separator, "..", whitespace, or control characters, and ids longer than
-// maxWriterIDLen, so a bad value fails loudly instead of writing to an unexpected
-// location. The returned value is safe to embed via WriterPrefix.
+// segment (#520). It rejects — rather than silently rewrites — a bad id, so it
+// fails loudly instead of writing to an unexpected location. The returned value
+// is safe to embed via WriterPrefix, in an IAM policy resource, and in an IAM
+// user name.
+//
+// #1028: an id is 1 to maxWriterIDLen characters from [A-Za-z0-9._-], not all
+// dots, and without "..". It used to be a deny-list (separators, "..",
+// whitespace, control characters), which let "." through: path.Join folded it
+// to the writers/ prefix itself, so the writer's policy granted every writer's
+// prefix and a scuttle purge targeted every writer. "*" and "?" are IAM
+// wildcards in a policy resource, and "${…}" an IAM policy variable.
 func SanitizeWriterID(id string) (string, error) {
 	if id == "" {
 		return "", fmt.Errorf("writer id is empty")
@@ -50,18 +57,28 @@ func SanitizeWriterID(id string) (string, error) {
 	if len(id) > maxWriterIDLen {
 		return "", fmt.Errorf("writer id %q too long (max %d chars)", id, maxWriterIDLen)
 	}
-	if strings.ContainsAny(id, `/\`) {
-		return "", fmt.Errorf("writer id %q must not contain a path separator", id)
+	for _, r := range id {
+		if !isWriterIDChar(r) {
+			return "", fmt.Errorf("writer id %q may contain only A-Z, a-z, 0-9, '.', '_' and '-' (found %q)", id, r)
+		}
+	}
+	if strings.Trim(id, ".") == "" {
+		return "", fmt.Errorf("writer id %q must not be only dots: it would name the writers/ prefix itself", id)
 	}
 	if strings.Contains(id, "..") {
 		return "", fmt.Errorf("writer id %q must not contain '..'", id)
 	}
-	for _, r := range id {
-		if r <= ' ' || r == 0x7f {
-			return "", fmt.Errorf("writer id %q must not contain whitespace or control characters", id)
-		}
-	}
 	return id, nil
+}
+
+// isWriterIDChar reports whether r is allowed in a writer id: ASCII letters,
+// digits, '.', '_' and '-'.
+func isWriterIDChar(r rune) bool {
+	switch {
+	case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		return true
+	}
+	return r == '.' || r == '_' || r == '-'
 }
 
 // DeriveWriterID returns a stable, opaque per-machine writer id of the form

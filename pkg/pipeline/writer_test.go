@@ -28,7 +28,7 @@ func TestWriterPrefix(t *testing.T) {
 }
 
 func TestSanitizeWriterID(t *testing.T) {
-	valid := []string{"lab-nas-1", "w-a3f9c2d1", "home_server", "Synology.Photos", strings.Repeat("x", 63)}
+	valid := []string{"lab-nas-1", "w-a3f9c2d1", "home_server", "Synology.Photos", "A.b-c_9", ".hidden", strings.Repeat("x", 63)}
 	for _, v := range valid {
 		if got, err := SanitizeWriterID(v); err != nil || got != v {
 			t.Errorf("SanitizeWriterID(%q)=%q,%v; want it accepted unchanged", v, got, err)
@@ -39,6 +39,56 @@ func TestSanitizeWriterID(t *testing.T) {
 		if _, err := SanitizeWriterID(v); err == nil {
 			t.Errorf("SanitizeWriterID(%q) should have errored", v)
 		}
+	}
+}
+
+// TestSanitizeWriterID_AllowList pins #1028. "." folded to the writers/ prefix
+// itself (path.Join), so its policy granted every writer and a scuttle purge
+// would delete every writer. "*" and "?" are IAM wildcards in the policy's
+// resource, and the rest have meaning in IAM policy variables, shells or URLs.
+func TestSanitizeWriterID_AllowList(t *testing.T) {
+	for _, tc := range []struct {
+		id   string
+		want string // substring of the error
+	}{
+		{".", "dots"},
+		{"...", "dots"},
+		{"*", "A-Z"},
+		{"w*", "A-Z"},
+		{"?", "A-Z"},
+		{"w?1", "A-Z"},
+		{"${aws:username}", "A-Z"},
+		{"{a}", "A-Z"},
+		{"a$b", "A-Z"},
+		{"a@b", "A-Z"},
+		{"a:b", "A-Z"},
+		{"a+b", "A-Z"},
+		{"a=b", "A-Z"},
+		{"a,b", "A-Z"},
+		{"a~b", "A-Z"},
+		{"a%2Fb", "A-Z"},
+		{"a#b", "A-Z"},
+		{"a[0]", "A-Z"},
+		{"naïve", "A-Z"},
+		{"ｗ1", "A-Z"}, // fullwidth
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			_, err := SanitizeWriterID(tc.id)
+			if err == nil {
+				t.Fatalf("SanitizeWriterID(%q) accepted; want it refused", tc.id)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("SanitizeWriterID(%q) = %v; want an error mentioning %q", tc.id, err, tc.want)
+			}
+			// Every entry point refuses it: the flag, and the environment.
+			if _, err := ResolveWriterID(tc.id); err == nil {
+				t.Errorf("ResolveWriterID(%q) accepted it", tc.id)
+			}
+		})
+	}
+	// A derived id always passes.
+	if _, err := SanitizeWriterID(DeriveWriterID()); err != nil {
+		t.Errorf("DeriveWriterID() = %q is refused: %v", DeriveWriterID(), err)
 	}
 }
 
