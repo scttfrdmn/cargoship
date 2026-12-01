@@ -53,11 +53,10 @@ func reportAndCode(err error) int {
 }
 
 func main() {
-	// We are pushing all the usage to Stdout instead of Stderr. I would
-	// like to eventually get this back to stderr, however currently that
-	// breaks the shell completion pieces, as all shells expect them on
-	// stdout. Hopefully cobra will be able to have multiple outputs at some
-	// point
+	// stdout carries help, shell completion (shells read completions from
+	// stdout) and each command's results. Logs, warnings and the error line
+	// reportAndCode prints go to stderr (#894): the logger writes to the
+	// root's err writer, which is os.Stderr.
 	err := cmd.NewRootCmdWithVersion(os.Stdout, buildVersionInfo()).ExecuteContext(context.Background())
 	if code := reportAndCode(err); code != cmd.ExitOK {
 		os.Exit(code)

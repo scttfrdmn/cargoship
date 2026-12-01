@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -103,7 +104,12 @@ func runEstimate(cmd *cobra.Command, args []string) error {
 	}
 
 	if len(archives) == 0 {
-		fmt.Println("No files found to archive")
+		// #894: a notice, not a result, so it never lands in --format json's stdout.
+		w := io.Writer(os.Stdout)
+		if estimateFormat == "json" {
+			w = os.Stderr
+		}
+		_, _ = fmt.Fprintln(w, "No files found to archive")
 		return nil
 	}
 

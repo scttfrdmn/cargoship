@@ -72,6 +72,10 @@ restore again later. See
   [Verifying uploads](/guides/verifying).
 - Commands that print their own diagnostics (again, `verify`) report failure
   through the exit code without an extra error line. The code is still `1`.
+- **The error line, log lines and warnings go to stderr** (since v0.47.0).
+  stdout carries help, shell completions and each command's results, so with
+  `--json` (or `--format json`) stdout is the JSON document alone, and
+  `2>/dev/null` hides the diagnostics.
 - **Partial failures exit `1`** (since v0.46.0): `delete` and `scuttle` when S3
   refused any key, `fleet monitor --once` when a writer is stale or an alert
   fails, `migrate` when it kept the original instead of deleting it, and
@@ -80,6 +84,13 @@ restore again later. See
   (`130` for `SIGINT`, `143` for `SIGTERM`). `upload` catches both, saves its
   resume state and then exits with that code; other commands are simply ended
   by the signal.
+
+::: warning Changed in v0.47.0
+The error line (`error executing command, quitting …`) and every log line used
+to go to stdout, ahead of any `--json` output and past `2>/dev/null`
+([#894](https://github.com/scttfrdmn/cargoship/issues/894)). They now go to
+stderr. A script that read the error from stdout should read stderr.
+:::
 
 ::: warning Changed in v0.44.0
 `restore` and `browse` used to exit `0` when the chunks were still in Glacier and

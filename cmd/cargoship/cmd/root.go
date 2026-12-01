@@ -237,9 +237,12 @@ func globalPersistentPreRun(cmd *cobra.Command, _ []string) {
 	// Set up single logging first
 	// setupSingleLoggingWithCmd(cmd)
 
-	// lo := cmd.OutOrStderr()
-	// fmt.Fprintf(os.Stderr, "OUT IS: %+v\n", &lo)
-	setupLogging(cmd.OutOrStderr())
+	// #894: logs, warnings and the top-level error line go to stderr, so they
+	// never mix into a command's --json output and `2>/dev/null` hides them.
+	// stdout (the root's out writer) carries help, shell completion and each
+	// command's results. This used to be cmd.OutOrStderr(), which on the root
+	// resolves to stdout.
+	setupLogging(cmd.ErrOrStderr())
 
 	// Initialize context awareness
 	initializeContextAwareness(cmd)
