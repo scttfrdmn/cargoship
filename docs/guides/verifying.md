@@ -138,6 +138,12 @@ separately from missing and corrupted) and the verification fails, because nothi
 in that object was read. Restore it (`cargoship restore` requests the retrieval),
 then run `verify --deep` again.
 
+A framed chunk that records neither a whole-object checksum nor a checksum on
+every frame is reported **STRUCTURE ONLY**. `--deep` checks that its frames tile
+the object and each starts with a zstd header, but it has no checksum to compare,
+so it doesn't count the chunk as OK. That alone doesn't fail the check. Its files
+pass only by their own checksums, and any without one are unverifiable.
+
 Add `--verbose` for per-error and per-warning detail. As with `info`, address the
 upload by its S3 URL or by `--bucket`/`--prefix`/`--upload-id`. `-r`/`--region` is
 rarely needed: the region comes from `AWS_REGION` or your profile, else the
