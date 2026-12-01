@@ -105,3 +105,28 @@ func TestLocalTree_NothingToUpload(t *testing.T) {
 func TestSkippedEntry_Reason(t *testing.T) {
 	assert.Equal(t, "not a regular file (p---------)", SkippedEntry{Type: fs.ModeNamedPipe}.Reason())
 }
+
+// TestScanLocalTree_DirectoriesAreNotSkipped: subdirectories are walked, never
+// recorded as skipped non-regular files. #1239's skip list counted every
+// directory, so each sync warned "Skipping <dir>: not a regular file", and a
+// source of only empty subdirectories failed sync and every ghostship cycle
+// with "nothing to upload".
+func TestScanLocalTree_DirectoriesAreNotSkipped(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "a", "b"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "empty"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "a", "b", "f.txt"), []byte("cargoship-test\n"), 0o600))
+
+	tree, err := ScanLocalTree(root, nil)
+	require.NoError(t, err)
+	require.Len(t, tree.Files, 1)
+	assert.Zero(t, tree.NonRegular, "directories counted as non-regular files")
+	assert.Empty(t, tree.Skipped, "directories reported as skipped")
+
+	onlyDirs := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(onlyDirs, "x", "y"), 0o755))
+	tree, err = ScanLocalTree(onlyDirs, nil)
+	require.NoError(t, err)
+	assert.Empty(t, tree.Skipped)
+	assert.NoError(t, tree.NothingToUpload(onlyDirs), "a tree of empty directories is an empty tree, as for upload")
+}

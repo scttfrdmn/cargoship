@@ -339,6 +339,12 @@ func ScanLocalTree(rootPath string, excludePatterns []string) (*LocalTree, error
 		//
 		// #1239: each one is recorded, so the caller can name it. Dropping them without a
 		// word made a tree of symlinks look empty.
+		// Directories are walked into, not skipped: they hold the files. Recording
+		// them made every sync warn about each subdirectory and failed a tree of
+		// empty directories as "nothing to upload".
+		if info.IsDir() {
+			return nil
+		}
 		if !info.Mode().IsRegular() {
 			tree.skip(path, info.Mode())
 			return nil
