@@ -36,7 +36,9 @@ pull request, and weekly:
 - **gitleaks** — full-history secret scanning.
 - **Trivy** — filesystem vulnerability + secret scanning and IaC misconfiguration
   scanning.
-- **Semgrep** — static analysis (`--config=auto`), failing the build on findings.
+- **Semgrep** — static analysis (`--config=auto`); the job fails on findings. It is
+  not a required check, and it currently also fails on Docker Hub pull rate limits
+  ([#776](https://github.com/scttfrdmn/cargoship/issues/776)).
 
 Release artifacts are signed with cosign keyless signing and ship an SPDX SBOM —
 see [Verifying a release](#verifying-a-release).
@@ -60,7 +62,7 @@ workflow*.
 SBOMs alike.
 
 ```bash
-TAG=v0.21.0
+TAG=v0.46.0
 gh release download "$TAG" --repo scttfrdmn/cargoship \
   --pattern 'checksums.txt' --pattern 'checksums.txt.sigstore.json' \
   --pattern 'cargoship_*'
@@ -73,13 +75,13 @@ cosign verify-blob \
   checksums.txt
 
 # 2. Do the files match what was signed?
-sha256sum --check --ignore-missing checksums.txt   # macOS: shasum -a 256 -c
+sha256sum --check --ignore-missing checksums.txt   # macOS: shasum -a 256 -c --ignore-missing checksums.txt
 ```
 
 Both commands must succeed. The first failing means the file did not come from
 this workflow; the second failing means a download does not match what was
-signed. Note `--certificate-identity` pins the **tag** — verifying `v0.21.0`
-artifacts against a `v0.22.0` identity is expected to fail.
+signed. Note `--certificate-identity` pins the **tag** — verifying `v0.45.0`
+artifacts against a `v0.46.0` identity is expected to fail.
 
 `checksums.txt` alone proves neither of these things: it travels over the same
 channel as the artifacts it attests, so anyone able to alter one could alter both.
@@ -102,26 +104,36 @@ CargoShip's data-protection model has two distinct layers — see the
 [Encryption metadata spec](https://cargoship.app/reference/format/encryption) for
 detail:
 
-- **Archive chunks** are encrypted server-side by S3. With `--kms-key-id`,
-  objects use SSE-KMS; otherwise standard server-side encryption applies.
+- **Data objects** (chunks and direct-upload objects) and the manifest objects are
+  encrypted server-side by S3. With `--kms-key-id` (on `upload`, and on `sync` and
+  fleet agents since v0.46.0) they use SSE-KMS under that key; otherwise the
+  bucket's default encryption applies. Before v0.43.0, direct uploads,
+  `--transporter none` and resumed uploads ignored `--kms-key-id`
+  ([#946](https://github.com/scttfrdmn/cargoship/issues/946)); those objects keep
+  the encryption they were stored with.
 - **The manifest** can additionally be **client-side envelope-encrypted**
   (`--encrypt-manifest`): a KMS-generated data key encrypts the manifest with
-  AES-256-GCM, and the KMS-wrapped data key is stored alongside it.
-- **GPG** key generation is available (`cargoship create keys`) for workflows that
-  sign or encrypt with OpenPGP, but it is not the primary data-protection
-  mechanism.
+  AES-256-GCM, and the KMS-wrapped data key is stored alongside it. Without it, the
+  manifest's file paths and host name are readable by anyone who can read the
+  bucket.
+- **GPG** key generation is available (`cargoship create keys`), but no CargoShip
+  command encrypts or signs archives with those keys.
 
 Operational controls: uploads use the standard AWS credential chain (CargoShip
-stores no credentials of its own). As of v0.20.0 CargoShip has **no
-network-facing authentication surface**: the distributed controller, `cargoship
-webui`, the `cargoship-launch` agent, and the ghost-ship controller client were
-all removed ([#340](https://github.com/scttfrdmn/cargoship/issues/340)), so
-nothing accepts remote commands and nothing dials a non-AWS endpoint. Two
-listeners remain, both **off by default and opt-in per invocation**: the pprof
-endpoint (`--pprof`, defaulting to `localhost:6060` via `--pprof-addr`) and the
-Prometheus metrics endpoint (`--prometheus-addr`, unset). Neither is
-authenticated, so bind them to a loopback address only. Grant only the S3 (and
-optional KMS) permissions the workflow needs — see
+stores no credentials of its own; alert secrets are read from environment
+variables and never saved). As of v0.20.0 CargoShip has **no network-facing
+authentication surface**: the distributed controller, `cargoship webui`, the
+`cargoship-launch` agent, and the ghost-ship controller client were all removed
+([#340](https://github.com/scttfrdmn/cargoship/issues/340)), so nothing accepts
+remote commands. Outbound, CargoShip talks only to AWS endpoints (or the
+S3-compatible endpoint you configure) **unless you configure** alert channels
+(SMTP, Slack, a custom webhook) or an OTLP tracing endpoint, which it then
+contacts. Two listeners remain, both **off by default and opt-in per
+invocation**: the pprof endpoint (`--pprof`, defaulting to `localhost:6060` via
+`--pprof-addr`) and the Prometheus metrics endpoint (`--prometheus-addr`, unset).
+Neither is authenticated, so CargoShip refuses to bind either one to a
+non-loopback address unless you pass `--allow-public-observability`. Grant only
+the S3 (and optional KMS) permissions the workflow needs — see
 [AWS setup](https://cargoship.app/start/aws-setup).
 
 ## User best practices
@@ -131,9 +143,11 @@ optional KMS) permissions the workflow needs — see
   if you use `--kms-key-id`.
 - Use `--kms-key-id` and `--encrypt-manifest` for sensitive datasets.
 - Prefer the credential chain (profiles, roles, SSO) over long-lived access keys.
-- For a ghostship fleet, give each agent a **write-only, delete-free** per-writer
-  identity (`cargoship ghostship iam-policy --write-only`, or `ghostship init --mint`):
-  PutObject on its own `writers/<id>/` prefix, no `s3:DeleteObject`, no `kms:Decrypt`, no
-  access to other writers. It needs no inbound network. Distribute config as a **signed**
-  object agents verify (`ghostship sign-config`), keep decryption on a separate break-glass
-  role, and enable S3 Versioning + Object Lock (audit with `cargoship fleet lock-status`).
+- For a fleet, give each agent a **write-only, delete-free** per-writer identity
+  (`cargoship ghostship iam-policy --write-only`, or `ghostship init --mint`): PutObject
+  on its own `writers/<id>/` prefix, no `s3:DeleteObject`, `kms:Decrypt` only through S3
+  (for SSE-KMS multipart uploads), no access to other writers. It needs no inbound
+  network. An agent can still overwrite objects in its own prefix, so enable S3
+  Versioning + Object Lock (audit with `cargoship fleet lock-status`). Distribute config
+  as a **signed** object agents verify (`ghostship sign-config --config-url`), and keep
+  decryption on a separate break-glass role.

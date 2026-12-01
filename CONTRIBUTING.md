@@ -1,7 +1,7 @@
 # Contributing to CargoShip
 
 <div align="center">
-  <img src="../assets/images/logo.png" alt="CargoShip Logo" width="150" height="150">
+  <img src="assets/images/logo.png" alt="CargoShip Logo" width="150" height="150">
 </div>
 
 Thank you for your interest in contributing to CargoShip! This project builds upon the foundation of Duke University's excellent [SuitcaseCTL](https://gitlab.oit.duke.edu/devil-ops/suitcasectl) with enterprise enhancements for AWS and modern cloud infrastructure.
@@ -97,10 +97,21 @@ Our pre-commit hook automatically runs:
    go test -bench=. ./...
    ```
 
-4. **Real AWS Tests** - Live AWS environment testing
+4. **Real AWS Tests** - the same `integration` suites, run against a real S3
+   bucket instead of the emulator. There is no separate build tag: real-AWS tests
+   are gated by environment variables and skip themselves without them. This is
+   what the release lane runs (`.github/workflows/real-aws-integration.yml`):
    ```bash
-   go test -tags realaws ./...
+   CARGOSHIP_ENABLE_S3_INTEGRATION_TESTS=1 \
+   CARGOSHIP_ENABLE_AWS_INTEGRATION_TESTS=true \
+   CARGOSHIP_TEST_BUCKET=<a throwaway bucket you own> \
+   AWS_REGION=us-east-1 \
+     go test -tags integration -p 1 -v ./... -timeout 30m
    ```
+   It creates and deletes real objects (and costs a little money), and some suites
+   empty the whole test bucket, so never point it at a bucket that holds data.
+   `-p 1` keeps packages from cleaning up each other's objects in the shared
+   bucket. A new real-AWS test must `t.Skip` when those variables are unset.
 
 ### Coverage Requirements
 
@@ -249,7 +260,8 @@ before investing significant effort.
 ### Before Submitting
 
 1. **Fork from main branch**
-2. **Create feature branch**: `git checkout -b feature/amazing-feature`
+2. **Create a branch** named for the change type: `git checkout -b feat/amazing-feature`
+   (or `fix/…`, `refactor/…`, `docs/…`)
 3. **Make changes** with tests
 4. **Run pre-commit checks**
 5. **Update documentation** if needed
