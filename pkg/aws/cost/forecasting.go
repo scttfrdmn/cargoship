@@ -48,6 +48,11 @@ type BurnRateAnalysis struct {
 
 	// Confidence intervals (90%, 95%, 99%)
 	ConfidenceIntervals map[int]*ConfidenceInterval `json:"confidence_intervals"`
+
+	// PartialHistory is true when the analysed window reaches into records the
+	// ledger cap trimmed and carried forward as totals (#1275). Those have no
+	// per-day detail, so the rates here leave them out (#1291).
+	PartialHistory bool `json:"partial_history,omitempty"`
 }
 
 // ConfidenceInterval represents prediction confidence bounds
@@ -92,6 +97,11 @@ type CostForecast struct {
 	BudgetExhaustionDate  *time.Time `json:"budget_exhaustion_date,omitempty"` // When budget will run out
 	DaysUntilExhaustion   int        `json:"days_until_exhaustion"`
 	ExhaustionProbability float64    `json:"exhaustion_probability"` // 0.0 to 1.0
+
+	// PartialHistory is true when the look-back window reaches into records the
+	// ledger cap trimmed and carried forward as totals (#1275). Those have no
+	// per-day detail, so the history this forecast used leaves them out (#1291).
+	PartialHistory bool `json:"partial_history,omitempty"`
 }
 
 // ForecastEngine generates cost forecasts using multiple models
@@ -154,6 +164,7 @@ func (fe *ForecastEngine) AnalyzeBurnRate(projectID string, days int) (*BurnRate
 	// Calculate burn rate statistics
 	analysis := &BurnRateAnalysis{
 		ConfidenceIntervals: make(map[int]*ConfidenceInterval),
+		PartialHistory:      fe.reporter.carriedOverlapsLocked(projectID, cutoffDate, time.Time{}),
 	}
 
 	// Average daily rate
@@ -267,18 +278,30 @@ func (fe *ForecastEngine) AnalyzeBurnRate(projectID string, days int) (*BurnRate
 
 // GenerateForecast creates a cost forecast using the specified model
 func (fe *ForecastEngine) GenerateForecast(projectID string, model ForecastModel, days int) (*CostForecast, error) {
+	var (
+		forecast *CostForecast
+		err      error
+	)
 	switch model {
 	case ForecastModelLinear:
-		return fe.generateLinearForecast(projectID, days)
+		forecast, err = fe.generateLinearForecast(projectID, days)
 	case ForecastModelExponential:
-		return fe.generateExponentialForecast(projectID, days)
+		forecast, err = fe.generateExponentialForecast(projectID, days)
 	case ForecastModelMovingAverage:
-		return fe.generateMovingAverageForecast(projectID, days)
+		forecast, err = fe.generateMovingAverageForecast(projectID, days)
 	case ForecastModelEnsemble:
-		return fe.generateEnsembleForecast(projectID, days)
+		forecast, err = fe.generateEnsembleForecast(projectID, days)
 	default:
 		return nil, fmt.Errorf("unsupported forecast model: %s", model)
 	}
+	if err != nil {
+		return nil, err
+	}
+	fe.reporter.mu.RLock()
+	forecast.PartialHistory = fe.reporter.carriedOverlapsLocked(projectID,
+		time.Now().Add(-time.Duration(forecastHistoricalDays)*24*time.Hour), time.Time{})
+	fe.reporter.mu.RUnlock()
+	return forecast, nil
 }
 
 // dailyPoint is one calendar day of the cost series: the cost incurred that

@@ -200,8 +200,12 @@ func (cr *CostReporter) buildComplianceReport(budgetID, grantNumber, reportType 
 	}
 	sort.Strings(report.PipelineIDs)
 
+	// Trimmed records keep no stage: where there is a stage breakdown, they are
+	// one CarriedForwardKey entry in it (#1291).
 	if len(report.CostByDVCStage) == 0 {
 		report.CostByDVCStage = nil
+	} else if carried.Records > 0 {
+		report.CostByDVCStage[CarriedForwardKey] += carried.Cost
 	}
 
 	return report, nil

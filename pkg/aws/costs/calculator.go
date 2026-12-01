@@ -448,17 +448,14 @@ type TCOScenario struct {
 	MonitoringCost float64 `json:"monitoring_cost"` // Monthly monitoring (if applicable)
 }
 
-// Minimum billable object sizes, the INTELLIGENT_TIERING monitoring fee and
-// GET prices by class come from the canonical table in pkg/aws/pricingfallback
-// (#1276): this package kept its own copies, which had drifted from the others
-// (#237).
+// Minimum billable object sizes, the INTELLIGENT_TIERING monitoring fee, and
+// GET and LIST prices by class come from the canonical table in
+// pkg/aws/pricingfallback (#1276, #1291): this package kept its own copies,
+// which had drifted from the others (#237).
 
 // Request cost constants (per 1000 requests)
 // Issue #169 Phase 2: Comprehensive request tracking
 const (
-	// LIST request cost per 1000 requests (same across all tiers)
-	ListRequestCost = 0.005
-
 	// Lifecycle transition request cost per 1000 requests
 	LifecycleTransitionCost = 0.01
 
@@ -554,8 +551,8 @@ func (c *Calculator) EstimateWithComparison(
 	// Calculate GET and LIST costs
 	naiveGetCost := c.calculateGetRequestCost(naiveGetRequests, storageClass)
 	chunkedGetCost := c.calculateGetRequestCost(chunkedGetRequests, storageClass)
-	naiveListCost := c.calculateListRequestCost(naiveListRequests)
-	chunkedListCost := c.calculateListRequestCost(chunkedListRequests)
+	naiveListCost := c.calculateListRequestCost(naiveListRequests, storageClass)
+	chunkedListCost := c.calculateListRequestCost(chunkedListRequests, storageClass)
 
 	// Calculate savings breakdown
 	naiveTotal := naiveCost.TotalMonthlyCost + naiveCost.TotalUploadCost
@@ -691,10 +688,12 @@ func (c *Calculator) calculateGetRequestCost(numRequests int, storageClass confi
 	return (float64(numRequests) / 1000.0) * pricingfallback.GetRequestPrice(storageClass)
 }
 
-// calculateListRequestCost calculates LIST request costs
+// calculateListRequestCost calculates LIST request costs. S3 bills LIST at
+// each class's PUT-tier rate; a flat $0.005 per 1,000 priced every class but
+// STANDARD and INTELLIGENT_TIERING too low (#1291).
 // Issue #169 Phase 2: Comprehensive request tracking
-func (c *Calculator) calculateListRequestCost(numRequests int) float64 {
-	return (float64(numRequests) / 1000.0) * ListRequestCost
+func (c *Calculator) calculateListRequestCost(numRequests int, storageClass config.StorageClass) float64 {
+	return (float64(numRequests) / 1000.0) * pricingfallback.RequestPrice("LIST", storageClass)
 }
 
 // generateChunkingRecommendations generates cost optimization recommendations for chunking

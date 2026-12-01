@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -130,7 +131,10 @@ func NewPricingManager(cfg *config.PricingConfig, awsCfg aws.Config, logger *slo
 	return pm, nil
 }
 
-// EstimateArchivalCost estimates the cost for archiving data
+// EstimateArchivalCost estimates the cost for archiving sizeGB in storageClass,
+// as objects of about 100 MB (at least one): it knows the size, not how many
+// objects the upload writes. The budget gate checks it before an upload, and
+// it is the cost recorded after one.
 func (pm *PricingManager) EstimateArchivalCost(ctx context.Context, sizeGB float64, storageClass config.StorageClass, region string) (*CostEstimate, error) {
 	pm.mu.RLock()
 	defer pm.mu.RUnlock()
@@ -153,19 +157,33 @@ func (pm *PricingManager) EstimateArchivalCost(ctx context.Context, sizeGB float
 		return nil, fmt.Errorf("failed to get storage price: %w", err)
 	}
 
-	estimate.StorageCost = sizeGB * storagePrice
-	estimate.Breakdown.StorageBreakdown[string(storageClass)] = estimate.StorageCost
+	// Estimate number of requests based on multipart upload (assume 100MB chunks)
+	numRequests := sizeGB * 1024 / 100 // Convert GB to 100MB chunks
+	if numRequests < 1 {
+		numRequests = 1 // At least one request
+	}
+
+	// The objects stored: one per 100 MB request, at least one. S3 bills each
+	// object at the class's minimum billable size, and INTELLIGENT_TIERING
+	// charges a monitoring fee per object of 128 KB or more (#1291); both came
+	// in only in the comparison estimates (#1276). This estimate is what the
+	// budget gate checks and what is recorded after an upload, so without them
+	// it was low.
+	objects := int(math.Ceil(numRequests))
+	avgObjectKB := sizeGB * 1024 * 1024 / float64(objects)
+	chargedSizeGB := pricingfallback.ChargedSizeGB(storageClass, objects, sizeGB, avgObjectKB)
+
+	estimate.StorageCost = chargedSizeGB * storagePrice
+	estimate.Breakdown.StorageBreakdown[string(storageClass)] = sizeGB * storagePrice
+	estimate.Breakdown.StorageBreakdown["minimum_size_penalty"] = (chargedSizeGB - sizeGB) * storagePrice
+
+	monitoringCost := pricingfallback.MonitoringCost(storageClass, objects, avgObjectKB)
+	estimate.Breakdown.ServiceBreakdown["monitoring"] = monitoringCost
 
 	// Calculate request cost (PUT requests for upload)
 	requestPrice, err := pm.getRequestPrice(ctx, "PUT", storageClass, region)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get request price: %w", err)
-	}
-
-	// Estimate number of requests based on multipart upload (assume 100MB chunks)
-	numRequests := sizeGB * 1024 / 100 // Convert GB to 100MB chunks
-	if numRequests < 1 {
-		numRequests = 1 // At least one request
 	}
 
 	estimate.RequestCost = (numRequests / 1000) * requestPrice // Pricing is per 1000 requests
@@ -182,7 +200,7 @@ func (pm *PricingManager) EstimateArchivalCost(ctx context.Context, sizeGB float
 	estimate.Breakdown.TransferBreakdown["upload"] = estimate.DataTransferCost
 
 	// Calculate total before discounts
-	originalCost := estimate.StorageCost + estimate.RequestCost + estimate.DataTransferCost
+	originalCost := estimate.StorageCost + estimate.RequestCost + estimate.DataTransferCost + monitoringCost
 
 	// Apply discounts
 	discounts := pm.calculateDiscounts(originalCost, "s3", region)
