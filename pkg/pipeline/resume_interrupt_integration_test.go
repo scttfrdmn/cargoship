@@ -61,7 +61,18 @@ func (h *holdChunksAfterFirst) heldRequests() int {
 func (h *holdChunksAfterFirst) firstKey(bucket string) string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return strings.TrimPrefix(h.first, "/"+bucket+"/")
+	return objectKeyFromPath(h.first, bucket, substrateURL != "")
+}
+
+// objectKeyFromPath returns the object key a request for urlPath addresses.
+// A path-style request (the emulator) puts the bucket first, "/bucket/key";
+// a virtual-hosted one (real S3) carries only "/key" (#1371: stripping
+// "/bucket/" alone left real S3's keys with a leading "/").
+func objectKeyFromPath(urlPath, bucket string, pathStyle bool) string {
+	if pathStyle {
+		return strings.TrimPrefix(urlPath, "/"+bucket+"/")
+	}
+	return strings.TrimPrefix(urlPath, "/")
 }
 
 // TestUpload_InterruptKeepsResumeState pins #1244. The local resume state and
@@ -295,4 +306,23 @@ func TestUpload_CompletedRunLeavesNoResumeState(t *testing.T) {
 	assert.Error(t, err, "a completed upload must leave no partial manifest")
 	_, err = resume.LoadState(uploadID)
 	assert.Error(t, err, "a completed upload must leave no resume state")
+}
+
+// TestObjectKeyFromPath pins #1371: the held-chunk key must be the bare object
+// key under both URL styles, or the real-S3 lane looks up "/prefix/…".
+func TestObjectKeyFromPath(t *testing.T) {
+	tests := []struct {
+		name      string
+		path      string
+		pathStyle bool
+		want      string
+	}{
+		{"path style (emulator)", "/b/p/uploads/u/shard-1/chunk-1.tar.zst", true, "p/uploads/u/shard-1/chunk-1.tar.zst"},
+		{"virtual hosted (real S3)", "/p/uploads/u/shard-1/chunk-1.tar.zst", false, "p/uploads/u/shard-1/chunk-1.tar.zst"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, objectKeyFromPath(tt.path, "b", tt.pathStyle))
+		})
+	}
 }
