@@ -1,43 +1,62 @@
 # Restoring files
 
-`cargoship restore` gets targeted files back out of an archive without
-downloading the whole dataset, and — unlike [`download`](/guides/downloading) —
-it handles Glacier / Deep Archive retrieval. You select what to restore by
-content hash, exact path, Git commit, or DVC pipeline stage, and CargoShip
-downloads only the chunks that contain those files. The full flag list lives in
-the [command reference](/reference/commands/inspect).
+`cargoship restore` gets files back out of an upload, and — unlike
+[`download`](/guides/downloading) — it handles Glacier / Deep Archive retrieval.
+You select what to restore by path, content hash, Git commit, DVC pipeline stage,
+or everything (`--all`), and CargoShip downloads only the chunks that contain those
+files. For a `sync` dataset, restoring any version's URL restores the whole dataset
+as it was at that version. The full flag list lives in the
+[command reference](/reference/commands/inspect).
+
+You rarely need `-r`/`--region`: the region comes from `AWS_REGION` or your profile,
+else the bucket's own ([how the region is chosen](/start/aws-setup#region)).
 
 ```bash
 cargoship restore S3_URL OUTPUT_DIR [selection flags]
 ```
 
 ```bash
-cargoship restore s3://my-bucket/archives/uploads/20260721-a1b2c3 ./out \
+cargoship restore s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./out \
   --file data/train.csv --file models/model.pkl
 ```
 
 ## Selecting what to restore
 
-Pick one selection mode, or combine `--file` with the others:
+Pick **one** selection mode:
 
-- `--hash` — restore a single file by its MD5 content hash.
-- `--file` — one or more exact file paths (repeatable).
-- `--git-commit` — all files associated with a specific Git commit SHA.
+- `--file` — one or more file paths (repeatable).
+- `--all` — every file in the upload (disaster recovery).
+- `--hash` — a single file, by its MD5 content hash.
+- `--git-commit` — every file of an upload made at a given Git commit.
 - `--dvc-stage` — all files produced by a named DVC pipeline stage.
 
+`--all` can't be combined with the others. If you give more than one of the
+others anyway, only one applies, the first of `--hash`, `--dvc-stage`,
+`--git-commit` and `--file` in that order, so don't combine them.
+
 ```bash
+# Everything, into an empty directory
+cargoship restore s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./full-restore --all
+
 # By MD5 content hash
-cargoship restore s3://my-bucket/.../20260721-a1b2c3 ./out \
+cargoship restore s3://my-bucket/.../20260721-a1b2c3d4 ./out \
   --hash d8e8fca2dc0f896fd7cb4cb0031ba249
 
 # Everything a DVC stage produced
-cargoship restore s3://my-bucket/.../20260721-a1b2c3 ./out \
+cargoship restore s3://my-bucket/.../20260721-a1b2c3d4 ./out \
   --dvc-stage preprocess
 
-# Everything tied to a Git commit
-cargoship restore s3://my-bucket/.../20260721-a1b2c3 ./out \
-  --git-commit 4fa59ee
+# Everything uploaded at a Git commit (the full 40-character SHA)
+cargoship restore s3://my-bucket/.../20260721-a1b2c3d4 ./out \
+  --git-commit 4fa59ee2c1d0b8e7a6f5d4c3b2a1908f7e6d5c4b
 ```
+
+`--file` takes the path relative to the directory you uploaded
+(`data/train.csv`), the full absolute path the manifest records, or just a file
+name. A relative path matches the recorded path that ends with it, and a bare name
+matches by file name; if more than one file matches, the restore is refused and
+the candidates are listed, so it never picks one silently. `cargoship list` shows
+the recorded paths.
 
 `--hash` looks the hash up among the MD5s CargoShip records as it uploads each
 file, in the same pass that takes the file's SHA-256. They are recorded whenever
@@ -48,8 +67,39 @@ it; restore by `--file` instead. When several files have the same content,
 
 The `--git-commit` and `--dvc-stage` modes read the provenance metadata CargoShip
 records at upload time, so you can reconstruct exactly the inputs or outputs of a
-pipeline run. See [DVC integration](/reference/commands/dvc) for how stages are
-tracked.
+pipeline run:
+
+- `--git-commit` matches the commit recorded by `upload --git-metadata`, exactly:
+  give the full 40-character SHA (`git rev-parse HEAD`), not a short one. It
+  restores every file of the matching upload, since an upload records one commit.
+- `--dvc-stage` matches the stage names recorded by `upload --dvc-auto` or
+  `--dvc-stage`. See [DVC integration](/reference/commands/dvc) for how stages are
+  tracked.
+
+## Restoring a dataset version
+
+Every `sync` (or `upload --incremental`) adds a version to a dataset. Restoring a
+version's own URL restores the dataset as of that version. To pick a version by
+number or by date without looking up its upload ID, name the dataset and pass the
+bucket and prefix as `S3_URL`:
+
+```bash
+# Dataset IDs and their version counts
+cargoship dataset list s3://my-bucket/archives
+
+# Version 3
+cargoship restore s3://my-bucket/archives ./v3 --all \
+  --dataset-id 20260721-a1b2c3d4 --version 3
+
+# The newest version made on or before 1 August, local time
+cargoship restore s3://my-bucket/archives ./as-of --all \
+  --dataset-id 20260721-a1b2c3d4 --as-of 2026-08-01
+```
+
+Without `--version` or `--as-of`, `--dataset-id` restores the latest version.
+`--version` and `--as-of` are mutually exclusive. `--as-of` names a day in your
+local time zone and includes every version made on it. A file renamed only in case
+or Unicode normalization between versions comes back under its newest name.
 
 ## Integrity: verified as it restores
 
@@ -110,10 +160,10 @@ never readable by others before its final mode is set.
 
 ```bash
 # Recreate the directory structure (default)
-cargoship restore s3://my-bucket/.../20260721-a1b2c3 ./out --file data/train.csv
+cargoship restore s3://my-bucket/.../20260721-a1b2c3d4 ./out --file data/train.csv
 
 # Drop the file straight into ./out as train.csv
-cargoship restore s3://my-bucket/.../20260721-a1b2c3 ./out --file data/train.csv --flatten
+cargoship restore s3://my-bucket/.../20260721-a1b2c3d4 ./out --file data/train.csv --flatten
 ```
 
 ## Glacier & Deep Archive {#glacier}
@@ -122,10 +172,11 @@ When the chunks you want live in Glacier Flexible Retrieval or Deep Archive, the
 must be **thawed** before download. `cargoship restore` requests that retrieval
 for you and reports the estimated cost:
 
-- `--tier` — retrieval speed: `expedited` (1–5 min), `standard` (3–5 h,
-  default), `bulk` (5–12 h), in any case. Faster tiers cost more. S3 has no
-  expedited retrieval from DEEP_ARCHIVE, so `--tier expedited` is refused before
-  anything is requested when a chunk to restore is in DEEP_ARCHIVE.
+- `--tier` — retrieval speed, in upper or lower case. From GLACIER: `expedited`
+  (1–5 min), `standard` (3–5 h, the default), `bulk` (5–12 h). From DEEP_ARCHIVE:
+  `standard` (within about 12 h) or `bulk` (within about 48 h). Faster tiers cost
+  more. S3 has no expedited retrieval from DEEP_ARCHIVE, so `--tier expedited` is
+  refused before anything is requested when a chunk to restore is in DEEP_ARCHIVE.
 - `--wait` — block until the thaw finishes, then download automatically.
 - `--restore-days` — how many days to keep the restored copy available (default 7).
 - `--max-restore-cost` — abort if the estimated retrieval cost exceeds this USD limit.
@@ -134,25 +185,31 @@ for you and reports the estimated cost:
   restoring anything.
 
 ```bash
-cargoship restore s3://my-bucket/archives/uploads/20260721-a1b2c3 ./out \
+cargoship restore s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./out \
   --dvc-stage train --tier standard --wait --max-restore-cost 5.00
 ```
 
-```
-Resolving --dvc-stage train against manifest...
-  matched 12 files in 4 chunks (312 MB, Deep Archive)
-Estimated retrieval cost: $0.62  (tier: standard, under --max-restore-cost 5.00)
-Requesting Glacier restore for 4 chunks...
-Waiting for restore to complete (tier: standard, ~3-5h)...
-```
-
-Always check the price first with `--dry-run` on Deep Archive data — bulk is the
+Always check the price first with `--dry-run` on archived data — bulk is the
 cheapest tier, expedited the most expensive:
 
 ```bash
-cargoship restore s3://my-bucket/.../20260721-a1b2c3 ./out \
-  --dvc-stage train --dry-run
+cargoship restore s3://my-bucket/.../20260721-a1b2c3d4 ./out --all --dry-run
 ```
+
+For a small upload whose one chunk is in DEEP_ARCHIVE, the dry run prints:
+
+```
+🧊 1 chunk(s) are archived and need a retrieval request (none sent) — ready about 9–12 hours after one is sent
+💰 Estimated retrieval cost: $0.0006 USD (0.03 GB at Standard tier)
+
+📊 Dry-run summary:
+   Chunks:            1
+   Data (compressed): 31 MB
+   Retrieval cost:    $0.0006 USD (Standard tier)
+```
+
+The estimate covers the retrieval charge only. Downloading the thawed data to a
+machine outside AWS is billed as data transfer out on top.
 
 ::: warning Retrieval costs real money
 Glacier and Deep Archive charge per-GB retrieval fees on top of storage, and
@@ -170,7 +227,7 @@ to finish the download:
 
 ```bash
 # Kick off the thaw and walk away
-cargoship restore s3://my-bucket/.../20260721-a1b2c3 ./out --dvc-stage train
+cargoship restore s3://my-bucket/.../20260721-a1b2c3d4 ./out --dvc-stage train
 
 # List saved jobs and their status
 cargoship restore jobs list
@@ -185,10 +242,15 @@ cargoship restore jobs download JOB_ID
 cargoship restore jobs clean --older-than 72h
 ```
 
-`restore jobs check` accepts an optional job ID to poll just one job;
-`restore jobs download` takes `--cache-gb` to size the LRU chunk cache. See the
+`restore jobs check` accepts an optional job ID to poll just one job.
+`restore jobs download` takes `--cache-gb` to size the LRU chunk cache, `--output`
+to restore somewhere other than the directory saved with the job (needed when the
+job was saved with a relative path and you run it from another directory), and
+`--overwrite` / `--skip-existing`. A download refused because files exist leaves
+the job in place, so you can run it again with one of those flags. See the
 [command reference](/reference/commands/inspect) for the complete `restore jobs`
 flags.
+
 
 A restore that has to wait like this exits **`75`**, not `0`: the retrieval is
 requested but nothing is restored yet, so a script can tell "restored" from
@@ -197,7 +259,7 @@ requested but nothing is restored yet, so a script can tell "restored" from
 restore prints a status object instead of the restore statistics:
 
 ```json
-{"status":"pending","job_id":"20260721-a1b2c3-...","chunks_pending":4,"chunks_requested":4,"tier":"standard","retrieval_cost_usd":0.62}
+{"status":"pending","job_id":"20260721-a1b2c3d4-...","chunks_pending":4,"chunks_requested":4,"tier":"standard","retrieval_cost_usd":0.62}
 ```
 
 If the job can't be saved, the restore exits `1` (the object carries an `error`

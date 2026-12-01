@@ -19,6 +19,7 @@ specifically need its lower-level streaming-pipeline tuning knobs.
 | Deduplication | Yes (`--enable-dedup`) | No |
 | KMS encryption | Yes (`--kms-key-id`, `--encrypt-manifest`) | No |
 | Incremental sync | Yes (`--incremental`, `--prev-manifest`) | No |
+| Budget check | Yes (`--project`, plus the global ceiling) | No: it neither checks nor records spend |
 | DVC / Git metadata | Yes (`--dvc-auto`, `--git-metadata`, …) | No |
 | Explicit pipeline tuning | Via transporter flags | Yes (`--workers`, `--chunk-size-mb`, HTTP/2 knobs) |
 | Multiple source dirs | One source | Several, each uploaded as its own upload (own upload ID and manifest) |
@@ -40,9 +41,12 @@ integration, and the adaptive shard count — use `cargoship upload`.
 ## Same on-disk result
 
 Both commands produce the **same archive and manifest format** (tar.zst chunks +
-JSON manifest, [documented here](/reference/format/)). An upload made with one can
-be inspected, verified, and restored the same way regardless of which command
-created it.
+JSON manifest, [documented here](/reference/format/)). Both also switch a small
+tree (at most 1,000 files, under 500 MB, under 5 MB per file on average) to
+[direct upload](/intro/how-it-works#small-uploads-direct-mode), one object per
+file. An upload made with one can be inspected, verified, and restored the same
+way regardless of which command created it.
+
 
 ## See also
 

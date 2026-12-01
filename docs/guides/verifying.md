@@ -38,12 +38,13 @@ written by `sync`, it checks the manifest of each version in the chain, and
 `--deep` verifies the merged dataset that version restores.
 
 ```bash
-cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3
+cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4
 ```
 
 ```
-📥 Downloading manifest: s3://my-bucket/archives/uploads/20260721-a1b2c3/manifest.json.gz
+📥 Downloading manifest: s3://my-bucket/archives/uploads/20260721-a1b2c3d4/
 ✅ Manifest downloaded successfully
+   Manifest form: plaintext (not authenticated), s3://my-bucket/archives/uploads/20260721-a1b2c3d4/manifest.json.gz
 
 🔍 Validating manifest integrity...
    Mode: Full validation (all checks)
@@ -51,15 +52,24 @@ cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3
 ✅ Validation: PASS
 
 📊 Dataset Summary:
-   Upload ID:        20260721-a1b2c3
-   Total Files:      9,914 files
-   Total Size:       48.2 GB
-   Total Shards:     10
-   Total Chunks:     186
+   Upload ID:        20260721-a1b2c3d4
+   Total Files:      4 files
+   Total Size:       37 B
+   Total Shards:     4
+   Total Chunks:     0
 
-✅ Manifest is consistent and describes 9,914 files
+⚠️  Warnings: 5
+   💡 Use --verbose to see detailed warnings
+
+✅ Manifest is consistent and describes 4 files
    💡 Run with --deep to download the stored data and check it against the manifest's checksums
 ```
+
+That run was against a small [direct upload](/intro/how-it-works#small-uploads-direct-mode),
+which has no chunks. `Manifest form` says which manifest was read: a plaintext
+manifest isn't signed, so `verify` (even `--deep`) proves the data matches *that*
+manifest, not that the manifest is the one written at upload. An
+`--encrypt-manifest` manifest is authenticated by its KMS key.
 
 When a check fails, `verify` prints the specific error with the field, expected
 value, and actual value, then exits non-zero:
@@ -93,10 +103,18 @@ value, and actual value, then exits non-zero:
 
 ```bash
 # Cheap metadata smoke test
-cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3 --quick
+cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4 --quick
 
 # Data-level integrity — re-download and re-hash the stored bytes
-cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3 --deep
+cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4 --deep
+```
+
+A passing deep verify of the same direct upload ends like this:
+
+```
+🔬 Verifying per-file content checksums...
+📊 File Verify: 4 OK, 0 covered by chunk digest, 0 corrupted, 0 missing, 0 unverifiable (of 4 files)
+✅ Deep verification PASS — 4 files match the manifest, each verified by its own checksum against its own stored object
 ```
 
 Deep verify uses the per-file checksums recorded at upload time when they are
@@ -112,13 +130,15 @@ Chunk-level checksums are checked regardless. For the full mechanics and the thr
 outcomes, see the [Integrity model](/project/integrity).
 
 An object in GLACIER or DEEP_ARCHIVE can't be read until it is restored, so
-`--deep` can't check it. The verification fails, because nothing in that object
-was read. Restore it (`cargoship restore` requests the retrieval), then run
-`verify --deep` again.
+`--deep` can't check it. It reports the object as **ARCHIVED** (counted
+separately from missing and corrupted) and the verification fails, because nothing
+in that object was read. Restore it (`cargoship restore` requests the retrieval),
+then run `verify --deep` again.
 
-Add `--verbose` for per-error and per-warning detail. Like `info` and `verify`'s
-sibling commands, you can address the upload with an S3 URL or with
-`--bucket`/`--prefix`/`--upload-id` flags, and `-r`/`--region` selects the region.
+Add `--verbose` for per-error and per-warning detail. As with `info`, address the
+upload by its S3 URL or by `--bucket`/`--prefix`/`--upload-id`. `-r`/`--region` is
+rarely needed: the region comes from `AWS_REGION` or your profile, else the
+bucket's own.
 
 ## Exit codes & CI
 
@@ -138,8 +158,8 @@ CLI-wide contract.
 That makes it a drop-in step in scripts, cron, and CI pipelines:
 
 ```bash
-cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3 --quick \
-  || { echo "archive manifest check failed" >&2; exit 1; }
+cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4 --deep \
+  || { echo "archive data check failed" >&2; exit 1; }
 ```
 
 It's a good gate to run immediately after an upload, before a restore, and on a
@@ -152,8 +172,10 @@ stored bytes.
 ::: tip
 - **Run `--deep` right after upload** to catch an incomplete or corrupted
   transfer while the source data is still around.
-- **Gate restores on `verify`** so you never pay to thaw Glacier data for an
-  upload whose manifest is broken.
+- **Run plain `verify` before a Glacier restore** so you don't pay to thaw data
+  whose manifest is broken. It reads no data, so it works while the chunks are
+  still archived; `--deep` doesn't.
+
 - **Schedule a periodic `--quick` sweep** across critical uploads and alert on a
   non-zero exit. It catches a damaged or missing manifest cheaply, but reads no
   data.

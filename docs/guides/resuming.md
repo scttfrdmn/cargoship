@@ -1,26 +1,72 @@
 # Resuming interrupted uploads
 
-Large uploads can be interrupted — a dropped connection, a laptop lid, a Ctrl-C.
-CargoShip checkpoints progress to `~/.cargoship/state/` as it goes, so re-running
-the same `cargoship upload` command automatically picks up where it left off
-instead of starting over. The `cargoship resume` command manages those saved
-states. The full flag list lives in the [command reference](/reference/commands/upload).
+Large uploads can be interrupted: a Ctrl-C, a crash, a closed SSH session, a
+laptop lid. CargoShip checkpoints an upload's progress as it goes, so the next run
+can skip the chunks already in S3 instead of starting over. The `cargoship resume`
+command manages those saved states. The full flag list lives in the
+[command reference](/reference/commands/upload).
+
+This page is about `cargoship upload`. A `sync` that fails has nothing to resume:
+it writes no version, and the next `sync` compares against the last good version
+and uploads whatever is still missing.
 
 ## How it works
 
-While an upload runs, CargoShip writes a small state file (typically 10–50 KB)
-recording which chunks have been uploaded, the upload configuration, and file
-hashes. Each state file lives in `~/.cargoship/state/` and is keyed by upload ID.
+While an upload runs, CargoShip saves two checkpoints **every 30 seconds**:
 
-If the upload stops for any reason, just run the **same** `cargoship upload`
-command again — CargoShip detects the matching state, skips the chunks already in
-S3, and continues:
+- a small local state file in `~/.cargoship/state/`, keyed by upload ID, holding the
+  source, destination and upload settings, and how far the upload got;
+- a **partial manifest** in S3 next to the chunks
+  (`uploads/<id>/manifest.partial.json.gz`, or `manifest.partial.encrypted.json.gz`
+  for an encrypted upload) recording which chunks are stored.
+
+Resuming reads the partial manifest, skips those chunks, and uploads the rest. Up
+to 30 seconds of work is done again, and an upload killed before its first
+checkpoint has nothing to resume and starts over. When the upload completes, the
+partial manifest and the local state are removed.
+
+## Re-run the same command
+
+Run the **same** `cargoship upload` command again (same source, same destination).
+What happens next depends on where it runs:
+
+- **In a terminal**, CargoShip shows the interrupted upload and asks
+  `Resume this upload? [Y/n]`.
+- **In a script, cron job or CI** (no terminal on stdin), it doesn't ask and
+  doesn't resume. It prints `Non-interactive terminal detected - skipping resume
+  prompt` and starts a **new** upload with a new ID. The partial upload stays in S3,
+  and is billed, until you resume or delete it.
+
+So in automation, always pass `--resume`:
 
 ```bash
-cargoship upload ./my-data s3://my-bucket/archives/
-# ...interrupted at 60%...
-cargoship upload ./my-data s3://my-bucket/archives/   # resumes from ~60%
+cargoship upload ./my-data s3://my-bucket/archives/ --resume
 ```
+
+`--resume` resumes a matching interrupted upload without prompting, and is harmless
+when there is none. The prompt is also skipped, and a fresh upload started, when
+the saved state is older than 7 days or less than 1% complete; `--resume` still
+resumes those.
+
+::: warning A failed upload is not resumable
+Resume is for an upload that was **killed**. An upload that fails on its own (a
+chunk that couldn't be uploaded, a file it couldn't read, a scan error) deletes the
+objects it uploaded and exits non-zero, so the next run starts over. A resumed run
+that fails keeps the chunks earlier runs stored, so you can resume it again.
+:::
+
+### What a resume keeps
+
+- **Encryption.** A resume uses the KMS key and `--encrypt-manifest` setting the
+  upload started with. Passing a different `--kms-key-id` is an error; use
+  `--force-restart` to start a new upload instead.
+- **Settings.** `cargoship resume <upload-id>` rebuilds every upload setting from the
+  saved state, including per-file checksums, exclude patterns and `--tag-chunks`.
+- **Budgets.** `cargoship resume` checks the upload's project budget for what is
+  left to upload (`--ignore-budget` skips that).
+
+A completed upload can't be resumed: CargoShip checks for its final manifest and
+refuses, because a resumed run would overwrite its chunks and manifest.
 
 ## Managing saved states
 
@@ -28,66 +74,69 @@ cargoship upload ./my-data s3://my-bucket/archives/   # resumes from ~60%
 # Show resumable uploads and their progress
 cargoship resume list
 
-# Resume a specific interrupted upload by ID
-cargoship resume 20260721-143052-a3b4c5d6
+# Resume a specific interrupted upload by ID, without re-typing source and destination
+cargoship resume 20260721-a1b2c3d4
 
-# Clean up state files older than 24h
-cargoship resume clean --older-than 24h
+# Clean up state files older than a week
+cargoship resume clean --older-than 7d
 ```
 
-`cargoship resume list` reads `~/.cargoship/state/` and prints each upload's ID,
-status, source and destination, progress in files and bytes, and how long ago it
-started:
-
-```
-UPLOAD ID                    STATUS       PROGRESS         SOURCE → DEST
-20260721-143052-a3b4c5d6     interrupted  6.2/10.3 GB (60%) ./my-data → s3://my-bucket/archives/
-20260720-091500-9f8e7d6c     completed    48.2/48.2 GB      ./genomics → s3://my-bucket/archives/
-```
-
-`cargoship resume <upload-id>` resumes one specific upload without re-typing the
-original source and destination — the state file already holds them.
+`cargoship resume list` reads `~/.cargoship/state/` and prints, for each saved
+upload, its ID, source and destination, progress (percentage, files and bytes),
+when it started and was last saved, and whether it is complete.
 
 ## Cleaning up
 
-State files are tiny, but they accumulate. `cargoship resume clean` removes them:
+State files are small, but they accumulate. `cargoship resume clean` removes them:
 
 ```bash
-# Default: remove states older than 24h
+# Default: remove every state older than 24h
 cargoship resume clean
 
 # Remove states older than a week
-cargoship resume clean --older-than 168h
+cargoship resume clean --older-than 7d
 
 # Remove only fully completed uploads
 cargoship resume clean --completed
 ```
 
-- `--older-than` — age threshold as a Go duration (e.g. `24h`, `72h`, `168h`) or in days (`7d`, `1d12h`).
+- `--older-than` — age threshold as a Go duration (`24h`, `168h`) or in days (`7d`,
+  `1d12h`).
 - `--completed` — clean only uploads that finished successfully.
+
+::: warning `resume clean` can orphan a partial upload
+Without `--completed`, `resume clean` also removes the state of **interrupted**
+uploads. Their chunks and partial manifest stay in S3, still billed, and can no
+longer be resumed by re-running the command. Delete them with
+`cargoship delete` if you don't need them, or use `--completed`.
+:::
 
 ## Starting fresh
 
 To deliberately ignore a saved state and re-upload everything, run the upload
-with `--force-restart`. This bypasses resume detection and discards the previous
-checkpoint:
+with `--force-restart`. This bypasses resume detection and starts a new upload:
 
 ```bash
 cargoship upload ./my-data s3://my-bucket/archives/ --force-restart
 ```
 
 Use it when the source data changed substantially, or when you want a clean
-baseline rather than continuing a stale, partial upload.
+baseline rather than continuing a stale, partial upload. The old partial upload
+stays in S3 until you delete it.
 
 ## Best practices
 
 ::: tip
-- **Re-run the identical command** to resume — same source, same destination, and
-  CargoShip does the rest automatically.
+- **Pass `--resume` in scripts.** Without a terminal, a re-run doesn't resume on
+  its own.
 - **Check `resume list`** after a crash to confirm progress before re-running.
 - **Reach for `--force-restart`** only when you truly want to discard prior
-  progress; normal re-runs already resume.
-- **Schedule `resume clean --completed`** so old state files don't pile up.
+  progress.
+- **Use `resume clean --completed`** for routine tidying, so interrupted uploads
+  stay resumable.
+- **Add an abort rule for incomplete multipart uploads** (every
+  [lifecycle template](/guides/cost/lifecycle) has one): a killed upload can leave
+  parts that `delete` doesn't remove.
 :::
 
 ## See also

@@ -1,16 +1,17 @@
 # Listing & inspecting uploads
 
 CargoShip can tell you everything about an upload without downloading a single
-chunk — it reads the lightweight manifest (~30 KB) instead. Three commands cover
-inspection: `cargoship info` prints upload-level metadata and statistics,
-`cargoship list` enumerates the files inside an upload, and `cargoship balance`
-analyzes how evenly chunks are spread across shards. Full flag lists live in the
-[command reference](/reference/commands/inspect).
+chunk — it reads the manifest instead, which is small next to the data (it grows
+with the number of files). `cargoship info` prints upload-level metadata and
+statistics, `cargoship list` enumerates the files inside an upload,
+`cargoship dataset` shows the uploads and versions under a prefix, and
+`cargoship balance` analyzes how evenly chunks are spread across shards. Full flag
+lists live in the [command reference](/reference/commands/inspect).
 
 ```bash
-cargoship info   s3://my-bucket/archives/uploads/20260721-a1b2c3
-cargoship list   s3://my-bucket/archives/uploads/20260721-a1b2c3
-cargoship balance s3://my-bucket/archives/uploads/20260721-a1b2c3
+cargoship info   s3://my-bucket/archives/uploads/20260721-a1b2c3d4
+cargoship list   s3://my-bucket/archives/uploads/20260721-a1b2c3d4
+cargoship balance s3://my-bucket/archives/uploads/20260721-a1b2c3d4
 ```
 
 ## info — upload metadata & statistics
@@ -19,18 +20,26 @@ cargoship balance s3://my-bucket/archives/uploads/20260721-a1b2c3
 location, dataset statistics, compression settings, and shard distribution:
 
 ```bash
-cargoship info s3://my-bucket/archives/uploads/20260721-a1b2c3
+cargoship info s3://my-bucket/archives/uploads/20260721-a1b2c3d4
 ```
 
 ```
 📦 Upload Information
-   Upload ID:        20260721-a1b2c3
-   Created:          2026-07-21 09:14:03 (6h ago)
+   Upload ID:        20260721-a1b2c3d4
+   Created:          2026-07-21T09:14:03-07:00 (6 hours ago)
+   Completed:        2026-07-21T09:31:40-07:00 (took 17m37s)
    Source:           /data/genomics
-   Manifest Version: 2
+   Hostname:         seq-server-2
+   Manifest Version: 2.2
+   Manifest Form:    plaintext (not authenticated), s3://my-bucket/archives/uploads/20260721-a1b2c3d4/manifest.json.gz
+
+📍 Storage Location
+   Bucket:           my-bucket
+   Prefix:           archives
+   Region:           us-west-2
 
 📊 Dataset Statistics
-   Total Files:      9,914 files
+   Total Files:      9914 files
    Total Size:       48.2 GB (uncompressed)
    Compressed Size:  17.9 GB (37.1% of original)
    Space Saved:      30.3 GB (62.9% reduction)
@@ -40,11 +49,16 @@ cargoship info s3://my-bucket/archives/uploads/20260721-a1b2c3
    Total Chunks:     186 (18.6 chunks/shard avg)
 ```
 
+(Abridged; `info` also prints compression settings and storage-efficiency
+figures.) `Manifest Form` says whether the manifest was plaintext or envelope
+encrypted. A [direct upload](/intro/how-it-works#small-uploads-direct-mode) shows
+0 chunks.
+
 You can address the upload with an S3 URL (shown above) or with flags for
 backward compatibility:
 
 ```bash
-cargoship info --bucket my-bucket --prefix archives --upload-id 20260721-a1b2c3
+cargoship info --bucket my-bucket --prefix archives --upload-id 20260721-a1b2c3d4
 ```
 
 - `--verbose` adds per-shard statistics (chunk counts, per-shard sizes,
@@ -59,20 +73,65 @@ cargoship info --bucket my-bucket --prefix archives --upload-id 20260721-a1b2c3
 
 ```bash
 # Everything in the upload
-cargoship list s3://my-bucket/archives/uploads/20260721-a1b2c3
+cargoship list s3://my-bucket/archives/uploads/20260721-a1b2c3d4
 
 # The same upload, named with flags
-cargoship list --bucket my-bucket --prefix archives --upload-id 20260721-a1b2c3
+cargoship list --bucket my-bucket --prefix archives --upload-id 20260721-a1b2c3d4
 
 # Only files matching a glob
-cargoship list s3://my-bucket/archives/uploads/20260721-a1b2c3 --pattern "*.csv"
+cargoship list s3://my-bucket/archives/uploads/20260721-a1b2c3d4 --pattern "*.csv"
 
 # Full detail (chunk & shard placement)
-cargoship list s3://my-bucket/archives/uploads/20260721-a1b2c3 --verbose
+cargoship list s3://my-bucket/archives/uploads/20260721-a1b2c3d4 --verbose
 ```
 
-`--pattern` filters by glob; `--verbose` adds chunk and shard placement for each
-file, which pairs well with selective [downloads](/guides/downloading).
+`list` prints each file's path as the manifest records it, which is the absolute
+path at upload time. `--pattern` is a shell glob matched against that full path
+or the file's name: `"*.csv"` matches by name, while a directory needs the full
+path (`"/data/genomics/run1/*"`). `--verbose` adds chunk and shard placement for
+each file, which pairs well with selective [downloads](/guides/downloading).
+
+## Datasets and versions
+
+Every `upload` starts a **dataset**; each `sync` (or `upload --incremental`) of the
+same source adds a **version** to it. The `dataset` commands read the manifests
+under a prefix:
+
+```bash
+# Every dataset under the prefix, with its version count
+cargoship dataset list s3://my-bucket/archives
+
+# One dataset's versions, newest first, with each version's upload ID
+cargoship dataset versions s3://my-bucket/archives --dataset-id 20260721-a1b2c3d4
+
+# What changed between two versions (numbers, or dates)
+cargoship dataset diff s3://my-bucket/archives --dataset-id 20260721-a1b2c3d4 --from 2 --to 3
+```
+
+```
+Dataset 20260721-a1b2c3d4 — 2 version(s):
+VER    UPLOAD ID                    TYPE          FILES       SIZE  CREATED
+v2     20260722-5118bfdd            incremental       1        4 B  now
+v1     20260721-a1b2c3d4            full              4       37 B  1 day ago
+```
+
+The dataset ID is the upload ID of its first version. A plain upload is a dataset
+with one version, so `dataset list` is also the way to find an upload whose ID you
+didn't note. Each version's `FILES` and `SIZE` count what that version uploaded,
+not the whole dataset.
+
+To restore a version, see
+[Restoring a dataset version](/guides/restoring#restoring-a-dataset-version). To
+reclaim space, `dataset prune` deletes old versions while keeping every object a
+kept version still needs:
+
+```bash
+cargoship dataset prune s3://my-bucket/archives --dataset-id 20260721-a1b2c3d4 \
+  --keep-last 5 --dry-run
+```
+
+`prune` refuses datasets that mix direct and chunked versions, and datasets with
+encrypted manifests; see [Incremental sync](/guides/sync#tracking-deletions).
 
 ## balance — shard distribution
 
@@ -83,7 +142,7 @@ imbalanced when that ratio exceeds the `--threshold` (default `2.0`).
 
 ```bash
 # Read-only analysis
-cargoship balance s3://my-bucket/archives/uploads/20260721-a1b2c3
+cargoship balance s3://my-bucket/archives/uploads/20260721-a1b2c3d4
 ```
 
 ```
@@ -99,20 +158,24 @@ rewrite chunk placement, use `--execute`:
 
 ```bash
 # Show the rebalancing plan only
-cargoship balance s3://my-bucket/.../20260721-a1b2c3 --dry-run
+cargoship balance s3://my-bucket/.../20260721-a1b2c3d4 --dry-run
 
 # Use a looser threshold (3x instead of 2x)
-cargoship balance s3://my-bucket/.../20260721-a1b2c3 --threshold 3.0
+cargoship balance s3://my-bucket/.../20260721-a1b2c3d4 --threshold 3.0
 
 # Apply the rebalance (modifies data)
-cargoship balance s3://my-bucket/.../20260721-a1b2c3 --execute
+cargoship balance s3://my-bucket/.../20260721-a1b2c3d4 --execute
 ```
 
 ::: warning --execute modifies your archive
-`--execute` moves files between shards and rewrites the manifest. Run with
-`--dry-run` first to review the plan (files moved, bytes, chunks affected).
-`balance` also supports `--format json` for scripting.
+`--execute` moves files between shards, rewrites the manifest, and then deletes
+the chunks it replaced. Run with `--dry-run` first to review the plan (files moved,
+bytes, chunks affected), and run `verify --deep` afterwards. It refuses an
+encrypted upload (the new chunks and manifest wouldn't carry its encryption) and a
+copied or moved one. `--tag-chunks` tags the chunks it writes for lifecycle
+templates. `balance` also supports `--format json` for scripting.
 :::
+
 
 ## Best practices
 
