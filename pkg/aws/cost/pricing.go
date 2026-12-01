@@ -516,6 +516,57 @@ func (pm *PricingManager) setCachedPrice(key string, price float64, source strin
 	}
 }
 
+// storagePriceSource reports where the last getStoragePrice for these
+// arguments got its price: "aws_api", "fallback" or "custom" ("" if none was
+// looked up). The key is getStoragePrice's cache key.
+func (pm *PricingManager) storagePriceSource(storageClass config.StorageClass, region string) string {
+	return pm.cachedSource(fmt.Sprintf("storage_%s_%s", storageClass, region))
+}
+
+// requestPriceSource is storagePriceSource for getRequestPrice.
+func (pm *PricingManager) requestPriceSource(requestType string, storageClass config.StorageClass, region string) string {
+	return pm.cachedSource(fmt.Sprintf("request_%s_%s_%s", requestType, storageClass, region))
+}
+
+// cachedSource returns the Source of the price cached under key, expired or not.
+func (pm *PricingManager) cachedSource(key string) string {
+	pm.cache.mu.RLock()
+	defer pm.cache.mu.RUnlock()
+	return pm.cache.data[key].Source
+}
+
+// pricingSourceLabel maps a cached price's source to the label `cost pricing`
+// reports.
+func pricingSourceLabel(cached string) string {
+	switch cached {
+	case "aws_api":
+		return "aws_pricing_api"
+	case "custom":
+		return "custom_pricing"
+	default:
+		return "fallback_pricing"
+	}
+}
+
+// summarizePricingSources folds per-price labels into one: the shared label
+// when they all agree, "mixed" when they don't.
+func summarizePricingSources(sets ...map[string]string) string {
+	label := ""
+	for _, set := range sets {
+		for _, l := range set {
+			if label == "" {
+				label = l
+			} else if l != label {
+				return "mixed"
+			}
+		}
+	}
+	if label == "" {
+		return "fallback_pricing"
+	}
+	return label
+}
+
 // ClearCache clears the pricing cache
 func (pm *PricingManager) ClearCache() {
 	pm.cache.mu.Lock()

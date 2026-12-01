@@ -7,7 +7,7 @@ Analyze existing S3 storage and show potential CargoShip savings
 Analyze an existing S3 bucket and calculate how much CargoShip could save.
 
 This command scans your existing S3 storage, calculates current costs, and shows
-potential savings from re-grating to CargoShip's chunked format.
+potential savings from migrating to CargoShip's chunked format.
 
 Supports AWS S3 and S3-compatible providers (Wasabi, Backblaze B2, MinIO).
 

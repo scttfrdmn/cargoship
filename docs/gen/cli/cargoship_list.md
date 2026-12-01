@@ -25,6 +25,16 @@ Examples:
   # Verbose output with chunk and shard information
   cargoship list s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4 --verbose
 
+  # One JSON document on stdout, for scripts
+  cargoship list s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4 --json
+
+JSON output (--json):
+  stdout is one JSON object; the progress line goes to stderr. Fields:
+  upload_id, bucket, prefix, created_at, completed_at (once complete),
+  total_files, total_bytes, compressed_bytes, chunks and shards (the whole
+  upload), pattern (with --pattern), and files: the listed files, each with
+  path, size, mod_time, chunk_id, shard_id and s3_key.
+
 
 ```
 cargoship list [s3://bucket/prefix/uploads/upload-id] [flags]
@@ -35,6 +45,7 @@ cargoship list [s3://bucket/prefix/uploads/upload-id] [flags]
 ```
   -b, --bucket string      S3 bucket name (or provide S3 URL as argument)
   -h, --help               help for list
+      --json               Output as JSON
       --pattern string     Filter files by glob pattern (e.g., '*.log')
   -p, --prefix string      S3 prefix for upload (default: empty)
   -r, --region string      AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)

@@ -644,7 +644,7 @@ func runPricing(ctx context.Context, region string, jsonOutput bool) error {
 	if storage, ok := pricing["storage_per_gb_month"].(map[string]float64); ok {
 		fmt.Printf("📦 %s\n", makeHeader("Storage Pricing (per GB per month)"))
 		for class, price := range storage {
-			fmt.Printf("   %-25s $%.6f\n", class, price)
+			fmt.Printf("   %-25s $%.6f%s\n", class, price, pricingRowSource(pricing, "storage_per_gb_month", class))
 		}
 		fmt.Println()
 	}
@@ -652,12 +652,26 @@ func runPricing(ctx context.Context, region string, jsonOutput bool) error {
 	if requests, ok := pricing["requests"].(map[string]float64); ok {
 		fmt.Printf("🔄 %s\n", makeHeader("Request Pricing"))
 		for reqType, price := range requests {
-			fmt.Printf("   %-25s $%.6f\n", reqType, price)
+			fmt.Printf("   %-25s $%.6f%s\n", reqType, price, pricingRowSource(pricing, "requests", reqType))
 		}
 		fmt.Println()
 	}
 
 	return nil
+}
+
+// pricingRowSource labels one row of `cost pricing`'s table with where its
+// price came from, when the prices came from more than one source (#1300).
+// It is empty otherwise: the Source line already says it.
+func pricingRowSource(pricing map[string]interface{}, group, key string) string {
+	if pricing["source"] != "mixed" {
+		return ""
+	}
+	sources, _ := pricing["price_sources"].(map[string]map[string]string)
+	if src := sources[group][key]; src != "" {
+		return "  (" + src + ")"
+	}
+	return ""
 }
 
 func runReport(ctx context.Context, region, period, outputFile string, jsonOutput bool) error {

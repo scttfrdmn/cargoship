@@ -54,7 +54,7 @@ func TestHelp_1254(t *testing.T) {
 		{cmd: "fleet lock-status", absent: []string{"the same destination the agents back up to"}},
 		{cmd: "config", absent: []string{"Environment variables (CARGOSHIP_*)"}},
 		{cmd: "restore", absent: []string{"combine --file with others"}, required: []string{"Deep Archive", "48 h"}},
-		{cmd: "analyze", absent: []string{"re-gration"}},
+		{cmd: "analyze", absent: []string{"re-gration", "re-grat"}}, // #1300: "re-grating" too
 		{cmd: "list", absent: []string{"~30KB"}},
 		{cmd: "info", absent: []string{"~30KB"}},
 		{cmd: "download", absent: []string{"~30KB"}},

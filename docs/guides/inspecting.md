@@ -184,7 +184,7 @@ templates. `balance` also supports `--format json` for scripting.
 ::: tip
 - **Start with `info`** to confirm an upload completed and to see its size and
   compression before planning a download or restore.
-- **Use `--json`** (info) or `--format json` (balance) to feed dashboards and CI.
+- **Use `--json`** (info, list) or `--format json` (balance) to feed dashboards and CI.
 - **`list --verbose`** reveals which shard holds a file, so you can pull just
   that shard with `download --shard-ids`.
 - **Leave sharding on auto** — only reach for `balance --execute` when `info`

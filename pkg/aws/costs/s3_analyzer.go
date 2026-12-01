@@ -89,7 +89,7 @@ type CurrentCostBreakdown struct {
 	ByStorageClass map[string]float64 `json:"by_storage_class"`
 }
 
-// ProjectedCostBreakdown shows costs after CargoShip re-gration
+// ProjectedCostBreakdown shows costs after migrating to CargoShip
 type ProjectedCostBreakdown struct {
 	// Estimated chunk count
 	EstimatedChunks int `json:"estimated_chunks"`
@@ -110,7 +110,7 @@ type ProjectedCostBreakdown struct {
 	TotalAnnualCost float64 `json:"total_annual_cost"`
 }
 
-// SavingsAnalysis shows savings from CargoShip re-gration
+// SavingsAnalysis shows savings from migrating to CargoShip
 type SavingsAnalysis struct {
 	// Monthly savings
 	MonthlySavings float64 `json:"monthly_savings"`
@@ -257,7 +257,7 @@ func (a *S3Analyzer) calculateCurrentCosts(ctx context.Context, stats *s3.Bucket
 	return breakdown, nil
 }
 
-// calculateProjectedCosts calculates projected costs after CargoShip re-gration
+// calculateProjectedCosts calculates projected costs after migrating to CargoShip
 func (a *S3Analyzer) calculateProjectedCosts(ctx context.Context, stats *s3.BucketStats) (*ProjectedCostBreakdown, error) {
 	breakdown := &ProjectedCostBreakdown{}
 
@@ -327,7 +327,7 @@ func (a *S3Analyzer) calculateProjectedCosts(ctx context.Context, stats *s3.Buck
 	return breakdown, nil
 }
 
-// calculateSavings calculates savings from CargoShip re-gration
+// calculateSavings calculates savings from migrating to CargoShip
 func (a *S3Analyzer) calculateSavings(current *CurrentCostBreakdown, projected *ProjectedCostBreakdown) *SavingsAnalysis {
 	savings := &SavingsAnalysis{}
 
@@ -384,7 +384,7 @@ func (a *S3Analyzer) generateRecommendations(stats *s3.BucketStats, savings *Sav
 	// Recommendation based on savings
 	if savings.SavingsPercentage > 90 {
 		recommendations = append(recommendations, fmt.Sprintf(
-			"⚡ CRITICAL: Re-grate immediately! Savings: $%.2f/month (%.1f%% reduction)",
+			"⚡ CRITICAL: Migrate now. Savings: $%.2f/month (%.1f%% reduction)",
 			savings.MonthlySavings, savings.SavingsPercentage))
 	} else if savings.SavingsPercentage > 50 {
 		recommendations = append(recommendations, fmt.Sprintf(
@@ -456,7 +456,7 @@ func (a *S3Analyzer) generateRecommendations(stats *s3.BucketStats, savings *Sav
 	// Migration strategy
 	if stats.TotalSize > 1024*1024*1024*1024 { // > 1 TB
 		recommendations = append(recommendations,
-			"⚠️  MIGRATION: Large dataset - consider incremental migration or parallel re-gration tool")
+			"⚠️  MIGRATION: Large dataset - migrate incrementally or in parallel")
 	} else {
 		recommendations = append(recommendations,
 			"✅ MIGRATION: Dataset size supports quick migration (< 1 day expected)")
@@ -464,7 +464,7 @@ func (a *S3Analyzer) generateRecommendations(stats *s3.BucketStats, savings *Sav
 
 	// Zero-downtime migration
 	recommendations = append(recommendations,
-		"🔒 ZERO DOWNTIME: Create new bucket, re-grate in parallel, cutover when ready")
+		"🔒 ZERO DOWNTIME: Create a new bucket, migrate in parallel, cut over when ready")
 
 	return recommendations
 }
