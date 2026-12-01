@@ -2,8 +2,13 @@
 
 Budgets turn cost tracking into cost *control*. CargoShip enforces two
 independent limits per project — a **cost budget** in USD and a **volume quota**
-in GB — and blocks an upload before it starts if it would exceed either one. No
-data is transferred and no charges are incurred for a blocked upload.
+in GB — and refuses an `upload`, `sync`, `resume` or `ghostship run` cycle before
+it starts if it would exceed either one. No data is transferred and no charges are
+incurred for a refused run. `create upload` and `migrate` don't check budgets.
+
+"Spend" here is CargoShip's own **estimate**, at list prices, recorded when an
+upload or sync completes. It isn't your AWS bill: retrieval, data transfer out,
+requests made by other tools, and anything else outside CargoShip aren't counted.
 
 This is the canonical budget page. For the analytics behind budgets (forecasts,
 burn rate, exhaustion prediction) see [Cost management](/guides/cost/management);
@@ -27,20 +32,29 @@ cargoship budget status genomics-2026
 cargoship upload ./dataset s3://research-data/genomics/ --project genomics-2026
 ```
 
-If the upload would push the project over either limit, it's blocked with an
-error showing current spend, the operation's estimated cost, the projected
-total, and the overage.
+If the upload would push the project over either limit, it's refused with an
+error that shows the limit, the current figure, what this run adds, the projected
+total, and the overage, for example:
+
+```
+project volume quota exceeded: project=genomics-2026, max_volume=2000.00 GB, current_volume=1990.50 GB, additional_volume=31.20 GB, projected_volume=2021.70 GB, overage=21.70 GB
+```
 
 ## The dual-control model
 
 CargoShip enforces budgets with two independent controls. An operation is
 blocked if it would exceed **either** one.
 
-**Cost budget (USD)** — a maximum spend. Tracks actual S3 costs (storage,
-requests, transfer). Alerts by default at 80% of the limit.
+**Cost budget (USD)** — a maximum spend, measured in CargoShip's list-price
+estimate of each upload's cost (see above). Alerts by default at 80% of the limit.
 
-**Volume quota (GB)** — a maximum data volume. Tracks total uploaded size.
-Alerts by default at 75% of the limit.
+**Volume quota (GB)** — a maximum data volume. Tracks the total size uploaded,
+before compression. Alerts by default at 75% of the limit.
+
+Both limits are **cumulative**: they are compared with everything recorded for
+the project since its first record, and they don't reset each month. The daily
+rates and `Projected Total` in `budget status` project that total to the end of
+the current month.
 
 Set either or both. Use `0` for unlimited on either axis:
 
@@ -53,8 +67,8 @@ cargoship budget set proj --cost 1000 --volume 500  # both enforced
 ### Projects vs. global budgets
 
 A **project** is a logical grouping of uploads — a grant, a cost center, an
-experiment. The project ID is typically the manifest upload ID but can be any
-identifier you pass to `--project`.
+experiment. Its ID is whatever you pass to `--project`; a fleet writer's project
+is its writer ID.
 
 Every limit that applies is checked, and an upload must fit all of them:
 
@@ -125,7 +139,7 @@ Budget Status for Project: genomics-2026
   Usage:             25.0%
   Daily Burn Rate:   $125.05/day
   Projected Total:   $3751.50
-  Status:            OK
+  Status:            ✅ OK
 
 === Volume Quota ===
   Maximum Volume:    2000.00 GB
@@ -134,7 +148,7 @@ Budget Status for Project: genomics-2026
   Usage:             24.0%
   Daily Rate:        48.02 GB/day
   Projected Total:   1440.60 GB
-  Status:            OK
+  Status:            ✅ OK
 ```
 
 The status includes a **daily burn rate** and a **projected end-of-period total**
@@ -191,12 +205,13 @@ What each one checks, and records once it has stored its data:
 
 | Command | Checked against | Size checked | Recorded |
 |---|---|---|---|
-| `upload --project P` | `P`, then the global ceiling | the source | with `--project` |
+| `upload --project P` | `P`, then the global ceiling | the source | with `--project`, or whenever a budget store exists |
 | `sync --project P` | `P`, then the global ceiling | the new and changed files | with `--project`, or whenever a budget store exists |
 | `resume ID` | the upload's own `--project`, then the global ceiling | what is left to upload | the whole upload, under the same rule as `sync` |
 | `ghostship run` | the writer id, then the global ceiling | each cycle's changes | each cycle, when a budget store exists, so a per-writer quota fills |
 
-Without `--project`, only the global ceiling applies.
+Without `--project`, only the global ceiling applies. `create upload` and
+`migrate` neither check nor record budgets.
 
 ## Common patterns
 
@@ -243,17 +258,19 @@ For built-in notification channels (email, Slack, webhook, CloudWatch), use
 [Alerts & notifications](/guides/cost/alerts) instead of rolling your own.
 
 ::: details How enforcement works under the hood
-Every upload runs a check sequence before transferring data:
+Every checked run goes through this sequence before transferring data:
 
-1. **Estimate** the operation's cost and volume from data size, storage class,
-   and region.
-2. **Check the cost budget** — is projected spend within the limit?
-3. **Check the volume quota** — is projected volume within the limit?
-4. **Proceed or block.**
+1. **Check the volume quota** — would the run's size (before compression) push
+   the projected volume past the limit?
+2. **Estimate** the run's cost from its size, storage class and region, at list
+   prices.
+3. **Check the cost budget** — would that push projected spend past the limit?
+4. **Proceed or refuse.**
 
-Costs are estimated up front and reconciled with actuals after the upload
-completes. Budget tracking starts when you set a budget — uploads that happened
-*before* a budget existed aren't retroactively counted. Programmatic access to
+When the run completes, its estimated cost and size are recorded in the budget
+store; nothing is reconciled with your AWS bill afterwards. Only recorded runs
+count, as the table above says; `create upload`, `migrate` and other tools are
+never recorded. Programmatic access to
 the same checks (`CheckProjectBudget`, `CheckProjectVolumeQuota`,
 `SetProjectBudget`, `GetProjectBudgetStatus`) lives in the
 `github.com/scttfrdmn/cargoship/pkg/aws/cost` package.

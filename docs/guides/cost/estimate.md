@@ -12,13 +12,15 @@ cargoship estimate ./my-data
 CargoShip scans the directory and prints monthly storage, request, and transfer
 costs. It prices the **uncompressed** size of your files. It doesn't model
 [compression](/guides/features/compression), so the stored size, and the bill, is
-usually lower than the estimate. For the full flag list, see the
-[cost command reference](/reference/commands/cost).
+usually lower than the estimate. Nor does it model retrieval, data transfer out,
+KMS requests, per-object minimum sizes, or Intelligent-Tiering monitoring fees;
+see [what you pay for](/intro/costs-and-safety#what-you-pay-for). For the full flag
+list, see the [cost command reference](/reference/commands/cost).
 
 ## Compare naive upload vs. CargoShip
 
-The most useful thing `estimate` does is show what CargoShip's chunking and
-compression save you versus uploading files as-is:
+The most useful thing `estimate` does is show what CargoShip's chunking saves you
+versus uploading files as-is:
 
 ```bash
 cargoship estimate ./my-data --show-comparison
@@ -103,7 +105,9 @@ approval workflows. The default `--format table` is meant for humans.
 
 ::: tip
 - **Always estimate before a first large upload** — it's free and takes seconds.
-- **Lead with `--show-comparison`** so stakeholders see the chunking/compression win.
+- **Lead with `--show-comparison`** so stakeholders see the request-count win from
+  chunking. It assumes about 100 files per chunk; real chunks are sized by bytes,
+  so treat the chunk count as rough.
 - **Set `--region` to your bucket's region** — pricing varies by region.
 - **Reserve `--real-time-pricing` for final sign-off**; the built-in table is fine
   for exploration and needs no credentials.

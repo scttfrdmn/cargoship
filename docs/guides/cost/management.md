@@ -1,9 +1,11 @@
 # Cost management & reporting
 
-Once data is uploaded, CargoShip tracks what it actually cost and helps you
-understand where the money goes. Everything is organized around **projects** —
-each upload is tagged with a [project ID](/intro/concepts) (the manifest upload
-ID, or whatever you pass to `--project`), and costs roll up per project.
+Once data is uploaded, CargoShip keeps a record of what it estimates each upload
+cost and helps you understand where the money goes. Each record is CargoShip's
+estimate at list prices, made when an upload or sync completes, not a figure from
+your AWS bill. Everything is organized around **projects**: an upload's cost is
+recorded under the [project](/intro/concepts#project) you pass with `--project`,
+and costs roll up per project. An `upload` without `--project` records nothing.
 
 The `cargoship cost` command tree covers reporting, forecasting, and burn-rate
 analysis. For the exhaustive flag list, see the
@@ -28,7 +30,7 @@ Lists every project that has cost records, with total cost per project. Add
 `--json` for scripting. To drill into a single project:
 
 ```bash
-cargoship cost project 20251206-abc123
+cargoship cost project genomics-2026
 ```
 
 This shows the cost breakdown by region and storage class, files processed,
@@ -49,8 +51,9 @@ cargoship cost report --period month --output report.json --json
 ```
 
 ::: details Grant compliance reports (NSF / NIH)
-`cost report` can also generate a data-management compliance report for a
-specific project, suitable for federal grant reporting:
+`cost report` can also generate a data-management summary for one project,
+formatted for NSF or NIH grant reporting. Check it against your agency's actual
+requirements before you submit it:
 
 ```bash
 # NSF compliance report (JSON)
@@ -67,8 +70,15 @@ management plan. Use `--agency NSF` (default) or `--agency NIH`.
 
 ## Forecast future spend
 
-CargoShip fits your spending history to a model and projects forward at 7, 14,
-30, 60, and 90 days, with confidence intervals and model-accuracy metrics
+::: warning Experimental
+Forecasting is experimental. It fits a simple statistical model to the cost
+estimates CargoShip has recorded, so it is only as good as that history, and the
+models haven't been validated against real spending. Use it for a rough
+trajectory, not for planning a budget.
+:::
+
+CargoShip fits your recorded spending history to a model and projects forward at
+7, 14, 30, 60, and 90 days, with confidence intervals and model-accuracy metrics
 (R², MAE, RMSE).
 
 ```bash
@@ -76,7 +86,7 @@ CargoShip fits your spending history to a model and projects forward at 7, 14,
 cargoship cost forecast
 
 # Forecast one project with a specific model
-cargoship cost forecast 20251206-abc123 --model ensemble --days 60
+cargoship cost forecast genomics-2026 --model ensemble --days 60
 ```
 
 Four models are available via `--model`:
@@ -86,7 +96,7 @@ Four models are available via `--model`:
 | `linear` (default) | Stable or steadily-trending spend |
 | `exponential` | Accelerating / seasonal growth |
 | `moving_average` | Smoothing out volatile day-to-day spend |
-| `ensemble` | Combines all three; most robust for production |
+| `ensemble` | Combines all three |
 
 ::: tip Trust the fit, not just the number
 Check the reported R² before acting on a forecast. Above 0.8 is a good fit,
@@ -102,7 +112,7 @@ volatility) and a trend direction with predicted future rates.
 
 ```bash
 cargoship cost burnrate --days 90
-cargoship cost burnrate 20251206-abc123 --days 60
+cargoship cost burnrate genomics-2026 --days 60
 ```
 
 ## Predict budget exhaustion
@@ -111,7 +121,7 @@ Given a budget and current spend, predict the date it runs out:
 
 ```bash
 cargoship cost exhaustion --budget 1000 --spent 450
-cargoship cost exhaustion 20251206-abc123 --budget 500
+cargoship cost exhaustion genomics-2026 --budget 500
 ```
 
 Returns the exhaustion date, days remaining, and probability bounds. This is the
@@ -131,7 +141,7 @@ are the same subcommand tree. Once you understand your spend here, cap it in
 ::: tip
 - **Tag `--project` from day one** — retroactive attribution isn't possible.
 - **Review `cost projects` weekly** to catch a runaway project early.
-- **Forecast with `--model ensemble`** for production; check R² before trusting it.
+- **Treat forecasts as rough**: they're experimental; check R² before relying on one.
 - **Watch the burn-rate trend, not just today's number** — acceleration is the
   early warning.
 - **Pipe `--json` into your monitoring** to chart spend over time.
