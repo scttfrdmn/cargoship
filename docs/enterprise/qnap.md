@@ -50,6 +50,10 @@ That grants `GetObject` on **its own prefix only** (plus `kms:Decrypt` on the on
 key). It is still delete-free and still cannot touch another writer's data. This is no
 longer required for incremental sync — it is a choice between trusting S3 reads and
 trusting local cached state.
+
+Like `init`, it scopes data to `writers/lab-nas-1/` at the bucket root, where a
+`--config-url` agent writes. For a cron'd `cargoship sync --writer-id lab-nas-1` to
+`s3://my-bucket/nas`, which writes under `nas/writers/lab-nas-1/`, add `--data-under-base`.
 :::
 
 ## Prerequisites
