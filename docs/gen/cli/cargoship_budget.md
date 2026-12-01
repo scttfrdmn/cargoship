@@ -45,7 +45,7 @@ cargoship budget [flags]
 
 ```
   -h, --help           help for budget
-      --store string   Budget store location: a local file path, or s3://bucket/prefix for a shared, durable store (default: $CARGOSHIP_BUDGET_STORE, else the local default file)
+      --store string   Budget store location: a local file path, or s3://bucket/prefix for a shared, durable store (default: $CARGOSHIP_BUDGET_STORE, else the config file's cost_control.budget_store_location, else the local default file). upload, sync and the other budget-checked commands enforce from that default, not from --store
 ```
 
 ### Options inherited from parent commands

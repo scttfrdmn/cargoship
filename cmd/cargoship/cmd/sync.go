@@ -668,11 +668,6 @@ type completedCost struct {
 	objects      int64 // data objects stored (pipeline.Result.StoredObjects); 0 = not known (#1294)
 }
 
-// budgetStoreExists reports whether there is a budget store to record into.
-func budgetStoreExists() bool {
-	return cost.StoreExists(budgetStoreSpec("", cargoconfig.DefaultAWSConfig()))
-}
-
 // recordCompletedCost records c against its project and the global ceiling
 // (#991), so `budget status` and the next pre-write gate see it. It records
 // when c names a project, as upload does, or when a budget store exists, so the

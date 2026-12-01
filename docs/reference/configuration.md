@@ -47,11 +47,12 @@ Only these keys change what a command does; a command-line flag wins over each:
 | `security.require_encryption` | When `true`, `upload` and `sync` refuse to run without a KMS key (from `--kms-key-id` or `storage.kms_key_id`). |
 | `storage.sse_encryption` | Only checked with `require_encryption`: `false` contradicts it, so the command refuses. |
 | `magika.*` | [Magika file-type detection](/guides/features/magika), except `batch_size` and `use_mime_type`, which have no effect (see [`magika`](#magika)). |
+| `cost_control.budget_store_location` | The budget store that `upload`, `create upload`, `migrate`, `sync`, `resume` and `ghostship run` enforce budgets from, and that `budget` (without `--store`) and `alerts` use. `CARGOSHIP_BUDGET_STORE` overrides it. An absolute path, `~/path`, or `s3://bucket/prefix`; anything else is a usage error. See [where budgets are stored](/guides/cost/budgets#where-budgets-are-stored). |
 
 Every other key below is accepted and validated but has **no effect**. Each run
 names a file's unread keys on stderr, and `cargoship config --validate` lists them
-(it still exits 0). `cost_control` isn't read: budgets live in the budget store
-(`cargoship budget set`).
+(it still exits 0). The rest of `cost_control` isn't read: budgets live in the
+budget store (`cargoship budget set`).
 
 ## Schema
 

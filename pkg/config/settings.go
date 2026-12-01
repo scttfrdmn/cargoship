@@ -20,10 +20,16 @@ var readKeys = []string{
 	"storage.sse_encryption",        // false contradicts security.require_encryption
 	"security.require_encryption",   // upload and sync refuse to run without a KMS key
 	"magika",                        // file-type detection (magika_config.go)
+	budgetStoreKey,                  // the budget store, after CARGOSHIP_BUDGET_STORE (cmd/budget_store.go)
 }
 
+// budgetStoreKey names the budget store the budget-checked commands enforce
+// from (#1330). It is the one cost_control key that is read: the budgets
+// themselves live in that store.
+const budgetStoreKey = "cost_control.budget_store_location"
+
 // costControlSection is the section whose budget keys live in the budget store,
-// not the config file (#1061).
+// not the config file (#1061). Its budget_store_location is read (#1330).
 const costControlSection = "cost_control"
 
 // FileSettings are the settings a config file sets that CargoShip reads, and
@@ -39,6 +45,10 @@ type FileSettings struct {
 	KMSKeyID     string // storage.kms_key_id
 	StorageClass string // storage.default_storage_class
 
+	// BudgetStore is cost_control.budget_store_location: the budget store the
+	// budget-checked commands use when CARGOSHIP_BUDGET_STORE is unset (#1330).
+	BudgetStore string
+
 	// RequireEncryption is security.require_encryption.
 	RequireEncryption bool
 	// SSEDisabled is true when the file sets storage.sse_encryption: false.
@@ -47,8 +57,9 @@ type FileSettings struct {
 	// Unread lists the keys the file sets that CargoShip doesn't read, as
 	// dotted paths, sorted. cost_control keys are in CostControl instead.
 	Unread []string
-	// CostControl lists the cost_control keys the file sets. Budgets are kept
-	// in the budget store (`cargoship budget set`), not read from here.
+	// CostControl lists the cost_control keys the file sets that aren't read:
+	// all but budget_store_location. Budgets are kept in the budget store
+	// (`cargoship budget set`), not read from here.
 	CostControl []string
 }
 
@@ -106,6 +117,7 @@ func ReadFileSettings(path string) (*FileSettings, error) {
 	s.Profile = str("aws.profile")
 	s.KMSKeyID = str("storage.kms_key_id")
 	s.StorageClass = strings.ToUpper(str("storage.default_storage_class"))
+	s.BudgetStore = str(budgetStoreKey)
 	s.RequireEncryption, _ = boolean("security.require_encryption")
 	if sse, set := boolean("storage.sse_encryption"); set && !sse {
 		s.SSEDisabled = true

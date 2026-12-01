@@ -67,7 +67,7 @@ cargoship budget set <project-id> [flags]
       --pprof                        Enable runtime profiling HTTP endpoint at localhost:6060
       --pprof-addr string            Address for runtime profiling HTTP endpoint (default "localhost:6060")
       --profile                      Enable performance profiling. This will generate profile files in a temp directory
-      --store string                 Budget store location: a local file path, or s3://bucket/prefix for a shared, durable store (default: $CARGOSHIP_BUDGET_STORE, else the local default file)
+      --store string                 Budget store location: a local file path, or s3://bucket/prefix for a shared, durable store (default: $CARGOSHIP_BUDGET_STORE, else the config file's cost_control.budget_store_location, else the local default file). upload, sync and the other budget-checked commands enforce from that default, not from --store
   -t, --trace                        Enable trace messages in output
   -v, --verbose                      Enable verbose output
 ```
