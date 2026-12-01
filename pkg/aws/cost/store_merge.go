@@ -41,7 +41,12 @@ type ledgerFingerprint struct {
 
 // ledgerDelta is one process's change set against its fingerprint.
 type ledgerDelta struct {
+	// setBudgets are the budgets this process created or changed, as it holds
+	// them, and baseBudgets each one as the fingerprint had it (absent for a
+	// budget it created). applyTo takes only the fields that differ between the
+	// two, so overlapping partial updates of one budget both apply (#1339).
 	setBudgets     map[string]config.ProjectBudget
+	baseBudgets    map[string]config.ProjectBudget
 	removedBudgets map[string]bool
 
 	// addedRecords are records this process appended; baseRecords holds each
@@ -55,6 +60,7 @@ type ledgerDelta struct {
 
 	globalChanged bool
 	globalBudget  *config.GlobalBudget
+	baseGlobal    *config.GlobalBudget // the global budget at the fingerprint; nil when unset
 	alertChanged  bool
 	alertConfig   *BudgetAlertConfig
 
@@ -99,13 +105,20 @@ func fingerprintLedger(s LedgerState) ledgerFingerprint {
 func diffLedger(base ledgerFingerprint, cur LedgerState) ledgerDelta {
 	d := ledgerDelta{
 		setBudgets:     map[string]config.ProjectBudget{},
+		baseBudgets:    map[string]config.ProjectBudget{},
 		removedBudgets: map[string]bool{},
 		baseRecords:    map[string]int{},
 		removedRecords: map[string]int{},
 	}
 	for id, b := range cur.ProjectBudgets {
-		if was, ok := base.budgets[id]; !ok || was != canonicalJSON(b) {
-			d.setBudgets[id] = b
+		was, ok := base.budgets[id]
+		if ok && was == canonicalJSON(b) {
+			continue
+		}
+		d.setBudgets[id] = b
+		var wasBudget config.ProjectBudget
+		if ok && json.Unmarshal([]byte(was), &wasBudget) == nil {
+			d.baseBudgets[id] = wasBudget
 		}
 	}
 	for id := range base.budgets {
@@ -133,6 +146,10 @@ func diffLedger(base ledgerFingerprint, cur LedgerState) ledgerDelta {
 
 	if canonicalJSON(cur.GlobalBudget) != base.global {
 		d.globalChanged, d.globalBudget = true, cur.GlobalBudget
+		var was *config.GlobalBudget
+		if json.Unmarshal([]byte(base.global), &was) == nil {
+			d.baseGlobal = was
+		}
 	}
 	if canonicalJSON(cur.AlertConfig) != base.alert {
 		d.alertChanged, d.alertConfig = true, cur.AlertConfig
@@ -165,6 +182,11 @@ func (d ledgerDelta) applyTo(fresh LedgerState) LedgerState {
 		}
 	}
 	for id, b := range d.setBudgets {
+		// #1339: only the fields this process changed. A budget the store no
+		// longer has (another process removed it) is put back whole, as before.
+		if f, ok := out.ProjectBudgets[id]; ok {
+			b = mergeProjectBudget(d.baseBudgets[id], b, f)
+		}
 		out.ProjectBudgets[id] = b
 	}
 
@@ -204,12 +226,60 @@ func (d ledgerDelta) applyTo(fresh LedgerState) LedgerState {
 	out.Records, out.Carried = trimLedger(records, persisted, limit, cloneCarried(fresh.Carried))
 
 	if d.globalChanged {
-		out.GlobalBudget = d.globalBudget
+		out.GlobalBudget = mergeGlobalBudget(d.baseGlobal, d.globalBudget, fresh.GlobalBudget)
 	}
 	if d.alertChanged {
 		out.AlertConfig = d.alertConfig
 	}
 	return out
+}
+
+// takeChanged sets *out to mine when this process changed the field (mine
+// differs from base), and leaves the store's fresh value otherwise.
+func takeChanged[T comparable](out *T, base, mine T) {
+	if mine != base {
+		*out = mine
+	}
+}
+
+// mergeProjectBudget returns fresh, the budget as the store has it now, with
+// the fields this process changed (where mine differs from base, the budget it
+// loaded) taken from mine (#1339). Merging the whole budget let one of two
+// overlapping partial updates put back the other's field: `budget set --cost`
+// alongside `--volume` kept only one. base is the zero budget for one this
+// process created. Fields both changed take mine: the later save wins.
+func mergeProjectBudget(base, mine, fresh config.ProjectBudget) config.ProjectBudget {
+	out := fresh
+	takeChanged(&out.ProjectID, base.ProjectID, mine.ProjectID)
+	if canonicalJSON(mine.BudgetPeriod) != canonicalJSON(base.BudgetPeriod) {
+		out.BudgetPeriod = mine.BudgetPeriod
+	}
+	takeChanged(&out.MaxBudget, base.MaxBudget, mine.MaxBudget)
+	takeChanged(&out.MaxVolumeGB, base.MaxVolumeGB, mine.MaxVolumeGB)
+	takeChanged(&out.AlertThreshold, base.AlertThreshold, mine.AlertThreshold)
+	takeChanged(&out.VolumeAlertThreshold, base.VolumeAlertThreshold, mine.VolumeAlertThreshold)
+	takeChanged(&out.Description, base.Description, mine.Description)
+	return out
+}
+
+// mergeGlobalBudget is mergeProjectBudget for the global budget (#1339). A
+// global budget this process cleared stays cleared, and one the store doesn't
+// have is written whole.
+func mergeGlobalBudget(base, mine, fresh *config.GlobalBudget) *config.GlobalBudget {
+	if mine == nil || fresh == nil {
+		return mine
+	}
+	var was config.GlobalBudget
+	if base != nil {
+		was = *base
+	}
+	out := *fresh
+	takeChanged(&out.MaxBudget, was.MaxBudget, mine.MaxBudget)
+	takeChanged(&out.MaxVolumeGB, was.MaxVolumeGB, mine.MaxVolumeGB)
+	takeChanged(&out.AlertThreshold, was.AlertThreshold, mine.AlertThreshold)
+	takeChanged(&out.VolumeAlertThreshold, was.VolumeAlertThreshold, mine.VolumeAlertThreshold)
+	takeChanged(&out.Description, was.Description, mine.Description)
+	return &out
 }
 
 // trimLedger bounds the ledger at limit records (maxLedgerRecords outside

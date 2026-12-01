@@ -226,10 +226,12 @@ too, and nothing said so. If your config file sets
 
 Several cargoship processes can use the same store at once, such as an upload,
 a `budget set` and a `ghostship run`, on one machine or, with an S3 store, on
-many. Each process saves only what it changed (the budgets it set or removed
-and the spend it recorded), merged onto the latest copy of the store with a
-compare-and-swap write, so one process never reverts or deletes another's
-budgets or spend.
+many. Each process saves only what it changed (each limit it set, the budgets
+it removed, and the spend it recorded), merged onto the latest copy of the store
+with a compare-and-swap write, so one process never reverts or deletes another's
+budgets or spend. Two overlapping `budget set` runs on one budget, such as
+`--cost 200` and `--volume 50`, both apply; if both set the same limit, the later
+save wins.
 
 The store keeps the latest 10,000 spend records. When a save goes over that,
 the oldest records are folded into a carried-forward total for their project
