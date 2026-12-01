@@ -1,16 +1,17 @@
 package cmd
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
-// TestExitCode_1309UsageErrors pins #1309 and #1331: each of these is a
-// mistake in the command line, found before any AWS call, and each exited 1 (a
-// runtime failure) instead of 2. Each case passes everything else its command
-// checks first, so it is the named mistake that is classified.
+// TestExitCode_1309UsageErrors pins #1309, #1331 and #1348: each of these is
+// a mistake in the command line, found before any AWS call, and each exited 1
+// (a runtime failure) instead of 2. Each case passes everything else its
+// command checks first, so it is the named mistake that is classified.
 func TestExitCode_1309UsageErrors(t *testing.T) {
 	t.Setenv("CARGOSHIP_BUDGET_STORE", filepath.Join(t.TempDir(), "budgets.json"))
 	// A region, so no bucket-region lookup, and an endpoint nothing listens on:
@@ -21,6 +22,9 @@ func TestExitCode_1309UsageErrors(t *testing.T) {
 	src := t.TempDir()
 	out := t.TempDir()
 	key := filepath.Join(src, "k.pem")
+	// A fleet config that parses but fails validation: no bucket, no watch paths.
+	badFleetConfig := filepath.Join(t.TempDir(), "fleet.yaml")
+	require.NoError(t, os.WriteFile(badFleetConfig, []byte("id: w1\n"), 0o600))
 
 	tests := []struct {
 		name string
@@ -80,6 +84,26 @@ func TestExitCode_1309UsageErrors(t *testing.T) {
 		{"ghostship scuttle, invalid writer id", []string{"ghostship", "scuttle", "bad/id"}},
 		{"ghostship scuttle, --purge-data without --yes", []string{"ghostship", "scuttle", "w1", "--purge-data", "s3://b/base"}},
 		{"ghostship scuttle, --purge-data without a base", []string{"ghostship", "scuttle", "w1", "--purge-data", "s3://b", "--yes"}},
+
+		// #1348
+		{"upload --auto-tier with --storage-class", []string{"upload", src, "s3://b/p", "--auto-tier", "--storage-class", "STANDARD"}},
+		{"upload --tier-max bogus", []string{"upload", src, "s3://b/p", "--tier-max", "BOGUS"}},
+		{"upload --tag without =", []string{"upload", src, "s3://b/p", "--project", "p1", "--tag", "nokey"}},
+		{"upload --tier-strategy bogus", []string{"upload", src, "s3://b/p", "--tier-strategy", "bogus"}},
+		{"upload --tier-strategy tier-aware without --auto-tier", []string{"upload", src, "s3://b/p", "--tier-strategy", "tier-aware"}},
+		{"upload --shard-strategy bogus", []string{"upload", src, "s3://b/p", "--shard-strategy", "bogus"}},
+		{"sync --shard-strategy bogus", []string{"sync", src, "s3://b/p", "--shard-strategy", "bogus"}},
+		{"ghostship run --shard-strategy bogus", []string{"ghostship", "run", src, "s3://b/p", "--writer-id", "w1", "--shard-strategy", "bogus"}},
+		{"ghostship run, invalid --config", []string{"ghostship", "run", "--config", badFleetConfig}},
+		{"cost exhaustion, --budget not above 0", []string{"cost", "exhaustion", "--budget", "-5"}},
+		{"cost benchmark-compare, invalid storage class", []string{"cost", "benchmark-compare", "--tool", "s5cmd", "--size-gb", "1", "--files", "10", "--storage-class", "BOGUS"}},
+		{"cost summary with neither --by-dvc-stage nor --git-commit", []string{"cost", "summary"}},
+		{"cost summary with --by-dvc-stage and --git-commit", []string{"cost", "summary", "--by-dvc-stage", "s", "--git-commit", "c"}},
+		{"cost estimate, invalid --size", []string{"cost", "estimate", "--size", "lots"}},
+		{"cost estimate, invalid --storage-class", []string{"cost", "estimate", "--size", "1GB", "--storage-class", "BOGUS"}},
+		{"cost forecast, unknown --model", []string{"cost", "forecast", "--model", "bogus"}},
+		{"cost forecast, --days out of range", []string{"cost", "forecast", "--days", "3"}},
+		{"cost burnrate, --days out of range", []string{"cost", "burnrate", "--days", "3"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -412,7 +412,7 @@ Examples:
 			budget, _ := cmd.Flags().GetFloat64("budget")
 			spent, _ := cmd.Flags().GetFloat64("spent")
 			if budget <= 0 {
-				return fmt.Errorf("--budget is required and must be > 0")
+				return fmt.Errorf("%w: --budget is required and must be > 0", ErrUsage) // #1348
 			}
 			return runExhaustion(cmd.Context(), resolveRegion(cmd.Context(), region), projectID, budget, spent, jsonOutput)
 		},
@@ -459,7 +459,7 @@ Examples:
 			// Parse storage class
 			storageClass, err := parseStorageClass(storageClassStr)
 			if err != nil {
-				return fmt.Errorf("invalid storage class: %w", err)
+				return fmt.Errorf("%w: invalid --storage-class: %w", ErrUsage, err) // #1348
 			}
 
 			return runBenchmarkCompare(cmd.Context(), resolveRegion(cmd.Context(), region), tool, sizeGB, fileCount,
@@ -497,10 +497,10 @@ Examples:
 			gitCommitFlag, _ := cmd.Flags().GetString("git-commit")
 
 			if dvcStageFlag == "" && gitCommitFlag == "" {
-				return fmt.Errorf("one of --by-dvc-stage or --git-commit is required")
+				return fmt.Errorf("%w: one of --by-dvc-stage or --git-commit is required", ErrUsage) // #1348
 			}
 			if dvcStageFlag != "" && gitCommitFlag != "" {
-				return fmt.Errorf("--by-dvc-stage and --git-commit are mutually exclusive")
+				return fmt.Errorf("%w: --by-dvc-stage and --git-commit are mutually exclusive", ErrUsage) // #1348
 			}
 
 			return runCostSummary(cmd.Context(), resolveRegion(cmd.Context(), region), dvcStageFlag, gitCommitFlag, jsonOutput)
@@ -546,14 +546,14 @@ func runCostEstimate(ctx context.Context, region, sizeStr, storageClassStr, oper
 	// Parse size
 	sizeBytes, err := parseSize(sizeStr)
 	if err != nil {
-		return fmt.Errorf("invalid size format: %w", err)
+		return fmt.Errorf("%w: invalid --size: %w", ErrUsage, err) // #1348
 	}
 	sizeGB := float64(sizeBytes) / (1024 * 1024 * 1024)
 
 	// Parse storage class
 	storageClass, err := parseStorageClass(storageClassStr)
 	if err != nil {
-		return fmt.Errorf("invalid storage class: %w", err)
+		return fmt.Errorf("%w: invalid --storage-class: %w", ErrUsage, err) // #1348
 	}
 
 	// Load AWS config
@@ -827,6 +827,8 @@ func parseStorageClass(class string) (cargoconfig.StorageClass, error) {
 		return cargoconfig.StorageClassIntelligentTiering, nil
 	case "GLACIER":
 		return cargoconfig.StorageClassGlacier, nil
+	case "GLACIER_IR": // #1348: a valid class (#995) that this refused
+		return cargoconfig.StorageClassGlacierIR, nil
 	case "DEEP_ARCHIVE":
 		return cargoconfig.StorageClassDeepArchive, nil
 	default:
@@ -1110,16 +1112,8 @@ func runProjectSummary(ctx context.Context, region, projectID, period string, js
 
 // runForecast generates cost forecasts using the forecast engine
 func runForecast(ctx context.Context, region, projectID, modelStr string, days int, jsonOutput bool) error {
-	// Load cost manager
-	costMgr, err := loadCostManagerWithRegion(ctx, region)
-	if err != nil {
-		return fmt.Errorf("failed to load cost manager: %w", err)
-	}
-
-	// Create forecast engine
-	engine := cost.NewForecastEngine(costMgr.GetReporter())
-
-	// Parse forecast model
+	// #1348: the flags are checked before the store is read, and a bad one is
+	// a usage error.
 	var model cost.ForecastModel
 	switch strings.ToLower(modelStr) {
 	case "linear":
@@ -1131,13 +1125,20 @@ func runForecast(ctx context.Context, region, projectID, modelStr string, days i
 	case "ensemble":
 		model = cost.ForecastModelEnsemble
 	default:
-		return fmt.Errorf("invalid forecast model: %s (choose: linear, exponential, moving_average, ensemble)", modelStr)
+		return fmt.Errorf("%w: invalid forecast --model %s (choose: linear, exponential, moving_average, ensemble)", ErrUsage, modelStr)
+	}
+	if days < 7 || days > 90 {
+		return fmt.Errorf("%w: --days must be between 7 and 90 (got %d)", ErrUsage, days)
 	}
 
-	// Validate days
-	if days < 7 || days > 90 {
-		return fmt.Errorf("days must be between 7 and 90 (got %d)", days)
+	// Load cost manager
+	costMgr, err := loadCostManagerWithRegion(ctx, region)
+	if err != nil {
+		return fmt.Errorf("failed to load cost manager: %w", err)
 	}
+
+	// Create forecast engine
+	engine := cost.NewForecastEngine(costMgr.GetReporter())
 
 	// Generate forecast
 	forecast, err := engine.GenerateForecast(projectID, model, days)
@@ -1209,6 +1210,11 @@ func runForecast(ctx context.Context, region, projectID, modelStr string, days i
 
 // runBurnrate analyzes burn rates with trend detection
 func runBurnrate(ctx context.Context, region, projectID string, days int, jsonOutput bool) error {
+	// #1348: checked before the store is read; a bad value is a usage error.
+	if days < 7 || days > 365 {
+		return fmt.Errorf("%w: --days must be between 7 and 365 (got %d)", ErrUsage, days)
+	}
+
 	// Load cost manager
 	costMgr, err := loadCostManagerWithRegion(ctx, region)
 	if err != nil {
@@ -1217,11 +1223,6 @@ func runBurnrate(ctx context.Context, region, projectID string, days int, jsonOu
 
 	// Create forecast engine
 	engine := cost.NewForecastEngine(costMgr.GetReporter())
-
-	// Validate days
-	if days < 7 || days > 365 {
-		return fmt.Errorf("days must be between 7 and 365 (got %d)", days)
-	}
 
 	// Analyze burn rate
 	analysis, err := engine.AnalyzeBurnRate(projectID, days)
