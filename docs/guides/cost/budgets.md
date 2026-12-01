@@ -2,9 +2,11 @@
 
 Budgets turn cost tracking into cost *control*. CargoShip enforces two
 independent limits per project — a **cost budget** in USD and a **volume quota**
-in GB — and refuses an `upload`, `sync`, `resume` or `ghostship run` cycle before
-it starts if it would exceed either one. No data is transferred and no charges are
-incurred for a refused run. `create upload` and `migrate` don't check budgets.
+in GB — and refuses an `upload`, `create upload`, `migrate`, `sync`, `resume` or
+`ghostship run` cycle before it writes anything if it would exceed either one.
+Nothing is uploaded and no storage charges are incurred for a refused run.
+(`migrate` checks once it has downloaded and extracted the archive, the first
+point at which it knows the size it would store.)
 
 "Spend" here is CargoShip's own **estimate**, at list prices, recorded when an
 upload or sync completes. It isn't your AWS bill: retrieval, data transfer out,
@@ -206,8 +208,8 @@ error, cargoship stops using it. `budget`, `cost` and `alerts` commands fail wit
 an error that names the file, and no cargoship command overwrites it. Repair the
 JSON, or move the file aside to start over with no budgets.
 
-`upload`, `sync`, `resume` and `ghostship run` check budgets before they write
-anything, so a store they can't load stops them too. That covers a store that
+`upload`, `create upload`, `migrate`, `sync`, `resume` and `ghostship run` check
+budgets before they write anything, so a store they can't load stops them too. That covers a store that
 can't be parsed, one they can't read, and an S3 store they can't reach with no
 local copy cached. They refuse to start rather than treat it as "no budgets".
 Fix the store, or pass `--ignore-budget` to go ahead without the budget check.
@@ -218,12 +220,14 @@ What each one checks, and records once it has stored its data:
 | Command | Checked against | Size checked | Recorded |
 |---|---|---|---|
 | `upload --project P` | `P`, then the global ceiling | the source | with `--project`, or whenever a budget store exists |
+| `create upload --project P` | `P`, then the global ceiling | all the `SOURCE_DIR`s together, before the first | each directory's upload, under the same rule as `upload` |
+| `migrate --project P` | `P`, then the global ceiling | the files extracted from the archive | under the same rule as `upload` |
 | `sync --project P` | `P`, then the global ceiling | the new and changed files | with `--project`, or whenever a budget store exists |
 | `resume ID` | the upload's own `--project`, then the global ceiling | what is left to upload | the whole upload, under the same rule as `sync` |
 | `ghostship run` | the writer id, then the global ceiling | each cycle's changes | each cycle, when a budget store exists, so a per-writer quota fills |
 
-Without `--project`, only the global ceiling applies. `create upload` and
-`migrate` neither check nor record budgets.
+Without `--project`, only the global ceiling applies. Each of these takes
+`--ignore-budget` to skip the check.
 
 ## Common patterns
 
@@ -283,8 +287,8 @@ Every checked run goes through this sequence before transferring data:
 
 When the run completes, its estimated cost and size are recorded in the budget
 store; nothing is reconciled with your AWS bill afterwards. Only recorded runs
-count, as the table above says; `create upload`, `migrate` and other tools are
-never recorded. Programmatic access to
+count, as the table above says; other tools are never recorded. Programmatic
+access to
 the same checks (`CheckProjectBudget`, `CheckProjectVolumeQuota`,
 `SetProjectBudget`, `GetProjectBudgetStatus`) lives in the
 `github.com/scttfrdmn/cargoship/pkg/aws/cost` package.

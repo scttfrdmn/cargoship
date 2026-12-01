@@ -52,11 +52,13 @@ cargoship create upload SOURCE_DIR... [flags]
       --http2                        Enable HTTP/2 (default true)
       --http2-max-streams int        Max concurrent HTTP/2 streams per connection (default 250)
       --idle-conn-timeout duration   Idle connection timeout (default 5m0s)
+      --ignore-budget                Skip the pre-upload budget/volume cap check, including the refusal when the budget store can't be loaded (#1249, #1078)
       --max-idle-conns int           Max idle connections per host (default 100)
       --network-profile string       Network tuning profile: default, aggressive, conservative (default "default")
       --no-cleanup                   Disable automatic cleanup on failure (for debugging)
       --prefix string                S3 key prefix (optional)
       --progress-format string       Progress output format: tui, json, text (default "tui")
+      --project string               Project ID the upload's volume and cost count against ('cargoship budget set <project>'); empty = the global ceiling only
       --quiet                        Disable progress display
       --region string                AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
       --resume                       Resume a previous incomplete upload

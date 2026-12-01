@@ -7,7 +7,8 @@ email (SMTP), Slack, custom webhooks, and AWS CloudWatch. Alerts are delivered
 independently — one channel failing doesn't block the others.
 
 Alerts aren't sent by a background service. Budget alerts are checked by the
-process that records spend, right after an `upload`, `sync`, `resume` or
+process that records spend, right after an `upload`, `create upload`, `migrate`,
+`sync`, `resume` or
 `ghostship run` cycle completes; stale-writer alerts come from
 `cargoship fleet monitor`. Nothing is sent between those runs.
 
@@ -22,7 +23,8 @@ immediately**; `alerts disable` turns it off again. Test a channel
 ::: danger Secrets aren't saved: set them in the environment
 `--smtp-password` and `--webhook-url` are used only by the command you type them
 into; they are never written to disk. Every process that sends alerts (the
-`upload`, `sync` and `ghostship run` processes, and `fleet monitor`) must find them
+`upload`, `create upload`, `migrate`, `sync`, `resume` and `ghostship run`
+processes, and `fleet monitor`) must find them
 in its environment instead:
 
 | Variable | Channel |
