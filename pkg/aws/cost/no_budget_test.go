@@ -84,7 +84,7 @@ func TestNoBudgetConfigured_NoAlertAttempt(t *testing.T) {
 	require.NoError(t, err)
 	m.reporter.RecordCost(CostRecord{Operation: "upload", Service: "s3", Cost: 5000, ProjectID: "other"})
 
-	require.NoError(t, m.RecordCompletedUpload(context.Background(), "f", 1024*1024*1024, config.StorageClassStandard, "us-east-1", "job", "", nil))
+	require.NoError(t, m.RecordCompletedUpload(context.Background(), "f", 1024*1024*1024, 0, config.StorageClassStandard, "us-east-1", "job", "", nil))
 	assert.NotContains(t, logs.String(), "Budget alert triggered")
 	assert.NotContains(t, logs.String(), "Failed to check budget alerts")
 }

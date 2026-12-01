@@ -128,7 +128,7 @@ func handleEstimate(ctx context.Context, costManager *cost.Manager, logger *slog
 	}
 
 	// Get cost estimate
-	estimate, err := costManager.EstimateOperationCost(ctx, *operation, sizeGB, storageClassEnum, *region)
+	estimate, err := costManager.EstimateOperationCost(ctx, *operation, sizeGB, 0, storageClassEnum, *region)
 	if err != nil {
 		return fmt.Errorf("failed to estimate cost: %w", err)
 	}

@@ -25,6 +25,8 @@ type configPuller struct {
 	pub           ed25519.PublicKey
 	store         *fleet.BaselineStore
 	defaults      runDefaults
+	// strict refuses a config with unknown keys instead of warning (#1306).
+	strict bool
 }
 
 // adoptedConfig is a config the writer runs: signature verified, valid, and
@@ -81,9 +83,20 @@ func (p *configPuller) pull(ctx context.Context, prev *adoptedConfig) (*adoptedC
 
 // plan parses and validates verified config bytes and builds the run plan.
 func (p *configPuller) plan(raw []byte, sig fleet.ConfigSignature) (*adoptedConfig, error) {
-	cfg, err := unmarshalGhostshipConfig(raw)
+	cfg, unknown, err := unmarshalGhostshipConfig(raw)
 	if err != nil {
 		return nil, err
+	}
+	// #1306: sign-config now refuses unknown keys, but a config signed before
+	// it did can still carry one. It verifies, so it runs, with a warning per
+	// key; --strict refuses it.
+	what := fmt.Sprintf("the config from s3://%s/%s", p.bucket, fleet.ConfigKey(p.controlPrefix))
+	if len(unknown) > 0 && p.strict {
+		return nil, unknownKeysRefusal(what, unknown)
+	}
+	var keyWarnings []string
+	for _, k := range unknown {
+		keyWarnings = append(keyWarnings, fmt.Sprintf("%s: %s (re-sign it without the key: sign-config now refuses unknown keys)", what, k))
 	}
 	var problems []string
 	for _, is := range launch.ValidateConfig(cfg) {
@@ -101,6 +114,7 @@ func (p *configPuller) plan(raw []byte, sig fleet.ConfigSignature) (*adoptedConf
 	if err != nil {
 		return nil, err
 	}
+	warnings = append(keyWarnings, warnings...)
 	return &adoptedConfig{cfg: cfg, raw: raw, signature: sig, sources: sources, warnings: warnings}, nil
 }
 

@@ -34,8 +34,8 @@ func TestManager_InterleavedSavesKeepBothWriters(t *testing.T) {
 
 	require.NoError(t, mgrA.SetProjectBudget("proj-a", 100, 0, 0.8, 0.75))
 	require.NoError(t, mgrB.SetProjectBudget("proj-b", 200, 0, 0.8, 0.75))
-	require.NoError(t, mgrA.RecordCompletedUpload(ctx, "fa", gib, config.StorageClassStandard, "us-east-1", "job-a", "proj-a", nil))
-	require.NoError(t, mgrB.RecordCompletedUpload(ctx, "fb", gib, config.StorageClassStandard, "us-east-1", "job-b", "proj-b", nil))
+	require.NoError(t, mgrA.RecordCompletedUpload(ctx, "fa", gib, 0, config.StorageClassStandard, "us-east-1", "job-a", "proj-a", nil))
+	require.NoError(t, mgrB.RecordCompletedUpload(ctx, "fb", gib, 0, config.StorageClassStandard, "us-east-1", "job-b", "proj-b", nil))
 	require.NoError(t, mgrB.SetGlobalBudget(5000, 0, 0.8, 0.75))
 	require.NoError(t, mgrA.SetProjectBudget("proj-a", 150, 0, 0.8, 0.75)) // A saves last, after B's global budget
 
@@ -63,7 +63,7 @@ func TestManager_StaleWriterDoesNotRevertBudget(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, mgrA.SetProjectBudget("proj-a", 300, 0, 0.8, 0.75))
-	require.NoError(t, mgrB.RecordCompletedUpload(ctx, "fb", gib, config.StorageClassStandard, "us-east-1", "job-b", "proj-b", nil))
+	require.NoError(t, mgrB.RecordCompletedUpload(ctx, "fb", gib, 0, config.StorageClassStandard, "us-east-1", "job-b", "proj-b", nil))
 
 	got, _, err := localStore{}.Load()
 	require.NoError(t, err)
@@ -110,8 +110,8 @@ func TestManager_InterleavedSavesKeepBothWriters_S3(t *testing.T) {
 
 	require.NoError(t, mgrA.SetProjectBudget("proj-a", 100, 0, 0.8, 0.75))
 	require.NoError(t, mgrB.SetProjectBudget("proj-b", 200, 0, 0.8, 0.75))
-	require.NoError(t, mgrA.RecordCompletedUpload(ctx, "fa", gib, config.StorageClassStandard, "us-east-1", "job-a", "proj-a", nil))
-	require.NoError(t, mgrB.RecordCompletedUpload(ctx, "fb", gib, config.StorageClassStandard, "us-east-1", "job-b", "proj-b", nil))
+	require.NoError(t, mgrA.RecordCompletedUpload(ctx, "fa", gib, 0, config.StorageClassStandard, "us-east-1", "job-a", "proj-a", nil))
+	require.NoError(t, mgrB.RecordCompletedUpload(ctx, "fb", gib, 0, config.StorageClassStandard, "us-east-1", "job-b", "proj-b", nil))
 	require.NoError(t, mgrA.SetProjectBudget("proj-a", 150, 0, 0.8, 0.75))
 
 	got, _, err := newTestS3Store(f).Load()
@@ -459,7 +459,7 @@ func TestManager_ConcurrentGoroutineWriters(t *testing.T) {
 			defer wg.Done()
 			id := fmt.Sprintf("proj-%d", i)
 			errs <- m.SetProjectBudget(id, float64(i+1), 0, 0.8, 0.75)
-			errs <- m.RecordCompletedUpload(ctx, id, gib, config.StorageClassStandard, "us-east-1", "job-"+id, id, nil)
+			errs <- m.RecordCompletedUpload(ctx, id, gib, 0, config.StorageClassStandard, "us-east-1", "job-"+id, id, nil)
 		}(i, m)
 	}
 	wg.Wait()

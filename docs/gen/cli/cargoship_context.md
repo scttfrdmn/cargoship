@@ -4,11 +4,14 @@ Manage CargoShip execution context
 
 ### Synopsis
 
-Manage CargoShip execution context to control which commands are available.
+Manage CargoShip execution context, the operational mode the CLI runs in.
 
 Context determines the operational mode:
 - local: Local filesystem operations and archive creation
 - repl:  Interactive shell mode with command discovery
+
+A context never hides commands: help and shell completion list every command
+in every context.
 
 The current context is cached in ~/.cargoship-context and persists between sessions.
 

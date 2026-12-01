@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -20,6 +21,7 @@ func NewListCmd() *cobra.Command {
 		pattern  string
 		verbose  bool
 		region   string
+		asJSON   bool
 	)
 
 	cmd := &cobra.Command{
@@ -46,6 +48,16 @@ Examples:
 
   # Verbose output with chunk and shard information
   cargoship list s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4 --verbose
+
+  # One JSON document on stdout, for scripts
+  cargoship list s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4 --json
+
+JSON output (--json):
+  stdout is one JSON object; the progress line goes to stderr. Fields:
+  upload_id, bucket, prefix, created_at, completed_at (once complete),
+  total_files, total_bytes, compressed_bytes, chunks and shards (the whole
+  upload), pattern (with --pattern), and files: the listed files, each with
+  path, size, mod_time, chunk_id, shard_id and s3_key.
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
@@ -66,8 +78,13 @@ Examples:
 			// Create KMS client for encrypted manifest support (Issue #163)
 			kmsClient := newKMSClient(cfg, s3Client, bucket)
 
-			// Download manifest from S3 (supports both encrypted and regular manifests)
-			fmt.Printf("Downloading manifest: s3://%s/%s/uploads/%s/\n", bucket, prefix, uploadID)
+			// Download manifest from S3 (supports both encrypted and regular manifests).
+			// With --json, stdout carries only the result document.
+			progress := cmd.OutOrStdout()
+			if asJSON {
+				progress = cmd.ErrOrStderr()
+			}
+			_, _ = fmt.Fprintf(progress, "Downloading manifest: s3://%s/%s/uploads/%s/\n", bucket, prefix, uploadID)
 
 			m, err := manifest.DownloadFromS3WithDecryption(ctx, s3Client, kmsClient, bucket, prefix, uploadID)
 			if err != nil {
@@ -84,6 +101,10 @@ Examples:
 			var totalCompressedSize int64
 			for _, shard := range m.Shards {
 				totalCompressedSize += shard.CompressedSize
+			}
+
+			if asJSON {
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(newListResult(m, bucket, prefix, pattern, totalCompressedSize, files))
 			}
 
 			// Display results
@@ -135,8 +156,56 @@ Examples:
 	cmd.Flags().StringVar(&pattern, "pattern", "", "Filter files by glob pattern (e.g., '*.log')")
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "Show verbose output with full file details")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
+	cmd.Flags().BoolVar(&asJSON, "json", false, "Output as JSON")
 
 	return cmd
+}
+
+// listResult is the document `list --json` prints (#1300).
+type listResult struct {
+	UploadID    string     `json:"upload_id"`
+	Bucket      string     `json:"bucket"`
+	Prefix      string     `json:"prefix"`
+	CreatedAt   time.Time  `json:"created_at"`
+	CompletedAt *time.Time `json:"completed_at,omitempty"`
+	// TotalFiles through Shards describe the whole upload, whatever --pattern
+	// matched.
+	TotalFiles      int64          `json:"total_files"`
+	TotalBytes      int64          `json:"total_bytes"`
+	CompressedBytes int64          `json:"compressed_bytes"`
+	Chunks          int            `json:"chunks"`
+	Shards          int            `json:"shards"`
+	Pattern         string         `json:"pattern,omitempty"`
+	Files           []listFileJSON `json:"files"`
+}
+
+// listFileJSON is one listed file.
+type listFileJSON struct {
+	Path    string    `json:"path"`
+	Size    int64     `json:"size"`
+	ModTime time.Time `json:"mod_time"`
+	ChunkID int       `json:"chunk_id"`
+	ShardID int       `json:"shard_id"`
+	S3Key   string    `json:"s3_key"`
+}
+
+// newListResult builds the --json document for m's listed files.
+func newListResult(m *manifest.Manifest, bucket, prefix, pattern string, compressed int64, files []manifest.FileEntry) listResult {
+	r := listResult{
+		UploadID: m.UploadID, Bucket: bucket, Prefix: prefix, CreatedAt: m.CreatedAt,
+		TotalFiles: m.TotalFiles, TotalBytes: m.TotalBytes, CompressedBytes: compressed,
+		Chunks: m.TotalChunks, Shards: m.ShardCount, Pattern: pattern,
+		Files: make([]listFileJSON, 0, len(files)),
+	}
+	if !m.CompletedAt.IsZero() {
+		done := m.CompletedAt
+		r.CompletedAt = &done
+	}
+	for _, f := range files {
+		r.Files = append(r.Files, listFileJSON{Path: f.Path, Size: f.Size, ModTime: f.ModTime,
+			ChunkID: f.ChunkID, ShardID: f.ShardID, S3Key: f.S3Key})
+	}
+	return r
 }
 
 // truncate truncates a string to maxLen characters, adding "..." if truncated

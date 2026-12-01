@@ -182,6 +182,34 @@ jobs:
       - name: Run tests with race detector
         run: go test ./... -short -race -timeout=15m
 
+  integration-race:
+    name: Integration with Race Detector (emulator)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Download dependencies
+        run: go mod download
+
+      # #1299: the race job above has no integration tag and the integration job
+      # has no -race, so the emulator suites, the only tests that push concurrent
+      # multipart uploads through the BBR pacer, never ran under the detector,
+      # and a prober race sat on main. Scoped to the upload path to stay short
+      # (about 2 minutes of tests locally). cmd/cargoship/cmd is the package
+      # whose upload tests caught #1299; pkg/aws/s3 and pkg/pipeline alone did
+      # not.
+      - name: Run upload-path integration tests with race detector
+        run: go test -tags integration -short -race -timeout 15m ./pkg/aws/s3/ ./pkg/pipeline/ ./cmd/cargoship/cmd/
+
   fuzz:
     name: Fuzz (short burst)
     runs-on: ubuntu-latest

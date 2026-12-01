@@ -17,9 +17,16 @@ bucket-level. The lifecycle check passes only for an enabled AbortIncompleteMult
 rule that covers the agents' &lt;base&gt;/writers/ prefix, with no tag or size filter; a rule
 scoped to other objects doesn't clean up the writers' uploads.
 
+Exit codes, for cron and CI: 0 when no finding is CRITICAL, 1 when one is (or the
+audit can't run at all), 2 for a usage error. WARN and UNKNOWN (a check that couldn't
+complete, e.g. access denied) exit 0 unless --fail-on lowers the bar: --fail-on unknown
+also fails on UNKNOWN, and --fail-on warn on any finding that isn't OK. The report is
+printed, or written to stdout with --json, whatever the exit code.
+
 Examples:
   cargoship fleet lock-status s3://backups/nas
   cargoship fleet lock-status s3://backups/nas --json
+  cargoship fleet lock-status s3://backups/nas --fail-on warn   # CI: fail on anything not OK
 
 ```
 cargoship fleet lock-status S3_URL [flags]
@@ -28,6 +35,7 @@ cargoship fleet lock-status S3_URL [flags]
 ### Options
 
 ```
+      --fail-on string   Lowest severity that exits 1: critical, unknown (a check that couldn't complete) or warn (default "critical")
   -h, --help             help for lock-status
       --json             Emit the posture report as JSON
       --profile string   AWS profile for the S3 target

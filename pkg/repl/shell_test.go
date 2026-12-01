@@ -1,6 +1,7 @@
 package repl
 
 import (
+	"io"
 	"log/slog"
 	"os"
 	"testing"
@@ -140,31 +141,6 @@ func TestFindCommand(t *testing.T) {
 	assert.Nil(t, notFound)
 }
 
-func TestGetAvailableCommands(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelError}))
-	rootCmd := &cobra.Command{Use: "test"}
-	shell := NewShell(rootCmd, logger)
-
-	tests := []struct {
-		context   context.ExecutionContext
-		hasCreate bool
-		hasConfig bool
-	}{
-		{context.ContextLocal, true, true},
-		{context.ContextREPL, true, true},
-	}
-
-	for _, tt := range tests {
-		t.Run(string(tt.context), func(t *testing.T) {
-			commands := shell.getAvailableCommands(tt.context)
-
-			assert.Equal(t, tt.hasCreate, commands["create"])
-			assert.Equal(t, tt.hasConfig, commands["config"])
-			assert.False(t, commands["controller"], "the controller command was removed in v0.20.0 (#340)")
-		})
-	}
-}
-
 func TestStop(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelError}))
 	rootCmd := &cobra.Command{Use: "test"}
@@ -208,4 +184,49 @@ func TestDisplayHelpers(t *testing.T) {
 		shell.handleContextCommand([]string{"ls"})
 		shell.handleContextCommand([]string{"unknown"})
 	})
+}
+
+// captureStdout runs fn and returns what it printed to os.Stdout.
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	prev := os.Stdout
+	os.Stdout = w
+	defer func() { os.Stdout = prev }()
+	done := make(chan string)
+	go func() {
+		b, _ := io.ReadAll(r)
+		done <- string(b)
+	}()
+	fn()
+	require.NoError(t, w.Close())
+	return <-done
+}
+
+// TestShowHelp_ListsEveryVisibleCommand pins #1298 for the REPL: its `help`
+// kept a stale allow-list of ten commands, so upload, sync, restore and the
+// rest never appeared in either context. Help lists every command that is
+// not Hidden on its own.
+func TestShowHelp_ListsEveryVisibleCommand(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	rootCmd := &cobra.Command{Use: "cargoship"}
+	visible := []string{"create", "upload", "sync", "restore", "info", "verify"}
+	for _, name := range visible {
+		rootCmd.AddCommand(&cobra.Command{Use: name, Short: name + " short", Run: func(*cobra.Command, []string) {}})
+	}
+	rootCmd.AddCommand(&cobra.Command{Use: "mddocs", Short: "mddocs short", Hidden: true, Run: func(*cobra.Command, []string) {}})
+	shell := NewShell(rootCmd, logger)
+	t.Cleanup(func() { _ = shell.contextManager.Reset() })
+
+	for _, ctx := range context.GetAvailableContexts() {
+		t.Run(string(ctx), func(t *testing.T) {
+			require.NoError(t, shell.contextManager.SwitchTo(ctx))
+			out := captureStdout(t, shell.showHelp)
+			for _, name := range visible {
+				assert.Contains(t, out, "  "+name+" ", "%s missing from REPL help in the %s context", name, ctx)
+			}
+			assert.NotContains(t, out, "mddocs", "a Hidden command must stay out of REPL help")
+		})
+	}
 }

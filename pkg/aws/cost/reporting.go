@@ -212,12 +212,13 @@ func (cr *CostReporter) SnapshotRecords() []CostRecord {
 	return out
 }
 
-// RecordArchivalCost records cost for an archival operation
-func (cr *CostReporter) RecordArchivalCost(ctx context.Context, fileName string, sizeBytes int64, storageClass config.StorageClass, region string, jobID string, projectID string, tags map[string]string) error {
+// RecordArchivalCost records cost for an archival operation that stored
+// sizeBytes as objects data objects (0 = not known; see EstimateArchivalCost).
+func (cr *CostReporter) RecordArchivalCost(ctx context.Context, fileName string, sizeBytes, objects int64, storageClass config.StorageClass, region string, jobID string, projectID string, tags map[string]string) error {
 	sizeGB := float64(sizeBytes) / (1024 * 1024 * 1024)
 
 	// Get cost estimate
-	estimate, err := cr.pricingMgr.EstimateArchivalCost(ctx, sizeGB, storageClass, region)
+	estimate, err := cr.pricingMgr.EstimateArchivalCost(ctx, sizeGB, objects, storageClass, region)
 	if err != nil {
 		return fmt.Errorf("failed to estimate archival cost: %w", err)
 	}

@@ -8,6 +8,7 @@ import (
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
 // loadBudgetGate loads the cost manager the pre-write budget gate enforces
@@ -23,7 +24,7 @@ func loadBudgetGate(ctx context.Context, warn io.Writer, action string) (*cost.M
 	if err == nil {
 		return mgr, nil
 	}
-	if errors.Is(err, cost.ErrBudgetStoreCorrupt) || cost.StoreExists(budgetStoreSpec(cargoconfig.DefaultAWSConfig())) {
+	if errors.Is(err, cost.ErrBudgetStoreCorrupt) || cost.StoreExists(budgetStoreSpec("", cargoconfig.DefaultAWSConfig())) {
 		return nil, fmt.Errorf("refusing to %s: budgets can't be enforced because the budget store could not be loaded: %w "+
 			"(repair the store, or pass --ignore-budget to %s without the budget check)", action, err, action)
 	}
@@ -41,17 +42,49 @@ func loadBudgetGate(ctx context.Context, warn io.Writer, action string) (*cost.M
 // enforced exactly; the $ budget is best-effort — if the cost estimate fails (e.g. a
 // pricing lookup is unavailable) it fails OPEN rather than blocking a backup, since
 // volume is the exact gate.
-func enforceBudgetCaps(ctx context.Context, mgr *cost.Manager, projectID string, sizeGB float64, sc cargoconfig.StorageClass, region string) error {
+//
+// loads are the uploads the operation makes, usually one. Each is priced on its
+// own, so one upload's large chunks can't average away another's per-object
+// minimums.
+func enforceBudgetCaps(ctx context.Context, mgr *cost.Manager, projectID string, sc cargoconfig.StorageClass, region string, loads ...budgetLoad) error {
 	if mgr == nil {
 		return nil
+	}
+	var sizeGB float64
+	for _, l := range loads {
+		sizeGB += l.sizeGB
 	}
 	if err := mgr.CheckProjectVolumeQuota(projectID, sizeGB); err != nil {
 		return err
 	}
-	if est, err := mgr.EstimateOperationCost(ctx, "upload", sizeGB, sc, region); err == nil && est != nil {
-		if berr := mgr.CheckProjectBudget(projectID, est.TotalCost); berr != nil {
-			return berr
+	var estimated float64
+	for _, l := range loads {
+		est, err := mgr.EstimateOperationCost(ctx, "upload", l.sizeGB, l.objects, sc, region)
+		if err != nil || est == nil {
+			return nil // fail open: see above
 		}
+		estimated += est.TotalCost
 	}
-	return nil
+	return mgr.CheckProjectBudget(projectID, estimated)
+}
+
+// budgetLoad is one upload the pre-write gate prices: its size, and the data
+// objects it stores, 0 when that isn't known (the estimate then assumes about
+// 100 MB per object). A direct-mode upload stores one object per file, so many
+// small files are many objects, each billed at least its class's minimum size
+// and each a PUT (#1294).
+type budgetLoad struct {
+	sizeGB  float64
+	objects int64
+}
+
+// gateObjects is the object count the gate prices an upload of rootPath with
+// cfg at (#1294): files, the number of files it stores, when the pipeline will
+// store each as its own object (direct mode), else 0, the 100 MB-per-object
+// estimate for chunks. It asks the pipeline's own choice, which walks rootPath.
+func gateObjects(ctx context.Context, cfg *pipeline.PipelineConfig, rootPath string, files int) int64 {
+	if direct, err := pipeline.PlanDirectUpload(ctx, cfg, rootPath); err == nil && direct {
+		return int64(files)
+	}
+	return 0
 }

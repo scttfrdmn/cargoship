@@ -157,7 +157,7 @@ func TestVolumeOnlyBudget_StatusIsUnlimitedAndMarshals(t *testing.T) {
 
 	for _, withSpend := range []bool{false, true} {
 		if withSpend {
-			require.NoError(t, m.RecordCompletedUpload(ctx, "f", 1024*1024*1024, config.StorageClassStandard, "us-east-1", "job", "p", nil))
+			require.NoError(t, m.RecordCompletedUpload(ctx, "f", 1024*1024*1024, 0, config.StorageClassStandard, "us-east-1", "job", "p", nil))
 		}
 		st, err := m.GetProjectBudgetStatus("p")
 		require.NoError(t, err)

@@ -164,7 +164,8 @@ Validate before you sign (no AWS calls):
 cargoship ghostship validate-config ./lab-nas-1/config.yaml
 ```
 
-Sign it (this refuses to sign a config with validation errors):
+Sign it (this refuses to sign a config with validation errors, or with a key the agent
+would ignore, such as a misspelled `exclude_patterns`):
 
 ```bash
 cargoship ghostship sign-config ./lab-nas-1/config.yaml \
@@ -269,7 +270,8 @@ cargoship fleet lock-status s3://backups
 ```
 
 It reports versioning, Object Lock (mode + retention), and the abort-incomplete-MPU
-lifecycle rule, with remediation for anything missing. The lifecycle rule counts only if
+lifecycle rule, with remediation for anything missing, and exits `1` on any `CRITICAL`
+finding, so you can schedule it as a check. The lifecycle rule counts only if
 it covers the agents' `writers/` prefix with no tag or size filter; the
 `bucket-lifecycle.json` you applied in step 6 covers the whole bucket. See the retention
 and immutability section of [Fleet mode](/enterprise/ghost-ship).

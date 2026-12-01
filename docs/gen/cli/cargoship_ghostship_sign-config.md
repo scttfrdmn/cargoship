@@ -6,7 +6,9 @@ Sign a ghostship config with an ed25519 private key (#614)
 
 Produce a detached signature over a ghostship config so agents can verify it
 came from the operator. The config is validated first — a config with validation
-errors is refused, so you never sign a broken config.
+errors is refused, so you never sign a broken config. So is a config with an
+unknown key (each is named with its path and line), since the agent would ignore
+it: a misspelled exclude_patterns would exclude nothing.
 
 The signature is bound to one writer and the control prefix it pulls from
 (BASE/fleet/&lt;id&gt;/ in --config-url), so the config verifies only there (#1027): a
