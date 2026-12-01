@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.47.0] - 2026-12-02
+## [0.47.0] - 2026-12-01
 
 The fourth milestone of the audit-2 remediation (#968): the docs overhaul (#969), and the defects
 that checking every page against the CLI turned up. Many have the recurring shape: a flag, config
@@ -232,6 +232,9 @@ per-file `mode`, which earlier releases ignore.
 - **`cost pricing` reported `aws_pricing_api`** after every lookup had fallen back to the table
   (#1300, #1312).
 - **`cost estimate --storage-class GLACIER_IR` was refused** (#1348, #1366).
+- **`cost burnrate`, `cost forecast --model linear` and `cost exhaustion` failed with `--json`** on a
+  short history (`json: unsupported value: NaN`) (#1364, #1368). One or two days now give a zero
+  trend, `insufficient_data` and `null` confidence intervals.
 
 ### Fixed: verify, restore and output
 - **Plain `verify` warned falsely on every chunked upload** (#1329, #1333): "No chunk checksums
