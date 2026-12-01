@@ -19,6 +19,7 @@ import (
 //	  - path: data.csv
 //	    md5:  a304afb96060aad90176268345e10355
 //	    size: 1024000
+//	    hash: md5
 //	    meta:
 //	      cloud_bucket: mybucket
 //	      cloud_key: uploads/20251206-abc/shard-0/chunk-0.tar.zst
@@ -38,11 +39,21 @@ type DVCOutput struct {
 	// Size is the uncompressed file size in bytes.
 	Size int64 `yaml:"size,omitempty"`
 
+	// Hash names the scheme MD5 was taken with. CargoShip writes "md5", the MD5
+	// of the raw bytes, which is what DVC 3 computes. DVC 3 reads an out without
+	// it as a DVC 2 entry ("md5-dos2unix", taken after converting a text file's
+	// CRLF line endings to LF), so a CRLF text file looked modified (#1189).
+	Hash string `yaml:"hash,omitempty"`
+
 	// Meta carries CargoShip-specific cloud location metadata.
 	// DVC ignores unknown meta fields but passes them through, so they
 	// survive round-trips through dvc status / dvc push / dvc pull.
 	Meta *DVCMeta `yaml:"meta,omitempty"`
 }
+
+// DVCHashMD5 is the DVC 3 hash scheme of an MD5 over a file's raw bytes, the
+// value of a .dvc out's `hash` field.
+const DVCHashMD5 = "md5"
 
 // DVCMeta holds CargoShip cloud-storage provenance embedded in a .dvc file.
 type DVCMeta struct {
@@ -196,6 +207,7 @@ func writeDVCFile(root *os.Root, rel string, entry FileEntry, uploadID, bucket s
 		Path: path.Base(rel),
 		MD5:  entry.ContentHash,
 		Size: entry.Size,
+		Hash: DVCHashMD5,
 	}
 
 	// Attach cloud provenance when we have enough information.
