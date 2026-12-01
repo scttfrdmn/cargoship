@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -103,15 +104,21 @@ func runBalance(cmd *cobra.Command, args []string) error {
 	s3Client := newS3Client(awsCfg)
 	kmsClient := newKMSClient(awsCfg, s3Client, bucket)
 
+	// #894: with --format json, stdout is the JSON report alone.
+	var progress io.Writer = os.Stdout
+	if balanceFormat == "json" {
+		progress = os.Stderr
+	}
+
 	// Download manifest (decryption-aware: handles --encrypt-manifest uploads, #479)
-	fmt.Printf("📥 Downloading manifest from s3://%s/%s/uploads/%s/\n", bucket, prefix, uploadID)
+	_, _ = fmt.Fprintf(progress, "📥 Downloading manifest from s3://%s/%s/uploads/%s/\n", bucket, prefix, uploadID)
 
 	m, err := manifest.DownloadFromS3WithDecryption(ctx, s3Client, kmsClient, bucket, prefix, uploadID)
 	if err != nil {
 		return fmt.Errorf("failed to download manifest: %w", err)
 	}
 
-	fmt.Printf("✓ Manifest loaded: %d files across %d shards\n\n", m.TotalFiles, m.ShardCount)
+	_, _ = fmt.Fprintf(progress, "✓ Manifest loaded: %d files across %d shards\n\n", m.TotalFiles, m.ShardCount)
 
 	if balanceExecute {
 		if err := refuseRelocatedRebalance(m, bucket, prefix); err != nil {

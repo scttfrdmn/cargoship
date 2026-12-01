@@ -47,6 +47,22 @@ Examples:
   # Quiet mode (no progress display)
   cargoship upload /data s3://my-bucket/dataset --quiet
 
+  # Machine-readable result: one JSON object on stdout, progress on stderr
+  cargoship upload /data s3://my-bucket/dataset --json | jq -r .upload_id
+
+JSON output (--json):
+  stdout is one JSON object, printed when the run ends; everything else goes
+  to stderr. Fields: upload_id, bucket, prefix (with any writers/&lt;id&gt;/),
+  manifest_key, files, bytes and chunks (what this upload's manifest records:
+  the changed files only, for an incremental run), direct, storage_class
+  (empty with auto_tier), skipped {symlinks, special}, and previous_upload_id
+  for an incremental run. sync adds dataset_id and version, and deleted with
+  --track-deletes. When there is nothing to upload, upload_id is empty and
+  unchanged is true. A sync --dry-run sets dry_run, with files and bytes the
+  changes it would upload. On failure the object is {"error", "exit_code",
+  "upload_id" once the run has one}, and the exit code is the same as without
+  --json.
+
 
 ```
 cargoship upload SOURCE_DIR DESTINATION [flags]
@@ -76,6 +92,7 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
   -h, --help                             help for upload
       --ignore-budget                    Skip the pre-upload budget/volume cap check, including the refusal when the budget store can't be loaded (#629, #1078)
       --incremental                      Enable incremental sync: only upload new or changed files
+      --json                             Print one JSON result object on stdout when the run ends (progress and logs go to stderr)
       --kms-key-id string                AWS KMS key ID or ARN for encryption (data chunks encrypted with SSE-KMS)
       --no-file-checksums                Disable per-file content checksums (faster uploads, but 'verify --deep' can't confirm per-file integrity)
       --optimization                     Pace each chunk upload with a BBR-fed congestion pacer that backs off on S3 503 SlowDown (--congestion-control picks the algorithm) (default true)

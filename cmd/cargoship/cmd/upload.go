@@ -86,6 +86,10 @@ func NewUploadCmd() *cobra.Command {
 
 		// v0.13.0: DVC stage auto-discovery
 		dvcAuto bool
+
+		// #1279: --json prints jsonRes on stdout at the end.
+		jsonOut bool
+		jsonRes uploadResult
 	)
 
 	cmd := &cobra.Command{
@@ -133,7 +137,10 @@ Examples:
 
   # Quiet mode (no progress display)
   cargoship upload /data s3://my-bucket/dataset --quiet
-`,
+
+  # Machine-readable result: one JSON object on stdout, progress on stderr
+  cargoship upload /data s3://my-bucket/dataset --json | jq -r .upload_id
+` + uploadJSONHelp,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
@@ -277,6 +284,12 @@ Examples:
 			if autoTier && cmd.Flags().Changed("storage-class") {
 				return fmt.Errorf("cannot use both --auto-tier and --storage-class (they are mutually exclusive)")
 			}
+			// #1279: --auto-tier picks a class per chunk, so there is no one class.
+			jsonRes.Bucket, jsonRes.Prefix = bucket, prefix
+			if !autoTier {
+				jsonRes.StorageClass = storageClass
+			}
+			jsonRes.AutoTier = autoTier
 
 			// #881: --congestion-control sets the kernel TCP algorithm on every
 			// S3 socket (Linux). Resolve it against the host first, so an
@@ -645,6 +658,7 @@ Examples:
 					if !quiet {
 						fmt.Printf("✅ No changes since upload %s: nothing to upload.\n", prevUploadID)
 					}
+					jsonRes.Unchanged, jsonRes.PreviousUploadID = true, prevUploadID
 					return nil
 				}
 			}
@@ -866,21 +880,25 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}
+			jsonRes.UploadID = pipelineConfig.UploadID // #1279: a failure can name it
 
 			// Setup progress tracking with per-shard visibility
 			if !quiet {
 				// Check if stdout is a TTY (terminal detection)
 				if term.IsTerminal(int(os.Stdout.Fd())) {
+					// #1279: the writer as it is now (stderr under --json), so a
+					// tick that lands after the run can't write into the JSON.
+					progressOut := cmd.OutOrStdout()
 					// Register TUI progress callback with shard info
 					pipe.SetProgressCallback(func(p pipeline.Progress) {
 						// Clear line and move cursor to start
-						_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\r\033[K")
+						_, _ = fmt.Fprintf(progressOut, "\r\033[K")
 
 						// Calculate throughput
 						mbps := float64(p.BytesPerSecond) / (1024 * 1024)
 
 						// Render progress line
-						_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+						_, _ = fmt.Fprintf(progressOut,
 							"🚢 Uploading: %d files | %.2f GB | %d chunks | %.1f MB/s | %s",
 							p.FilesProcessed,
 							float64(p.BytesProcessed)/(1024*1024*1024),
@@ -1060,8 +1078,19 @@ Examples:
 				}
 			}
 
+			jsonRes.setFromPipeline(pipe, result, encryptManifest)
+			jsonRes.PreviousUploadID = prevUploadID
 			return nil
 		},
+	}
+	// #1279: with --json, stdout is one result object and the run's own
+	// output goes to stderr.
+	runUpload := cmd.RunE
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		if !jsonOut {
+			return runUpload(cmd, args)
+		}
+		return runWithJSONResult(cmd, &jsonRes, func() error { return runUpload(cmd, args) })
 	}
 
 	// #1044: DESTINATION (s3://bucket/prefix) always named the bucket, and the
@@ -1109,6 +1138,7 @@ Examples:
 	cmd.Flags().StringVar(&frameSize, "frame-size", "16MiB",
 		"Cut compressed chunks into random-access zstd frames every N bytes (e.g. 16MiB, 64MB); 0 disables framing")
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "Disable progress display")
+	cmd.Flags().BoolVar(&jsonOut, "json", false, uploadJSONFlagHelp) // #1279
 	// #316: --interactive has never had an implementation on the live upload
 	// path — the TUI it refers to (pkg/pipeline/progress.go) is only reachable
 	// from the ShardCoordinator subsystem, which has no production caller (#325).

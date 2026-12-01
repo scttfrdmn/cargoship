@@ -134,12 +134,16 @@ func init() {
 	// will be global for your application.
 }
 
-// initConfig reads in config file and ENV variables if set.
+// initConfig reads in the config file, if there is one.
 //
 // #890: the file is resolved by config.ResolveConfigFile (YAML only, the same
 // rule the config command applies), so both readers agree on which file is in
 // use. A non-YAML .cargoship.* is reported as ignored, and a YAML file that
 // exists but can't be read is reported rather than silently skipped.
+//
+// #1256: no config key is read from the environment. This used to call
+// viper.AutomaticEnv(), which set no documented key but let a variable named
+// after one (MAGIKA, for the magika: block) shadow the file.
 func initConfig() {
 	explicit := cfgFile
 	path, warning, err := config.ResolveConfigFile(explicit)
@@ -149,8 +153,6 @@ func initConfig() {
 	if warning != "" {
 		fmt.Fprintln(os.Stderr, "Warning:", warning)
 	}
-
-	viper.AutomaticEnv() // read in environment variables that match
 
 	if path == "" {
 		return
@@ -237,9 +239,12 @@ func globalPersistentPreRun(cmd *cobra.Command, _ []string) {
 	// Set up single logging first
 	// setupSingleLoggingWithCmd(cmd)
 
-	// lo := cmd.OutOrStderr()
-	// fmt.Fprintf(os.Stderr, "OUT IS: %+v\n", &lo)
-	setupLogging(cmd.OutOrStderr())
+	// #894: logs, warnings and the top-level error line go to stderr, so they
+	// never mix into a command's --json output and `2>/dev/null` hides them.
+	// stdout (the root's out writer) carries help, shell completion and each
+	// command's results. This used to be cmd.OutOrStderr(), which on the root
+	// resolves to stdout.
+	setupLogging(cmd.ErrOrStderr())
 
 	// Initialize context awareness
 	initializeContextAwareness(cmd)

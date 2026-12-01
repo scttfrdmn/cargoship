@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
@@ -91,14 +92,20 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	fmt.Printf("Analyzing S3 bucket: s3://%s", bucket)
+	// #894: with --format json, stdout is the JSON report alone.
+	var progress io.Writer = os.Stdout
+	if analyzeFormat == "json" {
+		progress = os.Stderr
+	}
+
+	_, _ = fmt.Fprintf(progress, "Analyzing S3 bucket: s3://%s", bucket)
 	if prefix != "" {
-		fmt.Printf("/%s", prefix)
+		_, _ = fmt.Fprintf(progress, "/%s", prefix)
 	}
 	if provider != costs.ProviderAWS {
-		fmt.Printf(" (Provider: %s)", analyzeProvider)
+		_, _ = fmt.Fprintf(progress, " (Provider: %s)", analyzeProvider)
 	}
-	fmt.Println()
+	_, _ = fmt.Fprintln(progress)
 
 	ctx := context.Background()
 
@@ -109,7 +116,7 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 	loadOpts := cargoconfig.RegionalConfigOptions{Region: analyzeRegion, Profile: analyzeProfile, Bucket: bucket}
 	if analyzeEndpointURL != "" {
 		loadOpts.LoadOptions = append(loadOpts.LoadOptions, awsconfig.WithBaseEndpoint(analyzeEndpointURL))
-		fmt.Printf("Using custom endpoint: %s\n", analyzeEndpointURL)
+		_, _ = fmt.Fprintf(progress, "Using custom endpoint: %s\n", analyzeEndpointURL)
 	}
 	awsCfg, err := loadAWSConfigWith(ctx, loadOpts)
 	if err != nil {
@@ -121,7 +128,7 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 	s3Client := newS3Client(awsCfg)
 	region := settleBucketRegion(ctx, s3Client, bucket)
 	if analyzeRegion == "" {
-		fmt.Printf("Region: %s\n", region)
+		_, _ = fmt.Fprintf(progress, "Region: %s\n", region)
 	}
 
 	// Create bucket scanner
@@ -139,7 +146,7 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 	// Set up progress callback
 	if analyzeShowProgress {
 		scanner.SetProgressCallback(func(stats *s3pkg.BucketStats) {
-			fmt.Printf("\rScanning... Objects: %s | Size: %s",
+			_, _ = fmt.Fprintf(progress, "\rScanning... Objects: %s | Size: %s",
 				humanize.Comma(stats.ObjectCount),
 				humanize.Bytes(uint64(stats.TotalSize)))
 		})
@@ -153,7 +160,7 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 
 	// Analyze costs
 	if analyzeShowProgress {
-		fmt.Println("Analyzing bucket costs...")
+		_, _ = fmt.Fprintln(progress, "Analyzing bucket costs...")
 	}
 
 	result, err := analyzer.Analyze(ctx)

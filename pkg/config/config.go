@@ -213,14 +213,16 @@ func NewManager() *Manager {
 	}
 }
 
-// LoadConfig loads configuration from file and environment variables
+// LoadConfig loads the configuration from the config file over the defaults.
+//
+// #1256: no key is read from the environment. SetEnvPrefix("CARGOSHIP") with
+// AutomaticEnv() used to let a variable such as "CARGOSHIP_AWS.REGION" beat the
+// file, which the docs say nothing can.
 func (m *Manager) LoadConfig(configPath string) error {
 	m.configPath = configPath
 
 	// Set up viper
 	m.viper.SetConfigType("yaml")
-	m.viper.SetEnvPrefix("CARGOSHIP")
-	m.viper.AutomaticEnv()
 
 	// Set defaults
 	m.setDefaults()

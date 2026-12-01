@@ -42,6 +42,19 @@ Once a dataset is encrypted, a sync without the same options is refused rather
 than writing its next version under weaker encryption; --force starts a new full
 version instead.
 
+JSON output (--json):
+  stdout is one JSON object, printed when the run ends; everything else goes
+  to stderr. Fields: upload_id, bucket, prefix (with any writers/&lt;id&gt;/),
+  manifest_key, files, bytes and chunks (what this upload's manifest records:
+  the changed files only, for an incremental run), direct, storage_class
+  (empty with auto_tier), skipped {symlinks, special}, and previous_upload_id
+  for an incremental run. sync adds dataset_id and version, and deleted with
+  --track-deletes. When there is nothing to upload, upload_id is empty and
+  unchanged is true. A sync --dry-run sets dry_run, with files and bytes the
+  changes it would upload. On failure the object is {"error", "exit_code",
+  "upload_id" once the run has one}, and the exit code is the same as without
+  --json.
+
 
 ```
 cargoship sync SOURCE_DIR S3_URL [flags]
@@ -57,6 +70,7 @@ cargoship sync SOURCE_DIR S3_URL [flags]
       --force                   Force full sync (ignore previous manifest)
   -h, --help                    help for sync
       --ignore-budget           Skip the pre-sync budget/volume cap check, including the refusal when the budget store can't be loaded (#991, #1078)
+      --json                    Print one JSON result object on stdout when the run ends (progress and logs go to stderr)
       --kms-key-id string       AWS KMS key ID or ARN for encryption (data and manifests stored with SSE-KMS); default: the config file's storage.kms_key_id
       --no-file-checksums       Disable per-file content checksums (faster, but 'verify --deep' can't confirm per-file integrity)
       --project string          Project ID the sync's volume and cost count against ('cargoship budget set <project>'); empty = the global ceiling only

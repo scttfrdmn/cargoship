@@ -258,11 +258,12 @@ func runAlertsConfig(ctx context.Context, jsonOutput bool) error {
 	}
 
 	config := manager.GetAlertConfig()
-	if config == nil {
+	if config == nil && !jsonOutput {
 		fmt.Println("No alert configuration found")
 		return nil
 	}
 
+	// #894: with --json, stdout is JSON even with no configuration (null).
 	if jsonOutput {
 		data, err := json.MarshalIndent(config, "", "  ")
 		if err != nil {

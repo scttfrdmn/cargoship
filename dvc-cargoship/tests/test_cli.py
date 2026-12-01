@@ -102,8 +102,18 @@ class TestRun:
 # CargoShipCLI.upload()
 # ---------------------------------------------------------------------------
 
-# What `cargoship upload` prints when it has written a manifest.
-_UPLOADED = "✅ Manifest uploaded: s3://b/p/uploads/20261201-abcd1234/manifest.json.gz (1 files, 0 chunks)\n"
+def _upload_result(upload_id: str = "20261201-abcd1234", **extra) -> str:
+    """What `cargoship upload --json` prints on stdout (#1279)."""
+    return json.dumps({
+        "upload_id": upload_id, "bucket": "b", "prefix": "p",
+        "manifest_key": f"p/uploads/{upload_id}/manifest.json.gz",
+        "files": 1, "bytes": 1, "chunks": 0, "direct": True, "storage_class": "STANDARD",
+        "skipped": {"symlinks": 0, "special": 0}, **extra,
+    }) + "\n"
+
+
+# What `cargoship upload --json` prints when it has written a manifest.
+_UPLOADED = _upload_result()
 
 
 def _manifest(source: str, *paths: str, **extra) -> str:
@@ -121,22 +131,45 @@ class TestUpload:
     def test_basic_upload(self):
         cli = self._cli()
         cli.upload("/data", "s3://b/p")
-        cli.run.assert_called_once_with("upload", "/data", "s3://b/p", "--quiet")
+        cli.run.assert_called_once_with("upload", "/data", "s3://b/p", "--json", "--quiet")
 
     def test_returns_upload_id(self):
         assert self._cli().upload("/data", "s3://b/p") == "20261201-abcd1234"
 
-    def test_upload_id_at_bucket_root_and_encrypted(self):
-        out = "✅ Encrypted manifest uploaded: s3://b/uploads/u-9/manifest.encrypted.json.gz (2 files, 0 chunks)\n"
-        assert self._cli(stdout=out).upload("/data", "s3://b") == "u-9"
+    def test_upload_id_from_the_json_not_the_progress_line(self):
+        # #1279: the ID is the result object's, whatever a progress line says.
+        out = "✅ Manifest uploaded: s3://b/p/uploads/u-old/manifest.json.gz (1 files, 0 chunks)\n"
+        cli = self._cli(stdout=_upload_result("u-9"))
+        cli.run.return_value.stderr = out
+        assert cli.upload("/data", "s3://b") == "u-9"
 
     def test_upload_id_after_log_lines(self):
+        # A CLI before v0.47.0 logged to stdout (#894).
         out = "10:46PM INFO cargoship: First run detected\n" + _UPLOADED
         assert self._cli(stdout=out).upload("/data", "s3://b/p") == "20261201-abcd1234"
 
     def test_no_upload_id_is_an_error(self):
-        with pytest.raises(CargoShipCLIError, match="printed no upload ID"):
+        # An incremental upload with nothing to upload makes none.
+        with pytest.raises(CargoShipCLIError, match="reported no upload ID"):
+            self._cli(stdout=_upload_result("", unchanged=True)).upload("/data", "s3://b/p")
+
+    def test_no_json_is_an_error(self):
+        with pytest.raises(CargoShipCLIError, match="no JSON"):
             self._cli(stdout="done\n").upload("/data", "s3://b/p")
+
+    def test_cli_without_upload_json_names_the_version(self):
+        cli = CargoShipCLI(binary="cargoship")
+        cli.run = MagicMock(side_effect=CargoShipCLIError(
+            "cargoship upload /data s3://b/p --json failed (exit 2):\nstdout: \n"
+            'stderr: ERROR error executing command, quitting error="usage error: unknown flag: --json"'))
+        with pytest.raises(CargoShipCLIError, match="needs CargoShip v0.47.0 or later"):
+            cli.upload("/data", "s3://b/p")
+
+    def test_other_failures_pass_through(self):
+        cli = CargoShipCLI(binary="cargoship")
+        cli.run = MagicMock(side_effect=CargoShipCLIError("cargoship upload failed (exit 1): bucket b is not accessible"))
+        with pytest.raises(CargoShipCLIError, match="not accessible"):
+            cli.upload("/data", "s3://b/p")
 
     def test_incremental_flag(self):
         cli = self._cli()

@@ -224,40 +224,34 @@ func (cs *CompressionStats) UpdateWithResult(uncompressedSize, compressedSize in
 	cs.LastUpdated = time.Now()
 }
 
-// CompressionHistory tracks historical compression performance. When durable
-// persistence is enabled (opt-in via CARGOSHIP_COMPRESSION_HISTORY, see #262),
-// results survive process restarts so predictions converge across runs;
-// otherwise it behaves exactly as the prior in-memory-only tracker.
+// compressionHistoryDecayWindow is the age past which a historical result is
+// down-weighted in GetAverageRatio.
+const compressionHistoryDecayWindow = 30 * 24 * time.Hour
+
+// CompressionHistory tracks historical compression performance in memory.
+//
+// #1256: it used to persist to a file when CARGOSHIP_COMPRESSION_HISTORY was
+// set (#262). Only the staging transporter used it, and no command has built
+// that since --transporter staging became an alias of basic (v0.45.0), so the
+// variable and the file are gone.
 type CompressionHistory struct {
 	results    map[string][]*HistoricalCompressionResult
 	maxResults int
-	store      compressionHistoryStore
 	mu         sync.RWMutex
 }
 
-// NewCompressionHistory creates a new compression history tracker. If durable
-// persistence is enabled it loads any previously learned history, dropping
-// entries older than the decay window and honoring the per-content-type cap.
+// NewCompressionHistory creates an empty compression history tracker.
 func NewCompressionHistory() *CompressionHistory {
-	store := newCompressionHistoryStore()
-	ch := &CompressionHistory{
+	return &CompressionHistory{
 		results:    make(map[string][]*HistoricalCompressionResult),
 		maxResults: 1000,
-		store:      store,
 	}
-	// Best-effort load: a corrupt or unreadable store must never block startup.
-	if loaded, err := store.load(time.Now(), ch.maxResults); err == nil && loaded != nil {
-		ch.results = loaded
-	}
-	return ch
 }
 
-// AddResult adds a compression result to the history. When persistence is
-// enabled the updated history is flushed to disk best-effort — a save failure
-// is swallowed so it can never fail an upload (mirrors the budget ledger's
-// persistLedger, #246).
+// AddResult adds a compression result to the history.
 func (ch *CompressionHistory) AddResult(contentType string, size int64, ratio float64) {
 	ch.mu.Lock()
+	defer ch.mu.Unlock()
 
 	result := &HistoricalCompressionResult{
 		ContentType: contentType,
@@ -276,25 +270,6 @@ func (ch *CompressionHistory) AddResult(contentType string, size int64, ratio fl
 	if len(ch.results[contentType]) > ch.maxResults {
 		ch.results[contentType] = ch.results[contentType][1:]
 	}
-
-	// Snapshot under lock; persist outside it.
-	snapshot := ch.snapshotLocked()
-	ch.mu.Unlock()
-
-	_ = ch.store.save(snapshot)
-}
-
-// snapshotLocked returns a deep-enough copy of the results map for persistence.
-// The per-type slices are copied (the pointer elements are treated as
-// immutable once appended). Caller must hold ch.mu.
-func (ch *CompressionHistory) snapshotLocked() map[string][]*HistoricalCompressionResult {
-	out := make(map[string][]*HistoricalCompressionResult, len(ch.results))
-	for k, v := range ch.results {
-		cp := make([]*HistoricalCompressionResult, len(v))
-		copy(cp, v)
-		out[k] = cp
-	}
-	return out
 }
 
 // GetAverageRatio gets the average compression ratio for similar content.
