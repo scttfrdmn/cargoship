@@ -439,7 +439,7 @@ func (pm *PricingManager) getAWSStoragePrice(ctx context.Context, storageClass c
 func (pm *PricingManager) getAWSRequestPrice(ctx context.Context, requestType string, storageClass config.StorageClass, region string) (float64, error) {
 	group, ok := s3RequestGroup(requestType, storageClass)
 	if !ok {
-		return 0, fmt.Errorf("no Price List group for request type %q", requestType)
+		return 0, fmt.Errorf("no Price List group for %s requests on %s", requestType, storageClass)
 	}
 	// The API returns a per-request price; the rest of the code works in
 	// price-per-1,000-requests, so scale up.
