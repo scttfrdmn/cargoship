@@ -49,6 +49,8 @@ all three hold:
 - under 500 MB in total (`--direct-upload-threshold-mb` changes this),
 - under 5 MB per file on average.
 
+`upload --direct-upload=false` turns direct mode off and packs every file, as
+does `--direct-upload-threshold-mb 0` for the automatic choice.
 `--encrypt-manifest` never uses direct mode, because direct object keys name your
 files.
 
