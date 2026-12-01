@@ -13,30 +13,43 @@ about using it.
 ## How it works
 
 Each `tar.zst` chunk is compressed independently as it's built, which is what
-lets uploads stream with [bounded memory](/intro/how-it-works). The compression
-ratio depends entirely on content: text and logs compress dramatically, while
-media and archives barely move.
+lets uploads stream with [bounded memory](/intro/how-it-works). The compressed
+stream is cut into independent zstd **frames**, every 16 MiB by default
+(`--frame-size`; `0` turns framing off), so a restore can read just the frames
+that hold the files it needs. A [direct upload](/intro/how-it-works#small-uploads-direct-mode)
+isn't compressed at all: each file is stored as-is.
 
-| Content | Typical ratio | Notes |
-|---------|---------------|-------|
-| Text, logs, source code | 3–5:1 | Highly compressible |
-| Structured data (JSON, CSV) | 2.5–3:1 | Good |
-| Images (JPEG, PNG) | ~1.1:1 | Already compressed |
-| Video, audio | ~1:1 | Already compressed |
-| Encrypted / random | ~1:1 | Incompressible |
+The compression ratio depends entirely on content: text and logs compress well,
+while media, archives and encrypted data barely move. CargoShip hasn't published
+ratio measurements; run [`cargoship benchmark --file`](/guides/features/benchmarking)
+on a sample of your own data to see what you'll get.
 
 ## Content-aware level selection
 
-Rather than apply one blunt level to everything, CargoShip detects each file's
-content type and compresses accordingly — hard on compressible content, light or
-not at all on content that won't shrink. That detection is sharpened when
-[Magika AI file detection](/guides/features/magika) is enabled, which identifies
-content types that file extensions miss (code in `.bin` files, misnamed or
-extensionless files).
+Rather than apply one blunt level to everything, CargoShip picks a level for each
+**chunk** from its content, in two steps:
+
+1. **Compress or not.** If more than half of the chunk's files (by count) are
+   already-compressed formats, judged by file extension (`.jpg`, `.mp4`, `.zip`,
+   `.gz`, …), the chunk is stored as a plain, uncompressed `.tar`.
+2. **Which level.** Otherwise the chunk's predominant content type, by bytes,
+   picks the zstd level:
+
+| Predominant content | Level |
+|---|---|
+| Source code | 9 |
+| Text, documents | 6 |
+| Unrecognized | 5 |
+| Binaries | 3 |
+| Images, audio, video, archives | 1 |
+
+The content type comes from [Magika AI file detection](/guides/features/magika)
+when it is enabled, which recognizes content that file extensions miss (code in
+`.bin` files, misnamed or extensionless files), and from the extension otherwise.
 
 The practical upshot: **leave levels alone and CargoShip already avoids wasting
-CPU on incompressible data**. The `--compression-level` flag below overrides that
-per-chunk choice.
+CPU on incompressible data**. The `--compression-level` flag below overrides the
+level choice.
 
 ## Overriding the level
 
@@ -44,10 +57,12 @@ per-chunk choice.
 cargoship upload ./my-data s3://my-bucket/archives/ --compression-level 9
 ```
 
-`--compression-level` is an **override**, not a ceiling: passing it pins *every*
-chunk to that level and switches content-aware selection off entirely, including
-the back-off on already-compressed data. Omit the flag to keep automatic
-per-chunk selection, which is the recommended default.
+`--compression-level` is an **override**, not a ceiling: passing it pins *every
+compressed* chunk to that level, so content-aware level selection is off, including
+the low level it gives media-heavy chunks. Step 1 still applies: a chunk that is
+mostly already-compressed files is stored as plain `.tar` whatever level you pass.
+Omit the flag to keep automatic per-chunk selection, which is the recommended
+default.
 
 It accepts zstd levels 1–22 (1–19 recommended). Higher levels compress more but
 cost more CPU, and past a point the extra compression is slower to produce than
@@ -60,12 +75,12 @@ Level 12 and level 19 produce identical output. CargoShip prints the effective
 setting at upload start so you can see which band you landed in.
 :::
 
-| Level | Speed | Ratio | Good for |
-|-------|-------|-------|----------|
-| 1–2 | Fastest | ~2–2.5:1 | Network-bound uploads, mostly-compressed data |
-| 3–5 | Fast | ~2.5–3:1 | Streaming-friendly throughput |
-| 6–9 | Slower | ~3–4:1 | Balanced general use, text-heavy data |
-| 10+ | Slowest | ~4:1+ | Cold archives you write once |
+| Level | Speed | Good for |
+|-------|-------|----------|
+| 1–2 | Fastest | CPU-bound uploads, mostly-compressed data |
+| 3–5 | Fast | Streaming-friendly throughput |
+| 6–9 | Slower | Balanced general use, text-heavy data |
+| 10+ | Slowest | Cold archives you write once |
 
 ::: tip Total time, not just ratio
 The fastest level isn't always the fastest *upload*. On a slow link a higher
@@ -85,10 +100,12 @@ pipeline fast:
 cargoship upload ./video-library s3://my-bucket/media/ --compression-level 1
 ```
 
-Content-aware selection already backs off on recognized incompressible types, so
-this mainly matters when your whole dataset is pre-compressed *and* detection
-can't tell — otherwise omitting the flag gets you the same result without pinning
+Content-aware selection already stores recognized pre-compressed formats as plain
+`.tar` and uses level 1 for media, so this mainly matters when your data is
+incompressible *and* its extensions don't say so (encrypted blobs, unusual
+formats) — otherwise omitting the flag gets you the same result without pinning
 the level for everything else in the tree.
+
 
 ## Best practices
 

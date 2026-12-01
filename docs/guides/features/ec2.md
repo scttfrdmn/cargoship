@@ -49,8 +49,9 @@ too. See [Performance tuning](/guides/features/optimization).
 
 Uploading into S3 is free, and `cargoship estimate` assumes that path. It
 **doesn't** include NAT gateway processing, or charges for data that crosses
-regions or leaves AWS. In aws-elastic-gcs's campaign, $77 of $103 was data
-transfer. If your instance and bucket are in different regions, or traffic goes
+regions, crosses Availability Zones or leaves AWS. In aws-elastic-gcs's benchmark
+campaign (us-west-2, November 2026), $77 of its $103 total was regional data
+transfer, against $11 for the instances doing the work. If your instance and bucket are in different regions, or traffic goes
 through a NAT gateway, add those charges to the estimate yourself.
 
 ## Checklist

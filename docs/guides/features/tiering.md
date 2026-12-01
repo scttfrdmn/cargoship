@@ -11,7 +11,8 @@ class per chunk; a [direct-mode](/guides/uploading) upload, which stores each
 file as its own object, picks one class per file from that file's own access
 time.
 
-Enable it with `--auto-tier` on `cargoship upload` and choose a strategy:
+Enable it with `--auto-tier` on `cargoship upload` and choose a strategy. (`sync`
+and `ghostship run` don't support `--auto-tier`.)
 
 ```bash
 cargoship upload ./my-data s3://my-bucket/archives/ \
@@ -30,12 +31,22 @@ assigned (it requires `--auto-tier`):
 
 ## Age thresholds
 
-The tier a chunk lands in is decided by how many days since a file was last
-accessed:
+The tier a file maps to is decided by how many days since it was last accessed.
+With the defaults:
 
-- `--tier-hot-days` — up to this age stays hot / `STANDARD` (default `30`).
-- `--tier-cold-days` — beyond this becomes cold / `GLACIER` (default `90`).
-- `--tier-archive-days` — beyond this becomes archive / `DEEP_ARCHIVE` (default `180`).
+| Days since last access | Class |
+|---|---|
+| under 30 (`--tier-hot-days`) | `STANDARD` |
+| 30 to under 90 | `STANDARD_IA` |
+| 90 (`--tier-cold-days`) to under 180 | `GLACIER` |
+| 180 (`--tier-archive-days`) or more | `DEEP_ARCHIVE` |
+
+The age is the file's **access time** (atime), or its modification time when the
+filesystem reports no access time. Access times are unreliable on many systems: a
+filesystem mounted `noatime` never updates them and `relatime` updates them only
+occasionally, and backup or indexing tools that read files may refresh them. Check
+how your source is mounted before you trust the result: a file that was read
+yesterday can still look a year old and go to DEEP_ARCHIVE.
 
 Use `--tier-max` to cap how cold anything can go regardless of age: `STANDARD`,
 `STANDARD_IA`, `GLACIER`, or `DEEP_ARCHIVE`. Setting `--tier-max STANDARD_IA`, for
@@ -49,12 +60,14 @@ because it can store GLACIER and DEEP_ARCHIVE objects, and those carry
 commitments that are easy to overlook. `youngest-file` puts a chunk in an archive
 class when all of its files are old; `tier-aware` puts more data there. There is
 no prompt when `--tier-max` is `STANDARD` or `STANDARD_IA`, since then nothing
-can reach an archive class.
+can reach an archive class. **`--yes` and `--quiet` both skip the prompt**, so a
+quiet scripted upload can write DEEP_ARCHIVE objects without asking; set
+`--tier-max` in scripts.
 
 - **GLACIER** — 90-day minimum storage, per-GB retrieval charges, multi-hour
   restore times.
-- **DEEP_ARCHIVE** — 180-day minimum storage, higher per-GB retrieval, up to
-  ~12-hour restore.
+- **DEEP_ARCHIVE** — 180-day minimum storage, higher per-GB retrieval, a restore
+  of up to about 12 hours (standard) or 48 hours (bulk).
 - **Early deletion penalties** apply if an object is removed before its minimum
   duration.
 
