@@ -72,7 +72,6 @@ func NewUploadCmd() *cobra.Command {
 
 		// Issue #180: DVC .dvc file generation
 		generateDVCFiles bool
-		dvcCacheDir      string
 		dvcOutputDir     string
 
 		// Issue #183: DVC budget integration
@@ -932,7 +931,7 @@ Examples:
 					outDir = absPath // default: write .dvc files alongside source data
 				}
 				dvcKept := 0
-				dvcOpts := &manifest.DVCGenerateOptions{CacheDir: dvcCacheDir, OnSkip: func(string) { dvcKept++ }}
+				dvcOpts := &manifest.DVCGenerateOptions{OnSkip: func(string) { dvcKept++ }}
 
 				// Retrieve the completed manifest to generate .dvc files from it.
 				// The pipeline exposes the finalized manifest via GetManifest().
@@ -1108,7 +1107,8 @@ Examples:
 
 	// Issue #180: DVC .dvc file generation
 	cmd.Flags().BoolVar(&generateDVCFiles, "generate-dvc-files", false, "Generate DVC sidecar .dvc files after upload")
-	cmd.Flags().StringVar(&dvcCacheDir, "dvc-cache-dir", ".dvc/cache", "Local DVC cache directory (recorded in manifest; default: .dvc/cache)")
+	cmd.Flags().String("dvc-cache-dir", "", "Has no effect (deprecated)")
+	_ = cmd.Flags().MarkDeprecated("dvc-cache-dir", dvcCacheDirDeprecation)
 	cmd.Flags().StringVar(&dvcOutputDir, "dvc-output-dir", "", "Directory to write .dvc files (default: source directory)")
 
 	// Issue #183: DVC budget integration

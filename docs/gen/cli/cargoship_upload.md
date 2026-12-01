@@ -61,7 +61,6 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
       --direct-upload-threshold-mb int   Max total size in MB for auto direct upload (default: 500) (default 500)
       --direct-upload-workers int        Worker count for direct upload (default: 256) (default 256)
       --dvc-auto                         Auto-discover DVC stages from dvc.yaml and annotate each file entry with its stage name
-      --dvc-cache-dir string             Local DVC cache directory (recorded in manifest; default: .dvc/cache) (default ".dvc/cache")
       --dvc-output-dir string            Directory to write .dvc files (default: source directory)
       --dvc-stage string                 DVC pipeline stage name to extract provenance from (reads dvc.yaml + dvc.lock)
       --enable-dedup                     Enable cross-shard file deduplication (10-30% space savings for redundant datasets)

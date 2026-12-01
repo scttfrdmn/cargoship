@@ -171,7 +171,6 @@ func newDVCStatusCmd() *cobra.Command {
 func newDVCExportCmd() *cobra.Command {
 	var (
 		region    string
-		cacheDir  string
 		outputDir string
 		force     bool
 	)
@@ -197,7 +196,7 @@ func newDVCExportCmd() *cobra.Command {
 			}
 
 			skipped := 0
-			opts := &manifest.DVCGenerateOptions{CacheDir: cacheDir, Overwrite: force, OnSkip: func(string) { skipped++ }}
+			opts := &manifest.DVCGenerateOptions{Overwrite: force, OnSkip: func(string) { skipped++ }}
 			n, err := m.GenerateDVCFiles(out, opts)
 			if err != nil {
 				return fmt.Errorf("generate DVC files: %w", err)
@@ -213,7 +212,8 @@ func newDVCExportCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&region, "region", "", regionFlagUsage)
-	cmd.Flags().StringVar(&cacheDir, "cache-dir", ".dvc/cache", "Local DVC cache directory (recorded in manifest)")
+	cmd.Flags().String("cache-dir", "", "Has no effect (deprecated)")
+	_ = cmd.Flags().MarkDeprecated("cache-dir", dvcCacheDirDeprecation)
 	cmd.Flags().StringVar(&outputDir, "output-dir", "", "Directory to write .dvc files (default: dvc-files)")
 	cmd.Flags().BoolVar(&force, "force", false, "Replace existing .dvc files (by default they are kept)")
 	return cmd
@@ -222,6 +222,13 @@ func newDVCExportCmd() *cobra.Command {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+// dvcCacheDirDeprecation is the deprecation notice of `dvc export --cache-dir`
+// and `upload --dvc-cache-dir` (#1188). Both only set dvc_compatibility.cache_dir
+// on the in-memory manifest, which neither command writes back and nothing
+// reads, so they never had an effect.
+const dvcCacheDirDeprecation = "it has no effect: the .dvc files don't use the DVC cache directory, " +
+	"and it was never stored in the manifest (#1188)"
 
 // loadManifestFromS3URL parses an s3://bucket/prefix/uploads/<id> URL, creates
 // an S3 client, and loads the version's effective manifest: for an incremental
