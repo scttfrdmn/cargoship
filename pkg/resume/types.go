@@ -80,7 +80,21 @@ type UploadSettings struct {
 	// --auto-tier: the tier selector (nil when off) and the chunking strategy.
 	TierChunkingStrategy string        `json:"tier_chunking_strategy,omitempty"`
 	Tier                 *TierSettings `json:"tier,omitempty"`
+
+	// TransferMode is how the upload stores its files: TransferModeDirect (one
+	// object per file) or TransferModeChunked (packed into chunks). A resume keeps
+	// it (#1282). Re-choosing it on resume switched an upload half way: a chunked
+	// one went direct and left its stored chunks referenced by no file, and a
+	// direct one was packed and orphaned the objects it had stored. Empty in a
+	// state saved before it was recorded; the resume then chooses as before.
+	TransferMode string `json:"transfer_mode,omitempty"`
 }
+
+// The values of UploadSettings.TransferMode.
+const (
+	TransferModeDirect  = "direct"
+	TransferModeChunked = "chunked"
+)
 
 // TierSettings records an --auto-tier upload's tier selector.
 type TierSettings struct {

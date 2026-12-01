@@ -105,6 +105,7 @@ func ApplyUploadSettings(config *PipelineConfig, s *resume.UploadSettings) {
 	config.EnableDeduplication = s.EnableDeduplication
 	config.TagChunks = s.TagChunks
 	config.TierChunkingStrategy = s.TierChunkingStrategy
+	KeepTransferMode(config, s.TransferMode) // #1282
 	config.TierSelector = nil
 	if t := s.Tier; t != nil {
 		config.TierSelector = &StorageTierSelector{
@@ -116,5 +117,18 @@ func ApplyUploadSettings(config *PipelineConfig, s *resume.UploadSettings) {
 			DefaultClass:    types.StorageClass(t.DefaultClass),
 			FallbackToMtime: t.FallbackToMtime,
 		}
+	}
+}
+
+// KeepTransferMode makes config's upload store its files in mode, the transfer
+// mode the interrupted upload recorded (resume.TransferModeDirect or
+// resume.TransferModeChunked), whatever the automatic choice would be (#1282).
+// An empty mode, from a state saved before it was recorded, changes nothing.
+func KeepTransferMode(config *PipelineConfig, mode string) {
+	switch mode {
+	case resume.TransferModeChunked:
+		RequireChunkedUpload(config)
+	case resume.TransferModeDirect:
+		config.EnableDirectUpload = true
 	}
 }
