@@ -150,11 +150,13 @@ it, which you can alarm on with `aws cloudwatch put-metric-alarm`:
 |---|---|---|---|
 | `cost_threshold`, `cost_over_budget` | `BudgetUsagePercent` | Percent | `AlertType`, `ProjectID` |
 | `volume_threshold`, `volume_over_quota` | `VolumeUsagePercent` | Percent | `AlertType`, `ProjectID` |
+| `budget_projection` | `BudgetProjectedPercent` | Percent | `AlertType`, `ProjectID` |
+| `volume_projection` | `VolumeProjectedPercent` | Percent | `AlertType`, `ProjectID` |
 | `stale_writer` | `WriterStaleSeconds` | Seconds | `AlertType`, `WriterID` |
 
-Projection alerts (`budget_projection`, `volume_projection`) aren't published to
-CloudWatch. A global alert has no `ProjectID` dimension. Requires
-`cloudwatch:PutMetricData` in your IAM policy.
+The projected metrics are the projected spend or volume as a percentage of the
+limit, so they are over 100 when the projection passes it. A global alert has
+no `ProjectID` dimension. Requires `cloudwatch:PutMetricData` in your IAM policy.
 
 ## Test, enable, disable
 
