@@ -264,7 +264,7 @@ func TestAdaptiveShardCalculator_CalculateOptimalShardCount_Integration(t *testi
 		{"file1.txt", 1024, "test content 1"},
 		{"file2.txt", 2048, "test content 2"},
 		{"file3.log", 4096, "log content 3"},
-		{".hidden", 512, "hidden file"}, // Should be skipped
+		{".hidden", 512, "hidden file"}, // stored by the scanner, so counted (#1283)
 	}
 
 	for _, tf := range testFiles {
@@ -289,8 +289,8 @@ func TestAdaptiveShardCalculator_CalculateOptimalShardCount_Integration(t *testi
 		t.Errorf("ShardCount %d outside bounds [4, 32]", result.ShardCount)
 	}
 
-	if result.FileCount != 3 { // .hidden should be skipped
-		t.Errorf("FileCount = %d, want 3", result.FileCount)
+	if result.FileCount != 4 { // .hidden is stored, so it is counted (#1283)
+		t.Errorf("FileCount = %d, want 4", result.FileCount)
 	}
 
 	if result.RawSize == 0 {
