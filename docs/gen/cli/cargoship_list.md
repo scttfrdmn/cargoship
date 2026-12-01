@@ -10,7 +10,7 @@ The list command downloads only the upload's manifest (none of its data) from S3
 and displays all uploaded files with their locations and metadata.
 
 The upload is named by its S3 URL, as upload prints it, or by --bucket,
---prefix and --upload-id.
+--prefix and --upload-id. A flag given with the URL must agree with it.
 
 Examples:
   # List all files from an upload

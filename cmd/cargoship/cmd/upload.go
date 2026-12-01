@@ -172,7 +172,7 @@ Examples:
 			// printed paths) is writer-scoped.
 			resolvedWriterID, err := pipeline.ResolveWriterID(writerID)
 			if err != nil {
-				return fmt.Errorf("invalid --writer-id: %w", err)
+				return fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err) // #1331
 			}
 			prefix = pipeline.WriterPrefix(prefix, resolvedWriterID)
 
@@ -190,7 +190,7 @@ Examples:
 			// 0 disables the random-access frame index (single frame per chunk).
 			frameSizeBytes, err := humanize.ParseBytes(frameSize)
 			if err != nil {
-				return fmt.Errorf("invalid --frame-size %q: %w", frameSize, err)
+				return fmt.Errorf("%w: invalid --frame-size %q: %w", ErrUsage, frameSize, err) // #1331
 			}
 
 			// Validate shard count: 0 = auto (4-32), 1-32 = manual. #1044: the

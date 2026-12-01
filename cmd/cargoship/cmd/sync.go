@@ -152,7 +152,7 @@ version instead.
 			// display, upload — writer-scoped, so a writer only ever extends its own chain.
 			resolvedWriterID, err := pipeline.ResolveWriterID(writerID)
 			if err != nil {
-				return fmt.Errorf("invalid --writer-id: %w", err)
+				return fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err) // #1331
 			}
 			prefix = pipeline.WriterPrefix(prefix, resolvedWriterID)
 			// #1012: one form of the prefix for every key. As typed, "s3://b" and
@@ -666,11 +666,6 @@ type completedCost struct {
 	uploadID     string
 	bytes        int64
 	objects      int64 // data objects stored (pipeline.Result.StoredObjects); 0 = not known (#1294)
-}
-
-// budgetStoreExists reports whether there is a budget store to record into.
-func budgetStoreExists() bool {
-	return cost.StoreExists(budgetStoreSpec("", cargoconfig.DefaultAWSConfig()))
 }
 
 // recordCompletedCost records c against its project and the global ceiling

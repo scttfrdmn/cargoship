@@ -64,6 +64,33 @@ func StoreExists(spec string) bool {
 	return !errors.Is(err, fs.ErrNotExist)
 }
 
+// StoreLocation returns the store a budget store spec names, for comparing and
+// reporting stores (#1330): "s3://bucket/prefix/" for an S3 store, else the
+// absolute path of the local store file ("" is the default file).
+func StoreLocation(spec string) (string, error) {
+	isS3, bucket, prefix, err := parseStoreSpec(spec)
+	if err != nil {
+		return "", err
+	}
+	if isS3 {
+		return "s3://" + bucket + "/" + prefix, nil
+	}
+	path, err := localStore{path: spec}.file()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Abs(path)
+}
+
+// SameStore reports whether budget store specs a and b name the same store:
+// one S3 bucket and prefix, or one local file. A spec that can't be resolved
+// matches nothing.
+func SameStore(a, b string) bool {
+	la, errA := StoreLocation(a)
+	lb, errB := StoreLocation(b)
+	return errA == nil && errB == nil && la == lb
+}
+
 // localStore is the default BudgetStore: a single JSON document on the local
 // filesystem, written atomically. Its Token is a content hash of the file a
 // Load read; Save takes a lock file, re-reads, and refuses with

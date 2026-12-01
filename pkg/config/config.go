@@ -508,6 +508,12 @@ const exampleConfig = `# CargoShip configuration. CargoShip reads only the keys 
 #   batch_size: 100
 #   timeout: 30s
 #   enable_cache: true
+#
+# cost_control:
+#   # The budget store upload, sync and the other budget-checked commands
+#   # enforce from, when CARGOSHIP_BUDGET_STORE is unset: an absolute path,
+#   # ~/path, or s3://bucket/prefix to share budgets across machines.
+#   budget_store_location: s3://my-bucket/budgets
 `
 
 // GenerateExampleConfig returns the example configuration: every key

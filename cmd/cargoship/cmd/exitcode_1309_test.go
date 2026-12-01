@@ -7,14 +7,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestExitCode_1309UsageErrors pins #1309: each of these is a mistake in the
-// command line, found before any AWS call, and each exited 1 (a runtime
-// failure) instead of 2. Each case passes everything else its command checks
-// first, so it is the named mistake that is classified.
+// TestExitCode_1309UsageErrors pins #1309 and #1331: each of these is a
+// mistake in the command line, found before any AWS call, and each exited 1 (a
+// runtime failure) instead of 2. Each case passes everything else its command
+// checks first, so it is the named mistake that is classified.
 func TestExitCode_1309UsageErrors(t *testing.T) {
 	t.Setenv("CARGOSHIP_BUDGET_STORE", filepath.Join(t.TempDir(), "budgets.json"))
+	// A region, so no bucket-region lookup, and an endpoint nothing listens on:
+	// a case that got past its check can't reach AWS.
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("AWS_ENDPOINT_URL", "http://127.0.0.1:1")
+	t.Setenv("CARGOSHIP_WRITER_ID", "")
 	src := t.TempDir()
 	out := t.TempDir()
+	key := filepath.Join(src, "k.pem")
 
 	tests := []struct {
 		name string
@@ -55,6 +61,25 @@ func TestExitCode_1309UsageErrors(t *testing.T) {
 		{"cost report --budget without --grant", []string{"cost", "report", "--budget", "p1"}},
 
 		{"lifecycle without --bucket", []string{"lifecycle", "--template", "archive-after-90-days"}},
+
+		// #1331
+		{"cost report --format csv", []string{"cost", "report", "--format", "csv"}},
+		{"cost report --agency DOE", []string{"cost", "report", "--budget", "p1", "--grant", "g1", "--format", "compliance", "--agency", "DOE"}},
+		{"cost report --agency DOE, standard report", []string{"cost", "report", "--agency", "DOE"}},
+		{"upload, invalid --writer-id", []string{"upload", src, "s3://b/p", "--writer-id", "bad/id"}},
+		{"upload, invalid --frame-size", []string{"upload", src, "s3://b/p", "--frame-size", "lots"}},
+		{"sync, invalid --writer-id", []string{"sync", src, "s3://b/p", "--writer-id", "bad/id"}},
+		{"ghostship run, --config-url with positional args", []string{"ghostship", "run", src, "s3://b/p", "--config-url", "s3://b/base", "--public-key", key, "--writer-id", "w1"}},
+		{"ghostship run, --config-url with --config", []string{"ghostship", "run", "--config-url", "s3://b/base", "--config", "x.yaml", "--public-key", key, "--writer-id", "w1"}},
+		{"ghostship run, --config-url without --public-key", []string{"ghostship", "run", "--config-url", "s3://b/base", "--writer-id", "w1"}},
+		{"ghostship run, --config-url with an invalid --writer-id", []string{"ghostship", "run", "--config-url", "s3://b/base", "--public-key", key, "--writer-id", "bad/id"}},
+		{"ghostship run, --config-url without a writer id", []string{"ghostship", "run", "--config-url", "s3://b/base", "--public-key", key}},
+		{"ghostship run, --config with positional args", []string{"ghostship", "run", src, "s3://b/p", "--config", "x.yaml"}},
+		{"ghostship run, one positional arg", []string{"ghostship", "run", src}},
+		{"ghostship run, invalid --writer-id", []string{"ghostship", "run", src, "s3://b/p", "--writer-id", "bad/id"}},
+		{"ghostship scuttle, invalid writer id", []string{"ghostship", "scuttle", "bad/id"}},
+		{"ghostship scuttle, --purge-data without --yes", []string{"ghostship", "scuttle", "w1", "--purge-data", "s3://b/base"}},
+		{"ghostship scuttle, --purge-data without a base", []string{"ghostship", "scuttle", "w1", "--purge-data", "s3://b", "--yes"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

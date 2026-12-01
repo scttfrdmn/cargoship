@@ -195,11 +195,34 @@ cargoship budget remove genomics-2026
 ## Where budgets are stored
 
 Budgets and recorded spend are kept in one store: `~/.cargoship/budgets.json`
-by default, `$XDG_DATA_HOME/cargoship/budgets.json` when `XDG_DATA_HOME` is set,
-or the path in `CARGOSHIP_BUDGET_STORE`. Set
-`CARGOSHIP_BUDGET_STORE=s3://bucket/prefix` (or pass `--store` to
-`cargoship budget`) to keep them in S3 instead, shared by every machine that
-uses that location.
+by default, `$XDG_DATA_HOME/cargoship/budgets.json` when `XDG_DATA_HOME` is set.
+To keep them somewhere else, such as S3, shared by every machine that uses that
+location, name the store in one of two places:
+
+1. `CARGOSHIP_BUDGET_STORE`, a local path or `s3://bucket/prefix`.
+2. `cost_control.budget_store_location` in the [config file](/guides/config/files),
+   an absolute path, `~/path` or `s3://bucket/prefix`. The environment variable
+   overrides it.
+
+```yaml
+cost_control:
+  budget_store_location: s3://research-data/budgets
+```
+
+`upload`, `create upload`, `migrate`, `sync`, `resume` and `ghostship run`
+enforce budgets from that store, and `budget` and `alerts` use it.
+`cargoship budget --store X` reads and writes `X` for that one command only. When
+`X` isn't the store the budget-checked commands enforce from, it says so on
+stderr and says how to point them at `X`.
+
+::: warning Changed in v0.47.0
+The budget-checked commands used to read only `CARGOSHIP_BUDGET_STORE` or the
+default store, and `cost_control.budget_store_location` was ignored
+([#1330](https://github.com/scttfrdmn/cargoship/issues/1330)). A budget set with
+`budget set --store X` was enforced only if the environment variable named `X`
+too, and nothing said so. If your config file sets
+`cost_control.budget_store_location`, those commands now enforce from that store.
+:::
 
 Several cargoship processes can use the same store at once, such as an upload,
 a `budget set` and a `ghostship run`, on one machine or, with an S3 store, on

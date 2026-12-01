@@ -153,6 +153,8 @@ v0.47.0 such keys are reported rather than silently dropped (#1306):
   writes no `.sig`.
 - `ghostship run` warns about each one. With `ghostship run --strict` it refuses
   the config instead, and a refused pulled config falls back to the last-good one.
+  If the last-good config has an unknown key too, it can't run under `--strict`
+  either, but it still guards the pulled config against a rollback or a widening.
 - A config signed before v0.47.0 that has unknown keys still verifies and runs,
   with a warning, until you fix it and re-sign.
 
@@ -280,7 +282,8 @@ The config lives under a **control prefix** `BASE/fleet/<id>/`, separate from th
 `writers/<id>/` data prefix, and the writer's IAM grants only read there
 (`cargoship ghostship iam-policy` emits it). Bump the config's `version` before signing
 — each writer reports the version it is running in its heartbeat (`fleet status`), so a
-bad rollout is visible fleet-wide. Verification is fail-closed: an unsigned, wrong-key,
+bad rollout is visible fleet-wide, and refuses a changed config under a version it
+already adopted. Verification is fail-closed: an unsigned, wrong-key,
 or tampered config is refused and nothing is backed up.
 
 **Bound to one writer.** `sign-config --config-url s3://BUCKET/BASE` signs the writer id
@@ -301,12 +304,35 @@ Push a fixed, re-signed config and the next cycle adopts it automatically.
 saved under `~/.cargoship/fleet-baseline/` (`--config-baseline-dir`; the compose file's
 `cargoship-state` volume keeps it). On start, and on every `--once` run, the pulled
 config is checked against that saved one exactly as a refresh is. If it is refused, the
-agent runs the saved config instead, and `--once` exits non-zero so cron notices. Only a
-writer with no saved config (its first start) has nothing to fall back to, and refuses
-to run. Three checks apply against the last-good config:
+agent runs the saved config instead, and `--once` exits non-zero so cron notices. When
+there is no saved config to run, a refused pulled config means the agent exits non-zero
+and backs nothing up. That is the case on a first start, and when the saved config can't
+run any more.
+
+**A saved config that can't run still guards.** A saved config can stop being runnable
+after the writer adopted it: it has an unknown key and the agent now runs `--strict`, a
+validation rule added in an upgrade rejects it, or it was signed by a key you have since
+rotated. The agent warns that it can't run and names the saved file. It still checks
+every pulled config against the saved config's version, signature format and scope
+([#1337](https://github.com/scttfrdmn/cargoship/issues/1337)). Before v0.47.0 such a
+config was ignored, and an older or wider pulled config was adopted as on a first start.
+
+**A saved config that can't be read refuses the pulled config.** If the baseline file is
+damaged, unreadable or holds another writer's config, the agent can't check the pulled
+config against anything. It refuses it, exits non-zero, and names the file. To start
+over, remove that file once you trust what the control prefix holds: the next start
+adopts the pulled config, as a first start does.
+
+Four checks apply against the last-good config:
 
 - **No rollback.** A config whose `version` is lower than the one adopted is refused, so
   an older signed config replayed into the control prefix can't take effect.
+- **One config per version.** A config with the same `version` as the one adopted but
+  different bytes is refused (v0.47.0, #1337). So a change can't be published without a
+  version bump, and another config signed earlier under that number can't be replayed.
+  The error names the SHA-256 of both, as `shasum -a 256 box.yaml` prints it. Re-signing
+  the same bytes, in the bound format or with a rotated key, is not a change. An
+  unversioned config counts as version 0, so to change one, give it `version: 1`.
 - **No return to the old signature format.** Signatures made before v0.46.0 bind
   nothing but the bytes. They are still accepted, with a warning, until the writer adopts
   a bound one; after that an unbound config is refused. Upgrade the agents first, then
@@ -345,7 +371,9 @@ config signed before v0.47.0 that has one warns about it on every start; with
   fleet's key by accident.
 - **Rotating the key** means generating a new pair, baking the new public key into
   every agent's bundle (`config-signing-public.pem` and the `--public-key` mount),
-  redeploying them, and re-signing every config with the new private key.
+  redeploying them, and re-signing every config with the new private key. An agent's
+  saved config, signed with the old key, then can't run, but it still guards: re-sign
+  each config at the version the writer runs, or above.
 - **Losing the private key** freezes configuration: agents keep running their
   last-good config, but you can't sign a change until you rotate.
 

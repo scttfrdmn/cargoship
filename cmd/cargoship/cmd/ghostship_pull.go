@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -41,32 +43,107 @@ type adoptedConfig struct {
 
 func (a *adoptedConfig) bound() bool { return a.signature.Bound() }
 
+// reference is what a config pulled to replace a is checked against; nil for
+// a nil a.
+func (a *adoptedConfig) reference() *configReference {
+	if a == nil {
+		return nil
+	}
+	return newConfigReference(a.cfg, a.raw, a.signature)
+}
+
+// configReference is what every pulled config is checked against (#1027): the
+// version, signature format, content and scope of the config this writer last
+// adopted. It is kept apart from the config the writer can fall back to
+// (#1337): a saved config that can no longer run, because it has an unknown
+// key under --strict, fails a validation rule added since, or was signed by a
+// rotated key, still records what the writer adopted, so it still guards
+// against a rollback, a return to an unbound signature and a scope widening.
+type configReference struct {
+	cfg    *launch.GhostShipConfig // the version and the scope
+	digest string                  // configDigest of the exact config bytes
+	bound  bool                    // signed in a format bound to the writer
+}
+
+func newConfigReference(cfg *launch.GhostShipConfig, raw []byte, sig fleet.ConfigSignature) *configReference {
+	// Any format but the old one counts as bound, so a format this agent
+	// doesn't know never lets an unbound config back in.
+	bound := sig.Format != 0 && sig.Format != fleet.ConfigSigFormatBytes
+	return &configReference{cfg: cfg, digest: configDigest(raw), bound: bound}
+}
+
+// configDigest names config bytes in a refusal: the hex SHA-256, as
+// `shasum -a 256` prints it.
+func configDigest(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
 func (p *configPuller) control() string { return fleet.ControlLocation(p.bucket, p.controlPrefix) }
 
-// baseline returns the config this writer last adopted, as persisted under
-// ~/.cargoship (#1027), or nil when there is none. A baseline that exists but
-// can't be used (unreadable, or signed by another key, as after a signing-key
-// rotation) is reported in note and treated as absent: it is the agent's own
-// local state, which someone who can write the control prefix can't reach.
-func (p *configPuller) baseline() (a *adoptedConfig, note string) {
+// baseline reads the config this writer last adopted, as saved under
+// ~/.cargoship (#1027). It is the agent's own local state, which someone who
+// can write the control prefix can't reach. It returns:
+//   - ref, what every pulled config is checked against. It is nil only when
+//     there is no saved baseline at all: a first start.
+//   - fallback, the same config when it can still run, so that a refused
+//     pulled config falls back to it. When it can't (it fails --strict or
+//     validation, or no longer verifies against the trusted key), fallback is
+//     nil, note says why, and ref still guards (#1337).
+//
+// An error means a baseline file exists but records nothing trustworthy
+// (unreadable, damaged, or for another writer): the pulled config can't be
+// checked, so the caller must refuse it rather than adopt it as on a first
+// start.
+func (p *configPuller) baseline() (ref *configReference, fallback *adoptedConfig, note string, err error) {
 	b, err := p.store.Load(p.control(), p.writerID, p.pub)
-	if err != nil {
-		if errors.Is(err, fleet.ErrNoBaseline) {
-			return nil, ""
-		}
-		return nil, err.Error() + "; ignoring it"
+	unverified := errors.Is(err, fleet.ErrBaselineUnverified)
+	switch {
+	case errors.Is(err, fleet.ErrNoBaseline):
+		return nil, nil, "", nil
+	case err != nil && !unverified:
+		return nil, nil, "", p.untrustedBaseline(err)
 	}
-	a, err = p.plan(b.Config, b.Signature)
-	if err != nil {
-		return nil, fmt.Sprintf("fleet config baseline (version %d) no longer builds a plan: %v; ignoring it", b.Version, err)
+	adopted := fmt.Sprintf("the last config this writer adopted (version %d)", b.Version)
+	what := fmt.Sprintf("the last config this writer adopted (version %d, saved in %s)",
+		b.Version, p.store.Path(p.control(), p.writerID))
+	cfg, _, pErr := unmarshalGhostshipConfig(b.Config)
+	switch {
+	case pErr != nil:
+		return nil, nil, "", p.untrustedBaseline(fmt.Errorf("%s: %w", what, pErr))
+	case cfg.Version != b.Version:
+		return nil, nil, "", p.untrustedBaseline(fmt.Errorf("%s holds a config of version %d", what, cfg.Version))
 	}
-	return a, ""
+	ref = newConfigReference(cfg, b.Config, b.Signature)
+	if unverified { // err names the file
+		return ref, nil, unrunnableBaselineNote(adopted + ": " + err.Error()), nil
+	}
+	fallback, err = p.planAs(b.Config, b.Signature, what)
+	if err != nil {
+		return ref, nil, unrunnableBaselineNote(err.Error()), nil
+	}
+	return ref, fallback, "", nil
+}
+
+// untrustedBaseline is the refusal when a baseline file exists but records
+// nothing trustworthy (#1337).
+func (p *configPuller) untrustedBaseline(err error) error {
+	return fmt.Errorf("%w; refusing the pulled config: without the last config this writer adopted it can't be checked "+
+		"for a rollback, a return to an unbound signature or a scope widening (#1337). To start over, remove %s: "+
+		"the next start then adopts the pulled config, as a first start does", err, p.store.Path(p.control(), p.writerID))
+}
+
+// unrunnableBaselineNote explains a saved baseline that still guards but
+// can't run (#1337).
+func unrunnableBaselineNote(why string) string {
+	return why + ". It can't run, so it isn't a fallback, but every pulled config is still checked against it " +
+		"for a rollback, a return to an unbound signature and a scope widening (#1337)"
 }
 
 // pull fetches, verifies and validates the writer's config, then checks it
-// against prev, the config the writer runs now (nil when it has none). An
-// error means the config must not be adopted.
-func (p *configPuller) pull(ctx context.Context, prev *adoptedConfig) (*adoptedConfig, error) {
+// against prev, the reference of the config the writer runs or last adopted
+// (nil only on a first start). An error means the config must not be adopted.
+func (p *configPuller) pull(ctx context.Context, prev *configReference) (*adoptedConfig, error) {
 	pulled, err := fleet.PullSignedConfig(ctx, p.s3, p.bucket, p.controlPrefix, p.writerID, p.pub)
 	if err != nil {
 		return nil, fmt.Errorf("pull signed config: %w", err)
@@ -81,16 +158,22 @@ func (p *configPuller) pull(ctx context.Context, prev *adoptedConfig) (*adoptedC
 	return next, nil
 }
 
-// plan parses and validates verified config bytes and builds the run plan.
+// plan parses and validates verified, pulled config bytes and builds the run
+// plan.
 func (p *configPuller) plan(raw []byte, sig fleet.ConfigSignature) (*adoptedConfig, error) {
+	return p.planAs(raw, sig, fmt.Sprintf("the config from s3://%s/%s", p.bucket, fleet.ConfigKey(p.controlPrefix)))
+}
+
+// planAs is plan for any verified config bytes; what names the config in its
+// errors and warnings: the pulled one, or the saved baseline (#1337).
+func (p *configPuller) planAs(raw []byte, sig fleet.ConfigSignature, what string) (*adoptedConfig, error) {
 	cfg, unknown, err := unmarshalGhostshipConfig(raw)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	// #1306: sign-config now refuses unknown keys, but a config signed before
 	// it did can still carry one. It verifies, so it runs, with a warning per
 	// key; --strict refuses it.
-	what := fmt.Sprintf("the config from s3://%s/%s", p.bucket, fleet.ConfigKey(p.controlPrefix))
 	if len(unknown) > 0 && p.strict {
 		return nil, unknownKeysRefusal(what, unknown)
 	}
@@ -105,14 +188,13 @@ func (p *configPuller) plan(raw []byte, sig fleet.ConfigSignature) (*adoptedConf
 		}
 	}
 	if len(problems) > 0 {
-		return nil, fmt.Errorf("invalid pulled config from s3://%s/%s: %s",
-			p.bucket, fleet.ConfigKey(p.controlPrefix), strings.Join(problems, "; "))
+		return nil, fmt.Errorf("%s is invalid: %s", what, strings.Join(problems, "; "))
 	}
 	// Pin the data writer id to the bootstrap id, so the control prefix the
 	// config was pulled from and the writers/<id>/ data prefix always agree.
 	_, sources, warnings, err := buildRunPlan(cfg, p.writerID, p.defaults)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	warnings = append(keyWarnings, warnings...)
 	return &adoptedConfig{cfg: cfg, raw: raw, signature: sig, sources: sources, warnings: warnings}, nil
@@ -130,13 +212,14 @@ func (p *configPuller) save(a, prev *adoptedConfig) error {
 }
 
 // refusePulledConfig returns why a writer must not adopt next in place of prev,
-// the config it runs (#614, #1027), or nil. With no prev (a first start with
-// no baseline) anything verified and valid is adopted.
-func refusePulledConfig(prev, next *adoptedConfig) error {
+// the reference of the config it runs or last adopted (#614, #1027), or nil.
+// With no prev (a first start, with no saved baseline at all) anything
+// verified and valid is adopted.
+func refusePulledConfig(prev *configReference, next *adoptedConfig) error {
 	if prev == nil {
 		return nil
 	}
-	if prev.bound() && !next.bound() {
+	if prev.bound && !next.bound() {
 		return fmt.Errorf("refusing config version %d: its signature isn't bound to this writer and control prefix "+
 			"(the old format), and this writer already adopted a bound one; re-sign it with "+
 			"`cargoship ghostship sign-config --config-url` (#1027)", next.cfg.Version)
@@ -145,6 +228,15 @@ func refusePulledConfig(prev, next *adoptedConfig) error {
 		return fmt.Errorf("refusing config version %d: this writer already adopted version %d, so it is a rollback "+
 			"or a replayed older config (#1027); publish the change with a version above %d",
 			next.cfg.Version, prev.cfg.Version, prev.cfg.Version)
+	}
+	// #1337: a version names one config. Another config under the same
+	// version is an edit published without a bump, or a replay of a config
+	// signed with that number before; either way the version no longer says
+	// what a writer runs. Re-signing the same bytes is no change.
+	if d := configDigest(next.raw); next.cfg.Version == prev.cfg.Version && d != prev.digest {
+		return fmt.Errorf("refusing config version %d (sha256 %s): this writer already adopted a different config "+
+			"at version %d (sha256 %s), so it is an edit without a version bump or a replayed config (#1337); "+
+			"publish the change with a version above %d", next.cfg.Version, d, prev.cfg.Version, prev.digest, prev.cfg.Version)
 	}
 	// #614 slice 3: a signature proves the operator authored the config, but
 	// widening the footprint additionally requires an explicit, signed

@@ -344,13 +344,17 @@ func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, m *manif
 		return err
 	}
 
-	if verbose || !result.Passed() {
+	if verbose || !result.Passed() || result.StructureOnly > 0 {
 		for _, c := range result.Chunks {
 			switch c.Status {
 			case manifest.ChunkVerifyOK:
 				if verbose {
 					fmt.Printf("   ✓ chunk %d (%s)\n", c.ChunkID, c.S3Key)
 				}
+			case manifest.ChunkVerifyStructureOnly:
+				// #1334: this used to print "✓": only the frame structure was
+				// checked, against no checksum.
+				fmt.Printf("   ⚠ chunk %d STRUCTURE ONLY: %s (%s)\n", c.ChunkID, c.Detail, c.S3Key)
 			case manifest.ChunkVerifyMismatch:
 				fmt.Printf("   ✗ chunk %d CORRUPTED: expected %s, got %s\n", c.ChunkID, c.Expected, c.Actual)
 			case manifest.ChunkVerifyMissing:
@@ -364,8 +368,9 @@ func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, m *manif
 		fmt.Println()
 	}
 
-	fmt.Printf("📊 Deep Verify: %d OK, %d corrupted, %d missing, %d unverifiable%s (of %d chunks)\n",
-		result.OK, result.Mismatched, result.Missing, result.Unverifiable, archivedCount(result.Archived), result.TotalChunks)
+	fmt.Printf("📊 Deep Verify: %d OK, %d corrupted, %d missing, %d unverifiable%s%s (of %d chunks)\n",
+		result.OK, result.Mismatched, result.Missing, result.Unverifiable, archivedCount(result.Archived),
+		structureOnlyCount(result.StructureOnly), result.TotalChunks)
 
 	// #724: a direct-upload dataset records no chunks, so there is nothing to verify
 	// at the chunk level. That is "not applicable", not a failure — reporting FAIL
@@ -373,6 +378,10 @@ func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, m *manif
 	switch {
 	case result.NotApplicable():
 		fmt.Printf("⊘ Chunk objects: not applicable — this dataset stores one object per file (direct upload), so integrity is established per file below\n")
+	case result.Passed() && result.StructureOnly > 0:
+		// #1334: not a failure, as before, but not a match either.
+		fmt.Printf("⚠️  Chunk objects: %d of %d match the manifest; %d had only their frame structure checked, with no checksum to compare, so their files are proven only by their own checksums (below)\n",
+			result.OK, result.TotalChunks, result.StructureOnly)
 	case result.Passed():
 		fmt.Printf("✅ Chunk objects PASS — all %d chunk objects match the manifest\n", result.TotalChunks)
 	default:
@@ -442,11 +451,13 @@ func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, m *manif
 			fmt.Printf("✅ Deep verification PASS — %d files match the manifest, each verified by its own checksum against its own stored object\n",
 				fileRes.TotalFiles)
 		} else if fileRes.FullyVerifiedPerFile() {
-			fmt.Printf("✅ Deep verification PASS — %d chunks and %d files match the manifest, every file by its own checksum\n",
-				result.TotalChunks, fileRes.TotalFiles)
+			// result.OK is every chunk unless some had only their structure
+			// checked (#1334).
+			fmt.Printf("✅ Deep verification PASS — %d chunks and %d files match the manifest, every file by its own checksum%s\n",
+				result.OK, fileRes.TotalFiles, structureOnlyNote(result.StructureOnly))
 		} else {
-			fmt.Printf("✅ Deep verification PASS — %d chunks and %d files match the manifest (%d proven by their chunk's digest: the bytes are confirmed, but corruption localises to a chunk rather than a single file)\n",
-				result.TotalChunks, fileRes.TotalFiles, fileRes.CoveredByChunk)
+			fmt.Printf("✅ Deep verification PASS — %d chunks and %d files match the manifest (%d proven by their chunk's digest: the bytes are confirmed, but corruption localises to a chunk rather than a single file)%s\n",
+				result.OK, fileRes.TotalFiles, fileRes.CoveredByChunk, structureOnlyNote(result.StructureOnly))
 		}
 		return nil
 	}
@@ -509,6 +520,24 @@ func comma(n int) string { return humanize.Comma(int64(n)) }
 // emptyUploadReason explains an upload that records no files (#1046).
 const emptyUploadReason = "this upload's manifest records no files (an upload of an empty directory, " +
 	"or one whose files weren't captured)"
+
+// structureOnlyCount renders the structure-only counter for the chunk summary
+// line, only when there is one (#1334).
+func structureOnlyCount(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf(", %d structure checked only", n)
+}
+
+// structureOnlyNote is the PASS line's note on chunks that had only their
+// structure checked (#1334), or "" when none did.
+func structureOnlyNote(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("; %d chunk(s) record no checksum, so only their structure was checked", n)
+}
 
 // archivedCount renders the archived counter for a summary line, only when
 // there is one, so the line reads as before in the common case.

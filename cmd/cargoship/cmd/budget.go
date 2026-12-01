@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -66,13 +65,24 @@ Examples:
 	var store string
 	cmd.PersistentFlags().StringVar(&store, "store", "",
 		"Budget store location: a local file path, or s3://bucket/prefix for a shared, durable store "+
-			"(default: $CARGOSHIP_BUDGET_STORE, else the local default file)")
+			"(default: $CARGOSHIP_BUDGET_STORE, else the config file's cost_control.budget_store_location, else the local default file). "+
+			"upload, sync and the other budget-checked commands enforce from that default, not from --store")
 
-	// Add subcommands
-	cmd.AddCommand(newBudgetStatusCmd(&store))
-	cmd.AddCommand(newBudgetSetCmd(&store))
-	cmd.AddCommand(newBudgetListCmd(&store))
-	cmd.AddCommand(newBudgetRemoveCmd(&store))
+	// Add subcommands. #1330: each says when its --store isn't the store the
+	// budget-checked commands enforce from.
+	for _, sub := range []*cobra.Command{
+		newBudgetStatusCmd(&store), newBudgetSetCmd(&store), newBudgetListCmd(&store), newBudgetRemoveCmd(&store),
+	} {
+		run := sub.RunE
+		sub.RunE = func(c *cobra.Command, args []string) error {
+			if err := run(c, args); err != nil {
+				return err
+			}
+			noteGateStore(c.ErrOrStderr(), store)
+			return nil
+		}
+		cmd.AddCommand(sub)
+	}
 
 	return cmd
 }
@@ -577,19 +587,19 @@ func isDVCProject(id string) bool {
 	return id == "dvc_cache" || strings.HasPrefix(id, "dvc_")
 }
 
-// loadCostManager loads the cost manager from the default budget store (the
-// config key, then CARGOSHIP_BUDGET_STORE, then the local file).
+// loadCostManager loads the cost manager from the budget store the
+// budget-checked commands enforce from (see gateBudgetStore).
 func loadCostManager(ctx context.Context) (*cost.Manager, error) {
 	return loadCostManagerAt(ctx, "")
 }
 
 // loadCostManagerAt loads the cost manager from the budget store named by store,
-// a `budget --store` value; empty selects the default, as budgetStoreSpec says.
+// a `budget --store` value; empty selects the gates' store, as budgetStoreSpec
+// says.
 func loadCostManagerAt(ctx context.Context, store string) (*cost.Manager, error) {
-	// #1317: --store is a local file or an S3 store; any other value (gs://,
-	// S3://, an s3:// with no bucket) is the caller's mistake.
-	if err := cost.ValidateStoreSpec(store); err != nil {
-		return nil, fmt.Errorf("%w: --store: %w", ErrUsage, err)
+	spec, err := budgetStoreSpec(store)
+	if err != nil {
+		return nil, err
 	}
 
 	// Load AWS config (#989: the config file's aws.region / aws.profile too)
@@ -602,25 +612,10 @@ func loadCostManagerAt(ctx context.Context, store string) (*cost.Manager, error)
 	cargoConfig := cargoconfig.DefaultAWSConfig()
 
 	// Create cost manager
-	manager, err := cost.NewManagerWithStoreSpec(ctx, &cargoConfig.CostControl, awsCfg, nil, budgetStoreSpec(store, cargoConfig))
+	manager, err := cost.NewManagerWithStoreSpec(ctx, &cargoConfig.CostControl, awsCfg, nil, spec)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create cost manager: %w", err)
 	}
 
 	return manager, nil
-}
-
-// budgetStoreSpec resolves the budget-store location (#246 Phase B). Precedence:
-// store (the --store flag, empty when unset), then the config key, then the
-// CARGOSHIP_BUDGET_STORE env (which may be an s3:// URL or a local path), then
-// the local default. An empty spec selects the local store.
-func budgetStoreSpec(store string, cargoConfig *cargoconfig.AWSConfig) string {
-	spec := store
-	if spec == "" {
-		spec = cargoConfig.CostControl.BudgetStoreLocation
-	}
-	if spec == "" {
-		spec = os.Getenv("CARGOSHIP_BUDGET_STORE")
-	}
-	return spec
 }
