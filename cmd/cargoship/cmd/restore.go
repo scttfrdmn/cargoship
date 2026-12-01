@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -117,6 +118,12 @@ Examples:
 			if all && (hash != "" || len(filePaths) > 0 || gitCommit != "" || dvcStage != "") {
 				return fmt.Errorf("--all cannot be combined with --hash/--file/--git-commit/--dvc-stage")
 			}
+			// #894: with --json, stdout is the JSON result alone; progress
+			// lines go to stderr.
+			var progress io.Writer = os.Stdout
+			if jsonOutput {
+				progress = os.Stderr
+			}
 
 			cfg, err := loadAWSConfig(ctx, region, bucket)
 			if err != nil {
@@ -148,7 +155,7 @@ Examples:
 					return serr
 				}
 				uploadID = sel.UploadID
-				fmt.Printf("🎯 Dataset %s: restoring v%d (upload %s)\n", datasetID, sel.VersionOrdinal, uploadID)
+				_, _ = fmt.Fprintf(progress, "🎯 Dataset %s: restoring v%d (upload %s)\n", datasetID, sel.VersionOrdinal, uploadID)
 			case version > 0 || asOfStr != "":
 				return fmt.Errorf("--version/--as-of require --dataset-id")
 			}
@@ -156,7 +163,7 @@ Examples:
 			// Load the manifest and, for an incremental sync, resolve the chain to
 			// the full effective dataset (#552). Shared with `browse` so the two
 			// can't diverge on chain handling.
-			m, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID)
+			m, err := loadEffectiveManifestTo(ctx, progress, s3Client, kmsClient, bucket, prefix, uploadID)
 			if err != nil {
 				return err
 			}
@@ -233,13 +240,20 @@ Examples:
 
 			// Print Glacier status.
 			if summary := s3pkg.FormatAccessibilityReport(report, restoreTier); summary != "" {
-				fmt.Print(summary)
+				_, _ = fmt.Fprint(progress, summary)
 			}
 
 			if dryRun {
 				// #1119: chunkKeys are resolved keys; StoredBytes resolves the
 				// manifest's own keys to match, and counts direct objects too.
 				totalBytes := se.StoredBytes(chunkKeys)
+				if jsonOutput {
+					// #894: a --json dry run reports as JSON too.
+					return json.NewEncoder(os.Stdout).Encode(map[string]any{
+						"dry_run": true, "chunks": len(chunkKeys), "bytes": totalBytes,
+						"retrieval_cost_usd": report.EstimatedCostUSD, "tier": string(restoreTier),
+					})
+				}
 				fmt.Printf("\n📊 Dry-run summary:\n")
 				fmt.Printf("   Chunks:            %d\n", len(chunkKeys))
 				fmt.Printf("   Data (compressed): %s\n", humanize.Bytes(uint64(totalBytes)))
@@ -253,13 +267,13 @@ Examples:
 			if !report.AllAccessible() {
 				if wait {
 					pending := append(report.InProgress, report.JustRequested...)
-					fmt.Printf("⏳ Waiting for %d chunk(s) to be restored from Glacier…\n", len(pending))
+					_, _ = fmt.Fprintf(progress, "⏳ Waiting for %d chunk(s) to be restored from Glacier…\n", len(pending))
 					if err := gr.WaitForRestore(ctx, bucket, pending, s3pkg.DefaultGlacierPollInterval, func(n int) {
-						fmt.Printf("   Still waiting for %d chunk(s)…\n", n)
+						_, _ = fmt.Fprintf(progress, "   Still waiting for %d chunk(s)…\n", n)
 					}); err != nil {
 						return fmt.Errorf("waiting for Glacier restore: %w", err)
 					}
-					fmt.Println("✅ All chunks are accessible.")
+					_, _ = fmt.Fprintln(progress, "✅ All chunks are accessible.")
 				} else {
 					// Save a job so the user can check and download later.
 					var jobID string
@@ -311,19 +325,19 @@ Examples:
 
 			switch {
 			case hash != "":
-				fmt.Printf("🔍 Restoring file by hash: %s\n", hash)
+				_, _ = fmt.Fprintf(progress, "🔍 Restoring file by hash: %s\n", hash)
 				stats, err = se.ExtractFileByHash(ctx, hash, outputDir)
 
 			case dvcStage != "":
-				fmt.Printf("🔍 Restoring DVC stage: %s\n", dvcStage)
+				_, _ = fmt.Fprintf(progress, "🔍 Restoring DVC stage: %s\n", dvcStage)
 				stats, err = se.BatchRestoreByDVCStage(ctx, dvcStage, outputDir)
 
 			case gitCommit != "":
-				fmt.Printf("🔍 Restoring git commit: %s\n", gitCommit)
+				_, _ = fmt.Fprintf(progress, "🔍 Restoring git commit: %s\n", gitCommit)
 				stats, err = se.BatchRestoreByCommit(ctx, gitCommit, outputDir)
 
 			default:
-				fmt.Printf("🔍 Restoring %d file(s) by path\n", len(filePaths))
+				_, _ = fmt.Fprintf(progress, "🔍 Restoring %d file(s) by path\n", len(filePaths))
 				stats, err = se.BatchRestore(ctx, filePaths, outputDir)
 			}
 
@@ -461,17 +475,24 @@ func resolveEffectiveManifest(ctx context.Context, s3Client *s3.Client, kmsClien
 	return merged, true, nil
 }
 
-// loadEffectiveManifest is resolveEffectiveManifest with progress output.
+// loadEffectiveManifest is resolveEffectiveManifest with progress output on
+// stdout.
 func loadEffectiveManifest(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, actualPrefix, uploadID string) (*manifest.Manifest, error) {
-	fmt.Printf("📥 Loading manifest: %s\n", uploadURL(bucket, actualPrefix, uploadID))
+	return loadEffectiveManifestTo(ctx, os.Stdout, s3Client, kmsClient, bucket, actualPrefix, uploadID)
+}
+
+// loadEffectiveManifestTo is loadEffectiveManifest with its progress lines
+// written to w (stderr for a --json run, #894).
+func loadEffectiveManifestTo(ctx context.Context, w io.Writer, s3Client *s3.Client, kmsClient *kms.Client, bucket, actualPrefix, uploadID string) (*manifest.Manifest, error) {
+	_, _ = fmt.Fprintf(w, "📥 Loading manifest: %s\n", uploadURL(bucket, actualPrefix, uploadID))
 	m, chained, err := resolveEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID)
 	if err != nil {
 		return nil, err
 	}
 	if chained {
-		fmt.Printf("🔗 Resolved incremental version chain: %d files across the full dataset\n\n", m.TotalFiles)
+		_, _ = fmt.Fprintf(w, "🔗 Resolved incremental version chain: %d files across the full dataset\n\n", m.TotalFiles)
 	} else {
-		fmt.Printf("✅ Manifest loaded: %d files, %d chunks\n\n", m.TotalFiles, m.TotalChunks)
+		_, _ = fmt.Fprintf(w, "✅ Manifest loaded: %d files, %d chunks\n\n", m.TotalFiles, m.TotalChunks)
 	}
 	return m, nil
 }

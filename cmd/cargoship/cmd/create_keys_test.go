@@ -15,6 +15,7 @@ import (
 func TestCreateKeys(t *testing.T) {
 	b := bytes.NewBufferString("")
 	cmd := NewRootCmd(b)
+	cmd.SetErr(b) // #894: the logger writes to the err writer
 	dest := t.TempDir()
 	t.Setenv(passphraseEnvVar, "test-passphrase")
 	// Just do a small key so the test runs fast 🤷‍♀️
@@ -33,6 +34,7 @@ func TestCreateKeys(t *testing.T) {
 func TestCreateKeys_PassphraseFromEnvLocksKey(t *testing.T) {
 	b := bytes.NewBufferString("")
 	cmd := NewRootCmd(b)
+	cmd.SetErr(b) // #894: the logger writes to the err writer
 	dest := t.TempDir()
 	t.Setenv(passphraseEnvVar, "s3cr3t-passphrase")
 	cmd.SetArgs([]string{"create", "keys", "--name", "test", "--email", "test@example.com",
@@ -61,6 +63,7 @@ func TestCreateKeys_PassphraseFromEnvLocksKey(t *testing.T) {
 func TestCreateKeys_NonInteractiveWithoutPassphraseFails(t *testing.T) {
 	b := bytes.NewBufferString("")
 	cmd := NewRootCmd(b)
+	cmd.SetErr(b) // #894: the logger writes to the err writer
 	dest := t.TempDir()
 	// t.Setenv first so the original value is restored on cleanup, then unset:
 	// this test needs the variable absent, not empty (empty is its own error).
@@ -82,6 +85,7 @@ func TestCreateKeys_NonInteractiveWithoutPassphraseFails(t *testing.T) {
 func TestCreateKeys_NoPassphraseOptOut(t *testing.T) {
 	b := bytes.NewBufferString("")
 	cmd := NewRootCmd(b)
+	cmd.SetErr(b) // #894: the logger writes to the err writer
 	dest := t.TempDir()
 	cmd.SetArgs([]string{"create", "keys", "--name", "test", "--email", "test@example.com",
 		"--bits", "1024", "--destination", dest, "--no-passphrase"})
@@ -103,6 +107,7 @@ func TestCreateKeys_NoPassphraseOptOut(t *testing.T) {
 func TestCreateKeys_EmptyEnvPassphraseIsRejected(t *testing.T) {
 	b := bytes.NewBufferString("")
 	cmd := NewRootCmd(b)
+	cmd.SetErr(b) // #894: the logger writes to the err writer
 	dest := t.TempDir()
 	t.Setenv(passphraseEnvVar, "")
 	cmd.SetArgs([]string{"create", "keys", "--name", "test", "--email", "test@example.com",
@@ -148,6 +153,7 @@ func TestCreateKeys_RefusesToClobberExistingKey(t *testing.T) {
 func TestCreateKeys_KeyTypeFlagIsHonoured(t *testing.T) {
 	b := bytes.NewBufferString("")
 	cmd := NewRootCmd(b)
+	cmd.SetErr(b) // #894: the logger writes to the err writer
 	dest := t.TempDir()
 	t.Setenv(passphraseEnvVar, "test-passphrase")
 	cmd.SetArgs([]string{"create", "keys", "--name", "test", "--email", "test@example.com",

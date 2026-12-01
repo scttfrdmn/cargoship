@@ -3,6 +3,8 @@ package cmd
 import (
 	"bytes"
 	"log/slog"
+	"math"
+	"runtime/debug"
 	"testing"
 	"time"
 
@@ -282,4 +284,27 @@ func TestUtilityFunctionsCoverage(t *testing.T) {
 	slog.Info("test coverage message")
 	output := buf.String()
 	assert.Contains(t, output, "test coverage message")
+}
+
+// TestLogsGoToStderrNotStdout pins #894: the logger wrote to the root's out
+// writer (cmd.OutOrStderr(), which is stdout on the root), so a log line
+// landed in --json output and `2>/dev/null` didn't hide it. Logs go to the err
+// writer; help, completion and results stay on the out writer.
+func TestLogsGoToStderrNotStdout(t *testing.T) {
+	prev := slog.Default()
+	t.Cleanup(func() {
+		slog.SetDefault(prev)
+		debug.SetMemoryLimit(math.MaxInt64) // the Go default
+	})
+	var stdout, stderr bytes.Buffer
+	root := NewRootCmd(&stdout)
+	root.SetErr(&stderr)
+	// --memory-limit logs an INFO line in the persistent pre-run; help is
+	// written to the out writer.
+	root.SetArgs([]string{"--memory-limit", "1TB", "help"})
+	require.NoError(t, root.Execute())
+
+	assert.Contains(t, stderr.String(), "overriding memory handling", "the log line is missing from stderr")
+	assert.NotContains(t, stdout.String(), "overriding memory handling", "a log line went to stdout")
+	assert.Contains(t, stdout.String(), "Usage:", "help left stdout")
 }
