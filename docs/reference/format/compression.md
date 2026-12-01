@@ -43,6 +43,22 @@ named constants (`LevelFastest`/`Fast`/`Default`/`Better`/`Best` = 1/3/5/7/9)
 cover the common points; intermediate levels are used directly as integers.
 :::
 
+::: info The encoder has four speeds
+The zstd encoder CargoShip uses ([klauspost/compress](https://github.com/klauspost/compress))
+offers four compression speeds, so a level selects one of them:
+
+| Level | Encoder speed |
+|-------|---------------|
+| 1, 2 | `SpeedFastest` |
+| 3, 4, 5 | `SpeedDefault` |
+| 6, 7, 8 | `SpeedBetterCompression` |
+| 9 and above | `SpeedBestCompression` |
+
+So the "unknown" level 5 compresses like level 3, and `--compression-level 19`
+or `22` compresses exactly like `9`. A reader needs none of this: every speed
+writes standard zstd frames.
+:::
+
 ### AI-assisted classification (Magika)
 
 When CargoShip's optional Magika file-type detection is enabled, the detected
@@ -92,11 +108,13 @@ field-level signal, but the key extension is always definitive.
 
 ## Random-access frame index (format 2.1)
 
-By default a compressed chunk is a single zstd frame, so restoring one file means
-downloading and decoding the whole chunk. With `--frame-size N` (default
-`16MiB`; `0` disables it), the archiver cuts the zstd stream into multiple
-independently-decodable frames — a new frame once `N` uncompressed bytes have
-accumulated — and records a **frame index** in the manifest.
+By default the archiver cuts each compressed chunk's zstd stream into
+independently decodable frames — a new frame once 16 MiB of uncompressed bytes
+have accumulated (`upload --frame-size N` changes the size; `0` writes a single
+frame) — and records a **frame index** in the manifest. A reader can then fetch
+and decode just the frames that hold one file, instead of the whole chunk. A
+single-frame chunk (`--frame-size 0`, a plain `.tar` chunk, or a pre-2.1 archive)
+has no index, so restoring one file from it means reading the whole object.
 
 Cuts normally land on a file boundary, so a small file sits wholly inside one
 frame and a reader can fetch and decode just that frame. **A file larger than

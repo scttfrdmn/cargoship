@@ -1,33 +1,42 @@
 # Archive layout & shard keys
 
-A completed upload is a set of **chunk** objects plus one **manifest** object,
-all living under a single **upload ID** prefix in an S3 bucket. This page
-defines the container format for a chunk, the S3 key scheme, how chunks are
-assigned to shards, and the per-object metadata CargoShip writes.
+A completed upload is a set of data objects plus one **manifest** object, all
+living under a single **upload ID** prefix in an S3 bucket. The data objects are
+either **chunks** (tar archives holding many files) or, for a
+[direct upload](#direct-upload-layout), one object per file. This page defines
+the container format for a chunk, the S3 key scheme, how chunks are assigned to
+shards, and the per-object metadata CargoShip writes.
 
 ## The chunk container
 
-Each chunk is a POSIX `tar` archive, optionally wrapped in a single Zstandard
-stream:
+Each chunk is a POSIX `tar` archive, usually wrapped in a Zstandard stream:
 
 ```
 chunk-{m}.tar.zst
-└── [zstd stream]
+└── [zstd stream: one or more frames]
     └── [tar archive]
-        ├── data/file1.txt      (path relative to source root)
-        ├── data/file2.log
+        ├── /home/alice/data/file1.txt   (the file's absolute source path)
+        ├── /home/alice/data/file2.log
         └── ...
 ```
 
-- **Archive format:** POSIX `ustar` (Go's `archive/tar`).
+- **Archive format:** POSIX `ustar`, with PAX extended headers where a member
+  needs them (long or non-ASCII names, split-file records), written by Go's
+  `archive/tar`.
+- **Member names** are each file's absolute source path in `/` form (on Windows,
+  `C:/src/a.txt`). The manifest's `source_path` is the directory that was
+  uploaded, and restore recreates each file relative to it. `tar -xf` strips the
+  leading `/`, so a manual extraction recreates the full original path under the
+  extraction directory. The names, and the owner names in the headers, are
+  readable by anyone who can read the chunk.
 - **Compression:** the tar stream wrapped in Zstandard — **or none**, in which
-  case the object is a plain `.tar`. See below. The zstd stream is one or more
-  independently-decodable frames: a single frame by default, or several cut at
-  `--frame-size` boundaries when set — between files, and *within* a large file so
-  it never becomes one unseekable multi-GB frame — which records a random-access
-  frame index in the manifest (format 2.1, see
-  [Compression](/reference/format/compression)). Concatenated frames are a valid
-  zstd stream, so a whole-object decode is unaffected either way.
+  case the object is a plain `.tar`. See below. The zstd stream is cut into
+  independently decodable frames every `--frame-size` bytes (16 MiB by default;
+  `0` gives a single frame) — between files, and *within* a large file so it never
+  becomes one unseekable multi-GB frame — and the manifest records a random-access
+  frame index (format 2.1, see [Compression](/reference/format/compression)).
+  Concatenated frames are a valid zstd stream, so a whole-object decode
+  (`zstd -d`) is unaffected.
 - Chunks are produced by streaming: files flow `tar → zstd → S3` through
   in-memory pipes, so nothing is staged to local disk.
 
@@ -47,17 +56,25 @@ a packed archive sequential per chunk.
 
 ### tar attributes
 
-Preserved on each entry:
+Recorded on each entry, and applied by `cargoship restore`:
 
-- File path, relative to the source root (the tar entry `Name`).
+- File path (the tar entry `Name`, as above).
 - Exact byte size.
 - Modification time.
-- File mode / Unix permissions.
+- File mode / Unix permissions. Restore applies them since v0.44.0
+  ([#974](https://github.com/scttfrdmn/cargoship/issues/974)); earlier releases
+  restored every file with the default mode.
 
-Not preserved (intentionally omitted for portability):
+Recorded in the tar header but **not** applied by restore:
 
-- Ownership (UID/GID), extended attributes (xattrs), ACLs, and sparse-file
-  information.
+- Owner and group (UID/GID and their names).
+
+Not recorded:
+
+- Extended attributes (xattrs), ACLs, and sparse-file information.
+- Symbolic links and other non-regular files, which the scanner skips, and empty
+  directories.
+- Hard links, which are stored as separate copies of the file.
 
 ### Plain `.tar` vs `.tar.zst`
 
@@ -99,24 +116,57 @@ s3://{bucket}/{prefix}/uploads/{upload-id}/
 The chunk key is:
 
 ```
-{prefix}/uploads/{upload-id}/shard-{n}/chunk-{m}.tar.zst
+{prefix}/[writers/{writer-id}/]uploads/{upload-id}/shard-{n}/chunk-{m}.tar.zst
 ```
 
 | Component | Format | Example | Notes |
 |-----------|--------|---------|-------|
-| `{prefix}` | optional, user-set | `production` | S3 key prefix; omitted (no leading segment) when empty. |
+| `{prefix}` | optional, user-set | `production` | S3 key prefix, normalized: leading and trailing `/` are dropped, so `s3://b/p/` and `s3://b/p` are the same location. At the bucket root there is no leading segment (the key starts `uploads/`). |
+| `writers/{writer-id}` | optional | `writers/lab-nas-1` | Present only for a writer-isolated upload (`--writer-id`, or a fleet agent). See [Writer segment](#writer-segment). |
 | `uploads` | fixed literal | `uploads` | Constant segment for all CargoShip uploads. |
-| `{upload-id}` | `YYYYMMDD-HHmmss-{random}` | `20260721-123456-abcd1234` | Unique per upload session; timestamp plus hex suffix. |
+| `{upload-id}` | `YYYYMMDD-{8 hex}` | `20260721-a1b2c3d4` | The UTC date the upload started and 4 random bytes in hex. |
 | `shard-{n}` | `shard-0` … `shard-{N-1}` | `shard-3` | Shard (S3 prefix) index, 0-based. |
-| `chunk-{m}` | `chunk-0` … `chunk-M` | `chunk-42` | Globally sequential chunk ID. |
+| `chunk-{m}` | `chunk-0`, `chunk-1`, … | `chunk-42` | Chunk ID: unique within the upload, but not necessarily contiguous (a resumed upload numbers new chunks above the stored ones, and `balance --execute` writes `chunk-rebalance-{m}`). |
 | extension | `.tar.zst` or `.tar` | `.tar.zst` | zstd-wrapped, or plain tar for already-compressed chunks. |
 
-::: info The manifest records the exact key
+::: info The manifest records each key
 You never need to reconstruct a key by formatting rules: every `FileEntry`,
 `ChunkEntry`, and `ShardEntry` in the [manifest](/reference/format/manifest)
-carries the full `s3_key` (and shards carry `chunk_keys`). Use those. The scheme
-here is for understanding and for tools that scan a bucket without a manifest.
+carries its `s3_key` (and shards carry `chunk_keys`). A recorded key is normally
+**relative to the manifest's `prefix`** (`uploads/{upload-id}/shard-0/chunk-0.tar.zst`):
+join it to the prefix to get the object key. Readers should also accept a key that
+already starts with the prefix, a `bucket/`-qualified key, or a URL, which some
+older upload paths stored. The scheme here is for understanding and for tools
+that scan a bucket without a manifest.
 :::
+
+### Writer segment
+
+A writer-isolated upload adds `writers/{writer-id}/` between the prefix and
+`uploads/`, and its manifest sets `writer_id` and the `writers`
+[format feature](/reference/format/#format-versioning). A writer ID is 1–63
+characters from `A-Z a-z 0-9 . _ -`, not only dots and without `..`.
+
+Where the segment sits depends on how the writer ran:
+
+| Writer | Data under |
+|--------|--------------------------|
+| `cargoship sync --writer-id ID`, `upload --writer-id ID`, `ghostship run SOURCE s3://BUCKET/BASE` | `s3://BUCKET/BASE/writers/ID/` |
+| `ghostship run --config-url s3://BUCKET/BASE` (a signed fleet config) | `s3://BUCKET/writers/ID/`, at the **bucket root** ([#958](https://github.com/scttfrdmn/cargoship/issues/958)) |
+
+A fleet's signed configs live separately, under `s3://BUCKET/BASE/fleet/ID/`. A
+fleet agent's heartbeat is `writers/ID/status.json`, beside its uploads.
+
+### Keys written by earlier releases
+
+Readers resolve each recorded key, so these archives restore with a current
+release. Tools that scan a bucket by pattern should know them:
+
+| Written by | Layout |
+|------------|--------|
+| before v0.44.0, at a bucket root | The manifest key began with `/uploads/` (an empty first segment). v0.44.0 and later find it; earlier releases don't find a v0.44.0 bucket-root manifest at `uploads/` ([#1012](https://github.com/scttfrdmn/cargoship/issues/1012)). |
+| `sync` to a trailing-slash prefix (`s3://b/p/`) before v0.44.0 | Chunks under `p//uploads/…`. Only v0.44.0 and later restore these ([#1105](https://github.com/scttfrdmn/cargoship/issues/1105)). |
+| before v0.24.3 | Chunk IDs could repeat across shards ([#494](https://github.com/scttfrdmn/cargoship/issues/494)), so identify a chunk by its `s3_key`, never by `id` alone. |
 
 ### Direct-upload layout
 
@@ -177,8 +227,9 @@ so chunk 0 → shard 0, chunk 1 → shard 1, …, chunk 8 → shard 0 with 8 sha
 other strategies (`hash`, `size`, `type`, `directory`) derive the shard from the
 chunk's contents, sizes, or paths instead — see
 [Sharding](/guides/features/sharding). Each shard is an independent S3 key
-prefix, which is what lets uploads and restores parallelize S3 request throughput
-rather than serializing through one prefix.
+prefix with its own upload workers, so the shard count mainly sets upload
+concurrency (shards × 2 workers × 4 parts in flight). S3's per-prefix request
+limits apply only once S3 has scaled a prefix.
 
 ::: warning Readers must not recompute assignment
 The strategy is an **upload-time** choice and is not recorded in the manifest.
@@ -212,7 +263,7 @@ Read them with:
 ```bash
 aws s3api head-object \
   --bucket my-bucket \
-  --key uploads/20260721-123456-abcd1234/shard-0/chunk-0.tar.zst \
+  --key uploads/20260721-a1b2c3d4/shard-0/chunk-0.tar.zst \
   --query 'Metadata'
 ```
 
@@ -256,25 +307,30 @@ See the [Manifest schema](/reference/format/manifest) for the JSON structure and
 
 ## Manual extraction with standard tools
 
-Because the format is open, you can recover data with `aws`, `zstd`, and `tar`
-alone:
+Because the format is open, you can recover data with `aws`, `gzip`, `zstd`, and
+`tar` alone. zstd isn't preinstalled on macOS (`brew install zstd`).
 
 ```bash
 # 1. Fetch and read the manifest (gzip, not zstd)
-aws s3 cp s3://my-bucket/uploads/20260721-123456-abcd1234/manifest.json.gz .
+aws s3 cp s3://my-bucket/uploads/20260721-a1b2c3d4/manifest.json.gz .
 gzip -dc manifest.json.gz | jq .
 
 # 2. Download a chunk
 aws s3 cp \
-  s3://my-bucket/uploads/20260721-123456-abcd1234/shard-0/chunk-0.tar.zst .
+  s3://my-bucket/uploads/20260721-a1b2c3d4/shard-0/chunk-0.tar.zst .
 
-# 3. Decompress and extract (.tar.zst)
-zstd -d chunk-0.tar.zst
-tar -xf chunk-0.tar -C ./extracted/
+# 3. Decompress and extract (.tar.zst); tar strips the leading "/" from names
+mkdir -p ./extracted
+zstd -dc chunk-0.tar.zst | tar -xf - -C ./extracted/
 
 # For a plain .tar chunk, skip the zstd step:
 #   tar -xf chunk-0.tar -C ./extracted/
 ```
 
-For split large files reassembled across chunks, see
-[Split files](/reference/format/split-files).
+Some archives need more:
+
+- **Direct uploads** have no chunks: each `files/…` object is the file itself.
+- **Split files** span chunks as `{path}.part{N}` members; concatenate the parts
+  in order. See [Split files](/reference/format/split-files).
+- **Encrypted manifests** (`manifest.encrypted.json.gz`) need `kms:Decrypt` on the
+  upload's key; see [Encryption](/reference/format/encryption).

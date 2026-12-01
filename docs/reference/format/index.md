@@ -5,10 +5,12 @@ on-S3 storage format. It is written for **tooling authors** — anyone building 
 reader, mounting layer, verifier, or migration tool that must consume CargoShip
 archives without running CargoShip itself.
 
-The format is **open, transparent, and portable** by design. Every archive can
-be extracted with standard `tar` and `zstd`, and every upload is described by a
-JSON manifest you can parse with any language. Nothing about reading your data
-depends on CargoShip being installed.
+The format is **open, transparent, and portable** by design. Every chunk can be
+extracted with standard `tar` and `zstd`, every direct-upload object is the file
+itself, and every upload is described by a gzip-compressed JSON manifest you can
+parse with any language. Reading your data doesn't depend on CargoShip being
+installed, with one exception: an `--encrypt-manifest` manifest needs AWS KMS to
+decrypt.
 
 ::: tip This spec describes the wire format, not the CLI
 For command behavior and flags, see the [Command reference](/reference/commands/upload).
@@ -21,7 +23,7 @@ bytes and JSON on S3.
 
 | Page | Covers |
 |------|--------|
-| [Archive layout & shard keys](/reference/format/archive-layout) | The `tar`/`.tar.zst` container, the S3 key scheme, upload IDs, shard assignment, and per-object S3 metadata. |
+| [Archive layout & shard keys](/reference/format/archive-layout) | The `tar`/`.tar.zst` container, the S3 key scheme (including the `writers/` segment and the direct-upload `files/` layout), upload IDs, shard assignment, and per-object S3 metadata. |
 | [Compression](/reference/format/compression) | The content-adaptive zstd level table, the plain-`.tar` fallback, and how a reader detects which applies. |
 | [Manifest schema](/reference/format/manifest) | Every struct in the manifest JSON — `Manifest`, `FileEntry`, `ChunkEntry`, `ShardEntry`, and all optional metadata blocks — with exact field names, types, and JSON tags. |
 | [Encryption](/reference/format/encryption) | The `EncryptionMetadata` block, S3 server-side data encryption, and the KMS-envelope-encrypted manifest wrapper. |
@@ -43,7 +45,7 @@ a genuinely breaking change.
 
 | Format version | Status | Notes |
 |----------------|--------|-------|
-| `2.2` | **Current** — written by all current releases | Adds optional dataset-versioning identity (`dataset_id`, `version_ordinal`; `versioning` feature) on top of 2.1. |
+| `2.2` | **Current** — written by all current releases | Adds optional dataset-versioning identity (`dataset_id`, `version_ordinal`; `versioning` feature) on top of 2.1, and the optional `writer_id` (`writers` feature). |
 | `2.1` | Readable | Added the optional random-access frame index (`format_features`, `ChunkEntry.frames`, `FileEntry.archive_offset`) on top of 2.0. |
 | `2.0` | Readable | Core format. |
 
@@ -61,6 +63,10 @@ const (
 	// FormatFeatureVersioning marks a manifest carrying dataset-versioning
 	// identity (dataset_id, version_ordinal; #521).
 	FormatFeatureVersioning = "versioning"
+
+	// FormatFeatureWriters marks a writer-isolated upload (writer_id set;
+	// objects under writers/<id>/; #520).
+	FormatFeatureWriters = "writers"
 )
 ```
 
@@ -77,6 +83,8 @@ blocks are:
 - `version_info`, `git_metadata`, `dvc_compatibility`, `dvc_pipeline` — dataset and pipeline provenance
 - `previous_manifest_id`, `sync_type`, `deleted_paths` — incremental sync chaining
 - `dataset_id`, `version_ordinal` — dataset versioning (2.2; see [dataset versioning](/guides/inspecting))
+- `writer_id` — writer isolation (the `writers` feature; see [Writer segment](/reference/format/archive-layout#writer-segment))
+- `checksum_algorithm` — the hash used for chunk and per-file checksums (`sha256`)
 - Per-file split fields (`offset`, `length`, `part_index`, `total_parts`) and DVC/dedup fields
 
 ### Compatibility rules for readers
@@ -93,7 +101,9 @@ A conformant reader **must** follow these rules to remain forward-compatible.
    unused. Their absence is normal, not an error.
 3. **Branch on `version` only for major changes.** Within `2.x`, behavior is
    additive. A future `3.0` would signal a breaking change and warrant explicit
-   handling.
+   handling. CargoShip itself refuses a manifest whose major version is newer
+   than it reads (since v0.43.0), with "upgrade cargoship", instead of misreading
+   it.
 4. **Do not assume compression from the manifest alone.** A chunk may be a plain
    `.tar` even when the manifest's top-level `compression_type` is `zstd`. See
    [Compression](/reference/format/compression) for the authoritative per-chunk
@@ -102,7 +112,11 @@ A conformant reader **must** follow these rules to remain forward-compatible.
 ## Stability guarantees
 
 - The `tar` + `zstd` container and the `uploads/{upload-id}/shard-{n}/chunk-{m}`
-  key scheme are stable and extractable with standard tooling.
+  key scheme (with the optional `writers/{id}/` segment, and `files/` for direct
+  uploads) are stable and extractable with standard tooling. Readers must take
+  each key from the manifest rather than rebuild it: layouts written by earlier
+  releases differ in places (see
+  [Keys written by earlier releases](/reference/format/archive-layout#keys-written-by-earlier-releases)).
 - The `version` field governs format compatibility; new minor additions are
   backward compatible and clients ignore unknown fields.
 - CargoShip **reads** all historical format versions; it **writes** the current
