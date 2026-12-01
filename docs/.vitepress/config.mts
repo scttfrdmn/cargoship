@@ -53,6 +53,7 @@ const sidebar = {
         { text: 'Your first upload', link: '/start/first-upload' },
         { text: 'Verify & restore it', link: '/start/verify-and-restore' },
         { text: 'Keep it current', link: '/start/keep-it-current' },
+        { text: 'Upgrading & behaviour changes', link: '/start/upgrading' },
         { text: 'Clean up', link: '/start/cleanup' },
       ],
     },
