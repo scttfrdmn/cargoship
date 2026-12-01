@@ -1,8 +1,10 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -20,7 +22,7 @@ func estimateComparison(t *testing.T, n int, args ...string) string {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, fmt.Sprintf("f%04d.txt", i)), []byte("cargoship-test estimate comparison\n"), 0o600))
 	}
 	var err error
-	out := captureStdout(t, func() {
+	out := drainStdout(t, func() {
 		c := NewEstimateCmd()
 		c.SetArgs(append([]string{dir, "--show-comparison", "--show-parallel=false", "--show-upload-optimization=false"}, args...))
 		c.SetOut(os.Stderr)
@@ -30,6 +32,27 @@ func estimateComparison(t *testing.T, n int, args ...string) string {
 	})
 	require.NoError(t, err, out)
 	return out
+}
+
+// drainStdout is captureStdout that reads the pipe while fn runs. The
+// comparison report is longer than a Windows pipe buffer, so a capture that
+// reads only after fn returns blocks fn's writes for good.
+func drainStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	orig := os.Stdout
+	rd, wr, err := os.Pipe()
+	require.NoError(t, err)
+	done := make(chan string)
+	go func() {
+		var buf bytes.Buffer
+		_, _ = io.Copy(&buf, rd)
+		done <- buf.String()
+	}()
+	os.Stdout = wr
+	defer func() { os.Stdout = orig }()
+	fn()
+	_ = wr.Close()
+	return <-done
 }
 
 // comparisonJSON is the part of `estimate --format json` these tests read.
