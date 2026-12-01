@@ -137,5 +137,4 @@ search above finds, or `--file`. With no config anywhere it creates
 - [Configuration schema](/reference/configuration) — every field explained.
 - [Interactive setup wizard](/guides/config/setup) — guided first-time setup.
 - [Budgets & volume quotas](/guides/cost/budgets) — budgets live in the budget store, not this file.
-
 - Reference: [Configuration & context commands](/reference/commands/config).

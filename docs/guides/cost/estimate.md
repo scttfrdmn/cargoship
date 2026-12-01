@@ -108,7 +108,6 @@ approval workflows. The default `--format table` is meant for humans.
 - **Lead with `--show-comparison`** so stakeholders see the request-count win from
   chunking. It assumes about 100 files per chunk; real chunks are sized by bytes,
   so treat the chunk count as rough.
-
 - **Set `--region` to your bucket's region** — pricing varies by region.
 - **Reserve `--real-time-pricing` for final sign-off**; the built-in table is fine
   for exploration and needs no credentials.

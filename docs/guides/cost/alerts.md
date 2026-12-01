@@ -217,7 +217,6 @@ retries it, and channels that already delivered aren't sent the alert again.
 - **Never commit credentials.** SMTP passwords and webhook URLs are secrets — pass
   them from a secrets manager through the environment variables above, not on a
   command line or in a checked-in file.
-
 - **Use a dedicated sender** (`cargoship-alerts@…`) and a dedicated Slack channel,
   not a personal account or a busy general channel.
 - **Keep TLS on** for email and HTTPS for webhooks; authenticate webhook

@@ -142,7 +142,6 @@ are the same subcommand tree. Once you understand your spend here, cap it in
 - **Tag `--project` from day one** — retroactive attribution isn't possible.
 - **Review `cost projects` weekly** to catch a runaway project early.
 - **Treat forecasts as rough**: they're experimental; check R² before relying on one.
-
 - **Watch the burn-rate trend, not just today's number** — acceleration is the
   early warning.
 - **Pipe `--json` into your monitoring** to chart spend over time.

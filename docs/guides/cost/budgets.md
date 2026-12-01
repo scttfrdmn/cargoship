@@ -267,10 +267,8 @@ Every checked run goes through this sequence before transferring data:
 
 When the run completes, its estimated cost and size are recorded in the budget
 store; nothing is reconciled with your AWS bill afterwards. Only recorded runs
-count: an `upload` is recorded only with `--project`, `sync`, `resume` and fleet
-cycles as the table above says, and `create upload`, `migrate` and other tools
-never. Programmatic access to
-
+count, as the table above says; `create upload`, `migrate` and other tools are
+never recorded. Programmatic access to
 the same checks (`CheckProjectBudget`, `CheckProjectVolumeQuota`,
 `SetProjectBudget`, `GetProjectBudgetStatus`) lives in the
 `github.com/scttfrdmn/cargoship/pkg/aws/cost` package.
