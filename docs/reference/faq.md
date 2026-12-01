@@ -2,17 +2,42 @@
 
 ## What format does CargoShip write?
 
-Open, documented, and portable ones. An upload is a set of `tar.zst` objects
-(tar archives compressed with Zstandard) plus a JSON manifest that indexes every
-file. Nothing is proprietary — the [archive layout](/reference/format/archive-layout)
-and [manifest schema](/reference/format/manifest) are fully specified.
+Open, documented ones. An upload is a set of objects plus a gzip-compressed JSON
+manifest that indexes every file:
+
+- **Chunked uploads** pack files into `tar.zst` objects (tar compressed with
+  Zstandard), or plain `.tar` when a chunk is mostly already-compressed data.
+- **Direct uploads** store each file as its own object, uncompressed. CargoShip
+  picks this for small uploads (up to 1000 files, under 500 MB in total, and an
+  average under 5 MB).
+
+The [archive layout](/reference/format/archive-layout) and
+[manifest schema](/reference/format/manifest) specify both.
 
 ## Can I extract my data without CargoShip?
 
-Yes. Because chunks are ordinary `tar.zst` objects, you can download one from S3
-and unpack it with standard tools (`zstd -d`, then `tar -xf`) — no CargoShip
-binary required. The manifest tells you which chunk holds which file. CargoShip
-just makes selective, checksum-verified extraction convenient.
+Yes, with standard tools. The manifest tells you which object holds which file.
+
+1. Download `manifest.json.gz` and read it with `gunzip -c manifest.json.gz | jq`.
+2. Download the chunk that holds your file.
+3. Unpack it: `zstd -dc chunk-0.tar.zst | tar -xf -` for a `.tar.zst` chunk, or
+   `tar -xf chunk-0.tar` for a plain one. zstd is not preinstalled on macOS:
+   `brew install zstd`.
+
+Some cases need more than that:
+
+- **Direct uploads** need no unpacking: each object is the file itself.
+- **Split files.** A file larger than a chunk is stored as
+  `<path>.part0`, `<path>.part1`, …, which you concatenate in order. See
+  [Split files](/reference/format/split-files).
+- **Paths.** Tar member names are the files' absolute source paths. `tar` strips
+  the leading `/`, so the files land under the full original path inside the
+  extraction directory.
+- **Encrypted manifests** (`manifest.encrypted.json.gz`) need `kms:Decrypt` on the
+  key and the envelope format in [Encryption](/reference/format/encryption).
+
+CargoShip makes selective, checksum-verified extraction convenient. It isn't
+required to get your data back.
 
 ## Is CargoShip a service or a subscription?
 
@@ -23,18 +48,22 @@ data path.
 
 ## Does CargoShip delete or modify my source files?
 
-No. CargoShip only reads your source directory — it never modifies or deletes
-local files during an upload. Destructive S3-side operations (like `cargoship
-delete` or `scuttle`) are separate, explicit commands; see
-[Destructive operations](/reference/commands/destructive) and
-[Costs & safety guarantees](/intro/costs-and-safety).
+No. An upload only reads your source directory. The one exception is opt-in:
+`upload --generate-dvc-files` writes `.dvc` sidecar files, by default into the
+source directory (set `--dvc-output-dir` to put them elsewhere).
+
+CargoShip does write small files of its own under `~/.cargoship/`: resume state,
+the cost ledger and budget store, caches and history. S3-side deletion happens
+only through explicit commands; see
+[Destructive operations](/reference/commands/destructive).
 
 ## What AWS credentials does it use?
 
-The standard AWS credential chain — the same one the AWS CLI uses (environment
-variables, `AWS_PROFILE`, `~/.aws/*`, or an IAM role). If `aws s3 ls` works,
-CargoShip works. CargoShip stores no credentials of its own. See
-[AWS setup](/start/aws-setup).
+The standard AWS credential chain, the same one the AWS CLI uses: environment
+variables, `AWS_PROFILE`, `~/.aws/*`, or an IAM role. If `aws s3 ls` works,
+CargoShip works. CargoShip stores no credentials of its own. The region comes from
+`--region`, then `AWS_REGION` or your profile, then the config file, then the
+bucket's own region. See [AWS setup](/start/aws-setup).
 
 ## What S3 permissions do I need?
 
@@ -44,45 +73,89 @@ what to grant (and which extra permissions Glacier restores and KMS need).
 
 ## What happens if an upload is interrupted?
 
-Nothing is corrupted — an incomplete upload just leaves some chunks in S3 and a
-saved state file in `~/.cargoship/state/`. Re-run the same command and CargoShip
-detects the state and resumes; `--force-restart` ignores it and starts fresh. See
-[Resuming interrupted uploads](/guides/resuming) and the
-[recovery runbook](/reference/recovery).
+The chunks already stored stay in S3, a partial manifest records them, and a state
+file stays in `~/.cargoship/state/`. Re-run the same command with `--resume` to
+continue. In a terminal, re-running without `--resume` asks first. In a script
+there is no prompt, so a new upload starts and the partial one stays in S3, billed.
+`--force-restart` ignores the saved state on purpose. See the
+[recovery runbook](/reference/recovery#retries-resume-and-what-a-re-run-does).
 
 ## Is it safe to retry a failed upload?
 
-Yes. Uploads are idempotent at the chunk level — re-running re-uploads only what's
-missing, and object keys are deterministic so a retry overwrites the same key
-rather than duplicating data. Transient S3 errors are retried automatically
-(3 attempts by default). Details in [Recovery](/reference/recovery#retries-and-idempotency).
+Yes, with two things to know:
+
+- **A plain re-run is a new upload.** Each run gets its own upload ID and prefix,
+  so it never overwrites an earlier upload, but it stores a second copy. After a
+  failed chunk, `upload` deletes what that run stored, so a re-run starts clean.
+- **Add `--resume` to a retry loop.** It continues an interrupted upload, and
+  starts a new one when there is nothing to resume.
+
+The AWS SDK retries individual failed requests. CargoShip doesn't retry a chunk
+whose stream it has already started sending, because a retry could store only the
+remainder; the chunk fails instead
+([#901](https://github.com/scttfrdmn/cargoship/issues/901)).
+
+## Why did my nightly job re-upload everything?
+
+The usual causes:
+
+- **`upload` in cron without `--resume`.** Each run is a new, full upload. For a
+  directory you back up repeatedly, use [`cargoship sync`](/guides/sync), which
+  uploads only new and changed files.
+- **`sync` couldn't match the previous version.** It looks for the newest
+  manifest with the same **absolute** source path. A moved or remounted source
+  directory looks new.
+- **`--force`** was passed, which uploads everything on purpose.
+
+Since v0.44.0, a previous manifest that exists but can't be read (a 403, a KMS
+denial) makes `sync` fail instead of silently re-uploading everything.
 
 ## How do I clean up a partial or unwanted upload?
 
-`cargoship delete s3://…/uploads/<id> --dry-run` to preview, then without
-`--dry-run` to remove that one upload. Orphaned S3 multipart uploads from a hard
-crash can be listed and aborted with `aws s3api list-multipart-uploads` /
-`abort-multipart-upload`. See [Clean up](/start/cleanup).
+Preview with `cargoship delete s3://my-bucket/archives/uploads/<upload-id> --dry-run`,
+then run it without `--dry-run` to remove that one upload. Incomplete S3 multipart
+uploads from a hard crash are listed and aborted with
+`aws s3api list-multipart-uploads` and `abort-multipart-upload`. See
+[Clean up](/start/cleanup).
 
 ## My data is in Glacier / Deep Archive — how do I get it back?
 
-`cargoship restore` handles the thaw: `--tier` picks the retrieval speed
-(`expedited` 1–5 min, `standard` 3–5 h, `bulk` 5–12 h), `--wait` blocks until it's
-ready, and `--dry-run` / `--max-restore-cost` let you see or cap the retrieval
-cost first. See [Restoring files](/guides/restoring#glacier).
+`cargoship restore` handles the thaw:
+
+- **`--tier`** picks the retrieval speed: `standard` (the default; 3–5 hours from
+  GLACIER, up to 12 from DEEP_ARCHIVE), `bulk` (5–12 hours, up to 48 from
+  DEEP_ARCHIVE), or `expedited` (minutes, GLACIER only).
+- **`--wait`** blocks until the objects are ready. Without it, the restore requests
+  the retrieval, saves a job and exits `75`; finish it later with
+  `cargoship restore jobs download`.
+- **`--dry-run`** and **`--max-restore-cost`** show or cap the retrieval cost
+  first.
+
+See [Restoring files](/guides/restoring#glacier) and
+[Exit codes](/reference/exit-codes).
 
 ## Will archives written today still be readable later?
 
-Yes — the archive/manifest format is versioned and backward-readable within the
-guarantees in the [format spec](/reference/format/) and
-[maturity page](/project/maturity). And since chunks are plain `tar.zst`, you can
-always fall back to standard tools.
+Yes. The format is versioned and backward-readable within the guarantees in the
+[format spec](/reference/format/) and [maturity page](/project/maturity), and a
+manifest from a newer major version is refused with "upgrade cargoship" rather
+than misread. Since chunks are plain `tar.zst`, you can always fall back to
+standard tools.
 
 ## How much memory does it use?
 
-Bounded — roughly `chunk_size × workers`, not the size of your dataset, because
-data streams to S3 without staging to disk. A multi-terabyte upload runs in a few
-GB. See [How it works](/intro/how-it-works).
+Upload memory is bounded by chunk size × concurrent workers, not by the size of
+your dataset, because data streams to S3 without a staging copy on disk. Restore
+and `verify --deep` stream chunks too. To cap it, lower `--shard-count` or set
+`--memory-limit`.
+
+## Is CargoShip the right tool for a few large files?
+
+Often not. CargoShip's speed advantage comes from packing many small files into
+few objects. On a few large files a parallel mover such as `s5cmd` was faster in
+our measurement (56 vs 47 MB/s). CargoShip still adds a manifest, `verify --deep`,
+selective restore and cost tracking. See
+[benchmarks](/reference/benchmarks) and [comparison](/reference/comparison).
 
 ## How do I keep costs predictable?
 
@@ -91,9 +164,17 @@ Run `cargoship estimate` before uploading, tag uploads with `--project` and set
 [storage class](/guides/cost/lifecycle) that matches your access pattern. Cold
 classes store cheaply but cost more (and take longer) to retrieve.
 
+## What should a bug report include?
+
+`cargoship --version`, the exact command with secrets removed, what you expected
+and what happened, your OS and architecture, and the rough file count and size.
+The [beta tester brief](/project/beta-testing#what-a-useful-report-contains) has
+the full list.
+
 ## See also
 
 - [Concepts & terminology](/intro/concepts).
 - [How it works](/intro/how-it-works).
+- [Recovery runbook](/reference/recovery).
 - [Troubleshooting](/reference/troubleshooting).
 - [Glossary](/reference/glossary).

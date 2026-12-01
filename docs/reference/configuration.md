@@ -1,16 +1,25 @@
 # Configuration schema
 
-CargoShip reads settings from a YAML configuration file so you don't have to
-repeat flags on every command. Anything in the file can still be overridden by an
-[environment variable](/reference/environment-variables) or a command-line flag —
-see [Config files & precedence](/guides/config/files).
+CargoShip reads a few settings from a YAML configuration file, so you don't have
+to repeat them on every command. Only the keys listed under
+[Which keys are read](#which-keys-are-read) change what a command does; the rest of
+the schema is accepted and validated, and has no effect. A command-line flag wins
+over the file, and for the region and AWS profile so does the
+[environment](/reference/environment-variables). See
+[Config files & precedence](/guides/config/files).
 
 ```bash
-cargoship config --generate            # write an annotated example config
-cargoship config --show                # print the resolved configuration
-cargoship config --validate            # validate the active config
+cargoship config --generate > new.yaml # an annotated example; merge it into your file by hand
+cargoship config --show                # print the loaded configuration
+cargoship config --validate            # validate the active config and list unread keys
 cargoship config --validate-detailed   # also check AWS connectivity & bucket access
 ```
+
+::: warning Don't redirect `--generate` onto your config
+`cargoship config --generate > ~/.cargoship.yaml` replaces the file, including any
+`cost_control` notes, comments and keys you added. Write to a new file and copy
+across what you need, or use `cargoship setup`, which merges and keeps a `.bak`.
+:::
 
 ## File location
 
@@ -114,21 +123,25 @@ The file has eight top-level sections. Defaults below are the values
 |-----|------|---------|-------|
 | `require_encryption` | bool | `false` | **Read.** `upload` and `sync` refuse to run without a KMS key. |
 | `allowed_regions` | list | — | Restrict which regions may be used. |
-| `allowed_storage_classes` | list | all six (below) | Restrict selectable classes. |
+| `allowed_storage_classes` | list | all seven (below) | Restrict selectable classes. |
 | `max_file_size` | size | — | Reject files larger than this. |
 | `blocked_extensions` | list | — | Reject these file extensions. |
 
 Valid storage classes: `STANDARD`, `STANDARD_IA`, `ONEZONE_IA`,
-`INTELLIGENT_TIERING`, `GLACIER`, `DEEP_ARCHIVE`.
+`INTELLIGENT_TIERING`, `GLACIER_IR`, `GLACIER`, `DEEP_ARCHIVE`.
 
 ### `cargohold`
 
-Sharding subsystem — see [Multi-prefix sharding](/guides/features/sharding).
+Sharding settings ("CargoHold" is an old name for sharding) — see
+[Multi-prefix sharding](/guides/features/sharding). None of these keys is read: set
+`--shard-count`, `--shard-strategy` and `--compression-level` on the command
+instead. The commands' own defaults are adaptive shards for `upload` (10 for
+`sync`), `round-robin`, and content-aware compression.
 
 | Key | Type | Default | Notes |
 |-----|------|---------|-------|
-| `enable` | bool | `true` | Use CargoHold sharding. |
-| `shard_count` | int | `10` | Shards (1–100). The `upload` command defaults to adaptive (`--shard-count 0`). |
+| `enable` | bool | `true` | |
+| `shard_count` | int | `10` | Shards (1–100). |
 | `shard_strategy` | string | `hash` | One of `round-robin`, `hash`, `size`, `type`, `directory`. |
 | `compression_level` | int | `3` | Zstandard level (1–22). |
 
@@ -152,13 +165,14 @@ AI file-type detection — see [Magika AI file detection](/guides/features/magik
 is one of the seven valid classes (`aws.region` is optional);
 `upload.max_concurrency` is 1–100; `metrics.namespace` is set when metrics are
 enabled; `logging.level` is one of debug/info/warn/error; `cargohold.shard_count`
-is 1–100 and `shard_strategy` is one of hash/size/type/directory;
+is 1–100 and `shard_strategy` is one of round-robin/hash/size/type/directory;
 `cargohold.compression_level` is 1–22; `magika.batch_size` is 1–10000 and
 `magika.timeout` parses as a duration.
 
 ::: tip
 `cargoship config --generate` prints every key CargoShip reads, commented out, so
-you can start from a working file rather than build one by hand.
+you can start from a working file rather than build one by hand. Write it to a new
+file; don't redirect it over an existing config.
 :::
 
 ## See also

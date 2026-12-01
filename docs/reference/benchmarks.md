@@ -171,6 +171,14 @@ published number be independently reproduced:
   restore is GET-tier requests + egress ($0.09/GB) on the bytes that physically
   leave S3.
 
+::: warning These real-S3 numbers predate v0.42.0 and have not been re-run
+The baseline, the crossover sweep and the competitor comparison below were
+measured in September 2026 with v0.24.5-dev. The upload and restore paths have
+changed since, notably the retry and pipe fixes (#901, #914) and streaming,
+frame-shared restore (#1034, #1036). Treat them as a dated record, not as
+current performance.
+:::
+
 ### Recorded baseline (2026-09-10, macOS → `us-west-2`, STANDARD)
 
 Provenance matters as much here as for the microbenchmarks — these are one
@@ -196,13 +204,13 @@ fixed 64 KB file size, direct vs. forced-packed on real S3:
 | 2000 | 72.6 / 44.9 | 1.1 / 67.3 | 2001 / 3 |
 
 There is no single-axis crossover: **direct uploads faster** for medium-small
-files (parallel PUTs, no archive CPU), but **packing restores far faster and
-costs far fewer requests** at every count. Direct restore is a flat ~1.2 MB/s
-because [`BatchRestore` downloads serially](https://github.com/scttfrdmn/cargoship/issues/472);
-packing amortizes that across a few chunk GETs. CargoShip therefore packs once a
-dataset exceeds a conservative file-count cap (`DirectUploadMaxFiles`, default
-1000), reserving direct upload for genuinely small sets — see
-[#466](https://github.com/scttfrdmn/cargoship/issues/466).
+files (parallel PUTs, no archive CPU), but **packing costs far fewer requests**
+at every count. The direct restore column is out of date: it was a flat
+~1.2 MB/s because restore then fetched direct objects one at a time, which
+[#472](https://github.com/scttfrdmn/cargoship/issues/472) fixed after this sweep.
+CargoShip packs once a dataset exceeds a conservative file-count cap
+(`DirectUploadMaxFiles`, default 1000), reserving direct upload for genuinely
+small sets — see [#466](https://github.com/scttfrdmn/cargoship/issues/466).
 
 ### Competitor comparison (measured, 2026-09-11, LA → `us-west-2`, STANDARD)
 
@@ -248,16 +256,23 @@ with the same model as CargoShip's (`pkg/s3cost`). Harness:
 | **CargoShip** | 47.4 | 3 | $0.00001 | (via harness round-trip) |
 | tar+zstd+cp | 30.5 | 8 | $0.00004 | — |
 
-**Honest read:** on **many-small-file** workloads CargoShip is both fastest and
-cheapest — it packs 5000 files into 5 chunks, so it pays per-object latency and
-per-object request charges a handful of times instead of 5000 (≈700× fewer
-requests than `s5cmd`). On **few-large-file** workloads a raw parallel mover
-(`s5cmd`) is faster (56 vs 47 MB/s) and request counts are all negligible, so
-there CargoShip is competitive, not ahead. Storage was ≈equal on both corpora
-because both are incompressible; compression only helps cost on compressible
-input. The [capability matrix](/project/verification) therefore marks fastest /
-cheapest **Verified for small-file workloads**, competitive elsewhere — not a
-blanket claim.
+**Honest read** (one run of each tool, on these two corpora):
+
+- **Many small files.** CargoShip was the fastest tool tested, and made about
+  700× fewer requests than the per-file movers (`s5cmd`, `rclone`): it packed
+  5000 files into a handful of objects, so it paid per-object latency and request
+  charges a few times instead of 5000. A single `tar` blob made even fewer
+  requests (4 against 7) and was slightly cheaper, but it can't restore one file
+  without downloading everything.
+- **A few large files.** `s5cmd` was faster (56 vs 47 MB/s), and request counts
+  were negligible for every tool. There CargoShip is competitive, not ahead.
+- **Storage** was about equal on both corpora, because both are incompressible.
+  Compression only helps cost on compressible input.
+- **Not measured:** per-file `aws s3 cp`, larger corpora, and other network
+  paths.
+
+The [capability matrix](/project/verification) therefore scopes the speed and
+request-count claims to many-small-file workloads. They are not blanket claims.
 
 ## See also
 
