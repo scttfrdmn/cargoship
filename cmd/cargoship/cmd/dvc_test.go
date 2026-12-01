@@ -143,6 +143,22 @@ func TestDVCStatus_Missing(t *testing.T) {
 	}
 }
 
+// TestDVCStatus_NoChecksum pins #984: a present file whose manifest entry has
+// no MD5 (a --no-file-checksums upload) can't be compared, and saying
+// "unchanged" claimed a comparison that never happened.
+func TestDVCStatus_NoChecksum(t *testing.T) {
+	fpath := filepath.Join(t.TempDir(), "file.txt")
+	if err := os.WriteFile(fpath, []byte("cargoship-dvc-no-checksum"), 0o644); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	if status := computeFileStatus(fpath, ""); status != "cannot compare (no checksum)" {
+		t.Errorf("status = %q, want %q", status, "cannot compare (no checksum)")
+	}
+	if status := computeFileStatus(filepath.Join(t.TempDir(), "absent"), ""); status != "missing" {
+		t.Errorf("an absent file with no checksum: status = %q, want missing", status)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // TestDVCExport_GeneratesFiles
 // ---------------------------------------------------------------------------

@@ -13,7 +13,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"os"
 	"path"
@@ -167,6 +166,11 @@ type SelectiveExtractor struct {
 	s3Client S3Downloader
 	cache    *ChunkCache
 
+	// concurrency bounds how many chunk groups BatchRestore fetches and
+	// extracts at once; 0 means DefaultRestoreConcurrency. Set with
+	// SetConcurrency.
+	concurrency int
+
 	// errMu guards RestoreStats.Errors, which concurrent chunk groups append to.
 	errMu sync.Mutex
 
@@ -288,6 +292,22 @@ func (se *SelectiveExtractor) SetExisting(p ExistingFilePolicy) *SelectiveExtrac
 func (se *SelectiveExtractor) SetFlatten(f bool) *SelectiveExtractor {
 	se.flatten = f
 	return se
+}
+
+// SetConcurrency sets how many chunk groups (a chunk, or one direct-mode
+// object) BatchRestore downloads and extracts at once. n <= 0 restores the
+// default, DefaultRestoreConcurrency. Returns the receiver for chaining.
+func (se *SelectiveExtractor) SetConcurrency(n int) *SelectiveExtractor {
+	se.concurrency = n
+	return se
+}
+
+// poolSize is the BatchRestore worker count.
+func (se *SelectiveExtractor) poolSize() int {
+	if se.concurrency > 0 {
+		return se.concurrency
+	}
+	return DefaultRestoreConcurrency
 }
 
 // checksumMismatch reports whether restore-time verification is active for this
@@ -958,7 +978,7 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 	for _, grp := range chunkMap {
 		groups = append(groups, grp)
 	}
-	sem := make(chan struct{}, restoreConcurrency)
+	sem := make(chan struct{}, se.poolSize())
 	var wg sync.WaitGroup
 	// Frame groups share the pool: each is one ranged GET for its own files.
 	for _, g := range frameGroups {
@@ -1187,10 +1207,11 @@ func platformCaseInsensitive() bool {
 	return runtime.GOOS == "darwin" || runtime.GOOS == "windows"
 }
 
-// restoreConcurrency bounds how many chunk groups BatchRestore downloads and
-// extracts in parallel. Enough to hide per-request latency (the direct-upload
-// win) without holding too many decompressed chunks in memory at once.
-const restoreConcurrency = 16
+// DefaultRestoreConcurrency bounds how many chunk groups BatchRestore downloads
+// and extracts in parallel unless SetConcurrency says otherwise. Enough to hide
+// per-request latency (the direct-upload win) without holding too many
+// decompressed chunks in memory at once.
+const DefaultRestoreConcurrency = 16
 
 // noteFailure counts n files as failed and records why. Every failure path goes
 // through here so Failed and its reasons can't drift apart. Safe for concurrent
@@ -1310,7 +1331,7 @@ func (se *SelectiveExtractor) openChunkStream(ctx context.Context, s3Key string)
 		_ = out.Body.Close()
 		return nil, 0, truncatedObjectError(s3Key, size, want)
 	}
-	return &boundedBody{body: out.Body, max: limit, min: want, what: what,
+	return &limitedBody{r: out.Body, max: limit, min: want, what: what,
 		short: func(got int64) error { return truncatedObjectError(s3Key, got, want) }}, size, nil
 }
 
@@ -1918,14 +1939,13 @@ func (se *SelectiveExtractor) extractFromChunk(r io.Reader, s3Key string, files 
 		want[f.Path] = f
 	}
 
-	// #978: a file with no checksum of its own is checked by the chunk's
-	// whole-object checksum instead. Such files are written and held, and
-	// published only once every byte of the object has been hashed and matched.
-	witness := se.chunkWitness(s3Key, files)
-	var chunkHash hash.Hash
-	if witness != "" {
-		chunkHash = sha256.New()
-		r = io.TeeReader(r, chunkHash)
+	// #978: a file with no checksum of its own is checked by its chunk instead:
+	// the whole-object checksum, or a framed chunk's frame checksums (#1167).
+	// Such files are written and held, and published only once every byte of
+	// the object has gone through the proof and it holds.
+	proof := se.restoreProof(s3Key, files)
+	if proof != nil {
+		r = io.TeeReader(r, proof)
 	}
 	var held []heldFile
 	defer func() {
@@ -1978,7 +1998,7 @@ func (se *SelectiveExtractor) extractFromChunk(r io.Reader, s3Key string, files 
 			continue
 		}
 		if dupCandidate {
-			hold := chunkHash != nil && entry != nil && entry.Checksum == ""
+			hold := proof != nil && entry != nil && entry.Checksum == ""
 			n, w, h, err := se.writeMemberAndDuplicates(tarReader, hdr, entry, dups, root, destDir, hold)
 			restored += n
 			totalBytes += w
@@ -1999,7 +2019,7 @@ func (se *SelectiveExtractor) extractFromChunk(r io.Reader, s3Key string, files 
 		if err != nil {
 			return restored, totalBytes, err
 		}
-		hold := chunkHash != nil && entry.Checksum == ""
+		hold := proof != nil && entry.Checksum == ""
 		written, _, f, err := se.streamMember(tarReader, hdr, entry, root, rel, hold)
 		if err != nil {
 			return restored, totalBytes, err
@@ -2014,14 +2034,14 @@ func (se *SelectiveExtractor) extractFromChunk(r io.Reader, s3Key string, files 
 		totalBytes += written
 	}
 
-	if chunkHash != nil {
-		// Hash the rest of the object too: the tar walk ends at the archive's
+	if proof != nil {
+		// Prove the rest of the object too: the tar walk ends at the archive's
 		// end marker, and a decoder may stop short of the end of the stream.
 		stopDecoder()
 		if _, err := io.Copy(io.Discard, r); err != nil {
 			return restored, totalBytes, fmt.Errorf("read %s: %w", s3Key, err)
 		}
-		if hex.EncodeToString(chunkHash.Sum(nil)) != witness {
+		if !proof.proven() {
 			return restored, totalBytes, fmt.Errorf("chunk checksum mismatch in %s: the stored chunk does not match the manifest, "+
 				"so its %d file(s) with no checksum of their own were not restored", s3Key, len(held))
 		}
@@ -2061,15 +2081,18 @@ type heldFile struct {
 	n     int64 // bytes written
 }
 
-// chunkWitness returns the SHA-256 the chunk at s3Key must hash to when a
-// restore of files has to check it, else "" (#978). It has to when
-// verification is on and some file has nothing else to check it: no checksum
-// of its own, and not a duplicate (which is matched by its content hash).
-// The chunk must record a whole-object SHA-256, which every unframed chunk
-// written since #271 does.
-func (se *SelectiveExtractor) chunkWitness(s3Key string, files []*FileEntry) string {
+// restoreProof returns the proof the chunk at s3Key must pass when a restore of
+// files has to check it, else nil (#978). It has to when verification is on
+// and some file has nothing else to check it: no checksum of its own, and not
+// a duplicate (which is matched by its content hash). The proof is deep
+// verify's (chunkProofFor): the chunk's whole-object SHA-256, which every
+// unframed chunk written since #271 records, or, for a framed chunk, which
+// records none (#522), the checksums of all its frames (#1167). A file in a
+// framed chunk that spans frames is restored from the whole chunk, and was
+// written unchecked. A chunk that records neither has nothing to check against.
+func (se *SelectiveExtractor) restoreProof(s3Key string, files []*FileEntry) *chunkProof {
 	if !se.verify || se.manifest.ChecksumAlgorithm != ChecksumAlgorithmSHA256 {
-		return ""
+		return nil
 	}
 	need := false
 	for _, f := range files {
@@ -2079,14 +2102,17 @@ func (se *SelectiveExtractor) chunkWitness(s3Key string, files []*FileEntry) str
 		}
 	}
 	if !need {
-		return ""
+		return nil
 	}
 	for i := range se.manifest.Chunks {
-		if se.manifest.Chunks[i].S3Key == s3Key {
-			return se.manifest.Chunks[i].Checksum
+		if c := &se.manifest.Chunks[i]; c.S3Key == s3Key {
+			if p := chunkProofFor(c, true); p.canProve() {
+				return p
+			}
+			return nil
 		}
 	}
-	return ""
+	return nil
 }
 
 // prepareRestore returns entry's restore path relative to root, with its
@@ -2294,15 +2320,32 @@ func copyContained(root *os.Root, src, rel string, mode os.FileMode) error {
 // up in an archive written before #910; the frame path refuses those the same
 // way. --no-verify restores the archived bytes as they are, without buffering.
 func checkMemberSize(hdr *tar.Header, entry *FileEntry) error {
-	want := entry.Size
-	if entry.TotalParts > 1 && entry.Length > 0 {
-		want = entry.Length
+	if detail := memberSizeMismatch(hdr.Size, entry); detail != "" {
+		return fmt.Errorf("%s: %s", entry.Path, detail)
 	}
-	if hdr.Size == want {
-		return nil
+	return nil
+}
+
+// memberSizeMismatch says how a tar member of size bytes disagrees with the
+// size the manifest records for entry's member (recordedMemberSize), or returns
+// "" when they agree. Restore (checkMemberSize) and deep verify (#1040) judge a
+// member by this one rule (#1163).
+func memberSizeMismatch(size int64, entry *FileEntry) string {
+	want := recordedMemberSize(entry)
+	if size == want {
+		return ""
 	}
-	return fmt.Errorf("%s: the archive holds %d bytes but the manifest records %d "+
-		"(the file changed while it was being uploaded, or the chunk is corrupt)", entry.Path, hdr.Size, want)
+	return fmt.Sprintf("the archive holds %d bytes but the manifest records %d "+
+		"(the file changed while it was being uploaded, or the chunk is corrupt)", size, want)
+}
+
+// recordedMemberSize is the size of the tar member the manifest says holds f:
+// its Length for a part of a split file, else its Size.
+func recordedMemberSize(f *FileEntry) int64 {
+	if f.TotalParts > 1 && f.Length > 0 {
+		return f.Length
+	}
+	return f.Size
 }
 
 // missingEntriesError reports requested entries that a chunk did not contain,

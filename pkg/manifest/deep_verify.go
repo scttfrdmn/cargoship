@@ -467,13 +467,20 @@ type chunkProof struct {
 	n      int64                // bytes written
 }
 
-// newChunkProof returns the proof for chunk, which proves nothing when the
-// manifest's checksum algorithm can't be recomputed (CSH-SEC-005) or the chunk
-// records no digest that covers all of it.
+// newChunkProof returns the proof for chunk under the verifier's manifest
+// (chunkProofFor).
 func (dv *DeepVerifier) newChunkProof(chunk *ChunkEntry) *chunkProof {
+	return chunkProofFor(chunk, dv.verifiableWithSHA256())
+}
+
+// chunkProofFor returns the proof for chunk, which proves nothing when algoOK
+// is false (the manifest's checksum algorithm can't be recomputed, CSH-SEC-005)
+// or the chunk records no digest that covers all of it (canProve). Restore
+// checks a file with no checksum of its own by the same proof (#1167).
+func chunkProofFor(chunk *ChunkEntry, algoOK bool) *chunkProof {
 	p := &chunkProof{chunk: chunk}
 	switch {
-	case !dv.verifiableWithSHA256():
+	case !algoOK:
 	case chunk.Checksum != "":
 		p.whole = sha256.New()
 	case len(chunk.Frames) > 0:
@@ -499,6 +506,10 @@ func (p *chunkProof) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
+// canProve reports whether the chunk records a digest that covers all of it,
+// so that proven can come out true.
+func (p *chunkProof) canProve() bool { return p.whole != nil || p.frames != nil }
+
 // proven reports the verdict, once the whole object has been written.
 func (p *chunkProof) proven() bool {
 	switch {
@@ -513,36 +524,6 @@ func (p *chunkProof) proven() bool {
 		return p.frames.err == nil && p.frames.idx == len(p.chunk.Frames)
 	}
 	return false
-}
-
-// limitedBody fails a read that would take it past max bytes (CSH-SEC-003),
-// where io.LimitReader would end the stream with a clean EOF and let an
-// oversized object pass as a short one.
-type limitedBody struct {
-	r    io.Reader
-	n    int64
-	max  int64
-	what string
-}
-
-// Read implements io.Reader.
-func (b *limitedBody) Read(p []byte) (int, error) {
-	if b.n > b.max {
-		return 0, b.exceeded()
-	}
-	if room := b.max + 1 - b.n; int64(len(p)) > room {
-		p = p[:room]
-	}
-	n, err := b.r.Read(p)
-	b.n += int64(n)
-	if b.n > b.max {
-		return n, b.exceeded()
-	}
-	return n, err
-}
-
-func (b *limitedBody) exceeded() error {
-	return fmt.Errorf("%s exceeds safety limit of %d bytes (CSH-SEC-003)", b.what, b.max)
 }
 
 // verifyChunk fetches and hashes a single chunk object.
@@ -758,16 +739,6 @@ type entryKey struct {
 // entryKeyOf returns f's entryKey.
 func entryKeyOf(f *FileEntry) entryKey {
 	return entryKey{s3Key: f.S3Key, path: f.Path, part: f.PartIndex}
-}
-
-// recordedMemberSize is the size of the tar member the manifest says holds f:
-// its Length for a part of a split file, else its Size. It is the size restore
-// requires (checkMemberSize).
-func recordedMemberSize(f *FileEntry) int64 {
-	if f.TotalParts > 1 && f.Length > 0 {
-		return f.Length
-	}
-	return f.Size
 }
 
 // FileVerifyResult is the per-file outcome of file-level deep verification.
@@ -1367,11 +1338,10 @@ func (dv *DeepVerifier) walkChunkFiles(chunk *ChunkEntry, decompressed io.Reader
 		// here certified an archive restore can't read. Archives written before
 		// #910 can hold such members: the manifest kept the scan's size while
 		// the header took the size archived.
-		if want := recordedMemberSize(entry); hdr.Size != want {
+		if detail := memberSizeMismatch(hdr.Size, entry); detail != "" {
 			results = append(results, FileVerifyResult{
 				Path: path, ChunkID: chunk.ID, Expected: exp, Status: ChunkVerifyMismatch,
-				Detail: fmt.Sprintf("the archive holds %d bytes but the manifest records %d "+
-					"(the file changed while it was being uploaded, or the chunk is corrupt)", hdr.Size, want),
+				Detail: detail,
 			})
 			continue
 		}

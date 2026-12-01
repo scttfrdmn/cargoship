@@ -10,6 +10,8 @@ import (
 
 	"github.com/spf13/viper"
 	"gopkg.in/yaml.v3"
+
+	awsconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 )
 
 // validShardStrategies is the accepted set for cargohold.shard_strategy.
@@ -313,17 +315,7 @@ func (m *Manager) validateConfig() error {
 	// AWS_REGION / the profile, else the bucket's own.
 
 	// Validate storage class; unset means the commands' default (STANDARD).
-	validStorageClasses := map[string]bool{
-		"STANDARD":            true,
-		"STANDARD_IA":         true,
-		"ONEZONE_IA":          true,
-		"INTELLIGENT_TIERING": true,
-		"GLACIER_IR":          true,
-		"GLACIER":             true,
-		"DEEP_ARCHIVE":        true,
-	}
-
-	if sc := m.config.Storage.DefaultStorageClass; sc != "" && !validStorageClasses[sc] {
+	if sc := m.config.Storage.DefaultStorageClass; sc != "" && !awsconfig.IsValidStorageClass(awsconfig.StorageClass(sc)) {
 		return fmt.Errorf("invalid storage class: %s", sc)
 	}
 

@@ -53,6 +53,22 @@ func TestLegacySlashedPrefix_BalanceExecute(t *testing.T) {
 		t.Errorf("balance left every vacated chunk at its slashed key: %d before, %d after (%v)", len(before), len(left), left)
 	}
 
+	// #1171: the updated manifest is stored at the normalized key; the old one
+	// at the slashed key named the chunks just deleted, and listers that walk
+	// both forms (#1094) still found it.
+	page, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
+		Prefix: aws.String("backups//uploads/" + uploadID + "/manifest")})
+	if err != nil {
+		t.Fatalf("list legacy manifests: %v", err)
+	}
+	for _, obj := range page.Contents {
+		t.Errorf("balance left the pre-#1012 manifest %s, which names the deleted chunks", aws.ToString(obj.Key))
+	}
+	if _, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket),
+		Key: aws.String("backups/uploads/" + uploadID + "/manifest.json.gz")}); err != nil {
+		t.Errorf("the updated manifest is not at the normalized key: %v", err)
+	}
+
 	restoreDir := t.TempDir()
 	if out, err := runCargoshipAllowErr(t, "restore", url, restoreDir, "--all", "--region", "us-east-1"); err != nil {
 		t.Fatalf("restore after balance failed: %v\n%s", err, out)

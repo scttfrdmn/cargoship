@@ -3,6 +3,7 @@ package pipeline
 
 import (
 	"context"
+	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -125,7 +126,13 @@ type directManifestBuilder interface {
 	// RecordDirectFile records a stored file's key and the checksum, size and
 	// modification time of the bytes sent (#1015).
 	RecordDirectFile(path string, shardID int, s3Key, checksum string, size int64, modTime time.Time)
+	// SetFileContentHash records the MD5 of the bytes sent, for DVC (#987).
+	SetFileContentHash(path, contentHash string)
 }
+
+// The pipeline finds the direct builder by asserting this interface on its
+// manifest builder, so a missing method would drop every direct file's record.
+var _ directManifestBuilder = (*manifest.Builder)(nil)
 
 // S3Uploader is an interface for uploading to S3 (allows mocking)
 type S3Uploader interface {
@@ -399,6 +406,9 @@ func (s *DirectUploaderStage) uploadFile(ctx context.Context, file chunking.File
 		// bytes sent (when enabled), and their size and modification time (#1015).
 		if s.config.ManifestBuilder != nil {
 			s.config.ManifestBuilder.RecordDirectFile(file.Path, 0, s3Key, sent.checksum, sent.size, sent.modTime)
+			if sent.contentHash != "" {
+				s.config.ManifestBuilder.SetFileContentHash(file.Path, sent.contentHash)
+			}
 		}
 
 		// Success
@@ -423,9 +433,10 @@ func (s *DirectUploaderStage) uploadFile(ctx context.Context, file chunking.File
 
 // sentFile is what one successful direct PUT sent.
 type sentFile struct {
-	checksum string // SHA-256 of the bytes sent; "" when checksums are off
-	size     int64
-	modTime  time.Time
+	checksum    string // SHA-256 of the bytes sent; "" when checksums are off
+	contentHash string // MD5 of the same bytes, for DVC (#987); "" likewise
+	size        int64
+	modTime     time.Time
 }
 
 // putFile sends f as it is now and reports what was sent (#1015). The size and
@@ -447,7 +458,7 @@ func (s *DirectUploaderStage) putFile(ctx context.Context, f *os.File, file chun
 	var body io.ReadSeeker = section
 	var hasher *sentBytesHasher
 	if s.config.FileChecksums {
-		hasher = &sentBytesHasher{r: section, h: sha256.New()}
+		hasher = &sentBytesHasher{r: section, h: sha256.New(), md5: md5.New()} //nolint:gosec // DVC's content hash, not a security use // nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5 -- DVC protocol hash, not security
 		body = hasher
 	}
 
@@ -492,6 +503,7 @@ func (s *DirectUploaderStage) putFile(ctx context.Context, f *os.File, file chun
 				file.Path, hasher.n, size)
 		}
 		sent.checksum = sum
+		sent.contentHash = hasher.contentHash()
 	}
 	return sent, nil
 }
@@ -499,13 +511,15 @@ func (s *DirectUploaderStage) putFile(ctx context.Context, f *os.File, file chun
 // sentBytesHasher hashes the bytes read from a seekable upload body. The SDK can
 // read a body more than once (to sign it, to checksum it, to retry), rewinding
 // to the start before each pass, so the hash restarts on every rewind. Once the
-// PUT returns, it covers the pass that was sent (#1015).
+// PUT returns, it covers the pass that was sent (#1015). The MD5 for DVC, when
+// set, is taken in the same pass (#987).
 type sentBytesHasher struct {
 	r      io.ReadSeeker
 	h      hash.Hash
-	n      int64 // bytes hashed since the last rewind
-	pos    int64 // current offset in r
-	broken bool  // a read since the last rewind didn't continue where the hashed bytes end
+	md5    hash.Hash // optional
+	n      int64     // bytes hashed since the last rewind
+	pos    int64     // current offset in r
+	broken bool      // a read since the last rewind didn't continue where the hashed bytes end
 }
 
 // Read reads from the body and hashes what it returns.
@@ -516,6 +530,9 @@ func (s *sentBytesHasher) Read(p []byte) (int, error) {
 			s.broken = true
 		}
 		s.h.Write(p[:n])
+		if s.md5 != nil {
+			s.md5.Write(p[:n])
+		}
 		s.n += int64(n)
 		s.pos += int64(n)
 	}
@@ -531,6 +548,9 @@ func (s *sentBytesHasher) Seek(offset int64, whence int) (int64, error) {
 	s.pos = pos
 	if pos == 0 {
 		s.h.Reset()
+		if s.md5 != nil {
+			s.md5.Reset()
+		}
 		s.n, s.broken = 0, false
 	}
 	return pos, nil
@@ -543,6 +563,15 @@ func (s *sentBytesHasher) sum(size int64) (string, bool) {
 		return "", false
 	}
 	return hex.EncodeToString(s.h.Sum(nil)), true
+}
+
+// contentHash returns the MD5 of the pass sum accepted, or "" when the hasher
+// takes none.
+func (s *sentBytesHasher) contentHash() string {
+	if s.md5 == nil {
+		return ""
+	}
+	return hex.EncodeToString(s.md5.Sum(nil))
 }
 
 // buildS3Key constructs the S3 key for a file, preserving its path relative to

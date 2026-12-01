@@ -308,7 +308,9 @@ func initReadme(id, bucket, base string) string {
 		"   `chown 65532:65532 aws-credentials`   (keep 0600)\n"+
 		"6. **Apply the bucket lifecycle rule** (once per bucket, as an operator — the writer's\n"+
 		"   own policy excludes `s3:AbortMultipartUpload` by design, so it cannot do this):\n"+
-		"   `aws s3api put-bucket-lifecycle-configuration --bucket %s --lifecycle-configuration file://bucket-lifecycle.json`\n"+
+		"   `cargoship lifecycle --bucket %s --import bucket-lifecycle.json`\n"+
+		"   This merges the rule into the bucket's lifecycle configuration and keeps every other\n"+
+		"   rule on it. Don't apply the file with the AWS CLI: that replaces all the bucket's rules.\n"+
 		"   Without it, a cycle interrupted mid-upload leaves incomplete multipart uploads that\n"+
 		"   are billed indefinitely, are invisible to `aws s3 ls`, and survive\n"+
 		"   `aws s3 rm --recursive`. Confirm with `cargoship fleet lock-status`.\n"+

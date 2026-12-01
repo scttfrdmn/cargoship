@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -543,16 +544,12 @@ invalid_yaml: [unclosed bracket
 	_ = w.Close()
 	os.Stdout = originalStdout
 
-	// Should not return error even if validation fails
-	assert.NoError(t, err)
-
-	// Read captured output
-	var buf bytes.Buffer
-	_, _ = buf.ReadFrom(r)
-	output := buf.String()
-
-	assert.Contains(t, output, "⚠️ Configuration validation failed")
-	assert.Contains(t, output, "Please fix the errors and try again")
+	// #1045: a config that fails validation after the edit is an error (it
+	// used to print a warning and return nil, so the command exited 0).
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "is not valid")
+	assert.Contains(t, err.Error(), testConfig)
+	_, _ = io.Copy(io.Discard, r)
 }
 
 // Additional tests for runConfig function coverage improvement

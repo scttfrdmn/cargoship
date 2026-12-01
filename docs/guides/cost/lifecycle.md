@@ -171,22 +171,40 @@ cargoship lifecycle --bucket my-bucket --prefix backup --template intelligent-ti
 
 ## Exporting, importing & removing
 
-Review or version-control the current policy, apply a policy from a file, or
-remove lifecycle management entirely:
+Back up or version-control the bucket's rules, restore them from a file, or
+remove CargoShip's rules:
 
 ```bash
-# Export the bucket's current policy to a file
+# Export the bucket's lifecycle rules to a file
 cargoship lifecycle --bucket my-bucket --export policy.json
 
-# Apply a policy from a file (validated on import)
+# Apply the rules in a file
 cargoship lifecycle --bucket my-bucket --import policy.json
 
-# Remove the lifecycle policy
+# Remove CargoShip's lifecycle rules
 cargoship lifecycle --bucket my-bucket --remove
 ```
 
-`--region` selects the region (default: `AWS_REGION` or the profile, else the bucket's region), and `--profile` picks an AWS
-credentials profile.
+`--export` writes every rule on the bucket, CargoShip's and everyone else's, with
+every field S3 returns. The format is the one
+`aws s3api get-bucket-lifecycle-configuration` prints (`{"Rules": [...]}`), so
+dated transitions, size filters and noncurrent-version actions are kept. A
+bucket with no lifecycle rules exports an empty list, which `--import` refuses.
+
+`--import` takes an export, or a CargoShip template file (`{"id": ..., "rules":
+[...]}`). It merges into the bucket's rules instead of replacing them:
+
+- A rule with the same ID as one in the file is replaced.
+- If the file holds any CargoShip rules (IDs starting `cargoship-`), they
+  replace the bucket's CargoShip rules, as applying a template does. A file
+  with none, such as the abort rule `ghostship init` writes, leaves them alone.
+- Every other rule on the bucket stays.
+
+So restoring an export brings back the rules it holds without deleting rules
+other teams added since.
+
+`--region` selects the region (default: `AWS_REGION` or the profile, else the
+bucket's region).
 
 ::: warning --remove clears CargoShip's rules
 `--remove` deletes every lifecycle rule whose ID starts with `cargoship-`, so

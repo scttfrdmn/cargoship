@@ -144,6 +144,12 @@ func runRoundTrip(t *testing.T, baseSize int, wantChunked bool) {
 	// landed rather than assuming a layout.
 	restoredByBase := indexFilesByBase(t, outDir)
 
+	// #987: the MD5 for DVC, keyed by source-relative path.
+	contentHash := map[string]string{}
+	for _, f := range m.Files {
+		contentHash[filepath.ToSlash(manifest.RelativeToSource(m.SourcePath, f.Path))] = f.ContentHash
+	}
+
 	// Assert byte-identity for each planted file.
 	var totalBytes int
 	for _, want := range corpus {
@@ -154,6 +160,7 @@ func runRoundTrip(t *testing.T, baseSize int, wantChunked bool) {
 		assert.Equal(t, want.size, len(got), "size mismatch for %s", want.relPath)
 		assert.Equal(t, want.sum, sha256hex(got),
 			"BYTE MISMATCH after round-trip for %s (integrity invariant failed)", want.relPath)
+		assert.Equal(t, md5Hex(got), contentHash[filepath.ToSlash(want.relPath)], "recorded MD5 of %s", want.relPath)
 		totalBytes += want.size
 	}
 	t.Logf("round-trip OK: %d files byte-identical across upload→restore", len(corpus))

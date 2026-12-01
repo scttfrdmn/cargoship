@@ -532,9 +532,10 @@ func editConfig() error {
 	// Validate the edited configuration
 	manager := config.NewManager()
 	if err := manager.LoadConfig(configPath); err != nil {
-		fmt.Printf("⚠️ Configuration validation failed: %v\n", err)
-		fmt.Printf("Please fix the errors and try again.\n")
-		return nil
+		// #1045: this used to print the failure and exit 0, so a script (or a
+		// user who missed the line) carried on with a config that can't load.
+		return fmt.Errorf("the edited configuration %s is not valid, and was left as saved: %w (fix it, then run 'cargoship config --edit' or 'cargoship config --validate')",
+			configPath, err)
 	}
 
 	fmt.Printf("✅ Configuration saved and validated successfully!\n")

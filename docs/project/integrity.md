@@ -93,9 +93,12 @@ reported corrupt even when no checksum was recorded.
 to be protected on the path that matters most. **`cargoship restore` verifies
 each file's checksum as it writes**, and **refuses to write a file whose stored
 bytes don't match the manifest** — it counts that file as failed rather than
-handing you corrupt data. Files with no recorded checksum restore as before.
-Pass `--no-verify` to skip the check when throughput matters more than catching
-corruption.
+handing you corrupt data. A file with no recorded checksum is checked through its
+chunk's digest instead (the chunk's SHA-256, or every frame's checksum for a
+framed chunk) and is kept only if that matches. A file whose chunk records no
+such digest (an archive from before CargoShip recorded them) restores unchecked.
+Pass `--no-verify` to skip the check when
+throughput matters more than catching corruption.
 
 ## 2. The format is open — you don't need CargoShip to recover
 

@@ -204,23 +204,26 @@ func validateBucketName(bucket string) error {
 	return nil
 }
 
+// IsValidStorageClass reports whether class is a storage class CargoShip
+// accepts. It is the one list: the strict validator here and the config
+// file's storage.default_storage_class check (pkg/config) both use it.
+func IsValidStorageClass(class StorageClass) bool {
+	switch class {
+	case StorageClassStandard, StorageClassStandardIA, StorageClassOneZoneIA, StorageClassIntelligentTiering,
+		StorageClassGlacier, StorageClassGlacierIR, StorageClassDeepArchive:
+		return true
+	}
+	return false
+}
+
 // validateStorageClass validates the storage class value
 func validateStorageClass(class StorageClass) error {
-	validClasses := map[StorageClass]bool{
-		StorageClassStandard:           true,
-		StorageClassStandardIA:         true,
-		StorageClassOneZoneIA:          true,
-		StorageClassIntelligentTiering: true,
-		StorageClassGlacier:            true,
-		StorageClassDeepArchive:        true,
-	}
-
 	if class == "" {
 		return nil // Empty is okay, will use default
 	}
 
-	if !validClasses[class] {
-		return fmt.Errorf("invalid storage class '%s', must be one of: STANDARD, STANDARD_IA, ONEZONE_IA, INTELLIGENT_TIERING, GLACIER, DEEP_ARCHIVE", class)
+	if !IsValidStorageClass(class) {
+		return fmt.Errorf("invalid storage class '%s', must be one of: STANDARD, STANDARD_IA, ONEZONE_IA, INTELLIGENT_TIERING, GLACIER, GLACIER_IR, DEEP_ARCHIVE", class)
 	}
 
 	return nil

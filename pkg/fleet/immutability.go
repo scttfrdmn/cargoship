@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -68,10 +70,10 @@ type ImmutabilityFinding struct {
 	Remediation string   `json:"remediation,omitempty"`
 }
 
-// ImmutabilityReport is the bucket-wide immutability/hygiene posture of a fleet
-// bucket: is history protected against a stolen delete-capable credential, and is
-// failed-upload hygiene in place. Object Lock, versioning, and lifecycle are all
-// bucket-level, so this audits a bucket, not a writer prefix.
+// ImmutabilityReport is the immutability/hygiene posture of a fleet bucket: is
+// history protected against a stolen delete-capable credential, and is
+// failed-upload hygiene in place. Object Lock and versioning are bucket-level;
+// the multipart-upload rule must cover the fleet's writers/ prefix (#1029).
 type ImmutabilityReport struct {
 	Bucket   string                `json:"bucket"`
 	Findings []ImmutabilityFinding `json:"findings"`
@@ -97,18 +99,27 @@ type BucketPostureAPI interface {
 }
 
 // AuditBucketImmutability runs the versioning + Object Lock + lifecycle-hygiene checks
-// against a fleet bucket and returns a posture report. It never mutates the bucket and
-// never returns a fatal error for a single denied/failed check — that check becomes an
-// Unknown finding so the rest of the report still renders.
-func AuditBucketImmutability(ctx context.Context, api BucketPostureAPI, bucket string) (ImmutabilityReport, error) {
+// against a fleet bucket and returns a posture report. base is the fleet's base
+// prefix (the S3 URL the agents back up to; "" for the bucket root): the
+// lifecycle check needs a rule that aborts multipart uploads under its writers/
+// prefix. It never mutates the bucket and never returns a fatal error for a single
+// denied/failed check — that check becomes an Unknown finding so the rest of the
+// report still renders.
+func AuditBucketImmutability(ctx context.Context, api BucketPostureAPI, bucket, base string) (ImmutabilityReport, error) {
 	return ImmutabilityReport{
 		Bucket: bucket,
 		Findings: []ImmutabilityFinding{
 			checkVersioning(ctx, api, bucket),
 			checkObjectLock(ctx, api, bucket),
-			checkLifecycleMPU(ctx, api, bucket),
+			checkLifecycleMPU(ctx, api, bucket, WritersPrefix(base)),
 		},
 	}, nil
+}
+
+// WritersPrefix is the key prefix a fleet's agents write under: <base>/writers/,
+// or writers/ at the bucket root.
+func WritersPrefix(base string) string {
+	return path.Join(strings.Trim(base, "/"), "writers") + "/"
 }
 
 func checkVersioning(ctx context.Context, api BucketPostureAPI, bucket string) ImmutabilityFinding {
@@ -188,31 +199,67 @@ func retentionPeriod(dr *s3types.DefaultRetention) string {
 	}
 }
 
-func checkLifecycleMPU(ctx context.Context, api BucketPostureAPI, bucket string) ImmutabilityFinding {
+// checkLifecycleMPU looks for an enabled rule that aborts incomplete multipart
+// uploads for every key under writers, the prefix the agents write to. Any such
+// rule used to pass, so one scoped to archives/ reported OK while the writers'
+// uploads were never aborted (#1029).
+func checkLifecycleMPU(ctx context.Context, api BucketPostureAPI, bucket, writers string) ImmutabilityFinding {
 	out, err := api.GetBucketLifecycleConfiguration(ctx, &s3.GetBucketLifecycleConfigurationInput{Bucket: aws.String(bucket)})
 	if err != nil {
 		if code := apiErrCode(err); code == "NoSuchLifecycleConfiguration" {
-			return lifecycleMPUMissing("no lifecycle rules")
+			return lifecycleMPUMissing("no lifecycle rules", writers)
 		}
 		return unknownFinding("lifecycle-mpu", "s3:GetBucketLifecycleConfiguration", err)
 	}
+	var elsewhere []string
 	for _, r := range out.Rules {
-		if r.AbortIncompleteMultipartUpload != nil && r.Status == s3types.ExpirationStatusEnabled {
+		if r.AbortIncompleteMultipartUpload == nil || r.Status != s3types.ExpirationStatusEnabled {
+			continue
+		}
+		if mpuRuleCovers(r, writers) {
 			days := aws.ToInt32(r.AbortIncompleteMultipartUpload.DaysAfterInitiation)
 			return ImmutabilityFinding{
 				Check: "lifecycle-mpu", Severity: SevOK,
-				Summary: fmt.Sprintf("AbortIncompleteMultipartUpload after %dd", days),
+				Summary: fmt.Sprintf("AbortIncompleteMultipartUpload after %dd covers %s (rule %s)", days, writers, aws.ToString(r.ID)),
 			}
 		}
+		elsewhere = append(elsewhere, aws.ToString(r.ID))
 	}
-	return lifecycleMPUMissing("no AbortIncompleteMultipartUpload rule")
+	if len(elsewhere) > 0 {
+		return lifecycleMPUMissing(fmt.Sprintf("no AbortIncompleteMultipartUpload rule covers %s (rule %s is filtered to other objects)",
+			writers, strings.Join(elsewhere, ", ")), writers)
+	}
+	return lifecycleMPUMissing("no AbortIncompleteMultipartUpload rule", writers)
 }
 
-func lifecycleMPUMissing(summary string) ImmutabilityFinding {
+// mpuRuleCovers reports whether rule r applies to every key under prefix. An
+// incomplete multipart upload has no tags and no size, so a rule filtered by
+// tag or object size never aborts it; S3 rejects most of those combinations
+// anyway. A rule with no filter, or an empty prefix, covers the whole bucket.
+func mpuRuleCovers(r s3types.LifecycleRule, prefix string) bool {
+	// The deprecated top-level Prefix is still how older rules are scoped.
+	//lint:ignore SA1019 see above
+	rulePrefix := aws.ToString(r.Prefix) //nolint:staticcheck // see above
+	if f := r.Filter; f != nil {
+		if f.Tag != nil || f.ObjectSizeGreaterThan != nil || f.ObjectSizeLessThan != nil {
+			return false
+		}
+		rulePrefix = aws.ToString(f.Prefix)
+		if a := f.And; a != nil {
+			if len(a.Tags) > 0 || a.ObjectSizeGreaterThan != nil || a.ObjectSizeLessThan != nil {
+				return false
+			}
+			rulePrefix = aws.ToString(a.Prefix)
+		}
+	}
+	return strings.HasPrefix(prefix, rulePrefix)
+}
+
+func lifecycleMPUMissing(summary, writers string) ImmutabilityFinding {
 	return ImmutabilityFinding{
 		Check: "lifecycle-mpu", Severity: SevWarn, Summary: summary,
 		Detail:      "the agent does not clean up failed multipart uploads (CleanupOnFailure is off), so incomplete uploads accrue storage cost indefinitely",
-		Remediation: "add a lifecycle rule with AbortIncompleteMultipartUpload (e.g. 7 days)",
+		Remediation: fmt.Sprintf("add a lifecycle rule with AbortIncompleteMultipartUpload (e.g. 7 days) covering %s, with no tag or size filter; ghostship init's bucket-lifecycle.json is one: cargoship lifecycle --bucket BUCKET --import bucket-lifecycle.json", writers),
 	}
 }
 

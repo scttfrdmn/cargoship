@@ -130,8 +130,8 @@ then inspect and restore by stage.
 
 ### Step 1 — Upload with `--dvc-auto`
 
-Run from a directory containing a `dvc.yaml`. CargoShip discovers the stages and
-tags each file entry with the stage that produced it:
+Upload a directory with a `dvc.yaml` at its top. CargoShip discovers the stages
+and tags each file entry with the stage that produced it:
 
 ```bash
 cargoship upload ./ml-project s3://ml-datasets/project-x/ \
@@ -140,13 +140,19 @@ cargoship upload ./ml-project s3://ml-datasets/project-x/ \
   --project project-x
 ```
 
-- `--dvc-auto` reads `dvc.yaml` and annotates each file with its stage name.
+- `--dvc-auto` reads that `dvc.yaml` and annotates each file under a stage's
+  `outs` (paths relative to the uploaded directory) with the stage's name.
 - `--git-metadata` embeds the commit/branch/tag/remote in the manifest, so the
   archive records exactly which code revision produced the data.
 
 To pull provenance from one specific stage's `dvc.yaml` + `dvc.lock` instead,
 use `--dvc-stage <name>`. To emit `.dvc` sidecar files after upload, add
 `--generate-dvc-files`.
+
+The upload also records each file's MD5, the hash DVC compares, in the same pass
+that takes its SHA-256. The `.dvc` sidecars, `dvc status` and `restore --hash`
+all read it. It is recorded whenever per-file checksums are on (the default), so
+an upload made with `--no-file-checksums`, or before v0.46.0, has none.
 
 ### Step 2 — Inspect stages in the archive
 
@@ -161,7 +167,10 @@ cargoship dvc status ./ml-project s3://ml-datasets/project-x/uploads/<id> --stag
 
 `dvc status` reports each file as `unchanged`, `modified`, or `missing` versus
 the manifest's content hashes — a quick way to see what's drifted since the
-archive was made. Add `--json` to any of these for scripting.
+archive was made. It looks each file up at its path relative to the uploaded
+directory, so pass the same directory you uploaded. A file whose entry has no
+content hash reports `cannot compare (no checksum)`. Add `--json` to any of
+these for scripting.
 
 ### Step 3 — Restore a whole stage, or a commit
 
@@ -187,6 +196,9 @@ checkout):
 ```bash
 cargoship dvc export s3://ml-datasets/project-x/uploads/<id> ./dvc-files
 ```
+
+It writes one `.dvc` file per file that has a recorded MD5, at the file's path
+relative to the upload's source.
 
 See [Go `dvc` command](/guides/dvc/command) for the full reference.
 

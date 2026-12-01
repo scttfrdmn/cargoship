@@ -26,6 +26,7 @@ func NewInfoCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "info [s3://bucket/prefix/uploads/upload-id]",
 		Short: "Display metadata and statistics for a CargoShip upload",
+		Args:  cobra.MaximumNArgs(1),
 		Long: `Display comprehensive metadata for a CargoShip upload without downloading data.
 
 The info command downloads only the lightweight manifest (~30KB) and displays:
@@ -58,39 +59,8 @@ Examples:
 			ctx := context.Background()
 
 			// Parse S3 URL from positional argument if provided (Issue #98)
-			if len(args) > 0 {
-				s3URL := args[0]
-				parsedBucket, parsedPath, err := manifest.ParseS3URL(s3URL)
-				if err != nil {
-					return fmt.Errorf("invalid S3 URL: %w", err)
-				}
-
-				// Extract prefix and upload ID from path
-				// Expected format: prefix/uploads/upload-id
-				// Or just: uploads/upload-id (if no prefix)
-				parsedPrefix, parsedUploadID, err := parseUploadPath(parsedPath)
-				if err != nil {
-					return fmt.Errorf("invalid upload path in S3 URL: %w", err)
-				}
-
-				// Override flags with parsed values (only if not already set)
-				if bucket == "" {
-					bucket = parsedBucket
-				}
-				if prefix == "" {
-					prefix = parsedPrefix
-				}
-				if uploadID == "" {
-					uploadID = parsedUploadID
-				}
-			}
-
-			// Validate required parameters
-			if bucket == "" {
-				return fmt.Errorf("bucket is required (provide S3 URL or use --bucket flag)")
-			}
-			if uploadID == "" {
-				return fmt.Errorf("upload-id is required (provide S3 URL or use --upload-id flag)")
+			if err := resolveUploadTarget(args, &bucket, &prefix, &uploadID); err != nil {
+				return err
 			}
 
 			// Load AWS config
@@ -295,4 +265,48 @@ func parseUploadPath(path string) (prefix, uploadID string, err error) {
 	}
 
 	return prefix, uploadID, nil
+}
+
+// resolveUploadTarget fills bucket, prefix and uploadID from the
+// s3://bucket/prefix/uploads/<id> URL in args, the form upload prints as its
+// next step (#98, #994). A flag that was given wins over the URL. With neither,
+// or with a malformed URL, it is a usage error.
+func resolveUploadTarget(args []string, bucket, prefix, uploadID *string) error {
+	if len(args) > 0 {
+		parsedBucket, parsedPath, err := manifest.ParseS3URL(args[0])
+		if err != nil {
+			return fmt.Errorf("%w: invalid S3 URL: %w", ErrUsage, err)
+		}
+		// Expected format: prefix/uploads/upload-id, or uploads/upload-id at
+		// the bucket root.
+		parsedPrefix, parsedUploadID, err := parseUploadPath(parsedPath)
+		if err != nil {
+			return fmt.Errorf("%w: invalid upload path in S3 URL: %w", ErrUsage, err)
+		}
+		if *bucket == "" {
+			*bucket = parsedBucket
+		}
+		if *prefix == "" {
+			*prefix = parsedPrefix
+		}
+		if *uploadID == "" {
+			*uploadID = parsedUploadID
+		}
+	}
+	if *bucket == "" {
+		return fmt.Errorf("%w: bucket is required (give s3://bucket/prefix/uploads/<id> or --bucket)", ErrUsage)
+	}
+	if *uploadID == "" {
+		return fmt.Errorf("%w: upload ID is required (give s3://bucket/prefix/uploads/<id> or --upload-id)", ErrUsage)
+	}
+	return nil
+}
+
+// uploadURL returns the s3://bucket/prefix/uploads/<id> URL that info, list,
+// verify and delete accept, without the empty segment a root prefix would add.
+func uploadURL(bucket, prefix, uploadID string) string {
+	if p := manifest.NormalizePrefix(prefix); p != "" {
+		return fmt.Sprintf("s3://%s/%s/uploads/%s", bucket, p, uploadID)
+	}
+	return fmt.Sprintf("s3://%s/uploads/%s", bucket, uploadID)
 }

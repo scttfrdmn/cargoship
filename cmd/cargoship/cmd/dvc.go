@@ -136,7 +136,12 @@ func newDVCStatusCmd() *cobra.Command {
 			results := make([]fileStatus, 0, len(files))
 
 			for _, fe := range files {
-				localFile := filepath.Join(absLocal, filepath.FromSlash(fe.Path))
+				// #984: by the path relative to the upload's source, as dvc
+				// export lays out its .dvc files.
+				localFile, err := manifest.DVCLocalPath(m.SourcePath, absLocal, fe.Path)
+				if err != nil {
+					return fmt.Errorf("dvc status: %w", err)
+				}
 				status := computeFileStatus(localFile, fe.ContentHash)
 				results = append(results, fileStatus{Path: fe.Path, Status: status})
 			}
@@ -262,15 +267,18 @@ func filterByStage(files []manifest.FileEntry, stage string) []manifest.FileEntr
 	return out
 }
 
-// computeFileStatus returns "unchanged", "modified", or "missing" for the
-// local file at localPath compared to the manifest's ContentHash.
+// computeFileStatus returns "unchanged", "modified", "missing", or "cannot
+// compare (no checksum)" for the local file at localPath compared to the
+// manifest's ContentHash.
 func computeFileStatus(localPath, contentHash string) string {
 	if _, err := os.Stat(localPath); err != nil {
 		return "missing"
 	}
 	if contentHash == "" {
-		// No hash in manifest — can only confirm presence.
-		return "unchanged"
+		// #984: no MD5 in the manifest (--no-file-checksums, or an upload from
+		// before #987), so there is nothing to compare with. Presence alone
+		// isn't "unchanged".
+		return "cannot compare (no checksum)"
 	}
 	h, err := manifest.ComputeContentHash(localPath)
 	if err != nil {

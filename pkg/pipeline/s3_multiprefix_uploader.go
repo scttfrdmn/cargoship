@@ -379,6 +379,7 @@ func (s *S3MultiPrefixUploaderStage) processJob(ctx context.Context, job *Job, p
 			// #271: record per-file content checksums captured during archiving
 			// (no-op when file checksums are disabled).
 			builder.SetFileChecksums(job.Chunk.ID, job.FileChecksums())
+			builder.SetFileContentHashes(job.Chunk.ID, job.FileContentHashes()) // #987: MD5 for DVC
 
 			// #436: record per-file uncompressed tar offsets captured during
 			// archiving (no-op when framing is disabled).

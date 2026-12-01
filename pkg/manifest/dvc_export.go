@@ -158,6 +158,20 @@ func dvcRelPath(sourcePath, entryPath string) (string, error) {
 	return strings.Join(clean, "/"), nil
 }
 
+// DVCLocalPath returns where the local copy of the entry at entryPath lies under
+// localRoot: at the entry's path relative to the upload's source, as dvc export
+// places its .dvc file (#984). Entries record the absolute path walked at
+// upload, so joining one onto localRoot named a file that never exists. An
+// entry dvc export would refuse (a ".." segment, or no usable path) is refused
+// here too.
+func DVCLocalPath(sourcePath, localRoot, entryPath string) (string, error) {
+	rel, err := dvcRelPath(sourcePath, entryPath)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(localRoot, filepath.FromSlash(rel)), nil
+}
+
 // writeDVCFile creates the .dvc sidecar for one FileEntry at rel+".dvc" inside
 // root, keeping an existing one unless opts.Overwrite. It returns 1 when it
 // wrote a file.

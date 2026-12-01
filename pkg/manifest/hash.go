@@ -264,3 +264,36 @@ func ComputeHashesConcurrent(files []string, workers int) (map[string]string, er
 	}
 	return out, firstErr
 }
+
+// SetFileContentHashes records the MD5s the archiver took for the whole files
+// it packed into chunk chunkID (#987), keyed by FileEntry.Path. A split part's
+// entry is left unchanged: an MD5 for DVC describes the whole file. Thread-safe.
+func (b *Builder) SetFileContentHashes(chunkID int, hashes map[string]string) {
+	if len(hashes) == 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for i := range b.manifest.Files {
+		f := &b.manifest.Files[i]
+		if f.ChunkID != chunkID || f.TotalParts > 1 {
+			continue
+		}
+		if h, ok := hashes[f.Path]; ok {
+			f.ContentHash = h
+		}
+	}
+}
+
+// SetFileContentHash records the MD5 of the bytes a direct upload sent for the
+// file at path (#987). Thread-safe.
+func (b *Builder) SetFileContentHash(path, contentHash string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for i := range b.manifest.Files {
+		if f := &b.manifest.Files[i]; f.Path == path {
+			f.ContentHash = contentHash
+			return
+		}
+	}
+}

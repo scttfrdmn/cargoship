@@ -433,3 +433,30 @@ func TestHashCache_ConcurrentAccess(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, numFiles, c2.Len())
 }
+
+// TestBuilder_SetFileContentHashes pins the manifest side of #987: a chunk's
+// MD5s land on its whole-file entries only, a direct file's on its entry, and
+// a rebind clears a stale one, as it clears the SHA-256.
+func TestBuilder_SetFileContentHashes(t *testing.T) {
+	b, err := NewBuilder("u", "/src", "bucket", "", "us-east-1")
+	require.NoError(t, err)
+	b.AddFile(FileEntry{Path: "/src/a", ChunkID: 1})
+	b.AddFile(FileEntry{Path: "/src/b", ChunkID: 2})
+	b.AddFile(FileEntry{Path: "/src/big", ChunkID: 1, PartIndex: 0, TotalParts: 2})
+	b.AddFile(FileEntry{Path: "/src/d"})
+
+	b.SetFileContentHashes(1, nil) // nothing captured: no-op
+	b.SetFileContentHashes(1, map[string]string{"/src/a": "aa", "/src/b": "bb", "/src/big": "xx"})
+	b.SetFileContentHash("/src/d", "dd")
+	b.SetFileContentHash("/src/missing", "zz") // no entry: no-op
+
+	got := map[string]string{}
+	for _, f := range b.Build().Files {
+		got[f.Path] = f.ContentHash
+	}
+	assert.Equal(t, map[string]string{"/src/a": "aa", "/src/b": "", "/src/big": "", "/src/d": "dd"}, got,
+		"only chunk 1's whole files take its hashes")
+
+	b.BindChunkFiles(3, 0, "k", []ChunkFile{{Path: "/src/a"}})
+	assert.Empty(t, b.Build().Files[0].ContentHash, "a rebound entry's MD5 described the old chunk's copy")
+}

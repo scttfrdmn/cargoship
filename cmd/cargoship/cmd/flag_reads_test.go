@@ -16,11 +16,7 @@ import (
 // unreadFlagAllowlist names flags known to be registered and never read, keyed
 // "<file> --<flag>", each with the reason it isn't fixed yet. An entry is a flag
 // that silently does nothing, so keep the list short and tracked.
-var unreadFlagAllowlist = map[string]string{
-	// download.go is outside the #1044 change; follow-up noted on #1044.
-	"download --verbose": "follow-up to #1044",
-	"download --workers": "follow-up to #1044",
-}
+var unreadFlagAllowlist = map[string]string{}
 
 // flagConstructors are the pflag methods that register a flag by name and return
 // its value pointer (Bool("x", ...)), as opposed to binding a variable (BoolVar).
@@ -116,6 +112,7 @@ func TestEveryBoundFlagIsRead(t *testing.T) {
 
 	var bound, named int
 	var unread []string
+	stillUnread := map[string]bool{}
 	for _, r := range regs {
 		if r.obj != nil {
 			bound++
@@ -130,6 +127,7 @@ func TestEveryBoundFlagIsRead(t *testing.T) {
 			continue
 		}
 		if _, ok := unreadFlagAllowlist[r.file+" --"+r.flag]; ok {
+			stillUnread[r.file+" --"+r.flag] = true
 			continue
 		}
 		unread = append(unread, r.pos.String()+": --"+r.flag)
@@ -137,6 +135,13 @@ func TestEveryBoundFlagIsRead(t *testing.T) {
 	sort.Strings(unread)
 	for _, u := range unread {
 		t.Errorf("flag is registered but never read: %s", u)
+	}
+	// #1173: an entry for a flag that is now read hides nothing but would hide
+	// a regression; drop it.
+	for entry := range unreadFlagAllowlist {
+		if !stillUnread[entry] {
+			t.Errorf("unreadFlagAllowlist names %q, which is read (or gone): remove the entry", entry)
+		}
 	}
 	require.Positive(t, bound, "the scan found no bound flags; its rules no longer match the sources")
 	require.Positive(t, named, "the scan found no named flags; its rules no longer match the sources")

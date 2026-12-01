@@ -162,7 +162,9 @@ DVCBudgetExceededError: DVC budget exceeded for project 'my_research_data'
 (operation: push): max=$500.00, spent=$510.50, remaining=$0.00
 ```
 
-All DVC uploads are automatically tagged with:
+With `project_id` set, the cost records of DVC uploads are automatically tagged
+with the following (without a project there are no cost records, so no tags are
+passed):
 
 | Tag | Value |
 |-----|-------|
