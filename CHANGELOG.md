@@ -7,6 +7,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+The third milestone of the audit-2 remediation (#968): documented features that silently did
+nothing now work. Each fix has a regression test that fails without it.
+
+### Behaviour changes
+- **Region resolution** (#986). `--region` defaults to empty on every command. The region comes from
+  the first of these that is set:
+  1. `--region`;
+  2. `AWS_REGION`, `AWS_DEFAULT_REGION` or the profile's region;
+  3. the config file's `aws.region`;
+  4. the bucket's own region;
+  5. us-east-1.
+
+  A wrong configured region is followed to the bucket's region with a note, instead of failing. The
+  old per-command defaults (us-west-2 for some commands, us-east-1 for others) are gone.
+- **The config file is read** (#989).
+  - `aws.region`, `aws.profile`, `storage.default_storage_class` and `storage.kms_key_id` are
+    honoured for upload and sync.
+  - `security.require_encryption` refuses an unencrypted upload or sync.
+  - Keys nothing reads are listed once per run on stderr and by `config --validate`.
+  - `setup` asks only for what is read, and `config --generate` writes every read key commented out.
+- **`sync` and `ghostship run` can encrypt under a KMS key** (#990). `--kms-key-id` and
+  `--encrypt-manifest` are available on both commands and in the signed fleet config (`kms_key_id`,
+  `encrypt_manifest`). Dropping encryption from an encrypted dataset needs `--force`. **Fleet
+  writers provisioned earlier need their IAM policy regenerated** to use a key.
+- **Fleet config signatures are bound to the writer and control prefix** (#1027). The agent keeps
+  its last-good config across restarts, and refuses a rolled-back version or an unapproved scope
+  widening on every run, including `--once`. `ghostship sign-config` now needs `--config-url`.
+  Configs in the old signature format are accepted, with a warning, until the writer adopts a bound
+  one, so **upgrade agents before re-signing**.
+- **Writer IDs are allow-listed** (`[A-Za-z0-9._-]`) (#1028). `.`, `*` and `?` are refused.
+- **Budgets cover `sync`, `resume` and every ghostship cycle** (#991). `sync` gains `--project` and
+  `--ignore-budget`. Global budget alerts are sent (#1079).
+- **New uploads record each file's MD5** (#987), so `restore --hash`, `dvc export`,
+  `--generate-dvc-files` and `dvc status` (modified, unchanged, missing) work. `upload
+  --incremental` reads each same-size file once to hash it, to catch edits that keep the mtime.
+- **`list` and `delete` accept the `s3://…/uploads/<id>` URL** that upload prints (#994).
+- **`estimate` prices the headline in `--storage-class`** (#995) and models GLACIER_IR. An unknown
+  class exits 2.
+- **`lifecycle --export` writes the bucket's real rules, and `--import` merges them back** (#996).
+- **`--tier bulk` and `--tier expedited` are honoured** (#998). These lowercase spellings were sent
+  and priced as Standard. `--tier expedited` on DEEP_ARCHIVE is refused, and `--older-than` takes
+  days (`7d`).
+- **Exit codes report failure as failure:**
+  - `delete` and `scuttle` with failed keys (#1029);
+  - `fleet monitor --once` with stale writers, and `migrate` with a refused delete (#1045);
+  - `config --edit` with an invalid config (#1045).
+- **`ghostship iam-policy` scopes data like `init`** (#997). `ghostship run --shard-count` must be
+  1–100 (#1170).
+
+### Fixed
+- **Config writes:** `setup` and `config --edit` write the config file in use, through symlinks,
+  instead of always `~/.cargoship.yaml` (#982).
+- **DVC:**
+  - `--dvc-auto` annotates stages again (#1085).
+  - `dvc status` compares by source-relative path (#984).
+  - dvc-cargoship passes `--tag` only with a project (#1172).
+- **Restore:** a file without its own checksum in a framed chunk is verified by its frame checksums
+  (#1167).
+- **Fleet and lifecycle:**
+  - `fleet lock-status` checks an AbortIncompleteMultipartUpload rule's scope.
+  - The ghostship init README no longer replaces a bucket's lifecycle rules.
+  - Scuttle removes an orphan mint policy (#1029).
+- **`balance` and `download`:**
+  - `balance` removes the legacy `p//uploads` manifest once the rebalanced one is stored (#1171).
+  - `download --workers` sets the restore pool size (#1173).
+
+### Internal
+- **Shared helpers:** one bounded-body helper and one member-size rule are shared by restore and
+  verify (#1163).
+
 ## [0.45.0] - 2026-11-30
 
 The second milestone of the audit-2 remediation (#968): verify and restore you can trust, and
