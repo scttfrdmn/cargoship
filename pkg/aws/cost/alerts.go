@@ -806,12 +806,46 @@ func (n *BudgetAlertNotifier) getSlackUsername() string {
 	return "CargoShip Budget Alerts"
 }
 
-// CheckBudgetStatus evaluates budget status and generates alerts if needed
+// CheckBudgetStatus evaluates budget status and generates alerts if needed. An
+// empty projectID checks the global budgets (#1079): the team ceiling (`budget
+// set --global`), then the legacy monthly budget or budget periods. It used to
+// ask GetProjectBudgetStatus for project "", which always errors, so no global
+// alert could ever be sent. No global budget configured means no alert.
 func (m *Manager) CheckBudgetStatus(ctx context.Context, projectID string) (*BudgetAlert, error) {
-	// Get budget status
+	if projectID == "" {
+		for _, status := range m.globalBudgetStatuses() {
+			if alert := budgetAlertFor("", status); alert != nil {
+				return alert, nil
+			}
+		}
+		return nil, nil
+	}
 	status, err := m.GetProjectBudgetStatus(projectID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get budget status: %w", err)
+	}
+	return budgetAlertFor(projectID, status), nil
+}
+
+// globalBudgetStatuses returns the status of each global budget that is
+// configured: the team ceiling, then the legacy monthly budget / budget periods.
+func (m *Manager) globalBudgetStatuses() []*BudgetStatus {
+	var out []*BudgetStatus
+	if gb := m.config.GlobalBudget; gb != nil && (gb.MaxBudget > 0 || gb.MaxVolumeGB > 0) {
+		out = append(out, m.GetGlobalTeamBudgetStatus())
+	}
+	if m.config.MaxMonthlyBudget > 0 || len(m.config.BudgetPeriods) > 0 {
+		out = append(out, m.GetGlobalBudgetStatus())
+	}
+	return out
+}
+
+// budgetAlertFor returns the alert status calls for, or nil. An empty
+// projectID is the global budget.
+func budgetAlertFor(projectID string, status *BudgetStatus) *BudgetAlert {
+	subject := fmt.Sprintf("Project %s", projectID)
+	if projectID == "" {
+		subject = "Spending across all projects"
 	}
 
 	// Check for cost alerts
@@ -824,7 +858,7 @@ func (m *Manager) CheckBudgetStatus(ctx context.Context, projectID string) (*Bud
 				Type:              AlertTypeCostOverBudget,
 				Severity:          SeverityCritical,
 				ProjectID:         projectID,
-				Description:       fmt.Sprintf("Project %s has exceeded its budget", projectID),
+				Description:       fmt.Sprintf("%s has exceeded its budget", subject),
 				IsGlobal:          projectID == "",
 				MaxBudget:         status.MaxBudget,
 				CurrentSpend:      status.CurrentSpend,
@@ -833,7 +867,7 @@ func (m *Manager) CheckBudgetStatus(ctx context.Context, projectID string) (*Bud
 				ThresholdPercent:  status.MaxBudget * 0.8,
 				Recommendation:    "Immediate action required: Budget exceeded. Consider pausing uploads or requesting additional budget.",
 				ActionRequired:    true,
-			}, nil
+			}
 		}
 
 		// Check if alert threshold reached (warning)
@@ -844,7 +878,7 @@ func (m *Manager) CheckBudgetStatus(ctx context.Context, projectID string) (*Bud
 				Type:              AlertTypeCostThreshold,
 				Severity:          SeverityWarning,
 				ProjectID:         projectID,
-				Description:       fmt.Sprintf("Project %s has reached its budget alert threshold", projectID),
+				Description:       fmt.Sprintf("%s has reached its budget alert threshold", subject),
 				IsGlobal:          projectID == "",
 				MaxBudget:         status.MaxBudget,
 				CurrentSpend:      status.CurrentSpend,
@@ -853,7 +887,7 @@ func (m *Manager) CheckBudgetStatus(ctx context.Context, projectID string) (*Bud
 				ThresholdPercent:  status.MaxBudget * 0.8,
 				Recommendation:    fmt.Sprintf("Budget threshold reached. %.2f%% of budget consumed. Consider optimizing uploads or requesting additional budget.", status.BudgetUsed*100),
 				ActionRequired:    false,
-			}, nil
+			}
 		}
 
 		// Check if projected to exceed (warning)
@@ -864,7 +898,7 @@ func (m *Manager) CheckBudgetStatus(ctx context.Context, projectID string) (*Bud
 				Type:              AlertTypeBudgetProjection,
 				Severity:          SeverityWarning,
 				ProjectID:         projectID,
-				Description:       fmt.Sprintf("Project %s is projected to exceed its budget", projectID),
+				Description:       fmt.Sprintf("%s is projected to exceed its budget", subject),
 				IsGlobal:          projectID == "",
 				MaxBudget:         status.MaxBudget,
 				CurrentSpend:      status.CurrentSpend,
@@ -873,7 +907,7 @@ func (m *Manager) CheckBudgetStatus(ctx context.Context, projectID string) (*Bud
 				ThresholdPercent:  status.MaxBudget * 0.8,
 				Recommendation:    fmt.Sprintf("Current burn rate ($%.2f/day) will exceed budget. Projected end-of-period spend: $%.2f", status.DailyBurnRate, status.ProjectedEOPSpend),
 				ActionRequired:    false,
-			}, nil
+			}
 		}
 	}
 
@@ -887,7 +921,7 @@ func (m *Manager) CheckBudgetStatus(ctx context.Context, projectID string) (*Bud
 				Type:                   AlertTypeVolumeOverQuota,
 				Severity:               SeverityCritical,
 				ProjectID:              projectID,
-				Description:            fmt.Sprintf("Project %s has exceeded its volume quota", projectID),
+				Description:            fmt.Sprintf("%s has exceeded its volume quota", subject),
 				IsGlobal:               projectID == "",
 				MaxVolumeGB:            status.MaxVolumeGB,
 				CurrentVolumeGB:        status.CurrentVolumeGB,
@@ -896,7 +930,7 @@ func (m *Manager) CheckBudgetStatus(ctx context.Context, projectID string) (*Bud
 				VolumeThresholdPercent: status.MaxVolumeGB * 0.75,
 				Recommendation:         "Immediate action required: Volume quota exceeded. Consider pausing uploads or requesting additional quota.",
 				ActionRequired:         true,
-			}, nil
+			}
 		}
 
 		// Check if alert threshold reached (warning)
@@ -907,7 +941,7 @@ func (m *Manager) CheckBudgetStatus(ctx context.Context, projectID string) (*Bud
 				Type:                   AlertTypeVolumeThreshold,
 				Severity:               SeverityWarning,
 				ProjectID:              projectID,
-				Description:            fmt.Sprintf("Project %s has reached its volume alert threshold", projectID),
+				Description:            fmt.Sprintf("%s has reached its volume alert threshold", subject),
 				IsGlobal:               projectID == "",
 				MaxVolumeGB:            status.MaxVolumeGB,
 				CurrentVolumeGB:        status.CurrentVolumeGB,
@@ -916,7 +950,7 @@ func (m *Manager) CheckBudgetStatus(ctx context.Context, projectID string) (*Bud
 				VolumeThresholdPercent: status.MaxVolumeGB * 0.75,
 				Recommendation:         fmt.Sprintf("Volume threshold reached. %.2f%% of quota consumed. Consider optimizing data volume or requesting additional quota.", status.VolumeUsed*100),
 				ActionRequired:         false,
-			}, nil
+			}
 		}
 
 		// Check if projected to exceed (warning)
@@ -927,7 +961,7 @@ func (m *Manager) CheckBudgetStatus(ctx context.Context, projectID string) (*Bud
 				Type:                   AlertTypeVolumeProjection,
 				Severity:               SeverityWarning,
 				ProjectID:              projectID,
-				Description:            fmt.Sprintf("Project %s is projected to exceed its volume quota", projectID),
+				Description:            fmt.Sprintf("%s is projected to exceed its volume quota", subject),
 				IsGlobal:               projectID == "",
 				MaxVolumeGB:            status.MaxVolumeGB,
 				CurrentVolumeGB:        status.CurrentVolumeGB,
@@ -936,12 +970,12 @@ func (m *Manager) CheckBudgetStatus(ctx context.Context, projectID string) (*Bud
 				VolumeThresholdPercent: status.MaxVolumeGB * 0.75,
 				Recommendation:         fmt.Sprintf("Current volume rate (%.2f GB/day) will exceed quota. Projected end-of-period volume: %.2f GB", status.DailyVolumeBurnRate, status.ProjectedEOPVolume),
 				ActionRequired:         false,
-			}, nil
+			}
 		}
 	}
 
 	// No alerts triggered
-	return nil, nil
+	return nil
 }
 
 // CheckAndNotifyBudgetStatus checks budget status and sends alerts if needed
@@ -952,8 +986,9 @@ func (m *Manager) CheckAndNotifyBudgetStatus(ctx context.Context, projectID stri
 		return fmt.Errorf("failed to check budget status: %w", err)
 	}
 
-	// No alert needed
-	if alert == nil {
+	// No alert needed, or nowhere to send it. #1079: the global alert used to
+	// error before it got here, so a nil notifier was never reached.
+	if alert == nil || notifier == nil {
 		return nil
 	}
 

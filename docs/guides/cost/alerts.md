@@ -31,6 +31,11 @@ Each carries a severity: `info` (below threshold), `warning` (past threshold,
 under max), or `critical` (over max / action required). Slack messages are
 color-coded by severity.
 
+Alerts cover each project budget and the global budgets: the org-wide ceiling
+(`budget set --global`, cost and volume) and a legacy monthly budget or budget
+periods from the cost-control config. A global alert has `is_global: true` and
+no project; the alert config's `send_global_alerts` (on by default) controls it.
+
 ## Email (SMTP)
 
 ```bash
