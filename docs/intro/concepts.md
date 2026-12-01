@@ -6,49 +6,84 @@ docs and in command output — this page defines each once. See also the
 
 ## Upload
 
-A single run of `cargoship upload` (or `sync`). One upload produces one set of
-archive objects and one manifest, all grouped under a unique **upload ID**.
+A single run of `cargoship upload` (or `sync`, or a `ghostship` cycle). One upload
+produces one set of objects and one manifest, all grouped under a unique
+**upload ID**.
 
 ## Upload ID
 
-A timestamped identifier (e.g. `20260721-a1b2c3`) that namespaces everything an
-upload produces in S3, under `…/uploads/<upload-id>/`. You pass it to
-inspection and restore commands (`--upload-id`, or as part of an `s3://…/uploads/<id>`
-URL).
+The date plus 8 hex digits (e.g. `20260721-a1b2c3d4`). It namespaces everything an
+upload produces in S3, under `…/uploads/<upload-id>/`. Commands address an upload
+by its URL, `s3://bucket/prefix/uploads/<upload-id>`, which `upload` prints when it
+finishes, or by `--bucket`, `--prefix` and `--upload-id`.
+
+## Dataset and version
+
+A **dataset** is a chain of uploads of one source directory: `sync` (and
+`upload --incremental`) adds a **version** to it, recording only what changed and
+pointing at the version before. Each version has an ordinal (v1, v2, …). Restoring
+any version gives back the whole dataset as it was at that version. A single
+`upload` is a dataset of one version, whose dataset ID is its upload ID. See
+[dataset versioning](/guides/inspecting#datasets-and-versions).
 
 ## File entry
 
-One record in the manifest for one source file: its relative path, size,
-modification time, the chunk and shard it landed in, its S3 key, and optional
-hashes and metadata (including AI-detected type and DVC provenance).
+One record in the manifest for one source file: its **absolute** source path (restore
+recreates paths relative to the upload's source directory), size, modification
+time, the chunk and shard it landed in, its S3 key, its SHA-256 and MD5, and optional
+metadata (including AI-detected type and DVC provenance). Because the path is
+absolute, a plaintext manifest shows user and directory names to anyone who can read
+the bucket.
 
 ## Chunk
 
 The unit that becomes **one S3 object**. The chunker groups source files into
 chunks (targeting a size range), then the archiver writes each chunk as a
 `tar.zst` (or `.tar`) object. A very large file may be split across multiple
-chunks (see [split-file records](/reference/format/split-files)).
+chunks (see [split-file records](/reference/format/split-files)). Chunk IDs are
+unique within an upload but not necessarily contiguous.
+
+## Frame
+
+A compressed chunk is cut into independent zstd **frames**, every 16 MiB by default
+(`--frame-size`), each with its own checksum. Restore reads only the frames that
+hold the files it needs.
 
 ## Shard
 
-An S3 key **prefix** (`shard-0`, `shard-1`, …) that chunks are distributed across
-to parallelize S3 request throughput. The number of shards — the **shard count** —
-is chosen [adaptively](/guides/features/sharding) (4–32) or set with
-`--shard-count`. Distribution is controlled by `--shard-strategy`
-(round-robin, hash, size, type, directory).
+An S3 key **prefix** (`shard-0`, `shard-1`, …) that chunks are distributed across.
+Each shard has its own upload workers, so the number of shards — the **shard
+count** — sets how many uploads run at once. It is chosen
+[adaptively](/guides/features/sharding) (4–32) or set with `--shard-count`.
+Distribution is controlled by `--shard-strategy` (round-robin, hash, size, type,
+directory).
 
-## CargoHold
+## Direct upload
 
-The name for CargoShip's sharding subsystem — the intelligent distribution of
-chunks across shards. When you see "CargoHold sharding," it refers to this.
+The layout of a small upload (at most 1,000 files, under 500 MB, under 5 MB per file
+on average): each file is stored as its own uncompressed object under
+`uploads/<upload-id>/files/`, with no chunks or shards. See
+[How it works](/intro/how-it-works#small-uploads-direct-mode).
 
 ## Manifest
 
-The JSON index of an upload (`manifest.json` / `manifest.json.gz`). It maps every
-file entry to its chunk, shard, and S3 key, and records totals, compression,
-encryption, and optional Git/DVC metadata. Current format is **v2.0**
-(v1.0 is read-compatible). It is the source of truth for all later operations —
-see the [Manifest schema](/reference/format/manifest).
+The gzipped JSON index of an upload (`manifest.json.gz`, or
+`manifest.encrypted.json.gz` with `--encrypt-manifest`). It maps every file entry to
+its chunk, shard, and S3 key, and records totals, compression, encryption, and
+optional Git/DVC metadata. The current format is **v2.2**; v2.1 and v2.0 manifests
+remain readable, and a manifest from a future major version (3.x) is refused rather
+than misread. It is the source of truth for all later operations — see the
+[Manifest schema](/reference/format/manifest).
+
+While an upload runs, a **partial manifest** (`manifest.partial.json.gz`, or
+`manifest.partial.encrypted.json.gz`) records progress so an interrupted upload can
+be [resumed](/guides/resuming). It is replaced by the final manifest when the upload
+completes.
+
+## Archive
+
+The format: the chunk (or direct) objects plus the manifest that describes them. The
+[format spec](/reference/format/) defines it.
 
 ## Storage class & tier
 
@@ -59,18 +94,33 @@ age with [tier-aware storage](/guides/features/tiering).
 ## Restore vs. download
 
 - **Download** ([`cargoship download`](/guides/downloading)) pulls files that are
-  in an immediately-readable storage class.
+  in an immediately-readable storage class, selected by glob pattern, path or shard.
 - **Restore** ([`cargoship restore`](/guides/restoring)) additionally handles
   Glacier/Deep Archive retrieval (which requires a thaw step and has retrieval
-  cost), and can select files by hash, path, Git commit, or DVC stage.
+  cost), and selects files by path, content hash, Git commit, DVC stage, or all of
+  them (`--all`).
 
 ## Project
 
-A cost-tracking label. Assigning `--project <id>` on upload groups spend so you
-can set [budgets and quotas](/guides/cost/budgets) and generate per-project
-[cost reports](/guides/cost/management).
+A cost-tracking label. Assigning `--project <id>` on upload or sync counts the run
+against that project's [budget](/guides/cost/budgets) and groups its estimated
+spend in [cost reports](/guides/cost/management).
+
+## Fleet mode terms
+
+- **Writer** — an identity that owns a key prefix, `writers/<id>/`. Set with
+  `--writer-id`; each writer's data is isolated from the others'.
+- **Agent** — a running `cargoship ghostship run` process, backing up as one writer.
+- **Fleet** — the writers that share one operator signing key and pull signed
+  configs from one place.
+- **Fleet base** — the `s3://BUCKET/BASE` location that holds each writer's signed
+  config under `fleet/<id>/`.
+
+"ghostship" is the command; "fleet mode" is the feature. See
+[Fleet mode](/enterprise/).
 
 ## Next
 
 - [How it works](/intro/how-it-works) — see these pieces in motion.
+- [What is and isn't backed up](/intro/data-safety) — the limits of a backup.
 - [Quick Start](/start/quickstart) — put them to use.

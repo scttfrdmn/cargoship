@@ -40,6 +40,7 @@ const sidebar = {
         { text: 'How it works (the pipeline)', link: '/intro/how-it-works' },
         { text: 'Concepts & terminology', link: '/intro/concepts' },
         { text: 'Costs & safety guarantees', link: '/intro/costs-and-safety' },
+        { text: "What is and isn't backed up", link: '/intro/data-safety' },
       ],
     },
     {
