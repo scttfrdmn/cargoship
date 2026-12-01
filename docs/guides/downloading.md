@@ -10,6 +10,10 @@ flag list lives in the [command reference](/reference/commands/inspect).
 cargoship download S3_URL OUTPUT_DIR
 ```
 
+`S3_URL` is the upload's URL as `upload` prints it:
+`s3://BUCKET/PREFIX/uploads/UPLOAD_ID`, or `s3://BUCKET/uploads/UPLOAD_ID` at the
+root of a bucket. A URL without `uploads/UPLOAD_ID` is a usage error (exit 2).
+
 ## Downloading a whole upload
 
 ```bash

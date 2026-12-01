@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -235,9 +234,10 @@ const dvcCacheDirDeprecation = "it has no effect: the .dvc files don't use the D
 // version, the whole dataset rather than its delta (#975). Quiet, since the dvc
 // commands can print JSON on stdout.
 func loadManifestFromS3URL(ctx context.Context, s3URL, region string) (*manifest.Manifest, error) {
-	bucket, prefix, err := parseS3URL(s3URL)
+	// #1238: the upload's URL, parsed as info parses it.
+	bucket, actualPrefix, uploadID, err := parseUploadURL(s3URL)
 	if err != nil {
-		return nil, fmt.Errorf("invalid S3 URL: %w", err)
+		return nil, err
 	}
 
 	cfg, err := loadAWSConfig(ctx, region, bucket)
@@ -246,14 +246,6 @@ func loadManifestFromS3URL(ctx context.Context, s3URL, region string) (*manifest
 	}
 	s3Client := newS3Client(cfg)
 	kmsClient := newKMSClient(cfg, s3Client, bucket)
-
-	var actualPrefix, uploadID string
-	if idx := strings.Index(prefix, "/uploads/"); idx != -1 {
-		actualPrefix = prefix[:idx]
-		uploadID = prefix[idx+9:]
-	} else {
-		uploadID = prefix
-	}
 
 	// Decryption-aware: handles --encrypt-manifest uploads (#479).
 	m, _, err := resolveEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID)

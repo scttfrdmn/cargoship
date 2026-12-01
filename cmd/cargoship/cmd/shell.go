@@ -79,9 +79,10 @@ func runArchiveShell(ctx context.Context, s3URL, region string, cacheGB int64) e
 		ctx = context.Background()
 	}
 
-	bucket, prefix, err := parseS3URL(s3URL)
+	// #1238: the upload's URL, parsed as info parses it.
+	bucket, actualPrefix, uploadID, err := parseUploadURL(s3URL)
 	if err != nil {
-		return fmt.Errorf("invalid S3 URL: %w", err)
+		return err
 	}
 
 	cfg, err := loadAWSConfig(ctx, region, bucket)
@@ -91,14 +92,6 @@ func runArchiveShell(ctx context.Context, s3URL, region string, cacheGB int64) e
 
 	s3Client := newS3Client(cfg)
 	kmsClient := newKMSClient(cfg, s3Client, bucket)
-
-	var actualPrefix, uploadID string
-	if idx := strings.Index(prefix, "/uploads/"); idx != -1 {
-		actualPrefix = prefix[:idx]
-		uploadID = prefix[idx+9:]
-	} else {
-		uploadID = prefix
-	}
 
 	// The whole dataset of an incremental version, not its delta (#975).
 	m, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID)
