@@ -142,11 +142,12 @@ Examples:
 			s3Client := newS3Client(awsCfg)
 
 			if configURL != "" {
+				// #1331: the command line's mistakes exit 2.
 				if configPath != "" || len(args) != 0 {
-					return fmt.Errorf("--config-url cannot be combined with --config or positional args")
+					return fmt.Errorf("%w: --config-url cannot be combined with --config or positional args", ErrUsage)
 				}
 				if publicKeyPath == "" {
-					return fmt.Errorf("--public-key is required with --config-url (the trusted config-signing key)")
+					return fmt.Errorf("%w: --public-key is required with --config-url (the trusted config-signing key)", ErrUsage)
 				}
 				bucket, base, perr := parseS3URL(configURL)
 				if perr != nil {
@@ -154,10 +155,10 @@ Examples:
 				}
 				writerID, err = pipeline.ResolveWriterID(flagWriterID)
 				if err != nil {
-					return fmt.Errorf("invalid --writer-id: %w", err)
+					return fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err)
 				}
 				if writerID == "" {
-					return fmt.Errorf("--config-url requires a writer id (--writer-id or CARGOSHIP_WRITER_ID) to locate its config")
+					return fmt.Errorf("%w: --config-url requires a writer id (--writer-id or CARGOSHIP_WRITER_ID) to locate its config", ErrUsage)
 				}
 				pubPEM, rerr := os.ReadFile(publicKeyPath)
 				if rerr != nil {
@@ -218,7 +219,7 @@ Examples:
 				}
 			} else if configPath != "" {
 				if len(args) != 0 {
-					return fmt.Errorf("--config takes no positional args (got %d); use either --config or SOURCE_DIR S3_URL", len(args))
+					return fmt.Errorf("%w: --config takes no positional args (got %d); use either --config or SOURCE_DIR S3_URL", ErrUsage, len(args))
 				}
 				_, cfg, unknown, lerr := readGhostshipConfig(configPath)
 				if lerr != nil {
@@ -250,7 +251,7 @@ Examples:
 				}
 			} else {
 				if len(args) != 2 {
-					return fmt.Errorf("require SOURCE_DIR and S3_URL, or use --config")
+					return fmt.Errorf("%w: require SOURCE_DIR and S3_URL, or use --config", ErrUsage)
 				}
 				sourceDir, s3URL := args[0], args[1]
 				info, serr := os.Stat(sourceDir)
@@ -266,7 +267,7 @@ Examples:
 				}
 				writerID, err = pipeline.ResolveWriterID(flagWriterID)
 				if err != nil {
-					return fmt.Errorf("invalid --writer-id: %w", err)
+					return fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err)
 				}
 				sources = []syncRunParams{{
 					bucket: bucket, prefix: pipeline.WriterPrefix(prefix, writerID), sourcePath: sourceDir,
