@@ -592,15 +592,29 @@ func (bp *BudgetPeriod) GetPeriodBounds(referenceTime time.Time) (start time.Tim
 	return start, end, nil
 }
 
-// GetDaysElapsed returns the number of days elapsed in the current budget period
+// CalendarDaysBetween returns the number of calendar days from from's date to
+// to's date, reading to in from's location: 0 on the same date, 1 on the next,
+// negative when to is earlier. It counts dates, as stepping with AddDate does,
+// not 24-hour steps: a day that a DST change makes 23 or 25 hours long is still
+// one day (#1247).
+func CalendarDaysBetween(from, to time.Time) int {
+	fy, fm, fd := from.Date()
+	ty, tm, td := to.In(from.Location()).Date()
+	// UTC has no DST, so its midnights are exactly 24 hours apart.
+	a := time.Date(fy, fm, fd, 0, 0, 0, 0, time.UTC)
+	b := time.Date(ty, tm, td, 0, 0, 0, 0, time.UTC)
+	return int(b.Sub(a) / (24 * time.Hour))
+}
+
+// GetDaysElapsed returns the number of calendar days elapsed in the current
+// budget period: 0 on its first day, reported as at least 1 so it can divide.
 func (bp *BudgetPeriod) GetDaysElapsed(referenceTime time.Time) (int, error) {
 	start, _, err := bp.GetPeriodBounds(referenceTime)
 	if err != nil {
 		return 0, err
 	}
 
-	elapsed := referenceTime.Sub(start)
-	days := int(elapsed.Hours() / 24)
+	days := CalendarDaysBetween(start, referenceTime)
 
 	// Always return at least 1 day to avoid division by zero
 	if days < 1 {
@@ -610,15 +624,15 @@ func (bp *BudgetPeriod) GetDaysElapsed(referenceTime time.Time) (int, error) {
 	return days, nil
 }
 
-// GetDaysRemaining returns the number of days remaining in the current budget period
+// GetDaysRemaining returns the number of calendar days left in the current
+// budget period after the reference date: 0 on its last day.
 func (bp *BudgetPeriod) GetDaysRemaining(referenceTime time.Time) (int, error) {
 	_, end, err := bp.GetPeriodBounds(referenceTime)
 	if err != nil {
 		return 0, err
 	}
 
-	remaining := end.Sub(referenceTime)
-	days := int(remaining.Hours() / 24)
+	days := CalendarDaysBetween(referenceTime, end)
 
 	// Return 0 if period has ended
 	if days < 0 {
@@ -628,18 +642,17 @@ func (bp *BudgetPeriod) GetDaysRemaining(referenceTime time.Time) (int, error) {
 	return days, nil
 }
 
-// GetTotalDays returns the total number of days in the current budget period
+// GetTotalDays returns the number of calendar days in the current budget
+// period, its first and last days included. It used to divide the period's
+// duration by 24 hours, which DST and float rounding pushed a day over:
+// November 2026 (DST ends on the 1st) had 31 days, and 2024 had 367 (#1247).
 func (bp *BudgetPeriod) GetTotalDays(referenceTime time.Time) (int, error) {
 	start, end, err := bp.GetPeriodBounds(referenceTime)
 	if err != nil {
 		return 0, err
 	}
 
-	duration := end.Sub(start)
-	days := int(duration.Hours() / 24)
-
-	// Add 1 to include the end day
-	return days + 1, nil
+	return CalendarDaysBetween(start, end) + 1, nil
 }
 
 // CalculateBurnRate calculates the daily burn rate for the current budget period

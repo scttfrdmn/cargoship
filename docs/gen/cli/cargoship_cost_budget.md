@@ -11,8 +11,8 @@ This enables granular cost control where operations can be blocked if they would
 EITHER cost budgets OR volume quotas.
 
 Features:
-- Set cost budgets per project (e.g., $1000/month)
-- Set volume quotas per project (e.g., 500GB/month)
+- Set cost budgets per project (e.g., $1000), cumulative and never reset
+- Set volume quotas per project (e.g., 500GB), cumulative and never reset
 - Separate alert thresholds for cost vs volume
 - Hierarchical enforcement (project limits, then global limits)
 - Real-time budget status with burn rate tracking

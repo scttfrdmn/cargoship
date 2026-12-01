@@ -767,7 +767,7 @@ func TestBudgetPeriod_GetTotalDays(t *testing.T) {
 		{
 			name:   "Yearly period",
 			period: BudgetPeriod{Type: BudgetPeriodYearly},
-			want:   367, // 366 days in 2024 (leap year) + 1
+			want:   366, // 2024 is a leap year (#1247: float rounding made it 367)
 		},
 	}
 

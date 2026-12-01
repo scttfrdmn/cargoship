@@ -840,6 +840,15 @@ func (m *Manager) globalBudgetStatuses() []*BudgetStatus {
 	return out
 }
 
+// projectionWhen names the point a status projects to: ProjectionDays ahead
+// for a cumulative project budget (#1247), else the end of the budget period.
+func projectionWhen(status *BudgetStatus) string {
+	if status.ProjectionDays > 0 {
+		return fmt.Sprintf("in %d days", status.ProjectionDays)
+	}
+	return "at the end of the period"
+}
+
 // budgetAlertFor returns the alert status calls for, or nil. An empty
 // projectID is the global budget.
 func budgetAlertFor(projectID string, status *BudgetStatus) *BudgetAlert {
@@ -905,7 +914,7 @@ func budgetAlertFor(projectID string, status *BudgetStatus) *BudgetAlert {
 				BudgetRemaining:   status.BudgetRemaining,
 				BudgetUsedPercent: status.BudgetUsed * 100,
 				ThresholdPercent:  status.MaxBudget * 0.8,
-				Recommendation:    fmt.Sprintf("Current burn rate ($%.2f/day) will exceed budget. Projected end-of-period spend: $%.2f", status.DailyBurnRate, status.ProjectedEOPSpend),
+				Recommendation:    fmt.Sprintf("Current burn rate ($%.2f/day) will exceed budget. Projected spend %s: $%.2f", status.DailyBurnRate, projectionWhen(status), status.ProjectedEOPSpend),
 				ActionRequired:    false,
 			}
 		}
@@ -968,7 +977,7 @@ func budgetAlertFor(projectID string, status *BudgetStatus) *BudgetAlert {
 				VolumeRemaining:        status.VolumeRemaining,
 				VolumeUsedPercent:      status.VolumeUsed * 100,
 				VolumeThresholdPercent: status.MaxVolumeGB * 0.75,
-				Recommendation:         fmt.Sprintf("Current volume rate (%.2f GB/day) will exceed quota. Projected end-of-period volume: %.2f GB", status.DailyVolumeBurnRate, status.ProjectedEOPVolume),
+				Recommendation:         fmt.Sprintf("Current volume rate (%.2f GB/day) will exceed quota. Projected volume %s: %.2f GB", status.DailyVolumeBurnRate, projectionWhen(status), status.ProjectedEOPVolume),
 				ActionRequired:         false,
 			}
 		}

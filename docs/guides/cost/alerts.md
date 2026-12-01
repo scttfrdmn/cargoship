@@ -1,7 +1,8 @@
 # Alerts & notifications
 
 When a [budget](/guides/cost/budgets) crosses its alert threshold, its hard
-limit, or its projected exhaustion, CargoShip can notify you over four channels:
+limit, or is projected to pass that limit within 30 days, CargoShip can notify
+you over four channels:
 email (SMTP), Slack, custom webhooks, and AWS CloudWatch. Alerts are delivered
 independently — one channel failing doesn't block the others.
 
@@ -47,8 +48,8 @@ Alerts fire on these conditions:
 | `volume_threshold` | Volume crosses the volume alert threshold (e.g. 75%) |
 | `cost_over_budget` | Spend exceeds the maximum budget |
 | `volume_over_quota` | Volume exceeds the maximum quota |
-| `budget_projection` | Forecast shows the budget will be exhausted |
-| `volume_projection` | Forecast shows the quota will be exhausted |
+| `budget_projection` | At the burn rate over the project's history, spend passes the budget within 30 days |
+| `volume_projection` | At the volume rate over the project's history, volume passes the quota within 30 days |
 | `stale_writer` | A fleet writer's heartbeat is overdue (sent by `fleet monitor`, per writer) |
 
 Each carries a severity: `info` (below threshold), `warning` (past threshold,

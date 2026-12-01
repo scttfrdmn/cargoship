@@ -6,13 +6,16 @@ Show budget status for a project
 
 Display detailed budget status for a specific project.
 
+Budgets are cumulative: spending and volume count everything recorded for the
+project since its first upload, and they never reset.
+
 Shows:
 - Maximum cost budget and current spending
 - Maximum volume quota and current usage
 - Remaining budget/quota
 - Usage percentages
-- Daily burn rates
-- Projected end-of-period usage
+- Daily burn rates, averaged over the project's recorded history
+- Usage projected 30 days ahead at those rates
 - Alert status
 
 Examples:
