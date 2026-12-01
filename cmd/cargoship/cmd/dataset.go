@@ -55,7 +55,11 @@ is backed up to a ".pre-compact.bak" object first, and the rewrite is verified
 before anything is deleted.
 
 WARNING: deletion is IRREVERSIBLE. Use --dry-run to preview. Encrypted-manifest
-datasets and mixed direct/chunked chains are not yet supported.`,
+datasets and mixed direct/chunked chains are not yet supported. A chain is mixed
+when some versions were stored as direct uploads and others packed into chunks:
+the mode follows the whole source tree's file count and size at each version,
+and --direct-upload, --force-direct-upload and --encrypt-manifest
+(https://github.com/scttfrdmn/cargoship/issues/1269).`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
