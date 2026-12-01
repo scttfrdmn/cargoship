@@ -145,7 +145,8 @@ func TestDownloadCmd_FilesFlag(t *testing.T) {
 	flag := cmd.Flags().Lookup("files")
 	require.NotNil(t, flag, "files flag should exist")
 
-	assert.Contains(t, flag.Usage, "exact file paths", "Flag usage should mention exact file paths")
+	// #1250: matched as restore --file matches, not by exact path only.
+	assert.Contains(t, flag.Usage, "unique path suffix", "Flag usage should say how paths match")
 }
 
 // TestDownloadCmd_ShardIDsFlag tests shard-ids flag configuration (Issue #96)

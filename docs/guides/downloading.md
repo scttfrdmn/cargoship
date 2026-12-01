@@ -34,9 +34,9 @@ skips the rest.
 cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./logs \
   --pattern "*.log"
 
-# By exact recorded paths (comma-separated)
+# By path (comma-separated)
 cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./reports \
-  --files "/home/me/my-data/data/report.csv,/home/me/my-data/data/summary.csv"
+  --files "data/report.csv,data/summary.csv"
 
 # By shard ID
 cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./restored \
@@ -47,10 +47,14 @@ cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./restored 
   full recorded path. Manifests record absolute source paths, so `"*.log"` matches
   by name, but `"data/*.csv"` matches nothing; write the full path instead
   (`"/home/me/my-data/data/*.csv"`). `*` doesn't cross a `/`.
-- `--files` — comma-separated list of paths exactly as the manifest records them,
-  which is the absolute path at upload time. Run `cargoship list` to see them.
-  (`restore --file` is more forgiving: it also takes a relative path or a file
-  name.)
+- `--files` — comma-separated paths, matched as
+  [`restore --file`](/guides/restoring#selecting-what-to-restore) matches them:
+  the path relative to the directory you uploaded (`data/report.csv`), the full
+  absolute path the manifest records, or just a file name. A relative path matches
+  the recorded path that ends with it, and a bare name matches by file name. If a
+  path matches more than one file, the download is refused before anything is
+  fetched and the candidates are listed. `cargoship list` shows the recorded
+  paths.
 - `--shard-ids` — comma-separated shard IDs; useful when you already know a
   shard's contents from [`cargoship info --verbose`](/guides/inspecting).
 
