@@ -697,16 +697,6 @@ func (c *Calculator) calculateListRequestCost(numRequests int) float64 {
 	return (float64(numRequests) / 1000.0) * ListRequestCost
 }
 
-// calculateLifecycleTransitionCost calculates lifecycle transition request costs
-// Issue #169 Phase 2: Comprehensive request tracking
-// This is a utility method exported for external use by applications that need
-// to calculate lifecycle transition costs independently.
-//
-//nolint:unused // Exported utility method for external callers
-func (c *Calculator) calculateLifecycleTransitionCost(numTransitions int) float64 {
-	return (float64(numTransitions) / 1000.0) * LifecycleTransitionCost
-}
-
 // generateChunkingRecommendations generates cost optimization recommendations for chunking
 func (c *Calculator) generateChunkingRecommendations(stats FileStatistics, storageClass config.StorageClass, savings SavingsBreakdown) []string {
 	var recommendations []string
@@ -817,55 +807,6 @@ func (c *Calculator) calculateRestoreCost(
 		breakdown.TemporaryStorageCost
 
 	return breakdown
-}
-
-// calculateEarlyDeletionPenalty calculates prorated charges for deleting before minimum storage duration
-// Issue #169 Phase 3: Archive tier cost modeling
-// This is a utility method exported for external use by applications that need
-// to calculate early deletion penalties for archive tiers independently.
-//
-//nolint:unused // Exported utility method for external callers
-func (c *Calculator) calculateEarlyDeletionPenalty(
-	ctx context.Context,
-	storageClass config.StorageClass,
-	actualDays int,
-	sizeGB float64,
-) *EarlyDeletionPenalty {
-	penalty := &EarlyDeletionPenalty{
-		StorageClass: storageClass,
-		ActualDays:   actualDays,
-		SizeGB:       sizeGB,
-	}
-
-	// Get minimum storage duration for this storage class
-	switch storageClass {
-	case config.StorageClassStandardIA:
-		penalty.MinimumDays = MinStorageDurationStandardIA
-	case config.StorageClassOneZoneIA:
-		penalty.MinimumDays = MinStorageDurationOneZoneIA
-	case config.StorageClassGlacierIR:
-		penalty.MinimumDays = MinStorageDurationGlacierIR
-	case config.StorageClassGlacier:
-		penalty.MinimumDays = MinStorageDurationGlacier
-	case config.StorageClassDeepArchive:
-		penalty.MinimumDays = MinStorageDurationDeepArchive
-	default:
-		// No minimum storage duration for STANDARD or INTELLIGENT_TIERING
-		return penalty
-	}
-
-	// If deleted before minimum duration, calculate penalty
-	if actualDays < penalty.MinimumDays {
-		penalty.RemainingDays = penalty.MinimumDays - actualDays
-
-		// Calculate monthly storage cost for this tier
-		monthlyStorageCost := c.calculateStorageCost(ctx, sizeGB, storageClass)
-
-		// Prorated penalty for remaining days
-		penalty.PenaltyCost = monthlyStorageCost * (float64(penalty.RemainingDays) / 30.0)
-	}
-
-	return penalty
 }
 
 // generateTCOScenarios generates Total Cost of Ownership scenarios with different retrieval patterns

@@ -49,8 +49,8 @@ type ledgerDelta struct {
 	// (the s3 store writes several objects) does not append them twice.
 	addedRecords []CostRecord
 	baseRecords  map[string]int
-	// removedRecords counts, per recordKey, occurrences this process dropped
-	// (e.g. PurgeCosts).
+	// removedRecords counts, per recordKey, occurrences this process dropped.
+	// Nothing drops recorded spend today: budgets are cumulative (#1278).
 	removedRecords map[string]int
 
 	globalChanged bool
