@@ -52,6 +52,7 @@ These changes are on `main` and ship in the release after v0.46.0. The
 |--------|------------|
 | **Fleet heartbeats are stored SSE-KMS under the fleet key** (#1212). Reading them (`fleet status`, `fleet monitor`, the dashboard's Fleet view) needs `kms:Decrypt` on the key. A heartbeat that exists but can't be read is reported, not skipped: `fleet status` lists the readable writers, then exits `1`, and `fleet monitor` fails the pass. | For a fleet with a KMS key, grant every control-side identity that reads the fleet `kms:Decrypt` on the fleet key. The writers' own policies need no change. |
 | **`balance --execute` refuses an upload copied to another bucket** (#1209); it used to overwrite the original's manifest. | Rebalance the original, in its own bucket. |
+| **With `XDG_DATA_HOME` set, restore jobs live in `$XDG_DATA_HOME/cargoship/restore-jobs`** (#1245), as documented; they were saved in `$XDG_DATA_HOME/restore-jobs`. The first `restore` or `restore jobs` command moves the jobs saved there. | Nothing. |
 | **Generated `.dvc` files record `hash: md5`** (#1189), so DVC 3 no longer reports CRLF text files as modified. | Regenerate sidecars made earlier with `dvc export --force`. |
 | **An upload without `--project` counts toward the global budget** when a budget store exists (#1211), and `budget status --global` shows the volume ceiling. | Check `cargoship budget status --global`. |
 | **Glacier Instant Retrieval requests are priced at their own tier** (#1208) when live pricing is used. | Re-run estimates that used live pricing. |
