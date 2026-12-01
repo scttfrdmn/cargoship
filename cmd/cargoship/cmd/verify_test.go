@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 // TestNewVerifyCmd_Structure tests the verify command structure (Issue #99)
@@ -242,4 +244,30 @@ func TestVerifyCmd_VerboseFlag(t *testing.T) {
 
 	// Verify usage message
 	assert.Contains(t, verboseFlag.Usage, "detailed")
+}
+
+// TestChunkedChecksumCoverage: the summary line names what each chunk records,
+// a whole-object checksum or one per frame (#1329).
+func TestChunkedChecksumCoverage(t *testing.T) {
+	framed := manifest.ChunkEntry{Frames: []manifest.FrameEntry{{CompressedSize: 1, Checksum: "f"}}}
+	whole := manifest.ChunkEntry{Checksum: "w"}
+	files := []manifest.FileEntry{{Path: "a", Checksum: "x"}, {Path: "b"}}
+	tests := []struct {
+		name   string
+		chunks []manifest.ChunkEntry
+		files  []manifest.FileEntry
+		want   string
+	}{
+		{"per frame", []manifest.ChunkEntry{framed, framed}, files, "sha256 for 2 of 2 chunks (per frame), 1 of 2 files"},
+		{"whole-object", []manifest.ChunkEntry{whole, {}}, files, "sha256 for 1 of 2 chunks (whole-object), 1 of 2 files"},
+		{"both", []manifest.ChunkEntry{whole, framed}, files, "sha256 for 2 of 2 chunks (1 whole-object, 1 per frame), 1 of 2 files"},
+		{"files only", []manifest.ChunkEntry{{}}, files, "sha256 for 0 of 1 chunks, 1 of 2 files"},
+		{"none", []manifest.ChunkEntry{{}}, []manifest.FileEntry{{Path: "b"}}, "none recorded, so verify --deep can't check the data"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := &manifest.Manifest{ChecksumAlgorithm: "sha256", Chunks: tt.chunks, Files: tt.files}
+			assert.Equal(t, tt.want, chunkedChecksumCoverage(m))
+		})
+	}
 }

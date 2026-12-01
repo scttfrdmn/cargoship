@@ -9,9 +9,11 @@ Verify the integrity of a CargoShip upload, at one of three depths.
 By default, verify checks the manifest only. It downloads the manifest and runs
 its validation: the version and metadata are present, and the shard counts,
 chunk and file references, file counts and size totals agree. It also reports
-which checksums the manifest records. It does NOT read the stored data, so it
-can't detect a chunk that is missing, corrupted or replaced in S3. A pass means
-the manifest is consistent, not that the data is intact.
+which checksums the manifest records: each chunk's, either for the whole object
+or, for a framed chunk, one per frame, and each file's own. It warns only about
+data --deep would have no checksum to check. It does NOT read the stored data,
+so it can't detect a chunk that is missing, corrupted or replaced in S3. A pass
+means the manifest is consistent, not that the data is intact.
 
 --deep checks the data. It downloads every stored object, recomputes its
 SHA-256 and compares it with the checksums recorded at upload time, then reads

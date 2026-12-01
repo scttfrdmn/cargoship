@@ -173,6 +173,11 @@ func (v *Validator) validateShardConsistency(result *ValidationResult) {
 		valid = false
 	}
 
+	chunksIn := make(map[int]int, len(v.manifest.Shards))
+	for _, c := range v.manifest.Chunks {
+		chunksIn[c.ShardID]++
+	}
+
 	// Validate each shard
 	for i, shard := range v.manifest.Shards {
 		// Check shard ID is within range
@@ -184,13 +189,16 @@ func (v *Validator) validateShardConsistency(result *ValidationResult) {
 			valid = false
 		}
 
-		// Check shard has chunks. A direct upload stores no chunks, so its
-		// shards are empty by design (#1310).
-		if shard.ChunkCount <= 0 && !v.manifest.IsDirectUpload() {
+		// A shard with no chunks is normal: an upload with fewer chunks than
+		// shards leaves some empty (#1329), and a direct upload stores no
+		// chunks at all (#1310). Warn only when the manifest records data in
+		// the shard, or a chunk in it, and the shard counts no chunks.
+		holdsData := shard.FileCount > 0 || shard.UncompressedSize > 0 || shard.CompressedSize > 0 || chunksIn[shard.ID] > 0
+		if shard.ChunkCount <= 0 && holdsData && !v.manifest.IsDirectUpload() {
 			result.AddWarning(fmt.Sprintf("shard[%d].chunk_count", i),
 				">0",
 				fmt.Sprintf("%d", shard.ChunkCount),
-				fmt.Sprintf("Shard %d has no chunks", shard.ID))
+				fmt.Sprintf("Shard %d has no chunks, though the manifest records data in it", shard.ID))
 		}
 
 		// Check shard sizes are consistent. #453: a plain .tar chunk's stored
@@ -397,49 +405,87 @@ func (v *Validator) validateFileConsistency(result *ValidationResult) {
 	result.Checks["file_consistency"] = valid
 }
 
+// ChecksumCoverage counts the checksums a manifest records (#1329).
+type ChecksumCoverage struct {
+	Files             int // file entries
+	FilesWithChecksum int // file entries with a checksum of their own
+	Chunks            int // chunk entries
+	ChunksWhole       int // chunks with a whole-object checksum
+	ChunksFramed      int // chunks with no whole-object checksum but a checksum on every frame (#522)
+}
+
+// ChunksWithChecksum is how many chunks record a digest covering all of the
+// chunk, which verify --deep can check.
+func (c ChecksumCoverage) ChunksWithChecksum() int { return c.ChunksWhole + c.ChunksFramed }
+
+// ChecksumCoverage counts m's checksums. A chunk counts when it records a
+// digest that covers all of it, by the rule verify --deep proves a chunk with
+// (chunkProofFor): a whole-object checksum, or a checksum on every frame. A
+// framed chunk records no whole-object checksum, so counting only those
+// reported every framed upload as having none (#1329).
+func (m *Manifest) ChecksumCoverage() ChecksumCoverage {
+	c := ChecksumCoverage{Files: len(m.Files), Chunks: len(m.Chunks)}
+	for i := range m.Files {
+		if m.Files[i].Checksum != "" {
+			c.FilesWithChecksum++
+		}
+	}
+	for i := range m.Chunks {
+		p := chunkProofFor(&m.Chunks[i], true)
+		switch {
+		case p.whole != nil:
+			c.ChunksWhole++
+		case p.frames != nil:
+			c.ChunksFramed++
+		}
+	}
+	return c
+}
+
 // validateChecksums validates file checksums if present (Issue #91 - criterion 3)
+//
+// It warns only about data verify --deep can't check. A chunk is checked by its
+// whole-object checksum or, for a framed chunk, a checksum on every frame
+// (#1329); a file by its own checksum or its chunk's. So a chunked upload whose
+// chunks are all checksummed needs no file checksums.
 func (v *Validator) validateChecksums(result *ValidationResult) {
-	checksumCount := 0
-	chunkChecksumCount := 0
-
-	// Count files with checksums
-	for _, file := range v.manifest.Files {
-		if file.Checksum != "" {
-			checksumCount++
-		}
-	}
-
-	// Count chunks with checksums
-	for _, chunk := range v.manifest.Chunks {
-		if chunk.Checksum != "" {
-			chunkChecksumCount++
-		}
-	}
-
-	// Report checksum coverage
+	c := v.manifest.ChecksumCoverage()
+	chunks := c.ChunksWithChecksum()
 	direct := v.manifest.IsDirectUpload()
+
 	switch {
-	case checksumCount == 0:
+	case c.FilesWithChecksum == 0 && chunks == 0:
 		result.AddWarning("file_checksums",
-			fmt.Sprintf("%d checksums", len(v.manifest.Files)),
+			fmt.Sprintf("%d checksums", c.Files),
 			"0 checksums",
 			"No file checksums present (integrity verification unavailable)")
-	case direct && checksumCount < len(v.manifest.Files):
+	case direct && c.FilesWithChecksum < c.Files:
 		// #1310: a direct upload's file checksums are its only ones, so a
 		// file without one can't be checked.
-		missing := len(v.manifest.Files) - checksumCount
 		result.AddWarning("file_checksums",
-			fmt.Sprintf("%d checksums", len(v.manifest.Files)),
-			fmt.Sprintf("%d checksums", checksumCount),
-			fmt.Sprintf("%d of %d files have no checksum, so verify --deep can't check their objects", missing, len(v.manifest.Files)))
+			fmt.Sprintf("%d checksums", c.Files),
+			fmt.Sprintf("%d checksums", c.FilesWithChecksum),
+			fmt.Sprintf("%d of %d files have no checksum, so verify --deep can't check their objects", c.Files-c.FilesWithChecksum, c.Files))
 	}
 
 	// #1310: a direct upload has no chunks, so no chunk checksums to miss.
-	if chunkChecksumCount == 0 && !direct {
+	switch {
+	case direct || (c.Chunks > 0 && chunks == c.Chunks):
+	case chunks == 0 && c.FilesWithChecksum == 0:
 		result.AddWarning("chunk_checksums",
-			fmt.Sprintf("%d checksums", len(v.manifest.Chunks)),
+			fmt.Sprintf("%d checksums", c.Chunks),
 			"0 checksums",
 			"No chunk checksums present (integrity verification unavailable)")
+	case chunks == 0:
+		result.AddWarning("chunk_checksums",
+			fmt.Sprintf("%d checksums", c.Chunks),
+			"0 checksums",
+			"No chunk checksums present, so verify --deep can't check the chunk objects; it still checks each file's own checksum")
+	default:
+		result.AddWarning("chunk_checksums",
+			fmt.Sprintf("%d checksums", c.Chunks),
+			fmt.Sprintf("%d checksums", chunks),
+			fmt.Sprintf("%d of %d chunks have no checksum, so verify --deep can't check them", c.Chunks-chunks, c.Chunks))
 	}
 
 	// Always pass - checksums are optional
