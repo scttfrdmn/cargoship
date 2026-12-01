@@ -6,22 +6,24 @@ operations through CargoShip. It registers a `cargoship://` URL scheme (via
 `cargoship upload` for the cache files, batching small ones into one upload, and
 `dvc pull` runs `cargoship restore`.
 
-::: danger Not working with current CargoShip releases
-Checked against CargoShip v0.46.0, the plugin's calls into the `cargoship` binary
-don't work, so don't rely on it for data you need:
+Every push is one CargoShip upload under `s3://bucket/prefix/uploads/<upload-id>`,
+holding each file at its cache key (`files/md5/ab/cdef…`). The remote's contents
+are all of those uploads together. To list the remote, the plugin runs
+`cargoship dataset list` and reads each upload's manifest with `cargoship info`. A
+pull restores each file from the upload that holds it. After each push, the plugin
+reads back the manifest it wrote, and fails if any staged file is missing from it.
 
-- **Listing and pull fail.** The plugin passes the remote's `s3://bucket/prefix` to
-  `cargoship info` and `cargoship restore`, which need an
-  `s3://bucket/prefix/uploads/<upload-id>` URL. `info` exits 2, so the plugin sees
-  an empty remote, and `restore` fails.
-- **Small files can be pushed as nothing.** Files below `small_file_threshold` are
-  staged as symbolic links, and `cargoship upload` skips symbolic links. A batched
-  push can therefore finish successfully having stored no files. Setting
-  `small_file_threshold 0` turns batching off, so each file is copied and uploaded
-  on its own.
+::: warning Plugin releases before #1240 don't work
+The plugin used to pass the remote's `s3://bucket/prefix` to `cargoship info`
+and `cargoship restore`, which need an upload's URL. Listing therefore always
+came back empty and pulls failed. It also staged small files as symbolic links,
+which `cargoship upload` skips, so a batched push could store nothing and still
+succeed. The plugin in this repository is fixed. CI tests it against the
+`cargoship` binary built from the same commit, on the Substrate S3 emulator.
 
-Until this is fixed, use DVC's own `s3://` remote for `dvc push`/`dvc pull`, and the
-[Go `dvc` command](/guides/dvc/command) to archive a DVC project with CargoShip.
+A remote at the root of a bucket (`cargoship://my-bucket`, with no prefix) needs
+CargoShip v0.47.0 or later, where `restore` accepts the bucket-root URL
+`s3://bucket/uploads/<upload-id>` (#1238).
 :::
 
 ::: warning Stock DVC may reject the URL scheme
@@ -66,7 +68,7 @@ Set options with `dvc remote modify myremote OPTION VALUE`:
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `small_file_threshold` | `10MB` | Files smaller than this are batched into a single CargoShip upload. Accepts bytes or a size string (`10MB`, `512KB`, `1GB`). Set to `0` to disable batching (see the warning above). |
+| `small_file_threshold` | `10MB` | Files smaller than this are batched into a single CargoShip upload. Accepts bytes or a size string (`10MB`, `512KB`, `1GB`). Set to `0` to disable batching. |
 | `download_workers` | `4` | Parallel threads for `dvc pull` operations. |
 | `cargoship_bin` | `cargoship` | Name or absolute path of the CargoShip binary (useful when it is not on PATH). |
 | `project_id` | *(none)* | Project ID for cost tracking. Uploads tagged with this ID appear in `cargoship budget status`. |
@@ -123,14 +125,20 @@ cargoship cost projects
 
 ## Limitations
 
-- **The warnings at the top of this page** — listing, pull and batched small-file
-  push don't work with CargoShip v0.46.0, and stock DVC may reject the URL scheme.
+- **Stock DVC may reject the URL scheme** — see the warning at the top of this
+  page.
+- **Listing reads every upload** — each push is its own upload, and listing the
+  remote reads each one's manifest. It slows as pushes accumulate. The plugin
+  keeps the listing between writes, so DVC's per-file existence checks don't
+  repeat it.
 - **Immutable archives** — CargoShip archives cannot be modified, so `dvc gc` is
   not supported and `rm()` raises `NotImplementedError`.
 - **In-remote copy** — `copy()` is not implemented; DVC's content-hash
   deduplication rarely needs it.
-- **Local staging copies** — each file pushed outside a batch is first copied into
-  a temporary directory, so a push needs free local disk for the largest file.
+- **Local staging** — each pushed file is hard-linked into a temporary staging
+  directory. It is copied instead when the staging directory is on another
+  filesystem, and then a push needs free local disk for the largest file, or for
+  a whole batch.
 
 
 ## See also

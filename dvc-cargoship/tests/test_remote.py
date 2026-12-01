@@ -24,8 +24,15 @@ def _make_fs(bucket: str = "my-bucket", prefix: str = "my-prefix") -> CargoShipF
     return fs
 
 
-def _entry(path: str, size: int = 100, content_hash: str = "abc") -> dict:
-    return {"path": path, "size": size, "content_hash": content_hash}
+def _entry(path: str, size: int = 100, content_hash: str = "abc", upload_id: str = "u1") -> dict:
+    """A list_files entry: *path* is the remote key, stored by upload *upload_id*."""
+    return {
+        "path": path,
+        "size": size,
+        "content_hash": content_hash,
+        "upload_id": upload_id,
+        "recorded_path": "/stage/" + path,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -229,6 +236,46 @@ class TestPutFile:
         assert len(staging_dirs) == 1
         assert not os.path.exists(staging_dirs[0])
 
+    def test_large_file_is_staged_at_its_key(self, tmp_path):
+        # #1240: it was staged by its local name, so ls listed "cdef…", not the
+        # key "files/md5/ab/cdef…" DVC asks for.
+        fs = CargoShipFileSystem(bucket="b", prefix="p", small_file_threshold=0)
+        fs.cli = MagicMock()
+        seen = {}
+
+        def upload(staging, dest, **kwargs):
+            for root, _dirs, files in os.walk(staging):
+                for name in files:
+                    full = os.path.join(root, name)
+                    seen[os.path.relpath(full, staging).replace(os.sep, "/")] = os.path.islink(full)
+            seen["expect_keys"] = kwargs.get("expect_keys")
+            return "u9"
+
+        fs.cli.upload.side_effect = upload
+        src = tmp_path / "cdef"
+        src.write_bytes(b"obj")
+        fs.put_file(str(src), "cargoship://b/p/files/md5/ab/cdef")
+        assert seen == {"files/md5/ab/cdef": False, "expect_keys": ["files/md5/ab/cdef"]}
+
+    def test_put_drops_the_cached_listing(self, tmp_path):
+        fs = CargoShipFileSystem(bucket="b", prefix="p", small_file_threshold=0)
+        fs.cli = MagicMock()
+        fs.cli.list_files.return_value = []
+        assert not fs.exists("cargoship://b/p/k")
+        fs.cli.list_files.return_value = [_entry("k")]
+        src = tmp_path / "k"
+        src.write_bytes(b"x")
+        fs.put_file(str(src), "cargoship://b/p/k")
+        assert fs.exists("cargoship://b/p/k")
+        assert fs.cli.list_files.call_count == 2
+
+    def test_listing_is_reused_between_writes(self):
+        fs = _make_fs(bucket="b", prefix="p")
+        fs.cli.list_files.return_value = [_entry("a")]
+        assert fs.exists("cargoship://b/p/a")
+        assert not fs.exists("cargoship://b/p/b")
+        fs.cli.list_files.assert_called_once()
+
 
 # ---------------------------------------------------------------------------
 # get_file()
@@ -238,9 +285,12 @@ class TestPutFile:
 class TestGetFile:
     def test_restores_file_to_lpath(self):
         fs = _make_fs(bucket="b", prefix="p")
+        fs.cli.list_files.return_value = [_entry("data/result.csv", upload_id="u3")]
+        calls = []
 
         def fake_restore(dest, staging, *, file_path=None, **kwargs):
-            # Simulate cargoship writing the file to staging
+            # Simulate cargoship writing the file to staging (--flatten)
+            calls.append((dest, file_path, kwargs))
             out = os.path.join(staging, os.path.basename(file_path))
             with open(out, "w") as fh:
                 fh.write("restored content")
@@ -253,9 +303,19 @@ class TestGetFile:
             assert os.path.exists(lpath)
             with open(lpath) as fh:
                 assert fh.read() == "restored content"
+        # #1240: from the upload that holds the file, by its recorded path.
+        assert calls == [("s3://b/p", "/stage/data/result.csv", {"upload_id": "u3", "flatten": True})]
+
+    def test_missing_file_is_not_found_without_a_restore(self):
+        fs = _make_fs(bucket="b", prefix="p")
+        fs.cli.list_files.return_value = []
+        with pytest.raises(FileNotFoundError, match="No such file"):
+            fs.get_file("cargoship://b/p/nope", "/tmp/never-written")
+        fs.cli.restore.assert_not_called()
 
     def test_raises_if_restore_does_not_produce_file(self):
         fs = _make_fs(bucket="b", prefix="p")
+        fs.cli.list_files.return_value = [_entry("out.csv")]
         fs.cli.restore = MagicMock()  # does nothing, file not created
 
         with tempfile.TemporaryDirectory() as outdir:
@@ -461,9 +521,12 @@ class TestPutFileSmallFileBatching:
 
 
 class TestGetFiles:
+    _ENTRIES = [_entry("a.txt", upload_id="u1"), _entry("b.txt", upload_id="u2"), _entry("x.txt")]
+
     def _make_fs(self) -> CargoShipFileSystem:
         fs = CargoShipFileSystem(bucket="b", prefix="p", download_workers=2)
         fs.cli = MagicMock()
+        fs.cli.list_files.return_value = self._ENTRIES
         return fs
 
     def _make_restoring_cli(self) -> MagicMock:
@@ -474,7 +537,19 @@ class TestGetFiles:
 
         cli = MagicMock()
         cli.restore.side_effect = _restore
+        cli.list_files.return_value = self._ENTRIES
         return cli
+
+    def test_get_files_restores_each_from_its_upload(self):
+        fs = self._make_fs()
+        fs.cli = self._make_restoring_cli()
+        with tempfile.TemporaryDirectory() as outdir:
+            fs.get_files(
+                ["cargoship://b/p/a.txt", "cargoship://b/p/b.txt"],
+                [os.path.join(outdir, "a"), os.path.join(outdir, "b")],
+            )
+        got = sorted((c[1]["file_path"], c[1]["upload_id"]) for c in fs.cli.restore.call_args_list)
+        assert got == [("/stage/a.txt", "u1"), ("/stage/b.txt", "u2")]
 
     def test_get_files_restores_all(self):
         fs = self._make_fs()

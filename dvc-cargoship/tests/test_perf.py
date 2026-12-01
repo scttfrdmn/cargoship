@@ -15,6 +15,7 @@ from dvc_cargoship.perf import (
     _DEFAULT_SMALL_FILE_THRESHOLD,
     parallel_restore,
     parse_size,
+    stage_file,
 )
 
 
@@ -119,15 +120,32 @@ class TestBatchUploadBufferAdd:
             buf.add(f, "a.txt")
             assert buf.buffered_bytes == 200
 
-    def test_add_creates_symlink_in_staging(self):
+    def test_add_stages_a_real_file_not_a_symlink(self):
+        # #1240: upload skips symlinks, so a staging directory of symlinks
+        # uploaded a manifest with no files and exited 0.
         cli = _mock_cli()
         with tempfile.TemporaryDirectory() as d:
             f = _write_file(d, "data.csv", 50)
             buf = BatchUploadBuffer(cli, "s3://b/p")
             buf.add(f, "data.csv")
-            staging = buf._staging_path
-            assert staging is not None
-            assert os.path.exists(os.path.join(staging, "data.csv"))
+            staged = os.path.join(buf._staging_path, "data.csv")
+            assert os.path.isfile(staged)
+            assert not os.path.islink(staged)
+            with open(staged, "rb") as fh:
+                assert fh.read() == b"x" * 50
+            buf.close()
+
+    def test_add_same_key_twice_counts_once(self):
+        cli = _mock_cli()
+        with tempfile.TemporaryDirectory() as d:
+            f1 = _write_file(d, "a", 10)
+            f2 = _write_file(d, "b", 20)
+            buf = BatchUploadBuffer(cli, "s3://b/p")
+            buf.add(f1, "k/x")
+            buf.add(f2, "k/x")
+            assert buf.file_count == 1
+            with open(os.path.join(buf._staging_path, "k", "x"), "rb") as fh:
+                assert fh.read() == b"x" * 20
             buf.close()
 
     def test_add_preserves_relative_directory_structure(self):
@@ -166,6 +184,24 @@ class TestBatchUploadBufferAdd:
             assert buf.file_count == 0
 
 
+class TestStageFile:
+    def test_hard_link(self, tmp_path):
+        src = tmp_path / "src"
+        src.write_bytes(b"body")
+        stage_file(str(src), str(tmp_path / "dst"))
+        assert not os.path.islink(tmp_path / "dst")
+        assert os.path.samefile(src, tmp_path / "dst")
+
+    def test_copy_when_link_fails(self, tmp_path):
+        src = tmp_path / "src"
+        src.write_bytes(b"body")
+        with patch("dvc_cargoship.perf.os.link", side_effect=OSError("EXDEV")):
+            stage_file(str(src), str(tmp_path / "dst"))
+        assert not os.path.islink(tmp_path / "dst")
+        assert not os.path.samefile(src, tmp_path / "dst")
+        assert (tmp_path / "dst").read_bytes() == b"body"
+
+
 class TestBatchUploadBufferFlush:
     def test_flush_calls_cli_upload(self):
         cli = _mock_cli()
@@ -177,6 +213,30 @@ class TestBatchUploadBufferFlush:
         cli.upload.assert_called_once()
         call_args = cli.upload.call_args
         assert call_args[0][1] == "s3://b/p"
+
+    def test_flush_expects_every_staged_key(self):
+        cli = _mock_cli()
+        with tempfile.TemporaryDirectory() as d:
+            f = _write_file(d, "x", 10)
+            buf = BatchUploadBuffer(cli, "s3://b/p")
+            buf.add(f, "files/md5/ab/c1")
+            buf.add(f, "/files/md5/cd/e2")
+            buf.flush()
+        assert cli.upload.call_args[1]["expect_keys"] == ["files/md5/ab/c1", "files/md5/cd/e2"]
+
+    def test_failed_flush_keeps_the_files_buffered(self):
+        cli = _mock_cli()
+        cli.upload.side_effect = CargoShipCLIError("recorded 0 of the 1 file(s) staged")
+        with tempfile.TemporaryDirectory() as d:
+            f = _write_file(d, "x", 10)
+            buf = BatchUploadBuffer(cli, "s3://b/p")
+            buf.add(f, "k")
+            with pytest.raises(CargoShipCLIError):
+                buf.flush()
+            assert buf.file_count == 1
+            cli.upload.side_effect = None
+            buf.flush()
+            assert buf.file_count == 0
 
     def test_flush_with_empty_buffer_does_nothing(self):
         cli = _mock_cli()
@@ -237,6 +297,12 @@ class TestBatchUploadBufferClose:
 # ---------------------------------------------------------------------------
 
 
+def _locating(cli: MagicMock) -> MagicMock:
+    """Make *cli.locate* place every key in upload u1, recorded under /stage."""
+    cli.locate.side_effect = lambda dest, keys: {k: ("u1", "/stage/" + k) for k in keys}
+    return cli
+
+
 class TestParallelRestore:
     def _make_cli_that_writes(self, content: bytes = b"data") -> MagicMock:
         """Return a mock CLI whose restore() writes *content* to the staging dir."""
@@ -248,7 +314,35 @@ class TestParallelRestore:
 
         cli = MagicMock()
         cli.restore.side_effect = _restore
-        return cli
+        return _locating(cli)
+
+    def test_restores_from_the_upload_holding_the_key(self):
+        # #1240: restore needs the upload's URL; the remote's URL 404ed.
+        cli = self._make_cli_that_writes()
+        with tempfile.TemporaryDirectory() as outdir:
+            files = [("files/md5/ab/c1", os.path.join(outdir, "c1"))]
+            results = parallel_restore(cli, "s3://b/p", files)
+        assert results == {"files/md5/ab/c1": None}
+        cli.locate.assert_called_once_with("s3://b/p", ["files/md5/ab/c1"])
+        _, kwargs = cli.restore.call_args
+        assert kwargs == {"file_path": "/stage/files/md5/ab/c1", "upload_id": "u1", "flatten": True}
+
+    def test_given_locations_are_used(self):
+        cli = self._make_cli_that_writes()
+        with tempfile.TemporaryDirectory() as outdir:
+            results = parallel_restore(
+                cli, "s3://b/p", [("k", os.path.join(outdir, "k"))], locations={"k": ("u7", "/s/k")}
+            )
+        assert results == {"k": None}
+        cli.locate.assert_not_called()
+        assert cli.restore.call_args[1]["upload_id"] == "u7"
+
+    def test_key_not_in_remote_is_not_found(self):
+        cli = self._make_cli_that_writes()
+        with tempfile.TemporaryDirectory() as outdir:
+            results = parallel_restore(cli, "s3://b/p", [("k", os.path.join(outdir, "k"))], locations={})
+        assert isinstance(results["k"], FileNotFoundError)
+        cli.restore.assert_not_called()
 
     def test_restores_all_files(self):
         cli = self._make_cli_that_writes()
@@ -263,7 +357,7 @@ class TestParallelRestore:
             assert os.path.exists(os.path.join(outdir, "b.txt"))
 
     def test_returns_exception_on_failure(self):
-        cli = MagicMock()
+        cli = _locating(MagicMock())
         cli.restore.side_effect = CargoShipCLIError("not found")
         with tempfile.TemporaryDirectory() as outdir:
             files = [("missing.txt", os.path.join(outdir, "missing.txt"))]
@@ -275,13 +369,13 @@ class TestParallelRestore:
 
         def _restore(dest, staging, *, file_path=None, **kwargs):
             call_count["n"] += 1
-            if file_path == "bad.txt":
+            if os.path.basename(file_path) == "bad.txt":
                 raise CargoShipCLIError("fail")
             out = os.path.join(staging, os.path.basename(file_path))
             with open(out, "wb") as fh:
                 fh.write(b"ok")
 
-        cli = MagicMock()
+        cli = _locating(MagicMock())
         cli.restore.side_effect = _restore
         with tempfile.TemporaryDirectory() as outdir:
             files = [
@@ -313,7 +407,7 @@ class TestParallelRestore:
         cli.restore.assert_not_called()
 
     def test_raises_file_not_found_when_restore_produces_nothing(self):
-        cli = MagicMock()
+        cli = _locating(MagicMock())
         cli.restore = MagicMock()  # does nothing — file not created
         with tempfile.TemporaryDirectory() as outdir:
             files = [("phantom.txt", os.path.join(outdir, "phantom.txt"))]

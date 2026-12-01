@@ -228,14 +228,24 @@ CargoShipFileSystem (fsspec)
      ├─ Small files (<threshold) ──► BatchUploadBuffer ──► cargoship upload (batched)
      │
      └─ Large files (≥threshold) ──► cargoship upload (immediate)
+             (files are hard-linked or copied into staging at their keys; each
+              upload's manifest is read back and must record every staged file)
+
+ls / exists / info
+     │
+     └─ cargoship dataset list s3://BUCKET/PREFIX --json   (the remote's uploads)
+        cargoship info s3://BUCKET/PREFIX/uploads/ID --json (each upload's files)
 
 DVC pull / get_files
      │
      ▼
 parallel_restore (ThreadPoolExecutor)
      │
-     └─ cargoship restore --file <path> (N workers)
+     └─ cargoship restore s3://BUCKET/PREFIX/uploads/ID DIR --file <recorded path> --flatten
 ```
+
+Each push is its own CargoShip upload, and the remote is the union of them. A
+remote at the root of a bucket needs CargoShip v0.47.0 or later (#1238).
 
 The plugin is registered as a [fsspec](https://filesystem-spec.readthedocs.io/)
 filesystem under the `cargoship://` URL scheme via the `dvc.fs` entry point.
@@ -263,6 +273,14 @@ pip install -e ".[dev]"
 # Run tests
 pytest tests/ -v
 
+# Also run tests/test_real_cli.py, which drives the plugin against the real
+# cargoship binary and the Substrate S3 emulator (from the repository root)
+go build -o /tmp/cs-bin/cargoship ./cmd/cargoship
+go build -tags e2e -o /tmp/cs-bin/substrate-emulator ./tests/emulator
+cd dvc-cargoship
+CARGOSHIP_TEST_BIN=/tmp/cs-bin/cargoship \
+CARGOSHIP_TEST_EMULATOR=/tmp/cs-bin/substrate-emulator pytest tests/ -v
+
 # Run a specific test class
 pytest tests/test_remote.py::TestPutFile -v
 ```
@@ -283,7 +301,7 @@ dvc-cargoship/
 │   ├── test_cli.py
 │   ├── test_perf.py
 │   ├── test_budget.py
-│   └── test_integration.py  # End-to-end mock workflow tests
+│   └── test_real_cli.py     # Against the real binary and the S3 emulator
 ├── pyproject.toml
 ├── setup.py
 └── requirements.txt
