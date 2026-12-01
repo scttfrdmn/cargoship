@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -29,9 +30,15 @@ func NewBenchmarkCmd() *cobra.Command {
 		Short: "Benchmark compression algorithms",
 		Long: `Benchmark different compression algorithms to find the optimal one for your data.
 
-This command tests various compression algorithms (gzip, zlib, zstd, lz4, s2) 
+This command tests various compression algorithms (gzip, zlib, zstd, lz4, s2)
 with different compression levels to help you choose the best algorithm based
 on your performance and size requirements.
+
+The table shows, for each algorithm and level, the compressed size, the
+compression ratio, the time, and the speed: the input size in MB divided by
+the time. The efficiency score is 10 x the ratio plus the speed in MB/s; the
+highest is starred and named "Best Overall". With --format json, stdout holds
+only the JSON document and progress goes to stderr.
 
 Examples:
   # Benchmark with random data
@@ -57,7 +64,14 @@ Examples:
 }
 
 func runBenchmark(cmd *cobra.Command, args []string) error {
-	fmt.Printf("🚀 Starting compression algorithm benchmark...\n\n")
+	if benchmarkFormat != "json" && benchmarkFormat != "table" {
+		return fmt.Errorf("unsupported format: %s", benchmarkFormat)
+	}
+
+	// #1246: progress is a log, so it goes to stderr; stdout carries only the
+	// results, which keeps --format json one parseable document.
+	progress := cmd.ErrOrStderr()
+	_, _ = fmt.Fprintf(progress, "🚀 Starting compression algorithm benchmark...\n\n")
 
 	var data []byte
 	var dataSize int64
@@ -65,13 +79,13 @@ func runBenchmark(cmd *cobra.Command, args []string) error {
 
 	if benchmarkFile != "" {
 		// Use real file
-		fmt.Printf("📁 Loading data from file: %s\n", benchmarkFile)
+		_, _ = fmt.Fprintf(progress, "📁 Loading data from file: %s\n", benchmarkFile)
 		data, err = os.ReadFile(benchmarkFile)
 		if err != nil {
 			return fmt.Errorf("failed to read file: %w", err)
 		}
 		dataSize = int64(len(data))
-		fmt.Printf("   File size: %s\n\n", formatBytes(dataSize))
+		_, _ = fmt.Fprintf(progress, "   File size: %s\n\n", formatBytes(dataSize))
 	} else {
 		// Generate test data
 		dataSize, err = parseBytes(benchmarkSize)
@@ -79,12 +93,12 @@ func runBenchmark(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("invalid size: %w", err)
 		}
 
-		fmt.Printf("📊 Generating %s of %s data...\n", benchmarkSize, benchmarkDataType)
+		_, _ = fmt.Fprintf(progress, "📊 Generating %s of %s data...\n", benchmarkSize, benchmarkDataType)
 		data, err = generateTestData(dataSize, benchmarkDataType)
 		if err != nil {
 			return fmt.Errorf("failed to generate test data: %w", err)
 		}
-		fmt.Printf("   Generated: %s\n\n", formatBytes(int64(len(data))))
+		_, _ = fmt.Fprintf(progress, "   Generated: %s\n\n", formatBytes(int64(len(data))))
 	}
 
 	// Run benchmark
@@ -93,16 +107,29 @@ func runBenchmark(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("benchmark failed: %w", err)
 	}
+	// A run shorter than the clock's resolution has no measurable speed, and
+	// JSON can't encode the +Inf it divides out to.
+	for i := range results {
+		if math.IsInf(results[i].Throughput, 0) || math.IsNaN(results[i].Throughput) {
+			results[i].Throughput = 0
+		}
+	}
 
 	// Output results
-	switch benchmarkFormat {
-	case "json":
+	if benchmarkFormat == "json" {
 		return outputBenchmarkJSON(results)
-	case "table":
-		return outputBenchmarkTable(results, dataSize)
-	default:
-		return fmt.Errorf("unsupported format: %s", benchmarkFormat)
 	}
+	return outputBenchmarkTable(results, dataSize)
+}
+
+// compressionMillis is how long a result took, in milliseconds. Its
+// CompressionTime is whole milliseconds, 0 for a sub-millisecond run, so the
+// time is recovered from the throughput, which was measured in full.
+func compressionMillis(r compression.CompressionResult) float64 {
+	if r.Throughput > 0 {
+		return float64(r.OriginalSize) / (1024 * 1024) / r.Throughput * 1000
+	}
+	return float64(r.CompressionTime)
 }
 
 func generateTestData(size int64, dataType string) ([]byte, error) {
@@ -167,21 +194,14 @@ func outputBenchmarkTable(results []compression.CompressionResult, originalSize 
 		"Efficiency Score",
 	)
 
-	// Calculate efficiency scores and sort
-	for i := range results {
-		// Efficiency score: ratio / (time_factor) - higher is better
-		timeFactor := float64(results[i].CompressionTime) / 1000.0 // Convert to seconds
-		if timeFactor == 0 {
-			timeFactor = 0.001 // Prevent division by zero
-		}
-		results[i].Throughput = results[i].CompressionRatio / timeFactor
-	}
-
-	// Add recommendation
+	// #1246: this used to overwrite each result's Throughput with ratio per
+	// second (a sub-millisecond run clamped to 1 ms), so SPEED, the efficiency
+	// score and "Fastest" all showed that instead of MB/s. Throughput stays the
+	// input MB divided by the time, and the score is computed on its own.
 	best := findBestAlgorithm(results)
 
 	for _, result := range results {
-		efficiency := fmt.Sprintf("%.1f", result.Throughput)
+		efficiency := fmt.Sprintf("%.1f", calculateScore(result))
 		if result.Algorithm == best.Algorithm && result.Level == best.Level {
 			efficiency += " ⭐"
 		}
@@ -191,7 +211,7 @@ func outputBenchmarkTable(results []compression.CompressionResult, originalSize 
 			fmt.Sprintf("%d", result.Level),
 			formatBytes(result.CompressedSize),
 			fmt.Sprintf("%.2fx", result.CompressionRatio),
-			fmt.Sprintf("%d", result.CompressionTime),
+			fmt.Sprintf("%.3f", compressionMillis(result)),
 			fmt.Sprintf("%.1f", result.Throughput),
 			efficiency,
 		)
@@ -201,8 +221,8 @@ func outputBenchmarkTable(results []compression.CompressionResult, originalSize 
 
 	// Show recommendations
 	fmt.Printf("\n🎯 Recommendations:\n")
-	fmt.Printf("   Best Overall: %s (level %d) - %.2fx compression in %dms\n",
-		best.Algorithm, best.Level, best.CompressionRatio, best.CompressionTime)
+	fmt.Printf("   Best Overall: %s (level %d) - %.2fx compression in %.3fms\n",
+		best.Algorithm, best.Level, best.CompressionRatio, compressionMillis(best))
 
 	fastest := findFastestAlgorithm(results)
 	fmt.Printf("   Fastest: %s (level %d) - %.1f MB/s\n",
@@ -280,11 +300,12 @@ func findBestRatioAlgorithm(results []compression.CompressionResult) compression
 	return best
 }
 
+// calculateScore is the efficiency score that picks "Best Overall": 10 x the
+// compression ratio plus the throughput in MB/s. Higher is better. It is a
+// ranking heuristic, not a unit.
 func calculateScore(result compression.CompressionResult) float64 {
-	// Balance compression ratio and speed
-	// Higher compression ratio is better, lower time is better
 	ratioScore := result.CompressionRatio * 10 // Weight compression ratio
-	speedScore := result.Throughput            // Weight speed
+	speedScore := result.Throughput            // MB/s
 
 	return ratioScore + speedScore
 }

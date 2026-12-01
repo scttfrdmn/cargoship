@@ -31,23 +31,34 @@ cargoship benchmark --size 1GB --format json
 ## Reading the results
 
 The table lists each algorithm at levels 3, 5 and 9 (`s2` at one level), with the
-compressed size, the ratio, and the time it took, then names a best overall,
-fastest and best-compressing entry. A run on about 300 KB of Markdown:
+compressed size, the ratio, the time it took and the speed, then names a best
+overall, fastest and best-compressing entry. An illustrative run on about 300 KB
+of Markdown:
 
 ```
 │ ALGORITHM │ LEVEL │ COMPRESSED SIZE │ RATIO │ TIME  ( MS ) │ SPEED  ( MB / S ) │ EFFICIENCY SCORE │
-│ gzip      │ 9     │ 110.7 KB        │ 2.77x │ 10           │ 277.5             │ 277.5            │
-│ zstd      │ 3     │ 113.5 KB        │ 2.71x │ 2            │ 1352.8            │ 1352.8           │
-│ zstd      │ 9     │ 105.0 KB        │ 2.92x │ 11           │ 265.8             │ 265.8            │
-│ lz4       │ 3     │ 161.2 KB        │ 1.91x │ 1            │ 1905.3            │ 1905.3           │
-│ s2        │ 5     │ 171.4 KB        │ 1.79x │ 0            │ 1791.4            │ 1791.4           │
+│ gzip      │ 9     │ 110.7 KB        │ 2.77x │ 10.462       │ 28.6              │ 56.3             │
+│ zstd      │ 3     │ 113.5 KB        │ 2.71x │ 2.003        │ 149.5             │ 176.6            │
+│ zstd      │ 9     │ 105.0 KB        │ 2.92x │ 11.204       │ 26.7              │ 55.9             │
+│ lz4       │ 3     │ 161.2 KB        │ 1.91x │ 0.982        │ 304.9             │ 324.0            │
+│ s2        │ 5     │ 171.4 KB        │ 1.79x │ 0.731        │ 409.6             │ 427.5 ⭐         │
 ```
 
-Read the **ratio** and **time** columns. Two cautions:
+- **`SPEED`** is throughput: the input size in MB divided by `TIME`, so you can
+  compare it with a link or disk speed. `Fastest` is the highest `SPEED`.
+- **`TIME`** is in milliseconds, to the microsecond, so a run under a
+  millisecond still shows.
+- **`EFFICIENCY SCORE`** is a ranking heuristic, not a unit: 10 × the ratio plus
+  `SPEED`. The highest is starred and named `Best Overall`.
+- **`--format json`** prints one JSON document on stdout (`throughput_mbps` is
+  the same `SPEED`) and sends the progress lines to stderr, so it pipes into
+  `jq`.
 
-- **`SPEED` and `EFFICIENCY SCORE` aren't throughput.** They are derived from the
-  ratio and the time, not from megabytes per second, so don't compare them with a
-  link speed. Divide the input size by `TIME` for that.
+Two cautions:
+
+- **Small inputs time noisily.** At a few hundred KB, a run takes a millisecond
+  or two, and `SPEED` swings from run to run. Benchmark a few hundred MB for
+  stable numbers.
 - **Generated data isn't realistic.** `--data-type text` is far more repetitive
   than real text, and gives ratios in the thousands. Use `--file` on a sample of
   your own data (a few hundred MB, so the timings aren't a millisecond or two).
