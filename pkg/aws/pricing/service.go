@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -136,7 +139,7 @@ func (s *Service) fetchS3StoragePricing(ctx context.Context, region string, pric
 		MaxResults: aws.Int32(100),
 	}
 
-	result, err := s.client.GetProducts(ctx, input)
+	products, err := s.getAllProducts(ctx, input)
 	if err != nil {
 		// Set fallback pricing on API error
 		s.setFallbackStoragePricing(priceData, region)
@@ -144,7 +147,7 @@ func (s *Service) fetchS3StoragePricing(ctx context.Context, region string, pric
 	}
 
 	// Parse pricing data
-	for _, product := range result.PriceList {
+	for _, product := range products {
 		if err := s.parseS3StorageProduct(product, priceData); err != nil {
 			continue // Skip products we can't parse
 		}
@@ -177,7 +180,7 @@ func (s *Service) fetchDataTransferPricing(ctx context.Context, region string, p
 		MaxResults: aws.Int32(50),
 	}
 
-	result, err := s.client.GetProducts(ctx, input)
+	products, err := s.getAllProducts(ctx, input)
 	if err != nil {
 		// Set fallback pricing on API error
 		priceData.TransferPrice = 0.09
@@ -185,7 +188,7 @@ func (s *Service) fetchDataTransferPricing(ctx context.Context, region string, p
 	}
 
 	// Parse transfer pricing (simplified - take first valid price)
-	for _, product := range result.PriceList {
+	for _, product := range products {
 		if price := s.parseDataTransferProduct(product); price > 0 {
 			priceData.TransferPrice = price
 			break
@@ -219,7 +222,7 @@ func (s *Service) fetchRequestPricing(ctx context.Context, region string, priceD
 		MaxResults: aws.Int32(100),
 	}
 
-	result, err := s.client.GetProducts(ctx, input)
+	products, err := s.getAllProducts(ctx, input)
 	if err != nil {
 		// Set fallback pricing on API error
 		s.setFallbackRequestPricing(priceData)
@@ -227,7 +230,7 @@ func (s *Service) fetchRequestPricing(ctx context.Context, region string, priceD
 	}
 
 	// Parse request pricing
-	for _, product := range result.PriceList {
+	for _, product := range products {
 		if err := s.parseS3RequestProduct(product, priceData); err != nil {
 			continue
 		}
@@ -241,31 +244,123 @@ func (s *Service) fetchRequestPricing(ctx context.Context, region string, priceD
 	return nil
 }
 
-// parseS3StorageProduct parses a storage product from pricing API
+// getAllProducts returns every product GetProducts lists for input, following
+// NextToken across pages with the SDK paginator (#1277). A single call returns
+// at most MaxResults products, and the rest were dropped. A server that repeats
+// a token ends the listing rather than looping.
+func (s *Service) getAllProducts(ctx context.Context, input *pricing.GetProductsInput) ([]string, error) {
+	var products []string
+	pages := pricing.NewGetProductsPaginator(s.client, input, func(o *pricing.GetProductsPaginatorOptions) {
+		o.StopOnDuplicateToken = true
+	})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("get products: %w", err)
+		}
+		products = append(products, page.PriceList...)
+	}
+	return products, nil
+}
+
+// priceListProduct is the part of a Price List product document (FormatVersion
+// aws_v1) the storage parser reads.
+type priceListProduct struct {
+	Product struct {
+		Attributes map[string]string `json:"attributes"`
+	} `json:"product"`
+	Terms struct {
+		OnDemand map[string]struct {
+			PriceDimensions map[string]struct {
+				BeginRange   string `json:"beginRange"`
+				PricePerUnit struct {
+					USD string `json:"USD"`
+				} `json:"pricePerUnit"`
+			} `json:"priceDimensions"`
+		} `json:"OnDemand"`
+	} `json:"terms"`
+}
+
+// firstTierPrice returns the USD price of p's first pricing tier, the price
+// dimension whose beginRange is 0 (an absent beginRange counts as 0), and
+// whether it has one (#1277). STANDARD lists a dimension per tier (first 50 TB,
+// next 450 TB, over 500 TB), and taking whichever one a map iteration reached
+// first gave a different price from run to run. Sizes are not known here, so the
+// first tier stands for the class. Terms and dimensions are visited in key
+// order, so a product with more than one first tier gives the same answer every
+// time.
+func (p priceListProduct) firstTierPrice() (float64, bool) {
+	for _, termKey := range slices.Sorted(maps.Keys(p.Terms.OnDemand)) {
+		dims := p.Terms.OnDemand[termKey].PriceDimensions
+		for _, dimKey := range slices.Sorted(maps.Keys(dims)) {
+			dim := dims[dimKey]
+			if begin := strings.TrimSpace(dim.BeginRange); begin != "" {
+				if b, err := strconv.ParseFloat(begin, 64); err != nil || b != 0 {
+					continue
+				}
+			}
+			price, err := strconv.ParseFloat(dim.PricePerUnit.USD, 64)
+			if err == nil && price > 0 {
+				return price, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// parseS3StorageProduct parses a storage product from pricing API. The class
+// comes from the product's volumeType and the price from its first tier
+// (#1277). Two products for one class keep the higher price, so the result
+// does not depend on the order the API lists them in, and errs high.
 func (s *Service) parseS3StorageProduct(product string, priceData *PriceData) error {
-	var productData map[string]interface{}
-	if err := json.Unmarshal([]byte(product), &productData); err != nil {
+	var p priceListProduct
+	if err := json.Unmarshal([]byte(product), &p); err != nil {
 		return err
 	}
 
-	// Extract storage class and pricing
-	attributes, ok := productData["product"].(map[string]interface{})["attributes"].(map[string]interface{})
-	if !ok {
-		return fmt.Errorf("invalid product structure")
-	}
-
-	storageClass := s.extractStorageClass(attributes)
+	storageClass := storageClassForVolumeType(p.Product.Attributes["volumeType"])
 	if storageClass == "" {
 		return fmt.Errorf("unknown storage class")
 	}
 
-	// Extract price from terms
-	price := s.extractPriceFromTerms(productData)
-	if price > 0 {
-		priceData.StoragePrice[config.StorageClass(storageClass)] = price
+	price, ok := p.firstTierPrice()
+	if !ok {
+		return fmt.Errorf("no first-tier price for %s", storageClass)
+	}
+	if have, dup := priceData.StoragePrice[storageClass]; !dup || price > have {
+		priceData.StoragePrice[storageClass] = price
 	}
 
 	return nil
+}
+
+// storageClassForVolumeType maps the Price List `volumeType` of an S3 Storage
+// product to the class it prices, or "" for one CargoShip doesn't price (#1277).
+// The `storageClass` attribute is no use for this: it holds broad values that
+// several classes share ("Infrequent Access" is STANDARD_IA and ONEZONE_IA;
+// "Intelligent-Tiering" is every Intelligent-Tiering tier; "Archive" is GLACIER
+// and DEEP_ARCHIVE), so the class it named got the price of whichever product
+// came last. The values are those pkg/aws/cost's s3StorageVolumeType verified
+// against the live API (#1260). INTELLIGENT_TIERING is priced at its frequent-
+// access tier, where new objects land. GLACIER has no verified volumeType, so
+// it has no live price and callers use the fallback table.
+func storageClassForVolumeType(volumeType string) config.StorageClass {
+	switch volumeType {
+	case "Standard":
+		return config.StorageClassStandard
+	case "Standard - Infrequent Access":
+		return config.StorageClassStandardIA
+	case "One Zone - Infrequent Access":
+		return config.StorageClassOneZoneIA
+	case "Intelligent-Tiering Frequent Access":
+		return config.StorageClassIntelligentTiering
+	case "Glacier Instant Retrieval":
+		return config.StorageClassGlacierIR
+	case "Glacier Deep Archive":
+		return config.StorageClassDeepArchive
+	default:
+		return ""
+	}
 }
 
 // parseDataTransferProduct extracts data transfer pricing
@@ -305,28 +400,6 @@ func (s *Service) parseS3RequestProduct(product string, priceData *PriceData) er
 	}
 
 	return nil
-}
-
-// extractStorageClass maps AWS storage class names to our types
-func (s *Service) extractStorageClass(attributes map[string]interface{}) string {
-	storageClass, _ := attributes["storageClass"].(string)
-
-	switch storageClass {
-	case "General Purpose":
-		return string(config.StorageClassStandard)
-	case "Infrequent Access":
-		return string(config.StorageClassStandardIA)
-	case "One Zone - Infrequent Access":
-		return string(config.StorageClassOneZoneIA)
-	case "Archive":
-		return string(config.StorageClassGlacier)
-	case "Deep Archive":
-		return string(config.StorageClassDeepArchive)
-	case "Intelligent-Tiering":
-		return string(config.StorageClassIntelligentTiering)
-	default:
-		return ""
-	}
 }
 
 // extractStorageClassFromRequest maps request types to storage classes

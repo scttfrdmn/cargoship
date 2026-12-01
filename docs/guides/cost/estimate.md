@@ -90,6 +90,11 @@ pricing — accurate enough for planning, but not penny-exact for negotiated or
 enterprise rates.
 :::
 
+Live storage prices are the first tier of each class (STANDARD's first 50 TB,
+for example), since the estimate doesn't apply volume tiers. GLACIER has no
+live storage price yet and is priced from the built-in table; any other class
+the Pricing API doesn't return is too.
+
 ## JSON output for scripts
 
 ```bash

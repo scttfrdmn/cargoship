@@ -55,8 +55,8 @@ func (m *MockPricingClient) GetProducts(ctx context.Context, params *pricing.Get
 	// Default mock response
 	return &pricing.GetProductsOutput{
 		PriceList: []string{
-			createMockS3StorageProduct("General Purpose", "0.023"),
-			createMockS3StorageProduct("Infrequent Access", "0.0125"),
+			createMockS3StorageProduct("Standard", "0.023"),
+			createMockS3StorageProduct("Standard - Infrequent Access", "0.0125"),
 			createMockDataTransferProduct("0.09"),
 			createMockRequestProduct("S3-API-Tier1", "0.000005"),
 		},
@@ -79,12 +79,13 @@ func (m *MockPricingClient) GetCallHistory() []MockCall {
 	return history
 }
 
-// createMockS3StorageProduct creates a realistic mock S3 storage product JSON
-func createMockS3StorageProduct(storageClass, price string) string {
+// createMockS3StorageProduct creates a mock S3 storage product JSON. The
+// Price List names the class in `volumeType` (#1277).
+func createMockS3StorageProduct(volumeType, price string) string {
 	product := map[string]interface{}{
 		"product": map[string]interface{}{
 			"attributes": map[string]interface{}{
-				"storageClass":  storageClass,
+				"volumeType":    volumeType,
 				"productFamily": "Storage",
 				"location":      "US East (N. Virginia)",
 			},
@@ -94,6 +95,7 @@ func createMockS3StorageProduct(storageClass, price string) string {
 				"term1": map[string]interface{}{
 					"priceDimensions": map[string]interface{}{
 						"dim1": map[string]interface{}{
+							"beginRange": "0",
 							"pricePerUnit": map[string]interface{}{
 								"USD": price,
 							},
@@ -330,63 +332,32 @@ func TestService_fetchPricingData_Success(t *testing.T) {
 	}
 }
 
-func TestService_extractStorageClass(t *testing.T) {
-	service := NewService(&MockPricingClient{})
-
-	tests := []struct {
-		name       string
-		attributes map[string]interface{}
-		expected   string
-	}{
-		{
-			name:       "General Purpose",
-			attributes: map[string]interface{}{"storageClass": "General Purpose"},
-			expected:   string(config.StorageClassStandard),
-		},
-		{
-			name:       "Infrequent Access",
-			attributes: map[string]interface{}{"storageClass": "Infrequent Access"},
-			expected:   string(config.StorageClassStandardIA),
-		},
-		{
-			name:       "One Zone - Infrequent Access",
-			attributes: map[string]interface{}{"storageClass": "One Zone - Infrequent Access"},
-			expected:   string(config.StorageClassOneZoneIA),
-		},
-		{
-			name:       "Archive",
-			attributes: map[string]interface{}{"storageClass": "Archive"},
-			expected:   string(config.StorageClassGlacier),
-		},
-		{
-			name:       "Deep Archive",
-			attributes: map[string]interface{}{"storageClass": "Deep Archive"},
-			expected:   string(config.StorageClassDeepArchive),
-		},
-		{
-			name:       "Intelligent-Tiering",
-			attributes: map[string]interface{}{"storageClass": "Intelligent-Tiering"},
-			expected:   string(config.StorageClassIntelligentTiering),
-		},
-		{
-			name:       "Unknown storage class",
-			attributes: map[string]interface{}{"storageClass": "Unknown Class"},
-			expected:   "",
-		},
-		{
-			name:       "Missing storage class",
-			attributes: map[string]interface{}{},
-			expected:   "",
-		},
+// TestStorageClassForVolumeType: the class comes from volumeType (#1277). The
+// broad storageClass values several classes share map to nothing.
+func TestStorageClassForVolumeType(t *testing.T) {
+	tests := map[string]config.StorageClass{
+		"Standard":                            config.StorageClassStandard,
+		"Standard - Infrequent Access":        config.StorageClassStandardIA,
+		"One Zone - Infrequent Access":        config.StorageClassOneZoneIA,
+		"Intelligent-Tiering Frequent Access": config.StorageClassIntelligentTiering,
+		"Glacier Instant Retrieval":           config.StorageClassGlacierIR,
+		"Glacier Deep Archive":                config.StorageClassDeepArchive,
+		// Not verified against the live API, so GLACIER uses the fallback table.
+		"Amazon Glacier": "",
+		// Other Intelligent-Tiering tiers, and classes CargoShip doesn't price.
+		"Intelligent-Tiering Infrequent Access": "",
+		"Express One Zone":                      "",
+		// storageClass values, which name no single class.
+		"General Purpose":     "",
+		"Infrequent Access":   "",
+		"Intelligent-Tiering": "",
+		"Archive":             "",
+		"":                    "",
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := service.extractStorageClass(tt.attributes)
-			if result != tt.expected {
-				t.Errorf("extractStorageClass() = %v, want %v", result, tt.expected)
-			}
-		})
+	for volumeType, want := range tests {
+		if got := storageClassForVolumeType(volumeType); got != want {
+			t.Errorf("storageClassForVolumeType(%q) = %q, want %q", volumeType, got, want)
+		}
 	}
 }
 
@@ -709,20 +680,26 @@ func TestService_parseS3StorageProduct(t *testing.T) {
 		expected    map[config.StorageClass]float64
 	}{
 		{
-			name:        "Valid General Purpose storage product",
-			product:     createMockS3StorageProduct("General Purpose", "0.023"),
+			name:        "Valid Standard storage product",
+			product:     createMockS3StorageProduct("Standard", "0.023"),
 			expectError: false,
 			expected: map[config.StorageClass]float64{
 				config.StorageClassStandard: 0.023,
 			},
 		},
 		{
-			name:        "Valid Glacier storage product",
-			product:     createMockS3StorageProduct("Archive", "0.004"),
+			name:        "Valid Glacier Instant Retrieval storage product",
+			product:     createMockS3StorageProduct("Glacier Instant Retrieval", "0.004"),
 			expectError: false,
 			expected: map[config.StorageClass]float64{
-				config.StorageClassGlacier: 0.004,
+				config.StorageClassGlacierIR: 0.004,
 			},
+		},
+		{
+			name:        "Glacier Flexible Retrieval has no verified volumeType",
+			product:     createMockS3StorageProduct("Amazon Glacier", "0.0036"),
+			expectError: true,
+			expected:    map[config.StorageClass]float64{},
 		},
 		{
 			name:        "Invalid JSON",
@@ -983,15 +960,9 @@ func BenchmarkService_GetPricing_CacheHit(b *testing.B) {
 	}
 }
 
-func BenchmarkService_extractStorageClass(b *testing.B) {
-	service := NewService(&MockPricingClient{})
-	attributes := map[string]interface{}{
-		"storageClass": "General Purpose",
-	}
-
-	b.ResetTimer()
+func BenchmarkStorageClassForVolumeType(b *testing.B) {
 	for i := 0; i < b.N; i++ {
-		_ = service.extractStorageClass(attributes)
+		_ = storageClassForVolumeType("Standard - Infrequent Access")
 	}
 }
 
