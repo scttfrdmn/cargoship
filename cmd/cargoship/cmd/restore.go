@@ -51,7 +51,8 @@ func NewRestoreCmd() *cobra.Command {
 
 Restoration modes (pick one or combine --file with others):
   --hash        : Restore a single file by its MD5 content hash
-  --file        : Restore one or more exact file paths
+  --file        : Restore one or more files by path: the recorded path, a
+                  unique path suffix, or a unique file name
   --git-commit  : Restore all files from a specific git commit
   --dvc-stage   : Restore all files produced by a DVC pipeline stage
   --all         : Restore every file in the upload (disaster recovery)
@@ -377,7 +378,7 @@ Examples:
 	}
 
 	cmd.Flags().StringVar(&hash, "hash", "", "MD5 content hash of the file to restore")
-	cmd.Flags().StringArrayVar(&filePaths, "file", nil, "Exact file path(s) to restore (repeatable)")
+	cmd.Flags().StringArrayVar(&filePaths, "file", nil, "File path(s) to restore (repeatable): the recorded path, a unique path suffix, or a unique file name")
 	cmd.Flags().StringVar(&gitCommit, "git-commit", "", "Restore all files from this git commit SHA")
 	cmd.Flags().StringVar(&dvcStage, "dvc-stage", "", "Restore all files produced by this DVC pipeline stage")
 	cmd.Flags().BoolVar(&all, "all", false, "Restore every file recorded in the upload's manifest (disaster recovery); cannot be combined with --hash/--file/--git-commit/--dvc-stage")
