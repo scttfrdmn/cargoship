@@ -60,9 +60,11 @@ because it can store GLACIER and DEEP_ARCHIVE objects, and those carry
 commitments that are easy to overlook. `youngest-file` puts a chunk in an archive
 class when all of its files are old; `tier-aware` puts more data there. There is
 no prompt when `--tier-max` is `STANDARD` or `STANDARD_IA`, since then nothing
-can reach an archive class. **`--yes` and `--quiet` both skip the prompt**, so a
-quiet scripted upload can write DEEP_ARCHIVE objects without asking; set
-`--tier-max` in scripts.
+can reach an archive class. Otherwise **only `--yes` skips the prompt**. Without
+a terminal to ask on (a script, cron or CI, or an answer piped in) and without
+`--yes`, the upload is refused with exit `2` before anything is written. Before
+v0.47.0, `--quiet` skipped the prompt too, so a quiet scripted upload could write
+DEEP_ARCHIVE objects without asking.
 
 - **GLACIER** — 90-day minimum storage, per-GB retrieval charges, multi-hour
   restore times.
