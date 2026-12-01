@@ -438,6 +438,17 @@ func (s *ScannerStage) SkippedSymlinks() int64 {
 	return atomic.LoadInt64(&s.skippedSymlinks)
 }
 
+// storedByScan reports whether the scan stores an entry of type mode: a regular
+// file, whatever its name, so dotfiles and the files under .git or .cache are
+// stored. Symlinks are not followed, and FIFOs, sockets and device nodes can't
+// be archived (#1010, #1239). The operator's exclusions apply on top, in the
+// walk. EstimateWorkload and the shard calculator's sampler decide with this
+// same rule, so their counts describe what the scan stores, and the sampler
+// never opens a FIFO (#1283).
+func storedByScan(mode fs.FileMode) bool {
+	return mode.IsRegular()
+}
+
 // streamFiles streams files from the root path via a channel instead of loading all into memory
 func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan chunking.File, <-chan error) {
 	fileChan := make(chan chunking.File, 100) // Buffer for 100 files
@@ -494,8 +505,8 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 			// FIFO blocks until a writer appears, which hung the upload, and a socket
 			// can't be opened, which failed it. Each is skipped, with a warning, and
 			// counted. A symlink only gets here with FollowSymlinks, which the open
-			// enforces separately.
-			if info.Mode()&os.ModeSymlink == 0 && !info.Mode().IsRegular() {
+			// enforces separately. #1283: storedByScan is the rule the estimate shares.
+			if info.Mode()&os.ModeSymlink == 0 && !storedByScan(info.Mode()) {
 				if n := atomic.AddInt64(&s.skippedNonRegular, 1); n <= maxNamedNonRegular {
 					fmt.Fprintf(os.Stderr, "⚠️  Skipping %q: not a regular file (%s)\n", path, info.Mode().Type())
 				}

@@ -5,7 +5,6 @@ import (
 	"io/fs"
 	"path/filepath"
 	"runtime"
-	"strings"
 )
 
 // WorkerCounts holds the calculated worker counts for each pipeline stage
@@ -16,8 +15,8 @@ type WorkerCounts struct {
 }
 
 // EstimateWorkload performs a fast metadata-only scan to count files and estimate total size.
-// It counts regular files only, as the scanner stores, and skips hidden files
-// (starting with .). Returns file count and total size in bytes.
+// It counts what the scanner stores (storedByScan): regular files of any name,
+// dotfiles included. Returns file count and total size in bytes.
 func EstimateWorkload(ctx context.Context, sourcePath string) (fileCount int64, totalSize int64, err error) {
 	var count, size int64
 
@@ -38,16 +37,11 @@ func EstimateWorkload(ctx context.Context, sourcePath string) (fileCount int64, 
 			return nil
 		}
 
-		// Count regular files only, which is all the scanner stores. Symlinks
-		// (not followed), FIFOs, sockets and devices made the printed counts and the
-		// direct-mode choice disagree with the manifest (#1239).
-		if !d.Type().IsRegular() {
-			return nil
-		}
-
-		// Skip hidden files and system files (matches scanner behavior)
-		name := d.Name()
-		if strings.HasPrefix(name, ".") {
+		// Count what the scanner stores, by its own rule (storedByScan): regular
+		// files, dotfiles included. Symlinks, FIFOs, sockets and devices made the
+		// counts disagree with the manifest (#1239); skipping dotfiles, which the
+		// scanner stores, under-counted a tree with .git or .cache (#1283).
+		if !storedByScan(d.Type()) {
 			return nil
 		}
 
