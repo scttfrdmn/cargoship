@@ -65,9 +65,12 @@ an upload.
 CargoShip takes each file's MD5 as it uploads it, in the same pass that takes
 its SHA-256, whenever per-file checksums are on (the default). A file with no
 MD5, from an upload made with `--no-file-checksums` or before v0.46.0, gets no
-sidecar. The MD5 is of the file's raw bytes. DVC 2 hashed a text file after
-converting its CRLF line endings to LF, so a text file with CRLF line endings
-can look modified to DVC.
+sidecar. The MD5 is of the file's raw bytes, and each sidecar says so with
+`hash: md5`, the DVC 3 format. DVC 3 reads a sidecar without that line as a
+DVC 2 one, hashing a text file after converting its CRLF line endings to LF, so
+a CRLF text file in a sidecar written before v0.47.0 can look modified. Run
+`cargoship dvc export --force` to rewrite those sidecars. The sidecars target
+DVC 3, which dvc-cargoship requires.
 
 ## Restoring by stage
 
