@@ -47,6 +47,9 @@ type ScannerStage struct {
 	// skipped (#1010).
 	skippedNonRegular int64
 
+	// skippedSymlinks counts the symbolic links the walk skipped (#1239).
+	skippedSymlinks int64
+
 	// chunkIDSeq allocates globally-unique chunk IDs across batches. The chunker
 	// numbers chunks 0..k-1 within each batch, and batches are processed
 	// concurrently; without a global sequence, chunk IDs (and therefore the
@@ -288,6 +291,11 @@ func (s *ScannerStage) run(ctx context.Context) (err error) {
 				// fileChan first and finish as if the walk had succeeded: the upload
 				// exited 0 without the files after the failure point.
 				werr := <-errChan
+				// #1239: the walk found only entries it skips; nothing was batched.
+				var nothing *manifest.NothingToUploadError
+				if errors.As(werr, &nothing) {
+					return werr
+				}
 				// #1003: names that aren't valid UTF-8 were left out, and the walk
 				// went on, so every other file is still chunked and uploaded. The
 				// error then fails the run, which writes no final manifest (#999).
@@ -414,14 +422,20 @@ func (s *ScannerStage) walkError(rootPath, path string, info os.FileInfo, err er
 // by one; the final error counts them all (#1003).
 const maxNamedNonUTF8 = 20
 
-// maxNamedNonRegular caps how many skipped non-regular files the scan names one
-// by one before it only counts them (#1010).
-const maxNamedNonRegular = 20
+// maxNamedNonRegular caps how many skipped symlinks, and how many skipped
+// non-regular files, the scan names one by one before it only counts them
+// (#1010, #1239).
+const maxNamedNonRegular = manifest.MaxNamedSkipped
 
 // SkippedNonRegular returns how many FIFOs, sockets and device nodes the scan
 // skipped (#1010).
 func (s *ScannerStage) SkippedNonRegular() int64 {
 	return atomic.LoadInt64(&s.skippedNonRegular)
+}
+
+// SkippedSymlinks returns how many symbolic links the scan skipped (#1239).
+func (s *ScannerStage) SkippedSymlinks() int64 {
+	return atomic.LoadInt64(&s.skippedSymlinks)
 }
 
 // streamFiles streams files from the root path via a channel instead of loading all into memory
@@ -431,6 +445,7 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 
 	go func() {
 		var nonUTF8 []string // #1003: relative paths left out because of their names
+		var emitted int64    // #1239: files sent on, to tell "all skipped" from empty
 		err := filepath.Walk(rootPath, func(path string, info os.FileInfo, err error) error {
 			if err != nil {
 				return s.walkError(rootPath, path, info, err)
@@ -452,11 +467,6 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 				return nil
 			}
 
-			// Skip symlinks if not following
-			if info.Mode()&os.ModeSymlink != 0 && !s.config.FollowSymlinks {
-				return nil
-			}
-
 			// Check exclude patterns
 			if s.shouldExclude(path, rootPath) {
 				return nil
@@ -464,6 +474,18 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 
 			// Check include filter (Issue #148: Incremental sync)
 			if !s.shouldInclude(path, rootPath) {
+				return nil
+			}
+
+			// #1239: a symlink is not followed. It is skipped with a warning and
+			// counted, as a FIFO is below; it used to be dropped without a word, so a
+			// tree of symlinks uploaded nothing and reported success. Checked after
+			// the exclusions and the include list, so an entry the operator left out
+			// is not reported.
+			if info.Mode()&os.ModeSymlink != 0 && !s.config.FollowSymlinks {
+				if n := atomic.AddInt64(&s.skippedSymlinks, 1); n <= maxNamedNonRegular {
+					fmt.Fprintf(os.Stderr, "⚠️  Skipping %q: symbolic link (not followed)\n", path)
+				}
 				return nil
 			}
 
@@ -531,6 +553,7 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 				Directory: filepath.ToSlash(filepath.Dir(path)),
 				Metadata:  metadata,
 			}:
+				emitted++
 			}
 
 			return nil
@@ -538,8 +561,18 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 		if err == nil && len(nonUTF8) > 0 {
 			err = &manifest.NonUTF8PathsError{Root: rootPath, Paths: nonUTF8}
 		}
-		if n := atomic.LoadInt64(&s.skippedNonRegular); n > maxNamedNonRegular {
-			fmt.Fprintf(os.Stderr, "⚠️  Skipped %d files in all that are not regular files (FIFOs, sockets, devices)\n", n)
+		symlinks, nonRegular := atomic.LoadInt64(&s.skippedSymlinks), atomic.LoadInt64(&s.skippedNonRegular)
+		if symlinks > maxNamedNonRegular {
+			fmt.Fprintf(os.Stderr, "⚠️  Skipped %d symbolic links in all (not followed)\n", symlinks)
+		}
+		if nonRegular > maxNamedNonRegular {
+			fmt.Fprintf(os.Stderr, "⚠️  Skipped %d files in all that are not regular files (FIFOs, sockets, devices)\n", nonRegular)
+		}
+		// #1239: entries were found and every one was skipped, so the upload would
+		// store nothing. A failed scan writes no final manifest (#999). An empty
+		// tree is not an error.
+		if err == nil && emitted == 0 && symlinks+nonRegular > 0 {
+			err = &manifest.NothingToUploadError{Root: rootPath, Symlinks: symlinks, NonRegular: nonRegular}
 		}
 
 		// #1005: the error goes out before either channel closes, and errChan closes

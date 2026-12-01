@@ -16,8 +16,8 @@ type WorkerCounts struct {
 }
 
 // EstimateWorkload performs a fast metadata-only scan to count files and estimate total size.
-// It skips hidden files (starting with .) to match scanner behavior.
-// Returns file count and total size in bytes.
+// It counts regular files only, as the scanner stores, and skips hidden files
+// (starting with .). Returns file count and total size in bytes.
 func EstimateWorkload(ctx context.Context, sourcePath string) (fileCount int64, totalSize int64, err error) {
 	var count, size int64
 
@@ -38,8 +38,10 @@ func EstimateWorkload(ctx context.Context, sourcePath string) (fileCount int64, 
 			return nil
 		}
 
-		// Skip directories
-		if d.IsDir() {
+		// Count regular files only, which is all the scanner stores. Symlinks
+		// (not followed), FIFOs, sockets and devices made the printed counts and the
+		// direct-mode choice disagree with the manifest (#1239).
+		if !d.Type().IsRegular() {
 			return nil
 		}
 
