@@ -24,6 +24,11 @@ verify against the ed25519 --public-key (the agent bakes only the public key). A
 unsigned, wrong-key, or tampered config is refused. Outbound-only: no inbound port.
 Stops cleanly on SIGINT/SIGTERM; --once runs a single cycle (for cron).
 
+A config key that no config field reads (a misspelling, such as exclude_pattern
+for exclude_patterns) is ignored, so each one is a warning naming its path and
+line. With --strict the config is refused instead: a pulled one then falls back
+to the last config this writer adopted, as any refused config does.
+
 Examples:
   cargoship ghostship run /volume1/Documents s3://backups/nas --writer-id lab-nas-1
   cargoship ghostship run --config /etc/cargoship/box.yaml --interval 30m
@@ -53,6 +58,7 @@ cargoship ghostship run [SOURCE_DIR S3_URL] [flags]
       --shard-count int              Number of shards for parallel uploads (1-100) (default 10)
       --shard-strategy string        Shard distribution strategy (round-robin, hash, size, type, directory) (default "round-robin")
       --storage-class string         Default S3 storage class (a config's s3_config.storage_class, then per-source storage_class, override) (default "STANDARD")
+      --strict                       Refuse a config (--config or --config-url) with a key no config field reads, instead of warning about it
       --tag-chunks                   Write every chunk and direct-mode object with the tag cargoship-object=chunk that lifecycle templates tier by (needs s3:PutObjectTagging; manifests are never tagged); a config's tag_chunks: true also turns it on
       --track-deletes                Record files deleted since the last backup in the manifest
       --writer-id string             Writer identity for fleet isolation (writers/<id>/). 'auto' derives a stable per-host id; overrides the config

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -150,6 +151,10 @@ func newGhostshipValidateConfigCmd() *cobra.Command {
 invalid config) and warnings (dangerous-but-permitted combinations, e.g.
 delete_after_archive with a broad matcher).
 
+An unknown key, such as exclude_pattern where exclude_patterns was meant, is a
+warning naming the key's path and line: the agent would ignore it. --strict
+fails on it, and sign-config refuses to sign a config that has one.
+
 With --baseline, also reports how CONFIG_FILE widens what a writer reads or
 deletes relative to the currently-deployed config (new/broadened watch paths,
 recursive flips, added includes, removed excludes, newly-enabled source deletion)
@@ -162,7 +167,7 @@ Examples:
   cargoship ghostship validate-config new.yaml --baseline deployed.yaml --strict`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			raw, cfg, err := readGhostshipConfig(args[0])
+			raw, cfg, unknown, err := readGhostshipConfig(args[0])
 			if err != nil {
 				return err
 			}
@@ -184,6 +189,10 @@ Examples:
 				}
 			}
 
+			// #1306: a key no config field reads is ignored by the agent.
+			for _, k := range unknown {
+				_, _ = fmt.Fprintf(out, "WARNING: %s\n", k)
+			}
 			var errCount, warnCount int
 			for _, is := range launch.ValidateConfig(cfg) {
 				if is.Severity == launch.SeverityError {
@@ -206,20 +215,24 @@ Examples:
 				}
 			}
 
-			if errCount == 0 && warnCount == 0 && len(widenings) == 0 {
+			if errCount == 0 && warnCount == 0 && len(widenings) == 0 && len(unknown) == 0 {
 				_, _ = fmt.Fprintln(out, "OK: config is valid")
+			}
+			if len(unknown) > 0 && !strict {
+				_, _ = fmt.Fprintln(out, "NOTE: sign-config refuses a config with unknown keys; fix or remove them")
 			}
 			if errCount > 0 {
 				return fmt.Errorf("%d validation error(s)", errCount)
 			}
-			if strict && (warnCount > 0 || len(widenings) > 0) {
-				return fmt.Errorf("--strict: %d warning(s), %d scope-widening(s)", warnCount, len(widenings))
+			if strict && (warnCount > 0 || len(widenings) > 0 || len(unknown) > 0) {
+				return fmt.Errorf("--strict: %d unknown key(s), %d warning(s), %d scope-widening(s)",
+					len(unknown), warnCount, len(widenings))
 			}
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&baseline, "baseline", "", "Path to the currently-deployed config; report how CONFIG_FILE widens watch scope vs it")
-	cmd.Flags().BoolVar(&strict, "strict", false, "Treat warnings and scope-widenings as failures (non-zero exit)")
+	cmd.Flags().BoolVar(&strict, "strict", false, "Treat unknown keys, warnings and scope-widenings as failures (non-zero exit)")
 	cmd.Flags().StringVar(&publicKey, "public-key", "", "Verify the config's detached signature against this PEM ed25519 public key (fails if invalid)")
 	cmd.Flags().StringVar(&sigPath, "signature", "", "Path to the signature sidecar (default CONFIG_FILE.sig)")
 	return cmd
@@ -324,7 +337,9 @@ func newGhostshipSignConfigCmd() *cobra.Command {
 		Short: "Sign a ghostship config with an ed25519 private key (#614)",
 		Long: `Produce a detached signature over a ghostship config so agents can verify it
 came from the operator. The config is validated first — a config with validation
-errors is refused, so you never sign a broken config.
+errors is refused, so you never sign a broken config. So is a config with an
+unknown key (each is named with its path and line), since the agent would ignore
+it: a misspelled exclude_patterns would exclude nothing.
 
 The signature is bound to one writer and the control prefix it pulls from
 (BASE/fleet/<id>/ in --config-url), so the config verifies only there (#1027): a
@@ -340,7 +355,7 @@ Example:
     --config-url s3://backups/nas`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			raw, cfg, err := readGhostshipConfig(args[0])
+			raw, cfg, unknown, err := readGhostshipConfig(args[0])
 			if err != nil {
 				return err
 			}
@@ -366,6 +381,10 @@ Example:
 				return fmt.Errorf("%w: the writer to bind the signature to (--writer-id, else the config's writer_id or id): %w", ErrUsage, err)
 			}
 			control := fleet.ControlLocation(bucket, fleet.ControlPrefix(base, id))
+			// #1306: never sign a config with a key the agent would ignore.
+			for _, k := range unknown {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "ERROR: %s\n", k)
+			}
 			var errCount int
 			for _, is := range launch.ValidateConfig(cfg) {
 				if is.Severity == launch.SeverityError {
@@ -373,8 +392,15 @@ Example:
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "ERROR: %s: %s\n", is.Field, is.Message)
 				}
 			}
+			var refusals []string
+			if len(unknown) > 0 {
+				refusals = append(refusals, fmt.Sprintf("%d unknown key(s), which the agent would ignore", len(unknown)))
+			}
 			if errCount > 0 {
-				return fmt.Errorf("refusing to sign: %d validation error(s)", errCount)
+				refusals = append(refusals, fmt.Sprintf("%d validation error(s)", errCount))
+			}
+			if len(refusals) > 0 {
+				return fmt.Errorf("refusing to sign: %s", strings.Join(refusals, " and "))
 			}
 			privPEM, err := os.ReadFile(keyPath)
 			if err != nil {
@@ -439,31 +465,68 @@ func writeNewFile(path string, data []byte, perm os.FileMode) error {
 	return f.Close()
 }
 
-// loadGhostshipConfigFile reads and YAML-decodes a ghostship config file.
+// loadGhostshipConfigFile reads and YAML-decodes a ghostship config file,
+// ignoring any unknown keys (for a --baseline: the config already deployed).
 func loadGhostshipConfigFile(path string) (*launch.GhostShipConfig, error) {
-	_, cfg, err := readGhostshipConfig(path)
+	_, cfg, _, err := readGhostshipConfig(path)
 	return cfg, err
 }
 
-// readGhostshipConfig returns both the raw config bytes (needed for signature
-// verification, which must hash the exact bytes on disk) and the parsed config.
-func readGhostshipConfig(path string) ([]byte, *launch.GhostShipConfig, error) {
+// readGhostshipConfig returns the raw config bytes (needed for signature
+// verification, which must hash the exact bytes on disk), the parsed config,
+// and the keys in it that no config field reads (#1306).
+func readGhostshipConfig(path string) ([]byte, *launch.GhostShipConfig, []fleet.UnknownKey, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read config %s: %w", path, err)
+		return nil, nil, nil, fmt.Errorf("read config %s: %w", path, err)
 	}
-	cfg, err := unmarshalGhostshipConfig(data)
+	cfg, unknown, err := unmarshalGhostshipConfig(data)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w (%s)", err, path)
+		return nil, nil, nil, fmt.Errorf("%w (%s)", err, path)
 	}
-	return data, cfg, nil
+	return data, cfg, unknown, nil
 }
 
-// unmarshalGhostshipConfig YAML-decodes raw config bytes (from a file or an S3 pull).
-func unmarshalGhostshipConfig(raw []byte) (*launch.GhostShipConfig, error) {
+// unmarshalGhostshipConfig YAML-decodes raw config bytes (from a file or an S3
+// pull) and returns the keys in them that no config field reads. yaml.v3
+// drops those silently, so a misspelled key was ignored without a word: an
+// exclude_pattern meant to keep .ssh out of a backup excluded nothing
+// (#1306). Each caller decides what an unknown key costs: sign-config and
+// --strict refuse the config, the rest warn.
+func unmarshalGhostshipConfig(raw []byte) (*launch.GhostShipConfig, []fleet.UnknownKey, error) {
 	var cfg launch.GhostShipConfig
 	if err := yaml.Unmarshal(raw, &cfg); err != nil {
-		return nil, fmt.Errorf("parse config: %w", err)
+		return nil, nil, fmt.Errorf("parse config: %w", err)
 	}
-	return &cfg, nil
+	unknown, err := fleet.UnknownKeys(raw, &cfg)
+	if err != nil {
+		return nil, nil, fmt.Errorf("parse config: %w", err)
+	}
+	return &cfg, unknown, nil
+}
+
+// checkUnknownKeys prints a config's unknown keys on w as warnings or, with
+// strict, as errors, and then refuses the config. what names the config, e.g.
+// "config box.yaml".
+func checkUnknownKeys(w io.Writer, what string, unknown []fleet.UnknownKey, strict bool) error {
+	if len(unknown) == 0 {
+		return nil
+	}
+	if !strict {
+		for _, k := range unknown {
+			_, _ = fmt.Fprintf(w, "warning: %s: %s\n", what, k)
+		}
+		return nil
+	}
+	for _, k := range unknown {
+		_, _ = fmt.Fprintf(w, "config error: %s\n", k)
+	}
+	return unknownKeysRefusal(what, unknown)
+}
+
+// unknownKeysRefusal is the error refusing a config under --strict for its
+// unknown keys.
+func unknownKeysRefusal(what string, unknown []fleet.UnknownKey) error {
+	return fmt.Errorf("refusing %s under --strict: %d unknown key(s), which the agent would ignore (%s)",
+		what, len(unknown), fleet.UnknownKeysSummary(unknown))
 }

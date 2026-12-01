@@ -18,8 +18,9 @@ func TestTagChunks_ReachesThePipeline(t *testing.T) {
 	assert.False(t, newSyncPipelineConfig(syncPipelineParams{}).TagChunks, "sync defaults to untagged")
 	assert.True(t, newSyncPipelineConfig(syncPipelineParams{tagChunks: true}).TagChunks)
 
-	cfg, err := unmarshalGhostshipConfig([]byte("writer_id: w1\ntag_chunks: true\n"))
+	cfg, unknown, err := unmarshalGhostshipConfig([]byte("writer_id: w1\ntag_chunks: true\n"))
 	require.NoError(t, err)
+	assert.Empty(t, unknown)
 	assert.True(t, cfg.TagChunks, "tag_chunks is a config key")
 
 	base := &launch.GhostShipConfig{WriterID: "w1", S3Config: cargoshipconfig.S3Config{Bucket: "b"},
