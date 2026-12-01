@@ -54,6 +54,24 @@ func TestPlanDirectUpload(t *testing.T) {
 	assert.NoError(t, err, "a walk that fails packs chunks, as the upload does; it is not an error")
 }
 
+// TestPlanDirectUpload_FileOverSinglePut: direct mode can't store a file over
+// MaxSinglePutSize (#1047). An automatic choice falls back to chunks, and an
+// explicit one is the error the upload fails with, as when it starts.
+func TestPlanDirectUpload_FileOverSinglePut(t *testing.T) {
+	root := t.TempDir()
+	sparseFile(t, filepath.Join(root, "big.dat"), MaxSinglePutSize+1)
+	ctx := context.Background()
+
+	// Thresholds raised so the automatic choice would take direct mode.
+	auto := &PipelineConfig{UseRealS3: true, DirectUploadThresholdMB: 1 << 20, DirectUploadAvgSizeMB: 1 << 20}
+	direct, err := PlanDirectUpload(ctx, auto, root)
+	require.NoError(t, err)
+	assert.False(t, direct, "automatic direct mode falls back to chunks")
+
+	_, err = PlanDirectUpload(ctx, &PipelineConfig{UseRealS3: true, EnableDirectUpload: true}, root)
+	assert.ErrorContains(t, err, "5 GiB", "an explicit direct upload fails up front")
+}
+
 // TestResult_StoredObjects: one object per file in direct mode, one per chunk
 // otherwise, skipped chunks included (#1294).
 func TestResult_StoredObjects(t *testing.T) {
