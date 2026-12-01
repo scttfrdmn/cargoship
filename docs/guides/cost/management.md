@@ -69,7 +69,8 @@ cargoship cost report --budget my-project-id --grant R01-GM123456 \
 ```
 
 The report includes data provenance, reproducibility info, and the data
-management plan. Use `--agency NSF` (default) or `--agency NIH`.
+management plan. Use `--agency NSF` (default) or `--agency NIH`; any other
+agency, or a `--format` other than `compliance`, is a usage error (exit 2).
 :::
 
 ## Forecast future spend
