@@ -59,7 +59,7 @@ cargoship sync SOURCE_DIR S3_URL [flags]
       --kms-key-id string       AWS KMS key ID or ARN for encryption (data and manifests stored with SSE-KMS)
       --no-file-checksums       Disable per-file content checksums (faster, but 'verify --deep' can't confirm per-file integrity)
   -q, --quiet                   Quiet mode (minimal output)
-  -r, --region string           AWS region (default: AWS_REGION / profile, else the bucket's region)
+  -r, --region string           AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
       --shard-count int         Number of shards for parallel uploads (1-100) (default 10)
       --shard-strategy string   Shard distribution strategy (round-robin, hash, size, type, directory) (default "round-robin")
       --storage-class string    S3 storage class (STANDARD, GLACIER_IR, DEEP_ARCHIVE) (default "STANDARD")

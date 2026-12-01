@@ -41,7 +41,7 @@ cargoship analyze <s3://bucket[/prefix]> [flags]
       --profile string        AWS profile to use
       --progress              Show progress during bucket scan (default true)
       --provider string       Storage provider (aws, wasabi, b2, minio, custom) (default "aws")
-      --region string         AWS region (default: AWS_REGION / profile, else the bucket's region)
+      --region string         AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
       --sample-size int       Sample size for quick estimates (when --sampling enabled) (default 10000)
       --sampling              Use sampling mode for quick estimates on large buckets
       --show-savings          Show savings comparison with CargoShip re-gration (default true)

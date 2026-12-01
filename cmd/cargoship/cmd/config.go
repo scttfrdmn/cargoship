@@ -150,8 +150,9 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 	// Validate AWS Configuration
 	fmt.Println("AWS Configuration:")
 	if cfg.AWS.Region == "" {
-		errors = append(errors, "AWS region is not set")
-		fmt.Println("  ❌ Region: Not set")
+		// #989: optional; commands use AWS_REGION / the profile, else the
+		// bucket's own region.
+		fmt.Println("  ℹ️  Region: Not set (commands use AWS_REGION / your profile, else the bucket's region)")
 	} else {
 		fmt.Printf("  ✅ Region: %s\n", cfg.AWS.Region)
 	}
@@ -187,9 +188,6 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 				fmt.Println("✅")
 			}
 		}
-	} else {
-		warnings = append(warnings, "No default bucket configured")
-		fmt.Println("  ⚠️  Default Bucket: Not configured")
 	}
 
 	validStorageClasses := []string{"STANDARD", "REDUCED_REDUNDANCY", "STANDARD_IA", "ONEZONE_IA",
@@ -321,6 +319,12 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 		fmt.Printf("  ✅ Compression Level: %d\n", cfg.CargoHold.CompressionLevel)
 	}
 	fmt.Println()
+
+	// #989: which keys in the file are read. Unread ones are listed, not
+	// refused: refusing them would break configs that worked before.
+	if s, err := config.LoadFileSettings(configFile); err == nil {
+		printConfigKeyReport(os.Stdout, s)
+	}
 
 	// Summary
 	fmt.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")

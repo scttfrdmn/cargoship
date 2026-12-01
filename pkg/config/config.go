@@ -10,6 +10,8 @@ import (
 
 	"github.com/spf13/viper"
 	"gopkg.in/yaml.v3"
+
+	awsconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 )
 
 // validShardStrategies is the accepted set for cargohold.shard_strategy.
@@ -132,16 +134,17 @@ type MagikaConfig struct {
 // DefaultConfig returns a configuration with sensible defaults
 func DefaultConfig() *Config {
 	return &Config{
+		// #989: no region and no storage class by default. Both are read, so
+		// a baked-in value would override AWS_REGION / the profile and the
+		// commands' own STANDARD default without the user ever choosing it.
 		AWS: AWSConfig{
-			Region:         "us-west-2",
 			MaxRetries:     3,
 			RetryMaxDelay:  "30s",
 			RequestTimeout: "5m",
 		},
 		Storage: StorageConfig{
-			DefaultStorageClass: "INTELLIGENT_TIERING",
-			SSEEncryption:       true,
-			MetadataDirective:   "REPLACE",
+			SSEEncryption:     true,
+			MetadataDirective: "REPLACE",
 		},
 		Upload: UploadConfig{
 			MaxConcurrency:       8,
@@ -308,23 +311,12 @@ func (m *Manager) setDefaults() {
 
 // validateConfig validates the loaded configuration
 func (m *Manager) validateConfig() error {
-	// Validate AWS region
-	if m.config.AWS.Region == "" {
-		return fmt.Errorf("aws.region is required")
-	}
+	// aws.region is optional (#989): without it the region comes from
+	// AWS_REGION / the profile, else the bucket's own.
 
-	// Validate storage class
-	validStorageClasses := map[string]bool{
-		"STANDARD":            true,
-		"STANDARD_IA":         true,
-		"ONEZONE_IA":          true,
-		"INTELLIGENT_TIERING": true,
-		"GLACIER":             true,
-		"DEEP_ARCHIVE":        true,
-	}
-
-	if !validStorageClasses[m.config.Storage.DefaultStorageClass] {
-		return fmt.Errorf("invalid storage class: %s", m.config.Storage.DefaultStorageClass)
+	// Validate storage class; unset means the commands' default (STANDARD).
+	if sc := m.config.Storage.DefaultStorageClass; sc != "" && !awsconfig.IsValidStorageClass(awsconfig.StorageClass(sc)) {
+		return fmt.Errorf("invalid storage class: %s", sc)
 	}
 
 	// Validate upload settings
@@ -483,22 +475,41 @@ func parseBytes(s string) (int64, error) {
 	return int64(value * float64(multiplier)), nil
 }
 
-// GenerateExampleConfig generates an example configuration file
+// exampleConfig is the config `config --generate` prints and `config --edit`
+// starts a missing file from (#989). It names only the keys CargoShip reads
+// (readKeys), each commented out, so saving it as-is changes nothing: a
+// region, profile, storage class or key the user never chose can't take
+// effect, and no run warns about keys that have no effect.
+const exampleConfig = `# CargoShip configuration. CargoShip reads only the keys below; a flag on the
+# command line beats each one. Uncomment and set the ones you want.
+#
+# aws:
+#   # Used when --region, AWS_REGION, AWS_DEFAULT_REGION and the AWS profile
+#   # give no region (before the bucket's own region).
+#   region: eu-west-1
+#   # Used when --profile, AWS_PROFILE and AWS_DEFAULT_PROFILE are unset.
+#   profile: my-profile
+#
+# storage:
+#   # The default --storage-class of upload and sync (otherwise STANDARD).
+#   default_storage_class: INTELLIGENT_TIERING
+#   # The default --kms-key-id of upload, and the SSE-KMS key sync stores data under.
+#   kms_key_id: alias/my-archive-key
+#
+# security:
+#   # true: upload and sync refuse to run without a KMS key.
+#   require_encryption: true
+#
+# magika:
+#   # AI file-type detection (pip install magika).
+#   enabled: true
+#   batch_size: 100
+#   timeout: 30s
+#   enable_cache: true
+`
+
+// GenerateExampleConfig returns the example configuration: every key
+// CargoShip reads, commented out.
 func GenerateExampleConfig() string {
-	config := DefaultConfig()
-
-	// Add example values
-	config.AWS.Profile = "cargoship"
-	config.Storage.DefaultBucket = "my-archive-bucket"
-	config.Storage.KMSKeyID = "arn:aws:kms:us-west-2:123456789012:key/12345678-1234-1234-1234-123456789012"
-	config.Storage.ObjectTagging = map[string]string{
-		"Environment": "production",
-		"Project":     "data-archive",
-	}
-	config.Security.AllowedRegions = []string{"us-west-2", "us-east-1"}
-	config.Security.MaxFileSize = "10GB"
-	config.Security.BlockedExtensions = []string{".exe", ".bat", ".sh"}
-
-	data, _ := yaml.Marshal(config)
-	return string(data)
+	return exampleConfig
 }

@@ -13,7 +13,7 @@ cargoship dvc export S3_URL [OUTPUT_DIR] [flags]
       --force               Replace existing .dvc files (by default they are kept)
   -h, --help                help for export
       --output-dir string   Directory to write .dvc files (default: dvc-files)
-      --region string       AWS region (default: AWS_REGION / profile, else the bucket's region)
+      --region string       AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
 ```
 
 ### Options inherited from parent commands

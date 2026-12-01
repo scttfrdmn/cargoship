@@ -89,6 +89,12 @@ func regionEnv(t *testing.T, srv *httptest.Server) {
 		t.Fatal(err)
 	}
 	t.Setenv("AWS_CONFIG_FILE", empty)
+	// No CargoShip config file either: its aws.region and aws.profile are read
+	// ahead of the SDK chain (#989).
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Chdir(t.TempDir())
 	// upload's S3 clients are cached per bucket and region for the process; a
 	// cached one would still point at an earlier test's (closed) server.
 	cargoconfig.ClearGlobalCache()
