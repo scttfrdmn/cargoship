@@ -890,12 +890,16 @@ Examples:
 
 			// #246: record this upload's cost against its project budget so
 			// `cargoship budget status <project>` reflects real spend and it
-			// persists across runs. Gated on --project so plain uploads (no
-			// budgeting opt-in) don't write a budget store. Best-effort: the
-			// upload already succeeded, so a recording/enforcement error is a
-			// warning, never a command failure.
+			// persists across runs. #1211: also without --project when a budget
+			// store exists, so the upload counts toward the global ceiling
+			// (#1204's rule for sync); an unbudgeted upload never creates a
+			// store. --tag labels a project's record only, as its warning
+			// above says. Best-effort: the upload already succeeded, so a
+			// recording error is a warning, never a command failure.
 			if dvcProject != "" {
 				recordUploadCost(ctx, cmd, dvcProject, storageClass, region, result, uploadTagMap)
+			} else if budgetStoreExists() {
+				recordUploadCost(ctx, cmd, "", storageClass, region, result, nil)
 			}
 
 			// v0.13.0: DVC auto-annotation — annotate each FileEntry with its DVC stage
