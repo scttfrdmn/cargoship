@@ -655,39 +655,6 @@ func TestGetCurrentMonthCosts(t *testing.T) {
 	assert.Equal(t, 100.0, currentMonthCosts) // Only this month's costs
 }
 
-func TestPurgeCosts(t *testing.T) {
-	testutil.RequireNoGoroutineLeak(t)
-
-	cfg := &config.CostReportingConfig{}
-	reporter := NewCostReporter(cfg, nil, nil, nil)
-
-	now := time.Now()
-
-	// Add costs from different time periods
-	records := []CostRecord{
-		{Timestamp: now.Add(-10 * time.Hour), Cost: 1.0},       // Recent
-		{Timestamp: now.Add(-2 * 24 * time.Hour), Cost: 2.0},   // 2 days ago
-		{Timestamp: now.Add(-10 * 24 * time.Hour), Cost: 3.0},  // 10 days ago
-		{Timestamp: now.Add(-400 * 24 * time.Hour), Cost: 4.0}, // Over a year ago
-	}
-
-	for _, record := range records {
-		reporter.RecordCost(record)
-	}
-
-	assert.Equal(t, 4, len(reporter.costs))
-
-	// Purge costs older than 7 days
-	purged := reporter.PurgeCosts(7 * 24 * time.Hour)
-	assert.Equal(t, 2, purged) // Should purge 10 days and 400 days records
-	assert.Equal(t, 2, len(reporter.costs))
-
-	// Verify remaining costs are recent
-	for _, cost := range reporter.costs {
-		assert.True(t, time.Since(cost.Timestamp) < 7*24*time.Hour)
-	}
-}
-
 func TestDiscountCalculation(t *testing.T) {
 	testutil.RequireNoGoroutineLeak(t)
 

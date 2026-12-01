@@ -525,19 +525,17 @@ func (m *Manager) OptimizeCosts(ctx context.Context) ([]CostRecommendation, erro
 	return summary.Recommendations, nil
 }
 
-// PerformScheduledTasks performs scheduled cost management tasks
+// PerformScheduledTasks performs scheduled cost management tasks: scheduled
+// reports and pricing-cache upkeep. It never drops recorded spend. Budgets are
+// cumulative (#1247), so the 365-day purge it used to run lowered every total
+// the purged records were part of (#1278); the store bounds the ledger itself,
+// carrying trimmed records forward (#1275).
 func (m *Manager) PerformScheduledTasks(ctx context.Context) error {
 	// Generate and export reports if configured
 	if m.config.Reporting.Enabled {
 		if err := m.generateScheduledReports(ctx); err != nil {
 			m.logger.Error("Failed to generate scheduled reports", "error", err)
 		}
-	}
-
-	// Purge old cost records (keep 1 year by default)
-	purged := m.reporter.PurgeCosts(365 * 24 * time.Hour)
-	if purged > 0 {
-		m.logger.Info("Purged old cost records", "count", purged)
 	}
 
 	// Clear pricing cache if needed

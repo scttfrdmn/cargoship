@@ -594,31 +594,6 @@ func (cr *CostReporter) GetCurrentMonthCosts() float64 {
 	return totalCost
 }
 
-// PurgeCosts removes costs older than the specified duration
-func (cr *CostReporter) PurgeCosts(olderThan time.Duration) int {
-	cr.mu.Lock()
-	defer cr.mu.Unlock()
-
-	cutoff := time.Now().Add(-olderThan)
-	originalLen := len(cr.costs)
-
-	filtered := make([]CostRecord, 0, len(cr.costs))
-	for _, cost := range cr.costs {
-		if cost.Timestamp.After(cutoff) {
-			filtered = append(filtered, cost)
-		}
-	}
-
-	cr.costs = filtered
-	purged := originalLen - len(cr.costs)
-
-	if purged > 0 {
-		cr.logger.Info("Purged old cost records", "count", purged, "cutoff", cutoff)
-	}
-
-	return purged
-}
-
 // Project-based cost tracking methods (Issue #147 Phase 2)
 
 // ListProjects returns all unique project IDs that have cost records

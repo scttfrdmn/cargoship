@@ -5,12 +5,12 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
-	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -278,7 +278,8 @@ func (s *IntegrationTestSuite) CreateTestFile(name string, size int64) string {
 		}
 
 		// Generate random data
-		rand.Read(buf[:toWrite])
+		_, err = rand.Read(buf[:toWrite])
+		require.NoError(s.t, err, "Failed to generate random data")
 
 		n, err := file.Write(buf[:toWrite])
 		require.NoError(s.t, err, "Failed to write to test file")
@@ -1215,7 +1216,8 @@ func (s *IntegrationTestSuite) CreateMixedFile(name string, size int64) string {
 		// Alternate between random (incompressible) and repeated text (compressible)
 		if (written/(64*1024))%2 == 0 {
 			// Random data
-			rand.Read(buf[:toWrite])
+			_, err = rand.Read(buf[:toWrite])
+			require.NoError(s.t, err, "Failed to generate random data")
 		} else {
 			// Repeated text pattern
 			for i := int64(0); i < toWrite; i++ {
