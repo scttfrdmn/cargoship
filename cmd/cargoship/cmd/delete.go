@@ -58,7 +58,7 @@ deleting, after the confirmation prompt. If the uploads under the prefix
 can't be listed at all, it refuses outright.
 
 The upload is named by its S3 URL, as upload prints it, or by --bucket,
---prefix and --upload-id.
+--prefix and --upload-id. A flag given with the URL must agree with it.
 
 Use --dry-run to preview what would be deleted without actually deleting.
 Use --yes to skip the confirmation prompt (for automation). It overrides none
