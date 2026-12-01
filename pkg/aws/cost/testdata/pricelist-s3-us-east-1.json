@@ -1,0 +1,81 @@
+[
+  {
+    "product": {"productFamily": "API Request", "sku": "FIXTURE0001", "attributes": {"regionCode": "us-east-1", "servicecode": "AmazonS3", "location": "US East (N. Virginia)", "locationType": "AWS Region", "group": "S3-API-Tier1", "groupDescription": "PUT/COPY/POST or LIST requests", "usagetype": "Requests-Tier1", "operation": ""}},
+    "serviceCode": "AmazonS3",
+    "terms": {"OnDemand": {"FIXTURE0001.JRTCKXETXF": {"offerTermCode": "JRTCKXETXF", "sku": "FIXTURE0001", "effectiveDate": "2026-11-01T00:00:00Z", "termAttributes": {}, "priceDimensions": {
+      "FIXTURE0001.JRTCKXETXF.6YS6EN2CT7": {"rateCode": "FIXTURE0001.JRTCKXETXF.6YS6EN2CT7", "description": "$0.005 per 1,000 PUT, COPY, POST, or LIST requests", "unit": "Requests", "beginRange": "0", "endRange": "Inf", "appliesTo": [], "pricePerUnit": {"USD": "0.0000050000"}}}}}},
+    "version": "20261101000000", "publicationDate": "2026-11-01T00:00:00Z"
+  },
+  {
+    "product": {"productFamily": "API Request", "sku": "FIXTURE0002", "attributes": {"regionCode": "us-east-1", "servicecode": "AmazonS3", "location": "US East (N. Virginia)", "locationType": "AWS Region", "group": "S3-API-Tier2", "groupDescription": "GET and all other requests", "usagetype": "Requests-Tier2", "operation": ""}},
+    "serviceCode": "AmazonS3",
+    "terms": {"OnDemand": {"FIXTURE0002.JRTCKXETXF": {"offerTermCode": "JRTCKXETXF", "sku": "FIXTURE0002", "effectiveDate": "2026-11-01T00:00:00Z", "termAttributes": {}, "priceDimensions": {
+      "FIXTURE0002.JRTCKXETXF.6YS6EN2CT7": {"rateCode": "FIXTURE0002.JRTCKXETXF.6YS6EN2CT7", "description": "$0.0004 per 1,000 GET and all other requests", "unit": "Requests", "beginRange": "0", "endRange": "Inf", "appliesTo": [], "pricePerUnit": {"USD": "0.0000004000"}}}}}},
+    "version": "20261101000000", "publicationDate": "2026-11-01T00:00:00Z"
+  },
+  {
+    "product": {"productFamily": "API Request", "sku": "FIXTURE0003", "attributes": {"regionCode": "us-east-1", "servicecode": "AmazonS3", "location": "US East (N. Virginia)", "locationType": "AWS Region", "group": "S3-API-SIA-Tier1", "groupDescription": "PUT/COPY/POST or LIST requests", "usagetype": "Requests-SIA-Tier1", "operation": ""}},
+    "serviceCode": "AmazonS3",
+    "terms": {"OnDemand": {"FIXTURE0003.JRTCKXETXF": {"offerTermCode": "JRTCKXETXF", "sku": "FIXTURE0003", "effectiveDate": "2026-11-01T00:00:00Z", "termAttributes": {}, "priceDimensions": {
+      "FIXTURE0003.JRTCKXETXF.6YS6EN2CT7": {"rateCode": "FIXTURE0003.JRTCKXETXF.6YS6EN2CT7", "description": "$0.01 per 1,000 PUT, COPY, POST, or LIST requests", "unit": "Requests", "beginRange": "0", "endRange": "Inf", "appliesTo": [], "pricePerUnit": {"USD": "0.0000100000"}}}}}},
+    "version": "20261101000000", "publicationDate": "2026-11-01T00:00:00Z"
+  },
+  {
+    "product": {"productFamily": "API Request", "sku": "FIXTURE0004", "attributes": {"regionCode": "us-east-1", "servicecode": "AmazonS3", "location": "US East (N. Virginia)", "locationType": "AWS Region", "group": "S3-API-ZIA-Tier1", "groupDescription": "PUT/COPY/POST or LIST requests", "usagetype": "Requests-ZIA-Tier1", "operation": ""}},
+    "serviceCode": "AmazonS3",
+    "terms": {"OnDemand": {"FIXTURE0004.JRTCKXETXF": {"offerTermCode": "JRTCKXETXF", "sku": "FIXTURE0004", "effectiveDate": "2026-11-01T00:00:00Z", "termAttributes": {}, "priceDimensions": {
+      "FIXTURE0004.JRTCKXETXF.6YS6EN2CT7": {"rateCode": "FIXTURE0004.JRTCKXETXF.6YS6EN2CT7", "description": "$0.01 per 1,000 PUT, COPY, POST, or LIST requests", "unit": "Requests", "beginRange": "0", "endRange": "Inf", "appliesTo": [], "pricePerUnit": {"USD": "0.0000100000"}}}}}},
+    "version": "20261101000000", "publicationDate": "2026-11-01T00:00:00Z"
+  },
+  {
+    "product": {"productFamily": "API Request", "sku": "FIXTURE0005", "attributes": {"regionCode": "us-east-1", "servicecode": "AmazonS3", "location": "US East (N. Virginia)", "locationType": "AWS Region", "group": "S3-API-GIR-Tier1", "groupDescription": "PUT/COPY/POST or LIST requests", "usagetype": "Requests-GIR-Tier1", "operation": ""}},
+    "serviceCode": "AmazonS3",
+    "terms": {"OnDemand": {"FIXTURE0005.JRTCKXETXF": {"offerTermCode": "JRTCKXETXF", "sku": "FIXTURE0005", "effectiveDate": "2026-11-01T00:00:00Z", "termAttributes": {}, "priceDimensions": {
+      "FIXTURE0005.JRTCKXETXF.6YS6EN2CT7": {"rateCode": "FIXTURE0005.JRTCKXETXF.6YS6EN2CT7", "description": "$0.02 per 1,000 PUT, COPY, POST, or LIST requests", "unit": "Requests", "beginRange": "0", "endRange": "Inf", "appliesTo": [], "pricePerUnit": {"USD": "0.0000200000"}}}}}},
+    "version": "20261101000000", "publicationDate": "2026-11-01T00:00:00Z"
+  },
+  {
+    "product": {"productFamily": "Storage", "sku": "FIXTURE0101", "attributes": {"regionCode": "us-east-1", "servicecode": "AmazonS3", "location": "US East (N. Virginia)", "locationType": "AWS Region", "volumeType": "Standard", "usagetype": "TimedStorage-ByteHrs", "operation": ""}},
+    "serviceCode": "AmazonS3",
+    "terms": {"OnDemand": {"FIXTURE0101.JRTCKXETXF": {"offerTermCode": "JRTCKXETXF", "sku": "FIXTURE0101", "effectiveDate": "2026-11-01T00:00:00Z", "termAttributes": {}, "priceDimensions": {
+      "FIXTURE0101.JRTCKXETXF.PGHJ3S3EYE": {"rateCode": "FIXTURE0101.JRTCKXETXF.PGHJ3S3EYE", "description": "$0.021 per GB - storage used/month over 500 TB", "unit": "GB-Mo", "beginRange": "512000", "endRange": "Inf", "appliesTo": [], "pricePerUnit": {"USD": "0.0210000000"}},
+      "FIXTURE0101.JRTCKXETXF.D42MF2PVJS": {"rateCode": "FIXTURE0101.JRTCKXETXF.D42MF2PVJS", "description": "$0.022 per GB - next 450 TB / month of storage used", "unit": "GB-Mo", "beginRange": "51200", "endRange": "512000", "appliesTo": [], "pricePerUnit": {"USD": "0.0220000000"}},
+      "FIXTURE0101.JRTCKXETXF.PWGZ2M2SAU": {"rateCode": "FIXTURE0101.JRTCKXETXF.PWGZ2M2SAU", "description": "$0.023 per GB - first 50 TB / month of storage used", "unit": "GB-Mo", "beginRange": "0", "endRange": "51200", "appliesTo": [], "pricePerUnit": {"USD": "0.0230000000"}}}}}},
+    "version": "20261101000000", "publicationDate": "2026-11-01T00:00:00Z"
+  },
+  {
+    "product": {"productFamily": "Storage", "sku": "FIXTURE0102", "attributes": {"regionCode": "us-east-1", "servicecode": "AmazonS3", "location": "US East (N. Virginia)", "locationType": "AWS Region", "volumeType": "Standard - Infrequent Access", "usagetype": "TimedStorage-SIA-ByteHrs", "operation": ""}},
+    "serviceCode": "AmazonS3",
+    "terms": {"OnDemand": {"FIXTURE0102.JRTCKXETXF": {"offerTermCode": "JRTCKXETXF", "sku": "FIXTURE0102", "effectiveDate": "2026-11-01T00:00:00Z", "termAttributes": {}, "priceDimensions": {
+      "FIXTURE0102.JRTCKXETXF.6YS6EN2CT7": {"rateCode": "FIXTURE0102.JRTCKXETXF.6YS6EN2CT7", "description": "$0.0125 per GB-Month of storage used in Standard-Infrequent Access", "unit": "GB-Mo", "beginRange": "0", "endRange": "Inf", "appliesTo": [], "pricePerUnit": {"USD": "0.0125000000"}}}}}},
+    "version": "20261101000000", "publicationDate": "2026-11-01T00:00:00Z"
+  },
+  {
+    "product": {"productFamily": "Storage", "sku": "FIXTURE0103", "attributes": {"regionCode": "us-east-1", "servicecode": "AmazonS3", "location": "US East (N. Virginia)", "locationType": "AWS Region", "volumeType": "One Zone - Infrequent Access", "usagetype": "TimedStorage-ZIA-ByteHrs", "operation": ""}},
+    "serviceCode": "AmazonS3",
+    "terms": {"OnDemand": {"FIXTURE0103.JRTCKXETXF": {"offerTermCode": "JRTCKXETXF", "sku": "FIXTURE0103", "effectiveDate": "2026-11-01T00:00:00Z", "termAttributes": {}, "priceDimensions": {
+      "FIXTURE0103.JRTCKXETXF.6YS6EN2CT7": {"rateCode": "FIXTURE0103.JRTCKXETXF.6YS6EN2CT7", "description": "$0.01 per GB-Month of storage used in One Zone-Infrequent Access", "unit": "GB-Mo", "beginRange": "0", "endRange": "Inf", "appliesTo": [], "pricePerUnit": {"USD": "0.0100000000"}}}}}},
+    "version": "20261101000000", "publicationDate": "2026-11-01T00:00:00Z"
+  },
+  {
+    "product": {"productFamily": "Storage", "sku": "FIXTURE0104", "attributes": {"regionCode": "us-east-1", "servicecode": "AmazonS3", "location": "US East (N. Virginia)", "locationType": "AWS Region", "volumeType": "Intelligent-Tiering Frequent Access", "usagetype": "TimedStorage-INT-FA-ByteHrs", "operation": ""}},
+    "serviceCode": "AmazonS3",
+    "terms": {"OnDemand": {"FIXTURE0104.JRTCKXETXF": {"offerTermCode": "JRTCKXETXF", "sku": "FIXTURE0104", "effectiveDate": "2026-11-01T00:00:00Z", "termAttributes": {}, "priceDimensions": {
+      "FIXTURE0104.JRTCKXETXF.6YS6EN2CT7": {"rateCode": "FIXTURE0104.JRTCKXETXF.6YS6EN2CT7", "description": "$0.023 per GB - first 50 TB / month of storage used, Frequent Access Tier", "unit": "GB-Mo", "beginRange": "0", "endRange": "51200", "appliesTo": [], "pricePerUnit": {"USD": "0.0230000000"}}}}}},
+    "version": "20261101000000", "publicationDate": "2026-11-01T00:00:00Z"
+  },
+  {
+    "product": {"productFamily": "Storage", "sku": "FIXTURE0105", "attributes": {"regionCode": "us-east-1", "servicecode": "AmazonS3", "location": "US East (N. Virginia)", "locationType": "AWS Region", "volumeType": "Glacier Instant Retrieval", "usagetype": "TimedStorage-GIR-ByteHrs", "operation": ""}},
+    "serviceCode": "AmazonS3",
+    "terms": {"OnDemand": {"FIXTURE0105.JRTCKXETXF": {"offerTermCode": "JRTCKXETXF", "sku": "FIXTURE0105", "effectiveDate": "2026-11-01T00:00:00Z", "termAttributes": {}, "priceDimensions": {
+      "FIXTURE0105.JRTCKXETXF.6YS6EN2CT7": {"rateCode": "FIXTURE0105.JRTCKXETXF.6YS6EN2CT7", "description": "$0.004 per GB-Month of storage used in Glacier Instant Retrieval", "unit": "GB-Mo", "beginRange": "0", "endRange": "Inf", "appliesTo": [], "pricePerUnit": {"USD": "0.0040000000"}}}}}},
+    "version": "20261101000000", "publicationDate": "2026-11-01T00:00:00Z"
+  },
+  {
+    "product": {"productFamily": "Storage", "sku": "FIXTURE0106", "attributes": {"regionCode": "us-east-1", "servicecode": "AmazonS3", "location": "US East (N. Virginia)", "locationType": "AWS Region", "volumeType": "Glacier Deep Archive", "usagetype": "TimedStorage-GDA-ByteHrs", "operation": ""}},
+    "serviceCode": "AmazonS3",
+    "terms": {"OnDemand": {"FIXTURE0106.JRTCKXETXF": {"offerTermCode": "JRTCKXETXF", "sku": "FIXTURE0106", "effectiveDate": "2026-11-01T00:00:00Z", "termAttributes": {}, "priceDimensions": {
+      "FIXTURE0106.JRTCKXETXF.6YS6EN2CT7": {"rateCode": "FIXTURE0106.JRTCKXETXF.6YS6EN2CT7", "description": "$0.00099 per GB-Month of storage used in Glacier Deep Archive", "unit": "GB-Mo", "beginRange": "0", "endRange": "Inf", "appliesTo": [], "pricePerUnit": {"USD": "0.0009900000"}}}}}},
+    "version": "20261101000000", "publicationDate": "2026-11-01T00:00:00Z"
+  }
+]
