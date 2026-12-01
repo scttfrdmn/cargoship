@@ -585,6 +585,11 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string) error {
 		}
 	}
 
+	// #1282: record the mode, so a resume keeps it rather than choosing again.
+	if p.config.UseRealS3 {
+		p.recordTransferMode(useDirectUpload)
+	}
+
 	// Issue #166: Direct upload path (bypasses archiving/compression for small files)
 	if useDirectUpload {
 		// Build manifest builder reference if available
@@ -1147,6 +1152,26 @@ func (p *Pipeline) keepResumeState(ctx context.Context) {
 	if err := p.savePartialManifest(ctx); err != nil {
 		fmt.Printf("Warning: failed to save the partial manifest for resume: %v\n", err)
 	}
+}
+
+// recordTransferMode notes in the local resume state whether this upload stores
+// its files directly or in chunks (#1282). The first save happens once the
+// first chunk or file is stored, after this.
+func (p *Pipeline) recordTransferMode(direct bool) {
+	if p.uploadState == nil {
+		return
+	}
+	mode := resume.TransferModeChunked
+	if direct {
+		mode = resume.TransferModeDirect
+	}
+	p.uploadStateMu.Lock()
+	defer p.uploadStateMu.Unlock()
+	st := p.uploadState.(*resume.UploadState)
+	if st.Settings == nil {
+		st.Settings = &resume.UploadSettings{}
+	}
+	st.Settings.TransferMode = mode
 }
 
 // markFirstStored records that the first chunk (or direct file) is stored, which

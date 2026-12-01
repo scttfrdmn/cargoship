@@ -448,34 +448,14 @@ type TCOScenario struct {
 	MonitoringCost float64 `json:"monitoring_cost"` // Monthly monitoring (if applicable)
 }
 
-// Minimum object size requirements per storage tier (in bytes)
-// Issue #169: Minimum object size penalties
-const (
-	MinObjectSizeStandardIA  = 128 * 1024 // 128 KB
-	MinObjectSizeGlacierIR   = 128 * 1024 // 128 KB (#995)
-	MinObjectSizeGlacier     = 40 * 1024  // 40 KB
-	MinObjectSizeDeepArchive = 40 * 1024  // 40 KB
-)
-
-// INTELLIGENT_TIERING monitoring fee (per 1000 objects per month)
-// Issue #169: INTELLIGENT_TIERING monitoring costs
-const IntelligentTieringMonitoringFee = 0.0025
+// Minimum billable object sizes, the INTELLIGENT_TIERING monitoring fee, and
+// GET and LIST prices by class come from the canonical table in
+// pkg/aws/pricingfallback (#1276, #1291): this package kept its own copies,
+// which had drifted from the others (#237).
 
 // Request cost constants (per 1000 requests)
 // Issue #169 Phase 2: Comprehensive request tracking
 const (
-	// GET/SELECT request costs per 1000 requests
-	GetRequestCostStandard           = 0.0004
-	GetRequestCostStandardIA         = 0.001
-	GetRequestCostOneZoneIA          = 0.001
-	GetRequestCostIntelligentTiering = 0.0004
-	GetRequestCostGlacierIR          = 0.01   // No restore step; reads are billed at this rate (#995)
-	GetRequestCostGlacier            = 0.0004 // After restore
-	GetRequestCostDeepArchive        = 0.0002 // After restore
-
-	// LIST request cost per 1000 requests (same across all tiers)
-	ListRequestCost = 0.005
-
 	// Lifecycle transition request cost per 1000 requests
 	LifecycleTransitionCost = 0.01
 
@@ -571,17 +551,20 @@ func (c *Calculator) EstimateWithComparison(
 	// Calculate GET and LIST costs
 	naiveGetCost := c.calculateGetRequestCost(naiveGetRequests, storageClass)
 	chunkedGetCost := c.calculateGetRequestCost(chunkedGetRequests, storageClass)
-	naiveListCost := c.calculateListRequestCost(naiveListRequests)
-	chunkedListCost := c.calculateListRequestCost(chunkedListRequests)
+	naiveListCost := c.calculateListRequestCost(naiveListRequests, storageClass)
+	chunkedListCost := c.calculateListRequestCost(chunkedListRequests, storageClass)
 
 	// Calculate savings breakdown
 	naiveTotal := naiveCost.TotalMonthlyCost + naiveCost.TotalUploadCost
 	chunkedTotal := chunkedCost.TotalMonthlyCost + chunkedCost.TotalUploadCost
 
+	// The monthly difference is the minimum-size penalty plus the monitoring
+	// fee; report them apart.
+	monitoringSaved := monitoringCost(storageClass, fileCount, totalSizeGB) - monitoringCost(storageClass, chunkCount, totalSizeGB)
 	savings := SavingsBreakdown{
-		MinimumSizePenaltySaved: naiveCost.TotalMonthlyCost - chunkedCost.TotalMonthlyCost,
+		MinimumSizePenaltySaved: naiveCost.TotalMonthlyCost - chunkedCost.TotalMonthlyCost - monitoringSaved,
 		RequestCostSaved:        naiveCost.TotalUploadCost - chunkedCost.TotalUploadCost,
-		MonitoringCostSaved:     0, // Calculated separately for INTELLIGENT_TIERING
+		MonitoringCostSaved:     monitoringSaved,
 		TotalMonthlySavings:     naiveTotal - chunkedTotal,
 
 		// Issue #169 Phase 2: Detailed request savings
@@ -640,14 +623,11 @@ func (c *Calculator) estimateNaiveUploadCost(
 	// Calculate request cost (one PUT per file)
 	requestCost := c.calculateRequestCost(ctx, fileCount, storageClass)
 
-	// Calculate INTELLIGENT_TIERING monitoring fee if applicable
-	monitoringCost := 0.0
-	if storageClass == config.StorageClassIntelligentTiering {
-		monitoringCost = (float64(fileCount) / 1000) * IntelligentTieringMonitoringFee
-	}
+	// INTELLIGENT_TIERING monitoring fee, for objects of at least 128 KB (#1276).
+	monitoring := monitoringCost(storageClass, fileCount, totalSizeGB)
 
 	// Assign costs to estimate
-	estimate.TotalMonthlyCost = storageCost + monitoringCost
+	estimate.TotalMonthlyCost = storageCost + monitoring
 	estimate.TotalUploadCost = requestCost
 	estimate.TotalAnnualCost = estimate.TotalMonthlyCost * 12
 
@@ -674,86 +654,46 @@ func (c *Calculator) estimateChunkedUploadCost(
 	// Calculate request cost (one PUT per chunk)
 	requestCost := c.calculateRequestCost(ctx, chunkCount, storageClass)
 
-	// Calculate INTELLIGENT_TIERING monitoring fee if applicable (for chunks, not files)
-	monitoringCost := 0.0
-	if storageClass == config.StorageClassIntelligentTiering {
-		monitoringCost = (float64(chunkCount) / 1000) * IntelligentTieringMonitoringFee
-	}
+	// INTELLIGENT_TIERING monitoring fee, per chunk rather than per file (#1276).
+	monitoring := monitoringCost(storageClass, chunkCount, totalSizeGB)
 
 	// Assign costs to estimate
-	estimate.TotalMonthlyCost = storageCost + monitoringCost
+	estimate.TotalMonthlyCost = storageCost + monitoring
 	estimate.TotalUploadCost = requestCost
 	estimate.TotalAnnualCost = estimate.TotalMonthlyCost * 12
 
 	return estimate, nil
 }
 
-// calculateChargedSize calculates actual charged size considering minimum object size
+// calculateChargedSize calculates actual charged size considering the class's
+// minimum billable object size, from the canonical table (#1276).
 func (c *Calculator) calculateChargedSize(fileCount int, totalSizeGB float64, storageClass config.StorageClass, avgFileSizeKB float64) float64 {
-	// Get minimum object size for storage tier
-	var minSizeBytes int64
-	switch storageClass {
-	case config.StorageClassStandardIA:
-		minSizeBytes = MinObjectSizeStandardIA
-	case config.StorageClassGlacierIR:
-		minSizeBytes = MinObjectSizeGlacierIR
-	case config.StorageClassGlacier:
-		minSizeBytes = MinObjectSizeGlacier
-	case config.StorageClassDeepArchive:
-		minSizeBytes = MinObjectSizeDeepArchive
-	default:
-		// STANDARD, ONEZONE_IA, and INTELLIGENT_TIERING have no minimum
-		return totalSizeGB
-	}
-
-	minSizeKB := float64(minSizeBytes) / 1024
-
-	// If average file size is smaller than minimum, calculate penalty
-	if avgFileSizeKB < minSizeKB {
-		// Each file is charged for minimum size
-		chargedSizeKB := float64(fileCount) * minSizeKB
-		return chargedSizeKB / (1024 * 1024) // Convert to GB
-	}
-
-	// No penalty if files are larger than minimum
-	return totalSizeGB
+	return pricingfallback.ChargedSizeGB(storageClass, fileCount, totalSizeGB, avgFileSizeKB)
 }
 
-// calculateGetRequestCost calculates GET request costs based on storage class
+// monitoringCost is the monthly INTELLIGENT_TIERING monitoring fee for objects
+// objects totalling totalSizeGB (pricingfallback.MonitoringCost).
+func monitoringCost(storageClass config.StorageClass, objects int, totalSizeGB float64) float64 {
+	if objects <= 0 {
+		return 0
+	}
+	return pricingfallback.MonitoringCost(storageClass, objects, totalSizeGB*1024*1024/float64(objects))
+}
+
+// calculateGetRequestCost calculates GET request costs based on storage class,
+// from the canonical table: this package's own copy priced DEEP_ARCHIVE reads
+// apart from the others (#1276).
 // Issue #169 Phase 2: Comprehensive request tracking
 func (c *Calculator) calculateGetRequestCost(numRequests int, storageClass config.StorageClass) float64 {
-	costPerThousand := map[config.StorageClass]float64{
-		config.StorageClassStandard:           GetRequestCostStandard,
-		config.StorageClassStandardIA:         GetRequestCostStandardIA,
-		config.StorageClassOneZoneIA:          GetRequestCostOneZoneIA,
-		config.StorageClassIntelligentTiering: GetRequestCostIntelligentTiering,
-		config.StorageClassGlacierIR:          GetRequestCostGlacierIR,
-		config.StorageClassGlacier:            GetRequestCostGlacier,
-		config.StorageClassDeepArchive:        GetRequestCostDeepArchive,
-	}
-
-	cost, exists := costPerThousand[storageClass]
-	if !exists {
-		cost = GetRequestCostStandard // Default to STANDARD pricing
-	}
-
-	return (float64(numRequests) / 1000.0) * cost
+	return (float64(numRequests) / 1000.0) * pricingfallback.GetRequestPrice(storageClass)
 }
 
-// calculateListRequestCost calculates LIST request costs
+// calculateListRequestCost calculates LIST request costs. S3 bills LIST at
+// each class's PUT-tier rate; a flat $0.005 per 1,000 priced every class but
+// STANDARD and INTELLIGENT_TIERING too low (#1291).
 // Issue #169 Phase 2: Comprehensive request tracking
-func (c *Calculator) calculateListRequestCost(numRequests int) float64 {
-	return (float64(numRequests) / 1000.0) * ListRequestCost
-}
-
-// calculateLifecycleTransitionCost calculates lifecycle transition request costs
-// Issue #169 Phase 2: Comprehensive request tracking
-// This is a utility method exported for external use by applications that need
-// to calculate lifecycle transition costs independently.
-//
-//nolint:unused // Exported utility method for external callers
-func (c *Calculator) calculateLifecycleTransitionCost(numTransitions int) float64 {
-	return (float64(numTransitions) / 1000.0) * LifecycleTransitionCost
+func (c *Calculator) calculateListRequestCost(numRequests int, storageClass config.StorageClass) float64 {
+	return (float64(numRequests) / 1000.0) * pricingfallback.RequestPrice("LIST", storageClass)
 }
 
 // generateChunkingRecommendations generates cost optimization recommendations for chunking
@@ -868,55 +808,6 @@ func (c *Calculator) calculateRestoreCost(
 	return breakdown
 }
 
-// calculateEarlyDeletionPenalty calculates prorated charges for deleting before minimum storage duration
-// Issue #169 Phase 3: Archive tier cost modeling
-// This is a utility method exported for external use by applications that need
-// to calculate early deletion penalties for archive tiers independently.
-//
-//nolint:unused // Exported utility method for external callers
-func (c *Calculator) calculateEarlyDeletionPenalty(
-	ctx context.Context,
-	storageClass config.StorageClass,
-	actualDays int,
-	sizeGB float64,
-) *EarlyDeletionPenalty {
-	penalty := &EarlyDeletionPenalty{
-		StorageClass: storageClass,
-		ActualDays:   actualDays,
-		SizeGB:       sizeGB,
-	}
-
-	// Get minimum storage duration for this storage class
-	switch storageClass {
-	case config.StorageClassStandardIA:
-		penalty.MinimumDays = MinStorageDurationStandardIA
-	case config.StorageClassOneZoneIA:
-		penalty.MinimumDays = MinStorageDurationOneZoneIA
-	case config.StorageClassGlacierIR:
-		penalty.MinimumDays = MinStorageDurationGlacierIR
-	case config.StorageClassGlacier:
-		penalty.MinimumDays = MinStorageDurationGlacier
-	case config.StorageClassDeepArchive:
-		penalty.MinimumDays = MinStorageDurationDeepArchive
-	default:
-		// No minimum storage duration for STANDARD or INTELLIGENT_TIERING
-		return penalty
-	}
-
-	// If deleted before minimum duration, calculate penalty
-	if actualDays < penalty.MinimumDays {
-		penalty.RemainingDays = penalty.MinimumDays - actualDays
-
-		// Calculate monthly storage cost for this tier
-		monthlyStorageCost := c.calculateStorageCost(ctx, sizeGB, storageClass)
-
-		// Prorated penalty for remaining days
-		penalty.PenaltyCost = monthlyStorageCost * (float64(penalty.RemainingDays) / 30.0)
-	}
-
-	return penalty
-}
-
 // generateTCOScenarios generates Total Cost of Ownership scenarios with different retrieval patterns
 // Issue #169 Phase 3: Archive tier cost modeling
 func (c *Calculator) generateTCOScenarios(
@@ -937,10 +828,7 @@ func (c *Calculator) generateTCOScenarios(
 	monthlyStorageCost := c.calculateStorageCost(ctx, sizeGB, storageClass)
 
 	// Monitoring fees (if INTELLIGENT_TIERING)
-	monthlyMonitoringCost := 0.0
-	if storageClass == config.StorageClassIntelligentTiering {
-		monthlyMonitoringCost = (float64(numObjects) / 1000) * IntelligentTieringMonitoringFee
-	}
+	monthlyMonitoringCost := monitoringCost(storageClass, numObjects, sizeGB)
 
 	// Scenario 1: Zero retrievals (pure archival)
 	scenarios = append(scenarios, TCOScenario{

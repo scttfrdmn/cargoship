@@ -72,6 +72,14 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   saved state, including per-file checksums, exclude patterns and `--tag-chunks`.
 - **Budgets.** `cargoship resume` checks the upload's project budget for what is
   left to upload (`--ignore-budget` skips that).
+- **Transfer mode** (since v0.47.0). An upload that started as
+  [direct objects](/intro/concepts#direct-upload) resumes as direct objects, and
+  one packed into chunks resumes into chunks, whatever the tree or the flags would
+  choose now. Passing `--direct-upload` or `--force-direct-upload` to resume a
+  chunked upload, or `--direct-upload=false` to resume a direct one, exits `2`;
+  use `--force-restart` to start a new upload instead. Before v0.47.0 the mode
+  was chosen again, which could leave the first run's chunks or objects stored
+  but referenced by no file.
 
 A completed upload can't be resumed: CargoShip checks for its final manifest and
 refuses, because a resumed run would overwrite its chunks and manifest.

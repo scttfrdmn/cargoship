@@ -705,22 +705,16 @@ func (m *Manager) GetGlobalTeamBudgetStatus() *BudgetStatus {
 }
 
 // totalSpend returns the aggregate recorded cost across all projects (and
-// un-projected records) — the basis for the global/team ceiling.
+// un-projected records), carried-forward totals included (#1275) — the basis
+// for the global/team ceiling.
 func (m *Manager) totalSpend() float64 {
-	total := 0.0
-	for _, r := range m.reporter.SnapshotRecords() {
-		total += r.Cost
-	}
-	return total
+	return m.reporter.TotalCosts()
 }
 
-// totalVolumeGB returns the aggregate recorded volume across all projects.
+// totalVolumeGB returns the aggregate recorded volume across all projects,
+// carried-forward totals included (#1275).
 func (m *Manager) totalVolumeGB() float64 {
-	total := 0.0
-	for _, r := range m.reporter.SnapshotRecords() {
-		total += r.SizeGB
-	}
-	return total
+	return m.reporter.TotalVolumeGB()
 }
 
 // checkGlobalBudgetCeiling enforces the persisted GlobalBudget cost ceiling

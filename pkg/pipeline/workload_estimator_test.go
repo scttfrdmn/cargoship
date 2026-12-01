@@ -193,33 +193,23 @@ func TestEstimateWorkload(t *testing.T) {
 	}
 }
 
-// TestEstimateWorkload_SkipsHiddenFiles tests that hidden files are skipped
-func TestEstimateWorkload_SkipsHiddenFiles(t *testing.T) {
-	// Create a temporary test directory
+// TestEstimateWorkload_CountsHiddenFiles: a dotfile is stored by the scanner,
+// so the estimate counts it. It used to be skipped "to match scanner behavior",
+// which the scanner never had (#1283).
+func TestEstimateWorkload_CountsHiddenFiles(t *testing.T) {
 	testDir := t.TempDir()
-
-	// Create regular and hidden files
-	regularFile := filepath.Join(testDir, "regular.txt")
-	hiddenFile := filepath.Join(testDir, ".hidden.txt")
-
-	if err := os.WriteFile(regularFile, []byte("regular"), 0644); err != nil {
-		t.Fatalf("Failed to create regular file: %v", err)
-	}
-	if err := os.WriteFile(hiddenFile, []byte("hidden"), 0644); err != nil {
-		t.Fatalf("Failed to create hidden file: %v", err)
+	for _, name := range []string{"regular.txt", ".hidden.txt"} {
+		if err := os.WriteFile(filepath.Join(testDir, name), []byte(name), 0644); err != nil {
+			t.Fatalf("Failed to create %s: %v", name, err)
+		}
 	}
 
-	// Estimate workload
-	ctx := context.Background()
-	fileCount, _, err := EstimateWorkload(ctx, testDir)
-
+	fileCount, _, err := EstimateWorkload(context.Background(), testDir)
 	if err != nil {
 		t.Fatalf("EstimateWorkload() error = %v", err)
 	}
-
-	// Should only count the regular file
-	if fileCount != 1 {
-		t.Errorf("fileCount = %d, want 1 (hidden file should be skipped)", fileCount)
+	if fileCount != 2 {
+		t.Errorf("fileCount = %d, want 2 (the scanner stores the dotfile)", fileCount)
 	}
 }
 

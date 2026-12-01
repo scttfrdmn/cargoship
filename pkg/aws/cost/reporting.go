@@ -26,7 +26,10 @@ type CostReporter struct {
 	s3Client   *s3.Client
 	logger     *slog.Logger
 	costs      []CostRecord
-	mu         sync.RWMutex
+	// carried holds, per project ID, the totals of records the store's FIFO
+	// rotation trimmed (#1275), as loaded; the totals below add them to costs.
+	carried map[string]CarriedTotals
+	mu      sync.RWMutex
 }
 
 // CostRecord represents a single cost record
@@ -64,7 +67,18 @@ type DVCStageSummary struct {
 	ByCommit    map[string]float64 `json:"by_commit,omitempty"`
 	FirstRun    time.Time          `json:"first_run"`
 	LastRun     time.Time          `json:"last_run"`
+
+	// PartialHistory is true when the ledger holds carried-forward totals
+	// (#1275): records it trimmed, which keep no DVC stage, so this stage's
+	// totals may leave some out (#1291).
+	PartialHistory bool `json:"partial_history,omitempty"`
 }
+
+// CarriedForwardKey is the breakdown entry that holds a project's
+// carried-forward totals (#1275): spend from records the ledger cap trimmed,
+// which keep no region, storage class or DVC stage. With it a breakdown adds up
+// to the total beside it, and says which part it can't attribute (#1291).
+const CarriedForwardKey = "(carried forward)"
 
 // CostSummary provides cost summary statistics
 type CostSummary struct {
@@ -81,6 +95,12 @@ type CostSummary struct {
 	DailyCosts      map[string]float64   `json:"daily_costs"`
 	Trends          CostTrends           `json:"trends"`
 	Recommendations []CostRecommendation `json:"recommendations"`
+
+	// PartialHistory is true when the period reaches into records the ledger
+	// cap trimmed and carried forward as totals (#1275). Those keep no time,
+	// region or class, so this report's totals and breakdowns leave them out
+	// (#1291).
+	PartialHistory bool `json:"partial_history,omitempty"`
 }
 
 // CostTrends shows cost trends and projections
@@ -159,6 +179,29 @@ func (cr *CostReporter) SeedRecords(records []CostRecord) {
 	cr.costs = records
 }
 
+// SeedCarried sets the carried-forward totals of the records the store's FIFO
+// rotation trimmed (#1275), as loaded with the ledger SeedRecords seeds. The
+// project totals, the global totals, a project's first upload, and the windowed
+// sums all count them, so a trim never lowers what budget status reports or
+// what enforcement compares with a limit.
+func (cr *CostReporter) SeedCarried(carried map[string]CarriedTotals) {
+	cr.mu.Lock()
+	defer cr.mu.Unlock()
+	cr.carried = cloneCarried(carried)
+}
+
+// carriedOverlapsLocked reports whether the carried-forward totals of projectID,
+// or of any project when projectID is "", may hold records from [start, end); a
+// zero end leaves the window open (#1291). The caller holds cr.mu.
+func (cr *CostReporter) carriedOverlapsLocked(projectID string, start, end time.Time) bool {
+	for id, c := range cr.carried {
+		if (projectID == "" || id == projectID) && c.overlaps(start, end) {
+			return true
+		}
+	}
+	return false
+}
+
 // SnapshotRecords returns a copy of the current cost ledger, safe to hand to the
 // budget store for persistence without racing concurrent RecordCost calls (#246).
 func (cr *CostReporter) SnapshotRecords() []CostRecord {
@@ -222,6 +265,7 @@ func (cr *CostReporter) GenerateReport(ctx context.Context, period string) (*Cos
 	}
 
 	filteredCosts := cr.filterCostsByPeriod(startTime, endTime)
+	partial := cr.carriedOverlapsLocked("", startTime, endTime)
 	if len(filteredCosts) == 0 {
 		return &CostSummary{
 			Period:         period,
@@ -231,6 +275,7 @@ func (cr *CostReporter) GenerateReport(ctx context.Context, period string) (*Cos
 			ByStorageClass: make(map[string]float64),
 			ByOperation:    make(map[string]float64),
 			DailyCosts:     make(map[string]float64),
+			PartialHistory: partial,
 		}, nil
 	}
 
@@ -243,6 +288,7 @@ func (cr *CostReporter) GenerateReport(ctx context.Context, period string) (*Cos
 		ByOperation:    make(map[string]float64),
 		ByProject:      make(map[string]float64),
 		DailyCosts:     make(map[string]float64),
+		PartialHistory: partial,
 	}
 
 	// Calculate totals and breakdowns
@@ -590,38 +636,19 @@ func (cr *CostReporter) GetCurrentMonthCosts() float64 {
 			totalCost += cost.Cost
 		}
 	}
+	for _, c := range cr.carried {
+		if c.overlaps(monthStart, time.Time{}) {
+			totalCost += c.Cost
+		}
+	}
 
 	return totalCost
 }
 
-// PurgeCosts removes costs older than the specified duration
-func (cr *CostReporter) PurgeCosts(olderThan time.Duration) int {
-	cr.mu.Lock()
-	defer cr.mu.Unlock()
-
-	cutoff := time.Now().Add(-olderThan)
-	originalLen := len(cr.costs)
-
-	filtered := make([]CostRecord, 0, len(cr.costs))
-	for _, cost := range cr.costs {
-		if cost.Timestamp.After(cutoff) {
-			filtered = append(filtered, cost)
-		}
-	}
-
-	cr.costs = filtered
-	purged := originalLen - len(cr.costs)
-
-	if purged > 0 {
-		cr.logger.Info("Purged old cost records", "count", purged, "cutoff", cutoff)
-	}
-
-	return purged
-}
-
 // Project-based cost tracking methods (Issue #147 Phase 2)
 
-// ListProjects returns all unique project IDs that have cost records
+// ListProjects returns all unique project IDs that have cost records, including
+// those whose records were all trimmed into carried totals (#1275).
 func (cr *CostReporter) ListProjects() []string {
 	cr.mu.RLock()
 	defer cr.mu.RUnlock()
@@ -630,6 +657,11 @@ func (cr *CostReporter) ListProjects() []string {
 	for _, cost := range cr.costs {
 		if cost.ProjectID != "" {
 			projectSet[cost.ProjectID] = true
+		}
+	}
+	for id, c := range cr.carried {
+		if id != "" && c.Records > 0 {
+			projectSet[id] = true
 		}
 	}
 
@@ -643,12 +675,13 @@ func (cr *CostReporter) ListProjects() []string {
 	return projects
 }
 
-// GetProjectCosts returns total costs for a specific project
+// GetProjectCosts returns total costs for a specific project, carried-forward
+// totals included (#1275).
 func (cr *CostReporter) GetProjectCosts(projectID string) float64 {
 	cr.mu.RLock()
 	defer cr.mu.RUnlock()
 
-	totalCost := 0.0
+	totalCost := cr.carried[projectID].Cost
 	for _, cost := range cr.costs {
 		if cost.ProjectID == projectID {
 			totalCost += cost.Cost
@@ -658,12 +691,13 @@ func (cr *CostReporter) GetProjectCosts(projectID string) float64 {
 	return totalCost
 }
 
-// GetProjectVolume returns total volume in GB for a specific project
+// GetProjectVolume returns total volume in GB for a specific project,
+// carried-forward totals included (#1275).
 func (cr *CostReporter) GetProjectVolume(projectID string) float64 {
 	cr.mu.RLock()
 	defer cr.mu.RUnlock()
 
-	totalVolume := 0.0
+	totalVolume := cr.carried[projectID].SizeGB
 	for _, cost := range cr.costs {
 		if cost.ProjectID == projectID {
 			totalVolume += cost.SizeGB
@@ -673,7 +707,40 @@ func (cr *CostReporter) GetProjectVolume(projectID string) float64 {
 	return totalVolume
 }
 
-// GetCurrentPeriodVolume returns total volume in GB for the current period
+// TotalCosts returns the cost recorded across every project and the records
+// with none, carried-forward totals included (#1275): the global ceiling's basis.
+func (cr *CostReporter) TotalCosts() float64 {
+	cr.mu.RLock()
+	defer cr.mu.RUnlock()
+
+	total := 0.0
+	for _, c := range cr.carried {
+		total += c.Cost
+	}
+	for _, cost := range cr.costs {
+		total += cost.Cost
+	}
+	return total
+}
+
+// TotalVolumeGB returns the volume recorded across every project and the
+// records with none, carried-forward totals included (#1275).
+func (cr *CostReporter) TotalVolumeGB() float64 {
+	cr.mu.RLock()
+	defer cr.mu.RUnlock()
+
+	total := 0.0
+	for _, c := range cr.carried {
+		total += c.SizeGB
+	}
+	for _, cost := range cr.costs {
+		total += cost.SizeGB
+	}
+	return total
+}
+
+// GetCurrentPeriodVolume returns total volume in GB for the current period.
+// Carried-forward totals that overlap the period count whole (#1275).
 func (cr *CostReporter) GetCurrentPeriodVolume(start, end time.Time) float64 {
 	cr.mu.RLock()
 	defer cr.mu.RUnlock()
@@ -682,6 +749,11 @@ func (cr *CostReporter) GetCurrentPeriodVolume(start, end time.Time) float64 {
 	for _, cost := range cr.costs {
 		if (cost.Timestamp.After(start) || cost.Timestamp.Equal(start)) && cost.Timestamp.Before(end) {
 			totalVolume += cost.SizeGB
+		}
+	}
+	for _, c := range cr.carried {
+		if c.overlaps(start, end) {
+			totalVolume += c.SizeGB
 		}
 	}
 
@@ -704,6 +776,9 @@ func (cr *CostReporter) GetProjectCostsByPeriod(projectID string, period string)
 			totalCost += cost.Cost
 		}
 	}
+	if c := cr.carried[projectID]; c.overlaps(startTime, endTime) {
+		totalCost += c.Cost
+	}
 
 	return totalCost, nil
 }
@@ -723,7 +798,10 @@ type ProjectSummary struct {
 	AverageCostPerGB float64            `json:"average_cost_per_gb"`
 }
 
-// GetProjectSummary returns detailed summary for a specific project
+// GetProjectSummary returns detailed summary for a specific project. Its totals
+// and upload times include the project's carried-forward totals (#1275). Those
+// keep no region or storage class, so the breakdowns show them as one
+// CarriedForwardKey entry (#1291).
 func (cr *CostReporter) GetProjectSummary(projectID string) (*ProjectSummary, error) {
 	cr.mu.RLock()
 	defer cr.mu.RUnlock()
@@ -734,21 +812,32 @@ func (cr *CostReporter) GetProjectSummary(projectID string) (*ProjectSummary, er
 			projectCosts = append(projectCosts, cost)
 		}
 	}
+	carried := cr.carried[projectID]
 
-	if len(projectCosts) == 0 {
+	if len(projectCosts) == 0 && carried.Records == 0 {
 		return nil, fmt.Errorf("no cost records found for project: %s", projectID)
 	}
 
 	summary := &ProjectSummary{
 		ProjectID:      projectID,
-		Currency:       projectCosts[0].Currency,
+		Currency:       "USD",
 		ByRegion:       make(map[string]float64),
 		ByStorageClass: make(map[string]float64),
-		FirstUpload:    projectCosts[0].Timestamp,
-		LastUpload:     projectCosts[0].Timestamp,
+		TotalCost:      carried.Cost,
+		TotalSavings:   carried.DiscountApplied,
+		TotalFiles:     carried.Records,
+		FirstUpload:    carried.First,
+		LastUpload:     carried.Last,
+	}
+	if len(projectCosts) > 0 {
+		summary.Currency = projectCosts[0].Currency
+		if carried.Records == 0 {
+			summary.FirstUpload = projectCosts[0].Timestamp
+			summary.LastUpload = projectCosts[0].Timestamp
+		}
 	}
 
-	totalSize := 0.0
+	totalSize := carried.SizeGB
 
 	for _, cost := range projectCosts {
 		summary.TotalCost += cost.Cost
@@ -768,6 +857,13 @@ func (cr *CostReporter) GetProjectSummary(projectID string) (*ProjectSummary, er
 		if cost.Timestamp.After(summary.LastUpload) {
 			summary.LastUpload = cost.Timestamp
 		}
+	}
+
+	// The carried totals keep no region or class: they get their own entry,
+	// so each breakdown adds up to TotalCost (#1291).
+	if carried.Records > 0 {
+		summary.ByRegion[CarriedForwardKey] += carried.Cost
+		summary.ByStorageClass[CarriedForwardKey] += carried.Cost
 	}
 
 	summary.TotalSizeGB = totalSize
@@ -797,6 +893,7 @@ func (cr *CostReporter) GenerateProjectReport(ctx context.Context, projectID str
 		}
 	}
 
+	partial := cr.carried[projectID].overlaps(startTime, endTime)
 	if len(filteredCosts) == 0 {
 		return &CostSummary{
 			Period:         period,
@@ -807,6 +904,7 @@ func (cr *CostReporter) GenerateProjectReport(ctx context.Context, projectID str
 			ByOperation:    make(map[string]float64),
 			ByProject:      make(map[string]float64),
 			DailyCosts:     make(map[string]float64),
+			PartialHistory: partial,
 		}, nil
 	}
 
@@ -819,6 +917,7 @@ func (cr *CostReporter) GenerateProjectReport(ctx context.Context, projectID str
 		ByOperation:    make(map[string]float64),
 		ByProject:      map[string]float64{projectID: 0},
 		DailyCosts:     make(map[string]float64),
+		PartialHistory: partial,
 	}
 
 	// Calculate totals and breakdowns
@@ -871,11 +970,12 @@ func (cr *CostReporter) QueryCostsByDVCStage(stage string) (*DVCStageSummary, er
 	}
 
 	summary := &DVCStageSummary{
-		DVCStage: stage,
-		Currency: stageCosts[0].Currency,
-		ByCommit: make(map[string]float64),
-		FirstRun: stageCosts[0].Timestamp,
-		LastRun:  stageCosts[0].Timestamp,
+		DVCStage:       stage,
+		Currency:       stageCosts[0].Currency,
+		ByCommit:       make(map[string]float64),
+		FirstRun:       stageCosts[0].Timestamp,
+		LastRun:        stageCosts[0].Timestamp,
+		PartialHistory: cr.carriedOverlapsLocked("", time.Time{}, time.Time{}),
 	}
 
 	for _, c := range stageCosts {

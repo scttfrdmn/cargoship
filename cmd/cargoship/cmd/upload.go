@@ -392,6 +392,7 @@ Examples:
 			// and, if the user resumes, carry its UploadID so the pipeline skips
 			// chunks already uploaded (resume fields applied to the config below).
 			var resumeUploadID string
+			var resumeMode string // #1282: the interrupted upload's transfer mode
 			if !forceRestart {
 				detectedState, derr := resume.DetectInterruptedUpload(absPath, bucket, prefix)
 				if derr != nil {
@@ -409,6 +410,10 @@ Examples:
 						var aerr error
 						kmsKeyID, encryptManifest, aerr = resumeEncryption(detectedState, kmsKeyID, encryptManifest)
 						if aerr != nil {
+							return aerr
+						}
+						// #1282: and in the transfer mode it started in.
+						if resumeMode, aerr = resumeTransferMode(detectedState, directUpload, forceDirectUpload, noDirectUpload); aerr != nil {
 							return aerr
 						}
 						resumeUploadID = detectedState.UploadID
@@ -788,6 +793,7 @@ Examples:
 			case directThresholdMB == 0:
 				pipeline.DisableAutoDirectUpload(pipelineConfig)
 			}
+			pipeline.KeepTransferMode(pipelineConfig, resumeMode) // #1282
 
 			// Issue #183: DVC budget integration
 			pipelineConfig.ProjectID = dvcProject

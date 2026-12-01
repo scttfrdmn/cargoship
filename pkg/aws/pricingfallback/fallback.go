@@ -50,22 +50,87 @@ func StoragePrice(storageClass config.StorageClass) float64 {
 // and storage class.
 //
 // PUT/COPY/POST/LIST prices vary by storage class — writing to archival classes
-// costs far more per request than Standard. GET/SELECT and DELETE do not vary by
-// class (DELETE is free). This models real S3 pricing; pricing a PUT to Glacier
-// at the Standard rate (the old pkg/aws/cost behavior) undercounted archival
-// upload cost, and pkg/aws/pricing carried a 10x-too-low copy of this table
-// entirely (#237).
+// costs far more per request than Standard. GET/SELECT prices vary by class too
+// (GetRequestPrice); DELETE is free in every class. This models real S3
+// pricing; pricing a PUT to Glacier at the Standard rate (the old pkg/aws/cost
+// behavior) undercounted archival upload cost, and pkg/aws/pricing carried a
+// 10x-too-low copy of this table entirely (#237).
 func RequestPrice(requestType string, storageClass config.StorageClass) float64 {
 	switch strings.ToUpper(requestType) {
 	case "PUT", "POST", "COPY", "LIST":
 		return PutRequestPrice(storageClass)
 	case "GET", "SELECT":
-		return 0.0004 // $0.0004 per 1,000 GET/SELECT requests (all classes)
+		return GetRequestPrice(storageClass)
 	case "DELETE":
 		return 0.0 // DELETE requests are free
 	default:
 		return PutRequestPrice(storageClass)
 	}
+}
+
+// GetRequestPrice returns the per-1,000 GET-tier request price (GET, SELECT and
+// the other non-PUT-tier requests) for a storage class. The infrequent-access
+// classes and Glacier Instant Retrieval charge more per read than STANDARD; one
+// $0.0004 rate for every class priced their reads 2.5x and 25x too low (#1276).
+// GLACIER and DEEP_ARCHIVE reads (after a restore) are at the STANDARD rate.
+func GetRequestPrice(storageClass config.StorageClass) float64 {
+	switch storageClass {
+	case config.StorageClassStandardIA, config.StorageClassOneZoneIA:
+		return 0.001
+	case config.StorageClassGlacierIR:
+		return 0.01
+	default:
+		// STANDARD, INTELLIGENT_TIERING, GLACIER, DEEP_ARCHIVE.
+		return 0.0004
+	}
+}
+
+// MinBillableObjectBytes returns the size S3 bills each smaller object at in a
+// storage class, or 0 when the class has no minimum (STANDARD,
+// INTELLIGENT_TIERING). STANDARD_IA, ONEZONE_IA and GLACIER_IR bill at least
+// 128 KB an object; ONEZONE_IA and GLACIER_IR were modelled with none (#1276).
+// GLACIER and DEEP_ARCHIVE add 40 KB of index and metadata to each object,
+// modelled here as a 40 KB minimum.
+func MinBillableObjectBytes(storageClass config.StorageClass) int64 {
+	switch storageClass {
+	case config.StorageClassStandardIA, config.StorageClassOneZoneIA, config.StorageClassGlacierIR:
+		return 128 * 1024
+	case config.StorageClassGlacier, config.StorageClassDeepArchive:
+		return 40 * 1024
+	default:
+		return 0
+	}
+}
+
+// ChargedSizeGB returns the storage S3 bills for objects objects totalling
+// totalSizeGB, averaging avgObjectKB, in a storage class: when the average is
+// under the class's minimum billable size, every object is billed at the
+// minimum.
+func ChargedSizeGB(storageClass config.StorageClass, objects int, totalSizeGB, avgObjectKB float64) float64 {
+	minKB := float64(MinBillableObjectBytes(storageClass)) / 1024
+	if minKB == 0 || avgObjectKB >= minKB {
+		return totalSizeGB
+	}
+	return float64(objects) * minKB / (1024 * 1024)
+}
+
+// IntelligentTieringMonitoringFee is the INTELLIGENT_TIERING monitoring and
+// automation charge in USD per 1,000 objects per month.
+const IntelligentTieringMonitoringFee = 0.0025
+
+// IntelligentTieringMonitoredBytes is the smallest object INTELLIGENT_TIERING
+// monitors and charges the monitoring fee for. Smaller objects stay in the
+// frequent-access tier and pay no fee.
+const IntelligentTieringMonitoredBytes = 128 * 1024
+
+// MonitoringCost returns the monthly monitoring fee for objects objects
+// averaging avgObjectKB in a storage class: the INTELLIGENT_TIERING fee when the
+// average is at least IntelligentTieringMonitoredBytes, otherwise 0 (#1276).
+func MonitoringCost(storageClass config.StorageClass, objects int, avgObjectKB float64) float64 {
+	if storageClass != config.StorageClassIntelligentTiering || avgObjectKB < IntelligentTieringMonitoredBytes/1024 {
+		return 0
+	}
+	return float64(objects) / 1000 * IntelligentTieringMonitoringFee
 }
 
 // PutRequestPrice returns the per-1,000 PUT-class request price for a storage

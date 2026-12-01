@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"path/filepath"
 	"runtime"
-	"strings"
 
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 )
@@ -282,12 +281,11 @@ func (asc *AdaptiveShardCalculator) estimateCompression(
 		default:
 		}
 
-		if err != nil || d.IsDir() {
-			return nil
-		}
-
-		// Skip hidden files
-		if strings.HasPrefix(d.Name(), ".") {
+		// #1283: sample what the scanner stores, by its rule. Anything but a
+		// directory used to be sampled, so a FIFO was opened, which blocks until a
+		// writer appears, and the upload hung before it started; dotfiles, which the
+		// scan stores, were skipped.
+		if err != nil || !storedByScan(d.Type()) {
 			return nil
 		}
 

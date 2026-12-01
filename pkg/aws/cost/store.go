@@ -2,6 +2,7 @@ package cost
 
 import (
 	"errors"
+	"time"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 )
@@ -39,6 +40,17 @@ type LedgerState struct {
 	// (FIFO rotation) so the file can't grow without limit.
 	Records []CostRecord `json:"records,omitempty"`
 
+	// Carried holds, per project ID, the totals of the records the FIFO rotation
+	// trimmed from Records (#1275); the "" key holds records with no project.
+	// Budgets are cumulative, so every total adds these to the records: a trim
+	// never lowers one. A record is in Records or in Carried, never both. Only a
+	// save's own trim (ledgerDelta.applyTo) changes Carried; it is never part of
+	// a process's change set, so a writer folds what it trims into the value it
+	// just read rather than replaying a stale copy, and concurrent trims cannot
+	// count each other's records twice. Omitted when empty, so a store that has
+	// never trimmed, and every store written before #1275, round-trips unchanged.
+	Carried map[string]CarriedTotals `json:"carried,omitempty"`
+
 	// GlobalBudget is the persisted org/team-wide budget ceiling (#246 Phase B
 	// PR2). Pointer + omitempty so pre-PR2 documents (and every local file
 	// written before this) round-trip unchanged: absent → nil.
@@ -49,6 +61,60 @@ type LedgerState struct {
 	// tagged json:"-", so persisting it never writes plaintext credentials; secrets
 	// are sourced from the environment at notifier-build time (see withSecretsFromEnv).
 	AlertConfig *BudgetAlertConfig `json:"alert_config,omitempty"`
+}
+
+// CarriedTotals is the carried-forward summary of one project's ledger records
+// that the FIFO rotation trimmed from the store (#1275): their count, spend,
+// discount, volume, and the timestamps of the oldest and newest of them. First
+// keeps a project's period_start, and so its burn rate, at its first record
+// after that record is trimmed.
+type CarriedTotals struct {
+	Records         int       `json:"records"`
+	Cost            float64   `json:"cost"`
+	DiscountApplied float64   `json:"discount_applied,omitempty"`
+	SizeBytes       int64     `json:"size_bytes,omitempty"`
+	SizeGB          float64   `json:"size_gb"`
+	First           time.Time `json:"first"`
+	Last            time.Time `json:"last"`
+}
+
+// add folds record r into c.
+func (c *CarriedTotals) add(r CostRecord) {
+	if c.Records == 0 || r.Timestamp.Before(c.First) {
+		c.First = r.Timestamp
+	}
+	if c.Records == 0 || r.Timestamp.After(c.Last) {
+		c.Last = r.Timestamp
+	}
+	c.Records++
+	c.Cost += r.Cost
+	c.DiscountApplied += r.DiscountApplied
+	c.SizeBytes += r.SizeBytes
+	c.SizeGB += r.SizeGB
+}
+
+// overlaps reports whether c may hold records from the window [start, end); a
+// zero end leaves the window open. Carried totals keep no per-record times, so a
+// windowed sum that overlaps them counts them whole: a trim never lowers it. It
+// overstates the sum only when the window starts inside the trimmed history,
+// which takes more than maxLedgerRecords records since the window started.
+func (c CarriedTotals) overlaps(start, end time.Time) bool {
+	if c.Records == 0 || c.Last.Before(start) {
+		return false
+	}
+	return end.IsZero() || c.First.Before(end)
+}
+
+// cloneCarried copies m, so a merge never writes into a state it read.
+func cloneCarried(m map[string]CarriedTotals) map[string]CarriedTotals {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]CarriedTotals, len(m))
+	for id, c := range m {
+		out[id] = c
+	}
+	return out
 }
 
 // Token is an opaque optimistic-concurrency token returned by Load and passed

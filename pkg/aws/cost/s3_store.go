@@ -100,19 +100,25 @@ func decodeToken(tok Token) s3Token {
 }
 
 // projectDoc is the per-project S3 object: one budget plus that project's ledger.
+// Carried is the project's carried-forward totals (#1275). It lives with the
+// records it summarizes, so trimming a record and carrying it forward is one
+// object write, never split by a save that lands partly.
 type projectDoc struct {
 	Version int                  `json:"version"`
 	Budget  config.ProjectBudget `json:"budget"`
 	Records []CostRecord         `json:"records,omitempty"`
+	Carried *CarriedTotals       `json:"carried,omitempty"`
 }
 
 // globalDoc is the global.json S3 object: the global budget plus records that
-// aren't attributable to a project with its own object.
+// aren't attributable to a project with its own object, and those records'
+// carried-forward totals by project ID (#1275).
 type globalDoc struct {
-	Version      int                  `json:"version"`
-	Records      []CostRecord         `json:"records,omitempty"`
-	GlobalBudget *config.GlobalBudget `json:"global_budget,omitempty"`
-	AlertConfig  *BudgetAlertConfig   `json:"alert_config,omitempty"` // #630
+	Version      int                      `json:"version"`
+	Records      []CostRecord             `json:"records,omitempty"`
+	Carried      map[string]CarriedTotals `json:"carried,omitempty"`
+	GlobalBudget *config.GlobalBudget     `json:"global_budget,omitempty"`
+	AlertConfig  *BudgetAlertConfig       `json:"alert_config,omitempty"` // #630
 }
 
 // parseStoreSpec classifies a budget-store location. An empty spec, or any value
@@ -211,6 +217,9 @@ func (s *s3Store) loadFromS3() (LedgerState, Token, error) {
 				return LedgerState{}, "", s.corruptObjectError(s.globalKey(), uErr)
 			}
 			state.Records = appendDistinct(state.Records, gd.Records, seen)
+			for id, c := range gd.Carried {
+				state.Carried = mergeCarried(state.Carried, id, c)
+			}
 			tokenData.Global = etag
 			state.GlobalBudget = gd.GlobalBudget
 			state.AlertConfig = gd.AlertConfig
@@ -246,6 +255,9 @@ func (s *s3Store) loadFromS3() (LedgerState, Token, error) {
 			loaded[key] = loadedObject{etag: etag, body: body}
 		}
 		state.Records = appendDistinct(state.Records, pd.Records, seen)
+		if pd.Carried != nil && id != "" {
+			state.Carried = mergeCarried(state.Carried, id, *pd.Carried)
+		}
 	}
 
 	s.loaded = loaded
@@ -265,15 +277,30 @@ func (s *s3Store) Save(state LedgerState, token Token) error {
 	// goes in that project's object; everything else goes to global.json.
 	projRecords, globalRecords := routeRecords(state.Records, state.ProjectBudgets)
 
+	// Carried totals go with their project's records (#1275).
+	var globalCarried map[string]CarriedTotals
+	for id, c := range state.Carried {
+		if _, ok := state.ProjectBudgets[id]; ok && id != "" {
+			continue
+		}
+		if globalCarried == nil {
+			globalCarried = map[string]CarriedTotals{}
+		}
+		globalCarried[id] = c
+	}
+
 	// Write each project object.
 	for id, budget := range state.ProjectBudgets {
 		doc := projectDoc{Version: StoreVersion, Budget: budget, Records: projRecords[id]}
+		if c, ok := state.Carried[id]; ok && id != "" {
+			doc.Carried = &c
+		}
 		if err := s.saveObject(s.projectKey(id), prev.Projects[id], doc); err != nil {
 			return err
 		}
 	}
 
-	gdoc := globalDoc{Version: StoreVersion, Records: globalRecords, GlobalBudget: state.GlobalBudget, AlertConfig: state.AlertConfig}
+	gdoc := globalDoc{Version: StoreVersion, Records: globalRecords, Carried: globalCarried, GlobalBudget: state.GlobalBudget, AlertConfig: state.AlertConfig}
 	if err := s.saveObject(s.globalKey(), prev.Global, gdoc); err != nil {
 		return err
 	}
@@ -416,6 +443,22 @@ func appendDistinct(dst, recs []CostRecord, seen map[string]bool) []CostRecord {
 	}
 	for _, k := range mine {
 		seen[k] = true
+	}
+	return dst
+}
+
+// mergeCarried files one object's carried totals c for project id into dst,
+// allocating it if needed. A budget set or remove moves a project's carried
+// totals between global.json and its object in two writes, so until the second
+// lands both hold a copy. Carried totals only grow, and each copy is the
+// project's totals as of some save, so the copy holding more records is the
+// newer one; the two are never added.
+func mergeCarried(dst map[string]CarriedTotals, id string, c CarriedTotals) map[string]CarriedTotals {
+	if dst == nil {
+		dst = map[string]CarriedTotals{}
+	}
+	if have, ok := dst[id]; !ok || c.Records > have.Records {
+		dst[id] = c
 	}
 	return dst
 }
