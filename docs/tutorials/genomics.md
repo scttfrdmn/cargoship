@@ -1,11 +1,20 @@
 # Genomics / sequencing data
 
 **You are:** a researcher moving whole-genome sequencing data off an HPC cluster
-to S3. Your files are large (FASTQ, BAM/CRAM, VCF), your network is shared with
-the rest of the lab, and `aws s3 cp` both crawls and monopolizes bandwidth.
+to S3. Your files are large (FASTQ, BAM/CRAM, VCF), and you need to know later
+exactly what was archived, that it is intact, and what it costs.
 
 This tutorial walks a single genome, then a full cohort, and shows how to pick
 compression per file type so you don't waste CPU on data that's already packed.
+
+::: info Is CargoShip the right tool here?
+Genomics data is mostly **a few large files**, where a parallel per-object mover
+such as `s5cmd` uploaded faster than CargoShip in our
+[benchmark](/reference/benchmarks). What CargoShip adds is a manifest of every
+file with its checksum, `verify --deep` and selective restore, compression of the
+text formats (VCF), and per-project cost tracking. If raw upload speed is all you
+need, `s5cmd` is a good choice.
+:::
 
 ## Your data profile
 
@@ -41,8 +50,8 @@ cargoship upload /cluster/data/WGS/sample001 \
 ```
 
 CargoShip scans the two files, chunks and shards them, compresses each chunk
-with Zstandard, and streams to S3 — nothing lands on local disk. It prints an
-[upload ID](/intro/concepts#upload-id); save it.
+with Zstandard, and streams to S3, without a staging copy on local disk. It prints
+the upload's `s3://…/uploads/<id>` URL; save it.
 
 ::: tip Pro tip
 Tag the upload with `--project` from the very first run. It costs nothing now
@@ -52,11 +61,12 @@ whole lab is uploading.
 :::
 
 FASTQ is already gzipped, so the default level is the right call. If you're
-archiving plain-text VCFs and want to trade CPU for smaller objects, bump it:
+archiving plain-text VCFs and want to trade CPU for smaller objects, pin the
+highest level (zstd's encoder has four speeds, so anything from 9 up is the same):
 
 ```bash
 cargoship upload ./variants s3://genomics-lab-wgs/cohort-2026/vcf/ \
-  --compression-level 19
+  --compression-level 9
 ```
 
 See [Compression & content-aware selection](/guides/features/compression) for
@@ -79,11 +89,10 @@ prefixes, each with its own upload workers, so a big cohort uploads in parallel.
 auto unless you're benchmarking; override with `--shard-count` if you must.
 
 ::: tip Sharing the network
-CargoShip uploads compressed chunks, so the bytes on the wire are already
-reduced. On a 10 Gbps cluster link a sustained cohort upload uses a small
-fraction of capacity — friendly enough to run during business hours rather than
-scheduling a midnight job. Confirm your own numbers with a single-genome run
-first.
+CargoShip has no bandwidth cap. Lower `--shard-count` to reduce how many parts are
+in flight (shards × 2 workers × 4 parts), and measure a single-genome run before
+you schedule the cohort. On Linux, `--congestion-control` picks the TCP algorithm
+(BBR by default where available).
 :::
 
 ## Step 4 — Confirm it landed, then prove the round trip
@@ -93,12 +102,15 @@ first.
 cargoship info  s3://genomics-lab-wgs/cohort-2026/uploads/<id>
 cargoship list  s3://genomics-lab-wgs/cohort-2026/uploads/<id> --pattern '*.fastq.gz'
 
-# Validate integrity against the manifest
-cargoship verify s3://genomics-lab-wgs/cohort-2026/uploads/<id>
+# Re-download and re-hash the stored data against the manifest
+cargoship verify s3://genomics-lab-wgs/cohort-2026/uploads/<id> --deep
 ```
 
+Plain `verify` (without `--deep`) checks only the manifest; `--deep` reads every
+object back, so on a terabyte cohort it costs a full download.
+
 To pull one sample back out without downloading the whole cohort, restore a
-single path:
+single path into an empty directory (restore refuses to replace existing files):
 
 ```bash
 cargoship restore s3://genomics-lab-wgs/cohort-2026/uploads/<id> ./restored \
@@ -136,7 +148,7 @@ anything goes. Glacier restores cost money and take time — see
 - Compress text (VCF) hard; let the default handle already-packed FASTQ/BAM.
 - One command scales from a single genome to a full cohort — sharding is
   automatic.
-- Always `verify`, and restore individual files by path.
+- Prove it with `verify --deep`, and restore individual files by path.
 - Push cold cohorts to Glacier tiers, mindful of retrieval cost.
 
 ## Next steps

@@ -29,6 +29,16 @@ cargoship cost report --period month # this month across the portfolio
 Periods accept `today`, `week`, `month`, `last_month`. See
 [Cost management & reporting](/guides/cost/management).
 
+::: warning What "spend" means here
+CargoShip's cost figures are **estimates at list prices**, recorded by CargoShip
+when an upload, sync or fleet cycle finishes. They are not your AWS bill: they
+don't include retrieval, egress, KMS requests, or anything done outside CargoShip.
+They are also kept per machine, in the local budget store, unless everyone shares
+one with `--store s3://BUCKET/PREFIX` (or `CARGOSHIP_BUDGET_STORE`). Reconcile with
+AWS Cost Explorer for sponsor reporting.
+:::
+
+
 ## Step 2 — Forecast before the money's gone
 
 The point of forecasting is to catch a grant trending over budget while there's
@@ -47,7 +57,9 @@ cargoship cost exhaustion nsf-grant --budget 90000
 
 Four forecasting models are available — `linear`, `exponential`,
 `moving_average`, and `ensemble`. `ensemble` blends them and is the safe default
-for a portfolio view.
+for a portfolio view. Treat forecasts as **experimental**: they are simple
+projections of the recorded spend history, not validated predictions, and they are
+only as good as that history.
 
 ::: tip The PI workflow
 Skim `cargoship cost projects` weekly. Only drill into `forecast` / `exhaustion`
