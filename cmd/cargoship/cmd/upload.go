@@ -255,6 +255,20 @@ Examples:
 				return fmt.Errorf("%w: --encrypt-manifest can't be combined with --direct-upload or --force-direct-upload: "+
 					"direct mode stores each file as an object named by its path, which would expose the names the manifest encryption hides", ErrUsage)
 			}
+			// #1243: --direct-upload is tri-state. Unset is automatic, true forces
+			// direct mode, and an explicit false packs every file into chunks. False
+			// used to mean only "not forced", and automatic direct mode stayed on.
+			noDirectUpload := cmd.Flags().Changed("direct-upload") && !directUpload
+			if noDirectUpload && forceDirectUpload {
+				return fmt.Errorf("%w: --direct-upload=false and --force-direct-upload contradict each other", ErrUsage)
+			}
+			// #1243: 0 turns automatic direct mode off, since no tree fits under a
+			// 0 MB limit; it used to be replaced by the 500 MB default.
+			directThresholdMB, _ := cmd.Flags().GetInt("direct-upload-threshold-mb")
+			if directThresholdMB < 0 {
+				return fmt.Errorf("%w: --direct-upload-threshold-mb must be 0 (no automatic direct upload) or more, got %d",
+					ErrUsage, directThresholdMB)
+			}
 
 			// Validate auto-tier flag (Issue #32)
 			autoTier, _ := cmd.Flags().GetBool("auto-tier")
@@ -740,8 +754,19 @@ Examples:
 			pipelineConfig.EnableAutoDirectUpload = true // Auto-enable when thresholds met
 			// #316: these two were advertised but never read, so the
 			// pipeline always used its own defaults (500MB / 256 workers).
-			pipelineConfig.DirectUploadThresholdMB = func() int { v, _ := cmd.Flags().GetInt("direct-upload-threshold-mb"); return v }()
+			pipelineConfig.DirectUploadThresholdMB = directThresholdMB
 			pipelineConfig.DirectUploadWorkers = func() int { v, _ := cmd.Flags().GetInt("direct-upload-workers"); return v }()
+			// #1243: an explicit --direct-upload=false never uses direct mode, and
+			// threshold 0 turns only the automatic choice off.
+			switch {
+			case noDirectUpload:
+				pipeline.RequireChunkedUpload(pipelineConfig)
+				if !quiet {
+					fmt.Println("📦 --direct-upload=false: packing every file into chunks")
+				}
+			case directThresholdMB == 0:
+				pipeline.DisableAutoDirectUpload(pipelineConfig)
+			}
 
 			// Issue #183: DVC budget integration
 			pipelineConfig.ProjectID = dvcProject
@@ -1106,9 +1131,9 @@ Examples:
 	cmd.Flags().String("fail-on", "none", "With --check-access, abort if the worst finding is at least this severe: none, unknown, warn, critical (warn/critical do NOT trip on checks that couldn't be evaluated — use 'unknown' to also fail when a check was denied)")
 
 	// Issue #166: Direct upload optimization (fast path for small files)
-	cmd.Flags().Bool("direct-upload", false, "Enable direct upload mode (bypasses archiving/compression for small files)")
+	cmd.Flags().Bool("direct-upload", false, "Store each file as its own object, without archiving or compression. Unset: chosen automatically for small trees; --direct-upload=false: never, pack every file into chunks")
 	cmd.Flags().Bool("force-direct-upload", false, "Force direct upload regardless of thresholds (for benchmarking)")
-	cmd.Flags().Int("direct-upload-threshold-mb", 500, "Max total size in MB for auto direct upload (default: 500)")
+	cmd.Flags().Int("direct-upload-threshold-mb", 500, "Max total size in MB for automatic direct upload; 0 turns automatic direct upload off")
 	cmd.Flags().Int("direct-upload-workers", 256, "Worker count for direct upload (default: 256)")
 
 	// Issue #179: Incremental sync flags

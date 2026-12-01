@@ -117,6 +117,14 @@ func (p *Pipeline) directModeFits(rootPath string) (bool, error) {
 func RequireChunkedUpload(cfg *PipelineConfig) {
 	cfg.EnableDirectUpload = false
 	cfg.ForceDirectUpload = false
+	DisableAutoDirectUpload(cfg)
+}
+
+// DisableAutoDirectUpload stops cfg's upload from choosing direct mode on its
+// own (#1243); an explicit EnableDirectUpload or ForceDirectUpload still uses
+// it. NewPipeline turns EnableAutoDirectUpload back on whenever neither is set,
+// so this sets the file-count limit, which no count meets when negative.
+func DisableAutoDirectUpload(cfg *PipelineConfig) {
 	cfg.DirectUploadMaxFiles = -1
 }
 
