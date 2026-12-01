@@ -1,0 +1,330 @@
+[
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "PUT/COPY/POST or LIST requests",
+        "usagetype": "Requests-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-Tier1"
+      },
+      "sku": "FIXTURE0001"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "FIXTURE0001.JRTCKXETXF": {
+          "priceDimensions": {
+            "FIXTURE0001.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.005 per 1,000 PUT, COPY, POST, or LIST requests",
+              "appliesTo": [],
+              "rateCode": "FIXTURE0001.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {"USD": "0.0000050000"}
+            }
+          },
+          "sku": "FIXTURE0001",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261101000000",
+    "publicationDate": "2026-11-01T00:00:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "GET and all other requests",
+        "usagetype": "Requests-Tier2",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-Tier2"
+      },
+      "sku": "FIXTURE0002"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "FIXTURE0002.JRTCKXETXF": {
+          "priceDimensions": {
+            "FIXTURE0002.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.0004 per 1,000 GET and all other requests",
+              "appliesTo": [],
+              "rateCode": "FIXTURE0002.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {"USD": "0.0000004000"}
+            }
+          },
+          "sku": "FIXTURE0002",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261101000000",
+    "publicationDate": "2026-11-01T00:00:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "PUT/COPY/POST or LIST requests",
+        "usagetype": "Requests-SIA-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-SIA-Tier1"
+      },
+      "sku": "FIXTURE0003"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "FIXTURE0003.JRTCKXETXF": {
+          "priceDimensions": {
+            "FIXTURE0003.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.01 per 1,000 PUT, COPY, POST, or LIST requests",
+              "appliesTo": [],
+              "rateCode": "FIXTURE0003.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {"USD": "0.0000100000"}
+            }
+          },
+          "sku": "FIXTURE0003",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261101000000",
+    "publicationDate": "2026-11-01T00:00:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "GET and all other requests",
+        "usagetype": "Requests-SIA-Tier2",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-SIA-Tier2"
+      },
+      "sku": "FIXTURE0004"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "FIXTURE0004.JRTCKXETXF": {
+          "priceDimensions": {
+            "FIXTURE0004.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.001 per 1,000 GET and all other requests",
+              "appliesTo": [],
+              "rateCode": "FIXTURE0004.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {"USD": "0.0000010000"}
+            }
+          },
+          "sku": "FIXTURE0004",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261101000000",
+    "publicationDate": "2026-11-01T00:00:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "PUT/COPY/POST or LIST requests",
+        "usagetype": "Requests-ZIA-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-ZIA-Tier1"
+      },
+      "sku": "FIXTURE0005"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "FIXTURE0005.JRTCKXETXF": {
+          "priceDimensions": {
+            "FIXTURE0005.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.01 per 1,000 PUT, COPY, POST, or LIST requests",
+              "appliesTo": [],
+              "rateCode": "FIXTURE0005.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {"USD": "0.0000100000"}
+            }
+          },
+          "sku": "FIXTURE0005",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261101000000",
+    "publicationDate": "2026-11-01T00:00:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "GET and all other requests",
+        "usagetype": "Requests-ZIA-Tier2",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-ZIA-Tier2"
+      },
+      "sku": "FIXTURE0006"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "FIXTURE0006.JRTCKXETXF": {
+          "priceDimensions": {
+            "FIXTURE0006.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.001 per 1,000 GET and all other requests",
+              "appliesTo": [],
+              "rateCode": "FIXTURE0006.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {"USD": "0.0000010000"}
+            }
+          },
+          "sku": "FIXTURE0006",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261101000000",
+    "publicationDate": "2026-11-01T00:00:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "PUT/COPY/POST or LIST requests",
+        "usagetype": "Requests-GIR-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-GIR-Tier1"
+      },
+      "sku": "FIXTURE0007"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "FIXTURE0007.JRTCKXETXF": {
+          "priceDimensions": {
+            "FIXTURE0007.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.02 per 1,000 PUT, COPY, POST, or LIST requests",
+              "appliesTo": [],
+              "rateCode": "FIXTURE0007.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {"USD": "0.0000200000"}
+            }
+          },
+          "sku": "FIXTURE0007",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261101000000",
+    "publicationDate": "2026-11-01T00:00:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "GET and all other requests",
+        "usagetype": "Requests-GIR-Tier2",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-GIR-Tier2"
+      },
+      "sku": "FIXTURE0008"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "FIXTURE0008.JRTCKXETXF": {
+          "priceDimensions": {
+            "FIXTURE0008.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.01 per 1,000 GET and all other requests",
+              "appliesTo": [],
+              "rateCode": "FIXTURE0008.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {"USD": "0.0000100000"}
+            }
+          },
+          "sku": "FIXTURE0008",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261101000000",
+    "publicationDate": "2026-11-01T00:00:00Z"
+  }
+]
