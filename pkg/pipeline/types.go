@@ -419,9 +419,10 @@ type PipelineConfig struct {
 	// Progress tracking
 	EnableProgress   bool
 	ProgressInterval time.Duration
-	// Quiet drops the pipeline's informational lines (direct mode, manifest
-	// uploaded, deduplication, skipped chunks), for a command's --quiet
-	// (#1254). Warnings and errors still print.
+	// Quiet drops the pipeline's informational lines (direct mode,
+	// deduplication, skipped chunks), for a command's --quiet (#1254).
+	// Warnings, errors and the "Manifest uploaded" line naming the upload
+	// still print.
 	Quiet bool
 
 	// Timeouts
