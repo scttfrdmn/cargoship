@@ -32,6 +32,12 @@ uncompressed size. For datasets with many small files, the difference in
 **request costs** alone is often dramatic: thousands of PUT requests collapse
 into a handful of chunk uploads.
 
+Unlike the headline estimate, the comparison applies the per-object rules that
+make small files expensive. STANDARD_IA, ONEZONE_IA and GLACIER_IR bill each
+object at 128 KB or more, and GLACIER and DEEP_ARCHIVE at 40 KB or more. In
+INTELLIGENT_TIERING, objects of 128 KB or more pay a monitoring fee of $0.0025
+per 1,000 objects a month.
+
 ::: tip Why request count matters
 S3 bills per 1,000 PUT/GET requests. Ten thousand tiny files uploaded
 individually is ten thousand PUTs; the same files packed into a dozen chunks is a
