@@ -54,6 +54,22 @@ var awsCredentialVars = []string{
 	"AWS_ROLE_ARN",
 }
 
+// gitRepoVars make git ignore `git -C dir` and cmd.Dir and operate on another
+// repository. Git exports them to every process it spawns, so `go test` run
+// from the pre-commit hook inherits the developer's checkout in them, and a
+// test's git call writes there: a test identity reached the real .git/config
+// that way (#1255). Isolate clears them for the whole test binary; a test that
+// needs one sets it itself.
+var gitRepoVars = []string{
+	"GIT_DIR",
+	"GIT_WORK_TREE",
+	"GIT_INDEX_FILE",
+	"GIT_COMMON_DIR",
+	"GIT_OBJECT_DIRECTORY",
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES",
+	"GIT_PREFIX",
+}
+
 var (
 	once    sync.Once
 	homeDir string
@@ -64,7 +80,9 @@ var (
 // APPDATA/LOCALAPPDATA at a fresh
 // temporary directory and, unless the run opted into real AWS, points the AWS
 // shared config and credentials files at empty files and clears AWS credential
-// variables. Go's build and module caches are pinned to their real locations
+// variables. It also clears the variables that point git at another
+// repository (gitRepoVars), so a test's git call can't reach the developer's
+// checkout. Go's build and module caches are pinned to their real locations
 // first, so tests that invoke the go tool don't rebuild or re-download.
 //
 // It is idempotent and panics on failure: a test binary that can't isolate
@@ -148,6 +166,11 @@ func isolate() (string, error) {
 	for k, v := range set {
 		if err := os.Setenv(k, v); err != nil {
 			return "", fmt.Errorf("set %s: %w", k, err)
+		}
+	}
+	for _, name := range gitRepoVars {
+		if err := os.Unsetenv(name); err != nil {
+			return "", fmt.Errorf("unset %s: %w", name, err)
 		}
 	}
 	return dir, nil

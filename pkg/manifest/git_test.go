@@ -82,16 +82,35 @@ func commitFile(t *testing.T, dir, name, content string) string {
 }
 
 // initRepo creates a new git repo in dir with one committed file and returns
-// the HEAD commit SHA.
+// the HEAD commit SHA. The commit's identity comes from gitEnv; nothing is
+// written to the repo's config (#1255).
 func initRepo(t *testing.T, dir string) string {
 	t.Helper()
 	mustGit(t, dir, "init", "-b", "main")
-	mustGit(t, dir, "config", "user.email", "test@cargoship.test")
-	mustGit(t, dir, "config", "user.name", "CargoShip Test")
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "README.md"), []byte("test"), 0o644))
 	mustGit(t, dir, "add", ".")
 	mustGit(t, dir, "commit", "-m", "initial commit")
 	return mustGit(t, dir, "rev-parse", "HEAD")
+}
+
+// TestInitRepo_WritesNoGitIdentity pins #1255: initRepo ran `git config
+// user.email/user.name`, and a run whose git calls reached the developer's
+// checkout (see gitEnv) left that test identity in the real .git/config, so
+// every later commit there was authored "CargoShip Test". gitEnv already
+// supplies the identity through GIT_AUTHOR_* and GIT_COMMITTER_*, so nothing
+// may be written to any repository's config.
+func TestInitRepo_WritesNoGitIdentity(t *testing.T) {
+	skipIfNoGit(t)
+	dir := t.TempDir()
+	initRepo(t, dir)
+	for _, key := range []string{"user.name", "user.email"} {
+		cmd := exec.Command("git", "config", "--file", filepath.Join(dir, ".git", "config"), "--get", key)
+		cmd.Env = gitEnv()
+		out, err := cmd.Output()
+		assert.Error(t, err, "initRepo wrote %s = %q to the repo's config", key, strings.TrimSpace(string(out)))
+	}
+	assert.Equal(t, "CargoShip Test <test@cargoship.test>", mustGit(t, dir, "log", "-1", "--format=%an <%ae>"),
+		"the commit's identity comes from gitEnv")
 }
 
 // --- ExtractGitMetadata ---

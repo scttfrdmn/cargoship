@@ -68,4 +68,35 @@ if [ ${#missing[@]} -gt 0 ]; then
   echo "Add a _test.go file with:  func init() { testenv.Isolate() }  (internal/testenv, #1048)" >&2
   exit 1
 fi
+
+# Test code must not write a repository's git config (#1255). Git exports
+# GIT_DIR and its relatives to everything it spawns, and they beat `git -C` and
+# cmd.Dir, so a test's `git config user.name …` run from the pre-commit hook
+# lands in the developer's real .git/config. A test identity did, and authored
+# about 100 commits before anyone noticed. Identity belongs in GIT_AUTHOR_* and
+# GIT_COMMITTER_* (see gitEnv in pkg/manifest/git_test.go).
+#
+# Flagged: a `git config` call in a test file (Go, Python or shell), written as
+# git's own arguments ("git", …, "config"), a git helper's (mustGit(t, dir,
+# "config", …)) or a shell command (git config …). Allowed: --file/-f (an
+# explicit config file), a read (--get*, --list/-l), comments, and a line that
+# says why it is safe with "git-config-ok: <reason>" (a temp GIT_DIR, say).
+git_config_calls=$(
+  git grep -nE \
+    -e '[Gg]it[A-Za-z0-9_]*\([^)]*"config"' \
+    -e "[\"']git[\"'],.*[\"']config[\"']" \
+    -e '(^|[^A-Za-z0-9_.-])git[[:space:]]+(-C[[:space:]]+[^[:space:]]+[[:space:]]+)?config([[:space:]]|$|")' \
+    -- '*_test.go' 'tests/**/*.sh' 'tests/**/*.py' 'dvc-cargoship/tests/*.py' 2>/dev/null |
+    grep -vE '^[^:]+:[0-9]+:[[:space:]]*(//|#)' |
+    grep -vE -e '--file|"-f"|'"'-f'"'|[[:space:]]-f[[:space:]]' \
+      -e '--get|--list|"-l"|[[:space:]]-l([[:space:]]|$)' \
+      -e 'git-config-ok:' || true
+)
+if [ -n "$git_config_calls" ]; then
+  echo "check-test-home-isolation: test code runs 'git config' that can write a repository's config (#1255):" >&2
+  sed 's/^/  /' <<<"$git_config_calls" >&2
+  echo "Set the identity with GIT_AUTHOR_*/GIT_COMMITTER_* instead, or pass --file; if the call is safe" >&2
+  echo "(a temp GIT_DIR), add a 'git-config-ok: <reason>' comment on that line." >&2
+  exit 1
+fi
 echo "check-test-home-isolation: OK"
