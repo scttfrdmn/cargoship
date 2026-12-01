@@ -839,8 +839,10 @@ func (s *ScannerStage) enrichWithMagika(ctx context.Context, files []chunking.Fi
 			// Store Magika content type label
 			files[i].Metadata["magika_type"] = result.Result.Value.Output.CTLabel
 
-			// Optionally store MIME type
-			if result.Result.Value.Output.MimeType != "" {
+			// Store the MIME type when magika.use_mime_type asks (#1322: it was
+			// stored whatever use_mime_type said)
+			if s.config.MagikaConfig != nil && s.config.MagikaConfig.UseMimeType &&
+				result.Result.Value.Output.MimeType != "" {
 				files[i].Metadata["magika_mime"] = result.Result.Value.Output.MimeType
 			}
 

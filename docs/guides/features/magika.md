@@ -44,7 +44,7 @@ All settings live in the [configuration schema](/reference/configuration).
 | `batch_size` | `100` | Files sent per Magika invocation. |
 | `timeout` | `30s` | Per-batch execution timeout. |
 | `enable_cache` | `true` | Cache detection results by path. |
-| `use_mime_type` | `false` | Key compression on MIME type rather than the content label. |
+| `use_mime_type` | `false` | Also record Magika's MIME type (`magika_mime`) beside the content label. Compression goes by the label either way. |
 | `include_scores` | `false` | Retain Magika's confidence scores in results. |
 
 ## How detection drives compression
