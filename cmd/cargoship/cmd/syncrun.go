@@ -103,10 +103,16 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 
 	// #716: the delta must see the same tree the uploader will, or excluded files are
 	// reported New forever and every cycle writes an empty manifest version.
-	localFiles, err := manifest.ScanLocalFilesExcluding(p.sourcePath, p.excludePatterns)
+	tree, err := manifest.ScanLocalTree(p.sourcePath, p.excludePatterns)
 	if err != nil {
 		return nil, fmt.Errorf("scan local files: %w", err)
 	}
+	// #1239: a source whose entries were all skipped (symlinks, FIFOs) backs up
+	// nothing. The cycle fails rather than reporting no changes forever.
+	if err := tree.NothingToUpload(p.sourcePath); err != nil {
+		return nil, fmt.Errorf("scan local files: %w", err)
+	}
+	localFiles := tree.Files
 
 	delta, err := manifest.ComputeDelta(localFiles, previousManifest, &manifest.SyncOptions{
 		UseChecksum:  p.useChecksum,

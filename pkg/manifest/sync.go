@@ -230,7 +230,19 @@ func ScanLocalFiles(rootPath string) ([]FileInfo, error) {
 // so an excluded subtree is never walked — on that deployment it skips a 20 GB,
 // 12,237-file recycle bin per cycle instead of stat-ing all of it to discard it.
 func ScanLocalFilesExcluding(rootPath string, excludePatterns []string) ([]FileInfo, error) {
-	var files []FileInfo
+	tree, err := ScanLocalTree(rootPath, excludePatterns)
+	if err != nil {
+		return nil, err
+	}
+	return tree.Files, nil
+}
+
+// ScanLocalTree is ScanLocalFilesExcluding that also reports what the scan
+// skipped: the symbolic links, which are never followed, and the FIFOs, sockets
+// and device nodes (#1239). A caller warns about them, and refuses a tree that
+// holds nothing else (LocalTree.NothingToUpload).
+func ScanLocalTree(rootPath string, excludePatterns []string) (*LocalTree, error) {
+	tree := &LocalTree{}
 
 	// Get absolute path for consistent comparisons
 	absRoot, err := filepath.Abs(rootPath)
@@ -324,7 +336,11 @@ func ScanLocalFilesExcluding(rootPath string, excludePatterns []string) ([]FileI
 		//
 		// If FollowSymlinks ever becomes settable (it is declared but never set true), this
 		// rule and the scanner's must move together, or they will drift apart again.
+		//
+		// #1239: each one is recorded, so the caller can name it. Dropping them without a
+		// word made a tree of symlinks look empty.
 		if !info.Mode().IsRegular() {
+			tree.skip(path, info.Mode())
 			return nil
 		}
 
@@ -336,7 +352,7 @@ func ScanLocalFilesExcluding(rootPath string, excludePatterns []string) ([]FileI
 			return nil
 		}
 
-		files = append(files, FileInfo{
+		tree.Files = append(tree.Files, FileInfo{
 			Path:    relPath,
 			Size:    info.Size(),
 			ModTime: info.ModTime(),
@@ -363,7 +379,7 @@ func ScanLocalFilesExcluding(rootPath string, excludePatterns []string) ([]FileI
 		return nil, &NonUTF8PathsError{Root: absRoot, Paths: nonUTF8}
 	}
 
-	return files, nil
+	return tree, nil
 }
 
 // UnreadablePathsError reports source paths the scan could not read (#705).

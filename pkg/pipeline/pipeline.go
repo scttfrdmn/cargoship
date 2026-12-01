@@ -943,12 +943,19 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 	// listed just the files scanned before the error. Run's cleanup deleted the
 	// chunks under it, the next sync diffed the scanned files as unchanged, and
 	// resume refused the upload as complete.
-	if scanErr := p.scanError(); scanErr != nil {
+	scanErr := p.scanError()
+	if scanErr != nil {
 		result.Success = false
 		result.Errors = append(result.Errors, scanErr)
 		p.mu.Lock()
 		p.errors = append(p.errors, scanErr)
 		p.mu.Unlock()
+	}
+	// #1239: a scan that found nothing it can store sent nothing, so there is no
+	// resume state to keep and no "upload incomplete" to report.
+	var nothing *manifest.NothingToUploadError
+	if errors.As(scanErr, &nothing) {
+		return result
 	}
 
 	// Step 5: Upload manifest to S3 after all chunks complete (Issue #97)

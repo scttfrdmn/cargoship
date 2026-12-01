@@ -3,6 +3,7 @@ package cmd
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -867,6 +868,12 @@ Examples:
 						uploadID = result.UploadID
 					}
 					metricsCollector.RecordUploadError(ctx, uploadID, "pipeline_error", "pipeline")
+				}
+				// #1239: the source held entries but none the upload can store. The
+				// error says so in full; "pipeline failed" would suggest a fault.
+				var nothing *manifest.NothingToUploadError
+				if errors.As(err, &nothing) {
+					return nothing
 				}
 				return fmt.Errorf("pipeline failed: %w", err)
 			}
