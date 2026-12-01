@@ -94,7 +94,7 @@ Examples:
 			if err := credentialsPreflight(); err != nil {
 				return err
 			}
-			if err := pipeline.ValidateShardStrategy(shardStrategy); err != nil {
+			if err := validateShardStrategy(shardStrategy); err != nil { // #1348: exit 2
 				return err
 			}
 			if encryptMan && kmsKeyID == "" && configURL == "" && configPath == "" {
@@ -235,7 +235,7 @@ Examples:
 							_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "config error: %s: %s\n", is.Field, is.Message)
 						}
 					}
-					return fmt.Errorf("invalid config %s", configPath)
+					return fmt.Errorf("%w: invalid config %s", ErrUsage, configPath) // #1348
 				}
 				var warnings []string
 				writerID, sources, warnings, err = buildRunPlan(cfg, flagWriterID, d)

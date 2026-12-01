@@ -177,7 +177,7 @@ Examples:
 			prefix = pipeline.WriterPrefix(prefix, resolvedWriterID)
 
 			// Validate shard strategy (#316: the pipeline owns the valid set)
-			if err := pipeline.ValidateShardStrategy(shardStrategy); err != nil {
+			if err := validateShardStrategy(shardStrategy); err != nil { // #1348: exit 2
 				return err
 			}
 
@@ -282,7 +282,26 @@ Examples:
 			// Validate auto-tier flag (Issue #32)
 			autoTier, _ := cmd.Flags().GetBool("auto-tier")
 			if autoTier && cmd.Flags().Changed("storage-class") {
-				return fmt.Errorf("cannot use both --auto-tier and --storage-class (they are mutually exclusive)")
+				return fmt.Errorf("%w: cannot use both --auto-tier and --storage-class (they are mutually exclusive)", ErrUsage)
+			}
+			// #1348: the tiering and --tag flags are checked here, before any AWS
+			// call, so a mistake in them is a usage error. They used to be checked
+			// after the bucket was reached, and exited 1.
+			tierMaxStr, _ := cmd.Flags().GetString("tier-max")
+			tierMax, err := parseTierMax(tierMaxStr)
+			if err != nil {
+				return err
+			}
+			tierStrategy, _ := cmd.Flags().GetString("tier-strategy") // Issue #164
+			if tierStrategy != "youngest-file" && tierStrategy != "tier-aware" {
+				return fmt.Errorf("%w: invalid --tier-strategy %q (must be 'youngest-file' or 'tier-aware')", ErrUsage, tierStrategy)
+			}
+			if tierStrategy == "tier-aware" && !autoTier {
+				return fmt.Errorf("%w: --tier-strategy=tier-aware requires --auto-tier to be enabled", ErrUsage)
+			}
+			uploadTagMap, err := parseUploadTags(uploadTags) // Issue #183
+			if err != nil {
+				return err
 			}
 			// #1279: --auto-tier picks a class per chunk, so there is no one class.
 			jsonRes.Bucket, jsonRes.Prefix = bucket, prefix
@@ -539,24 +558,7 @@ Examples:
 				coldDays, _ := cmd.Flags().GetInt("tier-cold-days")
 				archiveDays, _ := cmd.Flags().GetInt("tier-archive-days")
 
-				// Issue #168: Get and validate tier-max if specified
-				tierMaxStr, _ := cmd.Flags().GetString("tier-max")
-				var tierMax types.StorageClass
-				if tierMaxStr != "" {
-					// Validate tier-max value
-					validTiers := map[string]types.StorageClass{
-						"STANDARD":     types.StorageClassStandard,
-						"STANDARD_IA":  types.StorageClassStandardIa,
-						"GLACIER":      types.StorageClassGlacier,
-						"DEEP_ARCHIVE": types.StorageClassDeepArchive,
-					}
-					var ok bool
-					tierMax, ok = validTiers[strings.ToUpper(tierMaxStr)]
-					if !ok {
-						return fmt.Errorf("invalid --tier-max: %q (must be STANDARD, STANDARD_IA, GLACIER, or DEEP_ARCHIVE)", tierMaxStr)
-					}
-				}
-
+				// Issue #168: tierMax, the --tier-max cap, was checked above.
 				tierSelector = &pipeline.StorageTierSelector{
 					Enabled:         true,
 					DefaultClass:    types.StorageClassStandard,
@@ -617,16 +619,6 @@ Examples:
 				}
 			}
 
-			// Issue #183: Parse --tag key=value flags into a map.
-			uploadTagMap := make(map[string]string)
-			for _, t := range uploadTags {
-				parts := strings.SplitN(t, "=", 2)
-				if len(parts) != 2 {
-					return fmt.Errorf("invalid --tag value %q: expected key=value", t)
-				}
-				uploadTagMap[parts[0]] = parts[1]
-			}
-
 			// Issue #179: Incremental sync — determine which files need uploading.
 			var includeOnlyFiles []string
 			var prevUploadID, datasetID string
@@ -661,15 +653,6 @@ Examples:
 					jsonRes.Unchanged, jsonRes.PreviousUploadID = true, prevUploadID
 					return nil
 				}
-			}
-
-			// Issue #164: Get tier chunking strategy
-			tierStrategy, _ := cmd.Flags().GetString("tier-strategy")
-			if tierStrategy != "youngest-file" && tierStrategy != "tier-aware" {
-				return fmt.Errorf("invalid tier-strategy: %q (must be 'youngest-file' or 'tier-aware')", tierStrategy)
-			}
-			if tierStrategy == "tier-aware" && !autoTier {
-				return fmt.Errorf("--tier-strategy=tier-aware requires --auto-tier to be enabled")
 			}
 
 			// Issue #168: Show the cost warning and ask for confirmation. #1014: every

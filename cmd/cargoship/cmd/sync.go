@@ -162,7 +162,7 @@ version instead.
 			// #316: now that these flags do something, validate them the way
 			// upload does — an unknown strategy should be a usage error, not a
 			// silent fall-through to the default.
-			if err := pipeline.ValidateShardStrategy(shardStrategy); err != nil {
+			if err := validateShardStrategy(shardStrategy); err != nil { // #1348: exit 2
 				return err
 			}
 			if err := validateCompressionLevel(compressionLevel); err != nil {

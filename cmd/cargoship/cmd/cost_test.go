@@ -190,6 +190,13 @@ func TestParseStorageClass(t *testing.T) {
 			input: "DEEP_ARCHIVE",
 			want:  cargoconfig.StorageClassDeepArchive,
 		},
+		{
+			// #1348: GLACIER_IR is a valid class (#995), so refusing it as a
+			// usage error would blame the caller for the tool's gap.
+			name:  "GLACIER_IR",
+			input: "GLACIER_IR",
+			want:  cargoconfig.StorageClassGlacierIR,
+		},
 
 		// Case insensitivity
 		{
