@@ -6,7 +6,7 @@ Display metadata and statistics for a CargoShip upload
 
 Display comprehensive metadata for a CargoShip upload without downloading data.
 
-The info command downloads only the lightweight manifest (~30KB) and displays:
+The info command downloads only the upload's manifest, none of its data, and displays:
 - Upload identification (ID, timestamp, source)
 - File statistics (count, size, compression ratio)
 - Shard distribution (per-shard statistics)
@@ -21,16 +21,16 @@ This is useful for:
 
 Examples:
   # Using S3 URL (Issue #98)
-  cargoship info s3://my-bucket/cargoship/uploads/20231208-123456-abcd1234
+  cargoship info s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4
 
   # Using flags (backward compatibility)
-  cargoship info --bucket my-bucket --prefix cargoship --upload-id 20231208-123456-abcd1234
+  cargoship info --bucket my-bucket --prefix cargoship --upload-id 20261201-a1b2c3d4
 
   # Show detailed per-shard statistics
-  cargoship info s3://my-bucket/cargoship/uploads/20231208-123456-abcd1234 --verbose
+  cargoship info s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4 --verbose
 
   # Output as JSON for scripting
-  cargoship info s3://my-bucket/cargoship/uploads/20231208-123456-abcd1234 --json
+  cargoship info s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4 --json
 
 
 ```

@@ -8,9 +8,12 @@ List every writer that has reported under the given fleet prefix, with how
 long ago it last checked in, whether its most recent cycle was healthy, and its
 per-source counts.
 
-S3_URL is the fleet's base prefix (the same destination the agents back up to, not a
-writers/&lt;id&gt;/ sub-prefix). Writers that have not written a heartbeat yet are
-omitted. A heartbeat that exists but can't be read (a fleet with a KMS key needs
+S3_URL is the prefix the agents' writers/&lt;id&gt;/ prefixes are under, not a
+writers/&lt;id&gt;/ sub-prefix itself. For agents run as 'ghostship run SOURCE_DIR
+S3_URL' (or 'cargoship sync --writer-id'), that is the S3_URL they back up to.
+Agents run with --config-url write their data and heartbeats at the bucket
+root, s3://BUCKET/writers/&lt;id&gt;/, so give s3://BUCKET for them (#958). Writers
+that have not written a heartbeat yet are omitted. A heartbeat that exists but can't be read (a fleet with a KMS key needs
 kms:Decrypt on it) is reported after the others, and the command exits 1.
 
 Examples:

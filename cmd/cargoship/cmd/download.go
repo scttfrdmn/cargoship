@@ -35,7 +35,7 @@ func NewDownloadCmd() *cobra.Command {
 		Long: `Download and selectively extract files from a CargoShip upload using the manifest.
 
 The download command provides efficient selective extraction by:
-1. Downloading the lightweight manifest first (~30KB)
+1. Downloading the manifest first (it lists files and chunks, not data)
 2. Identifying which chunks contain the requested files
 3. Only downloading and extracting necessary chunks (10x faster than full download)
 
@@ -47,22 +47,22 @@ Selective extraction options:
 
 Examples:
   # Download all files from an upload
-  cargoship download s3://my-bucket/uploads/20231208-123456-abcd1234 ./restored
+  cargoship download s3://my-bucket/uploads/20261201-a1b2c3d4 ./restored
 
   # Download files matching a pattern
-  cargoship download s3://my-bucket/uploads/20231208-123456-abcd1234 ./logs \
+  cargoship download s3://my-bucket/uploads/20261201-a1b2c3d4 ./logs \
     --pattern "*.log"
 
   # Download specific files
-  cargoship download s3://my-bucket/uploads/20231208-123456-abcd1234 ./reports \
+  cargoship download s3://my-bucket/uploads/20261201-a1b2c3d4 ./reports \
     --files "data/report.csv,data/summary.csv"
 
   # Download specific shards only
-  cargoship download s3://my-bucket/uploads/20231208-123456-abcd1234 ./restored \
+  cargoship download s3://my-bucket/uploads/20261201-a1b2c3d4 ./restored \
     --shard-ids 0,2,4
 
   # Dry run to see what would be downloaded
-  cargoship download s3://my-bucket/uploads/20231208-123456-abcd1234 ./restored \
+  cargoship download s3://my-bucket/uploads/20261201-a1b2c3d4 ./restored \
     --pattern "*.csv" --dry-run
 `,
 		Args: cobra.RangeArgs(1, 2),

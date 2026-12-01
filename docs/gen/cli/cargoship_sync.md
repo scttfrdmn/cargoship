@@ -51,7 +51,7 @@ cargoship sync SOURCE_DIR S3_URL [flags]
 
 ```
       --checksum                NOT IMPLEMENTED (#678): rejected if set. Change detection is size+mtime; use --force for a full re-upload
-      --compression-level int   Fixed zstd compression level (1-22), overriding per-chunk content-aware selection. Unset = content-aware (default 3)
+      --compression-level int   Fixed zstd compression level for every chunk (1-22), overriding the per-chunk content-aware selection; 0 is content-aware
       --dry-run                 Show what would be synced without uploading
       --encrypt-manifest        Encrypt the manifest with KMS envelope encryption (requires --kms-key-id); every file is then packed into chunks
       --force                   Force full sync (ignore previous manifest)

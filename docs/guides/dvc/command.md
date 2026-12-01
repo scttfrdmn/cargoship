@@ -49,8 +49,10 @@ present reports `cannot compare (no checksum)` rather than `unchanged`.
 `--region` behave as above.
 
 `dvc status` covers only the files the manifest records: a file added locally
-since the upload isn't listed. Each line names the file by the path recorded at
-upload, not by its path under the local directory you passed. Reading a file to
+since the upload isn't listed. Each line names the file by its path under the
+local directory you passed (since v0.47.0; it used to print the path recorded at
+upload). With `--json`, `local_path` is that path and `path` the recorded one.
+Reading a file to
 hash it costs local disk I/O for the whole tree, but no S3 transfer beyond the
 manifest.
 

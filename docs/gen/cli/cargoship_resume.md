@@ -16,7 +16,7 @@ Examples:
   cargoship resume list
 
   # Resume a specific upload
-  cargoship resume 20250115-143052-a3b4c5d6
+  cargoship resume 20261201-a1b2c3d4
 
   # Clean up state files older than 24 hours
   cargoship resume clean --older-than 24h

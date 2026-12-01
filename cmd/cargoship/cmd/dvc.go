@@ -128,9 +128,13 @@ func newDVCStatusCmd() *cobra.Command {
 				}
 			}
 
+			// Path is the path the manifest records (the uploading host's
+			// absolute source path); LocalPath is the file compared, relative to
+			// LOCAL_PATH (#1254).
 			type fileStatus struct {
-				Path   string `json:"path"`
-				Status string `json:"status"`
+				Path      string `json:"path"`
+				LocalPath string `json:"local_path"`
+				Status    string `json:"status"`
 			}
 			results := make([]fileStatus, 0, len(files))
 
@@ -142,15 +146,20 @@ func newDVCStatusCmd() *cobra.Command {
 					return fmt.Errorf("dvc status: %w", err)
 				}
 				status := computeFileStatus(localFile, fe.ContentHash)
-				results = append(results, fileStatus{Path: fe.Path, Status: status})
+				rel, rerr := filepath.Rel(absLocal, localFile)
+				if rerr != nil {
+					rel = localFile
+				}
+				results = append(results, fileStatus{Path: fe.Path, LocalPath: rel, Status: status})
 			}
 
 			if jsonOutput {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(results)
 			}
 
+			// #1254: the file compared, not the uploading host's recorded path.
 			for _, r := range results {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  %-12s %s\n", r.Status, r.Path)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  %-12s %s\n", r.Status, r.LocalPath)
 			}
 			return nil
 		},

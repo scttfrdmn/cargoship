@@ -47,9 +47,12 @@ func newFleetStatusCmd() *cobra.Command {
 long ago it last checked in, whether its most recent cycle was healthy, and its
 per-source counts.
 
-S3_URL is the fleet's base prefix (the same destination the agents back up to, not a
-writers/<id>/ sub-prefix). Writers that have not written a heartbeat yet are
-omitted. A heartbeat that exists but can't be read (a fleet with a KMS key needs
+S3_URL is the prefix the agents' writers/<id>/ prefixes are under, not a
+writers/<id>/ sub-prefix itself. For agents run as 'ghostship run SOURCE_DIR
+S3_URL' (or 'cargoship sync --writer-id'), that is the S3_URL they back up to.
+Agents run with --config-url write their data and heartbeats at the bucket
+root, s3://BUCKET/writers/<id>/, so give s3://BUCKET for them (#958). Writers
+that have not written a heartbeat yet are omitted. A heartbeat that exists but can't be read (a fleet with a KMS key needs
 kms:Decrypt on it) is reported after the others, and the command exits 1.
 
 Examples:
@@ -126,6 +129,8 @@ stale-writer alert for any writer that has not checked in within the freshness
 threshold — a writer that is down, stuck, or offline can't report on itself, so this
 runs on the control side. Each pass also evaluates budgets, so both fleet-freshness
 and budget alerts go out through the same configured channels (see 'cargoship alerts').
+
+S3_URL is as for 'fleet status': s3://BUCKET for agents run with --config-url.
 
 Alerts are de-duplicated per writer by the alert cooldown; a writer alerts at most
 once per cooldown window. With no alert channel configured, this still logs the fleet
@@ -233,7 +238,7 @@ the bucket itself: S3 Versioning + Object Lock protect history even if a delete-
 credential is compromised, and a lifecycle AbortIncompleteMultipartUpload rule cleans up
 failed uploads the agent won't. This command checks all three and suggests remediation.
 
-S3_URL is the fleet's base prefix, as for 'fleet status'. Object Lock and versioning are
+S3_URL is as for 'fleet status' (s3://BUCKET for --config-url agents). Object Lock and versioning are
 bucket-level. The lifecycle check passes only for an enabled AbortIncompleteMultipartUpload
 rule that covers the agents' <base>/writers/ prefix, with no tag or size filter; a rule
 scoped to other objects doesn't clean up the writers' uploads.

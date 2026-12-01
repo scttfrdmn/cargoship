@@ -34,7 +34,7 @@ Examples:
   cargoship resume list
 
   # Resume a specific upload
-  cargoship resume 20250115-143052-a3b4c5d6
+  cargoship resume 20261201-a1b2c3d4
 
   # Clean up state files older than 24 hours
   cargoship resume clean --older-than 24h
@@ -351,11 +351,11 @@ func displayUploadInfo(state *resume.UploadState) {
 			humanize.Bytes(uint64(state.TotalBytes)))
 	}
 
-	fmt.Printf("   ⏰ Started:      %s (%s ago)\n",
+	fmt.Printf("   ⏰ Started:      %s (%s)\n", // #1254: humanize.Time says "ago"
 		state.StartTime.Format("2006-01-02 15:04:05"),
 		humanize.Time(state.StartTime))
 
-	fmt.Printf("   💾 Last saved:   %s ago\n",
+	fmt.Printf("   💾 Last saved:   %s\n",
 		humanize.Time(state.LastSave))
 
 	// Configuration details

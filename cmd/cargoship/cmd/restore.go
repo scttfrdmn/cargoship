@@ -49,7 +49,7 @@ func NewRestoreCmd() *cobra.Command {
 		Short: "Restore specific files from a CargoShip archive using hash, path, commit, or DVC stage",
 		Long: `Restore targeted files from a CargoShip archive without downloading the whole dataset.
 
-Restoration modes (pick one or combine --file with others):
+Restoration modes (pick exactly one; --file can repeat):
   --hash        : Restore a single file by its MD5 content hash
   --file        : Restore one or more files by path: the recorded path, a
                   unique path suffix, or a unique file name
@@ -58,7 +58,9 @@ Restoration modes (pick one or combine --file with others):
   --all         : Restore every file in the upload (disaster recovery)
 
 Glacier/Deep Archive support:
-  --tier        : Retrieval tier: expedited (1-5 min), standard (3-5 h), bulk (5-12 h)
+  --tier        : Retrieval tier. GLACIER: expedited (1-5 min), standard (3-5 h),
+                  bulk (5-12 h). Deep Archive: standard (within 12 h), bulk
+                  (within 48 h); it has no expedited tier.
   --wait        : Block until Glacier restoration completes before downloading
   --dry-run     : Show what would be restored (size, cost) without downloading
 
@@ -71,27 +73,27 @@ Budget controls:
 
 Examples:
   # Restore a file by its MD5 hash
-  cargoship restore s3://my-bucket/uploads/20240101-abc123 ./out \
+  cargoship restore s3://my-bucket/uploads/20261201-a1b2c3d4 ./out \
     --hash d8e8fca2dc0f896fd7cb4cb0031ba249
 
   # Restore specific files by path
-  cargoship restore s3://my-bucket/uploads/20240101-abc123 ./out \
+  cargoship restore s3://my-bucket/uploads/20261201-a1b2c3d4 ./out \
     --file data/train.csv --file models/model.pkl
 
   # Restore all files from a DVC pipeline stage
-  cargoship restore s3://my-bucket/uploads/20240101-abc123 ./out \
+  cargoship restore s3://my-bucket/uploads/20261201-a1b2c3d4 ./out \
     --dvc-stage preprocess
 
   # Restore an ENTIRE upload — disaster recovery. Needs only read access + the
   # decryption key, not the box (or writer id) that produced it.
-  cargoship restore s3://my-bucket/prefix/writers/lab-nas-1/uploads/20240101-abc123 ./out --all
+  cargoship restore s3://my-bucket/prefix/writers/lab-nas-1/uploads/20261201-a1b2c3d4 ./out --all
 
   # Restore from Glacier with standard retrieval tier, wait for completion
-  cargoship restore s3://my-bucket/uploads/20240101-abc123 ./out \
+  cargoship restore s3://my-bucket/uploads/20261201-a1b2c3d4 ./out \
     --dvc-stage train --tier standard --wait
 
   # Dry-run: show estimated cost without restoring
-  cargoship restore s3://my-bucket/uploads/20240101-abc123 ./out \
+  cargoship restore s3://my-bucket/uploads/20261201-a1b2c3d4 ./out \
     --dvc-stage train --dry-run
 `,
 		Args: cobra.ExactArgs(2),
@@ -116,6 +118,12 @@ Examples:
 			// AWS call so a bad flag combo fails fast, not after a manifest download).
 			if all && (hash != "" || len(filePaths) > 0 || gitCommit != "" || dvcStage != "") {
 				return fmt.Errorf("--all cannot be combined with --hash/--file/--git-commit/--dvc-stage")
+			}
+			// #1254: the modes are a switch, so a second one was ignored without
+			// a word. Refuse the combination, as for --all, and no mode at all,
+			// both before any AWS call.
+			if err := oneRestoreMode(all, hash, filePaths, gitCommit, dvcStage); err != nil {
+				return err
 			}
 
 			cfg, err := loadAWSConfig(ctx, region, bucket)
@@ -213,8 +221,8 @@ Examples:
 				targetPaths = filePaths
 				chunkKeys = se.ChunkKeysForPaths(targetPaths)
 
-			default:
-				return fmt.Errorf("specify at least one of --hash, --file, --git-commit, or --dvc-stage")
+			default: // oneRestoreMode refused this before any AWS call
+				return errNoRestoreMode
 			}
 
 			// Glacier pre-flight check when a tier is requested or as a safety check.
@@ -377,7 +385,7 @@ Examples:
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, "LRU chunk cache size in GB (0 = default 10 GB)")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Output restore statistics as JSON")
-	cmd.Flags().StringVar(&tier, "tier", "", "Glacier retrieval tier: expedited (not for DEEP_ARCHIVE), standard (default), bulk")
+	cmd.Flags().StringVar(&tier, "tier", "", "Glacier retrieval tier: expedited (1-5 min; not for DEEP_ARCHIVE), standard (default; 3-5 h, Deep Archive within 12 h), bulk (5-12 h, Deep Archive within 48 h)")
 	cmd.Flags().BoolVar(&wait, "wait", false, "Block until Glacier restoration completes before downloading")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be restored without downloading")
 	cmd.Flags().Float64Var(&maxRestoreCost, "max-restore-cost", 0, "Abort if estimated retrieval cost exceeds this USD amount")
@@ -599,4 +607,32 @@ func restoreOutcomeError(stats *manifest.RestoreStats) error {
 		err = fmt.Errorf("%w:\n  %s%s", err, strings.Join(reasons, "\n  "), more)
 	}
 	return err
+}
+
+// errNoRestoreMode is restore's error when no mode is given.
+var errNoRestoreMode = fmt.Errorf("%w: specify one of --all, --hash, --file, --git-commit or --dvc-stage", ErrUsage)
+
+// oneRestoreMode accepts exactly one restore mode: --all, --hash, --file
+// (repeatable), --git-commit or --dvc-stage (#1254). The run takes the first
+// mode set, so a second one used to be ignored without a word.
+func oneRestoreMode(all bool, hash string, files []string, gitCommit, dvcStage string) error {
+	var set []string
+	for _, m := range []struct {
+		name string
+		on   bool
+	}{
+		{"--all", all}, {"--hash", hash != ""}, {"--file", len(files) > 0},
+		{"--git-commit", gitCommit != ""}, {"--dvc-stage", dvcStage != ""},
+	} {
+		if m.on {
+			set = append(set, m.name)
+		}
+	}
+	switch len(set) {
+	case 0:
+		return errNoRestoreMode
+	case 1:
+		return nil
+	}
+	return fmt.Errorf("%w: %s can't be combined: pick one restore mode", ErrUsage, strings.Join(set, " and "))
 }

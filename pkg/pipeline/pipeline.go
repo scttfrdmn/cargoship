@@ -579,7 +579,7 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string) error {
 			}
 			if useDirectUpload {
 				avgSizeMB := float64(totalSize) / float64(fileCount) / (1024 * 1024)
-				fmt.Printf("📦 Using direct upload mode (fast path): %d files, %.2f MB total, %.2f MB avg\n",
+				p.infof("📦 Using direct upload mode (fast path): %d files, %.2f MB total, %.2f MB avg\n",
 					fileCount, float64(totalSize)/(1024*1024), avgSizeMB)
 			}
 		}
@@ -1066,7 +1066,7 @@ func (p *Pipeline) uploadManifest(ctx context.Context) error {
 
 		// Log deduplication statistics
 		if dedupMetadata.DuplicateFiles > 0 {
-			fmt.Printf("📊 Deduplication: %d/%d files were duplicates (%.1f%% space saved, %.2f MB saved)\n",
+			p.infof("📊 Deduplication: %d/%d files were duplicates (%.1f%% space saved, %.2f MB saved)\n",
 				dedupMetadata.DuplicateFiles,
 				dedupMetadata.UniqueFiles+dedupMetadata.DuplicateFiles,
 				dedupMetadata.DeduplicationPct,
@@ -1114,7 +1114,7 @@ func (p *Pipeline) uploadManifest(ctx context.Context) error {
 			return fmt.Errorf("failed to upload encrypted manifest: %w", err)
 		}
 
-		fmt.Printf("✅ Encrypted manifest uploaded: s3://%s/%s (%d files, %d chunks)\n", p.config.S3Bucket,
+		p.infof("✅ Encrypted manifest uploaded: s3://%s/%s (%d files, %d chunks)\n", p.config.S3Bucket,
 			manifest.UploadKey(p.config.S3Prefix, p.config.UploadID, manifest.EncryptedManifestFileNameGZ), len(manifestData.Files), len(manifestData.Chunks))
 	} else {
 		// Regular upload without encryption
@@ -1123,7 +1123,7 @@ func (p *Pipeline) uploadManifest(ctx context.Context) error {
 			return fmt.Errorf("failed to upload manifest: %w", err)
 		}
 
-		fmt.Printf("✅ Manifest uploaded: s3://%s/%s (%d files, %d chunks)\n", p.config.S3Bucket,
+		p.infof("✅ Manifest uploaded: s3://%s/%s (%d files, %d chunks)\n", p.config.S3Bucket,
 			manifest.UploadKey(p.config.S3Prefix, p.config.UploadID, manifest.ManifestFileNameGZ), len(manifestData.Files), len(manifestData.Chunks))
 	}
 

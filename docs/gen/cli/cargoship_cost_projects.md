@@ -6,7 +6,7 @@ List all projects with cost records
 
 List all projects (manifest upload IDs) that have associated cost records.
 
-Projects are identified by their manifest upload IDs (e.g., 20251206-abc123).
+Projects are identified by their manifest upload IDs (e.g., 20261201-a1b2c3d4).
 Each upload to S3 creates a unique project that can be tracked separately.
 
 Examples:

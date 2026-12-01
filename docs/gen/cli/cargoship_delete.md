@@ -32,17 +32,17 @@ alias for --yes.
 
 Examples:
   # Delete an upload (with confirmation)
-  cargoship delete s3://my-bucket/cargoship/uploads/20231208-123456-abcd1234
+  cargoship delete s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4
 
   # Using flags
-  cargoship delete --bucket my-bucket --prefix cargoship --upload-id 20231208-123456-abcd1234
+  cargoship delete --bucket my-bucket --prefix cargoship --upload-id 20261201-a1b2c3d4
 
   # Dry run to see what would be deleted
-  cargoship delete s3://my-bucket/cargoship/uploads/20231208-123456-abcd1234 --dry-run
+  cargoship delete s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4 --dry-run
 
   # Delete without the confirmation prompt (automation); still refused if
   # anything depends on the upload
-  cargoship delete s3://my-bucket/cargoship/uploads/20231208-123456-abcd1234 --yes
+  cargoship delete s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4 --yes
 
 
 ```

@@ -64,7 +64,7 @@ Examples:
 	cmd.Flags().StringVarP(&analyzeFormat, "format", "f", "table", "Output format (table, json)")
 	cmd.Flags().StringVar(&analyzeRegion, "region", "", regionFlagUsage)
 	cmd.Flags().StringVar(&analyzeProfile, "profile", "", "AWS profile to use")
-	cmd.Flags().BoolVar(&showSavings, "show-savings", true, "Show savings comparison with CargoShip re-gration")
+	cmd.Flags().BoolVar(&showSavings, "show-savings", true, "Show the estimated savings from migrating to CargoShip")
 	cmd.Flags().IntVar(&analyzeSampleSize, "sample-size", 10000, "Sample size for quick estimates (when --sampling enabled)")
 	cmd.Flags().BoolVar(&analyzeEnableSampling, "sampling", false, "Use sampling mode for quick estimates on large buckets")
 	cmd.Flags().BoolVar(&analyzeShowProgress, "progress", true, "Show progress during bucket scan")
@@ -281,7 +281,7 @@ func outputAnalysisTable(result *costs.S3AnalysisResult, showSavings bool) error
 		fmt.Println(titleStyle.Render("═══════════════════════════════════════════════════════════"))
 		fmt.Println()
 
-		fmt.Println(headerStyle.Render("📦 After CargoShip Re-gration (Estimated):"))
+		fmt.Println(headerStyle.Render("📦 After migrating to CargoShip (estimated):"))
 		fmt.Printf("├─ Chunks:                %s (from %s objects)\n",
 			humanize.Comma(int64(result.ProjectedCosts.EstimatedChunks)),
 			humanize.Comma(result.BucketStats.ObjectCount))

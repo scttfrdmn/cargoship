@@ -104,7 +104,7 @@ func (p *Pipeline) directModeFits(rootPath string) (bool, error) {
 	case p.config.ForceDirectUpload || p.config.EnableDirectUpload:
 		return false, errTooLargeForDirect(big, size)
 	}
-	fmt.Printf("📦 Not using direct upload: %s is over the 5 GiB a single PutObject can write; packing files into chunks\n", big)
+	p.infof("📦 Not using direct upload: %s is over the 5 GiB a single PutObject can write; packing files into chunks\n", big)
 	return false, nil
 }
 

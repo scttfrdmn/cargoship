@@ -349,8 +349,9 @@ func (asc *AdaptiveShardCalculator) buildRationale(
 		chunksPerShard = 1
 	}
 
-	s3Capacity := finalShards * 3500 // ~3,500 PUT/s per S3 prefix
-
+	// #1254: no "Expected S3 capacity: shards × 3,500 PUT/s". S3's per-prefix
+	// rates apply only once S3 has scaled a prefix, and a new prefix throttles
+	// far lower (#882).
 	rationale := fmt.Sprintf(`Workload Analysis:
   • Files: %d files
   • Estimated compressed: %.2f GB
@@ -371,8 +372,8 @@ Load Balance:
   • Estimated chunks: ~%d (64 MB each)
   • Per shard: %d ÷ %d = %d chunks/shard
 
-Selected: %d shards
-Expected S3 capacity: ~%d PUT/s (3,500 per prefix × %d)`,
+Selected: %d shards (S3 prefixes; S3 raises a prefix's request rate only as it
+scales it, so a new prefix starts well below its eventual limit)`,
 		fileCount,
 		compressedGB,
 		workloadClass,
@@ -394,8 +395,6 @@ Expected S3 capacity: ~%d PUT/s (3,500 per prefix × %d)`,
 		estimatedChunks,
 		finalShards,
 		chunksPerShard,
-		finalShards,
-		s3Capacity,
 		finalShards,
 	)
 

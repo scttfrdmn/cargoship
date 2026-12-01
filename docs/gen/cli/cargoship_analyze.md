@@ -44,7 +44,7 @@ cargoship analyze <s3://bucket[/prefix]> [flags]
       --region string         AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
       --sample-size int       Sample size for quick estimates (when --sampling enabled) (default 10000)
       --sampling              Use sampling mode for quick estimates on large buckets
-      --show-savings          Show savings comparison with CargoShip re-gration (default true)
+      --show-savings          Show the estimated savings from migrating to CargoShip (default true)
 ```
 
 ### Options inherited from parent commands

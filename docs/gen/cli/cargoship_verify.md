@@ -28,19 +28,19 @@ For a version written by sync, verify validates each version of the chain, and
 
 Examples:
   # Check the manifest (fast: reads no stored data)
-  cargoship verify s3://my-bucket/cargoship/uploads/20231208-123456-abcd1234
+  cargoship verify s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4
 
   # Re-read and re-hash the stored data
-  cargoship verify s3://my-bucket/cargoship/uploads/20231208-123456-abcd1234 --deep
+  cargoship verify s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4 --deep
 
   # The same upload, addressed with flags
-  cargoship verify --bucket my-bucket --prefix cargoship --upload-id 20231208-123456-abcd1234
+  cargoship verify --bucket my-bucket --prefix cargoship --upload-id 20261201-a1b2c3d4
 
   # Metadata and shard counts only
-  cargoship verify s3://my-bucket/cargoship/uploads/20231208-123456-abcd1234 --quick
+  cargoship verify s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4 --quick
 
   # Verbose output with detailed errors
-  cargoship verify s3://my-bucket/cargoship/uploads/20231208-123456-abcd1234 --verbose
+  cargoship verify s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4 --verbose
 
 Exit Codes:
   0 - All checks passed

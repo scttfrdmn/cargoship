@@ -14,7 +14,7 @@ Query the manifest to calculate real costs based on:
 
 Examples:
   # Show cost for specific upload
-  cargoship cost upload --bucket my-bucket --upload-id 20231208-123456-abcd1234
+  cargoship cost upload --bucket my-bucket --upload-id 20261201-a1b2c3d4
 
   # Show cost with compression ROI details
   cargoship cost upload --bucket my-bucket --upload-id xxx --show-savings

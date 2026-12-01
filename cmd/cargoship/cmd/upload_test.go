@@ -48,7 +48,7 @@ func TestNewUploadCmd_Structure(t *testing.T) {
 	// round-robin — and this test passed anyway, which is the point of the
 	// behavioral tests referenced below.
 	assert.Equal(t, pipeline.ShardStrategyRoundRobin, cmd.Flags().Lookup("shard-strategy").DefValue)
-	assert.Equal(t, "3", cmd.Flags().Lookup("compression-level").DefValue)
+	assert.Equal(t, "0", cmd.Flags().Lookup("compression-level").DefValue) // #1254: content-aware
 	assert.Equal(t, "false", cmd.Flags().Lookup("quiet").DefValue)
 }
 
@@ -152,7 +152,7 @@ func TestUploadCmd_HelpText(t *testing.T) {
 
 	// Verify long description includes key features
 	keyPhrases := []string{
-		"CargoHold",
+		"shards",
 		"shard",
 		"compression",
 		"parallel",
@@ -271,7 +271,7 @@ func TestUploadCmd_CompressionLevelRange(t *testing.T) {
 	// Verify default is within recommended range
 	cmd := NewUploadCmd()
 	defaultLevel := cmd.Flags().Lookup("compression-level").DefValue
-	assert.Equal(t, "3", defaultLevel, "Default compression level should be 3")
+	assert.Equal(t, "0", defaultLevel, "Default compression level should be 0, content-aware (#1254)")
 
 	// Verify help text mentions zstd range
 	assert.Contains(t, cmd.Flags().Lookup("compression-level").Usage, "1-22",

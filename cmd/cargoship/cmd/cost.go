@@ -116,7 +116,7 @@ Query the manifest to calculate real costs based on:
 
 Examples:
   # Show cost for specific upload
-  cargoship cost upload --bucket my-bucket --upload-id 20231208-123456-abcd1234
+  cargoship cost upload --bucket my-bucket --upload-id 20261201-a1b2c3d4
 
   # Show cost with compression ROI details
   cargoship cost upload --bucket my-bucket --upload-id xxx --show-savings
@@ -231,7 +231,7 @@ Examples:
 		Short: "List all projects with cost records",
 		Long: `List all projects (manifest upload IDs) that have associated cost records.
 
-Projects are identified by their manifest upload IDs (e.g., 20251206-abc123).
+Projects are identified by their manifest upload IDs (e.g., 20261201-a1b2c3d4).
 Each upload to S3 creates a unique project that can be tracked separately.
 
 Examples:
@@ -261,13 +261,13 @@ Displays:
 
 Examples:
   # Show costs for specific project
-  cargoship cost project 20251206-abc123
+  cargoship cost project 20261201-a1b2c3d4
 
   # Show project costs for specific period
-  cargoship cost project 20251206-abc123 --period month
+  cargoship cost project 20261201-a1b2c3d4 --period month
 
   # Project costs as JSON
-  cargoship cost project 20251206-abc123 --json
+  cargoship cost project 20261201-a1b2c3d4 --json
 `,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -299,7 +299,7 @@ Examples:
   cargoship cost forecast
 
   # Generate forecast for specific project
-  cargoship cost forecast 20251206-abc123
+  cargoship cost forecast 20261201-a1b2c3d4
 
   # Forecast with specific model
   cargoship cost forecast --model linear
@@ -340,7 +340,7 @@ Examples:
   cargoship cost burnrate
 
   # Analyze burn rate for specific project
-  cargoship cost burnrate 20251206-abc123
+  cargoship cost burnrate 20261201-a1b2c3d4
 
   # Analyze last 60 days
   cargoship cost burnrate --days 60
@@ -382,7 +382,7 @@ Examples:
   cargoship cost exhaustion --budget 1000
 
   # Predict for specific project
-  cargoship cost exhaustion 20251206-abc123 --budget 500
+  cargoship cost exhaustion 20261201-a1b2c3d4 --budget 500
 
   # Include current spending
   cargoship cost exhaustion --budget 1000 --spent 400

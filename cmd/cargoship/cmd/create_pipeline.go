@@ -261,9 +261,12 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 	archiverWorkers := workers
 	uploaderWorkers := workers
 
+	// #1254: --quiet silences these too; the warning still prints.
 	if !cmd.Flags().Changed("workers") {
 		// --workers flag NOT provided, use adaptive scaling
-		fmt.Println("🔍 Analyzing workload for optimal worker configuration...")
+		if !quiet {
+			fmt.Println("🔍 Analyzing workload for optimal worker configuration...")
+		}
 
 		fileCount, totalSize, err := pipeline.EstimateWorkload(cmd.Context(), sourceDirs[0])
 		if err != nil {
@@ -275,13 +278,15 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 			archiverWorkers = optimal.Archiver
 			uploaderWorkers = optimal.Uploader
 
-			fmt.Printf("📊 Workload: %s files, %s total\n",
-				humanize.Comma(fileCount),
-				humanize.Bytes(uint64(totalSize)))
-			fmt.Printf("⚙️  Optimal workers: Scanner=%d, Archiver=%d, Uploader=%d\n",
-				scannerWorkers, archiverWorkers, uploaderWorkers)
+			if !quiet {
+				fmt.Printf("📊 Workload: %s files, %s total\n",
+					humanize.Comma(fileCount),
+					humanize.Bytes(uint64(totalSize)))
+				fmt.Printf("⚙️  Optimal workers: Scanner=%d, Archiver=%d, Uploader=%d\n",
+					scannerWorkers, archiverWorkers, uploaderWorkers)
+			}
 		}
-	} else {
+	} else if !quiet {
 		// --workers flag WAS provided, respect user's choice
 		fmt.Printf("⚙️  Using explicit worker configuration: %d\n", workers)
 	}
@@ -306,6 +311,7 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 
 	// Progress tracking
 	pipelineConfig.EnableProgress = !quiet && progressFormat == "tui"
+	pipelineConfig.Quiet = quiet                    // #1254
 	pipelineConfig.ProgressInterval = 100 * 1000000 // 100ms in nanoseconds
 
 	// Chunking

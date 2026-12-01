@@ -6,7 +6,7 @@ Restore specific files from a CargoShip archive using hash, path, commit, or DVC
 
 Restore targeted files from a CargoShip archive without downloading the whole dataset.
 
-Restoration modes (pick one or combine --file with others):
+Restoration modes (pick exactly one; --file can repeat):
   --hash        : Restore a single file by its MD5 content hash
   --file        : Restore one or more files by path: the recorded path, a
                   unique path suffix, or a unique file name
@@ -15,7 +15,9 @@ Restoration modes (pick one or combine --file with others):
   --all         : Restore every file in the upload (disaster recovery)
 
 Glacier/Deep Archive support:
-  --tier        : Retrieval tier: expedited (1-5 min), standard (3-5 h), bulk (5-12 h)
+  --tier        : Retrieval tier. GLACIER: expedited (1-5 min), standard (3-5 h),
+                  bulk (5-12 h). Deep Archive: standard (within 12 h), bulk
+                  (within 48 h); it has no expedited tier.
   --wait        : Block until Glacier restoration completes before downloading
   --dry-run     : Show what would be restored (size, cost) without downloading
 
@@ -28,27 +30,27 @@ Budget controls:
 
 Examples:
   # Restore a file by its MD5 hash
-  cargoship restore s3://my-bucket/uploads/20240101-abc123 ./out \
+  cargoship restore s3://my-bucket/uploads/20261201-a1b2c3d4 ./out \
     --hash d8e8fca2dc0f896fd7cb4cb0031ba249
 
   # Restore specific files by path
-  cargoship restore s3://my-bucket/uploads/20240101-abc123 ./out \
+  cargoship restore s3://my-bucket/uploads/20261201-a1b2c3d4 ./out \
     --file data/train.csv --file models/model.pkl
 
   # Restore all files from a DVC pipeline stage
-  cargoship restore s3://my-bucket/uploads/20240101-abc123 ./out \
+  cargoship restore s3://my-bucket/uploads/20261201-a1b2c3d4 ./out \
     --dvc-stage preprocess
 
   # Restore an ENTIRE upload — disaster recovery. Needs only read access + the
   # decryption key, not the box (or writer id) that produced it.
-  cargoship restore s3://my-bucket/prefix/writers/lab-nas-1/uploads/20240101-abc123 ./out --all
+  cargoship restore s3://my-bucket/prefix/writers/lab-nas-1/uploads/20261201-a1b2c3d4 ./out --all
 
   # Restore from Glacier with standard retrieval tier, wait for completion
-  cargoship restore s3://my-bucket/uploads/20240101-abc123 ./out \
+  cargoship restore s3://my-bucket/uploads/20261201-a1b2c3d4 ./out \
     --dvc-stage train --tier standard --wait
 
   # Dry-run: show estimated cost without restoring
-  cargoship restore s3://my-bucket/uploads/20240101-abc123 ./out \
+  cargoship restore s3://my-bucket/uploads/20261201-a1b2c3d4 ./out \
     --dvc-stage train --dry-run
 
 
@@ -77,7 +79,7 @@ cargoship restore S3_URL OUTPUT_DIR [flags]
   -r, --region string            AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
       --restore-days int32       Days to keep Glacier restored copy available (default 7)
       --skip-existing            Keep files that already exist at the destination and restore the rest
-      --tier string              Glacier retrieval tier: expedited (not for DEEP_ARCHIVE), standard (default), bulk
+      --tier string              Glacier retrieval tier: expedited (1-5 min; not for DEEP_ARCHIVE), standard (default; 3-5 h, Deep Archive within 12 h), bulk (5-12 h, Deep Archive within 48 h)
       --version int              With --dataset-id: the version ordinal to restore (default: latest)
       --wait                     Block until Glacier restoration completes before downloading
 ```

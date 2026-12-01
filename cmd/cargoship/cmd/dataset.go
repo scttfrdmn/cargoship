@@ -519,13 +519,17 @@ func inMemoryFetch(all []*manifest.Manifest) manifest.ChainFetcher {
 }
 
 type datasetSummary struct {
-	DatasetID    string    `json:"dataset_id"`
-	Versions     int       `json:"versions"`
-	HeadUploadID string    `json:"head_upload_id"`
-	HeadOrdinal  int       `json:"head_version"`
-	Files        int64     `json:"files"`
-	Bytes        int64     `json:"bytes"`
-	Updated      time.Time `json:"updated"`
+	DatasetID    string `json:"dataset_id"`
+	Versions     int    `json:"versions"`
+	HeadUploadID string `json:"head_upload_id"`
+	HeadOrdinal  int    `json:"head_version"`
+	// Files and Bytes are the dataset's current contents: the head version
+	// with its chain merged in (#1254), not the head's own delta.
+	Files   int64     `json:"files"`
+	Bytes   int64     `json:"bytes"`
+	Updated time.Time `json:"updated"`
+
+	head *manifest.Manifest
 }
 
 func newDatasetListCmd() *cobra.Command {
@@ -534,7 +538,11 @@ func newDatasetListCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "list S3_URL",
 		Short: "List datasets under an S3 prefix",
-		Args:  cobra.ExactArgs(1),
+		Long: `List the datasets under an S3 prefix, newest first.
+
+FILES and SIZE are each dataset's current contents, every version merged, not
+the newest version's changes ('dataset versions' lists those).`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
 			bucket, prefix, err := parseS3URL(args[0])
@@ -568,11 +576,17 @@ func newDatasetListCmd() *cobra.Command {
 				if m.VersionOrdinal > s.HeadOrdinal ||
 					(m.VersionOrdinal == s.HeadOrdinal && m.CreatedAt.After(s.Updated)) {
 					s.HeadUploadID, s.HeadOrdinal = m.UploadID, m.VersionOrdinal
-					s.Files, s.Bytes, s.Updated = m.TotalFiles, m.TotalBytes, m.CreatedAt
+					s.Files, s.Bytes, s.Updated, s.head = m.TotalFiles, m.TotalBytes, m.CreatedAt, m
 				}
 			}
 			summaries := make([]*datasetSummary, 0, len(byDataset))
 			for _, s := range byDataset {
+				// #1254: an incremental head records only its changes, so a 3-file
+				// v1 plus a 1-file v2 listed as 1 file. Count the merged dataset;
+				// a chain that can't be resolved keeps the head's own counts.
+				if eff, err := manifest.ResolveEffective(ctx, s.head, fetch); err == nil {
+					s.Files, s.Bytes = eff.TotalFiles, eff.TotalBytes
+				}
 				summaries = append(summaries, s)
 			}
 			sort.Slice(summaries, func(i, j int) bool { return summaries[i].Updated.After(summaries[j].Updated) })

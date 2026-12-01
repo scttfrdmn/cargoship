@@ -117,8 +117,10 @@ v1     20260721-a1b2c3d4            full              4       37 B  1 day ago
 
 The dataset ID is the upload ID of its first version. A plain upload is a dataset
 with one version, so `dataset list` is also the way to find an upload whose ID you
-didn't note. Each version's `FILES` and `SIZE` count what that version uploaded,
-not the whole dataset.
+didn't note. In `dataset versions`, each version's `FILES` and `SIZE` count what
+that version uploaded, not the whole dataset. In `dataset list` they are the
+whole dataset, every version merged (since v0.47.0; they used to be the newest
+version's own counts).
 
 To restore a version, see
 [Restoring a dataset version](/guides/restoring#restoring-a-dataset-version). To

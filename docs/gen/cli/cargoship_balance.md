@@ -15,19 +15,19 @@ shard size (configurable with --threshold).
 
 Examples:
   # Analyze shard balance only (read-only)
-  cargoship balance s3://my-bucket/data/uploads/20240101-abc123
+  cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4
 
   # Show what would be rebalanced without executing
-  cargoship balance s3://my-bucket/data/uploads/20240101-abc123 --dry-run
+  cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4 --dry-run
 
   # Execute rebalancing (redistributes files across shards)
-  cargoship balance s3://my-bucket/data/uploads/20240101-abc123 --execute
+  cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4 --execute
 
   # Check with custom threshold (3x instead of 2x)
-  cargoship balance s3://my-bucket/data/uploads/20240101-abc123 --threshold 3.0
+  cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4 --threshold 3.0
 
   # Output as JSON
-  cargoship balance s3://my-bucket/data/uploads/20240101-abc123 --format json
+  cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4 --format json
 
 ```
 cargoship balance <s3://bucket/prefix/uploads/upload-id> [flags]

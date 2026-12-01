@@ -348,6 +348,7 @@ func (m *Migrator) pipelineConfig(req *MigrateRequest, dest *S3Location, sourceP
 
 	// Progress tracking
 	cfg.EnableProgress = !req.Quiet
+	cfg.Quiet = req.Quiet // #1254
 	cfg.ProgressInterval = 100 * time.Millisecond
 	return cfg
 }

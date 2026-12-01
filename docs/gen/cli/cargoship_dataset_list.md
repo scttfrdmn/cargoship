@@ -2,6 +2,13 @@
 
 List datasets under an S3 prefix
 
+### Synopsis
+
+List the datasets under an S3 prefix, newest first.
+
+FILES and SIZE are each dataset's current contents, every version merged, not
+the newest version's changes ('dataset versions' lists those).
+
 ```
 cargoship dataset list S3_URL [flags]
 ```

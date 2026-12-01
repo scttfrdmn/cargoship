@@ -42,7 +42,7 @@ re-archiving. An abridged run:
 🎯 CARGOSHIP SAVINGS POTENTIAL
 ═══════════════════════════════════════════════════════════
 
-📦 After CargoShip Re-gration (Estimated):
+📦 After migrating to CargoShip (estimated):
 ├─ Chunks:                18,300 (from 1,284,905 objects)
 ├─ Total Size:            4.7 TB (same)
 └─ Projected Monthly Cost: $110.84
