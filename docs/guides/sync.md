@@ -252,6 +252,5 @@ MD5 with the previous manifest's, which catches an edit that kept both.
 
 - [Uploading data](/guides/uploading) — one-shot uploads and the `--incremental` flag.
 - [Resuming interrupted uploads](/guides/resuming) — for `upload`; a failed sync just runs again.
-
 - [Concepts: upload & manifest](/intro/concepts#manifest) — what a sync produces.
 - Reference: [Uploading & sync commands](/reference/commands/upload).

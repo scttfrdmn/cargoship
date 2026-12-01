@@ -175,7 +175,6 @@ stored bytes.
 - **Run plain `verify` before a Glacier restore** so you don't pay to thaw data
   whose manifest is broken. It reads no data, so it works while the chunks are
   still archived; `--deep` doesn't.
-
 - **Schedule a periodic `--quick` sweep** across critical uploads and alert on a
   non-zero exit. It catches a damaged or missing manifest cheaply, but reads no
   data.

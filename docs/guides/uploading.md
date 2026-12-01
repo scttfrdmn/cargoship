@@ -161,7 +161,6 @@ terminal to ask, a re-run starts a new upload instead. See
 - **Let the region resolve itself**: CargoShip uses `--region`, then `AWS_REGION`
   or your profile, then the bucket's own region.
 - **Pass `--resume` in scripts** so a re-run after an interruption resumes.
-
 - **Leave shard count on auto** unless benchmarking — it's tuned to your workload.
 - **Turn on `--enable-dedup`** only when you expect duplicate files; it costs a hash pass.
 - **Keep per-file checksums on** (the default) so `verify --deep` and restore can
