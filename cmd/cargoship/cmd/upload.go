@@ -644,7 +644,14 @@ Examples:
 			// Issue #168: Show the cost warning and ask for confirmation. #1014: every
 			// upload path now stores data in the class --auto-tier selects, with either
 			// strategy, so the prompt covers --auto-tier itself, not only tier-aware.
-			if autoTierMayArchive(tierSelector) && !skipConfirmation && !quiet {
+			// #1242: only --yes, or a --tier-max that keeps data out of the archive
+			// classes, skips it. --quiet, an output preference, used to skip it too.
+			if autoTierMayArchive(tierSelector) && !skipConfirmation {
+				if !isInteractive(cmd.InOrStdin()) {
+					return fmt.Errorf("%w: --auto-tier can store GLACIER and DEEP_ARCHIVE objects, and there is no terminal "+
+						"to confirm that on: pass --yes to accept, or --tier-max STANDARD_IA to keep data out of the archive classes",
+						ErrUsage)
+				}
 				if err := confirmAutoTier(cmd.InOrStdin(), cmd.OutOrStdout(), tierSelector, tierStrategy); err != nil {
 					return err
 				}
@@ -1013,7 +1020,7 @@ Examples:
 	cmd.Flags().Bool("tag-chunks", false, tagChunksFlagHelp) // #1077: opt-in
 
 	// Issue #32: Automatic storage tier selection based on file access time
-	cmd.Flags().Bool("auto-tier", false, "Store each chunk (each file, in direct mode) in a class chosen from its files' last access: STANDARD, STANDARD_IA, GLACIER or DEEP_ARCHIVE. Asks for confirmation unless --yes or --tier-max STANDARD_IA")
+	cmd.Flags().Bool("auto-tier", false, "Store each chunk (each file, in direct mode) in a class chosen from its files' last access: STANDARD, STANDARD_IA, GLACIER or DEEP_ARCHIVE. Asks for confirmation unless --yes or --tier-max STANDARD_IA; with neither and no terminal to ask on, it refuses (exit 2)")
 	cmd.Flags().Int("tier-hot-days", 30, "Days since access to consider 'hot' (STANDARD)")
 	cmd.Flags().Int("tier-cold-days", 90, "Days since access to consider 'cold' (GLACIER)")
 	cmd.Flags().Int("tier-archive-days", 180, "Days since access to consider 'archive' (DEEP_ARCHIVE)")
@@ -1457,6 +1464,17 @@ func autoTierMayArchive(sel *pipeline.StorageTierSelector) bool {
 		return false
 	}
 	return true
+}
+
+// isInteractive reports whether in can answer a prompt: a terminal, or a reader
+// a caller set with cmd.SetIn (a test's scripted answer). A file that isn't a
+// terminal (a pipe, /dev/null, a cron job's stdin) can't (#1242).
+func isInteractive(in io.Reader) bool {
+	f, ok := in.(*os.File)
+	if !ok {
+		return true
+	}
+	return term.IsTerminal(int(f.Fd()))
 }
 
 // confirmAutoTier prints what --auto-tier will do and reads a y/N answer from in
