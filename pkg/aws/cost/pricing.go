@@ -554,18 +554,6 @@ type FileStatistics struct {
 	EstimatedChunks   int     `json:"estimated_chunks"`
 }
 
-// Minimum object size requirements per storage tier (in bytes)
-// Issue #169: Minimum object size penalties
-const (
-	MinObjectSizeStandardIA  = 128 * 1024 // 128 KB
-	MinObjectSizeGlacier     = 40 * 1024  // 40 KB
-	MinObjectSizeDeepArchive = 40 * 1024  // 40 KB
-)
-
-// INTELLIGENT_TIERING monitoring fee (per 1000 objects per month)
-// Issue #169: INTELLIGENT_TIERING monitoring costs
-const IntelligentTieringMonitoringFee = 0.0025
-
 // EstimateWithComparison calculates naive vs chunking cost comparison
 // Issue #169: Show chunking benefits in cost estimates
 func (pm *PricingManager) EstimateWithComparison(
@@ -669,19 +657,17 @@ func (pm *PricingManager) estimateNaiveUploadCost(
 	estimate.RequestCost = (float64(fileCount) / 1000) * requestPrice
 	estimate.Breakdown.RequestBreakdown["PUT"] = estimate.RequestCost
 
-	// Calculate INTELLIGENT_TIERING monitoring fee if applicable
-	if storageClass == config.StorageClassIntelligentTiering {
-		monitoringCost := (float64(fileCount) / 1000) * IntelligentTieringMonitoringFee
-		estimate.Breakdown.ServiceBreakdown["monitoring"] = monitoringCost
-		estimate.TotalCost += monitoringCost
-	}
+	// INTELLIGENT_TIERING monitoring fee, for objects of at least 128 KB (#1276).
+	monitoringCost := pricingfallback.MonitoringCost(storageClass, fileCount, avgFileSizeKB)
+	estimate.Breakdown.ServiceBreakdown["monitoring"] = monitoringCost
 
 	// Data transfer (uploads are free)
 	estimate.DataTransferCost = 0
 	estimate.Breakdown.TransferBreakdown["upload"] = 0
 
-	// Calculate total
-	estimate.TotalCost = estimate.StorageCost + estimate.RequestCost + estimate.DataTransferCost
+	// The total includes the monitoring fee: it was added, then overwritten by
+	// this sum, so the breakdown and the total disagreed (#1276).
+	estimate.TotalCost = estimate.StorageCost + estimate.RequestCost + estimate.DataTransferCost + monitoringCost
 
 	return estimate, nil
 }
@@ -725,52 +711,29 @@ func (pm *PricingManager) estimateChunkedUploadCost(
 	estimate.RequestCost = (float64(chunkCount) / 1000) * requestPrice
 	estimate.Breakdown.RequestBreakdown["PUT"] = estimate.RequestCost
 
-	// Calculate INTELLIGENT_TIERING monitoring fee if applicable (for chunks, not files)
-	if storageClass == config.StorageClassIntelligentTiering {
-		monitoringCost := (float64(chunkCount) / 1000) * IntelligentTieringMonitoringFee
-		estimate.Breakdown.ServiceBreakdown["monitoring"] = monitoringCost
-		estimate.TotalCost += monitoringCost
-	} else {
-		estimate.Breakdown.ServiceBreakdown["monitoring"] = 0
+	// INTELLIGENT_TIERING monitoring fee, per chunk rather than per file, for
+	// chunks of at least 128 KB (#1276).
+	avgChunkKB := 0.0
+	if chunkCount > 0 {
+		avgChunkKB = totalSizeGB * 1024 * 1024 / float64(chunkCount)
 	}
+	monitoringCost := pricingfallback.MonitoringCost(storageClass, chunkCount, avgChunkKB)
+	estimate.Breakdown.ServiceBreakdown["monitoring"] = monitoringCost
 
 	// Data transfer (uploads are free)
 	estimate.DataTransferCost = 0
 	estimate.Breakdown.TransferBreakdown["upload"] = 0
 
-	// Calculate total
-	estimate.TotalCost = estimate.StorageCost + estimate.RequestCost + estimate.DataTransferCost
+	// The total includes the monitoring fee (#1276).
+	estimate.TotalCost = estimate.StorageCost + estimate.RequestCost + estimate.DataTransferCost + monitoringCost
 
 	return estimate, nil
 }
 
-// calculateChargedSize calculates actual charged size considering minimum object size
+// calculateChargedSize calculates actual charged size considering the class's
+// minimum billable object size, from the canonical table (#1276).
 func (pm *PricingManager) calculateChargedSize(fileCount int, totalSizeGB float64, storageClass config.StorageClass, avgFileSizeKB float64) float64 {
-	// Get minimum object size for storage tier
-	var minSizeBytes int64
-	switch storageClass {
-	case config.StorageClassStandardIA:
-		minSizeBytes = MinObjectSizeStandardIA
-	case config.StorageClassGlacier:
-		minSizeBytes = MinObjectSizeGlacier
-	case config.StorageClassDeepArchive:
-		minSizeBytes = MinObjectSizeDeepArchive
-	default:
-		// STANDARD, ONEZONE_IA, and INTELLIGENT_TIERING have no minimum
-		return totalSizeGB
-	}
-
-	minSizeKB := float64(minSizeBytes) / 1024
-
-	// If average file size is smaller than minimum, calculate penalty
-	if avgFileSizeKB < minSizeKB {
-		// Each file is charged for minimum size
-		chargedSizeKB := float64(fileCount) * minSizeKB
-		return chargedSizeKB / (1024 * 1024) // Convert to GB
-	}
-
-	// No penalty if files are larger than minimum
-	return totalSizeGB
+	return pricingfallback.ChargedSizeGB(storageClass, fileCount, totalSizeGB, avgFileSizeKB)
 }
 
 // generateRecommendations generates cost optimization recommendations

@@ -48,8 +48,13 @@ func TestRequestPrice(t *testing.T) {
 		{"PUT", config.StorageClassDeepArchive}:        0.05,
 		{"COPY", config.StorageClassGlacier}:           0.03, // COPY/POST/LIST share the PUT tier
 		{"LIST", config.StorageClassDeepArchive}:       0.05,
-		{"GET", config.StorageClassStandard}:           0.0004, // GET/SELECT/DELETE don't vary by class
+		{"GET", config.StorageClassStandard}:           0.0004,
+		{"GET", config.StorageClassIntelligentTiering}: 0.0004,
+		{"GET", config.StorageClassStandardIA}:         0.001, // #1276: was the Standard rate
+		{"GET", config.StorageClassOneZoneIA}:          0.001, // #1276
+		{"GET", config.StorageClassGlacierIR}:          0.01,  // #1276: reads are what GIR bills for
 		{"GET", config.StorageClassGlacier}:            0.0004,
+		{"SELECT", config.StorageClassGlacierIR}:       0.01, // SELECT shares the GET tier
 		{"SELECT", config.StorageClassDeepArchive}:     0.0004,
 		{"DELETE", config.StorageClassStandard}:        0.0,
 		{"DELETE", config.StorageClassGlacier}:         0.0,
@@ -113,5 +118,58 @@ func TestParseStorageClass(t *testing.T) {
 	}
 	if len(Classes()) != 7 {
 		t.Errorf("Classes() = %v, want the 7 modelled classes", Classes())
+	}
+}
+
+// TestPerClassBillingRules pins #1276: GET prices, minimum billable object
+// sizes, and the INTELLIGENT_TIERING monitoring fee, for every class.
+func TestPerClassBillingRules(t *testing.T) {
+	cases := []struct {
+		class   config.StorageClass
+		get     float64 // USD per 1,000
+		minSize int64   // bytes
+	}{
+		{config.StorageClassStandard, 0.0004, 0},
+		{config.StorageClassIntelligentTiering, 0.0004, 0},
+		{config.StorageClassStandardIA, 0.001, 128 * 1024},
+		{config.StorageClassOneZoneIA, 0.001, 128 * 1024},
+		{config.StorageClassGlacierIR, 0.01, 128 * 1024},
+		{config.StorageClassGlacier, 0.0004, 40 * 1024},
+		{config.StorageClassDeepArchive, 0.0004, 40 * 1024},
+	}
+	if len(cases) != len(allClasses()) {
+		t.Fatalf("cases cover %d classes, the table models %d", len(cases), len(allClasses()))
+	}
+	const files = 1000
+	gb := func(kb float64) float64 { return files * kb / (1024 * 1024) }
+	for _, tc := range cases {
+		t.Run(string(tc.class), func(t *testing.T) {
+			if got := GetRequestPrice(tc.class); got != tc.get {
+				t.Errorf("GetRequestPrice = %v, want %v", got, tc.get)
+			}
+			if got := MinBillableObjectBytes(tc.class); got != tc.minSize {
+				t.Errorf("MinBillableObjectBytes = %d, want %d", got, tc.minSize)
+			}
+			wantSmall := gb(10)
+			if tc.minSize > 0 {
+				wantSmall = gb(float64(tc.minSize) / 1024)
+			}
+			if got := ChargedSizeGB(tc.class, files, gb(10), 10); got != wantSmall {
+				t.Errorf("ChargedSizeGB(10 KB objects) = %v, want %v", got, wantSmall)
+			}
+			if got := ChargedSizeGB(tc.class, files, gb(256), 256); got != gb(256) {
+				t.Errorf("ChargedSizeGB(256 KB objects) = %v, want %v", got, gb(256))
+			}
+			wantFee := 0.0
+			if tc.class == config.StorageClassIntelligentTiering {
+				wantFee = 0.0025
+			}
+			if got := MonitoringCost(tc.class, files, 128); got != wantFee {
+				t.Errorf("MonitoringCost(1,000 objects of 128 KB) = %v, want %v", got, wantFee)
+			}
+			if got := MonitoringCost(tc.class, files, 127.9); got != 0 {
+				t.Errorf("MonitoringCost(objects under 128 KB) = %v, want 0", got)
+			}
+		})
 	}
 }
