@@ -1,0 +1,117 @@
+package cmd
+
+import (
+	"context"
+	"errors"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+)
+
+// fakeLister answers ListObjectsV2 from a key->size map, a page of pageSize
+// keys at a time, and records each request's prefix.
+type fakeLister struct {
+	objects  map[string]int64
+	pageSize int
+	prefixes []string
+	err      error
+}
+
+func (f *fakeLister) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	prefix := aws.ToString(in.Prefix)
+	f.prefixes = append(f.prefixes, prefix)
+	var keys []string
+	for k := range f.objects {
+		if strings.HasPrefix(k, prefix) && k > aws.ToString(in.ContinuationToken) {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	limit := f.pageSize
+	if in.MaxKeys != nil && int(*in.MaxKeys) < limit {
+		limit = int(*in.MaxKeys)
+	}
+	out := &s3.ListObjectsV2Output{}
+	for i, k := range keys {
+		if i == limit {
+			out.IsTruncated = aws.Bool(true)
+			out.NextContinuationToken = aws.String(keys[i-1])
+			break
+		}
+		out.Contents = append(out.Contents, types.Object{Key: aws.String(k), Size: aws.Int64(f.objects[k])})
+	}
+	return out, nil
+}
+
+// TestExistingObjects pins #1310: delete counted, listed and reported as
+// deleted every name an upload's objects may have, so a direct upload holding
+// 2 objects was "9 S3 objects" and its delete freed "0 B". It now finds which
+// exist: one LIST of the upload's own keys, paged, and a LIST for any key
+// outside it.
+func TestExistingObjects(t *testing.T) {
+	f := &fakeLister{pageSize: 2, objects: map[string]int64{
+		"p/uploads/u1/files/a":          10,
+		"p/uploads/u1/files/b":          20,
+		"p/uploads/u1/files/c":          30,
+		"p/uploads/u1/manifest.json.gz": 5,
+		"p/uploads/u2/files/x":          7, // another upload's object a compacted manifest names
+		"p/legacy-direct-file":          3, // a key outside every upload
+		"p/legacy-direct-file.bak":      1,
+		"p/uploads/u3/files/z":          99, // not asked for
+	}}
+	keys := append(manifest.ManifestObjectKeys("p", "u1"),
+		"p/uploads/u1/files/a", "p/uploads/u1/files/b", "p/uploads/u1/files/c", "p/uploads/u1/files/gone",
+		"p//uploads/u1/files/a", "p/uploads/u2/files/x", "p/legacy-direct-file", "p/legacy-missing")
+	got, err := existingObjects(context.Background(), f, "b", "p", keys)
+	require.NoError(t, err)
+	assert.Equal(t, existingSet{
+		"p/uploads/u1/files/a": 10, "p/uploads/u1/files/b": 20, "p/uploads/u1/files/c": 30,
+		"p/uploads/u1/manifest.json.gz": 5, "p/uploads/u2/files/x": 7, "p/legacy-direct-file": 3,
+	}, got)
+	assert.Equal(t, []string{"p/uploads/u1/manifest.json.gz"}, got.only(manifest.ManifestObjectKeys("p", "u1")))
+	assert.EqualValues(t, 65, got.total([]string{"p/uploads/u1/files/a", "p/uploads/u1/files/b",
+		"p/uploads/u1/files/c", "p/uploads/u1/manifest.json.gz", "p/none"}))
+	assert.Contains(t, f.prefixes, "p/uploads/u1/", "an upload's keys are found by listing the upload")
+	assert.Contains(t, f.prefixes, "p//uploads/u1/", "and its legacy location")
+	assert.NotContains(t, f.prefixes, "p/uploads/u1/files/a", "not by a request per key")
+
+	f.err = errors.New("AccessDenied")
+	_, err = existingObjects(context.Background(), f, "b", "p", keys)
+	assert.ErrorContains(t, err, "AccessDenied")
+}
+
+// TestMissingDataObjects: a data object is gone when it is at none of its keys
+// (#1310); a chunk found at its pre-#1012 key is present.
+func TestMissingDataObjects(t *testing.T) {
+	chunked := &manifest.Manifest{Prefix: "p", Bucket: "b", Chunks: []manifest.ChunkEntry{
+		{ID: 0, S3Key: "uploads/u/shard-0/chunk-0.tar.zst"},
+		{ID: 1, S3Key: "uploads/u/shard-0/chunk-1.tar.zst"},
+		{ID: 2, S3Key: "uploads/u/shard-1/chunk-2.tar.zst"},
+	}}
+	present := existingSet{"p/uploads/u/shard-0/chunk-0.tar.zst": 1, "p//uploads/u/shard-0/chunk-1.tar.zst": 1}
+	assert.Equal(t, 1, missingDataObjects(chunked, "p", present))
+
+	direct := &manifest.Manifest{Prefix: "p", Bucket: "b", Files: []manifest.FileEntry{
+		{Path: "a", S3Key: "p/uploads/u/files/a"}, {Path: "b", S3Key: "p/uploads/u/files/b"},
+		{Path: "c", S3Key: "p/uploads/u/files/a", IsDuplicate: true},
+	}}
+	assert.Equal(t, 1, missingDataObjects(direct, "p", existingSet{"p/uploads/u/files/a": 1}))
+	assert.Zero(t, missingDataObjects(direct, "p", existingSet{"p/uploads/u/files/a": 1, "p/uploads/u/files/b": 1}))
+}
+
+// TestFailedKeys names the keys S3 refused.
+func TestFailedKeys(t *testing.T) {
+	assert.Equal(t, []string{"k1", "k2"}, failedKeys([]types.Error{{Key: aws.String("k1")}, {Key: aws.String("k2")}}))
+	assert.Empty(t, failedKeys(nil))
+}

@@ -224,7 +224,7 @@ Examples:
 			if stats.Skipped > 0 {
 				fmt.Printf("   Kept (existing): %d files\n", stats.Skipped)
 			}
-			fmt.Printf("   Chunks downloaded: %d\n", stats.ChunksDownloaded)
+			fmt.Print(downloadedLine(m, stats.ChunksDownloaded)) // #1310
 			fmt.Printf("   Data size: %s\n", humanize.Bytes(uint64(stats.Bytes)))
 			fmt.Printf("   Duration: %s\n", duration.Round(time.Millisecond))
 			fmt.Printf("   Throughput: %.2f MB/s\n", throughput)

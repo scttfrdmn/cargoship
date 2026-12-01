@@ -524,3 +524,90 @@ func TestValidator_NonContiguousChunkIDs(t *testing.T) {
 	}
 	assert.True(t, found, "a file referencing a missing chunk must be flagged: %v", r.Errors)
 }
+
+// directUploadManifest is a direct upload's manifest as the pipeline writes it: one
+// object per file, no chunks, and the shard entries the uploader set up empty.
+func directUploadManifest() *Manifest {
+	m := createValidManifest()
+	m.TotalChunks, m.Chunks = 0, nil
+	m.ChecksumAlgorithm = "sha256"
+	m.Shards = []ShardEntry{{ID: 0}, {ID: 1}}
+	for i := range m.Files {
+		m.Files[i].ChunkID, m.Files[i].ShardID = 0, 0
+		m.Files[i].S3Key = "cargoship/uploads/test-upload-123/files/" + m.Files[i].Path
+		m.Files[i].Checksum = "abc123"
+	}
+	return m
+}
+
+// TestValidator_DirectUploadWarnings pins #1310: plain verify on a direct
+// upload warned "No chunk checksums present (integrity verification
+// unavailable)" and "Shard N has no chunks", though a direct upload has no
+// chunks to checksum and every file carries its own checksum. A chunked
+// manifest keeps both warnings.
+func TestValidator_DirectUploadWarnings(t *testing.T) {
+	messages := func(r *ValidationResult) []string {
+		var out []string
+		for _, w := range r.Warnings {
+			out = append(out, w.Message)
+		}
+		return out
+	}
+
+	t.Run("direct, every file checksummed", func(t *testing.T) {
+		m := directUploadManifest()
+		assert.True(t, m.IsDirectUpload())
+		for name, r := range map[string]*ValidationResult{"full": NewValidator(m).Validate(), "quick": NewValidator(m).ValidateQuick()} {
+			assert.True(t, r.Valid, "%s: %v", name, r.Errors)
+			assert.Empty(t, messages(r), name)
+		}
+	})
+
+	t.Run("direct, a file without a checksum", func(t *testing.T) {
+		m := directUploadManifest()
+		m.Files[1].Checksum = ""
+		r := NewValidator(m).Validate()
+		assert.True(t, r.Valid, "%v", r.Errors)
+		assert.Equal(t, []string{"1 of 3 files have no checksum, so verify --deep can't check their objects"}, messages(r))
+	})
+
+	t.Run("direct, no file checksums", func(t *testing.T) {
+		m := directUploadManifest()
+		for i := range m.Files {
+			m.Files[i].Checksum = ""
+		}
+		assert.Equal(t, []string{"No file checksums present (integrity verification unavailable)"}, messages(NewValidator(m).Validate()))
+	})
+
+	t.Run("chunked keeps its warnings", func(t *testing.T) {
+		m := createValidManifest()
+		assert.False(t, m.IsDirectUpload())
+		m.ShardCount = 3
+		m.Shards = append(m.Shards, ShardEntry{ID: 2})
+		assert.Equal(t, []string{
+			"Shard 2 has no chunks",
+			"No file checksums present (integrity verification unavailable)",
+			"No chunk checksums present (integrity verification unavailable)",
+		}, messages(NewValidator(m).Validate()))
+	})
+
+	t.Run("an empty upload is not direct", func(t *testing.T) {
+		m := createValidManifest()
+		m.TotalChunks, m.Chunks, m.Files, m.TotalFiles, m.TotalBytes = 0, nil, nil, 0, 0
+		assert.False(t, m.IsDirectUpload())
+	})
+}
+
+// TestManifest_DirectObjects: a direct upload stores one object per distinct
+// file key, each file as it is (#1310).
+func TestManifest_DirectObjects(t *testing.T) {
+	m := directUploadManifest()
+	m.Files = append(m.Files, FileEntry{Path: "dup.txt", Size: 1000, S3Key: m.Files[0].S3Key})
+	objects, bytes := m.DirectObjects()
+	assert.Equal(t, 3, objects)
+	assert.EqualValues(t, 3000, bytes)
+
+	objects, bytes = createValidManifest().DirectObjects()
+	assert.Zero(t, objects, "a chunked upload has no direct objects")
+	assert.Zero(t, bytes)
+}

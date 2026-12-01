@@ -210,7 +210,7 @@ Examples:
 			if stats.Failed > 0 {
 				fmt.Printf("   Files failed:      %d\n", stats.Failed)
 			}
-			fmt.Printf("   Chunks downloaded: %d\n", stats.ChunksDownloaded)
+			fmt.Print(downloadedLine(m, stats.ChunksDownloaded)) // #1310
 			if report.EstimatedCostUSD > 0 {
 				fmt.Printf("   Retrieval cost:    $%.4f USD\n", report.EstimatedCostUSD)
 			}

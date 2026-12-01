@@ -21,6 +21,8 @@ import (
 	pricingpkg "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	"github.com/scttfrdmn/cargoship/pkg/aws/s3"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
 var (
@@ -55,6 +57,14 @@ size, and the bill, is usually lower.
 GLACIER_IR, GLACIER or DEEP_ARCHIVE, in any case, with "-" for "_"
 (deep-archive). Any other class is a usage error.
 
+--show-comparison compares a naive upload (one object per file) with CargoShip,
+stored the way upload would store the tree with its defaults. upload stores a
+small tree direct, one object per file, so for one it reports no savings, and
+what packing it into chunks with --direct-upload=false would cost. With
+--format json, upload_mode is "direct" or "chunked"; for "direct",
+chunked_upload_cost is the direct upload's cost and packed_upload_cost the
+chunked one.
+
 Examples:
   cargoship estimate ./research-data
   cargoship estimate /data --storage-class glacier --format json
@@ -74,7 +84,7 @@ Examples:
 	cmd.Flags().IntVar(&estimateMaxPrefixes, "max-prefixes", 0, "Maximum prefixes for parallel upload analysis (0 = auto)")
 	cmd.Flags().BoolVar(&showUploadOptimization, "show-upload-optimization", true, "Show intelligent upload sizing recommendations")
 	cmd.Flags().Float64Var(&estimateBandwidth, "bandwidth", 0, "Network bandwidth in MB/s for optimization (0 = auto-detect)")
-	cmd.Flags().BoolVar(&showComparison, "show-comparison", false, "Show cost comparison: naive upload vs CargoShip chunking (Issue #169)")
+	cmd.Flags().BoolVar(&showComparison, "show-comparison", false, "Show cost comparison: naive upload vs CargoShip, as upload would store the tree (chunks, or one object per file for a small tree)")
 
 	return cmd
 }
@@ -127,14 +137,22 @@ func runEstimate(cmd *cobra.Command, args []string) error {
 	ctx := context.Background()
 
 	// Issue #169: Show comparison if requested
-	var comparison *costs.ComparisonEstimate
+	var comparison *comparisonResult
 	if showComparison {
 		// Calculate comparison
 		totalSizeGB := float64(archives[0].Size) / (1024 * 1024 * 1024)
-		comparison, err = calculator.EstimateWithComparison(ctx, fileCount, totalSizeGB, storageClass)
+		est, err := calculator.EstimateWithComparison(ctx, fileCount, totalSizeGB, storageClass)
 		if err != nil {
 			return fmt.Errorf("failed to calculate comparison: %w", err)
 		}
+		// #1310: upload stores a small tree direct, one object per file, so
+		// it saves nothing over a naive upload. Ask the pipeline's own
+		// choice, with upload's defaults, rather than assume chunks.
+		direct, err := pipeline.PlanDirectUpload(ctx, pipeline.DefaultUploadConfig(), sourcePath)
+		if err != nil {
+			return fmt.Errorf("failed to work out how upload would store %s: %w", sourcePath, err)
+		}
+		comparison = newComparisonResult(est, direct)
 	}
 
 	estimate, err := calculator.EstimateArchives(ctx, archives)
@@ -270,7 +288,42 @@ func generateUploadOptimization(archives []s3.Archive) *s3.UploadRecommendations
 	return adaptiveUploader.GetRecommendations(archive.Size, "application/octet-stream")
 }
 
-func outputJSON(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimization, uploadOpt *s3.UploadRecommendations, comparison *costs.ComparisonEstimate) error {
+// comparisonResult is --show-comparison's result: the calculator's naive vs
+// chunked comparison, repriced for how upload would store the tree (#1310).
+type comparisonResult struct {
+	*costs.ComparisonEstimate
+	// direct is set when upload would store the tree direct, one object per
+	// file. CargoShip's cost is then the naive cost, with no savings, and
+	// packed is what packing the files into chunks (--direct-upload=false)
+	// would cost instead.
+	direct bool
+	packed *costs.CostEstimate
+}
+
+// newComparisonResult reprices est for a tree upload stores direct: one
+// object per file is the naive layout, so it costs the naive price and saves
+// nothing. For a chunked tree est is unchanged.
+func newComparisonResult(est *costs.ComparisonEstimate, direct bool) *comparisonResult {
+	if !direct {
+		return &comparisonResult{ComparisonEstimate: est}
+	}
+	d := *est
+	d.ChunkedUploadCost = est.NaiveUploadCost
+	d.SavingsBreakdown = costs.SavingsBreakdown{}
+	d.FileStats.EstimatedChunks = 0
+	d.Recommendations = nil // they are chunking's benefits
+	return &comparisonResult{ComparisonEstimate: &d, direct: true, packed: est.ChunkedUploadCost}
+}
+
+// mode names how upload would store the tree, for --format json.
+func (r *comparisonResult) mode() string {
+	if r.direct {
+		return "direct"
+	}
+	return "chunked"
+}
+
+func outputJSON(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimization, uploadOpt *s3.UploadRecommendations, comparison *comparisonResult) error {
 	output := map[string]interface{}{
 		"cost_estimate": estimate,
 		// #995: every size and cost is for the uncompressed data.
@@ -287,7 +340,13 @@ func outputJSON(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimization
 
 	// Issue #169: Include comparison if available
 	if comparison != nil {
-		output["cost_comparison"] = comparison
+		output["cost_comparison"] = comparison.ComparisonEstimate
+		// #1310: for "direct", chunked_upload_cost is the direct upload's
+		// (the naive) cost, and packed_upload_cost what chunks would cost.
+		output["upload_mode"] = comparison.mode()
+		if comparison.packed != nil {
+			output["packed_upload_cost"] = comparison.packed
+		}
 	}
 
 	encoder := json.NewEncoder(os.Stdout)
@@ -295,7 +354,7 @@ func outputJSON(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimization
 	return encoder.Encode(output)
 }
 
-func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimization, uploadOpt *s3.UploadRecommendations, comparison *costs.ComparisonEstimate, sourcePath string) error {
+func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimization, uploadOpt *s3.UploadRecommendations, comparison *comparisonResult, sourcePath string) error {
 	// Header
 	headerStyle := lipgloss.NewStyle().
 		Bold(true).
@@ -425,7 +484,11 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 	// Issue #169: Show cost comparison if available
 	if comparison != nil {
 		fmt.Println("\n═══════════════════════════════════════════════════════════")
-		fmt.Println("💰 COST COMPARISON: Naive Upload vs CargoShip Chunking")
+		if comparison.direct {
+			fmt.Println("💰 COST COMPARISON: Naive Upload vs CargoShip")
+		} else {
+			fmt.Println("💰 COST COMPARISON: Naive Upload vs CargoShip Chunking")
+		}
 		fmt.Println("═══════════════════════════════════════════════════════════")
 
 		// File statistics
@@ -433,7 +496,12 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 		fmt.Printf("   Total Files:        %s\n", humanize.Comma(int64(comparison.FileStats.TotalFiles)))
 		fmt.Printf("   Total Size:         %.2f GB\n", comparison.FileStats.TotalSizeGB)
 		fmt.Printf("   Average File Size:  %.2f KB\n", comparison.FileStats.AverageFileSizeKB)
-		fmt.Printf("   Estimated Chunks:   %d\n", comparison.FileStats.EstimatedChunks)
+		if comparison.direct {
+			fmt.Printf("   Upload Mode:        %s\n", manifest.DirectStorageLabel)
+		} else {
+			fmt.Printf("   Upload Mode:        chunked (files packed into chunks)\n")
+			fmt.Printf("   Estimated Chunks:   %d\n", comparison.FileStats.EstimatedChunks)
+		}
 
 		// Naive upload costs
 		fmt.Println("\n📤 Naive Upload (Individual Files):")
@@ -441,12 +509,24 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 		fmt.Printf("   Request Cost:       $%.2f (one-time)\n", comparison.NaiveUploadCost.TotalUploadCost)
 		fmt.Printf("   Total Cost:         $%.2f/month\n", comparison.NaiveUploadCost.TotalMonthlyCost+comparison.NaiveUploadCost.TotalUploadCost)
 
-		// CargoShip chunked costs
-		fmt.Println("\n📦 CargoShip (Chunked Archives):")
+		// CargoShip costs, as upload would store the tree
+		if comparison.direct {
+			fmt.Println("\n📦 CargoShip (direct upload, one object per file):")
+		} else {
+			fmt.Println("\n📦 CargoShip (Chunked Archives):")
+		}
 		fmt.Printf("   Storage Cost:       $%.2f/month\n", comparison.ChunkedUploadCost.TotalMonthlyCost)
 		fmt.Printf("   Request Cost:       $%.2f (one-time)\n", comparison.ChunkedUploadCost.TotalUploadCost)
 		fmt.Printf("   Total Cost:         $%.2f/month\n", comparison.ChunkedUploadCost.TotalMonthlyCost+comparison.ChunkedUploadCost.TotalUploadCost)
-
+	}
+	if comparison != nil && comparison.direct {
+		// #1310: this promised the chunking savings for a tree upload stores
+		// one object per file, as a naive upload does.
+		fmt.Println("\n💵 No savings: upload stores this tree direct, one object per file, as a naive upload does;")
+		fmt.Println("   it does that by default for a small tree.")
+		fmt.Printf("   💡 upload --direct-upload=false packs the files into chunks instead: $%.2f/month storage, $%.2f one-time requests.\n",
+			comparison.packed.TotalMonthlyCost, comparison.packed.TotalUploadCost)
+	} else if comparison != nil {
 		// Savings breakdown
 		fmt.Println("\n💵 Savings Breakdown:")
 		if comparison.SavingsBreakdown.MinimumSizePenaltySaved > 0 {
@@ -484,7 +564,9 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 				fmt.Printf("   %s\n", rec)
 			}
 		}
+	}
 
+	if comparison != nil {
 		// Issue #169 Phase 3: Show TCO scenarios for archive tiers
 		if len(comparison.TCOScenarios) > 0 {
 			fmt.Println("\n═══════════════════════════════════════════════════════════")

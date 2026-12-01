@@ -55,9 +55,12 @@ Examples:
 JSON output (--json):
   stdout is one JSON object; the progress line goes to stderr. Fields:
   upload_id, bucket, prefix, created_at, completed_at (once complete),
-  total_files, total_bytes, compressed_bytes, chunks and shards (the whole
-  upload), pattern (with --pattern), and files: the listed files, each with
-  path, size, mod_time, chunk_id, shard_id and s3_key.
+  total_files, total_bytes, compressed_bytes, direct, stored_bytes, chunks
+  and shards (the whole upload), pattern (with --pattern), and files: the
+  listed files, each with path, size, mod_time, chunk_id, shard_id and s3_key.
+  direct is true for an upload that stores each file as its own object, not
+  compressed; its stored_bytes is the files' size, and a chunked upload's is
+  compressed_bytes.
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
@@ -113,12 +116,22 @@ JSON output (--json):
 			if !m.CompletedAt.IsZero() {
 				fmt.Printf("✅ Completed: %s\n", m.CompletedAt.Format(time.RFC3339))
 			}
-			fmt.Printf("📊 Stats: %d files, %d chunks, %d shards\n",
-				m.TotalFiles, m.TotalChunks, m.ShardCount)
-			fmt.Printf("💾 Size: %s uncompressed, %s compressed (%.1f%% ratio)\n",
-				humanize.Bytes(uint64(m.TotalBytes)),
-				humanize.Bytes(uint64(totalCompressedSize)),
-				m.CompressionRatio*100)
+			direct := m.IsDirectUpload()
+			if direct {
+				// #1310: one object per file, as it is; there is no
+				// compressed size, and no chunks or shards.
+				objects, stored := m.DirectObjects()
+				fmt.Printf("📊 Stats: %d files, %s\n", m.TotalFiles, manifest.DirectStorageLabel)
+				fmt.Printf("💾 Size: %s, stored in %s objects (%s)\n",
+					humanize.Bytes(uint64(m.TotalBytes)), humanize.Comma(int64(objects)), humanize.Bytes(uint64(stored)))
+			} else {
+				fmt.Printf("📊 Stats: %d files, %d chunks, %d shards\n",
+					m.TotalFiles, m.TotalChunks, m.ShardCount)
+				fmt.Printf("💾 Size: %s uncompressed, %s compressed (%.1f%% ratio)\n",
+					humanize.Bytes(uint64(m.TotalBytes)),
+					humanize.Bytes(uint64(totalCompressedSize)),
+					m.CompressionRatio*100)
+			}
 
 			if pattern != "" {
 				fmt.Printf("\n🔍 Filtered to %d files matching '%s':\n\n", len(files), pattern)
@@ -133,7 +146,9 @@ JSON output (--json):
 					fmt.Printf("[%d] %s\n", i+1, file.Path)
 					fmt.Printf("    Size: %s\n", humanize.Bytes(uint64(file.Size)))
 					fmt.Printf("    Modified: %s\n", file.ModTime.Format(time.RFC3339))
-					fmt.Printf("    Chunk: %d, Shard: %d\n", file.ChunkID, file.ShardID)
+					if !direct {
+						fmt.Printf("    Chunk: %d, Shard: %d\n", file.ChunkID, file.ShardID)
+					}
 					fmt.Printf("    S3 Key: %s\n", file.S3Key)
 					fmt.Println()
 				} else {
@@ -170,13 +185,19 @@ type listResult struct {
 	CompletedAt *time.Time `json:"completed_at,omitempty"`
 	// TotalFiles through Shards describe the whole upload, whatever --pattern
 	// matched.
-	TotalFiles      int64          `json:"total_files"`
-	TotalBytes      int64          `json:"total_bytes"`
-	CompressedBytes int64          `json:"compressed_bytes"`
-	Chunks          int            `json:"chunks"`
-	Shards          int            `json:"shards"`
-	Pattern         string         `json:"pattern,omitempty"`
-	Files           []listFileJSON `json:"files"`
+	TotalFiles      int64 `json:"total_files"`
+	TotalBytes      int64 `json:"total_bytes"`
+	CompressedBytes int64 `json:"compressed_bytes"`
+	// Direct is true when the upload stores each file as its own object, as
+	// it is, so it has no compressed size or chunks (#1310). StoredBytes is
+	// what its data objects hold: the chunks' compressed size, or for a
+	// direct upload the files' size.
+	Direct      bool           `json:"direct"`
+	StoredBytes int64          `json:"stored_bytes"`
+	Chunks      int            `json:"chunks"`
+	Shards      int            `json:"shards"`
+	Pattern     string         `json:"pattern,omitempty"`
+	Files       []listFileJSON `json:"files"`
 }
 
 // listFileJSON is one listed file.
@@ -196,6 +217,10 @@ func newListResult(m *manifest.Manifest, bucket, prefix, pattern string, compres
 		TotalFiles: m.TotalFiles, TotalBytes: m.TotalBytes, CompressedBytes: compressed,
 		Chunks: m.TotalChunks, Shards: m.ShardCount, Pattern: pattern,
 		Files: make([]listFileJSON, 0, len(files)),
+	}
+	r.Direct, r.StoredBytes = m.IsDirectUpload(), compressed
+	if r.Direct {
+		_, r.StoredBytes = m.DirectObjects()
 	}
 	if !m.CompletedAt.IsZero() {
 		done := m.CompletedAt

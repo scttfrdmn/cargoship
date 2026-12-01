@@ -62,3 +62,35 @@ func UnixModeBits(fm os.FileMode) uint32 {
 	}
 	return bits
 }
+
+// DirectStorageLabel names the direct layout in command output (#1310).
+const DirectStorageLabel = "direct (one object per file)"
+
+// IsDirectUpload reports whether m stores each file as its own S3 object
+// (direct mode, #166) rather than packing files into chunks: it records files
+// and no chunks. A manifest that records no files is not direct; an upload of
+// an empty directory packs chunks. A chain merged from direct versions is
+// direct too.
+func (m *Manifest) IsDirectUpload() bool {
+	return m != nil && len(m.Chunks) == 0 && m.TotalChunks == 0 && len(m.Files) > 0
+}
+
+// DirectObjects returns how many objects a direct upload stores and their
+// total size: one object per distinct file key, holding the file as it is, not
+// compressed (#1310). Both are zero for a chunked upload.
+func (m *Manifest) DirectObjects() (objects int, bytes int64) {
+	if !m.IsDirectUpload() {
+		return 0, 0
+	}
+	seen := make(map[string]bool, len(m.Files))
+	for i := range m.Files {
+		f := &m.Files[i]
+		if f.S3Key == "" || seen[f.S3Key] {
+			continue
+		}
+		seen[f.S3Key] = true
+		objects++
+		bytes += f.Size
+	}
+	return objects, bytes
+}

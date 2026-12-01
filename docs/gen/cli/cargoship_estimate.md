@@ -18,6 +18,14 @@ size, and the bill, is usually lower.
 GLACIER_IR, GLACIER or DEEP_ARCHIVE, in any case, with "-" for "_"
 (deep-archive). Any other class is a usage error.
 
+--show-comparison compares a naive upload (one object per file) with CargoShip,
+stored the way upload would store the tree with its defaults. upload stores a
+small tree direct, one object per file, so for one it reports no savings, and
+what packing it into chunks with --direct-upload=false would cost. With
+--format json, upload_mode is "direct" or "chunked"; for "direct",
+chunked_upload_cost is the direct upload's cost and packed_upload_cost the
+chunked one.
+
 Examples:
   cargoship estimate ./research-data
   cargoship estimate /data --storage-class glacier --format json
@@ -37,7 +45,7 @@ cargoship estimate [path] [flags]
       --max-prefixes int           Maximum prefixes for parallel upload analysis (0 = auto)
       --real-time-pricing          Use real-time AWS pricing (requires AWS credentials)
       --region string              AWS region for cost calculation (default: AWS_REGION / profile, else the config file's aws.region, else us-east-1)
-      --show-comparison            Show cost comparison: naive upload vs CargoShip chunking (Issue #169)
+      --show-comparison            Show cost comparison: naive upload vs CargoShip, as upload would store the tree (chunks, or one object per file for a small tree)
       --show-parallel              Show parallel upload optimization recommendations (default true)
       --show-recommendations       Show cost optimization recommendations (default true)
       --show-upload-optimization   Show intelligent upload sizing recommendations (default true)

@@ -44,6 +44,11 @@ before it can be read.
 --quick checks less than the default: the manifest's version, metadata and
 shard counts only.
 
+A direct upload stores each file as its own object, with no chunks or shards.
+Its manifest records each file's SHA-256 checksum. The default check reports
+how many files have one, and --deep downloads each file's object and checks it
+against it.
+
 For a version written by sync, verify validates each version of the chain, and
 --deep verifies the merged dataset that version restores.
 
@@ -160,8 +165,16 @@ Exit Codes:
 				fmt.Printf("   Upload ID:        %s\n", m.UploadID)
 				fmt.Printf("   Total Files:      %s files\n", humanize.Comma(m.TotalFiles))
 				fmt.Printf("   Total Size:       %s\n", humanize.Bytes(uint64(m.TotalBytes)))
-				fmt.Printf("   Total Shards:     %d\n", m.ShardCount)
-				fmt.Printf("   Total Chunks:     %d\n", m.TotalChunks)
+				direct := m.IsDirectUpload()
+				if direct {
+					// #1310: a direct upload has no shards or chunks to count;
+					// its integrity rests on each file's own checksum.
+					fmt.Printf("   Storage:          %s\n", manifest.DirectStorageLabel)
+					fmt.Printf("   Checksums:        %s\n", directChecksumCoverage(m))
+				} else {
+					fmt.Printf("   Total Shards:     %d\n", m.ShardCount)
+					fmt.Printf("   Total Chunks:     %d\n", m.TotalChunks)
+				}
 				fmt.Println()
 
 				// Show warnings if any
@@ -213,6 +226,10 @@ Exit Codes:
 				if len(m.Files) == 0 {
 					// #1046: say so, rather than leave "0 files" to be noticed.
 					fmt.Printf("⚠️  Note: %s. There is nothing in it to restore.\n", emptyUploadReason)
+					return nil
+				}
+				if direct {
+					fmt.Printf("   💡 Run with --deep to download each file's object and check it against its %s checksum\n", checksumName(m))
 					return nil
 				}
 				fmt.Printf("   💡 Run with --deep to download the stored data and check it against the manifest's checksums\n")
@@ -441,6 +458,30 @@ func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, m *manif
 	return fmt.Errorf("deep verification failed: chunks(%d corrupted, %d missing, %d unverifiable, %d archived) files(%d corrupted, %d missing, %d unverifiable, %d archived)",
 		result.Mismatched, result.Missing, result.Unverifiable, result.Archived,
 		fileRes.Mismatched, fileRes.Missing, fileRes.Unverifiable, fileRes.Archived)
+}
+
+// checksumName names m's checksum algorithm for output: "sha256", or
+// "recorded" for a manifest that predates the field.
+func checksumName(m *manifest.Manifest) string {
+	if m.ChecksumAlgorithm == "" {
+		return "recorded"
+	}
+	return m.ChecksumAlgorithm
+}
+
+// directChecksumCoverage says how many of a direct upload's files carry their
+// own checksum, which is what verify --deep checks each object against (#1310).
+func directChecksumCoverage(m *manifest.Manifest) string {
+	n := 0
+	for i := range m.Files {
+		if m.Files[i].Checksum != "" {
+			n++
+		}
+	}
+	if n == 0 {
+		return "none recorded, so verify --deep can't check the files"
+	}
+	return fmt.Sprintf("%s for %s of %s files", checksumName(m), humanize.Comma(int64(n)), humanize.Comma(int64(len(m.Files))))
 }
 
 // emptyUploadReason explains an upload that records no files (#1046).

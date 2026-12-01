@@ -36,6 +36,10 @@ The info command downloads only the upload's manifest, none of its data, and dis
 - Compression settings (algorithm, level, ratio achieved)
 - Storage location (bucket, prefix, region)
 
+A direct upload stores each file as its own object, not compressed, so for one
+info shows the stored size and object count in place of the compression and
+shard statistics.
+
 This is useful for:
 - Inspecting upload metadata before downloading
 - Verifying upload completed successfully
@@ -128,6 +132,10 @@ Examples:
 			// File statistics
 			fmt.Printf("📊 %s\n", makeHeader("Dataset Statistics"))
 			fmt.Printf("   Total Files:      %s files\n", humanize.Comma(m.TotalFiles))
+			if m.IsDirectUpload() {
+				printDirectInfo(m)
+				return nil
+			}
 			fmt.Printf("   Total Size:       %s (uncompressed)\n", humanize.Bytes(uint64(m.TotalBytes)))
 
 			// Calculate total compressed size
@@ -216,6 +224,25 @@ Examples:
 	cmd.Flags().BoolVar(&json, "json", false, "Output manifest as JSON for scripting")
 
 	return cmd
+}
+
+// printDirectInfo prints the rest of info's report for a direct upload, after
+// Total Files (#1310). Its files are stored one object each, as they are, so
+// it has no compressed size, compression ratio, shards or chunks to report:
+// those said "0 B compressed" and "100.0% reduction".
+func printDirectInfo(m *manifest.Manifest) {
+	objects, stored := m.DirectObjects()
+	fmt.Printf("   Total Size:       %s\n", humanize.Bytes(uint64(m.TotalBytes)))
+	fmt.Printf("   Storage:          %s\n", manifest.DirectStorageLabel)
+	fmt.Printf("   Stored Size:      %s in %s objects (each file as it is, not compressed)\n",
+		humanize.Bytes(uint64(stored)), humanize.Comma(int64(objects)))
+	fmt.Println()
+
+	if m.TotalFiles > 0 {
+		fmt.Printf("💾 %s\n", makeHeader("Storage Efficiency"))
+		fmt.Printf("   Avg File Size:    %s\n", humanize.Bytes(uint64(m.TotalBytes/m.TotalFiles)))
+		fmt.Println()
+	}
 }
 
 // makeHeader creates a formatted section header
