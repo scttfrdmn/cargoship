@@ -61,3 +61,16 @@ func TestCostCommands_ReadTheConfiguredStore(t *testing.T) {
 		}
 	}
 }
+
+// TestCostCommands_InvalidStoreIsAUsageError: a store location the cost
+// commands can't use is the same usage error the gates give (#1347), not a
+// fall back to the default store.
+func TestCostCommands_InvalidStoreIsAUsageError(t *testing.T) {
+	budgetStoreHome(t, "relative/budgets.json")
+	for _, args := range [][]string{{"projects"}, {"burnrate"}} {
+		_, err := runCost(t, append(args, "--region", "us-east-1")...)
+		require.Error(t, err, "cost %v", args)
+		assert.Equal(t, ExitUsage, ExitCode(err), "cost %v: %v", args, err)
+		assert.Contains(t, err.Error(), "cost_control.budget_store_location")
+	}
+}
