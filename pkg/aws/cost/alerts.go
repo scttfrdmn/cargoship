@@ -77,6 +77,7 @@ type BudgetAlert struct {
 	BudgetRemaining   float64 `json:"budget_remaining,omitempty"`
 	BudgetUsedPercent float64 `json:"budget_used_percent,omitempty"`
 	ThresholdPercent  float64 `json:"threshold_percent,omitempty"`
+	ProjectedSpend    float64 `json:"projected_spend,omitempty"` // budget_projection: the projected spend
 
 	// Volume metrics (if volume alert)
 	MaxVolumeGB            float64 `json:"max_volume_gb,omitempty"`
@@ -84,6 +85,7 @@ type BudgetAlert struct {
 	VolumeRemaining        float64 `json:"volume_remaining,omitempty"`
 	VolumeUsedPercent      float64 `json:"volume_used_percent,omitempty"`
 	VolumeThresholdPercent float64 `json:"volume_threshold_percent,omitempty"`
+	ProjectedVolumeGB      float64 `json:"projected_volume_gb,omitempty"` // volume_projection: the projected volume
 
 	// Fleet metrics (if stale-writer alert, #615/#630). For a stale_writer alert the
 	// writer id is carried in ProjectID (so per-writer cooldown falls out of the
@@ -177,11 +179,18 @@ type BudgetAlertConfig struct {
 	SendGlobalAlerts  bool `yaml:"send_global_alerts" json:"send_global_alerts"`
 }
 
+// cloudWatchAPI is the part of the CloudWatch client the notifier uses, so
+// tests can fake it (Substrate doesn't emulate CloudWatch). *cloudwatch.Client
+// satisfies it.
+type cloudWatchAPI interface {
+	PutMetricData(ctx context.Context, params *cloudwatch.PutMetricDataInput, optFns ...func(*cloudwatch.Options)) (*cloudwatch.PutMetricDataOutput, error)
+}
+
 // BudgetAlertNotifier manages budget alert notifications
 type BudgetAlertNotifier struct {
 	config         *BudgetAlertConfig
 	awsConfig      aws.Config
-	cloudwatchSvc  *cloudwatch.Client
+	cloudwatchSvc  cloudWatchAPI
 	httpClient     *http.Client
 	lastAlertTimes map[string]time.Time // key: (projectID or "global") + "\x00" + channel; set on delivery
 }
@@ -390,6 +399,22 @@ func (n *BudgetAlertNotifier) sendWebhookAlert(ctx context.Context, alert *Budge
 	return nil
 }
 
+// projectDimensions returns a budget alert's CloudWatch dimensions: its type,
+// and its project unless it is global.
+func projectDimensions(alert *BudgetAlert) []types.Dimension {
+	dimensions := []types.Dimension{{
+		Name:  aws.String("AlertType"),
+		Value: aws.String(string(alert.Type)),
+	}}
+	if alert.ProjectID != "" {
+		dimensions = append(dimensions, types.Dimension{
+			Name:  aws.String("ProjectID"),
+			Value: aws.String(alert.ProjectID),
+		})
+	}
+	return dimensions
+}
+
 // sendCloudWatchAlert sends an alert to CloudWatch as a custom metric alarm
 func (n *BudgetAlertNotifier) sendCloudWatchAlert(ctx context.Context, alert *BudgetAlert) error {
 	// Determine metric name based on alert type
@@ -401,34 +426,29 @@ func (n *BudgetAlertNotifier) sendCloudWatchAlert(ctx context.Context, alert *Bu
 	case AlertTypeCostThreshold, AlertTypeCostOverBudget:
 		metricName = "BudgetUsagePercent"
 		metricValue = alert.BudgetUsedPercent
-		dimensions = []types.Dimension{
-			{
-				Name:  aws.String("AlertType"),
-				Value: aws.String(string(alert.Type)),
-			},
-		}
-		if alert.ProjectID != "" {
-			dimensions = append(dimensions, types.Dimension{
-				Name:  aws.String("ProjectID"),
-				Value: aws.String(alert.ProjectID),
-			})
-		}
+		dimensions = projectDimensions(alert)
 
 	case AlertTypeVolumeThreshold, AlertTypeVolumeOverQuota:
 		metricName = "VolumeUsagePercent"
 		metricValue = alert.VolumeUsedPercent
-		dimensions = []types.Dimension{
-			{
-				Name:  aws.String("AlertType"),
-				Value: aws.String(string(alert.Type)),
-			},
+		dimensions = projectDimensions(alert)
+
+	// #1248: the projection alerts had no case, so CloudWatch refused every
+	// one. Each publishes the projected total as a percentage of the limit, so
+	// an alarm on > 100 fires when the projection passes it.
+	case AlertTypeBudgetProjection:
+		metricName = "BudgetProjectedPercent"
+		if alert.MaxBudget > 0 {
+			metricValue = alert.ProjectedSpend / alert.MaxBudget * 100
 		}
-		if alert.ProjectID != "" {
-			dimensions = append(dimensions, types.Dimension{
-				Name:  aws.String("ProjectID"),
-				Value: aws.String(alert.ProjectID),
-			})
+		dimensions = projectDimensions(alert)
+
+	case AlertTypeVolumeProjection:
+		metricName = "VolumeProjectedPercent"
+		if alert.MaxVolumeGB > 0 {
+			metricValue = alert.ProjectedVolumeGB / alert.MaxVolumeGB * 100
 		}
+		dimensions = projectDimensions(alert)
 
 	case AlertTypeStaleWriter:
 		metricName = "WriterStaleSeconds"
@@ -896,6 +916,7 @@ func budgetAlertFor(projectID string, status *BudgetStatus) *BudgetAlert {
 				ID:                fmt.Sprintf("cost-projection-%s-%d", projectID, time.Now().Unix()),
 				Timestamp:         time.Now(),
 				Type:              AlertTypeBudgetProjection,
+				ProjectedSpend:    status.ProjectedEOPSpend,
 				Severity:          SeverityWarning,
 				ProjectID:         projectID,
 				Description:       fmt.Sprintf("%s is projected to exceed its budget", subject),
@@ -959,6 +980,7 @@ func budgetAlertFor(projectID string, status *BudgetStatus) *BudgetAlert {
 				ID:                     fmt.Sprintf("volume-projection-%s-%d", projectID, time.Now().Unix()),
 				Timestamp:              time.Now(),
 				Type:                   AlertTypeVolumeProjection,
+				ProjectedVolumeGB:      status.ProjectedEOPVolume,
 				Severity:               SeverityWarning,
 				ProjectID:              projectID,
 				Description:            fmt.Sprintf("%s is projected to exceed its volume quota", subject),
