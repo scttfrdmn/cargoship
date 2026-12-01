@@ -450,7 +450,9 @@ cargoship fleet lock-status s3://my-bucket
 ```
 
 It audits versioning, Object Lock (mode + default retention), and the abort-incomplete-MPU
-lifecycle rule, and prints remediation for anything missing.
+lifecycle rule, and prints remediation for anything missing. It exits `1` on any `CRITICAL`
+finding, so it works as a cron or CI check; `--fail-on warn` also fails on a `WARN` or
+`UNKNOWN` (see [exit codes](/reference/exit-codes)).
 
 ### CMK custody is the long-term recovery SPOF
 
