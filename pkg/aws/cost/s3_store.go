@@ -121,13 +121,20 @@ type globalDoc struct {
 	AlertConfig  *BudgetAlertConfig       `json:"alert_config,omitempty"` // #630
 }
 
-// parseStoreSpec classifies a budget-store location. An empty spec, or any value
-// that isn't an s3:// URL, means "use the local store" (the caller falls back to
-// localStore / the CARGOSHIP_BUDGET_STORE path). An s3://bucket/prefix spec
-// selects the S3 store; the prefix is normalized to end with "/" and defaults to
-// ".cargoship/" when only a bucket is given.
+// parseStoreSpec classifies a budget-store location. An empty spec means the
+// default local store, and a local file path means the local store at that
+// file. An s3://bucket/prefix spec selects the S3 store; the prefix is
+// normalized to end with "/" and defaults to ".cargoship/" when only a bucket is
+// given. Any other URL is an error: it used to be taken as a local file named
+// after the URL (#1317).
 func parseStoreSpec(spec string) (isS3 bool, bucket, prefix string, err error) {
-	if spec == "" || !strings.HasPrefix(spec, "s3://") {
+	if spec == "" {
+		return false, "", "", nil
+	}
+	if !strings.HasPrefix(spec, "s3://") {
+		if isStoreURL(spec) {
+			return false, "", "", fmt.Errorf("unsupported budget store %q: use s3://bucket/prefix or a local file path", spec)
+		}
 		return false, "", "", nil
 	}
 	rest := strings.TrimPrefix(spec, "s3://")
@@ -143,6 +150,19 @@ func parseStoreSpec(spec string) (isS3 bool, bucket, prefix string, err error) {
 		prefix = strings.TrimSuffix(defaultStorePrefix, "/")
 	}
 	return true, bucket, prefix + "/", nil
+}
+
+// isStoreURL reports whether a store spec is a URL (scheme://...) rather than
+// a local file path.
+func isStoreURL(spec string) bool {
+	return strings.Contains(spec, "://")
+}
+
+// ValidateStoreSpec checks a budget store location: empty (the default), a
+// local file path, or s3://bucket[/prefix] (#1317).
+func ValidateStoreSpec(spec string) error {
+	_, _, _, err := parseStoreSpec(spec)
+	return err
 }
 
 // newS3Store builds an S3-backed store. client must be non-nil (*s3.Client in

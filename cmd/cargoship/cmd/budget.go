@@ -57,14 +57,16 @@ Examples:
 	}
 
 	// --store selects where budgets persist (#246 Phase B). Default (empty) is
-	// the local file; an s3://bucket/prefix value stores budgets in S3 with
+	// the local file; a local path names another local file (#1317: it was
+	// ignored); an s3://bucket/prefix value stores budgets in S3 with
 	// optimistic-concurrency writes so they're durable and shareable across
 	// machines. Persistent so every subcommand inherits it. Each budget command
 	// tree owns its variable: `budget` and `cost budget` are separate trees, and
 	// a shared package-level flag variable is the #1297 shape.
 	var store string
 	cmd.PersistentFlags().StringVar(&store, "store", "",
-		"Budget store location: local (default) or s3://bucket/prefix for a shared, durable store")
+		"Budget store location: a local file path, or s3://bucket/prefix for a shared, durable store "+
+			"(default: $CARGOSHIP_BUDGET_STORE, else the local default file)")
 
 	// Add subcommands
 	cmd.AddCommand(newBudgetStatusCmd(&store))
@@ -584,6 +586,12 @@ func loadCostManager(ctx context.Context) (*cost.Manager, error) {
 // loadCostManagerAt loads the cost manager from the budget store named by store,
 // a `budget --store` value; empty selects the default, as budgetStoreSpec says.
 func loadCostManagerAt(ctx context.Context, store string) (*cost.Manager, error) {
+	// #1317: --store is a local file or an S3 store; any other value (gs://,
+	// S3://, an s3:// with no bucket) is the caller's mistake.
+	if err := cost.ValidateStoreSpec(store); err != nil {
+		return nil, fmt.Errorf("%w: --store: %w", ErrUsage, err)
+	}
+
 	// Load AWS config (#989: the config file's aws.region / aws.profile too)
 	awsCfg, err := loadAWSConfig(ctx, "", "")
 	if err != nil {

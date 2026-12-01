@@ -69,10 +69,11 @@ func NewManager(cfg *config.CostControlConfig, awsCfg aws.Config, logger *slog.L
 }
 
 // NewManagerWithStoreSpec creates a cost manager backed by the budget store
-// named by spec (#246 Phase B). An empty spec, a local path, or a
-// non-s3:// value selects the local store (default, back-compat); an
-// "s3://bucket/prefix" spec selects the S3-backed store with optimistic-
-// concurrency writes and a local write-through cache. ctx is used for the S3
+// named by spec (#246 Phase B). An empty spec selects the default local store
+// (the CARGOSHIP_BUDGET_STORE file or ~/.cargoship/budgets.json), and a local
+// path the local store at that file (#1317). An "s3://bucket/prefix" spec
+// selects the S3-backed store with optimistic-concurrency writes and a local
+// write-through cache; any other URL is an error. ctx is used for the S3
 // client and its requests.
 func NewManagerWithStoreSpec(ctx context.Context, cfg *config.CostControlConfig, awsCfg aws.Config, logger *slog.Logger, spec string) (*Manager, error) {
 	store, err := newStoreForSpec(ctx, spec, awsCfg)
@@ -82,16 +83,17 @@ func NewManagerWithStoreSpec(ctx context.Context, cfg *config.CostControlConfig,
 	return newManagerWithStore(cfg, awsCfg, logger, store)
 }
 
-// newStoreForSpec resolves a store spec to a BudgetStore. Empty/local specs
-// return localStore{}; an s3:// spec returns an s3Store wired to a cached S3
-// client with a local write-through mirror.
+// newStoreForSpec resolves a store spec to a BudgetStore. An empty spec returns
+// the default localStore, a local path the localStore at that file (#1317: it
+// was ignored); an s3:// spec returns an s3Store wired to a cached S3 client
+// with a local write-through mirror.
 func newStoreForSpec(ctx context.Context, spec string, awsCfg aws.Config) (BudgetStore, error) {
 	isS3, bucket, prefix, err := parseStoreSpec(spec)
 	if err != nil {
 		return nil, err
 	}
 	if !isS3 {
-		return localStore{}, nil
+		return localStore{path: spec}, nil
 	}
 	client, err := config.GetOrCreateS3Client(ctx, bucket, awsCfg.Region, "", nil)
 	if err != nil {

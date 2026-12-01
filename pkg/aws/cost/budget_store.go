@@ -19,13 +19,18 @@ import (
 const budgetStoreEnvOverride = "CARGOSHIP_BUDGET_STORE"
 
 // budgetStorePath returns the path to the persisted budget store file:
-//   - $CARGOSHIP_BUDGET_STORE if set (an explicit file path), else
+//   - $CARGOSHIP_BUDGET_STORE if set to a file path, else
 //   - $XDG_DATA_HOME/cargoship/budgets.json, else
 //   - ~/.cargoship/budgets.json
 //
+// A CARGOSHIP_BUDGET_STORE URL (s3://bucket/prefix) names the S3 store, not a
+// file: the local copy kept alongside that store is the default file. It used
+// to be a relative path made from the URL, under whatever directory cargoship
+// ran in (#1317).
+//
 // This mirrors the state-dir convention used by the restore and resume packages.
 func budgetStorePath() (string, error) {
-	if override := os.Getenv(budgetStoreEnvOverride); override != "" {
+	if override := os.Getenv(budgetStoreEnvOverride); override != "" && !isStoreURL(override) {
 		return override, nil
 	}
 	base := os.Getenv("XDG_DATA_HOME")
@@ -44,13 +49,14 @@ func budgetStorePath() (string, error) {
 // StoreExists reports whether the budget store spec names a store that has been
 // configured or written, so a caller can tell "no budget was ever set" apart from
 // "the budgets can't be read" (#1078). An s3:// spec always counts: the user
-// pointed CargoShip at that store. Otherwise it is the local store file, which
+// pointed CargoShip at that store, and so does a spec that can't be parsed.
+// Otherwise it is the local store file (the spec's path, or the default), which
 // counts when it exists or when its presence can't be checked.
 func StoreExists(spec string) bool {
 	if isS3, _, _, err := parseStoreSpec(spec); isS3 || err != nil {
 		return true
 	}
-	path, err := budgetStorePath()
+	path, err := localStore{path: spec}.file()
 	if err != nil {
 		return false // no home directory: no local store can exist
 	}
@@ -59,10 +65,22 @@ func StoreExists(spec string) bool {
 }
 
 // localStore is the default BudgetStore: a single JSON document on the local
-// filesystem at budgetStorePath, written atomically. Its Token is a content hash
-// of the file a Load read; Save takes a lock file, re-reads, and refuses with
+// filesystem, written atomically. Its Token is a content hash of the file a
+// Load read; Save takes a lock file, re-reads, and refuses with
 // ErrBudgetStoreConflict if the file changed since (#1031).
-type localStore struct{}
+type localStore struct {
+	// path is the store file: a local-path store spec (#1317). Empty selects
+	// budgetStorePath, the CARGOSHIP_BUDGET_STORE file or the default.
+	path string
+}
+
+// file returns the path of the store file.
+func (s localStore) file() (string, error) {
+	if s.path != "" {
+		return s.path, nil
+	}
+	return budgetStorePath()
+}
 
 const (
 	// localTokenAbsent is the Token for a store file that did not exist at Load.
@@ -115,8 +133,8 @@ func readLocalStore(path string) (LedgerState, Token, error) {
 // map[string]config.ProjectBudget) are migrated in memory to the current shape;
 // they're rewritten in the new shape on the next Save. An unparseable file is an
 // error wrapping ErrBudgetStoreCorrupt.
-func (localStore) Load() (LedgerState, Token, error) {
-	path, err := budgetStorePath()
+func (s localStore) Load() (LedgerState, Token, error) {
+	path, err := s.file()
 	if err != nil {
 		return LedgerState{}, "", err
 	}
@@ -131,14 +149,14 @@ func (localStore) Load() (LedgerState, Token, error) {
 // overwritten (ErrBudgetStoreCorrupt), and a non-empty token that no longer
 // matches the file is a conflict (ErrBudgetStoreConflict). An empty token skips
 // only the conflict check.
-func (localStore) Save(state LedgerState, token Token) error {
+func (s localStore) Save(state LedgerState, token Token) error {
 	if state.Version == 0 {
 		state.Version = StoreVersion
 	}
 	if state.ProjectBudgets == nil {
 		state.ProjectBudgets = map[string]config.ProjectBudget{}
 	}
-	path, err := budgetStorePath()
+	path, err := s.file()
 	if err != nil {
 		return err
 	}

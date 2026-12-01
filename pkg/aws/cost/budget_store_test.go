@@ -63,5 +63,8 @@ func TestStoreExists(t *testing.T) {
 
 	require.NoError(t, os.WriteFile(path, []byte("{not json"), 0o600))
 	assert.True(t, StoreExists(""), "a local file counts, parseable or not")
-	assert.True(t, StoreExists("not-an-s3-spec"), "a non-s3 spec selects the local store")
+	assert.True(t, StoreExists(path), "a local-path spec names that file")
+	assert.False(t, StoreExists(filepath.Join(dir, "other.json")),
+		"a local-path spec is that file, not the default one (#1317)")
+	assert.True(t, StoreExists("gs://budgets/team"), "an unparseable spec counts, so its load fails loudly")
 }
