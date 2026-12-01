@@ -252,13 +252,11 @@ func (s *Shell) showHelp() {
 
 	fmt.Printf("Available commands in [%s] context:\n\n", currentCtx)
 
-	// Get available commands for current context
-	availableCommands := s.getAvailableCommands(currentCtx)
-
-	// Sort commands for better display
+	// List every command not marked Hidden, sorted, in every context (#1298):
+	// a context never hides commands.
 	var commands []string
 	for _, cmd := range s.rootCmd.Commands() {
-		if !cmd.Hidden && availableCommands[cmd.Name()] {
+		if !cmd.Hidden {
 			commands = append(commands, cmd.Name())
 		}
 	}
@@ -362,31 +360,6 @@ func (s *Shell) showAvailableContexts() {
 			prefix = "* "
 		}
 		fmt.Printf("%s%s - %s\n", prefix, ctx, context.FormatContext(ctx))
-	}
-}
-
-// getAvailableCommands returns commands available for the current context
-func (s *Shell) getAvailableCommands(ctx context.ExecutionContext) map[string]bool {
-	switch ctx {
-	case context.ContextLocal:
-		return map[string]bool{
-			"create": true, "analyze": true, "estimate": true,
-			"benchmark": true, "config": true, "lifecycle": true,
-			"metrics": true, "context": true,
-			"man": true, "mddocs": true,
-		}
-
-	case context.ContextREPL:
-		// REPL has access to all commands
-		return map[string]bool{
-			"create": true, "analyze": true, "estimate": true,
-			"benchmark": true, "config": true, "lifecycle": true,
-			"metrics": true, "context": true, "shell": true,
-			"man": true, "mddocs": true,
-		}
-
-	default:
-		return s.getAvailableCommands(context.ContextLocal)
 	}
 }
 
