@@ -122,8 +122,11 @@ func finalManifestKey(prefix, uploadID string, encrypted bool) string {
 // hundred places, so rather than thread a writer through each of them, the
 // run sees stderr as its stdout: os.Stdout and the command's out writer both
 // point at stderr until run returns. A print added later is then on stderr
-// too, not in the JSON.
+// too, not in the JSON. The logger is pointed at stderr as well, and left
+// there, so the error line main logs after a failure isn't on stdout either
+// (#894 makes stderr the logger's writer for every command).
 func runWithJSONResult(cmd *cobra.Command, result *uploadResult, run func() error) error {
+	setupLogging(cmd.ErrOrStderr())
 	stdout := cmd.OutOrStdout()
 	realStdout := os.Stdout
 	os.Stdout = os.Stderr

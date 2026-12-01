@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"syscall"
 	"testing"
@@ -15,14 +16,24 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// keepDefaultLogger restores slog's default logger after the test, since
+// runWithJSONResult points it at stderr.
+func keepDefaultLogger(t *testing.T) {
+	t.Helper()
+	prev := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(prev) })
+}
+
 // TestRunWithJSONResult_StdoutIsTheResultAlone pins #1279: under --json the
 // run's own prints (fmt.Printf to os.Stdout, and the command's out writer) go
 // to stderr, and stdout holds the result object alone.
 func TestRunWithJSONResult_StdoutIsTheResultAlone(t *testing.T) {
+	keepDefaultLogger(t)
 	var stdout bytes.Buffer
 	c := &cobra.Command{}
 	c.SetOut(&stdout)
 	res := &uploadResult{Bucket: "b", Prefix: "p"}
+	setupLogging(&stdout) // the root's logger before #894: on stdout
 
 	var err error
 	stderr := captureStderr(t, func() {
@@ -30,6 +41,7 @@ func TestRunWithJSONResult_StdoutIsTheResultAlone(t *testing.T) {
 		err = runWithJSONResult(c, res, func() error {
 			fmt.Println("progress via fmt")
 			_, _ = fmt.Fprintln(c.OutOrStdout(), "progress via the command")
+			slog.Info("a log line")
 			res.UploadID = "20261201-0123abcd"
 			return nil
 		})
@@ -41,6 +53,7 @@ func TestRunWithJSONResult_StdoutIsTheResultAlone(t *testing.T) {
 	assert.Equal(t, "20261201-0123abcd", got["upload_id"])
 	assert.Contains(t, stderr, "progress via fmt")
 	assert.Contains(t, stderr, "progress via the command")
+	assert.Contains(t, stderr, "a log line", "a log line under --json belongs on stderr")
 	assert.Same(t, &stdout, c.OutOrStdout(), "the command's out writer was not restored")
 	assert.NotEqual(t, os.Stderr, os.Stdout, "os.Stdout was not restored")
 }
@@ -49,6 +62,7 @@ func TestRunWithJSONResult_StdoutIsTheResultAlone(t *testing.T) {
 // error object with the exit code the command exits with, and returns the
 // run's error unchanged.
 func TestRunWithJSONResult_FailurePrintsAnErrorObject(t *testing.T) {
+	keepDefaultLogger(t)
 	tests := []struct {
 		name     string
 		err      error
