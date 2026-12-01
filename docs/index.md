@@ -61,7 +61,6 @@ time and S3 requests. Pick the path that fits you:
 - **New here?** Start with [How it works](/intro/how-it-works) for the mental model,
   then run the [Quick Start](/start/quickstart) to upload, verify and restore in a
   few minutes.
-
 - **Know what you want?** Jump to a [use-case tutorial](/tutorials/) (genomics, imaging,
   ML/DVC, lab data) or the [command reference](/reference/).
 - **Building tooling on top?** Read the [canonical archive & manifest format spec](/reference/format/).
