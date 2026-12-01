@@ -1,6 +1,6 @@
 ---
 title: Upgrading and behaviour changes
-description: What changed for users in each release from v0.40 to v0.46, and what to do about it.
+description: What changed for users in each release from v0.40 to v0.46 and in the next release, and what to do about it.
 ---
 
 # Upgrading and behaviour changes
@@ -19,6 +19,8 @@ has the full detail.
   aren't found by older releases (see [v0.44.0](#v0-44-0)).
 - **Fleet mode: upgrade the agents first**, then re-sign their configs
   ([v0.46.0](#v0-46-0)).
+- **Budgets shared between machines: upgrade them all together**
+  ([next release](#next-release-unreleased)).
 :::
 
 ## Check your existing data once
@@ -32,6 +34,7 @@ release, check these once:
 | v0.43.0, with `--kms-key-id` | `aws s3api head-object` on an object of each direct, `--transporter none` or resumed upload: `SSEKMSKeyId` should be your key (#946). | Upload again, or copy the objects in place: `aws s3 cp s3://BUCKET/PREFIX/uploads/ID/ s3://BUCKET/PREFIX/uploads/ID/ --recursive --sse aws:kms --sse-kms-key-id KEY --metadata-directive COPY` (add the objects' `--storage-class`; a copy otherwise lands in STANDARD). |
 | v0.43.0, with `--encrypt-manifest` | Look for a plaintext `manifest.partial.json.gz` beside a completed upload's manifest (#913). | Delete it. |
 | v0.44.0, with `--storage-class` | `aws s3api head-object` on a chunk: `StorageClass` should be the class you asked for (#1000). | Re-class the chunks (below). |
+| v0.47.0, in direct mode | A [direct upload](/intro/concepts#direct-upload) (`cargoship info` shows `Total Chunks: 0`) made before v0.47.0 records no file modes, so its files restore as `0644` (#1241): a `0600` key comes back readable by every user, and a `0755` script loses `+x`. | After restoring, `chmod` the files that need it; or upload the tree again with v0.47.0, which records the modes. |
 
 To re-class chunks stored as STANDARD by mistake (#1000), copy them in place and
 leave the manifests in STANDARD. Add `--sse aws:kms --sse-kms-key-id KEY` for a
@@ -45,18 +48,82 @@ aws s3 cp s3://BUCKET/PREFIX/uploads/ID/ s3://BUCKET/PREFIX/uploads/ID/ --recurs
 
 ## Next release (unreleased)
 
-These changes are on `main` and ship in the release after v0.46.0. The
+These changes are on `main` and ship in the release after v0.46.0 (v0.47.0). The
 [dev docs](https://cargoship.app/dev/) describe them.
+
+::: warning Upgrade notes
+- **Upgrade every machine that shares a budget store at the same time** (#1275).
+  Once a store holds more than 10,000 spend records, the oldest are folded into a
+  carried-forward total per project. A cargoship older than v0.47.0 drops those
+  totals when it saves the store, and trims old records without carrying them,
+  so the project's recorded spend and volume go down and its budget stops less
+  than it should. That covers every machine and fleet agent using one S3 store
+  (`CARGOSHIP_BUDGET_STORE=s3://…` or `budget --store`), and any older binary
+  still run against a local store. See [Where budgets are stored](/guides/cost/budgets#where-budgets-are-stored).
+- **Scripts that read stdout change.** The error line and log lines move to
+  stderr (#894), and `upload` and `sync` gain `--json` (#1279). See
+  [Output and scripts](#output-and-scripts).
+- **`--quiet` no longer gets past the `--auto-tier` prompt** (#1242). Add `--yes`.
+- **The dvc-cargoship plugin needs this release** (#1279): it reads the new
+  upload's ID from `cargoship upload --json`.
+- **Direct uploads made before v0.47.0 restore every file as `0644`** (#1241).
+  See [Check your existing data once](#check-your-existing-data-once).
+:::
+
+### Uploads and sync
+
+| Change | What to do |
+|--------|------------|
+| **A source with nothing to upload fails** (#1239). An `upload` or `sync` of a directory that holds only symbolic links, or only FIFOs, sockets and devices, exits `1` with "nothing to upload" and writes no manifest. Before, `upload` stored a 0-file upload and `sync` reported no changes. A `ghostship run` cycle over such a watch path fails too. Each skipped link or special file is named on stderr. | Point CargoShip at the directory that holds the files themselves: it stores regular files only and doesn't follow symbolic links. |
+| **Direct uploads record and restore file modes** (#1241). New direct-mode uploads write each file's `mode` to the manifest, and a restore gives the file those permission bits instead of `0644` (never setuid, setgid or sticky). A direct upload made before v0.47.0 still restores as `0644`. | Check older direct uploads [once](#check-your-existing-data-once). |
+| **`--direct-upload=false` and `--direct-upload-threshold-mb 0` turn direct mode off** (#1243). `=false` packs every file into chunks, even for a small tree, and a threshold of `0` turns the automatic choice off. Before, both behaved as if unset (`0` meant the 500 MB default). A negative threshold, or `--direct-upload=false` with `--force-direct-upload`, exits `2`. | Scripts that passed either now get the chunked uploads they asked for. |
+| **The direct-mode choice counts dotfiles** (#1283), as the upload stores them, so "Files: N" in the workload analysis matches. A tree that crosses a direct-mode threshold (such as 1,000 files) once its dotfiles are counted is now packed into chunks. A dataset whose next version flips mode becomes a mixed chain: every version still restores, but `dataset prune` refuses it. A source holding a FIFO no longer hangs the shard calculation. | On `upload`, pin the mode with `--direct-upload` or `--direct-upload=false`. `sync` has no such flag. |
+| **Ctrl-C or `SIGTERM` saves the upload's resume state** (#1244). `upload` keeps the chunks stored so far, saves its state, and exits `130` (SIGINT) or `143` (SIGTERM) with a message naming `--resume`. Before, it stopped with nothing saved. The state is first saved right after the first chunk is stored, not after 30 seconds. A failed new upload no longer leaves a state file behind, and a completed resume removes its own. An `upload` started with SIGINT ignored, such as a background job of a non-interactive shell, now stops on SIGINT too. `sync` has no resume and is unchanged. | Treat `130` and `143` as "interrupted", and continue with the same command plus `--resume`. See [exit codes](/reference/exit-codes). |
+| **A resumed upload keeps its transfer mode** (#1282). It continues direct or chunked, as it started. `upload --resume` with a mode flag that contradicts the saved upload exits `2`; it used to switch modes half way. A state saved by an earlier release resumes as before. | Drop mode flags from resume commands, or make them match. |
+| **`--auto-tier` needs `--yes` when there is no terminal** (#1242). `--auto-tier` can store GLACIER and DEEP_ARCHIVE objects, so it asks first. `--quiet` no longer skips that prompt, and piping an answer (`echo y \| cargoship upload --auto-tier …`) no longer works, since stdin isn't a terminal. Without `--yes`, a non-interactive run exits `2` (it used to exit `1`) and uploads nothing. | Add `--yes`, or keep data out of the archive classes with `--tier-max STANDARD_IA`. |
+| **`--compression-level` defaults to `0`, content-aware** (#1254), on `upload`, `sync` and `migrate`. Leaving the flag unset was already content-aware; the help said `3`. An explicit `0` is now accepted, and an out-of-range value exits `2`, not `1`. `1`–`22` still pins every chunk to one level. | Nothing. |
+| **`--quiet` drops the pipeline's informational lines** (#1254) on `upload`, `sync`, `create upload` and `migrate`, such as the direct-mode and dedup lines. Warnings and the `✅ Manifest uploaded: …` line, which names the upload, still print. | Read the upload ID from `--json` instead of that line. |
+
+### Restore, download and other readers
 
 | Change | What to do |
 |--------|------------|
 | **`restore`, `download`, `browse`, `shell` and the `dvc` commands read their URL as `info` does** (#1238). The bucket-root URL `upload` prints, `s3://BUCKET/uploads/ID`, now works; it used to 404. A URL without `uploads/ID`, such as `s3://BUCKET/PREFIX` or the bare `s3://BUCKET/ID`, is a usage error (exit `2`); it was read as an upload ID. A malformed URL now exits `2`, not `1`. | Use the URL `upload` prints. With `--dataset-id`, `S3_URL` is still the bucket and prefix. A restore job saved before v0.43.0 with a bare `s3://BUCKET/ID` URL can't be downloaded; run the restore again with the upload's URL. |
+| **`download --files` matches as `restore --file` does** (#1250): the recorded path, a unique path suffix, or a unique file name. A path that matches more than one file is refused (exit `1`) before anything downloads; it used to be skipped with "not found". | Give a longer path where a name is ambiguous. |
+| **`restore` needs exactly one mode** (#1254): `--all`, `--file` (repeatable), `--hash`, `--git-commit` or `--dvc-stage`. Two modes, or none, are refused before anything is read. Before, all but the first were ignored, or the run failed after downloading the manifest. The refusal exits `2`, except `--all` with another mode, which exits `1` (#1309). | Pass one mode per restore. |
+| **With `XDG_DATA_HOME` set, restore jobs live in `$XDG_DATA_HOME/cargoship/restore-jobs`** (#1245), as documented; they were saved in `$XDG_DATA_HOME/restore-jobs`. The first `restore` or `restore jobs` command moves the jobs saved there. | Nothing. |
+
+### Output and scripts
+
+| Change | What to do |
+|--------|------------|
+| **The error line and log lines go to stderr** (#894), not stdout, so `2>/dev/null` hides them and they no longer land in `--json` output or shell completions. With `--json`, `restore`, `balance --format json` and `analyze --format json` print their progress on stderr too, and `restore --json --dry-run` prints JSON. A command's own progress and most of its `⚠️` notices still print to stdout without `--json`. | Read the error from stderr. See [exit codes](/reference/exit-codes#notes). |
+| **`upload --json` and `sync --json`** (#1279) print one JSON result object on stdout when the run ends: the upload ID, bucket, prefix, manifest key, file, byte and chunk counts, whether it was direct, the storage class and the skipped entries; `sync` adds the dataset ID and version. Everything else goes to stderr. A failure prints `{"error", "exit_code"}`, with the same exit code as without `--json`. | Read the upload ID from `--json` rather than parsing the `Manifest uploaded` line. See the [upload reference](/reference/commands/upload). |
+| **`CARGOSHIP_COMPRESSION_HISTORY` is gone** (#1256), and an environment variable named after a config key (such as `CARGOSHIP_AWS.REGION`, or `MAGIKA`) no longer overrides the config file. No command used the history file. | Remove these variables. Set the key in the config file, or use `--region` / `AWS_REGION`. |
+| **`dataset list` FILES and SIZE are the whole dataset** (#1254), in text and `--json`. They used to be the newest version's changes only. | Update scripts that read them. |
+| **`benchmark` shows real throughput** (#1246). `SPEED (MB/s)` and `Fastest` were wrong; `EFFICIENCY SCORE` is now 10 × ratio + MB/s, so `Best Overall` can name a different entry. Progress goes to stderr, so `--format json` stdout is valid JSON. | Re-run benchmarks you compared. |
+
+### Budgets and cost
+
+| Change | What to do |
+|--------|------------|
+| **`budget status` reports the cumulative totals it enforces** (#1247), over the project's whole history, with no monthly period. The burn rate and the 30-day projection come from that history, so a project with older spend no longer reads `WILL EXCEED` because of it. `budget_projection` and `volume_projection` alerts fire when the projection passes the limit. | Nothing; enforcement was already cumulative. |
+| **Totals never drop at the 10,000-record cap** (#1275). The oldest records are carried forward as totals, so spend, volume, `budget status`, `cost projects` and compliance reports keep them. `cost project` breakdowns show a `(carried forward)` line, and the `--json` of forecasts, burn rates, `cost report` and DVC stage summaries gains `partial_history` (#1291). | Upgrade every machine that shares the store together ([upgrade notes](#next-release-unreleased)). |
+| **`create upload` and `migrate` are budget-gated** (#1249). They refuse to write past the global ceiling or the `--project`'s budget or quota, and refuse when the budget store exists but can't be loaded. `migrate` checks after it has downloaded and extracted the source, so a refused migration has read the archive but writes nothing. With `--project`, or whenever a store exists, both record what they stored. | Pass `--ignore-budget` where a migration must go ahead. |
+| **An upload without `--project` counts toward the global budget** when a budget store exists (#1211), and `budget status --global` shows the volume ceiling. | Check `cargoship budget status --global`. |
+| **Cost estimates and the budget gate count more of the bill, so they go up** (#1276, #1291): S3's minimum billable object size for small objects (128 KB in STANDARD_IA, ONEZONE_IA and GLACIER_IR; 40 KB in GLACIER and DEEP_ARCHIVE), the Intelligent-Tiering monitoring fee, and per-class GET and LIST prices. With live pricing (the AWS Pricing API, which the budget gate and `cost` commands use when they can reach it, and `estimate --real-time-pricing`), request prices are read per request rather than per 1,000 (#1252), DEEP_ARCHIVE PUTs are priced at the Deep Archive rate (#1253), Glacier Instant Retrieval at its own tier (#1208), and each class gets its own storage price (#1289). | A budget can be reached sooner, a DEEP_ARCHIVE one most of all. Re-run estimates you rely on, and check `cargoship budget status` against your limits. |
+| **CloudWatch gets the projection alerts** (#1248). With CloudWatch alerts on, `budget_projection` and `volume_projection` alerts publish `BudgetProjectedPercent` and `VolumeProjectedPercent`; they used to fail. A webhook's projection alert gains `projected_spend` or `projected_volume_gb`. | Add CloudWatch alarms on the new metrics if you want them. |
+
+### Fleet, DVC and other commands
+
+| Change | What to do |
+|--------|------------|
 | **Fleet heartbeats are stored SSE-KMS under the fleet key** (#1212). Reading them (`fleet status`, `fleet monitor`, the dashboard's Fleet view) needs `kms:Decrypt` on the key. A heartbeat that exists but can't be read is reported, not skipped: `fleet status` lists the readable writers, then exits `1`, and `fleet monitor` fails the pass. | For a fleet with a KMS key, grant every control-side identity that reads the fleet `kms:Decrypt` on the fleet key. The writers' own policies need no change. |
 | **`balance --execute` refuses an upload copied to another bucket** (#1209); it used to overwrite the original's manifest. | Rebalance the original, in its own bucket. |
-| **With `XDG_DATA_HOME` set, restore jobs live in `$XDG_DATA_HOME/cargoship/restore-jobs`** (#1245), as documented; they were saved in `$XDG_DATA_HOME/restore-jobs`. The first `restore` or `restore jobs` command moves the jobs saved there. | Nothing. |
+| **The dvc-cargoship plugin drives the real CLI** (#1240). Listing a remote works, pulls work, small files are staged as hard links or copies rather than symbolic links, and a push that records fewer files than it staged fails. A large file is stored at its cache key (`files/md5/ab/cdef…`). The plugin needs CargoShip v0.47.0 or later (#1279). | Upgrade CargoShip and the plugin together. Push again anything pushed with an earlier plugin: it couldn't be read back through it. |
 | **Generated `.dvc` files record `hash: md5`** (#1189), so DVC 3 no longer reports CRLF text files as modified. | Regenerate sidecars made earlier with `dvc export --force`. |
-| **An upload without `--project` counts toward the global budget** when a budget store exists (#1211), and `budget status --global` shows the volume ceiling. | Check `cargoship budget status --global`. |
-| **Glacier Instant Retrieval requests are priced at their own tier** (#1208) when live pricing is used. | Re-run estimates that used live pricing. |
+| **`dvc export --cache-dir` and `upload --dvc-cache-dir` are deprecated** (#1188). They never had an effect; they now print a notice and are gone from `--help`. | Remove them from scripts. |
+| **`dvc status` prints each file's local path** (#1254); `--json` adds `local_path` beside the recorded `path`. | Nothing. |
 
 ## v0.46.0
 
@@ -92,7 +159,7 @@ wrote down long ago can start to take effect.
 | **A plaintext manifest that claims to be encrypted is refused** (#1039). | Nothing; it guards against a downgrade. |
 | **An over-limit manifest fails the upload** (#1035), rather than leaving one readers reject. | Split very large trees into several uploads. |
 | **`upload --incremental` refuses a `--prev-manifest` the destination doesn't hold** (exit `2`, #1087). | Use a previous manifest from the same bucket and prefix, or use `sync`. |
-| **Flags that did nothing are wired, refused or deprecated** (#1044): `--direct-upload=false` works; `--shard-count` is validated (sync 1–100, upload 0–32); `--tracing` produces spans; `--transporter staging` and `adaptive` and `--disable-staging` are deprecated (they behave as `basic`, now the default); `--tag` without `--project` warns; `create --destination` moved to `create keys`. | Remove deprecated flags from scripts; fix any out-of-range `--shard-count`. |
+| **Flags that did nothing are wired, refused or deprecated** (#1044): `--direct-upload=false` is accepted, but until v0.47.0 it behaved as if unset, so a small tree was still sent direct (#1243); `--shard-count` is validated (sync 1–100, upload 0–32); `--tracing` produces spans; `--transporter staging` and `adaptive` and `--disable-staging` are deprecated (they behave as `basic`, now the default); `--tag` without `--project` warns; `create --destination` moved to `create keys`. | Remove deprecated flags from scripts; fix any out-of-range `--shard-count`. |
 | **`--auto-tier` picks each direct-mode object's class** (#1014), so small uploads can land in GLACIER or DEEP_ARCHIVE. | Restoring them now needs a thaw. |
 | **`create upload dirA dirB` makes one upload per directory** (#1017). | Expect several upload IDs. |
 | **Archives made on Windows use `/` names** (#1047). Files too large for S3's part or object limits are refused or re-planned before any bytes are sent. | Nothing. |
@@ -124,7 +191,7 @@ The first audit-2 release: data loss, money, and security.
 | **`delete` refuses a copied or moved upload** unless `--allow-relocated` (#1023). Prune and `balance --execute` refuse relocated data. | Delete copies with `--allow-relocated`, which removes only the copy. |
 | **`sync` fails on an unreadable previous manifest** (#992) instead of re-uploading everything. Fleet agents fail the cycle, and use the manifest cache only when S3 denies access (#1024). | Fix the access, or run `sync --force` for a deliberate full sync. |
 | **`restore` and `browse` exit `75` while chunks are still in Glacier** (#979); `--json` prints a `pending` status. | Treat `75` as "try later" in scripts; see [exit codes](/reference/exit-codes). |
-| **Restored files keep their archived permissions** (#974). | Nothing; executables keep `+x`, private files stay private. |
+| **Files restored from a chunked upload keep their archived permissions** (#974): executables keep `+x`, and private files stay private. A [direct upload](/intro/concepts#direct-upload)'s files still restored as `0644` until v0.47.0 (#1241). | Nothing for chunked uploads. For direct uploads, see [Check your existing data once](#check-your-existing-data-once). |
 | **File names that aren't valid UTF-8 are refused** (#1003); the run fails and names them. | Rename them before uploading. |
 | **No hidden $1000/month budget** (#988). With no budget configured, uploads are never refused, and `0` means unlimited. A budget store that exists but can't be read stops `upload` and `ghostship run` (#1078). | Set real limits with `cargoship budget set`; use `--ignore-budget` to override. |
 | **Lifecycle templates never archive manifests** (#993), and apply to your `--prefix`. | Re-apply templates set up earlier; their rules archived `manifest.json.gz` too. |
