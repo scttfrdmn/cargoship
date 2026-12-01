@@ -1,21 +1,22 @@
 # API stability & versioning
 
-CargoShip follows [Semantic Versioning 2.0.0](https://semver.org/):
-`MAJOR.MINOR.PATCH`. This page explains what that means for the CLI and for
-projects that import CargoShip as a Go library.
-
-CargoShip follows [Semantic Versioning 2.0.0](https://semver.org/), but the exact
-compatibility rules differ before and after `v1.0` — as SemVer itself specifies
-for the `0.x` series. **CargoShip is currently `v0.x`, so the pre-1.0 policy
-below is the one in force today.**
+CargoShip follows [Semantic Versioning 2.0.0](https://semver.org/)
+(`MAJOR.MINOR.PATCH`), whose compatibility rules differ before and after `v1.0`.
+**CargoShip is currently `v0.x`, so the pre-1.0 policy below is the one in force
+today.** This page explains what that means for the CLI and for projects that
+import CargoShip as a Go library.
 
 ## Current policy (pre-1.0)
 
-- **`0.MINOR.0`** (`v0.13 → v0.14`) — *may* contain **documented breaking
-  changes** alongside new features. This is standard for the `0.x` series. Any
-  break is called out in the release notes with a migration path.
-- **`0.MINOR.PATCH`** (`v0.13.1 → v0.13.2`) — bug fixes, security patches,
-  performance, and docs. Always backward compatible; safe to upgrade immediately.
+- **`0.MINOR.0`** (`v0.45 → v0.46`) — *may* contain **documented breaking
+  changes** alongside new features. This is standard for the `0.x` series. Each
+  one is listed under "Behaviour changes" or "Upgrade notes" in the changelog, and
+  on [Upgrading and behaviour changes](/start/upgrading) with what to do.
+- **`0.MINOR.PATCH`** (`v0.44.0 → v0.44.1`) — bug fixes, security patches,
+  performance, and docs. A fix can still change behaviour where the old behaviour
+  was the bug: v0.41.1 made `config --file x.toml` a usage error (exit 2), and
+  stopped `config --show` rewriting the config file. Read the release notes before
+  upgrading.
 
 Even so, the packages marked **Stable** below are not broken casually — they get
 the [deprecation policy](#deprecation-policy) treatment rather than abrupt
@@ -37,12 +38,12 @@ Public APIs are classified into three levels:
   and `pkg/aws/config` (`S3Config`, `StorageClass` constants). Backward compatible
   within the major version; new methods and fields may be added, but existing ones
   are not removed or changed.
-- **Beta** — cost-control config and `pkg/multiregion` coordination. Usable but
-  still evolving; changes come with a deprecation notice (at least 2 minor
-  versions).
-- **Experimental** — `pkg/staging`, `pkg/s3optimization` (predictive prefetching).
-  May change in any version without notice; marked with
-  `// Experimental` comments.
+- **Beta** — cost-control config. Usable but still evolving; changes come with a
+  deprecation notice (at least 2 minor versions).
+- **Experimental** — `pkg/multiregion` (a library, not wired into the CLI, whose
+  transfer path is simulated; see [maturity](/project/maturity)), `pkg/staging`, and
+  `pkg/s3optimization` (predictive prefetching). May change in any version without
+  notice.
 
 ## Deprecation policy
 
@@ -56,14 +57,15 @@ For production, pin an exact version and test before upgrading rather than track
 `latest`:
 
 ```
-require github.com/scttfrdmn/cargoship v0.13.2
+require github.com/scttfrdmn/cargoship v0.46.0
 ```
 
-Patch upgrades are always safe; test minor upgrades in development first; plan for
-major upgrades using the migration guide.
+Read the release notes before any upgrade, test minor upgrades in development
+first, and plan for major upgrades using the migration guide.
 
 ## See also
 
-- [Manifest schema (v2.0)](/reference/format/manifest) — the on-disk format version.
+- [Manifest schema (v2.2)](/reference/format/manifest) — the on-disk format version.
+- [Upgrading and behaviour changes](/start/upgrading).
 - [Reading archives (Go library)](/reference/format/library-api).
 - [CHANGELOG](https://github.com/scttfrdmn/cargoship/blob/main/CHANGELOG.md).

@@ -8,17 +8,32 @@ rules behind these levels, see [API stability & versioning](/project/versioning)
 
 ## What the levels mean
 
-**Stable** means the interface and archive format are intended for continued use
-and are protected by release-gating verification against real S3. It does not
-imply a commercial support SLA or a long production history.
+**Stable** means the interface and archive format are intended for continued use,
+and are covered by the real-S3 verification run on every release tag. That run is
+recorded, not blocking: a failure is published with the release rather than
+stopping it, as happened for v0.43.0 and v0.44.0. It does not imply a commercial
+support SLA or a long production history.
 
 That distinction is deliberate. Stable paths *have* had consequential defects
-found in them — v0.16.1 and v0.17.0 fixed last-file truncation in compressed
-chunks and a path traversal on the default `download` path. What the label
-promises is not that no bug will be found; it is that the path is covered by the
-release gate, that a fix ships, and that the format keeps its compatibility
-guarantee. Every release's verification evidence is published — see
-[verification reports](/project/verification-reports#published-reports).
+found in them:
+
+- v0.16.1 and v0.17.0 fixed last-file truncation in compressed chunks and a path
+  traversal on the default `download` path.
+- v0.42.0 and v0.43.0 fixed the 21 findings of a data-loss audit of the whole
+  codebase ([#900](https://github.com/scttfrdmn/cargoship/issues/900)), among them
+  retries that stored empty chunks, resume binding files to the wrong chunks, and
+  restores that destroyed existing files. Until v0.43.0, `lifecycle` also replaced
+  other teams' lifecycle rules on a shared bucket.
+- v0.44.0 to v0.46.0 fixed a second audit
+  ([#968](https://github.com/scttfrdmn/cargoship/issues/968)): among others,
+  `--storage-class` ignored on the default path (#1000), a hidden $1000/month
+  budget (#988), and documented settings and flags that did nothing.
+
+What the label promises is not that no bug will be found; it is that the path is
+covered by the release run, that a fix ships, and that the format keeps its
+compatibility guarantee. Every release's verification evidence is published — see
+[verification reports](/project/verification-reports#published-reports), and the
+[upgrading page](/start/upgrading) for what each fix changed.
 
 **Beta** means functional and used, but the command surface, configuration, or
 wire format may change between minor releases (documented per release).
@@ -45,8 +60,8 @@ it (and CI enforces those citations resolve) on the
 | **DVC integration** | **Beta** | The Go `dvc` commands and Python plugin work; command surface and metadata may change between minor releases (changes are documented per release). |
 | **Magika AI file detection** | **Beta / opt-in** | Requires `pip install magika`; degrades gracefully when absent. |
 | **Multi-region** | **Experimental** | A library capability in `pkg/multiregion`, **not** wired into `cargoship upload` today — see the [multi-region note](/guides/features/multi-region). Use `--region` + sharding for in-region parallelism. |
-| **Ghostship fleet mode** | **Beta** | Unattended write-only agents with per-writer isolation, signed config over S3, heartbeats, budget caps and an immutability audit — shipped across v0.32.0–v0.35.0 ([#604](https://github.com/scttfrdmn/cargoship/issues/604)). Functional and exercised against real S3 and real IAM, but the config schema and the `fleet`/`ghostship` command surface may still change between minor releases. See [fleet mode](/enterprise/ghost-ship) and the [NAS guide](/enterprise/qnap). |
-| **Legacy ghost-ship agents** | **Removed** | The central controller, `cargoship-launch` agent and `webui` were **removed in v0.20.0** ([#340](https://github.com/scttfrdmn/cargoship/issues/340)); nothing accepts remote commands. The current fleet mode is outbound-only and unrelated to that design — see [Distributed / Enterprise](/enterprise/). |
+| **Fleet mode (ghostship)** | **Beta** | Unattended write-only agents with per-writer isolation, signed config over S3, heartbeats, budget caps and an immutability audit — shipped across v0.32.0–v0.35.0 ([#604](https://github.com/scttfrdmn/cargoship/issues/604)). Functional and exercised against real S3 and real IAM, but the config schema and the `fleet`/`ghostship` command surface may still change between minor releases. A signed-config agent writes at the bucket root rather than under the fleet base ([#958](https://github.com/scttfrdmn/cargoship/issues/958)), and KMS for fleet data arrived only in v0.46.0. See [fleet mode](/enterprise/ghost-ship) and the [NAS guide](/enterprise/qnap). |
+| **Legacy agents and controller** | **Removed** | The central controller, `cargoship-launch` agent and `webui` were **removed in v0.20.0** ([#340](https://github.com/scttfrdmn/cargoship/issues/340)); nothing accepts remote commands. The current fleet mode is outbound-only and unrelated to that design — see [Distributed / Enterprise](/enterprise/). |
 | **Public Go API** | **Mixed** | Stability is per-package — some packages are stable, others beta. See [API stability](/project/versioning#stability-levels-for-the-go-library). |
 
 ## Guarantees
@@ -55,9 +70,11 @@ it (and CI enforces those citations resolve) on the
   later releases within the format-version guarantees in the spec. This is the
   guarantee that matters most for archival software, and it's the one we hold
   most firmly.
-- **Semantic versioning** — `v0.PATCH` is always safe to upgrade;
-  `v0.MINOR` *may* carry documented breaking changes while pre-1.0. See
-  [versioning](/project/versioning).
+- **Versioning** — while pre-1.0, a minor release (`0.Y.0`) may change behaviour;
+  each change is listed under "Behaviour changes" in the changelog and on the
+  [upgrading page](/start/upgrading). A patch release (`0.Y.Z`) carries fixes, but
+  a fix can itself change behaviour: v0.41.1 made `config --file x.toml` a usage
+  error (exit 2). See [versioning](/project/versioning).
 - **Security** — the current minor release receives security fixes; see the
   [Security Policy](https://github.com/scttfrdmn/cargoship/blob/main/SECURITY.md).
 
@@ -67,9 +84,6 @@ it (and CI enforces those citations resolve) on the
   a small team — there is no contractual response or resolution time.
 - **No recovery-time objective** for fleet agents. A writer that stops is reported as
   stale by `cargoship fleet monitor`, but nothing restarts it for you.
-- **macOS binaries are not notarized** ([#407](https://github.com/scttfrdmn/cargoship/issues/407)),
-  so a downloaded release is quarantined by Gatekeeper — see
-  [installation](/start/install).
 - **`dataset prune` cannot prune encrypted-manifest datasets.** It needs to read the
   manifest chain to decide what is safe to delete, which it cannot do for
   `--encrypt-manifest` datasets, so those grow until pruned by hand or by an S3
@@ -79,11 +93,12 @@ it (and CI enforces those citations resolve) on the
 
 ## Using it in production today
 
-Reasonable if you: pin a specific release, rely on the **stable** components, keep
-`verify` in your workflow (prove the round trip), and treat beta/experimental
-features as opt-in. The archive format's portability — plain `tar.zst` objects
-plus a documented JSON manifest — means your data isn't hostage to the tool even
-if you stop using it.
+Reasonable if you: pin a specific release, read the [upgrading page](/start/upgrading)
+before moving to a new one, rely on the **stable** components, keep
+`verify --deep` and a test restore in your workflow (prove the round trip), and
+treat beta/experimental features as opt-in. The archive format's portability —
+plain `tar.zst` objects plus a documented JSON manifest — means your data isn't
+hostage to the tool even if you stop using it.
 
 Judge the claim on the evidence rather than the label:
 [per-release verification reports](/project/verification-reports#published-reports)

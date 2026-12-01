@@ -269,26 +269,16 @@ experimental. For in-region parallelism today, use `--region` plus sharding.
 
 ### Advanced dashboard views
 
-**What it would do.** Extend the terminal dashboard beyond its current
-real-data views. The `dashboard` command was rebuilt (#435) as a focused,
-read-only, real-data view with three tabs (Overview / Costs / Uploads) sourced
-from the local cost ledger and resume state — no fabricated data. Candidate
-additional views:
+**Status: shipped.** This entry was a deferred follow-up to #435 and is kept for
+the record. The `dashboard` command was rebuilt (#435) as a focused, read-only,
+real-data view, first with three local tabs (Overview / Costs / Uploads) sourced
+from the local cost ledger and resume state. Passing an S3 target now adds three
+views: the two this entry proposed, and a fleet view.
 
-- a **completed-uploads inventory** built from S3 manifests (list what has
-  actually been uploaded to a bucket, read from the manifests themselves); and
-- an on-demand **bucket `analyze` view** (summarize/inspect a bucket's archives
-  on demand).
+- **Inventory** — completed uploads, read from the manifests under the prefix;
+- **Analyze** — an on-demand bucket cost/savings scan (press `a`);
+- **🚢 Fleet** — the writers reporting heartbeats under the prefix.
 
-**Status:** deferred (follow-ups to #435). The base dashboard is real and
-shipping; these specific additional views are not built.
-
-**Why it's not here now.** The rebuild deliberately scoped to data CargoShip can
-read locally without fabrication. The S3-manifest inventory and bucket-analyze
-views require reading and summarizing remote manifests, which is additional real
-work left for later.
-
-**Sketch of a real implementation.** Reuse the existing manifest-reading path
-(the same one behind `info`) to list/summarize archives under a bucket/prefix,
-render the result read-only in the TUI, and keep the honest empty/unavailable
-states the rebuilt dashboard already uses when there is nothing to show.
+All six views keep the honest empty/unavailable states: when a source has no
+data, the view says so rather than fabricating any. See
+[`cargoship dashboard`](/reference/commands/diagnostics).

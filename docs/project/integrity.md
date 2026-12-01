@@ -105,9 +105,11 @@ throughput matters more than catching corruption.
 Integrity you can only check with the tool that wrote the data is weak
 integrity. CargoShip's on-disk format is **open, documented, and versioned**:
 
-- Chunks are `tar` archives wrapped in a single `zstd` frame — extract with
-  standard `tar` and `zstd`.
-- The manifest is JSON (optionally gzipped) with a
+- Chunks are `tar` archives, usually compressed with `zstd` as a series of
+  independently decodable frames (one every 16 MiB by default), which `zstd -d`
+  decodes as one stream; chunks of already-compressed files are plain `.tar`.
+  Direct-upload objects are the files themselves.
+- The manifest is gzip-compressed JSON with a
   [published schema](/reference/format/manifest).
 - The full wire format is specified in the
   [Archive & Manifest Format Spec](/reference/format/).
@@ -121,11 +123,14 @@ This is enforced, not just claimed:
   standard-library tooling (`gzip`, `json`, `tar`) plus `zstd` — none of
   CargoShip's own code — proving the spec is sufficient for a third party to
   recover data in any language.
-- **Version fixtures** (`2.0`, `1.0`) are checked in and must keep parsing and
-  validating, so a format-version bump can't silently orphan older archives.
+- **Version fixtures** (`v2.0`, `v2.1`) are checked in and must keep parsing and
+  validating, so a format-version bump can't silently orphan older archives. There
+  is no `2.2` fixture yet.
 
-If CargoShip disappeared tomorrow, your data would still come back with tools
-that ship on every Unix system.
+If CargoShip disappeared tomorrow, your data would still come back with common
+tools: `gzip`, `tar` and a JSON parser ship with every Unix system, and `zstd` is
+one package away (`brew install zstd` on macOS). An `--encrypt-manifest` manifest
+also needs AWS KMS to decrypt.
 
 ## 3. The claim is tested continuously
 
@@ -134,12 +139,15 @@ The integrity mechanisms are exercised on every change, not just at release:
 - Emulator-based round-trip tests (upload → download → verify) run on every PR,
   credential-free.
 - A real-AWS integration lane runs the same round-trip against a real S3 bucket
-  on **every release tag** — so a published version is always validated against
-  real S3, and the result is published as a
-  [verification report](/project/verification-reports). A weekly canary runs the
-  same lane to catch environmental drift between releases. It deliberately does
-  *not* run per-PR: it needs real credentials and mutates a shared bucket, and
-  the emulator lane above already guards every change.
+  on **every release tag**, and the result is published as a
+  [verification report](/project/verification-reports). The lane runs alongside
+  publishing, and its report attaches to the release afterwards. A failure is
+  recorded, not blocking: v0.43.0 and v0.44.0 shipped with failing runs (both from
+  emulator-only tests, with the corpus round-tripping byte-identical), and the next
+  patch carried the fix. A weekly canary runs the same lane to catch environmental
+  drift between releases. It deliberately does *not* run per-PR: it needs real
+  credentials and mutates a shared bucket, and the emulator lane above already
+  guards every change.
 - The deep-verify path is tested against **deliberately corrupted** objects —
   the test suite confirms that flipping a byte in storage makes `verify --deep`
   fail loudly. Detecting corruption is the guarantee; the tests prove it detects.
@@ -186,14 +194,14 @@ Being explicit about the boundaries is part of the model:
   Lock — and audit that it's actually enabled with
   [`cargoship fleet lock-status`](/enterprise/ghost-ship), which reports bucket
   versioning + Object Lock + the abort-incomplete-MPU lifecycle rule.
-- **Fleet mode narrows the write-access threat.** A ghostship agent's IAM is
+- **Fleet mode narrows the write-access threat.** A fleet agent's IAM is
   **write-only and delete-free** (PutObject on its own `writers/<id>/` prefix, no
   `s3:DeleteObject`, and `kms:Decrypt` only through S3 for SSE-KMS multipart
-  uploads), so a compromised agent can append to its
-  own subtree but cannot overwrite-and-rewrite history, read other writers, or
-  delete anything. Combined with S3 Versioning + Object Lock on the bucket, even a
-  stolen *delete-capable* control credential can't destroy history within the
-  retention window. The agent's config is pulled from S3 and **ed25519
+  uploads), so a compromised agent cannot read other writers or delete anything.
+  It *can* overwrite objects in its own prefix, chunks and manifests included:
+  without S3 Versioning that replaces history. With S3 Versioning + Object Lock on
+  the bucket, the earlier versions survive, and even a stolen *delete-capable*
+  control credential can't destroy history within the retention window. The agent's config is pulled from S3 and **ed25519
   signature-verified** (keep-last-good on a bad refresh, and scope-widening
   requires an explicit signed opt-in), so a tampered config can't redirect what a
   writer reads or deletes. See [ghost-ship](/enterprise/ghost-ship).
@@ -217,9 +225,9 @@ You never have to trust this page. To confirm integrity end to end:
 cargoship verify s3://bucket/prefix/uploads/<upload-id> --deep
 
 # 2. Or bypass CargoShip entirely — pull a chunk and extract with standard tools.
+#    (gunzip -c manifest.json.gz | jq shows which chunk holds which file.)
 aws s3 cp s3://bucket/prefix/uploads/<upload-id>/shard-0/chunk-0.tar.zst .
-zstd -d chunk-0.tar.zst
-tar xf chunk-0.tar
+zstd -dc chunk-0.tar.zst | tar xf -      # a plain chunk-N.tar needs only tar xf
 
 # 3. Recompute a file's checksum and compare it to the manifest's record.
 sha256sum path/to/restored/file
@@ -230,11 +238,11 @@ manifest, the file is byte-identical to what was uploaded. That check depends on
 nothing but `sha256sum` and a JSON parser — which is the whole point.
 
 And you don't have to take the claim on faith for a given release either. The
-same round trip is run against real S3 before each version ships, and the result
-is published: for **v0.18.0**, 20 files / 61.01 MB round-tripped byte-identical
-across both the direct and chunked paths, with 0 byte-identity failures and 45/45
+same round trip is run against real S3 on each release tag, and the result is
+published: for **v0.45.0**, 20 files / 61.01 MB round-tripped byte-identical
+across both the direct and chunked paths, with 0 byte-identity failures and 53/53
 integration suites passing —
-[read the report](https://github.com/scttfrdmn/cargoship/releases/download/v0.18.0/v0.18.0-2026-08-02.md)
+[read the report](https://github.com/scttfrdmn/cargoship/releases/download/v0.45.0/v0.45.0-2026-11-30.md)
 or see [all published reports](/project/verification-reports#published-reports).
 
 ## See also
