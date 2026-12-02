@@ -94,14 +94,25 @@ type CostForecast struct {
 	R2Score              float64 `json:"r2_score"`                // Coefficient of determination
 
 	// Budget impact analysis
-	BudgetExhaustionDate  *time.Time `json:"budget_exhaustion_date,omitempty"` // When budget will run out
-	DaysUntilExhaustion   int        `json:"days_until_exhaustion"`
-	ExhaustionProbability float64    `json:"exhaustion_probability"` // 0.0 to 1.0
+	BudgetExhaustionDate *time.Time `json:"budget_exhaustion_date,omitempty"` // When budget will run out
+	DaysUntilExhaustion  int        `json:"days_until_exhaustion"`
+	// ExhaustionProbability (0.0 to 1.0) is the probability that the budget
+	// has run out by BudgetExhaustionDate or, when the forecast stays within
+	// the budget for the whole horizon (DaysUntilExhaustion -1), by the
+	// horizon's last day (#1367). See PredictBudgetExhaustion.
+	ExhaustionProbability float64 `json:"exhaustion_probability"`
 
 	// PartialHistory is true when the look-back window reaches into records the
 	// ledger cap trimmed and carried forward as totals (#1275). Those have no
 	// per-day detail, so the history this forecast used leaves them out (#1291).
 	PartialHistory bool `json:"partial_history,omitempty"`
+
+	// stdErr maps a forecast day to the standard error of DailyForecasts[day],
+	// the σ its 95% interval is ±1.96 of (#1367). Only the linear model sets
+	// it, and not for two days of history, which leave no residual to take it
+	// from. It isn't serialized: PredictBudgetExhaustion reads it from the
+	// forecast it has just made.
+	stdErr map[int]float64
 }
 
 // ForecastEngine generates cost forecasts using multiple models
@@ -604,11 +615,21 @@ func (fe *ForecastEngine) generateLinearForecast(projectID string, forecastDays 
 	if n > 2 {
 		stdError = math.Sqrt(sumSquaredResiduals / (n - 2))
 	}
+	// predictionSE is the standard error of the forecast h days out.
+	predictionSE := func(h float64) float64 {
+		return stdError * math.Sqrt(1+1/n+h*h/(n*sumX2/n))
+	}
+	if n > 2 {
+		forecast.stdErr = make(map[int]float64, forecastDays)
+		for day := 1; day <= forecastDays; day++ {
+			forecast.stdErr[day] = predictionSE(float64(day))
+		}
+	}
 
 	// Confidence intervals at key time points (95% confidence, z = 1.96)
 	z := 1.96
 	if n > 2 && forecastDays >= 7 {
-		margin := z * stdError * math.Sqrt(1+1/n+7*7/(n*sumX2/n))
+		margin := z * predictionSE(7)
 		forecast.Confidence7Days = &ConfidenceInterval{
 			ConfidenceLevel: 95,
 			Prediction:      forecast.Predicted7Days,
@@ -617,7 +638,7 @@ func (fe *ForecastEngine) generateLinearForecast(projectID string, forecastDays 
 		}
 	}
 	if n > 2 && forecastDays >= 30 {
-		margin := z * stdError * math.Sqrt(1+1/n+30*30/(n*sumX2/n))
+		margin := z * predictionSE(30)
 		forecast.Confidence30Days = &ConfidenceInterval{
 			ConfidenceLevel: 95,
 			Prediction:      forecast.Predicted30Days,
@@ -626,7 +647,7 @@ func (fe *ForecastEngine) generateLinearForecast(projectID string, forecastDays 
 		}
 	}
 	if n > 2 && forecastDays >= 90 {
-		margin := z * stdError * math.Sqrt(1+1/n+90*90/(n*sumX2/n))
+		margin := z * predictionSE(90)
 		forecast.Confidence90Days = &ConfidenceInterval{
 			ConfidenceLevel: 95,
 			Prediction:      forecast.Predicted90Days,
@@ -873,10 +894,24 @@ func (fe *ForecastEngine) generateEnsembleForecast(projectID string, forecastDay
 	return ensemble, nil
 }
 
-// PredictBudgetExhaustion calculates when a budget will be exhausted
+// exhaustionHorizon is the number of days PredictBudgetExhaustion forecasts.
+const exhaustionHorizon = 90
+
+// PredictBudgetExhaustion forecasts when the budget left (currentBudget minus
+// spentAmount) runs out, with a 90-day linear forecast. BudgetExhaustionDate
+// is the first day the forecast spend reaches it; DaysUntilExhaustion is -1
+// when no day within the 90 does.
+//
+// ExhaustionProbability is the probability that the budget has run out by that
+// day, or by day 90 when the forecast stays within it (#1367): Φ((spend −
+// remaining)/σ), σ being the forecast's standard error for the day (its 95%
+// interval's half-width over 1.96). On the exhaustion day the forecast spend
+// has reached the budget, so the probability is at least 0.5, and near 0.5
+// unless the forecast overshoots by a good part of σ. A budget already spent
+// is 1. With two days of history there is no σ: the probability is 0.5 on the
+// exhaustion day and 0 otherwise.
 func (fe *ForecastEngine) PredictBudgetExhaustion(projectID string, currentBudget, spentAmount float64) (*CostForecast, error) {
-	// Generate 90-day forecast
-	forecast, err := fe.GenerateForecast(projectID, ForecastModelLinear, 90)
+	forecast, err := fe.GenerateForecast(projectID, ForecastModelLinear, exhaustionHorizon)
 	if err != nil {
 		return nil, err
 	}
@@ -892,30 +927,61 @@ func (fe *ForecastEngine) PredictBudgetExhaustion(projectID string, currentBudge
 	}
 
 	// Find day when forecast exceeds remaining budget
-	for day := 1; day <= 90; day++ {
+	for day := 1; day <= exhaustionHorizon; day++ {
 		predictedCost := forecast.DailyForecasts[day] - forecast.BaseCost
 		if predictedCost >= remainingBudget {
 			exhaustionDate := time.Now().Add(time.Duration(day) * 24 * time.Hour)
 			forecast.BudgetExhaustionDate = &exhaustionDate
 			forecast.DaysUntilExhaustion = day
 
-			// Calculate exhaustion probability based on confidence intervals
-			// #1364: a zero-width interval made z a division by zero (0/0 is NaN).
-			if forecast.Confidence30Days != nil && day <= 30 &&
-				forecast.Confidence30Days.UpperBound > forecast.Confidence30Days.Prediction {
-				margin := forecast.Confidence30Days.UpperBound - forecast.Confidence30Days.Prediction
-				// Probability that cost exceeds budget (using normal distribution approximation)
-				z := (remainingBudget - predictedCost) / margin
-				forecast.ExhaustionProbability = 0.5 + 0.5*math.Erf(z/math.Sqrt(2))
-			} else {
-				forecast.ExhaustionProbability = 0.5 // Default to 50% if no confidence interval
+			// #1367: with no σ (two days of history), 0.5, the #1364 fallback:
+			// the forecast reaches the budget on this day, and there is no
+			// spread to say by how much it is likelier over than under.
+			p, ok := forecast.exhaustionProbability(day, remainingBudget)
+			if !ok {
+				p = 0.5
 			}
+			forecast.ExhaustionProbability = p
 			return forecast, nil
 		}
 	}
 
-	// Budget won't be exhausted within 90 days
+	// The forecast stays within the budget for the whole horizon. #1367: the
+	// probability is still that of running out by its last day, not 0; with no
+	// σ, the forecast alone says it doesn't: 0.
 	forecast.DaysUntilExhaustion = -1 // Indicates > 90 days
-	forecast.ExhaustionProbability = 0.0
+	forecast.ExhaustionProbability, _ = forecast.exhaustionProbability(exhaustionHorizon, remainingBudget)
 	return forecast, nil
+}
+
+// exhaustionProbability is the probability that the spend from now through
+// the forecast's day has reached remaining (#1367). The spend is modelled as
+// normal, with the forecast spend (DailyForecasts[day] minus BaseCost) as its
+// mean and the forecast's standard error for that day as σ, so it is
+// Φ((spend − remaining)/σ). That rises with day as the forecast spend does,
+// and is 0.5 on the day the forecast spend meets remaining. σ = 0 (history lying exactly on the fitted
+// line) is the formula's limit: 1 past the budget, 0 short of it, 0.5 on it.
+// ok is false when the forecast has no σ for day.
+//
+// Spend is cumulative and so never falls: the budget has run out by day if,
+// and only if, the spend through day has reached it. The normal model, though,
+// is the linear fit's own: it assumes independent errors, which a cumulative
+// series doesn't have, so the probability is only as good as that interval.
+func (f *CostForecast) exhaustionProbability(day int, remaining float64) (p float64, ok bool) {
+	sigma, ok := f.stdErr[day]
+	if !ok || math.IsNaN(sigma) || math.IsInf(sigma, 0) || sigma < 0 {
+		return 0, false
+	}
+	spend := f.DailyForecasts[day] - f.BaseCost
+	if sigma == 0 {
+		switch {
+		case spend > remaining:
+			return 1, true
+		case spend < remaining:
+			return 0, true
+		}
+		return 0.5, true
+	}
+	// Φ(x) = erfc(−x/√2)/2, with x = (spend − remaining)/σ.
+	return 0.5 * math.Erfc((remaining-spend)/(sigma*math.Sqrt2)), true
 }
