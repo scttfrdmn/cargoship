@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -45,20 +44,21 @@ func TestOutput_1254(t *testing.T) {
 	id := uploadIDFromKeys(t, "loud", e.keys(t, "loud"))
 	url := "s3://" + e.bucket + "/loud/uploads/" + id
 
-	// --quiet keeps one line: "Manifest uploaded", which names the upload and
-	// which dvc-cargoship before v0.47.0 reads the upload ID from.
+	// #1300: --quiet drops the "Manifest uploaded" line as well
+	// (TestQuiet_DropsTheManifestLine); a script reads the upload ID from
+	// --json.
 	t.Run("quiet upload prints no progress lines", func(t *testing.T) {
 		out, err := runOut(t, NewUploadCmd(), src, "s3://"+e.bucket+"/quiet", "--region", testRegion, "--ignore-budget", "--quiet")
 		require.NoError(t, err, out)
 		assert.NotContains(t, out, "Using direct upload mode")
-		assert.Equal(t, 1, strings.Count(out, "Manifest uploaded"), out)
+		assert.NotContains(t, out, "Manifest uploaded")
 	})
 
 	t.Run("quiet sync prints no progress lines", func(t *testing.T) {
 		out, err := runOut(t, NewSyncCmd(), src, "s3://"+e.bucket+"/quiet-sync", "--region", testRegion, "--ignore-budget", "--quiet")
 		require.NoError(t, err, out)
 		assert.NotContains(t, out, "Using direct upload mode")
-		assert.Equal(t, 1, strings.Count(out, "Manifest uploaded"), out)
+		assert.NotContains(t, out, "Manifest uploaded")
 	})
 
 	t.Run("info and delete say ago once", func(t *testing.T) {

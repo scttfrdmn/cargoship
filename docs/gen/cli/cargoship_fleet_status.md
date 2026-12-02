@@ -12,9 +12,17 @@ S3_URL is the prefix the agents' writers/&lt;id&gt;/ prefixes are under, not a
 writers/&lt;id&gt;/ sub-prefix itself. For agents run as 'ghostship run SOURCE_DIR
 S3_URL' (or 'cargoship sync --writer-id'), that is the S3_URL they back up to.
 Agents run with --config-url write their data and heartbeats at the bucket
-root, s3://BUCKET/writers/&lt;id&gt;/, so give s3://BUCKET for them (#958). Writers
-that have not written a heartbeat yet are omitted. A heartbeat that exists but can't be read (a fleet with a KMS key needs
-kms:Decrypt on it) is reported after the others, and the command exits 1.
+root, s3://BUCKET/writers/&lt;id&gt;/, so give s3://BUCKET for them (#958).
+
+A writer with objects under writers/&lt;id&gt;/ but no heartbeat, or one that
+doesn't parse, is listed after the others as HEALTHY NO, with the reason, when
+its newest object was written, and whether it has finished a backup. A new
+writer is like this until its first backup ends; see 'fleet monitor' for when
+it counts as stale. In --json such a writer has "heartbeat": "missing" or
+"unparseable", "last_activity" and "completed_backup". These rows don't change
+the exit code. A heartbeat that exists but can't be read (a fleet with a KMS
+key needs kms:Decrypt on it) is reported after the others, and the command
+exits 1.
 
 Examples:
   cargoship fleet status s3://backups/nas

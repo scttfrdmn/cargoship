@@ -7,10 +7,15 @@ Predict when budget will be exhausted
 Predict when a budget will be exhausted based on current spending patterns.
 
 Calculates:
-- Exact date when budget will run out
+- The date a 90-day linear forecast's spend reaches the budget
 - Days until exhaustion
-- Probability of exhaustion (based on confidence intervals)
+- The probability the budget has run out by that date, or by day 90 when the
+  forecast stays within it, from the forecast's 95% interval. The forecast
+  reaches the budget on that date, so the probability then is at least 50%.
 - Budget usage forecast with confidence bounds
+
+Forecasting is experimental: the forecast, and so the probability, assume
+spend keeps to the line fitted to its history. Treat them as a rough guide.
 
 Handles edge cases:
 - Budget already exhausted (today)

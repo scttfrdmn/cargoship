@@ -78,6 +78,13 @@ type Builder struct {
 	// prior manifest's Files) does not re-append them when the scanner rediscovers
 	// the same corpus and doubles TotalFiles. Keyed by fileEntryKey.
 	seen map[string]bool
+
+	// byPath indexes manifest.Files by Path: the position of the first entry
+	// recorded for each path. A direct upload updates one entry per stored file
+	// (RecordDirectFile, SetFileContentHash, SetFileMode), and finding it by a
+	// scan made an upload of n files O(n²) under the lock (#1342). Entries are
+	// only ever appended, so a position never moves.
+	byPath map[string]int
 }
 
 // fileEntryKey is a FileEntry's unique identity for dedup — its path, plus the
@@ -110,6 +117,7 @@ func NewBuilder(uploadID, sourcePath, bucket, prefix, region string) (*Builder, 
 		},
 		hostname: hostname,
 		seen:     make(map[string]bool),
+		byPath:   make(map[string]int),
 	}, nil
 }
 
@@ -170,11 +178,13 @@ func NewBuilderFromExisting(existing *Manifest) (*Builder, error) {
 		cloned.TotalBytes += f.Size
 	}
 
-	return &Builder{
+	b := &Builder{
 		manifest: cloned,
 		hostname: hostname,
 		seen:     seen,
-	}, nil
+	}
+	b.reindexFiles()
+	return b, nil
 }
 
 // cloneEncryption copies e so a resumed builder can't alias the source manifest.
@@ -261,9 +271,47 @@ func (b *Builder) AddFile(entry FileEntry) {
 		return
 	}
 	b.seen[key] = true
+	b.appendFile(entry)
+}
+
+// appendFile appends entry to the manifest's files, indexing it by path, and
+// counts it. The caller holds b.mu.
+func (b *Builder) appendFile(entry FileEntry) {
+	if _, ok := b.byPath[entry.Path]; !ok {
+		b.byPath[entry.Path] = len(b.manifest.Files)
+	}
 	b.manifest.Files = append(b.manifest.Files, entry)
 	b.manifest.TotalFiles++
 	b.manifest.TotalBytes += entry.Size
+}
+
+// fileByPath returns the first entry recorded for path, or nil when there is
+// none. The caller holds b.mu.
+func (b *Builder) fileByPath(path string) *FileEntry {
+	i, ok := b.byPath[path]
+	if !ok {
+		return nil
+	}
+	if i >= len(b.manifest.Files) || b.manifest.Files[i].Path != path {
+		// Build hands out the live manifest, so a caller could have reordered
+		// its files. Re-index rather than update the wrong entry.
+		b.reindexFiles()
+		if i, ok = b.byPath[path]; !ok {
+			return nil
+		}
+	}
+	return &b.manifest.Files[i]
+}
+
+// reindexFiles rebuilds byPath from the manifest's files. The caller holds
+// b.mu.
+func (b *Builder) reindexFiles() {
+	b.byPath = make(map[string]int, len(b.manifest.Files))
+	for i := range b.manifest.Files {
+		if _, ok := b.byPath[b.manifest.Files[i].Path]; !ok {
+			b.byPath[b.manifest.Files[i].Path] = i
+		}
+	}
 }
 
 // AddFileBatch adds multiple files to the manifest in a single lock (Issue #34 Phase 1.4)
@@ -284,9 +332,7 @@ func (b *Builder) AddFileBatch(entries []FileEntry) {
 			continue
 		}
 		b.seen[key] = true
-		b.manifest.Files = append(b.manifest.Files, entry)
-		b.manifest.TotalFiles++
-		b.manifest.TotalBytes += entry.Size
+		b.appendFile(entry)
 	}
 }
 
@@ -539,16 +585,15 @@ func (b *Builder) AddFormatFeature(feature string) {
 func (b *Builder) UpdateFileS3KeyByPath(path string, shardID int, s3Key, checksum string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for i := range b.manifest.Files {
-		if b.manifest.Files[i].Path == path {
-			b.manifest.Files[i].S3Key = s3Key
-			b.manifest.Files[i].ShardID = shardID
-			b.manifest.Files[i].ChunkID = 0 // direct mode: no chunking
-			if checksum != "" {
-				b.manifest.Files[i].Checksum = checksum
-			}
-			return
-		}
+	f := b.fileByPath(path)
+	if f == nil {
+		return
+	}
+	f.S3Key = s3Key
+	f.ShardID = shardID
+	f.ChunkID = 0 // direct mode: no chunking
+	if checksum != "" {
+		f.Checksum = checksum
 	}
 }
 

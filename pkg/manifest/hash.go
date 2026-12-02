@@ -290,10 +290,7 @@ func (b *Builder) SetFileContentHashes(chunkID int, hashes map[string]string) {
 func (b *Builder) SetFileContentHash(path, contentHash string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for i := range b.manifest.Files {
-		if f := &b.manifest.Files[i]; f.Path == path {
-			f.ContentHash = contentHash
-			return
-		}
+	if f := b.fileByPath(path); f != nil {
+		f.ContentHash = contentHash
 	}
 }

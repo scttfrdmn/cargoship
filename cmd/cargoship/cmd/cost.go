@@ -380,10 +380,15 @@ Examples:
 		Long: `Predict when a budget will be exhausted based on current spending patterns.
 
 Calculates:
-- Exact date when budget will run out
+- The date a 90-day linear forecast's spend reaches the budget
 - Days until exhaustion
-- Probability of exhaustion (based on confidence intervals)
+- The probability the budget has run out by that date, or by day 90 when the
+  forecast stays within it, from the forecast's 95% interval. The forecast
+  reaches the budget on that date, so the probability then is at least 50%.
 - Budget usage forecast with confidence bounds
+
+Forecasting is experimental: the forecast, and so the probability, assume
+spend keeps to the line fitted to its history. Treat them as a rough guide.
 
 Handles edge cases:
 - Budget already exhausted (today)
@@ -1362,7 +1367,7 @@ func runExhaustion(ctx context.Context, region, projectID string, budget, spent 
 		} else if forecast.DaysUntilExhaustion > 0 {
 			fmt.Printf("   Exhaustion Date: %s\n", forecast.BudgetExhaustionDate.Format("2006-01-02"))
 			fmt.Printf("   Days Until:      %d days\n", forecast.DaysUntilExhaustion)
-			fmt.Printf("   Probability:     %.1f%%\n", forecast.ExhaustionProbability*100)
+			fmt.Printf("   Probability:     %.1f%% (of running out by then)\n", forecast.ExhaustionProbability*100)
 
 			// Warning levels
 			if forecast.DaysUntilExhaustion <= 7 {
@@ -1376,8 +1381,10 @@ func runExhaustion(ctx context.Context, region, projectID string, budget, spent 
 			}
 		}
 	} else {
-		fmt.Printf("   Status:          ✅ Budget will NOT exhaust within 90 days\n")
-		fmt.Printf("   Probability:     %.1f%%\n", forecast.ExhaustionProbability*100)
+		// #1367: the forecast stays within the budget; the probability is the
+		// chance it runs out within the 90 days anyway.
+		fmt.Printf("   Status:          ✅ Forecast stays within the budget for 90 days\n")
+		fmt.Printf("   Probability:     %.1f%% (of running out within 90 days)\n", forecast.ExhaustionProbability*100)
 	}
 	fmt.Println()
 

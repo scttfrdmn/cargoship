@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/spf13/cobra"
@@ -142,7 +143,7 @@ type dashFleet struct {
 }
 
 func (d dashFleet) ListWriters(ctx context.Context) ([]tui.WriterSummary, error) {
-	statuses, unreadable, err := listWriterStatuses(ctx, d.client, d.bucket, d.prefix)
+	statuses, silent, unreadable, err := listWriterStatuses(ctx, d.client, d.bucket, d.prefix)
 	if err != nil {
 		return nil, err
 	}
@@ -158,6 +159,11 @@ func (d dashFleet) ListWriters(ctx context.Context) ([]tui.WriterSummary, error)
 			LastError:     firstSourceError(st.Sources),
 			UpdatedAt:     st.UpdatedAt,
 		})
+	}
+	// #1342: so is a writer with data but no usable heartbeat.
+	now := time.Now()
+	for _, s := range silent {
+		out = append(out, tui.WriterSummary{WriterID: s.WriterID, LastError: silentWriterDetail(s, now)})
 	}
 	// #1212: a writer whose heartbeat can't be read is shown, unhealthy.
 	if unreadable != nil {

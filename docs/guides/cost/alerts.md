@@ -52,7 +52,7 @@ Alerts fire on these conditions:
 | `volume_over_quota` | Volume exceeds the maximum quota |
 | `budget_projection` | At the burn rate over the project's history, spend passes the budget within 30 days |
 | `volume_projection` | At the volume rate over the project's history, volume passes the quota within 30 days |
-| `stale_writer` | A fleet writer's heartbeat is overdue (sent by `fleet monitor`, per writer) |
+| `stale_writer` | A fleet writer's heartbeat is overdue, or a writer with data has none or an unparseable one (sent by `fleet monitor`, per writer) |
 
 Each carries a severity: `info` (below threshold), `warning` (past threshold,
 under max), or `critical` (over max / action required). Slack messages are

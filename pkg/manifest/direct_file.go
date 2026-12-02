@@ -14,22 +14,19 @@ import (
 func (b *Builder) RecordDirectFile(path string, shardID int, s3Key, checksum string, size int64, modTime time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for i := range b.manifest.Files {
-		f := &b.manifest.Files[i]
-		if f.Path != path {
-			continue
-		}
-		f.S3Key, f.ShardID, f.ChunkID = s3Key, shardID, 0 // direct mode: no chunking
-		if checksum != "" {
-			f.Checksum = checksum
-		}
-		if f.Size != size {
-			b.manifest.TotalBytes += size - f.Size
-			f.Size = size
-		}
-		f.ModTime = modTime
+	f := b.fileByPath(path)
+	if f == nil {
 		return
 	}
+	f.S3Key, f.ShardID, f.ChunkID = s3Key, shardID, 0 // direct mode: no chunking
+	if checksum != "" {
+		f.Checksum = checksum
+	}
+	if f.Size != size {
+		b.manifest.TotalBytes += size - f.Size
+		f.Size = size
+	}
+	f.ModTime = modTime
 }
 
 // SetFileMode records the Unix mode bits of a direct-upload file at path
@@ -38,11 +35,8 @@ func (b *Builder) RecordDirectFile(path string, shardID int, s3Key, checksum str
 func (b *Builder) SetFileMode(path string, mode uint32) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for i := range b.manifest.Files {
-		if f := &b.manifest.Files[i]; f.Path == path {
-			f.Mode = &mode
-			return
-		}
+	if f := b.fileByPath(path); f != nil {
+		f.Mode = &mode
 	}
 }
 

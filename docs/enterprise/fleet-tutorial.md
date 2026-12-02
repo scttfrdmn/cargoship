@@ -256,7 +256,9 @@ you configure with `cargoship alerts`; run it on a schedule from the control mac
 With `--once` it exits 1 when a writer is stale or an alert or budget check fails, so
 cron or a CI job can report it. `fleet status` also exits 1 when a heartbeat exists but
 can't be read, which for a KMS fleet usually means the reading identity lacks
-`kms:Decrypt`. The alert secrets (`CARGOSHIP_SMTP_PASSWORD`,
+`kms:Decrypt`. A writer with data but no heartbeat, or one that doesn't parse, is listed
+as unhealthy and counts as stale, except a new writer still in its first backup (see
+[Monitoring](/enterprise/ghost-ship#monitoring)). The alert secrets (`CARGOSHIP_SMTP_PASSWORD`,
 `CARGOSHIP_SLACK_WEBHOOK_URL`, `CARGOSHIP_WEBHOOK_URL`) must be in that job's
 environment; they are never saved. Each writer reports the **config version** it is
 running (in `--json`), so a bad rollout is visible fleet-wide.

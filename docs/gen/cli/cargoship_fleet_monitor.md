@@ -12,6 +12,13 @@ and budget alerts go out through the same configured channels (see 'cargoship al
 
 S3_URL is as for 'fleet status': s3://BUCKET for agents run with --config-url.
 
+A writer with objects under writers/&lt;id&gt;/ but no usable heartbeat (none, or one
+that doesn't parse) can't report its freshness, so it is stale too, with one
+exception. An agent writes its first heartbeat when its first backup ends, so a
+new writer is in its first backup, not stale, while it has no heartbeat, no
+completed backup, and has written an object within the threshold. Once its
+uploads stop for longer than the threshold, it is stale.
+
 Alerts are de-duplicated per writer by the alert cooldown; a writer alerts at most
 once per cooldown window. With no alert channel configured, this still logs the fleet
 state on every pass. Runs on an interval; --once does a single pass (for cron), and
