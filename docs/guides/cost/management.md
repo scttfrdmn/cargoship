@@ -135,8 +135,23 @@ cargoship cost exhaustion --budget 1000 --spent 450
 cargoship cost exhaustion genomics-2026 --budget 500
 ```
 
-Returns the exhaustion date, days remaining, and probability bounds. This is the
-analytic behind budget projection alerts — to *enforce* a limit rather than just
+Returns the exhaustion date, the days remaining, and the probability that the
+budget has run out by that date. It uses a 90-day `linear` forecast. The date is
+the first day the forecast spend reaches the budget, so on that date the
+probability is at least 50%: near 50% when the forecast's spread is wide
+against a day's spend, and higher the further the forecast passes the budget
+that day, measured against that spread. When the forecast stays within the
+budget for all 90 days, the probability is the chance it runs out within them
+anyway.
+
+The probability is only as good as the forecast. It treats the forecast error as
+normal, with the spread of the forecast's 95% interval, so it inherits the
+[experimental](#forecast-future-spend) model's assumptions. With exactly two
+days of history there is no interval: it reads 50% on the exhaustion date, and
+0% when the forecast outlasts the 90 days.
+
+Budget projection alerts don't use this forecast: they use the simpler
+projected spend `budget status` reports. To *enforce* a limit rather than just
 predict it, set a budget (see below).
 
 ## From reporting to enforcement
