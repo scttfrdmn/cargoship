@@ -159,10 +159,15 @@ func NewPipelineTransporter(config TransporterConfig) (s3transport.BasicTranspor
 	}
 }
 
-// createBasicTransporter creates a basic S3 transporter using AWS SDK uploader
+// createBasicTransporter creates a basic S3 transporter using AWS SDK uploader.
+//
+// The "created … transporter" lines here and below log at debug level (#1382):
+// they're construction details, the command already prints the transporter it
+// chose, and at INFO they were the one log line `upload --quiet` still wrote.
+// --verbose shows them.
 func createBasicTransporter(s3Client *s3.Client, s3Config awsconfig.S3Config, logger *slog.Logger) (s3transport.BasicTransporter, error) {
 	transporter := s3transport.NewTransporter(s3Client, s3Config)
-	logger.Info("created basic S3 transporter",
+	logger.Debug("created basic S3 transporter",
 		"bucket", s3Config.Bucket,
 		"chunk_size", s3Config.MultipartChunkSize,
 		"concurrency", s3Config.Concurrency)
@@ -200,7 +205,7 @@ func createStagingTransporter(config TransporterConfig, s3Config awsconfig.S3Con
 		return nil, fmt.Errorf("failed to create staging transporter: %w", err)
 	}
 
-	logger.Info("created staging S3 transporter",
+	logger.Debug("created staging S3 transporter",
 		"bucket", s3Config.Bucket,
 		"staging_enabled", stagingConfig.EnableStaging,
 		"optimization_enabled", config.EnableOptimization,
@@ -249,7 +254,7 @@ func createAdaptiveTransporter(config TransporterConfig, s3Config awsconfig.S3Co
 		return nil, fmt.Errorf("failed to create adaptive transporter: %w", err)
 	}
 
-	logger.Info("created adaptive S3 transporter",
+	logger.Debug("created adaptive S3 transporter",
 		"bucket", s3Config.Bucket,
 		"staging_enabled", stagingConfig.EnableStaging,
 		"optimization_enabled", config.EnableOptimization,
@@ -273,7 +278,7 @@ func createOptimizedTransporter(config TransporterConfig, s3Config awsconfig.S3C
 		return nil, fmt.Errorf("failed to create optimized transporter: %w", err)
 	}
 
-	logger.Info("created optimized S3 transporter",
+	logger.Debug("created optimized S3 transporter",
 		"bucket", s3Config.Bucket,
 		"congestion_control", config.CongestionControl,
 		"bbr_enabled", true,
