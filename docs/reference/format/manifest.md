@@ -172,7 +172,8 @@ type FileEntry struct {
 	ArchiveOffset int64 `json:"archive_offset,omitempty"`
 
 	// Unix mode bits of a direct-upload file (#1241, since v0.47.0). See below.
-	Mode uint32 `json:"mode,omitempty"`
+	// nil = not recorded; a recorded 0 (a mode-0000 file) is written as 0.
+	Mode *uint32 `json:"mode,omitempty"`
 
 	// Optional metadata
 	Checksum    string            `json:"checksum,omitempty"`     // SHA256 checksum (optional)
@@ -213,9 +214,15 @@ header. Uploads written before v0.47.0 have no `mode`.
 Restore applies `mode` under the same rules as a tar header's mode (since
 v0.44.0): the permission bits only, never setuid, setgid or sticky. Without a
 recorded mode, a restored file keeps the mode of the file it replaces under
-`--overwrite`, or else gets `0644`. The field is additive and omitted when
-zero, so the manifest version stays `2.2`: a reader that predates it ignores the
-key and restores direct files as it always did.
+`--overwrite`, or else gets `0644`. The field is additive and omitted when not
+recorded, so the manifest version stays `2.2`: a reader that predates it ignores
+the key and restores direct files as it always did.
+
+A `mode` of `0` is a recorded mode: the file was mode `0000` (RHEL ships
+`/etc/shadow` that way), and it restores as `0000`, as a tar header's `0000`
+does (both since v0.48.0, #1342). Absent and `0` are different. v0.47.x wrote no
+key for a `0000` file, so its entry reads as not recorded, and a v0.47.x reader
+treats `"mode": 0` the same way.
 
 ::: warning Two different hashes — know which is which
 - `Checksum` is a **SHA256** and is the integrity signal for the file.

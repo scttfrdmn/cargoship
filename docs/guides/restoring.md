@@ -159,8 +159,9 @@ The same flags apply to `download`, `browse` and `restore jobs download`. In
 ### File permissions
 
 A restored file gets the permission bits it was archived with, so a `0600` key
-comes back `0600` and a `0755` script stays executable. Setuid, setgid and
-sticky bits are never restored. A file stored as its own object (the
+comes back `0600` and a `0755` script stays executable. A file archived as
+`0000` comes back `0000` (since v0.48.0; before, it came back `0644`). Setuid,
+setgid and sticky bits are never restored. A file stored as its own object (the
 direct-upload layout) has its mode in the manifest since v0.47.0. One uploaded
 earlier has no recorded mode: it keeps the mode of the file it replaces under
 `--overwrite`, and is otherwise created `0644`. While a file is

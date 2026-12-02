@@ -40,10 +40,19 @@ func (b *Builder) SetFileMode(path string, mode uint32) {
 	defer b.mu.Unlock()
 	for i := range b.manifest.Files {
 		if f := &b.manifest.Files[i]; f.Path == path {
-			f.Mode = mode
+			f.Mode = &mode
 			return
 		}
 	}
+}
+
+// RecordedMode returns the Unix mode bits e records and whether it records
+// any. A recorded 0 is a file that was mode 0000 (#1342), not a missing mode.
+func (e *FileEntry) RecordedMode() (mode uint32, ok bool) {
+	if e.Mode == nil {
+		return 0, false
+	}
+	return *e.Mode, true
 }
 
 // UnixModeBits converts fm to the Unix mode bits a tar header records for it

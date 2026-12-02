@@ -270,8 +270,11 @@ type FileEntry struct {
 	// the permission bits plus setuid (0o4000), setgid (0o2000) and sticky
 	// (0o1000). Direct uploads record it since v0.47.0 (#1241), since their
 	// objects carry no tar header; a chunked file's mode is in its tar header.
-	// Zero means not recorded. Restore applies the permission bits only.
-	Mode uint32 `json:"mode,omitempty"`
+	// nil (no "mode" key) means not recorded. A recorded 0 is a file that was
+	// mode 0000, written as "mode": 0 since v0.48.0 (#1342); v0.47.x dropped
+	// it, so such an entry reads as not recorded. Restore applies the
+	// permission bits only. Read it with RecordedMode.
+	Mode *uint32 `json:"mode,omitempty"`
 
 	// Optional metadata
 	Checksum    string            `json:"checksum,omitempty"`     // SHA256 checksum (optional)
