@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -83,19 +84,48 @@ func TestWriteStatus_KeyAndRoundTrip(t *testing.T) {
 }
 
 // fakeReadAPI serves a fixed set of CommonPrefixes and per-key object bodies,
-// and fails GetObject with getErrs[key] when one is set.
+// and fails GetObject with getErrs[key] when one is set. A listing without a
+// delimiter returns the objects and keys under its prefix, last modified at
+// modTimes[key] (fakeModTime when unset), or fails with listErrs[prefix].
 type fakeReadAPI struct {
 	commonPrefixes []string
 	objects        map[string][]byte
+	keys           []string // objects with no body, listed only
+	modTimes       map[string]time.Time
 	getErrs        map[string]error
+	listErrs       map[string]error
 	gotListPrefix  string
 }
 
+var fakeModTime = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
 func (f *fakeReadAPI) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
-	f.gotListPrefix = aws.ToString(in.Prefix)
+	prefix := aws.ToString(in.Prefix)
 	out := &s3.ListObjectsV2Output{}
-	for _, p := range f.commonPrefixes {
-		out.CommonPrefixes = append(out.CommonPrefixes, s3types.CommonPrefix{Prefix: aws.String(p)})
+	if aws.ToString(in.Delimiter) != "" {
+		f.gotListPrefix = prefix
+		for _, p := range f.commonPrefixes {
+			out.CommonPrefixes = append(out.CommonPrefixes, s3types.CommonPrefix{Prefix: aws.String(p)})
+		}
+		return out, nil
+	}
+	if err := f.listErrs[prefix]; err != nil {
+		return nil, err
+	}
+	keys := append([]string(nil), f.keys...)
+	for k := range f.objects {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if !strings.HasPrefix(k, prefix) {
+			continue
+		}
+		mod, ok := f.modTimes[k]
+		if !ok {
+			mod = fakeModTime
+		}
+		out.Contents = append(out.Contents, s3types.Object{Key: aws.String(k), LastModified: aws.Time(mod)})
 	}
 	return out, nil
 }
@@ -132,17 +162,34 @@ func TestListWriterStatuses(t *testing.T) {
 			"nas/writers/a/status.json":   mustJSON(t, WriterStatus{WriterID: "a", Sources: []SourceStatus{{OK: true}}}),
 			"nas/writers/b/status.json":   mustJSON(t, WriterStatus{WriterID: "b", Sources: []SourceStatus{{OK: false, LastError: "boom"}}}),
 			"nas/writers/bad/status.json": []byte("{not json"),
-			// "missing" has no status.json at all.
+		},
+		// "missing" has a completed backup and no status.json at all.
+		keys: []string{
+			"nas/writers/missing/uploads/u1/shard-0/chunk-0.tar.zst",
+			"nas/writers/missing/uploads/u1/manifest.json.gz",
 		},
 	}
-	got, err := ListWriterStatuses(context.Background(), api, "bucket", "nas")
+	got, silent, err := ListWriterStatuses(context.Background(), api, "bucket", "nas")
 	if err != nil {
 		t.Fatalf("ListWriterStatuses: %v", err)
 	}
 	if api.gotListPrefix != "nas/writers/" {
 		t.Errorf("list prefix = %q, want nas/writers/", api.gotListPrefix)
 	}
-	// bad (unparseable) and missing (no object) are both skipped.
+	// #1342: bad (unparseable) and missing (no object) used to be skipped; they
+	// come back as silent writers.
+	want := []SilentWriter{
+		{WriterID: "bad", Unparseable: true, LastActivity: fakeModTime},
+		{WriterID: "missing", LastActivity: fakeModTime, CompletedBackup: true},
+	}
+	if len(silent) != len(want) {
+		t.Fatalf("silent = %+v, want %+v", silent, want)
+	}
+	for i := range want {
+		if silent[i] != want[i] {
+			t.Errorf("silent[%d] = %+v, want %+v", i, silent[i], want[i])
+		}
+	}
 	if len(got) != 2 {
 		t.Fatalf("got %d writers, want 2: %+v", len(got), got)
 	}
@@ -171,7 +218,7 @@ func TestListWriterStatuses_ReportsUnreadableHeartbeat(t *testing.T) {
 		},
 		getErrs: map[string]error{"nas/writers/kms/status.json": denied},
 	}
-	got, err := ListWriterStatuses(context.Background(), api, "bucket", "nas")
+	got, silent, err := ListWriterStatuses(context.Background(), api, "bucket", "nas")
 	var unreadable *UnreadableHeartbeatsError
 	if !errors.As(err, &unreadable) {
 		t.Fatalf("ListWriterStatuses error = %v, want an UnreadableHeartbeatsError naming writer kms", err)
@@ -182,25 +229,101 @@ func TestListWriterStatuses_ReportsUnreadableHeartbeat(t *testing.T) {
 	if !strings.Contains(err.Error(), "kms:Decrypt") {
 		t.Errorf("error %q should point at kms:Decrypt", err)
 	}
-	// The readable writer is still returned; the one with no heartbeat yet is skipped.
+	// The readable writer is still returned, and the one with no heartbeat too.
 	if len(got) != 1 || got[0].WriterID != "a" {
 		t.Errorf("got %+v, want only writer a", got)
 	}
+	if len(silent) != 1 || silent[0].WriterID != "missing" {
+		t.Errorf("silent = %+v, want only writer missing", silent)
+	}
 }
 
-func TestListWriterStatuses_SkipsOversizedBody(t *testing.T) {
+func TestListWriterStatuses_OversizedBodyIsUnparseable(t *testing.T) {
 	huge := bytes.Repeat([]byte("x"), maxStatusBytes+1024)
 	api := &fakeReadAPI{
 		commonPrefixes: []string{"nas/writers/big/"},
 		objects:        map[string][]byte{"nas/writers/big/status.json": huge},
 	}
-	got, err := ListWriterStatuses(context.Background(), api, "bucket", "nas")
+	got, silent, err := ListWriterStatuses(context.Background(), api, "bucket", "nas")
 	if err != nil {
 		t.Fatalf("ListWriterStatuses: %v", err)
 	}
-	// A body truncated at the size bound won't parse as JSON, so it's skipped.
-	if len(got) != 0 {
-		t.Errorf("oversized body should be skipped, got %d writers", len(got))
+	// A body truncated at the size bound won't parse as JSON.
+	if len(got) != 0 || len(silent) != 1 || !silent[0].Unparseable {
+		t.Errorf("got %+v, silent %+v: want the oversized heartbeat reported as unparseable", got, silent)
+	}
+}
+
+// TestListWriterStatuses_SilentWriterObjects: what a silent writer's objects
+// say about it. Its newest object is its last activity; a final manifest, in
+// any form and in the legacy "//uploads/" location too, is a completed backup,
+// and nothing else is; a listing that fails is reported on the writer, not as
+// an error for the fleet.
+func TestListWriterStatuses_SilentWriterObjects(t *testing.T) {
+	older, newer := fakeModTime.Add(-time.Hour), fakeModTime.Add(time.Hour)
+	denied := errors.New("api error AccessDenied")
+	api := &fakeReadAPI{
+		commonPrefixes: []string{"nas/writers/new/", "nas/writers/enc/", "nas/writers/legacy/", "nas/writers/denied/"},
+		keys: []string{
+			"nas/writers/new/uploads/u1/shard-0/chunk-0.tar.zst",
+			"nas/writers/new/uploads/u1/shard-0/chunk-1.tar.zst",
+			"nas/writers/new/uploads/u1/manifest.partial.json.gz", // not a final manifest
+			"nas/writers/enc/uploads/u1/manifest.encrypted.json.gz",
+			"nas/writers/legacy//uploads/u1/manifest.json",
+			"nas/writers/denied/uploads/u1/manifest.json.gz",
+		},
+		modTimes: map[string]time.Time{
+			"nas/writers/new/uploads/u1/shard-0/chunk-0.tar.zst": older,
+			"nas/writers/new/uploads/u1/shard-0/chunk-1.tar.zst": newer,
+		},
+		listErrs: map[string]error{"nas/writers/denied/": denied},
+	}
+	got, silent, err := ListWriterStatuses(context.Background(), api, "bucket", "nas")
+	if err != nil || len(got) != 0 {
+		t.Fatalf("ListWriterStatuses = %+v, %v; want only silent writers", got, err)
+	}
+	byID := map[string]SilentWriter{}
+	for _, s := range silent {
+		byID[s.WriterID] = s
+	}
+	if s := byID["new"]; s.CompletedBackup || !s.LastActivity.Equal(newer) || s.ListErr != nil {
+		t.Errorf("new = %+v, want no completed backup and its newest object's time", s)
+	}
+	for _, id := range []string{"enc", "legacy"} {
+		if s := byID[id]; !s.CompletedBackup {
+			t.Errorf("%s = %+v, want a completed backup", id, s)
+		}
+	}
+	if s := byID["denied"]; !errors.Is(s.ListErr, denied) || s.CompletedBackup || !s.LastActivity.IsZero() {
+		t.Errorf("denied = %+v, want the list error and nothing else known", s)
+	}
+}
+
+// TestSilentWriter_InFirstBackup pins the grace rule (#1342): only a writer
+// with no heartbeat at all, no completed backup, and an object written within
+// the threshold is a new writer in its first backup.
+func TestSilentWriter_InFirstBackup(t *testing.T) {
+	now := fakeModTime
+	const threshold = 2 * time.Hour
+	tests := []struct {
+		name string
+		s    SilentWriter
+		want bool
+	}{
+		{"uploading its first backup", SilentWriter{LastActivity: now.Add(-time.Minute)}, true},
+		{"at the threshold", SilentWriter{LastActivity: now.Add(-threshold)}, true},
+		{"uploads stopped past the threshold", SilentWriter{LastActivity: now.Add(-threshold - time.Second)}, false},
+		{"completed a backup, no heartbeat", SilentWriter{LastActivity: now.Add(-time.Minute), CompletedBackup: true}, false},
+		{"unparseable heartbeat", SilentWriter{LastActivity: now.Add(-time.Minute), Unparseable: true}, false},
+		{"objects not listed", SilentWriter{ListErr: errors.New("denied")}, false},
+		{"no objects found", SilentWriter{}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.s.InFirstBackup(now, threshold); got != tt.want {
+				t.Errorf("InFirstBackup = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 

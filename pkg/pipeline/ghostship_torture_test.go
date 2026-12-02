@@ -465,8 +465,9 @@ func runGhostshipHeartbeatCoexistence(t *testing.T, rng *rand.Rand) {
 	requireBytesByRelPath(t, found, s3Client, bucket, want, "with heartbeat present")
 
 	// The heartbeat itself is still readable + parseable by the control side.
-	statuses, err := fleet.ListWriterStatuses(ctx, s3Client, bucket, base)
+	statuses, silent, err := fleet.ListWriterStatuses(ctx, s3Client, bucket, base)
 	require.NoError(t, err)
+	require.Empty(t, silent, "the writer's heartbeat must be usable")
 	require.Len(t, statuses, 1, "control side should see exactly one writer")
 	require.Equal(t, writerID, statuses[0].WriterID)
 	require.True(t, statuses[0].Healthy(), "writer should report healthy")

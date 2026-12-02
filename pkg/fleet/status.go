@@ -15,6 +15,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 const (
@@ -45,6 +47,39 @@ func (e *UnreadableHeartbeatsError) Error() string {
 	}
 	return fmt.Sprintf("could not read the heartbeat of %d writer(s) (a fleet with a KMS key needs kms:Decrypt on it to read them): %s",
 		len(ids), strings.Join(parts, "; "))
+}
+
+// SilentWriter is a writer with objects under writers/<id>/ but no usable
+// heartbeat (#1342): it never wrote a status.json, or the one there doesn't
+// parse. ListWriterStatuses used to skip these, so fleet status didn't list
+// them and fleet monitor never alerted on them. What is known about one comes
+// from a listing of its objects.
+type SilentWriter struct {
+	WriterID string
+	// Unparseable is set when the writer's status.json exists but doesn't
+	// parse. Otherwise it has none.
+	Unparseable bool
+	// LastActivity is when the writer's newest object was written, its
+	// status.json included. Zero when ListErr is set.
+	LastActivity time.Time
+	// CompletedBackup reports whether the writer has a final manifest, so has
+	// finished at least one backup.
+	CompletedBackup bool
+	// ListErr is why the writer's objects couldn't be listed, which leaves
+	// LastActivity and CompletedBackup unknown.
+	ListErr error
+}
+
+// InFirstBackup reports whether s is a new writer still in its first backup
+// at now. An agent writes its first heartbeat when its first cycle ends, so
+// until then it has data and no heartbeat. It is in its first backup while it
+// has no status.json at all, no completed backup, and an object written within
+// threshold. A writer whose uploads stopped for longer than threshold, or that
+// completed a backup without a heartbeat, or whose heartbeat doesn't parse, is
+// not; fleet monitor counts it as stale.
+func (s SilentWriter) InFirstBackup(now time.Time, threshold time.Duration) bool {
+	return !s.Unparseable && s.ListErr == nil && !s.CompletedBackup &&
+		!s.LastActivity.IsZero() && now.Sub(s.LastActivity) <= threshold
 }
 
 // SourceStatus is the last-known state of one backed-up source directory (#615).
@@ -145,11 +180,12 @@ func WriteStatus(ctx context.Context, api s3PutAPI, bucket, writerPrefix string,
 
 // ListWriterStatuses enumerates writers under <basePrefix>/writers/ and returns each
 // one's heartbeat. basePrefix is the fleet's shared base prefix (NOT writer-folded).
-// A writer with no status.json yet, or an unparseable (untrusted) one, is skipped.
+// A writer with no status.json, or an unparseable (untrusted) one, comes back as a
+// SilentWriter (#1342), described by one more paginated listing of its own prefix.
 // A heartbeat that exists but can't be read (access denied, no kms:Decrypt on the
-// fleet key) is reported: the heartbeats that were read come back together with an
+// fleet key) is reported: what was read comes back together with an
 // *UnreadableHeartbeatsError naming the rest.
-func ListWriterStatuses(ctx context.Context, api s3ReadAPI, bucket, basePrefix string) ([]WriterStatus, error) {
+func ListWriterStatuses(ctx context.Context, api s3ReadAPI, bucket, basePrefix string) ([]WriterStatus, []SilentWriter, error) {
 	listPrefix := path.Join(basePrefix, "writers") + "/"
 	pager := s3.NewListObjectsV2Paginator(api, &s3.ListObjectsV2Input{
 		Bucket:    aws.String(bucket),
@@ -157,11 +193,12 @@ func ListWriterStatuses(ctx context.Context, api s3ReadAPI, bucket, basePrefix s
 		Delimiter: aws.String("/"),
 	})
 	var out []WriterStatus
+	var silent []SilentWriter
 	unreadable := map[string]error{}
 	for pager.HasMorePages() {
 		page, err := pager.NextPage(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("list writers under %s: %w", listPrefix, err)
+			return nil, nil, fmt.Errorf("list writers under %s: %w", listPrefix, err)
 		}
 		for _, cp := range page.CommonPrefixes {
 			writerPrefix := strings.TrimSuffix(aws.ToString(cp.Prefix), "/") // <basePrefix>/writers/<id>
@@ -169,22 +206,74 @@ func ListWriterStatuses(ctx context.Context, api s3ReadAPI, bucket, basePrefix s
 			switch {
 			case err == nil:
 				out = append(out, st)
-			case errors.Is(err, errSkipHeartbeat):
-				// no heartbeat yet, or an unparseable one
+			case errors.Is(err, errNoHeartbeat), errors.Is(err, errUnparseableHeartbeat):
+				silent = append(silent, describeSilentWriter(ctx, api, bucket, writerPrefix, errors.Is(err, errUnparseableHeartbeat)))
 			default:
 				unreadable[path.Base(writerPrefix)] = err
 			}
 		}
 	}
 	if len(unreadable) > 0 {
-		return out, &UnreadableHeartbeatsError{Writers: unreadable}
+		return out, silent, &UnreadableHeartbeatsError{Writers: unreadable}
 	}
-	return out, nil
+	return out, silent, nil
 }
 
-// errSkipHeartbeat marks a writer ListWriterStatuses skips: one with no
-// heartbeat yet, or with one that doesn't parse.
-var errSkipHeartbeat = errors.New("no usable heartbeat")
+// errNoHeartbeat and errUnparseableHeartbeat mark a writer with no usable
+// heartbeat: none at all, or one that doesn't parse. ListWriterStatuses
+// returns such a writer as a SilentWriter.
+var (
+	errNoHeartbeat          = errors.New("no heartbeat")
+	errUnparseableHeartbeat = errors.New("unparseable heartbeat")
+)
+
+// finalManifestNames are the object names of an upload's final manifest,
+// plaintext and encrypted, compressed and not.
+var finalManifestNames = map[string]bool{
+	manifest.ManifestFileNameGZ:          true,
+	manifest.ManifestFileName:            true,
+	manifest.EncryptedManifestFileNameGZ: true,
+	manifest.EncryptedManifestFileName:   true,
+}
+
+// describeSilentWriter lists the objects under writerPrefix, a writer with no
+// usable heartbeat, to find when it last wrote an object and whether it has
+// finished a backup.
+func describeSilentWriter(ctx context.Context, api s3ReadAPI, bucket, writerPrefix string, unparseable bool) SilentWriter {
+	s := SilentWriter{WriterID: path.Base(writerPrefix), Unparseable: unparseable}
+	uploads := manifest.UploadsPrefixes(writerPrefix)
+	pager := s3.NewListObjectsV2Paginator(api, &s3.ListObjectsV2Input{
+		Bucket: aws.String(bucket),
+		Prefix: aws.String(writerPrefix + "/"),
+	})
+	for pager.HasMorePages() {
+		page, err := pager.NextPage(ctx)
+		if err != nil {
+			return SilentWriter{WriterID: s.WriterID, Unparseable: unparseable,
+				ListErr: fmt.Errorf("list %s/: %w", writerPrefix, err)}
+		}
+		for _, obj := range page.Contents {
+			if t := aws.ToTime(obj.LastModified); t.After(s.LastActivity) {
+				s.LastActivity = t
+			}
+			if !s.CompletedBackup && isFinalManifestKey(uploads, aws.ToString(obj.Key)) {
+				s.CompletedBackup = true
+			}
+		}
+	}
+	return s
+}
+
+// isFinalManifestKey reports whether key is an upload's final manifest under
+// one of uploadsPrefixes.
+func isFinalManifestKey(uploadsPrefixes []string, key string) bool {
+	for _, p := range uploadsPrefixes {
+		if _, name, ok := manifest.UploadIDFromKey(p, key); ok && finalManifestNames[name] {
+			return true
+		}
+	}
+	return false
+}
 
 func getWriterStatus(ctx context.Context, api s3ReadAPI, bucket, writerPrefix string) (WriterStatus, error) {
 	obj, err := api.GetObject(ctx, &s3.GetObjectInput{
@@ -194,7 +283,7 @@ func getWriterStatus(ctx context.Context, api s3ReadAPI, bucket, writerPrefix st
 	if err != nil {
 		var nsk *types.NoSuchKey
 		if errors.As(err, &nsk) {
-			return WriterStatus{}, fmt.Errorf("%w: %w", errSkipHeartbeat, err)
+			return WriterStatus{}, fmt.Errorf("%w: %w", errNoHeartbeat, err)
 		}
 		return WriterStatus{}, err
 	}
@@ -206,8 +295,9 @@ func getWriterStatus(ctx context.Context, api s3ReadAPI, bucket, writerPrefix st
 	var st WriterStatus
 	if err := json.Unmarshal(data, &st); err != nil {
 		// An untrusted body (oversized ones are truncated so they fail here
-		// too): skipped, as before, so one writer can't break the fleet view.
-		return WriterStatus{}, fmt.Errorf("%w: %w", errSkipHeartbeat, err)
+		// too): reported as this writer's problem, so one writer can't break
+		// the fleet view (#1342).
+		return WriterStatus{}, fmt.Errorf("%w: %w", errUnparseableHeartbeat, err)
 	}
 	return st, nil
 }
