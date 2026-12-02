@@ -45,8 +45,11 @@ func TestBuilder_SetFileMode(t *testing.T) {
 	b.SetFileMode("/src/a", 0o600)
 	b.SetFileMode("/src/missing", 0o755) // no entry: no-op
 	m := b.Build()
-	assert.Equal(t, uint32(0o600), m.Files[0].Mode)
-	assert.Zero(t, m.Files[1].Mode)
+	mode, ok := m.Files[0].RecordedMode()
+	assert.True(t, ok)
+	assert.Equal(t, uint32(0o600), mode)
+	_, ok = m.Files[1].RecordedMode()
+	assert.False(t, ok, "a file given no mode records none")
 }
 
 // TestFileEntry_ModeIsOptional: "mode" is additive. An entry without one
@@ -57,13 +60,26 @@ func TestFileEntry_ModeIsOptional(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(b), `"mode"`)
 
-	b, err = json.Marshal(FileEntry{Path: "/src/a", Mode: 0o755})
+	mode := uint32(0o755)
+	b, err = json.Marshal(FileEntry{Path: "/src/a", Mode: &mode})
 	require.NoError(t, err)
 	assert.Contains(t, string(b), `"mode":493`)
 
 	var e FileEntry
 	require.NoError(t, json.Unmarshal([]byte(`{"path":"/src/a","size":1,"mod_time":"2026-01-01T00:00:00Z","chunk_id":0,"shard_id":0,"s3_key":"k"}`), &e))
-	assert.Zero(t, e.Mode)
+	_, ok := e.RecordedMode()
+	assert.False(t, ok, "an entry without \"mode\" records none")
+
+	// #1342: a recorded 0000 round-trips as "mode": 0, not as "no mode".
+	var zero uint32
+	b, err = json.Marshal(FileEntry{Path: "/src/a", Mode: &zero})
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `"mode":0`)
+	e = FileEntry{}
+	require.NoError(t, json.Unmarshal(b, &e))
+	got, ok := e.RecordedMode()
+	assert.True(t, ok)
+	assert.Zero(t, got)
 }
 
 // TestBatchRestore_DirectObjectRecordedModes pins #1241's restore side: a
@@ -76,7 +92,7 @@ func TestBatchRestore_DirectObjectRecordedModes(t *testing.T) {
 	sum := sha256.Sum256(content)
 	entry := func(name string, mode uint32) FileEntry {
 		return FileEntry{Path: "/src/" + name, Size: int64(len(content)), S3Key: "files/" + name,
-			Checksum: hex.EncodeToString(sum[:]), Mode: mode}
+			Checksum: hex.EncodeToString(sum[:]), Mode: &mode}
 	}
 	m := &Manifest{
 		Version: ManifestVersion, Bucket: "b", Prefix: "p", SourcePath: "/src",

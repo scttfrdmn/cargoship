@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -511,24 +512,25 @@ type atomicFile struct {
 // it replaces no existing file.
 const defaultRestoreMode os.FileMode = 0o644
 
-// archivedPerm returns the permission bits a tar header recorded, with setuid,
+// archivedPerm returns the permission bits of an archived mode, with setuid,
 // setgid and sticky dropped: a restore must not mint a setuid binary from an
-// archive. ok is false when the header records no bits at all (mode 0), which
-// callers treat as "no mode recorded".
-func archivedPerm(hdrMode int64) (perm os.FileMode, ok bool) {
-	perm = os.FileMode(hdrMode & 0o777)
-	return perm, perm != 0
+// archive.
+func archivedPerm(mode int64) os.FileMode {
+	return os.FileMode(mode & 0o777)
 }
 
-// restoreMode picks the permission bits for a restored file: the archived bits
-// when the archive recorded them, else the bits of the regular file being
-// replaced, else defaultRestoreMode. A direct-upload object has no tar header;
-// its archived bits are the manifest's FileEntry.Mode since v0.47.0 (#1241).
-// An older direct upload records none, so an --overwrite keeps the file's own
-// mode rather than widening a 0600 file to 0644 (#974).
-func restoreMode(root *os.Root, relPath string, hdrMode int64) os.FileMode {
-	if perm, ok := archivedPerm(hdrMode); ok {
-		return perm
+// restoreMode picks the permission bits for a restored file. When recorded is
+// set, they are the archived mode's bits, 0000 included: a tar header always
+// records the mode, and a direct-upload entry does since v0.47.0 (#1241). A
+// recorded 0 used to count as "no mode", so a 0000 file such as /etc/shadow
+// restored as 0644, readable by every user (#1342). With no recorded mode (a
+// direct upload before v0.47.0, or a frame whose member header lies in an
+// earlier frame), they are the bits of the regular file being replaced, so an
+// --overwrite doesn't widen a 0600 file to 0644 (#974), else
+// defaultRestoreMode.
+func restoreMode(root *os.Root, relPath string, mode int64, recorded bool) os.FileMode {
+	if recorded {
+		return archivedPerm(mode)
 	}
 	if fi, err := root.Lstat(relPath); err == nil && fi.Mode().IsRegular() {
 		return fi.Mode().Perm()
@@ -1457,7 +1459,7 @@ func (se *SelectiveExtractor) writeDirectFiles(r io.Reader, files []*FileEntry, 
 		src := r
 		var srcFile *os.File
 		if firstRel != "" {
-			if srcFile, err = root.Open(firstRel); err != nil {
+			if srcFile, err = openRestored(root, firstRel); err != nil {
 				return restored, totalBytes, fmt.Errorf("read %s: %w", firstRel, err)
 			}
 			src = srcFile
@@ -1483,8 +1485,9 @@ func (se *SelectiveExtractor) writeDirectFiles(r io.Reader, files []*FileEntry, 
 // if it passes verification.
 func (se *SelectiveExtractor) writeDirectObject(r io.Reader, entry *FileEntry, root *os.Root, rel string) (int64, error) {
 	// #1241: the recorded mode, under the tar-header rules (no setuid, setgid
-	// or sticky); 0 on an older upload.
-	a, err := createAtomic(root, rel, restoreMode(root, rel, int64(entry.Mode)))
+	// or sticky); none on an older upload.
+	mode, recorded := entry.RecordedMode()
+	a, err := createAtomic(root, rel, restoreMode(root, rel, int64(mode), recorded))
 	if err != nil {
 		return 0, err
 	}
@@ -1853,7 +1856,7 @@ func (se *SelectiveExtractor) writeFrameFile(raw []byte, decodedStart int64, ent
 	if err := prepareParents(root, rel); err != nil {
 		return 0, fmt.Errorf("%s: %w", entry.Path, err)
 	}
-	if err := writeContained(root, rel, content, restoreMode(root, rel, hdrMode)); err != nil {
+	if err := writeContained(root, rel, content, restoreMode(root, rel, hdrMode, hdrOK)); err != nil {
 		return 0, fmt.Errorf("%s: %w", entry.Path, err)
 	}
 	restoreModTime(root, rel, entry.ModTime)
@@ -2152,7 +2155,7 @@ func (se *SelectiveExtractor) streamMember(tr io.Reader, hdr *tar.Header, entry 
 			return 0, nil, nil, err
 		}
 	}
-	f, err := createAtomic(root, rel, restoreMode(root, rel, hdr.Mode))
+	f, err := createAtomic(root, rel, restoreMode(root, rel, hdr.Mode, true))
 	if err != nil {
 		return 0, nil, nil, err
 	}
@@ -2259,7 +2262,7 @@ func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, hdr *tar.He
 		if err != nil {
 			return restored, written, kept, err
 		}
-		mode := restoreMode(root, rel, hdr.Mode)
+		mode := restoreMode(root, rel, hdr.Mode, true)
 		if scratch != nil {
 			err = scratch.commitAs(rel, mode)
 			scratch = nil
@@ -2298,7 +2301,7 @@ func spoolMember(tr io.Reader, hdr *tar.Header, root *os.Root) (*atomicFile, []b
 // copyContained writes a copy of the file at src to rel with mode's permission
 // bits, atomically, both inside root.
 func copyContained(root *os.Root, src, rel string, mode os.FileMode) error {
-	in, err := root.Open(src)
+	in, err := openRestored(root, src)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", src, err)
 	}
@@ -2312,6 +2315,32 @@ func copyContained(root *os.Root, src, rel string, mode os.FileMode) error {
 		return fmt.Errorf("write %s: %w", rel, err)
 	}
 	return a.commit()
+}
+
+// openRestored opens src, a file this restore wrote, for reading. Its archived
+// mode may deny its owner read (0000 or 0200, #1342), so a duplicate copied
+// from it would fail for a restorer who isn't root. Then the owner read bit is
+// added just long enough to open it: the open descriptor stays readable once
+// the mode is put back.
+func openRestored(root *os.Root, src string) (*os.File, error) {
+	in, err := root.Open(src)
+	if err == nil || !errors.Is(err, fs.ErrPermission) {
+		return in, err
+	}
+	fi, serr := root.Lstat(src)
+	if serr != nil || !fi.Mode().IsRegular() {
+		return nil, err
+	}
+	perm := fi.Mode().Perm()
+	if cerr := root.Chmod(src, perm|0o400); cerr != nil {
+		return nil, err
+	}
+	in, err = root.Open(src)
+	if cerr := root.Chmod(src, perm); cerr != nil && err == nil {
+		_ = in.Close()
+		return nil, fmt.Errorf("restore the mode of %s: %w", src, cerr)
+	}
+	return in, err
 }
 
 // checkMemberSize rejects a tar member whose header declares a size other than

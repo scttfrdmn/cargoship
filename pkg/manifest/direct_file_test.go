@@ -89,11 +89,11 @@ func TestBuilder_DirectSettersUseFirstEntryForPath(t *testing.T) {
 			}
 			for _, i := range []int{1, 3} {
 				f := m.Files[i]
-				if f.S3Key != "key"+f.Path || f.Checksum != "sha"+f.Path || f.ContentHash != "md5"+f.Path || f.Mode != 0o640 || f.Size != 2 {
+				if f.S3Key != "key"+f.Path || f.Checksum != "sha"+f.Path || f.ContentHash != "md5"+f.Path || f.Mode == nil || *f.Mode != 0o640 || f.Size != 2 {
 					t.Errorf("entry %d = %+v, want every setter applied", i, f)
 				}
 			}
-			if f := m.Files[2]; f.Mode != 0 || f.ContentHash != "" || f.Size != 8 {
+			if f := m.Files[2]; f.Mode != nil || f.ContentHash != "" || f.Size != 8 {
 				t.Errorf("second part of /src/split = %+v, want it untouched (the first entry for a path is updated)", f)
 			}
 			if f := m.Files[0]; f.S3Key != "key/src/z" || f.Checksum != "sha/src/z" {
@@ -116,7 +116,7 @@ func TestBuilder_DirectSettersAfterReorder(t *testing.T) {
 	m.Files[0], m.Files[1] = m.Files[1], m.Files[0]
 
 	b.SetFileMode("/src/a", 0o600)
-	if m.Files[1].Path != "/src/a" || m.Files[1].Mode != 0o600 || m.Files[0].Mode != 0 {
+	if m.Files[1].Path != "/src/a" || m.Files[1].Mode == nil || *m.Files[1].Mode != 0o600 || m.Files[0].Mode != nil {
 		t.Fatalf("files = %+v, want only /src/a's mode set", m.Files)
 	}
 }
