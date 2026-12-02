@@ -118,12 +118,15 @@ type CostForecast struct {
 // ForecastEngine generates cost forecasts using multiple models
 type ForecastEngine struct {
 	reporter *CostReporter
+	// now is the engine's clock: time.Now, or a fixed time in a test (#1382).
+	now func() time.Time
 }
 
 // NewForecastEngine creates a new forecast engine
 func NewForecastEngine(reporter *CostReporter) *ForecastEngine {
 	return &ForecastEngine{
 		reporter: reporter,
+		now:      time.Now,
 	}
 }
 
@@ -133,7 +136,7 @@ func (fe *ForecastEngine) AnalyzeBurnRate(projectID string, days int) (*BurnRate
 	defer fe.reporter.mu.RUnlock()
 
 	// Filter records for time period and project
-	cutoffDate := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
+	cutoffDate := fe.now().Add(-time.Duration(days) * 24 * time.Hour)
 	var records []CostRecord
 	for _, r := range fe.reporter.costs {
 		if r.Timestamp.After(cutoffDate) {
@@ -395,7 +398,7 @@ func (fe *ForecastEngine) GenerateForecast(projectID string, model ForecastModel
 	}
 	fe.reporter.mu.RLock()
 	forecast.PartialHistory = fe.reporter.carriedOverlapsLocked(projectID,
-		time.Now().Add(-time.Duration(forecastHistoricalDays)*24*time.Hour), time.Time{})
+		fe.now().Add(-time.Duration(forecastHistoricalDays)*24*time.Hour), time.Time{})
 	fe.reporter.mu.RUnlock()
 	forecast.dropNonFinite()
 	return forecast, nil
@@ -420,7 +423,7 @@ func (fe *ForecastEngine) buildDailySeries(projectID string) ([]dailyPoint, erro
 	fe.reporter.mu.RLock()
 	defer fe.reporter.mu.RUnlock()
 
-	cutoffDate := time.Now().Add(-time.Duration(forecastHistoricalDays) * 24 * time.Hour)
+	cutoffDate := fe.now().Add(-time.Duration(forecastHistoricalDays) * 24 * time.Hour)
 	var records []CostRecord
 	for _, r := range fe.reporter.costs {
 		if r.Timestamp.After(cutoffDate) {
@@ -568,10 +571,10 @@ func (fe *ForecastEngine) generateLinearForecast(projectID string, forecastDays 
 	// Create forecast
 	forecast := &CostForecast{
 		Model:          ForecastModelLinear,
-		GeneratedAt:    time.Now(),
+		GeneratedAt:    fe.now(),
 		ForecastDays:   forecastDays,
 		BaseCost:       costs[len(costs)-1].cumulative,
-		BaseDate:       time.Now(),
+		BaseDate:       fe.now(),
 		HistoricalDays: len(costs),
 		DailyForecasts: make(map[int]float64),
 	}
@@ -615,9 +618,25 @@ func (fe *ForecastEngine) generateLinearForecast(projectID string, forecastDays 
 	if n > 2 {
 		stdError = math.Sqrt(sumSquaredResiduals / (n - 2))
 	}
-	// predictionSE is the standard error of the forecast h days out.
+	// predictionSE is the standard error of the forecast h days out: the OLS
+	// prediction standard error se·√(1 + 1/n + (x₀ − x̄)²/Sxx), at the day's
+	// index x₀ = baseIndex + h, with x̄ the mean index and Sxx = Σ(xᵢ − x̄)²
+	// (#1382). It used h²/Σxᵢ² for the last term, which measures h from the last
+	// day of history rather than x₀ from its middle and divides by the raw sum
+	// of squares, so the intervals came out too narrow, the more so the further
+	// out.
+	//
+	// The intervals are approximate even so. The formula assumes independent
+	// errors around the line, and the residuals of a cumulative series aren't
+	// independent: each day's total carries every earlier day's, so neighbouring
+	// residuals move together and se understates the spread. The 95% intervals
+	// also take z = 1.96, where a t with n−2 degrees of freedom is wider for a
+	// short history. Forecasting is experimental (docs/guides/cost/management.md).
+	meanX := sumX / n
+	sxx := sumX2 - sumX*meanX
 	predictionSE := func(h float64) float64 {
-		return stdError * math.Sqrt(1+1/n+h*h/(n*sumX2/n))
+		d := baseIndex + h - meanX
+		return stdError * math.Sqrt(1+1/n+d*d/sxx)
 	}
 	if n > 2 {
 		forecast.stdErr = make(map[int]float64, forecastDays)
@@ -726,10 +745,10 @@ func (fe *ForecastEngine) generateExponentialForecast(projectID string, forecast
 	base := costs[len(costs)-1].cumulative
 	forecast := &CostForecast{
 		Model:          ForecastModelExponential,
-		GeneratedAt:    time.Now(),
+		GeneratedAt:    fe.now(),
 		ForecastDays:   forecastDays,
 		BaseCost:       base,
-		BaseDate:       time.Now(),
+		BaseDate:       fe.now(),
 		HistoricalDays: len(costs),
 		DailyForecasts: make(map[int]float64),
 	}
@@ -805,10 +824,10 @@ func (fe *ForecastEngine) generateMovingAverageForecast(projectID string, foreca
 
 	forecast := &CostForecast{
 		Model:          ForecastModelMovingAverage,
-		GeneratedAt:    time.Now(),
+		GeneratedAt:    fe.now(),
 		ForecastDays:   forecastDays,
 		BaseCost:       base,
-		BaseDate:       time.Now(),
+		BaseDate:       fe.now(),
 		HistoricalDays: len(costs),
 		DailyForecasts: make(map[int]float64),
 	}
@@ -844,7 +863,7 @@ func (fe *ForecastEngine) generateEnsembleForecast(projectID string, forecastDay
 	// Combine predictions using weighted average (linear=50%, exponential=30%, moving_avg=20%)
 	ensemble := &CostForecast{
 		Model:          ForecastModelEnsemble,
-		GeneratedAt:    time.Now(),
+		GeneratedAt:    fe.now(),
 		ForecastDays:   forecastDays,
 		BaseCost:       linearForecast.BaseCost,
 		BaseDate:       linearForecast.BaseDate,
@@ -909,8 +928,14 @@ const exhaustionHorizon = 90
 // has reached the budget, so the probability is at least 0.5, and near 0.5
 // unless the forecast overshoots by a good part of σ. A budget already spent
 // is 1. With two days of history there is no σ: the probability is 0.5 on the
-// exhaustion day and 0 otherwise.
+// exhaustion day and 0 otherwise. The probability is approximate: see
+// predictionSE in generateLinearForecast.
+//
+// BudgetExhaustionDate is DaysUntilExhaustion calendar days from now (#1382),
+// not that many 24-hour steps, which across a DST change could land on the
+// day after or the day before.
 func (fe *ForecastEngine) PredictBudgetExhaustion(projectID string, currentBudget, spentAmount float64) (*CostForecast, error) {
+	now := fe.now()
 	forecast, err := fe.GenerateForecast(projectID, ForecastModelLinear, exhaustionHorizon)
 	if err != nil {
 		return nil, err
@@ -919,7 +944,7 @@ func (fe *ForecastEngine) PredictBudgetExhaustion(projectID string, currentBudge
 	remainingBudget := currentBudget - spentAmount
 	if remainingBudget <= 0 {
 		// Budget already exhausted
-		exhaustionDate := time.Now()
+		exhaustionDate := now
 		forecast.BudgetExhaustionDate = &exhaustionDate
 		forecast.DaysUntilExhaustion = 0
 		forecast.ExhaustionProbability = 1.0
@@ -930,7 +955,7 @@ func (fe *ForecastEngine) PredictBudgetExhaustion(projectID string, currentBudge
 	for day := 1; day <= exhaustionHorizon; day++ {
 		predictedCost := forecast.DailyForecasts[day] - forecast.BaseCost
 		if predictedCost >= remainingBudget {
-			exhaustionDate := time.Now().Add(time.Duration(day) * 24 * time.Hour)
+			exhaustionDate := now.AddDate(0, 0, day)
 			forecast.BudgetExhaustionDate = &exhaustionDate
 			forecast.DaysUntilExhaustion = day
 
@@ -959,14 +984,15 @@ func (fe *ForecastEngine) PredictBudgetExhaustion(projectID string, currentBudge
 // normal, with the forecast spend (DailyForecasts[day] minus BaseCost) as its
 // mean and the forecast's standard error for that day as σ, so it is
 // Φ((spend − remaining)/σ). That rises with day as the forecast spend does,
-// and is 0.5 on the day the forecast spend meets remaining. σ = 0 (history lying exactly on the fitted
-// line) is the formula's limit: 1 past the budget, 0 short of it, 0.5 on it.
-// ok is false when the forecast has no σ for day.
+// and is 0.5 on the day the forecast spend meets remaining. σ = 0 (history
+// lying exactly on the fitted line) is the formula's limit: 1 past the budget,
+// 0 short of it, 0.5 on it. ok is false when the forecast has no σ for day.
 //
 // Spend is cumulative and so never falls: the budget has run out by day if,
 // and only if, the spend through day has reached it. The normal model, though,
-// is the linear fit's own: it assumes independent errors, which a cumulative
-// series doesn't have, so the probability is only as good as that interval.
+// is the linear fit's own: it assumes independent errors, which the residuals
+// of a cumulative series aren't, so the probability is only as good as that
+// interval, which is approximate (predictionSE in generateLinearForecast).
 func (f *CostForecast) exhaustionProbability(day int, remaining float64) (p float64, ok bool) {
 	sigma, ok := f.stdErr[day]
 	if !ok || math.IsNaN(sigma) || math.IsInf(sigma, 0) || sigma < 0 {
