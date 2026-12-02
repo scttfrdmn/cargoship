@@ -51,9 +51,17 @@ S3_URL is the prefix the agents' writers/<id>/ prefixes are under, not a
 writers/<id>/ sub-prefix itself. For agents run as 'ghostship run SOURCE_DIR
 S3_URL' (or 'cargoship sync --writer-id'), that is the S3_URL they back up to.
 Agents run with --config-url write their data and heartbeats at the bucket
-root, s3://BUCKET/writers/<id>/, so give s3://BUCKET for them (#958). Writers
-that have not written a heartbeat yet are omitted. A heartbeat that exists but can't be read (a fleet with a KMS key needs
-kms:Decrypt on it) is reported after the others, and the command exits 1.
+root, s3://BUCKET/writers/<id>/, so give s3://BUCKET for them (#958).
+
+A writer with objects under writers/<id>/ but no heartbeat, or one that
+doesn't parse, is listed after the others as HEALTHY NO, with the reason, when
+its newest object was written, and whether it has finished a backup. A new
+writer is like this until its first backup ends; see 'fleet monitor' for when
+it counts as stale. In --json such a writer has "heartbeat": "missing" or
+"unparseable", "last_activity" and "completed_backup". These rows don't change
+the exit code. A heartbeat that exists but can't be read (a fleet with a KMS
+key needs kms:Decrypt on it) is reported after the others, and the command
+exits 1.
 
 Examples:
   cargoship fleet status s3://backups/nas
@@ -74,20 +82,18 @@ Examples:
 			}
 			client := newS3Client(awsCfg)
 
-			statuses, unreadable, err := listWriterStatuses(cmd.Context(), client, bucket, prefix)
+			statuses, silent, unreadable, err := listWriterStatuses(cmd.Context(), client, bucket, prefix)
 			if err != nil {
 				return fmt.Errorf("list writer statuses: %w", err)
 			}
-			// Stable order: writer id.
-			sort.Slice(statuses, func(i, j int) bool { return statuses[i].WriterID < statuses[j].WriterID })
 
 			if asJSON {
 				enc := json.NewEncoder(cmd.OutOrStdout())
 				enc.SetIndent("", "  ")
-				if err := enc.Encode(statuses); err != nil {
+				if err := enc.Encode(fleetStatusRows(statuses, silent)); err != nil {
 					return err
 				}
-			} else if err := renderFleetTable(cmd, args[0], statuses, time.Now()); err != nil {
+			} else if err := renderFleetTable(cmd, args[0], statuses, silent, time.Now()); err != nil {
 				return err
 			}
 			if unreadable != nil {
@@ -102,17 +108,79 @@ Examples:
 	return cmd
 }
 
-// listWriterStatuses is fleet.ListWriterStatuses with the writers whose
-// heartbeat could not be read split out of the error, so the callers still
-// show the ones that were read (#1212). unreadable is nil when every heartbeat
-// was read.
+// listWriterStatuses is fleet.ListWriterStatuses, each list sorted by writer
+// id, with the writers whose heartbeat could not be read split out of the
+// error, so the callers still show the ones that were read (#1212). unreadable
+// is nil when every heartbeat was read.
 func listWriterStatuses(ctx context.Context, client *s3.Client, bucket, prefix string) (
-	statuses []fleet.WriterStatus, unreadable *fleet.UnreadableHeartbeatsError, err error) {
-	statuses, err = fleet.ListWriterStatuses(ctx, client, bucket, prefix)
+	statuses []fleet.WriterStatus, silent []fleet.SilentWriter, unreadable *fleet.UnreadableHeartbeatsError, err error) {
+	statuses, silent, err = fleet.ListWriterStatuses(ctx, client, bucket, prefix)
+	sort.Slice(statuses, func(i, j int) bool { return statuses[i].WriterID < statuses[j].WriterID })
+	sort.Slice(silent, func(i, j int) bool { return silent[i].WriterID < silent[j].WriterID })
 	if errors.As(err, &unreadable) {
-		return statuses, unreadable, nil
+		return statuses, silent, unreadable, nil
 	}
-	return statuses, nil, err
+	return statuses, silent, nil, err
+}
+
+// fleetStatusRow is one writer in fleet status --json: its heartbeat as it
+// was read, or, for a writer with no usable heartbeat (#1342), its id and what
+// its objects show. The fields after the heartbeat's are omitted for a writer
+// whose heartbeat was read, so those rows are as before.
+type fleetStatusRow struct {
+	fleet.WriterStatus
+	// Heartbeat is "missing" or "unparseable" for a writer with no usable
+	// heartbeat.
+	Heartbeat string `json:"heartbeat,omitempty"`
+	// LastActivity is when the writer's newest object was written.
+	LastActivity *time.Time `json:"last_activity,omitempty"`
+	// CompletedBackup reports whether the writer has finished a backup.
+	CompletedBackup *bool `json:"completed_backup,omitempty"`
+	// ListError is why the writer's objects couldn't be listed.
+	ListError string `json:"list_error,omitempty"`
+}
+
+// fleetStatusRows returns the --json rows: the heartbeats, then the writers
+// with no usable one.
+func fleetStatusRows(statuses []fleet.WriterStatus, silent []fleet.SilentWriter) []fleetStatusRow {
+	rows := make([]fleetStatusRow, 0, len(statuses)+len(silent))
+	for _, st := range statuses {
+		rows = append(rows, fleetStatusRow{WriterStatus: st})
+	}
+	for _, s := range silent {
+		row := fleetStatusRow{WriterStatus: fleet.WriterStatus{WriterID: s.WriterID}, Heartbeat: "missing"}
+		if s.Unparseable {
+			row.Heartbeat = "unparseable"
+		}
+		if s.ListErr != nil {
+			row.ListError = s.ListErr.Error()
+		} else {
+			last, completed := s.LastActivity, s.CompletedBackup
+			row.LastActivity, row.CompletedBackup = &last, &completed
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// silentWriterDetail says, in one line, why a writer has no usable heartbeat
+// and what its objects show: for the status table, the monitor's log and its
+// alert.
+func silentWriterDetail(s fleet.SilentWriter, now time.Time) string {
+	what := "no heartbeat"
+	if s.Unparseable {
+		what = "unparseable heartbeat"
+	}
+	if s.ListErr != nil {
+		return fmt.Sprintf("%s; its objects could not be listed: %v", what, s.ListErr)
+	}
+	if !s.Unparseable && !s.CompletedBackup {
+		what += ", no backup completed yet"
+	}
+	if s.LastActivity.IsZero() {
+		return what + ", no objects found"
+	}
+	return fmt.Sprintf("%s, newest object written %s ago", what, humanizeAge(now.Sub(s.LastActivity)))
 }
 
 func newFleetMonitorCmd() *cobra.Command {
@@ -131,6 +199,13 @@ runs on the control side. Each pass also evaluates budgets, so both fleet-freshn
 and budget alerts go out through the same configured channels (see 'cargoship alerts').
 
 S3_URL is as for 'fleet status': s3://BUCKET for agents run with --config-url.
+
+A writer with objects under writers/<id>/ but no usable heartbeat (none, or one
+that doesn't parse) can't report its freshness, so it is stale too, with one
+exception. An agent writes its first heartbeat when its first backup ends, so a
+new writer is in its first backup, not stale, while it has no heartbeat, no
+completed backup, and has written an object within the threshold. Once its
+uploads stop for longer than the threshold, it is stale.
 
 Alerts are de-duplicated per writer by the alert cooldown; a writer alerts at most
 once per cooldown window. With no alert channel configured, this still logs the fleet
@@ -169,7 +244,7 @@ Examples:
 			defer stop()
 
 			check := func(ctx context.Context) error {
-				statuses, unreadable, lErr := listWriterStatuses(ctx, client, bucket, prefix)
+				statuses, silent, unreadable, lErr := listWriterStatuses(ctx, client, bucket, prefix)
 				if lErr != nil {
 					logger.Error("failed to list writer statuses", "err", lErr)
 					return lErr
@@ -198,7 +273,27 @@ Examples:
 					}
 					logger.Info("writer ok", "writer_id", st.WriterID, "age", humanizeAge(age), "healthy", st.Healthy())
 				}
-				logger.Info("fleet check complete", "writers", len(statuses), "stale", stale)
+				// #1342: a writer with data but no usable heartbeat can't show it
+				// is fresh, so it is stale unless it is still in its first backup.
+				for _, s := range silent {
+					detail := silentWriterDetail(s, now)
+					if s.InFirstBackup(now, threshold) {
+						logger.Info("writer starting: first backup in progress, no heartbeat yet", "writer_id", s.WriterID, "detail", detail)
+						continue
+					}
+					stale++
+					logger.Warn("writer stale: no usable heartbeat", "writer_id", s.WriterID, "detail", detail)
+					var age time.Duration
+					if !s.LastActivity.IsZero() {
+						age = now.Sub(s.LastActivity)
+					}
+					if aErr := mgr.NotifySilentWriter(ctx, s.WriterID, detail, age, threshold); aErr != nil {
+						alertFailures++
+						logger.Error("failed to send stale-writer alert", "writer_id", s.WriterID, "err", aErr)
+					}
+				}
+				writers := len(statuses) + len(silent)
+				logger.Info("fleet check complete", "writers", writers, "stale", stale)
 				// Evaluate budgets through the same notifier so one monitor loop covers
 				// both fleet-freshness and budget alerting.
 				bErr := mgr.MonitorBudgets(ctx)
@@ -208,7 +303,7 @@ Examples:
 				// #1045: --once is for cron, and it exited 0 whatever it found. A
 				// pass that found a stale writer, or couldn't alert, fails. (The
 				// interval loop logs and carries on.)
-				return errors.Join(fleetCheckError(stale, len(statuses), alertFailures, bErr), unreadableErr)
+				return errors.Join(fleetCheckError(stale, writers, alertFailures, bErr), unreadableErr)
 			}
 
 			if !once {
@@ -386,11 +481,12 @@ func renderLockStatus(cmd *cobra.Command, report fleet.ImmutabilityReport) {
 	}
 }
 
-// renderFleetTable prints a one-row-per-writer table. now is injectable so the age
-// column is deterministic in tests.
-func renderFleetTable(cmd *cobra.Command, target string, statuses []fleet.WriterStatus, now time.Time) error {
+// renderFleetTable prints a one-row-per-writer table: the heartbeats, then the
+// writers with no usable one (#1342). now is injectable so the age column is
+// deterministic in tests.
+func renderFleetTable(cmd *cobra.Command, target string, statuses []fleet.WriterStatus, silent []fleet.SilentWriter, now time.Time) error {
 	out := cmd.OutOrStdout()
-	if len(statuses) == 0 {
+	if len(statuses) == 0 && len(silent) == 0 {
 		_, _ = fmt.Fprintf(out, "No writers have reported under %s.\n", target)
 		return nil
 	}
@@ -400,6 +496,9 @@ func renderFleetTable(cmd *cobra.Command, target string, statuses []fleet.Writer
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\n",
 			orDash(st.WriterID), orDash(st.Hostname), humanizeAge(now.Sub(st.UpdatedAt)),
 			healthLabel(st.Healthy()), len(st.Sources), orDash(firstSourceError(st.Sources)))
+	}
+	for _, s := range silent {
+		_, _ = fmt.Fprintf(tw, "%s\t-\t-\t%s\t-\t%s\n", orDash(s.WriterID), healthLabel(false), silentWriterDetail(s, now))
 	}
 	if err := tw.Flush(); err != nil {
 		return fmt.Errorf("render fleet table: %w", err)

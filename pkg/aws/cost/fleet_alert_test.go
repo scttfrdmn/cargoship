@@ -83,6 +83,39 @@ func TestNotifyStaleWriter_PerWriterCooldown(t *testing.T) {
 		"cooldown should suppress the second alert for w1 but not w2")
 }
 
+// TestNotifySilentWriter_DeliversViaWebhook: a writer with data but no
+// usable heartbeat (#1342) alerts as a stale writer, with the detail in the
+// description, and a WriterStaleSeconds of at least the threshold however
+// recently it wrote data, so a metric alarm sees it as stale.
+func TestNotifySilentWriter_DeliversViaWebhook(t *testing.T) {
+	testutil.RequireNoGoroutineLeak(t)
+
+	var got BudgetAlert
+	received := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		received <- struct{}{}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	mgr := staleWriterWebhookManager(t, server.URL, time.Hour)
+	const detail = "unparseable heartbeat, newest object written 2m ago"
+	require.NoError(t, mgr.NotifySilentWriter(context.Background(), "lab-nas-2", detail, 2*time.Minute, 2*time.Hour))
+
+	select {
+	case <-received:
+	case <-time.After(2 * time.Second):
+		t.Fatal("webhook did not receive the silent-writer alert")
+	}
+	assert.Equal(t, AlertTypeStaleWriter, got.Type)
+	assert.Equal(t, "lab-nas-2", got.ProjectID, "writer id is carried in ProjectID")
+	assert.Equal(t, SeverityCritical, got.Severity)
+	assert.Contains(t, got.Description, detail)
+	assert.Equal(t, (2 * time.Hour).Seconds(), got.StaleSeconds, "at least the threshold")
+	assert.True(t, got.ActionRequired)
+}
+
 func TestSendCloudWatchAlert_StaleWriterIsSupported(t *testing.T) {
 	testutil.RequireNoGoroutineLeak(t)
 

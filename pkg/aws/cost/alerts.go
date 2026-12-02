@@ -1082,3 +1082,26 @@ func (m *Manager) NotifyStaleWriter(ctx context.Context, writerID string, age, t
 	}
 	return m.notifier.SendAlert(ctx, alert)
 }
+
+// NotifySilentWriter sends a stale-writer alert for a ghostship fleet writer
+// that has data under writers/<id>/ but no usable heartbeat (#1342), so it
+// can't be checked against its freshness threshold. detail says what is wrong
+// ("no heartbeat, newest object written 3h ago"). It is delivered and
+// de-duplicated like NotifyStaleWriter's alerts. StaleSeconds is age, the age
+// of the writer's newest object, but at least threshold: such a writer is stale
+// however recently it wrote data, and an alarm on WriterStaleSeconds must see
+// that.
+func (m *Manager) NotifySilentWriter(ctx context.Context, writerID, detail string, age, threshold time.Duration) error {
+	alert := &BudgetAlert{
+		ID:             fmt.Sprintf("stale-%s-%d", writerID, time.Now().Unix()),
+		Timestamp:      time.Now(),
+		Type:           AlertTypeStaleWriter,
+		Severity:       SeverityCritical,
+		ProjectID:      writerID,
+		Description:    fmt.Sprintf("writer %q has no usable heartbeat, so it can't be checked against the %s threshold: %s", writerID, threshold, detail),
+		StaleSeconds:   max(age, threshold).Seconds(),
+		Recommendation: "Check the agent host: the ghostship process, its credentials, and that it can write writers/<id>/status.json.",
+		ActionRequired: true,
+	}
+	return m.notifier.SendAlert(ctx, alert)
+}

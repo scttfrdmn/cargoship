@@ -443,8 +443,18 @@ The table shows each writer's host, age, health, source count and last error. Th
 config version a writer runs, a failed config refresh (`config_error`) and where each
 cycle's delta came from (`delta_source`) are only in `--json`. A heartbeat that exists but
 can't be read, usually for lack of `kms:Decrypt`, is reported after the others, and
-`fleet status` exits 1; `fleet monitor` fails that pass. A writer that hasn't written a
-heartbeat yet is simply not listed.
+`fleet status` exits 1; `fleet monitor` fails that pass.
+
+A writer with objects under `writers/<id>/` but no usable heartbeat (no `status.json`, or
+one that doesn't parse) is listed after the others as `HEALTHY NO`, with the reason, how
+old its newest object is, and whether it has finished a backup. In `--json` it has
+`"heartbeat": "missing"` or `"unparseable"`, `last_activity` and `completed_backup`. These
+rows don't change `fleet status`'s exit code. `fleet monitor` counts such a writer as
+stale and alerts on it, with one grace case: an agent writes its first heartbeat when its
+first backup ends, so a **new writer** with no heartbeat and no completed backup is "in its
+first backup", not stale, while its newest object is younger than `--threshold`. If its
+uploads stop for longer than that, it is stale. A writer that has never written anything
+has no `writers/<id>/` prefix, so the control side can't see it at all.
 
 `fleet monitor` fires a stale-writer alert (and evaluates budgets) through the channels you
 configure with `cargoship alerts`; run it on a schedule from the control machine. The

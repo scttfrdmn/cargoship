@@ -86,7 +86,7 @@ func TestRenderFleetTable_Empty(t *testing.T) {
 	cmd := NewFleetCmd()
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	if err := renderFleetTable(cmd, "s3://b/p", nil, time.Now()); err != nil {
+	if err := renderFleetTable(cmd, "s3://b/p", nil, nil, time.Now()); err != nil {
 		t.Fatalf("renderFleetTable: %v", err)
 	}
 	if !strings.Contains(out.String(), "No writers have reported") {
@@ -113,7 +113,7 @@ func TestRenderFleetTable_Rows(t *testing.T) {
 	cmd := NewFleetCmd()
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	if err := renderFleetTable(cmd, "s3://b/p", statuses, now); err != nil {
+	if err := renderFleetTable(cmd, "s3://b/p", statuses, nil, now); err != nil {
 		t.Fatalf("renderFleetTable: %v", err)
 	}
 	s := out.String()
