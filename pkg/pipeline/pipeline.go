@@ -1145,9 +1145,9 @@ func (p *Pipeline) uploadManifest(ctx context.Context) error {
 	// fall through to a plaintext upload whenever the KMS client or key was
 	// missing, and UploadToS3WithEncryption also went plaintext when the manifest
 	// had lost its Encryption block, as every resumed upload's had.
-	// #1254: the "Manifest uploaded" lines below print under --quiet too. Each
-	// is the one line that names the upload, and dvc-cargoship before v0.47.0
-	// reads the upload ID from it with --quiet (#1279 added upload --json).
+	// #1300: --quiet drops the "Manifest uploaded" lines below as well. #1254
+	// kept them for dvc-cargoship before v0.47.0, which read the upload ID from
+	// them; the plugin reads `upload --json` since #1295, and so should scripts.
 	if p.config.EncryptManifest {
 		kmsClient, err := p.manifestKMS()
 		if err != nil {
@@ -1165,7 +1165,7 @@ func (p *Pipeline) uploadManifest(ctx context.Context) error {
 			return fmt.Errorf("failed to upload encrypted manifest: %w", err)
 		}
 
-		fmt.Printf("✅ Encrypted manifest uploaded: s3://%s/%s (%d files, %d chunks)\n", p.config.S3Bucket,
+		p.infof("✅ Encrypted manifest uploaded: s3://%s/%s (%d files, %d chunks)\n", p.config.S3Bucket,
 			manifest.UploadKey(p.config.S3Prefix, p.config.UploadID, manifest.EncryptedManifestFileNameGZ), len(manifestData.Files), len(manifestData.Chunks))
 	} else {
 		// Regular upload without encryption
@@ -1174,7 +1174,7 @@ func (p *Pipeline) uploadManifest(ctx context.Context) error {
 			return fmt.Errorf("failed to upload manifest: %w", err)
 		}
 
-		fmt.Printf("✅ Manifest uploaded: s3://%s/%s (%d files, %d chunks)\n", p.config.S3Bucket,
+		p.infof("✅ Manifest uploaded: s3://%s/%s (%d files, %d chunks)\n", p.config.S3Bucket,
 			manifest.UploadKey(p.config.S3Prefix, p.config.UploadID, manifest.ManifestFileNameGZ), len(manifestData.Files), len(manifestData.Chunks))
 	}
 

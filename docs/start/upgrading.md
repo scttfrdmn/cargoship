@@ -52,6 +52,14 @@ aws s3 cp s3://BUCKET/PREFIX/uploads/ID/ s3://BUCKET/PREFIX/uploads/ID/ --recurs
   --storage-class DEEP_ARCHIVE --metadata-directive COPY
 ```
 
+## Next release (unreleased)
+
+These changes are on `main` and not yet in a release.
+
+| Change | What to do |
+|--------|------------|
+| **`--quiet` drops the `✅ Manifest uploaded: …` line** (#1300) on `upload`, `sync`, `create upload` and `migrate`, and the `✅ Encrypted manifest uploaded: …` line under `--encrypt-manifest`. v0.47.0 kept it because dvc-cargoship before v0.47.0 read the upload ID from it; the plugin now reads `upload --json`. A successful `--quiet` run now prints nothing on stdout. Without `--quiet` the line still prints, and `--json` output is unchanged. | A script that reads the upload ID from that line under `--quiet` must change. On `upload` and `sync`, use `--json` instead: `upload_id` and `manifest_key` in the result object. On `create upload`, use `--progress-format json`, one line per directory with its `upload_id`. `migrate` has no JSON output: drop `--quiet` to keep its summary, which names the new upload. Or find an upload later with `aws s3 ls s3://BUCKET/PREFIX/uploads/`. Upgrade a dvc-cargoship older than v0.47.0: it runs `upload --quiet` and reads the upload ID from that line. |
+
 ## v0.47.0
 
 The docs overhaul: checking every page against the CLI found flags, config keys

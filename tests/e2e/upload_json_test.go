@@ -139,6 +139,26 @@ func TestUploadJSON_ResultOnStdout(t *testing.T) {
 		}
 	})
 
+	t.Run("quiet", func(t *testing.T) {
+		// #1300: --quiet drops the "Manifest uploaded" line too; the JSON
+		// result on stdout is what names the upload.
+		stdout, stderr, err := runStdoutStderr(t, "upload", src, "s3://"+bucket+"/quiet", "--region", "us-east-1", "--json", "--quiet")
+		if err != nil {
+			t.Fatalf("upload --json --quiet: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+		}
+		var r uploadJSON
+		if derr := json.Unmarshal([]byte(stdout), &r); derr != nil {
+			t.Fatalf("stdout is not one JSON object (%v)\nstdout:\n%s\nstderr:\n%s", derr, stdout, stderr)
+		}
+		if strings.Contains(stderr, "Manifest uploaded") {
+			t.Errorf("--quiet printed the manifest line:\n%s", stderr)
+		}
+		if want := "quiet/uploads/" + r.UploadID + "/manifest.json.gz"; r.UploadID == "" || r.ManifestKey != want || r.Files != 2 {
+			t.Errorf("upload_id=%q manifest_key=%q files=%d, want an upload of 2 files with manifest %q", r.UploadID, r.ManifestKey, r.Files, want)
+		}
+		headObject(t, bucket, r.ManifestKey)
+	})
+
 	t.Run("chunked", func(t *testing.T) {
 		r := runJSON(t, true, "upload", src, "s3://"+bucket+"/chunked", "--region", "us-east-1", "--direct-upload=false", "--json")
 		if r.Direct || r.Chunks < 1 || r.Files != 2 {

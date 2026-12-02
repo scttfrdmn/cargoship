@@ -5,9 +5,11 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -124,4 +126,58 @@ func TestList_JSON(t *testing.T) {
 		assert.Contains(t, got.Files[0].Path, "b.log")
 		assert.Equal(t, int64(2), got.TotalFiles, "total_files is the upload's, not the match count")
 	})
+}
+
+// TestQuiet_DropsTheManifestLine pins the last item of #1300: under --quiet,
+// upload, sync, create upload and migrate still printed "✅ Manifest
+// uploaded: …" (or "✅ Encrypted manifest uploaded: …"). It was kept because
+// dvc-cargoship before v0.47.0 read the upload ID from it; the plugin reads
+// `upload --json` since #1295, and so should scripts. Without --quiet the line
+// still prints.
+func TestQuiet_DropsTheManifestLine(t *testing.T) {
+	e := newUploadEmulator(t) // skips without the emulator: this needs KMS
+	key := e.newKey(t)
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1300 quiet a\n", "d/b.txt": "cargoship-test 1300 quiet b\n"})
+	const legacy = "legacy/quiet-1300.tar.gz"
+	putLegacyArchive(t, e, legacy, migrateSource("quiet-1300"))
+
+	// Each command's arguments up to the flags under test, writing to prefix.
+	upload := func(p string) []string { return []string{src, "s3://" + e.bucket + "/" + p, "--ignore-budget"} }
+	create := func(p string) []string { return []string{src, "--bucket", e.bucket, "--prefix", p} }
+	migrate := func(p string) []string {
+		return []string{"s3://" + e.bucket + "/" + legacy, "s3://" + e.bucket + "/" + p, "--ignore-budget",
+			"--temp-dir", t.TempDir(), "--shard-count", "2"}
+	}
+	for _, tc := range []struct {
+		name     string
+		prefix   string
+		cmd      func() *cobra.Command
+		base     func(prefix string) []string
+		args     []string // the flags under test
+		manifest string   // the final manifest's file name
+		wantLine int      // how many manifest lines to expect
+	}{
+		{"upload", "q-up", NewUploadCmd, upload, nil, manifest.ManifestFileNameGZ, 1},
+		{"upload quiet", "q-up-quiet", NewUploadCmd, upload, []string{"--quiet"}, manifest.ManifestFileNameGZ, 0},
+		{"upload encrypted manifest", "q-up-enc", NewUploadCmd, upload,
+			[]string{"--kms-key-id", key, "--encrypt-manifest"}, manifest.EncryptedManifestFileNameGZ, 1},
+		{"upload encrypted manifest quiet", "q-up-enc-quiet", NewUploadCmd, upload,
+			[]string{"--kms-key-id", key, "--encrypt-manifest", "--quiet"}, manifest.EncryptedManifestFileNameGZ, 0},
+		{"upload json quiet", "q-up-json-quiet", NewUploadCmd, upload, []string{"--json", "--quiet"}, manifest.ManifestFileNameGZ, 0},
+		{"sync", "q-sync", NewSyncCmd, upload, nil, manifest.ManifestFileNameGZ, 1},
+		{"sync quiet", "q-sync-quiet", NewSyncCmd, upload, []string{"--quiet"}, manifest.ManifestFileNameGZ, 0},
+		{"create upload", "q-create", NewCreatePipelineCmd, create, nil, manifest.ManifestFileNameGZ, 1},
+		{"create upload quiet", "q-create-quiet", NewCreatePipelineCmd, create, []string{"--quiet"}, manifest.ManifestFileNameGZ, 0},
+		{"migrate", "q-migrate", NewMigrateCmd, migrate, nil, manifest.ManifestFileNameGZ, 1},
+		{"migrate quiet", "q-migrate-quiet", NewMigrateCmd, migrate, []string{"--quiet"}, manifest.ManifestFileNameGZ, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append(append(tc.base(tc.prefix), "--region", testRegion), tc.args...)
+			out, err := runOut(t, tc.cmd(), args...)
+			require.NoError(t, err, out)
+			id := uploadIDFromKeys(t, tc.prefix, e.keys(t, tc.prefix))
+			require.Contains(t, e.keys(t, tc.prefix), tc.prefix+"/uploads/"+id+"/"+tc.manifest, "the upload must have written its manifest")
+			assert.Equal(t, tc.wantLine, strings.Count(strings.ToLower(out), "manifest uploaded: s3://"), out)
+		})
+	}
 }
