@@ -11,7 +11,7 @@ name: Real-AWS Integration
 # reserved for (1) a weekly canary that catches environmental drift (AWS
 # API/behavior changes, pinned-action rot) and (2) every release tag, so a
 # published version is always validated against real S3. Manual dispatch stays
-# available for on-demand runs.
+# available for on-demand runs, and to re-attach a tag run's report (below).
 #
 # Credentials are obtained via GitHub OIDC (no long-lived keys). The job is a
 # no-op unless the repository provides the role + bucket, so forks and clones
@@ -20,6 +20,13 @@ name: Real-AWS Integration
 #   - variable AWS_CI_REGION   — region (defaults to us-east-1)
 #   - variable AWS_CI_BUCKET   — pre-existing test bucket
 # See #289 for standing up a dedicated cargoship-dev account for this.
+#
+# Two jobs, two verdicts (#717). `real-aws` is the verification: it fails when
+# the suite fails, and only then. `attach-report` publishes that run's report on
+# the release, PASSED or FAILED, and fails only when the upload does. A red
+# attach job under a green real-aws job means "verified, not published": the
+# report is in the run's verification-report artifact, and a dispatch with
+# reattach_run_id set to that run's ID uploads it without re-running the suite.
 
 on:
   schedule:
@@ -30,17 +37,28 @@ on:
     # Every release tag — a published version is always validated on real S3.
     tags:
       - 'v*'
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      reattach_run_id:
+        description: >-
+          Re-attach only: the ID of a tag run of this workflow whose report was
+          not attached. Skips the suite and uploads that run's report to its
+          release. Leave empty to run the suite.
+        required: false
+        default: ''
+        type: string
 
 permissions:
-  id-token: write # required for OIDC role assumption
-  contents: write # attach the verification report to the release on tag runs
+  contents: read
 
 # Serialize runs: the suite mutates a single shared test bucket, so two
 # concurrent runs (e.g. a release tag landing during the weekly canary) could
 # corrupt each other's objects. Queue instead of cancelling so both complete.
+# A re-attach touches no bucket, so it gets a group of its own: in the shared
+# group it would wait behind a running suite, and GitHub keeps one pending run
+# per group, so it could cancel a queued tag run.
 concurrency:
-  group: real-aws-integration
+  group: ${{ inputs.reattach_run_id && format('real-aws-reattach-{0}', inputs.reattach_run_id) || 'real-aws-integration' }}
   cancel-in-progress: false
 
 env:
@@ -49,8 +67,16 @@ env:
 jobs:
   real-aws:
     name: Real-AWS integration (dev account)
+    if: ${{ !inputs.reattach_run_id }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      id-token: write # required for OIDC role assumption
+      contents: read
+    outputs:
+      configured: ${{ steps.guard.outputs.configured }}
+      report_name: ${{ steps.report.outputs.name }}
+      tests_outcome: ${{ steps.tests.outcome }}
     steps:
       - name: Check for AWS role configuration
         id: guard
@@ -100,6 +126,7 @@ jobs:
       # in-flight objects → spurious NoSuchBucket/missing-object failures. Serial
       # execution isolates them on the shared bucket.
       - name: Run real-AWS integration tests
+        id: tests
         if: steps.guard.outputs.configured == 'true'
         env:
           CARGOSHIP_ENABLE_S3_INTEGRATION_TESTS: '1'
@@ -133,8 +160,14 @@ jobs:
           bash scripts/ci/verification-report.sh \
             -i /tmp/integration.log -v "$ver" -d "$date" -c "$GITHUB_SHA" -o "$out" || true
           echo "path=$out" >> "$GITHUB_OUTPUT"
+          # The attach job keys off name: set only when there is a report.
+          if [ -s "$out" ]; then
+            echo "name=$(basename "$out")" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error title=No verification report::scripts/ci/verification-report.sh wrote no report to $out"
+          fi
           echo "----- verification report -----"
-          cat "$out"
+          cat "$out" || true
 
       - name: Upload verification report artifact
         if: steps.guard.outputs.configured == 'true' && always()
@@ -144,25 +177,197 @@ jobs:
           path: ${{ steps.report.outputs.path }}
           if-no-files-found: warn
 
-      # On release tags, attach the dated report to the GitHub Release so the
-      # published version carries its own standing integrity evidence.
-      - name: Attach report to release
-        if: steps.guard.outputs.configured == 'true' && startsWith(github.ref, 'refs/tags/v') && success()
+      - name: Record the verdict
+        if: steps.guard.outputs.configured == 'true' && always()
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OUTCOME: ${{ steps.tests.outcome }}
+          REPORT: ${{ steps.report.outputs.name }}
         run: |
-          # The release is published by a separate workflow on the same tag, so
-          # it may not exist for the first minute or two — retry to absorb that
-          # race. But do NOT swallow a genuine failure (#458): if the upload never
-          # succeeds, fail the step. The report is also kept as a workflow artifact
-          # (previous step), so evidence is never lost even on failure.
-          for attempt in $(seq 1 12); do
-            if gh release upload "${GITHUB_REF_NAME}" "${{ steps.report.outputs.path }}" --clobber; then
-              echo "attached verification report to release ${GITHUB_REF_NAME} (attempt ${attempt})"
+          case "$OUTCOME" in
+            success) verdict="PASSED" ;;
+            failure) verdict="FAILED" ;;
+            *)       verdict="DID NOT RUN ($OUTCOME)" ;;
+          esac
+          {
+            echo "### Real-AWS verification: ${verdict}"
+            echo
+            echo "Report: \`${REPORT:-none}\` (artifact \`verification-report\` of this run)."
+            if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+              echo "The **Attach report to release** job publishes it on ${GITHUB_REF_NAME}, whichever the verdict."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$verdict" = "FAILED" ]; then
+            echo "::error title=Real-AWS verification FAILED::The integration suite failed on ${GITHUB_REF_NAME}. This is a verification failure, not a publishing one: see the report."
+          fi
+
+  # Publishes the report on the release: on every tag run, PASSED or FAILED (a
+  # failed report is evidence too, and was attached by hand for v0.44.0 and
+  # v0.47.0 while success() gated this), and on a re-attach dispatch. Its
+  # outcome is only about publishing; the verification verdict is real-aws's.
+  attach-report:
+    name: Attach report to release
+    needs: real-aws
+    if: >-
+      ${{ !cancelled() && (inputs.reattach_run_id ||
+      (startsWith(github.ref, 'refs/tags/v') && needs.real-aws.outputs.report_name != '')) }}
+    runs-on: ubuntu-latest
+    # The wait below is bounded at about an hour, plus the upload.
+    timeout-minutes: 75
+    permissions:
+      contents: write # upload the release asset
+      actions: read   # read the report artifact (and, to re-attach, the earlier run)
+    steps:
+      - name: Resolve the run and tag
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REATTACH_RUN_ID: ${{ inputs.reattach_run_id }}
+          TESTS_OUTCOME: ${{ needs.real-aws.outputs.tests_outcome }}
+        run: |
+          if [ -z "$REATTACH_RUN_ID" ]; then
+            run_id="$GITHUB_RUN_ID"
+            tag="$GITHUB_REF_NAME"
+            verdict="$TESTS_OUTCOME"
+          else
+            case "$REATTACH_RUN_ID" in
+              *[!0-9]*) echo "::error::reattach_run_id must be a numeric run ID, got '$REATTACH_RUN_ID'"; exit 1 ;;
+            esac
+            run="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${REATTACH_RUN_ID}")"
+            workflow_id="$(jq -r .workflow_id <<<"$run")"
+            this_workflow_id="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq .workflow_id)"
+            event="$(jq -r .event <<<"$run")"
+            tag="$(jq -r .head_branch <<<"$run")"
+            sha="$(jq -r .head_sha <<<"$run")"
+            if [ "$workflow_id" != "$this_workflow_id" ]; then
+              echo "::error::run ${REATTACH_RUN_ID} is not a run of this workflow"; exit 1
+            fi
+            if [ "$event" != "push" ] || [[ "$tag" != v* ]]; then
+              echo "::error::run ${REATTACH_RUN_ID} is not a release-tag run (event=${event}, ref=${tag})"; exit 1
+            fi
+            # The report attests the run's commit; refuse a tag that has moved since.
+            tag_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${tag}" --jq .sha)"
+            if [ "$tag_sha" != "$sha" ]; then
+              echo "::error::tag ${tag} is at ${tag_sha}, but run ${REATTACH_RUN_ID} verified ${sha}"; exit 1
+            fi
+            run_id="$REATTACH_RUN_ID"
+            # The verification verdict is the real-aws job's, not the run's:
+            # the run is red whenever its attach failed.
+            verdict="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${REATTACH_RUN_ID}/jobs" \
+              --jq '.jobs[] | select(.name == "Real-AWS integration (dev account)") | .conclusion')"
+          fi
+          case "$verdict" in
+            success) verdict="PASSED" ;;
+            failure) verdict="FAILED" ;;
+            *) verdict="unknown (${verdict:-none})" ;;
+          esac
+          {
+            echo "run_id=${run_id}"
+            echo "tag=${tag}"
+            echo "verdict=${verdict}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Attaching the report of run ${run_id} to release ${tag}"
+
+      - name: Download the report (this run)
+        if: steps.target.outputs.run_id == github.run_id
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verification-report
+          path: report
+
+      - name: Download the report (earlier run)
+        if: steps.target.outputs.run_id != github.run_id
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verification-report
+          path: report
+          run-id: ${{ steps.target.outputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Check the report
+        id: file
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+        run: |
+          shopt -s nullglob
+          files=(report/*.md)
+          if [ "${#files[@]}" -ne 1 ]; then
+            echo "::error::expected one report in the artifact, found ${#files[@]}"; exit 1
+          fi
+          name="$(basename "${files[0]}")"
+          case "$name" in
+            "${TAG}"-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].md) ;;
+            *) echo "::error::report ${name} is not a ${TAG} report"; exit 1 ;;
+          esac
+          echo "path=${files[0]}" >> "$GITHUB_OUTPUT"
+          echo "name=${name}" >> "$GITHUB_OUTPUT"
+
+      # The Release workflow publishes the release on the same tag: a draft
+      # first, verified, then promoted. Wait for the promoted release rather
+      # than uploading to the draft, which the Release workflow may still delete
+      # and recreate (v0.36.1). A fixed 12 x 30 s retry gave up after 6 minutes,
+      # shorter than that path and than a GitHub incident; this waits on the
+      # release itself, backing off from 15 s to 5 min, for up to an hour.
+      - name: Wait for the release to be published
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.target.outputs.tag }}
+        run: |
+          deadline=$(( $(date +%s) + 3600 ))
+          delay=15
+          while :; do
+            draft="$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)"
+            if [ "$draft" = "false" ]; then
+              echo "release ${TAG} is published"
               exit 0
             fi
-            echo "attempt ${attempt}/12: release ${GITHUB_REF_NAME} not ready or upload failed; retrying in 30s..."
-            sleep 30
+            now=$(date +%s)
+            if [ "$now" -ge "$deadline" ]; then
+              echo "::error::release ${TAG} was not published within an hour (state: ${draft:-not found})"
+              exit 1
+            fi
+            echo "release ${TAG}: ${draft:+draft=}${draft:-not found}; checking again in ${delay}s"
+            sleep "$(( delay < deadline - now ? delay : deadline - now ))"
+            delay=$(( delay * 2 > 300 ? 300 : delay * 2 ))
           done
-          echo "::error::failed to attach the verification report to release ${GITHUB_REF_NAME} after 12 attempts (6 min)"
-          exit 1
+
+      - name: Upload the report to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.target.outputs.tag }}
+          FILE: ${{ steps.file.outputs.path }}
+          NAME: ${{ steps.file.outputs.name }}
+        run: |
+          # A few retries for a transient API error, then confirm the asset is
+          # really on the release rather than trusting the upload's exit code.
+          for delay in 15 30 60 0; do
+            if gh release upload "$TAG" "$FILE" --clobber -R "$GITHUB_REPOSITORY"; then
+              break
+            fi
+            [ "$delay" -eq 0 ] && break
+            echo "upload failed; retrying in ${delay}s"
+            sleep "$delay"
+          done
+          assets="$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          if ! grep -Fxq "$NAME" <<<"$assets"; then
+            echo "::error::${NAME} is not on release ${TAG}"
+            exit 1
+          fi
+          echo "attached ${NAME} to release ${TAG}"
+
+      - name: Record the outcome
+        if: always()
+        env:
+          RESULT: ${{ job.status }}
+          TAG: ${{ steps.target.outputs.tag }}
+          RUN_ID: ${{ steps.target.outputs.run_id }}
+          VERDICT: ${{ steps.target.outputs.verdict }}
+          NAME: ${{ steps.file.outputs.name }}
+        run: |
+          if [ "$RESULT" = "success" ]; then
+            echo "### Report attached: \`${NAME}\` on ${TAG} (verification: ${VERDICT})" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          msg="Verification ${VERDICT:-unknown}; its report was NOT attached to release ${TAG:-?}. It is in the verification-report artifact of run ${RUN_ID:-?}. Once the release exists, run this workflow with reattach_run_id=${RUN_ID:-?}."
+          echo "::error title=Verification report not attached::${msg}"
+          echo "### Report NOT attached" >> "$GITHUB_STEP_SUMMARY"
+          echo "${msg}" >> "$GITHUB_STEP_SUMMARY"

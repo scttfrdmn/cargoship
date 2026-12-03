@@ -303,7 +303,15 @@ pull requests:
 the doc/CHANGELOG updates) goes up as a release-prep pull request; once it merges,
 the annotated `vX.Y.Z` tag is created on the resulting `main` commit, which fires
 the release, real-AWS verification, and docs workflows. The post-release
-verification-report row is likewise filled via a follow-up PR.
+verification-report row is likewise filled via a follow-up PR; the live
+verification-reports page is built from `main`, so it shows the row once that
+PR merges (#717).
+
+The real-AWS workflow has two jobs. **Real-AWS integration** fails only when
+verification fails. **Attach report to release** uploads the report, passed or
+failed, once the release is published, and fails only when that upload fails.
+To re-attach a report without re-running the suite, dispatch the workflow with
+`reattach_run_id` set to the tag run's ID.
 
 ## 🤝 Community
 

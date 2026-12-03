@@ -107,6 +107,48 @@ jobs:
             exit 1
           fi
 
+      # #717: the verification-reports page is a cumulative ledger, not content
+      # of a release. A release's row gets its numbers on main (the report-row
+      # PR) after the real-AWS lane has run on the tag, so a root tree built
+      # wholly from the tag could never show the newest release's result: the
+      # live page read "⏳ Run in progress" for each release until the next one
+      # was cut. Take this one page from main. Every other page of the root tree,
+      # the install pins and the generated CLI reference included, still comes
+      # from the tag; the file is put back before the dev checkout below.
+      #
+      # A link from main's copy to a page the tag's tree lacks would fail
+      # VitePress's dead-link check and stop the whole deploy, so then the tag's
+      # copy is kept, with a warning: an old ledger beats no site.
+      - name: Take the verification-reports ledger from main (latest)
+        env:
+          LATEST_REF: ${{ steps.refs.outputs.latest_ref }}
+        run: |
+          page=docs/project/verification-reports.md
+          main_copy="${RUNNER_TEMP}/verification-reports.md"
+          git fetch --no-tags origin main
+          if ! git show "FETCH_HEAD:${page}" > "$main_copy" 2>/dev/null; then
+            echo "::warning::${page} is not on main; the root tree keeps ${LATEST_REF}'s copy"
+            exit 0
+          fi
+          missing=""
+          while read -r link; do
+            case "$link" in
+              ''|http://*|https://*|mailto:*) continue ;;
+              /*) p="docs${link}" ;;
+              *) p="docs/project/${link}" ;;
+            esac
+            p="${p%/}"; p="${p%.md}"; p="${p%.html}"
+            if [ ! -e "${p}.md" ] && [ ! -e "${p}/index.md" ] && [ ! -e "docs/public${link}" ]; then
+              missing="${missing} ${link}"
+            fi
+          done < <(grep -oE '\]\([^)[:space:]]+\)' "$main_copy" | sed -E 's/^\]\(//; s/\)$//; s/#.*$//' | sort -u)
+          if [ -n "$missing" ]; then
+            echo "::warning::main's ${page} links to pages ${LATEST_REF} doesn't have:${missing}; the root tree keeps ${LATEST_REF}'s copy"
+            exit 0
+          fi
+          cp "$main_copy" "$page"
+          echo "Root tree: ${page} from main ($(git rev-parse --short FETCH_HEAD)); every other page from ${LATEST_REF}."
+
       - name: Reinstall deps for latest ref
         working-directory: docs
         run: npm ci
@@ -121,7 +163,9 @@ jobs:
       - name: Stage latest tree
         run: |
           mkdir -p site
-          cp -r docs/.vitepress/dist/. site/
+          cp -R docs/.vitepress/dist/. site/
+          # Undo the ledger overlay (#717) so the dev checkout starts clean.
+          git checkout -- docs/project/verification-reports.md
 
       # --- dev tree (main) ----------------------------------------------------
       # The dev tree always tracks main's tip, even when this run was triggered
@@ -162,7 +206,7 @@ jobs:
       - name: Stage dev tree under /dev
         run: |
           mkdir -p site/dev
-          cp -r docs/.vitepress/dist/. site/dev/
+          cp -R docs/.vitepress/dist/. site/dev/
           # One CNAME at the root serves both trees; drop the nested copy.
           rm -f site/dev/CNAME
 

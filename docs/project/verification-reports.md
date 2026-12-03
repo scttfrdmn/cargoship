@@ -109,6 +109,11 @@ deliberately left blank until the run produces them, because they come from that
 run and cannot be known in advance. If a row stays pending, the run has not
 passed and the release should be treated as unverified.
 
+The rest of this site is built from the newest release tag, but this page is
+built from `main`, where each row's numbers are recorded once the run ends. A
+row is filled in here without waiting for the next release
+([#717](https://github.com/scttfrdmn/cargoship/issues/717)).
+
 A row reading **❌ Failed** is kept, not removed: the run on that release's tag
 failed, and its report is attached as evidence. The linked issue says why and what
 followed. v0.43.0 failed because four tests that need the local emulator also ran
