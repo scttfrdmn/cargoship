@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 )
@@ -199,7 +202,7 @@ func TestRegion_BucketRegionWhenNothingConfigured(t *testing.T) {
 					t.Fatalf("request %d of %s was signed for %s, want the bucket's eu-west-3 (all: %v)", i+1, name, r, seen)
 				}
 			}
-			if err != nil && strings.Contains(err.Error(), "301") {
+			if isRegionRedirectErr(err) {
 				t.Fatalf("%s failed on a region redirect: %v", name, err)
 			}
 		})
@@ -232,10 +235,53 @@ func TestRegion_MismatchIsFollowed(t *testing.T) {
 				if last := seen[len(seen)-1]; last != "eu-west-1" {
 					t.Fatalf("%s: last request signed for %s, want the bucket's eu-west-1 (all: %v)", name, last, seen)
 				}
-				if err != nil && (strings.Contains(err.Error(), "301") || strings.Contains(err.Error(), "PermanentRedirect")) {
+				if isRegionRedirectErr(err) {
 					t.Fatalf("%s failed on the region redirect instead of following it: %v", name, err)
 				}
 			})
 		}
+	}
+}
+
+// redirectStatusRe matches the SDK's rendering of an HTTP 301 response
+// ("StatusCode: 301"), not a bare "301" anywhere in the text: an upload ID such
+// as 20261203-643018be contains "301" and made the assertion flaky (#1404).
+var redirectStatusRe = regexp.MustCompile(`\bStatusCode: 301\b`)
+
+// isRegionRedirectErr reports whether err is S3's region redirect (an HTTP 301
+// or a PermanentRedirect), as opposed to any error whose text happens to
+// contain the digits 301.
+func isRegionRedirectErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var re *awshttp.ResponseError
+	if errors.As(err, &re) && re.HTTPStatusCode() == http.StatusMovedPermanently {
+		return true
+	}
+	msg := err.Error()
+	return redirectStatusRe.MatchString(msg) || strings.Contains(msg, "PermanentRedirect")
+}
+
+// TestIsRegionRedirectErr pins #1404: an error that merely contains "301" (an
+// upload ID, a byte count) is not a redirect.
+func TestIsRegionRedirectErr(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"upload ID containing 301", errors.New("upload 20261203-643018be failed: no such bucket"), false},
+		{"byte count containing 301", errors.New("wrote 13015 bytes, then: connection reset"), false},
+		{"SDK 301 rendering", errors.New("operation error S3: HeadObject, https response error StatusCode: 301, RequestID: x"), true},
+		{"PermanentRedirect code", errors.New("api error PermanentRedirect: The bucket you are attempting to access must be addressed using the specified endpoint"), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isRegionRedirectErr(tt.err); got != tt.want {
+				t.Errorf("isRegionRedirectErr(%v) = %v, want %v", tt.err, got, tt.want)
+			}
+		})
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/spf13/cobra"
@@ -265,7 +266,10 @@ func initComposeYAML(id, bucket, base, image, region string) string {
 services:
   ghostship:
     image: %s
-    command:
+    # The agent's heartbeat records the host name, and 'cargoship fleet status' shows it
+    # as HOST. Without this line that is the container id, which tells you nothing and
+    # changes on every recreate (#703). Change it to the NAS's own name if you prefer.
+%s    command:
       - ghostship
       - run
       - --config-url
@@ -273,7 +277,7 @@ services:
       - --public-key
       - /etc/cargoship/config-signing-public.pem
       - --writer-id
-      - %s
+      - %q
 %s      - --interval
       - 1h
     volumes:
@@ -291,7 +295,38 @@ services:
     # The agent is outbound-only and opens no inbound port.
 volumes:
   cargoship-state:
-`, image, bucket, base, id, composeRegionArgs(region))
+`, image, composeHostnameLine(id), bucket, base, id, composeRegionArgs(region))
+}
+
+// composeHostname is the host name the compose file gives the agent (#703): the
+// writer id, made a valid host name, since Docker refuses any other. A writer id
+// is A-Z, a-z, 0-9, '.', '_' and '-' (pipeline.SanitizeWriterID), so '_' becomes
+// '-', and each dot-separated label loses its leading and trailing '-'. It is ""
+// when nothing is left.
+func composeHostname(id string) string {
+	mapped := strings.Map(func(r rune) rune {
+		if r == '.' || r == '-' || ('0' <= r && r <= '9') || ('a' <= r && r <= 'z') || ('A' <= r && r <= 'Z') {
+			return r
+		}
+		return '-'
+	}, id)
+	var labels []string
+	for _, l := range strings.Split(mapped, ".") {
+		if l = strings.Trim(l, "-"); l != "" {
+			labels = append(labels, l)
+		}
+	}
+	return strings.Join(labels, ".")
+}
+
+// composeHostnameLine is the compose file's hostname: line for writer id, or a
+// commented-out one to fill in when the id makes no host name.
+func composeHostnameLine(id string) string {
+	h := composeHostname(id)
+	if h == "" {
+		return fmt.Sprintf("    # hostname: nas-1   # TODO: writer id %q is not a valid host name; set one\n", id)
+	}
+	return fmt.Sprintf("    hostname: %q\n", h)
 }
 
 func initReadme(id, bucket, base string) string {
