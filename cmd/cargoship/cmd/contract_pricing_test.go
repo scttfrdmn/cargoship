@@ -305,7 +305,7 @@ func TestLegacyPricingKeys_Warned(t *testing.T) {
 	var b strings.Builder
 	warnUnreadConfigKeys(&b, userSettings())
 	assert.Contains(t, b.String(), "cost_control.pricing.global_discount: CargoShip never read these. Contract pricing is cost_control.pricing.discounts")
-	assert.Contains(t, costControlNote, "pricing.discounts and pricing.price_overrides")
+	assert.Contains(t, costControlNote, "pricing.discounts, pricing.price_overrides and pricing.egress_waiver")
 }
 
 // TestPriceSourceSummary_Overrides: a price override is the user's, not a

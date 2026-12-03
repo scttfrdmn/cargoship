@@ -534,6 +534,11 @@ const exampleConfig = `# CargoShip configuration. CargoShip reads only the keys 
 #     price_overrides:
 #       DEEP_ARCHIVE:
 #         storage_per_gb_month: 0.0008
+#     # AWS's Global Data Egress Waiver, if your payer account is covered: the
+#     # restore estimate of data transfer out is then net of it.
+#     egress_waiver:
+#       program: gdew
+#       percent: 100
 `
 
 // GenerateExampleConfig returns the example configuration: every key

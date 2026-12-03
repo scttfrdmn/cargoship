@@ -113,7 +113,10 @@ cargoship browse s3://my-bucket/.../20260721-a1b2c3d4 --tier standard --wait
 - `--wait` — block until the Glacier thaw completes, then download.
 - `--restore-days` — days to keep the restored copy (default 7).
 - `--max-restore-cost` — abort if the estimated retrieval cost exceeds this USD limit.
-  The check runs before any retrieval is requested.
+  The check runs before any retrieval is requested, against the net cost after your
+  [contract pricing](/guides/cost/estimate#contract-pricing). The summary after the
+  restore also estimates the
+  [data transfer out](/guides/restoring#glacier) of what it downloaded.
 - `--cache-gb`, `-r`/`--region` — as for `shell`.
 
 ## Which one to use

@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	s3pkg "github.com/scttfrdmn/cargoship/pkg/aws/s3"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/tui"
@@ -212,7 +213,12 @@ Examples:
 			}
 			fmt.Print(downloadedLine(m, stats.ChunksDownloaded)) // #1310
 			if report.EstimatedCostUSD > 0 {
-				fmt.Printf("   Retrieval cost:    $%.4f USD\n", report.EstimatedCostUSD)
+				fmt.Printf("   Retrieval cost:    $%.4f USD%s\n", report.EstimatedCostUSD, retrievalNote(report))
+			}
+			// #1391: the egress of what was downloaded, if it left AWS.
+			if stats.ChunksDownloaded > 0 {
+				region := cargoconfig.ClientBucketRegion(s3Client, bucket)
+				fmt.Print(egressLines(estimateRestoreEgress(ctx, cfg, region, se.StoredBytes(chunkKeys)), region))
 			}
 			fmt.Printf("   Output directory:  %s\n", destDir)
 			return restoreOutcomeError(stats)

@@ -50,6 +50,7 @@ Only these keys change what a command does; a command-line flag wins over each:
 | `cost_control.budget_store_location` | The budget store that `upload`, `create upload`, `migrate`, `sync`, `resume` and `ghostship run` enforce budgets from, and that `budget` (without `--store`), `alerts`, the `cost` reports, `dashboard` and `fleet monitor` use. `CARGOSHIP_BUDGET_STORE` overrides it. An absolute path, `~/path`, or `s3://bucket/prefix`; anything else is a usage error. See [where budgets are stored](/guides/cost/budgets#where-budgets-are-stored). |
 | `cost_control.pricing.discounts` | Contract discounts, such as an EDP or a PPA: a list of `{name, percent, storage_classes, components}` taken off list prices one after another. Every cost estimate, cost record and budget check is net of them, with the list and savings beside. See [`cost_control.pricing`](#cost-control-pricing). |
 | `cost_control.pricing.price_overrides` | Fixed negotiated rates per storage class, which replace the list price and take no discount on top. See [`cost_control.pricing`](#cost-control-pricing). |
+| `cost_control.pricing.egress_waiver` | `{program: gdew, percent: 100}`: AWS's Global Data Egress Waiver, applied at your payer account. The restore and browse estimate of data transfer out is then net of it. See [`cost_control.pricing`](#cost-control-pricing). |
 | `cost_control.require_live_pricing` | `true` or `false` (default `false`). When `true` and a cost budget applies, the budget gate of those same commands refuses an upload whose cost estimate takes a price from CargoShip's built-in table, or fails, instead of enforcing the budget on it. Any other value stops every command with exit `2`. See [where the cost estimate's prices come from](/guides/cost/budgets#where-the-cost-estimate-s-prices-come-from). |
 
 Every other key below is accepted and validated but has **no effect**. Each run
@@ -189,6 +190,8 @@ cost_control:
     price_overrides:
       DEEP_ARCHIVE:
         storage_per_gb_month: 0.0008
+    egress_waiver:
+      program: gdew
 ```
 
 | Key | Read | Type | Default | Notes |
@@ -199,6 +202,8 @@ cost_control:
 | `discounts[].storage_classes` | **Yes** | list | every class | Any spelling `--storage-class` takes (`deep-archive`). Can't be combined with `egress`, which has no class. |
 | `discounts[].components` | **Yes** | list | all | `storage`, `requests`, `retrieval`, `egress`, `monitoring`. |
 | `price_overrides.CLASS` | **Yes** | mapping | none | A storage class, and some of: `storage_per_gb_month`, `put_per_1000` (PUT, COPY, POST, LIST), `get_per_1000` (GET, SELECT), `retrieval_per_gb` (every tier), `monitoring_per_1000_objects`. USD, 0 or more. Net already: no discount applies on top. |
+| `egress_waiver.program` | **Yes** | string | required | `gdew` (AWS's Global Data Egress Waiver) or `none`. See [egress waiver](/guides/cost/estimate#egress-waiver-gdew): AWS applies it at the payer account, and CargoShip can't check eligibility. |
+| `egress_waiver.percent` | **Yes** | number | `100` | The share of internet egress waived, 0 to 100, after any egress discount. |
 | `use_aws_pricing_api`, `currency`, `pricing_cache_duration` | No | | | Prices are live by default; `estimate --offline-pricing` uses the built-in table. |
 
 A value CargoShip can't use stops every command with exit `2`, naming the key,

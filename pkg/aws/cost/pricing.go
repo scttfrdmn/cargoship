@@ -398,7 +398,7 @@ func (pm *PricingManager) getRequestPrice(ctx context.Context, requestType strin
 
 // getDataTransferPrice retrieves data transfer pricing
 func (pm *PricingManager) getDataTransferPrice(ctx context.Context, transferType, region string) (float64, error) {
-	cacheKey := fmt.Sprintf("transfer_%s_%s", transferType, region)
+	cacheKey := transferCacheKey(transferType, region)
 
 	// Check cache first
 	if price, ok := pm.getCachedPrice(cacheKey); ok {
