@@ -3,8 +3,9 @@ package pricing
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -176,6 +177,22 @@ func (s *Service) fetchS3StoragePricing(ctx context.Context, region string, pric
 		}
 	}
 
+	// A class priced under a service code of its own (DEEP_ARCHIVE, under
+	// AmazonS3GlacierDeepArchive, #1391) has its own query.
+	for _, class := range pricingfallback.Classes() {
+		q, ok := StorageQuery(class)
+		if !ok || q.ServiceCode == ServiceS3 {
+			continue
+		}
+		products, err := s.getAllProducts(ctx, s.queryInput(q, region))
+		if err != nil {
+			return err
+		}
+		if price, ok := highestPrice(products, q); ok {
+			priceData.StoragePrice[class] = price
+		}
+	}
+
 	// Set fallback pricing if no data found
 	if len(priceData.StoragePrice) == 0 {
 		s.setFallbackStoragePricing(priceData, region)
@@ -184,86 +201,94 @@ func (s *Service) fetchS3StoragePricing(ctx context.Context, region string, pric
 	return nil
 }
 
+// queryInput is the GetProducts input for q in region, filtered on the
+// region's location name.
+func (s *Service) queryInput(q Query, region string) *pricing.GetProductsInput {
+	filters := []types.Filter{{
+		Type:  types.FilterTypeTermMatch,
+		Field: aws.String(q.LocationField()),
+		Value: aws.String(s.getLocationFromRegion(region)),
+	}}
+	for _, field := range slices.Sorted(maps.Keys(q.Filters)) {
+		filters = append(filters, types.Filter{
+			Type:  types.FilterTypeTermMatch,
+			Field: aws.String(field),
+			Value: aws.String(q.Filters[field]),
+		})
+	}
+	return &pricing.GetProductsInput{
+		ServiceCode: aws.String(q.ServiceCode),
+		Filters:     filters,
+		MaxResults:  aws.Int32(100),
+	}
+}
+
+// highestPrice returns the highest positive first-tier price among the
+// products q matches, and whether there is one. The highest, should more than
+// one match, so the answer doesn't depend on the order the API lists them in,
+// and errs high.
+func highestPrice(products []string, q Query) (float64, bool) {
+	best, found := 0.0, false
+	for _, doc := range products {
+		p, err := ParseProduct(doc)
+		if err != nil || !p.Matches(q) {
+			continue
+		}
+		if price, ok := p.FirstTierPrice(); ok && (!found || price > best) {
+			best, found = price, true
+		}
+	}
+	return best, found
+}
+
 // fetchDataTransferPricing sets priceData.TransferPrice, USD per GB out, to
-// S3's internet egress price: the first tier of the Data Transfer product that
-// IsInternetEgress, chosen the same way every time (#1277, #1391). It used to be
-// the first product with any positive price, which could be CloudFront's or an
-// inter-region rate, at a tier picked by map order. The family's products carry
-// fromLocation, not location, so that is the filter.
-//
-// The Price List lists S3's internet egress under AmazonS3 at $0.00 (recorded
-// 2026-12-03): it is billed under the AWSDataTransfer service code. A missing or
-// $0 egress price is not used, and the transfer price is the fallback table's,
+// S3's internet egress price: the first tier of AWSDataTransfer's
+// DataTransfer-Out-Bytes to External from the region (InternetEgressQuery,
+// #1391). AmazonS3's own Data Transfer family, which this read until #1391,
+// lists that egress at $0.00; before #1277 it took the first product with any
+// positive price, which could be CloudFront's or an inter-region rate. With no
+// live price the transfer price is the fallback table's,
 // pricingfallback.InternetEgressUSDPerGB.
 func (s *Service) fetchDataTransferPricing(ctx context.Context, region string, priceData *PriceData) error {
-	input := &pricing.GetProductsInput{
-		ServiceCode: aws.String("AmazonS3"),
-		Filters: []types.Filter{
-			{
-				Type:  types.FilterTypeTermMatch,
-				Field: aws.String("fromLocation"),
-				Value: aws.String(s.getLocationFromRegion(region)),
-			},
-			{
-				Type:  types.FilterTypeTermMatch,
-				Field: aws.String("productFamily"),
-				Value: aws.String("Data Transfer"),
-			},
-		},
-		MaxResults: aws.Int32(50),
-	}
-
 	priceData.TransferPrice = pricingfallback.InternetEgressUSDPerGB
-	products, err := s.getAllProducts(ctx, input)
+	q := InternetEgressQuery()
+	products, err := s.getAllProducts(ctx, s.queryInput(q, region))
 	if err != nil {
 		return err
 	}
-
-	// The highest internet-egress price, should the family list more than one
-	// such product, so the answer doesn't depend on the API's order.
-	live := 0.0
-	for _, product := range products {
-		if price, ok := internetEgressPrice(product); ok && price > live {
-			live = price
-		}
+	if price, ok := highestPrice(products, q); ok {
+		priceData.TransferPrice = price
 	}
-	if live > 0 {
-		priceData.TransferPrice = live
-	}
-
 	return nil
 }
 
-// fetchRequestPricing retrieves API request pricing
+// fetchRequestPricing sets priceData.RequestPrice, USD per 1,000 PUT-tier
+// requests, for each class with a live request price (RequestQuery): from
+// AmazonS3's API Request family, read once, and DEEP_ARCHIVE's from
+// AmazonS3GlacierDeepArchive (#1391). The Price List prices a request in USD
+// per request (#1252).
 func (s *Service) fetchRequestPricing(ctx context.Context, region string, priceData *PriceData) error {
-	input := &pricing.GetProductsInput{
-		ServiceCode: aws.String("AmazonS3"),
-		Filters: []types.Filter{
-			{
-				Type:  types.FilterTypeTermMatch,
-				Field: aws.String("location"),
-				Value: aws.String(s.getLocationFromRegion(region)),
-			},
-			{
-				Type:  types.FilterTypeTermMatch,
-				Field: aws.String("productFamily"),
-				Value: aws.String("API Request"),
-			},
-		},
-		MaxResults: aws.Int32(100),
-	}
-
-	products, err := s.getAllProducts(ctx, input)
+	family := s.queryInput(Query{ServiceCode: ServiceS3, Filters: map[string]string{"productFamily": "API Request"}}, region)
+	s3Products, err := s.getAllProducts(ctx, family)
 	if err != nil {
 		// Set fallback pricing on API error
 		s.setFallbackRequestPricing(priceData)
 		return err
 	}
 
-	// Parse request pricing
-	for _, product := range products {
-		if err := s.parseS3RequestProduct(product, priceData); err != nil {
+	for _, class := range pricingfallback.Classes() {
+		q, ok := RequestQuery("PUT", class)
+		if !ok {
 			continue
+		}
+		products := s3Products
+		if q.ServiceCode != ServiceS3 {
+			if products, err = s.getAllProducts(ctx, s.queryInput(q, region)); err != nil {
+				return err
+			}
+		}
+		if perRequest, ok := highestPrice(products, q); ok {
+			priceData.RequestPrice[class] = perRequest * requestsPerPriceUnit
 		}
 	}
 
@@ -319,128 +344,6 @@ func (s *Service) parseS3StorageProduct(product string, priceData *PriceData) er
 	}
 
 	return nil
-}
-
-// internetEgressPrice returns the first-tier price of product when it is S3's
-// internet egress (IsInternetEgress), and whether it is.
-func internetEgressPrice(product string) (float64, bool) {
-	p, err := ParseProduct(product)
-	if err != nil || !IsInternetEgress(p.Attributes) {
-		return 0, false
-	}
-	price, ok := p.FirstTierUSD()
-	return price, ok
-}
-
-// parseS3RequestProduct parses request pricing
-func (s *Service) parseS3RequestProduct(product string, priceData *PriceData) error {
-	var productData map[string]interface{}
-	if err := json.Unmarshal([]byte(product), &productData); err != nil {
-		return err
-	}
-
-	// Extract request type and pricing
-	attributes, ok := productData["product"].(map[string]interface{})["attributes"].(map[string]interface{})
-	if !ok {
-		return fmt.Errorf("invalid product structure")
-	}
-
-	storageClass := s.extractStorageClassFromRequest(attributes)
-	if storageClass == "" {
-		return fmt.Errorf("unknown request type")
-	}
-
-	// The Price List value is USD per request. RequestPrice is per 1,000, the
-	// unit of the fallback table and of Calculator.calculateRequestCost; storing
-	// the value as is priced 1,000 STANDARD PUTs at $0.000005 (#1252).
-	perRequest := s.extractPriceFromTerms(productData)
-	if perRequest > 0 {
-		priceData.RequestPrice[config.StorageClass(storageClass)] = perRequest * requestsPerPriceUnit
-	}
-
-	return nil
-}
-
-// extractStorageClassFromRequest maps request types to storage classes
-// extractStorageClassFromRequest determines which storage class a Price List
-// "API Request" product prices. Only PUT-tier (Tier1) products feed
-// RequestPrice, which models PUT cost. The storage class is carried in the
-// product's `group` attribute (e.g. S3-API-GIR-Tier1 = Glacier Instant
-// Retrieval), NOT the `storageClass` attribute, which is empty for this family
-// — the previous code read the empty attribute and defaulted everything to
-// Standard (#252). Returns "" to skip non-PUT-tier and unmapped products.
-func (s *Service) extractStorageClassFromRequest(attributes map[string]interface{}) string {
-	group, _ := attributes["group"].(string)
-	if !strings.HasSuffix(group, "Tier1") {
-		return "" // only PUT/COPY/POST/LIST tier feeds PUT request pricing
-	}
-
-	switch group {
-	case "S3-API-Tier1":
-		return string(config.StorageClassStandard)
-	case "S3-API-SIA-Tier1":
-		return string(config.StorageClassStandardIA)
-	case "S3-API-ZIA-Tier1":
-		return string(config.StorageClassOneZoneIA)
-	case "S3-API-GIR-Tier1":
-		// #1208: Glacier Instant Retrieval. It was mapped to GLACIER, so live
-		// pricing gave GLACIER the GIR PUT price and GLACIER_IR none.
-		return string(config.StorageClassGlacierIR)
-	default:
-		// Other Tier1 groups (FSx, Express One Zone, etc.) aren't storage
-		// classes CargoShip models; skip them.
-		return ""
-	}
-}
-
-// extractPriceFromTerms extracts the actual price from pricing terms
-func (s *Service) extractPriceFromTerms(productData map[string]interface{}) float64 {
-	terms, ok := productData["terms"].(map[string]interface{})
-	if !ok {
-		return 0
-	}
-
-	onDemand, ok := terms["OnDemand"].(map[string]interface{})
-	if !ok {
-		return 0
-	}
-
-	// Navigate through the nested structure to find the price
-	for _, termData := range onDemand {
-		termMap, ok := termData.(map[string]interface{})
-		if !ok {
-			continue
-		}
-
-		priceDimensions, ok := termMap["priceDimensions"].(map[string]interface{})
-		if !ok {
-			continue
-		}
-
-		for _, dimension := range priceDimensions {
-			dimMap, ok := dimension.(map[string]interface{})
-			if !ok {
-				continue
-			}
-
-			pricePerUnit, ok := dimMap["pricePerUnit"].(map[string]interface{})
-			if !ok {
-				continue
-			}
-
-			usdPrice, ok := pricePerUnit["USD"].(string)
-			if !ok {
-				continue
-			}
-
-			var price float64
-			if _, err := fmt.Sscanf(usdPrice, "%f", &price); err == nil {
-				return price
-			}
-		}
-	}
-
-	return 0
 }
 
 // getLocationFromRegion maps AWS region codes to pricing API location names

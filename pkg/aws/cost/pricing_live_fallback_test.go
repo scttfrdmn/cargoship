@@ -18,9 +18,11 @@ import (
 )
 
 // fixturePricingClient serves the recorded-format Price List products in
-// testdata, applying each TERM_MATCH filter as GetProducts does: productFamily
-// matches the product's family, any other field the attribute of that name. It
-// records every query's filters.
+// testdata, applying the query as GetProducts does: only products of the
+// service code asked for (a product without one is AmazonS3's), and each
+// TERM_MATCH filter: productFamily matches the product's family, any other
+// field the attribute of that name. It records every query's filters, and its
+// service code under "serviceCode".
 type fixturePricingClient struct {
 	products []map[string]any
 
@@ -42,12 +44,16 @@ func (f *fixturePricingClient) GetProducts(_ context.Context, in *pricing.GetPro
 	for _, filter := range in.Filters {
 		query[aws.ToString(filter.Field)] = aws.ToString(filter.Value)
 	}
+	service := aws.ToString(in.ServiceCode)
 	f.mu.Lock()
-	f.queries = append(f.queries, query)
+	f.queries = append(f.queries, mergeService(query, service))
 	f.mu.Unlock()
 
 	out := &pricing.GetProductsOutput{}
 	for _, p := range f.products {
+		if code, _ := p["serviceCode"].(string); code != service && (code != "" || service != "AmazonS3") {
+			continue
+		}
 		product, _ := p["product"].(map[string]any)
 		attrs, _ := product["attributes"].(map[string]any)
 		match := true
@@ -71,6 +77,28 @@ func (f *fixturePricingClient) GetProducts(_ context.Context, in *pricing.GetPro
 		out.PriceList = append(out.PriceList, string(doc))
 	}
 	return out, nil
+}
+
+// mergeService returns query with its service code under "serviceCode".
+func mergeService(query map[string]string, service string) map[string]string {
+	out := map[string]string{"serviceCode": service}
+	for k, v := range query {
+		out[k] = v
+	}
+	return out
+}
+
+// queriedService reports whether any query of service filtered on field =
+// value.
+func (f *fixturePricingClient) queriedService(service, field, value string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, q := range f.queries {
+		if q["serviceCode"] == service && q[field] == value {
+			return true
+		}
+	}
+	return false
 }
 
 // queried reports whether any query filtered on field = value.
@@ -106,6 +134,9 @@ func TestLivePutPrice_AgreesWithTheTable(t *testing.T) {
 // request group really are priced from the API, so the agreement above isn't
 // only the fallback.
 func TestLivePutPrice_ClassesWithAGroupUseIt(t *testing.T) {
+	// DEEP_ARCHIVE's group, S3-API-GDA-Tier1, is under its own service code,
+	// which this hand-written fixture doesn't hold; the recorded one prices it
+	// (pricing_recorded_test.go).
 	live := map[config.StorageClass]string{
 		config.StorageClassStandard:           "S3-API-Tier1",
 		config.StorageClassIntelligentTiering: "S3-API-Tier1",
@@ -123,6 +154,9 @@ func TestLivePutPrice_ClassesWithAGroupUseIt(t *testing.T) {
 		if group, ok := live[class]; ok {
 			assert.True(t, client.queried("group", group), "%s must query %s", class, group)
 			assert.Equal(t, "aws_api", source, "%s", class)
+		} else if class == config.StorageClassDeepArchive {
+			assert.True(t, client.queriedService("AmazonS3GlacierDeepArchive", "group", "S3-API-GDA-Tier1"), "DEEP_ARCHIVE must query its own group")
+			assert.Equal(t, "fallback", source, "%s", class)
 		} else {
 			assert.Empty(t, client.queries, "%s has no verified request group; it must not query one", class)
 			assert.Equal(t, "fallback", source, "%s", class)

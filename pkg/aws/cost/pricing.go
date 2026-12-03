@@ -333,14 +333,21 @@ func (pm *PricingManager) getDataTransferPrice(ctx context.Context, transferType
 		return price, nil
 	}
 
-	// Use fallback pricing
+	// Data transfer in is free. Out to the internet is priced live when the
+	// API is on (#1391), else from the table.
 	switch transferType {
-	case "upload":
-		price = 0 // Uploads are free
 	case "download":
+		if pm.config.UseAWSPricingAPI && pm.pricingAPI != nil {
+			live, err := pm.getAWSEgressPrice(ctx, region)
+			if err == nil {
+				pm.setCachedPrice(cacheKey, live, "aws_api")
+				return live, nil
+			}
+			pm.logPricingFallback("AWS data transfer pricing lookup failed", err)
+		}
 		price = pricingfallback.InternetEgressUSDPerGB
 	default:
-		price = 0
+		price = 0 // Uploads are free
 	}
 
 	pm.setCachedPrice(cacheKey, price, "fallback")
@@ -440,47 +447,45 @@ func (pm *PricingManager) calculateEnterpriseDiscount(cost float64, service stri
 // Helper methods for AWS Pricing API integration
 
 // getAWSStoragePrice queries the AWS Price List API for the per-GB-month storage
-// price of storageClass in region. The volumeType comes from the one class
-// mapping both live-pricing paths share (pricing.StorageVolumeType), and only a
-// product that mapping gives the class is priced, so a staging charge never is
-// (#1391). Returns an error (so the caller falls back to the static table) when
-// the storage class has no Price List mapping or the query yields no usable
-// price.
+// price of storageClass in region, through the one mapping both live-pricing
+// paths share (pricing.StorageQuery): DEEP_ARCHIVE's under its own service code,
+// AmazonS3GlacierDeepArchive, and never a staging charge (#1391). Returns an
+// error (so the caller falls back to the static table) when the storage class
+// has no Price List mapping or the query yields no usable price.
 func (pm *PricingManager) getAWSStoragePrice(ctx context.Context, storageClass config.StorageClass, region string) (float64, error) {
-	volumeType, ok := pricelist.StorageVolumeType(storageClass)
+	q, ok := pricelist.StorageQuery(storageClass)
 	if !ok {
-		return 0, fmt.Errorf("no Price List volumeType for storage class %q", storageClass)
+		return 0, fmt.Errorf("no Price List storage product for storage class %q", storageClass)
 	}
-	return pm.queryAWSPrice(ctx, region, map[string]string{
-		"productFamily": "Storage",
-		"volumeType":    volumeType,
-	}, func(attrs map[string]string) bool {
-		return pricelist.StorageClassForProduct(attrs) == storageClass
-	})
+	return pm.queryAWSPrice(ctx, region, q)
 }
 
 // getAWSRequestPrice queries the AWS Price List API for the per-request price of
 // requestType against storageClass in region, returned as a price per 1,000
 // requests to match the rest of the pricing code. Request pricing varies by
-// storage class (archival classes cost more per PUT), so the storage class
-// selects the Price List request group (#252). Returns an error (caller falls
-// back) when the request type has no Price List mapping or the query yields no
-// usable price.
+// storage class (archival classes cost more per PUT), so the class selects the
+// request product (pricing.RequestQuery: #252, #1208, #1253, #1391). Returns an
+// error (caller falls back) when the request type has no Price List mapping or
+// the query yields no usable price.
 func (pm *PricingManager) getAWSRequestPrice(ctx context.Context, requestType string, storageClass config.StorageClass, region string) (float64, error) {
-	group, ok := s3RequestGroup(requestType, storageClass)
+	q, ok := pricelist.RequestQuery(requestType, storageClass)
 	if !ok {
-		return 0, fmt.Errorf("no Price List group for %s requests on %s", requestType, storageClass)
+		return 0, fmt.Errorf("no Price List request product for %s requests on %s", requestType, storageClass)
 	}
 	// The API returns a per-request price; the rest of the code works in
 	// price-per-1,000-requests, so scale up.
-	perRequest, err := pm.queryAWSPrice(ctx, region, map[string]string{
-		"productFamily": "API Request",
-		"group":         group,
-	}, nil)
+	perRequest, err := pm.queryAWSPrice(ctx, region, q)
 	if err != nil {
 		return 0, err
 	}
 	return perRequest * 1000, nil
+}
+
+// getAWSEgressPrice queries the AWS Price List API for S3's data transfer out
+// to the internet from region, USD per GB: AWSDataTransfer's first tier
+// (pricing.InternetEgressQuery, #1391).
+func (pm *PricingManager) getAWSEgressPrice(ctx context.Context, region string) (float64, error) {
+	return pm.queryAWSPrice(ctx, region, pricelist.InternetEgressQuery())
 }
 
 // Fallback pricing methods delegate to the canonical pricingfallback tables so

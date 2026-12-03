@@ -1,0 +1,80 @@
+[
+  {
+    "product": {
+      "productFamily": "Data Transfer",
+      "attributes": {
+        "fromLocationType": "AWS Region",
+        "toRegionCode": "",
+        "servicecode": "AWSDataTransfer",
+        "usagetype": "DataTransfer-Out-Bytes",
+        "fromRegionCode": "us-east-1",
+        "transferType": "AWS Outbound",
+        "servicename": "AWS Data Transfer",
+        "fromLocation": "US East (N. Virginia)",
+        "toLocationType": "Other",
+        "toLocation": "External",
+        "operation": ""
+      },
+      "sku": "HQEH3ZWJVT46JHRG"
+    },
+    "serviceCode": "AWSDataTransfer",
+    "terms": {
+      "OnDemand": {
+        "HQEH3ZWJVT46JHRG.JRTCKXETXF": {
+          "priceDimensions": {
+            "HQEH3ZWJVT46JHRG.JRTCKXETXF.VF6T3GAUKQ": {
+              "unit": "GB",
+              "endRange": "51200",
+              "description": "$0.085 per GB - next 40 TB / month data transfer out",
+              "appliesTo": [],
+              "rateCode": "HQEH3ZWJVT46JHRG.JRTCKXETXF.VF6T3GAUKQ",
+              "beginRange": "10240",
+              "pricePerUnit": {
+                "USD": "0.0850000000"
+              }
+            },
+            "HQEH3ZWJVT46JHRG.JRTCKXETXF.GPHXDESFBB": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.050 per GB - greater than 150 TB / month data transfer out",
+              "appliesTo": [],
+              "rateCode": "HQEH3ZWJVT46JHRG.JRTCKXETXF.GPHXDESFBB",
+              "beginRange": "153600",
+              "pricePerUnit": {
+                "USD": "0.0500000000"
+              }
+            },
+            "HQEH3ZWJVT46JHRG.JRTCKXETXF.Q3Z75P77EN": {
+              "unit": "GB",
+              "endRange": "10240",
+              "description": "$0.090 per GB - first 10 TB / month data transfer out beyond the global free tier",
+              "appliesTo": [],
+              "rateCode": "HQEH3ZWJVT46JHRG.JRTCKXETXF.Q3Z75P77EN",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0900000000"
+              }
+            },
+            "HQEH3ZWJVT46JHRG.JRTCKXETXF.N9EW5UVVPA": {
+              "unit": "GB",
+              "endRange": "153600",
+              "description": "$0.070 per GB - next 100 TB / month data transfer out",
+              "appliesTo": [],
+              "rateCode": "HQEH3ZWJVT46JHRG.JRTCKXETXF.N9EW5UVVPA",
+              "beginRange": "51200",
+              "pricePerUnit": {
+                "USD": "0.0700000000"
+              }
+            }
+          },
+          "sku": "HQEH3ZWJVT46JHRG",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261119105841",
+    "publicationDate": "2026-11-19T10:58:41Z"
+  }
+]

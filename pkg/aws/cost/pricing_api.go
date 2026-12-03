@@ -2,15 +2,15 @@ package cost
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"sort"
-	"strconv"
+	"maps"
+	"slices"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/pricing"
 	pricingtypes "github.com/aws/aws-sdk-go-v2/service/pricing/types"
-	"github.com/scttfrdmn/cargoship/pkg/aws/config"
+
+	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 )
 
 // pricingAPIClient is the subset of the AWS Pricing client used here, extracted
@@ -20,150 +20,59 @@ type pricingAPIClient interface {
 	GetProducts(ctx context.Context, params *pricing.GetProductsInput, optFns ...func(*pricing.Options)) (*pricing.GetProductsOutput, error)
 }
 
-// priceListItem is the subset of an AWS Price List API product JSON document we
-// need to extract an on-demand USD price. The GetProducts response returns each
-// product as a JSON string in this shape (FormatVersion aws_v1).
-type priceListItem struct {
-	Product struct {
-		Attributes map[string]string `json:"attributes"`
-	} `json:"product"`
-	Terms struct {
-		OnDemand map[string]struct {
-			PriceDimensions map[string]struct {
-				BeginRange   string `json:"beginRange"`
-				Unit         string `json:"unit"`
-				PricePerUnit struct {
-					USD string `json:"USD"`
-				} `json:"pricePerUnit"`
-			} `json:"priceDimensions"`
-		} `json:"OnDemand"`
-	} `json:"terms"`
-}
-
-// s3RequestGroup maps a request type and storage class to the AWS Price List
-// `group` attribute for the S3 "API Request" product family. PUT/COPY/POST/LIST
-// are Tier1; GET/SELECT and others are Tier2. Request pricing varies by storage
-// class via a per-class group prefix (#252):
-//
-//	Standard             S3-API-Tier1  / S3-API-Tier2
-//	Standard-IA          S3-API-SIA-Tier1 / S3-API-SIA-Tier2
-//	One Zone-IA          S3-API-ZIA-Tier1 / S3-API-ZIA-Tier2
-//	Glacier Instant Retr S3-API-GIR-Tier1 / S3-API-GIR-Tier2
-//
-// Intelligent-Tiering has no distinct request group; AWS prices its PUT and GET
-// at the Standard rate, so it maps to the base S3-API-Tier{1,2} groups. Group
-// names verified against the live Pricing API (us-east-1).
-//
-// #1208: GIR is Glacier Instant Retrieval (GLACIER_IR). It was mapped to GLACIER
-// (Flexible Retrieval), which then got GIR's price, while GLACIER_IR got
-// Standard's. GLACIER has no verified group here, so it returns false and the
-// caller uses the static table.
-//
-// #1253: DEEP_ARCHIVE fell to the Standard group too, so its PUTs were priced at
-// $0.005 per 1,000 where S3 charges $0.05. It has no verified group either, so
-// it returns false and is priced from the table, like GLACIER. An archival
-// class is priced from the API only through a group verified to be its own.
-func s3RequestGroup(requestType string, storageClass config.StorageClass) (string, bool) {
-	var tier string
-	switch requestType {
-	case "PUT", "POST", "COPY", "LIST":
-		tier = "Tier1"
-	case "GET", "SELECT":
-		tier = "Tier2"
-	default:
-		return "", false
-	}
-
-	switch storageClass {
-	case config.StorageClassStandardIA:
-		return "S3-API-SIA-" + tier, true
-	case config.StorageClassOneZoneIA:
-		return "S3-API-ZIA-" + tier, true
-	case config.StorageClassGlacierIR:
-		return "S3-API-GIR-" + tier, true
-	case config.StorageClassGlacier, config.StorageClassDeepArchive:
-		return "", false
-	default:
-		// Standard, Intelligent-Tiering and unknown classes use the base
-		// Standard request group.
-		return "S3-API-" + tier, true
-	}
-}
-
-// queryAWSPrice runs a GetProducts query with the given S3 attribute filters and
-// returns the lowest first-tier on-demand USD price found (per the product's
-// unit — GB-Mo for storage, per-request for requests). accept, when not nil,
-// must pass a product's attributes for its price to count: the storage query
-// passes only products the one class mapping gives the class, never a staging
-// charge (#1391). It returns an error when the API call fails or no usable price
-// is found, so callers fall back to the static price table.
-func (pm *PricingManager) queryAWSPrice(ctx context.Context, region string, filters map[string]string, accept func(attrs map[string]string) bool) (float64, error) {
-	apiFilters := make([]pricingtypes.Filter, 0, len(filters)+1)
+// queryAWSPrice runs the Price List query q for region and returns the highest
+// first-tier on-demand USD price among the products q matches (per the
+// product's unit: GB-Mo for storage, per request for requests, per GB for
+// transfer). q comes from the one mapping both live-pricing paths share
+// (pkg/aws/pricing: StorageQuery, RequestQuery, InternetEgressQuery), and only
+// the products it means count: a class's own storage product, never a staging
+// charge; a request tier's own usagetype and operation (#1391). The highest,
+// should more than one match, errs high and doesn't depend on the API's order.
+// It returns an error when the API call fails or no usable price is found, so
+// callers fall back to the static price table.
+func (pm *PricingManager) queryAWSPrice(ctx context.Context, region string, q pricelist.Query) (float64, error) {
+	apiFilters := make([]pricingtypes.Filter, 0, len(q.Filters)+1)
 	apiFilters = append(apiFilters, pricingtypes.Filter{
 		Type:  pricingtypes.FilterTypeTermMatch,
-		Field: aws.String("regionCode"),
+		Field: aws.String(q.RegionCodeField()),
 		Value: aws.String(region),
 	})
-	// Deterministic filter order keeps the cache key and requests stable.
-	keys := make([]string, 0, len(filters))
-	for k := range filters {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
+	// Deterministic filter order keeps the requests stable.
+	for _, k := range slices.Sorted(maps.Keys(q.Filters)) {
 		apiFilters = append(apiFilters, pricingtypes.Filter{
 			Type:  pricingtypes.FilterTypeTermMatch,
 			Field: aws.String(k),
-			Value: aws.String(filters[k]),
+			Value: aws.String(q.Filters[k]),
 		})
 	}
 
-	out, err := pm.pricingAPI.GetProducts(ctx, &pricing.GetProductsInput{
-		ServiceCode:   aws.String("AmazonS3"),
+	pages := pricing.NewGetProductsPaginator(pm.pricingAPI, &pricing.GetProductsInput{
+		ServiceCode:   aws.String(q.ServiceCode),
 		FormatVersion: aws.String("aws_v1"),
 		Filters:       apiFilters,
 		MaxResults:    aws.Int32(100),
-	})
-	if err != nil {
-		return 0, fmt.Errorf("pricing GetProducts: %w", err)
-	}
+	}, func(o *pricing.GetProductsPaginatorOptions) { o.StopOnDuplicateToken = true })
 
-	best := -1.0
-	for _, raw := range out.PriceList {
-		var item priceListItem
-		if err := json.Unmarshal([]byte(raw), &item); err != nil {
-			continue // skip malformed entries rather than failing the whole query
+	best, listed := -1.0, 0
+	for pages.HasMorePages() {
+		out, err := pages.NextPage(ctx)
+		if err != nil {
+			return 0, fmt.Errorf("pricing GetProducts: %w", err)
 		}
-		if accept != nil && !accept(item.Product.Attributes) {
-			continue
-		}
-		for _, term := range item.Terms.OnDemand {
-			// Pick the first pricing band (lowest beginRange) for this product.
-			type dim struct {
-				begin float64
-				usd   string
+		listed += len(out.PriceList)
+		for _, raw := range out.PriceList {
+			p, err := pricelist.ParseProduct(raw)
+			if err != nil || !p.Matches(q) {
+				continue // skip malformed and other products rather than failing the query
 			}
-			var dims []dim
-			for _, pd := range term.PriceDimensions {
-				begin, _ := strconv.ParseFloat(pd.BeginRange, 64)
-				dims = append(dims, dim{begin: begin, usd: pd.PricePerUnit.USD})
-			}
-			if len(dims) == 0 {
-				continue
-			}
-			sort.Slice(dims, func(i, j int) bool { return dims[i].begin < dims[j].begin })
-			price, err := strconv.ParseFloat(dims[0].usd, 64)
-			if err != nil || price <= 0 {
-				continue
-			}
-			if best < 0 || price < best {
+			if price, ok := p.FirstTierPrice(); ok && price > best {
 				best = price
 			}
 		}
 	}
 
 	if best < 0 {
-		return 0, fmt.Errorf("no usable price in %d products", len(out.PriceList))
+		return 0, fmt.Errorf("no usable price in %d products", listed)
 	}
 	return best, nil
 }

@@ -16,13 +16,27 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
-// #1277, #1391: the parser pinned to a REAL Price List response.
+// #1277, #1391: the parser pinned to REAL Price List responses.
 //
-// testdata/pricelist-s3-storage-us-east-1.recorded.json and
-// testdata/pricelist-s3-transfer-us-east-1.recorded.json were recorded by hand
-// from the AWS Price List API on 2026-12-03 (service code AmazonS3, us-east-1,
-// the Storage family and the Data Transfer family), outside CI, and converted
-// with `jq '[.PriceList[] | fromjson]'`. They hold public list prices only.
+// testdata/*.recorded.json were recorded by hand from the AWS Price List API on
+// 2026-12-03, outside CI, for us-east-1, and converted with
+// `jq '[.PriceList[] | fromjson]'`. They hold public list prices only:
+//
+//   - pricelist-s3-storage-us-east-1: AmazonS3, the Storage family (17).
+//   - pricelist-s3-transfer-us-east-1: AmazonS3, the Data Transfer family (3).
+//   - pricelist-s3-api-request-us-east-1: AmazonS3, the API Request family (33).
+//   - pricelist-s3-deeparchive-us-east-1: AmazonS3GlacierDeepArchive (22).
+//   - pricelist-datatransfer-out-us-east-1: AWSDataTransfer, transferType AWS
+//     Outbound (1).
+
+// recordedFiles are every recorded price list.
+var recordedFiles = []string{
+	"pricelist-s3-storage-us-east-1.recorded.json",
+	"pricelist-s3-transfer-us-east-1.recorded.json",
+	"pricelist-s3-api-request-us-east-1.recorded.json",
+	"pricelist-s3-deeparchive-us-east-1.recorded.json",
+	"pricelist-datatransfer-out-us-east-1.recorded.json",
+}
 
 // recordedDocs returns the recorded products in testdata/name, each as the
 // JSON string GetProducts returns, with their parsed form.
@@ -48,18 +62,25 @@ func recordedDocs(t *testing.T, name string) ([]string, []map[string]any) {
 }
 
 // termMatchClient is a fake GetProducts over recorded products that applies
-// each TERM_MATCH filter the way the Price List API does: productFamily
-// matches the product's family, any other field the product attribute of that
-// name. A product without the attribute doesn't match. It counts calls.
+// the query the way the Price List API does: only the service code's products,
+// and each TERM_MATCH filter: productFamily matches the product's family, any
+// other field the product attribute of that name. A product without the
+// attribute doesn't match. It counts calls, and records each call's service
+// code.
 type termMatchClient struct {
-	docs  []map[string]any
-	calls int
+	docs     []map[string]any
+	calls    int
+	services []string
 }
 
 func (c *termMatchClient) GetProducts(_ context.Context, in *pricing.GetProductsInput, _ ...func(*pricing.Options)) (*pricing.GetProductsOutput, error) {
 	c.calls++
+	c.services = append(c.services, aws.ToString(in.ServiceCode))
 	out := &pricing.GetProductsOutput{}
 	for _, d := range c.docs {
+		if d["serviceCode"] != aws.ToString(in.ServiceCode) {
+			continue
+		}
 		product, _ := d["product"].(map[string]any)
 		attrs, _ := product["attributes"].(map[string]any)
 		match := true
@@ -86,22 +107,26 @@ func (c *termMatchClient) GetProducts(_ context.Context, in *pricing.GetProducts
 	return out, nil
 }
 
-// recordedClient serves both recorded families.
+// recordedClient serves every recorded price list.
 func recordedClient(t *testing.T) *termMatchClient {
 	t.Helper()
-	_, storage := recordedDocs(t, "pricelist-s3-storage-us-east-1.recorded.json")
-	_, transfer := recordedDocs(t, "pricelist-s3-transfer-us-east-1.recorded.json")
-	return &termMatchClient{docs: append(storage, transfer...)}
+	c := &termMatchClient{}
+	for _, name := range recordedFiles {
+		_, docs := recordedDocs(t, name)
+		c.docs = append(c.docs, docs...)
+	}
+	return c
 }
 
-// wantRecordedStorage is every live storage price the recording gives, by the
-// one class mapping: each class at its own volumeType's first tier.
+// wantRecordedStorage is every live storage price the recordings give, by the
+// one class mapping: each class at its own storage product's first tier.
 //
 //   - GLACIER is volumeType "Amazon Glacier", $0.0036. It had no mapping, so it
 //     was always priced from the fallback table.
-//   - DEEP_ARCHIVE is absent. The Storage family's only "Glacier Deep Archive"
-//     product is TimedStorage-GDA-Staging at $0.021, the staging rate, which was
-//     priced as the class's storage: 21x its $0.00099.
+//   - DEEP_ARCHIVE is AmazonS3GlacierDeepArchive's TimedStorage-GDA-ByteHrs,
+//     $0.00099. AmazonS3's Storage family has only its staging charge,
+//     TimedStorage-GDA-Staging at $0.021, which was priced as the class's
+//     storage before #1391: 21x.
 var wantRecordedStorage = map[config.StorageClass]float64{
 	config.StorageClassStandard:           0.023,
 	config.StorageClassStandardIA:         0.0125,
@@ -109,6 +134,7 @@ var wantRecordedStorage = map[config.StorageClass]float64{
 	config.StorageClassIntelligentTiering: 0.023,
 	config.StorageClassGlacierIR:          0.004,
 	config.StorageClassGlacier:            0.0036,
+	config.StorageClassDeepArchive:        0.00099,
 }
 
 // TestService_RecordedStoragePriceList prices the recorded Storage family.
@@ -189,12 +215,15 @@ func TestService_TransferPriceIsInternetEgress(t *testing.T) {
 	}
 }
 
-// TestService_TransferQueryUsesFromLocation: the Data Transfer query filters on
-// fromLocation, the attribute its products carry. location matched none of
-// them.
+// TestService_TransferQueryUsesFromLocation: the egress query asks
+// AWSDataTransfer for AWS Outbound transfer from the region, filtered on
+// fromLocation, the attribute its products carry (#1391). AmazonS3's own Data
+// Transfer family, which it asked before, lists that egress at $0.00; and
+// location, which it filtered on before #1277, matched none of them.
 func TestService_TransferQueryUsesFromLocation(t *testing.T) {
 	var fields []string
 	client := &MockPricingClient{getProductsFunc: func(_ context.Context, in *pricing.GetProductsInput, _ ...func(*pricing.Options)) (*pricing.GetProductsOutput, error) {
+		fields = append(fields, "service="+aws.ToString(in.ServiceCode))
 		for _, f := range in.Filters {
 			fields = append(fields, aws.ToString(f.Field)+"="+aws.ToString(f.Value))
 		}
@@ -203,7 +232,7 @@ func TestService_TransferQueryUsesFromLocation(t *testing.T) {
 	if err := NewService(client).fetchDataTransferPricing(context.Background(), "us-east-1", &PriceData{}); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]bool{"fromLocation=US East (N. Virginia)": true, "productFamily=Data Transfer": true}
+	want := map[string]bool{"service=AWSDataTransfer": true, "fromLocation=US East (N. Virginia)": true, "transferType=AWS Outbound": true}
 	if len(fields) != len(want) {
 		t.Fatalf("filters = %v, want %v", fields, want)
 	}

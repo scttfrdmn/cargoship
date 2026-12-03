@@ -93,19 +93,27 @@ cargoship estimate ./my-data --offline-pricing
 and `--real-time-pricing=false` still prices from the table. Passing it with
 `--offline-pricing` is a usage error (exit 2).
 
-Live storage prices are the first tier of each class (STANDARD's first 50 TB,
-for example), since the estimate doesn't apply volume tiers. Some prices aren't
-in the Price List's S3 storage and transfer listings, so they always come from
-the built-in table:
+Live prices are the first tier of each class (STANDARD's first 50 TB, for
+example), since the estimate doesn't apply volume tiers. CargoShip reads three
+Price List services:
 
-- **DEEP_ARCHIVE storage.** The listing's only Glacier Deep Archive storage
-  product is its staging charge, $0.021 per GB-month. Before v0.49.0, live
-  pricing charged DEEP_ARCHIVE that rate, 21 times its $0.00099.
-- **Data transfer out to the internet.** The S3 listing gives it as $0.00,
-  because AWS bills it under a separate service.
+- **Amazon S3** (`AmazonS3`): storage and request prices for every class but
+  DEEP_ARCHIVE.
+- **Amazon S3 Glacier Deep Archive** (`AmazonS3GlacierDeepArchive`): DEEP_ARCHIVE
+  storage and PUT prices. Amazon S3's own listing has only Deep Archive's staging
+  charge, $0.021 per GB-month. Before v0.49.0, live pricing charged DEEP_ARCHIVE
+  that rate, 21 times its $0.00099.
+- **AWS Data Transfer** (`AWSDataTransfer`): data transfer out to the internet.
+  It is tiered by your account's egress in the month (in us-east-1, $0.09 per GB
+  for the first 10 TB, then $0.085, $0.07 and $0.05), and CargoShip uses the first
+  tier. That overstates a month with more than 10 TB out: 100 TB costs about
+  $7,990 by the tiers, $9,216 at $0.09. The 100 GB a month AWS doesn't charge for
+  isn't subtracted either.
 
-A class the API doesn't return is priced from the table too. All prices are
-list prices: discounts you have negotiated aren't applied.
+GLACIER request prices, and DEEP_ARCHIVE's GET price, aren't in any of them, so
+they always come from the built-in table, as does any class the API doesn't
+return. All prices are list prices: discounts you have negotiated aren't
+applied.
 
 ## JSON output for scripts
 

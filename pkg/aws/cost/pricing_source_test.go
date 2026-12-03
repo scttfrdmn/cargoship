@@ -36,7 +36,11 @@ func (f *familyPricingClient) GetProducts(_ context.Context, in *pricing.GetProd
 // the static fallback table. "price_sources" says where each price came from.
 func TestGetCurrentPricing_SourceSaysWhereThePricesCameFrom(t *testing.T) {
 	denied := &fakePricingClient{err: errors.New("AccessDeniedException: not authorized to perform pricing:GetProducts")}
-	answers := &fakePricingClient{products: []string{storageProduct("Standard", "0.0230000000")}}
+	answers := &fakePricingClient{products: []string{
+		storageProduct("Standard", "0.0230000000"),
+		requestProduct("S3-API-Tier1", "0.0000050000"),
+		requestProduct("S3-API-Tier2", "0.0000004000"),
+	}}
 	tests := []struct {
 		name   string
 		useAPI bool
@@ -52,10 +56,10 @@ func TestGetCurrentPricing_SourceSaysWhereThePricesCameFrom(t *testing.T) {
 		{name: "API enabled but every lookup fails", useAPI: true, client: denied, want: "fallback_pricing",
 			storage: map[string]string{"STANDARD": "fallback_pricing"}, requests: map[string]string{"get_per_1000": "fallback_pricing"}},
 		{name: "API enabled with no client", useAPI: true, want: "fallback_pricing"},
-		// DEEP_ARCHIVE has no live price (#1391), so it always comes from the
-		// table: a healthy API run is honestly "mixed". This fake answers every
-		// query with a STANDARD product, which prices no other class: GLACIER's
-		// query gets no product of its own, so it is the table's too.
+		// This fake answers every query with a STANDARD storage product and
+		// STANDARD's request tiers, which price no other class: GLACIER's and
+		// DEEP_ARCHIVE's storage queries get no product of their own, so they
+		// are the table's, and the run is honestly "mixed".
 		{name: "API answers every lookup it can", useAPI: true, client: answers, want: "mixed",
 			storage:  map[string]string{"STANDARD": "aws_pricing_api", "DEEP_ARCHIVE": "fallback_pricing", "GLACIER": "fallback_pricing"},
 			requests: map[string]string{"put_per_1000": "aws_pricing_api", "get_per_1000": "aws_pricing_api"}},
