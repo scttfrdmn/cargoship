@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/charmbracelet/bubbles/table"
@@ -13,6 +14,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
@@ -75,13 +77,31 @@ type AnalyzeProvider interface {
 	Analyze(ctx context.Context) (*AnalyzeResult, error)
 }
 
-// AnalyzeResult is the projected outcome of a bucket scan.
+// AnalyzeResult is the projected outcome of a bucket scan. Its costs are net of
+// the user's contract pricing (cost_control.pricing), as `cargoship analyze`
+// gives them (#1397).
 type AnalyzeResult struct {
 	Objects          int64
 	Bytes            int64
 	CurrentMonthly   float64
 	ProjectedMonthly float64
 	Savings          float64
+
+	// CurrentMonthlyListNet and ProjectedMonthlyListNet are the two monthly
+	// costs at list prices and net.
+	CurrentMonthlyListNet   pricing.Amount
+	ProjectedMonthlyListNet pricing.Amount
+	// ShowListNet shows the list price and savings beside each net cost: the
+	// user has contract pricing, or it saves something.
+	ShowListNet bool
+	// DiscountsApplied names the discounts and price overrides that changed a
+	// price.
+	DiscountsApplied []string
+	// Prices says where the prices came from, and PriceNotes each price taken
+	// from CargoShip's built-in table and why. The dashboard is a full-screen
+	// TUI, so it shows them here rather than as warnings on stderr (#1395).
+	Prices     string
+	PriceNotes []string
 }
 
 // FleetProvider lists ghostship writers' last-known status from their heartbeats
@@ -518,12 +538,31 @@ func (d *Dashboard) renderAnalyze() string {
 		return head + "\n\n  press a to analyze (a full bucket scan; not run automatically)"
 	}
 	a := d.analysis
-	return head + "\n\n" +
-		fmt.Sprintf("  Objects:            %d\n", a.Objects) +
-		fmt.Sprintf("  Size:               %s\n", humanBytes(a.Bytes)) +
-		fmt.Sprintf("  Current storage:    $%.2f/mo\n", a.CurrentMonthly) +
-		fmt.Sprintf("  Projected (CargoShip): $%.2f/mo\n", a.ProjectedMonthly) +
-		fmt.Sprintf("  Potential savings:  $%.2f/mo", a.Savings)
+	// #1397: net of the contract pricing, with the list price and savings
+	// beside when there is one.
+	listNet := func(net float64, ln pricing.Amount) string {
+		s := fmt.Sprintf("$%.2f/mo", net)
+		if a.ShowListNet {
+			s += fmt.Sprintf(" net (list $%.2f, savings $%.2f)", ln.ListCost, ln.Savings)
+		}
+		return s
+	}
+	out := head + "\n\n" +
+		fmt.Sprintf("  Objects:               %d\n", a.Objects) +
+		fmt.Sprintf("  Size:                  %s\n", humanBytes(a.Bytes)) +
+		fmt.Sprintf("  Current cost:          %s\n", listNet(a.CurrentMonthly, a.CurrentMonthlyListNet)) +
+		fmt.Sprintf("  Projected (CargoShip): %s\n", listNet(a.ProjectedMonthly, a.ProjectedMonthlyListNet)) +
+		fmt.Sprintf("  Potential savings:     $%.2f/mo", a.Savings)
+	if len(a.DiscountsApplied) > 0 {
+		out += "\n  Discounts applied:     " + strings.Join(a.DiscountsApplied, ", ")
+	}
+	if a.Prices != "" {
+		out += "\n  Prices:                " + a.Prices
+	}
+	for _, n := range a.PriceNotes {
+		out += "\n                         " + n
+	}
+	return out
 }
 
 // inventoryRows maps completed-upload summaries into table rows; an empty set

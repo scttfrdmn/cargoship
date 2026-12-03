@@ -26,7 +26,7 @@ import (
 // reach the real AWS Price List API: every test gets a client that refuses, and
 // a test that wants live prices installs its own with withEstimatePricing.
 func init() {
-	newEstimatePricingClient = func(context.Context) (pricingpkg.PricingClient, error) {
+	newLivePricingClient = func(context.Context, string) (pricingpkg.PricingClient, error) {
 		return &fakeEstimatePricing{err: errors.New("the AWS Price List API is not reachable from tests")}, nil
 	}
 	// The budget gate's fallback warnings (pkg/aws/cost) of the tests that
@@ -37,9 +37,9 @@ func init() {
 // withEstimatePricing makes estimate price with client for the rest of t.
 func withEstimatePricing(t *testing.T, client pricingpkg.PricingClient, err error) {
 	t.Helper()
-	orig := newEstimatePricingClient
-	newEstimatePricingClient = func(context.Context) (pricingpkg.PricingClient, error) { return client, err }
-	t.Cleanup(func() { newEstimatePricingClient = orig })
+	orig := newLivePricingClient
+	newLivePricingClient = func(context.Context, string) (pricingpkg.PricingClient, error) { return client, err }
+	t.Cleanup(func() { newLivePricingClient = orig })
 }
 
 // fakeEstimatePricing serves products (each a Price List product document)
