@@ -2,12 +2,19 @@ package pipeline
 
 import (
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -124,4 +131,97 @@ func TestCleanupIncompleteError(t *testing.T) {
 	assert.Nil(t, (*Result)(nil).CleanupError())
 	wrapped := &Result{Errors: []error{fmt.Errorf("run: %w", ci)}}
 	assert.Same(t, ci, wrapped.CleanupError())
+}
+
+// deleteObjectsServer is a minimal S3 endpoint for cleanup: it answers
+// DeleteObjects with an <Error> for each key ending in one of refuse's suffixes
+// (the value is the code), or the whole request with status and code when
+// status isn't 200.
+func deleteObjectsServer(t *testing.T, status int, code string, refuse map[string]string) *s3.Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		if r.Method != http.MethodPost || !r.URL.Query().Has("delete") {
+			w.WriteHeader(http.StatusNotImplemented)
+			return
+		}
+		if status != http.StatusOK {
+			w.WriteHeader(status)
+			_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>%s</Code><Message>refused</Message></Error>`, code)
+			return
+		}
+		var req struct {
+			Objects []struct {
+				Key string `xml:"Key"`
+			} `xml:"Object"`
+		}
+		if err := xml.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var b strings.Builder
+		b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">`)
+		for _, o := range req.Objects {
+			for suffix, c := range refuse {
+				if strings.HasSuffix(o.Key, suffix) {
+					fmt.Fprintf(&b, "<Error><Key>%s</Key><Code>%s</Code><Message>refused</Message></Error>", o.Key, c)
+				}
+			}
+		}
+		b.WriteString("</DeleteResult>")
+		_, _ = w.Write([]byte(b.String()))
+	}))
+	t.Cleanup(srv.Close)
+	return s3.New(s3.Options{
+		Region: "us-east-1", BaseEndpoint: aws.String(srv.URL), UsePathStyle: true,
+		Credentials: credentials.NewStaticCredentialsProvider("test", "test", ""),
+	})
+}
+
+// TestCleanupPartialUpload_CountsOnlyRealDeletions pins #1359 in the cleanup
+// itself: the keys a DeleteObjects response lists under Errors, or a whole
+// request S3 refused, are not deleted, and the cleanup returns them.
+func TestCleanupPartialUpload_CountsOnlyRealDeletions(t *testing.T) {
+	chunks := []string{"uploads/u/shard-0/chunk-1.tar.zst", "uploads/u/shard-1/chunk-2.tar.zst", "uploads/u/shard-2/chunk-3.tar.zst"}
+	partial := "p/uploads/u/" + manifest.PartialManifestFileNameGZ
+	for _, tc := range []struct {
+		name        string
+		status      int
+		code        string
+		refuse      map[string]string
+		wantDeleted int
+		wantFailed  map[string]string // key → code
+	}{
+		{"all deleted", http.StatusOK, "", nil, 4, nil},
+		{"two refused", http.StatusOK, "", map[string]string{"chunk-2.tar.zst": "AccessDenied", "chunk-3.tar.zst": "InternalError"}, 2,
+			map[string]string{"p/uploads/u/shard-1/chunk-2.tar.zst": "AccessDenied", "p/uploads/u/shard-2/chunk-3.tar.zst": "InternalError"}},
+		{"the request refused", http.StatusForbidden, "AccessDenied", nil, 0, map[string]string{
+			"p/uploads/u/shard-0/chunk-1.tar.zst": "AccessDenied", "p/uploads/u/shard-1/chunk-2.tar.zst": "AccessDenied",
+			"p/uploads/u/shard-2/chunk-3.tar.zst": "AccessDenied", partial: "AccessDenied"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &Pipeline{
+				config: &PipelineConfig{
+					S3Client: deleteObjectsServer(t, tc.status, tc.code, tc.refuse), S3Bucket: "b", S3Prefix: "p",
+					UploadID: "u", UseRealS3: true, CleanupOnFailure: true,
+				},
+				uploadedKeys: append([]string(nil), chunks...),
+			}
+			err := p.cleanupPartialUpload(context.Background())
+			if tc.wantFailed == nil {
+				require.NoError(t, err)
+				return
+			}
+			var ci *CleanupIncompleteError
+			require.ErrorAs(t, err, &ci)
+			assert.Equal(t, "b", ci.Bucket)
+			assert.Equal(t, 4, ci.Total, "three chunks and the partial manifest")
+			assert.Equal(t, tc.wantDeleted, ci.Deleted)
+			got := map[string]string{}
+			for _, f := range ci.Failed {
+				got[f.Key] = f.Code
+			}
+			assert.Equal(t, tc.wantFailed, got)
+		})
+	}
 }
