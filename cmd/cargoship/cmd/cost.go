@@ -15,6 +15,7 @@ import (
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -593,6 +594,7 @@ func runCostEstimate(ctx context.Context, region, sizeStr, storageClassStr, oper
 	fmt.Printf("   Region:           %s\n", region)
 	fmt.Printf("   Operation:        %s\n", operation)
 	fmt.Printf("   Currency:         %s\n", estimate.Currency)
+	fmt.Printf("   Prices:           %s\n", priceSourceSummary(estimate.PriceSources)) // #1391
 	fmt.Println()
 
 	fmt.Printf("📊 %s\n", makeHeader("Monthly Cost Breakdown"))
@@ -656,6 +658,9 @@ func runPricing(ctx context.Context, region string, jsonOutput bool) error {
 	fmt.Printf("💵 %s - %s\n", makeHeader("Current AWS Pricing"), region)
 	fmt.Printf("   Currency:         %s\n", pricing["currency"])
 	fmt.Printf("   Source:           %s\n", pricing["source"])
+	if v, ok := pricing["fallback_table_verified_on"].(string); ok {
+		fmt.Printf("   Built-in table:   verified %s (%d days old)\n", v, pricingfallback.AgeDays(time.Now())) // #1391
+	}
 	fmt.Printf("   Last Updated:     %s\n", pricing["last_updated"])
 	fmt.Println()
 

@@ -9,7 +9,9 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
 // maxLedgerRecords bounds the persisted cost ledger. When the recorded history
@@ -320,6 +322,11 @@ func (m *Manager) RecordOperationCost(ctx context.Context, operation string, fil
 
 	// ENFORCEMENT CHECK 2: Cost budget
 	estimate, err := m.pricingMgr.EstimateArchivalCost(ctx, sizeGB, 0, storageClass, region)
+	// cost_control.require_live_pricing: no budget is enforced on a price from
+	// the fallback table (#1391).
+	if lerr := m.CheckLivePricing(projectID, estimate, err); lerr != nil {
+		return fmt.Errorf("budget enforcement: %w", lerr)
+	}
 	if err != nil {
 		m.logger.Warn("Failed to get cost estimate for budget enforcement", "error", err)
 		// Continue recording even if estimate fails (non-blocking)
@@ -737,6 +744,11 @@ func (m *Manager) GetCurrentPricing(ctx context.Context, region string) (map[str
 	pricing["currency"] = m.config.Pricing.Currency
 	pricing["last_updated"] = time.Now().Format(time.RFC3339)
 	pricing["source"] = summarizePricingSources(storageSources, requestSources)
+	// #1391: the date the fallback table was last checked, when any price is
+	// its.
+	if pricing["source"] != "aws_pricing_api" && pricing["source"] != "custom_pricing" {
+		pricing["fallback_table_verified_on"] = pricingfallback.VerifiedOn
+	}
 	pricing["price_sources"] = map[string]map[string]string{
 		"storage_per_gb_month": storageSources,
 		"requests":             requestSources,

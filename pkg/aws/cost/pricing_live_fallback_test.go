@@ -134,9 +134,9 @@ func TestLivePutPrice_AgreesWithTheTable(t *testing.T) {
 // request group really are priced from the API, so the agreement above isn't
 // only the fallback.
 func TestLivePutPrice_ClassesWithAGroupUseIt(t *testing.T) {
-	// DEEP_ARCHIVE's group, S3-API-GDA-Tier1, is under its own service code,
-	// which this hand-written fixture doesn't hold; the recorded one prices it
-	// (pricing_recorded_test.go).
+	// DEEP_ARCHIVE's group, S3-API-GDA-Tier1, and GLACIER's, Glacier-Tier1, are
+	// under service codes of their own, which this hand-written fixture doesn't
+	// hold; the recorded ones price them (pricing_recorded_test.go).
 	live := map[config.StorageClass]string{
 		config.StorageClassStandard:           "S3-API-Tier1",
 		config.StorageClassIntelligentTiering: "S3-API-Tier1",
@@ -156,6 +156,10 @@ func TestLivePutPrice_ClassesWithAGroupUseIt(t *testing.T) {
 			assert.Equal(t, "aws_api", source, "%s", class)
 		} else if class == config.StorageClassDeepArchive {
 			assert.True(t, client.queriedService("AmazonS3GlacierDeepArchive", "group", "S3-API-GDA-Tier1"), "DEEP_ARCHIVE must query its own group")
+			assert.Equal(t, "fallback", source, "%s", class)
+		} else if class == config.StorageClassGlacier {
+			assert.True(t, client.queriedService("AmazonGlacier", "group", "Glacier-Tier1"), "GLACIER must query the Glacier service's group")
+			assert.False(t, client.queried("group", "S3-API-GIR-Tier1"), "GLACIER must not query GIR's group")
 			assert.Equal(t, "fallback", source, "%s", class)
 		} else {
 			assert.Empty(t, client.queries, "%s has no verified request group; it must not query one", class)

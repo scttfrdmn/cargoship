@@ -21,8 +21,11 @@ GLACIER_IR, GLACIER or DEEP_ARCHIVE, in any case, with "-" for "_"
 Prices come from the AWS Price List API (pricing:GetProducts) by default, as
 the budget gate's do. --offline-pricing uses the built-in price table instead,
 for a run without AWS credentials or network. A price the API doesn't give
-(GLACIER's requests, DEEP_ARCHIVE's GETs) is priced from the table either way.
---real-time-pricing is deprecated: it is the default.
+(GLACIER's and DEEP_ARCHIVE's GETs, restores, the INTELLIGENT_TIERING
+monitoring fee) is priced from the table either way. Each price from the table
+is named on stderr, once per storage class, with the reason and the date the
+table was last checked; --format json gives each price's source in
+price_sources. --real-time-pricing is deprecated: it is the default.
 
 --show-comparison compares a naive upload (one object per file) with CargoShip,
 stored the way upload would store the tree with its defaults. upload stores a

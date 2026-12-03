@@ -28,6 +28,8 @@ import (
 //   - pricelist-s3-deeparchive-us-east-1: AmazonS3GlacierDeepArchive (22).
 //   - pricelist-datatransfer-out-us-east-1: AWSDataTransfer, transferType AWS
 //     Outbound (1).
+//   - pricelist-glacier-us-east-1: AmazonGlacier, the Glacier service, whose
+//     request and retrieval rates the S3 GLACIER class shares (16).
 
 // recordedFiles are every recorded price list.
 var recordedFiles = []string{
@@ -36,6 +38,7 @@ var recordedFiles = []string{
 	"pricelist-s3-api-request-us-east-1.recorded.json",
 	"pricelist-s3-deeparchive-us-east-1.recorded.json",
 	"pricelist-datatransfer-out-us-east-1.recorded.json",
+	"pricelist-glacier-us-east-1.recorded.json",
 }
 
 // recordedDocs returns the recorded products in testdata/name, each as the
@@ -178,9 +181,11 @@ func transferProduct(usagetype, toLocation string, tiers map[string]string) stri
 		"product": map[string]any{
 			"productFamily": "Data Transfer",
 			"attributes": map[string]string{
-				"usagetype":    usagetype,
-				"toLocation":   toLocation,
-				"fromLocation": "US East (N. Virginia)",
+				"usagetype":      usagetype,
+				"toLocation":     toLocation,
+				"fromLocation":   "US East (N. Virginia)",
+				"fromRegionCode": "us-east-1",
+				"transferType":   "AWS Outbound",
 			},
 		},
 		"terms": map[string]any{"OnDemand": map[string]any{"T": map[string]any{"priceDimensions": dims}}},
@@ -215,12 +220,12 @@ func TestService_TransferPriceIsInternetEgress(t *testing.T) {
 	}
 }
 
-// TestService_TransferQueryUsesFromLocation: the egress query asks
-// AWSDataTransfer for AWS Outbound transfer from the region, filtered on
-// fromLocation, the attribute its products carry (#1391). AmazonS3's own Data
-// Transfer family, which it asked before, lists that egress at $0.00; and
-// location, which it filtered on before #1277, matched none of them.
-func TestService_TransferQueryUsesFromLocation(t *testing.T) {
+// TestService_TransferQuery: the egress query asks AWSDataTransfer for AWS
+// Outbound transfer from the region, filtered on fromRegionCode, which its
+// products carry (#1391). AmazonS3's own Data Transfer family, which it asked
+// before, lists that egress at $0.00; and location, which it filtered on
+// before #1277, matched none of them.
+func TestService_TransferQuery(t *testing.T) {
 	var fields []string
 	client := &MockPricingClient{getProductsFunc: func(_ context.Context, in *pricing.GetProductsInput, _ ...func(*pricing.Options)) (*pricing.GetProductsOutput, error) {
 		fields = append(fields, "service="+aws.ToString(in.ServiceCode))
@@ -232,7 +237,7 @@ func TestService_TransferQueryUsesFromLocation(t *testing.T) {
 	if err := NewService(client).fetchDataTransferPricing(context.Background(), "us-east-1", &PriceData{}); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]bool{"service=AWSDataTransfer": true, "fromLocation=US East (N. Virginia)": true, "transferType=AWS Outbound": true}
+	want := map[string]bool{"service=AWSDataTransfer": true, "fromRegionCode=us-east-1": true, "transferType=AWS Outbound": true}
 	if len(fields) != len(want) {
 		t.Fatalf("filters = %v, want %v", fields, want)
 	}

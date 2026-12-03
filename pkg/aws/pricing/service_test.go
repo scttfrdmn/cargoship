@@ -3,6 +3,7 @@ package pricing
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -394,6 +395,7 @@ func TestRequestQuery_Groups(t *testing.T) {
 		{"PUT", config.StorageClassOneZoneIA, ServiceS3, "S3-API-ZIA-Tier1"},
 		{"PUT", config.StorageClassGlacierIR, ServiceS3, "S3-API-GIR-Tier1"}, // #1208: GIR is Glacier Instant Retrieval, not GLACIER
 		{"PUT", config.StorageClassDeepArchive, ServiceS3DeepArchive, "S3-API-GDA-Tier1"},
+		{"PUT", config.StorageClassGlacier, ServiceGlacier, "Glacier-Tier1"},
 		{"GET", config.StorageClassStandard, ServiceS3, "S3-API-Tier2"},
 		{"SELECT", config.StorageClassGlacierIR, ServiceS3, "S3-API-GIR-Tier2"},
 	}
@@ -407,7 +409,6 @@ func TestRequestQuery_Groups(t *testing.T) {
 		verb  string
 		class config.StorageClass
 	}{
-		{"PUT", config.StorageClassGlacier},
 		{"GET", config.StorageClassGlacier},
 		{"GET", config.StorageClassDeepArchive},
 		{"DELETE", config.StorageClassStandard},
@@ -452,132 +453,48 @@ func TestProduct_FirstTierUSD(t *testing.T) {
 	}
 }
 
-func TestService_getLocationFromRegion(t *testing.T) {
-	service := NewService(&MockPricingClient{})
-
-	tests := []struct {
-		region   string
-		expected string
-	}{
-		{"us-east-1", "US East (N. Virginia)"},
-		{"us-east-2", "US East (Ohio)"},
-		{"us-west-1", "US West (N. California)"},
-		{"us-west-2", "US West (Oregon)"},
-		{"eu-west-1", "Europe (Ireland)"},
-		{"eu-west-2", "Europe (London)"},
-		{"eu-west-3", "Europe (Paris)"},
-		{"eu-central-1", "Europe (Frankfurt)"},
-		{"ap-northeast-1", "Asia Pacific (Tokyo)"},
-		{"ap-southeast-1", "Asia Pacific (Singapore)"},
-		{"ap-southeast-2", "Asia Pacific (Sydney)"},
-		{"unknown-region", "US East (N. Virginia)"}, // Default fallback
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.region, func(t *testing.T) {
-			result := service.getLocationFromRegion(tt.region)
-			if result != tt.expected {
-				t.Errorf("getLocationFromRegion(%v) = %v, want %v", tt.region, result, tt.expected)
+// TestService_QueriesFilterOnRegionCode: every query filters on the region
+// code (fromRegionCode for egress), so any region is priced as itself. The
+// location name came from a table of 11 regions, and any other region was
+// priced as us-east-1 without a word (#1391).
+func TestService_QueriesFilterOnRegionCode(t *testing.T) {
+	var regionFilters []string
+	client := &MockPricingClient{getProductsFunc: func(_ context.Context, in *pricing.GetProductsInput, _ ...func(*pricing.Options)) (*pricing.GetProductsOutput, error) {
+		for _, f := range in.Filters {
+			switch field := aws.ToString(f.Field); field {
+			case "regionCode", "fromRegionCode", "location", "fromLocation":
+				regionFilters = append(regionFilters, field+"="+aws.ToString(f.Value))
 			}
-		})
+		}
+		return &pricing.GetProductsOutput{PriceList: []string{createMockS3StorageProduct("Standard", "0.025")}}, nil
+	}}
+	if _, err := NewService(client).fetchPricingData(context.Background(), "ap-southeast-4"); err != nil {
+		t.Fatalf("fetchPricingData: %v", err)
+	}
+	if len(regionFilters) == 0 {
+		t.Fatal("no region filter")
+	}
+	for _, f := range regionFilters {
+		if f != "regionCode=ap-southeast-4" && f != "fromRegionCode=ap-southeast-4" {
+			t.Errorf("region filter %q, want the region code ap-southeast-4", f)
+		}
 	}
 }
 
-func TestService_setFallbackStoragePricing(t *testing.T) {
-	service := NewService(&MockPricingClient{})
-	priceData := &PriceData{
-		StoragePrice: make(map[config.StorageClass]float64),
+// TestService_EmptyStorageFamilyIsRegionNotListed: a region whose Storage
+// family the Price List returns empty is ErrRegionNotListed, and no price is
+// made up. The fallback table, with a 10% markup outside the US, used to be
+// stored as if live.
+func TestService_EmptyStorageFamilyIsRegionNotListed(t *testing.T) {
+	client := &MockPricingClient{getProductsFunc: func(context.Context, *pricing.GetProductsInput, ...func(*pricing.Options)) (*pricing.GetProductsOutput, error) {
+		return &pricing.GetProductsOutput{}, nil
+	}}
+	_, err := NewService(client).GetPricing(context.Background(), "eu-nowhere-1")
+	if !errors.Is(err, ErrRegionNotListed) {
+		t.Fatalf("GetPricing = %v, want ErrRegionNotListed", err)
 	}
-
-	tests := []struct {
-		name               string
-		region             string
-		expectedMultiplier float64
-	}{
-		{"US region", "us-east-1", 1.0},
-		{"EU region", "eu-west-1", 1.1},
-		{"Asia Pacific region", "ap-southeast-1", 1.1},
-		{"Unknown region", "unknown-1", 1.0},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// Reset price data
-			priceData.StoragePrice = make(map[config.StorageClass]float64)
-
-			service.setFallbackStoragePricing(priceData, tt.region)
-
-			// Check that all storage classes are set
-			expectedClasses := []config.StorageClass{
-				config.StorageClassStandard,
-				config.StorageClassStandardIA,
-				config.StorageClassOneZoneIA,
-				config.StorageClassIntelligentTiering,
-				config.StorageClassGlacier,
-				config.StorageClassDeepArchive,
-			}
-
-			for _, class := range expectedClasses {
-				price, exists := priceData.StoragePrice[class]
-				if !exists {
-					t.Errorf("setFallbackStoragePricing() missing price for %v", class)
-					continue
-				}
-				if price <= 0 {
-					t.Errorf("setFallbackStoragePricing() invalid price %v for %v", price, class)
-				}
-			}
-
-			// Verify regional pricing multiplier is applied
-			standardPrice := priceData.StoragePrice[config.StorageClassStandard]
-			expectedStandardPrice := 0.023 * tt.expectedMultiplier
-			if standardPrice != expectedStandardPrice {
-				t.Errorf("setFallbackStoragePricing() standard price = %v, want %v", standardPrice, expectedStandardPrice)
-			}
-		})
-	}
-}
-
-func TestService_setFallbackRequestPricing(t *testing.T) {
-	service := NewService(&MockPricingClient{})
-	priceData := &PriceData{
-		RequestPrice: make(map[config.StorageClass]float64),
-	}
-
-	service.setFallbackRequestPricing(priceData)
-
-	// Check that all storage classes have request pricing
-	expectedClasses := []config.StorageClass{
-		config.StorageClassStandard,
-		config.StorageClassStandardIA,
-		config.StorageClassOneZoneIA,
-		config.StorageClassIntelligentTiering,
-		config.StorageClassGlacier,
-		config.StorageClassDeepArchive,
-	}
-
-	for _, class := range expectedClasses {
-		price, exists := priceData.RequestPrice[class]
-		if !exists {
-			t.Errorf("setFallbackRequestPricing() missing price for %v", class)
-			continue
-		}
-		if price <= 0 {
-			t.Errorf("setFallbackRequestPricing() invalid price %v for %v", price, class)
-		}
-	}
-
-	// Pin the corrected canonical values (#237). This table was previously 10x
-	// too low here (Standard 0.0005); a >0 check let that bug survive.
-	wantExact := map[config.StorageClass]float64{
-		config.StorageClassStandard:    0.005,
-		config.StorageClassGlacier:     0.03,
-		config.StorageClassDeepArchive: 0.05,
-	}
-	for class, want := range wantExact {
-		if got := priceData.RequestPrice[class]; got != want {
-			t.Errorf("setFallbackRequestPricing()[%v] = %v, want %v", class, got, want)
-		}
+	if got := FallbackReason(err); got != pricingfallback.ReasonUnsupportedRegion {
+		t.Errorf("FallbackReason = %q, want unsupported-region", got)
 	}
 }
 
@@ -758,7 +675,8 @@ func TestService_highestPrice_Requests(t *testing.T) {
 	}
 }
 
-// Edge case tests
+// Edge case tests: an API error fills in no price (#1391); the caller prices
+// from the table and says so.
 func TestService_fetchS3StoragePricing_APIError(t *testing.T) {
 	mockClient := &MockPricingClient{
 		returnError: fmt.Errorf("API rate limit exceeded"),
@@ -772,10 +690,8 @@ func TestService_fetchS3StoragePricing_APIError(t *testing.T) {
 	if err == nil {
 		t.Error("fetchS3StoragePricing() should return error when API fails")
 	}
-
-	// Should have fallback pricing when API returns no data
-	if len(priceData.StoragePrice) == 0 {
-		t.Error("fetchS3StoragePricing() should set fallback pricing when API fails")
+	if len(priceData.StoragePrice) != 0 {
+		t.Errorf("fetchS3StoragePricing() made up prices %v when the API failed", priceData.StoragePrice)
 	}
 }
 
@@ -790,10 +706,8 @@ func TestService_fetchDataTransferPricing_APIError(t *testing.T) {
 	if err == nil {
 		t.Error("fetchDataTransferPricing() should return error when API fails")
 	}
-
-	// Should have fallback pricing
-	if priceData.TransferPrice != 0.09 {
-		t.Errorf("fetchDataTransferPricing() should set fallback price, got %v", priceData.TransferPrice)
+	if priceData.TransferPrice != 0 {
+		t.Errorf("fetchDataTransferPricing() made up a price %v when the API failed", priceData.TransferPrice)
 	}
 }
 
@@ -803,21 +717,19 @@ func TestService_fetchRequestPricing_APIError(t *testing.T) {
 	}
 	service := NewService(mockClient)
 	priceData := &PriceData{
-		RequestPrice: make(map[config.StorageClass]float64),
+		RequestPrice:    make(map[config.StorageClass]float64),
+		GetRequestPrice: make(map[config.StorageClass]float64),
 	}
 
 	err := service.fetchRequestPricing(context.Background(), "us-east-1", priceData)
 	if err == nil {
 		t.Error("fetchRequestPricing() should return error when API fails")
 	}
-
-	// Should have fallback pricing
-	if len(priceData.RequestPrice) == 0 {
-		t.Error("fetchRequestPricing() should set fallback pricing when API fails")
+	if len(priceData.RequestPrice) != 0 {
+		t.Errorf("fetchRequestPricing() made up prices %v when the API failed", priceData.RequestPrice)
 	}
 }
 
-// Concurrent access tests
 func TestService_ConcurrentCacheAccess(t *testing.T) {
 	service := NewService(&MockPricingClient{})
 
@@ -904,6 +816,10 @@ func TestService_RequestPricesArePerThousand(t *testing.T) {
 			for _, f := range in.Filters {
 				if aws.ToString(f.Field) == "productFamily" && aws.ToString(f.Value) == "API Request" {
 					return &pricing.GetProductsOutput{PriceList: products}, nil
+				}
+				if aws.ToString(f.Field) == "productFamily" && aws.ToString(f.Value) == "Storage" {
+					// The region lists storage, so it isn't ErrRegionNotListed.
+					return &pricing.GetProductsOutput{PriceList: []string{createMockS3StorageProduct("Standard", "0.023")}}, nil
 				}
 			}
 			return &pricing.GetProductsOutput{}, nil

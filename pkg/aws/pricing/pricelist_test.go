@@ -132,17 +132,17 @@ func allRecordedProducts(t *testing.T) []Product {
 }
 
 // TestRequestQuery_EachTierItsOwnProduct: each class and tier with a live
-// request price matches exactly one recorded product (or, for DEEP_ARCHIVE's
-// PUT, one of the 15 Requests-GDA-Tier1 products: operation PutObject), at
-// the fallback table's price, which the recordings confirm. GLACIER has no
-// request product in either list, and DEEP_ARCHIVE no GET tier: both are the
-// table's.
+// request price matches exactly one recorded product (for DEEP_ARCHIVE's PUT,
+// one of the 15 Requests-GDA-Tier1 products: operation PutObject; for
+// GLACIER's, AmazonGlacier's Requests-Tier1, not STANDARD's of the same
+// usagetype), at the fallback table's price, which the recordings confirm.
+// GLACIER and DEEP_ARCHIVE have no GET tier of their own: the table's.
 func TestRequestQuery_EachTierItsOwnProduct(t *testing.T) {
 	all := allRecordedProducts(t)
 	for _, class := range pricingfallback.Classes() {
 		for _, verb := range []string{"PUT", "GET"} {
 			q, ok := RequestQuery(verb, class)
-			noLive := class == config.StorageClassGlacier || (class == config.StorageClassDeepArchive && verb == "GET")
+			noLive := verb == "GET" && (class == config.StorageClassGlacier || class == config.StorageClassDeepArchive)
 			if ok == noLive {
 				t.Errorf("RequestQuery(%s, %s) ok = %v", verb, class, ok)
 				continue
@@ -207,27 +207,35 @@ func TestInternetEgressQuery_TheRecordedProduct(t *testing.T) {
 
 // TestRecordedRestorePrices_AgreeWithTheTable: the restore prices the
 // recordings hold are the table's. DEEP_ARCHIVE's standard and bulk restore
-// requests were 4x and 10x too low, and GLACIER's bulk restore requests are
-// free.
+// requests were 4x and 10x too low; GLACIER's bulk restore requests and bulk
+// retrieval are free, and its standard restore requests are AmazonGlacier's
+// $0.03 per 1,000 (the table had $0.05). AmazonGlacier's own storage price
+// is AmazonS3's "Amazon Glacier" product's, $0.0036.
 func TestRecordedRestorePrices_AgreeWithTheTable(t *testing.T) {
-	want := map[string]float64{ // usagetype -> the table's price, per 1,000 requests or per GB
-		"Requests-GDA-Tier3":       pricingfallback.DeepArchiveRestoreRequestStandard,
-		"Requests-GDA-Tier5":       pricingfallback.DeepArchiveRestoreRequestBulk,
-		"Standard-Retrieval-Bytes": pricingfallback.DeepArchiveRetrievalPerGBStandard,
-		"Bulk-Retrieval-Bytes":     pricingfallback.DeepArchiveRetrievalPerGBBulk,
-		"Requests-Tier5":           pricingfallback.GlacierRestoreRequestBulk,
-		"Requests-Tier6":           pricingfallback.GlacierRestoreRequestExpedited,
+	want := map[string]float64{ // service/usagetype -> the table's price, per 1,000 requests or per GB
+		"AmazonS3GlacierDeepArchive/Requests-GDA-Tier3":       pricingfallback.DeepArchiveRestoreRequestStandard,
+		"AmazonS3GlacierDeepArchive/Requests-GDA-Tier5":       pricingfallback.DeepArchiveRestoreRequestBulk,
+		"AmazonS3GlacierDeepArchive/Standard-Retrieval-Bytes": pricingfallback.DeepArchiveRetrievalPerGBStandard,
+		"AmazonS3GlacierDeepArchive/Bulk-Retrieval-Bytes":     pricingfallback.DeepArchiveRetrievalPerGBBulk,
+		"AmazonS3/Requests-Tier5":                             pricingfallback.GlacierRestoreRequestBulk,
+		"AmazonS3/Requests-Tier6":                             pricingfallback.GlacierRestoreRequestExpedited,
+		"AmazonGlacier/Requests-Tier1":                        pricingfallback.GlacierRestoreRequestStandard,
+		"AmazonGlacier/Requests-Tier2":                        pricingfallback.GlacierRestoreRequestBulk,
+		"AmazonGlacier/Requests-Tier3":                        pricingfallback.GlacierRestoreRequestExpedited,
+		"AmazonGlacier/Standard-Retrieval-Bytes":              pricingfallback.GlacierRetrievalPerGBStandard,
+		"AmazonGlacier/Expedited-Retrieval-Bytes":             pricingfallback.GlacierRetrievalPerGBExpedited,
+		"AmazonGlacier/Bulk-Retrieval-Bytes":                  pricingfallback.GlacierRetrievalPerGBBulk,
 	}
 	seen := map[string]bool{}
 	for _, p := range allRecordedProducts(t) {
-		ut := p.Attributes["usagetype"]
+		ut := p.Service() + "/" + p.Attributes["usagetype"]
 		w, ok := want[ut]
 		if !ok {
 			continue
 		}
 		seen[ut] = true
 		got, _ := p.FirstTierUSD()
-		if strings.HasPrefix(ut, "Requests-") {
+		if strings.Contains(ut, "/Requests-") {
 			got *= 1000 // the table's request prices are per 1,000
 		}
 		if math.Abs(got-w) > 1e-12 {

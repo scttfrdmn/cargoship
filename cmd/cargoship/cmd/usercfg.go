@@ -57,7 +57,7 @@ func warnUnreadConfigKeys(w io.Writer, s *config.FileSettings) {
 
 // costControlNote says where budgets are set, for a file with cost_control keys
 // other than budget_store_location, the one that is read (#1330).
-const costControlNote = "cost_control in the config file is not read, except budget_store_location; budgets live in the budget store. " +
+const costControlNote = "cost_control in the config file is not read, except budget_store_location and require_live_pricing; budgets live in the budget store. " +
 	"Set one with 'cargoship budget set <project> --cost USD --volume GB' (or 'budget set --global'). " +
 	"cost_control.budget_store_location or CARGOSHIP_BUDGET_STORE names the store every budget-checked command enforces from."
 

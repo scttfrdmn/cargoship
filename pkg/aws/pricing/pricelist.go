@@ -100,6 +100,11 @@ const (
 	// ServiceDataTransfer is AWS Data Transfer: S3's internet egress. AmazonS3's
 	// own Data Transfer family lists that egress at $0.00.
 	ServiceDataTransfer = "AWSDataTransfer"
+	// ServiceGlacier is Amazon Glacier, the Glacier (vault) service. The S3
+	// GLACIER class shares its request and retrieval rates; AmazonS3 lists no
+	// GLACIER request product. GLACIER's storage price stays AmazonS3's
+	// "Amazon Glacier" product, the same $0.0036.
+	ServiceGlacier = "AmazonGlacier"
 )
 
 // Query is one Price List lookup, shared by both live-pricing paths: this
@@ -125,14 +130,6 @@ func (q Query) RegionCodeField() string {
 		return "fromRegionCode"
 	}
 	return "regionCode"
-}
-
-// LocationField is the attribute that holds q's region's location name.
-func (q Query) LocationField() string {
-	if q.FromRegion {
-		return "fromLocation"
-	}
-	return "location"
 }
 
 // Matches reports whether p is a product q prices: it is from q's service, it
@@ -250,15 +247,21 @@ func isStagingProduct(attrs map[string]string) bool {
 // and LIST; Tier2 is GET, SELECT and the rest. The usagetype tells a class's
 // own requests from others sharing its group: AmazonS3's S3-API-Tier1 also
 // holds Requests-Annotation-Tier1. Checked against the recorded API Request
-// family (33 products) and AmazonS3GlacierDeepArchive (22):
+// family (33 products), AmazonS3GlacierDeepArchive (22) and AmazonGlacier (16):
 //
 //   - INTELLIGENT_TIERING has no request group of its own; AWS prices its
 //     requests at STANDARD's.
+//   - GLACIER's PUT is AmazonGlacier's Glacier-Tier1, "UPLOAD and RETRIEVAL
+//     Requests" ($0.03 per 1,000): the S3 GLACIER class shares the Glacier
+//     service's request rates, and AmazonS3 lists none for it. Its
+//     usagetype, Requests-Tier1, is STANDARD's too, so the service code tells
+//     them apart.
 //   - DEEP_ARCHIVE's PUT is S3-API-GDA-Tier1 under AmazonS3GlacierDeepArchive,
 //     operation PutObject ($0.05 per 1,000). The group also prices multipart
 //     parts and initiation at $0.005 per 1,000, so the operation picks the PUT.
-//     Neither price list has a DEEP_ARCHIVE GET tier, nor a GLACIER request tier
-//     at all: those come from the fallback table.
+//   - Neither GLACIER nor DEEP_ARCHIVE has a GET tier of its own (AmazonGlacier's
+//     Requests-Tier2 is bulk retrieval): their GETs are AmazonS3's
+//     Requests-Tier2 rate, which the fallback table holds.
 var requestProducts = []struct {
 	class     config.StorageClass
 	tier      string
@@ -272,6 +275,7 @@ var requestProducts = []struct {
 	{config.StorageClassStandardIA, "Tier1", ServiceS3, "S3-API-SIA-Tier1", "Requests-SIA-Tier1", ""},
 	{config.StorageClassOneZoneIA, "Tier1", ServiceS3, "S3-API-ZIA-Tier1", "Requests-ZIA-Tier1", ""},
 	{config.StorageClassGlacierIR, "Tier1", ServiceS3, "S3-API-GIR-Tier1", "Requests-GIR-Tier1", ""},
+	{config.StorageClassGlacier, "Tier1", ServiceGlacier, "Glacier-Tier1", "Requests-Tier1", ""},
 	{config.StorageClassDeepArchive, "Tier1", ServiceS3DeepArchive, "S3-API-GDA-Tier1", "Requests-GDA-Tier1", "PutObject"},
 	{config.StorageClassStandard, "Tier2", ServiceS3, "S3-API-Tier2", "Requests-Tier2", ""},
 	{config.StorageClassIntelligentTiering, "Tier2", ServiceS3, "S3-API-Tier2", "Requests-Tier2", ""},
@@ -314,7 +318,7 @@ func RequestQuery(verb string, class config.StorageClass) (Query, bool) {
 				return row.operation == "" || attrs["operation"] == row.operation
 			},
 		}
-		if row.service == ServiceS3 {
+		if row.service != ServiceS3DeepArchive { // its products have no productFamily
 			q.Filters["productFamily"] = "API Request"
 		}
 		return q, true

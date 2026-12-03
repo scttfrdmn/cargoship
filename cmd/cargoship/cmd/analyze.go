@@ -15,6 +15,7 @@ import (
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/costs"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	s3pkg "github.com/scttfrdmn/cargoship/pkg/aws/s3"
 )
 
@@ -152,8 +153,9 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 		})
 	}
 
-	// Create cost calculator
-	calculator := costs.NewCalculator(region)
+	// Create cost calculator. It prices from the built-in table, and says so
+	// on stderr, once per class (#1391).
+	calculator := costs.NewCalculator(region).WarnFallbacks(pricingfallback.NewNotifier(cmd.ErrOrStderr(), time.Now).Warn)
 
 	// Issue #170 Phase 3: Create S3 analyzer with provider information
 	analyzer := costs.NewS3AnalyzerWithProvider(calculator, scanner, region, provider)

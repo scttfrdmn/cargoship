@@ -21,6 +21,7 @@ wins over the file:
 | `storage.sse_encryption` | Only checked with `require_encryption`: `false` contradicts it, so the command refuses. |
 | `magika.*` | [Magika file-type detection](/guides/features/magika). |
 | `cost_control.budget_store_location` | The budget store the budget-checked commands enforce from, when `CARGOSHIP_BUDGET_STORE` is unset. See [where budgets are stored](/guides/cost/budgets#where-budgets-are-stored). |
+| `cost_control.require_live_pricing` | When `true`, the budget gate refuses an upload it would price from CargoShip's built-in table rather than the AWS Price List. See [where the cost estimate's prices come from](/guides/cost/budgets#where-the-cost-estimate-s-prices-come-from). |
 
 Every other key is accepted, and `config --validate` checks its value, but it has
 **no effect**: no command reads it. So that a setting you rely on isn't silently

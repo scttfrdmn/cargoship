@@ -41,7 +41,9 @@ func loadBudgetGate(ctx context.Context, warn io.Writer, action string) (*cost.M
 // functions fall through to the global cap, then to "allow"). The volume quota is
 // enforced exactly; the $ budget is best-effort — if the cost estimate fails (e.g. a
 // pricing lookup is unavailable) it fails OPEN rather than blocking a backup, since
-// volume is the exact gate.
+// volume is the exact gate. With cost_control.require_live_pricing set and a cost
+// budget to enforce, it fails closed instead, and refuses an estimate priced
+// from the fallback table (#1391).
 //
 // loads are the uploads the operation makes, usually one. Each is priced on its
 // own, so one upload's large chunks can't average away another's per-object
@@ -60,6 +62,9 @@ func enforceBudgetCaps(ctx context.Context, mgr *cost.Manager, projectID string,
 	var estimated float64
 	for _, l := range loads {
 		est, err := mgr.EstimateOperationCost(ctx, "upload", l.sizeGB, l.objects, sc, region)
+		if lerr := mgr.CheckLivePricing(projectID, est, err); lerr != nil {
+			return fmt.Errorf("%w; allow pricing:GetProducts for these credentials, or pass --ignore-budget to skip the budget check", lerr)
+		}
 		if err != nil || est == nil {
 			return nil // fail open: see above
 		}

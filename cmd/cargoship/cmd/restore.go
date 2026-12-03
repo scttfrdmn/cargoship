@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	s3pkg "github.com/scttfrdmn/cargoship/pkg/aws/s3"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/restore"
@@ -547,11 +548,28 @@ func glacierPreflight(ctx context.Context, gr *s3pkg.GlacierRestorer, bucket str
 	if err := report.CheckTier(tier); err != nil {
 		return nil, fmt.Errorf("%w: --tier: %w", ErrUsage, err)
 	}
+	warnRetrievalPricing(report)
 	if maxCost > 0 && report.EstimatedCostUSD > maxCost {
 		return nil, fmt.Errorf("estimated retrieval cost $%.4f exceeds --max-restore-cost $%.4f; aborting (no retrieval was requested)",
 			report.EstimatedCostUSD, maxCost)
 	}
 	return report, nil
+}
+
+// warnRetrievalPricing says on stderr that report's retrieval estimate is
+// priced from CargoShip's built-in table, once per class of frozen chunk:
+// CargoShip doesn't read retrieval prices from the AWS Price List (#1391).
+func warnRetrievalPricing(report *s3pkg.AccessibilityReport) {
+	frozen := make(map[string]bool, len(report.Frozen))
+	for _, k := range report.Frozen {
+		frozen[k] = true
+	}
+	for _, o := range report.Objects {
+		if frozen[o.Key] {
+			pricingfallback.Warn(pricingfallback.Fallback{Class: cargoconfig.StorageClass(o.StorageClass),
+				Component: pricingfallback.ComponentRetrieval, Reason: pricingfallback.ReasonNotRead})
+		}
+	}
 }
 
 // requestGlacierRestores starts retrieval of the frozen chunks in report. Call

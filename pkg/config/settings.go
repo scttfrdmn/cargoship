@@ -23,12 +23,16 @@ var readKeys = []string{
 	"security.require_encryption",   // upload and sync refuse to run without a KMS key
 	"magika",                        // file-type detection (magika_config.go)
 	budgetStoreKey,                  // the budget store, after CARGOSHIP_BUDGET_STORE (cmd/budget_store.go)
+	requireLivePricingKey,           // the budget gate refuses table prices (cmd/budget_store.go)
 }
 
 // budgetStoreKey names the budget store the budget-checked commands enforce
-// from (#1330). It is the one cost_control key that is read: the budgets
-// themselves live in that store.
+// from (#1330). The budgets themselves live in that store.
 const budgetStoreKey = "cost_control.budget_store_location"
+
+// requireLivePricingKey makes the budget gate refuse to enforce a cost budget
+// on a price from CargoShip's fallback table (#1391).
+const requireLivePricingKey = "cost_control.require_live_pricing"
 
 // costControlSection is the section whose budget keys live in the budget store,
 // not the config file (#1061). Its budget_store_location is read (#1330).
@@ -51,6 +55,11 @@ type FileSettings struct {
 	// budget-checked commands use when CARGOSHIP_BUDGET_STORE is unset (#1330).
 	BudgetStore string
 
+	// RequireLivePricing is cost_control.require_live_pricing: the budget gate
+	// refuses to enforce a cost budget on a price from the fallback table
+	// (#1391).
+	RequireLivePricing bool
+
 	// RequireEncryption is security.require_encryption.
 	RequireEncryption bool
 	// SSEDisabled is true when the file sets storage.sse_encryption: false.
@@ -60,8 +69,8 @@ type FileSettings struct {
 	// dotted paths, sorted. cost_control keys are in CostControl instead.
 	Unread []string
 	// CostControl lists the cost_control keys the file sets that aren't read:
-	// all but budget_store_location. Budgets are kept in the budget store
-	// (`cargoship budget set`), not read from here.
+	// all but budget_store_location and require_live_pricing. Budgets are kept
+	// in the budget store (`cargoship budget set`), not read from here.
 	CostControl []string
 }
 
@@ -147,6 +156,16 @@ func ReadFileSettings(path string) (*FileSettings, error) {
 	s.KMSKeyID = str("storage.kms_key_id")
 	s.StorageClass = strings.ToUpper(str("storage.default_storage_class"))
 	s.BudgetStore = str(budgetStoreKey)
+	// A require_live_pricing that isn't true or false is refused, like a file
+	// that can't be parsed (#1349): ignoring it would enforce budgets on the
+	// prices the user said not to trust.
+	if n, ok := leaves[requireLivePricingKey]; ok {
+		live, set := boolean(requireLivePricingKey)
+		if !set {
+			return s, fmt.Errorf("%s: %s must be true or false, not %q", path, requireLivePricingKey, n.Value)
+		}
+		s.RequireLivePricing = live
+	}
 	s.RequireEncryption, _ = boolean("security.require_encryption")
 	if sse, set := boolean("storage.sse_encryption"); set && !sse {
 		s.SSEDisabled = true

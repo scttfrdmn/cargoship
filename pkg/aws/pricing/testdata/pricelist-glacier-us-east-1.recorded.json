@@ -1,0 +1,691 @@
+[
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Fee for Select Data Returned using Bulk tier",
+        "servicecode": "AmazonGlacier",
+        "feeCode": "Glacier-Bulk-Select-Returned",
+        "usagetype": "Bulk-Select-Returned-Bytes",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Glacier",
+        "operation": ""
+      },
+      "sku": "8VV3YHZC4XYUUMZM"
+    },
+    "serviceCode": "AmazonGlacier",
+    "terms": {
+      "OnDemand": {
+        "8VV3YHZC4XYUUMZM.JRTCKXETXF": {
+          "priceDimensions": {
+            "8VV3YHZC4XYUUMZM.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.0025 per GB - Bulk Select Data Returned Bytes",
+              "appliesTo": [],
+              "rateCode": "8VV3YHZC4XYUUMZM.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0025000000"
+              }
+            }
+          },
+          "sku": "8VV3YHZC4XYUUMZM",
+          "effectiveDate": "2024-08-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20260911124432",
+    "publicationDate": "2026-09-11T12:44:32Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Fee for Select Data Returned using Standard tier",
+        "servicecode": "AmazonGlacier",
+        "feeCode": "Glacier-Standard-Select-Returned",
+        "usagetype": "Std-Select-Returned-Bytes",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Glacier",
+        "operation": ""
+      },
+      "sku": "8XZNV32BAFDEV6W6"
+    },
+    "serviceCode": "AmazonGlacier",
+    "terms": {
+      "OnDemand": {
+        "8XZNV32BAFDEV6W6.JRTCKXETXF": {
+          "priceDimensions": {
+            "8XZNV32BAFDEV6W6.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.01 per GB - Standard Select Data Returned Bytes",
+              "appliesTo": [],
+              "rateCode": "8XZNV32BAFDEV6W6.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0100000000"
+              }
+            }
+          },
+          "sku": "8XZNV32BAFDEV6W6",
+          "effectiveDate": "2024-08-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20260911124432",
+    "publicationDate": "2026-09-11T12:44:32Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Fee for Select Data Returned using Expedited tier",
+        "servicecode": "AmazonGlacier",
+        "feeCode": "Glacier-Expedited-Select-Returned",
+        "usagetype": "Exp-Select-Returned-Bytes",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Glacier",
+        "operation": ""
+      },
+      "sku": "AJRCKNQRBKGAVM6J"
+    },
+    "serviceCode": "AmazonGlacier",
+    "terms": {
+      "OnDemand": {
+        "AJRCKNQRBKGAVM6J.JRTCKXETXF": {
+          "priceDimensions": {
+            "AJRCKNQRBKGAVM6J.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.03 per GB - Expedited Select Data Returned Bytes",
+              "appliesTo": [],
+              "rateCode": "AJRCKNQRBKGAVM6J.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0300000000"
+              }
+            }
+          },
+          "sku": "AJRCKNQRBKGAVM6J",
+          "effectiveDate": "2024-08-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20260911124432",
+    "publicationDate": "2026-09-11T12:44:32Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Fee for Provisioned Retrieval Request Capacity",
+        "servicecode": "AmazonGlacier",
+        "feeCode": "Glacier-Provisioned-Capacity",
+        "usagetype": "ProvisionedCapacityUnit",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Glacier",
+        "operation": ""
+      },
+      "sku": "EG3DVFEZB6HNZXY2"
+    },
+    "serviceCode": "AmazonGlacier",
+    "terms": {
+      "OnDemand": {
+        "EG3DVFEZB6HNZXY2.JRTCKXETXF": {
+          "priceDimensions": {
+            "EG3DVFEZB6HNZXY2.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Units",
+              "endRange": "Inf",
+              "description": "$100 per Provisioned Capacity Unit",
+              "appliesTo": [],
+              "rateCode": "EG3DVFEZB6HNZXY2.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "100.0000000000"
+              }
+            }
+          },
+          "sku": "EG3DVFEZB6HNZXY2",
+          "effectiveDate": "2024-08-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20260911124432",
+    "publicationDate": "2026-09-11T12:44:32Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Fee for Bulk Retrieval of data stored",
+        "servicecode": "AmazonGlacier",
+        "feeCode": "Glacier-Bulk-Retrieval",
+        "usagetype": "Bulk-Retrieval-Bytes",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Glacier",
+        "operation": ""
+      },
+      "sku": "F29KHPRJU8V3J8NG"
+    },
+    "serviceCode": "AmazonGlacier",
+    "terms": {
+      "OnDemand": {
+        "F29KHPRJU8V3J8NG.JRTCKXETXF": {
+          "priceDimensions": {
+            "F29KHPRJU8V3J8NG.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.00 per GB - Bulk retrieval fee",
+              "appliesTo": [],
+              "rateCode": "F29KHPRJU8V3J8NG.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000000000"
+              }
+            }
+          },
+          "sku": "F29KHPRJU8V3J8NG",
+          "effectiveDate": "2024-08-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20260911124432",
+    "publicationDate": "2026-09-11T12:44:32Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Fee for Select Data Scanned using Bulk tier",
+        "servicecode": "AmazonGlacier",
+        "feeCode": "Glacier-Bulk-Select-Scanned",
+        "usagetype": "Bulk-Select-Scanned-Bytes",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Glacier",
+        "operation": ""
+      },
+      "sku": "M2MGBWT25Q3VB45M"
+    },
+    "serviceCode": "AmazonGlacier",
+    "terms": {
+      "OnDemand": {
+        "M2MGBWT25Q3VB45M.JRTCKXETXF": {
+          "priceDimensions": {
+            "M2MGBWT25Q3VB45M.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.001 per GB - Bulk Select Data Scanned Bytes",
+              "appliesTo": [],
+              "rateCode": "M2MGBWT25Q3VB45M.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0010000000"
+              }
+            }
+          },
+          "sku": "M2MGBWT25Q3VB45M",
+          "effectiveDate": "2024-08-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20260911124432",
+    "publicationDate": "2026-09-11T12:44:32Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Fee for Select Data Scanned using Standard tier",
+        "servicecode": "AmazonGlacier",
+        "feeCode": "Glacier-Standard-Select-Scanned",
+        "usagetype": "Std-Select-Scanned-Bytes",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Glacier",
+        "operation": ""
+      },
+      "sku": "MFYFY7VHET5GTVDG"
+    },
+    "serviceCode": "AmazonGlacier",
+    "terms": {
+      "OnDemand": {
+        "MFYFY7VHET5GTVDG.JRTCKXETXF": {
+          "priceDimensions": {
+            "MFYFY7VHET5GTVDG.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.008 per GB - Standard Select Data Scanned Bytes",
+              "appliesTo": [],
+              "rateCode": "MFYFY7VHET5GTVDG.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0080000000"
+              }
+            }
+          },
+          "sku": "MFYFY7VHET5GTVDG",
+          "effectiveDate": "2024-08-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20260911124432",
+    "publicationDate": "2026-09-11T12:44:32Z"
+  },
+  {
+    "product": {
+      "productFamily": "Storage",
+      "attributes": {
+        "volumeType": "Amazon Glacier (Standard)",
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonGlacier",
+        "durability": "99.999999999%",
+        "usagetype": "TimedStorage-ByteHrs",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Glacier",
+        "availability": "N/A",
+        "operation": ""
+      },
+      "sku": "NBWZCXUY4QX6RSG6"
+    },
+    "serviceCode": "AmazonGlacier",
+    "terms": {
+      "OnDemand": {
+        "NBWZCXUY4QX6RSG6.JRTCKXETXF": {
+          "priceDimensions": {
+            "NBWZCXUY4QX6RSG6.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB-Mo",
+              "endRange": "Inf",
+              "description": "$0.0036 per GB / month - Storage",
+              "appliesTo": [],
+              "rateCode": "NBWZCXUY4QX6RSG6.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0036000000"
+              }
+            }
+          },
+          "sku": "NBWZCXUY4QX6RSG6",
+          "effectiveDate": "2024-08-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20260911124432",
+    "publicationDate": "2026-09-11T12:44:32Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Pro-rated fee for retrieving greater than 5% of data stored",
+        "servicecode": "AmazonGlacier",
+        "feeCode": "Glacier-PeakRestore",
+        "usagetype": "Peak-Retrieval-Bytes-Delta",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Glacier",
+        "operation": ""
+      },
+      "sku": "PHG6MUKRZRTAQR67"
+    },
+    "serviceCode": "AmazonGlacier",
+    "terms": {
+      "OnDemand": {
+        "PHG6MUKRZRTAQR67.JRTCKXETXF": {
+          "priceDimensions": {
+            "PHG6MUKRZRTAQR67.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.0067 per GB - Retrieval Fee",
+              "appliesTo": [],
+              "rateCode": "PHG6MUKRZRTAQR67.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0067000000"
+              }
+            }
+          },
+          "sku": "PHG6MUKRZRTAQR67",
+          "effectiveDate": "2024-08-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20260911124432",
+    "publicationDate": "2026-09-11T12:44:32Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonGlacier",
+        "groupDescription": "Expedited UPLOAD or RETRIEVAL requests",
+        "usagetype": "Requests-Tier3",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Glacier",
+        "operation": "",
+        "group": "Glacier-Tier3"
+      },
+      "sku": "QY634BY5A7KM6AGT"
+    },
+    "serviceCode": "AmazonGlacier",
+    "terms": {
+      "OnDemand": {
+        "QY634BY5A7KM6AGT.JRTCKXETXF": {
+          "priceDimensions": {
+            "QY634BY5A7KM6AGT.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.01 per Expedited request",
+              "appliesTo": [],
+              "rateCode": "QY634BY5A7KM6AGT.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0100000000"
+              }
+            }
+          },
+          "sku": "QY634BY5A7KM6AGT",
+          "effectiveDate": "2024-08-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20260911124432",
+    "publicationDate": "2026-09-11T12:44:32Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonGlacier",
+        "groupDescription": "Bulk UPLOAD or RETRIEVAL requests",
+        "usagetype": "Requests-Tier2",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Glacier",
+        "operation": "",
+        "group": "Glacier-Tier2"
+      },
+      "sku": "RR5B38YAAJRNMSTH"
+    },
+    "serviceCode": "AmazonGlacier",
+    "terms": {
+      "OnDemand": {
+        "RR5B38YAAJRNMSTH.JRTCKXETXF": {
+          "priceDimensions": {
+            "RR5B38YAAJRNMSTH.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.00 per 1,000 - Bulk requests",
+              "appliesTo": [],
+              "rateCode": "RR5B38YAAJRNMSTH.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000000000"
+              }
+            }
+          },
+          "sku": "RR5B38YAAJRNMSTH",
+          "effectiveDate": "2024-08-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20260911124432",
+    "publicationDate": "2026-09-11T12:44:32Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Fee for Standard Retrieval of data stored",
+        "servicecode": "AmazonGlacier",
+        "feeCode": "Glacier-Standard-Retrieval",
+        "usagetype": "Standard-Retrieval-Bytes",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Glacier",
+        "operation": ""
+      },
+      "sku": "S29JWAREEQ9N3VG2"
+    },
+    "serviceCode": "AmazonGlacier",
+    "terms": {
+      "OnDemand": {
+        "S29JWAREEQ9N3VG2.JRTCKXETXF": {
+          "priceDimensions": {
+            "S29JWAREEQ9N3VG2.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.01 per GB - Standard retrieval fee",
+              "appliesTo": [],
+              "rateCode": "S29JWAREEQ9N3VG2.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0100000000"
+              }
+            }
+          },
+          "sku": "S29JWAREEQ9N3VG2",
+          "effectiveDate": "2024-08-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20260911124432",
+    "publicationDate": "2026-09-11T12:44:32Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Pro-rated fee for deleting items prior to 90 days",
+        "servicecode": "AmazonGlacier",
+        "feeCode": "Glacier-EarlyDelete",
+        "usagetype": "EarlyDelete-ByteHrs",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Glacier",
+        "operation": ""
+      },
+      "sku": "VUX4Q8XUDNRT83G2"
+    },
+    "serviceCode": "AmazonGlacier",
+    "terms": {
+      "OnDemand": {
+        "VUX4Q8XUDNRT83G2.JRTCKXETXF": {
+          "priceDimensions": {
+            "VUX4Q8XUDNRT83G2.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB-Mo",
+              "endRange": "Inf",
+              "description": "$0.0036 per GB-month for Early Delete",
+              "appliesTo": [],
+              "rateCode": "VUX4Q8XUDNRT83G2.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0036000000"
+              }
+            }
+          },
+          "sku": "VUX4Q8XUDNRT83G2",
+          "effectiveDate": "2024-08-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20260911124432",
+    "publicationDate": "2026-09-11T12:44:32Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Fee for Select Data Scanned using Expedited tier",
+        "servicecode": "AmazonGlacier",
+        "feeCode": "Glacier-Expedited-Select-Scanned",
+        "usagetype": "Exp-Select-Scanned-Bytes",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Glacier",
+        "operation": ""
+      },
+      "sku": "WTZTBHJWK9C8AXTY"
+    },
+    "serviceCode": "AmazonGlacier",
+    "terms": {
+      "OnDemand": {
+        "WTZTBHJWK9C8AXTY.JRTCKXETXF": {
+          "priceDimensions": {
+            "WTZTBHJWK9C8AXTY.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.02 per GB - Expedited Select Data Scanned Bytes",
+              "appliesTo": [],
+              "rateCode": "WTZTBHJWK9C8AXTY.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0200000000"
+              }
+            }
+          },
+          "sku": "WTZTBHJWK9C8AXTY",
+          "effectiveDate": "2024-08-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20260911124432",
+    "publicationDate": "2026-09-11T12:44:32Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Fee for Expedited Retrieval of data stored",
+        "servicecode": "AmazonGlacier",
+        "feeCode": "Glacier-Expedited-Retrieval",
+        "usagetype": "Expedited-Retrieval-Bytes",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Glacier",
+        "operation": ""
+      },
+      "sku": "XJNJ5T2E77GA4WJR"
+    },
+    "serviceCode": "AmazonGlacier",
+    "terms": {
+      "OnDemand": {
+        "XJNJ5T2E77GA4WJR.JRTCKXETXF": {
+          "priceDimensions": {
+            "XJNJ5T2E77GA4WJR.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.03 per GB - Expedited retrieval fee",
+              "appliesTo": [],
+              "rateCode": "XJNJ5T2E77GA4WJR.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0300000000"
+              }
+            }
+          },
+          "sku": "XJNJ5T2E77GA4WJR",
+          "effectiveDate": "2024-08-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20260911124432",
+    "publicationDate": "2026-09-11T12:44:32Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonGlacier",
+        "groupDescription": "UPLOAD and RETRIEVAL Requests",
+        "usagetype": "Requests-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Glacier",
+        "operation": "",
+        "group": "Glacier-Tier1"
+      },
+      "sku": "Z9QR6FVBYAFGFFPN"
+    },
+    "serviceCode": "AmazonGlacier",
+    "terms": {
+      "OnDemand": {
+        "Z9QR6FVBYAFGFFPN.JRTCKXETXF": {
+          "priceDimensions": {
+            "Z9QR6FVBYAFGFFPN.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.03 per 1,000 Requests",
+              "appliesTo": [],
+              "rateCode": "Z9QR6FVBYAFGFFPN.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000300000"
+              }
+            }
+          },
+          "sku": "Z9QR6FVBYAFGFFPN",
+          "effectiveDate": "2024-08-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20260911124432",
+    "publicationDate": "2026-09-11T12:44:32Z"
+  }
+]

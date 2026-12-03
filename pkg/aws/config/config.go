@@ -120,6 +120,11 @@ type CostControlConfig struct {
 	// Require approval for uploads over this amount
 	RequireApprovalOver float64 `yaml:"require_approval_over" json:"require_approval_over"`
 
+	// RequireLivePricing is cost_control.require_live_pricing (default off): the
+	// budget gate refuses to enforce a cost budget on a price from CargoShip's
+	// fallback table, and refuses the upload instead (#1391).
+	RequireLivePricing bool `yaml:"require_live_pricing,omitempty" json:"require_live_pricing,omitempty"`
+
 	// Pricing configuration
 	Pricing PricingConfig `yaml:"pricing" json:"pricing"`
 

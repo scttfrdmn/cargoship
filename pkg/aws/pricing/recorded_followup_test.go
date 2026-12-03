@@ -71,8 +71,10 @@ func TestService_RecordedEgress(t *testing.T) {
 // recordings. INTELLIGENT_TIERING has no request group of its own and is
 // priced at STANDARD's. DEEP_ARCHIVE's is AmazonS3GlacierDeepArchive's
 // "PUT to Glacier Deep Archive" (operation PutObject), not its $0.005 multipart
-// part and initiation rates. GLACIER has no request product in either list.
+// part and initiation rates. GLACIER's is AmazonGlacier's Requests-Tier1
+// (AmazonS3 lists none for it).
 var wantRecordedPutPrices = map[config.StorageClass]float64{
+	config.StorageClassGlacier:            0.03,
 	config.StorageClassStandard:           0.005,
 	config.StorageClassIntelligentTiering: 0.005,
 	config.StorageClassStandardIA:         0.01,
@@ -81,9 +83,9 @@ var wantRecordedPutPrices = map[config.StorageClass]float64{
 	config.StorageClassDeepArchive:        0.05,
 }
 
-// TestService_RecordedRequestPrices prices the recorded API Request family and
-// DEEP_ARCHIVE's requests. DEEP_ARCHIVE and INTELLIGENT_TIERING had no live
-// PUT price.
+// TestService_RecordedRequestPrices prices the recorded API Request family,
+// DEEP_ARCHIVE's and GLACIER's requests. DEEP_ARCHIVE, GLACIER and
+// INTELLIGENT_TIERING had no live PUT price.
 func TestService_RecordedRequestPrices(t *testing.T) {
 	data, err := NewService(recordedClient(t)).GetPricing(context.Background(), "us-east-1")
 	if err != nil {

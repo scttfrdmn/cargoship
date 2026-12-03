@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -47,19 +46,26 @@ type fetchFailure struct {
 	at  time.Time
 }
 
-// PriceData contains pricing information for AWS services.
+// PriceData is the live prices of one region. It holds only prices the Price
+// List gave: a class missing from a map, or a zero TransferPrice, has no live
+// price, and the caller prices it from pkg/aws/pricingfallback, saying so
+// (#1391). It used to be filled from the table when the API gave nothing,
+// so table prices passed for live ones.
 type PriceData struct {
 	// StoragePrice is USD per GB-month, by storage class.
 	StoragePrice map[config.StorageClass]float64 `json:"storage_price"`
-	// TransferPrice is USD per GB transferred out.
+	// TransferPrice is USD per GB transferred out to the internet, 0 when the
+	// Price List gave none.
 	TransferPrice float64 `json:"transfer_price"`
 	// RequestPrice is USD per 1,000 PUT-tier (PUT, COPY, POST, LIST) requests,
 	// by storage class: the unit of the pricingfallback table. The Price List
-	// prices a request in USD per request; parseS3RequestProduct converts it
-	// (#1252). A class missing from the map has no live price.
+	// prices a request in USD per request (#1252).
 	RequestPrice map[config.StorageClass]float64 `json:"request_price"`
-	Region       string                          `json:"region"`
-	UpdatedAt    time.Time                       `json:"updated_at"`
+	// GetRequestPrice is USD per 1,000 GET-tier (GET, SELECT and the rest)
+	// requests, by storage class.
+	GetRequestPrice map[config.StorageClass]float64 `json:"get_request_price"`
+	Region          string                          `json:"region"`
+	UpdatedAt       time.Time                       `json:"updated_at"`
 }
 
 // requestsPerPriceUnit is how many requests one RequestPrice value prices.
@@ -119,10 +125,11 @@ func (s *Service) GetPricing(ctx context.Context, region string) (*PriceData, er
 // fetchPricingData retrieves real-time pricing from AWS Pricing API
 func (s *Service) fetchPricingData(ctx context.Context, region string) (*PriceData, error) {
 	priceData := &PriceData{
-		StoragePrice: make(map[config.StorageClass]float64),
-		RequestPrice: make(map[config.StorageClass]float64),
-		Region:       region,
-		UpdatedAt:    time.Now(),
+		StoragePrice:    make(map[config.StorageClass]float64),
+		RequestPrice:    make(map[config.StorageClass]float64),
+		GetRequestPrice: make(map[config.StorageClass]float64),
+		Region:          region,
+		UpdatedAt:       time.Now(),
 	}
 
 	// Fetch S3 storage pricing
@@ -143,31 +150,18 @@ func (s *Service) fetchPricingData(ctx context.Context, region string) (*PriceDa
 	return priceData, nil
 }
 
-// fetchS3StoragePricing retrieves S3 storage pricing
+// fetchS3StoragePricing sets priceData.StoragePrice from AmazonS3's Storage
+// family, read once, and the classes under service codes of their own
+// (DEEP_ARCHIVE, under AmazonS3GlacierDeepArchive, #1391). A region whose
+// Storage family is empty is ErrRegionNotListed.
 func (s *Service) fetchS3StoragePricing(ctx context.Context, region string, priceData *PriceData) error {
-	// Query S3 storage pricing
-	input := &pricing.GetProductsInput{
-		ServiceCode: aws.String("AmazonS3"),
-		Filters: []types.Filter{
-			{
-				Type:  types.FilterTypeTermMatch,
-				Field: aws.String("location"),
-				Value: aws.String(s.getLocationFromRegion(region)),
-			},
-			{
-				Type:  types.FilterTypeTermMatch,
-				Field: aws.String("productFamily"),
-				Value: aws.String("Storage"),
-			},
-		},
-		MaxResults: aws.Int32(100),
-	}
-
-	products, err := s.getAllProducts(ctx, input)
+	family := s.queryInput(Query{ServiceCode: ServiceS3, Filters: map[string]string{"productFamily": "Storage"}}, region)
+	products, err := s.getAllProducts(ctx, family)
 	if err != nil {
-		// Set fallback pricing on API error
-		s.setFallbackStoragePricing(priceData, region)
 		return err
+	}
+	if len(products) == 0 {
+		return fmt.Errorf("%w: %s", ErrRegionNotListed, region)
 	}
 
 	// Parse pricing data
@@ -177,8 +171,6 @@ func (s *Service) fetchS3StoragePricing(ctx context.Context, region string, pric
 		}
 	}
 
-	// A class priced under a service code of its own (DEEP_ARCHIVE, under
-	// AmazonS3GlacierDeepArchive, #1391) has its own query.
 	for _, class := range pricingfallback.Classes() {
 		q, ok := StorageQuery(class)
 		if !ok || q.ServiceCode == ServiceS3 {
@@ -193,21 +185,18 @@ func (s *Service) fetchS3StoragePricing(ctx context.Context, region string, pric
 		}
 	}
 
-	// Set fallback pricing if no data found
-	if len(priceData.StoragePrice) == 0 {
-		s.setFallbackStoragePricing(priceData, region)
-	}
-
 	return nil
 }
 
 // queryInput is the GetProducts input for q in region, filtered on the
-// region's location name.
+// region code, as the budget gate's queries are: every region has one, where
+// the location name it used to filter on came from a table of 11 regions, and
+// any other region was priced as us-east-1 without a word (#1391).
 func (s *Service) queryInput(q Query, region string) *pricing.GetProductsInput {
 	filters := []types.Filter{{
 		Type:  types.FilterTypeTermMatch,
-		Field: aws.String(q.LocationField()),
-		Value: aws.String(s.getLocationFromRegion(region)),
+		Field: aws.String(q.RegionCodeField()),
+		Value: aws.String(region),
 	}}
 	for _, field := range slices.Sorted(maps.Keys(q.Filters)) {
 		filters = append(filters, types.Filter{
@@ -247,10 +236,8 @@ func highestPrice(products []string, q Query) (float64, bool) {
 // #1391). AmazonS3's own Data Transfer family, which this read until #1391,
 // lists that egress at $0.00; before #1277 it took the first product with any
 // positive price, which could be CloudFront's or an inter-region rate. With no
-// live price the transfer price is the fallback table's,
-// pricingfallback.InternetEgressUSDPerGB.
+// live price it stays 0, and the caller uses the fallback table's.
 func (s *Service) fetchDataTransferPricing(ctx context.Context, region string, priceData *PriceData) error {
-	priceData.TransferPrice = pricingfallback.InternetEgressUSDPerGB
 	q := InternetEgressQuery()
 	products, err := s.getAllProducts(ctx, s.queryInput(q, region))
 	if err != nil {
@@ -262,39 +249,37 @@ func (s *Service) fetchDataTransferPricing(ctx context.Context, region string, p
 	return nil
 }
 
-// fetchRequestPricing sets priceData.RequestPrice, USD per 1,000 PUT-tier
-// requests, for each class with a live request price (RequestQuery): from
-// AmazonS3's API Request family, read once, and DEEP_ARCHIVE's from
-// AmazonS3GlacierDeepArchive (#1391). The Price List prices a request in USD
-// per request (#1252).
+// fetchRequestPricing sets priceData.RequestPrice and GetRequestPrice, USD per
+// 1,000 requests, for each class and tier with a live request price
+// (RequestQuery): from AmazonS3's API Request family, read once, and
+// DEEP_ARCHIVE's and GLACIER's PUTs from their own service codes (#1391). The
+// Price List prices a request in USD per request (#1252).
 func (s *Service) fetchRequestPricing(ctx context.Context, region string, priceData *PriceData) error {
 	family := s.queryInput(Query{ServiceCode: ServiceS3, Filters: map[string]string{"productFamily": "API Request"}}, region)
 	s3Products, err := s.getAllProducts(ctx, family)
 	if err != nil {
-		// Set fallback pricing on API error
-		s.setFallbackRequestPricing(priceData)
 		return err
 	}
 
-	for _, class := range pricingfallback.Classes() {
-		q, ok := RequestQuery("PUT", class)
-		if !ok {
-			continue
-		}
-		products := s3Products
-		if q.ServiceCode != ServiceS3 {
-			if products, err = s.getAllProducts(ctx, s.queryInput(q, region)); err != nil {
-				return err
+	for _, tier := range []struct {
+		verb   string
+		prices map[config.StorageClass]float64
+	}{{"PUT", priceData.RequestPrice}, {"GET", priceData.GetRequestPrice}} {
+		for _, class := range pricingfallback.Classes() {
+			q, ok := RequestQuery(tier.verb, class)
+			if !ok {
+				continue
+			}
+			products := s3Products
+			if q.ServiceCode != ServiceS3 {
+				if products, err = s.getAllProducts(ctx, s.queryInput(q, region)); err != nil {
+					return err
+				}
+			}
+			if perRequest, ok := highestPrice(products, q); ok {
+				tier.prices[class] = perRequest * requestsPerPriceUnit
 			}
 		}
-		if perRequest, ok := highestPrice(products, q); ok {
-			priceData.RequestPrice[class] = perRequest * requestsPerPriceUnit
-		}
-	}
-
-	// Set fallback pricing if no data found
-	if len(priceData.RequestPrice) == 0 {
-		s.setFallbackRequestPricing(priceData)
 	}
 
 	return nil
@@ -344,53 +329,6 @@ func (s *Service) parseS3StorageProduct(product string, priceData *PriceData) er
 	}
 
 	return nil
-}
-
-// getLocationFromRegion maps AWS region codes to pricing API location names
-func (s *Service) getLocationFromRegion(region string) string {
-	locationMap := map[string]string{
-		"us-east-1":      "US East (N. Virginia)",
-		"us-east-2":      "US East (Ohio)",
-		"us-west-1":      "US West (N. California)",
-		"us-west-2":      "US West (Oregon)",
-		"eu-west-1":      "Europe (Ireland)",
-		"eu-west-2":      "Europe (London)",
-		"eu-west-3":      "Europe (Paris)",
-		"eu-central-1":   "Europe (Frankfurt)",
-		"ap-northeast-1": "Asia Pacific (Tokyo)",
-		"ap-southeast-1": "Asia Pacific (Singapore)",
-		"ap-southeast-2": "Asia Pacific (Sydney)",
-	}
-
-	if location, exists := locationMap[region]; exists {
-		return location
-	}
-
-	return "US East (N. Virginia)" // Default fallback
-}
-
-// setFallbackStoragePricing sets fallback pricing when API data is unavailable
-func (s *Service) setFallbackStoragePricing(priceData *PriceData, region string) {
-	// Regional pricing multipliers (simplified)
-	multiplier := 1.0
-	if strings.HasPrefix(region, "eu-") || strings.HasPrefix(region, "ap-") {
-		multiplier = 1.1 // 10% higher for most non-US regions
-	}
-
-	// Base numbers come from the canonical fallback table (#237); the regional
-	// multiplier is applied on top.
-	priceData.StoragePrice = pricingfallback.StoragePriceTable()
-	for sc, p := range priceData.StoragePrice {
-		priceData.StoragePrice[sc] = p * multiplier
-	}
-}
-
-// setFallbackRequestPricing sets fallback request pricing, per 1,000 requests,
-// from the canonical table. This previously carried its own copy of the request
-// prices that was 10x too low across the board (Standard 0.0005 vs the correct
-// 0.005) — the same class of bug as #233, in a third location (#237).
-func (s *Service) setFallbackRequestPricing(priceData *PriceData) {
-	priceData.RequestPrice = pricingfallback.PutRequestPriceTable()
 }
 
 // InvalidateCache clears the pricing cache for a region

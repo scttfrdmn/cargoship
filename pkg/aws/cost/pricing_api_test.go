@@ -168,8 +168,9 @@ func TestStorageQuery_UsesTheSharedMapping(t *testing.T) {
 // TestRequestQuery_Groups: the budget gate's request query is the shared
 // mapping's (pricing.RequestQuery): the class selects the group (#252), GIR is
 // GLACIER_IR (#1208), DEEP_ARCHIVE's PUT is its own service's (#1253, #1391),
-// and INTELLIGENT_TIERING is STANDARD's. GLACIER has no request product in the
-// Price List, nor DEEP_ARCHIVE a GET tier, so they query nothing.
+// GLACIER's PUT is the Glacier service's (AmazonGlacier), and
+// INTELLIGENT_TIERING is STANDARD's. GLACIER and DEEP_ARCHIVE have no GET tier
+// of their own, so their GETs query nothing.
 func TestRequestQuery_Groups(t *testing.T) {
 	cases := []struct {
 		verb    string
@@ -192,6 +193,7 @@ func TestRequestQuery_Groups(t *testing.T) {
 		{"PUT", config.StorageClassIntelligentTiering, "AmazonS3", "S3-API-Tier1"},
 		{"GET", config.StorageClassIntelligentTiering, "AmazonS3", "S3-API-Tier2"},
 		{"PUT", config.StorageClassDeepArchive, "AmazonS3GlacierDeepArchive", "S3-API-GDA-Tier1"},
+		{"PUT", config.StorageClassGlacier, "AmazonGlacier", "Glacier-Tier1"},
 	}
 	for _, c := range cases {
 		q, ok := pricelist.RequestQuery(c.verb, c.sc)
@@ -203,7 +205,7 @@ func TestRequestQuery_Groups(t *testing.T) {
 	for _, none := range []struct {
 		verb string
 		sc   config.StorageClass
-	}{{"DELETE", config.StorageClassStandard}, {"PUT", config.StorageClassGlacier}, {"GET", config.StorageClassGlacier}, {"GET", config.StorageClassDeepArchive}} {
+	}{{"DELETE", config.StorageClassStandard}, {"GET", config.StorageClassGlacier}, {"GET", config.StorageClassDeepArchive}} {
 		q, ok := pricelist.RequestQuery(none.verb, none.sc)
 		assert.False(t, ok, "%s %s = %+v, want no request product", none.verb, none.sc, q)
 	}

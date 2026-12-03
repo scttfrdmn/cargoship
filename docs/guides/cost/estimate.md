@@ -94,11 +94,11 @@ and `--real-time-pricing=false` still prices from the table. Passing it with
 `--offline-pricing` is a usage error (exit 2).
 
 Live prices are the first tier of each class (STANDARD's first 50 TB, for
-example), since the estimate doesn't apply volume tiers. CargoShip reads three
+example), since the estimate doesn't apply volume tiers. CargoShip reads four
 Price List services:
 
 - **Amazon S3** (`AmazonS3`): storage and request prices for every class but
-  DEEP_ARCHIVE.
+  DEEP_ARCHIVE, and GLACIER's requests.
 - **Amazon S3 Glacier Deep Archive** (`AmazonS3GlacierDeepArchive`): DEEP_ARCHIVE
   storage and PUT prices. Amazon S3's own listing has only Deep Archive's staging
   charge, $0.021 per GB-month. Before v0.49.0, live pricing charged DEEP_ARCHIVE
@@ -109,11 +109,24 @@ Price List services:
   tier. That overstates a month with more than 10 TB out: 100 TB costs about
   $7,990 by the tiers, $9,216 at $0.09. The 100 GB a month AWS doesn't charge for
   isn't subtracted either.
+- **Amazon Glacier** (`AmazonGlacier`): GLACIER PUTs. The S3 GLACIER class
+  shares the Glacier service's request and retrieval rates; its storage price
+  is Amazon S3's.
 
-GLACIER request prices, and DEEP_ARCHIVE's GET price, aren't in any of them, so
-they always come from the built-in table, as does any class the API doesn't
-return. All prices are list prices: discounts you have negotiated aren't
-applied.
+Every price that comes from the built-in table instead says so on stderr, once
+per run for each storage class, with the reason and the table's age:
+
+```
+⚠️  pricing: STANDARD storage priced from CargoShip's built-in table (verified 2026-12-03, 4 days old): the AWS Price List API couldn't be reached (…)
+```
+
+That covers a run with `--offline-pricing`, one without credentials, and the
+prices CargoShip never reads live: GLACIER and DEEP_ARCHIVE GETs, restore prices
+and the INTELLIGENT_TIERING monitoring fee. `--format json` gives each price's
+source in `cost_estimate.price_sources` (`aws_pricing_api` or
+`fallback_pricing`), and the table's date in
+`cost_estimate.fallback_table_verified_on` when any price is the table's. All
+prices are list prices: discounts you have negotiated aren't applied.
 
 ## JSON output for scripts
 
