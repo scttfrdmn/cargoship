@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,6 +29,9 @@ func init() {
 	newEstimatePricingClient = func(context.Context) (pricingpkg.PricingClient, error) {
 		return &fakeEstimatePricing{err: errors.New("the AWS Price List API is not reachable from tests")}, nil
 	}
+	// The budget gate's fallback warnings (pkg/aws/cost) of the tests that
+	// don't look at them go nowhere.
+	pricingfallback.SetWarningOutput(io.Discard)
 }
 
 // withEstimatePricing makes estimate price with client for the rest of t.
@@ -105,6 +109,7 @@ func recordedEstimatePricing(t *testing.T) *fakeEstimatePricing {
 		"pricelist-s3-api-request-us-east-1.recorded.json",
 		"pricelist-s3-deeparchive-us-east-1.recorded.json",
 		"pricelist-datatransfer-out-us-east-1.recorded.json",
+		"pricelist-glacier-us-east-1.recorded.json",
 	} {
 		raw, err := os.ReadFile(filepath.Join("..", "..", "..", "pkg", "aws", "pricing", "testdata", name))
 		require.NoError(t, err)
@@ -123,7 +128,7 @@ func standardAt(usd string) *fakeEstimatePricing {
 			"productFamily": "Storage",
 			"attributes": map[string]any{
 				"volumeType": "Standard", "usagetype": "TimedStorage-ByteHrs",
-				"location": "US East (N. Virginia)",
+				"location": "US East (N. Virginia)", "regionCode": "us-east-1",
 			},
 		},
 		"terms": map[string]any{"OnDemand": map[string]any{"T": map[string]any{"priceDimensions": map[string]any{
@@ -135,8 +140,10 @@ func standardAt(usd string) *fakeEstimatePricing {
 // estimateJSON is the part of estimate --format json these tests read.
 type estimateJSON struct {
 	Estimate struct {
-		TotalMonthlyCost float64 `json:"total_monthly_cost"`
-		TotalSizeGB      float64 `json:"total_size_gb"`
+		TotalMonthlyCost   float64                 `json:"total_monthly_cost"`
+		TotalSizeGB        float64                 `json:"total_size_gb"`
+		PriceSources       pricingfallback.Sources `json:"price_sources"`
+		FallbackVerifiedOn string                  `json:"fallback_table_verified_on"`
 	} `json:"cost_estimate"`
 }
 
@@ -231,9 +238,49 @@ func TestEstimate_NoPricingClient(t *testing.T) {
 	withEstimatePricing(t, nil, errors.New("failed to load shared config profile, nope"))
 	got, stderr, err := runEstimateJSON(t)
 	require.NoError(t, err)
-	assert.Contains(t, stderr, "live pricing is unavailable")
+	assert.Contains(t, stderr, "STANDARD storage priced from CargoShip's built-in table")
+	assert.Contains(t, stderr, "couldn't be reached (")
+	assert.Contains(t, stderr, "failed to load shared config profile, nope")
 	assert.InEpsilon(t, got.Estimate.TotalSizeGB*pricingfallback.StoragePrice(config.StorageClassStandard),
 		got.Estimate.TotalMonthlyCost, 1e-9)
+}
+
+// TestEstimate_FallbackWarnings is #1391: each price estimate takes from the
+// built-in table says so on stderr, with the class, the reason and the
+// table's age, once per class and reason however many lookups priced it; and
+// the JSON says where each price came from, with the table's verified_on date.
+// The table was used without a word.
+func TestEstimate_FallbackWarnings(t *testing.T) {
+	got, stderr, err := runEstimateJSON(t) // the package's refusing Price List
+	require.NoError(t, err)
+	for _, class := range pricingfallback.Classes() {
+		line := string(class) + " storage priced from CargoShip's built-in table (verified " + pricingfallback.VerifiedOn
+		assert.Equal(t, 1, strings.Count(stderr, line), "one warning for %s:\n%s", class, stderr)
+		assert.Equal(t, pricingfallback.SourceTable, got.Estimate.PriceSources[pricingfallback.ComponentStorage][string(class)])
+	}
+	assert.Contains(t, stderr, "days old): the AWS Price List API couldn't be reached")
+	assert.Equal(t, 1, strings.Count(stderr, "is not reachable from tests"), "the error is given once:\n%s", stderr)
+	assert.Equal(t, pricingfallback.VerifiedOn, got.Estimate.FallbackVerifiedOn)
+
+	_, stderr, err = runEstimateJSON(t, "--offline-pricing")
+	require.NoError(t, err)
+	assert.Contains(t, stderr, "STANDARD storage priced from CargoShip's built-in table")
+	assert.Contains(t, stderr, "--offline-pricing is set")
+}
+
+// TestEstimate_LivePricesNeedNoWarning: with every price live there is no
+// warning, the JSON says aws_pricing_api, and carries no verified_on date.
+// The recorded Price Lists price every class's storage and PUTs.
+func TestEstimate_LivePricesNeedNoWarning(t *testing.T) {
+	withEstimatePricing(t, recordedEstimatePricing(t), nil)
+	got, stderr, err := runEstimateJSON(t)
+	require.NoError(t, err)
+	assert.NotContains(t, stderr, "built-in table", "no price came from the table:\n%s", stderr)
+	for _, class := range pricingfallback.Classes() {
+		assert.Equal(t, pricingfallback.SourceLive, got.Estimate.PriceSources[pricingfallback.ComponentStorage][string(class)], "%s storage", class)
+		assert.Equal(t, pricingfallback.SourceLive, got.Estimate.PriceSources[pricingfallback.ComponentRequests][string(class)+" PUT"], "%s PUT", class)
+	}
+	assert.Empty(t, got.Estimate.FallbackVerifiedOn)
 }
 
 // TestEstimate_RecordedPriceList prices each class from the real Price List

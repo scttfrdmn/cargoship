@@ -514,6 +514,9 @@ const exampleConfig = `# CargoShip configuration. CargoShip reads only the keys 
 #   # enforce from, when CARGOSHIP_BUDGET_STORE is unset: an absolute path,
 #   # ~/path, or s3://bucket/prefix to share budgets across machines.
 #   budget_store_location: s3://my-bucket/budgets
+#   # true: the budget gate refuses an upload whose cost it would have to price
+#   # from CargoShip's built-in table, rather than enforce a budget on it.
+#   require_live_pricing: true
 `
 
 // GenerateExampleConfig returns the example configuration: every key

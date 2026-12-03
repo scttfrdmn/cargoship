@@ -72,7 +72,12 @@ func (pm *PricingManager) queryAWSPrice(ctx context.Context, region string, q pr
 	}
 
 	if best < 0 {
-		return 0, fmt.Errorf("no usable price in %d products", listed)
+		// AmazonS3 lists every region it prices; nothing at all from it is a
+		// region it doesn't (#1391).
+		if listed == 0 && q.ServiceCode == pricelist.ServiceS3 {
+			return 0, fmt.Errorf("%w: %s", pricelist.ErrRegionNotListed, region)
+		}
+		return 0, fmt.Errorf("%w: no usable price in %d products", pricelist.ErrNotListed, listed)
 	}
 	return best, nil
 }

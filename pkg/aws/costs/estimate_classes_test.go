@@ -56,10 +56,10 @@ func TestCalculateGetRequestCost_PerClass(t *testing.T) {
 		config.StorageClassDeepArchive:        0.0004,
 	}
 	for class, perK := range want {
-		if got := calc.calculateGetRequestCost(1000, class); !near(got, perK) {
+		if got := calc.calculateGetRequestCost(context.Background(), 1000, class); !near(got, perK) {
 			t.Errorf("1,000 GETs in %s: $%v, want $%v", class, got, perK)
 		}
-		if got, table := calc.calculateGetRequestCost(1000, class), pricingfallback.RequestPrice("GET", class); !near(got, table) {
+		if got, table := calc.calculateGetRequestCost(context.Background(), 1000, class), pricingfallback.RequestPrice("GET", class); !near(got, table) {
 			t.Errorf("1,000 GETs in %s: $%v, but the fallback table says $%v", class, got, table)
 		}
 	}

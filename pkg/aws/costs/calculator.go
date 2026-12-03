@@ -4,6 +4,7 @@ package costs
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
@@ -16,21 +17,90 @@ import (
 type Calculator struct {
 	region         string
 	pricingService *pricing.Service
+
+	// offline is why a calculator without a pricing service has no live
+	// prices.
+	offline pricingfallback.Reason
+	// notify, when set, is told of each price taken from the fallback table
+	// (#1391): pricingfallback.Warn for a command's stderr.
+	notify func(pricingfallback.Fallback)
+
+	mu      sync.Mutex
+	sources pricingfallback.Sources
 }
 
-// NewCalculator creates a new cost calculator for the specified region
+// NewCalculator creates a cost calculator for the specified region that prices
+// from the fallback table: for a command that doesn't read live prices.
 func NewCalculator(region string) *Calculator {
-	return &Calculator{
-		region: region,
-	}
+	return &Calculator{region: region, offline: pricingfallback.ReasonNotLive, sources: pricingfallback.Sources{}}
+}
+
+// NewOfflineCalculator is NewCalculator for a run that asked not to read live
+// prices (estimate --offline-pricing).
+func NewOfflineCalculator(region string) *Calculator {
+	c := NewCalculator(region)
+	c.offline = pricingfallback.ReasonOffline
+	return c
 }
 
 // NewCalculatorWithPricing creates a calculator with real-time pricing
 func NewCalculatorWithPricing(region string, pricingService *pricing.Service) *Calculator {
-	return &Calculator{
-		region:         region,
-		pricingService: pricingService,
+	return &Calculator{region: region, pricingService: pricingService, sources: pricingfallback.Sources{}}
+}
+
+// WarnFallbacks makes c tell notify of each price it takes from the fallback
+// table (pricingfallback.Warn prints it on stderr, once per run per class and
+// reason), and returns c.
+func (c *Calculator) WarnFallbacks(notify func(pricingfallback.Fallback)) *Calculator {
+	c.notify = notify
+	return c
+}
+
+// PriceSources returns where each price c has used came from (#1312, #1391).
+func (c *Calculator) PriceSources() pricingfallback.Sources {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := pricingfallback.Sources{}
+	out.Merge(c.sources)
+	return out
+}
+
+// price returns a live price when c has one (live reports it), else the
+// table's, recording where it came from and, for the table's, telling notify
+// why. key names the price in PriceSources.
+func (c *Calculator) price(ctx context.Context, component pricingfallback.Component, class config.StorageClass, key string,
+	live func(*pricing.PriceData) (float64, bool), table float64) float64 {
+	reason := c.offline
+	var err error
+	if c.pricingService != nil {
+		var data *pricing.PriceData
+		if data, err = c.pricingService.GetPricing(ctx, c.region); err == nil {
+			if p, ok := live(data); ok {
+				c.record(component, key, pricingfallback.SourceLive)
+				return p
+			}
+			reason = pricingfallback.ReasonNotListed
+		} else {
+			reason = pricing.FallbackReason(err)
+		}
 	}
+	c.fellBack(pricingfallback.Fallback{Class: class, Component: component, Region: c.region, Reason: reason, Err: err}, key)
+	return table
+}
+
+// fellBack records f's price, under key, as the table's, and tells notify.
+func (c *Calculator) fellBack(f pricingfallback.Fallback, key string) {
+	c.record(f.Component, key, pricingfallback.SourceTable)
+	if c.notify != nil {
+		c.notify(f)
+	}
+}
+
+// record records where key's component price came from.
+func (c *Calculator) record(component pricingfallback.Component, key, source string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sources.Set(component, key, source)
 }
 
 // CostEstimate represents a comprehensive cost breakdown
@@ -61,6 +131,13 @@ type CostEstimate struct {
 	CalculatedAt time.Time `json:"calculated_at"`
 	TotalSizeGB  float64   `json:"total_size_gb"`
 	ArchiveCount int       `json:"archive_count"`
+
+	// PriceSources says where each price the estimate used came from (#1312,
+	// #1391): component, then price, then aws_pricing_api or fallback_pricing.
+	PriceSources pricingfallback.Sources `json:"price_sources,omitempty"`
+	// FallbackVerifiedOn is the fallback table's verified_on date when any
+	// price came from it.
+	FallbackVerifiedOn string `json:"fallback_table_verified_on,omitempty"`
 }
 
 // CostBreakdown shows costs by storage class
@@ -186,25 +263,23 @@ func (c *Calculator) EstimateArchives(ctx context.Context, archives []s3.Archive
 	// Generate recommendations
 	estimate.Recommendations = c.generateRecommendations(archives, estimate)
 
+	estimate.PriceSources = c.PriceSources()
+	if estimate.PriceSources.AnyTable() {
+		estimate.FallbackVerifiedOn = pricingfallback.VerifiedOn
+	}
+
 	return estimate, nil
 }
 
-// calculateStorageCost calculates monthly storage cost for given size and storage class
+// calculateStorageCost calculates monthly storage cost for given size and
+// storage class: live, else from the canonical table (#237), saying so.
 func (c *Calculator) calculateStorageCost(ctx context.Context, sizeGB float64, storageClass config.StorageClass) float64 {
-	// Use real-time pricing if available
-	if c.pricingService != nil {
-		priceData, err := c.pricingService.GetPricing(ctx, c.region)
-		if err == nil {
-			if price, exists := priceData.StoragePrice[storageClass]; exists {
-				return sizeGB * price
-			}
-		}
-		// Log warning but continue with fallback
-		// Note: In production, consider more sophisticated error handling
-	}
-
-	// Fallback pricing from the canonical table (#237).
-	return sizeGB * pricingfallback.StoragePrice(storageClass)
+	price := c.price(ctx, pricingfallback.ComponentStorage, storageClass, string(storageClass),
+		func(d *pricing.PriceData) (float64, bool) {
+			p, ok := d.StoragePrice[storageClass]
+			return p, ok
+		}, pricingfallback.StoragePrice(storageClass))
+	return sizeGB * price
 }
 
 // calculateTransferCost calculates data transfer cost (first 1GB free)
@@ -214,34 +289,26 @@ func (c *Calculator) calculateTransferCost(ctx context.Context, sizeGB float64) 
 	}
 
 	chargeableGB := sizeGB - 1.0
-
-	// Use real-time pricing if available
-	if c.pricingService != nil {
-		priceData, err := c.pricingService.GetPricing(ctx, c.region)
-		if err == nil && priceData.TransferPrice > 0 {
-			return chargeableGB * priceData.TransferPrice
-		}
-	}
-
-	// Fallback pricing from the canonical table (#237).
-	return chargeableGB * pricingfallback.InternetEgressUSDPerGB
+	price := c.price(ctx, pricingfallback.ComponentEgress, "", pricingfallback.EgressKey,
+		func(d *pricing.PriceData) (float64, bool) { return d.TransferPrice, d.TransferPrice > 0 },
+		pricingfallback.InternetEgressUSDPerGB)
+	return chargeableGB * price
 }
 
 // calculateRequestCost calculates PUT request costs. Both the live
 // PriceData.RequestPrice and the fallback table are USD per 1,000 requests.
 func (c *Calculator) calculateRequestCost(ctx context.Context, numRequests int, storageClass config.StorageClass) float64 {
-	// Use real-time pricing if available
-	if c.pricingService != nil {
-		priceData, err := c.pricingService.GetPricing(ctx, c.region)
-		if err == nil {
-			if price, exists := priceData.RequestPrice[storageClass]; exists {
-				return (float64(numRequests) / 1000.0) * price
-			}
-		}
-	}
+	return (float64(numRequests) / 1000.0) * c.putRequestPrice(ctx, storageClass)
+}
 
-	// Fallback pricing per 1,000 PUT requests from the canonical table (#237).
-	return (float64(numRequests) / 1000.0) * pricingfallback.PutRequestPrice(storageClass)
+// putRequestPrice is the PUT-tier (PUT, COPY, POST, LIST) price per 1,000
+// requests of storageClass.
+func (c *Calculator) putRequestPrice(ctx context.Context, storageClass config.StorageClass) float64 {
+	return c.price(ctx, pricingfallback.ComponentRequests, storageClass, string(storageClass)+" PUT",
+		func(d *pricing.PriceData) (float64, bool) {
+			p, ok := d.RequestPrice[storageClass]
+			return p, ok
+		}, pricingfallback.PutRequestPrice(storageClass))
 }
 
 // generateRecommendations creates cost optimization recommendations
@@ -551,10 +618,10 @@ func (c *Calculator) EstimateWithComparison(
 	}
 
 	// Calculate GET and LIST costs
-	naiveGetCost := c.calculateGetRequestCost(naiveGetRequests, storageClass)
-	chunkedGetCost := c.calculateGetRequestCost(chunkedGetRequests, storageClass)
-	naiveListCost := c.calculateListRequestCost(naiveListRequests, storageClass)
-	chunkedListCost := c.calculateListRequestCost(chunkedListRequests, storageClass)
+	naiveGetCost := c.calculateGetRequestCost(ctx, naiveGetRequests, storageClass)
+	chunkedGetCost := c.calculateGetRequestCost(ctx, chunkedGetRequests, storageClass)
+	naiveListCost := c.calculateListRequestCost(ctx, naiveListRequests, storageClass)
+	chunkedListCost := c.calculateListRequestCost(ctx, chunkedListRequests, storageClass)
 
 	// Calculate savings breakdown
 	naiveTotal := naiveCost.TotalMonthlyCost + naiveCost.TotalUploadCost
@@ -562,7 +629,7 @@ func (c *Calculator) EstimateWithComparison(
 
 	// The monthly difference is the minimum-size penalty plus the monitoring
 	// fee; report them apart.
-	monitoringSaved := monitoringCost(storageClass, fileCount, totalSizeGB) - monitoringCost(storageClass, chunkCount, totalSizeGB)
+	monitoringSaved := c.monitoringCost(storageClass, fileCount, totalSizeGB) - c.monitoringCost(storageClass, chunkCount, totalSizeGB)
 	savings := SavingsBreakdown{
 		MinimumSizePenaltySaved: naiveCost.TotalMonthlyCost - chunkedCost.TotalMonthlyCost - monitoringSaved,
 		RequestCostSaved:        naiveCost.TotalUploadCost - chunkedCost.TotalUploadCost,
@@ -626,7 +693,7 @@ func (c *Calculator) estimateNaiveUploadCost(
 	requestCost := c.calculateRequestCost(ctx, fileCount, storageClass)
 
 	// INTELLIGENT_TIERING monitoring fee, for objects of at least 128 KB (#1276).
-	monitoring := monitoringCost(storageClass, fileCount, totalSizeGB)
+	monitoring := c.monitoringCost(storageClass, fileCount, totalSizeGB)
 
 	// Assign costs to estimate
 	estimate.TotalMonthlyCost = storageCost + monitoring
@@ -657,7 +724,7 @@ func (c *Calculator) estimateChunkedUploadCost(
 	requestCost := c.calculateRequestCost(ctx, chunkCount, storageClass)
 
 	// INTELLIGENT_TIERING monitoring fee, per chunk rather than per file (#1276).
-	monitoring := monitoringCost(storageClass, chunkCount, totalSizeGB)
+	monitoring := c.monitoringCost(storageClass, chunkCount, totalSizeGB)
 
 	// Assign costs to estimate
 	estimate.TotalMonthlyCost = storageCost + monitoring
@@ -674,28 +741,39 @@ func (c *Calculator) calculateChargedSize(fileCount int, totalSizeGB float64, st
 }
 
 // monitoringCost is the monthly INTELLIGENT_TIERING monitoring fee for objects
-// objects totalling totalSizeGB (pricingfallback.MonitoringCost).
-func monitoringCost(storageClass config.StorageClass, objects int, totalSizeGB float64) float64 {
+// objects totalling totalSizeGB (pricingfallback.MonitoringCost). The fee is
+// the table's: CargoShip doesn't read it from the Price List.
+func (c *Calculator) monitoringCost(storageClass config.StorageClass, objects int, totalSizeGB float64) float64 {
 	if objects <= 0 {
 		return 0
 	}
-	return pricingfallback.MonitoringCost(storageClass, objects, totalSizeGB*1024*1024/float64(objects))
+	fee := pricingfallback.MonitoringCost(storageClass, objects, totalSizeGB*1024*1024/float64(objects))
+	if fee > 0 {
+		c.fellBack(pricingfallback.Fallback{Class: storageClass, Component: pricingfallback.ComponentMonitoring,
+			Region: c.region, Reason: pricingfallback.ReasonNotRead}, string(storageClass))
+	}
+	return fee
 }
 
-// calculateGetRequestCost calculates GET request costs based on storage class,
-// from the canonical table: this package's own copy priced DEEP_ARCHIVE reads
-// apart from the others (#1276).
+// calculateGetRequestCost calculates GET request costs based on storage class:
+// live, else from the canonical table, whose copy in this package priced
+// DEEP_ARCHIVE reads apart from the others (#1276).
 // Issue #169 Phase 2: Comprehensive request tracking
-func (c *Calculator) calculateGetRequestCost(numRequests int, storageClass config.StorageClass) float64 {
-	return (float64(numRequests) / 1000.0) * pricingfallback.GetRequestPrice(storageClass)
+func (c *Calculator) calculateGetRequestCost(ctx context.Context, numRequests int, storageClass config.StorageClass) float64 {
+	price := c.price(ctx, pricingfallback.ComponentRequests, storageClass, string(storageClass)+" GET",
+		func(d *pricing.PriceData) (float64, bool) {
+			p, ok := d.GetRequestPrice[storageClass]
+			return p, ok
+		}, pricingfallback.GetRequestPrice(storageClass))
+	return (float64(numRequests) / 1000.0) * price
 }
 
 // calculateListRequestCost calculates LIST request costs. S3 bills LIST at
 // each class's PUT-tier rate; a flat $0.005 per 1,000 priced every class but
 // STANDARD and INTELLIGENT_TIERING too low (#1291).
 // Issue #169 Phase 2: Comprehensive request tracking
-func (c *Calculator) calculateListRequestCost(numRequests int, storageClass config.StorageClass) float64 {
-	return (float64(numRequests) / 1000.0) * pricingfallback.RequestPrice("LIST", storageClass)
+func (c *Calculator) calculateListRequestCost(ctx context.Context, numRequests int, storageClass config.StorageClass) float64 {
+	return (float64(numRequests) / 1000.0) * c.putRequestPrice(ctx, storageClass)
 }
 
 // generateChunkingRecommendations generates cost optimization recommendations for chunking
@@ -793,6 +871,10 @@ func (c *Calculator) calculateRestoreCost(
 		// Non-archive tiers don't have restore costs
 		return breakdown
 	}
+	// Restore prices are the table's: CargoShip doesn't read them from the
+	// Price List (#1391).
+	c.fellBack(pricingfallback.Fallback{Class: storageClass, Component: pricingfallback.ComponentRetrieval,
+		Region: c.region, Reason: pricingfallback.ReasonNotRead}, string(storageClass))
 
 	// Calculate temporary storage cost (restored objects stored in STANDARD for access)
 	// Assume restored data is kept for specified number of days
@@ -830,7 +912,7 @@ func (c *Calculator) generateTCOScenarios(
 	monthlyStorageCost := c.calculateStorageCost(ctx, sizeGB, storageClass)
 
 	// Monitoring fees (if INTELLIGENT_TIERING)
-	monthlyMonitoringCost := monitoringCost(storageClass, numObjects, sizeGB)
+	monthlyMonitoringCost := c.monitoringCost(storageClass, numObjects, sizeGB)
 
 	// Scenario 1: Zero retrievals (pure archival)
 	scenarios = append(scenarios, TCOScenario{

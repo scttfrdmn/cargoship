@@ -59,25 +59,37 @@ const InternetEgressUSDPerGB = 0.09
 
 // Restore prices for the archive classes: per 1,000 restore requests, and per
 // GB retrieved, by retrieval tier. They are the one copy every pricing stack
-// uses (#237). Checked against the Price Lists recorded 2026-12-03 where they
-// hold the price: AmazonS3's API Request family (GLACIER's expedited and bulk
-// restore requests) and AmazonS3GlacierDeepArchive (every DEEP_ARCHIVE price).
-// GLACIER's standard restore requests and its per-GB retrieval aren't in
-// either, and are unverified.
+// uses (#237). Checked against the Price Lists recorded 2026-12-03: AmazonS3's
+// API Request family (GLACIER's expedited and bulk restore requests),
+// AmazonGlacier (the Glacier vault service, for GLACIER's per-GB retrieval
+// rates, which the S3 pricing page gives the S3 GLACIER class too) and
+// AmazonS3GlacierDeepArchive (every DEEP_ARCHIVE price). AmazonGlacier's
+// request tiers are the vault API's, not the S3 class's RestoreObject rates.
 const (
-	// GlacierRestoreRequestExpedited is recorded: $0.01 a request.
+	// GlacierRestoreRequestExpedited is recorded: $0.01 a request (AmazonS3
+	// Requests-Tier6, "Expedited Glacier Restore Requests").
 	GlacierRestoreRequestExpedited = 10.0
-	// GlacierRestoreRequestStandard is unverified.
+	// GlacierRestoreRequestStandard is the S3 pricing page's standard
+	// retrieval request rate for S3 Glacier Flexible Retrieval, $0.05 per 1,000:
+	// operation RestoreObject in AmazonS3's offer file, which the API Request
+	// recording doesn't hold. AmazonGlacier's Requests-Tier1, "UPLOAD and
+	// RETRIEVAL Requests" ($0.03 per 1,000), is the vault API's rate and not this
+	// one; nor is a lifecycle transition into GLACIER (S3-GlacierTransition,
+	// $0.03 per 1,000), a different request.
 	GlacierRestoreRequestStandard = 0.05
-	// GlacierRestoreRequestBulk is recorded: $0.00 (bulk restores of GLACIER
-	// are free). It was $0.025 per 1,000 (#1391).
+	// GlacierRestoreRequestBulk is recorded: $0.00 (AmazonS3 Requests-Tier5;
+	// bulk restores of GLACIER are free). It was $0.025 per 1,000 (#1391).
 	GlacierRestoreRequestBulk = 0.0
 
-	// GlacierRetrievalPerGBExpedited, GlacierRetrievalPerGBStandard and
-	// GlacierRetrievalPerGBBulk are unverified.
+	// GlacierRetrievalPerGBExpedited and GlacierRetrievalPerGBStandard are
+	// recorded (AmazonGlacier Expedited- and Standard-Retrieval-Bytes; the S3
+	// pricing page gives the GLACIER class the same).
 	GlacierRetrievalPerGBExpedited = 0.03
 	GlacierRetrievalPerGBStandard  = 0.01
-	GlacierRetrievalPerGBBulk      = 0.0025
+	// GlacierRetrievalPerGBBulk is recorded: $0.00 (AmazonGlacier
+	// Bulk-Retrieval-Bytes; AWS made bulk retrievals free). It was $0.0025
+	// (#1391).
+	GlacierRetrievalPerGBBulk = 0.0
 
 	// DeepArchiveRestoreRequestStandard is recorded: $0.0001 a request
 	// (Requests-GDA-Tier3). It was $0.025 per 1,000, 4x too low (#1391).
@@ -143,7 +155,10 @@ func RequestPrice(requestType string, storageClass config.StorageClass) float64 
 // the other non-PUT-tier requests) for a storage class. The infrequent-access
 // classes and Glacier Instant Retrieval charge more per read than STANDARD; one
 // $0.0004 rate for every class priced their reads 2.5x and 25x too low (#1276).
-// GLACIER and DEEP_ARCHIVE reads (after a restore) are at the STANDARD rate.
+// GLACIER and DEEP_ARCHIVE reads (after a restore) are at the STANDARD rate:
+// neither AmazonGlacier nor AmazonS3GlacierDeepArchive lists a GET tier
+// (AmazonGlacier's Requests-Tier2 is bulk retrieval), so a GET is AmazonS3's
+// Requests-Tier2, "GET and all other requests" (recorded 2026-12-03).
 func GetRequestPrice(storageClass config.StorageClass) float64 {
 	switch storageClass {
 	case config.StorageClassStandardIA, config.StorageClassOneZoneIA:
@@ -217,6 +232,9 @@ func PutRequestPrice(storageClass config.StorageClass) float64 {
 	case config.StorageClassIntelligentTiering:
 		return 0.005
 	case config.StorageClassGlacier:
+		// $0.03 per 1,000: the S3 pricing page's GLACIER PUT rate, and
+		// AmazonGlacier's upload rate (Requests-Tier1, recorded 2026-12-03).
+		// The AmazonS3 recording lists no GLACIER request product.
 		return 0.03
 	case config.StorageClassGlacierIR:
 		return 0.02

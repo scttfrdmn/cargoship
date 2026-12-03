@@ -91,6 +91,13 @@ jobs:
       - name: Check capability matrix evidence resolves
         run: bash scripts/ci/check-capabilities.sh
 
+      # Pricing fallback age guard (#1391): the built-in price table that
+      # prices uploads and budgets when the AWS Price List can't be read
+      # carries the date it was last checked against a recorded Price List
+      # (pricingfallback.VerifiedOn). Fail once that is more than 90 days old.
+      - name: Check the pricing fallback table isn't stale
+        run: bash scripts/ci/check-pricing-fallback-age.sh
+
   e2e-quickstart:
     name: Quick Start E2E (emulator)
     runs-on: ubuntu-latest

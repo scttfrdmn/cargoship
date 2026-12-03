@@ -25,25 +25,34 @@ type PricingManager struct {
 	cache      *PricingCache
 	mu         sync.RWMutex
 
-	// fallbackWarnOnce keeps the "pricing API unavailable, using fallback" notice to
-	// ONE warning per manager (#657). Falling back is a designed, non-fatal behavior —
-	// e.g. a write-only fleet agent has no pricing:GetProducts by design — so warning
-	// on every lookup made a healthy unattended backup look broken every cycle.
-	// Subsequent occurrences log at Debug.
-	fallbackWarnOnce sync.Once
+	// warn is told of each price taken from the fallback table: by default
+	// pricingfallback.Warn, which prints it on stderr once per run per class and
+	// reason (#1391). Once per run, not per lookup (#657): a write-only fleet
+	// agent has no pricing:GetProducts by design, and a warning on every
+	// lookup made a healthy unattended backup look broken every cycle.
+	warn func(pricingfallback.Fallback)
 }
 
-// logPricingFallback reports that the pricing API is unavailable and the static
-// fallback table is in use: loudly the first time, quietly thereafter.
-func (pm *PricingManager) logPricingFallback(msg string, err error) {
-	warned := false
-	pm.fallbackWarnOnce.Do(func() {
-		pm.logger.Warn(msg+"; using the static fallback table (further occurrences log at debug)", "error", err)
-		warned = true
-	})
-	if !warned {
-		pm.logger.Debug(msg+"; using the static fallback table", "error", err)
+// fallBack caches price as key's, from the fallback table for f's reason, and
+// says so.
+func (pm *PricingManager) fallBack(cacheKey string, price float64, f pricingfallback.Fallback) {
+	pm.logger.Debug("price from the fallback table", "class", f.Class, "component", f.Component, "reason", f.Reason, "error", f.Err)
+	pm.warn(f)
+	pm.cache.mu.Lock()
+	defer pm.cache.mu.Unlock()
+	pm.cache.data[cacheKey] = CachedPrice{
+		Price:     price,
+		Currency:  pm.config.Currency,
+		Timestamp: time.Now(),
+		Source:    "fallback",
+		fallback:  &f,
 	}
+}
+
+// apiOn reports whether pm reads live prices: the API is on and it has a
+// client.
+func (pm *PricingManager) apiOn() bool {
+	return pm.config.UseAWSPricingAPI && pm.pricingAPI != nil
 }
 
 // PricingCache holds cached pricing data
@@ -60,6 +69,9 @@ type CachedPrice struct {
 	Currency  string    `json:"currency"`
 	Timestamp time.Time `json:"timestamp"`
 	Source    string    `json:"source"` // "aws_api", "custom", "fallback"
+
+	// fallback is why a "fallback" price came from the table.
+	fallback *pricingfallback.Fallback
 }
 
 // CostEstimate represents a cost estimate for an operation
@@ -72,6 +84,33 @@ type CostEstimate struct {
 	EstimatedAt      time.Time         `json:"estimated_at"`
 	Discounts        DiscountBreakdown `json:"discounts"`
 	Breakdown        CostBreakdown     `json:"breakdown"`
+
+	// PriceSources says where each price the estimate used came from (#1312,
+	// #1391): component, then price, then aws_pricing_api, fallback_pricing or
+	// custom_pricing.
+	PriceSources pricingfallback.Sources `json:"price_sources,omitempty"`
+	// FallbackVerifiedOn is the fallback table's verified_on date when any
+	// price came from it.
+	FallbackVerifiedOn string `json:"fallback_table_verified_on,omitempty"`
+	// Fallbacks are the prices taken from the table, and why:
+	// cost_control.require_live_pricing refuses to enforce a budget on them.
+	Fallbacks []pricingfallback.Fallback `json:"-"`
+}
+
+// usedPrice records, on e, where the price cached under cacheKey came from:
+// key's component price.
+func (pm *PricingManager) usedPrice(e *CostEstimate, component pricingfallback.Component, key, cacheKey string) {
+	pm.cache.mu.RLock()
+	cached := pm.cache.data[cacheKey]
+	pm.cache.mu.RUnlock()
+	if e.PriceSources == nil {
+		e.PriceSources = pricingfallback.Sources{}
+	}
+	e.PriceSources.Set(component, key, pricingSourceLabel(cached.Source))
+	if cached.Source == "fallback" && cached.fallback != nil {
+		e.Fallbacks = append(e.Fallbacks, *cached.fallback)
+		e.FallbackVerifiedOn = pricingfallback.VerifiedOn
+	}
 }
 
 // DiscountBreakdown shows applied discounts
@@ -114,6 +153,7 @@ func NewPricingManager(cfg *config.PricingConfig, awsCfg aws.Config, logger *slo
 
 	pm := &PricingManager{
 		config: cfg,
+		warn:   pricingfallback.Warn,
 		logger: logger.With("component", "pricing-manager"),
 		cache: &PricingCache{
 			data:     make(map[string]CachedPrice),
@@ -184,14 +224,26 @@ func (pm *PricingManager) EstimateArchivalCost(ctx context.Context, sizeGB float
 	estimate.Breakdown.StorageBreakdown[string(storageClass)] = sizeGB * storagePrice
 	estimate.Breakdown.StorageBreakdown["minimum_size_penalty"] = (chargedSizeGB - sizeGB) * storagePrice
 
+	pm.usedPrice(estimate, pricingfallback.ComponentStorage, string(storageClass), storageCacheKey(storageClass, region))
+
 	monitoringCost := pricingfallback.MonitoringCost(storageClass, stored, avgObjectKB)
 	estimate.Breakdown.ServiceBreakdown["monitoring"] = monitoringCost
+	if monitoringCost > 0 {
+		// The fee is the table's: CargoShip doesn't read it from the Price List.
+		f := pricingfallback.Fallback{Class: storageClass, Component: pricingfallback.ComponentMonitoring,
+			Region: region, Reason: pricingfallback.ReasonNotRead}
+		pm.warn(f)
+		estimate.PriceSources.Set(pricingfallback.ComponentMonitoring, string(storageClass), pricingfallback.SourceTable)
+		estimate.Fallbacks = append(estimate.Fallbacks, f)
+		estimate.FallbackVerifiedOn = pricingfallback.VerifiedOn
+	}
 
 	// Calculate request cost (PUT requests for upload)
 	requestPrice, err := pm.getRequestPrice(ctx, "PUT", storageClass, region)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get request price: %w", err)
 	}
+	pm.usedPrice(estimate, pricingfallback.ComponentRequests, string(storageClass)+" PUT", requestCacheKey("PUT", storageClass, region))
 
 	estimate.RequestCost = (numRequests / 1000) * requestPrice // Pricing is per 1000 requests
 	estimate.Breakdown.RequestBreakdown["PUT"] = estimate.RequestCost
@@ -223,7 +275,7 @@ func (pm *PricingManager) EstimateArchivalCost(ctx context.Context, sizeGB float
 
 // getStoragePrice retrieves storage pricing for the specified storage class and region
 func (pm *PricingManager) getStoragePrice(ctx context.Context, storageClass config.StorageClass, region string) (float64, error) {
-	cacheKey := fmt.Sprintf("storage_%s_%s", storageClass, region)
+	cacheKey := storageCacheKey(storageClass, region)
 
 	// Check cache first
 	if price, ok := pm.getCachedPrice(cacheKey); ok {
@@ -242,29 +294,35 @@ func (pm *PricingManager) getStoragePrice(ctx context.Context, storageClass conf
 		}
 	}
 
-	// Use AWS Pricing API if enabled
-	if pm.config.UseAWSPricingAPI && pm.pricingAPI != nil {
+	f := pricingfallback.Fallback{Class: storageClass, Component: pricingfallback.ComponentStorage, Region: region, Reason: pricingfallback.ReasonNotLive}
+	if pm.apiOn() {
 		price, err = pm.getAWSStoragePrice(ctx, storageClass, region)
-		if err != nil {
-			pm.logPricingFallback("AWS storage pricing lookup failed", err)
-			price = pm.getFallbackStoragePrice(storageClass)
-			// Cache the fallback (as the request path already does) so a failing or
-			// unauthorized pricing API is not re-called on every single lookup (#657).
-			pm.setCachedPrice(cacheKey, price, "fallback")
-		} else {
+		if err == nil {
 			pm.setCachedPrice(cacheKey, price, "aws_api")
+			return price, nil
 		}
-	} else {
-		price = pm.getFallbackStoragePrice(storageClass)
-		pm.setCachedPrice(cacheKey, price, "fallback")
+		f.Reason, f.Err = pricelist.FallbackReason(err), err
 	}
-
+	// Cache the fallback so a failing or unauthorized pricing API is not
+	// re-called on every single lookup (#657).
+	price = pm.getFallbackStoragePrice(storageClass)
+	pm.fallBack(cacheKey, price, f)
 	return price, nil
+}
+
+// storageCacheKey is getStoragePrice's cache key.
+func storageCacheKey(storageClass config.StorageClass, region string) string {
+	return fmt.Sprintf("storage_%s_%s", storageClass, region)
+}
+
+// requestCacheKey is getRequestPrice's cache key.
+func requestCacheKey(requestType string, storageClass config.StorageClass, region string) string {
+	return fmt.Sprintf("request_%s_%s_%s", requestType, storageClass, region)
 }
 
 // getRequestPrice retrieves request pricing
 func (pm *PricingManager) getRequestPrice(ctx context.Context, requestType string, storageClass config.StorageClass, region string) (float64, error) {
-	cacheKey := fmt.Sprintf("request_%s_%s_%s", requestType, storageClass, region)
+	cacheKey := requestCacheKey(requestType, storageClass, region)
 
 	// Check cache first
 	if price, ok := pm.getCachedPrice(cacheKey); ok {
@@ -290,21 +348,22 @@ func (pm *PricingManager) getRequestPrice(ctx context.Context, requestType strin
 	}
 
 	// Use AWS Pricing API if enabled, falling back to the static table on error.
-	if pm.config.UseAWSPricingAPI && pm.pricingAPI != nil {
-		apiPrice, err := pm.getAWSRequestPrice(ctx, strings.ToUpper(requestType), storageClass, region)
-		if err != nil {
-			pm.logPricingFallback("AWS request pricing lookup failed", err)
-			price = pm.getFallbackRequestPrice(requestType, storageClass)
-			pm.setCachedPrice(cacheKey, price, "fallback")
-		} else {
-			price = apiPrice
-			pm.setCachedPrice(cacheKey, price, "aws_api")
-		}
-	} else {
-		price = pm.getFallbackRequestPrice(requestType, storageClass)
-		pm.setCachedPrice(cacheKey, price, "fallback")
+	if strings.ToUpper(requestType) == "DELETE" {
+		// Free in every class: the table's $0, with nothing to look up or warn of.
+		pm.setCachedPrice(cacheKey, 0, "fallback")
+		return 0, nil
 	}
-
+	f := pricingfallback.Fallback{Class: storageClass, Component: pricingfallback.ComponentRequests, Region: region, Reason: pricingfallback.ReasonNotLive}
+	if pm.apiOn() {
+		apiPrice, err := pm.getAWSRequestPrice(ctx, strings.ToUpper(requestType), storageClass, region)
+		if err == nil {
+			pm.setCachedPrice(cacheKey, apiPrice, "aws_api")
+			return apiPrice, nil
+		}
+		f.Reason, f.Err = pricelist.FallbackReason(err), err
+	}
+	price = pm.getFallbackRequestPrice(requestType, storageClass)
+	pm.fallBack(cacheKey, price, f)
 	return price, nil
 }
 
@@ -337,15 +396,18 @@ func (pm *PricingManager) getDataTransferPrice(ctx context.Context, transferType
 	// API is on (#1391), else from the table.
 	switch transferType {
 	case "download":
-		if pm.config.UseAWSPricingAPI && pm.pricingAPI != nil {
+		f := pricingfallback.Fallback{Component: pricingfallback.ComponentEgress, Region: region, Reason: pricingfallback.ReasonNotLive}
+		if pm.apiOn() {
 			live, err := pm.getAWSEgressPrice(ctx, region)
 			if err == nil {
 				pm.setCachedPrice(cacheKey, live, "aws_api")
 				return live, nil
 			}
-			pm.logPricingFallback("AWS data transfer pricing lookup failed", err)
+			f.Reason, f.Err = pricelist.FallbackReason(err), err
 		}
 		price = pricingfallback.InternetEgressUSDPerGB
+		pm.fallBack(cacheKey, price, f)
+		return price, nil
 	default:
 		price = 0 // Uploads are free
 	}
@@ -455,7 +517,7 @@ func (pm *PricingManager) calculateEnterpriseDiscount(cost float64, service stri
 func (pm *PricingManager) getAWSStoragePrice(ctx context.Context, storageClass config.StorageClass, region string) (float64, error) {
 	q, ok := pricelist.StorageQuery(storageClass)
 	if !ok {
-		return 0, fmt.Errorf("no Price List storage product for storage class %q", storageClass)
+		return 0, fmt.Errorf("%w: no Price List storage product for storage class %q", pricelist.ErrNotListed, storageClass)
 	}
 	return pm.queryAWSPrice(ctx, region, q)
 }
@@ -470,7 +532,7 @@ func (pm *PricingManager) getAWSStoragePrice(ctx context.Context, storageClass c
 func (pm *PricingManager) getAWSRequestPrice(ctx context.Context, requestType string, storageClass config.StorageClass, region string) (float64, error) {
 	q, ok := pricelist.RequestQuery(requestType, storageClass)
 	if !ok {
-		return 0, fmt.Errorf("no Price List request product for %s requests on %s", requestType, storageClass)
+		return 0, fmt.Errorf("%w: no Price List request product for %s requests on %s", pricelist.ErrNotListed, requestType, storageClass)
 	}
 	// The API returns a per-request price; the rest of the code works in
 	// price-per-1,000-requests, so scale up.
@@ -537,12 +599,12 @@ func (pm *PricingManager) setCachedPrice(key string, price float64, source strin
 // arguments got its price: "aws_api", "fallback" or "custom" ("" if none was
 // looked up). The key is getStoragePrice's cache key.
 func (pm *PricingManager) storagePriceSource(storageClass config.StorageClass, region string) string {
-	return pm.cachedSource(fmt.Sprintf("storage_%s_%s", storageClass, region))
+	return pm.cachedSource(storageCacheKey(storageClass, region))
 }
 
 // requestPriceSource is storagePriceSource for getRequestPrice.
 func (pm *PricingManager) requestPriceSource(requestType string, storageClass config.StorageClass, region string) string {
-	return pm.cachedSource(fmt.Sprintf("request_%s_%s_%s", requestType, storageClass, region))
+	return pm.cachedSource(requestCacheKey(requestType, storageClass, region))
 }
 
 // cachedSource returns the Source of the price cached under key, expired or not.

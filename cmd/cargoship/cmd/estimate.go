@@ -60,8 +60,11 @@ GLACIER_IR, GLACIER or DEEP_ARCHIVE, in any case, with "-" for "_"
 Prices come from the AWS Price List API (pricing:GetProducts) by default, as
 the budget gate's do. --offline-pricing uses the built-in price table instead,
 for a run without AWS credentials or network. A price the API doesn't give
-(GLACIER's requests, DEEP_ARCHIVE's GETs) is priced from the table either way.
---real-time-pricing is deprecated: it is the default.
+(GLACIER's and DEEP_ARCHIVE's GETs, restores, the INTELLIGENT_TIERING
+monitoring fee) is priced from the table either way. Each price from the table
+is named on stderr, once per storage class, with the reason and the date the
+table was last checked; --format json gives each price's source in
+price_sources. --real-time-pricing is deprecated: it is the default.
 
 --show-comparison compares a naive upload (one object per file) with CargoShip,
 stored the way upload would store the tree with its defaults. upload stores a
@@ -143,10 +146,13 @@ func runEstimate(cmd *cobra.Command, args []string) error {
 	region := resolveRegion(context.Background(), estimateRegion)
 	var calculator *costs.Calculator
 	if offline {
-		calculator = costs.NewCalculator(region)
+		calculator = costs.NewOfflineCalculator(region)
 	} else {
 		calculator = createCalculatorWithRealTimePricing(context.Background(), cmd.ErrOrStderr(), region)
 	}
+	// #1391: each price taken from the built-in table says so on stderr, with
+	// the class, the reason and the table's age, once per class and reason.
+	calculator.WarnFallbacks(pricingfallback.NewNotifier(cmd.ErrOrStderr(), time.Now).Warn)
 
 	// Calculate costs
 	ctx := context.Background()
@@ -261,16 +267,48 @@ var newEstimatePricingClient = func(ctx context.Context) (pricingpkg.PricingClie
 }
 
 // createCalculatorWithRealTimePricing creates a calculator priced from the AWS
-// Price List API. When no client can be made (the AWS config doesn't load), it
-// says so on warn and prices from the built-in table.
-func createCalculatorWithRealTimePricing(ctx context.Context, warn io.Writer, region string) *costs.Calculator {
+// Price List API. When no client can be made (the AWS config doesn't load),
+// every lookup fails with that error, so each price is the built-in table's and
+// its warning says why (#1391).
+func createCalculatorWithRealTimePricing(ctx context.Context, _ io.Writer, region string) *costs.Calculator {
 	client, err := newEstimatePricingClient(ctx)
 	if err != nil {
-		_, _ = fmt.Fprintf(warn, "Warning: live pricing is unavailable (%v); pricing from the built-in table. "+
-			"Pass --offline-pricing to skip it.\n", err)
-		return costs.NewCalculator(region)
+		client = unavailablePricing{err: fmt.Errorf("load the AWS config: %w", err)}
 	}
 	return costs.NewCalculatorWithPricing(region, pricingpkg.NewService(client))
+}
+
+// unavailablePricing is a Price List client that can't be made: every call
+// fails with err.
+type unavailablePricing struct{ err error }
+
+// GetProducts returns u.err.
+func (u unavailablePricing) GetProducts(context.Context, *pricing.GetProductsInput, ...func(*pricing.Options)) (*pricing.GetProductsOutput, error) {
+	return nil, u.err
+}
+
+// priceSourceSummary says where an estimate's prices came from, for its text
+// output (#1391): live, the built-in table and its age, or both.
+func priceSourceSummary(sources pricingfallback.Sources) string {
+	live, table := 0, 0
+	for _, keys := range sources {
+		for _, src := range keys {
+			if src == pricingfallback.SourceTable {
+				table++
+			} else {
+				live++
+			}
+		}
+	}
+	age := fmt.Sprintf("CargoShip's built-in table (verified %s, %d days old)", pricingfallback.VerifiedOn, pricingfallback.AgeDays(time.Now()))
+	switch {
+	case table == 0:
+		return "live, from the AWS Price List"
+	case live == 0:
+		return age
+	default:
+		return fmt.Sprintf("live, from the AWS Price List, and %d from %s", table, age)
+	}
 }
 
 // generateParallelOptimization creates parallel upload recommendations
@@ -515,6 +553,7 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 	fmt.Printf("   Storage Class: %s\n", estimate.StorageClass)
 	fmt.Printf("   Archives: %d\n", estimate.ArchiveCount)
 	fmt.Printf("   Calculated: %s\n", estimate.CalculatedAt.Format("2006-01-02 15:04:05 MST"))
+	fmt.Printf("   Prices: %s\n", priceSourceSummary(estimate.PriceSources))
 
 	// Issue #169: Show cost comparison if available
 	if comparison != nil {

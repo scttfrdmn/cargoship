@@ -48,6 +48,7 @@ Only these keys change what a command does; a command-line flag wins over each:
 | `storage.sse_encryption` | Only checked with `require_encryption`: `false` contradicts it, so the command refuses. |
 | `magika.*` | [Magika file-type detection](/guides/features/magika) (see [`magika`](#magika)). |
 | `cost_control.budget_store_location` | The budget store that `upload`, `create upload`, `migrate`, `sync`, `resume` and `ghostship run` enforce budgets from, and that `budget` (without `--store`), `alerts`, the `cost` reports, `dashboard` and `fleet monitor` use. `CARGOSHIP_BUDGET_STORE` overrides it. An absolute path, `~/path`, or `s3://bucket/prefix`; anything else is a usage error. See [where budgets are stored](/guides/cost/budgets#where-budgets-are-stored). |
+| `cost_control.require_live_pricing` | `true` or `false` (default `false`). When `true` and a cost budget applies, the budget gate of those same commands refuses an upload whose cost estimate takes a price from CargoShip's built-in table, or fails, instead of enforcing the budget on it. Any other value stops every command with exit `2`. See [where the cost estimate's prices come from](/guides/cost/budgets#where-the-cost-estimate-s-prices-come-from). |
 
 Every other key below is accepted and validated but has **no effect**. Each run
 names a file's unread keys on stderr, and `cargoship config --validate` lists them

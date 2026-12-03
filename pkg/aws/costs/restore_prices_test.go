@@ -13,8 +13,9 @@ import (
 // AmazonS3GlacierDeepArchive's standard restore requests are $0.0001 each
 // ($0.10 per 1,000; they were priced at $0.025) and its bulk ones $0.000025
 // ($0.025 per 1,000; were $0.0025). AmazonS3's GLACIER bulk restore requests
-// are free (were $0.025 per 1,000), and its expedited ones $0.01 each. Per GB,
-// DEEP_ARCHIVE retrieval is $0.02 standard and $0.0025 bulk.
+// are free (were $0.025 per 1,000), and its expedited ones $0.01 each. GLACIER
+// bulk retrieval is free (AmazonGlacier Bulk-Retrieval-Bytes; was $0.0025 per
+// GB). Per GB, DEEP_ARCHIVE retrieval is $0.02 standard and $0.0025 bulk.
 func TestCalculateRestoreCost_RecordedPrices(t *testing.T) {
 	tests := []struct {
 		class        config.StorageClass
@@ -24,7 +25,11 @@ func TestCalculateRestoreCost_RecordedPrices(t *testing.T) {
 	}{
 		{config.StorageClassDeepArchive, "Standard", 0.10, 2.0},
 		{config.StorageClassDeepArchive, "Bulk", 0.025, 0.25},
-		{config.StorageClassGlacier, "Bulk", 0, 0.25},
+		{config.StorageClassGlacier, "Bulk", 0, 0},
+		// $0.05 per 1,000: the S3 pricing page's standard retrieval rate for
+		// S3 Glacier Flexible Retrieval (RestoreObject in AmazonS3's offer file);
+		// AmazonGlacier's $0.03 is the vault API's.
+		{config.StorageClassGlacier, "Standard", 0.05, 1.0},
 		{config.StorageClassGlacier, "Expedited", 10.0, 3.0},
 	}
 	c := NewCalculator("us-east-1")

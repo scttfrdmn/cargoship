@@ -22,6 +22,7 @@ var recordedPriceLists = []string{
 	"pricelist-s3-api-request-us-east-1.recorded.json",
 	"pricelist-s3-deeparchive-us-east-1.recorded.json",
 	"pricelist-datatransfer-out-us-east-1.recorded.json",
+	"pricelist-glacier-us-east-1.recorded.json",
 }
 
 // newRecordedPricingClient serves the recorded price lists, applying each
@@ -86,8 +87,9 @@ func TestRecordedStorage_DeepArchiveGateEstimate(t *testing.T) {
 // TestRecordedRequests_BudgetGatePrices is the gate's request pricing against
 // the recorded API Request family and AmazonS3GlacierDeepArchive, per 1,000.
 // DEEP_ARCHIVE's PUT is live: "PUT to Glacier Deep Archive" (operation
-// PutObject), $0.05, not the group's $0.005 multipart-part rate. GLACIER has no
-// request product in either, nor DEEP_ARCHIVE a GET tier: the table's.
+// PutObject), $0.05, not the group's $0.005 multipart-part rate. GLACIER's PUT
+// is the Glacier service's Requests-Tier1, $0.03. Neither has a GET tier of its
+// own: the table's.
 func TestRecordedRequests_BudgetGatePrices(t *testing.T) {
 	tests := []struct {
 		verb   string
@@ -101,7 +103,8 @@ func TestRecordedRequests_BudgetGatePrices(t *testing.T) {
 		{"PUT", config.StorageClassOneZoneIA, 0.01, "aws_api"},
 		{"PUT", config.StorageClassGlacierIR, 0.02, "aws_api"},
 		{"PUT", config.StorageClassDeepArchive, 0.05, "aws_api"},
-		{"PUT", config.StorageClassGlacier, 0.03, "fallback"},
+		{"PUT", config.StorageClassGlacier, 0.03, "aws_api"},
+		{"GET", config.StorageClassGlacier, 0.0004, "fallback"},
 		{"GET", config.StorageClassStandard, 0.0004, "aws_api"},
 		{"GET", config.StorageClassStandardIA, 0.001, "aws_api"},
 		{"GET", config.StorageClassGlacierIR, 0.01, "aws_api"},

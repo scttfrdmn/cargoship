@@ -232,7 +232,7 @@ func TestEstimateRetrievalCost(t *testing.T) {
 	}{
 		{1.0, string(s3types.StorageClassGlacier), RestoreTierExpedited, 0.030},
 		{1.0, string(s3types.StorageClassGlacier), RestoreTierStandard, 0.010},
-		{1.0, string(s3types.StorageClassGlacier), RestoreTierBulk, 0.0025},
+		{1.0, string(s3types.StorageClassGlacier), RestoreTierBulk, 0.0}, // free: AmazonGlacier Bulk-Retrieval-Bytes (#1391)
 		{1.0, string(s3types.StorageClassDeepArchive), RestoreTierBulk, 0.0025},
 		{1.0, "STANDARD", RestoreTierStandard, 0.0}, // no retrieval fee
 	}

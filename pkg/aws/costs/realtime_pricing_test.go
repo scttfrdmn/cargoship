@@ -21,6 +21,11 @@ import (
 // us-east-1 that pkg/aws/pricing's tests also read.
 var requestFixture = filepath.Join("..", "pricing", "testdata", "pricelist-s3-api-request-us-east-1.json")
 
+// storageFixture is the hand-written Storage family the request fixture goes
+// with: a region whose Storage family is empty is one the Price List doesn't
+// list (#1391).
+var storageFixture = filepath.Join("..", "pricing", "testdata", "pricelist-s3-storage-us-east-1.json")
+
 // fixturePricingClient serves Price List products from a fixture, applying each
 // TERM_MATCH filter the way GetProducts does: productFamily matches the
 // product's family, any other field matches the product attribute of that name.
@@ -28,17 +33,21 @@ type fixturePricingClient struct {
 	products []map[string]any
 }
 
-func newFixturePricingClient(t *testing.T, path string) *fixturePricingClient {
+func newFixturePricingClient(t *testing.T, paths ...string) *fixturePricingClient {
 	t.Helper()
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read fixture: %v", err)
+	f := &fixturePricingClient{}
+	for _, path := range paths {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read fixture: %v", err)
+		}
+		var products []map[string]any
+		if err := json.Unmarshal(raw, &products); err != nil {
+			t.Fatalf("parse fixture: %v", err)
+		}
+		f.products = append(f.products, products...)
 	}
-	var products []map[string]any
-	if err := json.Unmarshal(raw, &products); err != nil {
-		t.Fatalf("parse fixture: %v", err)
-	}
-	return &fixturePricingClient{products: products}
+	return f
 }
 
 func (f *fixturePricingClient) GetProducts(_ context.Context, in *awspricing.GetProductsInput, _ ...func(*awspricing.Options)) (*awspricing.GetProductsOutput, error) {
@@ -79,7 +88,7 @@ func (f *fixturePricingClient) GetProducts(_ context.Context, in *awspricing.Get
 // class it doesn't must fall back to the table.
 func TestRealTimePricing_RequestCostMatchesTheTable(t *testing.T) {
 	ctx := context.Background()
-	svc := pricing.NewService(newFixturePricingClient(t, requestFixture))
+	svc := pricing.NewService(newFixturePricingClient(t, requestFixture, storageFixture))
 	calc := NewCalculatorWithPricing("us-east-1", svc)
 
 	// The live path must actually be in use: the fixture prices five classes,

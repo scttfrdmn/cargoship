@@ -67,6 +67,43 @@ cargoship budget set proj --volume 500           # volume only, cost unlimited
 cargoship budget set proj --cost 1000 --volume 500  # both enforced
 ```
 
+### Where the cost estimate's prices come from
+
+The budget gate prices each upload from the AWS Price List API, live, when the
+credentials allow `pricing:GetProducts`. Otherwise it uses CargoShip's built-in
+price table, and says so on stderr, once per run for each storage class:
+
+```
+⚠️  pricing: DEEP_ARCHIVE storage priced from CargoShip's built-in table (verified 2026-12-03, 4 days old): the AWS Price List API refused the request (pricing:GetProducts isn't allowed)
+```
+
+The warning gives the reason: live pricing refused, unreachable (no credentials,
+no network), a region the Price List has no S3 prices for, or a price it doesn't
+list. The table's `verified` date is the day its prices were last checked
+against the Price List. If the cost estimate itself fails, the gate lets the
+upload through: the volume quota is the exact control.
+
+To have the gate refuse instead, set `cost_control.require_live_pricing` in the
+[config file](/guides/config/files):
+
+```yaml
+cost_control:
+  require_live_pricing: true
+```
+
+With it set, and a cost budget to enforce (the project's, the global ceiling, a
+budget period or `max_monthly_budget`), an upload whose estimate takes any price
+from the built-in table, or whose estimate fails, is refused with exit `1`:
+
+```
+Error: cost_control.require_live_pricing is set, and the budget check would take these prices from CargoShip's built-in table (verified 2026-12-03) rather than the AWS Price List: STANDARD storage: the AWS Price List API refused the request (pricing:GetProducts isn't allowed) (…); STANDARD requests: …; allow pricing:GetProducts for these credentials, or pass --ignore-budget to skip the budget check
+```
+
+A project with only a volume quota isn't affected. Neither is the
+INTELLIGENT_TIERING monitoring fee, which no Price List CargoShip reads gives, so
+it always comes from the table. A value other than `true` or `false` stops every
+command with exit `2`, like a config file that can't be parsed.
+
 ### Projects vs. global budgets
 
 A **project** is a logical grouping of uploads — a grant, a cost center, an

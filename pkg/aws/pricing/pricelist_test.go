@@ -132,17 +132,17 @@ func allRecordedProducts(t *testing.T) []Product {
 }
 
 // TestRequestQuery_EachTierItsOwnProduct: each class and tier with a live
-// request price matches exactly one recorded product (or, for DEEP_ARCHIVE's
-// PUT, one of the 15 Requests-GDA-Tier1 products: operation PutObject), at
-// the fallback table's price, which the recordings confirm. GLACIER has no
-// request product in either list, and DEEP_ARCHIVE no GET tier: both are the
-// table's.
+// request price matches exactly one recorded product (for DEEP_ARCHIVE's PUT,
+// one of the 15 Requests-GDA-Tier1 products: operation PutObject; for
+// GLACIER's, AmazonGlacier's Requests-Tier1, not STANDARD's of the same
+// usagetype), at the fallback table's price, which the recordings confirm.
+// GLACIER and DEEP_ARCHIVE have no GET tier of their own: the table's.
 func TestRequestQuery_EachTierItsOwnProduct(t *testing.T) {
 	all := allRecordedProducts(t)
 	for _, class := range pricingfallback.Classes() {
 		for _, verb := range []string{"PUT", "GET"} {
 			q, ok := RequestQuery(verb, class)
-			noLive := class == config.StorageClassGlacier || (class == config.StorageClassDeepArchive && verb == "GET")
+			noLive := verb == "GET" && (class == config.StorageClassGlacier || class == config.StorageClassDeepArchive)
 			if ok == noLive {
 				t.Errorf("RequestQuery(%s, %s) ok = %v", verb, class, ok)
 				continue
@@ -207,27 +207,33 @@ func TestInternetEgressQuery_TheRecordedProduct(t *testing.T) {
 
 // TestRecordedRestorePrices_AgreeWithTheTable: the restore prices the
 // recordings hold are the table's. DEEP_ARCHIVE's standard and bulk restore
-// requests were 4x and 10x too low, and GLACIER's bulk restore requests are
-// free.
+// requests were 4x and 10x too low; GLACIER's bulk restore requests and bulk
+// retrieval are free. GLACIER's restore requests are AmazonS3's own
+// (Requests-Tier5, Tier6); AmazonGlacier's request tiers are the vault API's
+// and aren't compared. Its per-GB retrieval rates are, as the S3 pricing page
+// gives the GLACIER class the same.
 func TestRecordedRestorePrices_AgreeWithTheTable(t *testing.T) {
-	want := map[string]float64{ // usagetype -> the table's price, per 1,000 requests or per GB
-		"Requests-GDA-Tier3":       pricingfallback.DeepArchiveRestoreRequestStandard,
-		"Requests-GDA-Tier5":       pricingfallback.DeepArchiveRestoreRequestBulk,
-		"Standard-Retrieval-Bytes": pricingfallback.DeepArchiveRetrievalPerGBStandard,
-		"Bulk-Retrieval-Bytes":     pricingfallback.DeepArchiveRetrievalPerGBBulk,
-		"Requests-Tier5":           pricingfallback.GlacierRestoreRequestBulk,
-		"Requests-Tier6":           pricingfallback.GlacierRestoreRequestExpedited,
+	want := map[string]float64{ // service/usagetype -> the table's price, per 1,000 requests or per GB
+		"AmazonS3GlacierDeepArchive/Requests-GDA-Tier3":       pricingfallback.DeepArchiveRestoreRequestStandard,
+		"AmazonS3GlacierDeepArchive/Requests-GDA-Tier5":       pricingfallback.DeepArchiveRestoreRequestBulk,
+		"AmazonS3GlacierDeepArchive/Standard-Retrieval-Bytes": pricingfallback.DeepArchiveRetrievalPerGBStandard,
+		"AmazonS3GlacierDeepArchive/Bulk-Retrieval-Bytes":     pricingfallback.DeepArchiveRetrievalPerGBBulk,
+		"AmazonS3/Requests-Tier5":                             pricingfallback.GlacierRestoreRequestBulk,
+		"AmazonS3/Requests-Tier6":                             pricingfallback.GlacierRestoreRequestExpedited,
+		"AmazonGlacier/Standard-Retrieval-Bytes":              pricingfallback.GlacierRetrievalPerGBStandard,
+		"AmazonGlacier/Expedited-Retrieval-Bytes":             pricingfallback.GlacierRetrievalPerGBExpedited,
+		"AmazonGlacier/Bulk-Retrieval-Bytes":                  pricingfallback.GlacierRetrievalPerGBBulk,
 	}
 	seen := map[string]bool{}
 	for _, p := range allRecordedProducts(t) {
-		ut := p.Attributes["usagetype"]
+		ut := p.Service() + "/" + p.Attributes["usagetype"]
 		w, ok := want[ut]
 		if !ok {
 			continue
 		}
 		seen[ut] = true
 		got, _ := p.FirstTierUSD()
-		if strings.HasPrefix(ut, "Requests-") {
+		if strings.Contains(ut, "/Requests-") {
 			got *= 1000 // the table's request prices are per 1,000
 		}
 		if math.Abs(got-w) > 1e-12 {
@@ -238,6 +244,31 @@ func TestRecordedRestorePrices_AgreeWithTheTable(t *testing.T) {
 		if !seen[ut] {
 			t.Errorf("no recorded %s product", ut)
 		}
+	}
+}
+
+// TestGlacierStandardRestoreIsNotTheVaultRate: GLACIER's standard restore
+// request is the S3 pricing page's S3 Glacier Flexible Retrieval standard
+// retrieval rate, $0.05 per 1,000: operation RestoreObject in AmazonS3's offer
+// file, which the AmazonS3 API Request recording doesn't hold. AmazonGlacier's
+// Requests-Tier1, "UPLOAD and RETRIEVAL Requests", is $0.03 per 1,000, the
+// Glacier vault API's rate, and must not be taken for it; nor must a lifecycle
+// transition into GLACIER (S3-GlacierTransition, also $0.03).
+func TestGlacierStandardRestoreIsNotTheVaultRate(t *testing.T) {
+	if got := pricingfallback.GlacierRestoreRequestStandard; got != 0.05 {
+		t.Errorf("GLACIER standard restore requests = $%v per 1,000, want the S3 page's RestoreObject rate, $0.05", got)
+	}
+	var vault float64
+	for _, p := range allRecordedProducts(t) {
+		if p.Service() == ServiceGlacier && p.Attributes["usagetype"] == "Requests-Tier1" {
+			vault, _ = p.FirstTierUSD()
+		}
+	}
+	if math.Abs(vault*1000-0.03) > 1e-12 {
+		t.Fatalf("AmazonGlacier Requests-Tier1 = $%v per 1,000, want the recorded $0.03", vault*1000)
+	}
+	if pricingfallback.RetrievalPricePerGB(config.StorageClassGlacier, "Bulk") != 0 {
+		t.Error("GLACIER bulk retrieval is free")
 	}
 }
 

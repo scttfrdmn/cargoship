@@ -610,6 +610,8 @@ func loadCostManagerAt(ctx context.Context, store string) (*cost.Manager, error)
 
 	// Load CargoShip config (use default for now)
 	cargoConfig := cargoconfig.DefaultAWSConfig()
+	// #1391: the config file's cost_control.require_live_pricing.
+	cargoConfig.CostControl.RequireLivePricing = userSettings().RequireLivePricing
 
 	// Create cost manager
 	manager, err := cost.NewManagerWithStoreSpec(ctx, &cargoConfig.CostControl, awsCfg, nil, spec)
