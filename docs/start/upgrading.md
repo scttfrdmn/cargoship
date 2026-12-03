@@ -52,6 +52,12 @@ aws s3 cp s3://BUCKET/PREFIX/uploads/ID/ s3://BUCKET/PREFIX/uploads/ID/ --recurs
   --storage-class DEEP_ARCHIVE --metadata-directive COPY
 ```
 
+## Next release (unreleased)
+
+| Change | What to do |
+|--------|------------|
+| **`ghostship run` and `fleet monitor` re-read the budget store** (#1441). Both built their budget view once, at startup. An agent never enforced a budget set or lowered after it started, and counted only its own spend plus what the store held when it started, so N agents sharing a ceiling could spend up to N times it; `fleet monitor` never saw the spend the agents recorded, so its budget alerts never fired. Now every budget check before an upload or sync cycle, and every `fleet monitor` pass, reads the store first. A store that can't be read then refuses the cycle, as one that can't be loaded at startup does, and fails the monitor pass. Two cycles that check at the same moment can still both pass: the check isn't a reservation. | Nothing. Restarting agents to pick up a new budget is no longer needed. |
+
 ## v0.50.0
 
 | Change | What to do |
