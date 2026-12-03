@@ -28,8 +28,10 @@ import (
 //   - pricelist-s3-deeparchive-us-east-1: AmazonS3GlacierDeepArchive (22).
 //   - pricelist-datatransfer-out-us-east-1: AWSDataTransfer, transferType AWS
 //     Outbound (1).
-//   - pricelist-glacier-us-east-1: AmazonGlacier, the Glacier service, whose
-//     request and retrieval rates the S3 GLACIER class shares (16).
+//   - pricelist-glacier-us-east-1: AmazonGlacier, the Glacier vault service
+//     (16). Its upload rate and per-GB retrieval rates are the S3 GLACIER
+//     class's too (the S3 pricing page agrees); its retrieval request tiers
+//     are the vault API's, not the class's RestoreObject.
 
 // recordedFiles are every recorded price list.
 var recordedFiles = []string{

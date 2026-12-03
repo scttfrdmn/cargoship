@@ -109,9 +109,10 @@ Price List services:
   tier. That overstates a month with more than 10 TB out: 100 TB costs about
   $7,990 by the tiers, $9,216 at $0.09. The 100 GB a month AWS doesn't charge for
   isn't subtracted either.
-- **Amazon Glacier** (`AmazonGlacier`): GLACIER PUTs. The S3 GLACIER class
-  shares the Glacier service's request and retrieval rates; its storage price
-  is Amazon S3's.
+- **Amazon Glacier** (`AmazonGlacier`): GLACIER PUTs, from the Glacier
+  service's upload rate, which is the S3 GLACIER class's PUT rate too. GLACIER
+  storage is priced from Amazon S3's listing, and its restore requests from
+  the built-in table.
 
 Every price that comes from the built-in table instead says so on stderr, once
 per run for each storage class, with the reason and the table's age:

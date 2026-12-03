@@ -100,10 +100,12 @@ const (
 	// ServiceDataTransfer is AWS Data Transfer: S3's internet egress. AmazonS3's
 	// own Data Transfer family lists that egress at $0.00.
 	ServiceDataTransfer = "AWSDataTransfer"
-	// ServiceGlacier is Amazon Glacier, the Glacier (vault) service. The S3
-	// GLACIER class shares its request and retrieval rates; AmazonS3 lists no
-	// GLACIER request product. GLACIER's storage price stays AmazonS3's
-	// "Amazon Glacier" product, the same $0.0036.
+	// ServiceGlacier is Amazon Glacier, the Glacier vault service. Its upload
+	// rate is the S3 pricing page's GLACIER PUT rate, and the recorded AmazonS3
+	// API Request family lists no GLACIER request product, so GLACIER's PUT is
+	// read from it. Its other request tiers are the vault API's (vault
+	// retrievals), not the S3 class's RestoreObject. GLACIER's storage price
+	// stays AmazonS3's "Amazon Glacier" product, the same $0.0036.
 	ServiceGlacier = "AmazonGlacier"
 )
 
@@ -252,10 +254,13 @@ func isStagingProduct(attrs map[string]string) bool {
 //   - INTELLIGENT_TIERING has no request group of its own; AWS prices its
 //     requests at STANDARD's.
 //   - GLACIER's PUT is AmazonGlacier's Glacier-Tier1, "UPLOAD and RETRIEVAL
-//     Requests" ($0.03 per 1,000): the S3 GLACIER class shares the Glacier
-//     service's request rates, and AmazonS3 lists none for it. Its
-//     usagetype, Requests-Tier1, is STANDARD's too, so the service code tells
-//     them apart.
+//     Requests" ($0.03 per 1,000): the vault upload rate, which is the S3
+//     pricing page's GLACIER PUT rate, where the AmazonS3 recording lists
+//     none. Should the two ever differ, this follows the vault's. The same
+//     group's retrieval part is the vault API's, not the S3 class's
+//     RestoreObject ($0.05 per 1,000, from the table). Its usagetype,
+//     Requests-Tier1, is STANDARD's too, so the service code tells them
+//     apart.
 //   - DEEP_ARCHIVE's PUT is S3-API-GDA-Tier1 under AmazonS3GlacierDeepArchive,
 //     operation PutObject ($0.05 per 1,000). The group also prices multipart
 //     parts and initiation at $0.005 per 1,000, so the operation picks the PUT.
