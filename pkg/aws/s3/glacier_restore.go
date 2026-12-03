@@ -13,6 +13,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
+
+	"github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
 // RestoreTier controls Glacier retrieval speed and cost.
@@ -85,22 +88,6 @@ const DefaultRestoreDays int32 = 7
 
 // DefaultGlacierPollInterval is how often WaitForRestore checks object status.
 const DefaultGlacierPollInterval = 30 * time.Second
-
-// retrievalCostPerGB contains approximate retrieval fees in USD/GB by tier.
-// Sources: AWS pricing as of 2026 (us-east-1 reference prices).
-var retrievalCostPerGB = map[string]map[RestoreTier]float64{
-	"GLACIER": {
-		RestoreTierExpedited: 0.030,
-		RestoreTierStandard:  0.010,
-		RestoreTierBulk:      0.0025,
-	},
-	"DEEP_ARCHIVE": {
-		// Expedited is not supported for DEEP_ARCHIVE; fall back to Standard.
-		RestoreTierExpedited: 0.020,
-		RestoreTierStandard:  0.020,
-		RestoreTierBulk:      0.0025,
-	},
-}
 
 // estimatedRestoreDuration returns the approximate wait time for a restore by
 // storage class and tier.
@@ -242,10 +229,9 @@ func (gr *GlacierRestorer) Check(ctx context.Context, bucket string, keys []stri
 			report.InProgress = append(report.InProgress, key)
 
 		case GlacierObjectFrozen:
-			costPerGB := retrievalCostPerGB[info.StorageClass][tier]
-			if costPerGB == 0 {
-				costPerGB = retrievalCostPerGB[info.StorageClass][RestoreTierStandard]
-			}
+			// The per-GB retrieval fee, from the canonical table (#237, #1391).
+			// DEEP_ARCHIVE has no Expedited tier, so it is priced as Standard.
+			costPerGB := pricingfallback.RetrievalPricePerGB(config.StorageClass(info.StorageClass), string(tier))
 			sizeGB := float64(info.SizeBytes) / (1024 * 1024 * 1024)
 			report.EstimatedCostUSD += sizeGB * costPerGB
 			report.Frozen = append(report.Frozen, key)
@@ -475,15 +461,7 @@ func parseRestoreExpiry(header string) *time.Time {
 // EstimateRetrievalCost returns the approximate retrieval cost in USD for
 // sizeGB bytes at the given storage class and tier.
 func EstimateRetrievalCost(sizeGB float64, storageClass string, tier RestoreTier) float64 {
-	tiers, ok := retrievalCostPerGB[storageClass]
-	if !ok {
-		return 0
-	}
-	rate, ok := tiers[tier]
-	if !ok {
-		rate = tiers[RestoreTierStandard]
-	}
-	return sizeGB * rate
+	return sizeGB * pricingfallback.RetrievalPricePerGB(config.StorageClass(storageClass), string(tier))
 }
 
 // FormatAccessibilityReport returns a human-readable summary of an

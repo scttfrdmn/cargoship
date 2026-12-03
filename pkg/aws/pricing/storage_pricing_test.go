@@ -24,11 +24,11 @@ import (
 // recording. Several classes share a broad `storageClass` value ("Infrequent
 // Access", "Intelligent-Tiering", "Archive") and only `volumeType` tells them
 // apart; STANDARD and Intelligent-Tiering Frequent Access carry three price
-// tiers each, listed highest first. Its "Glacier Deep Archive" product
-// (usagetype TimedStorage-GDA-ByteHrs) is not in the real response, whose only
-// Deep Archive storage product is the staging charge; DEEP_ARCHIVE has no live
-// price, so even this one isn't used. The parser is pinned against a real
-// response in recorded_pricelist_test.go (#1277, #1391).
+// tiers each, listed highest first. Its AmazonS3 "Glacier Deep Archive"
+// product (usagetype TimedStorage-GDA-ByteHrs) is not in the real response:
+// that product is AmazonS3GlacierDeepArchive's, and AmazonS3's Storage family
+// has only the staging charge. So this one prices nothing. The parser is
+// pinned against real responses in recorded_pricelist_test.go (#1277, #1391).
 
 // storageFixtureProducts returns the fixture's products, each as the JSON
 // string GetProducts returns.
@@ -50,8 +50,8 @@ func storageFixtureProducts(t *testing.T) []string {
 }
 
 // wantFixtureStorage is what the fixture prices: each class at its own
-// volumeType's first tier. DEEP_ARCHIVE is absent: it has no live price
-// (#1391), so it is priced from the fallback table. Express One Zone and the
+// volumeType's first tier. DEEP_ARCHIVE is absent: the fixture has no
+// AmazonS3GlacierDeepArchive product. Express One Zone and the
 // Intelligent-Tiering infrequent and archive tiers are not classes CargoShip
 // prices.
 var wantFixtureStorage = map[config.StorageClass]float64{

@@ -2,7 +2,6 @@ package cost
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -94,8 +93,9 @@ func TestGetAWSRequestPrice_UsesClassGroup(t *testing.T) {
 	require.NoError(t, err)
 	assert.InDelta(t, 0.02, price, 1e-9) // $0.00002/request → $0.02/1,000
 
-	// #1208: GLACIER (Flexible Retrieval) is not GIR. It has no verified group,
-	// so the live lookup refuses and the caller uses the static table.
+	// #1208: GLACIER (Flexible Retrieval) is not GIR. It has no request product
+	// in the Price List, so the live lookup refuses and the caller uses the
+	// static table.
 	_, err = pm.getAWSRequestPrice(context.Background(), "PUT", config.StorageClassGlacier, "us-east-1")
 	assert.Error(t, err, "GLACIER must not be priced from the Glacier Instant Retrieval group")
 }
@@ -108,13 +108,15 @@ func TestGetAWSRequestPrice_UnmappedType(t *testing.T) {
 
 func TestQueryAWSPrice_NoUsablePrice(t *testing.T) {
 	pm := newTestPricingManager(t, &fakePricingClient{products: []string{`{"bogus":true}`}})
-	_, err := pm.queryAWSPrice(context.Background(), "us-east-1", map[string]string{"productFamily": "Storage"}, nil)
+	q, _ := pricelist.StorageQuery(config.StorageClassStandard)
+	_, err := pm.queryAWSPrice(context.Background(), "us-east-1", q)
 	assert.Error(t, err)
 }
 
 func TestQueryAWSPrice_APIError(t *testing.T) {
 	pm := newTestPricingManager(t, &fakePricingClient{err: fmt.Errorf("boom")})
-	_, err := pm.queryAWSPrice(context.Background(), "us-east-1", map[string]string{"productFamily": "Storage"}, nil)
+	q, _ := pricelist.StorageQuery(config.StorageClassStandard)
+	_, err := pm.queryAWSPrice(context.Background(), "us-east-1", q)
 	assert.Error(t, err)
 }
 
@@ -137,10 +139,10 @@ func TestGetRequestPrice_UsesAPIWhenAvailable(t *testing.T) {
 	assert.InDelta(t, 0.0004, price, 1e-9)
 }
 
-// TestStorageQuery_UsesTheSharedMapping: the budget gate's storage query asks
-// for the volumeType of the one class mapping pkg/aws/pricing holds for both
-// live-pricing paths (#1277): the two packages each had a copy. A class with no
-// row (DEEP_ARCHIVE) queries nothing.
+// TestStorageQuery_UsesTheSharedMapping: the budget gate's storage query is
+// the one mapping pkg/aws/pricing holds for both live-pricing paths (#1277): the
+// two packages each had a copy. DEEP_ARCHIVE's is under its own service code,
+// AmazonS3GlacierDeepArchive (#1391).
 func TestStorageQuery_UsesTheSharedMapping(t *testing.T) {
 	want := map[config.StorageClass]string{
 		config.StorageClassStandard:           "Standard",
@@ -149,92 +151,60 @@ func TestStorageQuery_UsesTheSharedMapping(t *testing.T) {
 		config.StorageClassIntelligentTiering: "Intelligent-Tiering Frequent Access",
 		config.StorageClassGlacierIR:          "Glacier Instant Retrieval",
 		config.StorageClassGlacier:            "Amazon Glacier",
+		config.StorageClassDeepArchive:        "Glacier Deep Archive",
 	}
 	for _, sc := range pricingfallback.Classes() {
-		vt, ok := pricelist.StorageVolumeType(sc)
-		assert.Equal(t, want[sc], vt, "shared volume type for %s", sc)
+		q, ok := pricelist.StorageQuery(sc)
+		require.True(t, ok, "%s has a storage query", sc)
+		assert.Equal(t, want[sc], q.Filters["volumeType"], "shared volume type for %s", sc)
 		client := newFixturePricingClient(t)
 		pm := newTestPricingManager(t, client)
 		_, err := pm.getStoragePrice(context.Background(), sc, "us-east-1")
 		require.NoError(t, err)
-		if !ok {
-			assert.Empty(t, client.queries, "%s has no live price; it must query nothing", sc)
-			continue
-		}
-		assert.True(t, client.queried("volumeType", vt), "%s must query volumeType %q", sc, vt)
+		assert.True(t, client.queriedService(q.ServiceCode, "volumeType", want[sc]), "%s must query %s volumeType %q", sc, q.ServiceCode, want[sc])
 	}
 }
 
-func TestS3RequestGroup(t *testing.T) {
-	// Standard (and unmodeled classes) use the base group; verb selects the tier.
-	tier1 := []string{"PUT", "POST", "COPY", "LIST"}
-	for _, rt := range tier1 {
-		got, ok := s3RequestGroup(rt, config.StorageClassStandard)
-		assert.True(t, ok, "%s should map", rt)
-		assert.Equal(t, "S3-API-Tier1", got, "%s", rt)
-	}
-	tier2 := []string{"GET", "SELECT"}
-	for _, rt := range tier2 {
-		got, ok := s3RequestGroup(rt, config.StorageClassStandard)
-		assert.True(t, ok, "%s should map", rt)
-		assert.Equal(t, "S3-API-Tier2", got, "%s", rt)
-	}
-	_, ok := s3RequestGroup("DELETE", config.StorageClassStandard)
-	assert.False(t, ok, "DELETE has no Tier group (free)")
-
-	// Storage class selects the per-class request group (#252). Verified against
-	// the live Pricing API.
-	classCases := []struct {
+// TestRequestQuery_Groups: the budget gate's request query is the shared
+// mapping's (pricing.RequestQuery): the class selects the group (#252), GIR is
+// GLACIER_IR (#1208), DEEP_ARCHIVE's PUT is its own service's (#1253, #1391),
+// and INTELLIGENT_TIERING is STANDARD's. GLACIER has no request product in the
+// Price List, nor DEEP_ARCHIVE a GET tier, so they query nothing.
+func TestRequestQuery_Groups(t *testing.T) {
+	cases := []struct {
+		verb    string
 		sc      config.StorageClass
-		wantPut string
-		wantGet string
+		service string
+		group   string
 	}{
-		{config.StorageClassStandard, "S3-API-Tier1", "S3-API-Tier2"},
-		{config.StorageClassStandardIA, "S3-API-SIA-Tier1", "S3-API-SIA-Tier2"},
-		{config.StorageClassOneZoneIA, "S3-API-ZIA-Tier1", "S3-API-ZIA-Tier2"},
-		{config.StorageClassGlacierIR, "S3-API-GIR-Tier1", "S3-API-GIR-Tier2"}, // #1208
-		// Intelligent-Tiering has no distinct request group; AWS prices it at
-		// the Standard rate.
-		{config.StorageClassIntelligentTiering, "S3-API-Tier1", "S3-API-Tier2"},
+		{"PUT", config.StorageClassStandard, "AmazonS3", "S3-API-Tier1"},
+		{"POST", config.StorageClassStandard, "AmazonS3", "S3-API-Tier1"},
+		{"COPY", config.StorageClassStandard, "AmazonS3", "S3-API-Tier1"},
+		{"LIST", config.StorageClassStandard, "AmazonS3", "S3-API-Tier1"},
+		{"GET", config.StorageClassStandard, "AmazonS3", "S3-API-Tier2"},
+		{"SELECT", config.StorageClassStandard, "AmazonS3", "S3-API-Tier2"},
+		{"PUT", config.StorageClassStandardIA, "AmazonS3", "S3-API-SIA-Tier1"},
+		{"GET", config.StorageClassStandardIA, "AmazonS3", "S3-API-SIA-Tier2"},
+		{"PUT", config.StorageClassOneZoneIA, "AmazonS3", "S3-API-ZIA-Tier1"},
+		{"GET", config.StorageClassOneZoneIA, "AmazonS3", "S3-API-ZIA-Tier2"},
+		{"PUT", config.StorageClassGlacierIR, "AmazonS3", "S3-API-GIR-Tier1"},
+		{"GET", config.StorageClassGlacierIR, "AmazonS3", "S3-API-GIR-Tier2"},
+		{"PUT", config.StorageClassIntelligentTiering, "AmazonS3", "S3-API-Tier1"},
+		{"GET", config.StorageClassIntelligentTiering, "AmazonS3", "S3-API-Tier2"},
+		{"PUT", config.StorageClassDeepArchive, "AmazonS3GlacierDeepArchive", "S3-API-GDA-Tier1"},
 	}
-	for _, c := range classCases {
-		put, ok := s3RequestGroup("PUT", c.sc)
-		assert.True(t, ok)
-		assert.Equal(t, c.wantPut, put, "PUT group for %s", c.sc)
-		get, ok := s3RequestGroup("GET", c.sc)
-		assert.True(t, ok)
-		assert.Equal(t, c.wantGet, get, "GET group for %s", c.sc)
-	}
-	// #1208: GLACIER has no verified request group, so it is priced from the
-	// static table rather than from Glacier Instant Retrieval's group. #1253:
-	// nor has DEEP_ARCHIVE, whose PUTs cost 10x Standard's.
-	for _, sc := range []config.StorageClass{config.StorageClassGlacier, config.StorageClassDeepArchive} {
-		for _, verb := range []string{"PUT", "GET"} {
-			group, ok := s3RequestGroup(verb, sc)
-			assert.False(t, ok, "%s group for %s = %q, want none", verb, sc, group)
+	for _, c := range cases {
+		q, ok := pricelist.RequestQuery(c.verb, c.sc)
+		if assert.True(t, ok, "%s %s", c.verb, c.sc) {
+			assert.Equal(t, c.service, q.ServiceCode, "%s %s service", c.verb, c.sc)
+			assert.Equal(t, c.group, q.Filters["group"], "%s %s group", c.verb, c.sc)
 		}
 	}
-}
-
-// TestPriceListItem_Parse verifies the Price List product JSON is parsed the way
-// the AWS Pricing API actually returns it (shape confirmed against the live API).
-func TestPriceListItem_Parse(t *testing.T) {
-	// Trimmed real-world Standard storage product (us-east-1), with two pricing
-	// bands to confirm we can read the first-band ($0.023/GB-Mo) price.
-	raw := `{
-      "product": {"attributes": {"volumeType": "Standard", "regionCode": "us-east-1"}},
-      "terms": {"OnDemand": {"ABC.JRTCKXETXF": {"priceDimensions": {
-        "ABC.JRTCKXETXF.D1": {"beginRange": "0", "unit": "GB-Mo", "pricePerUnit": {"USD": "0.0230000000"}},
-        "ABC.JRTCKXETXF.D2": {"beginRange": "512000", "unit": "GB-Mo", "pricePerUnit": {"USD": "0.0220000000"}}
-      }}}}
-    }`
-
-	var item priceListItem
-	require.NoError(t, json.Unmarshal([]byte(raw), &item))
-	assert.Equal(t, "Standard", item.Product.Attributes["volumeType"])
-
-	term, ok := item.Terms.OnDemand["ABC.JRTCKXETXF"]
-	require.True(t, ok)
-	require.Len(t, term.PriceDimensions, 2)
-	assert.Equal(t, "0.0230000000", term.PriceDimensions["ABC.JRTCKXETXF.D1"].PricePerUnit.USD)
+	for _, none := range []struct {
+		verb string
+		sc   config.StorageClass
+	}{{"DELETE", config.StorageClassStandard}, {"PUT", config.StorageClassGlacier}, {"GET", config.StorageClassGlacier}, {"GET", config.StorageClassDeepArchive}} {
+		q, ok := pricelist.RequestQuery(none.verb, none.sc)
+		assert.False(t, ok, "%s %s = %+v, want no request product", none.verb, none.sc, q)
+	}
 }

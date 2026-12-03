@@ -50,11 +50,72 @@ func StoragePrice(storageClass config.StorageClass) float64 {
 }
 
 // InternetEgressUSDPerGB is the price of S3 data transfer out to the internet,
-// in USD per GB: the first 10 TB a month in us-east-1. Ingress is free. It is
-// the one egress price every pricing stack uses (#237); the AmazonS3 Price List
-// lists this egress at $0.00 (it is billed under AWSDataTransfer), so there is
-// no live price for it yet (#1391).
+// in USD per GB: the first 10 TB a month in us-east-1, as AWSDataTransfer's
+// Price List gives it (recorded 2026-12-03; it is $0.085 to 50 TB, $0.07 to
+// 150 TB and $0.05 above). Ingress is free. It is the one egress price every
+// pricing stack falls back to (#237); live pricing reads it from
+// AWSDataTransfer (#1391).
 const InternetEgressUSDPerGB = 0.09
+
+// Restore prices for the archive classes: per 1,000 restore requests, and per
+// GB retrieved, by retrieval tier. They are the one copy every pricing stack
+// uses (#237). Checked against the Price Lists recorded 2026-12-03 where they
+// hold the price: AmazonS3's API Request family (GLACIER's expedited and bulk
+// restore requests) and AmazonS3GlacierDeepArchive (every DEEP_ARCHIVE price).
+// GLACIER's standard restore requests and its per-GB retrieval aren't in
+// either, and are unverified.
+const (
+	// GlacierRestoreRequestExpedited is recorded: $0.01 a request.
+	GlacierRestoreRequestExpedited = 10.0
+	// GlacierRestoreRequestStandard is unverified.
+	GlacierRestoreRequestStandard = 0.05
+	// GlacierRestoreRequestBulk is recorded: $0.00 (bulk restores of GLACIER
+	// are free). It was $0.025 per 1,000 (#1391).
+	GlacierRestoreRequestBulk = 0.0
+
+	// GlacierRetrievalPerGBExpedited, GlacierRetrievalPerGBStandard and
+	// GlacierRetrievalPerGBBulk are unverified.
+	GlacierRetrievalPerGBExpedited = 0.03
+	GlacierRetrievalPerGBStandard  = 0.01
+	GlacierRetrievalPerGBBulk      = 0.0025
+
+	// DeepArchiveRestoreRequestStandard is recorded: $0.0001 a request
+	// (Requests-GDA-Tier3). It was $0.025 per 1,000, 4x too low (#1391).
+	DeepArchiveRestoreRequestStandard = 0.10
+	// DeepArchiveRestoreRequestBulk is recorded: $0.000025 a request
+	// (Requests-GDA-Tier5). It was $0.0025 per 1,000, 10x too low (#1391).
+	DeepArchiveRestoreRequestBulk = 0.025
+
+	// DeepArchiveRetrievalPerGBStandard is recorded (Standard-Retrieval-Bytes).
+	DeepArchiveRetrievalPerGBStandard = 0.02
+	// DeepArchiveRetrievalPerGBBulk is recorded (Bulk-Retrieval-Bytes).
+	DeepArchiveRetrievalPerGBBulk = 0.0025
+)
+
+// RetrievalPricePerGB returns the per-GB retrieval price of restoring an
+// object of an archive class at a tier ("Expedited", "Standard" or "Bulk"), or
+// 0 for a class with no restore. DEEP_ARCHIVE has no Expedited tier; it is
+// priced as Standard, as is an unknown tier.
+func RetrievalPricePerGB(storageClass config.StorageClass, tier string) float64 {
+	switch storageClass {
+	case config.StorageClassGlacier:
+		switch tier {
+		case "Expedited":
+			return GlacierRetrievalPerGBExpedited
+		case "Bulk":
+			return GlacierRetrievalPerGBBulk
+		default:
+			return GlacierRetrievalPerGBStandard
+		}
+	case config.StorageClassDeepArchive:
+		if tier == "Bulk" {
+			return DeepArchiveRetrievalPerGBBulk
+		}
+		return DeepArchiveRetrievalPerGBStandard
+	default:
+		return 0
+	}
+}
 
 // RequestPrice returns the request price in USD per 1,000 requests for a verb
 // and storage class.

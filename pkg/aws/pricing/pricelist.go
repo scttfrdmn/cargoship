@@ -15,6 +15,9 @@ import (
 // CargoShip reads. GetProducts returns each product as a JSON string in this
 // shape; ParseProduct decodes one.
 type Product struct {
+	// ServiceCode is the document's top-level serviceCode.
+	ServiceCode string `json:"serviceCode"`
+
 	Product struct {
 		ProductFamily string            `json:"productFamily"`
 		SKU           string            `json:"sku"`
@@ -86,64 +89,149 @@ func (p Product) FirstTierPrice() (float64, bool) {
 	return price, ok && price > 0
 }
 
-// storageVolumeTypes is the one mapping between the storage classes CargoShip
-// prices live and the `volumeType` of their S3 "Storage" products in the AWS
-// Price List (#1277, #1391). Both live-pricing paths use it: this package's
-// Service (estimate) and pkg/aws/cost's PricingManager (the budget gate and the
-// cost commands). The `storageClass` attribute is no use for this: several
-// classes share its broad values ("Infrequent Access", "Intelligent-Tiering",
-// "Archive").
+// The Price List service codes CargoShip reads (#1391).
+const (
+	// ServiceS3 is Amazon S3: storage and request prices of every class but
+	// DEEP_ARCHIVE.
+	ServiceS3 = "AmazonS3"
+	// ServiceS3DeepArchive is Amazon S3 Glacier Deep Archive: DEEP_ARCHIVE's
+	// storage and request prices. Its products have no productFamily.
+	ServiceS3DeepArchive = "AmazonS3GlacierDeepArchive"
+	// ServiceDataTransfer is AWS Data Transfer: S3's internet egress. AmazonS3's
+	// own Data Transfer family lists that egress at $0.00.
+	ServiceDataTransfer = "AWSDataTransfer"
+)
+
+// Query is one Price List lookup, shared by both live-pricing paths: this
+// package's Service (estimate) and pkg/aws/cost's PricingManager (the budget
+// gate and the cost commands). It names the service code and the TERM_MATCH
+// filters besides the region, and which of the returned products price it
+// (Matches).
+type Query struct {
+	// ServiceCode is the Price List service code.
+	ServiceCode string
+	// Filters are TERM_MATCH filters, field to value, besides the region's.
+	Filters map[string]string
+	// FromRegion is true for a transfer: its region is where the data leaves
+	// (fromRegionCode, fromLocation), not regionCode or location.
+	FromRegion bool
+
+	accept func(attrs map[string]string) bool
+}
+
+// RegionCodeField is the attribute that holds q's region code.
+func (q Query) RegionCodeField() string {
+	if q.FromRegion {
+		return "fromRegionCode"
+	}
+	return "regionCode"
+}
+
+// LocationField is the attribute that holds q's region's location name.
+func (q Query) LocationField() string {
+	if q.FromRegion {
+		return "fromLocation"
+	}
+	return "location"
+}
+
+// Matches reports whether p is a product q prices: it is from q's service, it
+// has each of q's filters (productFamily, which the API applies, aside), and it
+// is the very product q means (a storage class's own storage product, never a
+// staging charge; a request tier's own usagetype and operation).
+func (p Product) Matches(q Query) bool {
+	if sc := p.Service(); sc != "" && sc != q.ServiceCode {
+		return false
+	}
+	for field, want := range q.Filters {
+		if field != "productFamily" && p.Attributes[field] != want {
+			return false
+		}
+	}
+	return q.accept == nil || q.accept(p.Attributes)
+}
+
+// Service returns the product's service code ("" when it doesn't say).
+func (p Product) Service() string {
+	if p.ServiceCode != "" {
+		return p.ServiceCode
+	}
+	return p.Attributes["servicecode"]
+}
+
+// storageProducts is the one mapping between the storage classes CargoShip
+// prices live and the Price List storage product of each (#1277, #1391): its
+// service code and `volumeType`. The `storageClass` attribute is no use for
+// this: several classes share its broad values ("Infrequent Access",
+// "Intelligent-Tiering", "Archive").
 //
-// Checked against the us-east-1 Storage family recorded on 2026-12-03
-// (testdata/pricelist-s3-storage-us-east-1.recorded.json, 17 products):
+// Checked against the us-east-1 price lists recorded on 2026-12-03
+// (testdata/*.recorded.json):
 //
 //   - GLACIER is "Amazon Glacier" (usagetype TimedStorage-GlacierByteHrs).
 //     "Amazon Glacier Staging" is the staging charge, not the class.
-//   - DEEP_ARCHIVE has no row. The family's only "Glacier Deep Archive" product
-//     is usagetype TimedStorage-GDA-Staging, the staging rate ($0.021 per
-//     GB-month, 21x the class's $0.00099), and the recording holds no other
-//     Deep Archive storage product: the class's storage price isn't in
-//     AmazonS3's Storage family (it may be under a service code of its own,
-//     not recorded). DEEP_ARCHIVE is priced from the fallback table.
+//   - DEEP_ARCHIVE is "Glacier Deep Archive" under its own service code,
+//     AmazonS3GlacierDeepArchive (usagetype TimedStorage-GDA-ByteHrs,
+//     $0.00099). AmazonS3's Storage family has one "Glacier Deep Archive"
+//     product, TimedStorage-GDA-Staging ($0.021, the staging rate), which prices
+//     nothing: live pricing charged DEEP_ARCHIVE that rate before #1391.
 //   - INTELLIGENT_TIERING is its frequent-access tier, where new objects land.
 //   - Express One Zone, Reduced Redundancy, Files, Annotations, Tags and the
 //     other Intelligent-Tiering tiers aren't classes CargoShip prices.
-var storageVolumeTypes = []struct {
+var storageProducts = []struct {
 	class      config.StorageClass
+	service    string
 	volumeType string
 }{
-	{config.StorageClassStandard, "Standard"},
-	{config.StorageClassStandardIA, "Standard - Infrequent Access"},
-	{config.StorageClassOneZoneIA, "One Zone - Infrequent Access"},
-	{config.StorageClassIntelligentTiering, "Intelligent-Tiering Frequent Access"},
-	{config.StorageClassGlacierIR, "Glacier Instant Retrieval"},
-	{config.StorageClassGlacier, "Amazon Glacier"},
+	{config.StorageClassStandard, ServiceS3, "Standard"},
+	{config.StorageClassStandardIA, ServiceS3, "Standard - Infrequent Access"},
+	{config.StorageClassOneZoneIA, ServiceS3, "One Zone - Infrequent Access"},
+	{config.StorageClassIntelligentTiering, ServiceS3, "Intelligent-Tiering Frequent Access"},
+	{config.StorageClassGlacierIR, ServiceS3, "Glacier Instant Retrieval"},
+	{config.StorageClassGlacier, ServiceS3, "Amazon Glacier"},
+	{config.StorageClassDeepArchive, ServiceS3DeepArchive, "Glacier Deep Archive"},
 }
 
-// StorageVolumeType returns the Price List volumeType of class's Storage
-// product, and false for a class with no live storage price (DEEP_ARCHIVE, or
-// one CargoShip doesn't model), which callers price from pkg/aws/pricingfallback.
-func StorageVolumeType(class config.StorageClass) (string, bool) {
-	for _, row := range storageVolumeTypes {
-		if row.class == class {
-			return row.volumeType, true
+// StorageQuery returns the query for class's storage price (USD per
+// GB-month), and false for a class with no live storage price, which callers
+// price from pkg/aws/pricingfallback.
+func StorageQuery(class config.StorageClass) (Query, bool) {
+	for _, row := range storageProducts {
+		if row.class != class {
+			continue
 		}
+		q := Query{
+			ServiceCode: row.service,
+			Filters:     map[string]string{"volumeType": row.volumeType},
+			accept: func(attrs map[string]string) bool {
+				return StorageClassForProduct(attrs) == class
+			},
+		}
+		if row.service == ServiceS3 {
+			q.Filters["productFamily"] = "Storage"
+		}
+		return q, true
 	}
-	return "", false
+	return Query{}, false
 }
 
-// StorageClassForProduct returns the storage class a Price List S3 Storage
+// StorageClassForProduct returns the storage class a Price List storage
 // product, given by its attributes, prices, or "" for none. The class comes from
-// volumeType through storageVolumeTypes. A staging product prices no class,
-// whatever its volumeType: storage is never priced at a staging rate (#1391).
+// volumeType through storageProducts, and the product's servicecode, when it
+// has one, must be the class's. A staging product prices no class, whatever its
+// volumeType: storage is never priced at a staging rate (#1391).
 func StorageClassForProduct(attrs map[string]string) config.StorageClass {
 	if isStagingProduct(attrs) {
 		return ""
 	}
-	for _, row := range storageVolumeTypes {
-		if row.volumeType == attrs["volumeType"] {
-			return row.class
+	for _, row := range storageProducts {
+		if row.volumeType != attrs["volumeType"] {
+			continue
 		}
+		if sc := attrs["servicecode"]; sc != "" && sc != row.service {
+			continue
+		}
+		return row.class
 	}
 	return ""
 }
@@ -157,15 +245,115 @@ func isStagingProduct(attrs map[string]string) bool {
 		strings.Contains(strings.ToLower(attrs["volumeType"]), "staging")
 }
 
-// IsInternetEgress reports whether a Price List "Data Transfer" product is S3
+// requestProducts maps each storage class and request tier to its Price List
+// "API Request" product (#252, #1208, #1253, #1391). Tier1 is PUT, COPY, POST
+// and LIST; Tier2 is GET, SELECT and the rest. The usagetype tells a class's
+// own requests from others sharing its group: AmazonS3's S3-API-Tier1 also
+// holds Requests-Annotation-Tier1. Checked against the recorded API Request
+// family (33 products) and AmazonS3GlacierDeepArchive (22):
+//
+//   - INTELLIGENT_TIERING has no request group of its own; AWS prices its
+//     requests at STANDARD's.
+//   - DEEP_ARCHIVE's PUT is S3-API-GDA-Tier1 under AmazonS3GlacierDeepArchive,
+//     operation PutObject ($0.05 per 1,000). The group also prices multipart
+//     parts and initiation at $0.005 per 1,000, so the operation picks the PUT.
+//     Neither price list has a DEEP_ARCHIVE GET tier, nor a GLACIER request tier
+//     at all: those come from the fallback table.
+var requestProducts = []struct {
+	class     config.StorageClass
+	tier      string
+	service   string
+	group     string
+	usagetype string
+	operation string
+}{
+	{config.StorageClassStandard, "Tier1", ServiceS3, "S3-API-Tier1", "Requests-Tier1", ""},
+	{config.StorageClassIntelligentTiering, "Tier1", ServiceS3, "S3-API-Tier1", "Requests-Tier1", ""},
+	{config.StorageClassStandardIA, "Tier1", ServiceS3, "S3-API-SIA-Tier1", "Requests-SIA-Tier1", ""},
+	{config.StorageClassOneZoneIA, "Tier1", ServiceS3, "S3-API-ZIA-Tier1", "Requests-ZIA-Tier1", ""},
+	{config.StorageClassGlacierIR, "Tier1", ServiceS3, "S3-API-GIR-Tier1", "Requests-GIR-Tier1", ""},
+	{config.StorageClassDeepArchive, "Tier1", ServiceS3DeepArchive, "S3-API-GDA-Tier1", "Requests-GDA-Tier1", "PutObject"},
+	{config.StorageClassStandard, "Tier2", ServiceS3, "S3-API-Tier2", "Requests-Tier2", ""},
+	{config.StorageClassIntelligentTiering, "Tier2", ServiceS3, "S3-API-Tier2", "Requests-Tier2", ""},
+	{config.StorageClassStandardIA, "Tier2", ServiceS3, "S3-API-SIA-Tier2", "Requests-SIA-Tier2", ""},
+	{config.StorageClassOneZoneIA, "Tier2", ServiceS3, "S3-API-ZIA-Tier2", "Requests-ZIA-Tier2", ""},
+	{config.StorageClassGlacierIR, "Tier2", ServiceS3, "S3-API-GIR-Tier2", "Requests-GIR-Tier2", ""},
+}
+
+// requestTier returns the request tier a verb is billed in: Tier1 for PUT,
+// COPY, POST and LIST, Tier2 for GET and SELECT, "" for one with no tier
+// (DELETE is free).
+func requestTier(verb string) string {
+	switch strings.ToUpper(verb) {
+	case "PUT", "POST", "COPY", "LIST":
+		return "Tier1"
+	case "GET", "SELECT":
+		return "Tier2"
+	default:
+		return ""
+	}
+}
+
+// RequestQuery returns the query for the per-request price (USD per request)
+// of verb on class, and false when there is no live price for it.
+func RequestQuery(verb string, class config.StorageClass) (Query, bool) {
+	tier := requestTier(verb)
+	for _, row := range requestProducts {
+		if row.class != class || row.tier != tier || tier == "" {
+			continue
+		}
+		q := Query{
+			ServiceCode: row.service,
+			Filters:     map[string]string{"group": row.group},
+			accept: func(attrs map[string]string) bool {
+				// A product without a usagetype (a hand-made one) is taken at
+				// its group.
+				if ut := attrs["usagetype"]; ut != "" && !usageTypeIs(ut, row.usagetype) {
+					return false
+				}
+				return row.operation == "" || attrs["operation"] == row.operation
+			},
+		}
+		if row.service == ServiceS3 {
+			q.Filters["productFamily"] = "API Request"
+		}
+		return q, true
+	}
+	return Query{}, false
+}
+
+// usageTypeIs reports whether usagetype ut is want, with or without the region
+// prefix the Price List adds outside us-east-1 ("USW2-Requests-Tier1").
+func usageTypeIs(ut, want string) bool {
+	return ut == want || strings.HasSuffix(ut, "-"+want)
+}
+
+// InternetEgressQuery returns the query for S3's data transfer out to the
+// internet (USD per GB): AWSDataTransfer's DataTransfer-Out-Bytes to External,
+// transferType AWS Outbound, from the region (#1391).
+//
+// It is tiered by the account's monthly egress: in us-east-1, recorded
+// 2026-12-03, $0.09 for the first 10 TB (beyond the 100 GB free tier, which isn't
+// modelled), $0.085 to 50 TB, $0.07 to 150 TB, $0.05 above. The price used is
+// the first tier's. That errs high for a month with more than 10 TB out (100 TB
+// costs $7,987 by the tiers, $9,216 at $0.09), and stays right for egress that
+// shares the month with other egress, which a per-restore tiering would
+// understate.
+func InternetEgressQuery() Query {
+	return Query{
+		ServiceCode: ServiceDataTransfer,
+		Filters:     map[string]string{"transferType": "AWS Outbound"},
+		FromRegion:  true,
+		accept:      IsInternetEgress,
+	}
+}
+
+// IsInternetEgress reports whether a Price List "Data Transfer" product is
 // data transfer out to the internet: usagetype DataTransfer-Out-Bytes (with a
 // region prefix outside us-east-1) to toLocation External.
 //
-// The recorded AmazonS3 Data Transfer family (us-east-1, 2026-12-03) lists it at
-// $0.00 ("S3-DT-AWS Outbound"): S3's internet egress is billed under the
-// AWSDataTransfer service code. A $0 egress price is therefore not taken as live.
+// AmazonS3's own Data Transfer family lists that product at $0.00 ("S3-DT-AWS
+// Outbound"); the billed price is AWSDataTransfer's (InternetEgressQuery).
 func IsInternetEgress(attrs map[string]string) bool {
-	ut := attrs["usagetype"]
-	return (ut == "DataTransfer-Out-Bytes" || strings.HasSuffix(ut, "-DataTransfer-Out-Bytes")) &&
-		attrs["toLocation"] == "External"
+	return usageTypeIs(attrs["usagetype"], "DataTransfer-Out-Bytes") && attrs["toLocation"] == "External"
 }

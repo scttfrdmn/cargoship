@@ -82,14 +82,16 @@ func TestRealTimePricing_RequestCostMatchesTheTable(t *testing.T) {
 	svc := pricing.NewService(newFixturePricingClient(t, requestFixture))
 	calc := NewCalculatorWithPricing("us-east-1", svc)
 
-	// The live path must actually be in use: the fixture prices four classes,
-	// where the fallback table would fill in all of them.
+	// The live path must actually be in use: the fixture prices five classes,
+	// where the fallback table would fill in all of them. INTELLIGENT_TIERING
+	// has no request group of its own and is priced at STANDARD's (#1391).
 	data, err := svc.GetPricing(ctx, "us-east-1")
 	if err != nil {
 		t.Fatalf("GetPricing: %v", err)
 	}
 	live := []config.StorageClass{
 		config.StorageClassStandard,
+		config.StorageClassIntelligentTiering,
 		config.StorageClassStandardIA,
 		config.StorageClassOneZoneIA,
 		config.StorageClassGlacierIR,

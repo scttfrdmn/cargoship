@@ -1,0 +1,926 @@
+[
+  {
+    "product": {
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Fee for Bulk Retrieval of data stored from Glacier Deep Archive",
+        "servicecode": "AmazonS3GlacierDeepArchive",
+        "feeCode": "S3-Bulk-Retrieval",
+        "usagetype": "Bulk-Retrieval-Bytes",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon S3 Glacier Deep Archive",
+        "operation": "DeepArchiveRestoreObject"
+      },
+      "sku": "2B8ZACNN7SPBKWVF"
+    },
+    "serviceCode": "AmazonS3GlacierDeepArchive",
+    "terms": {
+      "OnDemand": {
+        "2B8ZACNN7SPBKWVF.JRTCKXETXF": {
+          "priceDimensions": {
+            "2B8ZACNN7SPBKWVF.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.0025 per GB Bulk retrieval fee from Glacier Deep Archive in US East (N. Virginia)",
+              "appliesTo": [],
+              "rateCode": "2B8ZACNN7SPBKWVF.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0025000000"
+              }
+            }
+          },
+          "sku": "2B8ZACNN7SPBKWVF",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261120174133",
+    "publicationDate": "2026-11-20T17:41:33Z"
+  },
+  {
+    "product": {
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3GlacierDeepArchive",
+        "groupDescription": "Upload part to Glacier Deep Archive",
+        "usagetype": "Requests-GDA-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon S3 Glacier Deep Archive",
+        "operation": "UploadPart",
+        "group": "S3-API-GDA-Tier1"
+      },
+      "sku": "2CWWFYV96GBD6VUJ"
+    },
+    "serviceCode": "AmazonS3GlacierDeepArchive",
+    "terms": {
+      "OnDemand": {
+        "2CWWFYV96GBD6VUJ.JRTCKXETXF": {
+          "priceDimensions": {
+            "2CWWFYV96GBD6VUJ.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.005 per 1,000 UploadPart requests in US East (N. Virginia)",
+              "appliesTo": [],
+              "rateCode": "2CWWFYV96GBD6VUJ.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000050000"
+              }
+            }
+          },
+          "sku": "2CWWFYV96GBD6VUJ",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261120174133",
+    "publicationDate": "2026-11-20T17:41:33Z"
+  },
+  {
+    "product": {
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3GlacierDeepArchive",
+        "groupDescription": "PUT to Glacier Deep Archive",
+        "usagetype": "Requests-GDA-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon S3 Glacier Deep Archive",
+        "operation": "PutObject",
+        "group": "S3-API-GDA-Tier1"
+      },
+      "sku": "4F9PAAFX7KA47MVJ"
+    },
+    "serviceCode": "AmazonS3GlacierDeepArchive",
+    "terms": {
+      "OnDemand": {
+        "4F9PAAFX7KA47MVJ.JRTCKXETXF": {
+          "priceDimensions": {
+            "4F9PAAFX7KA47MVJ.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.05 per 1,000 PutObject requests to Glacier Deep Archive in US East (N. Virginia)",
+              "appliesTo": [],
+              "rateCode": "4F9PAAFX7KA47MVJ.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000500000"
+              }
+            }
+          },
+          "sku": "4F9PAAFX7KA47MVJ",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261120174133",
+    "publicationDate": "2026-11-20T17:41:33Z"
+  },
+  {
+    "product": {
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3GlacierDeepArchive",
+        "groupDescription": "Upload part for Replication Time Control (RTC) to Glacier Deep Archive",
+        "usagetype": "Requests-GDA-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon S3 Glacier Deep Archive",
+        "operation": "UploadPartReplTime",
+        "group": "S3-API-GDA-Tier1"
+      },
+      "sku": "4P7QNKYXT2QZMXEX"
+    },
+    "serviceCode": "AmazonS3GlacierDeepArchive",
+    "terms": {
+      "OnDemand": {
+        "4P7QNKYXT2QZMXEX.JRTCKXETXF": {
+          "priceDimensions": {
+            "4P7QNKYXT2QZMXEX.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.005 per 1,000 Requests for Upload part for Replication Time Control (RTC) to Glacier Deep Archive in US East (N. Virginia)",
+              "appliesTo": [],
+              "rateCode": "4P7QNKYXT2QZMXEX.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000050000"
+              }
+            }
+          },
+          "sku": "4P7QNKYXT2QZMXEX",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261120174133",
+    "publicationDate": "2026-11-20T17:41:33Z"
+  },
+  {
+    "product": {
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3GlacierDeepArchive",
+        "groupDescription": "Copy part to Glacier Deep Archive",
+        "usagetype": "Requests-GDA-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon S3 Glacier Deep Archive",
+        "operation": "CopyPart",
+        "group": "S3-API-GDA-Tier1"
+      },
+      "sku": "7BP282GS3BVPCTGS"
+    },
+    "serviceCode": "AmazonS3GlacierDeepArchive",
+    "terms": {
+      "OnDemand": {
+        "7BP282GS3BVPCTGS.JRTCKXETXF": {
+          "priceDimensions": {
+            "7BP282GS3BVPCTGS.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.005 per 1,000 CopyPart requests in US East (N. Virginia)",
+              "appliesTo": [],
+              "rateCode": "7BP282GS3BVPCTGS.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000050000"
+              }
+            }
+          },
+          "sku": "7BP282GS3BVPCTGS",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261120174133",
+    "publicationDate": "2026-11-20T17:41:33Z"
+  },
+  {
+    "product": {
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Pro-rated fee for objects deleted before 180 days in Glacier Deep Archive volume",
+        "servicecode": "AmazonS3GlacierDeepArchive",
+        "feeCode": "S3:EarlyDelete-GDA",
+        "usagetype": "EarlyDelete-GDA",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon S3 Glacier Deep Archive",
+        "operation": ""
+      },
+      "sku": "8ZYWU9F4Z22T53BY"
+    },
+    "serviceCode": "AmazonS3GlacierDeepArchive",
+    "terms": {
+      "OnDemand": {
+        "8ZYWU9F4Z22T53BY.JRTCKXETXF": {
+          "priceDimensions": {
+            "8ZYWU9F4Z22T53BY.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB-Mo",
+              "endRange": "Inf",
+              "description": "$0.00099 per GB-Month prorated for objects deleted before 180 days in Glacier Deep Archive in US East (N. Virginia)",
+              "appliesTo": [],
+              "rateCode": "8ZYWU9F4Z22T53BY.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0009900000"
+              }
+            }
+          },
+          "sku": "8ZYWU9F4Z22T53BY",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261120174133",
+    "publicationDate": "2026-11-20T17:41:33Z"
+  },
+  {
+    "product": {
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3GlacierDeepArchive",
+        "groupDescription": "POST to Glacier Deep Archive",
+        "usagetype": "Requests-GDA-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon S3 Glacier Deep Archive",
+        "operation": "PostObject",
+        "group": "S3-API-GDA-Tier1"
+      },
+      "sku": "9VTAQQJS2T8RJC73"
+    },
+    "serviceCode": "AmazonS3GlacierDeepArchive",
+    "terms": {
+      "OnDemand": {
+        "9VTAQQJS2T8RJC73.JRTCKXETXF": {
+          "priceDimensions": {
+            "9VTAQQJS2T8RJC73.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.05 per 1,000 PostObject requests to Glacier Deep Archive in US East (N. Virginia)",
+              "appliesTo": [],
+              "rateCode": "9VTAQQJS2T8RJC73.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000500000"
+              }
+            }
+          },
+          "sku": "9VTAQQJS2T8RJC73",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261120174133",
+    "publicationDate": "2026-11-20T17:41:33Z"
+  },
+  {
+    "product": {
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3GlacierDeepArchive",
+        "groupDescription": "Complete Multipart Upload to Glacier Deep Archive",
+        "usagetype": "Requests-GDA-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon S3 Glacier Deep Archive",
+        "operation": "CompleteMultipartUpload",
+        "group": "S3-API-GDA-Tier1"
+      },
+      "sku": "CGUXUEMDW5A4R5CC"
+    },
+    "serviceCode": "AmazonS3GlacierDeepArchive",
+    "terms": {
+      "OnDemand": {
+        "CGUXUEMDW5A4R5CC.JRTCKXETXF": {
+          "priceDimensions": {
+            "CGUXUEMDW5A4R5CC.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.05 per 1,000 CompleteMultipartUpload requests to Glacier Deep Archive in US East (N. Virginia)",
+              "appliesTo": [],
+              "rateCode": "CGUXUEMDW5A4R5CC.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000500000"
+              }
+            }
+          },
+          "sku": "CGUXUEMDW5A4R5CC",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261120174133",
+    "publicationDate": "2026-11-20T17:41:33Z"
+  },
+  {
+    "product": {
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3GlacierDeepArchive",
+        "groupDescription": "COPY Object to Glacier Deep Archive",
+        "usagetype": "Requests-GDA-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon S3 Glacier Deep Archive",
+        "operation": "CopyObject",
+        "group": "S3-API-GDA-Tier1"
+      },
+      "sku": "CUNH95PFHJJCKVR5"
+    },
+    "serviceCode": "AmazonS3GlacierDeepArchive",
+    "terms": {
+      "OnDemand": {
+        "CUNH95PFHJJCKVR5.JRTCKXETXF": {
+          "priceDimensions": {
+            "CUNH95PFHJJCKVR5.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.05 per 1,000 CopyObject requests to Glacier Deep Archive in US East (N. Virginia)",
+              "appliesTo": [],
+              "rateCode": "CUNH95PFHJJCKVR5.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000500000"
+              }
+            }
+          },
+          "sku": "CUNH95PFHJJCKVR5",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261120174133",
+    "publicationDate": "2026-11-20T17:41:33Z"
+  },
+  {
+    "product": {
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3GlacierDeepArchive",
+        "groupDescription": "Initiate Multipart Upload to Glacier Deep Archive",
+        "usagetype": "Requests-GDA-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon S3 Glacier Deep Archive",
+        "operation": "InitiateMultipartUpload",
+        "group": "S3-API-GDA-Tier1"
+      },
+      "sku": "EQ2HJHQR2HBHM5U8"
+    },
+    "serviceCode": "AmazonS3GlacierDeepArchive",
+    "terms": {
+      "OnDemand": {
+        "EQ2HJHQR2HBHM5U8.JRTCKXETXF": {
+          "priceDimensions": {
+            "EQ2HJHQR2HBHM5U8.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.005 per 1,000 InitiateMultipartUpload requests in US East (N. Virginia)",
+              "appliesTo": [],
+              "rateCode": "EQ2HJHQR2HBHM5U8.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000050000"
+              }
+            }
+          },
+          "sku": "EQ2HJHQR2HBHM5U8",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261120174133",
+    "publicationDate": "2026-11-20T17:41:33Z"
+  },
+  {
+    "product": {
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3GlacierDeepArchive",
+        "groupDescription": "PUT for replication to Glacier Deep Archive",
+        "usagetype": "Requests-GDA-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon S3 Glacier Deep Archive",
+        "operation": "PutObjectForRepl",
+        "group": "S3-API-GDA-Tier1"
+      },
+      "sku": "ETJRQA9TVAKMKT3G"
+    },
+    "serviceCode": "AmazonS3GlacierDeepArchive",
+    "terms": {
+      "OnDemand": {
+        "ETJRQA9TVAKMKT3G.JRTCKXETXF": {
+          "priceDimensions": {
+            "ETJRQA9TVAKMKT3G.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.05 per 1,000 PutObjectForRepl requests to Glacier Deep Archive in US East (N. Virginia)",
+              "appliesTo": [],
+              "rateCode": "ETJRQA9TVAKMKT3G.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000500000"
+              }
+            }
+          },
+          "sku": "ETJRQA9TVAKMKT3G",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261120174133",
+    "publicationDate": "2026-11-20T17:41:33Z"
+  },
+  {
+    "product": {
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3GlacierDeepArchive",
+        "groupDescription": "Upload part for replication to Glacier Deep Archive",
+        "usagetype": "Requests-GDA-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon S3 Glacier Deep Archive",
+        "operation": "UploadPartForRepl",
+        "group": "S3-API-GDA-Tier1"
+      },
+      "sku": "EU3ENN5PWJU7GGBU"
+    },
+    "serviceCode": "AmazonS3GlacierDeepArchive",
+    "terms": {
+      "OnDemand": {
+        "EU3ENN5PWJU7GGBU.JRTCKXETXF": {
+          "priceDimensions": {
+            "EU3ENN5PWJU7GGBU.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.005 per 1,000 UploadPartForRepl requests in US East (N. Virginia)",
+              "appliesTo": [],
+              "rateCode": "EU3ENN5PWJU7GGBU.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000050000"
+              }
+            }
+          },
+          "sku": "EU3ENN5PWJU7GGBU",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261120174133",
+    "publicationDate": "2026-11-20T17:41:33Z"
+  },
+  {
+    "product": {
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3GlacierDeepArchive",
+        "groupDescription": "Initiate Multipart Upload for Replication Time Control (RTC) to Glacier Deep Archive",
+        "usagetype": "Requests-GDA-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon S3 Glacier Deep Archive",
+        "operation": "InitiateMultipartUploadReplTime",
+        "group": "S3-API-GDA-Tier1"
+      },
+      "sku": "HP7P46URA58NPB9Y"
+    },
+    "serviceCode": "AmazonS3GlacierDeepArchive",
+    "terms": {
+      "OnDemand": {
+        "HP7P46URA58NPB9Y.JRTCKXETXF": {
+          "priceDimensions": {
+            "HP7P46URA58NPB9Y.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.005 per 1,000 Requests for Initiate Multipart Upload for Replication Time Control (RTC) to Glacier Deep Archive in US East (N. Virginia)",
+              "appliesTo": [],
+              "rateCode": "HP7P46URA58NPB9Y.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000050000"
+              }
+            }
+          },
+          "sku": "HP7P46URA58NPB9Y",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261120174133",
+    "publicationDate": "2026-11-20T17:41:33Z"
+  },
+  {
+    "product": {
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3GlacierDeepArchive",
+        "groupDescription": "Glacier Deep Archive Bulk Restore Requests",
+        "usagetype": "Requests-GDA-Tier5",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon S3 Glacier Deep Archive",
+        "operation": "",
+        "group": "S3-API-Tier5"
+      },
+      "sku": "JKJJ28K7NEVPDS24"
+    },
+    "serviceCode": "AmazonS3GlacierDeepArchive",
+    "terms": {
+      "OnDemand": {
+        "JKJJ28K7NEVPDS24.JRTCKXETXF": {
+          "priceDimensions": {
+            "JKJJ28K7NEVPDS24.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.025 per 1,000 Bulk requests to Glacier Deep Archive in US East (N. Virginia)",
+              "appliesTo": [],
+              "rateCode": "JKJJ28K7NEVPDS24.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000250000"
+              }
+            }
+          },
+          "sku": "JKJJ28K7NEVPDS24",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261120174133",
+    "publicationDate": "2026-11-20T17:41:33Z"
+  },
+  {
+    "product": {
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3GlacierDeepArchive",
+        "groupDescription": "Complete Multipart Upload for repl to Glacier Deep Archive",
+        "usagetype": "Requests-GDA-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon S3 Glacier Deep Archive",
+        "operation": "CompleteMultipartUploadForRepl",
+        "group": "S3-API-GDA-Tier1"
+      },
+      "sku": "PAQWRT888JMZE37W"
+    },
+    "serviceCode": "AmazonS3GlacierDeepArchive",
+    "terms": {
+      "OnDemand": {
+        "PAQWRT888JMZE37W.JRTCKXETXF": {
+          "priceDimensions": {
+            "PAQWRT888JMZE37W.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.05 per 1,000 CompleteMultipartUploadForRepl requests to Glacier Deep Archive in US East (N. Virginia)",
+              "appliesTo": [],
+              "rateCode": "PAQWRT888JMZE37W.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000500000"
+              }
+            }
+          },
+          "sku": "PAQWRT888JMZE37W",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261120174133",
+    "publicationDate": "2026-11-20T17:41:33Z"
+  },
+  {
+    "product": {
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3GlacierDeepArchive",
+        "groupDescription": "Complete Multipart Upload for Replication Time Control (RTC) to Glacier Deep Archive",
+        "usagetype": "Requests-GDA-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon S3 Glacier Deep Archive",
+        "operation": "CompleteMultipartUploadReplTime",
+        "group": "S3-API-GDA-Tier1"
+      },
+      "sku": "PCZFP29GGYQX2G96"
+    },
+    "serviceCode": "AmazonS3GlacierDeepArchive",
+    "terms": {
+      "OnDemand": {
+        "PCZFP29GGYQX2G96.JRTCKXETXF": {
+          "priceDimensions": {
+            "PCZFP29GGYQX2G96.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.05 per 1,000 Requests for Complete Multipart Upload for Replication Time Control (RTC) to Glacier Deep Archive in US East (N. Virginia)",
+              "appliesTo": [],
+              "rateCode": "PCZFP29GGYQX2G96.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000500000"
+              }
+            }
+          },
+          "sku": "PCZFP29GGYQX2G96",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261120174133",
+    "publicationDate": "2026-11-20T17:41:33Z"
+  },
+  {
+    "product": {
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3GlacierDeepArchive",
+        "groupDescription": "PUT for Replication Time Control (RTC) to Glacier Deep Archive",
+        "usagetype": "Requests-GDA-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon S3 Glacier Deep Archive",
+        "operation": "PutObjectReplTime",
+        "group": "S3-API-GDA-Tier1"
+      },
+      "sku": "RY56ECRYGY8FW5NY"
+    },
+    "serviceCode": "AmazonS3GlacierDeepArchive",
+    "terms": {
+      "OnDemand": {
+        "RY56ECRYGY8FW5NY.JRTCKXETXF": {
+          "priceDimensions": {
+            "RY56ECRYGY8FW5NY.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.05 per 1,000 Requests for PUT for Replication Time Control (RTC) to Glacier Deep Archive in US East (N. Virginia)",
+              "appliesTo": [],
+              "rateCode": "RY56ECRYGY8FW5NY.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000500000"
+              }
+            }
+          },
+          "sku": "RY56ECRYGY8FW5NY",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261120174133",
+    "publicationDate": "2026-11-20T17:41:33Z"
+  },
+  {
+    "product": {
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3GlacierDeepArchive",
+        "groupDescription": "GDA Standard Restore Requests",
+        "usagetype": "Requests-GDA-Tier3",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon S3 Glacier Deep Archive",
+        "operation": "",
+        "group": "S3-API-GDA-Tier3"
+      },
+      "sku": "SBYTEPUF7PY2UDK2"
+    },
+    "serviceCode": "AmazonS3GlacierDeepArchive",
+    "terms": {
+      "OnDemand": {
+        "SBYTEPUF7PY2UDK2.JRTCKXETXF": {
+          "priceDimensions": {
+            "SBYTEPUF7PY2UDK2.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.10 per 1,000 Standard requests to Glacier Deep Archive in US East (N. Virginia)",
+              "appliesTo": [],
+              "rateCode": "SBYTEPUF7PY2UDK2.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0001000000"
+              }
+            }
+          },
+          "sku": "SBYTEPUF7PY2UDK2",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261120174133",
+    "publicationDate": "2026-11-20T17:41:33Z"
+  },
+  {
+    "product": {
+      "attributes": {
+        "volumeType": "Glacier Deep Archive",
+        "storageClass": "Archive",
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3GlacierDeepArchive",
+        "usagetype": "TimedStorage-GDA-ByteHrs",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon S3 Glacier Deep Archive",
+        "operation": ""
+      },
+      "sku": "SKAKWE8C8SPXCVHA"
+    },
+    "serviceCode": "AmazonS3GlacierDeepArchive",
+    "terms": {
+      "OnDemand": {
+        "SKAKWE8C8SPXCVHA.JRTCKXETXF": {
+          "priceDimensions": {
+            "SKAKWE8C8SPXCVHA.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB-Mo",
+              "endRange": "Inf",
+              "description": "$0.00099 per GB-Month for storage used in Glacier Deep Archive in US East (N. Virginia)",
+              "appliesTo": [],
+              "rateCode": "SKAKWE8C8SPXCVHA.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0009900000"
+              }
+            }
+          },
+          "sku": "SKAKWE8C8SPXCVHA",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261120174133",
+    "publicationDate": "2026-11-20T17:41:33Z"
+  },
+  {
+    "product": {
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3GlacierDeepArchive",
+        "groupDescription": "Initiate Multipart Upload for replication to Glacier Deep Archive",
+        "usagetype": "Requests-GDA-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon S3 Glacier Deep Archive",
+        "operation": "InitiateMultipartUploadForRepl",
+        "group": "S3-API-GDA-Tier1"
+      },
+      "sku": "VTKUMHFP3SKXS37Y"
+    },
+    "serviceCode": "AmazonS3GlacierDeepArchive",
+    "terms": {
+      "OnDemand": {
+        "VTKUMHFP3SKXS37Y.JRTCKXETXF": {
+          "priceDimensions": {
+            "VTKUMHFP3SKXS37Y.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.005 per 1,000 InitiateMultipartUploadForRepl requests in US East (N. Virginia)",
+              "appliesTo": [],
+              "rateCode": "VTKUMHFP3SKXS37Y.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000050000"
+              }
+            }
+          },
+          "sku": "VTKUMHFP3SKXS37Y",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261120174133",
+    "publicationDate": "2026-11-20T17:41:33Z"
+  },
+  {
+    "product": {
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Fee for Standard Retrieval of data stored from Glacier Deep Archive",
+        "servicecode": "AmazonS3GlacierDeepArchive",
+        "feeCode": "S3-Standard-Retrieval",
+        "usagetype": "Standard-Retrieval-Bytes",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon S3 Glacier Deep Archive",
+        "operation": "DeepArchiveRestoreObject"
+      },
+      "sku": "X3ZPM3MNWP6594U3"
+    },
+    "serviceCode": "AmazonS3GlacierDeepArchive",
+    "terms": {
+      "OnDemand": {
+        "X3ZPM3MNWP6594U3.JRTCKXETXF": {
+          "priceDimensions": {
+            "X3ZPM3MNWP6594U3.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.02 per GB Standard retrieval fee from Glacier Deep Archive in US East (N. Virginia)",
+              "appliesTo": [],
+              "rateCode": "X3ZPM3MNWP6594U3.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0200000000"
+              }
+            }
+          },
+          "sku": "X3ZPM3MNWP6594U3",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261120174133",
+    "publicationDate": "2026-11-20T17:41:33Z"
+  },
+  {
+    "product": {
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3GlacierDeepArchive",
+        "groupDescription": "Lifecycle to Glacier Deep Archive",
+        "usagetype": "Requests-Tier3",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon S3 Glacier Deep Archive",
+        "operation": "S3-GDATransition",
+        "group": "S3-API-Tier3"
+      },
+      "sku": "XCCX33UM7XVT7XUE"
+    },
+    "serviceCode": "AmazonS3GlacierDeepArchive",
+    "terms": {
+      "OnDemand": {
+        "XCCX33UM7XVT7XUE.JRTCKXETXF": {
+          "priceDimensions": {
+            "XCCX33UM7XVT7XUE.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.05 per 1,000 Lifecycle requests to Glacier Deep Archive in US East (N. Virginia)",
+              "appliesTo": [],
+              "rateCode": "XCCX33UM7XVT7XUE.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000500000"
+              }
+            }
+          },
+          "sku": "XCCX33UM7XVT7XUE",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261120174133",
+    "publicationDate": "2026-11-20T17:41:33Z"
+  }
+]

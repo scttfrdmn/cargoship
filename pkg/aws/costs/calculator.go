@@ -463,25 +463,27 @@ const (
 	DeleteRequestCost = 0.0
 )
 
-// Glacier restore costs (Issue #169 Phase 3)
+// Glacier restore costs (Issue #169 Phase 3), from the canonical table (#237).
+// DEEP_ARCHIVE's restore requests were 4x (standard) and 10x (bulk) too low,
+// and GLACIER's bulk restore requests are free (#1391).
 const (
 	// Glacier restore request costs (per 1000 requests)
-	GlacierRestoreRequestExpedited = 10.0  // $10 per 1000 requests
-	GlacierRestoreRequestStandard  = 0.05  // $0.05 per 1000 requests
-	GlacierRestoreRequestBulk      = 0.025 // $0.025 per 1000 requests
+	GlacierRestoreRequestExpedited = pricingfallback.GlacierRestoreRequestExpedited
+	GlacierRestoreRequestStandard  = pricingfallback.GlacierRestoreRequestStandard
+	GlacierRestoreRequestBulk      = pricingfallback.GlacierRestoreRequestBulk
 
 	// Glacier restore per-GB costs (for temporary copy)
-	GlacierRestorePerGBExpedited = 0.03   // $0.03 per GB
-	GlacierRestorePerGBStandard  = 0.01   // $0.01 per GB
-	GlacierRestorePerGBBulk      = 0.0025 // $0.0025 per GB
+	GlacierRestorePerGBExpedited = pricingfallback.GlacierRetrievalPerGBExpedited
+	GlacierRestorePerGBStandard  = pricingfallback.GlacierRetrievalPerGBStandard
+	GlacierRestorePerGBBulk      = pricingfallback.GlacierRetrievalPerGBBulk
 
 	// Deep Archive restore request costs (per 1000 requests)
-	DeepArchiveRestoreRequestStandard = 0.025  // $0.025 per 1000 requests
-	DeepArchiveRestoreRequestBulk     = 0.0025 // $0.0025 per 1000 requests
+	DeepArchiveRestoreRequestStandard = pricingfallback.DeepArchiveRestoreRequestStandard
+	DeepArchiveRestoreRequestBulk     = pricingfallback.DeepArchiveRestoreRequestBulk
 
 	// Deep Archive restore per-GB costs
-	DeepArchiveRestorePerGBStandard = 0.02   // $0.02 per GB
-	DeepArchiveRestorePerGBBulk     = 0.0025 // $0.0025 per GB
+	DeepArchiveRestorePerGBStandard = pricingfallback.DeepArchiveRetrievalPerGBStandard
+	DeepArchiveRestorePerGBBulk     = pricingfallback.DeepArchiveRetrievalPerGBBulk
 )
 
 // Minimum storage duration requirements (in days)

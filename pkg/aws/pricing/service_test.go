@@ -119,6 +119,7 @@ func createMockDataTransferProduct(price string) string {
 				"fromLocation":  "US East (N. Virginia)",
 				"usagetype":     "DataTransfer-Out-Bytes",
 				"toLocation":    "External",
+				"transferType":  "AWS Outbound",
 			},
 		},
 		"terms": map[string]interface{}{
@@ -325,8 +326,12 @@ func TestService_fetchPricingData_Success(t *testing.T) {
 		serviceCodes[call.ServiceCode]++
 	}
 
-	if serviceCodes["AmazonS3"] != 3 {
-		t.Errorf("fetchPricingData() should call AmazonS3 service 3 times, got %d", serviceCodes["AmazonS3"])
+	// AmazonS3's Storage and API Request families; DEEP_ARCHIVE's storage and
+	// PUT under its own service code; egress from AWSDataTransfer (#1391).
+	for code, want := range map[string]int{"AmazonS3": 2, "AmazonS3GlacierDeepArchive": 2, "AWSDataTransfer": 1} {
+		if serviceCodes[code] != want {
+			t.Errorf("fetchPricingData() called %s %d times, want %d", code, serviceCodes[code], want)
+		}
 	}
 
 	if time.Since(result.UpdatedAt) > time.Minute {
@@ -344,9 +349,8 @@ func TestStorageClassForVolumeType(t *testing.T) {
 		"Intelligent-Tiering Frequent Access": config.StorageClassIntelligentTiering,
 		"Glacier Instant Retrieval":           config.StorageClassGlacierIR,
 		"Amazon Glacier":                      config.StorageClassGlacier, // #1391, from the recording
-		// The recording's only Deep Archive storage product is its staging
-		// charge, so DEEP_ARCHIVE has no live price (#1391).
-		"Glacier Deep Archive":   "",
+		// DEEP_ARCHIVE's, under its own service code (#1391).
+		"Glacier Deep Archive":   config.StorageClassDeepArchive,
 		"Amazon Glacier Staging": "",
 		// Other Intelligent-Tiering tiers, and classes CargoShip doesn't price.
 		"Intelligent-Tiering Infrequent Access": "",
@@ -363,148 +367,88 @@ func TestStorageClassForVolumeType(t *testing.T) {
 			t.Errorf("StorageClassForProduct(volumeType %q) = %q, want %q", volumeType, got, want)
 		}
 	}
-}
-
-func TestService_extractStorageClassFromRequest(t *testing.T) {
-	service := NewService(&MockPricingClient{})
-
-	tests := []struct {
-		name       string
-		attributes map[string]interface{}
-		expected   string
-	}{
-		{
-			name:       "Standard PUT (Tier1)",
-			attributes: map[string]interface{}{"group": "S3-API-Tier1"},
-			expected:   string(config.StorageClassStandard),
-		},
-		{
-			name:       "Standard-IA PUT",
-			attributes: map[string]interface{}{"group": "S3-API-SIA-Tier1"},
-			expected:   string(config.StorageClassStandardIA),
-		},
-		{
-			name:       "One Zone-IA PUT",
-			attributes: map[string]interface{}{"group": "S3-API-ZIA-Tier1"},
-			expected:   string(config.StorageClassOneZoneIA),
-		},
-		{
-			name:       "Glacier IR PUT",
-			attributes: map[string]interface{}{"group": "S3-API-GIR-Tier1"},
-			expected:   string(config.StorageClassGlacierIR), // #1208: GIR is Glacier Instant Retrieval, not GLACIER
-		},
-		{
-			name:       "GET (Tier2) is skipped — not PUT pricing",
-			attributes: map[string]interface{}{"group": "S3-API-Tier2"},
-			expected:   "",
-		},
-		{
-			name:       "Unmodeled Tier1 group (Express One Zone) is skipped",
-			attributes: map[string]interface{}{"group": "S3-API-XZ-Tier1"},
-			expected:   "",
-		},
+	// A product of another service code prices nothing: AmazonS3's "Glacier Deep
+	// Archive" product is its staging charge (#1391).
+	if got := StorageClassForProduct(map[string]string{"volumeType": "Glacier Deep Archive", "servicecode": "AmazonS3"}); got != "" {
+		t.Errorf("AmazonS3's Glacier Deep Archive product prices %q, want none", got)
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := service.extractStorageClassFromRequest(tt.attributes)
-			if result != tt.expected {
-				t.Errorf("extractStorageClassFromRequest() = %q, want %q", result, tt.expected)
-			}
-		})
+	if got := StorageClassForProduct(map[string]string{"volumeType": "Standard", "servicecode": "AmazonS3GlacierDeepArchive"}); got != "" {
+		t.Errorf("a Deep Archive service product named Standard prices %q, want none", got)
 	}
 }
 
-func TestService_extractPriceFromTerms(t *testing.T) {
-	service := NewService(&MockPricingClient{})
-
+// TestRequestQuery_Groups: the request product of each class and verb is its
+// own group (#252, #1208, #1253, #1391): the storage class is carried in the
+// `group` attribute, not `storageClass`, which is empty for this family.
+func TestRequestQuery_Groups(t *testing.T) {
 	tests := []struct {
-		name        string
-		productData map[string]interface{}
-		expected    float64
+		verb    string
+		class   config.StorageClass
+		service string
+		group   string
 	}{
-		{
-			name: "Valid pricing structure",
-			productData: map[string]interface{}{
-				"terms": map[string]interface{}{
-					"OnDemand": map[string]interface{}{
-						"term1": map[string]interface{}{
-							"priceDimensions": map[string]interface{}{
-								"dim1": map[string]interface{}{
-									"pricePerUnit": map[string]interface{}{
-										"USD": "0.023",
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-			expected: 0.023,
-		},
-		{
-			name: "Multiple terms - use any valid",
-			productData: map[string]interface{}{
-				"terms": map[string]interface{}{
-					"OnDemand": map[string]interface{}{
-						"term1": map[string]interface{}{
-							"priceDimensions": map[string]interface{}{
-								"dim1": map[string]interface{}{
-									"pricePerUnit": map[string]interface{}{
-										"USD": "0.025",
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-			expected: 0.025, // Should get the valid price
-		},
-		{
-			name: "Missing terms",
-			productData: map[string]interface{}{
-				"product": map[string]interface{}{},
-			},
-			expected: 0,
-		},
-		{
-			name: "Missing OnDemand",
-			productData: map[string]interface{}{
-				"terms": map[string]interface{}{
-					"Reserved": map[string]interface{}{},
-				},
-			},
-			expected: 0,
-		},
-		{
-			name: "Invalid price format",
-			productData: map[string]interface{}{
-				"terms": map[string]interface{}{
-					"OnDemand": map[string]interface{}{
-						"term1": map[string]interface{}{
-							"priceDimensions": map[string]interface{}{
-								"dim1": map[string]interface{}{
-									"pricePerUnit": map[string]interface{}{
-										"USD": "invalid",
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-			expected: 0,
-		},
+		{"PUT", config.StorageClassStandard, ServiceS3, "S3-API-Tier1"},
+		{"COPY", config.StorageClassStandard, ServiceS3, "S3-API-Tier1"},
+		{"PUT", config.StorageClassIntelligentTiering, ServiceS3, "S3-API-Tier1"},
+		{"PUT", config.StorageClassStandardIA, ServiceS3, "S3-API-SIA-Tier1"},
+		{"PUT", config.StorageClassOneZoneIA, ServiceS3, "S3-API-ZIA-Tier1"},
+		{"PUT", config.StorageClassGlacierIR, ServiceS3, "S3-API-GIR-Tier1"}, // #1208: GIR is Glacier Instant Retrieval, not GLACIER
+		{"PUT", config.StorageClassDeepArchive, ServiceS3DeepArchive, "S3-API-GDA-Tier1"},
+		{"GET", config.StorageClassStandard, ServiceS3, "S3-API-Tier2"},
+		{"SELECT", config.StorageClassGlacierIR, ServiceS3, "S3-API-GIR-Tier2"},
 	}
-
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := service.extractPriceFromTerms(tt.productData)
-			if result != tt.expected {
-				t.Errorf("extractPriceFromTerms() = %v, want %v", result, tt.expected)
-			}
-		})
+		q, ok := RequestQuery(tt.verb, tt.class)
+		if !ok || q.ServiceCode != tt.service || q.Filters["group"] != tt.group {
+			t.Errorf("RequestQuery(%s, %s) = %s %q, %v; want %s %q", tt.verb, tt.class, q.ServiceCode, q.Filters["group"], ok, tt.service, tt.group)
+		}
+	}
+	for _, none := range []struct {
+		verb  string
+		class config.StorageClass
+	}{
+		{"PUT", config.StorageClassGlacier},
+		{"GET", config.StorageClassGlacier},
+		{"GET", config.StorageClassDeepArchive},
+		{"DELETE", config.StorageClassStandard},
+	} {
+		if q, ok := RequestQuery(none.verb, none.class); ok {
+			t.Errorf("RequestQuery(%s, %s) = %+v, want none", none.verb, none.class, q)
+		}
+	}
+}
+
+// TestProduct_FirstTierUSD: the first tier is the dimension at beginRange 0
+// (or with none), chosen the same way every time; $0 counts for FirstTierUSD
+// and not for FirstTierPrice.
+func TestProduct_FirstTierUSD(t *testing.T) {
+	tests := []struct {
+		name  string
+		doc   string
+		usd   float64
+		ok    bool
+		price bool
+	}{
+		{"tiered", `{"terms":{"OnDemand":{"T":{"priceDimensions":{"a":{"beginRange":"51200","pricePerUnit":{"USD":"0.022"}},"b":{"beginRange":"0","pricePerUnit":{"USD":"0.023"}}}}}}}`, 0.023, true, true},
+		{"no beginRange", `{"terms":{"OnDemand":{"T":{"priceDimensions":{"a":{"pricePerUnit":{"USD":"0.09"}}}}}}}`, 0.09, true, true},
+		{"zero", `{"terms":{"OnDemand":{"T":{"priceDimensions":{"a":{"beginRange":"0","pricePerUnit":{"USD":"0.0000000000"}}}}}}}`, 0, true, false},
+		{"no first tier", `{"terms":{"OnDemand":{"T":{"priceDimensions":{"a":{"beginRange":"10240","pricePerUnit":{"USD":"0.085"}}}}}}}`, 0, false, false},
+		{"no price", `{"product":{"attributes":{}}}`, 0, false, false},
+	}
+	for _, tt := range tests {
+		p, err := ParseProduct(tt.doc)
+		if err != nil {
+			t.Fatalf("%s: %v", tt.name, err)
+		}
+		if usd, ok := p.FirstTierUSD(); usd != tt.usd || ok != tt.ok {
+			t.Errorf("%s: FirstTierUSD = %v, %v; want %v, %v", tt.name, usd, ok, tt.usd, tt.ok)
+		}
+		if _, ok := p.FirstTierPrice(); ok != tt.price {
+			t.Errorf("%s: FirstTierPrice ok = %v, want %v", tt.name, ok, tt.price)
+		}
+	}
+	if _, err := ParseProduct("invalid json"); err == nil {
+		t.Error("ParseProduct(invalid json) succeeded")
 	}
 }
 
@@ -708,8 +652,10 @@ func TestService_parseS3StorageProduct(t *testing.T) {
 			},
 		},
 		{
-			name:        "Glacier Deep Archive's storage product is its staging charge",
-			product:     createMockS3StorageProduct("Glacier Deep Archive", "0.021"),
+			name: "AmazonS3's Glacier Deep Archive product is its staging charge",
+			product: `{"serviceCode":"AmazonS3","product":{"attributes":{"volumeType":"Glacier Deep Archive",` +
+				`"usagetype":"TimedStorage-GDA-Staging","servicecode":"AmazonS3"}},` +
+				`"terms":{"OnDemand":{"T":{"priceDimensions":{"D":{"beginRange":"0","pricePerUnit":{"USD":"0.021"}}}}}}}`,
 			expectError: true,
 			expected:    map[config.StorageClass]float64{},
 		},
@@ -752,7 +698,7 @@ func TestService_parseS3StorageProduct(t *testing.T) {
 	}
 }
 
-func TestService_internetEgressPrice(t *testing.T) {
+func TestService_highestPrice_Egress(t *testing.T) {
 	tests := []struct {
 		name     string
 		product  string
@@ -775,92 +721,40 @@ func TestService_internetEgressPrice(t *testing.T) {
 		},
 		{
 			name:    "Missing price",
-			product: `{"product": {"attributes": {"usagetype": "DataTransfer-Out-Bytes", "toLocation": "External"}}}`,
+			product: `{"product": {"attributes": {"usagetype": "DataTransfer-Out-Bytes", "toLocation": "External", "transferType": "AWS Outbound"}}}`,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result, egress := internetEgressPrice(tt.product)
+			result, egress := highestPrice([]string{tt.product}, InternetEgressQuery())
 			if result != tt.expected || egress != tt.egress {
-				t.Errorf("internetEgressPrice() = %v, %v; want %v, %v", result, egress, tt.expected, tt.egress)
+				t.Errorf("highestPrice(egress) = %v, %v; want %v, %v", result, egress, tt.expected, tt.egress)
 			}
 		})
 	}
 }
 
-func TestService_parseS3RequestProduct(t *testing.T) {
-	service := NewService(&MockPricingClient{})
-	priceData := &PriceData{
-		RequestPrice: make(map[config.StorageClass]float64),
-	}
-
-	tests := []struct {
-		name        string
-		product     string
-		expectError bool
-		expected    map[config.StorageClass]float64
-	}{
-		{
-			// #1252: the Price List value is per request; RequestPrice is per
-			// 1,000 requests, so $0.000005 per request is $0.005 per 1,000.
-			name:        "Standard PUT product (Tier1)",
-			product:     createMockRequestProduct("S3-API-Tier1", "0.000005"),
-			expectError: false,
-			expected: map[config.StorageClass]float64{
-				config.StorageClassStandard: 0.005,
-			},
-		},
-		{
-			name:        "Glacier IR PUT product (#1208)",
-			product:     createMockRequestProduct("S3-API-GIR-Tier1", "0.00002"),
-			expectError: false,
-			expected: map[config.StorageClass]float64{
-				config.StorageClassGlacierIR: 0.02,
-			},
-		},
-		{
-			name:        "Invalid JSON",
-			product:     "invalid json",
-			expectError: true,
-			expected:    map[config.StorageClass]float64{},
-		},
-		{
-			name:        "GET tier is skipped (not PUT pricing)",
-			product:     createMockRequestProduct("S3-API-Tier2", "0.0000004"),
-			expectError: true, // extractStorageClassFromRequest returns "" -> "unknown request type"
-			expected:    map[config.StorageClass]float64{},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// Reset price data
-			priceData.RequestPrice = make(map[config.StorageClass]float64)
-
-			err := service.parseS3RequestProduct(tt.product, priceData)
-
-			if tt.expectError && err == nil {
-				t.Errorf("parseS3RequestProduct() expected error but got nil")
+// TestService_highestPrice_Requests: a request product prices its own class
+// and tier and no other; the Price List value is per request (#1252, #1208).
+func TestService_highestPrice_Requests(t *testing.T) {
+	gir := createMockRequestProduct("S3-API-GIR-Tier1", "0.00002")
+	get := createMockRequestProduct("S3-API-Tier2", "0.0000004")
+	for _, class := range pricingfallback.Classes() {
+		q, ok := RequestQuery("PUT", class)
+		if !ok {
+			continue
+		}
+		price, found := highestPrice([]string{gir, get, "invalid json"}, q)
+		if class == config.StorageClassGlacierIR {
+			if !found || math.Abs(price*requestsPerPriceUnit-0.02) > 1e-12 {
+				t.Errorf("GLACIER_IR PUT = %v, %v; want 0.02 per 1,000", price*requestsPerPriceUnit, found)
 			}
-			if !tt.expectError && err != nil {
-				t.Errorf("parseS3RequestProduct() unexpected error: %v", err)
-			}
-
-			if !tt.expectError {
-				for class, expectedPrice := range tt.expected {
-					if actualPrice, exists := priceData.RequestPrice[class]; !exists || math.Abs(actualPrice-expectedPrice) > 1e-12 {
-						t.Errorf("parseS3RequestProduct() price for %v = %v, want %v", class, actualPrice, expectedPrice)
-					}
-				}
-				// #1208: one product prices one class, and no other.
-				for class, price := range priceData.RequestPrice {
-					if _, want := tt.expected[class]; !want {
-						t.Errorf("parseS3RequestProduct() also priced %v at %v", class, price)
-					}
-				}
-			}
-		})
+			continue
+		}
+		if found {
+			t.Errorf("%s PUT priced at %v from another class's or tier's product", class, price)
+		}
 	}
 }
 
@@ -1020,11 +914,14 @@ func TestService_RequestPricesArePerThousand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetPricing: %v", err)
 	}
+	// INTELLIGENT_TIERING has no group of its own and is priced at
+	// STANDARD's (#1391).
 	want := map[config.StorageClass]float64{
-		config.StorageClassStandard:   0.005,
-		config.StorageClassStandardIA: 0.01,
-		config.StorageClassOneZoneIA:  0.01,
-		config.StorageClassGlacierIR:  0.02,
+		config.StorageClassStandard:           0.005,
+		config.StorageClassIntelligentTiering: 0.005,
+		config.StorageClassStandardIA:         0.01,
+		config.StorageClassOneZoneIA:          0.01,
+		config.StorageClassGlacierIR:          0.02,
 	}
 	if len(data.RequestPrice) != len(want) {
 		t.Errorf("RequestPrice = %v, want exactly %v", data.RequestPrice, want)

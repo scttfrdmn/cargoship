@@ -1,0 +1,1421 @@
+[
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "Data Returned by S3 Select in Glacier Instant Retrieval",
+        "usagetype": "Select-Returned-GIR-Bytes",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-GIR-Select-Returned"
+      },
+      "sku": "26TUJV6FNGAN44UY"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "26TUJV6FNGAN44UY.JRTCKXETXF": {
+          "priceDimensions": {
+            "26TUJV6FNGAN44UY.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.03 per GB - for bytes returned by S3 Select in Glacier Instant Retrieval",
+              "appliesTo": [],
+              "rateCode": "26TUJV6FNGAN44UY.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0300000000"
+              }
+            }
+          },
+          "sku": "26TUJV6FNGAN44UY",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "Object Retrieval in One Zone-Infrequent Access",
+        "usagetype": "Retrieval-ZIA",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-ZIA-Retrieval"
+      },
+      "sku": "2C7JEQ54QWYYWGZ6"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "2C7JEQ54QWYYWGZ6.JRTCKXETXF": {
+          "priceDimensions": {
+            "2C7JEQ54QWYYWGZ6.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.01 per GB - flat fee for all bytes retrieved in One Zone-Infrequent Access",
+              "appliesTo": [],
+              "rateCode": "2C7JEQ54QWYYWGZ6.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0100000000"
+              }
+            }
+          },
+          "sku": "2C7JEQ54QWYYWGZ6",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "Data Scanned by S3 Select in Standard-Infrequent Access",
+        "usagetype": "Select-Scanned-SIA-Bytes",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-SIA-Select-Scanned"
+      },
+      "sku": "5MHFFTDKXCFS7X5S"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "5MHFFTDKXCFS7X5S.JRTCKXETXF": {
+          "priceDimensions": {
+            "5MHFFTDKXCFS7X5S.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.00200 per GB - for bytes scanned by S3 Select in Standard-Infrequent Access",
+              "appliesTo": [],
+              "rateCode": "5MHFFTDKXCFS7X5S.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0020000000"
+              }
+            }
+          },
+          "sku": "5MHFFTDKXCFS7X5S",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "Data Scanned by S3 Select in Glacier Instant Retrieval",
+        "usagetype": "Select-Scanned-GIR-Bytes",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-GIR-Select-Scanned"
+      },
+      "sku": "6N4KQAG7UKQUMRC5"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "6N4KQAG7UKQUMRC5.JRTCKXETXF": {
+          "priceDimensions": {
+            "6N4KQAG7UKQUMRC5.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.002 per GB - for bytes scanned by S3 Select in Glacier Instant Retrieval",
+              "appliesTo": [],
+              "rateCode": "6N4KQAG7UKQUMRC5.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0020000000"
+              }
+            }
+          },
+          "sku": "6N4KQAG7UKQUMRC5",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "GET and all other requests to Glacier Instant Retrieval",
+        "usagetype": "Requests-GIR-Tier2",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-GIR-Tier2"
+      },
+      "sku": "6WKRC2AMC45PNCVZ"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "6WKRC2AMC45PNCVZ.JRTCKXETXF": {
+          "priceDimensions": {
+            "6WKRC2AMC45PNCVZ.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.1 per 10,000 GET and all other requests to Glacier Instant Retrieval",
+              "appliesTo": [],
+              "rateCode": "6WKRC2AMC45PNCVZ.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000100000"
+              }
+            }
+          },
+          "sku": "6WKRC2AMC45PNCVZ",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "Data Returned by S3 Select in Standard",
+        "usagetype": "Select-Returned-Bytes",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-Select-Returned"
+      },
+      "sku": "6ZRHK2ZNCNPKY7VP"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "6ZRHK2ZNCNPKY7VP.JRTCKXETXF": {
+          "priceDimensions": {
+            "6ZRHK2ZNCNPKY7VP.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.0007 per GB - for bytes returned by S3 Select in Standard",
+              "appliesTo": [],
+              "rateCode": "6ZRHK2ZNCNPKY7VP.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0007000000"
+              }
+            }
+          },
+          "sku": "6ZRHK2ZNCNPKY7VP",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "Object Retrieval in Standard-Infrequent Access",
+        "usagetype": "Retrieval-SIA",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-SIA-Retrieval"
+      },
+      "sku": "7594RTQEE8ND34GA"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "7594RTQEE8ND34GA.JRTCKXETXF": {
+          "priceDimensions": {
+            "7594RTQEE8ND34GA.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.01 per GB - flat fee for all bytes retrieved in Standard-Infrequent Access",
+              "appliesTo": [],
+              "rateCode": "7594RTQEE8ND34GA.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0100000000"
+              }
+            }
+          },
+          "sku": "7594RTQEE8ND34GA",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "PUT/COPY/POST or LIST requests to Express One Zone",
+        "usagetype": "Requests-XZ-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-XZ-Tier1"
+      },
+      "sku": "99AHEP6YCFFKSZA3"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "99AHEP6YCFFKSZA3.JRTCKXETXF": {
+          "priceDimensions": {
+            "99AHEP6YCFFKSZA3.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.00113 per 1,000 PUT Requests/COPY/POST or LIST Requests to Express One Zone",
+              "appliesTo": [],
+              "rateCode": "99AHEP6YCFFKSZA3.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000011300"
+              }
+            }
+          },
+          "sku": "99AHEP6YCFFKSZA3",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "GET and all other requests to Express One Zone",
+        "usagetype": "Requests-XZ-Tier2",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-XZ-Tier2"
+      },
+      "sku": "AZKVHVH3J9RBZEVM"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "AZKVHVH3J9RBZEVM.JRTCKXETXF": {
+          "priceDimensions": {
+            "AZKVHVH3J9RBZEVM.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.00003 per 1,000 GET and All Other Requests to Express One Zone",
+              "appliesTo": [],
+              "rateCode": "AZKVHVH3J9RBZEVM.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000000300"
+              }
+            }
+          },
+          "sku": "AZKVHVH3J9RBZEVM",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "PUT/COPY/POST or LIST requests to One Zone-Infrequent Access",
+        "usagetype": "Requests-ZIA-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-ZIA-Tier1"
+      },
+      "sku": "B7AD99B3N6FTT9TR"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "B7AD99B3N6FTT9TR.JRTCKXETXF": {
+          "priceDimensions": {
+            "B7AD99B3N6FTT9TR.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.01 per 1,000 PUT, COPY, POST or LIST requests to One Zone-Infrequent Access",
+              "appliesTo": [],
+              "rateCode": "B7AD99B3N6FTT9TR.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000100000"
+              }
+            }
+          },
+          "sku": "B7AD99B3N6FTT9TR",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "Object Retrieval in Glacier Instant Retrieval",
+        "usagetype": "Retrieval-GIR",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-GIR-Retrieval"
+      },
+      "sku": "CN3DWKRWAMMHWCA3"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "CN3DWKRWAMMHWCA3.JRTCKXETXF": {
+          "priceDimensions": {
+            "CN3DWKRWAMMHWCA3.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.03 per GB - flat fee for all bytes retrieved in Glacier Instant Retrieval",
+              "appliesTo": [],
+              "rateCode": "CN3DWKRWAMMHWCA3.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0300000000"
+              }
+            }
+          },
+          "sku": "CN3DWKRWAMMHWCA3",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "GET and all other requests to FSx for OpenZFS",
+        "usagetype": "Requests-FSXOPENZFS-Tier2",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-FSXOPENZFS-Tier2"
+      },
+      "sku": "D5SYYQ4TFQGPJHGY"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "D5SYYQ4TFQGPJHGY.JRTCKXETXF": {
+          "priceDimensions": {
+            "D5SYYQ4TFQGPJHGY.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.00003 per 1,000 GET and All Other Requests to FSx for OpenZFS",
+              "appliesTo": [],
+              "rateCode": "D5SYYQ4TFQGPJHGY.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000000300"
+              }
+            }
+          },
+          "sku": "D5SYYQ4TFQGPJHGY",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "Object Upload in Express One Zone",
+        "usagetype": "Upload-XZ",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-XZ-Upload"
+      },
+      "sku": "DQ5UB82HWX2EEFTM"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "DQ5UB82HWX2EEFTM.JRTCKXETXF": {
+          "priceDimensions": {
+            "DQ5UB82HWX2EEFTM.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.0032 per GB for Object Upload in Express One Zone",
+              "appliesTo": [],
+              "rateCode": "DQ5UB82HWX2EEFTM.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0032000000"
+              }
+            }
+          },
+          "sku": "DQ5UB82HWX2EEFTM",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "PUT/COPY/POST or LIST requests",
+        "usagetype": "Requests-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-Tier1"
+      },
+      "sku": "E9YHNFENF4XQBZR6"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "E9YHNFENF4XQBZR6.JRTCKXETXF": {
+          "priceDimensions": {
+            "E9YHNFENF4XQBZR6.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.005 per 1,000 PUT, COPY, POST, or LIST requests",
+              "appliesTo": [],
+              "rateCode": "E9YHNFENF4XQBZR6.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000050000"
+              }
+            }
+          },
+          "sku": "E9YHNFENF4XQBZR6",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "PUT/COPY/POST or LIST requests to Standard-Infrequent Access",
+        "usagetype": "Requests-SIA-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-SIA-Tier1"
+      },
+      "sku": "FNYHUPR3T466JJYM"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "FNYHUPR3T466JJYM.JRTCKXETXF": {
+          "priceDimensions": {
+            "FNYHUPR3T466JJYM.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.01 per 1,000 PUT, COPY, POST or LIST requests to Standard-Infrequent Access",
+              "appliesTo": [],
+              "rateCode": "FNYHUPR3T466JJYM.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000100000"
+              }
+            }
+          },
+          "sku": "FNYHUPR3T466JJYM",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "Data Returned by S3 Select in One Zone-Infrequent Access",
+        "usagetype": "Select-Returned-ZIA-Bytes",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-ZIA-Select-Returned"
+      },
+      "sku": "GEDWBB87THAPZSPK"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "GEDWBB87THAPZSPK.JRTCKXETXF": {
+          "priceDimensions": {
+            "GEDWBB87THAPZSPK.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.01 per GB - for bytes returned by S3 Select in One Zone-Infrequent Access",
+              "appliesTo": [],
+              "rateCode": "GEDWBB87THAPZSPK.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0100000000"
+              }
+            }
+          },
+          "sku": "GEDWBB87THAPZSPK",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "GET and all other requests  to Standard-Infrequent Access",
+        "usagetype": "Requests-SIA-Tier2",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-SIA-Tier2"
+      },
+      "sku": "GWU4HUHFNSRYMYNK"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "GWU4HUHFNSRYMYNK.JRTCKXETXF": {
+          "priceDimensions": {
+            "GWU4HUHFNSRYMYNK.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.01 per 10,000 GET and all other requests  to Standard-Infrequent Access",
+              "appliesTo": [],
+              "rateCode": "GWU4HUHFNSRYMYNK.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000010000"
+              }
+            }
+          },
+          "sku": "GWU4HUHFNSRYMYNK",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "PUT/COPY/POST or LIST requests to FSx for ONTAP",
+        "usagetype": "Requests-FSXONTAP-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-FSXONTAP-Tier1"
+      },
+      "sku": "HYBEP2Q9DAH4UTJS"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "HYBEP2Q9DAH4UTJS.JRTCKXETXF": {
+          "priceDimensions": {
+            "HYBEP2Q9DAH4UTJS.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.00113 per 1,000 PUT Requests/COPY/POST or LIST Requests to FSx for ONTAP",
+              "appliesTo": [],
+              "rateCode": "HYBEP2Q9DAH4UTJS.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000011300"
+              }
+            }
+          },
+          "sku": "HYBEP2Q9DAH4UTJS",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "Data Returned by S3 Select in Standard-Infrequent Access",
+        "usagetype": "Select-Returned-SIA-Bytes",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-SIA-Select-Returned"
+      },
+      "sku": "M3XNRQ3U4Y2BFKPK"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "M3XNRQ3U4Y2BFKPK.JRTCKXETXF": {
+          "priceDimensions": {
+            "M3XNRQ3U4Y2BFKPK.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.01 per GB - for bytes returned by S3 Select in Standard-Infrequent Access",
+              "appliesTo": [],
+              "rateCode": "M3XNRQ3U4Y2BFKPK.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0100000000"
+              }
+            }
+          },
+          "sku": "M3XNRQ3U4Y2BFKPK",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "Data Scanned by S3 Select in Standard",
+        "usagetype": "Select-Scanned-Bytes",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-Select-Scanned"
+      },
+      "sku": "NEWK2RS9PZ6RTYY4"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "NEWK2RS9PZ6RTYY4.JRTCKXETXF": {
+          "priceDimensions": {
+            "NEWK2RS9PZ6RTYY4.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.00200 per GB - for bytes scanned by S3 Select in Standard",
+              "appliesTo": [],
+              "rateCode": "NEWK2RS9PZ6RTYY4.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0020000000"
+              }
+            }
+          },
+          "sku": "NEWK2RS9PZ6RTYY4",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "Bulk Glacier Restore Requests",
+        "usagetype": "Requests-Tier5",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-Tier5"
+      },
+      "sku": "PGJ6CQV6AFUUNQTU"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "PGJ6CQV6AFUUNQTU.JRTCKXETXF": {
+          "priceDimensions": {
+            "PGJ6CQV6AFUUNQTU.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.00 per 1,000 - Bulk Glacier requests",
+              "appliesTo": [],
+              "rateCode": "PGJ6CQV6AFUUNQTU.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000000000"
+              }
+            }
+          },
+          "sku": "PGJ6CQV6AFUUNQTU",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "Tier2 Annotation Requests",
+        "usagetype": "Requests-Annotation-Tier2",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-Tier2"
+      },
+      "sku": "PNST5BXQFNPVQFW3"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "PNST5BXQFNPVQFW3.JRTCKXETXF": {
+          "priceDimensions": {
+            "PNST5BXQFNPVQFW3.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.0004 per 1,000 Tier2 Annotation Requests",
+              "appliesTo": [],
+              "rateCode": "PNST5BXQFNPVQFW3.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000004000"
+              }
+            }
+          },
+          "sku": "PNST5BXQFNPVQFW3",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "GET and all other requests to AWS Backup",
+        "usagetype": "Requests-BACKUP-Tier2",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-BACKUP-Tier2"
+      },
+      "sku": "Q392MCS2YGN84FQB"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "Q392MCS2YGN84FQB.JRTCKXETXF": {
+          "priceDimensions": {
+            "Q392MCS2YGN84FQB.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.00003 per 1,000 GET and All Other Requests to AWS Backup",
+              "appliesTo": [],
+              "rateCode": "Q392MCS2YGN84FQB.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000000300"
+              }
+            }
+          },
+          "sku": "Q392MCS2YGN84FQB",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "GET and all other requests to One Zone-Infrequent Access",
+        "usagetype": "Requests-ZIA-Tier2",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-ZIA-Tier2"
+      },
+      "sku": "Q8UHH97856JSTGFA"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "Q8UHH97856JSTGFA.JRTCKXETXF": {
+          "priceDimensions": {
+            "Q8UHH97856JSTGFA.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.01 per 10,000 GET and all other requests  to One Zone-Infrequent Access",
+              "appliesTo": [],
+              "rateCode": "Q8UHH97856JSTGFA.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000010000"
+              }
+            }
+          },
+          "sku": "Q8UHH97856JSTGFA",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "PUT/COPY/POST or LIST requests to FSx for OpenZFS",
+        "usagetype": "Requests-FSXOPENZFS-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-FSXOPENZFS-Tier1"
+      },
+      "sku": "R2ESWS52BURSZPS2"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "R2ESWS52BURSZPS2.JRTCKXETXF": {
+          "priceDimensions": {
+            "R2ESWS52BURSZPS2.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.00113 per 1,000 PUT Requests/COPY/POST or LIST Requests to FSx for OpenZFS",
+              "appliesTo": [],
+              "rateCode": "R2ESWS52BURSZPS2.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000011300"
+              }
+            }
+          },
+          "sku": "R2ESWS52BURSZPS2",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "PUT/COPY/POST or LIST requests to AWS Backup",
+        "usagetype": "Requests-BACKUP-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-BACKUP-Tier1"
+      },
+      "sku": "SYFBJMU6A4JY4FJH"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "SYFBJMU6A4JY4FJH.JRTCKXETXF": {
+          "priceDimensions": {
+            "SYFBJMU6A4JY4FJH.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.00113 per 1,000 PUT Requests/COPY/POST or LIST Requests to AWS Backup",
+              "appliesTo": [],
+              "rateCode": "SYFBJMU6A4JY4FJH.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000011300"
+              }
+            }
+          },
+          "sku": "SYFBJMU6A4JY4FJH",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "Object Retrieval in Express One Zone",
+        "usagetype": "Retrieval-XZ",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-XZ-Retrieval"
+      },
+      "sku": "T9AETT96P7QHQ78Y"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "T9AETT96P7QHQ78Y.JRTCKXETXF": {
+          "priceDimensions": {
+            "T9AETT96P7QHQ78Y.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.0006 per GB for Object Retrieval in Express One Zone",
+              "appliesTo": [],
+              "rateCode": "T9AETT96P7QHQ78Y.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0006000000"
+              }
+            }
+          },
+          "sku": "T9AETT96P7QHQ78Y",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "Data Scanned by S3 Select in One Zone-Infrequent Access",
+        "usagetype": "Select-Scanned-ZIA-Bytes",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-ZIA-Select-Scanned"
+      },
+      "sku": "TXNU6KVAHG6NXNRK"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "TXNU6KVAHG6NXNRK.JRTCKXETXF": {
+          "priceDimensions": {
+            "TXNU6KVAHG6NXNRK.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.00200 per GB - for bytes scanned by S3 Select in One Zone-Infrequent Access",
+              "appliesTo": [],
+              "rateCode": "TXNU6KVAHG6NXNRK.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0020000000"
+              }
+            }
+          },
+          "sku": "TXNU6KVAHG6NXNRK",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "Expedited Glacier Restore Requests",
+        "usagetype": "Requests-Tier6",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-Tier6"
+      },
+      "sku": "UZVPN9AWBCUHZHXM"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "UZVPN9AWBCUHZHXM.JRTCKXETXF": {
+          "priceDimensions": {
+            "UZVPN9AWBCUHZHXM.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.01 per Expedited Glacier request",
+              "appliesTo": [],
+              "rateCode": "UZVPN9AWBCUHZHXM.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0100000000"
+              }
+            }
+          },
+          "sku": "UZVPN9AWBCUHZHXM",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "Tier1 Annotation Requests",
+        "usagetype": "Requests-Annotation-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-Tier1"
+      },
+      "sku": "V7YYPPZU6NVVFB6Q"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "V7YYPPZU6NVVFB6Q.JRTCKXETXF": {
+          "priceDimensions": {
+            "V7YYPPZU6NVVFB6Q.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.005 per 1,000 Tier1 Annotation Requests",
+              "appliesTo": [],
+              "rateCode": "V7YYPPZU6NVVFB6Q.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000050000"
+              }
+            }
+          },
+          "sku": "V7YYPPZU6NVVFB6Q",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "PUT/COPY/POST or LIST requests to Glacier Instant Retrieval",
+        "usagetype": "Requests-GIR-Tier1",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-GIR-Tier1"
+      },
+      "sku": "YAXYB5WAVB7U5BRN"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "YAXYB5WAVB7U5BRN.JRTCKXETXF": {
+          "priceDimensions": {
+            "YAXYB5WAVB7U5BRN.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.02 per 1,000 PUT, COPY, POST or LIST requests to Glacier Instant Retrieval",
+              "appliesTo": [],
+              "rateCode": "YAXYB5WAVB7U5BRN.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000200000"
+              }
+            }
+          },
+          "sku": "YAXYB5WAVB7U5BRN",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "GET and all other requests to FSx for ONTAP",
+        "usagetype": "Requests-FSXONTAP-Tier2",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-FSXONTAP-Tier2"
+      },
+      "sku": "ZUP2ZPGCB8T49Y4P"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "ZUP2ZPGCB8T49Y4P.JRTCKXETXF": {
+          "priceDimensions": {
+            "ZUP2ZPGCB8T49Y4P.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.00003 per 1,000 GET and All Other Requests to FSx for ONTAP",
+              "appliesTo": [],
+              "rateCode": "ZUP2ZPGCB8T49Y4P.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000000300"
+              }
+            }
+          },
+          "sku": "ZUP2ZPGCB8T49Y4P",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "API Request",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "groupDescription": "GET and all other requests",
+        "usagetype": "Requests-Tier2",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "",
+        "group": "S3-API-Tier2"
+      },
+      "sku": "ZWQ6Q48CRJXX4FXE"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "ZWQ6Q48CRJXX4FXE.JRTCKXETXF": {
+          "priceDimensions": {
+            "ZWQ6Q48CRJXX4FXE.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Requests",
+              "endRange": "Inf",
+              "description": "$0.004 per 10,000 GET and all other requests",
+              "appliesTo": [],
+              "rateCode": "ZWQ6Q48CRJXX4FXE.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000004000"
+              }
+            }
+          },
+          "sku": "ZWQ6Q48CRJXX4FXE",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  }
+]

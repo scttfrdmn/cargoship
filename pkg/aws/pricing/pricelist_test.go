@@ -1,7 +1,8 @@
 package pricing
 
 import (
-	"context"
+	"math"
+	"strings"
 	"testing"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
@@ -37,6 +38,26 @@ func TestRecordedStorageProducts_EachMapsToItsClass(t *testing.T) {
 	if len(products) != len(want) {
 		t.Fatalf("recording has %d products, want %d", len(products), len(want))
 	}
+	// AmazonS3GlacierDeepArchive's one storage product is DEEP_ARCHIVE's.
+	gda, _ := recordedDocs(t, "pricelist-s3-deeparchive-us-east-1.recorded.json")
+	want["SKAKWE8C8SPXCVHA"] = config.StorageClassDeepArchive // TimedStorage-GDA-ByteHrs
+	var others int
+	for _, raw := range gda {
+		p, err := ParseProduct(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.SKU() == "SKAKWE8C8SPXCVHA" {
+			products = append(products, raw)
+		} else if got := StorageClassForProduct(p.Attributes); got != "" {
+			t.Errorf("Deep Archive product %s (%s) prices storage of %s, want none", p.SKU(), p.Attributes["usagetype"], got)
+		} else {
+			others++
+		}
+	}
+	if others != 21 {
+		t.Errorf("%d other Deep Archive products, want 21", others)
+	}
 	for _, raw := range products {
 		p, err := ParseProduct(raw)
 		if err != nil {
@@ -54,26 +75,169 @@ func TestRecordedStorageProducts_EachMapsToItsClass(t *testing.T) {
 	}
 }
 
-// TestStorageVolumeType_RoundTrips: the volumeType each class queries (the
-// budget gate's path, pkg/aws/cost) names a product that maps back to that
-// class (the estimate path, this package). DEEP_ARCHIVE has none.
-func TestStorageVolumeType_RoundTrips(t *testing.T) {
+// TestStorageQuery_RoundTrips: the query each class's storage price takes (the
+// budget gate's path, pkg/aws/cost) matches exactly one recorded product, the
+// one the estimate path (this package) maps to that class, at the recorded
+// price. DEEP_ARCHIVE's is under AmazonS3GlacierDeepArchive.
+func TestStorageQuery_RoundTrips(t *testing.T) {
+	all := allRecordedProducts(t)
 	for _, class := range pricingfallback.Classes() {
-		vt, ok := StorageVolumeType(class)
-		_, live := wantRecordedStorage[class]
+		q, ok := StorageQuery(class)
+		want, live := wantRecordedStorage[class]
 		if ok != live {
-			t.Errorf("StorageVolumeType(%s) = %q, %v; want a volume type only for a class the recording prices", class, vt, ok)
+			t.Errorf("StorageQuery(%s) = %+v, %v; want a query only for a class the recordings price", class, q, ok)
 			continue
 		}
 		if !ok {
 			continue
 		}
-		if got := StorageClassForProduct(map[string]string{"volumeType": vt}); got != class {
-			t.Errorf("volumeType %q maps to %q, want %q", vt, got, class)
+		var matched []float64
+		for _, p := range all {
+			if !p.Matches(q) {
+				continue
+			}
+			if StorageClassForProduct(p.Attributes) != class {
+				t.Errorf("%s's query matches %s, which maps to %q", class, p.SKU(), StorageClassForProduct(p.Attributes))
+			}
+			price, _ := p.FirstTierPrice()
+			matched = append(matched, price)
+		}
+		if len(matched) != 1 || math.Abs(matched[0]-want) > 1e-12 {
+			t.Errorf("%s's query matches prices %v, want exactly %v", class, matched, want)
 		}
 	}
-	if vt, ok := StorageVolumeType(config.StorageClass("REDUCED_REDUNDANCY")); ok {
-		t.Errorf("REDUCED_REDUNDANCY volume type = %q, want none", vt)
+	if q, ok := StorageQuery(config.StorageClass("REDUCED_REDUNDANCY")); ok {
+		t.Errorf("REDUCED_REDUNDANCY query = %+v, want none", q)
+	}
+	if q, _ := StorageQuery(config.StorageClassDeepArchive); q.ServiceCode != ServiceS3DeepArchive {
+		t.Errorf("DEEP_ARCHIVE storage service = %q, want %s", q.ServiceCode, ServiceS3DeepArchive)
+	}
+}
+
+// allRecordedProducts parses every recorded product.
+func allRecordedProducts(t *testing.T) []Product {
+	t.Helper()
+	var all []Product
+	for _, name := range recordedFiles {
+		docs, _ := recordedDocs(t, name)
+		for _, raw := range docs {
+			p, err := ParseProduct(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			all = append(all, p)
+		}
+	}
+	return all
+}
+
+// TestRequestQuery_EachTierItsOwnProduct: each class and tier with a live
+// request price matches exactly one recorded product (or, for DEEP_ARCHIVE's
+// PUT, one of the 15 Requests-GDA-Tier1 products: operation PutObject), at
+// the fallback table's price, which the recordings confirm. GLACIER has no
+// request product in either list, and DEEP_ARCHIVE no GET tier: both are the
+// table's.
+func TestRequestQuery_EachTierItsOwnProduct(t *testing.T) {
+	all := allRecordedProducts(t)
+	for _, class := range pricingfallback.Classes() {
+		for _, verb := range []string{"PUT", "GET"} {
+			q, ok := RequestQuery(verb, class)
+			noLive := class == config.StorageClassGlacier || (class == config.StorageClassDeepArchive && verb == "GET")
+			if ok == noLive {
+				t.Errorf("RequestQuery(%s, %s) ok = %v", verb, class, ok)
+				continue
+			}
+			if !ok {
+				continue
+			}
+			var matched []string
+			var price float64
+			for _, p := range all {
+				if p.Matches(q) && familyFits(p, q) {
+					matched = append(matched, p.SKU()+" "+p.Attributes["usagetype"]+" "+p.Attributes["operation"])
+					price, _ = p.FirstTierPrice()
+				}
+			}
+			if len(matched) != 1 {
+				t.Errorf("%s %s matches %v, want exactly one product", verb, class, matched)
+				continue
+			}
+			want := pricingfallback.RequestPrice(verb, class)
+			if got := price * 1000; math.Abs(got-want) > 1e-12 {
+				t.Errorf("%s %s: recorded %v per 1,000, the table has %v", verb, class, got, want)
+			}
+		}
+	}
+	for _, verb := range []string{"DELETE", "BOGUS"} {
+		if q, ok := RequestQuery(verb, config.StorageClassStandard); ok {
+			t.Errorf("RequestQuery(%s) = %+v, want none", verb, q)
+		}
+	}
+}
+
+// familyFits reports whether p passes q's productFamily filter, which the API
+// applies and Matches leaves to it.
+func familyFits(p Product, q Query) bool {
+	f, ok := q.Filters["productFamily"]
+	return !ok || p.Product.ProductFamily == f
+}
+
+// TestInternetEgressQuery_TheRecordedProduct: the egress query matches
+// AWSDataTransfer's one recorded product, at its first tier. AmazonS3's own
+// Data Transfer family lists the same egress at $0.00 and isn't asked.
+func TestInternetEgressQuery_TheRecordedProduct(t *testing.T) {
+	q := InternetEgressQuery()
+	if q.ServiceCode != ServiceDataTransfer || !q.FromRegion {
+		t.Fatalf("InternetEgressQuery = %+v", q)
+	}
+	var matched []float64
+	for _, p := range allRecordedProducts(t) {
+		if p.Matches(q) {
+			price, _ := p.FirstTierPrice()
+			matched = append(matched, price)
+		}
+	}
+	if len(matched) != 1 || matched[0] != 0.09 {
+		t.Errorf("egress query matches %v, want exactly AWSDataTransfer's $0.09", matched)
+	}
+	if matched[0] != pricingfallback.InternetEgressUSDPerGB {
+		t.Errorf("the fallback egress %v isn't the recorded %v", pricingfallback.InternetEgressUSDPerGB, matched[0])
+	}
+}
+
+// TestRecordedRestorePrices_AgreeWithTheTable: the restore prices the
+// recordings hold are the table's. DEEP_ARCHIVE's standard and bulk restore
+// requests were 4x and 10x too low, and GLACIER's bulk restore requests are
+// free.
+func TestRecordedRestorePrices_AgreeWithTheTable(t *testing.T) {
+	want := map[string]float64{ // usagetype -> the table's price, per 1,000 requests or per GB
+		"Requests-GDA-Tier3":       pricingfallback.DeepArchiveRestoreRequestStandard,
+		"Requests-GDA-Tier5":       pricingfallback.DeepArchiveRestoreRequestBulk,
+		"Standard-Retrieval-Bytes": pricingfallback.DeepArchiveRetrievalPerGBStandard,
+		"Bulk-Retrieval-Bytes":     pricingfallback.DeepArchiveRetrievalPerGBBulk,
+		"Requests-Tier5":           pricingfallback.GlacierRestoreRequestBulk,
+		"Requests-Tier6":           pricingfallback.GlacierRestoreRequestExpedited,
+	}
+	seen := map[string]bool{}
+	for _, p := range allRecordedProducts(t) {
+		ut := p.Attributes["usagetype"]
+		w, ok := want[ut]
+		if !ok {
+			continue
+		}
+		seen[ut] = true
+		got, _ := p.FirstTierUSD()
+		if strings.HasPrefix(ut, "Requests-") {
+			got *= 1000 // the table's request prices are per 1,000
+		}
+		if math.Abs(got-w) > 1e-12 {
+			t.Errorf("%s: recorded %v, the table has %v", ut, got, w)
+		}
+	}
+	for ut := range want {
+		if !seen[ut] {
+			t.Errorf("no recorded %s product", ut)
+		}
 	}
 }
 
@@ -127,26 +291,20 @@ func TestRecordedStandardTiers(t *testing.T) {
 	t.Fatal("no Standard product in the recording")
 }
 
-// TestService_RecordedTransfer: the recorded Data Transfer family carries
-// fromLocation, not location, and lists S3's internet egress
-// (DataTransfer-Out-Bytes to External) at $0.00: S3's egress is billed under
-// the AWSDataTransfer service code, not AmazonS3. A $0 egress price is not used:
-// the transfer price is the fallback table's.
-func TestService_RecordedTransfer(t *testing.T) {
-	client := recordedClient(t)
-	data := &PriceData{}
-	if err := NewService(client).fetchDataTransferPricing(context.Background(), "us-east-1", data); err != nil {
-		t.Fatalf("fetchDataTransferPricing: %v", err)
-	}
-	if data.TransferPrice != pricingfallback.InternetEgressUSDPerGB {
-		t.Errorf("TransferPrice = %v, want the fallback %v (the recorded egress is $0)", data.TransferPrice, pricingfallback.InternetEgressUSDPerGB)
-	}
+// TestRecordedS3Transfer_ListsEgressAtZero: AmazonS3's own Data Transfer
+// family carries fromLocation, not location, and lists internet egress
+// (DataTransfer-Out-Bytes to External) at $0.00. That is why egress is priced
+// from AWSDataTransfer (InternetEgressQuery).
+func TestRecordedS3Transfer_ListsEgressAtZero(t *testing.T) {
 	products, _ := recordedDocs(t, "pricelist-s3-transfer-us-east-1.recorded.json")
 	var egress int
 	for _, raw := range products {
 		p, err := ParseProduct(raw)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if p.Matches(InternetEgressQuery()) {
+			t.Errorf("the egress query matches AmazonS3's %s", p.SKU())
 		}
 		if !IsInternetEgress(p.Attributes) {
 			continue

@@ -39,9 +39,9 @@ func withEstimatePricing(t *testing.T, client pricingpkg.PricingClient, err erro
 }
 
 // fakeEstimatePricing serves products (each a Price List product document)
-// filtered as GetProducts filters them: each TERM_MATCH filter on
-// productFamily matches the product's family, any other on the attribute of
-// that name. It counts calls.
+// filtered as GetProducts filters them: only the products of the service code
+// asked for, and each TERM_MATCH filter: productFamily matches the product's
+// family, any other the attribute of that name. It counts calls.
 type fakeEstimatePricing struct {
 	docs []map[string]any
 	err  error
@@ -59,6 +59,10 @@ func (f *fakeEstimatePricing) GetProducts(_ context.Context, in *pricing.GetProd
 	}
 	out := &pricing.GetProductsOutput{}
 	for _, d := range f.docs {
+		// A product without a serviceCode (a hand-made one) is AmazonS3's.
+		if code, _ := d["serviceCode"].(string); code != aws.ToString(in.ServiceCode) && (code != "" || aws.ToString(in.ServiceCode) != "AmazonS3") {
+			continue
+		}
 		product, _ := d["product"].(map[string]any)
 		attrs, _ := product["attributes"].(map[string]any)
 		match := true
@@ -90,12 +94,18 @@ func (f *fakeEstimatePricing) callCount() int {
 	return f.calls
 }
 
-// recordedEstimatePricing serves the real us-east-1 Storage and Data Transfer
-// families recorded on 2026-12-03 (pkg/aws/pricing/testdata).
+// recordedEstimatePricing serves the real us-east-1 price lists recorded on
+// 2026-12-03 (pkg/aws/pricing/testdata).
 func recordedEstimatePricing(t *testing.T) *fakeEstimatePricing {
 	t.Helper()
 	f := &fakeEstimatePricing{}
-	for _, name := range []string{"pricelist-s3-storage-us-east-1.recorded.json", "pricelist-s3-transfer-us-east-1.recorded.json"} {
+	for _, name := range []string{
+		"pricelist-s3-storage-us-east-1.recorded.json",
+		"pricelist-s3-transfer-us-east-1.recorded.json",
+		"pricelist-s3-api-request-us-east-1.recorded.json",
+		"pricelist-s3-deeparchive-us-east-1.recorded.json",
+		"pricelist-datatransfer-out-us-east-1.recorded.json",
+	} {
 		raw, err := os.ReadFile(filepath.Join("..", "..", "..", "pkg", "aws", "pricing", "testdata", name))
 		require.NoError(t, err)
 		var docs []map[string]any
@@ -227,9 +237,9 @@ func TestEstimate_NoPricingClient(t *testing.T) {
 }
 
 // TestEstimate_RecordedPriceList prices each class from the real Price List
-// (#1391). GLACIER is live, at $0.0036. DEEP_ARCHIVE is the table's $0.00099,
-// never the $0.021 staging charge that is the only Deep Archive storage
-// product in the Storage family.
+// (#1391). GLACIER is live, at $0.0036. DEEP_ARCHIVE is
+// AmazonS3GlacierDeepArchive's $0.00099, never the $0.021 staging charge that
+// is the only Deep Archive product in AmazonS3's Storage family.
 func TestEstimate_RecordedPriceList(t *testing.T) {
 	for class, want := range map[string]float64{
 		"STANDARD":     0.023,
