@@ -24,36 +24,107 @@ cargoship analyze s3://my-bucket/data
 
 CargoShip walks the bucket, tallies object counts, sizes, and storage-class
 distribution, computes the current monthly cost, and projects the cost after
-re-archiving. An abridged run:
+re-archiving. An abridged run over a us-east-1 bucket of 6.7 million objects
+(2 million STANDARD, 1 million small STANDARD_IA, 3 million INTELLIGENT_TIERING,
+500,000 GLACIER_IR and 200,000 DEEP_ARCHIVE):
 
 ```
 📦 Bucket Statistics:
-   Total Objects:        1,284,905
-   Total Size:           4.7 TB
-   Average Object Size:  3.8 MB
+   Total Objects:        6,700,000
+   Total Size:           6.3 TB
+   Average Object Size:  941 kB
 
 💰 CURRENT MONTHLY COSTS
 ═══════════════════════════════════════════════════════════
 
-   Storage Cost:         $110.79
-   Monitoring Fees:      $3.21  (INTELLIGENT_TIERING)
-   Request Costs:        $6.42  (estimated)
+   Storage Cost:         $80.81
+   Monitoring Fees:      $7.50  (INTELLIGENT_TIERING)
+   Request Costs:        $1.14  (estimated)
+
+   Total Monthly Cost:  $89.45
+   Annual Cost: $1073.43
+   Prices: live, from the AWS Price List, and 2 from CargoShip's built-in table (verified 2026-12-03, 0 days old)
 
 🎯 CARGOSHIP SAVINGS POTENTIAL
 ═══════════════════════════════════════════════════════════
 
 📦 After migrating to CargoShip (estimated):
-├─ Chunks:                18,300 (from 1,284,905 objects)
-├─ Total Size:            4.7 TB (same)
-└─ Projected Monthly Cost: $110.84
-   ├─ Storage:            $110.79 (same)
-   ├─ Monitoring fees:    $0.05  (98.4% reduction!)
+├─ Chunks:                601,088 (from 6,700,000 objects)
+├─ Total Size:            6.3 TB (same)
+└─ Projected Monthly Cost: $80.69
+   ├─ Storage:            $79.91 (same)
+   ├─ Monitoring fees:    $0.79  (89.5% reduction!)
    └─ Request costs:      FREE (amortized)
+
+🎯 Monthly Savings:  $8.76 (9.8% reduction)
+💰 One-time Migration Cost:  $21.32
+⏱️  Payback Period: 2.4 months
 ```
 
-The full output also shows the size and storage-class distribution, the one-time
-migration cost and payback period, and recommendations.
+The full output also shows the size and storage-class distribution, the
+estimated migration time, and recommendations.
 
+## How analyze prices a bucket
+
+For AWS, `analyze` prices every cost the way [`estimate`](/guides/cost/estimate)
+does: live from the AWS Price List API first, CargoShip's built-in table second,
+and net of your [contract pricing](/guides/cost/estimate#contract-pricing).
+
+- **Live first.** It reads the bucket's region's prices from the Price List with
+  the credentials `--profile` names (or the default chain), which need
+  `pricing:GetProducts`. A price the Price List can't give comes from the
+  built-in table, and stderr says so, once per storage class and reason, with
+  the table's date:
+
+  ```
+  ⚠️  pricing: STANDARD_IA storage priced from CargoShip's built-in table (verified 2026-12-03, 0 days old): the AWS Price List API couldn't be reached (…)
+  ```
+
+  The `Prices:` line sums up where they came from. The INTELLIGENT_TIERING
+  monitoring fee and DEEP_ARCHIVE GETs always come from the table.
+- **Storage:** each class at its own price per GB-month, with every object
+  billed at least the class's minimum size (128 KB in STANDARD_IA, ONEZONE_IA and
+  GLACIER_IR; 40 KB of overhead in GLACIER and DEEP_ARCHIVE).
+- **Monitoring:** the INTELLIGENT_TIERING fee, $0.0025 per 1,000 objects a month,
+  for objects of 128 KB or more. AWS doesn't monitor smaller ones, so a bucket of
+  small INTELLIGENT_TIERING objects pays no fee and shows no saving on it.
+- **A month's requests** are modelled as a GET of 10% of the objects, at each
+  class's GET rate, and LISTs numbering 1% of the objects. S3 bills a LIST at
+  STANDARD's PUT-tier rate, whatever the class of the objects it lists.
+- **The one-time migration** is a GET of every object at its class's GET rate, and
+  a PUT of every chunk at its class's PUT rate, the chunks split between the
+  classes by their bytes. Reading GLACIER or DEEP_ARCHIVE objects needs a restore
+  first, which `analyze` doesn't price: see [restoring](/guides/restoring).
+
+### Contract pricing: list, net and savings
+
+With `cost_control.pricing` set in your [config
+file](/reference/configuration#cost-control-pricing), each AWS cost is the net
+cost, with the list price and the savings beside it, as in `estimate`. With an
+8% EDP on the bucket above:
+
+```
+   Storage Cost:         $74.34 net (list $80.81, savings $6.46)
+   Monitoring Fees:      $6.90 net (list $7.50, savings $0.60)  (INTELLIGENT_TIERING)
+   Request Costs:        $1.05 net (list $1.14, savings $0.09)  (estimated)
+
+   Total Monthly Cost:  $82.30 net (list $89.45, savings $7.16)
+   Annual Cost: $987.55 net (list $1073.43, savings $85.87)
+   Discounts applied: EDP
+   Net is after your cost_control.pricing.
+…
+🎯 Monthly Savings:  $8.06 net ($8.76 at list prices) (9.8% reduction)
+💰 One-time Migration Cost:  $19.61 net (list $21.32, savings $1.71)
+```
+
+The CargoShip saving is the net current cost less the net projected one, and the
+payback period uses the net figures too. Without contract pricing, list and net
+are equal and the text shows only the cost.
+
+The [dashboard](/reference/commands/diagnostics)'s Analyze view (`cargoship dashboard
+s3://BUCKET/PREFIX`, then `a`) prices the same way. It is a full-screen view, so
+instead of warnings on stderr it shows a `Prices:` line and each price taken from
+the built-in table.
 
 The savings comparison is shown by default; pass `--show-savings=false` to
 suppress it and see only the current-cost breakdown.
@@ -93,7 +164,18 @@ cargoship analyze s3://my-bucket --provider minio \
 ```
 
 Supported `--provider` values are `aws` (default), `wasabi`, `b2`, `minio`, and
-`custom`. Each applies that provider's pricing model to the cost estimate.
+`custom`. A provider other than AWS is priced from CargoShip's own flat rates for
+it. They aren't read from the provider, aren't dated, and may be out of date, so
+check them against your bill. Contract pricing is with AWS, so it never changes
+them, and `analyze` reads no AWS price for them. The `Prices:` line, and
+`provider_rates` in the JSON, says which rates were used:
+
+| `--provider` | Rates |
+|--------------|-------|
+| `wasabi` | $5.99 per TB-month; requests included |
+| `b2` | $5.00 per TB-month; $0.004 per 1,000 GET, PUT and LIST requests |
+| `minio` | $0: self-hosted, no cloud charges |
+| `custom` | $0: CargoShip has no rates for it, so only the object counts and the chunk projection mean anything |
 
 ## Scripting
 
@@ -103,6 +185,23 @@ progress with `--progress=false` (handy in CI logs):
 ```bash
 cargoship analyze s3://my-bucket --format json --progress=false
 ```
+
+Each cost keeps its name and holds the net cost. Beside it, a `*_list_net` object
+gives `list_cost`, `net_cost` and `savings`, as in `estimate --format json`:
+
+| Section | Fields |
+|---------|--------|
+| `current_costs` | `storage_cost_list_net`, `monitoring_fees_list_net`, `request_costs_list_net`, `total_monthly_cost_list_net`, `total_annual_cost_list_net`, `by_storage_class_list_net` |
+| `projected_costs` | `storage_cost_list_net`, `monitoring_fees_list_net`, `request_costs_list_net`, `total_monthly_cost_list_net`, `total_annual_cost_list_net` |
+| `savings` | `monthly_savings_list_net`, `annual_savings_list_net`: the CargoShip saving at list prices and net |
+| `migration_cost` | `get_request_cost_list_net`, `put_request_cost_list_net`, `total_cost_list_net` |
+
+At the top level, `discounts_applied` names the discounts and price overrides
+that changed a price, `price_sources` gives each AWS price's source
+(`aws_pricing_api`, `fallback_pricing`, or `custom_pricing` for a price
+override), and `fallback_table_verified_on` the built-in table's date when any
+price came from it. For another provider, `provider_rates` says how it was
+priced instead.
 
 Other flags: `--region` (auto-detected from the bucket if omitted) and
 `--profile` to select an AWS credentials profile.
@@ -115,8 +214,8 @@ Other flags: `--region` (auto-detected from the bucket if omitted) and
 - **Analyze before you migrate** — the projected cost tells you whether
   re-archiving a bucket is worth the effort.
 - **Use `--format json`** to track spend over time or feed a dashboard.
-- **Set `--provider`/`--endpoint-url`** for non-AWS storage so the pricing model
-  matches your actual bill.
+- **Set `--provider`/`--endpoint-url`** for non-AWS storage so it is priced with
+  that provider's rates rather than AWS's, and check those rates against your bill.
 :::
 
 ## See also
