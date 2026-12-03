@@ -19,6 +19,15 @@ type Manifest struct {
 	SourcePath string `json:"source_path"` // Original local path that was uploaded
 	Hostname   string `json:"hostname"`    // Machine that performed the upload
 
+	// SourceLink is the path the source was given as when it was a symbolic
+	// link to a directory (#1359). upload and sync follow such a link, as
+	// `find -H` does, and SourcePath is then the directory it resolved to: the
+	// one the files were read from, the one their paths sit under, and the one
+	// sync matches earlier versions on. A sync whose link now points elsewhere
+	// warns, using this field. Omitempty and inert: absent when the source was
+	// a directory, and on every manifest written before v0.48.0.
+	SourceLink string `json:"source_link,omitempty"`
+
 	// Sync information (Issue #148)
 	PreviousManifestID string `json:"previous_manifest_id,omitempty"` // For version chain in incremental syncs
 	SyncType           string `json:"sync_type,omitempty"`            // "full" or "incremental" (empty = full for backwards compat)

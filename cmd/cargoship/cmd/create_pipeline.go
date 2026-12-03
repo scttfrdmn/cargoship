@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -113,7 +112,12 @@ func createPipelinePreRunE(cmd *cobra.Command, args []string) error {
 
 	// Validate source directories exist
 	for _, dir := range args {
-		info, err := os.Stat(dir)
+		// #1359: a link is followed, but one that doesn't resolve to a
+		// directory is refused, naming where it points.
+		if _, err := manifest.ResolveSourceRoot(dir); err != nil {
+			return err
+		}
+		info, err := os.Stat(dir) // as given, so an empty path fails
 		if err != nil {
 			return fmt.Errorf("source directory %s: %w", dir, err)
 		}
@@ -218,14 +222,17 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 	}
 	region = cargoconfig.ClientBucketRegion(s3Client, bucket) // #986: after any redirect
 
-	// Get absolute paths for all source directories
-	var sourceDirs []string
+	// Get absolute paths for all source directories. #1359: a source that is a
+	// symbolic link to a directory is followed, as upload follows it; the
+	// manifest records the link as source_link.
+	var sourceDirs, sourceLinks []string
 	for _, dir := range args {
-		absPath, err := filepath.Abs(dir)
+		root, err := manifest.ResolveSourceRoot(dir)
 		if err != nil {
-			return fmt.Errorf("failed to resolve path %s: %w", dir, err)
+			return err
 		}
-		sourceDirs = append(sourceDirs, absPath)
+		sourceDirs = append(sourceDirs, root.Resolved)
+		sourceLinks = append(sourceLinks, root.Link())
 	}
 
 	// #1249: the pre-write cap gate upload has (#629). create upload made no
@@ -366,9 +373,10 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 	// run. A Pipeline is single-use (its channels close when a run ends) and its
 	// SourcePath confines reads to one tree, so running one pipeline for a second
 	// directory panicked with "close of closed channel".
-	for _, sourceDir := range sourceDirs {
+	for i, sourceDir := range sourceDirs {
 		dirConfig := *pipelineConfig
 		dirConfig.SourcePath = sourceDir // replaces the first directory's, set above
+		dirConfig.SourceLink = sourceLinks[i]
 		pipe, err := pipeline.NewPipeline(&dirConfig)
 		if err != nil {
 			return fmt.Errorf("failed to create pipeline for %s: %w", sourceDir, err)

@@ -21,7 +21,12 @@ stored as one object per file instead, a [direct upload](/intro/how-it-works#sma
 Only regular files are stored: symbolic links (which aren't followed), FIFOs,
 sockets, devices and empty directories aren't. Each skipped link or special file
 is named on stderr, and a source that holds nothing else fails with "nothing to
-upload" (exit `1`). See
+upload" (exit `1`). The source path itself may be a symbolic link to a directory
+(since v0.48.0): it is followed, as `find -H` does, and the upload reads the
+directory it points to. The links inside that directory are still skipped. The
+manifest records the directory as `source_path` and the link as `source_link`.
+A source link that doesn't resolve, or points at a file, fails with exit `1` and
+names its target. See
 [How it works](/intro/how-it-works) for the pipeline, or
 [Your first upload](/start/first-upload) for a gentle walkthrough.
 

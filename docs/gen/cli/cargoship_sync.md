@@ -18,6 +18,11 @@ If a previous manifest exists but can't be read (access denied, throttling,
 a corrupt manifest, a broken version chain), sync fails without uploading;
 use --force for a deliberate full re-upload.
 
+A SOURCE_DIR that is a symbolic link to a directory is followed, as find -H
+does, and links inside the tree are skipped. Versions belong to the directory
+the link points to, not to the link: when the link moves, sync warns and backs
+up the new directory as its own dataset (or continues the one it has).
+
 Change detection compares SIZE and MODIFICATION TIME against the previous
 manifest. Content is not hashed, so an edit that preserves both size and mtime is
 not detected. Use --force for a full re-upload when you need certainty.

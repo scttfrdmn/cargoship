@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"path/filepath"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -16,6 +17,7 @@ import (
 type deletionOnlyVersion struct {
 	bucket, prefix, region string
 	sourcePath, writerID   string
+	sourceLink             string // #1359: the link sourcePath was followed from, if any
 	previousUploadID       string
 	deleted                []string
 	datasetID              string
@@ -45,6 +47,7 @@ func writeDeletionOnlyVersion(ctx context.Context, client *s3.Client, v deletion
 	b.SetDeletedPaths(v.deleted)
 	b.SetDatasetInfo(v.datasetID, v.versionOrdinal)
 	b.SetWriterID(v.writerID)
+	b.SetSourceLink(filepath.ToSlash(v.sourceLink)) // #1359
 	// #990: SSE-KMS under the data key, and envelope-encrypted when the sync
 	// encrypts its manifests, like every other version of the dataset.
 	b.SetEncryption(v.enc.kmsKeyID, v.enc.encryptManifest)

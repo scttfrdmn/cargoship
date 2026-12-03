@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -60,6 +60,11 @@ Subsequent syncs only upload changed files, saving time and bandwidth.
 If a previous manifest exists but can't be read (access denied, throttling,
 a corrupt manifest, a broken version chain), sync fails without uploading;
 use --force for a deliberate full re-upload.
+
+A SOURCE_DIR that is a symbolic link to a directory is followed, as find -H
+does, and links inside the tree are skipped. Versions belong to the directory
+the link points to, not to the link: when the link moves, sync warns and backs
+up the new directory as its own dataset (or continues the one it has).
 
 Change detection compares SIZE and MODIFICATION TIME against the previous
 manifest. Content is not hashed, so an edit that preserves both size and mtime is
@@ -125,12 +130,17 @@ version instead.
 			sourcePath := args[0]
 			s3URL := args[1]
 
-			// Validate source directory exists
-			absPath, err := filepath.Abs(sourcePath)
+			// #1359: a source path that is a symbolic link to a directory is
+			// followed, as `find -H` does; the links inside the tree are still
+			// skipped. The dataset is the directory it points to: versions are
+			// matched on it, and the manifest records the link as source_link.
+			root, err := manifest.ResolveSourceRoot(sourcePath)
 			if err != nil {
-				return fmt.Errorf("invalid source path: %w", err)
+				return err
 			}
+			absPath := root.Resolved
 
+			// Validate source directory exists
 			stat, err := os.Stat(absPath)
 			if err != nil {
 				return fmt.Errorf("source path error: %w", err)
@@ -180,7 +190,11 @@ version instead.
 			jsonRes.Bucket, jsonRes.Prefix, jsonRes.StorageClass = bucket, prefix, storageClass
 
 			if !quiet {
-				fmt.Printf("🔄 CargoShip Sync: %s → s3://%s/%s\n\n", absPath, bucket, prefix)
+				fmt.Printf("🔄 CargoShip Sync: %s → s3://%s/%s\n", absPath, bucket, prefix)
+				if root.IsLink() {
+					fmt.Printf("   (followed from the symbolic link %s)\n", root.Given)
+				}
+				fmt.Println()
 			}
 
 			// Load AWS config
@@ -201,7 +215,22 @@ version instead.
 			var syncType string
 
 			if !force {
-				previousManifest, err = resolveSyncPredecessor(ctx, store, absPath)
+				var versions manifest.RootVersions
+				versions, err = findSyncVersions(ctx, store, root)
+				if err == nil {
+					previousManifest, err = resolveSyncChain(ctx, store, versions.Latest, absPath)
+				}
+				// #1359: the path as given resolved elsewhere last time, as when a
+				// "latest" link moved from run-42 to run-43. Say which dataset this
+				// sync attaches to; a chain that can't be read fails below anyway.
+				if (err == nil || errors.Is(err, errNoPreviousManifest)) && versions.Retargeted(root) {
+					var prev *manifest.Manifest
+					if err == nil {
+						prev = previousManifest
+					}
+					id, next := manifest.NextVersion(ctx, prev, store.fetcherFor(prev))
+					_, _ = fmt.Fprintf(os.Stderr, "⚠️  %s\n", retargetWarning(root, versions.ViaGiven, prev, id, next-1))
+				}
 				switch {
 				case errors.Is(err, errNoPreviousManifest):
 					// S3 was read and holds nothing usable for this source: the first sync.
@@ -336,7 +365,7 @@ version instead.
 			if len(changedFiles) == 0 && previousManifest != nil {
 				datasetID, versionOrdinal := manifest.NextVersion(ctx, previousManifest, store.fetcherFor(previousManifest))
 				m, err := writeDeletionOnlyVersion(ctx, s3Client, deletionOnlyVersion{
-					bucket: bucket, prefix: prefix, region: cargoconfig.ClientBucketRegion(s3Client, bucket), sourcePath: absPath, writerID: resolvedWriterID,
+					bucket: bucket, prefix: prefix, region: cargoconfig.ClientBucketRegion(s3Client, bucket), sourcePath: absPath, sourceLink: root.Link(), writerID: resolvedWriterID,
 					previousUploadID: previousManifest.UploadID, deleted: delta.Deleted,
 					datasetID: datasetID, versionOrdinal: versionOrdinal, enc: enc,
 				})
@@ -382,6 +411,7 @@ version instead.
 				shardStrategy:    shardStrategy,
 				compressionLevel: effectiveCompression,
 				sourcePath:       absPath,
+				sourceLink:       root.Link(), // #1359
 				includeFiles:     includeFiles,
 				fileChecksums:    !noFileChecksums, // #725: on unless explicitly disabled
 				syncType:         syncType,
@@ -544,6 +574,9 @@ type syncPipelineParams struct {
 	versionOrdinal int    // #521: this version's position in the chain
 	s3Client       *s3.Client
 	enc            syncEncryption // #990
+	// sourceLink is the symbolic link the source was given as, when the sync
+	// followed it to sourcePath (#1359); "" for a directory.
+	sourceLink string
 }
 
 // syncEncryption is how a sync stores a version (#990): data objects SSE-KMS
@@ -625,6 +658,7 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	cfg.TagChunks = p.tagChunks // #1077
 	cfg.ShardCount = p.shardCount
 	cfg.SourcePath = p.sourcePath
+	cfg.SourceLink = p.sourceLink // #1359
 
 	// Real S3 upload — see the #425 note above.
 	cfg.S3Client = p.s3Client
@@ -724,21 +758,16 @@ func (s syncManifestStore) fetcherFor(head *manifest.Manifest) manifest.ChainFet
 	}
 }
 
-// downloadLatestManifest attempts to download the latest manifest for a source path (Issue #148)
-// Uses the new FindLatestManifestForSource function to search all manifests.
-// It returns errNoPreviousManifest when none exists; any other error means the
-// previous state couldn't be read. Encrypted manifests are read too (#990).
-func downloadLatestManifest(ctx context.Context, s syncManifestStore, sourcePath string) (*manifest.Manifest, error) {
-	m, err := manifest.FindLatestManifestForSourceWithDecryption(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix, sourcePath)
+// findSyncVersions lists the versions stored for root (Issue #148, #1359): the
+// newest manifest of its resolved directory, and the newest one recorded under
+// the path as given. Encrypted manifests are read too (#990). An error means
+// the previous state couldn't be read.
+func findSyncVersions(ctx context.Context, s syncManifestStore, root manifest.SourceRoot) (manifest.RootVersions, error) {
+	v, err := manifest.FindRootVersionsWithDecryption(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix, root)
 	if err != nil {
-		return nil, fmt.Errorf("failed to find latest manifest: %w", err)
+		return v, fmt.Errorf("failed to find latest manifest: %w", err)
 	}
-
-	if m == nil {
-		return nil, fmt.Errorf("%w: %s", errNoPreviousManifest, sourcePath)
-	}
-
-	return m, nil
+	return v, nil
 }
 
 // resolveSyncPredecessor returns the dataset a sync diffs against: the newest
@@ -747,11 +776,26 @@ func downloadLatestManifest(ctx context.Context, s syncManifestStore, sourcePath
 // resolved is an error of its own, never errNoPreviousManifest, even when the
 // missing ancestor reads as NoSuchKey.
 func resolveSyncPredecessor(ctx context.Context, s syncManifestStore, sourcePath string) (*manifest.Manifest, error) {
-	latest, err := downloadLatestManifest(ctx, s, sourcePath)
+	root, err := manifest.DirectoryRoot(sourcePath)
 	if err != nil {
 		return nil, err
 	}
+	v, err := findSyncVersions(ctx, s, root)
+	if err != nil {
+		return nil, err
+	}
+	return resolveSyncChain(ctx, s, v.Latest, sourcePath)
+}
+
+// resolveSyncChain resolves latest, the newest manifest of sourcePath, through
+// its version chain into the dataset a sync diffs against (#691). A nil latest
+// is errNoPreviousManifest.
+func resolveSyncChain(ctx context.Context, s syncManifestStore, latest *manifest.Manifest, sourcePath string) (*manifest.Manifest, error) {
+	if latest == nil {
+		return nil, fmt.Errorf("%w: %s", errNoPreviousManifest, sourcePath)
+	}
 	chain := []*manifest.Manifest{latest}
+	var err error
 	if latest.PreviousManifestID != "" {
 		if chain, err = manifest.ResolveChain(ctx, latest, s.fetcherFor(latest)); err != nil {
 			return nil, fmt.Errorf("resolve the version chain of upload %s: %w", latest.UploadID, err)
@@ -792,6 +836,34 @@ func warnSkipped(w io.Writer, tree *manifest.LocalTree) {
 		_, _ = fmt.Fprintf(w, "⚠️  Skipped %d entries in all: %d symbolic links (not followed) and %d "+
 			"other files that are not regular files (FIFOs, sockets, devices)\n", total, tree.Symlinks, tree.NonRegular)
 	}
+}
+
+// retargetWarning tells a sync of root that its path resolved to another
+// directory the last time it was synced, in viaGiven, and which dataset this
+// sync attaches to (#1359). prev is the newest version of root's directory,
+// at version ordinal version of datasetID; nil when there is none, so the sync
+// starts a new dataset.
+func retargetWarning(root manifest.SourceRoot, viaGiven, prev *manifest.Manifest, datasetID string, version int) string {
+	var b strings.Builder
+	if root.IsLink() {
+		fmt.Fprintf(&b, "%s now points at %s", root.Given, root.Resolved)
+	} else {
+		fmt.Fprintf(&b, "%s is now a directory, not a symbolic link", root.Given)
+	}
+	if viaGiven.SourceLink != "" {
+		fmt.Fprintf(&b, ", but the previous sync of it (upload %s) followed it to %s. ", viaGiven.UploadID, viaGiven.SourcePath)
+	} else {
+		fmt.Fprintf(&b, ", but the previous sync of it (upload %s) backed up the directory that was there. ", viaGiven.UploadID)
+	}
+	b.WriteString("A dataset belongs to the directory, not to the link, so this sync ")
+	if prev != nil {
+		fmt.Fprintf(&b, "attaches to dataset %s, the dataset of %s (its newest version is upload %s, version %d)",
+			datasetID, root.Resolved, prev.UploadID, version)
+	} else {
+		fmt.Fprintf(&b, "starts a new dataset for %s and uploads it in full", root.Resolved)
+	}
+	fmt.Fprintf(&b, "; the dataset of %s is left as it is", viaGiven.SourcePath)
+	return b.String()
 }
 
 // previousManifestReadError is the error sync fails with when the previous state

@@ -16,10 +16,16 @@ type SkippedEntry struct {
 	Path string
 	// Type is the entry's type bits: fs.ModeSymlink, fs.ModeNamedPipe and so on.
 	Type fs.FileMode
+	// Target is where the entry points, for a source root that is a symbolic
+	// link and was skipped all the same (#1359). Empty for any other entry.
+	Target string
 }
 
 // Reason describes why the entry was skipped, for a warning.
 func (e SkippedEntry) Reason() string {
+	if e.Type&fs.ModeSymlink != 0 && e.Target != "" {
+		return fmt.Sprintf("symbolic link to %s (not followed)", e.Target)
+	}
 	if e.Type&fs.ModeSymlink != 0 {
 		return "symbolic link (not followed)"
 	}
@@ -38,6 +44,10 @@ type LocalTree struct {
 	// NonRegular counts the FIFOs, sockets and device nodes the scan skipped
 	// (#693).
 	NonRegular int64
+
+	// rootTarget is where the source root points when it is a symbolic link
+	// the scan skipped (#1359).
+	rootTarget string
 }
 
 // skip records an entry the scan left out.
@@ -58,7 +68,17 @@ func (t *LocalTree) NothingToUpload(root string) error {
 	if len(t.Files) > 0 || t.Symlinks+t.NonRegular == 0 {
 		return nil
 	}
-	return &NothingToUploadError{Root: root, Symlinks: t.Symlinks, NonRegular: t.NonRegular}
+	return &NothingToUploadError{Root: root, Symlinks: t.Symlinks, NonRegular: t.NonRegular, RootTarget: t.rootTarget}
+}
+
+// skipRoot records a source root that is a symbolic link to target, which the
+// scan doesn't follow (#1336, #1359).
+func (t *LocalTree) skipRoot(path string, mode fs.FileMode, target string) {
+	t.skip(path, mode)
+	t.rootTarget = target
+	if n := len(t.Skipped); n > 0 && t.Skipped[n-1].Path == path {
+		t.Skipped[n-1].Target = target
+	}
 }
 
 // NothingToUploadError reports a source that holds entries but no regular file
@@ -69,9 +89,17 @@ type NothingToUploadError struct {
 	Root       string
 	Symlinks   int64
 	NonRegular int64
+	// RootTarget is where Root points when Root itself is a symbolic link the
+	// scan didn't follow (#1359). upload and sync resolve such a root before
+	// they scan; a caller that doesn't gets this.
+	RootTarget string
 }
 
 func (e *NothingToUploadError) Error() string {
+	if e.RootTarget != "" {
+		return fmt.Sprintf("nothing to upload: 1 symbolic link skipped: the source path %s is a symbolic link to %s, "+
+			"which is not followed here; pass %s itself", e.Root, e.RootTarget, e.RootTarget)
+	}
 	var skipped []string
 	if e.Symlinks > 0 {
 		skipped = append(skipped, countNoun(e.Symlinks, "symbolic link", "symbolic links"))

@@ -14,6 +14,9 @@ uploads, providing:
 - Automatic manifest generation for easy restore
 - Progress tracking
 
+Only regular files are stored. A source path that is a symbolic link to a
+directory is followed, as find -H does; links inside the tree are skipped.
+
 Shard Count:
   CargoShip automatically selects between 4 and 32 shards when --shard-count is
   0 (the default). If automatic selection fails, it falls back to 8.

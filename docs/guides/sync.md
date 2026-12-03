@@ -42,6 +42,50 @@ It matches by path, not by machine or dataset name, which has consequences:
 If a matching manifest exists but can't be read, sync fails rather than starting
 over; see [Forcing a full re-sync](#forcing-a-full-re-sync).
 
+### A source that is a symbolic link
+
+Since v0.48.0, a `SOURCE_DIR` that is a symbolic link to a directory is
+followed, as `find -H` follows a command-line argument: sync backs up the
+directory it points to. Only the source path itself is followed; links inside
+the tree are still skipped and named on stderr. A link that doesn't resolve, or
+points at a file, fails with exit `1` and names its target
+("source path /data/latest is a symbolic link to /data/run-43, which is not a
+directory"). Before v0.48.0 such a source failed with "nothing to upload" (from
+v0.47.0) or reported no changes and stored nothing.
+
+**A dataset belongs to the directory, not to the link.** The link is resolved
+(every link in its path, with `filepath.EvalSymlinks`), and versions are matched
+on the resolved directory. The manifest records that directory as `source_path`
+and the link as `source_link` (see the
+[manifest schema](/reference/format/manifest#manifest-top-level)). So:
+
+```bash
+ln -s run-42 /data/latest
+cargoship sync /data/latest s3://my-bucket/runs   # backs up /data/run-42
+ln -sfn run-43 /data/latest
+cargoship sync /data/latest s3://my-bucket/runs   # backs up /data/run-43, as its own dataset
+```
+
+The second sync doesn't write run-43's files as a new version of run-42. It
+warns on stderr, names both directories, and says which dataset it attached to:
+
+```text
+⚠️  /data/latest now points at /data/run-43, but the previous sync of it (upload 20261201-a3f9c2d1) followed it to /data/run-42. A dataset belongs to the directory, not to the link, so this sync starts a new dataset for /data/run-43 and uploads it in full; the dataset of /data/run-42 is left as it is
+```
+
+Pointing the link back at `run-42` continues run-42's dataset, with the same
+kind of warning. A directory synced by its own path before v0.48.0 (whose
+manifests have no `source_link`) is continued by a sync through a link to it,
+as long as the link resolves to the same path the directory was synced as. A
+path with a link in it resolves differently: on macOS `/tmp` is a link to
+`/private/tmp`, so a link to `/tmp/run-42` resolves to `/private/tmp/run-42`,
+which is not the `/tmp/run-42` an earlier sync recorded, and starts a new
+dataset.
+
+`upload` and `create upload` follow a symlinked source the same way. A
+[`ghostship`](/enterprise/ghost-ship) watch path has rules of its own: see that
+page.
+
 ## How change detection works
 
 A file is re-uploaded when either

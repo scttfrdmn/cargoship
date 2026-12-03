@@ -105,6 +105,9 @@ uploads, providing:
 - Automatic manifest generation for easy restore
 - Progress tracking
 
+Only regular files are stored. A source path that is a symbolic link to a
+directory is followed, as find -H does; links inside the tree are skipped.
+
 Shard Count:
   CargoShip automatically selects between 4 and 32 shards when --shard-count is
   0 (the default). If automatic selection fails, it falls back to 8.
@@ -149,7 +152,17 @@ Examples:
 			sourceDir := args[0]
 			destination := args[1]
 
-			// Validate source directory exists
+			// #1359: a source path that is a symbolic link to a directory is
+			// followed, as `find -H` does; the links inside the tree are still
+			// skipped. A link that doesn't resolve to a directory is refused,
+			// naming where it points.
+			root, err := manifest.ResolveSourceRoot(sourceDir)
+			if err != nil {
+				return err
+			}
+
+			// Validate source directory exists. As given, so an empty path
+			// fails rather than becoming the working directory.
 			info, err := os.Stat(sourceDir)
 			if err != nil {
 				return fmt.Errorf("source directory %s: %w", sourceDir, err)
@@ -364,11 +377,10 @@ Examples:
 				}
 			}
 
-			// Get absolute path for source directory
-			absPath, err := filepath.Abs(sourceDir)
-			if err != nil {
-				return fmt.Errorf("failed to resolve path %s: %w", sourceDir, err)
-			}
+			// The directory read: the source itself, or the one its link points
+			// to (#1359). The manifest records it as source_path, and the link
+			// as source_link.
+			absPath := root.Resolved
 
 			// #316: --compression-level is an override; 0, the default since
 			// #1254, keeps content-aware per-chunk selection.
@@ -747,6 +759,7 @@ Examples:
 			pipelineConfig.EnablePartialManifest = true
 			pipelineConfig.PartialManifestSaveInterval = 30 * time.Second
 			pipelineConfig.SourcePath = absPath
+			pipelineConfig.SourceLink = root.Link() // #1359
 
 			// #271: per-file content checksums (on by default; --no-file-checksums opts out)
 			pipelineConfig.FileChecksums = func() bool { v, _ := cmd.Flags().GetBool("no-file-checksums"); return !v }()
@@ -801,6 +814,9 @@ Examples:
 			if !quiet {
 				fmt.Printf("🚢 Upload Configuration:\n")
 				fmt.Printf("   Source:            %s\n", absPath)
+				if root.IsLink() {
+					fmt.Printf("                      (followed from the symbolic link %s)\n", root.Given)
+				}
 				fmt.Printf("   Destination:       s3://%s/%s\n", bucket, prefix)
 				// Show whether shard count was auto-selected or manual
 				if cmd.Flags().Changed("shard-count") {

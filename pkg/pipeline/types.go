@@ -397,6 +397,10 @@ type PipelineConfig struct {
 	// Manifest configuration
 	EnableManifest bool   // Enable manifest generation (default: true for real S3)
 	SourcePath     string // Original source path for manifest
+	// SourceLink is the symbolic link the source was given as, when the caller
+	// followed it to the directory in SourcePath (#1359, manifest.ResolveSourceRoot).
+	// Recorded in the manifest as source_link; empty for a directory.
+	SourceLink string
 
 	// #271: FileChecksums captures a per-file content SHA-256 during archiving
 	// so `verify --deep` can confirm end-to-end source->restore identity.
