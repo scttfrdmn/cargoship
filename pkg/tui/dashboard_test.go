@@ -196,11 +196,11 @@ func TestFleetRows(t *testing.T) {
 	if len(rows) != 2 {
 		t.Fatalf("want 2 rows, got %d", len(rows))
 	}
-	// Columns: Writer, Host, Age, Healthy, Src, Cfg, Status.
-	if rows[0][0] != "lab-nas-1" || rows[0][2] != "1m" || rows[0][3] != "yes" || rows[0][5] != "v5" {
+	// Columns: Writer, Host, Age, Healthy, Src, Version, Cfg, Status.
+	if rows[0][0] != "lab-nas-1" || rows[0][2] != "1m" || rows[0][3] != "yes" || rows[0][6] != "v5" {
 		t.Errorf("healthy row not mapped: %v", rows[0])
 	}
-	if rows[1][3] != "NO" || rows[1][2] != "3h" || rows[1][6] != "cfg: bad sig" {
+	if rows[1][3] != "NO" || rows[1][2] != "3h" || rows[1][7] != "cfg: bad sig" {
 		t.Errorf("unhealthy/stale-config row not mapped: %v", rows[1])
 	}
 	empty := fleetRows(nil, now)

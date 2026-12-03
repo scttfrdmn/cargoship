@@ -93,14 +93,15 @@ type FleetProvider interface {
 
 // WriterSummary is one fleet writer's last-known state, projected from its heartbeat.
 type WriterSummary struct {
-	WriterID      string
-	Hostname      string
-	Healthy       bool
-	Sources       int
-	ConfigVersion int
-	ConfigError   string    // non-empty when the writer is running a stale config (#614)
-	LastError     string    // first failing source's error, if any
-	UpdatedAt     time.Time // last check-in; age is derived at render time
+	WriterID         string
+	Hostname         string
+	Healthy          bool
+	Sources          int
+	CargoshipVersion string // the cargoship release the writer runs (#706); empty when unknown
+	ConfigVersion    int
+	ConfigError      string    // non-empty when the writer is running a stale config (#614)
+	LastError        string    // first failing source's error, if any
+	UpdatedAt        time.Time // last check-in; age is derived at render time
 }
 
 // Dashboard is a read-only Bubble Tea dashboard over CargoShip's real local
@@ -200,6 +201,7 @@ func NewDashboard(ctx context.Context, costProvider CostProvider, inv InventoryP
 			{Title: "Age", Width: 6},
 			{Title: "Healthy", Width: 8},
 			{Title: "Src", Width: 4},
+			{Title: "Version", Width: 9},
 			{Title: "Cfg", Width: 5},
 			{Title: "Status", Width: 24},
 		}),
@@ -557,7 +559,7 @@ func inventoryRows(manifests []ManifestSummary) []table.Row {
 // error, else a dash.
 func fleetRows(writers []WriterSummary, now time.Time) []table.Row {
 	if len(writers) == 0 {
-		return []table.Row{{"(no writers reporting)", "", "", "", "", "", ""}}
+		return []table.Row{{"(no writers reporting)", "", "", "", "", "", "", ""}}
 	}
 	rows := make([]table.Row, 0, len(writers))
 	for _, w := range writers {
@@ -582,6 +584,7 @@ func fleetRows(writers []WriterSummary, now time.Time) []table.Row {
 			fmtAge(now.Sub(w.UpdatedAt)),
 			healthy,
 			fmt.Sprintf("%d", w.Sources),
+			orDashTUI(w.CargoshipVersion),
 			cfg,
 			status,
 		})

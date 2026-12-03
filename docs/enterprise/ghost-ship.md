@@ -492,13 +492,17 @@ signed-config agents, point the commands at the bucket root:
 
 ```bash
 cargoship fleet status  s3://my-bucket                # last check-in and health, per writer
-cargoship fleet status  s3://my-bucket --json         # also config_version, config_error, delta_source
+cargoship fleet status  s3://my-bucket --json         # also config_error, delta_source
 cargoship fleet monitor s3://my-bucket --once         # alert on writers gone stale
 ```
 
-The table shows each writer's host, age, health, source count and last error. The
-config version a writer runs, a failed config refresh (`config_error`) and where each
-cycle's delta came from (`delta_source`) are only in `--json`. A heartbeat that exists but
+The table shows each writer's host, the cargoship release it runs (`VERSION`), the config
+version it runs (`CONFIG`, `-` when it has no versioned config), age, health, source count
+and last error. Upgrade any agent whose `VERSION` is behind before you re-sign its config
+with a newer release. A failed config refresh (`config_error`) and where each cycle's delta
+came from (`delta_source`) are only in `--json`. Given a prefix below the bucket root,
+`fleet status` that finds no writers says to try the bucket root, where signed-config agents
+report (on stderr with `--json`). A heartbeat that exists but
 can't be read, usually for lack of `kms:Decrypt`, is reported after the others, and
 `fleet status` exits 1; `fleet monitor` fails that pass.
 

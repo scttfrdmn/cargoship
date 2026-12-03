@@ -43,15 +43,20 @@ func newFleetStatusCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "status S3_URL",
 		Short: "Show the last-known status of every writer in a fleet",
-		Long: `List every writer that has reported under the given fleet prefix, with how
-long ago it last checked in, whether its most recent cycle was healthy, and its
-per-source counts.
+		Long: `List every writer that has reported under the given fleet prefix, with the
+cargoship version it runs (VERSION), the fleet config version it runs (CONFIG,
+"-" for an agent run without a versioned config), how long ago it last checked
+in, whether its most recent cycle was healthy, and its per-source counts. Upgrade
+an agent whose VERSION is behind before re-signing its config with a newer
+release.
 
 S3_URL is the prefix the agents' writers/<id>/ prefixes are under, not a
 writers/<id>/ sub-prefix itself. For agents run as 'ghostship run SOURCE_DIR
 S3_URL' (or 'cargoship sync --writer-id'), that is the S3_URL they back up to.
 Agents run with --config-url write their data and heartbeats at the bucket
-root, s3://BUCKET/writers/<id>/, so give s3://BUCKET for them (#958).
+root, s3://BUCKET/writers/<id>/, so give s3://BUCKET for them (#958). When a
+prefix below the bucket root has no writers, the command says so and suggests
+the bucket root (on stderr with --json).
 
 A writer with objects under writers/<id>/ but no heartbeat, or one that
 doesn't parse, is listed after the others as HEALTHY NO, with the reason, when
@@ -95,6 +100,18 @@ Examples:
 				}
 			} else if err := renderFleetTable(cmd, args[0], statuses, silent, time.Now()); err != nil {
 				return err
+			}
+			// #706: nothing under a base prefix most often means --config-url
+			// agents, which report at the bucket root (#958). Not when some
+			// heartbeats exist but couldn't be read: the prefix is right then.
+			if len(statuses) == 0 && len(silent) == 0 && unreadable == nil {
+				if hint := bucketRootHint(bucket, prefix); hint != "" {
+					w := cmd.OutOrStdout()
+					if asJSON {
+						w = cmd.ErrOrStderr() // keep stdout parseable
+					}
+					_, _ = fmt.Fprint(w, hint)
+				}
 			}
 			if unreadable != nil {
 				return unreadable
@@ -491,19 +508,43 @@ func renderFleetTable(cmd *cobra.Command, target string, statuses []fleet.Writer
 		return nil
 	}
 	tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "WRITER\tHOST\tAGE\tHEALTHY\tSOURCES\tLAST ERROR")
+	_, _ = fmt.Fprintln(tw, "WRITER\tHOST\tVERSION\tCONFIG\tAGE\tHEALTHY\tSOURCES\tLAST ERROR")
 	for _, st := range statuses {
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\n",
-			orDash(st.WriterID), orDash(st.Hostname), humanizeAge(now.Sub(st.UpdatedAt)),
-			healthLabel(st.Healthy()), len(st.Sources), orDash(firstSourceError(st.Sources)))
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\n",
+			orDash(st.WriterID), orDash(st.Hostname), orDash(st.CargoshipVersion), configVersionLabel(st.ConfigVersion),
+			humanizeAge(now.Sub(st.UpdatedAt)), healthLabel(st.Healthy()), len(st.Sources), orDash(firstSourceError(st.Sources)))
 	}
+	// A writer with no usable heartbeat (#1342) has no known host, version,
+	// config, age or sources.
 	for _, s := range silent {
-		_, _ = fmt.Fprintf(tw, "%s\t-\t-\t%s\t-\t%s\n", orDash(s.WriterID), healthLabel(false), silentWriterDetail(s, now))
+		_, _ = fmt.Fprintf(tw, "%s\t-\t-\t-\t-\t%s\t-\t%s\n", orDash(s.WriterID), healthLabel(false), silentWriterDetail(s, now))
 	}
 	if err := tw.Flush(); err != nil {
 		return fmt.Errorf("render fleet table: %w", err)
 	}
 	return nil
+}
+
+// configVersionLabel renders a heartbeat's config_version for the CONFIG
+// column: "v7", or a dash for an agent with no versioned fleet config (flag
+// mode, or a config without a version field).
+func configVersionLabel(v int) string {
+	if v <= 0 {
+		return "-"
+	}
+	return fmt.Sprintf("v%d", v)
+}
+
+// bucketRootHint is printed when fleet status finds no writers under a prefix
+// below the bucket root (#706). Agents run with --config-url write their
+// heartbeats at s3://BUCKET/writers/<id>/ whatever their config URL's prefix
+// (#958), so `fleet status` given the URL from `ghostship init` finds nothing.
+// Empty at the bucket root itself.
+func bucketRootHint(bucket, prefix string) string {
+	if strings.Trim(prefix, "/") == "" {
+		return ""
+	}
+	return fmt.Sprintf("Agents run with --config-url report at the bucket root, not under the config URL's prefix (#958). To list them:\n  cargoship fleet status s3://%s\n", bucket)
 }
 
 func healthLabel(ok bool) string {

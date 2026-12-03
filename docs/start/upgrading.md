@@ -52,6 +52,14 @@ aws s3 cp s3://BUCKET/PREFIX/uploads/ID/ s3://BUCKET/PREFIX/uploads/ID/ --recurs
   --storage-class DEEP_ARCHIVE --metadata-directive COPY
 ```
 
+## Next release (unreleased)
+
+These changes are on `main` and not yet in a release.
+
+| Change | What to do |
+|--------|------------|
+| **`fleet status` shows each writer's `VERSION` and `CONFIG`** (#706). Two new columns after `HOST`: the cargoship release the agent runs and the fleet config version it runs (`v7`, or `-` when it has no versioned config), both from the heartbeat. A writer with no usable heartbeat has `-` in both. The dashboard's Fleet view gains a `Version` column beside `Cfg`. `--json` is unchanged: it already had `cargoship_version` and `config_version`. When a prefix below the bucket root has no writers, `fleet status` now adds a hint to run it on the bucket root, where agents run with `--config-url` report (#958); with `--json` the hint goes to stderr and stdout stays `[]`. | A script that parses the `fleet status` table by column position: add the two columns, or read `--json` instead. |
+
 ## v0.49.0
 
 | Change | What to do |
