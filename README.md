@@ -201,7 +201,7 @@ Full documentation lives at **[cargoship.app](https://cargoship.app)**.
 
 ## Project status and license
 
-CargoShip is at **v0.48.0**, a community-maintained v0.x beta. The archive format
+CargoShip is at **v0.49.0**, a community-maintained v0.x beta. The archive format
 is stable, and archives stay readable when you upgrade; CLI behaviour can still
 change between minor releases. Compatibility caveats are tracked on the
 [maturity page](https://cargoship.app/project/maturity). To report a security
