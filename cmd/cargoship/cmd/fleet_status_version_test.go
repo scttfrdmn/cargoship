@@ -80,6 +80,40 @@ func TestRenderFleetTable_VersionAndConfig(t *testing.T) {
 	}
 }
 
+// TestWriteEmptyFleetHint: the hint goes under the table, or to stderr with
+// --json, and only when nothing was listed and nothing was unreadable (#706).
+func TestWriteEmptyFleetHint(t *testing.T) {
+	const want = "cargoship fleet status s3://bkt\n"
+	for _, tc := range []struct {
+		name             string
+		asJSON           bool
+		prefix           string
+		listed           int
+		unreadable       bool
+		wantOut, wantErr bool
+	}{
+		{name: "table, empty base", prefix: "base", wantOut: true},
+		{name: "json, empty base", asJSON: true, prefix: "base", wantErr: true},
+		{name: "writers listed", prefix: "base", listed: 2},
+		{name: "heartbeats unreadable", prefix: "base", unreadable: true},
+		{name: "bucket root", prefix: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := NewFleetCmd()
+			var out, errOut bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetErr(&errOut)
+			writeEmptyFleetHint(cmd, tc.asJSON, "bkt", tc.prefix, tc.listed, tc.unreadable)
+			if got := strings.Contains(out.String(), want); got != tc.wantOut {
+				t.Errorf("stdout = %q, want hint: %v", out.String(), tc.wantOut)
+			}
+			if got := strings.Contains(errOut.String(), want); got != tc.wantErr {
+				t.Errorf("stderr = %q, want hint: %v", errOut.String(), tc.wantErr)
+			}
+		})
+	}
+}
+
 // TestBucketRootHint: suggested only below the bucket root (#706).
 func TestBucketRootHint(t *testing.T) {
 	for _, tc := range []struct {

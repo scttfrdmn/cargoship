@@ -101,18 +101,7 @@ Examples:
 			} else if err := renderFleetTable(cmd, args[0], statuses, silent, time.Now()); err != nil {
 				return err
 			}
-			// #706: nothing under a base prefix most often means --config-url
-			// agents, which report at the bucket root (#958). Not when some
-			// heartbeats exist but couldn't be read: the prefix is right then.
-			if len(statuses) == 0 && len(silent) == 0 && unreadable == nil {
-				if hint := bucketRootHint(bucket, prefix); hint != "" {
-					w := cmd.OutOrStdout()
-					if asJSON {
-						w = cmd.ErrOrStderr() // keep stdout parseable
-					}
-					_, _ = fmt.Fprint(w, hint)
-				}
-			}
+			writeEmptyFleetHint(cmd, asJSON, bucket, prefix, len(statuses)+len(silent), unreadable != nil)
 			if unreadable != nil {
 				return unreadable
 			}
@@ -545,6 +534,25 @@ func bucketRootHint(bucket, prefix string) string {
 		return ""
 	}
 	return fmt.Sprintf("Agents run with --config-url report at the bucket root, not under the config URL's prefix (#958). To list them:\n  cargoship fleet status s3://%s\n", bucket)
+}
+
+// writeEmptyFleetHint prints bucketRootHint after a fleet status that listed
+// no writers (#706): on stdout under the table, on stderr with --json so
+// stdout stays parseable. Not when some heartbeats exist but couldn't be
+// read: the prefix is right then.
+func writeEmptyFleetHint(cmd *cobra.Command, asJSON bool, bucket, prefix string, listed int, unreadable bool) {
+	if listed > 0 || unreadable {
+		return
+	}
+	hint := bucketRootHint(bucket, prefix)
+	if hint == "" {
+		return
+	}
+	w := cmd.OutOrStdout()
+	if asJSON {
+		w = cmd.ErrOrStderr()
+	}
+	_, _ = fmt.Fprint(w, hint)
 }
 
 func healthLabel(ok bool) string {
