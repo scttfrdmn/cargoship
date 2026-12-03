@@ -120,6 +120,9 @@ func TestWatchScopeWidenings(t *testing.T) {
 			c.WatchPaths = append(c.WatchPaths, WatchPath{Path: "/data/other"})
 		}, "new watch path"},
 		{"recursive flip", func(c *GhostShipConfig) { c.WatchPaths[0].Recursive = true }, "recursive"},
+		// #1359: a followed link reads wherever it points.
+		{"follow_root_symlink turned on", func(c *GhostShipConfig) { c.WatchPaths[0].FollowRootSymlink = true },
+			"now follows a symbolic link (follow_root_symlink)"},
 		{"added include", func(c *GhostShipConfig) {
 			c.WatchPaths[0].IncludePatterns = append(c.WatchPaths[0].IncludePatterns, "*.docx")
 		}, "added include"},
@@ -145,6 +148,18 @@ func TestWatchScopeWidenings(t *testing.T) {
 			}
 		})
 	}
+
+	// #1359: turning follow_root_symlink off narrows; keeping it on is no change.
+	t.Run("follow_root_symlink off or kept", func(t *testing.T) {
+		on := validConfig()
+		on.WatchPaths[0].FollowRootSymlink = true
+		if w := WatchScopeWidenings(on, validConfig()); len(w) != 0 {
+			t.Errorf("turning follow_root_symlink off should not widen, got: %v", w)
+		}
+		if w := WatchScopeWidenings(on, on); len(w) != 0 {
+			t.Errorf("keeping follow_root_symlink should not widen, got: %v", w)
+		}
+	})
 
 	// #990: weakening encryption needs allow_scope_expansion like widening does.
 	t.Run("encryption weakening", func(t *testing.T) {

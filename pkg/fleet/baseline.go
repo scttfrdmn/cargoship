@@ -25,6 +25,15 @@ type Baseline struct {
 	Config    []byte          `json:"config"`    // the exact signed bytes
 	Signature ConfigSignature `json:"signature"`
 	AdoptedAt time.Time       `json:"adopted_at"`
+
+	// RootLinks pins each watch path that is a followed symbolic link
+	// (follow_root_symlink) to the directory it resolved to when this writer
+	// first backed it up (#1359): watch path -> directory. The agent refuses a
+	// path whose link resolves anywhere else. It is the agent's own record, not
+	// part of the signed config. A changed config the writer adopts with
+	// allow_scope_expansion: true starts with none, so its links are pinned
+	// afresh.
+	RootLinks map[string]string `json:"root_links,omitempty"`
 }
 
 // Bound reports whether the baseline's signature was bound to the writer and

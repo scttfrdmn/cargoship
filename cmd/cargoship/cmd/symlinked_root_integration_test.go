@@ -102,7 +102,11 @@ func TestGhostshipRun_SymlinkedRootFails(t *testing.T) {
 		"--ignore-budget", "--region", testRegion, "--manifest-cache-dir", t.TempDir()})
 	err := c.Execute()
 	require.Error(t, err, "a ghostship cycle of a symlinked root must fail, not report no changes")
-	assert.Contains(t, err.Error(), "nothing to upload: 1 symbolic link skipped")
+	// #1359: the refusal names where the link points, and how to opt in.
+	resolved, rerr := filepath.EvalSymlinks(link)
+	require.NoError(t, rerr)
+	assert.Contains(t, err.Error(), "watch path "+link+" is a symbolic link to "+resolved)
+	assert.Contains(t, err.Error(), "Pass "+resolved+" itself, or run ghostship from a config whose watch path sets follow_root_symlink: true")
 
 	keys := e.keys(t, prefix)
 	assert.Empty(t, dataKeys(keys), "nothing may be backed up")
@@ -117,5 +121,5 @@ func TestGhostshipRun_SymlinkedRootFails(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &st))
 	require.Len(t, st.Sources, 1)
 	assert.False(t, st.Sources[0].OK, "the heartbeat must not report the source healthy")
-	assert.Contains(t, st.Sources[0].LastError, "nothing to upload")
+	assert.Contains(t, st.Sources[0].LastError, "is a symbolic link to "+resolved)
 }

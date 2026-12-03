@@ -86,6 +86,7 @@ Each entry names one directory to back up. Only `path` is required.
 | `path` | **works** | Absolute path to back up. Mount it into the container read-only at the same path. |
 | `exclude_patterns` | **works** | Patterns to omit (see below). |
 | `storage_class` | **works** | Per-path S3 storage class, e.g. `STANDARD_IA`, `GLACIER_IR`. |
+| `follow_root_symlink` | **works** (since v0.48.0) | `true` lets the agent back up a `path` that is a symbolic link to a directory, pinned to the directory it first resolves to. See [A watch path that is a symbolic link](#a-watch-path-that-is-a-symbolic-link). |
 | `include_patterns` | **accepted, not implemented** | Parsed and validated, then ignored ([#710](https://github.com/scttfrdmn/cargoship/issues/710)). |
 | `min_age` | **accepted, not implemented** | Same. |
 | `recursive` | **accepted, not implemented** | Directories are always walked recursively. |
@@ -95,6 +96,60 @@ Each entry names one directory to back up. Only `path` is required.
 like it filters and not. Until [#710](https://github.com/scttfrdmn/cargoship/issues/710)
 lands, express every exclusion through `exclude_patterns`.
 :::
+
+### A watch path that is a symbolic link
+
+`sync` and `upload` follow a source that is a symbolic link to a directory (since
+v0.48.0). An agent doesn't, unless its config says so for that path: following a
+link lets the agent read wherever the link points, and anyone who can change the
+link on the box could then point a signed backup at other data. So:
+
+- **Without `follow_root_symlink`**, a `path` that is a link fails every cycle with
+  exit `1` under `--once`, and the heartbeat reports it (`ok: false`). The error names
+  the directory the link points to and the key to set:
+
+  ```text
+  watch path /volume1/latest is a symbolic link to /volume1/runs/run-42, and ghostship follows a symlinked watch path only when its config sets follow_root_symlink: true on it (#1359). Set follow_root_symlink: true on this watch path in the signed config (it widens scope, so publish that version with allow_scope_expansion: true), or watch /volume1/runs/run-42 itself
+  ```
+
+- **With `follow_root_symlink: true`**, the agent follows the link, resolving every
+  link in its path. Only `path` itself is followed: links inside the tree are still
+  skipped. The first cycle backs up the directory and **pins** it. In pull mode
+  (`--config-url`) the pin is saved in the writer's
+  [baseline](#signed-config-over-s3-pull-mode), as `root_links` (watch path →
+  directory), so a restart or a `--once` run keeps it.
+- **Once the link points anywhere else**, every cycle for that path is refused, and
+  the baseline is left as it is. The error names both directories:
+
+  ```text
+  watch path /volume1/latest is a symbolic link to /volume1/runs/run-43, but this writer pinned it to /volume1/runs/run-42 when it first backed it up (#1359), so it refuses to back up /volume1/runs/run-43. Point the link back at /volume1/runs/run-42, or publish a config version with allow_scope_expansion: true, which lets this writer pin the link afresh
+  ```
+
+  A followed link that was replaced by a directory is refused the same way, as is
+  a link that doesn't resolve or points at a file.
+
+```yaml
+watch_paths:
+  - path: /volume1/latest          # a link to the current run's directory
+    follow_root_symlink: true
+```
+
+**Moving a pin.** Publish a new config version that sets `allow_scope_expansion:
+true`. A writer that adopts a *changed* config with it drops its pins, and its next
+cycle pins each followed link afresh. A new version without it keeps the pins of the
+paths that still set `follow_root_symlink`. Removing the key, or the path, drops the
+path's pin. Turning `follow_root_symlink` on for a path the writer already watches is
+a scope widening, so that version needs `allow_scope_expansion: true` too, and
+`validate-config --baseline` reports it as `WIDENS-SCOPE`. `validate-config` can't
+see a moved link: the pin is the agent's own record, on the agent's disk.
+
+With a config file (`--config`) there is no baseline, so a pin lasts only as long as
+the process: a restart pins the link afresh. `ghostship run SOURCE_DIR S3_URL` can't
+opt in, so it refuses a `SOURCE_DIR` that is a link: pass the directory itself, or
+run from a config.
+
+The backup itself belongs to the directory, as for `sync`: its manifest's
+`source_path` is the directory, and the heartbeat names the watch path as configured.
 
 ### `exclude_patterns`
 

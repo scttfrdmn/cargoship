@@ -49,6 +49,11 @@ type syncRunParams struct {
 	// KMS client also decrypts an encrypted predecessor read from S3.
 	enc syncEncryption
 
+	// #1359: the config's watch_paths[].follow_root_symlink. The ghostship
+	// cycle follows a sourcePath that is a symbolic link only with it, and pins
+	// where it points (watchRoot); runOneSync itself never follows one.
+	followRootSymlink bool
+
 	// P1: local manifest cache. A write-only identity cannot GET its own previous
 	// manifest, so without this the delta is always computed against nil and every
 	// cycle re-uploads the whole source. nil disables the cache entirely.

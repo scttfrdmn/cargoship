@@ -66,6 +66,11 @@ With a config file, each entry in 'watch_paths' is backed up as its own source u
 one writer prefix (writers/<id>/). 'archival_rules' are ignored in sync mode (they
 belong to the legacy per-file model).
 
+A watch path that is a symbolic link is refused unless the config sets
+'follow_root_symlink: true' on it. The agent then backs up the directory the link
+points to, pins it (in the baseline, with --config-url), and refuses the path once
+the link points anywhere else. A SOURCE_DIR that is a link is always refused.
+
 With --config-url, the config is PULLED from BASE/fleet/<id>/config.yaml and must
 verify against the ed25519 --public-key (the agent bakes only the public key). An
 unsigned, wrong-key, or tampered config is refused. Outbound-only: no inbound port.
@@ -122,6 +127,12 @@ Examples:
 				// The pulled config refused at startup in favour of the baseline;
 				// --once reports it as the run's error (#1027).
 				startupRefusal error
+
+				// #1359: how a symlinked watch path is refused, and, outside
+				// pull mode (where running.rootLinks holds them, saved in the
+				// baseline), the pins of the followed ones, for this process.
+				linkHints = argRootLinkHints
+				memLinks  = rootLinks{}
 			)
 
 			// AWS client is built up front because --config-url pulls the config from S3
@@ -140,6 +151,13 @@ Examples:
 				return fmt.Errorf("failed to load AWS config: %w", cerr)
 			}
 			s3Client := newS3Client(awsCfg)
+
+			switch {
+			case configURL != "":
+				linkHints = pullRootLinkHints
+			case configPath != "":
+				linkHints = fileRootLinkHints
+			}
 
 			if configURL != "" {
 				// #1331: the command line's mistakes exit 2.
@@ -381,6 +399,36 @@ Examples:
 			statusBySource := make(map[string]*fleet.SourceStatus, len(sources))
 			firstCycle := true
 
+			// #1359: what a cycle backs up for watch path p. A symbolic link is
+			// refused unless the config sets follow_root_symlink on it; then the
+			// first cycle pins the directory it points to (saved in the baseline in
+			// pull mode), and a later cycle refuses it once it points anywhere else.
+			followRoot := func(p syncRunParams) (syncRunParams, error) {
+				links := memLinks
+				if running != nil {
+					if running.rootLinks == nil {
+						running.rootLinks = rootLinks{}
+					}
+					links = running.rootLinks
+				}
+				dir, pin, wErr := watchRoot(p.sourcePath, p.followRootSymlink, links[p.sourcePath], linkHints)
+				if wErr != nil {
+					return p, wErr
+				}
+				if pin {
+					links[p.sourcePath] = dir
+					logger.Info("pinned a symbolic-link watch path to its directory", "source", p.sourcePath, "directory", dir)
+					if puller != nil {
+						if sErr := puller.savePins(running); sErr != nil {
+							logger.Warn("could not save the pin in the baseline; after a restart the link is pinned again",
+								"source", p.sourcePath, "err", sErr)
+						}
+					}
+				}
+				p.sourcePath = dir
+				return p, nil
+			}
+
 			cycle := func(ctx context.Context) error {
 				// Re-pull the config before backing up (pull mode), except on the very
 				// first cycle, which uses the config already pulled + verified at startup.
@@ -407,7 +455,16 @@ Examples:
 					srcLog := logger.With("source", p.sourcePath,
 						"dest", fmt.Sprintf("s3://%s/%s", p.bucket, p.prefix))
 					ss := statusBySource[p.sourcePath]
-					res, rerr := runOneSync(ctx, p)
+					// #1359: a symlinked watch path is refused, or, with
+					// follow_root_symlink, followed to the directory it is pinned to.
+					run, rerr := followRoot(p)
+					var res *syncRunResult
+					if rerr == nil {
+						if run.sourcePath != p.sourcePath {
+							srcLog = srcLog.With("directory", run.sourcePath)
+						}
+						res, rerr = runOneSync(ctx, run)
+					}
 					if rerr != nil {
 						srcLog.Error("sync cycle failed", "err", rerr)
 						ss.OK = false
@@ -604,8 +661,9 @@ func buildRunPlan(cfg *launch.GhostShipConfig, flagWriterID string, d runDefault
 			// #710: honour the signed config's per-path exclusions. Previously accepted,
 			// validated, and silently ignored — an operator could sign exclusions and the
 			// agent would back everything up anyway.
-			excludePatterns: wp.ExcludePatterns,
-			enc:             enc, // #990; attachClients adds the KMS client
+			excludePatterns:   wp.ExcludePatterns,
+			followRootSymlink: wp.FollowRootSymlink, // #1359
+			enc:               enc,                  // #990; attachClients adds the KMS client
 		})
 	}
 	if len(cfg.ArchivalRules) > 0 {
