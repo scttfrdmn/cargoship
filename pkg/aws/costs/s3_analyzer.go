@@ -4,9 +4,13 @@ package costs
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricing"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	"github.com/scttfrdmn/cargoship/pkg/aws/s3"
 )
 
@@ -18,7 +22,9 @@ type S3Analyzer struct {
 	provider   StorageProvider // Issue #170 Phase 3: Storage provider
 }
 
-// NewS3Analyzer creates a new S3 analyzer (AWS S3)
+// NewS3Analyzer creates a new S3 analyzer (AWS S3). Every AWS price comes from
+// calculator (#1397): live when it has a pricing service, else the canonical
+// table, and net of its contract pricing.
 func NewS3Analyzer(calculator *Calculator, scanner *s3.BucketScanner, region string) *S3Analyzer {
 	return &S3Analyzer{
 		calculator: calculator,
@@ -28,7 +34,9 @@ func NewS3Analyzer(calculator *Calculator, scanner *s3.BucketScanner, region str
 	}
 }
 
-// NewS3AnalyzerWithProvider creates a new S3 analyzer with specified provider
+// NewS3AnalyzerWithProvider creates a new S3 analyzer with specified provider.
+// A provider other than AWS is priced from its flat rates (GetProviderPricing),
+// never from calculator's prices or contract.
 // Issue #170 Phase 3: Support for S3-compatible providers
 func NewS3AnalyzerWithProvider(calculator *Calculator, scanner *s3.BucketScanner, region string, provider StorageProvider) *S3Analyzer {
 	return &S3Analyzer{
@@ -39,7 +47,15 @@ func NewS3AnalyzerWithProvider(calculator *Calculator, scanner *s3.BucketScanner
 	}
 }
 
-// S3AnalysisResult contains the analysis results for an existing S3 bucket
+// S3AnalysisResult contains the analysis results for an existing S3 bucket.
+//
+// For AWS, every cost is priced as estimate prices it (#1397): live from the
+// AWS Price List first, the canonical table second (pkg/aws/pricingfallback,
+// with a warning), and net of the config file's contract pricing
+// (cost_control.pricing). Each cost figure keeps its name and holds the net
+// cost; the _list_net object beside it gives it at list prices and net, and the
+// savings (#1391). A provider other than AWS is priced from CargoShip's flat
+// rates for it (ProviderRates), and the contract never applies to it.
 type S3AnalysisResult struct {
 	// Bucket information
 	BucketName string          `json:"bucket_name"`
@@ -66,57 +82,86 @@ type S3AnalysisResult struct {
 
 	// Recommendations
 	Recommendations []string `json:"recommendations"`
+
+	// DiscountsApplied names the discounts and price overrides that changed an
+	// AWS price, in the order first applied.
+	DiscountsApplied []string `json:"discounts_applied,omitempty"`
+	// PriceSources says where each AWS price came from (#1312, #1391):
+	// component, then price, then aws_pricing_api, fallback_pricing or
+	// custom_pricing (a price override).
+	PriceSources pricingfallback.Sources `json:"price_sources,omitempty"`
+	// FallbackVerifiedOn is the fallback table's verified_on date when any
+	// price came from it.
+	FallbackVerifiedOn string `json:"fallback_table_verified_on,omitempty"`
+	// ProviderRates says how a provider other than AWS is priced.
+	ProviderRates string `json:"provider_rates,omitempty"`
 }
 
-// CurrentCostBreakdown shows costs for existing S3 storage
+// CurrentCostBreakdown shows costs for existing S3 storage. Each cost is net of
+// the contract pricing; its _list_net gives it at list and net.
 type CurrentCostBreakdown struct {
 	// Monthly storage costs by tier
-	StorageCost float64 `json:"storage_cost"`
+	StorageCost        float64        `json:"storage_cost"`
+	StorageCostListNet pricing.Amount `json:"storage_cost_list_net"`
 
 	// INTELLIGENT_TIERING monitoring fees
-	MonitoringFees float64 `json:"monitoring_fees"`
+	MonitoringFees        float64        `json:"monitoring_fees"`
+	MonitoringFeesListNet pricing.Amount `json:"monitoring_fees_list_net"`
 
 	// Estimated monthly request costs
-	RequestCosts float64 `json:"request_costs"`
+	RequestCosts        float64        `json:"request_costs"`
+	RequestCostsListNet pricing.Amount `json:"request_costs_list_net"`
 
 	// Total monthly cost
-	TotalMonthlyCost float64 `json:"total_monthly_cost"`
+	TotalMonthlyCost        float64        `json:"total_monthly_cost"`
+	TotalMonthlyCostListNet pricing.Amount `json:"total_monthly_cost_list_net"`
 
 	// Annual projected cost
-	TotalAnnualCost float64 `json:"total_annual_cost"`
+	TotalAnnualCost        float64        `json:"total_annual_cost"`
+	TotalAnnualCostListNet pricing.Amount `json:"total_annual_cost_list_net"`
 
 	// Breakdown by storage class
-	ByStorageClass map[string]float64 `json:"by_storage_class"`
+	ByStorageClass        map[string]float64        `json:"by_storage_class"`
+	ByStorageClassListNet map[string]pricing.Amount `json:"by_storage_class_list_net"`
 }
 
-// ProjectedCostBreakdown shows costs after migrating to CargoShip
+// ProjectedCostBreakdown shows costs after migrating to CargoShip. Each cost
+// is net of the contract pricing; its _list_net gives it at list and net.
 type ProjectedCostBreakdown struct {
 	// Estimated chunk count
 	EstimatedChunks int `json:"estimated_chunks"`
 
 	// Monthly storage costs (same as before)
-	StorageCost float64 `json:"storage_cost"`
+	StorageCost        float64        `json:"storage_cost"`
+	StorageCostListNet pricing.Amount `json:"storage_cost_list_net"`
 
 	// INTELLIGENT_TIERING monitoring fees (reduced)
-	MonitoringFees float64 `json:"monitoring_fees"`
+	MonitoringFees        float64        `json:"monitoring_fees"`
+	MonitoringFeesListNet pricing.Amount `json:"monitoring_fees_list_net"`
 
 	// Request costs (amortized, effectively zero)
-	RequestCosts float64 `json:"request_costs"`
+	RequestCosts        float64        `json:"request_costs"`
+	RequestCostsListNet pricing.Amount `json:"request_costs_list_net"`
 
 	// Total monthly cost
-	TotalMonthlyCost float64 `json:"total_monthly_cost"`
+	TotalMonthlyCost        float64        `json:"total_monthly_cost"`
+	TotalMonthlyCostListNet pricing.Amount `json:"total_monthly_cost_list_net"`
 
 	// Annual projected cost
-	TotalAnnualCost float64 `json:"total_annual_cost"`
+	TotalAnnualCost        float64        `json:"total_annual_cost"`
+	TotalAnnualCostListNet pricing.Amount `json:"total_annual_cost_list_net"`
 }
 
-// SavingsAnalysis shows savings from migrating to CargoShip
+// SavingsAnalysis shows savings from migrating to CargoShip, net of the
+// contract pricing: the current net cost less the projected one.
 type SavingsAnalysis struct {
-	// Monthly savings
-	MonthlySavings float64 `json:"monthly_savings"`
+	// Monthly savings; its _list_net is the saving at list prices and net.
+	MonthlySavings        float64        `json:"monthly_savings"`
+	MonthlySavingsListNet pricing.Amount `json:"monthly_savings_list_net"`
 
 	// Annual savings
-	AnnualSavings float64 `json:"annual_savings"`
+	AnnualSavings        float64        `json:"annual_savings"`
+	AnnualSavingsListNet pricing.Amount `json:"annual_savings_list_net"`
 
 	// Savings percentage
 	SavingsPercentage float64 `json:"savings_percentage"`
@@ -130,19 +175,24 @@ type SavingsAnalysis struct {
 	PaybackPeriodDays float64 `json:"payback_period_days"`
 }
 
-// MigrationCostEstimate estimates one-time cost to migrate to CargoShip format
+// MigrationCostEstimate estimates one-time cost to migrate to CargoShip
+// format. Each cost is net of the contract pricing; its _list_net gives it at
+// list and net.
 type MigrationCostEstimate struct {
 	// GET requests to read source objects
-	GetRequestCost float64 `json:"get_request_cost"`
+	GetRequestCost        float64        `json:"get_request_cost"`
+	GetRequestCostListNet pricing.Amount `json:"get_request_cost_list_net"`
 
 	// PUT requests to write chunks
-	PutRequestCost float64 `json:"put_request_cost"`
+	PutRequestCost        float64        `json:"put_request_cost"`
+	PutRequestCostListNet pricing.Amount `json:"put_request_cost_list_net"`
 
 	// Data transfer costs (if cross-region)
 	TransferCost float64 `json:"transfer_cost"`
 
 	// Total one-time migration cost
-	TotalCost float64 `json:"total_cost"`
+	TotalCost        float64        `json:"total_cost"`
+	TotalCostListNet pricing.Amount `json:"total_cost_list_net"`
 }
 
 // Analyze performs cost analysis on an existing S3 bucket
@@ -152,7 +202,11 @@ func (a *S3Analyzer) Analyze(ctx context.Context) (*S3AnalysisResult, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to scan bucket: %w", err)
 	}
+	return a.analyzeStats(ctx, stats)
+}
 
+// analyzeStats is Analyze for a bucket already scanned.
+func (a *S3Analyzer) analyzeStats(ctx context.Context, stats *s3.BucketStats) (*S3AnalysisResult, error) {
 	// Calculate current costs
 	currentCosts, err := a.calculateCurrentCosts(ctx, stats)
 	if err != nil {
@@ -191,69 +245,140 @@ func (a *S3Analyzer) Analyze(ctx context.Context) (*S3AnalysisResult, error) {
 		MigrationCost:   migrationCost,
 		Recommendations: recommendations,
 	}
-
+	if p := a.providerPricing(); p != nil {
+		result.ProviderRates = p.Describe()
+		return result, nil
+	}
+	result.DiscountsApplied = a.calculator.DiscountsApplied()
+	result.PriceSources = a.calculator.PriceSources()
+	if result.PriceSources.AnyTable() {
+		result.FallbackVerifiedOn = pricingfallback.VerifiedOn
+	}
 	return result, nil
 }
 
+// providerPricing is the flat rates a's provider is priced from, or nil for
+// AWS, which a's calculator prices (#1397).
+func (a *S3Analyzer) providerPricing() *ProviderPricing {
+	return GetProviderPricing(a.provider, a.region)
+}
+
+// unpriced is a cost the contract pricing doesn't apply to: an S3-compatible
+// provider's flat-rate cost, its list and net the same.
+func unpriced(cost float64) pricing.Amount { return pricing.NewAmount(cost, cost) }
+
+// bytesPerGB is the bytes in a GB as S3 bills it (a GiB).
+const bytesPerGB = 1024 * 1024 * 1024
+
+// storageClassesOf returns the storage classes stats holds objects in, in a
+// fixed order, so the prices are looked up, warned about and summed the same
+// way on every run.
+func storageClassesOf(stats *s3.BucketStats) []types.ObjectStorageClass {
+	seen := map[types.ObjectStorageClass]bool{}
+	for c := range stats.StorageClassCounts {
+		seen[c] = true
+	}
+	for c := range stats.StorageClassSizes {
+		seen[c] = true
+	}
+	classes := make([]types.ObjectStorageClass, 0, len(seen))
+	for c := range seen {
+		classes = append(classes, c)
+	}
+	slices.Sort(classes)
+	return classes
+}
+
+// byteShare is the share of stats's bytes in storageClass, or of its objects
+// when it holds no bytes; 0 for an empty bucket.
+func byteShare(stats *s3.BucketStats, storageClass types.ObjectStorageClass) float64 {
+	switch {
+	case stats.TotalSize > 0:
+		return float64(stats.StorageClassSizes[storageClass]) / float64(stats.TotalSize)
+	case stats.ObjectCount > 0:
+		return float64(stats.StorageClassCounts[storageClass]) / float64(stats.ObjectCount)
+	default:
+		return 0
+	}
+}
+
+// A month's requests, as analyze models them: 10% of the objects read once
+// (GET), and LIST calls numbering 1% of the objects.
+const (
+	monthlyGetShare  = 0.1
+	monthlyListShare = 0.01
+)
+
 // calculateCurrentCosts calculates current monthly costs for existing S3 storage
 func (a *S3Analyzer) calculateCurrentCosts(ctx context.Context, stats *s3.BucketStats) (*CurrentCostBreakdown, error) {
-	breakdown := &CurrentCostBreakdown{
-		ByStorageClass: make(map[string]float64),
-	}
+	byClass := map[string]pricing.Amount{}
+	var storage, monitoring, requests pricing.Amount
 
-	// Issue #170 Phase 3: Get provider pricing for S3-compatible providers
-	providerPricing := GetProviderPricing(a.provider, a.region)
+	// Issue #170 Phase 3: an S3-compatible provider's flat rates; nil for AWS.
+	providerPricing := a.providerPricing()
 
 	// Calculate storage costs by tier
-	for storageClass, sizeBytes := range stats.StorageClassSizes {
-		sizeGB := float64(sizeBytes) / (1024 * 1024 * 1024)
+	for _, storageClass := range storageClassesOf(stats) {
+		sizeGB := float64(stats.StorageClassSizes[storageClass]) / bytesPerGB
 		objectCount := stats.StorageClassCounts[storageClass]
 
 		// Convert to CargoShip config storage class
 		configClass := s3.ConvertToStorageClass(storageClass)
+		avgFileSizeKB := (sizeGB * 1024 * 1024) / float64(objectCount)
 
-		var storageCost float64
-		if a.provider == ProviderAWS {
-			// AWS: Use Calculator for region/tier-specific pricing with minimum size penalties
-			avgFileSizeKB := (sizeGB * 1024 * 1024) / float64(objectCount)
+		var storageCost pricing.Amount
+		if providerPricing == nil {
+			// AWS, through the calculator (#1397): the class's price, live
+			// first, net of the contract, with each object billed at least the
+			// class's minimum size; the INTELLIGENT_TIERING monitoring fee for
+			// monitored objects (128 KB or more); a month's GETs at the class's
+			// GET rate.
 			chargedSizeGB := a.calculator.calculateChargedSize(int(objectCount), sizeGB, configClass, avgFileSizeKB)
-			storageCost = a.calculator.calculateStorageCost(ctx, chargedSizeGB, configClass)
+			storageCost = a.calculator.storageRate(ctx, configClass).Cost(chargedSizeGB)
+			monitoring = monitoring.Plus(a.calculator.monitoringAmount(configClass, int(objectCount), sizeGB))
+			gets := int(float64(objectCount) * monthlyGetShare)
+			requests = requests.Plus(a.calculator.getRequestRate(ctx, configClass).Cost(float64(gets) / 1000))
 		} else {
 			// S3-compatible provider: Use flat provider pricing
 			// Apply minimum size penalty if provider has it
+			cost := providerPricing.CalculateProviderStorageCost(sizeGB)
 			if providerPricing.HasMinimumSizePenalty {
-				avgFileSizeKB := (sizeGB * 1024 * 1024) / float64(objectCount)
 				chargedSizeGB := a.calculator.calculateChargedSize(int(objectCount), sizeGB, configClass, avgFileSizeKB)
-				storageCost = providerPricing.CalculateProviderStorageCost(chargedSizeGB)
-			} else {
-				storageCost = providerPricing.CalculateProviderStorageCost(sizeGB)
+				cost = providerPricing.CalculateProviderStorageCost(chargedSizeGB)
+			}
+			storageCost = unpriced(cost)
+			if providerPricing.HasMonitoringFees && storageClass == types.ObjectStorageClassIntelligentTiering {
+				monitoring = monitoring.Plus(unpriced(providerPricing.CalculateProviderMonitoringCost(objectCount)))
 			}
 		}
 
-		breakdown.ByStorageClass[string(storageClass)] = storageCost
-		breakdown.StorageCost += storageCost
-
-		// Add monitoring fees if provider has them
-		if providerPricing.HasMonitoringFees {
-			if storageClass == types.ObjectStorageClassIntelligentTiering {
-				monitoringFee := providerPricing.CalculateProviderMonitoringCost(objectCount)
-				breakdown.MonitoringFees += monitoringFee
-			}
-		}
+		byClass[string(storageClass)] = storageCost
+		storage = storage.Plus(storageCost)
 	}
 
 	// Estimate monthly request costs (assume moderate access pattern)
-	// Conservative estimate: 10% of objects accessed per month
-	accessedObjects := int(float64(stats.ObjectCount) * 0.1)
-	getRequests := accessedObjects
-	listRequests := int(float64(stats.ObjectCount) * 0.01) // 1% LIST operations
+	listRequests := int(float64(stats.ObjectCount) * monthlyListShare)
+	if providerPricing == nil {
+		// A LIST is billed at STANDARD's rate, whatever the objects' class.
+		requests = requests.Plus(a.calculator.listRequestRate(ctx).Cost(float64(listRequests) / 1000))
+	} else {
+		getRequests := int(float64(stats.ObjectCount) * monthlyGetShare)
+		requests = unpriced(providerPricing.CalculateProviderRequestCost(getRequests, 0, listRequests))
+	}
 
-	breakdown.RequestCosts = providerPricing.CalculateProviderRequestCost(getRequests, 0, listRequests)
-
-	// Calculate totals
-	breakdown.TotalMonthlyCost = breakdown.StorageCost + breakdown.MonitoringFees + breakdown.RequestCosts
-	breakdown.TotalAnnualCost = breakdown.TotalMonthlyCost * 12
-
+	total := storage.Plus(monitoring).Plus(requests)
+	breakdown := &CurrentCostBreakdown{
+		StorageCost: storage.NetCost, StorageCostListNet: storage,
+		MonitoringFees: monitoring.NetCost, MonitoringFeesListNet: monitoring,
+		RequestCosts: requests.NetCost, RequestCostsListNet: requests,
+		TotalMonthlyCost: total.NetCost, TotalMonthlyCostListNet: total,
+		TotalAnnualCost: total.Times(12).NetCost, TotalAnnualCostListNet: total.Times(12),
+		ByStorageClass:        make(map[string]float64, len(byClass)),
+		ByStorageClassListNet: byClass,
+	}
+	for class, cost := range byClass {
+		breakdown.ByStorageClass[class] = cost.NetCost
+	}
 	return breakdown, nil
 }
 
@@ -269,7 +394,7 @@ func (a *S3Analyzer) calculateProjectedCosts(ctx context.Context, stats *s3.Buck
 	}
 
 	// Alternative: size-based chunking (10MB per chunk)
-	totalSizeGB := float64(stats.TotalSize) / (1024 * 1024 * 1024)
+	totalSizeGB := float64(stats.TotalSize) / bytesPerGB
 	sizeBasedChunkCount := int(totalSizeGB * 1024 / 10) // 10MB per chunk
 	if sizeBasedChunkCount > chunkCount {
 		chunkCount = sizeBasedChunkCount
@@ -282,48 +407,46 @@ func (a *S3Analyzer) calculateProjectedCosts(ctx context.Context, stats *s3.Buck
 
 	breakdown.EstimatedChunks = chunkCount
 
-	// Issue #170 Phase 3: Get provider pricing for S3-compatible providers
-	providerPricing := GetProviderPricing(a.provider, a.region)
+	// Issue #170 Phase 3: an S3-compatible provider's flat rates; nil for AWS.
+	providerPricing := a.providerPricing()
 
 	// Calculate storage costs by tier (no minimum size penalty for large chunks)
-	for storageClass, sizeBytes := range stats.StorageClassSizes {
-		sizeGB := float64(sizeBytes) / (1024 * 1024 * 1024)
+	var storage, monitoring pricing.Amount
+	for _, storageClass := range storageClassesOf(stats) {
+		sizeGB := float64(stats.StorageClassSizes[storageClass]) / bytesPerGB
 
 		// Convert to CargoShip config storage class
 		configClass := s3.ConvertToStorageClass(storageClass)
 
-		var storageCost float64
-		if a.provider == ProviderAWS {
-			// AWS: Use Calculator for region/tier-specific pricing (no minimum size penalty)
-			storageCost = a.calculator.calculateStorageCost(ctx, sizeGB, configClass)
-		} else {
-			// S3-compatible provider: Use flat provider pricing (no minimum size penalty)
-			storageCost = providerPricing.CalculateProviderStorageCost(sizeGB)
+		// The chunks holding this tier's share of the bytes.
+		tierChunks := int(float64(chunkCount) * byteShare(stats, storageClass))
+		if tierChunks < 1 {
+			tierChunks = 1
 		}
-		breakdown.StorageCost += storageCost
 
-		// Add monitoring fees if provider has them (for chunks, not files)
-		if providerPricing.HasMonitoringFees {
-			if storageClass == types.ObjectStorageClassIntelligentTiering {
-				// Calculate proportional chunk count for this tier
-				tierProportion := float64(sizeBytes) / float64(stats.TotalSize)
-				tierChunks := int(float64(chunkCount) * tierProportion)
-				if tierChunks < 1 {
-					tierChunks = 1
-				}
-				monitoringFee := providerPricing.CalculateProviderMonitoringCost(int64(tierChunks))
-				breakdown.MonitoringFees += monitoringFee
-			}
+		if providerPricing == nil {
+			// AWS, through the calculator (no minimum size penalty), and the
+			// monitoring fee per chunk rather than per object (#1397).
+			storage = storage.Plus(a.calculator.storageRate(ctx, configClass).Cost(sizeGB))
+			monitoring = monitoring.Plus(a.calculator.monitoringAmount(configClass, tierChunks, sizeGB))
+			continue
+		}
+		// S3-compatible provider: Use flat provider pricing (no minimum size penalty)
+		storage = storage.Plus(unpriced(providerPricing.CalculateProviderStorageCost(sizeGB)))
+		if providerPricing.HasMonitoringFees && storageClass == types.ObjectStorageClassIntelligentTiering {
+			monitoring = monitoring.Plus(unpriced(providerPricing.CalculateProviderMonitoringCost(int64(tierChunks))))
 		}
 	}
 
 	// Request costs are effectively zero after chunking (amortized over time)
-	breakdown.RequestCosts = 0.0
+	var requests pricing.Amount
 
-	// Calculate totals
-	breakdown.TotalMonthlyCost = breakdown.StorageCost + breakdown.MonitoringFees + breakdown.RequestCosts
-	breakdown.TotalAnnualCost = breakdown.TotalMonthlyCost * 12
-
+	total := storage.Plus(monitoring).Plus(requests)
+	breakdown.StorageCost, breakdown.StorageCostListNet = storage.NetCost, storage
+	breakdown.MonitoringFees, breakdown.MonitoringFeesListNet = monitoring.NetCost, monitoring
+	breakdown.RequestCosts, breakdown.RequestCostsListNet = requests.NetCost, requests
+	breakdown.TotalMonthlyCost, breakdown.TotalMonthlyCostListNet = total.NetCost, total
+	breakdown.TotalAnnualCost, breakdown.TotalAnnualCostListNet = total.Times(12).NetCost, total.Times(12)
 	return breakdown, nil
 }
 
@@ -331,9 +454,11 @@ func (a *S3Analyzer) calculateProjectedCosts(ctx context.Context, stats *s3.Buck
 func (a *S3Analyzer) calculateSavings(current *CurrentCostBreakdown, projected *ProjectedCostBreakdown) *SavingsAnalysis {
 	savings := &SavingsAnalysis{}
 
-	// Calculate total savings
-	savings.MonthlySavings = current.TotalMonthlyCost - projected.TotalMonthlyCost
-	savings.AnnualSavings = savings.MonthlySavings * 12
+	// Calculate total savings, net and at list prices
+	monthly := pricing.NewAmount(current.TotalMonthlyCostListNet.ListCost-projected.TotalMonthlyCostListNet.ListCost,
+		current.TotalMonthlyCost-projected.TotalMonthlyCost)
+	savings.MonthlySavings, savings.MonthlySavingsListNet = monthly.NetCost, monthly
+	savings.AnnualSavings, savings.AnnualSavingsListNet = monthly.Times(12).NetCost, monthly.Times(12)
 
 	// Calculate percentage
 	if current.TotalMonthlyCost > 0 {
@@ -352,20 +477,32 @@ func (a *S3Analyzer) calculateSavings(current *CurrentCostBreakdown, projected *
 func (a *S3Analyzer) estimateMigrationCost(ctx context.Context, stats *s3.BucketStats, chunkCount int) *MigrationCostEstimate {
 	estimate := &MigrationCostEstimate{}
 
-	// Issue #170 Phase 3: Get provider pricing for S3-compatible providers
-	providerPricing := GetProviderPricing(a.provider, a.region)
-
-	// GET requests to read source objects
-	estimate.GetRequestCost = providerPricing.CalculateProviderRequestCost(int(stats.ObjectCount), 0, 0)
-
-	// PUT requests to write chunks
-	estimate.PutRequestCost = providerPricing.CalculateProviderRequestCost(0, chunkCount, 0)
+	var get, put pricing.Amount
+	if providerPricing := a.providerPricing(); providerPricing != nil {
+		// Issue #170 Phase 3: an S3-compatible provider's flat rates.
+		get = unpriced(providerPricing.CalculateProviderRequestCost(int(stats.ObjectCount), 0, 0))
+		put = unpriced(providerPricing.CalculateProviderRequestCost(0, chunkCount, 0))
+	} else {
+		// AWS, through the calculator (#1397): a GET of each object at its
+		// class's GET rate, and a PUT of each chunk at its class's PUT rate,
+		// the chunks split between the classes by their bytes.
+		for _, storageClass := range storageClassesOf(stats) {
+			configClass := s3.ConvertToStorageClass(storageClass)
+			objects := float64(stats.StorageClassCounts[storageClass])
+			get = get.Plus(a.calculator.getRequestRate(ctx, configClass).Cost(objects / 1000))
+			chunks := float64(chunkCount) * byteShare(stats, storageClass)
+			put = put.Plus(a.calculator.putRequestRate(ctx, configClass).Cost(chunks / 1000))
+		}
+	}
+	estimate.GetRequestCost, estimate.GetRequestCostListNet = get.NetCost, get
+	estimate.PutRequestCost, estimate.PutRequestCostListNet = put.NetCost, put
 
 	// Data transfer is FREE within the same region (no cross-region by default)
 	estimate.TransferCost = 0.0
 
 	// Total migration cost
-	estimate.TotalCost = estimate.GetRequestCost + estimate.PutRequestCost + estimate.TransferCost
+	total := get.Plus(put)
+	estimate.TotalCost, estimate.TotalCostListNet = total.NetCost, total
 
 	return estimate
 }
@@ -375,8 +512,7 @@ func (a *S3Analyzer) generateRecommendations(stats *s3.BucketStats, savings *Sav
 	var recommendations []string
 
 	// Issue #170 Phase 3: Add provider-specific benefit message
-	providerPricing := GetProviderPricing(a.provider, a.region)
-	if a.provider != ProviderAWS {
+	if providerPricing := a.providerPricing(); providerPricing != nil {
 		recommendations = append(recommendations, fmt.Sprintf("🌐 %s: %s",
 			providerPricing.Name, providerPricing.GetProviderBenefitMessage()))
 	}

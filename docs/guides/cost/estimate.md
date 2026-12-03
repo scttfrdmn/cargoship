@@ -182,7 +182,7 @@ than a percentage. Each is keyed by storage class:
 | Key | Replaces |
 |-----|----------|
 | `storage_per_gb_month` | storage, USD per GB-month |
-| `put_per_1000` | PUT, COPY, POST and LIST requests, USD per 1,000 |
+| `put_per_1000` | PUT, COPY, POST and LIST requests, USD per 1,000. S3 bills a LIST at STANDARD's rate whatever the class, so STANDARD's override prices every LIST |
 | `get_per_1000` | GET and SELECT requests, USD per 1,000 |
 | `retrieval_per_gb` | retrieval from an archive class, USD per GB, every tier (not the restore requests) |
 | `monitoring_per_1000_objects` | the INTELLIGENT_TIERING monitoring fee, USD per 1,000 objects a month |

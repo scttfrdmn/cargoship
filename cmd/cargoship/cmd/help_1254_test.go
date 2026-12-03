@@ -114,7 +114,9 @@ func TestAnalyzeTable_NoRegration(t *testing.T) {
 		Savings:        &costs.SavingsAnalysis{},
 		MigrationCost:  &costs.MigrationCostEstimate{},
 	}
-	out := captureStdout(t, func() { require.NoError(t, outputAnalysisTable(result, true)) })
+	var buf bytes.Buffer
+	require.NoError(t, outputAnalysisTable(&buf, result, true, false))
+	out := buf.String()
 	assert.NotContains(t, strings.ToLower(out), "re-gration")
 	assert.Contains(t, out, "After migrating to CargoShip")
 }
