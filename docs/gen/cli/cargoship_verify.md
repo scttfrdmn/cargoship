@@ -62,6 +62,7 @@ cargoship verify [s3://bucket/prefix/uploads/upload-id] [flags]
 ### Options
 
 ```
+      --allow-relocated    Read an upload copied or moved here whose manifest records another upload ID, from its own objects (keys under the recorded upload's uploads/<id>/ are read under this upload's)
   -b, --bucket string      S3 bucket name (or provide S3 URL as argument)
       --deep               Deep verification: re-download stored objects and recompute checksums against the manifest (data-level integrity)
   -h, --help               help for verify

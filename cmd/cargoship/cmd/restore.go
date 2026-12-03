@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -45,6 +46,7 @@ func NewRestoreCmd() *cobra.Command {
 		datasetID      string            // #521: version-aware restore
 		version        int
 		asOfStr        string
+		allowRelocated bool // #1426
 	)
 
 	cmd := &cobra.Command{
@@ -173,7 +175,7 @@ Examples:
 			// Load the manifest and, for an incremental sync, resolve the chain to
 			// the full effective dataset (#552). Shared with `browse` so the two
 			// can't diverge on chain handling.
-			m, err := loadEffectiveManifestTo(ctx, progress, s3Client, kmsClient, bucket, prefix, uploadID)
+			m, err := loadEffectiveManifestTo(ctx, progress, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated)
 			if err != nil {
 				return err
 			}
@@ -436,6 +438,7 @@ Examples:
 	cmd.Flags().StringVar(&datasetID, "dataset-id", "", "Restore a version of this dataset (S3_URL is then the bucket/prefix); see 'cargoship dataset list'")
 	cmd.Flags().IntVar(&version, "version", 0, "With --dataset-id: the version ordinal to restore (default: latest)")
 	cmd.Flags().StringVar(&asOfStr, "as-of", "", "With --dataset-id: restore the newest version made on or before this day (YYYY-MM-DD, in the local time zone)")
+	addAllowRelocatedFlag(cmd, &allowRelocated)
 
 	cmd.AddCommand(newRestoreJobsCmd())
 	return cmd
@@ -483,47 +486,101 @@ func allFilePaths(m *manifest.Manifest) []string {
 // an incremental-sync delta (PreviousManifestID set), resolves the chain into
 // the full effective dataset (newest-wins per path + deletion tombstones), so
 // the caller sees every current file — not just that version's delta (#552).
-// chained reports whether a chain was resolved. It prints nothing, for callers
-// whose stdout is machine-readable (dvc --json); loadEffectiveManifest is the
-// same with progress output.
+// It prints nothing, for callers whose stdout is machine-readable (dvc --json);
+// loadEffectiveManifest is the same with progress output.
 //
 // Every command that reads one version's files goes through here — restore,
 // browse, download, shell and dvc — so they can't diverge on chain handling;
 // download, shell and dvc used to read only the delta (#975). `verify`
 // deliberately uses ResolveChain directly (it validates each version).
-func resolveEffectiveManifest(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, actualPrefix, uploadID string) (m *manifest.Manifest, chained bool, err error) {
-	m, err = manifest.DownloadFromS3WithDecryption(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID)
+//
+// allowRelocated is --allow-relocated (#1426): a manifest recording another
+// upload ID is refused without it (see downloadUploadManifest).
+func resolveEffectiveManifest(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, actualPrefix, uploadID string,
+	allowRelocated bool) (*manifest.Manifest, effectiveSource, error) {
+	m, src, err := downloadUploadManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID, allowRelocated)
 	if err != nil {
-		return nil, false, fmt.Errorf("failed to load manifest: %w", err)
+		return nil, effectiveSource{}, fmt.Errorf("failed to load manifest: %w", err)
 	}
+	es := effectiveSource{relocatedFrom: src.RelocatedFrom}
 	if m.PreviousManifestID == "" {
-		return m, false, nil
+		return m, es, nil
 	}
 	fetch := func(ctx context.Context, prevID string) (*manifest.Manifest, error) {
 		return manifest.DownloadFromS3WithDecryption(ctx, s3Client, kmsClient, bucket, actualPrefix, prevID)
 	}
 	merged, err := manifest.ResolveEffective(ctx, m, fetch)
 	if err != nil {
-		return nil, false, fmt.Errorf("failed to resolve incremental version chain: %w", err)
+		return nil, effectiveSource{}, fmt.Errorf("failed to resolve incremental version chain: %w", err)
 	}
-	return merged, true, nil
+	es.chained = true
+	return merged, es, nil
+}
+
+// effectiveSource is how resolveEffectiveManifest arrived at its manifest.
+type effectiveSource struct {
+	chained       bool   // an incremental chain was resolved
+	relocatedFrom string // the upload ID the manifest records, when re-rooted (#1426)
+}
+
+// downloadUploadManifest reads upload uploadID's manifest under bucket and
+// prefix, decrypting it when needed. It is how every command that names an
+// upload by its URL reads it (#1426).
+//
+// The manifest must record uploadID. One that records another upload ID is a
+// copy or a move of that upload, and the keys it names are that upload's:
+// read as uploadID, verify --deep checked the original's objects and delete
+// removed them. It is refused, with exit 1, unless allowRelocated
+// (--allow-relocated) is set; then its keys under the recorded upload are
+// re-rooted at uploadID, and src.RelocatedFrom names the recorded ID.
+func downloadUploadManifest(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID string,
+	allowRelocated bool) (*manifest.Manifest, manifest.ManifestSource, error) {
+	m, src, err := manifest.DownloadFromS3WithOptions(ctx, s3Client, kmsClient, bucket, prefix, uploadID,
+		manifest.DownloadOptions{AllowRelocated: allowRelocated})
+	if errors.Is(err, manifest.ErrUploadIDMismatch) {
+		return nil, src, fmt.Errorf("%w; re-run with --allow-relocated to read it as upload %s, from its own objects under uploads/%s/",
+			err, uploadID, uploadID)
+	}
+	return m, src, err
+}
+
+// relocatedNote is the warning a command prints for upload uploadID, read with
+// --allow-relocated, whose manifest records the upload ID from (#1426); ""
+// when from is "", a manifest that records its own.
+func relocatedNote(uploadID, from string) string {
+	if from == "" {
+		return ""
+	}
+	return fmt.Sprintf("⚠️  Upload %s's manifest records upload ID %s: it was copied or moved from that upload (--allow-relocated).\n"+
+		"   Its objects are read under uploads/%s/, not upload %s's.\n", uploadID, from, uploadID, from)
+}
+
+// addAllowRelocatedFlag adds --allow-relocated, for a command that reads an
+// upload named by its URL (#1426).
+func addAllowRelocatedFlag(cmd *cobra.Command, v *bool) {
+	cmd.Flags().BoolVar(v, "allow-relocated", false,
+		"Read an upload copied or moved here whose manifest records another upload ID, from its own objects "+
+			"(keys under the recorded upload's uploads/<id>/ are read under this upload's)")
 }
 
 // loadEffectiveManifest is resolveEffectiveManifest with progress output on
 // stdout.
-func loadEffectiveManifest(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, actualPrefix, uploadID string) (*manifest.Manifest, error) {
-	return loadEffectiveManifestTo(ctx, os.Stdout, s3Client, kmsClient, bucket, actualPrefix, uploadID)
+func loadEffectiveManifest(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, actualPrefix, uploadID string,
+	allowRelocated bool) (*manifest.Manifest, error) {
+	return loadEffectiveManifestTo(ctx, os.Stdout, s3Client, kmsClient, bucket, actualPrefix, uploadID, allowRelocated)
 }
 
 // loadEffectiveManifestTo is loadEffectiveManifest with its progress lines
 // written to w (stderr for a --json run, #894).
-func loadEffectiveManifestTo(ctx context.Context, w io.Writer, s3Client *s3.Client, kmsClient *kms.Client, bucket, actualPrefix, uploadID string) (*manifest.Manifest, error) {
+func loadEffectiveManifestTo(ctx context.Context, w io.Writer, s3Client *s3.Client, kmsClient *kms.Client, bucket, actualPrefix, uploadID string,
+	allowRelocated bool) (*manifest.Manifest, error) {
 	_, _ = fmt.Fprintf(w, "📥 Loading manifest: %s\n", uploadURL(bucket, actualPrefix, uploadID))
-	m, chained, err := resolveEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID)
+	m, es, err := resolveEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID, allowRelocated)
 	if err != nil {
 		return nil, err
 	}
-	if chained {
+	_, _ = fmt.Fprint(w, relocatedNote(uploadID, es.relocatedFrom))
+	if es.chained {
 		_, _ = fmt.Fprintf(w, "🔗 Resolved incremental version chain: %d files across the full dataset\n\n", m.TotalFiles)
 	} else if m.IsDirectUpload() {
 		_, _ = fmt.Fprintf(w, "✅ Manifest loaded: %d files, %s\n\n", m.TotalFiles, manifest.DirectStorageLabel) // #1310

@@ -20,6 +20,8 @@ func NewVerifyCmd() *cobra.Command {
 		quick    bool
 		verbose  bool
 		deep     bool
+
+		allowRelocated bool // #1426
 	)
 
 	cmd := &cobra.Command{
@@ -99,14 +101,19 @@ Exit Codes:
 			// (manifest.encrypted.json.gz) manifests, so `verify` works on
 			// encrypted uploads instead of 404ing on the plaintext name (#474).
 			fmt.Printf("📥 Downloading manifest: s3://%s/%s/uploads/%s/\n", bucket, prefix, uploadID)
-			m, src, err := manifest.DownloadFromS3WithSource(ctx, s3Client, kmsClient, bucket, prefix, uploadID)
+			// #1426: a manifest that records another upload ID is refused
+			// unless --allow-relocated; it named the original's objects, so
+			// --deep checked those.
+			m, src, err := downloadUploadManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated)
 			if err != nil {
 				return fmt.Errorf("failed to download manifest from S3: %w", err)
 			}
 
 			fmt.Printf("✅ Manifest downloaded successfully\n")
 			// #1039: say which form was verified; a plaintext manifest is not authenticated.
-			fmt.Printf("   Manifest form: %s\n\n", src)
+			fmt.Printf("   Manifest form: %s\n", src)
+			fmt.Print(relocatedNote(uploadID, src.RelocatedFrom))
+			fmt.Println()
 
 			// Validate manifest using the validation framework (Issue #91).
 			//
@@ -255,6 +262,7 @@ Exit Codes:
 	cmd.Flags().BoolVar(&quick, "quick", false, "Quick validation (metadata only, fast)")
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "Show detailed error and warning information")
 	cmd.Flags().BoolVar(&deep, "deep", false, "Deep verification: re-download stored objects and recompute checksums against the manifest (data-level integrity)")
+	addAllowRelocatedFlag(cmd, &allowRelocated)
 
 	return cmd
 }
