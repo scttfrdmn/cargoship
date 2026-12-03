@@ -7,6 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.50.0] - 2026-12-03
+
+Consistent pricing in `analyze`, fleet-config and fleet-status fixes, multiregion data races, and
+a real-AWS report pipeline that can't hide a failed attach. The archive and manifest formats are
+unchanged (2.2).
+
+### Upgrade notes
+- **`analyze`'s numbers change for everyone** (#1397, #1405), even without contract pricing: it now
+  prices like `estimate` — live Price List first, the dated table as fallback, net of
+  `cost_control.pricing` — with each class's own request rates, its minimum billable size, the
+  Intelligent-Tiering monitoring fee only on objects of 128 KB or more, and GLACIER_IR priced as
+  itself. Migration estimates rise accordingly (requests and PUTs per class).
+- **A fleet config that sets `include_patterns`, `min_age` or `recursive` on a watch path** (#710,
+  #1407): those keys were never applied. `sign-config` now refuses such a config, `validate-config`
+  warns (`--strict` fails), and `ghostship run` warns (`--strict` refuses). Remove the keys and
+  re-sign before upgrading an agent that runs with `--strict`. Configs signed earlier still run.
+- **`fleet status` has two new columns, `VERSION` and `CONFIG`** (#706, #1410). Scripts that split
+  the table by position must account for them; `--json` is unchanged.
+
+### Fixed
+- **A LIST request is priced at STANDARD's rate** whatever the class (#1397), as S3 bills it; #1291
+  had used each class's own PUT rate, up to 10× high for DEEP_ARCHIVE.
+- **`analyze` charged the Intelligent-Tiering monitoring fee on small objects and priced GLACIER_IR
+  as GLACIER** (#1397).
+- **Data races in `pkg/multiregion`** (#708, #1406): one lock now guards region state and callers
+  get copies. Library-only; the CLI doesn't use it.
+- **`sync --checksum` exits 2** (usage error), not 1 (#1402, #1403).
+- **The `compose.yaml` from `ghostship init` sets `hostname:`** from the writer ID and quotes
+  `--writer-id` (an ID such as `007` made `docker compose` reject the file) (#703, #1409). The NAS
+  guide's Docker discovery now picks one path or fails loudly, and warns that upload IDs don't sort
+  by time within a day.
+- **A flaky region test** matched "301" inside a random upload ID (#1404, #1412).
+
+### Added
+- **`fleet status` `VERSION` and `CONFIG` columns**, a `Version` column in the dashboard's Fleet view,
+  and a hint to try the bucket root when no writers are found below it (#706, #1410).
+- **`analyze` list, net and savings**, a `Prices:` line, and JSON `*_list_net`, `discounts_applied`,
+  `price_sources` and `provider_rates` (#1397, #1405).
+
+### CI
+- **The real-AWS report is attached by its own job** (#717, #1411): a failed attach no longer looks
+  like a failed verification, a FAILED report is attached too, the job waits for the release to be
+  published (backing off to a 5-minute cap, up to an hour), and a manual run can re-attach an earlier
+  run's report. The published verification-reports page is built from `main`, so a filled-in row
+  shows without waiting for the next release.
+
 ## [0.49.0] - 2026-12-03
 
 Pricing you can trust (#1391): prices are read live from the AWS Price List first, a price from
