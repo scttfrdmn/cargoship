@@ -52,6 +52,12 @@ aws s3 cp s3://BUCKET/PREFIX/uploads/ID/ s3://BUCKET/PREFIX/uploads/ID/ --recurs
   --storage-class DEEP_ARCHIVE --metadata-directive COPY
 ```
 
+## Next release (unreleased)
+
+| Change | What to do |
+|--------|------------|
+| **An interrupted upload aborts its open multipart uploads** (#1437). Ctrl-C or `SIGTERM` during an upload left every chunk that was part way through a multipart upload open: the abort was sent on the context the interrupt had cancelled, so it never reached S3. Their parts stayed billed, and no object listing (`aws s3 ls`, `delete`, `scuttle`) shows them. The abort now runs on a context of its own, bounded at 30 seconds. A crash, `kill -9` or power cut still can't abort anything. | Check each bucket you upload to once for leftovers: `aws s3api list-multipart-uploads --bucket BUCKET --prefix PREFIX/uploads/`. Abort the ones no running upload owns ([Orphaned multipart uploads](/reference/recovery#orphaned-s3-multipart-uploads)), and add the abort rule every [lifecycle template](/guides/cost/lifecycle) has. |
+
 ## v0.50.0
 
 | Change | What to do |

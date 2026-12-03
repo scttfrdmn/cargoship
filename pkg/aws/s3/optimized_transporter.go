@@ -64,7 +64,7 @@ func NewOptimizedTransporter(ctx context.Context, s3Client *s3.Client, config aw
 	// #384: transfermanager replaces the deprecated manager.Uploader. It aborts a
 	// failed multipart upload by default (no LeavePartsOnError) and manages its own
 	// buffers; part size, concurrency, and max-parts map directly.
-	uploader := transfermanager.New(s3Client, func(o *transfermanager.Options) {
+	uploader := NewTransferClient(s3Client, func(o *transfermanager.Options) {
 		o.PartSizeBytes = config.MultipartChunkSize
 		o.Concurrency = int(config.Concurrency)
 		o.MaxUploadParts = 10000

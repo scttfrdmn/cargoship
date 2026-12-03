@@ -103,8 +103,10 @@ against tampering, use S3 Versioning and Object Lock.
   absolute path, not by machine. Two machines syncing the same path (say `/data`)
   to one prefix build one mixed dataset, and two syncs of one source running at
   once fork it. Give each machine its own prefix, or its own `--writer-id`.
-- **Leftover multipart uploads.** An upload that is killed (Ctrl-C, a crash, a
-  power cut) can leave incomplete multipart uploads. Their parts are billed,
+- **Leftover multipart uploads.** An upload that is interrupted with Ctrl-C or
+  SIGTERM aborts the multipart uploads it has in flight. One that can't (a
+  crash, `kill -9`, a power cut, or a network that's down when it tries) can
+  leave incomplete multipart uploads. Their parts are billed,
   invisible to `aws s3 ls`, and not removed by `delete`, `scuttle` or
   `aws s3 rm --recursive`. Every CargoShip [lifecycle template](/guides/cost/lifecycle)
   adds a rule that aborts them; otherwise see
