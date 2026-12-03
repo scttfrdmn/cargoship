@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -211,4 +212,58 @@ func TestSyncJSON_DatasetVersions(t *testing.T) {
 	if !same.Unchanged || same.UploadID != "" || same.DatasetID != v1.DatasetID || same.Version != 2 {
 		t.Fatalf("unchanged sync = %+v, want unchanged, no upload, dataset %s still at v2", same, v1.DatasetID)
 	}
+}
+
+// infoLine matches a log line at INFO level, as the CLI's charmbracelet
+// handler renders it ("3:04PM INFO cargoship 🚢 : created …").
+var infoLine = regexp.MustCompile(`(?m)^.*\bINFO\b.*$`)
+
+// TestUploadQuiet_NoInfoLogs pins #1382: `upload --quiet` still wrote one INFO
+// log line on stderr, "created basic S3 transporter", from the transporter
+// factory. --quiet drops the informational lines (#1254, #1300), and that one
+// is a construction detail, so it logs at debug level now and --verbose shows
+// it.
+func TestUploadQuiet_NoInfoLogs(t *testing.T) {
+	const bucket = "upload-quiet-e2e"
+	if err := createBucket(substrateURL, bucket); err != nil {
+		t.Fatalf("create bucket: %v", err)
+	}
+	src := t.TempDir()
+	writeFile(t, filepath.Join(src, "a.txt"), "cargoship-test upload quiet a\n")
+	if err := os.MkdirAll(filepath.Join(src, "sub"), 0o750); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	writeFile(t, filepath.Join(src, "sub", "b.txt"), "cargoship-test upload quiet b\n")
+
+	for _, tc := range []struct {
+		name string
+		cmd  string
+		args []string
+	}{
+		{"direct", "upload", nil},
+		{"chunked", "upload", []string{"--direct-upload=false"}},
+		{"json", "upload", []string{"--json"}},
+		{"sync", "sync", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{tc.cmd, src, "s3://" + bucket + "/" + tc.name, "--region", "us-east-1", "--quiet"}, tc.args...)
+			stdout, stderr, err := runStdoutStderr(t, args...)
+			if err != nil {
+				t.Fatalf("%s --quiet: %v\nstdout:\n%s\nstderr:\n%s", tc.cmd, err, stdout, stderr)
+			}
+			if got := infoLine.FindAllString(stderr, -1); len(got) > 0 {
+				t.Errorf("--quiet wrote %d INFO line(s) on stderr:\n%s", len(got), strings.Join(got, "\n"))
+			}
+		})
+	}
+
+	t.Run("verbose shows it", func(t *testing.T) {
+		_, stderr, err := runStdoutStderr(t, "upload", src, "s3://"+bucket+"/verbose", "--region", "us-east-1", "--quiet", "--verbose")
+		if err != nil {
+			t.Fatalf("upload --quiet --verbose: %v\nstderr:\n%s", err, stderr)
+		}
+		if !strings.Contains(stderr, "created basic S3 transporter") {
+			t.Errorf("--verbose did not log the transporter at debug level:\nstderr:\n%s", stderr)
+		}
+	})
 }
