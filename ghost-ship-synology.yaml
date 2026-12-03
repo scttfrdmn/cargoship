@@ -25,34 +25,27 @@ optimization_config:
   # Part size is s3_config.multipart_chunk_size, above.
 
 # Watch Paths - Synology directories using volume paths
+#
+# Each path is backed up whole, recursively. include_patterns, min_age and
+# recursive aren't implemented (#710): the agent would ignore them, so
+# sign-config refuses a config that sets them. Leave files out with
+# exclude_patterns.
 watch_paths:
   - path: "/data/public/Documents"
-    include_patterns: ["*.pdf", "*.doc", "*.docx", "*.xls", "*.xlsx", "*.ppt", "*.pptx"]
     exclude_patterns: ["*.tmp", "~*", ".~*", "Thumbs.db", ".DS_Store", "@eaDir/*"]
-    min_age: "1h"                 # Archive files older than 1 hour
     storage_class: "STANDARD_IA"
-    recursive: true
-    
+
   - path: "/data/public/Media/Photos"
-    include_patterns: ["*.jpg", "*.jpeg", "*.png", "*.tiff", "*.raw", "*.cr2", "*.nef", "*.dng"]
     exclude_patterns: ["thumbnail*", "preview*", "cache*", "@eaDir/*", "#recycle/*"]
-    min_age: "24h"                # Archive photos after 24 hours
     storage_class: "GLACIER"
-    recursive: true
-    
+
   - path: "/data/public/Projects/Archive"
-    include_patterns: ["*.zip", "*.tar.gz", "*.7z", "*.rar"]
     exclude_patterns: ["temp*", "backup*", "*.tmp", "@eaDir/*"]
-    min_age: "168h"               # Archive completed projects after 7 days (168h = 7*24h)
     storage_class: "DEEP_ARCHIVE"
-    recursive: true
-    
+
   - path: "/data/public/genomics_training"
-    include_patterns: ["*.fasta", "*.fastq", "*.vcf", "*.sam", "*.bam", "*.bed", "*.gff", "*.gtf"]
     exclude_patterns: ["*.tmp", ".test*", "*.fai", "*.dict", "@eaDir/*"]
-    min_age: "10m"                # Archive genomics files after 10 minutes
     storage_class: "STANDARD"
-    recursive: true
 
 # Archival Rules - Production rules with proper lifecycle management
 archival_rules:

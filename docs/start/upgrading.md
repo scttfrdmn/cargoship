@@ -52,6 +52,12 @@ aws s3 cp s3://BUCKET/PREFIX/uploads/ID/ s3://BUCKET/PREFIX/uploads/ID/ --recurs
   --storage-class DEEP_ARCHIVE --metadata-directive COPY
 ```
 
+## Next release (unreleased)
+
+| Change | What to do |
+|--------|------------|
+| **`sign-config` refuses `include_patterns`, `min_age` and `recursive` on a watch path, and `validate-config` warns about them** (#710). The agent has never implemented them: it backs up every file under the path, whatever they say. `validate-config` reported such a config valid and `sign-config` signed it, so it looked like it filtered. Now `validate-config` prints a `WARNING:` for each key, naming its YAML path, its line and the watch path. `--strict` fails on them with exit `1`, and so does `sign-config`. They count whatever their value, `recursive: true` included. `ghostship run` warns about each one, as it warns about `archival_rules`, and `ghostship run --strict` refuses the config. A config signed earlier that sets them still verifies and runs, with the warning. The example configs no longer set them. | Remove the three keys from each watch path, bump `version` and re-sign. Use `exclude_patterns` to leave files out. If an agent runs with `--strict`, do this before you upgrade it: the upgraded agent refuses a config that sets them, and the saved copy of it too, so it has no config to fall back to. |
+
 ## v0.49.0
 
 | Change | What to do |

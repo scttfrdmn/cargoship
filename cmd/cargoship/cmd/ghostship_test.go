@@ -79,8 +79,7 @@ s3_config:
   storage_class: STANDARD
 watch_paths:
   - path: /data/docs
-    include_patterns: ["*.pdf"]
-    recursive: true
+    exclude_patterns: ["*.tmp"]
 archival_rules:
   - name: docs
     file_pattern: "*.pdf"
@@ -103,8 +102,7 @@ s3_config:
   storage_class: STANDARD
 watch_paths:
   - path: /data/docs
-    include_patterns: ["*.pdf"]
-    recursive: true
+    exclude_patterns: ["*.tmp"]
   - path: /data/secrets
 archival_rules:
   - name: docs

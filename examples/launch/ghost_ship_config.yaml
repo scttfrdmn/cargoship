@@ -25,27 +25,23 @@ optimization_config:
   # Part size is s3_config.multipart_chunk_size, above.
 
 # Watch Paths - directories to monitor for archival
+#
+# Each path is backed up whole, recursively. include_patterns, min_age and
+# recursive aren't implemented (#710): the agent would ignore them, so
+# sign-config refuses a config that sets them. Leave files out with
+# exclude_patterns.
 watch_paths:
   - path: "/volume1/Public/Documents"
-    include_patterns: ["*.pdf", "*.doc", "*.docx", "*.xls", "*.xlsx", "*.ppt", "*.pptx"]
     exclude_patterns: ["*.tmp", "~*", ".~*"]
-    min_age: "1h"          # Only archive files older than 1 hour
     storage_class: "STANDARD_IA"
-    recursive: true
-    
+
   - path: "/volume1/Public/Media/Photos"
-    include_patterns: ["*.jpg", "*.jpeg", "*.png", "*.tiff", "*.raw", "*.cr2", "*.nef"]
     exclude_patterns: ["thumbnail*", "preview*"]
-    min_age: "24h"         # Only archive photos older than 24 hours
     storage_class: "GLACIER"
-    recursive: true
-    
+
   - path: "/volume1/Public/Projects/Completed"
-    include_patterns: ["*.zip", "*.tar.gz", "*.7z"]
     exclude_patterns: ["temp*", "backup*"]
-    min_age: "168h"        # Archive completed projects after 7 days (Go durations have no "d")
     storage_class: "DEEP_ARCHIVE"
-    recursive: true
 
 # Archival Rules - define what gets archived and how
 archival_rules:
