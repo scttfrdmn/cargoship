@@ -9,8 +9,10 @@ invalid config) and warnings (dangerous-but-permitted combinations, e.g.
 delete_after_archive with a broad matcher).
 
 An unknown key, such as exclude_pattern where exclude_patterns was meant, is a
-warning naming the key's path and line: the agent would ignore it. --strict
-fails on it, and sign-config refuses to sign a config that has one.
+warning naming the key's path and line: the agent would ignore it. So is
+include_patterns, min_age or recursive on a watch path: the agent doesn't
+implement them, and backs up every file under the path whatever they say.
+--strict fails on either, and sign-config refuses to sign a config that has one.
 
 With --baseline, also checks CONFIG_FILE against the currently-deployed config
 as an agent running it checks a pulled config. It reports how CONFIG_FILE widens

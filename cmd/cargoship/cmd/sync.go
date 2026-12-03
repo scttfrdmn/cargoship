@@ -99,11 +99,12 @@ version instead.
 			// exactly the one that still slips through. Failing here, before any work, is
 			// the honest behaviour for an integrity option that is not implemented.
 			// Checked against the value, not Changed(), so an explicit --checksum=false
-			// (meaning "don't") stays valid.
+			// (meaning "don't") stays valid. #1402: a usage error (exit 2), since the
+			// fix is in the command line.
 			if useChecksum {
-				return fmt.Errorf("--checksum is not implemented (see issue #678): change detection " +
-					"compares size and modification time only, so this flag would not have done what it says. " +
-					"Use --force for a full re-upload when you need certainty")
+				return fmt.Errorf("%w: --checksum is not implemented (see issue #678): change detection "+
+					"compares size and modification time only, so this flag would not have done what it says. "+
+					"Use --force for a full re-upload when you need certainty", ErrUsage)
 			}
 
 			// #1044: the help said 1-100 and nothing checked it. A negative count
