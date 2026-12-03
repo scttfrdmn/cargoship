@@ -153,7 +153,7 @@ func runEstimate(cmd *cobra.Command, args []string) error {
 	if offline {
 		calculator = costs.NewOfflineCalculator(region)
 	} else {
-		calculator = createCalculatorWithRealTimePricing(context.Background(), cmd.ErrOrStderr(), region)
+		calculator = createCalculatorWithRealTimePricing(context.Background(), "", region)
 	}
 	// #1391: each price taken from the built-in table says so on stderr, with
 	// the class, the reason and the table's age, once per class and reason.
@@ -262,11 +262,13 @@ func estimateOffline(cmd *cobra.Command) (bool, error) {
 	return offlinePricing || (realTimeSet && !useRealTimePricing), nil
 }
 
-// newEstimatePricingClient returns the AWS Price List client estimate prices
-// with. Tests replace it, so that no test calls the real API.
-var newEstimatePricingClient = func(ctx context.Context) (pricingpkg.PricingClient, error) {
-	// #989: the config file's aws.profile too, as every other command.
-	cfg, err := loadAWSConfig(ctx, "", "")
+// newLivePricingClient returns the AWS Price List client that estimate,
+// analyze and the dashboard's storage analysis price with, for AWS profile
+// profile ("" for the default chain; the config file's aws.profile when the
+// environment names none, #989). Tests replace it, so that no test calls the
+// real API.
+var newLivePricingClient = func(ctx context.Context, profile string) (pricingpkg.PricingClient, error) {
+	cfg, err := loadAWSConfigForProfile(ctx, profile, "", "")
 	if err != nil {
 		return nil, err
 	}
@@ -275,16 +277,23 @@ var newEstimatePricingClient = func(ctx context.Context) (pricingpkg.PricingClie
 	return pricing.NewFromConfig(cfg), nil
 }
 
-// createCalculatorWithRealTimePricing creates a calculator priced from the AWS
-// Price List API. When no client can be made (the AWS config doesn't load),
-// every lookup fails with that error, so each price is the built-in table's and
-// its warning says why (#1391).
-func createCalculatorWithRealTimePricing(ctx context.Context, _ io.Writer, region string) *costs.Calculator {
-	client, err := newEstimatePricingClient(ctx)
+// livePricing is the AWS Price List service for profile (see
+// newLivePricingClient). When no client can be made (the AWS config doesn't
+// load), every lookup fails with that error, so each price is the built-in
+// table's and its warning says why (#1391).
+func livePricing(ctx context.Context, profile string) *pricingpkg.Service {
+	client, err := newLivePricingClient(ctx, profile)
 	if err != nil {
 		client = unavailablePricing{err: fmt.Errorf("load the AWS config: %w", err)}
 	}
-	return costs.NewCalculatorWithPricing(region, pricingpkg.NewService(client))
+	return pricingpkg.NewService(client)
+}
+
+// createCalculatorWithRealTimePricing creates a calculator for region priced
+// live from the AWS Price List API, as profile's credentials allow, and from
+// the built-in table where it can't be (#1391).
+func createCalculatorWithRealTimePricing(ctx context.Context, profile, region string) *costs.Calculator {
+	return costs.NewCalculatorWithPricing(region, livePricing(ctx, profile))
 }
 
 // unavailablePricing is a Price List client that can't be made: every call

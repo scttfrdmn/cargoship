@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -290,7 +289,7 @@ func TestCreateMockArchives_NonexistentPath(t *testing.T) {
 
 func TestCreateCalculatorWithRealTimePricing(t *testing.T) {
 	ctx := context.Background()
-	calculator := createCalculatorWithRealTimePricing(ctx, io.Discard, "us-east-1")
+	calculator := createCalculatorWithRealTimePricing(ctx, "", "us-east-1")
 	assert.NotNil(t, calculator)
 }
 

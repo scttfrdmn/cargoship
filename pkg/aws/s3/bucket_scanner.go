@@ -404,7 +404,10 @@ func ConvertToStorageClass(awsClass types.ObjectStorageClass) awsconfig.StorageC
 	case types.ObjectStorageClassDeepArchive:
 		return awsconfig.StorageClassDeepArchive
 	case types.ObjectStorageClassGlacierIr:
-		return awsconfig.StorageClassGlacier // Treat Glacier IR as Glacier
+		// Its own class (#1397): it was priced as GLACIER, with GLACIER's
+		// storage price, GET rate and 40 KB minimum rather than its own $0.004,
+		// $0.01 per 1,000 and 128 KB.
+		return awsconfig.StorageClassGlacierIR
 	case types.ObjectStorageClassReducedRedundancy:
 		return awsconfig.StorageClassStandard // Treat RRS as Standard
 	default:

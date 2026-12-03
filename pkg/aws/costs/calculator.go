@@ -115,11 +115,17 @@ func (c *Calculator) PriceSources() pricingfallback.Sources {
 // verb is as pricing.Contract.Rate takes it.
 func (c *Calculator) price(ctx context.Context, component pricingfallback.Component, class config.StorageClass, key, verb string,
 	live func(*pricing.PriceData) (float64, bool), table float64) float64 {
+	return c.priceRate(ctx, component, class, key, verb, live, table).Net
+}
+
+// priceRate is price's rate: the list price and the net one.
+func (c *Calculator) priceRate(ctx context.Context, component pricingfallback.Component, class config.StorageClass, key, verb string,
+	live func(*pricing.PriceData) (float64, bool), table float64) pricing.Rate {
 	r := c.rate(class, component, verb, c.listPrice(ctx, component, class, key, live, table))
 	if r.Override {
 		c.record(component, key, pricingfallback.SourceCustom)
 	}
-	return r.Net
+	return r
 }
 
 // listPrice is price's list price.
@@ -376,12 +382,16 @@ func (c *Calculator) estimateArchives(ctx context.Context, archives []s3.Archive
 // calculateStorageCost calculates monthly storage cost for given size and
 // storage class: live, else from the canonical table (#237), saying so.
 func (c *Calculator) calculateStorageCost(ctx context.Context, sizeGB float64, storageClass config.StorageClass) float64 {
-	price := c.price(ctx, pricingfallback.ComponentStorage, storageClass, string(storageClass), "",
+	return sizeGB * c.storageRate(ctx, storageClass).Net
+}
+
+// storageRate is storageClass's storage price per GB-month, at list and net.
+func (c *Calculator) storageRate(ctx context.Context, storageClass config.StorageClass) pricing.Rate {
+	return c.priceRate(ctx, pricingfallback.ComponentStorage, storageClass, string(storageClass), "",
 		func(d *pricing.PriceData) (float64, bool) {
 			p, ok := d.StoragePrice[storageClass]
 			return p, ok
 		}, pricingfallback.StoragePrice(storageClass))
-	return sizeGB * price
 }
 
 // calculateTransferCost calculates data transfer cost (first 1GB free)
@@ -406,7 +416,12 @@ func (c *Calculator) calculateRequestCost(ctx context.Context, numRequests int, 
 // putRequestPrice is the PUT-tier (PUT, COPY, POST, LIST) price per 1,000
 // requests of storageClass.
 func (c *Calculator) putRequestPrice(ctx context.Context, storageClass config.StorageClass) float64 {
-	return c.price(ctx, pricingfallback.ComponentRequests, storageClass, string(storageClass)+" PUT", "PUT",
+	return c.putRequestRate(ctx, storageClass).Net
+}
+
+// putRequestRate is putRequestPrice at list and net.
+func (c *Calculator) putRequestRate(ctx context.Context, storageClass config.StorageClass) pricing.Rate {
+	return c.priceRate(ctx, pricingfallback.ComponentRequests, storageClass, string(storageClass)+" PUT", "PUT",
 		func(d *pricing.PriceData) (float64, bool) {
 			p, ok := d.RequestPrice[storageClass]
 			return p, ok
@@ -722,8 +737,8 @@ func (c *Calculator) EstimateWithComparison(
 	// Calculate GET and LIST costs
 	naiveGetCost := c.calculateGetRequestCost(ctx, naiveGetRequests, storageClass)
 	chunkedGetCost := c.calculateGetRequestCost(ctx, chunkedGetRequests, storageClass)
-	naiveListCost := c.calculateListRequestCost(ctx, naiveListRequests, storageClass)
-	chunkedListCost := c.calculateListRequestCost(ctx, chunkedListRequests, storageClass)
+	naiveListCost := c.calculateListRequestCost(ctx, naiveListRequests)
+	chunkedListCost := c.calculateListRequestCost(ctx, chunkedListRequests)
 
 	// Calculate savings breakdown
 	naiveTotal := naiveCost.TotalMonthlyCost + naiveCost.TotalUploadCost
@@ -846,12 +861,17 @@ func (c *Calculator) calculateChargedSize(fileCount int, totalSizeGB float64, st
 // objects totalling totalSizeGB (pricingfallback.MonitoringCost). The fee is
 // the table's: CargoShip doesn't read it from the Price List.
 func (c *Calculator) monitoringCost(storageClass config.StorageClass, objects int, totalSizeGB float64) float64 {
+	return c.monitoringAmount(storageClass, objects, totalSizeGB).NetCost
+}
+
+// monitoringAmount is monitoringCost at list and net.
+func (c *Calculator) monitoringAmount(storageClass config.StorageClass, objects int, totalSizeGB float64) pricing.Amount {
 	if objects <= 0 {
-		return 0
+		return pricing.Amount{}
 	}
 	fee := pricingfallback.MonitoringCost(storageClass, objects, totalSizeGB*1024*1024/float64(objects))
 	if fee == 0 {
-		return 0
+		return pricing.Amount{}
 	}
 	c.fellBack(pricingfallback.Fallback{Class: storageClass, Component: pricingfallback.ComponentMonitoring,
 		Region: c.region, Reason: pricingfallback.ReasonNotRead}, string(storageClass))
@@ -860,7 +880,7 @@ func (c *Calculator) monitoringCost(storageClass config.StorageClass, objects in
 	if r.Override {
 		c.record(pricingfallback.ComponentMonitoring, string(storageClass), pricingfallback.SourceCustom)
 	}
-	return r.Cost(fee / pricingfallback.IntelligentTieringMonitoringFee).NetCost
+	return r.Cost(fee / pricingfallback.IntelligentTieringMonitoringFee)
 }
 
 // calculateGetRequestCost calculates GET request costs based on storage class:
@@ -868,20 +888,34 @@ func (c *Calculator) monitoringCost(storageClass config.StorageClass, objects in
 // DEEP_ARCHIVE reads apart from the others (#1276).
 // Issue #169 Phase 2: Comprehensive request tracking
 func (c *Calculator) calculateGetRequestCost(ctx context.Context, numRequests int, storageClass config.StorageClass) float64 {
-	price := c.price(ctx, pricingfallback.ComponentRequests, storageClass, string(storageClass)+" GET", "GET",
+	return (float64(numRequests) / 1000.0) * c.getRequestRate(ctx, storageClass).Net
+}
+
+// getRequestRate is storageClass's GET-tier (GET, SELECT and the other
+// non-PUT-tier requests) price per 1,000 requests, at list and net.
+func (c *Calculator) getRequestRate(ctx context.Context, storageClass config.StorageClass) pricing.Rate {
+	return c.priceRate(ctx, pricingfallback.ComponentRequests, storageClass, string(storageClass)+" GET", "GET",
 		func(d *pricing.PriceData) (float64, bool) {
 			p, ok := d.GetRequestPrice[storageClass]
 			return p, ok
 		}, pricingfallback.GetRequestPrice(storageClass))
-	return (float64(numRequests) / 1000.0) * price
 }
 
-// calculateListRequestCost calculates LIST request costs. S3 bills LIST at
-// each class's PUT-tier rate; a flat $0.005 per 1,000 priced every class but
-// STANDARD and INTELLIGENT_TIERING too low (#1291).
+// calculateListRequestCost calculates LIST request costs. S3 bills a LIST at
+// STANDARD's PUT-tier rate whatever the class of the objects listed: "LIST
+// requests for any storage class are charged at the same rate as S3 Standard
+// PUT, COPY, and POST requests" (the S3 pricing page), metered as STANDARD's
+// Requests-Tier1. #1291 had priced them at each class's PUT-tier rate, up to
+// 10x too high (#1397).
 // Issue #169 Phase 2: Comprehensive request tracking
-func (c *Calculator) calculateListRequestCost(ctx context.Context, numRequests int, storageClass config.StorageClass) float64 {
-	return (float64(numRequests) / 1000.0) * c.putRequestPrice(ctx, storageClass)
+func (c *Calculator) calculateListRequestCost(ctx context.Context, numRequests int) float64 {
+	return (float64(numRequests) / 1000.0) * c.listRequestRate(ctx).Net
+}
+
+// listRequestRate is a LIST's price per 1,000 requests, at list and net:
+// STANDARD's PUT tier (see calculateListRequestCost).
+func (c *Calculator) listRequestRate(ctx context.Context) pricing.Rate {
+	return c.putRequestRate(ctx, config.StorageClassStandard)
 }
 
 // generateChunkingRecommendations generates cost optimization recommendations for chunking
