@@ -63,7 +63,7 @@ were never read either, and each run names them with what replaces them.
 
 ## Schema
 
-The file has eight top-level sections. Defaults below are the values
+The file has nine top-level sections. Defaults below are the values
 `config --show` reports when a key is omitted.
 
 ### `aws`
@@ -174,8 +174,8 @@ AI file-type detection — see [Magika AI file detection](/guides/features/magik
 Your contract pricing, applied on top of AWS's list prices (#1391). Every cost
 `estimate`, the budget gate, the `cost` commands, `budget status` and the alerts
 show is the **net** cost, with the list cost and the savings beside it, and
-budgets are enforced on net. The rules, with examples, are in
-[contract pricing](/guides/cost/estimate#contract-pricing).
+budgets are enforced on net. The rules, with examples, are on
+[How CargoShip prices](/guides/cost/pricing#contract-pricing).
 
 ```yaml
 cost_control:
@@ -202,7 +202,7 @@ cost_control:
 | `discounts[].storage_classes` | **Yes** | list | every class | Any spelling `--storage-class` takes (`deep-archive`). Can't be combined with `egress`, which has no class. |
 | `discounts[].components` | **Yes** | list | all | `storage`, `requests`, `retrieval`, `egress`, `monitoring`. |
 | `price_overrides.CLASS` | **Yes** | mapping | none | A storage class, and some of: `storage_per_gb_month`, `put_per_1000` (PUT, COPY, POST, LIST), `get_per_1000` (GET, SELECT), `retrieval_per_gb` (every tier), `monitoring_per_1000_objects`. USD, 0 or more. Net already: no discount applies on top. |
-| `egress_waiver.program` | **Yes** | string | required | `gdew` (AWS's Global Data Egress Waiver) or `none`. See [egress waiver](/guides/cost/estimate#egress-waiver-gdew): AWS applies it at the payer account, and CargoShip can't check eligibility. |
+| `egress_waiver.program` | **Yes** | string | required | `gdew` (AWS's Global Data Egress Waiver) or `none`. See [egress waiver](/guides/cost/pricing#egress-waiver-gdew): AWS applies it at the payer account, and CargoShip can't check eligibility. |
 | `egress_waiver.percent` | **Yes** | number | `100` | The share of internet egress waived, 0 to 100, after any egress discount. |
 | `use_aws_pricing_api`, `currency`, `pricing_cache_duration` | No | | | Prices are live by default; `estimate --offline-pricing` uses the built-in table. |
 

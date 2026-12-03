@@ -116,6 +116,7 @@ cargoship upload /data/project-2024 s3://my-bucket/project-2024 --shard-count 16
 |---------|---------|
 | `cargoship estimate` | Model storage cost before uploading |
 | `cargoship upload` | Pack, compress, and stream a directory to S3 |
+| `cargoship sync` | Upload only new and changed files, for scheduled backups |
 | `cargoship info` | Inspect an archive from its manifest, no download |
 | `cargoship verify` | Check the manifest; `--deep` downloads and re-hashes the data |
 | `cargoship restore` | Restore all (`--all`) or selected files from an upload |
@@ -139,7 +140,10 @@ cargoship upload /data/project-2024 s3://my-bucket/project-2024 --shard-count 16
   already-compressed data. See [compression](https://cargoship.app/guides/features/compression).
 - **Cost and budget controls** — estimate spend before uploading and enforce
   per-project cost and volume budgets on `upload`, `sync` and fleet agents. See
-  [budgets](https://cargoship.app/guides/cost/budgets).
+  [budgets](https://cargoship.app/guides/cost/budgets). Figures are AWS list
+  prices unless you set your contract pricing (EDP, PPA, the GDEW egress waiver)
+  under `cost_control.pricing`; budgets are then enforced net of it. See
+  [how CargoShip prices](https://cargoship.app/guides/cost/pricing).
 - **Open, portable format** — archives are `tar.zst` (or plain `.tar`) objects
   with a gzipped JSON manifest. See the [format spec](https://cargoship.app/reference/format/).
 
