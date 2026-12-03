@@ -1,9 +1,13 @@
 package pipeline
 
 import (
+	"context"
+	"errors"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -48,4 +52,65 @@ func TestRecordTransferMode(t *testing.T) {
 		assert.Equal(t, want, p.uploadState.(*resume.UploadState).Settings.TransferMode)
 	}
 	(&Pipeline{}).recordTransferMode(true) // no state: no-op
+}
+
+// fakeLister answers ListObjectsV2 with keys, or err, and records the prefix
+// asked for.
+type fakeLister struct {
+	keys   []string
+	err    error
+	prefix string
+	calls  int
+}
+
+func (f *fakeLister) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
+	f.calls++
+	f.prefix = aws.ToString(in.Prefix)
+	if f.err != nil {
+		return nil, f.err
+	}
+	out := &s3.ListObjectsV2Output{}
+	for _, k := range f.keys {
+		out.Contents = append(out.Contents, types.Object{Key: aws.String(k)})
+	}
+	return out, nil
+}
+
+// TestKeepListedTransferMode: with no recorded mode and nothing stored
+// recorded, a resume keeps the mode of the objects listed under the upload
+// (#1359), and anything short of one clear answer changes nothing.
+func TestKeepListedTransferMode(t *testing.T) {
+	const base = "pfx/uploads/u/"
+	for _, tc := range []struct {
+		name       string
+		keys       []string
+		err        error
+		kept       string // a mode KeepTransferMode already applied
+		encrypt    bool
+		wantDirect bool
+		wantChunks bool // RequireChunkedUpload applied
+		wantCalls  int
+	}{
+		{"a direct object", []string{base + "files/a.txt", base + "manifest.partial.json.gz"}, nil, "", false, true, false, 1},
+		{"a chunk", []string{base + "shard-2/chunk-1.tar.zst"}, nil, "", false, false, true, 1},
+		{"only manifests", []string{base + "manifest.partial.json.gz"}, nil, "", false, false, false, 1},
+		{"nothing", nil, nil, "", false, false, false, 1},
+		{"both", []string{base + "files/a.txt", base + "shard-0/chunk-0.tar"}, nil, "", false, false, false, 1},
+		{"a list error", nil, errors.New("AccessDenied"), "", false, false, false, 1},
+		{"a mode already kept", []string{base + "files/a.txt"}, nil, resume.TransferModeChunked, false, false, true, 0},
+		{"an encrypted manifest", []string{base + "files/a.txt"}, nil, "", true, false, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &PipelineConfig{S3Bucket: "b", S3Prefix: "pfx", DirectUploadMaxFiles: 1000, EncryptManifest: tc.encrypt}
+			KeepTransferMode(cfg, tc.kept)
+			l := &fakeLister{keys: tc.keys, err: tc.err}
+			keepListedTransferMode(context.Background(), l, cfg, "u")
+			assert.Equal(t, tc.wantCalls, l.calls, "ListObjectsV2 calls")
+			if l.calls > 0 {
+				assert.Equal(t, base, l.prefix, "it lists the upload's own keys")
+			}
+			assert.Equal(t, tc.wantDirect, cfg.EnableDirectUpload, "direct mode")
+			assert.Equal(t, tc.wantChunks, cfg.DirectUploadMaxFiles < 0, "chunked mode")
+		})
+	}
 }

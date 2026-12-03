@@ -2,6 +2,8 @@ package pipeline
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -80,4 +82,46 @@ func TestKeepStoredTransferMode(t *testing.T) {
 			assert.Equal(t, PipelineConfig{DirectUploadMaxFiles: 1000}, *cfg)
 		})
 	}
+}
+
+// TestCleanupIncompleteError: the error a cleanup that left objects returns
+// (#1359) names each one with its S3 error code, up to cleanupErrorShown of
+// them, and Result.CleanupError finds it among the run's errors.
+func TestCleanupIncompleteError(t *testing.T) {
+	failures := func(n int) []CleanupFailure {
+		fs := make([]CleanupFailure, n)
+		for i := range fs {
+			fs[i] = CleanupFailure{Key: fmt.Sprintf("p/uploads/u/files/f%d", i), Code: "AccessDenied"}
+		}
+		return fs
+	}
+	for _, tc := range []struct {
+		name    string
+		err     *CleanupIncompleteError
+		want    string
+		notWant string
+	}{
+		{"one left", &CleanupIncompleteError{Bucket: "b", Deleted: 6, Total: 7, Failed: failures(1)},
+			"cleanup incomplete: deleted 6 of 7 objects; 1 left: s3://b/p/uploads/u/files/f0 (AccessDenied)", ""},
+		{"two left", &CleanupIncompleteError{Bucket: "b", Deleted: 1, Total: 3, Failed: []CleanupFailure{
+			{Key: "k1", Code: "AccessDenied"}, {Key: "k2", Code: "InternalError"}}},
+			"deleted 1 of 3 objects; 2 left: s3://b/k1 (AccessDenied), s3://b/k2 (InternalError)", ""},
+		{"more than shown", &CleanupIncompleteError{Bucket: "b", Total: 12, Failed: failures(12)},
+			"s3://b/p/uploads/u/files/f9 (AccessDenied) and 2 more", "f10"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Contains(t, tc.err.Error(), tc.want)
+			if tc.notWant != "" {
+				assert.NotContains(t, tc.err.Error(), tc.notWant)
+			}
+		})
+	}
+
+	ci := &CleanupIncompleteError{Bucket: "b", Total: 1, Failed: failures(1)}
+	r := &Result{Errors: []error{errors.New("upload failed"), ci}}
+	assert.Same(t, ci, r.CleanupError())
+	assert.Nil(t, (&Result{Errors: []error{errors.New("upload failed")}}).CleanupError())
+	assert.Nil(t, (*Result)(nil).CleanupError())
+	wrapped := &Result{Errors: []error{fmt.Errorf("run: %w", ci)}}
+	assert.Same(t, ci, wrapped.CleanupError())
 }
