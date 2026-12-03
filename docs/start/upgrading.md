@@ -52,6 +52,12 @@ aws s3 cp s3://BUCKET/PREFIX/uploads/ID/ s3://BUCKET/PREFIX/uploads/ID/ --recurs
   --storage-class DEEP_ARCHIVE --metadata-directive COPY
 ```
 
+## Next release (unreleased)
+
+| Change | What to do |
+|--------|------------|
+| **`sync --checksum` exits `2`** (#1402). The refusal of the unimplemented flag (#678) exited `1`, as if the sync had run and failed. It's a mistake in the command line, so it now exits `2`, like the other usage errors, and the message starts `usage error:`. | A script that tells exit `1` from `2` and passes `--checksum`: drop the flag. Change detection is size and modification time only; use `--force` for a full re-upload. |
+
 ## v0.49.0
 
 | Change | What to do |
