@@ -116,7 +116,9 @@ func createMockDataTransferProduct(price string) string {
 		"product": map[string]interface{}{
 			"attributes": map[string]interface{}{
 				"productFamily": "Data Transfer",
-				"location":      "US East (N. Virginia)",
+				"fromLocation":  "US East (N. Virginia)",
+				"usagetype":     "DataTransfer-Out-Bytes",
+				"toLocation":    "External",
 			},
 		},
 		"terms": map[string]interface{}{
@@ -341,9 +343,11 @@ func TestStorageClassForVolumeType(t *testing.T) {
 		"One Zone - Infrequent Access":        config.StorageClassOneZoneIA,
 		"Intelligent-Tiering Frequent Access": config.StorageClassIntelligentTiering,
 		"Glacier Instant Retrieval":           config.StorageClassGlacierIR,
-		"Glacier Deep Archive":                config.StorageClassDeepArchive,
-		// Not verified against the live API, so GLACIER uses the fallback table.
-		"Amazon Glacier": "",
+		"Amazon Glacier":                      config.StorageClassGlacier, // #1391, from the recording
+		// The recording's only Deep Archive storage product is its staging
+		// charge, so DEEP_ARCHIVE has no live price (#1391).
+		"Glacier Deep Archive":   "",
+		"Amazon Glacier Staging": "",
 		// Other Intelligent-Tiering tiers, and classes CargoShip doesn't price.
 		"Intelligent-Tiering Infrequent Access": "",
 		"Express One Zone":                      "",
@@ -355,8 +359,8 @@ func TestStorageClassForVolumeType(t *testing.T) {
 		"":                    "",
 	}
 	for volumeType, want := range tests {
-		if got := storageClassForVolumeType(volumeType); got != want {
-			t.Errorf("storageClassForVolumeType(%q) = %q, want %q", volumeType, got, want)
+		if got := StorageClassForProduct(map[string]string{"volumeType": volumeType}); got != want {
+			t.Errorf("StorageClassForProduct(volumeType %q) = %q, want %q", volumeType, got, want)
 		}
 	}
 }
@@ -696,8 +700,16 @@ func TestService_parseS3StorageProduct(t *testing.T) {
 			},
 		},
 		{
-			name:        "Glacier Flexible Retrieval has no verified volumeType",
+			name:        "Glacier Flexible Retrieval is Amazon Glacier",
 			product:     createMockS3StorageProduct("Amazon Glacier", "0.0036"),
+			expectError: false,
+			expected: map[config.StorageClass]float64{
+				config.StorageClassGlacier: 0.0036,
+			},
+		},
+		{
+			name:        "Glacier Deep Archive's storage product is its staging charge",
+			product:     createMockS3StorageProduct("Glacier Deep Archive", "0.021"),
 			expectError: true,
 			expected:    map[config.StorageClass]float64{},
 		},
@@ -740,36 +752,38 @@ func TestService_parseS3StorageProduct(t *testing.T) {
 	}
 }
 
-func TestService_parseDataTransferProduct(t *testing.T) {
-	service := NewService(&MockPricingClient{})
-
+func TestService_internetEgressPrice(t *testing.T) {
 	tests := []struct {
 		name     string
 		product  string
 		expected float64
+		egress   bool
 	}{
 		{
 			name:     "Valid data transfer product",
 			product:  createMockDataTransferProduct("0.09"),
 			expected: 0.09,
+			egress:   true,
 		},
 		{
-			name:     "Invalid JSON",
-			product:  "invalid json",
-			expected: 0,
+			name:    "Not internet egress",
+			product: transferProduct("USE1-CloudFront-Out-Bytes", "Amazon CloudFront", map[string]string{"0": "0.02"}),
 		},
 		{
-			name:     "Missing price",
-			product:  `{"product": {"attributes": {}}}`,
-			expected: 0,
+			name:    "Invalid JSON",
+			product: "invalid json",
+		},
+		{
+			name:    "Missing price",
+			product: `{"product": {"attributes": {"usagetype": "DataTransfer-Out-Bytes", "toLocation": "External"}}}`,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := service.parseDataTransferProduct(tt.product)
-			if result != tt.expected {
-				t.Errorf("parseDataTransferProduct() = %v, want %v", result, tt.expected)
+			result, egress := internetEgressPrice(tt.product)
+			if result != tt.expected || egress != tt.egress {
+				t.Errorf("internetEgressPrice() = %v, %v; want %v, %v", result, egress, tt.expected, tt.egress)
 			}
 		})
 	}
@@ -960,9 +974,9 @@ func BenchmarkService_GetPricing_CacheHit(b *testing.B) {
 	}
 }
 
-func BenchmarkStorageClassForVolumeType(b *testing.B) {
+func BenchmarkStorageClassForProduct(b *testing.B) {
 	for i := 0; i < b.N; i++ {
-		_ = storageClassForVolumeType("Standard - Infrequent Access")
+		_ = StorageClassForProduct(map[string]string{"volumeType": "Standard - Infrequent Access"})
 	}
 }
 

@@ -531,7 +531,7 @@ func TestCalculateStorageCostEdgeCases(t *testing.T) {
 			name:         "glacier",
 			sizeGB:       1.0,
 			storageClass: config.StorageClassGlacier,
-			want:         0.004,
+			want:         0.0036, // the recorded Price List (#1277)
 		},
 		{
 			name:         "unknown storage class defaults to standard",

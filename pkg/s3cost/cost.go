@@ -26,10 +26,11 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
-// EgressUSDPerGB is the S3 → internet data-transfer-out rate. Ingress (upload)
-// is free, so only egress (download/restore) is billed here. Cross-region
-// replication transfer is out of scope for this model.
-const EgressUSDPerGB = 0.09
+// EgressUSDPerGB is the S3 → internet data-transfer-out rate, the canonical
+// table's (#237). Ingress (upload) is free, so only egress (download/restore)
+// is billed here. Cross-region replication transfer is out of scope for this
+// model.
+const EgressUSDPerGB = pricingfallback.InternetEgressUSDPerGB
 
 const bytesPerGB = 1024 * 1024 * 1024
 

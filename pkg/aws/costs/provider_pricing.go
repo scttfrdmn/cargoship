@@ -4,6 +4,8 @@ package costs
 
 import (
 	"fmt"
+
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
 // StorageProvider represents an S3-compatible storage provider
@@ -87,7 +89,7 @@ func GetProviderPricing(provider StorageProvider, region string) *ProviderPricin
 			HasMonitoringFees:     true,
 			MonitoringFeePerK:     0.0025,
 			HasMinimumSizePenalty: true,
-			EgressPricePerGB:      0.09, // First 10 TB/month
+			EgressPricePerGB:      pricingfallback.InternetEgressUSDPerGB, // First 10 TB/month
 			GetRequestCostPerK:    0.0004,
 			PutRequestCostPerK:    0.005,
 			ListRequestCostPerK:   0.005,

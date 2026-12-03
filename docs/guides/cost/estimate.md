@@ -3,7 +3,8 @@
 Before you commit to a large upload, `cargoship estimate` tells you what it will
 cost to store on S3, in the storage class you plan to use and in every other
 class beside it. It's read-only and touches no data, so run it as often as you
-like.
+like. It reads current prices from the AWS Price List API (see
+[Live pricing](#live-pricing)).
 
 ```bash
 cargoship estimate ./my-data
@@ -76,27 +77,35 @@ A class CargoShip doesn't model, such as `REDUCED_REDUNDANCY`, is a usage error
 See [Lifecycle & storage classes](/guides/cost/lifecycle) for choosing between
 them and automating transitions.
 
-## Real-time pricing
+## Live pricing
 
-By default, estimates use CargoShip's built-in pricing table (fast, no
-credentials needed). To pull current rates from the AWS Pricing API for your
-exact region:
+`estimate` reads current list prices from the AWS Price List API for your
+region, as the [budget gate](/guides/cost/budgets) and the `cost` commands do.
+That needs AWS credentials allowed `pricing:GetProducts`, and network access.
+Without them, it prices from CargoShip's built-in table. For a run without
+credentials, or to skip the API, price from the table directly:
 
 ```bash
-cargoship estimate ./my-data --storage-class GLACIER_IR --real-time-pricing --region us-west-2
+cargoship estimate ./my-data --offline-pricing
 ```
 
-::: warning Requires AWS credentials
-`--real-time-pricing` calls the AWS Pricing API, so valid credentials and network
-access are required. Without the flag, CargoShip falls back to its bundled
-pricing — accurate enough for planning, but not penny-exact for negotiated or
-enterprise rates.
-:::
+`--real-time-pricing` is deprecated: live pricing is the default. It still works,
+and `--real-time-pricing=false` still prices from the table. Passing it with
+`--offline-pricing` is a usage error (exit 2).
 
 Live storage prices are the first tier of each class (STANDARD's first 50 TB,
-for example), since the estimate doesn't apply volume tiers. GLACIER has no
-live storage price yet and is priced from the built-in table; any other class
-the Pricing API doesn't return is too.
+for example), since the estimate doesn't apply volume tiers. Some prices aren't
+in the Price List's S3 storage and transfer listings, so they always come from
+the built-in table:
+
+- **DEEP_ARCHIVE storage.** The listing's only Glacier Deep Archive storage
+  product is its staging charge, $0.021 per GB-month. Before v0.49.0, live
+  pricing charged DEEP_ARCHIVE that rate, 21 times its $0.00099.
+- **Data transfer out to the internet.** The S3 listing gives it as $0.00,
+  because AWS bills it under a separate service.
+
+A class the API doesn't return is priced from the table too. All prices are
+list prices: discounts you have negotiated aren't applied.
 
 ## JSON output for scripts
 
@@ -123,8 +132,8 @@ approval workflows. The default `--format table` is meant for humans.
   chunking. It assumes about 100 files per chunk; real chunks are sized by bytes,
   so treat the chunk count as rough.
 - **Set `--region` to your bucket's region** — pricing varies by region.
-- **Reserve `--real-time-pricing` for final sign-off**; the built-in table is fine
-  for exploration and needs no credentials.
+- **Use `--offline-pricing` where there are no AWS credentials**, such as a CI
+  job or a laptop that isn't signed in.
 - **Feed estimates into budgets**: size a project budget from the estimate, then
   enforce it — see [Budgets & volume quotas](/guides/cost/budgets).
 :::

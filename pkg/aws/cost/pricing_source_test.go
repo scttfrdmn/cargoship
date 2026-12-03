@@ -52,10 +52,12 @@ func TestGetCurrentPricing_SourceSaysWhereThePricesCameFrom(t *testing.T) {
 		{name: "API enabled but every lookup fails", useAPI: true, client: denied, want: "fallback_pricing",
 			storage: map[string]string{"STANDARD": "fallback_pricing"}, requests: map[string]string{"get_per_1000": "fallback_pricing"}},
 		{name: "API enabled with no client", useAPI: true, want: "fallback_pricing"},
-		// GLACIER has no verified Price List mapping (#1208), so it always comes
-		// from the table: a healthy API run is honestly "mixed".
+		// DEEP_ARCHIVE has no live price (#1391), so it always comes from the
+		// table: a healthy API run is honestly "mixed". This fake answers every
+		// query with a STANDARD product, which prices no other class: GLACIER's
+		// query gets no product of its own, so it is the table's too.
 		{name: "API answers every lookup it can", useAPI: true, client: answers, want: "mixed",
-			storage:  map[string]string{"STANDARD": "aws_pricing_api", "DEEP_ARCHIVE": "aws_pricing_api", "GLACIER": "fallback_pricing"},
+			storage:  map[string]string{"STANDARD": "aws_pricing_api", "DEEP_ARCHIVE": "fallback_pricing", "GLACIER": "fallback_pricing"},
 			requests: map[string]string{"put_per_1000": "aws_pricing_api", "get_per_1000": "aws_pricing_api"}},
 		{name: "API answers storage only", useAPI: true, client: &familyPricingClient{failFamily: "API Request"}, want: "mixed",
 			storage: map[string]string{"STANDARD": "aws_pricing_api"}, requests: map[string]string{"put_per_1000": "fallback_pricing"}},

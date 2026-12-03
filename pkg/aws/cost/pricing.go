@@ -13,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/pricing"
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
+	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
@@ -337,7 +338,7 @@ func (pm *PricingManager) getDataTransferPrice(ctx context.Context, transferType
 	case "upload":
 		price = 0 // Uploads are free
 	case "download":
-		price = 0.09 // Typical internet egress pricing
+		price = pricingfallback.InternetEgressUSDPerGB
 	default:
 		price = 0
 	}
@@ -439,17 +440,22 @@ func (pm *PricingManager) calculateEnterpriseDiscount(cost float64, service stri
 // Helper methods for AWS Pricing API integration
 
 // getAWSStoragePrice queries the AWS Price List API for the per-GB-month storage
-// price of storageClass in region. Returns an error (so the caller falls back to
-// the static table) when the storage class has no Price List mapping or the
-// query yields no usable price.
+// price of storageClass in region. The volumeType comes from the one class
+// mapping both live-pricing paths share (pricing.StorageVolumeType), and only a
+// product that mapping gives the class is priced, so a staging charge never is
+// (#1391). Returns an error (so the caller falls back to the static table) when
+// the storage class has no Price List mapping or the query yields no usable
+// price.
 func (pm *PricingManager) getAWSStoragePrice(ctx context.Context, storageClass config.StorageClass, region string) (float64, error) {
-	volumeType, ok := s3StorageVolumeType(storageClass)
+	volumeType, ok := pricelist.StorageVolumeType(storageClass)
 	if !ok {
 		return 0, fmt.Errorf("no Price List volumeType for storage class %q", storageClass)
 	}
 	return pm.queryAWSPrice(ctx, region, map[string]string{
 		"productFamily": "Storage",
 		"volumeType":    volumeType,
+	}, func(attrs map[string]string) bool {
+		return pricelist.StorageClassForProduct(attrs) == storageClass
 	})
 }
 
@@ -470,7 +476,7 @@ func (pm *PricingManager) getAWSRequestPrice(ctx context.Context, requestType st
 	perRequest, err := pm.queryAWSPrice(ctx, region, map[string]string{
 		"productFamily": "API Request",
 		"group":         group,
-	})
+	}, nil)
 	if err != nil {
 		return 0, err
 	}

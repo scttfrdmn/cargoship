@@ -34,6 +34,7 @@ func TestNewEstimateCmd(t *testing.T) {
 	assert.NotNil(t, flags.Lookup("show-recommendations"))
 	assert.NotNil(t, flags.Lookup("region"))
 	assert.NotNil(t, flags.Lookup("real-time-pricing"))
+	assert.NotNil(t, flags.Lookup("offline-pricing"))
 	assert.NotNil(t, flags.Lookup("show-parallel"))
 	assert.NotNil(t, flags.Lookup("max-prefixes"))
 	assert.NotNil(t, flags.Lookup("show-upload-optimization"))
@@ -284,7 +285,7 @@ func TestCreateMockArchives_NonexistentPath(t *testing.T) {
 
 func TestCreateCalculatorWithRealTimePricing(t *testing.T) {
 	ctx := context.Background()
-	calculator := createCalculatorWithRealTimePricing(ctx, "us-east-1")
+	calculator := createCalculatorWithRealTimePricing(ctx, io.Discard, "us-east-1")
 	assert.NotNil(t, calculator)
 }
 
@@ -448,8 +449,11 @@ func TestEstimateCmd_FlagDefaults(t *testing.T) {
 	showUpload, _ := flags.GetBool("show-upload-optimization")
 	assert.True(t, showUpload)
 
+	// #1391: live pricing is the default, so the deprecated flag is true.
 	realTime, _ := flags.GetBool("real-time-pricing")
-	assert.False(t, realTime)
+	assert.True(t, realTime)
+	offline, _ := flags.GetBool("offline-pricing")
+	assert.False(t, offline)
 
 	maxPrefixes, _ := flags.GetInt("max-prefixes")
 	assert.Equal(t, 0, maxPrefixes)

@@ -5,9 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
-	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +28,22 @@ type Service struct {
 	cache       map[string]*PriceData
 	cacheMutex  sync.RWMutex
 	cacheExpiry time.Duration
+
+	// failures remembers, per region, a fetch that failed, so the many lookups
+	// one estimate makes don't each call the API again (#1391): with live
+	// pricing the default, each would wait out the credential chain or a
+	// refused request. A failure is retried after failureExpiry.
+	failures      map[string]fetchFailure
+	failureExpiry time.Duration
+
+	// fetchTimeout bounds one fetch of a region's prices.
+	fetchTimeout time.Duration
+}
+
+// fetchFailure is a failed fetch and when it happened.
+type fetchFailure struct {
+	err error
+	at  time.Time
 }
 
 // PriceData contains pricing information for AWS services.
@@ -54,9 +67,12 @@ const requestsPerPriceUnit = 1000
 // NewService creates a new pricing service
 func NewService(client PricingClient) *Service {
 	return &Service{
-		client:      client,
-		cache:       make(map[string]*PriceData),
-		cacheExpiry: 24 * time.Hour, // Cache for 24 hours
+		client:        client,
+		cache:         make(map[string]*PriceData),
+		cacheExpiry:   24 * time.Hour, // Cache for 24 hours
+		failures:      make(map[string]fetchFailure),
+		failureExpiry: 15 * time.Minute,
+		fetchTimeout:  30 * time.Second,
 	}
 }
 
@@ -69,24 +85,31 @@ func (s *Service) GetPricing(ctx context.Context, region string) (*PriceData, er
 			return cached, nil
 		}
 	}
+	failed, hasFailed := s.failures[region]
 	s.cacheMutex.RUnlock()
+	if hasFailed && time.Since(failed.at) < s.failureExpiry {
+		return nil, failed.err
+	}
 
 	// Fetch fresh pricing data
-	priceData, err := s.fetchPricingData(ctx, region)
+	fetchCtx, cancel := context.WithTimeout(ctx, s.fetchTimeout)
+	priceData, err := s.fetchPricingData(fetchCtx, region)
+	cancel()
 	if err != nil {
 		// Return cached data if available and fetch failed
-		s.cacheMutex.RLock()
+		s.cacheMutex.Lock()
+		defer s.cacheMutex.Unlock()
+		s.failures[region] = fetchFailure{err: err, at: time.Now()}
 		if cached, exists := s.cache[region]; exists {
-			s.cacheMutex.RUnlock()
 			return cached, fmt.Errorf("using cached pricing due to fetch error: %w", err)
 		}
-		s.cacheMutex.RUnlock()
 		return nil, err
 	}
 
 	// Update cache
 	s.cacheMutex.Lock()
 	s.cache[region] = priceData
+	delete(s.failures, region)
 	s.cacheMutex.Unlock()
 
 	return priceData, nil
@@ -161,14 +184,24 @@ func (s *Service) fetchS3StoragePricing(ctx context.Context, region string, pric
 	return nil
 }
 
-// fetchDataTransferPricing retrieves data transfer pricing
+// fetchDataTransferPricing sets priceData.TransferPrice, USD per GB out, to
+// S3's internet egress price: the first tier of the Data Transfer product that
+// IsInternetEgress, chosen the same way every time (#1277, #1391). It used to be
+// the first product with any positive price, which could be CloudFront's or an
+// inter-region rate, at a tier picked by map order. The family's products carry
+// fromLocation, not location, so that is the filter.
+//
+// The Price List lists S3's internet egress under AmazonS3 at $0.00 (recorded
+// 2026-12-03): it is billed under the AWSDataTransfer service code. A missing or
+// $0 egress price is not used, and the transfer price is the fallback table's,
+// pricingfallback.InternetEgressUSDPerGB.
 func (s *Service) fetchDataTransferPricing(ctx context.Context, region string, priceData *PriceData) error {
 	input := &pricing.GetProductsInput{
 		ServiceCode: aws.String("AmazonS3"),
 		Filters: []types.Filter{
 			{
 				Type:  types.FilterTypeTermMatch,
-				Field: aws.String("location"),
+				Field: aws.String("fromLocation"),
 				Value: aws.String(s.getLocationFromRegion(region)),
 			},
 			{
@@ -180,24 +213,22 @@ func (s *Service) fetchDataTransferPricing(ctx context.Context, region string, p
 		MaxResults: aws.Int32(50),
 	}
 
+	priceData.TransferPrice = pricingfallback.InternetEgressUSDPerGB
 	products, err := s.getAllProducts(ctx, input)
 	if err != nil {
-		// Set fallback pricing on API error
-		priceData.TransferPrice = 0.09
 		return err
 	}
 
-	// Parse transfer pricing (simplified - take first valid price)
+	// The highest internet-egress price, should the family list more than one
+	// such product, so the answer doesn't depend on the API's order.
+	live := 0.0
 	for _, product := range products {
-		if price := s.parseDataTransferProduct(product); price > 0 {
-			priceData.TransferPrice = price
-			break
+		if price, ok := internetEgressPrice(product); ok && price > live {
+			live = price
 		}
 	}
-
-	// Set fallback if no data found
-	if priceData.TransferPrice == 0 {
-		priceData.TransferPrice = 0.09 // Standard fallback
+	if live > 0 {
+		priceData.TransferPrice = live
 	}
 
 	return nil
@@ -263,67 +294,23 @@ func (s *Service) getAllProducts(ctx context.Context, input *pricing.GetProducts
 	return products, nil
 }
 
-// priceListProduct is the part of a Price List product document (FormatVersion
-// aws_v1) the storage parser reads.
-type priceListProduct struct {
-	Product struct {
-		Attributes map[string]string `json:"attributes"`
-	} `json:"product"`
-	Terms struct {
-		OnDemand map[string]struct {
-			PriceDimensions map[string]struct {
-				BeginRange   string `json:"beginRange"`
-				PricePerUnit struct {
-					USD string `json:"USD"`
-				} `json:"pricePerUnit"`
-			} `json:"priceDimensions"`
-		} `json:"OnDemand"`
-	} `json:"terms"`
-}
-
-// firstTierPrice returns the USD price of p's first pricing tier, the price
-// dimension whose beginRange is 0 (an absent beginRange counts as 0), and
-// whether it has one (#1277). STANDARD lists a dimension per tier (first 50 TB,
-// next 450 TB, over 500 TB), and taking whichever one a map iteration reached
-// first gave a different price from run to run. Sizes are not known here, so the
-// first tier stands for the class. Terms and dimensions are visited in key
-// order, so a product with more than one first tier gives the same answer every
-// time.
-func (p priceListProduct) firstTierPrice() (float64, bool) {
-	for _, termKey := range slices.Sorted(maps.Keys(p.Terms.OnDemand)) {
-		dims := p.Terms.OnDemand[termKey].PriceDimensions
-		for _, dimKey := range slices.Sorted(maps.Keys(dims)) {
-			dim := dims[dimKey]
-			if begin := strings.TrimSpace(dim.BeginRange); begin != "" {
-				if b, err := strconv.ParseFloat(begin, 64); err != nil || b != 0 {
-					continue
-				}
-			}
-			price, err := strconv.ParseFloat(dim.PricePerUnit.USD, 64)
-			if err == nil && price > 0 {
-				return price, true
-			}
-		}
-	}
-	return 0, false
-}
-
 // parseS3StorageProduct parses a storage product from pricing API. The class
-// comes from the product's volumeType and the price from its first tier
-// (#1277). Two products for one class keep the higher price, so the result
-// does not depend on the order the API lists them in, and errs high.
+// comes from the one class mapping (StorageClassForProduct), which never
+// prices a staging product, and the price from its first tier (#1277, #1391).
+// Two products for one class keep the higher price, so the result does not
+// depend on the order the API lists them in, and errs high.
 func (s *Service) parseS3StorageProduct(product string, priceData *PriceData) error {
-	var p priceListProduct
-	if err := json.Unmarshal([]byte(product), &p); err != nil {
+	p, err := ParseProduct(product)
+	if err != nil {
 		return err
 	}
 
-	storageClass := storageClassForVolumeType(p.Product.Attributes["volumeType"])
+	storageClass := StorageClassForProduct(p.Attributes)
 	if storageClass == "" {
 		return fmt.Errorf("unknown storage class")
 	}
 
-	price, ok := p.firstTierPrice()
+	price, ok := p.FirstTierPrice()
 	if !ok {
 		return fmt.Errorf("no first-tier price for %s", storageClass)
 	}
@@ -334,43 +321,15 @@ func (s *Service) parseS3StorageProduct(product string, priceData *PriceData) er
 	return nil
 }
 
-// storageClassForVolumeType maps the Price List `volumeType` of an S3 Storage
-// product to the class it prices, or "" for one CargoShip doesn't price (#1277).
-// The `storageClass` attribute is no use for this: it holds broad values that
-// several classes share ("Infrequent Access" is STANDARD_IA and ONEZONE_IA;
-// "Intelligent-Tiering" is every Intelligent-Tiering tier; "Archive" is GLACIER
-// and DEEP_ARCHIVE), so the class it named got the price of whichever product
-// came last. The values are those pkg/aws/cost's s3StorageVolumeType verified
-// against the live API (#1260). INTELLIGENT_TIERING is priced at its frequent-
-// access tier, where new objects land. GLACIER has no verified volumeType, so
-// it has no live price and callers use the fallback table.
-func storageClassForVolumeType(volumeType string) config.StorageClass {
-	switch volumeType {
-	case "Standard":
-		return config.StorageClassStandard
-	case "Standard - Infrequent Access":
-		return config.StorageClassStandardIA
-	case "One Zone - Infrequent Access":
-		return config.StorageClassOneZoneIA
-	case "Intelligent-Tiering Frequent Access":
-		return config.StorageClassIntelligentTiering
-	case "Glacier Instant Retrieval":
-		return config.StorageClassGlacierIR
-	case "Glacier Deep Archive":
-		return config.StorageClassDeepArchive
-	default:
-		return ""
+// internetEgressPrice returns the first-tier price of product when it is S3's
+// internet egress (IsInternetEgress), and whether it is.
+func internetEgressPrice(product string) (float64, bool) {
+	p, err := ParseProduct(product)
+	if err != nil || !IsInternetEgress(p.Attributes) {
+		return 0, false
 	}
-}
-
-// parseDataTransferProduct extracts data transfer pricing
-func (s *Service) parseDataTransferProduct(product string) float64 {
-	var productData map[string]interface{}
-	if err := json.Unmarshal([]byte(product), &productData); err != nil {
-		return 0
-	}
-
-	return s.extractPriceFromTerms(productData)
+	price, ok := p.FirstTierUSD()
+	return price, ok
 }
 
 // parseS3RequestProduct parses request pricing

@@ -14,9 +14,9 @@ func TestStoragePrice(t *testing.T) {
 		config.StorageClassStandard:           0.023,
 		config.StorageClassStandardIA:         0.0125,
 		config.StorageClassOneZoneIA:          0.01,
-		config.StorageClassIntelligentTiering: 0.0225, // reconciled from 0.023 (#237)
-		config.StorageClassGlacier:            0.004,
-		config.StorageClassGlacierIR:          0.004, // #995: was the STANDARD default
+		config.StorageClassIntelligentTiering: 0.023,  // the recorded Price List (#1277); #237 had 0.0225
+		config.StorageClassGlacier:            0.0036, // the recorded Price List (#1277); was 0.004
+		config.StorageClassGlacierIR:          0.004,  // #995: was the STANDARD default
 		config.StorageClassDeepArchive:        0.00099,
 	}
 	for sc, want := range cases {

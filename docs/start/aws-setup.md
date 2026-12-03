@@ -120,8 +120,9 @@ Add these only if you use the matching features:
   `--tag-chunks` (ghostship: `tag_chunks: true`), since S3 denies a tagged upload
   without it. Add `s3:GetObjectTagging` too for `lifecycle tag-existing`. A
   default upload sends no tags and needs neither.
-- **Real-time pricing / cost analysis** — `pricing:GetProducts` (and
-  `ce:GetCostAndUsage` for some cost reports).
+- **Live pricing** (`estimate`, the budget gate and the `cost` commands) —
+  `pricing:GetProducts` (and `ce:GetCostAndUsage` for some cost reports).
+  Without it they price from CargoShip's built-in table.
 - **CloudWatch alerts** — `cloudwatch:PutMetricData`.
 
 ::: tip Least privilege

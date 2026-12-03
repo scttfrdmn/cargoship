@@ -52,9 +52,16 @@ aws s3 cp s3://BUCKET/PREFIX/uploads/ID/ s3://BUCKET/PREFIX/uploads/ID/ --recurs
   --storage-class DEEP_ARCHIVE --metadata-directive COPY
 ```
 
-## v0.48.0
+## Next release (unreleased)
 
 These changes are on `main` and not yet in a release.
+
+| Change | What to do |
+|--------|------------|
+| **`estimate` prices live by default** (#1391). It reads current prices from the AWS Price List API, as the budget gate and the `cost` commands already did; it used the built-in table unless given `--real-time-pricing`. That flag is deprecated, and prints a notice on stderr. A new `--offline-pricing` prices from the table without calling the API. Without credentials that allow `pricing:GetProducts`, `estimate` still runs, from the table. | Add `--offline-pricing` to a script that runs `estimate` without AWS credentials, or that needs the same numbers every run. Replace `--real-time-pricing` with nothing; replace `--real-time-pricing=false` with `--offline-pricing`. |
+| **Live pricing no longer charges DEEP_ARCHIVE storage at the staging rate** (#1391). The budget gate, the `cost` commands and `estimate --real-time-pricing` priced DEEP_ARCHIVE at $0.021 per GB-month, the Price List's Deep Archive staging charge and its only Deep Archive storage product, 21 times the class's $0.00099. DEEP_ARCHIVE storage is now priced from the built-in table. GLACIER, which was always priced from the table, is now priced live (`Amazon Glacier`, $0.0036). The table now matches the Price List recorded on 2026-12-03: GLACIER is $0.0036 (was $0.004) and INTELLIGENT_TIERING $0.023 (was $0.0225). `cost pricing --json` reports DEEP_ARCHIVE's source as `fallback_pricing`, and GLACIER's as `aws_pricing_api` when the API answers. | An upload to DEEP_ARCHIVE that the budget gate refused may now go through: check `cargoship budget status PROJECT` against your limits. Spend already recorded for a DEEP_ARCHIVE upload stays at the old, higher figure. |
+
+## v0.48.0
 
 | Change | What to do |
 |--------|------------|

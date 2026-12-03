@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/pricing"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/dustin/go-humanize"
@@ -30,7 +29,8 @@ var (
 	estimateStorageClass     string
 	showRecommendations      bool
 	estimateRegion           string
-	useRealTimePricing       bool
+	useRealTimePricing       bool // deprecated: live pricing is the default (#1391)
+	offlinePricing           bool
 	showParallelOptimization bool
 	estimateMaxPrefixes      int
 	showUploadOptimization   bool
@@ -57,6 +57,12 @@ size, and the bill, is usually lower.
 GLACIER_IR, GLACIER or DEEP_ARCHIVE, in any case, with "-" for "_"
 (deep-archive). Any other class is a usage error.
 
+Prices come from the AWS Price List API (pricing:GetProducts) by default, as
+the budget gate's do. --offline-pricing uses the built-in price table instead,
+for a run without AWS credentials or network. A class or price the API
+doesn't give (DEEP_ARCHIVE storage, data transfer out) is priced from the
+table either way. --real-time-pricing is deprecated: it is the default.
+
 --show-comparison compares a naive upload (one object per file) with CargoShip,
 stored the way upload would store the tree with its defaults. upload stores a
 small tree direct, one object per file, so for one it reports no savings, and
@@ -69,7 +75,8 @@ Examples:
   cargoship estimate ./research-data
   cargoship estimate /data --storage-class glacier --format json
   cargoship estimate /data --storage-class deep-archive
-  cargoship estimate . --show-recommendations --region us-west-2`,
+  cargoship estimate . --show-recommendations --region us-west-2
+  cargoship estimate ./data --offline-pricing`,
 		Args: cobra.ExactArgs(1),
 		RunE: runEstimate,
 	}
@@ -79,7 +86,9 @@ Examples:
 		"Storage class the headline totals are priced in (STANDARD, STANDARD_IA, ONEZONE_IA, INTELLIGENT_TIERING, GLACIER_IR, GLACIER, DEEP_ARCHIVE)")
 	cmd.Flags().BoolVar(&showRecommendations, "show-recommendations", true, "Show cost optimization recommendations")
 	cmd.Flags().StringVar(&estimateRegion, "region", "", "AWS region for cost calculation (default: AWS_REGION / profile, else the config file's aws.region, else us-east-1)")
-	cmd.Flags().BoolVar(&useRealTimePricing, "real-time-pricing", false, "Use real-time AWS pricing (requires AWS credentials)")
+	cmd.Flags().BoolVar(&offlinePricing, "offline-pricing", false, "Price from the built-in table, without calling the AWS Price List API (no credentials needed)")
+	cmd.Flags().BoolVar(&useRealTimePricing, "real-time-pricing", true, "Use live AWS pricing (the default)")
+	_ = cmd.Flags().MarkDeprecated("real-time-pricing", "live pricing is the default; pass --offline-pricing to price from the built-in table")
 	cmd.Flags().BoolVar(&showParallelOptimization, "show-parallel", true, "Show parallel upload optimization recommendations")
 	cmd.Flags().IntVar(&estimateMaxPrefixes, "max-prefixes", 0, "Maximum prefixes for parallel upload analysis (0 = auto)")
 	cmd.Flags().BoolVar(&showUploadOptimization, "show-upload-optimization", true, "Show intelligent upload sizing recommendations")
@@ -123,14 +132,20 @@ func runEstimate(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	// Create cost calculator with optional real-time pricing
+	// #1391: live pricing is the default; --offline-pricing (or the deprecated
+	// --real-time-pricing=false) prices from the built-in table.
+	offline, err := estimateOffline(cmd)
+	if err != nil {
+		return err
+	}
+
 	// #986: price in --region, else AWS_REGION / the profile's region.
 	region := resolveRegion(context.Background(), estimateRegion)
 	var calculator *costs.Calculator
-	if useRealTimePricing {
-		calculator = createCalculatorWithRealTimePricing(context.Background(), region)
-	} else {
+	if offline {
 		calculator = costs.NewCalculator(region)
+	} else {
+		calculator = createCalculatorWithRealTimePricing(context.Background(), cmd.ErrOrStderr(), region)
 	}
 
 	// Calculate costs
@@ -221,21 +236,41 @@ func createMockArchives(sourcePath string) ([]s3.Archive, int, error) {
 	return archives, fileCount, nil
 }
 
-// createCalculatorWithRealTimePricing creates a calculator with AWS Pricing API integration
-func createCalculatorWithRealTimePricing(ctx context.Context, region string) *costs.Calculator {
-	// Load AWS config for pricing API (requires credentials)
-	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion("us-east-1")) // Pricing API only in us-east-1
+// estimateOffline reports whether estimate prices from the built-in table:
+// with --offline-pricing, or the deprecated --real-time-pricing=false. Both
+// --offline-pricing and --real-time-pricing is a usage error.
+func estimateOffline(cmd *cobra.Command) (bool, error) {
+	realTimeSet := cmd.Flags().Changed("real-time-pricing")
+	if offlinePricing && realTimeSet && useRealTimePricing {
+		return false, fmt.Errorf("%w: --offline-pricing and --real-time-pricing contradict each other; pass one", ErrUsage)
+	}
+	return offlinePricing || (realTimeSet && !useRealTimePricing), nil
+}
+
+// newEstimatePricingClient returns the AWS Price List client estimate prices
+// with. Tests replace it, so that no test calls the real API.
+var newEstimatePricingClient = func(ctx context.Context) (pricingpkg.PricingClient, error) {
+	// #989: the config file's aws.profile too, as every other command.
+	cfg, err := loadAWSConfig(ctx, "", "")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: Failed to load AWS config for real-time pricing: %v\n", err)
-		fmt.Fprintf(os.Stderr, "Using fallback pricing...\n")
+		return nil, err
+	}
+	cfg = cfg.Copy()
+	cfg.Region = "us-east-1" // the Price List API's endpoint
+	return pricing.NewFromConfig(cfg), nil
+}
+
+// createCalculatorWithRealTimePricing creates a calculator priced from the AWS
+// Price List API. When no client can be made (the AWS config doesn't load), it
+// says so on warn and prices from the built-in table.
+func createCalculatorWithRealTimePricing(ctx context.Context, warn io.Writer, region string) *costs.Calculator {
+	client, err := newEstimatePricingClient(ctx)
+	if err != nil {
+		_, _ = fmt.Fprintf(warn, "Warning: live pricing is unavailable (%v); pricing from the built-in table. "+
+			"Pass --offline-pricing to skip it.\n", err)
 		return costs.NewCalculator(region)
 	}
-
-	// Create pricing service
-	pricingClient := pricing.NewFromConfig(cfg)
-	pricingService := pricingpkg.NewService(pricingClient)
-
-	return costs.NewCalculatorWithPricing(region, pricingService)
+	return costs.NewCalculatorWithPricing(region, pricingpkg.NewService(client))
 }
 
 // generateParallelOptimization creates parallel upload recommendations

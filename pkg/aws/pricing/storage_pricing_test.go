@@ -24,8 +24,11 @@ import (
 // recording. Several classes share a broad `storageClass` value ("Infrequent
 // Access", "Intelligent-Tiering", "Archive") and only `volumeType` tells them
 // apart; STANDARD and Intelligent-Tiering Frequent Access carry three price
-// tiers each, listed highest first. Pinning the parser against a real response
-// is still to do (see #1277).
+// tiers each, listed highest first. Its "Glacier Deep Archive" product
+// (usagetype TimedStorage-GDA-ByteHrs) is not in the real response, whose only
+// Deep Archive storage product is the staging charge; DEEP_ARCHIVE has no live
+// price, so even this one isn't used. The parser is pinned against a real
+// response in recorded_pricelist_test.go (#1277, #1391).
 
 // storageFixtureProducts returns the fixture's products, each as the JSON
 // string GetProducts returns.
@@ -47,17 +50,17 @@ func storageFixtureProducts(t *testing.T) []string {
 }
 
 // wantFixtureStorage is what the fixture prices: each class at its own
-// volumeType's first tier. GLACIER is absent: its volumeType has not been
-// verified against the live API, so it is priced from the fallback table.
-// Express One Zone and the Intelligent-Tiering infrequent and archive tiers
-// are not classes CargoShip prices.
+// volumeType's first tier. DEEP_ARCHIVE is absent: it has no live price
+// (#1391), so it is priced from the fallback table. Express One Zone and the
+// Intelligent-Tiering infrequent and archive tiers are not classes CargoShip
+// prices.
 var wantFixtureStorage = map[config.StorageClass]float64{
 	config.StorageClassStandard:           0.023,
 	config.StorageClassStandardIA:         0.0125,
 	config.StorageClassOneZoneIA:          0.01,
 	config.StorageClassIntelligentTiering: 0.023,
 	config.StorageClassGlacierIR:          0.004,
-	config.StorageClassDeepArchive:        0.00099,
+	config.StorageClassGlacier:            0.0036,
 }
 
 // pagedStorageClient is a fake GetProducts that serves the Storage family in
@@ -118,8 +121,8 @@ func assertStoragePrices(t *testing.T, got map[config.StorageClass]float64) {
 // TestService_StorageClassByVolumeType: classes that share a storageClass
 // attribute each get their own volumeType's price. Picking by storageClass
 // gave STANDARD_IA the last "Infrequent Access" product's price (ONEZONE_IA's),
-// GLACIER the last "Archive" one's (DEEP_ARCHIVE's), and ONEZONE_IA,
-// GLACIER_IR and DEEP_ARCHIVE nothing.
+// GLACIER the last "Archive" one's (DEEP_ARCHIVE's), and ONEZONE_IA and
+// GLACIER_IR nothing.
 func TestService_StorageClassByVolumeType(t *testing.T) {
 	products := storageFixtureProducts(t)
 	svc := NewService(&pagedStorageClient{products: products, perPage: len(products)})

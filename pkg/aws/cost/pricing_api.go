@@ -40,33 +40,6 @@ type priceListItem struct {
 	} `json:"terms"`
 }
 
-// s3StorageVolumeType maps a CargoShip storage class to the AWS Price List
-// `volumeType` attribute for the S3 Storage product family. Values verified
-// against the live Pricing API (us-east-1).
-//
-// "Glacier Instant Retrieval" is GLACIER_IR. It was mapped to GLACIER (Flexible
-// Retrieval), so GLACIER got GIR's storage price and GLACIER_IR none: the
-// storage half of #1208. GLACIER has no verified volume type here, so it
-// returns false and the caller uses the static table.
-func s3StorageVolumeType(storageClass config.StorageClass) (string, bool) {
-	switch storageClass {
-	case config.StorageClassStandard:
-		return "Standard", true
-	case config.StorageClassStandardIA:
-		return "Standard - Infrequent Access", true
-	case config.StorageClassOneZoneIA:
-		return "One Zone - Infrequent Access", true
-	case config.StorageClassIntelligentTiering:
-		return "Intelligent-Tiering Frequent Access", true
-	case config.StorageClassGlacierIR:
-		return "Glacier Instant Retrieval", true
-	case config.StorageClassDeepArchive:
-		return "Glacier Deep Archive", true
-	default:
-		return "", false
-	}
-}
-
 // s3RequestGroup maps a request type and storage class to the AWS Price List
 // `group` attribute for the S3 "API Request" product family. PUT/COPY/POST/LIST
 // are Tier1; GET/SELECT and others are Tier2. Request pricing varies by storage
@@ -119,10 +92,12 @@ func s3RequestGroup(requestType string, storageClass config.StorageClass) (strin
 
 // queryAWSPrice runs a GetProducts query with the given S3 attribute filters and
 // returns the lowest first-tier on-demand USD price found (per the product's
-// unit — GB-Mo for storage, per-request for requests). It returns an error when
-// the API call fails or no usable price is found, so callers fall back to the
-// static price table.
-func (pm *PricingManager) queryAWSPrice(ctx context.Context, region string, filters map[string]string) (float64, error) {
+// unit — GB-Mo for storage, per-request for requests). accept, when not nil,
+// must pass a product's attributes for its price to count: the storage query
+// passes only products the one class mapping gives the class, never a staging
+// charge (#1391). It returns an error when the API call fails or no usable price
+// is found, so callers fall back to the static price table.
+func (pm *PricingManager) queryAWSPrice(ctx context.Context, region string, filters map[string]string, accept func(attrs map[string]string) bool) (float64, error) {
 	apiFilters := make([]pricingtypes.Filter, 0, len(filters)+1)
 	apiFilters = append(apiFilters, pricingtypes.Filter{
 		Type:  pricingtypes.FilterTypeTermMatch,
@@ -158,6 +133,9 @@ func (pm *PricingManager) queryAWSPrice(ctx context.Context, region string, filt
 		var item priceListItem
 		if err := json.Unmarshal([]byte(raw), &item); err != nil {
 			continue // skip malformed entries rather than failing the whole query
+		}
+		if accept != nil && !accept(item.Product.Attributes) {
+			continue
 		}
 		for _, term := range item.Terms.OnDemand {
 			// Pick the first pricing band (lowest beginRange) for this product.
