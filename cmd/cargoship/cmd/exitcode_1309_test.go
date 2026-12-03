@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestExitCode_1309UsageErrors pins #1309, #1331 and #1348: each of these is
+// TestExitCode_1309UsageErrors pins #1309, #1331, #1348 and #1402: each of these is
 // a mistake in the command line, found before any AWS call, and each exited 1
 // (a runtime failure) instead of 2. Each case passes everything else its
 // command checks first, so it is the named mistake that is classified.
@@ -104,6 +104,9 @@ func TestExitCode_1309UsageErrors(t *testing.T) {
 		{"cost forecast, unknown --model", []string{"cost", "forecast", "--model", "bogus"}},
 		{"cost forecast, --days out of range", []string{"cost", "forecast", "--days", "3"}},
 		{"cost burnrate, --days out of range", []string{"cost", "burnrate", "--days", "3"}},
+
+		// #1402
+		{"sync --checksum", []string{"sync", src, "s3://b/p", "--checksum"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
