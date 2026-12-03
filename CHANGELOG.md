@@ -7,6 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+The follow-ups deferred from the audit-2 remediation (#968): symlinked source roots, fleet
+monitoring of silent writers, mode 0000 files, the forecast's exhaustion probability, cleanup
+reporting, and the Dependabot backlog. The archive and manifest formats are unchanged (2.2);
+manifests gain one optional field, `source_link`.
+
+### Upgrade notes
+- **`--quiet` no longer prints the `✅ Manifest uploaded` line** (#1300, #1380), on `upload`, `sync`,
+  `create upload` and `migrate`. Read the upload ID from `--json`. A dvc-cargoship older than
+  v0.47.0 scraped that line and must be upgraded.
+- **`fleet monitor` alerts on writers that have data but no usable heartbeat** (#1342, #1381), and
+  `--once` exits 1 for them. A writer still on its first backup, newer than `--threshold`, is in a
+  grace state.
+- **Budget exhaustion probabilities change meaning** (#1367, #1378): they are now the chance of
+  running out, not of staying within budget. Any alert threshold set on the old value was reading the
+  inverted number.
+
+### Behaviour changes
+- **A source that is a symbolic link to a directory is followed** by `upload`, `create upload` and
+  `sync` (#1359, #1386), like `find -H`: only the root is resolved; links inside the tree are still
+  skipped. The manifest records the resolved directory in `source_path` and the link as given in the
+  new optional `source_link`. When a link now points somewhere else than at the previous sync, `sync`
+  warns and starts (or attaches to) the dataset of the new target; it never adds one directory's
+  files to another's dataset. A link that doesn't resolve to a directory fails, naming its target.
+- **`ghostship` follows a symlinked watch path only when the signed config sets
+  `follow_root_symlink: true` on it** (#1359, #1387). The first cycle pins the resolved target in the
+  agent's baseline; a later cycle whose link resolves elsewhere is refused and the baseline is left
+  unchanged. A config version with `allow_scope_expansion: true` clears the pins. Turning the key on
+  for an already-watched path counts as scope widening.
+- **A file archived as mode 0000 restores as 0000** (#1342, #1379), not 0644. Direct uploads record
+  `"mode": 0` for it; manifests without a mode restore as before.
+- **A failed upload reports what its cleanup left** (#1359, #1385): it counts only real deletions,
+  names each object S3 refused to delete, and says "cleanup incomplete" in its error.
+- **Linear-forecast confidence intervals are wider** (#1382, #1384): they are now the standard OLS
+  prediction interval, and documented as approximate. The exhaustion date is counted in calendar
+  days, so it is no longer a day off across a DST change.
+- **A normal upload no longer logs `INFO … created … S3 transporter`** (#1382, #1383); `--verbose`
+  still does.
+
+### Fixed
+- **A resume from a v0.46-or-earlier state, interrupted during its first PUT, kept the wrong transfer
+  mode** and orphaned that object (#1359, #1385). With no recorded mode, the resume now lists the
+  upload's objects once and keeps the mode it finds.
+- **Recording each direct-upload file scanned the whole manifest** (#1342, #1377): 47 µs per file at
+  20,000 files (26.7 s at 100,000). An index keeps it at ~80 ns per file.
+
+### Dependencies
+- Go modules in one commit (#1376, superseding #1126–#1135): aws-sdk-go-v2 (s3 1.116.0, kms 1.63.0,
+  iam 1.68.0, sts 1.53.0 and internals), `golang.org/x/crypto` 0.59.0, `golang.org/x/net` 0.63.0,
+  `modernc.org/sqlite` 1.63.0 with `modernc.org/libc` 1.82.12, substrate 0.130.0, lz4 4.1.34,
+  go-diff 1.4.5, grpc-gateway 2.34.0, charmbracelet/x/ansi 0.11.10; the six nested modules tidied.
+- dvc-cargoship: `semver` 3.1.3 (CVE-2026-140095) (#1375).
+- CI: `actions/setup-go` 7.1.0 (#1109), `astral-sh/setup-uv` 10.4.0 (#1108); Docker
+  `golang:1.27.4-alpine` digest (#1089).
+
 ## [0.47.1] - 2026-12-01
 
 Identical code to v0.47.0, released so that the current version carries a passing real-AWS
