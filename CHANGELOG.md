@@ -7,6 +7,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.49.0] - 2026-12-03
+
+Pricing you can trust (#1391): prices are read live from the AWS Price List first, a price from
+the built-in table is dated and announced, negotiated contract pricing (EDP/PPA discounts, fixed
+rates) and the GDEW egress waiver are applied on top, every cost output shows list, net and
+savings, and budgets are enforced on net. The archive and manifest formats are unchanged (2.2).
+
+### Upgrade notes
+- **DEEP_ARCHIVE spend recorded by v0.14.0–v0.48.0 may be 21× too high** (#1391, #1393, #1394).
+  With credentials allowed `pricing:GetProducts`, live pricing took the Storage family's only "Glacier
+  Deep Archive" product, the *staging* rate of $0.021 per GB-month, for DEEP_ARCHIVE storage
+  ($0.00099). The budget gate overstated DEEP_ARCHIVE uploads accordingly: it could refuse uploads
+  that fit a cost budget, and alerts fired early. It never undercounted. Credentials without that
+  permission, including the write-only fleet-agent role, priced correctly from the table. Upgrading
+  does not repair existing records; a DEEP_ARCHIVE record whose cost / size is about $0.021 per GB
+  was priced at the staging rate.
+- **`estimate` prices live by default** (#1393). Pass `--offline-pricing` to price from the built-in
+  table without an API call; `--real-time-pricing` is deprecated.
+- **Contract pricing is new config** (#1396): `cost_control.pricing.discounts` and `price_overrides`.
+  The old keys `global_discount`, `service_discounts`, `custom_pricing`, `reserved_instance_discounts`,
+  `savings_plans_discounts` and `enterprise_discount` were never read by the CLI and are removed; a
+  config that still has them gets a warning naming the replacement. A bad value in
+  `cost_control.pricing` stops every command with exit 2, like an unparseable config (#1349).
+- **With contract pricing set, budgets enforce on net cost** (#1396), so an upload refused at list
+  price may now pass. Existing records are not repriced.
+- **`restore --max-restore-cost` compares the net retrieval cost** (#1398) when contract pricing is set.
+
+### Added
+- **Contract pricing** (#1391, #1396): `discounts: [{name, percent, storage_classes, components}]`,
+  compounded in the order listed (10% then 20% is 28% off), and `price_overrides` for fixed negotiated
+  rates per class (`storage_per_gb_month`, `put_per_1000`, `get_per_1000`, `retrieval_per_gb`,
+  `monitoring_per_1000_objects`). An override is taken as already net: discounts don't stack on it.
+- **GDEW egress waiver** (#1391, #1398): `cost_control.pricing.egress_waiver: {program: gdew, percent:
+  100}`. GDEW is applied at the master payer account, so a covered account's internet egress is
+  waived in full by default; lower `percent` if your payer passes back only part of the credit. The
+  15% cap is not modelled. CargoShip can't verify eligibility; the setting is your assertion.
+- **List, net and savings** in `estimate`, `cost estimate`, `cost project(s)`, `cost report`, `budget
+  status` and budget alerts, text and JSON (`*_list_net` fields, `discounts_applied`) (#1396). Cost
+  records keep net (`cost`), list and the discount names.
+- **`restore` and `browse` estimate data transfer out** (#1398): a `Data transfer out` line, net and
+  list, that assumes the data leaves AWS (EC2 in the bucket's region transfers nothing billable).
+- **`cost_control.require_live_pricing`** (#1395): the budget gate refuses to enforce on a price from
+  the built-in table.
+- **A dated built-in price table** (#1395): `verified_on` 2026-12-03, a stderr warning naming the
+  class, the reason and the table's age whenever a price comes from it, price sources in JSON, and a
+  CI check that fails when the table is more than 90 days old.
+
+### Fixed
+- **DEEP_ARCHIVE storage and PUTs, and internet egress, are priced live from their own services**
+  (`AmazonS3GlacierDeepArchive`, `AWSDataTransfer`) (#1394); GLACIER storage and PUTs are now live
+  too (#1393, #1395). One Price List class mapping, pinned to recorded AWS responses, replaces two
+  divergent ones (#1277, #1393).
+- **Live prices were reported for table prices, marked up 10% outside the US**, and any region
+  outside an 11-region list was priced as us-east-1 (#1395).
+- **Restore request prices corrected** against the Price List (#1394): DEEP_ARCHIVE standard $0.10
+  and bulk $0.025 per 1,000 (were $0.025 / $0.0025); GLACIER bulk retrievals and requests free; the
+  fallback table's GLACIER ($0.0036) and INTELLIGENT_TIERING ($0.023) storage prices corrected.
+- **A failed price lookup is cached** for 15 minutes and bounded at 30 s (#1393), so a run without
+  pricing credentials makes one API call, not ~20.
+- **`cost project` subtracted the savings twice** in its "Effective Cost" line (#1396).
+
 ## [0.48.0] - 2026-12-03
 
 The follow-ups deferred from the audit-2 remediation (#968): symlinked source roots, fleet
