@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.48.0] - 2026-12-03
+
 The follow-ups deferred from the audit-2 remediation (#968): symlinked source roots, fleet
 monitoring of silent writers, mode 0000 files, the forecast's exhaustion probability, cleanup
 reporting, and the Dependabot backlog. The archive and manifest formats are unchanged (2.2);

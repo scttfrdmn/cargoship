@@ -52,7 +52,7 @@ aws s3 cp s3://BUCKET/PREFIX/uploads/ID/ s3://BUCKET/PREFIX/uploads/ID/ --recurs
   --storage-class DEEP_ARCHIVE --metadata-directive COPY
 ```
 
-## Next release (unreleased)
+## v0.48.0
 
 These changes are on `main` and not yet in a release.
 
