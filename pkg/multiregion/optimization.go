@@ -276,7 +276,10 @@ func (fo *FailoverOptimizer) getOptimizedFailoverCandidates(ctx context.Context,
 			}
 		}
 
-		candidates = append(candidates, region)
+		// A copy: the attempts read it after the coordinator's lock is
+		// released, while its health checks write the live region (#708).
+		snapshot := *region
+		candidates = append(candidates, &snapshot)
 	}
 
 	// Sort candidates by optimization score

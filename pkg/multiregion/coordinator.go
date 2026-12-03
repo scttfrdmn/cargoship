@@ -30,7 +30,12 @@ type DefaultCoordinator struct {
 	// regions map of region name to region info
 	regions map[string]*Region
 
-	// mu protects concurrent access to regions map
+	// mu guards the regions map, initialized, and the mutable state of every
+	// Region in the map: Status, Metrics, Capacity.CurrentUtilization,
+	// LastChecked and UpdatedAt. The load balancer and region selector share
+	// this lock, because their config.Regions and this map point at the same
+	// Region values. Code that reads region state after releasing mu works on
+	// a copy (regionSnapshot), never on a live *Region (#708).
 	mu sync.RWMutex
 
 	// logger for coordinator operations
@@ -106,7 +111,7 @@ func (c *DefaultCoordinator) Initialize(ctx context.Context, config *MultiRegion
 
 // Upload performs a multi-region upload operation
 func (c *DefaultCoordinator) Upload(ctx context.Context, request *UploadRequest) (*UploadResult, error) {
-	if !c.initialized {
+	if !c.isInitialized() {
 		return nil, fmt.Errorf("coordinator not initialized")
 	}
 
@@ -156,12 +161,12 @@ func (c *DefaultCoordinator) Upload(ctx context.Context, request *UploadRequest)
 
 // GetRegionStatus returns the status of all configured regions
 func (c *DefaultCoordinator) GetRegionStatus(ctx context.Context) (map[string]RegionStatus, error) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
 	if !c.initialized {
 		return nil, fmt.Errorf("coordinator not initialized")
 	}
-
-	c.mu.RLock()
-	defer c.mu.RUnlock()
 
 	status := make(map[string]RegionStatus)
 	for name, region := range c.regions {
@@ -173,12 +178,12 @@ func (c *DefaultCoordinator) GetRegionStatus(ctx context.Context) (map[string]Re
 
 // GetRegionMetrics returns metrics for all configured regions
 func (c *DefaultCoordinator) GetRegionMetrics(ctx context.Context) (map[string]RegionMetrics, error) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
 	if !c.initialized {
 		return nil, fmt.Errorf("coordinator not initialized")
 	}
-
-	c.mu.RLock()
-	defer c.mu.RUnlock()
 
 	metrics := make(map[string]RegionMetrics)
 	for name, region := range c.regions {
@@ -229,6 +234,27 @@ func (c *DefaultCoordinator) Shutdown(ctx context.Context) error {
 	c.mu.Unlock()
 
 	return nil
+}
+
+// isInitialized reports whether Initialize has run and Shutdown has not.
+func (c *DefaultCoordinator) isInitialized() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.initialized
+}
+
+// regionSnapshot returns a copy of the named region taken under c.mu, for code
+// that reads region state after the lock is released.
+func (c *DefaultCoordinator) regionSnapshot(name string) (*Region, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	region, ok := c.regions[name]
+	if !ok {
+		return nil, false
+	}
+	snapshot := *region
+	return &snapshot, true
 }
 
 // validateConfig validates the multi-region configuration
@@ -313,11 +339,14 @@ func (c *DefaultCoordinator) validateRegion(region *Region) error {
 
 // initializeComponents initializes the coordinator components
 func (c *DefaultCoordinator) initializeComponents() error {
+	// The selector and the balancer read the same Region values this
+	// coordinator writes, so they take its lock rather than their own (#708).
+
 	// Initialize region selector
-	c.regionSelector = NewRegionSelector(c.config, c.logger)
+	c.regionSelector = newRegionSelector(c.config, c.logger, NewHTTPGeoLocator(), &c.mu)
 
 	// Initialize load balancer
-	c.loadBalancer = NewLoadBalancer(c.config, c.logger)
+	c.loadBalancer = newLoadBalancer(c.config, c.logger, &c.mu)
 
 	// Initialize failover manager
 	c.failoverManager = NewFailoverManager(c.config, c.logger)
@@ -382,7 +411,9 @@ func (c *DefaultCoordinator) executeUploadWithFailover(ctx context.Context, requ
 	return result, nil
 }
 
-// executeUploadInRegion executes upload in a specific region
+// executeUploadInRegion executes upload in a specific region. region is the
+// caller's copy (from the load balancer or getAlternativeRegions), not a live
+// entry of c.regions, so its Status is read without the lock.
 func (c *DefaultCoordinator) executeUploadInRegion(ctx context.Context, request *UploadRequest, region *Region) (*UploadResult, error) {
 	// Check region health and capacity
 	if region.Status == RegionStatusUnhealthy {
@@ -476,7 +507,9 @@ func (c *DefaultCoordinator) attemptFailover(ctx context.Context, request *Uploa
 	return nil, fmt.Errorf("all failover attempts failed")
 }
 
-// getAlternativeRegions returns healthy regions excluding the failed one
+// getAlternativeRegions returns copies of the healthy regions other than the
+// failed one. They are copies because attemptFailover reads them after c.mu
+// is released, while the health checker keeps writing the live regions (#708).
 func (c *DefaultCoordinator) getAlternativeRegions(excludeRegion string) []*Region {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -484,7 +517,8 @@ func (c *DefaultCoordinator) getAlternativeRegions(excludeRegion string) []*Regi
 	var alternatives []*Region
 	for _, region := range c.regions {
 		if region.Name != excludeRegion && region.Status == RegionStatusHealthy {
-			alternatives = append(alternatives, region)
+			snapshot := *region
+			alternatives = append(alternatives, &snapshot)
 		}
 	}
 
@@ -655,15 +689,23 @@ func (c *DefaultCoordinator) performHealthChecks() {
 	}
 }
 
-// performRegionHealthCheck performs a comprehensive health check for a single region
+// performRegionHealthCheck performs a comprehensive health check for a single
+// region. The checks read a copy taken under c.mu, because the metrics
+// collector writes the live region meanwhile; updateRegionHealthStatus then
+// writes the outcome back under the lock (#708).
 func (c *DefaultCoordinator) performRegionHealthCheck(region *Region) {
-	ctx, cancel := context.WithTimeout(c.ctx, region.HealthCheck.Timeout)
+	snapshot, ok := c.regionSnapshot(region.Name)
+	if !ok {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(c.ctx, snapshot.HealthCheck.Timeout)
 	defer cancel()
 
-	c.logger.Debug("Starting health check", "region", region.Name)
+	c.logger.Debug("Starting health check", "region", snapshot.Name)
 
 	// Perform multiple health check types
-	healthResults := c.executeHealthChecks(ctx, region)
+	healthResults := c.executeHealthChecks(ctx, snapshot)
 
 	// Determine overall health status
 	overallHealth := c.evaluateHealthResults(healthResults)
@@ -894,7 +936,9 @@ func (c *DefaultCoordinator) validateCriticalChecks(checks []HealthCheckResult) 
 	return true
 }
 
-// updateRegionHealthStatus updates the region's health status based on check results
+// updateRegionHealthStatus updates the region's health status based on check
+// results. It writes the live region named by region.Name under c.mu, so the
+// caller may pass a copy.
 func (c *DefaultCoordinator) updateRegionHealthStatus(region *Region, healthStatus *OverallHealthStatus, results *OverallHealthStatus) {
 	// Check if shutting down before acquiring lock to avoid deadlock
 	select {
@@ -904,7 +948,12 @@ func (c *DefaultCoordinator) updateRegionHealthStatus(region *Region, healthStat
 	}
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	live, ok := c.regions[region.Name]
+	if !ok {
+		c.mu.Unlock()
+		return
+	}
+	region = live
 
 	previousStatus := region.Status
 	region.LastChecked = time.Now()
@@ -933,44 +982,39 @@ func (c *DefaultCoordinator) updateRegionHealthStatus(region *Region, healthStat
 		}
 	}
 
-	// Check if we need to trigger failover (before releasing lock)
-	shouldTriggerFailover := region.Status == RegionStatusUnhealthy && previousStatus != RegionStatusUnhealthy
+	// Decide on failover while still holding the lock
+	newStatus := region.Status
+	shouldTriggerFailover := newStatus == RegionStatusUnhealthy && previousStatus != RegionStatusUnhealthy
 	failureReasons := healthStatus.FailureReasons
 
+	// Release the lock before triggering failover: selectFailoverTarget takes
+	// it again. (This used to unlock, then re-lock only if not shutting down,
+	// under a deferred Unlock; a shutdown in between unlocked an unlocked
+	// mutex, which is fatal.)
+	c.mu.Unlock()
+
 	// Log status changes
-	if previousStatus != region.Status {
+	if previousStatus != newStatus {
 		c.logger.Info("Region health status changed",
 			"region", region.Name,
 			"previous_status", previousStatus,
-			"new_status", region.Status,
+			"new_status", newStatus,
 			"success_rate", healthStatus.SuccessRate,
 			"avg_response_time", healthStatus.AvgResponseTime,
 			"failure_reasons", healthStatus.FailureReasons)
 	} else {
 		c.logger.Debug("Region health check completed",
 			"region", region.Name,
-			"status", region.Status,
+			"status", newStatus,
 			"success_rate", healthStatus.SuccessRate,
 			"avg_response_time", healthStatus.AvgResponseTime)
 	}
 
-	// Release lock before triggering failover to avoid deadlock
-	c.mu.Unlock()
-
-	// Trigger failover if region becomes unhealthy (after releasing lock)
+	// Trigger failover if region becomes unhealthy (after releasing lock).
+	// triggerRegionFailover reads only the region's Name, which never changes.
 	if shouldTriggerFailover {
 		c.triggerRegionFailover(region, failureReasons)
 	}
-
-	// Check if shutting down before re-acquiring lock
-	select {
-	case <-c.ctx.Done():
-		return // Don't re-acquire if shutting down
-	default:
-	}
-
-	// Re-acquire lock for defer unlock (this is safe as we're about to return)
-	c.mu.Lock()
 }
 
 // triggerRegionFailover initiates failover procedures when a region becomes unhealthy
@@ -1079,19 +1123,21 @@ func (c *DefaultCoordinator) metricsCollectionService() {
 
 // collectMetrics collects metrics from all regions
 func (c *DefaultCoordinator) collectMetrics() {
-	c.mu.RLock()
+	c.logger.Debug("Starting metrics collection")
+
+	// The collector rewrites each region's metrics and utilization in place,
+	// so it holds c.mu for writing across the sweep: the load balancer,
+	// failover detection and the upload path read those fields under the same
+	// lock. It used to write them with no lock at all (#708). The global
+	// roll-up then works on copies taken before the lock is released.
+	c.mu.Lock()
 	regions := make([]*Region, 0, len(c.regions))
 	for _, region := range c.regions {
-		regions = append(regions, region)
-	}
-	c.mu.RUnlock()
-
-	c.logger.Debug("Starting metrics collection", "regions", len(regions))
-
-	// Collect metrics from each region
-	for _, region := range regions {
 		c.collectRegionMetrics(region)
+		snapshot := *region
+		regions = append(regions, &snapshot)
 	}
+	c.mu.Unlock()
 
 	// Calculate and update global metrics
 	c.calculateGlobalMetrics(regions)
@@ -1099,7 +1145,8 @@ func (c *DefaultCoordinator) collectMetrics() {
 	c.logger.Debug("Metrics collection completed", "regions", len(regions))
 }
 
-// collectRegionMetrics collects comprehensive metrics for a single region
+// collectRegionMetrics collects comprehensive metrics for a single region.
+// The caller must hold c.mu for writing.
 func (c *DefaultCoordinator) collectRegionMetrics(region *Region) {
 	startTime := time.Now()
 

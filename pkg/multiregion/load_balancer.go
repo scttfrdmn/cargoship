@@ -25,6 +25,12 @@ type DefaultLoadBalancer struct {
 	// regionSelector handles region selection logic (unused but kept for future use)
 	_ RegionSelector
 
+	// regionMu guards the mutable state of config.Regions (Status, Metrics,
+	// Capacity.CurrentUtilization, LastChecked, UpdatedAt). A balancer owned by
+	// a DefaultCoordinator shares the coordinator's lock, because both alias the
+	// same Region values; a standalone balancer owns its own (#708).
+	regionMu *sync.RWMutex
+
 	// sessionAffinityMap tracks session affinity for sticky sessions
 	sessionAffinityMap map[string]SessionAffinity
 
@@ -125,11 +131,22 @@ type PerformanceHistory struct {
 	SampleWindow time.Duration
 }
 
-// NewLoadBalancer creates a new load balancer
+// NewLoadBalancer creates a new load balancer. The regions it returns from
+// Route and GetAvailableRegions are copies taken under its region-state lock,
+// so a caller may read them freely; state changes go through
+// UpdateRegionStatus.
 func NewLoadBalancer(config *MultiRegionConfig, logger *log.Logger) LoadBalancer {
+	return newLoadBalancer(config, logger, new(sync.RWMutex))
+}
+
+// newLoadBalancer creates a load balancer whose region-state lock is regionMu.
+// The coordinator passes its own lock here, since the balancer's config.Regions
+// and the coordinator's regions map point at the same Region values.
+func newLoadBalancer(config *MultiRegionConfig, logger *log.Logger, regionMu *sync.RWMutex) *DefaultLoadBalancer {
 	lb := &DefaultLoadBalancer{
 		config:             config,
 		logger:             logger,
+		regionMu:           regionMu,
 		sessionAffinityMap: make(map[string]SessionAffinity),
 		random:             rand.New(rand.NewSource(time.Now().UnixNano())),
 		latencyTracker:     make(map[string]*LatencyTracker),
@@ -225,9 +242,15 @@ func (lb *DefaultLoadBalancer) Route(ctx context.Context, request *UploadRequest
 	return region, nil
 }
 
-// GetAvailableRegions returns list of healthy regions
+// GetAvailableRegions returns the healthy or degraded regions with spare
+// capacity. Each is a copy taken under the region-state lock, never the live
+// Region: the health checker and metrics collector keep writing those, and
+// callers read the result after the lock is released (#708).
 func (lb *DefaultLoadBalancer) GetAvailableRegions(ctx context.Context) ([]*Region, error) {
 	var availableRegions []*Region
+
+	lb.regionMu.RLock()
+	defer lb.regionMu.RUnlock()
 
 	for i := range lb.config.Regions {
 		region := &lb.config.Regions[i]
@@ -236,7 +259,8 @@ func (lb *DefaultLoadBalancer) GetAvailableRegions(ctx context.Context) ([]*Regi
 		if region.Status == RegionStatusHealthy || region.Status == RegionStatusDegraded {
 			// Additional capacity check
 			if region.Capacity.CurrentUtilization < 95.0 {
-				availableRegions = append(availableRegions, region)
+				snapshot := *region
+				availableRegions = append(availableRegions, &snapshot)
 			}
 		}
 	}
@@ -251,20 +275,27 @@ func (lb *DefaultLoadBalancer) UpdateRegionStatus(ctx context.Context, regionNam
 	}
 
 	// Find and update the region
+	lb.regionMu.Lock()
+	found := false
 	for i := range lb.config.Regions {
 		if lb.config.Regions[i].Name == regionName {
 			lb.config.Regions[i].Status = status
 			lb.config.Regions[i].UpdatedAt = time.Now()
-
-			lb.logger.Info("Updated region status",
-				"region", regionName,
-				"status", status)
-
-			return nil
+			found = true
+			break
 		}
 	}
+	lb.regionMu.Unlock()
 
-	return fmt.Errorf("region '%s' not found", regionName)
+	if !found {
+		return fmt.Errorf("region '%s' not found", regionName)
+	}
+
+	lb.logger.Info("Updated region status",
+		"region", regionName,
+		"status", status)
+
+	return nil
 }
 
 // routeByStrategy routes request based on configured load balancing strategy
@@ -565,8 +596,11 @@ func (lb *DefaultLoadBalancer) routeAdaptive(ctx context.Context, request *Uploa
 		return nil
 	}
 
-	lb.performanceMutex.RLock()
-	defer lb.performanceMutex.RUnlock()
+	// updatePerformanceScores writes every region's score and the history map,
+	// so this needs the write lock: under RLock two concurrent Routes wrote the
+	// same map entries (#708).
+	lb.performanceMutex.Lock()
+	defer lb.performanceMutex.Unlock()
 
 	// Update performance scores before routing
 	lb.updatePerformanceScores(regions)
