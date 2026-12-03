@@ -4,7 +4,9 @@ package config
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -236,28 +238,23 @@ const (
 	StorageClassDeepArchive        StorageClass = "DEEP_ARCHIVE"
 )
 
-// PricingConfig holds pricing and discount configuration
+// PricingConfig holds how CargoShip prices. Discounts and PriceOverrides are
+// the user's contract pricing, cost_control.pricing in the config file
+// (#1391): they apply on top of AWS's list prices, which come from the Price
+// List API when it answers, so a discount never goes stale with them.
 type PricingConfig struct {
 	// Use AWS Pricing API for current rates
 	UseAWSPricingAPI bool `yaml:"use_aws_pricing_api" json:"use_aws_pricing_api"`
 
-	// Custom pricing overrides (overrides AWS API if set)
-	CustomPricing map[string]ServicePricing `yaml:"custom_pricing" json:"custom_pricing"`
+	// Discounts are percentage discounts off list prices: an EDP across the
+	// account, or a PPA on some storage classes or parts of the bill. They
+	// apply one after another, in the order listed.
+	Discounts []Discount `yaml:"discounts,omitempty" json:"discounts,omitempty"`
 
-	// Global discount percentage (0.0-1.0)
-	GlobalDiscount float64 `yaml:"global_discount" json:"global_discount"`
-
-	// Service-specific discounts
-	ServiceDiscounts map[string]float64 `yaml:"service_discounts" json:"service_discounts"`
-
-	// Reserved Instance discounts
-	ReservedInstanceDiscounts map[string]ReservedInstanceDiscount `yaml:"reserved_instance_discounts" json:"reserved_instance_discounts"`
-
-	// Savings Plans discounts
-	SavingsPlansDiscounts map[string]SavingsPlansDiscount `yaml:"savings_plans_discounts" json:"savings_plans_discounts"`
-
-	// Enterprise discount (for large volume customers)
-	EnterpriseDiscount EnterpriseDiscountConfig `yaml:"enterprise_discount" json:"enterprise_discount"`
+	// PriceOverrides are fixed negotiated rates, per storage class, that
+	// replace the list price of that class's part of the bill. An override is
+	// taken as already net: no discount applies on top of it.
+	PriceOverrides map[StorageClass]PriceOverride `yaml:"price_overrides,omitempty" json:"price_overrides,omitempty"`
 
 	// Currency for cost calculations (default: USD)
 	Currency string `yaml:"currency" json:"currency"`
@@ -266,112 +263,177 @@ type PricingConfig struct {
 	PricingCacheDuration string `yaml:"pricing_cache_duration" json:"pricing_cache_duration"`
 }
 
-// ServicePricing holds pricing for a specific AWS service
-type ServicePricing struct {
-	// S3 Storage pricing per GB per month
-	S3Storage map[StorageClass]float64 `yaml:"s3_storage" json:"s3_storage"`
+// The parts of the bill a discount can name (Discount.Components): the
+// components pricingfallback names prices by.
+const (
+	PriceComponentStorage    = "storage"
+	PriceComponentRequests   = "requests"
+	PriceComponentRetrieval  = "retrieval"
+	PriceComponentEgress     = "egress"
+	PriceComponentMonitoring = "monitoring"
+)
 
-	// S3 Request pricing
-	S3Requests S3RequestPricing `yaml:"s3_requests" json:"s3_requests"`
-
-	// Data transfer pricing
-	DataTransfer DataTransferPricing `yaml:"data_transfer" json:"data_transfer"`
-
-	// Glacier retrieval pricing
-	GlacierRetrieval GlacierRetrievalPricing `yaml:"glacier_retrieval" json:"glacier_retrieval"`
+// PriceComponents returns every component a discount can name, in a fixed
+// order.
+func PriceComponents() []string {
+	return []string{PriceComponentStorage, PriceComponentRequests, PriceComponentRetrieval, PriceComponentEgress, PriceComponentMonitoring}
 }
 
-// S3RequestPricing holds S3 request pricing
-type S3RequestPricing struct {
-	// PUT, COPY, POST, LIST requests per 1000
-	PutRequests float64 `yaml:"put_requests" json:"put_requests"`
+// Discount is one percentage discount off list prices (#1391).
+type Discount struct {
+	// Name identifies the discount in estimates and in each recorded cost
+	// record: "EDP", "PPA glacier".
+	Name string `yaml:"name" json:"name"`
 
-	// GET, SELECT requests per 1000
-	GetRequests float64 `yaml:"get_requests" json:"get_requests"`
+	// Percent is the discount, in [0, 100): 10 takes 10% off.
+	Percent float64 `yaml:"percent" json:"percent"`
 
-	// DELETE requests (usually free)
-	DeleteRequests float64 `yaml:"delete_requests" json:"delete_requests"`
+	// StorageClasses limits the discount to the prices of these classes; empty
+	// means every class. Internet egress has no storage class, so a discount
+	// that names classes never applies to it.
+	StorageClasses []StorageClass `yaml:"storage_classes,omitempty" json:"storage_classes,omitempty"`
+
+	// Components limits the discount to these parts of the bill
+	// (PriceComponents); empty means all of them.
+	Components []string `yaml:"components,omitempty" json:"components,omitempty"`
 }
 
-// DataTransferPricing holds data transfer pricing
-type DataTransferPricing struct {
-	// Data transfer out to internet (per GB)
-	OutToInternet map[string]float64 `yaml:"out_to_internet" json:"out_to_internet"`
-
-	// Data transfer between regions (per GB)
-	BetweenRegions map[string]float64 `yaml:"between_regions" json:"between_regions"`
-
-	// CloudFront distribution (per GB)
-	CloudFront float64 `yaml:"cloudfront" json:"cloudfront"`
+// AppliesTo reports whether d discounts class's component price. class is ""
+// for internet egress, which has none.
+func (d Discount) AppliesTo(class StorageClass, component string) bool {
+	if len(d.Components) > 0 && !slices.Contains(d.Components, component) {
+		return false
+	}
+	if len(d.StorageClasses) == 0 {
+		return true
+	}
+	return class != "" && slices.Contains(d.StorageClasses, class)
 }
 
-// GlacierRetrievalPricing holds Glacier retrieval pricing
-type GlacierRetrievalPricing struct {
-	// Expedited retrieval (per GB)
-	Expedited float64 `yaml:"expedited" json:"expedited"`
-
-	// Standard retrieval (per GB)
-	Standard float64 `yaml:"standard" json:"standard"`
-
-	// Bulk retrieval (per GB)
-	Bulk float64 `yaml:"bulk" json:"bulk"`
+// PriceOverride is a storage class's fixed negotiated rates (#1391). A nil
+// rate isn't overridden: it is the list price, after any discounts.
+type PriceOverride struct {
+	// StoragePerGBMonth is USD per GB-month of storage.
+	StoragePerGBMonth *float64 `yaml:"storage_per_gb_month,omitempty" json:"storage_per_gb_month,omitempty"`
+	// PutPer1000 is USD per 1,000 PUT, COPY, POST and LIST requests.
+	PutPer1000 *float64 `yaml:"put_per_1000,omitempty" json:"put_per_1000,omitempty"`
+	// GetPer1000 is USD per 1,000 GET and SELECT requests.
+	GetPer1000 *float64 `yaml:"get_per_1000,omitempty" json:"get_per_1000,omitempty"`
+	// RetrievalPerGB is USD per GB restored from an archive class, every tier.
+	RetrievalPerGB *float64 `yaml:"retrieval_per_gb,omitempty" json:"retrieval_per_gb,omitempty"`
+	// MonitoringPer1000Objects is USD per 1,000 monitored objects a month
+	// (INTELLIGENT_TIERING).
+	MonitoringPer1000Objects *float64 `yaml:"monitoring_per_1000_objects,omitempty" json:"monitoring_per_1000_objects,omitempty"`
 }
 
-// ReservedInstanceDiscount holds Reserved Instance discount configuration
-type ReservedInstanceDiscount struct {
-	// Discount percentage (0.0-1.0)
-	Discount float64 `yaml:"discount" json:"discount"`
+// The keys of a price override, as the config file spells them.
+const (
+	OverrideStoragePerGBMonth        = "storage_per_gb_month"
+	OverridePutPer1000               = "put_per_1000"
+	OverrideGetPer1000               = "get_per_1000"
+	OverrideRetrievalPerGB           = "retrieval_per_gb"
+	OverrideMonitoringPer1000Objects = "monitoring_per_1000_objects"
+)
 
-	// Term length (1 year, 3 years)
-	Term string `yaml:"term" json:"term"`
-
-	// Payment option (No Upfront, Partial Upfront, All Upfront)
-	PaymentOption string `yaml:"payment_option" json:"payment_option"`
-
-	// Instance types covered
-	InstanceTypes []string `yaml:"instance_types" json:"instance_types"`
+// PriceOverrideKeys returns the keys of a price override, in a fixed order.
+func PriceOverrideKeys() []string {
+	return []string{OverrideStoragePerGBMonth, OverridePutPer1000, OverrideGetPer1000, OverrideRetrievalPerGB, OverrideMonitoringPer1000Objects}
 }
 
-// SavingsPlansDiscount holds Savings Plans discount configuration
-type SavingsPlansDiscount struct {
-	// Discount percentage (0.0-1.0)
-	Discount float64 `yaml:"discount" json:"discount"`
-
-	// Commitment amount (USD per hour)
-	Commitment float64 `yaml:"commitment" json:"commitment"`
-
-	// Term length (1 year, 3 years)
-	Term string `yaml:"term" json:"term"`
-
-	// Plan type (Compute, EC2 Instance, SageMaker)
-	PlanType string `yaml:"plan_type" json:"plan_type"`
+// field returns the rate key names, or nil for an unknown key.
+func (o *PriceOverride) field(key string) **float64 {
+	switch key {
+	case OverrideStoragePerGBMonth:
+		return &o.StoragePerGBMonth
+	case OverridePutPer1000:
+		return &o.PutPer1000
+	case OverrideGetPer1000:
+		return &o.GetPer1000
+	case OverrideRetrievalPerGB:
+		return &o.RetrievalPerGB
+	case OverrideMonitoringPer1000Objects:
+		return &o.MonitoringPer1000Objects
+	}
+	return nil
 }
 
-// EnterpriseDiscountConfig holds enterprise discount configuration
-type EnterpriseDiscountConfig struct {
-	// Enable enterprise discounts
-	Enabled bool `yaml:"enabled" json:"enabled"`
-
-	// Volume discount tiers
-	VolumeTiers []VolumeDiscountTier `yaml:"volume_tiers" json:"volume_tiers"`
-
-	// Annual commitment discounts
-	AnnualCommitmentDiscount float64 `yaml:"annual_commitment_discount" json:"annual_commitment_discount"`
-
-	// Custom negotiated rates
-	CustomRates map[string]float64 `yaml:"custom_rates" json:"custom_rates"`
+// Rate returns the override for key (one of PriceOverrideKeys) and whether it
+// is set.
+func (o PriceOverride) Rate(key string) (float64, bool) {
+	f := o.field(key)
+	if f == nil || *f == nil {
+		return 0, false
+	}
+	return **f, true
 }
 
-// VolumeDiscountTier represents volume-based discount tiers
-type VolumeDiscountTier struct {
-	// Minimum monthly spend to qualify
-	MinimumSpend float64 `yaml:"minimum_spend" json:"minimum_spend"`
+// SetRate sets the override for key (one of PriceOverrideKeys); it reports
+// false for any other key.
+func (o *PriceOverride) SetRate(key string, rate float64) bool {
+	f := o.field(key)
+	if f == nil {
+		return false
+	}
+	*f = &rate
+	return true
+}
 
-	// Discount percentage for this tier
-	Discount float64 `yaml:"discount" json:"discount"`
+// HasContract reports whether p holds any contract pricing: a discount or a
+// price override.
+func (p PricingConfig) HasContract() bool {
+	return len(p.Discounts) > 0 || len(p.PriceOverrides) > 0
+}
 
-	// Services this tier applies to
-	Services []string `yaml:"services" json:"services"`
+// pricingKey is the config-file path of cost_control.pricing, for error
+// messages.
+const pricingKey = "cost_control.pricing"
+
+// Validate checks the contract pricing (#1391). Each discount needs a name no
+// other discount has and a percent in [0, 100); its storage classes and
+// components must be known, and a discount that names storage classes can't
+// name egress, which has none. Each price override must be for a known class,
+// with no negative rate. An error names the key, as cost_control.pricing.….
+func (p PricingConfig) Validate() error {
+	names := map[string]bool{}
+	for i, d := range p.Discounts {
+		at := fmt.Sprintf("%s.discounts[%d]", pricingKey, i)
+		if strings.TrimSpace(d.Name) == "" {
+			return fmt.Errorf("%s needs a name", at)
+		}
+		if names[d.Name] {
+			return fmt.Errorf("%s: two discounts are named %q; each needs its own name, which estimates and cost records show", at, d.Name)
+		}
+		names[d.Name] = true
+		if !(d.Percent >= 0 && d.Percent < 100) { // also refuses NaN
+			return fmt.Errorf("%s (%s): percent must be at least 0 and below 100, not %v", at, d.Name, d.Percent)
+		}
+		for _, c := range d.StorageClasses {
+			if !IsValidStorageClass(c) {
+				return fmt.Errorf("%s (%s): unknown storage class %q", at, d.Name, c)
+			}
+		}
+		for _, c := range d.Components {
+			if !slices.Contains(PriceComponents(), c) {
+				return fmt.Errorf("%s (%s): unknown component %q (one of: %s)", at, d.Name, c, strings.Join(PriceComponents(), ", "))
+			}
+			if c == PriceComponentEgress && len(d.StorageClasses) > 0 {
+				return fmt.Errorf("%s (%s): egress has no storage class, so a discount with storage_classes never applies to it; "+
+					"give egress a discount of its own, without storage_classes", at, d.Name)
+			}
+		}
+	}
+	for class, o := range p.PriceOverrides {
+		at := fmt.Sprintf("%s.price_overrides.%s", pricingKey, class)
+		if !IsValidStorageClass(class) {
+			return fmt.Errorf("%s: unknown storage class %q", at, class)
+		}
+		for _, k := range PriceOverrideKeys() {
+			if r, ok := o.Rate(k); ok && !(r >= 0 && !math.IsInf(r, 1)) {
+				return fmt.Errorf("%s.%s must be a price of 0 or more, not %v", at, k, r)
+			}
+		}
+	}
+	return nil
 }
 
 // CostReportingConfig holds cost reporting settings
@@ -413,13 +475,9 @@ func DefaultAWSConfig() *AWSConfig {
 			AutoOptimize:        true,
 			RequireApprovalOver: 500.0,
 			Pricing: PricingConfig{
-				UseAWSPricingAPI:          true,
-				Currency:                  "USD",
-				PricingCacheDuration:      "24h",
-				CustomPricing:             make(map[string]ServicePricing),
-				ServiceDiscounts:          make(map[string]float64),
-				ReservedInstanceDiscounts: make(map[string]ReservedInstanceDiscount),
-				SavingsPlansDiscounts:     make(map[string]SavingsPlansDiscount),
+				UseAWSPricingAPI:     true,
+				Currency:             "USD",
+				PricingCacheDuration: "24h",
 			},
 			Reporting: CostReportingConfig{
 				Enabled:           false,

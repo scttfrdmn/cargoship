@@ -53,13 +53,23 @@ func warnUnreadConfigKeys(w io.Writer, s *config.FileSettings) {
 	if len(s.CostControl) > 0 {
 		_, _ = fmt.Fprintf(w, "Warning: %s: %s\n", s.Path, costControlNote)
 	}
+	if legacy := config.LegacyPricingKeys(s.CostControl); len(legacy) > 0 {
+		_, _ = fmt.Fprintf(w, "Warning: %s sets %s: %s\n", s.Path, summarizeKeys(legacy), legacyPricingNote)
+	}
 }
 
 // costControlNote says where budgets are set, for a file with cost_control keys
-// other than budget_store_location, the one that is read (#1330).
-const costControlNote = "cost_control in the config file is not read, except budget_store_location and require_live_pricing; budgets live in the budget store. " +
+// other than the ones that are read (#1330, #1391).
+const costControlNote = "cost_control in the config file is not read, except budget_store_location, require_live_pricing " +
+	"and the contract pricing (pricing.discounts and pricing.price_overrides); budgets live in the budget store. " +
 	"Set one with 'cargoship budget set <project> --cost USD --volume GB' (or 'budget set --global'). " +
 	"cost_control.budget_store_location or CARGOSHIP_BUDGET_STORE names the store every budget-checked command enforces from."
+
+// legacyPricingNote is for a file that sets the old discount keys, which no
+// release read from the config file (#1391).
+const legacyPricingNote = "CargoShip never read these. Contract pricing is cost_control.pricing.discounts " +
+	"(a list of {name, percent, storage_classes, components}) and cost_control.pricing.price_overrides " +
+	"(fixed rates per storage class); 'cargoship config --generate' shows both."
 
 // summarizeKeys joins keys for a one-line message, naming at most
 // maxKeysListed of them.
@@ -91,6 +101,9 @@ func printConfigKeyReport(w io.Writer, s *config.FileSettings) {
 			_, _ = fmt.Fprintf(w, "  - %s\n", k)
 		}
 		_, _ = fmt.Fprintf(w, "  %s\n", costControlNote)
+		if legacy := config.LegacyPricingKeys(s.CostControl); len(legacy) > 0 {
+			_, _ = fmt.Fprintf(w, "  %s: %s\n", strings.Join(legacy, ", "), legacyPricingNote)
+		}
 	}
 	_, _ = fmt.Fprintln(w)
 }

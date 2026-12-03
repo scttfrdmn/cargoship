@@ -9,6 +9,8 @@ import (
 
 	"github.com/spf13/viper"
 	"gopkg.in/yaml.v3"
+
+	awsconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 )
 
 // readKeys are the config-file keys CargoShip reads (#989). A section name
@@ -24,6 +26,8 @@ var readKeys = []string{
 	"magika",                        // file-type detection (magika_config.go)
 	budgetStoreKey,                  // the budget store, after CARGOSHIP_BUDGET_STORE (cmd/budget_store.go)
 	requireLivePricingKey,           // the budget gate refuses table prices (cmd/budget_store.go)
+	discountsKey,                    // contract pricing: every cost manager (cmd/cost_control.go)
+	priceOverridesKey,               // contract pricing: every cost manager (cmd/cost_control.go)
 }
 
 // budgetStoreKey names the budget store the budget-checked commands enforce
@@ -60,6 +64,10 @@ type FileSettings struct {
 	// (#1391).
 	RequireLivePricing bool
 
+	// Pricing is cost_control.pricing's contract pricing (#1391): its
+	// Discounts and PriceOverrides, validated. Every other field is unset.
+	Pricing awsconfig.PricingConfig
+
 	// RequireEncryption is security.require_encryption.
 	RequireEncryption bool
 	// SSEDisabled is true when the file sets storage.sse_encryption: false.
@@ -69,8 +77,9 @@ type FileSettings struct {
 	// dotted paths, sorted. cost_control keys are in CostControl instead.
 	Unread []string
 	// CostControl lists the cost_control keys the file sets that aren't read:
-	// all but budget_store_location and require_live_pricing. Budgets are kept
-	// in the budget store (`cargoship budget set`), not read from here.
+	// all but budget_store_location, require_live_pricing and the contract
+	// pricing. Budgets are kept in the budget store (`cargoship budget set`),
+	// not read from here.
 	CostControl []string
 }
 
@@ -166,6 +175,13 @@ func ReadFileSettings(path string) (*FileSettings, error) {
 		}
 		s.RequireLivePricing = live
 	}
+	// Contract pricing (#1391): a value it can't use is refused like a file
+	// that can't be parsed, since ignoring it would misstate every cost.
+	pricing, err := readPricing(doc.Content[0])
+	if err != nil {
+		return s, fmt.Errorf("%s: %w", path, err)
+	}
+	s.Pricing = pricing.cfg
 	s.RequireEncryption, _ = boolean("security.require_encryption")
 	if sse, set := boolean("storage.sse_encryption"); set && !sse {
 		s.SSEDisabled = true
@@ -173,6 +189,10 @@ func ReadFileSettings(path string) (*FileSettings, error) {
 
 	for key := range leaves {
 		switch {
+		case key == pricingSection || strings.HasPrefix(key, pricingSection+"."):
+			if !pricing.read[key] {
+				s.CostControl = append(s.CostControl, key)
+			}
 		case isReadKey(key):
 		case key == costControlSection || strings.HasPrefix(key, costControlSection+"."):
 			s.CostControl = append(s.CostControl, key)
@@ -180,6 +200,7 @@ func ReadFileSettings(path string) (*FileSettings, error) {
 			s.Unread = append(s.Unread, key)
 		}
 	}
+	s.CostControl = append(s.CostControl, pricing.unread...)
 	sort.Strings(s.Unread)
 	sort.Strings(s.CostControl)
 	return s, nil

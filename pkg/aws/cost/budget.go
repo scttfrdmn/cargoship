@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
+	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 )
 
 // periodCumulative is the PeriodType of a project budget status. A project
@@ -34,12 +35,15 @@ type BudgetStatus struct {
 	PeriodStart string `json:"period_start"`         // ISO 8601 date; a project's first record ("" before any)
 	PeriodEnd   string `json:"period_end"`           // ISO 8601 date; "" for a cumulative budget
 
-	// Budget limits and usage
-	MaxBudget       float64 `json:"max_budget"`
-	CurrentSpend    float64 `json:"current_spend"`
-	BudgetRemaining float64 `json:"budget_remaining"`
-	BudgetUsed      float64 `json:"budget_used"`     // Percentage (0.0-1.0)
-	AlertThreshold  float64 `json:"alert_threshold"` // Percentage (0.0-1.0)
+	// Budget limits and usage. CurrentSpend is net of the contract pricing
+	// (#1391), what the budget is enforced on; CurrentSpendListNet is it at
+	// list prices and net, and the savings.
+	MaxBudget           float64          `json:"max_budget"`
+	CurrentSpend        float64          `json:"current_spend"`
+	CurrentSpendListNet pricelist.Amount `json:"current_spend_list_net"`
+	BudgetRemaining     float64          `json:"budget_remaining"`
+	BudgetUsed          float64          `json:"budget_used"`     // Percentage (0.0-1.0)
+	AlertThreshold      float64          `json:"alert_threshold"` // Percentage (0.0-1.0)
 
 	// Time tracking, in calendar days
 	DaysElapsed   int `json:"days_elapsed"`
@@ -419,12 +423,13 @@ func (m *Manager) projectBudgetStatusAt(projectID string, now time.Time) (*Budge
 		PeriodType:  periodCumulative,
 		PeriodStart: historyStart,
 
-		MaxBudget:       projectBudget.MaxBudget,
-		CurrentSpend:    currentSpend,
-		BudgetRemaining: remaining,
-		BudgetUsed:      budgetUsed,
-		AlertThreshold:  alertThreshold,
-		Currency:        m.config.Pricing.Currency,
+		MaxBudget:           projectBudget.MaxBudget,
+		CurrentSpend:        currentSpend,
+		CurrentSpendListNet: m.reporter.GetProjectAmount(projectID),
+		BudgetRemaining:     remaining,
+		BudgetUsed:          budgetUsed,
+		AlertThreshold:      alertThreshold,
+		Currency:            m.config.Pricing.Currency,
 
 		DaysElapsed: historyDays,
 		TotalDays:   historyDays,
@@ -496,6 +501,9 @@ func (m *Manager) GetGlobalBudgetStatus() *BudgetStatus {
 	}
 	if v, ok := legacyStatus["current_spend"].(float64); ok {
 		status.CurrentSpend = v
+	}
+	if v, ok := legacyStatus["current_spend_list_net"].(pricelist.Amount); ok {
+		status.CurrentSpendListNet = v
 	}
 	if v, ok := legacyStatus["budget_remaining"].(float64); ok {
 		status.BudgetRemaining = v
@@ -741,9 +749,10 @@ func (m *Manager) UpdateGlobalBudget(u BudgetLimitsUpdate) (config.GlobalBudget,
 // zero maxima when no global budget is set.
 func (m *Manager) GetGlobalTeamBudgetStatus() *BudgetStatus {
 	status := &BudgetStatus{
-		BudgetType:   "global",
-		Currency:     m.config.Pricing.Currency,
-		CurrentSpend: m.totalSpend(),
+		BudgetType:          "global",
+		Currency:            m.config.Pricing.Currency,
+		CurrentSpend:        m.totalSpend(),
+		CurrentSpendListNet: m.reporter.TotalAmount(),
 	}
 	gb := m.config.GlobalBudget
 	if gb == nil {

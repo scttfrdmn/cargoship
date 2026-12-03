@@ -2,9 +2,11 @@ package cost
 
 import (
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
+	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 )
 
 // ErrBudgetStoreConflict reports that the budget store changed between the Load
@@ -68,10 +70,15 @@ type LedgerState struct {
 // discount, volume, and the timestamps of the oldest and newest of them. First
 // keeps a project's period_start, and so its burn rate, at its first record
 // after that record is trimmed.
+//
+// Cost is the records' net cost and DiscountApplied their savings, so both
+// their list and net totals carry forward (#1391): Amount. Discounts names
+// the discounts and price overrides they were priced with.
 type CarriedTotals struct {
 	Records         int       `json:"records"`
 	Cost            float64   `json:"cost"`
 	DiscountApplied float64   `json:"discount_applied,omitempty"`
+	Discounts       []string  `json:"discounts,omitempty"`
 	SizeBytes       int64     `json:"size_bytes,omitempty"`
 	SizeGB          float64   `json:"size_gb"`
 	First           time.Time `json:"first"`
@@ -89,8 +96,15 @@ func (c *CarriedTotals) add(r CostRecord) {
 	c.Records++
 	c.Cost += r.Cost
 	c.DiscountApplied += r.DiscountApplied
+	c.Discounts = pricelist.MergeNames(c.Discounts, r.Discounts...)
 	c.SizeBytes += r.SizeBytes
 	c.SizeGB += r.SizeGB
+}
+
+// Amount is the carried records' cost at list prices and net (#1391), as
+// CostRecord.Amount is a record's.
+func (c CarriedTotals) Amount() pricelist.Amount {
+	return pricelist.NewAmount(c.Cost+c.DiscountApplied, c.Cost)
 }
 
 // overlaps reports whether c may hold records from the window [start, end); a
@@ -112,6 +126,7 @@ func cloneCarried(m map[string]CarriedTotals) map[string]CarriedTotals {
 	}
 	out := make(map[string]CarriedTotals, len(m))
 	for id, c := range m {
+		c.Discounts = slices.Clone(c.Discounts)
 		out[id] = c
 	}
 	return out

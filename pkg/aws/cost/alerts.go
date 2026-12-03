@@ -18,6 +18,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatch/types"
+
+	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 )
 
 // Alert secret environment variables (#630). Alert secrets are never persisted
@@ -71,13 +73,16 @@ type BudgetAlert struct {
 	Description string `json:"description"`          // Human-readable description
 	IsGlobal    bool   `json:"is_global"`            // True if global budget alert
 
-	// Cost metrics (if cost alert)
-	MaxBudget         float64 `json:"max_budget,omitempty"`
-	CurrentSpend      float64 `json:"current_spend,omitempty"`
-	BudgetRemaining   float64 `json:"budget_remaining,omitempty"`
-	BudgetUsedPercent float64 `json:"budget_used_percent,omitempty"`
-	ThresholdPercent  float64 `json:"threshold_percent,omitempty"`
-	ProjectedSpend    float64 `json:"projected_spend,omitempty"` // budget_projection: the projected spend
+	// Cost metrics (if cost alert). CurrentSpend is net of the contract
+	// pricing (#1391), what the budget is enforced on; CurrentSpendListNet is
+	// it at list prices and net, and the savings.
+	MaxBudget           float64           `json:"max_budget,omitempty"`
+	CurrentSpend        float64           `json:"current_spend,omitempty"`
+	CurrentSpendListNet *pricelist.Amount `json:"current_spend_list_net,omitempty"`
+	BudgetRemaining     float64           `json:"budget_remaining,omitempty"`
+	BudgetUsedPercent   float64           `json:"budget_used_percent,omitempty"`
+	ThresholdPercent    float64           `json:"threshold_percent,omitempty"`
+	ProjectedSpend      float64           `json:"projected_spend,omitempty"` // budget_projection: the projected spend
 
 	// Volume metrics (if volume alert)
 	MaxVolumeGB            float64 `json:"max_volume_gb,omitempty"`
@@ -637,7 +642,7 @@ func (n *BudgetAlertNotifier) formatEmailBody(alert *BudgetAlert) string {
 	if alert.MaxBudget > 0 {
 		buf.WriteString("Budget Details:\n")
 		fmt.Fprintf(&buf, "  Maximum Budget: $%.2f\n", alert.MaxBudget)
-		fmt.Fprintf(&buf, "  Current Spend: $%.2f\n", alert.CurrentSpend)
+		fmt.Fprintf(&buf, "  Current Spend: $%.2f%s\n", alert.CurrentSpend, listNetNote(alert.CurrentSpendListNet))
 		fmt.Fprintf(&buf, "  Remaining: $%.2f\n", alert.BudgetRemaining)
 		fmt.Fprintf(&buf, "  Used: %.1f%%\n\n", alert.BudgetUsedPercent)
 	}
@@ -753,7 +758,7 @@ func (n *BudgetAlertNotifier) buildSlackPayload(alert *BudgetAlert) map[string]i
 		fields = append(fields,
 			map[string]interface{}{
 				"title": "Current Spend",
-				"value": fmt.Sprintf("$%.2f", alert.CurrentSpend),
+				"value": fmt.Sprintf("$%.2f%s", alert.CurrentSpend, listNetNote(alert.CurrentSpendListNet)),
 				"short": true,
 			},
 			map[string]interface{}{
@@ -869,9 +874,29 @@ func projectionWhen(status *BudgetStatus) string {
 	return "at the end of the period"
 }
 
+// listNetNote is the list and savings note an alert puts after a net spend
+// (#1391): "" when nothing was saved.
+func listNetNote(a *pricelist.Amount) string {
+	if a == nil || a.Savings == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" net (list $%.2f, savings $%.2f)", a.ListCost, a.Savings)
+}
+
 // budgetAlertFor returns the alert status calls for, or nil. An empty
-// projectID is the global budget.
+// projectID is the global budget. A cost alert carries the spend at list
+// prices and net (#1391).
 func budgetAlertFor(projectID string, status *BudgetStatus) *BudgetAlert {
+	alert := budgetAlertForStatus(projectID, status)
+	if alert != nil && alert.MaxBudget > 0 {
+		spend := status.CurrentSpendListNet
+		alert.CurrentSpendListNet = &spend
+	}
+	return alert
+}
+
+// budgetAlertForStatus is budgetAlertFor without the list and net spend.
+func budgetAlertForStatus(projectID string, status *BudgetStatus) *BudgetAlert {
 	subject := fmt.Sprintf("Project %s", projectID)
 	if projectID == "" {
 		subject = "Spending across all projects"

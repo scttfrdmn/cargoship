@@ -2,8 +2,10 @@
 
 Once data is uploaded, CargoShip keeps a record of what it estimates each upload
 cost and helps you understand where the money goes. Each record is CargoShip's
-estimate at list prices, made when an upload or sync completes, not a figure from
-your AWS bill. Everything is organized around **projects**: an upload's cost is
+estimate, made when an upload or sync completes, not a figure from your AWS bill.
+It holds the cost at list prices and net of your
+[contract pricing](/guides/cost/estimate#contract-pricing), and the names of the
+discounts that applied; budgets are enforced on net. Everything is organized around **projects**: an upload's cost is
 recorded under the [project](/intro/concepts#project) you pass with `--project`,
 and costs roll up per project. An `upload` without `--project` records nothing
 until a budget store exists (after the first `budget set`). From then on it is
@@ -30,15 +32,30 @@ cargoship upload ./data s3://my-bucket/archives/ --project genomics-2026
 cargoship cost projects
 ```
 
-Lists every project that has cost records, with total cost per project. Add
-`--json` for scripting. To drill into a single project:
+Lists every project that has cost records, with total cost per project, and the
+total across them. Each cost is net; with contract pricing, or any recorded
+savings, the list price and the savings follow it:
+
+```
+    1. genomics-2026
+       Total Cost: $8.0000 net (list $10.0000, savings $2.0000)
+```
+
+Add `--json` for scripting: `projects_list_net` maps each project to its
+`list_cost`, `net_cost` and `savings`, and `total_list_net` is their sum. To
+drill into a single project:
 
 ```bash
 cargoship cost project genomics-2026
 ```
 
-This shows the cost breakdown by region and storage class, files processed,
-data volume, compression savings, and a daily timeline.
+This shows the project's net total, its list cost and its savings, the
+discounts that applied, and the breakdown by region and storage class (each with
+its list and savings), files processed, data volume and a timeline. In `--json`,
+`total_cost_list_net`, `by_region_list_net` and `by_storage_class_list_net` hold
+the list and net figures beside `total_cost`, `by_region` and
+`by_storage_class`, which are net. (The `Effective Cost` line of earlier
+releases took the savings off the total a second time, and is gone.)
 
 ## Generate a cost report
 
@@ -48,7 +65,9 @@ cargoship cost report --period month
 
 Produces a detailed report for a time window (`today`, `week`, `month`,
 `last_month`) with totals, breakdowns by service/region/storage class, trends,
-and optimization recommendations. Save it to a file or emit JSON:
+and optimization recommendations. Costs are net; `total_cost_list_net` and the
+`by_*_list_net` breakdowns give each at list and net, with the savings, and
+`discounts_applied` names the discounts. Save it to a file or emit JSON:
 
 ```bash
 cargoship cost report --period month --output report.json --json

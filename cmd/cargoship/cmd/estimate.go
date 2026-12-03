@@ -66,6 +66,11 @@ is named on stderr, once per storage class, with the reason and the date the
 table was last checked; --format json gives each price's source in
 price_sources. --real-time-pricing is deprecated: it is the default.
 
+Costs are net of the config file's contract pricing (cost_control.pricing:
+discounts and price_overrides), as the budget gate prices them, with the list
+price and the savings beside; --format json gives each total's list_cost,
+net_cost and savings in its _list_net object.
+
 --show-comparison compares a naive upload (one object per file) with CargoShip,
 stored the way upload would store the tree with its defaults. upload stores a
 small tree direct, one object per file, so for one it reports no savings, and
@@ -153,6 +158,10 @@ func runEstimate(cmd *cobra.Command, args []string) error {
 	// #1391: each price taken from the built-in table says so on stderr, with
 	// the class, the reason and the table's age, once per class and reason.
 	calculator.WarnFallbacks(pricingfallback.NewNotifier(cmd.ErrOrStderr(), time.Now).Warn)
+	// #1391: net of the config file's contract pricing, as the budget gate
+	// prices, with each total's list price beside it.
+	contract := userContract()
+	calculator.WithContract(contract)
 
 	// Calculate costs
 	ctx := context.Background()
@@ -290,25 +299,36 @@ func (u unavailablePricing) GetProducts(context.Context, *pricing.GetProductsInp
 // priceSourceSummary says where an estimate's prices came from, for its text
 // output (#1391): live, the built-in table and its age, or both.
 func priceSourceSummary(sources pricingfallback.Sources) string {
-	live, table := 0, 0
+	live, table, custom := 0, 0, 0
 	for _, keys := range sources {
 		for _, src := range keys {
-			if src == pricingfallback.SourceTable {
+			switch src {
+			case pricingfallback.SourceTable:
 				table++
-			} else {
+			case pricingfallback.SourceCustom:
+				custom++
+			default:
 				live++
 			}
 		}
 	}
 	age := fmt.Sprintf("CargoShip's built-in table (verified %s, %d days old)", pricingfallback.VerifiedOn, pricingfallback.AgeDays(time.Now()))
+	var s string
 	switch {
+	case table == 0 && live == 0:
+		return "your cost_control.pricing.price_overrides"
 	case table == 0:
-		return "live, from the AWS Price List"
+		s = "live, from the AWS Price List"
 	case live == 0:
-		return age
+		s = age
 	default:
-		return fmt.Sprintf("live, from the AWS Price List, and %d from %s", table, age)
+		s = fmt.Sprintf("live, from the AWS Price List, and %d from %s", table, age)
 	}
+	// #1391: a price override is the user's, neither live nor the table's.
+	if custom > 0 {
+		s += fmt.Sprintf("; %d from your cost_control.pricing.price_overrides", custom)
+	}
+	return s
 }
 
 // generateParallelOptimization creates parallel upload recommendations
@@ -359,6 +379,15 @@ func generateUploadOptimization(archives []s3.Archive) *s3.UploadRecommendations
 
 	// Get recommendations for the archive
 	return adaptiveUploader.GetRecommendations(archive.Size, "application/octet-stream")
+}
+
+// listNetOr is a, or net at list and net when a is unset: an estimate built
+// without list prices (#1391).
+func listNetOr(a pricingpkg.Amount, net float64) pricingpkg.Amount {
+	if a == (pricingpkg.Amount{}) {
+		return pricingpkg.NewAmount(net, net)
+	}
+	return a
 }
 
 // comparisonResult is --show-comparison's result: the calculator's naive vs
@@ -437,10 +466,19 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 	fmt.Println(headerStyle.Render(fmt.Sprintf("📊 Cost Estimate for %s (%.1f GB uncompressed)",
 		sourcePath, estimate.TotalSizeGB)))
 
+	// #1391: the costs are net of the contract pricing. With a contract, or
+	// any savings, the list price and the savings show beside them.
+	v := newListNetView(contractConfigured(), 2, estimate.TotalMonthlyCostListNet, estimate.TotalUploadCostListNet)
+
 	// Storage costs table
 	fmt.Println("\n💾 Monthly Storage Costs by Class (uncompressed size):")
-	fmt.Printf("%-20s %12s %12s %12s\n", "Storage Class", "Monthly Cost", "Annual Cost", "Cost per GB")
-	fmt.Println(strings.Repeat("-", 60))
+	if v.always {
+		fmt.Printf("%-20s %12s %12s %12s %12s %12s\n", "Storage Class", "Monthly Net", "Annual Net", "Net per GB", "Monthly List", "Savings")
+		fmt.Println(strings.Repeat("-", 86))
+	} else {
+		fmt.Printf("%-20s %12s %12s %12s\n", "Storage Class", "Monthly Cost", "Annual Cost", "Cost per GB")
+		fmt.Println(strings.Repeat("-", 60))
+	}
 
 	storageOptions := []struct {
 		name  string
@@ -466,6 +504,19 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 			marker = "  <- --storage-class"
 		}
 
+		if v.always {
+			ln := estimate.StorageCostsListNet[strings.ToLower(string(option.class))]
+			fmt.Printf("%-20s %12s %12s %12s %12s %12s%s\n",
+				option.name,
+				fmt.Sprintf("$%.2f", monthly),
+				fmt.Sprintf("$%.2f", monthly*12),
+				perGB,
+				fmt.Sprintf("$%.2f", ln.ListCost),
+				fmt.Sprintf("$%.2f", ln.Savings),
+				marker,
+			)
+			continue
+		}
 		fmt.Printf("%-20s %12s %12s %12s%s\n",
 			option.name,
 			fmt.Sprintf("$%.2f", monthly),
@@ -478,16 +529,32 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 	// Transfer + request costs. #451: S3 data transfer IN is free, so upload
 	// incurs no transfer charge — the one-time upload cost is the PUT requests.
 	fmt.Printf("\n🌐 Upload Data Transfer: $%.2f (S3 ingress is free)\n", estimate.TransferCosts.For(estimate.StorageClass))
-	fmt.Printf("📋 Request Costs: $%.2f (one-time)\n", estimate.TotalUploadCost)
+	fmt.Printf("📋 Request Costs: %s (one-time)\n", v.text(listNetOr(estimate.TotalUploadCostListNet, estimate.TotalUploadCost)))
 
 	// Summary. #995: priced in --storage-class; it was the cheapest of four
 	// classes whatever the flag said.
 	fmt.Printf("\n📈 Cost Summary (%s, uncompressed size):\n", estimate.StorageClass)
-	fmt.Printf("%-30s %12s\n", "Cost Type", "Amount")
-	fmt.Println(strings.Repeat("-", 45))
-	fmt.Printf("%-30s %12s\n", "Upload Cost (one-time)", fmt.Sprintf("$%.2f", estimate.TotalUploadCost))
-	fmt.Printf("%-30s %12s\n", fmt.Sprintf("Monthly Storage (%s)", estimate.StorageClass), fmt.Sprintf("$%.2f", estimate.TotalMonthlyCost))
-	fmt.Printf("%-30s %12s\n", "Annual Storage (projected)", fmt.Sprintf("$%.2f", estimate.TotalAnnualCost))
+	summaryRow := func(name string, a pricingpkg.Amount) {
+		if v.always {
+			fmt.Printf("%-30s %12s %12s %12s\n", name, fmt.Sprintf("$%.2f", a.NetCost), fmt.Sprintf("$%.2f", a.ListCost), fmt.Sprintf("$%.2f", a.Savings))
+			return
+		}
+		fmt.Printf("%-30s %12s\n", name, fmt.Sprintf("$%.2f", a.NetCost))
+	}
+	if v.always {
+		fmt.Printf("%-30s %12s %12s %12s\n", "Cost Type", "Net", "List", "Savings")
+		fmt.Println(strings.Repeat("-", 71))
+	} else {
+		fmt.Printf("%-30s %12s\n", "Cost Type", "Amount")
+		fmt.Println(strings.Repeat("-", 45))
+	}
+	summaryRow("Upload Cost (one-time)", listNetOr(estimate.TotalUploadCostListNet, estimate.TotalUploadCost))
+	summaryRow(fmt.Sprintf("Monthly Storage (%s)", estimate.StorageClass), listNetOr(estimate.TotalMonthlyCostListNet, estimate.TotalMonthlyCost))
+	summaryRow("Annual Storage (projected)", listNetOr(estimate.TotalAnnualCostListNet, estimate.TotalAnnualCost))
+	if v.always {
+		fmt.Print(discountsLine("   ", estimate.DiscountsApplied))
+		fmt.Println("   Net is after your cost_control.pricing; budgets are enforced on net.")
+	}
 	fmt.Println("   Compression is not modelled: these are for the uncompressed size, so the")
 	fmt.Println("   stored size, and the bill, is usually lower.")
 

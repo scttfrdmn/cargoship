@@ -10,6 +10,8 @@ Calculates monthly storage costs based on:
 - Data size (uncompressed)
 - Storage class (STANDARD, INTELLIGENT_TIERING, GLACIER, etc.)
 - Region-specific pricing
+- Your contract pricing (cost_control.pricing in the config file): each cost
+  is net of it, with the list price and the savings beside
 
 Examples:
   # Estimate cost for 100GB upload

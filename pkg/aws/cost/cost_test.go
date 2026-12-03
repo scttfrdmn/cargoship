@@ -13,6 +13,7 @@ import (
 
 	"github.com/scttfrdmn/cargoship/internal/testutil"
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
 // Helper function to create temporary files (compatibility with older Go versions)
@@ -55,8 +56,6 @@ func TestNewPricingManager(t *testing.T) {
 				UseAWSPricingAPI:     true,
 				Currency:             "USD",
 				PricingCacheDuration: "24h",
-				CustomPricing:        make(map[string]config.ServicePricing),
-				ServiceDiscounts:     make(map[string]float64),
 			},
 			expectError: false,
 		},
@@ -66,7 +65,6 @@ func TestNewPricingManager(t *testing.T) {
 				UseAWSPricingAPI:     false,
 				Currency:             "USD",
 				PricingCacheDuration: "invalid",
-				CustomPricing:        make(map[string]config.ServicePricing),
 			},
 			expectError: false, // Should use default duration
 		},
@@ -101,9 +99,7 @@ func TestEstimateArchivalCost(t *testing.T) {
 		UseAWSPricingAPI:     false,
 		Currency:             "USD",
 		PricingCacheDuration: "24h",
-		CustomPricing:        make(map[string]config.ServicePricing),
-		ServiceDiscounts:     make(map[string]float64),
-		GlobalDiscount:       0.1, // 10% global discount
+		Discounts:            []config.Discount{{Name: "EDP", Percent: 10}}, // 10% off list (#1391)
 	}
 
 	awsCfg := aws.Config{Region: "us-east-1"}
@@ -158,9 +154,12 @@ func TestEstimateArchivalCost(t *testing.T) {
 			assert.True(t, estimate.RequestCost >= 0)
 			assert.Equal(t, estimate.DataTransferCost, 0.0) // Uploads are free
 
-			// Check that discounts were applied
-			assert.True(t, estimate.Discounts.GlobalDiscount > 0)
-			assert.True(t, estimate.TotalCost < estimate.Discounts.OriginalCost)
+			// Check that the discount was applied, and named (#1391)
+			assert.Equal(t, []string{"EDP"}, estimate.DiscountsApplied)
+			assert.InDelta(t, 0.9*estimate.Discounts.OriginalCost, estimate.TotalCost, 1e-12)
+			assert.InDelta(t, estimate.Discounts.OriginalCost-estimate.TotalCost, estimate.Discounts.TotalDiscount, 1e-12)
+			assert.Equal(t, estimate.TotalCost, estimate.TotalCostListNet.NetCost)
+			assert.Equal(t, estimate.Discounts.OriginalCost, estimate.TotalCostListNet.ListCost)
 
 			// Check breakdown
 			assert.NotNil(t, estimate.Breakdown.StorageBreakdown)
@@ -219,49 +218,49 @@ func TestFallbackPricing(t *testing.T) {
 	}
 }
 
-func TestCustomPricing(t *testing.T) {
+// TestPriceOverrides: a price override replaces its class's list price in the
+// estimate, and no discount stacks on it (#1391). The list price is still
+// AWS's (here the table's), so the savings against it show.
+func TestPriceOverrides(t *testing.T) {
 	testutil.RequireNoGoroutineLeak(t)
 
-	customPricing := make(map[string]config.ServicePricing)
-	customPricing["us-east-1"] = config.ServicePricing{
-		S3Storage: map[config.StorageClass]float64{
-			config.StorageClassStandard: 0.02,
-			config.StorageClassGlacier:  0.003,
-		},
-		S3Requests: config.S3RequestPricing{
-			PutRequests: 0.0004,
-			GetRequests: 0.0003,
-		},
-	}
-
+	storage, put := 0.02, 0.004
 	cfg := &config.PricingConfig{
 		UseAWSPricingAPI:     false,
 		Currency:             "USD",
 		PricingCacheDuration: "1h",
-		CustomPricing:        customPricing,
+		Discounts:            []config.Discount{{Name: "EDP", Percent: 10}},
+		PriceOverrides: map[config.StorageClass]config.PriceOverride{
+			config.StorageClassStandard: {StoragePerGBMonth: &storage, PutPer1000: &put},
+		},
 	}
 
-	awsCfg := aws.Config{Region: "us-east-1"}
-	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-
-	pm, err := NewPricingManager(cfg, awsCfg, logger)
+	pm, err := NewPricingManager(cfg, aws.Config{Region: "us-east-1"}, slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	require.NoError(t, err)
-
 	ctx := context.Background()
 
-	// Test custom storage pricing
+	// The price lookups are list prices.
 	price, err := pm.getStoragePrice(ctx, config.StorageClassStandard, "us-east-1")
 	require.NoError(t, err)
-	assert.Equal(t, 0.02, price)
+	assert.Equal(t, pricingfallback.StoragePrice(config.StorageClassStandard), price)
 
-	// Test custom request pricing
-	putPrice, err := pm.getRequestPrice(ctx, "PUT", config.StorageClassStandard, "us-east-1")
+	est, err := pm.EstimateArchivalCost(ctx, 1000, 20_000, config.StorageClassStandard, "us-east-1")
 	require.NoError(t, err)
-	assert.Equal(t, 0.0004, putPrice)
+	assert.InDelta(t, 1000*0.02, est.StorageCostListNet.NetCost, 1e-9)
+	assert.InDelta(t, 1000*pricingfallback.StoragePrice(config.StorageClassStandard), est.StorageCostListNet.ListCost, 1e-9)
+	assert.InDelta(t, 20*0.004, est.RequestCostListNet.NetCost, 1e-12, "20,000 objects, one PUT each")
+	assert.Equal(t, []string{
+		"cost_control.pricing.price_overrides.STANDARD.storage_per_gb_month",
+		"cost_control.pricing.price_overrides.STANDARD.put_per_1000",
+	}, est.DiscountsApplied, "an override is net: the EDP discount doesn't stack on it")
+	assert.Equal(t, pricingfallback.SourceCustom, est.PriceSources[pricingfallback.ComponentStorage]["STANDARD"])
+	assert.Empty(t, est.Fallbacks, "an overridden price isn't the table's, so require_live_pricing has nothing to refuse")
 
-	getPrice, err := pm.getRequestPrice(ctx, "GET", config.StorageClassStandard, "us-east-1")
+	// Another class: no override, so the discount applies.
+	est, err = pm.EstimateArchivalCost(ctx, 1000, 0, config.StorageClassGlacier, "us-east-1")
 	require.NoError(t, err)
-	assert.Equal(t, 0.0003, getPrice)
+	assert.InDelta(t, 0.9*est.TotalCostListNet.ListCost, est.TotalCost, 1e-12)
+	assert.Equal(t, []string{"EDP"}, est.DiscountsApplied)
 }
 
 func TestPricingCache(t *testing.T) {
@@ -271,7 +270,6 @@ func TestPricingCache(t *testing.T) {
 		UseAWSPricingAPI:     false,
 		Currency:             "USD",
 		PricingCacheDuration: "100ms", // Very short for testing
-		CustomPricing:        make(map[string]config.ServicePricing),
 	}
 
 	awsCfg := aws.Config{Region: "us-east-1"}
@@ -304,7 +302,6 @@ func TestCacheManagement(t *testing.T) {
 		UseAWSPricingAPI:     false,
 		Currency:             "USD",
 		PricingCacheDuration: "1h",
-		CustomPricing:        make(map[string]config.ServicePricing),
 	}
 
 	awsCfg := aws.Config{Region: "us-east-1"}
@@ -348,7 +345,6 @@ func TestNewCostReporter(t *testing.T) {
 	pricingCfg := &config.PricingConfig{
 		UseAWSPricingAPI: false,
 		Currency:         "USD",
-		CustomPricing:    make(map[string]config.ServicePricing),
 	}
 
 	awsCfg := aws.Config{Region: "us-east-1"}
@@ -399,7 +395,6 @@ func TestRecordArchivalCost(t *testing.T) {
 	pricingCfg := &config.PricingConfig{
 		UseAWSPricingAPI: false,
 		Currency:         "USD",
-		CustomPricing:    make(map[string]config.ServicePricing),
 	}
 
 	awsCfg := aws.Config{Region: "us-east-1"}
@@ -655,51 +650,34 @@ func TestGetCurrentMonthCosts(t *testing.T) {
 	assert.Equal(t, 100.0, currentMonthCosts) // Only this month's costs
 }
 
+// TestDiscountCalculation: discounts compound in the order listed, each only
+// where it names (#1391). The old code took each as a share of the original
+// cost and subtracted them all: 10% and 20% came to 30% off, not 28%.
 func TestDiscountCalculation(t *testing.T) {
 	testutil.RequireNoGoroutineLeak(t)
 
 	cfg := &config.PricingConfig{
 		UseAWSPricingAPI: false,
 		Currency:         "USD",
-		GlobalDiscount:   0.15, // 15% global discount
-		ServiceDiscounts: map[string]float64{
-			"s3": 0.10, // 10% S3 discount
+		Discounts: []config.Discount{
+			{Name: "EDP", Percent: 10},
+			{Name: "PPA storage", Percent: 20, Components: []string{config.PriceComponentStorage}},
+			{Name: "PPA archive", Percent: 50, StorageClasses: []config.StorageClass{config.StorageClassDeepArchive}},
 		},
-		EnterpriseDiscount: config.EnterpriseDiscountConfig{
-			Enabled:                  true,
-			AnnualCommitmentDiscount: 0.05, // 5% annual commitment discount
-			VolumeTiers: []config.VolumeDiscountTier{
-				{
-					MinimumSpend: 100.0,
-					Discount:     0.08, // 8% volume discount for >$100
-					Services:     []string{"s3"},
-				},
-			},
-		},
-		CustomPricing: make(map[string]config.ServicePricing),
 	}
 
-	awsCfg := aws.Config{Region: "us-east-1"}
-	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-
-	pm, err := NewPricingManager(cfg, awsCfg, logger)
+	pm, err := NewPricingManager(cfg, aws.Config{Region: "us-east-1"}, slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	require.NoError(t, err)
 
-	originalCost := 200.0
-	breakdown := pm.calculateDiscounts(originalCost, "s3", "us-east-1")
-
-	// Should have applied multiple discounts
-	assert.Equal(t, originalCost, breakdown.OriginalCost)
-	assert.True(t, breakdown.GlobalDiscount > 0)
-	assert.True(t, breakdown.ServiceDiscount > 0)
-	assert.True(t, breakdown.EnterpriseDiscount > 0)
-	assert.True(t, breakdown.TotalDiscount > 0)
-	assert.True(t, breakdown.DiscountedCost < originalCost)
-	assert.True(t, breakdown.DiscountedCost > 0)
-
-	// Verify total discount calculation
-	expectedTotal := breakdown.GlobalDiscount + breakdown.ServiceDiscount + breakdown.EnterpriseDiscount
-	assert.InDelta(t, expectedTotal, breakdown.TotalDiscount, 0.01)
+	est, err := pm.EstimateArchivalCost(context.Background(), 1000, 0, config.StorageClassStandard, "us-east-1")
+	require.NoError(t, err)
+	assert.InDelta(t, est.StorageCostListNet.ListCost*0.9*0.8, est.StorageCost, 1e-12, "storage: 10% then 20% is 28% off")
+	assert.InDelta(t, est.RequestCostListNet.ListCost*0.9, est.RequestCost, 1e-12, "requests: the storage PPA doesn't apply")
+	assert.InDelta(t, est.StorageCost+est.RequestCost, est.TotalCost, 1e-12)
+	assert.InDelta(t, est.TotalCostListNet.ListCost-est.TotalCost, est.Discounts.TotalDiscount, 1e-12)
+	assert.Equal(t, []string{"EDP", "PPA storage"}, est.DiscountsApplied, "the archive PPA is DEEP_ARCHIVE's")
+	assert.Zero(t, est.Discounts.GlobalDiscount+est.Discounts.ServiceDiscount+est.Discounts.EnterpriseDiscount+
+		est.Discounts.ReservedDiscount+est.Discounts.SavingsPlansDiscount+est.Discounts.VolumeDiscount, "the old per-kind fields stay 0")
 }
 
 func TestInvalidPeriodParsing(t *testing.T) {
@@ -760,7 +738,6 @@ func BenchmarkEstimateArchivalCost(b *testing.B) {
 		cfg := &config.PricingConfig{
 			UseAWSPricingAPI: false,
 			Currency:         "USD",
-			CustomPricing:    make(map[string]config.ServicePricing),
 		}
 
 		awsCfg := aws.Config{Region: "us-east-1"}

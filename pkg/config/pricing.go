@@ -1,0 +1,252 @@
+package config
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+
+	awsconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
+)
+
+// pricingSection is cost_control.pricing: the user's contract pricing
+// (#1391), which every cost manager applies on top of list prices.
+const pricingSection = "cost_control.pricing"
+
+// The contract-pricing keys CargoShip reads.
+const (
+	discountsKey      = pricingSection + ".discounts"
+	priceOverridesKey = pricingSection + ".price_overrides"
+)
+
+// The keys of one cost_control.pricing.discounts entry.
+var discountKeys = []string{"name", "percent", "storage_classes", "components"}
+
+// legacyPricingKeys are the cost_control.pricing keys of the old discount
+// fields. CargoShip never read them from the config file (#1391): discounts
+// and price_overrides replace them.
+var legacyPricingKeys = []string{"global_discount", "service_discounts", "custom_pricing",
+	"reserved_instance_discounts", "savings_plans_discounts", "enterprise_discount"}
+
+// LegacyPricingKeys returns those of keys (dotted paths) that set one of the
+// old discount fields, which nothing ever read.
+func LegacyPricingKeys(keys []string) []string {
+	var out []string
+	for _, k := range keys {
+		for _, l := range legacyPricingKeys {
+			if k == pricingSection+"."+l || strings.HasPrefix(k, pricingSection+"."+l+".") {
+				out = append(out, k)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// pricingRead is what readPricing found in a config file: the contract
+// pricing, the leaf keys (as leafKeys names them) it read, and the keys inside
+// a discount or override that nothing reads.
+type pricingRead struct {
+	cfg    awsconfig.PricingConfig
+	read   map[string]bool
+	unread []string
+}
+
+// resolve follows an alias to the node it names.
+func resolve(n *yaml.Node) *yaml.Node {
+	for n != nil && n.Kind == yaml.AliasNode {
+		n = n.Alias
+	}
+	return n
+}
+
+// child returns the value of key in mapping m, or nil.
+func child(m *yaml.Node, key string) *yaml.Node {
+	m = resolve(m)
+	if m == nil || m.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return resolve(m.Content[i+1])
+		}
+	}
+	return nil
+}
+
+// isNull reports whether n is absent or YAML null.
+func isNull(n *yaml.Node) bool {
+	return n == nil || (n.Kind == yaml.ScalarNode && n.Tag == "!!null")
+}
+
+// readPricing reads cost_control.pricing from the document's root mapping
+// (#1391). The keys it reads are strict: a value that isn't what its key takes
+// is an error, as is a discount or override that would change prices other
+// than intended (Validate); an unknown key inside a discount or an override is
+// returned in unread, for the #989 warning.
+func readPricing(root *yaml.Node) (pricingRead, error) {
+	pr := pricingRead{read: map[string]bool{}}
+	pricing := child(child(root, "cost_control"), "pricing")
+	if isNull(pricing) || pricing.Kind == yaml.MappingNode {
+		pr.read[pricingSection] = true // an empty section sets nothing
+	}
+	if pricing == nil || pricing.Kind != yaml.MappingNode {
+		return pr, nil
+	}
+
+	if n := child(pricing, "discounts"); n != nil {
+		pr.read[discountsKey] = true
+		discounts, unread, err := readDiscounts(n)
+		if err != nil {
+			return pr, err
+		}
+		pr.cfg.Discounts, pr.unread = discounts, append(pr.unread, unread...)
+	}
+	if n := child(pricing, "price_overrides"); n != nil {
+		overrides, read, err := readOverrides(n)
+		if err != nil {
+			return pr, err
+		}
+		pr.cfg.PriceOverrides = overrides
+		pr.read[priceOverridesKey] = true
+		for _, k := range read {
+			pr.read[k] = true
+		}
+	}
+	if err := pr.cfg.Validate(); err != nil {
+		return pr, err
+	}
+	return pr, nil
+}
+
+// readDiscounts reads cost_control.pricing.discounts: a list of
+// {name, percent, storage_classes?, components?}.
+func readDiscounts(n *yaml.Node) ([]awsconfig.Discount, []string, error) {
+	if isNull(n) {
+		return nil, nil, nil
+	}
+	if n.Kind != yaml.SequenceNode {
+		return nil, nil, fmt.Errorf("%s must be a list of discounts, each {name, percent}", discountsKey)
+	}
+	var out []awsconfig.Discount
+	var unread []string
+	for i, item := range n.Content {
+		at := fmt.Sprintf("%s[%d]", discountsKey, i)
+		item = resolve(item)
+		if item.Kind != yaml.MappingNode {
+			return nil, nil, fmt.Errorf("%s must be a mapping with name and percent", at)
+		}
+		var d awsconfig.Discount
+		hasPercent := false
+		for j := 0; j+1 < len(item.Content); j += 2 {
+			key, val := item.Content[j].Value, resolve(item.Content[j+1])
+			switch key {
+			case "name":
+				if val.Kind != yaml.ScalarNode || val.Decode(&d.Name) != nil {
+					return nil, nil, fmt.Errorf("%s.name must be a string", at)
+				}
+				d.Name = strings.TrimSpace(d.Name)
+			case "percent":
+				if val.Kind != yaml.ScalarNode || val.Tag == "!!null" || val.Decode(&d.Percent) != nil {
+					return nil, nil, fmt.Errorf("%s.percent must be a number, as 10 for 10%%, not %q", at, val.Value)
+				}
+				hasPercent = true
+			case "storage_classes":
+				names, err := scalarList(val, at+".storage_classes", "[GLACIER, DEEP_ARCHIVE]")
+				if err != nil {
+					return nil, nil, err
+				}
+				for _, name := range names {
+					class, err := pricingfallback.ParseStorageClass(name)
+					if err != nil {
+						return nil, nil, fmt.Errorf("%s.storage_classes: %w", at, err)
+					}
+					d.StorageClasses = append(d.StorageClasses, class)
+				}
+			case "components":
+				names, err := scalarList(val, at+".components", "[storage, requests]")
+				if err != nil {
+					return nil, nil, err
+				}
+				for _, name := range names {
+					d.Components = append(d.Components, strings.ToLower(strings.TrimSpace(name)))
+				}
+			default:
+				unread = append(unread, at+"."+key)
+			}
+		}
+		if !hasPercent {
+			return nil, nil, fmt.Errorf("%s needs a percent (one of %s)", at, strings.Join(discountKeys, ", "))
+		}
+		out = append(out, d)
+	}
+	return out, unread, nil
+}
+
+// scalarList reads a YAML list of scalars at key; example shows its form.
+func scalarList(n *yaml.Node, key, example string) ([]string, error) {
+	if isNull(n) {
+		return nil, nil
+	}
+	if n.Kind != yaml.SequenceNode {
+		return nil, fmt.Errorf("%s must be a list, as %s", key, example)
+	}
+	out := make([]string, 0, len(n.Content))
+	for _, item := range n.Content {
+		item = resolve(item)
+		if item.Kind != yaml.ScalarNode {
+			return nil, fmt.Errorf("%s must be a list of names, as %s", key, example)
+		}
+		out = append(out, item.Value)
+	}
+	return out, nil
+}
+
+// readOverrides reads cost_control.pricing.price_overrides: a mapping of
+// storage class to its fixed rates. It returns the leaf keys it read, as
+// leafKeys names them (the class as the file spells it). A rate key it
+// doesn't know is left out of them, so it is reported as unread.
+func readOverrides(n *yaml.Node) (map[awsconfig.StorageClass]awsconfig.PriceOverride, []string, error) {
+	if isNull(n) {
+		return nil, nil, nil
+	}
+	if n.Kind != yaml.MappingNode {
+		return nil, nil, fmt.Errorf("%s must map a storage class to its rates, as GLACIER: {storage_per_gb_month: 0.003}", priceOverridesKey)
+	}
+	out := map[awsconfig.StorageClass]awsconfig.PriceOverride{}
+	var read []string
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		raw, rates := n.Content[i].Value, resolve(n.Content[i+1])
+		at := priceOverridesKey + "." + raw
+		class, err := pricingfallback.ParseStorageClass(raw)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", at, err)
+		}
+		if _, dup := out[class]; dup {
+			return nil, nil, fmt.Errorf("%s: %s is overridden twice", at, class)
+		}
+		// The class itself is a leaf when it overrides nothing (an empty or
+		// null mapping) or is an alias: read, either way.
+		read = append(read, at)
+		var o awsconfig.PriceOverride
+		if !isNull(rates) && rates.Kind != yaml.MappingNode {
+			return nil, nil, fmt.Errorf("%s must be a mapping of rates (%s)", at, strings.Join(awsconfig.PriceOverrideKeys(), ", "))
+		}
+		for j := 0; rates.Kind == yaml.MappingNode && j+1 < len(rates.Content); j += 2 {
+			key, val := rates.Content[j].Value, resolve(rates.Content[j+1])
+			if !slices.Contains(awsconfig.PriceOverrideKeys(), key) {
+				continue
+			}
+			var r float64
+			if val.Kind != yaml.ScalarNode || val.Tag == "!!null" || val.Decode(&r) != nil {
+				return nil, nil, fmt.Errorf("%s.%s must be a price in USD, not %q", at, key, val.Value)
+			}
+			o.SetRate(key, r)
+			read = append(read, at+"."+key)
+		}
+		out[class] = o
+	}
+	return out, read, nil
+}

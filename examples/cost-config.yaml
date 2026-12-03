@@ -1,5 +1,9 @@
 # CargoShip AWS Cost Configuration Example
-# This configuration demonstrates various discount scenarios and cost management features
+#
+# This file is in the shape of the internal cargoship-cost tool's --config
+# (pkg/aws/config.AWSConfig). The cargoship CLI reads only a few keys from its
+# own config file (~/.cargoship.yaml); there, contract pricing is the same
+# cost_control.pricing block as below. See docs/reference/configuration.md.
 
 # AWS Profile and Region
 profile: "production"
@@ -26,76 +30,38 @@ cost_control:
     use_aws_pricing_api: true
     currency: "USD"
     pricing_cache_duration: "24h"
-    
-    # Global discount (e.g., 15% Enterprise Agreement discount)
-    global_discount: 0.15
-    
-    # Service-specific discounts
-    service_discounts:
-      s3: 0.20          # 20% discount on S3 due to volume commitment
-      ec2: 0.25         # 25% discount on EC2 from Reserved Instances
-      glacier: 0.10     # 10% discount on Glacier
-    
-    # Custom pricing overrides (useful for testing or special contracts)
-    custom_pricing:
-      us-east-1:
-        s3_storage:
-          STANDARD: 0.019          # Custom rate instead of $0.023/GB
-          STANDARD_IA: 0.010       # Custom rate instead of $0.0125/GB
-          GLACIER: 0.003           # Custom rate instead of $0.004/GB
-          DEEP_ARCHIVE: 0.0008     # Custom rate instead of $0.00099/GB
-        s3_requests:
-          put_requests: 0.0004     # Per 1000 PUT requests
-          get_requests: 0.0003     # Per 1000 GET requests
-          delete_requests: 0.0     # DELETE requests are free
-        data_transfer:
-          out_to_internet:
-            first_1gb: 0.0         # First 1GB free
-            next_9gb: 0.08         # Next 9GB
-            next_40gb: 0.075       # Next 40GB
-            over_50gb: 0.07        # Over 50GB
-          between_regions:
-            us_east_to_us_west: 0.02
-            us_to_eu: 0.02
-          cloudfront: 0.085
-    
-    # Reserved Instance Discounts
-    reserved_instance_discounts:
-      s3:
-        discount: 0.30             # 30% discount
-        term: "3 years"
-        payment_option: "All Upfront"
-        instance_types: ["standard", "ia"]
-      
-    # Savings Plans Discounts  
-    savings_plans_discounts:
-      compute:
-        discount: 0.28             # 28% discount
-        commitment: 500.0          # $500/hour commitment
-        term: "3 years"
-        plan_type: "Compute"
-    
-    # Enterprise Discount Configuration
-    enterprise_discount:
-      enabled: true
-      annual_commitment_discount: 0.05  # 5% additional discount for annual commitment
-      
-      # Volume discount tiers
-      volume_tiers:
-        - minimum_spend: 1000.0    # $1000/month minimum
-          discount: 0.05           # 5% additional discount
-          services: ["s3", "glacier"]
-        - minimum_spend: 5000.0    # $5000/month minimum  
-          discount: 0.10           # 10% additional discount
-          services: ["s3", "glacier", "ec2"]
-        - minimum_spend: 25000.0   # $25000/month minimum
-          discount: 0.18           # 18% additional discount
-          services: []             # Empty = all services
-      
-      # Custom negotiated rates (overrides everything else)
-      custom_rates:
-        s3_glacier_expedited_retrieval: 0.025  # $0.025/GB instead of $0.03/GB
-        s3_intelligent_tiering_monitoring: 0.0020  # $0.002/1000 objects
+
+    # Contract pricing (#1391). Every estimate, cost record and budget check
+    # is priced net of it, with the list price and the savings beside.
+    # Budgets are enforced on net.
+    #
+    # Discounts take percent off AWS's list prices (live from the Price List
+    # API when it answers), one after another in the order listed: 8% then
+    # 15% is 21.8% off, not 23%. storage_classes and components
+    # (storage, requests, retrieval, egress, monitoring) limit a discount;
+    # omitted, it applies to every class and every part of the bill. A
+    # percent must be at least 0 and below 100.
+    discounts:
+      - name: EDP                  # an account-wide Enterprise Discount Program
+        percent: 8
+      - name: PPA archive          # a Private Pricing Addendum on archive storage
+        percent: 15
+        storage_classes: [GLACIER, DEEP_ARCHIVE]
+        components: [storage, retrieval]
+
+    # Price overrides are fixed negotiated rates, per storage class. An
+    # override replaces the list price of its part of the bill and is taken as
+    # already net: no discount applies on top of it.
+    price_overrides:
+      DEEP_ARCHIVE:
+        storage_per_gb_month: 0.0008   # instead of the list $0.00099
+      STANDARD:
+        put_per_1000: 0.004            # PUT, COPY, POST, LIST
+        get_per_1000: 0.0003           # GET, SELECT
+      GLACIER:
+        retrieval_per_gb: 0.008        # every retrieval tier
+      INTELLIGENT_TIERING:
+        monitoring_per_1000_objects: 0.002
 
   # Cost Reporting Configuration
   reporting:
@@ -104,88 +70,50 @@ cost_control:
     detailed_breakdown: true
     export_format: "json"        # json, csv, pdf
     report_bucket: "cost-reports-bucket"
-    
+
     email_recipients:
       - "finance@company.com"
       - "ops-team@company.com"
       - "cto@company.com"
 
 ---
-# Alternative Configuration Examples
+# Alternative Configuration Examples (cost_control blocks only)
 
-# Example 1: Small startup with basic discounts
+# Example 1: a small lab with an institution-wide discount
 startup_example:
   cost_control:
     max_monthly_budget: 500.0
     alert_threshold: 0.90
     pricing:
       use_aws_pricing_api: true
-      global_discount: 0.05      # 5% startup credit
-      service_discounts:
-        s3: 0.10                 # 10% volume discount
-      enterprise_discount:
-        enabled: false
+      discounts:
+        - name: institutional agreement
+          percent: 5
 
-# Example 2: Large enterprise with complex discount structure  
+# Example 2: a large enterprise with an EDP and a storage PPA
 enterprise_example:
   cost_control:
     max_monthly_budget: 100000.0
     pricing:
       use_aws_pricing_api: true
-      global_discount: 0.20      # 20% Enterprise Discount Program
-      
-      # Heavy use of Reserved Instances
-      reserved_instance_discounts:
-        s3:
-          discount: 0.35         # 35% RI discount
-          term: "3 years"
-          payment_option: "All Upfront"
-        ec2:
-          discount: 0.45         # 45% RI discount
-          term: "3 years"
-          payment_option: "All Upfront"
-      
-      # Compute Savings Plan
-      savings_plans_discounts:
-        compute:
-          discount: 0.32         # 32% discount
-          commitment: 2000.0     # $2000/hour commitment
-          term: "3 years"
-      
-      # Volume discounts
-      enterprise_discount:
-        enabled: true
-        annual_commitment_discount: 0.08
-        volume_tiers:
-          - minimum_spend: 50000.0
-            discount: 0.25
-            services: []         # All services
+      discounts:
+        - name: EDP
+          percent: 12
+        - name: PPA S3 storage
+          percent: 10
+          components: [storage]
 
-# Example 3: Development/Testing environment with LocalStack
-development_example:
-  cost_control:
-    max_monthly_budget: 100.0
-    pricing:
-      use_aws_pricing_api: false
-      custom_pricing:
-        us-east-1:
-          s3_storage:
-            STANDARD: 0.001      # Very low rates for testing
-            GLACIER: 0.0001
-          s3_requests:
-            put_requests: 0.00001
-            get_requests: 0.00001
-
-# Example 4: Government/Non-profit with special pricing
-government_example:
+# Example 3: fixed negotiated rates only
+negotiated_rates_example:
   cost_control:
     pricing:
       use_aws_pricing_api: true
-      global_discount: 0.10      # 10% government discount
-      enterprise_discount:
-        enabled: true
-        custom_rates:
-          # Special government rates
-          s3_standard_storage: 0.015
-          s3_glacier_storage: 0.002
-          data_transfer_government: 0.05
+      price_overrides:
+        STANDARD:
+          storage_per_gb_month: 0.019
+        STANDARD_IA:
+          storage_per_gb_month: 0.010
+        GLACIER:
+          storage_per_gb_month: 0.003
+        DEEP_ARCHIVE:
+          storage_per_gb_month: 0.0008

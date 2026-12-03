@@ -48,12 +48,17 @@ Only these keys change what a command does; a command-line flag wins over each:
 | `storage.sse_encryption` | Only checked with `require_encryption`: `false` contradicts it, so the command refuses. |
 | `magika.*` | [Magika file-type detection](/guides/features/magika) (see [`magika`](#magika)). |
 | `cost_control.budget_store_location` | The budget store that `upload`, `create upload`, `migrate`, `sync`, `resume` and `ghostship run` enforce budgets from, and that `budget` (without `--store`), `alerts`, the `cost` reports, `dashboard` and `fleet monitor` use. `CARGOSHIP_BUDGET_STORE` overrides it. An absolute path, `~/path`, or `s3://bucket/prefix`; anything else is a usage error. See [where budgets are stored](/guides/cost/budgets#where-budgets-are-stored). |
+| `cost_control.pricing.discounts` | Contract discounts, such as an EDP or a PPA: a list of `{name, percent, storage_classes, components}` taken off list prices one after another. Every cost estimate, cost record and budget check is net of them, with the list and savings beside. See [`cost_control.pricing`](#cost-control-pricing). |
+| `cost_control.pricing.price_overrides` | Fixed negotiated rates per storage class, which replace the list price and take no discount on top. See [`cost_control.pricing`](#cost-control-pricing). |
 | `cost_control.require_live_pricing` | `true` or `false` (default `false`). When `true` and a cost budget applies, the budget gate of those same commands refuses an upload whose cost estimate takes a price from CargoShip's built-in table, or fails, instead of enforcing the budget on it. Any other value stops every command with exit `2`. See [where the cost estimate's prices come from](/guides/cost/budgets#where-the-cost-estimate-s-prices-come-from). |
 
 Every other key below is accepted and validated but has **no effect**. Each run
 names a file's unread keys on stderr, and `cargoship config --validate` lists them
 (it still exits 0). The rest of `cost_control` isn't read: budgets live in the
-budget store (`cargoship budget set`).
+budget store (`cargoship budget set`). The old discount keys under
+`cost_control.pricing` (`global_discount`, `service_discounts`, `custom_pricing`,
+`reserved_instance_discounts`, `savings_plans_discounts`, `enterprise_discount`)
+were never read either, and each run names them with what replaces them.
 
 ## Schema
 
@@ -162,6 +167,44 @@ AI file-type detection — see [Magika AI file detection](/guides/features/magik
 | `enable_cache` | **Yes** | bool | `true` | Cache detection results. |
 | `use_mime_type` | **Yes** | bool | `false` | Also record the MIME type Magika reports (`magika_mime`), beside the content label. |
 | `include_scores` | **Yes** | bool | `false` | Include confidence scores. |
+
+### `cost_control.pricing`
+
+Your contract pricing, applied on top of AWS's list prices (#1391). Every cost
+`estimate`, the budget gate, the `cost` commands, `budget status` and the alerts
+show is the **net** cost, with the list cost and the savings beside it, and
+budgets are enforced on net. The rules, with examples, are in
+[contract pricing](/guides/cost/estimate#contract-pricing).
+
+```yaml
+cost_control:
+  pricing:
+    discounts:
+      - name: EDP
+        percent: 8
+      - name: PPA archive
+        percent: 15
+        storage_classes: [GLACIER, DEEP_ARCHIVE]
+        components: [storage, retrieval]
+    price_overrides:
+      DEEP_ARCHIVE:
+        storage_per_gb_month: 0.0008
+```
+
+| Key | Read | Type | Default | Notes |
+|-----|------|------|---------|-------|
+| `discounts` | **Yes** | list | none | Applied one after another, in order: 8% then 15% is 21.8% off. |
+| `discounts[].name` | **Yes** | string | required | Named in estimates and kept in each cost record. Unique. |
+| `discounts[].percent` | **Yes** | number | required | At least 0 and below 100. |
+| `discounts[].storage_classes` | **Yes** | list | every class | Any spelling `--storage-class` takes (`deep-archive`). Can't be combined with `egress`, which has no class. |
+| `discounts[].components` | **Yes** | list | all | `storage`, `requests`, `retrieval`, `egress`, `monitoring`. |
+| `price_overrides.CLASS` | **Yes** | mapping | none | A storage class, and some of: `storage_per_gb_month`, `put_per_1000` (PUT, COPY, POST, LIST), `get_per_1000` (GET, SELECT), `retrieval_per_gb` (every tier), `monitoring_per_1000_objects`. USD, 0 or more. Net already: no discount applies on top. |
+| `use_aws_pricing_api`, `currency`, `pricing_cache_duration` | No | | | Prices are live by default; `estimate --offline-pricing` uses the built-in table. |
+
+A value CargoShip can't use stops every command with exit `2`, naming the key,
+as a file that can't be parsed does. An unknown key inside a discount or an
+override is named on stderr, like any key CargoShip doesn't read. Credits are not
+discounts, and aren't modelled.
 
 ## Validation
 
