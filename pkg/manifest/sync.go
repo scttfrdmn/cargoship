@@ -314,14 +314,15 @@ func ScanLocalTree(rootPath string, excludePatterns []string) (*LocalTree, error
 		// symbolic link, and this returned nil for it as for a directory, so a
 		// source that is a link to a directory saw no entries: sync reported
 		// everything up to date and every ghostship cycle "no changes", while
-		// nothing was stored. It is skipped as the links under it are, and as the
-		// upload scanner skips it, so NothingToUpload refuses it the way upload
-		// does. A root that is a file can't be a source tree either.
+		// nothing was stored. It is skipped as the links under it are, so
+		// NothingToUpload refuses it, naming where it points (#1359). upload and
+		// sync resolve such a root first (ResolveSourceRoot) and scan the
+		// directory. A root that is a file can't be a source tree either.
 		if relPath == "." {
 			switch {
 			case info.IsDir():
 			case info.Mode()&os.ModeSymlink != 0:
-				tree.skip(path, info.Mode())
+				tree.skipRoot(path, info.Mode(), RootLinkTarget(path))
 			default:
 				return fmt.Errorf("source path %s is not a directory", absRoot)
 			}
@@ -451,46 +452,91 @@ func FindLatestManifestForSourceWithDecryption(ctx context.Context, s3Client *s3
 }
 
 func findLatestManifestForSource(ctx context.Context, s3Client *s3.Client, bucket, prefix, sourcePath string, r manifestReader) (*Manifest, error) {
-	// Get absolute path for consistent comparison
-	absSourcePath, err := filepath.Abs(sourcePath)
+	root, err := DirectoryRoot(sourcePath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get absolute source path: %w", err)
 	}
+	v, err := findRootVersions(ctx, s3Client, bucket, prefix, root, r)
+	if err != nil {
+		return nil, err
+	}
+	return v.Latest, nil
+}
 
-	// List all manifests in the bucket/prefix
+// RootVersions is what is stored for a sync's SourceRoot (#1359).
+type RootVersions struct {
+	// Latest is the newest manifest of the root's resolved directory: the
+	// version a sync of the root extends. nil when there is none.
+	Latest *Manifest
+	// ViaGiven is the newest manifest recorded under the root's given path:
+	// as the link (source_link), or as the directory itself (source_path, with
+	// no source_link). nil when there is none.
+	ViaGiven *Manifest
+}
+
+// Retargeted reports whether the root's given path resolved to another
+// directory the last time it was synced: a link that now points elsewhere,
+// a path that was a link and now is a directory, or the other way round.
+func (v RootVersions) Retargeted(root SourceRoot) bool {
+	return v.ViaGiven != nil && !samePath(v.ViaGiven.SourcePath, root.Resolved)
+}
+
+// FindRootVersionsWithDecryption lists the manifests under bucket/prefix once
+// and returns the RootVersions of root, as LatestForRoot picks them.
+// Encrypted manifests are read too, with kmsClient (#990). Errors are as for
+// FindLatestManifestForSourceWithDecryption.
+func FindRootVersionsWithDecryption(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient,
+	bucket, prefix string, root SourceRoot) (RootVersions, error) {
+	return findRootVersions(ctx, s3Client, bucket, prefix, root, decryptingManifests(kmsClient))
+}
+
+func findRootVersions(ctx context.Context, s3Client *s3.Client, bucket, prefix string, root SourceRoot, r manifestReader) (RootVersions, error) {
 	manifests, err := listAllManifests(ctx, s3Client, bucket, prefix, r)
 	if err != nil {
-		return nil, fmt.Errorf("failed to list manifests: %w", err)
+		return RootVersions{}, fmt.Errorf("failed to list manifests: %w", err)
 	}
+	return LatestForRoot(manifests, root), nil
+}
 
-	// Find manifests with matching source path
-	var candidates []*Manifest
-	for _, manifest := range manifests {
-		// Get absolute path of manifest source for comparison
-		manifestAbsPath, err := filepath.Abs(manifest.SourcePath)
-		if err != nil {
-			// Skip if we can't get absolute path
-			continue
+// LatestForRoot picks root's RootVersions from manifests, newest by
+// CreatedAt (#1359).
+//
+// A version belongs to root when its source_path is root's resolved
+// directory. That is the match sync has always made: a manifest records the
+// directory it read, and before v0.48.0 a source was always read as given, so
+// every existing dataset still matches its directory, with or without
+// source_link. A link that now points at another directory therefore
+// continues that directory's dataset, or starts one, never the dataset of the
+// directory it pointed at before; ViaGiven is how the caller tells the user.
+func LatestForRoot(manifests []*Manifest, root SourceRoot) RootVersions {
+	var v RootVersions
+	for _, m := range manifests {
+		if samePath(m.SourcePath, root.Resolved) && newer(m, v.Latest) {
+			v.Latest = m
 		}
-
-		if manifestAbsPath == absSourcePath {
-			candidates = append(candidates, manifest)
+		given := m.SourceLink
+		if given == "" {
+			given = m.SourcePath
+		}
+		if samePath(given, root.Given) && newer(m, v.ViaGiven) {
+			v.ViaGiven = m
 		}
 	}
+	return v
+}
 
-	if len(candidates) == 0 {
-		return nil, nil // No matching manifest found
-	}
+// newer reports whether m is newer than cur, or cur is nil. A tie keeps cur.
+func newer(m, cur *Manifest) bool {
+	return cur == nil || m.CreatedAt.After(cur.CreatedAt)
+}
 
-	// Find the most recent manifest by CreatedAt
-	latest := candidates[0]
-	for _, candidate := range candidates[1:] {
-		if candidate.CreatedAt.After(latest.CreatedAt) {
-			latest = candidate
-		}
-	}
-
-	return latest, nil
+// samePath reports whether a and b are the same path once made absolute, the
+// comparison sync has always made. A path that can't be made absolute
+// matches nothing.
+func samePath(a, b string) bool {
+	absA, errA := filepath.Abs(a)
+	absB, errB := filepath.Abs(b)
+	return errA == nil && errB == nil && absA == absB
 }
 
 // UnreadableManifest is a listed upload whose manifest exists but couldn't be read.

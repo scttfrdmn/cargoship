@@ -49,42 +49,6 @@ func dataKeys(keys []string) []string {
 	return out
 }
 
-// TestUpload_SymlinkedRootFails pins what upload does with a source that is a
-// symbolic link to a directory: symbolic links aren't followed, so it fails
-// with exit 1, names the link and writes nothing. #1336 makes sync and the
-// ghostship cycle do the same.
-func TestUpload_SymlinkedRootFails(t *testing.T) {
-	e := newUploadEmulator(t)
-	link := symlinkedRoot(t)
-	const prefix = "linked-root-upload"
-
-	var err error
-	stderr := captureStderr(t, func() { _, err = e.upload(t, link, prefix) })
-	require.Error(t, err)
-	assert.Equal(t, ExitError, ExitCode(err))
-	assert.Contains(t, err.Error(), "nothing to upload: 1 symbolic link skipped")
-	assert.Contains(t, stderr, link+"\": symbolic link (not followed)")
-	assert.Empty(t, e.keys(t, prefix), "no manifest or object may be written")
-}
-
-// TestSync_SymlinkedRootFails pins #1336 for sync. The delta scan didn't
-// follow the root symlink and skipped the root itself, so it saw no entries:
-// sync printed "No changes detected - everything is up to date!", exited 0,
-// and stored nothing.
-func TestSync_SymlinkedRootFails(t *testing.T) {
-	e := newUploadEmulator(t)
-	link := symlinkedRoot(t)
-	const prefix = "linked-root-sync"
-
-	var err error
-	stderr := captureStderr(t, func() { err = e.sync(t, link, prefix) })
-	require.Error(t, err, "a sync of a symlinked root must not report everything up to date")
-	assert.Equal(t, ExitError, ExitCode(err))
-	assert.Contains(t, err.Error(), "nothing to upload: 1 symbolic link skipped")
-	assert.Contains(t, stderr, link+"\": symbolic link (not followed)")
-	assert.Empty(t, e.keys(t, prefix))
-}
-
 // TestGhostshipRun_SymlinkedRootFails pins #1336 for a ghostship cycle, which
 // logged "no changes; nothing to back up" with a healthy heartbeat every cycle
 // and never stored anything. The cycle now fails, and the heartbeat says why.

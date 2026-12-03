@@ -163,6 +163,7 @@ func NewBuilderFromExisting(existing *Manifest) (*Builder, error) {
 		DatasetID:          existing.DatasetID,
 		VersionOrdinal:     existing.VersionOrdinal,
 		WriterID:           existing.WriterID,
+		SourceLink:         existing.SourceLink, // #1359
 		DeletedPaths:       append([]string(nil), existing.DeletedPaths...),
 		Encryption:         cloneEncryption(existing.Encryption),
 		Deduplication:      existing.Deduplication,
@@ -431,6 +432,15 @@ func (b *Builder) SetWriterID(writerID string) {
 		}
 	}
 	b.manifest.FormatFeatures = append(b.manifest.FormatFeatures, FormatFeatureWriters)
+}
+
+// SetSourceLink records the symbolic link the source was given as, when the
+// upload followed one to the directory in SourcePath (#1359). An empty link
+// leaves the field out. Thread-safe.
+func (b *Builder) SetSourceLink(link string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.manifest.SourceLink = link
 }
 
 // SetEncryption sets encryption metadata (Issue #163, thread-safe)

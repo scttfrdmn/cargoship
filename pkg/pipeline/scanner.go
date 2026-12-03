@@ -455,8 +455,9 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 	errChan := make(chan error, 1)
 
 	go func() {
-		var nonUTF8 []string // #1003: relative paths left out because of their names
-		var emitted int64    // #1239: files sent on, to tell "all skipped" from empty
+		var nonUTF8 []string  // #1003: relative paths left out because of their names
+		var emitted int64     // #1239: files sent on, to tell "all skipped" from empty
+		var rootTarget string // #1359: where the root points, when it is a link
 		err := filepath.Walk(rootPath, func(path string, info os.FileInfo, err error) error {
 			if err != nil {
 				return s.walkError(rootPath, path, info, err)
@@ -494,8 +495,16 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 			// the exclusions and the include list, so an entry the operator left out
 			// is not reported.
 			if info.Mode()&os.ModeSymlink != 0 && !s.config.FollowSymlinks {
+				// #1359: a root that is a link is named with where it points. upload
+				// and sync resolve such a root before the scan; a caller that
+				// doesn't gets here.
+				reason := "symbolic link (not followed)"
+				if path == rootPath {
+					rootTarget = manifest.RootLinkTarget(path)
+					reason = fmt.Sprintf("symbolic link to %s (not followed)", rootTarget)
+				}
 				if n := atomic.AddInt64(&s.skippedSymlinks, 1); n <= maxNamedNonRegular {
-					fmt.Fprintf(os.Stderr, "⚠️  Skipping %q: symbolic link (not followed)\n", path)
+					fmt.Fprintf(os.Stderr, "⚠️  Skipping %q: %s\n", path, reason)
 				}
 				return nil
 			}
@@ -583,7 +592,7 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 		// store nothing. A failed scan writes no final manifest (#999). An empty
 		// tree is not an error.
 		if err == nil && emitted == 0 && symlinks+nonRegular > 0 {
-			err = &manifest.NothingToUploadError{Root: rootPath, Symlinks: symlinks, NonRegular: nonRegular}
+			err = &manifest.NothingToUploadError{Root: rootPath, Symlinks: symlinks, NonRegular: nonRegular, RootTarget: rootTarget}
 		}
 
 		// #1005: the error goes out before either channel closes, and errChan closes

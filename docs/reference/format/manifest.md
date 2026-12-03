@@ -55,6 +55,15 @@ type Manifest struct {
 	SourcePath string `json:"source_path"` // Original local path that was uploaded
 	Hostname   string `json:"hostname"`    // Machine that performed the upload
 
+	// SourceLink is the path the source was given as when it was a symbolic
+	// link to a directory (#1359). upload and sync follow such a link, as
+	// `find -H` does, and SourcePath is then the directory it resolved to: the
+	// one the files were read from, the one their paths sit under, and the one
+	// sync matches earlier versions on. A sync whose link now points elsewhere
+	// warns, using this field. Omitempty and inert: absent when the source was
+	// a directory, and on every manifest written before v0.48.0.
+	SourceLink string `json:"source_link,omitempty"`
+
 	// Sync information (Issue #148)
 	PreviousManifestID string `json:"previous_manifest_id,omitempty"` // For version chain in incremental syncs
 	SyncType           string `json:"sync_type,omitempty"`            // "full" or "incremental" (empty = full for backwards compat)
@@ -141,6 +150,18 @@ type Manifest struct {
 They describe the configured compression, not necessarily each chunk. A chunk of
 already-compressed data can ship as a plain `.tar` even when this says `zstd`.
 See [Compression](/reference/format/compression).
+:::
+
+::: tip `source_path` and `source_link` (since v0.48.0)
+`source_path` is always the directory the files were read from, and every
+`path` sits under it. When the source was given as a symbolic link to a
+directory (`cargoship sync /data/latest …`, with `latest` → `run-43`),
+`source_path` is the resolved directory (`/data/run-43`) and `source_link` is the
+link as given (`/data/latest`). `sync` matches earlier versions of a dataset on
+`source_path`, so a dataset belongs to the directory, not to the link. The field
+is optional: a reader that doesn't know it loses nothing, and a manifest without
+it (every one written before v0.48.0, and any whose source was a directory) reads
+exactly as before.
 :::
 
 ## `FileEntry`
