@@ -588,18 +588,13 @@ func glacierPreflight(ctx context.Context, gr *s3pkg.GlacierRestorer, bucket str
 }
 
 // warnRetrievalPricing says on stderr that report's retrieval estimate is
-// priced from CargoShip's built-in table, once per class of frozen chunk:
-// CargoShip doesn't read retrieval prices from the AWS Price List (#1391).
+// priced from CargoShip's built-in table, once per class it priced (frozen
+// chunks, and GLACIER_IR and IA ones, #1442): CargoShip doesn't read retrieval
+// prices from the AWS Price List (#1391).
 func warnRetrievalPricing(report *s3pkg.AccessibilityReport) {
-	frozen := make(map[string]bool, len(report.Frozen))
-	for _, k := range report.Frozen {
-		frozen[k] = true
-	}
-	for _, o := range report.Objects {
-		if frozen[o.Key] {
-			pricingfallback.Warn(pricingfallback.Fallback{Class: cargoconfig.StorageClass(o.StorageClass),
-				Component: pricingfallback.ComponentRetrieval, Reason: pricingfallback.ReasonNotRead})
-		}
+	for _, class := range report.RetrievalClasses {
+		pricingfallback.Warn(pricingfallback.Fallback{Class: cargoconfig.StorageClass(class),
+			Component: pricingfallback.ComponentRetrieval, Reason: pricingfallback.ReasonNotRead})
 	}
 }
 

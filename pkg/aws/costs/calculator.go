@@ -976,45 +976,32 @@ func (c *Calculator) calculateRestoreCost(
 		RestoreSizeGB:   sizeGB,
 	}
 
-	// The list prices, per 1,000 restore requests and per GB, by class and tier.
-	var perThousand, perGB float64
-	switch storageClass {
-	case config.StorageClassGlacier:
-		switch restoreTier {
-		case "Expedited":
-			perThousand, perGB = GlacierRestoreRequestExpedited, GlacierRestorePerGBExpedited
-		case "Bulk":
-			perThousand, perGB = GlacierRestoreRequestBulk, GlacierRestorePerGBBulk
-		default: // Standard
-			perThousand, perGB = GlacierRestoreRequestStandard, GlacierRestorePerGBStandard
-		}
-
-	case config.StorageClassDeepArchive:
-		switch restoreTier {
-		case "Bulk":
-			perThousand, perGB = DeepArchiveRestoreRequestBulk, DeepArchiveRestorePerGBBulk
-		default: // Standard
-			perThousand, perGB = DeepArchiveRestoreRequestStandard, DeepArchiveRestorePerGBStandard
-		}
-
-	default:
-		// Non-archive tiers don't have restore costs
+	archive := pricingfallback.NeedsRestore(storageClass)
+	if !archive && pricingfallback.RetrievalPricePerGB(storageClass, restoreTier) == 0 {
+		// Nothing to restore, and no fee to read it back.
 		return breakdown
 	}
-	// #1391: net of the contract pricing. A retrieval_per_gb override replaces
-	// the per-GB price, not the requests'.
-	breakdown.RestoreRequestCost = c.rate(storageClass, pricingfallback.ComponentRetrieval, pricing.VerbRestoreRequest, perThousand).
-		Cost(float64(numObjects) / 1000).NetCost
-	breakdown.RestorePerGBCost = c.rate(storageClass, pricingfallback.ComponentRetrieval, "", perGB).Cost(sizeGB).NetCost
+	// The restore requests (archive classes) and the per-GB retrieval fee,
+	// which GLACIER_IR and the IA classes bill on reads too (#1442), through
+	// the pricer the restore pre-flight uses, so --max-restore-cost and these
+	// estimates agree. #1391: net of the contract pricing. A retrieval_per_gb
+	// override replaces the per-GB price, not the requests'.
+	rc := c.contract.Retrieval(storageClass, restoreTier, numObjects, sizeGB)
+	c.mu.Lock()
+	c.applied = pricing.MergeNames(c.applied, rc.Applied...)
+	c.mu.Unlock()
+	breakdown.RestoreRequestCost = rc.Requests.NetCost
+	breakdown.RestorePerGBCost = rc.PerGB.NetCost
 	// Restore prices are the table's: CargoShip doesn't read them from the
 	// Price List (#1391).
 	c.fellBack(pricingfallback.Fallback{Class: storageClass, Component: pricingfallback.ComponentRetrieval,
 		Region: c.region, Reason: pricingfallback.ReasonNotRead}, string(storageClass))
 
 	// Calculate temporary storage cost (restored objects stored in STANDARD for access)
-	// Assume restored data is kept for specified number of days
+	// Assume restored data is kept for specified number of days. Only an
+	// archive restore makes a temporary copy.
 	breakdown.RestoreDays = restoreDays
-	if restoreDays > 0 {
+	if restoreDays > 0 && archive {
 		standardStorageCost := c.calculateStorageCost(ctx, sizeGB, config.StorageClassStandard)
 		breakdown.TemporaryStorageCost = standardStorageCost * (float64(restoreDays) / 30.0)
 	}

@@ -52,6 +52,12 @@ aws s3 cp s3://BUCKET/PREFIX/uploads/ID/ s3://BUCKET/PREFIX/uploads/ID/ --recurs
   --storage-class DEEP_ARCHIVE --metadata-directive COPY
 ```
 
+## Next release (unreleased)
+
+| Change | What to do |
+|--------|------------|
+| **`restore` and `browse` count every retrieval fee** (#1442). The retrieval estimate that `--max-restore-cost` and `--dry-run` use priced only the per-GB fee of GLACIER and DEEP_ARCHIVE chunks. It left out the restore request each chunk bills (per 1,000: GLACIER $10 expedited and $0.05 standard; DEEP_ARCHIVE $0.10 standard and $0.025 bulk), and the per-GB fee S3 bills on reads from GLACIER_IR ($0.03) and STANDARD_IA and ONEZONE_IA ($0.01), which it counted as free. Now both are in the estimate, net of `cost_control.pricing`, and the cap is compared with the total. 1,000 GLACIER chunks of 10 MiB at `expedited` went from $0.29 to $10.29, and 100 GiB of GLACIER_IR from $0.00 to $3.00. The text adds an `including $X for N restore request(s)` line under the estimate when the requests cost anything. | A script with a `--max-restore-cost` set from the old estimates may now abort: run `--dry-run` and raise the cap if the new total is what you expect to pay. |
+
 ## v0.50.0
 
 | Change | What to do |
