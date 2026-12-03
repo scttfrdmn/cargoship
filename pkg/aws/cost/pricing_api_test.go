@@ -10,9 +10,12 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/pricing"
-	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/aws/config"
+	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
 // fakePricingClient is a pricingAPIClient that returns canned Price List
@@ -105,13 +108,13 @@ func TestGetAWSRequestPrice_UnmappedType(t *testing.T) {
 
 func TestQueryAWSPrice_NoUsablePrice(t *testing.T) {
 	pm := newTestPricingManager(t, &fakePricingClient{products: []string{`{"bogus":true}`}})
-	_, err := pm.queryAWSPrice(context.Background(), "us-east-1", map[string]string{"productFamily": "Storage"})
+	_, err := pm.queryAWSPrice(context.Background(), "us-east-1", map[string]string{"productFamily": "Storage"}, nil)
 	assert.Error(t, err)
 }
 
 func TestQueryAWSPrice_APIError(t *testing.T) {
 	pm := newTestPricingManager(t, &fakePricingClient{err: fmt.Errorf("boom")})
-	_, err := pm.queryAWSPrice(context.Background(), "us-east-1", map[string]string{"productFamily": "Storage"})
+	_, err := pm.queryAWSPrice(context.Background(), "us-east-1", map[string]string{"productFamily": "Storage"}, nil)
 	assert.Error(t, err)
 }
 
@@ -134,27 +137,32 @@ func TestGetRequestPrice_UsesAPIWhenAvailable(t *testing.T) {
 	assert.InDelta(t, 0.0004, price, 1e-9)
 }
 
-func TestS3StorageVolumeType(t *testing.T) {
-	cases := map[config.StorageClass]string{
+// TestStorageQuery_UsesTheSharedMapping: the budget gate's storage query asks
+// for the volumeType of the one class mapping pkg/aws/pricing holds for both
+// live-pricing paths (#1277): the two packages each had a copy. A class with no
+// row (DEEP_ARCHIVE) queries nothing.
+func TestStorageQuery_UsesTheSharedMapping(t *testing.T) {
+	want := map[config.StorageClass]string{
 		config.StorageClassStandard:           "Standard",
 		config.StorageClassStandardIA:         "Standard - Infrequent Access",
 		config.StorageClassOneZoneIA:          "One Zone - Infrequent Access",
 		config.StorageClassIntelligentTiering: "Intelligent-Tiering Frequent Access",
 		config.StorageClassGlacierIR:          "Glacier Instant Retrieval",
-		config.StorageClassDeepArchive:        "Glacier Deep Archive",
+		config.StorageClassGlacier:            "Amazon Glacier",
 	}
-	for sc, want := range cases {
-		got, ok := s3StorageVolumeType(sc)
-		assert.True(t, ok, "storage class %q should map", sc)
-		assert.Equal(t, want, got, "storage class %q", sc)
+	for _, sc := range pricingfallback.Classes() {
+		vt, ok := pricelist.StorageVolumeType(sc)
+		assert.Equal(t, want[sc], vt, "shared volume type for %s", sc)
+		client := newFixturePricingClient(t)
+		pm := newTestPricingManager(t, client)
+		_, err := pm.getStoragePrice(context.Background(), sc, "us-east-1")
+		require.NoError(t, err)
+		if !ok {
+			assert.Empty(t, client.queries, "%s has no live price; it must query nothing", sc)
+			continue
+		}
+		assert.True(t, client.queried("volumeType", vt), "%s must query volumeType %q", sc, vt)
 	}
-
-	_, ok := s3StorageVolumeType(config.StorageClass("BOGUS"))
-	assert.False(t, ok, "unknown storage class must not map")
-	// GLACIER (Flexible Retrieval) has no verified volume type; it must not
-	// borrow Glacier Instant Retrieval's.
-	vt, ok := s3StorageVolumeType(config.StorageClassGlacier)
-	assert.False(t, ok, "GLACIER volume type = %q, want none", vt)
 }
 
 func TestS3RequestGroup(t *testing.T) {

@@ -18,6 +18,12 @@ size, and the bill, is usually lower.
 GLACIER_IR, GLACIER or DEEP_ARCHIVE, in any case, with "-" for "_"
 (deep-archive). Any other class is a usage error.
 
+Prices come from the AWS Price List API (pricing:GetProducts) by default, as
+the budget gate's do. --offline-pricing uses the built-in price table instead,
+for a run without AWS credentials or network. A class or price the API
+doesn't give (DEEP_ARCHIVE storage, data transfer out) is priced from the
+table either way. --real-time-pricing is deprecated: it is the default.
+
 --show-comparison compares a naive upload (one object per file) with CargoShip,
 stored the way upload would store the tree with its defaults. upload stores a
 small tree direct, one object per file, so for one it reports no savings, and
@@ -31,6 +37,7 @@ Examples:
   cargoship estimate /data --storage-class glacier --format json
   cargoship estimate /data --storage-class deep-archive
   cargoship estimate . --show-recommendations --region us-west-2
+  cargoship estimate ./data --offline-pricing
 
 ```
 cargoship estimate [path] [flags]
@@ -43,7 +50,7 @@ cargoship estimate [path] [flags]
   -f, --format string              Output format (table, json) (default "table")
   -h, --help                       help for estimate
       --max-prefixes int           Maximum prefixes for parallel upload analysis (0 = auto)
-      --real-time-pricing          Use real-time AWS pricing (requires AWS credentials)
+      --offline-pricing            Price from the built-in table, without calling the AWS Price List API (no credentials needed)
       --region string              AWS region for cost calculation (default: AWS_REGION / profile, else the config file's aws.region, else us-east-1)
       --show-comparison            Show cost comparison: naive upload vs CargoShip, as upload would store the tree (chunks, or one object per file for a small tree)
       --show-parallel              Show parallel upload optimization recommendations (default true)

@@ -223,8 +223,8 @@ func (c *Calculator) calculateTransferCost(ctx context.Context, sizeGB float64) 
 		}
 	}
 
-	// Fallback pricing
-	return chargeableGB * 0.09 // $0.09/GB for data transfer out
+	// Fallback pricing from the canonical table (#237).
+	return chargeableGB * pricingfallback.InternetEgressUSDPerGB
 }
 
 // calculateRequestCost calculates PUT request costs. Both the live

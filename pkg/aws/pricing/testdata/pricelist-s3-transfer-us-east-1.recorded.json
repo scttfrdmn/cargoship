@@ -1,0 +1,137 @@
+[
+  {
+    "product": {
+      "productFamily": "Data Transfer",
+      "attributes": {
+        "fromLocationType": "AWS Region",
+        "toRegionCode": "",
+        "servicecode": "AmazonS3",
+        "usagetype": "USE1-CloudFront-In-Bytes",
+        "fromRegionCode": "us-east-1",
+        "transferType": "InterRegion Inbound",
+        "servicename": "Amazon Simple Storage Service",
+        "fromLocation": "US East (N. Virginia)",
+        "toLocationType": "AWS Edge Location",
+        "toLocation": "Amazon CloudFront",
+        "operation": ""
+      },
+      "sku": "DSRCY8JKSNE8YYC3"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "DSRCY8JKSNE8YYC3.JRTCKXETXF": {
+          "priceDimensions": {
+            "DSRCY8JKSNE8YYC3.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.0 per GB for S3-DT-InterRegion Inbound",
+              "appliesTo": [],
+              "rateCode": "DSRCY8JKSNE8YYC3.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000000000"
+              }
+            }
+          },
+          "sku": "DSRCY8JKSNE8YYC3",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "Data Transfer",
+      "attributes": {
+        "fromLocationType": "AWS Region",
+        "toRegionCode": "",
+        "servicecode": "AmazonS3",
+        "usagetype": "USE1-CloudFront-Out-Bytes",
+        "fromRegionCode": "us-east-1",
+        "transferType": "InterRegion Outbound",
+        "servicename": "Amazon Simple Storage Service",
+        "fromLocation": "US East (N. Virginia)",
+        "toLocationType": "AWS Edge Location",
+        "toLocation": "Amazon CloudFront",
+        "operation": ""
+      },
+      "sku": "QP7TRQVACWFWF76K"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "QP7TRQVACWFWF76K.JRTCKXETXF": {
+          "priceDimensions": {
+            "QP7TRQVACWFWF76K.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.0 per GB for S3-DT-InterRegion Outbound",
+              "appliesTo": [],
+              "rateCode": "QP7TRQVACWFWF76K.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000000000"
+              }
+            }
+          },
+          "sku": "QP7TRQVACWFWF76K",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "Data Transfer",
+      "attributes": {
+        "fromLocationType": "AWS Region",
+        "toRegionCode": "",
+        "servicecode": "AmazonS3",
+        "usagetype": "DataTransfer-Out-Bytes",
+        "fromRegionCode": "us-east-1",
+        "transferType": "AWS Outbound",
+        "servicename": "Amazon Simple Storage Service",
+        "fromLocation": "US East (N. Virginia)",
+        "toLocationType": "Other",
+        "toLocation": "External",
+        "operation": ""
+      },
+      "sku": "RYYTS5ZVVDHWE4WC"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "RYYTS5ZVVDHWE4WC.JRTCKXETXF": {
+          "priceDimensions": {
+            "RYYTS5ZVVDHWE4WC.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.0 per GB for S3-DT-AWS Outbound",
+              "appliesTo": [],
+              "rateCode": "RYYTS5ZVVDHWE4WC.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000000000"
+              }
+            }
+          },
+          "sku": "RYYTS5ZVVDHWE4WC",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  }
+]

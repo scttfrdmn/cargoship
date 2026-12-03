@@ -142,8 +142,9 @@ func TestEstimateArchivalCost_DeepArchiveRequestCost(t *testing.T) {
 
 // TestLiveStoragePrice_GlacierClasses pins the storage half of the GIR mix-up
 // (#1208 fixed the request half): the Price List's "Glacier Instant Retrieval"
-// volume type is GLACIER_IR, not GLACIER. GLACIER (Flexible Retrieval) has no
-// verified volume type here, so it is priced from the table.
+// volume type is GLACIER_IR, not GLACIER. GLACIER (Flexible Retrieval) is
+// "Amazon Glacier" (the recorded Price List, #1391); this hand-written fixture
+// has no such product, so GLACIER is priced from the table.
 func TestLiveStoragePrice_GlacierClasses(t *testing.T) {
 	client := newFixturePricingClient(t)
 	pm := newTestPricingManager(t, client)
@@ -158,5 +159,6 @@ func TestLiveStoragePrice_GlacierClasses(t *testing.T) {
 	got, err = pm.getStoragePrice(context.Background(), config.StorageClassGlacier, "us-east-1")
 	require.NoError(t, err)
 	assert.InDelta(t, pricingfallback.StoragePrice(config.StorageClassGlacier), got, 1e-12)
-	assert.Empty(t, client.queries, "GLACIER must not be priced from Glacier Instant Retrieval's volume type")
+	assert.True(t, client.queried("volumeType", "Amazon Glacier"), "GLACIER must query its own volume type")
+	assert.False(t, client.queried("volumeType", "Glacier Instant Retrieval"), "GLACIER must not be priced from Glacier Instant Retrieval's volume type")
 }

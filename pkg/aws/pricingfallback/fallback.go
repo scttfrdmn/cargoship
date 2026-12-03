@@ -29,12 +29,15 @@ func StoragePrice(storageClass config.StorageClass) float64 {
 	case config.StorageClassOneZoneIA:
 		return 0.01
 	case config.StorageClassIntelligentTiering:
-		// Intelligent-Tiering frequent-access tier is priced at Standard; the
-		// small monitoring/automation fee is not modeled here. (Reconciled to
-		// 0.0225 across the former stacks — #237.)
-		return 0.0225
+		// The frequent-access tier, where new objects land: the recorded Price
+		// List (us-east-1, 2026-12-03) has it at $0.023, as Standard. #237 had
+		// reconciled the stacks to $0.0225. The monitoring fee is
+		// MonitoringCost's.
+		return 0.023
 	case config.StorageClassGlacier:
-		return 0.004
+		// Glacier Flexible Retrieval: $0.0036 in the recorded Price List; it
+		// was $0.004 (#1277).
+		return 0.0036
 	case config.StorageClassGlacierIR:
 		// Glacier Instant Retrieval (#995). Unmodelled, it fell to the STANDARD
 		// default below, about 5.75x too high.
@@ -45,6 +48,13 @@ func StoragePrice(storageClass config.StorageClass) float64 {
 		return 0.023
 	}
 }
+
+// InternetEgressUSDPerGB is the price of S3 data transfer out to the internet,
+// in USD per GB: the first 10 TB a month in us-east-1. Ingress is free. It is
+// the one egress price every pricing stack uses (#237); the AmazonS3 Price List
+// lists this egress at $0.00 (it is billed under AWSDataTransfer), so there is
+// no live price for it yet (#1391).
+const InternetEgressUSDPerGB = 0.09
 
 // RequestPrice returns the request price in USD per 1,000 requests for a verb
 // and storage class.
