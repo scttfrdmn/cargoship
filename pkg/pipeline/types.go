@@ -293,6 +293,7 @@ type Pipeline struct {
 
 	// Cleanup tracking (Issue #158)
 	resumeIdx      *resumeIndex // #904: stored state of a resumed upload (nil unless ResumeMode)
+	resumeSource   string       // #1435: the source_path the resumed upload's partial manifest records
 	uploadedKeys   []string     // All uploaded S3 keys for cleanup on failure
 	uploadedKeysMu sync.Mutex   // Protects uploadedKeys list
 }

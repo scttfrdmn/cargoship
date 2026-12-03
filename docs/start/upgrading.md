@@ -52,6 +52,12 @@ aws s3 cp s3://BUCKET/PREFIX/uploads/ID/ s3://BUCKET/PREFIX/uploads/ID/ --recurs
   --storage-class DEEP_ARCHIVE --metadata-directive COPY
 ```
 
+## Next release (unreleased)
+
+| Change | What to do |
+|--------|------------|
+| **A resume refuses another source's upload** (#1435). `create upload --resume DIR` took the newest partial manifest under the prefix, whichever directory it was an upload of, from the first 1,000 keys only. It finished that upload with DIR's files in it, while the files of the first directory it hadn't stored yet went missing, and exited 0. Now it lists every page and picks the newest unfinished upload of DIR to this bucket and prefix. An upload with an encrypted manifest (`--encrypt-manifest`) is never picked, since `create upload` can't read its source, but the warning or error names it. Every resume (`create upload --resume`, `upload --resume`, `cargoship resume`) now refuses an upload whose partial manifest records another source, bucket or prefix, naming what it records. | If a `create upload --resume` now fails with "no interrupted upload of DIR", there is nothing of DIR's to resume: run it without `--resume`. If you ever resumed with `create upload` from a directory other than the one the upload was started from, upload the first directory again: that upload lacks the files the interrupted run hadn't stored, and holds the other directory's. |
+
 ## v0.50.0
 
 | Change | What to do |
