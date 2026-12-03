@@ -191,6 +191,8 @@ for you and reports the estimated cost:
 - `--restore-days` — how many days to keep the restored copy available (default 7).
 - `--max-restore-cost` — abort if the estimated retrieval cost exceeds this USD limit.
   The check runs before any retrieval is requested, so an aborted restore costs nothing.
+  It compares the **net** retrieval cost, after your
+  [contract pricing](/guides/cost/estimate#contract-pricing).
 - `--dry-run` — show the size and estimated cost without requesting a retrieval or
   restoring anything.
 
@@ -216,10 +218,33 @@ For a small upload whose one chunk is in DEEP_ARCHIVE, the dry run prints:
    Chunks:            1
    Data (compressed): 31 MB
    Retrieval cost:    $0.0006 USD (Standard tier)
+   Data transfer out: $0.0027 USD
+                      if the data leaves AWS for the internet; to EC2 in us-east-1 it transfers nothing billable
 ```
 
-The estimate covers the retrieval charge only. Downloading the thawed data to a
-machine outside AWS is billed as data transfer out on top.
+**Retrieval** is the thaw. It is priced net of your
+[contract pricing](/guides/cost/estimate#contract-pricing): a `retrieval_per_gb`
+override, or a discount on `retrieval`, shows as `net (list $…, savings $…)`.
+
+**Data transfer out** is what downloading the restored data to a machine outside
+AWS costs. It assumes the data leaves AWS for the internet; a restore run on EC2
+in the bucket's region transfers nothing billable, so ignore the line there. The
+price is AWS's internet egress, live from the Price List when the credentials
+allow `pricing:GetProducts` (else the built-in table, said on stderr), at its first
+tier: it errs high, never low. With an
+[egress waiver](/guides/cost/estimate#egress-waiver-gdew) configured, the line
+reads:
+
+```
+   Data transfer out: $0.0000 USD net (list $0.0027, savings $0.0027), waived under GDEW (applied at the payer account; credit expected next month)
+```
+
+`--max-restore-cost` caps the retrieval only, not the data transfer. With
+`--json`, the dry run gives `retrieval_cost_usd` (net), `retrieval_cost_list_net`,
+`egress_cost_usd` (net) and `egress` (`list_cost`, `net_cost`, `savings`,
+`list_price_per_gb`, `price_source`, `waiver`, `waiver_percent`, `assumes`); a
+finished restore's JSON gains `egress_cost_usd`. Nothing records restore costs in
+the budget ledger: budgets count uploads.
 
 ::: warning Retrieval costs real money
 Glacier and Deep Archive charge per-GB retrieval fees on top of storage, and

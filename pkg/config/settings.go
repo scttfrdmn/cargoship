@@ -28,6 +28,7 @@ var readKeys = []string{
 	requireLivePricingKey,           // the budget gate refuses table prices (cmd/budget_store.go)
 	discountsKey,                    // contract pricing: every cost manager (cmd/cost_control.go)
 	priceOverridesKey,               // contract pricing: every cost manager (cmd/cost_control.go)
+	egressWaiverKey,                 // GDEW: the restore and browse egress estimate (cmd/restore_egress.go)
 }
 
 // budgetStoreKey names the budget store the budget-checked commands enforce

@@ -194,6 +194,42 @@ savings. An overridden price is `custom_pricing` in `price_sources`, and
 [`require_live_pricing`](/guides/cost/budgets#where-the-cost-estimate-s-prices-come-from)
 doesn't refuse it, since the net price isn't the built-in table's.
 
+### Egress waiver (GDEW)
+
+AWS's **Global Data Egress Waiver** (GDEW) waives data transfer out to the
+internet for qualifying research and education institutions. If your account is
+covered, say so:
+
+```yaml
+cost_control:
+  pricing:
+    egress_waiver:
+      program: gdew   # or none
+      percent: 100    # the default: covered egress is waived in full
+```
+
+Internet egress is then priced at list (gross), net of the waiver
+(gross × (1 − percent/100)), and the savings between, labelled
+`waived under GDEW (applied at the payer account; credit expected next month)`.
+That is the restore and browse estimate of
+[data transfer out](/guides/restoring#glacier). An egress discount in
+`discounts` applies first, the waiver after it.
+
+- **AWS applies GDEW at the master payer (management) account,** as a credit on
+  the next month's bill. The credit may not be allocated back to your account,
+  so your own account's bill can still show the egress. CargoShip doesn't model
+  the waiver's cap: it is set against the payer's total spend, which a linked
+  account can't see.
+- **Lower `percent`** (0 to 100) if your payer passes on only part of the credit.
+- **CargoShip can't check eligibility.** The setting is your word that the
+  account is covered. AWS's conditions include: at least 80% of the
+  organisation's data egress goes over an approved National Research and
+  Education Network (NREN); the accounts are institutional; the workloads run
+  in an approved Region; and some kinds of egress are excluded. Check with your
+  AWS account team.
+- `program` is required, `gdew` or `none`; a `percent` outside 0 to 100 stops
+  every command with exit `2`.
+
 A value CargoShip can't use stops every command with exit `2`, naming the key: a
 percent outside [0, 100), a missing name or percent, an unknown storage class or
 component, a negative rate, or a value of the wrong type. An unknown key inside a

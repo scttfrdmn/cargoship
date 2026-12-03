@@ -15,6 +15,7 @@ import (
 	"github.com/aws/smithy-go"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
@@ -155,8 +156,15 @@ type AccessibilityReport struct {
 	// JustRequested contains the Frozen keys RequestRestore issued RestoreObject
 	// for. Check alone leaves it empty.
 	JustRequested []string
-	// EstimatedCostUSD is the approximate retrieval fee for frozen objects (USD).
+	// EstimatedCostUSD is the approximate retrieval fee for frozen objects
+	// (USD), net of the GlacierRestorer's contract pricing (#1391).
 	EstimatedCostUSD float64
+	// RetrievalListNet is EstimatedCostUSD at list prices and net, and the
+	// savings.
+	RetrievalListNet pricing.Amount
+	// DiscountsApplied names the discounts and price overrides that priced
+	// the retrieval.
+	DiscountsApplied []string
 	// TotalSizeGB is the sum of all object sizes in GB.
 	TotalSizeGB float64
 }
@@ -189,6 +197,9 @@ type GlacierRestorer struct {
 	// keeps its chunks at "<p>//uploads/…", not where the manifest's keys
 	// resolve (#1105).
 	AltKey func(key string) (string, bool)
+	// Contract is the user's contract pricing (cost_control.pricing, #1391):
+	// Check prices the retrieval fee net of it. nil is none.
+	Contract *pricing.Contract
 }
 
 // NewGlacierRestorer creates a GlacierRestorer using the provided S3 client.
@@ -229,11 +240,19 @@ func (gr *GlacierRestorer) Check(ctx context.Context, bucket string, keys []stri
 			report.InProgress = append(report.InProgress, key)
 
 		case GlacierObjectFrozen:
-			// The per-GB retrieval fee, from the canonical table (#237, #1391).
-			// DEEP_ARCHIVE has no Expedited tier, so it is priced as Standard.
-			costPerGB := pricingfallback.RetrievalPricePerGB(config.StorageClass(info.StorageClass), string(tier))
-			sizeGB := float64(info.SizeBytes) / (1024 * 1024 * 1024)
-			report.EstimatedCostUSD += sizeGB * costPerGB
+			// The per-GB retrieval fee, from the canonical table (#237, #1391),
+			// net of the contract pricing: a retrieval_per_gb override, else
+			// the list less the retrieval discounts. DEEP_ARCHIVE has no
+			// Expedited tier, so it is priced as Standard.
+			class := config.StorageClass(info.StorageClass)
+			r := gr.Contract.Rate(class, pricingfallback.ComponentRetrieval, "",
+				pricingfallback.RetrievalPricePerGB(class, string(tier)))
+			cost := r.Cost(float64(info.SizeBytes) / (1024 * 1024 * 1024))
+			report.RetrievalListNet = report.RetrievalListNet.Plus(cost)
+			report.EstimatedCostUSD = report.RetrievalListNet.NetCost
+			if r.Override || r.Net != r.List {
+				report.DiscountsApplied = pricing.MergeNames(report.DiscountsApplied, r.Applied...)
+			}
 			report.Frozen = append(report.Frozen, key)
 		}
 	}
@@ -483,9 +502,14 @@ func FormatAccessibilityReport(report *AccessibilityReport, tier RestoreTier) st
 	if len(report.InProgress) > 0 {
 		fmt.Fprintf(&sb, "⏳ %d chunk(s) already being restored (in-progress)\n", len(report.InProgress))
 	}
-	if report.EstimatedCostUSD > 0 {
-		fmt.Fprintf(&sb, "💰 Estimated retrieval cost: $%.4f USD (%.2f GB at %s tier)\n",
-			report.EstimatedCostUSD, report.TotalSizeGB, tier)
+	if report.EstimatedCostUSD > 0 || report.RetrievalListNet.Savings != 0 {
+		note := ""
+		if a := report.RetrievalListNet; a.Savings != 0 {
+			// #1391: net of the contract pricing.
+			note = fmt.Sprintf(" net (list $%.4f, savings $%.4f)", a.ListCost, a.Savings)
+		}
+		fmt.Fprintf(&sb, "💰 Estimated retrieval cost: $%.4f USD%s (%.2f GB at %s tier)\n",
+			report.EstimatedCostUSD, note, report.TotalSizeGB, tier)
 	}
 
 	return sb.String()

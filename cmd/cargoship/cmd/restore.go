@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	s3pkg "github.com/scttfrdmn/cargoship/pkg/aws/s3"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -256,12 +257,23 @@ Examples:
 				// #1119: chunkKeys are resolved keys; StoredBytes resolves the
 				// manifest's own keys to match, and counts direct objects too.
 				totalBytes := se.StoredBytes(chunkKeys)
+				// #1391: what downloading them out of AWS would cost.
+				egress := estimateRestoreEgress(ctx, cfg, cargoconfig.ClientBucketRegion(s3Client, bucket), totalBytes)
 				if jsonOutput {
 					// #894: a --json dry run reports as JSON too.
-					return json.NewEncoder(os.Stdout).Encode(map[string]any{
+					out := map[string]any{
 						"dry_run": true, "chunks": len(chunkKeys), "bytes": totalBytes,
 						"retrieval_cost_usd": report.EstimatedCostUSD, "tier": string(restoreTier),
-					})
+						"retrieval_cost_list_net": report.RetrievalListNet,
+						"egress_cost_usd":         egressCostUSD(egress),
+					}
+					if egress != nil {
+						out["egress"] = egress
+					}
+					if len(report.DiscountsApplied) > 0 {
+						out["discounts_applied"] = report.DiscountsApplied
+					}
+					return json.NewEncoder(os.Stdout).Encode(out)
 				}
 				fmt.Printf("\n📊 Dry-run summary:\n")
 				if m.IsDirectUpload() {
@@ -273,8 +285,9 @@ Examples:
 					fmt.Printf("   Data (compressed): %s\n", humanize.Bytes(uint64(totalBytes)))
 				}
 				if report.EstimatedCostUSD > 0 {
-					fmt.Printf("   Retrieval cost:    $%.4f USD (%s tier)\n", report.EstimatedCostUSD, restoreTier)
+					fmt.Printf("   Retrieval cost:    $%.4f USD%s (%s tier)\n", report.EstimatedCostUSD, retrievalNote(report), restoreTier)
 				}
+				fmt.Print(egressLines(egress, cargoconfig.ClientBucketRegion(s3Client, bucket)))
 				return nil
 			}
 
@@ -367,14 +380,19 @@ Examples:
 			// (`cargoship restore ... && rm -rf ./local`), so a green exit code
 			// on an empty restore is what deletes someone's only copy. The exit
 			// code has to agree with the numbers printed beside it.
+			// #1391: the egress of what was downloaded, if it left AWS.
+			var egress *cost.EgressEstimate
+			if stats.ChunksDownloaded > 0 {
+				egress = estimateRestoreEgress(ctx, cfg, cargoconfig.ClientBucketRegion(s3Client, bucket), se.StoredBytes(chunkKeys))
+			}
 			if jsonOutput {
 				errs := stats.Errors
 				if errs == nil {
 					errs = []string{}
 				}
 				errJSON, _ := json.Marshal(errs)
-				fmt.Printf(`{"restored":%d,"failed":%d,"skipped":%d,"superseded":%d,"bytes":%d,"chunks_downloaded":%d,"retrieval_cost_usd":%.4f,"errors":%s}`+"\n",
-					stats.Restored, stats.Failed, stats.Skipped, stats.Superseded, stats.Bytes, stats.ChunksDownloaded, report.EstimatedCostUSD, errJSON)
+				fmt.Printf(`{"restored":%d,"failed":%d,"skipped":%d,"superseded":%d,"bytes":%d,"chunks_downloaded":%d,"retrieval_cost_usd":%.4f,"egress_cost_usd":%.4f,"errors":%s}`+"\n",
+					stats.Restored, stats.Failed, stats.Skipped, stats.Superseded, stats.Bytes, stats.ChunksDownloaded, report.EstimatedCostUSD, egressCostUSD(egress), errJSON)
 				return restoreOutcomeError(stats)
 			}
 
@@ -390,8 +408,9 @@ Examples:
 			fmt.Printf("   Data written:      %s\n", humanize.Bytes(uint64(stats.Bytes)))
 			fmt.Print(downloadedLine(m, stats.ChunksDownloaded)) // #1310
 			if report.EstimatedCostUSD > 0 {
-				fmt.Printf("   Retrieval cost:    $%.4f USD\n", report.EstimatedCostUSD)
+				fmt.Printf("   Retrieval cost:    $%.4f USD%s\n", report.EstimatedCostUSD, retrievalNote(report))
 			}
+			fmt.Print(egressLines(egress, cargoconfig.ClientBucketRegion(s3Client, bucket)))
 			fmt.Printf("   Output directory:  %s\n", outputDir)
 
 			return restoreOutcomeError(stats)
@@ -529,7 +548,19 @@ func downloadedLine(m *manifest.Manifest, n int64) string {
 func chunkRestorer(c s3pkg.GlacierS3Client, days int32, se *manifest.SelectiveExtractor) *s3pkg.GlacierRestorer {
 	gr := s3pkg.NewGlacierRestorer(c, days)
 	gr.AltKey = se.LegacyObjectKey
+	// #1391: the retrieval estimate, and the --max-restore-cost cap, are net
+	// of the config file's contract pricing.
+	gr.Contract = userContract()
 	return gr
+}
+
+// retrievalNote is the list and savings note after a net retrieval cost, ""
+// when nothing was saved (#1391).
+func retrievalNote(report *s3pkg.AccessibilityReport) string {
+	if a := report.RetrievalListNet; a.Savings != 0 {
+		return fmt.Sprintf(" net (list $%.4f, savings $%.4f)", a.ListCost, a.Savings)
+	}
+	return ""
 }
 
 // glacierPreflight checks the chunks a restore needs and applies the

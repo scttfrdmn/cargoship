@@ -20,22 +20,44 @@ import (
 //     another in the order listed: 10% then 20% is 28% off, not 30%.
 //   - The list price stays AWS's, live when the Price List answers, so the
 //     savings shown are against what AWS publishes today.
+//   - An egress waiver (GDEW) takes its percent off internet egress last,
+//     after any egress discount: at 100%, egress nets to $0.
 type Contract struct {
 	discounts []config.Discount
 	overrides map[config.StorageClass]config.PriceOverride
+	// waiver is the share of internet egress waived, 0 to 100.
+	waiver float64
 }
+
+// GDEWLabel says how CargoShip treats egress waived under AWS's Global Data
+// Egress Waiver (#1391): AWS applies the waiver at the master payer account,
+// as a credit on the next month's bill.
+const GDEWLabel = "waived under GDEW (applied at the payer account; credit expected next month)"
+
+// GDEWName is the name a GDEW waiver is recorded under among the discounts
+// applied.
+const GDEWName = "GDEW egress waiver"
 
 // NewContract returns cfg's contract pricing. A nil cfg is no contract.
 func NewContract(cfg *config.PricingConfig) *Contract {
 	if cfg == nil {
 		return &Contract{}
 	}
-	return &Contract{discounts: slices.Clone(cfg.Discounts), overrides: cfg.PriceOverrides}
+	return &Contract{discounts: slices.Clone(cfg.Discounts), overrides: cfg.PriceOverrides,
+		waiver: cfg.EgressWaiver.WaivedPercent()}
 }
 
 // Empty reports whether c changes no price.
 func (c *Contract) Empty() bool {
-	return c == nil || (len(c.discounts) == 0 && len(c.overrides) == 0)
+	return c == nil || (len(c.discounts) == 0 && len(c.overrides) == 0 && c.waiver == 0)
+}
+
+// EgressWaiverPercent is the share of internet egress c waives, 0 to 100.
+func (c *Contract) EgressWaiverPercent() float64 {
+	if c == nil {
+		return 0
+	}
+	return c.waiver
 }
 
 // Rate is one unit price at list and net of a contract.
@@ -50,11 +72,17 @@ type Rate struct {
 	Applied []string
 	// Override is set when Net is a price override.
 	Override bool
+	// Waived is the percent of the price an egress waiver took off, after the
+	// discounts; 0 when none applies. See GDEWLabel.
+	Waived float64
 }
 
 // Cost is quantity units at r: the cost at list prices and net.
 func (r Rate) Cost(quantity float64) Amount {
-	return NewAmount(quantity*r.List, quantity*r.Net)
+	// The explicit conversions round each product, so the compiler can't fuse
+	// one into NewAmount's subtraction (an FMA on arm64): that left a cost
+	// whose list and net are equal with a tiny, nonzero saving.
+	return NewAmount(float64(quantity*r.List), float64(quantity*r.Net))
 }
 
 // Verbs a contract prices requests by, for Rate.
@@ -113,6 +141,11 @@ func (c *Contract) Rate(class config.StorageClass, component pricingfallback.Com
 		r.Net *= 1 - d.Percent/100
 		r.Applied = append(r.Applied, d.Name)
 	}
+	if component == pricingfallback.ComponentEgress && c.waiver > 0 {
+		r.Net *= 1 - c.waiver/100
+		r.Waived = c.waiver
+		r.Applied = append(r.Applied, GDEWName)
+	}
 	return r
 }
 
@@ -137,7 +170,7 @@ func (a Amount) Plus(b Amount) Amount {
 
 // Times returns a scaled by f.
 func (a Amount) Times(f float64) Amount {
-	return NewAmount(a.ListCost*f, a.NetCost*f)
+	return NewAmount(float64(a.ListCost*f), float64(a.NetCost*f)) // rounded, as in Rate.Cost
 }
 
 // MergeNames appends to dst each name it doesn't hold yet, keeping the order

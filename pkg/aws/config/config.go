@@ -256,6 +256,12 @@ type PricingConfig struct {
 	// taken as already net: no discount applies on top of it.
 	PriceOverrides map[StorageClass]PriceOverride `yaml:"price_overrides,omitempty" json:"price_overrides,omitempty"`
 
+	// EgressWaiver is a data-egress waiver the account is covered by, such as
+	// AWS's Global Data Egress Waiver for research and education (#1391). It
+	// takes its percent off internet egress, after any egress discount. nil is
+	// none.
+	EgressWaiver *EgressWaiver `yaml:"egress_waiver,omitempty" json:"egress_waiver,omitempty"`
+
 	// Currency for cost calculations (default: USD)
 	Currency string `yaml:"currency" json:"currency"`
 
@@ -378,10 +384,50 @@ func (o *PriceOverride) SetRate(key string, rate float64) bool {
 	return true
 }
 
-// HasContract reports whether p holds any contract pricing: a discount or a
-// price override.
+// HasContract reports whether p holds any contract pricing: a discount, a
+// price override or an egress waiver.
 func (p PricingConfig) HasContract() bool {
-	return len(p.Discounts) > 0 || len(p.PriceOverrides) > 0
+	return len(p.Discounts) > 0 || len(p.PriceOverrides) > 0 || p.EgressWaiver.Active()
+}
+
+// The egress waiver programs (EgressWaiver.Program).
+const (
+	// EgressWaiverNone is no waiver.
+	EgressWaiverNone = "none"
+	// EgressWaiverGDEW is AWS's Global Data Egress Waiver for research and
+	// education. AWS applies it at the master payer (management) account, as
+	// a credit on the next month's bill, and may not allocate it back to the
+	// account. CargoShip can't check eligibility or the cap: the setting is
+	// the user's word that the account is covered.
+	EgressWaiverGDEW = "gdew"
+)
+
+// EgressWaiver is cost_control.pricing.egress_waiver (#1391).
+type EgressWaiver struct {
+	// Program is EgressWaiverNone or EgressWaiverGDEW.
+	Program string `yaml:"program" json:"program"`
+	// Percent is the share of internet egress waived, 0 to 100. nil is 100:
+	// a covered account's egress is waived in full. Set it lower when the
+	// payer passes on only part of the credit.
+	Percent *float64 `yaml:"percent,omitempty" json:"percent,omitempty"`
+}
+
+// Active reports whether w waives anything: a program other than none.
+func (w *EgressWaiver) Active() bool {
+	return w != nil && w.Program != "" && w.Program != EgressWaiverNone
+}
+
+// WaivedPercent is the share of internet egress w waives: 0 when it isn't
+// Active, its Percent, else 100.
+func (w *EgressWaiver) WaivedPercent() float64 {
+	switch {
+	case !w.Active():
+		return 0
+	case w.Percent != nil:
+		return *w.Percent
+	default:
+		return 100
+	}
 }
 
 // pricingKey is the config-file path of cost_control.pricing, for error
@@ -420,6 +466,15 @@ func (p PricingConfig) Validate() error {
 				return fmt.Errorf("%s (%s): egress has no storage class, so a discount with storage_classes never applies to it; "+
 					"give egress a discount of its own, without storage_classes", at, d.Name)
 			}
+		}
+	}
+	if w := p.EgressWaiver; w != nil {
+		at := pricingKey + ".egress_waiver"
+		if w.Program != EgressWaiverNone && w.Program != EgressWaiverGDEW {
+			return fmt.Errorf("%s.program must be %s or %s, not %q", at, EgressWaiverGDEW, EgressWaiverNone, w.Program)
+		}
+		if w.Percent != nil && !(*w.Percent >= 0 && *w.Percent <= 100) { // also refuses NaN
+			return fmt.Errorf("%s.percent must be from 0 to 100, not %v", at, *w.Percent)
 		}
 	}
 	for class, o := range p.PriceOverrides {

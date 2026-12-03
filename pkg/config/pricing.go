@@ -19,6 +19,7 @@ const pricingSection = "cost_control.pricing"
 const (
 	discountsKey      = pricingSection + ".discounts"
 	priceOverridesKey = pricingSection + ".price_overrides"
+	egressWaiverKey   = pricingSection + ".egress_waiver"
 )
 
 // The keys of one cost_control.pricing.discounts entry.
@@ -115,10 +116,59 @@ func readPricing(root *yaml.Node) (pricingRead, error) {
 			pr.read[k] = true
 		}
 	}
+	if n := child(pricing, "egress_waiver"); n != nil {
+		waiver, read, err := readEgressWaiver(n)
+		if err != nil {
+			return pr, err
+		}
+		pr.cfg.EgressWaiver = waiver
+		for _, k := range read {
+			pr.read[k] = true
+		}
+	}
 	if err := pr.cfg.Validate(); err != nil {
 		return pr, err
 	}
 	return pr, nil
+}
+
+// readEgressWaiver reads cost_control.pricing.egress_waiver: {program,
+// percent?}. program is required; percent defaults to 100. It returns the
+// leaf keys it read; any other key in it is left out, so it is reported as
+// unread (cap_percent and monthly_aws_spend_usd, from an early design, are not
+// modelled: GDEW is applied at the payer account).
+func readEgressWaiver(n *yaml.Node) (*awsconfig.EgressWaiver, []string, error) {
+	if isNull(n) {
+		return nil, []string{egressWaiverKey}, nil
+	}
+	if n.Kind != yaml.MappingNode {
+		return nil, nil, fmt.Errorf("%s must be a mapping, as {program: %s, percent: 100}", egressWaiverKey, awsconfig.EgressWaiverGDEW)
+	}
+	w := &awsconfig.EgressWaiver{}
+	read := []string{egressWaiverKey}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		key, val := n.Content[i].Value, resolve(n.Content[i+1])
+		switch key {
+		case "program":
+			if val.Kind != yaml.ScalarNode || val.Tag == "!!null" {
+				return nil, nil, fmt.Errorf("%s.program must be %s or %s", egressWaiverKey, awsconfig.EgressWaiverGDEW, awsconfig.EgressWaiverNone)
+			}
+			w.Program = strings.ToLower(strings.TrimSpace(val.Value))
+		case "percent":
+			var pct float64
+			if val.Kind != yaml.ScalarNode || val.Tag == "!!null" || val.Decode(&pct) != nil {
+				return nil, nil, fmt.Errorf("%s.percent must be a number from 0 to 100, not %q", egressWaiverKey, val.Value)
+			}
+			w.Percent = &pct
+		default:
+			continue
+		}
+		read = append(read, egressWaiverKey+"."+key)
+	}
+	if w.Program == "" {
+		return nil, nil, fmt.Errorf("%s needs a program: %s, or %s for no waiver", egressWaiverKey, awsconfig.EgressWaiverGDEW, awsconfig.EgressWaiverNone)
+	}
+	return w, read, nil
 }
 
 // readDiscounts reads cost_control.pricing.discounts: a list of

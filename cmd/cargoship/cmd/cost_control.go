@@ -21,6 +21,7 @@ func costConfig() *cargoconfig.AWSConfig {
 	c.CostControl.RequireLivePricing = s.RequireLivePricing
 	c.CostControl.Pricing.Discounts = s.Pricing.Discounts
 	c.CostControl.Pricing.PriceOverrides = s.Pricing.PriceOverrides
+	c.CostControl.Pricing.EgressWaiver = s.Pricing.EgressWaiver
 	return c
 }
 
