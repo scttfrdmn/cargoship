@@ -86,6 +86,17 @@ CargoShip fits your recorded spending history to a model and projects forward at
 7, 14, 30, 60, and 90 days, with confidence intervals and model-accuracy metrics
 (R², MAE, RMSE).
 
+The confidence intervals are approximate. The `linear` model's 95% interval is
+the textbook least-squares prediction interval, which widens with the distance
+from the middle of your history. That interval assumes the day-to-day errors
+around the fitted line are independent. The model fits your *cumulative*
+spend, though, and the residuals of a cumulative series aren't independent:
+each day's total carries every earlier day's, so neighbouring errors move
+together, and the interval likely understates the real spread. With a short
+history it is also a little narrow, because it uses the normal 1.96 rather than
+a Student's t. The other models' intervals are rougher still: they come from
+the in-sample error, widened with the square root of the horizon.
+
 ```bash
 # Forecast across all projects
 cargoship cost forecast
@@ -146,9 +157,14 @@ anyway.
 
 The probability is only as good as the forecast. It treats the forecast error as
 normal, with the spread of the forecast's 95% interval, so it inherits the
-[experimental](#forecast-future-spend) model's assumptions. With exactly two
-days of history there is no interval: it reads 50% on the exhaustion date, and
-0% when the forecast outlasts the 90 days.
+[experimental](#forecast-future-spend) model's assumptions. That interval is
+approximate, and likely too narrow, so read a probability near 0% or 100% as
+"likely" or "unlikely", not as a certainty. With exactly two days of history
+there is no interval: it reads 50% on the exhaustion date, and 0% when the
+forecast outlasts the 90 days.
+
+The exhaustion date is that many calendar days from today, so a daylight-saving
+change in between doesn't move it a day.
 
 Budget projection alerts don't use this forecast: they use the simpler
 projected spend `budget status` reports. To *enforce* a limit rather than just
