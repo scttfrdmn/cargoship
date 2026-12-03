@@ -74,10 +74,19 @@ The published image is a multi-arch manifest (`linux/amd64` + `linux/arm64`), so
 reference works on older Intel NAS boxes and newer ARM ones. You no longer build or
 transfer an image — that is what the old version of this guide did.
 
-Container Station's docker binary is not on `PATH` for SSH sessions. On QNAP it is
-typically `/share/ZFS530_DATA/.qpkg/container-station/bin/docker` — the exact volume name
-varies, so find it with
-`ls -d /share/*/.qpkg/container-station/bin/docker`. Below, `docker` means that path.
+Container Station's docker binary is not on `PATH` for SSH sessions. It is at
+`/share/<volume>/.qpkg/container-station/bin/docker`, and a NAS with several volumes
+can have one per volume (`ZFS1_DATA`, `ZFS2_DATA`, `ZFS530_DATA`, …), so a glob can
+match several. Pick one and use it everywhere:
+
+```bash
+DOCKER=$(ls -d /share/*/.qpkg/container-station/bin/docker 2>/dev/null | head -n 1)
+echo "${DOCKER:?no Container Station docker under /share/*/.qpkg}"
+```
+
+`head -n 1` takes the first in name order, so it picks the same one every time. The
+`echo` prints the path, or fails with that message if there is none. Below, `docker`
+means `"$DOCKER"`.
 :::
 
 ## 1. Create the fleet signing key (control machine, once)
@@ -203,9 +212,11 @@ scp -r ./lab-nas-1/* admin@nas.local:~/cargoship/
 # Make the credentials readable by the container user — see the warning below.
 ssh admin@nas.local "sudo chown 65532:65532 ~/cargoship/aws-credentials"
 
-ssh admin@nas.local "cd ~/cargoship && \
-  /share/ZFS530_DATA/.qpkg/container-station/bin/docker compose up -d"
+ssh admin@nas.local 'DOCKER=$(ls -d /share/*/.qpkg/container-station/bin/docker 2>/dev/null | head -n 1) &&
+  cd ~/cargoship && "${DOCKER:?no Container Station docker under /share/*/.qpkg}" compose up -d'
 ```
+
+The single quotes make the NAS's shell expand `$DOCKER`, not yours.
 
 ::: danger The chown is not optional
 `aws-credentials` is written **0600 owned by whoever ran `ghostship init`**. The agent runs
@@ -232,8 +243,8 @@ docker compose up -d                                  # QNAP Container Station
 ```
 
 On both, `docker` is **not on `PATH`** for non-interactive SSH, so use the absolute path
-(`/usr/local/bin/docker` on Synology; find it on QNAP with
-`ls -d /share/*/.qpkg/container-station/bin/docker`).
+(`/usr/local/bin/docker` on Synology; on QNAP, `"$DOCKER"` from
+[Prerequisites](#prerequisites)).
 :::
 
 The agent pulls its config, **verifies the signature** against the baked public key, and
@@ -254,6 +265,12 @@ cargoship fleet monitor s3://my-bucket --once       # alert on writers gone stal
 cargoship dashboard     s3://my-bucket              # TUI; press 6 for the Fleet tab
 ```
 
+`fleet status`'s HOST column is the container's host name. The compose file `init`
+writes sets it with `hostname:`, to the writer id, so it stays the same when the
+container is recreated. Change it to the NAS's own name if you prefer. A compose file
+without that line shows the container id instead (`7328eee1f289`), which can't tell
+you which box went dark.
+
 All are read-only and need no agent credentials. With a fleet key, the heartbeat is
 stored SSE-KMS under it, so the reading identity needs `kms:Decrypt` on the key; an
 unreadable heartbeat makes `fleet status` exit 1 and is listed after the others. On the
@@ -272,6 +289,22 @@ cargoship restore s3://my-bucket/writers/lab-nas-1/uploads/<upload-id> ./restore
 ```
 
 Use a new, empty directory: restore refuses to replace files that already exist.
+
+::: warning Don't sort upload IDs to find the newest
+An upload ID is `YYYYMMDD-` and 8 random hex digits: the UTC date the upload started,
+then a random part. Uploads from different days sort by date, but within a day the
+random part decides the order. So sorting IDs (`aws s3 ls … | sort | tail -1`) can
+pick an older upload, and its restore then looks like it lost files. Instead:
+
+- **The newest upload:** `cargoship fleet status s3://my-bucket --json`
+  (`sources[].upload_id`), or `cargoship dataset versions
+  s3://my-bucket/writers/lab-nas-1 --dataset-id <id>`, which lists a dataset's
+  versions newest first, with each one's upload ID and creation time.
+  `cargoship dataset list s3://my-bucket/writers/lab-nas-1` gives the dataset ID.
+- **When one upload was made:** `created_at` in
+  `cargoship list s3://my-bucket/writers/lab-nas-1/uploads/<upload-id> --json`, the
+  manifest's start time.
+:::
 
 Compare a few files against the NAS. Recovery never needs the original box, its writer
 id, or any local state.
@@ -293,7 +326,8 @@ CMK loses the data.
 
 | Symptom | Cause & fix |
 |---------|-------------|
-| `docker: command not found` over SSH | Container Station's docker is not on `PATH`; use the full path (`ls -d /share/*/.qpkg/container-station/bin/docker`). |
+| `docker: command not found` over SSH | Container Station's docker is not on `PATH`; use its full path, found as in [Prerequisites](#prerequisites). The glob can match one per volume, so take one (`head -n 1`) and use it consistently. |
+| `fleet status` shows a container id as HOST | The compose file sets no `hostname:`, so the heartbeat records the container id. Add `hostname: "<name>"` under `ghostship:` and recreate the container. `ghostship init` writes one, from the writer id. |
 | `exec format error` | An image built for the wrong arch. The published image is multi-arch — pull it rather than building locally, and don't pin an `-amd64`/`-arm64` suffixed tag by hand. |
 | `exec: cargoship: not found` | You are running a locally built image that has no binary in it. Pull `ghcr.io/scttfrdmn/cargoship:<version>`. |
 | S3 301 `PermanentRedirect` | A region mismatch on an agent older than v0.46.0, which corrects it automatically. Set `--region` in the compose file to the bucket's region (`init --region` writes it), or upgrade. |

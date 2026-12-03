@@ -52,6 +52,12 @@ aws s3 cp s3://BUCKET/PREFIX/uploads/ID/ s3://BUCKET/PREFIX/uploads/ID/ --recurs
   --storage-class DEEP_ARCHIVE --metadata-directive COPY
 ```
 
+## Next release (unreleased)
+
+| Change | What to do |
+|--------|------------|
+| **The `compose.yaml` that `ghostship init` writes sets `hostname:`, and quotes `--writer-id`** (#703). Without `hostname:`, the agent's heartbeat recorded the container id, so `fleet status` showed it as HOST, and it changed every time the container was recreated. The compose file now sets `hostname:` to the writer id. Docker takes only a valid host name, so `_` becomes `-` and a leading or trailing `-` is dropped. The `--writer-id` argument is now quoted: a writer id that YAML reads as a number, such as `007`, gave a compose file that `docker compose` refused (`command.N must be a string`). | For a bundle made by an earlier `init`, add `hostname: "<writer-id>"` under `ghostship:` in its `compose.yaml` and recreate the container. Its HOST in `fleet status` then changes from the container id to that name. |
+
 ## v0.49.0
 
 | Change | What to do |

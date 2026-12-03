@@ -304,8 +304,10 @@ Container Manager and any other Docker host. It runs as the non-root user
   bucket-lifecycle.json`, which merges it into the bucket's rules (see
   [Lifecycle hygiene](#lifecycle-hygiene-the-agent-never-cleans-up)).
 
-The emitted compose sets `restart: unless-stopped`, and passes `--region` only if you
-gave `init` one. Without it the agent uses `AWS_REGION` if set, else the bucket's own
+The emitted compose sets `restart: unless-stopped`, and `hostname:` to the writer id
+(`_` becomes `-`, since a host name can't contain it). The heartbeat records that
+name, so `fleet status` shows it as HOST rather than a container id that changes
+on every recreate. It passes `--region` only if you gave `init` one. Without it the agent uses `AWS_REGION` if set, else the bucket's own
 region; since v0.46.0 a region that isn't the bucket's is corrected automatically.
 
 A plain `docker run` also works if you manage the config + credentials yourself
