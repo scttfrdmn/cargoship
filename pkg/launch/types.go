@@ -18,6 +18,14 @@ type WatchPath struct {
 	MinAge          time.Duration `json:"min_age" yaml:"min_age"`
 	StorageClass    string        `json:"storage_class" yaml:"storage_class"`
 	Recursive       bool          `json:"recursive" yaml:"recursive"`
+
+	// FollowRootSymlink lets `ghostship run` back up a watch path that is a
+	// symbolic link to a directory (#1359). Without it such a path is refused
+	// every cycle. With it the agent follows the link (the path itself only;
+	// links inside the tree are still skipped), pins the directory it resolves
+	// to on the first cycle, and refuses the path once the link points
+	// anywhere else. Turning it on for an existing path widens scope.
+	FollowRootSymlink bool `json:"follow_root_symlink,omitempty" yaml:"follow_root_symlink,omitempty"`
 }
 
 // JobState represents the state of an archival job.

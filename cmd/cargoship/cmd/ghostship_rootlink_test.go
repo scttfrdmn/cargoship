@@ -1,0 +1,159 @@
+package cmd
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	cargoshipconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/fleet"
+	"github.com/scttfrdmn/cargoship/pkg/launch"
+)
+
+// TestWatchRoot pins #1359's rules for a ghostship watch path that is a
+// symbolic link: refused without follow_root_symlink, naming the directory and
+// the key; with it, followed and pinned on the first cycle, and refused, naming
+// both directories, once the link points anywhere else.
+func TestWatchRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires privilege on Windows")
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	run42, run43 := filepath.Join(base, "run-42"), filepath.Join(base, "run-43")
+	require.NoError(t, os.Mkdir(run42, 0o750))
+	require.NoError(t, os.Mkdir(run43, 0o750))
+	file := filepath.Join(base, "file.txt")
+	require.NoError(t, os.WriteFile(file, []byte("cargoship-test\n"), 0o600))
+	link := func(name, target string) string {
+		p := filepath.Join(base, name)
+		require.NoError(t, os.Symlink(target, p))
+		return p
+	}
+	latest := link("latest", "run-42")
+	dangling := link("dangling", "missing")
+	toFile := link("to-file", file)
+
+	for _, tc := range []struct {
+		name    string
+		path    string
+		follow  bool
+		pinned  string
+		hints   rootLinkHints
+		wantDir string
+		wantPin bool
+		wantErr []string
+	}{
+		{name: "a directory", path: run42, wantDir: run42},
+		{name: "a directory, follow set", path: run42, follow: true, wantDir: run42},
+		{name: "missing: left to the scan", path: filepath.Join(base, "nope"), wantDir: filepath.Join(base, "nope")},
+		{name: "a link without the opt-in", path: latest, hints: pullRootLinkHints, wantErr: []string{
+			"watch path " + latest + " is a symbolic link to " + run42 + ", and ghostship follows a symlinked watch path " +
+				"only when its config sets follow_root_symlink: true on it (#1359). Set follow_root_symlink: true on this " +
+				"watch path in the signed config (it widens scope, so publish that version with allow_scope_expansion: " +
+				"true), or watch " + run42 + " itself"}},
+		{name: "a link on the command line", path: latest, hints: argRootLinkHints, wantErr: []string{
+			"is a symbolic link to " + run42, "Pass " + run42 + " itself, or run ghostship from a config whose watch " +
+				"path sets follow_root_symlink: true"}},
+		{name: "a dangling link without the opt-in", path: dangling, hints: pullRootLinkHints,
+			wantErr: []string{"is a symbolic link to " + filepath.Join(base, "missing"), "follow_root_symlink: true"}},
+		{name: "first cycle: followed and pinned", path: latest, follow: true, wantDir: run42, wantPin: true},
+		{name: "still where it was pinned", path: latest, follow: true, pinned: run42, wantDir: run42},
+		{name: "moved", path: latest, follow: true, pinned: run43, hints: pullRootLinkHints, wantErr: []string{
+			"watch path " + latest + " is a symbolic link to " + run42 + ", but this writer pinned it to " + run43 +
+				" when it first backed it up (#1359), so it refuses to back up " + run42 + ". Point the link back at " +
+				run43 + ", or publish a config version with allow_scope_expansion: true, which lets this writer pin " +
+				"the link afresh"}},
+		{name: "moved, file mode", path: latest, follow: true, pinned: run43, hints: fileRootLinkHints,
+			wantErr: []string{"pinned it to " + run43, "or restart the agent"}},
+		{name: "no longer a link", path: run42, follow: true, pinned: run43, hints: pullRootLinkHints, wantErr: []string{
+			"watch path " + run42 + " is no longer a symbolic link, but this writer pinned it to " + run43,
+			"Point the link back at " + run43}},
+		{name: "followed, dangling", path: dangling, follow: true,
+			wantErr: []string{"watch path " + dangling + " is a symbolic link to " + filepath.Join(base, "missing") +
+				", which doesn't resolve to a directory"}},
+		{name: "followed, to a file", path: toFile, follow: true,
+			wantErr: []string{"watch path " + toFile + " is a symbolic link to " + file + ", which is not a directory"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, pin, err := watchRoot(tc.path, tc.follow, tc.pinned, tc.hints)
+			if len(tc.wantErr) > 0 {
+				require.Error(t, err)
+				for _, w := range tc.wantErr {
+					assert.Contains(t, err.Error(), w)
+				}
+				assert.False(t, pin)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantDir, dir)
+			assert.Equal(t, tc.wantPin, pin)
+		})
+	}
+}
+
+// TestCarryRootLinks: a writer keeps its pins across a config change for the
+// watch paths that still follow a link, and drops them all when the new config
+// sets allow_scope_expansion, which is how an operator lets it follow a link
+// that moved (#1359). The same config again keeps them whatever it sets.
+func TestCarryRootLinks(t *testing.T) {
+	prev := rootLinks{"/data/latest": "/data/run-42", "/data/old": "/data/run-1"}
+	cfg := func(expand bool, paths ...launch.WatchPath) *launch.GhostShipConfig {
+		return &launch.GhostShipConfig{AllowScopeExpansion: expand, WatchPaths: paths}
+	}
+	followed := launch.WatchPath{Path: "/data/latest", FollowRootSymlink: true}
+	plain := launch.WatchPath{Path: "/data/latest"}
+
+	assert.Equal(t, rootLinks{"/data/latest": "/data/run-42"}, carryRootLinks(prev, true, cfg(false, followed)),
+		"a removed watch path loses its pin")
+	assert.Equal(t, rootLinks{}, carryRootLinks(prev, true, cfg(false, plain)), "a path no longer followed loses its pin")
+	assert.Equal(t, rootLinks{}, carryRootLinks(prev, true, cfg(true, followed)), "allow_scope_expansion re-pins")
+	assert.Equal(t, rootLinks{"/data/latest": "/data/run-42"}, carryRootLinks(prev, false, cfg(true, followed)),
+		"the same config again keeps its pins")
+	assert.Equal(t, rootLinks{}, carryRootLinks(nil, true, cfg(false, followed)))
+}
+
+// TestBuildRunPlan_FollowRootSymlink: the config's per-path opt-in reaches the
+// cycle.
+func TestBuildRunPlan_FollowRootSymlink(t *testing.T) {
+	cfg := &launch.GhostShipConfig{ID: "box", S3Config: cargoshipconfig.S3Config{Bucket: "b"},
+		WatchPaths: []launch.WatchPath{{Path: "/data/latest", FollowRootSymlink: true}, {Path: "/data/a"}}}
+	_, sources, _, err := buildRunPlan(cfg, "", runDefaults{shardCount: 10, shardStrategy: "round-robin"})
+	require.NoError(t, err)
+	require.Len(t, sources, 2)
+	assert.True(t, sources[0].followRootSymlink)
+	assert.False(t, sources[1].followRootSymlink)
+}
+
+// TestGhostshipConfig_FollowRootSymlinkIsAKnownKey: the new key passes #1306's
+// unknown-key check, so --strict and sign-config accept it.
+func TestGhostshipConfig_FollowRootSymlinkIsAKnownKey(t *testing.T) {
+	raw := []byte("id: box-1\nversion: 1\ns3_config:\n  bucket: my-bucket\nwatch_paths:\n" +
+		"  - path: /data/latest\n    follow_root_symlink: true\n")
+	unknown, err := fleet.UnknownKeys(raw, &launch.GhostShipConfig{})
+	require.NoError(t, err)
+	assert.Empty(t, unknown)
+
+	cfg := writeTypoBox(t, string(raw))
+	out, err := runGhostship(t, "validate-config", cfg, "--strict")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "OK: config is valid")
+	assert.False(t, strings.Contains(out, "unknown key"), out)
+}
+
+// TestGhostshipPipelineParams_SourceLink: a cycle that followed a watch path
+// hands the link to the pipeline, which records it as source_link (#1359).
+func TestGhostshipPipelineParams_SourceLink(t *testing.T) {
+	p := syncRunParams{sourcePath: "/data/run-42", sourceLink: "/data/latest"}
+	cfg := newSyncPipelineConfig(ghostshipPipelineParams(p, nil, "full", "", nil, "", 1))
+	assert.Equal(t, "/data/run-42", cfg.SourcePath)
+	assert.Equal(t, "/data/latest", cfg.SourceLink)
+
+	cfg = newSyncPipelineConfig(ghostshipPipelineParams(syncRunParams{sourcePath: "/data/a"}, nil, "full", "", nil, "", 1))
+	assert.Empty(t, cfg.SourceLink, "a watch path that is a directory records no link")
+}

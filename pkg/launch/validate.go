@@ -134,6 +134,10 @@ func WatchScopeWidenings(prev, next *GhostShipConfig) []string {
 		if np.Recursive && !pp.Recursive {
 			w = append(w, fmt.Sprintf("watch path %q switched to recursive", np.Path))
 		}
+		// #1359: following a link lets the agent read wherever it points.
+		if np.FollowRootSymlink && !pp.FollowRootSymlink {
+			w = append(w, fmt.Sprintf("watch path %q now follows a symbolic link (follow_root_symlink)", np.Path))
+		}
 		for _, inc := range addedItems(pp.IncludePatterns, np.IncludePatterns) {
 			w = append(w, fmt.Sprintf("watch path %q added include pattern %q", np.Path, inc))
 		}
