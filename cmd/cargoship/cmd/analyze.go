@@ -6,15 +6,18 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"time"
 
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/costs"
+	pricingpkg "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	s3pkg "github.com/scttfrdmn/cargoship/pkg/aws/s3"
 )
@@ -42,6 +45,16 @@ This command scans your existing S3 storage, calculates current costs, and shows
 potential savings from migrating to CargoShip's chunked format.
 
 Supports AWS S3 and S3-compatible providers (Wasabi, Backblaze B2, MinIO).
+
+AWS costs are priced as estimate prices them: live from the AWS Price List API
+(pricing:GetProducts, with --profile's credentials), else from the built-in
+price table, named on stderr once per storage class with the reason and the
+table's date. They are net of the config file's contract pricing
+(cost_control.pricing: discounts, price_overrides), with the list price and the
+savings beside when it is set; --format json gives each figure's list_cost,
+net_cost and savings in its _list_net object, and each price's source in
+price_sources. Another provider is priced from CargoShip's built-in flat rates
+for it, which contract pricing never changes.
 
 Examples:
   # AWS S3
@@ -153,12 +166,8 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 		})
 	}
 
-	// Create cost calculator. It prices from the built-in table, and says so
-	// on stderr, once per class (#1391).
-	calculator := costs.NewCalculator(region).WarnFallbacks(pricingfallback.NewNotifier(cmd.ErrOrStderr(), time.Now).Warn)
-
 	// Issue #170 Phase 3: Create S3 analyzer with provider information
-	analyzer := costs.NewS3AnalyzerWithProvider(calculator, scanner, region, provider)
+	analyzer := costs.NewS3AnalyzerWithProvider(analyzeCalculator(ctx, cmd, provider, region), scanner, region, provider)
 
 	// Analyze costs
 	if analyzeShowProgress {
@@ -177,23 +186,67 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 	// Output results
 	switch analyzeFormat {
 	case "json":
-		return outputAnalysisJSON(result)
+		return outputAnalysisJSON(os.Stdout, result)
 	case "table":
-		return outputAnalysisTable(result, showSavings)
+		return outputAnalysisTable(os.Stdout, result, showSavings, contractConfigured())
 	default:
 		return fmt.Errorf("unsupported format: %s", analyzeFormat)
 	}
 }
 
+// analyzeCalculator is the calculator analyze prices with (#1397). For AWS it
+// is estimate's: live from the AWS Price List API, as --profile's credentials
+// allow, else from the built-in table, saying so on stderr once per class and
+// reason; and net of the config file's contract pricing. Another provider is
+// priced from its own flat rates, so it reads no AWS price at all.
+func analyzeCalculator(ctx context.Context, cmd *cobra.Command, provider costs.StorageProvider, region string) *costs.Calculator {
+	if provider != costs.ProviderAWS {
+		return costs.NewCalculator(region)
+	}
+	return createCalculatorWithRealTimePricing(ctx, analyzeProfile, region).
+		WarnFallbacks(pricingfallback.NewNotifier(cmd.ErrOrStderr(), time.Now).Warn).
+		WithContract(userContract())
+}
+
 // outputAnalysisJSON outputs analysis results in JSON format
-func outputAnalysisJSON(result *costs.S3AnalysisResult) error {
-	encoder := json.NewEncoder(os.Stdout)
+func outputAnalysisJSON(w io.Writer, result *costs.S3AnalysisResult) error {
+	encoder := json.NewEncoder(w)
 	encoder.SetIndent("", "  ")
 	return encoder.Encode(result)
 }
 
-// outputAnalysisTable outputs analysis results in table format
-func outputAnalysisTable(result *costs.S3AnalysisResult, showSavings bool) error {
+// analysisPrices says where an analysis's prices came from (#1397): the AWS
+// sources, or the provider's flat rates.
+func analysisPrices(result *costs.S3AnalysisResult) string {
+	switch {
+	case result.ProviderRates != "":
+		return result.ProviderRates
+	case len(result.PriceSources) == 0:
+		return "none needed: the bucket holds no objects"
+	default:
+		return priceSourceSummary(result.PriceSources)
+	}
+}
+
+// outputAnalysisTable outputs analysis results in table format. contract is
+// whether the config file sets contract pricing: the costs then show their list
+// price and savings beside the net (#1397), as they do when any has savings.
+func outputAnalysisTable(w io.Writer, result *costs.S3AnalysisResult, showSavings, contract bool) error {
+	// #1397: AWS costs are net of the contract pricing, with the list price and
+	// the savings beside when it is set or saves anything. Another provider's
+	// never are: list and net are the same, so they aren't shown.
+	cur := result.CurrentCosts
+	amounts := []pricingpkg.Amount{cur.StorageCostListNet, cur.MonitoringFeesListNet, cur.RequestCostsListNet, cur.TotalMonthlyCostListNet}
+	if result.MigrationCost != nil {
+		amounts = append(amounts, result.MigrationCost.TotalCostListNet)
+	}
+	v := listNetView{digits: 2}
+	if result.ProviderRates == "" {
+		v = newListNetView(contract, 2, amounts...)
+	}
+	// cost is a figure's net cost and, when shown, its list price and savings.
+	cost := func(a pricingpkg.Amount, net float64) string { return v.text(listNetOr(a, net)) }
+
 	// Define styles
 	titleStyle := lipgloss.NewStyle().
 		Bold(true).
@@ -214,149 +267,172 @@ func outputAnalysisTable(result *costs.S3AnalysisResult, showSavings bool) error
 		Bold(true).
 		Foreground(lipgloss.Color("214"))
 
+	p := func(format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
+	ln := func(a ...any) { _, _ = fmt.Fprintln(w, a...) }
+
 	// Header
-	fmt.Println()
-	fmt.Println(titleStyle.Render("═══════════════════════════════════════════════════════════"))
-	fmt.Println(titleStyle.Render("📊 S3 COST ANALYSIS"))
-	fmt.Println(titleStyle.Render("═══════════════════════════════════════════════════════════"))
-	fmt.Println()
+	ln()
+	ln(titleStyle.Render("═══════════════════════════════════════════════════════════"))
+	ln(titleStyle.Render("📊 S3 COST ANALYSIS"))
+	ln(titleStyle.Render("═══════════════════════════════════════════════════════════"))
+	ln()
 
 	// Bucket information
-	fmt.Printf("%s: %s\n", headerStyle.Render("Bucket"), valueStyle.Render(fmt.Sprintf("s3://%s", result.BucketName)))
+	p("%s: %s\n", headerStyle.Render("Bucket"), valueStyle.Render(fmt.Sprintf("s3://%s", result.BucketName)))
 	if result.Prefix != "" {
-		fmt.Printf("%s: %s\n", headerStyle.Render("Prefix"), valueStyle.Render(result.Prefix))
+		p("%s: %s\n", headerStyle.Render("Prefix"), valueStyle.Render(result.Prefix))
 	}
-	fmt.Printf("%s: %s\n", headerStyle.Render("Region"), valueStyle.Render(result.Region))
+	p("%s: %s\n", headerStyle.Render("Region"), valueStyle.Render(result.Region))
 	if result.IsSampled {
-		fmt.Printf("%s: %s (based on %s sample)\n",
+		p("%s: %s (based on %s sample)\n",
 			warningStyle.Render("Note"),
 			warningStyle.Render("Estimated values"),
 			humanize.Comma(int64(result.BucketStats.SampleSize)))
 	}
-	fmt.Println()
+	ln()
 
 	// Bucket statistics
-	fmt.Println(headerStyle.Render("📦 Bucket Statistics:"))
-	fmt.Printf("   Total Objects:        %s\n", humanize.Comma(result.BucketStats.ObjectCount))
-	fmt.Printf("   Total Size:           %s\n", humanize.Bytes(uint64(result.BucketStats.TotalSize)))
-	fmt.Printf("   Average Object Size:  %s\n", humanize.Bytes(uint64(result.BucketStats.AverageSize)))
-	fmt.Println()
+	ln(headerStyle.Render("📦 Bucket Statistics:"))
+	p("   Total Objects:        %s\n", humanize.Comma(result.BucketStats.ObjectCount))
+	p("   Total Size:           %s\n", humanize.Bytes(uint64(result.BucketStats.TotalSize)))
+	p("   Average Object Size:  %s\n", humanize.Bytes(uint64(result.BucketStats.AverageSize)))
+	ln()
 
 	// File size distribution
-	fmt.Println(headerStyle.Render("📏 Size Distribution:"))
-	fmt.Printf("   Small (<1 MB):        %s\n", humanize.Comma(result.BucketStats.SmallFiles))
-	fmt.Printf("   Medium (1-100 MB):    %s\n", humanize.Comma(result.BucketStats.MediumFiles))
-	fmt.Printf("   Large (100MB-1GB):    %s\n", humanize.Comma(result.BucketStats.LargeFiles))
-	fmt.Printf("   Huge (>1 GB):         %s\n", humanize.Comma(result.BucketStats.HugeFiles))
-	fmt.Println()
+	ln(headerStyle.Render("📏 Size Distribution:"))
+	p("   Small (<1 MB):        %s\n", humanize.Comma(result.BucketStats.SmallFiles))
+	p("   Medium (1-100 MB):    %s\n", humanize.Comma(result.BucketStats.MediumFiles))
+	p("   Large (100MB-1GB):    %s\n", humanize.Comma(result.BucketStats.LargeFiles))
+	p("   Huge (>1 GB):         %s\n", humanize.Comma(result.BucketStats.HugeFiles))
+	ln()
 
 	// Storage class distribution
 	if len(result.BucketStats.StorageClassCounts) > 0 {
-		fmt.Println(headerStyle.Render("💾 Storage Class Distribution:"))
-		for class, count := range result.BucketStats.StorageClassCounts {
-			sizeBytes := result.BucketStats.StorageClassSizes[class]
-			fmt.Printf("   %-25s %12s  (%s)\n",
+		ln(headerStyle.Render("💾 Storage Class Distribution:"))
+		classes := make([]string, 0, len(result.BucketStats.StorageClassCounts))
+		for class := range result.BucketStats.StorageClassCounts {
+			classes = append(classes, string(class))
+		}
+		slices.Sort(classes)
+		for _, class := range classes {
+			count := result.BucketStats.StorageClassCounts[s3types.ObjectStorageClass(class)]
+			sizeBytes := result.BucketStats.StorageClassSizes[s3types.ObjectStorageClass(class)]
+			p("   %-25s %12s  (%s)\n",
 				class,
 				humanize.Comma(count),
 				humanize.Bytes(uint64(sizeBytes)))
 		}
-		fmt.Println()
+		ln()
 	}
 
 	// Current costs
-	fmt.Println(titleStyle.Render("💰 CURRENT MONTHLY COSTS"))
-	fmt.Println(titleStyle.Render("═══════════════════════════════════════════════════════════"))
-	fmt.Println()
+	ln(titleStyle.Render("💰 CURRENT MONTHLY COSTS"))
+	ln(titleStyle.Render("═══════════════════════════════════════════════════════════"))
+	ln()
 
-	fmt.Printf("   Storage Cost:         $%.2f\n", result.CurrentCosts.StorageCost)
-	if result.CurrentCosts.MonitoringFees > 0 {
-		fmt.Printf("   Monitoring Fees:      $%.2f  %s\n",
-			result.CurrentCosts.MonitoringFees,
+	p("   Storage Cost:         %s\n", cost(cur.StorageCostListNet, cur.StorageCost))
+	if cur.MonitoringFees > 0 {
+		p("   Monitoring Fees:      %s  %s\n",
+			cost(cur.MonitoringFeesListNet, cur.MonitoringFees),
 			warningStyle.Render("(INTELLIGENT_TIERING)"))
 	}
-	fmt.Printf("   Request Costs:        $%.2f  (estimated)\n", result.CurrentCosts.RequestCosts)
-	fmt.Println()
-	fmt.Printf("   %s:  %s\n",
+	p("   Request Costs:        %s  (estimated)\n", cost(cur.RequestCostsListNet, cur.RequestCosts))
+	ln()
+	p("   %s:  %s%s\n",
 		headerStyle.Render("Total Monthly Cost"),
-		valueStyle.Render(fmt.Sprintf("$%.2f", result.CurrentCosts.TotalMonthlyCost)))
-	fmt.Printf("   %s: %s\n",
+		valueStyle.Render(fmt.Sprintf("$%.2f", cur.TotalMonthlyCost)), v.note(listNetOr(cur.TotalMonthlyCostListNet, cur.TotalMonthlyCost)))
+	p("   %s: %s%s\n",
 		headerStyle.Render("Annual Cost"),
-		valueStyle.Render(fmt.Sprintf("$%.2f", result.CurrentCosts.TotalAnnualCost)))
-	fmt.Println()
+		valueStyle.Render(fmt.Sprintf("$%.2f", cur.TotalAnnualCost)), v.note(listNetOr(cur.TotalAnnualCostListNet, cur.TotalAnnualCost)))
+	if v.always {
+		_, _ = fmt.Fprint(w, discountsLine("   ", result.DiscountsApplied))
+		ln("   Net is after your cost_control.pricing.")
+	}
+	p("   Prices: %s\n", analysisPrices(result))
+	ln()
 
 	// Savings analysis (if requested)
 	if showSavings && result.Savings != nil {
-		fmt.Println(titleStyle.Render("🎯 CARGOSHIP SAVINGS POTENTIAL"))
-		fmt.Println(titleStyle.Render("═══════════════════════════════════════════════════════════"))
-		fmt.Println()
+		proj := result.ProjectedCosts
+		ln(titleStyle.Render("🎯 CARGOSHIP SAVINGS POTENTIAL"))
+		ln(titleStyle.Render("═══════════════════════════════════════════════════════════"))
+		ln()
 
-		fmt.Println(headerStyle.Render("📦 After migrating to CargoShip (estimated):"))
-		fmt.Printf("├─ Chunks:                %s (from %s objects)\n",
-			humanize.Comma(int64(result.ProjectedCosts.EstimatedChunks)),
+		ln(headerStyle.Render("📦 After migrating to CargoShip (estimated):"))
+		p("├─ Chunks:                %s (from %s objects)\n",
+			humanize.Comma(int64(proj.EstimatedChunks)),
 			humanize.Comma(result.BucketStats.ObjectCount))
-		fmt.Printf("├─ Total Size:            %s (same)\n",
+		p("├─ Total Size:            %s (same)\n",
 			humanize.Bytes(uint64(result.BucketStats.TotalSize)))
-		fmt.Printf("└─ Projected Monthly Cost: %s\n",
-			savingsStyle.Render(fmt.Sprintf("$%.2f", result.ProjectedCosts.TotalMonthlyCost)))
-		fmt.Printf("   ├─ Storage:            $%.2f (same)\n", result.ProjectedCosts.StorageCost)
-		if result.ProjectedCosts.MonitoringFees > 0 {
-			reductionPct := 100.0 * (1.0 - result.ProjectedCosts.MonitoringFees/result.CurrentCosts.MonitoringFees)
-			fmt.Printf("   ├─ Monitoring fees:    %s  %s\n",
-				savingsStyle.Render(fmt.Sprintf("$%.2f", result.ProjectedCosts.MonitoringFees)),
+		p("└─ Projected Monthly Cost: %s%s\n",
+			savingsStyle.Render(fmt.Sprintf("$%.2f", proj.TotalMonthlyCost)), v.note(listNetOr(proj.TotalMonthlyCostListNet, proj.TotalMonthlyCost)))
+		p("   ├─ Storage:            %s (same)\n", cost(proj.StorageCostListNet, proj.StorageCost))
+		if proj.MonitoringFees > 0 {
+			reductionPct := 100.0 * (1.0 - proj.MonitoringFees/cur.MonitoringFees)
+			p("   ├─ Monitoring fees:    %s%s  %s\n",
+				savingsStyle.Render(fmt.Sprintf("$%.2f", proj.MonitoringFees)), v.note(listNetOr(proj.MonitoringFeesListNet, proj.MonitoringFees)),
 				savingsStyle.Render(fmt.Sprintf("(%.1f%% reduction!)", reductionPct)))
 		} else {
-			fmt.Printf("   ├─ Monitoring fees:    $%.2f\n", result.ProjectedCosts.MonitoringFees)
+			p("   ├─ Monitoring fees:    $%.2f\n", proj.MonitoringFees)
 		}
 		// Show request costs as FREE when amortized (Issue #170 Phase 2)
-		if result.ProjectedCosts.RequestCosts < 0.01 {
-			fmt.Printf("   └─ Request costs:      %s\n", savingsStyle.Render("FREE (amortized)"))
+		if proj.RequestCosts < 0.01 {
+			p("   └─ Request costs:      %s\n", savingsStyle.Render("FREE (amortized)"))
 		} else {
-			fmt.Printf("   └─ Request costs:      $%.2f\n", result.ProjectedCosts.RequestCosts)
+			p("   └─ Request costs:      %s\n", cost(proj.RequestCostsListNet, proj.RequestCosts))
 		}
-		fmt.Println()
+		ln()
 
-		// Savings summary (Issue #170 Phase 2: More compact format)
-		fmt.Printf("🎯 %s:  %s %s\n",
+		// Savings summary (Issue #170 Phase 2: More compact format). #1397:
+		// the saving is net; at list prices it is the list costs' difference.
+		atList := func(a pricingpkg.Amount) string {
+			if !v.always {
+				return ""
+			}
+			return fmt.Sprintf(" net ($%.2f at list prices)", a.ListCost)
+		}
+		p("🎯 %s:  %s%s %s\n",
 			savingsStyle.Render("Monthly Savings"),
-			savingsStyle.Render(fmt.Sprintf("$%.2f", result.Savings.MonthlySavings)),
+			savingsStyle.Render(fmt.Sprintf("$%.2f", result.Savings.MonthlySavings)), atList(result.Savings.MonthlySavingsListNet),
 			savingsStyle.Render(fmt.Sprintf("(%.1f%% reduction)", result.Savings.SavingsPercentage)))
-		fmt.Printf("📅 %s:   %s\n",
+		p("📅 %s:   %s%s\n",
 			savingsStyle.Render("Annual Savings"),
-			savingsStyle.Render(fmt.Sprintf("$%.2f", result.Savings.AnnualSavings)))
-		fmt.Println()
+			savingsStyle.Render(fmt.Sprintf("$%.2f", result.Savings.AnnualSavings)), atList(result.Savings.AnnualSavingsListNet))
+		ln()
 
 		// Savings breakdown
 		if result.Savings.MonitoringFeeSavings > 0 || result.Savings.MinimumSizeSavings > 0 {
-			fmt.Println(headerStyle.Render("📊 Savings Breakdown:"))
+			ln(headerStyle.Render("📊 Savings Breakdown:"))
 			if result.Savings.MonitoringFeeSavings > 0 {
-				fmt.Printf("   Monitoring fees:      $%.2f/month\n", result.Savings.MonitoringFeeSavings)
+				p("   Monitoring fees:      $%.2f/month\n", result.Savings.MonitoringFeeSavings)
 			}
 			if result.Savings.MinimumSizeSavings > 0 {
-				fmt.Printf("   Minimum size penalty: $%.2f/month\n", result.Savings.MinimumSizeSavings)
+				p("   Minimum size penalty: $%.2f/month\n", result.Savings.MinimumSizeSavings)
 			}
 			if result.Savings.RequestCostSavings > 0 {
-				fmt.Printf("   Request costs:        $%.2f/month\n", result.Savings.RequestCostSavings)
+				p("   Request costs:        $%.2f/month\n", result.Savings.RequestCostSavings)
 			}
-			fmt.Println()
+			ln()
 		}
 
 		// Migration cost and time (Issue #170 Phase 2: More compact + time estimation)
 		if result.MigrationCost != nil {
-			fmt.Printf("💰 %s:  %s\n",
+			p("💰 %s:  %s%s\n",
 				headerStyle.Render("One-time Migration Cost"),
-				valueStyle.Render(fmt.Sprintf("$%.2f", result.MigrationCost.TotalCost)))
+				valueStyle.Render(fmt.Sprintf("$%.2f", result.MigrationCost.TotalCost)),
+				v.note(listNetOr(result.MigrationCost.TotalCostListNet, result.MigrationCost.TotalCost)))
 
 			// Payback period
 			if result.Savings.PaybackPeriodDays < 1 {
-				fmt.Printf("⏱️  %s: %s\n",
+				p("⏱️  %s: %s\n",
 					headerStyle.Render("Payback Period"),
 					savingsStyle.Render(fmt.Sprintf("%.1f hours (IMMEDIATE ROI!)", result.Savings.PaybackPeriodDays*24)))
 			} else if result.Savings.PaybackPeriodDays < 30 {
-				fmt.Printf("⏱️  %s: %s\n",
+				p("⏱️  %s: %s\n",
 					headerStyle.Render("Payback Period"),
 					savingsStyle.Render(fmt.Sprintf("%.0f days", result.Savings.PaybackPeriodDays)))
 			} else {
-				fmt.Printf("⏱️  %s: %s\n",
+				p("⏱️  %s: %s\n",
 					headerStyle.Render("Payback Period"),
 					savingsStyle.Render(fmt.Sprintf("%.1f months", result.Savings.PaybackPeriodDays/30)))
 			}
@@ -367,31 +443,31 @@ func outputAnalysisTable(result *costs.S3AnalysisResult, showSavings bool) error
 			throughputMBps := 100.0
 			estimatedHours := (sizeGB * 1024) / (throughputMBps * 3600)
 			if estimatedHours < 1 {
-				fmt.Printf("🚀 %s: %s\n",
+				p("🚀 %s: %s\n",
 					headerStyle.Render("Estimated Migration Time"),
 					valueStyle.Render(fmt.Sprintf("%.0f minutes", estimatedHours*60)))
 			} else if estimatedHours < 24 {
-				fmt.Printf("🚀 %s: %s\n",
+				p("🚀 %s: %s\n",
 					headerStyle.Render("Estimated Migration Time"),
 					valueStyle.Render(fmt.Sprintf("%.1f hours", estimatedHours)))
 			} else {
-				fmt.Printf("🚀 %s: %s\n",
+				p("🚀 %s: %s\n",
 					headerStyle.Render("Estimated Migration Time"),
 					valueStyle.Render(fmt.Sprintf("%.1f days", estimatedHours/24)))
 			}
-			fmt.Println()
+			ln()
 		}
 	}
 
 	// Recommendations
 	if len(result.Recommendations) > 0 {
-		fmt.Println(titleStyle.Render("💡 RECOMMENDATIONS"))
-		fmt.Println(titleStyle.Render("═══════════════════════════════════════════════════════════"))
-		fmt.Println()
+		ln(titleStyle.Render("💡 RECOMMENDATIONS"))
+		ln(titleStyle.Render("═══════════════════════════════════════════════════════════"))
+		ln()
 		for _, rec := range result.Recommendations {
-			fmt.Printf("   • %s\n", rec)
+			p("   • %s\n", rec)
 		}
-		fmt.Println()
+		ln()
 	}
 
 	return nil

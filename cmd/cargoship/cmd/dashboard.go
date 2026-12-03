@@ -4,12 +4,16 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/spf13/cobra"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/costs"
+	pricingpkg "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	s3pkg "github.com/scttfrdmn/cargoship/pkg/aws/s3"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/tui"
@@ -129,9 +133,15 @@ func s3Providers(ctx context.Context, cmd *cobra.Command, url string) (tui.Inven
 	client := newS3Client(awsCfg)
 	region = settleBucketRegion(ctx, client, bucket)
 
+	// #1397: the analysis prices as `cargoship analyze` does: live first, net of
+	// the config file's contract pricing. Read both before the TUI takes the
+	// screen.
+	an := dashAnalyzer{client: client, bucket: bucket, prefix: prefix, region: region,
+		pricing: livePricing(ctx, profile), contract: userContract(), showListNet: contractConfigured()}
+
 	target := fmt.Sprintf("s3://%s/%s", bucket, prefix)
 	return dashInventory{client: client, bucket: bucket, prefix: prefix},
-		dashAnalyzer{client: client, bucket: bucket, prefix: prefix, region: region},
+		an,
 		dashFleet{client: client, bucket: bucket, prefix: prefix},
 		target, nil
 }
@@ -215,30 +225,79 @@ func (d dashInventory) ListManifests(ctx context.Context) ([]tui.ManifestSummary
 type dashAnalyzer struct {
 	client                 *s3.Client
 	bucket, prefix, region string
+
+	// pricing is the AWS Price List, contract the config file's contract
+	// pricing and showListNet whether it sets any (#1397).
+	pricing     *pricingpkg.Service
+	contract    *pricingpkg.Contract
+	showListNet bool
 }
 
 func (d dashAnalyzer) Analyze(ctx context.Context) (*tui.AnalyzeResult, error) {
 	scanner := s3pkg.NewBucketScanner(d.client, &s3pkg.BucketScanConfig{
 		Bucket: d.bucket, Prefix: d.prefix, Concurrency: 1,
 	})
-	analyzer := costs.NewS3Analyzer(costs.NewCalculator(d.region), scanner, d.region)
+	// #1397: priced as `cargoship analyze` prices, but a price from the table
+	// is noted in the view: stderr would garble the full-screen TUI (#1395).
+	var notes priceNotes
+	calc := costs.NewCalculatorWithPricing(d.region, d.pricing).WithContract(d.contract).WarnFallbacks(notes.add)
+	analyzer := costs.NewS3Analyzer(calc, scanner, d.region)
 	res, err := analyzer.Analyze(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := &tui.AnalyzeResult{}
+	out := &tui.AnalyzeResult{
+		DiscountsApplied: res.DiscountsApplied,
+		Prices:           analysisPrices(res),
+		PriceNotes:       notes.lines(),
+	}
 	if res.BucketStats != nil {
 		out.Objects = res.BucketStats.ObjectCount
 		out.Bytes = res.BucketStats.TotalSize
 	}
 	if res.CurrentCosts != nil {
 		out.CurrentMonthly = res.CurrentCosts.TotalMonthlyCost
+		out.CurrentMonthlyListNet = listNetOr(res.CurrentCosts.TotalMonthlyCostListNet, res.CurrentCosts.TotalMonthlyCost)
 	}
 	if res.ProjectedCosts != nil {
 		out.ProjectedMonthly = res.ProjectedCosts.TotalMonthlyCost
+		out.ProjectedMonthlyListNet = listNetOr(res.ProjectedCosts.TotalMonthlyCostListNet, res.ProjectedCosts.TotalMonthlyCost)
 	}
 	if res.Savings != nil {
 		out.Savings = res.Savings.MonthlySavings
 	}
+	out.ShowListNet = newListNetView(d.showListNet, 2, out.CurrentMonthlyListNet, out.ProjectedMonthlyListNet).always
 	return out, nil
+}
+
+// maxPriceNotes bounds the price notes the dashboard shows.
+const maxPriceNotes = 4
+
+// priceNotes collects, for the dashboard, each price an analysis took from the
+// built-in table and why: once per price and reason, as the stderr warning
+// would say it, without the error's detail.
+type priceNotes struct {
+	mu   sync.Mutex
+	seen []string
+}
+
+// add notes f.
+func (n *priceNotes) add(f pricingfallback.Fallback) {
+	f.Err = nil
+	line := f.Describe() + " (CargoShip's built-in table)"
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if !slices.Contains(n.seen, line) {
+		n.seen = append(n.seen, line)
+	}
+}
+
+// lines returns the notes, at most maxPriceNotes and a count of the rest.
+func (n *priceNotes) lines() []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if len(n.seen) <= maxPriceNotes {
+		return slices.Clone(n.seen)
+	}
+	return append(slices.Clone(n.seen[:maxPriceNotes]), fmt.Sprintf("and %d more from the table", len(n.seen)-maxPriceNotes))
 }

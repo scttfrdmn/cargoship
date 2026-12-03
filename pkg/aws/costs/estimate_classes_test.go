@@ -89,9 +89,13 @@ func TestEstimateWithComparison_MonitoringOnlyFor128KBObjects(t *testing.T) {
 	}
 }
 
-// TestEstimateWithComparison_ListPricedPerClass is #1291: LIST requests are
-// billed at each class's PUT-tier rate, not a flat $0.005 per 1,000.
-func TestEstimateWithComparison_ListPricedPerClass(t *testing.T) {
+// TestEstimateWithComparison_ListAtStandardRate: S3 bills a LIST at STANDARD's
+// PUT-tier rate whatever the objects' class: "LIST requests for any storage
+// class are charged at the same rate as S3 Standard PUT, COPY, and POST
+// requests" (the S3 pricing page), metered as STANDARD's Requests-Tier1. #1291
+// had priced them at each class's PUT-tier rate, 10x too high for DEEP_ARCHIVE
+// (#1397).
+func TestEstimateWithComparison_ListAtStandardRate(t *testing.T) {
 	calc := NewCalculator("us-east-1")
 	const files = 100000 // 100 LISTs naive, the 20-a-month floor chunked
 	for _, class := range pricingfallback.Classes() {
@@ -100,9 +104,9 @@ func TestEstimateWithComparison_ListPricedPerClass(t *testing.T) {
 			t.Fatal(err)
 		}
 		saved := cmp.SavingsBreakdown.ListRequestsSaved
-		want := float64(saved) / 1000 * pricingfallback.PutRequestPrice(class)
+		want := float64(saved) / 1000 * pricingfallback.PutRequestPrice(config.StorageClassStandard)
 		if got := cmp.SavingsBreakdown.ListRequestCostSaved; !near(got, want) {
-			t.Errorf("%s: %d fewer LISTs save $%v, want $%v at the class's PUT-tier rate", class, saved, got, want)
+			t.Errorf("%s: %d fewer LISTs save $%v, want $%v at STANDARD's PUT-tier rate", class, saved, got, want)
 		}
 	}
 }
