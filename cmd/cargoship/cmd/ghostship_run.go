@@ -79,8 +79,10 @@ Stops cleanly on SIGINT/SIGTERM; --once runs a single cycle (for cron).
 
 A config key that no config field reads (a misspelling, such as exclude_pattern
 for exclude_patterns) is ignored, so each one is a warning naming its path and
-line. With --strict the config is refused instead: a pulled one then falls back
-to the last config this writer adopted, as any refused config does.
+line. So are include_patterns, min_age and recursive on a watch path, which
+aren't implemented: every file under the path is backed up, whatever they say.
+With --strict the config is refused instead: a pulled one then falls back to
+the last config this writer adopted, as any refused config does.
 
 Examples:
   cargoship ghostship run /volume1/Documents s3://backups/nas --writer-id lab-nas-1
@@ -240,11 +242,20 @@ Examples:
 				if len(args) != 0 {
 					return fmt.Errorf("%w: --config takes no positional args (got %d); use either --config or SOURCE_DIR S3_URL", ErrUsage, len(args))
 				}
-				_, cfg, unknown, lerr := readGhostshipConfig(configPath)
+				raw, cfg, unknown, lerr := readGhostshipConfig(configPath)
 				if lerr != nil {
 					return lerr
 				}
 				if err := checkUnknownKeys(cmd.ErrOrStderr(), "config "+configPath, unknown, strict); err != nil {
+					return err
+				}
+				// #710: include_patterns, min_age and recursive are read and then
+				// ignored; say so, as for archival_rules, or refuse under --strict.
+				inert, ierr := inertWatchPathKeys(raw, configPath)
+				if ierr != nil {
+					return ierr
+				}
+				if err := checkInertWatchPathKeys(cmd.ErrOrStderr(), "config "+configPath, inert, strict); err != nil {
 					return err
 				}
 				issues := launch.ValidateConfig(cfg)
@@ -576,7 +587,7 @@ Examples:
 	cmd.Flags().StringVar(&baselineDir, "config-baseline-dir", "",
 		"Directory holding the last signed config this writer adopted, which every pulled config is checked against (default ~/.cargoship/fleet-baseline)")
 	cmd.Flags().BoolVar(&strict, "strict", false,
-		"Refuse a config (--config or --config-url) with a key no config field reads, instead of warning about it")
+		"Refuse a config (--config or --config-url) with a key no config field reads, or with include_patterns, min_age or recursive on a watch path, instead of warning about it")
 	return cmd
 }
 

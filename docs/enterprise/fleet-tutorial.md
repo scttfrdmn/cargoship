@@ -156,8 +156,9 @@ stored SSE-KMS under the same key, so the identity that reads the fleet in step 
 most of a volume, and `.aws`/`.ssh` should never be backed up at all. A bare pattern
 matches any path segment, so it excludes a directory and everything under it. See the
 [`watch_paths` reference](/enterprise/ghost-ship#watch-paths-reference) for the full
-matching rules, and note that `include_patterns`, `min_age` and `recursive` are accepted
-but **not yet implemented** ([#710](https://github.com/scttfrdmn/cargoship/issues/710)).
+matching rules. Don't set `include_patterns`, `min_age` or `recursive`: they **aren't
+implemented**, so `sign-config` refuses a config that sets them
+([#710](https://github.com/scttfrdmn/cargoship/issues/710)).
 
 Validate before you sign (no AWS calls):
 

@@ -87,14 +87,32 @@ Each entry names one directory to back up. Only `path` is required.
 | `exclude_patterns` | **works** | Patterns to omit (see below). |
 | `storage_class` | **works** | Per-path S3 storage class, e.g. `STANDARD_IA`, `GLACIER_IR`. |
 | `follow_root_symlink` | **works** (since v0.48.0) | `true` lets the agent back up a `path` that is a symbolic link to a directory, pinned to the directory it first resolves to. See [A watch path that is a symbolic link](#a-watch-path-that-is-a-symbolic-link). |
-| `include_patterns` | **accepted, not implemented** | Parsed and validated, then ignored ([#710](https://github.com/scttfrdmn/cargoship/issues/710)). |
-| `min_age` | **accepted, not implemented** | Same. |
-| `recursive` | **accepted, not implemented** | Directories are always walked recursively. |
+| `include_patterns` | **not implemented; refused** | The agent ignores it and backs up every file under `path` ([#710](https://github.com/scttfrdmn/cargoship/issues/710)). |
+| `min_age` | **not implemented; refused** | The agent backs up files whatever their age. |
+| `recursive` | **not implemented; refused** | The agent always walks `path` recursively. |
 
-::: warning The three unimplemented fields are silently inert
-`validate-config` accepts them and `sign-config` signs them, so a config can *look*
-like it filters and not. Until [#710](https://github.com/scttfrdmn/cargoship/issues/710)
-lands, express every exclusion through `exclude_patterns`.
+::: warning Don't set the three unimplemented fields
+The agent ignores `include_patterns`, `min_age` and `recursive`: it backs up every
+file under `path`, whatever they say. A config that set them used to pass
+`validate-config` and get signed, so it looked like it filtered when it didn't. Now:
+
+- `validate-config` warns about each one, naming its YAML path, its line and the
+  watch path. `--strict` fails with exit `1`.
+- `sign-config` refuses to sign the config, with exit `1`.
+- These count whatever their value, including `recursive: true`, `min_age: 0s` and
+  `include_patterns: []`. Remove the key.
+
+```text
+WARNING: watch_paths[0].min_age: not implemented (line 8), ignored: ghostship run backs up the files under watch path "/data" whatever their age; remove the key (#710)
+```
+
+A config signed with v0.49.0 or earlier that sets one still verifies and runs.
+`ghostship run` warns about each key when it starts and when it adopts a pulled
+config, as it warns about `archival_rules`. `ghostship run --strict` refuses the
+config instead. To stop the warning, remove the keys, bump `version` and re-sign.
+
+Use `exclude_patterns` for every exclusion. Include patterns, `**` and an
+`--exclude` flag are [#1401](https://github.com/scttfrdmn/cargoship/issues/1401).
 :::
 
 ### A watch path that is a symbolic link
@@ -435,7 +453,9 @@ where `exclude_patterns` was meant, would be ignored, and the files it meant to 
 backed up. `validate-config` warns about each one by its path and line (`--strict`
 fails), and `sign-config` refuses to sign a config that has one. An agent running a
 config signed before v0.47.0 that has one warns about it on every start; with
-`ghostship run --strict` it refuses the config instead.
+`ghostship run --strict` it refuses the config instead. `include_patterns`, `min_age`
+and `recursive` on a watch path are handled the same way, because the agent doesn't
+implement them (see the [`watch_paths` reference](#watch-paths-reference)).
 
 ### The signing key
 
