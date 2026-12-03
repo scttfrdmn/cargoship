@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -236,6 +237,8 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 				// Override UploadID with the resumed upload ID
 				config.UploadID = config.ResumeUploadID
 				keepStoredTransferMode(config, partialManifest) // #1338
+				// #1359: with no mode recorded and nothing stored, the objects say.
+				keepListedTransferMode(ctx, config.S3Client.(*s3.Client), config, config.ResumeUploadID)
 				// #1318: count the stored files; a direct upload's partial manifest
 				// also lists the files it scanned but hadn't stored.
 				fmt.Printf("📦 Resuming upload %s (%d files, %d chunks already uploaded)\n",
@@ -247,6 +250,10 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 				fmt.Printf("📦 No saved progress for %s in S3 — starting a fresh upload.\n", config.ResumeUploadID)
 				config.UploadID = config.ResumeUploadID
 				config.ResumeMode = false
+				// #1359: an object the interrupted run's first PUT stored, which no
+				// partial manifest records (none is saved before something is
+				// stored), is overwritten by this run only in the same mode.
+				keepListedTransferMode(ctx, config.S3Client.(*s3.Client), config, config.ResumeUploadID)
 			default:
 				return nil, fmt.Errorf("failed to download partial manifest for resume: %w", downloadErr)
 			}
@@ -396,12 +403,15 @@ func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 	// A scanner error is already in result (#999); it is also returned.
 	// #1244: an interrupted run keeps what it stored for --resume, so neither
 	// path cleans it up.
+	// #1359: a cleanup that leaves objects behind is one of the run's errors, so
+	// the upload's error says what is left; it used to be a warning line, and
+	// was never reached, since cleanup counted the keys S3 refused as deleted.
 	if scannerErr := p.scanner.Error(); scannerErr != nil {
 		// Issue #158: Cleanup partial upload on failure
 		if !result.Interrupted {
 			if err := p.cleanupPartialUpload(ctx); err != nil {
-				// Log but don't override the original error
-				fmt.Printf("Warning: Cleanup failed: %v\n", err)
+				result.Errors = append(result.Errors, err)
+				return result, errors.Join(scannerErr, err)
 			}
 		}
 
@@ -411,7 +421,7 @@ func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 	// Issue #158: Check if upload failed and cleanup if needed
 	if !result.Success && !result.Interrupted {
 		if err := p.cleanupPartialUpload(ctx); err != nil {
-			fmt.Printf("Warning: Cleanup failed: %v\n", err)
+			result.Errors = append(result.Errors, err)
 		}
 	}
 
@@ -1820,7 +1830,7 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 	}
 
 	// DeleteObjects supports up to 1000 keys per request
-	var deletedCount int
+	incomplete := &CleanupIncompleteError{Bucket: p.config.S3Bucket, Total: len(keys)}
 	for i := 0; i < len(keys); i += 1000 {
 		end := i + 1000
 		if end > len(keys) {
@@ -1836,22 +1846,99 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 			}
 		}
 
-		_, err := s3Client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
+		out, err := s3Client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
 			Bucket: aws.String(p.config.S3Bucket),
 			Delete: &types.Delete{
 				Objects: objects,
 				Quiet:   aws.Bool(true), // Don't return successfully deleted objects
 			},
 		})
-
 		if err != nil {
-			// Log but don't fail - cleanup is best effort
-			fmt.Printf("⚠️  Warning: Failed to delete some objects: %v\n", err)
-		} else {
-			deletedCount += len(batch)
+			// Best effort: the other batches are still tried.
+			fmt.Printf("⚠️  Could not delete %d objects: %v\n", len(batch), err)
+			code := "RequestFailed"
+			var apiErr smithy.APIError
+			if errors.As(err, &apiErr) {
+				code = apiErr.ErrorCode()
+			}
+			for _, k := range batch {
+				incomplete.Failed = append(incomplete.Failed, CleanupFailure{Key: k, Code: code, Message: err.Error()})
+			}
+			continue
 		}
+		// #1359: DeleteObjects answers 200 even when it deleted none of the keys,
+		// and lists each one it couldn't delete under Errors. They used to be
+		// counted as deleted, so cleanup reported every key and "complete".
+		refused := 0
+		for _, e := range out.Errors {
+			f := CleanupFailure{Key: aws.ToString(e.Key), Code: aws.ToString(e.Code), Message: aws.ToString(e.Message)}
+			fmt.Printf("⚠️  Could not delete s3://%s/%s: %s: %s\n", p.config.S3Bucket, f.Key, f.Code, f.Message)
+			incomplete.Failed = append(incomplete.Failed, f)
+			refused++
+		}
+		incomplete.Deleted += len(batch) - refused
 	}
 
-	fmt.Printf("✅ Cleanup complete: %d objects deleted\n", deletedCount)
+	if len(incomplete.Failed) == 0 {
+		fmt.Printf("✅ Cleanup complete: %d objects deleted\n", incomplete.Deleted)
+		return nil
+	}
+	fmt.Printf("⚠️  Cleanup incomplete: deleted %d of %d objects; %d are left in S3, billed, with no manifest to find them by\n",
+		incomplete.Deleted, incomplete.Total, incomplete.Total-incomplete.Deleted)
+	return incomplete
+}
+
+// CleanupFailure is one object a failed upload's cleanup couldn't delete.
+type CleanupFailure struct {
+	Key     string // the object's full key
+	Code    string // S3's error code, or RequestFailed when the request got no answer
+	Message string
+}
+
+// CleanupIncompleteError is the error of a failed upload's cleanup that left
+// objects in S3 (#1359): S3 refused to delete some of them, or a DeleteObjects
+// request failed outright. Run adds it to the result's Errors, so the upload's
+// error says what is left.
+type CleanupIncompleteError struct {
+	Bucket  string
+	Deleted int // the objects cleanup deleted
+	Total   int // the objects it tried to delete
+	Failed  []CleanupFailure
+}
+
+// cleanupErrorShown is how many objects CleanupIncompleteError's message names.
+const cleanupErrorShown = 10
+
+// Error names the objects left, up to cleanupErrorShown of them, with S3's
+// error code for each.
+func (e *CleanupIncompleteError) Error() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "cleanup incomplete: deleted %d of %d objects; %d left:", e.Deleted, e.Total, e.Total-e.Deleted)
+	for i, f := range e.Failed {
+		if i == cleanupErrorShown {
+			fmt.Fprintf(&b, " and %d more", len(e.Failed)-i)
+			break
+		}
+		sep := ","
+		if i == 0 {
+			sep = ""
+		}
+		fmt.Fprintf(&b, "%s s3://%s/%s (%s)", sep, e.Bucket, f.Key, f.Code)
+	}
+	return b.String()
+}
+
+// CleanupError returns the error of the run's cleanup when it left objects in
+// S3 (#1359), or nil.
+func (r *Result) CleanupError() *CleanupIncompleteError {
+	if r == nil {
+		return nil
+	}
+	for _, err := range r.Errors {
+		var ci *CleanupIncompleteError
+		if errors.As(err, &ci) {
+			return ci
+		}
+	}
 	return nil
 }

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -306,6 +307,183 @@ func TestResume_LegacyStateKeepsChunkedMode(t *testing.T) {
 	p, err := NewPipeline(&first)
 	require.NoError(t, err)
 	interruptAfterFirstRecorded(t, p, hold, src)
+
+	cfg := legacyResumeConfig(t, base, uploadID)
+	cfg.S3Client = f.plain
+	p, err = NewPipeline(cfg)
+	require.NoError(t, err)
+	r, err := p.Run(f.ctx, src)
+	require.NoError(t, err)
+	require.True(t, r.Success, "errors: %v", r.Errors)
+	assertSingleModeNoOrphans(t, f, prefix, uploadID, false)
+}
+
+// landFirstThenHold forwards the first PUT whose path contains marker, so its
+// object lands in S3, and then holds the response until the request is
+// cancelled: the run is interrupted with that PUT in flight, so nothing
+// records the object. Every later such PUT is held without being forwarded.
+type landFirstThenHold struct {
+	next   http.RoundTripper
+	marker string
+	mu     sync.Mutex
+	path   string        // the first PUT's path
+	landed chan struct{} // closed once its object is stored
+}
+
+func newLandFirstThenHold(marker string) *landFirstThenHold {
+	return &landFirstThenHold{next: http.DefaultTransport, marker: marker, landed: make(chan struct{})}
+}
+
+func (h *landFirstThenHold) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method != http.MethodPut || !strings.Contains(r.URL.Path, h.marker) {
+		return h.next.RoundTrip(r)
+	}
+	h.mu.Lock()
+	first := h.path == ""
+	if first {
+		h.path = r.URL.Path
+	}
+	h.mu.Unlock()
+	if first {
+		resp, err := h.next.RoundTrip(r)
+		if err != nil {
+			return nil, err
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("the first PUT of %s failed: %s", h.path, resp.Status)
+		}
+		close(h.landed)
+	} else if r.Body != nil {
+		_ = r.Body.Close()
+	}
+	<-r.Context().Done()
+	return nil, r.Context().Err()
+}
+
+// key is the landed object's key under prefix, from the PUT's path, which is
+// /bucket/key path-style and /key virtual-hosted.
+func (h *landFirstThenHold) key(t *testing.T, prefix string) string {
+	t.Helper()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	i := strings.Index(h.path, "/"+prefix+"/")
+	require.GreaterOrEqual(t, i, 0, "the PUT %s is not under %s/", h.path, prefix)
+	return h.path[i+1:]
+}
+
+// interruptWithFirstPutInFlight runs p until hold has stored the first object
+// it lets through, then cancels it as SIGINT does in the CLI, while that PUT's
+// response is still held, and checks the interrupted run left that object in
+// S3 with nothing recording it. With nothing stored, the run saves no partial
+// manifest (#1318), so a resume finds none and starts afresh under the same
+// upload ID; a partial manifest that did exist would record nothing either.
+func interruptWithFirstPutInFlight(t *testing.T, f *modeFixture, p *Pipeline, hold *landFirstThenHold, src string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = p.Run(ctx, src)
+	}()
+	select {
+	case <-hold.landed:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the first run never stored an object")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Run did not return after its context was cancelled")
+	}
+	prefix := p.config.S3Prefix
+	assert.Contains(t, f.keys(t, prefix), hold.key(t, prefix), "the in-flight PUT's object must be in S3")
+	pm, err := manifest.DownloadPartialManifestFromS3(f.ctx, f.plain, f.bucket, prefix, p.config.UploadID)
+	if err != nil {
+		require.True(t, isNoSuchKeyErr(err), "reading the partial manifest: %v", err)
+		return
+	}
+	require.Empty(t, pm.Chunks, "nothing may record the in-flight object")
+	require.Empty(t, storedDirectFiles(pm), "nothing may record the in-flight object")
+}
+
+// TestResume_LegacyStateFirstPutInFlightKeepsDirectMode pins the resume half
+// of #1359. A state saved by v0.46 or earlier records no transfer mode, and
+// when the run was interrupted while its first PUT was in flight, the partial
+// manifest records no stored object either (#1338 reads the mode from those).
+// The resume chose the mode again, and choosing the other one orphaned the
+// object that PUT had stored. Here an upload forced direct, on a tree the
+// automatic choice packs, was resumed into chunks, and its first file's object
+// under files/ was left with no file pointing at it. The resume now lists the
+// upload's objects once and keeps the mode it finds them stored in.
+func TestResume_LegacyStateFirstPutInFlightKeepsDirectMode(t *testing.T) {
+	f := newModeFixture(t)
+	src := t.TempDir()
+	writePrefixedFiles(t, src, "b", 4, 6<<20) // 6 MiB average: automatic mode packs
+	prefix := fmt.Sprintf("resume-legacy-inflight-direct-%d", time.Now().UnixNano())
+	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
+	t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+	base := PipelineConfig{
+		ScannerWorkers: 1, ArchiverWorkers: 1, UploaderWorkers: 1,
+		S3Bucket: f.bucket, S3Prefix: prefix, S3Region: f.region,
+		UseRealS3: true, S3PartSize: 5 * 1024 * 1024, UploadID: uploadID,
+		EnableManifest: true, EnablePartialManifest: true, CleanupOnFailure: true,
+		PartialManifestSaveInterval: time.Hour, LocalStateSaveInterval: time.Hour,
+		SourcePath: src, FileChecksums: true, DirectUploadWorkers: 1,
+		EnableMultiPrefix: true, ShardCount: 4, WorkersPerPrefix: 1,
+	}
+	hold := newLandFirstThenHold("/files/")
+	first := base
+	first.S3Client = f.client(hold)
+	first.ForceDirectUpload = true // --force-direct-upload
+	p, err := NewPipeline(&first)
+	require.NoError(t, err)
+	interruptWithFirstPutInFlight(t, f, p, hold, src)
+
+	cfg := legacyResumeConfig(t, base, uploadID)
+	cfg.S3Client = f.plain
+	p, err = NewPipeline(cfg)
+	require.NoError(t, err)
+	r, err := p.Run(f.ctx, src)
+	require.NoError(t, err)
+	require.True(t, r.Success, "errors: %v", r.Errors)
+	assertSingleModeNoOrphans(t, f, prefix, uploadID, true)
+}
+
+// TestResume_LegacyStateFirstPutInFlightKeepsChunkedMode is the other way: an
+// upload packed into chunks (--direct-upload=false on a tree small enough for
+// direct mode), interrupted while its first chunk's PUT was in flight, was
+// resumed as direct objects, which left that chunk referenced by nothing.
+func TestResume_LegacyStateFirstPutInFlightKeepsChunkedMode(t *testing.T) {
+	f := newModeFixture(t)
+	src := t.TempDir()
+	writePrefixedFiles(t, src, "a", 200, 40*1024) // small: automatic mode picks direct
+	prefix := fmt.Sprintf("resume-legacy-inflight-chunked-%d", time.Now().UnixNano())
+	uploadID := fmt.Sprintf("u-%d", time.Now().UnixNano())
+	t.Cleanup(func() { _ = resume.DeleteState(uploadID) })
+	base := PipelineConfig{
+		ScannerWorkers: 2, ArchiverWorkers: 2, UploaderWorkers: 2,
+		S3Bucket: f.bucket, S3Prefix: prefix, S3Region: f.region,
+		UseRealS3: true, S3PartSize: 5 * 1024 * 1024, UploadID: uploadID,
+		EnableManifest: true, EnablePartialManifest: true, CleanupOnFailure: true,
+		PartialManifestSaveInterval: time.Hour, LocalStateSaveInterval: time.Hour,
+		SourcePath: src, FileChecksums: true,
+		ChunkingConfig: &chunking.ChunkingConfig{
+			Workers: 2, AvailableMemory: 1 << 30,
+			TargetChunkSize: 1 << 20, MinChunkSize: 512 << 10, MaxChunkSize: 1 << 20,
+		},
+		EnableMultiPrefix: true, ShardCount: 4, WorkersPerPrefix: 2,
+	}
+	hold := newLandFirstThenHold("/chunk-")
+	first := base
+	first.S3Client = f.client(hold)
+	RequireChunkedUpload(&first) // --direct-upload=false
+	p, err := NewPipeline(&first)
+	require.NoError(t, err)
+	interruptWithFirstPutInFlight(t, f, p, hold, src)
 
 	cfg := legacyResumeConfig(t, base, uploadID)
 	cfg.S3Client = f.plain

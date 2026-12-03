@@ -121,7 +121,8 @@ var notResumed = map[string]string{
 	"EnableDirectUpload": "routing: a resumed chunked upload stays chunked", "ForceDirectUpload": "routing",
 	"EnableAutoDirectUpload": "routing", "DirectUploadThresholdMB": "routing", "DirectUploadMaxFiles": "routing",
 	"DirectUploadAvgSizeMB": "routing", "DirectUploadWorkers": "routing",
-	"DVCPipelineData": "kept in the partial manifest", "GitMetadataData": "kept in the partial manifest",
+	"transferModeKept": "routing: unexported, set by KeepTransferMode from the recorded mode (#1359)",
+	"DVCPipelineData":  "kept in the partial manifest", "GitMetadataData": "kept in the partial manifest",
 }
 
 // TestResume_RebuiltConfigEqualsOriginal pins #1011 end to end through the state

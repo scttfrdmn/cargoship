@@ -1,10 +1,15 @@
 package pipeline
 
 import (
+	"context"
+	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -156,5 +161,60 @@ func KeepTransferMode(config *PipelineConfig, mode string) {
 		RequireChunkedUpload(config)
 	case resume.TransferModeDirect:
 		config.EnableDirectUpload = true
+	default:
+		return
+	}
+	config.transferModeKept = true
+}
+
+// listObjectsAPI is the S3 call keepListedTransferMode makes.
+type listObjectsAPI interface {
+	ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (*s3.ListObjectsV2Output, error)
+}
+
+// keepListedTransferMode makes a resumed upload store its files the way the
+// objects already under it were stored, when nothing else says (#1359): the
+// resume state records no transfer mode, as every state v0.46.0 and earlier
+// saved, and nothing stored is recorded, as when the run was interrupted while
+// its first PUT was in flight. That PUT can still have stored its object, and
+// a resume that chose the other mode orphaned it. One ListObjectsV2 of the
+// upload's keys finds it: an object under files/ was stored directly, one
+// under shard-N/ in a chunk. Finding neither, or both, or failing to list,
+// changes nothing, so the resume chooses as before. An --encrypt-manifest
+// upload stays chunked whatever is listed (#1037).
+func keepListedTransferMode(ctx context.Context, client listObjectsAPI, config *PipelineConfig, uploadID string) {
+	if config.transferModeKept || config.EncryptManifest {
+		return
+	}
+	base := manifest.UploadKey(config.S3Prefix, uploadID, "")
+	out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+		Bucket: aws.String(config.S3Bucket), Prefix: aws.String(base),
+	})
+	if err != nil {
+		fmt.Printf("Warning: could not list upload %s to find how its files are stored (%v); choosing the transfer mode afresh\n",
+			uploadID, err)
+		return
+	}
+	var direct, chunked bool
+	for _, o := range out.Contents {
+		rel := strings.TrimPrefix(aws.ToString(o.Key), base)
+		switch {
+		case strings.HasPrefix(rel, "files/"):
+			direct = true
+		case strings.HasPrefix(rel, "shard-"):
+			chunked = true
+		}
+	}
+	var how string
+	switch {
+	case direct && !chunked:
+		KeepTransferMode(config, resume.TransferModeDirect)
+		how = "stores each file as its own object"
+	case chunked && !direct:
+		KeepTransferMode(config, resume.TransferModeChunked)
+		how = "packs its files into chunks"
+	}
+	if how != "" && !config.Quiet {
+		fmt.Printf("📦 Upload %s %s; the resume keeps that\n", uploadID, how)
 	}
 }
