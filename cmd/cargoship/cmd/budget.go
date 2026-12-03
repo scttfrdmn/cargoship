@@ -8,7 +8,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 )
 
@@ -318,7 +317,7 @@ func runBudgetStatus(ctx context.Context, store, projectID string, jsonOutput bo
 	fmt.Println("=== Cost Budget ===")
 	if status.MaxBudget > 0 {
 		fmt.Printf("  Maximum Budget:    $%.2f\n", status.MaxBudget)
-		fmt.Printf("  Current Spending:  $%.2f\n", status.CurrentSpend)
+		fmt.Printf("  Current Spending:  $%.2f%s\n", status.CurrentSpend, newListNetView(contractConfigured(), 2, status.CurrentSpendListNet).note(status.CurrentSpendListNet))
 		fmt.Printf("  Remaining:         $%.2f\n", status.BudgetRemaining)
 		fmt.Printf("  Usage:             %.1f%%\n", status.BudgetUsed*100)
 		fmt.Printf("  Daily Burn Rate:   $%.2f/day\n", status.DailyBurnRate)
@@ -456,7 +455,7 @@ func runGlobalBudgetStatus(ctx context.Context, store string, jsonOutput bool) e
 	fmt.Println("=== Cost Budget ===")
 	if status.MaxBudget > 0 {
 		fmt.Printf("  Maximum Budget:    $%.2f\n", status.MaxBudget)
-		fmt.Printf("  Current Spending:  $%.2f\n", status.CurrentSpend)
+		fmt.Printf("  Current Spending:  $%.2f%s\n", status.CurrentSpend, newListNetView(contractConfigured(), 2, status.CurrentSpendListNet).note(status.CurrentSpendListNet))
 		fmt.Printf("  Remaining:         $%.2f\n", status.BudgetRemaining)
 		fmt.Printf("  Usage:             %.1f%%\n", status.BudgetUsed*100)
 		fmt.Println("  Status:            " + ceilingStatus(status.OverBudget, status.AlertTriggered, "OVER BUDGET"))
@@ -608,10 +607,9 @@ func loadCostManagerAt(ctx context.Context, store string) (*cost.Manager, error)
 		return nil, fmt.Errorf("failed to load AWS config: %w", err)
 	}
 
-	// Load CargoShip config (use default for now)
-	cargoConfig := cargoconfig.DefaultAWSConfig()
-	// #1391: the config file's cost_control.require_live_pricing.
-	cargoConfig.CostControl.RequireLivePricing = userSettings().RequireLivePricing
+	// #1391: the config file's cost_control.require_live_pricing and contract
+	// pricing, so the gate enforces budgets on net prices.
+	cargoConfig := costConfig()
 
 	// Create cost manager
 	manager, err := cost.NewManagerWithStoreSpec(ctx, &cargoConfig.CostControl, awsCfg, nil, spec)

@@ -11,6 +11,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
+	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
@@ -467,12 +468,13 @@ func (m *Manager) GetBudgetStatus() map[string]interface{} {
 			"total_days":     totalDays,
 
 			// Budget information
-			"max_budget":       budgetPeriod.MaxBudget,
-			"current_spend":    currentSpend,
-			"budget_used":      budgetUsed,
-			"budget_remaining": remaining,
-			"alert_threshold":  budgetPeriod.AlertThreshold,
-			"currency":         m.config.Pricing.Currency,
+			"max_budget":             budgetPeriod.MaxBudget,
+			"current_spend":          currentSpend,
+			"current_spend_list_net": m.reporter.GetCurrentMonthAmount(), // #1391
+			"budget_used":            budgetUsed,
+			"budget_remaining":       remaining,
+			"alert_threshold":        budgetPeriod.AlertThreshold,
+			"currency":               m.config.Pricing.Currency,
 
 			// Burn rate and projections
 			"daily_burn_rate":     burnRate,
@@ -523,14 +525,15 @@ func (m *Manager) getLegacyBudgetStatus(currentSpend float64) map[string]interfa
 	}
 
 	return map[string]interface{}{
-		"max_budget":       m.config.MaxMonthlyBudget,
-		"current_spend":    currentSpend,
-		"budget_used":      budgetUsed,
-		"budget_remaining": remaining,
-		"alert_threshold":  m.config.AlertThreshold,
-		"currency":         m.config.Pricing.Currency,
-		"over_budget":      budgetUsed > 1.0,
-		"alert_triggered":  alerting,
+		"max_budget":             m.config.MaxMonthlyBudget,
+		"current_spend":          currentSpend,
+		"current_spend_list_net": m.reporter.GetCurrentMonthAmount(), // #1391
+		"budget_used":            budgetUsed,
+		"budget_remaining":       remaining,
+		"alert_threshold":        m.config.AlertThreshold,
+		"currency":               m.config.Pricing.Currency,
+		"over_budget":            budgetUsed > 1.0,
+		"alert_triggered":        alerting,
 	}
 }
 
@@ -681,18 +684,9 @@ func (m *Manager) ValidateConfig() error {
 		return fmt.Errorf("require_approval_over cannot be negative")
 	}
 
-	if m.config.Pricing.GlobalDiscount < 0 || m.config.Pricing.GlobalDiscount > 1 {
-		return fmt.Errorf("global_discount must be between 0.0 and 1.0")
-	}
-
-	// Validate service discounts
-	for service, discount := range m.config.Pricing.ServiceDiscounts {
-		if discount < 0 || discount > 1 {
-			return fmt.Errorf("service_discount for %s must be between 0.0 and 1.0", service)
-		}
-	}
-
-	return nil
+	// The contract pricing (#1391): discounts in [0, 100), known classes and
+	// components, no negative override.
+	return m.config.Pricing.Validate()
 }
 
 // GetCurrentPricing returns current pricing for common operations
@@ -752,6 +746,31 @@ func (m *Manager) GetCurrentPricing(ctx context.Context, region string) (map[str
 	pricing["price_sources"] = map[string]map[string]string{
 		"storage_per_gb_month": storageSources,
 		"requests":             requestSources,
+	}
+
+	// #1391: the prices above are AWS's list prices. With contract pricing,
+	// each one's net price too, and what made it.
+	if ct := m.pricingMgr.contract; !ct.Empty() {
+		var applied []string
+		net := func(class config.StorageClass, component pricingfallback.Component, verb string, list float64) float64 {
+			r := ct.Rate(class, component, verb, list)
+			if r.Override || r.Net != r.List {
+				applied = pricelist.MergeNames(applied, r.Applied...)
+			}
+			return r.Net
+		}
+		storageNet := make(map[string]float64, len(storagePricing))
+		for _, class := range storageClasses {
+			if price, ok := storagePricing[string(class)]; ok {
+				storageNet[string(class)] = net(class, pricingfallback.ComponentStorage, "", price)
+			}
+		}
+		pricing["storage_per_gb_month_net"] = storageNet
+		pricing["requests_net"] = map[string]float64{
+			"put_per_1000": net(config.StorageClassStandard, pricingfallback.ComponentRequests, "PUT", putPrice),
+			"get_per_1000": net(config.StorageClassStandard, pricingfallback.ComponentRequests, "GET", getPrice),
+		}
+		pricing["discounts_applied"] = applied
 	}
 
 	return pricing, nil

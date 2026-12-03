@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
@@ -215,9 +216,18 @@ func loadConfig(filename string) (*cargoconfig.AWSConfig, error) {
 		return nil, err
 	}
 
+	// Strict: a key AWSConfig doesn't have is an error, so the old discount
+	// keys (global_discount, service_discounts, custom_pricing, the Reserved
+	// Instance, Savings Plans and enterprise discounts) are refused rather
+	// than ignored (#1391).
 	var config cargoconfig.AWSConfig
-	if err := yaml.Unmarshal(data, &config); err != nil {
-		return nil, err
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&config); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", filename, err)
+	}
+	if err := config.CostControl.Pricing.Validate(); err != nil {
+		return nil, fmt.Errorf("%s: %w", filename, err)
 	}
 
 	return &config, nil
@@ -295,10 +305,14 @@ func outputEstimateTable(estimate *cost.CostEstimate, sizeGB float64, storageCla
 	fmt.Printf("  ---------------\n")
 	fmt.Printf("  Total Cost:        $%.4f\n", estimate.TotalCost)
 	fmt.Printf("\n")
-	fmt.Printf("Discounts Applied:\n")
-	fmt.Printf("  Original Cost:     $%.4f\n", estimate.Discounts.OriginalCost)
-	fmt.Printf("  Total Discount:    $%.4f\n", estimate.Discounts.TotalDiscount)
-	fmt.Printf("  Final Cost:        $%.4f\n", estimate.Discounts.DiscountedCost)
+	// #1391: the total at list prices and net of cost_control.pricing.
+	fmt.Printf("Contract Pricing:\n")
+	fmt.Printf("  List Cost:         $%.4f\n", estimate.Discounts.OriginalCost)
+	fmt.Printf("  Savings:           $%.4f\n", estimate.Discounts.TotalDiscount)
+	fmt.Printf("  Net Cost:          $%.4f\n", estimate.Discounts.DiscountedCost)
+	if len(estimate.DiscountsApplied) > 0 {
+		fmt.Printf("  Discounts applied: %s\n", strings.Join(estimate.DiscountsApplied, ", "))
+	}
 	return nil
 }
 

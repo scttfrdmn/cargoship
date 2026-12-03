@@ -497,7 +497,7 @@ func TestGenerateExampleConfig(t *testing.T) {
 
 	// #989: the example names every key CargoShip reads, and only those...
 	for _, key := range []string{"region:", "profile:", "default_storage_class:", "kms_key_id:", "require_encryption:", "magika:",
-		"budget_store_location:"} {
+		"budget_store_location:", "require_live_pricing:", "discounts:", "price_overrides:"} {
 		if !strings.Contains(example, key) {
 			t.Errorf("GenerateExampleConfig() doesn't show %s", key)
 		}

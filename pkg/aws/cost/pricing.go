@@ -25,6 +25,10 @@ type PricingManager struct {
 	cache      *PricingCache
 	mu         sync.RWMutex
 
+	// contract is the user's contract pricing, cost_control.pricing (#1391):
+	// every estimate is net of it, with the list figures beside.
+	contract *pricelist.Contract
+
 	// warn is told of each price taken from the fallback table: by default
 	// pricingfallback.Warn, which prints it on stderr once per run per class and
 	// reason (#1391). Once per run, not per lookup (#657): a write-only fleet
@@ -68,7 +72,7 @@ type CachedPrice struct {
 	Price     float64   `json:"price"`
 	Currency  string    `json:"currency"`
 	Timestamp time.Time `json:"timestamp"`
-	Source    string    `json:"source"` // "aws_api", "custom", "fallback"
+	Source    string    `json:"source"` // "aws_api", "fallback"
 
 	// fallback is why a "fallback" price came from the table.
 	fallback *pricingfallback.Fallback
@@ -95,16 +99,36 @@ type CostEstimate struct {
 	// Fallbacks are the prices taken from the table, and why:
 	// cost_control.require_live_pricing refuses to enforce a budget on them.
 	Fallbacks []pricingfallback.Fallback `json:"-"`
+
+	// StorageCost, RequestCost, DataTransferCost and TotalCost are net of the
+	// user's contract pricing (#1391). Each _list_net gives that figure at
+	// list prices and net, and the savings: TotalCostListNet.NetCost is
+	// TotalCost, what the budget gate enforces and what is recorded.
+	StorageCostListNet      pricelist.Amount `json:"storage_cost_list_net"`
+	RequestCostListNet      pricelist.Amount `json:"request_cost_list_net"`
+	DataTransferCostListNet pricelist.Amount `json:"data_transfer_cost_list_net"`
+	MonitoringCostListNet   pricelist.Amount `json:"monitoring_cost_list_net"`
+	TotalCostListNet        pricelist.Amount `json:"total_cost_list_net"`
+	// DiscountsApplied names the discounts and price overrides that changed a
+	// price, in the order first applied.
+	DiscountsApplied []string `json:"discounts_applied,omitempty"`
 }
 
-// usedPrice records, on e, where the price cached under cacheKey came from:
-// key's component price.
-func (pm *PricingManager) usedPrice(e *CostEstimate, component pricingfallback.Component, key, cacheKey string) {
+// usedPrice records, on e, where key's component price came from: the price
+// cached under cacheKey, or the user's price override when r is one (#1391).
+// A price overridden is not the table's, whatever its list price's source, so
+// cost_control.require_live_pricing doesn't refuse it.
+func (pm *PricingManager) usedPrice(e *CostEstimate, component pricingfallback.Component, key, cacheKey string, r pricelist.Rate) {
 	pm.cache.mu.RLock()
 	cached := pm.cache.data[cacheKey]
 	pm.cache.mu.RUnlock()
 	if e.PriceSources == nil {
 		e.PriceSources = pricingfallback.Sources{}
+	}
+	e.applied(r)
+	if r.Override {
+		e.PriceSources.Set(component, key, pricingfallback.SourceCustom)
+		return
 	}
 	e.PriceSources.Set(component, key, pricingSourceLabel(cached.Source))
 	if cached.Source == "fallback" && cached.fallback != nil {
@@ -113,7 +137,19 @@ func (pm *PricingManager) usedPrice(e *CostEstimate, component pricingfallback.C
 	}
 }
 
-// DiscountBreakdown shows applied discounts
+// applied adds the names of what changed r's price to e.DiscountsApplied.
+func (e *CostEstimate) applied(r pricelist.Rate) {
+	if r.Override || r.Net != r.List {
+		e.DiscountsApplied = pricelist.MergeNames(e.DiscountsApplied, r.Applied...)
+	}
+}
+
+// DiscountBreakdown is the estimate's total at list prices and net of the
+// contract pricing (#1391): OriginalCost is the list cost, TotalDiscount the
+// savings, DiscountedCost the net cost. The per-kind fields are always 0: the
+// global, service, Reserved Instance, Savings Plans and enterprise discounts
+// they reported were replaced by cost_control.pricing.discounts, and are kept
+// so existing JSON readers don't break.
 type DiscountBreakdown struct {
 	GlobalDiscount       float64 `json:"global_discount"`
 	ServiceDiscount      float64 `json:"service_discount"`
@@ -152,9 +188,10 @@ func NewPricingManager(cfg *config.PricingConfig, awsCfg aws.Config, logger *slo
 	}
 
 	pm := &PricingManager{
-		config: cfg,
-		warn:   pricingfallback.Warn,
-		logger: logger.With("component", "pricing-manager"),
+		config:   cfg,
+		contract: pricelist.NewContract(cfg),
+		warn:     pricingfallback.Warn,
+		logger:   logger.With("component", "pricing-manager"),
 		cache: &PricingCache{
 			data:     make(map[string]CachedPrice),
 			duration: cacheDuration,
@@ -220,22 +257,32 @@ func (pm *PricingManager) EstimateArchivalCost(ctx context.Context, sizeGB float
 	avgObjectKB := sizeGB * 1024 * 1024 / float64(stored)
 	chargedSizeGB := pricingfallback.ChargedSizeGB(storageClass, stored, sizeGB, avgObjectKB)
 
-	estimate.StorageCost = chargedSizeGB * storagePrice
-	estimate.Breakdown.StorageBreakdown[string(storageClass)] = sizeGB * storagePrice
-	estimate.Breakdown.StorageBreakdown["minimum_size_penalty"] = (chargedSizeGB - sizeGB) * storagePrice
+	// #1391: each price net of the contract pricing, with its list beside.
+	storage := pm.contract.Rate(storageClass, pricingfallback.ComponentStorage, "", storagePrice)
+	estimate.StorageCostListNet = storage.Cost(chargedSizeGB)
+	estimate.StorageCost = estimate.StorageCostListNet.NetCost
+	estimate.Breakdown.StorageBreakdown[string(storageClass)] = sizeGB * storage.Net
+	estimate.Breakdown.StorageBreakdown["minimum_size_penalty"] = (chargedSizeGB - sizeGB) * storage.Net
 
-	pm.usedPrice(estimate, pricingfallback.ComponentStorage, string(storageClass), storageCacheKey(storageClass, region))
+	pm.usedPrice(estimate, pricingfallback.ComponentStorage, string(storageClass), storageCacheKey(storageClass, region), storage)
 
-	monitoringCost := pricingfallback.MonitoringCost(storageClass, stored, avgObjectKB)
-	estimate.Breakdown.ServiceBreakdown["monitoring"] = monitoringCost
-	if monitoringCost > 0 {
+	listMonitoring := pricingfallback.MonitoringCost(storageClass, stored, avgObjectKB)
+	monitoring := pm.contract.Rate(storageClass, pricingfallback.ComponentMonitoring, "", pricingfallback.IntelligentTieringMonitoringFee)
+	estimate.MonitoringCostListNet = monitoring.Cost(listMonitoring / pricingfallback.IntelligentTieringMonitoringFee)
+	estimate.Breakdown.ServiceBreakdown["monitoring"] = estimate.MonitoringCostListNet.NetCost
+	if listMonitoring > 0 {
 		// The fee is the table's: CargoShip doesn't read it from the Price List.
 		f := pricingfallback.Fallback{Class: storageClass, Component: pricingfallback.ComponentMonitoring,
 			Region: region, Reason: pricingfallback.ReasonNotRead}
 		pm.warn(f)
-		estimate.PriceSources.Set(pricingfallback.ComponentMonitoring, string(storageClass), pricingfallback.SourceTable)
-		estimate.Fallbacks = append(estimate.Fallbacks, f)
-		estimate.FallbackVerifiedOn = pricingfallback.VerifiedOn
+		estimate.applied(monitoring)
+		if monitoring.Override {
+			estimate.PriceSources.Set(pricingfallback.ComponentMonitoring, string(storageClass), pricingfallback.SourceCustom)
+		} else {
+			estimate.PriceSources.Set(pricingfallback.ComponentMonitoring, string(storageClass), pricingfallback.SourceTable)
+			estimate.Fallbacks = append(estimate.Fallbacks, f)
+			estimate.FallbackVerifiedOn = pricingfallback.VerifiedOn
+		}
 	}
 
 	// Calculate request cost (PUT requests for upload)
@@ -243,12 +290,15 @@ func (pm *PricingManager) EstimateArchivalCost(ctx context.Context, sizeGB float
 	if err != nil {
 		return nil, fmt.Errorf("failed to get request price: %w", err)
 	}
-	pm.usedPrice(estimate, pricingfallback.ComponentRequests, string(storageClass)+" PUT", requestCacheKey("PUT", storageClass, region))
+	put := pm.contract.Rate(storageClass, pricingfallback.ComponentRequests, "PUT", requestPrice)
+	pm.usedPrice(estimate, pricingfallback.ComponentRequests, string(storageClass)+" PUT", requestCacheKey("PUT", storageClass, region), put)
 
-	estimate.RequestCost = (numRequests / 1000) * requestPrice // Pricing is per 1000 requests
+	estimate.RequestCostListNet = put.Cost(numRequests / 1000) // Pricing is per 1000 requests
+	estimate.RequestCost = estimate.RequestCostListNet.NetCost
 	estimate.Breakdown.RequestBreakdown["PUT"] = estimate.RequestCost
 
-	// Calculate data transfer cost (assume upload from internet)
+	// Calculate data transfer cost (assume upload from internet). Ingress is
+	// free, so there is nothing for a contract to discount.
 	transferPrice, err := pm.getDataTransferPrice(ctx, "upload", region)
 	if err != nil {
 		pm.logger.Warn("Failed to get data transfer price, assuming free", "error", err)
@@ -256,17 +306,18 @@ func (pm *PricingManager) EstimateArchivalCost(ctx context.Context, sizeGB float
 	}
 
 	estimate.DataTransferCost = sizeGB * transferPrice
+	estimate.DataTransferCostListNet = pricelist.NewAmount(estimate.DataTransferCost, estimate.DataTransferCost)
 	estimate.Breakdown.TransferBreakdown["upload"] = estimate.DataTransferCost
 
-	// Calculate total before discounts
-	originalCost := estimate.StorageCost + estimate.RequestCost + estimate.DataTransferCost + monitoringCost
-
-	// Apply discounts
-	discounts := pm.calculateDiscounts(originalCost, "s3", region)
-	estimate.Discounts = discounts
-
-	// Set final costs
-	estimate.TotalCost = discounts.DiscountedCost
+	// The total, at list prices and net: budgets are enforced on net (#1391).
+	estimate.TotalCostListNet = estimate.StorageCostListNet.Plus(estimate.RequestCostListNet).
+		Plus(estimate.DataTransferCostListNet).Plus(estimate.MonitoringCostListNet)
+	estimate.TotalCost = estimate.TotalCostListNet.NetCost
+	estimate.Discounts = DiscountBreakdown{
+		OriginalCost:   estimate.TotalCostListNet.ListCost,
+		TotalDiscount:  estimate.TotalCostListNet.Savings,
+		DiscountedCost: estimate.TotalCostListNet.NetCost,
+	}
 	estimate.Breakdown.ServiceBreakdown["s3"] = estimate.TotalCost
 	estimate.Breakdown.RegionBreakdown[region] = estimate.TotalCost
 
@@ -285,15 +336,8 @@ func (pm *PricingManager) getStoragePrice(ctx context.Context, storageClass conf
 	var price float64
 	var err error
 
-	// Check custom pricing first
-	if customPricing, exists := pm.config.CustomPricing[region]; exists {
-		if storagePrice, exists := customPricing.S3Storage[storageClass]; exists {
-			price = storagePrice
-			pm.setCachedPrice(cacheKey, price, "custom")
-			return price, nil
-		}
-	}
-
+	// This is the list price. The user's price overrides apply on top of it
+	// (#1391), so the savings against it can be shown.
 	f := pricingfallback.Fallback{Class: storageClass, Component: pricingfallback.ComponentStorage, Region: region, Reason: pricingfallback.ReasonNotLive}
 	if pm.apiOn() {
 		price, err = pm.getAWSStoragePrice(ctx, storageClass, region)
@@ -331,23 +375,8 @@ func (pm *PricingManager) getRequestPrice(ctx context.Context, requestType strin
 
 	var price float64
 
-	// Check custom pricing first
-	if customPricing, exists := pm.config.CustomPricing[region]; exists {
-		switch strings.ToUpper(requestType) {
-		case "PUT", "POST", "COPY", "LIST":
-			price = customPricing.S3Requests.PutRequests
-		case "GET", "SELECT":
-			price = customPricing.S3Requests.GetRequests
-		case "DELETE":
-			price = customPricing.S3Requests.DeleteRequests
-		default:
-			price = customPricing.S3Requests.PutRequests // Default to PUT pricing
-		}
-		pm.setCachedPrice(cacheKey, price, "custom")
-		return price, nil
-	}
-
-	// Use AWS Pricing API if enabled, falling back to the static table on error.
+	// The list price, as getStoragePrice's is: from the AWS Pricing API if
+	// enabled, falling back to the static table on error.
 	if strings.ToUpper(requestType) == "DELETE" {
 		// Free in every class: the table's $0, with nothing to look up or warn of.
 		pm.setCachedPrice(cacheKey, 0, "fallback")
@@ -378,21 +407,7 @@ func (pm *PricingManager) getDataTransferPrice(ctx context.Context, transferType
 
 	var price float64
 
-	// Check custom pricing first
-	if customPricing, exists := pm.config.CustomPricing[region]; exists {
-		switch transferType {
-		case "upload":
-			price = 0 // Uploads are typically free
-		case "download":
-			if outPrice, exists := customPricing.DataTransfer.OutToInternet[region]; exists {
-				price = outPrice
-			}
-		}
-		pm.setCachedPrice(cacheKey, price, "custom")
-		return price, nil
-	}
-
-	// Data transfer in is free. Out to the internet is priced live when the
+	// The list price. Data transfer in is free. Out to the internet is priced live when the
 	// API is on (#1391), else from the table.
 	switch transferType {
 	case "download":
@@ -414,96 +429,6 @@ func (pm *PricingManager) getDataTransferPrice(ctx context.Context, transferType
 
 	pm.setCachedPrice(cacheKey, price, "fallback")
 	return price, nil
-}
-
-// calculateDiscounts applies all configured discounts
-func (pm *PricingManager) calculateDiscounts(originalCost float64, service, region string) DiscountBreakdown {
-	breakdown := DiscountBreakdown{
-		OriginalCost: originalCost,
-	}
-
-	discountedCost := originalCost
-
-	// Apply global discount
-	if pm.config.GlobalDiscount > 0 {
-		globalDiscount := originalCost * pm.config.GlobalDiscount
-		breakdown.GlobalDiscount = globalDiscount
-		discountedCost -= globalDiscount
-	}
-
-	// Apply service-specific discount
-	if serviceDiscount, exists := pm.config.ServiceDiscounts[service]; exists && serviceDiscount > 0 {
-		serviceDiscountAmount := originalCost * serviceDiscount
-		breakdown.ServiceDiscount = serviceDiscountAmount
-		discountedCost -= serviceDiscountAmount
-	}
-
-	// Apply enterprise discounts
-	if pm.config.EnterpriseDiscount.Enabled {
-		enterpriseDiscount := pm.calculateEnterpriseDiscount(originalCost, service)
-		breakdown.EnterpriseDiscount = enterpriseDiscount
-		discountedCost -= enterpriseDiscount
-	}
-
-	// Apply Reserved Instance discounts (for applicable services)
-	if riDiscount, exists := pm.config.ReservedInstanceDiscounts[service]; exists {
-		riDiscountAmount := originalCost * riDiscount.Discount
-		breakdown.ReservedDiscount = riDiscountAmount
-		discountedCost -= riDiscountAmount
-	}
-
-	// Apply Savings Plans discounts
-	if spDiscount, exists := pm.config.SavingsPlansDiscounts[service]; exists {
-		spDiscountAmount := originalCost * spDiscount.Discount
-		breakdown.SavingsPlansDiscount = spDiscountAmount
-		discountedCost -= spDiscountAmount
-	}
-
-	// Calculate total discount
-	breakdown.TotalDiscount = originalCost - discountedCost
-	breakdown.DiscountedCost = discountedCost
-
-	// Ensure discounted cost is not negative
-	if breakdown.DiscountedCost < 0 {
-		breakdown.DiscountedCost = 0
-	}
-
-	return breakdown
-}
-
-// calculateEnterpriseDiscount calculates enterprise volume discounts
-func (pm *PricingManager) calculateEnterpriseDiscount(cost float64, service string) float64 {
-	if !pm.config.EnterpriseDiscount.Enabled {
-		return 0
-	}
-
-	// Apply volume tier discounts
-	var volumeDiscount float64
-	for _, tier := range pm.config.EnterpriseDiscount.VolumeTiers {
-		if cost >= tier.MinimumSpend {
-			// Check if service is covered by this tier
-			serviceCovered := len(tier.Services) == 0 // Empty means all services
-			for _, svc := range tier.Services {
-				if svc == service {
-					serviceCovered = true
-					break
-				}
-			}
-
-			if serviceCovered && tier.Discount > volumeDiscount {
-				volumeDiscount = tier.Discount
-			}
-		}
-	}
-
-	enterpriseDiscount := cost * volumeDiscount
-
-	// Add annual commitment discount
-	if pm.config.EnterpriseDiscount.AnnualCommitmentDiscount > 0 {
-		enterpriseDiscount += cost * pm.config.EnterpriseDiscount.AnnualCommitmentDiscount
-	}
-
-	return enterpriseDiscount
 }
 
 // Helper methods for AWS Pricing API integration

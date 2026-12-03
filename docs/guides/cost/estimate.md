@@ -124,10 +124,116 @@ per run for each storage class, with the reason and the table's age:
 That covers a run with `--offline-pricing`, one without credentials, and the
 prices CargoShip never reads live: GLACIER and DEEP_ARCHIVE GETs, restore prices
 and the INTELLIGENT_TIERING monitoring fee. `--format json` gives each price's
-source in `cost_estimate.price_sources` (`aws_pricing_api` or
-`fallback_pricing`), and the table's date in
-`cost_estimate.fallback_table_verified_on` when any price is the table's. All
-prices are list prices: discounts you have negotiated aren't applied.
+source in `cost_estimate.price_sources` (`aws_pricing_api`, `fallback_pricing`, or
+`custom_pricing` for a [price override](#contract-pricing)), and the table's date
+in `cost_estimate.fallback_table_verified_on` when any price is the table's.
+
+## Contract pricing
+
+If you have negotiated prices with AWS, such as an Enterprise Discount Program
+(EDP) or a Private Pricing Addendum (PPA), put them under `cost_control.pricing`
+in your [config file](/reference/configuration#cost-control-pricing). Every cost
+CargoShip estimates, records or enforces then shows three figures:
+
+- **list**: AWS's published price, from the Price List API when it answers;
+- **net**: the price after your contract pricing;
+- **savings**: list less net.
+
+Budgets are enforced on **net**. `estimate`, the budget gate of `upload`, `sync`,
+`create upload`, `migrate`, `resume` and `ghostship run`, `cost estimate`,
+`cost pricing`, `cost report`, `cost projects`, `cost project`, `budget status`
+and the budget alerts all price through the same rules.
+
+```yaml
+cost_control:
+  pricing:
+    discounts:
+      - name: EDP
+        percent: 8
+      - name: PPA archive
+        percent: 15
+        storage_classes: [GLACIER, DEEP_ARCHIVE]
+        components: [storage, retrieval]
+    price_overrides:
+      DEEP_ARCHIVE:
+        storage_per_gb_month: 0.0008
+```
+
+**Discounts** take `percent` off the list price. They apply one after another,
+in the order listed: 8% and then 15% is 21.8% off, not 23%.
+
+- `name` (required) identifies the discount. Estimates name the discounts that
+  applied, and each cost record keeps their names. Two discounts can't share a
+  name.
+- `percent` (required) must be at least 0 and below 100.
+- `storage_classes` limits the discount to those classes. Leave it out to cover
+  every class.
+- `components` limits the discount to parts of the bill: `storage`, `requests`,
+  `retrieval`, `egress`, `monitoring`. Leave it out to cover all of them.
+  Internet egress has no storage class, so a discount that names
+  `storage_classes` can't name `egress`; give egress a discount of its own.
+
+Because discounts apply to the live list price, they never go stale: when AWS
+changes a price, the net price follows.
+
+**Price overrides** are fixed negotiated rates, for a PPA that sets a price rather
+than a percentage. Each is keyed by storage class:
+
+| Key | Replaces |
+|-----|----------|
+| `storage_per_gb_month` | storage, USD per GB-month |
+| `put_per_1000` | PUT, COPY, POST and LIST requests, USD per 1,000 |
+| `get_per_1000` | GET and SELECT requests, USD per 1,000 |
+| `retrieval_per_gb` | retrieval from an archive class, USD per GB, every tier (not the restore requests) |
+| `monitoring_per_1000_objects` | the INTELLIGENT_TIERING monitoring fee, USD per 1,000 objects a month |
+
+**An override is taken as already net, so no discount stacks on it.** The list
+price beside it is still AWS's, so the savings show what the negotiated rate is
+worth, and a rate that has fallen behind a later AWS price cut shows negative
+savings. An overridden price is `custom_pricing` in `price_sources`, and
+[`require_live_pricing`](/guides/cost/budgets#where-the-cost-estimate-s-prices-come-from)
+doesn't refuse it, since the net price isn't the built-in table's.
+
+A value CargoShip can't use stops every command with exit `2`, naming the key: a
+percent outside [0, 100), a missing name or percent, an unknown storage class or
+component, a negative rate, or a value of the wrong type. An unknown key inside a
+discount or an override is named on stderr, as any key CargoShip doesn't read.
+CargoShip can't check your contract: the prices are applied because you said so.
+Credits, such as research or promotional credits, are not discounts and aren't
+modelled.
+
+With contract pricing configured, the text output adds the list price and the
+savings beside each figure. For 1 TB with the configuration above, priced from
+the built-in table:
+
+```
+$ cargoship estimate ./data --storage-class deep-archive
+💾 Monthly Storage Costs by Class (uncompressed size):
+Storage Class         Monthly Net   Annual Net   Net per GB Monthly List      Savings
+--------------------------------------------------------------------------------------
+Standard                   $21.67      $260.01      $0.0212       $23.55        $1.88
+…
+Glacier                     $2.88       $34.59      $0.0028        $3.69        $0.80
+Deep Archive                $0.82        $9.83      $0.0008        $1.01        $0.19  <- --storage-class
+
+📈 Cost Summary (DEEP_ARCHIVE, uncompressed size):
+Cost Type                               Net         List      Savings
+-----------------------------------------------------------------------
+Upload Cost (one-time)                $0.00        $0.00        $0.00
+Monthly Storage (DEEP_ARCHIVE)        $0.82        $1.01        $0.19
+Annual Storage (projected)            $9.83       $12.17        $2.33
+   Discounts applied: EDP, PPA archive, cost_control.pricing.price_overrides.DEEP_ARCHIVE.storage_per_gb_month
+   Net is after your cost_control.pricing; budgets are enforced on net.
+```
+
+GLACIER takes both discounts (8% then 15%); DEEP_ARCHIVE is the override's
+$0.0008, with neither discount on top.
+
+In `--format json`, each figure keeps its name and is now the net figure, and a
+`*_list_net` object beside it holds `list_cost`, `net_cost` and `savings`:
+`total_upload_cost_list_net`, `total_monthly_cost_list_net`,
+`total_annual_cost_list_net` and `storage_costs_list_net` (by class), plus
+`discounts_applied`. Without contract pricing, list and net are equal.
 
 ## JSON output for scripts
 

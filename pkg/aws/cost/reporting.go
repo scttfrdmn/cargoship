@@ -17,6 +17,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
+	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 )
 
 // CostReporter handles cost reporting and analytics
@@ -32,7 +33,14 @@ type CostReporter struct {
 	mu      sync.RWMutex
 }
 
-// CostRecord represents a single cost record
+// CostRecord represents a single cost record.
+//
+// Cost is the net cost: after the contract pricing (cost_control.pricing,
+// #1391), and what budgets are enforced on. OriginalCost is the cost at list
+// prices, DiscountApplied the savings (OriginalCost less Cost), and Discounts
+// the names of the discounts and price overrides applied. A record written
+// before contract pricing has DiscountApplied 0, so it reads as list = net =
+// Cost (Amount).
 type CostRecord struct {
 	Timestamp       time.Time         `json:"timestamp"`
 	Operation       string            `json:"operation"` // "upload", "download", "storage"
@@ -44,6 +52,7 @@ type CostRecord struct {
 	Cost            float64           `json:"cost"`
 	OriginalCost    float64           `json:"original_cost"`
 	DiscountApplied float64           `json:"discount_applied"`
+	Discounts       []string          `json:"discounts,omitempty"`
 	Currency        string            `json:"currency"`
 	FileName        string            `json:"file_name,omitempty"`
 	JobID           string            `json:"job_id,omitempty"`
@@ -55,6 +64,22 @@ type CostRecord struct {
 	DVCPipeline  string `json:"dvc_pipeline,omitempty"`
 	GitCommit    string `json:"git_commit,omitempty"`
 	ExperimentID string `json:"experiment_id,omitempty"`
+}
+
+// Amount is r's cost at list prices and net (#1391): net is Cost, the list
+// Cost plus the savings. A record from before contract pricing reads as list =
+// net = Cost.
+func (r CostRecord) Amount() pricelist.Amount {
+	return pricelist.NewAmount(r.Cost+r.DiscountApplied, r.Cost)
+}
+
+// ListNet is a breakdown of costs at list prices and net, by the same keys as
+// the net breakdown beside it (#1391).
+type ListNet map[string]pricelist.Amount
+
+// add adds a to key's entry.
+func (l ListNet) add(key string, a pricelist.Amount) {
+	l[key] = l[key].Plus(a)
 }
 
 // DVCStageSummary provides cost summary for a DVC pipeline stage (Issue #186).
@@ -101,6 +126,38 @@ type CostSummary struct {
 	// region or class, so this report's totals and breakdowns leave them out
 	// (#1291).
 	PartialHistory bool `json:"partial_history,omitempty"`
+
+	// TotalCost and the breakdowns above are net of the contract pricing
+	// (#1391). Each _list_net gives the same figures at list prices and net,
+	// and the savings; TotalSavings is TotalCostListNet.Savings.
+	TotalCostListNet      pricelist.Amount `json:"total_cost_list_net"`
+	ByServiceListNet      ListNet          `json:"by_service_list_net,omitempty"`
+	ByRegionListNet       ListNet          `json:"by_region_list_net,omitempty"`
+	ByStorageClassListNet ListNet          `json:"by_storage_class_list_net,omitempty"`
+	ByProjectListNet      ListNet          `json:"by_project_list_net,omitempty"`
+	// DiscountsApplied names the discounts and price overrides the records
+	// were priced with.
+	DiscountsApplied []string `json:"discounts_applied,omitempty"`
+}
+
+// newListNets makes s's _list_net breakdowns.
+func (s *CostSummary) newListNets() {
+	s.ByServiceListNet, s.ByRegionListNet, s.ByStorageClassListNet, s.ByProjectListNet = ListNet{}, ListNet{}, ListNet{}, ListNet{}
+}
+
+// addListNet adds record c to s's list and net totals and breakdowns.
+func (s *CostSummary) addListNet(c CostRecord) {
+	a := c.Amount()
+	s.TotalCostListNet = s.TotalCostListNet.Plus(a)
+	s.ByServiceListNet.add(c.Service, a)
+	s.ByRegionListNet.add(c.Region, a)
+	if c.StorageClass != "" {
+		s.ByStorageClassListNet.add(c.StorageClass, a)
+	}
+	if c.ProjectID != "" {
+		s.ByProjectListNet.add(c.ProjectID, a)
+	}
+	s.DiscountsApplied = pricelist.MergeNames(s.DiscountsApplied, c.Discounts...)
 }
 
 // CostTrends shows cost trends and projections
@@ -232,9 +289,10 @@ func (cr *CostReporter) RecordArchivalCost(ctx context.Context, fileName string,
 		StorageClass:    string(storageClass),
 		SizeBytes:       sizeBytes,
 		SizeGB:          sizeGB,
-		Cost:            estimate.TotalCost,
-		OriginalCost:    estimate.Discounts.OriginalCost,
-		DiscountApplied: estimate.Discounts.TotalDiscount,
+		Cost:            estimate.TotalCost, // net: what budgets enforce (#1391)
+		OriginalCost:    estimate.TotalCostListNet.ListCost,
+		DiscountApplied: estimate.TotalCostListNet.Savings,
+		Discounts:       estimate.DiscountsApplied,
 		Currency:        estimate.Currency,
 		FileName:        filepath.Base(fileName),
 		JobID:           jobID,
@@ -291,11 +349,13 @@ func (cr *CostReporter) GenerateReport(ctx context.Context, period string) (*Cos
 		DailyCosts:     make(map[string]float64),
 		PartialHistory: partial,
 	}
+	summary.newListNets()
 
 	// Calculate totals and breakdowns
 	for _, cost := range filteredCosts {
 		summary.TotalCost += cost.Cost
 		summary.TotalSavings += cost.DiscountApplied
+		summary.addListNet(cost)
 
 		summary.ByService[cost.Service] += cost.Cost
 		summary.ByRegion[cost.Region] += cost.Cost
@@ -646,6 +706,29 @@ func (cr *CostReporter) GetCurrentMonthCosts() float64 {
 	return totalCost
 }
 
+// GetCurrentMonthAmount is GetCurrentMonthCosts at list prices and net
+// (#1391): its NetCost is GetCurrentMonthCosts.
+func (cr *CostReporter) GetCurrentMonthAmount() pricelist.Amount {
+	cr.mu.RLock()
+	defer cr.mu.RUnlock()
+
+	now := time.Now()
+	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
+
+	var total pricelist.Amount
+	for _, cost := range cr.costs {
+		if cost.Timestamp.After(monthStart) {
+			total = total.Plus(cost.Amount())
+		}
+	}
+	for _, c := range cr.carried {
+		if c.overlaps(monthStart, time.Time{}) {
+			total = total.Plus(c.Amount())
+		}
+	}
+	return total
+}
+
 // Project-based cost tracking methods (Issue #147 Phase 2)
 
 // ListProjects returns all unique project IDs that have cost records, including
@@ -692,6 +775,21 @@ func (cr *CostReporter) GetProjectCosts(projectID string) float64 {
 	return totalCost
 }
 
+// GetProjectAmount is GetProjectCosts at list prices and net (#1391): its
+// NetCost is GetProjectCosts, what the project's budget is enforced on.
+func (cr *CostReporter) GetProjectAmount(projectID string) pricelist.Amount {
+	cr.mu.RLock()
+	defer cr.mu.RUnlock()
+
+	total := cr.carried[projectID].Amount()
+	for _, cost := range cr.costs {
+		if cost.ProjectID == projectID {
+			total = total.Plus(cost.Amount())
+		}
+	}
+	return total
+}
+
 // GetProjectVolume returns total volume in GB for a specific project,
 // carried-forward totals included (#1275).
 func (cr *CostReporter) GetProjectVolume(projectID string) float64 {
@@ -720,6 +818,22 @@ func (cr *CostReporter) TotalCosts() float64 {
 	}
 	for _, cost := range cr.costs {
 		total += cost.Cost
+	}
+	return total
+}
+
+// TotalAmount is TotalCosts at list prices and net (#1391): its NetCost is
+// TotalCosts, what the global ceiling is enforced on.
+func (cr *CostReporter) TotalAmount() pricelist.Amount {
+	cr.mu.RLock()
+	defer cr.mu.RUnlock()
+
+	var total pricelist.Amount
+	for _, c := range cr.carried {
+		total = total.Plus(c.Amount())
+	}
+	for _, cost := range cr.costs {
+		total = total.Plus(cost.Amount())
 	}
 	return total
 }
@@ -784,6 +898,29 @@ func (cr *CostReporter) GetProjectCostsByPeriod(projectID string, period string)
 	return totalCost, nil
 }
 
+// GetProjectAmountByPeriod is GetProjectCostsByPeriod at list prices and net
+// (#1391): its NetCost is GetProjectCostsByPeriod.
+func (cr *CostReporter) GetProjectAmountByPeriod(projectID string, period string) (pricelist.Amount, error) {
+	cr.mu.RLock()
+	defer cr.mu.RUnlock()
+
+	startTime, endTime, err := cr.parsePeriod(period)
+	if err != nil {
+		return pricelist.Amount{}, fmt.Errorf("invalid period: %w", err)
+	}
+
+	var total pricelist.Amount
+	for _, cost := range cr.costs {
+		if cost.ProjectID == projectID && !cost.Timestamp.Before(startTime) && cost.Timestamp.Before(endTime) {
+			total = total.Plus(cost.Amount())
+		}
+	}
+	if c := cr.carried[projectID]; c.overlaps(startTime, endTime) {
+		total = total.Plus(c.Amount())
+	}
+	return total, nil
+}
+
 // ProjectSummary provides detailed summary for a single project
 type ProjectSummary struct {
 	ProjectID        string             `json:"project_id"`
@@ -797,6 +934,16 @@ type ProjectSummary struct {
 	ByRegion         map[string]float64 `json:"by_region"`
 	ByStorageClass   map[string]float64 `json:"by_storage_class"`
 	AverageCostPerGB float64            `json:"average_cost_per_gb"`
+
+	// TotalCost and the breakdowns above are net of the contract pricing
+	// (#1391); each _list_net is the same at list prices and net, and the
+	// savings. TotalSavings is TotalCostListNet.Savings.
+	TotalCostListNet      pricelist.Amount `json:"total_cost_list_net"`
+	ByRegionListNet       ListNet          `json:"by_region_list_net"`
+	ByStorageClassListNet ListNet          `json:"by_storage_class_list_net"`
+	// DiscountsApplied names the discounts and price overrides the project's
+	// records were priced with.
+	DiscountsApplied []string `json:"discounts_applied,omitempty"`
 }
 
 // GetProjectSummary returns detailed summary for a specific project. Its totals
@@ -820,15 +967,19 @@ func (cr *CostReporter) GetProjectSummary(projectID string) (*ProjectSummary, er
 	}
 
 	summary := &ProjectSummary{
-		ProjectID:      projectID,
-		Currency:       "USD",
-		ByRegion:       make(map[string]float64),
-		ByStorageClass: make(map[string]float64),
-		TotalCost:      carried.Cost,
-		TotalSavings:   carried.DiscountApplied,
-		TotalFiles:     carried.Records,
-		FirstUpload:    carried.First,
-		LastUpload:     carried.Last,
+		ProjectID:             projectID,
+		Currency:              "USD",
+		ByRegion:              make(map[string]float64),
+		ByStorageClass:        make(map[string]float64),
+		TotalCost:             carried.Cost,
+		TotalSavings:          carried.DiscountApplied,
+		TotalFiles:            carried.Records,
+		FirstUpload:           carried.First,
+		LastUpload:            carried.Last,
+		TotalCostListNet:      carried.Amount(),
+		ByRegionListNet:       ListNet{},
+		ByStorageClassListNet: ListNet{},
+		DiscountsApplied:      pricelist.MergeNames(nil, carried.Discounts...),
 	}
 	if len(projectCosts) > 0 {
 		summary.Currency = projectCosts[0].Currency
@@ -850,6 +1001,13 @@ func (cr *CostReporter) GetProjectSummary(projectID string) (*ProjectSummary, er
 		if cost.StorageClass != "" {
 			summary.ByStorageClass[cost.StorageClass] += cost.Cost
 		}
+		a := cost.Amount()
+		summary.TotalCostListNet = summary.TotalCostListNet.Plus(a)
+		summary.ByRegionListNet.add(cost.Region, a)
+		if cost.StorageClass != "" {
+			summary.ByStorageClassListNet.add(cost.StorageClass, a)
+		}
+		summary.DiscountsApplied = pricelist.MergeNames(summary.DiscountsApplied, cost.Discounts...)
 
 		// Track first and last upload times
 		if cost.Timestamp.Before(summary.FirstUpload) {
@@ -865,6 +1023,8 @@ func (cr *CostReporter) GetProjectSummary(projectID string) (*ProjectSummary, er
 	if carried.Records > 0 {
 		summary.ByRegion[CarriedForwardKey] += carried.Cost
 		summary.ByStorageClass[CarriedForwardKey] += carried.Cost
+		summary.ByRegionListNet.add(CarriedForwardKey, carried.Amount())
+		summary.ByStorageClassListNet.add(CarriedForwardKey, carried.Amount())
 	}
 
 	summary.TotalSizeGB = totalSize
@@ -920,11 +1080,13 @@ func (cr *CostReporter) GenerateProjectReport(ctx context.Context, projectID str
 		DailyCosts:     make(map[string]float64),
 		PartialHistory: partial,
 	}
+	summary.newListNets()
 
 	// Calculate totals and breakdowns
 	for _, cost := range filteredCosts {
 		summary.TotalCost += cost.Cost
 		summary.TotalSavings += cost.DiscountApplied
+		summary.addListNet(cost)
 
 		summary.ByService[cost.Service] += cost.Cost
 		summary.ByRegion[cost.Region] += cost.Cost

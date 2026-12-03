@@ -517,6 +517,23 @@ const exampleConfig = `# CargoShip configuration. CargoShip reads only the keys 
 #   # true: the budget gate refuses an upload whose cost it would have to price
 #   # from CargoShip's built-in table, rather than enforce a budget on it.
 #   require_live_pricing: true
+#   # Your contract pricing, applied on top of AWS's list prices. Estimates and
+#   # cost records show list, net and savings; budgets are enforced on net.
+#   pricing:
+#     # Percent off list, one after another in this order. storage_classes and
+#     # components (storage, requests, retrieval, egress, monitoring) limit one.
+#     discounts:
+#       - name: EDP
+#         percent: 8
+#       - name: PPA archive
+#         percent: 15
+#         storage_classes: [GLACIER, DEEP_ARCHIVE]
+#         components: [storage]
+#     # Fixed negotiated rates that replace a class's list price. They are taken
+#     # as net already: no discount applies on top of one.
+#     price_overrides:
+#       DEEP_ARCHIVE:
+#         storage_per_gb_month: 0.0008
 `
 
 // GenerateExampleConfig returns the example configuration: every key

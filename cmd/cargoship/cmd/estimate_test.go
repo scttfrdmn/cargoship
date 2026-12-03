@@ -66,6 +66,7 @@ func TestRunEstimate_EmptyDirectory(t *testing.T) {
 	// Capture stdout since the command writes directly to os.Stdout
 	oldStdout := os.Stdout
 	r, w, _ := os.Pipe()
+	drained := drainPipe(r) // read while the command writes: a Windows pipe holds 4 KB
 	os.Stdout = w
 
 	err = cmd.Execute()
@@ -76,7 +77,7 @@ func TestRunEstimate_EmptyDirectory(t *testing.T) {
 	os.Stdout = oldStdout
 
 	var buf bytes.Buffer
-	_, _ = io.Copy(&buf, r)
+	buf.WriteString(<-drained)
 	output := buf.String()
 
 	// For empty directory, it should still show cost estimate with 0 size
@@ -105,6 +106,7 @@ func TestRunEstimate_WithFiles(t *testing.T) {
 	// Capture stdout
 	oldStdout := os.Stdout
 	r, w, _ := os.Pipe()
+	drained := drainPipe(r) // read while the command writes: a Windows pipe holds 4 KB
 	os.Stdout = w
 
 	err = cmd.Execute()
@@ -115,7 +117,7 @@ func TestRunEstimate_WithFiles(t *testing.T) {
 	os.Stdout = oldStdout
 
 	var buf bytes.Buffer
-	_, _ = io.Copy(&buf, r)
+	buf.WriteString(<-drained)
 	output := buf.String()
 
 	assert.Contains(t, output, "Cost Estimate")
@@ -140,6 +142,7 @@ func TestRunEstimate_JSONFormat(t *testing.T) {
 	// Capture stdout
 	oldStdout := os.Stdout
 	r, w, _ := os.Pipe()
+	drained := drainPipe(r) // read while the command writes: a Windows pipe holds 4 KB
 	os.Stdout = w
 
 	err = cmd.Execute()
@@ -150,7 +153,7 @@ func TestRunEstimate_JSONFormat(t *testing.T) {
 	os.Stdout = oldStdout
 
 	var buf bytes.Buffer
-	_, _ = io.Copy(&buf, r)
+	buf.WriteString(<-drained)
 
 	// Verify JSON output
 	var result map[string]interface{}
@@ -179,6 +182,7 @@ func TestRunEstimate_StorageClassFlag(t *testing.T) {
 	// Capture stdout since the command writes directly to os.Stdout
 	oldStdout := os.Stdout
 	r, w, _ := os.Pipe()
+	drained := drainPipe(r) // read while the command writes: a Windows pipe holds 4 KB
 	os.Stdout = w
 
 	err = cmd.Execute()
@@ -189,7 +193,7 @@ func TestRunEstimate_StorageClassFlag(t *testing.T) {
 	os.Stdout = oldStdout
 
 	var buf bytes.Buffer
-	_, _ = io.Copy(&buf, r)
+	buf.WriteString(<-drained)
 	output := buf.String()
 
 	// Check for glacier in the output table
@@ -213,6 +217,7 @@ func TestRunEstimate_NoRecommendations(t *testing.T) {
 	// Capture stdout
 	oldStdout := os.Stdout
 	r, w, _ := os.Pipe()
+	drained := drainPipe(r) // read while the command writes: a Windows pipe holds 4 KB
 	os.Stdout = w
 
 	err = cmd.Execute()
@@ -223,7 +228,7 @@ func TestRunEstimate_NoRecommendations(t *testing.T) {
 	os.Stdout = oldStdout
 
 	var buf bytes.Buffer
-	_, _ = io.Copy(&buf, r)
+	buf.WriteString(<-drained)
 	output := buf.String()
 
 	// Should not contain recommendation sections
@@ -357,6 +362,7 @@ func TestOutputJSON(t *testing.T) {
 	// Capture stdout
 	oldStdout := os.Stdout
 	r, w, _ := os.Pipe()
+	drained := drainPipe(r) // read while the command writes: a Windows pipe holds 4 KB
 	os.Stdout = w
 
 	err := outputJSON(estimate, parallelOpt, uploadOpt, nil) // nil comparison for test
@@ -369,7 +375,7 @@ func TestOutputJSON(t *testing.T) {
 
 	// Read captured output
 	var buf bytes.Buffer
-	_, _ = io.Copy(&buf, r)
+	buf.WriteString(<-drained)
 
 	// Verify JSON structure
 	var result map[string]interface{}
@@ -406,6 +412,7 @@ func TestOutputTable(t *testing.T) {
 	// Capture stdout
 	oldStdout := os.Stdout
 	r, w, _ := os.Pipe()
+	drained := drainPipe(r) // read while the command writes: a Windows pipe holds 4 KB
 	os.Stdout = w
 
 	err := outputTable(estimate, parallelOpt, uploadOpt, nil, "/test/path") // nil comparison for test
@@ -418,7 +425,7 @@ func TestOutputTable(t *testing.T) {
 
 	// Read captured output
 	var buf bytes.Buffer
-	_, _ = io.Copy(&buf, r)
+	buf.WriteString(<-drained)
 	output := buf.String()
 
 	// Verify table output contains expected sections
@@ -511,6 +518,7 @@ func TestEstimateCmd_WithSubdirectories(t *testing.T) {
 	// Capture stdout
 	oldStdout := os.Stdout
 	r, w, _ := os.Pipe()
+	drained := drainPipe(r) // read while the command writes: a Windows pipe holds 4 KB
 	os.Stdout = w
 
 	err = cmd.Execute()
@@ -521,7 +529,7 @@ func TestEstimateCmd_WithSubdirectories(t *testing.T) {
 	os.Stdout = oldStdout
 
 	var buf bytes.Buffer
-	_, _ = io.Copy(&buf, r)
+	buf.WriteString(<-drained)
 	output := buf.String()
 	assert.Contains(t, output, "Cost Estimate")
 }

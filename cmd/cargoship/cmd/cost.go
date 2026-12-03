@@ -15,6 +15,7 @@ import (
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	pricingpkg "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -85,6 +86,8 @@ Calculates monthly storage costs based on:
 - Data size (uncompressed)
 - Storage class (STANDARD, INTELLIGENT_TIERING, GLACIER, etc.)
 - Region-specific pricing
+- Your contract pricing (cost_control.pricing in the config file): each cost
+  is net of it, with the list price and the savings beside
 
 Examples:
   # Estimate cost for 100GB upload
@@ -597,19 +600,26 @@ func runCostEstimate(ctx context.Context, region, sizeStr, storageClassStr, oper
 	fmt.Printf("   Prices:           %s\n", priceSourceSummary(estimate.PriceSources)) // #1391
 	fmt.Println()
 
+	// #1391: each line net of the contract pricing, with its list and savings
+	// beside it when there is a contract or a saving.
+	v := newListNetView(cargoConfig.CostControl.Pricing.HasContract(), 4, estimate.TotalCostListNet)
 	fmt.Printf("📊 %s\n", makeHeader("Monthly Cost Breakdown"))
-	fmt.Printf("   Storage Cost:     $%.4f/month\n", estimate.StorageCost)
-	fmt.Printf("   Request Cost:     $%.4f\n", estimate.RequestCost)
-	fmt.Printf("   Data Transfer:    $%.4f\n", estimate.DataTransferCost)
+	fmt.Printf("   Storage Cost:     %s/month%s\n", v.usd(estimate.StorageCost), v.note(estimate.StorageCostListNet))
+	fmt.Printf("   Request Cost:     %s\n", v.text(estimate.RequestCostListNet))
+	if estimate.MonitoringCostListNet.ListCost > 0 {
+		fmt.Printf("   Monitoring:       %s/month%s\n", v.usd(estimate.MonitoringCostListNet.NetCost), v.note(estimate.MonitoringCostListNet))
+	}
+	fmt.Printf("   Data Transfer:    %s\n", v.text(estimate.DataTransferCostListNet))
 	fmt.Printf("   ─────────────────────────────\n")
-	fmt.Printf("   Total Cost:       $%.4f/month\n", estimate.TotalCost)
+	fmt.Printf("   Total Cost:       %s/month%s\n", v.usd(estimate.TotalCost), v.note(estimate.TotalCostListNet))
 	fmt.Println()
 
-	if estimate.Discounts.TotalDiscount > 0 {
-		fmt.Printf("🎁 %s\n", makeHeader("Discounts Applied"))
-		fmt.Printf("   Original Cost:    $%.4f\n", estimate.Discounts.OriginalCost)
-		fmt.Printf("   Total Discount:   $%.4f\n", estimate.Discounts.TotalDiscount)
-		fmt.Printf("   Final Cost:       $%.4f\n", estimate.Discounts.DiscountedCost)
+	if v.always {
+		fmt.Printf("🎁 %s\n", makeHeader("Contract Pricing"))
+		fmt.Printf("   List Cost:        $%.4f\n", estimate.TotalCostListNet.ListCost)
+		fmt.Printf("   Savings:          $%.4f\n", estimate.TotalCostListNet.Savings)
+		fmt.Printf("   Net Cost:         $%.4f (what budgets are enforced on)\n", estimate.TotalCostListNet.NetCost)
+		fmt.Print(discountsLine("   ", estimate.DiscountsApplied))
 		fmt.Println()
 	}
 
@@ -664,10 +674,17 @@ func runPricing(ctx context.Context, region string, jsonOutput bool) error {
 	fmt.Printf("   Last Updated:     %s\n", pricing["last_updated"])
 	fmt.Println()
 
+	// #1391: with contract pricing, each list price's net beside it.
+	net := func(group, key string) string {
+		if n, ok := pricing[group+"_net"].(map[string]float64); ok {
+			return fmt.Sprintf("  net $%.6f", n[key])
+		}
+		return ""
+	}
 	if storage, ok := pricing["storage_per_gb_month"].(map[string]float64); ok {
 		fmt.Printf("📦 %s\n", makeHeader("Storage Pricing (per GB per month)"))
 		for class, price := range storage {
-			fmt.Printf("   %-25s $%.6f%s\n", class, price, pricingRowSource(pricing, "storage_per_gb_month", class))
+			fmt.Printf("   %-25s $%.6f%s%s\n", class, price, net("storage_per_gb_month", class), pricingRowSource(pricing, "storage_per_gb_month", class))
 		}
 		fmt.Println()
 	}
@@ -675,8 +692,13 @@ func runPricing(ctx context.Context, region string, jsonOutput bool) error {
 	if requests, ok := pricing["requests"].(map[string]float64); ok {
 		fmt.Printf("🔄 %s\n", makeHeader("Request Pricing"))
 		for reqType, price := range requests {
-			fmt.Printf("   %-25s $%.6f%s\n", reqType, price, pricingRowSource(pricing, "requests", reqType))
+			fmt.Printf("   %-25s $%.6f%s%s\n", reqType, price, net("requests", reqType), pricingRowSource(pricing, "requests", reqType))
 		}
+		fmt.Println()
+	}
+	if names, ok := pricing["discounts_applied"].([]string); ok {
+		fmt.Print(discountsLine("   ", names))
+		fmt.Println("   Prices are AWS's list prices; net is after your cost_control.pricing.")
 		fmt.Println()
 	}
 
@@ -732,16 +754,19 @@ func runReport(ctx context.Context, region, period, outputFile string, jsonOutpu
 		return encoder.Encode(summary)
 	}
 
-	// Human-readable output
+	// Human-readable output. #1391: costs are net of the contract pricing,
+	// with list and savings beside them when there are any.
+	v := newListNetView(cargoConfig.CostControl.Pricing.HasContract(), 2, summary.TotalCostListNet)
 	fmt.Printf("📈 %s - %s\n", makeHeader("Cost Report"), summary.Period)
-	fmt.Printf("   Total Cost:       $%.2f %s\n", summary.TotalCost, summary.Currency)
+	fmt.Printf("   Total Cost:       $%.2f %s%s\n", summary.TotalCost, summary.Currency, v.note(summary.TotalCostListNet))
 	fmt.Printf("   Total Savings:    $%.2f %s\n", summary.TotalSavings, summary.Currency)
+	fmt.Print(discountsLine("   ", summary.DiscountsApplied))
 	fmt.Println()
 
 	if len(summary.ByService) > 0 {
 		fmt.Printf("🔧 %s\n", makeHeader("By Service"))
 		for service, cost := range summary.ByService {
-			fmt.Printf("   %-20s $%.2f\n", service, cost)
+			fmt.Printf("   %-20s $%.2f%s\n", service, cost, v.note(summary.ByServiceListNet[service]))
 		}
 		fmt.Println()
 	}
@@ -749,7 +774,7 @@ func runReport(ctx context.Context, region, period, outputFile string, jsonOutpu
 	if len(summary.ByRegion) > 0 {
 		fmt.Printf("🌍 %s\n", makeHeader("By Region"))
 		for reg, cost := range summary.ByRegion {
-			fmt.Printf("   %-20s $%.2f\n", reg, cost)
+			fmt.Printf("   %-20s $%.2f%s\n", reg, cost, v.note(summary.ByRegionListNet[reg]))
 		}
 		fmt.Println()
 	}
@@ -777,8 +802,8 @@ func runReport(ctx context.Context, region, period, outputFile string, jsonOutpu
 // Helper functions
 
 func loadAWSConfigForCost(ctx context.Context, region string) (aws.Config, *cargoconfig.AWSConfig, error) {
-	// Load CargoShip config (uses default if no config file)
-	cargoConfig := cargoconfig.DefaultAWSConfig()
+	// The defaults and the config file's cost_control pricing (#1391).
+	cargoConfig := costConfig()
 	if region != "" {
 		cargoConfig.Region = region
 	}
@@ -967,13 +992,23 @@ func runProjectsList(ctx context.Context, region string, jsonOutput bool) error 
 	}
 
 	// Get list of projects
-	projects := costMgr.GetReporter().ListProjects()
+	reporter := costMgr.GetReporter()
+	projects := reporter.ListProjects()
+	// #1391: each project's cost at list prices and net, and the total.
+	byProject := make(map[string]pricingpkg.Amount, len(projects))
+	var total pricingpkg.Amount
+	for _, id := range projects {
+		byProject[id] = reporter.GetProjectAmount(id)
+		total = total.Plus(byProject[id])
+	}
 
 	// Display results
 	if jsonOutput {
 		output := map[string]interface{}{
-			"projects": projects,
-			"count":    len(projects),
+			"projects":          projects,
+			"count":             len(projects),
+			"projects_list_net": byProject,
+			"total_list_net":    total,
 		}
 		encoder := json.NewEncoder(os.Stdout)
 		encoder.SetIndent("", "  ")
@@ -991,11 +1026,13 @@ func runProjectsList(ctx context.Context, region string, jsonOutput bool) error 
 	fmt.Printf("📦 %s\n", makeHeader(fmt.Sprintf("%d Projects with Cost Records", len(projects))))
 	fmt.Println()
 
+	v := newListNetView(cargoConfig.CostControl.Pricing.HasContract(), 4, total)
 	for i, projectID := range projects {
-		projectCost := costMgr.GetReporter().GetProjectCosts(projectID)
 		fmt.Printf("   %2d. %s\n", i+1, projectID)
-		fmt.Printf("       Total Cost: $%.4f\n", projectCost)
+		fmt.Printf("       Total Cost: %s\n", v.text(byProject[projectID]))
 	}
+	fmt.Println()
+	fmt.Printf("   All projects: %s\n", v.text(total))
 	fmt.Println()
 	fmt.Printf("💡 Tip: View details for a project with: cargoship cost project <PROJECT_ID>\n")
 	fmt.Println()
@@ -1026,9 +1063,13 @@ func runProjectSummary(ctx context.Context, region, projectID, period string, js
 
 	// If period specified and not "all", filter by period
 	var periodCost float64
+	var periodListNet pricingpkg.Amount
 	if period != "all" {
 		periodCost, err = reporter.GetProjectCostsByPeriod(projectID, period)
 		if err != nil {
+			return fmt.Errorf("failed to get project costs for period: %w", err)
+		}
+		if periodListNet, err = reporter.GetProjectAmountByPeriod(projectID, period); err != nil {
 			return fmt.Errorf("failed to get project costs for period: %w", err)
 		}
 	}
@@ -1039,19 +1080,24 @@ func runProjectSummary(ctx context.Context, region, projectID, period string, js
 		if period != "all" {
 			// Create a modified output with period costs
 			outputMap := map[string]interface{}{
-				"project_id":          summary.ProjectID,
-				"period":              period,
-				"period_cost":         periodCost,
-				"total_cost":          summary.TotalCost,
-				"total_savings":       summary.TotalSavings,
-				"total_files":         summary.TotalFiles,
-				"total_size_gb":       summary.TotalSizeGB,
-				"currency":            summary.Currency,
-				"first_upload":        summary.FirstUpload,
-				"last_upload":         summary.LastUpload,
-				"by_region":           summary.ByRegion,
-				"by_storage_class":    summary.ByStorageClass,
-				"average_cost_per_gb": summary.AverageCostPerGB,
+				"project_id":                summary.ProjectID,
+				"period":                    period,
+				"period_cost":               periodCost,
+				"period_cost_list_net":      periodListNet,
+				"total_cost":                summary.TotalCost,
+				"total_savings":             summary.TotalSavings,
+				"total_cost_list_net":       summary.TotalCostListNet,
+				"total_files":               summary.TotalFiles,
+				"total_size_gb":             summary.TotalSizeGB,
+				"currency":                  summary.Currency,
+				"first_upload":              summary.FirstUpload,
+				"last_upload":               summary.LastUpload,
+				"by_region":                 summary.ByRegion,
+				"by_region_list_net":        summary.ByRegionListNet,
+				"by_storage_class":          summary.ByStorageClass,
+				"by_storage_class_list_net": summary.ByStorageClassListNet,
+				"average_cost_per_gb":       summary.AverageCostPerGB,
+				"discounts_applied":         summary.DiscountsApplied,
 			}
 			encoder := json.NewEncoder(os.Stdout)
 			encoder.SetIndent("", "  ")
@@ -1062,22 +1108,26 @@ func runProjectSummary(ctx context.Context, region, projectID, period string, js
 		return encoder.Encode(output)
 	}
 
-	// Human-readable output
+	// Human-readable output. #1391: costs are net of the contract pricing,
+	// with list and savings beside them when there are any.
+	v := newListNetView(cargoConfig.CostControl.Pricing.HasContract(), 4, summary.TotalCostListNet, periodListNet)
 	fmt.Printf("📊 %s\n", makeHeader(fmt.Sprintf("Project: %s", projectID)))
 	fmt.Println()
 
 	// Period-specific costs
 	if period != "all" {
 		fmt.Printf("📅 %s\n", makeHeader(fmt.Sprintf("Period: %s", period)))
-		fmt.Printf("   Period Cost:      $%.4f %s\n", periodCost, summary.Currency)
+		fmt.Printf("   Period Cost:      $%.4f %s%s\n", periodCost, summary.Currency, v.note(periodListNet))
 		fmt.Println()
 	}
 
-	// Overall project stats
+	// Overall project stats. TotalCost is already net of the savings: the
+	// "Effective Cost" this printed took them off a second time (#1391).
 	fmt.Printf("💰 %s\n", makeHeader("Overall Project Costs"))
-	fmt.Printf("   Total Cost:       $%.4f %s\n", summary.TotalCost, summary.Currency)
+	fmt.Printf("   Total Cost:       $%.4f %s%s\n", summary.TotalCost, summary.Currency, v.note(summary.TotalCostListNet))
+	fmt.Printf("   List Cost:        $%.4f %s\n", summary.TotalCostListNet.ListCost, summary.Currency)
 	fmt.Printf("   Total Savings:    $%.4f %s\n", summary.TotalSavings, summary.Currency)
-	fmt.Printf("   Effective Cost:   $%.4f %s\n", summary.TotalCost-summary.TotalSavings, summary.Currency)
+	fmt.Print(discountsLine("   ", summary.DiscountsApplied))
 	fmt.Println()
 
 	// Data volume
@@ -1102,7 +1152,7 @@ func runProjectSummary(ctx context.Context, region, projectID, period string, js
 		fmt.Printf("🌍 %s\n", makeHeader("Cost by Region"))
 		for region, regionCost := range summary.ByRegion {
 			percent := (regionCost / summary.TotalCost) * 100
-			fmt.Printf("   %-20s $%.4f (%.1f%%)\n", region, regionCost, percent)
+			fmt.Printf("   %-20s $%.4f (%.1f%%)%s\n", region, regionCost, percent, v.note(summary.ByRegionListNet[region]))
 		}
 		fmt.Println()
 	}
@@ -1112,7 +1162,7 @@ func runProjectSummary(ctx context.Context, region, projectID, period string, js
 		fmt.Printf("💾 %s\n", makeHeader("Cost by Storage Class"))
 		for class, classCost := range summary.ByStorageClass {
 			percent := (classCost / summary.TotalCost) * 100
-			fmt.Printf("   %-25s $%.4f (%.1f%%)\n", class, classCost, percent)
+			fmt.Printf("   %-25s $%.4f (%.1f%%)%s\n", class, classCost, percent, v.note(summary.ByStorageClassListNet[class]))
 		}
 		fmt.Println()
 	}
@@ -1416,8 +1466,8 @@ func loadCostManagerWithRegion(ctx context.Context, region string) (*cost.Manage
 		return nil, fmt.Errorf("failed to load AWS config: %w", err)
 	}
 
-	// Load CargoShip config
-	cargoConfig := cargoconfig.DefaultAWSConfig()
+	// The defaults and the config file's cost_control pricing (#1391).
+	cargoConfig := costConfig()
 
 	// Create cost manager
 	costMgr, err := newSpendManager(ctx, cargoConfig, awsCfg, nil)

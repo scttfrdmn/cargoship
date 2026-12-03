@@ -95,7 +95,9 @@ func TestSeverityIcon(t *testing.T) {
 	}
 }
 
-// captureStdout runs fn and returns everything it wrote to os.Stdout.
+// captureStdout runs fn and returns everything it wrote to os.Stdout. It reads
+// the pipe while fn runs: a Windows pipe holds 4 KB, so a capture that read
+// only after fn returned blocked a longer output's writes for good.
 func captureStdout(t *testing.T, fn func()) string {
 	t.Helper()
 	orig := os.Stdout
@@ -103,12 +105,22 @@ func captureStdout(t *testing.T, fn func()) string {
 	if err != nil {
 		t.Fatalf("pipe: %v", err)
 	}
+	drained := drainPipe(rd)
 	os.Stdout = wr
 	defer func() { os.Stdout = orig }()
 
 	fn()
 	_ = wr.Close()
-	var buf bytes.Buffer
-	_, _ = io.Copy(&buf, rd)
-	return buf.String()
+	return <-drained
+}
+
+// drainPipe reads r to EOF in the background and sends what it read.
+func drainPipe(r *os.File) <-chan string {
+	out := make(chan string, 1)
+	go func() {
+		var buf bytes.Buffer
+		_, _ = io.Copy(&buf, r)
+		out <- buf.String()
+	}()
+	return out
 }

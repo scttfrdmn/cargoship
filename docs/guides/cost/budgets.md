@@ -47,8 +47,10 @@ project volume quota exceeded: project=genomics-2026, max_volume=2000.00 GB, cur
 CargoShip enforces budgets with two independent controls. An operation is
 blocked if it would exceed **either** one.
 
-**Cost budget (USD)** — a maximum spend, measured in CargoShip's list-price
-estimate of each upload's cost (see above). Alerts by default at 80% of the limit.
+**Cost budget (USD)** — a maximum spend, measured in CargoShip's estimate of
+each upload's cost (see above), **net** of your
+[contract pricing](/guides/cost/estimate#contract-pricing). Alerts by default at
+80% of the limit.
 
 **Volume quota (GB)** — a maximum data volume. Tracks the total size uploaded,
 before compression. Alerts by default at 75% of the limit.
@@ -103,6 +105,20 @@ A project with only a volume quota isn't affected. Neither is the
 INTELLIGENT_TIERING monitoring fee, which no Price List CargoShip reads gives, so
 it always comes from the table. A value other than `true` or `false` stops every
 command with exit `2`, like a config file that can't be parsed.
+
+### Budgets are enforced on net
+
+With contract pricing in `cost_control.pricing` (discounts such as an EDP or a
+PPA, and fixed negotiated rates), the budget gate prices each upload at list and
+net, and compares the **net** cost with the budget: a 10% EDP lets 10% more
+through before a budget is reached. Each cost record keeps both figures and the
+names of the discounts that applied, so `budget status`, the `cost` reports and
+the alerts show list, net and savings. See
+[contract pricing](/guides/cost/estimate#contract-pricing) for the rules.
+
+A record made before contract pricing, or with none configured, reads as list =
+net. Changing your discounts doesn't reprice records already written: each keeps
+the prices it was recorded at.
 
 ### Projects vs. global budgets
 
@@ -199,7 +215,14 @@ History: since 2026-10-12 (50 days). Budgets are cumulative and never reset.
 ```
 
 The totals are everything recorded for the project, the same figures the
-budget check uses. The **daily burn rate** is that total divided by the
+budget check uses. With contract pricing, or any recorded savings, the spending
+line gives the net figure the budget is enforced on, then the list and savings:
+
+```
+  Current Spending:  $1125.45 net (list $1250.50, savings $125.05)
+```
+
+ The **daily burn rate** is that total divided by the
 calendar days of the project's history, from its first record through today.
 **Projected in 30d** carries that rate 30 days forward, so you're warned when
 the *trajectory* will pass a limit even if today's usage is fine. A status can
@@ -215,7 +238,9 @@ cargoship budget status genomics-2026 --json
 In the JSON, `period_type` is `cumulative`, `period_start` is the date of the
 project's first record (empty before any), and `period_end` is empty because
 the budget never ends. `days_elapsed` and `total_days` are the calendar days of
-that history, and `days_remaining` is 0. `projected_eop_spend` and
+that history, and `days_remaining` is 0. `current_spend` is the net spend the
+budget is enforced on, and `current_spend_list_net` holds it at list and net, and
+the savings (`list_cost`, `net_cost`, `savings`). `projected_eop_spend` and
 `projected_eop_volume` are the totals `projection_days` (30) from today, and
 `target_daily_rate` is the daily spend that would reach the budget at that point.
 

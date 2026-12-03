@@ -27,6 +27,11 @@ is named on stderr, once per storage class, with the reason and the date the
 table was last checked; --format json gives each price's source in
 price_sources. --real-time-pricing is deprecated: it is the default.
 
+Costs are net of the config file's contract pricing (cost_control.pricing:
+discounts and price_overrides), as the budget gate prices them, with the list
+price and the savings beside; --format json gives each total's list_cost,
+net_cost and savings in its _list_net object.
+
 --show-comparison compares a naive upload (one object per file) with CargoShip,
 stored the way upload would store the tree with its defaults. upload stores a
 small tree direct, one object per file, so for one it reports no savings, and
