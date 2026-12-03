@@ -378,6 +378,10 @@ func (m *Migrator) uploadCargoHold(ctx context.Context, req *MigrateRequest, des
 	}
 
 	if !result.Success {
+		// #1359: and what the cleanup left in S3.
+		if cerr := result.CleanupError(); cerr != nil {
+			return nil, fmt.Errorf("pipeline completed with errors: %d errors; %w", len(result.Errors), cerr)
+		}
 		return nil, fmt.Errorf("pipeline completed with errors: %d errors", len(result.Errors))
 	}
 

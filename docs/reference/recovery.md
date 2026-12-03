@@ -75,6 +75,27 @@ and manifest ([#904](https://github.com/scttfrdmn/cargoship/issues/904)). Clear
 the stale state with `cargoship resume clean --completed`, or start a new upload
 with `--force-restart`.
 
+### "cleanup incomplete": a failed upload left objects behind
+
+```
+Error: pipeline completed with 2 errors; cleanup incomplete: deleted 5 of 7 objects; 2 left: s3://my-bucket/archives/uploads/20260721-a1b2c3d4/files/a.txt (AccessDenied), …
+```
+
+When an upload fails, it deletes what it stored. S3 refused some of those
+deletes, so the objects listed are still there. They are billed, and no manifest
+points at them. Each one is also printed above the error, as
+`⚠️  Could not delete s3://…: CODE: message`.
+Releases up to v0.47.1 counted refused deletes as deleted and said
+`✅ Cleanup complete`
+([#1359](https://github.com/scttfrdmn/cargoship/issues/1359)).
+
+`AccessDenied` usually means your identity lacks `s3:DeleteObject` on the
+prefix. A bucket policy or Object Lock can also refuse. Once you can delete,
+remove each listed object with `aws s3 rm s3://…`. Or, if the upload has no
+`manifest.json.gz` (it failed, so it shouldn't), remove the whole upload:
+`cargoship scuttle --bucket my-bucket --prefix archives/uploads/<upload-id>/ --dry-run`,
+then run it again without `--dry-run`.
+
 ### Orphaned S3 multipart uploads
 
 A killed upload can leave incomplete multipart uploads. They are billed, they

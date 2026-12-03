@@ -463,6 +463,10 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 				}
 			}
 
+			// #1359: and what the cleanup left in S3.
+			if cerr := result.CleanupError(); cerr != nil {
+				return fmt.Errorf("pipeline completed with %d errors; %w", len(result.Errors), cerr)
+			}
 			return fmt.Errorf("pipeline completed with %d errors", len(result.Errors))
 		}
 
