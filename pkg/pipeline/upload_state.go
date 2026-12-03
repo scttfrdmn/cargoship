@@ -60,6 +60,7 @@ func UploadSettingsFromConfig(config *PipelineConfig) *resume.UploadSettings {
 		DatasetID:            config.DatasetID,
 		VersionOrdinal:       config.VersionOrdinal,
 		WriterID:             config.WriterID,
+		SourceLink:           config.SourceLink, // #1359
 		ProjectID:            config.ProjectID,
 		Tags:                 maps.Clone(config.Tags),
 		EnableDeduplication:  config.EnableDeduplication,
@@ -101,6 +102,7 @@ func ApplyUploadSettings(config *PipelineConfig, s *resume.UploadSettings) {
 	config.DatasetID = s.DatasetID
 	config.VersionOrdinal = s.VersionOrdinal
 	config.WriterID = s.WriterID
+	config.SourceLink = s.SourceLink // #1359
 	config.ProjectID = s.ProjectID
 	config.Tags = maps.Clone(s.Tags)
 	config.EnableDeduplication = s.EnableDeduplication

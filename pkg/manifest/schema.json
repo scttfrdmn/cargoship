@@ -31,6 +31,7 @@
     "created_at": { "type": "string", "format": "date-time" },
     "completed_at": { "type": "string", "format": "date-time" },
     "source_path": { "type": "string" },
+    "source_link": { "type": "string", "description": "The path the source was given as when it was a symbolic link to a directory (#1359); source_path is then the directory it resolved to. Omitted when the source was a directory." },
     "hostname": { "type": "string" },
     "previous_manifest_id": { "type": "string" },
     "sync_type": { "type": "string" },

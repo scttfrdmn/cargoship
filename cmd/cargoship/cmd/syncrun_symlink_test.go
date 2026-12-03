@@ -51,4 +51,12 @@ func TestRunOneSync_SymlinkedRootFails(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "nothing to upload: 1 symbolic link skipped") {
 		t.Fatalf("runOneSync on a symlinked root: got %v, want a nothing-to-upload error", err)
 	}
+	// #1359: the refusal names where the link points.
+	resolved, rerr := filepath.EvalSymlinks(target)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	if want := "the source path " + link + " is a symbolic link to " + resolved; !strings.Contains(err.Error(), want) {
+		t.Fatalf("runOneSync on a symlinked root: got %v, want it to contain %q", err, want)
+	}
 }

@@ -68,6 +68,10 @@ type UploadSettings struct {
 	DatasetID        string   `json:"dataset_id,omitempty"`
 	VersionOrdinal   int      `json:"version_ordinal,omitempty"`
 
+	// SourceLink: the upload followed this symbolic link to SourceDir (#1359),
+	// so the resumed upload's manifest records it too.
+	SourceLink string `json:"source_link,omitempty"`
+
 	WriterID            string            `json:"writer_id,omitempty"`
 	ProjectID           string            `json:"project_id,omitempty"`
 	Tags                map[string]string `json:"tags,omitempty"`

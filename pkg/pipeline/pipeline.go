@@ -300,6 +300,8 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 			if config.WriterID != "" {
 				builder.SetWriterID(config.WriterID)
 			}
+			// #1359: the link the source was given as, when it was one.
+			builder.SetSourceLink(filepath.ToSlash(config.SourceLink))
 		}
 
 		p.manifestBuilder = builder

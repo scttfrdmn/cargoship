@@ -18,7 +18,7 @@ func TestUploadSettings_RoundTrip(t *testing.T) {
 		FileChecksums: false, FrameSize: 0, CompressionLevel: 6, ShardStrategy: "directory",
 		ExcludePatterns: []string{"x"}, IncludeOnlyFiles: []string{"/s/a"}, SyncType: "incremental",
 		PreviousUploadID: "prev", DeletedPaths: []string{"/s/d"}, DatasetID: "ds", VersionOrdinal: 2,
-		WriterID: "w", ProjectID: "proj", Tags: map[string]string{"a": "b"}, EnableDeduplication: true,
+		WriterID: "w", SourceLink: "/link", ProjectID: "proj", Tags: map[string]string{"a": "b"}, EnableDeduplication: true,
 		TierChunkingStrategy: "youngest-file",
 		TierSelector: &StorageTierSelector{Enabled: true, HotDays: 1, ColdDays: 2, ArchiveDays: 3,
 			MaxTier: types.StorageClassDeepArchive, DefaultClass: types.StorageClassStandard},
@@ -44,6 +44,7 @@ func TestUploadSettings_RoundTrip(t *testing.T) {
 	assert.Equal(t, orig.DatasetID, got.DatasetID)
 	assert.Equal(t, orig.VersionOrdinal, got.VersionOrdinal)
 	assert.Equal(t, orig.WriterID, got.WriterID)
+	assert.Equal(t, orig.SourceLink, got.SourceLink, "#1359: a resumed upload records the link too")
 	assert.Equal(t, orig.ProjectID, got.ProjectID)
 	assert.Equal(t, orig.Tags, got.Tags)
 	assert.True(t, got.EnableDeduplication)
