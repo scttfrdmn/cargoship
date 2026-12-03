@@ -4,15 +4,20 @@ Show the last-known status of every writer in a fleet
 
 ### Synopsis
 
-List every writer that has reported under the given fleet prefix, with how
-long ago it last checked in, whether its most recent cycle was healthy, and its
-per-source counts.
+List every writer that has reported under the given fleet prefix, with the
+cargoship version it runs (VERSION), the fleet config version it runs (CONFIG,
+"-" for an agent run without a versioned config), how long ago it last checked
+in, whether its most recent cycle was healthy, and its per-source counts. Upgrade
+an agent whose VERSION is behind before re-signing its config with a newer
+release.
 
 S3_URL is the prefix the agents' writers/&lt;id&gt;/ prefixes are under, not a
 writers/&lt;id&gt;/ sub-prefix itself. For agents run as 'ghostship run SOURCE_DIR
 S3_URL' (or 'cargoship sync --writer-id'), that is the S3_URL they back up to.
 Agents run with --config-url write their data and heartbeats at the bucket
-root, s3://BUCKET/writers/&lt;id&gt;/, so give s3://BUCKET for them (#958).
+root, s3://BUCKET/writers/&lt;id&gt;/, so give s3://BUCKET for them (#958). When a
+prefix below the bucket root has no writers, the command says so and suggests
+the bucket root (on stderr with --json).
 
 A writer with objects under writers/&lt;id&gt;/ but no heartbeat, or one that
 doesn't parse, is listed after the others as HEALTHY NO, with the reason, when

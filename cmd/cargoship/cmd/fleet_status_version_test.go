@@ -1,0 +1,136 @@
+package cmd
+
+import (
+	"bytes"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/scttfrdmn/cargoship/pkg/fleet"
+)
+
+// fleetTableCells splits a rendered fleet status table into rows of cells.
+// tabwriter pads with at least two spaces, and no cell here contains two
+// spaces in a row, so a run of two or more spaces separates cells.
+func fleetTableCells(t *testing.T, s string) [][]string {
+	t.Helper()
+	sep := regexp.MustCompile(`\s{2,}`)
+	var rows [][]string
+	for _, line := range strings.Split(strings.TrimRight(s, "\n"), "\n") {
+		rows = append(rows, sep.Split(strings.TrimSpace(line), -1))
+	}
+	return rows
+}
+
+// TestRenderFleetTable_VersionAndConfig: fleet status shows each writer's
+// cargoship version and the config version it runs (#706), both already in
+// the heartbeat, so a fleet running an old release, or a config rollout that
+// didn't land, shows up. A writer with no usable heartbeat (#1342) has a dash
+// in both.
+func TestRenderFleetTable_VersionAndConfig(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	statuses := []fleet.WriterStatus{
+		{
+			WriterID: "nas-old", Hostname: "old.local", CargoshipVersion: "0.47.1", ConfigVersion: 6,
+			UpdatedAt: now.Add(-2 * time.Minute), Sources: []fleet.SourceStatus{{Path: "/data", OK: true}},
+		},
+		{
+			WriterID: "nas-new", Hostname: "new.local", CargoshipVersion: "0.49.0", ConfigVersion: 7,
+			UpdatedAt: now.Add(-time.Minute), Sources: []fleet.SourceStatus{{Path: "/data", OK: true}},
+		},
+		{
+			// Flag mode: no fleet config, so no config version.
+			WriterID: "nas-flags", Hostname: "flags.local", CargoshipVersion: "0.49.0",
+			UpdatedAt: now.Add(-time.Minute), Sources: []fleet.SourceStatus{{Path: "/data", OK: false, LastError: "disk gone"}},
+		},
+	}
+	silent := []fleet.SilentWriter{{WriterID: "nas-silent", LastActivity: now.Add(-time.Minute)}}
+
+	cmd := NewFleetCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	if err := renderFleetTable(cmd, "s3://b/p", statuses, silent, now); err != nil {
+		t.Fatalf("renderFleetTable: %v", err)
+	}
+	rows := fleetTableCells(t, out.String())
+
+	wantHeader := []string{"WRITER", "HOST", "VERSION", "CONFIG", "AGE", "HEALTHY", "SOURCES", "LAST ERROR"}
+	if strings.Join(rows[0], "|") != strings.Join(wantHeader, "|") {
+		t.Fatalf("header = %q, want %q\n%s", rows[0], wantHeader, out.String())
+	}
+	want := map[string][]string{
+		"nas-old":    {"nas-old", "old.local", "0.47.1", "v6", "2m", "yes", "1", "-"},
+		"nas-new":    {"nas-new", "new.local", "0.49.0", "v7", "1m", "yes", "1", "-"},
+		"nas-flags":  {"nas-flags", "flags.local", "0.49.0", "-", "1m", "NO", "1", "disk gone"},
+		"nas-silent": {"nas-silent", "-", "-", "-", "-", "NO", "-", "no heartbeat, no backup completed yet, newest object written 1m ago"},
+	}
+	if len(rows) != 1+len(want) {
+		t.Fatalf("want %d writer rows, got %d:\n%s", len(want), len(rows)-1, out.String())
+	}
+	for _, row := range rows[1:] {
+		w, ok := want[row[0]]
+		if !ok {
+			t.Errorf("unexpected row %q", row)
+			continue
+		}
+		if strings.Join(row, "|") != strings.Join(w, "|") {
+			t.Errorf("row %s = %q, want %q", row[0], row, w)
+		}
+	}
+}
+
+// TestWriteEmptyFleetHint: the hint goes under the table, or to stderr with
+// --json, and only when nothing was listed and nothing was unreadable (#706).
+func TestWriteEmptyFleetHint(t *testing.T) {
+	const want = "cargoship fleet status s3://bkt\n"
+	for _, tc := range []struct {
+		name             string
+		asJSON           bool
+		prefix           string
+		listed           int
+		unreadable       bool
+		wantOut, wantErr bool
+	}{
+		{name: "table, empty base", prefix: "base", wantOut: true},
+		{name: "json, empty base", asJSON: true, prefix: "base", wantErr: true},
+		{name: "writers listed", prefix: "base", listed: 2},
+		{name: "heartbeats unreadable", prefix: "base", unreadable: true},
+		{name: "bucket root", prefix: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := NewFleetCmd()
+			var out, errOut bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetErr(&errOut)
+			writeEmptyFleetHint(cmd, tc.asJSON, "bkt", tc.prefix, tc.listed, tc.unreadable)
+			if got := strings.Contains(out.String(), want); got != tc.wantOut {
+				t.Errorf("stdout = %q, want hint: %v", out.String(), tc.wantOut)
+			}
+			if got := strings.Contains(errOut.String(), want); got != tc.wantErr {
+				t.Errorf("stderr = %q, want hint: %v", errOut.String(), tc.wantErr)
+			}
+		})
+	}
+}
+
+// TestBucketRootHint: suggested only below the bucket root (#706).
+func TestBucketRootHint(t *testing.T) {
+	for _, tc := range []struct {
+		prefix string
+		want   bool
+	}{
+		{"", false},
+		{"/", false},
+		{"fleet-base", true},
+		{"a/b/", true},
+	} {
+		got := bucketRootHint("bkt", tc.prefix)
+		if (got != "") != tc.want {
+			t.Errorf("bucketRootHint(%q) = %q, want hint: %v", tc.prefix, got, tc.want)
+		}
+		if tc.want && !strings.Contains(got, "cargoship fleet status s3://bkt\n") {
+			t.Errorf("bucketRootHint(%q) = %q, want the bucket-root command", tc.prefix, got)
+		}
+	}
+}

@@ -160,14 +160,15 @@ func (d dashFleet) ListWriters(ctx context.Context) ([]tui.WriterSummary, error)
 	out := make([]tui.WriterSummary, 0, len(statuses))
 	for _, st := range statuses {
 		out = append(out, tui.WriterSummary{
-			WriterID:      st.WriterID,
-			Hostname:      st.Hostname,
-			Healthy:       st.Healthy(),
-			Sources:       len(st.Sources),
-			ConfigVersion: st.ConfigVersion,
-			ConfigError:   st.ConfigError,
-			LastError:     firstSourceError(st.Sources),
-			UpdatedAt:     st.UpdatedAt,
+			WriterID:         st.WriterID,
+			Hostname:         st.Hostname,
+			Healthy:          st.Healthy(),
+			Sources:          len(st.Sources),
+			CargoshipVersion: st.CargoshipVersion,
+			ConfigVersion:    st.ConfigVersion,
+			ConfigError:      st.ConfigError,
+			LastError:        firstSourceError(st.Sources),
+			UpdatedAt:        st.UpdatedAt,
 		})
 	}
 	// #1342: so is a writer with data but no usable heartbeat.
