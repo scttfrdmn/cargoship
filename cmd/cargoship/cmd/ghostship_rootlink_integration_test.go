@@ -190,3 +190,40 @@ func TestGhostshipRun_ConfigFileFollowsRootSymlink(t *testing.T) {
 	assert.False(t, strings.Contains(out, "unknown key"), out)
 	assert.Equal(t, []string{filepath.ToSlash(run42)}, sourcePathsUnder(e.manifestsUnder(t, "writers/wf")))
 }
+
+// TestGhostshipRun_FollowedWatchPathRecordsSourceLink: a fleet version of a
+// followed watch path records it as sync's does (#1359, #1386): source_path is
+// the directory the link resolved to, and source_link the watch path as
+// configured. A watch path that is a directory records no source_link.
+func TestGhostshipRun_FollowedWatchPathRecordsSourceLink(t *testing.T) {
+	f := newFleetPull(t)
+	latest, run42, _ := linkedRuns(t)
+	plain := writeSourceTree(t, map[string]string{"p.txt": "cargoship-test 1359 plain\n"})
+
+	cfg := fmt.Sprintf("id: box-w1\nwriter_id: w1\nversion: 1\ns3_config:\n  bucket: %s\nwatch_paths:\n"+
+		"  - path: %s\n    follow_root_symlink: true\n  - path: %s\n", f.e.bucket, latest, plain)
+	f.publish(t, "w1", "w1", cfg)
+	out, err := f.runOnce(t, "w1")
+	require.NoError(t, err, out)
+
+	ms := f.e.manifestsUnder(t, "writers/w1")
+	require.Len(t, ms, 2)
+	bySource := map[string]*manifest.Manifest{}
+	for _, m := range ms {
+		bySource[m.SourcePath] = m
+	}
+	followed := bySource[filepath.ToSlash(run42)]
+	require.NotNil(t, followed, "the followed watch path is backed up from its directory: %v", sourcePathsUnder(ms))
+	assert.Equal(t, filepath.ToSlash(latest), followed.SourceLink)
+	assert.Equal(t, filepath.ToSlash(latest), f.e.rawManifest(t, "writers/w1", followed.UploadID)["source_link"])
+
+	direct := bySource[filepath.ToSlash(plain)]
+	require.NotNil(t, direct)
+	_, has := f.e.rawManifest(t, "writers/w1", direct.UploadID)["source_link"]
+	assert.False(t, has, "a directory watch path records no source_link")
+
+	// The next cycle with the link unchanged diffs against that version: nothing to do.
+	out, err = f.runOnce(t, "w1")
+	require.NoError(t, err, out)
+	assert.Len(t, f.e.manifestsUnder(t, "writers/w1"), 2)
+}

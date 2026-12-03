@@ -145,3 +145,15 @@ func TestGhostshipConfig_FollowRootSymlinkIsAKnownKey(t *testing.T) {
 	assert.Contains(t, out, "OK: config is valid")
 	assert.False(t, strings.Contains(out, "unknown key"), out)
 }
+
+// TestGhostshipPipelineParams_SourceLink: a cycle that followed a watch path
+// hands the link to the pipeline, which records it as source_link (#1359).
+func TestGhostshipPipelineParams_SourceLink(t *testing.T) {
+	p := syncRunParams{sourcePath: "/data/run-42", sourceLink: "/data/latest"}
+	cfg := newSyncPipelineConfig(ghostshipPipelineParams(p, nil, "full", "", nil, "", 1))
+	assert.Equal(t, "/data/run-42", cfg.SourcePath)
+	assert.Equal(t, "/data/latest", cfg.SourceLink)
+
+	cfg = newSyncPipelineConfig(ghostshipPipelineParams(syncRunParams{sourcePath: "/data/a"}, nil, "full", "", nil, "", 1))
+	assert.Empty(t, cfg.SourceLink, "a watch path that is a directory records no link")
+}

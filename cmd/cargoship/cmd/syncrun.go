@@ -53,6 +53,10 @@ type syncRunParams struct {
 	// cycle follows a sourcePath that is a symbolic link only with it, and pins
 	// where it points (watchRoot); runOneSync itself never follows one.
 	followRootSymlink bool
+	// sourceLink is the watch path as configured when the cycle followed it, a
+	// symbolic link, to the directory in sourcePath; "" otherwise. Each
+	// version records it as source_link, as sync does (#1359).
+	sourceLink string
 
 	// P1: local manifest cache. A write-only identity cannot GET its own previous
 	// manifest, so without this the delta is always computed against nil and every
@@ -145,7 +149,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	if len(delta.GetChangedFiles()) == 0 && previousManifest != nil {
 		datasetID, versionOrdinal := manifest.NextVersion(ctx, previousManifest, datasetFetch)
 		m, err := writeDeletionOnlyVersion(ctx, p.s3Client, deletionOnlyVersion{
-			bucket: p.bucket, prefix: p.prefix, region: p.region, sourcePath: p.sourcePath, writerID: p.writerID,
+			bucket: p.bucket, prefix: p.prefix, region: p.region, sourcePath: p.sourcePath, sourceLink: p.sourceLink, writerID: p.writerID,
 			previousUploadID: previousManifest.UploadID, deleted: delta.Deleted,
 			datasetID: datasetID, versionOrdinal: versionOrdinal, enc: p.enc,
 		})
@@ -373,6 +377,7 @@ func ghostshipPipelineParams(p syncRunParams, includeFiles []string, syncType, p
 		shardStrategy:    p.shardStrategy,
 		compressionLevel: p.compressionLevel,
 		sourcePath:       p.sourcePath,
+		sourceLink:       p.sourceLink, // #1359: the followed watch path
 		includeFiles:     includeFiles,
 		excludePatterns:  p.excludePatterns,
 		// #725: ALWAYS on for the ghostship agent, and deliberately not a config

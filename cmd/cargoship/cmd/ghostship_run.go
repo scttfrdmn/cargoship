@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -423,6 +424,14 @@ Examples:
 							logger.Warn("could not save the pin in the baseline; after a restart the link is pinned again",
 								"source", p.sourcePath, "err", sErr)
 						}
+					}
+				}
+				if dir != p.sourcePath {
+					// Followed: the manifest records the watch path as source_link
+					// and the directory as source_path, as sync does.
+					p.sourceLink = p.sourcePath
+					if abs, aErr := filepath.Abs(p.sourcePath); aErr == nil {
+						p.sourceLink = abs
 					}
 				}
 				p.sourcePath = dir

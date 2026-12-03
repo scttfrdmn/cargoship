@@ -148,8 +148,10 @@ the process: a restart pins the link afresh. `ghostship run SOURCE_DIR S3_URL` c
 opt in, so it refuses a `SOURCE_DIR` that is a link: pass the directory itself, or
 run from a config.
 
-The backup itself belongs to the directory, as for `sync`: its manifest's
-`source_path` is the directory, and the heartbeat names the watch path as configured.
+The backup itself belongs to the directory, as for
+[`sync`](/guides/sync#a-source-that-is-a-symbolic-link): its manifest's
+`source_path` is the directory and its `source_link` the watch path as
+configured, and the heartbeat names the watch path.
 
 ### `exclude_patterns`
 
