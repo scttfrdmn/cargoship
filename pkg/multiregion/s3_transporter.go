@@ -163,10 +163,20 @@ func (t *MultiRegionS3Transporter) uploadSingle(ctx context.Context, request *Mu
 	}, nil
 }
 
+// regionSelector returns the coordinator's selector, which shares the
+// coordinator's region-state lock. A fresh selector over the same
+// config.Regions would guard them with a lock nothing else takes (#708).
+func (t *MultiRegionS3Transporter) regionSelector() RegionSelector {
+	if c, ok := t.coordinator.(*DefaultCoordinator); ok && c.regionSelector != nil {
+		return c.regionSelector
+	}
+	return NewRegionSelector(t.config.MultiRegionConfig, nil)
+}
+
 // uploadRedundant performs redundant uploads across multiple regions
 func (t *MultiRegionS3Transporter) uploadRedundant(ctx context.Context, request *MultiRegionUploadRequest) (*MultiRegionUploadResult, error) {
 	// Use coordinator to select multiple regions
-	selector := NewRegionSelector(t.config.MultiRegionConfig, nil)
+	selector := t.regionSelector()
 	regions, err := selector.SelectRegions(ctx, request.UploadRequest, request.RedundancyLevel)
 	if err != nil {
 		return nil, fmt.Errorf("failed to select regions for redundant upload: %w", err)
@@ -397,7 +407,12 @@ func (t *MultiRegionS3Transporter) getRegionTransporter(regionName string) (*s3t
 
 // initializeRegionTransporters initializes S3 clients and transporters for each configured region
 func (t *MultiRegionS3Transporter) initializeRegionTransporters(ctx context.Context) error {
-	for _, region := range t.config.Regions {
+	for i := range t.config.Regions {
+		// Read only Name, which never changes. Ranging by value would copy the
+		// whole Region while the already-running coordinator's health checks
+		// write its Status and Metrics (#708).
+		region := &t.config.Regions[i]
+
 		// Create AWS config for the region
 		cfg, err := awsconfig.LoadAWSConfig(ctx, "", region.Name)
 		if err != nil {

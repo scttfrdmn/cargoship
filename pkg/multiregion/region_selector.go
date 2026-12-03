@@ -25,27 +25,35 @@ type DefaultRegionSelector struct {
 	// mu protects concurrent access to region metrics
 	mu sync.RWMutex
 
+	// regionMu guards the mutable state of config.Regions. A selector owned by
+	// a DefaultCoordinator shares the coordinator's lock, because both alias the
+	// same Region values; a standalone selector owns its own (#708).
+	regionMu *sync.RWMutex
+
 	// geoCache caches the result of client geolocation lookups.
 	geoCache *geoLocationCache
 }
 
-// NewRegionSelector creates a new region selector
+// NewRegionSelector creates a new region selector. The regions it returns are
+// copies taken under its region-state lock, so a caller may read them freely.
 func NewRegionSelector(config *MultiRegionConfig, logger *log.Logger) RegionSelector {
-	return &DefaultRegionSelector{
-		config:        config,
-		logger:        logger,
-		regionMetrics: make(map[string]RegionMetrics),
-		geoCache:      newGeoLocationCache(NewHTTPGeoLocator(), geoLocationCacheTTL),
-	}
+	return newRegionSelector(config, logger, NewHTTPGeoLocator(), new(sync.RWMutex))
 }
 
 // NewRegionSelectorWithGeoLocator creates a region selector with a custom
 // GeoLocator, allowing callers (e.g. tests) to inject a mock implementation.
 func NewRegionSelectorWithGeoLocator(config *MultiRegionConfig, logger *log.Logger, locator GeoLocator) RegionSelector {
+	return newRegionSelector(config, logger, locator, new(sync.RWMutex))
+}
+
+// newRegionSelector creates a selector whose region-state lock is regionMu.
+// The coordinator passes its own lock here (see newLoadBalancer).
+func newRegionSelector(config *MultiRegionConfig, logger *log.Logger, locator GeoLocator, regionMu *sync.RWMutex) *DefaultRegionSelector {
 	return &DefaultRegionSelector{
 		config:        config,
 		logger:        logger,
 		regionMetrics: make(map[string]RegionMetrics),
+		regionMu:      regionMu,
 		geoCache:      newGeoLocationCache(locator, geoLocationCacheTTL),
 	}
 }
@@ -152,14 +160,19 @@ func (s *DefaultRegionSelector) UpdateRegionMetrics(ctx context.Context, regionN
 	return nil
 }
 
-// getAvailableRegions returns list of healthy regions
+// getAvailableRegions returns the healthy or degraded regions, each a copy
+// taken under the region-state lock (see DefaultLoadBalancer.GetAvailableRegions).
 func (s *DefaultRegionSelector) getAvailableRegions() []*Region {
 	var availableRegions []*Region
+
+	s.regionMu.RLock()
+	defer s.regionMu.RUnlock()
 
 	for i := range s.config.Regions {
 		region := &s.config.Regions[i]
 		if region.Status == RegionStatusHealthy || region.Status == RegionStatusDegraded {
-			availableRegions = append(availableRegions, region)
+			snapshot := *region
+			availableRegions = append(availableRegions, &snapshot)
 		}
 	}
 
