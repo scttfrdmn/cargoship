@@ -461,11 +461,22 @@ implement them (see the [`watch_paths` reference](#watch-paths-reference)).
 
 - **`config-keygen` never overwrites** an existing key file, so it can't replace a
   fleet's key by accident.
-- **Rotating the key** means generating a new pair, baking the new public key into
-  every agent's bundle (`config-signing-public.pem` and the `--public-key` mount),
-  redeploying them, and re-signing every config with the new private key. An agent's
-  saved config, signed with the old key, then can't run, but it still guards: re-sign
-  each config at the version the writer runs, or above.
+- **Rotating the key** means generating a new pair (into a new directory),
+  re-signing every config with the new private key, and baking the new public key
+  into every agent's bundle (`config-signing-public.pem` and the `--public-key`
+  mount). Do it in that order:
+  1. Re-sign each config at the version the writer runs, or above, and publish it.
+     An agent still on the old key can't verify it, so it keeps running its
+     last-good config and reports `config_error`.
+  2. Redeploy each agent with the new public key. At startup it verifies the
+     re-signed config and adopts it. Its saved config, signed with the old key, can't
+     run, but it still guards: the re-signed config is refused if it is a rollback or
+     a widening of the saved one. Once adopted, the re-signed config replaces it.
+
+  An agent redeployed before its config is re-signed exits at startup: it can't
+  verify the published config, and its saved one can't run either ("so there is
+  none to fall back to"). Under a restart policy it keeps restarting, backing up
+  nothing, until the re-signed config is published.
 - **Losing the private key** freezes configuration: agents keep running their
   last-good config, but you can't sign a change until you rotate.
 
