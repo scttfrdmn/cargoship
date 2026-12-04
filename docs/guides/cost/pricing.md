@@ -142,6 +142,11 @@ only the cost. Ask your cloud or procurement office for the percentages and
 rates: CargoShip can't check your contract, and applies the prices because you
 said so.
 
+[`examples/cargoship-pricing.yaml`](https://github.com/scttfrdmn/cargoship/blob/main/examples/cargoship-pricing.yaml)
+is a commented file to start from. It has a shared budget store,
+`require_live_pricing`, these discounts and an override, and a GDEW waiver, and
+only keys the CLI reads.
+
 ### Discounts
 
 A discount takes `percent` off the list price. Discounts apply one after

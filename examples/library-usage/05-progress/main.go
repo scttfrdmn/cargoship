@@ -4,12 +4,11 @@
 // ObjectFS should validate manifests before mounting to ensure data consistency.
 //
 // Usage:
-//   go run main.go <manifest.json>
+//   go run main.go <manifest.json.gz | manifest.json>
 
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -19,7 +18,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		log.Fatal("Usage: go run main.go <manifest.json>")
+		log.Fatal("Usage: go run main.go <manifest.json.gz | manifest.json>")
 	}
 
 	manifestPath := os.Args[1]
@@ -29,15 +28,12 @@ func main() {
 	fmt.Println("═══════════════════════════════════════════════════════════")
 	fmt.Println()
 
-	// Load manifest
-	data, err := os.ReadFile(manifestPath) // #nosec G703 -- example CLI: the path is the user's own command-line argument
+	// Load the manifest (a .gz path is gunzipped first). This already refuses a
+	// manifest with more files or chunks than the format allows, or one from a
+	// newer major format version.
+	m, err := manifest.LoadManifestFromFile(manifestPath)
 	if err != nil {
-		log.Fatalf("Failed to read manifest: %v", err)
-	}
-
-	var m manifest.Manifest
-	if err := json.Unmarshal(data, &m); err != nil {
-		log.Fatalf("Failed to parse manifest JSON: %v", err)
+		log.Fatalf("Failed to load manifest: %v", err)
 	}
 
 	fmt.Printf("Manifest: %s\n", m.UploadID)
@@ -47,12 +43,12 @@ func main() {
 	fmt.Println("Running validation checks...")
 	fmt.Println()
 
-	errors := validateManifest(&m)
+	errors := validateManifest(m)
 
 	if len(errors) == 0 {
 		fmt.Println("✓ All validation checks passed!")
 		fmt.Println()
-		displayManifestSummary(&m)
+		displayManifestSummary(m)
 	} else {
 		fmt.Printf("✗ Validation failed with %d errors:\n", len(errors))
 		fmt.Println("─────────────────────────────────────────────────────────────")
@@ -94,14 +90,15 @@ func validateManifest(m *manifest.Manifest) []string {
 			m.TotalChunks, len(m.Chunks)))
 	}
 
-	// 4. Check chunk references
+	// 4. Check chunk references. A direct upload stores each file as its own
+	// object and has no chunks, so its files reference none.
 	chunkIDs := make(map[int]bool)
 	for _, chunk := range m.Chunks {
 		chunkIDs[chunk.ID] = true
 	}
 
 	for i, file := range m.Files {
-		if !chunkIDs[file.ChunkID] {
+		if !m.IsDirectUpload() && !chunkIDs[file.ChunkID] {
 			errors = append(errors, fmt.Sprintf("File %d references non-existent chunk %d: %s",
 				i, file.ChunkID, file.Path))
 		}

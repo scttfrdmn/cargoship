@@ -1,9 +1,13 @@
 # CargoShip AWS Cost Configuration Example
 #
 # This file is in the shape of the internal cargoship-cost tool's --config
-# (pkg/aws/config.AWSConfig). The cargoship CLI reads only a few keys from its
-# own config file (~/.cargoship.yaml); there, contract pricing is the same
-# cost_control.pricing block as below. See docs/reference/configuration.md.
+# (pkg/aws/config.AWSConfig). It is NOT a ~/.cargoship.yaml: the cargoship CLI
+# reads only a few keys from its own config file, and most of this file's
+# cost_control (max_monthly_budget, alert_threshold, reporting, ...) aren't among
+# them, so each run would name them as unread. For the CLI, start from
+# examples/cargoship-pricing.yaml, which sets only keys the CLI reads: the budget
+# store, require_live_pricing and contract pricing, egress waiver included. See
+# docs/reference/configuration.md.
 
 # AWS Profile and Region
 profile: "production"

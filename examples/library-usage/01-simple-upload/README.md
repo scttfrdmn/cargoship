@@ -1,49 +1,31 @@
-# Example 1: Reading a CargoShip Manifest
+# Example 1: Reading a CargoShip manifest
 
-This example demonstrates how to read and parse a CargoShip manifest file.
+Loads a manifest from disk with `manifest.LoadManifestFromFile` and prints:
 
-## What This Example Shows
+- the upload's metadata: ID, timestamps, source path, host;
+- its S3 location: bucket, prefix, region;
+- its totals: files, bytes, chunks, shards;
+- its compression settings;
+- the first ten files, with their chunk and shard.
 
-- Loading a manifest JSON file from disk or S3
-- Parsing the manifest structure
-- Accessing metadata (upload info, statistics, compression settings)
-- Listing all files in the archive
-
-## Use Case
-
-**ObjectFS Integration**: ObjectFS needs to read CargoShip manifests to understand the archive structure and locate files within chunks.
-
-## Running the Example
+## Running it
 
 ```bash
-# With a local manifest file
-go run main.go /path/to/manifest.json
-
-# The example will display:
-# - Manifest metadata (upload ID, timestamps, source path)
-# - Statistics (file count, total size, compression ratio)
-# - List of all files with their chunk locations
+go run . /path/to/manifest.json.gz   # as CargoShip stores it
+go run . /path/to/manifest.json      # an uncompressed copy
 ```
 
-## Key Concepts
+A path ending in `.gz` is decompressed first. The loader also refuses a manifest
+from a newer major format version, or one with more files or chunks than the
+format allows.
 
-### Manifest Structure
+## Finding a file's data
 
-A CargoShip manifest contains:
-- **Metadata**: Upload ID, timestamps, source information
-- **Files**: Array of FileEntry with path, size, chunk location
-- **Chunks**: Array of ChunkEntry with S3 keys and sizes
-- **Shards**: Array of ShardEntry for multi-prefix uploads
+1. Find the file in `Files`. Its `ChunkID` names the chunk that holds it.
+2. Find that chunk in `Chunks`. Its `S3Key` is the object to download.
 
-### File Lookup
+A direct upload has no chunks: each file's own `S3Key` is its object. Example 2
+does the lookup with `ManifestQuery`, and example 3 extracts a file from a chunk.
 
-Files are organized by chunks. To find a file:
-1. Look up the file in the `Files` array
-2. Get the `ChunkID` from the FileEntry
-3. Find the corresponding chunk in the `Chunks` array
-4. Use the chunk's `S3Key` to download it
-
-## Next Steps
-
-See Example 2 for efficient file lookup using the query API.
-See Example 3 for extracting individual files from chunks.
+The fields are specified in the
+[manifest schema](https://cargoship.app/reference/format/manifest).
