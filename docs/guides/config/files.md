@@ -17,7 +17,7 @@ wins over the file:
 | `aws.profile` | The AWS profile when `AWS_PROFILE` and `AWS_DEFAULT_PROFILE` name none (and, on the few commands with an AWS `--profile NAME` flag, such as `analyze` and `balance`, when that isn't given). The global `--profile` flag is CPU profiling, not an AWS profile. |
 | `storage.default_storage_class` | The default `--storage-class` of `upload` and `sync`. |
 | `storage.kms_key_id` | The default `--kms-key-id` of `upload` and `sync`. |
-| `security.require_encryption` | When `true`, `upload` and `sync` refuse to run without a KMS key (from `--kms-key-id` or `storage.kms_key_id`). |
+| `security.require_encryption` | When `true`, `upload` and `sync` refuse to run without a KMS key (from `--kms-key-id` or `storage.kms_key_id`). Write `true` or `false` unquoted: any other value stops every command with exit `2`. |
 | `storage.sse_encryption` | Only checked with `require_encryption`: `false` contradicts it, so the command refuses. |
 | `magika.*` | [Magika file-type detection](/guides/features/magika). |
 | `cost_control.budget_store_location` | The budget store the budget-checked commands enforce from, when `CARGOSHIP_BUDGET_STORE` is unset. See [where budgets are stored](/guides/cost/budgets#where-budgets-are-stored). |
