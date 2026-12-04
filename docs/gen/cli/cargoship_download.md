@@ -11,11 +11,12 @@ The download command provides efficient selective extraction by:
 2. Identifying which chunks contain the requested files
 3. Only downloading and extracting necessary chunks (10x faster than full download)
 
-Selective extraction options:
+Selective extraction options (give one; none downloads every file):
   --pattern    : Glob pattern matching (e.g., "*.log", "data/*.csv")
   --files      : Comma-separated file paths, matched as restore --file matches:
                  the recorded path, a unique path suffix, or a unique file name
-  --shard-ids  : Only download specific shard IDs (0-7 by default)
+  --shard-ids  : Only download the files in these shards, numbered from 0 to
+                 the upload's shard count minus 1 ('info --verbose' lists them)
 
 Examples:
   # Download all files from an upload

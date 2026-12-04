@@ -370,6 +370,9 @@ func runAlertsConfigure(ctx context.Context, channel string, cmd *cobra.Command)
 		config = cost.DefaultBudgetAlertConfig()
 	}
 
+	// #1461: what was configured, printed once it's saved. "✅ configured"
+	// used to print first, and then the save could fail.
+	var done strings.Builder
 	switch strings.ToLower(channel) {
 	case "email":
 		// Get email configuration from flags
@@ -400,12 +403,12 @@ func runAlertsConfigure(ctx context.Context, channel string, cmd *cobra.Command)
 		config.SMTPUseTLS = smtpUseTLS
 		config.EmailRecipients = recipients
 
-		fmt.Println("✅ Email notifications configured")
-		fmt.Printf("   SMTP Host:      %s:%d\n", smtpHost, smtpPort)
-		fmt.Printf("   From:           %s\n", smtpFrom)
-		fmt.Printf("   Recipients:     %s\n", strings.Join(recipients, ", "))
+		_, _ = fmt.Fprintln(&done, "✅ Email notifications configured")
+		_, _ = fmt.Fprintf(&done, "   SMTP Host:      %s:%d\n", smtpHost, smtpPort)
+		_, _ = fmt.Fprintf(&done, "   From:           %s\n", smtpFrom)
+		_, _ = fmt.Fprintf(&done, "   Recipients:     %s\n", strings.Join(recipients, ", "))
 		if smtpUseTLS {
-			fmt.Println("   TLS:            ✅ Enabled")
+			_, _ = fmt.Fprintln(&done, "   TLS:            ✅ Enabled")
 		}
 
 	case "slack":
@@ -422,12 +425,12 @@ func runAlertsConfigure(ctx context.Context, channel string, cmd *cobra.Command)
 		config.SlackChannel = slackChannel
 		config.SlackUsername = username
 
-		fmt.Println("✅ Slack notifications configured")
+		_, _ = fmt.Fprintln(&done, "✅ Slack notifications configured")
 		if slackChannel != "" {
-			fmt.Printf("   Channel:        %s\n", slackChannel)
+			_, _ = fmt.Fprintf(&done, "   Channel:        %s\n", slackChannel)
 		}
 		if username != "" {
-			fmt.Printf("   Username:       %s\n", username)
+			_, _ = fmt.Fprintf(&done, "   Username:       %s\n", username)
 		}
 
 	case "webhook":
@@ -439,16 +442,18 @@ func runAlertsConfigure(ctx context.Context, channel string, cmd *cobra.Command)
 		config.WebhookEnabled = true
 		config.WebhookURL = webhookURL
 
-		fmt.Println("✅ Webhook notifications configured")
-		fmt.Printf("   URL:            %s\n", webhookURL)
+		_, _ = fmt.Fprintln(&done, "✅ Webhook notifications configured")
+		// #1461: its userinfo, path and query can hold the token, so the
+		// scheme and host only.
+		_, _ = fmt.Fprintf(&done, "   URL:            %s\n", cost.RedactURL(webhookURL))
 
 	case "cloudwatch":
 		namespace, _ := cmd.Flags().GetString("namespace")
 		config.CloudWatchEnabled = true
 		config.CloudWatchNamespace = namespace
 
-		fmt.Println("✅ CloudWatch integration configured")
-		fmt.Printf("   Namespace:      %s\n", namespace)
+		_, _ = fmt.Fprintln(&done, "✅ CloudWatch integration configured")
+		_, _ = fmt.Fprintf(&done, "   Namespace:      %s\n", namespace)
 
 	default:
 		return fmt.Errorf("unknown channel: %s (supported: email, slack, webhook, cloudwatch)", channel)
@@ -458,6 +463,7 @@ func runAlertsConfigure(ctx context.Context, channel string, cmd *cobra.Command)
 	if err := manager.UpdateAlertConfig(config); err != nil {
 		return fmt.Errorf("failed to save alert configuration: %w", err)
 	}
+	fmt.Print(done.String())
 
 	// #630: secrets are deliberately not persisted (they're json:"-"). Tell the user
 	// to provide them to the daemon via the environment so delivery actually works.
@@ -507,18 +513,16 @@ func runAlertsTest(ctx context.Context, channel, severity string) error {
 	}
 	fmt.Println()
 
-	// Send alert (filter by channel if specified)
-	if err := manager.SendTestAlert(ctx, alert, channel); err != nil {
+	// Send alert (filter by channel if specified). #1461: a test that
+	// delivered nothing, or skipped an enabled channel, is a failure.
+	delivered, err := manager.SendTestAlert(ctx, alert, channel)
+	if err != nil {
 		return fmt.Errorf("failed to send test alert: %w", err)
 	}
 
-	fmt.Println("✅ Test alert sent successfully")
+	fmt.Printf("✅ Test alert delivered on: %s\n", strings.Join(delivered, ", "))
 	fmt.Println()
-	fmt.Println("Please check your configured notification channels:")
-	fmt.Println("  - Email inbox")
-	fmt.Println("  - Slack channel")
-	fmt.Println("  - Webhook endpoint logs")
-	fmt.Println("  - CloudWatch console")
+	fmt.Println("Check that it arrived on each.")
 
 	return nil
 }
@@ -534,31 +538,32 @@ func runAlertsEnable(ctx context.Context, channel string) error {
 		return fmt.Errorf("no alert configuration found. Run 'cargoship alerts configure' first")
 	}
 
+	var done strings.Builder // printed once saved (#1461)
 	switch strings.ToLower(channel) {
 	case "email":
 		if config.SMTPHost == "" {
 			return fmt.Errorf("email not configured. Run 'cargoship alerts configure email' first")
 		}
 		config.EmailEnabled = true
-		fmt.Println("✅ Email notifications enabled")
+		_, _ = fmt.Fprintln(&done, "✅ Email notifications enabled")
 
 	case "slack":
 		if config.SlackWebhookURL == "" {
 			return fmt.Errorf("slack not configured. Run 'cargoship alerts configure slack' first")
 		}
 		config.SlackEnabled = true
-		fmt.Println("✅ Slack notifications enabled")
+		_, _ = fmt.Fprintln(&done, "✅ Slack notifications enabled")
 
 	case "webhook":
 		if config.WebhookURL == "" {
 			return fmt.Errorf("webhook not configured. Run 'cargoship alerts configure webhook' first")
 		}
 		config.WebhookEnabled = true
-		fmt.Println("✅ Webhook notifications enabled")
+		_, _ = fmt.Fprintln(&done, "✅ Webhook notifications enabled")
 
 	case "cloudwatch":
 		config.CloudWatchEnabled = true
-		fmt.Println("✅ CloudWatch integration enabled")
+		_, _ = fmt.Fprintln(&done, "✅ CloudWatch integration enabled")
 
 	default:
 		return fmt.Errorf("unknown channel: %s (supported: email, slack, webhook, cloudwatch)", channel)
@@ -567,6 +572,7 @@ func runAlertsEnable(ctx context.Context, channel string) error {
 	if err := manager.UpdateAlertConfig(config); err != nil {
 		return fmt.Errorf("failed to save alert configuration: %w", err)
 	}
+	fmt.Print(done.String())
 
 	return nil
 }
@@ -582,22 +588,23 @@ func runAlertsDisable(ctx context.Context, channel string) error {
 		return fmt.Errorf("no alert configuration found")
 	}
 
+	var done strings.Builder // printed once saved (#1461)
 	switch strings.ToLower(channel) {
 	case "email":
 		config.EmailEnabled = false
-		fmt.Println("⏸️  Email notifications disabled")
+		_, _ = fmt.Fprintln(&done, "⏸️  Email notifications disabled")
 
 	case "slack":
 		config.SlackEnabled = false
-		fmt.Println("⏸️  Slack notifications disabled")
+		_, _ = fmt.Fprintln(&done, "⏸️  Slack notifications disabled")
 
 	case "webhook":
 		config.WebhookEnabled = false
-		fmt.Println("⏸️  Webhook notifications disabled")
+		_, _ = fmt.Fprintln(&done, "⏸️  Webhook notifications disabled")
 
 	case "cloudwatch":
 		config.CloudWatchEnabled = false
-		fmt.Println("⏸️  CloudWatch integration disabled")
+		_, _ = fmt.Fprintln(&done, "⏸️  CloudWatch integration disabled")
 
 	default:
 		return fmt.Errorf("unknown channel: %s (supported: email, slack, webhook, cloudwatch)", channel)
@@ -606,6 +613,7 @@ func runAlertsDisable(ctx context.Context, channel string) error {
 	if err := manager.UpdateAlertConfig(config); err != nil {
 		return fmt.Errorf("failed to save alert configuration: %w", err)
 	}
+	fmt.Print(done.String())
 
 	return nil
 }

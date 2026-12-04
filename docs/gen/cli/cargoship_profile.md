@@ -34,6 +34,10 @@ Examples:
   # Show current runtime statistics
   cargoship profile stats
 
+```
+cargoship profile [flags]
+```
+
 ### Options
 
 ```

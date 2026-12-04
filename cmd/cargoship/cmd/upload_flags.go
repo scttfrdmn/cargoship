@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/spf13/cobra"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
@@ -52,6 +53,32 @@ func validateShardStrategy(name string) error {
 		return fmt.Errorf("%w: --shard-strategy: %w", ErrUsage, err)
 	}
 	return nil
+}
+
+// chunkShapingFlags are upload's flags that act only on chunks. A direct-mode
+// upload stores each file as its own object, so none of them applies (#1461).
+var chunkShapingFlags = []string{"compression-level", "shard-count", "shard-strategy", "enable-dedup", "frame-size"}
+
+// changedFlags returns, as --name, those of names that were set on cmd's
+// command line. A boolean flag set to false asks for nothing, so it's left out.
+func changedFlags(cmd *cobra.Command, names ...string) []string {
+	var set []string
+	for _, n := range names {
+		f := cmd.Flags().Lookup(n)
+		if f == nil || !f.Changed || (f.Value.Type() == "bool" && f.Value.String() == "false") {
+			continue
+		}
+		set = append(set, "--"+n)
+	}
+	return set
+}
+
+// shapesVerb is "shapes" or "shape", to agree with a list of flags.
+func shapesVerb(flags []string) string {
+	if len(flags) == 1 {
+		return "shapes"
+	}
+	return "shape"
 }
 
 // validateTracingFlags checks upload's --tracing-exporter, and that the otlp

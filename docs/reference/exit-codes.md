@@ -8,12 +8,18 @@ for scripts and CI, and are covered by tests so they don't drift.
 | `0` | Success | The command completed. |
 | `1` | Runtime error | The command was invoked correctly but failed — network error, missing S3 object, verification mismatch, permission denied. |
 | `2` | Usage error | The invocation itself was wrong — unknown command or flag, missing required flag, bad flag value, wrong number of arguments — or the [config file](/guides/config/files) exists but can't be read or parsed. |
-| `75` | Pending | A restore requested a Glacier/Deep Archive retrieval that hasn't finished, so nothing is restored yet. Only `restore`, `browse` and `restore jobs download`. |
+| `75` | Pending | A restore requested a Glacier/Deep Archive retrieval that hasn't finished, so nothing is restored yet. Only `restore`, `browse`, `restore jobs download` and `restore jobs check`. |
 | `130` / `143` | Interrupted | `upload` was stopped by `SIGINT` (Ctrl-C) or `SIGTERM`. It saved its resume state first; run the same command with `--resume` to continue (since v0.47.0). |
 
 The distinction between `1` and `2` is the useful part: `2` means fix your
 command line, `1` means the command line was fine and something else went wrong.
 Retrying is only ever sensible for `1`.
+
+A mistyped subcommand is an unknown command at any level, so `ghostship scutle
+box1` and `cost projcts` exit `2` and suggest the subcommand meant. Before
+v0.51.0, only a mistyped top-level command did. Under a group such as `cost`,
+`fleet`, `ghostship` or `restore jobs`, it printed the group's help and exited
+`0`, having done nothing.
 
 ## In scripts
 
@@ -60,7 +66,9 @@ case $? in
 esac
 ```
 
-`restore jobs download` on a job that is still pending also exits `75`. If the
+`restore jobs download` on a job that is still pending also exits `75`, and so,
+since v0.51.0, does `restore jobs check` while any job it checked still waits; a
+check that fails exits `1`. If the
 job can't be saved, the restore exits `1` instead: nothing records it, so run the
 restore again later. See
 [Deferred restore jobs](/guides/restoring#deferred-restore-jobs).

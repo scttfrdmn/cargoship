@@ -67,6 +67,7 @@ Examples:
   
   # Show configuration in JSON format
   cargoship config --show --format json`,
+		Args: configArgs,
 		RunE: runConfig,
 	}
 
@@ -79,6 +80,20 @@ Examples:
 	cmd.Flags().StringVar(&configFormat, "format", "yaml", "Output format (yaml, json)")
 
 	return cmd
+}
+
+// configArgs refuses any argument (#1461): config takes flags only, and
+// `config show` printed the help and exited 0, showing nothing. An argument
+// that names a flag is pointed at it.
+func configArgs(cmd *cobra.Command, args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	msg := fmt.Sprintf("unknown command %q for %q", args[0], cmd.CommandPath())
+	if f := cmd.Flags().Lookup(args[0]); f != nil {
+		msg += fmt.Sprintf("; did you mean --%s?", f.Name)
+	}
+	return fmt.Errorf("%w: %s", ErrUsage, msg)
 }
 
 func runConfig(cmd *cobra.Command, args []string) error {

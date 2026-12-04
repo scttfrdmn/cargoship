@@ -38,7 +38,7 @@ cargoship balance <s3://bucket/prefix/uploads/upload-id> [flags]
 ```
       --dry-run           Show rebalancing plan without executing
       --execute           Execute rebalancing (modifies data)
-  -f, --format string     Output format (table, json) (default "table")
+  -f, --format string     Output format (table, json); json reports the analysis, not --dry-run or --execute (default "table")
   -h, --help              help for balance
       --profile string    AWS profile to use
       --region string     AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)

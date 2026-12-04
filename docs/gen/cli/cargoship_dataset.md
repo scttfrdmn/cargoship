@@ -10,6 +10,10 @@ A "dataset" is a chain of manifests linked by their previous-manifest reference;
 each 'cargoship sync' adds a version. 'list', 'versions', and 'diff' are
 read-only; 'prune' performs destructive, irreversible garbage collection.
 
+```
+cargoship dataset [flags]
+```
+
 ### Options
 
 ```

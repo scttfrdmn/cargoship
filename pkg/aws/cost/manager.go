@@ -3,10 +3,12 @@ package cost
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -944,7 +946,12 @@ func (m *Manager) UpdateAlertConfig(config *BudgetAlertConfig) error {
 			return fmt.Errorf("email recipients are required when email is enabled")
 		}
 	}
-	if effective.SlackEnabled && effective.SlackWebhookURL == "" {
+	// #1461: only when Slack is being turned on. Its URL is never stored, so
+	// once Slack was configured every later save in a process without
+	// CARGOSHIP_SLACK_WEBHOOK_URL (configuring email, disabling a channel)
+	// failed here; the daemon that delivers gets the URL from its environment.
+	alreadyOn := m.alertConfig != nil && m.alertConfig.SlackEnabled
+	if effective.SlackEnabled && effective.SlackWebhookURL == "" && !alreadyOn {
 		return fmt.Errorf("slack webhook URL is required when slack is enabled (pass --webhook-url, or set %s)", envSlackWebhookURL)
 	}
 
@@ -956,11 +963,23 @@ func (m *Manager) UpdateAlertConfig(config *BudgetAlertConfig) error {
 	return nil
 }
 
-// SendTestAlert sends a test alert through configured channels (Issue #147 Phase 4)
-func (m *Manager) SendTestAlert(ctx context.Context, alert *BudgetAlert, channel string) error {
+// ErrTestAlertNotDelivered is returned by SendTestAlert when an enabled
+// channel, or every channel, didn't deliver the test alert (#1461).
+var ErrTestAlertNotDelivered = errors.New("the test alert was not delivered")
+
+// SendTestAlert sends a test alert through the configured channels, or only
+// channel when it's set, and returns the channels that delivered it (Issue #147
+// Phase 4).
+//
+// #1461: it reported success when nothing was delivered: a disabled channel,
+// one with no URL (the Slack and webhook URLs are never stored, #630) and one
+// in its cooldown were all skipped without a word. It now returns
+// ErrTestAlertNotDelivered, naming each enabled channel that wasn't tried and
+// why, or saying that none is enabled.
+func (m *Manager) SendTestAlert(ctx context.Context, alert *BudgetAlert, channel string) ([]string, error) {
 	config := m.GetAlertConfig()
 	if config == nil {
-		return fmt.Errorf("no alert configuration found")
+		return nil, fmt.Errorf("no alert configuration found")
 	}
 
 	// Create notifier
@@ -998,12 +1017,26 @@ func (m *Manager) SendTestAlert(ctx context.Context, alert *BudgetAlert, channel
 			testConfig.CloudWatchEnabled = config.CloudWatchEnabled
 			testConfig.CloudWatchNamespace = config.CloudWatchNamespace
 		default:
-			return fmt.Errorf("unknown channel: %s", channel)
+			return nil, fmt.Errorf("unknown channel: %s", channel)
 		}
 
 		notifier = NewBudgetAlertNotifier(&testConfig, m.awsConfig)
 	}
 
-	// Send the alert
-	return notifier.SendAlert(ctx, alert)
+	delivered, skipped, err := notifier.send(ctx, alert)
+	if err != nil {
+		return delivered, err
+	}
+	switch {
+	case len(delivered) == 0 && len(skipped) == 0 && channel != "":
+		return nil, fmt.Errorf("%w: %s is not enabled ('cargoship alerts configure %s')", ErrTestAlertNotDelivered, channel, channel)
+	case len(delivered) == 0 && len(skipped) == 0:
+		return nil, fmt.Errorf("%w: no alert channel is enabled ('cargoship alerts configure')", ErrTestAlertNotDelivered)
+	case len(skipped) > 0 && len(delivered) == 0:
+		return nil, fmt.Errorf("%w: %s", ErrTestAlertNotDelivered, strings.Join(skipped, "; "))
+	case len(skipped) > 0:
+		return delivered, fmt.Errorf("%w on every channel: delivered on %s, but %s",
+			ErrTestAlertNotDelivered, strings.Join(delivered, ", "), strings.Join(skipped, "; "))
+	}
+	return delivered, nil
 }
