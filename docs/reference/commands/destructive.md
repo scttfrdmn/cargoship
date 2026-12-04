@@ -11,13 +11,13 @@ same script.
 
 | Command | What it removes | Preview | Guards |
 |---------|-----------------|---------|--------|
-| `delete` | One upload: its chunks, direct-upload objects and manifest. | `--dry-run` | Prompt (`--yes` skips it). Refuses if a newer version or another upload depends on it, if a manifest under the prefix can't be read, if the uploads can't be listed, or if the upload was copied or moved from another prefix. |
+| `delete` | One upload: its chunks, direct-upload objects and manifest, and anything else under its `uploads/<id>/` that no other upload names. | `--dry-run` | Prompt (`--yes` skips it). Refuses if a newer version or another upload depends on it, if a manifest under the prefix can't be read, if the uploads can't be listed, or if the upload was copied or moved from another prefix. |
 | `scuttle` | **Every object** under `--prefix`, or in the whole bucket without one, including data CargoShip didn't write. | `--dry-run` | Type the bucket name, then `SCUTTLE`, then `yes` (`--force` skips all three). A prefix matches whole path segments only, so `backup` doesn't match `backup-2024/`. |
 | `dataset prune` | The versions of a dataset older than the newest `--keep-last` N, and every object no kept version references. | `--dry-run` | Prompt (`--force` skips it). Refuses if a manifest can't be read, or the data was copied or moved. A kept version whose parent goes is rewritten self-contained first, after backing it up to `.pre-compact.bak`. Encrypted-manifest datasets and mixed direct/chunked chains aren't supported. |
 | `balance --execute` | Source chunks no file references any more, after the rebalanced manifest is stored. | `--dry-run` | Refuses encrypted uploads and copied or moved data. |
 | `migrate --delete-original` | The original `tar.zst` archive. | `--dry-run` | Deletes it only if every file is in the new upload at its size; otherwise keeps it and exits `1`. |
 | `ghostship scuttle` | A minted writer's IAM user, access keys and CargoShip policy. With `--purge-data s3://BUCKET/BASE`, also `<BASE>/writers/<id>/` and `<BASE>/fleet/<id>/`. | none | `--purge-data` needs `--yes` and the fleet base. Data a signed-config agent wrote at the bucket root is reported, not deleted. |
-| `lifecycle --template` | Objects, later, through S3: `compliance-retention` **expires every object** under the prefix after 2555 days. | `--list-templates` | Merges into the bucket's rules; rules with other IDs are kept. |
+| `lifecycle --template` | Objects, later, through S3: `compliance-retention` **expires every object** under the prefix after 2555 days. | `--list-templates`; `--estimate-size` (estimates the savings, writes nothing) | Merges into the bucket's rules; rules with other IDs are kept. |
 | `lifecycle --remove` | CargoShip's lifecycle rules (IDs starting `cargoship-`). | none | Other rules are kept. If the current rules can't be read, nothing is written. |
 | `restore --overwrite`, `download --overwrite`, `browse --overwrite`, `restore jobs download --overwrite`, shell `get -f` | Local files at the destination, replaced by the archived copy. | `restore --dry-run` | Without the flag, a restore that would replace a file is refused before anything is written. Each file is replaced atomically. |
 | `resume clean` | Local resume state. Without `--completed`, every state older than 24 hours (or `--older-than`), including that of **interrupted** uploads, whose objects then stay in S3 with nothing pointing at them. With `--completed`, only finished uploads' states, whatever their age (`--completed` with `--older-than` is refused). | none | |
@@ -35,6 +35,12 @@ same script.
   - A failed listing has no override.
   - `--force` is a deprecated alias for `--yes`; before v0.44.0 it also bypassed
     the guards.
+- **Objects the manifest doesn't name.** `delete` also removes every other object
+  under the upload's own `uploads/<id>/`, such as a partial manifest whose delete
+  failed or the chunks of an interrupted run. It counts them as `Not in manifest`.
+  An object there that another upload's manifest names is that upload's data, so
+  `delete` never removes it. It lists that object as `Kept`, with the upload that
+  names it. Releases before v0.51.0 deleted only the keys the manifest names.
 - **Incomplete deletes are reported.** If S3 refuses any key (Object Lock, a
   bucket policy, a missing permission), `delete` and `scuttle` say the deletion
   is **incomplete**, list the keys, and exit `1`. `delete` removes an upload's

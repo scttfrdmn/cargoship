@@ -198,6 +198,21 @@ func (s *Store) Load(k Key, maxAge time.Duration) (*manifest.Manifest, error) {
 	if maxAge <= 0 {
 		maxAge = DefaultMaxAge
 	}
+	return s.load(k, maxAge, true)
+}
+
+// LoadIdentity returns the cached manifest for k with every check Load makes
+// except its age, for the dataset identity it names (DatasetID, VersionOrdinal)
+// and nothing else (#1454). A caller whose entry Load refused as too old
+// uploads a full version, and continues that dataset rather than starting a new
+// one. The file list of an expired entry must never be diffed against: that is
+// what the age limit exists to prevent.
+func (s *Store) LoadIdentity(k Key) (*manifest.Manifest, error) {
+	return s.load(k, 0, false)
+}
+
+// load reads and validates the entry for k; checkAge applies maxAge.
+func (s *Store) load(k Key, maxAge time.Duration, checkAge bool) (*manifest.Manifest, error) {
 	path := filepath.Join(s.dir, k.filename())
 	data, err := os.ReadFile(path) // #nosec G304 -- path is dir + a digest-derived name
 	if err != nil {
@@ -219,7 +234,7 @@ func (s *Store) Load(k Key, maxAge time.Duration) (*manifest.Manifest, error) {
 		// point of storing the key is to not take the filename's word for it.
 		return nil, fmt.Errorf("manifestcache: entry describes a different destination (ignoring)")
 	}
-	if age := time.Since(e.CachedAt); age > maxAge {
+	if age := time.Since(e.CachedAt); checkAge && age > maxAge {
 		return nil, fmt.Errorf("manifestcache: entry is %s old, limit %s (ignoring, forcing a full sync)",
 			age.Truncate(time.Hour), maxAge)
 	}

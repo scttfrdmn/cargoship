@@ -42,8 +42,8 @@ means the manifest is consistent, not that the data is intact.
 SHA-256 and compares it with the checksums recorded at upload time, then reads
 each chunk's files and checks each one. This is the check that proves the bytes
 in S3 are the bytes that were uploaded. It costs GET requests and the egress of
-the whole upload, and an object in GLACIER or DEEP_ARCHIVE has to be restored
-before it can be read.
+the whole upload, and an object in GLACIER, DEEP_ARCHIVE or an
+INTELLIGENT_TIERING archive tier has to be restored before it can be read.
 
 --quick checks less than the default: the manifest's version, metadata and
 shard counts only.
@@ -474,7 +474,7 @@ func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, m *manif
 	if result.Archived > 0 || fileRes.Archived > 0 {
 		// #1046: these objects are present, so this is not data loss, but nothing
 		// in them was read.
-		fmt.Printf("   ⏸ Archived objects (GLACIER or DEEP_ARCHIVE) can't be read until they are restored.\n")
+		fmt.Printf("   ⏸ Archived objects (GLACIER, DEEP_ARCHIVE, or an INTELLIGENT_TIERING archive tier) can't be read until they are restored.\n")
 		fmt.Printf("     cargoship restore requests the retrieval; run verify --deep again once it completes.\n")
 	}
 	return fmt.Errorf("deep verification failed: chunks(%d corrupted, %d missing, %d unverifiable, %d archived) files(%d corrupted, %d missing, %d unverifiable, %d archived)",

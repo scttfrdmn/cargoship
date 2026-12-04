@@ -22,8 +22,8 @@ var readKeys = []string{
 	"aws.profile",                   // the AWS profile, after --profile
 	"storage.kms_key_id",            // default for upload --kms-key-id; sync's KMS key
 	"storage.default_storage_class", // default for upload/sync --storage-class
-	"storage.sse_encryption",        // false contradicts security.require_encryption
-	"security.require_encryption",   // upload and sync refuse to run without a KMS key
+	sseEncryptionKey,                // false contradicts security.require_encryption
+	requireEncryptionKey,            // upload and sync refuse to run without a KMS key
 	// File-type detection (cmd/magika_config.go): MagikaConfig's fields, key
 	// by key, so a typo under magika: is reported (#1464).
 	"magika.enabled",
@@ -53,6 +53,13 @@ const requireLivePricingKey = "cost_control.require_live_pricing"
 // where it's kept, when CARGOSHIP_UPLOAD_HISTORY is unset. It was documented,
 // and named by `cost history`, but never read (#1464).
 const uploadHistoryKey = "cost_control.upload_history_location"
+
+// requireEncryptionKey makes every writer refuse to run without a KMS key
+// (#989).
+const requireEncryptionKey = "security.require_encryption"
+
+// sseEncryptionKey set to false contradicts requireEncryptionKey.
+const sseEncryptionKey = "storage.sse_encryption"
 
 // costControlSection is the section whose budget keys live in the budget store,
 // not the config file (#1061). Its budget_store_location is read (#1330).
@@ -191,32 +198,38 @@ func ReadFileSettings(path string) (*FileSettings, error) {
 		}
 		return ""
 	}
-	boolean := func(key string) (value, set bool) {
-		n, ok := leaves[key]
-		if !ok || n.Kind != yaml.ScalarNode {
-			return false, false
-		}
-		var b bool
-		if err := n.Decode(&b); err != nil {
-			return false, false
-		}
-		return b, true
-	}
 	s.Region = str("aws.region")
 	s.Profile = str("aws.profile")
 	s.KMSKeyID = str("storage.kms_key_id")
 	s.StorageClass = strings.ToUpper(str("storage.default_storage_class"))
 	s.BudgetStore = str(budgetStoreKey)
 	s.UploadHistory = str(uploadHistoryKey)
-	// A require_live_pricing that isn't true or false is refused, like a file
-	// that can't be parsed (#1349): ignoring it would enforce budgets on the
-	// prices the user said not to trust.
-	if n, ok := leaves[requireLivePricingKey]; ok {
-		live, set := boolean(requireLivePricingKey)
-		if !set {
-			return s, fmt.Errorf("%s: %s must be true or false, not %q", path, requireLivePricingKey, n.Value)
+	// A boolean key that isn't true or false is refused, like a file that
+	// can't be parsed (#1349, #1460). Ignoring it turned the setting off: a
+	// quoted require_encryption: "true" disabled enforcement while config
+	// --show printed true, and a bad require_live_pricing enforced budgets on
+	// the prices the user said not to trust.
+	for _, b := range []struct {
+		key string
+		dst *bool
+	}{
+		{requireLivePricingKey, &s.RequireLivePricing},
+		{requireEncryptionKey, &s.RequireEncryption},
+		{sseEncryptionKey, nil},
+	} {
+		n, ok := leaves[b.key]
+		if !ok {
+			continue
 		}
-		s.RequireLivePricing = live
+		v, err := decodeBool(n)
+		if err != nil {
+			return s, fmt.Errorf("%s: %s %w", path, b.key, err)
+		}
+		if b.dst != nil {
+			*b.dst = v
+		} else {
+			s.SSEDisabled = !v
+		}
 	}
 	// Contract pricing (#1391): a value it can't use is refused like a file
 	// that can't be parsed, since ignoring it would misstate every cost.
@@ -225,10 +238,6 @@ func ReadFileSettings(path string) (*FileSettings, error) {
 		return s, fmt.Errorf("%s: %w", path, err)
 	}
 	s.Pricing = pricing.cfg
-	s.RequireEncryption, _ = boolean("security.require_encryption")
-	if sse, set := boolean("storage.sse_encryption"); set && !sse {
-		s.SSEDisabled = true
-	}
 
 	for key := range leaves {
 		switch {
@@ -247,6 +256,30 @@ func ReadFileSettings(path string) (*FileSettings, error) {
 	sort.Strings(s.Unread)
 	sort.Strings(s.CostControl)
 	return s, nil
+}
+
+// decodeBool decodes a boolean key's value node. Anything but a YAML boolean
+// is an error that completes "<key> must be true or false, not ...": a quoted
+// "true" is a string, 1 is a number, and an empty value is no value (#1460).
+func decodeBool(n *yaml.Node) (bool, error) {
+	switch {
+	case n.Kind == yaml.SequenceNode:
+		return false, errors.New("must be true or false, not a list")
+	case n.Kind == yaml.MappingNode:
+		return false, errors.New("must be true or false, not a mapping")
+	case n.Kind != yaml.ScalarNode:
+		return false, errors.New("must be true or false")
+	case n.Tag == "!!null":
+		return false, errors.New("must be true or false, not an empty value")
+	}
+	var b bool
+	if err := n.Decode(&b); err != nil {
+		if n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) != 0 {
+			return false, fmt.Errorf("must be true or false, not %q: a quoted value is a string, so remove the quotes", n.Value)
+		}
+		return false, fmt.Errorf("must be true or false, not %q", n.Value)
+	}
+	return b, nil
 }
 
 // leafKeys returns the leaf keys of mapping m as dotted paths, each with its

@@ -31,9 +31,24 @@ func TestUnixModeBits(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.in.String(), func(t *testing.T) {
-			assert.Equal(t, tt.want, UnixModeBits(tt.in))
+			assert.Equal(t, tt.want, unixModeBits(tt.in, "linux"))
+			assert.Equal(t, tt.want, unixModeBits(tt.in, "darwin"))
 		})
 	}
+}
+
+// TestUnixModeBits_Windows pins #1439: Go reports 0666 for a writable file on
+// Windows and 0444 for a read-only one. Recorded as is, the writable one
+// restored world-writable on Unix; the group and other write bits are dropped.
+func TestUnixModeBits_Windows(t *testing.T) {
+	for in, want := range map[os.FileMode]uint32{
+		0o666: 0o644, // a writable file
+		0o444: 0o444, // a read-only file
+		0o777: 0o755,
+	} {
+		assert.Equal(t, want, unixModeBits(in, "windows"), "%s", in)
+	}
+	assert.Equal(t, uint32(0o666), unixModeBits(0o666, "linux"), "a Unix file's mode is recorded as it is")
 }
 
 // TestBuilder_SetFileMode records the mode on the file's entry only.

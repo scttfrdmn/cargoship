@@ -98,6 +98,10 @@ Examples:
 			eff := iamPolicyDataPrefix(prefix, resolvedWriterID, underBase)
 			var ctrl string
 			if resolvedWriterID != "" {
+				// #1424: the control prefix must be outside every writer's data.
+				if err := fleet.ValidateBase(prefix); err != nil {
+					return fmt.Errorf("%w: %w", ErrUsage, err)
+				}
 				ctrl = fleet.ControlPrefix(prefix, resolvedWriterID)
 			}
 
@@ -156,8 +160,13 @@ delete_after_archive with a broad matcher).
 An unknown key, such as exclude_pattern where exclude_patterns was meant, is a
 warning naming the key's path and line: the agent would ignore it. So is
 include_patterns, min_age or recursive on a watch path: the agent doesn't
-implement them, and backs up every file under the path whatever they say.
---strict fails on either, and sign-config refuses to sign a config that has one.
+implement them, and backs up every file under the path whatever they say. So
+are the settings only the legacy ghost-ship daemon reads (#1462): s3_config's
+use_transfer_acceleration, concurrency, multipart_threshold,
+multipart_chunk_size and http_transport, optimization_config,
+max_concurrent_jobs, worker_pool_size, reporting_enabled and report_interval.
+--strict fails on any of them, and sign-config refuses to sign a config that
+has one.
 
 With --baseline, also checks CONFIG_FILE against the currently-deployed config
 as an agent running it checks a pulled config. It reports how CONFIG_FILE widens
@@ -180,7 +189,7 @@ Examples:
 			if err != nil {
 				return err
 			}
-			inert, err := inertWatchPathKeys(raw, args[0])
+			inert, err := inertKeys(raw, args[0])
 			if err != nil {
 				return err
 			}
@@ -208,7 +217,8 @@ Examples:
 			}
 
 			// #1306: a key no config field reads is ignored by the agent. #710: so
-			// is a watch path's include_patterns, min_age or recursive.
+			// is a watch path's include_patterns, min_age or recursive, and #1462
+			// the settings only the legacy daemon reads.
 			for _, k := range unknown {
 				_, _ = fmt.Fprintf(out, "WARNING: %s\n", k)
 			}
@@ -265,8 +275,8 @@ Examples:
 				_, _ = fmt.Fprintln(out, "NOTE: sign-config refuses a config with unknown keys; fix or remove them")
 			}
 			if len(inert) > 0 && !strict {
-				_, _ = fmt.Fprintf(out, "NOTE: sign-config refuses a config that sets %s on a watch path; remove them\n",
-					fleet.InertWatchPathKeyNames)
+				_, _ = fmt.Fprintf(out, "NOTE: sign-config refuses a config that sets a key the agent ignores (%s); remove them\n",
+					fleet.InertKeysSummary(inert))
 			}
 			var failures []string
 			if errCount > 0 {
@@ -279,7 +289,7 @@ Examples:
 				return errors.New(strings.Join(failures, " and "))
 			}
 			if strict && (warnCount > 0 || len(widenings) > 0 || len(unknown) > 0 || len(inert) > 0) {
-				return fmt.Errorf("--strict: %d unknown key(s), %d unimplemented watch-path key(s), %d warning(s), %d scope-widening(s)",
+				return fmt.Errorf("--strict: %d unknown key(s), %d unimplemented key(s), %d warning(s), %d scope-widening(s)",
 					len(unknown), len(inert), warnCount, len(widenings))
 			}
 			return nil
@@ -437,7 +447,10 @@ errors is refused, so you never sign a broken config. So is a config with an
 unknown key (each is named with its path and line), since the agent would ignore
 it: a misspelled exclude_patterns would exclude nothing. So is a config that sets
 include_patterns, min_age or recursive on a watch path: the agent doesn't
-implement them, and backs up every file under the path whatever they say.
+implement them, and backs up every file under the path whatever they say. So is
+one that sets a setting only the legacy ghost-ship daemon reads, such as
+s3_config.concurrency, optimization_config or max_concurrent_jobs (#1462; see
+'ghostship validate-config' for the list).
 
 The signature is bound to one writer and the control prefix it pulls from
 (BASE/fleet/<id>/ in --config-url), so the config verifies only there (#1027): a
@@ -468,6 +481,9 @@ Example:
 			if err != nil {
 				return fmt.Errorf("%w: invalid --config-url: %w", ErrUsage, err)
 			}
+			if err := fleet.ValidateBase(base); err != nil {
+				return fmt.Errorf("%w: --config-url: %w", ErrUsage, err)
+			}
 			id := writerID
 			for _, candidate := range []string{cfg.WriterID, cfg.ID} {
 				if id == "" {
@@ -481,12 +497,12 @@ Example:
 				return fmt.Errorf("%w: the writer to bind the signature to (--writer-id, else the config's writer_id or id): %w", ErrUsage, err)
 			}
 			control := fleet.ControlLocation(bucket, fleet.ControlPrefix(base, id))
-			inert, err := inertWatchPathKeys(raw, args[0])
+			inert, err := inertKeys(raw, args[0])
 			if err != nil {
 				return err
 			}
-			// #1306: never sign a config with a key the agent would ignore. #710:
-			// nor one whose watch path sets a key the agent doesn't implement.
+			// #1306: never sign a config with a key the agent would ignore. #710,
+			// #1462: nor one that sets a key the agent doesn't implement.
 			for _, k := range unknown {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "ERROR: %s\n", k)
 			}
@@ -505,8 +521,8 @@ Example:
 				refusals = append(refusals, fmt.Sprintf("%d unknown key(s), which the agent would ignore", len(unknown)))
 			}
 			if len(inert) > 0 {
-				refusals = append(refusals, fmt.Sprintf("%d unimplemented watch-path key(s) (%s), which the agent would ignore",
-					len(inert), fleet.InertWatchPathKeyNames))
+				refusals = append(refusals, fmt.Sprintf("%d unimplemented key(s) (%s), which the agent would ignore",
+					len(inert), fleet.InertKeysSummary(inert)))
 			}
 			if errCount > 0 {
 				refusals = append(refusals, fmt.Sprintf("%d validation error(s)", errCount))
@@ -643,20 +659,21 @@ func unknownKeysRefusal(what string, unknown []fleet.UnknownKey) error {
 		what, len(unknown), fleet.UnknownKeysSummary(unknown))
 }
 
-// inertWatchPathKeys returns the include_patterns, min_age and recursive keys
-// set on the watch paths of the config bytes raw, read from path (#710).
-func inertWatchPathKeys(raw []byte, path string) ([]fleet.InertKey, error) {
-	inert, err := fleet.InertWatchPathKeys(raw)
+// inertKeys returns the keys the config bytes raw, read from path, sets and no
+// ghostship agent acts on: include_patterns, min_age and recursive on a watch
+// path (#710), and the settings only the legacy daemon reads (#1462).
+func inertKeys(raw []byte, path string) ([]fleet.InertKey, error) {
+	inert, err := fleet.InertKeys(raw)
 	if err != nil {
 		return nil, fmt.Errorf("parse config: %w (%s)", err, path)
 	}
 	return inert, nil
 }
 
-// checkInertWatchPathKeys prints a config's unimplemented watch-path keys
-// (#710) on w as warnings or, with strict, as errors, and then refuses the
-// config, as checkUnknownKeys does for unknown keys.
-func checkInertWatchPathKeys(w io.Writer, what string, inert []fleet.InertKey, strict bool) error {
+// checkInertKeys prints a config's unimplemented keys (#710, #1462) on w as
+// warnings or, with strict, as errors, and then refuses the config, as
+// checkUnknownKeys does for unknown keys.
+func checkInertKeys(w io.Writer, what string, inert []fleet.InertKey, strict bool) error {
 	if len(inert) == 0 {
 		return nil
 	}
@@ -673,8 +690,8 @@ func checkInertWatchPathKeys(w io.Writer, what string, inert []fleet.InertKey, s
 }
 
 // inertKeysRefusal is the error refusing a config under --strict for its
-// unimplemented watch-path keys (#710).
+// unimplemented keys (#710, #1462).
 func inertKeysRefusal(what string, inert []fleet.InertKey) error {
-	return fmt.Errorf("refusing %s under --strict: %d unimplemented watch-path key(s), which the agent would ignore (%s)",
+	return fmt.Errorf("refusing %s under --strict: %d unimplemented key(s), which the agent would ignore (%s)",
 		what, len(inert), fleet.InertKeysSummary(inert))
 }

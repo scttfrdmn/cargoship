@@ -11,8 +11,13 @@ delete_after_archive with a broad matcher).
 An unknown key, such as exclude_pattern where exclude_patterns was meant, is a
 warning naming the key's path and line: the agent would ignore it. So is
 include_patterns, min_age or recursive on a watch path: the agent doesn't
-implement them, and backs up every file under the path whatever they say.
---strict fails on either, and sign-config refuses to sign a config that has one.
+implement them, and backs up every file under the path whatever they say. So
+are the settings only the legacy ghost-ship daemon reads (#1462): s3_config's
+use_transfer_acceleration, concurrency, multipart_threshold,
+multipart_chunk_size and http_transport, optimization_config,
+max_concurrent_jobs, worker_pool_size, reporting_enabled and report_interval.
+--strict fails on any of them, and sign-config refuses to sign a config that
+has one.
 
 With --baseline, also checks CONFIG_FILE against the currently-deployed config
 as an agent running it checks a pulled config. It reports how CONFIG_FILE widens

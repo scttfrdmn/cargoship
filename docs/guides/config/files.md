@@ -17,7 +17,7 @@ wins over the file:
 | `aws.profile` | The AWS profile when `AWS_PROFILE` and `AWS_DEFAULT_PROFILE` name none (and, on the few commands with an AWS `--profile NAME` flag, such as `analyze` and `balance`, when that isn't given). The global `--profile` flag is CPU profiling, not an AWS profile. |
 | `storage.default_storage_class` | The default `--storage-class` of `upload` and `sync`. |
 | `storage.kms_key_id` | The default `--kms-key-id` of `upload` and `sync`. |
-| `security.require_encryption` | When `true`, `upload` and `sync` refuse to run without a KMS key (from `--kms-key-id` or `storage.kms_key_id`). |
+| `security.require_encryption` | When `true`, `upload` and `sync` refuse to run without a KMS key (from `--kms-key-id` or `storage.kms_key_id`). Write `true` or `false` unquoted: any other value stops every command with exit `2`. |
 | `storage.sse_encryption` | Only checked with `require_encryption`: `false` contradicts it, so the command refuses. |
 | `magika.enabled`, `magika.binary_path`, `magika.batch_size`, `magika.timeout`, `magika.enable_cache`, `magika.use_mime_type`, `magika.include_scores` | [Magika file-type detection](/guides/features/magika). Any other key under `magika:` is unread. A value of the wrong type stops every command (exit `2`). |
 | `cost_control.upload_history_location` | Turns on the [per-upload outcome history](/reference/commands/cost) and says where it's kept, when `CARGOSHIP_UPLOAD_HISTORY` is unset: `true` for the default file, or an absolute or `~/` path. Before v0.51.0 it was documented but not read. |

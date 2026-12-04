@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/scttfrdmn/cargoship/pkg/launch"
 )
@@ -50,42 +51,56 @@ var (
 // path (#1359), and whether that directory is to be pinned now. pinned is the
 // directory the path is already pinned to, "" for none.
 //
-//   - A path that isn't a symbolic link is backed up as it is, unless it is
+// A path is followed through a symbolic link when the path itself is one, or
+// when any directory above it is (#1417): /x/share/docs, where share is a
+// link, reads wherever share points, exactly as a link at docs would. Each
+// component of the absolute path is checked, so a link anywhere in it counts.
+//
+//   - A path reached through no link is backed up as it is, unless it is
 //     pinned: a followed link that became a directory is refused like a link
 //     that moved. A path that can't be read is left to the scan, which names
 //     it (#705).
-//   - A link is refused unless follow is set (the config's
-//     follow_root_symlink), and the refusal names where it points.
-//   - A followed link must resolve to a directory, and to its pinned one once
-//     it has a pin. The first time, it is pinned. Only the path itself is
-//     followed: the scan still skips each link inside the tree.
+//   - A path reached through a link is refused unless follow is set (the
+//     config's follow_root_symlink), and the refusal names the link and the
+//     directory the path resolves to.
+//   - A followed path must resolve to a directory, and to its pinned one once
+//     it has a pin. The first time, it is pinned. Only the path is followed:
+//     the scan still skips each link inside the tree.
 func watchRoot(path string, follow bool, pinned string, hints rootLinkHints) (dir string, pin bool, err error) {
-	info, lerr := os.Lstat(path)
-	if lerr != nil {
+	if _, lerr := os.Lstat(path); lerr != nil {
 		return path, false, nil
 	}
-	if info.Mode()&fs.ModeSymlink == 0 {
+	link := linkInPath(path)
+	if link == "" {
 		if follow && pinned != "" {
-			return "", false, fmt.Errorf("watch path %s is no longer a symbolic link, but this writer pinned it to %s when "+
-				"it first backed it up (#1359), so it refuses to back it up. "+hints.repin, path, pinned, pinned)
+			return "", false, fmt.Errorf("watch path %s is no longer reached through a symbolic link, but this writer "+
+				"pinned it to %s when it first backed it up (#1359), so it refuses to back it up. "+hints.repin,
+				path, pinned, pinned)
 		}
 		return path, false, nil
 	}
 	resolved, rerr := filepath.EvalSymlinks(path)
+	// what says how path reaches the directory it resolves to (to).
+	what := func(to string) string {
+		if link == path || link == absPath(path) {
+			return "is a symbolic link to " + to
+		}
+		return fmt.Sprintf("resolves to %s through the symbolic link %s", to, link)
+	}
 	if !follow {
 		to := resolved
 		if rerr != nil {
 			to = rootLinkTarget(path)
 		}
-		return "", false, fmt.Errorf("watch path %s is a symbolic link to %s, and ghostship follows a symlinked watch path "+
-			"only when its config sets follow_root_symlink: true on it (#1359). "+hints.optIn, path, to, to)
+		return "", false, fmt.Errorf("watch path %s %s, and ghostship follows a symlinked watch path "+
+			"only when its config sets follow_root_symlink: true on it (#1359). "+hints.optIn, path, what(to), to)
 	}
 	if rerr != nil {
-		return "", false, fmt.Errorf("watch path %s is a symbolic link to %s, which doesn't resolve to a directory: %w",
-			path, rootLinkTarget(path), rerr)
+		return "", false, fmt.Errorf("watch path %s %s, which doesn't resolve to a directory: %w",
+			path, what(rootLinkTarget(path)), rerr)
 	}
 	if st, serr := os.Stat(resolved); serr != nil || !st.IsDir() {
-		return "", false, fmt.Errorf("watch path %s is a symbolic link to %s, which is not a directory", path, resolved)
+		return "", false, fmt.Errorf("watch path %s %s, which is not a directory", path, what(resolved))
 	}
 	switch pinned {
 	case "":
@@ -93,8 +108,42 @@ func watchRoot(path string, follow bool, pinned string, hints rootLinkHints) (di
 	case resolved:
 		return resolved, false, nil
 	}
-	return "", false, fmt.Errorf("watch path %s is a symbolic link to %s, but this writer pinned it to %s when it first "+
-		"backed it up (#1359), so it refuses to back up %s. "+hints.repin, path, resolved, pinned, resolved, pinned)
+	return "", false, fmt.Errorf("watch path %s %s, but this writer pinned it to %s when it first "+
+		"backed it up (#1359), so it refuses to back up %s. "+hints.repin, path, what(resolved), pinned, resolved, pinned)
+}
+
+// absPath is path made absolute, or path itself when it can't be.
+func absPath(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		return abs
+	}
+	return path
+}
+
+// linkInPath returns the first component of path, made absolute and clean,
+// that is a symbolic link: path itself, or a directory above it (#1417). It
+// returns "" when no component is one, or when one can't be read (the scan
+// then names the path, #705). Each component is checked with Lstat, rather
+// than comparing the path with filepath.EvalSymlinks', which on Windows also
+// rewrites a short (8.3) name or a component's case without any link.
+func linkInPath(path string) string {
+	abs := absPath(path)
+	vol := filepath.VolumeName(abs)
+	cur := vol + string(filepath.Separator)
+	for _, part := range strings.Split(abs[len(vol):], string(filepath.Separator)) {
+		if part == "" {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if err != nil {
+			return ""
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return cur
+		}
+	}
+	return ""
 }
 
 // rootLinkTarget is where the symbolic link path points, made absolute

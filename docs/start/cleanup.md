@@ -27,8 +27,12 @@ The flag form names the same upload:
 `cargoship delete --bucket my-bucket --prefix archives --upload-id 20260721-a1b2c3d4`.
 
 This removes the chunks (or, for a small upload, the per-file objects) and the
-manifest of that one upload ID, after a confirmation prompt. `delete` is scoped to
-one upload: it won't touch other uploads in the same bucket. It refuses, before and
+manifest of that one upload ID, after a confirmation prompt. It also removes
+everything else under that upload's own `uploads/<id>/` that its manifest doesn't
+name, such as a leftover partial manifest or the chunks of an interrupted run.
+The one exception is an object another upload's manifest names: that object is
+the other upload's data, so `delete` keeps it and lists it as `Kept`. `delete`
+is scoped to one upload: it won't touch other uploads in the same bucket. It refuses, before and
 again after the prompt, when something still needs the upload: a newer version of a
 `sync` dataset that chains through it, another upload that reuses its objects, or a
 manifest under the prefix it can't read (so it can't rule out a dependent). The

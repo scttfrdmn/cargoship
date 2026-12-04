@@ -12,29 +12,32 @@ Query the manifest to calculate real costs based on:
 - Region and storage class
 - Compression savings achieved
 
+Name the upload by the URL upload prints, or with --bucket, --prefix and
+--upload-id.
+
 Examples:
   # Show cost for specific upload
-  cargoship cost upload --bucket my-bucket --upload-id 20261201-a1b2c3d4
+  cargoship cost upload s3://my-bucket/archives/uploads/20261201-a1b2c3d4
 
-  # Show cost with compression ROI details
-  cargoship cost upload --bucket my-bucket --upload-id xxx --show-savings
+  # The same upload, named with flags
+  cargoship cost upload --bucket my-bucket --prefix archives --upload-id 20261201-a1b2c3d4
 
   # JSON output
-  cargoship cost upload --bucket my-bucket --upload-id xxx --json
+  cargoship cost upload s3://my-bucket/archives/uploads/20261201-a1b2c3d4 --json
 
 
 ```
-cargoship cost upload [flags]
+cargoship cost upload [s3://bucket/prefix/uploads/upload-id] [flags]
 ```
 
 ### Options
 
 ```
-      --bucket string      S3 bucket name (required)
+      --bucket string      S3 bucket name (or give the upload's URL)
   -h, --help               help for upload
-      --prefix string      S3 prefix (default "cargoship")
+      --prefix string      S3 prefix of the upload (default: empty, the bucket root)
       --show-savings       Show compression savings (default true)
-      --upload-id string   Upload ID (required)
+      --upload-id string   Upload ID (or give the upload's URL)
 ```
 
 ### Options inherited from parent commands

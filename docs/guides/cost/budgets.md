@@ -84,7 +84,8 @@ cargoship budget set proj --cost 1000 --volume 500  # both enforced
 
 The budget gate prices each upload from the AWS Price List API, live, when the
 credentials allow `pricing:GetProducts`. Otherwise it uses CargoShip's built-in
-price table, and says so on stderr, once per run for each storage class (see
+price table, and says so on stderr, once per run for each storage class and
+component (see
 [How CargoShip prices](/guides/cost/pricing#where-the-prices-come-from)):
 
 ```

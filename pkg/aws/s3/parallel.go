@@ -513,12 +513,17 @@ func (p *ParallelUploader) OptimizePrefixDistribution(archives []Archive) *Prefi
 
 	optimalPrefixes := GetOptimalPrefixCount(totalSize, len(archives))
 
+	// No bytes, no variation: 0/0 was NaN, which JSON can't encode (#1445).
+	var variation float64
+	if totalSize > 0 {
+		variation = float64(maxSize-minSize) / float64(totalSize)
+	}
 	return &PrefixOptimization{
 		RecommendedPrefixes:    optimalPrefixes,
 		RecommendedConcurrency: minIntParallel(optimalPrefixes*3, 16),
 		TotalSize:              totalSize,
 		ArchiveCount:           len(archives),
-		SizeVariation:          float64(maxSize-minSize) / float64(totalSize),
+		SizeVariation:          variation,
 		OptimalPattern:         p.selectOptimalPattern(totalSize, len(archives)),
 	}
 }

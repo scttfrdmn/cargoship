@@ -28,6 +28,8 @@ func TestNewResumePipelineConfig_EnablesResume(t *testing.T) {
 		KMSKeyID:     "kms-1",
 		ShardCount:   6,
 		ChunkSizeMB:  48,
+		// #1492: the run applied it; see TestNewResumePipelineConfig_ChunkSize.
+		ChunkSizeFixed: true,
 	}
 
 	cfg := newResumePipelineConfig(state, client, nil)

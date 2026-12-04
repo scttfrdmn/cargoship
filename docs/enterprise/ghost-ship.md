@@ -70,6 +70,19 @@ A writer id is 1 to 63 characters from `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`, an
 be only dots or contain `..`. It becomes a key segment, an IAM policy resource and an
 IAM user name, so anything else (`*`, `?`, `${…}`, `.`) is refused rather than
 widening the writer's scope. `--writer-id auto` derives a valid one from the host.
+The ids `fleet` and `writers` are reserved: they name the layout's own segments
+([#1424](https://github.com/scttfrdmn/cargoship/issues/1424)). For the same reason
+the fleet base (`s3://BUCKET/BASE` in `init`, `sign-config --config-url`,
+`run --config-url` and `iam-policy`) can't have a `writers` segment: with the base
+`writers`, every writer's control prefix, `writers/fleet/<id>/`, would sit inside the
+data prefix of the writer named `fleet`, which that writer can write.
+
+`fleet status` and `fleet monitor` take a writer's id from its key,
+`writers/<id>/status.json`, not from the heartbeat's `writer_id`
+([#1423](https://github.com/scttfrdmn/cargoship/issues/1423)). A heartbeat whose
+`writer_id` names another writer isn't used: the writer is listed as `HEALTHY NO`
+("unusable heartbeat: it names writer …"), and `fleet monitor` alerts on it as
+stale, as for one that doesn't parse.
 
 Add `tag_chunks: true` at the top level, or pass `ghostship run --tag-chunks`, to
 write every chunk with the `cargoship-object=chunk` tag. That tag is what
@@ -90,7 +103,7 @@ Each entry names one directory to back up. Only `path` is required.
 | `path` | **works** | Absolute path to back up. Mount it into the container read-only at the same path. |
 | `exclude_patterns` | **works** | Patterns to omit (see below). |
 | `storage_class` | **works** | Per-path S3 storage class, e.g. `STANDARD_IA`, `GLACIER_IR`. |
-| `follow_root_symlink` | **works** (since v0.48.0) | `true` lets the agent back up a `path` that is a symbolic link to a directory, pinned to the directory it first resolves to. See [A watch path that is a symbolic link](#a-watch-path-that-is-a-symbolic-link). |
+| `follow_root_symlink` | **works** (since v0.48.0) | `true` lets the agent back up a `path` that is a symbolic link to a directory, or has one in a directory above it, pinned to the directory it first resolves to. See [A watch path that is a symbolic link](#a-watch-path-that-is-a-symbolic-link). |
 | `allow_empty_source` | **works** (since v0.51.0) | `true` lets a cycle go ahead when `path` holds no files. Without it the cycle fails: an unmounted share, or the directory Docker creates for a missing bind-mount source, is empty, and with `--track-deletes` the cycle would record every file deleted. See [An empty or shrinking source is refused](/guides/sync#an-empty-or-shrinking-source-is-refused). |
 | `max_delete_percent` | **works** (since v0.51.0) | The largest share (`1`-`100`) of the previous version's files one cycle may record deleted. Omitted means `50`; `100` turns the cap off. A cycle over the cap fails. |
 | `include_patterns` | **not implemented; refused** | The agent ignores it and backs up every file under `path` ([#710](https://github.com/scttfrdmn/cargoship/issues/710)). |
@@ -121,12 +134,46 @@ Use `exclude_patterns` for every exclusion. Include patterns, `**` and an
 `--exclude` flag are [#1401](https://github.com/scttfrdmn/cargoship/issues/1401).
 :::
 
+### Settings only the legacy daemon reads
+
+The config format is shared with the legacy `ghost-ship` daemon, which reads some
+settings that `ghostship run` never does. They are refused the same way as the three
+fields above: `validate-config` warns about each one (`--strict` fails),
+`sign-config` refuses the config, and `ghostship run` warns, or refuses with
+`--strict` ([#1462](https://github.com/scttfrdmn/cargoship/issues/1462)).
+
+| Key | What `ghostship run` does instead |
+|---|---|
+| `s3_config.concurrency` | Sets its upload parallelism with `--shard-count`. |
+| `s3_config.multipart_threshold`, `s3_config.multipart_chunk_size` | Packs files into chunks and sets its own part size. |
+| `s3_config.use_transfer_acceleration` | Uploads through the bucket's regular endpoint. |
+| `s3_config.http_transport` | Uses its default HTTP transport. |
+| `optimization_config` | Nothing: it has no use for the legacy upload optimizer. |
+| `max_concurrent_jobs`, `worker_pool_size` | Backs up its watch paths one at a time. |
+| `reporting_enabled`, `report_interval` | Writes a heartbeat to `writers/<id>/status.json` every cycle (see [Monitoring](#monitoring)). |
+
+The example configs in the repo no longer set them. A config signed before this
+change that sets one still verifies and runs, with a warning per key. To stop the
+warnings, remove the keys, bump `version` and re-sign.
+
 ### A watch path that is a symbolic link
 
 `sync` and `upload` follow a source that is a symbolic link to a directory (since
 v0.48.0). An agent doesn't, unless its config says so for that path: following a
 link lets the agent read wherever the link points, and anyone who can change the
-link on the box could then point a signed backup at other data. So:
+link on the box could then point a signed backup at other data.
+
+A `path` with a link in **any** directory above it is followed through that link
+just as much (#1417): `/volume1/share/docs`, where `share` is a link, reads wherever
+`share` points. So the rules below apply to a link anywhere in the path, including
+system links such as macOS's `/tmp` → `/private/tmp`. The error then names the link
+and the directory the path resolves to:
+
+```text
+watch path /volume1/share/docs resolves to /volume2/share/docs through the symbolic link /volume1/share, and ghostship follows a symlinked watch path only when its config sets follow_root_symlink: true on it (#1359). ...
+```
+
+So:
 
 - **Without `follow_root_symlink`**, a `path` that is a link fails every cycle with
   exit `1` under `--once`, and the heartbeat reports it (`ok: false`). The error names
@@ -149,8 +196,9 @@ link on the box could then point a signed backup at other data. So:
   watch path /volume1/latest is a symbolic link to /volume1/runs/run-43, but this writer pinned it to /volume1/runs/run-42 when it first backed it up (#1359), so it refuses to back up /volume1/runs/run-43. Point the link back at /volume1/runs/run-42, or publish a config version with allow_scope_expansion: true, which lets this writer pin the link afresh
   ```
 
-  A followed link that was replaced by a directory is refused the same way, as is
-  a link that doesn't resolve or points at a file.
+  A followed link that was replaced by a directory (so the path is no longer
+  reached through any link) is refused the same way, as is a link that doesn't
+  resolve or points at a file.
 
 ```yaml
 watch_paths:
@@ -169,8 +217,8 @@ see a moved link: the pin is the agent's own record, on the agent's disk.
 
 With a config file (`--config`) there is no baseline, so a pin lasts only as long as
 the process: a restart pins the link afresh. `ghostship run SOURCE_DIR S3_URL` can't
-opt in, so it refuses a `SOURCE_DIR` that is a link: pass the directory itself, or
-run from a config.
+opt in, so it refuses a `SOURCE_DIR` that is a link, or has one above it: pass the
+directory the error names, or run from a config.
 
 The backup itself belongs to the directory, as for
 [`sync`](/guides/sync#a-source-that-is-a-symbolic-link): its manifest's
@@ -481,11 +529,22 @@ implement them (see the [`watch_paths` reference](#watch-paths-reference)).
 
 - **`config-keygen` never overwrites** an existing key file, so it can't replace a
   fleet's key by accident.
-- **Rotating the key** means generating a new pair, baking the new public key into
-  every agent's bundle (`config-signing-public.pem` and the `--public-key` mount),
-  redeploying them, and re-signing every config with the new private key. An agent's
-  saved config, signed with the old key, then can't run, but it still guards: re-sign
-  each config at the version the writer runs, or above.
+- **Rotating the key** means generating a new pair (into a new directory),
+  re-signing every config with the new private key, and baking the new public key
+  into every agent's bundle (`config-signing-public.pem` and the `--public-key`
+  mount). Do it in that order:
+  1. Re-sign each config at the version the writer runs, or above, and publish it.
+     An agent still on the old key can't verify it, so it keeps running its
+     last-good config and reports `config_error`.
+  2. Redeploy each agent with the new public key. At startup it verifies the
+     re-signed config and adopts it. Its saved config, signed with the old key, can't
+     run, but it still guards: the re-signed config is refused if it is a rollback or
+     a widening of the saved one. Once adopted, the re-signed config replaces it.
+
+  An agent redeployed before its config is re-signed exits at startup: it can't
+  verify the published config, and its saved one can't run either ("so there is
+  none to fall back to"). Under a restart policy it keeps restarting, backing up
+  nothing, until the re-signed config is published.
 - **Losing the private key** freezes configuration: agents keep running their
   last-good config, but you can't sign a change until you rotate.
 
@@ -512,6 +571,12 @@ s3_config:
   like `cargoship sync --kms-key-id`. Without it, objects get the bucket's default
   encryption. `ghostship run --kms-key-id` sets the same for a flag-mode agent; when both
   are given they must agree.
+- The agent host's CargoShip config file (`~/.cargoship.yaml`) applies too, as for
+  `upload` and `sync` ([#1459](https://github.com/scttfrdmn/cargoship/issues/1459)).
+  Its `storage.kms_key_id` is the key when neither `--kms-key-id` nor `s3_config.kms_key_id`
+  names one. Its `security.require_encryption: true` refuses a run with no key from any of
+  the three, exit `2`, before anything is written. A pulled config that would leave the run
+  without a key is refused, and the agent keeps its last-good config.
 - `encrypt_manifest: true` also envelope-encrypts each manifest (like
   `--encrypt-manifest`) and packs every file into chunks, so no object key or manifest
   readable without the key names a file.

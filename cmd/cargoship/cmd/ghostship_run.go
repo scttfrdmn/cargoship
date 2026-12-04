@@ -19,6 +19,7 @@ import (
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/config"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/launch"
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
@@ -71,10 +72,11 @@ With a config file, each entry in 'watch_paths' is backed up as its own source u
 one writer prefix (writers/<id>/). 'archival_rules' are ignored in sync mode (they
 belong to the legacy per-file model).
 
-A watch path that is a symbolic link is refused unless the config sets
-'follow_root_symlink: true' on it. The agent then backs up the directory the link
-points to, pins it (in the baseline, with --config-url), and refuses the path once
-the link points anywhere else. A SOURCE_DIR that is a link is always refused.
+A watch path that is a symbolic link, or has one in a directory above it, is
+refused unless the config sets 'follow_root_symlink: true' on it. The agent then
+backs up the directory the path resolves to, pins it (in the baseline, with
+--config-url), and refuses the path once it resolves anywhere else. A SOURCE_DIR
+reached through a link is always refused.
 
 With --config-url, the config is PULLED from BASE/fleet/<id>/config.yaml and must
 verify against the ed25519 --public-key (the agent bakes only the public key). An
@@ -85,6 +87,8 @@ A config key that no config field reads (a misspelling, such as exclude_pattern
 for exclude_patterns) is ignored, so each one is a warning naming its path and
 line. So are include_patterns, min_age and recursive on a watch path, which
 aren't implemented: every file under the path is backed up, whatever they say.
+So are the settings only the legacy ghost-ship daemon reads, such as
+s3_config.concurrency, optimization_config and max_concurrent_jobs (#1462).
 With --strict the config is refused instead: a pulled one then falls back to
 the last config this writer adopted, as any refused config does.
 
@@ -109,13 +113,37 @@ Examples:
 			if err := validateShardStrategy(shardStrategy); err != nil { // #1348: exit 2
 				return err
 			}
-			if encryptMan && kmsKeyID == "" && configURL == "" && configPath == "" {
-				return fmt.Errorf("%w: --encrypt-manifest requires --kms-key-id to be set", ErrUsage)
+			// #1459: the config file's storage.kms_key_id and
+			// security.require_encryption, which upload and sync apply (#989), used
+			// to be ignored here, so a run wrote under the bucket's default
+			// encryption whatever they said. The file's key is the weakest
+			// default: --kms-key-id, then a ghostship config's
+			// s3_config.kms_key_id, win over it.
+			settings := userSettings()
+			var fileKMSKeyID string
+			if !cmd.Flags().Changed("kms-key-id") {
+				fileKMSKeyID = strings.TrimSpace(settings.KMSKeyID)
+			}
+			if settings.RequireEncryption && settings.SSEDisabled {
+				return requireEncryption(settings, "", "ghostship run") // the file contradicts itself
+			}
+			singleSource := configURL == "" && configPath == ""
+			if singleSource {
+				if kmsKeyID == "" {
+					kmsKeyID = fileKMSKeyID
+				}
+				if err := requireEncryption(settings, kmsKeyID, "ghostship run"); err != nil {
+					return err
+				}
+			}
+			if encryptMan && kmsKeyID == "" && singleSource {
+				return fmt.Errorf("%w: --encrypt-manifest requires --kms-key-id (or storage.kms_key_id in the config file) to be set", ErrUsage)
 			}
 			d := runDefaults{
 				region: region, storageClass: storageClass, shardCount: shardCount,
 				shardStrategy: shardStrategy, compression: compression, trackDeletes: trackDeletes,
 				tagChunks: tagChunks, kmsKeyID: kmsKeyID, encryptManifest: encryptMan,
+				fileKMSKeyID: fileKMSKeyID, settings: settings,
 			}
 
 			var (
@@ -182,6 +210,9 @@ Examples:
 				bucket, base, perr := parseS3URL(configURL)
 				if perr != nil {
 					return fmt.Errorf("%w: invalid --config-url: %w", ErrUsage, perr) // #1309
+				}
+				if verr := fleet.ValidateBase(base); verr != nil {
+					return fmt.Errorf("%w: --config-url: %w", ErrUsage, verr)
 				}
 				writerID, err = pipeline.ResolveWriterID(flagWriterID)
 				if err != nil {
@@ -265,13 +296,13 @@ Examples:
 				if err := checkUnknownKeys(cmd.ErrOrStderr(), "config "+configPath, unknown, strict); err != nil {
 					return err
 				}
-				// #710: include_patterns, min_age and recursive are read and then
-				// ignored; say so, as for archival_rules, or refuse under --strict.
-				inert, ierr := inertWatchPathKeys(raw, configPath)
+				// #710, #1462: keys that are read and then ignored; say so, as for
+				// archival_rules, or refuse under --strict.
+				inert, ierr := inertKeys(raw, configPath)
 				if ierr != nil {
 					return ierr
 				}
-				if err := checkInertWatchPathKeys(cmd.ErrOrStderr(), "config "+configPath, inert, strict); err != nil {
+				if err := checkInertKeys(cmd.ErrOrStderr(), "config "+configPath, inert, strict); err != nil {
 					return err
 				}
 				issues := launch.ValidateConfig(cfg)
@@ -606,7 +637,7 @@ Examples:
 		"Default S3 storage class (a config's s3_config.storage_class, then per-source storage_class, override)")
 	// #990: a config's s3_config.kms_key_id / encrypt_manifest set the same.
 	cmd.Flags().StringVar(&kmsKeyID, "kms-key-id", "",
-		"AWS KMS key ID or ARN: data and manifests stored with SSE-KMS (a config's s3_config.kms_key_id sets it too; the two must agree)")
+		"AWS KMS key ID or ARN: data and manifests stored with SSE-KMS (a config's s3_config.kms_key_id sets it too; the two must agree); default: the config file's storage.kms_key_id")
 	cmd.Flags().BoolVar(&encryptMan, "encrypt-manifest", false,
 		"Encrypt manifests with KMS envelope encryption (needs a KMS key); a config's encrypt_manifest: true also turns it on")
 	cmd.Flags().BoolVar(&tagChunks, "tag-chunks", false, tagChunksFlagHelp+"; a config's tag_chunks: true also turns it on") // #1077
@@ -623,7 +654,7 @@ Examples:
 	cmd.Flags().StringVar(&baselineDir, "config-baseline-dir", "",
 		"Directory holding the last signed config this writer adopted, which every pulled config is checked against (default ~/.cargoship/fleet-baseline)")
 	cmd.Flags().BoolVar(&strict, "strict", false,
-		"Refuse a config (--config or --config-url) with a key no config field reads, or with include_patterns, min_age or recursive on a watch path, instead of warning about it")
+		"Refuse a config (--config or --config-url) with a key no config field reads, or with a key the agent doesn't implement (include_patterns, min_age or recursive on a watch path, or a legacy-daemon setting), instead of warning about it")
 	return cmd
 }
 
@@ -641,6 +672,12 @@ type runDefaults struct {
 	// sets the key too (the two must agree), and encrypt_manifest turns it on.
 	kmsKeyID        string
 	encryptManifest bool
+	// #1459: the config file's storage.kms_key_id, used when neither
+	// --kms-key-id nor the ghostship config names a key, and the file's
+	// settings, whose security.require_encryption refuses a run with no key
+	// (nil: no file settings, as in tests that build runDefaults directly).
+	fileKMSKeyID string
+	settings     *config.FileSettings
 }
 
 // runEncryption resolves a config run's encryption from the signed config and
@@ -656,9 +693,17 @@ func runEncryption(cfg *launch.GhostShipConfig, d runDefaults) (syncEncryption, 
 		return syncEncryption{}, fmt.Errorf("%w: --kms-key-id %s disagrees with the config's s3_config.kms_key_id %s",
 			ErrUsage, d.kmsKeyID, key)
 	}
+	if key == "" {
+		key = d.fileKMSKeyID // #1459: the config file's storage.kms_key_id
+	}
 	enc := syncEncryption{kmsKeyID: key, encryptManifest: d.encryptManifest || cfg.EncryptManifest}
 	if enc.encryptManifest && key == "" {
 		return syncEncryption{}, fmt.Errorf("%w: encrypt_manifest needs a KMS key (s3_config.kms_key_id or --kms-key-id)", ErrUsage)
+	}
+	if d.settings != nil {
+		if err := requireEncryption(d.settings, key, "ghostship run"); err != nil {
+			return syncEncryption{}, fmt.Errorf("%w, or set s3_config.kms_key_id in the ghostship config", err)
+		}
 	}
 	return enc, nil
 }

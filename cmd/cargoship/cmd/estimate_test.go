@@ -79,9 +79,9 @@ func TestRunEstimate_EmptyDirectory(t *testing.T) {
 	buf.WriteString(<-drained)
 	output := buf.String()
 
-	// For empty directory, it should still show cost estimate with 0 size
-	assert.Contains(t, output, "Cost Estimate")
-	assert.Contains(t, output, "$0.00")
+	// #1445: an empty directory has nothing to archive, so nothing to price.
+	assert.Contains(t, output, "No files found to archive")
+	assert.NotContains(t, output, "Cost Estimate")
 }
 
 func TestRunEstimate_WithFiles(t *testing.T) {
@@ -489,7 +489,7 @@ func TestEstimateCmd_InvalidFormat(t *testing.T) {
 	err = cmd.Execute()
 	// Should return error for unsupported format
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "unsupported format")
+	assert.Contains(t, err.Error(), "unsupported --format")
 }
 
 func TestEstimateCmd_WithSubdirectories(t *testing.T) {
