@@ -273,6 +273,15 @@ A [`ghostship`](/enterprise/ghost-ship) writer whose local manifest cache
 expired (it is trusted for 30 days) uploads a full version the same way, and
 since v0.51.0 that version also stays in the dataset.
 
+Such a writer can't read S3, so its cache entry is its only record of the
+dataset. If a newer CargoShip wrote that entry, so that it has a newer schema
+or needs a manifest format feature this version doesn't know (after a
+downgrade, say), the sync fails and names the feature or schema. Run the
+CargoShip that wrote the entry, or pass `--force` once to start a new dataset
+on purpose. Before v0.51.0 the sync uploaded a full version as a new dataset
+beside the existing one. A corrupt or expired entry still costs one full
+upload.
+
 ::: warning An unreadable previous manifest fails the sync
 Only a prefix that holds no manifest for the source is a first sync. If a
 previous manifest exists but can't be read (access denied, a KMS denial,

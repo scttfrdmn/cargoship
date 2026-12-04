@@ -190,8 +190,8 @@ func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string) error
 // Load returns the cached manifest for k, or an error explaining why no cached
 // manifest can be trusted. maxAge <= 0 uses DefaultMaxAge.
 //
-// Callers must treat ANY error as "no previous manifest" and fall back to a full sync.
-// Load never returns a partially validated manifest: the entry must parse, declare the
+// Callers must treat any error as "no previous manifest" and fall back to a full sync,
+// except ErrWrittenByNewerCargoship (#1582): see there. Load never returns a partially validated manifest: the entry must parse, declare the
 // current schema, carry the requested key, be within maxAge, and have a manifest whose
 // SHA-256 matches the digest recorded when it was written.
 func (s *Store) Load(k Key, maxAge time.Duration) (*manifest.Manifest, error) {
@@ -226,6 +226,9 @@ func (s *Store) load(k Key, maxAge time.Duration, checkAge bool) (*manifest.Mani
 	if err := json.Unmarshal(data, &e); err != nil {
 		return nil, fmt.Errorf("manifestcache: entry is not valid JSON (ignoring): %w", err)
 	}
+	if e.SchemaVersion > SchemaVersion {
+		return nil, newerEntry(e, fmt.Errorf("its schema %d is newer than this cargoship's %d", e.SchemaVersion, SchemaVersion))
+	}
 	if e.SchemaVersion != SchemaVersion {
 		return nil, fmt.Errorf("manifestcache: entry schema %d, want %d (ignoring)", e.SchemaVersion, SchemaVersion)
 	}
@@ -246,11 +249,44 @@ func (s *Store) load(k Key, maxAge time.Duration, checkAge bool) (*manifest.Mani
 	// one requiring a feature this build doesn't know, is refused here as it
 	// is when read from S3.
 	m, err := manifest.FromJSON(e.Manifest)
+	if errors.Is(err, manifest.ErrNeedsNewerCargoship) {
+		return nil, newerEntry(e, err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("manifestcache: cached manifest can't be read (ignoring): %w", err)
 	}
 	return m, nil
 }
+
+// ErrWrittenByNewerCargoship is returned, wrapped, for an entry a newer
+// cargoship wrote (#1582): its schema is newer than SchemaVersion, or its
+// manifest requires a format feature this build doesn't know (#1504). Unlike
+// a corrupt, stale or expired entry, it is no reason for a full sync. The
+// entry names a dataset this build can't read, and LoadIdentity refuses it
+// too, so a full sync would start a new dataset beside that one.
+var ErrWrittenByNewerCargoship = errors.New("manifestcache: the entry was written by a newer cargoship")
+
+// newerEntryError is an ErrWrittenByNewerCargoship for one entry.
+type newerEntryError struct {
+	by    string // who wrote the entry
+	cause error  // what this build can't read in it
+}
+
+// newerEntry returns the ErrWrittenByNewerCargoship for e, which this build
+// can't read because of cause.
+func newerEntry(e Entry, cause error) error {
+	by := "a newer cargoship"
+	if e.CargoshipVersion != "" {
+		by += " (" + e.CargoshipVersion + ")"
+	}
+	return &newerEntryError{by: by, cause: cause}
+}
+
+func (e *newerEntryError) Error() string {
+	return fmt.Sprintf("manifestcache: the entry was written by %s: %v", e.by, e.cause)
+}
+
+func (e *newerEntryError) Unwrap() []error { return []error{ErrWrittenByNewerCargoship, e.cause} }
 
 // Delete removes the entry for k. A missing entry is not an error.
 func (s *Store) Delete(k Key) error {
