@@ -105,6 +105,15 @@ func TestReaders_RefuseAPlaintextManifestOverKMSData(t *testing.T) {
 		assert.FileExists(t, filepath.Join(dest, "a.txt"))
 	})
 
+	t.Run("shell cat", func(t *testing.T) {
+		// cat and head read through the same extractor as get.
+		out, err := runWithStdin(t, "cat a.txt\nexit\n", NewShellCmd(), url, "--region", testRegion)
+		t.Log(out)
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "it is not trusted")
+		assert.NotContains(t, out, "cargoship-test 1581 a", "cat prints nothing read through it")
+	})
+
 	t.Run("verify", func(t *testing.T) {
 		// Plain verify reads no data, so it can't refuse; it says --deep would.
 		out, err := runOut(t, NewVerifyCmd(), url, "--region", testRegion)
