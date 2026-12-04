@@ -566,6 +566,12 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 				mtime = info.ModTime()
 				ctime = time.Time{}
 			}
+			// #1539: a file CargoShip read before the scan reached it (a sample
+			// of the shard estimate) is tiered from its access time before that
+			// read, which the read can have updated.
+			if prior, ok := s.config.TierSelector.PriorAccessTime(path); ok {
+				atime = prior
+			}
 
 			// Initialize metadata map
 			metadata := make(map[string]string)
@@ -576,6 +582,12 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 			}
 			if !ctime.IsZero() {
 				metadata["ctime"] = ctime.Format(time.RFC3339)
+			}
+			// #1516: a file the resumed upload already stored is grouped in the
+			// class it was stored in, not by an access time its read can have
+			// updated.
+			if class, ok := s.storedTier(ctx, filepath.ToSlash(path), info.Size(), mtime); ok {
+				metadata[chunking.StoredTierKey] = string(class)
 			}
 
 			// Stream file to channel (no slice accumulation!)

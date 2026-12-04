@@ -482,6 +482,7 @@ Examples:
 			}
 
 			// Issue #106: Auto-detect optimal shard count if not specified
+			var estimateAtimes pipeline.AccessTimes // #1539: its samples' access times, from before it read them
 			if shardCount == 0 {
 				if !quiet {
 					fmt.Println("🔍 Analyzing workload for optimal shard count...")
@@ -497,6 +498,7 @@ Examples:
 					shardCount = 8
 				} else {
 					shardCount = result.ShardCount
+					estimateAtimes = result.AccessTimes
 
 					if !quiet {
 						fmt.Printf("\n📊 Auto-selected shard count: %d\n\n", shardCount)
@@ -636,6 +638,9 @@ Examples:
 					MaxTier:         tierMax, // Issue #168: Apply tier cap
 					FallbackToMtime: true,
 				}
+				// #1539: the shard estimate read its samples before the scan; the
+				// scan tiers them from their access times before that read.
+				tierSelector.PriorAccessTimes = estimateAtimes
 
 				if !quiet {
 					fmt.Println("📊 Automatic storage tier selection enabled")

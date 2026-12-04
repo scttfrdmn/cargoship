@@ -48,6 +48,33 @@ occasionally, and backup or indexing tools that read files may refresh them. Che
 how your source is mounted before you trust the result: a file that was read
 yesterday can still look a year old and go to DEEP_ARCHIVE.
 
+### CargoShip's own reads
+
+CargoShip tiers a file from its access time as it was before CargoShip read the
+file. The automatic shard count (no `--shard-count`) reads a sample of files
+before the scan, and those files are tiered from the access times taken before
+that read.
+
+On Linux, CargoShip opens source files with `O_NOATIME`, so its reads leave
+their access times alone, and a later upload of the same tree sees the times
+your users left. Linux allows the flag only on a file the process owns, or with
+`CAP_FOWNER` (root has it). For any other file, and on macOS and Windows, which
+have no such flag, reading a file to upload it can update its access time:
+Linux under `relatime` does when the access time is older than the modification
+time or more than a day old, and macOS does when it is older than the
+modification time (and always for a large file CargoShip memory-maps). A later
+`--auto-tier` upload of the same tree then sees the file as just accessed and
+stores it warmer. [Magika](/guides/features/magika)
+runs in its own process and reads files without the flag.
+
+A resumed `tier-aware` upload groups each file the interrupted run stored in the
+class S3 lists it in, so it finds the stored chunks again and skips them. A file
+the interrupted run read but didn't store is tiered from its access time now.
+Before v0.51.0 the shard estimate's samples went to STANDARD whatever their age
+on Linux and macOS ([#1539](https://github.com/scttfrdmn/cargoship/issues/1539)),
+and a resume could upload stored cold chunks again in STANDARD
+([#1516](https://github.com/scttfrdmn/cargoship/issues/1516)).
+
 Use `--tier-max` to cap how cold anything can go regardless of age: `STANDARD`,
 `STANDARD_IA`, `GLACIER`, or `DEEP_ARCHIVE`. Setting `--tier-max STANDARD_IA`, for
 example, prevents any chunk from being written to Glacier or Deep Archive.

@@ -46,6 +46,20 @@ type AdaptiveShardCalculator struct {
 	availableMemory int64
 	workersPerShard int   // Default: 2 workers per shard
 	memoryPerShard  int64 // Estimated memory per shard: ~200MB
+
+	// newEstimator makes the estimator that reads the compression samples; nil
+	// means chunking.NewCompressionEstimator. Tests replace it.
+	newEstimator func() (sampleEstimator, error)
+}
+
+// sampleEstimator estimates a file's compression ratio by reading part of it.
+type sampleEstimator interface {
+	EstimateCompressionRatio(path string) (float64, error)
+}
+
+// newCompressionEstimator is the estimator the shard estimate reads samples with.
+func newCompressionEstimator() (sampleEstimator, error) {
+	return chunking.NewCompressionEstimator()
 }
 
 // CalculationResult contains the calculated shard count and detailed rationale
@@ -58,6 +72,13 @@ type CalculationResult struct {
 	CompressedSize   int64
 	CompressionRatio float64
 	WorkloadClass    string
+
+	// AccessTimes are the access times of the files the compression estimate
+	// sampled, each taken before the estimate read it (#1539). The estimate
+	// runs before the scan, and a read can update a file's access time (Linux
+	// relatime, macOS), which --auto-tier tiers the file from. Set them as the
+	// tier selector's PriorAccessTimes, and the scan uses them instead.
+	AccessTimes AccessTimes
 }
 
 // NewAdaptiveShardCalculator creates a new adaptive shard calculator with system defaults
@@ -86,7 +107,7 @@ func (asc *AdaptiveShardCalculator) CalculateOptimalShardCount(
 	}
 
 	// Step 2: Estimate compression ratio
-	compressionRatio, err := asc.estimateCompression(ctx, sourcePath, fileCount)
+	compressionRatio, atimes, err := asc.estimateCompression(ctx, sourcePath, fileCount)
 	if err != nil {
 		// Non-fatal: fall back to conservative estimate
 		compressionRatio = 0.5 // Assume 50% compression
@@ -106,6 +127,7 @@ func (asc *AdaptiveShardCalculator) CalculateOptimalShardCount(
 		CompressedSize:   compressedSize,
 		CompressionRatio: compressionRatio,
 		WorkloadClass:    asc.classifyWorkload(compressedSize).String(),
+		AccessTimes:      atimes,
 	}, nil
 }
 
@@ -253,15 +275,21 @@ func (asc *AdaptiveShardCalculator) classifyWorkload(compressedSize int64) Workl
 	}
 }
 
-// estimateCompression samples files and estimates compression ratio
+// estimateCompression samples files and estimates compression ratio. It also
+// returns the sampled files' access times, each taken before any sample is
+// read (#1539).
 func (asc *AdaptiveShardCalculator) estimateCompression(
 	ctx context.Context,
 	sourcePath string,
 	fileCount int64,
-) (float64, error) {
-	estimator, err := chunking.NewCompressionEstimator()
+) (float64, AccessTimes, error) {
+	newEstimator := asc.newEstimator
+	if newEstimator == nil {
+		newEstimator = newCompressionEstimator
+	}
+	estimator, err := newEstimator()
 	if err != nil {
-		return 0.5, err // Fall back to 50% compression
+		return 0.5, nil, err // Fall back to 50% compression
 	}
 
 	// Sample up to 20 files for compression estimation
@@ -272,6 +300,10 @@ func (asc *AdaptiveShardCalculator) estimateCompression(
 
 	samples := make([]string, 0, maxSamples)
 	sampled := 0
+	// #1539: each sample's access time, from the walk's stat, so before any
+	// sample is read. The estimator reads with O_NOATIME where Linux grants it;
+	// elsewhere its read can update the time, and the scan would see that.
+	atimes := AccessTimes{}
 
 	// Walk directory and collect sample file paths
 	err = filepath.WalkDir(sourcePath, func(path string, d fs.DirEntry, err error) error {
@@ -291,6 +323,9 @@ func (asc *AdaptiveShardCalculator) estimateCompression(
 
 		samples = append(samples, path)
 		sampled++
+		if info, ierr := d.Info(); ierr == nil {
+			atimes.record(path, info)
+		}
 
 		if sampled >= maxSamples {
 			return filepath.SkipAll
@@ -300,11 +335,11 @@ func (asc *AdaptiveShardCalculator) estimateCompression(
 	})
 
 	if err != nil && err != filepath.SkipAll {
-		return 0.5, err
+		return 0.5, atimes, err
 	}
 
 	if len(samples) == 0 {
-		return 0.5, fmt.Errorf("no files to sample")
+		return 0.5, atimes, fmt.Errorf("no files to sample")
 	}
 
 	// Estimate compression ratio for samples
@@ -320,11 +355,11 @@ func (asc *AdaptiveShardCalculator) estimateCompression(
 	}
 
 	if validSamples == 0 {
-		return 0.5, fmt.Errorf("failed to estimate compression for any samples")
+		return 0.5, atimes, fmt.Errorf("failed to estimate compression for any samples")
 	}
 
 	avgRatio := totalRatio / float64(validSamples)
-	return avgRatio, nil
+	return avgRatio, atimes, nil
 }
 
 // buildRationale creates a detailed explanation of the shard count decision
