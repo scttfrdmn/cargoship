@@ -374,16 +374,40 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 // isAccessDenied reports whether err is S3 refusing the request: what a
 // write-only identity gets for a List or a Get. A KMS denial on an SSE-KMS object
 // also comes back from S3 as AccessDenied.
+//
+// #1455: an error that holds several, as manifest.UnreadableManifestsError does
+// (one per manifest it couldn't read), is a denial only when every one of them
+// is. errors.As found a denial among them even when another manifest was
+// corrupt, so the cache stood in for a dataset S3 holds but can't read.
 func isAccessDenied(err error) bool {
-	var apiErr smithy.APIError
-	if errors.As(err, &apiErr) {
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		if multi, ok := e.(interface{ Unwrap() []error }); ok {
+			errs := multi.Unwrap()
+			for _, inner := range errs {
+				if !isAccessDenied(inner) {
+					return false
+				}
+			}
+			return len(errs) > 0
+		}
+		if isDenial(e) {
+			return true
+		}
+	}
+	return false
+}
+
+// isDenial reports whether e itself, not anything it wraps, is S3's access
+// denial: an API error coded AccessDenied or Forbidden, or an HTTP 403.
+func isDenial(e error) bool {
+	if apiErr, ok := e.(smithy.APIError); ok {
 		switch apiErr.ErrorCode() {
 		case "AccessDenied", "Forbidden":
 			return true
 		}
 	}
-	var respErr *awshttp.ResponseError
-	return errors.As(err, &respErr) && respErr.HTTPStatusCode() == http.StatusForbidden
+	respErr, ok := e.(*awshttp.ResponseError)
+	return ok && respErr.HTTPStatusCode() == http.StatusForbidden
 }
 
 // cacheKeyFor builds the manifest-cache key for a sync. p.prefix is already

@@ -43,8 +43,15 @@ It matches by path, not by machine or dataset name, which has consequences:
   directory) means nothing matches, so the next sync uploads everything as a new
   dataset. Keep the absolute path stable in scheduled runs.
 - **Two machines syncing the same path** (say `/data`) to one prefix build on each
-  other's versions. Give each machine its own prefix, or its own `--writer-id`,
-  which puts its uploads under `writers/<id>/`.
+  other's versions. The machine that wrote a version isn't compared, only the
+  path. A version then holds both machines' files, and a file both machines have
+  is uploaded again each time the two copies differ in size or modification time.
+  With `--track-deletes`, each sync also records as deleted every file that only
+  the other machine has, so the latest version holds one machine's files (a sync
+  that would record more than `--max-delete-percent` of the previous version's
+  files as deleted is refused). Give
+  each machine its own prefix, or its own `--writer-id`, which puts its uploads
+  under `writers/<id>/`.
 - **Two syncs of one source at the same time** both build on the same version, which
   forks the dataset. Each version restores, but neither has the other's changes.
   Both branches then number their versions the same way, so `--version N` can name
