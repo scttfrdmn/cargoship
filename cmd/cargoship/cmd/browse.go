@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -104,11 +105,9 @@ Examples:
 				if perr != nil {
 					return perr
 				}
-				all, lerr := listUploadManifests(ctx, s3Client, kmsClient, bucket, prefix)
-				if lerr != nil {
-					return lerr
-				}
-				sel, serr := selectDatasetVersion(ctx, all, inMemoryFetch(all), datasetID, version, asOf)
+				// #1428: as restore, refused when a manifest here can't be
+				// read, unless --version names one that can.
+				sel, serr := resolveDatasetVersion(ctx, os.Stdout, s3Client, kmsClient, bucket, prefix, datasetID, version, asOf)
 				if serr != nil {
 					return serr
 				}
