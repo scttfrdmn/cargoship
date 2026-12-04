@@ -118,7 +118,9 @@ CargoShip fits your recorded spending history to a model and projects forward at
 The history is indexed by calendar day: every day from your first recorded
 upload through yesterday counts, a day with no upload at $0, and today counts
 once it has an upload. A project that spent $10 on three days a month apart is
-spending about $0.50 a day, not $10.
+spending about $0.50 a day, not $10. The history goes back 90 calendar days from
+now, to the same time of day, so a daylight-saving change doesn't move its start
+by an hour.
 
 The confidence intervals are approximate. The `linear` model's 95% interval is
 the textbook least-squares prediction interval, which widens with the distance
@@ -160,7 +162,8 @@ Burn rate is how fast you're spending. `cost burnrate` reports current daily,
 weekly, and monthly rates alongside historical stats (average, min, max,
 volatility) and a trend direction with predicted future rates. Like the
 forecasts, it counts every calendar day since the first upload in the window,
-so idle days bring the average down.
+so idle days bring the average down. The window is `--days` calendar days back
+from now, to the same time of day, across a daylight-saving change too.
 
 ```bash
 cargoship cost burnrate --days 90

@@ -134,8 +134,9 @@ func (fe *ForecastEngine) AnalyzeBurnRate(projectID string, days int) (*BurnRate
 	fe.reporter.mu.RLock()
 	defer fe.reporter.mu.RUnlock()
 
-	// Filter records for time period and project
-	cutoffDate := fe.now().Add(-time.Duration(days) * 24 * time.Hour)
+	// Filter records for time period and project: days calendar days back,
+	// so a DST change doesn't move the window's start by an hour (#1565).
+	cutoffDate := fe.now().AddDate(0, 0, -days)
 	var records []CostRecord
 	for _, r := range fe.reporter.costs {
 		if r.Timestamp.After(cutoffDate) {
@@ -383,8 +384,7 @@ func (fe *ForecastEngine) GenerateForecast(projectID string, model ForecastModel
 		return nil, err
 	}
 	fe.reporter.mu.RLock()
-	forecast.PartialHistory = fe.reporter.carriedOverlapsLocked(projectID,
-		fe.now().Add(-time.Duration(forecastHistoricalDays)*24*time.Hour), time.Time{})
+	forecast.PartialHistory = fe.reporter.carriedOverlapsLocked(projectID, fe.historyStart(), time.Time{})
 	fe.reporter.mu.RUnlock()
 	forecast.dropNonFinite()
 	return forecast, nil
@@ -401,6 +401,14 @@ type dailyPoint struct {
 // forecastHistoricalDays is the look-back window all forecast models train on.
 const forecastHistoricalDays = 90
 
+// historyStart is where the forecasts' history starts: forecastHistoricalDays
+// calendar days before the engine's now. It was 90×24 hours back, which across
+// a DST change is an hour off the calendar days the series is bucketed by
+// (#1565). The series and its PartialHistory check both start here.
+func (fe *ForecastEngine) historyStart() time.Time {
+	return fe.now().AddDate(0, 0, -forecastHistoricalDays)
+}
+
 // buildDailySeries aggregates the reporter's raw cost records into an ordered,
 // de-duplicated per-day series (oldest first) for the given project over the
 // look-back window. It acquires the reporter read lock itself, so callers must
@@ -409,7 +417,7 @@ func (fe *ForecastEngine) buildDailySeries(projectID string) ([]dailyPoint, erro
 	fe.reporter.mu.RLock()
 	defer fe.reporter.mu.RUnlock()
 
-	cutoffDate := fe.now().Add(-time.Duration(forecastHistoricalDays) * 24 * time.Hour)
+	cutoffDate := fe.historyStart()
 	var records []CostRecord
 	for _, r := range fe.reporter.costs {
 		if r.Timestamp.After(cutoffDate) {
