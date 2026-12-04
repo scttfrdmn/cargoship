@@ -32,6 +32,15 @@ import (
 //     (16). Its upload rate and per-GB retrieval rates are the S3 GLACIER
 //     class's too (the S3 pricing page agrees); its retrieval request tiers
 //     are the vault API's, not the class's RestoreObject.
+//
+// Two more were recorded the same way on 2026-12-04 for #1535, and are read
+// only by TestRecordedIntelligentTiering_NoRetrievalFee: their storage
+// products are already in the 2026-12-03 Storage recording, so recordedFiles
+// leaves them out rather than serve each twice.
+//
+//   - pricelist-s3-intelligent-tiering-us-east-1: AmazonS3, storageClass
+//     Intelligent-Tiering, every family (5, all storage).
+//   - pricelist-s3-fee-us-east-1: AmazonS3, the Fee family (21).
 
 // recordedFiles are every recorded price list.
 var recordedFiles = []string{

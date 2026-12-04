@@ -1,0 +1,249 @@
+[
+  {
+    "product": {
+      "productFamily": "Storage",
+      "attributes": {
+        "volumeType": "IntelligentTieringDeepArchiveAccess",
+        "storageClass": "Intelligent-Tiering",
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "durability": "N/A",
+        "usagetype": "TimedStorage-INT-DAA-ByteHrs",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "availability": "N/A",
+        "operation": ""
+      },
+      "sku": "82TFRVR9729PGTNP"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "82TFRVR9729PGTNP.JRTCKXETXF": {
+          "priceDimensions": {
+            "82TFRVR9729PGTNP.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB-Mo",
+              "endRange": "Inf",
+              "description": "$0.00099 per Gigabyte Month for TimedStorage-INT-DAA-ByteHrs:IntelligentTieringDAAStorage in US East (N. Virginia)",
+              "appliesTo": [],
+              "rateCode": "82TFRVR9729PGTNP.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0009900000"
+              }
+            }
+          },
+          "sku": "82TFRVR9729PGTNP",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "Storage",
+      "attributes": {
+        "volumeType": "Intelligent-Tiering Archive Instant Access",
+        "storageClass": "Intelligent-Tiering",
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "durability": "N/A",
+        "usagetype": "TimedStorage-INT-AIA-ByteHrs",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "availability": "N/A",
+        "operation": ""
+      },
+      "sku": "J5H5J7F2H2NJEZZN"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "J5H5J7F2H2NJEZZN.JRTCKXETXF": {
+          "priceDimensions": {
+            "J5H5J7F2H2NJEZZN.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB-Mo",
+              "endRange": "Inf",
+              "description": "$0.004 per GB-Month of storage used in Intelligent-Tiering, Archive Instant Access tier",
+              "appliesTo": [],
+              "rateCode": "J5H5J7F2H2NJEZZN.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0040000000"
+              }
+            }
+          },
+          "sku": "J5H5J7F2H2NJEZZN",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "Storage",
+      "attributes": {
+        "volumeType": "Intelligent-Tiering Infrequent Access",
+        "storageClass": "Intelligent-Tiering",
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "durability": "N/A",
+        "usagetype": "TimedStorage-INT-IA-ByteHrs",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "availability": "N/A",
+        "operation": ""
+      },
+      "sku": "M7WA952JTYFHTE64"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "M7WA952JTYFHTE64.JRTCKXETXF": {
+          "priceDimensions": {
+            "M7WA952JTYFHTE64.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB-Mo",
+              "endRange": "Inf",
+              "description": "$0.0125 per GB-Month of storage used in Intelligent-Tiering, Infrequent Access Tier",
+              "appliesTo": [],
+              "rateCode": "M7WA952JTYFHTE64.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0125000000"
+              }
+            }
+          },
+          "sku": "M7WA952JTYFHTE64",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "Storage",
+      "attributes": {
+        "volumeType": "Intelligent-Tiering Frequent Access",
+        "storageClass": "Intelligent-Tiering",
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "durability": "N/A",
+        "usagetype": "TimedStorage-INT-FA-ByteHrs",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "availability": "N/A",
+        "operation": ""
+      },
+      "sku": "T5CD4UDRVV44YE2T"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "T5CD4UDRVV44YE2T.JRTCKXETXF": {
+          "priceDimensions": {
+            "T5CD4UDRVV44YE2T.JRTCKXETXF.PGHJ3S3EYE": {
+              "unit": "GB-Mo",
+              "endRange": "51200",
+              "description": "$0.023 per GB - first 50 TB / month of storage used in Intelligent-Tiering, Frequent Access Tier",
+              "appliesTo": [],
+              "rateCode": "T5CD4UDRVV44YE2T.JRTCKXETXF.PGHJ3S3EYE",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0230000000"
+              }
+            },
+            "T5CD4UDRVV44YE2T.JRTCKXETXF.PXJDJ3YRG3": {
+              "unit": "GB-Mo",
+              "endRange": "Inf",
+              "description": "$0.021 per GB - over 500 TB / month of storage used in Intelligent-Tiering, Frequent Access Tier",
+              "appliesTo": [],
+              "rateCode": "T5CD4UDRVV44YE2T.JRTCKXETXF.PXJDJ3YRG3",
+              "beginRange": "512000",
+              "pricePerUnit": {
+                "USD": "0.0210000000"
+              }
+            },
+            "T5CD4UDRVV44YE2T.JRTCKXETXF.D42MF2PVJS": {
+              "unit": "GB-Mo",
+              "endRange": "512000",
+              "description": "$0.022 per GB - next 450 TB / month of storage used in Intelligent-Tiering, Frequent Access Tier",
+              "appliesTo": [],
+              "rateCode": "T5CD4UDRVV44YE2T.JRTCKXETXF.D42MF2PVJS",
+              "beginRange": "51200",
+              "pricePerUnit": {
+                "USD": "0.0220000000"
+              }
+            }
+          },
+          "sku": "T5CD4UDRVV44YE2T",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "Storage",
+      "attributes": {
+        "volumeType": "IntelligentTieringArchiveAccess",
+        "storageClass": "Intelligent-Tiering",
+        "regionCode": "us-east-1",
+        "servicecode": "AmazonS3",
+        "durability": "N/A",
+        "usagetype": "TimedStorage-INT-AA-ByteHrs",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "availability": "N/A",
+        "operation": ""
+      },
+      "sku": "UDS7BPFBC39U3TCH"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "UDS7BPFBC39U3TCH.JRTCKXETXF": {
+          "priceDimensions": {
+            "UDS7BPFBC39U3TCH.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB-Mo",
+              "endRange": "Inf",
+              "description": "$0.0036 per Gigabyte Month for TimedStorage-INT-AA-ByteHrs:IntelligentTieringAAStorage in US East (N. Virginia)",
+              "appliesTo": [],
+              "rateCode": "UDS7BPFBC39U3TCH.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0036000000"
+              }
+            }
+          },
+          "sku": "UDS7BPFBC39U3TCH",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  }
+]

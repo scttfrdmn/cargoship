@@ -206,9 +206,7 @@ Examples:
 				fmt.Printf("   Files failed:      %d\n", stats.Failed)
 			}
 			fmt.Print(downloadedLine(m, stats.ChunksDownloaded)) // #1310
-			if report.EstimatedCostUSD > 0 {
-				fmt.Printf("   Retrieval cost:    $%.4f USD%s\n", report.EstimatedCostUSD, retrievalNote(report))
-			}
+			fmt.Print(retrievalCostLines(report, ""))
 			// #1391: the egress of what was downloaded, if it left AWS.
 			if stats.ChunksDownloaded > 0 {
 				region := cargoconfig.ClientBucketRegion(s3Client, bucket)

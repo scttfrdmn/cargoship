@@ -217,8 +217,21 @@ tiers needs the same retrieval (since v0.51.0; before, restore requested none an
 the download failed). The Archive Access tier is retrieved like GLACIER and the
 Deep Archive Access tier like DEEP_ARCHIVE, so `--tier expedited` is refused for
 the latter. The restored object moves back to the Frequent Access tier instead of
-being a copy that expires, so `--restore-days` doesn't apply to it. The cost
-estimate counts no retrieval fee for these chunks.
+being a copy that expires, so `--restore-days` doesn't apply to it.
+
+S3 bills no retrieval for INTELLIGENT_TIERING, a restore from its archive tiers
+included, at any `--tier`. The AWS Price List lists no Intelligent-Tiering
+retrieval, restore or request fee (checked on 2026-12-04). So the estimate counts
+these chunks at $0 and says why, both in the dry-run summary and on stderr:
+
+```
+   Retrieval cost:    $0.0000 USD (Standard tier)
+                      INTELLIGENT_TIERING retrieval: no fee, verified 2026-12-04
+```
+
+`--json` adds `"retrieval_no_fee": {"INTELLIGENT_TIERING": "2026-12-04"}`. When
+other chunks put the restore over `--max-restore-cost`, the refusal says the
+INTELLIGENT_TIERING ones were counted at $0.
 
 ```bash
 cargoship restore s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./out \
