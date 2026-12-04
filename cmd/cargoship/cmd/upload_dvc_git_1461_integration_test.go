@@ -3,12 +3,33 @@
 package cmd
 
 import (
+	"bytes"
+	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// TestUpload_DVCExtractionWarningIsOnStderr pins #1464 for the warning #1461
+// left: a dvc.yaml that can't be parsed is warned about through
+// cmd.OutOrStderr(), which is stdout once the command has an out writer, as it
+// does under the root. It goes to the error writer.
+func TestUpload_DVCExtractionWarningIsOnStderr(t *testing.T) {
+	e := newUploadEmulator(t)
+	src := smallTree(t)
+	require.NoError(t, os.WriteFile(filepath.Join(src, "dvc.yaml"), []byte("stages: [\n"), 0o600))
+	var stdout, stderr bytes.Buffer
+	c := NewUploadCmd()
+	c.SetArgs([]string{src, "s3://" + e.bucket + "/dvcwarn", "--region", testRegion, "--quiet", "--ignore-budget", "--dvc-stage", "train"})
+	c.SetOut(&stdout)
+	c.SetErr(&stderr)
+	c.SilenceUsage = true
+	require.NoError(t, c.Execute(), stdout.String()+stderr.String())
+	assert.Contains(t, stderr.String(), "DVC pipeline extraction failed")
+	assert.NotContains(t, stdout.String(), "DVC pipeline extraction failed", "the warning went to stdout")
+}
 
 // TestUpload_DVCStageThatDoesNotExistIsRefused pins #1461: `upload
 // --dvc-stage <typo>` uploaded with no word when dvc.yaml was missing or had

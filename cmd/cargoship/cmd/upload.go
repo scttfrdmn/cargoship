@@ -612,7 +612,7 @@ Examples:
 				extracted, pipeErr := manifest.ExtractDVCPipeline(absPath, dvcStage)
 				switch {
 				case pipeErr != nil:
-					_, _ = fmt.Fprintf(cmd.OutOrStderr(),
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 						"⚠️  DVC pipeline extraction failed: %v\n", pipeErr)
 				case extracted.Command == "":
 					// #1461: no dvc.yaml, or no such stage in it, was passed over
@@ -638,7 +638,7 @@ Examples:
 				extracted, gitErr := manifest.ExtractGitMetadata(absPath)
 				switch {
 				case gitErr != nil:
-					_, _ = fmt.Fprintf(cmd.OutOrStderr(),
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 						"⚠️  Git metadata extraction failed: %v\n", gitErr)
 				case extracted.Commit == "":
 					// #1461: this was silent, and an empty record was kept.
