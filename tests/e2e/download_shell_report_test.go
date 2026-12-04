@@ -67,7 +67,10 @@ func TestShell_GetReportsAFailedFile(t *testing.T) {
 	if n := removeObjectsNamed(t, bucket, "shell-gone.txt"); n != 1 {
 		t.Fatalf("deleted %d objects for shell-gone.txt, want 1", n)
 	}
-	got := runShell(t, url, "get shell-gone.txt "+t.TempDir())
+	// The shell splits a line on white space, and a temp directory's path can
+	// hold a space, so get's destination is relative to the shell's directory.
+	t.Chdir(t.TempDir())
+	got := runShell(t, url, "get shell-gone.txt restored")
 	if !strings.Contains(got, "shell-gone.txt: failed to restore") {
 		t.Errorf("get of a file that failed to restore must say so:\n%s", got)
 	}
@@ -85,8 +88,11 @@ func TestShell_BrowsesARealArchive(t *testing.T) {
 		"top.txt":        "cargoship-shell-top\n",
 		"sub/nested.txt": "cargoship-shell-nested\n",
 	})
+	// get's destination is the shell's directory: the shell splits a line on
+	// white space, and a temp directory's path can hold a space.
 	dest := t.TempDir()
-	got := runShell(t, url, "ls", "ls sub", "cat sub/nested.txt", "get top.txt "+dest)
+	t.Chdir(dest)
+	got := runShell(t, url, "ls", "ls sub", "cat sub/nested.txt", "get top.txt .")
 	if strings.Contains(got, "panic:") {
 		t.Fatalf("the shell panicked:\n%s", got)
 	}

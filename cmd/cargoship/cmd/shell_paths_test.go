@@ -60,7 +60,10 @@ func TestShell_LsRootOfAbsoluteManifest(t *testing.T) {
 // TestShell_GetAndCatReportFailures: a file that fails to restore is named,
 // with the reason, by get, cat and head.
 func TestShell_GetAndCatReportFailures(t *testing.T) {
-	for _, line := range []string{"get sub/nested.txt " + t.TempDir(), "cat sub/nested.txt", "head sub/nested.txt"} {
+	// The shell splits a line on white space, so get's destination is
+	// relative: a temp directory's path can hold a space.
+	t.Chdir(t.TempDir())
+	for _, line := range []string{"get sub/nested.txt restored", "cat sub/nested.txt", "head sub/nested.txt"} {
 		sh, out := absoluteShell(t)
 		sh.dispatch(context.Background(), line)
 		assert.Contains(t, out.String(), "sub/nested.txt: failed to restore", "%s", line)
