@@ -15,12 +15,16 @@ have everyone pass it on every upload — that single convention is what makes
 budgets, reports, and forecasts work.
 
 ::: warning What "spend" means here
-CargoShip's cost figures are **estimates at list prices**, recorded by CargoShip
-when an upload, sync or fleet cycle finishes. They are not your AWS bill: they
-don't include retrieval, egress, KMS requests, or anything done outside CargoShip.
-They are also kept per machine, in the local budget store, unless everyone shares
-one with `--store s3://BUCKET/PREFIX` (or `CARGOSHIP_BUDGET_STORE`). Reconcile with
-AWS Cost Explorer for sponsor reporting.
+CargoShip's cost figures are **estimates**, at AWS list prices, or net of your
+[contract pricing](/guides/cost/pricing#contract-pricing) when
+`cost_control.pricing` is set; budgets are enforced on the net figure. CargoShip
+records them when an upload, sync or fleet cycle finishes. They are not your AWS
+bill: they don't include retrieval, egress, KMS requests, or anything done outside
+CargoShip. They are also kept per machine, in the local budget store, unless every
+machine names one shared store (see [below](#one-budget-store-your-prices)).
+Reconcile with AWS Cost Explorer for sponsor reporting;
+[reconciling with your AWS bill](/guides/cost/pricing#reconciling-with-your-aws-bill)
+says what to allow for.
 :::
 
 | Grant | Project ID | Bucket |
@@ -28,6 +32,44 @@ AWS Cost Explorer for sponsor reporting.
 | NIH R01 | `nih-r01` | `chen-lab-nih-r01` |
 | NSF | `nsf-grant` | `chen-lab-nsf` |
 | Industry | `industry` | `chen-lab-industry` |
+
+## One budget store, your prices
+
+Budgets and recorded spend live in a **budget store**, by default a file on each
+machine. For the lab's budgets to count everyone's uploads, every machine that
+uploads, and the one you run `budget` and `cost` on, must use the same store. Set
+it in each machine's `~/.cargoship.yaml`, on a prefix they can all read and write:
+
+```yaml
+cost_control:
+  budget_store_location: s3://chen-lab-admin/budgets
+```
+
+or export `CARGOSHIP_BUDGET_STORE=s3://chen-lab-admin/budgets` in each machine's
+environment. That is the store `upload`, `sync`, `ghostship run` and the other
+budget-checked commands enforce from. `budget --store` names a store for that one
+command only, so it isn't enough on its own: a budget set there is enforced only
+where the config or the environment names the same store. Upgrade the machines
+that share a store together; see
+[where budgets are stored](/guides/cost/budgets#where-budgets-are-stored).
+
+If your institution has an Enterprise Discount Program (EDP), a Private Pricing
+Addendum (PPA) or the Global Data Egress Waiver (GDEW), ask your cloud office for
+the terms and add them under `cost_control.pricing` on every machine, so budgets
+count what the lab actually pays:
+
+```yaml
+cost_control:
+  budget_store_location: s3://chen-lab-admin/budgets
+  pricing:
+    discounts:
+      - name: EDP
+        percent: 8          # your institution's figure
+```
+
+Leave `pricing` out and every figure is the list price, which budgets
+conservatively. See
+[research institutions](/guides/cost/pricing#research-institutions-edp-ppa-gdew).
 
 ## Step 1 — Set a budget per project
 
@@ -149,6 +191,8 @@ experimental projections of the recorded history; use them as a rough guide.
 ## Recap
 
 - One stable **project ID per grant**; everyone passes `--project` and `--tag user=`.
+- One shared budget store (`cost_control.budget_store_location`) on every machine,
+  and your contract pricing under `cost_control.pricing` if you have one.
 - Set `budget set <id> --cost --volume` with alert thresholds.
 - `estimate` big uploads and check `budget status` before running them.
 - `--enable-dedup` plus a single shared-reference prefix kills duplicate-file waste.
@@ -157,7 +201,7 @@ experimental projections of the recorded history; use them as a rough guide.
 
 ## Next steps
 
-- [Budgets & volume quotas](/guides/cost/budgets) · [Cost management](/guides/cost/management) · [Analyzing spend](/guides/cost/analyze).
+- [How CargoShip prices](/guides/cost/pricing) · [Budgets & volume quotas](/guides/cost/budgets) · [Cost management](/guides/cost/management) · [Analyzing spend](/guides/cost/analyze).
 - [Alerts & notifications](/guides/cost/alerts) — email/Slack on threshold breach.
 - Overseeing budgets at the grant-portfolio level? See [Principal investigator](/tutorials/principal-investigator).
 - [`cost` reference](/reference/commands/cost).
