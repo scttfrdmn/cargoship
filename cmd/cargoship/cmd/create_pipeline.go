@@ -478,10 +478,15 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 		// #1249: record what this upload stored, so its project's quota and the
 		// global ceiling fill, under the rule upload and sync follow: with
 		// --project, or into an existing budget store. Best-effort: the bytes
-		// are already in S3.
+		// are already in S3. #1438: a resume records the whole upload, not
+		// only what it sent.
+		uploadedBytes := result.TotalBytes
+		if resumeMode {
+			uploadedBytes = resumedUploadBytes(pipe.GetManifest(), uploadedBytes)
+		}
 		recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 			projectID: projectID, storageClass: storageClass, region: region,
-			uploadID: result.UploadID, bytes: result.TotalBytes, objects: result.StoredObjects(),
+			uploadID: result.UploadID, bytes: uploadedBytes, objects: result.StoredObjects(),
 		})
 
 		// Print newline after progress display (if TUI mode was active)
