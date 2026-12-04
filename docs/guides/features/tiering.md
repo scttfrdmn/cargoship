@@ -84,9 +84,14 @@ Which class each chunk lands in isn't known until it is uploaded, so the
 [budget gate](/guides/cost/budgets) prices an `--auto-tier` upload at the dearest
 class the tiers can reach under `--tier-max`. For large files that is STANDARD's
 storage; for many small files stored directly it can be DEEP_ARCHIVE's, whose
-PUTs cost ten times STANDARD's. The cost recorded after the upload is still
-priced as STANDARD
-([#1443](https://github.com/scttfrdmn/cargoship/issues/1443)).
+PUTs cost ten times STANDARD's.
+
+The cost recorded after the upload is priced in the classes the chunks, or the
+direct files, were stored in: one ledger record for each class, at that class's
+rate. A resumed upload records the objects the interrupted run stored in the
+class S3 lists them in, so a file read since, which the tiers would now place in
+a warmer class, still counts where it is. Before v0.51.0 the whole upload was
+recorded as STANDARD ([#1497](https://github.com/scttfrdmn/cargoship/issues/1497)).
 
 ## See also
 

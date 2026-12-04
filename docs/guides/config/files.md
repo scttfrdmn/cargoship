@@ -19,7 +19,8 @@ wins over the file:
 | `storage.kms_key_id` | The default `--kms-key-id` of `upload` and `sync`. |
 | `security.require_encryption` | When `true`, `upload` and `sync` refuse to run without a KMS key (from `--kms-key-id` or `storage.kms_key_id`). Write `true` or `false` unquoted: any other value stops every command with exit `2`. |
 | `storage.sse_encryption` | Only checked with `require_encryption`: `false` contradicts it, so the command refuses. |
-| `magika.*` | [Magika file-type detection](/guides/features/magika). |
+| `magika.enabled`, `magika.binary_path`, `magika.batch_size`, `magika.timeout`, `magika.enable_cache`, `magika.use_mime_type`, `magika.include_scores` | [Magika file-type detection](/guides/features/magika). Any other key under `magika:` is unread. A value of the wrong type stops every command (exit `2`). |
+| `cost_control.upload_history_location` | Turns on the [per-upload outcome history](/reference/commands/cost) and says where it's kept, when `CARGOSHIP_UPLOAD_HISTORY` is unset: `true` for the default file, or an absolute or `~/` path. Before v0.51.0 it was documented but not read. |
 | `cost_control.budget_store_location` | The budget store the budget-checked commands enforce from, when `CARGOSHIP_BUDGET_STORE` is unset. See [where budgets are stored](/guides/cost/budgets#where-budgets-are-stored). |
 | `cost_control.pricing.discounts`, `cost_control.pricing.price_overrides`, `cost_control.pricing.egress_waiver` | Your contract pricing (an EDP, a PPA, negotiated rates, a GDEW egress waiver). Every estimate, cost record and budget check is net of it, with the list and savings beside. See [contract pricing](/guides/cost/pricing#contract-pricing). |
 | `cost_control.require_live_pricing` | When `true`, the budget gate refuses an upload it would price from CargoShip's built-in table rather than the AWS Price List. See [where the cost estimate's prices come from](/guides/cost/budgets#where-the-cost-estimate-s-prices-come-from). |
@@ -120,10 +121,13 @@ cargoship config --validate-detailed
 ```
 
 `--validate` checks the file parses and its values are valid, and lists which of
-its keys CargoShip reads and which have no effect. `--validate-detailed` also
-tests your AWS credentials. It tests bucket access only for a
-`storage.default_bucket` in the file, a key nothing else reads; use
+its keys CargoShip reads and which have no effect. `--validate-detailed` does the
+same and also tests your AWS credentials (before v0.51.0 it didn't read the
+file on its own, so it reported a region the file sets as not set). It tests
+bucket access only for a `storage.default_bucket` in the file, a key nothing
+else reads, which is why it's shown with ℹ️ rather than ✅; use
 `cargoship access-check s3://BUCKET/PREFIX` to check a bucket you actually use.
+The summary's warning count is the number of ⚠️ lines above it.
 
 ## Editing
 
@@ -133,7 +137,8 @@ cargoship config --edit
 
 Opens the config file in use in your default editor (`$EDITOR`): the one the
 search above finds, or `--file`. With no config anywhere it creates
-`~/.cargoship.yaml` from the example first.
+`~/.cargoship.yaml` from the example first. Without `$EDITOR` or `$VISUAL` it
+tries `nano`, `vim`, `vi` and `emacs`, and on Windows `notepad` first.
 
 ## Best practices
 

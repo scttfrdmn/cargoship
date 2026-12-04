@@ -56,11 +56,12 @@ Examples:
 
   # Output as JSON
   cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4 --format json`,
-		Args: cobra.ExactArgs(1),
-		RunE: runBalance,
+		Args:    cobra.ExactArgs(1),
+		PreRunE: refuseBalanceJSONRebalance,
+		RunE:    runBalance,
 	}
 
-	cmd.Flags().StringVarP(&balanceFormat, "format", "f", "table", "Output format (table, json)")
+	cmd.Flags().StringVarP(&balanceFormat, "format", "f", "table", "Output format (table, json); json reports the analysis, not --dry-run or --execute")
 	cmd.Flags().Float64Var(&balanceThreshold, "threshold", 2.0, "Imbalance threshold (max/avg ratio)")
 	cmd.Flags().StringVar(&balanceProfile, "profile", "", "AWS profile to use")
 	cmd.Flags().StringVar(&balanceRegion, "region", "", regionFlagUsage)
@@ -72,6 +73,24 @@ Examples:
 	cmd.MarkFlagsMutuallyExclusive("execute", "dry-run")
 
 	return cmd
+}
+
+// refuseBalanceJSONRebalance refuses --format json with --dry-run or
+// --execute (#1461). The rebalance report is text only, so --format json
+// printed text tables on stdout where a script expected JSON. --format json
+// reports the read-only analysis.
+func refuseBalanceJSONRebalance(cmd *cobra.Command, _ []string) error {
+	f, _ := cmd.Flags().GetString("format")
+	if f != "json" {
+		return nil
+	}
+	for _, mode := range []string{"dry-run", "execute"} {
+		if on, _ := cmd.Flags().GetBool(mode); on {
+			return fmt.Errorf("%w: --format json reports the balance analysis only, and --%s prints a text report; "+
+				"drop --format json, or drop --%s for the JSON analysis", ErrUsage, mode, mode)
+		}
+	}
+	return nil
 }
 
 func runBalance(cmd *cobra.Command, args []string) error {

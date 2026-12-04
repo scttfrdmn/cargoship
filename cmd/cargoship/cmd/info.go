@@ -253,7 +253,7 @@ Examples:
 	cmd.Flags().StringVarP(&prefix, "prefix", "p", "", "S3 prefix for upload (default: empty)")
 	cmd.Flags().StringVarP(&uploadID, "upload-id", "u", "", "Upload ID to inspect (or provide S3 URL as argument)")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
-	cmd.Flags().BoolVar(&verbose, "verbose", false, "Show detailed per-shard statistics")
+	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Show detailed per-shard statistics")
 	cmd.Flags().BoolVar(&json, "json", false, "Output manifest as JSON for scripting")
 	addAllowRelocatedFlag(cmd, &allowRelocated)
 

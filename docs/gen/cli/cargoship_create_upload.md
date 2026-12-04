@@ -57,7 +57,7 @@ cargoship create upload SOURCE_DIR... [flags]
       --network-profile string       Network tuning profile: default, aggressive, conservative (default "default")
       --no-cleanup                   Disable automatic cleanup on failure (for debugging)
       --prefix string                S3 key prefix (optional)
-      --progress-format string       Progress output format: tui, json, text (default "tui")
+      --progress-format string       Progress output: tui (a live line, on a terminal), text (a plain line every 5s), json (stdout is one JSON result line per directory; everything else goes to stderr) (default "tui")
       --project string               Project ID the upload's volume and cost count against ('cargoship budget set <project>'); empty = the global ceiling only
       --quiet                        Disable progress display
       --region string                AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)

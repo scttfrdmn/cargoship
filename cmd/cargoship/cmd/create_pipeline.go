@@ -72,7 +72,9 @@ is set, worker counts are sized from the first directory. --resume and
 
 	// Progress and output flags
 	cmd.Flags().Bool("quiet", false, "Disable progress display")
-	cmd.Flags().String("progress-format", "tui", "Progress output format: tui, json, text")
+	cmd.Flags().String("progress-format", "tui",
+		"Progress output: tui (a live line, on a terminal), text (a plain line every 5s), "+
+			"json (stdout is one JSON result line per directory; everything else goes to stderr)")
 
 	// Performance tuning flags
 	cmd.Flags().Int("shards", 8, "Number of S3 prefix shards for parallel uploads")
@@ -123,6 +125,10 @@ func createPipelinePreRunE(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("%w: --resume and --upload-id resume one upload, so they take exactly one SOURCE_DIR (got %d)",
 			ErrUsage, len(args))
 	}
+	// #1461: a negative count panicked in make(chan) once the upload began.
+	if w, _ := cmd.Flags().GetInt("workers"); cmd.Flags().Changed("workers") && w < 1 {
+		return fmt.Errorf("%w: --workers must be at least 1 (got %d)", ErrUsage, w)
+	}
 
 	// Validate source directories exist
 	for _, dir := range args {
@@ -168,7 +174,28 @@ func createPipelinePreRunE(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// createPipelineRunE runs create upload. #1461: with --progress-format json,
+// stdout carries the result lines only. The run's own output, the pipeline's
+// included, goes to stderr, as upload --json sends it (#1279); it used to
+// print its emoji lines ahead of the JSON.
 func createPipelineRunE(cmd *cobra.Command, args []string) error {
+	results := cmd.OutOrStdout()
+	if f, _ := cmd.Flags().GetString("progress-format"); f != "json" {
+		return runCreateUpload(cmd, args, results)
+	}
+	realStdout := os.Stdout
+	os.Stdout = os.Stderr
+	cmd.SetOut(cmd.ErrOrStderr())
+	defer func() { // restored by defer, so a panic can't leave stdout on stderr
+		cmd.SetOut(results)
+		os.Stdout = realStdout
+	}()
+	return runCreateUpload(cmd, args, results)
+}
+
+// runCreateUpload is create upload, writing each directory's JSON result
+// line, under --progress-format json, to results.
+func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error {
 	ctx := context.Background()
 
 	// Get flags
@@ -204,6 +231,12 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 		cleanupOnFailure = false
 	}
 
+	// #1464: a negative count panicked (makeslice) once the upload began, and
+	// 0 ran with 8.
+	if shardCount < 1 {
+		return fmt.Errorf("%w: --shards must be at least 1 (got %d)", ErrUsage, shardCount)
+	}
+
 	// Build HTTP transport configuration based on network profile and flags
 	var httpConfig *cargoconfig.HTTPTransportConfig
 	switch networkProfile {
@@ -211,8 +244,11 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 		httpConfig = cargoconfig.AggressiveHTTPTransportConfig()
 	case "conservative":
 		httpConfig = cargoconfig.ConservativeHTTPTransportConfig()
-	default:
+	case "default":
 		httpConfig = cargoconfig.DefaultHTTPTransportConfig()
+	default:
+		// #1464: any other name ran with the default profile, unannounced.
+		return fmt.Errorf("%w: --network-profile %q: must be default, aggressive or conservative", ErrUsage, networkProfile)
 	}
 
 	// Apply CLI flag overrides
@@ -286,16 +322,17 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 	uploaderWorkers := workers
 
 	// #1254: --quiet silences these too; the warning still prints.
+	out := cmd.OutOrStdout() // stderr under --progress-format json (#1461)
 	if !cmd.Flags().Changed("workers") {
 		// --workers flag NOT provided, use adaptive scaling
 		if !quiet {
-			fmt.Println("🔍 Analyzing workload for optimal worker configuration...")
+			_, _ = fmt.Fprintln(out, "🔍 Analyzing workload for optimal worker configuration...")
 		}
 
 		fileCount, totalSize, err := pipeline.EstimateWorkload(cmd.Context(), sourceDirs[0])
 		if err != nil {
 			// Non-fatal: fall back to defaults if estimation fails
-			fmt.Printf("Warning: Workload estimation failed, using default workers: %v\n", err)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: Workload estimation failed, using default workers: %v\n", err)
 		} else {
 			optimal := pipeline.CalculateOptimalWorkers(fileCount, totalSize)
 			scannerWorkers = optimal.Scanner
@@ -303,16 +340,16 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 			uploaderWorkers = optimal.Uploader
 
 			if !quiet {
-				fmt.Printf("📊 Workload: %s files, %s total\n",
+				_, _ = fmt.Fprintf(out, "📊 Workload: %s files, %s total\n",
 					humanize.Comma(fileCount),
 					humanize.Bytes(uint64(totalSize)))
-				fmt.Printf("⚙️  Optimal workers: Scanner=%d, Archiver=%d, Uploader=%d\n",
+				_, _ = fmt.Fprintf(out, "⚙️  Optimal workers: Scanner=%d, Archiver=%d, Uploader=%d\n",
 					scannerWorkers, archiverWorkers, uploaderWorkers)
 			}
 		}
 	} else if !quiet {
 		// --workers flag WAS provided, respect user's choice
-		fmt.Printf("⚙️  Using explicit worker configuration: %d\n", workers)
+		_, _ = fmt.Fprintf(out, "⚙️  Using explicit worker configuration: %d\n", workers)
 	}
 
 	// Create pipeline config. #1038: from the archive defaults every upload
@@ -334,9 +371,11 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 	pipelineConfig.ShardCount = shardCount
 
 	// Progress tracking
-	pipelineConfig.EnableProgress = !quiet && progressFormat == "tui"
-	pipelineConfig.Quiet = quiet                    // #1254
-	pipelineConfig.ProgressInterval = 100 * 1000000 // 100ms in nanoseconds
+	progressInterval, progressCallback := createUploadProgressFor(cmd, out, progressFormat, quiet,
+		term.IsTerminal(int(os.Stdout.Fd())))
+	pipelineConfig.EnableProgress = progressCallback != nil
+	pipelineConfig.Quiet = quiet // #1254
+	pipelineConfig.ProgressInterval = progressInterval
 
 	// Chunking
 	pipelineConfig.ChunkBufferSize = 100
@@ -366,7 +405,7 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 	// Handle resume mode with auto-detect upload ID
 	if resumeMode && uploadID == "" {
 		// Auto-detect the most recent incomplete upload of this source (#1435)
-		fmt.Println("🔍 Auto-detecting most recent incomplete upload...")
+		_, _ = fmt.Fprintln(out, "🔍 Auto-detecting most recent incomplete upload...")
 		readPartial := func(ctx context.Context, id string) (*manifest.Manifest, error) {
 			return manifest.DownloadPartialManifestFromS3(ctx, s3Client, bucket, prefix, id)
 		}
@@ -375,7 +414,7 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("failed to auto-detect upload ID: %w", err)
 		}
 		pipelineConfig.ResumeUploadID = detectedID
-		fmt.Printf("✅ Detected upload ID: %s\n", detectedID)
+		_, _ = fmt.Fprintf(out, "✅ Detected upload ID: %s\n", detectedID)
 	}
 
 	// #1249: the caps, for every directory's upload together. #1294: each is
@@ -415,9 +454,8 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return fmt.Errorf("failed to create pipeline for %s: %w", sourceDir, err)
 		}
-		// Progress only on a TTY; otherwise the display is off (graceful fallback).
-		if !quiet && progressFormat == "tui" && term.IsTerminal(int(os.Stdout.Fd())) {
-			pipe.SetProgressCallback(createUploadProgress(cmd))
+		if progressCallback != nil {
+			pipe.SetProgressCallback(progressCallback)
 		}
 
 		result, err := pipe.Run(ctx, sourceDir)
@@ -427,7 +465,7 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 
 		if !result.Success {
 			// Issue #103 Phase 2: Display detailed per-shard error breakdown with classification
-			_, _ = fmt.Fprintf(cmd.OutOrStderr(), "\n❌ Upload failed for %s\n\n", sourceDir)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "\n❌ Upload failed for %s\n\n", sourceDir)
 
 			// Create error classifier
 			classifier := pipeline.NewErrorClassifier()
@@ -436,9 +474,13 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 			shardErrors := make(map[int][]*pipeline.Job)
 			errorTypeCount := make(map[pipeline.ErrorType]int)
 			var firstClassifiedError *pipeline.ClassifiedError
+			// #1464: the upload's own shards; this listed 0-7 whatever it had.
+			// NewPipeline filled in the default when --shards was 0.
+			shards := dirConfig.ShardCount
 
 			for _, job := range result.FailedJobs {
 				shardErrors[job.ShardID] = append(shardErrors[job.ShardID], job)
+				shards = max(shards, job.ShardID+1)
 
 				// Classify the first error we encounter for summary
 				if firstClassifiedError == nil && job.Error != nil {
@@ -453,47 +495,47 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 			}
 
 			// Display per-shard status
-			_, _ = fmt.Fprintf(cmd.OutOrStderr(), "Shard Status:\n")
-			for shardID := 0; shardID < 8; shardID++ { // Default 8 shards
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Shard Status:\n")
+			for shardID := 0; shardID < shards; shardID++ {
 				jobs := shardErrors[shardID]
 				if len(jobs) == 0 {
-					_, _ = fmt.Fprintf(cmd.OutOrStderr(), "  Shard %d (shard-%d): ✅ Success\n", shardID, shardID)
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "  Shard %d (shard-%d): ✅ Success\n", shardID, shardID)
 				} else {
-					_, _ = fmt.Fprintf(cmd.OutOrStderr(), "  Shard %d (shard-%d): ❌ Failed (%d jobs)\n", shardID, shardID, len(jobs))
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "  Shard %d (shard-%d): ❌ Failed (%d jobs)\n", shardID, shardID, len(jobs))
 					for _, job := range jobs {
 						if job.AttemptNumber > 1 {
-							_, _ = fmt.Fprintf(cmd.OutOrStderr(), "    • Job %d: Failed after %d attempts\n", job.ID, job.AttemptNumber)
+							_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "    • Job %d: Failed after %d attempts\n", job.ID, job.AttemptNumber)
 						} else {
-							_, _ = fmt.Fprintf(cmd.OutOrStderr(), "    • Job %d: Failed on first attempt\n", job.ID)
+							_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "    • Job %d: Failed on first attempt\n", job.ID)
 						}
 
 						// Classify and display error with type
 						if job.Error != nil {
 							classified := classifier.Classify(job.Error)
-							_, _ = fmt.Fprintf(cmd.OutOrStderr(), "      Type: %s\n", classified.Type)
-							_, _ = fmt.Fprintf(cmd.OutOrStderr(), "      %s\n", classified.UserMessage)
+							_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "      Type: %s\n", classified.Type)
+							_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "      %s\n", classified.UserMessage)
 						}
 					}
 				}
 			}
 
 			// Display error summary with most common error type
-			_, _ = fmt.Fprintf(cmd.OutOrStderr(), "\n📊 Error Summary:\n")
-			_, _ = fmt.Fprintf(cmd.OutOrStderr(), "   Total errors: %d\n", len(result.Errors))
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "\n📊 Error Summary:\n")
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "   Total errors: %d\n", len(result.Errors))
 
 			// Show error type breakdown
 			if len(errorTypeCount) > 0 {
-				_, _ = fmt.Fprintf(cmd.OutOrStderr(), "   Error types:\n")
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "   Error types:\n")
 				for errType, count := range errorTypeCount {
-					_, _ = fmt.Fprintf(cmd.OutOrStderr(), "     • %s: %d\n", errType, count)
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "     • %s: %d\n", errType, count)
 				}
 			}
 
 			// Display troubleshooting tips for the most common error type
 			if firstClassifiedError != nil && len(firstClassifiedError.TroubleshootingTips) > 0 {
-				_, _ = fmt.Fprintf(cmd.OutOrStderr(), "\n💡 Troubleshooting Tips:\n")
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "\n💡 Troubleshooting Tips:\n")
 				for _, tip := range firstClassifiedError.TroubleshootingTips {
-					_, _ = fmt.Fprintf(cmd.OutOrStderr(), "   • %s\n", tip)
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "   • %s\n", tip)
 				}
 			}
 
@@ -544,7 +586,7 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 			if err != nil {
 				return fmt.Errorf("encode the result for %s: %w", sourceDir, err)
 			}
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), string(line))
+			_, _ = fmt.Fprintln(results, string(line))
 		}
 	}
 
@@ -580,6 +622,39 @@ func createUploadProgress(cmd *cobra.Command) func(pipeline.Progress) {
 			p.ChunksCompleted,
 			mbps,
 			p.ElapsedTime.Round(1000000000), // Round to 1s
+		)
+	}
+}
+
+// textProgressInterval is how often --progress-format text prints a line.
+const textProgressInterval = 5 * time.Second
+
+// createUploadProgressFor returns how often create upload reports progress
+// under --progress-format format, and the callback it reports to, nil for
+// none. tui redraws one line, on a terminal only. #1461: text was accepted and
+// did nothing; it prints a plain line to out every textProgressInterval, for
+// logs and terminals that can't redraw. json reports the result lines only.
+func createUploadProgressFor(cmd *cobra.Command, out io.Writer, format string, quiet, tty bool) (time.Duration, func(pipeline.Progress)) {
+	switch {
+	case quiet:
+	case format == "tui" && tty:
+		return 100 * time.Millisecond, createUploadProgress(cmd)
+	case format == "text":
+		return textProgressInterval, createUploadTextProgress(out)
+	}
+	return 100 * time.Millisecond, nil
+}
+
+// createUploadTextProgress returns the --progress-format text callback: one
+// plain line, with no cursor control, per report.
+func createUploadTextProgress(w io.Writer) func(pipeline.Progress) {
+	return func(p pipeline.Progress) {
+		_, _ = fmt.Fprintf(w, "Uploading: %d files, %.2f GB, %d chunks, %.1f MB/s, %s elapsed\n",
+			p.FilesProcessed,
+			float64(p.BytesProcessed)/(1024*1024*1024),
+			p.ChunksCompleted,
+			p.BytesPerSecond/(1024*1024),
+			p.ElapsedTime.Round(time.Second),
 		)
 	}
 }
