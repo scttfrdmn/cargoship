@@ -52,14 +52,6 @@ aws s3 cp s3://BUCKET/PREFIX/uploads/ID/ s3://BUCKET/PREFIX/uploads/ID/ --recurs
   --storage-class DEEP_ARCHIVE --metadata-directive COPY
 ```
 
-## Next release (unreleased)
-
-| Change | What to do |
-|--------|------------|
-| **A failed Price List lookup is retried after 15 minutes** (#1443). When a live price lookup failed (a network blip, a throttle), the price from the built-in table was cached for the whole pricing cache duration, 24 hours by default. A long-running `ghostship run` priced every cycle from the table for a day, and with `cost_control.require_live_pricing` refused every cycle for that day. Now the table price stands for 15 minutes, as a failed lookup does elsewhere, then the live price is tried again. | Nothing. |
-| **Forecasts and the burn rate count idle days** (#1443). `cost forecast`, `cost burnrate` and `cost exhaustion` indexed only the days with recorded spend, as if they were consecutive: $10 on three days 30 days apart forecast $330 for the next 30 days, and the burn rate read $10 a day. Now every calendar day from the first record through yesterday counts, a day with no upload at $0, and today counts once it has an upload. That example now forecasts $31 (linear) and burns $0.49 a day. `historical_days` is the number of calendar days. | Forecasts for projects that upload in bursts drop. Re-check any budget decision made from one. |
-| **A cost that can't be saved to the budget store is reported** (#1443). When writing the budget store failed after an upload (S3 AccessDenied, or a store that kept changing across every retry), the spend was lost behind one log line. `upload` and `sync` now print `⚠️  cost tracking failed: the upload's cost was not saved to the budget store …`, and `ghostship run` logs `cost tracking failed` for the cycle. The upload itself still succeeds. | Fix the store's permissions if you see it: that spend isn't counted against your budgets. |
-
 ## v0.50.0
 
 | Change | What to do |
