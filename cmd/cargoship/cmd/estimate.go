@@ -62,8 +62,8 @@ the budget gate's do. --offline-pricing uses the built-in price table instead,
 for a run without AWS credentials or network. A price the API doesn't give
 (GLACIER's and DEEP_ARCHIVE's GETs, restores, the INTELLIGENT_TIERING
 monitoring fee) is priced from the table either way. Each price from the table
-is named on stderr, once per storage class, with the reason and the date the
-table was last checked; --format json gives each price's source in
+is named on stderr, once per storage class and component (storage, requests,
+...), with the reason and the date the table was last checked; --format json gives each price's source in
 price_sources. --real-time-pricing is deprecated: it is the default.
 
 Costs are net of the config file's contract pricing (cost_control.pricing:
@@ -130,7 +130,10 @@ func runEstimate(cmd *cobra.Command, args []string) error {
 		archives[i].StorageClass = storageClass
 	}
 
-	if len(archives) == 0 {
+	// #1445: createMockArchives always makes one archive, so this checked
+	// len(archives) and never fired: an empty tree was estimated at 0 GB, and
+	// its 0/0 averages made --format json fail on NaN.
+	if fileCount == 0 {
 		// #894: a notice, not a result, so it never lands in --format json's stdout.
 		w := io.Writer(os.Stdout)
 		if estimateFormat == "json" {
@@ -156,7 +159,8 @@ func runEstimate(cmd *cobra.Command, args []string) error {
 		calculator = createCalculatorWithRealTimePricing(context.Background(), "", region)
 	}
 	// #1391: each price taken from the built-in table says so on stderr, with
-	// the class, the reason and the table's age, once per class and reason.
+	// the class, the reason and the table's age, once per class, component
+	// and reason.
 	calculator.WarnFallbacks(pricingfallback.NewNotifier(cmd.ErrOrStderr(), time.Now).Warn)
 	// #1391: net of the config file's contract pricing, as the budget gate
 	// prices, with each total's list price beside it.

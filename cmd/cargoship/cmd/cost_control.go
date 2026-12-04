@@ -67,7 +67,7 @@ func tierStrategyHelp() string {
 // isn't one of the estimate stack's (#1443): `cost upload`, `lifecycle
 // --estimate-size`, `migrate --dry-run`. As estimate's, each price is live from
 // the AWS Price List where the credentials allow, else the built-in table's,
-// said once per class and reason on stderr, and net of the config file's
+// said once per class, component and reason on stderr, and net of the config file's
 // contract pricing. Each of those commands had a price table of its own.
 func commandCalculator(ctx context.Context, stderr io.Writer, region string) *costs.Calculator {
 	return createCalculatorWithRealTimePricing(ctx, "", region).

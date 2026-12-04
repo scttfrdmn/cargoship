@@ -153,9 +153,12 @@ func TestAnalyzeStats_OverridesAndClassDiscounts(t *testing.T) {
 	if src := got.PriceSources[pricingfallback.ComponentRequests]["STANDARD_IA GET"]; src != pricingfallback.SourceCustom {
 		t.Errorf("STANDARD_IA GET source %q, want %q", src, pricingfallback.SourceCustom)
 	}
+	// The DEEP_ARCHIVE discount halves the class's price. S3 bills 8 KB of
+	// each object's overhead at STANDARD's, which it doesn't reach (#1445).
 	da := got.CurrentCosts.ByStorageClassListNet[string(types.ObjectStorageClassDeepArchive)]
-	if !closeTo(da.NetCost, 0.5*da.ListCost) {
-		t.Errorf("DEEP_ARCHIVE storage %+v, want half off", da)
+	overhead := 10_000 * 8.0 / (1024 * 1024) * pricingfallback.StoragePrice(config.StorageClassStandard)
+	if !closeTo(da.NetCost, 0.5*(da.ListCost-overhead)+overhead) {
+		t.Errorf("DEEP_ARCHIVE storage %+v, want half off all but the STANDARD-priced overhead ($%v)", da, overhead)
 	}
 	if sia := got.CurrentCosts.ByStorageClassListNet[string(types.ObjectStorageClassStandardIa)]; sia.Savings != 0 {
 		t.Errorf("STANDARD_IA storage %+v: no discount applies to it", sia)

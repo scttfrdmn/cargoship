@@ -1073,16 +1073,16 @@ func (s storedClasses) gbByClass() map[string]float64 {
 }
 
 // monthlyCost is a month of s's storage priced by calc, at list and net, each
-// class's objects billed at least the class's minimum size, and the GB
-// stored.
+// class's objects billed as S3 bills them (at least the class's minimum size;
+// GLACIER's and DEEP_ARCHIVE's 40 KB overhead on every object, #1445), and the
+// GB stored.
 func (s storedClasses) monthlyCost(ctx context.Context, calc *costs.Calculator) (pricingpkg.Amount, float64) {
 	var total pricingpkg.Amount
 	var storedGB float64
 	for _, class := range s.classes() {
 		c := s.byClass[class]
 		sizeGB := float64(c.bytes) / (1024 * 1024 * 1024)
-		charged := pricingfallback.ChargedSizeGB(class, c.objects, sizeGB, float64(c.bytes)/1024/float64(c.objects))
-		total = total.Plus(calc.StorageRate(ctx, class).Cost(charged))
+		total = total.Plus(calc.BilledStorage(ctx, class, c.objects, sizeGB, float64(c.bytes)/1024/float64(c.objects)))
 		storedGB += sizeGB
 	}
 	return total, storedGB
