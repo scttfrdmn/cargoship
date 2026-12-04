@@ -274,6 +274,21 @@ func (p *configPuller) save(a, prev *adoptedConfig) error {
 	return p.savePins(a)
 }
 
+// unsavedRefusal is why a writer doesn't adopt config version, whose baseline
+// it couldn't save (err, #1419). Every later start checks the pulled config
+// against the saved baseline, so a config adopted without one would leave a
+// restart checking against ref, the last one saved, or, with none, nothing.
+func (p *configPuller) unsavedRefusal(version int, ref *configReference, err error) error {
+	instead := "with none saved, every start is a first start, which adopts whatever the control prefix holds"
+	if ref != nil {
+		instead = fmt.Sprintf("the last one saved is version %d", ref.cfg.Version)
+	}
+	return fmt.Errorf("refusing config version %d: could not save it as this writer's baseline (%w). A writer adopts "+
+		"only a config it can save, because every later start checks the pulled config against the saved one for a "+
+		"rollback, an unbound signature and a scope widening (#1027, #1419); %s. Make %s writable by the agent's user",
+		version, err, instead, p.store.Dir())
+}
+
 // savePins persists a as the writer's baseline, with its pins (#1359): the
 // cycle that pins a followed link saves them at once.
 func (p *configPuller) savePins(a *adoptedConfig) error {

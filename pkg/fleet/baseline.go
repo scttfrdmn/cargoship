@@ -68,6 +68,9 @@ func NewBaselineStore(dir string) (*BaselineStore, error) {
 	return &BaselineStore{dir: dir}, nil
 }
 
+// Dir returns the directory the store keeps its baselines in.
+func (s *BaselineStore) Dir() string { return s.dir }
+
 // Path returns the file holding the baseline for writerID at control.
 func (s *BaselineStore) Path(control, writerID string) string {
 	sum := sha256.Sum256([]byte(control + "\x00" + writerID))
