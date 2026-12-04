@@ -71,7 +71,7 @@ cargoship ghostship run [SOURCE_DIR S3_URL] [flags]
   -r, --region string                AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
       --shard-count int              Number of shards for parallel uploads (1-100) (default 10)
       --shard-strategy string        Shard distribution strategy (round-robin, hash, size, type, directory) (default "round-robin")
-      --storage-class string         Default S3 storage class (a config's s3_config.storage_class, then per-source storage_class, override) (default "STANDARD")
+      --storage-class string         Default S3 storage class (a config's s3_config.storage_class, then per-source storage_class, override); the config file's storage.default_storage_class, when set, replaces this default (default "STANDARD")
       --strict                       Refuse a config (--config or --config-url) with a key no config field reads, or with a key the agent doesn't implement (include_patterns, min_age or recursive on a watch path, or a legacy-daemon setting), instead of warning about it
       --tag-chunks                   Write every chunk and direct-mode object with the tag cargoship-object=chunk that lifecycle templates tier by (needs s3:PutObjectTagging; manifests are never tagged); a config's tag_chunks: true also turns it on
       --track-deletes                Record files deleted since the last backup in the manifest

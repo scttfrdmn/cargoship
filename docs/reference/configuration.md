@@ -42,7 +42,7 @@ Only these keys change what a command does; a command-line flag wins over each:
 |-----|--------------|
 | `aws.region` | The region when `--region`, `AWS_REGION`, `AWS_DEFAULT_REGION` and the profile's region give none (the environment beats the file). See [how the region is chosen](/start/aws-setup#region). |
 | `aws.profile` | The AWS profile when a command's `--profile`, `AWS_PROFILE` and `AWS_DEFAULT_PROFILE` name none. |
-| `storage.default_storage_class` | The default `--storage-class` of `upload` and `sync`. |
+| `storage.default_storage_class` | The default `--storage-class` of `upload`, `sync`, `create upload`, `migrate` and `ghostship run` (for `ghostship run`, a ghostship config's `s3_config.storage_class` or a watch path's `storage_class` wins over it). A class S3 doesn't have stops each of them with exit `2`. Before v0.51.0, `create upload`, `migrate` and `ghostship run` ignored it. |
 | `storage.kms_key_id` | The default `--kms-key-id` of `upload`, `sync`, `create upload` and `migrate`. |
 | `security.require_encryption` | When `true`, `upload`, `sync`, `create upload` and `migrate` refuse to run without a KMS key (from `--kms-key-id` or `storage.kms_key_id`), and `resume` refuses an upload that was started without one. Before v0.51.0, `create upload`, `migrate` and `resume` ignored it. `true` or `false`, unquoted: any other value (a quoted `"true"`, `1`, an empty value) stops every command with exit `2`. |
 | `storage.sse_encryption` | Only checked with `require_encryption`: `false` contradicts it, so the command refuses. `true` or `false`, unquoted; any other value stops every command with exit `2`. |
@@ -86,7 +86,7 @@ The file has nine top-level sections. Defaults below are the values
 | Key | Read | Type | Default | Notes |
 |-----|------|------|---------|-------|
 | `default_bucket` | No | string | — | Every command takes the bucket from its `s3://` URL. |
-| `default_storage_class` | **Yes** | string | — | Default `--storage-class` of `upload` and `sync`. |
+| `default_storage_class` | **Yes** | string | — | Default `--storage-class` of `upload`, `sync`, `create upload`, `migrate` and `ghostship run`. |
 | `kms_key_id` | **Yes** | string | — | Default `--kms-key-id` of `upload`; `sync`'s SSE-KMS key. |
 | `sse_encryption` | **Yes** | bool | `true` | Checked only with `security.require_encryption` (`false` contradicts it). S3 always encrypts new objects. |
 | `object_tagging` | No | map | — | No tags are written from it. `--tag-chunks` writes the one tag lifecycle templates use. |

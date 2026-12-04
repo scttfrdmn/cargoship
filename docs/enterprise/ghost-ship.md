@@ -588,7 +588,9 @@ s3_config:
   heartbeat the control side can't read is reported as an error, not skipped.
 
 `s3_config.storage_class` is likewise the default storage class for every watch path; a
-watch path's own `storage_class` overrides it.
+watch path's own `storage_class` overrides it. With neither, the class is `--storage-class`,
+else the agent host's `storage.default_storage_class`, else `STANDARD`. Before v0.51.0 the
+host's `storage.default_storage_class` was ignored.
 
 ## Monitoring
 

@@ -52,7 +52,7 @@ cargoship migrate SOURCE_ARCHIVE DESTINATION [flags]
   -r, --region string           AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
       --shard-count int         Number of shards (S3 prefixes) to spread chunks over (1-100) (default 8)
       --skip-validation         Skip pre-flight validation checks
-      --storage-class string    S3 storage class (STANDARD, INTELLIGENT_TIERING, GLACIER_IR, DEEP_ARCHIVE) (default "STANDARD")
+      --storage-class string    S3 storage class (STANDARD, INTELLIGENT_TIERING, GLACIER_IR, DEEP_ARCHIVE); the config file's storage.default_storage_class, when set, replaces this default (default "STANDARD")
       --temp-dir string         Temporary directory for extraction (default: OS temp)
 ```
 
