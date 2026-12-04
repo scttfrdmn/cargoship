@@ -239,6 +239,24 @@ Examples:
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  --transporter %s is deprecated: it uploads exactly like basic, which is used instead\n",
 					transporterType)
 				transporterType = string(pipeline.TransporterBasic)
+			case "", "none", string(pipeline.TransporterBasic), string(pipeline.TransporterOptimized):
+			default:
+				// #1463: refused after the bucket was reached, and exited 1.
+				return fmt.Errorf("%w: invalid --transporter %q (must be basic, optimized or none)", ErrUsage, transporterType)
+			}
+			// #1463: the observability flags are checked before any AWS call;
+			// they were checked once the bucket had been reached, and exited 1.
+			if err := validateTracingFlags(enableTracing, tracingExporter, tracingEndpoint); err != nil {
+				return err
+			}
+			allowPublic, _ := cmd.Flags().GetBool("allow-public-observability")
+			if err := bindguard.Guard("Prometheus metrics", prometheusAddr, allowPublic); err != nil {
+				return fmt.Errorf("%w: %w", ErrUsage, err)
+			}
+			if failOn, _ := cmd.Flags().GetString("fail-on"); failOn != "" {
+				if _, _, err := accessFailOnThreshold(failOn); err != nil {
+					return err
+				}
 			}
 
 			// #1002: --incremental without a predecessor ran a full upload
@@ -256,6 +274,9 @@ Examples:
 			settings := userSettings()
 			if autoTier, _ := cmd.Flags().GetBool("auto-tier"); !autoTier && !cmd.Flags().Changed("storage-class") && settings.StorageClass != "" {
 				storageClass = settings.StorageClass
+			}
+			if storageClass, err = validateStorageClassFlag(storageClass); err != nil { // #1463
+				return err
 			}
 			if !cmd.Flags().Changed("kms-key-id") && settings.KMSKeyID != "" {
 				kmsKeyID = settings.KMSKeyID
@@ -524,12 +545,9 @@ Examples:
 
 			// Initialize Prometheus metrics if enabled
 			if prometheusAddr != "" {
-				// CSH-SEC-007: the metrics endpoint is unauthenticated; refuse a
-				// non-loopback bind unless the operator explicitly allowed it.
-				allowPublic, _ := cmd.Flags().GetBool("allow-public-observability")
-				if err := bindguard.Guard("Prometheus metrics", prometheusAddr, allowPublic); err != nil {
-					return err
-				}
+				// CSH-SEC-007: the metrics endpoint is unauthenticated, so a
+				// non-loopback bind was refused above unless the operator
+				// allowed it (bindguard.Guard).
 				metricsCollector = metrics.NewPrometheusCollector()
 
 				// Start metrics HTTP server in background

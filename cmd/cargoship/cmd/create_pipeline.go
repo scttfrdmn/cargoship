@@ -131,17 +131,24 @@ func createPipelinePreRunE(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// Validate bucket name
+	// Validate bucket name. PreRunE runs before cobra's required-flag check,
+	// so this is the one that reports a missing --bucket (#1463).
 	bucket, _ := cmd.Flags().GetString("bucket")
 	if bucket == "" {
-		return fmt.Errorf("--bucket is required")
+		return fmt.Errorf("%w: --bucket is required", ErrUsage)
 	}
 
 	// Validate progress format
 	progressFormat, _ := cmd.Flags().GetString("progress-format")
 	validFormats := map[string]bool{"tui": true, "json": true, "text": true}
 	if !validFormats[progressFormat] {
-		return fmt.Errorf("invalid progress-format: %s (must be tui, json, or text)", progressFormat)
+		return fmt.Errorf("%w: invalid --progress-format %q (must be tui, json, or text)", ErrUsage, progressFormat)
+	}
+
+	// #1463: a class S3 doesn't have reached PutObject.
+	storageClass, _ := cmd.Flags().GetString("storage-class")
+	if _, err := validateStorageClassFlag(storageClass); err != nil {
+		return err
 	}
 
 	return nil
@@ -158,6 +165,10 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 	prefix = manifest.NormalizePrefix(prefix)
 	region, _ := cmd.Flags().GetString("region")
 	storageClass, _ := cmd.Flags().GetString("storage-class")
+	storageClass, err := validateStorageClassFlag(storageClass) // S3's spelling (#1463)
+	if err != nil {
+		return err
+	}
 	quiet, _ := cmd.Flags().GetBool("quiet")
 	progressFormat, _ := cmd.Flags().GetString("progress-format")
 	shardCount, _ := cmd.Flags().GetInt("shards")

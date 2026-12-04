@@ -88,6 +88,11 @@ func runConfig(cmd *cobra.Command, args []string) error {
 		return generateConfig()
 	}
 
+	// #1463: refused before the file is read; it exited 1.
+	if configShow && configFormat != "json" && configFormat != "yaml" && configFormat != "yml" {
+		return fmt.Errorf("%w: unsupported --format %q (use yaml or json)", ErrUsage, configFormat)
+	}
+
 	// Load configuration if file is specified or for validation/show
 	if configFile != "" || configValidate || configShow {
 		if err := manager.LoadConfig(configFile); err != nil {

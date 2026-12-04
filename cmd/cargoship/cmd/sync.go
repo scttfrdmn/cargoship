@@ -198,6 +198,9 @@ version instead.
 			if !cmd.Flags().Changed("storage-class") && settings.StorageClass != "" {
 				storageClass = settings.StorageClass
 			}
+			if storageClass, err = validateStorageClassFlag(storageClass); err != nil { // #1463
+				return err
+			}
 			if err := requireEncryption(settings, kmsKeyID, "sync"); err != nil {
 				return err
 			}

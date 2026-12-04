@@ -489,7 +489,7 @@ func TestEstimateCmd_InvalidFormat(t *testing.T) {
 	err = cmd.Execute()
 	// Should return error for unsupported format
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "unsupported format")
+	assert.Contains(t, err.Error(), "unsupported --format")
 }
 
 func TestEstimateCmd_WithSubdirectories(t *testing.T) {
