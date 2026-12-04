@@ -99,6 +99,42 @@ run_linting() {
     log_success "Linting passed - zero violations"
 }
 
+# Run staticcheck on its own (#1536). golangci-lint runs staticcheck's checks
+# and the `unused` linter, but it honors //nolint directives: 13
+# `//nolint:unused // Reserved for future ...` comments hid 13 unused mutex
+# fields from it, so the hook passed while `staticcheck ./...` reported U1000.
+# staticcheck honors only its own `//lint:ignore CHECK reason` directives, so a
+# finding is kept out of the tree unless someone suppresses it in a way
+# staticcheck itself shows in review.
+#
+# Pinned to the release built for this Go toolchain (2026.2.2 = v0.8.2); an
+# unpinned @latest could add checks that fail every commit with no code change.
+STATICCHECK_VERSION=v0.8.2
+run_staticcheck() {
+    log_info "Running staticcheck..."
+    local bin
+    bin="$(command -v staticcheck || true)"
+    if [ -z "$bin" ]; then
+        bin="$(go env GOPATH)/bin/staticcheck"
+    fi
+    if [ ! -x "$bin" ]; then
+        log_info "Installing staticcheck ${STATICCHECK_VERSION}..."
+        if ! go install "honnef.co/go/tools/cmd/staticcheck@${STATICCHECK_VERSION}"; then
+            log_error "Failed to install staticcheck"
+            exit 1
+        fi
+        bin="$(go env GOPATH)/bin/staticcheck"
+    fi
+
+    if ! "$bin" ./...; then
+        log_error "staticcheck failed. Please fix the issues above before committing."
+        log_error "A //nolint comment does not silence staticcheck; remove the dead code instead."
+        exit 1
+    fi
+
+    log_success "staticcheck passed - zero findings"
+}
+
 # Run tests with coverage
 run_tests() {
     log_info "Running tests with coverage analysis (short mode; integration tests excluded)..."
@@ -424,7 +460,10 @@ main() {
     
     run_linting
     echo
-    
+
+    run_staticcheck
+    echo
+
     run_tests
     echo
     
