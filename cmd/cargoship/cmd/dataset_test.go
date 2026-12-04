@@ -112,13 +112,33 @@ func TestResolveSelector(t *testing.T) {
 
 	cases := map[string]string{"": "u3", "head": "u3", "HEAD": "u3", "2": "u2", "v2": "u2", "2026-07-15": "u2"}
 	for sel, want := range cases {
-		m, err := resolveSelector(ctx, all, nil, "ds", sel)
+		m, err := resolveSelector(ctx, all, nil, "ds", sel, time.UTC)
 		if err != nil || m.UploadID != want {
 			t.Errorf("selector %q: got %v err %v, want %s", sel, m, err, want)
 		}
 	}
-	if _, err := resolveSelector(ctx, all, nil, "ds", "garbage"); err == nil {
+	if _, err := resolveSelector(ctx, all, nil, "ds", "garbage", time.UTC); err == nil {
 		t.Error("garbage selector should error")
+	}
+}
+
+// TestResolveSelector_DateIsLocal pins #1433: dataset diff --from/--to
+// YYYY-MM-DD read the date as a UTC day, while restore --as-of reads it as a
+// local one (#1043). West of UTC, a version made on the evening of the 3rd,
+// local time, is already the 4th in UTC, so "2026-12-03" missed it.
+func TestResolveSelector_DateIsLocal(t *testing.T) {
+	west := time.FixedZone("UTC-8", -8*3600)
+	all := []*manifest.Manifest{
+		{UploadID: "morning", DatasetID: "ds", VersionOrdinal: 1, CreatedAt: time.Date(2026, 12, 3, 9, 0, 0, 0, west)},
+		{UploadID: "evening", DatasetID: "ds", VersionOrdinal: 2, CreatedAt: time.Date(2026, 12, 3, 21, 0, 0, 0, west)},
+		{UploadID: "next-day", DatasetID: "ds", VersionOrdinal: 3, CreatedAt: time.Date(2026, 12, 4, 9, 0, 0, 0, west)},
+	}
+	m, err := resolveSelector(context.Background(), all, nil, "ds", "2026-12-03", west)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.UploadID != "evening" {
+		t.Errorf("2026-12-03 in UTC-8 resolved to %s, want evening (the last version made on the 3rd, local time)", m.UploadID)
 	}
 }
 

@@ -612,3 +612,45 @@ func TestManifestQuery_API(t *testing.T) {
 	size := query.TotalSize()
 	assert.Equal(t, int64(5000), size, "Should have 5000 bytes total")
 }
+
+// TestManifestQuery_ListFiles_SourceRelative pins #1433: recorded paths are
+// absolute, under SourcePath, so the documented form --pattern "data/*.csv"
+// matched neither the full path nor the base name, and nothing was listed or
+// downloaded. A pattern now also matches the path relative to the source.
+func TestManifestQuery_ListFiles_SourceRelative(t *testing.T) {
+	for _, c := range []struct {
+		name, source string
+		paths        []string
+	}{
+		{"unix", "/home/u/proj", []string{"/home/u/proj/data/a.csv", "/home/u/proj/data/deep/b.csv",
+			"/home/u/proj/c.csv", "/home/u/proj/data/notes.txt"}},
+		{"windows source", `C:\Users\u\proj`, []string{`C:\Users\u\proj\data\a.csv`, `C:\Users\u\proj\data\deep\b.csv`,
+			`C:\Users\u\proj\c.csv`, `C:\Users\u\proj\data\notes.txt`}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := &Manifest{SourcePath: c.source}
+			for _, p := range c.paths {
+				m.Files = append(m.Files, FileEntry{Path: p})
+			}
+			q := NewManifestQuery(m)
+			var got []string
+			for _, f := range q.ListFiles("data/*.csv") {
+				got = append(got, f.Path)
+			}
+			assert.Equal(t, []string{c.paths[0]}, got, "data/*.csv matches data/a.csv only")
+			assert.Len(t, q.ListFiles("data/*/*.csv"), 1)
+			assert.Len(t, q.ListFiles("*.csv"), 3, "a base-name pattern still matches at any depth")
+		})
+	}
+}
+
+// TestValidatePattern: a malformed pattern, which ListFiles can only treat as
+// matching nothing, is reported (#1433).
+func TestValidatePattern(t *testing.T) {
+	for _, p := range []string{"", "*.csv", "data/*.csv", "file?.txt", "[a-c]*"} {
+		assert.NoError(t, ValidatePattern(p), p)
+	}
+	for _, p := range []string{"[", "data/[a-", "[]"} {
+		assert.Error(t, ValidatePattern(p), p)
+	}
+}

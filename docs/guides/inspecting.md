@@ -87,9 +87,10 @@ cargoship list s3://my-bucket/archives/uploads/20260721-a1b2c3d4 --verbose
 ```
 
 `list` prints each file's path as the manifest records it, which is the absolute
-path at upload time. `--pattern` is a shell glob matched against that full path
-or the file's name: `"*.csv"` matches by name, while a directory needs the full
-path (`"/data/genomics/run1/*"`). `--verbose` adds chunk and shard placement for
+path at upload time. `--pattern` is a shell glob matched against the path
+relative to the uploaded directory, that full path, or the file's name: `"*.csv"`
+matches by name, and `"run1/*"` matches the files in `run1/` (since v0.51.0;
+before, a directory needed the full path). `--verbose` adds chunk and shard placement for
 each file, which pairs well with selective [downloads](/guides/downloading).
 
 ## Datasets and versions
