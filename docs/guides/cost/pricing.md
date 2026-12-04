@@ -142,6 +142,11 @@ only the cost. Ask your cloud or procurement office for the percentages and
 rates: CargoShip can't check your contract, and applies the prices because you
 said so.
 
+[`examples/cargoship-pricing.yaml`](https://github.com/scttfrdmn/cargoship/blob/main/examples/cargoship-pricing.yaml)
+is a commented file to start from. It has a shared budget store,
+`require_live_pricing`, these discounts and an override, and a GDEW waiver, and
+only keys the CLI reads.
+
 ### Discounts
 
 A discount takes `percent` off the list price. Discounts apply one after
@@ -257,19 +262,23 @@ full schema.
 | `restore`, `browse`: retrieval | The table (retrieval prices aren't read live) | Applied (`retrieval`, `retrieval_per_gb`) | Net, with list and savings |
 | `restore`, `browse`: data transfer out | The Price List (10 seconds at most), else the table | Applied, then the egress waiver | Net, with list and savings |
 | `cost benchmark-compare` | The Price List or the table, without saying which | Not applied yet ([#1449](https://github.com/scttfrdmn/cargoship/issues/1449)) | List |
-| `cost upload`, `migrate --dry-run`, `lifecycle --estimate-size` | Fixed prices of their own ([#1443](https://github.com/scttfrdmn/cargoship/issues/1443)) | Not applied | A fixed price, not live |
+| `cost upload` | The Price List, else the table, in the class each object is stored in (read with `HeadObject`) | Applied | Net, with list and savings beside when `cost_control.pricing` is set |
+| `migrate --dry-run`, `lifecycle --estimate-size` | The Price List, else the table, in `--storage-class` (migrate) or each template's final class (lifecycle) | Applied | Net |
 
 To plan an upload of a directory, use `estimate`. `cost estimate --size` prices a
-size you give it instead. Until [#1443](https://github.com/scttfrdmn/cargoship/issues/1443)
-is fixed, read `cost estimate`'s totals and ignore its compression lines:
-compression isn't modelled.
+size you give it instead, uncompressed: compression isn't modelled.
 
 ## What spend means
 
 The cost a budget counts is the estimate made when an upload, sync or fleet
 cycle completes: **one month's storage** of what it stored, plus its requests,
 recorded once. It is priced on the size **before compression**, and in the
-storage class the upload asked for. Later months of storage aren't added
+storage class the upload asked for. With `--auto-tier`, which class each chunk
+lands in isn't known until it is uploaded, so the budget gate prices the upload
+at the dearest class the tiers can reach under `--tier-max`. The cost recorded
+afterwards is still priced as STANDARD
+([#1443](https://github.com/scttfrdmn/cargoship/issues/1443)), so for cold data it
+is high. Later months of storage aren't added
 ([#1444](https://github.com/scttfrdmn/cargoship/issues/1444)), so a budget caps
 roughly the first month's cost of the data you upload, not its ongoing bill.
 

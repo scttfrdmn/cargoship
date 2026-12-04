@@ -50,6 +50,11 @@ in, whether its most recent cycle was healthy, and its per-source counts. Upgrad
 an agent whose VERSION is behind before re-signing its config with a newer
 release.
 
+AGE is from the earlier of the heartbeat's updated_at, on the writer's clock,
+and when S3 stored it, on S3's (#1418). A writer whose clock ran more than 5m
+ahead of S3's is HEALTHY NO, with the skew as its LAST ERROR. In --json,
+"stored_at" is when S3 stored the heartbeat.
+
 S3_URL is the prefix the agents' writers/<id>/ prefixes are under, not a
 writers/<id>/ sub-prefix itself. For agents run as 'ghostship run SOURCE_DIR
 S3_URL' (or 'cargoship sync --writer-id'), that is the S3_URL they back up to.
@@ -135,6 +140,9 @@ func listWriterStatuses(ctx context.Context, client *s3.Client, bucket, prefix s
 // whose heartbeat was read, so those rows are as before.
 type fleetStatusRow struct {
 	fleet.WriterStatus
+	// HeartbeatStoredAt is when S3 stored the heartbeat, its LastModified
+	// (#1418): updated_at is on the writer's clock, this is on S3's.
+	HeartbeatStoredAt *time.Time `json:"stored_at,omitempty"`
 	// Heartbeat is "missing" or "unparseable" for a writer with no usable
 	// heartbeat.
 	Heartbeat string `json:"heartbeat,omitempty"`
@@ -151,7 +159,12 @@ type fleetStatusRow struct {
 func fleetStatusRows(statuses []fleet.WriterStatus, silent []fleet.SilentWriter) []fleetStatusRow {
 	rows := make([]fleetStatusRow, 0, len(statuses)+len(silent))
 	for _, st := range statuses {
-		rows = append(rows, fleetStatusRow{WriterStatus: st})
+		row := fleetStatusRow{WriterStatus: st}
+		if !st.StoredAt.IsZero() {
+			stored := st.StoredAt
+			row.HeartbeatStoredAt = &stored
+		}
+		rows = append(rows, row)
 	}
 	for _, s := range silent {
 		row := fleetStatusRow{WriterStatus: fleet.WriterStatus{WriterID: s.WriterID}, Heartbeat: "missing"}
@@ -194,13 +207,14 @@ func silentWriterDetail(s fleet.SilentWriter, now time.Time) string {
 
 func newFleetMonitorCmd() *cobra.Command {
 	var (
-		threshold time.Duration
-		interval  time.Duration
-		once      bool
+		threshold  time.Duration
+		interval   time.Duration
+		once       bool
+		allowEmpty bool
 	)
 	cmd := &cobra.Command{
 		Use:   "monitor S3_URL",
-		Short: "Watch a fleet and alert when a writer goes stale (#630)",
+		Short: "Watch a fleet and alert when a writer goes stale or unhealthy (#630)",
 		Long: `Periodically read every writer's heartbeat under a fleet prefix and fire a
 stale-writer alert for any writer that has not checked in within the freshness
 threshold — a writer that is down, stuck, or offline can't report on itself, so this
@@ -216,10 +230,31 @@ new writer is in its first backup, not stale, while it has no heartbeat, no
 completed backup, and has written an object within the threshold. Once its
 uploads stop for longer than the threshold, it is stale.
 
+A writer's age is taken from the earlier of the heartbeat's updated_at, on the
+writer's clock, and when S3 stored it, on S3's, so a writer whose clock runs
+ahead can't look fresh (#1418).
+
+A writer that checks in on time can still be failing, so a fresh heartbeat is
+checked too, and alerted on as unhealthy (#1420), when:
+  - it reports a config_error: its last config pull was refused, and it runs
+    the last config it adopted;
+  - a source has had no successful backup for longer than the threshold, or
+    has none recorded (an agent records successes only since it started);
+  - it lists no sources;
+  - its clock ran more than 5m ahead of S3's when it wrote the heartbeat.
+A source that failed its last cycle but succeeded within the threshold is
+logged as degraded, not alerted on.
+
+A pass that finds no writer at all fails and alerts too (#1421): the URL is
+usually wrong. For a prefix below the bucket root it prints the bucket-root
+URL that --config-url agents report under. --allow-empty accepts an empty
+fleet, for one whose agents haven't reported yet.
+
 Alerts are de-duplicated per writer by the alert cooldown; a writer alerts at most
 once per cooldown window. With no alert channel configured, this still logs the fleet
 state on every pass. Runs on an interval; --once does a single pass (for cron), and
-exits 1 when a writer is stale or an alert or budget check fails.
+exits 1 when a writer is stale or unhealthy, no writer is found, or an alert or
+budget check fails.
 
 Examples:
   cargoship fleet monitor s3://backups/nas --threshold 2h --interval 15m
@@ -268,19 +303,36 @@ Examples:
 					}
 				}
 				now := time.Now()
-				stale, alertFailures := 0, 0
+				pass := fleetPass{writers: len(statuses) + len(silent)}
 				for _, st := range statuses {
-					age := now.Sub(st.UpdatedAt)
+					// #1418: from the earlier of the writer's clock and S3's.
+					age := st.Age(now)
 					if age > threshold {
-						stale++
+						pass.stale++
 						logger.Warn("writer stale", "writer_id", st.WriterID, "host", st.Hostname, "age", humanizeAge(age))
 						if aErr := mgr.NotifyStaleWriter(ctx, st.WriterID, age, threshold); aErr != nil {
-							alertFailures++
+							pass.alertFailures++
 							logger.Error("failed to send stale-writer alert", "writer_id", st.WriterID, "err", aErr)
 						}
 						continue
 					}
-					logger.Info("writer ok", "writer_id", st.WriterID, "age", humanizeAge(age), "healthy", st.Healthy())
+					// #1420: a writer that checks in on time can still be failing.
+					if problems, failingFor := writerProblems(st, now, threshold); len(problems) > 0 {
+						pass.unhealthy++
+						detail := strings.Join(problems, "; ")
+						logger.Warn("writer unhealthy", "writer_id", st.WriterID, "host", st.Hostname, "age", humanizeAge(age), "detail", detail)
+						if aErr := mgr.NotifyUnhealthyWriter(ctx, st.WriterID, detail, failingFor, threshold); aErr != nil {
+							pass.alertFailures++
+							logger.Error("failed to send unhealthy-writer alert", "writer_id", st.WriterID, "err", aErr)
+						}
+						continue
+					}
+					if !st.Healthy() {
+						logger.Warn("writer degraded: a source failed its last cycle, but succeeded within the threshold",
+							"writer_id", st.WriterID, "age", humanizeAge(age), "err", firstSourceError(st.Sources))
+						continue
+					}
+					logger.Info("writer ok", "writer_id", st.WriterID, "age", humanizeAge(age))
 				}
 				// #1342: a writer with data but no usable heartbeat can't show it
 				// is fresh, so it is stale unless it is still in its first backup.
@@ -290,19 +342,31 @@ Examples:
 						logger.Info("writer starting: first backup in progress, no heartbeat yet", "writer_id", s.WriterID, "detail", detail)
 						continue
 					}
-					stale++
+					pass.stale++
 					logger.Warn("writer stale: no usable heartbeat", "writer_id", s.WriterID, "detail", detail)
 					var age time.Duration
 					if !s.LastActivity.IsZero() {
 						age = now.Sub(s.LastActivity)
 					}
 					if aErr := mgr.NotifySilentWriter(ctx, s.WriterID, detail, age, threshold); aErr != nil {
-						alertFailures++
+						pass.alertFailures++
 						logger.Error("failed to send stale-writer alert", "writer_id", s.WriterID, "err", aErr)
 					}
 				}
-				writers := len(statuses) + len(silent)
-				logger.Info("fleet check complete", "writers", writers, "stale", stale)
+				// #1421: no writer at all is usually the wrong URL, and a
+				// monitor that checks nothing must not pass. Not when some
+				// heartbeats exist but couldn't be read: the prefix is right.
+				if pass.writers == 0 && unreadable == nil && !allowEmpty {
+					pass.empty = true
+					detail := "check the S3 URL, or pass --allow-empty for a fleet whose agents haven't reported yet"
+					logger.Error("no writers found", "target", args[0], "detail", detail)
+					_, _ = fmt.Fprint(cmd.ErrOrStderr(), bucketRootHint(bucket, prefix, "monitor"))
+					if aErr := mgr.NotifyEmptyFleet(ctx, args[0], detail, threshold); aErr != nil {
+						pass.alertFailures++
+						logger.Error("failed to send empty-fleet alert", "target", args[0], "err", aErr)
+					}
+				}
+				logger.Info("fleet check complete", "writers", pass.writers, "stale", pass.stale, "unhealthy", pass.unhealthy)
 				// Evaluate budgets through the same notifier so one monitor loop covers
 				// both fleet-freshness and budget alerting.
 				bErr := mgr.MonitorBudgets(ctx)
@@ -310,9 +374,9 @@ Examples:
 					logger.Error("budget monitoring failed", "err", bErr)
 				}
 				// #1045: --once is for cron, and it exited 0 whatever it found. A
-				// pass that found a stale writer, or couldn't alert, fails. (The
-				// interval loop logs and carries on.)
-				return errors.Join(fleetCheckError(stale, writers, alertFailures, bErr), unreadableErr)
+				// pass that found a stale or unhealthy writer, or none, or
+				// couldn't alert, fails. (The interval loop logs and carries on.)
+				return errors.Join(fleetCheckError(pass, bErr), unreadableErr)
 			}
 
 			if !once {
@@ -324,6 +388,7 @@ Examples:
 	cmd.Flags().DurationVar(&threshold, "threshold", 2*time.Hour, "Age since last check-in after which a writer is considered stale")
 	cmd.Flags().DurationVar(&interval, "interval", 15*time.Minute, "How often to check the fleet")
 	cmd.Flags().BoolVar(&once, "once", false, "Run a single check and exit (for cron / testing)")
+	cmd.Flags().BoolVar(&allowEmpty, "allow-empty", false, "Accept a fleet with no writers yet, instead of failing the check and alerting")
 	cmd.Flags().String("region", "", regionFlagUsage)
 	cmd.Flags().String("profile", "", "AWS profile for the S3 target")
 	return cmd
@@ -439,25 +504,6 @@ func lockStatusVerdict(report fleet.ImmutabilityReport, threshold fleet.Severity
 	return fmt.Errorf("fleet bucket %s: %s: %s", report.Bucket, what, strings.Join(parts, "; "))
 }
 
-// fleetCheckError is the result of one monitor pass: nil when every writer is
-// fresh and every alert and budget check went through.
-func fleetCheckError(stale, writers, alertFailures int, budgetErr error) error {
-	var problems []string
-	if stale > 0 {
-		problems = append(problems, fmt.Sprintf("%d of %d writer(s) stale", stale, writers))
-	}
-	if alertFailures > 0 {
-		problems = append(problems, fmt.Sprintf("%d stale-writer alert(s) failed to send", alertFailures))
-	}
-	if budgetErr != nil {
-		problems = append(problems, fmt.Sprintf("budget monitoring failed: %v", budgetErr))
-	}
-	if len(problems) == 0 {
-		return nil
-	}
-	return fmt.Errorf("fleet check: %s", strings.Join(problems, "; "))
-}
-
 // renderLockStatus prints the posture table, an overall rollup, and remediation for
 // any non-OK finding.
 func renderLockStatus(cmd *cobra.Command, report fleet.ImmutabilityReport) {
@@ -502,9 +548,13 @@ func renderFleetTable(cmd *cobra.Command, target string, statuses []fleet.Writer
 	tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "WRITER\tHOST\tVERSION\tCONFIG\tAGE\tHEALTHY\tSOURCES\tLAST ERROR")
 	for _, st := range statuses {
+		lastErr := firstSourceError(st.Sources)
+		if skew := st.ClockSkew(); skew > fleet.MaxClockSkew { // #1418
+			lastErr = clockSkewProblem(skew)
+		}
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\n",
 			orDash(st.WriterID), orDash(st.Hostname), orDash(st.CargoshipVersion), configVersionLabel(st.ConfigVersion),
-			humanizeAge(now.Sub(st.UpdatedAt)), healthLabel(st.Healthy()), len(st.Sources), orDash(firstSourceError(st.Sources)))
+			humanizeAge(st.Age(now)), healthLabel(st.Healthy()), len(st.Sources), orDash(lastErr))
 	}
 	// A writer with no usable heartbeat (#1342) has no known host, version,
 	// config, age or sources.
@@ -527,16 +577,22 @@ func configVersionLabel(v int) string {
 	return fmt.Sprintf("v%d", v)
 }
 
-// bucketRootHint is printed when fleet status finds no writers under a prefix
-// below the bucket root (#706). Agents run with --config-url write their
-// heartbeats at s3://BUCKET/writers/<id>/ whatever their config URL's prefix
-// (#958), so `fleet status` given the URL from `ghostship init` finds nothing.
-// Empty at the bucket root itself.
-func bucketRootHint(bucket, prefix string) string {
+// bucketRootHint is printed when fleet status (#706) or fleet monitor (#1421)
+// finds no writers under a prefix below the bucket root. Agents run with
+// --config-url write their heartbeats at s3://BUCKET/writers/<id>/ whatever
+// their config URL's prefix (#958), so `fleet status` given the URL from
+// `ghostship init` finds nothing. command is the fleet subcommand the hint
+// suggests rerunning, "status" or "monitor". Empty at the bucket root itself.
+func bucketRootHint(bucket, prefix, command string) string {
 	if strings.Trim(prefix, "/") == "" {
 		return ""
 	}
-	return fmt.Sprintf("Agents run with --config-url report at the bucket root, not under the config URL's prefix (#958). To list them:\n  cargoship fleet status s3://%s\n", bucket)
+	verb := "list"
+	if command == "monitor" {
+		verb = "monitor"
+	}
+	return fmt.Sprintf("Agents run with --config-url report at the bucket root, not under the config URL's prefix (#958). To %s them:\n  cargoship fleet %s s3://%s\n",
+		verb, command, bucket)
 }
 
 // writeEmptyFleetHint prints bucketRootHint after a fleet status that listed
@@ -547,7 +603,7 @@ func writeEmptyFleetHint(cmd *cobra.Command, asJSON bool, bucket, prefix string,
 	if listed > 0 || unreadable {
 		return
 	}
-	hint := bucketRootHint(bucket, prefix)
+	hint := bucketRootHint(bucket, prefix, "status")
 	if hint == "" {
 		return
 	}

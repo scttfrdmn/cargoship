@@ -136,6 +136,13 @@ cargoship dataset prune s3://my-bucket/archives --dataset-id 20260721-a1b2c3d4 \
 `prune` refuses datasets that mix direct and chunked versions, and datasets with
 encrypted manifests; see [Incremental sync](/guides/sync#tracking-deletions).
 
+`verify` checks a pruned dataset like any other. The version prune rewrote
+self-contained holds the chunks of every version it merged, each with the chunk
+and shard numbers its own upload gave it, so verify checks those against that
+upload. Before v0.51.0 every pruned dataset failed with "Duplicate chunk (shard 0,
+id 0)", or "invalid shard ID 0" when the newest kept version only recorded
+deletions, though it restored and synced correctly.
+
 ## balance — shard distribution
 
 Adaptive sharding usually spreads data evenly, but skewed file-size

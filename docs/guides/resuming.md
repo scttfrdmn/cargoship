@@ -16,7 +16,8 @@ While an upload runs, CargoShip saves two checkpoints, first as soon as the firs
 chunk is stored and then **every 30 seconds**:
 
 - a small local state file in `~/.cargoship/state/`, keyed by upload ID, holding the
-  source, destination and upload settings, and how far the upload got;
+  source, destination and upload settings, and how far the upload got: the files
+  and bytes the scan found, and those in chunks already stored;
 - a **partial manifest** in S3 next to the chunks
   (`uploads/<id>/manifest.partial.json.gz`, or `manifest.partial.encrypted.json.gz`
   for an encrypted upload) recording which chunks are stored.
@@ -56,6 +57,13 @@ when there is none. The prompt is also skipped, and a fresh upload started, when
 the saved state is older than 7 days or less than 1% complete; `--resume` still
 resumes those.
 
+::: warning States saved before v0.51.0
+A state saved before v0.51.0 recorded 0 files and 0 bytes in total, so it always
+looked 0% complete: re-running the command never offered to resume it, and
+`cargoship resume` checked the budget for 0 bytes. Resume such an upload with
+`--resume` or `cargoship resume <upload-id>`.
+:::
+
 ::: warning A failed upload is not resumable
 Resume is for an upload that was **killed**. An upload that fails on its own (a
 chunk that couldn't be uploaded, a file it couldn't read, a scan error) deletes the
@@ -71,7 +79,11 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
 - **Settings.** `cargoship resume <upload-id>` rebuilds every upload setting from the
   saved state, including per-file checksums, exclude patterns and `--tag-chunks`.
 - **Budgets.** `cargoship resume` checks the upload's project budget for what is
-  left to upload (`--ignore-budget` skips that).
+  left to upload (`--ignore-budget` skips that). An interrupted upload records no
+  cost, so a resume that completes it (`cargoship resume`, `upload --resume` or
+  `create upload --resume`) records the whole upload, at the size its final
+  manifest gives. Before v0.51.0 it left out the chunks the resumed run skipped
+  as already stored.
 - **Transfer mode** (since v0.47.0). An upload that started as
   [direct objects](/intro/concepts#direct-upload) resumes as direct objects, and
   one packed into chunks resumes into chunks, whatever the tree or the flags would
@@ -99,7 +111,10 @@ cargoship resume clean --older-than 7d
 
 `cargoship resume list` reads `~/.cargoship/state/` and prints, for each saved
 upload, its ID, source and destination, progress (percentage, files and bytes),
-when it started and was last saved, and whether it is complete.
+when it started and was last saved, and its status. An upload is complete only once
+its final manifest is written. One that stored every file but was interrupted
+before that shows `Every file stored; resume writes the final manifest`: resume it
+to write the manifest.
 
 ## Cleaning up
 
@@ -118,7 +133,9 @@ cargoship resume clean --completed
 
 - `--older-than` — age threshold as a Go duration (`24h`, `168h`) or in days (`7d`,
   `1d12h`).
-- `--completed` — clean only uploads that finished successfully.
+- `--completed` — clean only uploads that finished successfully. A completed
+  upload removes its own state, so this finds only a state that couldn't be
+  removed then; the upload marks that state completed instead.
 
 ::: warning `resume clean` can orphan a partial upload
 Without `--completed`, `resume clean` also removes the state of **interrupted**

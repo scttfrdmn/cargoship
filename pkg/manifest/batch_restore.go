@@ -1697,6 +1697,25 @@ func (se *SelectiveExtractor) downloadChunkRange(ctx context.Context, s3Key stri
 	return body, out.ContentRange != nil, nil
 }
 
+// frameBytes returns frame fr's compressed bytes from body, a ranged GET of
+// it that the server honored (partial) or the whole object when it ignored the
+// Range (#1429). Either way the result must be exactly fr.CompressedSize
+// bytes: a frame outside the object, or a partial answer of another length,
+// is an error.
+func frameBytes(body []byte, partial bool, fr *FrameEntry) ([]byte, error) {
+	if !partial {
+		end := fr.CompressedOffset + fr.CompressedSize
+		if fr.CompressedOffset < 0 || fr.CompressedSize <= 0 || end < fr.CompressedOffset || end > int64(len(body)) {
+			return nil, fmt.Errorf("frame [%d, %d) is outside the %d-byte object", fr.CompressedOffset, end, len(body))
+		}
+		body = body[fr.CompressedOffset:end]
+	}
+	if int64(len(body)) != fr.CompressedSize {
+		return nil, fmt.Errorf("ranged read of a %d-byte frame returned %d bytes", fr.CompressedSize, len(body))
+	}
+	return body, nil
+}
+
 // findFrame returns the frame whose uncompressed span fully contains
 // [offset, offset+size), or nil if no single frame covers it (#436). Framing cuts
 // only at file boundaries, so a whole file is always contained in one frame.
@@ -1774,11 +1793,21 @@ func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGro
 	}
 	atomic.AddInt64(&stats.ChunksDownloaded, 1)
 
+	// #1429: a backend that ignores the Range returns the whole object. The
+	// frame is cut out of it, so its checksum is still verified and only it is
+	// decoded. The checksum used to be skipped then, and the whole object
+	// decoded, so a tampered frame restored from a Range-ignoring endpoint,
+	// defeating #439's check of a hostile one.
+	comp, err = frameBytes(comp, partial, fr)
+	if err != nil {
+		se.noteFailure(stats, all, fmt.Errorf("%s: %w in %s", label, err, key))
+		return
+	}
+
 	// #439: when the frame carries a content checksum, verify the fetched
 	// compressed bytes before decoding — the strong per-range witness that
-	// catches a changed/hostile endpoint without trusting the S3 ETag. Only when
-	// the Range was honored (otherwise comp is the whole object, not the frame).
-	if partial && fr.Checksum != "" {
+	// catches a changed/hostile endpoint without trusting the S3 ETag.
+	if fr.Checksum != "" {
 		if !canRecomputeChecksum(se.manifest.ChecksumAlgorithm) {
 			// CSH-SEC-005: unverifiable frame witness, fail closed
 			se.noteFailure(stats, all, fmt.Errorf("%s: frame checksum algorithm %q cannot be verified", label, se.manifest.ChecksumAlgorithm))
@@ -1791,17 +1820,15 @@ func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGro
 		}
 	}
 
-	raw, err := decodeZstdFrame(comp)
+	// #1430: the decode is bounded by what the frame records it decodes to.
+	// comp is the frame alone even when the Range was ignored (#1429).
+	raw, err := decodeZstdFrame(comp, fr.UncompressedSize)
 	if err != nil {
 		se.noteFailure(stats, all, fmt.Errorf("%s: %w", label, err))
 		return
 	}
-	// The decoded bytes start at fr.UncompressedOffset when the Range was honored;
-	// if the backend ignored it and returned the whole object, they start at 0.
-	decodedStart := int64(0)
-	if partial {
-		decodedStart = fr.UncompressedOffset
-	}
+	// comp is the frame alone, so its decoded bytes start at fr.UncompressedOffset.
+	decodedStart := fr.UncompressedOffset
 	var whole []*FileEntry
 	for _, entry := range g.files {
 		n, err := se.writeFrameFile(raw, decodedStart, entry, root, destDir)
@@ -1914,16 +1941,45 @@ func tarHeaderBefore(raw []byte, dataStart int64) (*tar.Header, bool) {
 	return hdr, true
 }
 
-// decodeZstdFrame decompresses a single self-contained zstd frame (#436).
-func decodeZstdFrame(compressed []byte) ([]byte, error) {
-	dec, err := zstd.NewReader(nil)
+// frameDecodeSlack is how far past its recorded size a frame's decode may run
+// before it is stopped (#1430): enough to report what a frame a little too
+// long decodes to, and far too little to exhaust memory.
+const frameDecodeSlack = 128 << 10
+
+// frameDecodeFloor is the least a frame's decode is bounded at (#1430). The
+// bound also caps the window a frame may declare, and the encoder CargoShip
+// writes with declares up to 8 MiB (4 MiB at its fastest level) whatever the
+// frame holds, so a frame of a few KB written by a streaming encoder declares
+// an 8 MiB window. Bounded at its own size, such a frame wouldn't decode.
+const frameDecodeFloor = 8 << 20
+
+// decodeZstdFrame decompresses a single self-contained zstd frame (#436),
+// which must decode to exactly size bytes, its recorded UncompressedSize.
+//
+// #1430: the decode used DecodeAll's default 64 GiB cap and nothing tied to
+// the frame, so a frame of a few KB recorded as 2,048 bytes decoded to the
+// 256 MiB it held, in memory, and the restore still succeeded. It is now
+// bounded by size plus frameDecodeSlack (at least frameDecodeFloor), and a
+// frame that decodes to any other length than size is refused.
+func decodeZstdFrame(compressed []byte, size int64) ([]byte, error) {
+	if size <= 0 {
+		return nil, fmt.Errorf("decode zstd frame: the frame index records %d uncompressed bytes", size)
+	}
+	bound := max(uint64(size)+frameDecodeSlack, frameDecodeFloor)
+	dec, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(bound))
 	if err != nil {
 		return nil, fmt.Errorf("zstd decoder: %w", err)
 	}
 	defer dec.Close()
 	raw, err := dec.DecodeAll(compressed, nil)
+	if errors.Is(err, zstd.ErrDecoderSizeExceeded) {
+		return nil, fmt.Errorf("decode zstd frame: it decodes to more than the %d bytes the frame index records", size)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("decode zstd frame: %w", err)
+	}
+	if int64(len(raw)) != size {
+		return nil, fmt.Errorf("decode zstd frame: it decodes to %d bytes, but the frame index records %d", len(raw), size)
 	}
 	return raw, nil
 }

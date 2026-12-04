@@ -28,7 +28,7 @@ func TestRecordUploadCost_PersistsAcrossManagers(t *testing.T) {
 		TotalFiles: 3,
 		Success:    true,
 	}
-	recordUploadCost(ctx, cmd, "proj-record", "STANDARD", "us-east-1", result, nil)
+	recordUploadCost(ctx, cmd, "proj-record", "STANDARD", "us-east-1", result, result.TotalBytes, nil)
 
 	// A fresh cost manager must see the persisted spend.
 	mgr, err := loadCostManager(ctx)

@@ -4,12 +4,11 @@
 // This is critical for ObjectFS to provide fast POSIX operations on CargoShip archives.
 //
 // Usage:
-//   go run main.go <manifest.json> <file-path-or-pattern>
+//   go run main.go <manifest.json.gz | manifest.json> <file-path | glob | dir/>
 
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -21,25 +20,20 @@ import (
 
 func main() {
 	if len(os.Args) < 3 {
-		log.Fatal("Usage: go run main.go <manifest.json> <file-path-or-pattern>")
+		log.Fatal("Usage: go run main.go <manifest.json.gz | manifest.json> <file-path | glob | dir/>")
 	}
 
 	manifestPath := os.Args[1]
 	searchTerm := os.Args[2]
 
-	// Load manifest
-	data, err := os.ReadFile(manifestPath) // #nosec G703 -- example CLI: the path is the user's own command-line argument
+	// Load the manifest (a .gz path is gunzipped first)
+	m, err := manifest.LoadManifestFromFile(manifestPath)
 	if err != nil {
-		log.Fatalf("Failed to read manifest: %v", err)
-	}
-
-	var m manifest.Manifest
-	if err := json.Unmarshal(data, &m); err != nil {
-		log.Fatalf("Failed to parse manifest: %v", err)
+		log.Fatalf("Failed to load manifest: %v", err)
 	}
 
 	// Create ManifestQuery for O(1) lookups
-	query := manifest.NewManifestQuery(&m)
+	query := manifest.NewManifestQuery(m)
 
 	fmt.Println("═══════════════════════════════════════════════════════════")
 	fmt.Printf("Searching in manifest: %s\n", m.UploadID)
@@ -50,13 +44,13 @@ func main() {
 	// Detect search type
 	if strings.Contains(searchTerm, "*") || strings.Contains(searchTerm, "?") {
 		// Pattern search (glob)
-		findByPattern(query, &m, searchTerm)
+		findByPattern(query, m, searchTerm)
 	} else if strings.HasSuffix(searchTerm, "/") {
 		// Directory listing
-		listDirectory(query, &m, searchTerm)
+		listDirectory(query, m, searchTerm)
 	} else {
 		// Exact file lookup
-		findExactFile(query, &m, searchTerm)
+		findExactFile(query, m, searchTerm)
 	}
 }
 

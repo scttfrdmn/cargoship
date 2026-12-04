@@ -60,17 +60,17 @@ func run(bucket, key string, sizeKB int, profile, region string) error {
 
 	// Step 3: Configure CargoShip
 	fmt.Println("Step 3: Configuring CargoShip for optimal performance...")
+	// Transporter reads MultipartChunkSize (the part size) and Concurrency (parts
+	// in flight). It doesn't read MultipartThreshold or UseTransferAcceleration.
 	cargoConfig := cargoconfig.S3Config{
 		Bucket:             bucket,
 		StorageClass:       cargoconfig.StorageClassIntelligentTiering,
-		MultipartThreshold: 5 * 1024 * 1024,  // 5MB - use multipart for files larger than this
-		MultipartChunkSize: 10 * 1024 * 1024, // 10MB chunks
-		Concurrency:        4,                // 4 parallel uploads for multipart
+		MultipartChunkSize: 10 * 1024 * 1024, // 10MB parts
+		Concurrency:        4,                // 4 parts in flight
 	}
 	fmt.Printf("✓ CargoShip configured:\n")
 	fmt.Printf("  - Storage Class: %s\n", cargoConfig.StorageClass)
-	fmt.Printf("  - Multipart Threshold: %.1f MB\n", float64(cargoConfig.MultipartThreshold)/(1024*1024))
-	fmt.Printf("  - Chunk Size: %.1f MB\n", float64(cargoConfig.MultipartChunkSize)/(1024*1024))
+	fmt.Printf("  - Part Size: %.1f MB\n", float64(cargoConfig.MultipartChunkSize)/(1024*1024))
 	fmt.Printf("  - Concurrency: %d\n\n", cargoConfig.Concurrency)
 
 	// Step 4: Create CargoShip transporter
@@ -197,8 +197,7 @@ func generateTestData(size int) []byte {
 // Step 3: Configuring CargoShip for optimal performance...
 // ✓ CargoShip configured:
 //   - Storage Class: INTELLIGENT_TIERING
-//   - Multipart Threshold: 5.0 MB
-//   - Chunk Size: 10.0 MB
+//   - Part Size: 10.0 MB
 //   - Concurrency: 4
 //
 // Step 4: Creating CargoShip transporter...

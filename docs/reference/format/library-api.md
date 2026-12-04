@@ -9,12 +9,10 @@ the source structs on the other pages.
 import "github.com/scttfrdmn/cargoship/pkg/manifest"
 ```
 
-::: warning A note on older example docs
-The `examples/library-usage` README mentions `manifest.ExtractFiles(...)` and a
-`query.FindByPattern(...)` method. Those names do **not** exist in the current
-`pkg/manifest` package. Use the real APIs documented here: `ListFiles` for glob
-matching, `FindFile` for exact lookup, and a small `tar`/`zstd` loop for
-extraction (shown below). This page is the accurate reference.
+::: tip Runnable examples
+[`examples/library-usage`](https://github.com/scttfrdmn/cargoship/tree/main/examples/library-usage)
+has five small programs that use these APIs. They load a manifest, look up files,
+download a chunk, extract a file from it, and check a manifest's consistency.
 :::
 
 ## Loading a manifest
