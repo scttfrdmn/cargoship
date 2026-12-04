@@ -23,10 +23,19 @@ a warning when it does.
 
 ## How sync finds the previous version
 
-Each sync lists the manifests under the prefix and builds on the newest one whose
-recorded source is the same **absolute** path as this run's source (a relative path
-is resolved first). That includes a plain `cargoship upload` of the same directory
-to the same prefix, so a first sync after an upload is incremental.
+Each sync lists the manifests under the prefix whose recorded source is the same
+**absolute** path as this run's source (a relative path is resolved first). That
+includes a plain `cargoship upload` of the same directory to the same prefix, so
+a first sync after an upload is incremental. Of those, it builds on the head of
+the dataset written most recently: the version no other version builds on, or,
+if the dataset forked, the highest-numbered one (the HEAD that `restore` picks).
+
+Since v0.51.0 the head is found by following the versions' links, not by their
+timestamps. Before, sync built on the version with the newest creation time,
+which comes from the writer's clock. After the clock stepped back (an NTP
+correction, a NAS booting with a stale clock), the next sync built on the
+parent instead. The dataset forked, a version number repeated, and every change
+since the parent was uploaded again.
 
 It matches by path, not by machine or dataset name, which has consequences:
 
