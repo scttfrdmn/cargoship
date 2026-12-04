@@ -364,11 +364,29 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 		res := previousManifestResolution{source: deltaSourceNone, note: err.Error()}
 		// #1454: an entry refused only for its age still names the dataset, so
 		// the full re-upload continues it instead of starting a new one.
-		if id, idErr := p.manifestCache.LoadIdentity(cacheKeyFor(p)); idErr == nil {
+		id, idErr := p.manifestCache.LoadIdentity(cacheKeyFor(p))
+		if idErr == nil {
 			res.identity = id
+		}
+		// #1582: so does an entry a newer cargoship wrote, but this build can't
+		// read it, nor the dataset in S3, so the full sync would start a new
+		// dataset beside it. LoadIdentity also finds an expired entry too new.
+		for _, e := range []error{err, idErr} {
+			if errors.Is(e, manifestcache.ErrWrittenByNewerCargoship) {
+				return previousManifestResolution{source: deltaSourceNone, err: newerCacheEntryError(p, e)}
+			}
 		}
 		return res
 	}
+}
+
+// newerCacheEntryError is the refusal of a sync whose only record of its
+// dataset, its manifest cache entry, a newer cargoship wrote (#1582).
+func newerCacheEntryError(p syncRunParams, err error) error {
+	return fmt.Errorf("can't use the manifest cache entry for s3://%s/%s: %w. This writer can't read S3, so "+
+		"the entry is its only record of the dataset; a full sync would start a new dataset beside it, so "+
+		"this sync is refused. Run the cargoship that wrote the entry, or run `cargoship sync --force` "+
+		"once for this source and writer to start a new dataset", p.bucket, p.prefix, err)
 }
 
 // isAccessDenied reports whether err is S3 refusing the request: what a

@@ -949,7 +949,8 @@ func FromJSON(data []byte) (*Manifest, error) {
 }
 
 // ErrNeedsNewerCargoship is returned, wrapped, for a manifest that requires a
-// format feature this build doesn't know (#1504).
+// format feature this build doesn't know (#1504), or that is a newer major
+// format version than it reads (#921, #1582).
 var ErrNeedsNewerCargoship = errors.New("this archive needs a newer cargoship")
 
 // knownFeature reports whether this build reads manifests that use the format
@@ -1074,8 +1075,8 @@ func checkMajorVersion(v string) error {
 		return nil
 	}
 	if major > supportedMajorVersion {
-		return fmt.Errorf("manifest format version %s is newer than this cargoship reads (%d.x); upgrade cargoship to read it",
-			v, supportedMajorVersion)
+		return fmt.Errorf("%w: manifest format version %s is newer than this cargoship reads (%d.x); upgrade cargoship to read it",
+			ErrNeedsNewerCargoship, v, supportedMajorVersion)
 	}
 	return nil
 }
