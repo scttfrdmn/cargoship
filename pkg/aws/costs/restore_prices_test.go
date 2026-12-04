@@ -43,3 +43,25 @@ func TestCalculateRestoreCost_RecordedPrices(t *testing.T) {
 		}
 	}
 }
+
+// TestCalculateRestoreCost_ReadRetrievalFees (#1442): GLACIER_IR, STANDARD_IA
+// and ONEZONE_IA are read without a restore, so they bill no restore requests
+// and keep no temporary copy, but each GB read bills a retrieval fee: $0.03
+// (Retrieval-GIR) and $0.01 (Retrieval-SIA, Retrieval-ZIA).
+func TestCalculateRestoreCost_ReadRetrievalFees(t *testing.T) {
+	c := NewCalculator("us-east-1")
+	for class, perGB := range map[config.StorageClass]float64{
+		config.StorageClassGlacierIR:  3.0,
+		config.StorageClassStandardIA: 1.0,
+		config.StorageClassOneZoneIA:  1.0,
+		config.StorageClassStandard:   0,
+	} {
+		got := c.calculateRestoreCost(context.Background(), class, "Standard", 1000, 100, 7)
+		if got.RestoreRequestCost != 0 || got.TemporaryStorageCost != 0 {
+			t.Errorf("%s: requests $%v, temporary copy $%v; want neither", class, got.RestoreRequestCost, got.TemporaryStorageCost)
+		}
+		if math.Abs(got.RestorePerGBCost-perGB) > 1e-9 || math.Abs(got.TotalRestoreCost-perGB) > 1e-9 {
+			t.Errorf("%s: reading 100 GB costs $%v (total $%v), want $%v", class, got.RestorePerGBCost, got.TotalRestoreCost, perGB)
+		}
+	}
+}

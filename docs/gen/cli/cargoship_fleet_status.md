@@ -11,6 +11,11 @@ in, whether its most recent cycle was healthy, and its per-source counts. Upgrad
 an agent whose VERSION is behind before re-signing its config with a newer
 release.
 
+AGE is from the earlier of the heartbeat's updated_at, on the writer's clock,
+and when S3 stored it, on S3's (#1418). A writer whose clock ran more than 5m
+ahead of S3's is HEALTHY NO, with the skew as its LAST ERROR. In --json,
+"stored_at" is when S3 stored the heartbeat.
+
 S3_URL is the prefix the agents' writers/&lt;id&gt;/ prefixes are under, not a
 writers/&lt;id&gt;/ sub-prefix itself. For agents run as 'ghostship run SOURCE_DIR
 S3_URL' (or 'cargoship sync --writer-id'), that is the S3_URL they back up to.

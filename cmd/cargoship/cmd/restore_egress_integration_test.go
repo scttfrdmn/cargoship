@@ -77,8 +77,11 @@ func TestRestoreDryRun_NetRetrievalAndGDEWEgress(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(out), &got), out)
 	gb := got.Bytes / (1024 * 1024 * 1024)
-	assert.InDelta(t, gb*0.001, got.RetrievalUSD, 1e-15, "the retrieval_per_gb override")
-	assert.InDelta(t, gb*0.01, got.RetrievalListNe.ListCost, 1e-15, "GLACIER's list standard retrieval")
+	// #1442: and the chunk's restore request, $0.05 per 1,000, which the
+	// per-GB override doesn't replace.
+	const request = 0.05 / 1000
+	assert.InDelta(t, gb*0.001+request, got.RetrievalUSD, 1e-15, "the retrieval_per_gb override, and the request")
+	assert.InDelta(t, gb*0.01+request, got.RetrievalListNe.ListCost, 1e-15, "GLACIER's list standard retrieval, and the request")
 	assert.Equal(t, []string{"cost_control.pricing.price_overrides.GLACIER.retrieval_per_gb"}, got.Discounts)
 
 	require.NotNil(t, got.EgressUSD)
@@ -94,7 +97,7 @@ func TestRestoreDryRun_NetRetrievalAndGDEWEgress(t *testing.T) {
 	text, err := runRestoreCmd(t, s3URL, t.TempDir(), "--region", testRegion, "--file", filePath, "--dry-run")
 	require.NoError(t, err)
 	for _, want := range []string{
-		"Retrieval cost:    $0.0000 USD net (list $0.0000, savings $0.0000) (Standard tier)",
+		"Retrieval cost:    $0.0001 USD net (list $0.0001, savings $0.0000) (Standard tier)",
 		"Data transfer out: $0.0000 USD net (list $0.0002, savings $0.0002), waived under GDEW (applied at the payer account; credit expected next month)",
 		"if the data leaves AWS for the internet; to EC2 in " + testRegion + " it transfers nothing billable",
 	} {
@@ -126,9 +129,11 @@ func TestRestore_MaxRestoreCostIsNet(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s3URL, filePath := contractRestoreHome(t, tt.config)
-			// The 2.3 MB chunk: $0.0000214 at list, $0.0000021 net.
+			// The 2.3 MB chunk: $0.0000214 at list, $0.0000021 net, and its
+			// restore request, $0.00005 either way (#1442): $0.0000714 at list,
+			// $0.0000521 net.
 			_, err := runRestoreCmd(t, s3URL, t.TempDir(), "--region", testRegion, "--file", filePath, "--dry-run",
-				"--max-restore-cost", "0.00001")
+				"--max-restore-cost", "0.00006")
 			assert.Equal(t, tt.refused, err != nil && strings.Contains(err.Error(), "exceeds --max-restore-cost"), "%v", err)
 		})
 	}

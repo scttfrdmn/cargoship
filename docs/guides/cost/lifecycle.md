@@ -32,7 +32,9 @@ The savings figures are fixed numbers from each template's definition, as
 `--list-templates` prints them, not measurements; what you save depends on how
 long the data stays and how often it is read. For a figure computed for your data
 size, use `--estimate-size` (below). The two can differ widely: for 100 GB,
-`intelligent-tiering`'s computed saving is 2.2%, against its stated ~25%.
+`intelligent-tiering`'s computed saving is 0%, against its stated ~25%, because
+the estimate prices Intelligent-Tiering at its frequent-access tier, which costs
+what Standard does.
 
 - **archive-optimization**: aggressive cost reduction for long-term archival
   data you rarely read.
@@ -171,17 +173,23 @@ Add `--estimate-size` (data size in GB) to see the projected monthly and annual
 savings before or when you apply a template:
 
 ```bash
-cargoship lifecycle --bucket my-bucket --prefix backup --template intelligent-tiering \
+cargoship lifecycle --bucket my-bucket --prefix backup --template archive-optimization \
   --estimate-size 100
 ```
 
 ```
 💰 Savings Estimate (100.0 GB):
    Current monthly cost: $2.30
-   Optimized monthly cost: $2.25
-   Monthly savings: $0.05 (2.2%)
-   Annual savings: $0.60
+   Optimized monthly cost: $0.10
+   Monthly savings: $2.20 (95.7%)
+   Annual savings: $26.41
 ```
+
+The estimate compares a month of the data in STANDARD with a month in the
+template's final class. Prices are live from the AWS Price List where your
+credentials allow, else from CargoShip's built-in table, which says so on
+stderr, and net of your [contract pricing](/guides/cost/pricing). It leaves out
+retrieval, transitions and minimum durations.
 
 ## Exporting, importing & removing
 

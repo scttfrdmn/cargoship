@@ -5,13 +5,12 @@
 //
 // Usage:
 //   go run main.go <s3-manifest-url> <chunk-filename> <cache-dir>
-//   Example: go run main.go s3://mybucket/uploads/manifest.json chunk-001.tar.zst ./cache/
+//   Example: go run main.go s3://mybucket/cargoship/uploads/20261201-a1b2c3d4/manifest.json.gz chunk-0.tar.zst ./cache/
 
 package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -64,22 +63,18 @@ func main() {
 
 	// Download manifest
 	fmt.Println("Downloading manifest...")
-	manifestPath := filepath.Join(cacheDir, "manifest.json")
+	// Keep the object's own name, so manifest.json.gz stays a .gz file.
+	manifestPath := filepath.Join(cacheDir, filepath.Base(key))
 	if err := downloadS3File(ctx, s3Client, bucket, key, manifestPath); err != nil {
 		log.Fatalf("Failed to download manifest: %v", err)
 	}
 	fmt.Printf("✓ Manifest downloaded: %s\n", manifestPath)
 	fmt.Println()
 
-	// Parse manifest
-	data, err := os.ReadFile(manifestPath) // #nosec G703 -- example CLI: the path is the user's own command-line argument
+	// Parse manifest (a .gz path is gunzipped first)
+	m, err := manifest.LoadManifestFromFile(manifestPath)
 	if err != nil {
-		log.Fatalf("Failed to read manifest: %v", err)
-	}
-
-	var m manifest.Manifest
-	if err := json.Unmarshal(data, &m); err != nil {
-		log.Fatalf("Failed to parse manifest: %v", err)
+		log.Fatalf("Failed to load manifest: %v", err)
 	}
 
 	fmt.Printf("Manifest info:\n")

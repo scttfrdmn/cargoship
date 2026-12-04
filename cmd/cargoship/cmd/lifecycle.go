@@ -125,6 +125,11 @@ func runLifecycle(cmd *cobra.Command, args []string) error {
 
 	s3Client := newS3Client(cfg)
 	manager := lifecycle.NewManager(s3Client, lifecycleBucket)
+	if lifecycleEstimateSize > 0 {
+		// #1443: the savings estimate's prices, from the one table or live,
+		// net of the contract pricing, not a table of lifecycle's own.
+		manager.WithPricer(commandCalculator(ctx, cmd.ErrOrStderr(), cfg.Region))
+	}
 
 	// Handle different operations
 	switch {

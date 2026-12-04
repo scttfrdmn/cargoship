@@ -108,17 +108,11 @@ func (c *Calculator) PriceSources() pricingfallback.Sources {
 	return out
 }
 
-// price returns key's component price net of c's contract (#1391), from its
-// list price: live when c has one (live reports it), else the table's. It
-// records where the price came from (the user's, for a price override) and,
-// for the table's, tells notify why. key names the price in PriceSources;
-// verb is as pricing.Contract.Rate takes it.
-func (c *Calculator) price(ctx context.Context, component pricingfallback.Component, class config.StorageClass, key, verb string,
-	live func(*pricing.PriceData) (float64, bool), table float64) float64 {
-	return c.priceRate(ctx, component, class, key, verb, live, table).Net
-}
-
-// priceRate is price's rate: the list price and the net one.
+// priceRate returns key's component price at list and net of c's contract
+// (#1391): the list price live when c has one (live reports it), else the
+// table's. It records where the price came from (the user's, for a price
+// override) and, for the table's, tells notify why. key names the price in
+// PriceSources; verb is as pricing.Contract.Rate takes it.
 func (c *Calculator) priceRate(ctx context.Context, component pricingfallback.Component, class config.StorageClass, key, verb string,
 	live func(*pricing.PriceData) (float64, bool), table float64) pricing.Rate {
 	r := c.rate(class, component, verb, c.listPrice(ctx, component, class, key, live, table))
@@ -128,7 +122,7 @@ func (c *Calculator) priceRate(ctx context.Context, component pricingfallback.Co
 	return r
 }
 
-// listPrice is price's list price.
+// listPrice is priceRate's list price.
 func (c *Calculator) listPrice(ctx context.Context, component pricingfallback.Component, class config.StorageClass, key string,
 	live func(*pricing.PriceData) (float64, bool), table float64) float64 {
 	reason := c.offline
@@ -382,16 +376,27 @@ func (c *Calculator) estimateArchives(ctx context.Context, archives []s3.Archive
 // calculateStorageCost calculates monthly storage cost for given size and
 // storage class: live, else from the canonical table (#237), saying so.
 func (c *Calculator) calculateStorageCost(ctx context.Context, sizeGB float64, storageClass config.StorageClass) float64 {
-	return sizeGB * c.storageRate(ctx, storageClass).Net
+	return sizeGB * c.StorageRate(ctx, storageClass).Net
 }
 
-// storageRate is storageClass's storage price per GB-month, at list and net.
-func (c *Calculator) storageRate(ctx context.Context, storageClass config.StorageClass) pricing.Rate {
+// StorageRate is storageClass's storage price in USD per GB-month, at list and
+// net of c's contract: live when c has live prices, else the canonical table's
+// (#237), telling c's notify so. A command outside the estimate stack prices
+// storage with it rather than a table of its own (#1443).
+func (c *Calculator) StorageRate(ctx context.Context, storageClass config.StorageClass) pricing.Rate {
 	return c.priceRate(ctx, pricingfallback.ComponentStorage, storageClass, string(storageClass), "",
 		func(d *pricing.PriceData) (float64, bool) {
 			p, ok := d.StoragePrice[storageClass]
 			return p, ok
 		}, pricingfallback.StoragePrice(storageClass))
+}
+
+// EgressRate is S3's internet egress price in USD per GB, at list and net of
+// c's contract (an egress waiver included), from where StorageRate's comes.
+func (c *Calculator) EgressRate(ctx context.Context) pricing.Rate {
+	return c.priceRate(ctx, pricingfallback.ComponentEgress, "", pricingfallback.EgressKey, "",
+		func(d *pricing.PriceData) (float64, bool) { return d.TransferPrice, d.TransferPrice > 0 },
+		pricingfallback.InternetEgressUSDPerGB)
 }
 
 // calculateTransferCost calculates data transfer cost (first 1GB free)
@@ -401,10 +406,7 @@ func (c *Calculator) calculateTransferCost(ctx context.Context, sizeGB float64) 
 	}
 
 	chargeableGB := sizeGB - 1.0
-	price := c.price(ctx, pricingfallback.ComponentEgress, "", pricingfallback.EgressKey, "",
-		func(d *pricing.PriceData) (float64, bool) { return d.TransferPrice, d.TransferPrice > 0 },
-		pricingfallback.InternetEgressUSDPerGB)
-	return chargeableGB * price
+	return chargeableGB * c.EgressRate(ctx).Net
 }
 
 // calculateRequestCost calculates PUT request costs. Both the live
@@ -416,11 +418,12 @@ func (c *Calculator) calculateRequestCost(ctx context.Context, numRequests int, 
 // putRequestPrice is the PUT-tier (PUT, COPY, POST, LIST) price per 1,000
 // requests of storageClass.
 func (c *Calculator) putRequestPrice(ctx context.Context, storageClass config.StorageClass) float64 {
-	return c.putRequestRate(ctx, storageClass).Net
+	return c.PutRequestRate(ctx, storageClass).Net
 }
 
-// putRequestRate is putRequestPrice at list and net.
-func (c *Calculator) putRequestRate(ctx context.Context, storageClass config.StorageClass) pricing.Rate {
+// PutRequestRate is storageClass's PUT-tier (PUT, COPY, POST, LIST) price in
+// USD per 1,000 requests, at list and net, from where StorageRate's comes.
+func (c *Calculator) PutRequestRate(ctx context.Context, storageClass config.StorageClass) pricing.Rate {
 	return c.priceRate(ctx, pricingfallback.ComponentRequests, storageClass, string(storageClass)+" PUT", "PUT",
 		func(d *pricing.PriceData) (float64, bool) {
 			p, ok := d.RequestPrice[storageClass]
@@ -915,7 +918,7 @@ func (c *Calculator) calculateListRequestCost(ctx context.Context, numRequests i
 // listRequestRate is a LIST's price per 1,000 requests, at list and net:
 // STANDARD's PUT tier (see calculateListRequestCost).
 func (c *Calculator) listRequestRate(ctx context.Context) pricing.Rate {
-	return c.putRequestRate(ctx, config.StorageClassStandard)
+	return c.PutRequestRate(ctx, config.StorageClassStandard)
 }
 
 // generateChunkingRecommendations generates cost optimization recommendations for chunking
@@ -976,45 +979,32 @@ func (c *Calculator) calculateRestoreCost(
 		RestoreSizeGB:   sizeGB,
 	}
 
-	// The list prices, per 1,000 restore requests and per GB, by class and tier.
-	var perThousand, perGB float64
-	switch storageClass {
-	case config.StorageClassGlacier:
-		switch restoreTier {
-		case "Expedited":
-			perThousand, perGB = GlacierRestoreRequestExpedited, GlacierRestorePerGBExpedited
-		case "Bulk":
-			perThousand, perGB = GlacierRestoreRequestBulk, GlacierRestorePerGBBulk
-		default: // Standard
-			perThousand, perGB = GlacierRestoreRequestStandard, GlacierRestorePerGBStandard
-		}
-
-	case config.StorageClassDeepArchive:
-		switch restoreTier {
-		case "Bulk":
-			perThousand, perGB = DeepArchiveRestoreRequestBulk, DeepArchiveRestorePerGBBulk
-		default: // Standard
-			perThousand, perGB = DeepArchiveRestoreRequestStandard, DeepArchiveRestorePerGBStandard
-		}
-
-	default:
-		// Non-archive tiers don't have restore costs
+	archive := pricingfallback.NeedsRestore(storageClass)
+	if !archive && pricingfallback.RetrievalPricePerGB(storageClass, restoreTier) == 0 {
+		// Nothing to restore, and no fee to read it back.
 		return breakdown
 	}
-	// #1391: net of the contract pricing. A retrieval_per_gb override replaces
-	// the per-GB price, not the requests'.
-	breakdown.RestoreRequestCost = c.rate(storageClass, pricingfallback.ComponentRetrieval, pricing.VerbRestoreRequest, perThousand).
-		Cost(float64(numObjects) / 1000).NetCost
-	breakdown.RestorePerGBCost = c.rate(storageClass, pricingfallback.ComponentRetrieval, "", perGB).Cost(sizeGB).NetCost
+	// The restore requests (archive classes) and the per-GB retrieval fee,
+	// which GLACIER_IR and the IA classes bill on reads too (#1442), through
+	// the pricer the restore pre-flight uses, so --max-restore-cost and these
+	// estimates agree. #1391: net of the contract pricing. A retrieval_per_gb
+	// override replaces the per-GB price, not the requests'.
+	rc := c.contract.Retrieval(storageClass, restoreTier, numObjects, sizeGB)
+	c.mu.Lock()
+	c.applied = pricing.MergeNames(c.applied, rc.Applied...)
+	c.mu.Unlock()
+	breakdown.RestoreRequestCost = rc.Requests.NetCost
+	breakdown.RestorePerGBCost = rc.PerGB.NetCost
 	// Restore prices are the table's: CargoShip doesn't read them from the
 	// Price List (#1391).
 	c.fellBack(pricingfallback.Fallback{Class: storageClass, Component: pricingfallback.ComponentRetrieval,
 		Region: c.region, Reason: pricingfallback.ReasonNotRead}, string(storageClass))
 
 	// Calculate temporary storage cost (restored objects stored in STANDARD for access)
-	// Assume restored data is kept for specified number of days
+	// Assume restored data is kept for specified number of days. Only an
+	// archive restore makes a temporary copy.
 	breakdown.RestoreDays = restoreDays
-	if restoreDays > 0 {
+	if restoreDays > 0 && archive {
 		standardStorageCost := c.calculateStorageCost(ctx, sizeGB, config.StorageClassStandard)
 		breakdown.TemporaryStorageCost = standardStorageCost * (float64(restoreDays) / 30.0)
 	}

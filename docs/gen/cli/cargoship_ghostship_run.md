@@ -15,6 +15,10 @@ Three forms:
   Signed config (pull):   cargoship ghostship run --config-url s3://BUCKET/BASE \
                             --public-key pub.pem --writer-id ID
 
+The single-source form needs a writer id: --writer-id, 'auto', or
+CARGOSHIP_WRITER_ID. Without one it exits 2 (#1448): it would write outside
+writers/&lt;id&gt;/, where 'fleet status' and 'fleet monitor' never look.
+
 With a config file, each entry in 'watch_paths' is backed up as its own source under
 one writer prefix (writers/&lt;id&gt;/). 'archival_rules' are ignored in sync mode (they
 belong to the legacy per-file model).

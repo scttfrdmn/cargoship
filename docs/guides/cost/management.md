@@ -107,6 +107,11 @@ CargoShip fits your recorded spending history to a model and projects forward at
 7, 14, 30, 60, and 90 days, with confidence intervals and model-accuracy metrics
 (R², MAE, RMSE).
 
+The history is indexed by calendar day: every day from your first recorded
+upload through yesterday counts, a day with no upload at $0, and today counts
+once it has an upload. A project that spent $10 on three days a month apart is
+spending about $0.50 a day, not $10.
+
 The confidence intervals are approximate. The `linear` model's 95% interval is
 the textbook least-squares prediction interval, which widens with the distance
 from the middle of your history. That interval assumes the day-to-day errors
@@ -145,7 +150,9 @@ above 0.9 is excellent. A low R² usually means you don't have enough history ye
 
 Burn rate is how fast you're spending. `cost burnrate` reports current daily,
 weekly, and monthly rates alongside historical stats (average, min, max,
-volatility) and a trend direction with predicted future rates.
+volatility) and a trend direction with predicted future rates. Like the
+forecasts, it counts every calendar day since the first upload in the window,
+so idle days bring the average down.
 
 ```bash
 cargoship cost burnrate --days 90
