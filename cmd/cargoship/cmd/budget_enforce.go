@@ -48,9 +48,19 @@ func loadBudgetGate(ctx context.Context, warn io.Writer, action string) (*cost.M
 // loads are the uploads the operation makes, usually one. Each is priced on its
 // own, so one upload's large chunks can't average away another's per-object
 // minimums.
+//
+// It re-reads the budget store first (#1441): ghostship run builds its manager
+// once and gates every cycle with it, so without the reload a budget set after
+// the agent started was never enforced, and each agent counted only its own
+// spend against a shared ceiling. A store that can't be re-read refuses, as one
+// that can't be loaded does (#1078).
 func enforceBudgetCaps(ctx context.Context, mgr *cost.Manager, projectID string, sc cargoconfig.StorageClass, region string, loads ...budgetLoad) error {
 	if mgr == nil {
 		return nil
+	}
+	if err := mgr.Reload(); err != nil {
+		return fmt.Errorf("refusing: budgets can't be enforced because the budget store could not be re-read: %w "+
+			"(repair the store, or pass --ignore-budget to skip the budget check)", err)
 	}
 	var sizeGB float64
 	for _, l := range loads {
@@ -61,14 +71,19 @@ func enforceBudgetCaps(ctx context.Context, mgr *cost.Manager, projectID string,
 	}
 	var estimated float64
 	for _, l := range loads {
-		est, err := mgr.EstimateOperationCost(ctx, "upload", l.sizeGB, l.objects, sc, region)
-		if lerr := mgr.CheckLivePricing(projectID, est, err); lerr != nil {
-			return fmt.Errorf("%w; allow pricing:GetProducts for these credentials, or pass --ignore-budget to skip the budget check", lerr)
+		// #1443: at the dearest class the load's objects can land in.
+		var worst float64
+		for _, class := range l.storageClasses(sc) {
+			est, err := mgr.EstimateOperationCost(ctx, "upload", l.sizeGB, l.objects, class, region)
+			if lerr := mgr.CheckLivePricing(projectID, est, err); lerr != nil {
+				return fmt.Errorf("%w; allow pricing:GetProducts for these credentials, or pass --ignore-budget to skip the budget check", lerr)
+			}
+			if err != nil || est == nil {
+				return nil // fail open: see above
+			}
+			worst = max(worst, est.TotalCost)
 		}
-		if err != nil || est == nil {
-			return nil // fail open: see above
-		}
-		estimated += est.TotalCost
+		estimated += worst
 	}
 	return mgr.CheckProjectBudget(projectID, estimated)
 }
@@ -78,9 +93,38 @@ func enforceBudgetCaps(ctx context.Context, mgr *cost.Manager, projectID string,
 // 100 MB per object). A direct-mode upload stores one object per file, so many
 // small files are many objects, each billed at least its class's minimum size
 // and each a PUT (#1294).
+//
+// classes, when set, are the storage classes its objects can land in, in place
+// of the gate's one class: --auto-tier picks one per chunk (per file, direct),
+// and which isn't known until each is uploaded, so the gate prices the load at
+// the dearest (#1443). It priced them all as STANDARD, the --storage-class
+// default.
 type budgetLoad struct {
 	sizeGB  float64
 	objects int64
+	classes []cargoconfig.StorageClass
+}
+
+// storageClasses is the classes l is priced at: l.classes, else sc.
+func (l budgetLoad) storageClasses(sc cargoconfig.StorageClass) []cargoconfig.StorageClass {
+	if len(l.classes) > 0 {
+		return l.classes
+	}
+	return []cargoconfig.StorageClass{sc}
+}
+
+// autoTierClasses is the classes an upload with sel, its --auto-tier selector,
+// can store objects in (sel.ReachableClasses), for budgetLoad.classes; nil
+// without --auto-tier.
+func autoTierClasses(sel *pipeline.StorageTierSelector) []cargoconfig.StorageClass {
+	if sel == nil || !sel.Enabled {
+		return nil
+	}
+	var classes []cargoconfig.StorageClass
+	for _, c := range sel.ReachableClasses() {
+		classes = append(classes, cargoconfig.StorageClass(c))
+	}
+	return classes
 }
 
 // gateObjects is the object count the gate prices an upload of rootPath with

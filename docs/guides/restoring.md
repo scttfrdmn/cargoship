@@ -192,7 +192,7 @@ for you and reports the estimated cost:
 - `--max-restore-cost` — abort if the estimated retrieval cost exceeds this USD limit.
   The check runs before any retrieval is requested, so an aborted restore costs nothing.
   It compares the **net** retrieval cost, after your
-  [contract pricing](/guides/cost/estimate#contract-pricing).
+  [contract pricing](/guides/cost/pricing#contract-pricing).
 - `--dry-run` — show the size and estimated cost without requesting a retrieval or
   restoring anything.
 
@@ -212,19 +212,32 @@ For a small upload whose one chunk is in DEEP_ARCHIVE, the dry run prints:
 
 ```
 🧊 1 chunk(s) are archived and need a retrieval request (none sent) — ready about 9–12 hours after one is sent
-💰 Estimated retrieval cost: $0.0006 USD (0.03 GB at Standard tier)
+💰 Estimated retrieval cost: $0.0007 USD (0.03 GB at Standard tier)
+   including $0.0001 for 1 restore request(s)
 
 📊 Dry-run summary:
    Chunks:            1
    Data (compressed): 31 MB
-   Retrieval cost:    $0.0006 USD (Standard tier)
+   Retrieval cost:    $0.0007 USD (Standard tier)
    Data transfer out: $0.0027 USD
                       if the data leaves AWS for the internet; to EC2 in us-east-1 it transfers nothing billable
 ```
 
-**Retrieval** is the thaw. It is priced net of your
-[contract pricing](/guides/cost/estimate#contract-pricing): a `retrieval_per_gb`
-override, or a discount on `retrieval`, shows as `net (list $…, savings $…)`.
+**Retrieval** is everything S3 bills to get the data back, apart from data
+transfer:
+- for each chunk in GLACIER or DEEP_ARCHIVE, a restore request (per 1,000:
+  GLACIER $10 expedited, $0.05 standard, free bulk; DEEP_ARCHIVE $0.10 standard,
+  $0.025 bulk) and the per-GB retrieval fee of its tier;
+- for each chunk in GLACIER_IR, STANDARD_IA or ONEZONE_IA, which is read
+  without a restore, the per-GB retrieval fee S3 bills on every read ($0.03 per
+  GB for GLACIER_IR, $0.01 for the IA classes).
+
+On many small chunks the requests can cost far more than the gigabytes: 1,000
+GLACIER chunks of 10 MiB at `expedited` cost $10.29, $10 of it requests. The
+prices are CargoShip's built-in table (said on stderr), net of your
+[contract pricing](/guides/cost/pricing#contract-pricing): a `retrieval_per_gb`
+override replaces the per-GB fee, a discount on `retrieval` comes off both, and
+either shows as `net (list $…, savings $…)`.
 
 **Data transfer out** is what downloading the restored data to a machine outside
 AWS costs. It assumes the data leaves AWS for the internet; a restore run on EC2
@@ -232,7 +245,7 @@ in the bucket's region transfers nothing billable, so ignore the line there. The
 price is AWS's internet egress, live from the Price List when the credentials
 allow `pricing:GetProducts` (else the built-in table, said on stderr), at its first
 tier: it errs high, never low. With an
-[egress waiver](/guides/cost/estimate#egress-waiver-gdew) configured, the line
+[egress waiver](/guides/cost/pricing#egress-waiver-gdew) configured, the line
 reads:
 
 ```
@@ -241,14 +254,16 @@ reads:
 
 `--max-restore-cost` caps the retrieval only, not the data transfer. With
 `--json`, the dry run gives `retrieval_cost_usd` (net), `retrieval_cost_list_net`,
-`egress_cost_usd` (net) and `egress` (`list_cost`, `net_cost`, `savings`,
-`list_price_per_gb`, `price_source`, `waiver`, `waiver_percent`, `assumes`); a
-finished restore's JSON gains `egress_cost_usd`. Nothing records restore costs in
+`egress_cost_usd` (net) and `egress` (`size_gb`, `list_cost`, `net_cost`,
+`savings`, `list_price_per_gb`, `price_source`, `discounts_applied`, `waiver`,
+`waiver_percent`, `assumes`); a finished restore's JSON gains `egress_cost_usd`.
+Where each price comes from is on [How CargoShip prices](/guides/cost/pricing). Nothing records restore costs in
 the budget ledger: budgets count uploads.
 
 ::: warning Retrieval costs real money
-Glacier and Deep Archive charge per-GB retrieval fees on top of storage, and
-`expedited` is billed at a premium. Use `--dry-run` to see the estimate and
+Glacier and Deep Archive charge a restore request per chunk and per-GB
+retrieval fees on top of storage, and `expedited` is billed at a premium.
+Glacier Instant Retrieval and the IA classes charge per GB read. Use `--dry-run` to see the estimate and
 `--max-restore-cost` as a hard ceiling so a large accidental restore can't run up
 the bill.
 :::

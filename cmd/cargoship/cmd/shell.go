@@ -94,7 +94,7 @@ func runArchiveShell(ctx context.Context, s3URL, region string, cacheGB int64) e
 	kmsClient := newKMSClient(cfg, s3Client, bucket)
 
 	// The whole dataset of an incremental version, not its delta (#975).
-	m, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID)
+	m, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID, false)
 	if err != nil {
 		return err
 	}

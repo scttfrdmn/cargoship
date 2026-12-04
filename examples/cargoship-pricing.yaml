@@ -1,0 +1,58 @@
+# Contract pricing and a shared budget store, for the cargoship CLI.
+#
+# Copy what you need into ~/.cargoship.yaml (or ~/.config/cargoship/.cargoship.yaml).
+# Every key here is one the CLI reads; a run names any key it doesn't read on
+# stderr, and `cargoship config --validate` lists them. A value the CLI can't use
+# (a discount of 100%, a negative price) stops every command with exit 2.
+#
+# The rules, with worked examples: https://cargoship.app/guides/cost/pricing
+# The key reference: https://cargoship.app/reference/configuration#cost-control-pricing
+#
+# This is not the shape of examples/cost-config.yaml, which is the internal
+# cargoship-cost tool's config. Most of that file's cost_control keys aren't read
+# by the CLI.
+
+cost_control:
+  # The budget store that upload, create upload, migrate, sync, resume and
+  # ghostship run enforce budgets from, and that `cargoship budget`, the cost
+  # reports and alerts use. Point everyone in a lab at the same one.
+  # CARGOSHIP_BUDGET_STORE overrides it. An absolute path, ~/path, or
+  # s3://bucket/prefix; a relative path is refused.
+  budget_store_location: s3://my-lab-bucket/cargoship-budgets
+
+  # true: when a cost budget applies, refuse an upload whose cost estimate takes
+  # a price from CargoShip's built-in table (or fails), instead of enforcing the
+  # budget on it. Live prices need pricing:GetProducts. Must be true or false.
+  require_live_pricing: false
+
+  # Your contract, applied on top of AWS's list prices. Estimates, cost records
+  # and budget checks are then net of it, with the list price and the savings
+  # beside. Budgets are enforced on net.
+  pricing:
+    # Taken off list prices one after another, in this order: 8% then 15% is
+    # 21.8% off, not 23%. A percent is at least 0 and below 100.
+    # storage_classes and components (storage, requests, retrieval, egress,
+    # monitoring) narrow a discount; without them it applies to everything.
+    discounts:
+      - name: EDP                    # an account-wide Enterprise Discount Program
+        percent: 8
+      - name: PPA archive            # a Private Pricing Addendum on archive storage
+        percent: 15
+        storage_classes: [GLACIER, DEEP_ARCHIVE]
+        components: [storage, retrieval]
+
+    # Fixed negotiated rates, in USD. An override replaces the list price of
+    # its part of the bill and is taken as net already: no discount applies on
+    # top. The rate below is an example, not a real price.
+    price_overrides:
+      DEEP_ARCHIVE:
+        storage_per_gb_month: 0.0008
+
+    # AWS's Global Data Egress Waiver, for research and education accounts.
+    # AWS applies it at the payer account, and CargoShip can't check that you
+    # are covered. percent defaults to 100; set it lower if your institution
+    # passes on only part of the credit. The restore and browse estimates of
+    # data transfer out are then net of it. Use program: none for no waiver.
+    egress_waiver:
+      program: gdew
+      percent: 100

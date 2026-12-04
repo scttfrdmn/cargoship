@@ -1,61 +1,35 @@
-# Example 4: Downloading Chunks from S3
+# Example 4: Downloading a manifest and a chunk from S3
 
-This example demonstrates how to download CargoShip chunks from S3.
+(The directory name is older than the program. It has nothing to do with
+`pkg/multiregion`.)
 
-## What This Example Shows
+Downloads an upload's manifest from S3, finds one chunk in it by file name, and
+downloads that chunk, with the AWS SDK v2 and the default credential chain.
 
-- Downloading manifest from S3
-- Downloading specific chunks from S3
-- Using AWS SDK v2 for S3 operations
-- Efficient chunk caching strategies
-
-## Use Case
-
-**ObjectFS Integration**: ObjectFS needs to download chunks on-demand when files are accessed. This example shows the pattern for:
-1. Download manifest once on mount
-2. Download chunks as needed
-3. Cache chunks locally
-4. Reuse cached chunks for subsequent file access
-
-## Running the Example
+## Running it
 
 ```bash
-# Download manifest and a specific chunk
-go run main.go s3://bucket/prefix/manifest.json chunk-001.tar.zst ./cache/
-
-# Downloads:
-# - s3://bucket/prefix/manifest.json → ./cache/manifest.json
-# - s3://bucket/prefix/shard-0/chunk-001.tar.zst → ./cache/chunk-001.tar.zst
+go run . s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4/manifest.json.gz chunk-0.tar.zst ./cache/
 ```
 
-## Key Concepts
+This downloads:
 
-### On-Demand Download
+- the manifest, to `./cache/manifest.json.gz`;
+- the chunk whose `s3_key` ends in `chunk-0.tar.zst`, for example
+  `cargoship/uploads/20261201-a1b2c3d4/shard-0/chunk-0.tar.zst`, to
+  `./cache/chunk-0.tar.zst`.
 
-ObjectFS should download chunks lazily:
-- Don't download all chunks on mount
-- Download only when files are accessed
-- Cache downloaded chunks for reuse
+The manifest is at `PREFIX/uploads/UPLOAD_ID/manifest.json.gz`, or under
+`PREFIX/writers/WRITER_ID/uploads/…` for a writer-isolated upload. Use example 3
+to extract a file from the chunk.
 
-### Cache Strategy
+The example is for chunked uploads. In a direct upload each file is its own
+object, at the file's `s3_key`. An encrypted manifest needs
+`manifest.DownloadFromS3WithDecryption`; see
+[Reading archives (Go library)](https://cargoship.app/reference/format/library-api).
 
-Recommended caching approach:
-```
-/var/cache/objectfs/
-├── manifests/
-│   └── <upload-id>/manifest.json
-└── chunks/
-    ├── <upload-id>/
-    │   ├── chunk-001.tar.zst (compressed)
-    │   └── chunk-001.tar (decompressed, cached)
-```
+## Caching
 
-### Performance
-
-- **Cold start** (no cache): Download + decompress
-- **Warm cache**: Read from local disk (100-1000x faster)
-- **Chunk granularity**: Download 100 files at once, not one-by-one
-
-## Next Steps
-
-See Example 5 for manifest validation and integrity checking.
+A filesystem on top of CargoShip, such as ObjectFS, would download the manifest
+once, fetch chunks only when a file in them is read, and keep them in a local
+cache, because one chunk holds many files.

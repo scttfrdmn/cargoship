@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -27,6 +28,7 @@ func NewBrowseCmd() *cobra.Command {
 		datasetID      string // #603: version-aware browse
 		version        int
 		asOfStr        string
+		allowRelocated bool // #1426
 	)
 
 	cmd := &cobra.Command{
@@ -103,11 +105,9 @@ Examples:
 				if perr != nil {
 					return perr
 				}
-				all, lerr := listUploadManifests(ctx, s3Client, kmsClient, bucket, prefix)
-				if lerr != nil {
-					return lerr
-				}
-				sel, serr := selectDatasetVersion(ctx, all, inMemoryFetch(all), datasetID, version, asOf)
+				// #1428: as restore, refused when a manifest here can't be
+				// read, unless --version names one that can.
+				sel, serr := resolveDatasetVersion(ctx, os.Stdout, s3Client, kmsClient, bucket, prefix, datasetID, version, asOf)
 				if serr != nil {
 					return serr
 				}
@@ -121,7 +121,7 @@ Examples:
 			// the full effective dataset (#552/#603) — so the browser lists (and
 			// can restore) every current file, not just this version's delta.
 			// Shared with `restore` via loadEffectiveManifest.
-			m, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID)
+			m, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated)
 			if err != nil {
 				return err
 			}
@@ -235,6 +235,7 @@ Examples:
 	cmd.Flags().StringVar(&datasetID, "dataset-id", "", "Browse a version of this dataset (S3_URL is then the bucket/prefix); see 'cargoship dataset list'")
 	cmd.Flags().IntVar(&version, "version", 0, "With --dataset-id: the version ordinal to browse (default: latest)")
 	cmd.Flags().StringVar(&asOfStr, "as-of", "", "With --dataset-id: browse the newest version made on or before this day (YYYY-MM-DD, in the local time zone)")
+	addAllowRelocatedFlag(cmd, &allowRelocated)
 
 	return cmd
 }

@@ -579,10 +579,19 @@ func downloadAndExtractFiles(ctx context.Context, s3Client *s3.Client, bucket, c
 			continue
 		}
 
-		// Read file contents into memory
-		data, err := io.ReadAll(tarReader)
+		// #1430: the member is held in memory, so it is read only to the size
+		// the manifest records for it. A member whose header claims more (a
+		// few KB of zstd can declare gigabytes) is refused before any of it is
+		// read, as restore refuses a size mismatch (#1040).
+		if header.Size != fileEntry.Size {
+			return nil, fmt.Errorf("file %s: the archive holds %d bytes but the manifest records %d", header.Name, header.Size, fileEntry.Size)
+		}
+		data, err := io.ReadAll(io.LimitReader(tarReader, fileEntry.Size))
 		if err != nil {
 			return nil, fmt.Errorf("failed to read file %s: %w", header.Name, err)
+		}
+		if int64(len(data)) != fileEntry.Size {
+			return nil, fmt.Errorf("file %s: the archive holds %d bytes but the manifest records %d", header.Name, len(data), fileEntry.Size)
 		}
 
 		extracted = append(extracted, extractedFile{

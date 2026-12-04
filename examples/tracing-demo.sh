@@ -1,166 +1,80 @@
 #!/bin/bash
-# Demonstration of CargoShip distributed tracing capabilities
-# This script shows various tracing configurations and their outputs
+# Prints the CargoShip tracing and metrics commands, with a short explanation of
+# each. It runs no upload (that needs AWS credentials and a bucket), so nothing
+# here touches S3. Run it from the repository root.
+#
+# The full guide: https://cargoship.app/guides/features/observability
 
-set -e
+set -euo pipefail
 
-echo "🔍 CargoShip Distributed Tracing Demo"
-echo "====================================="
-echo ""
-
-# Check if cargoship binary exists
-if [ ! -f "./cargoship" ]; then
-    echo "Building cargoship binary..."
-    go build -o cargoship ./cmd/cargoship
-    echo "✅ Build complete"
-    echo ""
-fi
-
-# Create test data directory
-TEST_DIR="./test-tracing-data"
-if [ ! -d "$TEST_DIR" ]; then
-    echo "Creating test data directory..."
-    mkdir -p "$TEST_DIR"
-    echo "test file 1" > "$TEST_DIR/file1.txt"
-    echo "test file 2" > "$TEST_DIR/file2.txt"
-    echo "test file 3" > "$TEST_DIR/file3.txt"
-    echo "✅ Test data created"
-    echo ""
-fi
-
-# Demo 1: Stdout tracing (default)
-echo "📝 Demo 1: Stdout Tracing"
-echo "-------------------------"
-echo "Command: ./cargoship upload --tracing"
-echo ""
-echo "This will output trace spans in JSON format to stdout."
-echo "You'll see the complete span hierarchy:"
-echo "  - upload-request (root)"
-echo "    - pipeline-execution"
-echo "      - scanner-stage"
-echo "      - archiver-stage"
-echo "      - uploader-stage"
-echo "        - job-N (per upload)"
-echo ""
-read -p "Press Enter to run (or Ctrl+C to skip)..."
+echo "CargoShip tracing and metrics"
+echo "============================="
 echo ""
 
-# Note: This would need a real S3 bucket to work
-# ./cargoship upload "$TEST_DIR" s3://test-bucket/demo --tracing --quiet
-
-echo "⚠️  Skipping actual execution (requires AWS credentials and S3 bucket)"
+# Demo 1: stdout tracing (the default exporter)
+echo "1. Spans on stdout"
+echo "------------------"
+echo "  cargoship upload ./data s3://bucket/prefix --tracing"
+echo ""
+echo "Prints the spans as JSON. Their hierarchy:"
+echo "  upload                  the whole run"
+echo "    pipeline.<stage>      a pipeline stage, such as pipeline.scanner"
+echo "    pipeline.job          one per chunk"
+echo "      pipeline.retry      one per retried attempt"
 echo ""
 
-# Demo 2: Jaeger tracing
-echo "📊 Demo 2: Jaeger Tracing"
-echo "-------------------------"
-echo "To use Jaeger tracing:"
+# Demo 2: Jaeger, through its OTLP gRPC receiver
+echo "2. Jaeger"
+echo "---------"
+echo "The otlp exporter speaks OTLP over gRPC without TLS, which Jaeger receives on"
+echo "port 4317. There is no separate jaeger exporter."
 echo ""
-echo "1. Start Jaeger (using Docker):"
-echo "   docker run -d --name jaeger \\"
-echo "     -p 16686:16686 \\"
-echo "     -p 14268:14268 \\"
-echo "     jaegertracing/all-in-one:latest"
+echo "  docker run -d --name jaeger \\"
+echo "    -e COLLECTOR_OTLP_ENABLED=true \\"
+echo "    -p 16686:16686 -p 4317:4317 \\"
+echo "    jaegertracing/all-in-one:latest"
 echo ""
-echo "2. Upload with Jaeger tracing:"
-echo "   ./cargoship upload ./data s3://bucket/prefix \\"
-echo "     --tracing \\"
-echo "     --tracing-exporter jaeger \\"
-echo "     --tracing-endpoint localhost:14268"
+echo "  cargoship upload ./data s3://bucket/prefix \\"
+echo "    --tracing --tracing-exporter otlp \\"
+echo "    --tracing-endpoint localhost:4317"
 echo ""
-echo "3. View traces in Jaeger UI:"
-echo "   Open http://localhost:16686 in your browser"
-echo ""
-echo "You'll see a visual trace timeline showing:"
-echo "  - Duration of each pipeline stage"
-echo "  - Parallel job execution"
-echo "  - Retry attempts (if any)"
-echo "  - S3 operation details"
+echo "Then open http://localhost:16686."
 echo ""
 
-# Demo 3: OTLP tracing (OpenTelemetry Collector)
-echo "🚀 Demo 3: OTLP Tracing"
-echo "----------------------"
-echo "For production deployments with OpenTelemetry Collector:"
-echo ""
-echo "1. Start OpenTelemetry Collector"
-echo "2. Configure collector endpoint"
-echo "3. Run upload:"
-echo "   ./cargoship upload ./data s3://bucket/prefix \\"
-echo "     --tracing \\"
-echo "     --tracing-exporter otlp \\"
-echo "     --tracing-endpoint localhost:4317"
+# Demo 3: any OpenTelemetry Collector
+echo "3. An OpenTelemetry Collector"
+echo "-----------------------------"
+echo "  cargoship upload ./data s3://bucket/prefix \\"
+echo "    --tracing --tracing-exporter otlp \\"
+echo "    --tracing-endpoint collector.internal:4317"
 echo ""
 
-# Demo 4: Combined tracing + metrics
-echo "📈 Demo 4: Tracing + Prometheus Metrics"
-echo "---------------------------------------"
-echo "Combine distributed tracing with Prometheus metrics:"
+# Demo 4: tracing and Prometheus metrics together
+echo "4. Tracing and Prometheus metrics"
+echo "---------------------------------"
+echo "  cargoship upload ./data s3://bucket/prefix \\"
+echo "    --tracing --tracing-exporter otlp \\"
+echo "    --tracing-endpoint localhost:4317 \\"
+echo "    --prometheus-addr localhost:9090"
 echo ""
-echo "./cargoship upload ./data s3://bucket/prefix \\"
-echo "  --tracing \\"
-echo "  --tracing-exporter jaeger \\"
-echo "  --tracing-endpoint localhost:14268 \\"
-echo "  --prometheus-addr :9090"
-echo ""
-echo "Then access:"
-echo "  - Traces: http://localhost:16686 (Jaeger UI)"
-echo "  - Metrics: http://localhost:9090/metrics (Prometheus)"
+echo "Metrics are at http://localhost:9090/metrics while the upload runs. The"
+echo "endpoint is unauthenticated, so it must bind a loopback address: :9090 or"
+echo "0.0.0.0:9090 is refused unless you add --allow-public-observability."
 echo ""
 
-# Demo 5: Sampling
-echo "🎲 Demo 5: Trace Sampling"
-echo "-------------------------"
-echo "For high-volume uploads, use sampling to reduce overhead:"
+# Demo 5: sampling
+echo "5. Sampling"
+echo "-----------"
+echo "  cargoship upload ./data s3://bucket/prefix \\"
+echo "    --tracing --tracing-sample-rate 0.1"
 echo ""
-echo "# Sample 10% of traces"
-echo "./cargoship upload ./data s3://bucket/prefix \\"
-echo "  --tracing \\"
-echo "  --tracing-sample-rate 0.1"
-echo ""
-echo "This captures:"
-echo "  - 10% of upload traces for analysis"
-echo "  - 90% reduction in tracing overhead"
-echo "  - Still provides statistical visibility"
+echo "Records 10% of traces. The default is 1.0, every trace."
 echo ""
 
-# Demo 6: Disabled tracing
-echo "⚡ Demo 6: Tracing Disabled (Default)"
-echo "-------------------------------------"
-echo "By default, tracing is disabled for zero overhead:"
+# Demo 6: off
+echo "6. Off (the default)"
+echo "--------------------"
+echo "  cargoship upload ./data s3://bucket/prefix"
 echo ""
-echo "./cargoship upload ./data s3://bucket/prefix"
+echo "Without --tracing, no spans are recorded or exported."
 echo ""
-echo "No tracing flags = no tracing overhead"
-echo ""
-
-# Summary
-echo "📚 Key Capabilities Demonstrated"
-echo "================================="
-echo "✅ Distributed tracing with OpenTelemetry"
-echo "✅ Multiple exporters: stdout, Jaeger, OTLP"
-echo "✅ Complete span hierarchy (upload → stages → jobs)"
-echo "✅ Trace context propagation across goroutines"
-echo "✅ Log enrichment with trace IDs"
-echo "✅ Prometheus metrics integration"
-echo "✅ Configurable sampling rates"
-echo "✅ Zero overhead when disabled"
-echo ""
-
-echo "For more information, see:"
-echo "  - Issue #155: https://github.com/scttfrdmn/cargoship/issues/155"
-echo "  - Documentation: docs/observability.md"
-echo ""
-
-# Cleanup
-echo "🧹 Cleanup"
-echo "----------"
-read -p "Delete test data directory? (y/N) " -n 1 -r
-echo
-if [[ $REPLY =~ ^[Yy]$ ]]; then
-    rm -rf "$TEST_DIR"
-    echo "✅ Cleaned up test data"
-fi
-
-echo ""
-echo "Demo complete! 🎉"

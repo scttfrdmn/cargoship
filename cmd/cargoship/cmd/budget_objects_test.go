@@ -73,7 +73,7 @@ func TestBudgetGate_CountsDirectUploadObjects(t *testing.T) {
 
 	// The recorder prices what the upload stored.
 	recordUploadCost(ctx, &cobra.Command{}, "rec", string(ia), "us-east-1",
-		&pipeline.Result{UploadID: "u", DirectUpload: true, TotalFiles: n, TotalChunks: 1, TotalBytes: int64(n * len(body))}, nil)
+		&pipeline.Result{UploadID: "u", DirectUpload: true, TotalFiles: n, TotalChunks: 1, TotalBytes: int64(n * len(body))}, int64(n*len(body)), nil)
 	recorded, err := loadCostManager(ctx)
 	require.NoError(t, err)
 	assert.InDelta(t, want, recorded.GetReporter().GetProjectCosts("rec"), 1e-9)

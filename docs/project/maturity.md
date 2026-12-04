@@ -55,6 +55,7 @@ it (and CI enforces those citations resolve) on the
 | **Archive & manifest format** | **Stable** | Documented in the [format spec](/reference/format/). Manifest is `v2.2`; `v2.1`/`v2.0` remain readable. Backward-readable across the versions the spec states — your archives don't become unreadable on upgrade. |
 | **Core upload / verify / restore** | **Stable** | The canonical `cargoship upload`, `verify`, `download`, and `restore` paths are covered by integration + regression tests. |
 | **Cost, budget & lifecycle** | **Stable** | Estimation, budgets/quotas, and lifecycle commands are established. |
+| **Pricing: contract pricing, GDEW, net enforcement** | **Beta** | New in v0.49.0: discounts, price overrides and the GDEW egress waiver under `cost_control.pricing`, with budgets enforced on net. `cost benchmark-compare` still prices without the contract ([#1449](https://github.com/scttfrdmn/cargoship/issues/1449)), and the keys may change between minor releases. See [How CargoShip prices](/guides/cost/pricing). |
 | **Sharding & compression** | **Stable** | Multi-prefix sharding and content-aware zstd are core to the pipeline. |
 | **Encryption (SSE / KMS-envelope manifest)** | **Stable** | See the [security model](/project/security). |
 | **DVC integration** | **Beta** | The Go `dvc` commands and Python plugin work; command surface and metadata may change between minor releases (changes are documented per release). |

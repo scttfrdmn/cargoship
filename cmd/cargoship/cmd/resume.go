@@ -12,6 +12,7 @@ import (
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
@@ -133,13 +134,10 @@ Each state file contains upload progress, configuration, and file hashes.
 			}
 			// #991: an interrupted upload records no cost, so the completed upload
 			// is recorded whole, as upload would have.
-			uploaded := state.TotalBytes
-			if result.TotalBytes > uploaded {
-				uploaded = result.TotalBytes
-			}
 			recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 				projectID: projectID, storageClass: state.StorageClass, region: state.Region,
-				uploadID: state.UploadID, bytes: uploaded, objects: result.StoredObjects(),
+				uploadID: state.UploadID, objects: result.StoredObjects(),
+				bytes: resumedUploadBytes(pipe.GetManifest(), max(state.TotalBytes, result.TotalBytes)),
 			})
 			fmt.Printf("✅ Upload %s resumed and completed.\n", uploadID)
 			return nil
@@ -377,11 +375,26 @@ func displayUploadInfo(state *resume.UploadState) {
 	}
 
 	// Status
-	if state.IsComplete() {
+	switch {
+	case state.IsComplete():
 		fmt.Printf("   ✅ Status:       Complete\n")
-	} else {
+	case state.AllFilesStored():
+		// #1438: interrupted before its final manifest.
+		fmt.Printf("   🔄 Status:       Every file stored; resume writes the final manifest\n")
+	default:
 		fmt.Printf("   🔄 Status:       In Progress\n")
 	}
+}
+
+// resumedUploadBytes is the size a completed resume records in the budget:
+// the whole upload's, its final manifest's TotalBytes, since the interrupted
+// run recorded nothing (#991, #1438). A resumed run's own result counts only
+// the chunks it sent. Without a manifest it is fallback.
+func resumedUploadBytes(m *manifest.Manifest, fallback int64) int64 {
+	if m != nil && m.TotalBytes > 0 {
+		return m.TotalBytes
+	}
+	return fallback
 }
 
 // makeProgressBar creates a text-based progress bar

@@ -40,16 +40,24 @@ func TestMigrateDisplayResult_NextStepsNameTheUpload(t *testing.T) {
 	assert.NotContains(t, out, "s3://b//uploads", "a bucket-root destination")
 }
 
-// TestFleetCheckError: one monitor pass fails when a writer is stale or an
-// alert or budget check failed (#1045).
+// TestFleetCheckError: one monitor pass fails when a writer is stale (#1045)
+// or unhealthy (#1420), no writer was found (#1421), or an alert or budget
+// check failed.
 func TestFleetCheckError(t *testing.T) {
-	assert.NoError(t, fleetCheckError(0, 3, 0, nil))
+	assert.NoError(t, fleetCheckError(fleetPass{writers: 3}, nil))
 	for name, err := range map[string]error{
-		"stale":        fleetCheckError(1, 3, 0, nil),
-		"alert failed": fleetCheckError(1, 3, 1, nil),
-		"budget":       fleetCheckError(0, 3, 0, assert.AnError),
+		"stale":        fleetCheckError(fleetPass{writers: 3, stale: 1}, nil),
+		"unhealthy":    fleetCheckError(fleetPass{writers: 3, unhealthy: 1}, nil),
+		"empty":        fleetCheckError(fleetPass{empty: true}, nil),
+		"alert failed": fleetCheckError(fleetPass{writers: 3, stale: 1, alertFailures: 1}, nil),
+		"budget":       fleetCheckError(fleetPass{writers: 3}, assert.AnError),
 	} {
 		assert.Error(t, err, name)
 	}
-	assert.Contains(t, fleetCheckError(2, 5, 1, nil).Error(), "2 of 5 writer(s) stale; 1 stale-writer alert(s) failed to send")
+	assert.Contains(t, fleetCheckError(fleetPass{writers: 5, stale: 2, alertFailures: 1}, nil).Error(),
+		"2 of 5 writer(s) stale; 1 stale-writer alert(s) failed to send")
+	assert.EqualError(t, fleetCheckError(fleetPass{writers: 3, unhealthy: 1}, nil), "fleet check: 1 of 3 writer(s) unhealthy")
+	assert.Contains(t, fleetCheckError(fleetPass{empty: true}, nil).Error(), "no writers found (pass --allow-empty")
+	// Not worded like a usage error, which would exit 2 (exitcode.go usagePatterns).
+	assert.Equal(t, ExitError, ExitCode(fleetCheckError(fleetPass{empty: true}, nil)))
 }

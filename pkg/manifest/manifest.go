@@ -810,8 +810,9 @@ func parseManifestJSON(data []byte) (*Manifest, error) {
 
 // UploadToS3 uploads the manifest to S3 in plaintext. It refuses a manifest
 // marked ManifestEncrypted (--encrypt-manifest): that one must go through
-// UploadToS3WithEncryption, or not be written at all (#1001).
-func (m *Manifest) UploadToS3(ctx context.Context, s3Client *s3.Client, compress bool) error {
+// UploadToS3WithEncryption, or not be written at all (#1001). opts change how
+// it is stored (CreateOnly, #1436).
+func (m *Manifest) UploadToS3(ctx context.Context, s3Client *s3.Client, compress bool, opts ...WriteOption) error {
 	if m.Encryption != nil && m.Encryption.ManifestEncrypted {
 		return fmt.Errorf("refusing to write manifest %s in plaintext: it is marked encrypted (--encrypt-manifest)", m.UploadID)
 	}
@@ -854,8 +855,7 @@ func (m *Manifest) UploadToS3(ctx context.Context, s3Client *s3.Client, compress
 	}
 	m.applyManifestSSE(input)
 
-	_, err = s3Client.PutObject(ctx, input)
-	if err != nil {
+	if err := putManifestObject(ctx, s3Client, input, opts); err != nil {
 		return fmt.Errorf("failed to upload manifest to S3: %w", err)
 	}
 
@@ -876,11 +876,11 @@ func (m *Manifest) applyManifestSSE(input *s3.PutObjectInput) {
 }
 
 // UploadToS3WithEncryption uploads the manifest to S3 with optional KMS encryption (Issue #163)
-func (m *Manifest) UploadToS3WithEncryption(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, compress bool) error {
+func (m *Manifest) UploadToS3WithEncryption(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, compress bool, opts ...WriteOption) error {
 	// Check if manifest encryption is enabled
 	if m.Encryption == nil || !m.Encryption.ManifestEncrypted {
 		// No encryption - use regular upload
-		return m.UploadToS3(ctx, s3Client, compress)
+		return m.UploadToS3(ctx, s3Client, compress, opts...)
 	}
 	// #1001: an encrypted manifest with no key used to fall through to the
 	// plaintext upload. Encrypt or fail.
@@ -956,8 +956,7 @@ func (m *Manifest) UploadToS3WithEncryption(ctx context.Context, s3Client *s3.Cl
 	}
 	m.applyManifestSSE(input)
 
-	_, err = s3Client.PutObject(ctx, input)
-	if err != nil {
+	if err := putManifestObject(ctx, s3Client, input, opts); err != nil {
 		return fmt.Errorf("failed to upload encrypted manifest to S3: %w", err)
 	}
 
@@ -975,9 +974,18 @@ func (m *Manifest) UploadToS3WithEncryption(ctx context.Context, s3Client *s3.Cl
 // writer before #1012 put it ("/uploads/…" at a bucket root, "<p>//uploads/…"
 // for a prefix typed with a trailing slash). Compressed before uncompressed at
 // each location.
+//
+// #1426: a manifest that records another upload ID than uploadID is refused
+// with an *UploadIDMismatchError; see DownloadFromS3WithOptions.
 func DownloadFromS3(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID string) (*Manifest, error) {
-	m, _, err := downloadPlaintextManifest(ctx, s3Client, bucket, prefix, uploadID)
-	return m, err
+	m, key, err := downloadPlaintextManifest(ctx, s3Client, bucket, prefix, uploadID)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkUploadID(m, uploadID, "s3://"+bucket+"/"+key); err != nil {
+		return nil, err
+	}
+	return m, nil
 }
 
 // downloadPlaintextManifest is DownloadFromS3, also returning the key it read.
@@ -1031,7 +1039,39 @@ func DownloadFromS3WithDecryption(ctx context.Context, s3Client *s3.Client, kmsC
 // encryption is refused with ErrManifestDowngrade: cargoship never writes one
 // (#1001), so it means the encrypted manifest was deleted and a plaintext one
 // planted in its place.
+//
+// #1426: a manifest that records another upload ID than uploadID is refused
+// with an *UploadIDMismatchError; see DownloadFromS3WithOptions.
 func DownloadFromS3WithSource(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, bucket, prefix, uploadID string) (*Manifest, ManifestSource, error) {
+	return DownloadFromS3WithOptions(ctx, s3Client, kmsClient, bucket, prefix, uploadID, DownloadOptions{})
+}
+
+// DownloadFromS3WithOptions is DownloadFromS3WithSource with opts.
+//
+// #1426: the manifest must record uploadID, the upload it is read as. One that
+// records another is a copy or a move of that upload, and its keys name that
+// upload's objects, so it is refused with an *UploadIDMismatchError. With
+// opts.AllowRelocated it is re-rooted at uploadID instead (RelocateUploadID),
+// and ManifestSource.RelocatedFrom names the upload ID it records.
+func DownloadFromS3WithOptions(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, bucket, prefix, uploadID string,
+	opts DownloadOptions) (*Manifest, ManifestSource, error) {
+	m, src, err := downloadManifestWithSource(ctx, s3Client, kmsClient, bucket, prefix, uploadID)
+	if err != nil {
+		return nil, src, err
+	}
+	if err := checkUploadID(m, uploadID, "s3://"+src.Bucket+"/"+src.Key); err != nil {
+		if !opts.AllowRelocated {
+			return nil, src, err
+		}
+		src.RelocatedFrom = m.UploadID
+		RelocateUploadID(m, uploadID)
+	}
+	return m, src, nil
+}
+
+// downloadManifestWithSource is DownloadFromS3WithSource without the upload
+// ID check.
+func downloadManifestWithSource(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, bucket, prefix, uploadID string) (*Manifest, ManifestSource, error) {
 	// CSH-SEC-004: the identity a bound manifest must decrypt under is derived
 	// from the upload we are fetching, not from the ciphertext — so a manifest
 	// swapped in from another upload fails to decrypt.

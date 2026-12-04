@@ -66,6 +66,9 @@ func TestValidateConfig(t *testing.T) {
 			c.ArchivalRules[0].MinAge, c.ArchivalRules[0].MaxAge = 2*time.Hour, time.Hour
 		}, "max_age"},
 		{"encrypt_manifest without a key", func(c *GhostShipConfig) { c.EncryptManifest = true }, "encrypt_manifest"}, // #990
+		// #1450: a share of the previous version's files.
+		{"negative max_delete_percent", func(c *GhostShipConfig) { c.WatchPaths[0].MaxDeletePercent = -1 }, "max_delete_percent"},
+		{"max_delete_percent over 100", func(c *GhostShipConfig) { c.WatchPaths[0].MaxDeletePercent = 101 }, "max_delete_percent"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -90,6 +93,18 @@ func TestValidateConfig(t *testing.T) {
 		}
 		if countSeverity(issues, SeverityError) != 0 {
 			t.Errorf("broad+delete should warn, not error: %+v", issues)
+		}
+	})
+
+	// #1450: 0 (the default) through 100 (no cap) are valid.
+	t.Run("max_delete_percent in range is valid", func(t *testing.T) {
+		for _, pct := range []int{0, 1, 50, 100} {
+			c := validConfig()
+			c.WatchPaths[0].MaxDeletePercent = pct
+			c.WatchPaths[0].AllowEmptySource = true
+			if hasIssue(ValidateConfig(c), SeverityError, "max_delete_percent") {
+				t.Errorf("max_delete_percent %d should be valid: %+v", pct, ValidateConfig(c))
+			}
 		}
 	})
 
