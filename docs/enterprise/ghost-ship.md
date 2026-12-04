@@ -386,6 +386,17 @@ there is no saved config to run, a refused pulled config means the agent exits n
 and backs nothing up. That is the case on a first start, and when the saved config can't
 run any more.
 
+**A config the agent can't save isn't adopted** (since v0.51.0, #1419). Every check
+below depends on the saved config, so the agent adopts a pulled config only once it has
+saved it. If the baseline directory can't be written (a container user that doesn't own
+the state volume, say), the pulled config is refused like any other: the agent keeps
+running the config it saved last, reports the refusal in `config_error`, and `--once`
+exits non-zero; with none saved it exits non-zero and backs nothing up. The error names
+the directory to make writable. Before, the agent adopted the config with a warning, and
+with nothing saved every restart was a first start, so a rollback or a scope widening was
+adopted unchecked. The same holds for a [pin](#a-watch-path-that-is-a-symbolic-link): a
+followed watch path whose pin can't be saved isn't backed up.
+
 **A saved config that can't run still guards.** A saved config can stop being runnable
 after the writer adopted it: it has an unknown key and the agent now runs `--strict`, a
 validation rule added in an upgrade rejects it, or it was signed by a key you have since
@@ -446,7 +457,10 @@ path, flips `recursive` on, adds includes, removes excludes, or enables
 (itself inside the signed bytes). Without that explicit opt-in the daemon keeps the
 last-good config and reports `config_error`. Set `allow_scope_expansion: true` on the
 rollout that legitimately widens scope. `validate-config --baseline` (above) prints a
-`WIDENS-SCOPE:` line for each widening before you deploy.
+`WIDENS-SCOPE:` line for each widening before you deploy. A writer that adopts such a
+config logs each widening as a warning, `adopted config that widens scope
+(allow_scope_expansion=true)`, whether it adopts it on a refresh or when it starts (so a
+`--once` run under cron logs it too, since v0.51.0).
 
 **No silently ignored keys.** A key no config field reads, such as `exclude_pattern`
 where `exclude_patterns` was meant, would be ignored, and the files it meant to exclude
