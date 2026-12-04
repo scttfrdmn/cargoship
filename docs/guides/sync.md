@@ -180,7 +180,9 @@ them:
   and chunks from the size of the whole source tree. A dataset that starts small
   (direct versions) and later grows past the thresholds (chunked versions), or the
   reverse, mixes the two, and then `prune` refuses it. The data stays fully
-  restorable.
+  restorable. A version that only records deletions stores neither, so it
+  doesn't make a chain mixed. Before v0.51.0 it counted as direct, and `prune`
+  refused every chunked dataset that had one.
 - **Encrypted manifests** (`--encrypt-manifest`).
 
 **Do not** apply an age-based S3
