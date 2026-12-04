@@ -38,9 +38,17 @@ func TestRecordUploadCost_PersistsAcrossManagers(t *testing.T) {
 	assert.InDelta(t, 10.0, mgr.GetReporter().GetProjectVolume("proj-record"), 1e-6)
 }
 
-// smallObjectsCost is what n objects under 128 KB cost in class at the fallback
-// prices: each is billed at the class's minimum size and is one PUT (#1294).
+// smallObjectBytes is the size of each file the small-file tests write.
+const smallObjectBytes = 10 * 1024
+
+// smallObjectsCost is what n objects of smallObjectBytes cost in class at the
+// fallback prices: each is billed as S3 bills it, at least the class's minimum
+// size and GLACIER's and DEEP_ARCHIVE's 40 KB, 8 KB of it at STANDARD's price
+// (#1528), and each is one PUT (#1294).
 func smallObjectsCost(n int, class cargoconfig.StorageClass) float64 {
-	minGB := float64(pricingfallback.MinBillableObjectBytes(class)) / (1 << 30)
-	return float64(n)*minGB*pricingfallback.StoragePrice(class) + float64(n)/1000*pricingfallback.PutRequestPrice(class)
+	sizeGB := float64(n*smallObjectBytes) / (1 << 30)
+	billed := pricingfallback.BilledStorageGB(class, n, sizeGB, smallObjectBytes/1024)
+	return billed.ClassGB*pricingfallback.StoragePrice(class) +
+		billed.StandardGB*pricingfallback.StoragePrice(cargoconfig.StorageClassStandard) +
+		float64(n)/1000*pricingfallback.PutRequestPrice(class)
 }
