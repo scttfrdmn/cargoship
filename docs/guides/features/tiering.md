@@ -78,6 +78,16 @@ accept the prompt in automation, and set `--tier-max` to bound how cold anything
 can go.
 :::
 
+## Budgets
+
+Which class each chunk lands in isn't known until it is uploaded, so the
+[budget gate](/guides/cost/budgets) prices an `--auto-tier` upload at the dearest
+class the tiers can reach under `--tier-max`. For large files that is STANDARD's
+storage; for many small files stored directly it can be DEEP_ARCHIVE's, whose
+PUTs cost ten times STANDARD's. The cost recorded after the upload is still
+priced as STANDARD
+([#1443](https://github.com/scttfrdmn/cargoship/issues/1443)).
+
 ## See also
 
 - [Multi-prefix sharding](/guides/features/sharding) — how chunks map to shards.
