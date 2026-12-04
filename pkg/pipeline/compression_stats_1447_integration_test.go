@@ -84,6 +84,7 @@ func TestUpload_RecordsTheCompressionItAchieved(t *testing.T) {
 			} else {
 				assert.Contains(t, []int{1, 3, 6, 9}, m.CompressionLevel, "a content-aware tier")
 			}
+			assert.False(t, m.PlaceholderCompression(), "the values are measured, not placeholders")
 		})
 	}
 }

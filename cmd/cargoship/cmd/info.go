@@ -176,9 +176,8 @@ Examples:
 			for _, shard := range m.Shards {
 				totalCompressedSize += shard.CompressedSize
 			}
-			fmt.Printf("   Compressed Size:  %s (%.1f%% of original)\n",
-				humanize.Bytes(uint64(totalCompressedSize)),
-				m.CompressionRatio*100)
+			fmt.Printf("   Compressed Size:  %s (%s)\n",
+				humanize.Bytes(uint64(totalCompressedSize)), compressionShareText(m))
 
 			// Space savings
 			savedBytes := m.TotalBytes - totalCompressedSize
@@ -193,10 +192,8 @@ Examples:
 			// Compression settings
 			fmt.Printf("🗜️  %s\n", makeHeader("Compression"))
 			fmt.Printf("   Algorithm:        %s\n", m.CompressionType)
-			fmt.Printf("   Level:            %d\n", m.CompressionLevel)
-			fmt.Printf("   Ratio:            %.2f:1 (%.1f%% of original)\n",
-				1.0/m.CompressionRatio,
-				m.CompressionRatio*100)
+			fmt.Printf("   Level:            %s\n", compressionLevelText(m))
+			fmt.Printf("   Ratio:            %s\n", compressionRatioText(m))
 			fmt.Println()
 
 			// Shard distribution
@@ -417,6 +414,43 @@ func parseVersionedTarget(s3URL, datasetID string) (bucket, prefix, uploadID str
 		return "", "", "", fmt.Errorf("%w: invalid S3 URL: %w", ErrUsage, err)
 	}
 	return bucket, prefix, "", nil
+}
+
+// compressionShareText is m's stored size as a share of its files' size, such
+// as "27.0% of original" (#1447). A manifest written before v0.51.0 recorded a
+// placeholder ratio, so the share comes from its chunk sizes.
+func compressionShareText(m *manifest.Manifest) string {
+	r, ok := m.AchievedCompressionRatio()
+	if !ok {
+		return "share of original not recorded"
+	}
+	return fmt.Sprintf("%.1f%% of original", r*100)
+}
+
+// compressionRatioText is m's compression as "3.70:1 (27.0% of original)"
+// (#1447).
+func compressionRatioText(m *manifest.Manifest) string {
+	r, ok := m.AchievedCompressionRatio()
+	switch {
+	case !ok:
+		return "not recorded (written before v0.51.0)"
+	case r <= 0:
+		return compressionShareText(m)
+	}
+	return fmt.Sprintf("%.2f:1 (%s)", 1/r, compressionShareText(m))
+}
+
+// compressionLevelText is m's compression_level as info shows it (#1447): the
+// level most chunks were compressed at, "none" when no chunk was, and "not
+// recorded" for the placeholder a writer before v0.51.0 left.
+func compressionLevelText(m *manifest.Manifest) string {
+	switch {
+	case m.PlaceholderCompression():
+		return "not recorded (written before v0.51.0)"
+	case m.CompressionLevel <= 0:
+		return "none (no chunk was compressed)"
+	}
+	return fmt.Sprintf("%d (the level most chunks were compressed at)", m.CompressionLevel)
 }
 
 // uploadURL returns the s3://bucket/prefix/uploads/<id> URL that info, list,

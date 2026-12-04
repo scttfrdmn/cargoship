@@ -781,7 +781,8 @@ func TestBuilder_FullWorkflow(t *testing.T) {
 	assert.Equal(t, 4, manifest.ShardCount)
 	assert.Equal(t, "zstd", manifest.CompressionType)
 	assert.Equal(t, 3, manifest.CompressionLevel)
-	assert.Equal(t, 0.45, manifest.CompressionRatio)
+	// Finalize records the ratio the chunks achieved, not the one set (#1447).
+	assert.InDelta(t, float64(1382+1843)/float64(3072+4096), manifest.CompressionRatio, 1e-12)
 	assert.NotZero(t, manifest.CompletedAt)
 
 	// Verify files have S3 keys

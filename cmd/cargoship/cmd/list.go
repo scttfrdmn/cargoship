@@ -150,10 +150,10 @@ JSON output (--json):
 			} else {
 				fmt.Printf("📊 Stats: %d files, %d chunks, %d shards\n",
 					m.TotalFiles, m.TotalChunks, m.ShardCount)
-				fmt.Printf("💾 Size: %s uncompressed, %s compressed (%.1f%% ratio)\n",
+				fmt.Printf("💾 Size: %s uncompressed, %s compressed (%s)\n",
 					humanize.Bytes(uint64(m.TotalBytes)),
 					humanize.Bytes(uint64(totalCompressedSize)),
-					m.CompressionRatio*100)
+					compressionShareText(m)) // #1447
 			}
 			if es.chained {
 				fmt.Printf("🔗 %s: these are the whole dataset as of this version; "+

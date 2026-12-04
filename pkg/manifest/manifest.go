@@ -85,6 +85,10 @@ type Builder struct {
 	// scan made an upload of n files O(n²) under the lock (#1342). Entries are
 	// only ever appended, so a position never moves.
 	byPath map[string]int
+
+	// chunkLevels counts the compressed chunks by the zstd level they were
+	// compressed at (RecordChunkLevel, #1447).
+	chunkLevels map[int]int
 }
 
 // fileEntryKey is a FileEntry's unique identity for dedup — its path, plus the
@@ -185,6 +189,19 @@ func NewBuilderFromExisting(existing *Manifest) (*Builder, error) {
 		seen:     seen,
 	}
 	b.reindexFiles()
+	// #1447: the interrupted run's compressed chunks count at the level its
+	// manifest records, which a writer before v0.51.0 left a placeholder.
+	if existing.CompressionLevel > 0 && !existing.PlaceholderCompression() {
+		n := 0
+		for _, c := range cloned.Chunks {
+			if strings.HasSuffix(c.S3Key, ".tar.zst") {
+				n++
+			}
+		}
+		if n > 0 {
+			b.chunkLevels = map[int]int{existing.CompressionLevel: n}
+		}
+	}
 	return b, nil
 }
 
@@ -346,7 +363,8 @@ func (b *Builder) AddChunk(entry ChunkEntry) {
 	b.manifest.TotalChunks++
 }
 
-// SetCompression sets compression information (thread-safe)
+// SetCompression sets compression information (thread-safe). Finalize
+// replaces level and ratio with what the chunks recorded (#1447).
 func (b *Builder) SetCompression(compressionType string, level int, ratio float64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -354,6 +372,90 @@ func (b *Builder) SetCompression(compressionType string, level int, ratio float6
 	b.manifest.CompressionType = compressionType
 	b.manifest.CompressionLevel = level
 	b.manifest.CompressionRatio = ratio
+}
+
+// RecordChunkLevel counts a chunk compressed at zstd level level, and sets the
+// manifest's compression_level to the level most chunks used, so a partial
+// manifest carries it too (thread-safe, #1447). Level 0, a plain tar chunk, is
+// not counted.
+func (b *Builder) RecordChunkLevel(level int) {
+	if level <= 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.chunkLevels == nil {
+		b.chunkLevels = make(map[int]int)
+	}
+	b.chunkLevels[level]++
+	b.manifest.CompressionLevel = mostCommonLevel(b.chunkLevels)
+}
+
+// mostCommonLevel returns the level with the most chunks; on a tie, the lowest
+// of those levels. It returns 0 for no chunks.
+func mostCommonLevel(counts map[int]int) int {
+	best, bestN := 0, 0
+	for level, n := range counts {
+		if n > bestN || (n == bestN && level < best) {
+			best, bestN = level, n
+		}
+	}
+	return best
+}
+
+// recordAchievedCompression sets m's compression_ratio to its chunks' stored
+// bytes over their files' bytes, and, with levels, compression_level to the
+// level most compressed chunks used (#1447). Both were placeholders before
+// v0.51.0: 1.0 and 3. An upload with no chunks (direct, or empty) stores its
+// files as they are, ratio 1.0, at level 0. With no levels counted, the level
+// m already records stays: a resume that compressed no chunk keeps the level
+// its partial manifest records.
+func (m *Manifest) recordAchievedCompression(levels map[int]int) {
+	var stored, original int64
+	for _, c := range m.Chunks {
+		stored += c.CompressedSize
+		original += c.UncompressedSize
+	}
+	switch {
+	case len(m.Chunks) == 0:
+		m.CompressionRatio, m.CompressionLevel = 1.0, 0
+		return
+	case original > 0:
+		m.CompressionRatio = float64(stored) / float64(original)
+	default: // chunks of empty files only
+		m.CompressionRatio = 1.0
+	}
+	if len(levels) > 0 {
+		m.CompressionLevel = mostCommonLevel(levels)
+	}
+}
+
+// PlaceholderCompression reports whether m's compression_level and
+// compression_ratio are the placeholders every writer before v0.51.0 recorded,
+// 3 and 1.0, rather than what the upload achieved (#1447). A reader treats
+// them as unknown; AchievedCompressionRatio gives the ratio from the chunks.
+func (m *Manifest) PlaceholderCompression() bool {
+	return m.CompressionLevel == 3 && m.CompressionRatio == 1.0
+}
+
+// AchievedCompressionRatio returns m's stored bytes over its files' bytes: the
+// compression_ratio it records, or, for a manifest with the placeholders of a
+// writer before v0.51.0 (PlaceholderCompression), the ratio its chunks' sizes
+// give (#1447). ok is false when m records placeholders and has no chunk sizes
+// to compute it from.
+func (m *Manifest) AchievedCompressionRatio() (ratio float64, ok bool) {
+	if !m.PlaceholderCompression() {
+		return m.CompressionRatio, true
+	}
+	var stored, original int64
+	for _, c := range m.Chunks {
+		stored += c.CompressedSize
+		original += c.UncompressedSize
+	}
+	if original <= 0 {
+		return 0, false
+	}
+	return float64(stored) / float64(original), true
 }
 
 // SetShardCount sets the number of shards (thread-safe)
@@ -659,12 +761,15 @@ func (b *Builder) PatchDuplicateLocations(index *FileDeduplicationIndex) {
 	}
 }
 
-// Finalize completes the manifest and returns it (thread-safe)
+// Finalize completes the manifest and returns it (thread-safe). It records the
+// compression the chunks achieved (#1447): compression_ratio from their sizes,
+// and compression_level from RecordChunkLevel.
 func (b *Builder) Finalize() *Manifest {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	b.manifest.CompletedAt = time.Now()
+	b.manifest.recordAchievedCompression(b.chunkLevels) // #1447
 	return b.manifest
 }
 

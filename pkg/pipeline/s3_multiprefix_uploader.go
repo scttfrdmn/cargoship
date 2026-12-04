@@ -428,6 +428,7 @@ func (s *S3MultiPrefixUploaderStage) processJob(ctx context.Context, job *Job, p
 				Checksum:         checksum,
 				Frames:           frames,
 			})
+			builder.RecordChunkLevel(job.CompressionLevel) // #1447
 
 			// Update shard stats
 			builder.UpdateShardStats(
