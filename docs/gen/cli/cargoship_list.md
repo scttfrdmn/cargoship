@@ -38,6 +38,12 @@ JSON output (--json):
   compressed; its stored_bytes is the files' size, and a chunked upload's is
   compressed_bytes.
 
+  An incremental version (a sync) is listed as the whole dataset as of that
+  version, as restore reads it: the totals, chunks and files include the
+  files it reads from earlier versions. Its JSON adds incremental (true),
+  version_files and version_bytes (what the version itself stored); shards
+  is the version's own.
+
 
 ```
 cargoship list [s3://bucket/prefix/uploads/upload-id] [flags]
@@ -54,7 +60,7 @@ cargoship list [s3://bucket/prefix/uploads/upload-id] [flags]
   -p, --prefix string      S3 prefix for upload (default: empty)
   -r, --region string      AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
   -u, --upload-id string   Upload ID to query (or provide S3 URL as argument)
-      --verbose            Show verbose output with full file details
+  -v, --verbose            Show verbose output with full file details
 ```
 
 ### Options inherited from parent commands

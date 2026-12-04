@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -305,6 +306,14 @@ Examples:
 			if noDirectUpload && forceDirectUpload {
 				return fmt.Errorf("%w: --direct-upload=false and --force-direct-upload contradict each other", ErrUsage)
 			}
+			// #1461: these shape chunks, and direct mode makes none, so automatic
+			// direct mode dropped them without a word. Setting one now packs the
+			// tree into chunks; forcing direct mode as well is a contradiction.
+			chunkFlags := changedFlags(cmd, chunkShapingFlags...)
+			if len(chunkFlags) > 0 && (directUpload || forceDirectUpload) {
+				return fmt.Errorf("%w: %s %s chunks, and --direct-upload and --force-direct-upload store each file as its own object, in no chunk",
+					ErrUsage, strings.Join(chunkFlags, ", "), shapesVerb(chunkFlags))
+			}
 			// #1243: 0 turns automatic direct mode off, since no tree fits under a
 			// 0 MB limit; it used to be replaced by the 500 MB default.
 			directThresholdMB, _ := cmd.Flags().GetInt("direct-upload-threshold-mb")
@@ -332,6 +341,18 @@ Examples:
 			}
 			if tierStrategy == "tier-aware" && !autoTier {
 				return fmt.Errorf("%w: --tier-strategy=tier-aware requires --auto-tier to be enabled", ErrUsage)
+			}
+			// #1464: these only shape --auto-tier and --check-access, and were
+			// accepted and dropped without them.
+			if !autoTier {
+				if err := flagsApplyOnly(cmd, "with --auto-tier", "tier-max", "tier-hot-days", "tier-cold-days", "tier-archive-days"); err != nil {
+					return err
+				}
+			}
+			if checkAccess, _ := cmd.Flags().GetBool("check-access"); !checkAccess {
+				if err := flagsApplyOnly(cmd, "with --check-access", "fail-on"); err != nil {
+					return err
+				}
 			}
 			uploadTagMap, err := parseUploadTags(uploadTags) // Issue #183
 			if err != nil {
@@ -435,6 +456,11 @@ Examples:
 						// #1282: and in the transfer mode it started in.
 						if resumeMode, aerr = resumeTransferMode(detectedState, directUpload, forceDirectUpload, noDirectUpload); aerr != nil {
 							return aerr
+						}
+						if resumeMode == resume.TransferModeDirect && len(chunkFlags) > 0 { // #1461
+							return fmt.Errorf("%w: upload %s stores each file as its own object, in no chunk, and %s %s chunks; "+
+								"resume it without them, or use --force-restart to start a new upload",
+								ErrUsage, detectedState.UploadID, strings.Join(chunkFlags, ", "), shapesVerb(chunkFlags))
 						}
 						// #1439: and over the shards it started with.
 						if shardCount, aerr = resumeShardCount(detectedState, shardCount); aerr != nil {
@@ -540,7 +566,7 @@ Examples:
 						shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 						defer cancel()
 						if err := tracerProvider.Shutdown(shutdownCtx); err != nil {
-							_, _ = fmt.Fprintf(cmd.OutOrStderr(), "Warning: failed to shutdown tracer: %v\n", err)
+							_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to shutdown tracer: %v\n", err)
 						}
 					}()
 				}
@@ -565,7 +591,7 @@ Examples:
 				// Start metrics HTTP server in background
 				go func() {
 					if err := metricsCollector.ServeMetrics(prometheusAddr); err != nil {
-						_, _ = fmt.Fprintf(cmd.OutOrStderr(), "Warning: metrics server failed: %v\n", err)
+						_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: metrics server failed: %v\n", err)
 					}
 				}()
 
@@ -573,7 +599,7 @@ Examples:
 					shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 					defer cancel()
 					if err := metricsCollector.Shutdown(shutdownCtx); err != nil {
-						_, _ = fmt.Fprintf(cmd.OutOrStderr(), "Warning: failed to shutdown metrics server: %v\n", err)
+						_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to shutdown metrics server: %v\n", err)
 					}
 				}()
 
@@ -627,10 +653,17 @@ Examples:
 			var dvcPipelineData *manifest.DVCPipeline
 			if dvcStage != "" {
 				extracted, pipeErr := manifest.ExtractDVCPipeline(absPath, dvcStage)
-				if pipeErr != nil {
-					_, _ = fmt.Fprintf(cmd.OutOrStderr(),
+				switch {
+				case pipeErr != nil:
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 						"⚠️  DVC pipeline extraction failed: %v\n", pipeErr)
-				} else {
+				case extracted.Command == "":
+					// #1461: no dvc.yaml, or no such stage in it, was passed over
+					// and the manifest recorded the stage name with no data. A
+					// DVC stage always has a cmd.
+					return fmt.Errorf("%w: --dvc-stage %q: no such stage in %s, or no such file",
+						ErrUsage, dvcStage, filepath.Join(absPath, "dvc.yaml"))
+				default:
 					dvcPipelineData = extracted
 					if !quiet && dvcPipelineData.Command != "" {
 						lockShort := dvcPipelineData.LockHash
@@ -646,10 +679,16 @@ Examples:
 			var gitMetadataData *manifest.GitMetadata
 			if includeGitMetadata {
 				extracted, gitErr := manifest.ExtractGitMetadata(absPath)
-				if gitErr != nil {
-					_, _ = fmt.Fprintf(cmd.OutOrStderr(),
+				switch {
+				case gitErr != nil:
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 						"⚠️  Git metadata extraction failed: %v\n", gitErr)
-				} else {
+				case extracted.Commit == "":
+					// #1461: this was silent, and an empty record was kept.
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
+						"⚠️  --git-metadata: %s is not in a git repository with a commit (or git isn't installed); "+
+							"the manifest records no git metadata\n", absPath)
+				default:
 					gitMetadataData = extracted
 					if !quiet && gitMetadataData.Commit != "" {
 						commitShort := gitMetadataData.Commit
@@ -816,6 +855,14 @@ Examples:
 				}
 			case directThresholdMB == 0:
 				pipeline.DisableAutoDirectUpload(pipelineConfig)
+			case len(chunkFlags) > 0 && !forceDirectUpload && !directUpload:
+				// #1461: a chunk-only flag was set, so pack the tree into chunks
+				// rather than drop the flag in automatic direct mode.
+				pipeline.DisableAutoDirectUpload(pipelineConfig)
+				if !quiet {
+					fmt.Printf("📦 %s %s chunks: packing every file into chunks, not direct objects\n",
+						strings.Join(chunkFlags, ", "), shapesVerb(chunkFlags))
+				}
 			}
 			pipeline.KeepTransferMode(pipelineConfig, resumeMode) // #1282
 
@@ -989,15 +1036,15 @@ Examples:
 					metricsCollector.RecordUploadError(ctx, result.UploadID, "upload_failed", "pipeline")
 				}
 
-				_, _ = fmt.Fprintf(cmd.OutOrStderr(), "\n❌ Upload failed\n")
-				_, _ = fmt.Fprintf(cmd.OutOrStderr(), "   Errors: %d\n", len(result.Errors))
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "\n❌ Upload failed\n")
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "   Errors: %d\n", len(result.Errors))
 				for i, err := range result.Errors {
 					if i < 5 { // Show first 5 errors
-						_, _ = fmt.Fprintf(cmd.OutOrStderr(), "   • %v\n", err)
+						_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "   • %v\n", err)
 					}
 				}
 				if len(result.Errors) > 5 {
-					_, _ = fmt.Fprintf(cmd.OutOrStderr(), "   ... and %d more errors\n", len(result.Errors)-5)
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "   ... and %d more errors\n", len(result.Errors)-5)
 				}
 				// #1359: and what the cleanup left in S3, however many errors there are.
 				if cerr := result.CleanupError(); cerr != nil {
@@ -1040,7 +1087,7 @@ Examples:
 						mk = kmsClient
 					}
 					if rerr := rewriteFinalManifest(ctx, s3Client, mk, m, encryptManifest); rerr != nil {
-						_, _ = fmt.Fprintf(cmd.OutOrStderr(),
+						_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 							"⚠️  DVC annotation manifest re-upload failed: %v\n", rerr)
 					} else if !quiet {
 						fmt.Println("📋 DVC stage annotations written to manifest")
@@ -1062,7 +1109,7 @@ Examples:
 				if m := pipe.GetManifest(); m != nil {
 					n, dvcErr := m.GenerateDVCFiles(outDir, dvcOpts)
 					if dvcErr != nil {
-						_, _ = fmt.Fprintf(cmd.OutOrStderr(),
+						_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 							"⚠️  DVC file generation failed: %v\n", dvcErr)
 					} else if !quiet {
 						fmt.Printf("📄 DVC files generated: %d .dvc files → %s\n", n, outDir)
@@ -1445,26 +1492,48 @@ func uploadManifestExists(ctx context.Context, s3Client *s3.Client, bucket, pref
 // so `cargoship budget status <project>` reflects real spend and persists it
 // across runs (#246). Best-effort: any failure is a warning to stderr, never a
 // command error — the upload has already succeeded. bytes is the upload's size:
-// result.TotalBytes, or the whole upload's for a resume (#1438).
+// result.TotalBytes, or the whole upload's for a resume (#1438). An upload
+// whose objects are in several storage classes (--auto-tier) is recorded per
+// class (#1497; see uploadClassUsage).
 func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storageClass, region string, result *pipeline.Result, bytes int64, tags map[string]string) {
 	mgr, err := loadCostManager(ctx)
 	if err != nil {
-		_, _ = fmt.Fprintf(cmd.OutOrStderr(), "⚠️  cost tracking skipped: %v\n", err)
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  cost tracking skipped: %v\n", err)
 		return
 	}
-	if err := mgr.RecordCompletedUpload(
+	if err := mgr.RecordCompletedUploadByClass(
 		ctx,
 		result.UploadID,
-		bytes,
-		result.StoredObjects(), // #1294: one per file in direct mode
-		cargoconfig.StorageClass(storageClass),
+		uploadClassUsage(storageClass, result, bytes),
 		region,
 		result.UploadID,
 		projectID,
 		tags,
 	); err != nil {
-		_, _ = fmt.Fprintf(cmd.OutOrStderr(), "⚠️  cost tracking failed: %v\n", err)
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  cost tracking failed: %v\n", err)
 	}
+}
+
+// uploadClassUsage is what the budget ledger records for a completed upload:
+// what it stored in each storage class (#1497). An upload whose objects are all
+// in storageClass, the requested class, which is every upload without
+// --auto-tier, is one entry of bytes and its stored objects (#1294). Under
+// --auto-tier the chunks, or the direct files, are in the classes the tier
+// selector chose, and the ledger used to price all of them as storageClass.
+func uploadClassUsage(storageClass string, result *pipeline.Result, bytes int64) []cost.ClassUsage {
+	requested := cargoconfig.StorageClass(storageClass)
+	if requested == "" {
+		requested = cargoconfig.StorageClassStandard
+	}
+	usage := make([]cost.ClassUsage, 0, len(result.StoredByClass))
+	for class, t := range result.StoredByClass {
+		usage = append(usage, cost.ClassUsage{StorageClass: cargoconfig.StorageClass(class), SizeBytes: t.Bytes, Objects: t.Objects})
+	}
+	if len(usage) == 0 || len(usage) == 1 && usage[0].StorageClass == requested {
+		return []cost.ClassUsage{{StorageClass: requested, SizeBytes: bytes, Objects: result.StoredObjects()}}
+	}
+	sort.Slice(usage, func(i, j int) bool { return usage[i].StorageClass < usage[j].StorageClass })
+	return usage
 }
 
 // recordUploadOutcome assembles a metadata-only UploadOutcome from what the
@@ -1473,7 +1542,11 @@ func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storag
 // best-effort: the store is a no-op unless the user opted in, and any error is
 // a warning, never a command failure (the upload has already succeeded).
 func recordUploadOutcome(cmd *cobra.Command, projectID, storageClass, region string, compressionLevel int, result *pipeline.Result, m *manifest.Manifest) {
-	store := cost.NewUploadHistoryStore("")
+	store, err := uploadHistoryStore() // #1464: the config file's location too
+	if err != nil {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  upload history not recorded: %v\n", err)
+		return
+	}
 	if !store.Enabled() || result == nil {
 		return
 	}
@@ -1522,7 +1595,7 @@ func recordUploadOutcome(cmd *cobra.Command, projectID, storageClass, region str
 	// Without a manifest, ShardCount stays 0 (unknown) rather than misreporting.
 
 	if err := store.Append(outcome); err != nil {
-		_, _ = fmt.Fprintf(cmd.OutOrStderr(), "⚠️  upload history not recorded: %v\n", err)
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  upload history not recorded: %v\n", err)
 	}
 }
 

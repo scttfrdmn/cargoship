@@ -83,7 +83,9 @@ See [Encryption](/guides/features/encryption).
   `--overwrite` or `--skip-existing`. Two files of one version whose names would
   become one file on the destination (`README` and `readme` on a case-insensitive
   filesystem such as macOS or Windows, or two Unicode forms of `café` on macOS) are
-  refused too.
+  refused too. So are two such names from different versions of a dataset, which
+  could be a rename or two files, unless you pass `--newest-name-wins` to keep
+  only the newer one.
 
 ## What `verify` proves
 

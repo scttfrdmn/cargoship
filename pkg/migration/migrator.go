@@ -389,6 +389,7 @@ func (m *Migrator) pipelineConfig(req *MigrateRequest, dest *S3Location, sourceP
 	cfg.S3Region = req.Region
 	cfg.S3Client = m.s3Client
 	cfg.S3StorageClass = req.StorageClass
+	cfg.KMSKeyID = req.KMSKeyID // #1459
 	cfg.CompressionLevel = req.CompressionLevel
 
 	// CargoHold sharding

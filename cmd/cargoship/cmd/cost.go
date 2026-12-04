@@ -105,12 +105,18 @@ Examples:
   cargoship cost estimate --size 1TB --region eu-west-1
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// #1464: the help offered download, which always failed with
+			// "unsupported operation", after the AWS config had loaded.
+			if operation != "upload" && operation != "archive" {
+				return fmt.Errorf("%w: --operation %q: only upload is estimated (for a restore's cost, see 'cargoship restore --dry-run')",
+					ErrUsage, operation)
+			}
 			return runCostEstimate(cmd.Context(), resolveRegion(cmd.Context(), region), size, storageClass, operation, jsonOutput)
 		},
 	}
 	estimateCmd.Flags().StringVar(&size, "size", "", "Data size (e.g., 100GB, 500MB, 1TB) (required)")
 	estimateCmd.Flags().StringVar(&storageClass, "storage-class", "STANDARD", "Storage class (STANDARD, STANDARD_IA, GLACIER, etc.)")
-	estimateCmd.Flags().StringVar(&operation, "operation", "upload", "Operation type (upload, download)")
+	estimateCmd.Flags().StringVar(&operation, "operation", "upload", "Operation to estimate: upload, the only one")
 	if err := estimateCmd.MarkFlagRequired("size"); err != nil {
 		panic(fmt.Sprintf("failed to mark size flag as required: %v", err))
 	}
@@ -226,6 +232,15 @@ Examples:
 			agencyFlag, _ := cmd.Flags().GetString("agency")
 			textFlag, _ := cmd.Flags().GetBool("text")
 			formatFlag, _ := cmd.Flags().GetString("format")
+			// #1464: each report reads its own flags; one given to the other
+			// report was ignored.
+			if formatFlag == "compliance" || budgetFlag != "" {
+				if err := flagsApplyOnly(cmd, "to the standard report, not a compliance report", "period"); err != nil {
+					return err
+				}
+			} else if err := flagsApplyOnly(cmd, "to a compliance report (--format compliance)", "text", "grant", "agency"); err != nil {
+				return err
+			}
 
 			// #1331: an unsupported value used to run the default instead (an NSF
 			// report for --agency DOE, the standard report for --format csv).
@@ -463,15 +478,15 @@ Output format is JSON for easy integration with benchmark scripts.
 
 Examples:
   # Compare CargoShip (3:1 compression) vs competitor (no compression)
-  cargoship cost benchmark-compare --size 100GB --files 10000 \
+  cargoship cost benchmark-compare --size-gb 100 --files 10000 \
     --compression-ratio 3.0 --storage-class GLACIER
 
   # Compare with deduplication
-  cargoship cost benchmark-compare --size 100GB --files 10000 \
+  cargoship cost benchmark-compare --size-gb 100 --files 10000 \
     --compression-ratio 2.0 --dedup-ratio 2.0
 
   # Competitor cost only
-  cargoship cost benchmark-compare --tool s5cmd --size 100GB --files 10000
+  cargoship cost benchmark-compare --tool s5cmd --size-gb 100 --files 10000
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			tool, _ := cmd.Flags().GetString("tool")
@@ -808,18 +823,23 @@ func runReport(ctx context.Context, region, period, outputFile string, jsonOutpu
 
 // Helper functions
 
+// loadAWSConfigForCost loads the AWS config for a cost command, with region
+// the --region flag ("" for none), and the cost settings priced in the region
+// it resolved.
+//
+// #1461: it loaded the built-in default profile and region, us-east-1, so the
+// config file's aws.profile and aws.region, and AWS_REGION, were ignored, and
+// an s3:// budget store was read under another identity than the budget gates
+// use. Both now resolve as for every other command (#989).
 func loadAWSConfigForCost(ctx context.Context, region string) (aws.Config, *cargoconfig.AWSConfig, error) {
 	// The defaults and the config file's cost_control pricing (#1391).
 	cargoConfig := costConfig()
-	if region != "" {
-		cargoConfig.Region = region
-	}
 
-	// Load AWS SDK config
-	awsCfg, err := cargoconfig.LoadAWSConfig(ctx, cargoConfig.Profile, cargoConfig.Region)
+	awsCfg, err := loadAWSConfig(ctx, region, "")
 	if err != nil {
 		return aws.Config{}, nil, fmt.Errorf("failed to load AWS config: %w", err)
 	}
+	cargoConfig.Region = awsCfg.Region
 
 	return awsCfg, cargoConfig, nil
 }
@@ -1883,7 +1903,10 @@ func runComplianceReport(ctx context.Context, region, budgetID, grantNumber, age
 // history is disabled it prints how to enable it rather than erroring, so the
 // command is discoverable.
 func runCostHistory(cmd *cobra.Command, limit int, jsonOutput bool) error {
-	store := cost.NewUploadHistoryStore("")
+	store, err := uploadHistoryStore() // #1464: the config file's location too
+	if err != nil {
+		return err
+	}
 	if !store.Enabled() {
 		if jsonOutput {
 			enc := json.NewEncoder(cmd.OutOrStdout())

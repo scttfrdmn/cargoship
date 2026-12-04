@@ -11,13 +11,14 @@ The download command provides efficient selective extraction by:
 2. Identifying which chunks contain the requested files
 3. Only downloading and extracting necessary chunks (10x faster than full download)
 
-Selective extraction options:
+Selective extraction options (give one; none downloads every file):
   --pattern    : Glob pattern, matched against the path relative to the
                  uploaded directory, the full path, or the file name
                  (e.g., "*.log", "data/*.csv")
   --files      : Comma-separated file paths, matched as restore --file matches:
                  the recorded path, a unique path suffix, or a unique file name
-  --shard-ids  : Only download specific shard IDs (0-7 by default)
+  --shard-ids  : Only download the files in these shards, numbered from 0 to
+                 the upload's shard count minus 1 ('info --verbose' lists them)
 
 Examples:
   # Download all files from an upload
@@ -47,19 +48,20 @@ cargoship download S3_URL OUTPUT_DIR [flags]
 ### Options
 
 ```
-      --allow-relocated   Read an upload copied or moved here whose manifest records another upload ID, from its own objects (keys under the recorded upload's uploads/<id>/ are read under this upload's)
-      --dry-run           Show what would be downloaded without actually downloading
-      --files strings     Comma-separated file paths to download: the recorded path, a unique path suffix, or a unique file name (as restore --file)
-      --flatten           Write downloaded files by basename into the output dir instead of recreating their directory structure
-  -h, --help              help for download
-      --no-verify         Skip restore-time checksum verification (faster, but won't detect corrupted stored data)
-      --overwrite         Replace files that already exist at the destination (by default the restore is refused)
-      --pattern string    Filter files by glob pattern, matched against the path relative to the uploaded directory, the full path, or the file name (e.g., '*.log', 'data/*.csv')
-  -r, --region string     AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
-      --shard-ids ints    Comma-separated list of shard IDs to download (0-7)
-      --skip-existing     Keep files that already exist at the destination and restore the rest
-      --verbose           List each selected file before downloading, and every recorded failure after
-      --workers int       Chunks (or direct-mode objects) to download and extract in parallel (default 16)
+      --allow-relocated    Read an upload copied or moved here whose manifest records another upload ID, from its own objects (keys under the recorded upload's uploads/<id>/ are read under this upload's)
+      --dry-run            Show what would be downloaded without actually downloading
+      --files strings      Comma-separated file paths to download: the recorded path, a unique path suffix, or a unique file name (as restore --file)
+      --flatten            Write downloaded files by basename into the output dir instead of recreating their directory structure
+  -h, --help               help for download
+      --newest-name-wins   When names from different versions differ only in case or Unicode normalization and the destination can't tell them apart, restore the newer version's file and leave the older out (a rename, or two files; by default the restore is refused)
+      --no-verify          Skip restore-time checksum verification (faster, but won't detect corrupted stored data)
+      --overwrite          Replace files that already exist at the destination (by default the restore is refused)
+      --pattern string     Filter files by glob pattern, matched against the path relative to the uploaded directory, the full path, or the file name (e.g., '*.log', 'data/*.csv')
+  -r, --region string      AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
+      --shard-ids ints     Comma-separated shard IDs to download, from 0 to the upload's shard count minus 1 ('info --verbose' lists them)
+      --skip-existing      Keep files that already exist at the destination and restore the rest
+  -v, --verbose            List each selected file before downloading, and every recorded failure after
+      --workers int        Chunks (or direct-mode objects) to download and extract in parallel (default 16)
 ```
 
 ### Options inherited from parent commands

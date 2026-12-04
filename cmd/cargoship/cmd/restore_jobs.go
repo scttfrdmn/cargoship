@@ -91,7 +91,10 @@ func newRestoreJobsCheckCmd() *cobra.Command {
 		Use:   "check [job-id]",
 		Short: "Check Glacier restore status for pending jobs",
 		Long: `Poll S3 for each pending job and mark jobs as 'ready' when all their chunks
-are accessible. If a job ID is given, only that job is checked.`,
+are accessible. If a job ID is given, only that job is checked.
+
+Exit status: 0 when every job checked is ready (or none is pending), 75 when
+one is still waiting on its Glacier retrieval, and 1 when a job's check failed.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
 				jobID = args[0]
@@ -130,10 +133,12 @@ are accessible. If a job ID is given, only that job is checked.`,
 
 			fmt.Printf("Checking %d pending job(s)…\n", len(pending))
 
+			var failed, stillPending int
 			for _, j := range pending {
 				cfg, err := loadAWSConfig(context.Background(), j.Region, j.Bucket)
 				if err != nil {
 					fmt.Printf("  [%s] ⚠️  could not load AWS config: %v\n", j.ID, err)
+					failed++
 					continue
 				}
 				s3Client := newS3Client(cfg)
@@ -148,6 +153,7 @@ are accessible. If a job ID is given, only that job is checked.`,
 				report, err := gr.CheckAndRestore(context.Background(), j.Bucket, j.ChunkKeys, jobTier)
 				if err != nil {
 					fmt.Printf("  [%s] ⚠️  check failed: %v\n", j.ID, err)
+					failed++
 					continue
 				}
 
@@ -157,20 +163,38 @@ are accessible. If a job ID is given, only that job is checked.`,
 					j.ReadyAt = &now
 					if saveErr := store.Save(j); saveErr != nil {
 						fmt.Printf("  [%s] ⚠️  could not save status: %v\n", j.ID, saveErr)
+						failed++
 					} else {
 						fmt.Printf("  [%s] ✅ ready — run: cargoship restore jobs download %s\n", j.ID, j.ID)
 					}
 				} else {
 					inProg := len(report.InProgress) + len(report.Frozen)
 					fmt.Printf("  [%s] ⏳ %d chunk(s) still pending (%s tier)\n", j.ID, inProg, j.Tier)
+					stillPending++
 				}
 			}
-			return nil
+			return restoreJobsCheckOutcome(len(pending), failed, stillPending)
 		},
 	}
 
 	cmd.Flags().StringVar(&jobID, "job-id", "", "Check only this specific job ID")
 	return cmd
+}
+
+// restoreJobsCheckOutcome is the result of `restore jobs check` over checked
+// jobs, of which failed couldn't be checked or saved and stillPending wait on
+// Glacier (#1461). It exited 0 whatever happened, so a script couldn't tell a
+// job that is ready from one whose check failed. A failure is exit 1; with
+// none, a job still waiting is ExitPending (75), as restore itself exits
+// (#979); every job ready is 0.
+func restoreJobsCheckOutcome(checked, failed, stillPending int) error {
+	switch {
+	case failed > 0:
+		return fmt.Errorf("%d of %d restore job check(s) failed", failed, checked)
+	case stillPending > 0:
+		return fmt.Errorf("%w%w", ErrSilent, ErrPending) // each job's line is printed above
+	}
+	return nil
 }
 
 // newRestoreJobsDownloadCmd downloads files from a ready restore job.
@@ -250,7 +274,8 @@ The job must be in 'ready' status (run 'restore jobs check' first if unsure).`,
 			se := manifest.NewSelectiveExtractor(m, s3Client, maxCacheBytes).SetBucket(bucket).SetPrefix(actualPrefix).
 				SetVerify(!job.NoVerify).
 				SetFlatten(job.Flatten).
-				SetExisting(existing.policy())
+				SetExisting(existing.policy()).
+				SetNewestNameWins(job.NewestNameWins || existing.newestNameWins) // #1433: the restore's, or this run's
 
 			fmt.Printf("🚀 Restoring files to %s…\n", job.OutputDir)
 
@@ -271,9 +296,10 @@ The job must be in 'ready' status (run 'restore jobs check' first if unsure).`,
 			}
 
 			if err != nil {
-				if errors.Is(err, manifest.ErrExistingFiles) {
+				if errors.Is(err, manifest.ErrExistingFiles) || errors.Is(err, manifest.ErrSupersededNames) {
 					// #915: nothing was written; leave the job ready to retry with
-					// --overwrite or --skip-existing rather than marking it failed.
+					// --overwrite or --skip-existing (or, #1433,
+					// --newest-name-wins) rather than marking it failed.
 					job.Status = restore.JobStatusReady
 					_ = store.Save(job)
 					return err

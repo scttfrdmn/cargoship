@@ -51,7 +51,7 @@ cargoship info [s3://bucket/prefix/uploads/upload-id] [flags]
   -p, --prefix string      S3 prefix for upload (default: empty)
   -r, --region string      AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
   -u, --upload-id string   Upload ID to inspect (or provide S3 URL as argument)
-      --verbose            Show detailed per-shard statistics
+  -v, --verbose            Show detailed per-shard statistics
 ```
 
 ### Options inherited from parent commands

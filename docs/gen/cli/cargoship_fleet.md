@@ -10,6 +10,10 @@ heartbeats they write under writers/&lt;id&gt;/status.json.
 These commands run on your control machine and only read the bucket — they do not
 need any agent's write identity. See 'cargoship ghostship' for the agent side.
 
+```
+cargoship fleet [flags]
+```
+
 ### Options
 
 ```

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -41,13 +42,14 @@ The download command provides efficient selective extraction by:
 2. Identifying which chunks contain the requested files
 3. Only downloading and extracting necessary chunks (10x faster than full download)
 
-Selective extraction options:
+Selective extraction options (give one; none downloads every file):
   --pattern    : Glob pattern, matched against the path relative to the
                  uploaded directory, the full path, or the file name
                  (e.g., "*.log", "data/*.csv")
   --files      : Comma-separated file paths, matched as restore --file matches:
                  the recorded path, a unique path suffix, or a unique file name
-  --shard-ids  : Only download specific shard IDs (0-7 by default)
+  --shard-ids  : Only download the files in these shards, numbered from 0 to
+                 the upload's shard count minus 1 ('info --verbose' lists them)
 
 Examples:
   # Download all files from an upload
@@ -75,6 +77,18 @@ Examples:
 			if workers < 1 {
 				return fmt.Errorf("%w: --workers must be at least 1 (got %d)", ErrUsage, workers)
 			}
+			// #1461: each of these selects the files, and the first one set won,
+			// so `--files a --pattern '*.log'` downloaded a and ignored the pattern.
+			var selectors []string
+			for name, set := range map[string]bool{"--files": len(files) > 0, "--pattern": pattern != "", "--shard-ids": len(shardIDs) > 0} {
+				if set {
+					selectors = append(selectors, name)
+				}
+			}
+			if len(selectors) > 1 {
+				sort.Strings(selectors)
+				return fmt.Errorf("%w: %s each select the files to download; give one", ErrUsage, strings.Join(selectors, " and "))
+			}
 			// #1433: a malformed pattern matched nothing.
 			if err := manifest.ValidatePattern(pattern); err != nil {
 				return fmt.Errorf("%w: --pattern: %v", ErrUsage, err)
@@ -92,7 +106,7 @@ Examples:
 				outputDir = args[1]
 			}
 			if outputDir == "" && !dryRun {
-				return fmt.Errorf("OUTPUT_DIR is required (unless --dry-run is specified)")
+				return fmt.Errorf("%w: OUTPUT_DIR is required (unless --dry-run is specified)", ErrUsage)
 			}
 
 			// Load AWS config
@@ -126,7 +140,8 @@ Examples:
 				SetVerify(!noVerify).
 				SetFlatten(flatten).
 				SetExisting(existing.policy()).
-				SetConcurrency(workers) // #1173: --workers was accepted and never read
+				SetNewestNameWins(existing.newestNameWins). // #1433
+				SetConcurrency(workers)                     // #1173: --workers was accepted and never read
 
 			// Step 2: Determine which files to download based on filters
 			query := manifest.NewManifestQuery(m)
@@ -252,9 +267,9 @@ Examples:
 
 	cmd.Flags().StringVar(&pattern, "pattern", "", patternFlagUsage)
 	cmd.Flags().StringSliceVar(&files, "files", nil, "Comma-separated file paths to download: the recorded path, a unique path suffix, or a unique file name (as restore --file)")
-	cmd.Flags().IntSliceVar(&shardIDs, "shard-ids", nil, "Comma-separated list of shard IDs to download (0-7)")
+	cmd.Flags().IntSliceVar(&shardIDs, "shard-ids", nil, "Comma-separated shard IDs to download, from 0 to the upload's shard count minus 1 ('info --verbose' lists them)")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
-	cmd.Flags().BoolVar(&verbose, "verbose", false, "List each selected file before downloading, and every recorded failure after")
+	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "List each selected file before downloading, and every recorded failure after")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be downloaded without actually downloading")
 	cmd.Flags().IntVar(&workers, "workers", manifest.DefaultRestoreConcurrency,
 		"Chunks (or direct-mode objects) to download and extract in parallel")

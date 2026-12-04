@@ -12,6 +12,7 @@ import (
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/config"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
@@ -46,6 +47,9 @@ Examples:
 State files are stored in ~/.cargoship/state/
 Each state file contains upload progress, configuration, and file hashes.
 `,
+		// resume's own argument is an upload ID, so an argument that names no
+		// subcommand isn't an unknown command (#1461's group check).
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
 				return cmd.Help()
@@ -67,6 +71,13 @@ Each state file contains upload progress, configuration, and file hashes.
 			if state.IsComplete() {
 				fmt.Println("\n✅ This upload already completed — nothing to resume.")
 				return nil
+			}
+
+			// #1459: security.require_encryption, which upload and sync enforce
+			// (#989), was ignored here, so an upload started without a key was
+			// finished without one.
+			if err := requireResumeEncryption(userSettings(), state); err != nil {
+				return err
 			}
 
 			// #991: the pre-write cap gate upload has (#629), on what is left to
@@ -209,8 +220,8 @@ func newResumeCleanCmd() *cobra.Command {
 		Long: `Remove old state files to free up disk space.
 
 By default, cleans up state files older than 24 hours.
-Use --completed to remove only fully completed uploads.
-Use --older-than to specify a custom age threshold.
+Use --completed to remove only fully completed uploads, whatever their age.
+Use --older-than to specify a custom age threshold. Give one or the other.
 
 Examples:
   # Clean states older than 24 hours (default)
@@ -229,6 +240,11 @@ Each file is typically 10-50 KB.
 			var maxAge time.Duration
 			var err error
 
+			// #1464: --completed removes every completed state whatever its
+			// age, so --older-than was ignored with it.
+			if cleanCompleted && olderThan != "" {
+				return fmt.Errorf("%w: --completed and --older-than each choose which states to remove; give one", ErrUsage)
+			}
 			if olderThan != "" {
 				maxAge, err = parseAge(olderThan)
 				if err != nil {
@@ -270,6 +286,23 @@ Each file is typically 10-50 KB.
 	cmd.Flags().BoolVar(&cleanCompleted, "completed", false, "Clean only completed uploads")
 
 	return cmd
+}
+
+// requireResumeEncryption enforces the config file's security.require_encryption
+// for `resume` (#1459). A resume stores the rest of the upload under the key the
+// upload started with, which the saved state records; it can't take a new one,
+// since the chunks already stored would stay unencrypted under a manifest that
+// says otherwise. So an upload started without a key is refused, and has to be
+// started again with one.
+func requireResumeEncryption(s *config.FileSettings, state *resume.UploadState) error {
+	err := requireEncryption(s, state.KMSKeyID, "resume")
+	if err == nil || s.SSEDisabled {
+		return err
+	}
+	return fmt.Errorf("%w: %s sets security.require_encryption, and upload %s was started without a KMS key, "+
+		"so resuming it would store the rest unencrypted too; start it again with a key "+
+		"('cargoship upload SOURCE s3://BUCKET/PREFIX --kms-key-id KEY --force-restart')",
+		ErrUsage, s.Path, state.UploadID)
 }
 
 // displayUploadInfo displays formatted information about an upload state

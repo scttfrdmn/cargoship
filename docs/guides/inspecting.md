@@ -124,6 +124,11 @@ that version uploaded, not the whole dataset. In `dataset list` they are the
 whole dataset, every version merged (since v0.47.0; they used to be the newest
 version's own counts).
 
+`list` and `info` on an incremental version's upload show the whole dataset as of
+that version, as `restore` and `download` do (since v0.51.0; they used to show
+only the files that version uploaded). `info` also prints what the version stored
+itself, and `list --json` adds it as `version_files` and `version_bytes`.
+
 To restore a version, see
 [Restoring a dataset version](/guides/restoring#restoring-a-dataset-version). To
 reclaim space, `dataset prune` deletes old versions while keeping every object a
@@ -186,6 +191,10 @@ encrypted upload (the new chunks and manifest wouldn't carry its encryption) and
 copied or moved one. `--tag-chunks` tags the chunks it writes for lifecycle
 templates. `balance` also supports `--format json` for scripting.
 :::
+
+`--format json` reports the read-only analysis. The `--dry-run` and `--execute`
+reports are text only, so since v0.51.0 either one with `--format json` is a
+usage error (exit 2). Before, they printed text where a script expected JSON.
 
 
 ## Best practices

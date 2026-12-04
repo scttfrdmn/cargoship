@@ -56,8 +56,14 @@ cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./restored 
   path matches more than one file, the download is refused before anything is
   fetched and the candidates are listed. `cargoship list` shows the recorded
   paths.
-- `--shard-ids` — comma-separated shard IDs; useful when you already know a
-  shard's contents from [`cargoship info --verbose`](/guides/inspecting).
+- `--shard-ids` — comma-separated shard IDs, numbered from 0 to the upload's
+  shard count minus 1 (the count varies by upload, so it isn't always 8);
+  useful when you already know a shard's contents from
+  [`cargoship info --verbose`](/guides/inspecting).
+
+Give at most one of the three; none downloads every file. Since v0.51.0 a
+download with two is refused (exit 2). It used to apply only the first of
+`--files`, `--pattern` and `--shard-ids`, in that order, and ignore the rest.
 
 A selection that matches nothing is an error (exit 1), not an empty download.
 

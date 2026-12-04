@@ -107,7 +107,12 @@ cargoship upload ./data s3://my-bucket/data/ --force-direct-upload
   meant the default). The 1,000-file and 5 MB-average limits are fixed.
 - `--direct-upload-workers` — worker count for direct mode (default 256).
 
-`--encrypt-manifest` always packs.
+`--encrypt-manifest` always packs. So does setting a flag that shapes chunks:
+`--compression-level`, `--shard-count`, `--shard-strategy`, `--enable-dedup` or
+`--frame-size`. Direct mode makes no chunks, so before v0.51.0 automatic direct
+mode dropped those flags with no warning. With `--direct-upload` or
+`--force-direct-upload`, or on the resume of a direct-mode upload, those flags
+are a usage error (exit 2).
 
 ## Transporter and memory
 

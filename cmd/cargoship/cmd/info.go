@@ -86,9 +86,28 @@ Examples:
 				fmt.Printf("📥 Loading manifest: s3://%s/%s/uploads/%s/\n\n", bucket, prefix, uploadID)
 			}
 
-			m, src, err := downloadUploadManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated)
-			if err != nil {
-				return fmt.Errorf("failed to download manifest from S3: %w", err)
+			// #1433: an incremental version's own manifest is its delta, so
+			// info reported the files it changed as the dataset's. The chain
+			// is resolved for the whole dataset as of this version; the rest of
+			// the report is the version's own, and says so. --json prints the
+			// version's manifest as stored, as it always has.
+			var eff *manifest.Manifest
+			var chainErr error
+			var m *manifest.Manifest
+			var src manifest.ManifestSource
+			if json {
+				if m, src, err = downloadUploadManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated); err != nil {
+					return fmt.Errorf("failed to download manifest from S3: %w", err)
+				}
+			} else {
+				var es effectiveSource
+				eff, es, err = resolveEffectiveManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated)
+				if es.own == nil {
+					return err // the version's own manifest couldn't be read
+				}
+				// The version was read; a chain that failed to resolve is
+				// reported below, and info then exits non-zero.
+				m, src, chainErr = es.own, es.form, err
 			}
 			// #1426: on stderr with --json, whose stdout is the manifest alone.
 			if note := relocatedNote(uploadID, src.RelocatedFrom); json {
@@ -139,11 +158,16 @@ Examples:
 			fmt.Println()
 
 			// File statistics
-			fmt.Printf("📊 %s\n", makeHeader("Dataset Statistics"))
+			stats := "Dataset Statistics"
+			if m.PreviousManifestID != "" {
+				printDatasetVersion(m, eff, chainErr)
+				stats = "This Version's Statistics"
+			}
+			fmt.Printf("📊 %s\n", makeHeader(stats))
 			fmt.Printf("   Total Files:      %s files\n", humanize.Comma(m.TotalFiles))
 			if m.IsDirectUpload() {
 				printDirectInfo(m)
-				return nil
+				return chainErr
 			}
 			fmt.Printf("   Total Size:       %s (uncompressed)\n", humanize.Bytes(uint64(m.TotalBytes)))
 
@@ -221,7 +245,7 @@ Examples:
 				fmt.Println()
 			}
 
-			return nil
+			return chainErr
 		},
 	}
 
@@ -229,7 +253,7 @@ Examples:
 	cmd.Flags().StringVarP(&prefix, "prefix", "p", "", "S3 prefix for upload (default: empty)")
 	cmd.Flags().StringVarP(&uploadID, "upload-id", "u", "", "Upload ID to inspect (or provide S3 URL as argument)")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
-	cmd.Flags().BoolVar(&verbose, "verbose", false, "Show detailed per-shard statistics")
+	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Show detailed per-shard statistics")
 	cmd.Flags().BoolVar(&json, "json", false, "Output manifest as JSON for scripting")
 	addAllowRelocatedFlag(cmd, &allowRelocated)
 
@@ -253,6 +277,27 @@ func printDirectInfo(m *manifest.Manifest) {
 		fmt.Printf("   Avg File Size:    %s\n", humanize.Bytes(uint64(m.TotalBytes/m.TotalFiles)))
 		fmt.Println()
 	}
+}
+
+// printDatasetVersion prints info's Dataset Version section for m, an
+// incremental version (#1433): the version it builds on, the whole dataset as
+// of it (eff, or chainErr when the chain couldn't be resolved), and what m
+// itself stores. The statistics after it are m's own.
+func printDatasetVersion(m, eff *manifest.Manifest, chainErr error) {
+	fmt.Printf("🔗 %s\n", makeHeader("Dataset Version"))
+	if m.DatasetID != "" {
+		fmt.Printf("   Dataset:          %s\n", m.DatasetID)
+	}
+	fmt.Printf("   Version:          %s, builds on %s\n", incrementalLabel(m), m.PreviousManifestID)
+	if chainErr != nil {
+		fmt.Printf("   Whole Dataset:    unknown: %v\n", chainErr)
+	} else {
+		fmt.Printf("   Whole Dataset:    %s files, %s (as of this version)\n",
+			humanize.Comma(eff.TotalFiles), humanize.Bytes(uint64(eff.TotalBytes)))
+	}
+	fmt.Printf("   This Version:     %s files, %s, stored by this upload; the rest are read from earlier versions\n",
+		humanize.Comma(m.TotalFiles), humanize.Bytes(uint64(m.TotalBytes)))
+	fmt.Println()
 }
 
 // makeHeader creates a formatted section header

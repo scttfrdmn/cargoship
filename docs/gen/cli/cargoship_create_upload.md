@@ -53,11 +53,12 @@ cargoship create upload SOURCE_DIR... [flags]
       --http2-max-streams int        Max concurrent HTTP/2 streams per connection (default 250)
       --idle-conn-timeout duration   Idle connection timeout (default 5m0s)
       --ignore-budget                Skip the pre-upload budget/volume cap check, including the refusal when the budget store can't be loaded (#1249, #1078)
+      --kms-key-id string            AWS KMS key ID or ARN: data and manifests stored with SSE-KMS; default: the config file's storage.kms_key_id
       --max-idle-conns int           Max idle connections per host (default 100)
       --network-profile string       Network tuning profile: default, aggressive, conservative (default "default")
       --no-cleanup                   Disable automatic cleanup on failure (for debugging)
       --prefix string                S3 key prefix (optional)
-      --progress-format string       Progress output format: tui, json, text (default "tui")
+      --progress-format string       Progress output: tui (a live line, on a terminal), text (a plain line every 5s), json (stdout is one JSON result line per directory; everything else goes to stderr) (default "tui")
       --project string               Project ID the upload's volume and cost count against ('cargoship budget set <project>'); empty = the global ceiling only
       --quiet                        Disable progress display
       --region string                AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
