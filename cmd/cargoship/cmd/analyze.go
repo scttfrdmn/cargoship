@@ -97,13 +97,17 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 	// Parse S3 URL
 	bucket, prefix, err := s3pkg.ParseS3URL(s3URL)
 	if err != nil {
-		return fmt.Errorf("invalid S3 URL: %w", err)
+		return fmt.Errorf("%w: invalid S3 URL: %w", ErrUsage, err) // #1463
 	}
 
 	// Issue #170 Phase 3: Validate storage provider
 	provider, err := costs.ValidateProvider(analyzeProvider)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: --provider: %w", ErrUsage, err)
+	}
+	// #1463: checked only after the whole bucket had been scanned.
+	if analyzeFormat != "table" && analyzeFormat != "json" {
+		return fmt.Errorf("%w: unsupported --format %q (want table or json)", ErrUsage, analyzeFormat)
 	}
 
 	// #894: with --format json, stdout is the JSON report alone.

@@ -115,6 +115,10 @@ func runEstimate(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("%w: --storage-class: %w", ErrUsage, err)
 	}
+	// #1463: checked only after the tree had been scanned and priced.
+	if estimateFormat != "table" && estimateFormat != "json" {
+		return fmt.Errorf("%w: unsupported --format %q (want table or json)", ErrUsage, estimateFormat)
+	}
 
 	// Validate path exists
 	if _, err := os.Stat(sourcePath); os.IsNotExist(err) {

@@ -235,6 +235,10 @@ Examples:
 			if a := strings.ToUpper(agencyFlag); a != "NSF" && a != "NIH" {
 				return fmt.Errorf("%w: --agency must be NSF or NIH, got %q", ErrUsage, agencyFlag)
 			}
+			// #1463: found once the cost records had loaded, and exited 1.
+			if err := cost.ValidateReportPeriod(reportPeriod); err != nil {
+				return fmt.Errorf("%w: --period: %w", ErrUsage, err)
+			}
 
 			if formatFlag == "compliance" || budgetFlag != "" {
 				return runComplianceReport(cmd.Context(), resolveRegion(cmd.Context(), region), budgetFlag, grantFlag, agencyFlag, outputFile, jsonOutput || !textFlag)
@@ -296,6 +300,11 @@ Examples:
 `,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if projectPeriod != "all" {
+				if err := cost.ValidateReportPeriod(projectPeriod); err != nil { // #1463
+					return fmt.Errorf("%w: --period: %w", ErrUsage, err)
+				}
+			}
 			return runProjectSummary(cmd.Context(), resolveRegion(cmd.Context(), region), args[0], projectPeriod, jsonOutput)
 		},
 	}
