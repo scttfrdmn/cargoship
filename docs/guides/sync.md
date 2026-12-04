@@ -323,6 +323,17 @@ A sync that fails exits non-zero and writes no new version: the latest version i
 still the last good one. There is nothing to resume. Run `sync` again and it
 compares against the last good version, so it uploads whatever is still missing.
 
+Since v0.51.0 a sync also fails when the version it builds on changes while it
+runs, as a `cargoship delete` of that version or a `dataset prune` that compacts
+it does. Nothing reserves that version, and before v0.51.0 the sync then recorded
+a version chained to a manifest that was gone, which didn't restore. Sync lists
+the previous version's objects when it reads it, and again just before it writes
+its own manifest. If one of them is gone or was rewritten, the sync records
+nothing, deletes the objects it stored, and fails, naming that version. The next
+run builds on the dataset as it is then. A [`ghostship`](/enterprise/ghost-ship)
+writer that diffs against its local manifest cache can't read S3, so it can't
+make this check.
+
 ## JSON output
 
 `--json` prints one JSON object on stdout when the sync ends, and sends

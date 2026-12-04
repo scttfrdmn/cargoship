@@ -16,7 +16,9 @@ First sync uploads everything (like 'upload' command).
 Subsequent syncs only upload changed files, saving time and bandwidth.
 If a previous manifest exists but can't be read (access denied, throttling,
 a corrupt manifest, a broken version chain), sync fails without uploading;
-use --force for a deliberate full re-upload.
+use --force for a deliberate full re-upload. A sync whose previous version is
+deleted or rewritten while it runs (a delete, a dataset prune) records nothing,
+deletes what it stored and fails; the next sync builds on the dataset as it is.
 
 A SOURCE_DIR that is a symbolic link to a directory is followed, as find -H
 does, and links inside the tree are skipped. Versions belong to the directory

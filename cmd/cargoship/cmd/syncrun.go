@@ -113,6 +113,17 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	syncType := prev.syncType()
 	deltaSource := prev.source
 	cacheNote := prev.note
+	// #1506: the version read from S3 is looked at again just before this
+	// cycle's version is written. One from the cache can't be: the writer
+	// can't read S3.
+	var parent *syncParent
+	if previousManifest != nil && deltaSource == deltaSourceS3 {
+		var err error
+		if parent, err = snapshotSyncParent(ctx, p.s3Client, p.bucket, p.prefix, previousManifest.UploadID); err != nil {
+			return nil, err
+		}
+	}
+	writeClient := parent.guard(p.s3Client)
 
 	// #716: the delta must see the same tree the uploader will, or excluded files are
 	// reported New forever and every cycle writes an empty manifest version.
@@ -161,12 +172,15 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	// can't, because an empty include list uploads everything.
 	if len(delta.GetChangedFiles()) == 0 && previousManifest != nil {
 		datasetID, versionOrdinal := manifest.NextVersion(ctx, previousManifest, datasetFetch)
-		m, err := writeDeletionOnlyVersion(ctx, p.s3Client, deletionOnlyVersion{
+		m, err := writeDeletionOnlyVersion(ctx, writeClient, deletionOnlyVersion{
 			bucket: p.bucket, prefix: p.prefix, region: p.region, sourcePath: p.sourcePath, sourceLink: p.sourceLink, writerID: p.writerID,
 			previousUploadID: previousManifest.UploadID, deleted: delta.Deleted,
 			datasetID: datasetID, versionOrdinal: versionOrdinal, enc: p.enc,
 		})
 		if err != nil {
+			if refused := refusedVersion(ctx, p.s3Client, p.bucket, p.prefix, "", []error{err}); refused != nil {
+				return nil, refused
+			}
 			return nil, err
 		}
 		res := &syncRunResult{Delta: delta, Result: &pipeline.Result{Success: true, UploadID: m.UploadID},
@@ -191,6 +205,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 
 	pc := newSyncPipelineConfig(ghostshipPipelineParams(p, includeFiles, syncType,
 		previousUploadID, delta.Deleted, datasetID, versionOrdinal))
+	pc.S3Client = writeClient // #1506
 	pc.MagikaConfig = magikaConfigFromViper()
 
 	// #629: pre-write cap gate — refuse a cycle that would exceed this writer's
@@ -222,6 +237,9 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		// Do NOT cache a partial upload. Its manifest would list files as stored that
 		// never landed, and the next delta would skip them forever — the one failure mode
 		// of this feature that loses data rather than wasting bandwidth.
+		if refused := refusedVersion(ctx, p.s3Client, p.bucket, p.prefix, result.UploadID, result.Errors); refused != nil {
+			return res, refused // #1506
+		}
 		return res, fmt.Errorf("sync completed with %d error(s)", len(result.Errors))
 	}
 

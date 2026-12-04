@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go/middleware"
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
@@ -61,7 +64,9 @@ First sync uploads everything (like 'upload' command).
 Subsequent syncs only upload changed files, saving time and bandwidth.
 If a previous manifest exists but can't be read (access denied, throttling,
 a corrupt manifest, a broken version chain), sync fails without uploading;
-use --force for a deliberate full re-upload.
+use --force for a deliberate full re-upload. A sync whose previous version is
+deleted or rewritten while it runs (a delete, a dataset prune) records nothing,
+deletes what it stored and fails; the next sync builds on the dataset as it is.
 
 A SOURCE_DIR that is a symbolic link to a directory is followed, as find -H
 does, and links inside the tree are skipped. Versions belong to the directory
@@ -239,6 +244,10 @@ version instead.
 			// (#1454); nil without --force or when there's none.
 			var replaced *manifest.Manifest
 			var stored []*manifest.Manifest
+			// parent is the stored state of the version this sync builds on,
+			// looked at again just before the new version is written (#1506);
+			// nil without one.
+			var parent *syncParent
 
 			if !force {
 				var versions manifest.RootVersions
@@ -278,6 +287,11 @@ version instead.
 					// #990: don't quietly write the next version under weaker encryption.
 					if err := refuseEncryptionDowngrade(previousManifest, kmsKeyID, encryptManifest); err != nil {
 						return err
+					}
+					// #1506: as read, so a delete or prune of it while this
+					// sync runs is seen before the new version chains to it.
+					if parent, err = snapshotSyncParent(ctx, s3Client, bucket, prefix, previousManifest.UploadID); err != nil {
+						return fmt.Errorf("sync failed: %w", err)
 					}
 					if !quiet {
 						fmt.Printf("✅ Found previous manifest: %s (%d files, %s)\n",
@@ -398,14 +412,21 @@ version instead.
 			// #1018: only deletions. Record them as a version of their own; the
 			// pipeline can't, because an empty include list uploads everything.
 			enc := syncEncryption{kmsKeyID: kmsKeyID, encryptManifest: encryptManifest, kmsClient: kmsClient} // #990
+			// #1506: the client the new version is written with checks the
+			// parent again just before its manifest is.
+			writeClient := parent.guard(s3Client)
 			if len(changedFiles) == 0 && previousManifest != nil {
 				datasetID, versionOrdinal := manifest.NextVersion(ctx, previousManifest, store.fetcherFor(previousManifest))
-				m, err := writeDeletionOnlyVersion(ctx, s3Client, deletionOnlyVersion{
+				m, err := writeDeletionOnlyVersion(ctx, writeClient, deletionOnlyVersion{
 					bucket: bucket, prefix: prefix, region: cargoconfig.ClientBucketRegion(s3Client, bucket), sourcePath: absPath, sourceLink: root.Link(), writerID: resolvedWriterID,
 					previousUploadID: previousManifest.UploadID, deleted: delta.Deleted,
 					datasetID: datasetID, versionOrdinal: versionOrdinal, enc: enc,
 				})
 				if err != nil {
+					// It stores nothing but its manifest, so nothing is left to delete.
+					if refused := refusedVersion(ctx, s3Client, bucket, prefix, "", []error{err}); refused != nil {
+						return refused
+					}
 					return fmt.Errorf("sync failed: %w", err)
 				}
 				if !quiet {
@@ -459,8 +480,8 @@ version instead.
 				deletedPaths:     delta.Deleted,  // #555: persist deletions (empty unless --track-deletes)
 				datasetID:        datasetID,      // #521
 				versionOrdinal:   versionOrdinal, // #521
-				s3Client:         s3Client,
-				enc:              enc, // #990
+				s3Client:         writeClient,    // #1506
+				enc:              enc,            // #990
 			})
 			// Issue #30: AI file-type detection, if configured.
 			pipelineConfig.MagikaConfig = magikaConfigFromViper()
@@ -507,6 +528,11 @@ version instead.
 				return fmt.Errorf("sync failed: %w", err)
 			}
 			if err := syncResultError(result); err != nil {
+				// #1506: the parent changed, so the version wasn't recorded and
+				// what it stored is removed.
+				if refused := refusedVersion(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors); refused != nil {
+					return refused
+				}
 				return err
 			}
 			// #991: record what this sync stored, so its project's quota and the
@@ -768,6 +794,196 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 		c.uploadID, c.projectID, nil); err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking failed: %v\n", err)
 	}
+}
+
+// syncParent is the version a sync builds on as it was stored when the sync
+// read it (#1506): every object under its uploads/<id>/, its manifest and its
+// own data objects, by key and ETag. Nothing leases that version, so a delete
+// or a dataset prune can remove or rewrite it while the sync uploads, and the
+// version the sync then records chains to a manifest that is gone. guard makes
+// the sync look at it again just before it writes its own manifest.
+type syncParent struct {
+	client   *s3.Client
+	bucket   string
+	prefix   string
+	uploadID string
+	objects  map[string]string // key -> ETag
+}
+
+// snapshotSyncParent records the stored state of upload uploadID, the version
+// a sync just resolved as its predecessor. A manifest already gone is the
+// error verify would return.
+func snapshotSyncParent(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string) (*syncParent, error) {
+	p := &syncParent{client: client, bucket: bucket, prefix: prefix, uploadID: uploadID}
+	objects, err := p.list(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("record the previous version (upload %s) this sync builds on: %w", uploadID, err)
+	}
+	if !hasFinalManifest(objects) {
+		return nil, &parentChangedError{uploadID: uploadID, what: "was deleted"}
+	}
+	p.objects = objects
+	return p, nil
+}
+
+// list returns every object under the parent's uploads/<id>/ with its ETag.
+func (p *syncParent) list(ctx context.Context) (map[string]string, error) {
+	return uploadRootObjects(ctx, p.client, p.bucket, p.prefix, p.uploadID)
+}
+
+// uploadRootObjects returns every object under upload uploadID's own
+// uploads/<id>/, current and pre-#1012 forms (uploadRoots), with its ETag.
+func uploadRootObjects(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, uploadID string) (map[string]string, error) {
+	objects := make(map[string]string)
+	for _, root := range uploadRoots(prefix, uploadID) {
+		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
+		for pages.HasMorePages() {
+			page, err := pages.NextPage(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
+			}
+			for _, o := range page.Contents {
+				objects[aws.ToString(o.Key)] = aws.ToString(o.ETag)
+			}
+		}
+	}
+	return objects, nil
+}
+
+// hasFinalManifest reports whether objects, listed under one upload, hold a
+// final manifest.
+func hasFinalManifest(objects map[string]string) bool {
+	for k := range objects {
+		if isFinalManifestName(k[strings.LastIndex(k, "/")+1:]) {
+			return true
+		}
+	}
+	return false
+}
+
+// verify returns nil when every object the snapshot recorded is still stored,
+// unchanged, and a *parentChangedError otherwise. A listing that fails is a
+// refusal too: the parent can't be shown to be there.
+func (p *syncParent) verify(ctx context.Context) error {
+	now, err := p.list(ctx)
+	if err != nil {
+		return &parentChangedError{uploadID: p.uploadID, what: "couldn't be checked", err: err}
+	}
+	if !hasFinalManifest(now) {
+		return &parentChangedError{uploadID: p.uploadID, what: "was deleted"}
+	}
+	var gone, rewritten int
+	for k, etag := range p.objects {
+		switch cur, ok := now[k]; {
+		case !ok:
+			gone++
+		case cur != etag:
+			rewritten++
+		}
+	}
+	switch {
+	case gone > 0:
+		return &parentChangedError{uploadID: p.uploadID,
+			what: fmt.Sprintf("lost %d of its %d objects (a delete removes them before the manifest)", gone, len(p.objects))}
+	case rewritten > 0:
+		return &parentChangedError{uploadID: p.uploadID, what: "was rewritten (as a dataset prune compacts a version)"}
+	}
+	return nil
+}
+
+// guard returns c with verify run before each write of a final manifest under
+// the prefix, other than the parent's own: the new version's. A parent that
+// changed fails that write, so the version is never recorded. The pipeline
+// and the deletion-only path write the manifest themselves; this puts the
+// check at the write, after every data object is stored. A nil p returns c.
+func (p *syncParent) guard(c *s3.Client) *s3.Client {
+	if p == nil || c == nil {
+		return c
+	}
+	check := middleware.InitializeMiddlewareFunc("CargoShipSyncParentCheck", func(ctx context.Context, in middleware.InitializeInput,
+		next middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {
+		if put, ok := in.Parameters.(*s3.PutObjectInput); ok && p.isNewVersionManifest(aws.ToString(put.Key)) {
+			if err := p.verify(ctx); err != nil {
+				return middleware.InitializeOutput{}, middleware.Metadata{}, err
+			}
+		}
+		return next.HandleInitialize(ctx, in)
+	})
+	return s3.New(c.Options(), func(o *s3.Options) {
+		o.APIOptions = append(o.APIOptions, func(st *middleware.Stack) error {
+			return st.Initialize.Add(check, middleware.After)
+		})
+	})
+}
+
+// isNewVersionManifest reports whether key is a final manifest of an upload
+// under the parent's prefix other than the parent.
+func (p *syncParent) isNewVersionManifest(key string) bool {
+	for _, lp := range manifest.UploadsPrefixes(p.prefix) {
+		if id, name, ok := manifest.UploadIDFromKey(lp, key); ok {
+			return id != p.uploadID && isFinalManifestName(name)
+		}
+	}
+	return false
+}
+
+// parentChangedError is a sync refusing to record its version because the
+// version it builds on changed while it ran (#1506).
+type parentChangedError struct {
+	uploadID string
+	what     string
+	err      error
+}
+
+func (e *parentChangedError) Error() string {
+	msg := fmt.Sprintf("the previous version this sync builds on (upload %s) %s while the sync ran", e.uploadID, e.what)
+	if e.err != nil {
+		msg += ": " + e.err.Error()
+	}
+	return msg + "; the new version would chain to it and might not restore, so it was not recorded. " +
+		"Run sync again: it builds on the dataset as it is now"
+}
+
+func (e *parentChangedError) Unwrap() error { return e.err }
+
+// refusedVersion returns the sync's failure when its parent check refused
+// the version (one of errs is a *parentChangedError), after deleting what the
+// sync stored under its own uploads/<uploadID>/: no manifest names those
+// objects, so nothing else can need them. It returns nil for any other failure.
+func refusedVersion(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error) error {
+	var changed *parentChangedError
+	for _, err := range errs {
+		if errors.As(err, &changed) {
+			break
+		}
+	}
+	if changed == nil {
+		return nil
+	}
+	if uploadID == "" {
+		return fmt.Errorf("sync failed: %w", changed)
+	}
+	if err := deleteUploadRoot(ctx, client, bucket, prefix, uploadID); err != nil {
+		return fmt.Errorf("sync failed: %w. The objects this sync stored are left under s3://%s/%s%s/, and nothing names them: %v",
+			changed, bucket, manifest.UploadsPrefix(prefix), uploadID, err)
+	}
+	return fmt.Errorf("sync failed: %w. The objects this sync stored were deleted", changed)
+}
+
+// deleteUploadRoot deletes every object under upload uploadID's own
+// uploads/<id>/ prefixes.
+func deleteUploadRoot(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string) error {
+	objects, err := uploadRootObjects(ctx, client, bucket, prefix, uploadID)
+	if err != nil {
+		return err
+	}
+	keys := make([]string, 0, len(objects))
+	for k := range objects {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	_, err = deleteS3Objects(ctx, client, bucket, keys)
+	return err
 }
 
 // errNoPreviousManifest means S3 was read and holds no manifest for the source.
