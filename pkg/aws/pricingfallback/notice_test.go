@@ -31,11 +31,13 @@ func TestVerifiedOn(t *testing.T) {
 	}
 }
 
-// TestNotifier_OncePerClassAndReason: a warning names the class, the
-// component, the reason and the table's age, and is printed once per class and
-// reason, however many lookups fall back. The first warning for a reason
-// carries its error.
-func TestNotifier_OncePerClassAndReason(t *testing.T) {
+// TestNotifier_OncePerClassComponentAndReason: a warning names the class, the
+// component, the reason and the table's age, and is printed once per class,
+// component and reason, however many lookups fall back. The first warning for
+// a reason carries its error. #1445: it was once per class and reason, so
+// GLACIER's requests, priced from the table after its storage, got no line,
+// and the one line named only storage.
+func TestNotifier_OncePerClassComponentAndReason(t *testing.T) {
 	var buf bytes.Buffer
 	now := func() time.Time { return verifiedOn.Add(10 * 24 * time.Hour) }
 	n := NewNotifier(&buf, now)
@@ -50,6 +52,7 @@ func TestNotifier_OncePerClassAndReason(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
 	want := []string{
 		"⚠️  pricing: GLACIER storage priced from CargoShip's built-in table (verified " + VerifiedOn + ", 10 days old): the AWS Price List API couldn't be reached (dial tcp: i/o timeout)",
+		"⚠️  pricing: GLACIER requests priced from CargoShip's built-in table (verified " + VerifiedOn + ", 10 days old): the AWS Price List API couldn't be reached",
 		"⚠️  pricing: STANDARD storage priced from CargoShip's built-in table (verified " + VerifiedOn + ", 10 days old): the AWS Price List API couldn't be reached",
 		"⚠️  pricing: internet egress priced from CargoShip's built-in table (verified " + VerifiedOn + ", 10 days old): the AWS Price List doesn't list this price",
 		"⚠️  pricing: INTELLIGENT_TIERING monitoring priced from CargoShip's built-in table (verified " + VerifiedOn + ", 10 days old): CargoShip doesn't read this price from the AWS Price List; the table's fee is unverified",

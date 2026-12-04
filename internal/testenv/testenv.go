@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -83,7 +84,9 @@ var (
 // variables. It also clears the variables that point git at another
 // repository (gitRepoVars), so a test's git call can't reach the developer's
 // checkout. Go's build and module caches are pinned to their real locations
-// first, so tests that invoke the go tool don't rebuild or re-download.
+// first, so tests that invoke the go tool don't rebuild or re-download. On
+// Unix, TMPDIR is pointed at the temp directory with its symbolic links
+// resolved (resolveTempDir).
 //
 // It is idempotent and panics on failure: a test binary that can't isolate
 // itself must not run against the real home directory.
@@ -124,6 +127,7 @@ func isolate() (string, error) {
 	pinIfUnset("GOPATH", filepath.Join(realHome, "go"))
 	pinIfUnset("GOMODCACHE", filepath.Join(os.Getenv("GOPATH"), "pkg", "mod"))
 
+	resolveTempDir()
 	sweepStaleHomes(os.TempDir(), time.Now().Add(-staleHomeAge))
 	dir, err := os.MkdirTemp("", homePrefix)
 	if err != nil {
@@ -174,6 +178,25 @@ func isolate() (string, error) {
 		}
 	}
 	return dir, nil
+}
+
+// resolveTempDir points TMPDIR at os.TempDir() with every symbolic link in its
+// path resolved, so t.TempDir() returns a path reached through no link. A
+// ghostship watch path reached through a link, in any directory above it, is
+// refused without follow_root_symlink (#1417), and the usual TMPDIR on macOS
+// (/var/folders/..., where /var is a link) or one on a linked scratch disk is
+// such a path. A test that needs a link makes one. Unix only: Windows has no
+// such link in its temp directory, and EvalSymlinks there also rewrites short
+// (8.3) names.
+func resolveTempDir() {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	resolved, err := filepath.EvalSymlinks(os.TempDir())
+	if err != nil || resolved == filepath.Clean(os.TempDir()) {
+		return
+	}
+	_ = os.Setenv("TMPDIR", resolved)
 }
 
 func pinIfUnset(name, value string) {

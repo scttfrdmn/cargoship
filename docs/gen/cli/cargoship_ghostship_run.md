@@ -23,10 +23,11 @@ With a config file, each entry in 'watch_paths' is backed up as its own source u
 one writer prefix (writers/&lt;id&gt;/). 'archival_rules' are ignored in sync mode (they
 belong to the legacy per-file model).
 
-A watch path that is a symbolic link is refused unless the config sets
-'follow_root_symlink: true' on it. The agent then backs up the directory the link
-points to, pins it (in the baseline, with --config-url), and refuses the path once
-the link points anywhere else. A SOURCE_DIR that is a link is always refused.
+A watch path that is a symbolic link, or has one in a directory above it, is
+refused unless the config sets 'follow_root_symlink: true' on it. The agent then
+backs up the directory the path resolves to, pins it (in the baseline, with
+--config-url), and refuses the path once it resolves anywhere else. A SOURCE_DIR
+reached through a link is always refused.
 
 With --config-url, the config is PULLED from BASE/fleet/&lt;id&gt;/config.yaml and must
 verify against the ed25519 --public-key (the agent bakes only the public key). An
@@ -37,6 +38,8 @@ A config key that no config field reads (a misspelling, such as exclude_pattern
 for exclude_patterns) is ignored, so each one is a warning naming its path and
 line. So are include_patterns, min_age and recursive on a watch path, which
 aren't implemented: every file under the path is backed up, whatever they say.
+So are the settings only the legacy ghost-ship daemon reads, such as
+s3_config.concurrency, optimization_config and max_concurrent_jobs (#1462).
 With --strict the config is refused instead: a pulled one then falls back to
 the last config this writer adopted, as any refused config does.
 
@@ -60,7 +63,7 @@ cargoship ghostship run [SOURCE_DIR S3_URL] [flags]
   -h, --help                         help for run
       --ignore-budget                Skip the per-writer budget/volume cap check, including the refusal when the budget store can't be loaded (#629, #1078)
       --interval duration            How often to run a backup cycle (overrides config scan_interval) (default 1h0m0s)
-      --kms-key-id string            AWS KMS key ID or ARN: data and manifests stored with SSE-KMS (a config's s3_config.kms_key_id sets it too; the two must agree)
+      --kms-key-id string            AWS KMS key ID or ARN: data and manifests stored with SSE-KMS (a config's s3_config.kms_key_id sets it too; the two must agree); default: the config file's storage.kms_key_id
       --manifest-cache-dir string    Directory for the local manifest cache (default ~/.cargoship/manifest-cache)
       --no-manifest-cache            Disable the local manifest cache. A write-only writer then has no previous manifest to diff against and re-uploads every file each cycle
       --once                         Run a single cycle and exit (for cron / testing)
@@ -69,7 +72,7 @@ cargoship ghostship run [SOURCE_DIR S3_URL] [flags]
       --shard-count int              Number of shards for parallel uploads (1-100) (default 10)
       --shard-strategy string        Shard distribution strategy (round-robin, hash, size, type, directory) (default "round-robin")
       --storage-class string         Default S3 storage class (a config's s3_config.storage_class, then per-source storage_class, override) (default "STANDARD")
-      --strict                       Refuse a config (--config or --config-url) with a key no config field reads, or with include_patterns, min_age or recursive on a watch path, instead of warning about it
+      --strict                       Refuse a config (--config or --config-url) with a key no config field reads, or with a key the agent doesn't implement (include_patterns, min_age or recursive on a watch path, or a legacy-daemon setting), instead of warning about it
       --tag-chunks                   Write every chunk and direct-mode object with the tag cargoship-object=chunk that lifecycle templates tier by (needs s3:PutObjectTagging; manifests are never tagged); a config's tag_chunks: true also turns it on
       --track-deletes                Record files deleted since the last backup in the manifest
       --writer-id string             Writer identity for fleet isolation (writers/<id>/). 'auto' derives a stable per-host id; overrides the config

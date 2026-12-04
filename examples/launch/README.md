@@ -35,6 +35,14 @@ recommended fleet config, though:
   `--config-url`, verified against the fleet's public key. Sign one with
   `cargoship ghostship sign-config`.
 - **The paths and bucket are placeholders** for one particular NAS.
+- **Legacy-daemon tuning keys are left out.** The legacy daemon also reads
+  `s3_config` upload tuning (`concurrency`, `multipart_threshold`,
+  `multipart_chunk_size`, `use_transfer_acceleration`, `http_transport`),
+  `optimization_config`, `max_concurrent_jobs`, `worker_pool_size`,
+  `reporting_enabled` and `report_interval`. `cargoship ghostship run` reads none
+  of them: it warns about them, `--strict` refuses them, and `ghostship
+  sign-config` refuses a config that sets one (#1462). It writes a heartbeat to
+  `writers/<id>/status.json` every cycle instead.
 
 A fleet agent (`ghostship run --config` or `--config-url`) writes under
 `writers/<writer-id>/` at the bucket root.
@@ -58,4 +66,4 @@ cargoship verify s3://your-bucket/writers/<writer-id>/uploads/<upload-id> --deep
 - An earlier version of this page showed `curl …/metrics`. Neither agent
   serves metrics, or listens on any port
   ([#348](https://github.com/scttfrdmn/cargoship/issues/348)). A `ghost-ship`
-  agent logs its status every `report_interval`.
+  agent logs its status every `report_interval` when `reporting_enabled` is set.

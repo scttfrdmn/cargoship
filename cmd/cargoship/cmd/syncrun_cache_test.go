@@ -400,3 +400,49 @@ func TestCacheKeyIsolatesWriters(t *testing.T) {
 		t.Errorf("writer a lost its own manifest: %v", gotA.manifest)
 	}
 }
+
+// TestResolvePreviousManifest_ExpiredEntryNamesTheDataset pins #1454: an entry
+// refused only for its age is never diffed against, but it names the dataset,
+// so the full re-upload continues it. Any other refusal names nothing.
+func TestResolvePreviousManifest_ExpiredEntryNamesTheDataset(t *testing.T) {
+	seed := func(t *testing.T) (*manifestcache.Store, syncRunParams) {
+		t.Helper()
+		store, err := manifestcache.NewStore(t.TempDir())
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		p := cacheTestParams(t, store)
+		m := cachedManifest("v2")
+		m.DatasetID, m.VersionOrdinal = "ds", 2
+		if err := store.Save(cacheKeyFor(p), m, "test"); err != nil {
+			t.Fatalf("seed Save: %v", err)
+		}
+		return store, p
+	}
+
+	t.Run("expired", func(t *testing.T) {
+		store, p := seed(t)
+		backdateCacheEntry(t, store, manifestcache.DefaultMaxAge+time.Hour)
+		got := resolvePreviousManifest(p, accessDenied())
+		if got.manifest != nil || got.source != deltaSourceNone || got.note == "" {
+			t.Fatalf("got manifest=%v source=%q note=%q, want a refused entry", got.manifest, got.source, got.note)
+		}
+		if got.identity == nil || got.identity.DatasetID != "ds" || got.identity.VersionOrdinal != 2 {
+			t.Fatalf("identity = %+v, want dataset ds at version 2", got.identity)
+		}
+	})
+	t.Run("corrupt", func(t *testing.T) {
+		store, p := seed(t)
+		entries, err := filepath.Glob(filepath.Join(store.Dir(), "*.json"))
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("glob: %v %v", entries, err)
+		}
+		if err := os.WriteFile(entries[0], []byte("{not json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := resolvePreviousManifest(p, accessDenied())
+		if got.identity != nil {
+			t.Fatalf("a corrupt entry named a dataset: %+v", got.identity)
+		}
+	})
+}

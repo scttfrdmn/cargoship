@@ -562,6 +562,10 @@ func (c *AWSConfig) Validate() error {
 		return fmt.Errorf("multipart threshold must be at least 5MB")
 	}
 
+	if c.S3.UseTransferAcceleration { // #1493
+		return ErrTransferAccelerationUnsupported
+	}
+
 	if c.CostControl.AlertThreshold < 0 || c.CostControl.AlertThreshold > 1 {
 		return fmt.Errorf("alert threshold must be between 0.0 and 1.0")
 	}

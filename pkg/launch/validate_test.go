@@ -69,6 +69,8 @@ func TestValidateConfig(t *testing.T) {
 		// #1450: a share of the previous version's files.
 		{"negative max_delete_percent", func(c *GhostShipConfig) { c.WatchPaths[0].MaxDeletePercent = -1 }, "max_delete_percent"},
 		{"max_delete_percent over 100", func(c *GhostShipConfig) { c.WatchPaths[0].MaxDeletePercent = 101 }, "max_delete_percent"},
+		// #1493: accepted and never read; not supported.
+		{"transfer acceleration", func(c *GhostShipConfig) { c.S3Config.UseTransferAcceleration = true }, "s3_config.use_transfer_acceleration"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

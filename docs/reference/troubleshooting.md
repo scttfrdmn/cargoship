@@ -33,7 +33,7 @@ variable.
 |---------|-------------|
 | Exit `2` naming the config file and a parse error | Since v0.47.0 a config file that can't be parsed stops every command, rather than being ignored. Fix the YAML; `cargoship config --validate` points at it. |
 | `cost_control.pricing.discounts[0] (EDP): percent must be at least 0 and below 100, not 150` (exit `2`) | A [contract pricing](/guides/cost/estimate#contract-pricing) value CargoShip can't use stops every command, naming the key: a percent outside [0, 100), a missing name or percent, an unknown storage class or component, a negative rate, or a wrong type. Fix the value. |
-| `cost_control.require_live_pricing must be true or false` (exit `2`) | Set it to `true` or `false`, unquoted. |
+| `cost_control.require_live_pricing must be true or false`, or the same for `security.require_encryption` or `storage.sse_encryption` (exit `2`) | Set it to `true` or `false`, unquoted. A quoted `"true"` is a string, and `1` is a number; before v0.51.0 such a `require_encryption` was silently treated as unset. |
 | `cost_control.pricing.global_discount: CargoShip never read these. …` | An old discount key that no release read. Move it to `cost_control.pricing.discounts`, or a `custom_pricing` rate to `price_overrides`. |
 
 ## AWS credentials & permissions

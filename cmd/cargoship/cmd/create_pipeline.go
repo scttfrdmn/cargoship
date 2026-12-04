@@ -77,7 +77,9 @@ is set, worker counts are sized from the first directory. --resume and
 	// Performance tuning flags
 	cmd.Flags().Int("shards", 8, "Number of S3 prefix shards for parallel uploads")
 	cmd.Flags().Int("workers", 4, "Workers per stage (scanner, archiver, uploader)")
-	cmd.Flags().Int64("chunk-size-mb", 200, "Target chunk size in MB (0 = adaptive)")
+	// #1492: the default was 200, which nothing read, so every upload was
+	// adaptive; 0 keeps that.
+	cmd.Flags().Int64("chunk-size-mb", 0, fmt.Sprintf("Fixed chunk size in MB, %d-%d; 0 sizes chunks adaptively", minChunkSizeMB, maxChunkSizeMB))
 
 	// Network tuning flags
 	cmd.Flags().String("network-profile", "default", "Network tuning profile: default, aggressive, conservative")
@@ -107,6 +109,13 @@ is set, worker counts are sized from the first directory. --resume and
 	return cmd
 }
 
+// The --chunk-size-mb range (#1492): S3's 5 MB multipart part minimum, which
+// the chunker won't go under, and the 5 GB it caps a chunk at.
+const (
+	minChunkSizeMB = 5
+	maxChunkSizeMB = 5120
+)
+
 func createPipelinePreRunE(cmd *cobra.Command, args []string) error {
 	// #1017: each directory is its own upload, and --resume / --upload-id name
 	// one upload, so they can't apply to several directories.
@@ -131,17 +140,29 @@ func createPipelinePreRunE(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// Validate bucket name
+	// Validate bucket name. PreRunE runs before cobra's required-flag check,
+	// so this is the one that reports a missing --bucket (#1463).
 	bucket, _ := cmd.Flags().GetString("bucket")
 	if bucket == "" {
-		return fmt.Errorf("--bucket is required")
+		return fmt.Errorf("%w: --bucket is required", ErrUsage)
+	}
+
+	// #1492: a size the chunker can use, or 0 (adaptive).
+	if mb, _ := cmd.Flags().GetInt64("chunk-size-mb"); mb != 0 && (mb < minChunkSizeMB || mb > maxChunkSizeMB) {
+		return fmt.Errorf("%w: --chunk-size-mb must be 0 (adaptive) or %d-%d, got %d", ErrUsage, minChunkSizeMB, maxChunkSizeMB, mb)
 	}
 
 	// Validate progress format
 	progressFormat, _ := cmd.Flags().GetString("progress-format")
 	validFormats := map[string]bool{"tui": true, "json": true, "text": true}
 	if !validFormats[progressFormat] {
-		return fmt.Errorf("invalid progress-format: %s (must be tui, json, or text)", progressFormat)
+		return fmt.Errorf("%w: invalid --progress-format %q (must be tui, json, or text)", ErrUsage, progressFormat)
+	}
+
+	// #1463: a class S3 doesn't have reached PutObject.
+	storageClass, _ := cmd.Flags().GetString("storage-class")
+	if _, err := validateStorageClassFlag(storageClass); err != nil {
+		return err
 	}
 
 	return nil
@@ -158,6 +179,10 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 	prefix = manifest.NormalizePrefix(prefix)
 	region, _ := cmd.Flags().GetString("region")
 	storageClass, _ := cmd.Flags().GetString("storage-class")
+	storageClass, err := validateStorageClassFlag(storageClass) // S3's spelling (#1463)
+	if err != nil {
+		return err
+	}
 	quiet, _ := cmd.Flags().GetBool("quiet")
 	progressFormat, _ := cmd.Flags().GetString("progress-format")
 	shardCount, _ := cmd.Flags().GetInt("shards")
@@ -329,9 +354,13 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 	// Cleanup configuration (Issue #158)
 	pipelineConfig.CleanupOnFailure = cleanupOnFailure
 
-	// Override chunk size if specified
+	// #1492: a fixed chunk size; 0 leaves it adaptive. The scanner reads it
+	// (ScannerConfig.ChunkTargetSizeMB), and the resume state records it. A
+	// small tree would otherwise go direct, one object per file, and make no
+	// chunks for the size to apply to, so a set size packs into chunks.
 	if chunkSizeMB > 0 {
 		pipelineConfig.ForceChunkSizeMB = int(chunkSizeMB)
+		pipeline.DisableAutoDirectUpload(pipelineConfig)
 	}
 
 	// Handle resume mode with auto-detect upload ID

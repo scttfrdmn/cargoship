@@ -246,11 +246,30 @@ key for a KMS fleet). The agents write their heartbeats at the bucket root, so p
 commands there:
 
 ```bash
-cargoship fleet status  s3://backups                # every writer: age, health, last error
-cargoship fleet status  s3://backups --json         # also config version, config_error, delta_source
+cargoship fleet status  s3://backups                # every writer: host, release, config version, age, health
+cargoship fleet status  s3://backups --json         # also config_error, delta_source, each source's upload_id
 cargoship fleet monitor s3://backups --once         # alert on writers gone stale
 cargoship dashboard     s3://backups                # TUI; press 6 for the 🚢 Fleet tab
 ```
+
+Once the agent has finished its first backup, `fleet status` shows a row for it:
+
+```
+WRITER     HOST       VERSION  CONFIG  AGE  HEALTHY  SOURCES  LAST ERROR
+lab-nas-1  lab-nas-1  0.50.0   v1      2m   yes      2        -
+```
+
+- **VERSION** is the cargoship release the agent runs, so an agent that missed an
+  upgrade stands out.
+- **CONFIG** is the config `version` it runs (`-` for an agent with no versioned
+  config). After a rollout, every writer should show the new version; one that
+  doesn't refused it, and `--json` gives the reason in `config_error`.
+- **HOST** is the container's host name, which the compose file sets to the writer
+  ID. **SOURCES** counts the watch paths, and **LAST ERROR** is the first failing
+  one's error.
+
+`fleet status` on `s3://backups/nas` (the fleet base) finds no writers: it says so
+and suggests the bucket root, where agents started with `--config-url` report.
 
 `fleet monitor` fires a stale-writer alert (and evaluates budgets) through the channels
 you configure with `cargoship alerts`; run it on a schedule from the control machine.
@@ -262,7 +281,7 @@ as unhealthy and counts as stale, except a new writer still in its first backup 
 [Monitoring](/enterprise/ghost-ship#monitoring)). The alert secrets (`CARGOSHIP_SMTP_PASSWORD`,
 `CARGOSHIP_SLACK_WEBHOOK_URL`, `CARGOSHIP_WEBHOOK_URL`) must be in that job's
 environment; they are never saved. Each writer reports the **config version** it is
-running (in `--json`), so a bad rollout is visible fleet-wide.
+running (the `CONFIG` column), so a bad rollout is visible fleet-wide.
 
 ## 8. Confirm the immutability backstop
 
@@ -289,7 +308,9 @@ its own prefix. `fleet status` lists them all.
 ## 10. Change a config safely
 
 Edit, **bump `version`**, re-sign, and re-upload — the running agent adopts it on the
-next cycle and reports the new version. Two guardrails:
+next cycle and reports the new version in `fleet status`'s `CONFIG` column. A writer
+whose `CONFIG` stays at the old number refused the config; `fleet status --json`
+gives the reason in `config_error`. Two guardrails:
 
 - **Check the change** before deploy:
   ```bash

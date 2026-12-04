@@ -21,7 +21,7 @@ specifically need its lower-level streaming-pipeline tuning knobs.
 | Incremental sync | Yes (`--incremental`, `--prev-manifest`) | No |
 | Budget check | Yes (`--project`, plus the global ceiling) | No: it neither checks nor records spend |
 | DVC / Git metadata | Yes (`--dvc-auto`, `--git-metadata`, …) | No |
-| Explicit pipeline tuning | Via transporter flags | Yes (`--workers`, `--chunk-size-mb`, HTTP/2 knobs) |
+| Explicit pipeline tuning | Via transporter flags | Yes (`--workers`, `--chunk-size-mb`, HTTP/2 knobs). `--chunk-size-mb` (5-5120) fixes the chunk size and packs even a small tree into chunks; the default, 0, sizes chunks adaptively. Before v0.51.0 it was accepted and ignored. |
 | Multiple source dirs | One source | Several, each uploaded as its own upload (own upload ID and manifest) |
 
 ## When to use `create upload`

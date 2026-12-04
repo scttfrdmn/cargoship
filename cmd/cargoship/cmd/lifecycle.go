@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"sort"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/lifecycle"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -57,6 +59,14 @@ The compliance-retention template also DELETES every object under the prefix,
 chunks and manifests, 2,555 days (about 7 years) after it was written. It needs
 a non-empty --prefix.
 
+--estimate-size GB estimates what --template would save on that much data, and
+applies nothing: nothing is written to the bucket. It compares a month in
+STANDARD with a month in the template's last class, priced for the bucket's
+region live from the AWS Price List where the credentials allow, else from
+CargoShip's built-in table (said on stderr), and net of the config file's
+contract pricing. Run the same command without --estimate-size to apply the
+template.
+
 Examples:
   # List available policy templates
   cargoship lifecycle --list-templates
@@ -67,8 +77,8 @@ Examples:
   # Apply a template to the whole bucket
   cargoship lifecycle --bucket my-bucket --prefix "" --template intelligent-tiering
 
-  # Estimate savings for a policy
-  cargoship lifecycle --bucket my-bucket --prefix backup --template intelligent-tiering --estimate-size 100
+  # Estimate a template's savings on 100 GB, without applying it
+  cargoship lifecycle --bucket my-bucket --prefix backup --template archive-optimization --estimate-size 100
 
   # Back up the bucket's lifecycle rules, and restore them later
   cargoship lifecycle --bucket my-bucket --export policy.json
@@ -87,7 +97,7 @@ Examples:
 	cmd.Flags().StringVar(&lifecycleExport, "export", "", "Export the bucket's lifecycle rules to a file, as S3 returns them")
 	cmd.Flags().StringVar(&lifecycleImport, "import", "", "Import rules from a file (an --export, or a template); rules with other IDs are kept")
 	cmd.Flags().StringVar(&lifecycleRegion, "region", "", regionFlagUsage)
-	cmd.Flags().Float64Var(&lifecycleEstimateSize, "estimate-size", 0, "Data size in GB for savings estimation")
+	cmd.Flags().Float64Var(&lifecycleEstimateSize, "estimate-size", 0, "Estimate --template's monthly savings on this many GB, without applying it (writes nothing)")
 
 	cmd.AddCommand(newLifecycleTagExistingCmd())
 
@@ -95,6 +105,15 @@ Examples:
 }
 
 func runLifecycle(cmd *cobra.Command, args []string) error {
+	// #1446: --estimate-size estimates a template and writes nothing. It used
+	// to apply the template too, and without --template it was ignored.
+	estimateOnly := cmd.Flags().Changed("estimate-size")
+	if estimateOnly {
+		if err := checkLifecycleEstimate(); err != nil {
+			return err
+		}
+	}
+
 	// Handle list templates command
 	if lifecycleListOnly {
 		return listLifecycleTemplates()
@@ -118,21 +137,16 @@ func runLifecycle(cmd *cobra.Command, args []string) error {
 
 	// Create AWS S3 client
 	ctx := context.Background()
-	cfg, err := loadAWSConfig(ctx, lifecycleRegion, lifecycleBucket)
+	a, err := newLifecycleAWS(ctx, lifecycleRegion, lifecycleBucket)
 	if err != nil {
-		return fmt.Errorf("failed to load AWS config: %w", err)
+		return err
 	}
-
-	s3Client := newS3Client(cfg)
-	manager := lifecycle.NewManager(s3Client, lifecycleBucket)
-	if lifecycleEstimateSize > 0 {
-		// #1443: the savings estimate's prices, from the one table or live,
-		// net of the contract pricing, not a table of lifecycle's own.
-		manager.WithPricer(commandCalculator(ctx, cmd.ErrOrStderr(), cfg.Region))
-	}
+	manager := lifecycle.NewManager(a.client, lifecycleBucket)
 
 	// Handle different operations
 	switch {
+	case estimateOnly:
+		return estimateLifecycleTemplate(ctx, cmd, manager, a.bucketRegion(ctx), *selected)
 	case lifecycleRemove:
 		return removeLifecyclePolicy(ctx, manager)
 	case lifecycleExport != "":
@@ -144,6 +158,103 @@ func runLifecycle(cmd *cobra.Command, args []string) error {
 	default:
 		return showCurrentPolicy(ctx, manager)
 	}
+}
+
+// lifecycleAWS is what a lifecycle run reaches AWS through.
+type lifecycleAWS struct {
+	// client is the bucket's lifecycle API.
+	client lifecycle.S3Client
+	// bucketRegion returns the bucket's region, asking S3 (one HeadBucket)
+	// when the configured region may not be it.
+	bucketRegion func(ctx context.Context) string
+}
+
+// newLifecycleAWS connects a lifecycle run to bucket, in region (--region; ""
+// for the usual chain). Tests replace it, so that no test reaches AWS.
+var newLifecycleAWS = func(ctx context.Context, region, bucket string) (lifecycleAWS, error) {
+	cfg, err := loadAWSConfig(ctx, region, bucket)
+	if err != nil {
+		return lifecycleAWS{}, fmt.Errorf("failed to load AWS config: %w", err)
+	}
+	c := newS3Client(cfg)
+	return lifecycleAWS{
+		client:       c,
+		bucketRegion: func(ctx context.Context) string { return settleBucketRegion(ctx, c, bucket) },
+	}, nil
+}
+
+// checkLifecycleEstimate is the usage error of an --estimate-size run that
+// can't estimate, or nil: it needs --template and a size above 0, and takes no
+// flag that does something else (#1446).
+func checkLifecycleEstimate() error {
+	for _, other := range []struct {
+		set  bool
+		flag string
+	}{
+		{lifecycleListOnly, "--list-templates"},
+		{lifecycleRemove, "--remove"},
+		{lifecycleExport != "", "--export"},
+		{lifecycleImport != "", "--import"},
+	} {
+		if other.set {
+			return fmt.Errorf("%w: --estimate-size estimates a --template and writes nothing, so it can't be combined with %s",
+				ErrUsage, other.flag)
+		}
+	}
+	if lifecycleTemplate == "" {
+		return fmt.Errorf("%w: --estimate-size needs --template: it estimates what applying that template would save (see --list-templates)",
+			ErrUsage)
+	}
+	if size := lifecycleEstimateSize; !(size > 0) || math.IsInf(size, 1) {
+		return fmt.Errorf("%w: --estimate-size must be a size in GB above 0, not %v", ErrUsage, size)
+	}
+	return nil
+}
+
+// estimateLifecycleTemplate prints what applying tmpl would save on
+// --estimate-size GB, priced for region, and writes nothing to the bucket
+// (#1446). Each price is commandCalculator's: live from the AWS Price List
+// where the credentials allow, else the built-in table's, said on stderr, and
+// net of the config file's contract pricing (#1443).
+func estimateLifecycleTemplate(ctx context.Context, cmd *cobra.Command, manager *lifecycle.Manager, region string, tmpl lifecycle.PolicyTemplate) error {
+	calc := commandCalculator(ctx, cmd.ErrOrStderr(), region)
+	est, err := manager.WithPricer(calc).EstimateSavings(ctx, tmpl, lifecycleEstimateSize)
+	if err != nil {
+		return fmt.Errorf("failed to estimate savings: %w", err)
+	}
+
+	w := cmd.OutOrStdout()
+	p := func(format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
+	v := newListNetView(contractConfigured(), 2, est.CurrentMonthly, est.OptimizedMonthly)
+	p("💰 Savings estimate: %s, %.1f GB under %s\n", tmpl.Name, est.CurrentSizeGB, lifecycleScope())
+	p("   Region: %s\n", region)
+	p("   Prices: %s\n", priceSourceSummary(calc.PriceSources()))
+	p("   Now, in %s: %s/month%s\n", config.StorageClassStandard, v.usd(est.CurrentMonthlyCost), v.note(est.CurrentMonthly))
+	if est.FinalStorageClass != "" {
+		p("   After the last transition, in %s: %s/month%s\n",
+			est.FinalStorageClass, v.usd(est.OptimizedMonthlyCost), v.note(est.OptimizedMonthly))
+	}
+	p("   Monthly savings: %s (%.1f%%)\n", v.usd(est.MonthlySavings), est.SavingsPercent)
+	p("   Annual savings: %s\n", v.usd(est.AnnualSavings))
+	p("%s", discountsLine("   ", calc.DiscountsApplied()))
+	notCounted := "retrieval, transition requests and minimum storage durations"
+	if est.FinalStorageClass == string(config.StorageClassIntelligentTiering) {
+		p("   %s is priced at its Frequent Access tier, STANDARD's price; objects S3 moves to its colder tiers cost less.\n",
+			config.StorageClassIntelligentTiering)
+		notCounted = "retrieval, transition requests, minimum storage durations and the INTELLIGENT_TIERING monitoring fee"
+	}
+	p("   Not counted: %s.\n", notCounted)
+	p("\nNothing was applied. To apply the template, run the same command without --estimate-size.\n")
+	return nil
+}
+
+// lifecycleScope is what --bucket and --prefix select: "s3://BUCKET/PREFIX/",
+// or "the whole bucket".
+func lifecycleScope() string {
+	if p := lifecycle.NormalizePrefix(lifecyclePrefix); p != "" {
+		return "s3://" + lifecycleBucket + "/" + p
+	}
+	return "the whole bucket"
 }
 
 // listLifecycleTemplates displays available policy templates
@@ -209,10 +320,7 @@ func resolveLifecycleTemplate(cmd *cobra.Command, templateID, prefix string) (li
 func applyLifecycleTemplate(ctx context.Context, manager *lifecycle.Manager, tmpl lifecycle.PolicyTemplate) error {
 	selectedTemplate := &tmpl
 
-	scope := "the whole bucket"
-	if p := lifecycle.NormalizePrefix(lifecyclePrefix); p != "" {
-		scope = "s3://" + lifecycleBucket + "/" + p
-	}
+	scope := lifecycleScope()
 	fmt.Printf("📋 Applying lifecycle policy: %s\n", selectedTemplate.Name)
 	fmt.Printf("   %s\n", selectedTemplate.Description)
 	fmt.Printf("   Scope: %s (transitions apply to objects tagged %s=%s; manifests stay put)\n",
@@ -235,19 +343,6 @@ func applyLifecycleTemplate(ctx context.Context, manager *lifecycle.Manager, tmp
 	fmt.Printf("   - for data already uploaded, run: cargoship lifecycle tag-existing s3://%s/%s\n",
 		lifecycleBucket, lifecycle.NormalizePrefix(lifecyclePrefix))
 	fmt.Printf("   Untagged objects stay in the class they were uploaded in. Manifests are never tagged.\n")
-
-	// Show savings estimate if size provided
-	if lifecycleEstimateSize > 0 {
-		estimate, err := manager.EstimateSavings(ctx, *selectedTemplate, lifecycleEstimateSize)
-		if err == nil {
-			fmt.Printf("\n💰 Savings Estimate (%.1f GB):\n", estimate.CurrentSizeGB)
-			fmt.Printf("   Current monthly cost: $%.2f\n", estimate.CurrentMonthlyCost)
-			fmt.Printf("   Optimized monthly cost: $%.2f\n", estimate.OptimizedMonthlyCost)
-			fmt.Printf("   Monthly savings: $%.2f (%.1f%%)\n", estimate.MonthlySavings, estimate.SavingsPercent)
-			fmt.Printf("   Annual savings: $%.2f\n", estimate.AnnualSavings)
-		}
-	}
-
 	return nil
 }
 

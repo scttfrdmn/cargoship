@@ -230,7 +230,10 @@ them: the permission bits, plus `0o4000` (setuid), `0o2000` (setgid) and
 `0o1000` (sticky). JSON writes it as a decimal integer, so `0755` appears as
 `493`. Only [direct-upload](/intro/concepts#direct-upload) entries carry it,
 since a direct object has no tar header; a chunked file's mode is in its tar
-header. Uploads written before v0.47.0 have no `mode`.
+header. Uploads written before v0.47.0 have no `mode`. A writer on Windows,
+which has no Unix permission bits, records `0644` for a writable file and `0444`
+for a read-only one, in `mode` and in tar headers alike (since v0.51.0; earlier
+writers recorded `0666` for a writable file).
 
 Restore applies `mode` under the same rules as a tar header's mode (since
 v0.44.0): the permission bits only, never setuid, setgid or sticky. Without a
@@ -238,6 +241,11 @@ recorded mode, a restored file keeps the mode of the file it replaces under
 `--overwrite`, or else gets `0644`. The field is additive and omitted when not
 recorded, so the manifest version stays `2.2`: a reader that predates it ignores
 the key and restores direct files as it always did.
+
+A chunked `--enable-dedup` duplicate has no tar member of its own: its bytes are
+the original's member. Since v0.51.0, restore gives a duplicate the `mode` it
+records, if any (#1431). A duplicate with no recorded mode gets the mode in the
+original's tar header, as every release before v0.51.0 did.
 
 A `mode` of `0` is a recorded mode: the file was mode `0000` (RHEL ships
 `/etc/shadow` that way), and it restores as `0000`, as a tar header's `0000`

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -84,6 +83,10 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("%w: --tier: %w", ErrUsage, err)
 			}
+			asOf, err := parseVersionFlags(datasetID, version, asOfStr) // #1463
+			if err != nil {
+				return err
+			}
 
 			cfg, err := loadAWSConfig(ctx, region, bucket)
 			if err != nil {
@@ -96,15 +99,7 @@ Examples:
 			// #603: version-aware browse. With --dataset-id the S3_URL is a
 			// bucket/prefix; resolve the requested version of the dataset to a
 			// concrete upload, then browse its effective view (mirrors restore).
-			switch {
-			case datasetID != "":
-				if version > 0 && asOfStr != "" {
-					return fmt.Errorf("--version and --as-of are mutually exclusive")
-				}
-				asOf, perr := parseAsOf(asOfStr, time.Local)
-				if perr != nil {
-					return perr
-				}
+			if datasetID != "" {
 				// #1428: as restore, refused when a manifest here can't be
 				// read, unless --version names one that can.
 				sel, serr := resolveDatasetVersion(ctx, os.Stdout, s3Client, kmsClient, bucket, prefix, datasetID, version, asOf)
@@ -113,8 +108,6 @@ Examples:
 				}
 				uploadID = sel.UploadID
 				fmt.Printf("🎯 Dataset %s: browsing v%d (upload %s)\n", datasetID, sel.VersionOrdinal, uploadID)
-			case version > 0 || asOfStr != "":
-				return fmt.Errorf("--version/--as-of require --dataset-id")
 			}
 
 			// Load the manifest and, for an incremental sync, resolve the chain to

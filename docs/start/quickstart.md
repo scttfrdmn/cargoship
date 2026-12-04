@@ -64,7 +64,7 @@ ends with a summary and the commands for the next steps:
    Manifest:          s3://my-bucket/archives/uploads/20260721-a1b2c3d4/manifest.json.gz
 
 💡 Next steps:
-   • Verify upload:     cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4
+   • Verify upload:     cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4 --deep
    • View info:         cargoship info s3://my-bucket/archives/uploads/20260721-a1b2c3d4
    • List files:        cargoship list s3://my-bucket/archives/uploads/20260721-a1b2c3d4
 ```

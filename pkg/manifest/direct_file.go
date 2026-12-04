@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"os"
+	"runtime"
 	"time"
 )
 
@@ -51,9 +52,23 @@ func (e *FileEntry) RecordedMode() (mode uint32, ok bool) {
 
 // UnixModeBits converts fm to the Unix mode bits a tar header records for it
 // (archive/tar's FileInfoHeader): the permission bits, plus 0o4000 for setuid,
-// 0o2000 for setgid and 0o1000 for sticky. FileEntry.Mode holds this form.
+// 0o2000 for setgid and 0o1000 for sticky. FileEntry.Mode holds this form, and
+// the archiver writes it into each tar header.
+//
+// #1439: Windows has no Unix permission bits; Go reports 0666 for a writable
+// file there and 0444 for a read-only one. Recorded as is, a file uploaded from
+// Windows restored on Unix world-writable. On Windows the group and other write
+// bits are dropped, so a writable file records 0644 and a read-only one 0444.
 func UnixModeBits(fm os.FileMode) uint32 {
+	return unixModeBits(fm, runtime.GOOS)
+}
+
+// unixModeBits is UnixModeBits for a file stat'ed on goos.
+func unixModeBits(fm os.FileMode, goos string) uint32 {
 	bits := uint32(fm.Perm())
+	if goos == "windows" {
+		bits &^= 0o022
+	}
 	if fm&os.ModeSetuid != 0 {
 		bits |= 0o4000
 	}
