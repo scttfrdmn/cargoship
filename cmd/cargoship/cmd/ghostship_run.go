@@ -63,6 +63,10 @@ Three forms:
   Signed config (pull):   cargoship ghostship run --config-url s3://BUCKET/BASE \
                             --public-key pub.pem --writer-id ID
 
+The single-source form needs a writer id: --writer-id, 'auto', or
+CARGOSHIP_WRITER_ID. Without one it exits 2 (#1448): it would write outside
+writers/<id>/, where 'fleet status' and 'fleet monitor' never look.
+
 With a config file, each entry in 'watch_paths' is backed up as its own source under
 one writer prefix (writers/<id>/). 'archival_rules' are ignored in sync mode (they
 belong to the legacy per-file model).
@@ -310,6 +314,13 @@ Examples:
 				writerID, err = pipeline.ResolveWriterID(flagWriterID)
 				if err != nil {
 					return fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err)
+				}
+				// #1448: without a writer id the agent wrote to S3_URL itself,
+				// outside writers/<id>/, where fleet status and fleet monitor
+				// never look, and with no per-writer budget.
+				if writerID == "" {
+					return fmt.Errorf("%w: SOURCE_DIR S3_URL needs a writer id (--writer-id ID, --writer-id auto, or CARGOSHIP_WRITER_ID): "+
+						"an agent writes under S3_URL/writers/<id>/, where fleet status and fleet monitor find it (#1448)", ErrUsage)
 				}
 				sources = []syncRunParams{{
 					bucket: bucket, prefix: pipeline.WriterPrefix(prefix, writerID), sourcePath: sourceDir,
@@ -708,6 +719,8 @@ func buildRunPlan(cfg *launch.GhostShipConfig, flagWriterID string, d runDefault
 			// agent would back everything up anyway.
 			excludePatterns:   wp.ExcludePatterns,
 			followRootSymlink: wp.FollowRootSymlink, // #1359
+			allowEmptySource:  wp.AllowEmptySource,  // #1450
+			maxDeletePercent:  wp.MaxDeletePercent,  // #1450
 			enc:               enc,                  // #990; attachClients adds the KMS client
 		})
 	}

@@ -110,8 +110,21 @@ func TestShouldPromptForResume(t *testing.T) {
 				CompletedFiles: 100,
 				TotalBytes:     1000000,
 				CompletedBytes: 1000000,
+				Completed:      true,
 			},
 			want: false,
+		},
+		{
+			// #1438: interrupted before its final manifest; a resume writes it.
+			name: "every file stored, no final manifest",
+			state: &UploadState{
+				StartTime:      now.Add(-1 * time.Hour),
+				TotalFiles:     100,
+				CompletedFiles: 100,
+				TotalBytes:     1000000,
+				CompletedBytes: 1000000,
+			},
+			want: true,
 		},
 		{
 			name: "very old upload (>7 days)",

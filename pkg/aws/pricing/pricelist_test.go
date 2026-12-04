@@ -223,6 +223,11 @@ func TestRecordedRestorePrices_AgreeWithTheTable(t *testing.T) {
 		"AmazonGlacier/Standard-Retrieval-Bytes":              pricingfallback.GlacierRetrievalPerGBStandard,
 		"AmazonGlacier/Expedited-Retrieval-Bytes":             pricingfallback.GlacierRetrievalPerGBExpedited,
 		"AmazonGlacier/Bulk-Retrieval-Bytes":                  pricingfallback.GlacierRetrievalPerGBBulk,
+		// #1442: the per-GB fee on reads of the classes read without a
+		// restore.
+		"AmazonS3/Retrieval-GIR": pricingfallback.GlacierIRRetrievalPerGB,
+		"AmazonS3/Retrieval-SIA": pricingfallback.StandardIARetrievalPerGB,
+		"AmazonS3/Retrieval-ZIA": pricingfallback.OneZoneIARetrievalPerGB,
 	}
 	seen := map[string]bool{}
 	for _, p := range allRecordedProducts(t) {

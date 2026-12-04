@@ -1,11 +1,14 @@
 package cmd
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
@@ -130,5 +133,76 @@ func TestTruncateKey(t *testing.T) {
 	}
 	if got := truncateKey("arn:aws:kms:us-east-1:111122223333:key/abc"); got != "arn:aws:kms:us-east-..." {
 		t.Errorf("got %q", got)
+	}
+}
+
+// TestResumedUploadBytes pins #1438: a resume records the whole upload, its
+// final manifest's size, and falls back only without one.
+func TestResumedUploadBytes(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		m        *manifest.Manifest
+		fallback int64
+		want     int64
+	}{
+		{"the manifest's size", &manifest.Manifest{TotalBytes: 900}, 300, 900},
+		{"no manifest", nil, 300, 300},
+		{"an empty manifest", &manifest.Manifest{}, 300, 300},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resumedUploadBytes(tc.m, tc.fallback); got != tc.want {
+				t.Errorf("resumedUploadBytes = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestCleanCompletedStates pins `resume clean --completed` (#1438): it never
+// matched a state, since none recorded its totals. It removes a completed
+// upload's state, and keeps one whose files are all stored but whose final
+// manifest isn't written, which `cargoship resume` must still finish.
+func TestCleanCompletedStates(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	for _, st := range []*resume.UploadState{
+		{UploadID: "clean-done", TotalFiles: 3, CompletedFiles: 3, Completed: true},
+		{UploadID: "clean-stored", TotalFiles: 3, CompletedFiles: 3},
+		{UploadID: "clean-open", TotalFiles: 3, CompletedFiles: 1},
+	} {
+		st.StartTime = time.Now()
+		if err := resume.SaveState(st); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := cleanCompletedStates()
+	if err != nil || n != 1 {
+		t.Fatalf("cleanCompletedStates = %d, %v; want 1, nil", n, err)
+	}
+	for id, want := range map[string]bool{"clean-done": false, "clean-stored": true, "clean-open": true} {
+		if got := resume.StateExists(id); got != want {
+			t.Errorf("state %s exists = %v, want %v", id, got, want)
+		}
+	}
+}
+
+// TestDisplayUploadInfo_Status: a state whose files are all stored but whose
+// upload has no final manifest is not "Complete" (#1438).
+func TestDisplayUploadInfo_Status(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		state resume.UploadState
+		want  string
+	}{
+		{"complete", resume.UploadState{TotalFiles: 2, CompletedFiles: 2, Completed: true}, "Complete"},
+		{"every file stored", resume.UploadState{TotalFiles: 2, CompletedFiles: 2}, "Every file stored; resume writes the final manifest"},
+		{"in progress", resume.UploadState{TotalFiles: 2, CompletedFiles: 1}, "In Progress"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := captureStdout(t, func() { displayUploadInfo(&tc.state) })
+			if !strings.Contains(out, "Status:       "+tc.want+"\n") {
+				t.Errorf("displayUploadInfo printed:\n%s\nwant status %q", out, tc.want)
+			}
+		})
 	}
 }

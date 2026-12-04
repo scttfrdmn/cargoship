@@ -295,6 +295,8 @@ func (s *ScannerStage) run(ctx context.Context) (err error) {
 	var batch []chunking.File
 	var totalSize int64
 	const batchSize = 1000 // Process 1000 files at a time
+	// #1438: every file the walk found, for the resume state's totals.
+	var scannedFiles, scannedBytes int64
 
 	for {
 		select {
@@ -320,6 +322,7 @@ func (s *ScannerStage) run(ctx context.Context) (err error) {
 				if werr != nil && !errors.As(werr, &badNames) {
 					return fmt.Errorf("failed to stream files: %w", werr)
 				}
+				s.pipeline.setScanTotals(scannedFiles, scannedBytes)
 				// Issue #34 Phase 4.1: Submit final batch to pool
 				if len(batch) > 0 {
 					batchCopy := make([]chunking.File, len(batch))
@@ -333,6 +336,8 @@ func (s *ScannerStage) run(ctx context.Context) (err error) {
 
 			batch = append(batch, file)
 			totalSize += file.Size
+			scannedFiles++
+			scannedBytes += file.Size
 
 			// Issue #34 Phase 4.1: Process batch when full (parallel submission)
 			if len(batch) >= batchSize {

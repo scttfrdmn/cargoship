@@ -1,11 +1,17 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
+	"io"
+	"strconv"
 	"strings"
+	"time"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/costs"
 	pricingpkg "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
 // costConfig is the CargoShip config every cost manager runs with: the
@@ -33,6 +39,40 @@ func contractConfigured() bool {
 // userContract is the config file's contract pricing (#1391).
 func userContract() *pricingpkg.Contract {
 	return pricingpkg.NewContract(&costConfig().CostControl.Pricing)
+}
+
+// tierStrategyHelp is upload's --tier-strategy help. Its archive prices are
+// the one table's (#237, #1443): the help had GLACIER at $0.004 a GB-month,
+// where the recorded Price List has $0.0036. A change to those table prices
+// changes this help, so docs/gen needs `bash docs/scripts/gen-cli.sh` with it.
+func tierStrategyHelp() string {
+	usd := func(p float64) string { return "$" + strconv.FormatFloat(p, 'f', -1, 64) }
+	return `Tier chunking strategy (requires --auto-tier):
+  youngest-file: Conservative strategy - assigns tier based on youngest file per chunk (default)
+  tier-aware:    Optimal cost - groups files by tier before chunking (30-60% savings)
+
+⚠️  WARNING: --auto-tier, with either strategy, can store GLACIER/DEEP_ARCHIVE objects; tier-aware puts more data there:
+  • GLACIER: 90-day minimum storage (` + usd(pricingfallback.StoragePrice(cargoconfig.StorageClassGlacier)) + `/GB-month, ` +
+		usd(pricingfallback.GlacierRetrievalPerGBStandard) + `/GB retrieval, 3-5hr access)
+  • DEEP_ARCHIVE: 180-day minimum (` + usd(pricingfallback.StoragePrice(cargoconfig.StorageClassDeepArchive)) + `/GB-month, ` +
+		usd(pricingfallback.DeepArchiveRetrievalPerGBStandard) + `/GB retrieval, 12hr access)
+  • Prices are us-east-1 list prices from CargoShip's built-in table
+  • Early deletion penalties apply if removed before minimum duration
+  • Best for long-term archives accessed <1x per year
+
+  See: https://github.com/scttfrdmn/cargoship/issues/168`
+}
+
+// commandCalculator is the calculator a command prices region with when it
+// isn't one of the estimate stack's (#1443): `cost upload`, `lifecycle
+// --estimate-size`, `migrate --dry-run`. As estimate's, each price is live from
+// the AWS Price List where the credentials allow, else the built-in table's,
+// said once per class and reason on stderr, and net of the config file's
+// contract pricing. Each of those commands had a price table of its own.
+func commandCalculator(ctx context.Context, stderr io.Writer, region string) *costs.Calculator {
+	return createCalculatorWithRealTimePricing(ctx, "", region).
+		WarnFallbacks(pricingfallback.NewNotifier(stderr, time.Now).Warn).
+		WithContract(userContract())
 }
 
 // listNetView renders costs at list prices and net (#1391) for text output.

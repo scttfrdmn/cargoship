@@ -125,13 +125,21 @@ type DryRunEstimate struct {
 	// EstimatedChunks is the estimated number of chunks
 	EstimatedChunks int
 
-	// EstimatedDownloadCost is the estimated AWS data transfer cost for download
+	// StorageClass is the class the costs are priced in: the request's, else
+	// STANDARD (#1443).
+	StorageClass string
+
+	// EstimatedDownloadCost is the estimated AWS data transfer cost for
+	// download: the archive's size at the internet egress price. Each cost is
+	// net of the Pricer's contract pricing.
 	EstimatedDownloadCost float64
 
-	// EstimatedUploadCost is the estimated AWS request cost for upload
+	// EstimatedUploadCost is the estimated AWS request cost for upload: one
+	// PUT per chunk at StorageClass's price per 1,000 (#1443).
 	EstimatedUploadCost float64
 
-	// EstimatedStorageCost is the monthly storage cost for the new format
+	// EstimatedStorageCost is the monthly storage cost for the new format, at
+	// StorageClass's price (#1443).
 	EstimatedStorageCost float64
 
 	// EstimatedDuration is the estimated migration time
