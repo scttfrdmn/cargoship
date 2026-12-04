@@ -1791,7 +1791,13 @@ func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGro
 		}
 	}
 
-	raw, err := decodeZstdFrame(comp)
+	// #1430: the decode is bounded by what comp should decode to: the frame,
+	// or, when the Range was ignored, the whole object, every frame's span.
+	want := fr.UncompressedSize
+	if !partial {
+		want = framesUncompressedEnd(g.chunk.Frames)
+	}
+	raw, err := decodeZstdFrame(comp, want)
 	if err != nil {
 		se.noteFailure(stats, all, fmt.Errorf("%s: %w", label, err))
 		return
@@ -1890,16 +1896,55 @@ func tarHeaderBefore(raw []byte, dataStart int64) (*tar.Header, bool) {
 	return hdr, true
 }
 
-// decodeZstdFrame decompresses a single self-contained zstd frame (#436).
-func decodeZstdFrame(compressed []byte) ([]byte, error) {
-	dec, err := zstd.NewReader(nil)
+// framesUncompressedEnd returns where the last of frames ends in the chunk's
+// uncompressed stream: what the whole object decodes to.
+func framesUncompressedEnd(frames []FrameEntry) int64 {
+	var end int64
+	for _, f := range frames {
+		end = max(end, f.UncompressedOffset+f.UncompressedSize)
+	}
+	return end
+}
+
+// frameDecodeSlack is how far past its recorded size a frame's decode may run
+// before it is stopped (#1430): enough to report what a frame a little too
+// long decodes to, and far too little to exhaust memory.
+const frameDecodeSlack = 128 << 10
+
+// frameDecodeFloor is the least a frame's decode is bounded at (#1430). The
+// bound also caps the window a frame may declare, and the encoder CargoShip
+// writes with declares up to 8 MiB (4 MiB at its fastest level) whatever the
+// frame holds, so a frame of a few KB written by a streaming encoder declares
+// an 8 MiB window. Bounded at its own size, such a frame wouldn't decode.
+const frameDecodeFloor = 8 << 20
+
+// decodeZstdFrame decompresses a single self-contained zstd frame (#436),
+// which must decode to exactly size bytes, its recorded UncompressedSize.
+//
+// #1430: the decode used DecodeAll's default 64 GiB cap and nothing tied to
+// the frame, so a frame of a few KB recorded as 2,048 bytes decoded to the
+// 256 MiB it held, in memory, and the restore still succeeded. It is now
+// bounded by size plus frameDecodeSlack (at least frameDecodeFloor), and a
+// frame that decodes to any other length than size is refused.
+func decodeZstdFrame(compressed []byte, size int64) ([]byte, error) {
+	if size <= 0 {
+		return nil, fmt.Errorf("decode zstd frame: the frame index records %d uncompressed bytes", size)
+	}
+	bound := max(uint64(size)+frameDecodeSlack, frameDecodeFloor)
+	dec, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(bound))
 	if err != nil {
 		return nil, fmt.Errorf("zstd decoder: %w", err)
 	}
 	defer dec.Close()
 	raw, err := dec.DecodeAll(compressed, nil)
+	if errors.Is(err, zstd.ErrDecoderSizeExceeded) {
+		return nil, fmt.Errorf("decode zstd frame: it decodes to more than the %d bytes the frame index records", size)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("decode zstd frame: %w", err)
+	}
+	if int64(len(raw)) != size {
+		return nil, fmt.Errorf("decode zstd frame: it decodes to %d bytes, but the frame index records %d", len(raw), size)
 	}
 	return raw, nil
 }
