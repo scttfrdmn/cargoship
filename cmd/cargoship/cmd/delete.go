@@ -3,6 +3,7 @@ package cmd
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -791,5 +792,39 @@ func listUploadManifestsChecked(ctx context.Context, s3Client *s3.Client, kmsCli
 		}
 		manifests = append(manifests, m)
 	}
-	return manifests, unreadable, nil
+	return manifests, dropDataFilesAtManifestKeys(bucket, prefix, manifests, unreadable), nil
+}
+
+// dropDataFilesAtManifestKeys returns unreadable without the entries whose
+// object is a file a readable manifest names (#1021, #1426).
+//
+// Before #1020 a direct upload stored a root-level source file at
+// uploads/<id>/<relpath>, so a file named manifest.json sat at the pruned
+// version's uncompressed-manifest key, and prune keeps it while a kept version
+// still names it. Read as that version's manifest, it records no upload ID, so
+// the upload-ID check (#1426) refused it, and every dataset command then
+// refused to pick a HEAD (#1428). An object a readable manifest names as one
+// of its files is that file, not an unreadable version; anything else stays
+// unreadable.
+func dropDataFilesAtManifestKeys(bucket, prefix string, manifests []*manifest.Manifest, unreadable []unreadableManifest) []unreadableManifest {
+	if len(unreadable) == 0 {
+		return unreadable
+	}
+	fileObjects := make(map[string]bool)
+	for _, m := range manifests {
+		for _, f := range m.Files {
+			if f.S3Key != "" {
+				fileObjects["s3://"+bucket+"/"+manifest.ResolveObjectKeyAt(m.Prefix, prefix, bucket, f.S3Key)] = true
+			}
+		}
+	}
+	kept := make([]unreadableManifest, 0, len(unreadable))
+	for _, u := range unreadable {
+		var mismatch *manifest.UploadIDMismatchError
+		if errors.As(u.Err, &mismatch) && fileObjects[mismatch.Location] {
+			continue
+		}
+		kept = append(kept, u)
+	}
+	return kept
 }
