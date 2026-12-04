@@ -22,6 +22,28 @@ small files in an IA or Glacier class the gate can count more than this headline
 Where the prices come from is on [How CargoShip prices](/guides/cost/pricing). For
 the full flag list, see the [cost command reference](/reference/commands/cost).
 
+### What it prices: the objects upload would store
+
+`estimate` asks the upload pipeline what `upload`, with its defaults, would
+store, and prices and times each object:
+
+- **A chunked upload**: the chunks the pipeline's scanner packs the files into.
+  Each chunk under 16 MiB is one PUT. A larger one is a multipart upload: a
+  create, one part per 64 MiB, and a complete. DEEP_ARCHIVE bills the create
+  and the parts at a tenth of its PUT price.
+- **A [direct upload](/intro/how-it-works#small-uploads-direct-mode)** (a small
+  tree): the files, one object and one PUT each.
+
+The headline request cost is the sum of those requests. The text output gives
+the count (`Request Costs: … (one-time, N requests)`), and the JSON gives
+`cost_estimate.upload_requests`. `Objects:` under Analysis Details, and
+`archive_count` and `upload_mode` in JSON, say what was priced. The
+estimated duration covers every object.
+
+Before v0.51.0 the whole tree was priced as one archive, so the upload cost was
+one PUT whatever the tree, and the duration was that one archive's. A tree with
+a name that isn't valid UTF-8 is now refused, as `upload` refuses it.
+
 ## Compare naive upload vs. CargoShip
 
 The most useful thing `estimate` does is show what CargoShip's chunking saves you
@@ -32,8 +54,8 @@ cargoship estimate ./my-data --show-comparison
 ```
 
 This compares a "naive" upload (one S3 object per file) with CargoShip's
-`tar.zst` chunks, assuming about 100 files per chunk. Both sides use the
-uncompressed size. A small tree that `upload` would store as a
+`tar.zst` chunks, as many as upload would pack the files into, each sent with
+the requests above. Both sides use the uncompressed size. A small tree that `upload` would store as a
 [direct upload](/intro/how-it-works#small-uploads-direct-mode), one object per
 file, is priced that way: no savings, plus what `--direct-upload=false` would
 cost. For datasets with many small files, the difference in
@@ -197,8 +219,9 @@ approval workflows. The default `--format table` is meant for humans.
 ::: tip
 - **Always estimate before a first large upload** — it's free and takes seconds.
 - **Lead with `--show-comparison`** so stakeholders see the request-count win from
-  chunking. It assumes about 100 files per chunk; real chunks are sized by bytes,
-  so treat the chunk count as rough.
+  chunking. Its chunks are the ones upload would make with its defaults; flags
+  that change them, such as `--auto-tier` with tier-aware chunking, aren't
+  modelled.
 - **Set `--region` to your bucket's region** — pricing varies by region.
 - **Use `--offline-pricing` where there are no AWS credentials**, such as a CI
   job or a laptop that isn't signed in.

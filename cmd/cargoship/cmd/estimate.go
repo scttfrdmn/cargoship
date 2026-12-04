@@ -3,10 +3,11 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -52,6 +53,11 @@ The headline totals are priced in --storage-class (default STANDARD, upload's
 default); the table beside them prices the same data in every class. Sizes are
 the uncompressed size of the files: compression is not modelled, so the stored
 size, and the bill, is usually lower.
+
+The request cost and the duration are for the objects upload, with its
+defaults, would store: the chunks it packs the files into, each one PUT under
+16 MiB, else a multipart upload of 64 MiB parts; or, for a small tree it
+stores direct, the files, one PUT each.
 
 --storage-class takes STANDARD, STANDARD_IA, ONEZONE_IA, INTELLIGENT_TIERING,
 GLACIER_IR, GLACIER or DEEP_ARCHIVE, in any case, with "-" for "_"
@@ -125,25 +131,28 @@ func runEstimate(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("path does not exist: %s", sourcePath)
 	}
 
-	// Create a mock inventory for cost estimation
-	archives, fileCount, err := createMockArchives(sourcePath)
+	// #1529: the objects upload would store, its chunks or, for a tree it
+	// stores direct, its files. It was the whole tree as one archive.
+	ctx := context.Background()
+	plan, err := planUpload(ctx, sourcePath, storageClass)
 	if err != nil {
 		return fmt.Errorf("failed to analyze directory: %w", err)
 	}
-	for i := range archives {
-		archives[i].StorageClass = storageClass
-	}
+	archives, fileCount := plan.objects(), plan.fileCount
 
-	// #1445: createMockArchives always makes one archive, so this checked
-	// len(archives) and never fired: an empty tree was estimated at 0 GB, and
-	// its 0/0 averages made --format json fail on NaN.
+	// #1445: an empty tree was estimated at 0 GB, and its 0/0 averages made
+	// --format json fail on NaN.
 	if fileCount == 0 {
 		// #894: a notice, not a result, so it never lands in --format json's stdout.
 		w := io.Writer(os.Stdout)
 		if estimateFormat == "json" {
 			w = os.Stderr
 		}
-		_, _ = fmt.Fprintln(w, "No files found to archive")
+		if plan.nothing != nil {
+			_, _ = fmt.Fprintf(w, "No files found to archive: %v\n", plan.nothing)
+		} else {
+			_, _ = fmt.Fprintln(w, "No files found to archive")
+		}
 		return nil
 	}
 
@@ -171,29 +180,29 @@ func runEstimate(cmd *cobra.Command, args []string) error {
 	contract := userContract()
 	calculator.WithContract(contract)
 
-	// Calculate costs
-	ctx := context.Background()
-
 	// Issue #169: Show comparison if requested
 	var comparison *comparisonResult
 	if showComparison {
-		// Calculate comparison
-		totalSizeGB := float64(archives[0].Size) / (1024 * 1024 * 1024)
-		est, err := calculator.EstimateWithComparison(ctx, fileCount, totalSizeGB, storageClass)
+		// Calculate comparison, with the chunks upload would pack the files
+		// into (#1529), not 100 files a chunk.
+		totalSizeGB := float64(plan.totalBytes) / (1024 * 1024 * 1024)
+		est, err := calculator.EstimateWithComparisonForChunks(ctx, fileCount, len(plan.chunks), totalSizeGB, storageClass)
 		if err != nil {
 			return fmt.Errorf("failed to calculate comparison: %w", err)
 		}
 		// #1310: upload stores a small tree direct, one object per file, so
-		// it saves nothing over a naive upload. Ask the pipeline's own
-		// choice, with upload's defaults, rather than assume chunks.
-		direct, err := pipeline.PlanDirectUpload(ctx, pipeline.DefaultUploadConfig(), sourcePath)
-		if err != nil {
-			return fmt.Errorf("failed to work out how upload would store %s: %w", sourcePath, err)
-		}
-		comparison = newComparisonResult(est, direct)
+		// it saves nothing over a naive upload: the pipeline's own choice,
+		// with upload's defaults, rather than assume chunks.
+		comparison = newComparisonResult(est, plan.direct)
 	}
 
-	estimate, err := calculator.EstimateArchives(ctx, archives)
+	// #1529: every object's requests: a PutObject a file for a direct upload,
+	// and for chunks a PutObject or a multipart upload of 64 MiB parts.
+	priceUpload := calculator.EstimateArchives
+	if plan.direct {
+		priceUpload = calculator.EstimateDirectFiles
+	}
+	estimate, err := priceUpload(ctx, archives)
 	if err != nil {
 		return fmt.Errorf("failed to calculate costs: %w", err)
 	}
@@ -221,42 +230,94 @@ func runEstimate(cmd *cobra.Command, args []string) error {
 	}
 }
 
-// createMockArchives creates mock archives for cost estimation based on directory analysis
-func createMockArchives(sourcePath string) ([]s3.Archive, int, error) {
-	var archives []s3.Archive
-	var totalSize int64
-	var fileCount int
+// uploadScannerWorkers is the scanner workers upload runs with.
+const uploadScannerWorkers = 4
 
-	// Walk directory to calculate total size and file count
-	err := filepath.Walk(sourcePath, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		if !info.IsDir() {
-			totalSize += info.Size()
-			fileCount++
-		}
-		return nil
-	})
+// uploadPlan is what upload, with its defaults, would store for a tree
+// (#1529): the chunks its scanner packs the files into and, when upload would
+// store the files direct (one object each), the files.
+type uploadPlan struct {
+	chunks     []s3.Archive // the chunks, in chunk order
+	files      []s3.Archive // the files, by path; set only when direct
+	direct     bool
+	fileCount  int
+	totalBytes int64
+	// nothing is set when the tree holds only entries upload skips (symbolic
+	// links, FIFOs, sockets, devices), so it would store nothing.
+	nothing *manifest.NothingToUploadError
+}
 
+// objects is what the upload stores: its files when direct, else its chunks.
+func (p *uploadPlan) objects() []s3.Archive {
+	if p.direct {
+		return p.files
+	}
+	return p.chunks
+}
+
+// planUpload works out what upload would store for sourcePath, each object in
+// storageClass, by asking the pipeline as upload would: its direct-mode choice
+// (pipeline.PlanDirectUpload, #1310), and its scanner, which walks the tree
+// and packs the files into the chunks upload sends (#1529). Each size is the
+// files' uncompressed size: compression is not modelled (#995). The estimate
+// used to price the tree as one archive, so one PUT, whatever the tree. A tree
+// upload would refuse (a name that isn't valid UTF-8, #1003) is an error.
+func planUpload(ctx context.Context, sourcePath string, storageClass config.StorageClass) (*uploadPlan, error) {
+	direct, err := pipeline.PlanDirectUpload(ctx, pipeline.DefaultUploadConfig(), sourcePath)
 	if err != nil {
-		return nil, 0, err
+		return nil, fmt.Errorf("work out how upload would store %s: %w", sourcePath, err)
 	}
-
-	// Create mock archive (simplified - in reality we'd use the inventory system).
-	// Its size is the uncompressed total: compression is not modelled (#995).
-	archive := s3.Archive{
-		Key:             filepath.Base(sourcePath) + ".tar.zst",
-		Size:            totalSize,
-		StorageClass:    config.StorageClassStandard, // upload's default; runEstimate sets --storage-class
-		OriginalSize:    totalSize,
-		CompressionType: "zstd",
-		AccessPattern:   "unknown", // Default for estimation
-		RetentionDays:   365,       // Default 1 year retention
+	jobs := make(chan *pipeline.Job, 64)
+	scanner, err := pipeline.NewScannerStage(&pipeline.ScannerConfig{RootPath: sourcePath, Workers: uploadScannerWorkers}, jobs, nil)
+	if err != nil {
+		return nil, fmt.Errorf("scan %s: %w", sourcePath, err)
 	}
+	if err := scanner.Start(ctx); err != nil {
+		return nil, fmt.Errorf("scan %s: %w", sourcePath, err)
+	}
+	plan := &uploadPlan{direct: direct}
+	ids := map[string]int{}
+	for job := range jobs {
+		chunk := job.Chunk
+		key := fmt.Sprintf("chunk-%d.tar.zst", chunk.ID)
+		ids[key] = chunk.ID
+		plan.chunks = append(plan.chunks, estimateArchive(key, chunk.TotalSize, storageClass, "zstd"))
+		plan.fileCount += len(chunk.Files)
+		plan.totalBytes += chunk.TotalSize
+		if direct {
+			for _, f := range chunk.Files {
+				plan.files = append(plan.files, estimateArchive(f.Path, f.Size, storageClass, ""))
+			}
+		}
+	}
+	if err := scanner.Stop(); err != nil {
+		return nil, fmt.Errorf("scan %s: %w", sourcePath, err)
+	}
+	if err := scanner.Error(); err != nil {
+		var nothing *manifest.NothingToUploadError
+		if !errors.As(err, &nothing) {
+			return nil, fmt.Errorf("scan %s as upload would: %w", sourcePath, err)
+		}
+		plan.nothing = nothing
+	}
+	// The scanner's batches finish in any order.
+	sort.Slice(plan.chunks, func(i, j int) bool { return ids[plan.chunks[i].Key] < ids[plan.chunks[j].Key] })
+	sort.Slice(plan.files, func(i, j int) bool { return plan.files[i].Key < plan.files[j].Key })
+	return plan, nil
+}
 
-	archives = append(archives, archive)
-	return archives, fileCount, nil
+// estimateArchive is an object of size bytes at key, in storageClass, as the
+// estimate prices it: a year's retention, its access pattern unknown.
+func estimateArchive(key string, size int64, storageClass config.StorageClass, compression string) s3.Archive {
+	return s3.Archive{
+		Key:             key,
+		Size:            size,
+		StorageClass:    storageClass,
+		OriginalSize:    size,
+		CompressionType: compression,
+		AccessPattern:   "unknown",
+		RetentionDays:   365,
+	}
 }
 
 // estimateOffline reports whether estimate prices from the built-in table:
@@ -365,13 +426,22 @@ func generateParallelOptimization(archives []s3.Archive) *s3.PrefixOptimization 
 }
 
 // generateUploadOptimization creates intelligent upload sizing recommendations
+// for the objects upload would store: the chunk size and concurrency for the
+// largest, and the estimated duration of them all (#1529: it was the first
+// archive's alone).
 func generateUploadOptimization(archives []s3.Archive) *s3.UploadRecommendations {
 	if len(archives) == 0 {
 		return nil
 	}
 
-	// Use first archive for analysis (in real usage, would analyze all)
 	archive := archives[0]
+	var total int64
+	for _, a := range archives {
+		total += a.Size
+		if a.Size > archive.Size {
+			archive = a
+		}
+	}
 
 	// Create adaptive uploader for analysis
 	adaptiveConfig := s3.AdaptiveConfig{
@@ -394,8 +464,15 @@ func generateUploadOptimization(archives []s3.Archive) *s3.UploadRecommendations
 		adaptiveUploader.RecordNetworkSample(sample)
 	}
 
-	// Get recommendations for the archive
+	// Get recommendations for the largest archive, and time every one.
 	rec := adaptiveUploader.GetRecommendations(archive.Size, "application/octet-stream")
+	rec.EstimatedDuration = 0
+	for _, a := range archives {
+		rec.EstimatedDuration += adaptiveUploader.GetRecommendations(a.Size, "application/octet-stream").EstimatedDuration
+	}
+	if len(archives) > 1 {
+		rec.Reasoning += fmt.Sprintf(" The duration is for all %d objects, %s.", len(archives), humanize.IBytes(uint64(total)))
+	}
 	if estimateBandwidth <= 0 {
 		// #1449: with no sample the condition read "poor", from a bandwidth of
 		// 0 that nothing measured.
@@ -552,7 +629,8 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 	// Transfer + request costs. #451: S3 data transfer IN is free, so upload
 	// incurs no transfer charge — the one-time upload cost is the PUT requests.
 	fmt.Printf("\n🌐 Upload Data Transfer: $%.2f (S3 ingress is free)\n", estimate.TransferCosts.For(estimate.StorageClass))
-	fmt.Printf("📋 Request Costs: %s (one-time)\n", v.text(listNetOr(estimate.TotalUploadCostListNet, estimate.TotalUploadCost)))
+	fmt.Printf("📋 Request Costs: %s (one-time, %d requests)\n", v.text(listNetOr(estimate.TotalUploadCostListNet, estimate.TotalUploadCost)),
+		estimate.UploadRequests)
 
 	// Summary. #995: priced in --storage-class; it was the cheapest of four
 	// classes whatever the flag said.
@@ -649,7 +727,15 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 	fmt.Printf("   Region: %s\n", estimate.Region)
 	fmt.Printf("   Total Size: %s (uncompressed)\n", humanize.Bytes(uint64(estimate.TotalSizeGB*1024*1024*1024)))
 	fmt.Printf("   Storage Class: %s\n", estimate.StorageClass)
-	fmt.Printf("   Archives: %d\n", estimate.ArchiveCount)
+	// #1529: the objects upload would store, each priced.
+	switch estimate.UploadMode {
+	case costs.UploadModeDirect:
+		fmt.Printf("   Objects: %d (upload stores this tree direct, one object per file)\n", estimate.ArchiveCount)
+	case costs.UploadModeChunked:
+		fmt.Printf("   Objects: %d (the chunks upload packs the files into)\n", estimate.ArchiveCount)
+	default:
+		fmt.Printf("   Archives: %d\n", estimate.ArchiveCount)
+	}
 	fmt.Printf("   Calculated: %s\n", estimate.CalculatedAt.Format("2006-01-02 15:04:05 MST"))
 	fmt.Printf("   Prices: %s\n", priceSourceSummary(estimate.PriceSources))
 

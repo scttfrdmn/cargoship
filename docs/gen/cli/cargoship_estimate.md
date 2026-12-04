@@ -14,6 +14,11 @@ default); the table beside them prices the same data in every class. Sizes are
 the uncompressed size of the files: compression is not modelled, so the stored
 size, and the bill, is usually lower.
 
+The request cost and the duration are for the objects upload, with its
+defaults, would store: the chunks it packs the files into, each one PUT under
+16 MiB, else a multipart upload of 64 MiB parts; or, for a small tree it
+stores direct, the files, one PUT each.
+
 --storage-class takes STANDARD, STANDARD_IA, ONEZONE_IA, INTELLIGENT_TIERING,
 GLACIER_IR, GLACIER or DEEP_ARCHIVE, in any case, with "-" for "_"
 (deep-archive). Any other class is a usage error.

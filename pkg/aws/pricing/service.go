@@ -64,8 +64,13 @@ type PriceData struct {
 	// GetRequestPrice is USD per 1,000 GET-tier (GET, SELECT and the rest)
 	// requests, by storage class.
 	GetRequestPrice map[config.StorageClass]float64 `json:"get_request_price"`
-	Region          string                          `json:"region"`
-	UpdatedAt       time.Time                       `json:"updated_at"`
+	// PartRequestPrice is USD per 1,000 multipart CreateMultipartUpload and
+	// UploadPart requests, by storage class (pricingfallback.VerbPart, #1529).
+	// DEEP_ARCHIVE has a price of its own for them; every other class bills
+	// them as PUTs, at its RequestPrice.
+	PartRequestPrice map[config.StorageClass]float64 `json:"part_request_price"`
+	Region           string                          `json:"region"`
+	UpdatedAt        time.Time                       `json:"updated_at"`
 }
 
 // requestsPerPriceUnit is how many requests one RequestPrice value prices.
@@ -131,11 +136,12 @@ func (s *Service) GetPricing(ctx context.Context, region string) (*PriceData, er
 // fetchPricingData retrieves real-time pricing from AWS Pricing API
 func (s *Service) fetchPricingData(ctx context.Context, region string) (*PriceData, error) {
 	priceData := &PriceData{
-		StoragePrice:    make(map[config.StorageClass]float64),
-		RequestPrice:    make(map[config.StorageClass]float64),
-		GetRequestPrice: make(map[config.StorageClass]float64),
-		Region:          region,
-		UpdatedAt:       time.Now(),
+		StoragePrice:     make(map[config.StorageClass]float64),
+		RequestPrice:     make(map[config.StorageClass]float64),
+		GetRequestPrice:  make(map[config.StorageClass]float64),
+		PartRequestPrice: make(map[config.StorageClass]float64),
+		Region:           region,
+		UpdatedAt:        time.Now(),
 	}
 
 	// Fetch S3 storage pricing
@@ -260,6 +266,9 @@ func (s *Service) fetchDataTransferPricing(ctx context.Context, region string, p
 // (RequestQuery): from AmazonS3's API Request family, read once, and
 // DEEP_ARCHIVE's and GLACIER's PUTs from their own service codes (#1391). The
 // Price List prices a request in USD per request (#1252).
+//
+// It sets PartRequestPrice too (#1529): DEEP_ARCHIVE's from its UploadPart
+// product, every other class's at its PUT price, as S3 bills them.
 func (s *Service) fetchRequestPricing(ctx context.Context, region string, priceData *PriceData) error {
 	family := s.queryInput(Query{ServiceCode: ServiceS3, Filters: map[string]string{"productFamily": "API Request"}}, region)
 	s3Products, err := s.getAllProducts(ctx, family)
@@ -270,8 +279,14 @@ func (s *Service) fetchRequestPricing(ctx context.Context, region string, priceD
 	for _, tier := range []struct {
 		verb   string
 		prices map[config.StorageClass]float64
-	}{{"PUT", priceData.RequestPrice}, {"GET", priceData.GetRequestPrice}} {
+	}{{"PUT", priceData.RequestPrice}, {"GET", priceData.GetRequestPrice}, {pricingfallback.VerbPart, priceData.PartRequestPrice}} {
 		for _, class := range pricingfallback.Classes() {
+			if tier.verb == pricingfallback.VerbPart && !pricingfallback.SeparatePartPrice(class) {
+				if put, ok := priceData.RequestPrice[class]; ok {
+					tier.prices[class] = put
+				}
+				continue
+			}
 			q, ok := RequestQuery(tier.verb, class)
 			if !ok {
 				continue

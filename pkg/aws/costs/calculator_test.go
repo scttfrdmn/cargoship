@@ -293,13 +293,18 @@ func TestEstimateArchives(t *testing.T) {
 	if estimate.TransferCosts.Total != 0 {
 		t.Errorf("Expected upload transfer cost = 0 (S3 ingress is free), got %v", estimate.TransferCosts.Total)
 	}
-	// #995: each archive's PUT is priced in its own class (one STANDARD, one
-	// GLACIER), not every PUT at the STANDARD rate.
-	wantUpload := (pricingfallback.PutRequestPrice(config.StorageClassStandard) +
-		pricingfallback.PutRequestPrice(config.StorageClassGlacier)) / 1000
+	// #995: each archive's requests are priced in its own class (one STANDARD,
+	// one GLACIER), not every PUT at the STANDARD rate. #1529: each is a
+	// multipart upload, a create, a part per 64 MiB and a complete: 18 for
+	// 1 GiB, 10 for 512 MiB.
+	wantUpload := (18*pricingfallback.PutRequestPrice(config.StorageClassStandard) +
+		10*pricingfallback.PutRequestPrice(config.StorageClassGlacier)) / 1000
 	if math.Abs(estimate.TotalUploadCost-wantUpload) > 1e-12 {
-		t.Errorf("Expected TotalUploadCost = one STANDARD + one GLACIER PUT (%v), got %v",
+		t.Errorf("Expected TotalUploadCost = 18 STANDARD + 10 GLACIER requests (%v), got %v",
 			wantUpload, estimate.TotalUploadCost)
+	}
+	if estimate.UploadRequests != 28 {
+		t.Errorf("UploadRequests = %d, want 28", estimate.UploadRequests)
 	}
 	if estimate.StorageClass != "" {
 		t.Errorf("archives in two classes: StorageClass = %q, want \"\"", estimate.StorageClass)
@@ -695,8 +700,14 @@ func TestEstimateArchives_TotalsUseTheArchivesClass(t *testing.T) {
 			if want := 10 * pricingfallback.StoragePrice(class); math.Abs(e.TotalMonthlyCost-want) > 1e-9 {
 				t.Errorf("TotalMonthlyCost = %v, want %v", e.TotalMonthlyCost, want)
 			}
-			if want := pricingfallback.PutRequestPrice(class) / 1000; math.Abs(e.TotalUploadCost-want) > 1e-12 {
+			// #1529: 10 GiB is a multipart upload of 160 parts.
+			reqs := pricingfallback.RequestsToUpload(class, 1, 10<<30)
+			want := (reqs.Puts*pricingfallback.PutRequestPrice(class) + reqs.Parts*pricingfallback.PartRequestPrice(class)) / 1000
+			if math.Abs(e.TotalUploadCost-want) > 1e-12 {
 				t.Errorf("TotalUploadCost = %v, want %v", e.TotalUploadCost, want)
+			}
+			if e.UploadRequests != 162 {
+				t.Errorf("UploadRequests = %d, want 162: a create, 160 parts and a complete", e.UploadRequests)
 			}
 			if got := e.StorageCosts.For(class); math.Abs(got-e.TotalMonthlyCost) > 1e-9 {
 				t.Errorf("the table's %s row (%v) disagrees with the headline (%v)", class, got, e.TotalMonthlyCost)
