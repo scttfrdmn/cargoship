@@ -17,9 +17,9 @@ specifically need its lower-level streaming-pipeline tuning knobs.
 | Sharding | Adaptive shard count (4–32) + strategies | Fixed `--shards` (default 8) |
 | Tier-aware storage | Yes (`--auto-tier`, `--tier-*`) | No |
 | Deduplication | Yes (`--enable-dedup`) | No |
-| KMS encryption | Yes (`--kms-key-id`, `--encrypt-manifest`) | No |
+| KMS encryption | Yes (`--kms-key-id`, `--encrypt-manifest`) | `--kms-key-id` (SSE-KMS; the config file's `storage.kms_key_id` by default, and `security.require_encryption` applies). No `--encrypt-manifest` |
 | Incremental sync | Yes (`--incremental`, `--prev-manifest`) | No |
-| Budget check | Yes (`--project`, plus the global ceiling) | No: it neither checks nor records spend |
+| Budget check | Yes (`--project`, plus the global ceiling) | Yes (`--project`, plus the global ceiling) |
 | DVC / Git metadata | Yes (`--dvc-auto`, `--git-metadata`, …) | No |
 | Explicit pipeline tuning | Via transporter flags | Yes (`--workers`, `--chunk-size-mb`, HTTP/2 knobs) |
 | Multiple source dirs | One source | Several, each uploaded as its own upload (own upload ID and manifest) |
@@ -35,7 +35,7 @@ size, and HTTP/2 connection tuning directly. Consider it when:
 - You want the pipeline's built-in resume flags (`--resume`, `--upload-id`) and
   failure-cleanup controls without the higher-level features.
 
-For everything else — tiering, dedup, encryption, incremental sync, DVC
+For everything else — tiering, dedup, manifest encryption, incremental sync, DVC
 integration, and the adaptive shard count — use `cargoship upload`.
 
 ## Same on-disk result
