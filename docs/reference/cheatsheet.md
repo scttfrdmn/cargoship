@@ -2,7 +2,7 @@
 
 A one-page crib of the commands you'll reach for most. Every command links out to
 a fuller guide from the [command reference](/reference/). Upload IDs look like
-`20260721-a1b2c3d4` (the date, then 8 hex digits); `upload` prints the full
+`20260721-a1b2c3d4` (the date, then 16 hex digits, or 8 for an upload made before v0.51.0); `upload` prints the full
 `s3://…/uploads/<id>` URL that the other commands take.
 
 ## Upload

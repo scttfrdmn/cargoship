@@ -40,8 +40,9 @@ Two positional arguments:
    everything went. By default the manifest records a SHA-256 and an MD5 for every
    file.
 5. Prints a summary with the upload's `s3://…/uploads/<upload-id>` URL and the
-   commands to verify, inspect and list it. The upload ID is the date plus 8 hex
-   digits, like `20260721-a1b2c3d4`. Save the URL: that's how you refer to this
+   commands to verify, inspect and list it. The upload ID is the date plus 16 hex
+   digits, like `20261203-9f3a6c2e1b0d4f57` (an upload made before v0.51.0 has 8,
+   like `20260721-a1b2c3d4`). Save the URL: that's how you refer to this
    upload from now on.
 
 No staging copy of your data is written to local disk; it streams straight to S3.

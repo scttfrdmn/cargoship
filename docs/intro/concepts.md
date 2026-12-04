@@ -12,7 +12,8 @@ produces one set of objects and one manifest, all grouped under a unique
 
 ## Upload ID
 
-The date plus 8 hex digits (e.g. `20260721-a1b2c3d4`). It namespaces everything an
+The date plus 16 hex digits (e.g. `20261203-9f3a6c2e1b0d4f57`; an upload made before
+v0.51.0 has 8, like `20260721-a1b2c3d4`). It namespaces everything an
 upload produces in S3, under `…/uploads/<upload-id>/`. Commands address an upload
 by its URL, `s3://bucket/prefix/uploads/<upload-id>`, which `upload` prints when it
 finishes, or by `--bucket`, `--prefix` and `--upload-id`.

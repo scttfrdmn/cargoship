@@ -124,7 +124,7 @@ The chunk key is:
 | `{prefix}` | optional, user-set | `production` | S3 key prefix, normalized: leading and trailing `/` are dropped, so `s3://b/p/` and `s3://b/p` are the same location. At the bucket root there is no leading segment (the key starts `uploads/`). |
 | `writers/{writer-id}` | optional | `writers/lab-nas-1` | Present only for a writer-isolated upload (`--writer-id`, or a fleet agent). See [Writer segment](#writer-segment). |
 | `uploads` | fixed literal | `uploads` | Constant segment for all CargoShip uploads. |
-| `{upload-id}` | `YYYYMMDD-{8 hex}` | `20260721-a1b2c3d4` | The UTC date the upload started and 4 random bytes in hex. |
+| `{upload-id}` | `YYYYMMDD-{16 hex}` | `20261203-9f3a6c2e1b0d4f57` | The UTC date the upload started and 8 random bytes in hex. An upload made before v0.51.0 has 4 random bytes (`YYYYMMDD-{8 hex}`, such as `20260721-a1b2c3d4`). Both forms are valid, and a reader must not assume either length: the ID is the key segment after `uploads/`. A writer must not store under an upload ID that is in use: CargoShip lists `uploads/{upload-id}/` before the first write, and writes the final manifest with `If-None-Match: *` (#1436). |
 | `shard-{n}` | `shard-0` … `shard-{N-1}` | `shard-3` | Shard (S3 prefix) index, 0-based. |
 | `chunk-{m}` | `chunk-0`, `chunk-1`, … | `chunk-42` | Chunk ID: unique within the upload, but not necessarily contiguous (a resumed upload numbers new chunks above the stored ones, and `balance --execute` writes `chunk-rebalance-{m}`). |
 | extension | `.tar.zst` or `.tar` | `.tar.zst` | zstd-wrapped, or plain tar for already-compressed chunks. |
