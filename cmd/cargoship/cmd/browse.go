@@ -16,6 +16,15 @@ import (
 // NewBrowseCmd creates the 'browse' command for interactive TUI file browsing
 // and selective restore (Issue #190, #200, #201).
 func NewBrowseCmd() *cobra.Command {
+	return newBrowseCmd(tui.RunBrowser)
+}
+
+// browseSelector collects the files to restore from m and their destination,
+// with destHint as the default: the terminal UI, or a test's stand-in for it.
+type browseSelector func(m *manifest.Manifest, destHint string) (*tui.RestoreResult, error)
+
+// newBrowseCmd is NewBrowseCmd with the files chosen by selectFiles.
+func newBrowseCmd(selectFiles browseSelector) *cobra.Command {
 	var existing existingFileFlags // #915
 	var (
 		region         string
@@ -122,7 +131,7 @@ Examples:
 			// #972: the TUI only collects the selection and the destination
 			// (pre-filled from OUTPUT_DIR). The one restore is below, with the
 			// bucket override, existing-file policy and Glacier pre-flight.
-			result, err := tui.RunBrowser(m, outputDirHint)
+			result, err := selectFiles(m, outputDirHint)
 			if err != nil {
 				return fmt.Errorf("browser error: %w", err)
 			}
