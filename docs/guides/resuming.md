@@ -17,7 +17,10 @@ chunk is stored and then **every 30 seconds**:
 
 - a small local state file in `~/.cargoship/state/`, keyed by upload ID, holding the
   source, destination and upload settings, and how far the upload got: the files
-  and bytes the scan found, and those in chunks already stored;
+  and bytes the scan found, and those in chunks already stored. It names the KMS
+  key and the source's files, so only you can read it: since v0.51.0 the
+  directory is `0700` and each file `0600` (they were `0755` and `0644`; the next
+  save tightens a directory an older version made);
 - a **partial manifest** in S3 next to the chunks
   (`uploads/<id>/manifest.partial.json.gz`, or `manifest.partial.encrypted.json.gz`
   for an encrypted upload) recording which chunks are stored.

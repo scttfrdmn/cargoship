@@ -43,9 +43,14 @@ func SaveState(state *UploadState) error {
 		return fmt.Errorf("failed to get state directory: %w", err)
 	}
 
-	// Create state directory if it doesn't exist
-	if err := os.MkdirAll(stateDir, 0755); err != nil {
+	// #1440: a state file holds the upload's KMS key ID, bucket, prefix and
+	// file names, so the directory and the files are the user's alone (they
+	// were 0755 and 0644). A directory an older version created is tightened.
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return fmt.Errorf("failed to create state directory: %w", err)
+	}
+	if err := os.Chmod(stateDir, 0o700); err != nil {
+		return fmt.Errorf("failed to restrict state directory: %w", err)
 	}
 
 	// Update last save time
@@ -63,8 +68,13 @@ func SaveState(state *UploadState) error {
 		return err
 	}
 	tempFile := strings.TrimSuffix(finalFile, StateFileExtension) + StateTempExtension
-	if err := os.WriteFile(tempFile, data, 0644); err != nil {
+	if err := os.WriteFile(tempFile, data, 0o600); err != nil {
 		return fmt.Errorf("failed to write temp state file: %w", err)
+	}
+	// WriteFile keeps the mode of a temp file a crashed save left behind.
+	if err := os.Chmod(tempFile, 0o600); err != nil {
+		_ = os.Remove(tempFile)
+		return fmt.Errorf("failed to restrict temp state file: %w", err)
 	}
 
 	// Atomic rename
