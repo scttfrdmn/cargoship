@@ -239,6 +239,11 @@ recorded mode, a restored file keeps the mode of the file it replaces under
 recorded, so the manifest version stays `2.2`: a reader that predates it ignores
 the key and restores direct files as it always did.
 
+A chunked `--enable-dedup` duplicate has no tar member of its own: its bytes are
+the original's member. Since v0.51.0, restore gives a duplicate the `mode` it
+records, if any (#1431). A duplicate with no recorded mode gets the mode in the
+original's tar header, as every release before v0.51.0 did.
+
 A `mode` of `0` is a recorded mode: the file was mode `0000` (RHEL ships
 `/etc/shadow` that way), and it restores as `0000`, as a tar header's `0000`
 does (both since v0.48.0, #1342). Absent and `0` are different. v0.47.x wrote no
