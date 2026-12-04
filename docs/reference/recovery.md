@@ -254,6 +254,117 @@ new upload at its size, and the archive held nothing the new format can't store
 the original, prints the reason, and exits `1`. Your data is in both places.
 Check the reason before you delete the original by hand.
 
+### An upload is refused by a budget or quota
+
+`upload`, `sync`, `create upload`, `migrate`, `resume` and each `ghostship run`
+cycle check budgets before they write anything, so a refused run stored nothing
+and costs nothing. The error names the limit that would be passed:
+`project budget exceeded`, `project volume quota exceeded`, `global budget
+exceeded` or `global volume quota exceeded`, with the limit, the current figure,
+what this run adds, and the overage. With contract pricing set, the spend
+figures are net.
+
+- **Waiting doesn't help.** Budgets are cumulative and never reset, and deleting
+  data already uploaded doesn't lower the recorded spend.
+- **Raise the limit** if the spend is approved: `cargoship budget set P --cost NEW`
+  or `--volume NEW`, or `budget set --global …` for the org-wide ceiling. Only the
+  flags you pass change.
+- **Or go ahead once** with `--ignore-budget`. The run is still recorded, so it
+  counts toward the next check.
+
+`cargoship budget status P` (or `--global`) shows where the project stands. See
+[Budgets & volume quotas](/guides/cost/budgets).
+
+### The budget store can't be loaded
+
+When a budget store exists but can't be used, the budget-checked commands refuse
+to start rather than treat it as "no budgets":
+
+```
+refusing to upload: budgets can't be enforced because the budget store could not be loaded: … (repair the store, or pass --ignore-budget to upload without the budget check)
+```
+
+That covers a store that can't be parsed (after a hand edit or a disk error), one
+that can't be read, and an S3 store that can't be reached, with no local copy
+cached. No cargoship command overwrites a store it can't parse.
+
+1. **Read the error.** It names the file or the S3 location, and the cause.
+2. **Fix access** for an S3 store (credentials, `s3:GetObject` and `s3:PutObject`
+   on the store's prefix, network), or **repair the JSON** of a local file.
+3. **If you can't repair it,** move the file aside to start over with no budgets,
+   and set them again with `budget set`. The spend it recorded is then gone from
+   every total.
+4. **To keep working meanwhile,** pass `--ignore-budget`. That runs with no budget
+   check at all, so nothing stops a run that would pass a limit, and the run isn't
+   recorded in a store that can't be loaded. Use it for a run you'd approve anyway.
+
+### An upload is refused by `require_live_pricing`
+
+With `cost_control.require_live_pricing: true` and a cost budget that applies, the
+budget gate refuses a run it would price from CargoShip's built-in table, or
+whose cost estimate fails, with exit `1`. The error names each price that would
+have come from the table, and why:
+
+```
+Error: cost_control.require_live_pricing is set, and the budget check would take these prices from CargoShip's built-in table (verified 2026-12-03) rather than the AWS Price List: STANDARD storage: the AWS Price List API refused the request (pricing:GetProducts isn't allowed) (…); allow pricing:GetProducts for these credentials, or pass --ignore-budget to skip the budget check
+```
+
+- **`pricing:GetProducts isn't allowed`:** add `pricing:GetProducts` to the
+  credentials the command runs with. A fleet agent's write-only policy doesn't
+  have it; add it there if the agent must price live.
+- **`couldn't be reached`:** the machine can't reach the Price List endpoint in
+  us-east-1 (no network, or a VPC with only an S3 endpoint). Allow that traffic.
+- **`has no S3 prices for` the region:** the Price List doesn't cover it; this
+  setting can't be met there, so turn it off for that machine.
+- **For one run,** `--ignore-budget` skips the check entirely.
+
+See [live pricing](/guides/cost/estimate#live-pricing).
+
+### Recorded spend is wrong
+
+CargoShip has no command that reprices or deletes a spend record: `budget remove`
+removes a project's limits and keeps its spend, and deleting an upload doesn't
+lower it. What you can correct, and how:
+
+- **DEEP_ARCHIVE spend recorded by v0.14.0–v0.48.0** may be 21 times too high.
+  Find the records and choose a fix as
+  [Upgrading](/start/upgrading#deep-archive-spend-recorded-before-v0-49-0)
+  describes.
+- **A test upload counted toward the global ceiling.** Once a budget store exists,
+  every completed upload and sync is recorded, with or without `--project`, and
+  counts toward `budget set --global`. Raise the ceiling by the test's spend. To
+  keep later tests out of it, run them with `CARGOSHIP_BUDGET_STORE` pointing at a
+  scratch file that doesn't exist: with no store there, nothing is recorded.
+- **Spend recorded under the wrong project** can't be moved. Raise the limits of
+  the project that holds it.
+- **Spend recorded before you set contract pricing** stays at list price: each
+  record keeps the prices it was recorded at.
+
+Starting a new store (a new `cost_control.budget_store_location`) clears every
+record, and every total with them.
+
+### A fleet agent refuses its config
+
+An agent checks each pulled config before it adopts it. A refused config is never
+run: the agent keeps running its last-good config, reports `config_error` in its
+heartbeat (`fleet status --json`), and `--once` exits non-zero. Read the reason in
+the agent's log or in `config_error`:
+
+| The agent says | What to do |
+|----------------|------------|
+| `refusing … under --strict: N unknown key(s) …` | `ghostship run --strict` refuses keys nothing reads. Run `ghostship validate-config` on the config, fix the keys it names, bump `version`, re-sign. |
+| `refusing … under --strict: N unimplemented watch-path key(s) …` | Remove `include_patterns`, `min_age` and `recursive` from each watch path, bump `version`, re-sign. If the agent's saved config has them too, it has nothing it can run under `--strict` until it adopts the fixed one. |
+| `refusing config version N: this writer already adopted version M, so it is a rollback …` | A config older than the one the writer runs, such as a rollback or a replay. Publish the config you want at a `version` above `M`. |
+| `refusing config version N (sha256 …): this writer already adopted a different config at version N …` | An edit without a version bump, including an unversioned config edited in place. Bump `version` and re-sign. |
+| `refusing config: widens scope without allow_scope_expansion (…)` | Set `allow_scope_expansion: true` in the version that widens scope, if you meant it. |
+| `watch path P is a symbolic link to D2, but this writer pinned it to D1 …` | Not a config refusal: the agent refuses to back up that path. Point the link back at `D1`, or publish a config version with `allow_scope_expansion: true`, which lets the writer pin it afresh. |
+| `… without the last config this writer adopted it can't be checked …` | The saved baseline file is damaged or holds another writer's config. Once you trust what the control prefix holds, remove the file the error names; the next start adopts the pulled config, as a first start does. |
+
+Check a change before you publish it with
+`cargoship ghostship validate-config NEW.yaml --baseline DEPLOYED.yaml`, which
+applies the same checks. See
+[signed config](/enterprise/ghost-ship#signed-config-over-s3-pull-mode).
+
 ### Recovering a fleet writer
 
 A [fleet](/enterprise/ghost-ship) writer's backups don't depend on the box that
@@ -284,6 +395,32 @@ wrote them. Recovery needs read access to the bucket and, for encrypted data,
   recovery.
 - **The KMS key is the single point of failure.** Losing the fleet key loses the
   data. Back up or multi-Region the key. See [security](/project/security).
+
+### A fleet signing key is lost or must be rotated
+
+The config-signing key (from `ghostship config-keygen`) is separate from the KMS
+key, and losing it loses no data: agents keep backing up with the last config
+they adopted. What you lose is the ability to change their configs.
+
+- **`config-keygen` never overwrites** an existing key file, so it can't replace a
+  fleet's key by accident. Generate the new pair into a new directory.
+- **Rotating means re-baking every bundle.** Each agent verifies against the public
+  key it was deployed with. So:
+  1. Re-sign every config with the new private key, at the writer's current
+     `version` or above, and publish it. Agents still on the old key refuse it and
+     keep running their last-good config.
+  2. Put the new `config-signing-public.pem` into every agent's bundle (and its
+     `--public-key` mount), and redeploy. Each agent adopts the re-signed config
+     on its next pull.
+
+  Don't redeploy first: an agent with the new public key finds only configs it
+  can't verify, and a saved config signed with the old key can't run (it still
+  guards against a rollback or a widening), so it backs up nothing until the
+  re-signed config arrives.
+- **If the private key was exposed,** rotate as above: anyone holding it can sign a
+  config your agents accept.
+
+See [the signing key](/enterprise/ghost-ship#the-signing-key).
 
 ## See also
 
