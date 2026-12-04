@@ -2228,9 +2228,12 @@ func (se *SelectiveExtractor) prepareRestore(root *os.Root, destDir string, entr
 //
 // #985: with verification on, the header's size must agree with the
 // manifest's before anything is read. --no-verify restores the archived bytes
-// as they are.
+// as they are. #1434: that holds for a file with no checksum of its own too,
+// as on the frame path. It used to be skipped for one, so in a chunk with no
+// checksum either, where nothing proves the bytes, a header could stream any
+// number of them to disk.
 func (se *SelectiveExtractor) streamMember(tr io.Reader, hdr *tar.Header, entry *FileEntry, root *os.Root, rel string, hold bool) (int64, []byte, *atomicFile, error) {
-	if se.verify && entry.Checksum != "" {
+	if se.verify {
 		if err := checkMemberSize(hdr, entry); err != nil {
 			return 0, nil, nil, err
 		}

@@ -71,23 +71,39 @@ const (
 
 // archivedObject reports whether err is S3's answer to a GetObject of an
 // archived object that has not been restored (403 InvalidObjectState), and
-// the storage class it names, when it names one.
-func archivedObject(err error) (storageClass string, ok bool) {
+// where it names the object to be: its storage class, and for
+// INTELLIGENT_TIERING its access tier (#1434), each "" when not named.
+func archivedObject(err error) (storageClass, accessTier string, ok bool) {
 	var ios *types.InvalidObjectState
 	if errors.As(err, &ios) {
-		return string(ios.StorageClass), true
+		return string(ios.StorageClass), string(ios.AccessTier), true
 	}
 	var apiErr smithy.APIError
 	if errors.As(err, &apiErr) && apiErr.ErrorCode() == "InvalidObjectState" {
-		return "", true
+		return "", "", true
 	}
-	return "", false
+	return "", "", false
 }
 
-// archivedDetail explains an archived object's status.
-func archivedDetail(what, s3Key, storageClass string) string {
+// archivedDetail explains an archived object's status. #1434: an
+// INTELLIGENT_TIERING object is named by its archive tier, since the class
+// alone reads as a readable one, and its restore moves it back to the Frequent
+// Access tier rather than making a copy that expires.
+func archivedDetail(what, s3Key, storageClass, accessTier string) string {
 	class := "an archival storage class"
-	if storageClass != "" {
+	switch {
+	case storageClass == string(types.StorageClassIntelligentTiering):
+		tier := "one of its archive tiers"
+		switch types.IntelligentTieringAccessTier(accessTier) {
+		case types.IntelligentTieringAccessTierArchiveAccess:
+			tier = "its Archive Access tier"
+		case types.IntelligentTieringAccessTierDeepArchiveAccess:
+			tier = "its Deep Archive Access tier"
+		}
+		return fmt.Sprintf("%s %s is in INTELLIGENT_TIERING, in %s, and can't be read until it is restored "+
+			"(cargoship restore requests the retrieval, which moves it back to the Frequent Access tier); "+
+			"run verify --deep again once it is", what, s3Key, tier)
+	case storageClass != "":
 		class = "the " + storageClass + " storage class"
 	}
 	return fmt.Sprintf("%s %s is in %s and can't be read until it is restored "+
@@ -561,9 +577,9 @@ func (dv *DeepVerifier) verifyChunk(ctx context.Context, chunk *ChunkEntry) Chun
 	if err != nil {
 		cr.Status = ChunkVerifyMissing
 		cr.Err = err.Error()
-		if class, archived := archivedObject(err); archived {
+		if class, tier, archived := archivedObject(err); archived {
 			cr.Status = ChunkVerifyArchived
-			cr.Err = archivedDetail("chunk", chunk.S3Key, class)
+			cr.Err = archivedDetail("chunk", chunk.S3Key, class, tier)
 		}
 		return cr
 	}
@@ -1251,9 +1267,9 @@ func (dv *DeepVerifier) verifyStandaloneObject(ctx context.Context, f *FileEntry
 	if err != nil {
 		fr.Status = ChunkVerifyMissing
 		fr.Detail = fmt.Sprintf("object %s could not be fetched: %v", f.S3Key, err)
-		if class, archived := archivedObject(err); archived {
+		if class, tier, archived := archivedObject(err); archived {
 			fr.Status = ChunkVerifyArchived
-			fr.Detail = archivedDetail("object", f.S3Key, class)
+			fr.Detail = archivedDetail("object", f.S3Key, class, tier)
 		}
 		return fr
 	}
@@ -1339,8 +1355,8 @@ func (b *bodyReader) Read(p []byte) (int, error) {
 
 // fetchFailure is the chunkFailure for a chunk object GetObject didn't return.
 func fetchFailure(s3Key string, err error) *chunkFailure {
-	if class, archived := archivedObject(err); archived {
-		return &chunkFailure{status: ChunkVerifyArchived, detail: archivedDetail("chunk", s3Key, class)}
+	if class, tier, archived := archivedObject(err); archived {
+		return &chunkFailure{status: ChunkVerifyArchived, detail: archivedDetail("chunk", s3Key, class, tier)}
 	}
 	return &chunkFailure{status: ChunkVerifyMissing, detail: fmt.Sprintf("chunk %s could not be fetched: %v", s3Key, err)}
 }

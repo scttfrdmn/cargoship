@@ -132,7 +132,8 @@ when nothing recorded vouches for its bytes.
 Chunk-level checksums are checked regardless. For the full mechanics and the three
 outcomes, see the [Integrity model](/project/integrity).
 
-An object in GLACIER or DEEP_ARCHIVE can't be read until it is restored, so
+An object in GLACIER, DEEP_ARCHIVE or an INTELLIGENT_TIERING archive tier can't be
+read until it is restored, so
 `--deep` can't check it. It reports the object as **ARCHIVED** (counted
 separately from missing and corrupted) and the verification fails, because nothing
 in that object was read. Restore it (`cargoship restore` requests the retrieval),
