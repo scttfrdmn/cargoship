@@ -39,6 +39,11 @@ manifest under the prefix it can't read (so it can't rule out a dependent). The
 error names the upload that blocks it. `--allow-dependents` and `--allow-unreadable`
 override those two checks, and leave whatever depended on the upload unrestorable.
 
+Since v0.51.0 an interrupted upload, which has only a partial manifest, is
+deleted the same way, unless its partial manifest was saved in the last 5
+minutes, when the upload may still be running. See
+[Deleting an interrupted upload](/guides/resuming#deleting-an-interrupted-upload).
+
 ::: warning Versioned buckets keep the data
 On a bucket with S3 Versioning (or Object Lock), `delete` and `scuttle` only add
 delete markers. The old versions stay, and are billed, until a lifecycle rule or

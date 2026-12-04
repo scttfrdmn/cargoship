@@ -163,6 +163,28 @@ longer be resumed by re-running the command. Delete them with
 `cargoship delete` if you don't need them, or use `--completed`.
 :::
 
+## Deleting an interrupted upload
+
+`cargoship delete` removes an interrupted upload by its URL, as it does a
+complete one:
+
+```bash
+cargoship delete s3://my-bucket/archives/uploads/20260721-a1b2c3d4 --dry-run
+cargoship delete s3://my-bucket/archives/uploads/20260721-a1b2c3d4
+```
+
+It reads the partial manifest, since there is no final one, and says so
+(`Will delete interrupted upload`). It deletes everything under the upload's own
+`uploads/<id>/`, the chunks stored after the last save included, and the partial
+manifest last. An object there that another upload's manifest names is kept.
+
+A running upload has no final manifest either, so `delete` refuses an upload
+whose partial manifest was saved less than 5 minutes ago (a running upload saves
+it every 30 seconds): its final manifest would name chunks that are gone. It
+checks again just before deleting, and refuses an upload that was resumed, or
+completed, in the meantime. Before v0.51.0, `delete` read only the final
+manifest, so it failed with `NoSuchKey` for every interrupted upload.
+
 ## Starting fresh
 
 To deliberately ignore a saved state and re-upload everything, run the upload

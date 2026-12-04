@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -52,6 +53,12 @@ The delete command removes an entire upload from S3:
    except one another upload's manifest names: that is kept, and reported
 5. Deletes the manifest file
 6. Shows summary of deleted objects and the space freed
+
+An interrupted upload, which has no final manifest, only the partial manifest
+its run saved, is deleted the same way from its partial manifest, which goes
+last. Since a running upload saves that partial manifest every 30 seconds,
+delete refuses one saved less than 5 minutes ago: the upload may still be
+running.
 
 WARNING: This operation is IRREVERSIBLE. All data will be permanently deleted.
 
@@ -120,6 +127,17 @@ Examples:
 			// them. It is refused here unless --allow-relocated, which re-roots
 			// its keys at this upload.
 			m, src, err := downloadUploadManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated)
+			// #1534: an interrupted upload has no final manifest, only the
+			// partial one its run saved. Delete read the final one only, so it
+			// failed for exactly the uploads the resuming guide says to delete.
+			var interrupted *uploadManifestState
+			if manifest.IsNotFound(err) {
+				var st uploadManifestState
+				if st, m, err = loadInterruptedUpload(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated, err); err == nil {
+					interrupted = &st
+					fmt.Printf("   No final manifest: upload %s was interrupted, so its partial manifest is read instead\n", uploadID)
+				}
+			}
 			if err != nil {
 				return fmt.Errorf("failed to download manifest from S3: %w", err)
 			}
@@ -144,6 +162,14 @@ Examples:
 			// data and left its manifest. Only the keys that exist are counted
 			// and deleted (#1310).
 			manifestKeys := manifest.ManifestObjectKeys(prefix, uploadID)
+			if interrupted != nil {
+				// #1534: a partial manifest is rewritten as its run goes, not
+				// written once, so only the objects under the upload's own
+				// uploads/<id>/ are taken from it. It goes last, as a final
+				// manifest does, so a re-run can still find what is left.
+				dataKeys = underUploadRoots(dataKeys, prefix, uploadID)
+				manifestKeys = append(manifestKeys, partialManifestKeys(prefix, uploadID)...)
+			}
 			keysToDelete := append(append([]string(nil), dataKeys...), manifestKeys...)
 
 			// #592/#919/#1022: refuse a delete that would strand another upload.
@@ -187,7 +213,13 @@ Examples:
 			}
 
 			// Show what will be deleted
-			fmt.Printf("\n⚠️  Will delete upload: %s\n", m.UploadID)
+			if interrupted != nil {
+				fmt.Printf("\n⚠️  Will delete interrupted upload: %s\n", m.UploadID)
+				fmt.Printf("   Final manifest:   none; its partial manifest was saved %s (%s)\n",
+					interrupted.saved.Format(time.RFC3339), humanize.Time(interrupted.saved))
+			} else {
+				fmt.Printf("\n⚠️  Will delete upload: %s\n", m.UploadID)
+			}
 			fmt.Printf("   Files:            %s files\n", humanize.Comma(m.TotalFiles))
 			if m.IsDirectUpload() {
 				// #1310: no compressed size, shards or chunks to report.
@@ -240,6 +272,10 @@ Examples:
 					fmt.Println("\n⛔ This delete would be REFUSED without --allow-relocated (a copied or moved upload).")
 					refused = true
 				}
+				if err := interrupted.refusal(uploadID); err != nil {
+					fmt.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
+					refused = true
+				}
 				if refused {
 					return ErrSilent
 				}
@@ -254,6 +290,9 @@ Examples:
 
 			// #592: refuse a chain-stranding delete before touching S3.
 			if err := guard.refusal(uploadID, overrides); err != nil {
+				return err
+			}
+			if err := interrupted.refusal(uploadID); err != nil { // #1534
 				return err
 			}
 
@@ -288,6 +327,16 @@ Examples:
 			if err := again.refusal(uploadID, overrides); err != nil {
 				again.report(uploadID, overrides)
 				return fmt.Errorf("%w (found re-checking just before the delete: the uploads here changed while it waited for confirmation)", err)
+			}
+			// #1534: an interrupted upload may have been resumed meanwhile.
+			if interrupted != nil {
+				now, err := listUploadManifestState(ctx, s3Client, bucket, prefix, uploadID)
+				if err != nil {
+					return fmt.Errorf("unable to re-check upload %s just before the delete, so nothing was deleted: %w", uploadID, err)
+				}
+				if err := now.refusal(uploadID); err != nil {
+					return fmt.Errorf("%w (found re-checking just before the delete)", err)
+				}
 			}
 			// #1432: an upload written while it waited may name one of the
 			// objects the manifest doesn't; that one is kept too.
@@ -851,6 +900,134 @@ func unreadableSummary(u []unreadableManifest) string {
 		parts = append(parts, fmt.Sprintf("%s (%v)", m.UploadID, m.Err))
 	}
 	return strings.Join(parts, "; ")
+}
+
+// interruptedQuietPeriod is how long ago an interrupted upload's partial
+// manifest must have been saved before delete removes the upload (#1534). A
+// running upload saves it every 30 seconds.
+const interruptedQuietPeriod = 5 * time.Minute
+
+// uploadManifestState is what an upload's own uploads/<id>/ holds of its
+// manifests (#1534).
+type uploadManifestState struct {
+	final   bool      // a final manifest is stored
+	partial []string  // the keys of its partial manifests
+	saved   time.Time // the newest partial manifest's LastModified
+	now     time.Time // S3's clock at the listing (its Date header), else the local one
+}
+
+// listUploadManifestState lists the manifests under upload uploadID's own
+// uploads/<id>/, current and pre-#1012 forms. Every manifest name starts with
+// "manifest", so that is all it lists.
+func listUploadManifestState(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, uploadID string) (uploadManifestState, error) {
+	var st uploadManifestState
+	for _, root := range uploadRoots(prefix, uploadID) {
+		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root + "manifest")})
+		for pages.HasMorePages() {
+			page, err := pages.NextPage(ctx)
+			if err != nil {
+				return st, fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
+			}
+			if t, ok := awsmiddleware.GetServerTime(page.ResultMetadata); ok && st.now.IsZero() {
+				st.now = t
+			}
+			for _, o := range page.Contents {
+				key := aws.ToString(o.Key)
+				switch name := strings.TrimPrefix(key, root); {
+				case isFinalManifestName(name):
+					st.final = true
+				case isPartialManifestName(name):
+					st.partial = append(st.partial, key)
+					if lm := aws.ToTime(o.LastModified); lm.After(st.saved) {
+						st.saved = lm
+					}
+				}
+			}
+		}
+	}
+	if st.now.IsZero() {
+		st.now = time.Now()
+	}
+	return st, nil
+}
+
+// refusal returns why the interrupted upload uploadID can't be deleted now,
+// or nil (also for a nil st, an upload with a final manifest). One that
+// completed since delete first looked is a complete upload now; one whose
+// partial manifest was saved within interruptedQuietPeriod may still be
+// running, and the final manifest it then writes would name chunks that are
+// gone. S3's clock is used, so a local clock that runs fast can't make a
+// running upload look stopped.
+func (st *uploadManifestState) refusal(uploadID string) error {
+	if st == nil {
+		return nil
+	}
+	if st.final {
+		return fmt.Errorf("refusing to delete %s: its final manifest is stored now, so it was resumed and completed "+
+			"while delete ran; run delete again to delete the completed upload", uploadID)
+	}
+	if age := st.now.Sub(st.saved); age < interruptedQuietPeriod {
+		return fmt.Errorf("refusing to delete %s: it has no final manifest, and its partial manifest was saved %s ago, so the "+
+			"upload may still be running (a running upload saves it every 30 seconds). Deleting it would leave the final "+
+			"manifest it writes naming chunks that are gone. Make sure it has stopped, and retry once the partial manifest "+
+			"is %s old", uploadID, max(age, 0).Round(time.Second), interruptedQuietPeriod)
+	}
+	return nil
+}
+
+// loadInterruptedUpload reads the partial manifest of upload uploadID, whose
+// final manifest isn't stored: notFound is that download's error, returned
+// as it is when there is no partial manifest either (#1534).
+func loadInterruptedUpload(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID string,
+	allowRelocated bool, notFound error) (uploadManifestState, *manifest.Manifest, error) {
+	st, err := listUploadManifestState(ctx, s3Client, bucket, prefix, uploadID)
+	if err != nil {
+		return st, nil, fmt.Errorf("upload %s has no final manifest, and its partial manifest can't be looked for: %w", uploadID, err)
+	}
+	if len(st.partial) == 0 {
+		return st, nil, notFound
+	}
+	m, err := manifest.DownloadPartialManifestFromS3WithDecryption(ctx, s3Client, kmsClient, bucket, prefix, uploadID)
+	if err != nil {
+		return st, nil, fmt.Errorf("upload %s has no final manifest, and its partial manifest can't be read: %w", uploadID, err)
+	}
+	if m.UploadID != uploadID && !allowRelocated {
+		return st, nil, fmt.Errorf("the partial manifest of upload %s records upload ID %q, so it was copied or moved here; "+
+			"re-run with --allow-relocated to delete only the objects under uploads/%s/", uploadID, m.UploadID, uploadID)
+	}
+	return st, m, nil
+}
+
+// partialManifestKeys returns every key a partial manifest of upload uploadID
+// may have under prefix: plaintext and encrypted, current and legacy location.
+func partialManifestKeys(prefix, uploadID string) []string {
+	var keys []string
+	for _, root := range uploadRoots(prefix, uploadID) {
+		keys = append(keys, root+manifest.PartialManifestFileNameGZ, root+manifest.PartialEncryptedManifestFileNameGZ)
+	}
+	return keys
+}
+
+// underUploadRoots returns the keys that are under upload uploadID's own
+// uploads/<id>/ (uploadRoots), in order.
+func underUploadRoots(keys []string, prefix, uploadID string) []string {
+	roots := uploadRoots(prefix, uploadID)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		for _, root := range roots {
+			if strings.HasPrefix(k, root) {
+				out = append(out, k)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// isPartialManifestName reports whether name, an object name inside an
+// upload, is one of its partial manifest's names.
+func isPartialManifestName(name string) bool {
+	return name == manifest.PartialManifestFileNameGZ || name == manifest.PartialEncryptedManifestFileNameGZ
 }
 
 // isFinalManifestName reports whether name, an object name inside an upload,
