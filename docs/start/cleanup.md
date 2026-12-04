@@ -41,7 +41,9 @@ override those two checks, and leave whatever depended on the upload unrestorabl
 
 Since v0.51.0 an interrupted upload, which has only a partial manifest, is
 deleted the same way, unless its partial manifest was saved in the last 5
-minutes, when the upload may still be running. See
+minutes, when the upload may still be running. So is a run that left objects and
+no manifest at all, unless something under it was written in the last 15
+minutes. See
 [Deleting an interrupted upload](/guides/resuming#deleting-an-interrupted-upload).
 
 ::: warning Versioned buckets keep the data

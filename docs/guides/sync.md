@@ -329,6 +329,13 @@ applies with or without `--project`. `--ignore-budget` skips the check.
 A sync that fails exits non-zero and writes no new version: the latest version is
 still the last good one. There is nothing to resume. Run `sync` again and it
 compares against the last good version, so it uploads whatever is still missing.
+Since v0.51.0 a failed sync also deletes the objects it stored, as a failed
+`upload` does. Before then they stayed under `uploads/<id>/`, billed, with no
+manifest to find them by. A sync that was interrupted or crashed can't clean up
+after itself, and a [`ghostship`](/enterprise/ghost-ship) writer's role can't
+delete, so their objects stay. `cargoship delete` removes them by the upload's
+URL (see
+[Deleting an interrupted upload](/guides/resuming#deleting-an-interrupted-upload)).
 
 Since v0.51.0 a sync also fails when the version it builds on changes while it
 runs, as a `cargoship delete` of that version or a `dataset prune` that compacts

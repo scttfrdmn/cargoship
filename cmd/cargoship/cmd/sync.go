@@ -482,6 +482,7 @@ version instead.
 				versionOrdinal:   versionOrdinal, // #521
 				s3Client:         writeClient,    // #1506
 				enc:              enc,            // #990
+				cleanupOnFailure: true,           // #1563
 			})
 			// Issue #30: AI file-type detection, if configured.
 			pipelineConfig.MagikaConfig = magikaConfigFromViper()
@@ -647,6 +648,12 @@ type syncPipelineParams struct {
 	// sourceLink is the symbolic link the source was given as, when the sync
 	// followed it to sourcePath (#1359); "" for a directory.
 	sourceLink string
+	// cleanupOnFailure deletes what a failed run stored (#1563). A sync saves
+	// no partial manifest and can't be resumed, so nothing else finds those
+	// objects. A ghostship writer's role grants no s3:DeleteObject by design
+	// (fleet.WriterIAMPolicy), so its cycles leave them for the operator's
+	// `cargoship delete`.
+	cleanupOnFailure bool
 }
 
 // syncEncryption is how a sync stores a version (#990): data objects SSE-KMS
@@ -759,6 +766,13 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	// #990: sync used to set no KMS field, so every sync and ghostship version
 	// was stored under the bucket's default encryption.
 	p.enc.apply(cfg)
+
+	// #1563: a failed run deletes what it stored, as upload's does (#158). The
+	// objects of a failed sync had nothing to find them by: delete said
+	// NoSuchKey, and the next sync uploaded them again under a new ID. An
+	// interrupted run is not cleaned up (its deletes would be cancelled too);
+	// delete removes it.
+	cfg.CleanupOnFailure = p.cleanupOnFailure
 	return cfg
 }
 

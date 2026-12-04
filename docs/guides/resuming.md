@@ -193,6 +193,17 @@ checks again just before deleting, and refuses an upload that was resumed, or
 completed, in the meantime. Before v0.51.0, `delete` read only the final
 manifest, so it failed with `NoSuchKey` for every interrupted upload.
 
+A run that stopped before it saved any manifest leaves only its objects: a
+`sync` that was interrupted or crashed (a sync saves no partial manifest), a
+failed `ghostship` cycle (a fleet writer can't delete), or an upload that
+crashed before its first save. Since v0.51.0 `delete` finds them by
+listing the upload's `uploads/<id>/` and says so (`Will delete upload with no
+manifest`). With nothing to show such a run is alive, it refuses while anything
+under that prefix was written in the last 15 minutes, or a multipart upload
+there received a part in that time. A multipart upload that has received
+nothing for longer isn't an object, so it isn't deleted; see
+[Orphaned multipart uploads](/reference/recovery#orphaned-s3-multipart-uploads).
+
 ## Starting fresh
 
 To deliberately ignore a saved state and re-upload everything, run the upload

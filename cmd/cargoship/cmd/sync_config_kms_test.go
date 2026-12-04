@@ -25,9 +25,14 @@ func TestSyncConfigFileKMSKey(t *testing.T) {
 		return runWithConfig(t, append([]string{"sync", src, "s3://bkt/archives", "--region", "us-east-1",
 			"--quiet", "--force", "--ignore-budget"}, extra...)...)
 	}
+	// The object writes: a POST to the bucket itself is a DeleteObjects, the
+	// failed run's cleanup (#1563), which stores nothing.
 	puts := func(fake *recordingS3) []recordedReq {
 		var out []recordedReq
 		for _, r := range fake.seen() {
+			if r.path == "/bkt" {
+				continue
+			}
 			if r.method == http.MethodPut || r.method == http.MethodPost {
 				out = append(out, r)
 			}
