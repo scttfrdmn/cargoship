@@ -120,6 +120,16 @@ Examples:
 			// default: --kms-key-id, then a ghostship config's
 			// s3_config.kms_key_id, win over it.
 			settings := userSettings()
+			// #1532: the config file's storage.default_storage_class is the
+			// --storage-class default, the weakest: the flag, then a ghostship
+			// config's s3_config.storage_class and a watch path's storage_class,
+			// win over it. It used to be ignored, and --storage-class went to S3
+			// unchecked, so a typo failed every PutObject of every cycle.
+			class, classErr := writerStorageClass(cmd, storageClass, settings)
+			if classErr != nil {
+				return classErr
+			}
+			storageClass = class
 			var fileKMSKeyID string
 			if !cmd.Flags().Changed("kms-key-id") {
 				fileKMSKeyID = strings.TrimSpace(settings.KMSKeyID)
@@ -634,7 +644,7 @@ Examples:
 	cmd.Flags().StringVar(&flagWriterID, "writer-id", "", "Writer identity for fleet isolation (writers/<id>/). 'auto' derives a stable per-host id; overrides the config")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().StringVar(&storageClass, "storage-class", "STANDARD",
-		"Default S3 storage class (a config's s3_config.storage_class, then per-source storage_class, override)")
+		"Default S3 storage class (a config's s3_config.storage_class, then per-source storage_class, override); the config file's storage.default_storage_class, when set, replaces this default")
 	// #990: a config's s3_config.kms_key_id / encrypt_manifest set the same.
 	cmd.Flags().StringVar(&kmsKeyID, "kms-key-id", "",
 		"AWS KMS key ID or ARN: data and manifests stored with SSE-KMS (a config's s3_config.kms_key_id sets it too; the two must agree); default: the config file's storage.kms_key_id")

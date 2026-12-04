@@ -83,8 +83,12 @@ Examples:
 			if shardCount < 1 || shardCount > 100 {
 				return fmt.Errorf("%w: --shard-count must be 1-100, got %d", ErrUsage, shardCount)
 			}
+			// #1532: the config file's storage.default_storage_class is the
+			// --storage-class default, as in upload and sync (#989); migrate
+			// ignored it, so the re-uploaded data went out in STANDARD.
+			settings := userSettings()
 			var err error
-			if storageClass, err = validateStorageClassFlag(storageClass); err != nil {
+			if storageClass, err = writerStorageClass(cmd, storageClass, settings); err != nil {
 				return err
 			}
 
@@ -93,7 +97,6 @@ Examples:
 			// without a key, as in upload and sync (#989). migrate ignored
 			// both, so the re-uploaded data went out under the bucket's
 			// default encryption and the command exited 0.
-			settings := userSettings()
 			if !cmd.Flags().Changed("kms-key-id") && settings.KMSKeyID != "" {
 				kmsKeyID = settings.KMSKeyID
 			}
@@ -228,7 +231,7 @@ Examples:
 	cmd.Flags().BoolVar(&deleteOriginal, "delete-original", false, "Delete original archive after successful migration")
 	cmd.Flags().IntVar(&shardCount, "shard-count", 8, "Number of shards (S3 prefixes) to spread chunks over (1-100)")
 	cmd.Flags().IntVar(&compressionLevel, "compression-level", 0, compressionLevelFlagHelp) // #1254
-	cmd.Flags().StringVar(&storageClass, "storage-class", "STANDARD", "S3 storage class (STANDARD, INTELLIGENT_TIERING, GLACIER_IR, DEEP_ARCHIVE)")
+	cmd.Flags().StringVar(&storageClass, "storage-class", "STANDARD", "S3 storage class (STANDARD, INTELLIGENT_TIERING, GLACIER_IR, DEEP_ARCHIVE); the config file's storage.default_storage_class, when set, replaces this default")
 	cmd.Flags().StringVar(&kmsKeyID, "kms-key-id", "",
 		"AWS KMS key ID or ARN: the migrated data and manifest stored with SSE-KMS; default: the config file's storage.kms_key_id")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Estimate migration without performing it")

@@ -68,7 +68,8 @@ is set, worker counts are sized from the first directory. --resume and
 	cmd.Flags().String("bucket", "", "S3 bucket name (required)")
 	cmd.Flags().String("prefix", "", "S3 key prefix (optional)")
 	cmd.Flags().String("region", "", regionFlagUsage)
-	cmd.Flags().String("storage-class", "STANDARD", "S3 storage class (STANDARD, INTELLIGENT_TIERING, GLACIER, etc.)")
+	cmd.Flags().String("storage-class", "STANDARD",
+		"S3 storage class (STANDARD, INTELLIGENT_TIERING, GLACIER, etc.); the config file's storage.default_storage_class, when set, replaces this default")
 	// #1459: the key upload and sync take, and the config file's
 	// storage.kms_key_id as its default.
 	cmd.Flags().String("kms-key-id", "",
@@ -209,8 +210,12 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 	// objects at "/p/uploads/…" while the manifest went to "p/uploads/…".
 	prefix = manifest.NormalizePrefix(prefix)
 	region, _ := cmd.Flags().GetString("region")
+	// #1532: the config file's storage.default_storage_class is the
+	// --storage-class default, as in upload and sync (#989); it was ignored
+	// here, so the data went out in STANDARD. S3's spelling (#1463).
+	settings := userSettings()
 	storageClass, _ := cmd.Flags().GetString("storage-class")
-	storageClass, err := validateStorageClassFlag(storageClass) // S3's spelling (#1463)
+	storageClass, err := writerStorageClass(cmd, storageClass, settings)
 	if err != nil {
 		return err
 	}
@@ -245,7 +250,6 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 	// and security.require_encryption refuses a run without a key, as in
 	// upload and sync (#989). Both used to be ignored here, so the data went
 	// out under the bucket's default encryption and the command exited 0.
-	settings := userSettings()
 	kmsKeyID, _ := cmd.Flags().GetString("kms-key-id")
 	if !cmd.Flags().Changed("kms-key-id") && settings.KMSKeyID != "" {
 		kmsKeyID = settings.KMSKeyID
