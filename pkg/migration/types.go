@@ -34,6 +34,10 @@ type MigrateRequest struct {
 	// StorageClass is the S3 storage class (default: STANDARD)
 	StorageClass string
 
+	// KMSKeyID, when set, stores the migrated data and manifest with SSE-KMS
+	// under this key; "" uses the bucket's default encryption (#1459).
+	KMSKeyID string
+
 	// DryRun performs validation and estimation without executing migration
 	DryRun bool
 

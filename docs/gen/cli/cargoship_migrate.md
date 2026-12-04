@@ -46,6 +46,7 @@ cargoship migrate SOURCE_ARCHIVE DESTINATION [flags]
   -h, --help                    help for migrate
       --ignore-budget           Skip the pre-upload budget/volume cap check, including the refusal when the budget store can't be loaded (#1249, #1078)
       --keep-temp               Keep temporary files after migration
+      --kms-key-id string       AWS KMS key ID or ARN: the migrated data and manifest stored with SSE-KMS; default: the config file's storage.kms_key_id
       --project string          Project ID the migration's volume and cost count against ('cargoship budget set <project>'); empty = the global ceiling only
       --quiet                   Disable progress display
   -r, --region string           AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)

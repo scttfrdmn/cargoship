@@ -26,6 +26,7 @@ func NewMigrateCmd() *cobra.Command {
 		shardCount       int
 		compressionLevel int
 		storageClass     string
+		kmsKeyID         string // #1459
 		dryRun           bool
 		quiet            bool
 		skipValidation   bool
@@ -87,6 +88,19 @@ Examples:
 				return err
 			}
 
+			// #1459: the config file's storage.kms_key_id is the --kms-key-id
+			// default, and security.require_encryption refuses a migration
+			// without a key, as in upload and sync (#989). migrate ignored
+			// both, so the re-uploaded data went out under the bucket's
+			// default encryption and the command exited 0.
+			settings := userSettings()
+			if !cmd.Flags().Changed("kms-key-id") && settings.KMSKeyID != "" {
+				kmsKeyID = settings.KMSKeyID
+			}
+			if err := requireEncryption(settings, kmsKeyID, "migrate"); err != nil {
+				return err
+			}
+
 			// Load AWS configuration (#986: --region, else AWS_REGION / the
 			// profile, else the destination bucket's region).
 			ctx := context.Background()
@@ -112,6 +126,7 @@ Examples:
 				// default, is content-aware.
 				CompressionLevel: compressionLevel,
 				StorageClass:     storageClass,
+				KMSKeyID:         kmsKeyID, // #1459
 				DryRun:           dryRun,
 				Quiet:            quiet,
 				SkipValidation:   skipValidation,
@@ -214,6 +229,8 @@ Examples:
 	cmd.Flags().IntVar(&shardCount, "shard-count", 8, "Number of shards (S3 prefixes) to spread chunks over (1-100)")
 	cmd.Flags().IntVar(&compressionLevel, "compression-level", 0, compressionLevelFlagHelp) // #1254
 	cmd.Flags().StringVar(&storageClass, "storage-class", "STANDARD", "S3 storage class (STANDARD, INTELLIGENT_TIERING, GLACIER_IR, DEEP_ARCHIVE)")
+	cmd.Flags().StringVar(&kmsKeyID, "kms-key-id", "",
+		"AWS KMS key ID or ARN: the migrated data and manifest stored with SSE-KMS; default: the config file's storage.kms_key_id")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Estimate migration without performing it")
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "Disable progress display")
 	cmd.Flags().BoolVar(&skipValidation, "skip-validation", false, "Skip pre-flight validation checks")
