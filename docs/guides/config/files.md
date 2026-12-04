@@ -21,7 +21,7 @@ wins over the file:
 | `storage.sse_encryption` | Only checked with `require_encryption`: `false` contradicts it, so the command refuses. |
 | `magika.*` | [Magika file-type detection](/guides/features/magika). |
 | `cost_control.budget_store_location` | The budget store the budget-checked commands enforce from, when `CARGOSHIP_BUDGET_STORE` is unset. See [where budgets are stored](/guides/cost/budgets#where-budgets-are-stored). |
-| `cost_control.pricing.discounts`, `cost_control.pricing.price_overrides`, `cost_control.pricing.egress_waiver` | Your contract pricing (an EDP, a PPA, negotiated rates, a GDEW egress waiver). Every estimate, cost record and budget check is net of it, with the list and savings beside. See [contract pricing](/guides/cost/estimate#contract-pricing). |
+| `cost_control.pricing.discounts`, `cost_control.pricing.price_overrides`, `cost_control.pricing.egress_waiver` | Your contract pricing (an EDP, a PPA, negotiated rates, a GDEW egress waiver). Every estimate, cost record and budget check is net of it, with the list and savings beside. See [contract pricing](/guides/cost/pricing#contract-pricing). |
 | `cost_control.require_live_pricing` | When `true`, the budget gate refuses an upload it would price from CargoShip's built-in table rather than the AWS Price List. See [where the cost estimate's prices come from](/guides/cost/budgets#where-the-cost-estimate-s-prices-come-from). |
 
 Every other key is accepted, and `config --validate` checks its value, but it has
@@ -42,9 +42,11 @@ CargoShip searches these paths in order and uses the first that exists:
 2. `~/.config/cargoship/.cargoship.yaml`
 3. `./.cargoship.yaml` (current directory)
 
-`.cargoship.yml` is accepted in each location too. A project-local
-`./.cargoship.yaml` is handy for per-dataset defaults committed alongside the
-data. Only the first file found is used; files are not merged.
+`.cargoship.yml` is accepted in each location too. Only the first file found is
+used; files are not merged. So a project-local `./.cargoship.yaml` is read only
+on a machine with neither `~/.cargoship.yaml` nor
+`~/.config/cargoship/.cargoship.yaml`; where either exists, the local file is
+ignored. `cargoship config --show` prints the file in use.
 
 `--file` points `cargoship config` (for `--show`, `--validate` and `--edit`) at an
 explicit file. Other commands have no flag for this: they always use the search

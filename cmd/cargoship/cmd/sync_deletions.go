@@ -2,8 +2,6 @@ package cmd
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"path/filepath"
 	"time"
@@ -35,9 +33,13 @@ func writeDeletionOnlyVersion(ctx context.Context, client *s3.Client, v deletion
 	if v.previousUploadID == "" {
 		return nil, fmt.Errorf("record deletions: there is no previous version to delete from")
 	}
-	id, err := newSyncUploadID()
+	id, err := manifest.NewUploadID(time.Now())
 	if err != nil {
 		return nil, err
+	}
+	// #1436: an ID already in use is refused, before and as the manifest is written.
+	if err := manifest.RefuseUsedUploadID(ctx, client, v.bucket, v.prefix, id); err != nil {
+		return nil, fmt.Errorf("record deletions: %w", err)
 	}
 	b, err := manifest.NewBuilder(id, v.sourcePath, v.bucket, v.prefix, v.region)
 	if err != nil {
@@ -55,18 +57,8 @@ func writeDeletionOnlyVersion(ctx context.Context, client *s3.Client, v deletion
 	if v.enc.encryptManifest {
 		m.Encryption.ManifestKMSKeyID = v.enc.kmsKeyID
 	}
-	if err := m.UploadToS3WithEncryption(ctx, client, v.enc.manifestKMS(), true); err != nil {
+	if err := m.UploadToS3WithEncryption(ctx, client, v.enc.manifestKMS(), true, manifest.CreateOnly()); err != nil {
 		return nil, fmt.Errorf("record deletions: %w", err)
 	}
 	return m, nil
-}
-
-// newSyncUploadID returns an upload ID in the pipeline's format: the UTC date and
-// four random bytes, e.g. 20251126-a3f9c2d1.
-func newSyncUploadID() (string, error) {
-	var b [4]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", fmt.Errorf("generate upload ID: %w", err)
-	}
-	return time.Now().UTC().Format("20060102") + "-" + hex.EncodeToString(b[:]), nil
 }

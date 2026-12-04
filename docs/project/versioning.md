@@ -57,7 +57,7 @@ For production, pin an exact version and test before upgrading rather than track
 `latest`:
 
 ```
-require github.com/scttfrdmn/cargoship v0.46.0
+require github.com/scttfrdmn/cargoship vX.Y.Z   // the exact release you tested
 ```
 
 Read the release notes before any upgrade, test minor upgrades in development

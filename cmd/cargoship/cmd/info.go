@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -21,6 +22,8 @@ func NewInfoCmd() *cobra.Command {
 		region   string
 		verbose  bool
 		json     bool
+
+		allowRelocated bool // #1426
 	)
 
 	cmd := &cobra.Command{
@@ -83,9 +86,15 @@ Examples:
 				fmt.Printf("📥 Loading manifest: s3://%s/%s/uploads/%s/\n\n", bucket, prefix, uploadID)
 			}
 
-			m, src, err := manifest.DownloadFromS3WithSource(ctx, s3Client, kmsClient, bucket, prefix, uploadID)
+			m, src, err := downloadUploadManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated)
 			if err != nil {
 				return fmt.Errorf("failed to download manifest from S3: %w", err)
+			}
+			// #1426: on stderr with --json, whose stdout is the manifest alone.
+			if note := relocatedNote(uploadID, src.RelocatedFrom); json {
+				_, _ = fmt.Fprint(os.Stderr, note)
+			} else {
+				fmt.Print(note)
 			}
 
 			// JSON output for scripting
@@ -222,6 +231,7 @@ Examples:
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "Show detailed per-shard statistics")
 	cmd.Flags().BoolVar(&json, "json", false, "Output manifest as JSON for scripting")
+	addAllowRelocatedFlag(cmd, &allowRelocated)
 
 	return cmd
 }

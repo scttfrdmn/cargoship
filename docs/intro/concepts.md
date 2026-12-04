@@ -12,7 +12,8 @@ produces one set of objects and one manifest, all grouped under a unique
 
 ## Upload ID
 
-The date plus 8 hex digits (e.g. `20260721-a1b2c3d4`). It namespaces everything an
+The date plus 16 hex digits (e.g. `20261203-9f3a6c2e1b0d4f57`; an upload made before
+v0.51.0 has 8, like `20260721-a1b2c3d4`). It namespaces everything an
 upload produces in S3, under `…/uploads/<upload-id>/`. Commands address an upload
 by its URL, `s3://bucket/prefix/uploads/<upload-id>`, which `upload` prints when it
 finishes, or by `--bucket`, `--prefix` and `--upload-id`.
@@ -106,6 +107,25 @@ A cost-tracking label. Assigning `--project <id>` on upload or sync counts the r
 against that project's [budget](/guides/cost/budgets) and groups its estimated
 spend in [cost reports](/guides/cost/management).
 
+## Pricing and budget terms
+
+- **List** — AWS's published price, read live from the AWS Price List, or from
+  CargoShip's dated built-in table when it can't be.
+- **Net** — the price after your **contract pricing** (`cost_control.pricing`:
+  discounts such as an EDP, fixed price overrides, the GDEW egress waiver).
+  Budgets are enforced on net; without contract pricing, net equals list. The
+  **savings** are list less net.
+- **Cost budget / volume quota** — a project's limit on recorded spend (USD) and
+  on recorded volume (GB, before compression). An upload that would pass either
+  is refused before it writes anything.
+- **Global ceiling** — the org-wide budget and quota (`budget set --global`),
+  checked for every upload.
+- **Budget store** — where budgets and recorded spend live. Machines that share
+  budgets must name the same store (`cost_control.budget_store_location`).
+
+See [How CargoShip prices](/guides/cost/pricing) and
+[Budgets & volume quotas](/guides/cost/budgets).
+
 ## Fleet mode terms
 
 - **Writer** — an identity that owns a key prefix, `writers/<id>/`. Set with
@@ -115,6 +135,15 @@ spend in [cost reports](/guides/cost/management).
   configs from one place.
 - **Fleet base** — the `s3://BUCKET/BASE` location that holds each writer's signed
   config under `fleet/<id>/`.
+- **Signed config** — a writer's config, signed with the fleet's key; an agent
+  refuses one that doesn't verify.
+- **Heartbeat** — the status an agent writes after each cycle (`status.json`),
+  which `fleet status` reads.
+- **Baseline** — the agent's saved copy of the last config it adopted. A pulled
+  config that rolls back, reuses a version, or widens scope (**scope expansion**)
+  without `allow_scope_expansion: true` is refused against it.
+- **Pin** — with `follow_root_symlink: true`, the directory a symlinked watch path
+  first resolved to; the agent refuses the path once the link points elsewhere.
 
 "ghostship" is the command; "fleet mode" is the feature. See
 [Fleet mode](/enterprise/).

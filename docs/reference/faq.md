@@ -162,7 +162,40 @@ selective restore and cost tracking. See
 Run `cargoship estimate` before uploading, tag uploads with `--project` and set
 [budgets and quotas](/guides/cost/budgets), and choose a
 [storage class](/guides/cost/lifecycle) that matches your access pattern. Cold
-classes store cheaply but cost more (and take longer) to retrieve.
+classes store cheaply but cost more (and take longer) to retrieve. If you have
+negotiated prices, set them under
+[`cost_control.pricing`](/guides/cost/pricing#contract-pricing) so budgets count
+what you pay.
+
+## Why don't CargoShip's costs match my AWS bill?
+
+They're estimates, made from AWS's prices, not read from your bill, and they
+leave things out on purpose:
+
+- **Compression.** CargoShip prices the size before compression; S3 bills the
+  stored, compressed bytes.
+- **Time.** A budget records one month's storage for each upload, once. The bill
+  charges storage every month you keep it.
+- **Your contract.** Without `cost_control.pricing`, every figure is the list
+  price. EDP, PPA and GDEW credits may also land on the payer account, not yours.
+- **Everything outside CargoShip:** retrieval and egress, other tools' requests,
+  KMS, NAT, and storage you already had.
+
+[How CargoShip prices](/guides/cost/pricing#reconciling-with-your-aws-bill) walks
+through reconciling the two.
+
+## What does the `⚠️ pricing: … built-in table` warning mean?
+
+CargoShip couldn't read that price from the AWS Price List, so it used its
+built-in table, which is dated (`verified YYYY-MM-DD`). The warning gives the
+reason. Most often the credentials aren't allowed `pricing:GetProducts`, or the
+run has no credentials or network. Allow `pricing:GetProducts` to price live.
+Where there are no credentials, such as a CI job, `estimate --offline-pricing`
+prices from the table on purpose (and still says so).
+A few prices, such as retrieval and the INTELLIGENT_TIERING monitoring fee,
+always come from the table. To have the budget gate refuse an upload rather than
+enforce a budget on the table's prices, set `cost_control.require_live_pricing`.
+See [where the prices come from](/guides/cost/pricing#where-the-prices-come-from).
 
 ## What should a bug report include?
 

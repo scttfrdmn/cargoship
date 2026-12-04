@@ -34,8 +34,8 @@ anything it asks you to type `yes` (or pass `--force`), and `--non-interactive`
 refuses to touch an existing file without `--force`. Setup updates only the
 settings it asks about (`aws.region`, `aws.profile`,
 `storage.default_storage_class` and `storage.kms_key_id`). The bucket it checks is
-not saved. Everything else in the file, such as `cost_control` budgets, keys it
-doesn't know and your comments, is kept, and the previous file is saved next to
+not saved. Everything else in the file, such as your contract pricing
+(`cost_control.pricing`), keys it doesn't know and your comments, is kept, and the previous file is saved next to
 it with a `.bak` suffix.
 
 ```bash

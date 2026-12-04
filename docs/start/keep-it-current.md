@@ -3,8 +3,8 @@ prev:
   text: Verify & restore it
   link: /start/verify-and-restore
 next:
-  text: Upgrading & behaviour changes
-  link: /start/upgrading
+  text: Clean up
+  link: /start/cleanup
 ---
 
 # Keep it current
@@ -148,8 +148,11 @@ Pass the same project to the scheduled job (`cargoship sync ... --project my-pro
 `upload`, `sync`, `resume` and `ghostship run` refuse a run that would exceed a
 configured quota *before* moving bytes, and record what each run stored. A global
 ceiling (`budget set --global`) applies to every run, with or without `--project`. A
-ghostship writer's budget is its writer id. "Spend" here is CargoShip's estimate at
-list prices, not your AWS bill. Alerts can reach you by email, Slack, webhook or
+ghostship writer's budget is its writer id. "Spend" here is CargoShip's estimate,
+at AWS list prices or net of your
+[contract pricing](/guides/cost/pricing#contract-pricing) when
+`cost_control.pricing` is set (budgets are enforced on the net figure), not your
+AWS bill. Alerts can reach you by email, Slack, webhook or
 CloudWatch (`cargoship alerts configure`). See [Budgets & quotas](/guides/cost/budgets).
 
 
