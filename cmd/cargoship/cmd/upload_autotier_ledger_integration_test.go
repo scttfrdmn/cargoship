@@ -20,31 +20,28 @@ import (
 )
 
 // tieredSourceTree writes one file for each class --auto-tier's default
-// thresholds reach (30, 90 and 180 days since access), with its access time
-// set, and returns the tree and each file's size by its class.
-func tieredSourceTree(t *testing.T) (string, map[cargoconfig.StorageClass]int64) {
+// thresholds reach (30, 90 and 180 days since access, DEEP_ARCHIVE down to
+// STANDARD), each a different size, with its access time set.
+func tieredSourceTree(t *testing.T) string {
 	t.Helper()
 	src := t.TempDir()
 	files := []struct {
-		name  string
-		age   time.Duration
-		class cargoconfig.StorageClass
+		name string
+		age  time.Duration
 	}{
-		{"archive.dat", 400 * 24 * time.Hour, cargoconfig.StorageClassDeepArchive},
-		{"cold.dat", 120 * 24 * time.Hour, cargoconfig.StorageClassGlacier},
-		{"warm.dat", 45 * 24 * time.Hour, cargoconfig.StorageClassStandardIA},
-		{"hot.dat", time.Hour, cargoconfig.StorageClassStandard},
+		{"archive.dat", 400 * 24 * time.Hour},
+		{"cold.dat", 120 * 24 * time.Hour},
+		{"warm.dat", 45 * 24 * time.Hour},
+		{"hot.dat", time.Hour},
 	}
-	sizes := make(map[cargoconfig.StorageClass]int64, len(files))
 	for i, f := range files {
 		body := fmt.Sprintf("cargoship-test auto-tier ledger %s %0*d\n", f.name, 100*(i+1), 0)
 		p := filepath.Join(src, f.name)
 		require.NoError(t, os.WriteFile(p, []byte(body), 0o600))
 		at := time.Now().Add(-f.age)
 		require.NoError(t, os.Chtimes(p, at, at))
-		sizes[f.class] = int64(len(body))
 	}
-	return src, sizes
+	return src
 }
 
 // storedClass is what one class holds under a prefix: objects and their bytes.
@@ -76,6 +73,10 @@ func (e *uploadEmulator) storedByClass(t *testing.T, prefix string) map[cargocon
 // The gate already priced the dearest reachable class (#1443); the record
 // afterwards didn't match what S3 bills. Each class the upload stored in is now
 // its own record, priced at that class's rate for the objects stored in it.
+//
+// The ledger is checked against the classes S3 holds, not the files' ages: a
+// read before the scan can refresh a file's access time (Linux relatime), and
+// then --auto-tier stores it warmer than its age says.
 func TestUpload_AutoTierRecordsEachClass(t *testing.T) {
 	e := newUploadEmulator(t)
 	useBudgetStore(t)
@@ -93,7 +94,7 @@ func TestUpload_AutoTierRecordsEachClass(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// A tree of its own: reading a file to upload it can update its
 			// access time, and so the class --auto-tier picks for it.
-			src, sizes := tieredSourceTree(t)
+			src := tieredSourceTree(t)
 			project := "autotier-ledger-" + tc.name
 			prefix := "autotier-ledger-" + tc.name
 			runBudgetCmd(t, "set", project, "--cost", "1000")
@@ -125,8 +126,8 @@ func TestUpload_AutoTierRecordsEachClass(t *testing.T) {
 				"the ledger must record each class the upload stored in, not the whole upload as STANDARD")
 
 			for class, r := range got {
-				if tc.name == "direct" {
-					assert.Equal(t, sizes[class], r.SizeBytes, "%s: the bytes stored in it", class)
+				if tc.name == "direct" { // a direct object is the file, uncompressed
+					assert.Equal(t, stored[class].bytes, r.SizeBytes, "%s: the bytes stored in it", class)
 				}
 				est, err := mgr.EstimateOperationCost(context.Background(), "upload", r.SizeGB, stored[class].objects, class, testRegion)
 				require.NoError(t, err)
