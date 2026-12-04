@@ -98,15 +98,20 @@ func TestUpload_IncrementalRefusesWhenItsParentChangesMidUpload(t *testing.T) {
 			const prefix = "incr-race-1562"
 			_, err := e.upload(t, src, prefix)
 			require.NoError(t, err)
-			parent := e.newUploadID(t, prefix)
+			root := e.newUploadID(t, prefix)
+			// The parent is version 2, so a prune that compacts it rewrites it.
+			touchFile(t, src, "a.txt", "cargoship-test 1562 a, version two\n", time.Now().Add(-time.Hour))
+			_, err = e.upload(t, src, prefix, "--incremental", "--prev-manifest", e.prevManifestFile(t, prefix, root))
+			require.NoError(t, err)
+			parent := e.newUploadID(t, prefix, root)
 			prev := e.prevManifestFile(t, prefix, parent)
 
-			race := newParentRace(t, e, firstDataWrite(prefix, parent), c.act(t, e, prefix, parent))
+			race := newParentRace(t, e, firstDataWrite(prefix, root, parent), c.act(t, e, prefix, parent))
 			t.Setenv("AWS_ENDPOINT_URL", race.url)
 			// upload caches its S3 client per bucket; the cached one skips the proxy.
 			cargoconfig.ClearGlobalCache()
 			t.Cleanup(cargoconfig.ClearGlobalCache)
-			touchFile(t, src, "sub/b.txt", "cargoship-test 1562 b, version two\n", time.Now().Add(-30*time.Minute))
+			touchFile(t, src, "sub/b.txt", "cargoship-test 1562 b, version three\n", time.Now().Add(-30*time.Minute))
 			out, err := e.upload(t, src, prefix, "--incremental", "--prev-manifest", prev)
 			require.True(t, race.fired, "the upload never stored a data object: %v\n%s", err, out)
 			require.NoError(t, race.actErr)
@@ -115,7 +120,8 @@ func TestUpload_IncrementalRefusesWhenItsParentChangesMidUpload(t *testing.T) {
 			t.Log(err)
 			assert.Contains(t, err.Error(), parent, "the error must name the parent")
 			assert.Contains(t, err.Error(), "--prev-manifest")
-			assertNoNewVersion(t, e, prefix, parent)
+			assert.NotContains(t, out+err.Error(), "sync", "the refusal is said of upload")
+			assertNoNewVersion(t, e, prefix, root, parent)
 		})
 	}
 }

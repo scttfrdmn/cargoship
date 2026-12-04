@@ -13,9 +13,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go/middleware"
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -719,6 +721,10 @@ Examples:
 			var includeOnlyFiles []string
 			var prevUploadID, datasetID string
 			var versionOrdinal int
+			// parent is the stored state of the version --incremental builds on,
+			// looked at again just before the new version is written (#1562, as
+			// sync does since #1506); nil without one.
+			var parent *syncParent
 			if incrementalMode {
 				plan, err := planIncremental(ctx, prevManifest, absPath, func(fctx context.Context, id string) (*manifest.Manifest, error) {
 					return manifest.DownloadFromS3(fctx, s3Client, bucket, prefix, id)
@@ -728,7 +734,6 @@ Examples:
 				}
 				includeOnlyFiles = plan.files
 				prevUploadID = plan.prevUploadID
-				datasetID, versionOrdinal = plan.datasetID, plan.versionOrdinal
 
 				if !quiet {
 					stats := plan.stats
@@ -748,6 +753,14 @@ Examples:
 					}
 					jsonRes.Unchanged, jsonRes.PreviousUploadID = true, prevUploadID
 					return nil
+				}
+				// #1562: numbered after the dataset's HEAD, not after --prev-manifest.
+				store := syncManifestStore{s3: s3Client, kms: kmsClient, bucket: bucket, prefix: prefix}
+				datasetID, versionOrdinal = versionFromHead(ctx, cmd.ErrOrStderr(), plan, func(lctx context.Context) ([]*manifest.Manifest, error) {
+					return manifest.ListAllManifestsWithDecryption(lctx, store.s3, store.kmsClient(), store.bucket, store.prefix)
+				})
+				if parent, err = incrementalParent(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, prevUploadID); err != nil {
+					return err
 				}
 			}
 
@@ -778,7 +791,7 @@ Examples:
 			pipelineConfig.S3Prefix = prefix
 			pipelineConfig.S3Region = region
 			pipelineConfig.WriterID = resolvedWriterID
-			pipelineConfig.S3Client = s3Client
+			pipelineConfig.S3Client = incrementalGuard(parent, s3Client) // #1562: s3Client without a parent
 			pipelineConfig.S3StorageClass = storageClass
 			pipelineConfig.TierSelector = tierSelector         // Issue #32: Automatic tier selection
 			pipelineConfig.TierChunkingStrategy = tierStrategy // Issue #164: Tier chunking strategy
@@ -1049,6 +1062,11 @@ Examples:
 				// Record error metrics if enabled
 				if metricsCollector != nil {
 					metricsCollector.RecordUploadError(ctx, result.UploadID, "upload_failed", "pipeline")
+				}
+				// #1562: the version --incremental builds on changed, so this one
+				// wasn't recorded, and what it stored is removed.
+				if refused := refusedIncremental(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors); refused != nil {
+					return refused
 				}
 
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "\n❌ Upload failed\n")
@@ -1408,9 +1426,10 @@ func promptForResume(state *resume.UploadState) bool {
 // new version sits in its dataset chain.
 type incrementalPlan struct {
 	files          []string // new or changed files, relative to the source root
+	prev           *manifest.Manifest
 	prevUploadID   string
 	datasetID      string
-	versionOrdinal int
+	versionOrdinal int // after prev's; versionFromHead numbers it after HEAD
 	stats          pipeline.IncrementalStats
 }
 
@@ -1440,12 +1459,140 @@ func planIncremental(ctx context.Context, prevManifestPath, absPath string, fetc
 	datasetID, ordinal := manifest.NextVersion(ctx, prev, fetch)
 	return &incrementalPlan{
 		files:          files,
+		prev:           prev,
 		prevUploadID:   prev.UploadID,
 		datasetID:      datasetID,
 		versionOrdinal: ordinal,
 		stats:          sc.Stats(),
 	}, nil
 }
+
+// versionFromHead returns the dataset and version number of the version plan
+// uploads (#1562): the number after the dataset's HEAD among the manifests
+// list returns, as sync numbers its versions (#1453). plan's number is the
+// one after --prev-manifest's, so with an older version as --prev-manifest
+// it repeated a number the dataset already held, a fork. The new version
+// still builds on the version --prev-manifest names, and a warning says so.
+// When the destination can't be listed (a write-only role) plan's number
+// stands, with a warning.
+func versionFromHead(ctx context.Context, warn io.Writer, plan *incrementalPlan,
+	list func(context.Context) ([]*manifest.Manifest, error)) (datasetID string, ordinal int) {
+	all, err := list(ctx)
+	var unreadable *manifest.UnreadableManifestsError
+	switch {
+	case errors.As(err, &unreadable):
+		// The rest were read; one of these could be a newer version.
+		_, _ = fmt.Fprintf(warn, "⚠️  %d manifest(s) under the destination can't be read, so this version's number "+
+			"may repeat one of theirs: %v\n", len(unreadable.Manifests), err)
+	case err != nil:
+		_, _ = fmt.Fprintf(warn, "⚠️  the destination's versions can't be listed (%v), so this upload is numbered %d, "+
+			"after --prev-manifest's; that repeats a number if the dataset has a newer version\n", err, plan.versionOrdinal)
+		return plan.datasetID, plan.versionOrdinal
+	}
+	id, next, ok := manifest.NextFullVersion(ctx, plan.prev, all)
+	if !ok || id != plan.datasetID || next <= plan.versionOrdinal {
+		return plan.datasetID, plan.versionOrdinal
+	}
+	base := max(plan.prev.VersionOrdinal, 1)
+	_, _ = fmt.Fprintf(warn, "⚠️  --prev-manifest is version %d of dataset %s, whose newest version is %d. This upload is "+
+		"version %d, and builds on version %d: it uploads what changed since version %d\n", base, id, next-1, next, base, base)
+	return id, next
+}
+
+// incrementalParent records the stored state of upload uploadID, the version
+// an `upload --incremental` builds on, so it can be checked again just before
+// the new version's manifest is written (#1562; syncParent, #1506). A role
+// that can't list the destination (write-only) gets a warning and no check.
+func incrementalParent(ctx context.Context, warn io.Writer, client *s3.Client, bucket, prefix, uploadID string) (*syncParent, error) {
+	p, err := snapshotSyncParent(ctx, client, bucket, prefix, uploadID)
+	switch {
+	case err == nil:
+		return p, nil
+	case isAccessDenied(err):
+		_, _ = fmt.Fprintf(warn, "⚠️  the --prev-manifest upload %s can't be listed (%v), so it isn't checked again before "+
+			"this version is recorded: a delete or prune of it while this runs isn't seen\n", uploadID, err)
+		return nil, nil
+	}
+	var changed *parentChangedError
+	if errors.As(err, &changed) {
+		return nil, incrementalParentError(changed)
+	}
+	return nil, err
+}
+
+// incrementalGuard returns c with p's check run before the write of the new
+// version's final manifest (syncParent.guard, #1506), the refusal said of
+// `upload --incremental` (#1562). A nil p returns c.
+func incrementalGuard(p *syncParent, c *s3.Client) *s3.Client {
+	if p == nil || c == nil {
+		return c
+	}
+	check := middleware.InitializeMiddlewareFunc("CargoShipIncrementalParentCheck", func(ctx context.Context, in middleware.InitializeInput,
+		next middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {
+		if put, ok := in.Parameters.(*s3.PutObjectInput); ok && p.isNewVersionManifest(aws.ToString(put.Key)) {
+			if err := p.verify(ctx); err != nil {
+				var changed *parentChangedError
+				if errors.As(err, &changed) {
+					err = incrementalParentError(changed)
+				}
+				return middleware.InitializeOutput{}, middleware.Metadata{}, err
+			}
+		}
+		return next.HandleInitialize(ctx, in)
+	})
+	return s3.New(c.Options(), func(o *s3.Options) {
+		o.APIOptions = append(o.APIOptions, func(st *middleware.Stack) error {
+			return st.Initialize.Add(check, middleware.After)
+		})
+	})
+}
+
+// refusedIncremental returns the upload's failure when the check of the
+// version it builds on refused it (one of errs is a *parentChangedError),
+// after deleting what the upload stored under its own uploads/<uploadID>/: no
+// manifest names those objects. It returns nil for any other failure.
+func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error) error {
+	var changed *parentChangedError
+	for _, err := range errs {
+		if errors.As(err, &changed) {
+			break
+		}
+	}
+	if changed == nil {
+		return nil
+	}
+	refused := incrementalParentError(changed)
+	if err := deleteUploadRoot(ctx, client, bucket, prefix, uploadID); err != nil {
+		return fmt.Errorf("%w. The objects this upload stored are left under s3://%s/%s%s/, and nothing names them: %v",
+			refused, bucket, manifest.UploadsPrefix(prefix), uploadID, err)
+	}
+	return fmt.Errorf("%w. The objects this upload stored were deleted", refused)
+}
+
+// incrementalParentError is changed, the parent check sync shares (#1506),
+// said of `upload --incremental`.
+func incrementalParentError(changed *parentChangedError) error {
+	return &incrementalParentChangedError{changed: changed}
+}
+
+// incrementalParentChangedError is an `upload --incremental` refusing to
+// record its version because the version it builds on changed while it ran
+// (#1562). It unwraps to the *parentChangedError.
+type incrementalParentChangedError struct {
+	changed *parentChangedError
+}
+
+func (e *incrementalParentChangedError) Error() string {
+	msg := fmt.Sprintf("the version this upload builds on (upload %s, --prev-manifest) %s while the upload ran",
+		e.changed.uploadID, e.changed.what)
+	if e.changed.err != nil {
+		msg += ": " + e.changed.err.Error()
+	}
+	return msg + "; the new version would chain to it and might not restore, so it was not recorded. " +
+		"Pass the manifest of the dataset's current version as --prev-manifest and upload again"
+}
+
+func (e *incrementalParentChangedError) Unwrap() error { return e.changed }
 
 // prevManifestLocated returns the check that --prev-manifest's upload is in the
 // destination (#1087). The new version chains to it, and restore fetches the
