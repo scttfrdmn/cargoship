@@ -1023,20 +1023,20 @@ func (m *Manager) SendTestAlert(ctx context.Context, alert *BudgetAlert, channel
 		notifier = NewBudgetAlertNotifier(&testConfig, m.awsConfig)
 	}
 
-	d, err := notifier.send(ctx, alert)
+	delivered, skipped, err := notifier.send(ctx, alert)
 	if err != nil {
-		return d.delivered, err
+		return delivered, err
 	}
 	switch {
-	case len(d.delivered) == 0 && len(d.skipped) == 0 && channel != "":
+	case len(delivered) == 0 && len(skipped) == 0 && channel != "":
 		return nil, fmt.Errorf("%w: %s is not enabled ('cargoship alerts configure %s')", ErrTestAlertNotDelivered, channel, channel)
-	case len(d.delivered) == 0 && len(d.skipped) == 0:
+	case len(delivered) == 0 && len(skipped) == 0:
 		return nil, fmt.Errorf("%w: no alert channel is enabled ('cargoship alerts configure')", ErrTestAlertNotDelivered)
-	case len(d.skipped) > 0 && len(d.delivered) == 0:
-		return nil, fmt.Errorf("%w: %s", ErrTestAlertNotDelivered, strings.Join(d.skipped, "; "))
-	case len(d.skipped) > 0:
-		return d.delivered, fmt.Errorf("%w on every channel: delivered on %s, but %s",
-			ErrTestAlertNotDelivered, strings.Join(d.delivered, ", "), strings.Join(d.skipped, "; "))
+	case len(skipped) > 0 && len(delivered) == 0:
+		return nil, fmt.Errorf("%w: %s", ErrTestAlertNotDelivered, strings.Join(skipped, "; "))
+	case len(skipped) > 0:
+		return delivered, fmt.Errorf("%w on every channel: delivered on %s, but %s",
+			ErrTestAlertNotDelivered, strings.Join(delivered, ", "), strings.Join(skipped, "; "))
 	}
-	return d.delivered, nil
+	return delivered, nil
 }

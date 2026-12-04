@@ -25,29 +25,29 @@ func TestNotifierSend_ReportsDeliveredAndSkipped(t *testing.T) {
 	cfg.EmailEnabled = true // no SMTP host
 	n := NewBudgetAlertNotifier(cfg, aws.Config{})
 
-	d, err := n.send(context.Background(), testAlert())
+	delivered, skipped, err := n.send(context.Background(), testAlert())
 	if err != nil {
 		t.Fatalf("send: %v", err)
 	}
-	if strings.Join(d.delivered, ",") != "webhook" {
-		t.Errorf("delivered = %v, want [webhook]", d.delivered)
+	if strings.Join(delivered, ",") != "webhook" {
+		t.Errorf("delivered = %v, want [webhook]", delivered)
 	}
 	want := []string{"email: enabled with no SMTP host or no recipients", "slack: enabled with no webhook URL"}
-	if len(d.skipped) != len(want) {
-		t.Fatalf("skipped = %q, want %d entries", d.skipped, len(want))
+	if len(skipped) != len(want) {
+		t.Fatalf("skipped = %q, want %d entries", skipped, len(want))
 	}
 	for i, w := range want {
-		if !strings.HasPrefix(d.skipped[i], w) {
-			t.Errorf("skipped[%d] = %q, want prefix %q", i, d.skipped[i], w)
+		if !strings.HasPrefix(skipped[i], w) {
+			t.Errorf("skipped[%d] = %q, want prefix %q", i, skipped[i], w)
 		}
 	}
 
-	d, err = n.send(context.Background(), testAlert())
+	delivered, skipped, err = n.send(context.Background(), testAlert())
 	if err != nil {
 		t.Fatalf("second send: %v", err)
 	}
-	if len(d.delivered) != 0 || !strings.Contains(strings.Join(d.skipped, ";"), "webhook: delivered within the cooldown period") {
-		t.Errorf("second send: delivered %v, skipped %q; want the webhook in its cooldown", d.delivered, d.skipped)
+	if len(delivered) != 0 || !strings.Contains(strings.Join(skipped, ";"), "webhook: delivered within the cooldown period") {
+		t.Errorf("second send: delivered %v, skipped %q; want the webhook in its cooldown", delivered, skipped)
 	}
 }
 

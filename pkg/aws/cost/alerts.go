@@ -247,34 +247,27 @@ func DefaultBudgetAlertConfig() *BudgetAlertConfig {
 
 // SendAlert sends a budget alert through configured channels
 func (n *BudgetAlertNotifier) SendAlert(ctx context.Context, alert *BudgetAlert) error {
-	_, err := n.send(ctx, alert)
+	_, _, err := n.send(ctx, alert)
 	return err
 }
 
-// alertDelivery is what one send did: the channels that delivered, and why
-// each enabled channel that didn't wasn't tried.
-type alertDelivery struct {
-	delivered []string
-	skipped   []string
-}
-
-// send is SendAlert, reporting the channels it delivered on and the ones it
-// skipped (#1461): `alerts test` reported success with nothing delivered.
-func (n *BudgetAlertNotifier) send(ctx context.Context, alert *BudgetAlert) (alertDelivery, error) {
-	var d alertDelivery
+// send is SendAlert, reporting what it did (#1461): `alerts test` reported
+// success with nothing delivered. delivered names the channels that
+// delivered; skipped says why each enabled channel that didn't wasn't tried.
+func (n *BudgetAlertNotifier) send(ctx context.Context, alert *BudgetAlert) (delivered, skipped []string, err error) {
 	if !n.config.Enabled {
-		d.skipped = append(d.skipped, "alerts are disabled")
-		return d, nil
+		skipped = append(skipped, "alerts are disabled")
+		return delivered, skipped, nil
 	}
 
 	// Check if alert should be sent based on type
 	if alert.IsGlobal && !n.config.SendGlobalAlerts {
-		d.skipped = append(d.skipped, "global alerts are off (send_global_alerts)")
-		return d, nil
+		skipped = append(skipped, "global alerts are off (send_global_alerts)")
+		return delivered, skipped, nil
 	}
 	if !alert.IsGlobal && !n.config.SendProjectAlerts {
-		d.skipped = append(d.skipped, "project alerts are off (send_project_alerts)")
-		return d, nil
+		skipped = append(skipped, "project alerts are off (send_project_alerts)")
+		return delivered, skipped, nil
 	}
 
 	// Cooldown is per (project or "global", channel), and starts only when that
@@ -290,7 +283,7 @@ func (n *BudgetAlertNotifier) send(ctx context.Context, alert *BudgetAlert) (ale
 	deliver := func(channel string, send func() error) {
 		ck := key + "\x00" + channel
 		if last, ok := n.lastAlertTimes[ck]; ok && time.Since(last) < n.config.CooldownPeriod {
-			d.skipped = append(d.skipped, channel+": delivered within the cooldown period")
+			skipped = append(skipped, channel+": delivered within the cooldown period")
 			return // delivered recently on this channel
 		}
 		if err := send(); err != nil {
@@ -302,10 +295,10 @@ func (n *BudgetAlertNotifier) send(ctx context.Context, alert *BudgetAlert) (ale
 			return
 		}
 		n.lastAlertTimes[ck] = time.Now()
-		d.delivered = append(d.delivered, channel)
+		delivered = append(delivered, channel)
 	}
 	// unusable records an enabled channel that can't be tried.
-	unusable := func(why string) { d.skipped = append(d.skipped, why) }
+	unusable := func(why string) { skipped = append(skipped, why) }
 
 	switch {
 	case !n.config.WebhookEnabled:
@@ -339,7 +332,7 @@ func (n *BudgetAlertNotifier) send(ctx context.Context, alert *BudgetAlert) (ale
 
 	// The send paths already redact; scrub once more so no wrapped error can
 	// carry a webhook or Slack URL out.
-	return d, redactAlertSecrets(lastErr, n.config.WebhookURL, n.config.SlackWebhookURL)
+	return delivered, skipped, redactAlertSecrets(lastErr, n.config.WebhookURL, n.config.SlackWebhookURL)
 }
 
 // RedactURL returns only the scheme and host of raw, without userinfo, path,
