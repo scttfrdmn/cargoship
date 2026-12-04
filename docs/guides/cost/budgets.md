@@ -293,6 +293,13 @@ enforce budgets from that store, and `budget`, `alerts`, the `cost` reports (suc
 `X` isn't the store the budget-checked commands enforce from, it says so on
 stderr and says how to point them at `X`.
 
+An S3 store is read and written with the same AWS credentials and region as the
+command's other requests: the config file's `aws.profile`, unless `AWS_PROFILE`
+names another profile (since v0.51.0; before, the store always used the default
+credential chain). `--profile` on `dashboard` and `fleet monitor` names the
+credentials for their S3 target, so it doesn't apply to the store. Every machine
+that shares the store needs a profile that can read and write `s3://bucket/prefix`.
+
 ::: warning Changed in v0.47.0
 The budget-checked commands used to read only `CARGOSHIP_BUDGET_STORE` or the
 default store, and `cost_control.budget_store_location` was ignored
