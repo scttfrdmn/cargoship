@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -30,6 +31,30 @@ const (
 // writers/<id>/ data prefix. writerID is required (a writer pulls its own config).
 func ControlPrefix(base, writerID string) string {
 	return path.Join(base, controlSegment, writerID)
+}
+
+// dataSegment is the S3 prefix segment every writer's data is under,
+// writers/<id>/ (pipeline.WriterPrefix).
+const dataSegment = "writers"
+
+// ValidateBase refuses a fleet base prefix with a writers segment (#1424). A
+// writer's control prefix, BASE/fleet/<id>/, must never fall inside another
+// writer's data prefix, which its IAM policy lets it write. With BASE
+// "writers", every control prefix, writers/fleet/<id>/, is inside the data
+// prefix of the writer whose id is fleet (a --config-url agent's data is at
+// the bucket root, writers/<id>/). A base below a writers/<id>/ prefix, or
+// under P/writers/ for any P, overlaps a writer's data the same way. The
+// configs are still signed, so this is a weakness rather than a bypass, but
+// a writer could overwrite the others' configs.
+func ValidateBase(base string) error {
+	for _, seg := range strings.Split(base, "/") {
+		if seg == dataSegment {
+			return fmt.Errorf("fleet base %q has a %q segment: the control prefixes under it, %s/<id>/, would be "+
+				"inside a writer's data prefix, which that writer can write (#1424); use a base without one",
+				base, dataSegment, path.Join(base, controlSegment))
+		}
+	}
+	return nil
 }
 
 // ConfigKey / ConfigSigKey are the config object and signature keys under a control prefix.

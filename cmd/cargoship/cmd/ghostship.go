@@ -98,6 +98,10 @@ Examples:
 			eff := iamPolicyDataPrefix(prefix, resolvedWriterID, underBase)
 			var ctrl string
 			if resolvedWriterID != "" {
+				// #1424: the control prefix must be outside every writer's data.
+				if err := fleet.ValidateBase(prefix); err != nil {
+					return fmt.Errorf("%w: %w", ErrUsage, err)
+				}
 				ctrl = fleet.ControlPrefix(prefix, resolvedWriterID)
 			}
 
@@ -476,6 +480,9 @@ Example:
 			bucket, base, err := parseS3URL(configURL)
 			if err != nil {
 				return fmt.Errorf("%w: invalid --config-url: %w", ErrUsage, err)
+			}
+			if err := fleet.ValidateBase(base); err != nil {
+				return fmt.Errorf("%w: --config-url: %w", ErrUsage, err)
 			}
 			id := writerID
 			for _, candidate := range []string{cfg.WriterID, cfg.ID} {

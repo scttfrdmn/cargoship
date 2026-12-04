@@ -185,6 +185,9 @@ Examples:
 				if perr != nil {
 					return fmt.Errorf("%w: invalid --config-url: %w", ErrUsage, perr) // #1309
 				}
+				if verr := fleet.ValidateBase(base); verr != nil {
+					return fmt.Errorf("%w: --config-url: %w", ErrUsage, verr)
+				}
 				writerID, err = pipeline.ResolveWriterID(flagWriterID)
 				if err != nil {
 					return fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err)
