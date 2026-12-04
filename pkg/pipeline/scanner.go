@@ -940,7 +940,7 @@ func (s *ScannerStage) filterDuplicates(ctx context.Context, files []chunking.Fi
 			// File is a duplicate of an already-processed file
 			// Add to manifest with dedup reference, but don't upload
 			if manifestBuilder != nil {
-				manifestBuilder.AddFile(manifest.FileEntry{
+				entry := manifest.FileEntry{
 					Path:            file.Path,
 					Size:            file.Size,
 					ModTime:         file.ModTime,
@@ -953,7 +953,17 @@ func (s *ScannerStage) filterDuplicates(ctx context.Context, files []chunking.Fi
 					OriginalShardID: location.ShardID,
 					OriginalS3Key:   location.S3Key,
 					Checksum:        location.Hash,
-				})
+				}
+				// #1431: the duplicate's own mode. It has no tar member, so
+				// restore gave it the original's: a 0600 duplicate of a 0644
+				// file restored 0644. Without one, restore still does (#1510).
+				if fi, serr := os.Stat(file.Path); serr == nil {
+					mode := manifest.UnixModeBits(fi.Mode())
+					entry.Mode = &mode
+				} else {
+					fmt.Fprintf(os.Stderr, "⚠️  Can't read the mode of duplicate %s: %v (it restores with its original's mode)\n", file.Path, serr)
+				}
+				manifestBuilder.AddFile(entry)
 			}
 
 			// Skip adding to uniqueFiles - don't upload duplicates

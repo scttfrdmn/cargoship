@@ -58,15 +58,15 @@ func TestResolveSelector_UploadID(t *testing.T) {
 		{UploadID: "20261202-bbbb", DatasetID: "ds", VersionOrdinal: 2, PreviousManifestID: "20261201-aaaa"},
 		{UploadID: "20261203-cccc", DatasetID: "other", VersionOrdinal: 1},
 	}
-	m, err := resolveSelector(ctx, all, nil, "ds", "20261202-bbbb")
+	m, err := resolveSelector(ctx, all, nil, "ds", "20261202-bbbb", time.UTC)
 	require.NoError(t, err)
 	assert.Equal(t, "20261202-bbbb", m.UploadID)
 
-	_, err = resolveSelector(ctx, all, nil, "ds", "20261203-cccc")
+	_, err = resolveSelector(ctx, all, nil, "ds", "20261203-cccc", time.UTC)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "is in dataset other")
 
-	_, err = resolveSelector(ctx, all, nil, "ds", "nope")
+	_, err = resolveSelector(ctx, all, nil, "ds", "nope", time.UTC)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid version selector")
 }

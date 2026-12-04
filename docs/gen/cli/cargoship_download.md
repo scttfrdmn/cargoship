@@ -12,7 +12,9 @@ The download command provides efficient selective extraction by:
 3. Only downloading and extracting necessary chunks (10x faster than full download)
 
 Selective extraction options (give one; none downloads every file):
-  --pattern    : Glob pattern matching (e.g., "*.log", "data/*.csv")
+  --pattern    : Glob pattern, matched against the path relative to the
+                 uploaded directory, the full path, or the file name
+                 (e.g., "*.log", "data/*.csv")
   --files      : Comma-separated file paths, matched as restore --file matches:
                  the recorded path, a unique path suffix, or a unique file name
   --shard-ids  : Only download the files in these shards, numbered from 0 to
@@ -54,7 +56,7 @@ cargoship download S3_URL OUTPUT_DIR [flags]
       --newest-name-wins   When names from different versions differ only in case or Unicode normalization and the destination can't tell them apart, restore the newer version's file and leave the older out (a rename, or two files; by default the restore is refused)
       --no-verify          Skip restore-time checksum verification (faster, but won't detect corrupted stored data)
       --overwrite          Replace files that already exist at the destination (by default the restore is refused)
-      --pattern string     Filter files by glob pattern (e.g., '*.log')
+      --pattern string     Filter files by glob pattern, matched against the path relative to the uploaded directory, the full path, or the file name (e.g., '*.log', 'data/*.csv')
   -r, --region string      AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
       --shard-ids ints     Comma-separated shard IDs to download, from 0 to the upload's shard count minus 1 ('info --verbose' lists them)
       --skip-existing      Keep files that already exist at the destination and restore the rest

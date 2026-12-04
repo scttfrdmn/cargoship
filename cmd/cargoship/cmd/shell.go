@@ -514,8 +514,13 @@ func (sh *archiveShell) printFileEntry(displayName string, fe *manifest.FileEntr
 	if fe.DVCMetadata != nil && fe.DVCMetadata.Stage != "" {
 		meta = append(meta, "stage:"+fe.DVCMetadata.Stage)
 	}
-	if fe.ContentHash != "" {
-		meta = append(meta, "hash:"+fe.ContentHash[:8]+"…")
+	if h := fe.ContentHash; h != "" {
+		// #1433: a crafted or damaged manifest can record a hash shorter than
+		// the eight characters shown; slicing it panicked the shell.
+		if len(h) > 8 {
+			h = h[:8] + "…"
+		}
+		meta = append(meta, "hash:"+h)
 	}
 	if len(meta) > 0 {
 		sh.writef("  %-40s  %10s  [%s]\n", displayName, size, strings.Join(meta, "  "))
