@@ -19,14 +19,17 @@ func TestPipelineConfig(t *testing.T) {
 		level      int
 		key        string
 		wantPrefix string
+		kmsKeyID   string
 	}{
-		{"content-aware default", 0, "dataset", "dataset"},
-		{"pinned level", 19, "dataset/", "dataset"}, // #1012: one prefix form
-		{"bucket root", 3, "", ""},
+		{"content-aware default", 0, "dataset", "dataset", ""},
+		{"pinned level", 19, "dataset/", "dataset", ""}, // #1012: one prefix form
+		{"bucket root", 3, "", "", ""},
+		{"kms key", 0, "dataset", "dataset", "alias/lab"}, // #1459
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cfg := m.pipelineConfig(&MigrateRequest{CompressionLevel: tt.level, ShardCount: 4, StorageClass: "STANDARD_IA"},
+			cfg := m.pipelineConfig(&MigrateRequest{CompressionLevel: tt.level, ShardCount: 4, StorageClass: "STANDARD_IA",
+				KMSKeyID: tt.kmsKeyID},
 				&S3Location{Bucket: "b", Key: tt.key}, "/src")
 			assert.Equal(t, tt.level, cfg.CompressionLevel, "--compression-level must reach the archiver")
 			assert.Equal(t, want.FileChecksums, cfg.FileChecksums)
@@ -38,6 +41,7 @@ func TestPipelineConfig(t *testing.T) {
 			assert.Equal(t, 4, cfg.ShardCount)
 			assert.Equal(t, "STANDARD_IA", cfg.S3StorageClass)
 			assert.Equal(t, "/src", cfg.SourcePath)
+			assert.Equal(t, tt.kmsKeyID, cfg.KMSKeyID, "#1459: --kms-key-id must reach the pipeline")
 		})
 	}
 }

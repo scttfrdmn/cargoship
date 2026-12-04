@@ -64,6 +64,10 @@ is set, worker counts are sized from the first directory. --resume and
 	cmd.Flags().String("prefix", "", "S3 key prefix (optional)")
 	cmd.Flags().String("region", "", regionFlagUsage)
 	cmd.Flags().String("storage-class", "STANDARD", "S3 storage class (STANDARD, INTELLIGENT_TIERING, GLACIER, etc.)")
+	// #1459: the key upload and sync take, and the config file's
+	// storage.kms_key_id as its default.
+	cmd.Flags().String("kms-key-id", "",
+		"AWS KMS key ID or ARN: data and manifests stored with SSE-KMS; default: the config file's storage.kms_key_id")
 
 	// Progress and output flags
 	cmd.Flags().Bool("quiet", false, "Disable progress display")
@@ -174,6 +178,19 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 		cleanupOnFailure = false
 	}
 
+	// #1459: the config file's storage.kms_key_id is the --kms-key-id default,
+	// and security.require_encryption refuses a run without a key, as in
+	// upload and sync (#989). Both used to be ignored here, so the data went
+	// out under the bucket's default encryption and the command exited 0.
+	settings := userSettings()
+	kmsKeyID, _ := cmd.Flags().GetString("kms-key-id")
+	if !cmd.Flags().Changed("kms-key-id") && settings.KMSKeyID != "" {
+		kmsKeyID = settings.KMSKeyID
+	}
+	if err := requireEncryption(settings, kmsKeyID, "create upload"); err != nil {
+		return err
+	}
+
 	// Build HTTP transport configuration based on network profile and flags
 	var httpConfig *cargoconfig.HTTPTransportConfig
 	switch networkProfile {
@@ -208,7 +225,7 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 	region = awsCfg.Region
 
 	// Create S3 client with optimized HTTP transport
-	s3Client, err := cargoconfig.GetOrCreateS3Client(ctx, bucket, region, fileProfile(userSettings()), httpConfig) // #989
+	s3Client, err := cargoconfig.GetOrCreateS3Client(ctx, bucket, region, fileProfile(settings), httpConfig) // #989
 	if err != nil {
 		return fmt.Errorf("failed to create S3 client: %w", err)
 	}
@@ -296,6 +313,7 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 	pipelineConfig.S3Region = region
 	pipelineConfig.S3Client = s3Client
 	pipelineConfig.S3StorageClass = storageClass
+	pipelineConfig.KMSKeyID = kmsKeyID // #1459: chunks, direct objects and the manifest
 
 	// Issue #30: AI file-type detection, if configured.
 	pipelineConfig.MagikaConfig = magikaConfigFromViper()

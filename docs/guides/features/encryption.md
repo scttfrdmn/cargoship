@@ -27,9 +27,12 @@ permission on the key, which reading a manifest now needs too. The key never
 leaves KMS and access is governed by IAM.
 
 - **Defaults from the config file.** `storage.kms_key_id` in your
-  [config file](/guides/config/files) is the default `--kms-key-id` for `upload`
-  and `sync`. With `security.require_encryption: true`, an `upload` or `sync`
-  without a key is refused.
+  [config file](/guides/config/files) is the default `--kms-key-id` for `upload`,
+  `sync`, `create upload` and `migrate`. With `security.require_encryption: true`,
+  any of them without a key is refused (exit `2`), and so is a `resume` of an
+  upload that was started without one. Before v0.51.0, `create upload`, `migrate`
+  and `resume` ignored both keys and stored data under the bucket's default
+  encryption.
 - **Without a key**, objects get only the bucket's default encryption (SSE-S3,
   or whatever the bucket is configured with).
 - **The IAM identity** needs `kms:GenerateDataKey` and `kms:Decrypt` on the key:
@@ -226,7 +229,7 @@ destroying that key destroys your access to it.
 - **Use SSE-KMS with a dedicated key** for sensitive data — access is auditable
   and revocable through IAM/KMS.
 - **Set `storage.kms_key_id` and `security.require_encryption: true`** in the
-  config file so no upload or sync goes out unencrypted by mistake.
+  config file so no upload, sync or migration goes out unencrypted by mistake.
 - **Add `--encrypt-manifest`** when file names or directory structure are
   themselves sensitive, not just contents.
 - **Grant `kms:Decrypt` narrowly** — only the roles that must restore the data —

@@ -53,6 +53,7 @@ cargoship create upload SOURCE_DIR... [flags]
       --http2-max-streams int        Max concurrent HTTP/2 streams per connection (default 250)
       --idle-conn-timeout duration   Idle connection timeout (default 5m0s)
       --ignore-budget                Skip the pre-upload budget/volume cap check, including the refusal when the budget store can't be loaded (#1249, #1078)
+      --kms-key-id string            AWS KMS key ID or ARN: data and manifests stored with SSE-KMS; default: the config file's storage.kms_key_id
       --max-idle-conns int           Max idle connections per host (default 100)
       --network-profile string       Network tuning profile: default, aggressive, conservative (default "default")
       --no-cleanup                   Disable automatic cleanup on failure (for debugging)

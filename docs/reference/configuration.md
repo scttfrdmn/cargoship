@@ -43,8 +43,8 @@ Only these keys change what a command does; a command-line flag wins over each:
 | `aws.region` | The region when `--region`, `AWS_REGION`, `AWS_DEFAULT_REGION` and the profile's region give none (the environment beats the file). See [how the region is chosen](/start/aws-setup#region). |
 | `aws.profile` | The AWS profile when a command's `--profile`, `AWS_PROFILE` and `AWS_DEFAULT_PROFILE` name none. |
 | `storage.default_storage_class` | The default `--storage-class` of `upload` and `sync`. |
-| `storage.kms_key_id` | The default `--kms-key-id` of `upload` and `sync`. |
-| `security.require_encryption` | When `true`, `upload` and `sync` refuse to run without a KMS key (from `--kms-key-id` or `storage.kms_key_id`). |
+| `storage.kms_key_id` | The default `--kms-key-id` of `upload`, `sync`, `create upload` and `migrate`. |
+| `security.require_encryption` | When `true`, `upload`, `sync`, `create upload` and `migrate` refuse to run without a KMS key (from `--kms-key-id` or `storage.kms_key_id`), and `resume` refuses an upload that was started without one. Before v0.51.0, `create upload`, `migrate` and `resume` ignored it. |
 | `storage.sse_encryption` | Only checked with `require_encryption`: `false` contradicts it, so the command refuses. |
 | `magika.*` | [Magika file-type detection](/guides/features/magika) (see [`magika`](#magika)). |
 | `cost_control.budget_store_location` | The budget store that `upload`, `create upload`, `migrate`, `sync`, `resume` and `ghostship run` enforce budgets from, and that `budget` (without `--store`), `alerts`, the `cost` reports, `dashboard` and `fleet monitor` use. `CARGOSHIP_BUDGET_STORE` overrides it. An absolute path, `~/path`, or `s3://bucket/prefix`; anything else is a usage error. See [where budgets are stored](/guides/cost/budgets#where-budgets-are-stored). |
@@ -131,7 +131,7 @@ The file has nine top-level sections. Defaults below are the values
 
 | Key | Read | Type | Default | Notes |
 |-----|------|------|---------|-------|
-| `require_encryption` | **Yes** | bool | `false` | `upload` and `sync` refuse to run without a KMS key. |
+| `require_encryption` | **Yes** | bool | `false` | `upload`, `sync`, `create upload` and `migrate` refuse to run without a KMS key; `resume` refuses an upload started without one. |
 | `allowed_regions` | No | list | — | Not enforced. |
 | `allowed_storage_classes` | No | list | six of the classes below (all but `GLACIER_IR`) | Not enforced. |
 | `max_file_size` | No | size | — | Not enforced. |
