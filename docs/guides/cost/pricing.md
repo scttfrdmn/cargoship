@@ -52,11 +52,14 @@ endpoint, doesn't hold up a restore.
 ### The built-in table
 
 When a price can't be read live, CargoShip takes it from a built-in table, and
-says so on stderr, once per run for each storage class and reason:
+says so on stderr, once per run for each storage class, component and reason:
 
 ```
 ⚠️  pricing: STANDARD storage priced from CargoShip's built-in table (verified 2026-12-03, 4 days old): the AWS Price List API couldn't be reached (…)
+⚠️  pricing: STANDARD requests priced from CargoShip's built-in table (verified 2026-12-03, 4 days old): the AWS Price List API couldn't be reached
 ```
+
+The first warning for a reason carries the error; later ones leave it out.
 
 The warning gives the reason:
 

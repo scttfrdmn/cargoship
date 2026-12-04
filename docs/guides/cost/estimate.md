@@ -42,7 +42,9 @@ into a handful of chunk uploads.
 
 Unlike the headline estimate, the comparison applies the per-object rules that
 make small files expensive. STANDARD_IA, ONEZONE_IA and GLACIER_IR bill each
-object at 128 KB or more, and GLACIER and DEEP_ARCHIVE at 40 KB or more. In
+object at 128 KB or more. GLACIER and DEEP_ARCHIVE add 40 KB to every object,
+8 KB of it at STANDARD's price and 32 KB at the class's, and the comparison
+counts it for the files and the chunks alike. In
 INTELLIGENT_TIERING, objects of 128 KB or more pay a monitoring fee of $0.0025
 per 1,000 objects a month.
 
@@ -87,7 +89,8 @@ them and automating transitions.
 region, as the [budget gate](/guides/cost/budgets) and the `cost` commands do.
 That needs AWS credentials allowed `pricing:GetProducts`, and network access.
 A price it can't read live comes from CargoShip's built-in table, and stderr says
-so, once per run for each storage class, with the reason and the table's age:
+so, once per run for each storage class and component (storage, requests,
+egress, ...), with the reason and the table's age:
 
 ```
 ⚠️  pricing: STANDARD storage priced from CargoShip's built-in table (verified 2026-12-03, 4 days old): the AWS Price List API couldn't be reached (…)

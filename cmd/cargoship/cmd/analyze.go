@@ -48,8 +48,8 @@ Supports AWS S3 and S3-compatible providers (Wasabi, Backblaze B2, MinIO).
 
 AWS costs are priced as estimate prices them: live from the AWS Price List API
 (pricing:GetProducts, with --profile's credentials), else from the built-in
-price table, named on stderr once per storage class with the reason and the
-table's date. They are net of the config file's contract pricing
+price table, named on stderr once per storage class and component with the
+reason and the table's date. They are net of the config file's contract pricing
 (cost_control.pricing: discounts, price_overrides), with the list price and the
 savings beside when it is set; --format json gives each figure's list_cost,
 net_cost and savings in its _list_net object, and each price's source in
@@ -200,8 +200,8 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 
 // analyzeCalculator is the calculator analyze prices with (#1397). For AWS it
 // is estimate's: live from the AWS Price List API, as --profile's credentials
-// allow, else from the built-in table, saying so on stderr once per class and
-// reason; and net of the config file's contract pricing. Another provider is
+// allow, else from the built-in table, saying so on stderr once per class,
+// component and reason; and net of the config file's contract pricing. Another provider is
 // priced from its own flat rates, so it reads no AWS price at all.
 func analyzeCalculator(ctx context.Context, cmd *cobra.Command, provider costs.StorageProvider, region string) *costs.Calculator {
 	if provider != costs.ProviderAWS {
