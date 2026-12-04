@@ -70,9 +70,10 @@ runs in its own process and reads files without the flag.
 A resumed `tier-aware` upload groups each file the interrupted run stored in the
 class S3 lists it in, so it finds the stored chunks again and skips them. A file
 the interrupted run read but didn't store is tiered from its access time now.
-Before v0.51.0 the shard estimate's samples went to STANDARD whatever their age
-on Linux and macOS ([#1539](https://github.com/scttfrdmn/cargoship/issues/1539)),
-and a resume could upload stored cold chunks again in STANDARD
+Before v0.51.0 the shard estimate's read could send its samples to STANDARD
+whatever their age, wherever that read updated the access time
+([#1539](https://github.com/scttfrdmn/cargoship/issues/1539)), and a resume
+could upload stored cold chunks again in STANDARD
 ([#1516](https://github.com/scttfrdmn/cargoship/issues/1516)).
 
 Use `--tier-max` to cap how cold anything can go regardless of age: `STANDARD`,
