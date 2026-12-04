@@ -12,6 +12,10 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
+
+	"github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricing"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
 // S3Client defines the interface for S3 lifecycle operations
@@ -25,6 +29,30 @@ type S3Client interface {
 type Manager struct {
 	s3Client S3Client
 	bucket   string
+	// pricer prices EstimateSavings; nil is the fallback table at list.
+	pricer StoragePricer
+}
+
+// StoragePricer prices a storage class in USD per GB-month, at list and net
+// of the user's contract pricing. costs.Calculator is one: live from the
+// Price List where it can be, else the canonical table, saying so (#1443).
+type StoragePricer interface {
+	StorageRate(ctx context.Context, class config.StorageClass) pricing.Rate
+}
+
+// WithPricer makes m's EstimateSavings price storage with p, and returns m.
+func (m *Manager) WithPricer(p StoragePricer) *Manager {
+	m.pricer = p
+	return m
+}
+
+// storagePrice is class's storage price per GB-month, net: p's, else the
+// canonical table's (#237).
+func (m *Manager) storagePrice(ctx context.Context, class config.StorageClass) float64 {
+	if m.pricer != nil {
+		return m.pricer.StorageRate(ctx, class).Net
+	}
+	return pricingfallback.StoragePrice(class)
 }
 
 // NewManager creates a new lifecycle policy manager
@@ -559,7 +587,6 @@ func (m *Manager) EstimateSavings(ctx context.Context, template PolicyTemplate, 
 	// - Current storage class distribution
 	// - Access patterns
 	// - Retrieval costs
-	// - Regional pricing differences
 
 	estimate := &SavingsEstimate{
 		PolicyID:      template.ID,
@@ -567,9 +594,12 @@ func (m *Manager) EstimateSavings(ctx context.Context, template PolicyTemplate, 
 		CurrentSizeGB: currentSizeGB,
 	}
 
+	// #1443: each price is m's pricer's (live where it can be, else the one
+	// table, net of the contract pricing), not a table of this function's own:
+	// it had GLACIER at $0.004, INTELLIGENT_TIERING at $0.0225 and GLACIER_IR
+	// at STANDARD's price.
 	// Calculate current monthly cost (assuming Standard storage)
-	standardCostPerGB := 0.023 // $0.023/GB/month for us-east-1
-	estimate.CurrentMonthlyCost = currentSizeGB * standardCostPerGB
+	estimate.CurrentMonthlyCost = currentSizeGB * m.storagePrice(ctx, config.StorageClassStandard)
 
 	// Calculate optimized cost based on lifecycle rules
 	optimizedCost := estimate.CurrentMonthlyCost
@@ -578,33 +608,17 @@ func (m *Manager) EstimateSavings(ctx context.Context, template PolicyTemplate, 
 		// Apply transition savings based on timeline
 		if len(rule.Transitions) > 0 {
 			// Simplified: assume data follows the lifecycle transitions
-			finalStorageClass := rule.Transitions[len(rule.Transitions)-1].StorageClass
-
-			var finalCostPerGB float64
-			switch finalStorageClass {
-			case "STANDARD_IA":
-				finalCostPerGB = 0.0125
-			case "ONEZONE_IA":
-				finalCostPerGB = 0.01
-			case "INTELLIGENT_TIERING":
-				finalCostPerGB = 0.0225
-			case "GLACIER":
-				finalCostPerGB = 0.004
-			case "DEEP_ARCHIVE":
-				finalCostPerGB = 0.00099
-			default:
-				finalCostPerGB = standardCostPerGB
-			}
-
-			// Calculate weighted cost reduction
-			optimizedCost = currentSizeGB * finalCostPerGB
+			finalStorageClass := config.StorageClass(rule.Transitions[len(rule.Transitions)-1].StorageClass)
+			optimizedCost = currentSizeGB * m.storagePrice(ctx, finalStorageClass)
 		}
 	}
 
 	estimate.OptimizedMonthlyCost = optimizedCost
 	estimate.MonthlySavings = estimate.CurrentMonthlyCost - estimate.OptimizedMonthlyCost
 	estimate.AnnualSavings = estimate.MonthlySavings * 12
-	estimate.SavingsPercent = (estimate.MonthlySavings / estimate.CurrentMonthlyCost) * 100
+	if estimate.CurrentMonthlyCost > 0 { // a $0 price override, or no size
+		estimate.SavingsPercent = (estimate.MonthlySavings / estimate.CurrentMonthlyCost) * 100
+	}
 
 	return estimate, nil
 }

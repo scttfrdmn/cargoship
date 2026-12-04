@@ -144,17 +144,22 @@ func TestStateProgress(t *testing.T) {
 	}
 }
 
+// TestStateIsComplete pins #1438: an upload is complete once its final
+// manifest is written (Completed), not when every file is stored, since an
+// upload interrupted before its manifest is still to be resumed.
 func TestStateIsComplete(t *testing.T) {
 	tests := []struct {
 		name           string
 		totalFiles     int64
 		completedFiles int64
-		want           bool
+		completed      bool
+		want, allFiles bool
 	}{
-		{"Complete", 100, 100, true},
-		{"Incomplete", 100, 50, false},
-		{"Zero files", 0, 0, false},
-		{"Exceeded (edge case)", 100, 101, true},
+		{"completed", 100, 100, true, true, true},
+		{"every file stored, no final manifest", 100, 100, false, false, true},
+		{"incomplete", 100, 50, false, false, false},
+		{"zero files", 0, 0, false, false, false},
+		{"more stored than scanned (edge case)", 100, 101, false, false, true},
 	}
 
 	for _, tt := range tests {
@@ -162,12 +167,46 @@ func TestStateIsComplete(t *testing.T) {
 			state := &UploadState{
 				TotalFiles:     tt.totalFiles,
 				CompletedFiles: tt.completedFiles,
+				Completed:      tt.completed,
 			}
-			got := state.IsComplete()
-			if got != tt.want {
+			if got := state.IsComplete(); got != tt.want {
 				t.Errorf("IsComplete() = %v, want %v", got, tt.want)
 			}
+			if got := state.AllFilesStored(); got != tt.allFiles {
+				t.Errorf("AllFilesStored() = %v, want %v", got, tt.allFiles)
+			}
 		})
+	}
+}
+
+// TestMarkCompleted: a state marked completed loads as complete and is the one
+// CleanupOldStates removes, however recent (#1438).
+func TestMarkCompleted(t *testing.T) {
+	now := time.Now()
+	for _, id := range []string{"mark-done", "mark-open"} {
+		if err := SaveState(&UploadState{UploadID: id, StartTime: now, TotalFiles: 2, CompletedFiles: 2}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = DeleteState(id) })
+	}
+	if err := MarkCompleted("mark-done"); err != nil {
+		t.Fatalf("MarkCompleted: %v", err)
+	}
+	if st, err := LoadState("mark-done"); err != nil || !st.IsComplete() {
+		t.Fatalf("LoadState after MarkCompleted = %+v, %v; want a complete state", st, err)
+	}
+	if err := MarkCompleted("no-such-state"); err == nil {
+		t.Error("MarkCompleted of a missing state must fail")
+	}
+
+	if _, err := CleanupOldStates(24 * time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if StateExists("mark-done") {
+		t.Error("CleanupOldStates must remove a completed state")
+	}
+	if !StateExists("mark-open") {
+		t.Error("CleanupOldStates must keep a recent state whose upload has every file stored but no final manifest")
 	}
 }
 

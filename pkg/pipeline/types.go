@@ -293,6 +293,7 @@ type Pipeline struct {
 
 	// Cleanup tracking (Issue #158)
 	resumeIdx      *resumeIndex // #904: stored state of a resumed upload (nil unless ResumeMode)
+	resumeSource   string       // #1435: the source_path the resumed upload's partial manifest records
 	uploadedKeys   []string     // All uploaded S3 keys for cleanup on failure
 	uploadedKeysMu sync.Mutex   // Protects uploadedKeys list
 	uploadIDTaken  bool         // #1436: the final manifest's key was taken by another upload; set and read on Run's goroutine
@@ -511,15 +512,24 @@ func DefaultUploadConfig() *PipelineConfig {
 
 // Progress represents current pipeline progress
 type Progress struct {
-	// Totals
+	// Totals. TotalFiles and TotalBytes are what the scan found: the workload
+	// estimate until the walk ends, then its exact count (#1438).
 	TotalFiles  int64
 	TotalBytes  int64
 	TotalChunks int
 
-	// Completed
+	// Completed. FilesProcessed and BytesProcessed count every chunk the
+	// uploaders finished with, failed ones included, and BytesProcessed is in
+	// archive bytes.
 	FilesProcessed  int64
 	BytesProcessed  int64
 	ChunksCompleted int
+
+	// StoredFiles and StoredBytes are the files, and their source bytes, of
+	// the chunks stored without error, a chunk a resume skipped as already
+	// stored included. The local resume state records them (#1438).
+	StoredFiles int64
+	StoredBytes int64
 
 	// In progress
 	ChunksInProgress int

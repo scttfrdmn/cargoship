@@ -501,11 +501,24 @@ func (pm *PricingManager) getCachedPrice(key string) (CachedPrice, bool) {
 	}
 
 	// Check if cache entry is still valid
-	if time.Since(price.Timestamp) > pm.cache.duration {
+	if time.Since(price.Timestamp) > pm.cacheTTL(price) {
 		return CachedPrice{}, false
 	}
 
 	return price, true
+}
+
+// cacheTTL is how long price stays cached: the cache duration (24 hours by
+// default), but a table price taken after a live lookup failed only until the
+// lookup is worth trying again (#1443). Cached for the whole duration, one
+// network blip priced a long-lived agent from the table for a day, and with
+// require_live_pricing refused every cycle for that day. The short TTL still
+// spares a failing Price List a call per lookup (#657).
+func (pm *PricingManager) cacheTTL(price CachedPrice) time.Duration {
+	if price.fallback != nil && price.fallback.Err != nil {
+		return min(pm.cache.duration, pricelist.FailureRetryAfter)
+	}
+	return pm.cache.duration
 }
 
 func (pm *PricingManager) setCachedPrice(key string, price float64, source string) {

@@ -138,7 +138,11 @@ func (f *fakeReadAPI) GetObject(_ context.Context, in *s3.GetObjectInput, _ ...f
 	if !ok {
 		return nil, &s3types.NoSuchKey{}
 	}
-	return &s3.GetObjectOutput{Body: io.NopCloser(bytes.NewReader(body))}, nil
+	mod, ok := f.modTimes[aws.ToString(in.Key)]
+	if !ok {
+		mod = fakeModTime
+	}
+	return &s3.GetObjectOutput{Body: io.NopCloser(bytes.NewReader(body)), LastModified: aws.Time(mod)}, nil
 }
 
 func mustJSON(t *testing.T, st WriterStatus) []byte {
@@ -330,6 +334,60 @@ func TestSilentWriter_InFirstBackup(t *testing.T) {
 func TestStatusKey(t *testing.T) {
 	if got := StatusKey("archives/writers/x"); got != "archives/writers/x/status.json" {
 		t.Errorf("StatusKey = %q", got)
+	}
+}
+
+// TestListWriterStatuses_StoredAtBoundsAge pins #1418: a heartbeat's age and
+// clock skew come from when S3 stored it as well as its updated_at, so a
+// writer whose clock runs ahead can't look fresher than S3 saw it.
+func TestListWriterStatuses_StoredAtBoundsAge(t *testing.T) {
+	stored := fakeModTime
+	ok := []SourceStatus{{OK: true}}
+	api := &fakeReadAPI{
+		commonPrefixes: []string{"nas/writers/fast/", "nas/writers/slow/", "nas/writers/near/"},
+		objects: map[string][]byte{
+			"nas/writers/fast/status.json": mustJSON(t, WriterStatus{WriterID: "fast", UpdatedAt: stored.Add(30 * 24 * time.Hour), Sources: ok}),
+			"nas/writers/slow/status.json": mustJSON(t, WriterStatus{WriterID: "slow", UpdatedAt: stored.Add(-time.Hour), Sources: ok}),
+			"nas/writers/near/status.json": mustJSON(t, WriterStatus{WriterID: "near", UpdatedAt: stored.Add(MaxClockSkew), Sources: ok}),
+		},
+	}
+	got, _, err := ListWriterStatuses(context.Background(), api, "bucket", "nas")
+	if err != nil || len(got) != 3 {
+		t.Fatalf("ListWriterStatuses = %+v, %v", got, err)
+	}
+	byID := map[string]WriterStatus{}
+	for _, s := range got {
+		byID[s.WriterID] = s
+	}
+	now := stored.Add(3 * time.Hour)
+	tests := []struct {
+		id      string
+		age     time.Duration
+		skew    time.Duration
+		healthy bool
+	}{
+		{"fast", 3 * time.Hour, 30 * 24 * time.Hour, false},
+		{"slow", 4 * time.Hour, -time.Hour, true},
+		{"near", 3 * time.Hour, MaxClockSkew, true},
+	}
+	for _, tt := range tests {
+		st := byID[tt.id]
+		if !st.StoredAt.Equal(stored) {
+			t.Errorf("%s: StoredAt = %v, want the object's LastModified %v", tt.id, st.StoredAt, stored)
+		}
+		if got := st.Age(now); got != tt.age {
+			t.Errorf("%s: Age = %v, want %v", tt.id, got, tt.age)
+		}
+		if got := st.ClockSkew(); got != tt.skew {
+			t.Errorf("%s: ClockSkew = %v, want %v", tt.id, got, tt.skew)
+		}
+		if got := st.Healthy(); got != tt.healthy {
+			t.Errorf("%s: Healthy = %v, want %v", tt.id, got, tt.healthy)
+		}
+	}
+	// Without StoredAt (a heartbeat not read from S3) age is from updated_at.
+	if st := (WriterStatus{UpdatedAt: stored}); st.Age(now) != 3*time.Hour || st.ClockSkew() != 0 {
+		t.Errorf("no StoredAt: Age = %v, ClockSkew = %v", st.Age(now), st.ClockSkew())
 	}
 }
 

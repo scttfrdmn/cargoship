@@ -465,12 +465,13 @@ func findLatestManifestForSource(ctx context.Context, s3Client *s3.Client, bucke
 
 // RootVersions is what is stored for a sync's SourceRoot (#1359).
 type RootVersions struct {
-	// Latest is the newest manifest of the root's resolved directory: the
-	// version a sync of the root extends. nil when there is none.
+	// Latest is the head of the root's resolved directory's newest dataset
+	// (pickLatest, #1453): the version a sync of the root extends. nil when
+	// there is none.
 	Latest *Manifest
-	// ViaGiven is the newest manifest recorded under the root's given path:
-	// as the link (source_link), or as the directory itself (source_path, with
-	// no source_link). nil when there is none.
+	// ViaGiven is the same pick among the manifests recorded under the root's
+	// given path: as the link (source_link), or as the directory itself
+	// (source_path, with no source_link). nil when there is none.
 	ViaGiven *Manifest
 }
 
@@ -498,8 +499,8 @@ func findRootVersions(ctx context.Context, s3Client *s3.Client, bucket, prefix s
 	return LatestForRoot(manifests, root), nil
 }
 
-// LatestForRoot picks root's RootVersions from manifests, newest by
-// CreatedAt (#1359).
+// LatestForRoot picks root's RootVersions from manifests (#1359), each the
+// version pickLatest picks among the manifests that match (#1453).
 //
 // A version belongs to root when its source_path is root's resolved
 // directory. That is the match sync has always made: a manifest records the
@@ -509,25 +510,98 @@ func findRootVersions(ctx context.Context, s3Client *s3.Client, bucket, prefix s
 // continues that directory's dataset, or starts one, never the dataset of the
 // directory it pointed at before; ViaGiven is how the caller tells the user.
 func LatestForRoot(manifests []*Manifest, root SourceRoot) RootVersions {
-	var v RootVersions
+	var resolved, viaGiven []*Manifest
 	for _, m := range manifests {
-		if samePath(m.SourcePath, root.Resolved) && newer(m, v.Latest) {
-			v.Latest = m
+		if samePath(m.SourcePath, root.Resolved) {
+			resolved = append(resolved, m)
 		}
 		given := m.SourceLink
 		if given == "" {
 			given = m.SourcePath
 		}
-		if samePath(given, root.Given) && newer(m, v.ViaGiven) {
-			v.ViaGiven = m
+		if samePath(given, root.Given) {
+			viaGiven = append(viaGiven, m)
 		}
 	}
-	return v
+	return RootVersions{Latest: pickLatest(resolved), ViaGiven: pickLatest(viaGiven)}
 }
 
-// newer reports whether m is newer than cur, or cur is nil. A tie keeps cur.
-func newer(m, cur *Manifest) bool {
-	return cur == nil || m.CreatedAt.After(cur.CreatedAt)
+// pickLatest returns the version of ms a sync builds on: the head of the
+// dataset written last (#1453). It returns nil when ms is empty.
+//
+// The dataset written last is the one with the newest CreatedAt among its
+// versions. Its head is a version no other of ms names as its previous one;
+// when the dataset forked, the highest-numbered head (the HEAD restore picks),
+// then the newest. CreatedAt comes from the writer's clock, so it orders
+// datasets but not the versions of one: taking the newest version outright
+// built on the parent whenever the clock had stepped back since (an NTP
+// correction, a Pi or NAS booting with a stale clock), which forked the
+// dataset, repeated its version number and uploaded every change since the
+// parent again.
+func pickLatest(ms []*Manifest) *Manifest {
+	if len(ms) == 0 {
+		return nil
+	}
+	byID := make(map[string]*Manifest, len(ms))
+	named := make(map[string]bool, len(ms))
+	newest := ms[0]
+	for _, m := range ms {
+		byID[m.UploadID] = m
+		if m.PreviousManifestID != "" {
+			named[m.PreviousManifestID] = true
+		}
+		if m.CreatedAt.After(newest.CreatedAt) {
+			newest = m
+		}
+	}
+	dataset := datasetKeys(byID)
+	want := dataset(newest)
+	var best *Manifest
+	for _, m := range ms {
+		if named[m.UploadID] || dataset(m) != want {
+			continue
+		}
+		if best == nil || m.VersionOrdinal > best.VersionOrdinal ||
+			(m.VersionOrdinal == best.VersionOrdinal && m.CreatedAt.After(best.CreatedAt)) {
+			best = m
+		}
+	}
+	if best == nil {
+		return newest // every version is named by another: a cycle, which sync never writes
+	}
+	return best
+}
+
+// datasetKeys returns a function naming the dataset of a version in byID as
+// DatasetIDOf does, following previous-version links through byID only: the
+// first recorded DatasetID, else the UploadID of the chain's first version. A
+// chain that leaves byID ends at the last version it reaches.
+func datasetKeys(byID map[string]*Manifest) func(*Manifest) string {
+	memo := make(map[string]string, len(byID))
+	return func(m *Manifest) string {
+		var walked []string
+		key := ""
+		for cur := m; key == ""; {
+			if k, ok := memo[cur.UploadID]; ok {
+				key = k
+				break
+			}
+			walked = append(walked, cur.UploadID)
+			next := byID[cur.PreviousManifestID]
+			switch {
+			case cur.DatasetID != "":
+				key = cur.DatasetID
+			case cur.PreviousManifestID == "" || next == nil || len(walked) > len(byID):
+				key = cur.UploadID
+			default:
+				cur = next
+			}
+		}
+		for _, id := range walked {
+			memo[id] = key
+		}
+		return key
+	}
 }
 
 // samePath reports whether a and b are the same path once made absolute, the
@@ -703,6 +777,135 @@ func (d *DeltaResult) TotalChanges() int {
 // nothing and restoring the latest version brought the file back (#1018).
 func (d *DeltaResult) HasChanges() bool {
 	return d.TotalChanges() > 0 || len(d.Deleted) > 0
+}
+
+// DefaultMaxDeletePercent is the share of the previous version's files a sync
+// may record deleted before it is refused (#1450), as rsync's --max-delete
+// refuses. A source that is partly missing, such as a share with one of its
+// sub-mounts gone or a tree that is still being restored, loses many files at
+// once and looks like a deletion. Half the files in one version is rare for a
+// backup source and almost never deliberate without the operator knowing, so a
+// sync that records more than that stops and asks.
+const DefaultMaxDeletePercent = 50
+
+// DeletionGuard is what a sync checks before it records a version (#1450). An
+// empty source and a mass deletion look the same to delta detection as a real
+// deletion, and with --track-deletes they record every file deleted, which a
+// later dataset prune turns into deleted data.
+type DeletionGuard struct {
+	// AllowEmptySource lets a scan that finds no files go ahead: a first sync
+	// of an empty directory stores nothing, and a later one records every file
+	// of the previous version deleted (under --track-deletes). Without it both
+	// are refused, since an unmounted share's mount point and the directory
+	// Docker creates for a missing bind-mount source are empty.
+	AllowEmptySource bool
+	// MaxDeletePercent is the largest share of the previous version's files,
+	// 1 to 100, that one version may record deleted. 0 means
+	// DefaultMaxDeletePercent, and 100 turns the cap off.
+	MaxDeletePercent int
+	// EmptySourceOptIn and MaxDeleteOptIn name the opt-ins, for the error:
+	// a flag for sync, a config key for ghostship. Empty names the flags.
+	EmptySourceOptIn, MaxDeleteOptIn string
+}
+
+// Check returns an *EmptySourceError or a *DeletionCapError when a sync of
+// root must not go ahead, and nil otherwise. scanned is how many files the
+// scan found, previous the dataset the delta was computed against (nil for a
+// first or forced sync), and delta the delta.
+func (g DeletionGuard) Check(root string, scanned int, previous *Manifest, delta *DeltaResult) error {
+	prevFiles := 0
+	prevID := ""
+	if previous != nil {
+		prevFiles = distinctPaths(previous.Files)
+		prevID = previous.UploadID
+	}
+	if scanned == 0 {
+		if g.AllowEmptySource {
+			return nil
+		}
+		return &EmptySourceError{Root: root, PreviousFiles: prevFiles, PreviousUploadID: prevID, OptIn: g.emptyOptIn()}
+	}
+	pct := g.MaxDeletePercent
+	if pct <= 0 {
+		pct = DefaultMaxDeletePercent
+	}
+	if delta == nil || prevFiles == 0 || pct >= 100 {
+		return nil
+	}
+	if n := len(delta.Deleted); n*100 > pct*prevFiles {
+		return &DeletionCapError{Root: root, Deleted: n, PreviousFiles: prevFiles, MaxPercent: pct, OptIn: g.maxDeleteOptIn()}
+	}
+	return nil
+}
+
+func (g DeletionGuard) emptyOptIn() string {
+	if g.EmptySourceOptIn != "" {
+		return g.EmptySourceOptIn
+	}
+	return "--allow-empty-source"
+}
+
+func (g DeletionGuard) maxDeleteOptIn() string {
+	if g.MaxDeleteOptIn != "" {
+		return g.MaxDeleteOptIn
+	}
+	return "--max-delete-percent"
+}
+
+// distinctPaths counts the files in entries, a split file's parts once.
+func distinctPaths(entries []FileEntry) int {
+	seen := make(map[string]bool, len(entries))
+	for i := range entries {
+		seen[filepath.ToSlash(entries[i].Path)] = true
+	}
+	return len(seen)
+}
+
+// EmptySourceError is a sync refused because its source holds no files
+// (#1450). When the previous version holds files, the sync would have
+// recorded every one of them deleted under --track-deletes, and reported no
+// changes without it. A first sync of an empty directory reported everything
+// up to date and stored nothing.
+type EmptySourceError struct {
+	Root string
+	// PreviousFiles is how many files the previous version holds; 0 for a
+	// first sync.
+	PreviousFiles    int
+	PreviousUploadID string
+	// OptIn names the option that lets the sync go ahead.
+	OptIn string
+}
+
+func (e *EmptySourceError) Error() string {
+	if e.PreviousFiles == 0 {
+		return fmt.Sprintf("source directory %s holds no files, so there is nothing to back up. If it is a mount point, "+
+			"check that the share is mounted (in a container, that the bind mount's source exists). If an empty "+
+			"directory is expected here, pass %s", e.Root, e.OptIn)
+	}
+	return fmt.Sprintf("source directory %s holds no files, but the previous version of its dataset (upload %s) holds %d; "+
+		"refusing to sync. An unmounted share, or a container bind mount whose source is missing, looks exactly like this, "+
+		"and with delete tracking this sync would record every file deleted, which a later dataset prune turns into "+
+		"deleted data. Mount the source; if the directory really is empty now, pass %s",
+		e.Root, e.PreviousUploadID, e.PreviousFiles, e.OptIn)
+}
+
+// DeletionCapError is a sync refused because it would record more than
+// MaxPercent of the previous version's files deleted (#1450).
+type DeletionCapError struct {
+	Root          string
+	Deleted       int
+	PreviousFiles int
+	MaxPercent    int
+	// OptIn names the option that raises the cap.
+	OptIn string
+}
+
+func (e *DeletionCapError) Error() string {
+	return fmt.Sprintf("refusing to record %d of the %d files in the previous version of %s deleted (%d%%, over the %d%% cap). "+
+		"A source that is partly missing, such as a share with a sub-mount gone, looks like a mass deletion, and a later "+
+		"dataset prune turns recorded deletions into deleted data. Check the source; if the deletions are real, raise "+
+		"the cap with %s (100 turns it off)",
+		e.Deleted, e.PreviousFiles, e.Root, e.Deleted*100/e.PreviousFiles, e.MaxPercent, e.OptIn)
 }
 
 // GetChangedFiles returns all files that need to be uploaded (new + modified)

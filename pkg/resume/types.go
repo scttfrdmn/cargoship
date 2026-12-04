@@ -28,11 +28,18 @@ type UploadState struct {
 	// resume then uses the upload command's defaults.
 	Settings *UploadSettings `json:"settings,omitempty"`
 
-	// Progress tracking
+	// Progress tracking. TotalFiles and TotalBytes are what the scan found;
+	// CompletedFiles and CompletedBytes are the files, and their bytes, in
+	// chunks stored so far (#1438). A state saved before #1438 has zero totals.
 	TotalFiles     int64 `json:"total_files"`
 	TotalBytes     int64 `json:"total_bytes"`
 	CompletedFiles int64 `json:"completed_files"`
 	CompletedBytes int64 `json:"completed_bytes"`
+
+	// Completed is set once the upload's final manifest is written (#1438).
+	// Every file stored is not enough: until the manifest is written, the
+	// upload is one `cargoship resume` must finish.
+	Completed bool `json:"completed,omitempty"`
 
 	// Shard-level state
 	Shards []ShardState `json:"shards,omitempty"`
@@ -137,8 +144,17 @@ func (s *UploadState) Progress() float64 {
 	return (float64(s.CompletedBytes) / float64(s.TotalBytes)) * 100
 }
 
-// IsComplete returns true if the upload is 100% complete
+// IsComplete reports whether the upload completed: its final manifest is
+// written (Completed). It used to compare the file counts, which were never
+// set (#1438). Counting is the wrong test anyway: an upload that stored every
+// file but was interrupted before its final manifest is still to be resumed.
 func (s *UploadState) IsComplete() bool {
+	return s.Completed
+}
+
+// AllFilesStored reports whether every file the scan found is in a stored
+// chunk. The upload may still lack its final manifest; see IsComplete.
+func (s *UploadState) AllFilesStored() bool {
 	return s.TotalFiles > 0 && s.CompletedFiles >= s.TotalFiles
 }
 

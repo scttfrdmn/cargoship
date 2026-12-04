@@ -1,6 +1,6 @@
 ## cargoship fleet monitor
 
-Watch a fleet and alert when a writer goes stale (#630)
+Watch a fleet and alert when a writer goes stale or unhealthy (#630)
 
 ### Synopsis
 
@@ -19,10 +19,31 @@ new writer is in its first backup, not stale, while it has no heartbeat, no
 completed backup, and has written an object within the threshold. Once its
 uploads stop for longer than the threshold, it is stale.
 
+A writer's age is taken from the earlier of the heartbeat's updated_at, on the
+writer's clock, and when S3 stored it, on S3's, so a writer whose clock runs
+ahead can't look fresh (#1418).
+
+A writer that checks in on time can still be failing, so a fresh heartbeat is
+checked too, and alerted on as unhealthy (#1420), when:
+  - it reports a config_error: its last config pull was refused, and it runs
+    the last config it adopted;
+  - a source has had no successful backup for longer than the threshold, or
+    has none recorded (an agent records successes only since it started);
+  - it lists no sources;
+  - its clock ran more than 5m ahead of S3's when it wrote the heartbeat.
+A source that failed its last cycle but succeeded within the threshold is
+logged as degraded, not alerted on.
+
+A pass that finds no writer at all fails and alerts too (#1421): the URL is
+usually wrong. For a prefix below the bucket root it prints the bucket-root
+URL that --config-url agents report under. --allow-empty accepts an empty
+fleet, for one whose agents haven't reported yet.
+
 Alerts are de-duplicated per writer by the alert cooldown; a writer alerts at most
 once per cooldown window. With no alert channel configured, this still logs the fleet
 state on every pass. Runs on an interval; --once does a single pass (for cron), and
-exits 1 when a writer is stale or an alert or budget check fails.
+exits 1 when a writer is stale or unhealthy, no writer is found, or an alert or
+budget check fails.
 
 Examples:
   cargoship fleet monitor s3://backups/nas --threshold 2h --interval 15m
@@ -35,6 +56,7 @@ cargoship fleet monitor S3_URL [flags]
 ### Options
 
 ```
+      --allow-empty          Accept a fleet with no writers yet, instead of failing the check and alerting
   -h, --help                 help for monitor
       --interval duration    How often to check the fleet (default 15m0s)
       --once                 Run a single check and exit (for cron / testing)
