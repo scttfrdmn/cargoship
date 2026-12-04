@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/dustin/go-humanize"
@@ -22,6 +23,7 @@ func NewVerifyCmd() *cobra.Command {
 		deep     bool
 
 		allowRelocated bool // #1426
+		trustPlaintext bool // #1560
 	)
 
 	cmd := &cobra.Command{
@@ -55,6 +57,14 @@ against it.
 
 For a version written by sync, verify validates each version of the chain, and
 --deep verifies the merged dataset that version restores.
+
+An encrypted manifest (--encrypt-manifest) is authenticated; nothing
+authenticates a plaintext one. When an upload's data is stored under a KMS key
+and its manifest is plaintext, --deep also checks that the manifest object is
+stored under the same key, as CargoShip has stored it since v0.44.0. One stored
+without the key may have replaced an encrypted manifest, so --deep fails. A
+manifest written before v0.44.0 can't be checked this way and gets a warning.
+--trust-plaintext-manifest accepts one you know is genuine.
 
 Examples:
   # Check the manifest (fast: reads no stored data)
@@ -216,7 +226,13 @@ Exit Codes:
 				// recompute checksums to confirm the DATA matches the manifest,
 				// not just that the manifest is internally consistent.
 				if deep {
-					if err := runDeepVerify(ctx, s3Client, m, bucket, prefix, verbose); err != nil {
+					// #1560: check each plaintext manifest against how its
+					// version's data is stored, as the data is read.
+					storage := manifest.NewManifestStorageGuard(s3Client, bucket, prefix, uploadID).Trust(trustPlaintext)
+					if err := runDeepVerify(ctx, storage, storage, m, bucket, prefix, verbose); err != nil {
+						if errors.Is(err, manifest.ErrManifestDowngrade) {
+							return errors.Join(ErrSilent, err)
+						}
 
 						// runDeepVerify prints its own per-file diagnostics, so
 						// report failure by exit code alone. Returning instead of
@@ -263,6 +279,7 @@ Exit Codes:
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Show detailed error and warning information")
 	cmd.Flags().BoolVar(&deep, "deep", false, "Deep verification: re-download stored objects and recompute checksums against the manifest (data-level integrity)")
 	addAllowRelocatedFlag(cmd, &allowRelocated)
+	addTrustPlaintextManifestFlag(cmd, &trustPlaintext)
 
 	return cmd
 }
@@ -329,7 +346,12 @@ func deepVerifyPassed(chunks *manifest.DeepVerifyResult, files *manifest.FilesVe
 // A deep verify that silently read the ORIGINAL would report a copied archive as
 // intact without touching a byte of it (#335 for the bucket, #1032 for the
 // prefix).
-func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, m *manifest.Manifest, bucket, prefix string, verbose bool) error {
+//
+// storage, when not nil, is what s3Client found about the manifests of the
+// data it read (#1560): a refusal fails the check, with an error that is
+// manifest.ErrManifestDowngrade, after the data has been checked.
+func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, storage manifestStorageVerdict, m *manifest.Manifest,
+	bucket, prefix string, verbose bool) error {
 	fmt.Printf("🔬 Deep verification: re-downloading and checksumming stored data...\n")
 	// #1046: an empty upload failed here with no reason given. It still fails:
 	// a data check that read nothing can't pass, or a manifest stripped of its
@@ -448,6 +470,10 @@ func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, m *manif
 		fileRes.OK, fileRes.CoveredByChunk, fileRes.Mismatched, fileRes.Missing,
 		fileRes.Unverifiable, archivedCount(fileRes.Archived), fileRes.TotalFiles)
 
+	if err := reportManifestStorage(storage); err != nil {
+		return err
+	}
+
 	if deepVerifyPassed(result, fileRes) {
 		// Be explicit about the granularity actually proven. Uploads since #548
 		// record no per-file checksum on framed chunks, so most datasets are proven
@@ -480,6 +506,43 @@ func runDeepVerify(ctx context.Context, s3Client manifest.S3Downloader, m *manif
 	return fmt.Errorf("deep verification failed: chunks(%d corrupted, %d missing, %d unverifiable, %d archived) files(%d corrupted, %d missing, %d unverifiable, %d archived)",
 		result.Mismatched, result.Missing, result.Unverifiable, result.Archived,
 		fileRes.Mismatched, fileRes.Missing, fileRes.Unverifiable, fileRes.Archived)
+}
+
+// addTrustPlaintextManifestFlag adds --trust-plaintext-manifest, for a command
+// that reads an upload's data (#1560).
+func addTrustPlaintextManifestFlag(cmd *cobra.Command, v *bool) {
+	cmd.Flags().BoolVar(v, "trust-plaintext-manifest", false,
+		"Accept a plaintext manifest that isn't stored under the KMS key of its upload's data "+
+			"(written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest")
+}
+
+// manifestStorageVerdict is what a manifest.ManifestStorageGuard found (#1560).
+type manifestStorageVerdict interface {
+	Err() error
+	Notes() []string
+}
+
+// trustPlaintextHint names the opt-out in a refusal of an unauthenticated
+// manifest (#1560).
+const trustPlaintextHint = "if you know the manifest is genuine (written by a CargoShip older than v0.44.0, or rewritten " +
+	"by hand), pass --trust-plaintext-manifest"
+
+// reportManifestStorage prints what storage found about the upload's
+// manifests and returns its refusal, wrapped with the opt-out (#1560). A nil
+// storage found nothing.
+func reportManifestStorage(storage manifestStorageVerdict) error {
+	if storage == nil {
+		return nil
+	}
+	for _, n := range storage.Notes() {
+		fmt.Printf("\n⚠️  %s\n", n)
+	}
+	err := storage.Err()
+	if err == nil {
+		return nil
+	}
+	fmt.Printf("\n❌ Deep verification FAIL — the manifest is not trusted:\n   %v\n   💡 %s\n", err, trustPlaintextHint)
+	return fmt.Errorf("deep verification failed: %w; %s", err, trustPlaintextHint)
 }
 
 // checksumName names m's checksum algorithm for output: "sha256", or

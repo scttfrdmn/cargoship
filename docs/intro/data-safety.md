@@ -103,8 +103,12 @@ object and the transfer of the whole upload.
 A pass proves the stored bytes match the **manifest**. A plaintext manifest isn't
 signed (`info` and `verify` say `plaintext (not authenticated)`), so someone who
 can write to the bucket could replace both data and manifest consistently. An
-envelope-encrypted manifest is authenticated by its KMS key. To protect history
-against tampering, use S3 Versioning and Object Lock.
+envelope-encrypted manifest is authenticated by its KMS key. When the data is
+stored under a KMS key, `verify --deep` and `restore` also refuse a plaintext
+manifest that isn't stored under that key, which is what replacing an encrypted
+manifest without the key leaves behind (see
+[Verifying](/guides/verifying#a-plaintext-manifest-beside-kms-encrypted-data)).
+To protect history against tampering, use S3 Versioning and Object Lock.
 
 ## What CargoShip guarantees
 

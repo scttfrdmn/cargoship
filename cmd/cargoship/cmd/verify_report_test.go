@@ -56,7 +56,7 @@ func TestRunDeepVerify_EmptyUploadSaysWhy(t *testing.T) {
 	m := &manifest.Manifest{UploadID: "empty", Bucket: "b", ChecksumAlgorithm: manifest.ChecksumAlgorithmSHA256}
 	var err error
 	out := captureStdout(t, func() {
-		err = runDeepVerify(context.Background(), glacierDownloader{}, m, "b", "", false)
+		err = runDeepVerify(context.Background(), glacierDownloader{}, nil, m, "b", "", false)
 	})
 	require.Error(t, err)
 	assert.Contains(t, out, "records no files")
@@ -81,7 +81,7 @@ func TestRunDeepVerify_ArchivedIsNotMissing(t *testing.T) {
 	}
 	var err error
 	out := captureStdout(t, func() {
-		err = runDeepVerify(context.Background(), glacierDownloader{}, m, "b", "", false)
+		err = runDeepVerify(context.Background(), glacierDownloader{}, nil, m, "b", "", false)
 	})
 	require.Error(t, err)
 	assert.NotContains(t, out, "MISSING")
