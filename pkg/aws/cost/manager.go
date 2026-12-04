@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"math"
+	"os"
 	"strings"
 	"time"
 
@@ -98,8 +99,13 @@ func NewManagerWithStoreSpec(ctx context.Context, cfg *config.CostControlConfig,
 
 // newStoreForSpec resolves a store spec to a BudgetStore. An empty spec returns
 // the default localStore, a local path the localStore at that file (#1317: it
-// was ignored); an s3:// spec returns an s3Store wired to a cached S3 client
-// with a local write-through mirror.
+// was ignored); an s3:// spec returns an s3Store with a local write-through
+// mirror. Its S3 client is built from awsCfg, the command's AWS config, so the
+// store is read and written with the credentials, region and endpoint the
+// command's other clients use: the config file's aws.profile, or AWS_PROFILE
+// (#1564). It was loaded afresh with profile "", the default chain, which can
+// be another account or role. Like them, it follows S3's wrong-region answers
+// to the bucket's region (#986).
 func newStoreForSpec(ctx context.Context, spec string, awsCfg aws.Config) (BudgetStore, error) {
 	isS3, bucket, prefix, err := parseStoreSpec(spec)
 	if err != nil {
@@ -108,10 +114,7 @@ func newStoreForSpec(ctx context.Context, spec string, awsCfg aws.Config) (Budge
 	if !isS3 {
 		return localStore{path: spec}, nil
 	}
-	client, err := config.GetOrCreateS3Client(ctx, bucket, awsCfg.Region, "", nil)
-	if err != nil {
-		return nil, fmt.Errorf("create s3 client for budget store: %w", err)
-	}
+	client := s3.NewFromConfig(awsCfg, config.WithBucketRegionRedirect(os.Stderr))
 	// Mirror to the local store so `budget status` still works offline.
 	mirror := localStore{}
 	return newS3Store(ctx, client, bucket, prefix, &mirror), nil
