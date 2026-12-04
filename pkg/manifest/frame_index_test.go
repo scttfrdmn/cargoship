@@ -179,7 +179,7 @@ func TestFrameIndexRandomAccess(t *testing.T) {
 	require.Less(t, int(fr.CompressedSize), len(chunkBytes), "one frame must be smaller than the whole chunk")
 
 	frameBytes := chunkBytes[fr.CompressedOffset : fr.CompressedOffset+fr.CompressedSize]
-	raw, err := decodeZstdFrame(frameBytes)
+	raw, err := decodeZstdFrame(frameBytes, fr.UncompressedSize)
 	require.NoError(t, err)
 	sliceStart := offsets[want.name] - fr.UncompressedOffset
 	got := raw[sliceStart : sliceStart+int64(len(want.content))]

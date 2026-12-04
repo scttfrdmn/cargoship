@@ -44,7 +44,7 @@ func TestFrameRestore_ManifestSizeLargerThanTarEntry(t *testing.T) {
 func TestTarHeaderSizeBefore(t *testing.T) {
 	files := []framedFile{{"x", bytes.Repeat([]byte("x"), 700)}}
 	chunk, frames, offsets := buildStdlibFramedChunk(t, files, 1<<20)
-	raw, err := decodeZstdFrame(chunk[frames[0].CompressedOffset : frames[0].CompressedOffset+frames[0].CompressedSize])
+	raw, err := decodeZstdFrame(chunk[frames[0].CompressedOffset:frames[0].CompressedOffset+frames[0].CompressedSize], frames[0].UncompressedSize)
 	require.NoError(t, err)
 
 	size, ok := tarHeaderSizeBefore(raw, offsets["x"])
