@@ -77,3 +77,25 @@ func TestGroupCommands_OnTheirOwnShowHelp(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, out, "Available Commands:")
 }
+
+// TestDownloadHelp_SelectorTable: download's help lists the three selectors in
+// one aligned table, and no longer says shard IDs run 0-7. An upload's shard
+// count varies (#1464).
+func TestDownloadHelp_SelectorTable(t *testing.T) {
+	long := NewDownloadCmd().Long
+	require.NotContains(t, long, "0-7")
+	col := -1
+	for _, line := range strings.Split(long, "\n") {
+		for _, sel := range []string{"--pattern", "--files", "--shard-ids"} {
+			if !strings.HasPrefix(line, "  "+sel+" ") {
+				continue
+			}
+			i := strings.Index(line, ":")
+			if col == -1 {
+				col = i
+			}
+			require.Equal(t, col, i, "the selector table is misaligned at %q", line)
+		}
+	}
+	require.NotEqual(t, -1, col, "the selector table is missing")
+}
