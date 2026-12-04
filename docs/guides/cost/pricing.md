@@ -263,7 +263,8 @@ full schema.
 | `restore`, `browse`: data transfer out | The Price List (10 seconds at most), else the table | Applied, then the egress waiver | Net, with list and savings |
 | `cost benchmark-compare` | The Price List, else the table | Applied (storage and PUT requests; before v0.51.0, not applied) | Net |
 | `cost upload` | The Price List, else the table, in the class each object is stored in (read with `HeadObject`) | Applied | Net, with list and savings beside when `cost_control.pricing` is set |
-| `migrate --dry-run`, `lifecycle --estimate-size` | The Price List, else the table, in `--storage-class` (migrate) or each template's final class (lifecycle) | Applied | Net |
+| `migrate --dry-run` | The Price List, else the table, in `--storage-class` | Applied | Net |
+| `lifecycle --estimate-size` (writes nothing) | The Price List for the bucket's region, else the table, in STANDARD and the template's last class | Applied | Net, with list and savings beside when `cost_control.pricing` is set |
 
 To plan an upload of a directory, use `estimate`. `cost estimate --size` prices a
 size you give it instead, uncompressed: compression isn't modelled.

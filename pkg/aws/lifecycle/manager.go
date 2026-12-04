@@ -46,13 +46,14 @@ func (m *Manager) WithPricer(p StoragePricer) *Manager {
 	return m
 }
 
-// storagePrice is class's storage price per GB-month, net: p's, else the
-// canonical table's (#237).
-func (m *Manager) storagePrice(ctx context.Context, class config.StorageClass) float64 {
+// storageRate is class's storage price per GB-month, at list and net: m's
+// pricer's, else the canonical table's at list (#237).
+func (m *Manager) storageRate(ctx context.Context, class config.StorageClass) pricing.Rate {
 	if m.pricer != nil {
-		return m.pricer.StorageRate(ctx, class).Net
+		return m.pricer.StorageRate(ctx, class)
 	}
-	return pricingfallback.StoragePrice(class)
+	p := pricingfallback.StoragePrice(class)
+	return pricing.Rate{List: p, Net: p}
 }
 
 // NewManager creates a new lifecycle policy manager
@@ -599,21 +600,23 @@ func (m *Manager) EstimateSavings(ctx context.Context, template PolicyTemplate, 
 	// it had GLACIER at $0.004, INTELLIGENT_TIERING at $0.0225 and GLACIER_IR
 	// at STANDARD's price.
 	// Calculate current monthly cost (assuming Standard storage)
-	estimate.CurrentMonthlyCost = currentSizeGB * m.storagePrice(ctx, config.StorageClassStandard)
+	estimate.CurrentMonthly = m.storageRate(ctx, config.StorageClassStandard).Cost(currentSizeGB)
 
 	// Calculate optimized cost based on lifecycle rules
-	optimizedCost := estimate.CurrentMonthlyCost
+	estimate.OptimizedMonthly = estimate.CurrentMonthly
 
 	for _, rule := range template.Rules {
 		// Apply transition savings based on timeline
 		if len(rule.Transitions) > 0 {
 			// Simplified: assume data follows the lifecycle transitions
 			finalStorageClass := config.StorageClass(rule.Transitions[len(rule.Transitions)-1].StorageClass)
-			optimizedCost = currentSizeGB * m.storagePrice(ctx, finalStorageClass)
+			estimate.FinalStorageClass = string(finalStorageClass)
+			estimate.OptimizedMonthly = m.storageRate(ctx, finalStorageClass).Cost(currentSizeGB)
 		}
 	}
 
-	estimate.OptimizedMonthlyCost = optimizedCost
+	estimate.CurrentMonthlyCost = estimate.CurrentMonthly.NetCost
+	estimate.OptimizedMonthlyCost = estimate.OptimizedMonthly.NetCost
 	estimate.MonthlySavings = estimate.CurrentMonthlyCost - estimate.OptimizedMonthlyCost
 	estimate.AnnualSavings = estimate.MonthlySavings * 12
 	if estimate.CurrentMonthlyCost > 0 { // a $0 price override, or no size
@@ -633,6 +636,14 @@ type SavingsEstimate struct {
 	MonthlySavings       float64 `json:"monthly_savings"`
 	AnnualSavings        float64 `json:"annual_savings"`
 	SavingsPercent       float64 `json:"savings_percent"`
+	// FinalStorageClass is the class the template's last transition moves
+	// chunks to, which OptimizedMonthlyCost prices; "" when it has none.
+	FinalStorageClass string `json:"final_storage_class,omitempty"`
+	// CurrentMonthly and OptimizedMonthly are CurrentMonthlyCost and
+	// OptimizedMonthlyCost at list prices and net of the contract pricing
+	// (#1391); those two, and the savings, are the net.
+	CurrentMonthly   pricing.Amount `json:"current_monthly_list_net"`
+	OptimizedMonthly pricing.Amount `json:"optimized_monthly_list_net"`
 }
 
 // ExportPolicy exports a lifecycle policy to JSON
