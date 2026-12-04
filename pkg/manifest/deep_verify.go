@@ -579,6 +579,17 @@ func (dv *DeepVerifier) verifyChunk(ctx context.Context, chunk *ChunkEntry) Chun
 	if len(chunk.Frames) > 0 {
 		algoOK := dv.verifiableWithSHA256()
 		fv = newFrameStreamVerifier(chunk.Frames, algoOK)
+		// #1427: decode each frame too, to check the uncompressed span the
+		// random-access restore slices by. The checks above cover only the
+		// compressed bytes.
+		if chunkCompression(chunk.S3Key, dv.manifest.CompressionType) == "zstd" {
+			if err := fv.decodeSpans(); err != nil {
+				cr.Status = ChunkVerifyMismatch
+				cr.Err = err.Error()
+				return cr
+			}
+		}
+		defer fv.close()
 		dst = io.MultiWriter(hasher, fv)
 	}
 	n, err := io.Copy(dst, output.Body)
@@ -603,6 +614,13 @@ func (dv *DeepVerifier) verifyChunk(ctx context.Context, chunk *ChunkEntry) Chun
 	// each recorded per-frame checksum matches its bytes.
 	if len(chunk.Frames) > 0 {
 		if ferr := validateFrameTiling(chunk.Frames, n); ferr != nil {
+			cr.Status = ChunkVerifyMismatch
+			cr.Err = ferr.Error()
+			return cr
+		}
+		// #1427: and their uncompressed spans tile the archive. Each frame's
+		// size was checked against what it decodes to, in the stream.
+		if ferr := validateFrameSpans(chunk.Frames); ferr != nil {
 			cr.Status = ChunkVerifyMismatch
 			cr.Err = ferr.Error()
 			return cr
@@ -665,6 +683,10 @@ var zstdFrameMagic = []byte{0x28, 0xB5, 0x2F, 0xFD}
 // consumes the frames in order, CompressedSize bytes each (they tile the object,
 // which validateFrameTiling confirms separately), so it needs no buffering and
 // tolerates arbitrary Write chunking. Frames are sorted by CompressedOffset.
+//
+// #1427: with decodeSpans, it also decodes each frame as it streams past and
+// checks that it gives exactly the frame's recorded UncompressedSize, the span
+// the random-access restore slices by.
 type frameStreamVerifier struct {
 	frames   []FrameEntry
 	idx      int       // current frame
@@ -674,6 +696,73 @@ type frameStreamVerifier struct {
 	hashing  bool      // whether the current frame's checksum is being verified
 	algoOK   bool      // manifest checksum algorithm is sha256 (or unset)
 	err      error
+
+	dec  *zstd.Decoder // decodes each frame, when decodeSpans was called
+	span *frameSpan    // the current frame's decode
+}
+
+// decodeSpans makes the verifier decode each frame and check its uncompressed
+// size (#1427). The caller must call close.
+func (w *frameStreamVerifier) decodeSpans() error {
+	dec, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
+	if err != nil {
+		return fmt.Errorf("zstd reader: %w", err)
+	}
+	w.dec = dec
+	return nil
+}
+
+// close stops a frame decode still running and releases the decoder.
+func (w *frameStreamVerifier) close() {
+	if w.span != nil {
+		_, _ = w.span.finish()
+		w.span = nil
+	}
+	if w.dec != nil {
+		w.dec.Close()
+	}
+}
+
+// errSpanDone tells a frameSpan's writer that its decoder stopped reading.
+var errSpanDone = errors.New("frame decode finished")
+
+// frameSpan decodes one frame's compressed bytes as they are written to it,
+// and counts what they decode to, reading at most limit+1 bytes: enough to
+// know the frame decodes to more than limit (#1427).
+type frameSpan struct {
+	pw   *io.PipeWriter
+	done chan struct{}
+	n    int64
+	err  error
+}
+
+// startFrameSpan starts decoding a frame with dec, which it holds until
+// finish returns.
+func startFrameSpan(dec *zstd.Decoder, limit int64) *frameSpan {
+	pr, pw := io.Pipe()
+	s := &frameSpan{pw: pw, done: make(chan struct{})}
+	go func() {
+		defer close(s.done)
+		if err := dec.Reset(pr); err != nil {
+			s.err = err
+		} else {
+			s.n, s.err = io.Copy(io.Discard, io.LimitReader(dec, limit+1))
+		}
+		// A decoder that stops early no longer reads; unblock the writer.
+		_ = pr.CloseWithError(errSpanDone)
+	}()
+	return s
+}
+
+// write feeds the frame's next compressed bytes to the decoder. Once the
+// decoder has stopped, they are dropped.
+func (s *frameSpan) write(p []byte) { _, _ = s.pw.Write(p) }
+
+// finish ends the frame's input and returns how many bytes it decoded to.
+func (s *frameSpan) finish() (int64, error) {
+	_ = s.pw.Close()
+	<-s.done
+	return s.n, s.err
 }
 
 func newFrameStreamVerifier(frames []FrameEntry, algoOK bool) *frameStreamVerifier {
@@ -708,6 +797,12 @@ func (w *frameStreamVerifier) Write(p []byte) (int, error) {
 		if w.hashing {
 			_, _ = w.h.Write(seg)
 		}
+		if w.dec != nil {
+			if w.span == nil {
+				w.span = startFrameSpan(w.dec, fr.UncompressedSize)
+			}
+			w.span.write(seg)
+		}
 		w.consumed += take
 		p = p[take:]
 		if w.consumed == fr.CompressedSize {
@@ -725,6 +820,21 @@ func (w *frameStreamVerifier) finishFrame(fr *FrameEntry) {
 	if w.hashing {
 		if hex.EncodeToString(w.h.Sum(nil)) != fr.Checksum {
 			w.err = fmt.Errorf("frame %d content checksum does not match its bytes", w.idx)
+			return
+		}
+	}
+	if w.span != nil {
+		n, err := w.span.finish()
+		w.span = nil
+		switch {
+		case err != nil:
+			w.err = fmt.Errorf("frame %d does not decode: %w", w.idx, err)
+			return
+		case n > fr.UncompressedSize:
+			w.err = fmt.Errorf("frame %d decodes to more than the %d bytes the frame index records", w.idx, fr.UncompressedSize)
+			return
+		case n != fr.UncompressedSize:
+			w.err = fmt.Errorf("frame %d decodes to %d bytes, but the frame index records %d", w.idx, n, fr.UncompressedSize)
 			return
 		}
 	}
@@ -757,6 +867,27 @@ func validateFrameTiling(frames []FrameEntry, objectSize int64) error {
 	}
 	if next != objectSize {
 		return fmt.Errorf("frames cover %d bytes but the object is %d", next, objectSize)
+	}
+	return nil
+}
+
+// validateFrameSpans checks that the frames' uncompressed spans tile the tar
+// stream: frames sorted by CompressedOffset start at uncompressed offset 0 and
+// each starts where the one before it ends (#1427). The random-access restore
+// slices a frame's decoded bytes at ArchiveOffset minus its uncompressed
+// offset, so an offset that is off reads another file's bytes, or a header.
+func validateFrameSpans(frames []FrameEntry) error {
+	sorted := make([]FrameEntry, len(frames))
+	copy(sorted, frames)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].CompressedOffset < sorted[j].CompressedOffset })
+
+	var next int64
+	for i, f := range sorted {
+		if f.UncompressedOffset != next {
+			return fmt.Errorf("frame %d starts at uncompressed offset %d, expected %d "+
+				"(frames' uncompressed spans must tile the archive)", i, f.UncompressedOffset, next)
+		}
+		next += f.UncompressedSize
 	}
 	return nil
 }

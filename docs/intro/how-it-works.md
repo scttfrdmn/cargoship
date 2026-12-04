@@ -57,7 +57,7 @@ files.
 ## What lands in S3
 
 A completed upload has a predictable layout under a single **upload ID**, the
-date plus 8 hex digits. A chunked upload:
+date plus 16 hex digits (8 for an upload made before v0.51.0). A chunked upload:
 
 ```
 s3://my-bucket/archives/uploads/20260721-a1b2c3d4/
