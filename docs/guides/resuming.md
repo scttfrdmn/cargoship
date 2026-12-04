@@ -29,6 +29,12 @@ Ctrl-C ends it at once. Before v0.47.0 the first checkpoint waited for the first
 30-second tick and a signal saved nothing, so an upload killed early had nothing to
 resume.
 
+A signal that lands while the final manifest is being written is an interrupt
+too: the checkpoints are kept and `--resume` writes the manifest. If the manifest
+was stored before the signal, the upload is complete. Before v0.51.0 such a signal
+ran the failed-upload cleanup and removed the local state, so `--resume` started
+over.
+
 Resuming reads the partial manifest, skips those chunks, and uploads the rest.
 After a crash or `kill -9`, up to 30 seconds of work is done again. When the upload
 completes, the partial manifest and the local state are removed.
@@ -53,7 +59,8 @@ cargoship upload ./my-data s3://my-bucket/archives/ --resume
 ```
 
 `--resume` resumes a matching interrupted upload without prompting, and is harmless
-when there is none. The prompt is also skipped, and a fresh upload started, when
+when there is none: it says `--resume: no interrupted upload of … to resume;
+starting a new upload` and starts one. The prompt is also skipped, and a fresh upload started, when
 the saved state is older than 7 days or less than 1% complete; `--resume` still
 resumes those.
 
@@ -92,6 +99,15 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   use `--force-restart` to start a new upload instead. Before v0.47.0 the mode
   was chosen again, which could leave the first run's chunks or objects stored
   but referenced by no file.
+- **Shard count** (since v0.51.0). A resume uses the shard count the upload
+  started with, not the automatic choice, which can differ on another host. A
+  `--shard-count` that disagrees exits `2`. Before v0.51.0 the count was chosen
+  again, and a resume with a larger one wrote a manifest `verify` rejected
+  ("invalid shard ID").
+- **The saved state, once complete.** A completed resume removes the local state
+  it was started from, also when it found no saved progress in S3 and ran as a
+  new upload under the same ID (before v0.51.0 that state stayed, and the next
+  `--resume` refused the completed upload).
 
 A completed upload can't be resumed: CargoShip checks for its final manifest and
 refuses, because a resumed run would overwrite its chunks and manifest.

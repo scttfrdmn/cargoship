@@ -407,6 +407,54 @@ Examples:
 			// #1254, keeps content-aware per-chunk selection.
 			effectiveCompressionLevel := compressionLevel
 
+			// Issue #119: detect an interrupted upload of this source→destination
+			// and, if the user resumes, carry its UploadID so the pipeline skips
+			// chunks already uploaded (resume fields applied to the config below).
+			// #1439: before the shard count is chosen, which a resume keeps.
+			var resumeUploadID string
+			var resumeMode string // #1282: the interrupted upload's transfer mode
+			if !forceRestart {
+				detectedState, derr := resume.DetectInterruptedUpload(absPath, bucket, prefix)
+				if derr != nil {
+					fmt.Printf("⚠️  Warning: Failed to check for interrupted uploads: %v\n", derr)
+				} else if detectedState != nil && !detectedState.IsComplete() {
+					resumeThis := false
+					switch {
+					case resumeFlag:
+						resumeThis = true // explicit --resume: no prompt
+					case resume.ShouldPromptForResume(detectedState):
+						resumeThis = promptForResume(detectedState)
+					}
+					if resumeThis {
+						// #913: resume with the encryption the upload started with.
+						var aerr error
+						kmsKeyID, encryptManifest, aerr = resumeEncryption(detectedState, kmsKeyID, encryptManifest)
+						if aerr != nil {
+							return aerr
+						}
+						// #1282: and in the transfer mode it started in.
+						if resumeMode, aerr = resumeTransferMode(detectedState, directUpload, forceDirectUpload, noDirectUpload); aerr != nil {
+							return aerr
+						}
+						// #1439: and over the shards it started with.
+						if shardCount, aerr = resumeShardCount(detectedState, shardCount); aerr != nil {
+							return aerr
+						}
+						resumeUploadID = detectedState.UploadID
+						fmt.Printf("🔄 Resuming upload %s — already-uploaded chunks will be skipped.\n\n", resumeUploadID)
+					} else if !resumeFlag && resume.ShouldPromptForResume(detectedState) {
+						fmt.Println("Starting fresh upload...")
+					}
+				}
+				// #1439: with nothing to resume, --resume starts a new upload, so
+				// it is safe in a retry loop (docs/reference/recovery.md). It used
+				// to do that without a word.
+				if resumeFlag && resumeUploadID == "" && derr == nil {
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "--resume: no interrupted upload of %s to s3://%s/%s to resume; "+
+						"starting a new upload\n", absPath, bucket, prefix)
+				}
+			}
+
 			// Issue #106: Auto-detect optimal shard count if not specified
 			if shardCount == 0 {
 				if !quiet {
@@ -433,42 +481,6 @@ Examples:
 							fmt.Printf("⚠️  %s\n", warning)
 						}
 						fmt.Println()
-					}
-				}
-			}
-
-			// Issue #119: detect an interrupted upload of this source→destination
-			// and, if the user resumes, carry its UploadID so the pipeline skips
-			// chunks already uploaded (resume fields applied to the config below).
-			var resumeUploadID string
-			var resumeMode string // #1282: the interrupted upload's transfer mode
-			if !forceRestart {
-				detectedState, derr := resume.DetectInterruptedUpload(absPath, bucket, prefix)
-				if derr != nil {
-					fmt.Printf("⚠️  Warning: Failed to check for interrupted uploads: %v\n", derr)
-				} else if detectedState != nil && !detectedState.IsComplete() {
-					resumeThis := false
-					switch {
-					case resumeFlag:
-						resumeThis = true // explicit --resume: no prompt
-					case resume.ShouldPromptForResume(detectedState):
-						resumeThis = promptForResume(detectedState)
-					}
-					if resumeThis {
-						// #913: resume with the encryption the upload started with.
-						var aerr error
-						kmsKeyID, encryptManifest, aerr = resumeEncryption(detectedState, kmsKeyID, encryptManifest)
-						if aerr != nil {
-							return aerr
-						}
-						// #1282: and in the transfer mode it started in.
-						if resumeMode, aerr = resumeTransferMode(detectedState, directUpload, forceDirectUpload, noDirectUpload); aerr != nil {
-							return aerr
-						}
-						resumeUploadID = detectedState.UploadID
-						fmt.Printf("🔄 Resuming upload %s — already-uploaded chunks will be skipped.\n\n", resumeUploadID)
-					} else if !resumeFlag && resume.ShouldPromptForResume(detectedState) {
-						fmt.Println("Starting fresh upload...")
 					}
 				}
 			}
