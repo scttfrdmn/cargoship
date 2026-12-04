@@ -26,6 +26,10 @@ can't be listed at all, it refuses outright.
 The upload is named by its S3 URL, as upload prints it, or by --bucket,
 --prefix and --upload-id. A flag given with the URL must agree with it.
 
+An upload copied or moved here, whose manifest records another prefix or
+another upload ID, is refused unless --allow-relocated is given. With it, only
+the copy's own objects are deleted, never the original's.
+
 Use --dry-run to preview what would be deleted without actually deleting.
 Use --yes to skip the confirmation prompt (for automation). It overrides none
 of the checks: --allow-dependents and --allow-unreadable each override one,
@@ -55,7 +59,7 @@ cargoship delete [s3://bucket/prefix/uploads/upload-id] [flags]
 
 ```
       --allow-dependents   Delete even though newer versions chain through this upload or other uploads name its objects (they become unrestorable)
-      --allow-relocated    Delete a copied or moved upload, whose manifest records a different prefix; only its objects under --prefix are removed
+      --allow-relocated    Delete a copied or moved upload, whose manifest records a different prefix or upload ID; only its own objects, under --prefix and its own uploads/<id>/, are removed
       --allow-unreadable   Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable)
   -b, --bucket string      S3 bucket name (or provide S3 URL as argument)
       --dry-run            Show what would be deleted without actually deleting

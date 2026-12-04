@@ -44,6 +44,7 @@ cargoship info [s3://bucket/prefix/uploads/upload-id] [flags]
 ### Options
 
 ```
+      --allow-relocated    Read an upload copied or moved here whose manifest records another upload ID, from its own objects (keys under the recorded upload's uploads/<id>/ are read under this upload's)
   -b, --bucket string      S3 bucket name (or provide S3 URL as argument)
   -h, --help               help for info
       --json               Output manifest as JSON for scripting

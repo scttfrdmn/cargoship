@@ -27,6 +27,8 @@ func NewDownloadCmd() *cobra.Command {
 		noVerify bool
 		flatten  bool
 		existing existingFileFlags // #915
+
+		allowRelocated bool // #1426
 	)
 
 	cmd := &cobra.Command{
@@ -100,7 +102,7 @@ Examples:
 
 			// Step 1: Encrypted or plain, and for an incremental version the whole
 			// dataset rather than that version's delta (#975).
-			m, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID)
+			m, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID, allowRelocated)
 			if err != nil {
 				return err
 			}
@@ -253,6 +255,7 @@ Examples:
 	cmd.Flags().BoolVar(&noVerify, "no-verify", false, "Skip restore-time checksum verification (faster, but won't detect corrupted stored data)")
 	cmd.Flags().BoolVar(&flatten, "flatten", false, "Write downloaded files by basename into the output dir instead of recreating their directory structure")
 	existing.add(cmd)
+	addAllowRelocatedFlag(cmd, &allowRelocated)
 
 	return cmd
 }
