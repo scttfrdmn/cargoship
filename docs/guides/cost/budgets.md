@@ -8,9 +8,14 @@ Nothing is uploaded and no storage charges are incurred for a refused run.
 (`migrate` checks once it has downloaded and extracted the archive, the first
 point at which it knows the size it would store.)
 
-"Spend" here is CargoShip's own **estimate**, at list prices, recorded when an
-upload or sync completes. It isn't your AWS bill: retrieval, data transfer out,
-requests made by other tools, and anything else outside CargoShip aren't counted.
+"Spend" here is CargoShip's own **estimate**, recorded when an upload, sync or
+fleet cycle completes: one month's storage of what it stored, plus its requests.
+It is at AWS list prices, or net of your
+[contract pricing](/guides/cost/pricing#contract-pricing) when
+`cost_control.pricing` is set; budgets are enforced on the net figure. It isn't
+your AWS bill: retrieval, data transfer out, requests made by other tools, and
+anything else outside CargoShip aren't counted. See
+[What spend means](/guides/cost/pricing#what-spend-means).
 
 This is the canonical budget page. For the analytics behind budgets (forecasts,
 burn rate, exhaustion prediction) see [Cost management](/guides/cost/management);
@@ -42,6 +47,12 @@ total, and the overage, for example:
 project volume quota exceeded: project=genomics-2026, max_volume=2000.00 GB, current_volume=1990.50 GB, additional_volume=31.20 GB, projected_volume=2021.70 GB, overage=21.70 GB
 ```
 
+A cost budget's refusal (`project budget exceeded: …`) has the same shape in USD.
+With contract pricing set, its `current_spend` and `additional_cost` are **net**
+figures, the ones the budget is enforced on, though the message doesn't say so.
+The global ceiling's refusals start `global budget exceeded` and
+`global volume quota exceeded`.
+
 ## The dual-control model
 
 CargoShip enforces budgets with two independent controls. An operation is
@@ -49,7 +60,7 @@ blocked if it would exceed **either** one.
 
 **Cost budget (USD)** — a maximum spend, measured in CargoShip's estimate of
 each upload's cost (see above), **net** of your
-[contract pricing](/guides/cost/estimate#contract-pricing). Alerts by default at
+[contract pricing](/guides/cost/pricing#contract-pricing). Alerts by default at
 80% of the limit.
 
 **Volume quota (GB)** — a maximum data volume. Tracks the total size uploaded,
@@ -73,7 +84,8 @@ cargoship budget set proj --cost 1000 --volume 500  # both enforced
 
 The budget gate prices each upload from the AWS Price List API, live, when the
 credentials allow `pricing:GetProducts`. Otherwise it uses CargoShip's built-in
-price table, and says so on stderr, once per run for each storage class:
+price table, and says so on stderr, once per run for each storage class (see
+[How CargoShip prices](/guides/cost/pricing#where-the-prices-come-from)):
 
 ```
 ⚠️  pricing: DEEP_ARCHIVE storage priced from CargoShip's built-in table (verified 2026-12-03, 4 days old): the AWS Price List API refused the request (pricing:GetProducts isn't allowed)
@@ -93,9 +105,9 @@ cost_control:
   require_live_pricing: true
 ```
 
-With it set, and a cost budget to enforce (the project's, the global ceiling, a
-budget period or `max_monthly_budget`), an upload whose estimate takes any price
-from the built-in table, or whose estimate fails, is refused with exit `1`:
+With it set, and a cost budget to enforce (the project's, or the global
+ceiling), an upload whose estimate takes any price from the built-in table, or
+whose estimate fails, is refused with exit `1`:
 
 ```
 Error: cost_control.require_live_pricing is set, and the budget check would take these prices from CargoShip's built-in table (verified 2026-12-03) rather than the AWS Price List: STANDARD storage: the AWS Price List API refused the request (pricing:GetProducts isn't allowed) (…); STANDARD requests: …; allow pricing:GetProducts for these credentials, or pass --ignore-budget to skip the budget check
@@ -114,7 +126,7 @@ net, and compares the **net** cost with the budget: a 10% EDP lets 10% more
 through before a budget is reached. Each cost record keeps both figures and the
 names of the discounts that applied, so `budget status`, the `cost` reports and
 the alerts show list, net and savings. See
-[contract pricing](/guides/cost/estimate#contract-pricing) for the rules.
+[contract pricing](/guides/cost/pricing#contract-pricing) for the rules.
 
 A record made before contract pricing, or with none configured, reads as list =
 net. Changing your discounts doesn't reprice records already written: each keeps
@@ -386,7 +398,7 @@ Every checked run goes through this sequence before transferring data:
 1. **Check the volume quota** — would the run's size (before compression) push
    the projected volume past the limit?
 2. **Estimate** the run's cost from its size, storage class and region, at list
-   prices.
+   prices, or net of your contract pricing when `cost_control.pricing` is set.
 3. **Check the cost budget** — would that push projected spend past the limit?
 4. **Proceed or refuse.**
 
@@ -417,6 +429,7 @@ the same checks (`CheckProjectBudget`, `CheckProjectVolumeQuota`,
 
 ## See also
 
+- [How CargoShip prices](/guides/cost/pricing) — where the gate's prices come from, and list vs. net.
 - [Estimating costs](/guides/cost/estimate) — size a budget before setting it.
 - [Cost management & reporting](/guides/cost/management) — forecasts and burn rate.
 - [Alerts & notifications](/guides/cost/alerts) — get told when limits approach.

@@ -291,7 +291,7 @@ cargoship restore s3://my-bucket/writers/lab-nas-1/uploads/<upload-id> ./restore
 Use a new, empty directory: restore refuses to replace files that already exist.
 
 ::: warning Don't sort upload IDs to find the newest
-An upload ID is `YYYYMMDD-` and 8 random hex digits: the UTC date the upload started,
+An upload ID is `YYYYMMDD-` and 16 random hex digits (8 before v0.51.0): the UTC date the upload started,
 then a random part. Uploads from different days sort by date, but within a day the
 random part decides the order. So sorting IDs (`aws s3 ls … | sort | tail -1`) can
 pick an older upload, and its restore then looks like it lost files. Instead:

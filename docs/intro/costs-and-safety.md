@@ -49,7 +49,22 @@ cargoship estimate ./my-data --show-comparison
 model compression (so the real bill is usually lower), retrieval, data transfer
 out, KMS, NAT, per-object minimums or monitoring fees. See
 [Estimating costs](/guides/cost/estimate), and set guardrails with
-[budgets & volume quotas](/guides/cost/budgets).
+[budgets & volume quotas](/guides/cost/budgets). Where CargoShip's prices come
+from, and what it leaves out, is on [How CargoShip prices](/guides/cost/pricing).
+
+::: info Research institutions (EDP, PPA, GDEW)
+- **Every CargoShip figure is AWS's list price** unless you set your contract
+  pricing under [`cost_control.pricing`](/guides/cost/pricing#contract-pricing).
+  Leaving it unset budgets conservatively.
+- **An EDP or PPA** goes under `discounts` or `price_overrides`; budgets are then
+  enforced on the net figure.
+- **GDEW changes only the restore and browse "Data transfer out" estimate,**
+  because budgets never count egress or retrieval. AWS applies the waiver at the
+  payer account, as a credit on the next month's bill.
+- **Ask your cloud office** for the percentages. CargoShip can't check them.
+
+See [research institutions](/guides/cost/pricing#research-institutions-edp-ppa-gdew).
+:::
 
 ## Safety guarantees
 
@@ -111,3 +126,4 @@ setup:
 - [Quick Start](/start/quickstart) — a safe, self-contained first run.
 - [What is and isn't backed up](/intro/data-safety) — the limits of a backup.
 - [Estimating costs](/guides/cost/estimate) — model spend before uploading.
+- [How CargoShip prices](/guides/cost/pricing) — list, net and contract pricing.

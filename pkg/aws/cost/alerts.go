@@ -1056,8 +1056,19 @@ func (m *Manager) CheckAndNotifyBudgetStatus(ctx context.Context, projectID stri
 	return nil
 }
 
-// MonitorAllBudgets monitors all project budgets and sends alerts as needed
+// MonitorAllBudgets monitors all project budgets and sends alerts as needed. It
+// first re-reads the budget store (#1441), so each pass of a long-lived monitor
+// checks the budgets and spend other processes saved since the last; a store
+// that can't be read fails the pass.
 func (m *Manager) MonitorAllBudgets(ctx context.Context, notifier *BudgetAlertNotifier) error {
+	if err := m.Reload(); err != nil {
+		return fmt.Errorf("monitor budgets: %w", err)
+	}
+	return m.monitorLoaded(ctx, notifier)
+}
+
+// monitorLoaded is MonitorAllBudgets on the state already loaded.
+func (m *Manager) monitorLoaded(ctx context.Context, notifier *BudgetAlertNotifier) error {
 	// Check global budget
 	if err := m.CheckAndNotifyBudgetStatus(ctx, "", notifier); err != nil {
 		m.logger.Error("failed to check global budget", "error", err)
@@ -1083,9 +1094,14 @@ func (m *Manager) MonitorAllBudgets(ctx context.Context, notifier *BudgetAlertNo
 // MonitorBudgets checks every budget and sends alerts through the Manager's own
 // configured notifier (the one built from the persisted alert config, #630). It is
 // the notifier-less convenience wrapper over MonitorAllBudgets for callers that hold
-// a Manager but not its notifier (e.g. `cargoship fleet monitor`).
+// a Manager but not its notifier (e.g. `cargoship fleet monitor`). Like
+// MonitorAllBudgets it re-reads the store first (#1441), and it alerts through
+// the notifier for the alert config it read.
 func (m *Manager) MonitorBudgets(ctx context.Context) error {
-	return m.MonitorAllBudgets(ctx, m.notifier)
+	if err := m.Reload(); err != nil {
+		return fmt.Errorf("monitor budgets: %w", err)
+	}
+	return m.monitorLoaded(ctx, m.notifier)
 }
 
 // NotifyStaleWriter sends a stale-writer alert (#615/#630) for a ghostship fleet

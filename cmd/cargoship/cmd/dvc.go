@@ -257,7 +257,7 @@ func loadManifestFromS3URL(ctx context.Context, s3URL, region string) (*manifest
 	kmsClient := newKMSClient(cfg, s3Client, bucket)
 
 	// Decryption-aware: handles --encrypt-manifest uploads (#479).
-	m, _, err := resolveEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID)
+	m, _, err := resolveEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID, false)
 	if err != nil {
 		return nil, err
 	}

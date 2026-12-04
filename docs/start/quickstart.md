@@ -69,7 +69,7 @@ ends with a summary and the commands for the next steps:
    • List files:        cargoship list s3://my-bucket/archives/uploads/20260721-a1b2c3d4
 ```
 
-`20260721-a1b2c3d4` is the **upload ID** (the date plus 8 hex digits). The
+`20260721-a1b2c3d4` is the **upload ID**: the date plus 16 hex digits, or 8 for an upload made before v0.51.0, like this one. The
 `s3://…/uploads/<upload-id>` URL is how every later command refers to this
 upload, so keep it. `--quiet` prints none of this; in a script, use `--json`,
 which prints the ID as `upload_id`. You can also find it later with

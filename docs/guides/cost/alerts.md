@@ -57,7 +57,7 @@ Alerts fire on these conditions:
 Each carries a severity: `info` (below threshold), `warning` (past threshold,
 under max), or `critical` (over max / action required). A cost alert's spend is
 the net spend the budget is enforced on; with savings from
-[contract pricing](/guides/cost/estimate#contract-pricing), the email and Slack
+[contract pricing](/guides/cost/pricing#contract-pricing), the email and Slack
 text add the list and savings (`$1125.45 net (list $1250.50, savings $125.05)`),
 and the webhook JSON carries `current_spend_list_net`. Slack messages are
 color-coded by severity.

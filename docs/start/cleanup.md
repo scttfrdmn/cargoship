@@ -1,7 +1,7 @@
 ---
 prev:
-  text: Upgrading & behaviour changes
-  link: /start/upgrading
+  text: Keep it current
+  link: /start/keep-it-current
 ---
 
 # Clean up
@@ -55,13 +55,26 @@ Other commands also remove data. `dataset prune`, `balance --execute` and
 `migrate --delete-original` support `--dry-run`. These don't, so check their target
 before you run them:
 
-- `ghostship scuttle --purge-data` deletes a fleet writer's data and config.
+- `ghostship scuttle --purge-data s3://BUCKET/BASE` deletes a fleet writer's
+  config and the data under the fleet base. Data an agent wrote from a signed
+  config, at `writers/<id>/` in the bucket root, is only reported, not deleted:
+  every fleet with that writer name shares it. Delete it with
+  `cargoship scuttle --bucket BUCKET --prefix writers/<id>` once you've checked no
+  other fleet uses the name.
 - `lifecycle --template compliance-retention` adds an expiration rule that deletes
   everything under the prefix after 7 years, and `lifecycle --remove` deletes
   CargoShip's lifecycle rules.
 - `resume clean` deletes local resume state, including that of interrupted uploads
   you might still want to resume.
 - `restore --overwrite` replaces local files.
+
+::: info Deleting doesn't lower recorded spend
+CargoShip's [budgets](/guides/cost/budgets) record each upload's cost when it
+completes, and deleting the upload doesn't take it back. Once a budget store
+exists (after your first `budget set`), every upload counts toward the global
+ceiling, with or without `--project`, test uploads included. See
+[Recorded spend is wrong](/reference/recovery#recorded-spend-is-wrong).
+:::
 
 ## Automation
 

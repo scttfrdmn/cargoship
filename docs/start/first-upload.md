@@ -28,9 +28,11 @@ Two positional arguments:
 ## What CargoShip does
 
 1. **Scans** `./my-data`, recording each regular file's path, size and modification
-   time. Symbolic links (which aren't followed), FIFOs, sockets, devices and empty
-   directories are skipped, and each skipped link or special file is named in a
-   warning on stderr. A source that holds nothing else fails with "nothing to
+   time. Symbolic links inside it (which aren't followed), FIFOs, sockets, devices
+   and empty directories are skipped, and each skipped link or special file is
+   named in a warning on stderr. If `./my-data` is itself a link to a directory,
+   CargoShip follows it and backs up that directory (see
+   [what is and isn't backed up](/intro/data-safety)). A source that holds nothing else fails with "nothing to
    upload", and a file whose name isn't valid UTF-8 fails the run.
 2. **Chunks** the files into archive-sized groups and **shards** them across S3
    prefixes for parallel upload.
@@ -40,8 +42,9 @@ Two positional arguments:
    everything went. By default the manifest records a SHA-256 and an MD5 for every
    file.
 5. Prints a summary with the upload's `s3://…/uploads/<upload-id>` URL and the
-   commands to verify, inspect and list it. The upload ID is the date plus 8 hex
-   digits, like `20260721-a1b2c3d4`. Save the URL: that's how you refer to this
+   commands to verify, inspect and list it. The upload ID is the date plus 16 hex
+   digits, like `20261203-9f3a6c2e1b0d4f57` (an upload made before v0.51.0 has 8,
+   like `20260721-a1b2c3d4`). Save the URL: that's how you refer to this
    upload from now on.
 
 No staging copy of your data is written to local disk; it streams straight to S3.
@@ -103,7 +106,10 @@ cargoship estimate ./my-data --show-comparison
 
 This shows projected storage and request cost, and how CargoShip's chunking
 compares with a naive per-file upload, without touching S3. It prices the
-uncompressed size, so the real bill is usually lower.
+uncompressed size, so the real bill is usually lower. It reads prices from the
+AWS Price List, so without credentials it warns on stderr and uses CargoShip's
+built-in table; pass `--offline-pricing` to use the table on purpose (see
+[How CargoShip prices](/guides/cost/pricing)).
 
 ## Which upload command?
 
