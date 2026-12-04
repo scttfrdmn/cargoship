@@ -277,3 +277,21 @@ jobs:
           exit-code: 1
         env:
           TRIVY_EXIT_ON_EOL: 1
+
+      # The FLEET image is the one CargoShip publishes (ghcr.io/scttfrdmn/cargoship,
+      # built by goreleaser from the same docker/Dockerfile.fleet), and it was the
+      # only image here not scanned (#1422). Unscanned, it shipped without
+      # `apk upgrade` and carried 7 fixed HIGH findings in busybox, ssl_client,
+      # libssl3 and libcrypto3. This scans the cargoship:fleet image built (and
+      # run, so it isn't an empty image) in "Fleet image contains a working
+      # binary" above. That image is amd64, a platform the release publishes.
+      - name: Scan fleet image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: cargoship:fleet
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: 1
+        env:
+          TRIVY_EXIT_ON_EOL: 1
