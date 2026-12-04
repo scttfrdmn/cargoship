@@ -288,9 +288,12 @@ Examples:
 			if len(failures) > 0 {
 				return errors.New(strings.Join(failures, " and "))
 			}
-			if strict && (warnCount > 0 || len(widenings) > 0 || len(unknown) > 0 || len(inert) > 0) {
-				return fmt.Errorf("--strict: %d unknown key(s), %d unimplemented key(s), %d warning(s), %d scope-widening(s)",
-					len(unknown), len(inert), warnCount, len(widenings))
+			// #1533: the count is of every WARNING: line printed above. The
+			// unknown and unimplemented keys were left out of it, so the summary
+			// said "0 warning(s)" right after printing them.
+			if warnings := warnCount + len(unknown) + len(inert); strict && (warnings > 0 || len(widenings) > 0) {
+				return fmt.Errorf("--strict: %d warning(s) (%d unknown key(s), %d unimplemented key(s)) and %d scope-widening(s)",
+					warnings, len(unknown), len(inert), len(widenings))
 			}
 			return nil
 		},

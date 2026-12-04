@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -42,6 +43,10 @@ Local data comes from the cost ledger (see 'cargoship cost') and upload state
 (see 'cargoship resume'). To browse and restore archived data, use
 'cargoship browse'.
 
+The cost views read the budget store the budget gates enforce from, with the
+credentials and region the budget gates use. --profile and --region apply to
+the S3 target's views only, so they need an S3 target.
+
 Navigation:
   Tab / ← →   Switch view      1-6   Jump to a view
   ↑ ↓         Move in a table   a     Analyze (with an S3 target)
@@ -56,8 +61,10 @@ Navigation:
 
 	cmd.Flags().String("view", "overview", "Initial view (overview, costs, uploads, inventory, analyze, fleet)")
 	cmd.Flags().Duration("refresh", 0, "Data refresh interval (e.g. 5s, 1m; default 5s)")
-	cmd.Flags().String("region", "", regionFlagUsage)
-	cmd.Flags().String("profile", "", "AWS profile for the S3 target")
+	// #1533: the cost views use the budget gates' credentials and region.
+	cmd.Flags().String("region", "", "AWS region of the S3 target's views (Inventory, Analyze, Fleet); "+
+		"default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region")
+	cmd.Flags().String("profile", "", "AWS profile for the S3 target's views (Inventory, Analyze, Fleet)")
 
 	return cmd
 }
@@ -83,7 +90,10 @@ func dashboardView(v string) (tui.DashboardType, error) {
 
 // dashboardPreRunE checks the flags before the TUI takes the terminal (#1464):
 // an unknown --view opened the overview, and a negative --refresh ran at 5s.
-func dashboardPreRunE(cmd *cobra.Command, _ []string) error {
+// #1533: --profile and --region apply to the S3 target's views. Without a
+// target they did nothing: the cost views read the budget store with the
+// budget gates' credentials and region.
+func dashboardPreRunE(cmd *cobra.Command, args []string) error {
 	v, _ := cmd.Flags().GetString("view")
 	if _, err := dashboardView(v); err != nil {
 		return err
@@ -91,7 +101,22 @@ func dashboardPreRunE(cmd *cobra.Command, _ []string) error {
 	if refresh, _ := cmd.Flags().GetDuration("refresh"); refresh < 0 {
 		return fmt.Errorf("%w: --refresh must be 0 (the default, 5s) or more, got %s", ErrUsage, refresh)
 	}
-	return nil
+	if len(args) > 0 {
+		return nil
+	}
+	var set []string
+	for _, f := range []string{"profile", "region"} {
+		if cmd.Flags().Changed(f) {
+			set = append(set, "--"+f)
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	flags := strings.Join(set, " and ")
+	return fmt.Errorf("%w: %s apply only to an S3 target's views (Inventory, Analyze, Fleet), and no S3 target was given; "+
+		"the cost views use the credentials and region the budget gates use. Pass s3://bucket[/prefix], or drop %s",
+		ErrUsage, flags, flags)
 }
 
 // runDashboard starts the TUI dashboard.
