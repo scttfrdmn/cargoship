@@ -46,6 +46,9 @@ Examples:
 State files are stored in ~/.cargoship/state/
 Each state file contains upload progress, configuration, and file hashes.
 `,
+		// resume's own argument is an upload ID, so an argument that names no
+		// subcommand isn't an unknown command (#1461's group check).
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
 				return cmd.Help()
