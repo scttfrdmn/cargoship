@@ -119,8 +119,9 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
                                            tier-aware:    Optimal cost - groups files by tier before chunking (30-60% savings)
 
                                          ⚠️  WARNING: --auto-tier, with either strategy, can store GLACIER/DEEP_ARCHIVE objects; tier-aware puts more data there:
-                                           • GLACIER: 90-day minimum storage ($0.004/GB-month, $0.01/GB retrieval, 3-5hr access)
+                                           • GLACIER: 90-day minimum storage ($0.0036/GB-month, $0.01/GB retrieval, 3-5hr access)
                                            • DEEP_ARCHIVE: 180-day minimum ($0.00099/GB-month, $0.02/GB retrieval, 12hr access)
+                                           • Prices are us-east-1 list prices from CargoShip's built-in table
                                            • Early deletion penalties apply if removed before minimum duration
                                            • Best for long-term archives accessed <1x per year
 

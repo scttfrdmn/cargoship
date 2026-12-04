@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"slices"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -104,6 +105,33 @@ func (s *StorageTierSelector) SelectTier(atime, mtime time.Time) types.StorageCl
 	}
 
 	return selectedTier
+}
+
+// ReachableClasses returns the classes s can store an object in, in tier
+// order: DefaultClass (the pick for a file with no time), and each tier
+// SelectTier picks from, STANDARD, STANDARD_IA, GLACIER and DEEP_ARCHIVE,
+// capped at MaxTier. With s off, DefaultClass alone. The budget gate prices an
+// --auto-tier upload at the dearest of them (#1443): which class each chunk
+// lands in isn't known until it is uploaded.
+func (s *StorageTierSelector) ReachableClasses() []types.StorageClass {
+	if !s.Enabled {
+		return []types.StorageClass{s.DefaultClass}
+	}
+	var classes []types.StorageClass
+	add := func(c types.StorageClass) {
+		if c != "" && !slices.Contains(classes, c) {
+			classes = append(classes, c)
+		}
+	}
+	add(s.DefaultClass)
+	for _, tier := range []types.StorageClass{types.StorageClassStandard, types.StorageClassStandardIa,
+		types.StorageClassGlacier, types.StorageClassDeepArchive} {
+		if s.MaxTier != "" {
+			tier = s.capTier(tier, s.MaxTier)
+		}
+		add(tier)
+	}
+	return classes
 }
 
 // capTier limits a tier to not exceed the maximum allowed tier

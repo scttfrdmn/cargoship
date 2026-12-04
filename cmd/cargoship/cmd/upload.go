@@ -869,8 +869,9 @@ Examples:
 						}
 					}
 					// #1294: a direct upload stores each file as its own object.
+					// #1443: --auto-tier at its dearest class, not STANDARD.
 					load := budgetLoad{sizeGB: float64(srcBytes) / (1024 * 1024 * 1024),
-						objects: gateObjects(ctx, pipelineConfig, absPath, len(sf))}
+						objects: gateObjects(ctx, pipelineConfig, absPath, len(sf)), classes: autoTierClasses(tierSelector)}
 					if err := enforceBudgetCaps(ctx, mgr, dvcProject, cargoconfig.StorageClass(storageClass), region, load); err != nil {
 						return err
 					}
@@ -1130,17 +1131,7 @@ Examples:
 	cmd.Flags().String("tier-max", "", "Maximum storage tier (STANDARD, STANDARD_IA, GLACIER, DEEP_ARCHIVE) - prevents automatic selection of more restrictive tiers")
 
 	// Issue #164: Tier chunking strategy (opt-in tier-aware chunking)
-	cmd.Flags().String("tier-strategy", "youngest-file", `Tier chunking strategy (requires --auto-tier):
-  youngest-file: Conservative strategy - assigns tier based on youngest file per chunk (default)
-  tier-aware:    Optimal cost - groups files by tier before chunking (30-60% savings)
-
-⚠️  WARNING: --auto-tier, with either strategy, can store GLACIER/DEEP_ARCHIVE objects; tier-aware puts more data there:
-  • GLACIER: 90-day minimum storage ($0.004/GB-month, $0.01/GB retrieval, 3-5hr access)
-  • DEEP_ARCHIVE: 180-day minimum ($0.00099/GB-month, $0.02/GB retrieval, 12hr access)
-  • Early deletion penalties apply if removed before minimum duration
-  • Best for long-term archives accessed <1x per year
-
-  See: https://github.com/scttfrdmn/cargoship/issues/168`)
+	cmd.Flags().String("tier-strategy", "youngest-file", tierStrategyHelp())
 
 	cmd.Flags().IntVar(&shardCount, "shard-count", 0, "Shards for parallel uploads: 0 auto-selects 4-32 (falls back to 8), or set 1-32 manually")
 	// #316: the default is round-robin because that is what CargoShip has always
