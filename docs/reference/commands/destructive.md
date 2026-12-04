@@ -11,7 +11,7 @@ same script.
 
 | Command | What it removes | Preview | Guards |
 |---------|-----------------|---------|--------|
-| `delete` | One upload: its chunks, direct-upload objects and manifest. | `--dry-run` | Prompt (`--yes` skips it). Refuses if a newer version or another upload depends on it, if a manifest under the prefix can't be read, if the uploads can't be listed, or if the upload was copied or moved from another prefix. |
+| `delete` | One upload: its chunks, direct-upload objects and manifest, and anything else under its `uploads/<id>/` that no other upload names. | `--dry-run` | Prompt (`--yes` skips it). Refuses if a newer version or another upload depends on it, if a manifest under the prefix can't be read, if the uploads can't be listed, or if the upload was copied or moved from another prefix. |
 | `scuttle` | **Every object** under `--prefix`, or in the whole bucket without one, including data CargoShip didn't write. | `--dry-run` | Type the bucket name, then `SCUTTLE`, then `yes` (`--force` skips all three). A prefix matches whole path segments only, so `backup` doesn't match `backup-2024/`. |
 | `dataset prune` | The versions of a dataset older than the newest `--keep-last` N, and every object no kept version references. | `--dry-run` | Prompt (`--force` skips it). Refuses if a manifest can't be read, or the data was copied or moved. A kept version whose parent goes is rewritten self-contained first, after backing it up to `.pre-compact.bak`. Encrypted-manifest datasets and mixed direct/chunked chains aren't supported. |
 | `balance --execute` | Source chunks no file references any more, after the rebalanced manifest is stored. | `--dry-run` | Refuses encrypted uploads and copied or moved data. |
@@ -35,6 +35,12 @@ same script.
   - A failed listing has no override.
   - `--force` is a deprecated alias for `--yes`; before v0.44.0 it also bypassed
     the guards.
+- **Objects the manifest doesn't name.** `delete` also removes every other object
+  under the upload's own `uploads/<id>/`, such as a partial manifest whose delete
+  failed or the chunks of an interrupted run. It counts them as `Not in manifest`.
+  An object there that another upload's manifest names is that upload's data, so
+  `delete` never removes it. It lists that object as `Kept`, with the upload that
+  names it. Releases before v0.51.0 deleted only the keys the manifest names.
 - **Incomplete deletes are reported.** If S3 refuses any key (Object Lock, a
   bucket policy, a missing permission), `delete` and `scuttle` say the deletion
   is **incomplete**, list the keys, and exit `1`. `delete` removes an upload's

@@ -73,8 +73,10 @@ func TestExistingObjects(t *testing.T) {
 	keys := append(manifest.ManifestObjectKeys("p", "u1"),
 		"p/uploads/u1/files/a", "p/uploads/u1/files/b", "p/uploads/u1/files/c", "p/uploads/u1/files/gone",
 		"p//uploads/u1/files/a", "p/uploads/u2/files/x", "p/legacy-direct-file", "p/legacy-missing")
-	got, err := existingObjects(context.Background(), f, "b", "p", keys)
+	got, listed, err := existingObjects(context.Background(), f, "b", "p", keys)
 	require.NoError(t, err)
+	assert.Contains(t, listed, "p/uploads/u1/files/a")
+	assert.NotContains(t, listed, "p/uploads/u3/files/z", "only the uploads it was asked about are listed")
 	assert.Equal(t, existingSet{
 		"p/uploads/u1/files/a": 10, "p/uploads/u1/files/b": 20, "p/uploads/u1/files/c": 30,
 		"p/uploads/u1/manifest.json.gz": 5, "p/uploads/u2/files/x": 7, "p/legacy-direct-file": 3,
@@ -87,8 +89,47 @@ func TestExistingObjects(t *testing.T) {
 	assert.NotContains(t, f.prefixes, "p/uploads/u1/files/a", "not by a request per key")
 
 	f.err = errors.New("AccessDenied")
-	_, err = existingObjects(context.Background(), f, "b", "p", keys)
+	_, _, err = existingObjects(context.Background(), f, "b", "p", keys)
 	assert.ErrorContains(t, err, "AccessDenied")
+}
+
+// TestUnlistedObjects pins #1432: what is under the upload's own prefix,
+// current or legacy, and not among its keys, is found; another upload's
+// objects, listed because a compacted manifest names them, are not.
+func TestUnlistedObjects(t *testing.T) {
+	listed := existingSet{
+		"p/uploads/u1/manifest.json.gz":           1,
+		"p/uploads/u1/shard-0/chunk-0.tar.zst":    1,
+		"p/uploads/u1/manifest.partial.json.gz":   1,
+		"p/uploads/u1/shard-0/chunk-9.tar.zst":    1,
+		"p//uploads/u1/shard-1/chunk-7.tar.zst":   1,
+		"p/uploads/u2/files/x":                    1, // another upload's
+		"p/uploads/u10/shard-0/chunk-0.tar.zst":   1, // an ID u1 prefixes
+		"p/uploads/u1/files/named-by-another.bin": 1,
+	}
+	keys := append(manifest.ManifestObjectKeys("p", "u1"), "p/uploads/u1/shard-0/chunk-0.tar.zst", "p/uploads/u2/files/x")
+	got := unlistedObjects(listed, "p", "u1", keys)
+	assert.Equal(t, []string{
+		"p//uploads/u1/shard-1/chunk-7.tar.zst",
+		"p/uploads/u1/files/named-by-another.bin",
+		"p/uploads/u1/manifest.partial.json.gz",
+		"p/uploads/u1/shard-0/chunk-9.tar.zst",
+	}, got)
+
+	other := &manifest.Manifest{UploadID: "u2", Prefix: "p", Files: []manifest.FileEntry{
+		{Path: "x", S3Key: "p/uploads/u2/files/x"}, {Path: "n", S3Key: "p/uploads/u1/files/named-by-another.bin"}}}
+	self := &manifest.Manifest{UploadID: "u1", Prefix: "p", Files: []manifest.FileEntry{
+		{Path: "c", S3Key: "p/uploads/u1/shard-0/chunk-9.tar.zst"}}}
+	free, kept, by := splitNamedByOthers(got, []*manifest.Manifest{self, other}, "p", "u1")
+	assert.Equal(t, []string{"p//uploads/u1/shard-1/chunk-7.tar.zst", "p/uploads/u1/manifest.partial.json.gz",
+		"p/uploads/u1/shard-0/chunk-9.tar.zst"}, free, "the upload naming its own object does not keep it")
+	assert.Equal(t, []string{"p/uploads/u1/files/named-by-another.bin"}, kept)
+	assert.Equal(t, []string{"u2"}, by)
+
+	free, kept, by = splitNamedByOthers(nil, []*manifest.Manifest{other}, "p", "u1")
+	assert.Empty(t, free)
+	assert.Empty(t, kept)
+	assert.Empty(t, by)
 }
 
 // TestMissingDataObjects: a data object is gone when it is at none of its keys
