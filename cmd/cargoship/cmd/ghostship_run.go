@@ -19,6 +19,7 @@ import (
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/config"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/launch"
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
@@ -112,13 +113,37 @@ Examples:
 			if err := validateShardStrategy(shardStrategy); err != nil { // #1348: exit 2
 				return err
 			}
-			if encryptMan && kmsKeyID == "" && configURL == "" && configPath == "" {
-				return fmt.Errorf("%w: --encrypt-manifest requires --kms-key-id to be set", ErrUsage)
+			// #1459: the config file's storage.kms_key_id and
+			// security.require_encryption, which upload and sync apply (#989), used
+			// to be ignored here, so a run wrote under the bucket's default
+			// encryption whatever they said. The file's key is the weakest
+			// default: --kms-key-id, then a ghostship config's
+			// s3_config.kms_key_id, win over it.
+			settings := userSettings()
+			var fileKMSKeyID string
+			if !cmd.Flags().Changed("kms-key-id") {
+				fileKMSKeyID = strings.TrimSpace(settings.KMSKeyID)
+			}
+			if settings.RequireEncryption && settings.SSEDisabled {
+				return requireEncryption(settings, "", "ghostship run") // the file contradicts itself
+			}
+			singleSource := configURL == "" && configPath == ""
+			if singleSource {
+				if kmsKeyID == "" {
+					kmsKeyID = fileKMSKeyID
+				}
+				if err := requireEncryption(settings, kmsKeyID, "ghostship run"); err != nil {
+					return err
+				}
+			}
+			if encryptMan && kmsKeyID == "" && singleSource {
+				return fmt.Errorf("%w: --encrypt-manifest requires --kms-key-id (or storage.kms_key_id in the config file) to be set", ErrUsage)
 			}
 			d := runDefaults{
 				region: region, storageClass: storageClass, shardCount: shardCount,
 				shardStrategy: shardStrategy, compression: compression, trackDeletes: trackDeletes,
 				tagChunks: tagChunks, kmsKeyID: kmsKeyID, encryptManifest: encryptMan,
+				fileKMSKeyID: fileKMSKeyID, settings: settings,
 			}
 
 			var (
@@ -612,7 +637,7 @@ Examples:
 		"Default S3 storage class (a config's s3_config.storage_class, then per-source storage_class, override)")
 	// #990: a config's s3_config.kms_key_id / encrypt_manifest set the same.
 	cmd.Flags().StringVar(&kmsKeyID, "kms-key-id", "",
-		"AWS KMS key ID or ARN: data and manifests stored with SSE-KMS (a config's s3_config.kms_key_id sets it too; the two must agree)")
+		"AWS KMS key ID or ARN: data and manifests stored with SSE-KMS (a config's s3_config.kms_key_id sets it too; the two must agree); default: the config file's storage.kms_key_id")
 	cmd.Flags().BoolVar(&encryptMan, "encrypt-manifest", false,
 		"Encrypt manifests with KMS envelope encryption (needs a KMS key); a config's encrypt_manifest: true also turns it on")
 	cmd.Flags().BoolVar(&tagChunks, "tag-chunks", false, tagChunksFlagHelp+"; a config's tag_chunks: true also turns it on") // #1077
@@ -647,6 +672,12 @@ type runDefaults struct {
 	// sets the key too (the two must agree), and encrypt_manifest turns it on.
 	kmsKeyID        string
 	encryptManifest bool
+	// #1459: the config file's storage.kms_key_id, used when neither
+	// --kms-key-id nor the ghostship config names a key, and the file's
+	// settings, whose security.require_encryption refuses a run with no key
+	// (nil: no file settings, as in tests that build runDefaults directly).
+	fileKMSKeyID string
+	settings     *config.FileSettings
 }
 
 // runEncryption resolves a config run's encryption from the signed config and
@@ -662,9 +693,17 @@ func runEncryption(cfg *launch.GhostShipConfig, d runDefaults) (syncEncryption, 
 		return syncEncryption{}, fmt.Errorf("%w: --kms-key-id %s disagrees with the config's s3_config.kms_key_id %s",
 			ErrUsage, d.kmsKeyID, key)
 	}
+	if key == "" {
+		key = d.fileKMSKeyID // #1459: the config file's storage.kms_key_id
+	}
 	enc := syncEncryption{kmsKeyID: key, encryptManifest: d.encryptManifest || cfg.EncryptManifest}
 	if enc.encryptManifest && key == "" {
 		return syncEncryption{}, fmt.Errorf("%w: encrypt_manifest needs a KMS key (s3_config.kms_key_id or --kms-key-id)", ErrUsage)
+	}
+	if d.settings != nil {
+		if err := requireEncryption(d.settings, key, "ghostship run"); err != nil {
+			return syncEncryption{}, fmt.Errorf("%w, or set s3_config.kms_key_id in the ghostship config", err)
+		}
 	}
 	return enc, nil
 }
