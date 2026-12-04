@@ -67,10 +67,11 @@ With a config file, each entry in 'watch_paths' is backed up as its own source u
 one writer prefix (writers/<id>/). 'archival_rules' are ignored in sync mode (they
 belong to the legacy per-file model).
 
-A watch path that is a symbolic link is refused unless the config sets
-'follow_root_symlink: true' on it. The agent then backs up the directory the link
-points to, pins it (in the baseline, with --config-url), and refuses the path once
-the link points anywhere else. A SOURCE_DIR that is a link is always refused.
+A watch path that is a symbolic link, or has one in a directory above it, is
+refused unless the config sets 'follow_root_symlink: true' on it. The agent then
+backs up the directory the path resolves to, pins it (in the baseline, with
+--config-url), and refuses the path once it resolves anywhere else. A SOURCE_DIR
+reached through a link is always refused.
 
 With --config-url, the config is PULLED from BASE/fleet/<id>/config.yaml and must
 verify against the ed25519 --public-key (the agent bakes only the public key). An

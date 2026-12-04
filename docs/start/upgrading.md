@@ -52,6 +52,12 @@ aws s3 cp s3://BUCKET/PREFIX/uploads/ID/ s3://BUCKET/PREFIX/uploads/ID/ --recurs
   --storage-class DEEP_ARCHIVE --metadata-directive COPY
 ```
 
+## Next release (unreleased)
+
+| Change | What to do |
+|--------|------------|
+| **A `ghostship` watch path reached through a symbolic link in a parent directory needs `follow_root_symlink`, and is pinned** (#1417). Only a watch path that was itself a link was checked, so `/x/share/docs`, where `share` is a link, was followed without the key and never pinned: repointing `share` made the next cycle back up the other directory under the same dataset, exit 0 and report the writer healthy. Now a link anywhere in the path counts as a followed link: without the key each cycle is refused, naming the link and the directory the path resolves to; with it, the first cycle pins that directory and a later cycle is refused once the path resolves anywhere else. This includes system links such as macOS's `/tmp` → `/private/tmp` and `/var` → `/private/var`. `ghostship run SOURCE_DIR S3_URL` refuses such a `SOURCE_DIR`. | Watch the directory the error names, or set `follow_root_symlink: true` on the path and publish that version with `allow_scope_expansion: true`. With `SOURCE_DIR S3_URL`, pass the resolved directory. |
+
 ## v0.50.0
 
 | Change | What to do |

@@ -86,7 +86,7 @@ Each entry names one directory to back up. Only `path` is required.
 | `path` | **works** | Absolute path to back up. Mount it into the container read-only at the same path. |
 | `exclude_patterns` | **works** | Patterns to omit (see below). |
 | `storage_class` | **works** | Per-path S3 storage class, e.g. `STANDARD_IA`, `GLACIER_IR`. |
-| `follow_root_symlink` | **works** (since v0.48.0) | `true` lets the agent back up a `path` that is a symbolic link to a directory, pinned to the directory it first resolves to. See [A watch path that is a symbolic link](#a-watch-path-that-is-a-symbolic-link). |
+| `follow_root_symlink` | **works** (since v0.48.0) | `true` lets the agent back up a `path` that is a symbolic link to a directory, or has one in a directory above it, pinned to the directory it first resolves to. See [A watch path that is a symbolic link](#a-watch-path-that-is-a-symbolic-link). |
 | `include_patterns` | **not implemented; refused** | The agent ignores it and backs up every file under `path` ([#710](https://github.com/scttfrdmn/cargoship/issues/710)). |
 | `min_age` | **not implemented; refused** | The agent backs up files whatever their age. |
 | `recursive` | **not implemented; refused** | The agent always walks `path` recursively. |
@@ -120,7 +120,19 @@ Use `exclude_patterns` for every exclusion. Include patterns, `**` and an
 `sync` and `upload` follow a source that is a symbolic link to a directory (since
 v0.48.0). An agent doesn't, unless its config says so for that path: following a
 link lets the agent read wherever the link points, and anyone who can change the
-link on the box could then point a signed backup at other data. So:
+link on the box could then point a signed backup at other data.
+
+A `path` with a link in **any** directory above it is followed through that link
+just as much (#1417): `/volume1/share/docs`, where `share` is a link, reads wherever
+`share` points. So the rules below apply to a link anywhere in the path, including
+system links such as macOS's `/tmp` → `/private/tmp`. The error then names the link
+and the directory the path resolves to:
+
+```text
+watch path /volume1/share/docs resolves to /volume2/share/docs through the symbolic link /volume1/share, and ghostship follows a symlinked watch path only when its config sets follow_root_symlink: true on it (#1359). ...
+```
+
+So:
 
 - **Without `follow_root_symlink`**, a `path` that is a link fails every cycle with
   exit `1` under `--once`, and the heartbeat reports it (`ok: false`). The error names
@@ -143,8 +155,9 @@ link on the box could then point a signed backup at other data. So:
   watch path /volume1/latest is a symbolic link to /volume1/runs/run-43, but this writer pinned it to /volume1/runs/run-42 when it first backed it up (#1359), so it refuses to back up /volume1/runs/run-43. Point the link back at /volume1/runs/run-42, or publish a config version with allow_scope_expansion: true, which lets this writer pin the link afresh
   ```
 
-  A followed link that was replaced by a directory is refused the same way, as is
-  a link that doesn't resolve or points at a file.
+  A followed link that was replaced by a directory (so the path is no longer
+  reached through any link) is refused the same way, as is a link that doesn't
+  resolve or points at a file.
 
 ```yaml
 watch_paths:
@@ -163,8 +176,8 @@ see a moved link: the pin is the agent's own record, on the agent's disk.
 
 With a config file (`--config`) there is no baseline, so a pin lasts only as long as
 the process: a restart pins the link afresh. `ghostship run SOURCE_DIR S3_URL` can't
-opt in, so it refuses a `SOURCE_DIR` that is a link: pass the directory itself, or
-run from a config.
+opt in, so it refuses a `SOURCE_DIR` that is a link, or has one above it: pass the
+directory the error names, or run from a config.
 
 The backup itself belongs to the directory, as for
 [`sync`](/guides/sync#a-source-that-is-a-symbolic-link): its manifest's
