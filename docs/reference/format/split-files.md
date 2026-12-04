@@ -1,15 +1,20 @@
 # Split files
 
-A single file that is too large to fit in one chunk is split into **parts**,
-each stored in a (potentially different) chunk. CargoShip records the split both
-in the tar container — via a naming convention and `CARGOSHIP.*` PAX records —
-and in the manifest, so a reader can reassemble the original file exactly.
+The format can store a single file as **parts**, each in a (potentially
+different) chunk. The split is recorded both in the tar container — via a naming
+convention and `CARGOSHIP.*` PAX records — and in the manifest, so a reader can
+reassemble the original file exactly.
 
 ## When a file is split
 
-A file is split when it exceeds the chunk boundary. Each part carries a byte
-range of the original file. A file that is **not** split has `TotalParts` of `0`
-or `1` and `PartIndex` `0`; readers should treat both `0` and `1` as "not split."
+CargoShip's upload commands (`upload`, `sync`, `create upload`, `migrate`,
+`ghostship run`) don't split files: a file larger than the chunk size gets a
+chunk of its own. The records on this page are what a reader must handle if a
+writer does split one.
+
+Each part carries a byte range of the original file. A file that is **not**
+split has `TotalParts` of `0` or `1` and `PartIndex` `0`; readers should treat
+both `0` and `1` as "not split."
 
 ## tar entry naming
 

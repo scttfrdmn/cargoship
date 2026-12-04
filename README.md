@@ -160,8 +160,9 @@ directory unless you pass `--dvc-output-dir`.
 Archives use the open `tar.zst` format alongside a JSON manifest, so your data
 stays recoverable with standard tools even without CargoShip installed: `gunzip`
 the manifest, read it with `jq`, then unpack the chunks with `tar` and `zstd`.
-A small upload's files are stored as plain objects, a file split across chunks
-has to be concatenated, and an encrypted manifest needs its KMS key. By default
+A small upload's files are stored as plain objects, and an encrypted manifest
+needs its KMS key. No file is split: one larger than the chunk size gets a chunk
+of its own, so each file comes out of one object whole. By default
 the manifest records a SHA-256 for every chunk and file, so
 `cargoship verify --deep` can prove the stored bytes are intact and
 `cargoship restore` checks each file as it writes it. The

@@ -40,8 +40,10 @@ the bucket.
 
 The unit that becomes **one S3 object**. The chunker groups source files into
 chunks (targeting a size range), then the archiver writes each chunk as a
-`tar.zst` (or `.tar`) object. A very large file may be split across multiple
-chunks (see [split-file records](/reference/format/split-files)). Chunk IDs are
+`tar.zst` (or `.tar`) object. A file larger than the chunk size gets a chunk of
+its own: the upload commands don't split files. (The format can record a file
+split across chunks, as [split-file records](/reference/format/split-files), and
+readers handle them.) Chunk IDs are
 unique within an upload but not necessarily contiguous.
 
 ## Frame
