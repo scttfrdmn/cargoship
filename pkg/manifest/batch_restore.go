@@ -1802,8 +1802,13 @@ func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGro
 	if partial {
 		decodedStart = fr.UncompressedOffset
 	}
+	var whole []*FileEntry
 	for _, entry := range g.files {
 		n, err := se.writeFrameFile(raw, decodedStart, entry, root, destDir)
+		if errors.Is(err, errNotInFrame) {
+			whole = append(whole, entry)
+			continue
+		}
 		if err != nil {
 			se.noteFailure(stats, 1, err)
 			continue
@@ -1811,31 +1816,50 @@ func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGro
 		atomic.AddInt64(&stats.Restored, 1)
 		atomic.AddInt64(&stats.Bytes, n)
 	}
+	// #1427: a file the frame doesn't hold where the index says is restored
+	// from the whole chunk, which finds its member by name.
+	if len(whole) > 0 {
+		se.restoreGroup(ctx, &chunkGroup{s3Key: key, files: whole}, root, destDir, stats)
+	}
 }
+
+// errNotInFrame is writeFrameFile's error for a file its frame's decoded
+// bytes don't hold where the frame index says (#1427).
+var errNotInFrame = errors.New("not where the frame index places it")
 
 // writeFrameFile writes entry from raw, decoded tar bytes that start at offset
 // decodedStart of its chunk's tar stream, and returns the bytes written.
+//
+// #1427: the file's own tar header must sit right before its data in raw, and
+// name the entry. The slice is placed by the frame's recorded uncompressed
+// offset, which nothing checked: with the offset 512 bytes off, the header
+// didn't parse, the check below was skipped, and a file with no checksum of
+// its own was written with the wrong bytes. When the header is not there, or
+// names another member, it returns errNotInFrame, and the caller restores the
+// file from the whole chunk.
 func (se *SelectiveExtractor) writeFrameFile(raw []byte, decodedStart int64, entry *FileEntry, root *os.Root, destDir string) (int64, error) {
 	sliceStart := entry.ArchiveOffset - decodedStart
 	if sliceStart < 0 || sliceStart+entry.Size > int64(len(raw)) {
-		return 0, fmt.Errorf("%s: not within its frame in %s (truncated or mismatched chunk)", entry.Path, entry.S3Key)
+		return 0, fmt.Errorf("%s: %w in %s (truncated or mismatched chunk)", entry.Path, errNotInFrame, entry.S3Key)
+	}
+	hdr, hdrOK := tarHeaderBefore(raw, sliceStart)
+	if !hdrOK || hdr.Name != entry.Path {
+		return 0, fmt.Errorf("%s: %w in %s (no tar header for it there)", entry.Path, errNotInFrame, entry.S3Key)
 	}
 	// #910: bound the slice by the tar header too. Archives written before #910
 	// recorded the scan-time size for a file that changed before archiving, so the
 	// manifest size can disagree with the tar entry; slicing it padded a shrunk
-	// file with the next file's bytes. The entry's 512-byte header sits right
-	// before ArchiveOffset; when it's in this frame, its size must agree.
-	hdr, hdrOK := tarHeaderBefore(raw, sliceStart)
-	if hdrOK && hdr.Size != 0 && hdr.Size != entry.Size {
+	// file with the next file's bytes. A size in a PAX record leaves the
+	// header's own field 0; the whole chunk reads it.
+	if hdr.Size == 0 && entry.Size != 0 {
+		return 0, fmt.Errorf("%s: %w in %s (its size is not in its tar header)", entry.Path, errNotInFrame, entry.S3Key)
+	}
+	if hdr.Size != entry.Size {
 		return 0, fmt.Errorf("%s: the archive holds %d bytes but the manifest records %d "+
 			"(the file changed while it was being uploaded)", entry.Path, hdr.Size, entry.Size)
 	}
-	// #974: the same header carries the archived mode. When it lies in an
-	// earlier frame, restoreMode falls back as for a direct object.
-	var hdrMode int64
-	if hdrOK {
-		hdrMode = hdr.Mode
-	}
+	// #974: the same header carries the archived mode.
+	hdrMode := hdr.Mode
 	content := raw[sliceStart : sliceStart+entry.Size]
 
 	// #270: mirror the whole-chunk path — never write bytes that fail the

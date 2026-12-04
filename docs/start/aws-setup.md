@@ -120,16 +120,20 @@ Add these only if you use the matching features:
   `--tag-chunks` (ghostship: `tag_chunks: true`), since S3 denies a tagged upload
   without it. Add `s3:GetObjectTagging` too for `lifecycle tag-existing`. A
   default upload sends no tags and needs neither.
-- **Live pricing** (`estimate`, the budget gate and the `cost` commands) —
-  `pricing:GetProducts` (and `ce:GetCostAndUsage` for some cost reports).
-  Without it they price from CargoShip's built-in table.
+- **Live pricing** (`estimate`, the budget gate, the `cost` commands, `analyze`,
+  and the data-transfer estimate of `restore` and `browse`) —
+  `pricing:GetProducts`. Without it they price from CargoShip's built-in table
+  and say so on stderr; `restore` and `browse` wait at most 10 seconds for it.
+  See [How CargoShip prices](/guides/cost/pricing).
 - **CloudWatch alerts** — `cloudwatch:PutMetricData`.
 
 ::: tip Least privilege
 Scope `Resource` to the exact bucket and prefix you archive into rather than
 `*`. You can grant `s3:DeleteObject` only if you plan to use
-[`delete`/`scuttle`](/reference/commands/destructive) — omit it for
-upload-only roles.
+[`delete`/`scuttle`](/reference/commands/destructive), and omit it for
+upload-only roles. Without it, though, a failed upload can't delete the objects it
+had stored: it reports `cleanup incomplete` with the keys it left, and you remove
+them later with a role that can.
 :::
 
 ## Verify access

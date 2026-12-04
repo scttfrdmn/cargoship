@@ -119,7 +119,7 @@ test-unit: ## Run fast unit tests only (no external dependencies)
 	go test -short -race -timeout=60s -cover ./...
 	@echo "✅ Unit tests passed"
 
-test-integration: ## Run integration tests (requires LocalStack/Docker)
+test-integration: ## Run integration tests (in-process S3 emulator; no Docker or AWS needed)
 	@echo "🔗 Running integration tests..."
 	go test -tags=integration -race -timeout=300s ./...
 	@echo "✅ Integration tests passed"

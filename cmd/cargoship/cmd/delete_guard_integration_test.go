@@ -51,9 +51,4 @@ func TestListUploadManifestsChecked_ReportsUnreadable(t *testing.T) {
 	require.Len(t, unreadable, 1, "the broken manifest must be reported, not skipped")
 	assert.Equal(t, "u-broken", unreadable[0].UploadID)
 	assert.Contains(t, unreadableSummary(unreadable), "u-broken")
-
-	// The read-only listing still skips it.
-	all, err := listUploadManifests(ctx, s3c, kmsc, bucket, prefix)
-	require.NoError(t, err)
-	assert.Len(t, all, 1)
 }

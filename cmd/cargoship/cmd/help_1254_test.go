@@ -77,9 +77,10 @@ var uploadIDInHelp = regexp.MustCompile(`(?:uploads/|--upload-id |resume |projec
 
 // TestHelp_ExampleUploadIDsHaveTheRealForm pins #1254: examples used IDs such
 // as 20231208-123456-abcd1234 and 20240101-abc123, which upload never makes.
-// The real form is YYYYMMDD-<8 hex> (pkg/pipeline: NewPipeline).
+// The real form is YYYYMMDD-<16 hex> (manifest.NewUploadID), or YYYYMMDD-<8 hex>
+// for an upload made before v0.51.0 (#1436).
 func TestHelp_ExampleUploadIDsHaveTheRealForm(t *testing.T) {
-	real := regexp.MustCompile(`^\d{8}-[0-9a-f]{8}$`)
+	real := regexp.MustCompile(`^\d{8}-([0-9a-f]{16}|[0-9a-f]{8})$`)
 	var walk func(c *cobra.Command)
 	walk = func(c *cobra.Command) {
 		for _, m := range uploadIDInHelp.FindAllStringSubmatch(helpOf(c), -1) {

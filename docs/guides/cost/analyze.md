@@ -68,7 +68,8 @@ estimated migration time, and recommendations.
 
 For AWS, `analyze` prices every cost the way [`estimate`](/guides/cost/estimate)
 does: live from the AWS Price List API first, CargoShip's built-in table second,
-and net of your [contract pricing](/guides/cost/estimate#contract-pricing).
+and net of your [contract pricing](/guides/cost/pricing#contract-pricing). See
+[How CargoShip prices](/guides/cost/pricing) for the rules.
 
 - **Live first.** It reads the bucket's region's prices from the Price List with
   the credentials `--profile` names (or the default chain), which need

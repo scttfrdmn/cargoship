@@ -16,6 +16,8 @@ dataset sizes, storage-class choices, and cost trade-offs.
 | Version ML datasets and push them through DVC | [ML datasets with DVC](/tutorials/ml-dvc) |
 | Run shared buckets for a whole lab and keep spend attributable | [Lab data manager](/tutorials/lab-manager) |
 | Oversee grant budgets and produce sponsor-ready reports | [Principal investigator](/tutorials/principal-investigator) |
+| Budget on your institution's negotiated prices (EDP, PPA, the GDEW egress waiver) | [How CargoShip prices](/guides/cost/pricing), then [Budgets & volume quotas](/guides/cost/budgets) |
+| Back up NAS boxes or lab machines unattended, on a schedule | [Fleet tutorial (end-to-end)](/enterprise/fleet-tutorial) |
 | Come from `rclone` or `aws s3 cp` and want the equivalent commands | [Migrating from rclone / aws cli](/tutorials/migrating) |
 
 ::: info How tutorials relate to the rest of the docs

@@ -192,7 +192,7 @@ for you and reports the estimated cost:
 - `--max-restore-cost` — abort if the estimated retrieval cost exceeds this USD limit.
   The check runs before any retrieval is requested, so an aborted restore costs nothing.
   It compares the **net** retrieval cost, after your
-  [contract pricing](/guides/cost/estimate#contract-pricing).
+  [contract pricing](/guides/cost/pricing#contract-pricing).
 - `--dry-run` — show the size and estimated cost without requesting a retrieval or
   restoring anything.
 
@@ -235,7 +235,7 @@ transfer:
 On many small chunks the requests can cost far more than the gigabytes: 1,000
 GLACIER chunks of 10 MiB at `expedited` cost $10.29, $10 of it requests. The
 prices are CargoShip's built-in table (said on stderr), net of your
-[contract pricing](/guides/cost/estimate#contract-pricing): a `retrieval_per_gb`
+[contract pricing](/guides/cost/pricing#contract-pricing): a `retrieval_per_gb`
 override replaces the per-GB fee, a discount on `retrieval` comes off both, and
 either shows as `net (list $…, savings $…)`.
 
@@ -245,7 +245,7 @@ in the bucket's region transfers nothing billable, so ignore the line there. The
 price is AWS's internet egress, live from the Price List when the credentials
 allow `pricing:GetProducts` (else the built-in table, said on stderr), at its first
 tier: it errs high, never low. With an
-[egress waiver](/guides/cost/estimate#egress-waiver-gdew) configured, the line
+[egress waiver](/guides/cost/pricing#egress-waiver-gdew) configured, the line
 reads:
 
 ```
@@ -254,9 +254,10 @@ reads:
 
 `--max-restore-cost` caps the retrieval only, not the data transfer. With
 `--json`, the dry run gives `retrieval_cost_usd` (net), `retrieval_cost_list_net`,
-`egress_cost_usd` (net) and `egress` (`list_cost`, `net_cost`, `savings`,
-`list_price_per_gb`, `price_source`, `waiver`, `waiver_percent`, `assumes`); a
-finished restore's JSON gains `egress_cost_usd`. Nothing records restore costs in
+`egress_cost_usd` (net) and `egress` (`size_gb`, `list_cost`, `net_cost`,
+`savings`, `list_price_per_gb`, `price_source`, `discounts_applied`, `waiver`,
+`waiver_percent`, `assumes`); a finished restore's JSON gains `egress_cost_usd`.
+Where each price comes from is on [How CargoShip prices](/guides/cost/pricing). Nothing records restore costs in
 the budget ledger: budgets count uploads.
 
 ::: warning Retrieval costs real money

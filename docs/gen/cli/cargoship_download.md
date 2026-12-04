@@ -45,18 +45,19 @@ cargoship download S3_URL OUTPUT_DIR [flags]
 ### Options
 
 ```
-      --dry-run          Show what would be downloaded without actually downloading
-      --files strings    Comma-separated file paths to download: the recorded path, a unique path suffix, or a unique file name (as restore --file)
-      --flatten          Write downloaded files by basename into the output dir instead of recreating their directory structure
-  -h, --help             help for download
-      --no-verify        Skip restore-time checksum verification (faster, but won't detect corrupted stored data)
-      --overwrite        Replace files that already exist at the destination (by default the restore is refused)
-      --pattern string   Filter files by glob pattern (e.g., '*.log')
-  -r, --region string    AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
-      --shard-ids ints   Comma-separated list of shard IDs to download (0-7)
-      --skip-existing    Keep files that already exist at the destination and restore the rest
-      --verbose          List each selected file before downloading, and every recorded failure after
-      --workers int      Chunks (or direct-mode objects) to download and extract in parallel (default 16)
+      --allow-relocated   Read an upload copied or moved here whose manifest records another upload ID, from its own objects (keys under the recorded upload's uploads/<id>/ are read under this upload's)
+      --dry-run           Show what would be downloaded without actually downloading
+      --files strings     Comma-separated file paths to download: the recorded path, a unique path suffix, or a unique file name (as restore --file)
+      --flatten           Write downloaded files by basename into the output dir instead of recreating their directory structure
+  -h, --help              help for download
+      --no-verify         Skip restore-time checksum verification (faster, but won't detect corrupted stored data)
+      --overwrite         Replace files that already exist at the destination (by default the restore is refused)
+      --pattern string    Filter files by glob pattern (e.g., '*.log')
+  -r, --region string     AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
+      --shard-ids ints    Comma-separated list of shard IDs to download (0-7)
+      --skip-existing     Keep files that already exist at the destination and restore the rest
+      --verbose           List each selected file before downloading, and every recorded failure after
+      --workers int       Chunks (or direct-mode objects) to download and extract in parallel (default 16)
 ```
 
 ### Options inherited from parent commands

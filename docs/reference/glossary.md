@@ -10,12 +10,53 @@ loop of one [writer](#writer) in [fleet mode](/enterprise/ghost-ship).
 manifest, as specified in the [format spec](/reference/format/). Not a synonym
 for upload or dataset.
 
+<a id="baseline"></a>**Baseline** — A fleet agent's saved copy of the last
+[signed config](#signed-config) it adopted, with its signature, under
+`~/.cargoship/fleet-baseline/` (`--config-baseline-dir`). Every pulled config is
+checked against it: no lower `version`, no different config under the same
+`version`, no return to the old signature format, and no
+[scope expansion](#scope-expansion) unless the new config allows it. It also
+keeps the writer's [pins](#pin). `ghostship validate-config --baseline` runs the
+same checks before you deploy. See
+[signed config](/enterprise/ghost-ship#signed-config-over-s3-pull-mode).
+
+<a id="budget-store"></a>**Budget store** — Where budgets and recorded spend are
+kept: `~/.cargoship/budgets.json` by default, or the local path or
+`s3://bucket/prefix` that `CARGOSHIP_BUDGET_STORE` or
+`cost_control.budget_store_location` names. Machines that should count toward
+the same budgets must name the same store; `budget --store` affects only that
+one command. See [where budgets are stored](/guides/cost/budgets#where-budgets-are-stored).
+
+<a id="built-in-price-table"></a>**Built-in price table** — CargoShip's dated
+table of AWS prices, used for any price it can't read [live](#live-pricing). Each
+price taken from it is named on stderr:
+`⚠️  pricing: … priced from CargoShip's built-in table (verified DATE, N days old): REASON`.
+See [where the prices come from](/guides/cost/pricing#where-the-prices-come-from).
+
+<a id="carried-forward-totals"></a>**Carried-forward totals** — When the
+[budget store](#budget-store) passes 10,000 spend records, the oldest are folded
+into one total per project (spend, volume, record count, first and last date).
+Totals and burn rates stay the same; only the per-record detail is gone.
+
 **Chunk** — The unit that becomes one S3 object in a chunked upload. The chunker
 groups source files into chunks (targeting a size range) and the archiver writes
 each as a `tar.zst` object, or a plain `.tar` when most of its files are already
-compressed. A file larger than a chunk is split across several (see
-[split-file records](/reference/format/split-files)). Chunk IDs are unique within
-an upload but not necessarily contiguous.
+compressed. A chunk holds up to 1,000 files, and a file larger than the chunk
+size gets a chunk of its own. (The format can also split a file across chunks,
+as [split-file records](/reference/format/split-files), and readers handle them,
+but today's upload commands don't split files.) Chunk IDs are unique within an
+upload but not necessarily contiguous.
+
+<a id="contract-pricing"></a>**Contract pricing** — Your negotiated AWS prices,
+set under `cost_control.pricing`: [discounts](#discount),
+[price overrides](#price-override) and an [egress waiver](#egress-waiver-gdew).
+Every estimate, cost record and budget check is then [net](#net) of them. See
+[contract pricing](/guides/cost/pricing#contract-pricing).
+
+<a id="cost-budget"></a>**Cost budget** — A project's, or the
+[global ceiling](#global-ceiling)'s, maximum recorded spend in USD, compared on
+[net](#net). Contrast with [volume quota](#volume-quota). An upload that would
+pass either limit is refused before it writes anything.
 
 <a id="dataset"></a>**Dataset** — A chain of [versions](#version) of one source directory, made by
 repeated `cargoship sync` runs (or `upload --incremental`). Each version records
@@ -35,8 +76,18 @@ uncompressed S3 object under `uploads/<id>/files/`, with no chunks or shards.
 CargoShip chooses it for up to 1000 files, under 500 MB in total and an average
 under 5 MB; `--direct-upload=false` turns it off.
 
+<a id="discount"></a>**Discount** — A `cost_control.pricing.discounts` entry: a
+percentage off the [list price](#list-price), optionally only for some storage
+classes or parts of the bill. Discounts apply one after another.
+
 **Download** — Pulling files that are already in an immediately-readable storage
 class ([`cargoship download`](/guides/downloading)). Contrast with *restore*.
+
+<a id="egress-waiver-gdew"></a>**Egress waiver (GDEW)** — AWS's Global Data Egress
+Waiver for qualifying research and education institutions, set with
+`cost_control.pricing.egress_waiver`. It changes only the `restore` and `browse`
+estimate of data transfer out. AWS applies it at the payer account, as a credit
+on the next month's bill. See [GDEW](/guides/cost/pricing#egress-waiver-gdew).
 
 **Execution context** — The mode CargoShip runs in (`local` or `repl`), saved by
 `cargoship context switch`, or set for one command with `--context`. See [Execution contexts](/guides/config/contexts).
@@ -56,9 +107,34 @@ writer's signed config under `BASE/fleet/<id>/`. An agent started with
 `--config-url` writes its data to `writers/<id>/` at the bucket root, not under
 the base ([#958](https://github.com/scttfrdmn/cargoship/issues/958)).
 
+<a id="follow-root-symlink"></a>**`follow_root_symlink`** — A fleet `watch_paths`
+key. `true` lets an agent back up a watch path that is a symbolic link to a
+directory; the agent [pins](#pin) the directory it resolves to. Without it, a
+watch path that is a link fails every cycle. See
+[a watch path that is a symbolic link](/enterprise/ghost-ship#a-watch-path-that-is-a-symbolic-link).
+
 **Frame** — An independently decodable zstd frame inside a chunk. Chunks are cut
 into frames every 16 MiB by default (`--frame-size`), and the manifest's frame
 index lets restore fetch one file with a ranged GET.
+
+<a id="global-ceiling"></a>**Global ceiling** — The org-wide cost budget and volume
+quota (`budget set --global`), checked for every upload whether or not it has
+`--project`. Once a [budget store](#budget-store) exists, every completed upload
+and sync counts toward it.
+
+<a id="heartbeat"></a>**Heartbeat** — The status a fleet agent writes after each
+backup cycle, `writers/<id>/status.json`: its host, release, config version,
+health, sources and last error. `fleet status` and `fleet monitor` read it. See
+[monitoring](/enterprise/ghost-ship#monitoring).
+
+<a id="list-price"></a>**List price** — AWS's published price, read
+[live](#live-pricing) or from the [built-in table](#built-in-price-table).
+Without [contract pricing](#contract-pricing), every CargoShip figure is at list.
+
+<a id="live-pricing"></a>**Live pricing** — Reading prices from the AWS Price List
+API at run time, CargoShip's default. It needs credentials allowed
+`pricing:GetProducts`; `cost_control.require_live_pricing` makes the budget gate
+refuse an upload it would price otherwise.
 
 **Manifest** — The JSON index of an upload (`manifest.json.gz`, gzip-compressed;
 `manifest.encrypted.json.gz` with `--encrypt-manifest`). It maps every file entry
@@ -67,10 +143,25 @@ Git/DVC metadata. The current format is 2.2; 2.0 and 2.1 remain readable, and a
 3.x manifest is refused. It is the source of truth for all later operations — see
 the [manifest schema](/reference/format/manifest).
 
+<a id="net"></a>**Net** — A price or cost after your
+[contract pricing](#contract-pricing). Budgets are enforced on net. Without
+contract pricing, net equals [list](#list-price); the **savings** are list less
+net.
+
 **Partial manifest** — The manifest an upload saves while it runs
 (`manifest.partial.json.gz`, or `manifest.partial.encrypted.json.gz`), recording
 the chunks stored so far so an interrupted upload can be resumed. It is removed
 when the upload completes.
+
+<a id="pin"></a>**Pin** — The directory a
+[`follow_root_symlink`](#follow-root-symlink) watch path resolved to on the
+agent's first cycle, kept in the [baseline](#baseline) as `root_links`. Once the
+link points anywhere else, the agent refuses that path, until a config version
+that sets `allow_scope_expansion: true` lets it pin afresh.
+
+<a id="price-override"></a>**Price override** — A fixed negotiated rate for one
+storage class, under `cost_control.pricing.price_overrides`. It replaces the
+[list price](#list-price), and no [discount](#discount) applies on top.
 
 **Project** — A cost-tracking label. Assigning `--project ID` on upload or sync
 groups spend so you can set [budgets and quotas](/guides/cost/budgets) and
@@ -81,6 +172,16 @@ retrieval (a thaw step with retrieval cost) and selection by path (`--file`),
 hash, Git commit, DVC stage, or everything (`--all`)
 ([`cargoship restore`](/guides/restoring)). Contrast with *download*.
 
+<a id="savings"></a>**Savings** — [List](#list-price) less [net](#net): what
+your contract pricing is worth on a figure.
+
+<a id="scope-expansion"></a>**Scope expansion** — A fleet config change that
+widens what a writer reads or deletes: a new or broader watch path, fewer
+excludes, following a link, enabling `delete_after_archive`, or dropping
+encryption. An agent refuses such a config unless it sets
+`allow_scope_expansion: true`; `validate-config --baseline` reports each one as
+`WIDENS-SCOPE`.
+
 **Shard** — An S3 key prefix (`shard-0`, `shard-1`, …) that chunks are spread
 across. Each shard gets its own upload workers, so the **shard count** mainly sets
 upload concurrency (shards × 2 workers × 4 parts in flight). S3's per-prefix
@@ -88,6 +189,17 @@ request limits apply only after S3 has scaled a prefix. The count is chosen
 [adaptively](/guides/features/sharding) (4–32) or set with `--shard-count`;
 `--shard-strategy` (round-robin, hash, size, type, directory) decides which shard
 a chunk lands in. Older docs and help call this "CargoHold".
+
+<a id="signed-config"></a>**Signed config** — A fleet writer's config, signed with
+the fleet's ed25519 key (`ghostship sign-config`) and pulled by the agent from
+`BASE/fleet/<id>/`. The agent refuses a config that doesn't verify against the
+public key it was deployed with, or that is bound to another writer, base or
+bucket.
+
+<a id="source-link"></a>**`source_link`** — The manifest field that records the
+symbolic link an upload's source was given as, when the source was a link to a
+directory; `source_path` is the directory it pointed to. See the
+[manifest schema](/reference/format/manifest).
 
 **Storage class / tier** — The S3 storage class an object is written with
 (STANDARD, INTELLIGENT_TIERING, GLACIER, DEEP_ARCHIVE, …). CargoShip can assign
@@ -108,12 +220,18 @@ that `upload` prints, to inspection and restore commands.
 <a id="version"></a>**Version** — One upload within a [dataset](#dataset), with a 1-based ordinal.
 `restore --dataset-id ID` with `--version N` or `--as-of YYYY-MM-DD` selects one.
 
+<a id="volume-quota"></a>**Volume quota** — A project's, or the
+[global ceiling](#global-ceiling)'s, maximum recorded volume in GB, measured
+before compression. Contrast with [cost budget](#cost-budget).
+
 <a id="writer"></a>**Writer** — An identity that writes into a shared bucket under its own
 `writers/<id>/` key segment, set with `--writer-id` (or a fleet config's
-`writer_id`). In fleet mode each writer has its own write-only IAM identity.
+`writer_id`). In fleet mode each writer has its own write-only IAM identity, and
+its budget project is its writer ID.
 
 ## See also
 
 - [Concepts & terminology](/intro/concepts) — the same terms in context.
+- [How CargoShip prices](/guides/cost/pricing) — the pricing terms in context.
 - [How it works](/intro/how-it-works).
 - [Cheat sheet](/reference/cheatsheet).
