@@ -75,6 +75,7 @@ cargoship restore S3_URL OUTPUT_DIR [flags]
   -h, --help                     help for restore
       --json                     Output restore statistics as JSON
       --max-restore-cost float   Abort if estimated retrieval cost exceeds this USD amount
+      --newest-name-wins         When names from different versions differ only in case or Unicode normalization and the destination can't tell them apart, restore the newer version's file and leave the older out (a rename, or two files; by default the restore is refused)
       --no-verify                Skip restore-time checksum verification (faster, but won't detect corrupted stored data)
       --overwrite                Replace files that already exist at the destination (by default the restore is refused)
   -r, --region string            AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)

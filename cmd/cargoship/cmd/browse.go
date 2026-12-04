@@ -149,7 +149,8 @@ Examples:
 			// SetPrefix: likewise the prefix it was read from (#1032).
 			se := manifest.NewSelectiveExtractor(m, s3Client, maxCacheBytes).SetBucket(bucket).
 				SetPrefix(prefix).
-				SetExisting(existing.policy())
+				SetExisting(existing.policy()).
+				SetNewestNameWins(existing.newestNameWins) // #1433
 
 			// Glacier pre-flight check on the chunks needed for selected files.
 			chunkKeys := se.ChunkKeysForPaths(result.SelectedPaths)

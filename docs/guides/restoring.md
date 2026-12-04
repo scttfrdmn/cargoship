@@ -106,8 +106,17 @@ cargoship restore s3://my-bucket/archives ./as-of --all \
 
 Without `--version` or `--as-of`, `--dataset-id` restores the latest version.
 `--version` and `--as-of` are mutually exclusive. `--as-of` names a day in your
-local time zone and includes every version made on it. A file renamed only in case
-or Unicode normalization between versions comes back under its newest name.
+local time zone and includes every version made on it.
+
+Two names from different versions can differ only in case or Unicode
+normalization (`Data.csv` in version 1, `data.csv` in version 2). The manifest
+can't tell a rename from two separate files, and a case-insensitive destination
+(macOS, Windows) or a normalizing one (macOS) can hold only one of them. By
+default such a restore is refused before anything is written, and the error names
+each pair. Restore to a destination that tells the names apart (a case-sensitive
+Linux filesystem) to keep both, or pass `--newest-name-wins` to restore the newer
+version's file and leave the older one out. The summary then lists every name
+that was left out.
 
 ## Integrity: verified as it restores
 

@@ -134,7 +134,8 @@ Examples:
 				SetVerify(!noVerify).
 				SetFlatten(flatten).
 				SetExisting(existing.policy()).
-				SetConcurrency(workers) // #1173: --workers was accepted and never read
+				SetNewestNameWins(existing.newestNameWins). // #1433
+				SetConcurrency(workers)                     // #1173: --workers was accepted and never read
 
 			// Step 2: Determine which files to download based on filters
 			query := manifest.NewManifestQuery(m)
