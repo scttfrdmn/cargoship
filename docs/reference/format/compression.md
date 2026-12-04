@@ -130,6 +130,8 @@ one frame holds it.
 The index lives in three additive fields (all `omitempty`):
 
 - `format_features` — contains `"frames"` when any chunk carries a frame index.
+  Since format 2.3 `required_features` does too: `frames` is a
+  [must-understand feature](/reference/format/#format-features).
 - `chunks[].frames[]` — per frame: `compressed_offset`, `compressed_size` (its
   byte range within the chunk object, for a ranged `GET`), `uncompressed_offset`,
   and `uncompressed_size` (its span in the tar stream).

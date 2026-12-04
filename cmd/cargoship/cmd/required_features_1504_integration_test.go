@@ -7,6 +7,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -88,6 +89,28 @@ func TestReaders_RefuseAnUnknownRequiredFeature(t *testing.T) {
 			out, err := runOut(t, r.cmd(), append(r.args(t), "--region", testRegion)...)
 			assert.NoError(t, err, "%s: %s", r.name, out)
 		}
+	})
+
+	t.Run("a chunked upload with frames requires frames", func(t *testing.T) {
+		body := strings.Repeat("cargoship-test 1504 framed\n", 1000)
+		src := writeSourceTree(t, map[string]string{"a.txt": body, "b.txt": body, "c.txt": body})
+		const prefix = "framed-1504"
+		out, err := e.upload(t, src, prefix, "--direct-upload=false", "--frame-size", "8KiB")
+		require.NoError(t, err, out)
+		ms := e.manifestsUnder(t, prefix)
+		require.Len(t, ms, 1)
+		assert.Equal(t, []string{manifest.FormatFeatureFrames}, ms[0].RequiredFeatures)
+	})
+
+	t.Run("an encrypted manifest requires encrypted-manifest", func(t *testing.T) {
+		const prefix = "sealed-1504"
+		out, err := e.upload(t, src, prefix, "--kms-key-id", e.newKey(t), "--encrypt-manifest")
+		require.NoError(t, err, out)
+		id := uploadIDFromKeys(t, prefix, e.keys(t, prefix))
+		m, err := manifest.DownloadFromS3WithDecryption(context.Background(), e.s3, e.kms, e.bucket, prefix, id)
+		require.NoError(t, err)
+		assert.Contains(t, m.RequiredFeatures, manifest.FormatFeatureEncryptedManifest)
+		assert.Contains(t, m.FormatFeatures, manifest.FormatFeatureEncryptedManifest)
 	})
 
 	t.Run("an unknown required feature is refused", func(t *testing.T) {

@@ -128,6 +128,9 @@ it, the error says which case you're in:
   [#919](https://github.com/scttfrdmn/cargoship/issues/919)).
 - **"is newer than this cargoship reads … upgrade cargoship".** The manifest has a
   newer major format version (3.x). Install a newer CargoShip.
+- **"this archive needs a newer cargoship".** The manifest requires a
+  [format feature](/reference/format/#format-features) this version doesn't
+  understand, and reading it anyway could misread it. Install a newer CargoShip.
 
 Without a usable manifest the data is still recoverable by hand: chunks are
 `tar.zst` (or `.tar`) objects and direct-upload objects are the files themselves.

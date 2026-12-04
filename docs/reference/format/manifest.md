@@ -19,9 +19,11 @@ reader in any language.
 - **Encryption:** optionally KMS-envelope-encrypted into a
   `manifest.encrypted.json[.gz]` wrapper — see
   [Encryption](/reference/format/encryption).
-- **Version:** the top-level `version` is `"2.2"` for current uploads; the
+- **Version:** the top-level `version` is `"2.3"` for current uploads; the
   reader is additive/version-tolerant and still parses older manifests. See
-  [format versioning](/reference/format/#format-versioning).
+  [format versioning](/reference/format/#format-versioning). A reader refuses a
+  manifest whose `required_features` names a feature it doesn't know; see
+  [format features](/reference/format/#format-features).
 
 ::: info Timestamps
 All time fields serialize as RFC 3339 / ISO 8601 strings (Go `time.Time`), e.g.
@@ -116,12 +118,19 @@ type Manifest struct {
 	// existed; verify --deep treats those as unverifiable rather than assuming.
 	ChecksumAlgorithm string `json:"checksum_algorithm,omitempty"`
 
-	// FormatFeatures lists optional format-2.1 capabilities present in this
+	// FormatFeatures lists the optional format capabilities present in this
 	// manifest, e.g. "frames" when chunks carry a random-access frame index
 	// (#436). Absent/empty means none; readers must ignore features they do not
 	// recognize. It is advisory — the presence of the underlying fields
 	// (ChunkEntry.Frames, FileEntry.ArchiveOffset) is authoritative.
 	FormatFeatures []string `json:"format_features,omitempty"`
+
+	// RequiredFeatures lists the features in FormatFeatures that a reader must
+	// understand to read this manifest correctly (format 2.3, #1504): frames,
+	// direct and encrypted-manifest today. A reader refuses a manifest that
+	// requires a feature it doesn't know ("this archive needs a newer
+	// cargoship"). ToJSON adds each one the manifest uses, so a writer needn't.
+	RequiredFeatures []string `json:"required_features,omitempty"`
 
 	// Encryption (Issue #163)
 	Encryption *EncryptionMetadata `json:"encryption,omitempty"` // Encryption configuration if enabled
@@ -485,7 +494,7 @@ fields populated):
 
 ```json
 {
-  "version": "2.2",
+  "version": "2.3",
   "upload_id": "20260721-a1b2c3d4",
   "created_at": "2026-07-21T12:34:56Z",
   "completed_at": "2026-07-21T12:40:00Z",

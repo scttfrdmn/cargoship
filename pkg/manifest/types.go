@@ -83,12 +83,19 @@ type Manifest struct {
 	// existed; verify --deep treats those as unverifiable rather than assuming.
 	ChecksumAlgorithm string `json:"checksum_algorithm,omitempty"`
 
-	// FormatFeatures lists optional format-2.1 capabilities present in this
+	// FormatFeatures lists the optional format capabilities present in this
 	// manifest, e.g. "frames" when chunks carry a random-access frame index
 	// (#436). Absent/empty means none; readers must ignore features they do not
 	// recognize. It is advisory — the presence of the underlying fields
 	// (ChunkEntry.Frames, FileEntry.ArchiveOffset) is authoritative.
 	FormatFeatures []string `json:"format_features,omitempty"`
+
+	// RequiredFeatures lists the features in FormatFeatures that a reader must
+	// understand to read this manifest correctly (format 2.3, #1504): frames,
+	// direct and encrypted-manifest today. A reader refuses a manifest that
+	// requires a feature it doesn't know ("this archive needs a newer
+	// cargoship"). ToJSON adds each one the manifest uses, so a writer needn't.
+	RequiredFeatures []string `json:"required_features,omitempty"`
 
 	// Encryption (Issue #163)
 	Encryption *EncryptionMetadata `json:"encryption,omitempty"` // Encryption configuration if enabled

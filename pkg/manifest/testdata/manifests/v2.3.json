@@ -1,0 +1,168 @@
+{
+  "version": "2.3",
+  "upload_id": "20261201-4ef7b34b",
+  "created_at": "2026-11-30T22:49:57.279656-08:00",
+  "completed_at": "2026-11-30T22:49:57.318037-08:00",
+  "source_path": "/home/fixture/src",
+  "hostname": "fixture-host",
+  "previous_manifest_id": "20261201-42dfe6bb",
+  "sync_type": "incremental",
+  "dataset_id": "20261201-42dfe6bb",
+  "version_ordinal": 2,
+  "bucket": "example-bucket",
+  "prefix": "backups",
+  "region": "us-east-1",
+  "total_files": 1,
+  "total_bytes": 20000000,
+  "total_chunks": 1,
+  "shard_count": 10,
+  "compression_type": "zstd",
+  "compression_level": 3,
+  "compression_ratio": 1,
+  "checksum_algorithm": "sha256",
+  "format_features": [
+    "versioning",
+    "frames"
+  ],
+  "required_features": [
+    "frames"
+  ],
+  "files": [
+    {
+      "path": "/home/fixture/src/data/log2.txt",
+      "size": 20000000,
+      "mod_time": "2026-11-30T22:49:57.252643633-08:00",
+      "chunk_id": 0,
+      "shard_id": 0,
+      "s3_key": "uploads/20261201-4ef7b34b/shard-0/chunk-0.tar.zst",
+      "archive_offset": 512,
+      "checksum": "2b79463a09676423d72c323c8b3a0c5d01fc4bb06ee1fcb87fcec3dd2ce00483",
+      "content_hash": "ac4e046e279513d918c588a08d996489"
+    }
+  ],
+  "chunks": [
+    {
+      "id": 0,
+      "shard_id": 0,
+      "s3_key": "uploads/20261201-4ef7b34b/shard-0/chunk-0.tar.zst",
+      "file_count": 1,
+      "file_paths": [
+        "/home/fixture/src/data/log2.txt"
+      ],
+      "uncompressed_size": 20000000,
+      "compressed_size": 2413,
+      "created_at": "2026-11-30T22:49:57.279995-08:00",
+      "uploaded_at": "2026-11-30T22:49:57.318022-08:00",
+      "frames": [
+        {
+          "compressed_offset": 0,
+          "compressed_size": 1989,
+          "uncompressed_offset": 0,
+          "uncompressed_size": 16777728,
+          "checksum": "7268418b67046456c17a3d06931f926447e483a25e71aca385604c72a35b0ea9"
+        },
+        {
+          "compressed_offset": 1989,
+          "compressed_size": 424,
+          "uncompressed_offset": 16777728,
+          "uncompressed_size": 3224064,
+          "checksum": "90c8ebf3b2c8fb7575e4d4dfaaca973e7b47b3cb88c7f709cbc78cf0985a88f6"
+        }
+      ]
+    }
+  ],
+  "shards": [
+    {
+      "id": 0,
+      "prefix": "backups/uploads/20261201-4ef7b34b/shard-0",
+      "chunk_count": 1,
+      "file_count": 1,
+      "uncompressed_size": 20000000,
+      "compressed_size": 2413,
+      "chunk_keys": [
+        "uploads/20261201-4ef7b34b/shard-0/chunk-0.tar.zst"
+      ]
+    },
+    {
+      "id": 1,
+      "prefix": "backups/uploads/20261201-4ef7b34b/shard-1",
+      "chunk_count": 0,
+      "file_count": 0,
+      "uncompressed_size": 0,
+      "compressed_size": 0,
+      "chunk_keys": []
+    },
+    {
+      "id": 2,
+      "prefix": "backups/uploads/20261201-4ef7b34b/shard-2",
+      "chunk_count": 0,
+      "file_count": 0,
+      "uncompressed_size": 0,
+      "compressed_size": 0,
+      "chunk_keys": []
+    },
+    {
+      "id": 3,
+      "prefix": "backups/uploads/20261201-4ef7b34b/shard-3",
+      "chunk_count": 0,
+      "file_count": 0,
+      "uncompressed_size": 0,
+      "compressed_size": 0,
+      "chunk_keys": []
+    },
+    {
+      "id": 4,
+      "prefix": "backups/uploads/20261201-4ef7b34b/shard-4",
+      "chunk_count": 0,
+      "file_count": 0,
+      "uncompressed_size": 0,
+      "compressed_size": 0,
+      "chunk_keys": []
+    },
+    {
+      "id": 5,
+      "prefix": "backups/uploads/20261201-4ef7b34b/shard-5",
+      "chunk_count": 0,
+      "file_count": 0,
+      "uncompressed_size": 0,
+      "compressed_size": 0,
+      "chunk_keys": []
+    },
+    {
+      "id": 6,
+      "prefix": "backups/uploads/20261201-4ef7b34b/shard-6",
+      "chunk_count": 0,
+      "file_count": 0,
+      "uncompressed_size": 0,
+      "compressed_size": 0,
+      "chunk_keys": []
+    },
+    {
+      "id": 7,
+      "prefix": "backups/uploads/20261201-4ef7b34b/shard-7",
+      "chunk_count": 0,
+      "file_count": 0,
+      "uncompressed_size": 0,
+      "compressed_size": 0,
+      "chunk_keys": []
+    },
+    {
+      "id": 8,
+      "prefix": "backups/uploads/20261201-4ef7b34b/shard-8",
+      "chunk_count": 0,
+      "file_count": 0,
+      "uncompressed_size": 0,
+      "compressed_size": 0,
+      "chunk_keys": []
+    },
+    {
+      "id": 9,
+      "prefix": "backups/uploads/20261201-4ef7b34b/shard-9",
+      "chunk_count": 0,
+      "file_count": 0,
+      "uncompressed_size": 0,
+      "compressed_size": 0,
+      "chunk_keys": []
+    }
+  ]
+}

@@ -26,7 +26,7 @@
     "shards"
   ],
   "properties": {
-    "version": { "type": "string", "description": "Manifest format version; 2.2 is current. The reader is additive/version-tolerant and still parses older manifests." },
+    "version": { "type": "string", "description": "Manifest format version; 2.3 is current. The reader is additive/version-tolerant and still parses older manifests." },
     "upload_id": { "type": "string" },
     "created_at": { "type": "string", "format": "date-time" },
     "completed_at": { "type": "string", "format": "date-time" },
@@ -50,7 +50,8 @@
     "compression_level": { "type": "integer" },
     "compression_ratio": { "type": "number" },
     "checksum_algorithm": { "type": "string", "description": "Hash for chunk/file checksums, e.g. \"sha256\" (#271)." },
-    "format_features": { "type": "array", "items": { "type": "string" }, "description": "Optional format-2.1 capability markers, e.g. \"frames\" (#436)." },
+    "format_features": { "type": "array", "items": { "type": "string" }, "description": "Optional format capability markers, e.g. \"frames\" (#436). A reader ignores a name it does not know." },
+    "required_features": { "type": "array", "items": { "type": "string" }, "description": "The format features a reader must understand to read this manifest (format 2.3, #1504): frames, direct, encrypted-manifest. A reader refuses a name it does not know. Each is also listed in format_features." },
     "encryption": { "type": ["object", "null"] },
     "deduplication": { "type": ["object", "null"] },
     "version_info": { "type": ["object", "null"] },
