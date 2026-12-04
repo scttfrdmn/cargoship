@@ -1697,6 +1697,25 @@ func (se *SelectiveExtractor) downloadChunkRange(ctx context.Context, s3Key stri
 	return body, out.ContentRange != nil, nil
 }
 
+// frameBytes returns frame fr's compressed bytes from body, a ranged GET of
+// it that the server honored (partial) or the whole object when it ignored the
+// Range (#1429). Either way the result must be exactly fr.CompressedSize
+// bytes: a frame outside the object, or a partial answer of another length,
+// is an error.
+func frameBytes(body []byte, partial bool, fr *FrameEntry) ([]byte, error) {
+	if !partial {
+		end := fr.CompressedOffset + fr.CompressedSize
+		if fr.CompressedOffset < 0 || fr.CompressedSize <= 0 || end < fr.CompressedOffset || end > int64(len(body)) {
+			return nil, fmt.Errorf("frame [%d, %d) is outside the %d-byte object", fr.CompressedOffset, end, len(body))
+		}
+		body = body[fr.CompressedOffset:end]
+	}
+	if int64(len(body)) != fr.CompressedSize {
+		return nil, fmt.Errorf("ranged read of a %d-byte frame returned %d bytes", fr.CompressedSize, len(body))
+	}
+	return body, nil
+}
+
 // findFrame returns the frame whose uncompressed span fully contains
 // [offset, offset+size), or nil if no single frame covers it (#436). Framing cuts
 // only at file boundaries, so a whole file is always contained in one frame.
@@ -1774,11 +1793,21 @@ func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGro
 	}
 	atomic.AddInt64(&stats.ChunksDownloaded, 1)
 
+	// #1429: a backend that ignores the Range returns the whole object. The
+	// frame is cut out of it, so its checksum is still verified and only it is
+	// decoded. The checksum used to be skipped then, and the whole object
+	// decoded, so a tampered frame restored from a Range-ignoring endpoint,
+	// defeating #439's check of a hostile one.
+	comp, err = frameBytes(comp, partial, fr)
+	if err != nil {
+		se.noteFailure(stats, all, fmt.Errorf("%s: %w in %s", label, err, key))
+		return
+	}
+
 	// #439: when the frame carries a content checksum, verify the fetched
 	// compressed bytes before decoding — the strong per-range witness that
-	// catches a changed/hostile endpoint without trusting the S3 ETag. Only when
-	// the Range was honored (otherwise comp is the whole object, not the frame).
-	if partial && fr.Checksum != "" {
+	// catches a changed/hostile endpoint without trusting the S3 ETag.
+	if fr.Checksum != "" {
 		if !canRecomputeChecksum(se.manifest.ChecksumAlgorithm) {
 			// CSH-SEC-005: unverifiable frame witness, fail closed
 			se.noteFailure(stats, all, fmt.Errorf("%s: frame checksum algorithm %q cannot be verified", label, se.manifest.ChecksumAlgorithm))
@@ -1802,12 +1831,8 @@ func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGro
 		se.noteFailure(stats, all, fmt.Errorf("%s: %w", label, err))
 		return
 	}
-	// The decoded bytes start at fr.UncompressedOffset when the Range was honored;
-	// if the backend ignored it and returned the whole object, they start at 0.
-	decodedStart := int64(0)
-	if partial {
-		decodedStart = fr.UncompressedOffset
-	}
+	// comp is the frame alone, so its decoded bytes start at fr.UncompressedOffset.
+	decodedStart := fr.UncompressedOffset
 	var whole []*FileEntry
 	for _, entry := range g.files {
 		n, err := se.writeFrameFile(raw, decodedStart, entry, root, destDir)
