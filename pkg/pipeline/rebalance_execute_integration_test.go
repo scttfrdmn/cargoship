@@ -14,7 +14,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -92,7 +91,7 @@ func runRebalanceScenario(t *testing.T, basePrefix string, nFiles int, wantDelet
 	res, err := RebalanceShards(ctx, m, &RebalanceConfig{
 		ImbalanceThreshold: 1.2,
 		S3Client:           client, Bucket: bucket, Prefix: prefix, UploadID: uploadID,
-		CompressionType: m.CompressionType, StorageClass: types.StorageClassStandard,
+		CompressionType: m.CompressionType,
 	})
 	require.NoError(t, err)
 	require.True(t, res.Success)
