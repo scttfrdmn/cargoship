@@ -29,8 +29,12 @@ from `BASE/fleet/<id>/` but writes its data and heartbeat to `writers/<id>/` at 
 - restore from `s3://BUCKET/writers/<id>/uploads/<upload-id>`;
 - prune with `cargoship dataset prune s3://BUCKET/writers/<id> …`.
 
-An agent started as `ghostship run SOURCE s3://BUCKET/BASE` writes under
-`BASE/writers/<id>/` instead. This page uses the signed-config form throughout.
+An agent started as `ghostship run SOURCE s3://BUCKET/BASE --writer-id ID` writes
+under `BASE/writers/<id>/` instead. That form needs a writer id (`--writer-id`, `auto`
+or `CARGOSHIP_WRITER_ID`) and exits `2` without one: it used to write to `BASE`
+itself, where `fleet status` and `fleet monitor` never look
+([#1448](https://github.com/scttfrdmn/cargoship/issues/1448)). This page uses the
+signed-config form throughout.
 :::
 
 ## How it works
@@ -87,6 +91,8 @@ Each entry names one directory to back up. Only `path` is required.
 | `exclude_patterns` | **works** | Patterns to omit (see below). |
 | `storage_class` | **works** | Per-path S3 storage class, e.g. `STANDARD_IA`, `GLACIER_IR`. |
 | `follow_root_symlink` | **works** (since v0.48.0) | `true` lets the agent back up a `path` that is a symbolic link to a directory, pinned to the directory it first resolves to. See [A watch path that is a symbolic link](#a-watch-path-that-is-a-symbolic-link). |
+| `allow_empty_source` | **works** (since v0.51.0) | `true` lets a cycle go ahead when `path` holds no files. Without it the cycle fails: an unmounted share, or the directory Docker creates for a missing bind-mount source, is empty, and with `--track-deletes` the cycle would record every file deleted. See [An empty or shrinking source is refused](/guides/sync#an-empty-or-shrinking-source-is-refused). |
+| `max_delete_percent` | **works** (since v0.51.0) | The largest share (`1`-`100`) of the previous version's files one cycle may record deleted. Omitted means `50`; `100` turns the cap off. A cycle over the cap fails. |
 | `include_patterns` | **not implemented; refused** | The agent ignores it and backs up every file under `path` ([#710](https://github.com/scttfrdmn/cargoship/issues/710)). |
 | `min_age` | **not implemented; refused** | The agent backs up files whatever their age. |
 | `recursive` | **not implemented; refused** | The agent always walks `path` recursively. |
@@ -529,7 +535,7 @@ signed-config agents, point the commands at the bucket root:
 ```bash
 cargoship fleet status  s3://my-bucket                # last check-in and health, per writer
 cargoship fleet status  s3://my-bucket --json         # also config_error, delta_source
-cargoship fleet monitor s3://my-bucket --once         # alert on writers gone stale
+cargoship fleet monitor s3://my-bucket --once         # alert on writers gone stale or unhealthy
 ```
 
 The table shows each writer's host, the cargoship release it runs (`VERSION`), the config
@@ -542,6 +548,11 @@ report (on stderr with `--json`). A heartbeat that exists but
 can't be read, usually for lack of `kms:Decrypt`, is reported after the others, and
 `fleet status` exits 1; `fleet monitor` fails that pass.
 
+A writer's age is from the earlier of the heartbeat's `updated_at`, on the writer's clock,
+and when S3 stored it, on S3's, so a writer whose clock runs ahead can't look fresh after
+it stops. A writer whose clock ran more than 5 minutes ahead of S3's is `HEALTHY NO`, with
+the skew as its last error; `--json` has `stored_at`, when S3 stored the heartbeat.
+
 A writer with objects under `writers/<id>/` but no usable heartbeat (no `status.json`, or
 one that doesn't parse) is listed after the others as `HEALTHY NO`, with the reason, how
 old its newest object is, and whether it has finished a backup. In `--json` it has
@@ -553,11 +564,25 @@ first backup", not stale, while its newest object is younger than `--threshold`.
 uploads stop for longer than that, it is stale. A writer that has never written anything
 has no `writers/<id>/` prefix, so the control side can't see it at all.
 
+A writer that checks in on time can still be failing, so `fleet monitor` checks a fresh
+heartbeat too. It alerts on the writer as **unhealthy** when it reports a `config_error`
+(its last config pull was refused, so it runs the last config it adopted), when a source
+has had no successful backup for longer than `--threshold` or has none recorded (an agent
+records successes only since it started), when it lists no sources, or when its clock ran
+more than 5 minutes ahead of S3's. A source that failed its last cycle but succeeded within
+`--threshold` is logged as degraded, not alerted on.
+
+A pass that finds **no writer at all** fails and alerts too: the URL is usually wrong.
+Given a prefix below the bucket root, it prints the bucket-root URL, where signed-config
+agents report. Pass `--allow-empty` for a fleet whose agents haven't reported yet.
+
 `fleet monitor` fires a stale-writer alert (and evaluates budgets) through the channels you
 configure with `cargoship alerts`; run it on a schedule from the control machine. The
-alert secrets must be in its environment (see
-[environment variables](/reference/environment-variables)). With `--once` it exits 1 when
-a writer is stale or an alert or budget check fails. On the box itself, use Compose:
+unhealthy-writer and empty-fleet alerts are stale-writer alerts too, so the same channels
+and a `WriterStaleSeconds` alarm catch them. The alert secrets must be in its environment
+(see [environment variables](/reference/environment-variables)). With `--once` it exits 1
+when a writer is stale or unhealthy, no writer is found, or an alert or budget check
+fails. On the box itself, use Compose:
 
 ```bash
 docker compose -f ./lab-nas-1/compose.yaml ps

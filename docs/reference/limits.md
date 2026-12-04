@@ -144,10 +144,9 @@ upload whatever its age or progress. See
 - **`restore` and `browse`** wait at most 10 seconds for the data-transfer price
   from the AWS Price List, then use the built-in table.
 - **Other lookups** give up after 30 seconds, and a failed lookup isn't retried
-  for 15 minutes by the same process. In a long-running process, such as a
-  `ghostship run` agent, the budget gate can keep using the table's price for up
-  to 24 hours after one failure
-  ([#1443](https://github.com/scttfrdmn/cargoship/issues/1443)).
+  for 15 minutes by the same process. The budget gate of a long-running process,
+  such as a `ghostship run` agent, also uses the table's price for those 15
+  minutes, then tries the live price again.
 - **Data transfer out** is priced at the first tier of internet egress ($0.09 per
   GB in us-east-1, for the first 10 TB a month), and the free 100 GB a month isn't
   subtracted, so the estimate errs high.

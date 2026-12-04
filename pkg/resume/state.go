@@ -201,6 +201,19 @@ func DeleteState(uploadID string) error {
 	return nil
 }
 
+// MarkCompleted records in uploadID's state that its upload completed, for a
+// state file that couldn't be deleted when it did (#1438): IsComplete then
+// reports it, so no command offers to resume it and `resume clean --completed`
+// removes it.
+func MarkCompleted(uploadID string) error {
+	state, err := LoadState(uploadID)
+	if err != nil {
+		return err
+	}
+	state.Completed = true
+	return SaveState(state)
+}
+
 // CleanupOldStates removes state files older than the specified duration
 func CleanupOldStates(maxAge time.Duration) (int, error) {
 	states, err := ListStates()

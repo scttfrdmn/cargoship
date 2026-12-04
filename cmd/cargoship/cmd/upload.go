@@ -881,8 +881,9 @@ Examples:
 						}
 					}
 					// #1294: a direct upload stores each file as its own object.
+					// #1443: --auto-tier at its dearest class, not STANDARD.
 					load := budgetLoad{sizeGB: float64(srcBytes) / (1024 * 1024 * 1024),
-						objects: gateObjects(ctx, pipelineConfig, absPath, len(sf))}
+						objects: gateObjects(ctx, pipelineConfig, absPath, len(sf)), classes: autoTierClasses(tierSelector)}
 					if err := enforceBudgetCaps(ctx, mgr, dvcProject, cargoconfig.StorageClass(storageClass), region, load); err != nil {
 						return err
 					}
@@ -995,10 +996,15 @@ Examples:
 			// store. --tag labels a project's record only, as its warning
 			// above says. Best-effort: the upload already succeeded, so a
 			// recording error is a warning, never a command failure.
+			// #1438: a resume records the whole upload, not only what it sent.
+			uploadedBytes := result.TotalBytes
+			if resumeUploadID != "" {
+				uploadedBytes = resumedUploadBytes(pipe.GetManifest(), uploadedBytes)
+			}
 			if dvcProject != "" {
-				recordUploadCost(ctx, cmd, dvcProject, storageClass, region, result, uploadTagMap)
+				recordUploadCost(ctx, cmd, dvcProject, storageClass, region, result, uploadedBytes, uploadTagMap)
 			} else if budgetStoreExists() {
-				recordUploadCost(ctx, cmd, "", storageClass, region, result, nil)
+				recordUploadCost(ctx, cmd, "", storageClass, region, result, uploadedBytes, nil)
 			}
 
 			// v0.13.0: DVC auto-annotation — annotate each FileEntry with its DVC stage
@@ -1137,17 +1143,7 @@ Examples:
 	cmd.Flags().String("tier-max", "", "Maximum storage tier (STANDARD, STANDARD_IA, GLACIER, DEEP_ARCHIVE) - prevents automatic selection of more restrictive tiers")
 
 	// Issue #164: Tier chunking strategy (opt-in tier-aware chunking)
-	cmd.Flags().String("tier-strategy", "youngest-file", `Tier chunking strategy (requires --auto-tier):
-  youngest-file: Conservative strategy - assigns tier based on youngest file per chunk (default)
-  tier-aware:    Optimal cost - groups files by tier before chunking (30-60% savings)
-
-⚠️  WARNING: --auto-tier, with either strategy, can store GLACIER/DEEP_ARCHIVE objects; tier-aware puts more data there:
-  • GLACIER: 90-day minimum storage ($0.004/GB-month, $0.01/GB retrieval, 3-5hr access)
-  • DEEP_ARCHIVE: 180-day minimum ($0.00099/GB-month, $0.02/GB retrieval, 12hr access)
-  • Early deletion penalties apply if removed before minimum duration
-  • Best for long-term archives accessed <1x per year
-
-  See: https://github.com/scttfrdmn/cargoship/issues/168`)
+	cmd.Flags().String("tier-strategy", "youngest-file", tierStrategyHelp())
 
 	cmd.Flags().IntVar(&shardCount, "shard-count", 0, "Shards for parallel uploads: 0 auto-selects 4-32 (falls back to 8), or set 1-32 manually")
 	// #316: the default is round-robin because that is what CargoShip has always
@@ -1430,8 +1426,9 @@ func uploadManifestExists(ctx context.Context, s3Client *s3.Client, bucket, pref
 // recordUploadCost records a completed upload's cost against its project budget
 // so `cargoship budget status <project>` reflects real spend and persists it
 // across runs (#246). Best-effort: any failure is a warning to stderr, never a
-// command error — the upload has already succeeded.
-func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storageClass, region string, result *pipeline.Result, tags map[string]string) {
+// command error — the upload has already succeeded. bytes is the upload's size:
+// result.TotalBytes, or the whole upload's for a resume (#1438).
+func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storageClass, region string, result *pipeline.Result, bytes int64, tags map[string]string) {
 	mgr, err := loadCostManager(ctx)
 	if err != nil {
 		_, _ = fmt.Fprintf(cmd.OutOrStderr(), "⚠️  cost tracking skipped: %v\n", err)
@@ -1440,7 +1437,7 @@ func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storag
 	if err := mgr.RecordCompletedUpload(
 		ctx,
 		result.UploadID,
-		result.TotalBytes,
+		bytes,
 		result.StoredObjects(), // #1294: one per file in direct mode
 		cargoconfig.StorageClass(storageClass),
 		region,

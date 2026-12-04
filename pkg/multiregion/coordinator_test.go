@@ -831,13 +831,19 @@ func TestDefaultCoordinator_backgroundServices(t *testing.T) {
 
 // Test executeUploadWithFailover error paths to improve coverage
 func TestDefaultCoordinator_executeUploadWithFailover_errorPaths(t *testing.T) {
-	config := createValidMultiRegionConfig()
-	config.Failover.AutoFailover = true
-	coordinator := NewCoordinator()
 	ctx := context.Background()
-	err := coordinator.Initialize(ctx, config)
-	require.NoError(t, err)
-	defer func() { _ = coordinator.Shutdown(ctx) }() // Ensure cleanup
+	// #1494: each subtest gets a coordinator whose AutoFailover is set before
+	// Initialize starts the detection loop, which reads it. Flipping it on a
+	// running coordinator raced that loop.
+	newCoordinator := func(t *testing.T, autoFailover bool) *DefaultCoordinator {
+		t.Helper()
+		config := createValidMultiRegionConfig()
+		config.Failover.AutoFailover = autoFailover
+		coordinator := NewCoordinator()
+		require.NoError(t, coordinator.Initialize(ctx, config))
+		t.Cleanup(func() { _ = coordinator.Shutdown(ctx) })
+		return coordinator
+	}
 
 	request := &UploadRequest{
 		ID:             "test-failover-error-1",
@@ -847,8 +853,7 @@ func TestDefaultCoordinator_executeUploadWithFailover_errorPaths(t *testing.T) {
 	}
 
 	t.Run("upload failure with failover disabled", func(t *testing.T) {
-		// Temporarily disable auto failover
-		coordinator.config.Failover.AutoFailover = false
+		coordinator := newCoordinator(t, false)
 
 		// Force a failure by setting high error rate
 		region := &Region{
@@ -860,12 +865,11 @@ func TestDefaultCoordinator_executeUploadWithFailover_errorPaths(t *testing.T) {
 		assert.Error(t, err)
 		assert.Nil(t, result)
 		assert.Contains(t, err.Error(), "is unhealthy")
-
-		// Re-enable auto failover
-		coordinator.config.Failover.AutoFailover = true
 	})
 
 	t.Run("upload failure with failover enabled", func(t *testing.T) {
+		coordinator := newCoordinator(t, true)
+
 		// Set the primary region to unhealthy to trigger failover
 		region := &Region{
 			Name:   "us-east-1",

@@ -156,12 +156,24 @@ type AccessibilityReport struct {
 	// JustRequested contains the Frozen keys RequestRestore issued RestoreObject
 	// for. Check alone leaves it empty.
 	JustRequested []string
-	// EstimatedCostUSD is the approximate retrieval fee for frozen objects
-	// (USD), net of the GlacierRestorer's contract pricing (#1391).
+	// EstimatedCostUSD is the approximate cost of retrieving the objects
+	// (USD), net of the GlacierRestorer's contract pricing (#1391): the
+	// restore requests and per-GB retrieval fees of the frozen objects, and
+	// the per-GB retrieval fee of the GLACIER_IR, STANDARD_IA and ONEZONE_IA
+	// objects, which are read without a restore but bill each GB read (#1442).
 	EstimatedCostUSD float64
 	// RetrievalListNet is EstimatedCostUSD at list prices and net, and the
 	// savings.
 	RetrievalListNet pricing.Amount
+	// RestoreRequestsListNet is the restore requests' part of
+	// RetrievalListNet.
+	RestoreRequestsListNet pricing.Amount
+	// RestoreRequests is how many restore requests RestoreRequestsListNet
+	// prices: one per frozen object.
+	RestoreRequests int
+	// RetrievalClasses are the storage classes whose retrieval was priced, in
+	// the order first seen. The prices are the fallback table's.
+	RetrievalClasses []string
 	// DiscountsApplied names the discounts and price overrides that priced
 	// the retrieval.
 	DiscountsApplied []string
@@ -212,16 +224,34 @@ func NewGlacierRestorer(client GlacierS3Client, days int32) *GlacierRestorer {
 }
 
 // Check inspects each key's storage state with HeadObject and estimates the
-// retrieval cost of the frozen ones. It is read-only: it never issues
-// RestoreObject, so it is safe for a dry run and for a cost check that has to
-// happen before any money is spent (#973). Call RequestRestore afterwards to
-// start the retrievals.
+// cost of retrieving the objects: the restore requests and per-GB retrieval of
+// the frozen ones, and the per-GB retrieval fee of the GLACIER_IR,
+// STANDARD_IA and ONEZONE_IA ones (#1442), net of the contract pricing. It is
+// read-only: it never issues RestoreObject, so it is safe for a dry run and for
+// a cost check that has to happen before any money is spent (#973). Call
+// RequestRestore afterwards to start the retrievals.
 func (gr *GlacierRestorer) Check(ctx context.Context, bucket string, keys []string, tier RestoreTier) (*AccessibilityReport, error) {
 	if tier == "" {
 		tier = DefaultRestoreTier
 	}
 
 	report := &AccessibilityReport{}
+	// What each class's retrieval bills for, priced once per class below.
+	type billed struct {
+		requests int
+		bytes    int64
+	}
+	byClass := map[config.StorageClass]*billed{}
+	bill := func(class config.StorageClass, requests int, bytes int64) {
+		b, ok := byClass[class]
+		if !ok {
+			b = &billed{}
+			byClass[class] = b
+			report.RetrievalClasses = append(report.RetrievalClasses, string(class))
+		}
+		b.requests += requests
+		b.bytes += bytes
+	}
 
 	for _, key := range keys {
 		info, err := gr.locate(ctx, bucket, key)
@@ -232,30 +262,39 @@ func (gr *GlacierRestorer) Check(ctx context.Context, bucket string, keys []stri
 		report.Objects = append(report.Objects, *info)
 		report.TotalSizeGB += float64(info.SizeBytes) / (1024 * 1024 * 1024)
 
+		class := config.StorageClass(info.StorageClass)
 		switch info.Status {
 		case GlacierObjectAccessible:
 			report.Accessible = append(report.Accessible, key)
+			// #1442: readable now, but GLACIER_IR and the IA classes bill
+			// each GB read. A restored copy of an archive object doesn't.
+			if !pricingfallback.NeedsRestore(class) && pricingfallback.RetrievalPricePerGB(class, string(tier)) > 0 {
+				bill(class, 0, info.SizeBytes)
+			}
 
 		case GlacierObjectRestoreInProgress:
 			report.InProgress = append(report.InProgress, key)
 
 		case GlacierObjectFrozen:
-			// The per-GB retrieval fee, from the canonical table (#237, #1391),
-			// net of the contract pricing: a retrieval_per_gb override, else
-			// the list less the retrieval discounts. DEEP_ARCHIVE has no
-			// Expedited tier, so it is priced as Standard.
-			class := config.StorageClass(info.StorageClass)
-			r := gr.Contract.Rate(class, pricingfallback.ComponentRetrieval, "",
-				pricingfallback.RetrievalPricePerGB(class, string(tier)))
-			cost := r.Cost(float64(info.SizeBytes) / (1024 * 1024 * 1024))
-			report.RetrievalListNet = report.RetrievalListNet.Plus(cost)
-			report.EstimatedCostUSD = report.RetrievalListNet.NetCost
-			if r.Override || r.Net != r.List {
-				report.DiscountsApplied = pricing.MergeNames(report.DiscountsApplied, r.Applied...)
-			}
+			// A restore request, and the per-GB retrieval fee, by tier.
+			// DEEP_ARCHIVE has no Expedited tier, so it is priced as Standard.
+			bill(class, 1, info.SizeBytes)
 			report.Frozen = append(report.Frozen, key)
 		}
 	}
+
+	// From the canonical table (#237, #1391), net of the contract pricing,
+	// through the pricer the cost calculator's restore estimates use (#1442).
+	for _, name := range report.RetrievalClasses {
+		class := config.StorageClass(name)
+		b := byClass[class]
+		rc := gr.Contract.Retrieval(class, string(tier), b.requests, float64(b.bytes)/(1024*1024*1024))
+		report.RetrievalListNet = report.RetrievalListNet.Plus(rc.Total())
+		report.RestoreRequestsListNet = report.RestoreRequestsListNet.Plus(rc.Requests)
+		report.RestoreRequests += b.requests
+		report.DiscountsApplied = pricing.MergeNames(report.DiscountsApplied, rc.Applied...)
+	}
+	report.EstimatedCostUSD = report.RetrievalListNet.NetCost
 
 	return report, nil
 }
@@ -510,6 +549,10 @@ func FormatAccessibilityReport(report *AccessibilityReport, tier RestoreTier) st
 		}
 		fmt.Fprintf(&sb, "💰 Estimated retrieval cost: $%.4f USD%s (%.2f GB at %s tier)\n",
 			report.EstimatedCostUSD, note, report.TotalSizeGB, tier)
+		// #1442: the restore requests are billed per object, whatever its size.
+		if req := report.RestoreRequestsListNet; req.NetCost > 0 {
+			fmt.Fprintf(&sb, "   including $%.4f for %d restore request(s)\n", req.NetCost, report.RestoreRequests)
+		}
 	}
 
 	return sb.String()

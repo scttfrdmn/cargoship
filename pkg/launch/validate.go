@@ -75,6 +75,11 @@ func ValidateConfig(c *GhostShipConfig) []ConfigIssue {
 				add(SeverityError, field+".exclude_patterns", fmt.Sprintf("invalid glob %q", p))
 			}
 		}
+		// #1450: a share of the previous version's files; 0 is the default.
+		if wp.MaxDeletePercent < 0 || wp.MaxDeletePercent > 100 {
+			add(SeverityError, field+".max_delete_percent",
+				fmt.Sprintf("max_delete_percent must be 1-100 (or omitted for the default), got %d", wp.MaxDeletePercent))
+		}
 	}
 
 	// archival_rules are optional (#604): the directory-sync daemon ignores them, so

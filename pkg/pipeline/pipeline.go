@@ -226,6 +226,12 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 			}
 			switch {
 			case downloadErr == nil:
+				// #1435: only an upload of this source to this destination. Any
+				// other one used to be finished with this source's files.
+				if err := refuseOtherTarget(partialManifest, config); err != nil {
+					return nil, err
+				}
+				p.resumeSource = partialManifest.SourcePath
 				// Create builder from existing manifest
 				builder, err = manifest.NewBuilderFromExisting(partialManifest)
 				if err != nil {
@@ -335,6 +341,13 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 
 // Run executes the pipeline
 func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
+	// #1435: a resume scans the source its upload records, whatever SourcePath
+	// NewPipeline was given.
+	if p.resumeSource != "" && !sameSourcePath(p.resumeSource, rootPath) {
+		return nil, fmt.Errorf("refusing to resume upload %s: it is an upload of %s, not of %s",
+			p.config.UploadID, p.resumeSource, filepath.ToSlash(rootPath))
+	}
+
 	// #1436: before the first write, since S3 overwrites without asking.
 	if err := p.checkUploadIDUnused(ctx); err != nil {
 		return nil, err
@@ -639,6 +652,9 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string) error {
 	if choice.walkErr != nil {
 		// Log warning but continue with standard path
 		fmt.Printf("Warning: Failed to estimate workload, using standard upload path: %v\n", choice.walkErr)
+	} else if choice.fileCount > 0 {
+		// #1438: the resume state's totals until the scan has its exact count.
+		p.setScanTotals(choice.fileCount, choice.totalSize)
 	}
 	useDirectUpload := choice.direct
 	if useDirectUpload {
@@ -1010,8 +1026,6 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 			p.mu.Lock()
 			p.errors = append(p.errors, job.Error)
 			p.mu.Unlock()
-		} else {
-			p.markFirstStored() // #1244: the uploader recorded it before sending the job on
 		}
 
 		// Update progress
@@ -1019,7 +1033,18 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 		p.progress.progress.ChunksCompleted++
 		p.progress.progress.BytesProcessed += atomic.LoadInt64(&job.ArchiveSize)
 		p.progress.progress.FilesProcessed += int64(job.Chunk.FileCount)
+		if job.Error == nil {
+			// #1438: the resume state's completed counts, of stored chunks only.
+			p.progress.progress.StoredFiles += int64(job.Chunk.FileCount)
+			p.progress.progress.StoredBytes += job.Chunk.TotalSize
+		}
 		p.progress.mu.Unlock()
+
+		if job.Error == nil {
+			// #1244: the uploader recorded it before sending the job on. After
+			// the counts above, so the first state save includes this chunk.
+			p.markFirstStored()
+		}
 	}
 
 	// Get final progress
@@ -1509,12 +1534,14 @@ func (p *Pipeline) saveLocalState() error {
 	p.uploadStateMu.Lock()
 	state := p.uploadState.(*resume.UploadState)
 
-	// Update progress from pipeline tracker
+	// Update progress from pipeline tracker. #1438: the totals were never set,
+	// so every state recorded 0 of 0, and the completed counts included failed
+	// and cancelled chunks. Both are now the scan's and the stored chunks'.
 	p.progress.mu.RLock()
 	state.TotalFiles = p.progress.progress.TotalFiles
 	state.TotalBytes = p.progress.progress.TotalBytes
-	state.CompletedFiles = p.progress.progress.FilesProcessed
-	state.CompletedBytes = p.progress.progress.BytesProcessed
+	state.CompletedFiles = p.progress.progress.StoredFiles
+	state.CompletedBytes = p.progress.progress.StoredBytes
 	p.progress.mu.RUnlock()
 
 	// Save to disk with atomic write
@@ -1549,8 +1576,13 @@ func (p *Pipeline) deleteLocalState() {
 	}
 
 	if err := resume.DeleteState(uploadID); err != nil {
-		// Log but don't fail - state cleanup is not critical
+		// Log but don't fail - state cleanup is not critical. #1438: mark it
+		// completed, so nothing offers to resume it and `resume clean
+		// --completed` removes it.
 		fmt.Printf("Warning: Failed to delete local state for %s: %v\n", uploadID, err)
+		if merr := resume.MarkCompleted(uploadID); merr != nil {
+			fmt.Printf("Warning: Failed to mark local state for %s completed: %v\n", uploadID, merr)
+		}
 	}
 }
 
@@ -1704,6 +1736,19 @@ func (p *Pipeline) GetProgress() Progress {
 	p.progress.mu.RLock()
 	defer p.progress.mu.RUnlock()
 	return p.progress.progress
+}
+
+// setScanTotals records the files and bytes the scan found, the totals the
+// local resume state records (#1438). They were never set, so every state
+// recorded 0 of 0: upload never offered to resume it, and `cargoship resume`'s
+// budget gate checked nothing.
+func (p *Pipeline) setScanTotals(files, bytes int64) {
+	if p == nil || p.progress == nil {
+		return
+	}
+	p.progress.mu.Lock()
+	p.progress.progress.TotalFiles, p.progress.progress.TotalBytes = files, bytes
+	p.progress.mu.Unlock()
 }
 
 // SetProgressCallback sets a callback for progress updates

@@ -184,3 +184,49 @@ func TestMonitorBudgets_UsesInternalNotifier(t *testing.T) {
 	assert.Positive(t, atomic.LoadInt32(&count),
 		"MonitorBudgets should deliver a budget alert through the Manager's own notifier")
 }
+
+// TestNotifyUnhealthyAndEmptyFleet_DeliverViaWebhook: the #1420 and #1421
+// alerts go out as stale-writer alerts, so the channels and the
+// WriterStaleSeconds alarm that catch a stale writer catch them too, with a
+// StaleSeconds of at least the threshold.
+func TestNotifyUnhealthyAndEmptyFleet_DeliverViaWebhook(t *testing.T) {
+	testutil.RequireNoGoroutineLeak(t)
+
+	alerts := make(chan BudgetAlert, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var got BudgetAlert
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		alerts <- got
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	mgr := staleWriterWebhookManager(t, server.URL, time.Hour)
+	ctx := context.Background()
+	next := func() BudgetAlert {
+		t.Helper()
+		select {
+		case a := <-alerts:
+			return a
+		case <-time.After(2 * time.Second):
+			t.Fatal("webhook received no alert")
+			return BudgetAlert{}
+		}
+	}
+
+	require.NoError(t, mgr.NotifyUnhealthyWriter(ctx, "lab-nas-1", "source /data has had no successful backup for 30d: boom", 30*24*time.Hour, time.Hour))
+	got := next()
+	assert.Equal(t, AlertTypeStaleWriter, got.Type)
+	assert.Equal(t, "lab-nas-1", got.ProjectID)
+	assert.Contains(t, got.Description, `writer "lab-nas-1" checks in, but is unhealthy`)
+	assert.Contains(t, got.Description, "no successful backup for 30d")
+	assert.Equal(t, (30 * 24 * time.Hour).Seconds(), got.StaleSeconds)
+
+	require.NoError(t, mgr.NotifyUnhealthyWriter(ctx, "w2", "config_error", 0, time.Hour))
+	assert.Equal(t, time.Hour.Seconds(), next().StaleSeconds, "at least the threshold")
+
+	require.NoError(t, mgr.NotifyEmptyFleet(ctx, "s3://b/nas", "try s3://b", 2*time.Hour))
+	got = next()
+	assert.Equal(t, AlertTypeStaleWriter, got.Type)
+	assert.Contains(t, got.Description, "no fleet writer has reported under s3://b/nas")
+	assert.Equal(t, (2 * time.Hour).Seconds(), got.StaleSeconds)
+}

@@ -4,17 +4,22 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
+	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/spf13/cobra"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/aws/costs"
 	pricingpkg "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -137,7 +142,7 @@ Examples:
 			prefix, _ := cmd.Flags().GetString("prefix")
 			uploadID, _ := cmd.Flags().GetString("upload-id")
 			showSavings, _ := cmd.Flags().GetBool("show-savings")
-			return runCostUpload(cmd.Context(), region, bucket, prefix, uploadID, showSavings, jsonOutput)
+			return runCostUpload(cmd.Context(), cmd.ErrOrStderr(), region, bucket, prefix, uploadID, showSavings, jsonOutput)
 		},
 	}
 	uploadCmd.Flags().String("bucket", "", "S3 bucket name (required)")
@@ -592,7 +597,9 @@ func runCostEstimate(ctx context.Context, region, sizeStr, storageClassStr, oper
 
 	// Human-readable output
 	fmt.Printf("💰 %s\n", makeHeader("Cost Estimate"))
-	fmt.Printf("   Size:             %.2f GB (%.2f GB compressed at 22%%)\n", sizeGB, sizeGB*0.22)
+	// #1443: the size as given, priced uncompressed. Compression isn't
+	// modelled (#995), so this no longer claims a 22% compressed size.
+	fmt.Printf("   Size:             %.2f GB\n", sizeGB)
 	fmt.Printf("   Storage Class:    %s\n", storageClassStr)
 	fmt.Printf("   Region:           %s\n", region)
 	fmt.Printf("   Operation:        %s\n", operation)
@@ -620,18 +627,6 @@ func runCostEstimate(ctx context.Context, region, sizeStr, storageClassStr, oper
 		fmt.Printf("   Savings:          $%.4f\n", estimate.TotalCostListNet.Savings)
 		fmt.Printf("   Net Cost:         $%.4f (what budgets are enforced on)\n", estimate.TotalCostListNet.NetCost)
 		fmt.Print(discountsLine("   ", estimate.DiscountsApplied))
-		fmt.Println()
-	}
-
-	// Show compression savings estimate
-	uncompressedCost := estimate.TotalCost / 0.22 // Assuming 22% compression ratio
-	savings := uncompressedCost - estimate.TotalCost
-	if savings > 0 {
-		savingsPercent := (savings / uncompressedCost) * 100
-		fmt.Printf("🗜️  %s\n", makeHeader("Estimated Compression Savings"))
-		fmt.Printf("   Uncompressed Cost:   $%.4f/month\n", uncompressedCost)
-		fmt.Printf("   Compressed Cost:     $%.4f/month\n", estimate.TotalCost)
-		fmt.Printf("   Monthly Savings:     $%.4f (%.1f%% reduction)\n", savings, savingsPercent)
 		fmt.Println()
 	}
 
@@ -871,7 +866,7 @@ func parseStorageClass(class string) (cargoconfig.StorageClass, error) {
 	}
 }
 
-func runCostUpload(ctx context.Context, region, bucket, prefix, uploadID string, showSavings, jsonOutput bool) error {
+func runCostUpload(ctx context.Context, stderr io.Writer, region, bucket, prefix, uploadID string, showSavings, jsonOutput bool) error {
 	// Download manifest from S3
 	awsCfg, err := loadAWSConfig(ctx, region, bucket)
 	if err != nil {
@@ -908,20 +903,39 @@ func runCostUpload(ctx context.Context, region, bucket, prefix, uploadID string,
 	durationDays := now.Sub(m.CreatedAt).Hours() / 24
 	durationMonths := durationDays / 30.0
 
-	// Calculate costs (simplified - using STANDARD pricing)
-	// S3 STANDARD: $0.023 per GB/month
-	pricePerGBMonth := 0.023
+	// #1443: each object priced in the class it is stored in, from the one
+	// table (#237) or live, net of the contract pricing. It was all STANDARD
+	// at $0.023, a price of this command's own.
+	calc := commandCalculator(ctx, stderr, awsCfg.Region)
+	stored, err := storedObjectsByClass(ctx, s3Client, bucket, manifest.OwnObjectKeys(m, prefix))
+	if err != nil {
+		return err
+	}
+	if stored.missing > 0 {
+		_, _ = fmt.Fprintf(stderr, "⚠️  %d of the upload's %d data objects weren't found; they aren't priced\n",
+			stored.missing, stored.missing+stored.objects())
+	}
+	monthlyListNet, storedGB := stored.monthlyCost(ctx, calc)
 	compressedSizeGB := float64(totalCompressedSize) / (1024 * 1024 * 1024)
 	uncompressedSizeGB := float64(m.TotalBytes) / (1024 * 1024 * 1024)
 
-	monthlyCost := compressedSizeGB * pricePerGBMonth
+	monthlyCost := monthlyListNet.NetCost
 	totalSpent := monthlyCost * durationMonths
 
-	// Calculate compression savings
+	// Calculate compression savings, at the stored objects' average price.
+	var pricePerGBMonth float64
+	if storedGB > 0 {
+		pricePerGBMonth = monthlyCost / storedGB
+	}
 	uncompressedCost := uncompressedSizeGB * pricePerGBMonth
 	savingsPerMonth := uncompressedCost - monthlyCost
-	savingsPercent := (savingsPerMonth / uncompressedCost) * 100
-	effectiveCostPerGB := monthlyCost / uncompressedSizeGB
+	var savingsPercent, effectiveCostPerGB float64
+	if uncompressedCost > 0 { // NaN doesn't encode as JSON
+		savingsPercent = (savingsPerMonth / uncompressedCost) * 100
+	}
+	if uncompressedSizeGB > 0 {
+		effectiveCostPerGB = monthlyCost / uncompressedSizeGB
+	}
 
 	if jsonOutput {
 		output := map[string]interface{}{
@@ -933,6 +947,11 @@ func runCostUpload(ctx context.Context, region, bucket, prefix, uploadID string,
 			"compressed_size_gb":    compressedSizeGB,
 			"compression_ratio":     m.CompressionRatio,
 			"monthly_cost":          monthlyCost,
+			"monthly_cost_list_net": monthlyListNet,
+			"stored_gb_by_class":    stored.gbByClass(),
+			"missing_objects":       stored.missing,
+			"price_sources":         calc.PriceSources(),
+			"discounts_applied":     calc.DiscountsApplied(),
 			"total_spent":           totalSpent,
 			"uncompressed_cost":     uncompressedCost,
 			"savings_per_month":     savingsPerMonth,
@@ -956,7 +975,13 @@ func runCostUpload(ctx context.Context, region, bucket, prefix, uploadID string,
 	fmt.Println()
 
 	fmt.Printf("%s\n", makeHeader("💰 Storage Costs"))
-	fmt.Printf("   Monthly Cost:        $%.2f/month\n", monthlyCost)
+	for _, class := range stored.classes() {
+		fmt.Printf("   %-20s %d object(s), %.4f GB\n", string(class)+":", stored.byClass[class].objects,
+			float64(stored.byClass[class].bytes)/(1024*1024*1024))
+	}
+	fmt.Printf("   Prices:              %s\n", priceSourceSummary(calc.PriceSources()))
+	v := newListNetView(contractConfigured(), 2, monthlyListNet)
+	fmt.Printf("   Monthly Cost:        %s/month%s\n", v.usd(monthlyCost), v.note(monthlyListNet))
 	fmt.Printf("   Total Spent:         $%.2f (%.0f days)\n", totalSpent, durationDays)
 	fmt.Println()
 
@@ -968,12 +993,99 @@ func runCostUpload(ctx context.Context, region, bucket, prefix, uploadID string,
 		fmt.Printf("   Uncompressed Cost:   $%.2f/month (if stored uncompressed)\n", uncompressedCost)
 		fmt.Printf("   Savings:             $%.2f/month (%.1f%% reduction)\n",
 			savingsPerMonth, savingsPercent)
-		fmt.Printf("   Effective Cost:      $%.5f/GB (vs $%.3f/GB STANDARD)\n",
+		fmt.Printf("   Effective Cost:      $%.5f/GB (vs $%.5f/GB as stored)\n",
 			effectiveCostPerGB, pricePerGBMonth)
 		fmt.Println()
 	}
 
 	return nil
+}
+
+// storedClasses is an upload's data objects, by the class each is stored in.
+type storedClasses struct {
+	byClass map[cargoconfig.StorageClass]*classObjects
+	// missing counts the objects HeadObject didn't find.
+	missing int
+}
+
+// classObjects is the objects stored in one class, and their bytes.
+type classObjects struct {
+	objects int
+	bytes   int64
+}
+
+// objectHeader is the S3 call storedObjectsByClass makes.
+type objectHeader interface {
+	HeadObject(ctx context.Context, in *s3.HeadObjectInput, optFns ...func(*s3.Options)) (*s3.HeadObjectOutput, error)
+}
+
+// storedObjectsByClass reads the class and size of each of keys in bucket
+// with HeadObject (#1443): the manifest doesn't record the class, and under
+// --auto-tier each object has its own. An object S3 reports no class for is
+// STANDARD. A key not found is counted in missing.
+func storedObjectsByClass(ctx context.Context, client objectHeader, bucket string, keys []string) (storedClasses, error) {
+	s := storedClasses{byClass: map[cargoconfig.StorageClass]*classObjects{}}
+	for _, key := range keys {
+		out, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+		if err != nil {
+			if manifest.IsNotFound(err) {
+				s.missing++
+				continue
+			}
+			return storedClasses{}, fmt.Errorf("head s3://%s/%s: %w", bucket, key, err)
+		}
+		class := cargoconfig.StorageClass(out.StorageClass)
+		if class == "" {
+			class = cargoconfig.StorageClassStandard
+		}
+		c := s.byClass[class]
+		if c == nil {
+			c = &classObjects{}
+			s.byClass[class] = c
+		}
+		c.objects++
+		c.bytes += aws.ToInt64(out.ContentLength)
+	}
+	return s, nil
+}
+
+// objects is how many objects s holds.
+func (s storedClasses) objects() int {
+	n := 0
+	for _, c := range s.byClass {
+		n += c.objects
+	}
+	return n
+}
+
+// classes is s's classes, sorted.
+func (s storedClasses) classes() []cargoconfig.StorageClass {
+	return slices.Sorted(maps.Keys(s.byClass))
+}
+
+// gbByClass is the GB stored in each class.
+func (s storedClasses) gbByClass() map[string]float64 {
+	out := make(map[string]float64, len(s.byClass))
+	for class, c := range s.byClass {
+		out[string(class)] = float64(c.bytes) / (1024 * 1024 * 1024)
+	}
+	return out
+}
+
+// monthlyCost is a month of s's storage priced by calc, at list and net, each
+// class's objects billed at least the class's minimum size, and the GB
+// stored.
+func (s storedClasses) monthlyCost(ctx context.Context, calc *costs.Calculator) (pricingpkg.Amount, float64) {
+	var total pricingpkg.Amount
+	var storedGB float64
+	for _, class := range s.classes() {
+		c := s.byClass[class]
+		sizeGB := float64(c.bytes) / (1024 * 1024 * 1024)
+		charged := pricingfallback.ChargedSizeGB(class, c.objects, sizeGB, float64(c.bytes)/1024/float64(c.objects))
+		total = total.Plus(calc.StorageRate(ctx, class).Cost(charged))
+		storedGB += sizeGB
+	}
+	return total, storedGB
 }
 
 // Project-based cost query functions (Issue #147 Phase 2)
