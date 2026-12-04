@@ -4,6 +4,7 @@ package manifest
 import (
 	"crypto/md5" //nolint:gosec // MD5 used only as a content fingerprint, not for security
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -12,7 +13,21 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/scttfrdmn/cargoship/internal/noatime"
 )
+
+// readSourceFile reads name, a file in the tree being uploaded, as os.ReadFile
+// does, without updating its access time where the system allows it (#1551):
+// --auto-tier tiers each file by its access time.
+func readSourceFile(name string) ([]byte, error) {
+	f, err := noatime.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return io.ReadAll(f)
+}
 
 // ExtractDVCPipeline parses dvc.yaml and dvc.lock located at repoPath and
 // returns pipeline provenance for the named stage.
@@ -48,7 +63,7 @@ func ExtractDVCPipeline(repoPath, stageName string) (*DVCPipeline, error) {
 	// -------------------------------------------------------------------
 	// Parse dvc.yaml
 	// -------------------------------------------------------------------
-	yamlBytes, err := os.ReadFile(dvcYAMLPath) //nolint:gosec // path sanitised above
+	yamlBytes, err := readSourceFile(dvcYAMLPath) // #1551: --auto-tier reads access times
 	if err != nil {
 		if os.IsNotExist(err) {
 			return result, nil // not a DVC pipeline project — graceful fallback
@@ -73,7 +88,7 @@ func ExtractDVCPipeline(repoPath, stageName string) (*DVCPipeline, error) {
 	// -------------------------------------------------------------------
 	// Parse dvc.lock (optional enrichment)
 	// -------------------------------------------------------------------
-	lockBytes, err := os.ReadFile(dvcLockPath) //nolint:gosec // path sanitised above
+	lockBytes, err := readSourceFile(dvcLockPath) // #1551: --auto-tier reads access times
 	if err != nil {
 		if os.IsNotExist(err) {
 			return result, nil // no lock file yet — partial result is fine
@@ -270,7 +285,7 @@ func BuildFileStageIndex(repoPath string) (map[string]string, error) {
 	}
 
 	dvcYAMLPath := filepath.Join(absPath, "dvc.yaml")
-	yamlBytes, err := os.ReadFile(dvcYAMLPath) //nolint:gosec // path sanitised above
+	yamlBytes, err := readSourceFile(dvcYAMLPath) // #1551: --auto-tier reads access times
 	if err != nil {
 		if os.IsNotExist(err) {
 			return map[string]string{}, nil

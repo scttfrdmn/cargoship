@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/scttfrdmn/cargoship/internal/noatime"
 )
 
 // ChangeDetectionResult contains the results of file change detection
@@ -116,7 +118,7 @@ func ValidateSourceFiles(state *UploadState) (*ChangeDetectionResult, error) {
 // ComputeFileHash computes the SHA256 hash of a file
 // Returns hex-encoded hash string with "sha256:" prefix
 func ComputeFileHash(filePath string) (string, error) {
-	file, err := os.Open(filePath)
+	file, err := noatime.Open(filePath) // #1551: --auto-tier reads access times
 	if err != nil {
 		return "", fmt.Errorf("failed to open file: %w", err)
 	}

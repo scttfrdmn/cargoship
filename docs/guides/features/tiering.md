@@ -64,7 +64,8 @@ Linux under `relatime` does when the access time is older than the modification
 time or more than a day old, and macOS does when it is older than the
 modification time (and always for a large file CargoShip memory-maps). A later
 `--auto-tier` upload of the same tree then sees the file as just accessed and
-stores it warmer. [Magika](/guides/features/magika)
+stores it warmer. `--git-metadata` runs `git`, which reads the repository
+without the flag. [Magika](/guides/features/magika)
 runs in its own process and reads files without the flag.
 
 A resumed `tier-aware` upload groups each file the interrupted run stored in the
