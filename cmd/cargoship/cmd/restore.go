@@ -130,6 +130,10 @@ Examples:
 			if err := oneRestoreMode(all, hash, filePaths, gitCommit, dvcStage); err != nil {
 				return err
 			}
+			asOf, err := parseVersionFlags(datasetID, version, asOfStr)
+			if err != nil {
+				return err
+			}
 			// #894: with --json, stdout is the JSON result alone; progress
 			// lines go to stderr.
 			var progress io.Writer = os.Stdout
@@ -149,15 +153,7 @@ Examples:
 			// bucket/prefix (not a specific /uploads/<id>); resolve the requested
 			// version of the dataset to a concrete upload, then restore it via the
 			// existing path (chain-follow below still assembles the full dataset).
-			switch {
-			case datasetID != "":
-				if version > 0 && asOfStr != "" {
-					return fmt.Errorf("--version and --as-of are mutually exclusive")
-				}
-				asOf, perr := parseAsOf(asOfStr, time.Local)
-				if perr != nil {
-					return perr
-				}
+			if datasetID != "" {
 				// #1428: refused when a manifest here can't be read, unless
 				// --version names one that can.
 				sel, serr := resolveDatasetVersion(ctx, progress, s3Client, kmsClient, bucket, prefix, datasetID, version, asOf)
@@ -166,8 +162,6 @@ Examples:
 				}
 				uploadID = sel.UploadID
 				_, _ = fmt.Fprintf(progress, "🎯 Dataset %s: restoring v%d (upload %s)\n", datasetID, sel.VersionOrdinal, uploadID)
-			case version > 0 || asOfStr != "":
-				return fmt.Errorf("--version/--as-of require --dataset-id")
 			}
 
 			// Load the manifest and, for an incremental sync, resolve the chain to
@@ -457,6 +451,26 @@ func parseAsOf(s string, loc *time.Location) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("invalid --as-of %q (use YYYY-MM-DD): %w", s, err)
 	}
 	return d.AddDate(0, 0, 1).Add(-time.Nanosecond), nil // inclusive of the whole day
+}
+
+// parseVersionFlags checks restore's and browse's --version and --as-of, and
+// returns the --as-of time (#1463). They need --dataset-id and can't be
+// combined, and the day must parse. These were checked after the AWS config
+// had loaded, and a mistake exited 1.
+func parseVersionFlags(datasetID string, version int, asOfStr string) (time.Time, error) {
+	switch {
+	case version < 0:
+		return time.Time{}, fmt.Errorf("%w: --version must be 1 or more, got %d", ErrUsage, version)
+	case datasetID == "" && (version > 0 || asOfStr != ""):
+		return time.Time{}, fmt.Errorf("%w: --version/--as-of require --dataset-id", ErrUsage)
+	case version > 0 && asOfStr != "":
+		return time.Time{}, fmt.Errorf("%w: --version and --as-of are mutually exclusive", ErrUsage)
+	}
+	asOf, err := parseAsOf(asOfStr, time.Local)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("%w: %w", ErrUsage, err)
+	}
+	return asOf, nil
 }
 
 // printSuperseded reports files a restore didn't write because a newer

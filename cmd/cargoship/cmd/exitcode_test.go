@@ -7,6 +7,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
 
@@ -54,6 +55,38 @@ func TestExitCode_UsageErrors(t *testing.T) {
 				"a malformed invocation must exit %d so scripts can tell it from a runtime failure", ExitUsage)
 		})
 	}
+}
+
+// TestExitCode_FlagGroupErrors pins the flag-group patterns in usagePatterns
+// (#1463) against each of cobra's three group checks. restore and balance use
+// MarkFlagsMutuallyExclusive; no command uses the other two yet, so each is
+// driven on a command built here.
+func TestExitCode_FlagGroupErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		mark func(*cobra.Command)
+		args []string
+	}{
+		{"mutually exclusive", func(c *cobra.Command) { c.MarkFlagsMutuallyExclusive("a", "b") }, []string{"--a", "--b"}},
+		{"required together", func(c *cobra.Command) { c.MarkFlagsRequiredTogether("a", "b") }, []string{"--a"}},
+		{"one required", func(c *cobra.Command) { c.MarkFlagsOneRequired("a", "b") }, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &cobra.Command{Use: "x", RunE: func(*cobra.Command, []string) error { return nil }}
+			c.Flags().Bool("a", false, "")
+			c.Flags().Bool("b", false, "")
+			tt.mark(c)
+			c.SetArgs(tt.args)
+			c.SetOut(&bytes.Buffer{})
+			c.SetErr(&bytes.Buffer{})
+			err := c.Execute()
+			require.Error(t, err)
+			require.Equal(t, ExitUsage, ExitCode(err), "cobra's flag-group error %q must exit %d", err, ExitUsage)
+		})
+	}
+	// And through a real command.
+	require.Equal(t, ExitUsage, runForExitCode(t, "balance", "s3://b/p/uploads/u1", "--execute", "--dry-run"))
 }
 
 // TestExitCode_RuntimeFailureIsNotUsage guards the other direction: a command

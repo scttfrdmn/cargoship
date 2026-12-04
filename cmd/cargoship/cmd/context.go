@@ -161,8 +161,8 @@ func switchContext(cmd *cobra.Command, args []string) error {
 	}
 
 	if !isValid {
-		return fmt.Errorf("invalid context '%s'. Valid contexts: %s",
-			targetContext, formatContextList(validContexts))
+		return fmt.Errorf("%w: invalid context '%s'. Valid contexts: %s", // #1463
+			ErrUsage, targetContext, formatContextList(validContexts))
 	}
 
 	logger := slog.Default()

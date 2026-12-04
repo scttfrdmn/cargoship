@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
 // BenchmarkCostComparison compares costs between different upload approaches
@@ -53,6 +54,27 @@ func NewBenchmarkCostCalculator(pm *PricingManager, region string) *BenchmarkCos
 	}
 }
 
+// storagePrice is class's storage price, per GB-month, net of the user's
+// contract pricing (cost_control.pricing). The benchmark priced at list, so a
+// discount that halved `cost estimate` left it unchanged (#1449).
+func (bcc *BenchmarkCostCalculator) storagePrice(ctx context.Context, class config.StorageClass) (float64, error) {
+	list, err := bcc.pricingManager.getStoragePrice(ctx, class, bcc.region)
+	if err != nil {
+		return 0, err
+	}
+	return bcc.pricingManager.contract.Rate(class, pricingfallback.ComponentStorage, "", list).Net, nil
+}
+
+// putPrice is class's PUT price, per 1,000 requests, net of the user's
+// contract pricing (#1449).
+func (bcc *BenchmarkCostCalculator) putPrice(ctx context.Context, class config.StorageClass) (float64, error) {
+	list, err := bcc.pricingManager.getRequestPrice(ctx, "PUT", class, bcc.region)
+	if err != nil {
+		return 0, err
+	}
+	return bcc.pricingManager.contract.Rate(class, pricingfallback.ComponentRequests, "PUT", list).Net, nil
+}
+
 // CalculateCompetitorCost calculates cost for tools without compression/dedup/tiering
 func (bcc *BenchmarkCostCalculator) CalculateCompetitorCost(
 	ctx context.Context,
@@ -73,14 +95,14 @@ func (bcc *BenchmarkCostCalculator) CalculateCompetitorCost(
 	comparison.DataTransferCost = sizeGB * transferPrice
 
 	// PUT request cost (1 request per file for competitors)
-	requestPrice, err := bcc.pricingManager.getRequestPrice(ctx, "PUT", config.StorageClassStandard, bcc.region)
+	requestPrice, err := bcc.putPrice(ctx, config.StorageClassStandard)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get request price: %w", err)
 	}
 	comparison.PUTRequestCost = (float64(fileCount) / 1000) * requestPrice
 
 	// Storage cost (STANDARD tier, no optimization)
-	storagePrice, err := bcc.pricingManager.getStoragePrice(ctx, config.StorageClassStandard, bcc.region)
+	storagePrice, err := bcc.storagePrice(ctx, config.StorageClassStandard)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get storage price: %w", err)
 	}
@@ -136,14 +158,14 @@ func (bcc *BenchmarkCostCalculator) CalculateCargoShipCost(
 		numChunks = 1
 	}
 
-	requestPrice, err := bcc.pricingManager.getRequestPrice(ctx, "PUT", storageClass, bcc.region)
+	requestPrice, err := bcc.putPrice(ctx, storageClass)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get request price: %w", err)
 	}
 	comparison.PUTRequestCost = (float64(numChunks) / 1000) * requestPrice
 
 	// Storage cost (with intelligent tier selection)
-	storagePrice, err := bcc.pricingManager.getStoragePrice(ctx, storageClass, bcc.region)
+	storagePrice, err := bcc.storagePrice(ctx, storageClass)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get storage price: %w", err)
 	}
@@ -191,9 +213,9 @@ func (bcc *BenchmarkCostCalculator) calculateAdvantages(
 	}
 
 	// Get pricing for calculations
-	standardStoragePrice, _ := bcc.pricingManager.getStoragePrice(ctx, config.StorageClassStandard, bcc.region)
-	selectedStoragePrice, _ := bcc.pricingManager.getStoragePrice(ctx, storageClass, bcc.region)
-	requestPrice, _ := bcc.pricingManager.getRequestPrice(ctx, "PUT", config.StorageClassStandard, bcc.region)
+	standardStoragePrice, _ := bcc.storagePrice(ctx, config.StorageClassStandard)
+	selectedStoragePrice, _ := bcc.storagePrice(ctx, storageClass)
+	requestPrice, _ := bcc.putPrice(ctx, config.StorageClassStandard)
 
 	// 1. Compression Savings (data transfer + storage)
 	if compressionRatio > 1.0 {

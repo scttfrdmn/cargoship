@@ -92,6 +92,17 @@ restore again later. See
   resume state and then exits with that code; other commands are simply ended
   by the signal.
 
+::: warning Changed in v0.51.0
+Several mistakes in the command line exited `1`, and some only after an AWS
+call, a scan or a report
+([#1463](https://github.com/scttfrdmn/cargoship/issues/1463)). They now exit
+`2` before anything runs. Among them: flags that can't be combined, such as
+`--overwrite` with `--skip-existing`; a `--storage-class` S3 doesn't have, on
+`upload`, `sync`, `create upload` and `migrate`; an unknown `--format`,
+`--transporter`, `--tracing-exporter`, `--provider`, `--period`, alert channel
+or context; a malformed S3 URL; and an out-of-range budget limit.
+:::
+
 ::: warning Changed in v0.47.0
 The error line (`error executing command, quitting …`) and every log line used
 to go to stdout, ahead of any `--json` output and past `2>/dev/null`

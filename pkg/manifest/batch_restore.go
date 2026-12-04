@@ -2281,9 +2281,12 @@ func (se *SelectiveExtractor) prepareRestore(root *os.Root, destDir string, entr
 //
 // #985: with verification on, the header's size must agree with the
 // manifest's before anything is read. --no-verify restores the archived bytes
-// as they are.
+// as they are. #1434: that holds for a file with no checksum of its own too,
+// as on the frame path. It used to be skipped for one, so in a chunk with no
+// checksum either, where nothing proves the bytes, a header could stream any
+// number of them to disk.
 func (se *SelectiveExtractor) streamMember(tr io.Reader, hdr *tar.Header, entry *FileEntry, root *os.Root, rel string, hold bool) (int64, []byte, *atomicFile, error) {
-	if se.verify && entry.Checksum != "" {
+	if se.verify {
 		if err := checkMemberSize(hdr, entry); err != nil {
 			return 0, nil, nil, err
 		}
@@ -2395,7 +2398,14 @@ func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, hdr *tar.He
 		if err != nil {
 			return restored, written, kept, err
 		}
-		mode := restoreMode(root, rel, hdr.Mode, true)
+		// #1431: the header is the original's, so its mode is the original's.
+		// A duplicate that records a mode of its own gets that one; one
+		// recorded before #1431 records none, and gets the original's.
+		dupMode := hdr.Mode
+		if m, ok := d.RecordedMode(); ok {
+			dupMode = int64(m)
+		}
+		mode := restoreMode(root, rel, dupMode, true)
 		if scratch != nil {
 			err = scratch.commitAs(rel, mode)
 			scratch = nil

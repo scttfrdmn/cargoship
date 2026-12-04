@@ -175,6 +175,43 @@ func TestLoadRejectsUntrustworthyEntries(t *testing.T) {
 	}
 }
 
+// TestLoadIdentityWaivesOnlyTheAge pins #1454: LoadIdentity hands back an entry
+// Load refused for its age, so a full re-upload can continue the dataset it
+// names, and refuses everything else Load refuses.
+func TestLoadIdentityWaivesOnlyTheAge(t *testing.T) {
+	s := newTestStore(t)
+	k := testKey()
+	writeRawEntry(t, s, k, func(e *Entry) { e.CachedAt = time.Now().Add(-DefaultMaxAge - time.Hour).UTC() })
+	if _, err := s.Load(k, 0); err == nil {
+		t.Fatal("Load accepted an expired entry")
+	}
+	m, err := s.LoadIdentity(k)
+	if err != nil {
+		t.Fatalf("LoadIdentity: %v", err)
+	}
+	if want := testManifest(); m.DatasetID != want.DatasetID || m.VersionOrdinal != want.VersionOrdinal {
+		t.Errorf("identity = %q v%d, want %q v%d", m.DatasetID, m.VersionOrdinal, want.DatasetID, want.VersionOrdinal)
+	}
+
+	for name, mutate := range map[string]func(*Entry){
+		"schema":   func(e *Entry) { e.SchemaVersion = SchemaVersion + 1 },
+		"digest":   func(e *Entry) { e.ManifestSHA256 = "00" },
+		"key":      func(e *Entry) { e.Key.Bucket = "someone-elses-bucket" },
+		"manifest": func(e *Entry) { e.Manifest = json.RawMessage(`"x"`); e.ManifestSHA256 = sha256Hex(e.Manifest) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newTestStore(t)
+			writeRawEntry(t, s, k, mutate)
+			if m, err := s.LoadIdentity(k); err == nil || m != nil {
+				t.Fatalf("LoadIdentity = %v, %v; want a refusal", m, err)
+			}
+		})
+	}
+	if _, err := newTestStore(t).LoadIdentity(k); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing entry: err = %v, want ErrNotFound", err)
+	}
+}
+
 func TestLoadMissingEntryIsErrNotFound(t *testing.T) {
 	s := newTestStore(t)
 	m, err := s.Load(testKey(), 0)

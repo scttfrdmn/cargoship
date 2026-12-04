@@ -311,7 +311,12 @@ func newResumePipelineConfig(state *resume.UploadState, s3Client *s3.Client, kms
 	cfg.ShardCount = shardCount
 	// #904: the interrupted run's chunk size, so the re-scan groups files the
 	// same way and matching chunks can be skipped (0 = adaptive, as before).
-	cfg.ForceChunkSizeMB = state.ChunkSizeMB
+	// #1492: only when the run applied it. A state saved before v0.51.0
+	// records create upload's --chunk-size-mb (200 by default), which nothing
+	// read, so that run was adaptive and its resume must be too.
+	if state.ChunkSizeFixed {
+		cfg.ForceChunkSizeMB = state.ChunkSizeMB
+	}
 	cfg.ArchiveBufferSize = 100
 	cfg.EnablePartialManifest = true
 

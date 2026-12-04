@@ -33,8 +33,8 @@ Commands name an upload in one of three ways:
 
 | Form | Commands |
 |------|----------|
-| The S3 URL `upload` prints, `s3://BUCKET/PREFIX/uploads/UPLOAD_ID` | `info`, `list`, `verify`, `delete`, `balance`, `download`, `restore`, `browse`, `shell`, `dvc …` |
-| Flags: `--bucket BUCKET --prefix PREFIX --upload-id UPLOAD_ID` | `info`, `list`, `verify`, `delete` (the URL form was added to `list` and `delete` in v0.46.0), and `cost upload`, which takes only the flags. Its `--prefix` defaults to `cargoship`, unlike every other command, so pass the prefix you uploaded to. |
+| The S3 URL `upload` prints, `s3://BUCKET/PREFIX/uploads/UPLOAD_ID` | `info`, `list`, `verify`, `delete`, `cost upload`, `balance`, `download`, `restore`, `browse`, `shell`, `dvc …` |
+| Flags: `--bucket BUCKET --prefix PREFIX --upload-id UPLOAD_ID` | `info`, `list`, `verify`, `delete` and `cost upload` (the URL form was added to `list` and `delete` in v0.46.0, and to `cost upload` in v0.51.0). Before v0.51.0, `cost upload`'s `--prefix` defaulted to `cargoship`; like every other command's, it now defaults to empty, the bucket root. |
 | A dataset: the prefix URL `s3://BUCKET/PREFIX` plus `--dataset-id ID` | `dataset …`, and `restore` or `browse` with `--dataset-id` |
 
 An upload ID is the UTC date and 16 hex digits, such as `20261203-9f3a6c2e1b0d4f57`

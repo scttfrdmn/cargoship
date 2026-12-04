@@ -110,7 +110,7 @@ func TestGhostshipSignConfig_RefusesInertWatchPathKeys(t *testing.T) {
 		t.Errorf("exit code %d, want %d", code, ExitError)
 	}
 	assertNamesInertKeys(t, out)
-	if !strings.Contains(err.Error(), "3 unimplemented watch-path key(s)") {
+	if !strings.Contains(err.Error(), "3 unimplemented key(s)") {
 		t.Errorf("the refusal does not count the keys: %v", err)
 	}
 	if _, statErr := os.Stat(cfg + ".sig"); statErr == nil {
@@ -179,7 +179,7 @@ func TestConfigPullerPlan_InertWatchPathKeys(t *testing.T) {
 	if err == nil {
 		t.Fatal("plan under --strict adopted a config with unimplemented watch-path keys")
 	}
-	for _, want := range []string{"--strict", "3 unimplemented watch-path key(s)",
+	for _, want := range []string{"--strict", "3 unimplemented key(s)",
 		"watch_paths[0].include_patterns, watch_paths[0].min_age, watch_paths[0].recursive",
 		"s3://my-bucket/nas/fleet/box-1/config.yaml"} {
 		if !strings.Contains(err.Error(), want) {

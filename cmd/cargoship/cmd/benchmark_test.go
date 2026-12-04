@@ -419,7 +419,7 @@ func TestRunBenchmark(t *testing.T) {
 
 		err = cmd.RunE(cmd, []string{})
 		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "unsupported format")
+		assert.Contains(t, err.Error(), "unsupported --format")
 	})
 }
 

@@ -63,14 +63,16 @@ Reuse one `Transporter` for many uploads.
 ### Settings it reads
 
 - **`MultipartChunkSize` and `Concurrency`** set the transfer manager's part
-  size and the number of parts in flight. The transfer manager decides when to
-  use a multipart upload.
+  size and the number of parts in flight.
+- **`MultipartThreshold`** is the object size at which an upload goes
+  multipart; 0 keeps the transfer manager's default (16 MiB). Before v0.51.0
+  it wasn't read.
 - **`KMSKeyID`** stores the object SSE-KMS under that key.
 - **`StorageClass`** is the default class.
 
-`MultipartThreshold` and `UseTransferAcceleration` are fields of `S3Config`, but
-`Transporter` doesn't read them. For S3 Transfer Acceleration, set
-`UseAccelerate` on the S3 client's options.
+`UseTransferAcceleration` isn't supported: `S3Config.Validate` refuses `true`.
+S3 Transfer Acceleration bills extra per GB and needs the bucket set up for it.
+To use it anyway, set `UseAccelerate` on the S3 client's options.
 
 ### Choosing a storage class
 

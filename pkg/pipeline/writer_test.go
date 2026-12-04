@@ -42,6 +42,24 @@ func TestSanitizeWriterID(t *testing.T) {
 	}
 }
 
+// TestSanitizeWriterID_Reserved pins #1424: fleet and writers name the
+// control and data segments of a fleet's layout, so a writer with one of
+// them as its id has a data prefix that can hold other writers' control
+// prefixes. Case matters to S3, so Fleet is a different key and allowed.
+func TestSanitizeWriterID_Reserved(t *testing.T) {
+	for _, id := range []string{"fleet", "writers"} {
+		_, err := SanitizeWriterID(id)
+		if err == nil || !strings.Contains(err.Error(), "reserved") {
+			t.Errorf("SanitizeWriterID(%q) = %v, want a reserved-id error", id, err)
+		}
+	}
+	for _, id := range []string{"Fleet", "fleet-1", "my-writers"} {
+		if _, err := SanitizeWriterID(id); err != nil {
+			t.Errorf("SanitizeWriterID(%q) = %v, want it accepted", id, err)
+		}
+	}
+}
+
 // TestSanitizeWriterID_AllowList pins #1028. "." folded to the writers/ prefix
 // itself (path.Join), so its policy granted every writer and a scuttle purge
 // would delete every writer. "*" and "?" are IAM wildcards in the policy's

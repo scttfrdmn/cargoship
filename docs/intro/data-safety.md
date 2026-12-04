@@ -151,8 +151,9 @@ against tampering, use S3 Versioning and Object Lock.
   can't delete or read other writers' data, but it can overwrite objects in its
   own prefix. Turn on S3 Versioning and Object Lock if that history must be
   tamper-proof; `cargoship fleet lock-status` checks.
-- **Cold data needs a thaw.** Objects in GLACIER or DEEP_ARCHIVE can't be
-  verified or restored until a paid retrieval completes.
+- **Cold data needs a thaw.** Objects in GLACIER, DEEP_ARCHIVE or an
+  INTELLIGENT_TIERING archive tier can't be verified or restored until a
+  retrieval completes.
 
 ## See also
 
