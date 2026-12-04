@@ -139,7 +139,20 @@ manifest recorded, so an edit that keeps both size and modification time is caug
 when the previous manifest has no MD5 (an upload made before v0.46.0 or with
 `--no-file-checksums`), a changed modification time counts instead. If nothing has
 changed, the upload writes nothing and exits 0. The new version joins the previous
-upload's dataset as its next version.
+upload's dataset, numbered after the dataset's newest version.
+
+The new version builds on the upload `--prev-manifest` names, even when that is
+not the newest version: it uploads what changed since that version, and the
+upload warns that it builds on an older one. Before v0.51.0 it was numbered after
+that version, so it could repeat a number the dataset already had. If the
+destination can't be listed (a write-only role), it is numbered after
+`--prev-manifest`'s version, with a warning.
+
+The version it builds on is checked again just before the new manifest is
+written. If that version was deleted, or rewritten by `dataset prune`, while the
+upload ran, the new version isn't recorded and what it stored is deleted (since
+v0.51.0, as `sync` does): download the dataset's current manifest and upload
+again. A role that can't list the destination skips the check, with a warning.
 
 For a dedicated sync workflow (including delete tracking), see
 [Incremental sync](/guides/sync).
