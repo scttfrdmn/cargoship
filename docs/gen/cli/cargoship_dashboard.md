@@ -21,6 +21,10 @@ Local data comes from the cost ledger (see 'cargoship cost') and upload state
 (see 'cargoship resume'). To browse and restore archived data, use
 'cargoship browse'.
 
+The cost views read the budget store the budget gates enforce from, with the
+credentials and region the budget gates use. --profile and --region apply to
+the S3 target's views only, so they need an S3 target.
+
 Navigation:
   Tab / ← →   Switch view      1-6   Jump to a view
   ↑ ↓         Move in a table   a     Analyze (with an S3 target)
@@ -42,9 +46,9 @@ cargoship dashboard [s3://bucket[/prefix]] [flags]
 
 ```
   -h, --help               help for dashboard
-      --profile string     AWS profile for the S3 target
+      --profile string     AWS profile for the S3 target's views (Inventory, Analyze, Fleet)
       --refresh duration   Data refresh interval (e.g. 5s, 1m; default 5s)
-      --region string      AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
+      --region string      AWS region of the S3 target's views (Inventory, Analyze, Fleet); default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region
       --view string        Initial view (overview, costs, uploads, inventory, analyze, fleet) (default "overview")
 ```
 
