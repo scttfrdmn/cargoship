@@ -121,7 +121,9 @@ A file with no checksum of its own (an upload made with `--no-file-checksums`) i
 checked through its chunk instead. It is written aside and kept only once the
 whole chunk has matched what the manifest records for it: the chunk's SHA-256,
 or, for a chunk stored in frames, every frame's checksum. If the chunk doesn't
-match, none of those files is written.
+match, none of those files is written. Every file's size in the archive must also
+match the size the manifest records, with or without a checksum of its own (since
+v0.51.0 for a file without one).
 
 - `--no-verify` skips restore-time verification (faster, but a corrupted stored
   object would be written out silently). Leave it on unless you have a specific
@@ -195,6 +197,14 @@ for you and reports the estimated cost:
   [contract pricing](/guides/cost/pricing#contract-pricing).
 - `--dry-run` — show the size and estimated cost without requesting a retrieval or
   restoring anything.
+
+A chunk in INTELLIGENT_TIERING that S3 has moved to one of its opt-in archive
+tiers needs the same retrieval (since v0.51.0; before, restore requested none and
+the download failed). The Archive Access tier is retrieved like GLACIER and the
+Deep Archive Access tier like DEEP_ARCHIVE, so `--tier expedited` is refused for
+the latter. The restored object moves back to the Frequent Access tier instead of
+being a copy that expires, so `--restore-days` doesn't apply to it. The cost
+estimate counts no retrieval fee for these chunks.
 
 ```bash
 cargoship restore s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./out \

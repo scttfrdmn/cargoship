@@ -239,10 +239,10 @@ func TestArchivedObject(t *testing.T) {
 		{"other", fmt.Errorf("connection reset"), "", false},
 	}
 	for _, tc := range cases {
-		class, ok := archivedObject(tc.err)
+		class, _, ok := archivedObject(tc.err)
 		assert.Equal(t, tc.ok, ok, tc.name)
 		assert.Equal(t, tc.class, class, tc.name)
 	}
-	assert.Contains(t, archivedDetail("chunk", "k", ""), "an archival storage class")
-	assert.Contains(t, archivedDetail("chunk", "k", "GLACIER"), "the GLACIER storage class")
+	assert.Contains(t, archivedDetail("chunk", "k", "", ""), "an archival storage class")
+	assert.Contains(t, archivedDetail("chunk", "k", "GLACIER", ""), "the GLACIER storage class")
 }
