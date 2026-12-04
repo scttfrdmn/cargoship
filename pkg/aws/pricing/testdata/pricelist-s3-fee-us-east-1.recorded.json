@@ -1,0 +1,949 @@
+[
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Pro-rated fee for objects deleted before 30 days in Standard-Infrequent Access volume",
+        "servicecode": "AmazonS3",
+        "feeCode": "S3:EarlyDelete-SIA",
+        "usagetype": "EarlyDelete-SIA",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": ""
+      },
+      "sku": "26EY5Q656QEFV8J2"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "26EY5Q656QEFV8J2.JRTCKXETXF": {
+          "priceDimensions": {
+            "26EY5Q656QEFV8J2.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB-Mo",
+              "endRange": "Inf",
+              "description": "$0.0125 per GB-Month prorated for objects deleted or overwritten before 30 days in Standard-Infrequent Access",
+              "appliesTo": [],
+              "rateCode": "26EY5Q656QEFV8J2.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0125000000"
+              }
+            }
+          },
+          "sku": "26EY5Q656QEFV8J2",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Fee for storing small objects (<128KB) in SIA Storage",
+        "servicecode": "AmazonS3",
+        "feeCode": "S3-Storage-SIA-SmObject",
+        "usagetype": "TimedStorage-SIA-SmObjects",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": ""
+      },
+      "sku": "2VCR5WB776KPSYFW"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "2VCR5WB776KPSYFW.JRTCKXETXF": {
+          "priceDimensions": {
+            "2VCR5WB776KPSYFW.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB-Mo",
+              "endRange": "Inf",
+              "description": "$0.0125 per GB-Month of storage used for small objects",
+              "appliesTo": [],
+              "rateCode": "2VCR5WB776KPSYFW.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0125000000"
+              }
+            }
+          },
+          "sku": "2VCR5WB776KPSYFW",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Fee for Select Data Returned using Bulk tier",
+        "servicecode": "AmazonS3",
+        "feeCode": "S3-Bulk-Select-Returned",
+        "usagetype": "Bulk-Select-Returned-Bytes",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": ""
+      },
+      "sku": "37N7VG59W5VDWG9S"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "37N7VG59W5VDWG9S.JRTCKXETXF": {
+          "priceDimensions": {
+            "37N7VG59W5VDWG9S.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.0025 per GB - Bulk Select Data Returned Bytes",
+              "appliesTo": [],
+              "rateCode": "37N7VG59W5VDWG9S.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0025000000"
+              }
+            }
+          },
+          "sku": "37N7VG59W5VDWG9S",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "StorageLensFreeTier-S3TablesObjCount",
+        "servicecode": "AmazonS3",
+        "feeCode": "S3-StorageLensFreeTier",
+        "usagetype": "USE1-StorageLensFreeTier-S3TablesObjCount",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "StorageLens"
+      },
+      "sku": "3HBBKU9CMCWCBX3T"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "3HBBKU9CMCWCBX3T.JRTCKXETXF": {
+          "priceDimensions": {
+            "3HBBKU9CMCWCBX3T.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Objects",
+              "endRange": "Inf",
+              "description": "$0.00 per Object storageLensFreeTier-S3TablesObjCount",
+              "appliesTo": [],
+              "rateCode": "3HBBKU9CMCWCBX3T.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000000000"
+              }
+            }
+          },
+          "sku": "3HBBKU9CMCWCBX3T",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Per object fee for objects included in Analytics",
+        "servicecode": "AmazonS3",
+        "feeCode": "S3-Analytics-ObjectCount",
+        "usagetype": "StorageAnalytics-ObjCount",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": ""
+      },
+      "sku": "7QBV9HJJ2HYT34GG"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "7QBV9HJJ2HYT34GG.JRTCKXETXF": {
+          "priceDimensions": {
+            "7QBV9HJJ2HYT34GG.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Objects",
+              "endRange": "Inf",
+              "description": "$0.10 per 1 million objects monitored in S3 Analytics",
+              "appliesTo": [],
+              "rateCode": "7QBV9HJJ2HYT34GG.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000001000"
+              }
+            }
+          },
+          "sku": "7QBV9HJJ2HYT34GG",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Fee for Expedited Retrieval of data stored",
+        "servicecode": "AmazonS3",
+        "feeCode": "S3-Expedited-Retrieval",
+        "usagetype": "Expedited-Retrieval-Bytes",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": ""
+      },
+      "sku": "893YY33ZT2VG9JGZ"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "893YY33ZT2VG9JGZ.JRTCKXETXF": {
+          "priceDimensions": {
+            "893YY33ZT2VG9JGZ.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.03 per GB - Expedited retrieval fee",
+              "appliesTo": [],
+              "rateCode": "893YY33ZT2VG9JGZ.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0300000000"
+              }
+            }
+          },
+          "sku": "893YY33ZT2VG9JGZ",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Pro-rated fee for deleting items prior to 90 days",
+        "servicecode": "AmazonS3",
+        "feeCode": "Glacier:EarlyDelete",
+        "usagetype": "EarlyDelete-ByteHrs",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": ""
+      },
+      "sku": "AVHPNKWHP35GZ5ZH"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "AVHPNKWHP35GZ5ZH.JRTCKXETXF": {
+          "priceDimensions": {
+            "AVHPNKWHP35GZ5ZH.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB-Mo",
+              "endRange": "Inf",
+              "description": "$0.0036 per GB/month prorated for Glacier Early Delete",
+              "appliesTo": [],
+              "rateCode": "AVHPNKWHP35GZ5ZH.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0036000000"
+              }
+            }
+          },
+          "sku": "AVHPNKWHP35GZ5ZH",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "No charge for Free Tier Storage Lens",
+        "servicecode": "AmazonS3",
+        "feeCode": "S3-StorageLensFreeTier",
+        "usagetype": "USE1-StorageLensFreeTier-ObjCount",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "StorageLens"
+      },
+      "sku": "CNG9B5M4XJ25WDEE"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "CNG9B5M4XJ25WDEE.JRTCKXETXF": {
+          "priceDimensions": {
+            "CNG9B5M4XJ25WDEE.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Objects",
+              "endRange": "Inf",
+              "description": "$0.00 per MM objects per month for Storage Lens Free Tier to US East (N. Virginia)",
+              "appliesTo": [],
+              "rateCode": "CNG9B5M4XJ25WDEE.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000000000"
+              }
+            }
+          },
+          "sku": "CNG9B5M4XJ25WDEE",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Per object fee for objects listed in an Inventory",
+        "servicecode": "AmazonS3",
+        "feeCode": "S3-Inventory-ObjectsListed",
+        "usagetype": "Inventory-ObjectsListed",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": ""
+      },
+      "sku": "GV4UH3C2SAN3EC98"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "GV4UH3C2SAN3EC98.JRTCKXETXF": {
+          "priceDimensions": {
+            "GV4UH3C2SAN3EC98.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Objects",
+              "endRange": "Inf",
+              "description": "$0.0025 per 1 million objects listed in S3 Inventory",
+              "appliesTo": [],
+              "rateCode": "GV4UH3C2SAN3EC98.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000000025"
+              }
+            }
+          },
+          "sku": "GV4UH3C2SAN3EC98",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Fee for Select Data Scanned using Expedited tier",
+        "servicecode": "AmazonS3",
+        "feeCode": "S3-Expedited-Select-Scanned",
+        "usagetype": "Exp-Select-Scanned-Bytes",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": ""
+      },
+      "sku": "H6P4YC4PH4F5XGAH"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "H6P4YC4PH4F5XGAH.JRTCKXETXF": {
+          "priceDimensions": {
+            "H6P4YC4PH4F5XGAH.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.02 per GB - Expedited Select Data Scanned Bytes",
+              "appliesTo": [],
+              "rateCode": "H6P4YC4PH4F5XGAH.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0200000000"
+              }
+            }
+          },
+          "sku": "H6P4YC4PH4F5XGAH",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Fee for Select Data Scanned using Standard tier",
+        "servicecode": "AmazonS3",
+        "feeCode": "S3-Standard-Select-Scanned",
+        "usagetype": "Std-Select-Scanned-Bytes",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": ""
+      },
+      "sku": "JNBBU88VFAYBWV9K"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "JNBBU88VFAYBWV9K.JRTCKXETXF": {
+          "priceDimensions": {
+            "JNBBU88VFAYBWV9K.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.008 per GB - Standard Select Data Scanned Bytes",
+              "appliesTo": [],
+              "rateCode": "JNBBU88VFAYBWV9K.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0080000000"
+              }
+            }
+          },
+          "sku": "JNBBU88VFAYBWV9K",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "StorageLens-S3TablesObjCount",
+        "servicecode": "AmazonS3",
+        "feeCode": "S3-StorageLens",
+        "usagetype": "USE1-StorageLens-S3TablesObjCount",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "StorageLens"
+      },
+      "sku": "KDW697Y3UAYN9PZQ"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "KDW697Y3UAYN9PZQ.JRTCKXETXF": {
+          "priceDimensions": {
+            "KDW697Y3UAYN9PZQ.JRTCKXETXF.VZVC66HZSM": {
+              "unit": "Objects",
+              "endRange": "100000000000",
+              "description": "$0.16 per 1 million Objects for Next 75B objects storageLens-S3TablesObjCount",
+              "appliesTo": [],
+              "rateCode": "KDW697Y3UAYN9PZQ.JRTCKXETXF.VZVC66HZSM",
+              "beginRange": "25000000000",
+              "pricePerUnit": {
+                "USD": "0.0000001600"
+              }
+            },
+            "KDW697Y3UAYN9PZQ.JRTCKXETXF.E4EFPBSQ6U": {
+              "unit": "Objects",
+              "endRange": "25000000000",
+              "description": "$0.20 per 1 million Objects for First 25B objects storageLens-S3TablesObjCount",
+              "appliesTo": [],
+              "rateCode": "KDW697Y3UAYN9PZQ.JRTCKXETXF.E4EFPBSQ6U",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000002000"
+              }
+            },
+            "KDW697Y3UAYN9PZQ.JRTCKXETXF.WQM8VUGNUA": {
+              "unit": "Objects",
+              "endRange": "Inf",
+              "description": "$0.12 per 1 million Objects for Over 100B objects storageLens-S3TablesObjCount",
+              "appliesTo": [],
+              "rateCode": "KDW697Y3UAYN9PZQ.JRTCKXETXF.WQM8VUGNUA",
+              "beginRange": "100000000000",
+              "pricePerUnit": {
+                "USD": "0.0000001200"
+              }
+            }
+          },
+          "sku": "KDW697Y3UAYN9PZQ",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Pro-rated fee for small objects deleted before 30 days in One Zone-Infrequent Access volume",
+        "servicecode": "AmazonS3",
+        "feeCode": "S3:EarlyDelete-ZIA-SmallObjects",
+        "usagetype": "EarlyDelete-ZIA-SmObjects",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": ""
+      },
+      "sku": "KJTHJV8KK6PVBZKM"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "KJTHJV8KK6PVBZKM.JRTCKXETXF": {
+          "priceDimensions": {
+            "KJTHJV8KK6PVBZKM.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB-Mo",
+              "endRange": "Inf",
+              "description": "$0.01 per GB-Month prorated for small objects deleted or overwritten before 30 days in One Zone-Infrequent Access",
+              "appliesTo": [],
+              "rateCode": "KJTHJV8KK6PVBZKM.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0100000000"
+              }
+            }
+          },
+          "sku": "KJTHJV8KK6PVBZKM",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Pro-rated fee for small objects deleted before 30 days in Standard-Infrequent Access volume",
+        "servicecode": "AmazonS3",
+        "feeCode": "S3:EarlyDelete-SIA-SmallObjects",
+        "usagetype": "EarlyDelete-SIA-SmObjects",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": ""
+      },
+      "sku": "MS5U2UJYQ6DQYVCS"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "MS5U2UJYQ6DQYVCS.JRTCKXETXF": {
+          "priceDimensions": {
+            "MS5U2UJYQ6DQYVCS.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB-Mo",
+              "endRange": "Inf",
+              "description": "$0.0125 per GB-Month prorated for small objects deleted or overwritten before 30 days in Standard-Infrequent Access",
+              "appliesTo": [],
+              "rateCode": "MS5U2UJYQ6DQYVCS.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0125000000"
+              }
+            }
+          },
+          "sku": "MS5U2UJYQ6DQYVCS",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Fee for Select Data Returned using Standard tier",
+        "servicecode": "AmazonS3",
+        "feeCode": "S3-Standard-Select-Returned",
+        "usagetype": "Std-Select-Returned-Bytes",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": ""
+      },
+      "sku": "P5KY7JQH5TSKWVBX"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "P5KY7JQH5TSKWVBX.JRTCKXETXF": {
+          "priceDimensions": {
+            "P5KY7JQH5TSKWVBX.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.01 per GB - Standard Select Data Returned Bytes",
+              "appliesTo": [],
+              "rateCode": "P5KY7JQH5TSKWVBX.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0100000000"
+              }
+            }
+          },
+          "sku": "P5KY7JQH5TSKWVBX",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Per object fee for objects included in Storage Lens",
+        "servicecode": "AmazonS3",
+        "feeCode": "S3-StorageLens",
+        "usagetype": "USE1-StorageLens-ObjCount",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": "StorageLens"
+      },
+      "sku": "PWNMYRK4GT93REV7"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "PWNMYRK4GT93REV7.JRTCKXETXF": {
+          "priceDimensions": {
+            "PWNMYRK4GT93REV7.JRTCKXETXF.E4EFPBSQ6U": {
+              "unit": "Objects",
+              "endRange": "25000000000",
+              "description": "$0.20 per MM objects per monthfor the first 25B objects for Storage Lens to US East (N. Virginia)",
+              "appliesTo": [],
+              "rateCode": "PWNMYRK4GT93REV7.JRTCKXETXF.E4EFPBSQ6U",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0000002000"
+              }
+            },
+            "PWNMYRK4GT93REV7.JRTCKXETXF.VZVC66HZSM": {
+              "unit": "Objects",
+              "endRange": "100000000000",
+              "description": "$0.16 per MM objects per month for 25B to 100B objects for Storage Lens to US East (N. Virginia)",
+              "appliesTo": [],
+              "rateCode": "PWNMYRK4GT93REV7.JRTCKXETXF.VZVC66HZSM",
+              "beginRange": "25000000000",
+              "pricePerUnit": {
+                "USD": "0.0000001600"
+              }
+            },
+            "PWNMYRK4GT93REV7.JRTCKXETXF.WQM8VUGNUA": {
+              "unit": "Objects",
+              "endRange": "Inf",
+              "description": "$0.12 per MM objects per month for 100B+ objects for Storage Lens to US East (N. Virginia)",
+              "appliesTo": [],
+              "rateCode": "PWNMYRK4GT93REV7.JRTCKXETXF.WQM8VUGNUA",
+              "beginRange": "100000000000",
+              "pricePerUnit": {
+                "USD": "0.0000001200"
+              }
+            }
+          },
+          "sku": "PWNMYRK4GT93REV7",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Fee for Select Data Returned using Expedited tier",
+        "servicecode": "AmazonS3",
+        "feeCode": "S3-Expedited-Select-Returned",
+        "usagetype": "Exp-Select-Returned-Bytes",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": ""
+      },
+      "sku": "QPTUUKWAEAGA3R27"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "QPTUUKWAEAGA3R27.JRTCKXETXF": {
+          "priceDimensions": {
+            "QPTUUKWAEAGA3R27.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.03 per GB - Expedited Select Data Returned Bytes",
+              "appliesTo": [],
+              "rateCode": "QPTUUKWAEAGA3R27.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0300000000"
+              }
+            }
+          },
+          "sku": "QPTUUKWAEAGA3R27",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Fee for storing small objects (<128KB) in ZIA Storage",
+        "servicecode": "AmazonS3",
+        "feeCode": "S3-Storage-ZIA-SmObject",
+        "usagetype": "TimedStorage-ZIA-SmObjects",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": ""
+      },
+      "sku": "UKSK5PAGAMCDZGYZ"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "UKSK5PAGAMCDZGYZ.JRTCKXETXF": {
+          "priceDimensions": {
+            "UKSK5PAGAMCDZGYZ.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB-Mo",
+              "endRange": "Inf",
+              "description": "$0.01 per GB-Month of storage used for small objects",
+              "appliesTo": [],
+              "rateCode": "UKSK5PAGAMCDZGYZ.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0100000000"
+              }
+            }
+          },
+          "sku": "UKSK5PAGAMCDZGYZ",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Pro-rated fee for retrieving greater than 5% of data stored",
+        "servicecode": "AmazonS3",
+        "feeCode": "Glacier:PeakRestore",
+        "usagetype": "Peak-Restore-Bytes-Delta",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": ""
+      },
+      "sku": "VBHP3NBUHWJHYBZA"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "VBHP3NBUHWJHYBZA.JRTCKXETXF": {
+          "priceDimensions": {
+            "VBHP3NBUHWJHYBZA.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.0067 per GB - Glacier Restore Fee (US)",
+              "appliesTo": [],
+              "rateCode": "VBHP3NBUHWJHYBZA.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0067000000"
+              }
+            }
+          },
+          "sku": "VBHP3NBUHWJHYBZA",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Fee for Select Data Scanned using Bulk tier",
+        "servicecode": "AmazonS3",
+        "feeCode": "S3-Bulk-Select-Scanned",
+        "usagetype": "Bulk-Select-Scanned-Bytes",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": ""
+      },
+      "sku": "VH4B46R3JZENFAHS"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "VH4B46R3JZENFAHS.JRTCKXETXF": {
+          "priceDimensions": {
+            "VH4B46R3JZENFAHS.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "$0.001 per GB - Bulk Select Data Scanned Bytes",
+              "appliesTo": [],
+              "rateCode": "VH4B46R3JZENFAHS.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0010000000"
+              }
+            }
+          },
+          "sku": "VH4B46R3JZENFAHS",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "Fee",
+      "attributes": {
+        "regionCode": "us-east-1",
+        "feeDescription": "Pro-rated fee for objects deleted before 30 days in One Zone-Infrequent Access volume",
+        "servicecode": "AmazonS3",
+        "feeCode": "S3:EarlyDelete-ZIA",
+        "usagetype": "EarlyDelete-ZIA",
+        "locationType": "AWS Region",
+        "location": "US East (N. Virginia)",
+        "servicename": "Amazon Simple Storage Service",
+        "operation": ""
+      },
+      "sku": "YQHTRZZKTT737SRB"
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "YQHTRZZKTT737SRB.JRTCKXETXF": {
+          "priceDimensions": {
+            "YQHTRZZKTT737SRB.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "GB-Mo",
+              "endRange": "Inf",
+              "description": "$0.01 per GB-Month prorated for objects deleted or overwritten before 30 days in One Zone-Infrequent Access",
+              "appliesTo": [],
+              "rateCode": "YQHTRZZKTT737SRB.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {
+                "USD": "0.0100000000"
+              }
+            }
+          },
+          "sku": "YQHTRZZKTT737SRB",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261129213300",
+    "publicationDate": "2026-11-29T21:33:00Z"
+  }
+]

@@ -116,12 +116,35 @@ const (
 	OneZoneIARetrievalPerGB  = 0.01
 )
 
+// IntelligentTieringNoRetrievalFeeOn is the day the AWS Price List was checked
+// for a fee to retrieve or restore an INTELLIGENT_TIERING object and listed
+// none (#1535). The us-east-1 recordings of that day, in pkg/aws/pricing/testdata,
+// are AmazonS3's every Intelligent-Tiering product
+// (pricelist-s3-intelligent-tiering-us-east-1, the five storage tiers and
+// nothing else) and its Fee family (pricelist-s3-fee-us-east-1, no
+// Intelligent-Tiering fee in it). S3 bills no retrieval for INTELLIGENT_TIERING,
+// a restore from its Archive Access and Deep Archive Access tiers included.
+const IntelligentTieringNoRetrievalFeeOn = "2026-12-04"
+
+// NoRetrievalFee reports whether retrieving an object of storageClass is free
+// at every tier, restore requests included, and the day the AWS Price List was
+// checked and listed no fee: INTELLIGENT_TIERING, whose archive tiers are
+// restored for nothing (#1535). It is false for every other class, including
+// the ones without a retrieval fee that were never checked for one.
+func NoRetrievalFee(storageClass config.StorageClass) (verifiedOn string, ok bool) {
+	if storageClass == config.StorageClassIntelligentTiering {
+		return IntelligentTieringNoRetrievalFeeOn, true
+	}
+	return "", false
+}
+
 // RetrievalPricePerGB returns the per-GB retrieval price of reading an object
 // of a storage class: for an archive class, restoring it at a tier
 // ("Expedited", "Standard" or "Bulk"); for GLACIER_IR, STANDARD_IA and
 // ONEZONE_IA, reading it, at any tier (#1442). It is 0 for a class with no
-// retrieval fee. DEEP_ARCHIVE has no Expedited tier; it is priced as Standard,
-// as is an unknown tier.
+// retrieval fee: INTELLIGENT_TIERING, even from an archive tier, is checked to
+// have none (NoRetrievalFee). DEEP_ARCHIVE has no Expedited tier; it is priced
+// as Standard, as is an unknown tier.
 func RetrievalPricePerGB(storageClass config.StorageClass, tier string) float64 {
 	switch storageClass {
 	case config.StorageClassGlacier:
@@ -144,6 +167,8 @@ func RetrievalPricePerGB(storageClass config.StorageClass, tier string) float64 
 		return StandardIARetrievalPerGB
 	case config.StorageClassOneZoneIA:
 		return OneZoneIARetrievalPerGB
+	case config.StorageClassIntelligentTiering:
+		return 0 // no fee, verified IntelligentTieringNoRetrievalFeeOn (#1535)
 	default:
 		return 0
 	}
@@ -151,8 +176,9 @@ func RetrievalPricePerGB(storageClass config.StorageClass, tier string) float64 
 
 // RestoreRequestPrice returns the price per 1,000 restore requests
 // (RestoreObject) for an archive class at a tier, or 0 for a class read
-// without a restore. DEEP_ARCHIVE has no Expedited tier; it is priced as
-// Standard, as is an unknown tier.
+// without a restore, and for INTELLIGENT_TIERING, whose archive tiers' restore
+// requests S3 doesn't bill (NoRetrievalFee). DEEP_ARCHIVE has no Expedited
+// tier; it is priced as Standard, as is an unknown tier.
 func RestoreRequestPrice(storageClass config.StorageClass, tier string) float64 {
 	switch storageClass {
 	case config.StorageClassGlacier:
@@ -169,6 +195,8 @@ func RestoreRequestPrice(storageClass config.StorageClass, tier string) float64 
 			return DeepArchiveRestoreRequestBulk
 		}
 		return DeepArchiveRestoreRequestStandard
+	case config.StorageClassIntelligentTiering:
+		return 0 // no fee, verified IntelligentTieringNoRetrievalFeeOn (#1535)
 	default:
 		return 0
 	}

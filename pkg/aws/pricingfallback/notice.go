@@ -15,6 +15,8 @@ import (
 // every storage, request, restore and egress price here was checked against
 // the us-east-1 Price Lists recorded that day (pkg/aws/pricing/testdata), except
 // the INTELLIGENT_TIERING monitoring fee, which none of them lists.
+// INTELLIGENT_TIERING's free retrieval was checked on its own day,
+// IntelligentTieringNoRetrievalFeeOn (#1535).
 //
 // scripts/ci/check-pricing-fallback-age.sh fails CI once it is more than
 // MaxAgeDays old: re-check the table against a fresh recording, then move it.
@@ -133,9 +135,34 @@ func (f Fallback) what() string {
 	return fmt.Sprintf("%s %s", f.Class, f.Component)
 }
 
+// noFee is NoFeeNote for f's class when f is a retrieval S3 doesn't bill, and
+// "" otherwise.
+func (f Fallback) noFee() string {
+	if f.Component != ComponentRetrieval {
+		return ""
+	}
+	return NoFeeNote(f.Class)
+}
+
+// NoFeeNote says that S3 bills nothing to retrieve objects of storageClass, and
+// when the AWS Price List was checked, for a class NoRetrievalFee reports:
+// "no fee, verified 2026-12-04". It is "" for any other class (#1535).
+func NoFeeNote(storageClass config.StorageClass) string {
+	verified, ok := NoRetrievalFee(storageClass)
+	if !ok {
+		return ""
+	}
+	return "no fee, verified " + verified
+}
+
 // Describe says which price f is and why it is the table's: "DEEP_ARCHIVE
-// storage: the AWS Price List API refused the request (...)".
+// storage: the AWS Price List API refused the request (...)". A retrieval S3
+// doesn't bill says so instead: "INTELLIGENT_TIERING retrieval: no fee,
+// verified 2026-12-04 against the AWS Price List" (#1535).
 func (f Fallback) Describe() string {
+	if note := f.noFee(); note != "" {
+		return f.what() + ": " + note + " against the AWS Price List"
+	}
 	s := f.what() + ": " + f.Reason.text(f.Region)
 	if f.Err != nil {
 		s += fmt.Sprintf(" (%v)", f.Err)
@@ -144,8 +171,14 @@ func (f Fallback) Describe() string {
 }
 
 // Message is the warning for f at now. detail adds the error, which the first
-// warning for a reason carries and later ones leave out.
+// warning for a reason carries and later ones leave out. For a retrieval S3
+// doesn't bill it is a note, not a warning: the table's $0 is S3's price,
+// checked against the AWS Price List on the day it gives (#1535).
 func (f Fallback) Message(now time.Time, detail bool) string {
+	if note := f.noFee(); note != "" {
+		return fmt.Sprintf("ℹ️  pricing: %s: %s against the AWS Price List; S3 bills no retrieval for it, a restore from its archive tiers included",
+			f.what(), note)
+	}
 	msg := fmt.Sprintf("⚠️  pricing: %s priced from CargoShip's built-in table (verified %s, %d days old): %s",
 		f.what(), VerifiedOn, AgeDays(now), f.Reason.text(f.Region))
 	if detail && f.Err != nil {

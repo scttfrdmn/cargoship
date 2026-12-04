@@ -72,6 +72,14 @@ The warning gives the reason:
 - CargoShip doesn't read that price live. Retrieval (restore) prices and the
   INTELLIGENT_TIERING monitoring fee always come from the table.
 
+INTELLIGENT_TIERING retrieval gets a note instead of a warning: S3 bills nothing
+for it, including a restore from its archive tiers. The table's $0 is that price,
+checked against the Price List on its own date:
+
+```
+ℹ️  pricing: INTELLIGENT_TIERING retrieval: no fee, verified 2026-12-04 against the AWS Price List; S3 bills no retrieval for it, a restore from its archive tiers included
+```
+
 The `verified` date is the day the table's prices were last checked against the
 Price List. CargoShip's CI fails once that date is more than 90 days old, which
 forces the table to be checked again. `estimate --format json` gives

@@ -268,6 +268,9 @@ Examples:
 					if len(report.DiscountsApplied) > 0 {
 						out["discounts_applied"] = report.DiscountsApplied
 					}
+					if free := retrievalNoFeeJSON(report); free != nil {
+						out["retrieval_no_fee"] = free // #1535
+					}
 					return json.NewEncoder(os.Stdout).Encode(out)
 				}
 				fmt.Printf("\n📊 Dry-run summary:\n")
@@ -279,9 +282,7 @@ Examples:
 					fmt.Printf("   Chunks:            %d\n", len(chunkKeys))
 					fmt.Printf("   Data (compressed): %s\n", humanize.Bytes(uint64(totalBytes)))
 				}
-				if report.EstimatedCostUSD > 0 {
-					fmt.Printf("   Retrieval cost:    $%.4f USD%s (%s tier)\n", report.EstimatedCostUSD, retrievalNote(report), restoreTier)
-				}
+				fmt.Print(retrievalCostLines(report, fmt.Sprintf(" (%s tier)", restoreTier)))
 				fmt.Print(egressLines(egress, cargoconfig.ClientBucketRegion(s3Client, bucket)))
 				return nil
 			}
@@ -403,9 +404,7 @@ Examples:
 			}
 			fmt.Printf("   Data written:      %s\n", humanize.Bytes(uint64(stats.Bytes)))
 			fmt.Print(downloadedLine(m, stats.ChunksDownloaded)) // #1310
-			if report.EstimatedCostUSD > 0 {
-				fmt.Printf("   Retrieval cost:    $%.4f USD%s\n", report.EstimatedCostUSD, retrievalNote(report))
-			}
+			fmt.Print(retrievalCostLines(report, ""))
 			fmt.Print(egressLines(egress, cargoconfig.ClientBucketRegion(s3Client, bucket)))
 			fmt.Printf("   Output directory:  %s\n", outputDir)
 
@@ -643,6 +642,52 @@ func retrievalNote(report *s3pkg.AccessibilityReport) string {
 	return ""
 }
 
+// retrievalNoFee is, for each class report priced whose retrieval S3 doesn't
+// bill, in the order first seen, what a restore says of it (#1535):
+// "INTELLIGENT_TIERING retrieval: no fee, verified 2026-12-04". Its $0 is S3's
+// price, not one CargoShip lacks.
+func retrievalNoFee(report *s3pkg.AccessibilityReport) []string {
+	var notes []string
+	for _, name := range report.RetrievalClasses {
+		if note := pricingfallback.NoFeeNote(cargoconfig.StorageClass(name)); note != "" {
+			notes = append(notes, name+" retrieval: "+note)
+		}
+	}
+	return notes
+}
+
+// retrievalNoFeeJSON is retrievalNoFee for --json: each such class, with the
+// day its no-fee was verified, or nil when there is none.
+func retrievalNoFeeJSON(report *s3pkg.AccessibilityReport) map[string]string {
+	var out map[string]string
+	for _, name := range report.RetrievalClasses {
+		if verified, ok := pricingfallback.NoRetrievalFee(cargoconfig.StorageClass(name)); ok {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[name] = verified
+		}
+	}
+	return out
+}
+
+// retrievalCostLines are a restore summary's retrieval cost: the net cost,
+// retrievalNote, and suffix (" (Standard tier)"), then a line for each class
+// S3 retrieves for nothing (#1535). They are "" when the restore retrieved
+// nothing that S3 bills or says is free.
+func retrievalCostLines(report *s3pkg.AccessibilityReport, suffix string) string {
+	free := retrievalNoFee(report)
+	if report.EstimatedCostUSD <= 0 && len(free) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "   Retrieval cost:    $%.4f USD%s%s\n", report.EstimatedCostUSD, retrievalNote(report), suffix)
+	for _, note := range free {
+		fmt.Fprintf(&b, "                      %s\n", note)
+	}
+	return b.String()
+}
+
 // glacierPreflight checks the chunks a restore needs and applies the
 // --max-restore-cost cap (0 = no cap). It sends no RestoreObject: retrieval is
 // billed, so it is a separate step (requestGlacierRestores) that a caller takes
@@ -661,8 +706,14 @@ func glacierPreflight(ctx context.Context, gr *s3pkg.GlacierRestorer, bucket str
 	}
 	warnRetrievalPricing(report)
 	if maxCost > 0 && report.EstimatedCostUSD > maxCost {
-		return nil, fmt.Errorf("estimated retrieval cost $%.4f exceeds --max-restore-cost $%.4f; aborting (no retrieval was requested)",
-			report.EstimatedCostUSD, maxCost)
+		// #1535: the chunks S3 retrieves for nothing are counted at $0, and
+		// the refusal says so.
+		free := ""
+		if notes := retrievalNoFee(report); len(notes) > 0 {
+			free = "; counted at $0: " + strings.Join(notes, "; ")
+		}
+		return nil, fmt.Errorf("estimated retrieval cost $%.4f exceeds --max-restore-cost $%.4f; aborting (no retrieval was requested)%s",
+			report.EstimatedCostUSD, maxCost, free)
 	}
 	return report, nil
 }
@@ -670,7 +721,9 @@ func glacierPreflight(ctx context.Context, gr *s3pkg.GlacierRestorer, bucket str
 // warnRetrievalPricing says on stderr that report's retrieval estimate is
 // priced from CargoShip's built-in table, once per class it priced (frozen
 // chunks, and GLACIER_IR and IA ones, #1442): CargoShip doesn't read retrieval
-// prices from the AWS Price List (#1391).
+// prices from the AWS Price List (#1391). For a class S3 retrieves for
+// nothing, INTELLIGENT_TIERING from its archive tiers, it is a note that there
+// is no fee and when that was verified (#1535).
 func warnRetrievalPricing(report *s3pkg.AccessibilityReport) {
 	for _, class := range report.RetrievalClasses {
 		pricingfallback.Warn(pricingfallback.Fallback{Class: cargoconfig.StorageClass(class),
