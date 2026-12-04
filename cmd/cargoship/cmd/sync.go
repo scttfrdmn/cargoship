@@ -864,7 +864,17 @@ func resolveSyncChain(ctx context.Context, s syncManifestStore, latest *manifest
 			return nil, &legacyChunksError{uploadID: m.UploadID, prefix: m.Prefix}
 		}
 	}
-	return manifest.MergeChain(chain), nil
+	merged := manifest.MergeChain(chain)
+	// #1455: a chain written before #521 records no dataset ID; it is its
+	// root's upload ID (manifest.DatasetIDOf). NextVersion derived it by
+	// fetching the chain again, and when a fetch failed it fell back to the
+	// head's own ID, so the new version split off a dataset of its own. The
+	// chain is resolved here, so its root is known. (MergeChain copies when
+	// the chain has more than one version.)
+	if merged.DatasetID == "" && len(chain) > 1 {
+		merged.DatasetID = chain[len(chain)-1].UploadID
+	}
+	return merged, nil
 }
 
 // legacyChunksError means a version in the chain stored its chunks at keys a
