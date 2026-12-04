@@ -810,8 +810,9 @@ func parseManifestJSON(data []byte) (*Manifest, error) {
 
 // UploadToS3 uploads the manifest to S3 in plaintext. It refuses a manifest
 // marked ManifestEncrypted (--encrypt-manifest): that one must go through
-// UploadToS3WithEncryption, or not be written at all (#1001).
-func (m *Manifest) UploadToS3(ctx context.Context, s3Client *s3.Client, compress bool) error {
+// UploadToS3WithEncryption, or not be written at all (#1001). opts change how
+// it is stored (CreateOnly, #1436).
+func (m *Manifest) UploadToS3(ctx context.Context, s3Client *s3.Client, compress bool, opts ...WriteOption) error {
 	if m.Encryption != nil && m.Encryption.ManifestEncrypted {
 		return fmt.Errorf("refusing to write manifest %s in plaintext: it is marked encrypted (--encrypt-manifest)", m.UploadID)
 	}
@@ -854,8 +855,7 @@ func (m *Manifest) UploadToS3(ctx context.Context, s3Client *s3.Client, compress
 	}
 	m.applyManifestSSE(input)
 
-	_, err = s3Client.PutObject(ctx, input)
-	if err != nil {
+	if err := putManifestObject(ctx, s3Client, input, opts); err != nil {
 		return fmt.Errorf("failed to upload manifest to S3: %w", err)
 	}
 
@@ -876,11 +876,11 @@ func (m *Manifest) applyManifestSSE(input *s3.PutObjectInput) {
 }
 
 // UploadToS3WithEncryption uploads the manifest to S3 with optional KMS encryption (Issue #163)
-func (m *Manifest) UploadToS3WithEncryption(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, compress bool) error {
+func (m *Manifest) UploadToS3WithEncryption(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, compress bool, opts ...WriteOption) error {
 	// Check if manifest encryption is enabled
 	if m.Encryption == nil || !m.Encryption.ManifestEncrypted {
 		// No encryption - use regular upload
-		return m.UploadToS3(ctx, s3Client, compress)
+		return m.UploadToS3(ctx, s3Client, compress, opts...)
 	}
 	// #1001: an encrypted manifest with no key used to fall through to the
 	// plaintext upload. Encrypt or fail.
@@ -956,8 +956,7 @@ func (m *Manifest) UploadToS3WithEncryption(ctx context.Context, s3Client *s3.Cl
 	}
 	m.applyManifestSSE(input)
 
-	_, err = s3Client.PutObject(ctx, input)
-	if err != nil {
+	if err := putManifestObject(ctx, s3Client, input, opts); err != nil {
 		return fmt.Errorf("failed to upload encrypted manifest to S3: %w", err)
 	}
 
