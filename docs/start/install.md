@@ -136,10 +136,18 @@ sha256sum -c checksums.txt --ignore-missing
 curl -sSLO https://github.com/scttfrdmn/cargoship/releases/download/v0.50.0/checksums.txt.sigstore.json
 cosign verify-blob \
   --bundle checksums.txt.sigstore.json \
-  --certificate-identity-regexp 'https://github.com/scttfrdmn/cargoship' \
+  --certificate-identity-regexp '^https://github\.com/scttfrdmn/cargoship/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   checksums.txt
 ```
+
+The identity is anchored (`^…$`) to CargoShip's release workflow, run on a
+release tag, in this repository only. Unanchored, cosign matches the pattern
+anywhere in the identity, so another workflow, or a repository whose name starts
+with `scttfrdmn/cargoship`, would pass too. To pin the exact release, pass
+`--certificate-identity` with the tag instead, as the
+[security policy](https://github.com/scttfrdmn/cargoship/blob/main/SECURITY.md)
+does.
 
 ## Docker
 

@@ -32,8 +32,9 @@ per-request overhead, not moving data.
 
 ::: info Why CargoShip helps
 CargoShip **packs many files into a few compressed chunk objects** before
-uploading. A million files become a few hundred `tar.zst` chunks — so you pay a
-few hundred PUTs instead of a million, stream them with high concurrency, and
+uploading. A million files become about a thousand `tar.zst` chunks (an upload
+packs up to 1,000 files into each), so you pay about a thousand PUTs instead of a
+million, stream them with high concurrency, and
 compress on the way. Selective restore still pulls a single file back out of its
 chunk. See [How it works](/intro/how-it-works) and
 [Sharding](/guides/features/sharding).
@@ -41,8 +42,11 @@ chunk. See [How it works](/intro/how-it-works) and
 
 ## The numbers: naive vs CargoShip
 
-CargoShip can compute this for you with `cargoship cost benchmark-compare` — no
-upload, no AWS calls required. Take **5,000,000 files totalling 50 GB**.
+CargoShip can compute this for you with `cargoship cost benchmark-compare`, with
+no upload and no S3 access. It prices at AWS list prices: contract pricing
+(`cost_control.pricing`) isn't applied yet
+([#1449](https://github.com/scttfrdmn/cargoship/issues/1449)). Take
+**5,000,000 files totalling 50 GB**.
 
 **Naive per-file upload** (`aws s3 cp`, `aws s3 sync`, `rclone`, `s5cmd` — all
 one PUT per file):
@@ -93,8 +97,11 @@ collapses from **$25.00 to under a tenth of a cent** — `request_reduction` of
 Most of that 88% comes from the request savings, which hold for any small-file
 tree. The rest comes from `--compression-ratio 3.0`, a figure **you** supply: JSON
 or CSV records often compress that well, images and already-compressed formats
-don't. Run `cargoship estimate` on a sample of your data, or upload a sample and
-check `cargoship info`, for a ratio you can defend.
+don't. For a ratio you can defend, upload a sample of your data with
+`--direct-upload=false`, then compare `cargoship info`'s **Total Size** with its
+**Compressed Size** and **Space Saved**. `estimate` doesn't model compression, and
+`info`'s Ratio line isn't the measured ratio yet
+([#1447](https://github.com/scttfrdmn/cargoship/issues/1447)).
 
 | | Naive (`aws s3 cp`) | CargoShip (modelled) |
 |---|---|---|
@@ -102,11 +109,14 @@ check `cargoship info`, for a ratio you can defend.
 | Upload request cost | **$25.00** | **$0.0009** |
 | First-year total (TCO), at 3:1 compression | $38.80 | $4.60 |
 
-::: tip These are your prices, not ours
-`benchmark-compare` uses the same pricing engine as `cargoship estimate`. With
-AWS credentials configured it can pull **live, region-specific** rates; otherwise
-it uses current published STANDARD pricing. Nothing here is a marketing number —
-re-run the commands above and you'll get the same result. See
+::: tip These are AWS's prices, not ours
+`benchmark-compare` prices at AWS list prices: **live, region-specific** rates
+from the AWS Price List when your credentials allow `pricing:GetProducts`,
+otherwise CargoShip's built-in table. Unlike `estimate`, it doesn't yet say which,
+and it doesn't apply your contract pricing
+([#1449](https://github.com/scttfrdmn/cargoship/issues/1449)). Nothing here is a
+marketing number: re-run the commands above to check them. See
+[How CargoShip prices](/guides/cost/pricing) and
 [Benchmarks & methodology](/reference/benchmarks).
 :::
 
@@ -155,8 +165,9 @@ that's the whole point.
 ::: info Two models, two chunk counts
 `estimate --show-comparison` assumes 100 files per chunk, while
 `cost benchmark-compare` sizes chunks by bytes (about 300 MB each), which is why
-the two examples give different chunk counts. A real upload's count depends on your
-file sizes; `cargoship info` reports it afterwards. Either way the PUT count falls
+the two examples give different chunk counts. A real upload packs up to 1,000
+files into a chunk, so its count depends on your file count and sizes;
+`cargoship info` reports it afterwards. Either way the PUT count falls
 by orders of magnitude.
 :::
 

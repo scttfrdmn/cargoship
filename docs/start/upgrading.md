@@ -1,6 +1,6 @@
 ---
 title: Upgrading and behaviour changes
-description: What changed for users in each release from v0.40 to v0.47, and what to do about it.
+description: What changed for users in each release from v0.40 to v0.50, and what to do about it.
 ---
 
 # Upgrading and behaviour changes
@@ -17,15 +17,38 @@ has the full detail.
 - **Archives stay readable.** Every release reads archives written by earlier ones.
   Going back is the risky direction: some archives written by v0.44.0 and later
   aren't found by older releases (see [v0.44.0](#v0-44-0)).
+- **Fleet agents that run `ghostship run --strict`: fix their configs before you
+  upgrade them** ([v0.50.0](#sign-config-refuses-include-patterns-min-age-and-recursive-710)).
+  From v0.50.0 such an agent refuses a config that sets `include_patterns`,
+  `min_age` or `recursive` on a watch path, and refuses the saved copy of it too,
+  so it has no config to fall back to. Remove the keys, bump `version`, re-sign,
+  and let every agent adopt the new config; then upgrade.
 - **Fleet mode: upgrade the agents first**, then re-sign their configs
   ([v0.46.0](#v0-46-0)), after fixing the keys `ghostship validate-config`
   names ([v0.47.0](#v0-47-0)).
+- **Budgets are enforced on net from v0.49.0**
+  ([v0.49.0](#contract-pricing-discounts-and-price-overrides-1391)). Without
+  `cost_control.pricing`, nothing changes. With it, an upload a cost budget refused
+  at list price may now go through. Set the same contract pricing on every machine
+  that shares a budget store, so they all enforce the same figure.
 - **Budgets shared between machines: upgrade them all together**
   ([v0.47.0](#v0-47-0)).
 - **Run `cargoship config --validate` on each machine before upgrading to
   v0.47.0**: from v0.47.0, a config file that can't be parsed stops every
   command.
 :::
+
+## Upgrade checklist
+
+Find the release you run now, and do everything on that row and the rows above it.
+
+| You run | Do this before or right after upgrading |
+|---------|------------------------------------------|
+| v0.49.x | Fix the configs of `--strict` fleet agents first (above). Update scripts that parse the `fleet status` table: it gains `VERSION` and `CONFIG` columns. Re-run `analyze` on buckets you decided about from its numbers. |
+| v0.48.x | Add `--offline-pricing` to `estimate` runs that have no AWS credentials. If you have negotiated prices, set them under `cost_control.pricing`. If you have DEEP_ARCHIVE uploads and a cost budget, check their [recorded spend](#deep-archive-spend-recorded-before-v0-49-0). |
+| v0.47.x | A source that is a symbolic link to a directory is now followed; a fleet watch path that is one needs `follow_root_symlink` ([v0.48.0](#v0-48-0)). Scripts that read the upload ID under `--quiet` must use `--json`. |
+| v0.46.x or earlier | Read the [v0.47.0 upgrade notes](#v0-47-0) first: validate every config file, upgrade all machines that share a budget store together, and fix the fleet config keys `validate-config` names. |
+| Any release before the one you install | [Check your existing data once](#check-your-existing-data-once), for the rows that apply. |
 
 ## Check your existing data once
 
@@ -41,6 +64,7 @@ release, check these once:
 | v0.47.0, in direct mode | A [direct upload](/intro/concepts#direct-upload) (`cargoship info` shows `Storage: direct (one object per file)`) made before v0.47.0 records no file modes, so its files restore as `0644` (#1241): a `0600` key comes back readable by every user, and a `0755` script loses `+x`. | After restoring, `chmod` the files that need it; or upload the tree again with v0.47.0, which records the modes. |
 | v0.47.0, in direct mode, with a `..` directory | A direct upload of a tree with a directory directly under the source whose name starts with `..`, such as the `..data/` or `..2026_01_01_…/` of a Kubernetes ConfigMap or Secret mount, stored each file in it under its file name alone (#1335). Such a file could overwrite another file of that name, or be overwritten by it, while the upload reported success. Every release with direct mode before v0.47.0 has this bug. Run `cargoship verify --deep` on each such upload: an overwritten file reports CORRUPTED. A file the manifest holds no checksum for (an upload with `--no-file-checksums`, or one made before v0.29.1) reports UNVERIFIABLE, so the check can't clear it. | If `verify --deep` fails, upload the tree again with v0.47.0, which keys each file by its own path. |
 | v0.47.0, and a run failed or was killed | A direct upload that **failed** left the files it had stored under `uploads/ID/` (#1338), and an upload killed by Ctrl-C or `SIGTERM` in its first 30 seconds left its chunks (#1244). Neither wrote a manifest, so `delete` can't find these objects, and they are still billed. List `s3://BUCKET/PREFIX/uploads/`: a folder with no `manifest.json.gz`, `manifest.encrypted.json.gz` or partial manifest, which no run is still using, is such a leftover. | Delete the folder: `aws s3 rm s3://BUCKET/PREFIX/uploads/ID/ --recursive`. |
+| v0.49.0, to DEEP_ARCHIVE, with a cost budget | Spend recorded by v0.14.0–v0.48.0 for a DEEP_ARCHIVE upload may be **21 times too high** (#1391). | See [below](#deep-archive-spend-recorded-before-v0-49-0). |
 
 To re-class chunks stored as STANDARD by mistake (#1000), copy them in place and
 leave the manifests in STANDARD. Add `--sse aws:kms --sse-kms-key-id KEY` for a
@@ -52,42 +76,303 @@ aws s3 cp s3://BUCKET/PREFIX/uploads/ID/ s3://BUCKET/PREFIX/uploads/ID/ --recurs
   --storage-class DEEP_ARCHIVE --metadata-directive COPY
 ```
 
-## Next release (unreleased)
+### DEEP_ARCHIVE spend recorded before v0.49.0
 
-| Change | What to do |
-|--------|------------|
-| **An interrupted upload aborts its open multipart uploads** (#1437). Ctrl-C or `SIGTERM` during an upload left every chunk that was part way through a multipart upload open: the abort was sent on the context the interrupt had cancelled, so it never reached S3. Their parts stayed billed, and no object listing (`aws s3 ls`, `delete`, `scuttle`) shows them. The abort now runs on a context of its own, bounded at 30 seconds. A crash, `kill -9` or power cut still can't abort anything. | Check each bucket you upload to once for leftovers: `aws s3api list-multipart-uploads --bucket BUCKET --prefix PREFIX/uploads/`. Abort the ones no running upload owns ([Orphaned multipart uploads](/reference/recovery#orphaned-s3-multipart-uploads)), and add the abort rule every [lifecycle template](/guides/cost/lifecycle) has. |
+From v0.14.0 through v0.48.0, with credentials allowed `pricing:GetProducts`, live
+pricing charged DEEP_ARCHIVE storage at Deep Archive's *staging* rate, $0.021 per
+GB-month, 21 times the class's $0.00099. So the budget gate overstated DEEP_ARCHIVE
+uploads: it could refuse one that fit a cost budget, and alerts fired early. It
+never undercounted. Credentials without that permission, including the write-only
+fleet-agent role, priced from the table, correctly. **Upgrading doesn't repair
+records already written.**
+
+**Find them.** A DEEP_ARCHIVE record whose `cost` ÷ `size_gb` is about `0.021` was
+priced at the staging rate; one priced correctly is nearer `0.0015`. The records
+are in the budget store: the `records` array of `~/.cargoship/budgets.json` for
+the default store, or of an S3 store's `projects/<project>.json` and
+`global.json` objects. For the default store:
+
+```bash
+jq -r '.records[] | select(.storage_class == "DEEP_ARCHIVE" and .size_gb > 0)
+  | [.project_id, .timestamp, .size_gb, .cost, (.cost / .size_gb)] | @tsv' \
+  ~/.cargoship/budgets.json
+```
+
+`cargoship cost project P --json` shows a project's `by_storage_class` spend and
+`average_cost_per_gb`, which tells you whether a project is affected, but not
+which records.
+
+**What you can do.** No command reprices or removes a record: `budget remove`
+removes a project's limits and keeps its spend, and deleting an upload doesn't
+lower it. So either:
+
+- **raise the limits** by the overstatement, about 95% of each affected record's
+  cost: `cargoship budget set P --cost NEW`, and `budget set --global --cost NEW`
+  for the global ceiling; or
+- **start a new store** (point `cost_control.budget_store_location` somewhere new,
+  or move the local file aside) and set the budgets again. A new store has no
+  recorded spend, so it counts nothing of what is already stored.
 
 ## v0.50.0
 
+### `analyze` and the dashboard's Analyze view price like `estimate` (#1397)
+
+They priced every AWS cost from the built-in table, and requests and the
+INTELLIGENT_TIERING monitoring fee from flat rates of their own: one GET price
+($0.0004 per 1,000) and one LIST and PUT price ($0.005) for every class, which no
+contract pricing or warning reached. Now every AWS price comes from the AWS Price
+List first (with `--profile`'s credentials; `pricing:GetProducts`), the built-in
+table second (said on stderr, once per class and reason), and is net of
+`cost_control.pricing`.
+
+**The numbers change without contract pricing too:**
+
+- GETs are priced at each class's rate (STANDARD_IA and ONEZONE_IA $0.001,
+  GLACIER_IR $0.01 per 1,000);
+- the migration's PUTs at each class's PUT rate (DEEP_ARCHIVE $0.05, GLACIER $0.03,
+  GLACIER_IR $0.02);
+- GLACIER_IR objects as GLACIER_IR ($0.004 per GB-month, 128 KB minimum), not as
+  GLACIER;
+- the monitoring fee only for objects of 128 KB or more;
+- outside us-east-1, storage at the region's live prices.
+
+On a us-east-1 bucket of 6.7 million objects across five classes, the monthly cost
+went from $88.71 to $89.45, and the one-time migration cost from $5.69 to $21.32.
+On 1 million INTELLIGENT_TIERING objects of 64 KB, the monthly cost went from $3.99
+to $1.49 and the claimed saving from 64% to 4%: AWS doesn't charge those objects
+the monitoring fee that `analyze` counted. See
+[how analyze prices a bucket](/guides/cost/analyze#how-analyze-prices-a-bucket).
+
+**What to do:** re-run `analyze` on buckets you decided about from its numbers,
+especially ones of small INTELLIGENT_TIERING objects.
+
+### List, net and savings in `analyze` and the Analyze view (#1397)
+
+With contract pricing configured, or savings to show, `analyze`'s text adds the
+list price and the savings beside each net cost, a `Discounts applied` line, and
+the CargoShip saving at list prices. Its text always ends the current costs with a
+`Prices:` line. `analyze --format json` gains a `*_list_net` object of `list_cost`,
+`net_cost` and `savings` beside each cost (for example
+`current_costs.total_monthly_cost_list_net` and
+`migration_cost.total_cost_list_net`), plus `discounts_applied`, `price_sources`
+and `fallback_table_verified_on`; the existing fields hold the net cost. The
+dashboard's Analyze view shows the same, and where its prices came from.
+
+**What to do:** a script that reads `analyze`'s text sees the new lines. Read
+`*_list_net` for the list figures.
+
+### `sign-config` refuses `include_patterns`, `min_age` and `recursive` (#710)
+
+The agent has never implemented these watch-path keys: it backs up every file
+under the path, whatever they say. `validate-config` reported such a config valid
+and `sign-config` signed it, so it looked like it filtered. Now:
+
+- `validate-config` prints a `WARNING:` for each key, naming its YAML path, its
+  line and the watch path; `--strict` fails on them with exit `1`;
+- `sign-config` refuses the config, with exit `1`;
+- they count whatever their value, `recursive: true` included;
+- `ghostship run` warns about each one, as it warns about `archival_rules`, and
+  `ghostship run --strict` refuses the config;
+- a config signed earlier that sets them still verifies and runs, with the
+  warning. The example configs no longer set them.
+
+**What to do:** remove the three keys from each watch path, bump `version` and
+re-sign. Use `exclude_patterns` to leave files out. **If an agent runs with
+`--strict`, do this before you upgrade it:** the upgraded agent refuses a config
+that sets them, and the saved copy of it too, so it has no config to fall back to.
+
+### `fleet status` shows each writer's `VERSION` and `CONFIG` (#706)
+
+Two new columns after `HOST`: the cargoship release the agent runs, and the fleet
+config version it runs (`v7`, or `-` when it has no versioned config), both from
+the heartbeat. A writer with no usable heartbeat has `-` in both. The dashboard's
+Fleet view gains a `Version` column beside `Cfg`. `--json` is unchanged: it already
+had `cargoship_version` and `config_version`. When a prefix below the bucket root
+has no writers, `fleet status` now adds a hint to run it on the bucket root, where
+agents run with `--config-url` report (#958); with `--json` the hint goes to
+stderr and stdout stays `[]`.
+
+**What to do:** a script that parses the `fleet status` table by column position
+must add the two columns, or read `--json` instead.
+
+### `ghostship init`'s `compose.yaml` sets `hostname:` and quotes `--writer-id` (#703)
+
+Without `hostname:`, the agent's heartbeat recorded the container id, so
+`fleet status` showed it as HOST, and it changed every time the container was
+recreated. The compose file now sets `hostname:` to the writer id. Docker takes
+only a valid host name, so `_` becomes `-` and a leading or trailing `-` is
+dropped. The `--writer-id` argument is now quoted: a writer id that YAML reads as
+a number, such as `007`, gave a compose file that `docker compose` refused
+(`command.N must be a string`).
+
+**What to do:** for a bundle made by an earlier `init`, add
+`hostname: "<writer-id>"` under `ghostship:` in its `compose.yaml` and recreate the
+container. Its HOST in `fleet status` then changes from the container id to that
+name.
+
+### Smaller changes
+
 | Change | What to do |
 |--------|------------|
-| **`analyze` and the dashboard's Analyze view price like `estimate`** (#1397). They priced every AWS cost from the built-in table, and requests and the INTELLIGENT_TIERING monitoring fee from flat rates of their own: one GET price ($0.0004 per 1,000) and one LIST and PUT price ($0.005) for every class, which no contract pricing or warning reached. Now every AWS price comes from the AWS Price List first (with `--profile`'s credentials; `pricing:GetProducts`), the built-in table second (said on stderr, once per class and reason), and is net of `cost_control.pricing`. **The numbers change without contract pricing too:** GETs are priced at each class's rate (STANDARD_IA and ONEZONE_IA $0.001, GLACIER_IR $0.01 per 1,000), the migration's PUTs at each class's PUT rate (DEEP_ARCHIVE $0.05, GLACIER $0.03, GLACIER_IR $0.02), GLACIER_IR objects as GLACIER_IR ($0.004 per GB-month, 128 KB minimum) instead of as GLACIER, and the monitoring fee only for objects of 128 KB or more. Outside us-east-1, storage is priced at the region's live prices. On a us-east-1 bucket of 6.7 million objects across five classes, the monthly cost went from $88.71 to $89.45, and the one-time migration cost from $5.69 to $21.32. On 1 million INTELLIGENT_TIERING objects of 64 KB, the monthly cost went from $3.99 to $1.49 and the claimed saving from 64% to 4%: AWS doesn't charge those objects the monitoring fee that `analyze` counted. See [how analyze prices a bucket](/guides/cost/analyze#how-analyze-prices-a-bucket). | Re-run `analyze` on buckets you decided about from its numbers, especially ones of small INTELLIGENT_TIERING objects. |
-| **List, net and savings in `analyze` and the Analyze view** (#1397). With contract pricing configured, or savings to show, `analyze`'s text adds the list price and the savings beside each net cost, a `Discounts applied` line, and the CargoShip saving at list prices. Its text always ends the current costs with a `Prices:` line. `analyze --format json` gains a `*_list_net` object of `list_cost`, `net_cost` and `savings` beside each cost (for example `current_costs.total_monthly_cost_list_net` and `migration_cost.total_cost_list_net`), plus `discounts_applied`, `price_sources` and `fallback_table_verified_on`; the existing fields hold the net cost. The dashboard's Analyze view shows the same, and where its prices came from. | A script that reads `analyze`'s text sees the new lines. Read `*_list_net` for the list figures. |
 | **`analyze --provider` says how it is priced** (#1397). For `wasabi`, `b2` and `minio`, `analyze` prices from CargoShip's own flat rates, as before, and now says so on the `Prices:` line and in `provider_rates` in the JSON. Contract pricing never applies to them. `--provider custom` had storage at $0 and AWS's flat request and monitoring rates; CargoShip has no rates for it, so it is now $0 throughout, and says so. | Check the provider's rates against your bill. |
-| **A LIST is priced at STANDARD's rate** (#1397). S3 bills a LIST request at STANDARD's PUT-tier rate ($0.005 per 1,000 in us-east-1) whatever the class of the objects listed. `estimate --show-comparison` priced LISTs at each class's PUT-tier rate, so its `list_request_cost_saved` for the other classes was up to 10 times too high (DEEP_ARCHIVE). A `put_per_1000` override for STANDARD now prices every LIST. | Nothing. |
-| **`sync --checksum` exits `2`** (#1402). The refusal of the unimplemented flag (#678) exited `1`, as if the sync had run and failed. It's a mistake in the command line, so it now exits `2`, like the other usage errors, and the message starts `usage error:`. | A script that tells exit `1` from `2` and passes `--checksum`: drop the flag. Change detection is size and modification time only; use `--force` for a full re-upload. |
-| **`sign-config` refuses `include_patterns`, `min_age` and `recursive` on a watch path, and `validate-config` warns about them** (#710). The agent has never implemented them: it backs up every file under the path, whatever they say. `validate-config` reported such a config valid and `sign-config` signed it, so it looked like it filtered. Now `validate-config` prints a `WARNING:` for each key, naming its YAML path, its line and the watch path. `--strict` fails on them with exit `1`, and so does `sign-config`. They count whatever their value, `recursive: true` included. `ghostship run` warns about each one, as it warns about `archival_rules`, and `ghostship run --strict` refuses the config. A config signed earlier that sets them still verifies and runs, with the warning. The example configs no longer set them. | Remove the three keys from each watch path, bump `version` and re-sign. Use `exclude_patterns` to leave files out. If an agent runs with `--strict`, do this before you upgrade it: the upgraded agent refuses a config that sets them, and the saved copy of it too, so it has no config to fall back to. |
-| **The `compose.yaml` that `ghostship init` writes sets `hostname:`, and quotes `--writer-id`** (#703). Without `hostname:`, the agent's heartbeat recorded the container id, so `fleet status` showed it as HOST, and it changed every time the container was recreated. The compose file now sets `hostname:` to the writer id. Docker takes only a valid host name, so `_` becomes `-` and a leading or trailing `-` is dropped. The `--writer-id` argument is now quoted: a writer id that YAML reads as a number, such as `007`, gave a compose file that `docker compose` refused (`command.N must be a string`). | For a bundle made by an earlier `init`, add `hostname: "<writer-id>"` under `ghostship:` in its `compose.yaml` and recreate the container. Its HOST in `fleet status` then changes from the container id to that name. |
-| **`fleet status` shows each writer's `VERSION` and `CONFIG`** (#706). Two new columns after `HOST`: the cargoship release the agent runs and the fleet config version it runs (`v7`, or `-` when it has no versioned config), both from the heartbeat. A writer with no usable heartbeat has `-` in both. The dashboard's Fleet view gains a `Version` column beside `Cfg`. `--json` is unchanged: it already had `cargoship_version` and `config_version`. When a prefix below the bucket root has no writers, `fleet status` now adds a hint to run it on the bucket root, where agents run with `--config-url` report (#958); with `--json` the hint goes to stderr and stdout stays `[]`. | A script that parses the `fleet status` table by column position: add the two columns, or read `--json` instead. |
+| **A LIST is priced at STANDARD's rate** (#1397), as S3 bills it whatever the class. `estimate --show-comparison`'s `list_request_cost_saved` for the other classes was up to 10 times too high (DEEP_ARCHIVE). A `put_per_1000` override for STANDARD now prices every LIST. | Nothing. |
+| **`sync --checksum` exits `2`** (#1402), not `1`, with a `usage error:` prefix: the flag is unimplemented (#678). | Drop the flag. Change detection is size and modification time only; use `--force` for a full re-upload. |
 
 ## v0.49.0
 
+### Live pricing no longer charges DEEP_ARCHIVE at the staging rate (#1391)
+
+The budget gate, the `cost` commands and `estimate --real-time-pricing` priced
+DEEP_ARCHIVE at $0.021 per GB-month: Amazon S3's Price List has only Deep
+Archive's staging charge, 21 times the class's $0.00099. DEEP_ARCHIVE storage and
+PUTs are now priced live from the Amazon S3 Glacier Deep Archive service, and data
+transfer out to the internet from AWS Data Transfer (its first tier, $0.09 per GB
+in us-east-1). GLACIER, which was always priced from the table, is now priced live
+(`Amazon Glacier`, $0.0036).
+
+The built-in table now matches the Price Lists recorded on 2026-12-03:
+
+- GLACIER storage $0.0036 (was $0.004), INTELLIGENT_TIERING $0.023 (was $0.0225);
+- DEEP_ARCHIVE restore requests $0.10 per 1,000 standard (was $0.025) and $0.025
+  bulk (was $0.0025);
+- GLACIER bulk restore requests free (were $0.025).
+
+`cost pricing --json` reports GLACIER's and DEEP_ARCHIVE's storage source as
+`aws_pricing_api` when the API answers.
+
+**What to do:** an upload to DEEP_ARCHIVE that the budget gate refused may now go
+through: check `cargoship budget status PROJECT` against your limits. Spend
+already recorded for a DEEP_ARCHIVE upload stays at the old, higher figure; see
+[DEEP_ARCHIVE spend recorded before v0.49.0](#deep-archive-spend-recorded-before-v0-49-0).
+`estimate --show-comparison`'s DEEP_ARCHIVE restore scenarios cost more.
+
+### Contract pricing: discounts and price overrides (#1391)
+
+Two new config-file keys for negotiated prices, under `cost_control.pricing`:
+
+- `discounts`, a list of `{name, percent, storage_classes, components}`, taken off
+  AWS's list prices one after another (8% then 15% is 21.8% off);
+- `price_overrides`, fixed rates per storage class, which take no discount on top.
+
+`estimate`, `cost estimate`, `cost pricing`, the spend readers and the budget gate
+of `upload`, `sync`, `create upload`, `migrate`, `resume` and `ghostship run` all
+price through them. Each cost is the **net** cost, with the list cost and the
+savings beside it, and **budgets are enforced on net**. Each new cost record keeps
+its list cost (`original_cost`), net cost (`cost`), savings (`discount_applied`)
+and the discounts' names (`discounts`); records from earlier releases read as
+list = net. A value CargoShip can't use (a percent outside [0, 100), a missing name
+or percent, an unknown class or component, a negative rate) stops every command
+with exit `2`.
+
+**What to do:** nothing, unless you have negotiated prices: then add them (see
+[contract pricing](/guides/cost/estimate#contract-pricing)) on every machine that
+shares a budget store. An upload that a cost budget refused at list price may now
+go through at net. Records already written keep the prices they were recorded at.
+
+### GDEW egress waiver: `cost_control.pricing.egress_waiver` (#1391)
+
+A new config-file key, `{program: gdew, percent: 100}`, for an account covered by
+AWS's Global Data Egress Waiver. `percent` defaults to 100; set it lower if your
+payer passes on only part of the credit. Internet egress is then priced at list
+(gross), net (gross × (1 − percent/100)) and savings, labelled
+`waived under GDEW (applied at the payer account; credit expected next month)`.
+
+AWS applies GDEW at the master payer account, as a credit on the next month's
+bill, which may not be allocated back to your account. CargoShip can't check
+eligibility (at least 80% of egress over an approved NREN, institutional accounts,
+an approved Region, some kinds of egress excluded) or the cap: the setting is your
+word. A `program` other than `gdew` or `none`, or a `percent` outside 0 to 100,
+stops every command with exit `2`.
+
+**What to do:** if your institution is covered, set it. Expect the credit on the
+payer's bill, not your account's, a month later.
+
+### A price from the built-in table says so, with its date (#1391)
+
+The built-in price table is dated: its prices were last checked against the AWS
+Price List on 2026-12-03. Every price taken from it instead of the Price List now
+prints a warning on stderr, once per run for each storage class:
+
+```
+⚠️  pricing: STANDARD storage priced from CargoShip's built-in table (verified 2026-12-03, N days old): …
+```
+
+and the reason (live pricing refused, unreachable, a region the Price List has no
+S3 prices for, a price it doesn't list, or `--offline-pricing`). That is
+`estimate`, `analyze`, `cost estimate`, `cost pricing`, the retrieval estimate of
+`restore` and `browse`, and the budget gate of `upload`, `sync`, `create upload`,
+`migrate`, `resume` and `ghostship run`. It replaces the single
+`pricing API unavailable` log warning (#657). `estimate --format json` and
+`cost estimate --json` gain `price_sources` (each price's `aws_pricing_api` or
+`fallback_pricing`) and `fallback_table_verified_on`; `cost pricing --json` gains
+`fallback_table_verified_on`. CI fails once the table is more than 90 days past
+its date.
+
+**What to do:** nothing; stdout and the existing JSON fields are unchanged. A
+script that reads stderr sees the new lines. To price only from the table, pass
+`estimate --offline-pricing`: its warnings say so instead.
+
+### `cost_control.require_live_pricing` (#1391)
+
+A new config-file key, off by default. When `true` and a cost budget applies, the
+budget gate refuses an upload whose cost estimate takes any price from the
+built-in table, or whose estimate fails, with exit `1`, instead of enforcing the
+budget on it (or letting it through). The INTELLIGENT_TIERING monitoring fee,
+which no Price List CargoShip reads gives, doesn't count. A value other than
+`true` or `false` stops every command with exit `2`. The
+`cost_control keys (not read)` warning no longer names it.
+
+**What to do:** to use it, give the credentials `pricing:GetProducts` and set
+`require_live_pricing: true` under `cost_control:`. `--ignore-budget` still skips
+the check.
+
+### `restore` and `browse` estimate data transfer out (#1391)
+
+The dry run's summary, and the summary of a finished `restore` or `browse` that
+downloaded chunks, add a `Data transfer out` line: downloading the data to a
+machine outside AWS, at AWS's internet egress price (live from the AWS Data
+Transfer Price List when the credentials allow `pricing:GetProducts`, else the
+built-in table, said on stderr), first tier, net of any egress discount and
+waiver. It says it assumes the data leaves AWS: on EC2 in the bucket's region it
+transfers nothing billable. The lookup waits at most 10 seconds, so a restore from a
+network that can't reach the Price List waits that long once.
+`restore --dry-run --json` gains `egress_cost_usd`, `egress`,
+`retrieval_cost_list_net` and `discounts_applied`; a finished restore's JSON gains
+`egress_cost_usd`. Restore costs are not recorded in the budget ledger.
+
+**What to do:** a script that parses the text summary sees the new line. To skip
+the Price List lookup, deny `pricing:GetProducts`; the estimate then comes from the
+table.
+
+### List, net and savings in every cost output (#1391)
+
+With contract pricing configured, or savings recorded, the text of `estimate`,
+`cost estimate`, `cost project`, `cost projects`, `cost report`, `budget status`
+and the email and Slack budget alerts adds the list price and the savings beside
+each net figure, and `estimate` adds `Monthly List` and `Savings` columns. The
+JSON gains, beside each figure, a `*_list_net` object of `list_cost`, `net_cost`
+and `savings` (for example `total_monthly_cost_list_net`, `total_cost_list_net`,
+`by_region_list_net`, `current_spend_list_net`, `projects_list_net`), and
+`discounts_applied`; `cost pricing --json` gains `storage_per_gb_month_net` and
+`requests_net`. The existing fields are unchanged, and hold the net figure.
+Without contract pricing, list and net are equal and the text is as before.
+`cost estimate`'s `Discounts Applied` block, which no CLI run could print, is now
+`Contract Pricing`.
+
+**What to do:** a script that reads the text output of these commands sees the
+added notes when contract pricing is configured. Read `*_list_net` for the list
+figures.
+
+### Smaller changes
+
 | Change | What to do |
 |--------|------------|
-| **`estimate` prices live by default** (#1391). It reads current prices from the AWS Price List API, as the budget gate and the `cost` commands already did; it used the built-in table unless given `--real-time-pricing`. That flag is deprecated, and prints a notice on stderr. A new `--offline-pricing` prices from the table without calling the API. Without credentials that allow `pricing:GetProducts`, `estimate` still runs, from the table. | Add `--offline-pricing` to a script that runs `estimate` without AWS credentials, or that needs the same numbers every run. Replace `--real-time-pricing` with nothing; replace `--real-time-pricing=false` with `--offline-pricing`. |
-| **Live pricing no longer charges DEEP_ARCHIVE storage at the staging rate** (#1391). The budget gate, the `cost` commands and `estimate --real-time-pricing` priced DEEP_ARCHIVE at $0.021 per GB-month: Amazon S3's Price List has only Deep Archive's staging charge, 21 times the class's $0.00099. DEEP_ARCHIVE storage and PUTs are now priced live from the Amazon S3 Glacier Deep Archive service, and data transfer out to the internet from AWS Data Transfer (its first tier, $0.09 per GB in us-east-1). GLACIER, which was always priced from the table, is now priced live (`Amazon Glacier`, $0.0036). The built-in table now matches the Price Lists recorded on 2026-12-03: GLACIER storage is $0.0036 (was $0.004) and INTELLIGENT_TIERING $0.023 (was $0.0225). DEEP_ARCHIVE restore requests are $0.10 per 1,000 standard (was $0.025) and $0.025 bulk (was $0.0025), and GLACIER bulk restore requests are free (were $0.025). `cost pricing --json` reports GLACIER's and DEEP_ARCHIVE's storage source as `aws_pricing_api` when the API answers. | An upload to DEEP_ARCHIVE that the budget gate refused may now go through: check `cargoship budget status PROJECT` against your limits. Spend already recorded for a DEEP_ARCHIVE upload stays at the old, higher figure. `estimate --show-comparison`'s DEEP_ARCHIVE restore scenarios cost more. |
-| **A price from the built-in table says so, with its date** (#1391). The built-in price table is dated: its prices were last checked against the AWS Price List on 2026-12-03. Every price taken from it instead of the Price List now prints a warning on stderr, once per run for each storage class: `⚠️  pricing: STANDARD storage priced from CargoShip's built-in table (verified 2026-12-03, N days old): …` and the reason (live pricing refused, unreachable, a region the Price List has no S3 prices for, a price it doesn't list, or `--offline-pricing`). That is `estimate`, `analyze`, `cost estimate`, `cost pricing`, the retrieval estimate of `restore` and `browse`, and the budget gate of `upload`, `sync`, `create upload`, `migrate`, `resume` and `ghostship run`. It replaces the single `pricing API unavailable` log warning (#657). `estimate --format json` and `cost estimate --json` gain `price_sources` (each price's `aws_pricing_api` or `fallback_pricing`) and `fallback_table_verified_on`; `cost pricing --json` gains `fallback_table_verified_on`. CI fails once the table is more than 90 days past its date. | Nothing; stdout and the existing JSON fields are unchanged. A script that reads stderr sees the new lines. To price only from the table, without warnings about the API, pass `estimate --offline-pricing`: its warnings say so instead. |
-| **`cost_control.require_live_pricing`** (#1391). A new config-file key, off by default. When `true` and a cost budget applies, the budget gate refuses an upload whose cost estimate takes any price from the built-in table, or whose estimate fails, with exit `1`, instead of enforcing the budget on it (or letting it through). The INTELLIGENT_TIERING monitoring fee, which no Price List CargoShip reads gives, doesn't count. A value other than `true` or `false` stops every command with exit `2`. The `cost_control keys (not read)` warning no longer names it. | To use it, give the credentials `pricing:GetProducts` and set `require_live_pricing: true` under `cost_control:`. `--ignore-budget` still skips the check. |
-| **`estimate` prices every region as itself** (#1391). Its live prices were looked up by location name from a table of 11 regions, and any other region was priced as us-east-1 without a word. They now filter on the region code, as the budget gate's already did. When the Price List returned no prices, `estimate` filled in the built-in table with 10% added outside the US and reported them as live; it now uses the table as is and warns. | Re-run estimates you rely on for regions outside us-east-1, us-east-2, us-west-1, us-west-2, eu-west-1, eu-west-2, eu-west-3, eu-central-1, ap-northeast-1, ap-southeast-1 and ap-southeast-2. |
-| **GLACIER PUTs priced live, and GLACIER bulk retrieval free** (#1391). GLACIER PUTs are priced live from the Amazon Glacier service's upload rate, $0.03 per 1,000, the same as the S3 pricing page gives the GLACIER class (Amazon S3's own Price List, as recorded, has no GLACIER request product). GLACIER bulk retrieval is free in the built-in table (was $0.0025 per GB), as AWS made it. `restore`'s and `browse`'s retrieval estimate for a GLACIER bulk restore is now $0, and `estimate --show-comparison`'s GLACIER bulk restore scenario costs less. | Nothing. |
-| **Contract pricing: `cost_control.pricing.discounts` and `price_overrides`** (#1391). Two new config-file keys for negotiated prices. `discounts` is a list of `{name, percent, storage_classes, components}`, taken off AWS's list prices one after another (8% then 15% is 21.8% off); `price_overrides` sets fixed rates per storage class, which take no discount on top. `estimate`, `cost estimate`, `cost pricing`, the spend readers and the budget gate of `upload`, `sync`, `create upload`, `migrate`, `resume` and `ghostship run` all price through them. Each cost is the **net** cost, with the list cost and the savings beside it, and **budgets are enforced on net**. Each new cost record keeps its list cost (`original_cost`), net cost (`cost`), savings (`discount_applied`) and the discounts' names (`discounts`); records from earlier releases read as list = net. A value CargoShip can't use (a percent outside [0, 100), a missing name or percent, an unknown class or component, a negative rate) stops every command with exit `2`. | Nothing, unless you have negotiated prices: then add them (see [contract pricing](/guides/cost/estimate#contract-pricing)). An upload that a cost budget refused at list price may now go through at net. Records already written keep the prices they were recorded at. |
-| **List, net and savings in every cost output** (#1391). With contract pricing configured, or savings recorded, the text of `estimate`, `cost estimate`, `cost project`, `cost projects`, `cost report`, `budget status` and the email and Slack budget alerts adds the list price and the savings beside each net figure, and `estimate` adds `Monthly List` and `Savings` columns. The JSON gains, beside each figure, a `*_list_net` object of `list_cost`, `net_cost` and `savings` (for example `total_monthly_cost_list_net`, `total_cost_list_net`, `by_region_list_net`, `current_spend_list_net`, `projects_list_net`), and `discounts_applied`; `cost pricing --json` gains `storage_per_gb_month_net` and `requests_net`. The existing fields are unchanged, and hold the net figure. Without contract pricing, list and net are equal and the text is as before. `cost estimate`'s `Discounts Applied` block, which no CLI run could print, is now `Contract Pricing`. | A script that reads the text output of these commands sees the added notes when contract pricing is configured. Read `*_list_net` for the list figures. |
-| **`cost project` no longer subtracts the savings twice** (#1391). Its `Effective Cost` line was the total cost less the savings, but the total is already net of them. The line is gone; `Total Cost` is the net cost, beside a new `List Cost` line. | Nothing. |
-| **The old discount keys are gone** (#1391). `cost_control.pricing.global_discount`, `service_discounts`, `custom_pricing`, `reserved_instance_discounts`, `savings_plans_discounts` and `enterprise_discount` were never read from the config file by any release, and as coded they subtracted each discount from the original cost instead of compounding them. They are removed; a file that sets one is warned about on each run, with what replaces it. (Reserved Instances and Savings Plans don't apply to S3.) The internal `cargoship-cost` tool now refuses them. | Move a discount you had there into `cost_control.pricing.discounts`, and a `custom_pricing` rate into `price_overrides`. |
-| **GDEW egress waiver: `cost_control.pricing.egress_waiver`** (#1391). A new config-file key, `{program: gdew, percent: 100}`, for an account covered by AWS's Global Data Egress Waiver. `percent` defaults to 100; set it lower if your payer passes on only part of the credit. Internet egress is then priced at list (gross), net (gross × (1 − percent/100)) and savings, labelled `waived under GDEW (applied at the payer account; credit expected next month)`. AWS applies GDEW at the master payer account, as a credit on the next month's bill, which may not be allocated back to your account. CargoShip can't check eligibility (at least 80% of egress over an approved NREN, institutional accounts, an approved Region, some kinds of egress excluded) or the cap: the setting is your word. A `program` other than `gdew` or `none`, or a `percent` outside 0 to 100, stops every command with exit `2`. | If your institution is covered, set it. Expect the credit on the payer's bill, not your account's, a month later. |
-| **`restore` and `browse` estimate data transfer out** (#1391). The dry run's summary, and the summary of a finished `restore` or `browse` that downloaded chunks, add a `Data transfer out` line: downloading the data to a machine outside AWS, at AWS's internet egress price (live from the AWS Data Transfer Price List when the credentials allow `pricing:GetProducts`, else the built-in table, said on stderr), first tier, net of any egress discount and waiver. It says it assumes the data leaves AWS: on EC2 in the bucket's region it transfers nothing billable. The lookup waits at most 10 seconds, so a restore from a network that can't reach the Price List waits that long once. `restore --dry-run --json` gains `egress_cost_usd`, `egress`, `retrieval_cost_list_net` and `discounts_applied`; a finished restore's JSON gains `egress_cost_usd`. Restore costs are not recorded in the budget ledger. | A script that parses the text summary sees the new line. To skip the Price List lookup, deny `pricing:GetProducts`; the estimate then comes from the table. |
-| **The retrieval estimate is net of contract pricing** (#1391). `restore` and `browse` price the Glacier and Deep Archive retrieval fee through `cost_control.pricing`: a `retrieval_per_gb` override or a `retrieval` discount, with the list and savings beside the net figure. **`--max-restore-cost` compares the net cost.** Without contract pricing, nothing changes. | A cap set against the list price now allows that much more retrieval under your discounts. |
+| **`estimate` prices live by default** (#1391), as the budget gate and the `cost` commands already did. `--real-time-pricing` is deprecated, with a notice on stderr. A new `--offline-pricing` prices from the table without calling the API; without `pricing:GetProducts`, `estimate` still runs, from the table. | Add `--offline-pricing` to a script that runs `estimate` without AWS credentials, or that needs the same numbers every run. Drop `--real-time-pricing`; replace `--real-time-pricing=false` with `--offline-pricing`. |
+| **`estimate` prices every region as itself** (#1391). It looked live prices up by location name from a table of 11 regions, and priced any other region as us-east-1 without a word; it now filters on the region code. When the Price List returned no prices, it used to add 10% to the table outside the US and report them as live; it now uses the table as is, and warns. | Re-run estimates for regions outside us-east-1, us-east-2, us-west-1, us-west-2, eu-west-1, eu-west-2, eu-west-3, eu-central-1, ap-northeast-1, ap-southeast-1 and ap-southeast-2. |
+| **GLACIER PUTs priced live, and GLACIER bulk retrieval free** (#1391). PUTs come from the Amazon Glacier service's upload rate, $0.03 per 1,000, the S3 GLACIER class's rate too (Amazon S3's own Price List, as recorded, has no GLACIER request product). Bulk retrieval is free in the table (was $0.0025 per GB), as AWS made it, so a GLACIER bulk restore's retrieval estimate is $0. | Nothing. |
+| **The retrieval estimate is net of contract pricing** (#1391): a `retrieval_per_gb` override or a `retrieval` discount, with list and savings beside. **`--max-restore-cost` compares the net cost.** | A cap set against the list price now allows that much more retrieval under your discounts. |
+| **`cost project` no longer subtracts the savings twice** (#1391). The `Effective Cost` line is gone; `Total Cost` is the net cost, beside a new `List Cost` line. | Nothing. |
+| **The old discount keys are gone** (#1391): `cost_control.pricing.global_discount`, `service_discounts`, `custom_pricing`, `reserved_instance_discounts`, `savings_plans_discounts` and `enterprise_discount`, which no release read from the config file. As coded, they subtracted each discount from the original cost instead of compounding them. A file that sets one is warned about on each run, with what replaces it. (Reserved Instances and Savings Plans don't apply to S3.) The internal `cargoship-cost` tool now refuses them. | Move a discount into `cost_control.pricing.discounts`, and a `custom_pricing` rate into `price_overrides`. |
 
 ## v0.48.0
 
@@ -230,6 +515,7 @@ couldn't parse, and two data-loss bugs. Many fixes change what a script sees.
 
 ## v0.46.0
 
+::: details What changed in v0.46.0
 Documented features that silently did nothing now work, which means settings you
 wrote down long ago can start to take effect.
 
@@ -248,9 +534,11 @@ wrote down long ago can start to take effect.
 | **`--tier bulk` and `--tier expedited` are honoured** (#998). Before, they were sent and priced as Standard. Expedited on DEEP_ARCHIVE is refused. `--older-than` takes days (`7d`). | Expect bulk restores to be slower and cheaper, as asked. |
 | **Failures exit `1`** (#1029, #1045): `delete` and `scuttle` with keys S3 refused, `fleet monitor --once` with stale writers, `migrate` when it kept the original, `config --edit` with an invalid file. | Scripts that ignored these cases now see a failure. |
 | **`ghostship iam-policy` scopes data like `init`** (#997): `writers/<id>/` at the bucket root, or under the base with `--data-under-base`. `ghostship run --shard-count` must be 1–100. | Regenerate policies made with `iam-policy` for a `--config-url` agent. |
+:::
 
 ## v0.45.0
 
+::: details What changed in v0.45.0
 `verify` and restore say exactly what they checked, and refuse more lookalikes.
 
 | Change | What to do |
@@ -260,15 +548,17 @@ wrote down long ago can start to take effect.
 | **Restore resolves a case- or normalization-only rename across versions newest-wins** (#1043), reporting the older name as `superseded`. `--as-of YYYY-MM-DD` is a local day, through its last instant. | Nothing. |
 | **Restore refuses NFC/NFD name collisions** on macOS (#981). | Restore on a filesystem that keeps both names (such as Linux ext4), or restore the two files separately. |
 | **A plaintext manifest that claims to be encrypted is refused** (#1039). | Nothing; it guards against a downgrade. |
-| **An over-limit manifest fails the upload** (#1035), rather than leaving one readers reject. | Split very large trees into several uploads. |
+| **An over-limit manifest fails the upload** (#1035), rather than leaving one readers reject. | Split very large trees into several uploads; see [Limits and sizing](/reference/limits#manifest-size). |
 | **`upload --incremental` refuses a `--prev-manifest` the destination doesn't hold** (exit `2`, #1087). | Use a previous manifest from the same bucket and prefix, or use `sync`. |
 | **Flags that did nothing are wired, refused or deprecated** (#1044): `--direct-upload=false` is accepted, but until v0.47.0 it behaved as if unset, so a small tree was still sent direct (#1243); `--shard-count` is validated (sync 1–100, upload 0–32); `--tracing` produces spans; `--transporter staging` and `adaptive` and `--disable-staging` are deprecated (they behave as `basic`, now the default); `--tag` without `--project` warns; `create --destination` moved to `create keys`. | Remove deprecated flags from scripts; fix any out-of-range `--shard-count`. |
 | **`--auto-tier` picks each direct-mode object's class** (#1014), so small uploads can land in GLACIER or DEEP_ARCHIVE. | Restoring them now needs a thaw. |
 | **`create upload dirA dirB` makes one upload per directory** (#1017). | Expect several upload IDs. |
 | **Archives made on Windows use `/` names** (#1047). Files too large for S3's part or object limits are refused or re-planned before any bytes are sent. | Nothing. |
+:::
 
 ## v0.44.0
 
+:::: details What changed in v0.44.0
 The first audit-2 release: data loss, money, and security.
 
 ::: warning Upgrade notes
@@ -304,9 +594,11 @@ The first audit-2 release: data loss, money, and security.
 | **`s3://b/p/` and `s3://b/p` are the same location** (#1012). | Nothing. |
 
 **v0.44.1** changes no product code.
+::::
 
 ## v0.43.0
 
+::: details What changed in v0.43.0
 Finishes the first data-loss audit (#900).
 
 | Change | What to do |
@@ -321,9 +613,11 @@ Finishes the first data-loss audit (#900).
 | **A 3.x manifest is refused** with "upgrade cargoship"; an ambiguous `restore --file` fails and names the candidates (#921). | Give a longer path suffix. |
 
 **v0.43.1** changes no product code.
+:::
 
 ## v0.42.0
 
+::: details What changed in v0.42.0
 Fixes the ten critical and high findings of the data-loss audit (#900).
 
 | Change | What to do |
@@ -333,26 +627,33 @@ Fixes the ten critical and high findings of the data-loss audit (#900).
 | **A failed upload writes no final manifest** (#902). `upload` deletes what the run stored; `sync` exits non-zero. | Re-run. In scripts, add `--resume` so an interrupted run is continued. |
 | **`balance --execute` refuses encrypted uploads** (#903). | `--dry-run` still works. |
 | **`setup` needs a typed `yes` or `--force` to update an existing config**, and `--non-interactive` refuses without `--force` (#909). | Add `--force` to automated `setup` runs. |
+:::
 
 ## v0.41.1
 
+::: details What changed in v0.41.1
 | Change | What to do |
 |--------|------------|
 | **`config --show` no longer rewrites your config file** (#891). Earlier, it deleted comments and unknown keys, including any `cost_control:` block. | If you ran it, check your config file. Budgets belong in `cargoship budget set` (the file's `cost_control:` keys aren't read). |
 | **Config files are YAML only** (#890). A non-YAML `.cargoship.*` is ignored with a warning, and `config --file x.toml` exits `2`. | Convert TOML or JSON configs to YAML. |
+:::
 
 ## v0.41.0
 
+::: details What changed in v0.41.0
 | Change | What to do |
 |--------|------------|
 | **On Linux, `--congestion-control auto` (the default) uses BBR** when the kernel offers it (#881). An unknown value exits `2`. | Pass `--congestion-control cubic` to keep CUBIC. |
+:::
 
 ## v0.40.0
 
+::: details What changed in v0.40.0
 | Change | What to do |
 |--------|------------|
 | **macOS binaries are signed and notarized** (#381), so a downloaded binary runs. | Remove any quarantine-stripping (`xattr`) step from install scripts. |
 | **Homebrew installs a cask** instead of a formula; existing installs move on `brew upgrade`. Homebrew 7 needs `brew trust scttfrdmn/tap` first. | Run `brew tap scttfrdmn/tap && brew trust scttfrdmn/tap`. See [Install](/start/install). |
+:::
 
 ## See also
 

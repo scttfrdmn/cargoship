@@ -238,11 +238,10 @@ nothing but `sha256sum` and a JSON parser — which is the whole point.
 
 And you don't have to take the claim on faith for a given release either. The
 same round trip is run against real S3 on each release tag, and the result is
-published: for **v0.45.0**, 20 files / 61.01 MB round-tripped byte-identical
-across both the direct and chunked paths, with 0 byte-identity failures and 53/53
-integration suites passing —
-[read the report](https://github.com/scttfrdmn/cargoship/releases/download/v0.45.0/v0.45.0-2026-11-30.md)
-or see [all published reports](/project/verification-reports#published-reports).
+published with the release: how many files and bytes round-tripped
+byte-identical, through the direct and chunked paths, and how many integration
+suites passed. See [the published reports](/project/verification-reports#published-reports),
+newest first, each linked to its release.
 
 ## See also
 

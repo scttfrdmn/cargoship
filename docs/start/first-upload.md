@@ -28,9 +28,11 @@ Two positional arguments:
 ## What CargoShip does
 
 1. **Scans** `./my-data`, recording each regular file's path, size and modification
-   time. Symbolic links (which aren't followed), FIFOs, sockets, devices and empty
-   directories are skipped, and each skipped link or special file is named in a
-   warning on stderr. A source that holds nothing else fails with "nothing to
+   time. Symbolic links inside it (which aren't followed), FIFOs, sockets, devices
+   and empty directories are skipped, and each skipped link or special file is
+   named in a warning on stderr. If `./my-data` is itself a link to a directory,
+   CargoShip follows it and backs up that directory (see
+   [what is and isn't backed up](/intro/data-safety)). A source that holds nothing else fails with "nothing to
    upload", and a file whose name isn't valid UTF-8 fails the run.
 2. **Chunks** the files into archive-sized groups and **shards** them across S3
    prefixes for parallel upload.
@@ -103,7 +105,10 @@ cargoship estimate ./my-data --show-comparison
 
 This shows projected storage and request cost, and how CargoShip's chunking
 compares with a naive per-file upload, without touching S3. It prices the
-uncompressed size, so the real bill is usually lower.
+uncompressed size, so the real bill is usually lower. It reads prices from the
+AWS Price List, so without credentials it warns on stderr and uses CargoShip's
+built-in table; pass `--offline-pricing` to use the table on purpose (see
+[How CargoShip prices](/guides/cost/pricing)).
 
 ## Which upload command?
 
