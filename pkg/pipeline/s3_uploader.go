@@ -214,6 +214,8 @@ func (s *S3UploaderStage) Process(ctx context.Context, job *Job) error {
 		// Chunk already uploaded - skip and mark as complete
 		job.EndTime = time.Now()
 		job.Skipped = true // #447: so waitForCompletion counts it as skipped, not uploaded
+		// #1497: still stored, and billed, in the class the interrupted run chose.
+		job.addStored(s.pipeline.resumedChunkClass(ctx, job, s.config), job.Chunk.TotalSize, 1)
 
 		// Update statistics (but not bytes processed since we didn't actually upload)
 		atomic.AddInt64(&s.jobsProcessed, 1)
@@ -279,6 +281,7 @@ func (s *S3UploaderStage) Process(ctx context.Context, job *Job) error {
 
 		// Success
 		job.EndTime = time.Now()
+		job.addStored(job.chunkClass(s.config), atomic.LoadInt64(&job.ArchiveSize), 1) // #1497
 		atomic.AddInt64(&s.jobsProcessed, 1)
 		atomic.AddInt64(&s.bytesProcessed, atomic.LoadInt64(&job.ArchiveSize))
 
@@ -368,7 +371,7 @@ func (s *S3UploaderStage) uploadToS3(ctx context.Context, job *Job) error {
 // uploadViaTransporter uploads using advanced S3 transporter
 func (s *S3UploaderStage) uploadViaTransporter(ctx context.Context, s3Key string, job *Job, metadata map[string]string) error {
 	// Storage class: pre-assigned tier (#164), TierSelector, or the default.
-	storageClass := awsconfig.StorageClass(chunkStorageClass(s.config, &job.Chunk))
+	storageClass := awsconfig.StorageClass(job.chunkClass(s.config))
 
 	// Create transporter Archive struct
 	archive := s3transport.Archive{
@@ -395,7 +398,7 @@ func (s *S3UploaderStage) uploadViaTransporter(ctx context.Context, s3Key string
 // uploadViaManager uploads using basic AWS SDK the SDK transfer manager (backward compatibility)
 func (s *S3UploaderStage) uploadViaManager(ctx context.Context, s3Key string, job *Job, metadata map[string]string) error {
 	// Storage class: pre-assigned tier (#164), TierSelector, or the default.
-	storageClass := chunkStorageClass(s.config, &job.Chunk)
+	storageClass := job.chunkClass(s.config)
 
 	// Prepare upload input (#384: transfermanager's own input/enum types; string
 	// casts preserve identical StorageClass/SSE values).

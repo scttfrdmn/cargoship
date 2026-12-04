@@ -694,6 +694,7 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string) error {
 			directConfig.Stored = func(ctx context.Context, f chunking.File, key string) (bool, error) {
 				return p.directFileStored(ctx, f, key, head, p.config.S3Bucket)
 			}
+			directConfig.StoredClass = p.resumedClass // #1497
 		}
 
 		p.directUploader, err = NewDirectUploaderStage(directConfig, p.chunkChan, p.resultChan)
@@ -1033,6 +1034,7 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 		p.progress.mu.Unlock()
 
 		if job.Error == nil {
+			result.addStoredByClass(job) // #1497
 			// #1244: the uploader recorded it before sending the job on. After
 			// the counts above, so the first state save includes this chunk.
 			p.markFirstStored()

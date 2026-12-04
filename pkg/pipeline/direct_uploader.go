@@ -199,6 +199,10 @@ type DirectUploaderConfig struct {
 	// stored file, unchanged, at key, so it is not sent again (#1318). Nil
 	// sends every file.
 	Stored func(ctx context.Context, file chunking.File, key string) (bool, error)
+	// StoredClass, on a resumed upload, returns the class of the object at key
+	// that Stored reported stored, given rule, the class this run picks for it
+	// (#1497: the budget records each class the upload is in). Nil is rule.
+	StoredClass func(ctx context.Context, key string, rule types.StorageClass) types.StorageClass
 	// OnFileStored, when set, is called after each file is stored, so the
 	// first resume-state save happens once the first file lands (#1244, #1318).
 	OnFileStored func()
@@ -345,7 +349,7 @@ func (s *DirectUploaderStage) dispatcher(ctx context.Context) {
 				fileCopy := file
 				class := s.fileStorageClass(job.Chunk.PreAssignedTier, fileCopy)
 				fileWg.Add(1)
-				s.submitFileUpload(ctx, fileCopy, class, &fileWg, func(err error) {
+				s.submitFileUpload(ctx, fileCopy, class, &fileWg, func(storedIn types.StorageClass, err error) {
 					if err != nil {
 						jobErrMu.Lock()
 						if jobErr == nil {
@@ -355,6 +359,7 @@ func (s *DirectUploaderStage) dispatcher(ctx context.Context) {
 						return
 					}
 					atomic.AddInt64(&jobBytes, fileCopy.Size)
+					job.addStored(storedIn, fileCopy.Size, 1) // #1497: per file under --auto-tier
 				})
 			}
 
@@ -384,21 +389,30 @@ func (s *DirectUploaderStage) fileStorageClass(preAssigned types.StorageClass, f
 	return selectStorageClass(s.config.StorageClass, s.config.TierSelector, preAssigned, []chunking.File{file})
 }
 
+// storedClass is the class of the object at key that a resumed upload skips,
+// given rule, the class this run picks for it (#1497; see StoredClass).
+func (s *DirectUploaderStage) storedClass(ctx context.Context, key string, rule types.StorageClass) types.StorageClass {
+	if s.config.StoredClass == nil {
+		return rule
+	}
+	return s.config.StoredClass(ctx, key, rule)
+}
+
 // submitFileUpload submits a single file upload, stored in class, to the worker
-// pool. onDone is called with the upload error (nil on success) after the worker
-// completes.
-func (s *DirectUploaderStage) submitFileUpload(ctx context.Context, file chunking.File, class types.StorageClass, wg *sync.WaitGroup, onDone func(error)) {
+// pool. onDone is called after the worker completes, with the class the file's
+// object is in (storeFile) and the upload error (nil on success).
+func (s *DirectUploaderStage) submitFileUpload(ctx context.Context, file chunking.File, class types.StorageClass, wg *sync.WaitGroup, onDone func(types.StorageClass, error)) {
 	err := s.pool.Submit(func(workerCtx context.Context) error {
 		defer wg.Done()
-		uploadErr := s.uploadFile(workerCtx, file, class)
-		onDone(uploadErr)
+		storedIn, uploadErr := s.storeFile(workerCtx, file, class)
+		onDone(storedIn, uploadErr)
 		return uploadErr
 	})
 
 	if err != nil {
 		// If submission failed, still decrement WaitGroup
 		wg.Done()
-		onDone(err)
+		onDone("", err)
 		// Log error but continue processing other files
 		s.mu.Lock()
 		s.stats.JobsFailed++
@@ -408,18 +422,26 @@ func (s *DirectUploaderStage) submitFileUpload(ctx context.Context, file chunkin
 
 // uploadFile uploads a single file to S3 in storage class class.
 func (s *DirectUploaderStage) uploadFile(ctx context.Context, file chunking.File, class types.StorageClass) error {
+	_, err := s.storeFile(ctx, file, class)
+	return err
+}
+
+// storeFile is uploadFile, returning the class the file's object is in: class,
+// or, for a file a resumed upload finds the interrupted run stored, the class
+// that run stored it in (#1497).
+func (s *DirectUploaderStage) storeFile(ctx context.Context, file chunking.File, class types.StorageClass) (types.StorageClass, error) {
 	startTime := time.Now()
 
 	// #1047: refuse before sending. A file over the single-PUT limit used to be
 	// sent in full before S3 rejected it.
 	if file.Size > MaxSinglePutSize {
-		return errTooLargeForDirect(file.Path, file.Size)
+		return "", errTooLargeForDirect(file.Path, file.Size)
 	}
 
 	// Build S3 key
 	s3Key := s.buildS3Key(file.Path)
 	if err := s.claimKey(s3Key, file.Path); err != nil {
-		return err
+		return "", err
 	}
 
 	// #1318: a resumed upload doesn't send a file the interrupted run stored.
@@ -428,11 +450,11 @@ func (s *DirectUploaderStage) uploadFile(ctx context.Context, file chunking.File
 	if s.config.Stored != nil {
 		stored, err := s.config.Stored(ctx, file, s3Key)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if stored {
 			atomic.AddInt64(&s.filesSkipped, 1)
-			return nil
+			return s.storedClass(ctx, s3Key, class), nil // #1497
 		}
 	}
 
@@ -441,7 +463,7 @@ func (s *DirectUploaderStage) uploadFile(ctx context.Context, file chunking.File
 	// (CSH-SEC-001).
 	f, err := openContainedSourceFile(s.config.SourcePath, file.Path)
 	if err != nil {
-		return fmt.Errorf("failed to open file %s: %w", file.Path, err)
+		return "", fmt.Errorf("failed to open file %s: %w", file.Path, err)
 	}
 	defer func() {
 		_ = f.Close()
@@ -457,7 +479,7 @@ func (s *DirectUploaderStage) uploadFile(ctx context.Context, file chunking.File
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():
-				return ctx.Err()
+				return "", ctx.Err()
 			case <-time.After(s.config.RetryDelay):
 			}
 		}
@@ -495,10 +517,10 @@ func (s *DirectUploaderStage) uploadFile(ctx context.Context, file chunking.File
 		}
 		s.mu.Unlock()
 
-		return nil
+		return class, nil
 	}
 
-	return fmt.Errorf("upload failed after %d attempts for %s: %w", s.config.MaxRetries, file.Path, lastErr)
+	return "", fmt.Errorf("upload failed after %d attempts for %s: %w", s.config.MaxRetries, file.Path, lastErr)
 }
 
 // sentFile is what one successful direct PUT sent.

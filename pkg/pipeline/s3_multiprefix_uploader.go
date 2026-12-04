@@ -281,6 +281,8 @@ func (s *S3MultiPrefixUploaderStage) processJob(ctx context.Context, job *Job, p
 		// Chunk already uploaded - skip and mark as complete
 		job.EndTime = time.Now()
 		job.Skipped = true // #447: so waitForCompletion counts it as skipped, not uploaded
+		// #1497: still stored, and billed, in the class the interrupted run chose.
+		job.addStored(s.pipeline.resumedChunkClass(ctx, job, s.config), job.Chunk.TotalSize, 1)
 
 		// Update statistics (but not bytes processed since we didn't actually upload)
 		atomic.AddInt64(&s.jobsProcessed, 1)
@@ -340,6 +342,7 @@ func (s *S3MultiPrefixUploaderStage) processJob(ctx context.Context, job *Job, p
 
 		// Success - update statistics
 		job.EndTime = time.Now()
+		job.addStored(job.chunkClass(s.config), atomic.LoadInt64(&job.ArchiveSize), 1) // #1497
 		atomic.AddInt64(&s.jobsProcessed, 1)
 		atomic.AddInt64(&s.bytesProcessed, atomic.LoadInt64(&job.ArchiveSize))
 
@@ -582,7 +585,7 @@ func (s *S3MultiPrefixUploaderStage) uploadViaTransporter(ctx context.Context, s
 		Key:          s3Key,
 		Reader:       job.Archive,
 		Size:         atomic.LoadInt64(&job.ArchiveSize),
-		StorageClass: awsconfig.StorageClass(chunkStorageClass(s.config, &job.Chunk)),
+		StorageClass: awsconfig.StorageClass(job.chunkClass(s.config)),
 		Metadata:     metadata,
 		Tagging:      aws.ToString(chunkTagging(s.config.TagChunks)), // #1077: opt-in lifecycle tag
 	}
@@ -680,7 +683,7 @@ func (s *S3MultiPrefixUploaderStage) uploadViaManager(ctx context.Context, s3Key
 		Bucket:       aws.String(s.config.Bucket),
 		Key:          aws.String(s3Key),
 		Body:         job.Archive,
-		StorageClass: tmtypes.StorageClass(string(chunkStorageClass(s.config, &job.Chunk))),
+		StorageClass: tmtypes.StorageClass(string(job.chunkClass(s.config))),
 		Metadata:     metadata,
 		Tagging:      chunkTagging(s.config.TagChunks), // #1077: opt-in lifecycle tag
 	}

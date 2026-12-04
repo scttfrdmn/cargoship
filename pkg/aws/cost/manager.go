@@ -496,7 +496,16 @@ func (m *Manager) RecordOperationCost(ctx context.Context, operation string, fil
 // never fired. The record stays in this Manager, so it still counts here, and
 // a later save of this Manager writes it.
 func (m *Manager) RecordCompletedUpload(ctx context.Context, fileName string, sizeBytes, objects int64, storageClass config.StorageClass, region string, jobID string, projectID string, tags map[string]string) error {
-	if err := m.reporter.RecordArchivalCost(ctx, fileName, sizeBytes, objects, storageClass, region, jobID, projectID, tags); err != nil {
+	return m.RecordCompletedUploadByClass(ctx, fileName, []ClassUsage{{StorageClass: storageClass, SizeBytes: sizeBytes, Objects: objects}}, region, jobID, projectID, tags)
+}
+
+// RecordCompletedUploadByClass is RecordCompletedUpload for an upload that
+// stored its data in one or more storage classes (#1497: --auto-tier stores
+// each chunk, or each direct file, in a class of its own): one ledger record
+// per class, each priced at that class's net rate, then one save and one
+// budget-alert check. It returns RecordCompletedUpload's errors.
+func (m *Manager) RecordCompletedUploadByClass(ctx context.Context, fileName string, usage []ClassUsage, region string, jobID string, projectID string, tags map[string]string) error {
+	if err := m.reporter.RecordArchivalCosts(ctx, fileName, usage, region, jobID, projectID, tags); err != nil {
 		return fmt.Errorf("failed to record cost: %w", err)
 	}
 	saveErr := m.saveState()

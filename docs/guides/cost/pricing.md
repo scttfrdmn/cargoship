@@ -276,9 +276,11 @@ recorded once. It is priced on the size **before compression**, and in the
 storage class the upload asked for. With `--auto-tier`, which class each chunk
 lands in isn't known until it is uploaded, so the budget gate prices the upload
 at the dearest class the tiers can reach under `--tier-max`. The cost recorded
-afterwards is still priced as STANDARD
-([#1443](https://github.com/scttfrdmn/cargoship/issues/1443)), so for cold data it
-is high. Later months of storage aren't added
+afterwards is priced in the classes the objects were stored in: one record for
+each class, at that class's rate, for the bytes and objects stored in it. Before
+v0.51.0 the whole upload was recorded as STANDARD
+([#1497](https://github.com/scttfrdmn/cargoship/issues/1497)), so for cold data
+it was high. Later months of storage aren't added
 ([#1444](https://github.com/scttfrdmn/cargoship/issues/1444)), so a budget caps
 roughly the first month's cost of the data you upload, not its ongoing bill.
 
