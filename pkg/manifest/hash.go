@@ -9,6 +9,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"github.com/scttfrdmn/cargoship/internal/noatime"
 )
 
 // ComputeContentHash returns the MD5 hex digest of the file at filePath.
@@ -16,7 +18,7 @@ import (
 // MD5 is used rather than SHA-256 for DVC compatibility: DVC records md5 sums
 // in its .dvc files and CargoShip must produce matching values (Issue #172).
 func ComputeContentHash(filePath string) (string, error) {
-	f, err := os.Open(filePath)
+	f, err := noatime.Open(filePath) // #1551: --auto-tier reads access times
 	if err != nil {
 		return "", fmt.Errorf("open %s: %w", filePath, err)
 	}
@@ -32,7 +34,7 @@ func ComputeContentHash(filePath string) (string, error) {
 // computeContentHashWithStat hashes filePath and returns the hash together with
 // the file's size and modification time in a single open+stat+read pass.
 func computeContentHashWithStat(filePath string) (hash string, size int64, modTime time.Time, err error) {
-	f, err := os.Open(filePath)
+	f, err := noatime.Open(filePath) // #1551: --auto-tier reads access times
 	if err != nil {
 		return "", 0, time.Time{}, fmt.Errorf("open %s: %w", filePath, err)
 	}
