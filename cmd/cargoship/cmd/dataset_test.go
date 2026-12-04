@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +14,57 @@ import (
 func day(s string) time.Time {
 	t, _ := time.Parse("2006-01-02", s)
 	return t
+}
+
+// TestCheckUnreadableSelection pins the rule of #1428: with a manifest under
+// the prefix that can't be read, the newest version (HEAD, or the newest by a
+// date) is refused, naming it; a version named by its ordinal that was read
+// goes ahead with a warning; one that wasn't found says it may be unreadable.
+func TestCheckUnreadableSelection(t *testing.T) {
+	bad := []unreadableManifest{{UploadID: "u4", Err: errors.New("corrupt")}}
+	v1 := &manifest.Manifest{UploadID: "u1", VersionOrdinal: 1}
+	notFound := errors.New(`dataset "ds" has no version 4`)
+	for _, tc := range []struct {
+		name       string
+		unreadable []unreadableManifest
+		version    int
+		sel        *manifest.Manifest
+		selErr     error
+		wantErr    string
+		wantWarn   bool
+	}{
+		{"nothing unreadable", nil, 0, v1, nil, "", false},
+		{"nothing unreadable, not found", nil, 4, nil, notFound, "no version 4", false},
+		{"HEAD", bad, 0, v1, nil, "could be its newest version (u4 (corrupt))", false},
+		{"named and read", bad, 1, v1, nil, "", true},
+		{"named, not found", bad, 4, nil, notFound, "it may be one of them (u4 (corrupt))", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var w strings.Builder
+			got, err := checkUnreadableSelection(&w, tc.unreadable, "ds", tc.version, tc.sel, tc.selErr)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want it to contain %q", err, tc.wantErr)
+				}
+				if got != nil {
+					t.Errorf("a refused selection returned %v", got)
+				}
+			} else if err != nil || got != tc.sel {
+				t.Fatalf("got %v, %v; want %v", got, err, tc.sel)
+			}
+			if warned := strings.Contains(w.String(), "u4"); warned != tc.wantWarn {
+				t.Errorf("warning %q, want one: %v", w.String(), tc.wantWarn)
+			}
+		})
+	}
+}
+
+func TestSelectorOrdinal(t *testing.T) {
+	for sel, want := range map[string]int{"2": 2, "v3": 3, " v1 ": 1, "": 0, "head": 0, "HEAD": 0, "2026-01-02": 0, "0": 0, "-1": 0, "x": 0} {
+		if got := selectorOrdinal(sel); got != want {
+			t.Errorf("selectorOrdinal(%q) = %d, want %d", sel, got, want)
+		}
+	}
 }
 
 // three versions of dataset "ds" plus an unrelated dataset.

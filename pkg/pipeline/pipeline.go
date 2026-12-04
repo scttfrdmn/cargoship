@@ -3,8 +3,6 @@ package pipeline
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -118,14 +116,13 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 		config.WorkersPerPrefix = 2 // Default: 2 workers per prefix
 	}
 	if config.UploadID == "" {
-		// Generate unique upload ID: {timestamp}-{random}
-		// Format: 20251126-a3f9c2d1
-		timestamp := time.Now().UTC().Format("20060102")
-		randomBytes := make([]byte, 4)
-		if _, err := rand.Read(randomBytes); err != nil {
-			return nil, fmt.Errorf("failed to generate upload ID: %w", err)
+		// The UTC date and 64 random bits, e.g. 20261203-9f3a6c2e1b0d4f57 (#1436:
+		// it was 32 bits). Run refuses an ID already in use.
+		id, err := manifest.NewUploadID(time.Now())
+		if err != nil {
+			return nil, err
 		}
-		config.UploadID = fmt.Sprintf("%s-%s", timestamp, hex.EncodeToString(randomBytes))
+		config.UploadID = id
 	}
 	// Multi-prefix is opt-in, not automatic
 	// Users must explicitly enable it via config.EnableMultiPrefix = true
@@ -337,6 +334,11 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 
 // Run executes the pipeline
 func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
+	// #1436: before the first write, since S3 overwrites without asking.
+	if err := p.checkUploadIDUnused(ctx); err != nil {
+		return nil, err
+	}
+
 	// Create root upload span if tracing enabled (Issue #155)
 	var uploadSpan trace.Span
 	if p.tracer != nil {
@@ -420,8 +422,9 @@ func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 		return result, scannerErr
 	}
 
-	// Issue #158: Check if upload failed and cleanup if needed
-	if !result.Success && !result.Interrupted {
+	// Issue #158: Check if upload failed and cleanup if needed. #1436: not when
+	// another upload holds the ID, whose objects share this run's keys.
+	if !result.Success && !result.Interrupted && !p.uploadIDTaken {
 		if err := p.cleanupPartialUpload(ctx); err != nil {
 			result.Errors = append(result.Errors, err)
 		}
@@ -1184,18 +1187,18 @@ func (p *Pipeline) uploadManifest(ctx context.Context) error {
 		manifestData.Encryption.ManifestKMSKeyID = p.config.KMSKeyID
 
 		// Upload with encryption
-		err = manifestData.UploadToS3WithEncryption(ctx, s3Client, kmsClient, true)
+		err = manifestData.UploadToS3WithEncryption(ctx, s3Client, kmsClient, true, manifest.CreateOnly())
 		if err != nil {
-			return fmt.Errorf("failed to upload encrypted manifest: %w", err)
+			return p.manifestWriteError("failed to upload encrypted manifest", err)
 		}
 
 		p.infof("✅ Encrypted manifest uploaded: s3://%s/%s (%d files, %d chunks)\n", p.config.S3Bucket,
 			manifest.UploadKey(p.config.S3Prefix, p.config.UploadID, manifest.EncryptedManifestFileNameGZ), len(manifestData.Files), len(manifestData.Chunks))
 	} else {
 		// Regular upload without encryption
-		err := manifestData.UploadToS3(ctx, s3Client, true)
+		err := manifestData.UploadToS3(ctx, s3Client, true, manifest.CreateOnly())
 		if err != nil {
-			return fmt.Errorf("failed to upload manifest: %w", err)
+			return p.manifestWriteError("failed to upload manifest", err)
 		}
 
 		p.infof("✅ Manifest uploaded: s3://%s/%s (%d files, %d chunks)\n", p.config.S3Bucket,

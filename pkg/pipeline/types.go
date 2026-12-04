@@ -295,6 +295,7 @@ type Pipeline struct {
 	resumeIdx      *resumeIndex // #904: stored state of a resumed upload (nil unless ResumeMode)
 	uploadedKeys   []string     // All uploaded S3 keys for cleanup on failure
 	uploadedKeysMu sync.Mutex   // Protects uploadedKeys list
+	uploadIDTaken  bool         // #1436: the final manifest's key was taken by another upload; set and read on Run's goroutine
 }
 
 // PipelineConfig contains configuration for the pipeline
