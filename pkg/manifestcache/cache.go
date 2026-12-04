@@ -242,11 +242,14 @@ func (s *Store) load(k Key, maxAge time.Duration, checkAge bool) (*manifest.Mani
 		return nil, fmt.Errorf("manifestcache: manifest checksum mismatch (ignoring)")
 	}
 
-	var m manifest.Manifest
-	if err := json.Unmarshal(e.Manifest, &m); err != nil {
-		return nil, fmt.Errorf("manifestcache: cached manifest is not valid JSON (ignoring): %w", err)
+	// #1504: through FromJSON, so a manifest from a newer format version, or
+	// one requiring a feature this build doesn't know, is refused here as it
+	// is when read from S3.
+	m, err := manifest.FromJSON(e.Manifest)
+	if err != nil {
+		return nil, fmt.Errorf("manifestcache: cached manifest can't be read (ignoring): %w", err)
 	}
-	return &m, nil
+	return m, nil
 }
 
 // Delete removes the entry for k. A missing entry is not an error.

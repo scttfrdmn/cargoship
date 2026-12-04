@@ -129,6 +129,16 @@ func TestResume_DropsTheStoredChunkItReplaced(t *testing.T) {
 		}
 	}
 	assert.Equal(t, len(m.Chunks), shardChunks, "the shards' chunk counts")
+	// #1447: compression_ratio is over the chunks the manifest lists, not the
+	// replaced one too.
+	var stored, original int64
+	for _, c := range m.Chunks {
+		stored += c.CompressedSize
+		original += c.UncompressedSize
+	}
+	require.Positive(t, original)
+	assert.InDelta(t, float64(stored)/float64(original), m.CompressionRatio, 1e-12,
+		"compression_ratio must be the listed chunks' stored over original bytes")
 	v := manifest.NewValidator(m).Validate()
 	assert.True(t, v.Valid, "validation errors: %v", v.Errors)
 

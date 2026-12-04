@@ -625,7 +625,7 @@ func (b *Builder) UpdateShardStats(shardID int, chunkKey string, fileCount int64
 // and that no file entry is bound to, each also taken out of its shard's
 // statistics, and the chunks it left out (#1440). With none to leave out it
 // returns m itself. Otherwise the result is a copy of m that shares its files,
-// and m is unchanged.
+// with compression_ratio over the chunks it keeps (#1447), and m is unchanged.
 //
 // A resume can't skip a stored chunk when one of its files changed, so it
 // uploads all of that chunk's files again and binds them to new chunks
@@ -683,6 +683,10 @@ func (m *Manifest) WithoutUnboundChunks(keys map[string]bool) (*Manifest, []Chun
 		s.UncompressedSize = max(s.UncompressedSize-c.UncompressedSize, 0)
 		s.CompressedSize = max(s.CompressedSize-c.CompressedSize, 0)
 	}
+	// #1447: Finalize recorded the ratio over every chunk, the dropped ones too.
+	// The level stays (0 if no chunk is left): chunks don't record their level,
+	// so it can't be recounted without the dropped ones.
+	out.recordAchievedCompression(nil)
 	return &out, dropped
 }
 
