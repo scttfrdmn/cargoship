@@ -510,15 +510,24 @@ func DefaultUploadConfig() *PipelineConfig {
 
 // Progress represents current pipeline progress
 type Progress struct {
-	// Totals
+	// Totals. TotalFiles and TotalBytes are what the scan found: the workload
+	// estimate until the walk ends, then its exact count (#1438).
 	TotalFiles  int64
 	TotalBytes  int64
 	TotalChunks int
 
-	// Completed
+	// Completed. FilesProcessed and BytesProcessed count every chunk the
+	// uploaders finished with, failed ones included, and BytesProcessed is in
+	// archive bytes.
 	FilesProcessed  int64
 	BytesProcessed  int64
 	ChunksCompleted int
+
+	// StoredFiles and StoredBytes are the files, and their source bytes, of
+	// the chunks stored without error, a chunk a resume skipped as already
+	// stored included. The local resume state records them (#1438).
+	StoredFiles int64
+	StoredBytes int64
 
 	// In progress
 	ChunksInProgress int
