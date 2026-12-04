@@ -60,6 +60,10 @@ can't be listed at all, it refuses outright.
 The upload is named by its S3 URL, as upload prints it, or by --bucket,
 --prefix and --upload-id. A flag given with the URL must agree with it.
 
+An upload copied or moved here, whose manifest records another prefix or
+another upload ID, is refused unless --allow-relocated is given. With it, only
+the copy's own objects are deleted, never the original's.
+
 Use --dry-run to preview what would be deleted without actually deleting.
 Use --yes to skip the confirmation prompt (for automation). It overrides none
 of the checks: --allow-dependents and --allow-unreadable each override one,
@@ -106,7 +110,11 @@ Examples:
 			// Download manifest (decryption-aware: handles --encrypt-manifest uploads,
 			// #479 — a delete that can't read the manifest would orphan objects).
 			fmt.Printf("📥 Loading manifest: s3://%s/%s/uploads/%s/\n", bucket, prefix, uploadID)
-			m, err := manifest.DownloadFromS3WithDecryption(ctx, s3Client, kmsClient, bucket, prefix, uploadID)
+			// #1426: a copy to another upload ID records the original's ID,
+			// and its keys name the original's objects: deleting it removed
+			// them. It is refused here unless --allow-relocated, which re-roots
+			// its keys at this upload.
+			m, src, err := downloadUploadManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated)
 			if err != nil {
 				return fmt.Errorf("failed to download manifest from S3: %w", err)
 			}
@@ -136,11 +144,11 @@ Examples:
 			// #592/#919/#1022: refuse a delete that would strand another upload.
 			// The same check runs again just before deleting (#1025). It is
 			// given every key the upload may have, so it guards them all.
-			guard, err := checkDeleteGuard(ctx, s3Client, kmsClient, bucket, prefix, m, keysToDelete)
+			guard, err := checkDeleteGuard(ctx, s3Client, kmsClient, bucket, prefix, uploadID, keysToDelete)
 			if err != nil {
 				return err
 			}
-			guard.report(m.UploadID, overrides)
+			guard.report(uploadID, overrides)
 
 			// #1310: count, list and delete the objects that exist. Most of the
 			// keys above are names the upload may have used (the manifest's
@@ -159,6 +167,9 @@ Examples:
 				fmt.Printf("\n⚠️  Upload %s's manifest records prefix %q, but it was read from %q: it was copied or moved here.\n"+
 					"   Only its objects under %q are deleted; anything still under %q is not touched.\n",
 					m.UploadID, m.Prefix, prefix, prefix, m.Prefix)
+			}
+			if note := relocatedNote(uploadID, src.RelocatedFrom); note != "" {
+				fmt.Print("\n" + note)
 			}
 
 			// Show what will be deleted
@@ -199,7 +210,7 @@ Examples:
 					}
 				}
 				fmt.Printf("\nTotal: %d S3 objects\n", len(objectKeys))
-				if err := guard.refusal(m.UploadID, overrides); err != nil {
+				if err := guard.refusal(uploadID, overrides); err != nil {
 					fmt.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
 				}
 				if relocated && !allowRelocated {
@@ -215,7 +226,7 @@ Examples:
 			}
 
 			// #592: refuse a chain-stranding delete before touching S3.
-			if err := guard.refusal(m.UploadID, overrides); err != nil {
+			if err := guard.refusal(uploadID, overrides); err != nil {
 				return err
 			}
 
@@ -243,12 +254,12 @@ Examples:
 			// or a cron sync can chain a new version through this upload
 			// meanwhile. Re-list and re-check immediately before deleting, as
 			// prune re-checks before it rewrites or deletes anything.
-			again, err := checkDeleteGuard(ctx, s3Client, kmsClient, bucket, prefix, m, keysToDelete)
+			again, err := checkDeleteGuard(ctx, s3Client, kmsClient, bucket, prefix, uploadID, keysToDelete)
 			if err != nil {
 				return err
 			}
-			if err := again.refusal(m.UploadID, overrides); err != nil {
-				again.report(m.UploadID, overrides)
+			if err := again.refusal(uploadID, overrides); err != nil {
+				again.report(uploadID, overrides)
 				return fmt.Errorf("%w (found re-checking just before the delete: the uploads here changed while it waited for confirmation)", err)
 			}
 
@@ -317,7 +328,7 @@ Examples:
 	cmd.Flags().BoolVar(&allowUnreadable, "allow-unreadable", false,
 		"Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable)")
 	cmd.Flags().BoolVar(&allowRelocated, "allow-relocated", false,
-		"Delete a copied or moved upload, whose manifest records a different prefix; only its objects under --prefix are removed")
+		"Delete a copied or moved upload, whose manifest records a different prefix or upload ID; only its own objects, under --prefix and its own uploads/<id>/, are removed")
 
 	if err := cmd.Flags().MarkDeprecated("force", "use --yes. --force now only skips the confirmation prompt; "+
 		"--allow-dependents and --allow-unreadable override the safety checks it used to skip"); err != nil {
@@ -558,28 +569,40 @@ type guardOverrides struct {
 }
 
 // checkDeleteGuard lists every manifest under prefix and checks whether
-// deleting keys, upload m's objects, would strand another upload. Delete runs
-// it before the confirmation prompt and again just before deleting (#1025).
-// The listing is decryption-aware, so encrypted-manifest chains are covered. A
-// listing that fails is an error: whether anything depends on m is then
-// unknown, and no flag overrides that (#1026).
+// deleting keys, the objects of upload uploadID, would strand another upload.
+// Delete runs it before the confirmation prompt and again just before deleting
+// (#1025). The listing is decryption-aware, so encrypted-manifest chains are
+// covered. A listing that fails is an error: whether anything depends on the
+// upload is then unknown, and no flag overrides that (#1026).
 //
 // Incremental sync uploads only changed files into a new uploads/<id>/ prefix;
 // a later version's effective view still references this upload's objects by
 // S3Key, and its chain resolution walks this upload's manifest (#592). A
 // version that prune compacted has no parent, but names its former ancestors'
 // objects by key (#1022).
-func checkDeleteGuard(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string,
-	m *manifest.Manifest, keys []string) (*deleteGuard, error) {
+//
+// #1426: uploadID is the upload being deleted, the ID it is stored as, not the
+// one its manifest records. Excluding the recorded ID hid the original of a
+// copy, which names the very objects the copy's delete removed. The upload
+// itself is not counted unreadable: a copy's manifest, which records another
+// upload ID, is refused by the listing, but delete already read it.
+func checkDeleteGuard(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID string,
+	keys []string) (*deleteGuard, error) {
 	all, unreadable, err := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
 	if err != nil {
 		return nil, fmt.Errorf("unable to verify that no other upload depends on %s, so nothing was deleted; "+
-			"fix the listing (permissions, throttling) and retry: %w", m.UploadID, err)
+			"fix the listing (permissions, throttling) and retry: %w", uploadID, err)
+	}
+	var others []unreadableManifest
+	for _, u := range unreadable {
+		if u.UploadID != uploadID {
+			others = append(others, u)
+		}
 	}
 	return &deleteGuard{
-		deps:       manifest.DependentUploads(m.UploadID, all),
-		refs:       manifest.ReferencingUploads(keys, all, prefix, m.UploadID),
-		unreadable: unreadable,
+		deps:       manifest.DependentUploads(uploadID, all),
+		refs:       manifest.ReferencingUploads(keys, all, prefix, uploadID),
+		unreadable: others,
 	}, nil
 }
 
