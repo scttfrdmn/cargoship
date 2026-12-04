@@ -37,6 +37,7 @@ func NewUploadState(config *PipelineConfig) *resume.UploadState {
 		KMSKeyID:        config.KMSKeyID,
 		EncryptManifest: config.EncryptManifest,
 		ChunkSizeMB:     config.ForceChunkSizeMB,
+		ChunkSizeFixed:  config.ForceChunkSizeMB > 0, // #1492
 		ShardCount:      config.ShardCount,
 		Settings:        UploadSettingsFromConfig(config),
 	}
