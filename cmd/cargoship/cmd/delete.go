@@ -688,11 +688,6 @@ func deleteS3Objects(ctx context.Context, s3Client *s3.Client, bucket string, ke
 	return deleted, nil
 }
 
-// listUploadManifests enumerates every upload under <prefix>/uploads/ and returns
-// their parsed manifests, decryption-aware so encrypted-manifest uploads are
-// included (ListAllManifests matches only the plaintext names). Uploads whose
-// manifest can't be read are skipped. Used by the #592 chain-aware delete guard
-// to walk the PreviousManifestID graph in memory.
 // unreadableManifest is an upload whose manifest exists but couldn't be read.
 type unreadableManifest struct {
 	UploadID string
@@ -721,14 +716,6 @@ func isFinalManifestName(name string) bool {
 		return true
 	}
 	return false
-}
-
-// listUploadManifests returns the readable manifests under prefix, skipping
-// any that can't be read. For read-only callers; anything that deletes uses
-// listUploadManifestsChecked.
-func listUploadManifests(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string) ([]*manifest.Manifest, error) {
-	ms, _, err := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
-	return ms, err
 }
 
 // listUploadManifestsChecked returns the readable manifests under prefix, plus
