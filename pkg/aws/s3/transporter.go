@@ -78,7 +78,7 @@ func NewTransporter(client *s3.Client, config awsconfig.S3Config) *Transporter {
 	// feature/s3/transfermanager. transfermanager aborts a failed multipart upload
 	// by default (no LeavePartsOnError knob) and manages its own part buffers (no
 	// BufferProvider); part size and concurrency map directly.
-	uploader := transfermanager.New(client, func(o *transfermanager.Options) {
+	uploader := NewTransferClient(client, func(o *transfermanager.Options) {
 		o.PartSizeBytes = config.MultipartChunkSize
 		o.Concurrency = config.Concurrency
 		// #522: transfermanager defaults to calculating a CRC32 on every upload,
