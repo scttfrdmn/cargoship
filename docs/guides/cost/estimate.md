@@ -179,7 +179,12 @@ approval workflows. The default `--format table` is meant for humans.
 ## Other options
 
 - `--region` — region for pricing (default: `AWS_REGION` or the profile, else the config file's `aws.region`, else `us-east-1`); match your target bucket.
-- `--bandwidth` — network bandwidth in MB/s to model upload time (0 = auto-detect).
+- `--bandwidth` — your link's bandwidth in MB/s, to model upload time. Nothing is
+  measured: without it the estimated duration assumes 5 MB/s and says so, and no
+  network condition is shown (`network_condition` is `not measured` in JSON).
+  Before v0.51.0 the help said `0` auto-detects, and the output showed
+  "Network Condition: poor" and "Confidence Level: 0%" for a link nothing had
+  measured.
 - `--show-recommendations` / `--show-parallel` / `--show-upload-optimization` — on by
   default; each adds an advisory section (storage-class picks, parallel-upload
   tuning, chunk sizing). Disable any you don't want in scripted output.

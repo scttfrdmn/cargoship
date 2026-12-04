@@ -117,7 +117,8 @@ Examples:
 
 	// Upload subcommand - Show actual costs for specific uploads
 	uploadCmd := &cobra.Command{
-		Use:   "upload",
+		Use:   "upload [s3://bucket/prefix/uploads/upload-id]",
+		Args:  cobra.MaximumNArgs(1),
 		Short: "Show actual cost for a specific upload",
 		Long: `Display actual storage costs for a CargoShip upload.
 
@@ -127,34 +128,36 @@ Query the manifest to calculate real costs based on:
 - Region and storage class
 - Compression savings achieved
 
+Name the upload by the URL upload prints, or with --bucket, --prefix and
+--upload-id.
+
 Examples:
   # Show cost for specific upload
-  cargoship cost upload --bucket my-bucket --upload-id 20261201-a1b2c3d4
+  cargoship cost upload s3://my-bucket/archives/uploads/20261201-a1b2c3d4
 
-  # Show cost with compression ROI details
-  cargoship cost upload --bucket my-bucket --upload-id xxx --show-savings
+  # The same upload, named with flags
+  cargoship cost upload --bucket my-bucket --prefix archives --upload-id 20261201-a1b2c3d4
 
   # JSON output
-  cargoship cost upload --bucket my-bucket --upload-id xxx --json
+  cargoship cost upload s3://my-bucket/archives/uploads/20261201-a1b2c3d4 --json
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			bucket, _ := cmd.Flags().GetString("bucket")
 			prefix, _ := cmd.Flags().GetString("prefix")
 			uploadID, _ := cmd.Flags().GetString("upload-id")
 			showSavings, _ := cmd.Flags().GetBool("show-savings")
+			// #1449: the URL the other commands take. Only the flags used to be
+			// accepted, and --prefix defaulted to "cargoship".
+			if err := resolveUploadTarget(args, &bucket, &prefix, &uploadID); err != nil {
+				return err
+			}
 			return runCostUpload(cmd.Context(), cmd.ErrOrStderr(), region, bucket, prefix, uploadID, showSavings, jsonOutput)
 		},
 	}
-	uploadCmd.Flags().String("bucket", "", "S3 bucket name (required)")
-	uploadCmd.Flags().String("prefix", "cargoship", "S3 prefix")
-	uploadCmd.Flags().String("upload-id", "", "Upload ID (required)")
+	uploadCmd.Flags().String("bucket", "", "S3 bucket name (or give the upload's URL)")
+	uploadCmd.Flags().String("prefix", "", "S3 prefix of the upload (default: empty, the bucket root)")
+	uploadCmd.Flags().String("upload-id", "", "Upload ID (or give the upload's URL)")
 	uploadCmd.Flags().Bool("show-savings", true, "Show compression savings")
-	if err := uploadCmd.MarkFlagRequired("bucket"); err != nil {
-		panic(fmt.Sprintf("failed to mark bucket flag as required: %v", err))
-	}
-	if err := uploadCmd.MarkFlagRequired("upload-id"); err != nil {
-		panic(fmt.Sprintf("failed to mark upload-id flag as required: %v", err))
-	}
 
 	// Budget subcommand
 	// Budget subcommand - replaced with comprehensive project budget management

@@ -1640,7 +1640,8 @@ type uploadNextStep struct {
 func uploadNextSteps(bucket, prefix, uploadID string) []uploadNextStep {
 	u := uploadURL(bucket, prefix, uploadID)
 	return []uploadNextStep{
-		{label: "Verify upload:", command: "cargoship verify " + u},
+		// #1449: --deep reads the data; plain verify checks the manifest only.
+		{label: "Verify upload:", command: "cargoship verify " + u + " --deep"},
 		{label: "View info:", command: "cargoship info " + u},
 		{label: "List files:", command: "cargoship list " + u},
 	}

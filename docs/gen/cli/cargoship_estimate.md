@@ -54,7 +54,7 @@ cargoship estimate [path] [flags]
 ### Options
 
 ```
-      --bandwidth float            Network bandwidth in MB/s for optimization (0 = auto-detect)
+      --bandwidth float            Network bandwidth in MB/s for the upload-time estimate (0 = not set: the estimate assumes 5 MB/s)
   -f, --format string              Output format (table, json) (default "table")
   -h, --help                       help for estimate
       --max-prefixes int           Maximum prefixes for parallel upload analysis (0 = auto)

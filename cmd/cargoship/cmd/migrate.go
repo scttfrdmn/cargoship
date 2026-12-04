@@ -392,7 +392,7 @@ func displayResult(result *migration.MigrateResult, sourceArchive, destination s
 	// Note: Temp directory cleanup is handled by the migrator based on --keep-temp flag
 
 	fmt.Printf("💡 Next Steps\n")
-	fmt.Printf("  • Verify migration: cargoship verify %s\n", upload)
+	fmt.Printf("  • Verify migration: cargoship verify %s --deep\n", upload) // #1449: reads the data
 	fmt.Printf("  • List files:       cargoship list %s\n", upload)
 	fmt.Printf("  • Download files:   cargoship download %s ./restored\n", upload)
 	fmt.Println()
