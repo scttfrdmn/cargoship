@@ -132,6 +132,9 @@ Examples:
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			channel := args[0]
+			if err := validateAlertChannel(channel); err != nil {
+				return err
+			}
 			return runAlertsConfigure(cmd.Context(), channel, cmd)
 		},
 	}
@@ -181,6 +184,11 @@ Examples:
   cargoship alerts test --severity critical
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if channel != "" {
+				if err := validateAlertChannel(channel); err != nil {
+					return err
+				}
+			}
 			return runAlertsTest(cmd.Context(), channel, severity)
 		},
 	}
@@ -213,6 +221,9 @@ Examples:
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			channel := args[0]
+			if err := validateAlertChannel(channel); err != nil {
+				return err
+			}
 			return runAlertsEnable(cmd.Context(), channel)
 		},
 	}
@@ -242,6 +253,9 @@ Examples:
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			channel := args[0]
+			if err := validateAlertChannel(channel); err != nil {
+				return err
+			}
 			return runAlertsDisable(cmd.Context(), channel)
 		},
 	}
@@ -371,13 +385,13 @@ func runAlertsConfigure(ctx context.Context, channel string, cmd *cobra.Command)
 		recipients, _ := cmd.Flags().GetStringSlice("recipients")
 
 		if smtpHost == "" {
-			return fmt.Errorf("--smtp-host is required")
+			return fmt.Errorf("%w: --smtp-host is required", ErrUsage)
 		}
 		if smtpFrom == "" {
-			return fmt.Errorf("--smtp-from is required")
+			return fmt.Errorf("%w: --smtp-from is required", ErrUsage)
 		}
 		if len(recipients) == 0 {
-			return fmt.Errorf("--recipients is required")
+			return fmt.Errorf("%w: --recipients is required", ErrUsage)
 		}
 
 		config.EmailEnabled = true
@@ -403,7 +417,7 @@ func runAlertsConfigure(ctx context.Context, channel string, cmd *cobra.Command)
 		username, _ := cmd.Flags().GetString("username")
 
 		if webhookURL == "" {
-			return fmt.Errorf("--webhook-url is required")
+			return fmt.Errorf("%w: --webhook-url is required", ErrUsage)
 		}
 
 		config.SlackEnabled = true
@@ -422,7 +436,7 @@ func runAlertsConfigure(ctx context.Context, channel string, cmd *cobra.Command)
 	case "webhook":
 		webhookURL, _ := cmd.Flags().GetString("webhook-url")
 		if webhookURL == "" {
-			return fmt.Errorf("--webhook-url is required")
+			return fmt.Errorf("%w: --webhook-url is required", ErrUsage)
 		}
 
 		config.WebhookEnabled = true
@@ -464,6 +478,10 @@ func runAlertsConfigure(ctx context.Context, channel string, cmd *cobra.Command)
 }
 
 func runAlertsTest(ctx context.Context, channel, severity string) error {
+	sev, err := parseSeverity(severity)
+	if err != nil {
+		return err
+	}
 	manager, err := loadCostManager(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to load cost manager: %w", err)
@@ -472,7 +490,7 @@ func runAlertsTest(ctx context.Context, channel, severity string) error {
 	// Create test alert
 	alert := &cost.BudgetAlert{
 		Type:              cost.AlertTypeCostThreshold,
-		Severity:          parseSeverity(severity),
+		Severity:          sev,
 		Description:       "This is a test alert from CargoShip",
 		Timestamp:         time.Now(),
 		ProjectID:         "test-project",
@@ -602,15 +620,27 @@ func runAlertsDisable(ctx context.Context, channel string) error {
 
 // Helper functions
 
-func parseSeverity(severity string) cost.BudgetAlertSeverity {
+// parseSeverity returns the severity alerts test's --severity names. Any other
+// value is a usage error (#1463); it used to send a warning-level alert.
+func parseSeverity(severity string) (cost.BudgetAlertSeverity, error) {
 	switch strings.ToLower(severity) {
 	case "critical":
-		return cost.SeverityCritical
+		return cost.SeverityCritical, nil
 	case "warning":
-		return cost.SeverityWarning
+		return cost.SeverityWarning, nil
 	case "info":
-		return cost.SeverityInfo
-	default:
-		return cost.SeverityWarning
+		return cost.SeverityInfo, nil
 	}
+	return "", fmt.Errorf("%w: invalid --severity %q (must be info, warning or critical)", ErrUsage, severity)
+}
+
+// validateAlertChannel refuses a channel the alerts commands don't have
+// before the budget store is loaded (#1463). The refusal used to come after
+// the load, and exited 1.
+func validateAlertChannel(channel string) error {
+	switch strings.ToLower(channel) {
+	case "email", "slack", "webhook", "cloudwatch":
+		return nil
+	}
+	return fmt.Errorf("%w: unknown channel %q (supported: email, slack, webhook, cloudwatch)", ErrUsage, channel)
 }

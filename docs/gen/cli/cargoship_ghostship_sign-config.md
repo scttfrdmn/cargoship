@@ -10,7 +10,10 @@ errors is refused, so you never sign a broken config. So is a config with an
 unknown key (each is named with its path and line), since the agent would ignore
 it: a misspelled exclude_patterns would exclude nothing. So is a config that sets
 include_patterns, min_age or recursive on a watch path: the agent doesn't
-implement them, and backs up every file under the path whatever they say.
+implement them, and backs up every file under the path whatever they say. So is
+one that sets a setting only the legacy ghost-ship daemon reads, such as
+s3_config.concurrency, optimization_config or max_concurrent_jobs (#1462; see
+'ghostship validate-config' for the list).
 
 The signature is bound to one writer and the control prefix it pulls from
 (BASE/fleet/&lt;id&gt;/ in --config-url), so the config verifies only there (#1027): a

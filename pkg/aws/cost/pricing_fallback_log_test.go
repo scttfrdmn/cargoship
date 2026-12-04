@@ -31,10 +31,10 @@ func captureFallbackWarnings(t *testing.T) *bytes.Buffer {
 
 // TestFallback_WarnsOncePerClassNotPerLookup is #1391 with the #657 guard:
 // every price taken from the table says so on stderr, with the class, the
-// reason and the table's age, once per run per class and reason, not on every
-// lookup. Falling back is designed, non-fatal behaviour (a write-only fleet
-// agent has no pricing:GetProducts by design), so a warning on every lookup
-// made a healthy unattended backup look broken.
+// reason and the table's age, once per run per class, component and reason
+// (#1445), not on every lookup. Falling back is designed, non-fatal behaviour
+// (a write-only fleet agent has no pricing:GetProducts by design), so a
+// warning on every lookup made a healthy unattended backup look broken.
 func TestFallback_WarnsOncePerClassNotPerLookup(t *testing.T) {
 	buf := captureFallbackWarnings(t)
 	denied := &fakePricingClient{err: &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "not authorized to perform: pricing:GetProducts"}}
@@ -45,8 +45,9 @@ func TestFallback_WarnsOncePerClassNotPerLookup(t *testing.T) {
 		require.NoError(t, err)
 	}
 	out := buf.String()
-	assert.Equal(t, 1, strings.Count(out, "\n"), "one warning for DEEP_ARCHIVE, not one per lookup:\n%s", out)
+	assert.Equal(t, 2, strings.Count(out, "\n"), "one warning for DEEP_ARCHIVE's storage and one for its requests, not one per lookup:\n%s", out)
 	assert.Contains(t, out, "DEEP_ARCHIVE storage priced from CargoShip's built-in table (verified "+pricingfallback.VerifiedOn)
+	assert.Contains(t, out, "DEEP_ARCHIVE requests priced from CargoShip's built-in table (verified "+pricingfallback.VerifiedOn)
 	assert.Contains(t, out, "days old)")
 	assert.Contains(t, out, "pricing:GetProducts isn't allowed")
 }

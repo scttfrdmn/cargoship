@@ -117,7 +117,8 @@ Examples:
 
 	// Upload subcommand - Show actual costs for specific uploads
 	uploadCmd := &cobra.Command{
-		Use:   "upload",
+		Use:   "upload [s3://bucket/prefix/uploads/upload-id]",
+		Args:  cobra.MaximumNArgs(1),
 		Short: "Show actual cost for a specific upload",
 		Long: `Display actual storage costs for a CargoShip upload.
 
@@ -127,34 +128,36 @@ Query the manifest to calculate real costs based on:
 - Region and storage class
 - Compression savings achieved
 
+Name the upload by the URL upload prints, or with --bucket, --prefix and
+--upload-id.
+
 Examples:
   # Show cost for specific upload
-  cargoship cost upload --bucket my-bucket --upload-id 20261201-a1b2c3d4
+  cargoship cost upload s3://my-bucket/archives/uploads/20261201-a1b2c3d4
 
-  # Show cost with compression ROI details
-  cargoship cost upload --bucket my-bucket --upload-id xxx --show-savings
+  # The same upload, named with flags
+  cargoship cost upload --bucket my-bucket --prefix archives --upload-id 20261201-a1b2c3d4
 
   # JSON output
-  cargoship cost upload --bucket my-bucket --upload-id xxx --json
+  cargoship cost upload s3://my-bucket/archives/uploads/20261201-a1b2c3d4 --json
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			bucket, _ := cmd.Flags().GetString("bucket")
 			prefix, _ := cmd.Flags().GetString("prefix")
 			uploadID, _ := cmd.Flags().GetString("upload-id")
 			showSavings, _ := cmd.Flags().GetBool("show-savings")
+			// #1449: the URL the other commands take. Only the flags used to be
+			// accepted, and --prefix defaulted to "cargoship".
+			if err := resolveUploadTarget(args, &bucket, &prefix, &uploadID); err != nil {
+				return err
+			}
 			return runCostUpload(cmd.Context(), cmd.ErrOrStderr(), region, bucket, prefix, uploadID, showSavings, jsonOutput)
 		},
 	}
-	uploadCmd.Flags().String("bucket", "", "S3 bucket name (required)")
-	uploadCmd.Flags().String("prefix", "cargoship", "S3 prefix")
-	uploadCmd.Flags().String("upload-id", "", "Upload ID (required)")
+	uploadCmd.Flags().String("bucket", "", "S3 bucket name (or give the upload's URL)")
+	uploadCmd.Flags().String("prefix", "", "S3 prefix of the upload (default: empty, the bucket root)")
+	uploadCmd.Flags().String("upload-id", "", "Upload ID (or give the upload's URL)")
 	uploadCmd.Flags().Bool("show-savings", true, "Show compression savings")
-	if err := uploadCmd.MarkFlagRequired("bucket"); err != nil {
-		panic(fmt.Sprintf("failed to mark bucket flag as required: %v", err))
-	}
-	if err := uploadCmd.MarkFlagRequired("upload-id"); err != nil {
-		panic(fmt.Sprintf("failed to mark upload-id flag as required: %v", err))
-	}
 
 	// Budget subcommand
 	// Budget subcommand - replaced with comprehensive project budget management
@@ -232,6 +235,10 @@ Examples:
 			if a := strings.ToUpper(agencyFlag); a != "NSF" && a != "NIH" {
 				return fmt.Errorf("%w: --agency must be NSF or NIH, got %q", ErrUsage, agencyFlag)
 			}
+			// #1463: found once the cost records had loaded, and exited 1.
+			if err := cost.ValidateReportPeriod(reportPeriod); err != nil {
+				return fmt.Errorf("%w: --period: %w", ErrUsage, err)
+			}
 
 			if formatFlag == "compliance" || budgetFlag != "" {
 				return runComplianceReport(cmd.Context(), resolveRegion(cmd.Context(), region), budgetFlag, grantFlag, agencyFlag, outputFile, jsonOutput || !textFlag)
@@ -293,6 +300,11 @@ Examples:
 `,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if projectPeriod != "all" {
+				if err := cost.ValidateReportPeriod(projectPeriod); err != nil { // #1463
+					return fmt.Errorf("%w: --period: %w", ErrUsage, err)
+				}
+			}
 			return runProjectSummary(cmd.Context(), resolveRegion(cmd.Context(), region), args[0], projectPeriod, jsonOutput)
 		},
 	}
@@ -1078,16 +1090,16 @@ func (s storedClasses) gbByClass() map[string]float64 {
 }
 
 // monthlyCost is a month of s's storage priced by calc, at list and net, each
-// class's objects billed at least the class's minimum size, and the GB
-// stored.
+// class's objects billed as S3 bills them (at least the class's minimum size;
+// GLACIER's and DEEP_ARCHIVE's 40 KB overhead on every object, #1445), and the
+// GB stored.
 func (s storedClasses) monthlyCost(ctx context.Context, calc *costs.Calculator) (pricingpkg.Amount, float64) {
 	var total pricingpkg.Amount
 	var storedGB float64
 	for _, class := range s.classes() {
 		c := s.byClass[class]
 		sizeGB := float64(c.bytes) / (1024 * 1024 * 1024)
-		charged := pricingfallback.ChargedSizeGB(class, c.objects, sizeGB, float64(c.bytes)/1024/float64(c.objects))
-		total = total.Plus(calc.StorageRate(ctx, class).Cost(charged))
+		total = total.Plus(calc.BilledStorage(ctx, class, c.objects, sizeGB, float64(c.bytes)/1024/float64(c.objects)))
 		storedGB += sizeGB
 	}
 	return total, storedGB

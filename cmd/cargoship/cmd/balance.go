@@ -100,14 +100,18 @@ func runBalance(cmd *cobra.Command, args []string) error {
 	// Expected format: s3://bucket/prefix/uploads/upload-id
 	bucket, fullPrefix, err := parseBalanceS3URL(s3URL)
 	if err != nil {
-		return fmt.Errorf("invalid S3 URL: %w", err)
+		return fmt.Errorf("%w: invalid S3 URL: %w", ErrUsage, err) // #1463
 	}
 
 	// Extract upload ID and prefix from full path
 	// Format: prefix/uploads/upload-id
 	uploadID, prefix, err := extractUploadID(fullPrefix)
 	if err != nil {
-		return fmt.Errorf("invalid upload path: %w (expected format: prefix/uploads/upload-id)", err)
+		return fmt.Errorf("%w: invalid upload path: %w (expected format: prefix/uploads/upload-id)", ErrUsage, err)
+	}
+	// #1463: checked only after the manifest had been read and analysed.
+	if balanceFormat != "table" && balanceFormat != "json" {
+		return fmt.Errorf("%w: unsupported --format %q (want table or json)", ErrUsage, balanceFormat)
 	}
 
 	ctx := context.Background()

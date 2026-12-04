@@ -62,6 +62,9 @@ Example:
 			if err != nil {
 				return fmt.Errorf("%w: invalid S3 URL: %w", ErrUsage, err) // #1309
 			}
+			if err := fleet.ValidateBase(base); err != nil {
+				return fmt.Errorf("%w: %w", ErrUsage, err)
+			}
 			id, err := pipeline.ResolveWriterID(writerID)
 			if err != nil {
 				return fmt.Errorf("invalid --writer-id: %w", err)

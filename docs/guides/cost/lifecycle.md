@@ -169,8 +169,9 @@ bucket (not allowed for `compliance-retention`).
 
 ## Estimating savings first
 
-Add `--estimate-size` (data size in GB) to see the projected monthly and annual
-savings before or when you apply a template:
+Add `--estimate-size` (data size in GB) to the command that would apply a
+template to see what it would save. With `--estimate-size`, nothing is applied
+and nothing is written to the bucket:
 
 ```bash
 cargoship lifecycle --bucket my-bucket --prefix backup --template archive-optimization \
@@ -178,18 +179,32 @@ cargoship lifecycle --bucket my-bucket --prefix backup --template archive-optimi
 ```
 
 ```
-💰 Savings Estimate (100.0 GB):
-   Current monthly cost: $2.30
-   Optimized monthly cost: $0.10
+💰 Savings estimate: Archive Optimization, 100.0 GB under s3://my-bucket/backup/
+   Region: us-east-1
+   Prices: live, from the AWS Price List
+   Now, in STANDARD: $2.30/month
+   After the last transition, in DEEP_ARCHIVE: $0.10/month
    Monthly savings: $2.20 (95.7%)
    Annual savings: $26.41
+   Not counted: retrieval, transition requests and minimum storage durations.
+
+Nothing was applied. To apply the template, run the same command without --estimate-size.
 ```
 
+When the numbers suit you, run the same command without `--estimate-size` to
+apply the template. `--estimate-size` needs `--template` and a size above 0,
+and can't be combined with `--remove`, `--export`, `--import` or
+`--list-templates`. Any of those is a usage error (exit code 2).
+
 The estimate compares a month of the data in STANDARD with a month in the
-template's final class. Prices are live from the AWS Price List where your
-credentials allow, else from CargoShip's built-in table, which says so on
-stderr, and net of your [contract pricing](/guides/cost/pricing). It leaves out
-retrieval, transitions and minimum durations.
+template's last class, priced for the bucket's region. Prices are live from the
+AWS Price List where your credentials allow, else from CargoShip's built-in
+table, which says so on stderr. They are net of your
+[contract pricing](/guides/cost/pricing): with `cost_control.pricing` set, each
+monthly cost shows its list price and savings beside it, and a `Discounts
+applied` line names them. The estimate leaves out retrieval, transition requests
+and minimum storage durations. For `intelligent-tiering`, it also leaves out the
+per-object monitoring fee, and prices the whole size at the Frequent Access tier.
 
 ## Exporting, importing & removing
 
@@ -262,8 +277,9 @@ Common classes: `STANDARD`, `INTELLIGENT_TIERING`, `STANDARD_IA`, `GLACIER` /
 ## Best practices
 
 ::: tip
-- **Estimate before you apply** with `--estimate-size` so the savings match the
-  retrieval trade-off you're accepting.
+- **Estimate before you apply**: run the command with `--estimate-size` first
+  (it writes nothing), and check the savings against the retrieval trade-off
+  you're accepting. Then run it without `--estimate-size` to apply.
 - **Match the template to access frequency** — `fast-access` for hot data,
   `archive-optimization` for cold, `compliance-retention` when you must delete on
   a schedule.

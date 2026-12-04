@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestInertWatchPathKeys(t *testing.T) {
+func TestInertKeys(t *testing.T) {
 	tests := []struct {
 		name string
 		yaml string
@@ -86,13 +86,70 @@ archival_rules:
     min_age: 1h
 `,
 		},
+		{
+			name: "the legacy daemon's settings (#1462), in document order with the watch-path keys",
+			yaml: `s3_config:
+  bucket: b
+  use_transfer_acceleration: false
+  concurrency: 15
+  multipart_threshold: 1
+  multipart_chunk_size: 1
+  http_transport: {}
+optimization_config:
+  enable_bbr: true
+watch_paths:
+  - path: /data
+    min_age: 1h
+max_concurrent_jobs: 8
+worker_pool_size: 4
+reporting_enabled: false
+report_interval: 1m
+`,
+			want: []InertKey{
+				{Path: "s3_config.use_transfer_acceleration", Line: 3, Key: "use_transfer_acceleration"},
+				{Path: "s3_config.concurrency", Line: 4, Key: "concurrency"},
+				{Path: "s3_config.multipart_threshold", Line: 5, Key: "multipart_threshold"},
+				{Path: "s3_config.multipart_chunk_size", Line: 6, Key: "multipart_chunk_size"},
+				{Path: "s3_config.http_transport", Line: 7, Key: "http_transport"},
+				{Path: "optimization_config", Line: 8, Key: "optimization_config"},
+				{Path: "watch_paths[0].min_age", Line: 12, Key: "min_age", WatchPath: "/data"},
+				{Path: "max_concurrent_jobs", Line: 13, Key: "max_concurrent_jobs"},
+				{Path: "worker_pool_size", Line: 14, Key: "worker_pool_size"},
+				{Path: "reporting_enabled", Line: 15, Key: "reporting_enabled"},
+				{Path: "report_interval", Line: 16, Key: "report_interval"},
+			},
+		},
+		{
+			name: "s3_config keys ghostship run reads are not reported, nor the names elsewhere",
+			yaml: `s3_config:
+  bucket: b
+  storage_class: GLACIER_IR
+  kms_key_id: k
+scan_interval: 5m
+archival_rules:
+  - name: r
+    concurrency: 3
+watch_paths:
+  - path: /data
+`,
+		},
+		{
+			name: "through a merge key into s3_config",
+			yaml: `tuning: &t
+  concurrency: 4
+s3_config:
+  <<: *t
+  bucket: b
+`,
+			want: []InertKey{{Path: "s3_config.concurrency", Line: 2, Key: "concurrency"}},
+		},
 		{name: "no watch paths", yaml: "id: box-1\n"},
 		{name: "watch_paths not a list", yaml: "watch_paths: /data\n"},
 		{name: "empty document", yaml: ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := InertWatchPathKeys([]byte(tt.yaml))
+			got, err := InertKeys([]byte(tt.yaml))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -103,8 +160,8 @@ archival_rules:
 	}
 }
 
-func TestInertWatchPathKeys_InvalidYAML(t *testing.T) {
-	if _, err := InertWatchPathKeys([]byte("watch_paths: [\n")); err == nil {
+func TestInertKeys_InvalidYAML(t *testing.T) {
+	if _, err := InertKeys([]byte("watch_paths: [\n")); err == nil {
 		t.Error("no error for YAML that doesn't parse")
 	}
 }
@@ -121,6 +178,11 @@ func TestInertKey_String(t *testing.T) {
 			[]string{"(line 8)", `under watch path "/data" whatever their age`}},
 		{InertKey{Path: "watch_paths[2].recursive", Line: 9, Key: "recursive"},
 			[]string{"(line 9)", "the whole tree under the watch path"}},
+		{InertKey{Path: "s3_config.concurrency", Line: 4, Key: "concurrency"},
+			[]string{"s3_config.concurrency: not implemented (line 4), ignored: ", "--shard-count",
+				"only the legacy ghost-ship daemon reads it", "remove the key (#1462)"}},
+		{InertKey{Path: "report_interval", Line: 30, Key: "report_interval"},
+			[]string{"(line 30)", "writers/<id>/status.json every cycle", "(#1462)"}},
 	}
 	for _, tt := range tests {
 		got := tt.key.String()

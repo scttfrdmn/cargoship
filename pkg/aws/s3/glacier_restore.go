@@ -73,14 +73,15 @@ func (r *AccessibilityReport) CheckTier(tier RestoreTier) error {
 	}
 	n := 0
 	for _, o := range r.Objects {
-		if frozen[o.Key] && o.StorageClass == string(s3types.StorageClassDeepArchive) {
+		if frozen[o.Key] && o.restoreClass() == string(s3types.StorageClassDeepArchive) {
 			n++
 		}
 	}
 	if n == 0 {
 		return nil
 	}
-	return fmt.Errorf("%w: expedited retrieval isn't available for DEEP_ARCHIVE, and %d of the %d chunk(s) to retrieve are in DEEP_ARCHIVE; "+
+	return fmt.Errorf("%w: expedited retrieval isn't available for DEEP_ARCHIVE or INTELLIGENT_TIERING's Deep Archive Access tier, "+
+		"and %d of the %d chunk(s) to retrieve are in one of them; "+
 		"use --tier standard (about 12 hours) or --tier bulk (about 48 hours)", ErrTierUnsupported, n, len(r.Frozen))
 }
 
@@ -134,11 +135,37 @@ type GlacierObjectInfo struct {
 	Key          string
 	StorageClass string
 	Status       GlacierObjectRestoreStatus
+	// ArchiveStatus is S3's archive state of an INTELLIGENT_TIERING object:
+	// ARCHIVE_ACCESS or DEEP_ARCHIVE_ACCESS while it is in one of the opt-in
+	// archive tiers, which are restored like GLACIER and DEEP_ARCHIVE (#1434),
+	// and "" otherwise.
+	ArchiveStatus string
 	// ExpiresAt is when the restored copy will expire (only set when the
 	// object was recently restored from Glacier).
 	ExpiresAt *time.Time
 	// SizeBytes is the content length from HeadObject.
 	SizeBytes int64
+}
+
+// intelligentTiering reports whether o is in INTELLIGENT_TIERING.
+func (o *GlacierObjectInfo) intelligentTiering() bool {
+	return o.StorageClass == string(s3types.StorageClassIntelligentTiering)
+}
+
+// restoreClass is the archive class o is retrieved like: an INTELLIGENT_TIERING
+// object in its Deep Archive Access tier like DEEP_ARCHIVE, and in its Archive
+// Access tier like GLACIER (the same retrieval tiers and times). Any other
+// object is its own storage class.
+func (o *GlacierObjectInfo) restoreClass() string {
+	if o.intelligentTiering() {
+		switch s3types.ArchiveStatus(o.ArchiveStatus) {
+		case s3types.ArchiveStatusDeepArchiveAccess:
+			return string(s3types.StorageClassDeepArchive)
+		case s3types.ArchiveStatusArchiveAccess:
+			return string(s3types.StorageClassGlacier)
+		}
+	}
+	return o.StorageClass
 }
 
 // AccessibilityReport summarises the Glacier state of a set of S3 object keys.
@@ -315,11 +342,17 @@ func (gr *GlacierRestorer) RequestRestore(ctx context.Context, bucket string, re
 	for _, k := range report.JustRequested {
 		requested[k] = true
 	}
+	tiering := make(map[string]bool)
+	for i := range report.Objects {
+		if report.Objects[i].intelligentTiering() {
+			tiering[report.Objects[i].Key] = true
+		}
+	}
 	for _, key := range report.Frozen {
 		if requested[key] {
 			continue
 		}
-		if err := gr.requestRestore(ctx, bucket, key, tier); err != nil {
+		if err := gr.requestRestore(ctx, bucket, key, tier, tiering[key]); err != nil {
 			return fmt.Errorf("RestoreObject %q: %w", key, err)
 		}
 		report.JustRequested = append(report.JustRequested, key)
@@ -440,15 +473,19 @@ func (gr *GlacierRestorer) headObject(ctx context.Context, bucket, key string) (
 	sc := string(out.StorageClass)
 
 	info := &GlacierObjectInfo{
-		Key:          key,
-		StorageClass: sc,
-		Status:       GlacierObjectAccessible,
+		Key:           key,
+		StorageClass:  sc,
+		ArchiveStatus: string(out.ArchiveStatus),
+		Status:        GlacierObjectAccessible,
 	}
 	if out.ContentLength != nil {
 		info.SizeBytes = *out.ContentLength
 	}
 
-	if isGlacierClass(sc) {
+	// #1434: INTELLIGENT_TIERING's archive tiers need a restore too. They
+	// were taken for readable, so no retrieval was requested and the
+	// download failed with InvalidObjectState.
+	if isGlacierClass(sc) || (info.intelligentTiering() && info.ArchiveStatus != "") {
 		if out.Restore == nil || *out.Restore == "" {
 			info.Status = GlacierObjectFrozen
 		} else {
@@ -468,8 +505,11 @@ func (gr *GlacierRestorer) headObject(ctx context.Context, bucket, key string) (
 	return info, nil
 }
 
-// requestRestore issues a RestoreObject API call for a single key.
-func (gr *GlacierRestorer) requestRestore(ctx context.Context, bucket, key string, tier RestoreTier) error {
+// requestRestore issues a RestoreObject API call for a single key. tiering is
+// true for an INTELLIGENT_TIERING object, whose request carries no Days (#1434):
+// S3 doesn't take one for it, since a restored object moves back to the
+// Frequent Access tier rather than being a copy that expires.
+func (gr *GlacierRestorer) requestRestore(ctx context.Context, bucket, key string, tier RestoreTier, tiering bool) error {
 	s3Tier := s3types.TierStandard
 	switch tier {
 	case RestoreTierExpedited:
@@ -478,15 +518,18 @@ func (gr *GlacierRestorer) requestRestore(ctx context.Context, bucket, key strin
 		s3Tier = s3types.TierBulk
 	}
 
-	_, err := gr.s3Client.RestoreObject(ctx, &s3.RestoreObjectInput{
-		Bucket: aws.String(bucket),
-		Key:    aws.String(key),
-		RestoreRequest: &s3types.RestoreRequest{
-			Days: aws.Int32(gr.Days),
-			GlacierJobParameters: &s3types.GlacierJobParameters{
-				Tier: s3Tier,
-			},
+	req := &s3types.RestoreRequest{
+		GlacierJobParameters: &s3types.GlacierJobParameters{
+			Tier: s3Tier,
 		},
+	}
+	if !tiering {
+		req.Days = aws.Int32(gr.Days)
+	}
+	_, err := gr.s3Client.RestoreObject(ctx, &s3.RestoreObjectInput{
+		Bucket:         aws.String(bucket),
+		Key:            aws.String(key),
+		RestoreRequest: req,
 	})
 	return err
 }
@@ -529,7 +572,7 @@ func FormatAccessibilityReport(report *AccessibilityReport, tier RestoreTier) st
 
 	sc := ""
 	if len(report.Objects) > 0 {
-		sc = report.Objects[0].StorageClass
+		sc = report.Objects[0].restoreClass() // #1434: an INTELLIGENT_TIERING archive tier waits like its archive class
 	}
 	eta := estimatedRestoreDuration(sc, tier)
 	if len(report.JustRequested) > 0 {

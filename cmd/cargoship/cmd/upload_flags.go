@@ -7,6 +7,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/spf13/cobra"
 
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
@@ -78,4 +79,35 @@ func shapesVerb(flags []string) string {
 		return "shapes"
 	}
 	return "shape"
+}
+
+// validateTracingFlags checks upload's --tracing-exporter, and that the otlp
+// exporter, when tracing is on, has the --tracing-endpoint it needs (#1463).
+// Both were found by the tracer's setup, after the bucket was reached, and
+// exited 1.
+func validateTracingFlags(enabled bool, exporter, endpoint string) error {
+	switch exporter {
+	case "stdout", "otlp", "none":
+	default:
+		return fmt.Errorf("%w: invalid --tracing-exporter %q (must be stdout, otlp or none)", ErrUsage, exporter)
+	}
+	if enabled && exporter == "otlp" && endpoint == "" {
+		return fmt.Errorf("%w: --tracing-exporter otlp needs --tracing-endpoint", ErrUsage)
+	}
+	return nil
+}
+
+// validateStorageClassFlag returns the class a --storage-class value names, in
+// S3's spelling, or a usage error for a class CargoShip doesn't store in
+// (#1463). It is case-insensitive and takes "-" for "_", as the cost commands
+// do. upload, sync, create upload and migrate passed the value to S3 as given,
+// so a typo was found by PutObject, after three retries, and the budget gate
+// had already priced it at the STANDARD rate.
+func validateStorageClassFlag(class string) (string, error) {
+	c := cargoconfig.StorageClass(strings.ReplaceAll(strings.ToUpper(strings.TrimSpace(class)), "-", "_"))
+	if !cargoconfig.IsValidStorageClass(c) {
+		return "", fmt.Errorf("%w: invalid --storage-class %q (must be STANDARD, STANDARD_IA, ONEZONE_IA, "+
+			"INTELLIGENT_TIERING, GLACIER, GLACIER_IR or DEEP_ARCHIVE)", ErrUsage, class)
+	}
+	return string(c), nil
 }

@@ -35,7 +35,7 @@ func TestGhostshipConfig_EmptySourceKeysAreKnown(t *testing.T) {
 	unknown, err := fleet.UnknownKeys(raw, &launch.GhostShipConfig{})
 	require.NoError(t, err)
 	assert.Empty(t, unknown)
-	inert, err := fleet.InertWatchPathKeys(raw)
+	inert, err := fleet.InertKeys(raw)
 	require.NoError(t, err)
 	assert.Empty(t, inert)
 

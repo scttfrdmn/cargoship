@@ -112,14 +112,17 @@ type Fallback struct {
 	Err       error
 }
 
-// key is what a warning is printed once per run for: the class, and the
-// reason, so a class whose prices fall back for two reasons says both.
+// key is what a warning is printed once per run for: the class, the component
+// and the reason, so a class whose prices fall back for two reasons says both,
+// and each component from the table is named. Keyed on the class and reason
+// alone, "STANDARD storage" was said and STANDARD's requests, from the table
+// too, were not (#1445).
 func (f Fallback) key() string {
 	class := string(f.Class)
 	if f.Component == ComponentEgress {
 		class = "egress"
 	}
-	return class + "/" + string(f.Reason)
+	return class + "/" + string(f.Component) + "/" + string(f.Reason)
 }
 
 // what names the price: "GLACIER requests", "internet egress".
@@ -155,7 +158,7 @@ func (f Fallback) Message(now time.Time, detail bool) string {
 }
 
 // Notifier prints a warning for each price taken from the table, once per run
-// per class and reason, not per lookup (#1391).
+// per class, component and reason, not per lookup (#1391, #1445).
 type Notifier struct {
 	mu       sync.Mutex
 	w        io.Writer
@@ -169,7 +172,8 @@ func NewNotifier(w io.Writer, now func() time.Time) *Notifier {
 	return &Notifier{w: w, now: now, seen: map[string]bool{}, detailed: map[Reason]bool{}}
 }
 
-// Warn prints f's warning, unless one for its class and reason was printed.
+// Warn prints f's warning, unless one for its class, component and reason was
+// printed.
 func (n *Notifier) Warn(f Fallback) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -236,7 +240,8 @@ var (
 	defaultNotifier = NewNotifier(os.Stderr, time.Now)
 )
 
-// Warn prints f's warning on stderr, once per run per class and reason.
+// Warn prints f's warning on stderr, once per run per class, component and
+// reason.
 func Warn(f Fallback) {
 	defaultMu.Lock()
 	n := defaultNotifier

@@ -1231,6 +1231,7 @@ func (s *ArchiverStage) addFileToArchiveWithMetadata(tw *tar.Writer, fr *framer,
 	if err != nil {
 		return fmt.Errorf("failed to create tar header: %w", err)
 	}
+	header.Mode = int64(manifest.UnixModeBits(info.Mode())) // #1439: no 0666 from Windows
 
 	// Update header with correct size and name
 	header.Size = length
@@ -1398,6 +1399,7 @@ func (s *ArchiverStage) addFileToArchiveFromMemoryWithMetadata(tw *tar.Writer, f
 	if err != nil {
 		return fmt.Errorf("failed to create tar header: %w", err)
 	}
+	header.Mode = int64(manifest.UnixModeBits(info.Mode())) // #1439: no 0666 from Windows
 
 	// Update header with actual data size (for partial reads)
 	header.Size = int64(len(data))

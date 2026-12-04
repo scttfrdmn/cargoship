@@ -259,11 +259,23 @@ heartbeat to S3. The agent writes it at the bucket root, under `writers/lab-nas-
 there:
 
 ```bash
-cargoship fleet status  s3://my-bucket              # age, health, last error
-cargoship fleet status  s3://my-bucket --json       # also config version, config_error, delta_source
+cargoship fleet status  s3://my-bucket              # host, release, config version, age, health
+cargoship fleet status  s3://my-bucket --json       # also config_error, delta_source
 cargoship fleet monitor s3://my-bucket --once       # alert on writers gone stale
 cargoship dashboard     s3://my-bucket              # TUI; press 6 for the Fleet tab
 ```
+
+After the first backup finishes, the NAS has a row:
+
+```
+WRITER     HOST       VERSION  CONFIG  AGE  HEALTHY  SOURCES  LAST ERROR
+lab-nas-1  lab-nas-1  0.50.0   v1      2m   yes      2        -
+```
+
+`VERSION` is the cargoship release in the container, so a NAS still on an old image
+stands out. `CONFIG` is the
+config `version` it runs: after you publish a new one, a NAS that still shows the old
+number refused it, and `fleet status --json` gives the reason in `config_error`.
 
 `fleet status`'s HOST column is the container's host name. The compose file `init`
 writes sets it with `hostname:`, to the writer id, so it stays the same when the

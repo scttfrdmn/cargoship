@@ -67,7 +67,10 @@ func IsSilent(err error) bool {
 // sentinel or type to test against, and it raises them inside Command.execute:
 // argument-count validation at the ValidateArgs call and required-flag
 // validation at ValidateRequiredFlags, neither of which is routed through
-// SetFlagErrorFunc or any other extension point. The alternative —
+// SetFlagErrorFunc or any other extension point. The flag-group checks
+// (MarkFlagsMutuallyExclusive and its siblings) are the same: cobra runs
+// ValidateFlagGroups after the flags parse, outside SetFlagErrorFunc (#1463).
+// The alternative —
 // reimplementing cobra's argument handling in order to classify it — would be a
 // second copy of that logic, drifting silently against the first.
 //
@@ -83,6 +86,10 @@ var usagePatterns = []string{
 	"required flag(s) ", // command.go ValidateRequiredFlags
 	"accepts ",          // args.go ExactArgs / MaximumNArgs / RangeArgs
 	"requires at least", // args.go MinimumNArgs
+	// flag_groups.go: MarkFlagsMutuallyExclusive and MarkFlagsRequiredTogether
+	// ("if any flags in the group [...] are set ..."), and MarkFlagsOneRequired.
+	"if any flags in the group [",
+	"at least one of the flags in the group [",
 }
 
 // ExitCode maps an error returned by command execution to a process exit code.

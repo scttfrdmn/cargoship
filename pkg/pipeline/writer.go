@@ -68,8 +68,19 @@ func SanitizeWriterID(id string) (string, error) {
 	if strings.Contains(id, "..") {
 		return "", fmt.Errorf("writer id %q must not contain '..'", id)
 	}
+	if reservedWriterIDs[id] {
+		return "", fmt.Errorf("writer id %q is reserved: it names a segment of a fleet's layout (fleet/<id>/ for configs, "+
+			"writers/<id>/ for data), so its data prefix could hold other writers' configs (#1424)", id)
+	}
 	return id, nil
 }
+
+// reservedWriterIDs are the segment names of a fleet's layout (#1424):
+// writers/ holds every writer's data, and fleet/ (pkg/fleet's control
+// segment) every writer's signed config. A writer named after one has a data
+// prefix, writers/fleet/ or writers/writers/, that a fleet whose base ends in
+// writers puts other writers' control prefixes or data under.
+var reservedWriterIDs = map[string]bool{"fleet": true, writerSegment: true}
 
 // isWriterIDChar reports whether r is allowed in a writer id: ASCII letters,
 // digits, '.', '_' and '-'.

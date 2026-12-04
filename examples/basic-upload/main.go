@@ -60,8 +60,9 @@ func run(bucket, key string, sizeKB int, profile, region string) error {
 
 	// Step 3: Configure CargoShip
 	fmt.Println("Step 3: Configuring CargoShip for optimal performance...")
-	// Transporter reads MultipartChunkSize (the part size) and Concurrency (parts
-	// in flight). It doesn't read MultipartThreshold or UseTransferAcceleration.
+	// Transporter reads MultipartChunkSize (the part size), Concurrency (parts
+	// in flight) and MultipartThreshold (when an object goes multipart; 0 = the
+	// transfer manager's default). UseTransferAcceleration isn't supported.
 	cargoConfig := cargoconfig.S3Config{
 		Bucket:             bucket,
 		StorageClass:       cargoconfig.StorageClassIntelligentTiering,
