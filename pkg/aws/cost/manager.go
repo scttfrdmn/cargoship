@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
+	"math"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -40,6 +42,12 @@ type Manager struct {
 	saveWait func(attempt int)
 	// ledgerCap bounds the persisted ledger; 0 = maxLedgerRecords.
 	ledgerCap int
+
+	// fileBudgets and fileGlobal are the project budgets and the global
+	// budget the config file set. They take precedence over the store's at
+	// every load: at construction and at each Reload (#1441).
+	fileBudgets map[string]config.ProjectBudget
+	fileGlobal  *config.GlobalBudget
 }
 
 // BudgetTracker tracks budget usage and alerts
@@ -156,6 +164,12 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 	if err != nil {
 		return nil, fmt.Errorf("load budgets: %w", err)
 	}
+	fileBudgets := maps.Clone(cfg.ProjectBudgets)
+	var fileGlobal *config.GlobalBudget
+	if cfg.GlobalBudget != nil {
+		g := *cfg.GlobalBudget
+		fileGlobal = &g
+	}
 	if len(state.ProjectBudgets) > 0 {
 		if cfg.ProjectBudgets == nil {
 			cfg.ProjectBudgets = make(map[string]config.ProjectBudget)
@@ -194,6 +208,8 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 		store:         store,
 		logger:        logger.With("component", "cost-manager"),
 		awsConfig:     awsCfg, // Issue #147 Phase 4: For alert notification
+		fileBudgets:   fileBudgets,
+		fileGlobal:    fileGlobal,
 	}
 	// Budgets that came from the config file are part of the baseline, so they
 	// are not copied into the store unless this process changes them.
@@ -240,6 +256,87 @@ func (m *Manager) saveState() error {
 	}
 	m.baseline = fingerprintLedger(cur)
 	return nil
+}
+
+// Reload re-reads the budget store and replaces this Manager's view of it with
+// what the store holds now: the project and global budgets, the recorded
+// ledger and its carried-forward totals (#1275), and the alert config. The
+// config file's budgets still take precedence over the store's, as they do when
+// the Manager is built.
+//
+// A long-lived process (ghostship run, fleet monitor) builds its Manager once,
+// so without this it enforces and monitors the store as it was at startup: a
+// budget set later is never enforced, and the spend other agents record is
+// never counted, so N agents can each spend up to a shared ceiling (#1441).
+// The pre-write gate, RecordOperationCost and MonitorAllBudgets call it first.
+//
+// It reloads in place rather than rebuilding the Manager, so the pricing cache
+// and the alert notifier's cooldowns survive; the notifier is rebuilt only
+// when the alert config changed, and keeps its cooldowns. Changes this process
+// made and has not saved (a save that failed) are kept on top of the fresh
+// state, merged per field as a save merges them (#1339), and the next save
+// writes them; a reload never writes. The store is the one the Manager was
+// built on: a reload never resolves a different one.
+//
+// A store that can't be read is an error, and the view is left as it was.
+func (m *Manager) Reload() error {
+	if m.store == nil {
+		m.store = localStore{}
+	}
+	fresh, _, err := m.store.Load()
+	if err != nil {
+		return fmt.Errorf("reload budgets: %w", err)
+	}
+	if m.baseline.budgets == nil {
+		m.baseline = fingerprintLedger(LedgerState{})
+	}
+	view := m.withFileBudgets(fresh)
+	state := view
+	if pending := diffLedger(m.baseline, m.currentState()); !pending.empty() {
+		pending.maxRecords = math.MaxInt // a reload never trims; the next save does
+		state = pending.applyTo(view)
+	}
+	m.config.ProjectBudgets = state.ProjectBudgets
+	m.config.GlobalBudget = state.GlobalBudget
+	m.reporter.SeedRecords(state.Records)
+	m.reporter.SeedCarried(state.Carried)
+	m.adoptAlertConfig(state.AlertConfig)
+	m.baseline = fingerprintLedger(view)
+	return nil
+}
+
+// withFileBudgets returns state with the config file's project budgets in
+// place of the store's for the same project, and the config file's global
+// budget, if it sets one, in place of the store's.
+func (m *Manager) withFileBudgets(state LedgerState) LedgerState {
+	budgets := make(map[string]config.ProjectBudget, len(state.ProjectBudgets)+len(m.fileBudgets))
+	maps.Copy(budgets, state.ProjectBudgets)
+	maps.Copy(budgets, m.fileBudgets)
+	state.ProjectBudgets = budgets
+	if m.fileGlobal != nil {
+		g := *m.fileGlobal
+		state.GlobalBudget = &g
+	}
+	return state
+}
+
+// adoptAlertConfig makes ac the alert config, rebuilding the notifier when it
+// differs from the one in use. The new notifier keeps the old one's cooldowns,
+// so a reload doesn't resend an alert the cooldown is holding back.
+func (m *Manager) adoptAlertConfig(ac *BudgetAlertConfig) {
+	if canonicalJSON(ac) == canonicalJSON(m.alertConfig) {
+		return
+	}
+	m.alertConfig = ac
+	effective := ac
+	if effective == nil {
+		effective = DefaultBudgetAlertConfig()
+	}
+	n := NewBudgetAlertNotifier(withSecretsFromEnv(effective), m.awsConfig)
+	if m.notifier != nil {
+		n.lastAlertTimes = m.notifier.lastAlertTimes
+	}
+	m.notifier = n
 }
 
 // persistLedger is the best-effort variant of saveState used on the
@@ -298,6 +395,11 @@ func (m *Manager) RequestCostApproval(operation string, estimatedCost float64, j
 // RecordOperationCost records the actual cost of a completed operation
 // It performs budget AND volume quota enforcement before recording
 func (m *Manager) RecordOperationCost(ctx context.Context, operation string, fileName string, sizeBytes int64, storageClass config.StorageClass, region string, jobID string, projectID string, tags map[string]string) error {
+	// #1441: enforce what the store holds now, not what it held at startup.
+	if err := m.Reload(); err != nil {
+		return fmt.Errorf("budget enforcement: %w", err)
+	}
+
 	// Calculate size in GB
 	sizeGB := float64(sizeBytes) / (1024 * 1024 * 1024)
 

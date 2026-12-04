@@ -48,9 +48,19 @@ func loadBudgetGate(ctx context.Context, warn io.Writer, action string) (*cost.M
 // loads are the uploads the operation makes, usually one. Each is priced on its
 // own, so one upload's large chunks can't average away another's per-object
 // minimums.
+//
+// It re-reads the budget store first (#1441): ghostship run builds its manager
+// once and gates every cycle with it, so without the reload a budget set after
+// the agent started was never enforced, and each agent counted only its own
+// spend against a shared ceiling. A store that can't be re-read refuses, as one
+// that can't be loaded does (#1078).
 func enforceBudgetCaps(ctx context.Context, mgr *cost.Manager, projectID string, sc cargoconfig.StorageClass, region string, loads ...budgetLoad) error {
 	if mgr == nil {
 		return nil
+	}
+	if err := mgr.Reload(); err != nil {
+		return fmt.Errorf("refusing: budgets can't be enforced because the budget store could not be re-read: %w "+
+			"(repair the store, or pass --ignore-budget to skip the budget check)", err)
 	}
 	var sizeGB float64
 	for _, l := range loads {
