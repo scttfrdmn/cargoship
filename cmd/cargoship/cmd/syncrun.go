@@ -37,6 +37,10 @@ type syncRunParams struct {
 	compressionLevel int // 0 = content-aware per-chunk selection
 	useChecksum      bool
 	trackDeletes     bool
+	// #1450: the config's watch_paths[].allow_empty_source and
+	// max_delete_percent (0 = manifest.DefaultMaxDeletePercent).
+	allowEmptySource bool
+	maxDeletePercent int
 	// #710: patterns from the signed config's watch_paths[].exclude_patterns. Matched
 	// per path segment relative to the source, so a directory pattern excludes its
 	// whole subtree.
@@ -129,6 +133,15 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	})
 	if err != nil {
 		return nil, fmt.Errorf("compute delta: %w", err)
+	}
+	// #1450: an unmounted share or a missing bind mount leaves the watch path
+	// empty. The cycle fails, every interval until it is mounted, rather than
+	// record every file deleted (or report no changes for ever).
+	guard := manifest.DeletionGuard{AllowEmptySource: p.allowEmptySource, MaxDeletePercent: p.maxDeletePercent,
+		EmptySourceOptIn: "allow_empty_source: true on this watch path in the config",
+		MaxDeleteOptIn:   "max_delete_percent on this watch path in the config"}
+	if err := guard.Check(p.sourcePath, len(localFiles), previousManifest, delta); err != nil {
+		return nil, err
 	}
 
 	if !delta.HasChanges() {

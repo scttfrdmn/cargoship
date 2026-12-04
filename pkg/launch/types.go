@@ -26,6 +26,18 @@ type WatchPath struct {
 	// to on the first cycle, and refuses the path once the link points
 	// anywhere else. Turning it on for an existing path widens scope.
 	FollowRootSymlink bool `json:"follow_root_symlink,omitempty" yaml:"follow_root_symlink,omitempty"`
+
+	// AllowEmptySource lets `ghostship run` back up a watch path that holds no
+	// files (#1450). Without it such a cycle fails: an unmounted share and the
+	// directory Docker creates for a missing bind-mount source are empty, and
+	// with --track-deletes the cycle would record every file deleted.
+	AllowEmptySource bool `json:"allow_empty_source,omitempty" yaml:"allow_empty_source,omitempty"`
+
+	// MaxDeletePercent is the largest share (1-100) of the previous version's
+	// files one cycle may record deleted before it is refused (#1450). 0
+	// means the default, manifest.DefaultMaxDeletePercent; 100 turns the cap
+	// off.
+	MaxDeletePercent int `json:"max_delete_percent,omitempty" yaml:"max_delete_percent,omitempty"`
 }
 
 // JobState represents the state of an archival job.

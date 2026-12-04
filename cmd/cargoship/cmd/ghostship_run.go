@@ -708,6 +708,8 @@ func buildRunPlan(cfg *launch.GhostShipConfig, flagWriterID string, d runDefault
 			// agent would back everything up anyway.
 			excludePatterns:   wp.ExcludePatterns,
 			followRootSymlink: wp.FollowRootSymlink, // #1359
+			allowEmptySource:  wp.AllowEmptySource,  // #1450
+			maxDeletePercent:  wp.MaxDeletePercent,  // #1450
 			enc:               enc,                  // #990; attachClients adds the KMS client
 		})
 	}

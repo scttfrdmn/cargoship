@@ -69,9 +69,13 @@ func TestSync_SymlinkOnlyTreeFails(t *testing.T) {
 	assert.Empty(t, e.keys(t, "sync-links"))
 }
 
-// TestSync_EmptyTreeStillSucceeds keeps an empty source's sync what it was: no
-// changes, exit 0.
+// TestSync_EmptyTreeStillSucceeds: an empty source's sync is what it was, no
+// changes and exit 0, when --allow-empty-source says empty is expected. Without
+// it the sync fails, since an unmounted share looks empty (#1450).
 func TestSync_EmptyTreeStillSucceeds(t *testing.T) {
 	e := newUploadEmulator(t)
-	require.NoError(t, e.sync(t, t.TempDir(), "sync-empty"))
+	src := t.TempDir()
+	require.Error(t, e.sync(t, src, "sync-empty"))
+	require.NoError(t, e.sync(t, src, "sync-empty", "--allow-empty-source"))
+	assert.Empty(t, e.keys(t, "sync-empty"))
 }
