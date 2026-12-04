@@ -17,6 +17,12 @@ The delete command removes an entire upload from S3:
 5. Deletes the manifest file
 6. Shows summary of deleted objects and the space freed
 
+An interrupted upload, which has no final manifest, only the partial manifest
+its run saved, is deleted the same way from its partial manifest, which goes
+last. Since a running upload saves that partial manifest every 30 seconds,
+delete refuses one saved less than 5 minutes ago: the upload may still be
+running.
+
 WARNING: This operation is IRREVERSIBLE. All data will be permanently deleted.
 
 Before deleting, it refuses if the upload is still needed: if a newer

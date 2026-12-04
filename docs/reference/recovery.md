@@ -60,9 +60,13 @@ resumes one without retyping the source and destination. See
   rather than finished in plaintext.
 - **`resume clean` deletes interrupted states too.** Without `--completed`, it
   also removes the state of interrupted uploads. Their objects then stay in S3,
-  billed, with nothing pointing at them. Remove them with
-  `cargoship scuttle --bucket my-bucket --prefix archives/uploads/<upload-id> --dry-run`
-  (then without `--dry-run`), and abort their multipart uploads (below).
+  billed, and can't be resumed by re-running the command. Remove them with
+  `cargoship delete s3://my-bucket/archives/uploads/<upload-id> --dry-run`
+  (then without `--dry-run`), and abort their multipart uploads (below). Since
+  v0.51.0 `delete` reads an interrupted upload's partial manifest. It keeps any
+  object another upload names, and refuses while the partial manifest is less
+  than 5 minutes old, since the upload may still be running. See
+  [Deleting an interrupted upload](/guides/resuming#deleting-an-interrupted-upload).
 
 ### "refusing to resume it": the upload already completed
 
@@ -119,7 +123,8 @@ it, the error says which case you're in:
 - **`NoSuchKey`: no manifest.** Check the exact path with
   `aws s3 ls s3://my-bucket/archives/uploads/<upload-id>/`. Only a
   `manifest.partial.json.gz` (or `manifest.partial.encrypted.json.gz`) means the
-  upload never completed: resume it, or upload again.
+  upload never completed: resume it, upload again, or remove it with
+  `cargoship delete`.
 - **"exists but could not be read" or "could not be parsed".** The manifest is
   there, and reading it failed. For `manifest.encrypted.json.gz` that is usually a
   KMS denial: your identity needs `kms:Decrypt` on the key the upload used. Before
