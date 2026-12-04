@@ -14,12 +14,13 @@ cargoship restore jobs download <job-id> [flags]
 ### Options
 
 ```
-      --cache-gb int       LRU chunk cache size in GB (default 10)
-  -h, --help               help for download
-      --newest-name-wins   When names from different versions differ only in case or Unicode normalization and the destination can't tell them apart, restore the newer version's file and leave the older out (a rename, or two files; by default the restore is refused)
-      --output string      Restore into this directory instead of the one saved with the job
-      --overwrite          Replace files that already exist at the destination (by default the restore is refused)
-      --skip-existing      Keep files that already exist at the destination and restore the rest
+      --cache-gb int               LRU chunk cache size in GB (default 10)
+  -h, --help                       help for download
+      --newest-name-wins           When names from different versions differ only in case or Unicode normalization and the destination can't tell them apart, restore the newer version's file and leave the older out (a rename, or two files; by default the restore is refused)
+      --output string              Restore into this directory instead of the one saved with the job
+      --overwrite                  Replace files that already exist at the destination (by default the restore is refused)
+      --skip-existing              Keep files that already exist at the destination and restore the rest
+      --trust-plaintext-manifest   Accept a plaintext manifest that isn't stored under the KMS key of its upload's data (written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest
 ```
 
 ### Options inherited from parent commands

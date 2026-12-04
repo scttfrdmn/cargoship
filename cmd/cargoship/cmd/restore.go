@@ -47,6 +47,7 @@ func NewRestoreCmd() *cobra.Command {
 		version        int
 		asOfStr        string
 		allowRelocated bool // #1426
+		trustPlaintext bool // #1560
 	)
 
 	cmd := &cobra.Command{
@@ -75,6 +76,12 @@ Glacier/Deep Archive support:
 
 Budget controls:
   --max-restore-cost : Abort if estimated retrieval cost exceeds this USD limit
+
+A plaintext manifest beside data stored under a KMS key must itself be stored
+under that key, as CargoShip has stored it since v0.44.0. One stored without it
+may have replaced an encrypted manifest (--encrypt-manifest), so restore
+refuses it and writes nothing from it; --trust-plaintext-manifest accepts one
+you know is genuine. One written before v0.44.0 gets a warning.
 
 Examples:
   # Restore a file by its MD5 hash
@@ -176,7 +183,10 @@ Examples:
 			// SetBucket/SetPrefix: fetch from where the manifest was just read,
 			// not the stale location recorded inside it, so a copied or
 			// replicated archive restores from where it actually is (#335, #1032).
-			se := manifest.NewSelectiveExtractor(m, s3Client, maxCacheBytes).
+			// #1560: a read of data whose plaintext manifest isn't stored
+			// under the data's KMS key fails, so nothing is written from it.
+			storage := manifest.NewManifestStorageGuard(s3Client, bucket, prefix, uploadID).FailReads().Trust(trustPlaintext)
+			se := manifest.NewSelectiveExtractor(m, storage, maxCacheBytes).
 				SetBucket(bucket).
 				SetPrefix(prefix).
 				SetVerify(!noVerify).
@@ -368,6 +378,17 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("restore failed: %w", err)
 			}
+			// #1560: say why once, rather than once per chunk it failed.
+			for _, n := range storage.Notes() {
+				_, _ = fmt.Fprintf(progress, "⚠️  %s\n", n)
+			}
+			if serr := storage.Err(); serr != nil {
+				written := ""
+				if stats.Restored > 0 {
+					written = fmt.Sprintf(" (%d file(s) of versions whose manifests are trusted were restored to %s)", stats.Restored, outputDir)
+				}
+				return fmt.Errorf("restore refused: %w%s; %s", serr, written, trustPlaintextHint)
+			}
 
 			// #336: BatchRestore is deliberately partially tolerant — it counts a
 			// failure and carries on rather than aborting, so err == nil even
@@ -433,6 +454,7 @@ Examples:
 	cmd.Flags().IntVar(&version, "version", 0, "With --dataset-id: the version ordinal to restore (default: latest)")
 	cmd.Flags().StringVar(&asOfStr, "as-of", "", "With --dataset-id: restore the newest version made on or before this day (YYYY-MM-DD, in the local time zone)")
 	addAllowRelocatedFlag(cmd, &allowRelocated)
+	addTrustPlaintextManifestFlag(cmd, &trustPlaintext)
 
 	cmd.AddCommand(newRestoreJobsCmd())
 	return cmd

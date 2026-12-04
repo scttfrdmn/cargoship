@@ -202,6 +202,7 @@ func newRestoreJobsDownloadCmd() *cobra.Command {
 	var cacheGB int64
 	var outputOverride string
 	var existing existingFileFlags // #915
+	var trustPlaintext bool        // #1560
 
 	cmd := &cobra.Command{
 		Use:   "download <job-id>",
@@ -270,8 +271,11 @@ The job must be in 'ready' status (run 'restore jobs check' first if unsure).`,
 
 			maxCacheBytes := cacheGB * 1024 * 1024 * 1024
 			// SetBucket/SetPrefix: fetch from where the job's manifest was read,
-			// not the location recorded in the manifest (#335, #1032).
-			se := manifest.NewSelectiveExtractor(m, s3Client, maxCacheBytes).SetBucket(bucket).SetPrefix(actualPrefix).
+			// not the location recorded in the manifest (#335, #1032). #1560:
+			// as restore, refuse data whose plaintext manifest isn't stored
+			// under the data's KMS key.
+			storage := manifest.NewManifestStorageGuard(s3Client, bucket, actualPrefix, uploadID).FailReads().Trust(trustPlaintext)
+			se := manifest.NewSelectiveExtractor(m, storage, maxCacheBytes).SetBucket(bucket).SetPrefix(actualPrefix).
 				SetVerify(!job.NoVerify).
 				SetFlatten(job.Flatten).
 				SetExisting(existing.policy()).
@@ -308,6 +312,16 @@ The job must be in 'ready' status (run 'restore jobs check' first if unsure).`,
 				job.Error = err.Error()
 				_ = store.Save(job)
 				return fmt.Errorf("restore failed: %w", err)
+			}
+			for _, n := range storage.Notes() {
+				fmt.Printf("⚠️  %s\n", n)
+			}
+			if serr := storage.Err(); serr != nil {
+				// Nothing was written from the refused manifest: the job stays
+				// ready, for a run with --trust-plaintext-manifest.
+				job.Status = restore.JobStatusReady
+				_ = store.Save(job)
+				return fmt.Errorf("restore refused: %w; %s", serr, trustPlaintextHint)
 			}
 
 			now := time.Now()
@@ -347,6 +361,7 @@ The job must be in 'ready' status (run 'restore jobs check' first if unsure).`,
 	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, "LRU chunk cache size in GB")
 	cmd.Flags().StringVar(&outputOverride, "output", "", "Restore into this directory instead of the one saved with the job")
 	existing.add(cmd)
+	addTrustPlaintextManifestFlag(cmd, &trustPlaintext) // #1560
 	return cmd
 }
 

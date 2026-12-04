@@ -33,6 +33,14 @@ against it.
 For a version written by sync, verify validates each version of the chain, and
 --deep verifies the merged dataset that version restores.
 
+An encrypted manifest (--encrypt-manifest) is authenticated; nothing
+authenticates a plaintext one. When an upload's data is stored under a KMS key
+and its manifest is plaintext, --deep also checks that the manifest object is
+stored under the same key, as CargoShip has stored it since v0.44.0. One stored
+without the key may have replaced an encrypted manifest, so --deep fails. A
+manifest written before v0.44.0 can't be checked this way and gets a warning.
+--trust-plaintext-manifest accepts one you know is genuine.
+
 Examples:
   # Check the manifest (fast: reads no stored data)
   cargoship verify s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4
@@ -62,15 +70,16 @@ cargoship verify [s3://bucket/prefix/uploads/upload-id] [flags]
 ### Options
 
 ```
-      --allow-relocated    Read an upload copied or moved here whose manifest records another upload ID, from its own objects (keys under the recorded upload's uploads/<id>/ are read under this upload's)
-  -b, --bucket string      S3 bucket name (or provide S3 URL as argument)
-      --deep               Deep verification: re-download stored objects and recompute checksums against the manifest (data-level integrity)
-  -h, --help               help for verify
-  -p, --prefix string      S3 prefix for upload (default: empty)
-      --quick              Quick validation (metadata only, fast)
-  -r, --region string      AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
-  -u, --upload-id string   Upload ID to verify (or provide S3 URL as argument)
-  -v, --verbose            Show detailed error and warning information
+      --allow-relocated            Read an upload copied or moved here whose manifest records another upload ID, from its own objects (keys under the recorded upload's uploads/<id>/ are read under this upload's)
+  -b, --bucket string              S3 bucket name (or provide S3 URL as argument)
+      --deep                       Deep verification: re-download stored objects and recompute checksums against the manifest (data-level integrity)
+  -h, --help                       help for verify
+  -p, --prefix string              S3 prefix for upload (default: empty)
+      --quick                      Quick validation (metadata only, fast)
+  -r, --region string              AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
+      --trust-plaintext-manifest   Accept a plaintext manifest that isn't stored under the KMS key of its upload's data (written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest
+  -u, --upload-id string           Upload ID to verify (or provide S3 URL as argument)
+  -v, --verbose                    Show detailed error and warning information
 ```
 
 ### Options inherited from parent commands

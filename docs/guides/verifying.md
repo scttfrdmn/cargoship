@@ -139,6 +139,24 @@ separately from missing and corrupted) and the verification fails, because nothi
 in that object was read. Restore it (`cargoship restore` requests the retrieval),
 then run `verify --deep` again.
 
+### A plaintext manifest beside KMS-encrypted data
+
+An encrypted manifest (`--encrypt-manifest`) is authenticated by its KMS key.
+Nothing authenticates a plaintext one. When an upload's data is stored under a KMS
+key, CargoShip stores its plaintext manifest under the same key (since v0.44.0).
+Storing an object under the key takes the right to use the key. So `--deep` checks
+how each version's plaintext manifest is stored against how that version's data is
+stored. Since v0.51.0 it fails when the manifest isn't stored under the data's key:
+someone who can write to the bucket, but can't use the key, may have replaced an
+encrypted manifest with it, for example to leave a file out. `restore` refuses
+such a manifest the same way, and writes nothing from it.
+
+A manifest written before v0.44.0 was stored under the bucket's default
+encryption, so it can't be checked this way, and gets a warning instead. If you
+know a refused manifest is genuine, pass `--trust-plaintext-manifest`. One
+written after the v0.44.0 release by an older CargoShip, or rewritten by hand,
+is an example.
+
 A framed chunk that records neither a whole-object checksum nor a checksum on
 every frame is reported **STRUCTURE ONLY**. `--deep` checks that its frames tile
 the object and each starts with a zstd header, but it has no checksum to compare,

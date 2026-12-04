@@ -111,6 +111,16 @@ func TestVerifyDeepAndRestore_RefuseAPlaintextManifestOverKMSData(t *testing.T) 
 	assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
 	_, statErr := os.Stat(filepath.Join(dest, "a.txt"))
 	assert.True(t, os.IsNotExist(statErr), "nothing is restored from a manifest that isn't trusted")
+
+	// --trust-plaintext-manifest is the opt-out: it reads the manifest, and
+	// says it did.
+	out, err = runOut(t, NewVerifyCmd(), url, "--deep", "--trust-plaintext-manifest", "--region", testRegion)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "trusted on request")
+	out, err = runOut(t, NewRestoreCmd(), url, dest, "--all", "--trust-plaintext-manifest", "--region", testRegion)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "trusted on request")
+	assert.FileExists(t, filepath.Join(dest, "a.txt"))
 }
 
 // TestVerifyDeep_RefusesADowngradedAncestor pins #1560 for a sync chain: an
