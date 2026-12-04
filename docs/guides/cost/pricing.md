@@ -261,7 +261,7 @@ full schema.
 | `analyze`, the dashboard's Analyze view | The Price List for the bucket's region, else the table | Applied | Net, with list and savings |
 | `restore`, `browse`: retrieval | The table (retrieval prices aren't read live) | Applied (`retrieval`, `retrieval_per_gb`) | Net, with list and savings |
 | `restore`, `browse`: data transfer out | The Price List (10 seconds at most), else the table | Applied, then the egress waiver | Net, with list and savings |
-| `cost benchmark-compare` | The Price List or the table, without saying which | Not applied yet ([#1449](https://github.com/scttfrdmn/cargoship/issues/1449)) | List |
+| `cost benchmark-compare` | The Price List, else the table | Applied (storage and PUT requests; before v0.51.0, not applied) | Net |
 | `cost upload` | The Price List, else the table, in the class each object is stored in (read with `HeadObject`) | Applied | Net, with list and savings beside when `cost_control.pricing` is set |
 | `migrate --dry-run`, `lifecycle --estimate-size` | The Price List, else the table, in `--storage-class` (migrate) or each template's final class (lifecycle) | Applied | Net |
 
