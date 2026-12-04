@@ -29,7 +29,7 @@ type configPuller struct {
 	store         *fleet.BaselineStore
 	defaults      runDefaults
 	// strict refuses a config with unknown keys (#1306), or with unimplemented
-	// watch-path keys (#710), instead of warning.
+	// keys (#710, #1462), instead of warning.
 	strict bool
 }
 
@@ -223,9 +223,10 @@ func (p *configPuller) planAs(raw []byte, sig fleet.ConfigSignature, what string
 	if len(unknown) > 0 && p.strict {
 		return nil, unknownKeysRefusal(what, unknown)
 	}
-	// #710: the same for include_patterns, min_age and recursive on a watch
-	// path, which the agent ignores and sign-config now refuses.
-	inert, err := fleet.InertWatchPathKeys(raw)
+	// #710, #1462: the same for include_patterns, min_age and recursive on a
+	// watch path and the settings only the legacy daemon reads, which the
+	// agent ignores and sign-config now refuses.
+	inert, err := fleet.InertKeys(raw)
 	if err != nil {
 		return nil, fmt.Errorf("%s: parse config: %w", what, err)
 	}

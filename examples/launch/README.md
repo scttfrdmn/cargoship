@@ -70,8 +70,11 @@ docker run -d \
 
 ### Monitor Operations
 
-A ghost ship reports status by **logging** it on `report_interval`; it serves no
-metrics or health endpoint. An earlier version of this page showed a
+A ghost ship reports status by **logging** it; it serves no metrics or health
+endpoint. (The legacy daemon logs it every `report_interval` when
+`reporting_enabled` is set. `cargoship ghostship run` reads neither key and
+writes a heartbeat to `writers/<id>/status.json` every cycle instead, so the
+example config doesn't set them, #1462.) An earlier version of this page showed a
 `curl .../metrics` command for a port that has never been bound — see
 [#348](https://github.com/scttfrdmn/cargoship/issues/348), which tracks the same
 claim still present in the Docker development environment.
@@ -93,8 +96,15 @@ cargoship verify s3://your-bucket/prefix/<upload-id> --deep
 ### Ghost Ship Configuration (`ghost_ship_config.yaml`)
 - **Watch Paths**: Directories to monitor for archival
 - **Archival Rules**: Conditions and actions for automatic archival
-- **S3 Configuration**: Bucket, part sizes, optimization settings (the region comes from `AWS_REGION`, not the config)
-- **Performance Settings**: Concurrency, scan intervals
+- **S3 Configuration**: Bucket, storage class and KMS key (the region comes from `AWS_REGION`, not the config)
+- **Performance Settings**: Scan interval
+
+The legacy daemon also reads `s3_config` upload tuning (`concurrency`,
+`multipart_threshold`, `multipart_chunk_size`, `use_transfer_acceleration`,
+`http_transport`), `optimization_config`, `max_concurrent_jobs`,
+`worker_pool_size`, `reporting_enabled` and `report_interval`. `cargoship
+ghostship run` reads none of them, and `ghostship sign-config` refuses a config
+that sets one (#1462), so the example config leaves them out.
 
 ## Key Features
 
