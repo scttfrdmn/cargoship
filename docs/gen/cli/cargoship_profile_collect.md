@@ -25,7 +25,7 @@ cargoship profile collect [flags]
       --memory              Collect memory profile
       --mutex               Collect mutex contention profile
   -o, --output-dir string   Output directory for profile files (default: temp dir)
-      --trace               Collect execution trace
+  -t, --trace               Collect execution trace
 ```
 
 ### Options inherited from parent commands

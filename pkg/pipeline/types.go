@@ -84,6 +84,16 @@ type Job struct {
 	// Nil when framing is disabled (single-frame chunk).
 	frames   []manifest.FrameEntry
 	framesMu sync.Mutex
+
+	// #1497: what this job stored, or a resume found stored, in each storage
+	// class, counted by the uploader stage that chose the class (addStored) and
+	// read into Result.StoredByClass.
+	storedByClass   map[types.StorageClass]ClassTotal
+	storedByClassMu sync.Mutex
+	// class is the storage class of the job's chunk object, chosen once
+	// (chunkClass), so every attempt and the budget ledger see the same one.
+	class     types.StorageClass
+	classOnce sync.Once
 }
 
 // SetFileArchiveOffset records one archived file/part's data offset within the
@@ -297,6 +307,9 @@ type Pipeline struct {
 	uploadedKeys   []string     // All uploaded S3 keys for cleanup on failure
 	uploadedKeysMu sync.Mutex   // Protects uploadedKeys list
 	uploadIDTaken  bool         // #1436: the final manifest's key was taken by another upload; set and read on Run's goroutine
+
+	// #1497: the classes of the objects a resume skips, listed once.
+	resumed resumedClasses
 }
 
 // PipelineConfig contains configuration for the pipeline
@@ -583,6 +596,11 @@ type Result struct {
 	// DirectUpload is set when the run stored each file as its own object
 	// (direct mode) rather than packing files into chunks (#1294).
 	DirectUpload bool
+	// StoredByClass is what the run stored in each storage class, counting what
+	// a resume found already stored (#1497). With --auto-tier the chunks, or the
+	// direct objects, land in different classes, and the budget ledger records
+	// each class at its own rate. Empty when no S3 uploader stored anything.
+	StoredByClass map[types.StorageClass]ClassTotal
 }
 
 // StoredObjects returns how many data objects the upload stored: one per file

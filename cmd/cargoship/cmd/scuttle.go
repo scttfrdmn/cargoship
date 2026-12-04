@@ -75,7 +75,7 @@ Examples:
 
 			// Validate required flags
 			if bucket == "" {
-				return fmt.Errorf("--bucket is required")
+				return fmt.Errorf("%w: --bucket is required", ErrUsage) // #1464: a usage error
 			}
 
 			// Load AWS config
@@ -171,7 +171,7 @@ Examples:
 				}
 				if strings.TrimSpace(response1) != bucket {
 					fmt.Println("❌ Bucket name mismatch. Scuttle cancelled.")
-					return nil
+					return ErrSilent // #1464: nothing deleted, so not exit 0
 				}
 
 				// Confirmation 2: SCUTTLE
@@ -182,7 +182,7 @@ Examples:
 				}
 				if strings.TrimSpace(response2) != "SCUTTLE" {
 					fmt.Println("❌ Confirmation failed. Scuttle cancelled.")
-					return nil
+					return ErrSilent
 				}
 
 				// Confirmation 3: Final warning
@@ -203,7 +203,7 @@ Examples:
 				}
 				if strings.TrimSpace(strings.ToLower(response3)) != "yes" {
 					fmt.Println("❌ Final confirmation failed. Scuttle cancelled.")
-					return nil
+					return ErrSilent
 				}
 			}
 

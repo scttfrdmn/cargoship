@@ -16,6 +16,10 @@ Subcommands:
   config-keygen     Generate an ed25519 keypair for signing fleet configs
   sign-config       Sign a config so agents can verify it
 
+```
+cargoship ghostship [flags]
+```
+
 ### Options
 
 ```

@@ -260,7 +260,7 @@ Exit Codes:
 	cmd.Flags().StringVarP(&uploadID, "upload-id", "u", "", "Upload ID to verify (or provide S3 URL as argument)")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().BoolVar(&quick, "quick", false, "Quick validation (metadata only, fast)")
-	cmd.Flags().BoolVar(&verbose, "verbose", false, "Show detailed error and warning information")
+	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Show detailed error and warning information")
 	cmd.Flags().BoolVar(&deep, "deep", false, "Deep verification: re-download stored objects and recompute checksums against the manifest (data-level integrity)")
 	addAllowRelocatedFlag(cmd, &allowRelocated)
 

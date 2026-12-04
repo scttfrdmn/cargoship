@@ -47,6 +47,13 @@ All settings live in the [configuration schema](/reference/configuration).
 | `use_mime_type` | `false` | Also record Magika's MIME type (`magika_mime`) beside the content label. Compression goes by the label either way. |
 | `include_scores` | `false` | Retain Magika's confidence scores in results. |
 
+A key under `magika:` that isn't one of these, such as a misspelt `enabeld`, has
+no effect, and each run names it on stderr as an unread key. A value of the wrong
+type (`batch_size: lots`), or a `timeout` that isn't a duration above zero, stops
+every command with exit `2`, as a config file that can't be parsed does. Before
+v0.51.0 such a value turned detection off without a word, and a misspelt key
+went unreported.
+
 ## How detection drives compression
 
 CargoShip batches scanned files, runs `magika --json` over each batch, and stores

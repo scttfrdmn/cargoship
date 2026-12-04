@@ -47,6 +47,9 @@ Examples:
 State files are stored in ~/.cargoship/state/
 Each state file contains upload progress, configuration, and file hashes.
 `,
+		// resume's own argument is an upload ID, so an argument that names no
+		// subcommand isn't an unknown command (#1461's group check).
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
 				return cmd.Help()
@@ -217,8 +220,8 @@ func newResumeCleanCmd() *cobra.Command {
 		Long: `Remove old state files to free up disk space.
 
 By default, cleans up state files older than 24 hours.
-Use --completed to remove only fully completed uploads.
-Use --older-than to specify a custom age threshold.
+Use --completed to remove only fully completed uploads, whatever their age.
+Use --older-than to specify a custom age threshold. Give one or the other.
 
 Examples:
   # Clean states older than 24 hours (default)
@@ -237,6 +240,11 @@ Each file is typically 10-50 KB.
 			var maxAge time.Duration
 			var err error
 
+			// #1464: --completed removes every completed state whatever its
+			// age, so --older-than was ignored with it.
+			if cleanCompleted && olderThan != "" {
+				return fmt.Errorf("%w: --completed and --older-than each choose which states to remove; give one", ErrUsage)
+			}
 			if olderThan != "" {
 				maxAge, err = parseAge(olderThan)
 				if err != nil {

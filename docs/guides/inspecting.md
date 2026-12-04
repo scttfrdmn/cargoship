@@ -186,6 +186,10 @@ copied or moved one. `--tag-chunks` tags the chunks it writes for lifecycle
 templates. `balance` also supports `--format json` for scripting.
 :::
 
+`--format json` reports the read-only analysis. The `--dry-run` and `--execute`
+reports are text only, so since v0.51.0 either one with `--format json` is a
+usage error (exit 2). Before, they printed text where a script expected JSON.
+
 
 ## Best practices
 

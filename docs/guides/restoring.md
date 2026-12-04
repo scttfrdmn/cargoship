@@ -307,7 +307,10 @@ cargoship restore jobs download JOB_ID
 cargoship restore jobs clean --older-than 72h
 ```
 
-`restore jobs check` accepts an optional job ID to poll just one job.
+`restore jobs check` accepts an optional job ID to poll just one job. It exits 0
+when every job it checked is ready (or none is pending), 75 while a job still
+waits on its retrieval, as `restore` exits, and 1 when a job couldn't be checked.
+Before v0.51.0 it exited 0 in every case.
 `restore jobs download` takes `--cache-gb` to size the LRU chunk cache, `--output`
 to restore somewhere other than the directory saved with the job (needed when the
 job was saved with a relative path and you run it from another directory), and

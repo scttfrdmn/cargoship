@@ -243,6 +243,12 @@ other teams added since.
 `--region` selects the region (default: `AWS_REGION` or the profile, else the
 bucket's region).
 
+Give one operation: `--list-templates`, `--template`, `--export`, `--import`
+or `--remove` (none shows the bucket's current rules). Since v0.51.0 two are
+refused (exit 2) before anything is read or changed. The first one used to win
+and the rest were ignored, so `--template bogus --prefix p --remove` removed
+every CargoShip rule.
+
 ::: warning --remove clears CargoShip's rules
 `--remove` deletes every lifecycle rule whose ID starts with `cargoship-`, so
 CargoShip's transitions and expirations stop firing. Rules with other IDs stay

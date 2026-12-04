@@ -49,8 +49,9 @@ Navigation:
 		Example: `  cargoship dashboard
   cargoship dashboard --view costs
   cargoship dashboard s3://my-bucket/backups   # adds Inventory + Analyze + Fleet`,
-		Args: cobra.MaximumNArgs(1),
-		RunE: runDashboard,
+		Args:    cobra.MaximumNArgs(1),
+		PreRunE: dashboardPreRunE,
+		RunE:    runDashboard,
 	}
 
 	cmd.Flags().String("view", "overview", "Initial view (overview, costs, uploads, inventory, analyze, fleet)")
@@ -61,26 +62,47 @@ Navigation:
 	return cmd
 }
 
+// dashboardView returns the view a --view value names.
+func dashboardView(v string) (tui.DashboardType, error) {
+	switch v {
+	case "overview":
+		return tui.DashboardOverview, nil
+	case "costs", "cost":
+		return tui.DashboardCosts, nil
+	case "uploads", "upload":
+		return tui.DashboardUploads, nil
+	case "inventory":
+		return tui.DashboardInventory, nil
+	case "analyze":
+		return tui.DashboardAnalyze, nil
+	case "fleet":
+		return tui.DashboardFleet, nil
+	}
+	return tui.DashboardOverview, fmt.Errorf("%w: --view %q: must be overview, costs, uploads, inventory, analyze or fleet", ErrUsage, v)
+}
+
+// dashboardPreRunE checks the flags before the TUI takes the terminal (#1464):
+// an unknown --view opened the overview, and a negative --refresh ran at 5s.
+func dashboardPreRunE(cmd *cobra.Command, _ []string) error {
+	v, _ := cmd.Flags().GetString("view")
+	if _, err := dashboardView(v); err != nil {
+		return err
+	}
+	if refresh, _ := cmd.Flags().GetDuration("refresh"); refresh < 0 {
+		return fmt.Errorf("%w: --refresh must be 0 (the default, 5s) or more, got %s", ErrUsage, refresh)
+	}
+	return nil
+}
+
 // runDashboard starts the TUI dashboard.
 func runDashboard(cmd *cobra.Command, args []string) error {
 	ctx := context.Background()
 	logger := slog.Default()
 
 	viewFlag, _ := cmd.Flags().GetString("view")
-	var initial tui.DashboardType
-	switch viewFlag {
-	case "costs", "cost":
-		initial = tui.DashboardCosts
-	case "uploads", "upload":
-		initial = tui.DashboardUploads
-	case "inventory":
-		initial = tui.DashboardInventory
-	case "analyze":
-		initial = tui.DashboardAnalyze
-	case "fleet":
-		initial = tui.DashboardFleet
-	default:
-		initial = tui.DashboardOverview
+	initial, err := dashboardView(viewFlag)
+	if err != nil {
+		return err
 	}
 	refresh, _ := cmd.Flags().GetDuration("refresh")
 

@@ -10,6 +10,10 @@ embedded in CargoShip manifests.
 Use 'cargoship upload --dvc-auto' to annotate uploads with per-file stage
 information from dvc.yaml before using these commands.
 
+```
+cargoship dvc [flags]
+```
+
 ### Options
 
 ```
