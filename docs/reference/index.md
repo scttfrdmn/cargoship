@@ -18,7 +18,7 @@ binary actually accepts.
 | Page | Commands |
 |------|----------|
 | [Uploading & sync](/reference/commands/upload) | `upload`, `create upload`, `sync`, `migrate`, `resume` |
-| [Fleet (ghostship)](/reference/commands/upload#fleet-ghostship) | `ghostship init`, `ghostship run`, `ghostship sign-config`, `ghostship iam-policy`, `ghostship scuttle`, `fleet status`, `fleet monitor`, `fleet lock-status` |
+| [Fleet (ghostship)](/reference/commands/upload#fleet-ghostship) | `ghostship config-keygen`, `ghostship init`, `ghostship run`, `ghostship sign-config`, `ghostship validate-config`, `ghostship iam-policy`, `ghostship scuttle`, `fleet status`, `fleet monitor`, `fleet lock-status` |
 | [Inspection & retrieval](/reference/commands/inspect) | `list`, `info`, `verify`, `access-check`, `balance`, `download`, `restore`, `restore jobs …`, `browse`, `shell`, `dataset …` |
 | [Cost, budget & alerts](/reference/commands/cost) | `estimate`, `analyze`, `cost …`, `budget …`, `alerts …`, `lifecycle` |
 | [DVC](/reference/commands/dvc) | `dvc stages`, `dvc status`, `dvc export` |
@@ -34,10 +34,11 @@ Commands name an upload in one of three ways:
 | Form | Commands |
 |------|----------|
 | The S3 URL `upload` prints, `s3://BUCKET/PREFIX/uploads/UPLOAD_ID` | `info`, `list`, `verify`, `delete`, `balance`, `download`, `restore`, `browse`, `shell`, `dvc …` |
-| Flags: `--bucket BUCKET --prefix PREFIX --upload-id UPLOAD_ID` | `info`, `list`, `verify`, `delete` (the URL form was added to `list` and `delete` in v0.46.0) |
+| Flags: `--bucket BUCKET --prefix PREFIX --upload-id UPLOAD_ID` | `info`, `list`, `verify`, `delete` (the URL form was added to `list` and `delete` in v0.46.0), and `cost upload`, which takes only the flags. Its `--prefix` defaults to `cargoship`, unlike every other command, so pass the prefix you uploaded to. |
 | A dataset: the prefix URL `s3://BUCKET/PREFIX` plus `--dataset-id ID` | `dataset …`, and `restore` or `browse` with `--dataset-id` |
 
-An upload ID is the UTC date and 8 hex digits, such as `20260721-a1b2c3d4`.
+An upload ID is the UTC date and 16 hex digits, such as `20261203-9f3a6c2e1b0d4f57`
+(8 for an upload made before v0.51.0, such as `20260721-a1b2c3d4`).
 With `--quiet`, `upload` prints nothing, so find an ID later with
 `aws s3 ls s3://BUCKET/PREFIX/uploads/`, or for `sync` datasets with
 `cargoship dataset list s3://BUCKET/PREFIX`.
@@ -47,6 +48,7 @@ With `--quiet`, `upload` prints nothing, so find an ID later with
 - [Exit codes](/reference/exit-codes)
 - [Environment variables](/reference/environment-variables)
 - [Configuration schema](/reference/configuration)
+- [Limits and sizing](/reference/limits)
 - [CargoShip vs. other tools](/reference/comparison)
 - [Recovery & operations runbook](/reference/recovery)
 - [Troubleshooting](/reference/troubleshooting) · [FAQ](/reference/faq)

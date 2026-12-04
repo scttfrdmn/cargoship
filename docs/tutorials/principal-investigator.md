@@ -9,12 +9,23 @@ This tutorial shows the PI-facing slice of CargoShip: portfolio-level cost views
 forecasting, and compliance reporting. The day-to-day setup lives in the
 [Lab data manager](/tutorials/lab-manager) tutorial.
 
-## The prerequisite: consistent project tags
+## The prerequisites: project tags, one store, your prices
 
-Everything below depends on uploads being tagged with a stable `--project` ID per
-grant. If your lab manager has followed the
-[lab-manager tutorial](/tutorials/lab-manager), this is already true and you can
-just read the numbers out.
+Everything below depends on three things your lab manager sets up (the
+[lab-manager tutorial](/tutorials/lab-manager) covers each):
+
+- **Uploads tagged** with a stable `--project` ID per grant.
+- **One shared budget store.** Every machine that uploads, and yours, sets
+  `cost_control.budget_store_location: s3://BUCKET/PREFIX` in its config file (or
+  `CARGOSHIP_BUDGET_STORE`). Otherwise each machine keeps its own spend, and your
+  `cost projects` sees only your own uploads.
+- **Your contract pricing,** if your institution has an EDP, a PPA or the GDEW
+  egress waiver, under `cost_control.pricing` on every machine. Without it every
+  figure is the list price, which overstates what you pay. Ask your cloud office
+  for the terms; see
+  [research institutions](/guides/cost/pricing#research-institutions-edp-ppa-gdew).
+
+If all three are in place, you can just read the numbers out.
 
 ## Step 1 — See the whole portfolio
 
@@ -30,12 +41,18 @@ Periods accept `today`, `week`, `month`, `last_month`. See
 [Cost management & reporting](/guides/cost/management).
 
 ::: warning What "spend" means here
-CargoShip's cost figures are **estimates at list prices**, recorded by CargoShip
-when an upload, sync or fleet cycle finishes. They are not your AWS bill: they
-don't include retrieval, egress, KMS requests, or anything done outside CargoShip.
-They are also kept per machine, in the local budget store, unless everyone shares
-one with `--store s3://BUCKET/PREFIX` (or `CARGOSHIP_BUDGET_STORE`). Reconcile with
-AWS Cost Explorer for sponsor reporting.
+CargoShip's cost figures are **estimates**, at AWS list prices, or net of your
+[contract pricing](/guides/cost/pricing#contract-pricing) when
+`cost_control.pricing` is set; budgets are enforced on the net figure. CargoShip
+records them when an upload, sync or fleet cycle finishes. They are not your AWS
+bill: they don't include retrieval, egress, KMS requests, or anything done outside
+CargoShip. They are also kept per machine, in the local budget store, unless every
+machine sets `cost_control.budget_store_location: s3://BUCKET/PREFIX` in its config
+file (or `CARGOSHIP_BUDGET_STORE`) to one shared store; see
+[the prerequisites](#the-prerequisites-project-tags-one-store-your-prices).
+Reconcile with AWS Cost Explorer for sponsor reporting;
+[reconciling with your AWS bill](/guides/cost/pricing#reconciling-with-your-aws-bill)
+says what to allow for.
 :::
 
 

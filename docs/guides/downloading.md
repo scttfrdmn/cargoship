@@ -103,7 +103,11 @@ first — `download` cannot do that. It also selects only by pattern, path, or
 shard. Reach for [`cargoship restore`](/guides/restoring) when you need to:
 
 - retrieve from Glacier / Deep Archive (see [Glacier & Deep Archive](/guides/restoring#glacier)), or
-- select files by content hash, Git commit, or DVC pipeline stage.
+- select files by content hash, Git commit, or DVC pipeline stage, or
+- see what the transfer will cost first. `download` and `verify --deep` print no
+  data-transfer estimate; only `restore` and `browse` do. For one, run
+  `cargoship restore S3_URL OUTPUT_DIR --all --dry-run` (or with `--file` for a
+  selection). It prices the data transfer out without downloading anything.
 
 See [restore vs. download](/intro/concepts#restore-vs-download) for the full
 distinction.

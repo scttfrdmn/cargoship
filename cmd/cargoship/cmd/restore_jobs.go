@@ -236,7 +236,7 @@ The job must be in 'ready' status (run 'restore jobs check' first if unsure).`,
 
 			// #917: resolve the chain like `restore` does (#552); a plain download
 			// of an incremental version restored only its own changed files.
-			m, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID)
+			m, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID, false)
 			if err != nil {
 				job.Status = restore.JobStatusFailed
 				job.Error = err.Error()
