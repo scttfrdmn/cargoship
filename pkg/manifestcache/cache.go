@@ -44,6 +44,10 @@ import (
 // cycle's increment, so a following cycle diffed against a near-empty file set and
 // re-uploaded everything (#691). A v1 entry is rejected by Load, which costs one full
 // sync and then self-corrects.
+//
+// An entry at an older schema still names its dataset: LoadIdentity reads the dataset
+// ID and version ordinal from it, so that full sync continues the dataset (#1586). A
+// bump must keep those two readable from an entry of the schema before it.
 const SchemaVersion = 2
 
 // DefaultMaxAge bounds how long a cached manifest is trusted. The cache cannot detect
@@ -198,7 +202,7 @@ func (s *Store) Load(k Key, maxAge time.Duration) (*manifest.Manifest, error) {
 	if maxAge <= 0 {
 		maxAge = DefaultMaxAge
 	}
-	return s.load(k, maxAge, true)
+	return s.load(k, maxAge, false)
 }
 
 // LoadIdentity returns the cached manifest for k with every check Load makes
@@ -207,12 +211,19 @@ func (s *Store) Load(k Key, maxAge time.Duration) (*manifest.Manifest, error) {
 // uploads a full version, and continues that dataset rather than starting a new
 // one. The file list of an expired entry must never be diffed against: that is
 // what the age limit exists to prevent.
+//
+// An entry at an older schema, which Load refuses, is read for those two
+// fields alone, when they can be read, after the destination and digest
+// checks (#1586): the manifest it returns has nothing else set. After a
+// SchemaVersion bump, every entry on disk is older, and a write-only writer
+// would otherwise start a new dataset.
 func (s *Store) LoadIdentity(k Key) (*manifest.Manifest, error) {
-	return s.load(k, 0, false)
+	return s.load(k, 0, true)
 }
 
-// load reads and validates the entry for k; checkAge applies maxAge.
-func (s *Store) load(k Key, maxAge time.Duration, checkAge bool) (*manifest.Manifest, error) {
+// load reads and validates the entry for k, against maxAge. identityOnly, for
+// LoadIdentity, skips the age check and takes an older entry's identity.
+func (s *Store) load(k Key, maxAge time.Duration, identityOnly bool) (*manifest.Manifest, error) {
 	path := filepath.Join(s.dir, k.filename())
 	data, err := os.ReadFile(path) // #nosec G304 -- path is dir + a digest-derived name
 	if err != nil {
@@ -229,20 +240,30 @@ func (s *Store) load(k Key, maxAge time.Duration, checkAge bool) (*manifest.Mani
 	if e.SchemaVersion > SchemaVersion {
 		return nil, newerEntry(e, fmt.Errorf("its schema %d is newer than this cargoship's %d", e.SchemaVersion, SchemaVersion))
 	}
+	var older error // an older schema: its identity, at most, is read
 	if e.SchemaVersion != SchemaVersion {
-		return nil, fmt.Errorf("manifestcache: entry schema %d, want %d (ignoring)", e.SchemaVersion, SchemaVersion)
+		older = fmt.Errorf("manifestcache: entry schema %d, want %d (ignoring)", e.SchemaVersion, SchemaVersion)
+		if !identityOnly {
+			return nil, older
+		}
 	}
 	if e.Key != k {
 		// Only reachable via a digest collision or a hand-edited file, but the whole
 		// point of storing the key is to not take the filename's word for it.
 		return nil, fmt.Errorf("manifestcache: entry describes a different destination (ignoring)")
 	}
-	if age := time.Since(e.CachedAt); checkAge && age > maxAge {
+	if age := time.Since(e.CachedAt); !identityOnly && age > maxAge {
 		return nil, fmt.Errorf("manifestcache: entry is %s old, limit %s (ignoring, forcing a full sync)",
 			age.Truncate(time.Hour), maxAge)
 	}
 	if sha256Hex(e.Manifest) != e.ManifestSHA256 {
 		return nil, fmt.Errorf("manifestcache: manifest checksum mismatch (ignoring)")
+	}
+	if older != nil {
+		if id, ok := olderIdentity(e.Manifest); ok {
+			return id, nil
+		}
+		return nil, older
 	}
 
 	// #1504: through FromJSON, so a manifest from a newer format version, or
@@ -287,6 +308,21 @@ func (e *newerEntryError) Error() string {
 }
 
 func (e *newerEntryError) Unwrap() []error { return []error{ErrWrittenByNewerCargoship, e.cause} }
+
+// olderIdentity reads the dataset identity, and nothing else, from raw, the
+// manifest of an entry at an older schema (#1586). ok is false unless
+// dataset_id is a non-empty string and version_ordinal a positive integer: a
+// version numbered from a guess could repeat a number the dataset holds.
+func olderIdentity(raw json.RawMessage) (*manifest.Manifest, bool) {
+	var id struct {
+		DatasetID      string `json:"dataset_id"`
+		VersionOrdinal int    `json:"version_ordinal"`
+	}
+	if err := json.Unmarshal(raw, &id); err != nil || id.DatasetID == "" || id.VersionOrdinal < 1 {
+		return nil, false
+	}
+	return &manifest.Manifest{DatasetID: id.DatasetID, VersionOrdinal: id.VersionOrdinal}, true
+}
 
 // Delete removes the entry for k. A missing entry is not an error.
 func (s *Store) Delete(k Key) error {

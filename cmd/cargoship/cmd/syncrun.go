@@ -363,7 +363,8 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 	default:
 		res := previousManifestResolution{source: deltaSourceNone, note: err.Error()}
 		// #1454: an entry refused only for its age still names the dataset, so
-		// the full re-upload continues it instead of starting a new one.
+		// the full re-upload continues it instead of starting a new one. So
+		// does an entry at an older schema (#1586).
 		id, idErr := p.manifestCache.LoadIdentity(cacheKeyFor(p))
 		if idErr == nil {
 			res.identity = id

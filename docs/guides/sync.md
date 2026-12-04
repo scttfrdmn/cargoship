@@ -270,8 +270,9 @@ the forced sync. If the earlier versions can't be read, a forced sync still
 uploads everything, as a new dataset, and says so on stderr.
 
 A [`ghostship`](/enterprise/ghost-ship) writer whose local manifest cache
-expired (it is trusted for 30 days) uploads a full version the same way, and
-since v0.51.0 that version also stays in the dataset.
+expired (it is trusted for 30 days), or was written by an earlier CargoShip in
+an older cache format, uploads a full version the same way, and since v0.51.0
+that version also stays in the dataset.
 
 Such a writer can't read S3, so its cache entry is its only record of the
 dataset. If a newer CargoShip wrote that entry, so that it has a newer schema
