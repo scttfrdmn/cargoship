@@ -75,7 +75,7 @@ Our pre-commit hook automatically runs:
 - **Dependency verification** - Ensures all tools are available
 - **Go module consistency** - Validates module integrity
 - **Security scanning** - Checks for vulnerabilities
-- **Linting** - Zero violations required
+- **Linting** - `golangci-lint`, then `staticcheck` on its own (it ignores `//nolint` comments); zero violations required
 - **Test execution** - Full test suite with coverage
 
 ## 🧪 Testing
