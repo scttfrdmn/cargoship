@@ -4,8 +4,10 @@ Once data is uploaded, CargoShip keeps a record of what it estimates each upload
 cost and helps you understand where the money goes. Each record is CargoShip's
 estimate, made when an upload or sync completes, not a figure from your AWS bill.
 It holds the cost at list prices and net of your
-[contract pricing](/guides/cost/estimate#contract-pricing), and the names of the
-discounts that applied; budgets are enforced on net. Everything is organized around **projects**: an upload's cost is
+[contract pricing](/guides/cost/pricing#contract-pricing), and the names of the
+discounts that applied; budgets are enforced on net. See
+[How CargoShip prices](/guides/cost/pricing) for where the prices come from and
+[what spend means](/guides/cost/pricing#what-spend-means). Everything is organized around **projects**: an upload's cost is
 recorded under the [project](/intro/concepts#project) you pass with `--project`,
 and costs roll up per project. An `upload` without `--project` records nothing
 until a budget store exists (after the first `budget set`). From then on it is

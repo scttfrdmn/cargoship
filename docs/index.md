@@ -13,7 +13,7 @@ hero:
       text: Quick Start
       link: /start/quickstart
     - theme: alt
-      text: What is CargoShip?
+      text: How it works
       link: /intro/how-it-works
     - theme: alt
       text: View on GitHub
@@ -37,8 +37,8 @@ features:
     linkText: Learn more
   - icon: 💰
     title: Cost & budget controls
-    details: Estimate before you upload, set cost and volume budgets that upload, sync and fleet agents enforce, and track estimated spend by project.
-    link: /guides/cost/estimate
+    details: Estimate before you upload, set cost and volume budgets that upload, sync and fleet agents enforce, and track estimated spend by project, at list prices or net of your contract pricing (EDP, PPA, GDEW).
+    link: /guides/cost/pricing
     linkText: Learn more
   - icon: 🔒
     title: Encryption & integrity

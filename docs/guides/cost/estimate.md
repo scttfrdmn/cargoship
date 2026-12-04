@@ -15,8 +15,12 @@ costs. It prices the **uncompressed** size of your files. It doesn't model
 [compression](/guides/features/compression), so the stored size, and the bill, is
 usually lower than the estimate. Nor does it model retrieval, data transfer out,
 KMS requests, per-object minimum sizes, or Intelligent-Tiering monitoring fees;
-see [what you pay for](/intro/costs-and-safety#what-you-pay-for). For the full flag
-list, see the [cost command reference](/reference/commands/cost).
+see [what you pay for](/intro/costs-and-safety#what-you-pay-for). The
+[comparison](#compare-naive-upload-vs-cargoship) below and the
+[budget gate](/guides/cost/budgets) do apply the per-object rules, so for many
+small files in an IA or Glacier class the gate can count more than this headline.
+Where the prices come from is on [How CargoShip prices](/guides/cost/pricing). For
+the full flag list, see the [cost command reference](/reference/commands/cost).
 
 ## Compare naive upload vs. CargoShip
 
@@ -82,8 +86,17 @@ them and automating transitions.
 `estimate` reads current list prices from the AWS Price List API for your
 region, as the [budget gate](/guides/cost/budgets) and the `cost` commands do.
 That needs AWS credentials allowed `pricing:GetProducts`, and network access.
-Without them, it prices from CargoShip's built-in table. For a run without
-credentials, or to skip the API, price from the table directly:
+A price it can't read live comes from CargoShip's built-in table, and stderr says
+so, once per run for each storage class, with the reason and the table's age:
+
+```
+⚠️  pricing: STANDARD storage priced from CargoShip's built-in table (verified 2026-12-03, 4 days old): the AWS Price List API couldn't be reached (…)
+```
+
+[How CargoShip prices](/guides/cost/pricing#where-the-prices-come-from) lists the
+Price List services it reads, the reasons a price comes from the table, and the
+prices that always do. For a run without credentials, or to skip the API, price
+from the table directly:
 
 ```bash
 cargoship estimate ./my-data --offline-pricing
@@ -93,56 +106,19 @@ cargoship estimate ./my-data --offline-pricing
 and `--real-time-pricing=false` still prices from the table. Passing it with
 `--offline-pricing` is a usage error (exit 2).
 
-Live prices are the first tier of each class (STANDARD's first 50 TB, for
-example), since the estimate doesn't apply volume tiers. CargoShip reads four
-Price List services:
-
-- **Amazon S3** (`AmazonS3`): storage and request prices for every class but
-  DEEP_ARCHIVE, and GLACIER's requests.
-- **Amazon S3 Glacier Deep Archive** (`AmazonS3GlacierDeepArchive`): DEEP_ARCHIVE
-  storage and PUT prices. Amazon S3's own listing has only Deep Archive's staging
-  charge, $0.021 per GB-month. Before v0.49.0, live pricing charged DEEP_ARCHIVE
-  that rate, 21 times its $0.00099.
-- **AWS Data Transfer** (`AWSDataTransfer`): data transfer out to the internet.
-  It is tiered by your account's egress in the month (in us-east-1, $0.09 per GB
-  for the first 10 TB, then $0.085, $0.07 and $0.05), and CargoShip uses the first
-  tier. That overstates a month with more than 10 TB out: 100 TB costs about
-  $7,990 by the tiers, $9,216 at $0.09. The 100 GB a month AWS doesn't charge for
-  isn't subtracted either.
-- **Amazon Glacier** (`AmazonGlacier`): GLACIER PUTs, from the Glacier
-  service's upload rate, which is the S3 GLACIER class's PUT rate too. GLACIER
-  storage is priced from Amazon S3's listing, and its restore requests from
-  the built-in table.
-
-Every price that comes from the built-in table instead says so on stderr, once
-per run for each storage class, with the reason and the table's age:
-
-```
-⚠️  pricing: STANDARD storage priced from CargoShip's built-in table (verified 2026-12-03, 4 days old): the AWS Price List API couldn't be reached (…)
-```
-
-That covers a run with `--offline-pricing`, one without credentials, and the
-prices CargoShip never reads live: GLACIER and DEEP_ARCHIVE GETs, restore prices
-and the INTELLIGENT_TIERING monitoring fee. `--format json` gives each price's
-source in `cost_estimate.price_sources` (`aws_pricing_api`, `fallback_pricing`, or
-`custom_pricing` for a [price override](#contract-pricing)), and the table's date
-in `cost_estimate.fallback_table_verified_on` when any price is the table's.
+`--format json` gives each price's source in `cost_estimate.price_sources`
+(`aws_pricing_api`, `fallback_pricing`, or `custom_pricing` for a
+[price override](/guides/cost/pricing#price-overrides)), and the table's date in
+`cost_estimate.fallback_table_verified_on` when any price is the table's.
 
 ## Contract pricing
 
-If you have negotiated prices with AWS, such as an Enterprise Discount Program
-(EDP) or a Private Pricing Addendum (PPA), put them under `cost_control.pricing`
-in your [config file](/reference/configuration#cost-control-pricing). Every cost
-CargoShip estimates, records or enforces then shows three figures:
-
-- **list**: AWS's published price, from the Price List API when it answers;
-- **net**: the price after your contract pricing;
-- **savings**: list less net.
-
-Budgets are enforced on **net**. `estimate`, the budget gate of `upload`, `sync`,
-`create upload`, `migrate`, `resume` and `ghostship run`, `cost estimate`,
-`cost pricing`, `cost report`, `cost projects`, `cost project`, `budget status`
-and the budget alerts all price through the same rules.
+If you have negotiated prices with AWS, such as an EDP or a PPA, put them under
+`cost_control.pricing` in your config file. `estimate` then prices every figure
+net of them, as the budget gate does. The rules for discounts, price overrides
+and the GDEW egress waiver are on
+[How CargoShip prices](/guides/cost/pricing#contract-pricing). With this
+configuration:
 
 ```yaml
 cost_control:
@@ -159,88 +135,8 @@ cost_control:
         storage_per_gb_month: 0.0008
 ```
 
-**Discounts** take `percent` off the list price. They apply one after another,
-in the order listed: 8% and then 15% is 21.8% off, not 23%.
-
-- `name` (required) identifies the discount. Estimates name the discounts that
-  applied, and each cost record keeps their names. Two discounts can't share a
-  name.
-- `percent` (required) must be at least 0 and below 100.
-- `storage_classes` limits the discount to those classes. Leave it out to cover
-  every class.
-- `components` limits the discount to parts of the bill: `storage`, `requests`,
-  `retrieval`, `egress`, `monitoring`. Leave it out to cover all of them.
-  Internet egress has no storage class, so a discount that names
-  `storage_classes` can't name `egress`; give egress a discount of its own.
-
-Because discounts apply to the live list price, they never go stale: when AWS
-changes a price, the net price follows.
-
-**Price overrides** are fixed negotiated rates, for a PPA that sets a price rather
-than a percentage. Each is keyed by storage class:
-
-| Key | Replaces |
-|-----|----------|
-| `storage_per_gb_month` | storage, USD per GB-month |
-| `put_per_1000` | PUT, COPY, POST and LIST requests, USD per 1,000. S3 bills a LIST at STANDARD's rate whatever the class, so STANDARD's override prices every LIST |
-| `get_per_1000` | GET and SELECT requests, USD per 1,000 |
-| `retrieval_per_gb` | retrieval from an archive class, USD per GB, every tier (not the restore requests) |
-| `monitoring_per_1000_objects` | the INTELLIGENT_TIERING monitoring fee, USD per 1,000 objects a month |
-
-**An override is taken as already net, so no discount stacks on it.** The list
-price beside it is still AWS's, so the savings show what the negotiated rate is
-worth, and a rate that has fallen behind a later AWS price cut shows negative
-savings. An overridden price is `custom_pricing` in `price_sources`, and
-[`require_live_pricing`](/guides/cost/budgets#where-the-cost-estimate-s-prices-come-from)
-doesn't refuse it, since the net price isn't the built-in table's.
-
-### Egress waiver (GDEW)
-
-AWS's **Global Data Egress Waiver** (GDEW) waives data transfer out to the
-internet for qualifying research and education institutions. If your account is
-covered, say so:
-
-```yaml
-cost_control:
-  pricing:
-    egress_waiver:
-      program: gdew   # or none
-      percent: 100    # the default: covered egress is waived in full
-```
-
-Internet egress is then priced at list (gross), net of the waiver
-(gross × (1 − percent/100)), and the savings between, labelled
-`waived under GDEW (applied at the payer account; credit expected next month)`.
-That is the restore and browse estimate of
-[data transfer out](/guides/restoring#glacier). An egress discount in
-`discounts` applies first, the waiver after it.
-
-- **AWS applies GDEW at the master payer (management) account,** as a credit on
-  the next month's bill. The credit may not be allocated back to your account,
-  so your own account's bill can still show the egress. CargoShip doesn't model
-  the waiver's cap: it is set against the payer's total spend, which a linked
-  account can't see.
-- **Lower `percent`** (0 to 100) if your payer passes on only part of the credit.
-- **CargoShip can't check eligibility.** The setting is your word that the
-  account is covered. AWS's conditions include: at least 80% of the
-  organisation's data egress goes over an approved National Research and
-  Education Network (NREN); the accounts are institutional; the workloads run
-  in an approved Region; and some kinds of egress are excluded. Check with your
-  AWS account team.
-- `program` is required, `gdew` or `none`; a `percent` outside 0 to 100 stops
-  every command with exit `2`.
-
-A value CargoShip can't use stops every command with exit `2`, naming the key: a
-percent outside [0, 100), a missing name or percent, an unknown storage class or
-component, a negative rate, or a value of the wrong type. An unknown key inside a
-discount or an override is named on stderr, as any key CargoShip doesn't read.
-CargoShip can't check your contract: the prices are applied because you said so.
-Credits, such as research or promotional credits, are not discounts and aren't
-modelled.
-
-With contract pricing configured, the text output adds the list price and the
-savings beside each figure. For 1 TB with the configuration above, priced from
-the built-in table:
+the text output adds the list price and the savings beside each figure. For 1 TB,
+priced from the built-in table:
 
 ```
 $ cargoship estimate ./data --storage-class deep-archive
@@ -304,6 +200,7 @@ approval workflows. The default `--format table` is meant for humans.
 
 ## See also
 
+- [How CargoShip prices](/guides/cost/pricing) — live prices, the built-in table, contract pricing and GDEW.
 - [Cost management & reporting](/guides/cost/management) — track actual spend after uploading.
 - [Budgets & volume quotas](/guides/cost/budgets) — turn an estimate into an enforced limit.
 - [Lifecycle & storage classes](/guides/cost/lifecycle) — reduce storage cost over time.
