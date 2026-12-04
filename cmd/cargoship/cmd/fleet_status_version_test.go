@@ -125,12 +125,16 @@ func TestBucketRootHint(t *testing.T) {
 		{"fleet-base", true},
 		{"a/b/", true},
 	} {
-		got := bucketRootHint("bkt", tc.prefix)
+		got := bucketRootHint("bkt", tc.prefix, "status")
 		if (got != "") != tc.want {
 			t.Errorf("bucketRootHint(%q) = %q, want hint: %v", tc.prefix, got, tc.want)
 		}
 		if tc.want && !strings.Contains(got, "cargoship fleet status s3://bkt\n") {
 			t.Errorf("bucketRootHint(%q) = %q, want the bucket-root command", tc.prefix, got)
 		}
+	}
+	// fleet monitor (#1421) suggests rerunning itself.
+	if got := bucketRootHint("bkt", "nas", "monitor"); !strings.Contains(got, "To monitor them:\n  cargoship fleet monitor s3://bkt\n") {
+		t.Errorf("monitor hint = %q", got)
 	}
 }
