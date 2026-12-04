@@ -133,9 +133,12 @@ cargoship resume clean --completed
 
 - `--older-than` — age threshold as a Go duration (`24h`, `168h`) or in days (`7d`,
   `1d12h`).
-- `--completed` — clean only uploads that finished successfully. A completed
-  upload removes its own state, so this finds only a state that couldn't be
-  removed then; the upload marks that state completed instead.
+- `--completed` — clean only uploads that finished successfully, whatever their
+  age. A completed upload removes its own state, so this finds only a state that
+  couldn't be removed then; the upload marks that state completed instead.
+
+Give one of the two. Since v0.51.0, `--completed` with `--older-than` is refused
+(exit `2`); `--older-than` used to be ignored with it.
 
 ::: warning `resume clean` can orphan a partial upload
 Without `--completed`, `resume clean` also removes the state of **interrupted**

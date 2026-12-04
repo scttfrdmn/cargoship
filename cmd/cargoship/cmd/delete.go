@@ -211,11 +211,19 @@ Examples:
 					}
 				}
 				fmt.Printf("\nTotal: %d S3 objects\n", len(objectKeys))
+				// #1464: a dry run of a delete that would be refused exits 1, as
+				// the delete would, so a script's dry run catches it. It exited 0.
+				refused := false
 				if err := guard.refusal(uploadID, overrides); err != nil {
 					fmt.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
+					refused = true
 				}
 				if relocated && !allowRelocated {
 					fmt.Println("\n⛔ This delete would be REFUSED without --allow-relocated (a copied or moved upload).")
+					refused = true
+				}
+				if refused {
+					return ErrSilent
 				}
 				return nil
 			}
@@ -247,7 +255,7 @@ Examples:
 				response = strings.TrimSpace(strings.ToLower(response))
 				if response != "yes" {
 					fmt.Println("❌ Deletion cancelled")
-					return nil
+					return ErrSilent // #1464: nothing deleted, so not exit 0
 				}
 			}
 

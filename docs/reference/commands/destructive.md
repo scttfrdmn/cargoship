@@ -20,7 +20,7 @@ same script.
 | `lifecycle --template` | Objects, later, through S3: `compliance-retention` **expires every object** under the prefix after 2555 days. | `--list-templates` | Merges into the bucket's rules; rules with other IDs are kept. |
 | `lifecycle --remove` | CargoShip's lifecycle rules (IDs starting `cargoship-`). | none | Other rules are kept. If the current rules can't be read, nothing is written. |
 | `restore --overwrite`, `download --overwrite`, `browse --overwrite`, `restore jobs download --overwrite`, shell `get -f` | Local files at the destination, replaced by the archived copy. | `restore --dry-run` | Without the flag, a restore that would replace a file is refused before anything is written. Each file is replaced atomically. |
-| `resume clean` | Local resume state. Without `--completed`, every state older than 24 hours (or `--older-than`), including that of **interrupted** uploads, whose objects then stay in S3 with nothing pointing at them. With `--completed`, only finished uploads' states. | none | |
+| `resume clean` | Local resume state. Without `--completed`, every state older than 24 hours (or `--older-than`), including that of **interrupted** uploads, whose objects then stay in S3 with nothing pointing at them. With `--completed`, only finished uploads' states, whatever their age (`--completed` with `--older-than` is refused). | none | |
 | `restore jobs clean` | Local records of deferred restore jobs. | none | |
 
 - **`delete` in detail.** It refuses to delete an upload that is still needed:
@@ -40,6 +40,11 @@ same script.
   is **incomplete**, list the keys, and exit `1`. `delete` removes an upload's
   data objects before its manifest, and keeps the manifest when any of them
   failed, so running the same `delete` again retries the rest.
+- **Nothing deleted exits `1`** (since v0.51.0). A declined `delete`, `scuttle`
+  or `dataset prune` prompt deletes nothing and exits `1`, as a declined
+  `upload --auto-tier` prompt does. So does a `delete --dry-run` that reports
+  the delete would be refused, so a script's dry run catches what the real
+  delete would refuse. Each used to exit `0`.
 
 ::: warning Versioned and Object Lock buckets
 CargoShip deletes the current version of each key only. On a bucket with S3

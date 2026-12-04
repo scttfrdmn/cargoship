@@ -32,7 +32,7 @@ cargoship cost estimate [flags]
 
 ```
   -h, --help                   help for estimate
-      --operation string       Operation type (upload, download) (default "upload")
+      --operation string       Operation to estimate: upload, the only one (default "upload")
       --size string            Data size (e.g., 100GB, 500MB, 1TB) (required)
       --storage-class string   Storage class (STANDARD, STANDARD_IA, GLACIER, etc.) (default "STANDARD")
 ```

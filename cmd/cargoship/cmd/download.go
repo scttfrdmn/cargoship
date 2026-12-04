@@ -246,9 +246,9 @@ Examples:
 
 	cmd.Flags().StringVar(&pattern, "pattern", "", "Filter files by glob pattern (e.g., '*.log')")
 	cmd.Flags().StringSliceVar(&files, "files", nil, "Comma-separated file paths to download: the recorded path, a unique path suffix, or a unique file name (as restore --file)")
-	cmd.Flags().IntSliceVar(&shardIDs, "shard-ids", nil, "Comma-separated list of shard IDs to download (0-7)")
+	cmd.Flags().IntSliceVar(&shardIDs, "shard-ids", nil, "Comma-separated shard IDs to download, from 0 to the upload's shard count minus 1 ('info --verbose' lists them)")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
-	cmd.Flags().BoolVar(&verbose, "verbose", false, "List each selected file before downloading, and every recorded failure after")
+	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "List each selected file before downloading, and every recorded failure after")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be downloaded without actually downloading")
 	cmd.Flags().IntVar(&workers, "workers", manifest.DefaultRestoreConcurrency,
 		"Chunks (or direct-mode objects) to download and extract in parallel")

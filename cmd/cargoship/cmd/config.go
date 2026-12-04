@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
+	"runtime"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -89,7 +90,7 @@ func runConfig(cmd *cobra.Command, args []string) error {
 	}
 
 	// Load configuration if file is specified or for validation/show
-	if configFile != "" || configValidate || configShow {
+	if configFile != "" || configValidate || configValidateDetailed || configShow { // #1464: -detailed too
 		if err := manager.LoadConfig(configFile); err != nil {
 			if errors.Is(err, config.ErrUnsupportedConfigFormat) {
 				return fmt.Errorf("%w: %w", ErrUsage, err)
@@ -178,7 +179,9 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 	// Validate Storage Configuration
 	fmt.Println("Storage Configuration:")
 	if cfg.Storage.DefaultBucket != "" {
-		fmt.Printf("  ✅ Default Bucket: %s\n", cfg.Storage.DefaultBucket)
+		// #1464: not ✅, since no command reads the key (the key report below
+		// lists it as unread). Only the access test here uses it.
+		fmt.Printf("  ℹ️  Default Bucket: %s (no command reads it; --validate-detailed tests access to it)\n", cfg.Storage.DefaultBucket)
 
 		// Detailed validation: check bucket access
 		if detailed {
@@ -237,7 +240,9 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 			fmt.Printf("  ✅ Chunk Size: %s\n", chunkSize)
 		}
 	} else {
-		fmt.Println("  ⚠️  Chunk Size: Not set (will use default)")
+		// #1449: a note, not a warning; it was printed as ⚠️ and not counted,
+		// so the summary said "Warnings: 0" under it.
+		fmt.Println("  ℹ️  Chunk Size: Not set (will use default)")
 	}
 
 	if cfg.Upload.CompressionType != "" {
@@ -478,6 +483,17 @@ func isSecretKey(f reflect.StructField) bool {
 	return false
 }
 
+// fallbackEditors are the editors config --edit tries, in order, when EDITOR
+// and VISUAL are unset. Windows has notepad, which it always ships, first
+// (#1464): with only the Unix editors, --edit failed on a stock Windows.
+func fallbackEditors(goos string) []string {
+	unix := []string{"nano", "vim", "vi", "emacs"}
+	if goos == "windows" {
+		return append([]string{"notepad"}, unix...)
+	}
+	return unix
+}
+
 func editConfig() error {
 	// #982: edit the config in use (or --file), not always ~/.cargoship.yaml,
 	// which would shadow a ~/.cargoship.yml or ~/.config/cargoship one.
@@ -502,8 +518,7 @@ func editConfig() error {
 	}
 	if editor == "" {
 		// Try common editors
-		editors := []string{"nano", "vim", "vi", "emacs"}
-		for _, e := range editors {
+		for _, e := range fallbackEditors(runtime.GOOS) {
 			if _, err := exec.LookPath(e); err == nil {
 				editor = e
 				break

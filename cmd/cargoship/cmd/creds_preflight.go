@@ -57,14 +57,28 @@ func credentialsPreflight() error {
 		return nil // some other problem; let the SDK produce its own error
 	}
 
+	return unreadableCredentialsError(path, fi, os.Getuid(), os.Getgid())
+}
+
+// unreadableCredentialsError explains a credentials file that uid can't read.
+// uid is -1 where the OS has no Unix IDs (Windows), and the advice is then
+// about the file's access rights: it used to print "uid -1" and suggest
+// 'chown -1:-1' (#1464).
+func unreadableCredentialsError(path string, fi os.FileInfo, uid, gid int) error {
+	const tail = " Left unfixed, the AWS SDK falls through to EC2 IMDS and fails with " +
+		"an error that does not mention this file (see issue #692)"
+	if uid < 0 {
+		return fmt.Errorf("aws credentials file %s exists but this user can't read it. "+
+			"Give this user read access to it (the file's Security tab, or icacls), and no one else.%s",
+			path, tail)
+	}
 	detail := fmt.Sprintf("mode %04o", fi.Mode().Perm())
-	if uid, ok := fileOwnerUID(fi); ok {
-		detail = fmt.Sprintf("mode %04o owned by uid %d", fi.Mode().Perm(), uid)
+	if owner, ok := fileOwnerUID(fi); ok {
+		detail = fmt.Sprintf("mode %04o owned by uid %d", fi.Mode().Perm(), owner)
 	}
 	return fmt.Errorf("aws credentials file %s exists but is not readable by uid %d (%s). "+
 		"A bundle's aws-credentials is 0600 owned by the operator who ran 'ghostship init', so a "+
 		"container running as a different user cannot read it: run 'chown %d:%d aws-credentials' on "+
-		"the host and keep 0600. Left unfixed, the AWS SDK falls through to EC2 IMDS and fails with "+
-		"an error that does not mention this file (see issue #692)",
-		path, os.Getuid(), detail, os.Getuid(), os.Getgid())
+		"the host and keep 0600.%s",
+		path, uid, detail, uid, gid, tail)
 }

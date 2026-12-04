@@ -147,7 +147,7 @@ and --direct-upload, --force-direct-upload and --encrypt-manifest
 				}
 				if strings.TrimSpace(strings.ToLower(resp)) != "yes" {
 					_, _ = fmt.Fprintln(out, "❌ Prune cancelled")
-					return nil
+					return ErrSilent // #1464: nothing pruned, so not exit 0
 				}
 			}
 

@@ -6,6 +6,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/spf13/viper"
 	"gopkg.in/yaml.v3"
@@ -14,8 +15,8 @@ import (
 )
 
 // readKeys are the config-file keys CargoShip reads (#989). A section name
-// (magika) covers every key under it. Every other key a file sets is reported
-// by FileSettings.Unread, because setting it has no effect.
+// covers every key under it. Every other key a file sets is reported by
+// FileSettings.Unread, because setting it has no effect.
 var readKeys = []string{
 	"aws.region",                    // the region, after --region (cmd/region.go)
 	"aws.profile",                   // the AWS profile, after --profile
@@ -23,12 +24,21 @@ var readKeys = []string{
 	"storage.default_storage_class", // default for upload/sync --storage-class
 	"storage.sse_encryption",        // false contradicts security.require_encryption
 	"security.require_encryption",   // upload and sync refuse to run without a KMS key
-	"magika",                        // file-type detection (magika_config.go)
-	budgetStoreKey,                  // the budget store, after CARGOSHIP_BUDGET_STORE (cmd/budget_store.go)
-	requireLivePricingKey,           // the budget gate refuses table prices (cmd/budget_store.go)
-	discountsKey,                    // contract pricing: every cost manager (cmd/cost_control.go)
-	priceOverridesKey,               // contract pricing: every cost manager (cmd/cost_control.go)
-	egressWaiverKey,                 // GDEW: the restore and browse egress estimate (cmd/restore_egress.go)
+	// File-type detection (cmd/magika_config.go): MagikaConfig's fields, key
+	// by key, so a typo under magika: is reported (#1464).
+	"magika.enabled",
+	"magika.binary_path",
+	"magika.batch_size",
+	"magika.timeout",
+	"magika.enable_cache",
+	"magika.use_mime_type",
+	"magika.include_scores",
+	budgetStoreKey,        // the budget store, after CARGOSHIP_BUDGET_STORE (cmd/budget_store.go)
+	requireLivePricingKey, // the budget gate refuses table prices (cmd/budget_store.go)
+	uploadHistoryKey,      // the upload history, after CARGOSHIP_UPLOAD_HISTORY (cmd/usercfg.go)
+	discountsKey,          // contract pricing: every cost manager (cmd/cost_control.go)
+	priceOverridesKey,     // contract pricing: every cost manager (cmd/cost_control.go)
+	egressWaiverKey,       // GDEW: the restore and browse egress estimate (cmd/restore_egress.go)
 }
 
 // budgetStoreKey names the budget store the budget-checked commands enforce
@@ -38,6 +48,11 @@ const budgetStoreKey = "cost_control.budget_store_location"
 // requireLivePricingKey makes the budget gate refuse to enforce a cost budget
 // on a price from CargoShip's fallback table (#1391).
 const requireLivePricingKey = "cost_control.require_live_pricing"
+
+// uploadHistoryKey turns on the per-upload outcome history (#261) and says
+// where it's kept, when CARGOSHIP_UPLOAD_HISTORY is unset. It was documented,
+// and named by `cost history`, but never read (#1464).
+const uploadHistoryKey = "cost_control.upload_history_location"
 
 // costControlSection is the section whose budget keys live in the budget store,
 // not the config file (#1061). Its budget_store_location is read (#1330).
@@ -65,6 +80,11 @@ type FileSettings struct {
 	// (#1391).
 	RequireLivePricing bool
 
+	// UploadHistory is cost_control.upload_history_location: "1" or "true"
+	// for the default history file, or a file path (#1464). The
+	// CARGOSHIP_UPLOAD_HISTORY variable beats it.
+	UploadHistory string
+
 	// Pricing is cost_control.pricing's contract pricing (#1391): its
 	// Discounts and PriceOverrides, validated. Every other field is unset.
 	Pricing awsconfig.PricingConfig
@@ -78,8 +98,8 @@ type FileSettings struct {
 	// dotted paths, sorted. cost_control keys are in CostControl instead.
 	Unread []string
 	// CostControl lists the cost_control keys the file sets that aren't read:
-	// all but budget_store_location, require_live_pricing and the contract
-	// pricing. Budgets are kept in the budget store (`cargoship budget set`),
+	// all but budget_store_location, require_live_pricing,
+	// upload_history_location and the contract pricing. Budgets are kept in the budget store (`cargoship budget set`),
 	// not read from here.
 	CostControl []string
 }
@@ -120,6 +140,27 @@ func CheckConfigFile(explicit string) error {
 	v.SetConfigFile(path)
 	if err := v.ReadInConfig(); err != nil {
 		return fmt.Errorf("%w: read %s: %w", ErrUnreadableConfig, path, err)
+	}
+	if err := checkMagika(v); err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrUnreadableConfig, path, err)
+	}
+	return nil
+}
+
+// checkMagika checks the magika: section as the upload commands read it
+// (cmd/magika_config.go). A value that didn't unmarshal used to turn
+// detection off with no word, and a timeout that isn't a duration made each
+// batch time out at once (#1464).
+func checkMagika(v *viper.Viper) error {
+	if !v.IsSet("magika") {
+		return nil
+	}
+	m := DefaultConfig().Magika
+	if err := v.UnmarshalKey("magika", &m); err != nil {
+		return fmt.Errorf("magika: %w", err)
+	}
+	if d, err := time.ParseDuration(m.Timeout); err != nil || d <= 0 {
+		return fmt.Errorf("magika.timeout must be a duration above zero, such as 30s, not %q", m.Timeout)
 	}
 	return nil
 }
@@ -166,6 +207,7 @@ func ReadFileSettings(path string) (*FileSettings, error) {
 	s.KMSKeyID = str("storage.kms_key_id")
 	s.StorageClass = strings.ToUpper(str("storage.default_storage_class"))
 	s.BudgetStore = str(budgetStoreKey)
+	s.UploadHistory = str(uploadHistoryKey)
 	// A require_live_pricing that isn't true or false is refused, like a file
 	// that can't be parsed (#1349): ignoring it would enforce budgets on the
 	// prices the user said not to trust.

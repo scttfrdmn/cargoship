@@ -3,10 +3,40 @@ package cmd
 import (
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 
+	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/config"
 )
+
+// uploadHistoryStore returns the per-upload outcome history (#261):
+// CARGOSHIP_UPLOAD_HISTORY when set, else the config file's
+// cost_control.upload_history_location, else none (the history is opt-in).
+// The key used to be documented and never read (#1464). Its path is absolute
+// or ~/path: the commands that use it run in any directory, so a relative path
+// would name a different file in each.
+func uploadHistoryStore() (*cost.UploadHistoryStore, error) {
+	if os.Getenv(cost.UploadHistoryEnv) != "" {
+		return cost.NewUploadHistoryStore(""), nil
+	}
+	s := userSettings()
+	loc := s.UploadHistory
+	switch {
+	case loc == "", loc == "1", loc == "true", filepath.IsAbs(loc):
+	case strings.HasPrefix(filepath.ToSlash(loc), "~/"):
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, fmt.Errorf("cost_control.upload_history_location in %s: expand %q: %w", s.Path, loc, err)
+		}
+		loc = filepath.Join(home, filepath.FromSlash(loc[2:]))
+	default:
+		return nil, fmt.Errorf("%w: cost_control.upload_history_location in %s: %q is a relative path; use an absolute path, ~/path, or true for the default file",
+			ErrUsage, s.Path, loc)
+	}
+	return cost.NewUploadHistoryStore(loc), nil
+}
 
 // userSettings returns what the config file in use sets that CargoShip reads
 // (#989): the file ResolveConfigFile finds, the one initConfig reported. A
