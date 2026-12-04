@@ -77,6 +77,12 @@ const requestsPerPriceUnit = 1000
 // is back on live prices soon after a network blip, not a day later.
 const FailureRetryAfter = 15 * time.Minute
 
+// FetchTimeout bounds a Price List fetch: the Service's fetch of a region's
+// prices, and each of the cost manager's lookups (#1528). A Price List that
+// doesn't answer then leaves the prices on the fallback table, saying so,
+// rather than holding up the command or the budget gate for good.
+const FetchTimeout = 30 * time.Second
+
 // NewService creates a new pricing service
 func NewService(client PricingClient) *Service {
 	return &Service{
@@ -85,7 +91,7 @@ func NewService(client PricingClient) *Service {
 		cacheExpiry:   24 * time.Hour, // Cache for 24 hours
 		failures:      make(map[string]fetchFailure),
 		failureExpiry: FailureRetryAfter,
-		fetchTimeout:  30 * time.Second,
+		fetchTimeout:  FetchTimeout,
 	}
 }
 

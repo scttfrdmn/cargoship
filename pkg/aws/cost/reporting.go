@@ -31,6 +31,17 @@ type CostReporter struct {
 	// rotation trimmed (#1275), as loaded; the totals below add them to costs.
 	carried map[string]CarriedTotals
 	mu      sync.RWMutex
+
+	// clock is the reports' clock, time.Now when nil; a test sets it.
+	clock func() time.Time
+}
+
+// now is the time on cr's clock.
+func (cr *CostReporter) now() time.Time {
+	if cr.clock == nil {
+		return time.Now()
+	}
+	return cr.clock()
 }
 
 // CostRecord represents a single cost record.
@@ -404,9 +415,8 @@ func (cr *CostReporter) GenerateReport(ctx context.Context, period string) (*Cos
 			summary.ByProject[cost.ProjectID] += cost.Cost
 		}
 
-		// Daily breakdown
-		day := cost.Timestamp.Format("2006-01-02")
-		summary.DailyCosts[day] += cost.Cost
+		// Daily breakdown, by the window's dates.
+		summary.DailyCosts[reportDay(cost.Timestamp, startTime.Location())] += cost.Cost
 	}
 
 	// Get top cost files
@@ -478,55 +488,71 @@ func ValidateReportPeriod(period string) error {
 
 // Helper methods
 
+// parsePeriod returns the window [start, end) a report for period covers:
+// whole calendar days on cr's clock, from midnight to midnight in its time
+// zone (#1528). A day is a date, not 24 hours: across a DST change it is 23
+// or 25 hours long, and a custom range's dates are the clock's, not UTC's.
 func (cr *CostReporter) parsePeriod(period string) (time.Time, time.Time, error) {
-	now := time.Now()
+	now := cr.now()
+	loc := now.Location()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
 
 	switch strings.ToLower(period) {
 	case "today":
-		start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-		end := start.Add(24 * time.Hour)
-		return start, end, nil
+		return today, today.AddDate(0, 0, 1), nil
 
 	case "yesterday":
-		start := time.Date(now.Year(), now.Month(), now.Day()-1, 0, 0, 0, 0, now.Location())
-		end := start.Add(24 * time.Hour)
-		return start, end, nil
+		start := today.AddDate(0, 0, -1)
+		return start, today, nil
 
 	case "week", "this_week":
-		// Calculate start of current week (Sunday at 00:00:00 local time)
-		weekday := int(now.Weekday())
-		startOfWeek := now.AddDate(0, 0, -weekday)
-		start := time.Date(startOfWeek.Year(), startOfWeek.Month(), startOfWeek.Day(), 0, 0, 0, 0, now.Location())
-		end := start.AddDate(0, 0, 7)
-		return start, end, nil
+		// From Sunday at 00:00 local time.
+		start := today.AddDate(0, 0, -int(now.Weekday()))
+		return start, start.AddDate(0, 0, 7), nil
 
 	case "month", "this_month":
-		start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
-		end := start.AddDate(0, 1, 0)
-		return start, end, nil
+		start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, loc)
+		return start, start.AddDate(0, 1, 0), nil
 
 	case "last_month":
-		start := time.Date(now.Year(), now.Month()-1, 1, 0, 0, 0, 0, now.Location())
-		end := start.AddDate(0, 1, 0)
-		return start, end, nil
+		start := time.Date(now.Year(), now.Month()-1, 1, 0, 0, 0, 0, loc)
+		return start, start.AddDate(0, 1, 0), nil
 
 	default:
-		// Try to parse custom date range
+		// A custom range of dates, both included.
 		parts := strings.Split(period, "_to_")
 		if len(parts) == 2 {
-			start, err := time.Parse("2006-01-02", parts[0])
+			start, err := time.ParseInLocation("2006-01-02", parts[0], loc)
 			if err != nil {
 				return time.Time{}, time.Time{}, fmt.Errorf("invalid start date: %w", err)
 			}
-			end, err := time.Parse("2006-01-02", parts[1])
+			end, err := time.ParseInLocation("2006-01-02", parts[1], loc)
 			if err != nil {
 				return time.Time{}, time.Time{}, fmt.Errorf("invalid end date: %w", err)
 			}
-			return start, end.Add(24 * time.Hour), nil
+			return start, end.AddDate(0, 0, 1), nil
 		}
 
 		return time.Time{}, time.Time{}, fmt.Errorf("unsupported period: %s", period)
 	}
+}
+
+// reportDay is the date t falls on in loc, a report window's time zone: the
+// key of a daily breakdown. A record keeps the zone it was written in (a fleet
+// agent's may be UTC), so its own date can be the next or the previous one.
+func reportDay(t time.Time, loc *time.Location) string {
+	return t.In(loc).Format("2006-01-02")
+}
+
+// calendarDays is how many dates the window [start, end) spans, end's date
+// not included: a window from parsePeriod runs midnight to midnight, and is a
+// whole number of days however many hours a DST change makes it.
+func calendarDays(start, end time.Time) int {
+	sy, sm, sd := start.Date()
+	ey, em, ed := end.In(start.Location()).Date()
+	from := time.Date(sy, sm, sd, 0, 0, 0, 0, time.UTC)
+	to := time.Date(ey, em, ed, 0, 0, 0, 0, time.UTC)
+	return int(to.Sub(from).Hours() / 24)
 }
 
 func (cr *CostReporter) filterCostsByPeriod(start, end time.Time) []CostRecord {
@@ -570,11 +596,11 @@ func (cr *CostReporter) calculateTrends(costs []CostRecord, start, end time.Time
 		totalCost += cost.Cost
 		totalSize += cost.SizeGB
 
-		day := cost.Timestamp.Format("2006-01-02")
-		dailyCosts[day] += cost.Cost
+		dailyCosts[reportDay(cost.Timestamp, start.Location())] += cost.Cost
 	}
 
-	days := end.Sub(start).Hours() / 24
+	// Calendar days, not 24-hour ones (#1528).
+	days := float64(calendarDays(start, end))
 	if days == 0 {
 		days = 1
 	}
@@ -1142,9 +1168,8 @@ func (cr *CostReporter) GenerateProjectReport(ctx context.Context, projectID str
 		summary.ByOperation[cost.Operation] += cost.Cost
 		summary.ByProject[projectID] += cost.Cost
 
-		// Daily breakdown
-		day := cost.Timestamp.Format("2006-01-02")
-		summary.DailyCosts[day] += cost.Cost
+		// Daily breakdown, by the window's dates.
+		summary.DailyCosts[reportDay(cost.Timestamp, startTime.Location())] += cost.Cost
 	}
 
 	// Get top cost files
