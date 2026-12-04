@@ -52,12 +52,6 @@ aws s3 cp s3://BUCKET/PREFIX/uploads/ID/ s3://BUCKET/PREFIX/uploads/ID/ --recurs
   --storage-class DEEP_ARCHIVE --metadata-directive COPY
 ```
 
-## Next release (unreleased)
-
-| Change | What to do |
-|--------|------------|
-| **An upload copied to another upload ID is refused** (#1426). A manifest records the upload ID it was written as, and every key it names is under that upload's `uploads/<id>/`. An upload copied or moved to a new ID (`uploads/A/` to `uploads/B/`) kept A's manifest, so B read A's objects: `verify --deep B` checked A's data and passed after B's own was deleted, and `delete B` deleted A's chunks. Now `verify`, `restore`, `download`, `browse`, `info`, `list` and `delete` refuse a manifest that records another upload ID than the one in its URL, naming both, with exit `1`. Each takes a new `--allow-relocated` (delete already had it, for a copy at another prefix): the copy's keys under `uploads/A/` are then read under `uploads/B/`, so it reads, verifies and deletes its own objects, never A's. A chain whose ancestor records another ID is refused too. `delete`'s safety check now looks for other uploads that name the objects of the upload being deleted, not of the one its manifest records, so deleting a copy that shares objects with its original (a legacy direct upload's) is refused. Listings (`dataset`, `restore --dataset-id`, `sync`, `delete`'s and `prune`'s checks) count such a copy as a manifest they can't read: `sync`, `prune` and deleting another upload under that prefix refuse until it is dealt with. | If you copied uploads to new IDs under the same prefix, pass `--allow-relocated` to read or delete the copies, or delete them with `delete --allow-relocated`. A copy to another prefix that keeps the upload ID is unchanged. |
-
 ## v0.50.0
 
 | Change | What to do |
