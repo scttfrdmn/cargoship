@@ -22,6 +22,8 @@ func NewListCmd() *cobra.Command {
 		verbose  bool
 		region   string
 		asJSON   bool
+
+		allowRelocated bool // #1426
 	)
 
 	cmd := &cobra.Command{
@@ -89,10 +91,11 @@ JSON output (--json):
 			}
 			_, _ = fmt.Fprintf(progress, "Downloading manifest: s3://%s/%s/uploads/%s/\n", bucket, prefix, uploadID)
 
-			m, err := manifest.DownloadFromS3WithDecryption(ctx, s3Client, kmsClient, bucket, prefix, uploadID)
+			m, src, err := downloadUploadManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated)
 			if err != nil {
 				return fmt.Errorf("failed to download manifest from S3: %w", err)
 			}
+			_, _ = fmt.Fprint(progress, relocatedNote(uploadID, src.RelocatedFrom))
 
 			// Create query interface
 			query := manifest.NewManifestQuery(m)
@@ -172,6 +175,7 @@ JSON output (--json):
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "Show verbose output with full file details")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output as JSON")
+	addAllowRelocatedFlag(cmd, &allowRelocated)
 
 	return cmd
 }

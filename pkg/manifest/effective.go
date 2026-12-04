@@ -99,6 +99,11 @@ func ResolveChain(ctx context.Context, m *Manifest, fetch ChainFetcher) ([]*Mani
 		if anc == nil {
 			return nil, fmt.Errorf("resolve chain: ancestor %q not found", prev)
 		}
+		// #1426: an ancestor fetched as prev that records another upload ID is
+		// a copy put in its place, and names that upload's objects.
+		if err := checkUploadID(anc, prev, ""); err != nil {
+			return nil, fmt.Errorf("resolve chain: ancestor %q: %w", prev, err)
+		}
 		seen[prev] = true
 		chain = append(chain, anc)
 		cur = anc

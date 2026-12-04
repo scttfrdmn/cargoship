@@ -296,6 +296,7 @@ type Pipeline struct {
 	resumeSource   string       // #1435: the source_path the resumed upload's partial manifest records
 	uploadedKeys   []string     // All uploaded S3 keys for cleanup on failure
 	uploadedKeysMu sync.Mutex   // Protects uploadedKeys list
+	uploadIDTaken  bool         // #1436: the final manifest's key was taken by another upload; set and read on Run's goroutine
 }
 
 // PipelineConfig contains configuration for the pipeline

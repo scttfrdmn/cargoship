@@ -3,6 +3,7 @@ package manifest
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -186,6 +187,27 @@ func TestResolveEffective_MissingAncestor(t *testing.T) {
 	_, err := ResolveEffective(context.Background(), v2, chainFetch(map[string]*Manifest{}))
 	if err == nil {
 		t.Fatal("expected an error when an ancestor cannot be fetched (must fail loudly, not truncate)")
+	}
+}
+
+// TestResolveChain_AncestorRecordsAnotherUploadID pins #1426 for the chain: an
+// ancestor fetched as v1 whose manifest records another upload ID (a copy put
+// in its place) names that upload's objects, so the chain is refused rather
+// than merged with them.
+func TestResolveChain_AncestorRecordsAnotherUploadID(t *testing.T) {
+	v2 := &Manifest{UploadID: "v2", PreviousManifestID: "v1", Files: []FileEntry{fileEntry("a", "uploads/v2/c", 1)}}
+	other := &Manifest{UploadID: "other", Files: []FileEntry{fileEntry("b", "uploads/other/c", 1)}}
+	_, err := ResolveChain(context.Background(), v2, chainFetch(map[string]*Manifest{"v1": other}))
+	if err == nil {
+		t.Fatal("an ancestor fetched as v1 that records upload other was accepted")
+	}
+	if !errors.Is(err, ErrUploadIDMismatch) {
+		t.Errorf("err = %v, want ErrUploadIDMismatch", err)
+	}
+	for _, id := range []string{"v1", "other"} {
+		if !strings.Contains(err.Error(), id) {
+			t.Errorf("err %q does not name %s", err, id)
+		}
 	}
 }
 

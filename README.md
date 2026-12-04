@@ -96,7 +96,7 @@ cargoship restore s3://my-bucket/project-2024/uploads/20260721-a1b2c3d4 ./restor
 
 Plain `cargoship verify`, without `--deep`, checks only that the manifest is
 consistent; it reads none of the stored data. Upload IDs have the form
-`YYYYMMDD-` plus 8 hex digits. The region comes from `--region`, then
+`YYYYMMDD-` plus 16 hex digits (8 for an upload made before v0.51.0). The region comes from `--region`, then
 `AWS_REGION` or your profile, then the bucket itself, so you rarely need to pass
 it.
 

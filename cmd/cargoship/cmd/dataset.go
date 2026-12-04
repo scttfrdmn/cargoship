@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strconv"
@@ -346,6 +347,54 @@ func versionLabels(ms []*manifest.Manifest) string {
 	return strings.Join(parts, ", ")
 }
 
+// resolveDatasetVersion lists the manifests under bucket/prefix and returns the
+// version of dataset datasetID that version or asOf selects, or its newest
+// (selectDatasetVersion). It is how restore and browse resolve --dataset-id.
+//
+// #1428: the listing used to skip a manifest it couldn't read (corrupt, a KMS
+// denial, a 5xx after retries), so with the newest version's manifest
+// unreadable, restore --dataset-id restored an older version and exited 0.
+// Any unreadable manifest under the prefix could be this dataset's newest
+// version, or the one made by a date, as sync already treats it (#992). See
+// checkUnreadableSelection for what is refused and what is warned about on w.
+func resolveDatasetVersion(ctx context.Context, w io.Writer, s3Client *s3.Client, kmsClient *kms.Client,
+	bucket, prefix, datasetID string, version int, asOf time.Time) (*manifest.Manifest, error) {
+	all, unreadable, err := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
+	if err != nil {
+		return nil, err
+	}
+	sel, err := selectDatasetVersion(ctx, all, inMemoryFetch(all), datasetID, version, asOf)
+	return checkUnreadableSelection(w, unreadable, datasetID, version, sel, err)
+}
+
+// checkUnreadableSelection applies #1428's rule to sel (or selErr), a version
+// of dataset datasetID chosen from a listing with these unreadable manifests.
+// When a manifest can't be read, the newest version, and the newest by a date,
+// can't be known, so those selections are refused, naming the unreadable
+// manifests. A version named by its ordinal (version > 0) that could be read
+// is still that version: it goes ahead, with a warning on w. A named version
+// that wasn't found may be one of the unreadable manifests, and says so.
+func checkUnreadableSelection(w io.Writer, unreadable []unreadableManifest, datasetID string, version int,
+	sel *manifest.Manifest, selErr error) (*manifest.Manifest, error) {
+	if len(unreadable) == 0 {
+		return sel, selErr
+	}
+	summary := unreadableSummary(unreadable)
+	switch {
+	case version > 0 && selErr == nil:
+		_, _ = fmt.Fprintf(w, "⚠️  WARNING: %d upload manifest(s) under this prefix could not be read: %s\n"+
+			"   Using dataset %s's version %d (upload %s), as named. Any of them could be a newer version of it.\n",
+			len(unreadable), summary, datasetID, version, sel.UploadID)
+		return sel, nil
+	case version > 0:
+		return nil, fmt.Errorf("%w; %d upload manifest(s) under this prefix could not be read, and it may be one of them (%s)",
+			selErr, len(unreadable), summary)
+	}
+	return nil, fmt.Errorf("refusing to pick a version of dataset %s: %d upload manifest(s) under this prefix could not be read, "+
+		"and any of them could be its newest version (%s); fix access and retry, or name a version that can be read with --version",
+		datasetID, len(unreadable), summary)
+}
+
 // selectDatasetVersion picks the manifest for a version selector within `all`
 // (filtered to datasetID): version > 0 → the exact VersionOrdinal; a non-zero
 // asOf → the newest version created at or before it; otherwise HEAD (highest
@@ -418,17 +467,23 @@ func newDatasetDiffCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			all, err := listUploadManifests(ctx, s3Client, kmsClient, bucket, prefix)
+			// #1428: a manifest that can't be read could be the version a
+			// selector means (checkUnreadableSelection).
+			all, unreadable, err := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
 			if err != nil {
 				return err
 			}
 			fetch := inMemoryFetch(all)
+			resolve := func(sel string) (*manifest.Manifest, error) {
+				m, err := resolveSelector(ctx, all, fetch, datasetID, sel)
+				return checkUnreadableSelection(cmd.ErrOrStderr(), unreadable, datasetID, selectorOrdinal(sel), m, err)
+			}
 
-			fromM, err := resolveSelector(ctx, all, fetch, datasetID, fromSel)
+			fromM, err := resolve(fromSel)
 			if err != nil {
 				return fmt.Errorf("--from: %w", err)
 			}
-			toM, err := resolveSelector(ctx, all, fetch, datasetID, toSel) // toSel "" → HEAD
+			toM, err := resolve(toSel) // toSel "" → HEAD
 			if err != nil {
 				return fmt.Errorf("--to: %w", err)
 			}
@@ -492,6 +547,16 @@ func resolveSelector(ctx context.Context, all []*manifest.Manifest, fetch manife
 	return nil, fmt.Errorf("invalid version selector %q (use a number like 2, v2, or a date YYYY-MM-DD)", sel)
 }
 
+// selectorOrdinal returns the version ordinal a selector names, as
+// resolveSelector reads it, or 0 for HEAD, a date, or no valid selector.
+func selectorOrdinal(sel string) int {
+	n, err := strconv.Atoi(strings.TrimPrefix(strings.TrimSpace(sel), "v"))
+	if err != nil || n < 1 {
+		return 0
+	}
+	return n
+}
+
 // datasetClients loads S3 + KMS clients for bucket, in the region the --region
 // flag, the SDK chain or the bucket gives (#986).
 func datasetClients(ctx context.Context, region, bucket string) (*s3.Client, *kms.Client, error) {
@@ -553,9 +618,17 @@ the newest version's changes ('dataset versions' lists those).`,
 			if err != nil {
 				return err
 			}
-			all, err := listUploadManifests(ctx, s3Client, kmsClient, bucket, prefix)
+			all, unreadable, err := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
 			if err != nil {
 				return err
+			}
+			// #1428: each row is a dataset's newest version, and a manifest
+			// that can't be read could be any dataset's newest, or a dataset
+			// of its own.
+			if len(unreadable) > 0 {
+				return fmt.Errorf("refusing to list datasets: %d upload manifest(s) under this prefix could not be read, "+
+					"and any of them could be a dataset's newest version (%s); fix access and retry",
+					len(unreadable), unreadableSummary(unreadable))
 			}
 			fetch := inMemoryFetch(all)
 
@@ -640,9 +713,15 @@ func newDatasetVersionsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			all, err := listUploadManifests(ctx, s3Client, kmsClient, bucket, prefix)
+			all, unreadable, err := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
 			if err != nil {
 				return err
+			}
+			// #1428: a manifest that can't be read could be a version of this
+			// dataset, missing from the list. Say so, on stderr.
+			if len(unreadable) > 0 {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  WARNING: %d upload manifest(s) under this prefix could not be read, "+
+					"so any of them could be a version missing below: %s\n", len(unreadable), unreadableSummary(unreadable))
 			}
 			fetch := inMemoryFetch(all)
 
