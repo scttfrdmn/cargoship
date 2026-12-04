@@ -190,7 +190,10 @@ cargoship balance s3://my-bucket/.../20260721-a1b2c3d4 --execute
 ::: warning --execute modifies your archive
 `--execute` moves files between shards, rewrites the manifest, and then deletes
 the chunks it replaced. Run with `--dry-run` first to review the plan (files moved,
-bytes, chunks affected), and run `verify --deep` afterwards. It refuses an
+bytes, chunks affected, how many shards it moves files from and to, and the
+imbalance it leaves), and run `verify --deep` afterwards. Before v0.51.0, the dry
+run's "Projected imbalance" repeated the current ratio, and its shard counts were
+each half the shards affected. It refuses an
 encrypted upload (the new chunks and manifest wouldn't carry its encryption) and a
 copied or moved one. `--tag-chunks` tags the chunks it writes for lifecycle
 templates. `balance` also supports `--format json` for scripting.

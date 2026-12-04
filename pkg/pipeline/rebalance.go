@@ -27,10 +27,6 @@ type RebalanceConfig struct {
 	// A value of 2.0 means rebalance if largest shard is >2x the average
 	ImbalanceThreshold float64
 
-	// MinShardSize is the minimum size (bytes) for a shard to participate in rebalancing
-	// Shards smaller than this are always considered for receiving files
-	MinShardSize int64
-
 	// DryRun if true, only analyze and report without making changes
 	DryRun bool
 
@@ -167,10 +163,8 @@ func AnalyzeShardBalance(m *manifest.Manifest, threshold float64) (*ShardBalance
 		return nil, fmt.Errorf("manifest has no shards")
 	}
 
-	// Calculate total size and gather per-shard stats
-	var totalSize int64
+	// Gather per-shard stats
 	shardStats := make([]ShardStats, len(m.Shards))
-
 	for i, shard := range m.Shards {
 		shardStats[i] = ShardStats{
 			ShardID:          shard.ID,
@@ -179,22 +173,29 @@ func AnalyzeShardBalance(m *manifest.Manifest, threshold float64) (*ShardBalance
 			CompressedSize:   shard.CompressedSize,
 			ChunkCount:       shard.ChunkCount,
 		}
-		totalSize += shard.UncompressedSize
+	}
+	return summarizeShardStats(shardStats, threshold), nil
+}
+
+// summarizeShardStats is the balance of shards whose stats are shardStats
+// (their sizes and counts; the ratios and statuses are set here) at
+// threshold. AnalyzeShardBalance summarizes a manifest's shards, and a plan
+// the sizes its moves leave (#1571).
+func summarizeShardStats(shardStats []ShardStats, threshold float64) *ShardBalance {
+	var totalSize int64
+	var minSize, maxSize int64 = math.MaxInt64, 0
+	for _, s := range shardStats {
+		totalSize += s.UncompressedSize
+		if s.UncompressedSize < minSize {
+			minSize = s.UncompressedSize
+		}
+		if s.UncompressedSize > maxSize {
+			maxSize = s.UncompressedSize
+		}
 	}
 
 	// Calculate average size
-	avgSize := float64(totalSize) / float64(len(m.Shards))
-
-	// Find min and max sizes
-	var minSize, maxSize int64 = math.MaxInt64, 0
-	for _, shard := range m.Shards {
-		if shard.UncompressedSize < minSize {
-			minSize = shard.UncompressedSize
-		}
-		if shard.UncompressedSize > maxSize {
-			maxSize = shard.UncompressedSize
-		}
-	}
+	avgSize := float64(totalSize) / float64(len(shardStats))
 
 	// Calculate size ratios and status for each shard
 	for i := range shardStats {
@@ -247,20 +248,20 @@ func AnalyzeShardBalance(m *manifest.Manifest, threshold float64) (*ShardBalance
 		ShardStats:     shardStats,
 		ImbalanceRatio: imbalanceRatio,
 		Recommendation: recommendation,
-	}, nil
+	}
 }
 
 // DefaultRebalanceConfig returns default rebalancing configuration
 func DefaultRebalanceConfig() *RebalanceConfig {
 	return &RebalanceConfig{
-		ImbalanceThreshold: 2.0,               // Rebalance if max > 2x average
-		MinShardSize:       100 * 1024 * 1024, // 100MB minimum
+		ImbalanceThreshold: 2.0, // Rebalance if max > 2x average
 		DryRun:             false,
 	}
 }
 
-// createRebalancePlan generates a plan for redistributing files between shards
-func createRebalancePlan(m *manifest.Manifest, balance *ShardBalance) (*RebalancePlan, error) {
+// createRebalancePlan generates a plan for redistributing files between
+// shards. Its TargetBalance is the balance its moves leave, at threshold.
+func createRebalancePlan(m *manifest.Manifest, balance *ShardBalance, threshold float64) (*RebalancePlan, error) {
 	avgSize := balance.AverageSize
 
 	// Build shard info map for quick lookups
@@ -374,24 +375,26 @@ func createRebalancePlan(m *manifest.Manifest, balance *ShardBalance) (*Rebalanc
 		}
 	}
 
-	// Calculate projected balance after moves
-	// This is a simplified estimate - actual balance depends on execution
+	// The balance the moves leave. #1571: this copied the initial balance and
+	// replaced only the per-shard stats, so the projected imbalance ratio,
+	// sizes and verdict were the initial ones whatever the plan did. Shard
+	// sizes and file counts follow the moves; compressed sizes and chunk
+	// counts stay as they are, since the new chunks aren't written yet.
+	filesMoved := make(map[int]int64)
+	for _, mv := range moves {
+		filesMoved[mv.SourceShard]--
+		filesMoved[mv.TargetShard]++
+	}
 	projectedStats := make([]ShardStats, len(balance.ShardStats))
 	copy(projectedStats, balance.ShardStats)
-
 	for i := range projectedStats {
 		projectedStats[i].UncompressedSize = shardSizes[projectedStats[i].ShardID]
-		if avgSize > 0 {
-			projectedStats[i].SizeRatio = float64(projectedStats[i].UncompressedSize) / avgSize
-		}
+		projectedStats[i].FileCount += filesMoved[projectedStats[i].ShardID]
 	}
-
-	targetBalance := *balance
-	targetBalance.ShardStats = projectedStats
 
 	plan := &RebalancePlan{
 		Moves:          moves,
-		TargetBalance:  targetBalance,
+		TargetBalance:  *summarizeShardStats(projectedStats, threshold),
 		TotalBytes:     totalBytes,
 		ChunksAffected: len(chunksAffected),
 	}
@@ -425,7 +428,7 @@ func RebalanceShards(ctx context.Context, m *manifest.Manifest, config *Rebalanc
 	}
 
 	// Create rebalancing plan
-	plan, err := createRebalancePlan(m, initialBalance)
+	plan, err := createRebalancePlan(m, initialBalance, config.ImbalanceThreshold)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create rebalance plan: %w", err)
 	}
@@ -435,25 +438,29 @@ func RebalanceShards(ctx context.Context, m *manifest.Manifest, config *Rebalanc
 
 	// Track which shards are affected
 	shardsAffected := make(map[int]bool)
+	srcShards, dstShards := make(map[int]bool), make(map[int]bool)
 	for _, move := range plan.Moves {
 		shardsAffected[move.SourceShard] = true
 		shardsAffected[move.TargetShard] = true
+		srcShards[move.SourceShard] = true
+		dstShards[move.TargetShard] = true
 	}
 	for shardID := range shardsAffected {
 		result.ShardsAffected = append(result.ShardsAffected, shardID)
 	}
 
-	// If dry run, return plan without executing
+	// If dry run, return plan without executing. #1571: the shard counts were
+	// both half the shards the moves touch.
 	if config.DryRun {
 		result.Success = true
 		result.FinalBalance = plan.TargetBalance
 		result.Recommendation = fmt.Sprintf(
-			"DRY RUN: Would rebalance %d files (%.2f GB) from %d overloaded shards to %d underloaded shards. "+
+			"DRY RUN: Would rebalance %d files (%.2f GB) from %d overloaded shard(s) to %d underloaded shard(s). "+
 				"Projected imbalance: %.2fx → %.2fx",
 			len(plan.Moves),
 			float64(plan.TotalBytes)/(1024*1024*1024),
-			len(shardsAffected)/2, // Approximate
-			len(shardsAffected)/2,
+			len(srcShards),
+			len(dstShards),
 			initialBalance.ImbalanceRatio,
 			plan.TargetBalance.ImbalanceRatio)
 		return result, nil
