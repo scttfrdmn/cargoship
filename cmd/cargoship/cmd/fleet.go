@@ -174,7 +174,10 @@ func fleetStatusRows(statuses []fleet.WriterStatus, silent []fleet.SilentWriter)
 // alert.
 func silentWriterDetail(s fleet.SilentWriter, now time.Time) string {
 	what := "no heartbeat"
-	if s.Unparseable {
+	switch {
+	case s.WrongWriterID != "": // #1423
+		what = fmt.Sprintf("unusable heartbeat: it names writer %q, not %q", s.WrongWriterID, s.WriterID)
+	case s.Unparseable:
 		what = "unparseable heartbeat"
 	}
 	if s.ListErr != nil {

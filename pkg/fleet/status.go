@@ -57,8 +57,12 @@ func (e *UnreadableHeartbeatsError) Error() string {
 type SilentWriter struct {
 	WriterID string
 	// Unparseable is set when the writer's status.json exists but doesn't
-	// parse. Otherwise it has none.
+	// parse, or names another writer (WrongWriterID). Otherwise it has none.
 	Unparseable bool
+	// WrongWriterID is the writer_id in the writer's status.json when it
+	// names a writer other than the one its key, writers/<id>/, names
+	// (#1423). The heartbeat isn't used: the key decides whose it is.
+	WrongWriterID string
 	// LastActivity is when the writer's newest object was written, its
 	// status.json included. Zero when ListErr is set.
 	LastActivity time.Time
@@ -203,8 +207,19 @@ func ListWriterStatuses(ctx context.Context, api s3ReadAPI, bucket, basePrefix s
 		for _, cp := range page.CommonPrefixes {
 			writerPrefix := strings.TrimSuffix(aws.ToString(cp.Prefix), "/") // <basePrefix>/writers/<id>
 			st, err := getWriterStatus(ctx, api, bucket, writerPrefix)
+			// #1423: the writer is the one the key names. A body naming
+			// another writer would let writer A appear as B and fire B's
+			// alerts, so it is A's unusable heartbeat; one naming none is A's.
+			id := path.Base(writerPrefix)
+			if err == nil && st.WriterID != "" && st.WriterID != id {
+				s := describeSilentWriter(ctx, api, bucket, writerPrefix, true)
+				s.WrongWriterID = st.WriterID
+				silent = append(silent, s)
+				continue
+			}
 			switch {
 			case err == nil:
+				st.WriterID = id
 				out = append(out, st)
 			case errors.Is(err, errNoHeartbeat), errors.Is(err, errUnparseableHeartbeat):
 				silent = append(silent, describeSilentWriter(ctx, api, bucket, writerPrefix, errors.Is(err, errUnparseableHeartbeat)))

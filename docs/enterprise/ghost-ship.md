@@ -66,6 +66,19 @@ A writer id is 1 to 63 characters from `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`, an
 be only dots or contain `..`. It becomes a key segment, an IAM policy resource and an
 IAM user name, so anything else (`*`, `?`, `${…}`, `.`) is refused rather than
 widening the writer's scope. `--writer-id auto` derives a valid one from the host.
+The ids `fleet` and `writers` are reserved: they name the layout's own segments
+([#1424](https://github.com/scttfrdmn/cargoship/issues/1424)). For the same reason
+the fleet base (`s3://BUCKET/BASE` in `init`, `sign-config --config-url`,
+`run --config-url` and `iam-policy`) can't have a `writers` segment: with the base
+`writers`, every writer's control prefix, `writers/fleet/<id>/`, would sit inside the
+data prefix of the writer named `fleet`, which that writer can write.
+
+`fleet status` and `fleet monitor` take a writer's id from its key,
+`writers/<id>/status.json`, not from the heartbeat's `writer_id`
+([#1423](https://github.com/scttfrdmn/cargoship/issues/1423)). A heartbeat whose
+`writer_id` names another writer isn't used: the writer is listed as `HEALTHY NO`
+("unusable heartbeat: it names writer …"), and `fleet monitor` alerts on it as
+stale, as for one that doesn't parse.
 
 Add `tag_chunks: true` at the top level, or pass `ghostship run --tag-chunks`, to
 write every chunk with the `cargoship-object=chunk` tag. That tag is what
