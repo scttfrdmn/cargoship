@@ -465,12 +465,13 @@ func findLatestManifestForSource(ctx context.Context, s3Client *s3.Client, bucke
 
 // RootVersions is what is stored for a sync's SourceRoot (#1359).
 type RootVersions struct {
-	// Latest is the newest manifest of the root's resolved directory: the
-	// version a sync of the root extends. nil when there is none.
+	// Latest is the head of the root's resolved directory's newest dataset
+	// (pickLatest, #1453): the version a sync of the root extends. nil when
+	// there is none.
 	Latest *Manifest
-	// ViaGiven is the newest manifest recorded under the root's given path:
-	// as the link (source_link), or as the directory itself (source_path, with
-	// no source_link). nil when there is none.
+	// ViaGiven is the same pick among the manifests recorded under the root's
+	// given path: as the link (source_link), or as the directory itself
+	// (source_path, with no source_link). nil when there is none.
 	ViaGiven *Manifest
 }
 
@@ -498,8 +499,8 @@ func findRootVersions(ctx context.Context, s3Client *s3.Client, bucket, prefix s
 	return LatestForRoot(manifests, root), nil
 }
 
-// LatestForRoot picks root's RootVersions from manifests, newest by
-// CreatedAt (#1359).
+// LatestForRoot picks root's RootVersions from manifests (#1359), each the
+// version pickLatest picks among the manifests that match (#1453).
 //
 // A version belongs to root when its source_path is root's resolved
 // directory. That is the match sync has always made: a manifest records the
@@ -509,25 +510,98 @@ func findRootVersions(ctx context.Context, s3Client *s3.Client, bucket, prefix s
 // continues that directory's dataset, or starts one, never the dataset of the
 // directory it pointed at before; ViaGiven is how the caller tells the user.
 func LatestForRoot(manifests []*Manifest, root SourceRoot) RootVersions {
-	var v RootVersions
+	var resolved, viaGiven []*Manifest
 	for _, m := range manifests {
-		if samePath(m.SourcePath, root.Resolved) && newer(m, v.Latest) {
-			v.Latest = m
+		if samePath(m.SourcePath, root.Resolved) {
+			resolved = append(resolved, m)
 		}
 		given := m.SourceLink
 		if given == "" {
 			given = m.SourcePath
 		}
-		if samePath(given, root.Given) && newer(m, v.ViaGiven) {
-			v.ViaGiven = m
+		if samePath(given, root.Given) {
+			viaGiven = append(viaGiven, m)
 		}
 	}
-	return v
+	return RootVersions{Latest: pickLatest(resolved), ViaGiven: pickLatest(viaGiven)}
 }
 
-// newer reports whether m is newer than cur, or cur is nil. A tie keeps cur.
-func newer(m, cur *Manifest) bool {
-	return cur == nil || m.CreatedAt.After(cur.CreatedAt)
+// pickLatest returns the version of ms a sync builds on: the head of the
+// dataset written last (#1453). It returns nil when ms is empty.
+//
+// The dataset written last is the one with the newest CreatedAt among its
+// versions. Its head is a version no other of ms names as its previous one;
+// when the dataset forked, the highest-numbered head (the HEAD restore picks),
+// then the newest. CreatedAt comes from the writer's clock, so it orders
+// datasets but not the versions of one: taking the newest version outright
+// built on the parent whenever the clock had stepped back since (an NTP
+// correction, a Pi or NAS booting with a stale clock), which forked the
+// dataset, repeated its version number and uploaded every change since the
+// parent again.
+func pickLatest(ms []*Manifest) *Manifest {
+	if len(ms) == 0 {
+		return nil
+	}
+	byID := make(map[string]*Manifest, len(ms))
+	named := make(map[string]bool, len(ms))
+	newest := ms[0]
+	for _, m := range ms {
+		byID[m.UploadID] = m
+		if m.PreviousManifestID != "" {
+			named[m.PreviousManifestID] = true
+		}
+		if m.CreatedAt.After(newest.CreatedAt) {
+			newest = m
+		}
+	}
+	dataset := datasetKeys(byID)
+	want := dataset(newest)
+	var best *Manifest
+	for _, m := range ms {
+		if named[m.UploadID] || dataset(m) != want {
+			continue
+		}
+		if best == nil || m.VersionOrdinal > best.VersionOrdinal ||
+			(m.VersionOrdinal == best.VersionOrdinal && m.CreatedAt.After(best.CreatedAt)) {
+			best = m
+		}
+	}
+	if best == nil {
+		return newest // every version is named by another: a cycle, which sync never writes
+	}
+	return best
+}
+
+// datasetKeys returns a function naming the dataset of a version in byID as
+// DatasetIDOf does, following previous-version links through byID only: the
+// first recorded DatasetID, else the UploadID of the chain's first version. A
+// chain that leaves byID ends at the last version it reaches.
+func datasetKeys(byID map[string]*Manifest) func(*Manifest) string {
+	memo := make(map[string]string, len(byID))
+	return func(m *Manifest) string {
+		var walked []string
+		key := ""
+		for cur := m; key == ""; {
+			if k, ok := memo[cur.UploadID]; ok {
+				key = k
+				break
+			}
+			walked = append(walked, cur.UploadID)
+			next := byID[cur.PreviousManifestID]
+			switch {
+			case cur.DatasetID != "":
+				key = cur.DatasetID
+			case cur.PreviousManifestID == "" || next == nil || len(walked) > len(byID):
+				key = cur.UploadID
+			default:
+				cur = next
+			}
+		}
+		for _, id := range walked {
+			memo[id] = key
+		}
+		return key
+	}
 }
 
 // samePath reports whether a and b are the same path once made absolute, the
