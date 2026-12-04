@@ -27,8 +27,9 @@ import (
 // CargoShip REPL.
 func NewShellCmd() *cobra.Command {
 	var (
-		region  string
-		cacheGB int64
+		region         string
+		cacheGB        int64
+		trustPlaintext bool // #1581
 	)
 
 	cmd := &cobra.Command{
@@ -54,11 +55,17 @@ Archive shell commands:
   stage <name>      List files belonging to a DVC stage
   get [-f] <file> [dst]  Extract file to a local path (default: current directory; -f replaces an existing file)
   help              Show this help
-  exit / quit       Exit the shell`,
+  exit / quit       Exit the shell
+
+A plaintext manifest beside data stored under a KMS key must itself be stored
+under that key, as CargoShip has stored it since v0.44.0. One stored without it
+may have replaced an encrypted manifest (--encrypt-manifest), so cat, head and
+get read nothing through it; --trust-plaintext-manifest accepts one you know
+is genuine. One written before v0.44.0 gets a warning.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 1 {
-				return runArchiveShell(cmd.Context(), args[0], region, cacheGB)
+				return runArchiveShell(cmd.Context(), args[0], region, cacheGB, trustPlaintext)
 			}
 			// No S3 URL provided — fall back to the generic CargoShip REPL.
 			logger := slog.Default()
@@ -70,11 +77,13 @@ Archive shell commands:
 
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, "LRU chunk cache size in GB")
+	addTrustPlaintextManifestFlag(cmd, &trustPlaintext)
 	return cmd
 }
 
 // runArchiveShell loads the manifest from s3URL and starts the filesystem REPL.
-func runArchiveShell(ctx context.Context, s3URL, region string, cacheGB int64) error {
+// trustPlaintext is --trust-plaintext-manifest.
+func runArchiveShell(ctx context.Context, s3URL, region string, cacheGB int64, trustPlaintext bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -102,17 +111,21 @@ func runArchiveShell(ctx context.Context, s3URL, region string, cacheGB int64) e
 	maxCacheBytes := cacheGB * 1024 * 1024 * 1024
 	// SetBucket/SetPrefix: fetch from where the manifest was read, not the
 	// location baked into it at upload time (#335, #1032).
-	se := manifest.NewSelectiveExtractor(m, s3Client, maxCacheBytes).SetBucket(bucket).SetPrefix(actualPrefix)
+	// #1581: as restore (#1560), a read of data whose plaintext manifest
+	// isn't stored under the data's KMS key fails.
+	storage := manifest.NewManifestStorageGuard(s3Client, bucket, actualPrefix, uploadID).FailReads().Trust(trustPlaintext)
+	se := manifest.NewSelectiveExtractor(m, storage, maxCacheBytes).SetBucket(bucket).SetPrefix(actualPrefix)
 	view, paths := shellView(m)
 
 	sh := &archiveShell{
-		vfs:   archivefs.New(view),
-		paths: paths,
-		se:    se,
-		s3URL: s3URL,
-		cwd:   "",
-		in:    bufio.NewScanner(os.Stdin),
-		out:   os.Stdout,
+		vfs:     archivefs.New(view),
+		paths:   paths,
+		se:      se,
+		storage: storage,
+		s3URL:   s3URL,
+		cwd:     "",
+		in:      bufio.NewScanner(os.Stdin),
+		out:     os.Stdout,
 	}
 
 	sh.writef("CargoShip Archive Shell  —  type 'help' for commands, 'exit' to quit.\n\n")
@@ -145,10 +158,30 @@ type archiveShell struct {
 	vfs   *archivefs.VirtualFS
 	paths map[string]string // shell path -> manifest path (see shellView); nil means the same
 	se    *manifest.SelectiveExtractor
-	s3URL string
-	cwd   string // current virtual directory ("" = root)
-	in    *bufio.Scanner
-	out   io.Writer
+	// storage is the guard se reads through (#1581); nil reads unchecked.
+	storage    manifestStorageVerdict
+	notesShown int // how many of storage's notes were printed
+	s3URL      string
+	cwd        string // current virtual directory ("" = root)
+	in         *bufio.Scanner
+	out        io.Writer
+}
+
+// reportStorage prints the notes storage made since the last command, and
+// after a failure, the opt-out when it refused a manifest: the refusal
+// itself is among the failure's reasons (#1581).
+func (sh *archiveShell) reportStorage(failed bool) {
+	if sh.storage == nil {
+		return
+	}
+	notes := sh.storage.Notes()
+	for _, n := range notes[min(sh.notesShown, len(notes)):] {
+		sh.writef("⚠️  %s\n", n)
+	}
+	sh.notesShown = len(notes)
+	if failed && sh.storage.Err() != nil {
+		sh.writef("   💡 %s\n", trustPlaintextHint)
+	}
 }
 
 // manifestPath returns the path the manifest records for the shell path p.
@@ -466,6 +499,7 @@ func (sh *archiveShell) cmdGet(ctx context.Context, args []string) {
 		local := filepath.Join(dest, filepath.FromSlash(p))
 		sh.writef("✅ Restored → %s\n", local)
 	}
+	sh.reportStorage(stats.Failed > 0)
 }
 
 // failureReasons joins a restore's recorded failure reasons for one line.
@@ -496,8 +530,10 @@ func (sh *archiveShell) streamFile(ctx context.Context, cmdName, p string, fn fu
 	}
 	if stats.Failed > 0 {
 		sh.writef("%s: %s: failed to restore: %s\n", cmdName, p, failureReasons(stats))
+		sh.reportStorage(true)
 		return
 	}
+	sh.reportStorage(false)
 	f, err := os.Open(filepath.Join(tmpDir, filepath.FromSlash(p)))
 	if err != nil {
 		sh.writef("%s: open failed: %v\n", cmdName, err)

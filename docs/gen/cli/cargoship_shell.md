@@ -25,6 +25,12 @@ Archive shell commands:
   help              Show this help
   exit / quit       Exit the shell
 
+A plaintext manifest beside data stored under a KMS key must itself be stored
+under that key, as CargoShip has stored it since v0.44.0. One stored without it
+may have replaced an encrypted manifest (--encrypt-manifest), so cat, head and
+get read nothing through it; --trust-plaintext-manifest accepts one you know
+is genuine. One written before v0.44.0 gets a warning.
+
 ```
 cargoship shell [S3_URL] [flags]
 ```
@@ -32,9 +38,10 @@ cargoship shell [S3_URL] [flags]
 ### Options
 
 ```
-      --cache-gb int    LRU chunk cache size in GB (default 10)
-  -h, --help            help for shell
-  -r, --region string   AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
+      --cache-gb int               LRU chunk cache size in GB (default 10)
+  -h, --help                       help for shell
+  -r, --region string              AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
+      --trust-plaintext-manifest   Accept a plaintext manifest that isn't stored under the KMS key of its upload's data (written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest
 ```
 
 ### Options inherited from parent commands

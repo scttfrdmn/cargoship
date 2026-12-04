@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
@@ -64,7 +66,9 @@ and its manifest is plaintext, --deep also checks that the manifest object is
 stored under the same key, as CargoShip has stored it since v0.44.0. One stored
 without the key may have replaced an encrypted manifest, so --deep fails. A
 manifest written before v0.44.0 can't be checked this way and gets a warning.
---trust-plaintext-manifest accepts one you know is genuine.
+--trust-plaintext-manifest accepts one you know is genuine. Without --deep,
+verify reads no data, so it can't refuse the manifest; it reads how one data
+object is stored, and warns when --deep would refuse it.
 
 Examples:
   # Check the manifest (fast: reads no stored data)
@@ -123,6 +127,11 @@ Exit Codes:
 			// #1039: say which form was verified; a plaintext manifest is not authenticated.
 			fmt.Printf("   Manifest form: %s\n", src)
 			fmt.Print(relocatedNote(uploadID, src.RelocatedFrom))
+			if !deep {
+				// #1581: --deep checks this against every object it reads.
+				storage := manifest.NewManifestStorageGuard(s3Client, bucket, prefix, uploadID).Trust(trustPlaintext)
+				warnManifestStorage(ctx, os.Stdout, storage, m, src, prefix)
+			}
 			fmt.Println()
 
 			// Validate manifest using the validation framework (Issue #91).
@@ -543,6 +552,68 @@ func reportManifestStorage(storage manifestStorageVerdict) error {
 	}
 	fmt.Printf("\n❌ Deep verification FAIL — the manifest is not trusted:\n   %v\n   💡 %s\n", err, trustPlaintextHint)
 	return fmt.Errorf("deep verification failed: %w; %s", err, trustPlaintextHint)
+}
+
+// readRefusal prints to w what storage noted while verb read an upload's data,
+// and returns its refusal with the opt-out, nil when it refused nothing
+// (#1560, #1581). restored files, of versions whose manifests are trusted,
+// were written to dir.
+func readRefusal(w io.Writer, storage manifestStorageVerdict, verb string, restored int64, dir string) error {
+	for _, n := range storage.Notes() {
+		_, _ = fmt.Fprintf(w, "⚠️  %s\n", n)
+	}
+	err := storage.Err()
+	if err == nil {
+		return nil
+	}
+	written := ""
+	if restored > 0 {
+		written = fmt.Sprintf(" (%d file(s) of versions whose manifests are trusted were written to %s)", restored, dir)
+	}
+	return fmt.Errorf("%s refused: %w%s; %s", verb, err, written, trustPlaintextHint)
+}
+
+// warnManifestStorage is what verify says about how the manifest it read, from
+// src, is stored, without --deep (#1581). It reads no data, so it refuses
+// nothing and leaves the exit code alone, but one HEAD of a data object of
+// that version shows whether --deep would refuse the manifest. Only when that
+// object is under a KMS key does a second HEAD read how the manifest object
+// is stored.
+func warnManifestStorage(ctx context.Context, w io.Writer, storage *manifest.ManifestStorageGuard,
+	m *manifest.Manifest, src manifest.ManifestSource, prefix string) {
+	key := firstDataKey(m, prefix)
+	if src.Encrypted || key == "" {
+		return
+	}
+	err := storage.CheckObject(ctx, src, key)
+	for _, n := range storage.Notes() {
+		_, _ = fmt.Fprintf(w, "⚠️  %s\n", n)
+	}
+	switch {
+	case errors.Is(err, manifest.ErrManifestDowngrade):
+		_, _ = fmt.Fprintf(w, "⚠️  The manifest is not trusted: %v\n"+
+			"   verify --deep refuses this manifest, and restore, download, browse and shell read no data through it.\n"+
+			"   💡 %s\n", err, trustPlaintextHint)
+	case err != nil:
+		_, _ = fmt.Fprintf(w, "   Manifest storage: not checked: %v\n", err)
+	}
+}
+
+// firstDataKey returns the object key, as a read resolves it under prefix, of
+// the first data object m names: its first chunk, else its first file's own
+// object. "" when it names none.
+func firstDataKey(m *manifest.Manifest, prefix string) string {
+	for _, c := range m.Chunks {
+		if c.S3Key != "" {
+			return manifest.ResolveObjectKeyAt(m.Prefix, prefix, m.Bucket, c.S3Key)
+		}
+	}
+	for _, f := range m.Files {
+		if f.S3Key != "" {
+			return manifest.ResolveObjectKeyAt(m.Prefix, prefix, m.Bucket, f.S3Key)
+		}
+	}
+	return ""
 }
 
 // checksumName names m's checksum algorithm for output: "sha256", or

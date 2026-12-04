@@ -39,7 +39,9 @@ and its manifest is plaintext, --deep also checks that the manifest object is
 stored under the same key, as CargoShip has stored it since v0.44.0. One stored
 without the key may have replaced an encrypted manifest, so --deep fails. A
 manifest written before v0.44.0 can't be checked this way and gets a warning.
---trust-plaintext-manifest accepts one you know is genuine.
+--trust-plaintext-manifest accepts one you know is genuine. Without --deep,
+verify reads no data, so it can't refuse the manifest; it reads how one data
+object is stored, and warns when --deep would refuse it.
 
 Examples:
   # Check the manifest (fast: reads no stored data)

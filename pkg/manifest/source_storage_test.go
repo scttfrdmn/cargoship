@@ -202,6 +202,85 @@ func TestManifestStorageGuard_EachVersionAgainstItsOwnManifest(t *testing.T) {
 	assert.Equal(t, "v1", ue.UploadID)
 }
 
+// TestManifestStorageGuard_CheckObject pins the check verify makes without
+// --deep (#1581): it reads no data, so one HEAD of a data object shows how the
+// data is stored, and a second, of the manifest object read, only when that
+// data is under a KMS key.
+func TestManifestStorageGuard_CheckObject(t *testing.T) {
+	const (
+		prefix = "p"
+		id     = "20261204-bbbb"
+	)
+	kms := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/data"}
+	sses3 := ObjectEncryption{Algorithm: "AES256"}
+	recent := kmsManifestsSince.Add(72 * time.Hour)
+	old := kmsManifestsSince.Add(-30 * 24 * time.Hour)
+	chunk := UploadKey(prefix, id, "shard-0/chunk-0.tar.zst")
+	plain := UploadKey(prefix, id, ManifestFileNameGZ)
+	plainSrc := ManifestSource{Bucket: "b", Key: plain}
+
+	tests := []struct {
+		name      string
+		objects   map[string]storedObject
+		headErr   map[string]error
+		src       ManifestSource
+		trust     bool
+		wantRefus bool
+		wantErr   bool
+		wantNote  string
+		wantHeads int
+	}{
+		{name: "manifest stored under the data key",
+			objects: map[string]storedObject{chunk: {kms, recent}, plain: {kms, recent}}, src: plainSrc, wantHeads: 2},
+		{name: "manifest stored without the key",
+			objects: map[string]storedObject{chunk: {kms, recent}, plain: {sses3, recent}}, src: plainSrc,
+			wantRefus: true, wantHeads: 2},
+		{name: "written before v0.44.0 is noted",
+			objects: map[string]storedObject{chunk: {kms, recent}, plain: {sses3, old}}, src: plainSrc,
+			wantNote: "before v0.44.0", wantHeads: 2},
+		{name: "trusted on request",
+			objects: map[string]storedObject{chunk: {kms, recent}, plain: {sses3, recent}}, src: plainSrc, trust: true,
+			wantNote: "trusted on request", wantHeads: 2},
+		{name: "data not under a KMS key takes one HEAD",
+			objects: map[string]storedObject{chunk: {sses3, recent}, plain: {sses3, recent}}, src: plainSrc, wantHeads: 1},
+		{name: "an encrypted manifest takes none",
+			objects: map[string]storedObject{chunk: {kms, recent}},
+			src:     ManifestSource{Bucket: "b", Key: UploadKey(prefix, id, EncryptedManifestFileNameGZ), Encrypted: true}},
+		{name: "a manifest whose storage can't be read is refused",
+			objects: map[string]storedObject{chunk: {kms, recent}, plain: {kms, recent}},
+			headErr: map[string]error{plain: errors.New("throttled")}, src: plainSrc, wantRefus: true, wantHeads: 2},
+		{name: "a data object that can't be read is an error, not a refusal",
+			objects: map[string]storedObject{plain: {sses3, recent}}, src: plainSrc, wantErr: true, wantHeads: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &storageFakeS3{objects: tc.objects, headErr: tc.headErr}
+			g := NewManifestStorageGuard(f, "b", prefix, id).Trust(tc.trust)
+			err := g.CheckObject(context.Background(), tc.src, chunk)
+			assert.Equal(t, tc.wantHeads, f.heads, "HEAD requests")
+			switch {
+			case tc.wantRefus:
+				require.Error(t, err)
+				assert.ErrorIs(t, err, ErrManifestDowngrade)
+				assert.ErrorIs(t, g.Err(), ErrManifestDowngrade)
+			case tc.wantErr:
+				require.Error(t, err)
+				assert.NotErrorIs(t, err, ErrManifestDowngrade)
+				assert.NoError(t, g.Err())
+			default:
+				require.NoError(t, err)
+				require.NoError(t, g.Err())
+			}
+			if tc.wantNote == "" {
+				assert.Empty(t, g.Notes())
+				return
+			}
+			require.Len(t, g.Notes(), 1)
+			assert.Contains(t, g.Notes()[0], tc.wantNote)
+		})
+	}
+}
+
 // TestObjectEncryption_String says how an object is stored.
 func TestObjectEncryption_String(t *testing.T) {
 	for enc, want := range map[ObjectEncryption]string{

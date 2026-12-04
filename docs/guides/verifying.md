@@ -148,8 +148,16 @@ Storing an object under the key takes the right to use the key. So `--deep` chec
 how each version's plaintext manifest is stored against how that version's data is
 stored. Since v0.51.0 it fails when the manifest isn't stored under the data's key:
 someone who can write to the bucket, but can't use the key, may have replaced an
-encrypted manifest with it, for example to leave a file out. `restore` refuses
-such a manifest the same way, and writes nothing from it.
+encrypted manifest with it, for example to leave a file out. `restore`,
+`restore jobs download`, `download` (and the DVC remote, which runs it),
+`browse` and the archive shell's `get`, `cat` and `head` refuse such a manifest
+the same way, and write nothing from it.
+
+Plain `verify` and `--quick` read no data, so they can't refuse the manifest.
+They read how one of the upload's data objects is stored (one HEAD request, and
+a second for the manifest object only when that data is under a KMS key) and
+warn when `--deep` would refuse it. The exit code still reports only the
+manifest's consistency.
 
 A manifest written before v0.44.0 was stored under the bucket's default
 encryption, so it can't be checked this way, and gets a warning instead. If you

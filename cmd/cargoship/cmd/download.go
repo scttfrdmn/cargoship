@@ -30,6 +30,7 @@ func NewDownloadCmd() *cobra.Command {
 		existing existingFileFlags // #915
 
 		allowRelocated bool // #1426
+		trustPlaintext bool // #1581
 	)
 
 	cmd := &cobra.Command{
@@ -50,6 +51,12 @@ Selective extraction options (give one; none downloads every file):
                  the recorded path, a unique path suffix, or a unique file name
   --shard-ids  : Only download the files in these shards, numbered from 0 to
                  the upload's shard count minus 1 ('info --verbose' lists them)
+
+A plaintext manifest beside data stored under a KMS key must itself be stored
+under that key, as CargoShip has stored it since v0.44.0. One stored without it
+may have replaced an encrypted manifest (--encrypt-manifest), so download
+refuses it and writes nothing from it; --trust-plaintext-manifest accepts one
+you know is genuine. One written before v0.44.0 gets a warning.
 
 Examples:
   # Download all files from an upload
@@ -134,7 +141,10 @@ Examples:
 			// #282 path traversal) and, never routed through the shared code,
 			// also missed verify-on-restore (#283) and the dataset-relative
 			// layout (#287). One extraction path, one sanitizer. (#311)
-			extractor := manifest.NewSelectiveExtractor(m, s3Client, 0).
+			// #1581: as restore (#1560), a read of data whose plaintext
+			// manifest isn't stored under the data's KMS key fails.
+			storage := manifest.NewManifestStorageGuard(s3Client, bucket, actualPrefix, uploadID).FailReads().Trust(trustPlaintext)
+			extractor := manifest.NewSelectiveExtractor(m, storage, 0).
 				SetBucket(bucket).       // where the manifest actually came from (#335)
 				SetPrefix(actualPrefix). // and the prefix it came from (#1032)
 				SetVerify(!noVerify).
@@ -230,6 +240,9 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("failed to download files: %w", err)
 			}
+			if err := readRefusal(os.Stdout, storage, "download", stats.Restored, outputDir); err != nil {
+				return err
+			}
 
 			duration := time.Since(startTime)
 			throughput := float64(stats.Bytes) / duration.Seconds() / 1024 / 1024 // MB/s
@@ -277,6 +290,7 @@ Examples:
 	cmd.Flags().BoolVar(&flatten, "flatten", false, "Write downloaded files by basename into the output dir instead of recreating their directory structure")
 	existing.add(cmd)
 	addAllowRelocatedFlag(cmd, &allowRelocated)
+	addTrustPlaintextManifestFlag(cmd, &trustPlaintext)
 
 	return cmd
 }
