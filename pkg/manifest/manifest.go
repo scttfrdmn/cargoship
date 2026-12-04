@@ -855,7 +855,7 @@ func (m *Manifest) UploadToS3(ctx context.Context, s3Client *s3.Client, compress
 	}
 	m.applyManifestSSE(input)
 
-	if err := putManifestObject(ctx, s3Client, input, opts); err != nil {
+	if err := putManifestObject(ctx, s3Client, input, data, opts); err != nil {
 		return fmt.Errorf("failed to upload manifest to S3: %w", err)
 	}
 
@@ -956,7 +956,7 @@ func (m *Manifest) UploadToS3WithEncryption(ctx context.Context, s3Client *s3.Cl
 	}
 	m.applyManifestSSE(input)
 
-	if err := putManifestObject(ctx, s3Client, input, opts); err != nil {
+	if err := putManifestObject(ctx, s3Client, input, encryptedJSON, opts); err != nil {
 		return fmt.Errorf("failed to upload encrypted manifest to S3: %w", err)
 	}
 
