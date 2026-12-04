@@ -52,12 +52,6 @@ aws s3 cp s3://BUCKET/PREFIX/uploads/ID/ s3://BUCKET/PREFIX/uploads/ID/ --recurs
   --storage-class DEEP_ARCHIVE --metadata-directive COPY
 ```
 
-## Next release (unreleased)
-
-| Change | What to do |
-|--------|------------|
-| **`restore --dataset-id` and `browse --dataset-id` refuse to pick the newest version while a manifest can't be read** (#1428). They skipped any manifest under the prefix they couldn't read (corrupt, a KMS denial, an S3 5xx after retries). With the newest version's manifest unreadable, `restore --dataset-id` said `restoring v1`, restored the older version and exited `0`. Now the newest version (no `--version`), and the newest by a date (`--as-of`), are refused with exit `1`, naming each manifest that can't be read, as `sync` already does. `--version N` naming a version that can be read still runs, with a `WARNING:` that names them; a `--version` that isn't found says it may be one of them. `dataset diff` follows the same rule for `--from` and `--to`, `dataset list` refuses, and `dataset versions` lists what it can read with a warning on stderr. | Fix access to the manifests named (or delete an upload that is beyond repair), or pass `--version`. |
-
 ## v0.50.0
 
 | Change | What to do |
