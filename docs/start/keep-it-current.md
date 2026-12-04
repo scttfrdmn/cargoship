@@ -3,8 +3,8 @@ prev:
   text: Verify & restore it
   link: /start/verify-and-restore
 next:
-  text: Upgrading & behaviour changes
-  link: /start/upgrading
+  text: Clean up
+  link: /start/cleanup
 ---
 
 # Keep it current
