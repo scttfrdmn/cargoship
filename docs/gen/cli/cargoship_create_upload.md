@@ -46,7 +46,7 @@ cargoship create upload SOURCE_DIR... [flags]
 
 ```
       --bucket string                S3 bucket name (required)
-      --chunk-size-mb int            Target chunk size in MB (0 = adaptive) (default 200)
+      --chunk-size-mb int            Fixed chunk size in MB, 5-5120; 0 sizes chunks adaptively
       --cleanup-on-failure           Automatically delete partial uploads on error (default true)
   -h, --help                         help for upload
       --http2                        Enable HTTP/2 (default true)

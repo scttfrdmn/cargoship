@@ -62,8 +62,8 @@ the budget gate's do. --offline-pricing uses the built-in price table instead,
 for a run without AWS credentials or network. A price the API doesn't give
 (GLACIER's and DEEP_ARCHIVE's GETs, restores, the INTELLIGENT_TIERING
 monitoring fee) is priced from the table either way. Each price from the table
-is named on stderr, once per storage class, with the reason and the date the
-table was last checked; --format json gives each price's source in
+is named on stderr, once per storage class and component (storage, requests,
+...), with the reason and the date the table was last checked; --format json gives each price's source in
 price_sources. --real-time-pricing is deprecated: it is the default.
 
 Costs are net of the config file's contract pricing (cost_control.pricing:
@@ -100,7 +100,7 @@ Examples:
 	cmd.Flags().BoolVar(&showParallelOptimization, "show-parallel", true, "Show parallel upload optimization recommendations")
 	cmd.Flags().IntVar(&estimateMaxPrefixes, "max-prefixes", 0, "Maximum prefixes for parallel upload analysis (0 = auto)")
 	cmd.Flags().BoolVar(&showUploadOptimization, "show-upload-optimization", true, "Show intelligent upload sizing recommendations")
-	cmd.Flags().Float64Var(&estimateBandwidth, "bandwidth", 0, "Network bandwidth in MB/s for optimization (0 = auto-detect)")
+	cmd.Flags().Float64Var(&estimateBandwidth, "bandwidth", 0, "Network bandwidth in MB/s for the upload-time estimate (0 = not set: the estimate assumes 5 MB/s)")
 	cmd.Flags().BoolVar(&showComparison, "show-comparison", false, "Show cost comparison: naive upload vs CargoShip, as upload would store the tree (chunks, or one object per file for a small tree)")
 
 	return cmd
@@ -114,6 +114,10 @@ func runEstimate(cmd *cobra.Command, args []string) error {
 	storageClass, err := pricingfallback.ParseStorageClass(estimateStorageClass)
 	if err != nil {
 		return fmt.Errorf("%w: --storage-class: %w", ErrUsage, err)
+	}
+	// #1463: checked only after the tree had been scanned and priced.
+	if estimateFormat != "table" && estimateFormat != "json" {
+		return fmt.Errorf("%w: unsupported --format %q (want table or json)", ErrUsage, estimateFormat)
 	}
 
 	// Validate path exists
@@ -130,7 +134,10 @@ func runEstimate(cmd *cobra.Command, args []string) error {
 		archives[i].StorageClass = storageClass
 	}
 
-	if len(archives) == 0 {
+	// #1445: createMockArchives always makes one archive, so this checked
+	// len(archives) and never fired: an empty tree was estimated at 0 GB, and
+	// its 0/0 averages made --format json fail on NaN.
+	if fileCount == 0 {
 		// #894: a notice, not a result, so it never lands in --format json's stdout.
 		w := io.Writer(os.Stdout)
 		if estimateFormat == "json" {
@@ -156,7 +163,8 @@ func runEstimate(cmd *cobra.Command, args []string) error {
 		calculator = createCalculatorWithRealTimePricing(context.Background(), "", region)
 	}
 	// #1391: each price taken from the built-in table says so on stderr, with
-	// the class, the reason and the table's age, once per class and reason.
+	// the class, the reason and the table's age, once per class, component
+	// and reason.
 	calculator.WarnFallbacks(pricingfallback.NewNotifier(cmd.ErrOrStderr(), time.Now).Warn)
 	// #1391: net of the config file's contract pricing, as the budget gate
 	// prices, with each total's list price beside it.
@@ -387,7 +395,13 @@ func generateUploadOptimization(archives []s3.Archive) *s3.UploadRecommendations
 	}
 
 	// Get recommendations for the archive
-	return adaptiveUploader.GetRecommendations(archive.Size, "application/octet-stream")
+	rec := adaptiveUploader.GetRecommendations(archive.Size, "application/octet-stream")
+	if estimateBandwidth <= 0 {
+		// #1449: with no sample the condition read "poor", from a bandwidth of
+		// 0 that nothing measured.
+		rec.NetworkCondition = "not measured"
+	}
+	return rec
 }
 
 // listNetOr is a, or net at list and net when a is unset: an estimate built
@@ -616,9 +630,17 @@ func outputTable(estimate *costs.CostEstimate, parallelOpt *s3.PrefixOptimizatio
 		fmt.Println("\n⚡ Intelligent Upload Optimization:")
 		fmt.Printf("   Optimal Chunk Size: %.1f MB\n", float64(uploadOpt.OptimalChunkSize)/(1024*1024))
 		fmt.Printf("   Optimal Concurrency: %d\n", uploadOpt.OptimalConcurrency)
-		fmt.Printf("   Network Condition: %s\n", uploadOpt.NetworkCondition)
-		fmt.Printf("   Estimated Duration: %v\n", uploadOpt.EstimatedDuration.Round(time.Second))
-		fmt.Printf("   Confidence Level: %.0f%%\n", uploadOpt.ConfidenceLevel*100)
+		// #1449: the condition and the confidence are shown only for a
+		// --bandwidth given. Without one nothing is measured, and they read
+		// "poor" and 0%.
+		if estimateBandwidth > 0 {
+			fmt.Printf("   Network Condition: %s (from --bandwidth)\n", uploadOpt.NetworkCondition)
+			fmt.Printf("   Estimated Duration: %v\n", uploadOpt.EstimatedDuration.Round(time.Second))
+			fmt.Printf("   Confidence Level: %.0f%%\n", uploadOpt.ConfidenceLevel*100)
+		} else {
+			fmt.Printf("   Estimated Duration: %v (assumes 5 MB/s; --bandwidth sets your link's)\n",
+				uploadOpt.EstimatedDuration.Round(time.Second))
+		}
 		fmt.Printf("   📝 %s\n", uploadOpt.Reasoning)
 	}
 

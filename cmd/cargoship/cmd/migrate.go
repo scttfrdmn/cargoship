@@ -72,6 +72,21 @@ Examples:
 			if err := validateCompressionLevel(compressionLevel); err != nil {
 				return err
 			}
+			// #1463: these were found by the migrator, the shard count only
+			// after the source had been read, and exited 1.
+			if _, err := migration.ParseS3URL(sourceArchive); err != nil {
+				return fmt.Errorf("%w: invalid SOURCE_ARCHIVE %q: %w", ErrUsage, sourceArchive, err)
+			}
+			if _, err := migration.ParseS3URL(destination); err != nil {
+				return fmt.Errorf("%w: invalid DESTINATION %q: %w", ErrUsage, destination, err)
+			}
+			if shardCount < 1 || shardCount > 100 {
+				return fmt.Errorf("%w: --shard-count must be 1-100, got %d", ErrUsage, shardCount)
+			}
+			var err error
+			if storageClass, err = validateStorageClassFlag(storageClass); err != nil {
+				return err
+			}
 
 			// #1459: the config file's storage.kms_key_id is the --kms-key-id
 			// default, and security.require_encryption refuses a migration
@@ -87,8 +102,7 @@ Examples:
 			}
 
 			// Load AWS configuration (#986: --region, else AWS_REGION / the
-			// profile, else the destination bucket's region). A malformed
-			// destination is reported by the migrator.
+			// profile, else the destination bucket's region).
 			ctx := context.Background()
 			destBucket, _, _ := parseS3URL(destination)
 			cfg, err := loadAWSConfig(ctx, region, destBucket)
@@ -409,7 +423,7 @@ func displayResult(result *migration.MigrateResult, sourceArchive, destination s
 	// Note: Temp directory cleanup is handled by the migrator based on --keep-temp flag
 
 	fmt.Printf("💡 Next Steps\n")
-	fmt.Printf("  • Verify migration: cargoship verify %s\n", upload)
+	fmt.Printf("  • Verify migration: cargoship verify %s --deep\n", upload) // #1449: reads the data
 	fmt.Printf("  • List files:       cargoship list %s\n", upload)
 	fmt.Printf("  • Download files:   cargoship download %s ./restored\n", upload)
 	fmt.Println()

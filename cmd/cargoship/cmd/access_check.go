@@ -68,7 +68,7 @@ Exit Codes:
 			if len(args) > 0 {
 				parsedBucket, parsedPrefix, err := s3pkg.ParseS3URL(args[0])
 				if err != nil {
-					return fmt.Errorf("invalid S3 URL: %w", err)
+					return fmt.Errorf("%w: invalid S3 URL: %w", ErrUsage, err) // #1463
 				}
 				if bucket == "" {
 					bucket = parsedBucket
@@ -78,10 +78,10 @@ Exit Codes:
 				}
 			}
 			if bucket == "" {
-				return fmt.Errorf("bucket is required (provide an s3:// URL or --bucket)")
+				return fmt.Errorf("%w: bucket is required (provide an s3:// URL or --bucket)", ErrUsage) // #1463
 			}
 			if format != "table" && format != "json" {
-				return fmt.Errorf("unsupported --format %q (want table or json)", format)
+				return fmt.Errorf("%w: unsupported --format %q (want table or json)", ErrUsage, format)
 			}
 
 			// #986: --region, else AWS_REGION / the profile, else the bucket's
@@ -153,23 +153,32 @@ func runAccessPreflight(ctx context.Context, s3api access.S3PolicyAPI, region, p
 // the report's worst finding is at least that severe. Accepts "none"/"" (never
 // fails), "unknown", "warn", "critical".
 func enforceAccessFailOn(r *access.Report, failOn string) error {
-	var threshold access.Severity
-	switch strings.ToLower(strings.TrimSpace(failOn)) {
-	case "", "none":
-		return nil
-	case "unknown":
-		threshold = access.SeverityUnknown
-	case "warn", "warning":
-		threshold = access.SeverityWarn
-	case "critical":
-		threshold = access.SeverityCritical
-	default:
-		return fmt.Errorf("invalid --fail-on %q (want none, unknown, warn, or critical)", failOn)
+	threshold, set, err := accessFailOnThreshold(failOn)
+	if err != nil || !set {
+		return err
 	}
 	if worst := r.Worst(); worst.AtLeast(threshold) {
 		return fmt.Errorf("access-control posture %q meets --fail-on threshold %q", worst, threshold)
 	}
 	return nil
+}
+
+// accessFailOnThreshold returns the severity a --fail-on value names, with set
+// false for "none" or "". Any other value is a usage error, which upload
+// reports before it reaches the bucket (#1463); it used to be found only
+// after the access report had run.
+func accessFailOnThreshold(failOn string) (threshold access.Severity, set bool, err error) {
+	switch strings.ToLower(strings.TrimSpace(failOn)) {
+	case "", "none":
+		return "", false, nil
+	case "unknown":
+		return access.SeverityUnknown, true, nil
+	case "warn", "warning":
+		return access.SeverityWarn, true, nil
+	case "critical":
+		return access.SeverityCritical, true, nil
+	}
+	return "", false, fmt.Errorf("%w: invalid --fail-on %q (want none, unknown, warn, or critical)", ErrUsage, failOn)
 }
 
 // printAccessReport renders a posture report as a human-readable table.

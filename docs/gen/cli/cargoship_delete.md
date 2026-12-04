@@ -11,8 +11,11 @@ The delete command removes an entire upload from S3:
 2. Lists them, so it counts and deletes only the objects that exist
 3. Deletes its data objects: the chunk archives across all shards, or a
    direct upload's one object per file
-4. Deletes the manifest file
-5. Shows summary of deleted objects and the space freed
+4. Deletes every other object under the upload's own uploads/&lt;id&gt;/ that the
+   manifest doesn't name (a partial manifest, chunks of an interrupted run),
+   except one another upload's manifest names: that is kept, and reported
+5. Deletes the manifest file
+6. Shows summary of deleted objects and the space freed
 
 WARNING: This operation is IRREVERSIBLE. All data will be permanently deleted.
 

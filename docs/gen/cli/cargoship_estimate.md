@@ -23,8 +23,8 @@ the budget gate's do. --offline-pricing uses the built-in price table instead,
 for a run without AWS credentials or network. A price the API doesn't give
 (GLACIER's and DEEP_ARCHIVE's GETs, restores, the INTELLIGENT_TIERING
 monitoring fee) is priced from the table either way. Each price from the table
-is named on stderr, once per storage class, with the reason and the date the
-table was last checked; --format json gives each price's source in
+is named on stderr, once per storage class and component (storage, requests,
+...), with the reason and the date the table was last checked; --format json gives each price's source in
 price_sources. --real-time-pricing is deprecated: it is the default.
 
 Costs are net of the config file's contract pricing (cost_control.pricing:
@@ -54,7 +54,7 @@ cargoship estimate [path] [flags]
 ### Options
 
 ```
-      --bandwidth float            Network bandwidth in MB/s for optimization (0 = auto-detect)
+      --bandwidth float            Network bandwidth in MB/s for the upload-time estimate (0 = not set: the estimate assumes 5 MB/s)
   -f, --format string              Output format (table, json) (default "table")
   -h, --help                       help for estimate
       --max-prefixes int           Maximum prefixes for parallel upload analysis (0 = auto)

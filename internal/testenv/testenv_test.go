@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -121,6 +122,39 @@ func TestSweepStaleHomes(t *testing.T) {
 		if _, err := os.Stat(keep); err != nil {
 			t.Errorf("%s must be kept: %v", keep, err)
 		}
+	}
+}
+
+// TestIsolateResolvesTempDir: on Unix a test's temp directory is reached
+// through no symbolic link, so a ghostship watch path made with t.TempDir()
+// isn't refused as one reached through a link (#1417). Isolate runs once per
+// process, so this checks it in a fresh one, started under a TMPDIR that is a
+// link.
+func TestIsolateResolvesTempDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix only: Windows' temp directory has no such link")
+	}
+	if os.Getenv("TESTENV_TMPDIR_CHILD") == "1" {
+		Isolate()
+		dir := t.TempDir()
+		resolved, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resolved != dir {
+			t.Errorf("t.TempDir() = %q is reached through a symbolic link (it resolves to %q)", dir, resolved)
+		}
+		return
+	}
+	target := t.TempDir()
+	link := filepath.Join(t.TempDir(), "tmp-link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestIsolateResolvesTempDir$", "-test.count=1")
+	cmd.Env = append(os.Environ(), "TESTENV_TMPDIR_CHILD=1", "TMPDIR="+link)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("child test binary: %v\n%s", err, out)
 	}
 }
 

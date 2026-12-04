@@ -47,6 +47,14 @@ func TestEstimateSavings_PricerNetOfTheContract(t *testing.T) {
 	assert.InDelta(t, 0.9*1000*pricingfallback.StoragePrice(config.StorageClassGlacier), est.OptimizedMonthlyCost, 1e-9)
 	assert.InDelta(t, 100*(1-pricingfallback.StoragePrice(config.StorageClassGlacier)/pricingfallback.StoragePrice(config.StorageClassStandard)),
 		est.SavingsPercent, 1e-9)
+
+	// #1446: list and net, so the CLI can show both.
+	assert.Equal(t, "GLACIER", est.FinalStorageClass)
+	assert.InDelta(t, 1000*pricingfallback.StoragePrice(config.StorageClassStandard), est.CurrentMonthly.ListCost, 1e-9)
+	assert.InDelta(t, est.CurrentMonthlyCost, est.CurrentMonthly.NetCost, 1e-12)
+	assert.InDelta(t, 1000*pricingfallback.StoragePrice(config.StorageClassGlacier), est.OptimizedMonthly.ListCost, 1e-9)
+	assert.InDelta(t, est.OptimizedMonthlyCost, est.OptimizedMonthly.NetCost, 1e-12)
+	assert.InDelta(t, 0.1*est.CurrentMonthly.ListCost, est.CurrentMonthly.Savings, 1e-9)
 }
 
 // contractPricer prices from the table, net of c.

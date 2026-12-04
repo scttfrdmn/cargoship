@@ -57,7 +57,7 @@ func main() {
 		cfg, err := loadConfig(*configFile)
 		if err != nil {
 			logger.Error("Failed to load configuration", "error", err)
-			os.Exit(1)
+			os.Exit(2) // a config it can't use is a usage error, as in cargoship (#1349, #1493)
 		}
 		cargoConfig = cfg
 	} else {
@@ -228,6 +228,10 @@ func loadConfig(filename string) (*cargoconfig.AWSConfig, error) {
 	}
 	if err := config.CostControl.Pricing.Validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", filename, err)
+	}
+	// #1493: accepted and never read; refused rather than ignored.
+	if config.S3.UseTransferAcceleration {
+		return nil, fmt.Errorf("%s: %w", filename, cargoconfig.ErrTransferAccelerationUnsupported)
 	}
 
 	return &config, nil

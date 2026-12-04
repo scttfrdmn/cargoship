@@ -21,7 +21,13 @@ type UploadState struct {
 	KMSKeyID        string `json:"kms_key_id,omitempty"`
 	EncryptManifest bool   `json:"encrypt_manifest"`
 	ChunkSizeMB     int    `json:"chunk_size_mb,omitempty"`
-	ShardCount      int    `json:"shard_count,omitempty"`
+	// ChunkSizeFixed is true when the upload's chunks were sized to ChunkSizeMB
+	// (#1492). States saved before v0.51.0 recorded create upload's
+	// --chunk-size-mb, 200 by default, but nothing applied it, so those
+	// uploads were sized adaptively; a resume of one must be too, to group
+	// files the way the interrupted run did.
+	ChunkSizeFixed bool `json:"chunk_size_fixed,omitempty"`
+	ShardCount     int  `json:"shard_count,omitempty"`
 
 	// Settings are the rest of the upload's options, which a resume must
 	// reproduce (#1011). Nil in a state saved before they were recorded; a

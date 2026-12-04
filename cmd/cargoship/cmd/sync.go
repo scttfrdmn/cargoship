@@ -72,6 +72,10 @@ Change detection compares SIZE and MODIFICATION TIME against the previous
 manifest. Content is not hashed, so an edit that preserves both size and mtime is
 not detected. Use --force for a full re-upload when you need certainty.
 
+--force uploads every file again as a full version that reuses nothing stored
+before. It stays in the source's dataset as its newest version, so restore and
+prune see one history; earlier versions are kept until you prune them.
+
 A source directory that holds no files is refused, since an unmounted share
 or a missing container bind mount looks exactly like one: a first sync of it
 would store nothing, and a later one would record every file deleted (with
@@ -89,7 +93,7 @@ Examples:
   # Dry run to see what would be synced
   cargoship sync /home/photos s3://my-bucket/backups --dry-run
 
-  # Force full sync (ignore previous manifest)
+  # Upload everything again as the dataset's next (full) version
   cargoship sync /data s3://my-bucket/backups --force
 
   # Store data and manifests under a KMS key, with the manifest envelope-encrypted
@@ -198,6 +202,9 @@ version instead.
 			if !cmd.Flags().Changed("storage-class") && settings.StorageClass != "" {
 				storageClass = settings.StorageClass
 			}
+			if storageClass, err = validateStorageClassFlag(storageClass); err != nil { // #1463
+				return err
+			}
 			if err := requireEncryption(settings, kmsKeyID, "sync"); err != nil {
 				return err
 			}
@@ -227,6 +234,11 @@ version instead.
 			// Step 1: Try to download previous manifest (if exists and not forced)
 			var previousManifest *manifest.Manifest
 			var syncType string
+			// replaced is the HEAD a --force sync replaces, for its dataset
+			// identity only, and stored every manifest under the prefix
+			// (#1454); nil without --force or when there's none.
+			var replaced *manifest.Manifest
+			var stored []*manifest.Manifest
 
 			if !force {
 				var versions manifest.RootVersions
@@ -277,9 +289,10 @@ version instead.
 				}
 			} else {
 				if !quiet {
-					fmt.Println("⚠️  Force mode: ignoring previous manifest")
+					fmt.Println("⚠️  Force mode: uploading every file as a full version")
 				}
 				syncType = manifest.SyncTypeFull
+				replaced, stored = forcedPredecessor(ctx, store, root)
 			}
 
 			// Step 2: Scan local filesystem
@@ -422,6 +435,10 @@ version instead.
 			// version shares one DatasetID; a first sync (no predecessor) leaves it
 			// empty and the pipeline starts a new dataset (this upload = root, v1).
 			datasetID, versionOrdinal := manifest.NextVersion(ctx, previousManifest, store.fetcherFor(previousManifest))
+			// #1454: a --force version is full, but stays in the dataset.
+			if id, ord, ok := manifest.NextFullVersion(ctx, replaced, stored); ok {
+				datasetID, versionOrdinal = id, ord
+			}
 
 			pipelineConfig := newSyncPipelineConfig(syncPipelineParams{
 				bucket:           bucket,
@@ -564,7 +581,7 @@ version instead.
 	cmd.Flags().IntVar(&maxDeletePercent, "max-delete-percent", manifest.DefaultMaxDeletePercent,
 		"Refuse a sync that records more than this share (1-100) of the previous version's files deleted; 100 turns the cap off")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be synced without uploading")
-	cmd.Flags().BoolVar(&force, "force", false, "Force full sync (ignore previous manifest)")
+	cmd.Flags().BoolVar(&force, "force", false, "Upload every file again as a full version of the same dataset (reuses nothing stored before)")
 	// #725: parity with `upload`. Previously sync had no such flag AND no checksums,
 	// so fleet users got the no-checksum trade silently, with no way to decline it.
 	cmd.Flags().BoolVar(&noFileChecksums, "no-file-checksums", false,
@@ -795,6 +812,20 @@ func findSyncVersions(ctx context.Context, s syncManifestStore, root manifest.So
 		return v, fmt.Errorf("failed to find latest manifest: %w", err)
 	}
 	return v, nil
+}
+
+// forcedPredecessor returns the version a --force sync of root replaces as
+// HEAD, and every manifest under the prefix, for manifest.NextFullVersion: the
+// full version continues that dataset (#1454). latest is nil when nothing is
+// stored for root, and when the manifests can't be listed or read; the sync
+// then starts a new dataset, as --force always did, and says why on stderr.
+func forcedPredecessor(ctx context.Context, s syncManifestStore, root manifest.SourceRoot) (latest *manifest.Manifest, all []*manifest.Manifest) {
+	all, err := manifest.ListAllManifestsWithDecryption(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix)
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "⚠️  --force: the previous versions can't be read (%v), so this full version starts a new dataset\n", err)
+		return nil, nil
+	}
+	return manifest.LatestForRoot(all, root).Latest, all
 }
 
 // resolveSyncPredecessor returns the dataset a sync diffs against: the newest

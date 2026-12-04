@@ -51,7 +51,8 @@ services:
     # comes from the mounted config file. The CARGOSHIP_METRICS_ENABLED /
     # NETWORK_OPTIMIZE / BBR / CUBIC / PREDICTIVE_MODE / MAX_CONNECTIONS /
     # BUFFER_SIZE settings that used to be listed here were read by no code in
-    # the repo; set them under optimization_config in astrapi-config.yaml instead.
+    # the repo. Their config equivalent, optimization_config, is read only by
+    # this legacy daemon, so astrapi-config.yaml no longer sets it (#1462).
     environment:
       - GOMAXPROCS=4
       - GOGC=100

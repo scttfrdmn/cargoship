@@ -226,7 +226,8 @@ func GetRequestPrice(storageClass config.StorageClass) float64 {
 // INTELLIGENT_TIERING). STANDARD_IA, ONEZONE_IA and GLACIER_IR bill at least
 // 128 KB an object; ONEZONE_IA and GLACIER_IR were modelled with none (#1276).
 // GLACIER and DEEP_ARCHIVE add 40 KB of index and metadata to each object,
-// modelled here as a 40 KB minimum.
+// which ChargedSizeGB models as a 40 KB minimum; BilledStorageGB adds it to
+// every object, as S3 bills it (#1445).
 func MinBillableObjectBytes(storageClass config.StorageClass) int64 {
 	switch storageClass {
 	case config.StorageClassStandardIA, config.StorageClassOneZoneIA, config.StorageClassGlacierIR:
@@ -242,12 +243,54 @@ func MinBillableObjectBytes(storageClass config.StorageClass) int64 {
 // totalSizeGB, averaging avgObjectKB, in a storage class: when the average is
 // under the class's minimum billable size, every object is billed at the
 // minimum.
+//
+// For GLACIER and DEEP_ARCHIVE it models S3's 40 KB per-object overhead as a
+// minimum at the class's price, which undercounts it: S3 adds the 40 KB to
+// every object, 8 KB of it at STANDARD's price. BilledStorageGB models it as S3
+// bills it, and the estimates price with it (#1445). The budget gate's
+// estimate (pkg/aws/cost) still uses this.
 func ChargedSizeGB(storageClass config.StorageClass, objects int, totalSizeGB, avgObjectKB float64) float64 {
 	minKB := float64(MinBillableObjectBytes(storageClass)) / 1024
 	if minKB == 0 || avgObjectKB >= minKB {
 		return totalSizeGB
 	}
 	return float64(objects) * minKB / (1024 * 1024)
+}
+
+// S3 adds 40 KB of index and metadata to every GLACIER and DEEP_ARCHIVE
+// object, whatever its size: 8 KB billed at STANDARD's storage price and 32 KB
+// at the class's (#1445).
+const (
+	// ArchiveOverheadStandardBytes is the part billed at STANDARD's price.
+	ArchiveOverheadStandardBytes = 8 * 1024
+	// ArchiveOverheadClassBytes is the part billed at the class's price.
+	ArchiveOverheadClassBytes = 32 * 1024
+)
+
+// BilledStorage is the storage S3 bills for a month of objects, in GB:
+// ClassGB at the objects' class's price, and StandardGB at STANDARD's.
+type BilledStorage struct {
+	ClassGB    float64
+	StandardGB float64
+}
+
+// BilledStorageGB returns the storage S3 bills for objects objects totalling
+// totalSizeGB, averaging avgObjectKB, in a storage class (#1445):
+//   - GLACIER and DEEP_ARCHIVE: the size plus 32 KB an object at the class's
+//     price, and 8 KB an object at STANDARD's.
+//   - STANDARD_IA, ONEZONE_IA and GLACIER_IR: when the average is under 128
+//     KB, every object at 128 KB (ChargedSizeGB).
+//   - STANDARD and INTELLIGENT_TIERING: the size.
+func BilledStorageGB(storageClass config.StorageClass, objects int, totalSizeGB, avgObjectKB float64) BilledStorage {
+	if storageClass != config.StorageClassGlacier && storageClass != config.StorageClassDeepArchive {
+		return BilledStorage{ClassGB: ChargedSizeGB(storageClass, objects, totalSizeGB, avgObjectKB)}
+	}
+	const bytesPerGB = 1 << 30
+	n := float64(max(objects, 0))
+	return BilledStorage{
+		ClassGB:    totalSizeGB + n*ArchiveOverheadClassBytes/bytesPerGB,
+		StandardGB: n * ArchiveOverheadStandardBytes / bytesPerGB,
+	}
 }
 
 // IntelligentTieringMonitoringFee is the INTELLIGENT_TIERING monitoring and

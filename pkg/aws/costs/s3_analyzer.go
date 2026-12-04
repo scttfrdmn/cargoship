@@ -330,11 +330,11 @@ func (a *S3Analyzer) calculateCurrentCosts(ctx context.Context, stats *s3.Bucket
 		if providerPricing == nil {
 			// AWS, through the calculator (#1397): the class's price, live
 			// first, net of the contract, with each object billed at least the
-			// class's minimum size; the INTELLIGENT_TIERING monitoring fee for
-			// monitored objects (128 KB or more); a month's GETs at the class's
-			// GET rate.
-			chargedSizeGB := a.calculator.calculateChargedSize(int(objectCount), sizeGB, configClass, avgFileSizeKB)
-			storageCost = a.calculator.StorageRate(ctx, configClass).Cost(chargedSizeGB)
+			// class's minimum size, and GLACIER's and DEEP_ARCHIVE's 40 KB
+			// overhead on every object (#1445); the INTELLIGENT_TIERING
+			// monitoring fee for monitored objects (128 KB or more); a month's
+			// GETs at the class's GET rate.
+			storageCost = a.calculator.BilledStorage(ctx, configClass, int(objectCount), sizeGB, avgFileSizeKB)
 			monitoring = monitoring.Plus(a.calculator.monitoringAmount(configClass, int(objectCount), sizeGB))
 			gets := int(float64(objectCount) * monthlyGetShare)
 			requests = requests.Plus(a.calculator.getRequestRate(ctx, configClass).Cost(float64(gets) / 1000))
@@ -425,9 +425,11 @@ func (a *S3Analyzer) calculateProjectedCosts(ctx context.Context, stats *s3.Buck
 		}
 
 		if providerPricing == nil {
-			// AWS, through the calculator (no minimum size penalty), and the
-			// monitoring fee per chunk rather than per object (#1397).
-			storage = storage.Plus(a.calculator.StorageRate(ctx, configClass).Cost(sizeGB))
+			// AWS, through the calculator (no minimum size penalty, but
+			// GLACIER's and DEEP_ARCHIVE's overhead on every chunk, #1445),
+			// and the monitoring fee per chunk rather than per object (#1397).
+			chunkKB := sizeGB * 1024 * 1024 / float64(tierChunks)
+			storage = storage.Plus(a.calculator.BilledStorage(ctx, configClass, tierChunks, sizeGB, chunkKB))
 			monitoring = monitoring.Plus(a.calculator.monitoringAmount(configClass, tierChunks, sizeGB))
 			continue
 		}

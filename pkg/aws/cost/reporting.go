@@ -430,6 +430,15 @@ func (cr *CostReporter) UploadReportToS3(ctx context.Context, reportPath string,
 	return nil
 }
 
+// ValidateReportPeriod returns the error a report for period would fail with,
+// or nil when period is one the reports accept: today, yesterday, week,
+// this_week, month, this_month, last_month, or YYYY-MM-DD_to_YYYY-MM-DD. It
+// lets a command refuse a bad --period before it loads anything (#1463).
+func ValidateReportPeriod(period string) error {
+	_, _, err := new(CostReporter).parsePeriod(period)
+	return err
+}
+
 // Helper methods
 
 func (cr *CostReporter) parsePeriod(period string) (time.Time, time.Time, error) {

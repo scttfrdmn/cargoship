@@ -88,6 +88,11 @@ func runConfig(cmd *cobra.Command, args []string) error {
 		return generateConfig()
 	}
 
+	// #1463: refused before the file is read; it exited 1.
+	if configShow && configFormat != "json" && configFormat != "yaml" && configFormat != "yml" {
+		return fmt.Errorf("%w: unsupported --format %q (use yaml or json)", ErrUsage, configFormat)
+	}
+
 	// Load configuration if file is specified or for validation/show
 	if configFile != "" || configValidate || configShow {
 		if err := manager.LoadConfig(configFile); err != nil {
@@ -324,8 +329,14 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 
 	// #989: which keys in the file are read. Unread ones are listed, not
 	// refused: refusing them would break configs that worked before.
+	// #1460: a value the other commands refuse (a boolean key that isn't
+	// true or false, a bad contract price) is an error here too; it used to
+	// be dropped, so the file validated while every command refused it.
 	if s, err := config.LoadFileSettings(configFile); err == nil {
 		printConfigKeyReport(os.Stdout, s)
+	} else {
+		errors = append(errors, err.Error())
+		fmt.Printf("❌ %v\n\n", err)
 	}
 
 	// Summary
@@ -410,6 +421,12 @@ func verifyS3BucketAccess(region, profile, bucket string) error {
 
 func showConfig(manager *config.Manager) error {
 	cfg := redactedConfig(manager.GetConfig())
+
+	// #1460: this view coerces values (a quoted "true" prints as true) that
+	// every other command refuses, so say so rather than look valid.
+	if _, err := config.LoadFileSettings(configFile); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "Warning: other commands refuse this config file: %v\n", err)
+	}
 
 	switch configFormat {
 	case "json":

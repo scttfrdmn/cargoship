@@ -41,15 +41,18 @@ func TestCostUpload_PricesTheStoredClass(t *testing.T) {
 	}
 	const gib = 1 << 30
 	class := cargoconfig.StorageClassDeepArchive
-	charged := pricingfallback.ChargedSizeGB(class, 3, float64(stored)/gib, float64(stored)/1024/3)
+	// #1445: S3 adds 40 KB to every DEEP_ARCHIVE object, 32 KB at the class's
+	// price and 8 KB at STANDARD's; it was priced as a 40 KB minimum.
+	const objects, kbPerGB = 3, 1 << 20
+	list := (float64(stored)/gib+objects*32.0/kbPerGB)*pricingfallback.StoragePrice(class) +
+		objects*8.0/kbPerGB*pricingfallback.StoragePrice(cargoconfig.StorageClassStandard)
 
 	out, err := runRootOut(t, "cost", "upload", "--bucket", e.bucket, "--prefix", "costed", "--upload-id", id, "--region", testRegion, "--json")
 	require.NoError(t, err)
 	var got map[string]any
 	require.NoError(t, json.Unmarshal([]byte(out), &got), out)
-	list := charged * pricingfallback.StoragePrice(class)
 	assert.InDelta(t, list, got["monthly_cost"], 1e-12,
-		"three DEEP_ARCHIVE objects, each billed at least the class's minimum size, at DEEP_ARCHIVE's price")
+		"three DEEP_ARCHIVE objects, each with S3's 40 KB overhead: 32 KB at DEEP_ARCHIVE's price, 8 KB at STANDARD's")
 	assert.InDelta(t, float64(stored)/gib, got["stored_gb_by_class"].(map[string]any)["DEEP_ARCHIVE"], 1e-15)
 	assert.Equal(t, pricingfallback.SourceTable, got["price_sources"].(map[string]any)["storage"].(map[string]any)["DEEP_ARCHIVE"])
 

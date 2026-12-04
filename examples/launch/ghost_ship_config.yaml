@@ -11,18 +11,13 @@ s3_config:
   bucket: "cargoship-autonomous-archive"
   # No region key: the region comes from AWS_REGION / AWS_DEFAULT_REGION
   # (`cargoship ghostship run` also takes --region, else uses the bucket's own region).
-  concurrency: 10
-  multipart_threshold: 104857600  # 100MB
-  multipart_chunk_size: 16777216  # 16MB
+  # Upload tuning: ghostship run sets its parallelism with --shard-count and
+  # its own part size. use_transfer_acceleration, concurrency,
+  # multipart_threshold, multipart_chunk_size and http_transport are read only
+  # by the legacy ghost-ship daemon (#1462), so sign-config refuses them.
 
-# S3 Optimization Configuration
-optimization_config:
-  enable_bbr: true
-  enable_cubic: true
-  predictive_mode: true
-  max_connections: 20
-  buffer_size: 2097152  # 2MB
-  # Part size is s3_config.multipart_chunk_size, above.
+# optimization_config is read only by the legacy ghost-ship daemon (#1462);
+# ghostship run ignores it, so sign-config refuses a config that sets it.
 
 # Watch Paths - directories to monitor for archival
 #
@@ -108,8 +103,8 @@ archival_rules:
       archive_policy: "project_retention"
 
 # Performance Settings
-max_concurrent_jobs: 5
-worker_pool_size: 3
+# ghostship run backs up its watch paths one at a time. max_concurrent_jobs
+# and worker_pool_size are read only by the legacy ghost-ship daemon (#1462).
 scan_interval: "5m"      # Scan directories every 5 minutes
 
 # Controller Integration — REMOVED in v0.20.0.
@@ -121,6 +116,7 @@ scan_interval: "5m"      # Scan directories every 5 minutes
 # `controller_url`, `auth_token` and `tls_config` are no longer read at all — a
 # ghost ship archives autonomously, which is how it was always designed to run.
 
-# Monitoring and Reporting
-reporting_enabled: true
-report_interval: "1m"    # Report status every minute
+# Monitoring: ghostship run writes a heartbeat to writers/<id>/status.json
+# every cycle; read it with `cargoship fleet status` and `fleet monitor`.
+# reporting_enabled and report_interval are read only by the legacy
+# ghost-ship daemon (#1462).

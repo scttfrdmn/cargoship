@@ -239,6 +239,24 @@ Examples:
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  --transporter %s is deprecated: it uploads exactly like basic, which is used instead\n",
 					transporterType)
 				transporterType = string(pipeline.TransporterBasic)
+			case "", "none", string(pipeline.TransporterBasic), string(pipeline.TransporterOptimized):
+			default:
+				// #1463: refused after the bucket was reached, and exited 1.
+				return fmt.Errorf("%w: invalid --transporter %q (must be basic, optimized or none)", ErrUsage, transporterType)
+			}
+			// #1463: the observability flags are checked before any AWS call;
+			// they were checked once the bucket had been reached, and exited 1.
+			if err := validateTracingFlags(enableTracing, tracingExporter, tracingEndpoint); err != nil {
+				return err
+			}
+			allowPublic, _ := cmd.Flags().GetBool("allow-public-observability")
+			if err := bindguard.Guard("Prometheus metrics", prometheusAddr, allowPublic); err != nil {
+				return fmt.Errorf("%w: %w", ErrUsage, err)
+			}
+			if failOn, _ := cmd.Flags().GetString("fail-on"); failOn != "" {
+				if _, _, err := accessFailOnThreshold(failOn); err != nil {
+					return err
+				}
 			}
 
 			// #1002: --incremental without a predecessor ran a full upload
@@ -256,6 +274,9 @@ Examples:
 			settings := userSettings()
 			if autoTier, _ := cmd.Flags().GetBool("auto-tier"); !autoTier && !cmd.Flags().Changed("storage-class") && settings.StorageClass != "" {
 				storageClass = settings.StorageClass
+			}
+			if storageClass, err = validateStorageClassFlag(storageClass); err != nil { // #1463
+				return err
 			}
 			if !cmd.Flags().Changed("kms-key-id") && settings.KMSKeyID != "" {
 				kmsKeyID = settings.KMSKeyID
@@ -386,6 +407,54 @@ Examples:
 			// #1254, keeps content-aware per-chunk selection.
 			effectiveCompressionLevel := compressionLevel
 
+			// Issue #119: detect an interrupted upload of this source→destination
+			// and, if the user resumes, carry its UploadID so the pipeline skips
+			// chunks already uploaded (resume fields applied to the config below).
+			// #1439: before the shard count is chosen, which a resume keeps.
+			var resumeUploadID string
+			var resumeMode string // #1282: the interrupted upload's transfer mode
+			if !forceRestart {
+				detectedState, derr := resume.DetectInterruptedUpload(absPath, bucket, prefix)
+				if derr != nil {
+					fmt.Printf("⚠️  Warning: Failed to check for interrupted uploads: %v\n", derr)
+				} else if detectedState != nil && !detectedState.IsComplete() {
+					resumeThis := false
+					switch {
+					case resumeFlag:
+						resumeThis = true // explicit --resume: no prompt
+					case resume.ShouldPromptForResume(detectedState):
+						resumeThis = promptForResume(detectedState)
+					}
+					if resumeThis {
+						// #913: resume with the encryption the upload started with.
+						var aerr error
+						kmsKeyID, encryptManifest, aerr = resumeEncryption(detectedState, kmsKeyID, encryptManifest)
+						if aerr != nil {
+							return aerr
+						}
+						// #1282: and in the transfer mode it started in.
+						if resumeMode, aerr = resumeTransferMode(detectedState, directUpload, forceDirectUpload, noDirectUpload); aerr != nil {
+							return aerr
+						}
+						// #1439: and over the shards it started with.
+						if shardCount, aerr = resumeShardCount(detectedState, shardCount); aerr != nil {
+							return aerr
+						}
+						resumeUploadID = detectedState.UploadID
+						fmt.Printf("🔄 Resuming upload %s — already-uploaded chunks will be skipped.\n\n", resumeUploadID)
+					} else if !resumeFlag && resume.ShouldPromptForResume(detectedState) {
+						fmt.Println("Starting fresh upload...")
+					}
+				}
+				// #1439: with nothing to resume, --resume starts a new upload, so
+				// it is safe in a retry loop (docs/reference/recovery.md). It used
+				// to do that without a word.
+				if resumeFlag && resumeUploadID == "" && derr == nil {
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "--resume: no interrupted upload of %s to s3://%s/%s to resume; "+
+						"starting a new upload\n", absPath, bucket, prefix)
+				}
+			}
+
 			// Issue #106: Auto-detect optimal shard count if not specified
 			if shardCount == 0 {
 				if !quiet {
@@ -412,42 +481,6 @@ Examples:
 							fmt.Printf("⚠️  %s\n", warning)
 						}
 						fmt.Println()
-					}
-				}
-			}
-
-			// Issue #119: detect an interrupted upload of this source→destination
-			// and, if the user resumes, carry its UploadID so the pipeline skips
-			// chunks already uploaded (resume fields applied to the config below).
-			var resumeUploadID string
-			var resumeMode string // #1282: the interrupted upload's transfer mode
-			if !forceRestart {
-				detectedState, derr := resume.DetectInterruptedUpload(absPath, bucket, prefix)
-				if derr != nil {
-					fmt.Printf("⚠️  Warning: Failed to check for interrupted uploads: %v\n", derr)
-				} else if detectedState != nil && !detectedState.IsComplete() {
-					resumeThis := false
-					switch {
-					case resumeFlag:
-						resumeThis = true // explicit --resume: no prompt
-					case resume.ShouldPromptForResume(detectedState):
-						resumeThis = promptForResume(detectedState)
-					}
-					if resumeThis {
-						// #913: resume with the encryption the upload started with.
-						var aerr error
-						kmsKeyID, encryptManifest, aerr = resumeEncryption(detectedState, kmsKeyID, encryptManifest)
-						if aerr != nil {
-							return aerr
-						}
-						// #1282: and in the transfer mode it started in.
-						if resumeMode, aerr = resumeTransferMode(detectedState, directUpload, forceDirectUpload, noDirectUpload); aerr != nil {
-							return aerr
-						}
-						resumeUploadID = detectedState.UploadID
-						fmt.Printf("🔄 Resuming upload %s — already-uploaded chunks will be skipped.\n\n", resumeUploadID)
-					} else if !resumeFlag && resume.ShouldPromptForResume(detectedState) {
-						fmt.Println("Starting fresh upload...")
 					}
 				}
 			}
@@ -524,12 +557,9 @@ Examples:
 
 			// Initialize Prometheus metrics if enabled
 			if prometheusAddr != "" {
-				// CSH-SEC-007: the metrics endpoint is unauthenticated; refuse a
-				// non-loopback bind unless the operator explicitly allowed it.
-				allowPublic, _ := cmd.Flags().GetBool("allow-public-observability")
-				if err := bindguard.Guard("Prometheus metrics", prometheusAddr, allowPublic); err != nil {
-					return err
-				}
+				// CSH-SEC-007: the metrics endpoint is unauthenticated, so a
+				// non-loopback bind was refused above unless the operator
+				// allowed it (bindguard.Guard).
 				metricsCollector = metrics.NewPrometheusCollector()
 
 				// Start metrics HTTP server in background
@@ -1640,7 +1670,8 @@ type uploadNextStep struct {
 func uploadNextSteps(bucket, prefix, uploadID string) []uploadNextStep {
 	u := uploadURL(bucket, prefix, uploadID)
 	return []uploadNextStep{
-		{label: "Verify upload:", command: "cargoship verify " + u},
+		// #1449: --deep reads the data; plain verify checks the manifest only.
+		{label: "Verify upload:", command: "cargoship verify " + u + " --deep"},
 		{label: "View info:", command: "cargoship info " + u},
 		{label: "List files:", command: "cargoship list " + u},
 	}

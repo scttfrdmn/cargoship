@@ -24,6 +24,14 @@ The compliance-retention template also DELETES every object under the prefix,
 chunks and manifests, 2,555 days (about 7 years) after it was written. It needs
 a non-empty --prefix.
 
+--estimate-size GB estimates what --template would save on that much data, and
+applies nothing: nothing is written to the bucket. It compares a month in
+STANDARD with a month in the template's last class, priced for the bucket's
+region live from the AWS Price List where the credentials allow, else from
+CargoShip's built-in table (said on stderr), and net of the config file's
+contract pricing. Run the same command without --estimate-size to apply the
+template.
+
 Examples:
   # List available policy templates
   cargoship lifecycle --list-templates
@@ -34,8 +42,8 @@ Examples:
   # Apply a template to the whole bucket
   cargoship lifecycle --bucket my-bucket --prefix "" --template intelligent-tiering
 
-  # Estimate savings for a policy
-  cargoship lifecycle --bucket my-bucket --prefix backup --template intelligent-tiering --estimate-size 100
+  # Estimate a template's savings on 100 GB, without applying it
+  cargoship lifecycle --bucket my-bucket --prefix backup --template archive-optimization --estimate-size 100
 
   # Back up the bucket's lifecycle rules, and restore them later
   cargoship lifecycle --bucket my-bucket --export policy.json
@@ -52,7 +60,7 @@ cargoship lifecycle [flags]
 
 ```
       --bucket string         S3 bucket name (required unless listing templates)
-      --estimate-size float   Data size in GB for savings estimation
+      --estimate-size float   Estimate --template's monthly savings on this many GB, without applying it (writes nothing)
       --export string         Export the bucket's lifecycle rules to a file, as S3 returns them
   -h, --help                  help for lifecycle
       --import string         Import rules from a file (an --export, or a template); rules with other IDs are kept

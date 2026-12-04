@@ -11,18 +11,13 @@ s3_config:
   bucket: "cargoship-qnap-production"
   # No region key: the region comes from AWS_REGION / AWS_DEFAULT_REGION
   # (`cargoship ghostship run` also takes --region, else uses the bucket's own region).
-  concurrency: 15                 # Higher for production
-  multipart_threshold: 104857600  # 100MB
-  multipart_chunk_size: 16777216  # 16MB
+  # Upload tuning: ghostship run sets its parallelism with --shard-count and
+  # its own part size. use_transfer_acceleration, concurrency,
+  # multipart_threshold, multipart_chunk_size and http_transport are read only
+  # by the legacy ghost-ship daemon (#1462), so sign-config refuses them.
 
-# S3 Optimization Configuration - Tuned for QNAP's high-bandwidth networking
-optimization_config:
-  enable_bbr: true
-  enable_cubic: true
-  predictive_mode: true
-  max_connections: 25             # Higher for production bandwidth
-  buffer_size: 4194304            # 4MB buffer
-  # Part size is s3_config.multipart_chunk_size, above.
+# optimization_config is read only by the legacy ghost-ship daemon (#1462);
+# ghostship run ignores it, so sign-config refuses a config that sets it.
 
 # Watch Paths - QNAP directories using standard paths
 #
@@ -148,8 +143,8 @@ archival_rules:
       research_data: "true"
 
 # Performance Settings - Optimized for QNAP hardware
-max_concurrent_jobs: 8          # QNAP can handle higher concurrency
-worker_pool_size: 4             # Utilize multiple CPU cores
+# ghostship run backs up its watch paths one at a time. max_concurrent_jobs
+# and worker_pool_size are read only by the legacy ghost-ship daemon (#1462).
 scan_interval: "5m"             # Scan every 5 minutes
 
 # Controller Integration - REMOVED in v0.20.0. CargoShip no longer ships a
@@ -157,6 +152,7 @@ scan_interval: "5m"             # Scan every 5 minutes
 # read; a ghost ship archives autonomously, which is how it was always designed
 # to run. See https://github.com/scttfrdmn/cargoship/issues/340
 
-# Monitoring and Reporting - Production monitoring
-reporting_enabled: true
-report_interval: "1m"           # Report every minute for production visibility
+# Monitoring: ghostship run writes a heartbeat to writers/<id>/status.json
+# every cycle; read it with `cargoship fleet status` and `fleet monitor`.
+# reporting_enabled and report_interval are read only by the legacy
+# ghost-ship daemon (#1462).
