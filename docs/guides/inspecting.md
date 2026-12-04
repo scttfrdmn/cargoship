@@ -30,7 +30,7 @@ cargoship info s3://my-bucket/archives/uploads/20260721-a1b2c3d4
    Completed:        2026-07-21T09:31:40-07:00 (took 17m37s)
    Source:           /data/genomics
    Hostname:         seq-server-2
-   Manifest Version: 2.2
+   Manifest Version: 2.3
    Manifest Form:    plaintext (not authenticated), s3://my-bucket/archives/uploads/20260721-a1b2c3d4/manifest.json.gz
 
 📍 Storage Location

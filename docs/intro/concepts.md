@@ -73,9 +73,10 @@ on average): each file is stored as its own uncompressed object under
 The gzipped JSON index of an upload (`manifest.json.gz`, or
 `manifest.encrypted.json.gz` with `--encrypt-manifest`). It maps every file entry to
 its chunk, shard, and S3 key, and records totals, compression, encryption, and
-optional Git/DVC metadata. The current format is **v2.2**; v2.1 and v2.0 manifests
-remain readable, and a manifest from a future major version (3.x) is refused rather
-than misread. It is the source of truth for all later operations — see the
+optional Git/DVC metadata. The current format is **v2.3**; v2.2, v2.1 and v2.0 manifests
+remain readable. A manifest from a future major version (3.x) is refused rather
+than misread, and so is one that requires a
+[format feature](/reference/format/#format-features) this version doesn't know. It is the source of truth for all later operations — see the
 [Manifest schema](/reference/format/manifest).
 
 While an upload runs, a **partial manifest** (`manifest.partial.json.gz`, or

@@ -120,6 +120,7 @@ sync. See the [FAQ](/reference/faq#why-did-my-nightly-job-re-upload-everything).
 | `refusing to restore: N file(s) already exist at the destination` | Restore into an empty directory, or add `--skip-existing` or `--overwrite`. |
 | Restore exits `75` | The Glacier retrieval isn't finished. See [Exit codes](/reference/exit-codes#pending-restores-75). |
 | `manifest format version 3.x is newer than this cargoship reads` | Upgrade CargoShip. |
+| `this archive needs a newer cargoship: its manifest requires the format feature(s) …` | The upload uses a [format feature](/reference/format/#format-features) this version doesn't understand. Upgrade CargoShip. |
 | `refusing to delete …: N dependent upload(s) … would be stranded` | A newer version chains through this upload. Delete the dependents first, or `--allow-dependents` (they become unrestorable). |
 | `refusing to delete …: N upload manifest(s) under this prefix could not be read` | Fix access to those manifests. `--allow-unreadable` deletes anyway. |
 

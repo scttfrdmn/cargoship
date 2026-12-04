@@ -138,9 +138,10 @@ See [Restoring files](/guides/restoring#glacier) and
 ## Will archives written today still be readable later?
 
 Yes. The format is versioned and backward-readable within the guarantees in the
-[format spec](/reference/format/) and [maturity page](/project/maturity), and a
+[format spec](/reference/format/) and [maturity page](/project/maturity). A
 manifest from a newer major version is refused with "upgrade cargoship" rather
-than misread. Since chunks are plain `tar.zst`, you can always fall back to
+than misread, and since v0.51.0 so is one that requires a
+[format feature](/reference/format/#format-features) the reader doesn't know. Since chunks are plain `tar.zst`, you can always fall back to
 standard tools.
 
 ## How much memory does it use?

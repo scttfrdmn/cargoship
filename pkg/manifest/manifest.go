@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -20,13 +21,14 @@ import (
 )
 
 const (
-	// ManifestVersion is the current manifest format version. 2.2 adds dataset
-	// versioning (Manifest.DatasetID, VersionOrdinal; #521). 2.1 added the
-	// optional random-access frame index (ChunkEntry.Frames, FileEntry.
-	// ArchiveOffset, Manifest.FormatFeatures; #436). The schema is additive: the
-	// reader is version-tolerant and still parses older (2.0/2.1) manifests,
-	// ignoring fields it does not recognize.
-	ManifestVersion = "2.2"
+	// ManifestVersion is the current manifest format version. 2.3 adds
+	// Manifest.RequiredFeatures, the features a reader must understand (#1504).
+	// 2.2 added dataset versioning (Manifest.DatasetID, VersionOrdinal; #521).
+	// 2.1 added the optional random-access frame index (ChunkEntry.Frames,
+	// FileEntry.ArchiveOffset, Manifest.FormatFeatures; #436). The schema is
+	// additive: the reader is version-tolerant and still parses older
+	// (2.0–2.2) manifests, ignoring fields it does not recognize.
+	ManifestVersion = "2.3"
 
 	// ChecksumAlgorithmSHA256 is the hash algorithm recorded in
 	// Manifest.ChecksumAlgorithm for chunk (and per-file) checksums. It matches
@@ -34,15 +36,28 @@ const (
 	ChecksumAlgorithmSHA256 = "sha256"
 
 	// FormatFeatureFrames is the Manifest.FormatFeatures marker set when at least
-	// one chunk carries a random-access frame index (#436).
+	// one chunk carries a random-access frame index (#436). A reader must
+	// understand it (Manifest.RequiredFeatures, #1504).
 	FormatFeatureFrames = "frames"
+
+	// FormatFeatureDirect is the Manifest.FormatFeatures marker of a direct
+	// upload: each file is its own object and the manifest records no chunks
+	// (#166). A reader must understand it (#1504).
+	FormatFeatureDirect = "direct"
+
+	// FormatFeatureEncryptedManifest is the Manifest.FormatFeatures marker of a
+	// manifest stored KMS-envelope-encrypted (--encrypt-manifest, #163). A
+	// reader must understand it (#1504).
+	FormatFeatureEncryptedManifest = "encrypted-manifest"
 
 	// FormatFeatureVersioning is the Manifest.FormatFeatures marker set when the
 	// manifest carries dataset-versioning identity (DatasetID/VersionOrdinal; #521).
+	// A reader may ignore it.
 	FormatFeatureVersioning = "versioning"
 
 	// FormatFeatureWriters is the Manifest.FormatFeatures marker set when the upload
 	// is writer-isolated (Manifest.WriterID set; objects under writers/<id>/; #520).
+	// A reader may ignore it.
 	FormatFeatureWriters = "writers"
 
 	// ManifestFileName is the standard manifest filename
@@ -152,6 +167,7 @@ func NewBuilderFromExisting(existing *Manifest) (*Builder, error) {
 		CompressionRatio:  existing.CompressionRatio,
 		ChecksumAlgorithm: existing.ChecksumAlgorithm,
 		FormatFeatures:    append([]string(nil), existing.FormatFeatures...),
+		RequiredFeatures:  append([]string(nil), existing.RequiredFeatures...), // #1504
 		Files:             storedFiles(existing.Files),
 		Chunks:            append([]ChunkEntry(nil), existing.Chunks...),
 		Shards:            append([]ShardEntry(nil), existing.Shards...),
@@ -853,8 +869,13 @@ func (b *Builder) Build() *Manifest {
 // encoding/json renders a nil slice as null. A manifest with an empty section
 // (e.g. an upload that produced no chunks) would otherwise be written in a shape
 // the format's own schema rejects. Found by FuzzValidateAgainstSchema.
+//
+// #1504: the output lists each must-understand feature m uses in both
+// format_features and required_features (see featuresInUse), so every writer
+// records them, whichever path built or rewrote the manifest. m is not changed.
 func (m *Manifest) ToJSON() ([]byte, error) {
 	out := *m
+	out.FormatFeatures, out.RequiredFeatures = m.featuresInUse()
 	if out.Files == nil {
 		out.Files = []FileEntry{}
 	}
@@ -917,7 +938,119 @@ func FromJSON(data []byte) (*Manifest, error) {
 	if err := checkMajorVersion(m.Version); err != nil {
 		return nil, err
 	}
+	if err := checkRequiredFeatures(m.RequiredFeatures); err != nil {
+		return nil, err
+	}
 	return &m, nil
+}
+
+// ErrNeedsNewerCargoship is returned, wrapped, for a manifest that requires a
+// format feature this build doesn't know (#1504).
+var ErrNeedsNewerCargoship = errors.New("this archive needs a newer cargoship")
+
+// knownFeature reports whether this build reads manifests that use the format
+// feature name: the must-understand ones, and the ones a reader may ignore.
+func knownFeature(name string) bool {
+	return mustUnderstand(name) || name == FormatFeatureVersioning || name == FormatFeatureWriters
+}
+
+// mustUnderstand reports whether a reader that doesn't know the format feature
+// name could misread a manifest that uses it, so a writer lists it in
+// Manifest.RequiredFeatures (#1504). The others only add information.
+func mustUnderstand(name string) bool {
+	switch name {
+	case FormatFeatureFrames, FormatFeatureDirect, FormatFeatureEncryptedManifest:
+		return true
+	}
+	return false
+}
+
+// Bounds on how much of an untrusted required_features list an error repeats.
+const (
+	maxListedFeatures   = 5
+	maxFeatureNameBytes = 64
+)
+
+// checkRequiredFeatures refuses a manifest whose required_features names a
+// feature this build doesn't know (#1504): a writer lists there what a reader
+// must understand to read the manifest correctly, so reading on could misread
+// it. Unknown names in format_features are ignored. A reader up to v0.50 checks
+// neither, so the protection starts with the release that ships this.
+func checkRequiredFeatures(names []string) error {
+	var unknown []string
+	seen := make(map[string]bool)
+	for _, name := range names {
+		if knownFeature(name) || seen[name] {
+			continue
+		}
+		seen[name] = true
+		unknown = append(unknown, name)
+	}
+	if len(unknown) == 0 {
+		return nil
+	}
+	quoted := make([]string, 0, maxListedFeatures+1)
+	for i, name := range unknown {
+		if i == maxListedFeatures {
+			quoted = append(quoted, fmt.Sprintf("and %d more", len(unknown)-i))
+			break
+		}
+		if len(name) > maxFeatureNameBytes {
+			name = name[:maxFeatureNameBytes] + "…"
+		}
+		quoted = append(quoted, strconv.Quote(name))
+	}
+	return fmt.Errorf("%w: its manifest requires the format feature(s) %s, which this version doesn't understand; upgrade cargoship to read it",
+		ErrNeedsNewerCargoship, strings.Join(quoted, ", "))
+}
+
+// featuresInUse returns the format_features and required_features ToJSON
+// writes for m (#1504): the lists m carries, with each must-understand feature
+// m uses added to both, read from m the way a reader reads it. Frames: a chunk
+// carries a frame index. Direct: IsDirectUpload. Encrypted manifest:
+// Encryption.ManifestEncrypted. Every required feature is a format feature too.
+func (m *Manifest) featuresInUse() (format, required []string) {
+	format = append([]string(nil), m.FormatFeatures...)
+	required = append([]string(nil), m.RequiredFeatures...)
+	inFormat := make(map[string]bool, len(format))
+	for _, f := range format {
+		inFormat[f] = true
+	}
+	inRequired := make(map[string]bool, len(required))
+	for _, f := range required {
+		inRequired[f] = true
+	}
+	add := func(f string, must bool) {
+		if !inFormat[f] {
+			inFormat[f] = true
+			format = append(format, f)
+		}
+		if must && !inRequired[f] {
+			inRequired[f] = true
+			required = append(required, f)
+		}
+	}
+	for _, f := range m.RequiredFeatures {
+		add(f, false)
+	}
+	for _, f := range m.FormatFeatures {
+		if mustUnderstand(f) {
+			add(f, true)
+		}
+	}
+	for i := range m.Chunks {
+		if len(m.Chunks[i].Frames) > 0 {
+			add(FormatFeatureFrames, true)
+			break
+		}
+	}
+	if m.IsDirectUpload() {
+		add(FormatFeatureDirect, true)
+	}
+	if m.Encryption != nil && m.Encryption.ManifestEncrypted {
+		add(FormatFeatureEncryptedManifest, true)
+	}
+	return format, required
 }
 
 // supportedMajorVersion is the manifest format major version this build reads.

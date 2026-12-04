@@ -38,6 +38,11 @@ m, err := manifest.FromJSON(jsonBytes)            // plain JSON
 m, err := manifest.FromJSONCompressed(gzipBytes)  // gzip-compressed JSON
 ```
 
+Every parser refuses a manifest whose `required_features` names a
+[format feature](/reference/format/#format-features) this version of the package
+doesn't know. Its error wraps `manifest.ErrNeedsNewerCargoship`, so you can test
+for it with `errors.Is`.
+
 ### From S3
 
 `DownloadFromS3` fetches the manifest for an upload, trying `manifest.json.gz`

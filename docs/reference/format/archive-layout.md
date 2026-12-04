@@ -197,6 +197,10 @@ and `cargoship-file-size`. Objects written before v0.44.0 also carry
 written, because nothing reads it and it exposed names (#1037). An
 `--encrypt-manifest` upload never uses this layout: its files always go into chunks.
 
+A direct manifest lists the `direct` [format feature](/reference/format/#format-features)
+in `format_features` and `required_features` (format 2.3). An older one is direct
+when it records files and no chunks.
+
 Uploads written by earlier releases keep the keys they were written with, and
 readers resolve each file's recorded `s3_key`, so they restore unchanged:
 

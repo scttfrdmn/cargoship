@@ -34,7 +34,7 @@ bytes and JSON on S3.
 
 The format version is carried in the manifest's top-level `version` field. It is
 independent of the CargoShip product version. The current format version is
-**2.2**.
+**2.3**.
 
 The format is **additive**: every field is either part of the stable core or an
 optional (`omitempty`) block, and the reader is version-tolerant — it parses
@@ -45,7 +45,8 @@ a genuinely breaking change.
 
 | Format version | Status | Notes |
 |----------------|--------|-------|
-| `2.2` | **Current** — written by all current releases | Adds optional dataset-versioning identity (`dataset_id`, `version_ordinal`; `versioning` feature) on top of 2.1, and the optional `writer_id` (`writers` feature). |
+| `2.3` | **Current** — written since v0.51.0 | Adds `required_features`, the [format features](#format-features) a reader must understand, and the `direct` and `encrypted-manifest` feature names. |
+| `2.2` | Readable | Added optional dataset-versioning identity (`dataset_id`, `version_ordinal`; `versioning` feature) on top of 2.1, and the optional `writer_id` (`writers` feature). |
 | `2.1` | Readable | Added the optional random-access frame index (`format_features`, `ChunkEntry.frames`, `FileEntry.archive_offset`) on top of 2.0. |
 | `2.0` | Readable | Core format. |
 
@@ -54,21 +55,64 @@ The version constant is defined in the source as:
 ```go
 const (
 	// ManifestVersion is the current manifest format version.
-	ManifestVersion = "2.2"
+	ManifestVersion = "2.3"
 
 	// FormatFeatureFrames marks a manifest whose chunks carry a random-access
-	// frame index (#436).
+	// frame index (#436). Must-understand.
 	FormatFeatureFrames = "frames"
 
+	// FormatFeatureDirect marks a direct upload: one object per file, no
+	// chunks (#166). Must-understand.
+	FormatFeatureDirect = "direct"
+
+	// FormatFeatureEncryptedManifest marks a manifest stored
+	// KMS-envelope-encrypted (--encrypt-manifest; #163). Must-understand.
+	FormatFeatureEncryptedManifest = "encrypted-manifest"
+
 	// FormatFeatureVersioning marks a manifest carrying dataset-versioning
-	// identity (dataset_id, version_ordinal; #521).
+	// identity (dataset_id, version_ordinal; #521). May be ignored.
 	FormatFeatureVersioning = "versioning"
 
 	// FormatFeatureWriters marks a writer-isolated upload (writer_id set;
-	// objects under writers/<id>/; #520).
+	// objects under writers/<id>/; #520). May be ignored.
 	FormatFeatureWriters = "writers"
 )
 ```
+
+### Format features
+
+`format_features` lists the optional features a manifest uses.
+`required_features` (format 2.3) repeats the ones a reader must understand to read
+the manifest correctly: a reader that doesn't know one of those could misread the
+manifest. Every name in `required_features` is also in `format_features`.
+
+| Feature | Marks | A reader that doesn't know it |
+|---------|-------|-------------------------------|
+| `frames` | At least one chunk carries a random-access frame index (`chunks[].frames`, `files[].archive_offset`). | **Must refuse** the manifest. |
+| `direct` | A direct upload: each file is its own object under `files/`, and the manifest records no chunks. | **Must refuse** the manifest. |
+| `encrypted-manifest` | The manifest was stored KMS-envelope-encrypted. The marker is inside the envelope, in the decrypted manifest. | **Must refuse** the manifest. |
+| `versioning` | Dataset-versioning identity (`dataset_id`, `version_ordinal`). | May ignore it. |
+| `writers` | A writer-isolated upload (`writer_id`, keys under `writers/<id>/`). | May ignore it. |
+
+A reader:
+
+- **Refuses** a manifest whose `required_features` names a feature the reader
+  doesn't know. CargoShip fails with "this archive needs a newer cargoship" (exit
+  1) and names the feature.
+- **Ignores** a name in `format_features` that it doesn't know.
+- Reads a manifest without `required_features` (one written before 2.3) as
+  before. The fields themselves still say which features it uses: `frames` on a
+  chunk, no chunks for a direct upload, `encryption.manifest_encrypted`.
+
+A new feature that changes how a manifest must be read goes in both lists, with a
+minor version bump. One that only adds information goes in `format_features`
+alone.
+
+::: warning Protection starts with v0.51.0
+Readers up to v0.50 check only the major version and ignore both lists, so they
+read a manifest that needs a feature they don't know. A future feature that
+those readers would misread still needs a major version bump.
+:::
 
 ### Optional blocks
 
@@ -78,6 +122,8 @@ blocks are:
 
 - `format_features`, `chunks[].frames`, `files[].archive_offset` — the 2.1
   random-access frame index (see [Compression](/reference/format/compression))
+- `required_features` — the [format features](#format-features) a reader must
+  understand (2.3)
 - `encryption` — [`EncryptionMetadata`](/reference/format/encryption)
 - `deduplication` — `ManifestDeduplication`
 - `version_info`, `git_metadata`, `dvc_compatibility`, `dvc_pipeline` — dataset and pipeline provenance
@@ -108,6 +154,10 @@ A conformant reader **must** follow these rules to remain forward-compatible.
    `.tar` even when the manifest's top-level `compression_type` is `zstd`. See
    [Compression](/reference/format/compression) for the authoritative per-chunk
    signal (the key extension and the object's stored size).
+5. **Refuse an unknown required feature.** A manifest whose `required_features`
+   names a feature the reader doesn't know must not be read; an unknown name in
+   `format_features` is ignored. See [Format features](#format-features).
+   CargoShip does this since v0.51.0.
 
 ## Stability guarantees
 
@@ -120,7 +170,7 @@ A conformant reader **must** follow these rules to remain forward-compatible.
 - The `version` field governs format compatibility; new minor additions are
   backward compatible and clients ignore unknown fields.
 - CargoShip **reads** all historical format versions; it **writes** the current
-  version (`2.2`).
+  version (`2.3`).
 
 ## Next
 

@@ -105,6 +105,10 @@ type EncryptedManifest struct {
 }
 ```
 
+The manifest inside lists the `encrypted-manifest`
+[format feature](/reference/format/#format-features) in `format_features` and
+`required_features` (format 2.3).
+
 ### Identity binding (`binding_version`)
 
 Since binding scheme v1, a newly-written encrypted manifest is bound to the
