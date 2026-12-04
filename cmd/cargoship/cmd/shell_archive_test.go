@@ -363,3 +363,15 @@ func TestShell_MockS3_Empty(t *testing.T) {
 	sh.dispatch(context.Background(), "stat f.txt")
 	assert.Contains(t, out.String(), "f.txt")
 }
+
+// TestShell_ShortContentHashDoesNotPanic pins #1433: ls printed
+// fe.ContentHash[:8], so a manifest whose content hash is shorter than eight
+// characters (a crafted or damaged one) panicked the shell.
+func TestShell_ShortContentHashDoesNotPanic(t *testing.T) {
+	sh, out := newTestShell(t, "")
+	for _, h := range []string{"abc", "", "0123456789abcdef"} {
+		assert.NotPanics(t, func() { sh.printFileEntry("f.bin", &manifest.FileEntry{Size: 1, ContentHash: h}) }, "hash %q", h)
+	}
+	assert.Contains(t, out.String(), "hash:abc]")
+	assert.Contains(t, out.String(), "hash:01234567…")
+}

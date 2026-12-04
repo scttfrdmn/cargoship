@@ -71,6 +71,10 @@ JSON output (--json):
 			if err := resolveUploadTarget(args, &bucket, &prefix, &uploadID); err != nil {
 				return err
 			}
+			// #1433: a malformed pattern matched nothing and listed "0 files".
+			if err := manifest.ValidatePattern(pattern); err != nil {
+				return fmt.Errorf("%w: --pattern: %v", ErrUsage, err)
+			}
 
 			// Load AWS config
 			cfg, err := loadAWSConfig(ctx, region, bucket)
@@ -171,7 +175,7 @@ JSON output (--json):
 	cmd.Flags().StringVarP(&bucket, "bucket", "b", "", "S3 bucket name (or provide S3 URL as argument)")
 	cmd.Flags().StringVarP(&prefix, "prefix", "p", "", "S3 prefix for upload (default: empty)")
 	cmd.Flags().StringVarP(&uploadID, "upload-id", "u", "", "Upload ID to query (or provide S3 URL as argument)")
-	cmd.Flags().StringVar(&pattern, "pattern", "", "Filter files by glob pattern (e.g., '*.log')")
+	cmd.Flags().StringVar(&pattern, "pattern", "", patternFlagUsage)
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "Show verbose output with full file details")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output as JSON")
@@ -179,6 +183,10 @@ JSON output (--json):
 
 	return cmd
 }
+
+// patternFlagUsage is the help of list's and download's --pattern (#1433).
+const patternFlagUsage = "Filter files by glob pattern, matched against the path relative to the uploaded directory, " +
+	"the full path, or the file name (e.g., '*.log', 'data/*.csv')"
 
 // listResult is the document `list --json` prints (#1300).
 type listResult struct {

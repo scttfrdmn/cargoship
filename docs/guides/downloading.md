@@ -43,10 +43,11 @@ cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./restored 
   --shard-ids 0,2,4
 ```
 
-- `--pattern` — a single shell glob, matched against each file's **name** or its
-  full recorded path. Manifests record absolute source paths, so `"*.log"` matches
-  by name, but `"data/*.csv"` matches nothing; write the full path instead
-  (`"/home/me/my-data/data/*.csv"`). `*` doesn't cross a `/`.
+- `--pattern` — a single shell glob, matched against each file's **name**, its
+  path relative to the uploaded directory, or its full recorded path. `"*.log"`
+  matches by name, and `"data/*.csv"` matches the CSV files in `data/` (since
+  v0.51.0; before, it matched nothing and needed the full path). `*` doesn't
+  cross a `/`. A malformed pattern is a usage error (exit `2`).
 - `--files` — comma-separated paths, matched as
   [`restore --file`](/guides/restoring#selecting-what-to-restore) matches them:
   the path relative to the directory you uploaded (`data/report.csv`), the full

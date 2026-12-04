@@ -10,11 +10,11 @@ cargoship dataset diff S3_URL --dataset-id ID --from V --to V [flags]
 
 ```
       --dataset-id string   Dataset ID (from 'cargoship dataset list')
-      --from string         Baseline version: a number (v2 → 2) or a date (YYYY-MM-DD)
+      --from string         Baseline version: a number (v2 → 2) or a date (YYYY-MM-DD, local time: the last version made by the end of that day)
   -h, --help                help for diff
       --json                Output as JSON
   -r, --region string       AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
-      --to string           Target version: a number or date; default HEAD (latest)
+      --to string           Target version: a number or date (local time); default HEAD (latest)
 ```
 
 ### Options inherited from parent commands

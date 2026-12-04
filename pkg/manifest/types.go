@@ -1,7 +1,10 @@
 package manifest
 
 import (
+	"fmt"
+	"path"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -460,38 +463,66 @@ func (mq *ManifestQuery) FindFile(path string) *FileEntry {
 //   - "?" matches any single non-separator character
 //   - "[...]" matches any character in the set
 //
+// A file matches when the pattern matches its path as recorded, its base name,
+// or its path relative to the upload's SourcePath, in slash form (#1433).
+// Recorded paths are absolute, so without the last, the documented
+// "data/*.csv" matched nothing.
+//
 // Examples:
 //   - "*.log" matches all files ending in .log
 //   - "data/*.csv" matches all CSV files in data directory
 //   - "**/*.json" would require custom implementation (not supported by filepath.Match)
+//
+// A malformed pattern matches nothing; check it first with ValidatePattern.
 func (mq *ManifestQuery) ListFiles(pattern string) []FileEntry {
 	if pattern == "" {
 		return mq.manifest.Files
 	}
 
-	// Filter files by glob pattern
 	var matches []FileEntry
 	for _, file := range mq.manifest.Files {
-		// Try matching against full path first
-		matched, err := filepath.Match(pattern, file.Path)
-		if err != nil {
-			// Invalid pattern - skip this file
-			continue
-		}
-		if matched {
-			matches = append(matches, file)
-			continue
-		}
-
-		// Also try matching against basename for convenience
-		// This allows "*.log" to match "dir/file.log"
-		basename := filepath.Base(file.Path)
-		matched, err = filepath.Match(pattern, basename)
-		if err == nil && matched {
+		if mq.matchesPattern(pattern, file.Path) {
 			matches = append(matches, file)
 		}
 	}
 	return matches
+}
+
+// matchesPattern reports whether p, a recorded path, matches pattern as
+// ListFiles matches it.
+func (mq *ManifestQuery) matchesPattern(pattern, p string) bool {
+	if ok, err := filepath.Match(pattern, p); err == nil && ok {
+		return true
+	}
+	// The base name, so "*.log" matches "dir/file.log".
+	if ok, err := filepath.Match(pattern, filepath.Base(p)); err == nil && ok {
+		return true
+	}
+	// The path relative to the source, in slash form. A Windows source's
+	// paths are slashed first, as restore lays them out (#1047).
+	src, entry := mq.manifest.SourcePath, p
+	if windowsSourcePath(src) || (src == "" && windowsSourcePath(p)) {
+		src, entry = strings.ReplaceAll(src, `\`, "/"), strings.ReplaceAll(p, `\`, "/")
+	}
+	rel := filepath.ToSlash(RelativeToSource(src, entry))
+	slashPattern := filepath.ToSlash(pattern)
+	if ok, err := path.Match(slashPattern, rel); err == nil && ok {
+		return true
+	}
+	ok, err := path.Match(slashPattern, path.Base(rel))
+	return err == nil && ok
+}
+
+// ValidatePattern returns an error when pattern is not a valid ListFiles glob,
+// which would match nothing (#1433).
+func ValidatePattern(pattern string) error {
+	if _, err := filepath.Match(pattern, ""); err != nil {
+		return fmt.Errorf("invalid glob pattern %q: %w", pattern, err)
+	}
+	if _, err := path.Match(filepath.ToSlash(pattern), ""); err != nil {
+		return fmt.Errorf("invalid glob pattern %q: %w", pattern, err)
+	}
+	return nil
 }
 
 // FilesInShard returns all files in a specific shard

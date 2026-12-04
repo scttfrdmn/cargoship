@@ -42,7 +42,9 @@ The download command provides efficient selective extraction by:
 3. Only downloading and extracting necessary chunks (10x faster than full download)
 
 Selective extraction options:
-  --pattern    : Glob pattern matching (e.g., "*.log", "data/*.csv")
+  --pattern    : Glob pattern, matched against the path relative to the
+                 uploaded directory, the full path, or the file name
+                 (e.g., "*.log", "data/*.csv")
   --files      : Comma-separated file paths, matched as restore --file matches:
                  the recorded path, a unique path suffix, or a unique file name
   --shard-ids  : Only download specific shard IDs (0-7 by default)
@@ -72,6 +74,10 @@ Examples:
 			ctx := context.Background()
 			if workers < 1 {
 				return fmt.Errorf("%w: --workers must be at least 1 (got %d)", ErrUsage, workers)
+			}
+			// #1433: a malformed pattern matched nothing.
+			if err := manifest.ValidatePattern(pattern); err != nil {
+				return fmt.Errorf("%w: --pattern: %v", ErrUsage, err)
 			}
 
 			// #1238: the upload's URL, parsed as info parses it.
@@ -244,7 +250,7 @@ Examples:
 		},
 	}
 
-	cmd.Flags().StringVar(&pattern, "pattern", "", "Filter files by glob pattern (e.g., '*.log')")
+	cmd.Flags().StringVar(&pattern, "pattern", "", patternFlagUsage)
 	cmd.Flags().StringSliceVar(&files, "files", nil, "Comma-separated file paths to download: the recorded path, a unique path suffix, or a unique file name (as restore --file)")
 	cmd.Flags().IntSliceVar(&shardIDs, "shard-ids", nil, "Comma-separated list of shard IDs to download (0-7)")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)

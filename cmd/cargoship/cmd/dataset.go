@@ -475,7 +475,7 @@ func newDatasetDiffCmd() *cobra.Command {
 			}
 			fetch := inMemoryFetch(all)
 			resolve := func(sel string) (*manifest.Manifest, error) {
-				m, err := resolveSelector(ctx, all, fetch, datasetID, sel)
+				m, err := resolveSelector(ctx, all, fetch, datasetID, sel, time.Local)
 				return checkUnreadableSelection(cmd.ErrOrStderr(), unreadable, datasetID, selectorOrdinal(sel), m, err)
 			}
 
@@ -524,16 +524,16 @@ func newDatasetDiffCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().StringVar(&datasetID, "dataset-id", "", "Dataset ID (from 'cargoship dataset list')")
-	cmd.Flags().StringVar(&fromSel, "from", "", "Baseline version: a number (v2 → 2) or a date (YYYY-MM-DD)")
-	cmd.Flags().StringVar(&toSel, "to", "", "Target version: a number or date; default HEAD (latest)")
+	cmd.Flags().StringVar(&fromSel, "from", "", "Baseline version: a number (v2 → 2) or a date (YYYY-MM-DD, local time: the last version made by the end of that day)")
+	cmd.Flags().StringVar(&toSel, "to", "", "Target version: a number or date (local time); default HEAD (latest)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output as JSON")
 	return cmd
 }
 
 // resolveSelector parses a CLI version selector — "" (HEAD), an ordinal like "2"
-// or "v2", or a date "YYYY-MM-DD" — and resolves it to a manifest via
-// selectDatasetVersion.
-func resolveSelector(ctx context.Context, all []*manifest.Manifest, fetch manifest.ChainFetcher, datasetID, sel string) (*manifest.Manifest, error) {
+// or "v2", or a date "YYYY-MM-DD", the end of that day in loc — and resolves it
+// to a manifest via selectDatasetVersion.
+func resolveSelector(ctx context.Context, all []*manifest.Manifest, fetch manifest.ChainFetcher, datasetID, sel string, loc *time.Location) (*manifest.Manifest, error) {
 	sel = strings.TrimSpace(sel)
 	if sel == "" || strings.EqualFold(sel, "head") {
 		return selectDatasetVersion(ctx, all, fetch, datasetID, 0, time.Time{})
@@ -541,8 +541,15 @@ func resolveSelector(ctx context.Context, all []*manifest.Manifest, fetch manife
 	if n, err := strconv.Atoi(strings.TrimPrefix(sel, "v")); err == nil {
 		return selectDatasetVersion(ctx, all, fetch, datasetID, n, time.Time{})
 	}
-	if d, err := time.Parse("2006-01-02", sel); err == nil {
-		return selectDatasetVersion(ctx, all, fetch, datasetID, 0, d.Add(24*time.Hour-time.Nanosecond))
+	// #1433: a date is a whole day in loc, as restore --as-of reads it
+	// (parseAsOf, #1043); read as a UTC day, it missed or took a version made
+	// near midnight away from UTC.
+	if _, err := time.Parse("2006-01-02", sel); err == nil {
+		asOf, err := parseAsOf(sel, loc)
+		if err != nil {
+			return nil, err
+		}
+		return selectDatasetVersion(ctx, all, fetch, datasetID, 0, asOf)
 	}
 	return nil, fmt.Errorf("invalid version selector %q (use a number like 2, v2, or a date YYYY-MM-DD)", sel)
 }
