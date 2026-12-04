@@ -1820,13 +1820,9 @@ func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGro
 		}
 	}
 
-	// #1430: the decode is bounded by what comp should decode to: the frame,
-	// or, when the Range was ignored, the whole object, every frame's span.
-	want := fr.UncompressedSize
-	if !partial {
-		want = framesUncompressedEnd(g.chunk.Frames)
-	}
-	raw, err := decodeZstdFrame(comp, want)
+	// #1430: the decode is bounded by what the frame records it decodes to.
+	// comp is the frame alone even when the Range was ignored (#1429).
+	raw, err := decodeZstdFrame(comp, fr.UncompressedSize)
 	if err != nil {
 		se.noteFailure(stats, all, fmt.Errorf("%s: %w", label, err))
 		return
@@ -1943,16 +1939,6 @@ func tarHeaderBefore(raw []byte, dataStart int64) (*tar.Header, bool) {
 		return nil, false
 	}
 	return hdr, true
-}
-
-// framesUncompressedEnd returns where the last of frames ends in the chunk's
-// uncompressed stream: what the whole object decodes to.
-func framesUncompressedEnd(frames []FrameEntry) int64 {
-	var end int64
-	for _, f := range frames {
-		end = max(end, f.UncompressedOffset+f.UncompressedSize)
-	}
-	return end
 }
 
 // frameDecodeSlack is how far past its recorded size a frame's decode may run
