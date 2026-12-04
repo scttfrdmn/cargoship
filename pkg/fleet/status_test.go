@@ -337,6 +337,65 @@ func TestStatusKey(t *testing.T) {
 	}
 }
 
+// TestListWriterStatuses_WriterIDFromKey pins #1423: a heartbeat's writer id
+// was taken from its body, so writer A could write writer_id: B into
+// writers/A/status.json and appear as B (two B rows, no A, B's alerts
+// firing). The id now comes from the key. A body that names another writer
+// is reported on its key's writer as an unparseable heartbeat; one that
+// names none takes the key's.
+func TestListWriterStatuses_WriterIDFromKey(t *testing.T) {
+	ok := []SourceStatus{{OK: true}}
+	api := &fakeReadAPI{
+		commonPrefixes: []string{"nas/writers/A/", "nas/writers/B/", "nas/writers/C/"},
+		objects: map[string][]byte{
+			"nas/writers/A/status.json": mustJSON(t, WriterStatus{WriterID: "B", Sources: ok}),
+			"nas/writers/B/status.json": mustJSON(t, WriterStatus{WriterID: "B", Sources: ok}),
+			"nas/writers/C/status.json": mustJSON(t, WriterStatus{Sources: ok}),
+		},
+	}
+	got, silent, err := ListWriterStatuses(context.Background(), api, "bucket", "nas")
+	if err != nil {
+		t.Fatalf("ListWriterStatuses: %v", err)
+	}
+	var ids []string
+	for _, st := range got {
+		ids = append(ids, st.WriterID)
+	}
+	sort.Strings(ids)
+	if strings.Join(ids, ",") != "B,C" {
+		t.Errorf("heartbeat writer ids = %v, want B and C, each once: A's heartbeat must not appear as B", ids)
+	}
+	if len(silent) != 1 || silent[0].WriterID != "A" || !silent[0].Unparseable {
+		t.Fatalf("silent = %+v, want writer A, its heartbeat reported as unparseable", silent)
+	}
+	if silent[0].WrongWriterID != "B" {
+		t.Errorf("WrongWriterID = %q, want the id the body names, B", silent[0].WrongWriterID)
+	}
+	if s := silent[0]; s.InFirstBackup(fakeModTime, time.Hour) {
+		t.Error("a writer whose heartbeat names another writer is not in its first backup: fleet monitor must alert on it")
+	}
+}
+
+// TestValidateBase pins #1424: no fleet base with a writers segment, where a
+// writer's data prefix could hold other writers' control prefixes.
+func TestValidateBase(t *testing.T) {
+	for _, tc := range []struct {
+		base string
+		ok   bool
+	}{
+		{"", true}, {"nas", true}, {"a/b", true}, {"my-writers", true}, {"writers-x", true}, {"fleet", true},
+		{"writers", false}, {"writers/x", false}, {"a/writers", false}, {"a/writers/b", false},
+	} {
+		err := ValidateBase(tc.base)
+		if (err == nil) != tc.ok {
+			t.Errorf("ValidateBase(%q) = %v, want ok=%v", tc.base, err, tc.ok)
+		}
+		if err != nil && !strings.Contains(err.Error(), "#1424") {
+			t.Errorf("ValidateBase(%q) = %v, want it to cite #1424", tc.base, err)
+		}
+	}
+}
+
 // TestListWriterStatuses_StoredAtBoundsAge pins #1418: a heartbeat's age and
 // clock skew come from when S3 stored it as well as its updated_at, so a
 // writer whose clock runs ahead can't look fresher than S3 saw it.

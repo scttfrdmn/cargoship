@@ -64,8 +64,21 @@ Examples:
 }
 
 func runBenchmark(cmd *cobra.Command, args []string) error {
+	// #1463: each of these is a usage error, found before anything is read or
+	// generated.
 	if benchmarkFormat != "json" && benchmarkFormat != "table" {
-		return fmt.Errorf("unsupported format: %s", benchmarkFormat)
+		return fmt.Errorf("%w: unsupported --format %q (want table or json)", ErrUsage, benchmarkFormat)
+	}
+	switch benchmarkDataType {
+	case "random", "text", "binary", "mixed":
+	default:
+		return fmt.Errorf("%w: unsupported --data-type %q (want text, binary, mixed or random)", ErrUsage, benchmarkDataType)
+	}
+	if benchmarkFile == "" {
+		// A size that isn't above 0 would panic in make.
+		if n, err := parseBytes(benchmarkSize); err != nil || n <= 0 {
+			return fmt.Errorf("%w: invalid --size %q (e.g. 1MB, 10MB, 1GB)", ErrUsage, benchmarkSize)
+		}
 	}
 
 	// #1246: progress is a log, so it goes to stderr; stdout carries only the

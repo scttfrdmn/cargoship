@@ -174,6 +174,55 @@ func TestGhostshipRun_FollowRootSymlinkPinsTheTarget(t *testing.T) {
 		sourcePathsUnder(f.e.manifestsUnder(t, "writers/w1")))
 }
 
+// TestGhostshipRun_ParentSymlinkNeedsOptInAndIsPinned is #1417's repro: a
+// watch path share/docs, where share is a symbolic link, was followed without
+// follow_root_symlink and never pinned, so repointing share made the next
+// `--config-url --once` run back up the other directory's files, exit 0 and
+// report OK. Now it is refused without the key, and with it the first cycle
+// pins the directory, so the repointed link is refused.
+func TestGhostshipRun_ParentSymlinkNeedsOptInAndIsPinned(t *testing.T) {
+	f := newFleetPull(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires privilege on Windows")
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	docs1, docs2 := filepath.Join(base, "real1", "docs"), filepath.Join(base, "real2", "docs")
+	for dir, name := range map[string]string{docs1: "doc.txt", docs2: "other-secret.txt"} {
+		require.NoError(t, os.MkdirAll(dir, 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("cargoship-test 1417 "+name+"\n"), 0o600))
+	}
+	share := filepath.Join(base, "share")
+	require.NoError(t, os.Symlink(filepath.Join(base, "real1"), share))
+	docs := filepath.Join(share, "docs")
+
+	f.publish(t, "w1", "w1", f.linkConfig("w1", 1, "", docs, false))
+	out, err := f.runOnce(t, "w1")
+	require.Error(t, err, "a parent link without follow_root_symlink must be refused: %s", out)
+	assert.Contains(t, err.Error(), "watch path "+docs+" resolves to "+docs1+" through the symbolic link "+share)
+	assert.Empty(t, f.e.manifestsUnder(t, "writers/w1"), "nothing may be backed up")
+	st := f.status(t, "w1")
+	require.Len(t, st.Sources, 1)
+	assert.False(t, st.Sources[0].OK)
+
+	f.publish(t, "w1", "w1", f.linkConfig("w1", 2, "allow_scope_expansion: true\n", docs, true))
+	out, err = f.runOnce(t, "w1")
+	require.NoError(t, err, out)
+	assert.Equal(t, map[string]string{docs: docs1}, f.rootLinksOf(t, "w1"), "the first cycle pins the directory")
+	assert.Equal(t, []string{filepath.ToSlash(docs1)}, sourcePathsUnder(f.e.manifestsUnder(t, "writers/w1")))
+
+	retarget(t, share, filepath.Join(base, "real2"))
+	out, err = f.runOnce(t, "w1")
+	require.Error(t, err, "a repointed parent link must be refused: %s", out)
+	assert.Contains(t, err.Error(), "watch path "+docs+" resolves to "+docs2+" through the symbolic link "+share+
+		", but this writer pinned it to "+docs1)
+	st = f.status(t, "w1")
+	require.Len(t, st.Sources, 1)
+	assert.False(t, st.Sources[0].OK, "the heartbeat must report the refusal")
+	assert.Equal(t, []string{filepath.ToSlash(docs1)}, sourcePathsUnder(f.e.manifestsUnder(t, "writers/w1")),
+		"real2's files must not be backed up")
+}
+
 // TestGhostshipRun_ConfigFileFollowsRootSymlink: a --config file can opt in
 // too. It has no baseline, so the pin lasts as long as the process.
 func TestGhostshipRun_ConfigFileFollowsRootSymlink(t *testing.T) {

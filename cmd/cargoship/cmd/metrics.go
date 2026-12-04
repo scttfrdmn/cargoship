@@ -45,7 +45,7 @@ Examples:
 
 func runMetrics(cmd *cobra.Command, args []string) error {
 	if !metricsTest {
-		return fmt.Errorf("use --test flag to send test metrics to CloudWatch")
+		return fmt.Errorf("%w: use --test flag to send test metrics to CloudWatch", ErrUsage) // #1463
 	}
 
 	fmt.Printf("🔍 Testing CloudWatch metrics integration...\n")

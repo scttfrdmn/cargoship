@@ -78,20 +78,30 @@ func NewTransporter(client *s3.Client, config awsconfig.S3Config) *Transporter {
 	// feature/s3/transfermanager. transfermanager aborts a failed multipart upload
 	// by default (no LeavePartsOnError knob) and manages its own part buffers (no
 	// BufferProvider); part size and concurrency map directly.
-	uploader := NewTransferClient(client, func(o *transfermanager.Options) {
-		o.PartSizeBytes = config.MultipartChunkSize
-		o.Concurrency = config.Concurrency
-		// #522: transfermanager defaults to calculating a CRC32 on every upload,
-		// which is ~5% of upload CPU and redundant with CargoShip's own per-archive
-		// SHA-256 (#271) + verify-on-restore. Only compute a checksum when the API
-		// requires it. TLS still protects bytes on the wire.
-		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
-	})
+	uploader := NewTransferClient(client, transferOptions(config))
 
 	return &Transporter{
 		client:   client,
 		uploader: uploader,
 		config:   config,
+	}
+}
+
+// transferOptions are the transfermanager options config sets, shared by
+// Transporter and OptimizedTransporter.
+func transferOptions(config awsconfig.S3Config) func(*transfermanager.Options) {
+	return func(o *transfermanager.Options) {
+		o.PartSizeBytes = config.MultipartChunkSize
+		o.Concurrency = config.Concurrency
+		// #1493: the size at which an object goes multipart. It was validated
+		// (5 MB-5 GB) and then read by nothing, so every object switched at
+		// transfermanager's 16 MiB default. 0 keeps that default.
+		o.MultipartUploadThreshold = config.MultipartThreshold
+		// #522: transfermanager defaults to calculating a CRC32 on every upload,
+		// which is ~5% of upload CPU and redundant with CargoShip's own per-archive
+		// SHA-256 (#271) + verify-on-restore. Only compute a checksum when the API
+		// requires it. TLS still protects bytes on the wire.
+		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 	}
 }
 

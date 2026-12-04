@@ -185,18 +185,19 @@ func hasChanged(local FileInfo, manifest FileEntry, opts *SyncOptions) bool {
 
 // sameModTime reports whether a local modification time matches a recorded one.
 // Besides exact equality, it accepts the recorded time truncated to a coarser
-// filesystem's precision (NTFS's 100 ns, 1µs, 1s, or FAT's 2s). Restoring onto
-// such a filesystem rounds the time down, and that must not make every restored
-// file look changed. An older copy almost never lands exactly on that truncation.
+// filesystem's precision (NTFS's 100 ns, 1µs, exFAT's 10 ms, 1s, or FAT's 2s).
+// Restoring onto such a filesystem rounds the time down, and that must not make
+// every restored file look changed. An older copy almost never lands exactly on
+// that truncation.
 //
 // #1004: 100 ns was missing, so a tree recorded with nanosecond times on Linux or
 // macOS and restored onto NTFS read as changed in every file and was re-uploaded
-// in full by the next sync.
+// in full by the next sync. #1454: the same for exFAT's 10 ms.
 func sameModTime(local, recorded time.Time) bool {
 	if local.Equal(recorded) {
 		return true
 	}
-	for _, d := range []time.Duration{ntfsTimePrecision, time.Microsecond, time.Second, 2 * time.Second} {
+	for _, d := range []time.Duration{ntfsTimePrecision, time.Microsecond, exfatTimePrecision, time.Second, 2 * time.Second} {
 		if local.Equal(recorded.Truncate(d)) {
 			return true
 		}
@@ -668,6 +669,13 @@ func (e *UnreadableManifestsError) Unwrap() []error {
 // list prefix, so a prefix with its own "uploads" segment parses correctly.
 func ListAllManifests(ctx context.Context, s3Client *s3.Client, bucket, prefix string) ([]*Manifest, error) {
 	return listAllManifests(ctx, s3Client, bucket, prefix, plaintextManifests)
+}
+
+// ListAllManifestsWithDecryption is ListAllManifests that also reads encrypted
+// manifests, decrypting them with kmsClient, as sync's own lookup does.
+func ListAllManifestsWithDecryption(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient,
+	bucket, prefix string) ([]*Manifest, error) {
+	return listAllManifests(ctx, s3Client, bucket, prefix, decryptingManifests(kmsClient))
 }
 
 // manifestReader is how a lister reads the final manifests it finds.

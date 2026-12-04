@@ -72,7 +72,7 @@ func TestWatchRoot(t *testing.T) {
 		{name: "moved, file mode", path: latest, follow: true, pinned: run43, hints: fileRootLinkHints,
 			wantErr: []string{"pinned it to " + run43, "or restart the agent"}},
 		{name: "no longer a link", path: run42, follow: true, pinned: run43, hints: pullRootLinkHints, wantErr: []string{
-			"watch path " + run42 + " is no longer a symbolic link, but this writer pinned it to " + run43,
+			"watch path " + run42 + " is no longer reached through a symbolic link, but this writer pinned it to " + run43,
 			"Point the link back at " + run43}},
 		{name: "followed, dangling", path: dangling, follow: true,
 			wantErr: []string{"watch path " + dangling + " is a symbolic link to " + filepath.Join(base, "missing") +
@@ -156,4 +156,61 @@ func TestGhostshipPipelineParams_SourceLink(t *testing.T) {
 
 	cfg = newSyncPipelineConfig(ghostshipPipelineParams(syncRunParams{sourcePath: "/data/a"}, nil, "full", "", nil, "", 1))
 	assert.Empty(t, cfg.SourceLink, "a watch path that is a directory records no link")
+}
+
+// TestWatchRoot_ParentLink pins #1417: a watch path with a symbolic link in a
+// parent directory (/x/share/docs, where share is a link) is followed through
+// that link as much as a watch path that is a link itself. It is refused
+// without follow_root_symlink, and pinned with it, so a repointed parent link
+// is refused rather than backed up under the same dataset. watchRoot used to
+// check only the last component, so it backed up wherever share pointed.
+func TestWatchRoot_ParentLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires privilege on Windows")
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	real1, real2 := filepath.Join(base, "real1"), filepath.Join(base, "real2")
+	for _, d := range []string{real1, real2} {
+		require.NoError(t, os.MkdirAll(filepath.Join(d, "docs"), 0o750))
+	}
+	share := filepath.Join(base, "share")
+	require.NoError(t, os.Symlink(real1, share))
+	docs := filepath.Join(share, "docs")
+	docs1, docs2 := filepath.Join(real1, "docs"), filepath.Join(real2, "docs")
+
+	_, _, err = watchRoot(docs, false, "", pullRootLinkHints)
+	require.Error(t, err, "a parent link must need the opt-in")
+	assert.Contains(t, err.Error(), "watch path "+docs+" resolves to "+docs1+" through the symbolic link "+share+
+		", and ghostship follows a symlinked watch path only when its config sets follow_root_symlink: true on it")
+	assert.Contains(t, err.Error(), "or watch "+docs1+" itself")
+
+	_, _, err = watchRoot(docs, false, "", argRootLinkHints)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Pass "+docs1+" itself")
+
+	dir, pin, err := watchRoot(docs, true, "", pullRootLinkHints)
+	require.NoError(t, err)
+	assert.Equal(t, docs1, dir, "followed to the directory the path resolves to")
+	assert.True(t, pin, "the first cycle pins it")
+
+	dir, pin, err = watchRoot(docs, true, docs1, pullRootLinkHints)
+	require.NoError(t, err)
+	assert.Equal(t, docs1, dir)
+	assert.False(t, pin)
+
+	// share is repointed: refused, naming both directories.
+	require.NoError(t, os.Remove(share))
+	require.NoError(t, os.Symlink(real2, share))
+	_, _, err = watchRoot(docs, true, docs1, pullRootLinkHints)
+	require.Error(t, err, "a repointed parent link must be refused")
+	assert.Contains(t, err.Error(), "watch path "+docs+" resolves to "+docs2+" through the symbolic link "+share+
+		", but this writer pinned it to "+docs1+" when it first backed it up (#1359), so it refuses to back up "+docs2)
+
+	// share becomes a directory: no longer through a link, still pinned.
+	require.NoError(t, os.Remove(share))
+	require.NoError(t, os.MkdirAll(filepath.Join(share, "docs"), 0o750))
+	_, _, err = watchRoot(docs, true, docs1, pullRootLinkHints)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "watch path "+docs+" is no longer reached through a symbolic link, but this writer pinned it to "+docs1)
 }

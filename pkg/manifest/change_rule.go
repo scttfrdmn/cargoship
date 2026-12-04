@@ -6,6 +6,10 @@ import "time"
 // on Linux or macOS comes back truncated to it once the file is on NTFS.
 const ntfsTimePrecision = 100 * time.Nanosecond
 
+// exfatTimePrecision is the unit exFAT stores modification times in (#1454): a
+// 2 s time plus a 10 ms increment. External drives are commonly exFAT.
+const exfatTimePrecision = 10 * time.Millisecond
+
 // FileChanged reports whether a local file with the given size and modification
 // time differs from its entry in a previous manifest, by the rule sync uses
 // (#918): any size difference, or any modification-time difference beyond a

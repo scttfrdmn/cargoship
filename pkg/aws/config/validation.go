@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -35,9 +36,28 @@ func (errs ValidationErrors) Error() string {
 	return fmt.Sprintf("%d validation error(s):\n  - %s", len(errs), strings.Join(msgs, "\n  - "))
 }
 
+// ErrTransferAccelerationUnsupported is the error for an S3Config that sets
+// UseTransferAcceleration (#1493). The field used to be accepted and read by
+// nothing, so a config that asked for acceleration got none, and no word about
+// it. CargoShip doesn't support it: it bills extra per GB transferred and
+// needs the bucket set up for it. A library caller that wants it can set
+// UseAccelerate on its own S3 client's options.
+var ErrTransferAccelerationUnsupported = errors.New(
+	"s3.use_transfer_acceleration is not supported: CargoShip doesn't use S3 Transfer Acceleration " +
+		"(it bills extra per GB and needs the bucket set up for it); remove the key or set it to false")
+
 // ValidateStrict performs comprehensive validation with all checks
 func (c *S3Config) ValidateStrict() error {
 	var errs ValidationErrors
+
+	// #1493: accepted and never read; refused rather than ignored.
+	if c.UseTransferAcceleration {
+		errs = append(errs, ValidationError{
+			Field:   "UseTransferAcceleration",
+			Value:   true,
+			Message: ErrTransferAccelerationUnsupported.Error(),
+		})
+	}
 
 	// Bucket validation
 	if c.Bucket == "" {
@@ -144,6 +164,10 @@ func (c *S3Config) Validate() error {
 
 	if c.MultipartChunkSize < 5*1024*1024 {
 		return fmt.Errorf("multipart chunk size must be at least 5MB (got %d bytes)", c.MultipartChunkSize)
+	}
+
+	if c.UseTransferAcceleration { // #1493
+		return ErrTransferAccelerationUnsupported
 	}
 
 	return nil

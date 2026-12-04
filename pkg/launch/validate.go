@@ -53,6 +53,13 @@ func ValidateConfig(c *GhostShipConfig) []ConfigIssue {
 	if c.EncryptManifest && strings.TrimSpace(c.S3Config.KMSKeyID) == "" {
 		add(SeverityError, "encrypt_manifest", "encrypt_manifest requires s3_config.kms_key_id")
 	}
+	// #1493: accepted and never read, so a config that asked for S3 Transfer
+	// Acceleration got none; refused rather than ignored.
+	if c.S3Config.UseTransferAcceleration {
+		add(SeverityError, "s3_config.use_transfer_acceleration",
+			"s3_config.use_transfer_acceleration is not supported: CargoShip doesn't use S3 Transfer Acceleration "+
+				"(it bills extra per GB and needs the bucket set up for it); remove the key or set it to false")
+	}
 
 	if len(c.WatchPaths) == 0 {
 		add(SeverityError, "watch_paths", "at least one watch path is required")

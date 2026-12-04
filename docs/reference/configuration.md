@@ -44,8 +44,8 @@ Only these keys change what a command does; a command-line flag wins over each:
 | `aws.profile` | The AWS profile when a command's `--profile`, `AWS_PROFILE` and `AWS_DEFAULT_PROFILE` name none. |
 | `storage.default_storage_class` | The default `--storage-class` of `upload` and `sync`. |
 | `storage.kms_key_id` | The default `--kms-key-id` of `upload` and `sync`. |
-| `security.require_encryption` | When `true`, `upload` and `sync` refuse to run without a KMS key (from `--kms-key-id` or `storage.kms_key_id`). |
-| `storage.sse_encryption` | Only checked with `require_encryption`: `false` contradicts it, so the command refuses. |
+| `security.require_encryption` | When `true`, `upload` and `sync` refuse to run without a KMS key (from `--kms-key-id` or `storage.kms_key_id`). `true` or `false`, unquoted: any other value (a quoted `"true"`, `1`, an empty value) stops every command with exit `2`. |
+| `storage.sse_encryption` | Only checked with `require_encryption`: `false` contradicts it, so the command refuses. `true` or `false`, unquoted; any other value stops every command with exit `2`. |
 | `magika.*` | [Magika file-type detection](/guides/features/magika) (see [`magika`](#magika)). |
 | `cost_control.budget_store_location` | The budget store that `upload`, `create upload`, `migrate`, `sync`, `resume` and `ghostship run` enforce budgets from, and that `budget` (without `--store`), `alerts`, the `cost` reports, `dashboard` and `fleet monitor` use. `CARGOSHIP_BUDGET_STORE` overrides it. An absolute path, `~/path`, or `s3://bucket/prefix`; anything else is a usage error. See [where budgets are stored](/guides/cost/budgets#where-budgets-are-stored). |
 | `cost_control.pricing.discounts` | Contract discounts, such as an EDP or a PPA: a list of `{name, percent, storage_classes, components}` taken off list prices one after another. Every cost estimate, cost record and budget check is net of them, with the list and savings beside. See [`cost_control.pricing`](#cost-control-pricing). |

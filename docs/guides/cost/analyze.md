@@ -74,8 +74,8 @@ and net of your [contract pricing](/guides/cost/pricing#contract-pricing). See
 - **Live first.** It reads the bucket's region's prices from the Price List with
   the credentials `--profile` names (or the default chain), which need
   `pricing:GetProducts`. A price the Price List can't give comes from the
-  built-in table, and stderr says so, once per storage class and reason, with
-  the table's date:
+  built-in table, and stderr says so, once per storage class, component and
+  reason, with the table's date:
 
   ```
   ⚠️  pricing: STANDARD_IA storage priced from CargoShip's built-in table (verified 2026-12-03, 0 days old): the AWS Price List API couldn't be reached (…)
@@ -85,7 +85,8 @@ and net of your [contract pricing](/guides/cost/pricing#contract-pricing). See
   monitoring fee and DEEP_ARCHIVE GETs always come from the table.
 - **Storage:** each class at its own price per GB-month, with every object
   billed at least the class's minimum size (128 KB in STANDARD_IA, ONEZONE_IA and
-  GLACIER_IR; 40 KB of overhead in GLACIER and DEEP_ARCHIVE).
+  GLACIER_IR). GLACIER and DEEP_ARCHIVE add 40 KB of overhead to every object,
+  8 KB of it at STANDARD's price and 32 KB at the class's.
 - **Monitoring:** the INTELLIGENT_TIERING fee, $0.0025 per 1,000 objects a month,
   for objects of 128 KB or more. AWS doesn't monitor smaller ones, so a bucket of
   small INTELLIGENT_TIERING objects pays no fee and shows no saving on it.

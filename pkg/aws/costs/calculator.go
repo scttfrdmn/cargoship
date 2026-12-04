@@ -92,8 +92,8 @@ func NewCalculatorWithPricing(region string, pricingService *pricing.Service) *C
 }
 
 // WarnFallbacks makes c tell notify of each price it takes from the fallback
-// table (pricingfallback.Warn prints it on stderr, once per run per class and
-// reason), and returns c.
+// table (pricingfallback.Warn prints it on stderr, once per run per class,
+// component and reason), and returns c.
 func (c *Calculator) WarnFallbacks(notify func(pricingfallback.Fallback)) *Calculator {
 	c.notify = notify
 	return c
@@ -692,8 +692,12 @@ func (c *Calculator) EstimateWithComparison(
 	totalSizeGB float64,
 	storageClass config.StorageClass,
 ) (*ComparisonEstimate, error) {
-	// Calculate file statistics
-	avgFileSizeKB := (totalSizeGB * 1024 * 1024) / float64(fileCount)
+	// Calculate file statistics. No files have no average: 0/0 was NaN, which
+	// JSON can't encode (#1445).
+	var avgFileSizeKB float64
+	if fileCount > 0 {
+		avgFileSizeKB = (totalSizeGB * 1024 * 1024) / float64(fileCount)
+	}
 
 	// Estimate chunk count (assume 100 files per chunk or 10MB per chunk, whichever is smaller)
 	filesPerChunk := 100
@@ -805,9 +809,9 @@ func (c *Calculator) estimateNaiveUploadCost(
 		TotalSizeGB:  totalSizeGB,
 	}
 
-	// Calculate storage cost with minimum object size penalty
-	chargedSizeGB := c.calculateChargedSize(fileCount, totalSizeGB, storageClass, avgFileSizeKB)
-	storageCost := c.calculateStorageCost(ctx, chargedSizeGB, storageClass)
+	// Storage as S3 bills one object a file: the class's minimum billable
+	// size, or GLACIER's and DEEP_ARCHIVE's overhead on every object (#1445).
+	storageCost := c.BilledStorage(ctx, storageClass, fileCount, totalSizeGB, avgFileSizeKB).NetCost
 
 	// Calculate request cost (one PUT per file)
 	requestCost := c.calculateRequestCost(ctx, fileCount, storageClass)
@@ -837,8 +841,13 @@ func (c *Calculator) estimateChunkedUploadCost(
 		TotalSizeGB:  totalSizeGB,
 	}
 
-	// Calculate storage cost (no minimum size penalty for large chunks)
-	storageCost := c.calculateStorageCost(ctx, totalSizeGB, storageClass)
+	// Storage as S3 bills the chunks: large chunks pay no minimum size, but
+	// each GLACIER or DEEP_ARCHIVE chunk carries the 40 KB overhead (#1445).
+	var avgChunkKB float64
+	if chunkCount > 0 {
+		avgChunkKB = totalSizeGB * 1024 * 1024 / float64(chunkCount)
+	}
+	storageCost := c.BilledStorage(ctx, storageClass, chunkCount, totalSizeGB, avgChunkKB).NetCost
 
 	// Calculate request cost (one PUT per chunk)
 	requestCost := c.calculateRequestCost(ctx, chunkCount, storageClass)
@@ -854,8 +863,24 @@ func (c *Calculator) estimateChunkedUploadCost(
 	return estimate, nil
 }
 
+// BilledStorage is a month of storage of objects objects totalling sizeGB,
+// averaging avgObjectKB, in storageClass, as S3 bills it, at list and net of
+// c's contract (pricingfallback.BilledStorageGB, #1445): each object billed at
+// least the class's minimum size, and GLACIER's and DEEP_ARCHIVE's 40 KB on
+// every object, 32 KB at the class's price and 8 KB at STANDARD's.
+func (c *Calculator) BilledStorage(ctx context.Context, storageClass config.StorageClass, objects int, sizeGB, avgObjectKB float64) pricing.Amount {
+	b := pricingfallback.BilledStorageGB(storageClass, objects, sizeGB, avgObjectKB)
+	a := c.StorageRate(ctx, storageClass).Cost(b.ClassGB)
+	if b.StandardGB > 0 {
+		a = a.Plus(c.StorageRate(ctx, config.StorageClassStandard).Cost(b.StandardGB))
+	}
+	return a
+}
+
 // calculateChargedSize calculates actual charged size considering the class's
-// minimum billable object size, from the canonical table (#1276).
+// minimum billable object size, from the canonical table (#1276). It models
+// GLACIER's and DEEP_ARCHIVE's overhead as a minimum; BilledStorage prices it
+// as S3 bills it.
 func (c *Calculator) calculateChargedSize(fileCount int, totalSizeGB float64, storageClass config.StorageClass, avgFileSizeKB float64) float64 {
 	return pricingfallback.ChargedSizeGB(storageClass, fileCount, totalSizeGB, avgFileSizeKB)
 }

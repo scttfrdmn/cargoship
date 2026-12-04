@@ -78,7 +78,7 @@ cargoship upload /data/project-2024 s3://my-bucket/project-2024 \
 # ✅ Upload complete!
 # ...
 # 💡 Next steps:
-#    • Verify upload:     cargoship verify s3://my-bucket/project-2024/uploads/20260721-a1b2c3d4
+#    • Verify upload:     cargoship verify s3://my-bucket/project-2024/uploads/20260721-a1b2c3d4 --deep
 
 # Steps 3–5 address the upload by the URL that upload prints:
 #   s3://<bucket>/<prefix>/uploads/<upload-id>
