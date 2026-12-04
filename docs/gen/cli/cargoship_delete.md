@@ -23,6 +23,12 @@ last. Since a running upload saves that partial manifest every 30 seconds,
 delete refuses one saved less than 5 minutes ago: the upload may still be
 running.
 
+A run that stopped before it saved any manifest (a sync that was interrupted
+or crashed, a failed ghostship cycle) leaves only its objects under
+uploads/&lt;id&gt;/. Delete finds them by
+listing that prefix, and refuses while anything there was written, or a
+multipart upload there received a part, in the last 15 minutes.
+
 WARNING: This operation is IRREVERSIBLE. All data will be permanently deleted.
 
 Before deleting, it refuses if the upload is still needed: if a newer

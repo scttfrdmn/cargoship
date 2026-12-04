@@ -129,7 +129,9 @@ it, the error says which case you're in:
   `aws s3 ls s3://my-bucket/archives/uploads/<upload-id>/`. Only a
   `manifest.partial.json.gz` (or `manifest.partial.encrypted.json.gz`) means the
   upload never completed: resume it, upload again, or remove it with
-  `cargoship delete`.
+  `cargoship delete`. Chunks with no manifest at all are what a run that stopped
+  before it saved one leaves, such as a `sync` that was interrupted or crashed.
+  `cargoship delete` removes those too, since v0.51.0.
 - **"exists but could not be read" or "could not be parsed".** The manifest is
   there, and reading it failed. For `manifest.encrypted.json.gz` that is usually a
   KMS denial: your identity needs `kms:Decrypt` on the key the upload used. Before

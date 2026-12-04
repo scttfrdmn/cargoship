@@ -15,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go/middleware"
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
@@ -59,6 +60,12 @@ its run saved, is deleted the same way from its partial manifest, which goes
 last. Since a running upload saves that partial manifest every 30 seconds,
 delete refuses one saved less than 5 minutes ago: the upload may still be
 running.
+
+A run that stopped before it saved any manifest (a sync that was interrupted
+or crashed, a failed ghostship cycle) leaves only its objects under
+uploads/<id>/. Delete finds them by
+listing that prefix, and refuses while anything there was written, or a
+multipart upload there received a part, in the last 15 minutes.
 
 WARNING: This operation is IRREVERSIBLE. All data will be permanently deleted.
 
@@ -138,6 +145,17 @@ Examples:
 					fmt.Printf("   No final manifest: upload %s was interrupted, so its partial manifest is read instead\n", uploadID)
 				}
 			}
+			// #1563: a run that stopped before it saved a manifest of any
+			// kind (a sync that failed or was interrupted, an upload that
+			// crashed) leaves only its objects. They are found by listing.
+			var orphan *orphanState
+			if manifest.IsNotFound(err) {
+				var st orphanState
+				if st, m, err = loadOrphanUpload(ctx, s3Client, bucket, prefix, uploadID, err); err == nil {
+					orphan = &st
+					fmt.Printf("   No manifest: upload %s saved none, so its objects are found by listing uploads/%s/\n", uploadID, uploadID)
+				}
+			}
 			if err != nil {
 				return fmt.Errorf("failed to download manifest from S3: %w", err)
 			}
@@ -162,11 +180,13 @@ Examples:
 			// data and left its manifest. Only the keys that exist are counted
 			// and deleted (#1310).
 			manifestKeys := manifest.ManifestObjectKeys(prefix, uploadID)
-			if interrupted != nil {
+			if interrupted != nil || orphan != nil {
 				// #1534: a partial manifest is rewritten as its run goes, not
 				// written once, so only the objects under the upload's own
 				// uploads/<id>/ are taken from it. It goes last, as a final
 				// manifest does, so a re-run can still find what is left.
+				// #1563: with no manifest, every object under them is
+				// found by listing them (below).
 				dataKeys = underUploadRoots(dataKeys, prefix, uploadID)
 				manifestKeys = append(manifestKeys, partialManifestKeys(prefix, uploadID)...)
 			}
@@ -213,23 +233,32 @@ Examples:
 			}
 
 			// Show what will be deleted
-			if interrupted != nil {
+			switch {
+			case orphan != nil:
+				fmt.Printf("\n⚠️  Will delete upload with no manifest: %s\n", m.UploadID)
+				fmt.Printf("   Manifest:         none, final or partial; its newest object was written %s (%s)\n",
+					orphan.written.Format(time.RFC3339), humanize.Time(orphan.written))
+			case interrupted != nil:
 				fmt.Printf("\n⚠️  Will delete interrupted upload: %s\n", m.UploadID)
 				fmt.Printf("   Final manifest:   none; its partial manifest was saved %s (%s)\n",
 					interrupted.saved.Format(time.RFC3339), humanize.Time(interrupted.saved))
-			} else {
+			default:
 				fmt.Printf("\n⚠️  Will delete upload: %s\n", m.UploadID)
 			}
-			fmt.Printf("   Files:            %s files\n", humanize.Comma(m.TotalFiles))
-			if m.IsDirectUpload() {
+			switch {
+			case orphan != nil:
+				// No manifest says what the objects hold.
+			case m.IsDirectUpload():
+				fmt.Printf("   Files:            %s files\n", humanize.Comma(m.TotalFiles))
 				// #1310: no compressed size, shards or chunks to report.
 				fmt.Printf("   Size:             %s\n", humanize.Bytes(uint64(m.TotalBytes)))
 				fmt.Printf("   Storage:          %s\n", manifest.DirectStorageLabel)
-			} else {
+			default:
 				var totalCompressedSize int64
 				for _, shard := range m.Shards {
 					totalCompressedSize += shard.CompressedSize
 				}
+				fmt.Printf("   Files:            %s files\n", humanize.Comma(m.TotalFiles))
 				fmt.Printf("   Size:             %s (uncompressed)\n", humanize.Bytes(uint64(m.TotalBytes)))
 				fmt.Printf("   Compressed:       %s\n", humanize.Bytes(uint64(totalCompressedSize)))
 				fmt.Printf("   Shards:           %d shards\n", m.ShardCount)
@@ -239,9 +268,14 @@ Examples:
 			if gone > 0 {
 				fmt.Printf("   Already gone:     %d data object(s) the manifest names are not in S3\n", gone)
 			}
-			if len(unlisted) > 0 {
+			if len(unlisted) > 0 && orphan == nil {
 				fmt.Printf("   Not in manifest:  %d object(s) under uploads/%s/ the manifest doesn't name "+
 					"(a partial manifest, chunks of an interrupted run); deleted with it\n", len(unlisted), uploadID)
+			}
+			if orphan != nil && orphan.stale > 0 {
+				fmt.Printf("   Incomplete:       %d multipart upload(s) under uploads/%s/ that received no part for over %s; "+
+					"they aren't objects, so they are not deleted (S3 bills their parts until they are aborted)\n",
+					orphan.stale, uploadID, orphanQuietPeriod)
 			}
 			printKept(uploadID, kept, keptBy)
 			fmt.Printf("   Created:          %s (%s)\n", // #1254: humanize.Time says "ago"
@@ -276,6 +310,10 @@ Examples:
 					fmt.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
 					refused = true
 				}
+				if err := orphan.refusal(uploadID); err != nil { // #1563
+					fmt.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
+					refused = true
+				}
 				if refused {
 					return ErrSilent
 				}
@@ -293,6 +331,9 @@ Examples:
 				return err
 			}
 			if err := interrupted.refusal(uploadID); err != nil { // #1534
+				return err
+			}
+			if err := orphan.refusal(uploadID); err != nil { // #1563
 				return err
 			}
 
@@ -331,6 +372,16 @@ Examples:
 			// #1534: an interrupted upload may have been resumed meanwhile.
 			if interrupted != nil {
 				now, err := listUploadManifestState(ctx, s3Client, bucket, prefix, uploadID)
+				if err != nil {
+					return fmt.Errorf("unable to re-check upload %s just before the delete, so nothing was deleted: %w", uploadID, err)
+				}
+				if err := now.refusal(uploadID); err != nil {
+					return fmt.Errorf("%w (found re-checking just before the delete)", err)
+				}
+			}
+			// #1563: a run with no manifest may have resumed writing, or saved one.
+			if orphan != nil {
+				now, err := listOrphanState(ctx, s3Client, bucket, prefix, uploadID)
 				if err != nil {
 					return fmt.Errorf("unable to re-check upload %s just before the delete, so nothing was deleted: %w", uploadID, err)
 				}
@@ -996,6 +1047,157 @@ func loadInterruptedUpload(ctx context.Context, s3Client *s3.Client, kmsClient *
 			"re-run with --allow-relocated to delete only the objects under uploads/%s/", uploadID, m.UploadID, uploadID)
 	}
 	return st, m, nil
+}
+
+// orphanQuietPeriod is how long nothing under an upload with no manifest must
+// have been written before delete removes it (#1563). Such a run saves no
+// partial manifest to show it is alive, only its objects, and a chunk can take
+// minutes to store.
+const orphanQuietPeriod = 15 * time.Minute
+
+// orphanState is what an upload's own uploads/<id>/ holds when it has no
+// manifest, final or partial (#1563).
+type orphanState struct {
+	objects  int       // objects under it
+	oldest   time.Time // the oldest object's LastModified
+	written  time.Time // the newest object's LastModified
+	manifest bool      // a final or partial manifest is stored now
+	active   time.Time // the newest part (else start) of a multipart upload under it receiving parts
+	stale    int       // multipart uploads under it that received no part within orphanQuietPeriod
+	now      time.Time // S3's clock at the listing, else the local one
+}
+
+// listOrphanState lists everything under upload uploadID's own uploads/<id>/,
+// current and pre-#1012 forms, and the multipart uploads in progress there
+// with their parts. A multipart upload's object doesn't exist until it
+// completes, so its parts are the only sign of a chunk being stored.
+func listOrphanState(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string) (orphanState, error) {
+	var st orphanState
+	clock := func(md middleware.Metadata) {
+		if t, ok := awsmiddleware.GetServerTime(md); ok && st.now.IsZero() {
+			st.now = t
+		}
+	}
+	var mpus []types.MultipartUpload
+	for _, root := range uploadRoots(prefix, uploadID) {
+		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
+		for pages.HasMorePages() {
+			page, err := pages.NextPage(ctx)
+			if err != nil {
+				return st, fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
+			}
+			clock(page.ResultMetadata)
+			for _, o := range page.Contents {
+				st.objects++
+				lm := aws.ToTime(o.LastModified)
+				if lm.After(st.written) {
+					st.written = lm
+				}
+				if st.oldest.IsZero() || lm.Before(st.oldest) {
+					st.oldest = lm
+				}
+				if name := strings.TrimPrefix(aws.ToString(o.Key), root); isFinalManifestName(name) || isPartialManifestName(name) {
+					st.manifest = true
+				}
+			}
+		}
+		uploads := s3.NewListMultipartUploadsPaginator(client, &s3.ListMultipartUploadsInput{Bucket: aws.String(bucket), Prefix: aws.String(root)})
+		for uploads.HasMorePages() {
+			page, err := uploads.NextPage(ctx)
+			if err != nil {
+				return st, fmt.Errorf("list the multipart uploads under s3://%s/%s, which show whether a run is still storing "+
+					"a chunk there: %w", bucket, root, err)
+			}
+			clock(page.ResultMetadata)
+			mpus = append(mpus, page.Uploads...)
+		}
+	}
+	if st.now.IsZero() {
+		st.now = time.Now()
+	}
+	for _, u := range mpus {
+		last, err := lastPartTime(ctx, client, bucket, u)
+		if err != nil {
+			return st, err
+		}
+		if st.now.Sub(last) < orphanQuietPeriod {
+			if last.After(st.active) {
+				st.active = last
+			}
+			continue
+		}
+		st.stale++
+	}
+	return st, nil
+}
+
+// lastPartTime returns when multipart upload u last received a part, or when
+// it started if it has none.
+func lastPartTime(ctx context.Context, client *s3.Client, bucket string, u types.MultipartUpload) (time.Time, error) {
+	last := aws.ToTime(u.Initiated)
+	parts := s3.NewListPartsPaginator(client, &s3.ListPartsInput{Bucket: aws.String(bucket), Key: u.Key, UploadId: u.UploadId})
+	for parts.HasMorePages() {
+		page, err := parts.NextPage(ctx)
+		var gone *types.NoSuchUpload
+		if errors.As(err, &gone) {
+			return last, nil // completed or aborted since it was listed
+		}
+		if err != nil {
+			return last, fmt.Errorf("list the parts of the multipart upload of s3://%s/%s: %w", bucket, aws.ToString(u.Key), err)
+		}
+		for _, p := range page.Parts {
+			if lm := aws.ToTime(p.LastModified); lm.After(last) {
+				last = lm
+			}
+		}
+	}
+	return last, nil
+}
+
+// refusal returns why upload uploadID, which has no manifest, can't be
+// deleted now, or nil (also for a nil st). A run that saves no partial
+// manifest shows it is alive only by what it writes, and the manifest it
+// writes when it finishes would name objects that are gone. S3's clock is
+// used, so a local clock that runs fast can't make a running one look stopped.
+func (st *orphanState) refusal(uploadID string) error {
+	if st == nil {
+		return nil
+	}
+	const running = "so a sync or upload may still be running, and the manifest it writes would name objects that are gone. " +
+		"Make sure it has stopped, and retry once nothing under uploads/%s/ has been written for %s"
+	switch {
+	case st.manifest:
+		return fmt.Errorf("refusing to delete %s: a manifest of it is stored now, so its run saved one while delete ran; "+
+			"run delete again", uploadID)
+	case !st.active.IsZero():
+		return fmt.Errorf("refusing to delete %s: it has no manifest, and a multipart upload under it received a part %s ago, "+
+			running, uploadID, max(st.now.Sub(st.active), 0).Round(time.Second), uploadID, orphanQuietPeriod)
+	case st.now.Sub(st.written) < orphanQuietPeriod:
+		return fmt.Errorf("refusing to delete %s: it has no manifest, and an object under it was written %s ago, "+
+			running, uploadID, max(st.now.Sub(st.written), 0).Round(time.Second), uploadID, orphanQuietPeriod)
+	}
+	return nil
+}
+
+// loadOrphanUpload finds upload uploadID's objects when it has no manifest of
+// any kind (#1563): notFound is the manifest read's error, returned as it is
+// when nothing is stored under uploads/<id>/ either. The manifest returned
+// names nothing: delete finds the objects by listing the upload's own
+// prefixes, as it finds the ones an interrupted run's manifest doesn't name
+// (#1432), and keeps any another upload names.
+func loadOrphanUpload(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID string,
+	notFound error) (orphanState, *manifest.Manifest, error) {
+	st, err := listOrphanState(ctx, s3Client, bucket, prefix, uploadID)
+	if err != nil {
+		return st, nil, fmt.Errorf("upload %s has no manifest, and what is stored under it can't be looked for: %w", uploadID, err)
+	}
+	if st.objects == 0 && st.active.IsZero() && st.stale == 0 {
+		return st, nil, notFound
+	}
+	if st.manifest {
+		return st, nil, fmt.Errorf("upload %s had no manifest when delete looked, and has one now: run delete again", uploadID)
+	}
+	return st, &manifest.Manifest{UploadID: uploadID, Bucket: bucket, Prefix: prefix, CreatedAt: st.oldest}, nil
 }
 
 // partialManifestKeys returns every key a partial manifest of upload uploadID
