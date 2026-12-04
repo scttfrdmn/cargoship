@@ -447,9 +447,12 @@ Examples:
 						resumeThis = promptForResume(detectedState)
 					}
 					if resumeThis {
-						// #913: resume with the encryption the upload started with.
+						// #913, #1527: resume with the encryption the upload started with.
 						var aerr error
-						kmsKeyID, encryptManifest, aerr = resumeEncryption(detectedState, kmsKeyID, encryptManifest)
+						kmsKeyID, encryptManifest, aerr = resumeEncryption(detectedState, encryptionFlags{
+							kmsKeyID: kmsKeyID, encryptManifest: encryptManifest,
+							keySet: cmd.Flags().Changed("kms-key-id"), manifestSet: cmd.Flags().Changed("encrypt-manifest"),
+						})
 						if aerr != nil {
 							return aerr
 						}
@@ -1630,28 +1633,54 @@ func rewriteFinalManifest(ctx context.Context, s3Client *s3.Client, kmsClient en
 	return m.UploadToS3WithEncryption(ctx, s3Client, kmsClient, true)
 }
 
-// resumeEncryption reconciles the encryption flags of a resuming `upload` with
-// the settings the interrupted upload started with (#913). Unset flags adopt the
-// saved ones, so resuming an --encrypt-manifest upload without repeating its
-// flags no longer writes a plaintext manifest, and resumed chunks keep their KMS
-// key. Flags that contradict the saved settings are an error.
-func resumeEncryption(state *resume.UploadState, kmsKeyID string, encryptManifest bool) (string, bool, error) {
-	if state.KMSKeyID != "" {
-		switch {
-		case kmsKeyID == "":
-			kmsKeyID = state.KMSKeyID
-		case kmsKeyID != state.KMSKeyID:
-			return "", false, fmt.Errorf("upload %s was started with --kms-key-id %s; resume it with the same key, or use --force-restart",
-				state.UploadID, state.KMSKeyID)
-		}
+// encryptionFlags are the encryption settings a resuming `upload` was given.
+type encryptionFlags struct {
+	kmsKeyID        string // --kms-key-id, or the config file's storage.kms_key_id
+	encryptManifest bool   // --encrypt-manifest
+	keySet          bool   // --kms-key-id was on the command line, even as ""
+	manifestSet     bool   // --encrypt-manifest was on the command line, even as false
+}
+
+// keySource names where f's KMS key came from, for an error message.
+func (f encryptionFlags) keySource() string {
+	if f.keySet {
+		return "--kms-key-id " + f.kmsKeyID
 	}
-	if state.EncryptManifest {
-		if kmsKeyID == "" {
-			return "", false, fmt.Errorf("upload %s was started with --encrypt-manifest but its saved state has no KMS key", state.UploadID)
-		}
-		encryptManifest = true
+	return "storage.kms_key_id " + f.kmsKeyID + " in the config file"
+}
+
+// resumeEncryption returns the KMS key and manifest encryption a resuming
+// `upload` uses: the ones the interrupted upload started with (#913, #1527).
+// Unset flags adopt the saved settings, so resuming an --encrypt-manifest upload
+// without repeating its flags doesn't write a plaintext manifest, and resumed
+// chunks keep their KMS key. Settings that would change the encryption are a
+// usage error: a key or --encrypt-manifest added to an upload that started
+// without it, another key, or an explicit --kms-key-id "" or
+// --encrypt-manifest=false on an upload that started with it. Taking them
+// stored the chunks before the resume and after it under different encryption
+// within one upload.
+func resumeEncryption(state *resume.UploadState, f encryptionFlags) (string, bool, error) {
+	const restart = "or use --force-restart to start a new upload"
+	switch {
+	case state.KMSKeyID == "" && f.kmsKeyID != "":
+		return "", false, fmt.Errorf("%w: upload %s was started without a KMS key, and %s would encrypt only the chunks "+
+			"stored from now on; resume it without the key, %s", ErrUsage, state.UploadID, f.keySource(), restart)
+	case state.KMSKeyID != "" && f.kmsKeyID == "" && f.keySet:
+		return "", false, fmt.Errorf("%w: upload %s was started with --kms-key-id %s, and --kms-key-id \"\" would store the "+
+			"rest without it; resume it without the flag, %s", ErrUsage, state.UploadID, state.KMSKeyID, restart)
+	case state.KMSKeyID != "" && f.kmsKeyID != "" && f.kmsKeyID != state.KMSKeyID:
+		return "", false, fmt.Errorf("%w: upload %s was started with --kms-key-id %s, not %s; resume it with the same key, %s",
+			ErrUsage, state.UploadID, state.KMSKeyID, f.keySource(), restart)
+	case !state.EncryptManifest && f.encryptManifest:
+		return "", false, fmt.Errorf("%w: upload %s was started without --encrypt-manifest; resume it without the flag, %s",
+			ErrUsage, state.UploadID, restart)
+	case state.EncryptManifest && f.manifestSet && !f.encryptManifest:
+		return "", false, fmt.Errorf("%w: upload %s was started with --encrypt-manifest, and --encrypt-manifest=false would "+
+			"write its manifest in plaintext; resume it without the flag, %s", ErrUsage, state.UploadID, restart)
+	case state.EncryptManifest && state.KMSKeyID == "":
+		return "", false, fmt.Errorf("upload %s was started with --encrypt-manifest but its saved state has no KMS key", state.UploadID)
 	}
-	return kmsKeyID, encryptManifest, nil
+	return state.KMSKeyID, state.EncryptManifest, nil
 }
 
 // autoTierMayArchive reports whether --auto-tier, as configured by sel, can store

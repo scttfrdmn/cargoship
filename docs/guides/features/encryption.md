@@ -83,7 +83,10 @@ delete any you find.
 ## Resume, sync and fleet agents
 
 - **Resume** uses the key and `--encrypt-manifest` setting the upload started with.
-  A different `--kms-key-id` is refused.
+  A resume that would change them is refused (exit `2`): a different
+  `--kms-key-id`, or a key or `--encrypt-manifest` added to an upload that started
+  without one. Before v0.51.0 an added key was taken, and the chunks stored before
+  the resume weren't encrypted with it.
 - **`sync`** takes `--kms-key-id` and `--encrypt-manifest` too. The next sync
   decrypts the previous manifest to compute its delta, so it needs `kms:Decrypt`.
   Once a dataset is encrypted, a sync without the same options is refused rather
