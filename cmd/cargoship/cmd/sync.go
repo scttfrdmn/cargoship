@@ -204,10 +204,8 @@ version instead.
 			// #989: the config file's storage.default_storage_class is the
 			// --storage-class default, and security.require_encryption refuses a
 			// sync with no KMS key, from --kms-key-id or the file (above).
-			if !cmd.Flags().Changed("storage-class") && settings.StorageClass != "" {
-				storageClass = settings.StorageClass
-			}
-			if storageClass, err = validateStorageClassFlag(storageClass); err != nil { // #1463
+			// #1565: a bad class from the file names the key, not the flag.
+			if storageClass, err = writerStorageClass(cmd, storageClass, settings); err != nil { // #1463
 				return err
 			}
 			if err := requireEncryption(settings, kmsKeyID, "sync"); err != nil {

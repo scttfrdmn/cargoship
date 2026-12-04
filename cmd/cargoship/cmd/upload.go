@@ -280,10 +280,11 @@ Examples:
 			// storage.kms_key_id are the flags' defaults, and
 			// security.require_encryption refuses an upload without a key.
 			settings := userSettings()
-			if autoTier, _ := cmd.Flags().GetBool("auto-tier"); !autoTier && !cmd.Flags().Changed("storage-class") && settings.StorageClass != "" {
-				storageClass = settings.StorageClass
+			classSettings := settings // #1565: a bad class from the file names the key, not the flag
+			if autoTier, _ := cmd.Flags().GetBool("auto-tier"); autoTier {
+				classSettings = nil // --auto-tier picks the classes; the file's default isn't used
 			}
-			if storageClass, err = validateStorageClassFlag(storageClass); err != nil { // #1463
+			if storageClass, err = writerStorageClass(cmd, storageClass, classSettings); err != nil { // #1463
 				return err
 			}
 			if !cmd.Flags().Changed("kms-key-id") && settings.KMSKeyID != "" {
