@@ -333,6 +333,18 @@ Examples:
 			if tierStrategy == "tier-aware" && !autoTier {
 				return fmt.Errorf("%w: --tier-strategy=tier-aware requires --auto-tier to be enabled", ErrUsage)
 			}
+			// #1464: these only shape --auto-tier and --check-access, and were
+			// accepted and dropped without them.
+			if !autoTier {
+				if err := flagsApplyOnly(cmd, "with --auto-tier", "tier-max", "tier-hot-days", "tier-cold-days", "tier-archive-days"); err != nil {
+					return err
+				}
+			}
+			if checkAccess, _ := cmd.Flags().GetBool("check-access"); !checkAccess {
+				if err := flagsApplyOnly(cmd, "with --check-access", "fail-on"); err != nil {
+					return err
+				}
+			}
 			uploadTagMap, err := parseUploadTags(uploadTags) // Issue #183
 			if err != nil {
 				return err
@@ -540,7 +552,7 @@ Examples:
 						shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 						defer cancel()
 						if err := tracerProvider.Shutdown(shutdownCtx); err != nil {
-							_, _ = fmt.Fprintf(cmd.OutOrStderr(), "Warning: failed to shutdown tracer: %v\n", err)
+							_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to shutdown tracer: %v\n", err)
 						}
 					}()
 				}
@@ -565,7 +577,7 @@ Examples:
 				// Start metrics HTTP server in background
 				go func() {
 					if err := metricsCollector.ServeMetrics(prometheusAddr); err != nil {
-						_, _ = fmt.Fprintf(cmd.OutOrStderr(), "Warning: metrics server failed: %v\n", err)
+						_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: metrics server failed: %v\n", err)
 					}
 				}()
 
@@ -573,7 +585,7 @@ Examples:
 					shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 					defer cancel()
 					if err := metricsCollector.Shutdown(shutdownCtx); err != nil {
-						_, _ = fmt.Fprintf(cmd.OutOrStderr(), "Warning: failed to shutdown metrics server: %v\n", err)
+						_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to shutdown metrics server: %v\n", err)
 					}
 				}()
 
@@ -989,15 +1001,15 @@ Examples:
 					metricsCollector.RecordUploadError(ctx, result.UploadID, "upload_failed", "pipeline")
 				}
 
-				_, _ = fmt.Fprintf(cmd.OutOrStderr(), "\n❌ Upload failed\n")
-				_, _ = fmt.Fprintf(cmd.OutOrStderr(), "   Errors: %d\n", len(result.Errors))
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "\n❌ Upload failed\n")
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "   Errors: %d\n", len(result.Errors))
 				for i, err := range result.Errors {
 					if i < 5 { // Show first 5 errors
-						_, _ = fmt.Fprintf(cmd.OutOrStderr(), "   • %v\n", err)
+						_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "   • %v\n", err)
 					}
 				}
 				if len(result.Errors) > 5 {
-					_, _ = fmt.Fprintf(cmd.OutOrStderr(), "   ... and %d more errors\n", len(result.Errors)-5)
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "   ... and %d more errors\n", len(result.Errors)-5)
 				}
 				// #1359: and what the cleanup left in S3, however many errors there are.
 				if cerr := result.CleanupError(); cerr != nil {
@@ -1040,7 +1052,7 @@ Examples:
 						mk = kmsClient
 					}
 					if rerr := rewriteFinalManifest(ctx, s3Client, mk, m, encryptManifest); rerr != nil {
-						_, _ = fmt.Fprintf(cmd.OutOrStderr(),
+						_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 							"⚠️  DVC annotation manifest re-upload failed: %v\n", rerr)
 					} else if !quiet {
 						fmt.Println("📋 DVC stage annotations written to manifest")
@@ -1062,7 +1074,7 @@ Examples:
 				if m := pipe.GetManifest(); m != nil {
 					n, dvcErr := m.GenerateDVCFiles(outDir, dvcOpts)
 					if dvcErr != nil {
-						_, _ = fmt.Fprintf(cmd.OutOrStderr(),
+						_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 							"⚠️  DVC file generation failed: %v\n", dvcErr)
 					} else if !quiet {
 						fmt.Printf("📄 DVC files generated: %d .dvc files → %s\n", n, outDir)
@@ -1449,7 +1461,7 @@ func uploadManifestExists(ctx context.Context, s3Client *s3.Client, bucket, pref
 func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storageClass, region string, result *pipeline.Result, bytes int64, tags map[string]string) {
 	mgr, err := loadCostManager(ctx)
 	if err != nil {
-		_, _ = fmt.Fprintf(cmd.OutOrStderr(), "⚠️  cost tracking skipped: %v\n", err)
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  cost tracking skipped: %v\n", err)
 		return
 	}
 	if err := mgr.RecordCompletedUpload(
@@ -1463,7 +1475,7 @@ func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storag
 		projectID,
 		tags,
 	); err != nil {
-		_, _ = fmt.Fprintf(cmd.OutOrStderr(), "⚠️  cost tracking failed: %v\n", err)
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  cost tracking failed: %v\n", err)
 	}
 }
 
@@ -1473,7 +1485,11 @@ func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storag
 // best-effort: the store is a no-op unless the user opted in, and any error is
 // a warning, never a command failure (the upload has already succeeded).
 func recordUploadOutcome(cmd *cobra.Command, projectID, storageClass, region string, compressionLevel int, result *pipeline.Result, m *manifest.Manifest) {
-	store := cost.NewUploadHistoryStore("")
+	store, err := uploadHistoryStore() // #1464: the config file's location too
+	if err != nil {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  upload history not recorded: %v\n", err)
+		return
+	}
 	if !store.Enabled() || result == nil {
 		return
 	}
@@ -1522,7 +1538,7 @@ func recordUploadOutcome(cmd *cobra.Command, projectID, storageClass, region str
 	// Without a manifest, ShardCount stays 0 (unknown) rather than misreporting.
 
 	if err := store.Append(outcome); err != nil {
-		_, _ = fmt.Fprintf(cmd.OutOrStderr(), "⚠️  upload history not recorded: %v\n", err)
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  upload history not recorded: %v\n", err)
 	}
 }
 

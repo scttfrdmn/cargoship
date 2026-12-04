@@ -16,15 +16,15 @@ Output format is JSON for easy integration with benchmark scripts.
 
 Examples:
   # Compare CargoShip (3:1 compression) vs competitor (no compression)
-  cargoship cost benchmark-compare --size 100GB --files 10000 \
+  cargoship cost benchmark-compare --size-gb 100 --files 10000 \
     --compression-ratio 3.0 --storage-class GLACIER
 
   # Compare with deduplication
-  cargoship cost benchmark-compare --size 100GB --files 10000 \
+  cargoship cost benchmark-compare --size-gb 100 --files 10000 \
     --compression-ratio 2.0 --dedup-ratio 2.0
 
   # Competitor cost only
-  cargoship cost benchmark-compare --tool s5cmd --size 100GB --files 10000
+  cargoship cost benchmark-compare --tool s5cmd --size-gb 100 --files 10000
 
 
 ```

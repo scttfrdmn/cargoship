@@ -61,6 +61,10 @@ func NewRootCmdWithVersion(lo io.Writer, versionInfo string) *cobra.Command {
 			if err := refuseUnreadableConfig(cmd); err != nil {
 				return err
 			}
+			// #1464: a --context that isn't one was logged and ignored.
+			if _, err := newContextManager(cmd); err != nil {
+				return err
+			}
 			globalPersistentPreRun(cmd, args)
 			return nil
 		},

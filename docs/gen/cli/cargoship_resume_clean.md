@@ -7,8 +7,8 @@ Clean up old or completed upload states
 Remove old state files to free up disk space.
 
 By default, cleans up state files older than 24 hours.
-Use --completed to remove only fully completed uploads.
-Use --older-than to specify a custom age threshold.
+Use --completed to remove only fully completed uploads, whatever their age.
+Use --older-than to specify a custom age threshold. Give one or the other.
 
 Examples:
   # Clean states older than 24 hours (default)

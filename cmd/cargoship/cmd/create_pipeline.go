@@ -204,6 +204,12 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 		cleanupOnFailure = false
 	}
 
+	// #1464: a negative count panicked (makeslice) once the upload began, and
+	// 0 ran with 8.
+	if shardCount < 1 {
+		return fmt.Errorf("%w: --shards must be at least 1 (got %d)", ErrUsage, shardCount)
+	}
+
 	// Build HTTP transport configuration based on network profile and flags
 	var httpConfig *cargoconfig.HTTPTransportConfig
 	switch networkProfile {
@@ -211,8 +217,11 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 		httpConfig = cargoconfig.AggressiveHTTPTransportConfig()
 	case "conservative":
 		httpConfig = cargoconfig.ConservativeHTTPTransportConfig()
-	default:
+	case "default":
 		httpConfig = cargoconfig.DefaultHTTPTransportConfig()
+	default:
+		// #1464: any other name ran with the default profile, unannounced.
+		return fmt.Errorf("%w: --network-profile %q: must be default, aggressive or conservative", ErrUsage, networkProfile)
 	}
 
 	// Apply CLI flag overrides
@@ -427,7 +436,7 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 
 		if !result.Success {
 			// Issue #103 Phase 2: Display detailed per-shard error breakdown with classification
-			_, _ = fmt.Fprintf(cmd.OutOrStderr(), "\n❌ Upload failed for %s\n\n", sourceDir)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "\n❌ Upload failed for %s\n\n", sourceDir)
 
 			// Create error classifier
 			classifier := pipeline.NewErrorClassifier()
@@ -436,9 +445,13 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 			shardErrors := make(map[int][]*pipeline.Job)
 			errorTypeCount := make(map[pipeline.ErrorType]int)
 			var firstClassifiedError *pipeline.ClassifiedError
+			// #1464: the upload's own shards; this listed 0-7 whatever it had.
+			// NewPipeline filled in the default when --shards was 0.
+			shards := dirConfig.ShardCount
 
 			for _, job := range result.FailedJobs {
 				shardErrors[job.ShardID] = append(shardErrors[job.ShardID], job)
+				shards = max(shards, job.ShardID+1)
 
 				// Classify the first error we encounter for summary
 				if firstClassifiedError == nil && job.Error != nil {
@@ -453,47 +466,47 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 			}
 
 			// Display per-shard status
-			_, _ = fmt.Fprintf(cmd.OutOrStderr(), "Shard Status:\n")
-			for shardID := 0; shardID < 8; shardID++ { // Default 8 shards
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Shard Status:\n")
+			for shardID := 0; shardID < shards; shardID++ {
 				jobs := shardErrors[shardID]
 				if len(jobs) == 0 {
-					_, _ = fmt.Fprintf(cmd.OutOrStderr(), "  Shard %d (shard-%d): ✅ Success\n", shardID, shardID)
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "  Shard %d (shard-%d): ✅ Success\n", shardID, shardID)
 				} else {
-					_, _ = fmt.Fprintf(cmd.OutOrStderr(), "  Shard %d (shard-%d): ❌ Failed (%d jobs)\n", shardID, shardID, len(jobs))
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "  Shard %d (shard-%d): ❌ Failed (%d jobs)\n", shardID, shardID, len(jobs))
 					for _, job := range jobs {
 						if job.AttemptNumber > 1 {
-							_, _ = fmt.Fprintf(cmd.OutOrStderr(), "    • Job %d: Failed after %d attempts\n", job.ID, job.AttemptNumber)
+							_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "    • Job %d: Failed after %d attempts\n", job.ID, job.AttemptNumber)
 						} else {
-							_, _ = fmt.Fprintf(cmd.OutOrStderr(), "    • Job %d: Failed on first attempt\n", job.ID)
+							_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "    • Job %d: Failed on first attempt\n", job.ID)
 						}
 
 						// Classify and display error with type
 						if job.Error != nil {
 							classified := classifier.Classify(job.Error)
-							_, _ = fmt.Fprintf(cmd.OutOrStderr(), "      Type: %s\n", classified.Type)
-							_, _ = fmt.Fprintf(cmd.OutOrStderr(), "      %s\n", classified.UserMessage)
+							_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "      Type: %s\n", classified.Type)
+							_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "      %s\n", classified.UserMessage)
 						}
 					}
 				}
 			}
 
 			// Display error summary with most common error type
-			_, _ = fmt.Fprintf(cmd.OutOrStderr(), "\n📊 Error Summary:\n")
-			_, _ = fmt.Fprintf(cmd.OutOrStderr(), "   Total errors: %d\n", len(result.Errors))
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "\n📊 Error Summary:\n")
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "   Total errors: %d\n", len(result.Errors))
 
 			// Show error type breakdown
 			if len(errorTypeCount) > 0 {
-				_, _ = fmt.Fprintf(cmd.OutOrStderr(), "   Error types:\n")
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "   Error types:\n")
 				for errType, count := range errorTypeCount {
-					_, _ = fmt.Fprintf(cmd.OutOrStderr(), "     • %s: %d\n", errType, count)
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "     • %s: %d\n", errType, count)
 				}
 			}
 
 			// Display troubleshooting tips for the most common error type
 			if firstClassifiedError != nil && len(firstClassifiedError.TroubleshootingTips) > 0 {
-				_, _ = fmt.Fprintf(cmd.OutOrStderr(), "\n💡 Troubleshooting Tips:\n")
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "\n💡 Troubleshooting Tips:\n")
 				for _, tip := range firstClassifiedError.TroubleshootingTips {
-					_, _ = fmt.Fprintf(cmd.OutOrStderr(), "   • %s\n", tip)
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "   • %s\n", tip)
 				}
 			}
 

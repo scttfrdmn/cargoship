@@ -54,9 +54,9 @@ cargoship download S3_URL OUTPUT_DIR [flags]
       --overwrite         Replace files that already exist at the destination (by default the restore is refused)
       --pattern string    Filter files by glob pattern (e.g., '*.log')
   -r, --region string     AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
-      --shard-ids ints    Comma-separated list of shard IDs to download (0-7)
+      --shard-ids ints    Comma-separated shard IDs to download, from 0 to the upload's shard count minus 1 ('info --verbose' lists them)
       --skip-existing     Keep files that already exist at the destination and restore the rest
-      --verbose           List each selected file before downloading, and every recorded failure after
+  -v, --verbose           List each selected file before downloading, and every recorded failure after
       --workers int       Chunks (or direct-mode objects) to download and extract in parallel (default 16)
 ```
 

@@ -86,7 +86,9 @@ For scripted teardown, `delete --yes` skips the confirmation prompt. It override
 none of the checks above, so it still refuses to strand another upload. Only use it
 when you're certain of the target: prefer running a `--dry-run` in the same script
 and reviewing its output before the real run. `delete` exits non-zero if any object
-couldn't be deleted.
+couldn't be deleted. A `--dry-run` that reports the delete would be refused exits
+`1` too, and so does a declined prompt, since nothing was deleted (since v0.51.0;
+both used to exit `0`).
 
 ## You're done with the basics
 

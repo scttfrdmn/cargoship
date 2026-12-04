@@ -81,6 +81,14 @@ restore again later. See
   refused any key, `fleet monitor --once` when a writer is stale or an alert
   fails, `migrate` when it kept the original instead of deleting it, and
   `config --edit` when the edited file is invalid.
+- **A declined prompt exits `1`** (since v0.51.0): `delete`, `scuttle`,
+  `dataset prune` and `upload --auto-tier` did nothing, and say so. So does a
+  `delete --dry-run` that reports the delete would be refused. The first three,
+  and the dry run, used to exit `0`.
+- **A flag that doesn't apply is a usage error** (since v0.51.0), rather than
+  being ignored: for example `upload --tier-max` without `--auto-tier`,
+  `upload --fail-on` without `--check-access`, `cost report --period` with
+  `--format compliance`, and a `--context` that isn't a context.
 - **`fleet lock-status` exits `1` on any `CRITICAL` finding** (since v0.47.0),
   such as a fleet bucket without versioning or Object Lock, so a cron or CI
   check fails on it. `OK`, `WARN` and `UNKNOWN` (a check that couldn't

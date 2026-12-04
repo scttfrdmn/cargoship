@@ -94,7 +94,7 @@ to specify a custom location.`,
 	cmd.Flags().BoolVar(&o.goroutine, "goroutine", false, "Collect goroutine profile")
 	cmd.Flags().BoolVar(&o.block, "block", false, "Collect blocking operations profile")
 	cmd.Flags().BoolVar(&o.mutex, "mutex", false, "Collect mutex contention profile")
-	cmd.Flags().BoolVar(&o.trace, "trace", false, "Collect execution trace")
+	cmd.Flags().BoolVarP(&o.trace, "trace", "t", false, "Collect execution trace")
 	cmd.Flags().BoolVar(&o.allocs, "allocs", false, "Collect allocation profile")
 
 	return cmd

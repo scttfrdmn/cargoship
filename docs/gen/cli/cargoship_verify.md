@@ -70,7 +70,7 @@ cargoship verify [s3://bucket/prefix/uploads/upload-id] [flags]
       --quick              Quick validation (metadata only, fast)
   -r, --region string      AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
   -u, --upload-id string   Upload ID to verify (or provide S3 URL as argument)
-      --verbose            Show detailed error and warning information
+  -v, --verbose            Show detailed error and warning information
 ```
 
 ### Options inherited from parent commands

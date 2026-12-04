@@ -172,7 +172,7 @@ JSON output (--json):
 	cmd.Flags().StringVarP(&prefix, "prefix", "p", "", "S3 prefix for upload (default: empty)")
 	cmd.Flags().StringVarP(&uploadID, "upload-id", "u", "", "Upload ID to query (or provide S3 URL as argument)")
 	cmd.Flags().StringVar(&pattern, "pattern", "", "Filter files by glob pattern (e.g., '*.log')")
-	cmd.Flags().BoolVar(&verbose, "verbose", false, "Show verbose output with full file details")
+	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Show verbose output with full file details")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output as JSON")
 	addAllowRelocatedFlag(cmd, &allowRelocated)
