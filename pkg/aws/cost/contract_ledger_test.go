@@ -14,6 +14,7 @@ import (
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
 // #1391 PR 3: contract pricing in the recorded ledger. Each record keeps its
@@ -52,8 +53,15 @@ func TestRecordCompletedUpload_RecordsListNetAndNames(t *testing.T) {
 	assert.InDelta(t, est.TotalCostListNet.ListCost, r.OriginalCost, 1e-12, "OriginalCost is list")
 	assert.InDelta(t, r.OriginalCost-r.Cost, r.DiscountApplied, 1e-12, "DiscountApplied is the savings")
 	assert.Equal(t, []string{"EDP", "PPA archive"}, r.Discounts)
-	assert.InDelta(t, est.StorageCostListNet.ListCost*0.9*0.5+est.RequestCostListNet.ListCost*0.9, r.Cost, 1e-12,
-		"storage takes both discounts, requests only the EDP")
+	// #1528: the archive overhead's 8 KB an object is STANDARD storage, which
+	// the DEEP_ARCHIVE PPA doesn't reach.
+	objects := AssumedObjects(1024)
+	billed := pricingfallback.BilledStorageGB(config.StorageClassDeepArchive, int(objects), 1024, 1024*1024*1024/float64(objects))
+	deep := billed.ClassGB * pricingfallback.StoragePrice(config.StorageClassDeepArchive)
+	standard := billed.StandardGB * pricingfallback.StoragePrice(config.StorageClassStandard)
+	assert.InDelta(t, deep+standard, est.StorageCostListNet.ListCost, 1e-12)
+	assert.InDelta(t, deep*0.9*0.5+standard*0.9+est.RequestCostListNet.ListCost*0.9, r.Cost, 1e-12,
+		"DEEP_ARCHIVE storage takes both discounts; its STANDARD overhead and the requests only the EDP")
 	assert.Equal(t, r.Amount(), m.GetReporter().GetProjectAmount("p"))
 }
 
@@ -96,7 +104,7 @@ func TestBudget_EnforcedOnNet(t *testing.T) {
 			require.NoError(t, err)
 			// 1 TB STANDARD at list is about $23.60; with 10% off, $21.24.
 			require.NoError(t, m.SetProjectBudget("p", 22.5, 0, 0.8, 0.75))
-			err = m.RecordOperationCost(ctx, "upload", "f", 1024*gib, config.StorageClassStandard, "us-east-1", "j", "p", nil)
+			err = m.RecordOperationCost(ctx, "upload", "f", 1024*gib, 0, config.StorageClassStandard, "us-east-1", "j", "p", nil)
 			var exceeded *BudgetExceededError
 			assert.Equal(t, tt.refused, errors.As(err, &exceeded), "%v (estimate list %.2f, net %.2f)", err, est.TotalCostListNet.ListCost, est.TotalCost)
 

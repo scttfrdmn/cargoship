@@ -172,10 +172,12 @@ func TestLivePutPrice_ClassesWithAGroupUseIt(t *testing.T) {
 // the estimate the budget gate uses: 1,000 DEEP_ARCHIVE PUTs cost $0.05.
 func TestEstimateArchivalCost_DeepArchiveRequestCost(t *testing.T) {
 	pm := newTestPricingManager(t, newFixturePricingClient(t))
-	// 10,000 GB at 100 MB per PUT is 102,400 PUTs.
+	// 10,000 GB is 102,400 objects of 100 MB, each a multipart upload
+	// (#1528): its complete at the PUT price, its create and two 64 MiB parts
+	// at the part price, $0.005 per 1,000.
 	est, err := pm.EstimateArchivalCost(context.Background(), 10000, 0, config.StorageClassDeepArchive, "us-east-1")
 	require.NoError(t, err)
-	assert.InDelta(t, 102.4*0.05, est.RequestCost, 1e-9)
+	assert.InDelta(t, 102.4*0.05+3*102.4*0.005, est.RequestCost, 1e-9)
 }
 
 // TestLiveStoragePrice_GlacierClasses pins the storage half of the GIR mix-up

@@ -10,6 +10,12 @@ Calculates monthly storage costs based on:
 - Data size (uncompressed)
 - Storage class (STANDARD, INTELLIGENT_TIERING, GLACIER, etc.)
 - Region-specific pricing
+- The number of objects stored (--objects): each object is billed its
+  requests (one PUT under 16 MiB, else a multipart upload in 64 MiB parts),
+  the class's minimum size, GLACIER's and DEEP_ARCHIVE's 40 KB overhead, and
+  INTELLIGENT_TIERING's monitoring fee. A direct upload stores one object per
+  file, a chunked upload one per chunk. Without --objects the estimate assumes
+  one per 100 MiB, and says so.
 - Your contract pricing (cost_control.pricing in the config file): each cost
   is net of it, with the list price and the savings beside
 
@@ -19,6 +25,9 @@ Examples:
 
   # Estimate with specific storage class
   cargoship cost estimate --size 500GB --storage-class GLACIER
+
+  # 10 GB of INTELLIGENT_TIERING in 10,000 files, uploaded direct
+  cargoship cost estimate --size 10GB --storage-class INTELLIGENT_TIERING --objects 10000
 
   # Estimate for different region
   cargoship cost estimate --size 1TB --region eu-west-1
@@ -32,6 +41,7 @@ cargoship cost estimate [flags]
 
 ```
   -h, --help                   help for estimate
+      --objects int            Data objects the upload stores: one per file for a direct upload, one per chunk otherwise (0: assume one per 100 MiB)
       --operation string       Operation to estimate: upload, the only one (default "upload")
       --size string            Data size (e.g., 100GB, 500MB, 1TB) (required)
       --storage-class string   Storage class (STANDARD, STANDARD_IA, GLACIER, etc.) (default "STANDARD")

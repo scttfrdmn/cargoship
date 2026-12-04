@@ -270,7 +270,10 @@ full schema.
 | `lifecycle --estimate-size` (writes nothing) | The Price List for the bucket's region, else the table, in STANDARD and the template's last class | Applied | Net, with list and savings beside when `cost_control.pricing` is set |
 
 To plan an upload of a directory, use `estimate`. `cost estimate --size` prices a
-size you give it instead, uncompressed: compression isn't modelled.
+size you give it instead, uncompressed: compression isn't modelled. Give it the
+number of objects the upload stores with `--objects` (one per file for a direct
+upload, one per chunk otherwise); without it, it assumes one per 100 MiB and
+says so (`objects_assumed` in `--json`).
 
 ## What spend means
 
@@ -290,6 +293,31 @@ roughly the first month's cost of the data you upload, not its ongoing bill.
 
 Changing your contract pricing doesn't reprice records already written, and
 deleting an upload doesn't lower its recorded spend.
+
+### How an upload is priced
+
+The budget gate and the recorded cost price each object the upload stores (each
+chunk, or each file of a direct upload) as S3 bills it:
+
+- **Storage**: at least the class's minimum billable size (128 KB in
+  STANDARD_IA, ONEZONE_IA and GLACIER_IR). GLACIER and DEEP_ARCHIVE add 40 KB to
+  every object: 32 KB at the class's price and 8 KB at STANDARD's, so an archive
+  upload also reads STANDARD's storage price. Before v0.51.0 the gate billed the
+  40 KB as a minimum size, all at the class's price, so small archive objects
+  were priced low.
+- **Requests**: one PUT for an object under 16 MiB. A larger one is a multipart
+  upload: a create, one part per 64 MiB, and a complete. DEEP_ARCHIVE bills the
+  create and the parts at a tenth of its PUT price (the Price List's
+  `UploadPart`); every other class bills them as PUTs. Before v0.51.0 the gate
+  counted one PUT per 100 MB.
+- **Monitoring**: in INTELLIGENT_TIERING, the monthly fee for each object of
+  128 KB or more.
+
+The cost recorded after an upload is priced on the objects it stored. Before
+it, the gate knows a direct upload's objects (one per file); a chunked upload's
+chunks aren't counted until it runs, so the gate assumes one object per
+100 MiB. `cost estimate` and `cargoship-cost` take the count as `--objects`
+(`-objects`), and without it assume the same.
 
 ## What isn't modelled
 

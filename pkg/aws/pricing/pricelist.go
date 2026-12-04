@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
 // Product is the part of a Price List product document (FormatVersion aws_v1)
@@ -282,6 +283,10 @@ var requestProducts = []struct {
 	{config.StorageClassGlacierIR, "Tier1", ServiceS3, "S3-API-GIR-Tier1", "Requests-GIR-Tier1", ""},
 	{config.StorageClassGlacier, "Tier1", ServiceGlacier, "Glacier-Tier1", "Requests-Tier1", ""},
 	{config.StorageClassDeepArchive, "Tier1", ServiceS3DeepArchive, "S3-API-GDA-Tier1", "Requests-GDA-Tier1", "PutObject"},
+	// DEEP_ARCHIVE's UploadPart, at a tenth of its PutObject in the recording
+	// (InitiateMultipartUpload is the same price): pricingfallback.VerbPart,
+	// #1528. Every other class bills its parts as PUTs, its Tier1 row.
+	{config.StorageClassDeepArchive, "Part", ServiceS3DeepArchive, "S3-API-GDA-Tier1", "Requests-GDA-Tier1", "UploadPart"},
 	{config.StorageClassStandard, "Tier2", ServiceS3, "S3-API-Tier2", "Requests-Tier2", ""},
 	{config.StorageClassIntelligentTiering, "Tier2", ServiceS3, "S3-API-Tier2", "Requests-Tier2", ""},
 	{config.StorageClassStandardIA, "Tier2", ServiceS3, "S3-API-SIA-Tier2", "Requests-SIA-Tier2", ""},
@@ -290,23 +295,31 @@ var requestProducts = []struct {
 }
 
 // requestTier returns the request tier a verb is billed in: Tier1 for PUT,
-// COPY, POST and LIST, Tier2 for GET and SELECT, "" for one with no tier
-// (DELETE is free).
+// COPY, POST and LIST, Tier2 for GET and SELECT, Part for a multipart
+// upload's Create and UploadPart (pricingfallback.VerbPart), "" for one with
+// no tier (DELETE is free).
 func requestTier(verb string) string {
 	switch strings.ToUpper(verb) {
 	case "PUT", "POST", "COPY", "LIST":
 		return "Tier1"
 	case "GET", "SELECT":
 		return "Tier2"
+	case pricingfallback.VerbPart:
+		return "Part"
 	default:
 		return ""
 	}
 }
 
 // RequestQuery returns the query for the per-request price (USD per request)
-// of verb on class, and false when there is no live price for it.
+// of verb on class, and false when there is no live price for it. A class
+// that bills its multipart parts as PUTs (pricingfallback.SeparatePartPrice is
+// false) has its PUT query for pricingfallback.VerbPart.
 func RequestQuery(verb string, class config.StorageClass) (Query, bool) {
 	tier := requestTier(verb)
+	if tier == "Part" && !pricingfallback.SeparatePartPrice(class) {
+		tier = "Tier1"
+	}
 	for _, row := range requestProducts {
 		if row.class != class || row.tier != tier || tier == "" {
 			continue

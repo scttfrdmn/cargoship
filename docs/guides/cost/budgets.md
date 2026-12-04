@@ -15,7 +15,10 @@ It is at AWS list prices, or net of your
 `cost_control.pricing` is set; budgets are enforced on the net figure. It isn't
 your AWS bill: retrieval, data transfer out, requests made by other tools, and
 anything else outside CargoShip aren't counted. See
-[What spend means](/guides/cost/pricing#what-spend-means).
+[What spend means](/guides/cost/pricing#what-spend-means), and
+[How an upload is priced](/guides/cost/pricing#how-an-upload-is-priced) for the
+per-object charges: the minimum sizes, the archive classes' 40 KB, the requests
+and the monitoring fee.
 
 This is the canonical budget page. For the analytics behind budgets (forecasts,
 burn rate, exhaustion prediction) see [Cost management](/guides/cost/management);

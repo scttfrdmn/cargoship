@@ -89,10 +89,10 @@ func enforceBudgetCaps(ctx context.Context, mgr *cost.Manager, projectID string,
 }
 
 // budgetLoad is one upload the pre-write gate prices: its size, and the data
-// objects it stores, 0 when that isn't known (the estimate then assumes about
-// 100 MB per object). A direct-mode upload stores one object per file, so many
-// small files are many objects, each billed at least its class's minimum size
-// and each a PUT (#1294).
+// objects it stores, 0 when that isn't known (the estimate then assumes
+// cost.AssumedObjects, one per 100 MiB). A direct-mode upload stores one
+// object per file, so many small files are many objects, each billed at least
+// its class's minimum size and each a PUT (#1294).
 //
 // classes, when set, are the storage classes its objects can land in, in place
 // of the gate's one class: --auto-tier picks one per chunk (per file, direct),

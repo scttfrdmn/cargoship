@@ -22,6 +22,7 @@ var (
 	command      = flag.String("command", "", "Command to execute: estimate, report, budget, pricing, validate")
 	operation    = flag.String("operation", "upload", "Operation type for estimate (upload, download)")
 	size         = flag.String("size", "", "Size for estimate (e.g., 1GB, 500MB, 2TB)")
+	objects      = flag.Int64("objects", 0, "Data objects the estimated upload stores: one per file for a direct upload, one per chunk otherwise (0: assume one per 100 MiB)")
 	storageClass = flag.String("storage-class", "STANDARD", "Storage class (STANDARD, STANDARD_IA, GLACIER, etc.)")
 	region       = flag.String("region", "us-east-1", "AWS region")
 	period       = flag.String("period", "month", "Report period (today, week, month, last_month)")
@@ -128,8 +129,11 @@ func handleEstimate(ctx context.Context, costManager *cost.Manager, logger *slog
 		return fmt.Errorf("invalid storage class: %w", err)
 	}
 
-	// Get cost estimate
-	estimate, err := costManager.EstimateOperationCost(ctx, *operation, sizeGB, 0, storageClassEnum, *region)
+	// Get cost estimate, priced on the objects stored (#1528)
+	if *objects < 0 {
+		return fmt.Errorf("invalid -objects %d: give a count of 0 or more", *objects)
+	}
+	estimate, err := costManager.EstimateOperationCost(ctx, *operation, sizeGB, *objects, storageClassEnum, *region)
 	if err != nil {
 		return fmt.Errorf("failed to estimate cost: %w", err)
 	}
@@ -299,6 +303,11 @@ func outputEstimateTable(estimate *cost.CostEstimate, sizeGB float64, storageCla
 	fmt.Printf("Cost Estimate\n")
 	fmt.Printf("=============\n")
 	fmt.Printf("Size:            %.2f GB\n", sizeGB)
+	if estimate.ObjectsAssumed {
+		fmt.Printf("Objects:         %d (assumed: one per 100 MiB; give -objects)\n", estimate.Objects)
+	} else {
+		fmt.Printf("Objects:         %d\n", estimate.Objects)
+	}
 	fmt.Printf("Storage Class:   %s\n", storageClass)
 	fmt.Printf("Currency:        %s\n", estimate.Currency)
 	fmt.Printf("\n")

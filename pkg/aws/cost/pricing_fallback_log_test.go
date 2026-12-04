@@ -45,8 +45,11 @@ func TestFallback_WarnsOncePerClassNotPerLookup(t *testing.T) {
 		require.NoError(t, err)
 	}
 	out := buf.String()
-	assert.Equal(t, 2, strings.Count(out, "\n"), "one warning for DEEP_ARCHIVE's storage and one for its requests, not one per lookup:\n%s", out)
+	// #1528: DEEP_ARCHIVE's 8 KB an object of overhead is STANDARD storage.
+	assert.Equal(t, 3, strings.Count(out, "\n"),
+		"one warning each for DEEP_ARCHIVE's storage, its requests (PUTs and multipart parts) and its overhead's STANDARD storage, not one per lookup:\n%s", out)
 	assert.Contains(t, out, "DEEP_ARCHIVE storage priced from CargoShip's built-in table (verified "+pricingfallback.VerifiedOn)
+	assert.Contains(t, out, "STANDARD storage priced from CargoShip's built-in table (verified "+pricingfallback.VerifiedOn)
 	assert.Contains(t, out, "DEEP_ARCHIVE requests priced from CargoShip's built-in table (verified "+pricingfallback.VerifiedOn)
 	assert.Contains(t, out, "days old)")
 	assert.Contains(t, out, "pricing:GetProducts isn't allowed")

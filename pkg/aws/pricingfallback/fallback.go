@@ -14,6 +14,7 @@ package pricingfallback
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
@@ -192,6 +193,8 @@ func RequestPrice(requestType string, storageClass config.StorageClass) float64 
 	switch strings.ToUpper(requestType) {
 	case "PUT", "POST", "COPY", "LIST":
 		return PutRequestPrice(storageClass)
+	case VerbPart:
+		return PartRequestPrice(storageClass)
 	case "GET", "SELECT":
 		return GetRequestPrice(storageClass)
 	case "DELETE":
@@ -336,6 +339,89 @@ func PutRequestPrice(storageClass config.StorageClass) float64 {
 	default:
 		return 0.005
 	}
+}
+
+// VerbPart names the requests that open a multipart upload and send its parts
+// (CreateMultipartUpload and UploadPart), for RequestPrice and the Price
+// List's request queries (#1528).
+const VerbPart = "PART"
+
+// PartRequestPrice returns the per-1,000 price of CreateMultipartUpload and
+// UploadPart requests to a storage class. They are PUT-tier requests, at
+// PutRequestPrice, except to DEEP_ARCHIVE: the recorded Price List
+// (AmazonS3GlacierDeepArchive, us-east-1, 2026-12-03) lists
+// InitiateMultipartUpload and UploadPart at $0.000005 a request, a tenth of
+// its PutObject and CompleteMultipartUpload ($0.00005, Requests-GDA-Tier1).
+// GLACIER's multipart requests are priced as PUTs: neither the AmazonS3 nor the
+// AmazonGlacier recording lists them apart.
+func PartRequestPrice(storageClass config.StorageClass) float64 {
+	if storageClass == config.StorageClassDeepArchive {
+		return 0.005
+	}
+	return PutRequestPrice(storageClass)
+}
+
+// SeparatePartPrice reports whether storageClass bills CreateMultipartUpload
+// and UploadPart at a price of their own (PartRequestPrice) rather than as
+// PUTs: DEEP_ARCHIVE.
+func SeparatePartPrice(storageClass config.StorageClass) bool {
+	return storageClass == config.StorageClassDeepArchive
+}
+
+// How CargoShip's uploaders send an object to S3, and so the requests S3 bills
+// to store it (#1528).
+const (
+	// UploadPartBytes is the part size an archive upload sends a chunk in: the
+	// pipeline's DefaultUploadPartSize and its transporters' MultipartChunkSize.
+	UploadPartBytes int64 = 64 << 20
+	// MultipartThresholdBytes is the size from which the uploaders send an
+	// object as a multipart upload: the AWS SDK transfer manager's default
+	// (16 MiB), which they keep. A smaller object is one PutObject.
+	MultipartThresholdBytes int64 = 16 << 20
+)
+
+// UploadRequests is the requests S3 bills to store some objects: Puts at the
+// class's PUT price (PutRequestPrice), Parts at PartRequestPrice.
+type UploadRequests struct {
+	// Puts are PutObject, and CreateMultipartUpload, UploadPart and
+	// CompleteMultipartUpload where the class bills them as PUTs.
+	Puts float64
+	// Parts are CreateMultipartUpload and UploadPart, for a class that bills
+	// them apart (SeparatePartPrice); 0 for any other.
+	Parts float64
+}
+
+// Total is every request.
+func (r UploadRequests) Total() float64 { return r.Puts + r.Parts }
+
+// Plus is r and o together.
+func (r UploadRequests) Plus(o UploadRequests) UploadRequests {
+	return UploadRequests{Puts: r.Puts + o.Puts, Parts: r.Parts + o.Parts}
+}
+
+// RequestsToUpload returns the requests S3 bills to store objects objects
+// averaging avgObjectBytes in storageClass, as CargoShip's uploaders send
+// them (#1528):
+//   - an object under MultipartThresholdBytes is one PutObject;
+//   - a larger one is a multipart upload: CreateMultipartUpload, an UploadPart
+//     per UploadPartBytes, and CompleteMultipartUpload.
+//
+// A direct upload sends each file as one PutObject, whatever its size: a
+// caller that knows the objects are direct files counts one PUT each. The
+// budget gate counted one PUT per 100 MB, with no Create or Complete.
+func RequestsToUpload(storageClass config.StorageClass, objects int64, avgObjectBytes float64) UploadRequests {
+	if objects <= 0 {
+		return UploadRequests{}
+	}
+	n := float64(objects)
+	if avgObjectBytes < float64(MultipartThresholdBytes) {
+		return UploadRequests{Puts: n}
+	}
+	parts := math.Ceil(avgObjectBytes / float64(UploadPartBytes))
+	if SeparatePartPrice(storageClass) {
+		return UploadRequests{Puts: n, Parts: n * (1 + parts)}
+	}
+	return UploadRequests{Puts: n * (2 + parts)}
 }
 
 // StoragePriceTable returns the full storage fallback table as a fresh map, for

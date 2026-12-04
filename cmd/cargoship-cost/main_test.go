@@ -518,8 +518,9 @@ func TestCommandLineArguments(t *testing.T) {
 			// Test the individual functions rather than main() to avoid exit()
 			if strings.Contains(strings.Join(tt.args, " "), "estimate") && !strings.Contains(strings.Join(tt.args, " "), "size") {
 				// Test handleEstimate without size
-				size = new(string) // Reset size flag
-				*size = ""
+				// The flag's value, restored after: a new pointer cut size
+				// off from the -size flag for every later test.
+				setFlag(t, "size", "")
 
 				err := handleEstimate(context.Background(), nil, nil)
 				if tt.expectError {
