@@ -287,6 +287,27 @@ jobs:
           version: v2.15.0
           args: --timeout=10m
 
+      # staticcheck on its own, as the pre-commit hook runs it (#1536, #1566).
+      # golangci-lint above runs staticcheck's checks and `unused`, but it
+      # honors //nolint, and 13 `//nolint:unused` comments once hid unused fields
+      # from it. staticcheck honors only its own //lint:ignore, so a commit made
+      # without the hook can't bring such a suppression back.
+      #
+      # Installed with `go install` at the hook's pin rather than through an
+      # action. Two runs: the default build, and the files behind the
+      # integration and e2e tags. Neither run covers the other, because some
+      # files are built only without the tags (//go:build !integration).
+      - name: Run staticcheck
+        env:
+          STATICCHECK_VERSION: v0.8.2 # staticcheck 2026.2.2; the same pin as .githooks/pre-commit
+        run: |
+          set -euo pipefail
+          go install "honnef.co/go/tools/cmd/staticcheck@${STATICCHECK_VERSION}"
+          sc="$(go env GOPATH)/bin/staticcheck"
+          "$sc" -version
+          "$sc" ./...
+          "$sc" -tags 'integration e2e' ./...
+
   # Validate the release config on every PR (#381). release.yml pins goreleaser
   # to '~> v2', so a property deprecated today can be REMOVED by an upstream
   # minor release on its own schedule — and without this lane the first sign of

@@ -128,12 +128,20 @@ jobs:
             grep -q 'stopped gracefully' "$log" \
               || { echo "::error::cargoship:$img did not shut down gracefully"; exit 1; }
             # The removed healthcheck must not come back by accident.
-            if docker inspect --format '{{.Config.Healthcheck}}' "cargoship:$img" | grep -qv '^<nil>$'; then
-              echo "::error::cargoship:$img declares a HEALTHCHECK; ghost-ship serves no HTTP (#348)"
+            #
+            # #1566: capture, then compare. `docker inspect | grep -qv` in an
+            # `if` passed whenever the pipeline failed: under pipefail a failed
+            # inspect (no such image) made the condition false, so the check
+            # passed, and grep -q exiting early could do the same (SC2337). As
+            # plain assignments, a failed inspect now fails the step (set -e).
+            healthcheck="$(docker inspect --format '{{.Config.Healthcheck}}' "cargoship:$img")"
+            if [ "$healthcheck" != "<nil>" ]; then
+              echo "::error::cargoship:$img declares a HEALTHCHECK ($healthcheck); ghost-ship serves no HTTP (#348)"
               exit 1
             fi
-            if [ -n "$(docker inspect --format '{{range $p, $_ := .Config.ExposedPorts}}{{$p}} {{end}}' "cargoship:$img")" ]; then
-              echo "::error::cargoship:$img EXPOSEs a port; ghost-ship binds nothing (#348)"
+            ports="$(docker inspect --format '{{range $p, $_ := .Config.ExposedPorts}}{{$p}} {{end}}' "cargoship:$img")"
+            if [ -n "$ports" ]; then
+              echo "::error::cargoship:$img EXPOSEs $ports; ghost-ship binds nothing (#348)"
               exit 1
             fi
           done

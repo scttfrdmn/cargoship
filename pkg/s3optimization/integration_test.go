@@ -348,10 +348,14 @@ func testLargeFileUpload(t *testing.T, ctx context.Context, s3Client *s3.Client,
 		// Look for files between 10MB and 100MB
 		if !info.IsDir() && info.Size() > 10*1024*1024 && info.Size() < 100*1024*1024 {
 			testFile = path
-			return filepath.SkipDir // Stop walking
+			// #1566: SkipAll stops the walk. SkipDir on a file skipped only the
+			// rest of its directory, so a later directory's file could replace
+			// this one.
+			return filepath.SkipAll
 		}
 		return nil
 	})
+	require.NoError(t, err, "walk %s", testDataPath) // #1566: was never checked (SA4006)
 
 	if testFile == "" {
 		t.Skip("No suitable test file found in astrapi.local Public directory")
