@@ -168,6 +168,11 @@ earlier has no recorded mode: it keeps the mode of the file it replaces under
 being written it is a `0600` temporary file in the same directory, so it is
 never readable by others before its final mode is set.
 
+Windows has no Unix permission bits, so an upload made on Windows records
+`0644` for a writable file and `0444` for a read-only one (since v0.51.0). An
+earlier upload from Windows recorded `0666` for every writable file, so its files
+restore world-writable on Unix; `chmod` them after restoring.
+
 ```bash
 # Recreate the directory structure (default)
 cargoship restore s3://my-bucket/.../20260721-a1b2c3d4 ./out --file data/train.csv

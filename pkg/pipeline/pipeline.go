@@ -234,6 +234,7 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 				// Override UploadID with the resumed upload ID
 				config.UploadID = config.ResumeUploadID
 				keepStoredTransferMode(config, partialManifest) // #1338
+				keepStoredShardCount(config, partialManifest)   // #1439
 				// #1359: with no mode recorded and nothing stored, the objects say.
 				keepListedTransferMode(ctx, config.S3Client.(*s3.Client), config, config.ResumeUploadID)
 				// #1318: count the stored files; a direct upload's partial manifest
@@ -403,6 +404,13 @@ func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 	result.UploadID = p.config.UploadID
 	p.uploadedKeysMu.Unlock()
 	result.DirectUpload = p.UsedDirectUpload() // #1294
+
+	// #1439: a run cancelled once its outcome was known is interrupted too, and
+	// nothing is cleaned up on a cancelled context: every delete would fail,
+	// and the resume state would be removed with the chunks still stored.
+	if !result.Success && !result.Interrupted && ctx.Err() != nil {
+		p.markInterrupted(ctx, result, fmt.Errorf("upload interrupted: %w", ctx.Err()))
+	}
 
 	// A scanner error is already in result (#999); it is also returned.
 	// #1244: an interrupted run keeps what it stored for --resume, so neither
@@ -1034,10 +1042,7 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 	// missing files. An interrupted run writes no final manifest, keeps what it
 	// stored, and saves the state that records it.
 	if ctx.Err() != nil {
-		result.Success = false
-		result.Interrupted = true
-		result.Errors = append(result.Errors, fmt.Errorf("upload interrupted: %w", ctx.Err()))
-		p.saveInterruptedState(ctx)
+		p.markInterrupted(ctx, result, fmt.Errorf("upload interrupted: %w", ctx.Err()))
 		return result
 	}
 
@@ -1089,6 +1094,11 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 	}
 	if p.manifestBuilder != nil && p.config.UseRealS3 && result.Success {
 		if err := p.uploadManifest(ctx); err != nil {
+			if ctx.Err() != nil {
+				// #1439: the caller cancelled the write.
+				p.manifestWriteInterrupted(ctx, result, err)
+				return result
+			}
 			result.Success = false
 			result.Errors = append(result.Errors, fmt.Errorf("upload manifest: %w", err))
 			p.mu.Lock()
@@ -1193,13 +1203,60 @@ func (p *Pipeline) uploadManifest(ctx context.Context) error {
 			manifest.UploadKey(p.config.S3Prefix, p.config.UploadID, manifest.ManifestFileNameGZ), len(manifestData.Files), len(manifestData.Chunks))
 	}
 
-	// Delete partial manifest after successful upload (Issue #157)
-	p.deletePartialManifest(ctx)
-
-	// Delete local state after successful upload (Issue #119)
-	p.deleteLocalState()
-
+	p.finishManifestWrite(ctx)
 	return nil
+}
+
+// finishManifestWrite removes the resume state of an upload whose final
+// manifest is stored: the partial manifest (#157) and the local state (#119).
+// #1439: on a bounded context of its own, so a signal that lands after the
+// write can't leave the partial manifest behind.
+func (p *Pipeline) finishManifestWrite(ctx context.Context) {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
+	defer cancel()
+	p.deletePartialManifest(cctx)
+	p.deleteLocalState()
+}
+
+// finalManifestKey is the key uploadManifest writes the final manifest to.
+func (p *Pipeline) finalManifestKey() string {
+	name := manifest.ManifestFileNameGZ
+	if p.config.EncryptManifest {
+		name = manifest.EncryptedManifestFileNameGZ
+	}
+	return manifest.UploadKey(p.config.S3Prefix, p.config.UploadID, name)
+}
+
+// manifestWriteInterrupted handles a final manifest write that failed because
+// the caller cancelled the run, as SIGINT does in the CLI (#1439). It used to
+// count as a failed upload: cleanup ran on the cancelled context, so every
+// delete failed, and the local resume state was removed anyway, leaving the
+// chunks billed with nothing to resume them from. Whether the write reached S3
+// is checked on a context the signal didn't cancel. If it did, only the answer
+// was lost and the upload is complete. If it didn't, or that can't be told, the
+// run is interrupted and keeps its resume state.
+func (p *Pipeline) manifestWriteInterrupted(ctx context.Context, result *Result, err error) {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
+	defer cancel()
+	key := p.finalManifestKey()
+	if client, ok := p.config.S3Client.(*s3.Client); ok {
+		_, herr := client.HeadObject(cctx, &s3.HeadObjectInput{Bucket: aws.String(p.config.S3Bucket), Key: aws.String(key)})
+		if herr == nil {
+			p.infof("✅ Manifest uploaded: s3://%s/%s (stored before the interrupt)\n", p.config.S3Bucket, key)
+			p.finishManifestWrite(ctx)
+			return
+		}
+	}
+	p.markInterrupted(ctx, result, fmt.Errorf("upload interrupted while writing the final manifest: %w", err))
+}
+
+// markInterrupted records on result that the caller cancelled the run (#1244)
+// and saves its resume state. Nothing is cleaned up on a cancelled context.
+func (p *Pipeline) markInterrupted(ctx context.Context, result *Result, err error) {
+	result.Success = false
+	result.Interrupted = true
+	result.Errors = append(result.Errors, err)
+	p.saveInterruptedState(ctx)
 }
 
 // keepResumeState runs instead of uploadManifest when a chunk or the scan failed
@@ -1269,6 +1326,10 @@ const interruptSaveTimeout = 30 * time.Second
 // saveInterruptedState saves the partial manifest and the local resume state of
 // a run the caller cancelled (#1244), so `--resume` continues from what it
 // stored. ctx is already cancelled; the saves get a bounded one of their own.
+//
+// The local state is saved even when nothing is recorded as stored yet: a PUT
+// in flight at the interrupt may have stored its object, and only a resume
+// under the same upload ID replaces it rather than orphaning it (#1359).
 func (p *Pipeline) saveInterruptedState(ctx context.Context) {
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
 	defer cancel()
@@ -1475,10 +1536,12 @@ func (p *Pipeline) deleteLocalState() {
 		p.uploadStateMu.Lock()
 		uploadID = p.uploadState.(*resume.UploadState).UploadID
 		p.uploadStateMu.Unlock()
-	case p.config.ResumeMode:
+	case p.config.ResumeUploadID != "" && p.config.UploadID == p.config.ResumeUploadID:
 		// #1244: a resumed run keeps no state of its own; the file is the
 		// interrupted run's. Left behind once the upload completed, it made the
-		// next `upload --resume` refuse the completed upload.
+		// next `upload --resume` refuse the completed upload. #1439: also when
+		// the resume found no saved progress and ran as a fresh upload under the
+		// ID, which turns ResumeMode off; it keyed on ResumeMode.
 		uploadID = p.config.ResumeUploadID
 	}
 	if uploadID == "" {

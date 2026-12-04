@@ -31,3 +31,22 @@ func resumeTransferMode(st *resume.UploadState, directUpload, forceDirect, noDir
 	}
 	return mode, nil
 }
+
+// resumeShardCount returns the shard count `upload --resume` uses for the
+// interrupted upload st: the one it started with (#1439). A resume used to
+// choose again, automatically or from --shard-count, and wrote its new chunks
+// to shards the partial manifest doesn't have, so verify failed with "invalid
+// shard ID". A --shard-count (non-zero) that disagrees is a usage error. A
+// state that records no shard count returns flag; the pipeline then keeps the
+// count the partial manifest records.
+func resumeShardCount(st *resume.UploadState, flag int) (int, error) {
+	if st == nil || st.ShardCount <= 0 {
+		return flag, nil
+	}
+	if flag != 0 && flag != st.ShardCount {
+		return 0, fmt.Errorf("%w: upload %s stores its chunks over %d shards, and --shard-count %d would resume it "+
+			"over %d; resume it without --shard-count, or use --force-restart to start a new upload",
+			ErrUsage, st.UploadID, st.ShardCount, flag, flag)
+	}
+	return st.ShardCount, nil
+}
