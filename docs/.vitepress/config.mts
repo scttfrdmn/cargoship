@@ -25,8 +25,8 @@ const LATEST_RELEASE =
 
 // One global sidebar (keyed on '/') applied to every page, so the whole site
 // reads as a single progressive-disclosure path: Introduction → Get Started →
-// Tutorials → Core Workflows → Cost & Budget → Features → DVC → Configuration →
-// Reference → Format Spec → Fleet mode → Project. This is deliberate — a single
+// Tutorials → Core Workflows → Operate & upgrade → Cost & Budget → Features →
+// DVC → Configuration → Reference → Format Spec → Fleet mode → Project. This is deliberate — a single
 // mental model rather than a different sidebar per section. The `llms.txt`
 // generator (buildEnd, below) walks this exact structure so the manifest can't
 // drift from the nav.
@@ -53,7 +53,6 @@ const sidebar = {
         { text: 'Your first upload', link: '/start/first-upload' },
         { text: 'Verify & restore it', link: '/start/verify-and-restore' },
         { text: 'Keep it current', link: '/start/keep-it-current' },
-        { text: 'Upgrading & behaviour changes', link: '/start/upgrading' },
         { text: 'Clean up', link: '/start/cleanup' },
       ],
     },
@@ -84,18 +83,26 @@ const sidebar = {
         { text: 'Restoring files (incl. Glacier)', link: '/guides/restoring' },
         { text: 'Browsing archives (TUI/shell)', link: '/guides/browsing' },
         { text: 'Resuming interrupted uploads', link: '/guides/resuming' },
+      ],
+    },
+    {
+      text: 'Operate & upgrade',
+      collapsed: false,
+      items: [
         { text: 'Running in production', link: '/enterprise/deployment' },
+        { text: 'Upgrading & behaviour changes', link: '/start/upgrading' },
       ],
     },
     {
       text: 'Cost & Budget',
       collapsed: false,
       items: [
+        { text: 'How CargoShip prices', link: '/guides/cost/pricing' },
         { text: 'Estimating costs', link: '/guides/cost/estimate' },
-        { text: 'Analyzing existing S3 spend', link: '/guides/cost/analyze' },
-        { text: 'Cost management & reporting', link: '/guides/cost/management' },
         { text: 'Budgets & volume quotas', link: '/guides/cost/budgets' },
         { text: 'Alerts & notifications', link: '/guides/cost/alerts' },
+        { text: 'Cost management & reporting', link: '/guides/cost/management' },
+        { text: 'Analyzing existing S3 spend', link: '/guides/cost/analyze' },
         { text: 'Lifecycle & storage classes', link: '/guides/cost/lifecycle' },
       ],
     },
@@ -152,8 +159,9 @@ const sidebar = {
         { text: 'Configuration schema', link: '/reference/configuration' },
         { text: 'CargoShip vs. other tools', link: '/reference/comparison' },
         { text: 'Benchmarks & methodology', link: '/reference/benchmarks' },
-        { text: 'Recovery & operations runbook', link: '/reference/recovery' },
+        { text: 'Limits and sizing', link: '/reference/limits' },
         { text: 'Troubleshooting', link: '/reference/troubleshooting' },
+        { text: 'Recovery & operations runbook', link: '/reference/recovery' },
         { text: 'FAQ', link: '/reference/faq' },
         { text: 'Glossary', link: '/reference/glossary' },
         { text: 'Cheat sheet', link: '/reference/cheatsheet' },

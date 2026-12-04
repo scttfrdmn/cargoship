@@ -129,7 +129,7 @@ unattended agents:
   envelope-encrypts the manifests. Without a key, objects get the bucket's default
   encryption. `cargoship sync --kms-key-id [--encrypt-manifest]` does the same for a
   cron'd sync. A pulled config that drops either setting needs `allow_scope_expansion`.
-  On `main` (the release after v0.46.0), the heartbeat is SSE-KMS under the fleet key
+  Since v0.47.0, the heartbeat is SSE-KMS under the fleet key
   too, so the control-side identity that runs `fleet status` or `fleet monitor` needs
   `kms:Decrypt` on it (#1212).
 - **Signed config over S3.** Agents pull their config from a `fleet/<id>/` control prefix

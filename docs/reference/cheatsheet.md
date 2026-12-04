@@ -19,6 +19,9 @@ cargoship upload ./my-data s3://my-bucket/archives/ --compression-level 9 --proj
 
 # Scripts and cron: quiet, and resume an interrupted run instead of starting over
 cargoship upload ./my-data s3://my-bucket/archives/ --quiet --resume
+
+# Scripts: one JSON result object on stdout (upload_id, manifest_key, counts)
+cargoship upload ./my-data s3://my-bucket/archives/ --json
 ```
 
 ## Estimate
@@ -26,6 +29,8 @@ cargoship upload ./my-data s3://my-bucket/archives/ --quiet --resume
 ```bash
 cargoship estimate ./my-data
 cargoship estimate ./my-data --storage-class GLACIER_IR --show-comparison
+cargoship estimate ./my-data --offline-pricing        # no AWS credentials: the built-in table
+cargoship estimate ./my-data --format json
 ```
 
 ## Incremental sync
@@ -107,6 +112,43 @@ cargoship budget status --global                              # the org-wide cei
 cargoship cost projects
 cargoship cost forecast --model ensemble
 cargoship analyze s3://my-bucket
+```
+
+Share one budget store between machines, and price on your contract, in each
+machine's `~/.cargoship.yaml`
+([contract pricing](/guides/cost/estimate#contract-pricing)):
+
+```yaml
+cost_control:
+  budget_store_location: s3://my-bucket/budgets   # or CARGOSHIP_BUDGET_STORE
+  pricing:
+    discounts:
+      - name: EDP
+        percent: 8
+    egress_waiver:
+      program: gdew    # only if your institution is covered
+```
+
+## Fleet (ghostship)
+
+```bash
+# Control machine, once per fleet: the config-signing key pair
+cargoship ghostship config-keygen --out ./keys
+
+# A bundle for one writer (IAM policy, compose.yaml, config skeleton)
+cargoship ghostship init s3://my-bucket/nas --writer-id lab-nas-1 \
+  --public-key ./keys/config-signing-public.pem --out ./lab-nas-1
+
+# Check a change against the deployed config, then sign it
+cargoship ghostship validate-config box.yaml --baseline deployed.yaml
+cargoship ghostship sign-config box.yaml --key ./keys/config-signing-private.pem \
+  --config-url s3://my-bucket/nas
+
+# Watch the fleet (signed-config agents report at the bucket root)
+cargoship fleet status s3://my-bucket
+cargoship fleet status s3://my-bucket --json
+cargoship fleet monitor s3://my-bucket --once
+cargoship fleet lock-status s3://my-bucket
 ```
 
 ## See also
