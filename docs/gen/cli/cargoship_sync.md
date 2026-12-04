@@ -27,6 +27,10 @@ Change detection compares SIZE and MODIFICATION TIME against the previous
 manifest. Content is not hashed, so an edit that preserves both size and mtime is
 not detected. Use --force for a full re-upload when you need certainty.
 
+--force uploads every file again as a full version that reuses nothing stored
+before. It stays in the source's dataset as its newest version, so restore and
+prune see one history; earlier versions are kept until you prune them.
+
 Examples:
   # First sync: uploads all files
   cargoship sync /home/photos s3://my-bucket/backups
@@ -37,7 +41,7 @@ Examples:
   # Dry run to see what would be synced
   cargoship sync /home/photos s3://my-bucket/backups --dry-run
 
-  # Force full sync (ignore previous manifest)
+  # Upload everything again as the dataset's next (full) version
   cargoship sync /data s3://my-bucket/backups --force
 
   # Store data and manifests under a KMS key, with the manifest envelope-encrypted
@@ -72,7 +76,7 @@ cargoship sync SOURCE_DIR S3_URL [flags]
       --compression-level int   Fixed zstd compression level for every chunk (1-22), overriding the per-chunk content-aware selection; 0 is content-aware
       --dry-run                 Show what would be synced without uploading
       --encrypt-manifest        Encrypt the manifest with KMS envelope encryption (requires --kms-key-id); every file is then packed into chunks
-      --force                   Force full sync (ignore previous manifest)
+      --force                   Upload every file again as a full version of the same dataset (reuses nothing stored before)
   -h, --help                    help for sync
       --ignore-budget           Skip the pre-sync budget/volume cap check, including the refusal when the budget store can't be loaded (#991, #1078)
       --json                    Print one JSON result object on stdout when the run ends (progress and logs go to stderr)

@@ -169,6 +169,12 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 
 	previousUploadID := prevUploadID(previousManifest)
 	datasetID, versionOrdinal := manifest.NextVersion(ctx, previousManifest, datasetFetch)
+	// #1454: a full re-upload after the cache expired stays in the dataset. A
+	// write-only writer can't list the dataset, so the entry, the effective
+	// manifest of its last version, is all it has to number this one by.
+	if id, ord, ok := manifest.NextFullVersion(ctx, prev.identity, nil); previousManifest == nil && ok {
+		datasetID, versionOrdinal = id, ord
+	}
 
 	pc := newSyncPipelineConfig(ghostshipPipelineParams(p, includeFiles, syncType,
 		previousUploadID, delta.Deleted, datasetID, versionOrdinal))
@@ -263,6 +269,10 @@ type previousManifestResolution struct {
 	source   string // deltaSourceS3 | deltaSourceCache | deltaSourceNone
 	note     string // non-fatal cache problem worth logging
 	err      error  // the previous state exists but can't be read: fail the cycle
+	// identity is a cache entry refused only for its age, read for the dataset
+	// it names and never diffed against: the full version this cycle uploads
+	// continues that dataset (#1454). nil otherwise.
+	identity *manifest.Manifest
 }
 
 func (r previousManifestResolution) syncType() string {
@@ -320,7 +330,13 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 		// First cycle for this source: a full sync is correct, not a problem.
 		return previousManifestResolution{source: deltaSourceNone}
 	default:
-		return previousManifestResolution{source: deltaSourceNone, note: err.Error()}
+		res := previousManifestResolution{source: deltaSourceNone, note: err.Error()}
+		// #1454: an entry refused only for its age still names the dataset, so
+		// the full re-upload continues it instead of starting a new one.
+		if id, idErr := p.manifestCache.LoadIdentity(cacheKeyFor(p)); idErr == nil {
+			res.identity = id
+		}
+		return res
 	}
 }
 

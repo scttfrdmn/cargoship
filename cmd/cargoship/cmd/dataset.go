@@ -138,6 +138,16 @@ and --direct-upload, --force-direct-upload and --encrypt-manifest
 				_, _ = fmt.Fprintln(out, "\n🔍 Dry run — nothing deleted.")
 				return nil
 			}
+			// #1454: confirm, delete and count the objects that exist, as
+			// delete does (#1310). Most deletion keys are names a version may
+			// have used (each manifest's other forms, the pre-#1012
+			// locations), so counting them reported 10 objects deleted for a
+			// version that held 2.
+			present, err := existingObjects(ctx, s3Client, bucket, prefix, deletionKeys)
+			if err != nil {
+				return fmt.Errorf("unable to list the objects of the pruned versions, so nothing was changed: %w", err)
+			}
+			deletionKeys = present.only(deletionKeys)
 			if !force {
 				_, _ = fmt.Fprintf(out, "\n⚠️  This permanently deletes %d objects. Type 'yes' to confirm: ", len(deletionKeys))
 				reader := bufio.NewReader(os.Stdin)
@@ -415,12 +425,7 @@ func selectDatasetVersion(ctx context.Context, all []*manifest.Manifest, fetch m
 	}
 	switch {
 	case version > 0:
-		for _, m := range members {
-			if m.VersionOrdinal == version {
-				return m, nil
-			}
-		}
-		return nil, fmt.Errorf("dataset %q has no version %d", datasetID, version)
+		return selectOrdinal(members, datasetID, version)
 	case !asOf.IsZero():
 		var best *manifest.Manifest
 		for _, m := range members {
@@ -432,16 +437,63 @@ func selectDatasetVersion(ctx context.Context, all []*manifest.Manifest, fetch m
 			return nil, fmt.Errorf("dataset %q has no version at or before %s", datasetID, asOf.Format("2006-01-02"))
 		}
 		return best, nil
-	default: // HEAD
-		best := members[0]
-		for _, m := range members[1:] {
-			if m.VersionOrdinal > best.VersionOrdinal ||
-				(m.VersionOrdinal == best.VersionOrdinal && m.CreatedAt.After(best.CreatedAt)) {
-				best = m
-			}
-		}
-		return best, nil
+	default:
+		return datasetHead(members), nil
 	}
+}
+
+// datasetHead is a dataset's HEAD: its highest version, then the most recent.
+func datasetHead(members []*manifest.Manifest) *manifest.Manifest {
+	best := members[0]
+	for _, m := range members[1:] {
+		if m.VersionOrdinal > best.VersionOrdinal ||
+			(m.VersionOrdinal == best.VersionOrdinal && m.CreatedAt.After(best.CreatedAt)) {
+			best = m
+		}
+	}
+	return best
+}
+
+// selectOrdinal picks version n of a dataset. In a forked dataset (two syncs
+// built on one version) a version number can name more than one version, and
+// the first one listed used to win, possibly on a branch nothing continued
+// (#1454). Now the one HEAD descends from wins, and when none does (its own
+// was pruned), the selection is refused with every candidate named.
+func selectOrdinal(members []*manifest.Manifest, datasetID string, n int) (*manifest.Manifest, error) {
+	var cands []*manifest.Manifest
+	for _, m := range members {
+		if m.VersionOrdinal == n {
+			cands = append(cands, m)
+		}
+	}
+	switch len(cands) {
+	case 0:
+		return nil, fmt.Errorf("dataset %q has no version %d", datasetID, n)
+	case 1:
+		return cands[0], nil
+	}
+	byID := make(map[string]*manifest.Manifest, len(members))
+	for _, m := range members {
+		byID[m.UploadID] = m
+	}
+	head := datasetHead(members)
+	onLine := map[string]bool{}
+	for cur := head; cur != nil && !onLine[cur.UploadID]; cur = byID[cur.PreviousManifestID] {
+		onLine[cur.UploadID] = true
+	}
+	for _, c := range cands {
+		if onLine[c.UploadID] {
+			return c, nil
+		}
+	}
+	sort.Slice(cands, func(i, j int) bool { return cands[i].CreatedAt.Before(cands[j].CreatedAt) })
+	ids := make([]string, len(cands))
+	for i, c := range cands {
+		ids[i] = fmt.Sprintf("%s (created %s)", c.UploadID, c.CreatedAt.UTC().Format(time.RFC3339))
+	}
+	return nil, fmt.Errorf("dataset %q forked, and version %d names %d versions, none of them an ancestor of HEAD (v%d, upload %s): %s. "+
+		"Name the one you want by its upload: restore and browse take s3://BUCKET/PREFIX/uploads/UPLOAD_ID, and dataset diff takes the upload ID",
+		datasetID, n, len(cands), head.VersionOrdinal, head.UploadID, strings.Join(ids, ", "))
 }
 
 func newDatasetDiffCmd() *cobra.Command {
@@ -457,7 +509,7 @@ func newDatasetDiffCmd() *cobra.Command {
 				return fmt.Errorf("%w: --dataset-id is required (see 'cargoship dataset list')", ErrUsage)
 			}
 			if fromSel == "" {
-				return fmt.Errorf("%w: --from is required (a version number like 2, or a date YYYY-MM-DD)", ErrUsage)
+				return fmt.Errorf("%w: --from is required (a version number like 2, a date YYYY-MM-DD, or an upload ID)", ErrUsage)
 			}
 			bucket, prefix, err := parseS3URL(args[0])
 			if err != nil {
@@ -524,15 +576,15 @@ func newDatasetDiffCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().StringVar(&datasetID, "dataset-id", "", "Dataset ID (from 'cargoship dataset list')")
-	cmd.Flags().StringVar(&fromSel, "from", "", "Baseline version: a number (v2 → 2) or a date (YYYY-MM-DD)")
-	cmd.Flags().StringVar(&toSel, "to", "", "Target version: a number or date; default HEAD (latest)")
+	cmd.Flags().StringVar(&fromSel, "from", "", "Baseline version: a number (v2 → 2), a date (YYYY-MM-DD), or an upload ID")
+	cmd.Flags().StringVar(&toSel, "to", "", "Target version: a number, date or upload ID; default HEAD (latest)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output as JSON")
 	return cmd
 }
 
 // resolveSelector parses a CLI version selector — "" (HEAD), an ordinal like "2"
-// or "v2", or a date "YYYY-MM-DD" — and resolves it to a manifest via
-// selectDatasetVersion.
+// or "v2", a date "YYYY-MM-DD", or an upload ID of the dataset — and resolves it
+// to a manifest via selectDatasetVersion.
 func resolveSelector(ctx context.Context, all []*manifest.Manifest, fetch manifest.ChainFetcher, datasetID, sel string) (*manifest.Manifest, error) {
 	sel = strings.TrimSpace(sel)
 	if sel == "" || strings.EqualFold(sel, "head") {
@@ -544,7 +596,22 @@ func resolveSelector(ctx context.Context, all []*manifest.Manifest, fetch manife
 	if d, err := time.Parse("2006-01-02", sel); err == nil {
 		return selectDatasetVersion(ctx, all, fetch, datasetID, 0, d.Add(24*time.Hour-time.Nanosecond))
 	}
-	return nil, fmt.Errorf("invalid version selector %q (use a number like 2, v2, or a date YYYY-MM-DD)", sel)
+	// #1454: an upload ID names one version, even where a fork gives a
+	// version number two.
+	for _, m := range all {
+		if m.UploadID != sel {
+			continue
+		}
+		id, err := manifest.DatasetIDOf(ctx, m, fetch)
+		if err != nil {
+			id = m.UploadID // as selectDatasetVersion groups it
+		}
+		if id != datasetID {
+			return nil, fmt.Errorf("upload %s is in dataset %s, not %s", sel, id, datasetID)
+		}
+		return m, nil
+	}
+	return nil, fmt.Errorf("invalid version selector %q (use a number like 2, v2, a date YYYY-MM-DD, or an upload ID of the dataset)", sel)
 }
 
 // selectorOrdinal returns the version ordinal a selector names, as

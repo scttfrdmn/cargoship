@@ -38,6 +38,12 @@ It matches by path, not by machine or dataset name, which has consequences:
   which puts its uploads under `writers/<id>/`.
 - **Two syncs of one source at the same time** both build on the same version, which
   forks the dataset. Each version restores, but neither has the other's changes.
+  Both branches then number their versions the same way, so `--version N` can name
+  two versions. Since v0.51.0, `restore`, `browse` and `dataset diff` take the one
+  HEAD descends from; when neither is (HEAD's was pruned), they refuse and list
+  both upload IDs. Name one by its upload (`s3://BUCKET/PREFIX/uploads/UPLOAD_ID`
+  for `restore` and `browse`, the upload ID for `dataset diff --from/--to`).
+  Before, the first one listed was used, with no warning.
 
 If a matching manifest exists but can't be read, sync fails rather than starting
 over; see [Forcing a full re-sync](#forcing-a-full-re-sync).
@@ -92,9 +98,10 @@ A file is re-uploaded when either
 
 - its **size** differs from the manifest, or
 - its **modification time** differs from the manifest. A time that is the recorded
-  one rounded down to a coarser filesystem's precision (NTFS's 100 ns, 1 µs, 1 s,
-  or FAT's 2 s) counts as the same, so a tree restored onto such a filesystem is
-  not re-uploaded.
+  one rounded down to a coarser filesystem's precision (NTFS's 100 ns, 1 µs,
+  exFAT's 10 ms, 1 s, or FAT's 2 s) counts as the same, so a tree restored onto
+  such a filesystem is not re-uploaded. exFAT, common on external drives, was
+  added in v0.51.0; before, a tree restored onto it was uploaded again in full.
 
 This is quick because it never re-reads file contents. Paths are compared in slash
 form on every OS. Before v0.44.0, a Windows sync saw every file below the top level
@@ -199,6 +206,21 @@ previous manifest and uploads everything, just like a first run:
 ```bash
 cargoship sync ./my-data s3://my-bucket/backups/ --force
 ```
+
+The full version reuses nothing stored before, but it stays in the source's
+dataset. It is numbered after the dataset's highest version, and it has no
+previous version of its own. `restore --dataset-id` reaches it as HEAD, the
+next sync builds on it, and the earlier versions are kept until you
+[prune](#tracking-deletions) them (`--keep-last 1` keeps only the full
+version). Before v0.51.0, `--force`
+started a new dataset, so the source's history was split between two dataset
+IDs and `restore --dataset-id` with the old one returned the data from before
+the forced sync. If the earlier versions can't be read, a forced sync still
+uploads everything, as a new dataset, and says so on stderr.
+
+A [`ghostship`](/enterprise/ghost-ship) writer whose local manifest cache
+expired (it is trusted for 30 days) uploads a full version the same way, and
+since v0.51.0 that version also stays in the dataset.
 
 ::: warning An unreadable previous manifest fails the sync
 Only a prefix that holds no manifest for the source is a first sync. If a

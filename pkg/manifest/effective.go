@@ -198,6 +198,54 @@ func NextVersion(ctx context.Context, prev *Manifest, fetch ChainFetcher) (datas
 	return id, ord + 1
 }
 
+// NextFullVersion computes the dataset identity and version ordinal for a full
+// version written on purpose in place of an incremental one: `sync --force`, or
+// a fleet writer whose manifest cache expired (#1454). latest is the version it
+// replaces as HEAD, read only for its identity. The new version builds on
+// nothing (no previous link), so none of latest's objects is reused, but it
+// continues latest's dataset, and restore, prune and the next sync treat it as
+// the dataset's HEAD. Both used to start a new dataset, which split one
+// directory's history in two.
+//
+// all is every manifest stored alongside latest, or nil when only latest is
+// known. The new version is numbered after the highest version of latest's
+// dataset among them, so it is HEAD even when the dataset forked and another
+// branch is numbered higher than latest. all also resolves a legacy chain.
+//
+// ok is false, with ("", 1), when latest is nil or its dataset can't be
+// determined (a legacy chain all doesn't hold): the caller starts a new
+// dataset, as before.
+func NextFullVersion(ctx context.Context, latest *Manifest, all []*Manifest) (datasetID string, ordinal int, ok bool) {
+	if latest == nil {
+		return "", 1, false
+	}
+	byID := make(map[string]*Manifest, len(all)+1)
+	for _, m := range all {
+		byID[m.UploadID] = m
+	}
+	byID[latest.UploadID] = latest
+	fetch := func(_ context.Context, id string) (*Manifest, error) {
+		if m, found := byID[id]; found {
+			return m, nil
+		}
+		return nil, fmt.Errorf("manifest %s is not among those listed", id)
+	}
+	id, err := DatasetIDOf(ctx, latest, fetch)
+	if err != nil {
+		return "", 1, false
+	}
+	top := max(latest.VersionOrdinal, 1)
+	for _, m := range all {
+		if m.VersionOrdinal <= top {
+			continue
+		}
+		if mid, err := DatasetIDOf(ctx, m, fetch); err == nil && mid == id {
+			top = m.VersionOrdinal
+		}
+	}
+	return id, top + 1, true
+}
+
 // MergeChain merges a newest-first chain (from ResolveChain) into one effective
 // manifest describing the full current dataset: files unioned newest-wins per
 // path, deletes tombstoned, chunks the union (by S3Key) of those a surviving
