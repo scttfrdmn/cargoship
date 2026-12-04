@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -34,13 +35,53 @@ type RebalanceConfig struct {
 	DryRun bool
 
 	// S3 configuration for execution (required if not DryRun)
-	S3Client        *s3.Client         // S3 client for downloading/uploading chunks
-	Bucket          string             // S3 bucket name
-	Prefix          string             // S3 prefix
-	UploadID        string             // Upload ID
-	CompressionType string             // Compression type (e.g., "zstd")
-	StorageClass    types.StorageClass // S3 storage class for new chunks
-	TagChunks       bool               // #1077: write new chunks with the lifecycle tag (--tag-chunks)
+	S3Client        *s3.Client // S3 client for downloading/uploading chunks
+	Bucket          string     // S3 bucket name
+	Prefix          string     // S3 prefix
+	UploadID        string     // Upload ID
+	CompressionType string     // Compression type (e.g., "zstd")
+	TagChunks       bool       // #1077: write new chunks with the lifecycle tag (--tag-chunks)
+
+	// Confirm, if set, is called on execution once the source chunks are
+	// inspected and their class is known, before anything is read or written:
+	// class is the one the new chunks are written in, sources the chunks they
+	// come from. An error from it cancels the rebalance and is returned as is.
+	Confirm func(class types.StorageClass, sources []SourceChunk) error
+}
+
+// SourceChunk is a chunk a rebalance reads files from, as HeadObject found it
+// before anything was written (#1531).
+type SourceChunk struct {
+	Key           string              // the object key it was found at
+	Class         types.StorageClass  // its storage class; STANDARD when S3 reports none
+	ArchiveStatus types.ArchiveStatus // the INTELLIGENT_TIERING archive tier it is in, if any
+	Restored      bool                // a restored copy of it is ready to read
+	Size          int64               // its size in bytes
+	LastModified  time.Time           // when it was written: its minimum storage duration counts from here
+	Vacated       bool                // no file references it after the moves, so it is deleted once the new manifest is stored
+}
+
+// Archived reports whether c can't be read until it is restored: a GLACIER or
+// DEEP_ARCHIVE chunk, or one in an INTELLIGENT_TIERING archive tier, with no
+// restored copy ready.
+func (c SourceChunk) Archived() bool {
+	if c.Restored {
+		return false
+	}
+	return c.Class == types.StorageClassGlacier || c.Class == types.StorageClassDeepArchive ||
+		c.ArchiveStatus == types.ArchiveStatusArchiveAccess || c.ArchiveStatus == types.ArchiveStatusDeepArchiveAccess
+}
+
+// where names c's class, and its INTELLIGENT_TIERING tier when it is in an
+// archive one.
+func (c SourceChunk) where() string {
+	switch c.ArchiveStatus {
+	case types.ArchiveStatusArchiveAccess:
+		return string(c.Class) + "'s Archive Access tier"
+	case types.ArchiveStatusDeepArchiveAccess:
+		return string(c.Class) + "'s Deep Archive Access tier"
+	}
+	return string(c.Class)
 }
 
 // ShardBalance represents the balance state of shards
@@ -85,6 +126,12 @@ type RebalanceResult struct {
 	// after the updated manifest is stored, or a failure in between would leave
 	// the old manifest pointing at deleted objects (#903).
 	ObsoleteChunkKeys []string
+
+	// StorageClass is the class the new chunks were written in: the one every
+	// source chunk is in (#1531). SourceChunks are those chunks. Both are set
+	// on execution only.
+	StorageClass types.StorageClass
+	SourceChunks []SourceChunk
 }
 
 // RebalancePlan represents a plan for redistributing files between shards
@@ -420,8 +467,30 @@ func RebalanceShards(ctx context.Context, m *manifest.Manifest, config *Rebalanc
 			"the new chunks and manifest would not carry its encryption")
 	}
 
+	// #1531: the new chunks are written in the class of the chunks they come
+	// from, which is found before anything is read or written. Every chunk
+	// used to be rewritten as STANDARD, and an archived one failed GetObject
+	// partway through.
+	if config.S3Client == nil {
+		return nil, fmt.Errorf("S3 client required for rebalancing execution")
+	}
+	sources, err := InspectSourceChunks(ctx, config.S3Client, config.Bucket, m, plan)
+	if err != nil {
+		return nil, err
+	}
+	class, err := RebalanceStorageClass(sources)
+	if err != nil {
+		return nil, err
+	}
+	result.StorageClass, result.SourceChunks = class, sources
+	if config.Confirm != nil {
+		if err := config.Confirm(class, sources); err != nil {
+			return nil, err
+		}
+	}
+
 	// Execute rebalancing
-	err = executeRebalancing(ctx, m, plan, result, config)
+	err = executeRebalancing(ctx, m, plan, result, config, class)
 	if err != nil {
 		result.Error = err
 		return result, fmt.Errorf("rebalancing execution failed: %w", err)
@@ -513,6 +582,141 @@ func getChunkObject(ctx context.Context, s3Client *s3.Client, bucket, key, readP
 		return nil, fmt.Errorf("%s: %w; at the pre-#1012 location %s: %w", key, err, legacy, lerr)
 	}
 	return out, nil
+}
+
+// InspectSourceChunks returns the chunks plan reads files from, in chunk ID
+// order, as HeadObject finds them (#1531). Each is marked Vacated when no file
+// references it once the moves are made, which is how executeRebalancing
+// decides what to delete. A chunk missing at its key is looked for at its
+// pre-#1012 legacy key, as getChunkObject does.
+func InspectSourceChunks(ctx context.Context, client *s3.Client, bucket string, m *manifest.Manifest, plan *RebalancePlan) ([]SourceChunk, error) {
+	if plan == nil || len(plan.Moves) == 0 {
+		return nil, nil
+	}
+	// A move takes the first entry with its path, as in executeRebalancing.
+	first := make(map[string]int, len(m.Files))
+	for i := range m.Files {
+		if _, ok := first[m.Files[i].Path]; !ok {
+			first[m.Files[i].Path] = i
+		}
+	}
+	moved := make(map[int]bool, len(plan.Moves))
+	ids := make(map[int]bool)
+	for _, mv := range plan.Moves {
+		if i, ok := first[mv.File.Path]; ok {
+			moved[i] = true
+		}
+		ids[mv.SourceChunk] = true
+	}
+	referenced := make(map[string]bool, len(m.Files))
+	for i, f := range m.Files {
+		if !moved[i] {
+			referenced[manifest.ResolveObjectKey(m.Prefix, m.Bucket, f.S3Key)] = true
+		}
+	}
+	chunks := make(map[int]*manifest.ChunkEntry, len(m.Chunks))
+	for i := range m.Chunks {
+		if _, ok := chunks[m.Chunks[i].ID]; !ok {
+			chunks[m.Chunks[i].ID] = &m.Chunks[i]
+		}
+	}
+
+	sorted := make([]int, 0, len(ids))
+	for id := range ids {
+		sorted = append(sorted, id)
+	}
+	sort.Ints(sorted)
+	out := make([]SourceChunk, 0, len(sorted))
+	for _, id := range sorted {
+		c := chunks[id]
+		if c == nil {
+			return nil, fmt.Errorf("chunk %d not found in manifest", id)
+		}
+		key := manifest.ResolveObjectKey(m.Prefix, m.Bucket, c.S3Key)
+		head, found, err := headChunkObject(ctx, client, bucket, key, m.Prefix)
+		if err != nil {
+			return nil, fmt.Errorf("inspect source chunk %d: %w", id, err)
+		}
+		sc := SourceChunk{
+			Key:           found,
+			Class:         head.StorageClass,
+			ArchiveStatus: head.ArchiveStatus,
+			Restored:      strings.Contains(aws.ToString(head.Restore), `ongoing-request="false"`),
+			Size:          aws.ToInt64(head.ContentLength),
+			LastModified:  aws.ToTime(head.LastModified),
+			Vacated:       !referenced[key],
+		}
+		if sc.Class == "" {
+			sc.Class = types.StorageClassStandard // S3 reports no class for STANDARD
+		}
+		out = append(out, sc)
+	}
+	return out, nil
+}
+
+// headChunkObject is HeadObject of the chunk at key, or at its pre-#1012
+// legacy key when key is NotFound (#1121), and the key it was found at.
+func headChunkObject(ctx context.Context, client *s3.Client, bucket, key, readPrefix string) (*s3.HeadObjectOutput, string, error) {
+	out, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	if err == nil {
+		return out, key, nil
+	}
+	legacy, ok := manifest.LegacySlashedKey(readPrefix, key)
+	if !isNoSuchKeyErr(err) || !ok {
+		return nil, "", fmt.Errorf("%s: %w", key, err)
+	}
+	out, lerr := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(legacy)})
+	if lerr != nil {
+		return nil, "", fmt.Errorf("%s: %w; at the pre-#1012 location %s: %w", key, err, legacy, lerr)
+	}
+	return out, legacy, nil
+}
+
+// RefusalError is a rebalance refused before anything was read or written
+// (#1531). Reason says why.
+type RefusalError struct {
+	Reason string
+}
+
+// Error implements error.
+func (e *RefusalError) Error() string { return "refusing to rebalance: " + e.Reason }
+
+// RebalanceStorageClass returns the class a rebalance writes its new chunks
+// in: the one every source chunk is in (#1531). It refuses, with a
+// *RefusalError, source chunks that can't be read until they are restored,
+// which GetObject failed on partway through, and source chunks in more than
+// one class (an --auto-tier upload's), since a new chunk mixes files from
+// several. With no source chunks nothing is written, and the class is
+// STANDARD.
+func RebalanceStorageClass(sources []SourceChunk) (types.StorageClass, error) {
+	var archived []SourceChunk
+	counts := make(map[types.StorageClass]int)
+	for _, c := range sources {
+		if c.Archived() {
+			archived = append(archived, c)
+		}
+		counts[c.Class]++
+	}
+	if len(archived) > 0 {
+		return "", &RefusalError{Reason: fmt.Sprintf("%d of the %d chunk(s) the rebalance reads can't be read until "+
+			"they are restored (%s is in %s); restore them first (`cargoship restore --all` without --wait requests "+
+			"the retrieval), then run balance --execute again while the restored copies last",
+			len(archived), len(sources), archived[0].Key, archived[0].where())}
+	}
+	if len(counts) > 1 {
+		names := make([]string, 0, len(counts))
+		for class, n := range counts {
+			names = append(names, fmt.Sprintf("%s: %d", class, n))
+		}
+		sort.Strings(names)
+		return "", &RefusalError{Reason: fmt.Sprintf("the chunks the rebalance reads are in more than one storage "+
+			"class (%s), as an --auto-tier upload's are, and a new chunk mixes files from several; "+
+			"balance can't yet keep a class per file", strings.Join(names, ", "))}
+	}
+	for class := range counts {
+		return class, nil
+	}
+	return types.StorageClassStandard, nil
 }
 
 // downloadAndExtractFiles downloads a chunk from S3 and extracts specific files.
@@ -731,7 +935,7 @@ type nopWriteCloser struct {
 func (nopWriteCloser) Close() error { return nil }
 
 // executeRebalancing performs the actual file redistribution
-func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *RebalancePlan, result *RebalanceResult, config *RebalanceConfig) error {
+func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *RebalancePlan, result *RebalanceResult, config *RebalanceConfig, class types.StorageClass) error {
 	if config.S3Client == nil {
 		return fmt.Errorf("S3 client required for rebalancing execution")
 	}
@@ -818,7 +1022,7 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 
 		// Create chunk with extracted files
 		chunk, err := createAndUploadChunk(ctx, config.S3Client, config.Bucket,
-			manifest.ResolveObjectKey(m.Prefix, m.Bucket, relKey), files, config.CompressionType, config.StorageClass, config.TagChunks)
+			manifest.ResolveObjectKey(m.Prefix, m.Bucket, relKey), files, config.CompressionType, class, config.TagChunks)
 		if err != nil {
 			return fmt.Errorf("failed to create chunk for shard %d: %w", targetShardID, err)
 		}

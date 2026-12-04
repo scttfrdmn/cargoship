@@ -1,18 +1,24 @@
 package cmd
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/spf13/cobra"
 
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/costs"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
@@ -25,6 +31,7 @@ var (
 	balanceExecute   bool
 	balanceDryRun    bool
 	balanceTagChunks bool
+	balanceYes       bool
 )
 
 // NewBalanceCmd creates the balance command for analyzing shard balance
@@ -40,6 +47,15 @@ rebalance them by redistributing files.
 
 An upload is considered imbalanced if the largest shard is more than 2x the average
 shard size (configurable with --threshold).
+
+--execute writes the new chunks in the storage class of the chunks they come
+from. It refuses, before writing anything, an upload whose chunks it reads are
+in GLACIER, DEEP_ARCHIVE or an INTELLIGENT_TIERING archive tier (restore them
+first) or in more than one class (an --auto-tier upload). It deletes the chunks
+it vacates, and S3 bills deleting a chunk before its class's minimum storage
+duration (30 days for STANDARD_IA and ONEZONE_IA, 90 for GLACIER_IR) for the
+days remaining: --dry-run estimates that charge, and --execute asks before it
+(--yes skips the question; with no terminal to ask on, it refuses, exit 2).
 
 Examples:
   # Analyze shard balance only (read-only)
@@ -68,6 +84,7 @@ Examples:
 	cmd.Flags().BoolVar(&balanceExecute, "execute", false, "Execute rebalancing (modifies data)")
 	cmd.Flags().BoolVar(&balanceDryRun, "dry-run", false, "Show rebalancing plan without executing")
 	cmd.Flags().BoolVar(&balanceTagChunks, "tag-chunks", false, tagChunksFlagHelp) // #1077
+	cmd.Flags().BoolVar(&balanceYes, "yes", false, "With --execute, don't ask before deleting chunks younger than their storage class's minimum storage duration, which S3 bills as an early deletion")
 
 	// Mark execute and dry-run as mutually exclusive
 	cmd.MarkFlagsMutuallyExclusive("execute", "dry-run")
@@ -151,7 +168,7 @@ func runBalance(cmd *cobra.Command, args []string) error {
 
 	// If execute or dry-run, perform rebalancing
 	if balanceExecute || balanceDryRun {
-		return runRebalancing(ctx, m, s3Client, kmsClient, bucket, prefix, uploadID, balanceDryRun)
+		return runRebalancing(ctx, cmd, m, s3Client, kmsClient, bucket, prefix, uploadID, balanceDryRun)
 	}
 
 	// Otherwise, just analyze balance
@@ -192,9 +209,15 @@ func refuseRelocatedRebalance(m *manifest.Manifest, bucket, prefix string) error
 		m.UploadID, recordedBucket, m.Prefix, bucket, prefix, recordedBucket, m.Prefix)
 }
 
-// runRebalancing performs the rebalancing operation
-func runRebalancing(ctx context.Context, m *manifest.Manifest, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID string, dryRun bool) error {
-	// Configure rebalancing
+// runRebalancing performs the rebalancing operation. It reports on cmd's
+// output and asks on its input.
+func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifest, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID string, dryRun bool) error {
+	out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
+	p := func(format string, a ...any) { _, _ = fmt.Fprintf(out, format, a...) }
+
+	// Configure rebalancing. #1531: the new chunks get the class of the chunks
+	// they come from, which RebalanceShards finds; they were all STANDARD.
+	var confirmErr error
 	config := &pipeline.RebalanceConfig{
 		ImbalanceThreshold: balanceThreshold,
 		MinShardSize:       100 * 1024 * 1024, // 100MB
@@ -204,31 +227,40 @@ func runRebalancing(ctx context.Context, m *manifest.Manifest, s3Client *s3.Clie
 		Prefix:             prefix,
 		UploadID:           uploadID,
 		CompressionType:    m.CompressionType,
-		StorageClass:       inferStorageClass(m),
 		TagChunks:          balanceTagChunks, // #1077: opt-in lifecycle tag on new chunks
+		Confirm: func(class types.StorageClass, sources []pipeline.SourceChunk) error {
+			confirmErr = confirmRebalance(cmd.InOrStdin(), out, class, sources, balanceYes, time.Now())
+			return confirmErr
+		},
 	}
 
 	// Perform rebalancing
 	result, err := pipeline.RebalanceShards(ctx, m, config)
-	if err != nil {
+	var refused *pipeline.RefusalError
+	switch {
+	case err == nil:
+	case confirmErr != nil, errors.As(err, &refused):
+		return err // refused or declined before anything was written
+	default:
 		return fmt.Errorf("rebalancing failed: %w", err)
 	}
 
 	// Display results
-	fmt.Printf("\n📊 Initial Balance:\n")
+	p("\n📊 Initial Balance:\n")
 	pipeline.PrintShardBalance(&result.InitialBalance)
 
 	if dryRun {
-		fmt.Printf("\n🔍 Dry Run Results:\n")
-		fmt.Printf("════════════════════════════════════════\n\n")
+		p("\n🔍 Dry Run Results:\n")
+		p("════════════════════════════════════════\n\n")
 		if result.Plan != nil {
-			fmt.Printf("Files to move:     %d\n", len(result.Plan.Moves))
-			fmt.Printf("Total bytes:       %.2f GB\n", float64(result.Plan.TotalBytes)/(1024*1024*1024))
-			fmt.Printf("Chunks affected:   %d\n", result.Plan.ChunksAffected)
-			fmt.Printf("Shards affected:   %d\n", len(result.ShardsAffected))
-			fmt.Printf("\n💡 %s\n", result.Recommendation)
+			p("Files to move:     %d\n", len(result.Plan.Moves))
+			p("Total bytes:       %.2f GB\n", float64(result.Plan.TotalBytes)/(1024*1024*1024))
+			p("Chunks affected:   %d\n", result.Plan.ChunksAffected)
+			p("Shards affected:   %d\n", len(result.ShardsAffected))
+			dryRunStorage(ctx, out, s3Client, bucket, m, result.Plan)
+			p("\n💡 %s\n", result.Recommendation)
 		} else {
-			fmt.Printf("💡 %s\n", result.Recommendation)
+			p("💡 %s\n", result.Recommendation)
 		}
 		return nil
 	}
@@ -238,20 +270,23 @@ func runRebalancing(ctx context.Context, m *manifest.Manifest, s3Client *s3.Clie
 		return fmt.Errorf("rebalancing execution failed: %v", result.Error)
 	}
 
-	fmt.Printf("\n✅ Final Balance:\n")
+	p("\n✅ Final Balance:\n")
 	pipeline.PrintShardBalance(&result.FinalBalance)
 
-	fmt.Printf("\n📝 Summary:\n")
-	fmt.Printf("════════════════════════════════════════\n")
-	fmt.Printf("Files moved:       %d\n", result.FilesReassigned)
-	fmt.Printf("Shards affected:   %d\n", len(result.ShardsAffected))
-	fmt.Printf("Imbalance ratio:   %.2fx → %.2fx\n",
+	p("\n📝 Summary:\n")
+	p("════════════════════════════════════════\n")
+	p("Files moved:       %d\n", result.FilesReassigned)
+	p("Shards affected:   %d\n", len(result.ShardsAffected))
+	if result.StorageClass != "" {
+		p("Storage class:     %s\n", result.StorageClass)
+	}
+	p("Imbalance ratio:   %.2fx → %.2fx\n",
 		result.InitialBalance.ImbalanceRatio,
 		result.FinalBalance.ImbalanceRatio)
-	fmt.Printf("\n💡 %s\n\n", result.Recommendation)
+	p("\n💡 %s\n\n", result.Recommendation)
 
 	// Upload updated manifest
-	fmt.Printf("📤 Uploading updated manifest...\n")
+	p("📤 Uploading updated manifest...\n")
 	if err := m.UploadToS3(ctx, s3Client, true); err != nil {
 		return fmt.Errorf("failed to upload manifest (no chunks were deleted; the previous manifest is intact): %w", err)
 	}
@@ -265,12 +300,12 @@ func runRebalancing(ctx context.Context, m *manifest.Manifest, s3Client *s3.Clie
 	legacy, lerr := pipeline.RemoveLegacyManifests(ctx, s3Client, bucket, m.Prefix, m.UploadID, current,
 		func(ctx context.Context) error { return m.UploadToS3(ctx, s3Client, true) })
 	for _, key := range legacy {
-		fmt.Printf("🧹 Removed the pre-#1012 manifest s3://%s/%s\n", bucket, key)
+		p("🧹 Removed the pre-#1012 manifest s3://%s/%s\n", bucket, key)
 	}
 	if lerr != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "Warning: %v\n", lerr)
+		_, _ = fmt.Fprintf(errOut, "Warning: %v\n", lerr)
 		if len(result.ObsoleteChunkKeys) > 0 {
-			_, _ = fmt.Fprintf(os.Stderr, "Warning: left the %d vacated chunk(s) in place: an older manifest of this upload may still name them\n",
+			_, _ = fmt.Fprintf(errOut, "Warning: left the %d vacated chunk(s) in place: an older manifest of this upload may still name them\n",
 				len(result.ObsoleteChunkKeys))
 		}
 		return fmt.Errorf("rebalanced, but a pre-#1012 manifest of %s could not be removed: %w", m.UploadID, lerr)
@@ -282,16 +317,16 @@ func runRebalancing(ctx context.Context, m *manifest.Manifest, s3Client *s3.Clie
 		all, unreadable, lerr := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
 		deletable, warning := vacatedChunksToDelete(result.ObsoleteChunkKeys, all, unreadable, lerr, uploadID, prefix)
 		if warning != "" {
-			_, _ = fmt.Fprintf(os.Stderr, "Warning: %s\n", warning)
+			_, _ = fmt.Fprintf(errOut, "Warning: %s\n", warning)
 		}
 		deleted, errs := pipeline.DeleteObsoleteChunks(ctx, s3Client, bucket, deletable)
-		fmt.Printf("🧹 Deleted %d of %d vacated chunk(s)\n", deleted, len(result.ObsoleteChunkKeys))
+		p("🧹 Deleted %d of %d vacated chunk(s)\n", deleted, len(result.ObsoleteChunkKeys))
 		for _, err := range errs {
-			_, _ = fmt.Fprintf(os.Stderr, "Warning: %v (left in place; nothing references it)\n", err)
+			_, _ = fmt.Fprintf(errOut, "Warning: %v (left in place; nothing references it)\n", err)
 		}
 	}
 
-	fmt.Printf("✅ Rebalancing complete!\n")
+	p("✅ Rebalancing complete!\n")
 	return nil
 }
 
@@ -326,12 +361,152 @@ func vacatedChunksToDelete(keys []string, all []*manifest.Manifest, unreadable [
 		"reuses this upload's data); left %d in place", strings.Join(holders, ", "), len(keys)-len(deletable))
 }
 
-// inferStorageClass infers storage class from manifest metadata
-func inferStorageClass(m *manifest.Manifest) types.StorageClass {
-	// Check if any chunks specify a storage class
-	// For now, default to STANDARD
-	// TODO: Could be enhanced to detect from existing chunks
-	return types.StorageClassStandard
+// dryRunStorage reports, for a --dry-run, the class --execute would write the
+// new chunks in, or why it would refuse, and what deleting the chunks it
+// vacates early would be billed (#1531). It reads the source chunks with
+// HeadObject; when that fails it says so and the dry run goes on.
+func dryRunStorage(ctx context.Context, out io.Writer, s3Client *s3.Client, bucket string, m *manifest.Manifest, plan *pipeline.RebalancePlan) {
+	p := func(format string, a ...any) { _, _ = fmt.Fprintf(out, format, a...) }
+	sources, err := pipeline.InspectSourceChunks(ctx, s3Client, bucket, m, plan)
+	switch {
+	case err != nil:
+		p("Storage class:     unknown (%v)\n", err)
+		return
+	case len(sources) == 0:
+		return // nothing moves
+	}
+	class, err := pipeline.RebalanceStorageClass(sources)
+	var refused *pipeline.RefusalError
+	switch {
+	case errors.As(err, &refused):
+		p("\n⚠️  --execute would refuse: %s\n", refused.Reason)
+		return
+	case err != nil:
+		p("Storage class:     unknown (%v)\n", err)
+		return
+	}
+	p("Storage class:     %s (the new chunks keep the class of the chunks they come from)\n", class)
+	ed := estimateEarlyDeletion(class, sources, time.Now())
+	if ed.chunks > 0 {
+		p("\n⚠️  %s\n", ed)
+	}
+	if c := ed.caveat(); c != "" {
+		p("\n%s\n", c)
+	}
+}
+
+// confirmRebalance is balance --execute's RebalanceConfig.Confirm: it says
+// which class the new chunks are written in and, when the chunks the rebalance
+// vacates are younger than their class's minimum storage duration, what
+// deleting them is billed, and asks on in before anything is written (#1531).
+// yes (--yes) skips the question. With no terminal to ask on it refuses.
+func confirmRebalance(in io.Reader, out io.Writer, class types.StorageClass, sources []pipeline.SourceChunk, yes bool, now time.Time) error {
+	if len(sources) == 0 {
+		return nil // nothing moves
+	}
+	p := func(format string, a ...any) { _, _ = fmt.Fprintf(out, format, a...) }
+	p("\n📦 Writing the new chunks in %s, the class of the chunks they come from\n", class)
+	ed := estimateEarlyDeletion(class, sources, now)
+	if c := ed.caveat(); c != "" {
+		p("\n%s\n", c)
+	}
+	if ed.chunks == 0 {
+		return nil
+	}
+	p("\n⚠️  %s\n", ed)
+	if yes {
+		return nil
+	}
+	if !isInteractive(in) {
+		return fmt.Errorf("%w: balance --execute would delete %d %s chunk(s) before the %d-day minimum storage duration, "+
+			"which S3 bills as an early deletion, and there is no terminal to confirm that on: pass --yes to accept",
+			ErrUsage, ed.chunks, class, ed.minDays)
+	}
+	p("\nProceed with the rebalance? [y/N]: ")
+	line, _ := bufio.NewReader(in).ReadString('\n') // no answer reads as "no"
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "y", "yes":
+		return nil
+	}
+	return fmt.Errorf("balance --execute cancelled by user; nothing was written (use --yes to skip this prompt)")
+}
+
+// earlyDeletion is what S3 bills for deleting the chunks a rebalance vacates
+// before their class's minimum storage duration: the storage of the days
+// remaining (#1531).
+type earlyDeletion struct {
+	class   types.StorageClass
+	minDays int     // the class's minimum storage duration
+	chunks  int     // vacated chunks younger than minDays
+	usd     float64 // their remaining days' storage, at the table's price
+	older   int     // vacated chunks written more than minDays ago
+}
+
+// estimateEarlyDeletion prices deleting the Vacated chunks of sources, all in
+// class, at now: each is billed for the minimum storage duration's remaining
+// days, at least the class's minimum billable size, at pricingfallback's
+// us-east-1 list price. A chunk's age is counted from its LastModified.
+func estimateEarlyDeletion(class types.StorageClass, sources []pipeline.SourceChunk, now time.Time) earlyDeletion {
+	ed := earlyDeletion{class: class, minDays: minStorageDays(class)}
+	if ed.minDays == 0 {
+		return ed
+	}
+	price := pricingfallback.StoragePrice(cargoconfig.StorageClass(class))
+	minBytes := pricingfallback.MinBillableObjectBytes(cargoconfig.StorageClass(class))
+	for _, c := range sources {
+		if !c.Vacated {
+			continue
+		}
+		remaining := float64(ed.minDays) - now.Sub(c.LastModified).Hours()/24
+		if remaining <= 0 {
+			ed.older++
+			continue
+		}
+		ed.chunks++
+		ed.usd += float64(max(c.Size, minBytes)) / (1 << 30) * price * remaining / 30
+	}
+	return ed
+}
+
+// caveat is the note for vacated chunks written longer ago than the minimum,
+// or "": a lifecycle rule that moved a chunk into its class restarted the
+// count, and S3 doesn't report when, so they may be billed too.
+func (ed earlyDeletion) caveat() string {
+	if ed.older == 0 {
+		return ""
+	}
+	return fmt.Sprintf("ℹ️  This rebalance deletes %d %s chunk(s) written more than %d days ago. If a lifecycle rule moved "+
+		"them into %s, the minimum storage duration counts from that move, which S3 doesn't report, and deleting "+
+		"them within %d days of it is billed as an early deletion.", ed.older, ed.class, ed.minDays, ed.class, ed.minDays)
+}
+
+// String is the warning: "This rebalance deletes 2 STANDARD_IA chunk(s) ...".
+func (ed earlyDeletion) String() string {
+	cost := fmt.Sprintf("about $%.2f", ed.usd)
+	if ed.usd < 0.005 {
+		cost = "under $0.01"
+	}
+	return fmt.Sprintf("This rebalance deletes %d %s chunk(s) younger than %s's %d-day minimum storage duration.\n"+
+		"   S3 bills that as an early deletion, for the days remaining: %s at the us-east-1 list price.",
+		ed.chunks, ed.class, ed.class, ed.minDays, cost)
+}
+
+// minStorageDays returns class's minimum storage duration in days, or 0 for a
+// class that has none.
+func minStorageDays(class types.StorageClass) int {
+	switch class {
+	case types.StorageClassStandardIa:
+		return costs.MinStorageDurationStandardIA
+	case types.StorageClassOnezoneIa:
+		return costs.MinStorageDurationOneZoneIA
+	case types.StorageClassGlacierIr:
+		return costs.MinStorageDurationGlacierIR
+	case types.StorageClassGlacier:
+		return costs.MinStorageDurationGlacier
+	case types.StorageClassDeepArchive:
+		return costs.MinStorageDurationDeepArchive
+	}
+	return 0
 }
 
 // parseBalanceS3URL parses an S3 URL into bucket and prefix

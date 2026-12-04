@@ -162,6 +162,10 @@ func TestBalanceExecute_RefusesArchivedSourceChunks(t *testing.T) {
 			assert.Contains(t, err.Error(), "restore")
 			assert.Contains(t, err.Error(), string(class))
 			assert.Equal(t, before, e.keys(t, prefix), "nothing may be written or deleted")
+
+			out, err = e.balance(t, prefix, id, nil, "--dry-run")
+			require.NoError(t, err, out)
+			assert.Contains(t, out, "--execute would refuse")
 		})
 	}
 }
@@ -255,4 +259,32 @@ func TestBalanceExecute_ConfirmsEarlyDeletionCharges(t *testing.T) {
 		assert.Contains(t, err.Error(), "--yes")
 		assert.Equal(t, before, e.keys(t, prefix), "nothing may be written or deleted")
 	})
+	for name, run := range map[string]func(e *uploadEmulator, prefix, id string) (string, error){
+		"accepted": func(e *uploadEmulator, prefix, id string) (string, error) {
+			return e.balance(t, prefix, id, strings.NewReader("y\n"), "--execute")
+		},
+		"--yes": func(e *uploadEmulator, prefix, id string) (string, error) {
+			return e.balance(t, prefix, id, nil, "--execute", "--yes")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			prefix, id := balanceUpload(t, e, "accepted", 2, 16*1024, 4, "STANDARD_IA")
+			before := e.keys(t, prefix)
+
+			out, err := run(e, prefix, id)
+			require.NoError(t, err, out)
+			assert.Contains(t, out, "early deletion")
+			written := rebalanceChunks(e.keys(t, prefix))
+			require.NotEmpty(t, written, out)
+			for _, key := range written {
+				assert.Equal(t, types.StorageClassStandardIa, e.classOf(t, key), "chunk %s", key)
+			}
+			for _, key := range before {
+				if strings.Contains(key, "/chunk-") {
+					assert.NotContains(t, e.keys(t, prefix), key, "the vacated chunk is deleted")
+				}
+			}
+		})
+	}
 }

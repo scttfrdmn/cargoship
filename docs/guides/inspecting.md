@@ -192,6 +192,35 @@ copied or moved one. `--tag-chunks` tags the chunks it writes for lifecycle
 templates. `balance` also supports `--format json` for scripting.
 :::
 
+### Storage classes and early deletion
+
+`--execute` writes the new chunks in the storage class of the chunks they come
+from. It reads that class from each source chunk (HeadObject) before it writes
+anything, and `--dry-run` reports it. Before v0.51.0, every new chunk was
+written as STANDARD, whatever class the upload was in.
+
+`--execute` refuses an upload before writing anything when the chunks it would
+read are in:
+
+- **GLACIER, DEEP_ARCHIVE, or an INTELLIGENT_TIERING archive tier.** These can't
+  be read until they are restored. Restore them first (`cargoship restore --all`
+  without `--wait` requests the retrieval), then run `--execute` while the
+  restored copies last.
+- **More than one class**, as an `--auto-tier` upload's chunks are. A new chunk
+  mixes files from several old ones, so it has no single class to keep.
+
+S3 bills a chunk deleted before its class's minimum storage duration (30 days for
+STANDARD_IA and ONEZONE_IA, 90 for GLACIER_IR, 90 for GLACIER, 180 for
+DEEP_ARCHIVE) for the days remaining. When the chunks a rebalance vacates are that
+young, `--dry-run` estimates the charge at the us-east-1 list price. `--execute`
+shows the same estimate and asks before writing anything. `--yes` skips the
+question. With no terminal to ask on and no `--yes`, it refuses (exit 2).
+
+A chunk's age is counted from when it was written. A lifecycle rule that moved a
+chunk into its class restarts the count, and S3 doesn't report when that
+happened. So for vacated chunks written longer ago than the minimum, balance
+prints a note rather than an estimate, and doesn't ask.
+
 `--format json` reports the read-only analysis. The `--dry-run` and `--execute`
 reports are text only, so since v0.51.0 either one with `--format json` is a
 usage error (exit 2). Before, they printed text where a script expected JSON.

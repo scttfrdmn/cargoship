@@ -13,6 +13,15 @@ rebalance them by redistributing files.
 An upload is considered imbalanced if the largest shard is more than 2x the average
 shard size (configurable with --threshold).
 
+--execute writes the new chunks in the storage class of the chunks they come
+from. It refuses, before writing anything, an upload whose chunks it reads are
+in GLACIER, DEEP_ARCHIVE or an INTELLIGENT_TIERING archive tier (restore them
+first) or in more than one class (an --auto-tier upload). It deletes the chunks
+it vacates, and S3 bills deleting a chunk before its class's minimum storage
+duration (30 days for STANDARD_IA and ONEZONE_IA, 90 for GLACIER_IR) for the
+days remaining: --dry-run estimates that charge, and --execute asks before it
+(--yes skips the question; with no terminal to ask on, it refuses, exit 2).
+
 Examples:
   # Analyze shard balance only (read-only)
   cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4
@@ -44,6 +53,7 @@ cargoship balance <s3://bucket/prefix/uploads/upload-id> [flags]
       --region string     AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
       --tag-chunks        Write every chunk and direct-mode object with the tag cargoship-object=chunk that lifecycle templates tier by (needs s3:PutObjectTagging; manifests are never tagged)
       --threshold float   Imbalance threshold (max/avg ratio) (default 2)
+      --yes               With --execute, don't ask before deleting chunks younger than their storage class's minimum storage duration, which S3 bills as an early deletion
 ```
 
 ### Options inherited from parent commands
