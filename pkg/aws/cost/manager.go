@@ -381,17 +381,28 @@ func (m *Manager) RecordOperationCost(ctx context.Context, operation string, fil
 // then persists the ledger. Unlike RecordOperationCost it does not enforce
 // budgets (there is nothing left to block — the bytes are in S3), so an
 // over-budget upload is still recorded rather than silently dropped (#246).
-// It still fires budget alerts so an over-budget condition is surfaced. Returns
-// an error only if the cost couldn't be recorded at all. objects is how many
-// data objects the upload stored (pipeline.Result.StoredObjects), 0 when not
-// known, as EstimateArchivalCost takes it (#1294).
+// It still fires budget alerts so an over-budget condition is surfaced.
+// objects is how many data objects the upload stored
+// (pipeline.Result.StoredObjects), 0 when not known, as EstimateArchivalCost
+// takes it (#1294).
+//
+// It returns an error when the cost couldn't be recorded, and when it was
+// recorded but the budget store couldn't be written (#1443): S3 AccessDenied,
+// or a store that kept changing across every merge attempt. That spend is
+// then missing from the store, so the caller must say so; it used to be one
+// log line and a nil error, and the callers' "cost tracking failed" warnings
+// never fired. The record stays in this Manager, so it still counts here, and
+// a later save of this Manager writes it.
 func (m *Manager) RecordCompletedUpload(ctx context.Context, fileName string, sizeBytes, objects int64, storageClass config.StorageClass, region string, jobID string, projectID string, tags map[string]string) error {
 	if err := m.reporter.RecordArchivalCost(ctx, fileName, sizeBytes, objects, storageClass, region, jobID, projectID, tags); err != nil {
 		return fmt.Errorf("failed to record cost: %w", err)
 	}
-	m.persistLedger()
+	saveErr := m.saveState()
 	if err := m.checkAndSendBudgetAlerts(ctx); err != nil {
 		m.logger.Error("Failed to check budget alerts", "error", err)
+	}
+	if saveErr != nil {
+		return fmt.Errorf("the upload's cost was not saved to the budget store, so budgets don't count it: %w", saveErr)
 	}
 	return nil
 }

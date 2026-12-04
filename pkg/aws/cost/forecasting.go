@@ -4,7 +4,6 @@ package cost
 import (
 	"fmt"
 	"math"
-	"sort"
 	"time"
 )
 
@@ -150,30 +149,17 @@ func (fe *ForecastEngine) AnalyzeBurnRate(projectID string, days int) (*BurnRate
 		return nil, fmt.Errorf("no cost records found for burn rate analysis")
 	}
 
-	// Sort by timestamp
-	sort.Slice(records, func(i, j int) bool {
-		return records[i].Timestamp.Before(records[j].Timestamp)
-	})
-
-	// Calculate daily costs
-	dailyCosts := make(map[string]float64)
-	for _, r := range records {
-		day := r.Timestamp.Format("2006-01-02")
-		dailyCosts[day] += r.Cost
-	}
-
-	// Convert to sorted slice
+	// Daily costs over every calendar day since the first record, idle days
+	// at 0 (#1443): the rates are per calendar day, not per day with spend.
 	type dailyCost struct {
 		date string
 		cost float64
 	}
-	var costs []dailyCost
-	for date, cost := range dailyCosts {
-		costs = append(costs, dailyCost{date: date, cost: cost})
+	series, dailyCosts := fe.calendarSeries(records)
+	costs := make([]dailyCost, len(series))
+	for i, day := range series {
+		costs[i] = dailyCost{date: day, cost: dailyCosts[day]}
 	}
-	sort.Slice(costs, func(i, j int) bool {
-		return costs[i].date < costs[j].date
-	})
 
 	// Calculate burn rate statistics
 	analysis := &BurnRateAnalysis{
@@ -436,22 +422,7 @@ func (fe *ForecastEngine) buildDailySeries(projectID string) ([]dailyPoint, erro
 		return nil, fmt.Errorf("no historical cost records found")
 	}
 
-	sort.Slice(records, func(i, j int) bool {
-		return records[i].Timestamp.Before(records[j].Timestamp)
-	})
-
-	dailyCosts := make(map[string]float64)
-	var order []string
-	seen := make(map[string]bool)
-	for _, r := range records {
-		day := r.Timestamp.Format("2006-01-02")
-		if !seen[day] {
-			seen[day] = true
-			order = append(order, day)
-		}
-		dailyCosts[day] += r.Cost
-	}
-
+	order, dailyCosts := fe.calendarSeries(records)
 	points := make([]dailyPoint, 0, len(order))
 	cumulative := 0.0
 	for _, day := range order {
@@ -459,6 +430,43 @@ func (fe *ForecastEngine) buildDailySeries(projectID string) ([]dailyPoint, erro
 		points = append(points, dailyPoint{day: day, dayCost: dailyCosts[day], cumulative: cumulative})
 	}
 	return points, nil
+}
+
+// calendarSeries returns every calendar day from the first of records' to
+// yesterday, or to the last record's day if later, oldest first, and each
+// day's cost: 0 on a day with no record (#1443). The models index the series
+// by day, so a series of only the days with records ran idle days together,
+// and $10 on three days 30 days apart forecast as $10 a day. Every complete
+// day counts; today, not over yet, counts only once it has a record. Days are
+// in the engine clock's time zone, and stepped with AddDate, so a DST change
+// neither skips nor repeats one.
+func (fe *ForecastEngine) calendarSeries(records []CostRecord) ([]string, map[string]float64) {
+	const layout = "2006-01-02"
+	now := fe.now()
+	loc := now.Location()
+	costs := make(map[string]float64)
+	first, last := now, now.AddDate(0, 0, -1)
+	for i, r := range records {
+		t := r.Timestamp.In(loc)
+		costs[t.Format(layout)] += r.Cost
+		if i == 0 || t.Before(first) {
+			first = t
+		}
+		if t.After(last) {
+			last = t
+		}
+	}
+	y, m, d := first.Date()
+	start := time.Date(y, m, d, 0, 0, 0, 0, loc)
+	end := last.Format(layout)
+	var days []string
+	for i := 0; ; i++ {
+		day := start.AddDate(0, 0, i).Format(layout)
+		days = append(days, day)
+		if day >= end {
+			return days, costs
+		}
+	}
 }
 
 // fitMetrics returns the R², MAE and RMSE of a fitted series against actuals.
