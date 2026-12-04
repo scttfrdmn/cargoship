@@ -12,9 +12,11 @@ import (
 // report an entry a newer cargoship wrote, a newer schema or a manifest
 // needing a format feature this build doesn't know, as
 // ErrWrittenByNewerCargoship, which a caller must not answer with a full sync.
-// Every other refusal (corrupt, an older schema, another destination's) is
-// not one, and still means a full sync. Load refuses an expired entry for its
-// age first; LoadIdentity, which skips the age, still finds it too new.
+// Every other refusal (corrupt, another destination's) is not one, and still
+// means a full sync. An older schema is pinned by
+// TestLoadIdentity_OlderSchemaNamesTheDataset (#1586). Load refuses an expired
+// entry for its age first; LoadIdentity, which skips the age, still finds it
+// too new.
 func TestLoad_TellsAnEntryANewerCargoshipWrote(t *testing.T) {
 	future := func(e *Entry) {
 		m := testManifest()
@@ -47,7 +49,6 @@ func TestLoad_TellsAnEntryANewerCargoshipWrote(t *testing.T) {
 			"written by a newer cargoship: its schema 3 is newer than this cargoship's 2"},
 		{"expired, and its manifest needs an unknown feature", func(e *Entry) { future(e); expired(e) }, false, true,
 			"this archive needs a newer cargoship"},
-		{"its schema is older", func(e *Entry) { e.SchemaVersion = SchemaVersion - 1 }, false, false, "entry schema 1, want 2"},
 		{"corrupt", func(e *Entry) { e.ManifestSHA256 = "cargoship-test-not-the-digest" }, false, false, "checksum mismatch"},
 		{"corrupt, and its manifest needs an unknown feature", func(e *Entry) {
 			future(e)
