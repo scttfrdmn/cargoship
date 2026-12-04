@@ -63,6 +63,12 @@ JSON output (--json):
   direct is true for an upload that stores each file as its own object, not
   compressed; its stored_bytes is the files' size, and a chunked upload's is
   compressed_bytes.
+
+  An incremental version (a sync) is listed as the whole dataset as of that
+  version, as restore reads it: the totals, chunks and files include the
+  files it reads from earlier versions. Its JSON adds incremental (true),
+  version_files and version_bytes (what the version itself stored); shards
+  is the version's own.
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
@@ -91,11 +97,15 @@ JSON output (--json):
 			}
 			_, _ = fmt.Fprintf(progress, "Downloading manifest: s3://%s/%s/uploads/%s/\n", bucket, prefix, uploadID)
 
-			m, src, err := downloadUploadManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated)
+			// #1433: an incremental version's own manifest holds only its
+			// delta, so list reported the files it changed as the upload's
+			// files. It now lists the whole dataset as of this version, as
+			// restore, download and shell read it (#975).
+			m, es, err := resolveEffectiveManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated)
 			if err != nil {
-				return fmt.Errorf("failed to download manifest from S3: %w", err)
+				return err
 			}
-			_, _ = fmt.Fprint(progress, relocatedNote(uploadID, src.RelocatedFrom))
+			_, _ = fmt.Fprint(progress, relocatedNote(uploadID, es.relocatedFrom))
 
 			// Create query interface
 			query := manifest.NewManifestQuery(m)
@@ -103,14 +113,14 @@ JSON output (--json):
 			// Filter files by pattern using ManifestQuery API
 			files := query.ListFiles(pattern)
 
-			// Calculate total compressed size from shards
-			var totalCompressedSize int64
-			for _, shard := range m.Shards {
-				totalCompressedSize += shard.CompressedSize
-			}
+			totalCompressedSize := compressedSizeOf(m, es.chained)
 
 			if asJSON {
-				return json.NewEncoder(cmd.OutOrStdout()).Encode(newListResult(m, bucket, prefix, pattern, totalCompressedSize, files))
+				r := newListResult(m, bucket, prefix, pattern, totalCompressedSize, files)
+				if es.chained {
+					r.Incremental, r.VersionFiles, r.VersionBytes = true, es.own.TotalFiles, es.own.TotalBytes
+				}
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(r)
 			}
 
 			// Display results
@@ -127,6 +137,12 @@ JSON output (--json):
 				fmt.Printf("📊 Stats: %d files, %s\n", m.TotalFiles, manifest.DirectStorageLabel)
 				fmt.Printf("💾 Size: %s, stored in %s objects (%s)\n",
 					humanize.Bytes(uint64(m.TotalBytes)), humanize.Comma(int64(objects)), humanize.Bytes(uint64(stored)))
+			} else if es.chained {
+				// The chunks of every version the files are read from; the
+				// shard count and ratio are the newest version's own.
+				fmt.Printf("📊 Stats: %d files, %d chunks\n", m.TotalFiles, m.TotalChunks)
+				fmt.Printf("💾 Size: %s uncompressed, %s compressed\n",
+					humanize.Bytes(uint64(m.TotalBytes)), humanize.Bytes(uint64(totalCompressedSize)))
 			} else {
 				fmt.Printf("📊 Stats: %d files, %d chunks, %d shards\n",
 					m.TotalFiles, m.TotalChunks, m.ShardCount)
@@ -134,6 +150,11 @@ JSON output (--json):
 					humanize.Bytes(uint64(m.TotalBytes)),
 					humanize.Bytes(uint64(totalCompressedSize)),
 					m.CompressionRatio*100)
+			}
+			if es.chained {
+				fmt.Printf("🔗 %s: these are the whole dataset as of this version; "+
+					"this version itself stores %d of them, and the rest are read from earlier versions\n",
+					incrementalLabel(es.own), es.own.TotalFiles)
 			}
 
 			if pattern != "" {
@@ -196,12 +217,44 @@ type listResult struct {
 	// it is, so it has no compressed size or chunks (#1310). StoredBytes is
 	// what its data objects hold: the chunks' compressed size, or for a
 	// direct upload the files' size.
-	Direct      bool           `json:"direct"`
-	StoredBytes int64          `json:"stored_bytes"`
-	Chunks      int            `json:"chunks"`
-	Shards      int            `json:"shards"`
-	Pattern     string         `json:"pattern,omitempty"`
-	Files       []listFileJSON `json:"files"`
+	Direct      bool   `json:"direct"`
+	StoredBytes int64  `json:"stored_bytes"`
+	Chunks      int    `json:"chunks"`
+	Shards      int    `json:"shards"`
+	Pattern     string `json:"pattern,omitempty"`
+	// Incremental is true for a version that chains through earlier ones
+	// (#1433). The totals above and Files are then the whole dataset as of
+	// this version; VersionFiles and VersionBytes are what the version's own
+	// manifest stores, its delta.
+	Incremental  bool           `json:"incremental,omitempty"`
+	VersionFiles int64          `json:"version_files,omitempty"`
+	VersionBytes int64          `json:"version_bytes,omitempty"`
+	Files        []listFileJSON `json:"files"`
+}
+
+// incrementalLabel names m, an incremental version, for list and info.
+func incrementalLabel(m *manifest.Manifest) string {
+	if m.VersionOrdinal > 0 {
+		return fmt.Sprintf("Incremental version %d", m.VersionOrdinal)
+	}
+	return "Incremental version"
+}
+
+// compressedSizeOf returns the compressed size of m's chunks. An upload's
+// shards record it; the effective manifest of an incremental version
+// (chained) keeps only the newest version's shards, so its chunks are summed.
+func compressedSizeOf(m *manifest.Manifest, chained bool) int64 {
+	var n int64
+	if !chained {
+		for _, shard := range m.Shards {
+			n += shard.CompressedSize
+		}
+		return n
+	}
+	for i := range m.Chunks {
+		n += m.Chunks[i].CompressedSize
+	}
+	return n
 }
 
 // listFileJSON is one listed file.

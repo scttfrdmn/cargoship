@@ -62,6 +62,8 @@ type Job struct {
 	// Flatten and NoVerify repeat the restore's --flatten and --no-verify (#917).
 	Flatten  bool `json:"flatten,omitempty"`
 	NoVerify bool `json:"no_verify,omitempty"`
+	// NewestNameWins repeats the restore's --newest-name-wins (#1433).
+	NewestNameWins bool `json:"newest_name_wins,omitempty"`
 	// Region is the AWS region of the bucket.
 	Region string `json:"region"`
 	// Selection records what was targeted in the manifest.

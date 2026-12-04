@@ -187,7 +187,8 @@ Examples:
 				SetPrefix(prefix).
 				SetVerify(!noVerify).
 				SetFlatten(flatten).
-				SetExisting(existing.policy())
+				SetExisting(existing.policy()).
+				SetNewestNameWins(existing.newestNameWins) // #1433
 
 			// Resolve target paths/keys.
 			var targetPaths []string
@@ -323,6 +324,7 @@ Examples:
 							// upload (a --dataset-id version) and its options.
 							job.Prefix, job.UploadID = prefix, uploadID
 							job.Flatten, job.NoVerify = flatten, noVerify
+							job.NewestNameWins = existing.newestNameWins // #1433
 							jobErr = jobStore.Save(job)
 						}
 						if jobErr == nil {
@@ -458,12 +460,14 @@ func parseAsOf(s string, loc *time.Location) (time.Time, error) {
 }
 
 // printSuperseded reports files a restore didn't write because a newer
-// version's file took their path (#1043).
+// version's file took their path (#1043). Since #1433 that happens only with
+// --newest-name-wins; without it the restore is refused.
 func printSuperseded(stats *manifest.RestoreStats) {
 	if stats.Superseded == 0 {
 		return
 	}
-	fmt.Printf("   Older names kept out: %d (renamed by case or Unicode normalization in a later version, which this destination can't tell apart)\n", stats.Superseded)
+	fmt.Printf("   Older names kept out: %d (--newest-name-wins: each differs from a newer version's name only in case or "+
+		"Unicode normalization, which this destination can't tell apart; a rename, or two files)\n", stats.Superseded)
 	for _, p := range stats.SupersededPaths {
 		fmt.Printf("     %s\n", p)
 	}
@@ -500,7 +504,7 @@ func resolveEffectiveManifest(ctx context.Context, s3Client *s3.Client, kmsClien
 	if err != nil {
 		return nil, effectiveSource{}, fmt.Errorf("failed to load manifest: %w", err)
 	}
-	es := effectiveSource{relocatedFrom: src.RelocatedFrom}
+	es := effectiveSource{relocatedFrom: src.RelocatedFrom, own: m, form: src}
 	if m.PreviousManifestID == "" {
 		return m, es, nil
 	}
@@ -509,7 +513,7 @@ func resolveEffectiveManifest(ctx context.Context, s3Client *s3.Client, kmsClien
 	}
 	merged, err := manifest.ResolveEffective(ctx, m, fetch)
 	if err != nil {
-		return nil, effectiveSource{}, fmt.Errorf("failed to resolve incremental version chain: %w", err)
+		return nil, es, fmt.Errorf("failed to resolve incremental version chain: %w", err)
 	}
 	es.chained = true
 	return merged, es, nil
@@ -519,6 +523,13 @@ func resolveEffectiveManifest(ctx context.Context, s3Client *s3.Client, kmsClien
 type effectiveSource struct {
 	chained       bool   // an incremental chain was resolved
 	relocatedFrom string // the upload ID the manifest records, when re-rooted (#1426)
+
+	// own is the version's manifest as stored: for an incremental version,
+	// its delta, which list and info report beside the whole dataset (#1433).
+	// It is set whenever the manifest was read, even when the chain then
+	// failed to resolve.
+	own  *manifest.Manifest
+	form manifest.ManifestSource // which manifest object it was read from (#1039)
 }
 
 // downloadUploadManifest reads upload uploadID's manifest under bucket and

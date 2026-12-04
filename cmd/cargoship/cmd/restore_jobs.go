@@ -250,7 +250,8 @@ The job must be in 'ready' status (run 'restore jobs check' first if unsure).`,
 			se := manifest.NewSelectiveExtractor(m, s3Client, maxCacheBytes).SetBucket(bucket).SetPrefix(actualPrefix).
 				SetVerify(!job.NoVerify).
 				SetFlatten(job.Flatten).
-				SetExisting(existing.policy())
+				SetExisting(existing.policy()).
+				SetNewestNameWins(job.NewestNameWins || existing.newestNameWins) // #1433: the restore's, or this run's
 
 			fmt.Printf("🚀 Restoring files to %s…\n", job.OutputDir)
 
@@ -271,9 +272,10 @@ The job must be in 'ready' status (run 'restore jobs check' first if unsure).`,
 			}
 
 			if err != nil {
-				if errors.Is(err, manifest.ErrExistingFiles) {
+				if errors.Is(err, manifest.ErrExistingFiles) || errors.Is(err, manifest.ErrSupersededNames) {
 					// #915: nothing was written; leave the job ready to retry with
-					// --overwrite or --skip-existing rather than marking it failed.
+					// --overwrite or --skip-existing (or, #1433,
+					// --newest-name-wins) rather than marking it failed.
 					job.Status = restore.JobStatusReady
 					_ = store.Save(job)
 					return err

@@ -191,6 +191,12 @@ type SelectiveExtractor struct {
 	// (#915). The zero value refuses the whole restore.
 	existing ExistingFilePolicy
 
+	// newestNameWins restores only the newer version's file when names from
+	// different versions differ only in case or Unicode normalization and the
+	// destination can't tell them apart (#1043). Off, such a restore is
+	// refused (#1433). Set with SetNewestNameWins(true).
+	newestNameWins bool
+
 	// bucket overrides the bucket objects are fetched from. Empty means use
 	// manifest.Bucket, which is the historical behavior.
 	//
@@ -292,6 +298,18 @@ func (se *SelectiveExtractor) SetExisting(p ExistingFilePolicy) *SelectiveExtrac
 // directory. Two files with the same basename are refused (#908).
 func (se *SelectiveExtractor) SetFlatten(f bool) *SelectiveExtractor {
 	se.flatten = f
+	return se
+}
+
+// SetNewestNameWins sets whether a restore whose files include names from
+// different versions that this destination can't tell apart (they differ
+// only in case or Unicode normalization) restores the newer version's file
+// and leaves the older out, counted as superseded (#1043). Without it the
+// restore is refused with ErrSupersededNames before anything is written
+// (#1433): such a pair is a rename, or two files, and this can't tell which.
+// Returns the receiver for chaining.
+func (se *SelectiveExtractor) SetNewestNameWins(b bool) *SelectiveExtractor {
+	se.newestNameWins = b
 	return se
 }
 
@@ -911,6 +929,9 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 	if err != nil {
 		return nil, err
 	}
+	if len(superseded) > 0 && !se.newestNameWins {
+		return nil, supersededError(superseded)
+	}
 	active := entries
 	if len(superseded) > 0 {
 		active = make([]*FileEntry, len(entries))
@@ -1062,6 +1083,38 @@ var ErrExistingFiles = errors.New("refusing to restore")
 
 // maxListedCollisions caps how many collisions the refusal names.
 const maxListedCollisions = 10
+
+// ErrSupersededNames is returned (wrapped) when a restore is refused because
+// files from different versions have names the destination can't tell apart,
+// and SetNewestNameWins is off (#1433). Nothing has been written, so the
+// restore can be retried elsewhere or with --newest-name-wins.
+var ErrSupersededNames = errors.New("refusing to restore")
+
+// supersededError is the refusal for superseded, older names mapped to the
+// newer names that would replace them (#1433). An older version's name and a
+// newer version's that differ only in case or normalization are a rename
+// without --track-deletes, but they are just as likely two files: with
+// --track-deletes a rename leaves a tombstone, so a pair that survives is two
+// files. Restoring the newer one only left the other out with exit 0.
+func supersededError(superseded map[string]string) error {
+	olds := make([]string, 0, len(superseded))
+	for old := range superseded {
+		olds = append(olds, old)
+	}
+	sort.Strings(olds)
+	pairs := make([]string, 0, min(len(olds), maxListedCollisions))
+	for _, old := range olds {
+		if len(pairs) == maxListedCollisions {
+			pairs = append(pairs, fmt.Sprintf("and %d more", len(olds)-maxListedCollisions))
+			break
+		}
+		pairs = append(pairs, fmt.Sprintf("%s (older) and %s (newer)", old, superseded[old]))
+	}
+	return fmt.Errorf("%w: %d file(s) from an older version have a name this destination can't tell apart from a newer "+
+		"version's file (they differ only in case or Unicode normalization): %s. Each pair is a rename, or two files, "+
+		"and only one of them can be written here; restore to a destination that tells them apart to keep both, "+
+		"or re-run with --newest-name-wins to restore the newer one only", ErrSupersededNames, len(olds), strings.Join(pairs, "; "))
+}
 
 // checkOutputCollisions returns an error naming the collisions if two different
 // manifest entries would restore to the same output path (#908).

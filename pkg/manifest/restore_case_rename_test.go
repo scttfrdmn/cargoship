@@ -55,7 +55,8 @@ func TestBatchRestore_CaseOnlyRenameAcrossVersions(t *testing.T) {
 	}
 	dest := t.TempDir()
 	insensitive := destIgnoresCase(t, dest)
-	stats, err := NewSelectiveExtractor(eff, client, 0).BatchRestore(context.Background(), targets, dest)
+	// #1433: the newer name wins only when asked for (TestBatchRestore_CaseOnlyPairIsRefusedByDefault).
+	stats, err := NewSelectiveExtractor(eff, client, 0).SetNewestNameWins(true).BatchRestore(context.Background(), targets, dest)
 	require.NoError(t, err, "a case-only rename across versions must not block the restore")
 	require.Zero(t, stats.Failed, "%v", stats.Errors)
 	entries, err := os.ReadDir(dest)
@@ -80,13 +81,41 @@ func TestBatchRestore_CaseOnlyRenameReportsSuperseded(t *testing.T) {
 	if !destIgnoresCase(t, dest) {
 		t.Skip("the destination filesystem is case-sensitive")
 	}
-	stats, err := NewSelectiveExtractor(eff, client, 0).BatchRestore(context.Background(), []string{"/src/Readme.md", "/src/README.md"}, dest)
+	stats, err := NewSelectiveExtractor(eff, client, 0).SetNewestNameWins(true).
+		BatchRestore(context.Background(), []string{"/src/Readme.md", "/src/README.md"}, dest)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), stats.Superseded)
 	assert.Equal(t, int64(1), stats.Restored)
 	require.Len(t, stats.SupersededPaths, 1)
 	assert.Contains(t, stats.SupersededPaths[0], "/src/Readme.md", "the superseded name is named")
 	assert.Contains(t, stats.SupersededPaths[0], "/src/README.md", "and so is the name that replaced it")
+}
+
+// TestBatchRestore_CaseOnlyPairIsRefusedByDefault pins #1433: two names from
+// different versions that differ only in case were taken for a rename, the
+// older was "superseded", and the restore exited 0. Without --track-deletes a
+// rename can't be told from two files (Readme.md kept, README.md added on a
+// case-sensitive source), and with it a real rename leaves a tombstone, so a
+// pair that survives is two files. Either way one file was not restored. The
+// restore is now refused before anything is written, naming the pair, unless
+// the caller asks for the newest name (SetNewestNameWins, --newest-name-wins).
+func TestBatchRestore_CaseOnlyPairIsRefusedByDefault(t *testing.T) {
+	eff, client := caseRenameChain(t)
+	dest := t.TempDir()
+	if !destIgnoresCase(t, dest) {
+		t.Skip("the destination filesystem is case-sensitive")
+	}
+	_, err := NewSelectiveExtractor(eff, client, 0).BatchRestore(context.Background(), []string{"/src/Readme.md", "/src/README.md"}, dest)
+	require.Error(t, err, "a restore that leaves a file out exited 0")
+	assert.ErrorIs(t, err, ErrSupersededNames)
+	assert.Contains(t, err.Error(), "/src/Readme.md")
+	assert.Contains(t, err.Error(), "/src/README.md")
+	assert.Contains(t, err.Error(), "a rename")
+	assert.Contains(t, err.Error(), "two files")
+	assert.Contains(t, err.Error(), "--newest-name-wins")
+	entries, err := os.ReadDir(dest)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "nothing may be written before the refusal")
 }
 
 // TestCheckOutputCollisions_SameVersionStillRefused: two names from one
