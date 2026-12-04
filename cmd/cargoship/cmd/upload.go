@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -205,6 +206,12 @@ Examples:
 			frameSizeBytes, err := humanize.ParseBytes(frameSize)
 			if err != nil {
 				return fmt.Errorf("%w: invalid --frame-size %q: %w", ErrUsage, frameSize, err) // #1331
+			}
+			// #1440: the pipeline takes an int64, and 8 EiB or more wrapped
+			// negative, which turned framing off without a word.
+			if frameSizeBytes > math.MaxInt64 {
+				return fmt.Errorf("%w: --frame-size %q is over the largest frame size, %d bytes (8 EiB less one byte)",
+					ErrUsage, frameSize, int64(math.MaxInt64))
 			}
 
 			// Validate shard count: 0 = auto (4-32), 1-32 = manual. #1044: the

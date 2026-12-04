@@ -54,7 +54,8 @@ no flags to change it. See
 - **Frames: every 16 MiB.** Each compressed chunk is cut into independently
   decodable zstd frames, so restoring one file fetches only the frames that hold
   it, with a ranged GET. `upload --frame-size` changes it (`64MiB`, for example),
-  and `0` turns framing off. See
+  and `0` turns framing off. A value of 8 EiB or more exits `2`; before v0.51.0
+  it wrapped negative and turned framing off without a word. See
   [the frame index](/reference/format/compression#random-access-frame-index-format-2-1).
 
 ## Shards and upload concurrency

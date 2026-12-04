@@ -26,7 +26,12 @@ one of those refusals.
   `--encrypt-manifest` upload) records them, and a state file stays in
   `~/.cargoship/state/`. Resuming skips a chunk only when a stored chunk holds
   exactly the same files, with the same sizes and modification times
-  ([#904](https://github.com/scttfrdmn/cargoship/issues/904)).
+  ([#904](https://github.com/scttfrdmn/cargoship/issues/904)). A stored chunk
+  it can't skip, because one of its files changed, is uploaded again; since
+  v0.51.0 the final manifest leaves the old chunk out and the resume deletes its
+  object once that manifest is stored, or names it in a warning if it can't
+  ([#1440](https://github.com/scttfrdmn/cargoship/issues/1440)). Before, the old
+  chunk stayed listed with no file bound to it, and stayed billed.
 
 ::: warning Re-running `upload` resumes only if you ask
 - **In a terminal**, re-running the same command asks whether to resume. It asks

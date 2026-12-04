@@ -503,6 +503,71 @@ func (b *Builder) UpdateShardStats(shardID int, chunkKey string, fileCount int64
 	shard.ChunkKeys = append(shard.ChunkKeys, chunkKey)
 }
 
+// WithoutUnboundChunks returns m without the chunks whose S3 key is in keys
+// and that no file entry is bound to, each also taken out of its shard's
+// statistics, and the chunks it left out (#1440). With none to leave out it
+// returns m itself. Otherwise the result is a copy of m that shares its files,
+// and m is unchanged.
+//
+// A resume can't skip a stored chunk when one of its files changed, so it
+// uploads all of that chunk's files again and binds them to new chunks
+// (Builder.BindChunkFiles). The stored chunk then holds no file the manifest
+// restores, and it stayed listed. keys limits this to the chunks the resume
+// preloaded: a chunk added by this run always has its files bound to it.
+func (m *Manifest) WithoutUnboundChunks(keys map[string]bool) (*Manifest, []ChunkEntry) {
+	if len(keys) == 0 {
+		return m, nil
+	}
+	bound := make(map[string]bool, len(m.Chunks))
+	for _, f := range m.Files {
+		for _, k := range []string{f.S3Key, f.OriginalS3Key} {
+			if k != "" {
+				bound[k] = true
+			}
+		}
+	}
+	var dropped []ChunkEntry
+	kept := make([]ChunkEntry, 0, len(m.Chunks))
+	for _, c := range m.Chunks {
+		if keys[c.S3Key] && !bound[c.S3Key] {
+			dropped = append(dropped, c)
+			continue
+		}
+		kept = append(kept, c)
+	}
+	if len(dropped) == 0 {
+		return m, nil
+	}
+	out := *m
+	out.Chunks = kept
+	out.TotalChunks = max(m.TotalChunks-len(dropped), 0)
+	out.Shards = append([]ShardEntry(nil), m.Shards...)
+	for _, c := range dropped {
+		if c.ShardID < 0 || c.ShardID >= len(out.Shards) {
+			continue
+		}
+		s := &out.Shards[c.ShardID]
+		rest := make([]string, 0, len(s.ChunkKeys))
+		removed := false
+		for _, k := range s.ChunkKeys {
+			if k == c.S3Key && !removed {
+				removed = true
+				continue
+			}
+			rest = append(rest, k)
+		}
+		if !removed {
+			continue // the shard never counted it
+		}
+		s.ChunkKeys = rest
+		s.ChunkCount = max(s.ChunkCount-1, 0)
+		s.FileCount = max(s.FileCount-int64(c.FileCount), 0)
+		s.UncompressedSize = max(s.UncompressedSize-c.UncompressedSize, 0)
+		s.CompressedSize = max(s.CompressedSize-c.CompressedSize, 0)
+	}
+	return &out, dropped
+}
+
 // UpdateFileS3Keys updates all files in a chunk with the chunk's S3 key and shard ID (thread-safe)
 //
 // Deprecated: it binds by chunk ID, which misbinds a resumed upload's preloaded
