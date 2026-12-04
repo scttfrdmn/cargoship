@@ -36,6 +36,7 @@ func NewCostCmd() *cobra.Command {
 		size         string
 		storageClass string
 		operation    string
+		objects      int64
 
 		// Report flags
 		reportPeriod string
@@ -91,6 +92,12 @@ Calculates monthly storage costs based on:
 - Data size (uncompressed)
 - Storage class (STANDARD, INTELLIGENT_TIERING, GLACIER, etc.)
 - Region-specific pricing
+- The number of objects stored (--objects): each object is billed its
+  requests (one PUT under 16 MiB, else a multipart upload in 64 MiB parts),
+  the class's minimum size, GLACIER's and DEEP_ARCHIVE's 40 KB overhead, and
+  INTELLIGENT_TIERING's monitoring fee. A direct upload stores one object per
+  file, a chunked upload one per chunk. Without --objects the estimate assumes
+  one per 100 MiB, and says so.
 - Your contract pricing (cost_control.pricing in the config file): each cost
   is net of it, with the list price and the savings beside
 
@@ -100,6 +107,9 @@ Examples:
 
   # Estimate with specific storage class
   cargoship cost estimate --size 500GB --storage-class GLACIER
+
+  # 10 GB of INTELLIGENT_TIERING in 10,000 files, uploaded direct
+  cargoship cost estimate --size 10GB --storage-class INTELLIGENT_TIERING --objects 10000
 
   # Estimate for different region
   cargoship cost estimate --size 1TB --region eu-west-1
@@ -111,12 +121,17 @@ Examples:
 				return fmt.Errorf("%w: --operation %q: only upload is estimated (for a restore's cost, see 'cargoship restore --dry-run')",
 					ErrUsage, operation)
 			}
-			return runCostEstimate(cmd.Context(), resolveRegion(cmd.Context(), region), size, storageClass, operation, jsonOutput)
+			if objects < 0 {
+				return fmt.Errorf("%w: --objects %d: give a count of 0 or more (0: one per 100 MiB)", ErrUsage, objects)
+			}
+			return runCostEstimate(cmd.Context(), resolveRegion(cmd.Context(), region), size, objects, storageClass, operation, jsonOutput)
 		},
 	}
 	estimateCmd.Flags().StringVar(&size, "size", "", "Data size (e.g., 100GB, 500MB, 1TB) (required)")
 	estimateCmd.Flags().StringVar(&storageClass, "storage-class", "STANDARD", "Storage class (STANDARD, STANDARD_IA, GLACIER, etc.)")
 	estimateCmd.Flags().StringVar(&operation, "operation", "upload", "Operation to estimate: upload, the only one")
+	estimateCmd.Flags().Int64Var(&objects, "objects", 0,
+		"Data objects the upload stores: one per file for a direct upload, one per chunk otherwise (0: assume one per 100 MiB)")
 	if err := estimateCmd.MarkFlagRequired("size"); err != nil {
 		panic(fmt.Sprintf("failed to mark size flag as required: %v", err))
 	}
@@ -583,7 +598,9 @@ Examples:
 	return cmd
 }
 
-func runCostEstimate(ctx context.Context, region, sizeStr, storageClassStr, operation string, jsonOutput bool) error {
+// runCostEstimate prints the estimate for storing sizeStr as objects data
+// objects, 0 when the count isn't known (#1528).
+func runCostEstimate(ctx context.Context, region, sizeStr string, objects int64, storageClassStr, operation string, jsonOutput bool) error {
 	// Parse size
 	sizeBytes, err := parseSize(sizeStr)
 	if err != nil {
@@ -610,7 +627,7 @@ func runCostEstimate(ctx context.Context, region, sizeStr, storageClassStr, oper
 	}
 
 	// Get estimate
-	estimate, err := costMgr.EstimateOperationCost(ctx, operation, sizeGB, 0, storageClass, region)
+	estimate, err := costMgr.EstimateOperationCost(ctx, operation, sizeGB, objects, storageClass, region)
 	if err != nil {
 		return fmt.Errorf("failed to estimate cost: %w", err)
 	}
@@ -627,6 +644,12 @@ func runCostEstimate(ctx context.Context, region, sizeStr, storageClassStr, oper
 	// #1443: the size as given, priced uncompressed. Compression isn't
 	// modelled (#995), so this no longer claims a 22% compressed size.
 	fmt.Printf("   Size:             %.2f GB\n", sizeGB)
+	// #1528: the per-object charges are priced on this count.
+	if estimate.ObjectsAssumed {
+		fmt.Printf("   Objects:          %d (assumed: one per 100 MiB; give --objects)\n", estimate.Objects)
+	} else {
+		fmt.Printf("   Objects:          %d\n", estimate.Objects)
+	}
 	fmt.Printf("   Storage Class:    %s\n", storageClassStr)
 	fmt.Printf("   Region:           %s\n", region)
 	fmt.Printf("   Operation:        %s\n", operation)

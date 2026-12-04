@@ -27,6 +27,14 @@ func modelledObjects(sizeGB float64) int {
 	return max(1, int(math.Ceil(sizeGB*1024/100)))
 }
 
+// billedStorageCost is a month of objects objects totalling sizeGB in class,
+// at the table prices, as S3 bills them (pricingfallback.BilledStorageGB): the
+// archive classes' 8 KB an object at STANDARD's price (#1528).
+func billedStorageCost(class config.StorageClass, objects int, sizeGB float64) float64 {
+	b := pricingfallback.BilledStorageGB(class, objects, sizeGB, sizeGB*1024*1024/float64(objects))
+	return b.ClassGB*pricingfallback.StoragePrice(class) + b.StandardGB*pricingfallback.StoragePrice(config.StorageClassStandard)
+}
+
 func TestEstimateArchivalCost_AppliesObjectRules(t *testing.T) {
 	pm := fallbackPricingManager(t)
 	for _, class := range pricingfallback.Classes() {
@@ -35,7 +43,7 @@ func TestEstimateArchivalCost_AppliesObjectRules(t *testing.T) {
 			require.NoError(t, err)
 			objects := modelledObjects(sizeGB)
 			avgKB := sizeGB * 1024 * 1024 / float64(objects)
-			wantStorage := pricingfallback.ChargedSizeGB(class, objects, sizeGB, avgKB) * pricingfallback.StoragePrice(class)
+			wantStorage := billedStorageCost(class, objects, sizeGB)
 			wantMonitoring := pricingfallback.MonitoringCost(class, objects, avgKB)
 			assert.InDelta(t, wantStorage, est.StorageCost, 1e-12, "%s, %.6f GB: storage billed at the class minimum object size", class, sizeGB)
 			assert.InDelta(t, wantMonitoring, est.Breakdown.ServiceBreakdown["monitoring"], 1e-12, "%s, %.6f GB: monitoring fee", class, sizeGB)
@@ -64,8 +72,10 @@ func TestRecordedUploadCost_AppliesObjectRules(t *testing.T) {
 	const tenGB = int64(10) << 30
 	require.NoError(t, m.RecordCompletedUpload(ctx, "big", tenGB, 0, config.StorageClassIntelligentTiering, "us-east-1", "j2", "it", nil))
 	objects := modelledObjects(10)
+	// #1528: each 100 MB object is a multipart upload: a create, two 64 MiB
+	// parts and a complete.
 	wantIT := 10*pricingfallback.StoragePrice(config.StorageClassIntelligentTiering) +
-		10*1024.0/100/1000*pricingfallback.PutRequestPrice(config.StorageClassIntelligentTiering) +
+		float64(objects)*4/1000*pricingfallback.PutRequestPrice(config.StorageClassIntelligentTiering) +
 		pricingfallback.MonitoringCost(config.StorageClassIntelligentTiering, objects, 10*1024*1024/float64(objects))
 	assert.InDelta(t, wantIT, m.GetReporter().GetProjectCosts("it"), 1e-12, "recorded spend for 10 GB in INTELLIGENT_TIERING")
 }
@@ -94,10 +104,11 @@ func TestEstimateArchivalCost_CountsTheObjectsGiven(t *testing.T) {
 	assert.InDelta(t, sizeGB*pricingfallback.StoragePrice(ia), model.StorageCost, 1e-12)
 	assert.InDelta(t, pricingfallback.PutRequestPrice(ia)/1000, model.RequestCost, 1e-12)
 
-	// Fewer objects than 100 MB parts: the requests stay at one per 100 MB.
+	// 40 chunks of 256 MB: each a create, four 64 MiB parts and a complete
+	// (#1528; it was one PUT per 100 MB).
 	chunked, err := pm.EstimateArchivalCost(ctx, 10, 40, config.StorageClassStandard, "us-east-1")
 	require.NoError(t, err)
-	assert.InDelta(t, 10*1024.0/100/1000*pricingfallback.PutRequestPrice(config.StorageClassStandard), chunked.RequestCost, 1e-12)
+	assert.InDelta(t, 40*6.0/1000*pricingfallback.PutRequestPrice(config.StorageClassStandard), chunked.RequestCost, 1e-12)
 	assert.InDelta(t, 10*pricingfallback.StoragePrice(config.StorageClassStandard), chunked.StorageCost, 1e-12)
 
 	// INTELLIGENT_TIERING's monitoring fee is per object, of the count given.

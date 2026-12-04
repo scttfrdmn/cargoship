@@ -44,7 +44,7 @@ func TestNoBudgetConfigured_NeverRefuses(t *testing.T) {
 	assert.False(t, approval)
 
 	const big = int64(100_000) * 1024 * 1024 * 1024 // 100 TB: > $1000 at any class
-	assert.NoError(t, m.RecordOperationCost(ctx, "upload", "f", big, config.StorageClassStandard, "us-east-1", "job", "", nil))
+	assert.NoError(t, m.RecordOperationCost(ctx, "upload", "f", big, 0, config.StorageClassStandard, "us-east-1", "job", "", nil))
 }
 
 // TestNoBudgetConfigured_StatusAgrees: every status view reports no cap and not

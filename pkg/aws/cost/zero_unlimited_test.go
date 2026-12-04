@@ -140,7 +140,7 @@ func TestVolumeOnlyBudget_RecordOperationCost(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, m.SetProjectBudget("p", 0, 500, 0.8, 0.75))
 
-	err = m.RecordOperationCost(context.Background(), "upload", "f", 10*1024*1024*1024,
+	err = m.RecordOperationCost(context.Background(), "upload", "f", 10*1024*1024*1024, 0,
 		config.StorageClassStandard, "us-east-1", "job", "p", nil)
 	assert.NoError(t, err, "a volume-only budget must not block on cost")
 }

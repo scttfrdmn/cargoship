@@ -62,7 +62,7 @@ func TestGlobalBudget_EnforcedAsCeiling(t *testing.T) {
 
 	// A sizeable upload with no project id → falls through to the global check.
 	const big = int64(50 * 1024 * 1024 * 1024) // 50 GB, well over $0.01
-	err = mgr.RecordOperationCost(ctx, "upload", "f", big, config.StorageClassStandard, "us-east-1", "job", "", nil)
+	err = mgr.RecordOperationCost(ctx, "upload", "f", big, 0, config.StorageClassStandard, "us-east-1", "job", "", nil)
 	require.Error(t, err, "upload over the global cost ceiling must be blocked")
 	assert.Contains(t, err.Error(), "budget")
 }
@@ -80,7 +80,7 @@ func TestGlobalVolumeCeiling_EnforcedAcrossProjects(t *testing.T) {
 	require.NoError(t, mgr.SetGlobalBudget(0, 1, 0.8, 0.75)) // 1 GB org-wide
 
 	const twoGB = int64(2 * 1024 * 1024 * 1024)
-	err = mgr.RecordOperationCost(ctx, "upload", "f", twoGB, config.StorageClassStandard, "us-east-1", "job", "proj", nil)
+	err = mgr.RecordOperationCost(ctx, "upload", "f", twoGB, 0, config.StorageClassStandard, "us-east-1", "job", "proj", nil)
 	require.Error(t, err, "upload over the global volume ceiling must be blocked even when the project quota allows it")
 	assert.Contains(t, err.Error(), "quota")
 }

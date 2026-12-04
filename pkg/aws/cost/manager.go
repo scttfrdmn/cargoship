@@ -352,7 +352,7 @@ func (m *Manager) persistLedger() {
 
 // EstimateOperationCost estimates the cost of an operation before execution:
 // storing sizeGB as objects data objects, where 0 means the count isn't known
-// (EstimateArchivalCost then assumes about 100 MB per object).
+// (EstimateArchivalCost then assumes AssumedObjects).
 func (m *Manager) EstimateOperationCost(ctx context.Context, operation string, sizeGB float64, objects int64, storageClass config.StorageClass, region string) (*CostEstimate, error) {
 	switch operation {
 	case "upload", "archive":
@@ -395,8 +395,12 @@ func (m *Manager) RequestCostApproval(operation string, estimatedCost float64, j
 }
 
 // RecordOperationCost records the actual cost of a completed operation
-// It performs budget AND volume quota enforcement before recording
-func (m *Manager) RecordOperationCost(ctx context.Context, operation string, fileName string, sizeBytes int64, storageClass config.StorageClass, region string, jobID string, projectID string, tags map[string]string) error {
+// It performs budget AND volume quota enforcement before recording. objects is
+// how many data objects the operation stored, 0 when not known, as
+// EstimateArchivalCost takes it: the per-object charges (the minimum sizes,
+// the archive overhead, the requests and INTELLIGENT_TIERING's monitoring fee)
+// are priced on it (#1528).
+func (m *Manager) RecordOperationCost(ctx context.Context, operation string, fileName string, sizeBytes, objects int64, storageClass config.StorageClass, region string, jobID string, projectID string, tags map[string]string) error {
 	// #1441: enforce what the store holds now, not what it held at startup.
 	if err := m.Reload(); err != nil {
 		return fmt.Errorf("budget enforcement: %w", err)
@@ -426,7 +430,7 @@ func (m *Manager) RecordOperationCost(ctx context.Context, operation string, fil
 	}
 
 	// ENFORCEMENT CHECK 2: Cost budget
-	estimate, err := m.pricingMgr.EstimateArchivalCost(ctx, sizeGB, 0, storageClass, region)
+	estimate, err := m.pricingMgr.EstimateArchivalCost(ctx, sizeGB, objects, storageClass, region)
 	// cost_control.require_live_pricing: no budget is enforced on a price from
 	// the fallback table (#1391).
 	if lerr := m.CheckLivePricing(projectID, estimate, err); lerr != nil {
@@ -459,7 +463,7 @@ func (m *Manager) RecordOperationCost(ctx context.Context, operation string, fil
 	}
 
 	// Both checks passed, record cost with reporter
-	err = m.reporter.RecordArchivalCost(ctx, fileName, sizeBytes, 0, storageClass, region, jobID, projectID, tags)
+	err = m.reporter.RecordArchivalCost(ctx, fileName, sizeBytes, objects, storageClass, region, jobID, projectID, tags)
 	if err != nil {
 		return fmt.Errorf("failed to record cost: %w", err)
 	}

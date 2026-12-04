@@ -248,7 +248,9 @@ func TestPriceOverrides(t *testing.T) {
 	require.NoError(t, err)
 	assert.InDelta(t, 1000*0.02, est.StorageCostListNet.NetCost, 1e-9)
 	assert.InDelta(t, 1000*pricingfallback.StoragePrice(config.StorageClassStandard), est.StorageCostListNet.ListCost, 1e-9)
-	assert.InDelta(t, 20*0.004, est.RequestCostListNet.NetCost, 1e-12, "20,000 objects, one PUT each")
+	// #1528: objects of 51.2 MB go multipart: a create, one 64 MiB part and a
+	// complete each.
+	assert.InDelta(t, 3*20*0.004, est.RequestCostListNet.NetCost, 1e-12, "20,000 objects, three requests each")
 	assert.Equal(t, []string{
 		"cost_control.pricing.price_overrides.STANDARD.storage_per_gb_month",
 		"cost_control.pricing.price_overrides.STANDARD.put_per_1000",
@@ -256,11 +258,16 @@ func TestPriceOverrides(t *testing.T) {
 	assert.Equal(t, pricingfallback.SourceCustom, est.PriceSources[pricingfallback.ComponentStorage]["STANDARD"])
 	assert.Empty(t, est.Fallbacks, "an overridden price isn't the table's, so require_live_pricing has nothing to refuse")
 
-	// Another class: no override, so the discount applies.
+	// Another class: no override, so the discount applies. Its archive
+	// overhead is STANDARD storage, 8 KB an object, at the STANDARD override
+	// (#1528).
 	est, err = pm.EstimateArchivalCost(ctx, 1000, 0, config.StorageClassGlacier, "us-east-1")
 	require.NoError(t, err)
-	assert.InDelta(t, 0.9*est.TotalCostListNet.ListCost, est.TotalCost, 1e-12)
-	assert.Equal(t, []string{"EDP"}, est.DiscountsApplied)
+	billed := pricingfallback.BilledStorageGB(config.StorageClassGlacier, int(est.Objects), 1000, 1000*1024*1024/float64(est.Objects))
+	glacier := billed.ClassGB * pricingfallback.StoragePrice(config.StorageClassGlacier)
+	assert.InDelta(t, 0.9*glacier+billed.StandardGB*storage, est.StorageCost, 1e-12)
+	assert.InDelta(t, 0.9*est.RequestCostListNet.ListCost, est.RequestCost, 1e-12)
+	assert.Equal(t, []string{"EDP", "cost_control.pricing.price_overrides.STANDARD.storage_per_gb_month"}, est.DiscountsApplied)
 }
 
 func TestPricingCache(t *testing.T) {

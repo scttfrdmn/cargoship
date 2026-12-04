@@ -506,6 +506,7 @@ func TestRecordOperationCostWithBudgetEnforcement(t *testing.T) {
 		"upload",
 		"file1.txt",
 		1024*1024*1024, // 1GB
+		0,              // objects: not known
 		config.StorageClassStandard,
 		"us-west-2",
 		"job1",
@@ -522,6 +523,7 @@ func TestRecordOperationCostWithBudgetEnforcement(t *testing.T) {
 		"upload",
 		"largefile.txt",
 		11*1024*1024*1024, // 11GB (exceeds 10GB quota)
+		0,
 		config.StorageClassStandard,
 		"us-west-2",
 		"job2",
@@ -541,6 +543,7 @@ func TestRecordOperationCostWithBudgetEnforcement(t *testing.T) {
 		"upload",
 		"file3.txt",
 		1024*1024*1024, // 1GB
+		0,              // objects: not known
 		config.StorageClassStandard,
 		"us-west-2",
 		"job3",

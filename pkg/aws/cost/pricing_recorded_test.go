@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
-	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
 // recordedPriceLists are the real us-east-1 Price List responses recorded on
@@ -81,7 +80,10 @@ func TestRecordedStorage_DeepArchiveGateEstimate(t *testing.T) {
 	pm := newTestPricingManager(t, newRecordedPricingClient(t))
 	est, err := pm.EstimateArchivalCost(context.Background(), 1024, 0, config.StorageClassDeepArchive, "us-east-1")
 	require.NoError(t, err)
-	assert.InDelta(t, 1024*pricingfallback.StoragePrice(config.StorageClassDeepArchive), est.StorageCost, 1e-9)
+	// With each object's 40 KB overhead, 8 KB of it at STANDARD's price
+	// (#1528).
+	assert.InDelta(t, billedStorageCost(config.StorageClassDeepArchive, int(AssumedObjects(1024)), 1024), est.StorageCost, 1e-9)
+	assert.Less(t, est.StorageCost, 1024*0.0011, "nowhere near the $0.021 staging rate")
 }
 
 // TestRecordedRequests_BudgetGatePrices is the gate's request pricing against

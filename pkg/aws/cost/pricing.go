@@ -112,6 +112,24 @@ type CostEstimate struct {
 	// DiscountsApplied names the discounts and price overrides that changed a
 	// price, in the order first applied.
 	DiscountsApplied []string `json:"discounts_applied,omitempty"`
+
+	// Objects is how many data objects the estimate prices the upload as
+	// storing (#1528): the count given, or, with ObjectsAssumed,
+	// AssumedObjects for the size. A direct upload stores one per file, a
+	// chunked one one per chunk.
+	Objects        int64 `json:"objects"`
+	ObjectsAssumed bool  `json:"objects_assumed,omitempty"`
+}
+
+// AssumedObjectBytes is the object size EstimateArchivalCost assumes when it
+// isn't told how many objects an upload stores: 100 MiB.
+const AssumedObjectBytes = 100 << 20
+
+// AssumedObjects is how many objects EstimateArchivalCost assumes sizeGB is
+// stored as when the count isn't known: one per AssumedObjectBytes, at least
+// one.
+func AssumedObjects(sizeGB float64) int64 {
+	return max(1, int64(math.Ceil(sizeGB*(1<<30)/AssumedObjectBytes)))
 }
 
 // usedPrice records, on e, where key's component price came from: the price
@@ -212,9 +230,15 @@ func NewPricingManager(cfg *config.PricingConfig, awsCfg aws.Config, logger *slo
 // EstimateArchivalCost estimates the cost for archiving sizeGB in storageClass
 // as objects data objects. The budget gate checks it before an upload, and it
 // is the cost recorded after one. objects 0 means the count isn't known, and
-// the estimate assumes objects of about 100 MB (at least one). A direct-mode
-// upload stores one object per file, so many small files are many objects,
-// each billed at the class's minimum size and each a PUT (#1294).
+// the estimate assumes AssumedObjects. A direct-mode upload stores one object
+// per file, so many small files are many objects, each billed at the class's
+// minimum size and each a PUT (#1294).
+//
+// Each object is billed as S3 bills it (pricingfallback.BilledStorageGB): at
+// least the class's minimum size, and GLACIER's and DEEP_ARCHIVE's 40 KB on
+// every object, 32 KB at the class's price and 8 KB at STANDARD's. Its
+// requests are those CargoShip sends it with (pricingfallback.RequestsToUpload):
+// one PutObject, or a multipart upload of 64 MiB parts (#1528).
 func (pm *PricingManager) EstimateArchivalCost(ctx context.Context, sizeGB float64, objects int64, storageClass config.StorageClass, region string) (*CostEstimate, error) {
 	pm.mu.RLock()
 	defer pm.mu.RUnlock()
@@ -237,34 +261,43 @@ func (pm *PricingManager) EstimateArchivalCost(ctx context.Context, sizeGB float
 		return nil, fmt.Errorf("failed to get storage price: %w", err)
 	}
 
-	// Estimate number of requests based on multipart upload (assume 100MB chunks)
-	numRequests := sizeGB * 1024 / 100 // Convert GB to 100MB chunks
-	if numRequests < 1 {
-		numRequests = 1 // At least one request
+	// The objects stored: as given, else AssumedObjects. INTELLIGENT_TIERING
+	// charges a monitoring fee per object of 128 KB or more (#1291); the
+	// minimum sizes and the fee came in only in the comparison estimates
+	// (#1276), and this estimate is what the budget gate checks and what is
+	// recorded after an upload.
+	if objects <= 0 {
+		objects = AssumedObjects(sizeGB)
+		estimate.ObjectsAssumed = true
 	}
-
-	// The objects stored: as given, else one per 100 MB request, at least one.
-	// Each object is at least one PUT (#1294). S3 bills each object at the
-	// class's minimum billable size, and INTELLIGENT_TIERING charges a
-	// monitoring fee per object of 128 KB or more (#1291); both came in only in
-	// the comparison estimates (#1276). This estimate is what the budget gate
-	// checks and what is recorded after an upload, so without them it was low.
-	stored := int(math.Ceil(numRequests))
-	if objects > 0 {
-		stored = int(objects)
-		numRequests = max(numRequests, float64(objects))
-	}
-	avgObjectKB := sizeGB * 1024 * 1024 / float64(stored)
-	chargedSizeGB := pricingfallback.ChargedSizeGB(storageClass, stored, sizeGB, avgObjectKB)
+	estimate.Objects = objects
+	stored := int(objects)
+	avgObjectBytes := sizeGB * (1 << 30) / float64(objects)
+	avgObjectKB := avgObjectBytes / 1024
 
 	// #1391: each price net of the contract pricing, with its list beside.
+	// #1528: GLACIER's and DEEP_ARCHIVE's 8 KB an object is STANDARD storage,
+	// at STANDARD's rate; a 40 KB minimum at the class's rate undercounted it.
+	billed := pricingfallback.BilledStorageGB(storageClass, stored, sizeGB, avgObjectKB)
 	storage := pm.contract.Rate(storageClass, pricingfallback.ComponentStorage, "", storagePrice)
-	estimate.StorageCostListNet = storage.Cost(chargedSizeGB)
-	estimate.StorageCost = estimate.StorageCostListNet.NetCost
-	estimate.Breakdown.StorageBreakdown[string(storageClass)] = sizeGB * storage.Net
-	estimate.Breakdown.StorageBreakdown["minimum_size_penalty"] = (chargedSizeGB - sizeGB) * storage.Net
-
+	storageCost := storage.Cost(billed.ClassGB)
 	pm.usedPrice(estimate, pricingfallback.ComponentStorage, string(storageClass), storageCacheKey(storageClass, region), storage)
+	if billed.StandardGB > 0 {
+		standardPrice, err := pm.getStoragePrice(ctx, config.StorageClassStandard, region)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get STANDARD storage price for the archive overhead: %w", err)
+		}
+		standard := pm.contract.Rate(config.StorageClassStandard, pricingfallback.ComponentStorage, "", standardPrice)
+		storageCost = storageCost.Plus(standard.Cost(billed.StandardGB))
+		pm.usedPrice(estimate, pricingfallback.ComponentStorage, string(config.StorageClassStandard),
+			storageCacheKey(config.StorageClassStandard, region), standard)
+	}
+	estimate.StorageCostListNet = storageCost
+	estimate.StorageCost = storageCost.NetCost
+	estimate.Breakdown.StorageBreakdown[string(storageClass)] = sizeGB * storage.Net
+	// The storage billed beyond the data's size: the minimum sizes, and the
+	// archive classes' overhead.
+	estimate.Breakdown.StorageBreakdown["minimum_size_penalty"] = storageCost.NetCost - sizeGB*storage.Net
 
 	listMonitoring := pricingfallback.MonitoringCost(storageClass, stored, avgObjectKB)
 	monitoring := pm.contract.Rate(storageClass, pricingfallback.ComponentMonitoring, "", pricingfallback.IntelligentTieringMonitoringFee)
@@ -285,17 +318,33 @@ func (pm *PricingManager) EstimateArchivalCost(ctx context.Context, sizeGB float
 		}
 	}
 
-	// Calculate request cost (PUT requests for upload)
+	// The requests CargoShip sends the objects with (#1528): one PutObject
+	// each, or a multipart upload's Create, 64 MiB parts and Complete. It
+	// counted one PUT per 100 MB. DEEP_ARCHIVE bills the Create and the parts
+	// at a price of their own.
+	reqs := pricingfallback.RequestsToUpload(storageClass, objects, avgObjectBytes)
 	requestPrice, err := pm.getRequestPrice(ctx, "PUT", storageClass, region)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get request price: %w", err)
 	}
 	put := pm.contract.Rate(storageClass, pricingfallback.ComponentRequests, "PUT", requestPrice)
 	pm.usedPrice(estimate, pricingfallback.ComponentRequests, string(storageClass)+" PUT", requestCacheKey("PUT", storageClass, region), put)
-
-	estimate.RequestCostListNet = put.Cost(numRequests / 1000) // Pricing is per 1000 requests
-	estimate.RequestCost = estimate.RequestCostListNet.NetCost
-	estimate.Breakdown.RequestBreakdown["PUT"] = estimate.RequestCost
+	requestCost := put.Cost(reqs.Puts / 1000) // Pricing is per 1000 requests
+	estimate.Breakdown.RequestBreakdown["PUT"] = requestCost.NetCost
+	if reqs.Parts > 0 {
+		partPrice, err := pm.getRequestPrice(ctx, pricingfallback.VerbPart, storageClass, region)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get multipart part request price: %w", err)
+		}
+		part := pm.contract.Rate(storageClass, pricingfallback.ComponentRequests, pricingfallback.VerbPart, partPrice)
+		pm.usedPrice(estimate, pricingfallback.ComponentRequests, string(storageClass)+" "+pricingfallback.VerbPart,
+			requestCacheKey(pricingfallback.VerbPart, storageClass, region), part)
+		partCost := part.Cost(reqs.Parts / 1000)
+		estimate.Breakdown.RequestBreakdown[pricingfallback.VerbPart] = partCost.NetCost
+		requestCost = requestCost.Plus(partCost)
+	}
+	estimate.RequestCostListNet = requestCost
+	estimate.RequestCost = requestCost.NetCost
 
 	// Calculate data transfer cost (assume upload from internet). Ingress is
 	// free, so there is nothing for a contract to discount.
@@ -720,28 +769,17 @@ func (pm *PricingManager) estimateNaiveUploadCost(
 		},
 	}
 
-	// Calculate storage cost with minimum object size penalty
-	storagePrice, err := pm.getStoragePrice(ctx, storageClass, region)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get storage price: %w", err)
+	// Storage as S3 bills one object a file: the class's minimum size, and
+	// GLACIER's and DEEP_ARCHIVE's overhead on every object (#1528).
+	if err := pm.listStorage(ctx, estimate, storageClass, region, fileCount, totalSizeGB, avgFileSizeKB); err != nil {
+		return nil, err
 	}
 
-	// Calculate charged size considering minimum object size
-	chargedSizeGB := pm.calculateChargedSize(fileCount, totalSizeGB, storageClass, avgFileSizeKB)
-	minSizePenalty := (chargedSizeGB - totalSizeGB) * storagePrice
-
-	estimate.StorageCost = chargedSizeGB * storagePrice
-	estimate.Breakdown.StorageBreakdown[string(storageClass)] = totalSizeGB * storagePrice
-	estimate.Breakdown.StorageBreakdown["minimum_size_penalty"] = minSizePenalty
-
-	// Calculate request cost (one PUT per file)
-	requestPrice, err := pm.getRequestPrice(ctx, "PUT", storageClass, region)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get request price: %w", err)
+	// The requests that store each file (#1528).
+	reqs := pricingfallback.RequestsToUpload(storageClass, int64(fileCount), avgFileSizeKB*1024)
+	if err := pm.listRequests(ctx, estimate, storageClass, region, reqs); err != nil {
+		return nil, err
 	}
-
-	estimate.RequestCost = (float64(fileCount) / 1000) * requestPrice
-	estimate.Breakdown.RequestBreakdown["PUT"] = estimate.RequestCost
 
 	// INTELLIGENT_TIERING monitoring fee, for objects of at least 128 KB (#1276).
 	monitoringCost := pricingfallback.MonitoringCost(storageClass, fileCount, avgFileSizeKB)
@@ -778,31 +816,24 @@ func (pm *PricingManager) estimateChunkedUploadCost(
 		},
 	}
 
-	// Calculate storage cost (no minimum size penalty for large chunks)
-	storagePrice, err := pm.getStoragePrice(ctx, storageClass, region)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get storage price: %w", err)
-	}
-
-	estimate.StorageCost = totalSizeGB * storagePrice
-	estimate.Breakdown.StorageBreakdown[string(storageClass)] = estimate.StorageCost
-	estimate.Breakdown.StorageBreakdown["minimum_size_penalty"] = 0 // No penalty with chunking
-
-	// Calculate request cost (one PUT per chunk)
-	requestPrice, err := pm.getRequestPrice(ctx, "PUT", storageClass, region)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get request price: %w", err)
-	}
-
-	estimate.RequestCost = (float64(chunkCount) / 1000) * requestPrice
-	estimate.Breakdown.RequestBreakdown["PUT"] = estimate.RequestCost
-
-	// INTELLIGENT_TIERING monitoring fee, per chunk rather than per file, for
-	// chunks of at least 128 KB (#1276).
+	// Storage as S3 bills the chunks: large chunks pay no minimum size, but
+	// each GLACIER or DEEP_ARCHIVE chunk carries the 40 KB overhead (#1528).
 	avgChunkKB := 0.0
 	if chunkCount > 0 {
 		avgChunkKB = totalSizeGB * 1024 * 1024 / float64(chunkCount)
 	}
+	if err := pm.listStorage(ctx, estimate, storageClass, region, chunkCount, totalSizeGB, avgChunkKB); err != nil {
+		return nil, err
+	}
+
+	// The requests that send each chunk, multipart in 64 MiB parts (#1528).
+	reqs := pricingfallback.RequestsToUpload(storageClass, int64(chunkCount), avgChunkKB*1024)
+	if err := pm.listRequests(ctx, estimate, storageClass, region, reqs); err != nil {
+		return nil, err
+	}
+
+	// INTELLIGENT_TIERING monitoring fee, per chunk rather than per file, for
+	// chunks of at least 128 KB (#1276).
 	monitoringCost := pricingfallback.MonitoringCost(storageClass, chunkCount, avgChunkKB)
 	estimate.Breakdown.ServiceBreakdown["monitoring"] = monitoringCost
 
@@ -816,8 +847,57 @@ func (pm *PricingManager) estimateChunkedUploadCost(
 	return estimate, nil
 }
 
+// listStorage sets e's storage cost, at list prices, for a month of objects
+// objects totalling sizeGB, averaging avgObjectKB, in storageClass, as S3
+// bills it (pricingfallback.BilledStorageGB, #1528): the class's rate for the
+// billed size, STANDARD's for GLACIER's and DEEP_ARCHIVE's 8 KB an object.
+// minimum_size_penalty is the storage billed beyond the data's size.
+func (pm *PricingManager) listStorage(ctx context.Context, e *CostEstimate, storageClass config.StorageClass, region string,
+	objects int, sizeGB, avgObjectKB float64) error {
+	price, err := pm.getStoragePrice(ctx, storageClass, region)
+	if err != nil {
+		return fmt.Errorf("failed to get storage price: %w", err)
+	}
+	billed := pricingfallback.BilledStorageGB(storageClass, objects, sizeGB, avgObjectKB)
+	e.StorageCost = billed.ClassGB * price
+	if billed.StandardGB > 0 {
+		standard, err := pm.getStoragePrice(ctx, config.StorageClassStandard, region)
+		if err != nil {
+			return fmt.Errorf("failed to get STANDARD storage price for the archive overhead: %w", err)
+		}
+		e.StorageCost += billed.StandardGB * standard
+	}
+	e.Breakdown.StorageBreakdown[string(storageClass)] = sizeGB * price
+	e.Breakdown.StorageBreakdown["minimum_size_penalty"] = e.StorageCost - sizeGB*price
+	return nil
+}
+
+// listRequests sets e's request cost, at list prices, for reqs: the PUTs at
+// the class's PUT price, and DEEP_ARCHIVE's multipart parts at its part
+// price (#1528).
+func (pm *PricingManager) listRequests(ctx context.Context, e *CostEstimate, storageClass config.StorageClass, region string,
+	reqs pricingfallback.UploadRequests) error {
+	put, err := pm.getRequestPrice(ctx, "PUT", storageClass, region)
+	if err != nil {
+		return fmt.Errorf("failed to get request price: %w", err)
+	}
+	e.RequestCost = reqs.Puts / 1000 * put
+	e.Breakdown.RequestBreakdown["PUT"] = e.RequestCost
+	if reqs.Parts > 0 {
+		part, err := pm.getRequestPrice(ctx, pricingfallback.VerbPart, storageClass, region)
+		if err != nil {
+			return fmt.Errorf("failed to get multipart part request price: %w", err)
+		}
+		e.Breakdown.RequestBreakdown[pricingfallback.VerbPart] = reqs.Parts / 1000 * part
+		e.RequestCost += reqs.Parts / 1000 * part
+	}
+	return nil
+}
+
 // calculateChargedSize calculates actual charged size considering the class's
-// minimum billable object size, from the canonical table (#1276).
+// minimum billable object size, from the canonical table (#1276). It models
+// GLACIER's and DEEP_ARCHIVE's overhead as a minimum; listStorage bills it as
+// S3 does.
 func (pm *PricingManager) calculateChargedSize(fileCount int, totalSizeGB float64, storageClass config.StorageClass, avgFileSizeKB float64) float64 {
 	return pricingfallback.ChargedSizeGB(storageClass, fileCount, totalSizeGB, avgFileSizeKB)
 }
