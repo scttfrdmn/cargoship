@@ -1,47 +1,27 @@
-# Example 2: Efficient File Lookup with ManifestQuery
+# Example 2: Finding files with ManifestQuery
 
-This example demonstrates how to use the `ManifestQuery` API for O(1) file lookups in CargoShip manifests.
+(The directory name is older than the program.)
 
-## What This Example Shows
+Builds a `manifest.ManifestQuery` over a manifest and uses it three ways:
 
-- Creating a ManifestQuery from a manifest
-- Finding files by exact path (O(1) hash map lookup)
-- Finding files by pattern/glob
-- Listing files in a specific directory
-- Getting chunk information for a file
+- **An exact path**, with `FindFile`: an O(1) map lookup. It prints the file's
+  size, time, chunk and the chunk's S3 key.
+- **A glob**, with `ListFiles`. The pattern follows `filepath.Match` and is
+  tried against the full path, then the base name, so `'*.go'` finds `src/main.go`.
+  `*` doesn't cross a `/`, and `**` isn't supported.
+- **A directory listing**, for an argument that ends in `/`: the files directly
+  under that path prefix.
 
-## Use Case
-
-**ObjectFS Integration**: When ObjectFS receives a file read request (e.g., `cat /mnt/archive/path/to/file.txt`), it needs to quickly find which chunk contains that file. The ManifestQuery API provides O(1) lookups instead of O(n) linear scans.
-
-## Running the Example
+## Running it
 
 ```bash
-# Find a specific file
-go run main.go /path/to/manifest.json path/to/file.txt
-
-# Find files by glob pattern
-go run main.go /path/to/manifest.json "*.go"
-
-# List files in a directory
-go run main.go /path/to/manifest.json src/
+go run . /path/to/manifest.json.gz /data/project/src/main.go   # exact path
+go run . /path/to/manifest.json.gz '*.go'                       # glob
+go run . /path/to/manifest.json.gz /data/project/src/           # directory
 ```
 
-## Key Concepts
+A file's `path` in the manifest is its absolute source path, in `/` form, so
+exact paths and directories are given that way. Example 1 prints the first few.
 
-### ManifestQuery
-
-The `ManifestQuery` wrapper provides:
-- **O(1) file lookups** via internal hash map index
-- **Pattern matching** for glob-style searches
-- **Directory listings** for filesystem-like navigation
-
-### Performance
-
-- Linear scan (naive): O(n) for every lookup
-- Hash map index (ManifestQuery): O(1) for exact matches
-- For a 100,000 file archive, this is ~100,000x faster
-
-## Next Steps
-
-See Example 3 for extracting files from chunks once you've located them.
+The query API also finds files by content hash, Git commit and DVC stage; see
+[Reading archives (Go library)](https://cargoship.app/reference/format/library-api#querying-files).

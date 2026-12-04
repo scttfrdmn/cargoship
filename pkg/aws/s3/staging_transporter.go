@@ -262,6 +262,9 @@ func (st *StagingTransporter) uploadLargeFileWithStaging(ctx context.Context, up
 		},
 	})
 	if err != nil {
+		if abortErr := st.abortMultipartUpload(ctx, uploadCtx.Archive.Key, uploadID); abortErr != nil {
+			st.logger.Error("failed to abort multipart upload", "upload_id", uploadID, "error", abortErr)
+		}
 		return nil, fmt.Errorf("failed to complete multipart upload: %w", err)
 	}
 
@@ -434,8 +437,12 @@ func (st *StagingTransporter) calculateStagingEfficiency(uploadCtx *StagedUpload
 	return uploadCtx.NetworkMetrics.CurrentThroughput / expectedThroughput
 }
 
-// abortMultipartUpload aborts a multipart upload.
+// abortMultipartUpload aborts a multipart upload. #1437: on a context of its
+// own, bounded by AbortTimeout, since the upload's may be the one an interrupt
+// cancelled, and an abort sent on it never reaches S3.
 func (st *StagingTransporter) abortMultipartUpload(ctx context.Context, key, uploadID string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), AbortTimeout)
+	defer cancel()
 	_, err := st.client.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{
 		Bucket:   aws.String(st.Transporter.config.Bucket),
 		Key:      aws.String(key),

@@ -31,6 +31,13 @@ not detected. Use --force for a full re-upload when you need certainty.
 before. It stays in the source's dataset as its newest version, so restore and
 prune see one history; earlier versions are kept until you prune them.
 
+A source directory that holds no files is refused, since an unmounted share
+or a missing container bind mount looks exactly like one: a first sync of it
+would store nothing, and a later one would record every file deleted (with
+--track-deletes) or report no changes. Pass --allow-empty-source when an empty
+directory is expected. A sync that would record more than --max-delete-percent
+(default 50) of the previous version's files deleted is refused too.
+
 Examples:
   # First sync: uploads all files
   cargoship sync /home/photos s3://my-bucket/backups
@@ -72,25 +79,27 @@ cargoship sync SOURCE_DIR S3_URL [flags]
 ### Options
 
 ```
-      --checksum                NOT IMPLEMENTED (#678): rejected if set. Change detection is size+mtime; use --force for a full re-upload
-      --compression-level int   Fixed zstd compression level for every chunk (1-22), overriding the per-chunk content-aware selection; 0 is content-aware
-      --dry-run                 Show what would be synced without uploading
-      --encrypt-manifest        Encrypt the manifest with KMS envelope encryption (requires --kms-key-id); every file is then packed into chunks
-      --force                   Upload every file again as a full version of the same dataset (reuses nothing stored before)
-  -h, --help                    help for sync
-      --ignore-budget           Skip the pre-sync budget/volume cap check, including the refusal when the budget store can't be loaded (#991, #1078)
-      --json                    Print one JSON result object on stdout when the run ends (progress and logs go to stderr)
-      --kms-key-id string       AWS KMS key ID or ARN for encryption (data and manifests stored with SSE-KMS); default: the config file's storage.kms_key_id
-      --no-file-checksums       Disable per-file content checksums (faster, but 'verify --deep' can't confirm per-file integrity)
-      --project string          Project ID the sync's volume and cost count against ('cargoship budget set <project>'); empty = the global ceiling only
-  -q, --quiet                   Quiet mode (minimal output)
-  -r, --region string           AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
-      --shard-count int         Number of shards for parallel uploads (1-100) (default 10)
-      --shard-strategy string   Shard distribution strategy (round-robin, hash, size, type, directory) (default "round-robin")
-      --storage-class string    S3 storage class (STANDARD, GLACIER_IR, DEEP_ARCHIVE) (default "STANDARD")
-      --tag-chunks              Write every chunk and direct-mode object with the tag cargoship-object=chunk that lifecycle templates tier by (needs s3:PutObjectTagging; manifests are never tagged)
-      --track-deletes           Track deleted files in manifest
-      --writer-id string        Writer identity for fleet isolation: objects go under writers/<id>/. 'auto' derives a stable per-host id; empty = single-writer layout (default)
+      --allow-empty-source       Sync a source directory that holds no files (refused by default: an unmounted share looks empty)
+      --checksum                 NOT IMPLEMENTED (#678): rejected if set. Change detection is size+mtime; use --force for a full re-upload
+      --compression-level int    Fixed zstd compression level for every chunk (1-22), overriding the per-chunk content-aware selection; 0 is content-aware
+      --dry-run                  Show what would be synced without uploading
+      --encrypt-manifest         Encrypt the manifest with KMS envelope encryption (requires --kms-key-id); every file is then packed into chunks
+      --force                    Upload every file again as a full version of the same dataset (reuses nothing stored before)
+  -h, --help                     help for sync
+      --ignore-budget            Skip the pre-sync budget/volume cap check, including the refusal when the budget store can't be loaded (#991, #1078)
+      --json                     Print one JSON result object on stdout when the run ends (progress and logs go to stderr)
+      --kms-key-id string        AWS KMS key ID or ARN for encryption (data and manifests stored with SSE-KMS); default: the config file's storage.kms_key_id
+      --max-delete-percent int   Refuse a sync that records more than this share (1-100) of the previous version's files deleted; 100 turns the cap off (default 50)
+      --no-file-checksums        Disable per-file content checksums (faster, but 'verify --deep' can't confirm per-file integrity)
+      --project string           Project ID the sync's volume and cost count against ('cargoship budget set <project>'); empty = the global ceiling only
+  -q, --quiet                    Quiet mode (minimal output)
+  -r, --region string            AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
+      --shard-count int          Number of shards for parallel uploads (1-100) (default 10)
+      --shard-strategy string    Shard distribution strategy (round-robin, hash, size, type, directory) (default "round-robin")
+      --storage-class string     S3 storage class (STANDARD, GLACIER_IR, DEEP_ARCHIVE) (default "STANDARD")
+      --tag-chunks               Write every chunk and direct-mode object with the tag cargoship-object=chunk that lifecycle templates tier by (needs s3:PutObjectTagging; manifests are never tagged)
+      --track-deletes            Track deleted files in manifest
+      --writer-id string         Writer identity for fleet isolation: objects go under writers/<id>/. 'auto' derives a stable per-host id; empty = single-writer layout (default)
 ```
 
 ### Options inherited from parent commands

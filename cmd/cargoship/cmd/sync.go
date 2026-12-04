@@ -32,6 +32,8 @@ func NewSyncCmd() *cobra.Command {
 		region           string
 		useChecksum      bool
 		trackDeletes     bool
+		allowEmptySource bool // #1450
+		maxDeletePercent int  // #1450
 		dryRun           bool
 		force            bool
 		noFileChecksums  bool
@@ -74,6 +76,13 @@ not detected. Use --force for a full re-upload when you need certainty.
 before. It stays in the source's dataset as its newest version, so restore and
 prune see one history; earlier versions are kept until you prune them.
 
+A source directory that holds no files is refused, since an unmounted share
+or a missing container bind mount looks exactly like one: a first sync of it
+would store nothing, and a later one would record every file deleted (with
+--track-deletes) or report no changes. Pass --allow-empty-source when an empty
+directory is expected. A sync that would record more than --max-delete-percent
+(default 50) of the previous version's files deleted is refused too.
+
 Examples:
   # First sync: uploads all files
   cargoship sync /home/photos s3://my-bucket/backups
@@ -115,6 +124,10 @@ version instead.
 			// panicked building the manifest (makeslice), and 0 silently became 8.
 			if shardCount < 1 || shardCount > 100 {
 				return fmt.Errorf("%w: --shard-count must be 1-100, got %d", ErrUsage, shardCount)
+			}
+			// #1450: a share of the previous version's files.
+			if maxDeletePercent < 1 || maxDeletePercent > 100 {
+				return fmt.Errorf("%w: --max-delete-percent must be 1-100, got %d", ErrUsage, maxDeletePercent)
 			}
 			// #989/#990: the config file's storage.kms_key_id is the --kms-key-id
 			// default, as for upload. It used to be set on the pipeline config apart
@@ -318,6 +331,15 @@ version instead.
 
 			if !quiet {
 				fmt.Printf("✅ Delta: %s\n", delta.SummaryString())
+			}
+
+			// #1450: an empty source, or one that lost most of its files, is
+			// refused before anything is recorded, dry run included. With
+			// --track-deletes it used to record every file deleted, and a later
+			// prune then deleted all of the data.
+			guard := manifest.DeletionGuard{AllowEmptySource: allowEmptySource, MaxDeletePercent: maxDeletePercent}
+			if err := guard.Check(absPath, len(localFiles), previousManifest, delta); err != nil {
+				return err
 			}
 
 			if previousManifest != nil {
@@ -551,6 +573,10 @@ version instead.
 	cmd.Flags().BoolVar(&useChecksum, "checksum", false,
 		"NOT IMPLEMENTED (#678): rejected if set. Change detection is size+mtime; use --force for a full re-upload")
 	cmd.Flags().BoolVar(&trackDeletes, "track-deletes", false, "Track deleted files in manifest")
+	cmd.Flags().BoolVar(&allowEmptySource, "allow-empty-source", false,
+		"Sync a source directory that holds no files (refused by default: an unmounted share looks empty)")
+	cmd.Flags().IntVar(&maxDeletePercent, "max-delete-percent", manifest.DefaultMaxDeletePercent,
+		"Refuse a sync that records more than this share (1-100) of the previous version's files deleted; 100 turns the cap off")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be synced without uploading")
 	cmd.Flags().BoolVar(&force, "force", false, "Upload every file again as a full version of the same dataset (reuses nothing stored before)")
 	// #725: parity with `upload`. Previously sync had no such flag AND no checksums,

@@ -34,7 +34,10 @@ const mixedChainIssue = "https://github.com/scttfrdmn/cargoship/issues/1269"
 // IncludeOnlyFiles), and nothing tracked it.
 func mixedChainError(a, b *Manifest) error {
 	mode := func(m *Manifest) string {
-		if len(m.Chunks) == 0 {
+		switch {
+		case deletionOnly(m):
+			return "deletion-only"
+		case len(m.Chunks) == 0:
 			return "direct"
 		}
 		return "chunked"
@@ -72,10 +75,22 @@ func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFe
 	}
 	// Reject a mixed-mode chain up front: every member must be all-direct
 	// (no chunks) or all-chunked. Compaction via MergeChain assumes one mode.
-	direct := len(members[0].Chunks) == 0
+	//
+	// #1452: a deletion-only version (a --track-deletes run whose only change
+	// was deletions) stores no files and no chunks, so it is neither. Counted
+	// as direct, it made prune refuse every chunked dataset that had one, as a
+	// mixed chain.
+	var first *Manifest
 	for _, m := range members {
-		if (len(m.Chunks) == 0) != direct {
-			return nil, mixedChainError(members[0], m)
+		if deletionOnly(m) {
+			continue
+		}
+		if first == nil {
+			first = m
+			continue
+		}
+		if (len(m.Chunks) == 0) != (len(first.Chunks) == 0) {
+			return nil, mixedChainError(first, m)
 		}
 	}
 
@@ -119,6 +134,12 @@ func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFe
 		}
 	}
 	return plan, nil
+}
+
+// deletionOnly reports whether m stores nothing: no files and no chunks, only
+// the deletions it records (#1452).
+func deletionOnly(m *Manifest) bool {
+	return len(m.Files) == 0 && len(m.Chunks) == 0
 }
 
 // PrunableObjectKeys returns the object keys (resolved against each manifest's

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"crypto/ed25519"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -173,4 +174,26 @@ func TestConfigPuller_BaselineAfterKeyRotation(t *testing.T) {
 	err = refusePulledConfig(ref, resigned(older))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "already adopted version 5")
+}
+
+// TestConfigPuller_UnsavedRefusal: the refusal of a config whose baseline
+// can't be saved says what a restart would check against, and names the
+// directory to fix (#1419). The old warning said "an older" config even when
+// none was saved, so every start was a first start.
+func TestConfigPuller_UnsavedRefusal(t *testing.T) {
+	f := newBaselineFixture(t)
+	cause := errors.New("permission denied")
+
+	err := f.p.unsavedRefusal(5, nil, cause)
+	require.ErrorIs(t, err, cause)
+	assert.Contains(t, err.Error(), "refusing config version 5: could not save it as this writer's baseline (permission denied)")
+	assert.Contains(t, err.Error(), "with none saved, every start is a first start")
+	assert.Contains(t, err.Error(), "Make "+f.p.store.Dir()+" writable")
+
+	f.save(t, 5, baselineV5, f.priv, "w1")
+	ref, _, _, bErr := f.p.baseline()
+	require.NoError(t, bErr)
+	err = f.p.unsavedRefusal(6, ref, cause)
+	assert.Contains(t, err.Error(), "refusing config version 6")
+	assert.Contains(t, err.Error(), "the last one saved is version 5")
 }

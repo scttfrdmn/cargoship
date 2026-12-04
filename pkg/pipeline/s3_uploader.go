@@ -108,8 +108,9 @@ func NewS3UploaderStage(config *S3UploaderConfig, input <-chan *Job, output chan
 	}
 
 	// Create AWS S3 uploader with optimized settings (#384: transfermanager, which
-	// aborts a failed multipart upload by default and manages its own buffers).
-	uploader := transfermanager.New(config.S3Client, func(o *transfermanager.Options) {
+	// aborts a failed multipart upload by default and manages its own buffers;
+	// #1437: on a fresh context, so an interrupted upload's abort reaches S3).
+	uploader := s3transport.NewTransferClient(config.S3Client, func(o *transfermanager.Options) {
 		o.PartSizeBytes = config.PartSize
 		o.Concurrency = 4 // Internal concurrency per upload
 		// #522: skip the SDK's default per-upload CRC32 (redundant with our SHA-256).

@@ -334,7 +334,7 @@ func (a *S3Analyzer) calculateCurrentCosts(ctx context.Context, stats *s3.Bucket
 			// monitored objects (128 KB or more); a month's GETs at the class's
 			// GET rate.
 			chargedSizeGB := a.calculator.calculateChargedSize(int(objectCount), sizeGB, configClass, avgFileSizeKB)
-			storageCost = a.calculator.storageRate(ctx, configClass).Cost(chargedSizeGB)
+			storageCost = a.calculator.StorageRate(ctx, configClass).Cost(chargedSizeGB)
 			monitoring = monitoring.Plus(a.calculator.monitoringAmount(configClass, int(objectCount), sizeGB))
 			gets := int(float64(objectCount) * monthlyGetShare)
 			requests = requests.Plus(a.calculator.getRequestRate(ctx, configClass).Cost(float64(gets) / 1000))
@@ -427,7 +427,7 @@ func (a *S3Analyzer) calculateProjectedCosts(ctx context.Context, stats *s3.Buck
 		if providerPricing == nil {
 			// AWS, through the calculator (no minimum size penalty), and the
 			// monitoring fee per chunk rather than per object (#1397).
-			storage = storage.Plus(a.calculator.storageRate(ctx, configClass).Cost(sizeGB))
+			storage = storage.Plus(a.calculator.StorageRate(ctx, configClass).Cost(sizeGB))
 			monitoring = monitoring.Plus(a.calculator.monitoringAmount(configClass, tierChunks, sizeGB))
 			continue
 		}
@@ -491,7 +491,7 @@ func (a *S3Analyzer) estimateMigrationCost(ctx context.Context, stats *s3.Bucket
 			objects := float64(stats.StorageClassCounts[storageClass])
 			get = get.Plus(a.calculator.getRequestRate(ctx, configClass).Cost(objects / 1000))
 			chunks := float64(chunkCount) * byteShare(stats, storageClass)
-			put = put.Plus(a.calculator.putRequestRate(ctx, configClass).Cost(chunks / 1000))
+			put = put.Plus(a.calculator.PutRequestRate(ctx, configClass).Cost(chunks / 1000))
 		}
 	}
 	estimate.GetRequestCost, estimate.GetRequestCostListNet = get.NetCost, get

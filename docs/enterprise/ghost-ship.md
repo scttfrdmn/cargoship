@@ -29,8 +29,12 @@ from `BASE/fleet/<id>/` but writes its data and heartbeat to `writers/<id>/` at 
 - restore from `s3://BUCKET/writers/<id>/uploads/<upload-id>`;
 - prune with `cargoship dataset prune s3://BUCKET/writers/<id> …`.
 
-An agent started as `ghostship run SOURCE s3://BUCKET/BASE` writes under
-`BASE/writers/<id>/` instead. This page uses the signed-config form throughout.
+An agent started as `ghostship run SOURCE s3://BUCKET/BASE --writer-id ID` writes
+under `BASE/writers/<id>/` instead. That form needs a writer id (`--writer-id`, `auto`
+or `CARGOSHIP_WRITER_ID`) and exits `2` without one: it used to write to `BASE`
+itself, where `fleet status` and `fleet monitor` never look
+([#1448](https://github.com/scttfrdmn/cargoship/issues/1448)). This page uses the
+signed-config form throughout.
 :::
 
 ## How it works
@@ -87,6 +91,8 @@ Each entry names one directory to back up. Only `path` is required.
 | `exclude_patterns` | **works** | Patterns to omit (see below). |
 | `storage_class` | **works** | Per-path S3 storage class, e.g. `STANDARD_IA`, `GLACIER_IR`. |
 | `follow_root_symlink` | **works** (since v0.48.0) | `true` lets the agent back up a `path` that is a symbolic link to a directory, pinned to the directory it first resolves to. See [A watch path that is a symbolic link](#a-watch-path-that-is-a-symbolic-link). |
+| `allow_empty_source` | **works** (since v0.51.0) | `true` lets a cycle go ahead when `path` holds no files. Without it the cycle fails: an unmounted share, or the directory Docker creates for a missing bind-mount source, is empty, and with `--track-deletes` the cycle would record every file deleted. See [An empty or shrinking source is refused](/guides/sync#an-empty-or-shrinking-source-is-refused). |
+| `max_delete_percent` | **works** (since v0.51.0) | The largest share (`1`-`100`) of the previous version's files one cycle may record deleted. Omitted means `50`; `100` turns the cap off. A cycle over the cap fails. |
 | `include_patterns` | **not implemented; refused** | The agent ignores it and backs up every file under `path` ([#710](https://github.com/scttfrdmn/cargoship/issues/710)). |
 | `min_age` | **not implemented; refused** | The agent backs up files whatever their age. |
 | `recursive` | **not implemented; refused** | The agent always walks `path` recursively. |
@@ -386,6 +392,17 @@ there is no saved config to run, a refused pulled config means the agent exits n
 and backs nothing up. That is the case on a first start, and when the saved config can't
 run any more.
 
+**A config the agent can't save isn't adopted** (since v0.51.0, #1419). Every check
+below depends on the saved config, so the agent adopts a pulled config only once it has
+saved it. If the baseline directory can't be written (a container user that doesn't own
+the state volume, say), the pulled config is refused like any other: the agent keeps
+running the config it saved last, reports the refusal in `config_error`, and `--once`
+exits non-zero; with none saved it exits non-zero and backs nothing up. The error names
+the directory to make writable. Before, the agent adopted the config with a warning, and
+with nothing saved every restart was a first start, so a rollback or a scope widening was
+adopted unchecked. The same holds for a [pin](#a-watch-path-that-is-a-symbolic-link): a
+followed watch path whose pin can't be saved isn't backed up.
+
 **A saved config that can't run still guards.** A saved config can stop being runnable
 after the writer adopted it: it has an unknown key and the agent now runs `--strict`, a
 validation rule added in an upgrade rejects it, or it was signed by a key you have since
@@ -446,7 +463,10 @@ path, flips `recursive` on, adds includes, removes excludes, or enables
 (itself inside the signed bytes). Without that explicit opt-in the daemon keeps the
 last-good config and reports `config_error`. Set `allow_scope_expansion: true` on the
 rollout that legitimately widens scope. `validate-config --baseline` (above) prints a
-`WIDENS-SCOPE:` line for each widening before you deploy.
+`WIDENS-SCOPE:` line for each widening before you deploy. A writer that adopts such a
+config logs each widening as a warning, `adopted config that widens scope
+(allow_scope_expansion=true)`, whether it adopts it on a refresh or when it starts (so a
+`--once` run under cron logs it too, since v0.51.0).
 
 **No silently ignored keys.** A key no config field reads, such as `exclude_pattern`
 where `exclude_patterns` was meant, would be ignored, and the files it meant to exclude
@@ -515,7 +535,7 @@ signed-config agents, point the commands at the bucket root:
 ```bash
 cargoship fleet status  s3://my-bucket                # last check-in and health, per writer
 cargoship fleet status  s3://my-bucket --json         # also config_error, delta_source
-cargoship fleet monitor s3://my-bucket --once         # alert on writers gone stale
+cargoship fleet monitor s3://my-bucket --once         # alert on writers gone stale or unhealthy
 ```
 
 The table shows each writer's host, the cargoship release it runs (`VERSION`), the config
@@ -528,6 +548,11 @@ report (on stderr with `--json`). A heartbeat that exists but
 can't be read, usually for lack of `kms:Decrypt`, is reported after the others, and
 `fleet status` exits 1; `fleet monitor` fails that pass.
 
+A writer's age is from the earlier of the heartbeat's `updated_at`, on the writer's clock,
+and when S3 stored it, on S3's, so a writer whose clock runs ahead can't look fresh after
+it stops. A writer whose clock ran more than 5 minutes ahead of S3's is `HEALTHY NO`, with
+the skew as its last error; `--json` has `stored_at`, when S3 stored the heartbeat.
+
 A writer with objects under `writers/<id>/` but no usable heartbeat (no `status.json`, or
 one that doesn't parse) is listed after the others as `HEALTHY NO`, with the reason, how
 old its newest object is, and whether it has finished a backup. In `--json` it has
@@ -539,11 +564,25 @@ first backup", not stale, while its newest object is younger than `--threshold`.
 uploads stop for longer than that, it is stale. A writer that has never written anything
 has no `writers/<id>/` prefix, so the control side can't see it at all.
 
+A writer that checks in on time can still be failing, so `fleet monitor` checks a fresh
+heartbeat too. It alerts on the writer as **unhealthy** when it reports a `config_error`
+(its last config pull was refused, so it runs the last config it adopted), when a source
+has had no successful backup for longer than `--threshold` or has none recorded (an agent
+records successes only since it started), when it lists no sources, or when its clock ran
+more than 5 minutes ahead of S3's. A source that failed its last cycle but succeeded within
+`--threshold` is logged as degraded, not alerted on.
+
+A pass that finds **no writer at all** fails and alerts too: the URL is usually wrong.
+Given a prefix below the bucket root, it prints the bucket-root URL, where signed-config
+agents report. Pass `--allow-empty` for a fleet whose agents haven't reported yet.
+
 `fleet monitor` fires a stale-writer alert (and evaluates budgets) through the channels you
 configure with `cargoship alerts`; run it on a schedule from the control machine. The
-alert secrets must be in its environment (see
-[environment variables](/reference/environment-variables)). With `--once` it exits 1 when
-a writer is stale or an alert or budget check fails. On the box itself, use Compose:
+unhealthy-writer and empty-fleet alerts are stale-writer alerts too, so the same channels
+and a `WriterStaleSeconds` alarm catch them. The alert secrets must be in its environment
+(see [environment variables](/reference/environment-variables)). With `--once` it exits 1
+when a writer is stale or unhealthy, no writer is found, or an alert or budget check
+fails. On the box itself, use Compose:
 
 ```bash
 docker compose -f ./lab-nas-1/compose.yaml ps

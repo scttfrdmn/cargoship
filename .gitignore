@@ -21,6 +21,9 @@ bin/cargoship-*
 # `go build ./...` inside the nested benchmark module drops its binary here,
 # named after the module directory.
 /benchmarks/cargohold/cargohold
+# `go build` in examples/basic-upload writes its binary there. A 13 MB macOS
+# build of it was committed by mistake (removed in #1416).
+/examples/basic-upload/basic-upload
 
 # Coverage files and reports
 *.out

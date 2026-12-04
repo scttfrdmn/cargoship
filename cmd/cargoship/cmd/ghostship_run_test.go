@@ -12,6 +12,7 @@ import (
 
 	cargoshipconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/launch"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 func TestRunLoop_OnceRunsFnOnceAndReturnsError(t *testing.T) {
@@ -69,16 +70,24 @@ func TestGhostshipRunCmd_Validation(t *testing.T) {
 }
 
 func TestRunOneSync_NoChangesOnEmptyDir(t *testing.T) {
-	// force skips the S3 previous-manifest fetch; an empty dir yields no changes, so
-	// the pipeline never runs and no S3 client is needed.
+	// force skips the S3 previous-manifest fetch, so no S3 client is needed.
+	// #1450: an empty watch path fails the cycle (an unmounted share looks like
+	// one) unless the config's allow_empty_source says it may be empty; then it
+	// yields no changes and the pipeline never runs.
+	dir := t.TempDir()
+	_, err := runOneSync(context.Background(), syncRunParams{bucket: "b", prefix: "p", sourcePath: dir, force: true})
+	var empty *manifest.EmptySourceError
+	if !errors.As(err, &empty) {
+		t.Fatalf("an empty watch path should fail with an *EmptySourceError, got %v", err)
+	}
 	res, err := runOneSync(context.Background(), syncRunParams{
-		bucket: "b", prefix: "p", sourcePath: t.TempDir(), force: true,
+		bucket: "b", prefix: "p", sourcePath: dir, force: true, allowEmptySource: true,
 	})
 	if err != nil {
 		t.Fatalf("runOneSync: %v", err)
 	}
 	if !res.NoChanges {
-		t.Errorf("empty dir with --force should report NoChanges, got %+v", res)
+		t.Errorf("empty dir with allow_empty_source should report NoChanges, got %+v", res)
 	}
 }
 

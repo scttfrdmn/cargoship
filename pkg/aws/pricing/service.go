@@ -71,6 +71,12 @@ type PriceData struct {
 // requestsPerPriceUnit is how many requests one RequestPrice value prices.
 const requestsPerPriceUnit = 1000
 
+// FailureRetryAfter is how long a failed Price List lookup stands before it is
+// tried again: the Service's failed fetches, and the cost manager's prices
+// taken from the fallback table after one (#1443), so a long-lived process
+// is back on live prices soon after a network blip, not a day later.
+const FailureRetryAfter = 15 * time.Minute
+
 // NewService creates a new pricing service
 func NewService(client PricingClient) *Service {
 	return &Service{
@@ -78,7 +84,7 @@ func NewService(client PricingClient) *Service {
 		cache:         make(map[string]*PriceData),
 		cacheExpiry:   24 * time.Hour, // Cache for 24 hours
 		failures:      make(map[string]fetchFailure),
-		failureExpiry: 15 * time.Minute,
+		failureExpiry: FailureRetryAfter,
 		fetchTimeout:  30 * time.Second,
 	}
 }

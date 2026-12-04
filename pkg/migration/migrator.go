@@ -10,6 +10,10 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+
+	awsconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricing"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	"github.com/scttfrdmn/cargoship/pkg/extraction"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
@@ -36,6 +40,48 @@ type MigratorConfig struct {
 	// objects is the data objects the upload will store: one per file when the
 	// pipeline will store them directly, else 0, not known (#1294).
 	BeforeUpload func(ctx context.Context, extractedBytes, objects int64) error
+
+	// Pricer prices EstimateMigration's costs (#1443). nil is the fallback
+	// table at list prices. The CLI's is a costs.Calculator: live from the
+	// Price List where it can be, else the table, saying so, and net of the
+	// contract pricing. The estimate had a price table of its own.
+	Pricer Pricer
+}
+
+// Pricer prices a migration: storage in USD per GB-month and PUT-tier
+// requests in USD per 1,000, by class, and internet egress in USD per GB, each
+// at list and net of the contract pricing. costs.Calculator is one.
+type Pricer interface {
+	StorageRate(ctx context.Context, class awsconfig.StorageClass) pricing.Rate
+	PutRequestRate(ctx context.Context, class awsconfig.StorageClass) pricing.Rate
+	EgressRate(ctx context.Context) pricing.Rate
+}
+
+// tablePricer is the Pricer of a Migrator with none: the fallback table, at
+// list prices.
+type tablePricer struct{}
+
+func (tablePricer) StorageRate(_ context.Context, class awsconfig.StorageClass) pricing.Rate {
+	return listRate(pricingfallback.StoragePrice(class))
+}
+
+func (tablePricer) PutRequestRate(_ context.Context, class awsconfig.StorageClass) pricing.Rate {
+	return listRate(pricingfallback.PutRequestPrice(class))
+}
+
+func (tablePricer) EgressRate(context.Context) pricing.Rate {
+	return listRate(pricingfallback.InternetEgressUSDPerGB)
+}
+
+// listRate is the rate of price with no contract.
+func listRate(price float64) pricing.Rate { return pricing.Rate{List: price, Net: price} }
+
+// pricer is m's Pricer.
+func (m *Migrator) pricer() Pricer {
+	if m.config != nil && m.config.Pricer != nil {
+		return m.config.Pricer
+	}
+	return tablePricer{}
 }
 
 // NewMigrator creates a new migrator instance
@@ -453,10 +499,23 @@ func (m *Migrator) EstimateMigration(ctx context.Context, req *MigrateRequest, s
 	}
 	availableDisk, _ := getAvailableDiskSpace(tempDirBase)
 
-	// Estimate costs (rough approximations)
-	downloadCost := float64(archiveSize) * 0.09 / (1024 * 1024 * 1024)           // $0.09/GB out
-	uploadCost := float64(req.ShardCount) * 0.005                                // $0.005/1000 PUT requests
-	storageCost := float64(estimatedUncompressed) * 0.023 / (1024 * 1024 * 1024) // $0.023/GB/month
+	// #1443: priced in the request's class by m's Pricer, from the one table
+	// (#237) or live, net of the contract pricing. Storage was STANDARD at
+	// $0.023 whatever the class, and the upload line ShardCount x $0.005, a
+	// price per 1,000 PUTs charged once per shard.
+	class := awsconfig.StorageClassStandard
+	if req.StorageClass != "" {
+		if class, err = pricingfallback.ParseStorageClass(req.StorageClass); err != nil {
+			return nil, fmt.Errorf("invalid storage class: %w", err)
+		}
+	}
+	// One chunk per 100 MB, at least one, as the budget gate estimates.
+	chunks := max(int(estimatedUncompressed/(100*1024*1024)), 1)
+	const gib = 1024 * 1024 * 1024
+	p := m.pricer()
+	downloadCost := p.EgressRate(ctx).Cost(float64(archiveSize) / gib).NetCost
+	uploadCost := p.PutRequestRate(ctx, class).Cost(float64(chunks) / 1000).NetCost
+	storageCost := p.StorageRate(ctx, class).Cost(float64(estimatedUncompressed) / gib).NetCost
 
 	// Estimate duration (assume 10 MB/s download, 20 MB/s upload per shard)
 	downloadTime := time.Duration(archiveSize/10/1024/1024) * time.Second
@@ -470,7 +529,8 @@ func (m *Migrator) EstimateMigration(ctx context.Context, req *MigrateRequest, s
 		TempDiskSpaceRequired:     tempDiskRequired,
 		AvailableDiskSpace:        availableDisk,
 		EstimatedShards:           req.ShardCount,
-		EstimatedChunks:           int(estimatedUncompressed / (100 * 1024 * 1024)), // 100MB per chunk estimate
+		EstimatedChunks:           chunks, // 100MB per chunk estimate
+		StorageClass:              string(class),
 		EstimatedDownloadCost:     downloadCost,
 		EstimatedUploadCost:       uploadCost,
 		EstimatedStorageCost:      storageCost,

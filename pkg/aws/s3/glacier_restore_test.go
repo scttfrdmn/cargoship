@@ -283,7 +283,9 @@ func TestCheck_IsReadOnly(t *testing.T) {
 	assert.Empty(t, client.restored, "Check must not issue RestoreObject")
 	assert.ElementsMatch(t, []string{"cold.tar.zst", "deep.tar.zst"}, report.Frozen)
 	assert.Empty(t, report.JustRequested)
-	assert.InDelta(t, 0.030, report.EstimatedCostUSD, 1e-9) // 1 GB GLACIER + 1 GB DEEP_ARCHIVE, standard tier
+	// 1 GB GLACIER + 1 GB DEEP_ARCHIVE, standard tier, and a restore request
+	// each: $0.05 and $0.10 per 1,000 (#1442).
+	assert.InDelta(t, 0.030+0.00015, report.EstimatedCostUSD, 1e-9)
 	assert.False(t, report.AllAccessible())
 	assert.Contains(t, FormatAccessibilityReport(report, RestoreTierStandard),
 		"2 chunk(s) are archived and need a retrieval request (none sent)")
