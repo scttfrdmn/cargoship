@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"sync"
 
 	"github.com/klauspost/compress/zstd"
+
+	"github.com/scttfrdmn/cargoship/internal/noatime"
 )
 
 // CompressionEstimator estimates compression ratios for files
@@ -50,8 +51,9 @@ func (ce *CompressionEstimator) EstimateCompressionRatio(filePath string) (float
 		ce.cacheMu.RUnlock()
 	}
 
-	// Open file and read sample
-	file, err := os.Open(filePath)
+	// Open file and read sample. #1539: without updating its access time where
+	// the OS allows it, since --auto-tier tiers the file from that time.
+	file, err := noatime.Open(filePath)
 	if err != nil {
 		return 1.0, fmt.Errorf("failed to open file: %w", err) // Assume no compression on error
 	}

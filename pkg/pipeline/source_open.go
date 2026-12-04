@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/scttfrdmn/cargoship/internal/noatime"
 )
 
 // openContainedSourceFile opens fullPath for reading through an os.Root anchored
@@ -21,6 +23,11 @@ import (
 // per-file S3 PUT and avoids any shared-root lifecycle. When sourceDir is empty
 // (not a normal upload path) it falls back to a direct open with the regular-file
 // check only. Callers must Close the returned file.
+//
+// #1516: the file is opened so that reading it leaves its access time alone,
+// where the OS allows it (O_NOATIME on Linux, for a file the process owns), so
+// the upload doesn't make the file look just accessed to a later --auto-tier
+// upload or resume.
 func openContainedSourceFile(sourceDir, fullPath string) (*os.File, error) {
 	if sourceDir == "" {
 		// #1010: refuse a non-regular file before opening it. Opening a FIFO blocks
@@ -28,7 +35,7 @@ func openContainedSourceFile(sourceDir, fullPath string) (*os.File, error) {
 		if fi, serr := os.Stat(fullPath); serr == nil && !fi.Mode().IsRegular() {
 			return nil, notRegularFile(fullPath, fi.Mode())
 		}
-		f, err := os.Open(fullPath) //nolint:gosec // path is from the pipeline's own scan
+		f, err := noatime.Open(fullPath)
 		if err != nil {
 			return nil, err
 		}
@@ -66,7 +73,7 @@ func openContainedSourceFile(sourceDir, fullPath string) (*os.File, error) {
 		}
 	}
 
-	f, err := root.Open(rel)
+	f, err := noatime.OpenInRoot(root, rel)
 	if err != nil {
 		return nil, err
 	}

@@ -3,6 +3,7 @@ package chunking
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -13,6 +14,13 @@ import (
 type TierSelector interface {
 	SelectTier(atime, mtime time.Time) types.StorageClass
 }
+
+// StoredTierKey is the File.Metadata key for the class a resumed upload
+// already stored the file in (#1516). The tier-aware chunker groups such a file
+// in that class rather than by its access time, which the interrupted run's
+// read of the file can have updated, so the resume packs the stored chunks as
+// they were and skips them.
+const StoredTierKey = "stored_tier"
 
 // TierAwareChunker wraps a base chunking strategy and groups files by storage tier
 // before chunking. This implements Issue #164 Strategy 1: Tier-Aware Chunking.
@@ -77,15 +85,8 @@ func (t *TierAwareChunker) GroupFilesIntoChunks(
 	tierGroups := make(map[types.StorageClass][]File)
 
 	for _, file := range files {
-		// Parse atime from metadata
-		atime, err := parseAtime(file.Metadata["atime"])
-		if err != nil {
-			// If atime parsing fails, use zero time (will fallback to mtime in selector)
-			atime = time.Time{}
-		}
-
 		// Determine storage tier for this file
-		tier := t.tierSelector.SelectTier(atime, file.ModTime)
+		tier := t.tierOf(file)
 
 		// Check buffer size limit per tier
 		if t.bufferSize > 0 && len(tierGroups[tier]) >= t.bufferSize {
@@ -110,7 +111,17 @@ func (t *TierAwareChunker) GroupFilesIntoChunks(
 		types.StorageClassDeepArchive,
 	}
 
-	for _, tier := range tierOrder {
+	// Any other class a file was grouped in follows, in name order, so no
+	// group's files are left out of the chunks.
+	var others []types.StorageClass
+	for tier := range tierGroups {
+		if !slices.Contains(tierOrder, tier) {
+			others = append(others, tier)
+		}
+	}
+	slices.Sort(others)
+
+	for _, tier := range append(tierOrder, others...) {
 		tierFiles, exists := tierGroups[tier]
 		if !exists || len(tierFiles) == 0 {
 			continue
@@ -149,18 +160,27 @@ func parseAtime(atimeStr string) (time.Time, error) {
 	return t, nil
 }
 
+// tierOf is the tier file is grouped in: the class a resumed upload already
+// stored it in (StoredTierKey, #1516), else the selector's pick from its access
+// time, or its modification time when the access time can't be read.
+func (t *TierAwareChunker) tierOf(file File) types.StorageClass {
+	if stored := file.Metadata[StoredTierKey]; stored != "" {
+		return types.StorageClass(stored)
+	}
+	atime, err := parseAtime(file.Metadata["atime"])
+	if err != nil {
+		atime = time.Time{} // the selector falls back to mtime
+	}
+	return t.tierSelector.SelectTier(atime, file.ModTime)
+}
+
 // GetTierDistribution returns statistics about file distribution across storage tiers
 // This is useful for cost estimation and debugging
 func (t *TierAwareChunker) GetTierDistribution(files []File) map[types.StorageClass]TierGroupStats {
 	distribution := make(map[types.StorageClass]TierGroupStats)
 
 	for _, file := range files {
-		atime, err := parseAtime(file.Metadata["atime"])
-		if err != nil {
-			atime = time.Time{}
-		}
-
-		tier := t.tierSelector.SelectTier(atime, file.ModTime)
+		tier := t.tierOf(file)
 
 		stats := distribution[tier]
 		stats.FileCount++

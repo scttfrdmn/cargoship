@@ -1,6 +1,8 @@
 package pipeline
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -39,6 +41,37 @@ type StorageTierSelector struct {
 	// FallbackToMtime enables using modification time as a fallback when atime is unavailable
 	// This is useful for filesystems mounted with noatime or when atime extraction fails
 	FallbackToMtime bool
+
+	// PriorAccessTimes are access times CargoShip took before it read the
+	// files, for files it read before the scan reached them: the shard
+	// estimate's samples (CalculationResult.AccessTimes, #1539). A read can
+	// update a file's access time (Linux relatime, macOS), and the scan would
+	// then tier the file as just accessed; for a file here, it records this
+	// time instead. Nil means none. A resume doesn't record them: they are this
+	// run's.
+	PriorAccessTimes AccessTimes
+}
+
+// AccessTimes maps a source file, by the path the scan walks it at, to its
+// access time as CargoShip found it before reading the file (#1539).
+type AccessTimes map[string]time.Time
+
+// record adds path's access time from info, a stat taken before any read. A
+// time the platform can't report is left out.
+func (a AccessTimes) record(path string, info os.FileInfo) {
+	if atime, _, _, err := GetFileTimes(info); err == nil && !atime.IsZero() {
+		a[filepath.Clean(path)] = atime
+	}
+}
+
+// PriorAccessTime returns the access time PriorAccessTimes records for path,
+// and whether it records one. s may be nil.
+func (s *StorageTierSelector) PriorAccessTime(path string) (time.Time, bool) {
+	if s == nil || len(s.PriorAccessTimes) == 0 {
+		return time.Time{}, false
+	}
+	t, ok := s.PriorAccessTimes[filepath.Clean(path)]
+	return t, ok
 }
 
 // SelectTier analyzes file access time and returns the optimal S3 storage class.

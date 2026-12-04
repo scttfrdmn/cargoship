@@ -9,6 +9,8 @@ import (
 	"sync"
 
 	"github.com/klauspost/compress/zstd"
+
+	"github.com/scttfrdmn/cargoship/internal/noatime"
 )
 
 // probeMinSize is the file size at or above which an unknown-extension file that
@@ -117,7 +119,7 @@ func isLargeFile(path string) bool {
 // compressed (#511). On any read/encode error it defaults to true (compressible),
 // preserving the prior behavior.
 func (d *CompressionDetector) probeCompressible(path string) bool {
-	f, err := os.Open(path)
+	f, err := noatime.Open(path) // #1516: leave the access time --auto-tier reads alone
 	if err != nil {
 		return true
 	}
@@ -143,7 +145,7 @@ func (d *CompressionDetector) probeCompressible(path string) bool {
 
 // checkMagicBytes reads file header and checks for compression signatures
 func (d *CompressionDetector) checkMagicBytes(path string) (bool, string) {
-	file, err := os.Open(path)
+	file, err := noatime.Open(path) // #1516: leave the access time --auto-tier reads alone
 	if err != nil {
 		// If we can't read, assume compressible (safer default)
 		return false, ""
