@@ -21,7 +21,7 @@ var readKeys = []string{
 	"aws.region",                    // the region, after --region (cmd/region.go)
 	"aws.profile",                   // the AWS profile, after --profile
 	"storage.kms_key_id",            // default for upload --kms-key-id; sync's KMS key
-	"storage.default_storage_class", // default for upload/sync --storage-class
+	"storage.default_storage_class", // default for upload/sync/create upload/migrate/ghostship run --storage-class (#1532)
 	sseEncryptionKey,                // false contradicts security.require_encryption
 	requireEncryptionKey,            // upload and sync refuse to run without a KMS key
 	// File-type detection (cmd/magika_config.go): MagikaConfig's fields, key
