@@ -29,8 +29,12 @@ from `BASE/fleet/<id>/` but writes its data and heartbeat to `writers/<id>/` at 
 - restore from `s3://BUCKET/writers/<id>/uploads/<upload-id>`;
 - prune with `cargoship dataset prune s3://BUCKET/writers/<id> …`.
 
-An agent started as `ghostship run SOURCE s3://BUCKET/BASE` writes under
-`BASE/writers/<id>/` instead. This page uses the signed-config form throughout.
+An agent started as `ghostship run SOURCE s3://BUCKET/BASE --writer-id ID` writes
+under `BASE/writers/<id>/` instead. That form needs a writer id (`--writer-id`, `auto`
+or `CARGOSHIP_WRITER_ID`) and exits `2` without one: it used to write to `BASE`
+itself, where `fleet status` and `fleet monitor` never look
+([#1448](https://github.com/scttfrdmn/cargoship/issues/1448)). This page uses the
+signed-config form throughout.
 :::
 
 ## How it works
