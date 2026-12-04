@@ -5,12 +5,11 @@
 // locations, chunk information, and compression settings.
 //
 // Usage:
-//   go run main.go /path/to/manifest.json
+//   go run main.go /path/to/manifest.json.gz   (or an uncompressed manifest.json)
 
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -20,21 +19,16 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		log.Fatal("Usage: go run main.go <manifest.json>")
+		log.Fatal("Usage: go run main.go <manifest.json.gz | manifest.json>")
 	}
 
 	manifestPath := os.Args[1]
 
-	// Read the manifest file from disk
-	data, err := os.ReadFile(manifestPath) // #nosec G703 -- example CLI: the path is the user's own command-line argument
+	// Read and parse the manifest. A path ending in .gz is gunzipped first, as
+	// CargoShip writes it (manifest.json.gz).
+	m, err := manifest.LoadManifestFromFile(manifestPath)
 	if err != nil {
-		log.Fatalf("Failed to read manifest: %v", err)
-	}
-
-	// Parse the JSON into a Manifest struct
-	var m manifest.Manifest
-	if err := json.Unmarshal(data, &m); err != nil {
-		log.Fatalf("Failed to parse manifest: %v", err)
+		log.Fatalf("Failed to load manifest: %v", err)
 	}
 
 	// Display manifest metadata

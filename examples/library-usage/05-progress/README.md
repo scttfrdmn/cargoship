@@ -1,58 +1,35 @@
-# Example 5: Manifest Validation
+# Example 5: Checking a manifest's consistency
 
-This example demonstrates how to validate CargoShip manifests for integrity and consistency.
+(The directory name is older than the program.)
 
-## What This Example Shows
+Loads a manifest and checks that it agrees with itself, with the example's own
+`validateManifest` function:
 
-- Using the manifest validation API
-- Checking for corrupted or incomplete manifests
-- Verifying file/chunk/shard consistency
-- Detecting missing chunks or files
+1. a format version, an upload ID, a bucket and a region are set;
+2. `total_files` and `total_chunks` match the entries;
+3. every file references a chunk that exists (skipped for a direct upload, which
+   has no chunks);
+4. the shard count matches, and every chunk references a shard that exists;
+5. `total_bytes` is the sum of the file sizes;
+6. the compression ratio is between 0 and 1;
+7. no file path appears twice.
 
-## Use Case
+It then prints a summary.
 
-**ObjectFS Integration**: Before mounting a CargoShip archive, ObjectFS should validate the manifest to ensure:
-- All chunks are present
-- File entries reference valid chunks
-- No data corruption
-- Version compatibility
-
-## Running the Example
+## Running it
 
 ```bash
-# Validate a manifest
-go run main.go /path/to/manifest.json
-
-# Output shows:
-# - Validation results
-# - Any errors or warnings
-# - Manifest statistics
+go run . /path/to/manifest.json.gz
 ```
 
-## Key Concepts
+It exits 1 when a check fails.
 
-### Validation Checks
+## What it doesn't check
 
-The validation API performs:
-1. **Structure validation**: JSON schema compliance
-2. **Reference validation**: File → Chunk → Shard references
-3. **Size validation**: Compressed/uncompressed sizes make sense
-4. **Version validation**: Manifest format version compatibility
+It reads only the manifest, so it can't tell whether the chunks exist in S3 or
+are intact. Neither can a plain `cargoship verify`, which runs checks like these.
+`cargoship verify --deep` downloads every stored object and checks its SHA-256
+against the manifest.
 
-### Error Handling
-
-Validation errors indicate:
-- **Critical errors**: Manifest is unusable (corrupted, missing chunks)
-- **Warnings**: Manifest is usable but has issues (missing checksums)
-
-### Best Practices
-
-ObjectFS should:
-1. Validate manifest on mount
-2. Cache validation results
-3. Refuse to mount if critical errors found
-4. Warn user about non-critical issues
-
-## Manifest Format
-
-See MANIFEST-FORMAT.md for complete manifest specification.
+The format is specified in the
+[Archive & Manifest Format Spec](https://cargoship.app/reference/format/).

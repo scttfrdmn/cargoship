@@ -1374,7 +1374,7 @@ func (p *Pipeline) savePartialManifest(ctx context.Context) error {
 
 	// Upload to S3 using the same S3 client (#384: transfermanager).
 	s3Client := p.config.S3Client.(*s3.Client)
-	uploader := transfermanager.New(s3Client, func(o *transfermanager.Options) {
+	uploader := s3transport.NewTransferClient(s3Client, func(o *transfermanager.Options) {
 		o.PartSizeBytes = 5 * 1024 * 1024 // 5MB parts
 		// #522: skip the SDK's default per-upload CRC32 (redundant with our SHA-256).
 		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired

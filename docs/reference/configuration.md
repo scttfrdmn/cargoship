@@ -194,6 +194,11 @@ cost_control:
       program: gdew
 ```
 
+A commented version, with the budget store and `require_live_pricing`, is
+[`examples/cargoship-pricing.yaml`](https://github.com/scttfrdmn/cargoship/blob/main/examples/cargoship-pricing.yaml).
+A test keeps it to keys the CLI reads. `examples/cost-config.yaml` is the
+internal `cargoship-cost` tool's config, not a `~/.cargoship.yaml`.
+
 | Key | Read | Type | Default | Notes |
 |-----|------|------|---------|-------|
 | `discounts` | **Yes** | list | none | Applied one after another, in order: 8% then 15% is 21.8% off. |

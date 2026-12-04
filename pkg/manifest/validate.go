@@ -87,6 +87,9 @@ func (vr *ValidationResult) Summary() string {
 // Validator provides manifest validation functionality (Issue #91)
 type Validator struct {
 	manifest *Manifest
+
+	// uploadsPrefixes are where the manifest's uploads live, for entryOwner.
+	uploadsPrefixes []string
 }
 
 // NewValidator creates a new manifest validator
@@ -245,20 +248,34 @@ func (v *Validator) validateChunkConsistency(result *ValidationResult) {
 	// across a multi-prefix upload — the identity is (ShardID, ID) (see
 	// chunkIdent). Keying the duplicate check on ID alone flagged every
 	// multi-shard manifest as having "duplicate" chunks. Key on the composite.
-	chunkIDsSeen := make(map[chunkIdent]bool)
+	//
+	// #1451: and only within the upload that wrote the chunk. A manifest that
+	// dataset prune compacted holds the chunks of every version it merged, and
+	// each upload numbers its chunks from 0, so every pruned dataset failed with
+	// "Duplicate chunk (shard 0, id 0)". Two entries for one object (S3Key) are
+	// a duplicate whatever their IDs.
+	chunkIDsSeen := make(map[string]map[chunkIdent]bool)
+	keysSeen := make(map[string]bool, len(v.manifest.Chunks))
 	for i, chunk := range v.manifest.Chunks {
+		owner := v.entryOwner(chunk.S3Key)
+		if chunkIDsSeen[owner] == nil {
+			chunkIDsSeen[owner] = make(map[chunkIdent]bool)
+		}
 		ident := chunkIdent{chunk.ShardID, chunk.ID}
-		if chunkIDsSeen[ident] {
+		if chunkIDsSeen[owner][ident] || (chunk.S3Key != "" && keysSeen[chunk.S3Key]) {
 			result.AddError(fmt.Sprintf("chunk[%d].id", i),
 				"unique",
 				fmt.Sprintf("shard %d / id %d (duplicate)", chunk.ShardID, chunk.ID),
 				fmt.Sprintf("Duplicate chunk (shard %d, id %d)", chunk.ShardID, chunk.ID))
 			valid = false
 		}
-		chunkIDsSeen[ident] = true
+		chunkIDsSeen[owner][ident] = true
+		keysSeen[chunk.S3Key] = true
 
-		// Check shard ID is valid
-		if chunk.ShardID < 0 || chunk.ShardID >= v.manifest.ShardCount {
+		// Check shard ID is valid. #1451: a chunk another upload wrote is in
+		// that upload's shard, which this manifest's shard count doesn't bound.
+		// Its key places it there; restore and verify --deep find it by key.
+		if owner == v.manifest.UploadID && (chunk.ShardID < 0 || chunk.ShardID >= v.manifest.ShardCount) {
 			result.AddError(fmt.Sprintf("chunk[%d].shard_id", i),
 				fmt.Sprintf("0-%d", v.manifest.ShardCount-1),
 				fmt.Sprintf("%d", chunk.ShardID),
@@ -296,6 +313,32 @@ func (v *Validator) validateChunkConsistency(result *ValidationResult) {
 	}
 
 	result.Checks["chunk_consistency"] = valid
+}
+
+// entryOwner returns the upload that wrote the object a chunk or file entry
+// names: the <id> of its key's uploads/<id>/ segment under the manifest's
+// prefix (#1451). A key that names none, such as an empty one or one in a
+// layout this doesn't recognize, is taken to be the manifest's own upload, so
+// it keeps every check a single upload's entry gets.
+//
+// A manifest that dataset prune compacted carries the entries of every
+// version it merged, each with its own upload's key, shard and chunk IDs,
+// under the compacted version's upload ID and shard count.
+func (v *Validator) entryOwner(key string) string {
+	m := v.manifest
+	if key == "" {
+		return m.UploadID
+	}
+	if v.uploadsPrefixes == nil {
+		v.uploadsPrefixes = UploadsPrefixes(m.Prefix)
+	}
+	full := ResolveObjectKey(m.Prefix, m.Bucket, key)
+	for _, lp := range v.uploadsPrefixes {
+		if id, _, ok := UploadIDFromKey(lp, full); ok {
+			return id
+		}
+	}
+	return m.UploadID
 }
 
 // compressedSizeUnusual reports whether a compressed chunk/shard is
@@ -380,8 +423,11 @@ func (v *Validator) validateFileConsistency(result *ValidationResult) {
 			valid = false
 		}
 
-		// Check shard ID is valid
-		if file.ShardID < 0 || file.ShardID >= v.manifest.ShardCount {
+		// Check shard ID is valid. #1451: as for a chunk, a file stored by
+		// another upload (a compacted manifest's older versions) is in that
+		// upload's shard. A compacted deletion-only head records shard_count 0,
+		// so every file it carried over failed with "invalid shard ID 0".
+		if v.entryOwner(file.S3Key) == v.manifest.UploadID && (file.ShardID < 0 || file.ShardID >= v.manifest.ShardCount) {
 			result.AddError(fmt.Sprintf("file[%d].shard_id", i),
 				fmt.Sprintf("0-%d", v.manifest.ShardCount-1),
 				fmt.Sprintf("%d", file.ShardID),

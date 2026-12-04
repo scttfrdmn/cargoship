@@ -132,6 +132,11 @@ Examples:
 				// The pulled config refused at startup in favour of the baseline;
 				// --once reports it as the run's error (#1027).
 				startupRefusal error
+				// #1425: how the config adopted at startup widens the scope of
+				// the one saved before it (allow_scope_expansion let it), logged
+				// as a refresh logs its widenings. Under --once (cron) every
+				// adoption happens at startup.
+				startupWidenings []string
 
 				// #1359: how a symlinked watch path is refused, and, outside
 				// pull mode (where running.rootLinks holds them, saved in the
@@ -212,12 +217,19 @@ Examples:
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", note)
 				}
 				next, pErr := puller.pull(cmd.Context(), ref)
+				if pErr == nil {
+					// #1419: adopt only a config the writer can save, or the
+					// next start checks against an older one, or none at all.
+					if sErr := puller.save(next, lastGood); sErr != nil {
+						next, pErr = nil, puller.unsavedRefusal(next.cfg.Version, ref, sErr)
+					}
+				}
 				switch {
 				case pErr == nil:
-					if sErr := puller.save(next, lastGood); sErr != nil {
-						_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v; a restart will check the next config against an older one\n", sErr)
-					}
 					running = next
+					if ref != nil {
+						startupWidenings = launch.WatchScopeWidenings(ref.cfg, next.cfg)
+					}
 				case lastGood != nil:
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v; running the last config this writer adopted (version %d)\n",
 						pErr, lastGood.cfg.Version)
@@ -355,6 +367,10 @@ Examples:
 
 			logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), nil)).With(
 				"component", "ghostship", "writer_id", displayWriterID(writerID))
+			if len(startupWidenings) > 0 {
+				logger.Warn("adopted config that widens scope (allow_scope_expansion=true)", "version", configVersion,
+					"widenings", strings.Join(startupWidenings, "; "))
+			}
 
 			// #614 slice 2b: in pull mode, re-pull + re-verify + re-validate the config
 			// each cycle and swap only if it is a valid signed config. On any failure
@@ -367,6 +383,12 @@ Examples:
 			if puller != nil {
 				refreshConfig = func(ctx context.Context) {
 					next, rErr := puller.pull(ctx, running.reference())
+					if rErr == nil {
+						// #1419: as at startup, a config that can't be saved isn't adopted.
+						if sErr := puller.save(next, running); sErr != nil {
+							rErr = puller.unsavedRefusal(next.cfg.Version, running.reference(), sErr)
+						}
+					}
 					if rErr != nil {
 						configError = rErr.Error()
 						logger.Warn("config refresh refused; keeping last-good", "err", rErr, "running_version", configVersion)
@@ -387,9 +409,6 @@ Examples:
 						if !next.bound() {
 							logger.Warn(unboundSignatureWarning)
 						}
-					}
-					if sErr := puller.save(next, running); sErr != nil {
-						logger.Warn("could not persist the adopted config; a restart will check the next config against an older one", "err", sErr)
 					}
 					sources = next.sources
 					configVersion = next.cfg.Version
@@ -431,13 +450,19 @@ Examples:
 				}
 				if pin {
 					links[p.sourcePath] = dir
-					logger.Info("pinned a symbolic-link watch path to its directory", "source", p.sourcePath, "directory", dir)
 					if puller != nil {
+						// #1419: a pin that isn't saved is lost on restart, which
+						// then pins the link afresh wherever it points, so the
+						// path isn't backed up until the pin can be saved.
 						if sErr := puller.savePins(running); sErr != nil {
-							logger.Warn("could not save the pin in the baseline; after a restart the link is pinned again",
-								"source", p.sourcePath, "err", sErr)
+							delete(links, p.sourcePath)
+							return p, fmt.Errorf("could not save the pin of watch path %s to %s in this writer's baseline (%w), "+
+								"so it refuses to back it up: after a restart the link would be pinned afresh, wherever it "+
+								"then points (#1359, #1419). Make %s writable by the agent's user",
+								p.sourcePath, dir, sErr, puller.store.Dir())
 						}
 					}
+					logger.Info("pinned a symbolic-link watch path to its directory", "source", p.sourcePath, "directory", dir)
 				}
 				if dir != p.sourcePath {
 					// Followed: the manifest records the watch path as source_link
