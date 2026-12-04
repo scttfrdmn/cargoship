@@ -276,8 +276,10 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 				return nil, fmt.Errorf("failed to create manifest builder: %w", err)
 			}
 
-			// Set compression info (will be updated by archiver with actual compression ratio)
-			builder.SetCompression("zstd", 3, 1.0) // Default values
+			// #1447: the level and ratio are measured: each stored chunk records
+			// its level (RecordChunkLevel), and Finalize the ratio. They were left
+			// at 3 and 1.0, which a reader can't tell from a real result.
+			builder.SetCompression("zstd", 0, 0)
 
 			// Set shard count for manifest
 			builder.SetShardCount(config.ShardCount)

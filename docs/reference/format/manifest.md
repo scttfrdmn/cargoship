@@ -146,10 +146,13 @@ type Manifest struct {
 }
 ```
 
-::: tip `compression_type` / `compression_level` are upload-wide
-They describe the configured compression, not necessarily each chunk. A chunk of
-already-compressed data can ship as a plain `.tar` even when this says `zstd`.
-See [Compression](/reference/format/compression).
+::: tip `compression_type` / `compression_level` / `compression_ratio` are upload-wide
+They summarize the upload, not each chunk. `compression_level` is the level most
+compressed chunks used (`0` when none was compressed), and `compression_ratio` is
+the chunks' stored bytes over their files' bytes. A chunk of already-compressed
+data can ship as a plain `.tar` even when `compression_type` says `zstd`. Before
+v0.51.0 every manifest recorded the placeholders `3` and `1.0`; read that pair as
+unknown. See [Compression](/reference/format/compression#what-the-manifest-and-metadata-report).
 :::
 
 ::: tip `source_path` and `source_link` (since v0.48.0)
@@ -554,6 +557,10 @@ A well-formed manifest satisfies:
   `chunk.shard_id` refers to a shard in `shards`.
 - Each `FileEntry.s3_key` equals the `s3_key` of its chunk, and each shard's
   `chunk_keys` lists exactly the chunks with that `shard_id`.
-- `compression_ratio` is in `[0.0, 1.0]`.
+- `compression_ratio` is at least `0.0`. It is the sum of the chunks'
+  `compressed_size` over the sum of their `uncompressed_size` (`1.0` with no
+  chunks), so it is at most about `1.0`: a little over when nothing compressed,
+  from tar headers and padding. A manifest written before v0.51.0 records `1.0`
+  with `compression_level` `3` whatever the chunks hold.
 
 To consume all this from Go, see [Reading archives](/reference/format/library-api).

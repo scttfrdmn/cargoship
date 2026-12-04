@@ -85,12 +85,30 @@ made mostly of those ships uncompressed.
 
 ## What the manifest and metadata report
 
-The manifest's top-level compression fields describe the **upload's configured**
-compression, not necessarily every chunk:
+The manifest's top-level compression fields summarize the upload. They don't
+describe every chunk:
 
 - `compression_type` — e.g. `"zstd"`
-- `compression_level` — the level integer
-- `compression_ratio` — achieved ratio across the upload
+- `compression_level` — the zstd level **most of the upload's compressed chunks**
+  were compressed at (on a tie, the lowest of those levels). With
+  `--compression-level N` every compressed chunk uses `N`; with content-aware
+  selection (the default) each chunk's level suits its content, so other chunks
+  may differ. `0` when no chunk was compressed: a direct upload, or one whose
+  chunks are all plain `.tar`.
+- `compression_ratio` — the chunks' stored bytes over their files' bytes, the sum
+  of `compressed_size` over the sum of `uncompressed_size` (`0.27` means stored
+  at 27% of the original size). It is `1.0` for an upload with no chunks, whose
+  files are stored as they are, and can be a little over `1.0` when nothing
+  compressed, from tar headers and padding.
+
+::: warning Before v0.51.0 these were placeholders
+Every manifest written before v0.51.0 records `compression_level` `3` and
+`compression_ratio` `1.0`, whatever the upload did
+([#1447](https://github.com/scttfrdmn/cargoship/issues/1447)). A reader treats
+that pair as **unknown**: compute the ratio from the chunks' `compressed_size` and
+`uncompressed_size`, and report the level as not recorded. CargoShip's `info` and
+`list` do that.
+:::
 
 ::: warning Do not decide decode strategy from the top-level fields or S3 headers
 Both the manifest's top-level `compression_type` and the `cargoship-compression`
@@ -198,3 +216,5 @@ manifest with `gzip`/`zcat`. See
 - Treat `compression_ratio` as an upload-wide statistic, not a per-chunk value;
   per-chunk sizes are in each `ChunkEntry` (`uncompressed_size` /
   `compressed_size`).
+- Read `compression_level` `3` with `compression_ratio` `1.0` as unknown: a writer
+  before v0.51.0 recorded that pair for every upload.

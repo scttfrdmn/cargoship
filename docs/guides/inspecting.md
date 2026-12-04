@@ -50,7 +50,11 @@ cargoship info s3://my-bucket/archives/uploads/20260721-a1b2c3d4
 ```
 
 (Abridged; `info` also prints compression settings and storage-efficiency
-figures.) `Manifest Form` says whether the manifest was plaintext or envelope
+figures.) The compression level is the one most chunks were compressed at, since
+content-aware selection picks a level per chunk. For an upload made before
+v0.51.0 it shows `not recorded`, and the share of original is worked out from the
+chunk sizes: those manifests recorded placeholders (level 3, 100%) instead of
+what the upload achieved. `Manifest Form` says whether the manifest was plaintext or envelope
 encrypted. A [direct upload](/intro/how-it-works#small-uploads-direct-mode) shows
 `Storage: direct (one object per file)` and its stored size and object count
 instead of the compression and shard figures.

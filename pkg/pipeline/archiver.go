@@ -712,6 +712,7 @@ func (s *ArchiverStage) Process(ctx context.Context, job *Job) error {
 
 		// Store compression level in metadata for analysis
 		job.Metadata["compression_level"] = fmt.Sprintf("%d", compressionLevel)
+		job.CompressionLevel = int(compressionLevel) // #1447: the manifest records it
 	}
 
 	// Archive creation goroutine. #914: archiveDone closes when it has fully
