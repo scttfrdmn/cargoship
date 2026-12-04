@@ -37,6 +37,8 @@ A config key that no config field reads (a misspelling, such as exclude_pattern
 for exclude_patterns) is ignored, so each one is a warning naming its path and
 line. So are include_patterns, min_age and recursive on a watch path, which
 aren't implemented: every file under the path is backed up, whatever they say.
+So are the settings only the legacy ghost-ship daemon reads, such as
+s3_config.concurrency, optimization_config and max_concurrent_jobs (#1462).
 With --strict the config is refused instead: a pulled one then falls back to
 the last config this writer adopted, as any refused config does.
 
@@ -69,7 +71,7 @@ cargoship ghostship run [SOURCE_DIR S3_URL] [flags]
       --shard-count int              Number of shards for parallel uploads (1-100) (default 10)
       --shard-strategy string        Shard distribution strategy (round-robin, hash, size, type, directory) (default "round-robin")
       --storage-class string         Default S3 storage class (a config's s3_config.storage_class, then per-source storage_class, override) (default "STANDARD")
-      --strict                       Refuse a config (--config or --config-url) with a key no config field reads, or with include_patterns, min_age or recursive on a watch path, instead of warning about it
+      --strict                       Refuse a config (--config or --config-url) with a key no config field reads, or with a key the agent doesn't implement (include_patterns, min_age or recursive on a watch path, or a legacy-daemon setting), instead of warning about it
       --tag-chunks                   Write every chunk and direct-mode object with the tag cargoship-object=chunk that lifecycle templates tier by (needs s3:PutObjectTagging; manifests are never tagged); a config's tag_chunks: true also turns it on
       --track-deletes                Record files deleted since the last backup in the manifest
       --writer-id string             Writer identity for fleet isolation (writers/<id>/). 'auto' derives a stable per-host id; overrides the config

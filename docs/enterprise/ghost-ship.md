@@ -121,6 +121,28 @@ Use `exclude_patterns` for every exclusion. Include patterns, `**` and an
 `--exclude` flag are [#1401](https://github.com/scttfrdmn/cargoship/issues/1401).
 :::
 
+### Settings only the legacy daemon reads
+
+The config format is shared with the legacy `ghost-ship` daemon, which reads some
+settings that `ghostship run` never does. They are refused the same way as the three
+fields above: `validate-config` warns about each one (`--strict` fails),
+`sign-config` refuses the config, and `ghostship run` warns, or refuses with
+`--strict` ([#1462](https://github.com/scttfrdmn/cargoship/issues/1462)).
+
+| Key | What `ghostship run` does instead |
+|---|---|
+| `s3_config.concurrency` | Sets its upload parallelism with `--shard-count`. |
+| `s3_config.multipart_threshold`, `s3_config.multipart_chunk_size` | Packs files into chunks and sets its own part size. |
+| `s3_config.use_transfer_acceleration` | Uploads through the bucket's regular endpoint. |
+| `s3_config.http_transport` | Uses its default HTTP transport. |
+| `optimization_config` | Nothing: it has no use for the legacy upload optimizer. |
+| `max_concurrent_jobs`, `worker_pool_size` | Backs up its watch paths one at a time. |
+| `reporting_enabled`, `report_interval` | Writes a heartbeat to `writers/<id>/status.json` every cycle (see [Monitoring](#monitoring)). |
+
+The example configs in the repo no longer set them. A config signed before this
+change that sets one still verifies and runs, with a warning per key. To stop the
+warnings, remove the keys, bump `version` and re-sign.
+
 ### A watch path that is a symbolic link
 
 `sync` and `upload` follow a source that is a symbolic link to a directory (since

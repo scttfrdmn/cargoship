@@ -85,6 +85,8 @@ A config key that no config field reads (a misspelling, such as exclude_pattern
 for exclude_patterns) is ignored, so each one is a warning naming its path and
 line. So are include_patterns, min_age and recursive on a watch path, which
 aren't implemented: every file under the path is backed up, whatever they say.
+So are the settings only the legacy ghost-ship daemon reads, such as
+s3_config.concurrency, optimization_config and max_concurrent_jobs (#1462).
 With --strict the config is refused instead: a pulled one then falls back to
 the last config this writer adopted, as any refused config does.
 
@@ -265,13 +267,13 @@ Examples:
 				if err := checkUnknownKeys(cmd.ErrOrStderr(), "config "+configPath, unknown, strict); err != nil {
 					return err
 				}
-				// #710: include_patterns, min_age and recursive are read and then
-				// ignored; say so, as for archival_rules, or refuse under --strict.
-				inert, ierr := inertWatchPathKeys(raw, configPath)
+				// #710, #1462: keys that are read and then ignored; say so, as for
+				// archival_rules, or refuse under --strict.
+				inert, ierr := inertKeys(raw, configPath)
 				if ierr != nil {
 					return ierr
 				}
-				if err := checkInertWatchPathKeys(cmd.ErrOrStderr(), "config "+configPath, inert, strict); err != nil {
+				if err := checkInertKeys(cmd.ErrOrStderr(), "config "+configPath, inert, strict); err != nil {
 					return err
 				}
 				issues := launch.ValidateConfig(cfg)
@@ -623,7 +625,7 @@ Examples:
 	cmd.Flags().StringVar(&baselineDir, "config-baseline-dir", "",
 		"Directory holding the last signed config this writer adopted, which every pulled config is checked against (default ~/.cargoship/fleet-baseline)")
 	cmd.Flags().BoolVar(&strict, "strict", false,
-		"Refuse a config (--config or --config-url) with a key no config field reads, or with include_patterns, min_age or recursive on a watch path, instead of warning about it")
+		"Refuse a config (--config or --config-url) with a key no config field reads, or with a key the agent doesn't implement (include_patterns, min_age or recursive on a watch path, or a legacy-daemon setting), instead of warning about it")
 	return cmd
 }
 

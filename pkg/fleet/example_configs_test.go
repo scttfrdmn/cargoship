@@ -106,11 +106,13 @@ func TestShippedGhostshipConfigs_HaveNoUnknownKeys(t *testing.T) {
 	}
 }
 
-// TestShippedGhostshipConfigs_SetNoInertWatchPathKeys keeps every example
-// config the repo ships free of include_patterns, min_age and recursive on a
-// watch path (#710). The agent ignores them, and sign-config refuses a config
-// that sets one, so an example that does teaches filtering that never happens.
-func TestShippedGhostshipConfigs_SetNoInertWatchPathKeys(t *testing.T) {
+// TestShippedGhostshipConfigs_SetNoInertKeys keeps every example config the
+// repo ships free of the keys no ghostship agent acts on: include_patterns,
+// min_age and recursive on a watch path (#710), and the settings only the
+// legacy daemon reads (#1462). The agent ignores them, and sign-config refuses
+// a config that sets one, so an example that does teaches a setting that does
+// nothing.
+func TestShippedGhostshipConfigs_SetNoInertKeys(t *testing.T) {
 	root := repoRoot(t)
 	files := shippedGhostshipConfigs(t, root)
 	if len(files) == 0 {
@@ -122,7 +124,7 @@ func TestShippedGhostshipConfigs_SetNoInertWatchPathKeys(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		inert, err := InertWatchPathKeys(raw)
+		inert, err := InertKeys(raw)
 		if err != nil {
 			t.Errorf("%s: %v", rel, err)
 			continue
