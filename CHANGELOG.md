@@ -7,6 +7,274 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+The fixes from audit 3 (#1415). Writes can no longer land on another upload, or on a dataset version
+that changed under them. `delete` finds what failed and interrupted runs left. Every reader refuses
+a plaintext manifest substituted over KMS-encrypted data. Many inputs that were accepted and then
+ignored are now read or refused. The manifest format is now 2.3 (#1504): a manifest lists in
+`required_features` what a reader must understand, and readers from this release refuse one they
+don't. Readers up to v0.50 still read a 2.3 manifest. The archive layout is unchanged.
+
+### Upgrade notes
+What to do for each change is on the upgrading page, under "Next release".
+- **A plaintext manifest not stored under its data's KMS key is refused** (#1560, #1581) by
+  `verify --deep`, `restore`, `restore jobs download`, `download` (and the DVC remote), `browse` and
+  the archive shell. Plain `verify` warns. For a genuine one, written since v0.44.0's release by an
+  older CargoShip or by hand, pass `--trust-plaintext-manifest`.
+- **`sync` and `ghostship run` refuse an empty source, and a version that records more than half
+  the files deleted** (#1450). Pass `--allow-empty-source` or `--max-delete-percent`, or set
+  `allow_empty_source` or `max_delete_percent` on the watch path. Upgrade agents before you sign a
+  config that sets either.
+- **A resume that can't continue the upload it names is refused**: another source's upload (#1435),
+  a change of encryption (#1527, exit 2; `--force-restart` starts over), or another shard count
+  (#1439, exit 2).
+- **The config file's `storage.kms_key_id`, `security.require_encryption` and
+  `storage.default_storage_class` apply to `create upload`, `migrate`, `resume` and `ghostship run`
+  too** (#1459, #1532). Under `require_encryption` they refuse to run without a key. With a class
+  set, they store in it.
+- **More mistakes exit 2, before any AWS call** (#1460, #1461, #1463, #1464, #1493). These include
+  a mistyped subcommand, a config boolean that isn't an unquoted `true` or `false`,
+  `use_transfer_acceleration: true`, and flags that don't apply. `ghostship sign-config` refuses
+  the settings only the legacy daemon read (#1462).
+- **Fleet:**
+  - `ghostship run SOURCE_DIR S3_URL` needs a writer id (#1448).
+  - A fleet base with a `writers` segment is refused, and the ids `fleet` and `writers` are
+    reserved (#1424).
+  - A watch path reached through a symbolic link in a parent directory needs
+    `follow_root_symlink` (#1417).
+  - `fleet monitor` alerts on an unhealthy writer, and on a fleet with no writers unless
+    `--allow-empty`, and `--once` exits 1 for either (#1420, #1421).
+- **A failed `cargoship sync` deletes what it stored** (#1563), so its role needs `s3:DeleteObject`
+  on the prefix. `delete` removes an interrupted upload (#1534) and one that saved no manifest
+  (#1563), and refuses while one may still be running.
+- **Cost figures change:**
+  - The budget gate and the estimates bill GLACIER and DEEP_ARCHIVE's per-object overhead, and
+    multipart requests, as S3 does (#1445, #1528).
+  - `estimate` prices every object `upload` would store (#1529).
+  - The restore cost cap counts restore requests and the IR/IA retrieval fees (#1442).
+  - Forecasts count idle days (#1443).
+  - An `--auto-tier` upload is gated at its dearest class and recorded per class (#1443, #1497).
+  - An `s3://` budget store is read with the command's credentials (#1564).
+- **`balance --execute`** keeps the chunks' storage class, refuses archived or mixed-class chunks,
+  and asks before deleting chunks younger than their class's minimum storage duration. Pass `--yes`
+  in scripts (#1531).
+- **Go API:** `pipeline.RebalanceConfig.StorageClass` and `MinShardSize` are removed (#1531, #1571),
+  and `cost.Manager.RecordOperationCost` takes an object count (#1528).
+
+### Security
+- **A plaintext manifest substituted over an `--encrypt-manifest` upload's is refused** (#1560,
+  #1581). Since v0.44.0, every manifest of an upload whose data is under a KMS key is stored under
+  that key. Storing an object under a key takes the right to use it. So a plaintext manifest written
+  since then and stored without the key may have replaced an encrypted one, for example to leave a
+  file out. Every command that reads data refuses it. Plain `verify` reads how one data object is
+  stored (one HEAD, two for KMS data) and warns. A manifest written before v0.44.0 gets a warning.
+- **Encryption settings that weren't applied:**
+  - `create upload`, `migrate`, `resume` and `ghostship run` ignored `security.require_encryption`
+    and `storage.kms_key_id`, and wrote under the bucket's default encryption (#1459).
+  - `require_encryption: "true"` (quoted), `1` or an empty value read as unset (#1460).
+  - A resume could add a key or `--encrypt-manifest`, leaving one upload encrypted two ways
+    (#1527).
+- **The local resume state is private** (#1440). `~/.cargoship/state/` is `0700` and each file in
+  it `0600`. They were readable by any local user, and they hold the KMS key ID, bucket, prefix and
+  file names.
+- **Fleet:**
+  - A heartbeat's writer id is taken from its key, not its body, so one writer can't report as
+    another (#1423).
+  - Under the base `s3://B/writers`, a writer named `fleet` could write the control prefix (#1424).
+  - An agent that couldn't save its config baseline lost rollback and scope-widening protection
+    on every restart (#1419).
+  - A watch path reached through a symbolic link in a parent directory was followed without being
+    pinned (#1417).
+- **The fleet image runs `apk upgrade` and is Trivy-scanned** (#1422). The images up to 0.50.0
+  carry 7 HIGH findings, since fixed, in busybox, ssl_client, libssl3 and libcrypto3. The cargoship
+  binary doesn't use libssl.
+
+### Fixed: data loss and orphaned objects
+- **An upload never writes over another with the same upload ID** (#1436). A fresh upload checks
+  that `uploads/<id>/` is unused before its first write. The final manifest is written create-only
+  (`If-None-Match: *`). Upload IDs now carry 64 random bits. When the response to that PUT is lost,
+  the upload reads the manifest back and recognises it as its own (#1515).
+- **An upload copied to another upload ID is refused** (#1426). Read as the copy, its manifest
+  named the original's objects: `verify --deep` passed after the copy's data was gone, and `delete`
+  removed the original's chunks. `--allow-relocated` reads such a copy from its own objects.
+- **A sync or `upload --incremental` fails when its parent version is deleted or rewritten while
+  it runs** (#1506, #1562). It used to record a version on a manifest that was gone. It now deletes
+  what it stored. `upload --incremental` also numbers its version after the dataset's HEAD (#1562).
+- **Sync keeps one dataset:**
+  - It builds on the chain head, not on the version with the newest timestamp, so a writer's clock
+    stepping back no longer forks it (#1453).
+  - `sync --force` and an expired fleet cache keep the dataset ID (#1454).
+  - A chain from before v0.31.0 keeps its dataset when a read fails (#1455).
+  - A write-only writer whose cache entry a newer CargoShip wrote fails the cycle instead of
+    starting a new dataset (#1582).
+  - A cycle diffs against the manifest cache only when every unreadable manifest is an access
+    denial (#1455).
+- **`delete` finds what failed and interrupted runs left:** objects under `uploads/<id>/` that the
+  manifest doesn't name (#1432), an interrupted upload, from its partial manifest (#1534), and an
+  upload that saved no manifest (#1563). Objects that another upload's manifest names are kept. A
+  failed `cargoship sync` now cleans up after itself (#1563).
+- **An interrupted upload aborts its open multipart uploads** (#1437), on a fresh context. Their
+  parts were billed and didn't show in object listings.
+- **Resume:**
+  - It refuses another source's upload (#1435).
+  - It records the scan's totals, so `upload` offers to resume (#1438).
+  - It keeps the shard count, and treats a signal during the final manifest write as an interrupt
+    (#1439).
+  - It drops a stored chunk it replaced from the manifest, and deletes the chunk (#1440).
+  - Writable files uploaded on Windows record 0644, not 0666 (#1439).
+- **`restore --dataset-id`, `browse --dataset-id`, `dataset diff` and `dataset list` refuse to pick
+  the newest version while a manifest can't be read** (#1428). `--version N` naming a readable
+  version goes ahead, with a warning.
+
+### Fixed: verify and restore
+- **Frames:**
+  - `verify --deep` checks each frame's uncompressed span, and restore slices a frame only at a tar
+    header that names the file (#1427).
+  - Restore checks the frame checksum when the endpoint ignores `Range` (#1429).
+  - A frame's decode is bounded by its recorded size, so a small frame can't decode to hundreds of
+    megabytes in memory (#1430).
+- **A file without a checksum of its own is refused when its archived size differs from the
+  manifest's** (#1434).
+- **Restore retrieves chunks in INTELLIGENT_TIERING's archive tiers** (#1434). Their retrieval is
+  reported as no fee, verified against the AWS Price List on 2026-12-04, instead of with a table
+  warning (#1535).
+- **A dedup duplicate restores with its own mode** (#1431): uploads record it, and restore applies
+  it.
+- **Two names from different versions that differ only in case or Unicode normalization are
+  refused** (#1433) by restore, download, browse and `restore jobs download`. On a destination that
+  can't tell them apart, one was silently left out. `--newest-name-wins` keeps the newer.
+- **`verify` passes on pruned datasets** (#1451). `dataset prune` accepts a chunked dataset with a
+  deletion-only version (#1452), and counts only objects that exist (#1454).
+- **`--version N` in a forked dataset** picks the version HEAD descends from, or refuses and names
+  the candidates (#1454).
+- **exFAT's 10 ms modification times** no longer make sync take every restored file for changed
+  (#1454).
+- **`list` and `info` show an incremental version's whole dataset** (#1433).
+- **`--pattern` matches paths relative to the source**, such as `data/*.csv` (#1433).
+- **`dataset diff` dates are local days, and the archive shell no longer panics on a recorded hash
+  shorter than 8 characters** (#1433).
+
+### Fixed: budgets and cost
+- **`ghostship run` and `fleet monitor` re-read the budget store** at every gate check and monitor
+  pass (#1441). A budget set after start is enforced, and agents sharing a ceiling see each other's
+  spend.
+- **Pricing and records (#1443):**
+  - A table price taken after a failed Price List lookup stands for 15 minutes, not 24 hours.
+  - Forecasts and the burn rate count idle days.
+  - A cost that can't be saved to the store is reported.
+  - `cost upload`, `migrate --dry-run`, `lifecycle --estimate-size` and the help text price from
+    the one table, live first and net of contract pricing.
+  - `cost estimate` no longer claims compression savings.
+- **`--auto-tier`** is gated at the dearest class its tiers can reach (#1443), and recorded in each
+  class it stored in (#1497).
+- **The restore cost cap counts restore requests and the GLACIER_IR, STANDARD_IA and ONEZONE_IA
+  retrieval fees** (#1442). 1,000 GLACIER chunks at Expedited were estimated at $0.29 against a
+  $10.29 bill.
+- **Objects are priced as S3 bills them:**
+  - GLACIER and DEEP_ARCHIVE add 40 KB to every object: 8 KB at STANDARD's price and 32 KB at the
+    class's. The estimates (#1445) and the budget gate (#1528) now price it that way.
+  - Uploads are counted as one PUT per object under 16 MiB, and a multipart upload of 64 MiB parts
+    above that (#1528).
+  - `estimate` prices and times every object `upload` would store, not one archive (#1529).
+- **Cost windows are calendar days across DST changes:** `cost report` and `cost project --period`
+  (#1528), and `cost burnrate --days` and the forecasts' history (#1565).
+- **The budget gate's Price List lookups time out after 30 s** and fall back to the table (#1528).
+- **An `s3://` budget store is read and written with the command's credentials** (#1564), not the
+  default credential chain.
+- **`lifecycle --estimate-size` estimates only** (#1446). It used to apply the template first.
+- **`estimate` on an empty tree says so, and each fallback warning is per class and component**
+  (#1445).
+- **`cost benchmark-compare` is net of contract pricing** (#1449).
+
+### Fixed: fleet
+- **`fleet monitor` alerts on unhealthy writers, empty fleets and fast clocks** (#1420, #1421,
+  #1418). A heartbeat's age takes S3's clock into account, not just the writer's.
+- **`ghostship`:**
+  - `sign-config` refuses, and `validate-config` and `run` warn about, the settings only the legacy
+    daemon reads (#1462).
+  - `run` needs a writer id for `SOURCE_DIR S3_URL` (#1448), and checks `--storage-class` (#1532).
+  - A scope widening adopted at startup is logged (#1425).
+- **`ghostship validate-config --strict` counts every warning** in its summary (#1533).
+
+### Fixed: `--auto-tier` and access times
+- **`--auto-tier` tiers from access times as CargoShip found them** (#1539, #1516, #1551).
+  - The shard estimate's sample reads no longer send those files to STANDARD.
+  - On Linux, source files are read with `O_NOATIME`, so CargoShip's own reads don't make a later
+    upload tier them warmer. That covers the archiver, the estimator, the content and dedup hashes,
+    the resume validator, and the `dvc.yaml` and `dvc.lock` reads.
+  - A tier-aware resume groups each stored file in the class S3 lists it in.
+  - The tier-aware chunker no longer leaves out a file grouped in a class outside its fixed order.
+
+### Fixed: the CLI
+- **Usage errors exit 2, before any AWS call** (#1463). These include flag-group conflicts,
+  `--storage-class` typos (now checked, case-insensitive), malformed URLs and output formats across
+  commands, and negative budgets.
+- **Input that was accepted and then ignored** (#1461, #1464, #1492, #1493):
+  - A mistyped subcommand under a group command exits 2.
+  - Chunk flags pack a small tree into chunks.
+  - `create upload --progress-format json` keeps stdout JSON, and `--chunk-size-mb` sizes the
+    chunks.
+  - `multipart_threshold` takes effect, and `cost_control.upload_history_location` is read.
+  - A bad `magika:` value refuses the run.
+  - A command takes one file selection.
+  - The cost commands use your profile and region.
+  - `alerts test` fails when nothing is delivered.
+  - Failure reports go to stderr, and a declined prompt exits 1.
+- **`dashboard --profile` and `--region` need an S3 target** (#1533).
+- **Next steps suggest `verify --deep`, `cost upload` takes the upload URL, and `estimate` no longer
+  reports a network condition it didn't measure** (#1449).
+- **A bad `storage.default_storage_class` is reported by the key and the file** (#1532, #1565), not
+  as `--storage-class`.
+- **A manifest records the compression the upload achieved** (#1447). `info`, `list` and
+  `cost upload` show it. They showed 100% and level 3 for every upload.
+- **`balance`:**
+  - It keeps the source chunks' storage class instead of writing STANDARD (#1531).
+  - It refuses archived and mixed-class chunks, and confirms early-deletion charges (#1531).
+  - Its dry run projects the balance the plan leaves (#1571).
+
+### Changed
+- **Manifest format 2.3** (#1504). When a manifest uses `frames`, `direct` or `encrypted-manifest`,
+  `required_features` lists it; `direct` and `encrypted-manifest` are new names in
+  `format_features` too. A reader refuses an unknown required feature with "this archive needs a
+  newer cargoship". The refusal of a newer major format version now starts the same way (#1582).
+- **Upload IDs are the date plus 16 hex digits** (#1436). 8-digit IDs stay valid.
+- **Go API:** `pipeline.RebalanceConfig.StorageClass` (#1531) and `MinShardSize` (#1571) are
+  removed, and `RebalanceConfig.Confirm` is new. `cost.Manager.RecordOperationCost` takes an object
+  count (#1528).
+
+### Added
+- **`--trust-plaintext-manifest`** on `verify`, `restore`, `restore jobs download`, `download`,
+  `browse` and `shell` (#1560, #1581).
+- **`--allow-relocated`** on `verify`, `restore`, `download`, `browse`, `info` and `list` (#1426).
+- **`sync --allow-empty-source` and `--max-delete-percent`**, and the watch-path keys
+  `allow_empty_source` and `max_delete_percent` (#1450).
+- **`--newest-name-wins`** on `restore`, `download`, `browse` and `restore jobs download` (#1433).
+- **`create upload --kms-key-id` and `migrate --kms-key-id`** (#1459).
+- **`fleet monitor --allow-empty`** (#1421), and `stored_at` in `fleet status --json` (#1418).
+- **`balance --yes`** (#1531).
+- **New JSON and output fields:**
+  - `cost estimate --objects` and `cargoship-cost -objects`, with `objects` and `objects_assumed`
+    in the JSON (#1528).
+  - `upload_requests` and `upload_mode` in `estimate --format json` (#1529).
+  - `incremental`, `version_files` and `version_bytes` in `list --json`, and a Dataset Version
+    section in `info` (#1433).
+  - `retrieval_no_fee` in the restore dry run's JSON (#1535).
+- **`dataset diff --from` and `--to` take an upload ID** (#1454).
+
+### Documentation
+- **New pages: How CargoShip prices, and Limits and sizing** (#1416).
+- **Updated pages** (#1416):
+  - Troubleshooting, recovery and upgrading cover the budget, pricing and fleet refusals.
+  - The examples are current and runnable, and the committed binary is gone.
+  - The fleet docs show `fleet status`'s VERSION and CONFIG columns, and a signing-key rotation
+    order that keeps agents running.
+- **Large files aren't split across chunks** (#1495): the docs that said so are corrected.
+
+### CI
+- **staticcheck runs on its own** in the pre-commit hook (#1536) and in the lint job, with and
+  without the integration tags (#1566), since golangci-lint honours `//nolint`.
+- **A `docker-build.yml` HEALTHCHECK check that passed on a missing image is fixed** (#1566).
+- **A data race in a failover test is fixed** (#1494).
+
 ## [0.50.0] - 2026-12-03
 
 Consistent pricing in `analyze`, fleet-config and fleet-status fixes, multiregion data races, and
