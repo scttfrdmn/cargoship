@@ -30,11 +30,15 @@ type PricingManager struct {
 	contract *pricelist.Contract
 
 	// warn is told of each price taken from the fallback table: by default
-	// pricingfallback.Warn, which prints it on stderr once per run per class and
-	// reason (#1391). Once per run, not per lookup (#657): a write-only fleet
-	// agent has no pricing:GetProducts by design, and a warning on every
-	// lookup made a healthy unattended backup look broken every cycle.
+	// pricingfallback.Warn, which prints it on stderr once per run per class,
+	// component and reason (#1391, #1445). Once per run, not per lookup
+	// (#657): a write-only fleet agent has no pricing:GetProducts by design,
+	// and a warning on every lookup made a healthy unattended backup look
+	// broken every cycle.
 	warn func(pricingfallback.Fallback)
+
+	// queryTimeout bounds each Price List lookup (pricelist.FetchTimeout).
+	queryTimeout time.Duration
 }
 
 // fallBack caches price as key's, from the fallback table for f's reason, and
@@ -188,10 +192,11 @@ func NewPricingManager(cfg *config.PricingConfig, awsCfg aws.Config, logger *slo
 	}
 
 	pm := &PricingManager{
-		config:   cfg,
-		contract: pricelist.NewContract(cfg),
-		warn:     pricingfallback.Warn,
-		logger:   logger.With("component", "pricing-manager"),
+		config:       cfg,
+		contract:     pricelist.NewContract(cfg),
+		warn:         pricingfallback.Warn,
+		queryTimeout: pricelist.FetchTimeout,
+		logger:       logger.With("component", "pricing-manager"),
 		cache: &PricingCache{
 			data:     make(map[string]CachedPrice),
 			duration: cacheDuration,

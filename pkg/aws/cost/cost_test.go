@@ -441,7 +441,7 @@ func TestGenerateReport(t *testing.T) {
 	// Add some test cost records
 	now := time.Now()
 	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	yesterdayStart := todayStart.Add(-24 * time.Hour)
+	yesterdayStart := todayStart.AddDate(0, 0, -1) // a calendar day, across DST too (#1528)
 
 	records := []CostRecord{
 		{

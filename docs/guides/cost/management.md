@@ -69,7 +69,15 @@ Produces a detailed report for a time window (`today`, `week`, `month`,
 `last_month`) with totals, breakdowns by service/region/storage class, trends,
 and optimization recommendations. Costs are net; `total_cost_list_net` and the
 `by_*_list_net` breakdowns give each at list and net, with the savings, and
-`discounts_applied` names the discounts. Save it to a file or emit JSON:
+`discounts_applied` names the discounts.
+
+A window is whole calendar days in your local time zone, from midnight to
+midnight. That includes `yesterday` and a custom `YYYY-MM-DD_to_YYYY-MM-DD`
+range (both dates included). A day that a daylight-saving change makes 23 or
+25 hours long is still one day. The daily breakdown groups spend by those local
+dates, even for records a fleet agent wrote in UTC.
+
+Save it to a file or emit JSON:
 
 ```bash
 cargoship cost report --period month --output report.json --json

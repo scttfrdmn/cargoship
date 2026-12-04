@@ -29,8 +29,19 @@ type pricingAPIClient interface {
 // charge; a request tier's own usagetype and operation (#1391). The highest,
 // should more than one match, errs high and doesn't depend on the API's order.
 // It returns an error when the API call fails or no usable price is found, so
-// callers fall back to the static price table.
+// callers fall back to the static price table. The lookup is bounded by
+// pm.queryTimeout, as the estimate stack's fetch is (#1528): it ran on the
+// caller's context, which the budget gate and upload never time out, so a
+// Price List endpoint that accepted the connection and never answered held up
+// the gate, and the upload behind it, for good.
 func (pm *PricingManager) queryAWSPrice(ctx context.Context, region string, q pricelist.Query) (float64, error) {
+	timeout := pm.queryTimeout
+	if timeout <= 0 {
+		timeout = pricelist.FetchTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
 	apiFilters := make([]pricingtypes.Filter, 0, len(q.Filters)+1)
 	apiFilters = append(apiFilters, pricingtypes.Filter{
 		Type:  pricingtypes.FilterTypeTermMatch,
