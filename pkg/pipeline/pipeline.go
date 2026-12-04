@@ -226,6 +226,12 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 			}
 			switch {
 			case downloadErr == nil:
+				// #1435: only an upload of this source to this destination. Any
+				// other one used to be finished with this source's files.
+				if err := refuseOtherTarget(partialManifest, config); err != nil {
+					return nil, err
+				}
+				p.resumeSource = partialManifest.SourcePath
 				// Create builder from existing manifest
 				builder, err = manifest.NewBuilderFromExisting(partialManifest)
 				if err != nil {
@@ -334,6 +340,13 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 
 // Run executes the pipeline
 func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
+	// #1435: a resume scans the source its upload records, whatever SourcePath
+	// NewPipeline was given.
+	if p.resumeSource != "" && !sameSourcePath(p.resumeSource, rootPath) {
+		return nil, fmt.Errorf("refusing to resume upload %s: it is an upload of %s, not of %s",
+			p.config.UploadID, p.resumeSource, filepath.ToSlash(rootPath))
+	}
+
 	// #1436: before the first write, since S3 overwrites without asking.
 	if err := p.checkUploadIDUnused(ctx); err != nil {
 		return nil, err
