@@ -307,6 +307,9 @@ type Pipeline struct {
 	uploadedKeys   []string     // All uploaded S3 keys for cleanup on failure
 	uploadedKeysMu sync.Mutex   // Protects uploadedKeys list
 	uploadIDTaken  bool         // #1436: the final manifest's key was taken by another upload; set and read on Run's goroutine
+	// #1440: stored chunks a resume uploaded again, left out of the final
+	// manifest and deleted once it is stored. Set and read on Run's goroutine.
+	replacedChunks []manifest.ChunkEntry
 
 	// #1497: the classes of the objects a resume skips, listed once.
 	resumed resumedClasses

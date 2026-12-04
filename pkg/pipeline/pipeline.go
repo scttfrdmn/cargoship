@@ -1185,6 +1185,10 @@ func (p *Pipeline) uploadManifest(ctx context.Context) error {
 	// Finalize the manifest
 	p.manifestMu.Lock()
 	manifestData := builder.Finalize()
+	// #1440: a stored chunk this resume uploaded again holds no file the
+	// manifest restores. The builder keeps it, so a partial manifest saved if
+	// this write fails still records it for the next resume.
+	manifestData, p.replacedChunks = manifestData.WithoutUnboundChunks(p.resumeIdx.storedChunkKeys())
 	p.finalManifest = manifestData // expose via GetManifest()
 	p.manifestMu.Unlock()
 
@@ -1243,6 +1247,64 @@ func (p *Pipeline) finishManifestWrite(ctx context.Context) {
 	defer cancel()
 	p.deletePartialManifest(cctx)
 	p.deleteLocalState()
+	p.deleteReplacedChunks(cctx)
+}
+
+// storedChunkKeys returns the keys of the chunks the interrupted upload had
+// stored, or nil when ix is nil (not a resume).
+func (ix *resumeIndex) storedChunkKeys() map[string]bool {
+	if ix == nil || len(ix.chunks) == 0 {
+		return nil
+	}
+	keys := make(map[string]bool, len(ix.chunks))
+	for k := range ix.chunks {
+		keys[k] = true
+	}
+	return keys
+}
+
+// deleteReplacedChunks deletes the objects of the stored chunks this resume
+// uploaded again and left out of the final manifest (#1440). It runs once the
+// final manifest is stored, when nothing can still point at them: before
+// that, a partial manifest saved earlier in the run still did. Each object it
+// can't delete is reported, since no manifest lists it and it stays billed.
+func (p *Pipeline) deleteReplacedChunks(ctx context.Context) {
+	if len(p.replacedChunks) == 0 || !p.config.UseRealS3 {
+		return
+	}
+	client, ok := p.config.S3Client.(*s3.Client)
+	if !ok || client == nil {
+		return
+	}
+	objects := make([]types.ObjectIdentifier, 0, len(p.replacedChunks))
+	for _, c := range p.replacedChunks {
+		objects = append(objects, types.ObjectIdentifier{Key: aws.String(objectKeyFor(p.config.S3Prefix, c.S3Key))})
+	}
+	failed := 0
+	warn := func(key, why string) {
+		failed++
+		fmt.Printf("⚠️  Could not delete s3://%s/%s, a chunk this resume uploaded again: %s. No manifest lists it, "+
+			"and it stays billed until you delete it\n", p.config.S3Bucket, key, why)
+	}
+	for i := 0; i < len(objects); i += 1000 {
+		batch := objects[i:min(i+1000, len(objects))]
+		out, err := client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
+			Bucket: aws.String(p.config.S3Bucket),
+			Delete: &types.Delete{Objects: batch, Quiet: aws.Bool(true)},
+		})
+		if err != nil {
+			for _, o := range batch {
+				warn(aws.ToString(o.Key), err.Error())
+			}
+			continue
+		}
+		for _, e := range out.Errors {
+			warn(aws.ToString(e.Key), aws.ToString(e.Code)+": "+aws.ToString(e.Message))
+		}
+	}
+	if deleted := len(objects) - failed; deleted > 0 {
+		p.infof("🧹 Deleted %d stored chunks this resume uploaded again\n", deleted)
+	}
 }
 
 // finalManifestKey is the key uploadManifest writes the final manifest to.
