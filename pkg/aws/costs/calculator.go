@@ -174,6 +174,14 @@ type CostEstimate struct {
 	TotalMonthlyCost float64 `json:"total_monthly_cost"` // Monthly storage cost
 	TotalAnnualCost  float64 `json:"total_annual_cost"`  // Annual cost projection
 
+	// UploadRequests is how many requests TotalUploadCost prices: every
+	// archive's PutObject, or its multipart create, parts and complete (#1529).
+	UploadRequests int64 `json:"upload_requests"`
+	// UploadMode is how the archives are sent (#1529): UploadModeChunked
+	// (EstimateArchives) or UploadModeDirect (EstimateDirectFiles); "" for a
+	// comparison's sides.
+	UploadMode string `json:"upload_mode,omitempty"`
+
 	// StorageClass is the class the totals are priced in, or "" when the
 	// archives use more than one.
 	StorageClass config.StorageClass `json:"storage_class,omitempty"`
@@ -290,16 +298,42 @@ type Recommendation struct {
 	Impact           string  `json:"impact"`            // "low", "medium", "high"
 }
 
-// EstimateArchives calculates costs for a set of archives: net of c's
-// contract pricing, each total with its list price beside (#1391).
+// EstimateArchives calculates costs for a set of archives, the chunks of an
+// upload: net of c's contract pricing, each total with its list price beside
+// (#1391). Each chunk's requests are those upload sends it with (#1529): one
+// PutObject under 16 MiB, else a multipart upload of 64 MiB parts.
 func (c *Calculator) EstimateArchives(ctx context.Context, archives []s3.Archive) (*CostEstimate, error) {
-	net, err := c.estimateArchives(ctx, archives)
+	return c.estimateUpload(ctx, archives, false)
+}
+
+// EstimateDirectFiles is EstimateArchives for a direct upload, archives being
+// its files: each is stored with one PutObject, whatever its size (#1529).
+func (c *Calculator) EstimateDirectFiles(ctx context.Context, files []s3.Archive) (*CostEstimate, error) {
+	return c.estimateUpload(ctx, files, true)
+}
+
+// Upload modes, CostEstimate.UploadMode.
+const (
+	// UploadModeChunked is an upload of chunks: each a PutObject under 16 MiB,
+	// else a multipart upload of 64 MiB parts.
+	UploadModeChunked = "chunked"
+	// UploadModeDirect is a direct upload: each file one PutObject.
+	UploadModeDirect = "direct"
+)
+
+// estimateUpload is EstimateArchives, or with direct EstimateDirectFiles.
+func (c *Calculator) estimateUpload(ctx context.Context, archives []s3.Archive, direct bool) (*CostEstimate, error) {
+	net, err := c.estimateArchives(ctx, archives, direct)
 	if err != nil {
 		return nil, err
 	}
+	net.UploadMode = UploadModeChunked
+	if direct {
+		net.UploadMode = UploadModeDirect
+	}
 	list := net
 	if !c.contract.Empty() {
-		if list, err = c.withoutContract().estimateArchives(ctx, archives); err != nil {
+		if list, err = c.withoutContract().estimateArchives(ctx, archives, direct); err != nil {
 			return nil, err
 		}
 	}
@@ -308,8 +342,8 @@ func (c *Calculator) EstimateArchives(ctx context.Context, archives []s3.Archive
 	return net, nil
 }
 
-// estimateArchives is EstimateArchives without the list prices.
-func (c *Calculator) estimateArchives(ctx context.Context, archives []s3.Archive) (*CostEstimate, error) {
+// estimateArchives is estimateUpload without the list prices.
+func (c *Calculator) estimateArchives(ctx context.Context, archives []s3.Archive, direct bool) (*CostEstimate, error) {
 	estimate := &CostEstimate{
 		Region:       c.region,
 		CalculatedAt: time.Now(),
@@ -328,10 +362,10 @@ func (c *Calculator) estimateArchives(ctx context.Context, archives []s3.Archive
 		// requests, and transfer OUT (egress/retrieval) are billed. The upload
 		// estimate must not charge for ingress; egress is modeled separately for
 		// the retrieval path (calculateRestoreCost). The one-time upload cost is
-		// the PUT request cost alone.
+		// the request cost alone: every archive's requests (#1529).
 		estimate.StorageCosts.set(storageClass, c.calculateStorageCost(ctx, estimate.TotalSizeGB, storageClass))
 		estimate.TransferCosts.set(storageClass, 0.0)
-		estimate.RequestCosts.set(storageClass, c.calculateRequestCost(ctx, len(archives), storageClass))
+		estimate.RequestCosts.set(storageClass, c.uploadRequestCost(ctx, storageClass, archiveRequests(storageClass, archives, direct)))
 	}
 
 	// #995: the totals are priced in the class each archive is stored in. They
@@ -339,23 +373,25 @@ func (c *Calculator) estimateArchives(ctx context.Context, archives []s3.Archive
 	// estimate --storage-class changed nothing in the headline. An archive with
 	// no class is priced as STANDARD, upload's default.
 	bytesByClass := map[config.StorageClass]int64{}
-	countByClass := map[config.StorageClass]int{}
+	byClass := map[config.StorageClass][]s3.Archive{}
 	var classes []config.StorageClass
 	for _, archive := range archives {
 		class := archive.StorageClass
 		if class == "" {
 			class = config.StorageClassStandard
 		}
-		if _, seen := countByClass[class]; !seen {
+		if _, seen := byClass[class]; !seen {
 			classes = append(classes, class)
 		}
 		bytesByClass[class] += archive.Size
-		countByClass[class]++
+		byClass[class] = append(byClass[class], archive)
 	}
 	for _, class := range classes {
 		sizeGB := float64(bytesByClass[class]) / (1024 * 1024 * 1024)
 		estimate.TotalMonthlyCost += c.calculateStorageCost(ctx, sizeGB, class)
-		estimate.TotalUploadCost += c.calculateRequestCost(ctx, countByClass[class], class)
+		reqs := archiveRequests(class, byClass[class], direct)
+		estimate.TotalUploadCost += c.uploadRequestCost(ctx, class, reqs)
+		estimate.UploadRequests += int64(reqs.Total())
 	}
 	if len(classes) == 1 {
 		estimate.StorageClass = classes[0]
@@ -429,6 +465,44 @@ func (c *Calculator) PutRequestRate(ctx context.Context, storageClass config.Sto
 			p, ok := d.RequestPrice[storageClass]
 			return p, ok
 		}, pricingfallback.PutRequestPrice(storageClass))
+}
+
+// PartRequestRate is storageClass's price in USD per 1,000 multipart create
+// and UploadPart requests (pricingfallback.VerbPart), at list and net, from
+// where StorageRate's comes (#1529). Only DEEP_ARCHIVE has a price of its own
+// for them; every other class's is its PUT price.
+func (c *Calculator) PartRequestRate(ctx context.Context, storageClass config.StorageClass) pricing.Rate {
+	return c.priceRate(ctx, pricingfallback.ComponentRequests, storageClass, string(storageClass)+" "+pricingfallback.VerbPart,
+		pricingfallback.VerbPart,
+		func(d *pricing.PriceData) (float64, bool) {
+			p, ok := d.PartRequestPrice[storageClass]
+			return p, ok
+		}, pricingfallback.PartRequestPrice(storageClass))
+}
+
+// uploadRequestCost is the net cost of reqs in storageClass: the PUTs at its
+// PUT price and the parts at its part price (#1529).
+func (c *Calculator) uploadRequestCost(ctx context.Context, storageClass config.StorageClass, reqs pricingfallback.UploadRequests) float64 {
+	cost := reqs.Puts / 1000 * c.putRequestPrice(ctx, storageClass)
+	if reqs.Parts > 0 {
+		cost += reqs.Parts / 1000 * c.PartRequestRate(ctx, storageClass).Net
+	}
+	return cost
+}
+
+// archiveRequests is the requests upload sends archives with in storageClass
+// (#1529): one PutObject a file for a direct upload; for chunks, one
+// PutObject under pricingfallback.MultipartThresholdBytes, else a multipart
+// upload of pricingfallback.UploadPartBytes parts.
+func archiveRequests(storageClass config.StorageClass, archives []s3.Archive, direct bool) pricingfallback.UploadRequests {
+	if direct {
+		return pricingfallback.UploadRequests{Puts: float64(len(archives))}
+	}
+	var reqs pricingfallback.UploadRequests
+	for _, a := range archives {
+		reqs = reqs.Plus(pricingfallback.RequestsToUpload(storageClass, 1, float64(a.Size)))
+	}
+	return reqs
 }
 
 // generateRecommendations creates cost optimization recommendations
@@ -685,10 +759,23 @@ const (
 )
 
 // EstimateWithComparison calculates naive vs chunking cost comparison
-// Issue #169: Show chunking benefits in cost estimates
+// Issue #169: Show chunking benefits in cost estimates. It assumes a chunk of
+// 100 files; EstimateWithComparisonForChunks takes the chunk count.
 func (c *Calculator) EstimateWithComparison(
 	ctx context.Context,
 	fileCount int,
+	totalSizeGB float64,
+	storageClass config.StorageClass,
+) (*ComparisonEstimate, error) {
+	return c.EstimateWithComparisonForChunks(ctx, fileCount, 0, totalSizeGB, storageClass)
+}
+
+// EstimateWithComparisonForChunks is EstimateWithComparison for fileCount
+// files packed into chunkCount chunks, the count upload would pack them into
+// (#1529). A chunkCount of 0 or less assumes 100 files a chunk.
+func (c *Calculator) EstimateWithComparisonForChunks(
+	ctx context.Context,
+	fileCount, chunkCount int,
 	totalSizeGB float64,
 	storageClass config.StorageClass,
 ) (*ComparisonEstimate, error) {
@@ -699,11 +786,10 @@ func (c *Calculator) EstimateWithComparison(
 		avgFileSizeKB = (totalSizeGB * 1024 * 1024) / float64(fileCount)
 	}
 
-	// Estimate chunk count (assume 100 files per chunk or 10MB per chunk, whichever is smaller)
-	filesPerChunk := 100
-	chunkCount := (fileCount + filesPerChunk - 1) / filesPerChunk
-	if chunkCount < 1 {
-		chunkCount = 1
+	if chunkCount <= 0 {
+		// Estimate chunk count (assume 100 files per chunk)
+		filesPerChunk := 100
+		chunkCount = max((fileCount+filesPerChunk-1)/filesPerChunk, 1)
 	}
 
 	fileStats := FileStatistics{
@@ -761,7 +847,7 @@ func (c *Calculator) EstimateWithComparison(
 		TotalMonthlySavings:     naiveTotal - chunkedTotal,
 
 		// Issue #169 Phase 2: Detailed request savings
-		PutRequestsSaved:     fileCount - chunkCount,
+		PutRequestsSaved:     int(naiveCost.UploadRequests - chunkedCost.UploadRequests), // #1529: the chunks' multipart requests too
 		GetRequestsSaved:     naiveGetRequests - chunkedGetRequests,
 		ListRequestsSaved:    naiveListRequests - chunkedListRequests,
 		GetRequestCostSaved:  naiveGetCost - chunkedGetCost,
@@ -813,7 +899,7 @@ func (c *Calculator) estimateNaiveUploadCost(
 	// size, or GLACIER's and DEEP_ARCHIVE's overhead on every object (#1445).
 	storageCost := c.BilledStorage(ctx, storageClass, fileCount, totalSizeGB, avgFileSizeKB).NetCost
 
-	// Calculate request cost (one PUT per file)
+	// Calculate request cost (one PUT per file, as a direct upload sends them)
 	requestCost := c.calculateRequestCost(ctx, fileCount, storageClass)
 
 	// INTELLIGENT_TIERING monitoring fee, for objects of at least 128 KB (#1276).
@@ -822,6 +908,7 @@ func (c *Calculator) estimateNaiveUploadCost(
 	// Assign costs to estimate
 	estimate.TotalMonthlyCost = storageCost + monitoring
 	estimate.TotalUploadCost = requestCost
+	estimate.UploadRequests = int64(fileCount)
 	estimate.TotalAnnualCost = estimate.TotalMonthlyCost * 12
 
 	return estimate, nil
@@ -849,8 +936,10 @@ func (c *Calculator) estimateChunkedUploadCost(
 	}
 	storageCost := c.BilledStorage(ctx, storageClass, chunkCount, totalSizeGB, avgChunkKB).NetCost
 
-	// Calculate request cost (one PUT per chunk)
-	requestCost := c.calculateRequestCost(ctx, chunkCount, storageClass)
+	// The requests upload sends the chunks with: one PutObject under 16 MiB,
+	// else a multipart upload of 64 MiB parts (#1529). It was one PUT a chunk.
+	reqs := pricingfallback.RequestsToUpload(storageClass, int64(chunkCount), avgChunkKB*1024)
+	requestCost := c.uploadRequestCost(ctx, storageClass, reqs)
 
 	// INTELLIGENT_TIERING monitoring fee, per chunk rather than per file (#1276).
 	monitoring := c.monitoringCost(storageClass, chunkCount, totalSizeGB)
@@ -858,6 +947,7 @@ func (c *Calculator) estimateChunkedUploadCost(
 	// Assign costs to estimate
 	estimate.TotalMonthlyCost = storageCost + monitoring
 	estimate.TotalUploadCost = requestCost
+	estimate.UploadRequests = int64(reqs.Total())
 	estimate.TotalAnnualCost = estimate.TotalMonthlyCost * 12
 
 	return estimate, nil

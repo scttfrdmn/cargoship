@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/costs"
 	"github.com/scttfrdmn/cargoship/pkg/aws/s3"
 )
@@ -235,15 +236,13 @@ func TestRunEstimate_NoRecommendations(t *testing.T) {
 	assert.NotContains(t, output, "Upload Optimization")
 }
 
-func TestCreateMockArchives(t *testing.T) {
+func TestPlanUpload(t *testing.T) {
 	// Create temporary directory with test files
-	tempDir, err := os.MkdirTemp("", "mock_archives_test")
-	require.NoError(t, err)
-	defer func() { _ = os.RemoveAll(tempDir) }()
+	tempDir := t.TempDir()
 
 	// Create test files of different sizes
 	testFile1 := filepath.Join(tempDir, "small.txt")
-	err = os.WriteFile(testFile1, []byte("small file"), 0644)
+	err := os.WriteFile(testFile1, []byte("small file"), 0644)
 	require.NoError(t, err)
 
 	testFile2 := filepath.Join(tempDir, "large.txt")
@@ -251,40 +250,37 @@ func TestCreateMockArchives(t *testing.T) {
 	err = os.WriteFile(testFile2, []byte(largeData), 0644)
 	require.NoError(t, err)
 
-	archives, fileCount, err := createMockArchives(tempDir)
-	assert.NoError(t, err)
-	// createMockArchives always creates exactly 1 archive with total size
-	assert.Len(t, archives, 1)
-	assert.Equal(t, 2, fileCount) // 2 files created
-
-	// Verify archive has proper structure
-	archive := archives[0]
-	assert.NotEmpty(t, archive.Key)
-	assert.Greater(t, archive.Size, int64(0))
-	assert.NotEmpty(t, archive.StorageClass)
-	assert.Contains(t, archive.Key, ".tar.zst")
-}
-
-func TestCreateMockArchives_EmptyDirectory(t *testing.T) {
-	// Create temporary empty directory
-	tempDir, err := os.MkdirTemp("", "mock_archives_empty")
+	plan, err := planUpload(context.Background(), tempDir, config.StorageClassGlacier)
 	require.NoError(t, err)
-	defer func() { _ = os.RemoveAll(tempDir) }()
-
-	archives, fileCount, err := createMockArchives(tempDir)
-	assert.NoError(t, err)
-	// createMockArchives always creates 1 archive even for empty directory
-	assert.Len(t, archives, 1)
-	assert.Equal(t, 0, fileCount) // No files in empty directory
-	// The archive should have 0 size for empty directory
-	assert.Equal(t, int64(0), archives[0].Size)
+	assert.Equal(t, 2, plan.fileCount) // 2 files created
+	assert.Equal(t, int64(10+len(largeData)), plan.totalBytes)
+	// #1529: upload stores two small files direct, one object each, from one
+	// chunk had they been packed.
+	assert.True(t, plan.direct)
+	require.Len(t, plan.objects(), 2)
+	require.Len(t, plan.chunks, 1)
+	assert.Equal(t, plan.totalBytes, plan.chunks[0].Size)
+	assert.Contains(t, plan.chunks[0].Key, ".tar.zst")
+	for _, a := range plan.objects() {
+		assert.NotEmpty(t, a.Key)
+		assert.Greater(t, a.Size, int64(0))
+		assert.Equal(t, config.StorageClassGlacier, a.StorageClass)
+	}
+	assert.Less(t, plan.objects()[0].Key, plan.objects()[1].Key, "files in path order")
 }
 
-func TestCreateMockArchives_NonexistentPath(t *testing.T) {
-	archives, fileCount, err := createMockArchives("/nonexistent/path")
+func TestPlanUpload_EmptyDirectory(t *testing.T) {
+	plan, err := planUpload(context.Background(), t.TempDir(), config.StorageClassStandard)
+	require.NoError(t, err)
+	assert.Zero(t, plan.fileCount) // No files in empty directory
+	assert.Empty(t, plan.objects())
+	assert.Nil(t, plan.nothing, "an empty tree is not one upload skips everything in")
+}
+
+func TestPlanUpload_NonexistentPath(t *testing.T) {
+	plan, err := planUpload(context.Background(), "/nonexistent/path", config.StorageClassStandard)
 	assert.Error(t, err)
-	assert.Nil(t, archives)
-	assert.Equal(t, 0, fileCount)
+	assert.Nil(t, plan)
 }
 
 func TestCreateCalculatorWithRealTimePricing(t *testing.T) {
@@ -534,7 +530,7 @@ func TestEstimateCmd_WithSubdirectories(t *testing.T) {
 }
 
 // Benchmark tests
-func BenchmarkCreateMockArchives(b *testing.B) {
+func BenchmarkPlanUpload(b *testing.B) {
 	// Create temporary directory with test files
 	tempDir, err := os.MkdirTemp("", "benchmark_archives")
 	if err != nil {
@@ -553,7 +549,7 @@ func BenchmarkCreateMockArchives(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_, _, _ = createMockArchives(tempDir)
+		_, _ = planUpload(context.Background(), tempDir, config.StorageClassStandard)
 	}
 }
 

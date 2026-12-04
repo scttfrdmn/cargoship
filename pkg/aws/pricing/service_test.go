@@ -327,9 +327,10 @@ func TestService_fetchPricingData_Success(t *testing.T) {
 		serviceCodes[call.ServiceCode]++
 	}
 
-	// AmazonS3's Storage and API Request families; DEEP_ARCHIVE's storage and
-	// PUT under its own service code; egress from AWSDataTransfer (#1391).
-	for code, want := range map[string]int{"AmazonS3": 2, "AmazonS3GlacierDeepArchive": 2, "AWSDataTransfer": 1} {
+	// AmazonS3's Storage and API Request families; DEEP_ARCHIVE's storage,
+	// PUT and multipart part (#1529) under its own service code; egress from
+	// AWSDataTransfer (#1391).
+	for code, want := range map[string]int{"AmazonS3": 2, "AmazonS3GlacierDeepArchive": 3, "AWSDataTransfer": 1} {
 		if serviceCodes[code] != want {
 			t.Errorf("fetchPricingData() called %s %d times, want %d", code, serviceCodes[code], want)
 		}
