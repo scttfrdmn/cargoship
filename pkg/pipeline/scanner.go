@@ -91,6 +91,22 @@ func NewScannerStage(config *ScannerConfig, output chan<- *Job, pipeline *Pipeli
 			MaxFileChunkSize:    200 * 1024 * 1024, // 200MB chunks for split files
 		}
 	}
+	// #1492: a fixed chunk size (create upload --chunk-size-mb, which resume
+	// keeps) used to be carried here and read by nothing, so chunks were sized
+	// adaptively whatever was asked for. It is the chunker's target, and its
+	// floor too, so a target under the default 10 MB minimum isn't raised.
+	// A copy, so the caller's ChunkingConfig isn't changed.
+	if config.ChunkTargetSizeMB > 0 {
+		c := *chunkingConfig
+		c.TargetChunkSize = int64(config.ChunkTargetSizeMB) << 20
+		if c.MinChunkSize == 0 {
+			c.MinChunkSize = chunking.DefaultMinChunkSize
+		}
+		if c.TargetChunkSize < c.MinChunkSize {
+			c.MinChunkSize = c.TargetChunkSize
+		}
+		chunkingConfig = &c
+	}
 	// Create base chunking strategy
 	var strategy chunking.ChunkingStrategy
 	strategy = chunking.NewAdaptiveChunkingStrategy(chunkingConfig)
@@ -105,8 +121,9 @@ func NewScannerStage(config *ScannerConfig, output chan<- *Job, pipeline *Pipeli
 	}
 
 	// Phase 3.3: Initialize compressed-aware chunker if enabled
+	// A fixed chunk size (#1492) overrides it: that chunker picks its own size.
 	var compressedChunker *chunking.CompressedAwareChunker
-	if config.UseCompressedAwareChunking {
+	if config.UseCompressedAwareChunking && config.ChunkTargetSizeMB <= 0 {
 		chunker, err := chunking.NewCompressedAwareChunker()
 		if err != nil {
 			return nil, fmt.Errorf("failed to create compressed-aware chunker: %w", err)
