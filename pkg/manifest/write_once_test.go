@@ -30,6 +30,10 @@ type recordedPut struct {
 }
 
 func (s *conditionalStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet { // #1515's read-back: another upload's manifest
+		_, _ = io.WriteString(w, "cargoship-test another upload's manifest")
+		return
+	}
 	body, _ := io.ReadAll(r.Body)
 	s.mu.Lock()
 	s.puts = append(s.puts, recordedPut{ifNoneMatch: r.Header.Get("If-None-Match"), body: body})
