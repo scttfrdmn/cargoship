@@ -5,9 +5,10 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
-	"os"
 	"sync"
 	"sync/atomic"
+
+	"github.com/scttfrdmn/cargoship/internal/noatime"
 )
 
 // FileDeduplicationIndex provides cross-shard file deduplication for uploads.
@@ -198,7 +199,7 @@ func (d *FileDeduplicationIndex) UpdateFileLocationByPath(filePath string, shard
 // Returns: hash (hex string), size (bytes), modTime (Unix timestamp), error
 func (d *FileDeduplicationIndex) computeFileHash(filePath string) (string, int64, int64, error) {
 	// Open file
-	file, err := os.Open(filePath)
+	file, err := noatime.Open(filePath) // #1551: --auto-tier reads access times
 	if err != nil {
 		return "", 0, 0, fmt.Errorf("failed to open file: %w", err)
 	}
