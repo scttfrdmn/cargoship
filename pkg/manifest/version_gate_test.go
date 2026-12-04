@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -19,6 +20,11 @@ func TestFromJSON_RefusesNewerMajorVersion(t *testing.T) {
 		}
 		if !ok && (err == nil || !strings.Contains(err.Error(), "upgrade cargoship")) {
 			t.Errorf("version %q: err = %v, want an upgrade-cargoship refusal", v, err)
+		}
+		// #1582: callers tell it from a corrupt manifest by the sentinel, as
+		// they do an unknown required feature.
+		if !ok && !errors.Is(err, ErrNeedsNewerCargoship) {
+			t.Errorf("version %q: err = %v, want ErrNeedsNewerCargoship", v, err)
 		}
 	}
 }

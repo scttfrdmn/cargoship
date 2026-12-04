@@ -40,13 +40,14 @@ func rewriteCacheEntryField(t *testing.T, store *manifestcache.Store, field stri
 
 // TestResolvePreviousManifest_NewerCargoshipEntryFailsTheCycle pins #1582: a
 // write-only writer's cache entry that a newer cargoship wrote, one whose
-// manifest needs a format feature this build doesn't know or whose schema is
-// newer than this build's, was refused like a corrupt one: a note, and a full
+// manifest needs a format feature this build doesn't know or is a newer major
+// format version, or whose schema is newer than this build's, was refused like
+// a corrupt one: a note, and a full
 // sync that, with no dataset identity to continue, started a new dataset. It
 // now fails the cycle and says why. A corrupt, stale or older entry still
 // costs a full sync, as before.
 func TestResolvePreviousManifest_NewerCargoshipEntryFailsTheCycle(t *testing.T) {
-	seed := func(t *testing.T, required ...string) (*manifestcache.Store, syncRunParams) {
+	seed := func(t *testing.T, version string, required ...string) (*manifestcache.Store, syncRunParams) {
 		t.Helper()
 		store, err := manifestcache.NewStore(t.TempDir())
 		if err != nil {
@@ -54,7 +55,7 @@ func TestResolvePreviousManifest_NewerCargoshipEntryFailsTheCycle(t *testing.T) 
 		}
 		p := cacheTestParams(t, store)
 		m := cachedManifest("v2")
-		m.Version, m.DatasetID, m.VersionOrdinal, m.RequiredFeatures = "2.3", "ds", 2, required
+		m.Version, m.DatasetID, m.VersionOrdinal, m.RequiredFeatures = version, "ds", 2, required
 		if err := store.Save(cacheKeyFor(p), m, "test"); err != nil {
 			t.Fatalf("seed Save: %v", err)
 		}
@@ -67,26 +68,30 @@ func TestResolvePreviousManifest_NewerCargoshipEntryFailsTheCycle(t *testing.T) 
 		want  []string // in the error; none: no error, a full sync
 	}{
 		{"its manifest needs a feature this cargoship doesn't know", func(t *testing.T) syncRunParams {
-			_, p := seed(t, "cargoship-test-future-layout-1582")
+			_, p := seed(t, "2.3", "cargoship-test-future-layout-1582")
 			return p
 		}, []string{"newer cargoship", `"cargoship-test-future-layout-1582"`, "s3://fleet-bucket/base/writers/lab-nas-1", "--force"}},
+		{"its manifest is a newer major format version", func(t *testing.T) syncRunParams {
+			_, p := seed(t, "3.0")
+			return p
+		}, []string{"newer cargoship", "manifest format version 3.0 is newer than this cargoship reads", "--force"}},
 		{"its schema is newer than this cargoship's", func(t *testing.T) syncRunParams {
-			store, p := seed(t)
+			store, p := seed(t, "2.3")
 			rewriteCacheEntryField(t, store, "schema_version", manifestcache.SchemaVersion+1)
 			return p
 		}, []string{"newer cargoship", "schema 3"}},
 		{"it is corrupt", func(t *testing.T) syncRunParams {
-			store, p := seed(t)
+			store, p := seed(t, "2.3")
 			rewriteCacheEntryField(t, store, "manifest_sha256", "cargoship-test-not-the-digest")
 			return p
 		}, nil},
 		{"its schema is older", func(t *testing.T) syncRunParams {
-			store, p := seed(t)
+			store, p := seed(t, "2.3")
 			rewriteCacheEntryField(t, store, "schema_version", manifestcache.SchemaVersion-1)
 			return p
 		}, nil},
 		{"it is stale", func(t *testing.T) syncRunParams {
-			store, p := seed(t)
+			store, p := seed(t, "2.3")
 			backdateCacheEntry(t, store, manifestcache.DefaultMaxAge+time.Hour)
 			return p
 		}, nil},

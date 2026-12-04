@@ -34,6 +34,15 @@ func TestLoad_TellsAnEntryANewerCargoshipWrote(t *testing.T) {
 	}{
 		{"its manifest needs an unknown feature", future, true, true,
 			`written by a newer cargoship (0.99.0): this archive needs a newer cargoship: its manifest requires the format feature(s) "cargoship-test-future-layout-1582"`},
+		{"its manifest is a newer major format version", func(e *Entry) {
+			m := testManifest()
+			m.Version = "3.0"
+			raw, err := json.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.Manifest, e.ManifestSHA256 = raw, sha256Hex(raw)
+		}, true, true, "written by a newer cargoship: this archive needs a newer cargoship: manifest format version 3.0 is newer than this cargoship reads (2.x)"},
 		{"its schema is newer", func(e *Entry) { e.SchemaVersion = SchemaVersion + 1 }, true, true,
 			"written by a newer cargoship: its schema 3 is newer than this cargoship's 2"},
 		{"expired, and its manifest needs an unknown feature", func(e *Entry) { future(e); expired(e) }, false, true,
