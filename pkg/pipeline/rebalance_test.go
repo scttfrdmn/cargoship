@@ -271,10 +271,6 @@ func TestDefaultRebalanceConfig(t *testing.T) {
 		t.Errorf("Expected threshold 2.0, got %.2f", config.ImbalanceThreshold)
 	}
 
-	if config.MinShardSize != 100*1024*1024 {
-		t.Errorf("Expected min shard size 100MB, got %d", config.MinShardSize)
-	}
-
 	if config.DryRun {
 		t.Error("Expected DryRun to be false by default")
 	}
@@ -300,7 +296,7 @@ func TestCreateRebalancePlan_NoImbalance(t *testing.T) {
 		t.Fatalf("Failed to analyze balance: %v", err)
 	}
 
-	plan, err := createRebalancePlan(m, balance)
+	plan, err := createRebalancePlan(m, balance, 2.0)
 	if err != nil {
 		t.Fatalf("Failed to create plan: %v", err)
 	}
@@ -341,7 +337,7 @@ func TestCreateRebalancePlan_WithImbalance(t *testing.T) {
 		t.Fatalf("Failed to analyze balance: %v", err)
 	}
 
-	plan, err := createRebalancePlan(m, balance)
+	plan, err := createRebalancePlan(m, balance, 2.0)
 	if err != nil {
 		t.Fatalf("Failed to create plan: %v", err)
 	}
@@ -393,7 +389,7 @@ func TestCreateRebalancePlan_SkipDuplicates(t *testing.T) {
 		t.Fatalf("Failed to analyze balance: %v", err)
 	}
 
-	plan, err := createRebalancePlan(m, balance)
+	plan, err := createRebalancePlan(m, balance, 2.0)
 	if err != nil {
 		t.Fatalf("Failed to create plan: %v", err)
 	}

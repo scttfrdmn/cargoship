@@ -220,7 +220,6 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	var confirmErr error
 	config := &pipeline.RebalanceConfig{
 		ImbalanceThreshold: balanceThreshold,
-		MinShardSize:       100 * 1024 * 1024, // 100MB
 		DryRun:             dryRun,
 		S3Client:           s3Client,
 		Bucket:             bucket,
