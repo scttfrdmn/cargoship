@@ -122,11 +122,48 @@ type WriterStatus struct {
 	ConfigError string         `json:"config_error,omitempty"`
 	UpdatedAt   time.Time      `json:"updated_at"`
 	Sources     []SourceStatus `json:"sources"`
+
+	// StoredAt is when S3 stored the heartbeat, its LastModified, on the
+	// server's clock (#1418). ListWriterStatuses sets it. It isn't part of the
+	// heartbeat a writer writes, so a writer can't set it.
+	StoredAt time.Time `json:"-"`
 }
 
-// Healthy reports whether the writer's most recent cycle succeeded for every source.
+// MaxClockSkew is how far a writer's clock may run ahead of S3's before fleet
+// status and fleet monitor count the writer unhealthy (#1418). A heartbeat's
+// updated_at is taken on the writer's clock just before the PUT, and S3 stamps
+// the object's LastModified when it receives it, so updated_at is normally a
+// little before LastModified, never well after.
+const MaxClockSkew = 5 * time.Minute
+
+// CheckedInAt is when the writer last checked in: the earlier of UpdatedAt,
+// on the writer's own clock, and StoredAt, on S3's (#1418). A writer whose
+// clock runs ahead, or that writes a future updated_at, can't make itself
+// look fresher than S3 saw it.
+func (w WriterStatus) CheckedInAt() time.Time {
+	if !w.StoredAt.IsZero() && w.StoredAt.Before(w.UpdatedAt) {
+		return w.StoredAt
+	}
+	return w.UpdatedAt
+}
+
+// Age is how long before now the writer last checked in (CheckedInAt).
+func (w WriterStatus) Age(now time.Time) time.Duration { return now.Sub(w.CheckedInAt()) }
+
+// ClockSkew is how far the writer's clock ran ahead of S3's when it wrote the
+// heartbeat: UpdatedAt minus StoredAt. Negative when it ran behind, and zero
+// when StoredAt isn't known.
+func (w WriterStatus) ClockSkew() time.Duration {
+	if w.StoredAt.IsZero() {
+		return 0
+	}
+	return w.UpdatedAt.Sub(w.StoredAt)
+}
+
+// Healthy reports whether the writer's most recent cycle succeeded for every
+// source, and its clock is within MaxClockSkew of S3's.
 func (w WriterStatus) Healthy() bool {
-	if len(w.Sources) == 0 {
+	if len(w.Sources) == 0 || w.ClockSkew() > MaxClockSkew {
 		return false
 	}
 	for _, s := range w.Sources {
@@ -299,5 +336,6 @@ func getWriterStatus(ctx context.Context, api s3ReadAPI, bucket, writerPrefix st
 		// the fleet view (#1342).
 		return WriterStatus{}, fmt.Errorf("%w: %w", errUnparseableHeartbeat, err)
 	}
+	st.StoredAt = aws.ToTime(obj.LastModified)
 	return st, nil
 }

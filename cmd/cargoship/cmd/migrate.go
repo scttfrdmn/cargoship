@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -119,7 +120,7 @@ Examples:
 
 			// Handle dry run mode
 			if dryRun {
-				return handleDryRun(ctx, s3Client, req)
+				return handleDryRun(ctx, cmd.ErrOrStderr(), s3Client, req)
 			}
 
 			// Create migrator with progress callback
@@ -228,8 +229,10 @@ Examples:
 	return cmd
 }
 
-// handleDryRun handles dry-run mode
-func handleDryRun(ctx context.Context, s3Client *s3.Client, req *migration.MigrateRequest) error {
+// handleDryRun handles dry-run mode. The costs are priced by
+// commandCalculator (#1443), so a price taken from the built-in table says so
+// on stderr.
+func handleDryRun(ctx context.Context, stderr io.Writer, s3Client *s3.Client, req *migration.MigrateRequest) error {
 	fmt.Println("🔍 Dry Run Mode - Estimating Migration")
 	fmt.Println("======================================")
 	fmt.Println()
@@ -241,8 +244,10 @@ func handleDryRun(ctx context.Context, s3Client *s3.Client, req *migration.Migra
 	}
 
 	// Create migrator for estimation
+	calc := commandCalculator(ctx, stderr, req.Region)
 	migrator := migration.NewMigrator(&migration.MigratorConfig{
 		S3Client: s3Client,
+		Pricer:   calc,
 	})
 
 	// Get estimate
@@ -273,6 +278,11 @@ func handleDryRun(ctx context.Context, s3Client *s3.Client, req *migration.Migra
 	fmt.Println()
 
 	fmt.Printf("💰 Estimated Costs\n")
+	fmt.Printf("  Storage class: %s\n", estimate.StorageClass)
+	fmt.Printf("  Prices: %s\n", priceSourceSummary(calc.PriceSources()))
+	if contractConfigured() {
+		fmt.Printf("  Net of your contract pricing (cost_control.pricing)\n")
+	}
 	fmt.Printf("  Download: $%.4f\n", estimate.EstimatedDownloadCost)
 	fmt.Printf("  Upload: $%.4f\n", estimate.EstimatedUploadCost)
 	fmt.Printf("  Storage (monthly): $%.4f\n", estimate.EstimatedStorageCost)

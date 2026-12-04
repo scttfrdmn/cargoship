@@ -3,11 +3,16 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
+	"sort"
+	"strings"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
@@ -87,7 +92,7 @@ is set, worker counts are sized from the first directory. --resume and
 
 	// Resume capability flags (Issue #157)
 	cmd.Flags().Bool("resume", false, "Resume a previous incomplete upload")
-	cmd.Flags().String("upload-id", "", "Upload ID to resume (auto-detect if not specified)")
+	cmd.Flags().String("upload-id", "", "Upload ID to resume (default: the newest interrupted upload of SOURCE_DIR under --prefix; an upload of another source is refused)")
 	cmd.Flags().Bool("skip-existing", false, "On resume, also require a skipped chunk's (or direct-mode file's) stored object to still exist in S3 at its recorded size (HeadObject check)")
 
 	// Cleanup flags (Issue #158)
@@ -349,14 +354,14 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 
 	// Handle resume mode with auto-detect upload ID
 	if resumeMode && uploadID == "" {
-		// Auto-detect most recent incomplete upload
+		// Auto-detect the most recent incomplete upload of this source (#1435)
 		fmt.Println("🔍 Auto-detecting most recent incomplete upload...")
-		detectedID, err := autoDetectResumeUploadID(ctx, s3Client, bucket, prefix)
+		readPartial := func(ctx context.Context, id string) (*manifest.Manifest, error) {
+			return manifest.DownloadPartialManifestFromS3(ctx, s3Client, bucket, prefix, id)
+		}
+		detectedID, err := autoDetectResumeUploadID(ctx, s3Client, readPartial, bucket, prefix, sourceDirs[0], cmd.ErrOrStderr())
 		if err != nil {
 			return fmt.Errorf("failed to auto-detect upload ID: %w", err)
-		}
-		if detectedID == "" {
-			return fmt.Errorf("no incomplete uploads found - cannot resume")
 		}
 		pipelineConfig.ResumeUploadID = detectedID
 		fmt.Printf("✅ Detected upload ID: %s\n", detectedID)
@@ -491,10 +496,15 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 		// #1249: record what this upload stored, so its project's quota and the
 		// global ceiling fill, under the rule upload and sync follow: with
 		// --project, or into an existing budget store. Best-effort: the bytes
-		// are already in S3.
+		// are already in S3. #1438: a resume records the whole upload, not
+		// only what it sent.
+		uploadedBytes := result.TotalBytes
+		if resumeMode {
+			uploadedBytes = resumedUploadBytes(pipe.GetManifest(), uploadedBytes)
+		}
 		recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 			projectID: projectID, storageClass: storageClass, region: region,
-			uploadID: result.UploadID, bytes: result.TotalBytes, objects: result.StoredObjects(),
+			uploadID: result.UploadID, bytes: uploadedBytes, objects: result.StoredObjects(),
 		})
 
 		// Print newline after progress display (if TUI mode was active)
@@ -563,75 +573,104 @@ func createUploadProgress(cmd *cobra.Command) func(pipeline.Progress) {
 	}
 }
 
-// autoDetectResumeUploadID finds the most recent incomplete upload (Issue #157)
-func autoDetectResumeUploadID(ctx context.Context, s3Client *s3.Client, bucket, prefix string) (string, error) {
-	// List all partial manifests in the uploads/ directory
-	listPrefix := prefix
-	if listPrefix != "" {
-		listPrefix += "/"
-	}
-	listPrefix += "uploads/"
+// partialReader reads the plaintext partial manifest of upload uploadID.
+type partialReader func(ctx context.Context, uploadID string) (*manifest.Manifest, error)
 
-	input := &s3.ListObjectsV2Input{
-		Bucket: &bucket,
-		Prefix: &listPrefix,
+// autoDetectResumeUploadID returns the newest interrupted upload of source to
+// bucket/prefix that `create upload --resume` can continue (Issue #157).
+//
+// #1435: it took the newest partial manifest under the prefix, of any source,
+// from the first 1,000 keys only, and passed over encrypted ones, so a resume
+// could finish another directory's upload with this one's files. Every page is
+// now listed, and an upload is chosen only if its partial manifest records this
+// source, bucket and prefix and it has no final manifest. An encrypted partial
+// manifest can't be read without its KMS key, which create upload doesn't take,
+// so such an upload is never chosen, but it is named: on warn when a plaintext
+// upload is resumed instead, and in the error when none is.
+func autoDetectResumeUploadID(ctx context.Context, lister s3.ListObjectsV2APIClient, read partialReader,
+	bucket, prefix, source string, warn io.Writer) (string, error) {
+	type partial struct {
+		id        string
+		modified  time.Time
+		encrypted bool
 	}
-
-	result, err := s3Client.ListObjectsV2(ctx, input)
-	if err != nil {
-		return "", fmt.Errorf("failed to list S3 objects: %w", err)
-	}
-
-	// Find all partial manifest files and extract upload IDs with timestamps
-	type partialManifest struct {
-		uploadID     string
-		lastModified time.Time
-	}
-	var manifests []partialManifest
-
-	for _, obj := range result.Contents {
-		key := *obj.Key
-		// Check if it's a partial manifest: uploads/{uploadID}/manifest.partial.json.gz
-		if len(key) > len("manifest.partial.json.gz") {
-			if key[len(key)-len("manifest.partial.json.gz"):] == "manifest.partial.json.gz" {
-				// Extract upload ID from key path
-				parts := make([]string, 0)
-				start := 0
-				for i := 0; i < len(key); i++ {
-					if key[i] == '/' {
-						if i > start {
-							parts = append(parts, key[start:i])
-						}
-						start = i + 1
+	partials := map[string]*partial{}
+	completed := map[string]bool{}
+	for _, listPrefix := range manifest.UploadsPrefixes(prefix) {
+		pager := s3.NewListObjectsV2Paginator(lister, &s3.ListObjectsV2Input{
+			Bucket: aws.String(bucket), Prefix: aws.String(listPrefix),
+		})
+		for pager.HasMorePages() {
+			page, err := pager.NextPage(ctx)
+			if err != nil {
+				return "", fmt.Errorf("list s3://%s/%s: %w", bucket, listPrefix, err)
+			}
+			for _, obj := range page.Contents {
+				id, name, ok := manifest.UploadIDFromKey(listPrefix, aws.ToString(obj.Key))
+				if !ok {
+					continue
+				}
+				switch name {
+				case manifest.PartialManifestFileNameGZ, manifest.PartialEncryptedManifestFileNameGZ:
+					p := partials[id]
+					if p == nil {
+						p = &partial{id: id}
+						partials[id] = p
 					}
-				}
-				if start < len(key) {
-					parts = append(parts, key[start:])
-				}
-
-				// Parts should be: [prefix?, "uploads", uploadID, "manifest.partial.json.gz"]
-				if len(parts) >= 3 {
-					uploadID := parts[len(parts)-2]
-					manifests = append(manifests, partialManifest{
-						uploadID:     uploadID,
-						lastModified: *obj.LastModified,
-					})
+					if t := aws.ToTime(obj.LastModified); t.After(p.modified) {
+						p.modified = t
+					}
+					p.encrypted = p.encrypted || name == manifest.PartialEncryptedManifestFileNameGZ
+				case manifest.ManifestFileNameGZ, manifest.ManifestFileName,
+					manifest.EncryptedManifestFileNameGZ, manifest.EncryptedManifestFileName:
+					completed[id] = true
 				}
 			}
 		}
 	}
 
-	if len(manifests) == 0 {
-		return "", nil
-	}
-
-	// Find the most recent partial manifest
-	mostRecent := manifests[0]
-	for i := 1; i < len(manifests); i++ {
-		if manifests[i].lastModified.After(mostRecent.lastModified) {
-			mostRecent = manifests[i]
+	candidates := make([]*partial, 0, len(partials))
+	for id, p := range partials {
+		if !completed[id] {
+			candidates = append(candidates, p)
 		}
 	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if !candidates[i].modified.Equal(candidates[j].modified) {
+			return candidates[i].modified.After(candidates[j].modified)
+		}
+		return candidates[i].id > candidates[j].id
+	})
 
-	return mostRecent.uploadID, nil
+	var encrypted []string
+	others := 0
+	for _, c := range candidates {
+		if c.encrypted {
+			encrypted = append(encrypted, c.id)
+			continue
+		}
+		m, err := read(ctx, c.id)
+		if err != nil {
+			return "", fmt.Errorf("read the partial manifest of upload %s (pass --upload-id to choose the upload): %w", c.id, err)
+		}
+		if pipeline.ResumeTargetMismatch(m, source, bucket, prefix) != nil {
+			others++
+			continue
+		}
+		if len(encrypted) > 0 {
+			_, _ = fmt.Fprintf(warn, "⚠️  Newer interrupted upload(s) with an encrypted manifest (--encrypt-manifest) were not considered: %s. "+
+				"create upload can't read their source or resume them; `cargoship resume ID` can.\n", strings.Join(encrypted, ", "))
+		}
+		return c.id, nil
+	}
+
+	msg := fmt.Sprintf("no interrupted upload of %s found under s3://%s/%s", source, bucket, manifest.UploadsPrefix(prefix))
+	if others > 0 {
+		msg += fmt.Sprintf("; skipped %d of other sources or destinations", others)
+	}
+	if len(encrypted) > 0 {
+		msg += fmt.Sprintf("; %d with an encrypted manifest (--encrypt-manifest), %s, can't be checked or resumed by create upload "+
+			"(resume one with `cargoship resume ID`)", len(encrypted), strings.Join(encrypted, ", "))
+	}
+	return "", errors.New(msg)
 }

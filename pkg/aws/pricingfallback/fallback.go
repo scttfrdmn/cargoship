@@ -104,10 +104,23 @@ const (
 	DeepArchiveRetrievalPerGBBulk = 0.0025
 )
 
-// RetrievalPricePerGB returns the per-GB retrieval price of restoring an
-// object of an archive class at a tier ("Expedited", "Standard" or "Bulk"), or
-// 0 for a class with no restore. DEEP_ARCHIVE has no Expedited tier; it is
-// priced as Standard, as is an unknown tier.
+// Retrieval prices for the classes read without a restore, per GB read (#1442):
+// a flat fee on every byte retrieved, whatever the tier. Recorded 2026-12-03 in
+// AmazonS3's API Request family: Retrieval-GIR, Retrieval-SIA and
+// Retrieval-ZIA. They were unmodelled, so restoring from these classes was
+// estimated at $0.
+const (
+	GlacierIRRetrievalPerGB  = 0.03
+	StandardIARetrievalPerGB = 0.01
+	OneZoneIARetrievalPerGB  = 0.01
+)
+
+// RetrievalPricePerGB returns the per-GB retrieval price of reading an object
+// of a storage class: for an archive class, restoring it at a tier
+// ("Expedited", "Standard" or "Bulk"); for GLACIER_IR, STANDARD_IA and
+// ONEZONE_IA, reading it, at any tier (#1442). It is 0 for a class with no
+// retrieval fee. DEEP_ARCHIVE has no Expedited tier; it is priced as Standard,
+// as is an unknown tier.
 func RetrievalPricePerGB(storageClass config.StorageClass, tier string) float64 {
 	switch storageClass {
 	case config.StorageClassGlacier:
@@ -124,9 +137,46 @@ func RetrievalPricePerGB(storageClass config.StorageClass, tier string) float64 
 			return DeepArchiveRetrievalPerGBBulk
 		}
 		return DeepArchiveRetrievalPerGBStandard
+	case config.StorageClassGlacierIR:
+		return GlacierIRRetrievalPerGB
+	case config.StorageClassStandardIA:
+		return StandardIARetrievalPerGB
+	case config.StorageClassOneZoneIA:
+		return OneZoneIARetrievalPerGB
 	default:
 		return 0
 	}
+}
+
+// RestoreRequestPrice returns the price per 1,000 restore requests
+// (RestoreObject) for an archive class at a tier, or 0 for a class read
+// without a restore. DEEP_ARCHIVE has no Expedited tier; it is priced as
+// Standard, as is an unknown tier.
+func RestoreRequestPrice(storageClass config.StorageClass, tier string) float64 {
+	switch storageClass {
+	case config.StorageClassGlacier:
+		switch tier {
+		case "Expedited":
+			return GlacierRestoreRequestExpedited
+		case "Bulk":
+			return GlacierRestoreRequestBulk
+		default:
+			return GlacierRestoreRequestStandard
+		}
+	case config.StorageClassDeepArchive:
+		if tier == "Bulk" {
+			return DeepArchiveRestoreRequestBulk
+		}
+		return DeepArchiveRestoreRequestStandard
+	default:
+		return 0
+	}
+}
+
+// NeedsRestore reports whether an object of storageClass must be restored
+// before it can be read: GLACIER and DEEP_ARCHIVE.
+func NeedsRestore(storageClass config.StorageClass) bool {
+	return storageClass == config.StorageClassGlacier || storageClass == config.StorageClassDeepArchive
 }
 
 // RequestPrice returns the request price in USD per 1,000 requests for a verb

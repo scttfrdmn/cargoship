@@ -66,7 +66,7 @@ cargoship create upload SOURCE_DIR... [flags]
       --shards int                   Number of S3 prefix shards for parallel uploads (default 8)
       --skip-existing                On resume, also require a skipped chunk's (or direct-mode file's) stored object to still exist in S3 at its recorded size (HeadObject check)
       --storage-class string         S3 storage class (STANDARD, INTELLIGENT_TIERING, GLACIER, etc.) (default "STANDARD")
-      --upload-id string             Upload ID to resume (auto-detect if not specified)
+      --upload-id string             Upload ID to resume (default: the newest interrupted upload of SOURCE_DIR under --prefix; an upload of another source is refused)
       --workers int                  Workers per stage (scanner, archiver, uploader) (default 4)
 ```
 
