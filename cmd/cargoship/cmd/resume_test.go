@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -108,12 +109,13 @@ func TestResumeEncryption(t *testing.T) {
 		{name: "adopts saved key and manifest encryption", state: resume.UploadState{UploadID: "u", KMSKeyID: key, EncryptManifest: true}, wantKey: key, wantEncrypt: true},
 		{name: "same flags", state: resume.UploadState{UploadID: "u", KMSKeyID: key, EncryptManifest: true}, flagKey: key, flagEncrypt: true, wantKey: key, wantEncrypt: true},
 		{name: "data key only", state: resume.UploadState{UploadID: "u", KMSKeyID: key}, wantKey: key},
+		{name: "data key only, same flag", state: resume.UploadState{UploadID: "u", KMSKeyID: key}, flagKey: key, wantKey: key},
 		{name: "conflicting key", state: resume.UploadState{UploadID: "u", KMSKeyID: key}, flagKey: "other", wantErr: true},
 		{name: "encrypted state without a key", state: resume.UploadState{UploadID: "u", EncryptManifest: true}, wantErr: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			k, enc, err := resumeEncryption(&tc.state, tc.flagKey, tc.flagEncrypt)
+			k, enc, err := resumeEncryption(&tc.state, encryptionFlags{kmsKeyID: tc.flagKey, encryptManifest: tc.flagEncrypt})
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("want an error")
@@ -122,6 +124,47 @@ func TestResumeEncryption(t *testing.T) {
 			}
 			if err != nil || k != tc.wantKey || enc != tc.wantEncrypt {
 				t.Errorf("got (%q, %v, %v), want (%q, %v, nil)", k, enc, err, tc.wantKey, tc.wantEncrypt)
+			}
+		})
+	}
+}
+
+// TestResumeEncryption_RefusesAChange pins #1527: a resume keeps the encryption
+// the upload started with. A key or --encrypt-manifest added at resume used to
+// be taken, so the chunks stored before the resume and those stored after it
+// were encrypted differently within one upload. Each change, in either
+// direction, is a usage error.
+func TestResumeEncryption_RefusesAChange(t *testing.T) {
+	const key = "arn:aws:kms:us-east-1:1:key/k"
+	keyOnly := resume.UploadState{UploadID: "u", KMSKeyID: key}
+	encrypted := resume.UploadState{UploadID: "u", KMSKeyID: key, EncryptManifest: true}
+	tests := []struct {
+		name  string
+		state resume.UploadState
+		flags encryptionFlags
+	}{
+		{"key added", resume.UploadState{UploadID: "u"}, encryptionFlags{kmsKeyID: key, keySet: true}},
+		{"key added by the config file", resume.UploadState{UploadID: "u"}, encryptionFlags{kmsKeyID: key}},
+		{"key and manifest encryption added", resume.UploadState{UploadID: "u"},
+			encryptionFlags{kmsKeyID: key, encryptManifest: true, keySet: true, manifestSet: true}},
+		{"manifest encryption added to a key-only upload", keyOnly,
+			encryptionFlags{kmsKeyID: key, encryptManifest: true, keySet: true, manifestSet: true}},
+		{"another key", keyOnly, encryptionFlags{kmsKeyID: "other", keySet: true}},
+		{"another key from the config file", keyOnly, encryptionFlags{kmsKeyID: "other"}},
+		{"key removed", keyOnly, encryptionFlags{keySet: true}},
+		{"manifest encryption removed", encrypted, encryptionFlags{kmsKeyID: key, keySet: true, manifestSet: true}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := resumeEncryption(&tc.state, tc.flags)
+			if err == nil {
+				t.Fatal("a resume that changes the encryption must be refused")
+			}
+			if !errors.Is(err, ErrUsage) {
+				t.Errorf("want a usage error (exit 2), got %v", err)
+			}
+			if !strings.Contains(err.Error(), "--force-restart") {
+				t.Errorf("the error must point at --force-restart: %v", err)
 			}
 		})
 	}

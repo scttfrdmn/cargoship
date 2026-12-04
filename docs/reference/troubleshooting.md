@@ -97,6 +97,7 @@ at the end. See [Limits and sizing](/reference/limits#manifest-size).
 | `Non-interactive terminal detected - skipping resume prompt` | A script re-ran an interrupted upload. Without `--resume` it starts a new upload. Add `--resume`. |
 | `upload … already completed …; refusing to resume it` | The saved state belongs to a finished upload. Run `cargoship resume clean --completed`, or use `--force-restart`. |
 | `upload … was started with --encrypt-manifest; resume it with the same KMS settings` | Resume with the upload's `--kms-key-id` and `--encrypt-manifest`. |
+| `upload … was started with --kms-key-id …`, `… was started without a KMS key` or `… without --encrypt-manifest` (exit 2) | A resume keeps the encryption the upload started with. Resume without the encryption flags (the saved ones are used), or use `--force-restart` to start a new upload. |
 | `cleanup incomplete: deleted X of N objects; K left: …` | A failed upload couldn't delete everything it stored. See [Recovery](/reference/recovery#cleanup-incomplete-a-failed-upload-left-objects-behind). |
 | `Not archiving "…": its name is not valid UTF-8` | Since v0.44.0 such names are refused and the run fails. Rename the files ([#1003](https://github.com/scttfrdmn/cargoship/issues/1003)). |
 | `… is over the 5 GiB a single PutObject can write, so direct mode can't store it` | `--direct-upload` or `--force-direct-upload` with a file over 5 GiB. Drop the flag, so the file is packed into chunks. |

@@ -81,8 +81,13 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
 ### What a resume keeps
 
 - **Encryption.** A resume uses the KMS key and `--encrypt-manifest` setting the
-  upload started with. Passing a different `--kms-key-id` is an error; use
-  `--force-restart` to start a new upload instead.
+  upload started with, so you needn't repeat them. A resume that would change
+  them exits `2`: a different `--kms-key-id` (or `storage.kms_key_id` in the config
+  file), a key or `--encrypt-manifest` added to an upload that started without
+  one, or `--kms-key-id ""` or `--encrypt-manifest=false` on one that started
+  with it. Use `--force-restart` to start a new upload instead. Before v0.51.0 a
+  key or `--encrypt-manifest` added at resume was taken, so the chunks stored
+  before the resume and after it were encrypted differently.
 - **Settings.** `cargoship resume <upload-id>` rebuilds every upload setting from the
   saved state, including per-file checksums, exclude patterns and `--tag-chunks`.
 - **Budgets.** `cargoship resume` checks the upload's project budget for what is
