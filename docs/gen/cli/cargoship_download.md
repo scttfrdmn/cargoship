@@ -20,6 +20,12 @@ Selective extraction options (give one; none downloads every file):
   --shard-ids  : Only download the files in these shards, numbered from 0 to
                  the upload's shard count minus 1 ('info --verbose' lists them)
 
+A plaintext manifest beside data stored under a KMS key must itself be stored
+under that key, as CargoShip has stored it since v0.44.0. One stored without it
+may have replaced an encrypted manifest (--encrypt-manifest), so download
+refuses it and writes nothing from it; --trust-plaintext-manifest accepts one
+you know is genuine. One written before v0.44.0 gets a warning.
+
 Examples:
   # Download all files from an upload
   cargoship download s3://my-bucket/uploads/20261201-a1b2c3d4 ./restored
@@ -48,20 +54,21 @@ cargoship download S3_URL OUTPUT_DIR [flags]
 ### Options
 
 ```
-      --allow-relocated    Read an upload copied or moved here whose manifest records another upload ID, from its own objects (keys under the recorded upload's uploads/<id>/ are read under this upload's)
-      --dry-run            Show what would be downloaded without actually downloading
-      --files strings      Comma-separated file paths to download: the recorded path, a unique path suffix, or a unique file name (as restore --file)
-      --flatten            Write downloaded files by basename into the output dir instead of recreating their directory structure
-  -h, --help               help for download
-      --newest-name-wins   When names from different versions differ only in case or Unicode normalization and the destination can't tell them apart, restore the newer version's file and leave the older out (a rename, or two files; by default the restore is refused)
-      --no-verify          Skip restore-time checksum verification (faster, but won't detect corrupted stored data)
-      --overwrite          Replace files that already exist at the destination (by default the restore is refused)
-      --pattern string     Filter files by glob pattern, matched against the path relative to the uploaded directory, the full path, or the file name (e.g., '*.log', 'data/*.csv')
-  -r, --region string      AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
-      --shard-ids ints     Comma-separated shard IDs to download, from 0 to the upload's shard count minus 1 ('info --verbose' lists them)
-      --skip-existing      Keep files that already exist at the destination and restore the rest
-  -v, --verbose            List each selected file before downloading, and every recorded failure after
-      --workers int        Chunks (or direct-mode objects) to download and extract in parallel (default 16)
+      --allow-relocated            Read an upload copied or moved here whose manifest records another upload ID, from its own objects (keys under the recorded upload's uploads/<id>/ are read under this upload's)
+      --dry-run                    Show what would be downloaded without actually downloading
+      --files strings              Comma-separated file paths to download: the recorded path, a unique path suffix, or a unique file name (as restore --file)
+      --flatten                    Write downloaded files by basename into the output dir instead of recreating their directory structure
+  -h, --help                       help for download
+      --newest-name-wins           When names from different versions differ only in case or Unicode normalization and the destination can't tell them apart, restore the newer version's file and leave the older out (a rename, or two files; by default the restore is refused)
+      --no-verify                  Skip restore-time checksum verification (faster, but won't detect corrupted stored data)
+      --overwrite                  Replace files that already exist at the destination (by default the restore is refused)
+      --pattern string             Filter files by glob pattern, matched against the path relative to the uploaded directory, the full path, or the file name (e.g., '*.log', 'data/*.csv')
+  -r, --region string              AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
+      --shard-ids ints             Comma-separated shard IDs to download, from 0 to the upload's shard count minus 1 ('info --verbose' lists them)
+      --skip-existing              Keep files that already exist at the destination and restore the rest
+      --trust-plaintext-manifest   Accept a plaintext manifest that isn't stored under the KMS key of its upload's data (written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest
+  -v, --verbose                    List each selected file before downloading, and every recorded failure after
+      --workers int                Chunks (or direct-mode objects) to download and extract in parallel (default 16)
 ```
 
 ### Options inherited from parent commands

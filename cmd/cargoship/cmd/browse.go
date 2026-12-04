@@ -37,6 +37,7 @@ func newBrowseCmd(selectFiles browseSelector) *cobra.Command {
 		version        int
 		asOfStr        string
 		allowRelocated bool // #1426
+		trustPlaintext bool // #1581
 	)
 
 	cmd := &cobra.Command{
@@ -59,6 +60,12 @@ Glacier/Deep Archive:
   --tier       Retrieval tier if files are archived: expedited, standard (default), bulk
   --wait       Block until Glacier restoration completes before downloading
   --max-restore-cost  Abort restore if estimated retrieval cost exceeds this USD limit
+
+A plaintext manifest beside data stored under a KMS key must itself be stored
+under that key, as CargoShip has stored it since v0.44.0. One stored without it
+may have replaced an encrypted manifest (--encrypt-manifest), so browse
+restores nothing from it; --trust-plaintext-manifest accepts one you know is
+genuine. One written before v0.44.0 gets a warning.
 
 Examples:
   # Open the interactive browser
@@ -156,7 +163,10 @@ Examples:
 			// below checks `bucket` while the download goes somewhere else — the
 			// same split that made #334 undetectable. (#335)
 			// SetPrefix: likewise the prefix it was read from (#1032).
-			se := manifest.NewSelectiveExtractor(m, s3Client, maxCacheBytes).SetBucket(bucket).
+			// #1581: as restore (#1560), a read of data whose plaintext
+			// manifest isn't stored under the data's KMS key fails.
+			storage := manifest.NewManifestStorageGuard(s3Client, bucket, prefix, uploadID).FailReads().Trust(trustPlaintext)
+			se := manifest.NewSelectiveExtractor(m, storage, maxCacheBytes).SetBucket(bucket).
 				SetPrefix(prefix).
 				SetExisting(existing.policy()).
 				SetNewestNameWins(existing.newestNameWins) // #1433
@@ -202,6 +212,9 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("restore failed: %w", err)
 			}
+			if err := readRefusal(os.Stdout, storage, "restore", stats.Restored, destDir); err != nil {
+				return err
+			}
 
 			// Same exit-code contract as `restore` (#336): BatchRestore counts
 			// per-file failures and continues, so err == nil on total failure.
@@ -237,6 +250,7 @@ Examples:
 	cmd.Flags().IntVar(&version, "version", 0, "With --dataset-id: the version ordinal to browse (default: latest)")
 	cmd.Flags().StringVar(&asOfStr, "as-of", "", "With --dataset-id: browse the newest version made on or before this day (YYYY-MM-DD, in the local time zone)")
 	addAllowRelocatedFlag(cmd, &allowRelocated)
+	addTrustPlaintextManifestFlag(cmd, &trustPlaintext)
 
 	return cmd
 }

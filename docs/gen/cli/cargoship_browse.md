@@ -22,6 +22,12 @@ Glacier/Deep Archive:
   --wait       Block until Glacier restoration completes before downloading
   --max-restore-cost  Abort restore if estimated retrieval cost exceeds this USD limit
 
+A plaintext manifest beside data stored under a KMS key must itself be stored
+under that key, as CargoShip has stored it since v0.44.0. One stored without it
+may have replaced an encrypted manifest (--encrypt-manifest), so browse
+restores nothing from it; --trust-plaintext-manifest accepts one you know is
+genuine. One written before v0.44.0 gets a warning.
+
 Examples:
   # Open the interactive browser
   cargoship browse s3://my-bucket/uploads/20261201-a1b2c3d4 ./restored
@@ -40,20 +46,21 @@ cargoship browse S3_URL [OUTPUT_DIR] [flags]
 ### Options
 
 ```
-      --allow-relocated          Read an upload copied or moved here whose manifest records another upload ID, from its own objects (keys under the recorded upload's uploads/<id>/ are read under this upload's)
-      --as-of string             With --dataset-id: browse the newest version made on or before this day (YYYY-MM-DD, in the local time zone)
-      --cache-gb int             LRU chunk cache size in GB (default 10)
-      --dataset-id string        Browse a version of this dataset (S3_URL is then the bucket/prefix); see 'cargoship dataset list'
-  -h, --help                     help for browse
-      --max-restore-cost float   Abort if estimated retrieval cost exceeds this USD amount
-      --newest-name-wins         When names from different versions differ only in case or Unicode normalization and the destination can't tell them apart, restore the newer version's file and leave the older out (a rename, or two files; by default the restore is refused)
-      --overwrite                Replace files that already exist at the destination (by default the restore is refused)
-  -r, --region string            AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
-      --restore-days int32       Days to keep Glacier restored copy available (default 7)
-      --skip-existing            Keep files that already exist at the destination and restore the rest
-      --tier string              Glacier retrieval tier: expedited (not for DEEP_ARCHIVE), standard (default), bulk
-      --version int              With --dataset-id: the version ordinal to browse (default: latest)
-      --wait                     Block until Glacier restoration completes before downloading
+      --allow-relocated            Read an upload copied or moved here whose manifest records another upload ID, from its own objects (keys under the recorded upload's uploads/<id>/ are read under this upload's)
+      --as-of string               With --dataset-id: browse the newest version made on or before this day (YYYY-MM-DD, in the local time zone)
+      --cache-gb int               LRU chunk cache size in GB (default 10)
+      --dataset-id string          Browse a version of this dataset (S3_URL is then the bucket/prefix); see 'cargoship dataset list'
+  -h, --help                       help for browse
+      --max-restore-cost float     Abort if estimated retrieval cost exceeds this USD amount
+      --newest-name-wins           When names from different versions differ only in case or Unicode normalization and the destination can't tell them apart, restore the newer version's file and leave the older out (a rename, or two files; by default the restore is refused)
+      --overwrite                  Replace files that already exist at the destination (by default the restore is refused)
+  -r, --region string              AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
+      --restore-days int32         Days to keep Glacier restored copy available (default 7)
+      --skip-existing              Keep files that already exist at the destination and restore the rest
+      --tier string                Glacier retrieval tier: expedited (not for DEEP_ARCHIVE), standard (default), bulk
+      --trust-plaintext-manifest   Accept a plaintext manifest that isn't stored under the KMS key of its upload's data (written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest
+      --version int                With --dataset-id: the version ordinal to browse (default: latest)
+      --wait                       Block until Glacier restoration completes before downloading
 ```
 
 ### Options inherited from parent commands

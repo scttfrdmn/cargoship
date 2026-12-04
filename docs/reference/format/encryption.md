@@ -190,11 +190,20 @@ on miss:
 This mirrors CargoShip's own `DownloadFromS3WithDecryption`, which tries the
 encrypted variants first and falls back to the plaintext download.
 
-Two refusals protect a reader from a downgrade:
+Three refusals protect a reader from a downgrade:
 
 - **A plaintext manifest that claims to be encrypted** (its `encryption` block
   sets `manifest_encrypted`) is refused since v0.45.0
   ([#1039](https://github.com/scttfrdmn/cargoship/issues/1039)).
+- **A plaintext manifest not stored under its data's KMS key** is refused
+  since v0.51.0 by every command that reads data, and plain `verify` warns
+  about one ([#1560](https://github.com/scttfrdmn/cargoship/issues/1560),
+  [#1581](https://github.com/scttfrdmn/cargoship/issues/1581)). Since v0.44.0
+  every manifest of an upload whose data is under a KMS key is stored under
+  that key, and storing an object under a key takes the right to use it. One
+  stored without it may have replaced an encrypted manifest. A manifest
+  written before v0.44.0 gets a warning instead, and
+  `--trust-plaintext-manifest` accepts one known to be genuine.
 - **An encrypted manifest that exists but can't be decrypted** is reported with
   the KMS error, not as a missing manifest (since v0.43.0,
   [#912](https://github.com/scttfrdmn/cargoship/issues/912)). A reader should not

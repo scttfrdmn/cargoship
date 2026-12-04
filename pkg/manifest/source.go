@@ -347,6 +347,52 @@ func (g *ManifestStorageGuard) Notes() []string {
 	return append([]string(nil), g.notes...)
 }
 
+// CheckObject judges the guard's upload's manifest, read from src, against one
+// of its data objects, key, without reading data: the check verify makes
+// without --deep (#1581). It HEADs key, and only when that object is under a
+// KMS key and src is plaintext, src's object; an encrypted src takes no
+// request. It returns the refusal a read of key would get, nil when there is
+// none; Notes has what it couldn't prove. A HEAD of key that fails is
+// returned as it is, not as a refusal: nothing shows how the data is stored.
+func (g *ManifestStorageGuard) CheckObject(ctx context.Context, src ManifestSource, key string) error {
+	if src.Encrypted {
+		return nil
+	}
+	out, err := g.c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(g.bucket), Key: aws.String(key)})
+	if err != nil {
+		return fmt.Errorf("HEAD s3://%s/%s: %w", g.bucket, key, err)
+	}
+	enc := ObjectEncryption{Algorithm: string(out.ServerSideEncryption), KMSKeyID: aws.ToString(out.SSEKMSKeyId)}
+	if !enc.KMS() {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	sm, ok := g.versions[g.uploadID]
+	if !ok {
+		sm = &storedManifest{uploadID: g.uploadID, verdicts: map[ObjectEncryption]error{},
+			location: "s3://" + src.Bucket + "/" + src.Key}
+		g.versions[g.uploadID] = sm
+		hout, herr := g.c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(src.Bucket), Key: aws.String(src.Key)})
+		if herr != nil {
+			sm.err = fmt.Errorf("HEAD %s: %w", sm.location, herr)
+		} else {
+			sm.found = true
+			sm.enc = ObjectEncryption{Algorithm: string(hout.ServerSideEncryption), KMSKeyID: aws.ToString(hout.SSEKMSKeyId)}
+			sm.written = aws.ToTime(hout.LastModified)
+		}
+	}
+	if sm.encrypted {
+		return nil
+	}
+	if v, ok := sm.verdicts[enc]; ok {
+		return v
+	}
+	v := g.judge(sm, key, enc)
+	sm.verdicts[enc] = v
+	return v
+}
+
 // check judges the manifest of the version data object key belongs to, for
 // data stored as enc, once per version and encryption.
 func (g *ManifestStorageGuard) check(ctx context.Context, key string, enc ObjectEncryption) error {
