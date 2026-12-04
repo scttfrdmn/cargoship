@@ -56,7 +56,7 @@ cargoship ghostship run [SOURCE_DIR S3_URL] [flags]
   -h, --help                         help for run
       --ignore-budget                Skip the per-writer budget/volume cap check, including the refusal when the budget store can't be loaded (#629, #1078)
       --interval duration            How often to run a backup cycle (overrides config scan_interval) (default 1h0m0s)
-      --kms-key-id string            AWS KMS key ID or ARN: data and manifests stored with SSE-KMS (a config's s3_config.kms_key_id sets it too; the two must agree)
+      --kms-key-id string            AWS KMS key ID or ARN: data and manifests stored with SSE-KMS (a config's s3_config.kms_key_id sets it too; the two must agree); default: the config file's storage.kms_key_id
       --manifest-cache-dir string    Directory for the local manifest cache (default ~/.cargoship/manifest-cache)
       --no-manifest-cache            Disable the local manifest cache. A write-only writer then has no previous manifest to diff against and re-uploads every file each cycle
       --once                         Run a single cycle and exit (for cron / testing)

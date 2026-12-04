@@ -492,6 +492,12 @@ s3_config:
   like `cargoship sync --kms-key-id`. Without it, objects get the bucket's default
   encryption. `ghostship run --kms-key-id` sets the same for a flag-mode agent; when both
   are given they must agree.
+- The agent host's CargoShip config file (`~/.cargoship.yaml`) applies too, as for
+  `upload` and `sync` ([#1459](https://github.com/scttfrdmn/cargoship/issues/1459)).
+  Its `storage.kms_key_id` is the key when neither `--kms-key-id` nor `s3_config.kms_key_id`
+  names one. Its `security.require_encryption: true` refuses a run with no key from any of
+  the three, exit `2`, before anything is written. A pulled config that would leave the run
+  without a key is refused, and the agent keeps its last-good config.
 - `encrypt_manifest: true` also envelope-encrypts each manifest (like
   `--encrypt-manifest`) and packs every file into chunks, so no object key or manifest
   readable without the key names a file.
