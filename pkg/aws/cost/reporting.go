@@ -272,22 +272,61 @@ func (cr *CostReporter) SnapshotRecords() []CostRecord {
 // RecordArchivalCost records cost for an archival operation that stored
 // sizeBytes as objects data objects (0 = not known; see EstimateArchivalCost).
 func (cr *CostReporter) RecordArchivalCost(ctx context.Context, fileName string, sizeBytes, objects int64, storageClass config.StorageClass, region string, jobID string, projectID string, tags map[string]string) error {
-	sizeGB := float64(sizeBytes) / (1024 * 1024 * 1024)
+	return cr.RecordArchivalCosts(ctx, fileName, []ClassUsage{{StorageClass: storageClass, SizeBytes: sizeBytes, Objects: objects}}, region, jobID, projectID, tags)
+}
+
+// ClassUsage is what one archival operation stored in one storage class
+// (#1497): SizeBytes as Objects data objects (0 = not known; see
+// EstimateArchivalCost).
+type ClassUsage struct {
+	StorageClass config.StorageClass
+	SizeBytes    int64
+	Objects      int64
+}
+
+// RecordArchivalCosts records an archival operation that stored data in one
+// or more storage classes, as one record per class priced at that class's rate
+// (#1497: an --auto-tier upload's objects are in several). Every class is
+// priced before any is recorded, so an estimate failure records nothing. The
+// records are a nanosecond apart, so the budget store, which tells records
+// apart by job, name and time (recordKey), keeps each one.
+func (cr *CostReporter) RecordArchivalCosts(ctx context.Context, fileName string, usage []ClassUsage, region string, jobID string, projectID string, tags map[string]string) error {
+	if len(usage) == 0 {
+		return fmt.Errorf("no storage class to record for %s", fileName)
+	}
+	now := time.Now()
+	records := make([]CostRecord, 0, len(usage))
+	for i, u := range usage {
+		record, err := cr.archivalRecord(ctx, now.Add(time.Duration(i)), fileName, u, region, jobID, projectID, tags)
+		if err != nil {
+			return err
+		}
+		records = append(records, record)
+	}
+	for _, record := range records {
+		cr.RecordCost(record)
+	}
+	return nil
+}
+
+// archivalRecord prices u and returns its record, timestamped at.
+func (cr *CostReporter) archivalRecord(ctx context.Context, at time.Time, fileName string, u ClassUsage, region, jobID, projectID string, tags map[string]string) (CostRecord, error) {
+	sizeGB := float64(u.SizeBytes) / (1024 * 1024 * 1024)
 
 	// Get cost estimate
-	estimate, err := cr.pricingMgr.EstimateArchivalCost(ctx, sizeGB, objects, storageClass, region)
+	estimate, err := cr.pricingMgr.EstimateArchivalCost(ctx, sizeGB, u.Objects, u.StorageClass, region)
 	if err != nil {
-		return fmt.Errorf("failed to estimate archival cost: %w", err)
+		return CostRecord{}, fmt.Errorf("failed to estimate archival cost: %w", err)
 	}
 
 	// Record the cost
 	record := CostRecord{
-		Timestamp:       time.Now(),
+		Timestamp:       at,
 		Operation:       "upload",
 		Service:         "s3",
 		Region:          region,
-		StorageClass:    string(storageClass),
-		SizeBytes:       sizeBytes,
+		StorageClass:    string(u.StorageClass),
+		SizeBytes:       u.SizeBytes,
 		SizeGB:          sizeGB,
 		Cost:            estimate.TotalCost, // net: what budgets enforce (#1391)
 		OriginalCost:    estimate.TotalCostListNet.ListCost,
@@ -307,9 +346,7 @@ func (cr *CostReporter) RecordArchivalCost(ctx context.Context, fileName string,
 		record.GitCommit = tags["git_commit"]
 		record.ExperimentID = tags["experiment_id"]
 	}
-
-	cr.RecordCost(record)
-	return nil
+	return record, nil
 }
 
 // GenerateReport generates a cost report for the specified period
