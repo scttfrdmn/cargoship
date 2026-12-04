@@ -705,6 +705,135 @@ func (d *DeltaResult) HasChanges() bool {
 	return d.TotalChanges() > 0 || len(d.Deleted) > 0
 }
 
+// DefaultMaxDeletePercent is the share of the previous version's files a sync
+// may record deleted before it is refused (#1450), as rsync's --max-delete
+// refuses. A source that is partly missing, such as a share with one of its
+// sub-mounts gone or a tree that is still being restored, loses many files at
+// once and looks like a deletion. Half the files in one version is rare for a
+// backup source and almost never deliberate without the operator knowing, so a
+// sync that records more than that stops and asks.
+const DefaultMaxDeletePercent = 50
+
+// DeletionGuard is what a sync checks before it records a version (#1450). An
+// empty source and a mass deletion look the same to delta detection as a real
+// deletion, and with --track-deletes they record every file deleted, which a
+// later dataset prune turns into deleted data.
+type DeletionGuard struct {
+	// AllowEmptySource lets a scan that finds no files go ahead: a first sync
+	// of an empty directory stores nothing, and a later one records every file
+	// of the previous version deleted (under --track-deletes). Without it both
+	// are refused, since an unmounted share's mount point and the directory
+	// Docker creates for a missing bind-mount source are empty.
+	AllowEmptySource bool
+	// MaxDeletePercent is the largest share of the previous version's files,
+	// 1 to 100, that one version may record deleted. 0 means
+	// DefaultMaxDeletePercent, and 100 turns the cap off.
+	MaxDeletePercent int
+	// EmptySourceOptIn and MaxDeleteOptIn name the opt-ins, for the error:
+	// a flag for sync, a config key for ghostship. Empty names the flags.
+	EmptySourceOptIn, MaxDeleteOptIn string
+}
+
+// Check returns an *EmptySourceError or a *DeletionCapError when a sync of
+// root must not go ahead, and nil otherwise. scanned is how many files the
+// scan found, previous the dataset the delta was computed against (nil for a
+// first or forced sync), and delta the delta.
+func (g DeletionGuard) Check(root string, scanned int, previous *Manifest, delta *DeltaResult) error {
+	prevFiles := 0
+	prevID := ""
+	if previous != nil {
+		prevFiles = distinctPaths(previous.Files)
+		prevID = previous.UploadID
+	}
+	if scanned == 0 {
+		if g.AllowEmptySource {
+			return nil
+		}
+		return &EmptySourceError{Root: root, PreviousFiles: prevFiles, PreviousUploadID: prevID, OptIn: g.emptyOptIn()}
+	}
+	pct := g.MaxDeletePercent
+	if pct <= 0 {
+		pct = DefaultMaxDeletePercent
+	}
+	if delta == nil || prevFiles == 0 || pct >= 100 {
+		return nil
+	}
+	if n := len(delta.Deleted); n*100 > pct*prevFiles {
+		return &DeletionCapError{Root: root, Deleted: n, PreviousFiles: prevFiles, MaxPercent: pct, OptIn: g.maxDeleteOptIn()}
+	}
+	return nil
+}
+
+func (g DeletionGuard) emptyOptIn() string {
+	if g.EmptySourceOptIn != "" {
+		return g.EmptySourceOptIn
+	}
+	return "--allow-empty-source"
+}
+
+func (g DeletionGuard) maxDeleteOptIn() string {
+	if g.MaxDeleteOptIn != "" {
+		return g.MaxDeleteOptIn
+	}
+	return "--max-delete-percent"
+}
+
+// distinctPaths counts the files in entries, a split file's parts once.
+func distinctPaths(entries []FileEntry) int {
+	seen := make(map[string]bool, len(entries))
+	for i := range entries {
+		seen[filepath.ToSlash(entries[i].Path)] = true
+	}
+	return len(seen)
+}
+
+// EmptySourceError is a sync refused because its source holds no files
+// (#1450). When the previous version holds files, the sync would have
+// recorded every one of them deleted under --track-deletes, and reported no
+// changes without it. A first sync of an empty directory reported everything
+// up to date and stored nothing.
+type EmptySourceError struct {
+	Root string
+	// PreviousFiles is how many files the previous version holds; 0 for a
+	// first sync.
+	PreviousFiles    int
+	PreviousUploadID string
+	// OptIn names the option that lets the sync go ahead.
+	OptIn string
+}
+
+func (e *EmptySourceError) Error() string {
+	if e.PreviousFiles == 0 {
+		return fmt.Sprintf("source directory %s holds no files, so there is nothing to back up. If it is a mount point, "+
+			"check that the share is mounted (in a container, that the bind mount's source exists). If an empty "+
+			"directory is expected here, pass %s", e.Root, e.OptIn)
+	}
+	return fmt.Sprintf("source directory %s holds no files, but the previous version of its dataset (upload %s) holds %d; "+
+		"refusing to sync. An unmounted share, or a container bind mount whose source is missing, looks exactly like this, "+
+		"and with delete tracking this sync would record every file deleted, which a later dataset prune turns into "+
+		"deleted data. Mount the source; if the directory really is empty now, pass %s",
+		e.Root, e.PreviousUploadID, e.PreviousFiles, e.OptIn)
+}
+
+// DeletionCapError is a sync refused because it would record more than
+// MaxPercent of the previous version's files deleted (#1450).
+type DeletionCapError struct {
+	Root          string
+	Deleted       int
+	PreviousFiles int
+	MaxPercent    int
+	// OptIn names the option that raises the cap.
+	OptIn string
+}
+
+func (e *DeletionCapError) Error() string {
+	return fmt.Sprintf("refusing to record %d of the %d files in the previous version of %s deleted (%d%%, over the %d%% cap). "+
+		"A source that is partly missing, such as a share with a sub-mount gone, looks like a mass deletion, and a later "+
+		"dataset prune turns recorded deletions into deleted data. Check the source; if the deletions are real, raise "+
+		"the cap with %s (100 turns it off)",
+		e.Deleted, e.PreviousFiles, e.Root, e.Deleted*100/e.PreviousFiles, e.MaxPercent, e.OptIn)
+}
+
 // GetChangedFiles returns all files that need to be uploaded (new + modified)
 func (d *DeltaResult) GetChangedFiles() []FileInfo {
 	changed := make([]FileInfo, 0, len(d.New)+len(d.Modified))

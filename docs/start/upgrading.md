@@ -52,6 +52,13 @@ aws s3 cp s3://BUCKET/PREFIX/uploads/ID/ s3://BUCKET/PREFIX/uploads/ID/ --recurs
   --storage-class DEEP_ARCHIVE --metadata-directive COPY
 ```
 
+## Next release (unreleased)
+
+| Change | What to do |
+|--------|------------|
+| **`sync` and `ghostship run` refuse an empty source** (#1450). An unmounted share's mount point, or the directory Docker creates for a missing bind-mount source, is empty. With `--track-deletes` such a sync recorded every file deleted and exited `0`, and a later `dataset prune` then deleted all of the data; without it, every run reported no changes while backing up nothing. Now a sync whose source holds no files fails with exit `1` when the previous version holds files, and so does a first sync of an empty directory, which used to report everything up to date and store nothing. A `ghostship` cycle fails the same way, every interval until the source is back. See [An empty or shrinking source is refused](/guides/sync#an-empty-or-shrinking-source-is-refused). | Where an empty directory is expected, pass `sync --allow-empty-source`, or set `allow_empty_source: true` on the watch path. Upgrade agents before you sign a config with the key: an older agent's `--strict` refuses it as unknown. |
+| **A sync that records more than half the files deleted is refused** (#1450). Under `--track-deletes`, a version that would record more than 50% of the previous version's files deleted fails with exit `1`, as rsync's `--max-delete` refuses, since a partly mounted source looks like a mass deletion. | When the deletions are real, pass `--max-delete-percent 100` for that run (or a higher cap), or set `max_delete_percent` on the watch path. A small dataset reaches the cap quickly: replacing both files of a two-file tree deletes 100% of it. |
+
 ## v0.50.0
 
 | Change | What to do |

@@ -163,6 +163,39 @@ still records a version, one that uploads nothing. Before v0.44.0 such a run
 recorded nothing, so the latest version still restored the deleted files.
 :::
 
+### An empty or shrinking source is refused
+
+An unmounted share's mount point is an empty directory, and so is the directory
+Docker creates when a bind mount's source is missing. To delta detection that
+looks like every file deleted, and once `--track-deletes` records it, a later
+`dataset prune` deletes the data. Since v0.51.0 sync checks the scan before it
+records anything, `--dry-run` included, and exits `1` when:
+
+- **The source holds no files.** A first sync of an empty directory fails
+  ("holds no files, so there is nothing to back up"); it used to report
+  everything up to date and store nothing. A later sync fails when the previous
+  version holds files, with or without `--track-deletes`. Without it, the sync
+  used to report no changes every run while backing up nothing. Pass
+  `--allow-empty-source` when an empty directory is expected; the sync then
+  records every file deleted (with `--track-deletes`) or reports no changes.
+- **The version would record more than half of the previous version's files
+  deleted** (`--max-delete-percent`, default `50`), as rsync's `--max-delete`
+  refuses. A share with one of its sub-mounts missing, or a tree that is still
+  being restored, loses many files at once. Half the files in one version is
+  rare for a backup source, and rarely deliberate without the operator knowing.
+  Pass `--max-delete-percent 100` to turn the cap off for a run whose deletions
+  are real, or a lower value for a tighter one. The cap counts only recorded
+  deletions, so it applies only with `--track-deletes`.
+
+```text
+Error: refusing to record 3 of the 4 files in the previous version of /mnt/share deleted (75%, over the 50% cap). A source that is partly missing, such as a share with a sub-mount gone, looks like a mass deletion, and a later dataset prune turns recorded deletions into deleted data. Check the source; if the deletions are real, raise the cap with --max-delete-percent (100 turns it off)
+```
+
+A [`ghostship`](/enterprise/ghost-ship#watch-paths-reference) cycle makes the same
+checks. Its opt-ins are the watch path's `allow_empty_source: true` and
+`max_delete_percent` keys, and a refused cycle fails every interval until the
+source is back.
+
 ::: warning Reclaim storage with `dataset prune`, not age-based expiration
 To free space, use reference-aware garbage collection:
 
