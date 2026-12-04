@@ -143,7 +143,7 @@ and --direct-upload, --force-direct-upload and --encrypt-manifest
 			// have used (each manifest's other forms, the pre-#1012
 			// locations), so counting them reported 10 objects deleted for a
 			// version that held 2.
-			present, err := existingObjects(ctx, s3Client, bucket, prefix, deletionKeys)
+			present, _, err := existingObjects(ctx, s3Client, bucket, prefix, deletionKeys)
 			if err != nil {
 				return fmt.Errorf("unable to list the objects of the pruned versions, so nothing was changed: %w", err)
 			}

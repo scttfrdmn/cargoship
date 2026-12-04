@@ -13,11 +13,13 @@ import (
 // daemon (pkg/launch) reads. ghostship run reads none of them, and
 // validate-config --strict printed "OK: config is valid" and sign-config
 // signed the config.
+// use_transfer_acceleration is false: true is refused outright (#1493), not
+// adopted with a warning; TestConfigPullerPlan_LegacyDaemonKeys pins that.
 const legacyKeysBox = `id: box-1
 version: 3
 s3_config:
   bucket: my-bucket
-  use_transfer_acceleration: true
+  use_transfer_acceleration: false
   concurrency: 15
   multipart_threshold: 104857600
   multipart_chunk_size: 16777216
@@ -117,6 +119,13 @@ func TestConfigPullerPlan_LegacyDaemonKeys(t *testing.T) {
 		if !strings.Contains(warnings, k+": not implemented") {
 			t.Errorf("no warning names %s:\n%s", k, warnings)
 		}
+	}
+	// #1493: a legacy config that asked for Transfer Acceleration is refused,
+	// not adopted without it.
+	accel := strings.Replace(legacyKeysBox, "use_transfer_acceleration: false", "use_transfer_acceleration: true", 1)
+	if _, err := p.plan([]byte(accel), fleet.ConfigSignature{}); err == nil ||
+		!strings.Contains(err.Error(), "use_transfer_acceleration is not supported") {
+		t.Errorf("plan adopted use_transfer_acceleration: true: %v", err)
 	}
 	p.strict = true
 	if _, err := p.plan([]byte(legacyKeysBox), fleet.ConfigSignature{}); err == nil ||
