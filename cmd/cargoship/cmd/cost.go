@@ -991,6 +991,12 @@ func runCostUpload(ctx context.Context, stderr io.Writer, region, bucket, prefix
 	if uncompressedSizeGB > 0 {
 		effectiveCostPerGB = monthlyCost / uncompressedSizeGB
 	}
+	// #1447: the ratio the upload achieved, not a pre-v0.51.0 placeholder.
+	// Without chunk sizes to work it out from, the files are stored as they are.
+	ratio, ok := m.AchievedCompressionRatio()
+	if !ok {
+		ratio = 1.0
+	}
 
 	if jsonOutput {
 		output := map[string]interface{}{
@@ -1000,7 +1006,7 @@ func runCostUpload(ctx context.Context, stderr io.Writer, region, bucket, prefix
 			"duration_days":         durationDays,
 			"uncompressed_size_gb":  uncompressedSizeGB,
 			"compressed_size_gb":    compressedSizeGB,
-			"compression_ratio":     m.CompressionRatio,
+			"compression_ratio":     ratio,
 			"monthly_cost":          monthlyCost,
 			"monthly_cost_list_net": monthlyListNet,
 			"stored_gb_by_class":    stored.gbByClass(),
@@ -1043,8 +1049,8 @@ func runCostUpload(ctx context.Context, stderr io.Writer, region, bucket, prefix
 	if showSavings {
 		fmt.Printf("%s\n", makeHeader("🗜️  Compression Savings"))
 		fmt.Printf("   Actual Data:         %.2f GB\n", uncompressedSizeGB)
-		fmt.Printf("   Stored As:           %.2f GB (%.1f%% compression)\n",
-			compressedSizeGB, m.CompressionRatio*100)
+		fmt.Printf("   Stored As:           %.2f GB (%.1f%% of original)\n",
+			compressedSizeGB, ratio*100)
 		fmt.Printf("   Uncompressed Cost:   $%.2f/month (if stored uncompressed)\n", uncompressedCost)
 		fmt.Printf("   Savings:             $%.2f/month (%.1f%% reduction)\n",
 			savingsPerMonth, savingsPercent)
