@@ -95,6 +95,24 @@ Examples:
 }
 
 func runLifecycle(cmd *cobra.Command, args []string) error {
+	// #1461: these each choose the operation, and the first one set won, so
+	// `--template bogus --prefix p --remove` removed every CargoShip rule.
+	var modes []string
+	for _, m := range []struct {
+		name string
+		set  bool
+	}{
+		{"--list-templates", lifecycleListOnly}, {"--remove", lifecycleRemove},
+		{"--export", lifecycleExport != ""}, {"--import", lifecycleImport != ""}, {"--template", lifecycleTemplate != ""},
+	} {
+		if m.set {
+			modes = append(modes, m.name)
+		}
+	}
+	if len(modes) > 1 {
+		return fmt.Errorf("%w: %s each choose what lifecycle does; give one", ErrUsage, strings.Join(modes, " and "))
+	}
+
 	// Handle list templates command
 	if lifecycleListOnly {
 		return listLifecycleTemplates()

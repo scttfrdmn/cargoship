@@ -189,6 +189,17 @@ A failed test prints the underlying error (e.g. SMTP `535 Authentication
 failed`) with troubleshooting hints — much faster than waiting for a real alert
 that never arrives.
 
+A test passes only when every enabled channel delivered it, and it names those
+channels. Since v0.51.0 it fails (exit 1) when no channel is enabled, and names
+each enabled channel it couldn't try and why. The commonest reason is a Slack or
+webhook URL that isn't in the environment: those URLs are never stored, so a
+later process needs `CARGOSHIP_SLACK_WEBHOOK_URL` or `CARGOSHIP_WEBHOOK_URL`.
+The test used to report success with nothing sent.
+
+`alerts configure`, `enable` and `disable` print what they changed only once it's
+saved. A Slack channel configured earlier no longer blocks saving the others in a
+process without its URL.
+
 Delivery errors name a Slack or webhook endpoint by scheme and host only, such
 as `https://hooks.slack.com`. The path and query, which carry the webhook's
 secret, never appear in an error or in `alerts config` output, so the logs of

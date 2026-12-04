@@ -12,6 +12,10 @@ job to $XDG_DATA_HOME/cargoship/restore-jobs/ (~/.cargoship/restore-jobs/ when
 XDG_DATA_HOME is unset) and prints a job ID. Use these subcommands to track the
 job and trigger the download once the objects are ready.
 
+```
+cargoship restore jobs [flags]
+```
+
 ### Options
 
 ```

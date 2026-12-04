@@ -247,16 +247,34 @@ func DefaultBudgetAlertConfig() *BudgetAlertConfig {
 
 // SendAlert sends a budget alert through configured channels
 func (n *BudgetAlertNotifier) SendAlert(ctx context.Context, alert *BudgetAlert) error {
+	_, err := n.send(ctx, alert)
+	return err
+}
+
+// alertDelivery is what one send did: the channels that delivered, and why
+// each enabled channel that didn't wasn't tried.
+type alertDelivery struct {
+	delivered []string
+	skipped   []string
+}
+
+// send is SendAlert, reporting the channels it delivered on and the ones it
+// skipped (#1461): `alerts test` reported success with nothing delivered.
+func (n *BudgetAlertNotifier) send(ctx context.Context, alert *BudgetAlert) (alertDelivery, error) {
+	var d alertDelivery
 	if !n.config.Enabled {
-		return nil
+		d.skipped = append(d.skipped, "alerts are disabled")
+		return d, nil
 	}
 
 	// Check if alert should be sent based on type
 	if alert.IsGlobal && !n.config.SendGlobalAlerts {
-		return nil
+		d.skipped = append(d.skipped, "global alerts are off (send_global_alerts)")
+		return d, nil
 	}
 	if !alert.IsGlobal && !n.config.SendProjectAlerts {
-		return nil
+		d.skipped = append(d.skipped, "project alerts are off (send_project_alerts)")
+		return d, nil
 	}
 
 	// Cooldown is per (project or "global", channel), and starts only when that
@@ -272,6 +290,7 @@ func (n *BudgetAlertNotifier) SendAlert(ctx context.Context, alert *BudgetAlert)
 	deliver := func(channel string, send func() error) {
 		ck := key + "\x00" + channel
 		if last, ok := n.lastAlertTimes[ck]; ok && time.Since(last) < n.config.CooldownPeriod {
+			d.skipped = append(d.skipped, channel+": delivered within the cooldown period")
 			return // delivered recently on this channel
 		}
 		if err := send(); err != nil {
@@ -283,25 +302,44 @@ func (n *BudgetAlertNotifier) SendAlert(ctx context.Context, alert *BudgetAlert)
 			return
 		}
 		n.lastAlertTimes[ck] = time.Now()
+		d.delivered = append(d.delivered, channel)
 	}
+	// unusable records an enabled channel that can't be tried.
+	unusable := func(why string) { d.skipped = append(d.skipped, why) }
 
-	if n.config.WebhookEnabled && n.config.WebhookURL != "" {
+	switch {
+	case !n.config.WebhookEnabled:
+	case n.config.WebhookURL == "":
+		unusable("webhook: enabled with no URL (it isn't stored; set " + envWebhookURL + ")")
+	default:
 		deliver("webhook", func() error { return n.sendWebhookAlert(ctx, alert) })
 	}
-	if n.config.CloudWatchEnabled && n.cloudwatchSvc != nil {
+	switch {
+	case !n.config.CloudWatchEnabled:
+	case n.cloudwatchSvc == nil:
+		unusable("cloudwatch: enabled with no client")
+	default:
 		deliver("cloudwatch", func() error { return n.sendCloudWatchAlert(ctx, alert) })
 	}
 	// Issue #147 Phase 4: email and Slack
-	if n.config.EmailEnabled && len(n.config.EmailRecipients) > 0 && n.config.SMTPHost != "" {
+	switch {
+	case !n.config.EmailEnabled:
+	case len(n.config.EmailRecipients) == 0 || n.config.SMTPHost == "":
+		unusable("email: enabled with no SMTP host or no recipients")
+	default:
 		deliver("email", func() error { return n.sendEmailAlert(ctx, alert) })
 	}
-	if n.config.SlackEnabled && n.config.SlackWebhookURL != "" {
+	switch {
+	case !n.config.SlackEnabled:
+	case n.config.SlackWebhookURL == "":
+		unusable("slack: enabled with no webhook URL (it isn't stored; set " + envSlackWebhookURL + ")")
+	default:
 		deliver("slack", func() error { return n.sendSlackAlert(ctx, alert) })
 	}
 
 	// The send paths already redact; scrub once more so no wrapped error can
 	// carry a webhook or Slack URL out.
-	return redactAlertSecrets(lastErr, n.config.WebhookURL, n.config.SlackWebhookURL)
+	return d, redactAlertSecrets(lastErr, n.config.WebhookURL, n.config.SlackWebhookURL)
 }
 
 // RedactURL returns only the scheme and host of raw, without userinfo, path,

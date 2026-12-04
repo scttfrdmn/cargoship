@@ -284,6 +284,14 @@ Examples:
 			if noDirectUpload && forceDirectUpload {
 				return fmt.Errorf("%w: --direct-upload=false and --force-direct-upload contradict each other", ErrUsage)
 			}
+			// #1461: these shape chunks, and direct mode makes none, so automatic
+			// direct mode dropped them without a word. Setting one now packs the
+			// tree into chunks; forcing direct mode as well is a contradiction.
+			chunkFlags := changedFlags(cmd, chunkShapingFlags...)
+			if len(chunkFlags) > 0 && (directUpload || forceDirectUpload) {
+				return fmt.Errorf("%w: %s %s chunks, and --direct-upload and --force-direct-upload store each file as its own object, in no chunk",
+					ErrUsage, strings.Join(chunkFlags, ", "), shapesVerb(chunkFlags))
+			}
 			// #1243: 0 turns automatic direct mode off, since no tree fits under a
 			// 0 MB limit; it used to be replaced by the 500 MB default.
 			directThresholdMB, _ := cmd.Flags().GetInt("direct-upload-threshold-mb")
@@ -444,6 +452,11 @@ Examples:
 						if resumeMode, aerr = resumeTransferMode(detectedState, directUpload, forceDirectUpload, noDirectUpload); aerr != nil {
 							return aerr
 						}
+						if resumeMode == resume.TransferModeDirect && len(chunkFlags) > 0 { // #1461
+							return fmt.Errorf("%w: upload %s stores each file as its own object, in no chunk, and %s %s chunks; "+
+								"resume it without them, or use --force-restart to start a new upload",
+								ErrUsage, detectedState.UploadID, strings.Join(chunkFlags, ", "), shapesVerb(chunkFlags))
+						}
 						resumeUploadID = detectedState.UploadID
 						fmt.Printf("🔄 Resuming upload %s — already-uploaded chunks will be skipped.\n\n", resumeUploadID)
 					} else if !resumeFlag && resume.ShouldPromptForResume(detectedState) {
@@ -597,10 +610,17 @@ Examples:
 			var dvcPipelineData *manifest.DVCPipeline
 			if dvcStage != "" {
 				extracted, pipeErr := manifest.ExtractDVCPipeline(absPath, dvcStage)
-				if pipeErr != nil {
+				switch {
+				case pipeErr != nil:
 					_, _ = fmt.Fprintf(cmd.OutOrStderr(),
 						"⚠️  DVC pipeline extraction failed: %v\n", pipeErr)
-				} else {
+				case extracted.Command == "":
+					// #1461: no dvc.yaml, or no such stage in it, was passed over
+					// and the manifest recorded the stage name with no data. A
+					// DVC stage always has a cmd.
+					return fmt.Errorf("%w: --dvc-stage %q: no such stage in %s, or no such file",
+						ErrUsage, dvcStage, filepath.Join(absPath, "dvc.yaml"))
+				default:
 					dvcPipelineData = extracted
 					if !quiet && dvcPipelineData.Command != "" {
 						lockShort := dvcPipelineData.LockHash
@@ -616,10 +636,16 @@ Examples:
 			var gitMetadataData *manifest.GitMetadata
 			if includeGitMetadata {
 				extracted, gitErr := manifest.ExtractGitMetadata(absPath)
-				if gitErr != nil {
+				switch {
+				case gitErr != nil:
 					_, _ = fmt.Fprintf(cmd.OutOrStderr(),
 						"⚠️  Git metadata extraction failed: %v\n", gitErr)
-				} else {
+				case extracted.Commit == "":
+					// #1461: this was silent, and an empty record was kept.
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
+						"⚠️  --git-metadata: %s is not in a git repository with a commit (or git isn't installed); "+
+							"the manifest records no git metadata\n", absPath)
+				default:
 					gitMetadataData = extracted
 					if !quiet && gitMetadataData.Commit != "" {
 						commitShort := gitMetadataData.Commit
@@ -786,6 +812,14 @@ Examples:
 				}
 			case directThresholdMB == 0:
 				pipeline.DisableAutoDirectUpload(pipelineConfig)
+			case len(chunkFlags) > 0 && !forceDirectUpload && !directUpload:
+				// #1461: a chunk-only flag was set, so pack the tree into chunks
+				// rather than drop the flag in automatic direct mode.
+				pipeline.DisableAutoDirectUpload(pipelineConfig)
+				if !quiet {
+					fmt.Printf("📦 %s %s chunks: packing every file into chunks, not direct objects\n",
+						strings.Join(chunkFlags, ", "), shapesVerb(chunkFlags))
+				}
 			}
 			pipeline.KeepTransferMode(pipelineConfig, resumeMode) // #1282
 

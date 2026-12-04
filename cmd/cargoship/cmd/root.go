@@ -129,6 +129,7 @@ func NewRootCmdWithVersion(lo io.Writer, versionInfo string) *cobra.Command {
 	// Mark flag-parse failures as usage errors so main can exit 2 rather than
 	// lumping them in with runtime failures.
 	attachUsageClassifier(cmd)
+	rejectUnknownSubcommands(cmd) // #1461
 
 	return cmd
 }

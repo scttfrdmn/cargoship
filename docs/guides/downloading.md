@@ -58,6 +58,10 @@ cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./restored 
 - `--shard-ids` — comma-separated shard IDs; useful when you already know a
   shard's contents from [`cargoship info --verbose`](/guides/inspecting).
 
+Give at most one of the three; none downloads every file. Since v0.51.0 a
+download with two is refused (exit 2). It used to apply only the first of
+`--files`, `--pattern` and `--shard-ids`, in that order, and ignore the rest.
+
 A selection that matches nothing is an error (exit 1), not an empty download.
 
 ## Preview with --dry-run

@@ -796,18 +796,23 @@ func runReport(ctx context.Context, region, period, outputFile string, jsonOutpu
 
 // Helper functions
 
+// loadAWSConfigForCost loads the AWS config for a cost command, with region
+// the --region flag ("" for none), and the cost settings priced in the region
+// it resolved.
+//
+// #1461: it loaded the built-in default profile and region, us-east-1, so the
+// config file's aws.profile and aws.region, and AWS_REGION, were ignored, and
+// an s3:// budget store was read under another identity than the budget gates
+// use. Both now resolve as for every other command (#989).
 func loadAWSConfigForCost(ctx context.Context, region string) (aws.Config, *cargoconfig.AWSConfig, error) {
 	// The defaults and the config file's cost_control pricing (#1391).
 	cargoConfig := costConfig()
-	if region != "" {
-		cargoConfig.Region = region
-	}
 
-	// Load AWS SDK config
-	awsCfg, err := cargoconfig.LoadAWSConfig(ctx, cargoConfig.Profile, cargoConfig.Region)
+	awsCfg, err := loadAWSConfig(ctx, region, "")
 	if err != nil {
 		return aws.Config{}, nil, fmt.Errorf("failed to load AWS config: %w", err)
 	}
+	cargoConfig.Region = awsCfg.Region
 
 	return awsCfg, cargoConfig, nil
 }

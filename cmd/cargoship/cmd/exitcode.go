@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 // Process exit codes. These are the CLI's contract with scripts and CI (see the
@@ -122,4 +123,46 @@ func attachUsageClassifier(root *cobra.Command) {
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		return fmt.Errorf("%w: %w", ErrUsage, err)
 	})
+}
+
+// rejectUnknownSubcommands makes each group command below c, one with
+// subcommands and no Args of its own, refuse an argument that names none of
+// them (#1461). Cobra checks an unknown subcommand only at the root, and
+// checks no arguments at all for a command it can't run, so `ghostship
+// scutle box1` printed the group's help and exited 0, having revoked nothing.
+// A group given no argument still prints its help, or runs its own RunE.
+func rejectUnknownSubcommands(c *cobra.Command) {
+	for _, sub := range c.Commands() {
+		rejectUnknownSubcommands(sub)
+	}
+	if !c.HasParent() || !c.HasSubCommands() || c.Args != nil {
+		return
+	}
+	runnable := c.Runnable()
+	c.Args = func(cmd *cobra.Command, args []string) error {
+		if len(args) > 0 {
+			return unknownSubcommand(cmd, args[0])
+		}
+		if !runnable {
+			return pflag.ErrHelp // the help and exit 0, as before, and no hooks run
+		}
+		return nil
+	}
+	if !runnable {
+		// A RunE makes cobra check the Args; Args always returns before it.
+		c.RunE = func(cmd *cobra.Command, _ []string) error { return cmd.Help() }
+	}
+}
+
+// unknownSubcommand is the usage error for a group command's argument that
+// names none of its subcommands, with cobra's suggestions.
+func unknownSubcommand(cmd *cobra.Command, arg string) error {
+	msg := fmt.Sprintf("unknown command %q for %q", arg, cmd.CommandPath())
+	if cmd.SuggestionsMinimumDistance <= 0 {
+		cmd.SuggestionsMinimumDistance = 2 // cobra's default, which only its own root check applies
+	}
+	if s := cmd.SuggestionsFor(arg); len(s) > 0 {
+		msg += "\n\nDid you mean this?\n\t" + strings.Join(s, "\n\t") + "\n" // as cobra words it at the root
+	}
+	return fmt.Errorf("%w: %s", ErrUsage, msg)
 }
