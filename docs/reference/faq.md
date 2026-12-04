@@ -27,9 +27,10 @@ Yes, with standard tools. The manifest tells you which object holds which file.
 Some cases need more than that:
 
 - **Direct uploads** need no unpacking: each object is the file itself.
-- **Split files.** A file larger than a chunk is stored as
-  `<path>.part0`, `<path>.part1`, …, which you concatenate in order. See
-  [Split files](/reference/format/split-files).
+- **Large files** aren't split: a file larger than a chunk gets a chunk of its
+  own, so it extracts whole. (The format can also describe a file split into
+  `<path>.part0`, `<path>.part1`, …, concatenated in order, but the upload
+  commands don't write one. See [Split files](/reference/format/split-files).)
 - **Paths.** Tar member names are the files' absolute source paths. `tar` strips
   the leading `/`, so the files land under the full original path inside the
   extraction directory.

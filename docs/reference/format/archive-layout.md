@@ -331,6 +331,7 @@ Some archives need more:
 
 - **Direct uploads** have no chunks: each `files/…` object is the file itself.
 - **Split files** span chunks as `{path}.part{N}` members; concatenate the parts
-  in order. See [Split files](/reference/format/split-files).
+  in order. The upload commands don't split files, so their archives have none.
+  See [Split files](/reference/format/split-files).
 - **Encrypted manifests** (`manifest.encrypted.json.gz`) need `kms:Decrypt` on the
   upload's key; see [Encryption](/reference/format/encryption).

@@ -47,7 +47,7 @@ features:
     linkText: Learn more
   - icon: 📖
     title: Open, portable format
-    details: Plain tar.zst objects (or one object per file for small uploads) plus a documented, gzipped JSON manifest (v2.2). Extract your data with gunzip, tar and zstd even without CargoShip installed; files split across chunks must be joined, and KMS-encrypted data needs the key.
+    details: Plain tar.zst objects (or one object per file for small uploads) plus a documented, gzipped JSON manifest (v2.2). Extract your data with gunzip, tar and zstd even without CargoShip installed. Each file is stored whole in one object, and KMS-encrypted data needs the key.
     link: /reference/format/
     linkText: Read the spec
 ---
