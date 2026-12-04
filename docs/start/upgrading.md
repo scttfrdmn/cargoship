@@ -52,12 +52,6 @@ aws s3 cp s3://BUCKET/PREFIX/uploads/ID/ s3://BUCKET/PREFIX/uploads/ID/ --recurs
   --storage-class DEEP_ARCHIVE --metadata-directive COPY
 ```
 
-## Next release (unreleased)
-
-| Change | What to do |
-|--------|------------|
-| **`verify --deep` checks each frame's uncompressed span, and restore no longer trusts it** (#1427). A framed chunk's index records, for each frame, where its bytes sit in the compressed object and in the uncompressed archive. `--deep` checked only the compressed half (tiling, frame magic, frame checksum), and restoring one file sliced its frame's decoded bytes by the uncompressed half. A frame index whose uncompressed offset was off passed `--deep`, and restore wrote the wrong bytes for a file with no checksum of its own (the default, #548), reporting it restored. Now `--deep` decodes each frame, which must give exactly its recorded uncompressed size, and the frames' uncompressed spans must tile the archive from 0; a chunk that fails is `CORRUPTED`. A chunk whose frames record no checksum is still `STRUCTURE ONLY` when its spans check out. Restore takes a file from its frame only when the file's own tar header sits right before its data and names it, with its size. Otherwise it restores the file from the whole chunk, which finds it by name. | Nothing. A restore of a file whose tar header is in an earlier frame than its data, or whose name or size is in a PAX record, now downloads its whole chunk. `verify --deep` decodes each framed chunk twice, so it takes more CPU. |
-
 ## v0.50.0
 
 | Change | What to do |
