@@ -2331,7 +2331,14 @@ func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, hdr *tar.He
 		if err != nil {
 			return restored, written, kept, err
 		}
-		mode := restoreMode(root, rel, hdr.Mode, true)
+		// #1431: the header is the original's, so its mode is the original's.
+		// A duplicate that records a mode of its own gets that one; one
+		// recorded before #1431 records none, and gets the original's.
+		dupMode := hdr.Mode
+		if m, ok := d.RecordedMode(); ok {
+			dupMode = int64(m)
+		}
+		mode := restoreMode(root, rel, dupMode, true)
 		if scratch != nil {
 			err = scratch.commitAs(rel, mode)
 			scratch = nil
