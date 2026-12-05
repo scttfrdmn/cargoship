@@ -92,10 +92,11 @@ func TestReaders_RefuseAnUnknownRequiredFeature(t *testing.T) {
 	})
 
 	t.Run("a chunked upload with frames requires frames", func(t *testing.T) {
-		body := strings.Repeat("cargoship-test 1504 framed\n", 1000)
+		// #1627: 64KiB is the smallest frame size, so 81 KB a file for frames.
+		body := strings.Repeat("cargoship-test 1504 framed\n", 3000)
 		src := writeSourceTree(t, map[string]string{"a.txt": body, "b.txt": body, "c.txt": body})
 		const prefix = "framed-1504"
-		out, err := e.upload(t, src, prefix, "--direct-upload=false", "--frame-size", "8KiB")
+		out, err := e.upload(t, src, prefix, "--direct-upload=false", "--frame-size", "64KiB")
 		require.NoError(t, err, out)
 		ms := e.manifestsUnder(t, prefix)
 		require.Len(t, ms, 1)
