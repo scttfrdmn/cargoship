@@ -1,6 +1,8 @@
 package pipeline
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -70,20 +72,24 @@ func (l rootLister) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, 
 	return out, nil
 }
 
-// TestObsoleteAt: a vacated source chunk read at another of its keys is
-// deleted there when that is its pre-#1012 twin, or its prior key in no
-// stored upload's root (#1637). In the root of a stored upload, such as the
-// same upload copied to the bucket root, or one that can't be listed, it
-// stays.
+// TestObsoleteAt: a vacated source chunk read at its prior key is deleted
+// there when no upload is stored in that key's root (#1637). In the root of a
+// stored upload, such as the same upload copied to the bucket root, it stays,
+// and a root that can't be listed is an error.
 func TestObsoleteAt(t *testing.T) {
 	ctx := context.Background()
 	copied := manifest.NewStoredUploads(rootLister{keys: []string{"uploads/u/" + manifest.ManifestFileNameGZ, "uploads/u/shard-0/chunk-0.tar"}}, "b")
 	vacant := manifest.NewStoredUploads(rootLister{keys: []string{"uploads/u/shard-0/chunk-0.tar"}}, "b")
 	unlisted := manifest.NewStoredUploads(rootLister{err: errors.New("AccessDenied")}, "b")
-	assert.True(t, obsoleteAt(ctx, copied, "uploads//uploads/u/shard-0/chunk-0.tar", true), "the pre-#1012 twin")
-	assert.True(t, obsoleteAt(ctx, vacant, "uploads/u/shard-0/chunk-0.tar", false), "a prior key no upload is stored at")
-	assert.False(t, obsoleteAt(ctx, copied, "uploads/u/shard-0/chunk-0.tar", false), "the bucket root's copy")
-	assert.False(t, obsoleteAt(ctx, unlisted, "uploads/u/shard-0/chunk-0.tar", false), "a root that can't be listed")
+
+	ok, err := obsoleteAt(ctx, vacant, "uploads/u/shard-0/chunk-0.tar")
+	require.NoError(t, err)
+	assert.True(t, ok, "a prior key no upload is stored at")
+	ok, err = obsoleteAt(ctx, copied, "uploads/u/shard-0/chunk-0.tar")
+	require.NoError(t, err)
+	assert.False(t, ok, "the bucket root's copy")
+	_, err = obsoleteAt(ctx, unlisted, "uploads/u/shard-0/chunk-0.tar")
+	assert.ErrorContains(t, err, "AccessDenied", "a root that can't be listed")
 }
 
 // TestChunkObject_AlternatesPastAccessDenied: balance reads a source chunk at
@@ -121,4 +127,69 @@ func TestChunkObject_AlternatesPastAccessDenied(t *testing.T) {
 	assert.True(t, strings.HasPrefix(err.Error(), key+": "), "the error names the key: %v", err)
 	assert.Contains(t, err.Error(), "StatusCode: 403")
 	assert.NotContains(t, err.Error(), "not at", "the 403 is the key's, as it is")
+}
+
+// TestExecuteRebalancing_UnlistableRootStopsTheBalance: a source chunk read
+// at its prior key is deleted there only when no upload is stored in that
+// key's root (#1637), which takes a LIST. When the LIST fails the balance
+// can't tell, so it stops before it writes anything. It used to go on and
+// leave the chunk there without saying why.
+func TestExecuteRebalancing_UnlistableRootStopsTheBalance(t *testing.T) {
+	// The chunk's key under the prefix "uploads" is "uploads/" + rel, and rel
+	// is its prior key, the only one that holds it.
+	const rel = "uploads/u/shard-0/chunk-rebalance-0.tar"
+	body := []byte("cargoship-test 1637 balance\n")
+	var tarBuf bytes.Buffer
+	tw := tar.NewWriter(&tarBuf)
+	require.NoError(t, tw.WriteHeader(&tar.Header{Name: "a.txt", Mode: 0o644, Size: int64(len(body))}))
+	_, err := tw.Write(body)
+	require.NoError(t, err)
+	require.NoError(t, tw.Close())
+
+	var puts []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := strings.TrimPrefix(r.URL.Path, "/b/")
+		switch {
+		case r.URL.Query().Get("list-type") == "2":
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>InternalError</Code><Message>We encountered an internal error.</Message></Error>`)
+		case r.Method == http.MethodPut:
+			puts = append(puts, key)
+			w.WriteHeader(http.StatusOK)
+		case key == rel:
+			w.Header().Set("Content-Length", strconv.Itoa(tarBuf.Len()))
+			w.WriteHeader(http.StatusOK)
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(tarBuf.Bytes())
+			}
+		default:
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusNotFound)
+			if r.Method != http.MethodHead {
+				_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message></Error>`)
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	client := s3.New(s3.Options{
+		Region: "us-east-1", BaseEndpoint: aws.String(srv.URL), UsePathStyle: true, RetryMaxAttempts: 1,
+		Credentials: credentials.NewStaticCredentialsProvider("test", "test", ""),
+	})
+
+	file := manifest.FileEntry{Path: "a.txt", Size: int64(len(body)), S3Key: rel}
+	m := &manifest.Manifest{
+		Version: manifest.ManifestVersion, UploadID: "u", Bucket: "b", Prefix: "uploads", ShardCount: 2,
+		Shards: []manifest.ShardEntry{{ID: 0}, {ID: 1}},
+		Chunks: []manifest.ChunkEntry{{ID: 0, S3Key: rel, FileCount: 1, FilePaths: []string{"a.txt"}}},
+		Files:  []manifest.FileEntry{file}, TotalChunks: 1, TotalFiles: 1,
+	}
+	plan := &RebalancePlan{Moves: []FileMove{{File: file, SourceShard: 0, TargetShard: 1, SourceChunk: 0}}}
+	config := &RebalanceConfig{S3Client: client, Bucket: "b", Prefix: "uploads", UploadID: "u", CompressionType: "none"}
+
+	err = executeRebalancing(context.Background(), m, plan, &RebalanceResult{}, config, "")
+	require.Error(t, err, "a root that can't be listed stops the balance")
+	assert.Contains(t, err.Error(), rel)
+	assert.Contains(t, err.Error(), "InternalError")
+	assert.Empty(t, puts, "nothing is written")
 }

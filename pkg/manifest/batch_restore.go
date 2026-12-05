@@ -175,6 +175,11 @@ type SelectiveExtractor struct {
 	// errMu guards RestoreStats.Errors, which concurrent chunk groups append to.
 	errMu sync.Mutex
 
+	// keys is where the manifest's objects are (objectKeys), built on first
+	// use; keysMu guards it.
+	keysMu sync.Mutex
+	keys   *ObjectKeys
+
 	// verify enables restore-time integrity checking: each restored file's
 	// content is hashed and compared to the manifest's recorded checksum, and a
 	// mismatch fails that file rather than writing corrupt bytes (#270). On by
@@ -823,10 +828,17 @@ func (se *SelectiveExtractor) StoredBytes(keys []string) int64 {
 // bucket, under the prefix set by SetPrefix or else the manifest's own. Single
 // place so the pre-flight and download paths cannot drift apart again (#334).
 func (se *SelectiveExtractor) resolveKey(s3Key string) string {
-	if se.prefixSet {
-		return ResolveObjectKeyAt(se.manifest.Prefix, se.prefix, se.manifest.Bucket, s3Key)
+	return se.objectKeys().Key(s3Key)
+}
+
+// objectKeys returns where the manifest's objects are, read from readPrefix.
+func (se *SelectiveExtractor) objectKeys() *ObjectKeys {
+	se.keysMu.Lock()
+	defer se.keysMu.Unlock()
+	if se.keys == nil || se.keys.readPrefix != se.readPrefix() {
+		se.keys = NewObjectKeys(se.manifest, se.readPrefix())
 	}
-	return ResolveObjectKey(se.manifest.Prefix, se.manifest.Bucket, s3Key)
+	return se.keys
 }
 
 // readPrefix is the prefix object keys resolve under: SetPrefix's, else the
@@ -840,16 +852,11 @@ func (se *SelectiveExtractor) readPrefix() string {
 
 // AlternateObjectKeys returns the other locations of the object at key, a key
 // from ChunkKeysForPaths or AllChunkKeys, in the order the downloads try them
-// (the package's AlternateObjectKeys), for a caller that must find it with
-// another S3 call: the Glacier pre-flight's HeadObject (#1105, #1637). The
-// download paths try them all themselves (getStoredObject).
+// (ObjectKeys.Alternates), for a caller that must find it with another S3
+// call: the Glacier pre-flight's HeadObject (#1105, #1637). The download paths
+// try them all themselves (getStoredObject).
 func (se *SelectiveExtractor) AlternateObjectKeys(key string) []string {
-	return se.keyScope().alternateKeys(key)
-}
-
-// keyScope is where the manifest's object keys resolve (resolveKey).
-func (se *SelectiveExtractor) keyScope() keyScope {
-	return keyScope{se.manifest.Prefix, se.readPrefix(), se.manifest.Bucket}
+	return se.objectKeys().Alternates(key)
 }
 
 // getObject fetches the object the manifest key s3Key names, or the byte range
@@ -860,7 +867,7 @@ func (se *SelectiveExtractor) getObject(ctx context.Context, s3Key string, rng *
 		Bucket: aws.String(se.objectBucket()),
 		Key:    aws.String(se.resolveKey(s3Key)),
 		Range:  rng,
-	}, se.keyScope())
+	}, se.objectKeys())
 }
 
 // ExtractFileByHash locates a file by its MD5 ContentHash and extracts it to

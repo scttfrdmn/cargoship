@@ -155,35 +155,49 @@ defer out.Body.Close()
 
 An archive an earlier release wrote can hold an object at another key. A sync
 before v0.44.0 to a prefix typed with a trailing slash stored its chunks at
-`<prefix>//uploads/…`, and under a prefix or in a bucket named `uploads` some
-writers before v0.52.0 stored objects where that release's resolution named
-them. When the `GetObject` misses, try each key `manifest.AlternateObjectKeys`
-returns, in order, as CargoShip's restore and `verify --deep` do. It returns
-the key's `manifest.LegacySlashedKey`, then its `manifest.PriorObjectKey`. A
-miss is a NotFound, or an AccessDenied: S3 answers a request for a missing key
-403 to a caller without `s3:ListBucket`. `manifest.ReadAtAlternates` runs a
-request at the key and then at each alternate by those rules, and returns the
-key it succeeded at:
+`<prefix>//uploads/…`, and under a prefix or in a bucket named `uploads`
+`balance --execute` before v0.52.0 stored each chunk it made where that
+release's resolution named it. Which key an entry's object is at, and which
+other keys it may be at, follow from the entry and the release that wrote it,
+so to read any archive, resolve a manifest's keys with
+`manifest.NewObjectKeys(m, readPrefix)` rather than `ResolveObjectKey`. Its `Key` resolves an entry's `s3_key`: a
+direct upload before v0.31.0 (format 2.1 and before) recorded each file's full
+key, which is never joined with the prefix. Its `Alternates` returns the other
+keys, in the order CargoShip's restore and `verify --deep` try them: the key's
+`manifest.LegacySlashedKey`, then its `PriorObjectKey`, which only a chunk
+`balance` made (`chunk-rebalance-{m}`) and a chunk an uploader before v0.16.0
+recorded at the root of a bucket named `uploads` have. A miss at the key is a
+NotFound, or an AccessDenied: S3 answers a request for a missing key 403 to a
+caller without `s3:ListBucket`. `manifest.ReadAtAlternates` runs a request at
+the key and, when it misses there, at each alternate, passing over one that
+misses too, and returns the key it succeeded at:
 
 ```go
-key := manifest.ResolveObjectKey(m.Prefix, m.Bucket, f.S3Key)
-out, at, err := manifest.ReadAtAlternates(key, manifest.AlternateObjectKeys(m.Prefix, m.Prefix, m.Bucket, key),
+keys := manifest.NewObjectKeys(m, m.Prefix)
+key := keys.Key(f.S3Key)
+out, at, err := manifest.ReadAtAlternates(key, keys.Alternates(key),
 	func(k string) (*s3.GetObjectOutput, error) {
 		return s3Client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(m.Bucket), Key: aws.String(k)})
 	})
+if err != nil {
+	return err
+}
+defer out.Body.Close()
+if at != key {
+	log.Printf("%s is at %s, where an earlier release stored it", key, at)
+}
 ```
 
-An alternate key can hold another upload's object: the same upload copied to
-the bucket root stores its objects at exactly the prior keys of the
-original's. Don't delete an object found at `at` unless `at == key` or it is
-the `LegacySlashedKey`, or `manifest.NewStoredUploads(client,
+A prior key can hold another upload's object: the same upload copied to the
+bucket root stores its objects at exactly the prior keys of the original's.
+Don't delete or tag an object found at `at` unless `at == key` or it is the
+`LegacySlashedKey`, or `manifest.NewStoredUploads(client,
 bucket).Holding(ctx, at)` returns `""`, which means no upload's manifest is
 stored in the upload folder `at` is in.
 
 For an archive read from another prefix than the one its manifest records (a
-copy or a move), resolve with `manifest.ResolveObjectKeyAt(m.Prefix, readPrefix,
-m.Bucket, f.S3Key)` and pass `readPrefix` as `AlternateObjectKeys`' second
-argument.
+copy or a move), pass that prefix as `NewObjectKeys`' `readPrefix`: `Key` and
+`Alternates` then name the copy's objects.
 
 ## Extracting a file from a chunk
 

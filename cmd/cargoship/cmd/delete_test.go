@@ -109,27 +109,49 @@ func TestUploadObjectKeys_ResolvesAtTheReadPrefix(t *testing.T) {
 	}
 }
 
-// TestUploadObjectKeyGroups_PriorKeys (#1637): under the prefix "uploads" an
-// object may be where the resolution before #1637 named it, so delete looks
-// there too, and deletes it there only when the object is not at its key.
+// TestUploadObjectKeyGroups_PriorKeys (#1637): under the prefix "uploads" a
+// chunk a balance before #1637 made may be where the resolution of that time
+// named it, so delete looks there too, and deletes it there only when the
+// object is not at its other keys. No other object has that key.
 func TestUploadObjectKeyGroups_PriorKeys(t *testing.T) {
-	const chunk = "uploads/id/shard-0/chunk-0.tar.zst"
-	chunked := &manifest.Manifest{Prefix: "uploads", Bucket: "b", Chunks: []manifest.ChunkEntry{{S3Key: chunk}}}
-	got := uploadObjectKeyGroups(chunked, "uploads")
-	want := [][]string{{"uploads/" + chunk, "uploads//" + chunk, chunk}}
-	if fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Errorf("chunk groups = %v, want %v", got, want)
-	}
-	priors := uploadPriorKeys(chunked, "uploads")
-	if len(priors) != 1 || priors[chunk] != "uploads/"+chunk {
-		t.Errorf("prior keys = %v, want %s -> uploads/%s", priors, chunk, chunk)
-	}
+	const rebalanced = "uploads/id/shard-0/chunk-rebalance-0.tar.zst"
+	chunked := &manifest.Manifest{Prefix: "uploads", Bucket: "b", Chunks: []manifest.ChunkEntry{{S3Key: rebalanced}}}
+	assert.Equal(t, [][]string{{"uploads/" + rebalanced, "uploads//" + rebalanced, rebalanced}}, uploadObjectKeyGroups(chunked, "uploads"))
+	assert.Equal(t, map[string][]string{rebalanced: {"uploads/" + rebalanced, "uploads//" + rebalanced}}, uploadPriorKeys(chunked, "uploads"))
 
-	direct := &manifest.Manifest{Prefix: "uploads", Bucket: "b", Files: []manifest.FileEntry{{S3Key: "uploads/d/shard-0/chunk-7.bin"}}}
-	got = uploadObjectKeyGroups(direct, "uploads")
-	want = [][]string{{"uploads/uploads/d/shard-0/chunk-7.bin", "uploads/d/shard-0/chunk-7.bin"}}
-	if fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Errorf("direct groups = %v, want %v (a direct upload has no pre-#1012 twin)", got, want)
+	const chunk = "uploads/id/shard-0/chunk-0.tar.zst"
+	chunked = &manifest.Manifest{Prefix: "uploads", Bucket: "b", Chunks: []manifest.ChunkEntry{{S3Key: chunk}}}
+	assert.Equal(t, [][]string{{"uploads/" + chunk, "uploads//" + chunk}}, uploadObjectKeyGroups(chunked, "uploads"),
+		"an uploader's chunk has no prior key")
+	assert.Empty(t, uploadPriorKeys(chunked, "uploads"))
+
+	const shaped = "uploads/d/shard-0/chunk-7.bin"
+	direct := &manifest.Manifest{Version: "2.1", Prefix: "uploads", Bucket: "b", Files: []manifest.FileEntry{{S3Key: shaped}}}
+	assert.Equal(t, [][]string{{shaped}}, uploadObjectKeyGroups(direct, "uploads"),
+		"a direct upload before v0.31.0 recorded the full key, and has no other")
+	direct.Version = manifest.ManifestVersion
+	assert.Equal(t, [][]string{{"uploads/" + shaped}}, uploadObjectKeyGroups(direct, "uploads"),
+		"a direct upload has no pre-#1012 twin, and its files no prior key")
+}
+
+// TestChunkRootOf: a chunk key's root is what precedes "shard-<n>/chunk-…".
+func TestChunkRootOf(t *testing.T) {
+	tests := []struct {
+		key, root string
+		ok        bool
+	}{
+		{"p/u1/shard-0/chunk-0.tar.zst", "p/u1/", true},
+		{"u2/shard-12/chunk-rebalance-3.tar", "u2/", true},
+		{"shard-0/chunk-0.tar.zst", "", false},
+		{"p/u1/shard-x/chunk-0.tar.zst", "", false},
+		{"p/u1/shard-0/data.bin", "", false},
+		{"p/u1/files/a.txt", "", false},
+		{"p/u1/shard-0/chunk-0/x", "", false},
+	}
+	for _, tt := range tests {
+		root, ok := chunkRootOf(tt.key)
+		assert.Equal(t, tt.ok, ok, tt.key)
+		assert.Equal(t, tt.root, root, tt.key)
 	}
 }
 
@@ -145,12 +167,12 @@ func TestDeletablePriors(t *testing.T) {
 		"uploads/partial/manifest.partial.json.gz": 1,
 		"uploads/partial/shard-0/chunk-0.tar":      1,
 	}}
-	priors := map[string]string{
-		"uploads/copied/shard-0/chunk-0.tar":  "uploads/uploads/copied/shard-0/chunk-0.tar",
-		"uploads/copied/shard-0/chunk-1.tar":  "uploads/uploads/copied/shard-0/chunk-1.tar",
-		"uploads/vacant/shard-0/chunk-0.tar":  "uploads/uploads/vacant/shard-0/chunk-0.tar",
-		"uploads/shadow/shard-0/chunk-0.tar":  "uploads/uploads/shadow/shard-0/chunk-0.tar",
-		"uploads/partial/shard-0/chunk-0.tar": "uploads/uploads/partial/shard-0/chunk-0.tar",
+	priors := map[string][]string{
+		"uploads/copied/shard-0/chunk-0.tar":  {"uploads/uploads/copied/shard-0/chunk-0.tar"},
+		"uploads/copied/shard-0/chunk-1.tar":  {"uploads/uploads/copied/shard-0/chunk-1.tar"},
+		"uploads/vacant/shard-0/chunk-0.tar":  {"uploads/uploads/vacant/shard-0/chunk-0.tar"},
+		"uploads/shadow/shard-0/chunk-0.tar":  {"uploads/uploads/shadow/shard-0/chunk-0.tar"},
+		"uploads/partial/shard-0/chunk-0.tar": {"uploads/uploads/partial/shard-0/chunk-0.tar"},
 	}
 	present := existingSet{"uploads/uploads/shadow/shard-0/chunk-0.tar": 1}
 	keys := []string{"a", "uploads/copied/shard-0/chunk-0.tar", "uploads/copied/shard-0/chunk-1.tar",
@@ -166,6 +188,27 @@ func TestDeletablePriors(t *testing.T) {
 	f.err = errors.New("AccessDenied")
 	_, _, err = deletablePriors(context.Background(), manifest.NewStoredUploads(f, "b"), keys, priors, existingSet{})
 	assert.ErrorContains(t, err, "AccessDenied", "a root that can't be listed deletes nothing")
+}
+
+// TestDeletablePriors_LegacyTwin: a chunk of an archive a sync before #1012
+// wrote under "uploads/" is at its pre-#1012 twin, "uploads//uploads/<id>/…",
+// and not at its key. The object at its prior key is then another one, and is
+// kept, as when the chunk is at its key (#1637).
+func TestDeletablePriors_LegacyTwin(t *testing.T) {
+	const rel = "uploads/20261205-0123456789abcdef/shard-0/chunk-rebalance-1.tar.zst"
+	m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "20261205-0123456789abcdef", Bucket: "b",
+		Prefix: "uploads/", TotalChunks: 1, Chunks: []manifest.ChunkEntry{{ID: 1, S3Key: rel}},
+		Files: []manifest.FileEntry{{Path: "a.txt", S3Key: rel}}}
+	key, twin, prior := "uploads/"+rel, "uploads//"+rel, rel
+	require.Equal(t, [][]string{{key, twin, prior}}, uploadObjectKeyGroups(m, m.Prefix))
+	present := existingSet{twin: 1, prior: 1}
+	f := &fakeLister{pageSize: 1000, objects: map[string]int64{twin: 1, prior: 1}}
+
+	deletable, kept, err := deletablePriors(context.Background(), manifest.NewStoredUploads(f, "b"),
+		[]string{twin, prior}, uploadPriorKeys(m, m.Prefix), present)
+	require.NoError(t, err)
+	assert.Equal(t, []string{twin}, deletable)
+	assert.Equal(t, []string{prior}, kept)
 }
 
 // TestPrintKeptPriors: the objects kept at an earlier release's keys are

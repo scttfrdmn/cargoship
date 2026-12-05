@@ -115,6 +115,35 @@ func TestExistingObjects_PriorKeysByUpload(t *testing.T) {
 	assert.Equal(t, []string{"uploads/uploads/u1/", "uploads/u1/"}, f.prefixes, "one LIST per upload root")
 }
 
+// TestExistingObjects_PriorKeysInBucketUploads: in a bucket named "uploads"
+// the resolution before #1637 dropped the "uploads/" segment of a chunk's key,
+// so a chunk's prior key is "<prefix>/<id>/shard-<n>/…", in no upload root.
+// They are found by one LIST of "<prefix>/<id>/", not a LIST each.
+func TestExistingObjects_PriorKeysInBucketUploads(t *testing.T) {
+	f := &fakeLister{pageSize: 1000, objects: map[string]int64{
+		"p/u1/shard-0/chunk-rebalance-0.tar.zst": 1,
+		"p/u1/shard-1/chunk-rebalance-1.tar.zst": 2,
+		"u2/shard-0/chunk-rebalance-0.tar.zst":   3,
+	}}
+	keys := []string{
+		"p/uploads/u1/shard-0/chunk-rebalance-0.tar.zst", "p/u1/shard-0/chunk-rebalance-0.tar.zst",
+		"p/uploads/u1/shard-1/chunk-rebalance-1.tar.zst", "p/u1/shard-1/chunk-rebalance-1.tar.zst",
+		"p/uploads/u1/shard-1/chunk-rebalance-2.tar.zst", "p/u1/shard-1/chunk-rebalance-2.tar.zst",
+	}
+	got, _, err := existingObjects(context.Background(), f, "uploads", "p", keys)
+	require.NoError(t, err)
+	assert.Equal(t, existingSet{"p/u1/shard-0/chunk-rebalance-0.tar.zst": 1, "p/u1/shard-1/chunk-rebalance-1.tar.zst": 2}, got)
+	assert.Equal(t, []string{"p/uploads/u1/", "p/u1/"}, f.prefixes, "one LIST per upload")
+
+	// At the bucket root, the prior key is "<id>/shard-<n>/…".
+	f.prefixes = nil
+	got, _, err = existingObjects(context.Background(), f, "uploads", "",
+		[]string{"uploads/u2/shard-0/chunk-rebalance-0.tar.zst", "u2/shard-0/chunk-rebalance-0.tar.zst", "u2/shard-1/chunk-rebalance-1.tar.zst"})
+	require.NoError(t, err)
+	assert.Equal(t, existingSet{"u2/shard-0/chunk-rebalance-0.tar.zst": 3}, got)
+	assert.Equal(t, []string{"uploads/u2/", "u2/"}, f.prefixes, "one LIST per upload")
+}
+
 // TestUnlistedObjects pins #1432: what is under the upload's own prefix,
 // current or legacy, and not among its keys, is found; another upload's
 // objects, listed because a compacted manifest names them, are not.

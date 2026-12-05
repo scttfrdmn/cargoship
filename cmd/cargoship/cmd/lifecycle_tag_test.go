@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 
@@ -66,6 +67,24 @@ func (f *fakeTagging) PutObjectTagging(_ context.Context, in *s3.PutObjectTaggin
 	}
 	f.tags[k] = set
 	return &s3.PutObjectTaggingOutput{}, nil
+}
+
+// ListObjectsV2 lists the objects f holds under the prefix, in key order.
+func (f *fakeTagging) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := &s3.ListObjectsV2Output{}
+	keys := make([]string, 0, len(f.tags))
+	for k := range f.tags {
+		if strings.HasPrefix(k, aws.ToString(in.Prefix)) {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		out.Contents = append(out.Contents, s3types.Object{Key: aws.String(k)})
+	}
+	return out, nil
 }
 
 func TestAddChunkTag(t *testing.T) {
@@ -139,12 +158,18 @@ func TestDataObjectKeys(t *testing.T) {
 	}, keysOfObjects(dataObjectKeys(ms[:1], "moved/x")))
 
 	// #1637: each object's other keys come with it, in the order restore
-	// tries them; a manifest-shaped one never does.
+	// tries them, and its pre-#1012 twin is named; a manifest-shaped one never
+	// does. Only a chunk balance made has a prior key.
 	under := []*manifest.Manifest{{UploadID: "u3", Bucket: "b", Prefix: "uploads",
-		Chunks: []manifest.ChunkEntry{{S3Key: "uploads/u3/shard-0/chunk-0.tar.zst"}}}}
-	assert.Equal(t, []dataObject{{key: "uploads/uploads/u3/shard-0/chunk-0.tar.zst",
-		alts: []string{"uploads//uploads/u3/shard-0/chunk-0.tar.zst", "uploads/u3/shard-0/chunk-0.tar.zst"}}},
-		dataObjectKeys(under, "uploads"))
+		Chunks: []manifest.ChunkEntry{{S3Key: "uploads/u3/shard-0/chunk-rebalance-0.tar.zst"}, {S3Key: "uploads/u3/shard-0/chunk-1.tar.zst"}}}}
+	assert.Equal(t, []dataObject{
+		{key: "uploads/uploads/u3/shard-0/chunk-1.tar.zst",
+			alts: []string{"uploads//uploads/u3/shard-0/chunk-1.tar.zst"},
+			twin: "uploads//uploads/u3/shard-0/chunk-1.tar.zst"},
+		{key: "uploads/uploads/u3/shard-0/chunk-rebalance-0.tar.zst",
+			alts: []string{"uploads//uploads/u3/shard-0/chunk-rebalance-0.tar.zst", "uploads/u3/shard-0/chunk-rebalance-0.tar.zst"},
+			twin: "uploads//uploads/u3/shard-0/chunk-rebalance-0.tar.zst"},
+	}, dataObjectKeys(under, "uploads"))
 }
 
 // keysOfObjects returns the keys of objects, in order.
@@ -204,6 +229,34 @@ func TestTagDataObject(t *testing.T) {
 		_, err := tagDataObject(context.Background(), f, "b", dataObject{key: "first", alts: []string{"second"}}, false)
 		require.ErrorIs(t, err, denied)
 		assert.Equal(t, []string{"first"}, f.puts, "an object found at its key is tagged there or not at all")
+	})
+	// The same upload copied to the bucket root stores its chunks at the
+	// prior keys of the original's: an object found at one of them is the
+	// copy's, and tagging it would put it under the original's lifecycle.
+	t.Run("not at a prior key another upload is stored at", func(t *testing.T) {
+		const key, prior = "uploads/uploads/u/shard-0/chunk-rebalance-0.tar.zst", "uploads/u/shard-0/chunk-rebalance-0.tar.zst"
+		f := &fakeTagging{tags: map[string]map[string]string{prior: {}, "uploads/u/" + manifest.ManifestFileNameGZ: {}}}
+		_, err := tagDataObject(context.Background(), f, "b", dataObject{key: key, alts: []string{prior}}, false)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "may be another upload's")
+		assert.Contains(t, err.Error(), prior)
+		assert.Empty(t, f.puts, "nothing is tagged")
+	})
+	t.Run("at a prior key no upload is stored at", func(t *testing.T) {
+		const key, prior = "uploads/uploads/u/shard-0/chunk-rebalance-0.tar.zst", "uploads/u/shard-0/chunk-rebalance-0.tar.zst"
+		f := &fakeTagging{tags: map[string]map[string]string{prior: {}}}
+		_, err := tagDataObject(context.Background(), f, "b", dataObject{key: key, alts: []string{prior}}, false)
+		require.NoError(t, err)
+		assert.Equal(t, []string{prior}, f.puts)
+	})
+	// A sync before #1012 stored the chunks at their twin, in their own
+	// upload's root, so that root's manifest says nothing against tagging.
+	t.Run("at its pre-#1012 twin", func(t *testing.T) {
+		const key, twin = "uploads/uploads/u/shard-0/chunk-0.tar.zst", "uploads//uploads/u/shard-0/chunk-0.tar.zst"
+		f := &fakeTagging{tags: map[string]map[string]string{twin: {}, "uploads//uploads/u/" + manifest.ManifestFileNameGZ: {}}}
+		_, err := tagDataObject(context.Background(), f, "b", dataObject{key: key, alts: []string{twin}, twin: twin}, false)
+		require.NoError(t, err)
+		assert.Equal(t, []string{twin}, f.puts)
 	})
 }
 

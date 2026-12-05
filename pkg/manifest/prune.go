@@ -112,15 +112,16 @@ func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFe
 
 	// Protect every object a kept version's effective view references, at
 	// every key it may be stored at: restore reads it from the first of them
-	// that holds it (AlternateObjectKeys, #1637).
+	// that holds it (ObjectKeys.Alternates, #1637).
 	for _, k := range plan.Keep {
 		eff, err := ResolveEffective(ctx, k, fetch)
 		if err != nil {
 			return nil, fmt.Errorf("resolve effective view of kept version %s: %w", k.UploadID, err)
 		}
+		keys := NewObjectKeys(eff, eff.Prefix)
 		for _, key := range objectKeysOf(eff) {
 			plan.KeepObjectKeys[key] = true
-			for _, alt := range AlternateObjectKeys(eff.Prefix, eff.Prefix, eff.Bucket, key) {
+			for _, alt := range keys.Alternates(key) {
 				plan.KeepObjectKeys[alt] = true
 			}
 		}
@@ -165,22 +166,30 @@ func (p *PrunePlan) PrunableObjectKeys() []string {
 	return out
 }
 
-// PrunablePriorKeys maps the PriorObjectKey of each of PrunableObjectKeys to
-// that key, leaving out any a kept version may read (KeepObjectKeys). A writer
-// before #1637 may have stored the object there, where restore also reads it,
-// so a prune deletes it there too, but only when the object is not at its key:
-// then the object at the prior key is another one, such as the same upload's
-// copy at the bucket root.
-func (p *PrunePlan) PrunablePriorKeys() map[string]string {
-	out := map[string]string{}
+// PrunablePriorKeys maps the PriorObjectKey of each of PrunableObjectKeys
+// (ObjectKeys) to the object's other keys, that key and its LegacySlashedKey,
+// leaving out any a kept version may read (KeepObjectKeys). A writer before
+// #1637 may have stored the object there, where restore also reads it, so a
+// prune deletes it there too, but only when the object is at none of its
+// other keys: then the object at the prior key is another one, such as the
+// same upload's copy at the bucket root.
+func (p *PrunePlan) PrunablePriorKeys() map[string][]string {
+	out := map[string][]string{}
 	for _, m := range p.Prune {
+		keys := NewObjectKeys(m, m.Prefix)
 		for _, key := range objectKeysOf(m) {
 			if key == "" || p.KeepObjectKeys[key] {
 				continue
 			}
-			if prior, ok := PriorObjectKey(m.Prefix, m.Prefix, m.Bucket, key); ok && !p.KeepObjectKeys[prior] {
-				out[prior] = key
+			prior, ok := keys.PriorObjectKey(key)
+			if !ok || p.KeepObjectKeys[prior] {
+				continue
 			}
+			others := []string{key}
+			if legacy, ok := LegacySlashedKey(m.Prefix, key); ok {
+				others = append(others, legacy)
+			}
+			out[prior] = others
 		}
 	}
 	return out
@@ -195,11 +204,12 @@ func objectKeysOf(m *Manifest) []string {
 	// them. Using the stored, prefix-relative keys as object keys made prune miss
 	// every object of a dataset under a prefix, and could delete an unrelated
 	// object at the bucket root with the same key.
+	at := NewObjectKeys(m, m.Prefix)
 	if len(m.Chunks) == 0 {
 		keys := make([]string, 0, len(m.Files))
 		for i := range m.Files {
 			if m.Files[i].S3Key != "" {
-				keys = append(keys, ResolveObjectKey(m.Prefix, m.Bucket, m.Files[i].S3Key))
+				keys = append(keys, at.Key(m.Files[i].S3Key))
 			}
 		}
 		return keys
@@ -207,7 +217,7 @@ func objectKeysOf(m *Manifest) []string {
 	keys := make([]string, 0, len(m.Chunks))
 	for i := range m.Chunks {
 		if m.Chunks[i].S3Key != "" {
-			keys = append(keys, ResolveObjectKey(m.Prefix, m.Bucket, m.Chunks[i].S3Key))
+			keys = append(keys, at.Key(m.Chunks[i].S3Key))
 		}
 	}
 	return keys

@@ -508,6 +508,9 @@ const tagExistingWorkers = 16
 type objectTaggingAPI interface {
 	GetObjectTagging(ctx context.Context, in *s3.GetObjectTaggingInput, optFns ...func(*s3.Options)) (*s3.GetObjectTaggingOutput, error)
 	PutObjectTagging(ctx context.Context, in *s3.PutObjectTaggingInput, optFns ...func(*s3.Options)) (*s3.PutObjectTaggingOutput, error)
+	// ListObjectsV2 checks whether an upload is stored where an object was
+	// found, when that is not its key (tagDataObject).
+	ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, optFns ...func(*s3.Options)) (*s3.ListObjectsV2Output, error)
 }
 
 // tagExistingReport is what one tag-existing run found and did.
@@ -595,10 +598,12 @@ Examples:
 }
 
 // dataObject is a data object the manifests reference: the key it resolves
-// to, and the other keys it may be stored at (manifest.AlternateObjectKeys).
+// to, and the other keys it may be stored at (manifest.ObjectKeys), of which
+// twin is its pre-#1012 one (manifest.LegacySlashedKey).
 type dataObject struct {
 	key  string
 	alts []string
+	twin string
 }
 
 // dataObjectKeys returns the distinct data objects the manifests reference:
@@ -609,29 +614,33 @@ type dataObject struct {
 func dataObjectKeys(manifests []*manifest.Manifest, readPrefix string) []dataObject {
 	seen := make(map[string]bool)
 	var objects []dataObject
-	add := func(m *manifest.Manifest, raw string) {
+	add := func(at *manifest.ObjectKeys, raw string) {
 		if raw == "" {
 			return
 		}
-		k := manifest.ResolveObjectKeyAt(m.Prefix, readPrefix, m.Bucket, raw)
+		k := at.Key(raw)
 		if k == "" || seen[k] || isManifestObjectKey(k) {
 			return
 		}
 		seen[k] = true
 		o := dataObject{key: k}
-		for _, alt := range manifest.AlternateObjectKeys(m.Prefix, readPrefix, m.Bucket, k) {
+		for _, alt := range at.Alternates(k) {
 			if !isManifestObjectKey(alt) {
 				o.alts = append(o.alts, alt)
 			}
 		}
+		if twin, ok := manifest.LegacySlashedKey(readPrefix, k); ok {
+			o.twin = twin
+		}
 		objects = append(objects, o)
 	}
 	for _, m := range manifests {
+		at := manifest.NewObjectKeys(m, readPrefix)
 		for _, c := range m.Chunks {
-			add(m, c.S3Key)
+			add(at, c.S3Key)
 		}
 		for _, f := range m.Files {
-			add(m, f.S3Key)
+			add(at, f.S3Key)
 		}
 	}
 	sort.Slice(objects, func(i, j int) bool { return objects[i].key < objects[j].key })
@@ -694,12 +703,26 @@ func tagExistingObjects(ctx context.Context, api objectTaggingAPI, bucket string
 // it, as restore reads it (#1637, manifest.ReadAtAlternates). The tags are
 // read to find it, and written only where they were read. It reports whether
 // the object already carried the tag.
+//
+// An object found at its prior key is tagged there only when no upload is
+// stored in that key's root, as delete deletes one: the same upload copied to
+// the bucket root stores its objects at exactly those keys, and tagging the
+// copy's would put it under this upload's lifecycle rule.
 func tagDataObject(ctx context.Context, api objectTaggingAPI, bucket string, o dataObject, dryRun bool) (bool, error) {
 	cur, at, err := manifest.ReadAtAlternates(o.key, o.alts, func(k string) (*s3.GetObjectTaggingOutput, error) {
 		return api.GetObjectTagging(ctx, &s3.GetObjectTaggingInput{Bucket: aws.String(bucket), Key: aws.String(k)})
 	})
 	if err != nil {
 		return false, fmt.Errorf("read tags: %w", err)
+	}
+	if at != o.key && at != o.twin {
+		root, err := manifest.NewStoredUploads(api, bucket).Holding(ctx, at)
+		if err != nil {
+			return false, fmt.Errorf("not at its key, and can't check whether another upload stores %s: %w", at, err)
+		}
+		if root != "" {
+			return false, fmt.Errorf("not at its key, and not tagged at %s: the object there may be another upload's (one is stored at %s)", at, root)
+		}
 	}
 	return putChunkTag(ctx, api, bucket, at, cur.TagSet, dryRun)
 }

@@ -2,7 +2,7 @@ package manifest
 
 // OwnObjectKeys returns the keys of every data object m's own entries name, its
 // chunk keys and its file keys, resolved where m was read from (readPrefix, see
-// ResolveObjectKeyAt) and deduplicated in order. A compacted manifest's entries
+// ObjectKeys) and deduplicated in order. A compacted manifest's entries
 // name objects that other uploads stored, so this is the set no other upload may
 // delete while m exists (#1022). It reads m alone: what m reaches through its
 // PreviousManifestID chain are its ancestors' own objects, which
@@ -13,11 +13,12 @@ func OwnObjectKeys(m *Manifest, readPrefix string) []string {
 	}
 	seen := make(map[string]bool, len(m.Chunks)+len(m.Files))
 	var keys []string
+	at := NewObjectKeys(m, readPrefix)
 	add := func(k string) {
 		if k == "" {
 			return
 		}
-		k = ResolveObjectKeyAt(m.Prefix, readPrefix, m.Bucket, k)
+		k = at.Key(k)
 		if !seen[k] {
 			seen[k] = true
 			keys = append(keys, k)

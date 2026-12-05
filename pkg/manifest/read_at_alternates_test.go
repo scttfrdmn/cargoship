@@ -39,8 +39,10 @@ func TestReadAtAlternates(t *testing.T) {
 		{"denied everywhere", map[string]error{"k": denied, "a1": denied, "a2": notFound}, "", []string{"k", "a1", "a2"}, denied, true, ""},
 		{"an alternate fails otherwise", map[string]error{"k": denied, "a1": slowDown, "a2": notFound}, "", []string{"k", "a1", "a2"},
 			slowDown, false, `"a1" (not at "k")`},
+		// After a 404 at its key, a 403 at an alternate is a miss there too: the
+		// object is missing, as cost counts it, rather than refused.
 		{"an alternate is denied after a 404", map[string]error{"k": notFound, "a1": denied, "a2": notFound}, "", []string{"k", "a1", "a2"},
-			denied, false, `"a1" (not at "k")`},
+			notFound, false, `(at "k", and not at "a1" or "a2" either)`},
 		{"its key fails otherwise", map[string]error{"k": slowDown}, "", []string{"k"}, slowDown, true, ""},
 	}
 	for _, tt := range tests {

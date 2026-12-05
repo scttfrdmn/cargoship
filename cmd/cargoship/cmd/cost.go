@@ -963,7 +963,7 @@ func runCostUpload(ctx context.Context, stderr io.Writer, region, bucket, prefix
 	// at $0.023, a price of this command's own.
 	calc := commandCalculator(ctx, stderr, awsCfg.Region)
 	stored, err := storedObjectsByClass(ctx, s3Client, bucket, manifest.OwnObjectKeys(m, prefix),
-		func(key string) []string { return manifest.AlternateObjectKeys(m.Prefix, prefix, m.Bucket, key) })
+		manifest.NewObjectKeys(m, prefix).Alternates)
 	if err != nil {
 		return err
 	}

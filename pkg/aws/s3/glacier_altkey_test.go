@@ -129,6 +129,17 @@ func TestCheck_AltKeysMissEverywhereStaysLoud(t *testing.T) {
 	assert.Contains(t, err.Error(), `"uploads/u/chunk-0.tar.zst"`)
 	assert.True(t, isNotFound(err), "a miss at every key is still a NotFound")
 
+	// A 403 at another location, after a 404 at the key, is a miss there too:
+	// the chunk is missing, as cost and the pre-flight report it, not refused.
+	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "denied"}
+	c = &sparseGlacierClient{keyErrs: map[string]error{"p//uploads/u/chunk-0.tar.zst": denied}}
+	gr = NewGlacierRestorer(c, 0)
+	gr.AltKeys = slashed
+	_, err = gr.Check(context.Background(), "b", []string{"p/uploads/u/chunk-0.tar.zst"}, RestoreTierStandard)
+	require.Error(t, err)
+	assert.True(t, isNotFound(err), "a 404 at the key and a 403 elsewhere is a NotFound: %v", err)
+	assert.Equal(t, []string{"p/uploads/u/chunk-0.tar.zst", "p//uploads/u/chunk-0.tar.zst", "uploads/u/chunk-0.tar.zst"}, c.asked)
+
 	slowDown := &smithy.GenericAPIError{Code: "SlowDown", Message: "Please reduce your request rate."}
 	c = &sparseGlacierClient{keyErrs: map[string]error{"uploads/u/chunk-0.tar.zst": slowDown}}
 	gr = NewGlacierRestorer(c, 0)

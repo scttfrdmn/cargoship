@@ -288,6 +288,7 @@ func MergeChain(chain []*Manifest) *Manifest {
 		}
 		won := make(map[string]bool)   // paths this manifest decides
 		taken := make(map[string]bool) // path#part entries taken from it
+		full := fullKeys(mm)           // its file keys are full keys (ObjectKeys)
 		for _, f := range mm.Files {
 			// #902: an entry with no S3Key was never stored (a failed run's manifest
 			// recorded it anyway). Letting it win would hide an older version's
@@ -302,6 +303,7 @@ func MergeChain(chain []*Manifest) *Manifest {
 			}
 			decided[k], won[k], taken[part] = true, true, true
 			f.chainDepth = depth // #1043
+			f.fullKey = f.fullKey || full
 			fileByPath[k] = append(fileByPath[k], f)
 		}
 	}

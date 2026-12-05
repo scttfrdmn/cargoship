@@ -571,20 +571,19 @@ func PrintShardBalance(balance *ShardBalance) {
 	fmt.Printf("─────────────────────────────────────────────\n\n")
 }
 
-// chunkAlternates returns the other keys the chunk of m at key, resolved under
-// m's prefix, may be stored at (manifest.AlternateObjectKeys), as restore reads
-// it: an archive synced to "s3://b/p/" before #1012 stored its chunks at
-// "p//uploads/…" (#1121), and a balance before #1637 under a prefix or in a
+// chunkKeys returns where m's chunks are (manifest.ObjectKeys), as restore
+// reads them: an archive synced to "s3://b/p/" before #1012 stored its chunks
+// at "p//uploads/…" (#1121), and a balance before #1637 under a prefix or in a
 // bucket named "uploads" stored the chunks it made where that release's
 // resolution named them. A rebalance reads an archive where its manifest
 // records it (refuseRelocatedRebalance), so the recorded prefix is the read one.
-func chunkAlternates(m *manifest.Manifest, key string) []string {
-	return manifest.AlternateObjectKeys(m.Prefix, m.Prefix, m.Bucket, key)
+func chunkKeys(m *manifest.Manifest) *manifest.ObjectKeys {
+	return manifest.NewObjectKeys(m, m.Prefix)
 }
 
 // getChunkObject fetches the chunk object at key or, when it misses there, at
-// the first of alts that holds it (chunkAlternates, manifest.ReadAtAlternates),
-// and returns the key it was found at.
+// the first of alts that holds it (chunkKeys, manifest.ReadAtAlternates), and
+// returns the key it was found at.
 func getChunkObject(ctx context.Context, s3Client *s3.Client, bucket, key string, alts []string) (*s3.GetObjectOutput, string, error) {
 	out, found, err := manifest.ReadAtAlternates(key, alts, func(k string) (*s3.GetObjectOutput, error) {
 		return s3Client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(k)})
@@ -599,7 +598,7 @@ func getChunkObject(ctx context.Context, s3Client *s3.Client, bucket, key string
 // order, as HeadObject finds them (#1531). Each is marked Vacated when no file
 // references it once the moves are made, which is how executeRebalancing
 // decides what to delete. A chunk missing at its key is looked for at its
-// other keys (chunkAlternates), as getChunkObject does.
+// other keys (chunkKeys), as getChunkObject does.
 func InspectSourceChunks(ctx context.Context, client *s3.Client, bucket string, m *manifest.Manifest, plan *RebalancePlan) ([]SourceChunk, error) {
 	if plan == nil || len(plan.Moves) == 0 {
 		return nil, nil
@@ -637,6 +636,7 @@ func InspectSourceChunks(ctx context.Context, client *s3.Client, bucket string, 
 		sorted = append(sorted, id)
 	}
 	sort.Ints(sorted)
+	at := chunkKeys(m)
 	out := make([]SourceChunk, 0, len(sorted))
 	for _, id := range sorted {
 		c := chunks[id]
@@ -644,7 +644,7 @@ func InspectSourceChunks(ctx context.Context, client *s3.Client, bucket string, 
 			return nil, fmt.Errorf("chunk %d not found in manifest", id)
 		}
 		key := manifest.ResolveObjectKey(m.Prefix, m.Bucket, c.S3Key)
-		head, found, err := headChunkObject(ctx, client, bucket, key, chunkAlternates(m, key))
+		head, found, err := headChunkObject(ctx, client, bucket, key, at.Alternates(key))
 		if err != nil {
 			return nil, fmt.Errorf("inspect source chunk %d: %w", id, err)
 		}
@@ -666,7 +666,7 @@ func InspectSourceChunks(ctx context.Context, client *s3.Client, bucket string, 
 }
 
 // headChunkObject is HeadObject of the chunk at key or, when it misses there,
-// at the first of alts that holds it (chunkAlternates,
+// at the first of alts that holds it (manifest.ObjectKeys.Alternates,
 // manifest.ReadAtAlternates), and the key it was found at.
 func headChunkObject(ctx context.Context, client *s3.Client, bucket, key string, alts []string) (*s3.HeadObjectOutput, string, error) {
 	out, found, err := manifest.ReadAtAlternates(key, alts, func(k string) (*s3.HeadObjectOutput, error) {
@@ -955,9 +955,11 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 
 	// Step 2: Download and extract files from source chunks
 	extractedFilesByTarget := make(map[int][]extractedFile)
-	// sourceChunkKeys maps each source chunk's recorded key to the object key
-	// it was read at.
-	sourceChunkKeys := make(map[string]string)
+	// sourceChunkKeys maps each source chunk's recorded key to where it was
+	// read.
+	sourceChunkKeys := make(map[string]sourceRead)
+	at := chunkKeys(m)
+	stored := manifest.NewStoredUploads(config.S3Client, config.Bucket)
 
 	for sourceChunkID, moves := range movesBySourceChunk {
 		// Find chunk metadata
@@ -986,9 +988,18 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 		// bucket named "uploads" where that release's resolution named it.
 		key := manifest.ResolveObjectKey(m.Prefix, m.Bucket, chunk.S3Key)
 		extracted, found, err := downloadAndExtractFiles(ctx, config.S3Client, config.Bucket,
-			key, chunkAlternates(m, key), filesToExtract, config.CompressionType)
+			key, at.Alternates(key), filesToExtract, config.CompressionType)
 		if err != nil {
 			return fmt.Errorf("failed to extract files from chunk %d: %w", sourceChunkID, err)
+		}
+		// #1637: whether the chunk may be deleted where it was read is known
+		// before anything is written, so a check that fails stops the balance
+		// with nothing changed.
+		read := sourceRead{key: found, deletable: true}
+		if legacy, ok := manifest.LegacySlashedKey(m.Prefix, key); found != key && (!ok || found != legacy) {
+			if read.deletable, err = obsoleteAt(ctx, stored, found); err != nil {
+				return fmt.Errorf("chunk %d was read at %s, not at its key %s: %w", sourceChunkID, found, key, err)
+			}
 		}
 
 		// Group extracted files by target shard
@@ -1006,7 +1017,7 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 
 		// A candidate for deletion only: whether it can go is decided after the
 		// moves, by whether anything still references it (#903).
-		sourceChunkKeys[chunk.S3Key] = found
+		sourceChunkKeys[chunk.S3Key] = read
 	}
 
 	// Step 3: Create and upload new chunks for each target shard
@@ -1075,20 +1086,19 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 	// legacy twin ("p//uploads/…"), so that key goes on the list too; deleting
 	// the one of the two that doesn't exist is a no-op.
 	// #1637: so does the key the chunk was read at, when that was another
-	// (chunkAlternates), unless it may be another upload's (obsoleteAt).
+	// (chunkKeys), unless it may be another upload's (obsoleteAt).
 	legacyPrefix := m.Prefix != manifest.NormalizePrefix(m.Prefix)
-	stored := manifest.NewStoredUploads(config.S3Client, config.Bucket)
 	kept := m.Chunks[:0]
 	for _, c := range m.Chunks {
 		key := manifest.ResolveObjectKey(m.Prefix, m.Bucket, c.S3Key)
-		if found, ok := sourceChunkKeys[c.S3Key]; ok && !referenced[key] {
+		if read, ok := sourceChunkKeys[c.S3Key]; ok && !referenced[key] {
 			obsolete := []string{key}
 			legacy, slashed := manifest.LegacySlashedKey(m.Prefix, key)
 			if slashed && legacyPrefix {
 				obsolete = append(obsolete, legacy)
 			}
-			if !slices.Contains(obsolete, found) && obsoleteAt(ctx, stored, found, slashed && found == legacy) {
-				obsolete = append(obsolete, found)
+			if !slices.Contains(obsolete, read.key) && read.deletable {
+				obsolete = append(obsolete, read.key)
 			}
 			result.ObsoleteChunkKeys = append(result.ObsoleteChunkKeys, obsolete...)
 			continue
@@ -1141,18 +1151,25 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 	return nil
 }
 
+// sourceRead is where a rebalance read a source chunk: the key, and whether
+// the chunk may be deleted there once nothing references it (obsoleteAt).
+type sourceRead struct {
+	key       string
+	deletable bool
+}
+
 // obsoleteAt reports whether a rebalance may delete the source chunk it read
-// at found, another of the chunk's keys than its own (#1637). Its pre-#1012
-// twin (legacy) is the chunk's own location. Its prior key is not when it is
-// in the root of an upload stored there, such as the same upload's copy at
-// the bucket root: the object there may be that upload's, and it stays. So
-// does one whose root can't be listed.
-func obsoleteAt(ctx context.Context, stored *manifest.StoredUploads, found string, legacy bool) bool {
-	if legacy {
-		return true
-	}
+// at found, its prior key (#1637), once nothing references it. It may not when
+// found is in the root of an upload stored there, such as the same upload's
+// copy at the bucket root: the object there may be that upload's, and it
+// stays. A root that can't be listed is an error, so the rebalance stops
+// rather than guess.
+func obsoleteAt(ctx context.Context, stored *manifest.StoredUploads, found string) (bool, error) {
 	root, err := stored.Holding(ctx, found)
-	return err == nil && root == ""
+	if err != nil {
+		return false, fmt.Errorf("check whether another upload stores %s: %w", found, err)
+	}
+	return root == "", nil
 }
 
 // sortedShardIDs returns the keys of byShard in ascending order, so new chunk IDs
