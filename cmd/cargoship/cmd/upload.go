@@ -479,6 +479,10 @@ Examples:
 						if shardCount, aerr = resumeShardCount(detectedState, shardCount); aerr != nil {
 							return aerr
 						}
+						// #1623: and as the version it started as.
+						if aerr = resumeIncremental(detectedState, incrementalMode, prevManifest); aerr != nil {
+							return aerr
+						}
 						resumeUploadID = detectedState.UploadID
 						fmt.Printf("🔄 Resuming upload %s — already-uploaded chunks will be skipped.\n\n", resumeUploadID)
 					} else if !resumeFlag && resume.ShouldPromptForResume(detectedState) {
@@ -1848,6 +1852,46 @@ func resumeEncryption(state *resume.UploadState, f encryptionFlags) (string, boo
 		return "", false, fmt.Errorf("upload %s was started with --encrypt-manifest but its saved state has no KMS key", state.UploadID)
 	}
 	return state.KMSKeyID, state.EncryptManifest, nil
+}
+
+// resumeIncremental checks that `upload --resume` resumes the interrupted
+// upload st as the version it started as (#1623): a full upload without
+// --incremental, and an incremental one with --incremental and the manifest of
+// the version it builds on as --prev-manifest (prevManifestPath). The partial
+// manifest the resume continues records the version's parent, and the final
+// manifest keeps it, while the change set and the parent check came from this
+// run's flags. So a full upload resumed with --incremental was recorded with
+// no parent and only some of its files, and an incremental one resumed on
+// another --prev-manifest chained to the version it started on while the
+// check watched the other. A disagreement is a usage error. A state saved
+// before the settings were recorded (#1011) isn't checked.
+func resumeIncremental(st *resume.UploadState, incremental bool, prevManifestPath string) error {
+	if st == nil || st.Settings == nil {
+		return nil
+	}
+	parent := st.Settings.PreviousUploadID
+	switch {
+	case parent == "" && incremental:
+		return fmt.Errorf("%w: upload %s was started as a full upload, and --incremental would resume it as a version "+
+			"that builds on another; resume it without --incremental and --prev-manifest, or use --force-restart to "+
+			"start a new incremental upload", ErrUsage, st.UploadID)
+	case parent != "" && !incremental:
+		return fmt.Errorf("%w: upload %s was started with --incremental, as a version that builds on upload %s; resume it "+
+			"with --incremental and upload %s's manifest as --prev-manifest, or with `cargoship resume %s`, or use "+
+			"--force-restart to start a new upload", ErrUsage, st.UploadID, parent, parent, st.UploadID)
+	case parent == "":
+		return nil
+	}
+	prev, err := manifest.LoadManifestFromFile(prevManifestPath)
+	if err != nil {
+		return fmt.Errorf("load previous manifest: %w", err)
+	}
+	if prev.UploadID != parent {
+		return fmt.Errorf("%w: upload %s was started with --incremental on upload %s, and --prev-manifest is upload %s; "+
+			"resume it with upload %s's manifest as --prev-manifest, or with `cargoship resume %s`, or use "+
+			"--force-restart to start a new upload", ErrUsage, st.UploadID, parent, prev.UploadID, parent, st.UploadID)
+	}
+	return nil
 }
 
 // autoTierMayArchive reports whether --auto-tier, as configured by sel, can store
