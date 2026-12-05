@@ -122,6 +122,17 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   saved state), or start a new upload with `--force-restart`. Before v0.52.0
   these resumes exited 0. A full upload resumed with `--incremental` was
   recorded with no parent, holding only some of its files.
+  - An interrupted `cargoship sync` saves its state the same way, with the
+    files it deleted. `upload --resume` can't carry those deletions, so it
+    exits `2` for such an upload: resume it with `cargoship resume <upload-id>`.
+    Before, the version was recorded without them, and a restore brought the
+    deleted files back.
+  - If nothing has changed since the version an interrupted `--incremental`
+    upload builds on, an `upload --resume` has nothing left to upload. It
+    exits `1`, removes the upload's local state, and names the
+    `cargoship delete s3://<bucket>/<prefix>/uploads/<upload-id>` that removes
+    what it stored. Before, it exited 0 as "No changes" and left both behind,
+    so the next run found the upload again.
 - **The saved state, once complete.** A completed resume removes the local state
   it was started from, also when it found no saved progress in S3 and ran as a
   new upload under the same ID (before v0.51.0 that state stayed, and the next
