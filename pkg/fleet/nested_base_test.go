@@ -40,19 +40,21 @@ func TestWriterConfigRead_ExactKeys(t *testing.T) {
 }
 
 // TestValidateBase_FleetSegmentAndIAMMetacharacters pins #1610 and #1613
-// (item 4). A base with a fleet segment can sit inside another fleet's
-// control prefix, BASE/fleet/<id>/, which that fleet's writer <id> reads. A
-// base with "*" or "?" is an IAM wildcard in the writer's policy resource,
-// and "$" starts a policy variable: s3://B/team* granted writer w1 of fleet
-// teamB's prefix too. Both are refused, as a writers segment is (#1424).
+// (item 4). A base with a fleet segment followed by another sits inside
+// another fleet's control prefix, BASE/fleet/<id>/, which that fleet's writer
+// <id> reads and `scuttle <id> --purge-data` deletes. A base that ends in its
+// fleet segment (corp/fleet) is no writer's control prefix, and v0.51 agents
+// run on such bases, so it stays allowed. A base with "*" or "?" is an IAM
+// wildcard in the writer's policy resource, and "$" starts a policy variable:
+// s3://B/team* granted writer w1 of fleet teamB's prefix too. Both are
+// refused, as a writers segment is (#1424).
 func TestValidateBase_FleetSegmentAndIAMMetacharacters(t *testing.T) {
 	for _, tc := range []struct {
 		base, issue string
 	}{
 		{"nas/fleet/w1", "#1610"},
-		{"fleet", "#1610"},
-		{"a/fleet", "#1610"},
 		{"fleet/b", "#1610"},
+		{"a/fleet/b/c", "#1610"},
 		{"team*", "#1613"},
 		{"team?", "#1613"},
 		{"a/${aws:username}", "#1613"},
@@ -68,7 +70,8 @@ func TestValidateBase_FleetSegmentAndIAMMetacharacters(t *testing.T) {
 			t.Errorf("ValidateBase(%q): error does not cite %s: %v", tc.base, tc.issue, err)
 		}
 	}
-	for _, base := range []string{"", "nas", "fleets/a", "my-fleet", "fleet.old", "a/fleetwide", "team-b"} {
+	for _, base := range []string{"", "nas", "fleets/a", "my-fleet", "fleet.old", "a/fleetwide", "team-b",
+		"fleet", "a/fleet", "corp/fleet", "corp/fleet/"} {
 		if err := ValidateBase(base); err != nil {
 			t.Errorf("ValidateBase(%q) = %v, want nil", base, err)
 		}

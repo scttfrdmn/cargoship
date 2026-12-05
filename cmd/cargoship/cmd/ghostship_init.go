@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -93,6 +94,9 @@ Example:
 				KMSKeyARN: kmsKeyARN, WriteOnly: true,
 			})
 			if err != nil {
+				if errors.Is(err, fleet.ErrIAMMetacharacter) { // a bucket such as bk*, as in iam-policy
+					return fmt.Errorf("%w: %w", ErrUsage, err)
+				}
 				return err
 			}
 

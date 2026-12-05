@@ -383,8 +383,7 @@ func TestValidateBase(t *testing.T) {
 		base string
 		ok   bool
 	}{
-		// A fleet segment is refused too since #1610 (TestValidateBase_FleetSegmentAndIAMMetacharacters).
-		{"", true}, {"nas", true}, {"a/b", true}, {"my-writers", true}, {"writers-x", true}, {"fleets", true},
+		{"", true}, {"nas", true}, {"a/b", true}, {"my-writers", true}, {"writers-x", true}, {"fleet", true},
 		{"writers", false}, {"writers/x", false}, {"a/writers", false}, {"a/writers/b", false},
 	} {
 		err := ValidateBase(tc.base)

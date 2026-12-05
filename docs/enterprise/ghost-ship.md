@@ -87,11 +87,13 @@ data prefix of the writer named `fleet`, which that writer can write.
 ("unusable heartbeat: it names writer …"), and `fleet monitor` alerts on it as
 stale, as for one that doesn't parse.
 
-Like a `writers` segment, a `fleet` segment in the fleet base is refused
-([#1610](https://github.com/scttfrdmn/cargoship/issues/1610)): `s3://BUCKET/nas/fleet/w1`
-is fleet `nas`'s control prefix for writer `w1`, which that writer reads, so a fleet
-there would sit under another fleet's writer. So is a base with `*`, `?` or `$`
-([#1613](https://github.com/scttfrdmn/cargoship/issues/1613)): the base goes into the
+Like a `writers` segment, a `fleet` segment with another after it is refused in the
+fleet base ([#1610](https://github.com/scttfrdmn/cargoship/issues/1610)):
+`s3://BUCKET/nas/fleet/w1` is fleet `nas`'s control prefix for writer `w1`, which
+`scuttle w1 --purge-data s3://BUCKET/nas` cleans, so a fleet there would sit under
+another fleet's writer. A base that ends in `fleet`, such as `s3://BUCKET/corp/fleet`,
+is no writer's control prefix and is accepted. A base with `*`, `?` or `$` is refused
+too ([#1613](https://github.com/scttfrdmn/cargoship/issues/1613)): the base goes into the
 writer's IAM policy, where they are a wildcard or a policy variable, so
 `s3://BUCKET/team*` would also grant fleet `teamB`'s writer of the same name.
 `iam-policy` refuses them in a base it's given without `--writer-id` too.
@@ -372,7 +374,10 @@ Decommission with **`cargoship ghostship scuttle <id>`** — it deletes the acce
 detaches + deletes the cargoship-managed policy, and deletes the user (idempotent; only
 the cargoship policy is deleted). `--purge-data s3://BUCKET/BASE --yes` additionally
 deletes that writer's `<BASE>/fleet/<id>/` config and any `<BASE>/writers/<id>/` data. The
-base is required, so the purge can't reach another fleet in the same bucket.
+base is required, so the purge can't reach another fleet in the same bucket. Of
+`<BASE>/fleet/<id>/` it deletes only `config.yaml` and `config.yaml.sig`, the two objects
+the fleet keeps there, and names anything else it finds and leaves it: a fleet nested at
+the base `<BASE>/fleet/<id>`, which earlier releases accepted, keeps its data.
 
 For a writer you created yourself (without `--mint`), `ghostship iam-policy` emits the
 same policy `init` does. It scopes data to `writers/<id>/` at the bucket root, where a

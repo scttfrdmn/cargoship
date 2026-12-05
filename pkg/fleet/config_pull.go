@@ -70,9 +70,12 @@ func checkIAMMetacharacters(what, v string) error {
 //     P/writers/ for any P, overlaps a writer's data the same way. The
 //     configs are still signed, so this is a weakness rather than a bypass,
 //     but a writer could overwrite the others' configs.
-//   - A fleet segment (#1610). A base such as nas/fleet/w1 is fleet nas's
-//     control prefix for writer w1, which that writer reads, so the nested
-//     fleet's configs and data would sit under another fleet's writer.
+//   - A fleet segment with another after it (#1610). A base such as
+//     nas/fleet/w1 is fleet nas's control prefix for writer w1, which
+//     `scuttle w1 --purge-data s3://B/nas` deletes, so the nested fleet's
+//     configs and data would sit under another fleet's writer. A base that
+//     ends in fleet (corp/fleet) is no writer's control prefix, and v0.51
+//     agents run on such bases, so it is allowed.
 //   - "*", "?" or "$" (#1613). The base goes into the writer's IAM policy
 //     unescaped, so team* would also grant fleet teamB's writer of the same
 //     name.
@@ -80,16 +83,20 @@ func ValidateBase(base string) error {
 	if err := checkIAMMetacharacters("fleet base", base); err != nil {
 		return err
 	}
-	for _, seg := range strings.Split(base, "/") {
-		switch seg {
-		case dataSegment:
+	segs := strings.FieldsFunc(base, func(r rune) bool { return r == '/' })
+	for i, seg := range segs {
+		switch {
+		case seg == dataSegment:
 			return fmt.Errorf("fleet base %q has a %q segment: the control prefixes under it, %s/<id>/, would be "+
 				"inside a writer's data prefix, which that writer can write (#1424); use a base without one",
 				base, dataSegment, path.Join(base, controlSegment))
-		case controlSegment:
-			return fmt.Errorf("fleet base %q has a %q segment: it could be another fleet's control prefix, "+
-				"BASE/%s/<id>/, which that fleet's writer <id> reads, so this fleet's configs and data would sit "+
-				"under another fleet's writer (#1610); use a base without one", base, controlSegment, controlSegment)
+		case seg == controlSegment && i < len(segs)-1:
+			// A base that ends in fleet, corp/fleet, is no writer's
+			// control prefix, and v0.51 agents run on such bases.
+			return fmt.Errorf("fleet base %q has a %q segment with another after it: it is another fleet's control "+
+				"prefix for a writer, BASE/%s/<id>/, which that writer reads and `ghostship scuttle <id> --purge-data` "+
+				"deletes, so this fleet's configs and data would sit under it (#1610); use a base without one",
+				base, controlSegment, controlSegment)
 		}
 	}
 	return nil

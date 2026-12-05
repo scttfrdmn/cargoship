@@ -11,8 +11,10 @@ only the cargoship-managed policy is deleted (any other attached policy is detac
 but left intact).
 
 With --purge-data it ALSO deletes that writer's S3 data (&lt;base&gt;/writers/&lt;id&gt;/) and
-config (&lt;base&gt;/fleet/&lt;id&gt;/) under the given fleet base — irreversible, so it requires
---yes. The base is required, so one fleet's purge can't reach another's data. Data an
+config (&lt;base&gt;/fleet/&lt;id&gt;/config.yaml and its .sig) under the given fleet base —
+irreversible, so it requires --yes. Anything else under &lt;base&gt;/fleet/&lt;id&gt;/, such as
+a fleet nested there, is named and left. The base is required, so one fleet's purge
+can't reach another's data. Data an
 agent wrote from a signed config, at writers/&lt;id&gt;/ in the bucket root, is shared by
 every fleet with that writer name; it is reported, not deleted.
 
