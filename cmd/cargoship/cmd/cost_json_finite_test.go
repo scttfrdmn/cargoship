@@ -71,3 +71,46 @@ func TestCostJSON_ShortHistories(t *testing.T) {
 		}
 	}
 }
+
+// TestCostReportJSON_NoBytesStored pins #1608: `cost report --json` failed
+// with "json: unsupported value: +Inf" for a period whose records all stored
+// 0 bytes (a direct upload of empty files records request cost with 0 bytes),
+// since cost_per_gb divided by a total size of 0.
+func TestCostReportJSON_NoBytesStored(t *testing.T) {
+	def := budgetStoreHome(t, "")
+	state := cost.LedgerState{Version: cost.StoreVersion, ProjectBudgets: map[string]config.ProjectBudget{}}
+	state.Records = append(state.Records, cost.CostRecord{
+		Timestamp: time.Now(), Operation: "upload", Service: "s3", Region: "us-east-1",
+		SizeGB: 0, Cost: 0.000005, Currency: "USD", ProjectID: "p1608", JobID: "job1608",
+	})
+	data, err := json.Marshal(state)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Dir(def), 0o700))
+	require.NoError(t, os.WriteFile(def, data, 0o600))
+
+	out, err := runCost(t, "report", "--period", "today", "--json", "--region", "us-east-1")
+	require.NoError(t, err)
+	var v struct {
+		TotalCost float64 `json:"total_cost"`
+		Trends    struct {
+			CostPerGB float64 `json:"cost_per_gb"`
+		} `json:"trends"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &v), "cost report --json printed: %s", out)
+	assert.InDelta(t, 0.000005, v.TotalCost, 1e-12)
+	assert.Zero(t, v.Trends.CostPerGB)
+
+	// A project whose records cost nothing: its breakdown percentages were
+	// 0/0, printed as "NaN%".
+	state.Records = []cost.CostRecord{{
+		Timestamp: time.Now(), Operation: "upload", Service: "s3", Region: "us-east-1", StorageClass: "STANDARD",
+		SizeGB: 1, Cost: 0, Currency: "USD", ProjectID: "p1608", JobID: "job1608",
+	}}
+	data, err = json.Marshal(state)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(def, data, 0o600))
+	out, err = runCost(t, "project", "p1608", "--region", "us-east-1")
+	require.NoError(t, err)
+	assert.Contains(t, out, "us-east-1")
+	assert.NotContains(t, out, "NaN")
+}

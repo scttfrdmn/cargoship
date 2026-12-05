@@ -1329,7 +1329,7 @@ func runProjectSummary(ctx context.Context, region, projectID, period string, js
 	if len(summary.ByRegion) > 0 {
 		fmt.Printf("🌍 %s\n", makeHeader("Cost by Region"))
 		for region, regionCost := range summary.ByRegion {
-			percent := (regionCost / summary.TotalCost) * 100
+			percent := percentOf(regionCost, summary.TotalCost)
 			fmt.Printf("   %-20s $%.4f (%.1f%%)%s\n", region, regionCost, percent, v.note(summary.ByRegionListNet[region]))
 		}
 		fmt.Println()
@@ -1339,13 +1339,22 @@ func runProjectSummary(ctx context.Context, region, projectID, period string, js
 	if len(summary.ByStorageClass) > 0 {
 		fmt.Printf("💾 %s\n", makeHeader("Cost by Storage Class"))
 		for class, classCost := range summary.ByStorageClass {
-			percent := (classCost / summary.TotalCost) * 100
+			percent := percentOf(classCost, summary.TotalCost)
 			fmt.Printf("   %-25s $%.4f (%.1f%%)%s\n", class, classCost, percent, v.note(summary.ByStorageClassListNet[class]))
 		}
 		fmt.Println()
 	}
 
 	return nil
+}
+
+// percentOf is part as a percentage of whole, or 0 when whole isn't above 0
+// (#1608): a project whose records cost nothing printed "NaN%".
+func percentOf(part, whole float64) float64 {
+	if whole <= 0 {
+		return 0
+	}
+	return part / whole * 100
 }
 
 // runForecast generates cost forecasts using the forecast engine
