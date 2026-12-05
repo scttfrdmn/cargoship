@@ -12,7 +12,7 @@ published as a dated report attached to the release.
 The lane runs alongside publishing rather than before it, and its report
 attaches to the release a few minutes after the release appears. A failure is
 recorded, not blocking: the release stays published with its failed report, as
-v0.43.0, v0.44.0 and v0.47.0 did, and the next patch carries the fix.
+v0.43.0, v0.44.0, v0.47.0 and v0.51.0 did, and the next patch carries the fix.
 
 ## What each report contains
 
@@ -41,7 +41,7 @@ release assets to find the evidence.
 
 | Version | Date | Files | Bytes | Paths | Suites | Result | Report |
 |---------|------|-------|-------|-------|--------|--------|--------|
-| v0.51.0 | 2026-12-05 | — | — | — | — | ⏳ Run in progress | — |
+| v0.51.0 | 2026-12-05 | 20 | 61.01 MB | direct, chunked | 53 / 1 | ❌ Failed ([#1593](https://github.com/scttfrdmn/cargoship/issues/1593)) | [`v0.51.0-2026-12-05.md`](https://github.com/scttfrdmn/cargoship/releases/download/v0.51.0/v0.51.0-2026-12-05.md) |
 | v0.50.0 | 2026-12-03 | 20 | 61.01 MB | direct, chunked | 53 / 0 | ✅ Passed | [`v0.50.0-2026-12-03.md`](https://github.com/scttfrdmn/cargoship/releases/download/v0.50.0/v0.50.0-2026-12-03.md) |
 | v0.49.0 | 2026-12-03 | 20 | 61.01 MB | direct, chunked | 53 / 0 | ✅ Passed | [`v0.49.0-2026-12-03.md`](https://github.com/scttfrdmn/cargoship/releases/download/v0.49.0/v0.49.0-2026-12-03.md) |
 | v0.48.0 | 2026-12-03 | 20 | 61.01 MB | direct, chunked | 53 / 0 | ✅ Passed | [`v0.48.0-2026-12-03.md`](https://github.com/scttfrdmn/cargoship/releases/download/v0.48.0/v0.48.0-2026-12-03.md) |
