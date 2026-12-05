@@ -5,6 +5,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -97,8 +98,81 @@ func TestCreateUpload_ResumeKeepsTheUploadsKMSKey(t *testing.T) {
 			require.Error(t, err, "%v\n%s", keyArgs, out)
 			assert.Equal(t, ExitUsage, ExitCode(err), "%v: %v", keyArgs, err)
 			assert.ErrorContains(t, err, "without --resume")
+			if keyArgs[1] != "" {
+				// #1624 review: an alias or another form of the same key is
+				// compared as written, so the refusal says so.
+				assert.ErrorContains(t, err, "written as it was", "%v", keyArgs)
+			}
 			assert.ElementsMatch(t, before, e.keys(t, prefix), "%v: a refused resume stores nothing", keyArgs)
 		}
+	})
+
+	// #1624 review: a local state that can't be read isn't "no state". It
+	// skipped the check, and the rest was stored under SSE-S3.
+	t.Run("a local state that can't be read", func(t *testing.T) {
+		const prefix = "create-resume-kms-corrupt"
+		id := fmt.Sprintf("20261205-%016x", time.Now().UnixNano())
+		dir, err := resume.GetStateDir()
+		require.NoError(t, err)
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, id+resume.StateFileExtension), []byte("{cargoship-test corrupt"), 0o600))
+		t.Cleanup(func() { _ = os.Remove(filepath.Join(dir, id+resume.StateFileExtension)) })
+
+		out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id)
+		require.Error(t, err, out)
+		assert.ErrorContains(t, err, id)
+		assert.Empty(t, e.keys(t, prefix), "nothing is stored")
+	})
+
+	// #1624 review: from another host only the encrypted partial manifest is
+	// there. That exited 1 with advice create upload can't follow.
+	t.Run("an --encrypt-manifest upload, from another host", func(t *testing.T) {
+		const prefix = "create-resume-kms-encrypted"
+		id := fmt.Sprintf("20261205-%016x", time.Now().UnixNano())
+		e.interruptedUploadWith(t, src, prefix, id, func(cfg *pipeline.PipelineConfig) {
+			cfg.KMSKeyID, cfg.EncryptManifest, cfg.KMSClient = key, true, e.kms
+		})
+		require.NoError(t, resume.DeleteState(id), "another host has no local state")
+		before := e.keys(t, prefix)
+		out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id)
+		require.Error(t, err, out)
+		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+		assert.ErrorContains(t, err, "cargoship resume "+id)
+		assert.ElementsMatch(t, before, e.keys(t, prefix))
+	})
+
+	// #1624 review: a resume of another source's upload is refused for that
+	// (#1435), not for its key, which was checked first.
+	t.Run("another source's upload", func(t *testing.T) {
+		prefix, id := interrupted(t, key)
+		other := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1624 other\n"})
+		out, err := e.createUpload(t, other, "--prefix", prefix, "--resume", "--upload-id", id, "--kms-key-id", e.newKey(t))
+		require.Error(t, err, out)
+		assert.ErrorContains(t, err, "is an upload of source")
+		assert.NotContains(t, err.Error(), "--kms-key-id")
+	})
+
+	// #1624 review: security.require_encryption was checked on the flag's and
+	// the config file's key, before the resume took the upload's.
+	t.Run("require_encryption, and the upload's key", func(t *testing.T) {
+		encryptionConfigHome(t, "security:\n  require_encryption: true\n")
+		prefix, id := interrupted(t, key)
+		out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id)
+		require.NoError(t, err, out)
+		for k, enc := range e.chunkEncryption(t, prefix, id) {
+			assert.Equal(t, key, enc.KMSKeyID, k)
+		}
+	})
+
+	// #1624 review: one upload's ID and encryption would apply to every
+	// directory. Refused since #1017, before any of this; pinned here.
+	t.Run("--resume with two directories", func(t *testing.T) {
+		const prefix = "create-resume-kms-two"
+		second := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1624 second\n"})
+		out, err := e.createUpload(t, src, second, "--prefix", prefix, "--resume", "--upload-id", "20261205-0000000000001624")
+		require.Error(t, err, out)
+		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+		assert.Empty(t, e.keys(t, prefix))
 	})
 
 	t.Run("interrupted before its first save", func(t *testing.T) {
