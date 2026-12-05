@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/kms"
@@ -136,7 +137,20 @@ Each state file contains upload progress, configuration, and file hashes.
 			if err != nil {
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}
-			result, err := pipe.Run(ctx, state.SourceDir)
+			// #1628: SIGINT or SIGTERM stops the run as it stops upload's (#1244):
+			// it keeps what it stored and saves the state. It ran on a context
+			// nothing cancelled, so a signal killed it mid-run.
+			runCtx, caughtSignal, stopSignals := cancelOnSignal(ctx)
+			result, err := pipe.Run(runCtx, state.SourceDir)
+			stopSignals()
+			sig := caughtSignal()
+			if interruptedRun(sig, result, err) {
+				return &resumeInterruptedError{&InterruptedError{Signal: sig, UploadID: state.UploadID}}
+			}
+			if sig != nil {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  %s arrived after upload %s completed; the upload is complete\n",
+					signalName(sig), state.UploadID)
+			}
 			if err != nil {
 				return fmt.Errorf("resume failed: %w", err)
 			}
@@ -147,7 +161,7 @@ Each state file contains upload progress, configuration, and file hashes.
 					return fmt.Errorf("%w. Run cargoship resume %s again: it writes the manifest if it isn't stored, "+
 						"and refuses with \"already completed\" if it is, and the upload is then complete", u, uploadID)
 				}
-				return fmt.Errorf("resume did not complete successfully")
+				return resumeFailure(cmd.ErrOrStderr(), uploadID, result) // #1628
 			}
 			// #991: an interrupted upload records no cost, so the completed upload
 			// is recorded whole, as upload would have.
@@ -293,6 +307,39 @@ Each file is typically 10-50 KB.
 
 	return cmd
 }
+
+// resumeFailure is the error of a resume whose upload failed (#1628): it said
+// only "resume did not complete successfully", and dropped the errors that
+// said why. The first five are listed on warn, as upload lists them, and the
+// error carries the first. A failed resume keeps what it stored and its
+// state, so running it again continues it.
+func resumeFailure(warn io.Writer, uploadID string, result *pipeline.Result) error {
+	if len(result.Errors) == 0 {
+		return fmt.Errorf("resume of upload %s did not complete, and reported no error", uploadID)
+	}
+	_, _ = fmt.Fprintf(warn, "\n❌ Resume failed\n   Errors: %d\n", len(result.Errors))
+	for i, err := range result.Errors {
+		if i == 5 {
+			_, _ = fmt.Fprintf(warn, "   ... and %d more errors\n", len(result.Errors)-5)
+			break
+		}
+		_, _ = fmt.Fprintf(warn, "   • %v\n", err)
+	}
+	return fmt.Errorf("resume of upload %s failed with %d error(s), the first: %w. What it stored and its state are kept: "+
+		"fix the cause and run `cargoship resume %s` again", uploadID, len(result.Errors), result.Errors[0], uploadID)
+}
+
+// resumeInterruptedError is a `cargoship resume` that SIGINT or SIGTERM
+// stopped (#1628). It unwraps to the *InterruptedError, so it exits 130 or
+// 143, and names the command that continues it.
+type resumeInterruptedError struct{ *InterruptedError }
+
+func (e *resumeInterruptedError) Error() string {
+	return fmt.Sprintf("resume of upload %s interrupted by %s: the chunks stored so far and the resume state are kept; "+
+		"run `cargoship resume %s` to continue it", e.UploadID, signalName(e.Signal), e.UploadID)
+}
+
+func (e *resumeInterruptedError) Unwrap() error { return e.InterruptedError }
 
 // requireResumeEncryption enforces the config file's security.require_encryption
 // for `resume` (#1459). A resume stores the rest of the upload under the key the

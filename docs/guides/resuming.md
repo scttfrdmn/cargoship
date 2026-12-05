@@ -91,6 +91,13 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   with it. Use `--force-restart` to start a new upload instead. Before v0.51.0 a
   key or `--encrypt-manifest` added at resume was taken, so the chunks stored
   before the resume and after it were encrypted differently.
+- **Storage class** (since v0.52.0). `upload --resume` stores the rest of the
+  upload in the storage class it started with, as `cargoship resume` does,
+  whatever `--storage-class` or the config file defaults to now. These exit `2`:
+  a `--storage-class` that names another class, `--auto-tier` added to an
+  upload that started without it, and `--auto-tier` left off one that started
+  with it. Use `--force-restart` to start a new upload instead. Before v0.52.0
+  the rest went to the flag's default class, beside chunks stored in another.
 - **Settings.** `cargoship resume <upload-id>` rebuilds every upload setting from the
   saved state, including per-file checksums, exclude patterns and `--tag-chunks`.
 - **Budgets.** `cargoship resume` checks the upload's project budget for what is
@@ -139,6 +146,12 @@ when it started and was last saved, and its status. An upload is complete only o
 its final manifest is written. One that stored every file but was interrupted
 before that shows `Every file stored; resume writes the final manifest`: resume it
 to write the manifest.
+
+Since v0.52.0, `cargoship resume <upload-id>` stops on Ctrl-C or `SIGTERM` as an
+upload does. It saves both checkpoints, exits `130` or `143`, and names the
+command that continues it. A resume that fails lists the errors that failed it,
+and keeps what it stored. Before v0.52.0 a signal killed it mid-run, and a
+failure said only `resume did not complete successfully`.
 
 ## Cleaning up
 

@@ -3,7 +3,9 @@
 package cmd
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -30,6 +32,11 @@ func TestResumeCmd_StopsOnASignal(t *testing.T) {
 	e.interruptedPipelineUpload(t, src, prefix, id, "")
 	held := make(chan struct{}, 1)
 	useEndpoint(t, chunkProxy(t, func(_ http.ResponseWriter, r *http.Request) bool {
+		// Read first: the server sees the client go only once the body is read.
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return true
+		}
 		select {
 		case held <- struct{}{}:
 		default:
@@ -38,6 +45,7 @@ func TestResumeCmd_StopsOnASignal(t *testing.T) {
 		case <-r.Context().Done(): // the resume gave up on it
 			return true
 		case <-time.After(20 * time.Second): // nothing gave up on it: let it through
+			r.Body = io.NopCloser(bytes.NewReader(body))
 			return false
 		}
 	}))

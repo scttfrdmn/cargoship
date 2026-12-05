@@ -466,6 +466,14 @@ Examples:
 						if aerr != nil {
 							return aerr
 						}
+						// #1628: and in the storage class it started with.
+						if storageClass, aerr = resumeStorageClass(detectedState, storageClass,
+							cmd.Flags().Changed("storage-class"), autoTier); aerr != nil {
+							return aerr
+						}
+						if !autoTier {
+							jsonRes.StorageClass = storageClass
+						}
 						// #1282: and in the transfer mode it started in.
 						if resumeMode, aerr = resumeTransferMode(detectedState, directUpload, forceDirectUpload, noDirectUpload); aerr != nil {
 							return aerr
@@ -1344,6 +1352,44 @@ Examples:
 	cmd.Flags().BoolVar(&dvcAuto, "dvc-auto", false, "Auto-discover DVC stages from dvc.yaml and annotate each file entry with its stage name")
 
 	return cmd
+}
+
+// resumeStorageClass returns the storage class a resume of state stores the
+// rest of its upload in (#1628): the one the upload started with, as
+// `cargoship resume` uses, whatever --storage-class defaults to now.
+// storageClass is the class the flags and the config file give, classSet
+// whether --storage-class was passed, and autoTier --auto-tier. A
+// --storage-class that names another class exits 2, and so does a resume
+// that turns --auto-tier on or off: each would store the rest of the upload
+// in classes the chunks already stored aren't in. A state saved before the
+// settings were recorded (#1011) says nothing of --auto-tier, and isn't
+// checked for it.
+func resumeStorageClass(state *resume.UploadState, storageClass string, classSet, autoTier bool) (string, error) {
+	const restart = "or use --force-restart to start a new upload"
+	if state.Settings != nil {
+		switch tiered := state.Settings.Tier != nil; {
+		case tiered && !autoTier:
+			return "", fmt.Errorf("%w: upload %s was started with --auto-tier, which picks each chunk's storage class; "+
+				"resume it with --auto-tier and the --tier-* flags it started with, or with `cargoship resume %s`, %s",
+				ErrUsage, state.UploadID, state.UploadID, restart)
+		case !tiered && autoTier:
+			started := state.StorageClass
+			if started == "" {
+				started = string(cargoconfig.StorageClassStandard)
+			}
+			return "", fmt.Errorf("%w: upload %s was started without --auto-tier, and stores its chunks in %s; "+
+				"resume it without --auto-tier, %s", ErrUsage, state.UploadID, started, restart)
+		}
+	}
+	if autoTier || state.StorageClass == "" {
+		return storageClass, nil
+	}
+	if classSet && !strings.EqualFold(storageClass, state.StorageClass) {
+		return "", fmt.Errorf("%w: upload %s was started with --storage-class %s, and --storage-class is %s; "+
+			"resume it without --storage-class, or with %s, %s",
+			ErrUsage, state.UploadID, state.StorageClass, storageClass, state.StorageClass, restart)
+	}
+	return state.StorageClass, nil
 }
 
 // transporterS3Config is the S3 config the --transporter is built with. It
