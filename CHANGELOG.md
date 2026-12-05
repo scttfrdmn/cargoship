@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.51.0] - 2026-12-05
+
 The fixes from audit 3 (#1415). Writes can no longer land on another upload, or on a dataset version
 that changed under them. `delete` finds what failed and interrupted runs left. Every reader refuses
 a plaintext manifest substituted over KMS-encrypted data. Many inputs that were accepted and then
@@ -15,7 +17,7 @@ ignored are now read or refused. The manifest format is now 2.3 (#1504): a manif
 don't. Readers up to v0.50 still read a 2.3 manifest. The archive layout is unchanged.
 
 ### Upgrade notes
-What to do for each change is on the upgrading page, under "Next release".
+What to do for each change is on the upgrading page, under "v0.51.0".
 - **A plaintext manifest not stored under its data's KMS key is refused** (#1560, #1581) by
   `verify --deep`, `restore`, `restore jobs download`, `download` (and the DVC remote), `browse` and
   the archive shell. Plain `verify` warns. For a genuine one, written since v0.44.0's release by an
@@ -43,6 +45,9 @@ What to do for each change is on the upgrading page, under "Next release".
     `follow_root_symlink` (#1417).
   - `fleet monitor` alerts on an unhealthy writer, and on a fleet with no writers unless
     `--allow-empty`, and `--once` exits 1 for either (#1420, #1421).
+  - The write-only writer policy grants read access to the writer's own manifests, by exact name
+    (#1561). An existing writer gets it when its policy is regenerated with `ghostship iam-policy
+    --write-only` and attached; `init --mint` refuses a writer that exists.
 - **A failed `cargoship sync` deletes what it stored** (#1563), so its role needs `s3:DeleteObject`
   on the prefix. `delete` removes an interrupted upload (#1534) and one that saved no manifest
   (#1563), and refuses while one may still be running.
@@ -105,7 +110,11 @@ What to do for each change is on the upgrading page, under "Next release".
   - `sync --force` and an expired fleet cache keep the dataset ID (#1454).
   - A chain from before v0.31.0 keeps its dataset when a read fails (#1455).
   - A write-only writer whose cache entry a newer CargoShip wrote fails the cycle instead of
-    starting a new dataset (#1582).
+    starting a new dataset (#1582). One whose entry an older cache schema wrote keeps its dataset
+    through the full sync that follows (#1586).
+  - A write-only writer whose dataset HEAD `delete` removed writes a full version in the same
+    dataset instead of chaining to the missing one, and its heartbeat says so (#1561). `delete`
+    warns when a writer's recent heartbeat shows it building on the upload.
   - A cycle diffs against the manifest cache only when every unreadable manifest is an access
     denial (#1455).
 - **`delete` finds what failed and interrupted runs left:** objects under `uploads/<id>/` that the
