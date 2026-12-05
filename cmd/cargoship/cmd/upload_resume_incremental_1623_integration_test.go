@@ -15,6 +15,7 @@ import (
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // TestUpload_ResumeAsTheVersionItStartedAs pins #1623: `upload --resume`
@@ -80,7 +81,6 @@ func TestUpload_ResumeAsTheVersionItStartedAs(t *testing.T) {
 			}
 		}
 		require.Error(t, err, "%v\n%s", args, out)
-		t.Log(err)
 		assert.Equal(t, ExitUsage, ExitCode(err), "%v: %v", args, err)
 		assert.ErrorContains(t, err, id)
 		assert.ErrorContains(t, err, "--force-restart")
@@ -98,6 +98,45 @@ func TestUpload_ResumeAsTheVersionItStartedAs(t *testing.T) {
 	t.Run("an incremental upload resumed without --incremental", func(t *testing.T) {
 		id := interrupted(t, onV1)
 		refused(t, id)
+	})
+	// #1623 review: an interrupted `cargoship sync` saves its state under the
+	// same key, with the files it deleted. `upload --resume` recorded the
+	// version without them, so they came back in a restore.
+	t.Run("a sync's upload, with its deletions", func(t *testing.T) {
+		id := interrupted(t, func(cfg *pipeline.PipelineConfig) {
+			onV1(cfg)
+			cfg.DeletedPaths = []string{filepath.ToSlash(filepath.Join(src, "gone.dat"))}
+		})
+		refused(t, id, "--incremental", "--prev-manifest", prev1)
+		_, err := e.upload(t, src, prefix, "--resume", "--incremental", "--prev-manifest", prev1)
+		assert.ErrorContains(t, err, "cargoship resume "+id)
+	})
+	// #1623 review: nothing has changed since the version it builds on, so
+	// the resume has nothing to upload. It exited 0 as "No changes" and left
+	// the interrupted upload's objects and state behind, to be found again.
+	t.Run("an incremental upload with nothing left to upload", func(t *testing.T) {
+		const prefix = "resume-incr-1623-none"
+		src := interruptedSource(t) // as its full version stores it
+		_, err := e.upload(t, src, prefix, "--direct-upload=false")
+		require.NoError(t, err)
+		base := e.newUploadID(t, prefix)
+		m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, base)
+		require.NoError(t, err)
+		const id = "20261205-1623ffffffff0001"
+		e.interruptedUploadWith(t, src, prefix, id, func(cfg *pipeline.PipelineConfig) {
+			cfg.SyncType, cfg.PreviousUploadID = manifest.SyncTypeIncremental, base
+			cfg.IncludeOnlyFiles = changed // since changed back
+			cfg.DatasetID, cfg.VersionOrdinal = m.DatasetID, 2
+		})
+		out, err := e.upload(t, src, prefix, "--resume", "--incremental", "--prev-manifest", e.prevManifestFile(t, prefix, base))
+		require.Error(t, err, out)
+		assert.NotEqual(t, ExitUsage, ExitCode(err), "%v", err)
+		assert.ErrorContains(t, err, id)
+		assert.ErrorContains(t, err, "cargoship delete s3://"+e.bucket+"/"+prefix+"/uploads/"+id)
+		_, serr := resume.LoadState(id)
+		assert.Error(t, serr, "its state is removed, so the next run isn't refused again")
+		_, err = manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, id)
+		assert.True(t, manifest.IsNotFound(err), "no version is recorded: %v", err)
 	})
 	t.Run("an incremental upload resumed on its own version", func(t *testing.T) {
 		id := interrupted(t, onV1)
