@@ -1421,34 +1421,38 @@ func (p *Pipeline) manifestWriteFailed(ctx context.Context, result *Result, sent
 	p.mu.Lock()
 	p.errors = append(p.errors, err)
 	p.mu.Unlock()
-	fmt.Printf("Error: failed to upload manifest (the uploaded chunks are not restorable without it): %v\n", err)
+	// On stderr, as an error is: it used to go to stdout. Not every caller
+	// prints result.Errors, so the line stays.
+	fmt.Fprintf(os.Stderr, "Error: the final manifest wasn't written, so the uploaded chunks can't be restored: %v\n", err)
 }
 
 // manifestUnconfirmed ends a run whose final manifest, at key, may or may not
 // be stored (#1622): its write failed with werr, and reading the key back
 // failed with rerr. A stored manifest would name every object the run stored,
 // so the run is interrupted, not failed: nothing is cleaned up, and the resume
-// state is kept. Its error says so, on stderr too.
+// state is kept. It prints nothing: the caller reports the error in
+// result.Errors, with what to run next.
 func (p *Pipeline) manifestUnconfirmed(ctx context.Context, result *Result, key string, werr, rerr error) {
-	uerr := &ManifestUnconfirmedError{Bucket: p.config.S3Bucket, Key: key, WriteErr: werr, ReadErr: rerr}
-	p.markInterrupted(ctx, result, uerr)
-	fmt.Fprintf(os.Stderr, "\n⚠️  Upload %s: %v\n", p.config.UploadID, uerr)
+	p.markInterrupted(ctx, result, &ManifestUnconfirmedError{Bucket: p.config.S3Bucket, Key: key, WriteErr: werr, ReadErr: rerr})
 }
 
 // ManifestUnconfirmedError is the error of a run whose final manifest may or
 // may not be stored (#1622): its write failed, as a write does when the
 // response to every attempt is lost, and its key couldn't be read back to
 // tell. Nothing was deleted, and the run's Result is Interrupted: a rerun
-// finishes the upload.
+// finishes the upload. Its message doesn't say how to rerun; each caller
+// adds that, since upload, resume and sync each rerun differently.
 type ManifestUnconfirmedError struct {
 	Bucket, Key string
 	WriteErr    error // the write's error
 	ReadErr     error // the read-back's
 }
 
+// Error says the final manifest may or may not be stored, why, and that
+// nothing was deleted.
 func (e *ManifestUnconfirmedError) Error() string {
 	return fmt.Sprintf("the final manifest s3://%s/%s may or may not be stored: its write failed (%v), and reading it back "+
-		"failed (%v). Nothing was deleted, so every object it would name is kept; rerun to finish the upload",
+		"failed (%v). Nothing was deleted, so every object it would name is kept",
 		e.Bucket, e.Key, e.WriteErr, e.ReadErr)
 }
 

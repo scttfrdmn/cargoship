@@ -132,6 +132,7 @@ func TestUpload_RejectedManifestWriteIsCleanedUp(t *testing.T) {
 			assert.False(t, r.Interrupted, "S3 refused the write, so the manifest is not stored: the run failed")
 			assert.Contains(t, errorsText(r), c.code)
 			assert.NotContains(t, errorsText(r), "may or may not be stored")
+			assert.Equal(t, 1, strings.Count(errorsText(r), "failed to upload manifest"), "the cause is wrapped once: %s", errorsText(r))
 			assert.Zero(t, reads, "a write S3 refused is not read back")
 			assert.Empty(t, f.keys(t, u.prefix), "the failed upload deletes what it stored")
 		})
@@ -202,6 +203,7 @@ func TestUpload_ManifestKeyTakenIsNotReadBackAgain(t *testing.T) {
 	msg := errorsText(r)
 	assert.Contains(t, msg, "taken by another upload")
 	assert.NotContains(t, msg, "may or may not be stored")
+	assert.Equal(t, 1, strings.Count(msg, "failed to upload manifest"), "the cause is wrapped once: %s", msg)
 	var data int
 	for _, k := range f.keys(t, u.prefix) {
 		if strings.Contains(k, "/chunk-") {

@@ -110,13 +110,17 @@ then run it again without `--dry-run`.
 ### "may or may not be stored": the final manifest's write failed
 
 ```
-⚠️  Upload 20260721-a1b2c3d4: the final manifest s3://my-bucket/archives/uploads/20260721-a1b2c3d4/manifest.json.gz may or may not be stored: its write failed (…), and reading it back failed (…). Nothing was deleted, so every object it would name is kept; rerun to finish the upload
+⚠️  Upload 20260721-a1b2c3d4: the final manifest is unconfirmed
+Error: the final manifest s3://my-bucket/archives/uploads/20260721-a1b2c3d4/manifest.json.gz may or may not be stored: its write failed (…), and reading it back failed (…). Nothing was deleted, so every object it would name is kept. Run the same command with --resume: it writes the manifest if it isn't stored, and refuses with "already completed" if it is, and the upload is then complete
 ```
 
 A write can fail after S3 stored it: the response, and the response to every
 retry, was lost, as when the network drops. So when the final manifest's write
 fails, `upload` and `sync` read the manifest's key back before they delete
-anything ([#1622](https://github.com/scttfrdmn/cargoship/issues/1622)):
+anything ([#1622](https://github.com/scttfrdmn/cargoship/issues/1622)). They
+skip the read when the write's error already settles it: S3 answered it with a
+4xx such as `AccessDenied` (other than `412` and `409`), so nothing is stored,
+or the write's own check found another upload's manifest at the key.
 
 - **The manifest stored there is this run's**, byte for byte: the upload is
   complete, and the run says
@@ -125,12 +129,14 @@ anything ([#1622](https://github.com/scttfrdmn/cargoship/issues/1622)):
   as above.
 - **The key can't be read back either**: the run deletes nothing, keeps its
   resume state, prints the message above on stderr and exits `1`. After
-  `upload`, run the same command with `--resume`. It writes the manifest if it
-  isn't stored, and refuses with "already completed" if it is: the upload is
-  then complete. After `sync`, run `sync` again. If the manifest is stored, it
+  `upload` (or `create upload`), run the same command with `--resume`. It
+  writes the manifest if it isn't stored, and refuses with "already completed"
+  if it is: the upload is then complete. After `cargoship resume <upload-id>`,
+  run it again. After `sync`, run `sync` again. If the manifest is stored, it
   finds that version; if not, it uploads the changes again, and the first run's
   objects stay under `uploads/<upload-id>/` with no manifest, for
-  `cargoship delete` to remove.
+  `cargoship delete` to remove. A [`ghostship`](/enterprise/ghost-ship) agent
+  logs the error, and its next cycle is the rerun.
 
 Releases up to v0.51.1 counted every failed manifest write as a failed run, and
 its cleanup deleted the objects a stored manifest names. In a `sync` (v0.51.0 and

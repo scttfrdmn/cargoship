@@ -131,7 +131,14 @@ func TestManifestWriteFailed(t *testing.T) {
 			if writeErr == nil {
 				writeErr = lost
 			}
-			p.manifestWriteFailed(ctx, result, &sent, writeErr)
+			stderr := captureStderr(t, func() { p.manifestWriteFailed(ctx, result, &sent, writeErr) })
+			// A run that failed says so on stderr. An unconfirmed one prints
+			// nothing: the CLI reports it, with what to run next.
+			if c.wantSuccess || c.wantInterrupted {
+				assert.Empty(t, stderr)
+			} else {
+				assert.Contains(t, stderr, "Error: the final manifest wasn't written")
+			}
 
 			if c.noRead {
 				assert.Zero(t, c.getter.gets, "the write's error settles it; the key isn't read again")
@@ -201,6 +208,7 @@ func TestManifestUnconfirmedError(t *testing.T) {
 	err := &ManifestUnconfirmedError{Bucket: "b", Key: "k", WriteErr: werr, ReadErr: rerr}
 	assert.Contains(t, err.Error(), "s3://b/k may or may not be stored")
 	assert.Contains(t, err.Error(), "Nothing was deleted")
+	assert.NotContains(t, err.Error(), "rerun", "each caller says how to rerun")
 	assert.ErrorIs(t, err, werr)
 	assert.ErrorIs(t, err, rerr)
 }
