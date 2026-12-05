@@ -8,8 +8,8 @@ backported.
 
 | Version | Supported |
 | ------- | --------- |
-| 0.50.x  | :white_check_mark: |
-| < 0.50  | :x: |
+| 0.51.x  | :white_check_mark: |
+| < 0.51  | :x: |
 
 Always run the [latest release](https://github.com/scttfrdmn/cargoship/releases/latest).
 
@@ -62,7 +62,7 @@ workflow*.
 SBOMs alike.
 
 ```bash
-TAG=v0.50.0
+TAG=v0.51.0
 gh release download "$TAG" --repo scttfrdmn/cargoship \
   --pattern 'checksums.txt' --pattern 'checksums.txt.sigstore.json' \
   --pattern 'cargoship_*'
@@ -80,8 +80,8 @@ sha256sum --check --ignore-missing checksums.txt   # macOS: shasum -a 256 -c --i
 
 Both commands must succeed. The first failing means the file did not come from
 this workflow; the second failing means a download does not match what was
-signed. Note `--certificate-identity` pins the **tag** — verifying `v0.49.0`
-artifacts against a `v0.50.0` identity is expected to fail.
+signed. Note `--certificate-identity` pins the **tag** — verifying `v0.50.0`
+artifacts against a `v0.51.0` identity is expected to fail.
 
 `checksums.txt` alone proves neither of these things: it travels over the same
 channel as the artifacts it attests, so anyone able to alter one could alter both.
