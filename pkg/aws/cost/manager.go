@@ -58,8 +58,6 @@ type BudgetTracker struct {
 	maxBudget      float64
 	alertThreshold float64
 	currentSpend   float64
-	lastAlertSent  time.Time
-	alertCooldown  time.Duration
 }
 
 // CostApprovalRequest represents a request for cost approval
@@ -153,7 +151,6 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 	budgetTracker := &BudgetTracker{
 		maxBudget:      cfg.MaxMonthlyBudget,
 		alertThreshold: cfg.AlertThreshold,
-		alertCooldown:  24 * time.Hour, // Don't spam alerts
 	}
 
 	// Load persisted budget state so `budget set` survives across CLI
@@ -728,25 +725,22 @@ func (m *Manager) checkAndSendBudgetAlerts(ctx context.Context) error {
 	currentSpend := m.GetCurrentMonthSpend()
 	budgetUsed := currentSpend / m.config.MaxMonthlyBudget
 
-	// Check if alert threshold exceeded and cooldown period passed
 	if budgetUsed > m.config.AlertThreshold {
-		timeSinceLastAlert := time.Since(m.budgetTracker.lastAlertSent)
-		if timeSinceLastAlert > m.budgetTracker.alertCooldown {
-			m.logger.Warn("Budget alert triggered",
-				"current_spend", currentSpend,
-				"max_budget", m.config.MaxMonthlyBudget,
-				"budget_used_percent", budgetUsed*100,
-				"alert_threshold_percent", m.config.AlertThreshold*100)
+		m.logger.Warn("Budget alert triggered",
+			"current_spend", currentSpend,
+			"max_budget", m.config.MaxMonthlyBudget,
+			"budget_used_percent", budgetUsed*100,
+			"alert_threshold_percent", m.config.AlertThreshold*100)
 
-			// Issue #133: Send actual alert notifications via configured channels
-			// Check global budget and send alert if needed
-			if err := m.CheckAndNotifyBudgetStatus(ctx, "", m.notifier); err != nil {
-				m.logger.Error("Failed to send budget alert", "error", err)
-				return fmt.Errorf("failed to send budget alert: %w", err)
-			}
-
-			// Update last alert timestamp to respect cooldown
-			m.budgetTracker.lastAlertSent = time.Now()
+		// Issue #133: Send actual alert notifications via configured channels.
+		// The notifier's cooldown (#1605) is the only one: per alert type and
+		// channel, started only by a delivery, and a more severe alert passes
+		// it. This path kept its own as well, blind to type and severity and
+		// started whether or not anything was delivered, so the 80% warning
+		// held back the over-budget critical for 24h.
+		if err := m.CheckAndNotifyBudgetStatus(ctx, "", m.notifier); err != nil {
+			m.logger.Error("Failed to send budget alert", "error", err)
+			return fmt.Errorf("failed to send budget alert: %w", err)
 		}
 	}
 

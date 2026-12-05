@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/internal/testutil"
+	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 )
 
 // alertLog is a webhook server that records each alert it receives.
@@ -163,4 +165,122 @@ func TestCooldown_ScopesAreApart(t *testing.T) {
 		require.NoError(t, n.SendAlert(ctx, a))
 	}
 	assert.Len(t, log.types(), len(alerts), "and each is held by its own cooldown")
+}
+
+// legacyBudgetWebhookManager builds a Manager with a legacy monthly budget of
+// $10 alerting at 80%, whose notifier delivers to srvURL.
+func legacyBudgetWebhookManager(t *testing.T, srvURL string) *Manager {
+	t.Helper()
+	mgr, err := NewManager(&config.CostControlConfig{MaxMonthlyBudget: 10, AlertThreshold: 0.8}, aws.Config{}, nil)
+	require.NoError(t, err)
+	require.NoError(t, mgr.UpdateAlertConfig(&BudgetAlertConfig{
+		Enabled: true, WebhookEnabled: true, WebhookURL: srvURL, WebhookTimeout: 5 * time.Second,
+		CooldownPeriod: 24 * time.Hour, SendProjectAlerts: true, SendGlobalAlerts: true,
+	}))
+	return mgr
+}
+
+// TestCheckAndSendBudgetAlerts_WarningDoesNotHoldBackTheCritical: the
+// cost-recording path kept a cooldown of its own (budgetTracker.lastAlertSent),
+// blind to alert type and severity. After the 80% warning it held back the
+// over-budget critical for 24h, which the notifier's cooldown (#1605) sends.
+func TestCheckAndSendBudgetAlerts_WarningDoesNotHoldBackTheCritical(t *testing.T) {
+	testutil.RequireNoGoroutineLeak(t)
+	isolateBudgetStore(t)
+	srv, log := newAlertLog(t)
+	mgr := legacyBudgetWebhookManager(t, srv.URL)
+	ctx := context.Background()
+
+	mgr.GetReporter().RecordCost(CostRecord{Operation: "upload", Service: "s3", Cost: 8.5, Timestamp: time.Now()})
+	require.NoError(t, mgr.checkAndSendBudgetAlerts(ctx))
+	require.Equal(t, []BudgetAlertType{AlertTypeCostThreshold}, log.types())
+
+	mgr.GetReporter().RecordCost(CostRecord{Operation: "upload", Service: "s3", Cost: 5, Timestamp: time.Now()})
+	require.NoError(t, mgr.checkAndSendBudgetAlerts(ctx))
+	assert.Equal(t, []BudgetAlertType{AlertTypeCostThreshold, AlertTypeCostOverBudget}, log.types(),
+		"the over-budget critical must be sent during the warning's cooldown")
+
+	require.NoError(t, mgr.checkAndSendBudgetAlerts(ctx))
+	assert.Len(t, log.types(), 2, "a repeated critical is held by the notifier's cooldown")
+}
+
+// TestCheckAndSendBudgetAlerts_NothingDeliveredStartsNoCooldown: the outer
+// cooldown started whenever the check returned no error, delivered or not.
+// With alerts off, a check delivered nothing and started it, so once alerts
+// were turned on (a Reload adopts `alerts configure` from another process) a
+// long-running process held its alerts back for 24h.
+func TestCheckAndSendBudgetAlerts_NothingDeliveredStartsNoCooldown(t *testing.T) {
+	testutil.RequireNoGoroutineLeak(t)
+	isolateBudgetStore(t)
+	var got atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		got.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+	mgr := legacyBudgetWebhookManager(t, srv.URL)
+	on := BudgetAlertConfig{
+		Enabled: true, WebhookEnabled: true, WebhookURL: srv.URL, WebhookTimeout: 5 * time.Second,
+		CooldownPeriod: 24 * time.Hour, SendProjectAlerts: true, SendGlobalAlerts: true,
+	}
+	off := on
+	off.Enabled = false
+	require.NoError(t, mgr.UpdateAlertConfig(&off))
+	ctx := context.Background()
+	mgr.GetReporter().RecordCost(CostRecord{Operation: "upload", Service: "s3", Cost: 8.5, Timestamp: time.Now()})
+
+	require.NoError(t, mgr.checkAndSendBudgetAlerts(ctx))
+	require.Zero(t, got.Load(), "alerts are off")
+	require.NoError(t, mgr.UpdateAlertConfig(&on))
+	require.NoError(t, mgr.checkAndSendBudgetAlerts(ctx))
+	assert.Equal(t, int32(1), got.Load(), "an alert that wasn't delivered is sent on the next check")
+}
+
+// TestCooldown_FleetConditionsAreApart: fleet monitor's alerts about a writer
+// (stale, silent, unhealthy) and about an empty fleet all have the
+// stale_writer type and critical severity, so they shared a cooldown: an
+// unhealthy alert for w1 silenced w1's stale alert for 24h once its host died.
+// Each condition has a cooldown of its own; the wire type stays stale_writer.
+func TestCooldown_FleetConditionsAreApart(t *testing.T) {
+	testutil.RequireNoGoroutineLeak(t)
+	isolateBudgetStore(t)
+	srv, log := newAlertLog(t)
+	mgr := staleWriterWebhookManager(t, srv.URL, 24*time.Hour)
+	ctx := context.Background()
+	send := func() {
+		t.Helper()
+		require.NoError(t, mgr.NotifyUnhealthyWriter(ctx, "w1", "config_error", time.Hour, 2*time.Hour))
+		require.NoError(t, mgr.NotifyStaleWriter(ctx, "w1", 3*time.Hour, 2*time.Hour))
+		require.NoError(t, mgr.NotifySilentWriter(ctx, "w1", "no heartbeat", 3*time.Hour, 2*time.Hour))
+		// The target is carried in ProjectID; one named like a writer shares its scope.
+		require.NoError(t, mgr.NotifyEmptyFleet(ctx, "w1", "check the S3 URL", 2*time.Hour))
+	}
+
+	send()
+	require.Len(t, log.types(), 4, "each condition has its own cooldown")
+	for _, ty := range log.types() {
+		assert.Equal(t, AlertTypeStaleWriter, ty, "the wire type is unchanged")
+	}
+	send()
+	assert.Len(t, log.types(), 4, "and each is held by its own cooldown")
+}
+
+// TestCooldown_ExpiredEntriesArePruned: the cooldown map was never pruned, and
+// a rebuilt notifier carries it over, so a long-running fleet monitor kept an
+// entry for every writer, project and type it had ever alerted on.
+func TestCooldown_ExpiredEntriesArePruned(t *testing.T) {
+	testutil.RequireNoGoroutineLeak(t)
+	srv, _ := newAlertLog(t)
+	n := NewBudgetAlertNotifier(&BudgetAlertConfig{
+		Enabled: true, WebhookEnabled: true, WebhookURL: srv.URL, WebhookTimeout: 5 * time.Second,
+		CooldownPeriod: time.Hour, SendProjectAlerts: true, SendGlobalAlerts: true,
+	}, aws.Config{})
+	expired := cooldownKey{scope: "fleet:gone", kind: AlertTypeStaleWriter, channel: "webhook"}
+	held := cooldownKey{scope: "project:p", kind: AlertTypeCostThreshold, channel: "webhook"}
+	n.cooldowns[expired] = cooldownEntry{at: time.Now().Add(-2 * time.Hour), severity: SeverityCritical}
+	n.cooldowns[held] = cooldownEntry{at: time.Now(), severity: SeverityWarning}
+
+	require.NoError(t, n.SendAlert(context.Background(), &BudgetAlert{Type: AlertTypeCostOverBudget, Severity: SeverityCritical, ProjectID: "q"}))
+	assert.NotContains(t, n.cooldowns, expired, "an entry past the cooldown period is dropped")
+	assert.Contains(t, n.cooldowns, held, "one still within it is kept")
 }
