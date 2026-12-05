@@ -180,8 +180,8 @@ cargoship budget set <project-id> [flags]
 |------|---------|---------|
 | `--cost` | Max cost budget in USD (0 = unlimited) | 0 |
 | `--volume` | Max volume quota in GB (0 = unlimited) | 0 |
-| `--cost-alert` | Cost alert threshold, 0.0–1.0 | 0.8 |
-| `--volume-alert` | Volume alert threshold, 0.0–1.0 | 0.75 |
+| `--cost-alert` | Cost alert threshold, 0.0–1.0 (0 = no threshold alert) | 0.8 |
+| `--volume-alert` | Volume alert threshold, 0.0–1.0 (0 = no threshold alert) | 0.75 |
 
 Only the flags you pass change. On an existing budget, every limit and threshold
 you leave out keeps its value; the defaults apply to a new budget. To remove a
@@ -203,6 +203,14 @@ cargoship budget set clinical-2026 --cost 0 --volume 0
 Alert thresholds decide *when you're warned*, not when uploads are blocked —
 blocking always happens at 100% of the limit. Lower thresholds for high-risk
 projects, higher for stable ones.
+
+A threshold of 0 turns off the threshold alert, for a project and for the
+global ceiling alike. Going over the limit still alerts. A budget in the
+[config file](/guides/config/files) that leaves out `alert_threshold` or
+`volume_alert_threshold` has a threshold of 0. Budgets in the config file are
+checked like `budget set`'s: a limit that isn't a finite number, or a threshold
+outside 0.0–1.0 (`80` meant as 80%, say), stops every command that reads
+budgets.
 
 ## Checking status
 

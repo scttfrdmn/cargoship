@@ -61,6 +61,10 @@ type s3Store struct {
 	// can skip objects it would rewrite byte-for-byte. Not writing an unchanged
 	// object keeps writers that touch different projects from conflicting.
 	loaded map[string]loadedObject
+
+	// wait backs off between Load's reads of a store that changed while it
+	// read it (#1609); nil is mergeSaveBackoff.
+	wait func(attempt int)
 }
 
 // loadedObject is one store object as read by Load.
@@ -224,20 +228,27 @@ const loadAttempts = 5
 var errStoreMoved = errors.New("the store's objects changed while they were read")
 
 // loadFromS3 reads the whole store, again if a write changed its objects while
-// it read them (#1609), and gives up with ErrBudgetStoreConflict after
-// loadAttempts reads.
+// it read them (#1609), backing off between reads, and gives up with
+// ErrBudgetStoreConflict after loadAttempts reads.
 //
 // A read lists the objects and then gets them one at a time. `budget set` and
 // `budget remove` move a project's records between global.json and the
 // project's object in two writes (Save), so a read that listed before a move
 // and got the objects after it could see the records in neither: a set's new
 // object wasn't listed, and a remove's object was gone. A budget gate reading
-// then under-counted the project's spend. A listed object that is gone, or a
-// listing that differs once the objects are read, means a move overlapped the
-// read; a read that sees neither got each object either before or after any
-// move, and the records are in one of them (appendDistinct counts a record in
-// both once).
+// then under-counted the project's spend. So each object read must be the one
+// listed, at the ETag the listing gave it: a read then holds the store as it
+// was when it was listed, when each record was in one object at least
+// (appendDistinct counts a record in both once). Comparing names alone missed
+// a set and a remove that both landed during the read: the names were the
+// same, and global.json had been read between them, without the records. A
+// listed object that is gone, or (for a listing without ETags) names that
+// differ once the objects are read, are a move as well.
 func (s *s3Store) loadFromS3() (LedgerState, Token, error) {
+	wait := s.wait
+	if wait == nil {
+		wait = mergeSaveBackoff
+	}
 	for attempt := 1; ; attempt++ {
 		state, tok, err := s.loadOnce()
 		if !errors.Is(err, errStoreMoved) {
@@ -247,7 +258,14 @@ func (s *s3Store) loadFromS3() (LedgerState, Token, error) {
 			return LedgerState{}, "", fmt.Errorf("%w: s3://%s/%s: %d reads in a row: %w",
 				ErrBudgetStoreConflict, s.bucket, s.prefix, loadAttempts, err)
 		}
+		wait(attempt)
 	}
+}
+
+// movedSinceListed reports whether an object read at etag isn't the one the
+// listing gave listed (#1609). A listing that gave no ETag can't tell.
+func movedSinceListed(etag, listed string) bool {
+	return listed != "" && etag != listed
 }
 
 // storeKeys is the store's own objects among keys, global.json and the project
@@ -266,7 +284,7 @@ func (s *s3Store) storeKeys(keys []string) []string {
 
 // loadOnce is one read of the whole store, or errStoreMoved.
 func (s *s3Store) loadOnce() (LedgerState, Token, error) {
-	keys, err := s.listKeys()
+	keys, etags, err := s.listObjects()
 	if err != nil {
 		return LedgerState{}, "", err
 	}
@@ -284,6 +302,9 @@ func (s *s3Store) loadOnce() (LedgerState, Token, error) {
 		}
 		if body == nil {
 			return LedgerState{}, "", fmt.Errorf("%w: %s was listed, then gone", errStoreMoved, s.globalKey())
+		}
+		if movedSinceListed(etag, etags[s.globalKey()]) {
+			return LedgerState{}, "", fmt.Errorf("%w: %s changed after it was listed", errStoreMoved, s.globalKey())
 		}
 		var gd globalDoc
 		if uErr := json.Unmarshal(body, &gd); uErr != nil {
@@ -312,6 +333,9 @@ func (s *s3Store) loadOnce() (LedgerState, Token, error) {
 		if body == nil {
 			return LedgerState{}, "", fmt.Errorf("%w: %s was listed, then gone", errStoreMoved, key)
 		}
+		if movedSinceListed(etag, etags[key]) {
+			return LedgerState{}, "", fmt.Errorf("%w: %s changed after it was listed", errStoreMoved, key)
+		}
 		var pd projectDoc
 		if uErr := json.Unmarshal(body, &pd); uErr != nil {
 			return LedgerState{}, "", s.corruptObjectError(key, uErr)
@@ -332,8 +356,10 @@ func (s *s3Store) loadOnce() (LedgerState, Token, error) {
 		}
 	}
 
-	// An object created (or deleted) since the listing: a move overlapped.
-	after, err := s.listKeys()
+	// An object created (or deleted) since the listing: a move overlapped. With
+	// ETags in the listing, the reads above already hold the store as listed;
+	// this is the check for a listing without them.
+	after, _, err := s.listObjects()
 	if err != nil {
 		return LedgerState{}, "", err
 	}
@@ -468,8 +494,11 @@ func (s *s3Store) getObject(key string) ([]byte, string, error) {
 	return body, aws.ToString(out.ETag), nil
 }
 
-func (s *s3Store) listKeys() ([]string, error) {
+// listObjects lists the objects under the store's prefix: their keys, and the
+// ETag the listing gave each (#1609).
+func (s *s3Store) listObjects() ([]string, map[string]string, error) {
 	var keys []string
+	etags := map[string]string{}
 	var token *string
 	for {
 		out, err := s.client.ListObjectsV2(s.ctx, &s3.ListObjectsV2Input{
@@ -478,17 +507,19 @@ func (s *s3Store) listKeys() ([]string, error) {
 			ContinuationToken: token,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("list %s: %w", s.prefix, err)
+			return nil, nil, fmt.Errorf("list %s: %w", s.prefix, err)
 		}
 		for _, obj := range out.Contents {
-			keys = append(keys, aws.ToString(obj.Key))
+			k := aws.ToString(obj.Key)
+			keys = append(keys, k)
+			etags[k] = aws.ToString(obj.ETag)
 		}
 		if out.IsTruncated == nil || !*out.IsTruncated {
 			break
 		}
 		token = out.NextContinuationToken
 	}
-	return keys, nil
+	return keys, etags, nil
 }
 
 // --- helpers ---

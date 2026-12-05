@@ -141,7 +141,7 @@ func (cr *CostReporter) buildComplianceReport(budgetID, grantNumber, reportType 
 		GrantNumber:    grantNumber,
 		BudgetID:       budgetID,
 		Currency:       "USD",
-		TotalFiles:     int64(carried.Records),
+		TotalFiles:     int64(carried.operations()), // #1609: operations, not records
 		TotalSizeGB:    carried.SizeGB,
 		TotalCost:      carried.Cost,
 		PeriodStart:    carried.First,

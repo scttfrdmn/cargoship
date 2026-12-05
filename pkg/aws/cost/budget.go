@@ -397,7 +397,8 @@ func (m *Manager) projectBudgetStatusAt(projectID string, now time.Time) (*Budge
 		volumeUsed = currentVolumeGB / projectBudget.MaxVolumeGB
 		volumeRemaining = projectBudget.MaxVolumeGB - currentVolumeGB
 		overVolume = volumeUsed > 1.0
-		volumeAlertTriggered = volumeUsed > projectBudget.VolumeAlertThreshold
+		// #1609: a threshold of 0 is no threshold alert, as for the ceiling.
+		volumeAlertTriggered = alertsPast(volumeUsed, projectBudget.VolumeAlertThreshold)
 		if historyDays > 0 {
 			dailyVolumeBurnRate = currentVolumeGB / float64(historyDays)
 		}
@@ -442,7 +443,7 @@ func (m *Manager) projectBudgetStatusAt(projectID string, now time.Time) (*Budge
 		ProjectionDays:    projectionDays,
 
 		OverBudget:     budgetUsed > 1.0,
-		AlertTriggered: projectBudget.MaxBudget > 0 && budgetUsed > alertThreshold,
+		AlertTriggered: projectBudget.MaxBudget > 0 && alertsPast(budgetUsed, alertThreshold),
 
 		// Volume quota fields
 		MaxVolumeGB:          projectBudget.MaxVolumeGB,
@@ -595,6 +596,14 @@ func (u BudgetLimitsUpdate) apply(maxBudget, maxVolumeGB, alert, volumeAlert *fl
 	}
 }
 
+// alertsPast reports whether used (a fraction of a limit) is past an alert
+// threshold. A threshold of 0 is no threshold alert, for every budget (#1609):
+// it meant "never" for the global ceiling and "on any usage" for a project's
+// cost and volume and the budget periods. Being over the limit alerts apart.
+func alertsPast(used, threshold float64) bool {
+	return threshold > 0 && used > threshold
+}
+
 // validateBudgetLimits checks a budget's limits: each is finite, maxima are 0
 // (unlimited) or positive, and alert thresholds are fractions. #1609: NaN and
 // ±Inf got through, to fail when the store was written ("json: unsupported
@@ -606,8 +615,6 @@ func validateBudgetLimits(maxBudget, maxVolumeGB, costAlertThreshold, volumeAler
 	}{
 		{"max budget", maxBudget},
 		{"max volume", maxVolumeGB},
-		{"cost alert threshold", costAlertThreshold},
-		{"volume alert threshold", volumeAlertThreshold},
 	} {
 		if math.IsNaN(f.v) || math.IsInf(f.v, 0) {
 			return fmt.Errorf("%s must be finite (use 0 for unlimited), got %v", f.name, f.v)
@@ -619,11 +626,11 @@ func validateBudgetLimits(maxBudget, maxVolumeGB, costAlertThreshold, volumeAler
 	if maxVolumeGB < 0 {
 		return fmt.Errorf("max volume cannot be negative (use 0 for unlimited)")
 	}
-	if costAlertThreshold < 0 || costAlertThreshold > 1 {
-		return fmt.Errorf("cost alert threshold must be between 0.0 and 1.0")
+	if math.IsNaN(costAlertThreshold) || costAlertThreshold < 0 || costAlertThreshold > 1 {
+		return fmt.Errorf("cost alert threshold must be a fraction from 0.0 to 1.0 (0 is no threshold alert), got %v", costAlertThreshold)
 	}
-	if volumeAlertThreshold < 0 || volumeAlertThreshold > 1 {
-		return fmt.Errorf("volume alert threshold must be between 0.0 and 1.0")
+	if math.IsNaN(volumeAlertThreshold) || volumeAlertThreshold < 0 || volumeAlertThreshold > 1 {
+		return fmt.Errorf("volume alert threshold must be a fraction from 0.0 to 1.0 (0 is no threshold alert), got %v", volumeAlertThreshold)
 	}
 	return nil
 }
@@ -783,7 +790,7 @@ func (m *Manager) GetGlobalTeamBudgetStatus() *BudgetStatus {
 		// #1609: past the threshold, as a project's alert (projectBudgetStatusAt)
 		// and the budgets guide have it. It was >=, so at the threshold the
 		// global budget alerted and a project didn't.
-		status.AlertTriggered = gb.AlertThreshold > 0 && status.BudgetUsed > gb.AlertThreshold
+		status.AlertTriggered = alertsPast(status.BudgetUsed, gb.AlertThreshold)
 	}
 	// #1079: the volume ceiling too, which checkGlobalVolumeCeiling enforces
 	// but the status (and so the global alert) never reported.
@@ -794,7 +801,7 @@ func (m *Manager) GetGlobalTeamBudgetStatus() *BudgetStatus {
 		status.VolumeRemaining = gb.MaxVolumeGB - status.CurrentVolumeGB
 		status.VolumeUsed = status.CurrentVolumeGB / gb.MaxVolumeGB
 		status.OverVolume = status.CurrentVolumeGB > gb.MaxVolumeGB
-		status.VolumeAlertTriggered = gb.VolumeAlertThreshold > 0 && status.VolumeUsed > gb.VolumeAlertThreshold
+		status.VolumeAlertTriggered = alertsPast(status.VolumeUsed, gb.VolumeAlertThreshold)
 	}
 	return status
 }

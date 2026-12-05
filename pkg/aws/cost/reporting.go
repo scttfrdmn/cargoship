@@ -781,6 +781,13 @@ func nearAny(t time.Time, times []time.Time, d time.Duration) bool {
 	return false
 }
 
+// sameOperation reports whether a and b are records of one operation, as
+// countOperations counts them (#1609).
+func sameOperation(a, b CostRecord) bool {
+	return a.JobID != "" && a.JobID == b.JobID && a.Operation == b.Operation && a.FileName == b.FileName &&
+		nearAny(a.Timestamp, []time.Time{b.Timestamp}, sameOperationWithin)
+}
+
 // Utility functions
 func average(values []float64) float64 {
 	if len(values) == 0 {
@@ -1085,7 +1092,7 @@ func (cr *CostReporter) GetProjectSummary(projectID string) (*ProjectSummary, er
 		ByStorageClass:        make(map[string]float64),
 		TotalCost:             carried.Cost,
 		TotalSavings:          carried.DiscountApplied,
-		TotalFiles:            carried.Records,
+		TotalFiles:            carried.operations(), // #1609: operations, not records
 		FirstUpload:           carried.First,
 		LastUpload:            carried.Last,
 		TotalCostListNet:      carried.Amount(),

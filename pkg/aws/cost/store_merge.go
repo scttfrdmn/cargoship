@@ -304,19 +304,41 @@ func trimLedger(records []CostRecord, persisted, limit int, carried map[string]C
 	}
 	old := records[:persisted]
 	sort.SliceStable(old, func(i, j int) bool { return old[i].Timestamp.Before(old[j].Timestamp) })
+	// #1609: the cut never splits an operation's records (an --auto-tier
+	// upload's, one per storage class), or the operation would count on both
+	// sides of it. It moves past them while they are persisted records, else
+	// back before them, leaving the ledger a few records over the cap.
+	for trim < persisted && sameOperation(records[trim-1], records[trim]) {
+		trim++
+	}
+	for trim > 0 && trim < len(records) && sameOperation(records[trim-1], records[trim]) {
+		trim--
+	}
+	if trim == 0 {
+		return records, carried
+	}
 	if carried == nil {
 		carried = make(map[string]CarriedTotals)
 	}
+	byProject := map[string][]CostRecord{}
+	var ids []string
 	for _, r := range old[:trim] {
-		c := carried[r.ProjectID]
-		c.add(r)
-		carried[r.ProjectID] = c
+		if _, ok := byProject[r.ProjectID]; !ok {
+			ids = append(ids, r.ProjectID)
+		}
+		byProject[r.ProjectID] = append(byProject[r.ProjectID], r)
+	}
+	for _, id := range ids {
+		c := carried[id]
+		c.addOperations(byProject[id])
+		carried[id] = c
 	}
 	return records[trim:], carried
 }
 
 // saveMerged applies d to a fresh read of store and writes the result with the
-// read's token, retrying when another writer got in first. It never writes when
+// read's token, retrying when another writer got in first: a Save's conflict,
+// or a read that kept meeting other writers' moves (#1609). It never writes when
 // the read fails, so an unreadable store is never overwritten. wait(attempt)
 // backs off between attempts; nil uses jittered exponential backoff.
 func saveMerged(store BudgetStore, d ledgerDelta, wait func(attempt int)) error {
@@ -329,6 +351,12 @@ func saveMerged(store BudgetStore, d ledgerDelta, wait func(attempt int)) error 
 			wait(attempt)
 		}
 		fresh, tok, err := store.Load()
+		if errors.Is(err, ErrBudgetStoreConflict) {
+			// #1609: writers kept moving the store's objects while it was read;
+			// back off and read it again, as after a Save's conflict.
+			lastErr = fmt.Errorf("read budget store before save: %w", err)
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("read budget store before save: %w", err)
 		}

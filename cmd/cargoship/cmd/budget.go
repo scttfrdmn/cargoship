@@ -216,8 +216,8 @@ Examples:
 	const keeps = "; unless passed, an existing budget keeps its own"
 	cmd.Flags().Float64Var(&costBudget, "cost", 0, "Maximum cost budget in USD (0 = unlimited)"+keeps)
 	cmd.Flags().Float64Var(&volumeQuota, "volume", 0, "Maximum volume quota in GB (0 = unlimited)"+keeps)
-	cmd.Flags().Float64Var(&costAlertThreshold, "cost-alert", cost.DefaultCostAlertThreshold, "Cost alert threshold (0.0-1.0)"+keeps)
-	cmd.Flags().Float64Var(&volumeAlertThreshold, "volume-alert", cost.DefaultVolumeAlertThreshold, "Volume alert threshold (0.0-1.0)"+keeps)
+	cmd.Flags().Float64Var(&costAlertThreshold, "cost-alert", cost.DefaultCostAlertThreshold, "Cost alert threshold (0.0-1.0; 0 = no threshold alert)"+keeps)
+	cmd.Flags().Float64Var(&volumeAlertThreshold, "volume-alert", cost.DefaultVolumeAlertThreshold, "Volume alert threshold (0.0-1.0; 0 = no threshold alert)"+keeps)
 	cmd.Flags().BoolVar(&global, "global", false, "Set the org/team-wide budget ceiling (across all projects) instead of a per-project budget")
 
 	return cmd

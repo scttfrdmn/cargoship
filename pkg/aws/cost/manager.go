@@ -9,6 +9,7 @@ import (
 	"maps"
 	"math"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -120,6 +121,30 @@ func newStoreForSpec(ctx context.Context, spec string, awsCfg aws.Config) (Budge
 	return newS3Store(ctx, client, bucket, prefix, &mirror), nil
 }
 
+// validateConfigBudgets checks the budgets the config file sets, as `budget
+// set` checks its own (#1609). They skipped validateBudgetLimits, so a YAML
+// .inf or .nan reached the store and every later save failed to encode it, and
+// a threshold of 80 (meant as 80%) was taken and never alerted.
+func validateConfigBudgets(cfg *config.CostControlConfig) error {
+	ids := make([]string, 0, len(cfg.ProjectBudgets))
+	for id := range cfg.ProjectBudgets {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		b := cfg.ProjectBudgets[id]
+		if err := validateBudgetLimits(b.MaxBudget, b.MaxVolumeGB, b.AlertThreshold, b.VolumeAlertThreshold); err != nil {
+			return fmt.Errorf("config file: cost_control.project_budgets[%q]: %w", id, err)
+		}
+	}
+	if g := cfg.GlobalBudget; g != nil {
+		if err := validateBudgetLimits(g.MaxBudget, g.MaxVolumeGB, g.AlertThreshold, g.VolumeAlertThreshold); err != nil {
+			return fmt.Errorf("config file: cost_control.global_budget: %w", err)
+		}
+	}
+	return nil
+}
+
 // newManagerWithStore is the injectable constructor used by tests to supply a
 // custom BudgetStore. Production code uses NewManager.
 func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logger *slog.Logger, store BudgetStore) (*Manager, error) {
@@ -132,6 +157,9 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 	}
 	if store == nil {
 		store = localStore{}
+	}
+	if err := validateConfigBudgets(cfg); err != nil {
+		return nil, err
 	}
 
 	// Initialize pricing manager
@@ -615,7 +643,7 @@ func (m *Manager) GetBudgetStatus() map[string]interface{} {
 
 			// Status flags
 			"over_budget":     budgetUsed > 1.0,
-			"alert_triggered": capped && budgetUsed > budgetPeriod.AlertThreshold,
+			"alert_triggered": capped && alertsPast(budgetUsed, budgetPeriod.AlertThreshold), // #1609: 0 is no threshold alert
 
 			// Grant-specific information
 			"grant_name":      budgetPeriod.GrantName,
@@ -652,7 +680,7 @@ func (m *Manager) getLegacyBudgetStatus(currentSpend float64) map[string]interfa
 	if m.config.MaxMonthlyBudget > 0 {
 		budgetUsed = currentSpend / m.config.MaxMonthlyBudget
 		remaining = m.config.MaxMonthlyBudget - currentSpend
-		alerting = budgetUsed > m.config.AlertThreshold
+		alerting = alertsPast(budgetUsed, m.config.AlertThreshold) // #1609: 0 is no threshold alert
 	}
 
 	return map[string]interface{}{

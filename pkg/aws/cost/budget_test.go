@@ -128,7 +128,7 @@ func TestSetProjectBudgetValidation(t *testing.T) {
 			costAlert:     1.5,
 			volumeAlert:   0.75,
 			expectError:   true,
-			errorContains: "cost alert threshold must be between 0.0 and 1.0",
+			errorContains: "cost alert threshold must be a fraction from 0.0 to 1.0",
 		},
 		{
 			name:          "Invalid cost alert threshold (< 0.0)",
@@ -138,7 +138,7 @@ func TestSetProjectBudgetValidation(t *testing.T) {
 			costAlert:     -0.1,
 			volumeAlert:   0.75,
 			expectError:   true,
-			errorContains: "cost alert threshold must be between 0.0 and 1.0",
+			errorContains: "cost alert threshold must be a fraction from 0.0 to 1.0",
 		},
 		{
 			name:          "Invalid volume alert threshold (> 1.0)",
@@ -148,7 +148,7 @@ func TestSetProjectBudgetValidation(t *testing.T) {
 			costAlert:     0.8,
 			volumeAlert:   1.2,
 			expectError:   true,
-			errorContains: "volume alert threshold must be between 0.0 and 1.0",
+			errorContains: "volume alert threshold must be a fraction from 0.0 to 1.0",
 		},
 		{
 			name:          "Invalid volume alert threshold (< 0.0)",
@@ -158,7 +158,7 @@ func TestSetProjectBudgetValidation(t *testing.T) {
 			costAlert:     0.8,
 			volumeAlert:   -0.5,
 			expectError:   true,
-			errorContains: "volume alert threshold must be between 0.0 and 1.0",
+			errorContains: "volume alert threshold must be a fraction from 0.0 to 1.0",
 		},
 		{
 			name:        "Valid: zero budget (unlimited)",
