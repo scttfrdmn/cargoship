@@ -1827,7 +1827,13 @@ func (f encryptionFlags) keySource() string {
 // stored the chunks before the resume and after it under different encryption
 // within one upload.
 func resumeEncryption(state *resume.UploadState, f encryptionFlags) (string, bool, error) {
-	const restart = "or use --force-restart to start a new upload"
+	return resumeEncryptionOr(state, f, "or use --force-restart to start a new upload")
+}
+
+// resumeEncryptionOr is resumeEncryption for a command whose refusals name
+// restart, how it starts a new upload instead (#1624: create upload has no
+// --force-restart).
+func resumeEncryptionOr(state *resume.UploadState, f encryptionFlags, restart string) (string, bool, error) {
 	switch {
 	case state.KMSKeyID == "" && f.kmsKeyID != "":
 		return "", false, fmt.Errorf("%w: upload %s was started without a KMS key, and %s would encrypt only the chunks "+

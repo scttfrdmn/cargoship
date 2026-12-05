@@ -22,6 +22,7 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // NewCreatePipelineCmd creates a new command for uploading with the streaming pipeline
@@ -439,6 +440,27 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		_, _ = fmt.Fprintf(out, "✅ Detected upload ID: %s\n", detectedID)
 	}
 
+	// #1624: resume with the KMS key the upload started with, under upload
+	// --resume's rules (#1527). Without --kms-key-id the rest of the chunks
+	// were stored without the key, while the manifest recorded it.
+	if resumeMode {
+		started, err := storedResumeEncryption(ctx, s3Client, bucket, prefix, pipelineConfig.ResumeUploadID)
+		if err != nil {
+			return err
+		}
+		if started != nil {
+			if started.EncryptManifest {
+				return fmt.Errorf("%w: upload %s was started with --encrypt-manifest, which create upload doesn't take; "+
+					"resume it with `cargoship resume %s`", ErrUsage, started.UploadID, started.UploadID)
+			}
+			if kmsKeyID, _, err = resumeEncryptionOr(started, encryptionFlags{kmsKeyID: kmsKeyID, keySet: cmd.Flags().Changed("kms-key-id")},
+				"or run it without --resume to start a new upload"); err != nil {
+				return err
+			}
+			pipelineConfig.KMSKeyID = kmsKeyID
+		}
+	}
+
 	// #1249: the caps, for every directory's upload together. #1294: each is
 	// priced on its own, as one object per file when the pipeline will store
 	// that directory's files directly.
@@ -686,6 +708,30 @@ func createUploadTextProgress(w io.Writer) func(pipeline.Progress) {
 			p.ElapsedTime.Round(time.Second),
 		)
 	}
+}
+
+// storedResumeEncryption returns the encryption upload id was started with, as
+// the state resumeEncryptionOr checks a resume's settings against (#1624):
+// what its partial manifest records, which its final manifest keeps, or, when
+// it has none because it was interrupted before the first save, what its local
+// resume state records. Nil when neither is there; the resume then starts the
+// upload afresh under the ID.
+func storedResumeEncryption(ctx context.Context, client *s3.Client, bucket, prefix, id string) (*resume.UploadState, error) {
+	m, err := manifest.DownloadPartialManifestFromS3(ctx, client, bucket, prefix, id)
+	switch {
+	case err == nil:
+		started := &resume.UploadState{UploadID: id}
+		if e := m.Encryption; e != nil {
+			started.KMSKeyID, started.EncryptManifest = e.DataKMSKeyID, e.ManifestEncrypted
+		}
+		return started, nil
+	case !manifest.IsNotFound(err):
+		return nil, fmt.Errorf("read the partial manifest of upload %s to resume it with its encryption: %w", id, err)
+	}
+	if st, lerr := resume.LoadState(id); lerr == nil && st.Bucket == bucket && manifest.NormalizePrefix(st.Prefix) == prefix {
+		return st, nil
+	}
+	return nil, nil
 }
 
 // partialReader reads the plaintext partial manifest of upload uploadID.
