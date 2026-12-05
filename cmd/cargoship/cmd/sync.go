@@ -45,6 +45,7 @@ func NewSyncCmd() *cobra.Command {
 		tagChunks        bool
 		kmsKeyID         string // #990
 		encryptManifest  bool   // #990
+		trustPlaintext   bool   // #1629: --trust-plaintext-manifest
 		jsonOut          bool   // #1279: print jsonRes on stdout at the end
 		jsonRes          uploadResult
 	)
@@ -232,7 +233,8 @@ version instead.
 			// encrypts this version's. Building it makes no request. In the bucket's
 			// region, with the S3 client (#986).
 			kmsClient := newKMSClient(cfg, s3Client, bucket)
-			store := syncManifestStore{s3: s3Client, kms: kmsClient, bucket: bucket, prefix: prefix}
+			store := syncManifestStore{s3: s3Client, kms: kmsClient, bucket: bucket, prefix: prefix,
+				parent: parentCheck{trust: trustPlaintext, notes: os.Stderr}}
 
 			// Step 1: Try to download previous manifest (if exists and not forced)
 			var previousManifest *manifest.Manifest
@@ -601,6 +603,7 @@ version instead.
 	cmd.Flags().BoolVar(&useChecksum, "checksum", false,
 		"NOT IMPLEMENTED (#678): rejected if set. Change detection is size+mtime; use --force for a full re-upload")
 	cmd.Flags().BoolVar(&trackDeletes, "track-deletes", false, "Track deleted files in manifest")
+	addTrustPlaintextManifestFlag(cmd, &trustPlaintext) // #1629: the version it builds on
 	cmd.Flags().BoolVar(&allowEmptySource, "allow-empty-source", false,
 		"Sync a source directory that holds no files (refused by default: an unmounted share looks empty)")
 	cmd.Flags().IntVar(&maxDeletePercent, "max-delete-percent", manifest.DefaultMaxDeletePercent,
@@ -1009,6 +1012,7 @@ type syncManifestStore struct {
 	kms    *kms.Client // decrypts encrypted manifests (#990); nil = none available
 	bucket string
 	prefix string
+	parent parentCheck // how the versions a sync builds on are judged (#1629)
 }
 
 func (s syncManifestStore) kmsClient() encryption.KMSClient {
@@ -1080,12 +1084,9 @@ func resolveSyncChain(ctx context.Context, s syncManifestStore, latest *manifest
 	if latest == nil {
 		return nil, fmt.Errorf("%w: %s", errNoPreviousManifest, sourcePath)
 	}
-	chain := []*manifest.Manifest{latest}
-	var err error
-	if latest.PreviousManifestID != "" {
-		if chain, err = manifest.ResolveChain(ctx, latest, s.fetcherFor(latest)); err != nil {
-			return nil, fmt.Errorf("resolve the version chain of upload %s: %w", latest.UploadID, err)
-		}
+	chain, err := s.guardedChain(ctx, latest) // #1629: judged as a read judges it
+	if err != nil {
+		return nil, err
 	}
 	for _, m := range chain {
 		if manifest.HasUnreachableLegacyChunks(m) {
@@ -1165,6 +1166,10 @@ func retargetWarning(root manifest.SourceRoot, viaGiven, prev *manifest.Manifest
 // previousManifestReadError is the error sync fails with when the previous state
 // exists but can't be read (#992).
 func previousManifestReadError(bucket, prefix string, err error) error {
+	if ue := (*manifest.UnauthenticatedManifestError)(nil); errors.As(err, &ue) { // #1629
+		return fmt.Errorf("sync refused: %w; %s, or rerun with --force to upload every file as a full version "+
+			"that doesn't build on it", err, trustPlaintextHint)
+	}
 	return fmt.Errorf("cannot read the previous sync state under s3://%s/%s: %w. "+
 		"Refusing to treat it as a first sync: that would re-upload everything as a new chain and hide the problem. "+
 		"Fix the access or the damaged manifest, or rerun with --force to upload everything as a new full version",

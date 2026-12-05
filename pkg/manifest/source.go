@@ -238,9 +238,19 @@ type UnauthenticatedManifestError struct {
 	// couldn't; or, with no DataKey, why how the data it reads is stored
 	// couldn't be (#1615).
 	Err error
+	// Claimed is set when Data is the key the manifest records its data
+	// under, not how a data object is stored: a writer that may not read its
+	// data judges its manifests by that (CheckChain, #1629).
+	Claimed bool
 }
 
 func (e *UnauthenticatedManifestError) Error() string {
+	if e.Claimed {
+		return fmt.Sprintf("upload %s's plaintext manifest %s records its data stored %s, but is stored %s. CargoShip "+
+			"has stored such a manifest under its data key since v0.44.0, and nothing authenticates a plaintext manifest, "+
+			"so this one may have replaced an encrypted manifest (--encrypt-manifest), written by someone who can't use "+
+			"the key: it is not trusted", e.UploadID, e.Location, e.Data, e.Manifest)
+	}
 	if e.DataKey == "" && e.Err != nil {
 		return fmt.Sprintf("upload %s's plaintext manifest %s couldn't be checked against how the data it reads is stored: %v. "+
 			"Nothing else authenticates a plaintext manifest, so it is not trusted", e.UploadID, e.Location, e.Err)
@@ -263,6 +273,11 @@ func (e *UnauthenticatedManifestError) Error() string {
 // Unwrap returns ErrManifestDowngrade.
 func (e *UnauthenticatedManifestError) Unwrap() error { return ErrManifestDowngrade }
 
+// ErrManifestUnchecked means how the data a plaintext manifest decides is
+// stored couldn't be read, so the manifest couldn't be judged (CheckChain,
+// #1629): a HEAD failed for a reason other than the object not being there.
+var ErrManifestUnchecked = errors.New("couldn't check a plaintext manifest against how its data is stored")
+
 // ReadChain is what a ManifestStorageGuard knows of the chain of versions a
 // read resolved (#1615), newest first: the manifest object each version was
 // read from, and which data objects it names, as far as the guard needs them.
@@ -283,6 +298,12 @@ type readVersion struct {
 	// own is the first data object it names under its own root
 	// (uploads/<id>/), resolved; "" when it names none.
 	own string
+	// foreign is the first data object it names under another version's
+	// root, resolved; "" when it names none.
+	foreign string
+	// claim is the KMS key its manifest records its data under
+	// (data_kms_key_id); "" when it records none (#1629).
+	claim string
 }
 
 // NewReadChain summarises chain, the versions a read of an upload resolved,
@@ -297,6 +318,9 @@ func NewReadChain(prefix string, chain []*Manifest, srcs map[string]ManifestSour
 			continue
 		}
 		v := readVersion{id: m.UploadID, src: srcs[m.UploadID]}
+		if m.Encryption != nil {
+			v.claim = m.Encryption.DataKMSKeyID
+		}
 		seen := map[string]bool{}
 		for _, k := range namedObjectKeys(m) {
 			key := ResolveObjectKeyAt(m.Prefix, prefix, m.Bucket, k)
@@ -314,6 +338,9 @@ func NewReadChain(prefix string, chain []*Manifest, srcs map[string]ManifestSour
 				}
 			default:
 				rc.foreign[key] = append(rc.foreign[key], m.UploadID)
+				if v.foreign == "" {
+					v.foreign = key
+				}
 			}
 		}
 		rc.versions = append(rc.versions, v)
@@ -538,12 +565,115 @@ func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 	return verdict
 }
 
+// CheckChain judges the chain as a read of all of its data would, but reads
+// no data: the check sync makes of the versions it builds on (#1629). Each
+// plaintext version is judged against the data it decides, as a read judges
+// it before serving any, and one that names another version's data without
+// vouching for it, against the first such object as well.
+//
+// A writer that may read its manifests but not its data, as a write-only
+// fleet writer, can't see how the data is stored. When S3 denies a HEAD of
+// it, the version is judged by the key its manifest records its data under
+// (data_kms_key_id) instead: CargoShip stores a manifest that records one
+// under a KMS key, so one stored under none is refused. That can't tell one
+// KMS key from another, as the data's own storage can.
+//
+// It returns the refusals, which wrap ErrManifestDowngrade, joined with a
+// failure to read how an object is stored, which wraps ErrManifestUnchecked;
+// nil when there is neither. Notes has what it couldn't prove. A HEAD request
+// or two per plaintext version, and none for an encrypted one.
+func (g *ManifestStorageGuard) CheckChain(ctx context.Context) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.chain == nil {
+		return fmt.Errorf("%w: the guard was given no version chain", ErrManifestUnchecked)
+	}
+	var errs []error
+	for i, v := range g.chain.versions {
+		if g.manifestOf(ctx, v.id).encrypted {
+			continue
+		}
+		_, verdict, lookup := g.judgeVersion(ctx, i)
+		if lookup == nil && verdict == nil && v.foreign != "" && !g.vouches(ctx, v.id) {
+			verdict, lookup = g.checkForeign(ctx, v.foreign)
+		}
+		var ue *UnauthenticatedManifestError
+		switch {
+		case lookup != nil && isAccessDenied(lookup):
+			errs = append(errs, g.judgeClaim(ctx, i))
+		case lookup != nil:
+			errs = append(errs, fmt.Errorf("%w: upload %s: %w", ErrManifestUnchecked, v.id, lookup))
+		case errors.As(verdict, &ue) && ue.Err != nil:
+			// How the manifest object is stored couldn't be read: unchecked, not
+			// refused.
+			errs = append(errs, fmt.Errorf("%w: upload %s: %w", ErrManifestUnchecked, v.id, ue.Err))
+		default:
+			errs = append(errs, verdict)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// checkForeign judges, for CheckChain, the manifests that decide data object
+// key, which a version names under another version's root: verdict is their
+// refusal, and lookup a HEAD of the object that failed. An object that isn't
+// there, or isn't under a KMS key, decides nothing here.
+func (g *ManifestStorageGuard) checkForeign(ctx context.Context, key string) (verdict, lookup error) {
+	out, err := g.c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(g.bucket), Key: aws.String(key)})
+	switch {
+	case isNotFound(err):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("HEAD s3://%s/%s: %w", g.bucket, key, err)
+	}
+	enc := ObjectEncryption{Algorithm: string(out.ServerSideEncryption), KMSKeyID: aws.ToString(out.SSEKMSKeyId)}
+	if !enc.KMS() {
+		return nil, nil
+	}
+	return g.checkObject(ctx, key, enc), nil
+}
+
+// judgeClaim judges chain version i by the KMS key its manifest records its
+// data under, for a writer S3 won't let HEAD the data (CheckChain, #1629). A
+// manifest that records none, or is stored under a KMS key, isn't refused.
+func (g *ManifestStorageGuard) judgeClaim(ctx context.Context, i int) error {
+	v := g.chain.versions[i]
+	if v.claim == "" {
+		return nil
+	}
+	sm := g.manifestOf(ctx, v.id)
+	g.stat(ctx, sm)
+	switch {
+	case sm.err != nil:
+		return fmt.Errorf("%w: upload %s: %w", ErrManifestUnchecked, v.id, sm.err)
+	case !sm.found:
+		return fmt.Errorf("%w: upload %s: no manifest object for it was found", ErrManifestUnchecked, v.id)
+	case sm.enc.KMS():
+		return nil // stored under a KMS key, which takes the right to use one
+	}
+	claimed := ObjectEncryption{Algorithm: string(types.ServerSideEncryptionAwsKms), KMSKeyID: v.claim}
+	if sm.written.Before(g.since) {
+		g.notes = append(g.notes, fmt.Sprintf("upload %s's plaintext manifest %s records its data stored %s, and is stored %s. "+
+			"It was written on %s, before v0.44.0, when CargoShip stored the manifest of a --kms-key-id upload that way, "+
+			"so nothing shows whether it replaced an encrypted manifest", v.id, sm.location, claimed, sm.enc,
+			sm.written.UTC().Format(time.DateOnly)))
+		return nil
+	}
+	return g.refuse(&UnauthenticatedManifestError{UploadID: v.id, Location: sm.location, Manifest: sm.enc,
+		Data: claimed, Claimed: true})
+}
+
 // check judges, for data object key stored as enc, the manifests that decided
 // to read it, and returns what they refused.
 func (g *ManifestStorageGuard) check(ctx context.Context, key string, enc ObjectEncryption) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	errs := []error{g.judgeChain(ctx)}
+	return errors.Join(g.judgeChain(ctx), g.checkObject(ctx, key, enc))
+}
+
+// checkObject is check without judging the chain.
+func (g *ManifestStorageGuard) checkObject(ctx context.Context, key string, enc ObjectEncryption) error {
+	var errs []error
 	namers := g.namersOf(key)
 	sm := g.manifestOf(ctx, g.versionOf(key))
 	if !sm.found && sm.err == nil && sm.uploadID != g.uploadID {
@@ -791,4 +921,93 @@ func (g *ManifestStorageGuard) manifestOf(ctx context.Context, id string) *store
 		}
 	}
 	return sm
+}
+
+// DownloadPlaintextWithSource is DownloadFromS3, also reporting the manifest
+// object it read: the plaintext read sync makes of a dataset whose manifests
+// aren't encrypted, so it can judge them (#1629).
+func DownloadPlaintextWithSource(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID string) (*Manifest, ManifestSource, error) {
+	m, key, err := downloadPlaintextManifest(ctx, s3Client, bucket, prefix, uploadID)
+	if err != nil {
+		return nil, ManifestSource{}, err
+	}
+	if err := checkUploadID(m, uploadID, "s3://"+bucket+"/"+key); err != nil {
+		return nil, ManifestSource{}, err
+	}
+	return m, ManifestSource{Bucket: bucket, Key: key}, nil
+}
+
+// LocateManifest returns upload uploadID's final manifest object of the form
+// given, encrypted or plaintext, as a read of that form finds it: the
+// compressed name before the other, at the current location before the
+// legacy one. It HEADs each name until one is there, so a manifest a lister
+// already read can be judged without reading it again (#1629).
+func LocateManifest(ctx context.Context, c S3ObjectReader, bucket, prefix, uploadID string, encrypted bool) (ManifestSource, error) {
+	names := []string{ManifestFileNameGZ, ManifestFileName}
+	if encrypted {
+		names = []string{EncryptedManifestFileNameGZ, EncryptedManifestFileName}
+	}
+	for _, base := range UploadsPrefixes(prefix) {
+		for _, name := range names {
+			key := base + uploadID + "/" + name
+			_, err := c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+			switch {
+			case isNotFound(err):
+				continue
+			case err != nil:
+				return ManifestSource{}, fmt.Errorf("HEAD s3://%s/%s: %w", bucket, key, err)
+			}
+			return ManifestSource{Bucket: bucket, Key: key, Encrypted: encrypted}, nil
+		}
+	}
+	return ManifestSource{}, fmt.Errorf("upload %s has no manifest under s3://%s/%s", uploadID, bucket, prefix)
+}
+
+// CheckWrittenManifest checks that version written is still stored in the
+// form it was written in (#1629): written is the manifest as its writer wrote
+// it, which a fleet writer's manifest cache holds, and stored the keys listed
+// under its root. An encrypted manifest must still be there, since a
+// plaintext one in its place may have replaced it; and a plaintext one of
+// data stored under a KMS key must be stored under a KMS key too, as
+// CargoShip has stored one since v0.44.0. A HEAD that S3 denies leaves that
+// unchecked and returns nil: the writer may read neither. A refusal wraps
+// ErrManifestDowngrade; any other failure to HEAD, ErrManifestUnchecked.
+func CheckWrittenManifest(ctx context.Context, c S3ObjectReader, bucket string, written *Manifest, stored []string) error {
+	e := written.Encryption
+	if e == nil {
+		return nil
+	}
+	var encrypted, plaintext string
+	for _, k := range stored {
+		switch k[strings.LastIndex(k, "/")+1:] {
+		case EncryptedManifestFileNameGZ, EncryptedManifestFileName:
+			encrypted = k
+		case ManifestFileNameGZ, ManifestFileName:
+			plaintext = k
+		}
+	}
+	switch {
+	case plaintext == "":
+		return nil
+	case e.ManifestEncrypted && encrypted == "":
+		return fmt.Errorf("%w: upload %s was written with an encrypted manifest, but s3://%s holds only a plaintext one, "+
+			"s3://%s/%s. Nothing authenticates a plaintext manifest, so it may have replaced the encrypted one, written "+
+			"by someone who can't use the key: it is not trusted", ErrManifestDowngrade, written.UploadID, bucket, bucket, plaintext)
+	case e.ManifestEncrypted || e.DataKMSKeyID == "":
+		return nil
+	}
+	out, err := c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(plaintext)})
+	switch {
+	case isAccessDenied(err):
+		return nil
+	case err != nil:
+		return fmt.Errorf("%w: upload %s: HEAD s3://%s/%s: %w", ErrManifestUnchecked, written.UploadID, bucket, plaintext, err)
+	}
+	enc := ObjectEncryption{Algorithm: string(out.ServerSideEncryption), KMSKeyID: aws.ToString(out.SSEKMSKeyId)}
+	if enc.KMS() || aws.ToTime(out.LastModified).Before(kmsManifestsSince) {
+		return nil
+	}
+	return &UnauthenticatedManifestError{UploadID: written.UploadID, Location: "s3://" + bucket + "/" + plaintext,
+		Manifest: enc, Data: ObjectEncryption{Algorithm: string(types.ServerSideEncryptionAwsKms), KMSKeyID: e.DataKMSKeyID},
+		Claimed: true}
 }

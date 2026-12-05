@@ -151,7 +151,10 @@ someone who can write to the bucket, but can't use the key, may have replaced an
 encrypted manifest with it, for example to leave a file out. `restore` (and the
 DVC remote, which runs it), `restore jobs download`, `download`,
 `browse` and the archive shell's `get`, `cat` and `head` refuse such a manifest
-the same way, and write nothing from it.
+the same way, and write nothing from it. Since v0.52.0 `sync` and `ghostship
+run` also refuse to build a new version on one
+([#1629](https://github.com/scttfrdmn/cargoship/issues/1629)): that version
+wouldn't restore.
 
 Since v0.52.0 this covers every plaintext manifest of the chain a version
 resolves to, and the one read above all

@@ -96,6 +96,7 @@ func TestSync_RefusesToBuildOnAParentTheGuardRefuses(t *testing.T) {
 	touchFile(t, src, "a.txt", "cargoship-test 1629 a, v2\n", time.Now().Add(-time.Hour))
 	t.Run("sync", func(t *testing.T) {
 		err := e.sync(t, src, prefix, "--kms-key-id", k)
+		t.Log(err)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
 		assert.ErrorContains(t, err, "--trust-plaintext-manifest")
@@ -134,6 +135,7 @@ func TestRunOneSync_RefusesAParentTheGuardRefuses(t *testing.T) {
 	e.reputWithoutSSE(t, manifest.UploadKey(p.prefix, res.Result.UploadID, manifest.ManifestFileNameGZ))
 	touchFile(t, src, "b.txt", "cargoship-test 1629 b, v3\n", time.Now().Add(-time.Hour))
 	_, err = runOneSync(ctx, p)
+	t.Log(err)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
 	assert.ErrorContains(t, err, "cargoship sync --force")
@@ -164,6 +166,7 @@ func TestRunOneSync_RefusesACachedParentWhoseManifestWasReplaced(t *testing.T) {
 	e.replaceEncryptedManifest(t, p.prefix, res.Result.UploadID)
 	touchFile(t, src, "b.txt", "cargoship-test 1629 b, v3\n", time.Now().Add(-time.Hour))
 	_, err = runOneSync(ctx, p)
+	t.Log(err)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
 	assert.ErrorContains(t, err, "cargoship sync --force")
