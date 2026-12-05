@@ -74,6 +74,7 @@ func NewUploadCmd() *cobra.Command {
 		// Issue #179: Incremental sync
 		incrementalMode bool
 		prevManifest    string
+		trustPlaintext  bool // #1652: --trust-plaintext-manifest, for the chain --incremental builds on
 
 		// Issue #180: DVC .dvc file generation
 		generateDVCFiles bool
@@ -276,6 +277,11 @@ Examples:
 			}
 			if prevManifest != "" && !incrementalMode {
 				return fmt.Errorf("%w: --prev-manifest is only used with --incremental", ErrUsage)
+			}
+			if !incrementalMode {
+				if err := flagsApplyOnly(cmd, "with --incremental", "trust-plaintext-manifest"); err != nil { // #1652
+					return err
+				}
 			}
 
 			// #989: the config file's storage.default_storage_class and
@@ -727,9 +733,22 @@ Examples:
 			// sync does since #1506); nil without one.
 			var parent *syncParent
 			if incrementalMode {
+				// #1652: the version it builds on is judged as sync judges its
+				// parent: no weaker encryption than it, and a chain a read trusts.
+				guarded := syncManifestStore{s3: s3Client, kms: kmsClient, bucket: bucket, prefix: prefix,
+					parent: parentCheck{trust: trustPlaintext, notes: cmd.ErrOrStderr()}}
+				located := prevManifestLocated(s3Client, bucket, prefix)
 				plan, err := planIncremental(ctx, prevManifest, absPath, func(fctx context.Context, id string) (*manifest.Manifest, error) {
 					return manifest.DownloadFromS3(fctx, s3Client, bucket, prefix, id)
-				}, prevManifestLocated(s3Client, bucket, prefix))
+				}, func(lctx context.Context, prev *manifest.Manifest) error {
+					if err := located(lctx, prev); err != nil {
+						return err
+					}
+					if err := refuseIncrementalDowngrade(prev, kmsKeyID, encryptManifest); err != nil {
+						return err
+					}
+					return judgeIncrementalParent(lctx, guarded, prev)
+				})
 				if err != nil {
 					return err
 				}
@@ -1324,6 +1343,7 @@ Examples:
 	// Issue #179: Incremental sync flags
 	cmd.Flags().BoolVar(&incrementalMode, "incremental", false, "Enable incremental sync: only upload new or changed files")
 	cmd.Flags().StringVar(&prevManifest, "prev-manifest", "", "Path to previous manifest JSON (or .json.gz) for incremental sync")
+	addTrustPlaintextManifestFlag(cmd, &trustPlaintext) // #1652: for the version chain --incremental builds on
 
 	// Issue #180: DVC .dvc file generation
 	cmd.Flags().BoolVar(&generateDVCFiles, "generate-dvc-files", false, "Generate DVC sidecar .dvc files after upload")
@@ -1636,6 +1656,82 @@ func prevManifestLocated(s3Client *s3.Client, bucket, prefix string) func(contex
 			"pass the manifest of an upload in the destination", ErrUsage,
 			prev.UploadID, written, bucket, prefix)
 	}
+}
+
+// refuseIncrementalDowngrade fails an `upload --incremental` that would write
+// the next version of an encrypted dataset with weaker encryption than prev's,
+// its --prev-manifest (#1652; sync's rule, #990): under the bucket's default
+// encryption, or with a plaintext manifest listing the changed files. A
+// different key is allowed (rotation). A full upload, without --incremental,
+// is how to drop encryption deliberately.
+func refuseIncrementalDowngrade(prev *manifest.Manifest, kmsKeyID string, encryptManifest bool) error {
+	if prev == nil || prev.Encryption == nil {
+		return nil
+	}
+	if prev.Encryption.DataKMSKeyID != "" && kmsKeyID == "" {
+		return fmt.Errorf("%w: the version this upload builds on (upload %s, --prev-manifest) stored its data under KMS key %s; "+
+			"pass --kms-key-id to keep encrypting this dataset, or upload without --incremental to store a full version without it",
+			ErrUsage, prev.UploadID, prev.Encryption.DataKMSKeyID)
+	}
+	if prev.Encryption.ManifestEncrypted && !encryptManifest {
+		return fmt.Errorf("%w: the version this upload builds on (upload %s, --prev-manifest) has an encrypted manifest; "+
+			"pass --encrypt-manifest to keep its file names encrypted, or upload without --incremental to store a full version without it",
+			ErrUsage, prev.UploadID)
+	}
+	return nil
+}
+
+// judgeIncrementalParent judges the version chain an `upload --incremental`
+// builds on, prev's (the --prev-manifest), as a read of the dataset judges it
+// (#1652; sync's guardedChain, #1629): a version built on a chain a read
+// refuses doesn't restore, and nothing said so until a restore. prev's own
+// manifest object in the destination is found with HEAD requests, and its
+// ancestors are read from there. store.parent.trust is
+// --trust-plaintext-manifest, which makes a refusal a note. A role that can't
+// read the chain (a write-only one) gets a warning and no check, as the other
+// --prev-manifest checks do. A refusal wraps manifest.ErrManifestDowngrade.
+func judgeIncrementalParent(ctx context.Context, store syncManifestStore, prev *manifest.Manifest) error {
+	unread := func(err error) error {
+		_, _ = fmt.Fprintf(store.parent.notes, "⚠️  the version chain of the --prev-manifest upload %s can't be read (%v), "+
+			"so it isn't checked as a restore would check it\n", prev.UploadID, err)
+		return nil
+	}
+	srcs := map[string]manifest.ManifestSource{}
+	chain := []*manifest.Manifest{prev}
+	if prev.PreviousManifestID != "" {
+		var err error
+		if chain, err = manifest.ResolveChain(ctx, prev, store.sourcedFetcher(prev, srcs)); err != nil {
+			if isAccessDenied(err) {
+				return unread(err)
+			}
+			return fmt.Errorf("resolve the version chain of the --prev-manifest upload %s: %w", prev.UploadID, err)
+		}
+	}
+	encrypted := prev.Encryption != nil && prev.Encryption.ManifestEncrypted
+	src, err := manifest.LocateManifest(ctx, store.s3, store.bucket, store.prefix, prev.UploadID, encrypted)
+	switch {
+	case isAccessDenied(err):
+		return unread(err)
+	case err != nil:
+		return fmt.Errorf("find the manifest of the --prev-manifest upload %s: %w", prev.UploadID, err)
+	}
+	srcs[prev.UploadID] = src
+	guard := manifest.NewManifestStorageGuard(store.s3, store.bucket, store.prefix, prev.UploadID).
+		Chain(manifest.NewReadChain(store.prefix, chain, srcs)).Trust(store.parent.trust)
+	if err := guard.CheckChain(ctx); err != nil {
+		if ue := (*manifest.UnauthenticatedManifestError)(nil); errors.As(err, &ue) {
+			return fmt.Errorf("upload refused: upload %s, the version this upload builds on (--prev-manifest): %w; %s, "+
+				"or upload without --incremental to store every file as a full version that doesn't build on it",
+				prev.UploadID, err, trustPlaintextHint)
+		}
+		return fmt.Errorf("upload refused: upload %s, the version this upload builds on (--prev-manifest), couldn't be "+
+			"checked as a restore would check it: %w. Retry, or upload without --incremental to store every file as a "+
+			"full version that doesn't build on it", prev.UploadID, err)
+	}
+	for _, n := range guard.Notes() {
+		_, _ = fmt.Fprintf(store.parent.notes, "⚠️  %s\n", n)
+	}
+	return nil
 }
 
 // uploadManifestExists reports whether upload uploadID has a final manifest,

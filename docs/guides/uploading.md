@@ -148,6 +148,24 @@ that version, so it could repeat a number the dataset already had. If the
 destination can't be listed (a write-only role), it is numbered after
 `--prev-manifest`'s version, with a warning.
 
+Since v0.52.0 the version it builds on is checked first, as `sync` checks its
+own ([#1652](https://github.com/scttfrdmn/cargoship/issues/1652)):
+
+- **Encryption.** The new version can't have weaker encryption than the one it
+  builds on. If that version stored its data under a KMS key, pass
+  `--kms-key-id` (another key is allowed). If its manifest is encrypted, pass
+  `--encrypt-manifest`. Otherwise the upload exits `2`. Upload without
+  `--incremental` to store a full version without the encryption.
+- **A plaintext manifest beside KMS-encrypted data.** `--prev-manifest`'s
+  version, and each version it chains to, is checked in the destination as
+  `restore` checks it (see
+  [A plaintext manifest beside KMS-encrypted data](/guides/verifying#a-plaintext-manifest-beside-kms-encrypted-data)).
+  A plaintext manifest that isn't stored under its data's KMS key is refused,
+  and the upload exits `1` without uploading anything: a version built on it
+  wouldn't restore. Pass `--trust-plaintext-manifest` if you know the manifest
+  is genuine, or upload without `--incremental`. A role that can't read the
+  destination's manifests skips this check, with a warning.
+
 The version it builds on is checked again just before the new manifest is
 written. If that version was deleted, or rewritten by `dataset prune`, while the
 upload ran, the new version isn't recorded and what it stored is deleted (since

@@ -153,7 +153,9 @@ DVC remote, which runs it), `restore jobs download`, `download`,
 `browse` and the archive shell's `get`, `cat` and `head` refuse such a manifest
 the same way, and write nothing from it. Since v0.52.0 `sync` and `ghostship
 run` also refuse to build a new version on one
-([#1629](https://github.com/scttfrdmn/cargoship/issues/1629)): that version
+([#1629](https://github.com/scttfrdmn/cargoship/issues/1629)), and so does
+`upload --incremental` on its `--prev-manifest`'s chain
+([#1652](https://github.com/scttfrdmn/cargoship/issues/1652)): that version
 wouldn't restore.
 
 Since v0.52.0 this covers every plaintext manifest of the chain a version
