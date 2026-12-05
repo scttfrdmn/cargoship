@@ -250,7 +250,8 @@ func TestManifestStorageGuard_CheckHead(t *testing.T) {
 			objects: map[string]storedObject{chunk: {kms, recent}, plain: {kms, recent}},
 			headErr: map[string]error{plain: errors.New("throttled")}, src: plainSrc, wantRefus: true, wantHeads: 2},
 		{name: "a data object that isn't there is an error, not a refusal",
-			objects: map[string]storedObject{plain: {sses3, recent}}, src: plainSrc, wantErr: true, wantHeads: 1},
+			objects: map[string]storedObject{plain: {sses3, recent}}, src: plainSrc, wantErr: true,
+			wantHeads: 2}, // its key, then its legacy one (#1105)
 		{name: "a data object that can't be read is an error, not a refusal",
 			objects: map[string]storedObject{chunk: {kms, recent}, plain: {sses3, recent}},
 			headErr: map[string]error{chunk: errors.New("throttled")}, src: plainSrc, wantErr: true, wantHeads: 1},

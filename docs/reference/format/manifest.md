@@ -180,8 +180,11 @@ exactly as before.
 Every version of a chain records its dataset's `dataset_id`. A reader following
 `previous_manifest_id` refuses an ancestor that records a different `dataset_id`
 than the versions after it: the chain links into another dataset
-([#1615](https://github.com/scttfrdmn/cargoship/issues/1615)). A version that
-records none, written before dataset versioning, is followed as before.
+([#1615](https://github.com/scttfrdmn/cargoship/issues/1615)). The error names
+the version that links into it; nothing overrides the refusal, but
+`cargoship delete` of that version removes it, and the versions before it then
+read as before. A version that records none, written before dataset versioning,
+is followed as before.
 :::
 
 ## `FileEntry`

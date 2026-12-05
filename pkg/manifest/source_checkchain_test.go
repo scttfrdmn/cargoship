@@ -77,27 +77,29 @@ func TestManifestStorageGuard_CheckChain(t *testing.T) {
 			chain: []chainVersion{{id: "v1", manifest: at(sses3, recent), data: data(k1)}},
 			trust: true, wantNote: "trusted on request", wantHeads: -1},
 
-		// A write-only writer: S3 denies a HEAD of its data.
+		// A write-only writer: S3 denies a HEAD of its data. Each version's
+		// data takes 2 HEADs, its key and its legacy one (#1105), and the
+		// first denial ends the search; a manifest takes 1.
 		{name: "write-only: a manifest stored under a KMS key",
 			chain: []chainVersion{{id: "v2", manifest: at(k1, recent), data: data(k1), claim: k1.KMSKeyID},
 				{id: "v1", manifest: at(k1, recent), data: data(k1), claim: k1.KMSKeyID}},
-			headErr: dataOf("v1", "v2"), wantHeads: 4},
+			headErr: dataOf("v1", "v2"), wantHeads: 6},
 		{name: "write-only: a manifest put back without the key",
 			chain:   []chainVersion{{id: "v1", manifest: at(sses3, recent), data: data(k1), claim: k1.KMSKeyID}},
-			headErr: dataOf("v1"), wantRefus: "v1", wantClaim: true, wantHeads: 2},
+			headErr: dataOf("v1"), wantRefus: "v1", wantClaim: true, wantHeads: 3},
 		{name: "write-only: an ancestor put back without the key",
 			chain: []chainVersion{{id: "v2", manifest: at(k1, recent), data: data(k1), claim: k1.KMSKeyID},
 				{id: "v1", manifest: at(sses3, recent), data: data(k1), claim: k1.KMSKeyID}},
 			headErr: dataOf("v1", "v2"), wantRefus: "v1", wantClaim: true, wantHeads: -1},
 		{name: "write-only: a manifest that records no KMS key",
 			chain:   []chainVersion{{id: "v1", manifest: at(sses3, recent), data: data(sses3)}},
-			headErr: dataOf("v1"), wantHeads: 1},
+			headErr: dataOf("v1"), wantHeads: 2},
 		{name: "write-only: one written before v0.44.0 is noted",
 			chain:   []chainVersion{{id: "v1", manifest: at(sses3, old), data: data(k1), claim: k1.KMSKeyID}},
-			headErr: dataOf("v1"), wantNote: "before v0.44.0", wantHeads: 2},
+			headErr: dataOf("v1"), wantNote: "before v0.44.0", wantHeads: 3},
 		{name: "write-only: trusted on request",
 			chain:   []chainVersion{{id: "v1", manifest: at(sses3, recent), data: data(k1), claim: k1.KMSKeyID}},
-			headErr: dataOf("v1"), trust: true, wantNote: "trusted on request", wantHeads: 2},
+			headErr: dataOf("v1"), trust: true, wantNote: "trusted on request", wantHeads: 3},
 
 		// A failure that isn't a denial leaves the manifest unchecked.
 		{name: "a HEAD of the data throttled",
