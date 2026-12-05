@@ -5,6 +5,8 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,9 +15,11 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/pkg/aws/lifecycle"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -31,33 +35,75 @@ var layouts1637 = []struct{ name, bucket, prefix string }{
 	{"bucket uploads", "uploads", "p"},
 }
 
-// useBucket points e at a new emulator bucket called name and removes it,
-// with everything in it, when the test ends.
+// useBucket points e at an emulator bucket called name, emptied first if an
+// earlier test left it behind, and removes it with everything in it when the
+// test ends. A failed run can leave a multipart upload open, which keeps the
+// bucket from being deleted, so the cleanup aborts those too, and it only logs
+// what it can't remove: one failure must not fail the next test to use name.
 func (e *uploadEmulator) useBucket(t *testing.T, name string) {
 	t.Helper()
 	ctx := context.Background()
 	_, err := e.s3.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(name)})
+	var owned *s3types.BucketAlreadyOwnedByYou
+	var exists *s3types.BucketAlreadyExists
+	if errors.As(err, &owned) || errors.As(err, &exists) {
+		require.NoError(t, emptyBucket(ctx, e.s3, name), "empty bucket %s, left by an earlier test", name)
+		err = nil
+	}
 	require.NoError(t, err)
 	e.bucket = name
 	t.Cleanup(func() {
-		p := s3.NewListObjectsV2Paginator(e.s3, &s3.ListObjectsV2Input{Bucket: aws.String(name)})
-		for p.HasMorePages() {
-			page, err := p.NextPage(ctx)
-			if !assert.NoError(t, err, "list bucket %s for cleanup", name) {
-				return
-			}
-			for _, o := range page.Contents {
-				_, err := e.s3.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(name), Key: o.Key})
-				assert.NoError(t, err, "delete %s", aws.ToString(o.Key))
-			}
+		if err := emptyBucket(ctx, e.s3, name); err != nil {
+			t.Logf("cleanup: empty bucket %s: %v", name, err)
 		}
-		_, err := e.s3.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: aws.String(name)})
-		assert.NoError(t, err, "delete bucket %s", name)
+		if _, err := e.s3.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: aws.String(name)}); err != nil {
+			t.Logf("cleanup: delete bucket %s: %v", name, err)
+		}
 	})
 }
 
-// emulatorFor returns an emulator for layout l: its own bucket when l names
-// one, else a fresh one.
+// emptyBucket aborts every multipart upload in bucket and deletes every
+// object. It goes on past a failure and returns the first.
+func emptyBucket(ctx context.Context, c *s3.Client, bucket string) error {
+	var first error
+	keep := func(err error) {
+		if first == nil {
+			first = err
+		}
+	}
+	mpus := s3.NewListMultipartUploadsPaginator(c, &s3.ListMultipartUploadsInput{Bucket: aws.String(bucket)})
+	for mpus.HasMorePages() {
+		page, err := mpus.NextPage(ctx)
+		if err != nil {
+			keep(fmt.Errorf("list multipart uploads: %w", err))
+			break
+		}
+		for _, u := range page.Uploads {
+			if _, err := c.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{
+				Bucket: aws.String(bucket), Key: u.Key, UploadId: u.UploadId,
+			}); err != nil {
+				keep(fmt.Errorf("abort the multipart upload of %s: %w", aws.ToString(u.Key), err))
+			}
+		}
+	}
+	objects := s3.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket)})
+	for objects.HasMorePages() {
+		page, err := objects.NextPage(ctx)
+		if err != nil {
+			keep(fmt.Errorf("list objects: %w", err))
+			break
+		}
+		for _, o := range page.Contents {
+			if _, err := c.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(bucket), Key: o.Key}); err != nil {
+				keep(fmt.Errorf("delete %s: %w", aws.ToString(o.Key), err))
+			}
+		}
+	}
+	return first
+}
+
+// emulatorFor returns an emulator whose bucket is called bucket, or has a
+// fresh name when bucket is "".
 func emulatorFor(t *testing.T, bucket string) *uploadEmulator {
 	t.Helper()
 	e := newUploadEmulator(t)
@@ -67,7 +113,7 @@ func emulatorFor(t *testing.T, bucket string) *uploadEmulator {
 	return e
 }
 
-// chunkKeysOf returns the object keys under prefix that hold chunks.
+// chunkKeysOf returns the keys among keys that hold chunks.
 func chunkKeysOf(keys []string) []string {
 	var out []string
 	for _, k := range keys {
@@ -197,6 +243,286 @@ func TestChunkKeys1637_SyncRestorePrune(t *testing.T) {
 				require.NoError(t, err, out)
 				assert.Empty(t, chunkKeysOf(e.keys(t, l.prefix)), "delete left chunks behind:\n%s", out)
 			})
+		})
+	}
+}
+
+// prior1637 is the prefix under which writers before #1637 put objects where
+// the resolution of that time named them: it took a key that starts with
+// "uploads/" for one already scoped under the prefix "uploads", so the object
+// is at the recorded key itself, outside the prefix's uploads/.
+const prior1637 = "uploads"
+
+// files1637 is a small source tree.
+var files1637 = map[string]string{"a.txt": "cargoship-test 1637 a\n", "d/b.txt": "cargoship-test 1637 b\n"}
+
+// upload1637 uploads files to the prefix prior1637 with args, and returns the
+// upload's manifest and URL. It must be the only upload there.
+func (e *uploadEmulator) upload1637(t *testing.T, files map[string]string, args ...string) (*manifest.Manifest, string) {
+	t.Helper()
+	out, err := runOut(t, NewUploadCmd(), append([]string{writeSourceTree(t, files), "s3://" + e.bucket + "/" + prior1637,
+		"--region", testRegion, "--ignore-budget"}, args...)...)
+	require.NoError(t, err, out)
+	ms := e.manifestsUnder(t, prior1637)
+	require.Len(t, ms, 1)
+	return ms[0], "s3://" + e.bucket + "/" + prior1637 + "/uploads/" + ms[0].UploadID
+}
+
+// rekey makes the object m records as key one it records as newKey, stored at
+// at: m's files, chunks and shards name newKey, the object moves to at, and m
+// is stored again.
+func (e *uploadEmulator) rekey(t *testing.T, m *manifest.Manifest, key, newKey, at string) {
+	t.Helper()
+	ctx := context.Background()
+	from := manifest.ResolveObjectKey(m.Prefix, m.Bucket, key)
+	_, err := e.s3.CopyObject(ctx, &s3.CopyObjectInput{Bucket: aws.String(e.bucket),
+		CopySource: aws.String(e.bucket + "/" + from), Key: aws.String(at)})
+	require.NoError(t, err)
+	e.deleteKeys(t, from)
+	for i := range m.Chunks {
+		if m.Chunks[i].S3Key == key {
+			m.Chunks[i].S3Key = newKey
+		}
+	}
+	for i := range m.Files {
+		if m.Files[i].S3Key == key {
+			m.Files[i].S3Key = newKey
+		}
+	}
+	for i := range m.Shards {
+		for j := range m.Shards[i].ChunkKeys {
+			if m.Shards[i].ChunkKeys[j] == key {
+				m.Shards[i].ChunkKeys[j] = newKey
+			}
+		}
+	}
+	require.NoError(t, m.UploadToS3(ctx, e.s3, true))
+}
+
+// rebalanced1637 makes m's first chunk, under the prefix prior1637, one that
+// balance --execute from v0.42.0 until #1637 wrote: named
+// "chunk-rebalance-<n>", and stored at the key it records. It returns that key.
+func (e *uploadEmulator) rebalanced1637(t *testing.T, m *manifest.Manifest) string {
+	t.Helper()
+	require.NotEmpty(t, m.Chunks)
+	key := m.Chunks[0].S3Key
+	newKey := strings.Replace(key, "/chunk-", "/chunk-rebalance-", 1)
+	require.NotEqual(t, key, newKey)
+	e.rekey(t, m, key, newKey, newKey)
+	return newKey
+}
+
+// directBefore031 makes the file at path of m, a direct upload under the
+// prefix prior1637, one that a direct upload before v0.31.0 stored: at
+// "<prefix>/<path>", the full key it records. It returns that key.
+func (e *uploadEmulator) directBefore031(t *testing.T, m *manifest.Manifest, path string) string {
+	t.Helper()
+	var key string
+	for _, f := range m.Files {
+		if f.Path == path || strings.HasSuffix(f.Path, "/"+path) {
+			key = f.S3Key
+		}
+	}
+	require.NotEmpty(t, key, "no file %s in %s", path, m.UploadID)
+	full := prior1637 + "/" + path
+	e.rekey(t, m, key, full, full)
+	return full
+}
+
+// restoresAll runs restore --all of url with args and checks that every file
+// of want comes back byte-identical.
+func restoresAll(t *testing.T, url string, want map[string]string, args ...string) {
+	t.Helper()
+	dest := t.TempDir()
+	out, err := runOut(t, NewRestoreCmd(), append([]string{url, dest, "--region", testRegion, "--all"}, args...)...)
+	require.NoError(t, err, out)
+	for rel, body := range want {
+		got, err := os.ReadFile(filepath.Join(dest, filepath.FromSlash(rel)))
+		require.NoError(t, err, "restore output:\n%s", out)
+		assert.True(t, string(got) == body, "%s must restore byte-identical", rel)
+	}
+}
+
+// chunkShapedFile is a direct upload's file whose full key under the prefix
+// prior1637, as a direct upload before v0.31.0 recorded it, has the shape of a
+// relative chunk key: "uploads/d/shard-0/chunk-7.bin".
+const chunkShapedFile = "d/shard-0/chunk-7.bin"
+
+// TestChunkKeys1637_DeleteRemovesPriorLocations: an object that a writer
+// before #1637 stored where that resolution named it restores (#1637), so
+// delete must remove it too. It deleted only the current resolution's key and
+// its pre-#1012 twin, left the object billed, and said the upload was gone.
+// The same upload copied to the bucket root has its objects at those keys, so
+// one is deleted only when the object is not at its current key.
+func TestChunkKeys1637_DeleteRemovesPriorLocations(t *testing.T) {
+	t.Run("a chunk balance wrote", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		m, url := e.upload1637(t, files1637, "--direct-upload=false")
+		at := e.rebalanced1637(t, m)
+		restoresAll(t, url, files1637)
+
+		out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
+		require.NoError(t, err, out)
+		assert.Empty(t, e.keys(t, prior1637), "delete left %s behind:\n%s", at, out)
+	})
+
+	t.Run("a direct file before v0.31.0", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		files := map[string]string{"a.txt": "cargoship-test 1637 a\n", chunkShapedFile: "cargoship-test 1637 chunk-shaped\n"}
+		m, url := e.upload1637(t, files, "--force-direct-upload")
+		at := e.directBefore031(t, m, chunkShapedFile)
+		restoresAll(t, url, files)
+
+		out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
+		require.NoError(t, err, out)
+		assert.Empty(t, e.keys(t, prior1637), "delete left %s behind:\n%s", at, out)
+	})
+
+	t.Run("the same upload at the bucket root is kept", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		m, url := e.upload1637(t, files1637, "--direct-upload=false")
+		from := prior1637 + "/uploads/" + m.UploadID + "/"
+		var copies []string
+		for _, k := range e.keys(t, prior1637) {
+			rest, ok := strings.CutPrefix(k, from)
+			require.True(t, ok, "only the upload is under the prefix: %s", k)
+			to := "uploads/" + m.UploadID + "/" + rest
+			_, err := e.s3.CopyObject(context.Background(), &s3.CopyObjectInput{Bucket: aws.String(e.bucket),
+				CopySource: aws.String(e.bucket + "/" + k), Key: aws.String(to)})
+			require.NoError(t, err)
+			copies = append(copies, to)
+		}
+
+		out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
+		require.NoError(t, err, out)
+		assert.ElementsMatch(t, copies, e.keys(t, prior1637), "delete must leave the bucket root's copy alone:\n%s", out)
+	})
+}
+
+// TestChunkKeys1637_PruneRemovesPriorLocations: dataset prune left a pruned
+// version's object behind when a writer before #1637 stored it where that
+// resolution named it, as delete did.
+func TestChunkKeys1637_PruneRemovesPriorLocations(t *testing.T) {
+	const line = "cargoship-test 1637 prune .......................................\n"
+	tests := []struct {
+		name   string
+		v1, v2 map[string]string
+		// prior moves one of v1's objects to where a writer before #1637 put
+		// it, and returns its key.
+		prior func(t *testing.T, e *uploadEmulator, v1 *manifest.Manifest) string
+	}{
+		{
+			name: "a chunk balance wrote",
+			v1:   map[string]string{"a.bin": bigFile("v1 "+line, 6)},
+			v2:   map[string]string{"a.bin": bigFile("v2 "+line, 6), "b.bin": bigFile("b "+line, 6)},
+			prior: func(t *testing.T, e *uploadEmulator, v1 *manifest.Manifest) string {
+				require.NotEmpty(t, v1.Chunks, "v1 must be chunked")
+				return e.rebalanced1637(t, v1)
+			},
+		},
+		{
+			name: "a direct file before v0.31.0",
+			v1:   map[string]string{"keep.txt": "cargoship-test 1637 keep\n", chunkShapedFile: "cargoship-test 1637 v1\n"},
+			v2:   map[string]string{"keep.txt": "cargoship-test 1637 keep\n", chunkShapedFile: "cargoship-test 1637 v2\n"},
+			prior: func(t *testing.T, e *uploadEmulator, v1 *manifest.Manifest) string {
+				require.Empty(t, v1.Chunks, "v1 must be a direct upload")
+				return e.directBefore031(t, v1, chunkShapedFile)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			src := writeSourceTree(t, tt.v1)
+			require.NoError(t, e.sync(t, src, prior1637))
+			later := time.Now().Add(time.Minute)
+			for name, body := range tt.v2 {
+				if tt.v1[name] == body {
+					continue
+				}
+				p := filepath.Join(src, filepath.FromSlash(name))
+				require.NoError(t, os.WriteFile(p, []byte(body), 0o600))
+				require.NoError(t, os.Chtimes(p, later, later))
+			}
+			require.NoError(t, e.sync(t, src, prior1637))
+
+			vs := deletionTestVersions(t, e, prior1637)
+			require.Len(t, vs, 2)
+			at := tt.prior(t, e, vs[0])
+			ds, err := manifest.DatasetIDOf(context.Background(), vs[0], nil)
+			require.NoError(t, err)
+			base := "s3://" + e.bucket + "/" + prior1637
+			restoresAll(t, base, tt.v2, "--dataset-id", ds)
+
+			out, err := runOut(t, NewDatasetCmd(), "prune", base, "--dataset-id", ds, "--keep-last", "1",
+				"--force", "--region", testRegion)
+			require.NoError(t, err, out)
+			assert.NotContains(t, e.keys(t, prior1637), at, "prune left the pruned version's object behind:\n%s", out)
+			restoresAll(t, base, tt.v2, "--dataset-id", ds)
+		})
+	}
+}
+
+// TestChunkKeys1637_BalanceReadsAndRemovesPriorLocations: balance --execute
+// read a source chunk at its current key and its pre-#1012 twin only, so a
+// chunk an earlier balance stored where the resolution before #1637 named it
+// failed the source-chunk check, and once read it had to be deleted there.
+func TestChunkKeys1637_BalanceReadsAndRemovesPriorLocations(t *testing.T) {
+	e := newUploadEmulator(t)
+	prefix, id := balanceUpload(t, e, prior1637, 2, 16*1024, 4, "STANDARD")
+	m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
+	require.NoError(t, err)
+	require.Len(t, m.Chunks, 1, "2 files over 4 shards is one chunk, which the rebalance vacates")
+	at := e.rebalanced1637(t, m)
+
+	out, err := e.balance(t, prefix, id, nil, "--execute")
+	require.NoError(t, err, out)
+	assert.NotContains(t, e.keys(t, prefix), at, "the vacated chunk must be deleted where it was read:\n%s", out)
+	out, err = runOut(t, NewVerifyCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+id, "--region", testRegion, "--deep")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Deep verification PASS")
+}
+
+// TestChunkKeys1637_RestorePreflightTriesEveryLocation: restore's Glacier
+// pre-flight looked for a chunk at one other key. For an archive that records
+// a prefix with a trailing slash, as a sync before #1012 did, that is the
+// pre-#1012 twin, so a chunk a later balance stored where the resolution
+// before #1637 named it failed the pre-flight, though the download would have
+// found it.
+func TestChunkKeys1637_RestorePreflightTriesEveryLocation(t *testing.T) {
+	e := newUploadEmulator(t)
+	m, url := e.upload1637(t, files1637, "--direct-upload=false")
+	m.Prefix = prior1637 + "/"
+	e.rebalanced1637(t, m)
+	restoresAll(t, url, files1637)
+}
+
+// TestChunkKeys1637_TagExistingFindsPriorLocations: lifecycle tag-existing
+// tagged each object at its current key only, so it failed on an object a
+// writer before #1637 stored where that resolution named it.
+func TestChunkKeys1637_TagExistingFindsPriorLocations(t *testing.T) {
+	tests := []struct {
+		name  string
+		files map[string]string
+		args  []string
+		prior func(t *testing.T, e *uploadEmulator, m *manifest.Manifest) string
+	}{
+		{"a chunk balance wrote", files1637, []string{"--direct-upload=false"},
+			func(t *testing.T, e *uploadEmulator, m *manifest.Manifest) string { return e.rebalanced1637(t, m) }},
+		{"a direct file before v0.31.0", map[string]string{chunkShapedFile: "cargoship-test 1637 tag\n"}, []string{"--force-direct-upload"},
+			func(t *testing.T, e *uploadEmulator, m *manifest.Manifest) string {
+				return e.directBefore031(t, m, chunkShapedFile)
+			}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			m, _ := e.upload1637(t, tt.files, tt.args...)
+			at := tt.prior(t, e, m)
+
+			out, err := e.tagExisting(t, prior1637)
+			require.NoError(t, err, out)
+			assert.Equal(t, lifecycle.ChunkTagValue, e.tags(t, at)[lifecycle.ChunkTagKey], "%s must be tagged:\n%s", at, out)
 		})
 	}
 }
