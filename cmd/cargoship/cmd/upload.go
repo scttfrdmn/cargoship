@@ -1069,6 +1069,13 @@ Examples:
 				if refused := refusedIncremental(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors); refused != nil {
 					return refused
 				}
+				// #1622, #1651: the final manifest may be stored. Nothing was
+				// deleted, and --resume finishes the upload either way.
+				if u := unconfirmedManifest(result); u != nil {
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "\n⚠️  Upload %s: the final manifest is unconfirmed\n", result.UploadID)
+					return fmt.Errorf("%w. Run the same command with --resume: it writes the manifest if it isn't stored, "+
+						"and refuses with \"already completed\" if it is, and the upload is then complete", u)
+				}
 
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "\n❌ Upload failed\n")
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "   Errors: %d\n", len(result.Errors))

@@ -2,8 +2,9 @@
 
 A one-page crib of the commands you'll reach for most. Every command links out to
 a fuller guide from the [command reference](/reference/). Upload IDs look like
-`20260721-a1b2c3d4` (the date, then 16 hex digits, or 8 for an upload made before v0.51.0); `upload` prints the full
-`s3://…/uploads/<id>` URL that the other commands take.
+`20261203-9f3a6c2e1b0d4f57` (the date, then 16 hex digits, or 8 for an upload
+made before v0.51.0); `upload` prints the full `s3://…/uploads/<id>` URL that the
+other commands take.
 
 ## Upload
 
@@ -44,17 +45,17 @@ cargoship sync ./my-data s3://my-bucket/backups/ --track-deletes
 ## Inspect
 
 ```bash
-cargoship info    s3://my-bucket/archives/uploads/20260721-a1b2c3d4
-cargoship list    s3://my-bucket/archives/uploads/20260721-a1b2c3d4 --pattern "*.csv"
-cargoship balance s3://my-bucket/archives/uploads/20260721-a1b2c3d4
+cargoship info    s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57
+cargoship list    s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57 --pattern "*.csv"
+cargoship balance s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57
 cargoship dataset list s3://my-bucket/backups/
 ```
 
 ## Verify
 
 ```bash
-cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4          # the manifest only
-cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4 --deep   # re-download & re-hash the data
+cargoship verify s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57          # the manifest only
+cargoship verify s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57 --deep   # re-download & re-hash the data
 # exit 0 = passed, 1 = failed, 2 = bad invocation
 ```
 
@@ -65,32 +66,32 @@ directory, or add `--skip-existing` or `--overwrite`.
 
 ```bash
 # Download from a readable storage class
-cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./out --pattern "*.log"
+cargoship download s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57 ./out --pattern "*.log"
 
 # Restore every file (handles Glacier; verifies each file as it writes)
-cargoship restore s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./out --all
+cargoship restore s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57 ./out --all
 
 # Restore one file, by its path suffix
-cargoship restore s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./out --file data/train.csv
+cargoship restore s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57 ./out --file data/train.csv
 
 # Flatten restored files into ./out by basename (no directory tree)
-cargoship restore s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./out --file data/train.csv --flatten
+cargoship restore s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57 ./out --file data/train.csv --flatten
 
 # Restore from Glacier, wait for the thaw, cap the cost
-cargoship restore s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./out \
+cargoship restore s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57 ./out \
   --dvc-stage train --tier standard --wait --max-restore-cost 5.00
 # without --wait: exit 75 = retrieval requested; finish with `restore jobs download`
 
 # Browse interactively before restoring
-cargoship browse s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./out
-cargoship shell  s3://my-bucket/archives/uploads/20260721-a1b2c3d4
+cargoship browse s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57 ./out
+cargoship shell  s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57
 ```
 
 ## Resume
 
 ```bash
 cargoship resume list
-cargoship resume 20260721-a1b2c3d4
+cargoship resume 20261203-9f3a6c2e1b0d4f57
 cargoship upload ./my-data s3://my-bucket/archives/ --resume          # no prompt
 cargoship upload ./my-data s3://my-bucket/archives/ --force-restart   # ignore saved state
 ```
@@ -98,8 +99,8 @@ cargoship upload ./my-data s3://my-bucket/archives/ --force-restart   # ignore s
 ## Clean up
 
 ```bash
-cargoship delete s3://my-bucket/archives/uploads/20260721-a1b2c3d4 --dry-run
-cargoship delete s3://my-bucket/archives/uploads/20260721-a1b2c3d4
+cargoship delete s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57 --dry-run
+cargoship delete s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57
 cargoship resume clean --completed
 ```
 

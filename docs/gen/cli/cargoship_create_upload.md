@@ -4,15 +4,15 @@ Upload directories to S3 using streaming pipeline
 
 ### Synopsis
 
-Upload directories to S3 using the high-performance streaming pipeline.
+Upload directories to S3 using the streaming pipeline.
 
-This command replaces the legacy suitcase/rclone system with a modern streaming
-architecture that provides:
-- Real-time progress tracking with beautiful TUI
-- Multi-prefix S3 parallel uploads (8x throughput improvement)
-- Zero local disk usage (streaming directly to S3)
-- Automatic compression (zstd)
-- Intelligent chunking and sharding
+This is the tuning variant of 'cargoship upload' (see "upload vs. create upload"
+at https://cargoship.app/guides/upload-vs-create-upload). It provides:
+- Progress reporting while it runs
+- Parallel uploads across several S3 prefixes (shards)
+- No staging copy on local disk (data streams to S3)
+- zstd compression
+- Chunking and sharding of the files
 
 Each SOURCE_DIR is uploaded as its own upload, with its own upload ID and
 manifest, one after another; the first failure stops the run. Unless --workers
@@ -75,7 +75,7 @@ cargoship create upload SOURCE_DIR... [flags]
 ```
       --allow-public-observability   Permit the pprof/Prometheus endpoints to bind a non-loopback (public) interface; they are unauthenticated, so this exposes them to the network
       --context string               Override execution context (local, repl)
-      --memory-limit string          Set a memory limit for the run. This will slow things down, but will less likely to OOM in certain situations. Avoid this unless you are having memory issues.
+      --memory-limit string          Soft memory limit for the run, such as 4GiB (Go's runtime limit). The run is slower, but less likely to run out of memory; set it only if a run has memory problems
       --pprof                        Enable runtime profiling HTTP endpoint at localhost:6060
       --pprof-addr string            Address for runtime profiling HTTP endpoint (default "localhost:6060")
       --profile                      Enable performance profiling. This will generate profile files in a temp directory

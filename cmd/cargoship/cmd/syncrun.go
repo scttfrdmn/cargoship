@@ -267,6 +267,12 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		if refused := refusedVersion(ctx, p.s3Client, p.bucket, p.prefix, result.UploadID, result.Errors); refused != nil {
 			return res, refused // #1506
 		}
+		// #1622: with the first error's text, since the pipeline doesn't print
+		// an unconfirmed manifest's; the agent logs it and puts it in the
+		// heartbeat. The next cycle is the rerun.
+		if len(result.Errors) > 0 {
+			return res, fmt.Errorf("sync completed with %d error(s): %v", len(result.Errors), result.Errors[0])
+		}
 		return res, fmt.Errorf("sync completed with %d error(s)", len(result.Errors))
 	}
 

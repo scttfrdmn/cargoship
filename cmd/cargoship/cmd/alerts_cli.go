@@ -35,19 +35,20 @@ Examples:
   # Show current alert configuration
   cargoship alerts config
 
-  # Configure email notifications
-  cargoship alerts configure email \\
-    --smtp-host smtp.gmail.com \\
-    --smtp-port 587 \\
-    --smtp-username alerts@example.com \\
-    --smtp-password "app-password" \\
-    --smtp-from "cargoship@example.com" \\
+  # Configure email notifications. The SMTP password isn't saved: set
+  # CARGOSHIP_SMTP_PASSWORD in the environment of every process that sends alerts
+  cargoship alerts configure email \
+    --smtp-host smtp.gmail.com \
+    --smtp-port 587 \
+    --smtp-username alerts@example.com \
+    --smtp-from "cargoship@example.com" \
     --recipients admin@example.com,ops@example.com
 
-  # Configure Slack notifications
-  cargoship alerts configure slack \\
-    --webhook-url "https://hooks.slack.com/services/T00/B00/abc123" \\
-    --channel "#cargoship-alerts" \\
+  # Configure Slack notifications. The webhook URL isn't saved either: set
+  # CARGOSHIP_SLACK_WEBHOOK_URL in the environment of every process that sends alerts
+  cargoship alerts configure slack \
+    --webhook-url "https://hooks.slack.com/services/T00/B00/abc123" \
+    --channel "#cargoship-alerts" \
     --username "CargoShip Monitor"
 
   # Test alert delivery
@@ -114,20 +115,27 @@ Supported channels:
 - webhook:  Custom HTTP webhook
 - cloudwatch: AWS CloudWatch integration
 
+Secrets aren't saved. --smtp-password and --webhook-url are used only by this
+command; every process that sends alerts reads them from its environment:
+CARGOSHIP_SMTP_PASSWORD (email), CARGOSHIP_SLACK_WEBHOOK_URL (slack) and
+CARGOSHIP_WEBHOOK_URL (webhook).
+
 Examples:
-  # Configure email
-  cargoship alerts configure email \\
-    --smtp-host smtp.gmail.com \\
-    --smtp-port 587 \\
-    --smtp-username alerts@example.com \\
-    --smtp-password "app-password" \\
-    --smtp-from "cargoship@example.com" \\
+  # Configure email (the password comes from CARGOSHIP_SMTP_PASSWORD)
+  cargoship alerts configure email \
+    --smtp-host smtp.gmail.com \
+    --smtp-port 587 \
+    --smtp-username alerts@example.com \
+    --smtp-from "cargoship@example.com" \
     --recipients admin@example.com,ops@example.com
 
   # Configure Slack
-  cargoship alerts configure slack \\
-    --webhook-url "https://hooks.slack.com/services/..." \\
+  cargoship alerts configure slack \
+    --webhook-url "https://hooks.slack.com/services/..." \
     --channel "#cargoship-alerts"
+
+  # Configure a custom webhook
+  cargoship alerts configure webhook --webhook-url "https://alerts.example.com/hook"
 `,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -143,13 +151,13 @@ Examples:
 	cmd.Flags().String("smtp-host", "", "SMTP server hostname")
 	cmd.Flags().Int("smtp-port", 587, "SMTP server port")
 	cmd.Flags().String("smtp-username", "", "SMTP username")
-	cmd.Flags().String("smtp-password", "", "SMTP password")
+	cmd.Flags().String("smtp-password", "", "SMTP password, for this command only: not saved, so set CARGOSHIP_SMTP_PASSWORD where alerts are sent (a password on the command line also lands in shell history)")
 	cmd.Flags().String("smtp-from", "", "From email address")
 	cmd.Flags().Bool("smtp-use-tls", true, "Use TLS encryption")
 	cmd.Flags().StringSlice("recipients", nil, "Email recipients (comma-separated)")
 
-	// Slack flags
-	cmd.Flags().String("webhook-url", "", "Slack webhook URL")
+	// Slack and webhook flags
+	cmd.Flags().String("webhook-url", "", "Webhook URL, required for slack and webhook; for this command only: not saved, so set CARGOSHIP_SLACK_WEBHOOK_URL (slack) or CARGOSHIP_WEBHOOK_URL (webhook) where alerts are sent")
 	cmd.Flags().String("channel", "", "Slack channel (e.g., #cargoship-alerts)")
 	cmd.Flags().String("username", "CargoShip Monitor", "Slack bot username")
 

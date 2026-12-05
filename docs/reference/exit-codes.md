@@ -89,6 +89,13 @@ restore again later. See
   refused any key, `fleet monitor --once` when a writer is stale or an alert
   fails, `migrate` when it kept the original instead of deleting it, and
   `config --edit` when the edited file is invalid.
+- **`fleet monitor --once` also exits `1` for an unhealthy writer or an empty
+  fleet** (since v0.51.0): a writer that checks in but reports a refused config,
+  a source with no recent successful backup, no sources, or a clock ahead of
+  S3's; or a pass that finds no writers at all (`no writers found`), unless
+  `--allow-empty` is passed. `fleet status` exits `1` only for a heartbeat it
+  can't read: an unhealthy writer shows `HEALTHY NO` and leaves the exit code
+  `0`.
 - **A declined prompt exits `1`** (since v0.51.0): `delete`, `scuttle`,
   `dataset prune` and `upload --auto-tier` did nothing, and say so. So does a
   `delete --dry-run` that reports the delete would be refused. The first three,

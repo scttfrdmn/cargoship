@@ -113,6 +113,14 @@ directory; the agent [pins](#pin) the directory it resolves to. Without it, a
 watch path that is a link fails every cycle. See
 [a watch path that is a symbolic link](/enterprise/ghost-ship#a-watch-path-that-is-a-symbolic-link).
 
+<a id="format-feature"></a>**Format feature / required feature** — A named part of
+the archive format an upload uses, such as `versioning`, `frames`, `direct` or
+`encrypted-manifest`, listed in the manifest's `format_features`. Those a reader
+must understand to read the upload correctly are also listed in
+`required_features`. Since v0.51.0 a reader refuses a manifest that requires a
+feature it doesn't know, with "this archive needs a newer cargoship". See
+[format features](/reference/format/#format-features).
+
 **Frame** — An independently decodable zstd frame inside a chunk. Chunks are cut
 into frames every 16 MiB by default (`--frame-size`), and the manifest's frame
 index lets restore fetch one file with a ranged GET.
@@ -127,6 +135,13 @@ backup cycle, `writers/<id>/status.json`: its host, release, config version,
 health, sources and last error. `fleet status` and `fleet monitor` read it. See
 [monitoring](/enterprise/ghost-ship#monitoring).
 
+<a id="interrupted-upload"></a>**Interrupted upload** — An upload stopped before it
+wrote its final manifest (Ctrl-C, a crash, a lost connection). Its chunks and
+[partial manifest](#partial-manifest) stay in S3, billed, until it is resumed
+(`--resume`, or `cargoship resume`) or deleted. Since v0.51.0 `cargoship delete`
+removes one by its URL, once its partial manifest is 5 minutes old. See
+[Resuming interrupted uploads](/guides/resuming).
+
 <a id="list-price"></a>**List price** — AWS's published price, read
 [live](#live-pricing) or from the [built-in table](#built-in-price-table).
 Without [contract pricing](#contract-pricing), every CargoShip figure is at list.
@@ -139,7 +154,7 @@ refuse an upload it would price otherwise.
 **Manifest** — The JSON index of an upload (`manifest.json.gz`, gzip-compressed;
 `manifest.encrypted.json.gz` with `--encrypt-manifest`). It maps every file entry
 to where it is stored and records totals, compression, encryption, and optional
-Git/DVC metadata. The current format is 2.2; 2.0 and 2.1 remain readable, and a
+Git/DVC metadata. The current format is 2.3; 2.0 to 2.2 remain readable, and a
 3.x manifest is refused. It is the source of truth for all later operations — see
 the [manifest schema](/reference/format/manifest).
 
@@ -148,7 +163,15 @@ the [manifest schema](/reference/format/manifest).
 contract pricing, net equals [list](#list-price); the **savings** are list less
 net.
 
-**Partial manifest** — The manifest an upload saves while it runs
+<a id="orphaned-objects"></a>**Orphaned objects** — Objects under an upload's
+`uploads/<id>/` that no manifest describes, left by an upload that failed and
+couldn't delete what it stored (often for lack of `s3:DeleteObject`). They are
+billed, and no restore reads them. Since v0.51.0 `cargoship delete` removes them
+by the upload's URL, keeping any object another upload names. Unfinished
+multipart uploads are a different leftover: see
+[orphaned multipart uploads](/reference/recovery#orphaned-s3-multipart-uploads).
+
+<a id="partial-manifest"></a>**Partial manifest** — The manifest an upload saves while it runs
 (`manifest.partial.json.gz`, or `manifest.partial.encrypted.json.gz`), recording
 the chunks stored so far so an interrupted upload can be resumed. It is removed
 when the upload completes.
@@ -159,6 +182,15 @@ agent's first cycle, kept in the [baseline](#baseline) as `root_links`. Once the
 link points anywhere else, the agent refuses that path, until a config version
 that sets `allow_scope_expansion: true` lets it pin afresh.
 
+<a id="plaintext-manifest"></a>**Plaintext manifest (trusted, untrusted)** — A
+manifest written without `--encrypt-manifest`. Nothing signs it. When the upload's
+data is under a KMS key, readers trust a plaintext manifest only if its object is
+stored under that key too, as CargoShip has stored it since v0.44.0; one that
+isn't is *untrusted*, and since v0.51.0 `restore`, `download`, `browse`, the
+archive shell and `verify --deep` refuse it unless `--trust-plaintext-manifest`
+is given. See
+[Plaintext manifests over KMS-encrypted data](/project/security#plaintext-manifests-over-kms-encrypted-data).
+
 <a id="price-override"></a>**Price override** — A fixed negotiated rate for one
 storage class, under `cost_control.pricing.price_overrides`. It replaces the
 [list price](#list-price), and no [discount](#discount) applies on top.
@@ -166,6 +198,12 @@ storage class, under `cost_control.pricing.price_overrides`. It replaces the
 **Project** — A cost-tracking label. Assigning `--project ID` on upload or sync
 groups spend so you can set [budgets and quotas](/guides/cost/budgets) and
 generate per-project [cost reports](/guides/cost/management).
+
+<a id="relocated-copy"></a>**Relocated copy** — An upload copied or moved to another
+upload ID: its manifest still records the original ID, and the keys it names are
+the original's. Since v0.51.0 commands that read an upload refuse one, and
+`--allow-relocated` reads it from its own objects. See
+[a copied or moved upload](/guides/inspecting#a-copied-or-moved-upload).
 
 **Restore** — Getting files back out, additionally handling Glacier / Deep Archive
 retrieval (a thaw step with retrieval cost) and selection by path (`--file`),
@@ -213,8 +251,9 @@ the default, `optimized`, or `none`).
 produces one set of objects and one manifest, grouped under a unique upload ID.
 
 **Upload ID** — The identifier that namespaces everything an upload produces in
-S3, under `…/uploads/<upload-id>/`: the UTC date and 8 random hex digits, e.g.
-`20260721-a1b2c3d4`. You pass it, usually inside the `s3://…/uploads/<id>` URL
+S3, under `…/uploads/<upload-id>/`: the UTC date and 16 random hex digits, e.g.
+`20261203-9f3a6c2e1b0d4f57` (8 for an upload made before v0.51.0, such as
+`20260721-a1b2c3d4`). You pass it, usually inside the `s3://…/uploads/<id>` URL
 that `upload` prints, to inspection and restore commands.
 
 <a id="version"></a>**Version** — One upload within a [dataset](#dataset), with a 1-based ordinal.

@@ -57,6 +57,43 @@ cargoship upload ./data s3://bucket/prefix \
 Downloads and inspection (`download`, `list`, `info`) detect and decrypt encrypted
 manifests automatically, given the right KMS permissions.
 
+## Plaintext manifests over KMS-encrypted data
+
+A plaintext manifest, one written without `--encrypt-manifest`, isn't signed:
+nothing in it shows who wrote it. But since v0.44.0 CargoShip stores every
+manifest of an upload whose data is under a KMS key (`--kms-key-id`) under that
+same key, and storing an object under a key takes the right to use it. So since
+v0.51.0 a reader checks how the manifest object is stored before it trusts it
+([#1560](https://github.com/scttfrdmn/cargoship/issues/1560),
+[#1581](https://github.com/scttfrdmn/cargoship/issues/1581)).
+
+- **What it refuses.** Data stored under a KMS key, read through a plaintext
+  manifest that isn't stored under that key and was written since the v0.44.0
+  release. That's what someone who can write to the bucket but can't use the key
+  leaves behind when they replace an encrypted manifest with a plaintext one, say
+  one that leaves files out. A manifest written before the v0.44.0 release gets a
+  warning instead, since CargoShip stored them that way then.
+- **What it can't detect.** Anyone allowed `kms:GenerateDataKey` on the key, which
+  storing an object under it takes, can write a plaintext manifest the check
+  accepts. Each fleet writer is allowed that for its own prefix, so a compromised
+  writer can replace its own manifests with ones that pass. Data that isn't under a
+  KMS key leaves nothing to check against. The check shows only that a plaintext
+  manifest was written by someone who may use the key; an encrypted manifest is
+  what authenticates the contents.
+- **Which commands refuse** (exit `1`): `restore` (and so a `dvc pull`), `restore jobs download`,
+  `download`, `browse`, the archive shell's
+  `get`, `cat` and `head`, and `verify --deep`. **Which warn:** plain `verify` and
+  `verify --quick`, whose exit code doesn't change. In v0.51, `sync` and
+  `ghostship run` don't check the previous version they build on. This is
+  changing ([#1629](https://github.com/scttfrdmn/cargoship/issues/1629)).
+- **The override.** Each refusing command takes `--trust-plaintext-manifest`, to
+  read the manifest once you've found out how it got there. See
+  [A restore refuses the manifest as not trusted](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted).
+  The DVC remote can't pass it (see [the DVC plugin](/guides/dvc/plugin#a-plaintext-manifest-is-refused)).
+
+To make a manifest's contents tamper-evident, use `--encrypt-manifest`. To keep a
+replaced manifest recoverable, turn on S3 Versioning and Object Lock.
+
 ## KMS setup
 
 Create a symmetric encrypt/decrypt key (an alias is recommended so you can rotate
@@ -94,7 +131,7 @@ denies `s3:PutObject` unless `s3:x-amz-server-side-encryption` is `aws:kms`.
 | Identity | Can | Can't |
 |----------|-----|-------|
 | **Operator** (your normal upload role) | Upload, restore, `delete`, `dataset prune`, `lifecycle`, and `scuttle`, within its IAM grants | Whatever its IAM policy and the bucket's Object Lock forbid |
-| **Fleet agent**, strict `--write-only` policy | Create and **overwrite** objects in its own `writers/<id>/` prefix; read its own signed config | Delete anything; list or read other writers; read back or decrypt its own data |
+| **Fleet agent**, strict `--write-only` policy | Create and **overwrite** objects in its own `writers/<id>/` prefix; list that prefix; read its own signed config, and its own manifests by exact name (S3 decrypts them under the fleet key on its behalf; since v0.51.0) | Delete anything; list or read other writers; read any chunk or direct-upload file; open a manifest written with `encrypt_manifest: true` |
 | **Restore-only reader** (break-glass) | `s3:GetObject` and `s3:ListBucket` on the data, and `kms:Decrypt` on the key | Write or delete anything |
 
 Without S3 Versioning, an overwrite by a compromised agent replaces the old object.
@@ -114,15 +151,21 @@ unattended agents:
 
 - **Write-only, delete-free per-writer IAM.** Each agent gets `s3:PutObject` (and the
   `s3:PutObjectTagging`, used only for the opt-in lifecycle chunk tag) on its own `writers/<id>/` prefix, scoped `s3:ListBucket`, read-only `s3:GetObject` on its config
-  prefix, and `kms:GenerateDataKey` — **no `s3:DeleteObject`, no `kms:Decrypt` of its own
-  (only the one S3 makes for an SSE-KMS multipart upload, via `kms:ViaService`), no access
-  to other writers**. A compromised agent can't read back, decrypt, or delete, but
+  prefix and, since v0.51.0, on its own manifests by exact name
+  ([#1561](https://github.com/scttfrdmn/cargoship/issues/1561)), and `kms:GenerateDataKey`
+  — **no `s3:DeleteObject`, no `kms:Decrypt` of its own (only the one S3 makes on its
+  behalf, via `kms:ViaService`: for an SSE-KMS multipart upload, and to decrypt the
+  manifests it reads), no access to other writers**. It can list its own prefix and read
+  its own manifests; it can't read any chunk or direct-upload file, delete anything, or
+  reach another writer. With `encrypt_manifest: true` it can't open its manifests. But
   `s3:PutObject` lets it overwrite objects in its own prefix. `cargoship ghostship
   iam-policy --write-only` emits the policy and `ghostship init --mint` provisions it.
   A signed-config agent's prefix is `writers/<id>/` at the bucket root
   ([#958](https://github.com/scttfrdmn/cargoship/issues/958)). Policies made before
   v0.46.0 lack the `kms:Decrypt`-through-S3 grant, so regenerate them before adding a
-  key.
+  key. A policy made before v0.51.0 lacks the manifest read, so its agent diffs against
+  its local manifest cache; regenerate it with `ghostship iam-policy --write-only` and
+  attach it to add the read.
 - **Fleet data is CMK-encrypted only when the config names the key.** The signed config's
   `s3_config.kms_key_id` (which `ghostship init --kms-key-arn` writes) stores every data
   object and manifest SSE-KMS under the fleet key; `encrypt_manifest: true` also

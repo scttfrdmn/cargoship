@@ -78,19 +78,19 @@ cargoship upload /data/project-2024 s3://my-bucket/project-2024 \
 # ✅ Upload complete!
 # ...
 # 💡 Next steps:
-#    • Verify upload:     cargoship verify s3://my-bucket/project-2024/uploads/20260721-a1b2c3d4 --deep
+#    • Verify upload:     cargoship verify s3://my-bucket/project-2024/uploads/20261203-9f3a6c2e1b0d4f57 --deep
 
 # Steps 3–5 address the upload by the URL that upload prints:
 #   s3://<bucket>/<prefix>/uploads/<upload-id>
 
 # 3. Inspect what was uploaded, straight from the manifest (no download)
-cargoship info s3://my-bucket/project-2024/uploads/20260721-a1b2c3d4
+cargoship info s3://my-bucket/project-2024/uploads/20261203-9f3a6c2e1b0d4f57
 
 # 4. Prove the data is intact: download it and re-hash it against the manifest
-cargoship verify --deep s3://my-bucket/project-2024/uploads/20260721-a1b2c3d4
+cargoship verify --deep s3://my-bucket/project-2024/uploads/20261203-9f3a6c2e1b0d4f57
 
 # 5. Restore a single file (OUTPUT_DIR is positional) without pulling the whole archive
-cargoship restore s3://my-bucket/project-2024/uploads/20260721-a1b2c3d4 ./restored/ \
+cargoship restore s3://my-bucket/project-2024/uploads/20261203-9f3a6c2e1b0d4f57 ./restored/ \
   --file results/summary.csv
 ```
 
@@ -180,6 +180,9 @@ Full documentation lives at **[cargoship.app](https://cargoship.app)**.
 - [How It Works](https://cargoship.app/intro/how-it-works) — the streaming pipeline, explained
 - [What Is and Isn't Backed Up](https://cargoship.app/intro/data-safety) — symlinks, permissions, ownership, and what `verify` proves
 - [Command Reference](https://cargoship.app/reference/) — every command and flag
+- [Upgrading and Behaviour Changes](https://cargoship.app/start/upgrading) — what each release changed, and what to do
+- [Troubleshooting](https://cargoship.app/reference/troubleshooting) — an error message, its cause and the fix
+- [Limits and Sizing](https://cargoship.app/reference/limits) — sizes, counts and names CargoShip accepts
 
 ### Guides & tutorials
 - [Use-case Tutorials](https://cargoship.app/tutorials/) — genomics, imaging, ML/DVC, lab data
@@ -187,17 +190,19 @@ Full documentation lives at **[cargoship.app](https://cargoship.app)**.
 - [Benchmarks & Methodology](https://cargoship.app/reference/benchmarks) — reproduce the numbers on your own hardware
 - [Migration from rclone / aws cli](https://cargoship.app/tutorials/migrating) — switching to CargoShip
 - [upload vs. create upload](https://cargoship.app/guides/upload-vs-create-upload) — the advanced tuning variant
+- [Fleet Mode](https://cargoship.app/enterprise/) — unattended write-only backup agents, for example on a NAS, with signed config and heartbeats
 
 ### Cost & format
 - [Estimating Costs](https://cargoship.app/guides/cost/estimate) — model spend before uploading
+- [How CargoShip Prices](https://cargoship.app/guides/cost/pricing) — live and built-in prices, contract pricing, and which command uses which
 - [Budgets & Quotas](https://cargoship.app/guides/cost/budgets) — project-based cost and volume tracking
 - [Lifecycle & Storage Tiers](https://cargoship.app/guides/cost/lifecycle) — tier selection and retrieval costs
 - [Archive & Manifest Format Spec](https://cargoship.app/reference/format/) — the open, portable format
 
 ### Project
 - [Architecture](https://cargoship.app/project/architecture) — system design
-- [Project Maturity & Compatibility](https://cargoship.app/project/maturity) — what's stable vs. beta
-- [Beta Tester Brief](https://cargoship.app/project/beta-testing) — what to try, what's known-rough, how to report
+- [Project Maturity & Compatibility](https://cargoship.app/project/maturity) — which components are stable, beta or experimental
+- [Tester Brief](https://cargoship.app/project/beta-testing) — what to try, what's known-rough, how to report
 - [Capability Verification](https://cargoship.app/project/verification) — every capability mapped to the evidence that proves it (CI-checked)
 - [Roadmap — removed & deferred capabilities](https://cargoship.app/project/roadmap) — candidate future work, not shipping features
 - [Comparison](https://cargoship.app/reference/comparison) — CargoShip vs. other tools
@@ -206,11 +211,12 @@ Full documentation lives at **[cargoship.app](https://cargoship.app)**.
 
 ## Project status and license
 
-CargoShip is at **v0.51.1**, a community-maintained v0.x beta. The archive format
-is stable, and archives stay readable when you upgrade; CLI behaviour can still
-change between minor releases. Compatibility caveats are tracked on the
-[maturity page](https://cargoship.app/project/maturity). To report a security
-issue, see [SECURITY.md](SECURITY.md).
+CargoShip is at **v0.51.1**. It is pre-1.0 and hasn't yet been declared beta. The
+archive format is stable, and archives stay readable when you upgrade, but CLI
+behaviour can still change between minor releases (see
+[Upgrading](https://cargoship.app/start/upgrading)). The
+[maturity page](https://cargoship.app/project/maturity) says what is stable and
+what is still evolving. To report a security issue, see [SECURITY.md](SECURITY.md).
 
 Licensed under the Apache License 2.0; see [LICENSE](LICENSE). Originally
 inspired by Duke University's [SuitcaseCTL](https://gitlab.oit.duke.edu/devil-ops/suitcasectl)

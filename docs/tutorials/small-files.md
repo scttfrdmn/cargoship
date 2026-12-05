@@ -43,9 +43,9 @@ chunk. See [How it works](/intro/how-it-works) and
 ## The numbers: naive vs CargoShip
 
 CargoShip can compute this for you with `cargoship cost benchmark-compare`, with
-no upload and no S3 access. It prices at AWS list prices: contract pricing
-(`cost_control.pricing`) isn't applied yet
-([#1449](https://github.com/scttfrdmn/cargoship/issues/1449)). Take
+no upload and no S3 access. It prices at AWS list prices, less any contract
+pricing you set under `cost_control.pricing` (applied to storage and PUT requests
+since v0.51.0, [#1449](https://github.com/scttfrdmn/cargoship/issues/1449)). Take
 **5,000,000 files totalling 50 GB**.
 
 **Naive per-file upload** (`aws s3 cp`, `aws s3 sync`, `rclone`, `s5cmd` — all
@@ -98,10 +98,10 @@ Most of that 88% comes from the request savings, which hold for any small-file
 tree. The rest comes from `--compression-ratio 3.0`, a figure **you** supply: JSON
 or CSV records often compress that well, images and already-compressed formats
 don't. For a ratio you can defend, upload a sample of your data with
-`--direct-upload=false`, then compare `cargoship info`'s **Total Size** with its
-**Compressed Size** and **Space Saved**. `estimate` doesn't model compression, and
-`info`'s Ratio line isn't the measured ratio yet
-([#1447](https://github.com/scttfrdmn/cargoship/issues/1447)).
+`--direct-upload=false`, then read `cargoship info`'s **Ratio** line: the
+compression that upload achieved, recorded since v0.51.0
+([#1447](https://github.com/scttfrdmn/cargoship/issues/1447)). `estimate` doesn't
+model compression.
 
 | | Naive (`aws s3 cp`) | CargoShip (modelled) |
 |---|---|---|
@@ -112,9 +112,8 @@ don't. For a ratio you can defend, upload a sample of your data with
 ::: tip These are AWS's prices, not ours
 `benchmark-compare` prices at AWS list prices: **live, region-specific** rates
 from the AWS Price List when your credentials allow `pricing:GetProducts`,
-otherwise CargoShip's built-in table. Unlike `estimate`, it doesn't yet say which,
-and it doesn't apply your contract pricing
-([#1449](https://github.com/scttfrdmn/cargoship/issues/1449)). Nothing here is a
+otherwise CargoShip's built-in table, less any contract pricing you set. Unlike
+`estimate`, it doesn't yet say which of the two it priced from. Nothing here is a
 marketing number: re-run the commands above to check them. See
 [How CargoShip prices](/guides/cost/pricing) and
 [Benchmarks & methodology](/reference/benchmarks).

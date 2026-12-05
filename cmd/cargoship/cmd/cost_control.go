@@ -49,7 +49,7 @@ func tierStrategyHelp() string {
 	usd := func(p float64) string { return "$" + strconv.FormatFloat(p, 'f', -1, 64) }
 	return `Tier chunking strategy (requires --auto-tier):
   youngest-file: Conservative strategy - assigns tier based on youngest file per chunk (default)
-  tier-aware:    Optimal cost - groups files by tier before chunking (30-60% savings)
+  tier-aware:    Lower cost - groups files by tier before chunking, so more data reaches the colder classes
 
 ⚠️  WARNING: --auto-tier, with either strategy, can store GLACIER/DEEP_ARCHIVE objects; tier-aware puts more data there:
   • GLACIER: 90-day minimum storage (` + usd(pricingfallback.StoragePrice(cargoconfig.StorageClassGlacier)) + `/GB-month, ` +

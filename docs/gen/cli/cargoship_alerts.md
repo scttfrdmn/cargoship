@@ -22,19 +22,20 @@ Examples:
   # Show current alert configuration
   cargoship alerts config
 
-  # Configure email notifications
-  cargoship alerts configure email \\
-    --smtp-host smtp.gmail.com \\
-    --smtp-port 587 \\
-    --smtp-username alerts@example.com \\
-    --smtp-password "app-password" \\
-    --smtp-from "cargoship@example.com" \\
+  # Configure email notifications. The SMTP password isn't saved: set
+  # CARGOSHIP_SMTP_PASSWORD in the environment of every process that sends alerts
+  cargoship alerts configure email \
+    --smtp-host smtp.gmail.com \
+    --smtp-port 587 \
+    --smtp-username alerts@example.com \
+    --smtp-from "cargoship@example.com" \
     --recipients admin@example.com,ops@example.com
 
-  # Configure Slack notifications
-  cargoship alerts configure slack \\
-    --webhook-url "https://hooks.slack.com/services/T00/B00/abc123" \\
-    --channel "#cargoship-alerts" \\
+  # Configure Slack notifications. The webhook URL isn't saved either: set
+  # CARGOSHIP_SLACK_WEBHOOK_URL in the environment of every process that sends alerts
+  cargoship alerts configure slack \
+    --webhook-url "https://hooks.slack.com/services/T00/B00/abc123" \
+    --channel "#cargoship-alerts" \
     --username "CargoShip Monitor"
 
   # Test alert delivery
@@ -60,7 +61,7 @@ cargoship alerts [flags]
 ```
       --allow-public-observability   Permit the pprof/Prometheus endpoints to bind a non-loopback (public) interface; they are unauthenticated, so this exposes them to the network
       --context string               Override execution context (local, repl)
-      --memory-limit string          Set a memory limit for the run. This will slow things down, but will less likely to OOM in certain situations. Avoid this unless you are having memory issues.
+      --memory-limit string          Soft memory limit for the run, such as 4GiB (Go's runtime limit). The run is slower, but less likely to run out of memory; set it only if a run has memory problems
       --pprof                        Enable runtime profiling HTTP endpoint at localhost:6060
       --pprof-addr string            Address for runtime profiling HTTP endpoint (default "localhost:6060")
       --profile                      Enable performance profiling. This will generate profile files in a temp directory

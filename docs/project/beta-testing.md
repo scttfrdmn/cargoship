@@ -1,17 +1,18 @@
 ---
-title: Beta tester brief
+title: Tester brief
 description: What to try, what is known-rough, and how to report findings — written for someone evaluating CargoShip for the first time.
 ---
 
-# Beta tester brief
+# Tester brief
 
 This page is for someone evaluating CargoShip who did not write it. It states what is
 worth exercising, what is **already known to be rough** so you don't spend time
-rediscovering it, and what a useful report looks like.
+rediscovering it, and what a useful report looks like. CargoShip is pre-1.0 and hasn't
+yet been declared beta; see [maturity](/project/maturity) for what is stable.
 
 If you are deploying fleet mode on a NAS, read this first and then the
 [NAS guide](/enterprise/qnap). If you used an earlier release, read
-[Upgrading and behaviour changes](/start/upgrading) first: v0.42–v0.46 changed what
+[Upgrading and behaviour changes](/start/upgrading) first: v0.42–v0.51 changed what
 several commands refuse.
 
 ## What is solid enough to lean on
@@ -68,13 +69,18 @@ Reporting these again costs you time and tells us nothing new.
 
 ## Specifically for write-only fleet agents
 
-A strict write-only identity cannot read its own previous manifest, so CargoShip keeps a
-**local manifest cache** and diffs against that. Two things to watch, because they are new:
+Since v0.51.0 a strict write-only identity can read its own manifests by exact name
+([#1561](https://github.com/scttfrdmn/cargoship/issues/1561)), so it diffs against its
+previous manifest in S3. With `encrypt_manifest: true` it can't open them, and with a
+policy made before v0.51.0 it can't read them, so CargoShip keeps a **local manifest
+cache** and diffs against that. Two things to watch:
 
-- **`delta_source` should be `cache`** (or `s3`) on steady-state cycles. A writer reporting
-  `none` every cycle is re-uploading everything — usually because the `cargoship-state`
-  volume is missing from the compose file, so the cache is recreated empty on each restart.
-- **One full cycle a month is expected.** The cache is trusted for 30 days, because it
+- **`delta_source` should be `s3`** on steady-state cycles with a v0.51+ policy, and
+  `cache` with `encrypt_manifest: true` or an older policy. Either is correct. A writer
+  reporting `none` every cycle is re-uploading everything — usually because it can't read
+  S3 and the `cargoship-state` volume is missing from the compose file, so the cache is
+  recreated empty on each restart.
+- **One full cycle a month is expected** of a writer on the cache. The cache is trusted for 30 days, because it
   cannot detect that objects it vouches for were deleted or lifecycled. Expiry forces a
   full re-establish on purpose.
 
@@ -109,6 +115,6 @@ not as a public issue.
 ## What we will not pretend
 
 There is no support SLA, no recovery-time objective, and this is pre-1.0 software whose
-beta components may change shape between minor releases. The thing we hold most firmly is
+components marked Beta or Experimental may change shape between minor releases. The thing we hold most firmly is
 the [archive-compatibility guarantee](/project/maturity#guarantees): archives written by one
 release stay readable by later ones within the documented format versions.

@@ -78,7 +78,9 @@ The chunks already stored stay in S3, a partial manifest records them, and a sta
 file stays in `~/.cargoship/state/`. Re-run the same command with `--resume` to
 continue. In a terminal, re-running without `--resume` asks first. In a script
 there is no prompt, so a new upload starts and the partial one stays in S3, billed.
-`--force-restart` ignores the saved state on purpose. See the
+Since v0.51.0, `cargoship delete s3://BUCKET/PREFIX/uploads/<upload-id>` removes a
+partial upload you won't resume, once it has been stopped for 5 minutes
+(`--dry-run` previews it). `--force-restart` ignores the saved state on purpose. See the
 [recovery runbook](/reference/recovery#retries-resume-and-what-a-re-run-does).
 
 ## Is it safe to retry a failed upload?
@@ -203,7 +205,7 @@ See [where the prices come from](/guides/cost/pricing#where-the-prices-come-from
 
 `cargoship --version`, the exact command with secrets removed, what you expected
 and what happened, your OS and architecture, and the rough file count and size.
-The [beta tester brief](/project/beta-testing#what-a-useful-report-contains) has
+The [tester brief](/project/beta-testing#what-a-useful-report-contains) has
 the full list.
 
 ## See also

@@ -123,6 +123,27 @@ cargoship budget status my_research_data
 cargoship cost projects
 ```
 
+## A plaintext manifest is refused
+
+Since v0.51.0, `cargoship restore` refuses an upload whose data is under a KMS
+key and whose plaintext manifest isn't stored under that key, since it may have
+replaced an encrypted one (see
+[Plaintext manifests over KMS-encrypted data](/project/security#plaintext-manifests-over-kms-encrypted-data)).
+A `dvc pull` of a file from such an upload fails with the error `restore`
+printed. The plugin has no option to pass `--trust-plaintext-manifest`.
+
+First find out how the manifest got there
+([Recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)).
+If it's genuine, restore that upload yourself. Its files are recorded at their
+cache keys (`files/md5/ab/cdef…`), so restoring into the project's DVC cache puts
+them where DVC looks:
+
+```bash
+cargoship restore s3://my-bucket/dvc-cache/uploads/<upload-id> .dvc/cache \
+  --all --skip-existing --trust-plaintext-manifest
+dvc checkout
+```
+
 ## Limitations
 
 - **Stock DVC may reject the URL scheme** — see the warning at the top of this

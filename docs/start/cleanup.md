@@ -68,7 +68,7 @@ finding and aborting those.
 [`cargoship scuttle`](/reference/commands/destructive) deletes **every object**
 under `--prefix`, or in the whole bucket when you give no prefix, including data
 CargoShip didn't write. It isn't limited to one upload, or to CargoShip's objects.
-It asks you to type the bucket name and `SCUTTLE`, and `--force` skips both. Always
+It asks you to type the bucket name, then `SCUTTLE`, then `yes`, and `--force` skips all three. Always
 run it with `--dry-run` first and read the list.
 :::
 

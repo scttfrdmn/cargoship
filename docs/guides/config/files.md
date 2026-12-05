@@ -8,22 +8,14 @@ inspects, and validates it. See the
 
 ## What the file sets
 
-CargoShip reads these keys from the config file. A flag on the command line always
-wins over the file:
-
-| Key | What it does |
-|-----|--------------|
-| `aws.region` | The region when `--region`, `AWS_REGION`, `AWS_DEFAULT_REGION` and the profile's region give none (the environment beats the file). See [how the region is chosen](/start/aws-setup#region). |
-| `aws.profile` | The AWS profile when `AWS_PROFILE` and `AWS_DEFAULT_PROFILE` name none (and, on the few commands with an AWS `--profile NAME` flag, such as `analyze` and `balance`, when that isn't given). The global `--profile` flag is CPU profiling, not an AWS profile. |
-| `storage.default_storage_class` | The default `--storage-class` of `upload`, `sync`, `create upload`, `migrate` and `ghostship run` (for `ghostship run`, a ghostship config's `s3_config.storage_class` or a watch path's `storage_class` wins over it). A class S3 doesn't have stops each of them with exit `2`, and the error names the key and the file. Before v0.51.0, `create upload`, `migrate` and `ghostship run` ignored it. |
-| `storage.kms_key_id` | The default `--kms-key-id` of `upload`, `sync`, `create upload` and `migrate`. |
-| `security.require_encryption` | When `true`, `upload`, `sync`, `create upload` and `migrate` refuse to run without a KMS key (from `--kms-key-id` or `storage.kms_key_id`), and `resume` refuses an upload that was started without one. Write `true` or `false` unquoted: any other value stops every command with exit `2`. |
-| `storage.sse_encryption` | Only checked with `require_encryption`: `false` contradicts it, so the command refuses. |
-| `magika.enabled`, `magika.binary_path`, `magika.batch_size`, `magika.timeout`, `magika.enable_cache`, `magika.use_mime_type`, `magika.include_scores` | [Magika file-type detection](/guides/features/magika). Any other key under `magika:` is unread. A value of the wrong type stops every command (exit `2`). |
-| `cost_control.upload_history_location` | Turns on the [per-upload outcome history](/reference/commands/cost) and says where it's kept, when `CARGOSHIP_UPLOAD_HISTORY` is unset: `true` for the default file, or an absolute or `~/` path. Before v0.51.0 it was documented but not read. |
-| `cost_control.budget_store_location` | The budget store the budget-checked commands enforce from, when `CARGOSHIP_BUDGET_STORE` is unset. See [where budgets are stored](/guides/cost/budgets#where-budgets-are-stored). |
-| `cost_control.pricing.discounts`, `cost_control.pricing.price_overrides`, `cost_control.pricing.egress_waiver` | Your contract pricing (an EDP, a PPA, negotiated rates, a GDEW egress waiver). Every estimate, cost record and budget check is net of it, with the list and savings beside. See [contract pricing](/guides/cost/pricing#contract-pricing). |
-| `cost_control.require_live_pricing` | When `true`, the budget gate refuses an upload it would price from CargoShip's built-in table rather than the AWS Price List. See [where the cost estimate's prices come from](/guides/cost/budgets#where-the-cost-estimate-s-prices-come-from). |
+CargoShip reads only a few keys from the config file: the region and AWS profile,
+the default storage class, the KMS key, `security.require_encryption` and
+`storage.sse_encryption`, Magika
+detection, and under `cost_control` the budget store, the upload history,
+`require_live_pricing` and your contract pricing. A flag on the command line always wins over the file. The full
+list, with what each key does and which commands read it, is
+[Which keys are read](/reference/configuration#which-keys-are-read) in the
+configuration reference.
 
 Every other key is accepted, and `config --validate` checks its value, but it has
 **no effect**: no command reads it. So that a setting you rely on isn't silently

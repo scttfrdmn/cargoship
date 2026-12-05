@@ -17,7 +17,7 @@ honestly labelled, because the green checkmark is doing no work.
 
 | Claim | Why it needs hardware |
 |---|---|
-| **The manifest cache survives a reboot** | The write-only incremental sync shipped in v0.35.0 depends on the `cargoship-state` volume genuinely persisting. If it does not, the agent silently reverts to re-uploading everything — which looks like "slow", not "broken". No CI runner can power-cycle a NAS. |
+| **The manifest cache survives a reboot** | A writer that can't open its manifests (`encrypt_manifest: true`, or a policy made before v0.51.0) diffs against its local manifest cache, the write-only incremental sync shipped in v0.35.0. That depends on the `cargoship-state` volume genuinely persisting. If it does not, the agent silently reverts to re-uploading everything — which looks like "slow", not "broken". No CI runner can power-cycle a NAS. |
 | **Real share furniture round-trips** | Synology scatters `@eaDir` thumbnail directories and a `#recycle` bin through every share. Nothing in the synthetic corpus looks like that. |
 | **Two real writers, one bucket** | Two devices with two write-only IAM identities exercise [writer isolation](/enterprise/ghost-ship) against *real* IAM, which the release lane only ever does with one writer. |
 | **Container Station / Container Manager** | Non-standard docker paths, volume semantics, and the exec-format trap. |
@@ -94,6 +94,16 @@ cargoship ghostship sign-config ./syno-1/config.yaml --key ./fleet-keys/config-s
 # add the read-only data mount to compose.yaml, scp the bundle, docker compose up -d
 ```
 
+::: tip Exercising the manifest cache
+Since v0.51.0 the write-only policy lets a writer read its own manifests by exact name
+([#1561](https://github.com/scttfrdmn/cargoship/issues/1561)), so it diffs against S3
+and reports `delta_source: s3`, which a lost state volume doesn't change. The reboot
+check below needs a writer that diffs against its local manifest cache. For that run,
+give `init` a fleet key (`--kms-key-arn`) and add `encrypt_manifest: true` to
+`config.yaml` before you sign it: the writer can't open its manifests, and reports
+`cache`.
+:::
+
 ## 3. Assertions, in order
 
 Each step has one thing to check. Record the answer even when it passes — the point of a
@@ -114,24 +124,30 @@ cargoship fleet status s3://THROWAWAY-BUCKET --json   # the bucket root: see #95
 **Cycle 2 — no changes**
 
 - [ ] the cycle reports no changes and creates **no** new upload
-- [ ] `delta_source` is `cache` (**not** `s3`: a write-only identity cannot read its own
-      manifest, so reading `s3` here would mean the IAM policy is wider than intended)
+- [ ] `delta_source` is `s3` with a v0.51+ policy, and `cache` with `encrypt_manifest: true`
+      or a policy made before v0.51.0. Both are correct: a v0.51+ write-only policy may read
+      the writer's own manifests, so `s3` doesn't mean the policy is wider than intended.
+      `none` on cycle 2 means the agent had nothing to diff against: it can't read S3, and
+      the cache volume is missing.
 
 **Cycle 3 — a real change**
 
 Add one file to the share, wait for the next interval.
 
 - [ ] only the new file is uploaded (`files=1`, not the whole corpus)
-- [ ] `sync_type` is `incremental`, `delta_source` is `cache`
+- [ ] `sync_type` is `incremental`, `delta_source` as in cycle 2
 
 **Reboot — the v0.35.0 claim**
 
 Power-cycle the NAS. After it comes back and one interval elapses:
 
 - [ ] the container restarted on its own (`restart: unless-stopped`)
-- [ ] `delta_source` is **still `cache`** — if it is `none`, the state volume did not
-      persist and the agent is re-uploading everything. This is the single most valuable
-      assertion in this runbook.
+- [ ] on a writer that reports `cache` (see "Exercising the manifest cache" in
+      [step 2](#_2-provision-and-deploy)), `delta_source` is
+      **still `cache`** — if it is `none`, the state volume did not persist and the agent is
+      re-uploading everything. This is the single most valuable assertion in this
+      runbook. On an `s3` writer it stays `s3` whether or not the volume persisted, so it
+      proves nothing about the volume.
 
 **Restore and verify (control machine, break-glass identity)**
 
@@ -182,5 +198,5 @@ rm -rf ./syno-1 ./fleet-keys /tmp/nas-corpus /tmp/nas-restore
 ## See also
 
 - [NAS deployment guide](/enterprise/qnap) — the procedure this runbook exercises
-- [Beta tester brief](/project/beta-testing) — what an outside tester should try
+- [Tester brief](/project/beta-testing) — what an outside tester should try
 - [Verification reports](/project/verification-reports) — the automated per-release evidence

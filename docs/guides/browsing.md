@@ -9,6 +9,14 @@ Both take the upload's URL as `upload` prints it:
 `s3://BUCKET/PREFIX/uploads/UPLOAD_ID`, or `s3://BUCKET/uploads/UPLOAD_ID` at the
 root of a bucket. A URL without `uploads/UPLOAD_ID` is a usage error (exit 2).
 
+Since v0.51.0 both refuse to read data through a plaintext manifest that isn't
+stored under the KMS key of the data, since it may have replaced an encrypted
+one: `browse` restores nothing, and the shell's `get`, `cat` and `head` fail.
+Find out how it got there, then pass `--trust-plaintext-manifest` if it's
+genuine (see [Recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)).
+`browse` also refuses an upload copied or moved from another upload ID, unless
+`--allow-relocated` is given.
+
 ## Shell
 
 `cargoship shell` opens an interactive prompt against an archive. It behaves like

@@ -29,15 +29,15 @@ func NewCreatePipelineCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "upload SOURCE_DIR...",
 		Short: "Upload directories to S3 using streaming pipeline",
-		Long: `Upload directories to S3 using the high-performance streaming pipeline.
+		Long: `Upload directories to S3 using the streaming pipeline.
 
-This command replaces the legacy suitcase/rclone system with a modern streaming
-architecture that provides:
-- Real-time progress tracking with beautiful TUI
-- Multi-prefix S3 parallel uploads (8x throughput improvement)
-- Zero local disk usage (streaming directly to S3)
-- Automatic compression (zstd)
-- Intelligent chunking and sharding
+This is the tuning variant of 'cargoship upload' (see "upload vs. create upload"
+at https://cargoship.app/guides/upload-vs-create-upload). It provides:
+- Progress reporting while it runs
+- Parallel uploads across several S3 prefixes (shards)
+- No staging copy on local disk (data streams to S3)
+- zstd compression
+- Chunking and sharding of the files
 
 Each SOURCE_DIR is uploaded as its own upload, with its own upload ID and
 manifest, one after another; the first failure stops the run. Unless --workers
@@ -486,6 +486,13 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		}
 
 		if !result.Success {
+			// #1622: the final manifest may be stored. Nothing was deleted, and
+			// --resume finishes the upload either way.
+			if u := unconfirmedManifest(result); u != nil {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "\n⚠️  Upload %s of %s: the final manifest is unconfirmed\n", result.UploadID, sourceDir)
+				return fmt.Errorf("%w. Run the same command with --resume: it writes the manifest if it isn't stored, "+
+					"and refuses with \"already completed\" if it is, and the upload is then complete", u)
+			}
 			// Issue #103 Phase 2: Display detailed per-shard error breakdown with classification
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "\n❌ Upload failed for %s\n\n", sourceDir)
 

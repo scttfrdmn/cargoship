@@ -28,11 +28,15 @@ leaves KMS and access is governed by IAM.
 
 - **Defaults from the config file.** `storage.kms_key_id` in your
   [config file](/guides/config/files) is the default `--kms-key-id` for `upload`,
-  `sync`, `create upload` and `migrate`. With `security.require_encryption: true`,
-  any of them without a key is refused (exit `2`), and so is a `resume` of an
-  upload that was started without one. Before v0.51.0, `create upload`, `migrate`
-  and `resume` ignored both keys and stored data under the bucket's default
-  encryption.
+  `sync`, `create upload`, `migrate` and `ghostship run`. With
+  `security.require_encryption: true`, any of them without a key is refused (exit
+  `2`), and so is a `resume` of an upload that was started without one. A fleet
+  agent's key can also come from its config's `s3_config.kms_key_id`; with none from
+  any source, `ghostship run` exits `2` before writing anything (`… sets
+  security.require_encryption, so ghostship run needs a KMS key`). Before v0.51.0,
+  `create upload`, `migrate`, `resume` and `ghostship run` ignored both keys and
+  stored data under the bucket's default encryption
+  ([#1459](https://github.com/scttfrdmn/cargoship/issues/1459)).
 - **Without a key**, objects get only the bucket's default encryption (SSE-S3,
   or whatever the bucket is configured with).
 - **The IAM identity** needs `kms:GenerateDataKey` and `kms:Decrypt` on the key:
@@ -71,6 +75,17 @@ proprietary datasets), not just file contents. The final manifest is stored as
 `manifest.encrypted.json.gz`, and the partial manifest of a running upload as
 `manifest.partial.encrypted.json.gz`. An encrypted manifest is also authenticated:
 `info` and `verify` report it as `encrypted (KMS envelope, authenticated)`.
+
+A plaintext manifest is checked by how it's stored. Since v0.51.0 a reader
+(`restore`, `download`, `browse`, the archive shell, `verify --deep`) refuses a
+plaintext manifest beside data under a KMS key unless the manifest object is
+stored under that key too, as CargoShip has stored it since v0.44.0. Otherwise
+someone who can write to the bucket but can't use the key could replace an
+encrypted manifest with a plaintext one that leaves files out. Plain `verify`
+warns about one. See
+[Plaintext manifests over KMS-encrypted data](/project/security#plaintext-manifests-over-kms-encrypted-data)
+for what the check can't catch, and `--trust-plaintext-manifest` for a manifest
+you know is genuine.
 
 With `--encrypt-manifest`, every file is packed into chunks, including small
 uploads that would otherwise take the direct-upload fast path. That path stores
@@ -232,7 +247,8 @@ destroying that key destroys your access to it.
 - **Use SSE-KMS with a dedicated key** for sensitive data — access is auditable
   and revocable through IAM/KMS.
 - **Set `storage.kms_key_id` and `security.require_encryption: true`** in the
-  config file so no upload, sync or migration goes out unencrypted by mistake.
+  config file so no upload, sync, migration or fleet agent's backup goes out
+  unencrypted by mistake.
 - **Add `--encrypt-manifest`** when file names or directory structure are
   themselves sensitive, not just contents.
 - **Grant `kms:Decrypt` narrowly** — only the roles that must restore the data —
