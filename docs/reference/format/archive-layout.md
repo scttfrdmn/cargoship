@@ -134,10 +134,28 @@ You never need to reconstruct a key by formatting rules: every `FileEntry`,
 `ChunkEntry`, and `ShardEntry` in the [manifest](/reference/format/manifest)
 carries its `s3_key` (and shards carry `chunk_keys`). A recorded key is normally
 **relative to the manifest's `prefix`** (`uploads/{upload-id}/shard-0/chunk-0.tar.zst`):
-join it to the prefix to get the object key. Readers should also accept a key that
-already starts with the prefix, a `bucket/`-qualified key, or a URL, which some
-older upload paths stored. The scheme here is for understanding and for tools
-that scan a bucket without a manifest.
+join it to the prefix to get the object key. A key of that shape is always
+relative, even when the prefix is `uploads` and the key starts with it, or the
+bucket is named `uploads`: under `s3://b/uploads` the chunk is at
+`uploads/uploads/{upload-id}/shard-0/chunk-0.tar.zst`. Readers should also accept
+a key that already starts with the prefix (a direct upload records each file's
+full key), a `bucket/`-qualified key, or a URL, which some older upload paths
+stored. `manifest.ResolveObjectKey` implements these rules. A direct upload
+before v0.31.0 (format 2.1 and before) recorded each file's full key, which is
+never joined with the prefix, even one with the shape of a relative chunk key;
+`manifest.NewObjectKeys` resolves each key by the entry and the writer that
+recorded it. A few earlier writers stored an object at another key (the table
+below), which the manifest identifies: a chunk `balance --execute` made, and a
+chunk an uploader before v0.16.0 recorded at the root of a bucket named
+`uploads`. When such an object is not at its key (a 404, or the 403 S3 returns
+for a missing key to a caller without `s3:ListBucket`), readers try its other
+keys (`ObjectKeys.Alternates`), and `delete`, `dataset prune`, `balance` and
+`lifecycle tag-existing` find it there too. They remove or tag an object at an
+earlier release's key only when the object is at none of its other keys and no
+upload's manifest is stored in the upload folder that key is in. The same
+upload copied to the bucket root stores its objects at exactly those keys. The
+scheme here is for understanding and for tools that scan a bucket without a
+manifest.
 :::
 
 ### Writer segment
@@ -166,6 +184,9 @@ release. Tools that scan a bucket by pattern should know them:
 |------------|--------|
 | before v0.44.0, at a bucket root | The manifest key began with `/uploads/` (an empty first segment). v0.44.0 and later find it; earlier releases don't find a v0.44.0 bucket-root manifest at `uploads/` ([#1012](https://github.com/scttfrdmn/cargoship/issues/1012)). |
 | `sync` to a trailing-slash prefix (`s3://b/p/`) before v0.44.0 | Chunks under `p//uploads/…`. Only v0.44.0 and later restore these ([#1105](https://github.com/scttfrdmn/cargoship/issues/1105)). |
+| `balance --execute`, v0.42.0 – v0.51.x, under the prefix `uploads` or in a bucket named `uploads` | Each `chunk-rebalance-{m}` it wrote is where those releases resolved its key: at the recorded key itself under the prefix `uploads` (`uploads/{upload-id}/shard-{n}/…`), and without the `uploads/` segment in a bucket named `uploads` (`{prefix}/{upload-id}/shard-{n}/…`). Readers look there when the chunk is not at its key ([#1637](https://github.com/scttfrdmn/cargoship/issues/1637)). |
+| a direct upload before v0.31.0 (format 2.1 and before) | Each file at the full key it records, `{prefix}/{path}`, never joined with the prefix again. Under the prefix `uploads`, the key of a path such as `d/shard-0/chunk-7.bin` has the shape of a relative chunk key; readers resolve it by the manifest's format version, so it names the recorded key ([#1637](https://github.com/scttfrdmn/cargoship/issues/1637)). |
+| an upload before v0.16.0 at the root of a bucket named `uploads` | Chunk keys recorded as the `Location` S3 returned. AWS returns a URL, which every release reads alike; a server that returned `uploads/{key}`, the bucket and key without a scheme, left a key that resolves to itself, so readers look at `{key}` too. The format version can't tell these releases from v0.16.0 – v0.24.x, so this holds for any chunk of format 2.0 and before at the root of such a bucket ([#1637](https://github.com/scttfrdmn/cargoship/issues/1637)). |
 | before v0.24.3 | Chunk IDs could repeat across shards ([#494](https://github.com/scttfrdmn/cargoship/issues/494)), so identify a chunk by its `s3_key`, never by `id` alone. |
 
 ### Direct-upload layout

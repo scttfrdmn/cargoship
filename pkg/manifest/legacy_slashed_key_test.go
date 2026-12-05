@@ -205,18 +205,21 @@ func TestLegacySlashedPrefix_MissingAtBoth(t *testing.T) {
 	assert.Len(t, files.Files, 2)
 }
 
-// TestLegacySlashedPrefix_NoFallback: the second location is tried only for a
-// NotFound under a non-empty prefix. A bucket-root archive, or an object that
-// exists but can't be read, is fetched once.
-func TestLegacySlashedPrefix_NoFallback(t *testing.T) {
+// TestLegacySlashedPrefix_Fallback: the second location is tried only under a
+// non-empty prefix, so a bucket-root archive is fetched once. It is tried for
+// a NotFound and for an AccessDenied, which S3 returns for a missing key to a
+// caller without s3:ListBucket (#1637); a miss at both reports the 403 the
+// key got.
+func TestLegacySlashedPrefix_Fallback(t *testing.T) {
 	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "denied"}
 	tests := []struct {
 		name   string
 		prefix string
 		err    error
+		asked  int
 	}{
-		{"bucket root", "", nil},
-		{"access denied", "backups/", denied},
+		{"bucket root", "", nil, 1},
+		{"access denied", "backups/", denied, 2},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -227,33 +230,34 @@ func TestLegacySlashedPrefix_NoFallback(t *testing.T) {
 			stats, err := NewSelectiveExtractor(m, store, 0).BatchRestore(context.Background(), []string{"data/a.txt"}, t.TempDir())
 			require.NoError(t, err)
 			assert.Equal(t, int64(1), stats.Failed)
-			assert.Len(t, store.askedFor(), 1, "asked for %v", store.askedFor())
+			assert.Len(t, store.askedFor(), tt.asked, "asked for %v", store.askedFor())
+			if tt.err != nil {
+				require.NotEmpty(t, stats.Errors)
+				assert.Contains(t, stats.Errors[0], "AccessDenied")
+				assert.NotContains(t, stats.Errors[0], "either", "the key's 403, as it is")
+			}
 
 			store.asked = nil
 			res, err := NewDeepVerifier(m, store).VerifyChunks(context.Background())
 			require.NoError(t, err)
 			assert.Equal(t, 1, res.Missing)
-			assert.Len(t, store.askedFor(), 1, "asked for %v", store.askedFor())
+			assert.Len(t, store.askedFor(), tt.asked, "asked for %v", store.askedFor())
 		})
 	}
 }
 
-// TestSelectiveExtractor_LegacyObjectKey: the pre-flight's second location for
-// a resolved key follows the read prefix, like the downloads.
-func TestSelectiveExtractor_LegacyObjectKey(t *testing.T) {
+// TestSelectiveExtractor_AlternateObjectKeys_Slashed: the pre-flight's
+// pre-#1012 location for a resolved key follows the read prefix, like the
+// downloads.
+func TestSelectiveExtractor_AlternateObjectKeys_Slashed(t *testing.T) {
 	m := &Manifest{Prefix: "orig/", Bucket: "b", Version: ManifestVersion}
 	se := NewSelectiveExtractor(m, &s3Store{}, 0)
 
-	got, ok := se.LegacyObjectKey("orig/uploads/u/chunk-0.tar.zst")
-	assert.True(t, ok)
-	assert.Equal(t, "orig//uploads/u/chunk-0.tar.zst", got)
+	assert.Equal(t, []string{"orig//uploads/u/chunk-0.tar.zst"}, se.AlternateObjectKeys("orig/uploads/u/chunk-0.tar.zst"))
 
 	se.SetPrefix("moved")
-	got, ok = se.LegacyObjectKey("moved/uploads/u/chunk-0.tar.zst")
-	assert.True(t, ok)
-	assert.Equal(t, "moved//uploads/u/chunk-0.tar.zst", got)
+	assert.Equal(t, []string{"moved//uploads/u/chunk-0.tar.zst"}, se.AlternateObjectKeys("moved/uploads/u/chunk-0.tar.zst"))
 
 	se.SetPrefix("")
-	_, ok = se.LegacyObjectKey("uploads/u/chunk-0.tar.zst")
-	assert.False(t, ok, "a bucket-root read has no legacy location")
+	assert.Empty(t, se.AlternateObjectKeys("uploads/u/chunk-0.tar.zst"), "a bucket-root read has no legacy location")
 }
