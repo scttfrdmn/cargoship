@@ -339,7 +339,7 @@ func (m *Manager) adoptAlertConfig(ac *BudgetAlertConfig) {
 	}
 	n := NewBudgetAlertNotifier(withSecretsFromEnv(effective), m.awsConfig)
 	if m.notifier != nil {
-		n.lastAlertTimes = m.notifier.lastAlertTimes
+		n.cooldowns = m.notifier.cooldowns
 	}
 	m.notifier = n
 }

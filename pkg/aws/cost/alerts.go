@@ -93,9 +93,9 @@ type BudgetAlert struct {
 	ProjectedVolumeGB      float64 `json:"projected_volume_gb,omitempty"` // volume_projection: the projected volume
 
 	// Fleet metrics (if stale-writer alert, #615/#630). For a stale_writer alert the
-	// writer id is carried in ProjectID (so per-writer cooldown falls out of the
-	// existing project-keyed cooldown), and StaleSeconds is how long since the writer
-	// last checked in.
+	// writer id is carried in ProjectID, and the cooldown is per writer, apart
+	// from the budget project of the same name (#1605). StaleSeconds is how long
+	// since the writer last checked in.
 	StaleSeconds float64 `json:"stale_seconds,omitempty"`
 
 	// Actions and recommendations
@@ -193,11 +193,61 @@ type cloudWatchAPI interface {
 
 // BudgetAlertNotifier manages budget alert notifications
 type BudgetAlertNotifier struct {
-	config         *BudgetAlertConfig
-	awsConfig      aws.Config
-	cloudwatchSvc  cloudWatchAPI
-	httpClient     *http.Client
-	lastAlertTimes map[string]time.Time // key: (projectID or "global") + "\x00" + channel; set on delivery
+	config        *BudgetAlertConfig
+	awsConfig     aws.Config
+	cloudwatchSvc cloudWatchAPI
+	httpClient    *http.Client
+	cooldowns     map[cooldownKey]cooldownEntry // set when a channel delivers
+}
+
+// cooldownKey is what one alert cooldown holds back (#1605): one type of alert,
+// for one scope, on one channel. It used to be the project (or "global") and
+// the channel alone, so any alert silenced every other for that project: an
+// 80% warning held back the over-budget critical, and a stale-writer alert
+// held back the budget alerts of the project named like the writer (a
+// ghostship writer's budget project is its writer id).
+type cooldownKey struct {
+	scope   string // alertScope's
+	kind    BudgetAlertType
+	channel string
+}
+
+// cooldownEntry is when a cooldown key last delivered, and how severe that
+// alert was: a more severe one isn't held back (#1605).
+type cooldownEntry struct {
+	at       time.Time
+	severity BudgetAlertSeverity
+}
+
+// alertScope is what an alert is about, for its cooldown (#1605): "fleet:"
+// and the writer (or fleet) for a fleet health alert, which carries that in
+// ProjectID; "global" for the global budget; "project:" and the project for a
+// project budget. The prefixes keep a writer apart from the budget project of
+// the same name, and a project named "global" apart from the global budget.
+func alertScope(a *BudgetAlert) string {
+	switch {
+	case a.Type == AlertTypeStaleWriter:
+		return "fleet:" + a.ProjectID
+	case a.ProjectID == "":
+		return "global"
+	default:
+		return "project:" + a.ProjectID
+	}
+}
+
+// severityRank orders severities, info < warning < critical. An unknown
+// severity ranks below info.
+func severityRank(s BudgetAlertSeverity) int {
+	switch s {
+	case SeverityInfo:
+		return 1
+	case SeverityWarning:
+		return 2
+	case SeverityCritical:
+		return 3
+	default:
+		return 0
+	}
 }
 
 // NewBudgetAlertNotifier creates a new budget alert notifier
@@ -207,9 +257,9 @@ func NewBudgetAlertNotifier(config *BudgetAlertConfig, awsConfig aws.Config) *Bu
 	}
 
 	notifier := &BudgetAlertNotifier{
-		config:         config,
-		awsConfig:      awsConfig,
-		lastAlertTimes: make(map[string]time.Time),
+		config:    config,
+		awsConfig: awsConfig,
+		cooldowns: make(map[cooldownKey]cooldownEntry),
 		httpClient: &http.Client{
 			Timeout: config.WebhookTimeout,
 		},
@@ -270,21 +320,21 @@ func (n *BudgetAlertNotifier) send(ctx context.Context, alert *BudgetAlert) (del
 		return delivered, skipped, nil
 	}
 
-	// Cooldown is per (project or "global", channel), and starts only when that
-	// channel delivers (#1041). A failed delivery used to start it anyway, so one
-	// network blip silenced the alert for 24h; and a channel that failed while
-	// another succeeded is retried without re-sending on the one that worked.
-	key := "global"
-	if alert.ProjectID != "" {
-		key = alert.ProjectID
-	}
+	// Cooldown is per (scope, alert type, channel) (#1605), and starts only
+	// when that channel delivers (#1041). A failed delivery used to start it
+	// anyway, so one network blip silenced the alert for 24h; and a channel
+	// that failed while another succeeded is retried without re-sending on the
+	// one that worked. An alert more severe than the one its cooldown holds is
+	// sent all the same (#1605).
+	scope := alertScope(alert)
 
 	var lastErr error
 	deliver := func(channel string, send func() error) {
-		ck := key + "\x00" + channel
-		if last, ok := n.lastAlertTimes[ck]; ok && time.Since(last) < n.config.CooldownPeriod {
+		ck := cooldownKey{scope: scope, kind: alert.Type, channel: channel}
+		if last, ok := n.cooldowns[ck]; ok && time.Since(last.at) < n.config.CooldownPeriod &&
+			severityRank(alert.Severity) <= severityRank(last.severity) {
 			skipped = append(skipped, channel+": delivered within the cooldown period")
-			return // delivered recently on this channel
+			return // delivered recently on this channel, at least as severe
 		}
 		if err := send(); err != nil {
 			if lastErr != nil {
@@ -294,7 +344,7 @@ func (n *BudgetAlertNotifier) send(ctx context.Context, alert *BudgetAlert) (del
 			}
 			return
 		}
-		n.lastAlertTimes[ck] = time.Now()
+		n.cooldowns[ck] = cooldownEntry{at: time.Now(), severity: alert.Severity}
 		delivered = append(delivered, channel)
 	}
 	// unusable records an enabled channel that can't be tried.
@@ -1137,8 +1187,9 @@ func (m *Manager) MonitorBudgets(ctx context.Context) error {
 
 // NotifyStaleWriter sends a stale-writer alert (#615/#630) for a ghostship fleet
 // writer that has not checked in within its freshness threshold, through the
-// Manager's configured notifier. The writer id is carried in the alert's ProjectID
-// so the notifier's existing per-project cooldown gives per-writer de-duplication.
+// Manager's configured notifier. The writer id is carried in the alert's ProjectID,
+// and the notifier's cooldown is per writer, apart from the writer's budget
+// project (#1605).
 // A no-op (nil) when alerting is disabled or no channel is configured.
 func (m *Manager) NotifyStaleWriter(ctx context.Context, writerID string, age, threshold time.Duration) error {
 	alert := &BudgetAlert{
