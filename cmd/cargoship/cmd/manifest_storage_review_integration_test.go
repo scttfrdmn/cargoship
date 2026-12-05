@@ -60,9 +60,9 @@ func (e *uploadEmulator) readThroughGuard(t *testing.T, c *s3.Client, prefix, id
 // missing object, not 404, and the guard took that for a failed check and
 // refused the whole chain: one lost object blocked every read. And when that
 // object was missing (404), the version it would have judged went unjudged,
-// so a plaintext HEAD planted over it passed. An object that can't be seen
-// now leaves the versions it would have judged to be judged against the
-// version's objects as they are read.
+// so a plaintext HEAD planted over it passed. The guard now looks for up to
+// three objects of a version and passes over one it can't see, and a version
+// none of whose objects it sees is judged against them as they are read.
 func TestReaders_AMissingObjectDoesNotRefuseTheChain(t *testing.T) {
 	e := newUploadEmulator(t) // KMS: skips without the emulator
 	k := e.newKey(t)
@@ -139,8 +139,11 @@ func TestReaders_AChainIntoAnotherDatasetNamesTheWayOut(t *testing.T) {
 	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + x2.UploadID
 	wayOut := func(t *testing.T, err error) {
 		t.Helper()
-		require.Error(t, err)
+		var me *manifest.ChainDatasetMismatchError
+		require.ErrorAs(t, err, &me)
 		assert.ErrorIs(t, err, manifest.ErrChainDatasetMismatch)
+		assert.Equal(t, x2.UploadID, me.UploadID)
+		assert.Equal(t, y.UploadID, me.Parent)
 		assert.ErrorContains(t, err, "upload "+x2.UploadID+" names upload "+y.UploadID)
 		assert.ErrorContains(t, err, "cargoship delete")
 	}
