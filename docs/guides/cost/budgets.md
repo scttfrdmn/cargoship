@@ -205,12 +205,10 @@ blocking always happens at 100% of the limit. Lower thresholds for high-risk
 projects, higher for stable ones.
 
 A threshold of 0 turns off the threshold alert, for a project and for the
-global ceiling alike. Going over the limit still alerts. A budget in the
-[config file](/guides/config/files) that leaves out `alert_threshold` or
-`volume_alert_threshold` has a threshold of 0. Budgets in the config file are
-checked like `budget set`'s: a limit that isn't a finite number, or a threshold
-outside 0.0–1.0 (`80` meant as 80%, say), stops every command that reads
-budgets.
+global ceiling alike. Going over the limit still alerts. A budget `budget set`
+creates gets the defaults in the table above, so it has threshold alerts unless
+you pass 0. Budgets live in the budget store only: no command reads budgets
+from the [config file](/guides/config/files).
 
 ## Checking status
 

@@ -142,7 +142,37 @@ func validateConfigBudgets(cfg *config.CostControlConfig) error {
 			return fmt.Errorf("config file: cost_control.global_budget: %w", err)
 		}
 	}
+	// The budget periods and the legacy monthly budget, likewise (the
+	// review's second round, point 4).
+	for i, p := range cfg.BudgetPeriods {
+		if err := validateBudgetLimits(p.MaxBudget, p.MaxVolumeGB, p.AlertThreshold, p.VolumeAlertThreshold); err != nil {
+			return fmt.Errorf("config file: cost_control.budget_periods[%d]: %w", i, err)
+		}
+	}
+	if err := validateBudgetLimits(cfg.MaxMonthlyBudget, 0, cfg.AlertThreshold, 0); err != nil {
+		return fmt.Errorf("config file: cost_control (max_monthly_budget, alert_threshold): %w", err)
+	}
 	return nil
+}
+
+// warnNoAlertThreshold names each budget period, and the legacy monthly
+// budget, that has a cost limit but no alert threshold (the review's second
+// round, point 4). A threshold of 0 is no threshold alert (#1609), as for a
+// project, and a budget period's alert_threshold has no default, so a period
+// written without one alerts only once it is over budget. A config file can't
+// tell a 0 it says from one it leaves out, so this says it either way.
+func warnNoAlertThreshold(cfg *config.CostControlConfig, logger *slog.Logger) {
+	const hint = "set alert_threshold (for example 0.8) for an alert before the limit"
+	for i, p := range cfg.BudgetPeriods {
+		if p.MaxBudget > 0 && p.AlertThreshold == 0 {
+			logger.Warn("budget period has no alert_threshold: it alerts only when over budget",
+				"period", fmt.Sprintf("cost_control.budget_periods[%d]", i), "type", p.Type, "hint", hint)
+		}
+	}
+	if cfg.MaxMonthlyBudget > 0 && cfg.AlertThreshold == 0 {
+		logger.Warn("monthly budget has no alert_threshold: it alerts only when over budget",
+			"max_monthly_budget", cfg.MaxMonthlyBudget, "hint", hint)
+	}
 }
 
 // newManagerWithStore is the injectable constructor used by tests to supply a
@@ -161,6 +191,7 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 	if err := validateConfigBudgets(cfg); err != nil {
 		return nil, err
 	}
+	warnNoAlertThreshold(cfg, logger)
 
 	// Initialize pricing manager
 	pricingMgr, err := NewPricingManager(&cfg.Pricing, awsCfg, logger)

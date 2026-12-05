@@ -304,19 +304,23 @@ func trimLedger(records []CostRecord, persisted, limit int, carried map[string]C
 	}
 	old := records[:persisted]
 	sort.SliceStable(old, func(i, j int) bool { return old[i].Timestamp.Before(old[j].Timestamp) })
-	// #1609: the cut never splits an operation's records (an --auto-tier
-	// upload's, one per storage class), or the operation would count on both
-	// sides of it. It moves past them while they are persisted records, else
-	// back before them, leaving the ledger a few records over the cap.
-	for trim < persisted && sameOperation(records[trim-1], records[trim]) {
-		trim++
+	// #1609: the cut never splits an operation's persisted records (an
+	// --auto-tier upload's, one per storage class), or the operation would
+	// count on both sides of it. It moves past the last record of every
+	// operation it would cut, grouped as countOperations groups them. If that
+	// reaches this save's own records, every persisted record is folded: the
+	// cut can't fold additions, and moving it back could leave the ledger
+	// never trimmed. Only then can an operation be split, one whose records
+	// are partly in the store and partly this save's, and count twice.
+	group := operationGroups(records)
+	last := map[int]int{}
+	for i, g := range group {
+		last[g] = i
 	}
-	for trim > 0 && trim < len(records) && sameOperation(records[trim-1], records[trim]) {
-		trim--
+	for i := 0; i < trim && trim < persisted; i++ {
+		trim = max(trim, last[group[i]]+1)
 	}
-	if trim == 0 {
-		return records, carried
-	}
+	trim = min(trim, persisted)
 	if carried == nil {
 		carried = make(map[string]CarriedTotals)
 	}

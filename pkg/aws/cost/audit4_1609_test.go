@@ -189,11 +189,13 @@ func (s *churningS3) GetObject(ctx context.Context, in *s3.GetObjectInput, opts 
 }
 
 // TestS3Store_LoadGivesUpOnAStoreThatKeepsChanging: a Load retries a read
-// that saw the store change, but not forever.
+// that saw the store change, but not forever. Its backoff is stubbed, so the
+// test doesn't sleep through it.
 func TestS3Store_LoadGivesUpOnAStoreThatKeepsChanging(t *testing.T) {
 	f := newFakeS3()
 	seedObject(f, ".cargoship/global.json", globalDoc{Version: StoreVersion})
 	s := newS3Store(context.Background(), &churningS3{fakeS3: f}, "test-bucket", ".cargoship/", nil)
+	s.wait = noWait
 	_, _, err := s.Load()
 	require.ErrorIs(t, err, ErrBudgetStoreConflict)
 }

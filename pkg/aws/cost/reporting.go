@@ -3,13 +3,16 @@ package cost
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/csv"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -69,6 +72,11 @@ type CostRecord struct {
 	JobID           string            `json:"job_id,omitempty"`
 	ProjectID       string            `json:"project_id,omitempty"` // Manifest UploadID (Issue #147 Phase 2)
 	Tags            map[string]string `json:"tags,omitempty"`
+
+	// OperationID names the operation the record is part of (#1609): the
+	// records of one RecordArchivalCosts call, one per storage class, share
+	// it. Records written before it existed have none; see operationGroups.
+	OperationID string `json:"operation_id,omitempty"`
 
 	// DVC pipeline provenance (Issue #186)
 	DVCStage     string `json:"dvc_stage,omitempty"`
@@ -300,18 +308,21 @@ type ClassUsage struct {
 // (#1497: an --auto-tier upload's objects are in several). Every class is
 // priced before any is recorded, so an estimate failure records nothing. The
 // records are a nanosecond apart, so the budget store, which tells records
-// apart by job, name and time (recordKey), keeps each one.
+// apart by job, name and time (recordKey), keeps each one. They share an
+// operation ID (#1609), so they count as one operation.
 func (cr *CostReporter) RecordArchivalCosts(ctx context.Context, fileName string, usage []ClassUsage, region string, jobID string, projectID string, tags map[string]string) error {
 	if len(usage) == 0 {
 		return fmt.Errorf("no storage class to record for %s", fileName)
 	}
 	now := time.Now()
+	opID := newOperationID()
 	records := make([]CostRecord, 0, len(usage))
 	for i, u := range usage {
 		record, err := cr.archivalRecord(ctx, now.Add(time.Duration(i)), fileName, u, region, jobID, projectID, tags)
 		if err != nil {
 			return err
 		}
+		record.OperationID = opID
 		records = append(records, record)
 	}
 	for _, record := range records {
@@ -741,51 +752,87 @@ func (cr *CostReporter) exportCSV(summary *CostSummary, outputPath string) error
 	return nil
 }
 
-// sameOperationWithin is how close in time the records of one operation are:
-// RecordArchivalCosts records an upload whose objects are in several storage
-// classes as one record per class, a nanosecond apart (#1497).
+// sameOperationWithin is how close in time the records of one operation are,
+// for records written before operation IDs: RecordArchivalCosts recorded an
+// upload whose objects are in several storage classes as one record per
+// class, a nanosecond apart (#1497).
 const sameOperationWithin = time.Microsecond
 
-// countOperations is how many operations records hold (#1609). The records of
-// one upload in several storage classes (#1497) are one operation: they share
-// its operation, job ID and name, and are timestamped within
-// sameOperationWithin of each other. Each was counted as a file of its own
-// (`cost project`'s Total Files, a compliance report's) and as an operation
-// of its own (cost_per_operation). A record with no job ID is an operation of
-// its own.
+// newOperationID returns a random operation ID (#1609). It reads crypto/rand,
+// as the repo's SAST policy asks; if that fails it falls back to the clock,
+// which only risks two operations in one clock tick counting as one.
+func newOperationID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return strconv.FormatInt(time.Now().UnixNano(), 36)
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// operationGroups assigns each of records the operation it is part of
+// (#1609): group[i] == group[j] when records i and j are records of one
+// operation. Every count of operations and the ledger trim's cut use it, so
+// they agree.
+//
+// A record with an operation ID is in that ID's operation. One without an ID
+// and with no job ID is an operation of its own. One without an ID and with a
+// job ID was written before IDs existed: it is in one operation with the
+// records of the same operation, job and name timestamped within
+// sameOperationWithin of the one before it in time, as RecordArchivalCosts
+// wrote an upload's records per class. The grouping doesn't depend on the
+// order of records.
+func operationGroups(records []CostRecord) []int {
+	group := make([]int, len(records))
+	next := 0
+	byID := map[string]int{}
+	type legacyKey struct{ op, job, name string }
+	legacy := map[legacyKey][]int{}
+	var legacyKeys []legacyKey
+	for i, r := range records {
+		switch {
+		case r.OperationID != "":
+			g, ok := byID[r.OperationID]
+			if !ok {
+				g = next
+				next++
+				byID[r.OperationID] = g
+			}
+			group[i] = g
+		case r.JobID == "":
+			group[i] = next
+			next++
+		default:
+			k := legacyKey{r.Operation, r.JobID, r.FileName}
+			if _, ok := legacy[k]; !ok {
+				legacyKeys = append(legacyKeys, k)
+			}
+			legacy[k] = append(legacy[k], i)
+		}
+	}
+	for _, k := range legacyKeys {
+		idx := legacy[k]
+		sort.SliceStable(idx, func(a, b int) bool { return records[idx[a]].Timestamp.Before(records[idx[b]].Timestamp) })
+		for j, i := range idx {
+			if j == 0 || records[i].Timestamp.Sub(records[idx[j-1]].Timestamp) >= sameOperationWithin {
+				next++
+			}
+			group[i] = next - 1
+		}
+	}
+	return group
+}
+
+// countOperations is how many operations records hold (#1609), grouped as
+// operationGroups groups them. The records of one upload in several storage
+// classes (#1497) are one operation; each was counted as a file of its own
+// (`cost project`'s Total Files, a compliance report's) and as an operation of
+// its own (cost_per_operation).
 func countOperations(records []CostRecord) int {
-	type operation struct{ op, job, name string }
-	starts := map[operation][]time.Time{}
-	n := 0
-	for _, r := range records {
-		if r.JobID == "" {
-			n++
-			continue
-		}
-		k := operation{r.Operation, r.JobID, r.FileName}
-		if !nearAny(r.Timestamp, starts[k], sameOperationWithin) {
-			starts[k] = append(starts[k], r.Timestamp)
-			n++
-		}
+	distinct := map[int]bool{}
+	for _, g := range operationGroups(records) {
+		distinct[g] = true
 	}
-	return n
-}
-
-// nearAny reports whether t is within d of any of times.
-func nearAny(t time.Time, times []time.Time, d time.Duration) bool {
-	for _, u := range times {
-		if diff := t.Sub(u); diff < d && diff > -d {
-			return true
-		}
-	}
-	return false
-}
-
-// sameOperation reports whether a and b are records of one operation, as
-// countOperations counts them (#1609).
-func sameOperation(a, b CostRecord) bool {
-	return a.JobID != "" && a.JobID == b.JobID && a.Operation == b.Operation && a.FileName == b.FileName &&
-		nearAny(a.Timestamp, []time.Time{b.Timestamp}, sameOperationWithin)
+	return len(distinct)
 }
 
 // Utility functions
