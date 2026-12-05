@@ -65,6 +65,15 @@ resumes one without retyping the source and destination. See
   `--kms-key-id` and `--encrypt-manifest`. A different `--kms-key-id` is an
   error, and an encrypted upload resumed without its KMS settings is refused
   rather than finished in plaintext.
+- **The resume keeps the upload's shard count** (since v0.51.0). A
+  `--shard-count` that disagrees with the one the upload started with exits `2`:
+  resume without `--shard-count`, or start a new upload with `--force-restart`.
+- **A resume refuses another source's upload** (since v0.51.0): `refusing to
+  resume: upload … is an upload of source … (this run: …)`, or of another bucket
+  or prefix. Resuming it would add this run's files to that upload. Resume it with
+  the source and destination it was started with, or start a new upload.
+  `create upload --resume DIR` with no interrupted upload of `DIR` says
+  `no interrupted upload of DIR found under …` and exits `1`.
 - **`resume clean` deletes interrupted states too.** Without `--completed`, it
   also removes the state of interrupted uploads. Their objects then stay in S3,
   billed, and can't be resumed by re-running the command. Remove them with
@@ -102,8 +111,20 @@ Releases up to v0.47.1 counted refused deletes as deleted and said
 
 `AccessDenied` usually means your identity lacks `s3:DeleteObject` on the
 prefix. A bucket policy or Object Lock can also refuse. Once you can delete,
-remove each listed object with `aws s3 rm s3://…`. Or, if the upload has no
-`manifest.json.gz` (it failed, so it shouldn't), remove the whole upload:
+remove the rest of the upload with `cargoship delete`, previewing first:
+
+```bash
+cargoship delete s3://my-bucket/archives/uploads/<upload-id> --dry-run
+cargoship delete s3://my-bucket/archives/uploads/<upload-id>
+```
+
+Since v0.51.0 `delete` removes an upload that saved no manifest, as a failed one
+hasn't ([#1563](https://github.com/scttfrdmn/cargoship/issues/1563)): it lists
+`uploads/<upload-id>/`, deletes only what is there, keeps any object another
+upload names, and refuses while anything there was written in the last 15
+minutes, since the run may still be going. You can also remove each listed object
+with `aws s3 rm s3://…`. As a last resort, `scuttle` removes everything under a
+prefix with none of `delete`'s checks:
 `cargoship scuttle --bucket my-bucket --prefix archives/uploads/<upload-id>/ --dry-run`,
 then run it again without `--dry-run`.
 
@@ -177,15 +198,75 @@ it, the error says which case you're in:
   v0.43.0 this case was reported as `NoSuchKey`
   ([#912](https://github.com/scttfrdmn/cargoship/issues/912),
   [#919](https://github.com/scttfrdmn/cargoship/issues/919)).
-- **"is newer than this cargoship reads … upgrade cargoship".** The manifest has a
-  newer major format version (3.x). Install a newer CargoShip.
-- **"this archive needs a newer cargoship".** The manifest requires a
+- **"this archive needs a newer cargoship: manifest format version 3.x is newer
+  than this cargoship reads".** The manifest has a newer major format version.
+  Install a newer CargoShip. Before v0.51.0 this message began
+  `manifest format version …`
+  ([#1582](https://github.com/scttfrdmn/cargoship/issues/1582)).
+- **"this archive needs a newer cargoship: its manifest requires the format
+  feature(s) …".** The manifest requires a
   [format feature](/reference/format/#format-features) this version doesn't
   understand, and reading it anyway could misread it. Install a newer CargoShip.
+- **"refusing a possible downgrade to a plaintext manifest" / "… is not
+  trusted".** See [below](#a-restore-refuses-the-manifest-as-not-trusted).
 
 Without a usable manifest the data is still recoverable by hand: chunks are
 `tar.zst` (or `.tar`) objects and direct-upload objects are the files themselves.
 See [Manual extraction](/reference/format/archive-layout#manual-extraction-with-standard-tools).
+
+### A restore refuses the manifest as not trusted
+
+```
+restore refused: upload 20261203-9f3a6c2e1b0d4f57's data is stored with SSE-KMS under arn:aws:kms:…:key/… (object …), but its plaintext manifest s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57/manifest.json.gz is stored with SSE-S3 (AES256), not under a KMS key. … it is not trusted; if you know the manifest is genuine (…), pass --trust-plaintext-manifest
+```
+
+Since v0.51.0, `restore` (and so a `dvc pull`), `restore jobs download`, `download`,
+`browse`, the archive shell and `verify --deep` refuse a plaintext manifest that
+isn't stored under the KMS key of the data it describes; plain `verify` warns
+([#1560](https://github.com/scttfrdmn/cargoship/issues/1560),
+[#1581](https://github.com/scttfrdmn/cargoship/issues/1581)). CargoShip has stored
+such a manifest under the data's key since v0.44.0, and storing an object under a
+key takes the right to use it. So a manifest stored without the key may have been
+written by someone who can write to the bucket but can't use the key: for example,
+to replace an encrypted manifest and leave a file out of the restore. Nothing was
+written from it. Before you pass `--trust-plaintext-manifest`, find out where it
+came from:
+
+1. **Is there an encrypted manifest?** List the upload:
+   `aws s3 ls s3://my-bucket/archives/uploads/<upload-id>/`. A
+   `manifest.encrypted.json.gz` beside the plaintext one means the upload was
+   encrypted with `--encrypt-manifest`, and the plaintext manifest shouldn't be
+   there at all. On a bucket with Versioning, list the manifest key's history too:
+   `aws s3api list-object-versions --bucket my-bucket --prefix archives/uploads/<upload-id>/manifest`.
+   An older version of the key stored under the KMS key, or a delete marker on the
+   encrypted manifest, shows what was replaced.
+2. **Who wrote it?** CloudTrail data events, if they're on for the bucket, record
+   each `PutObject` on the key, with the identity and time. A write by your own
+   upload role at the time of the upload points to a genuine manifest; one by
+   another identity, or later, doesn't.
+3. **Is there an innocent explanation?** A manifest copied or rewritten by hand
+   (`aws s3 cp` without `--sse aws:kms`, or a copy to another bucket) is stored
+   under the bucket's default encryption, and so is one written by a CargoShip older
+   than v0.44.0 after that release. Compare it with your own record of the upload,
+   such as `upload --json` output or the files you expect it to hold.
+
+If the manifest is genuine, pass `--trust-plaintext-manifest` to the command (the
+DVC remote can't pass it; see
+[the DVC plugin](/guides/dvc/plugin#a-plaintext-manifest-is-refused)). To stop
+needing the flag, copy the manifest object in place under the data's key:
+`aws s3 cp s3://…/manifest.json.gz s3://…/manifest.json.gz --sse aws:kms --sse-kms-key-id KEY`.
+
+If it isn't genuine, treat it as an incident: someone with write access to the
+bucket wrote it. On a versioned bucket, restore the earlier version of the
+manifest key (or remove the delete marker over the encrypted manifest), then run
+`verify --deep` again. Rotate the credentials that wrote it, and review who can
+write to the bucket. See the [security model](/project/security#plaintext-manifests-over-kms-encrypted-data).
+
+In v0.51, `sync` and a `ghostship` cycle don't make this check, so they can build
+a new version on such a manifest, and a restore of that version is then refused,
+naming it. This is changing:
+[#1629](https://github.com/scttfrdmn/cargoship/issues/1629) makes them refuse it
+too.
 
 ### A chunk fails verification / looks damaged
 
@@ -296,6 +377,29 @@ no override. See [Destructive operations](/reference/commands/destructive).
   re-uploading everything as a new chain
   ([#992](https://github.com/scttfrdmn/cargoship/issues/992)). Fix the access, or
   run with `--force` for a deliberate full sync.
+- **"source directory … holds no files"** (since v0.51.0,
+  [#1450](https://github.com/scttfrdmn/cargoship/issues/1450)). An unmounted
+  share, or a container bind mount whose source is missing, looks empty, and with
+  `--track-deletes` the sync would have recorded every file deleted. Mount the
+  source. If the directory really is empty, pass `--allow-empty-source` (a fleet
+  watch path: `allow_empty_source: true`).
+- **"refusing to record N of the M files … deleted (…, over the 50% cap)"** (since
+  v0.51.0). With `--track-deletes`, a sync that would record more than half of the
+  previous version's files deleted is refused, since a partly mounted source looks
+  the same. Check the source. If the deletions are real, pass
+  `--max-delete-percent 100` for that run (a fleet watch path:
+  `max_delete_percent`).
+- **The version it builds on changed while it ran** (since v0.51.0). A
+  `cargoship delete` of that version, or a `dataset prune` that compacted it, ran
+  at the same time. The sync records nothing, deletes what it stored, and names
+  that version. Run `sync` again: it builds on the dataset as it is then.
+- **A failed sync deletes what it stored** (since v0.51.0), so its role needs
+  `s3:DeleteObject` on the prefix. When a delete is refused, the objects stay
+  under `uploads/<upload-id>/`; remove them with
+  `cargoship delete s3://BUCKET/PREFIX/uploads/<upload-id> --dry-run`, then without
+  `--dry-run`, as in [cleanup incomplete](#cleanup-incomplete-a-failed-upload-left-objects-behind).
+  A sync that was killed, and a `ghostship` cycle (its role can't delete), leave
+  their objects the same way.
 
 `sync` finds its previous version by the source's **absolute** path. Moving or
 remounting the source directory looks like a first sync, and uploads everything.

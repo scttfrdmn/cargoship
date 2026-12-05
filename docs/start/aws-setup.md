@@ -131,9 +131,15 @@ Add these only if you use the matching features:
 Scope `Resource` to the exact bucket and prefix you archive into rather than
 `*`. You can grant `s3:DeleteObject` only if you plan to use
 [`delete`/`scuttle`](/reference/commands/destructive), and omit it for
-upload-only roles. Without it, though, a failed upload can't delete the objects it
-had stored: it reports `cleanup incomplete` with the keys it left, and you remove
-them later with a role that can.
+upload-only roles. Without it, though, a failed upload or (since v0.51.0) a
+failed `sync` can't delete the objects it had stored: it reports
+`cleanup incomplete` with the keys it left, and you remove them later with
+`cargoship delete` and a role that can. A resume that re-uploads a changed chunk
+can't delete the chunk it replaced either, and warns with its key instead.
+
+Keep `s3:ListBucket` on the prefix. Besides listing uploads, a new upload uses it
+to check that no upload already has its ID before it writes; without it that
+check is skipped.
 :::
 
 ## Verify access

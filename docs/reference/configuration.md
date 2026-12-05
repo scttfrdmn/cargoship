@@ -41,17 +41,18 @@ Only these keys change what a command does; a command-line flag wins over each:
 | Key | What it does |
 |-----|--------------|
 | `aws.region` | The region when `--region`, `AWS_REGION`, `AWS_DEFAULT_REGION` and the profile's region give none (the environment beats the file). See [how the region is chosen](/start/aws-setup#region). |
-| `aws.profile` | The AWS profile when a command's `--profile`, `AWS_PROFILE` and `AWS_DEFAULT_PROFILE` name none. |
+| `aws.profile` | The AWS profile when `AWS_PROFILE` and `AWS_DEFAULT_PROFILE` name none, and, on the few commands with an AWS `--profile NAME` flag (such as `analyze` and `balance`), when that isn't given. The global `--profile` flag is CPU profiling, not an AWS profile. |
 | `storage.default_storage_class` | The default `--storage-class` of `upload`, `sync`, `create upload`, `migrate` and `ghostship run` (for `ghostship run`, a ghostship config's `s3_config.storage_class` or a watch path's `storage_class` wins over it). A class S3 doesn't have stops each of them with exit `2`, and the error names the key and the file. Before v0.51.0, `create upload`, `migrate` and `ghostship run` ignored it. |
-| `storage.kms_key_id` | The default `--kms-key-id` of `upload`, `sync`, `create upload` and `migrate`. |
-| `security.require_encryption` | When `true`, `upload`, `sync`, `create upload` and `migrate` refuse to run without a KMS key (from `--kms-key-id` or `storage.kms_key_id`), and `resume` refuses an upload that was started without one. Before v0.51.0, `create upload`, `migrate` and `resume` ignored it. `true` or `false`, unquoted: any other value (a quoted `"true"`, `1`, an empty value) stops every command with exit `2`. |
-| `storage.sse_encryption` | Only checked with `require_encryption`: `false` contradicts it, so the command refuses. `true` or `false`, unquoted; any other value stops every command with exit `2`. |
-| `magika.*` | [Magika file-type detection](/guides/features/magika) (see [`magika`](#magika)). |
+| `storage.kms_key_id` | The default `--kms-key-id` of `upload`, `sync`, `create upload`, `migrate` and `ghostship run` (for `ghostship run`, its `--kms-key-id` or a ghostship config's `s3_config.kms_key_id` wins over it). Before v0.51.0, `create upload`, `migrate` and `ghostship run` ignored it. |
+| `security.require_encryption` | When `true`, `upload`, `sync`, `create upload`, `migrate` and `ghostship run` refuse to run without a KMS key (exit `2`), and `resume` refuses an upload that was started without one. The key can come from `--kms-key-id` or `storage.kms_key_id`, and for `ghostship run` also from its config's `s3_config.kms_key_id`. Before v0.51.0, `create upload`, `migrate`, `resume` and `ghostship run` ignored it. `true` or `false`, unquoted: any other value (a quoted `"true"`, `1`, an empty value) stops every other command with exit `2`, and `config --validate` reports it with exit `1`. |
+| `storage.sse_encryption` | Only checked with `require_encryption`: `false` contradicts it, so the command refuses. `true` or `false`, unquoted; any other value stops every other command with exit `2`, and `config --validate` reports it with exit `1`. |
+| `magika.*` | [Magika file-type detection](/guides/features/magika) (see [`magika`](#magika)): `enabled`, `binary_path`, `batch_size`, `timeout`, `enable_cache`, `use_mime_type` and `include_scores`. Any other key under `magika:` is unread. A value of the wrong type stops every command with exit `2`. |
+| `cost_control.upload_history_location` | Turns on the per-upload outcome history (`cargoship cost history`) and says where it's kept, when `CARGOSHIP_UPLOAD_HISTORY` is unset: `true` for the default file, or an absolute or `~/` path. A relative path is a usage error (exit `2`). Before v0.51.0 it was documented but not read. |
 | `cost_control.budget_store_location` | The budget store that `upload`, `create upload`, `migrate`, `sync`, `resume` and `ghostship run` enforce budgets from, and that `budget` (without `--store`), `alerts`, the `cost` reports, `dashboard` and `fleet monitor` use. `CARGOSHIP_BUDGET_STORE` overrides it. An absolute path, `~/path`, or `s3://bucket/prefix`; anything else is a usage error. See [where budgets are stored](/guides/cost/budgets#where-budgets-are-stored). |
 | `cost_control.pricing.discounts` | Contract discounts, such as an EDP or a PPA: a list of `{name, percent, storage_classes, components}` taken off list prices one after another. Every cost estimate, cost record and budget check is net of them, with the list and savings beside. See [`cost_control.pricing`](#cost-control-pricing). |
 | `cost_control.pricing.price_overrides` | Fixed negotiated rates per storage class, which replace the list price and take no discount on top. See [`cost_control.pricing`](#cost-control-pricing). |
 | `cost_control.pricing.egress_waiver` | `{program: gdew, percent: 100}`: AWS's Global Data Egress Waiver, applied at your payer account. The restore and browse estimate of data transfer out is then net of it. See [`cost_control.pricing`](#cost-control-pricing). |
-| `cost_control.require_live_pricing` | `true` or `false` (default `false`). When `true` and a cost budget applies, the budget gate of those same commands refuses an upload whose cost estimate takes a price from CargoShip's built-in table, or fails, instead of enforcing the budget on it. Any other value stops every command with exit `2`. See [where the cost estimate's prices come from](/guides/cost/budgets#where-the-cost-estimate-s-prices-come-from). |
+| `cost_control.require_live_pricing` | `true` or `false` (default `false`). When `true` and a cost budget applies, the budget gate of those same commands refuses an upload whose cost estimate takes a price from CargoShip's built-in table, or fails, instead of enforcing the budget on it. Any other value stops every other command with exit `2`, and `config --validate` reports it with exit `1`. See [where the cost estimate's prices come from](/guides/cost/budgets#where-the-cost-estimate-s-prices-come-from). |
 
 Every other key below is accepted and validated but has **no effect**. Each run
 names a file's unread keys on stderr, and `cargoship config --validate` lists them
@@ -71,7 +72,7 @@ The file has nine top-level sections. Defaults below are the values
 | Key | Read | Type | Default | Notes |
 |-----|------|------|---------|-------|
 | `region` | **Yes** | string | — | Used when `--region`, `AWS_REGION` / `AWS_DEFAULT_REGION` and the profile give no region; else the bucket's own. |
-| `profile` | **Yes** | string | — | Used when `--profile` and `AWS_PROFILE` name no profile. |
+| `profile` | **Yes** | string | — | Used when `AWS_PROFILE` and `AWS_DEFAULT_PROFILE` name none, and on the commands with an AWS `--profile NAME` flag when it isn't given. |
 | `access_key_id` | No | string | — | Credentials come from the AWS credential chain (environment, profile, role). Don't put keys in the file. |
 | `secret_access_key` | No | string | — | |
 | `session_token` | No | string | — | |
@@ -87,7 +88,7 @@ The file has nine top-level sections. Defaults below are the values
 |-----|------|------|---------|-------|
 | `default_bucket` | No | string | — | Every command takes the bucket from its `s3://` URL. |
 | `default_storage_class` | **Yes** | string | — | Default `--storage-class` of `upload`, `sync`, `create upload`, `migrate` and `ghostship run`. |
-| `kms_key_id` | **Yes** | string | — | Default `--kms-key-id` of `upload`; `sync`'s SSE-KMS key. |
+| `kms_key_id` | **Yes** | string | — | Default `--kms-key-id` of `upload`, `sync`, `create upload`, `migrate` and `ghostship run`. |
 | `sse_encryption` | **Yes** | bool | `true` | Checked only with `security.require_encryption` (`false` contradicts it). S3 always encrypts new objects. |
 | `object_tagging` | No | map | — | No tags are written from it. `--tag-chunks` writes the one tag lifecycle templates use. |
 | `metadata_directive` | No | string | `REPLACE` | S3 metadata directive. |
@@ -131,7 +132,7 @@ The file has nine top-level sections. Defaults below are the values
 
 | Key | Read | Type | Default | Notes |
 |-----|------|------|---------|-------|
-| `require_encryption` | **Yes** | bool | `false` | `upload`, `sync`, `create upload` and `migrate` refuse to run without a KMS key; `resume` refuses an upload started without one. |
+| `require_encryption` | **Yes** | bool | `false` | `upload`, `sync`, `create upload`, `migrate` and `ghostship run` refuse to run without a KMS key; `resume` refuses an upload started without one. |
 | `allowed_regions` | No | list | — | Not enforced. |
 | `allowed_storage_classes` | No | list | six of the classes below (all but `GLACIER_IR`) | Not enforced. |
 | `max_file_size` | No | size | — | Not enforced. |
