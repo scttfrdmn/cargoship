@@ -324,8 +324,9 @@ chunk, or each file of a direct upload) as S3 bills it:
 The cost recorded after an upload is priced on the objects it stored. Before
 it, the gate knows a direct upload's objects (one per file); a chunked upload's
 chunks aren't counted until it runs, so the gate assumes one object per
-100 MiB. `cost estimate` and `cargoship-cost` take the count as `--objects`
-(`-objects`), and without it assume the same.
+100 MiB. `cost estimate` takes the count as `--objects`, and without it assumes
+the same. (So does `cargoship-cost -objects`, an internal tool built from
+`cmd/cargoship-cost` that the releases don't ship.)
 
 ## What isn't modelled
 
