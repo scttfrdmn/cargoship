@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -334,11 +335,29 @@ type cachedParentCheck struct {
 // cycle looks. A listing S3 denies (a role without s3:ListBucket on the
 // prefix) leaves the cycle on the cache, as before, with a warning; any other
 // failure to list fails the cycle, as a failure to read S3 does.
+//
+// #1629: a version still listed must also still be stored as this writer
+// wrote it (manifest.CheckWrittenManifest): a plaintext manifest in place of
+// the encrypted one it wrote, or one not under a KMS key beside KMS data, is
+// refused, as a restore refuses it.
 func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Manifest) (cachedParentCheck, error) {
 	parent, err := snapshotSyncParent(ctx, p.s3Client, p.bucket, p.prefix, cached.UploadID)
 	var changed *parentChangedError
 	switch {
 	case err == nil:
+		// #1629: the cache records the version as this writer wrote it, not
+		// how a manifest of it was read, so the cycle checks that it is still
+		// stored that way: a restore reads what is stored.
+		stored := make([]string, 0, len(parent.objects))
+		for k := range parent.objects {
+			stored = append(stored, k)
+		}
+		if cerr := manifest.CheckWrittenManifest(ctx, p.s3Client, p.bucket, cached, stored); cerr != nil {
+			if errors.Is(cerr, manifest.ErrManifestDowngrade) {
+				cerr = parentRefusedError(p, cerr)
+			}
+			return cachedParentCheck{}, cerr
+		}
 		return cachedParentCheck{parent: parent}, nil
 	case errors.As(err, &changed):
 		return cachedParentCheck{gone: true, warning: fmt.Sprintf("upload %s, the version this source's manifest cache "+
@@ -411,6 +430,11 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 		return previousManifestResolution{manifest: pm, source: deltaSourceS3}
 	case err == nil || errors.Is(err, errNoPreviousManifest):
 		return previousManifestResolution{source: deltaSourceNone}
+	case errors.Is(err, manifest.ErrManifestDowngrade):
+		// #1629: a manifest of the chain is refused as a read refuses it, so
+		// a version built on it wouldn't restore. The cache doesn't stand in:
+		// S3 was read.
+		return previousManifestResolution{source: deltaSourceNone, err: parentRefusedError(p, err)}
 	case !isAccessDenied(err):
 		return previousManifestResolution{source: deltaSourceNone, err: fmt.Errorf(
 			"cannot read the previous backup state under s3://%s/%s: %w; refusing to back up on top of it "+
@@ -447,6 +471,78 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 		}
 		return res
 	}
+}
+
+// parentRefusedError is the refusal of an agent cycle to build on a version
+// whose manifest, or an ancestor's, isn't trusted (#1629). The agent has no
+// --trust-plaintext-manifest: every cycle judges the chain again, so only a
+// new full version, which builds on nothing, ends the refusals.
+func parentRefusedError(p syncRunParams, err error) error {
+	return fmt.Errorf("refusing to back up on top of the previous version under s3://%s/%s: %w. A version built on it "+
+		"wouldn't restore. Find out who wrote that manifest; once you know the dataset is genuine, run "+
+		"`cargoship sync --force` once for this source and writer to start a new full version that doesn't build on it",
+		p.bucket, p.prefix, err)
+}
+
+// parentCheck is how a sync judges the versions it builds on (#1629).
+type parentCheck struct {
+	trust bool      // --trust-plaintext-manifest: refusals become notes
+	notes io.Writer // gets what the check couldn't prove; nil drops it
+}
+
+// sourcedFetcher is s.fetcherFor(head), also recording in srcs the manifest
+// object each version is read from, for the guard (#1629). It makes the same
+// requests.
+func (s syncManifestStore) sourcedFetcher(head *manifest.Manifest, srcs map[string]manifest.ManifestSource) manifest.ChainFetcher {
+	encrypted := head != nil && head.Encryption != nil && head.Encryption.ManifestEncrypted
+	return func(ctx context.Context, id string) (*manifest.Manifest, error) {
+		var m *manifest.Manifest
+		var src manifest.ManifestSource
+		var err error
+		if encrypted {
+			m, src, err = manifest.DownloadFromS3WithSource(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix, id)
+		} else {
+			m, src, err = manifest.DownloadPlaintextWithSource(ctx, s.s3, s.bucket, s.prefix, id)
+		}
+		if err == nil {
+			srcs[id] = src
+		}
+		return m, err
+	}
+}
+
+// guardedChain resolves the version chain of latest, the newest manifest of
+// the source, and judges it as a read of the dataset judges it (#1629): a
+// sync that built a version on a chain a read refuses wrote a version that
+// doesn't restore, and nothing said so until a restore. latest's own
+// manifest object is found with HEAD requests, since the lister read it
+// (manifest.LocateManifest). A refusal wraps manifest.ErrManifestDowngrade.
+func (s syncManifestStore) guardedChain(ctx context.Context, latest *manifest.Manifest) ([]*manifest.Manifest, error) {
+	srcs := map[string]manifest.ManifestSource{}
+	chain := []*manifest.Manifest{latest}
+	if latest.PreviousManifestID != "" {
+		var err error
+		if chain, err = manifest.ResolveChain(ctx, latest, s.sourcedFetcher(latest, srcs)); err != nil {
+			return nil, fmt.Errorf("resolve the version chain of upload %s: %w", latest.UploadID, err)
+		}
+	}
+	encrypted := latest.Encryption != nil && latest.Encryption.ManifestEncrypted
+	src, err := manifest.LocateManifest(ctx, s.s3, s.bucket, s.prefix, latest.UploadID, encrypted)
+	if err != nil {
+		return nil, fmt.Errorf("find the manifest of upload %s: %w", latest.UploadID, err)
+	}
+	srcs[latest.UploadID] = src
+	guard := manifest.NewManifestStorageGuard(s.s3, s.bucket, s.prefix, latest.UploadID).
+		Chain(manifest.NewReadChain(s.prefix, chain, srcs)).Trust(s.parent.trust)
+	if err := guard.CheckChain(ctx); err != nil {
+		return nil, fmt.Errorf("upload %s, the version this sync builds on: %w", latest.UploadID, err)
+	}
+	if s.parent.notes != nil {
+		for _, n := range guard.Notes() {
+			_, _ = fmt.Fprintf(s.parent.notes, "⚠️  %s\n", n)
+		}
+	}
+	return chain, nil
 }
 
 // newerCacheEntryError is the refusal of a sync whose only record of its
