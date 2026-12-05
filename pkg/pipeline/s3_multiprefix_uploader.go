@@ -72,6 +72,11 @@ type S3MultiPrefixUploaderStage struct {
 
 	// Logging (Issue #155)
 	logger *slog.Logger
+
+	// sent is the prefix-relative key of every chunk this run sent a PUT for,
+	// stored or not (#1628). sentMu guards it.
+	sentMu sync.Mutex
+	sent   []string
 }
 
 // PrefixStats tracks statistics for a specific S3 prefix
@@ -205,6 +210,24 @@ func (s *S3MultiPrefixUploaderStage) Stop() error {
 	return nil
 }
 
+// noteSent records that this run sends a PUT for the chunk at key, a
+// prefix-relative job key.
+func (s *S3MultiPrefixUploaderStage) noteSent(key string) {
+	s.sentMu.Lock()
+	defer s.sentMu.Unlock()
+	s.sent = append(s.sent, key)
+}
+
+// SentKeys returns the prefix-relative key of every chunk this run sent a PUT
+// for, stored or not. A chunk a resumed run skipped as already stored isn't
+// listed. A failed upload's cleanup deletes them (#1628): S3 may hold a chunk
+// the run counts as failed.
+func (s *S3MultiPrefixUploaderStage) SentKeys() []string {
+	s.sentMu.Lock()
+	defer s.sentMu.Unlock()
+	return append([]string(nil), s.sent...)
+}
+
 // prefixWorker processes jobs for a specific S3 prefix
 func (s *S3MultiPrefixUploaderStage) prefixWorker(ctx context.Context, prefix string, input <-chan *Job) {
 	defer s.wg.Done()
@@ -302,6 +325,12 @@ func (s *S3MultiPrefixUploaderStage) processJob(ctx context.Context, job *Job, p
 	if _, err := chunkPartSize(s.config.PartSize, &job.Chunk); err != nil {
 		return err
 	}
+
+	// #1628: before the first attempt, as the direct uploader notes its files
+	// (#1338). S3 can store an attempt whose response, and every retry's, is
+	// lost. The key used to be tracked only once a PUT succeeded, so a failed
+	// run's cleanup left that chunk in S3, billed, with no manifest.
+	s.noteSent(job.S3Key)
 
 	// Upload with retries
 	var lastErr error
