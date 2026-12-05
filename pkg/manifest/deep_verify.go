@@ -519,43 +519,136 @@ func (s keyScope) alternateKeys(key string) []string {
 	return AlternateObjectKeys(s.recordedPrefix, s.readPrefix, s.bucket, key)
 }
 
-// getStoredObject runs in, a GetObject for a key resolved in scope. When that
-// key is NotFound it tries each of the key's alternateKeys in turn, past any
-// that fails with another error. A miss at all of them is still a NotFound
-// error, naming every key tried, so a missing object fails as loudly as
-// before; when one of them failed otherwise, the first such error is returned
-// instead. Every restore and deep-verify read goes through here, so they agree
-// on where an object is.
-func getStoredObject(ctx context.Context, c S3Downloader, in *s3.GetObjectInput, scope keyScope) (*s3.GetObjectOutput, error) {
-	out, err := c.GetObject(ctx, in)
-	if err == nil || !isNotFound(err) {
-		return out, err
+// ReadAtAlternates runs op, a request for the object that resolved to key,
+// and when it fails as a request for a missing object does, runs it at each of
+// alts in turn (AlternateObjectKeys). It returns op's first success and the
+// key it succeeded at.
+//
+// S3 answers a request for a missing object NotFound, or AccessDenied when the
+// caller lacks s3:ListBucket, so either sends op on to alts (#1637): an object
+// an earlier release stored at another key is found with or without that
+// permission. An alternate that fails with NotFound, or with AccessDenied
+// after key did, is passed over. When none succeeds, the first alternate that
+// failed otherwise is the error; failing that, a NotFound at key is returned
+// naming every key tried, and an AccessDenied at key is returned as it is.
+func ReadAtAlternates[T any](key string, alts []string, op func(key string) (T, error)) (T, string, error) {
+	var none T
+	out, err := op(key)
+	if err == nil {
+		return out, key, nil
 	}
-	alts := scope.alternateKeys(aws.ToString(in.Key))
-	if len(alts) == 0 {
-		return nil, err
+	if len(alts) == 0 || !isNotFound(err) && !isAccessDenied(err) {
+		return none, "", err
 	}
 	var altErr error
 	for _, alt := range alts {
-		retry := *in
-		retry.Key = aws.String(alt)
-		got, aerr := c.GetObject(ctx, &retry)
+		got, aerr := op(alt)
 		switch {
 		case aerr == nil:
-			return got, nil
-		case altErr == nil && !isNotFound(aerr):
-			altErr = fmt.Errorf("get %q (not at %q): %w", alt, aws.ToString(in.Key), aerr)
+			return got, alt, nil
+		case isNotFound(aerr), isAccessDenied(aerr) && isAccessDenied(err):
+		case altErr == nil:
+			altErr = fmt.Errorf("%q (not at %q): %w", alt, key, aerr)
 		}
 	}
-	if altErr != nil {
-		return nil, altErr
+	switch {
+	case altErr != nil:
+		return none, "", altErr
+	case !isNotFound(err):
+		return none, "", err
 	}
 	quoted := make([]string, len(alts))
 	for i, alt := range alts {
 		quoted[i] = strconv.Quote(alt)
 	}
-	return nil, fmt.Errorf("%w (at %q, and not at %s either)", err, aws.ToString(in.Key), strings.Join(quoted, " or "))
+	return none, "", fmt.Errorf("%w (at %q, and not at %s either)", err, key, strings.Join(quoted, " or "))
 }
+
+// getStoredObject runs in, a GetObject for a key resolved in scope, at that
+// key or, when it misses there, at the first of the key's alternateKeys that
+// holds the object (ReadAtAlternates). Every restore and deep-verify read goes
+// through here, so they agree on where an object is.
+func getStoredObject(ctx context.Context, c S3Downloader, in *s3.GetObjectInput, scope keyScope) (*s3.GetObjectOutput, error) {
+	key := aws.ToString(in.Key)
+	out, _, err := ReadAtAlternates(key, scope.alternateKeys(key), func(k string) (*s3.GetObjectOutput, error) {
+		req := *in
+		req.Key = aws.String(k)
+		return c.GetObject(ctx, &req)
+	})
+	return out, err
+}
+
+// UploadRootsOf returns the roots of the uploads that key may be an object
+// of, the deepest first: "<p>/uploads/<id>/" and its pre-#1012 form
+// (UploadsPrefixes) for each "uploads" segment of key that an upload ID and a
+// name follow. An object at a PriorObjectKey can be in another upload's root:
+// under the prefix "uploads", the prior key of "uploads/uploads/<id>/…" is
+// "uploads/<id>/…", where the same upload copied to the bucket root stores its
+// objects.
+func UploadRootsOf(key string) []string {
+	var roots []string
+	for i := len(key) - len(uploadsDir); i >= 0; i-- {
+		if !strings.HasPrefix(key[i:], uploadsDir) || i > 0 && key[i-1] != '/' {
+			continue
+		}
+		id, name, ok := strings.Cut(key[i+len(uploadsDir):], "/")
+		if !ok || id == "" || name == "" {
+			continue
+		}
+		for _, up := range UploadsPrefixes(key[:i]) {
+			if root := up + id + "/"; !slices.Contains(roots, root) {
+				roots = append(roots, root)
+			}
+		}
+	}
+	return roots
+}
+
+// StoredUploads says whether an object is in the root of an upload whose
+// manifest is stored there, with a LIST of each root it looks at, once. It is
+// not safe for concurrent use.
+type StoredUploads struct {
+	c      s3.ListObjectsV2APIClient
+	bucket string
+	held   map[string]bool
+}
+
+// NewStoredUploads returns a StoredUploads that lists bucket with c.
+func NewStoredUploads(c s3.ListObjectsV2APIClient, bucket string) *StoredUploads {
+	return &StoredUploads{c: c, bucket: bucket, held: map[string]bool{}}
+}
+
+// Holding returns the root of an upload that key is in (UploadRootsOf) and
+// whose manifest is stored there, final or partial, plaintext or encrypted:
+// an object named "manifest.…" directly in the root. It returns "" when key
+// is in no such root.
+//
+// An object at a PriorObjectKey that is in such a root may be that upload's,
+// such as the same upload's copy at the bucket root, so delete, prune and
+// balance leave it in place (#1637).
+func (s *StoredUploads) Holding(ctx context.Context, key string) (string, error) {
+	for _, root := range UploadRootsOf(key) {
+		held, ok := s.held[root]
+		if !ok {
+			p := root + manifestNamePrefix
+			out, err := s.c.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(s.bucket), Prefix: aws.String(p), MaxKeys: aws.Int32(1)})
+			if err != nil {
+				return "", fmt.Errorf("list s3://%s/%s: %w", s.bucket, p, err)
+			}
+			held = len(out.Contents) > 0
+			s.held[root] = held
+		}
+		if held {
+			return root, nil
+		}
+	}
+	return "", nil
+}
+
+// manifestNamePrefix starts the name of every manifest object of an upload:
+// ManifestFileName, EncryptedManifestFileName, the partial manifests, and
+// their compressed forms.
+const manifestNamePrefix = "manifest."
 
 // stripURLScheme removes a leading scheme://host/ from an S3 key stored as a
 // full URL. Only a "://" in true scheme position counts: S3 permits ':' in

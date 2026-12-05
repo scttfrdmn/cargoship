@@ -157,21 +157,28 @@ An archive an earlier release wrote can hold an object at another key. A sync
 before v0.44.0 to a prefix typed with a trailing slash stored its chunks at
 `<prefix>//uploads/…`, and under a prefix or in a bucket named `uploads` some
 writers before v0.52.0 stored objects where that release's resolution named
-them. When the `GetObject` is NotFound, try each key
-`manifest.AlternateObjectKeys` returns, in order, as CargoShip's restore and
-`verify --deep` do. It returns the key's `manifest.LegacySlashedKey`, then its
-`manifest.PriorObjectKey`:
+them. When the `GetObject` misses, try each key `manifest.AlternateObjectKeys`
+returns, in order, as CargoShip's restore and `verify --deep` do. It returns
+the key's `manifest.LegacySlashedKey`, then its `manifest.PriorObjectKey`. A
+miss is a NotFound, or an AccessDenied: S3 answers a request for a missing key
+403 to a caller without `s3:ListBucket`. `manifest.ReadAtAlternates` runs a
+request at the key and then at each alternate by those rules, and returns the
+key it succeeded at:
 
 ```go
 key := manifest.ResolveObjectKey(m.Prefix, m.Bucket, f.S3Key)
-out, err := s3Client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(m.Bucket), Key: aws.String(key)})
-for _, alt := range manifest.AlternateObjectKeys(m.Prefix, m.Prefix, m.Bucket, key) {
-	if err == nil || !manifest.IsNotFound(err) {
-		break
-	}
-	out, err = s3Client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(m.Bucket), Key: aws.String(alt)})
-}
+out, at, err := manifest.ReadAtAlternates(key, manifest.AlternateObjectKeys(m.Prefix, m.Prefix, m.Bucket, key),
+	func(k string) (*s3.GetObjectOutput, error) {
+		return s3Client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(m.Bucket), Key: aws.String(k)})
+	})
 ```
+
+An alternate key can hold another upload's object: the same upload copied to
+the bucket root stores its objects at exactly the prior keys of the
+original's. Don't delete an object found at `at` unless `at == key` or it is
+the `LegacySlashedKey`, or `manifest.NewStoredUploads(client,
+bucket).Holding(ctx, at)` returns `""`, which means no upload's manifest is
+stored in the upload folder `at` is in.
 
 For an archive read from another prefix than the one its manifest records (a
 copy or a move), resolve with `manifest.ResolveObjectKeyAt(m.Prefix, readPrefix,

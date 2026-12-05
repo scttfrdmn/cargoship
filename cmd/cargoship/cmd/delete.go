@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"sort"
@@ -222,9 +223,18 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("unable to list the objects of upload %s, so nothing was deleted: %w", m.UploadID, err)
 			}
-			gone := missingDataObjects(m, prefix, present)
 			dataKeys, manifestKeys = present.only(dataKeys), present.only(manifestKeys)
-			dataKeys = withoutShadowedPriors(dataKeys, uploadPriorKeys(m, prefix), present)
+			// #1637: an object at an earlier release's key is deleted only
+			// when it can't be another upload's.
+			priors := uploadPriorKeys(m, prefix)
+			dataKeys, keptPriors, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), dataKeys, priors, present)
+			if err != nil {
+				return fmt.Errorf("unable to check the objects of upload %s, so nothing was deleted: %w", m.UploadID, err)
+			}
+			for _, k := range keptPriors {
+				delete(present, k) // not this upload's to count or delete
+			}
+			gone := missingDataObjects(m, prefix, present)
 			// #1432: the upload's own uploads/<id>/ can hold objects its
 			// manifest doesn't name: a partial manifest whose delete failed,
 			// the chunks of an interrupted run. They go with it, before the
@@ -292,6 +302,7 @@ Examples:
 					orphan.stale, uploadID, orphanQuietPeriod)
 			}
 			printKept(uploadID, kept, keptBy)
+			printKeptPriors(os.Stdout, keptPriors)
 			fmt.Printf("   Created:          %s (%s)\n", // #1254: humanize.Time says "ago"
 				m.CreatedAt.Format(time.RFC3339),
 				humanize.Time(m.CreatedAt))
@@ -407,6 +418,13 @@ Examples:
 			// objects the manifest doesn't; that one is kept too.
 			unlisted, keptNow, keptByNow := splitNamedByOthers(unlisted, again.all, prefix, uploadID)
 			kept, keptBy = append(kept, keptNow...), unionIDs(keptBy, keptByNow)
+			// #1637: so is an object at an earlier release's key that another
+			// upload stored meanwhile.
+			dataKeys, keptPriorsNow, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), dataKeys, priors, present)
+			if err != nil {
+				return fmt.Errorf("unable to re-check the objects of upload %s just before the delete, so nothing was deleted: %w", m.UploadID, err)
+			}
+			keptPriors = append(keptPriors, keptPriorsNow...)
 			objectKeys = append(append(append([]string(nil), dataKeys...), unlisted...), manifestKeys...)
 
 			// Delete the data objects and those the manifest doesn't name,
@@ -454,6 +472,7 @@ Examples:
 			fmt.Printf("   Duration:         %s\n", duration.Round(time.Millisecond))
 			fmt.Printf("   Upload ID:        %s\n", uploadID)
 			printKept(uploadID, kept, keptBy)
+			printKeptPriors(os.Stdout, keptPriors)
 
 			if len(failed) > 0 {
 				if manifestKept {
@@ -600,21 +619,60 @@ func uploadPriorKeys(m *manifest.Manifest, readPrefix string) map[string]string 
 	return priors
 }
 
-// withoutShadowedPriors returns keys minus each key in priors (a prior key,
-// mapped to the key it is the prior location of) whose object is at that key
-// in present (#1637). The object at the prior key is then another one, such
-// as the same upload's copy at the bucket root, and is not deleted.
-func withoutShadowedPriors(keys []string, priors map[string]string, present existingSet) []string {
-	out := make([]string, 0, len(keys))
+// deletablePriors splits keys into those delete or prune may remove and the
+// prior keys among them it keeps (#1637). priors maps each prior key to the
+// key it is the prior location of. The object at a prior key may be another
+// upload's, such as the same upload's copy at the bucket root, which stores
+// its objects at exactly those keys, so a prior key is kept:
+//   - when the object is at its key (present), so the one at the prior key is
+//     another;
+//   - when the prior key is in the root of an upload stored there
+//     (manifest.StoredUploads). A delete that failed partway has removed the
+//     objects at their keys, so the first check alone would let its re-run
+//     delete the copy's objects.
+//
+// A root that can't be listed is an error: nothing is deleted.
+func deletablePriors(ctx context.Context, stored *manifest.StoredUploads, keys []string, priors map[string]string,
+	present existingSet) (deletable, kept []string, err error) {
+	deletable = make([]string, 0, len(keys))
 	for _, k := range keys {
-		if of, ok := priors[k]; ok {
-			if _, there := present[of]; there {
-				continue
-			}
+		of, ok := priors[k]
+		if !ok {
+			deletable = append(deletable, k)
+			continue
 		}
-		out = append(out, k)
+		if _, there := present[of]; there {
+			kept = append(kept, k)
+			continue
+		}
+		root, err := stored.Holding(ctx, k)
+		if err != nil {
+			return nil, nil, fmt.Errorf("check whether another upload stores %s: %w", k, err)
+		}
+		if root != "" {
+			kept = append(kept, k)
+			continue
+		}
+		deletable = append(deletable, k)
 	}
-	return out
+	return deletable, kept, nil
+}
+
+// printKeptPriors says which objects at an earlier release's keys (#1637)
+// delete or prune keeps, because they may be another upload's.
+func printKeptPriors(w io.Writer, kept []string) {
+	if len(kept) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "   Kept:             %d object(s) at the keys an earlier release read these objects at; "+
+		"not deleted, they may be another upload's (one stored at those keys, such as a copy at the bucket root)\n", len(kept))
+	for i, k := range kept {
+		if i == 10 {
+			_, _ = fmt.Fprintf(w, "     ... and %d more\n", len(kept)-10)
+			break
+		}
+		_, _ = fmt.Fprintf(w, "     - %s\n", k)
+	}
 }
 
 // resolveAt resolves an entry's object key where the manifest was read from;
@@ -678,10 +736,11 @@ type s3ListObjectsAPI interface {
 // existingObjects returns which of keys exist in bucket, with their sizes
 // (#1310). A key inside an upload under prefix (<prefix>/uploads/<id>/, or the
 // legacy form) is looked for in one LIST of that upload's objects, so an
-// upload's keys cost a LIST request per 1,000 objects, not a request each. Any
-// other key is looked for by a LIST with the key as its prefix. Listing needs
-// s3:ListBucket, as delete's guard already does; a HEAD of a missing key
-// without it returns 403, not 404.
+// upload's keys cost a LIST request per 1,000 objects, not a request each. So
+// is a key inside another upload root (manifest.UploadRootsOf), as an object
+// at its prior key can be (#1637). Any other key is looked for by a LIST with
+// the key as its prefix. Listing needs s3:ListBucket, as delete's guard
+// already does; a HEAD of a missing key without it returns 403, not 404.
 //
 // listed is every object those upload LISTs found, named in keys or not, so
 // delete can see what else is under the upload (#1432).
@@ -695,6 +754,11 @@ func existingObjects(ctx context.Context, client s3ListObjectsAPI, bucket, prefi
 		}
 		want[k] = true
 		root, ok := uploadRootOf(prefix, k)
+		if !ok {
+			if others := manifest.UploadRootsOf(k); len(others) > 0 {
+				root, ok = others[0], true
+			}
+		}
 		switch {
 		case !ok:
 			loose = append(loose, k)

@@ -111,3 +111,55 @@ func TestHeadStoredObject(t *testing.T) {
 		t.Errorf("a miss with another key failing otherwise = %v, want that error", err)
 	}
 }
+
+// TestHeadStoredObject_AccessDenied: S3 answers a HEAD of a missing key 403,
+// not 404, to a caller without s3:ListBucket, so a 403 at the object's key
+// sends the HEAD on to its other keys too (#1637). When none holds it, the
+// error is the 403 its key got.
+func TestHeadStoredObject_AccessDenied(t *testing.T) {
+	denied := &smithy.GenericAPIError{Code: "Forbidden", Message: "Forbidden"}
+	h := &keyHeader{sizes: map[string]int64{"third": 7}, errs: map[string]error{"first": denied, "second": denied}}
+	out, err := headStoredObject(context.Background(), h, "b", "first", []string{"second", "third"})
+	if err != nil || aws.ToInt64(out.ContentLength) != 7 {
+		t.Fatalf("headStoredObject = %v, %v; want the object at third", out, err)
+	}
+	if fmt.Sprint(h.asked) != "[first second third]" {
+		t.Errorf("asked for %v, want every key in order", h.asked)
+	}
+
+	_, err = headStoredObject(context.Background(), &keyHeader{errs: map[string]error{"first": denied, "second": denied}},
+		"b", "first", []string{"second", "third"})
+	if err != error(denied) {
+		t.Errorf("a 403 at the key and a miss at every other = %v, want the key's 403 as it is", err)
+	}
+}
+
+// TestRecordRealChunkSizes_RecordedBucket: a chunk's key resolves in the
+// bucket its manifest records, which for a dataset copied from another bucket
+// isn't the one it is read from. A key recorded as a path-style URL before
+// v0.16.0 names that bucket, which is stripped only when it is the one the
+// manifest records.
+func TestRecordRealChunkSizes_RecordedBucket(t *testing.T) {
+	const key = "p/uploads/u1/shard-0/chunk-0.tar.zst"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/copy/"+key {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Length", "1844")
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+	client := s3.NewFromConfig(aws.Config{Region: "us-east-1", BaseEndpoint: aws.String(srv.URL),
+		Credentials: credentials.NewStaticCredentialsProvider("test", "test", "")},
+		func(o *s3.Options) { o.UsePathStyle = true; o.RetryMaxAttempts = 1 })
+	m := &manifest.Manifest{UploadID: "u1", Version: "2.0", Bucket: "orig", Prefix: "p",
+		Chunks: []manifest.ChunkEntry{{S3Key: "http://s3.example/orig/" + key, CompressedSize: 12582912}}}
+
+	if err := recordRealChunkSizes(context.Background(), client, "copy", "p", m); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Chunks[0].CompressedSize; got != 1844 {
+		t.Errorf("CompressedSize = %d, want the object's 1844", got)
+	}
+}

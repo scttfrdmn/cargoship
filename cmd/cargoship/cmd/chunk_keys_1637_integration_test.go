@@ -400,6 +400,8 @@ func TestChunkKeys1637_DeleteRemovesPriorLocations(t *testing.T) {
 		out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
 		require.NoError(t, err, out)
 		assert.ElementsMatch(t, copies, e.keys(t, prior1637), "delete must leave the bucket root's copy alone:\n%s", out)
+		assert.Contains(t, out, "may be another upload's", "delete says what it kept")
+		assert.Contains(t, out, "- uploads/"+m.UploadID+"/shard-0/", "and names it")
 	})
 }
 
@@ -453,6 +455,7 @@ func TestChunkKeys1637_PruneKeepsAnotherUploadsObjects(t *testing.T) {
 		"--force", "--region", testRegion)
 	require.NoError(t, err, out)
 	assert.ElementsMatch(t, copies, e.keys(t, "uploads/"+v1.UploadID), "prune must leave the bucket root's copy alone:\n%s", out)
+	assert.Contains(t, out, "may be another upload's", "prune says what it kept")
 	restoresAll(t, base, want, "--dataset-id", ds)
 }
 

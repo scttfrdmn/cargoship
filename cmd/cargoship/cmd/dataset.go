@@ -149,7 +149,14 @@ and --direct-upload, --force-direct-upload and --encrypt-manifest
 			if err != nil {
 				return fmt.Errorf("unable to list the objects of the pruned versions, so nothing was changed: %w", err)
 			}
-			deletionKeys = withoutShadowedPriors(present.only(deletionKeys), plan.PrunablePriorKeys(), present)
+			// #1637: an object at an earlier release's key is deleted only
+			// when it can't be another upload's.
+			priors := plan.PrunablePriorKeys()
+			deletionKeys, keptPriors, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), present.only(deletionKeys), priors, present)
+			if err != nil {
+				return fmt.Errorf("unable to check the objects of the pruned versions, so nothing was changed: %w", err)
+			}
+			printKeptPriors(out, keptPriors)
 			if !force {
 				_, _ = fmt.Fprintf(out, "\n⚠️  This permanently deletes %d objects. Type 'yes' to confirm: ", len(deletionKeys))
 				reader := bufio.NewReader(os.Stdin)
@@ -190,6 +197,13 @@ and --direct-upload, --force-direct-upload and --encrypt-manifest
 			//    no other manifest here names (#1022): a version compacted by an
 			//    earlier aborted prune, or a legacy dataset that one split in two.
 			deletionKeys = keysNotNamedBy(deletionKeys, after, plan.Prune, prefix)
+			//    #1637: and no upload stored at an earlier release's key
+			//    meanwhile.
+			deletionKeys, keptNow, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), deletionKeys, priors, present)
+			if err != nil {
+				return fmt.Errorf("unable to re-check the objects of the pruned versions, so nothing was deleted: %w", err)
+			}
+			printKeptPriors(out, keptNow)
 			deleted, err := deleteS3Objects(ctx, s3Client, bucket, deletionKeys)
 			_, _ = fmt.Fprintf(out, "✅ Pruned %d version(s); deleted %d object(s).\n", len(plan.Prune), deleted)
 			return err
@@ -219,7 +233,7 @@ and --direct-upload, --force-direct-upload and --encrypt-manifest
 //
 // #1637: so is each data key's PriorObjectKey, where a writer before #1637 may
 // have stored the object (plan.PrunablePriorKeys). The prune deletes one only
-// when the object is not at its key (withoutShadowedPriors).
+// when it can't be another upload's (deletablePriors).
 func pruneDeletionKeys(prefix string, plan *manifest.PrunePlan) []string {
 	data := plan.PrunableObjectKeys()
 	keys := append([]string{}, data...)

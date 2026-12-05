@@ -689,29 +689,19 @@ func tagExistingObjects(ctx context.Context, api objectTaggingAPI, bucket string
 	}
 }
 
-// tagDataObject is addChunkTag on o where it is stored: at its key or, when
-// that is NotFound, at the first of its other keys that holds it, as restore
-// reads it (#1637). An error other than NotFound at another key is returned
-// only when none holds the object; a miss at every key returns its key's.
+// tagDataObject merges the chunk tag into o's tag set where o is stored: at
+// its key or, when it misses there, at the first of its other keys that holds
+// it, as restore reads it (#1637, manifest.ReadAtAlternates). The tags are
+// read to find it, and written only where they were read. It reports whether
+// the object already carried the tag.
 func tagDataObject(ctx context.Context, api objectTaggingAPI, bucket string, o dataObject, dryRun bool) (bool, error) {
-	already, err := addChunkTag(ctx, api, bucket, o.key, dryRun)
-	if err == nil || !manifest.IsNotFound(err) {
-		return already, err
+	cur, at, err := manifest.ReadAtAlternates(o.key, o.alts, func(k string) (*s3.GetObjectTaggingOutput, error) {
+		return api.GetObjectTagging(ctx, &s3.GetObjectTaggingInput{Bucket: aws.String(bucket), Key: aws.String(k)})
+	})
+	if err != nil {
+		return false, fmt.Errorf("read tags: %w", err)
 	}
-	var altErr error
-	for _, alt := range o.alts {
-		already, aerr := addChunkTag(ctx, api, bucket, alt, dryRun)
-		switch {
-		case aerr == nil:
-			return already, nil
-		case altErr == nil && !manifest.IsNotFound(aerr):
-			altErr = fmt.Errorf("at %s: %w", alt, aerr)
-		}
-	}
-	if altErr != nil {
-		return false, altErr
-	}
-	return false, err
+	return putChunkTag(ctx, api, bucket, at, cur.TagSet, dryRun)
 }
 
 // addChunkTag merges the chunk tag into key's tag set. PutObjectTagging
@@ -722,8 +712,15 @@ func addChunkTag(ctx context.Context, api objectTaggingAPI, bucket, key string, 
 	if err != nil {
 		return false, fmt.Errorf("read tags: %w", err)
 	}
-	set := make([]s3types.Tag, 0, len(cur.TagSet)+1)
-	for _, t := range cur.TagSet {
+	return putChunkTag(ctx, api, bucket, key, cur.TagSet, dryRun)
+}
+
+// putChunkTag writes key's tag set, tags as read, with the chunk tag added. It
+// reports whether tags already held the tag, and writes nothing then or on a
+// dry run.
+func putChunkTag(ctx context.Context, api objectTaggingAPI, bucket, key string, tags []s3types.Tag, dryRun bool) (bool, error) {
+	set := make([]s3types.Tag, 0, len(tags)+1)
+	for _, t := range tags {
 		if aws.ToString(t.Key) == lifecycle.ChunkTagKey {
 			if aws.ToString(t.Value) == lifecycle.ChunkTagValue {
 				return true, nil

@@ -3,13 +3,17 @@ package s3
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -135,31 +139,73 @@ func TestCheck_AltKeysMissEverywhereStaysLoud(t *testing.T) {
 	assert.Contains(t, err.Error(), `"uploads/u/chunk-0.tar.zst"`)
 }
 
-// TestCheck_AltKeysOnlyOnNotFound: only a NotFound sends Check to the other
-// locations. An access error is reported as is, and without AltKeys nothing
-// changes.
-func TestCheck_AltKeysOnlyOnNotFound(t *testing.T) {
+// TestCheck_AltKeysOnAMiss: a NotFound, or an AccessDenied, which S3 returns
+// for a missing key to a caller without s3:ListBucket (#1637), sends Check to
+// the other locations. When none holds the chunk, a 403 at its key is reported
+// as it is. Without AltKeys nothing changes.
+func TestCheck_AltKeysOnAMiss(t *testing.T) {
 	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "denied"}
+	const key = "p/uploads/u/chunk-0.tar.zst"
 	tests := []struct {
 		name    string
 		headErr error
 		altKeys func(string) []string
+		asked   []string
 	}{
-		{"access denied", denied, slashed},
-		{"no AltKeys", nil, nil},
-		{"AltKeys has no other location", nil, func(string) []string { return nil }},
+		{"access denied", denied, slashed, []string{key, "p//uploads/u/chunk-0.tar.zst", "uploads/u/chunk-0.tar.zst"}},
+		{"no AltKeys", nil, nil, []string{key}},
+		{"AltKeys has no other location", nil, func(string) []string { return nil }, []string{key}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c := &sparseGlacierClient{headErr: tt.headErr}
 			gr := NewGlacierRestorer(c, 0)
 			gr.AltKeys = tt.altKeys
-			_, err := gr.Check(context.Background(), "b", []string{"p/uploads/u/chunk-0.tar.zst"}, RestoreTierStandard)
+			_, err := gr.Check(context.Background(), "b", []string{key}, RestoreTierStandard)
 			require.Error(t, err)
-			assert.Equal(t, []string{"p/uploads/u/chunk-0.tar.zst"}, c.asked, "only the resolved key may be asked for")
+			assert.Equal(t, tt.asked, c.asked)
 			if tt.headErr != nil {
-				assert.True(t, errors.Is(err, tt.headErr) || strings.Contains(err.Error(), "AccessDenied"))
+				assert.ErrorIs(t, err, tt.headErr)
+				assert.Equal(t, fmt.Sprintf("HeadObject %q: %v", key, tt.headErr), err.Error(), "the key's 403, as it is")
 			}
+		})
+	}
+}
+
+// TestCheck_AltKeysPastAccessDenied: a chunk whose key S3 answers 403, as it
+// does a missing key without s3:ListBucket, is found at another of its keys.
+func TestCheck_AltKeysPastAccessDenied(t *testing.T) {
+	const key, second = "p/uploads/u/shard-0/chunk-0.tar.zst", "uploads/u/shard-0/chunk-0.tar.zst"
+	denied := &smithy.GenericAPIError{Code: "Forbidden", Message: "Forbidden"}
+	c := &sparseGlacierClient{headErr: denied, heads: map[string]*s3.HeadObjectOutput{
+		second: {StorageClass: s3types.StorageClassGlacier, ContentLength: aws.Int64(10)},
+	}}
+	gr := NewGlacierRestorer(c, 0)
+	gr.AltKeys = slashed
+
+	report, err := gr.Check(context.Background(), "b", []string{key}, RestoreTierStandard)
+	require.NoError(t, err)
+	assert.Equal(t, []string{key, "p//uploads/u/shard-0/chunk-0.tar.zst", second}, c.asked)
+	assert.Equal(t, []string{second}, report.Frozen)
+}
+
+func TestIsAccessDenied(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"AccessDenied", &smithy.GenericAPIError{Code: "AccessDenied"}, true},
+		{"Forbidden, a HEAD's 403", &smithy.GenericAPIError{Code: "Forbidden"}, true},
+		{"a 403 response", &awshttp.ResponseError{ResponseError: &smithyhttp.ResponseError{
+			Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusForbidden}}, Err: errors.New("denied")}}, true},
+		{"NotFound", &s3types.NotFound{}, false},
+		{"plain error", errors.New("AccessDenied"), false},
+		{"nil", nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, isAccessDenied(tt.err))
 		})
 	}
 }

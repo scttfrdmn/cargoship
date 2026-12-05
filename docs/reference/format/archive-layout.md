@@ -141,10 +141,15 @@ bucket is named `uploads`: under `s3://b/uploads` the chunk is at
 a key that already starts with the prefix (a direct upload records each file's
 full key), a `bucket/`-qualified key, or a URL, which some older upload paths
 stored. `manifest.ResolveObjectKey` implements these rules. Some earlier releases
-stored an object at another key (the table below); when the object is not at its
-key, readers try each of `manifest.AlternateObjectKeys`, and `delete`, `dataset
-prune`, `balance` and `lifecycle tag-existing` find it there too. The scheme here
-is for understanding and for tools that scan a bucket without a manifest.
+stored an object at another key (the table below). When the object is not at its
+key (a 404, or the 403 S3 returns for a missing key to a caller without
+`s3:ListBucket`), readers try each of `manifest.AlternateObjectKeys`, and
+`delete`, `dataset prune`, `balance` and `lifecycle tag-existing` find it there
+too. `delete`, `dataset prune` and `balance` remove an object at an earlier
+release's key only when the object is not at its own key and no upload's
+manifest is stored in the upload folder that key is in. The same upload copied
+to the bucket root stores its objects at exactly those keys. The scheme here is
+for understanding and for tools that scan a bucket without a manifest.
 :::
 
 ### Writer segment

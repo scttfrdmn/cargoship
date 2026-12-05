@@ -292,6 +292,59 @@ func TestRestoreVerify_PriorObjectKey(t *testing.T) {
 	}
 }
 
+// TestRestoreVerify_PriorObjectKeyWithoutListBucket: S3 answers a read of a
+// missing key 403 AccessDenied, not 404, to a caller without s3:ListBucket. An
+// object stored where the resolution before #1637 named it restored for that
+// caller before #1637 moved its key, so it must still restore and verify; an
+// object missing everywhere fails with the 403 its key got.
+func TestRestoreVerify_PriorObjectKeyWithoutListBucket(t *testing.T) {
+	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
+	tests := []struct {
+		name, key string
+		direct    bool
+	}{
+		{"direct upload before v0.31.0", "uploads/d/shard-0/chunk-7.bin", true},
+		{"rebalanced chunk, prefix uploads", "uploads/20261205-0123456789abcdef/shard-1/chunk-rebalance-3.tar.zst", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m, store, _ := priorArchive(t, "b", "uploads", tt.key, tt.direct)
+			store.err = denied
+			paths := make([]string, len(m.Files))
+			for i := range m.Files {
+				paths[i] = m.Files[i].Path
+			}
+			stats, err := NewSelectiveExtractor(m, store, 0).BatchRestore(context.Background(), paths, t.TempDir())
+			require.NoError(t, err)
+			require.Equal(t, int64(0), stats.Failed, "errors: %v", stats.Errors)
+			assert.Equal(t, int64(len(paths)), stats.Restored)
+
+			dv := NewDeepVerifier(m, store)
+			if !tt.direct {
+				chunks, err := dv.VerifyChunks(context.Background())
+				require.NoError(t, err)
+				assert.True(t, chunks.Passed(), "chunks: %+v", chunks.Chunks)
+			}
+			files, err := dv.VerifyFiles(context.Background())
+			require.NoError(t, err)
+			assert.True(t, files.Passed(), "files: %+v", files.Files)
+		})
+	}
+
+	t.Run("missing everywhere", func(t *testing.T) {
+		m, store, at := chunkedArchive1637(t, "b", "uploads")
+		store.objects = map[string][]byte{}
+		store.err = denied
+		stats, err := NewSelectiveExtractor(m, store, 0).BatchRestore(context.Background(), []string{"data/a.txt"}, t.TempDir())
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), stats.Failed)
+		require.NotEmpty(t, stats.Errors)
+		assert.Equal(t, []string{at, "uploads//" + chunk1637, chunk1637}, store.askedFor(), "every location is tried")
+		assert.Contains(t, stats.Errors[0], "AccessDenied")
+		assert.NotContains(t, stats.Errors[0], "either", "the 403 is reported as it is, not as a miss")
+	})
+}
+
 // TestRestoreVerify_BucketQualifiedKeyAtBucketRoot: in a bucket named
 // "uploads", at the bucket root, a key under "uploads/" is taken for the object
 // key (#1637), which every current writer records there. An uploader before

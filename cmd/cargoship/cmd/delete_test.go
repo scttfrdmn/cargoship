@@ -1,10 +1,14 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -129,15 +133,56 @@ func TestUploadObjectKeyGroups_PriorKeys(t *testing.T) {
 	}
 }
 
-// TestWithoutShadowedPriors: a prior key is kept off the delete list when the
-// object is at the key it is the prior of (#1637).
-func TestWithoutShadowedPriors(t *testing.T) {
-	priors := map[string]string{"prior-a": "a", "prior-b": "b"}
-	present := existingSet{"a": 1, "prior-a": 1, "prior-b": 1}
-	got := withoutShadowedPriors([]string{"a", "prior-a", "prior-b", "c"}, priors, present)
-	if fmt.Sprint(got) != fmt.Sprint([]string{"a", "prior-b", "c"}) {
-		t.Errorf("withoutShadowedPriors = %v, want [a prior-b c]", got)
+// TestDeletablePriors: a prior key is kept off the delete list when the
+// object is at the key it is the prior of, or when it is in the root of an
+// upload whose manifest is stored there (#1637). Each root is listed once.
+func TestDeletablePriors(t *testing.T) {
+	f := &fakeLister{pageSize: 1000, objects: map[string]int64{
+		"uploads/copied/manifest.json.gz":          1, // the same upload, copied to the bucket root
+		"uploads/copied/shard-0/chunk-0.tar":       1,
+		"uploads/copied/shard-0/chunk-1.tar":       1,
+		"uploads/vacant/shard-0/chunk-0.tar":       1, // a chunk a balance before #1637 wrote
+		"uploads/partial/manifest.partial.json.gz": 1,
+		"uploads/partial/shard-0/chunk-0.tar":      1,
+	}}
+	priors := map[string]string{
+		"uploads/copied/shard-0/chunk-0.tar":  "uploads/uploads/copied/shard-0/chunk-0.tar",
+		"uploads/copied/shard-0/chunk-1.tar":  "uploads/uploads/copied/shard-0/chunk-1.tar",
+		"uploads/vacant/shard-0/chunk-0.tar":  "uploads/uploads/vacant/shard-0/chunk-0.tar",
+		"uploads/shadow/shard-0/chunk-0.tar":  "uploads/uploads/shadow/shard-0/chunk-0.tar",
+		"uploads/partial/shard-0/chunk-0.tar": "uploads/uploads/partial/shard-0/chunk-0.tar",
 	}
+	present := existingSet{"uploads/uploads/shadow/shard-0/chunk-0.tar": 1}
+	keys := []string{"a", "uploads/copied/shard-0/chunk-0.tar", "uploads/copied/shard-0/chunk-1.tar",
+		"uploads/vacant/shard-0/chunk-0.tar", "uploads/shadow/shard-0/chunk-0.tar", "uploads/partial/shard-0/chunk-0.tar"}
+
+	deletable, kept, err := deletablePriors(context.Background(), manifest.NewStoredUploads(f, "b"), keys, priors, present)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a", "uploads/vacant/shard-0/chunk-0.tar"}, deletable)
+	assert.Equal(t, []string{"uploads/copied/shard-0/chunk-0.tar", "uploads/copied/shard-0/chunk-1.tar",
+		"uploads/shadow/shard-0/chunk-0.tar", "uploads/partial/shard-0/chunk-0.tar"}, kept)
+	assert.Equal(t, 1, strings.Count(strings.Join(f.prefixes, " "), "uploads/copied/manifest."), "a root is listed once: %v", f.prefixes)
+
+	f.err = errors.New("AccessDenied")
+	_, _, err = deletablePriors(context.Background(), manifest.NewStoredUploads(f, "b"), keys, priors, existingSet{})
+	assert.ErrorContains(t, err, "AccessDenied", "a root that can't be listed deletes nothing")
+}
+
+// TestPrintKeptPriors: the objects kept at an earlier release's keys are
+// named, ten at most.
+func TestPrintKeptPriors(t *testing.T) {
+	var b strings.Builder
+	printKeptPriors(&b, nil)
+	assert.Empty(t, b.String())
+	var kept []string
+	for i := range 12 {
+		kept = append(kept, fmt.Sprintf("uploads/u/shard-0/chunk-%d.tar", i))
+	}
+	printKeptPriors(&b, kept)
+	assert.Contains(t, b.String(), "12 object(s)")
+	assert.Contains(t, b.String(), "chunk-9.tar")
+	assert.NotContains(t, b.String(), "chunk-10.tar")
+	assert.Contains(t, b.String(), "... and 2 more")
 }
 
 func TestUnreadableSummary(t *testing.T) {

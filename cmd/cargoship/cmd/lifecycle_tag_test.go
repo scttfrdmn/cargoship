@@ -190,6 +190,21 @@ func TestTagDataObject(t *testing.T) {
 		require.ErrorIs(t, err, slowDown)
 		assert.Contains(t, err.Error(), "second")
 	})
+	// S3 answers a request for a missing key 403, not 404, to a caller
+	// without s3:ListBucket (#1637).
+	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
+	t.Run("denied where it is missing", func(t *testing.T) {
+		f := &fakeTagging{tags: map[string]map[string]string{"third": {}}, getErrs: map[string]error{"first": denied, "second": denied}}
+		_, err := tagDataObject(context.Background(), f, "b", dataObject{key: "first", alts: []string{"second", "third"}}, false)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"third"}, f.puts)
+	})
+	t.Run("denied writing the tags where it is", func(t *testing.T) {
+		f := &fakeTagging{tags: map[string]map[string]string{"first": {}, "second": {}}, putErrs: map[string]error{"first": denied}}
+		_, err := tagDataObject(context.Background(), f, "b", dataObject{key: "first", alts: []string{"second"}}, false)
+		require.ErrorIs(t, err, denied)
+		assert.Equal(t, []string{"first"}, f.puts, "an object found at its key is tagged there or not at all")
+	})
 }
 
 func TestIsManifestObjectKey(t *testing.T) {
