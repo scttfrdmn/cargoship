@@ -174,7 +174,7 @@ Examples:
 			// Load the manifest and, for an incremental sync, resolve the chain to
 			// the full effective dataset (#552). Shared with `browse` so the two
 			// can't diverge on chain handling.
-			m, err := loadEffectiveManifestTo(ctx, progress, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated)
+			m, es, err := loadEffectiveManifestTo(ctx, progress, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated)
 			if err != nil {
 				return err
 			}
@@ -184,8 +184,9 @@ Examples:
 			// not the stale location recorded inside it, so a copied or
 			// replicated archive restores from where it actually is (#335, #1032).
 			// #1560: a read of data whose plaintext manifest isn't stored
-			// under the data's KMS key fails, so nothing is written from it.
-			storage := manifest.NewManifestStorageGuard(s3Client, bucket, prefix, uploadID).FailReads().Trust(trustPlaintext)
+			// under the data's KMS key fails, so nothing is written from it;
+			// #1615: and so does one through a plaintext manifest of its chain.
+			storage := es.readGuard(s3Client, bucket, prefix, uploadID, trustPlaintext)
 			se := manifest.NewSelectiveExtractor(m, storage, maxCacheBytes).
 				SetBucket(bucket).
 				SetPrefix(prefix).
@@ -540,18 +541,25 @@ func resolveEffectiveManifest(ctx context.Context, s3Client *s3.Client, kmsClien
 		return nil, effectiveSource{}, fmt.Errorf("failed to load manifest: %w", err)
 	}
 	es := effectiveSource{relocatedFrom: src.RelocatedFrom, own: m, form: src}
+	srcs := map[string]manifest.ManifestSource{m.UploadID: src}
 	if m.PreviousManifestID == "" {
+		es.chain = manifest.NewReadChain(actualPrefix, []*manifest.Manifest{m}, srcs)
 		return m, es, nil
 	}
 	fetch := func(ctx context.Context, prevID string) (*manifest.Manifest, error) {
-		return manifest.DownloadFromS3WithDecryption(ctx, s3Client, kmsClient, bucket, actualPrefix, prevID)
+		pm, psrc, err := manifest.DownloadFromS3WithSource(ctx, s3Client, kmsClient, bucket, actualPrefix, prevID)
+		if err == nil {
+			srcs[prevID] = psrc
+		}
+		return pm, err
 	}
-	merged, err := manifest.ResolveEffective(ctx, m, fetch)
+	chain, err := manifest.ResolveChain(ctx, m, fetch)
 	if err != nil {
 		return nil, es, fmt.Errorf("failed to resolve incremental version chain: %w", err)
 	}
 	es.chained = true
-	return merged, es, nil
+	es.chain = manifest.NewReadChain(actualPrefix, chain, srcs)
+	return manifest.MergeChain(chain), es, nil
 }
 
 // effectiveSource is how resolveEffectiveManifest arrived at its manifest.
@@ -565,6 +573,18 @@ type effectiveSource struct {
 	// failed to resolve.
 	own  *manifest.Manifest
 	form manifest.ManifestSource // which manifest object it was read from (#1039)
+
+	// chain is the versions resolved, for the guard a read goes through
+	// (#1615); set whenever the manifest resolved.
+	chain *manifest.ReadChain
+}
+
+// readGuard returns the guard a reader reads the upload's data through
+// (#1560, #1581): a read of data whose plaintext manifest, or a plaintext
+// manifest of its chain, isn't stored under the data's KMS key fails, so
+// nothing is written from it (#1615). trust is --trust-plaintext-manifest.
+func (es effectiveSource) readGuard(c manifest.S3ObjectReader, bucket, prefix, uploadID string, trust bool) *manifest.ManifestStorageGuard {
+	return manifest.NewManifestStorageGuard(c, bucket, prefix, uploadID).Chain(es.chain).FailReads().Trust(trust)
 }
 
 // downloadUploadManifest reads upload uploadID's manifest under bucket and
@@ -610,18 +630,18 @@ func addAllowRelocatedFlag(cmd *cobra.Command, v *bool) {
 // loadEffectiveManifest is resolveEffectiveManifest with progress output on
 // stdout.
 func loadEffectiveManifest(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, actualPrefix, uploadID string,
-	allowRelocated bool) (*manifest.Manifest, error) {
+	allowRelocated bool) (*manifest.Manifest, effectiveSource, error) {
 	return loadEffectiveManifestTo(ctx, os.Stdout, s3Client, kmsClient, bucket, actualPrefix, uploadID, allowRelocated)
 }
 
 // loadEffectiveManifestTo is loadEffectiveManifest with its progress lines
 // written to w (stderr for a --json run, #894).
 func loadEffectiveManifestTo(ctx context.Context, w io.Writer, s3Client *s3.Client, kmsClient *kms.Client, bucket, actualPrefix, uploadID string,
-	allowRelocated bool) (*manifest.Manifest, error) {
+	allowRelocated bool) (*manifest.Manifest, effectiveSource, error) {
 	_, _ = fmt.Fprintf(w, "📥 Loading manifest: %s\n", uploadURL(bucket, actualPrefix, uploadID))
 	m, es, err := resolveEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID, allowRelocated)
 	if err != nil {
-		return nil, err
+		return nil, es, err
 	}
 	_, _ = fmt.Fprint(w, relocatedNote(uploadID, es.relocatedFrom))
 	if es.chained {
@@ -631,7 +651,7 @@ func loadEffectiveManifestTo(ctx context.Context, w io.Writer, s3Client *s3.Clie
 	} else {
 		_, _ = fmt.Fprintf(w, "✅ Manifest loaded: %d files, %d chunks\n\n", m.TotalFiles, m.TotalChunks)
 	}
-	return m, nil
+	return m, es, nil
 }
 
 // downloadedLine is a restore summary's count of the objects it fetched:

@@ -130,7 +130,7 @@ Examples:
 			// the full effective dataset (#552/#603) — so the browser lists (and
 			// can restore) every current file, not just this version's delta.
 			// Shared with `restore` via loadEffectiveManifest.
-			m, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated)
+			m, es, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated)
 			if err != nil {
 				return err
 			}
@@ -164,8 +164,9 @@ Examples:
 			// same split that made #334 undetectable. (#335)
 			// SetPrefix: likewise the prefix it was read from (#1032).
 			// #1581: as restore (#1560), a read of data whose plaintext
-			// manifest isn't stored under the data's KMS key fails.
-			storage := manifest.NewManifestStorageGuard(s3Client, bucket, prefix, uploadID).FailReads().Trust(trustPlaintext)
+			// manifest isn't stored under the data's KMS key fails; #1615: and
+			// so does one through a plaintext manifest of its chain.
+			storage := es.readGuard(s3Client, bucket, prefix, uploadID, trustPlaintext)
 			se := manifest.NewSelectiveExtractor(m, storage, maxCacheBytes).SetBucket(bucket).
 				SetPrefix(prefix).
 				SetExisting(existing.policy()).

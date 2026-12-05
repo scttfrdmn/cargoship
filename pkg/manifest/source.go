@@ -230,13 +230,26 @@ type UnauthenticatedManifestError struct {
 	// that object's key.
 	Data    ObjectEncryption
 	DataKey string
+	// DataUploadID is the version whose root holds DataKey, when that isn't
+	// UploadID: data the manifest reads through its chain, or names under
+	// another version's root (#1615).
+	DataUploadID string
 	// Err is why the manifest object's storage couldn't be read, when it
-	// couldn't.
+	// couldn't; or, with no DataKey, why how the data it reads is stored
+	// couldn't be (#1615).
 	Err error
 }
 
 func (e *UnauthenticatedManifestError) Error() string {
+	if e.DataKey == "" && e.Err != nil {
+		return fmt.Sprintf("upload %s's plaintext manifest %s couldn't be checked against how the data it reads is stored: %v. "+
+			"Nothing else authenticates a plaintext manifest, so it is not trusted", e.UploadID, e.Location, e.Err)
+	}
 	data := fmt.Sprintf("upload %s's data is stored %s (object %s)", e.UploadID, e.Data, e.DataKey)
+	if e.DataUploadID != "" && e.DataUploadID != e.UploadID {
+		data = fmt.Sprintf("upload %s's manifest reads data stored %s (object %s, of upload %s)",
+			e.UploadID, e.Data, e.DataKey, e.DataUploadID)
+	}
 	if e.Err != nil {
 		return fmt.Sprintf("%s, and how its plaintext manifest is stored couldn't be checked: %v. Nothing else authenticates "+
 			"a plaintext manifest, so it is not trusted", data, e.Err)
@@ -250,16 +263,121 @@ func (e *UnauthenticatedManifestError) Error() string {
 // Unwrap returns ErrManifestDowngrade.
 func (e *UnauthenticatedManifestError) Unwrap() error { return ErrManifestDowngrade }
 
+// ReadChain is what a ManifestStorageGuard knows of the chain of versions a
+// read resolved (#1615), newest first: the manifest object each version was
+// read from, and which data objects it names, as far as the guard needs them.
+// NewReadChain builds one; it doesn't keep the manifests.
+type ReadChain struct {
+	prefix   string
+	versions []readVersion
+	// foreign maps a data object a version names under another version's
+	// root, resolved, to the versions that name it: a compacted version names
+	// its former ancestors' objects.
+	foreign map[string][]string
+}
+
+// readVersion is one version of a ReadChain.
+type readVersion struct {
+	id  string
+	src ManifestSource
+	// own is the first data object it names under its own root
+	// (uploads/<id>/), resolved; "" when it names none.
+	own string
+}
+
+// NewReadChain summarises chain, the versions a read of an upload resolved,
+// newest first as ResolveChain returns them (one manifest for an upload with
+// no parent), read under prefix. srcs holds the manifest object each version
+// was read from, by upload ID; the guard looks for one it doesn't hold as a
+// read looks for it.
+func NewReadChain(prefix string, chain []*Manifest, srcs map[string]ManifestSource) *ReadChain {
+	rc := &ReadChain{prefix: NormalizePrefix(prefix), foreign: map[string][]string{}}
+	for i, m := range chain {
+		if m == nil {
+			continue
+		}
+		v := readVersion{id: m.UploadID, src: srcs[m.UploadID]}
+		seen := map[string]bool{}
+		for _, k := range namedObjectKeys(m) {
+			key := ResolveObjectKeyAt(m.Prefix, prefix, m.Bucket, k)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			// An object under no upload's root is the upload read's, as
+			// versionOf has it.
+			id, under := uploadOf(rc.prefix, key)
+			switch {
+			case under && id == m.UploadID, !under && i == 0:
+				if v.own == "" {
+					v.own = key
+				}
+			default:
+				rc.foreign[key] = append(rc.foreign[key], m.UploadID)
+			}
+		}
+		rc.versions = append(rc.versions, v)
+	}
+	return rc
+}
+
+// namedObjectKeys returns the keys of the data objects m names, as it records
+// them: its chunks, then its files' objects.
+func namedObjectKeys(m *Manifest) []string {
+	keys := make([]string, 0, len(m.Chunks)+len(m.Files))
+	for i := range m.Chunks {
+		if k := m.Chunks[i].S3Key; k != "" {
+			keys = append(keys, k)
+		}
+	}
+	for i := range m.Files {
+		if k := m.Files[i].S3Key; k != "" {
+			keys = append(keys, k)
+		}
+	}
+	return keys
+}
+
+// uploadOf returns the upload whose root (uploads/<id>/ below prefix, at the
+// current or the legacy location) holds key; ok is false for a key under no
+// upload's root.
+func uploadOf(prefix, key string) (id string, ok bool) {
+	for _, base := range UploadsPrefixes(prefix) {
+		if rest, under := strings.CutPrefix(key, base); under {
+			if id, _, found := strings.Cut(rest, "/"); found && id != "" {
+				return id, true
+			}
+		}
+	}
+	return "", false
+}
+
 // ManifestStorageGuard is an S3Downloader over an upload's data that checks,
-// as each object is read, the manifest it was read through (#1560): when the
-// data is under a KMS key and the manifest of its version is plaintext, that
-// manifest object must be stored under the same key. See
-// UnauthenticatedManifestError.
+// as KMS-encrypted data is read, the manifests it was read through (#1560,
+// #1615): a plaintext manifest that decides what is read must be stored under
+// the KMS key of that data, as CargoShip has stored every manifest of such an
+// upload since v0.44.0. See UnauthenticatedManifestError. Three checks, the
+// first before any such data is served:
 //
-// A data object's version is the upload its key is under (uploads/<id>/), so
-// each version of a chain is checked against its own data; an object under no
-// upload's manifest is checked against the upload read. A version whose
-// manifest is encrypted is not checked: its envelope authenticates it.
+//   - Each plaintext version of the chain the read resolved (Chain), the HEAD
+//     above all, is judged against the data it decides: the first data object
+//     it names under its own root (uploads/<id>/), or, when it names none
+//     under a KMS key, the same object of the nearest older version that does.
+//     Every genuine version names data of its own except one that records only
+//     deletions; a planted one may name none, to choose which of its
+//     ancestors' files a read sees (#1615).
+//   - Each data object is judged against the manifest of the version whose
+//     root holds it. An object under no upload's root is judged against the
+//     upload read, and so is one whose version has no manifest.
+//   - Each plaintext version that names a data object under another version's
+//     root is judged against that object.
+//
+// A version whose manifest is encrypted is not judged: its envelope
+// authenticates it. A version that stores its own data under a KMS key is
+// judged against that key, though its ancestors' data is under another: that
+// is a key change between syncs, which sync allows. Without Chain the guard
+// knows nothing of what the upload read names, so it judges that manifest
+// against every data object read, and a chain whose key changed is refused.
 //
 // A plaintext manifest written before v0.44.0 was stored under the bucket's
 // default encryption, so for one that old the guard can't tell, and notes it
@@ -273,9 +391,13 @@ type ManifestStorageGuard struct {
 	failReads      bool
 	trust          bool
 	since          time.Time
+	chain          *ReadChain
 
 	mu       sync.Mutex
 	versions map[string]*storedManifest
+	own      map[int]*ownData // what a HEAD of each chain version's own data found
+	judged   bool             // the chain was judged (#1615)
+	chainErr error            // what judging it refused
 	refused  []error
 	notes    []string
 }
@@ -286,17 +408,29 @@ type storedManifest struct {
 	found     bool
 	encrypted bool
 	location  string
-	enc       ObjectEncryption
-	written   time.Time
-	err       error
-	verdicts  map[ObjectEncryption]error
+	// src is the manifest object the read used, when the chain says which,
+	// and pending is true until a HEAD has read how it is stored (#1615).
+	src      ManifestSource
+	pending  bool
+	enc      ObjectEncryption
+	written  time.Time
+	err      error
+	verdicts map[ObjectEncryption]error
+}
+
+// ownData is what a HEAD of a chain version's first own data object found.
+type ownData struct {
+	key   string
+	found bool
+	enc   ObjectEncryption
+	err   error
 }
 
 // NewManifestStorageGuard returns the guard for reading the data of upload
 // uploadID, whose manifests were read from bucket under prefix, through c.
 func NewManifestStorageGuard(c S3ObjectReader, bucket, prefix, uploadID string) *ManifestStorageGuard {
 	return &ManifestStorageGuard{c: c, bucket: bucket, prefix: prefix, uploadID: uploadID,
-		since: kmsManifestsSince, versions: map[string]*storedManifest{}}
+		since: kmsManifestsSince, versions: map[string]*storedManifest{}, own: map[int]*ownData{}}
 }
 
 // FailReads makes a read of data whose manifest is refused fail with the
@@ -313,8 +447,31 @@ func (g *ManifestStorageGuard) Trust(trust bool) *ManifestStorageGuard {
 	return g
 }
 
-// GetObject reads the object, and checks its version's manifest when the
-// object is under a KMS key.
+// Chain tells the guard the chain of versions the read resolved (#1615), so
+// it judges every plaintext version of it, and each version that names
+// another version's data. c must be the chain of the upload the guard reads,
+// built under its prefix; one that isn't is ignored, and the guard judges as
+// it does without one.
+func (g *ManifestStorageGuard) Chain(c *ReadChain) *ManifestStorageGuard {
+	if c == nil || len(c.versions) == 0 || c.versions[0].id != g.uploadID || c.prefix != NormalizePrefix(g.prefix) {
+		return g
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.chain = c
+	for _, v := range c.versions {
+		if _, ok := g.versions[v.id]; ok || v.src.Key == "" {
+			continue
+		}
+		g.versions[v.id] = &storedManifest{uploadID: v.id, found: true, encrypted: v.src.Encrypted,
+			location: "s3://" + v.src.Bucket + "/" + v.src.Key, src: v.src, pending: !v.src.Encrypted,
+			verdicts: map[ObjectEncryption]error{}}
+	}
+	return g
+}
+
+// GetObject reads the object, and checks the manifests that decided to read
+// it when the object is under a KMS key.
 func (g *ManifestStorageGuard) GetObject(ctx context.Context, in *s3.GetObjectInput, opts ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
 	out, err := g.c.GetObject(ctx, in, opts...)
 	if err != nil {
@@ -347,76 +504,166 @@ func (g *ManifestStorageGuard) Notes() []string {
 	return append([]string(nil), g.notes...)
 }
 
-// CheckObject judges the guard's upload's manifest, read from src, against one
-// of its data objects, key, without reading data: the check verify makes
-// without --deep (#1581). It HEADs key, and only when that object is under a
-// KMS key and src is plaintext, src's object; an encrypted src takes no
-// request. It returns the refusal a read of key would get, nil when there is
-// none; Notes has what it couldn't prove. A HEAD of key that fails is
-// returned as it is, not as a refusal: nothing shows how the data is stored.
-func (g *ManifestStorageGuard) CheckObject(ctx context.Context, src ManifestSource, key string) error {
-	if src.Encrypted {
-		return nil
-	}
-	out, err := g.c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(g.bucket), Key: aws.String(key)})
-	if err != nil {
-		return fmt.Errorf("HEAD s3://%s/%s: %w", g.bucket, key, err)
-	}
-	enc := ObjectEncryption{Algorithm: string(out.ServerSideEncryption), KMSKeyID: aws.ToString(out.SSEKMSKeyId)}
-	if !enc.KMS() {
-		return nil
-	}
+// CheckHead judges the manifest read, the newest version of the chain, as a
+// read judges it before serving any data, but without reading data: the check
+// verify makes without --deep (#1581, #1615). It HEADs the data object the
+// manifest decides (see ManifestStorageGuard): its own first one, or when
+// that isn't under a KMS key, the nearest older version's. Only when that
+// object is under a KMS key and the manifest is plaintext does it HEAD the
+// manifest object; an encrypted manifest takes no request. It returns the
+// refusal a read would get, nil when there is none; Notes has what it
+// couldn't prove. A HEAD of a data object that fails is returned as it is,
+// not as a refusal: nothing shows how the data is stored.
+func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	sm, ok := g.versions[g.uploadID]
-	if !ok {
-		sm = &storedManifest{uploadID: g.uploadID, verdicts: map[ObjectEncryption]error{},
-			location: "s3://" + src.Bucket + "/" + src.Key}
-		g.versions[g.uploadID] = sm
-		hout, herr := g.c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(src.Bucket), Key: aws.String(src.Key)})
-		if herr != nil {
-			sm.err = fmt.Errorf("HEAD %s: %w", sm.location, herr)
-		} else {
-			sm.found = true
-			sm.enc = ObjectEncryption{Algorithm: string(hout.ServerSideEncryption), KMSKeyID: aws.ToString(hout.SSEKMSKeyId)}
-			sm.written = aws.ToTime(hout.LastModified)
+	if g.chain == nil {
+		return errors.New("the guard was given no version chain to check")
+	}
+	missing, verdict, lookup := g.judgeVersion(ctx, 0)
+	switch {
+	case lookup != nil:
+		return lookup
+	case verdict == nil && missing != "":
+		return fmt.Errorf("HEAD s3://%s/%s: the data object isn't there", g.bucket, missing)
+	}
+	return verdict
+}
+
+// check judges, for data object key stored as enc, the manifests that decided
+// to read it, and returns what they refused.
+func (g *ManifestStorageGuard) check(ctx context.Context, key string, enc ObjectEncryption) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	errs := []error{g.judgeChain(ctx)}
+	sm := g.manifestOf(ctx, g.versionOf(key))
+	if !sm.found && sm.err == nil && sm.uploadID != g.uploadID {
+		sm = g.manifestOf(ctx, g.uploadID)
+	}
+	errs = append(errs, g.verdict(ctx, sm, key, enc))
+	for _, id := range g.namersOf(key) {
+		if n := g.manifestOf(ctx, id); n != sm {
+			errs = append(errs, g.verdict(ctx, n, key, enc))
 		}
 	}
+	return errors.Join(errs...)
+}
+
+// judgeChain judges each plaintext version of the chain against the data it
+// decides, once (#1615), and returns what it refused. A HEAD of that data that
+// fails is a refusal: nothing shows the manifest may be trusted. Data that
+// isn't there leaves the version to the checks of each object read.
+func (g *ManifestStorageGuard) judgeChain(ctx context.Context) error {
+	if g.judged || g.chain == nil {
+		return g.chainErr
+	}
+	g.judged = true
+	var errs []error
+	for i, v := range g.chain.versions {
+		_, verdict, lookup := g.judgeVersion(ctx, i)
+		if lookup != nil {
+			sm := g.manifestOf(ctx, v.id)
+			verdict = g.refuse(&UnauthenticatedManifestError{UploadID: v.id, Location: sm.location, Err: lookup})
+		}
+		errs = append(errs, verdict)
+	}
+	g.chainErr = errors.Join(errs...)
+	return g.chainErr
+}
+
+// judgeVersion judges chain version i against the data it decides: verdict is
+// its refusal, nil when there is none or it isn't judged; lookup is a HEAD of
+// that data that failed. missing is the first data object looked for that
+// isn't there, when none that is under a KMS key was found.
+func (g *ManifestStorageGuard) judgeVersion(ctx context.Context, i int) (missing string, verdict, lookup error) {
+	sm := g.manifestOf(ctx, g.chain.versions[i].id)
+	if sm.encrypted {
+		return "", nil, nil
+	}
+	for j := i; j < len(g.chain.versions); j++ {
+		o := g.ownOf(ctx, j)
+		switch {
+		case o.err != nil:
+			return "", nil, o.err
+		case o.found && o.enc.KMS():
+			return "", g.verdict(ctx, sm, o.key, o.enc), nil
+		case !o.found && o.key != "" && missing == "":
+			missing = o.key
+		}
+	}
+	return missing, nil, nil // no data at or below it is under a KMS key
+}
+
+// ownOf returns what a HEAD of chain version i's first own data object found,
+// once per version.
+func (g *ManifestStorageGuard) ownOf(ctx context.Context, i int) *ownData {
+	if o, ok := g.own[i]; ok {
+		return o
+	}
+	o := &ownData{key: g.chain.versions[i].own}
+	g.own[i] = o
+	if o.key == "" {
+		return o
+	}
+	out, err := g.c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(g.bucket), Key: aws.String(o.key)})
+	switch {
+	case isNotFound(err):
+	case err != nil:
+		o.err = fmt.Errorf("HEAD s3://%s/%s: %w", g.bucket, o.key, err)
+	default:
+		o.found = true
+		o.enc = ObjectEncryption{Algorithm: string(out.ServerSideEncryption), KMSKeyID: aws.ToString(out.SSEKMSKeyId)}
+	}
+	return o
+}
+
+// namersOf returns the versions that name data object key under another
+// version's root. Without a chain that is the upload read, which is all the
+// guard knows named it.
+func (g *ManifestStorageGuard) namersOf(key string) []string {
+	if g.chain == nil {
+		return []string{g.uploadID}
+	}
+	if rest, ok := strings.CutPrefix(key, legacyUploadsPrefix(g.prefix)); ok {
+		key = UploadsPrefix(g.prefix) + rest // the legacy twin of a key the chain names (#1105)
+	}
+	return g.chain.foreign[key]
+}
+
+// verdict returns sm's refusal for data object key stored as enc, once per
+// version and encryption; nil for an encrypted manifest.
+func (g *ManifestStorageGuard) verdict(ctx context.Context, sm *storedManifest, key string, enc ObjectEncryption) error {
 	if sm.encrypted {
 		return nil
 	}
 	if v, ok := sm.verdicts[enc]; ok {
 		return v
 	}
+	g.stat(ctx, sm)
 	v := g.judge(sm, key, enc)
 	sm.verdicts[enc] = v
 	return v
 }
 
-// check judges the manifest of the version data object key belongs to, for
-// data stored as enc, once per version and encryption.
-func (g *ManifestStorageGuard) check(ctx context.Context, key string, enc ObjectEncryption) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	sm := g.manifestOf(ctx, g.versionOf(key))
-	if !sm.found && sm.err == nil && sm.uploadID != g.uploadID {
-		sm = g.manifestOf(ctx, g.uploadID)
+// stat reads how the manifest object the read used is stored, once.
+func (g *ManifestStorageGuard) stat(ctx context.Context, sm *storedManifest) {
+	if !sm.pending {
+		return
 	}
-	if sm.encrypted {
-		return nil
+	sm.pending = false
+	out, err := g.c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(sm.src.Bucket), Key: aws.String(sm.src.Key)})
+	if err != nil {
+		sm.err = fmt.Errorf("HEAD %s: %w", sm.location, err)
+		return
 	}
-	if v, ok := sm.verdicts[enc]; ok {
-		return v
-	}
-	v := g.judge(sm, key, enc)
-	sm.verdicts[enc] = v
-	return v
+	sm.enc = ObjectEncryption{Algorithm: string(out.ServerSideEncryption), KMSKeyID: aws.ToString(out.SSEKMSKeyId)}
+	sm.written = aws.ToTime(out.LastModified)
 }
 
 // judge returns the refusal of sm for data object key stored as enc, or nil.
 func (g *ManifestStorageGuard) judge(sm *storedManifest, key string, enc ObjectEncryption) error {
 	refusal := &UnauthenticatedManifestError{UploadID: sm.uploadID, Location: sm.location, Manifest: sm.enc,
-		Data: enc, DataKey: key, Err: sm.err}
+		Data: enc, DataKey: key, DataUploadID: g.versionOf(key), Err: sm.err}
 	switch {
 	case sm.err != nil:
 	case !sm.found:
@@ -430,6 +677,12 @@ func (g *ManifestStorageGuard) judge(sm *storedManifest, key string, enc ObjectE
 			sm.written.UTC().Format(time.DateOnly)))
 		return nil
 	}
+	return g.refuse(refusal)
+}
+
+// refuse records refusal, or with Trust, notes it, and returns what it
+// recorded.
+func (g *ManifestStorageGuard) refuse(refusal *UnauthenticatedManifestError) error {
 	if g.trust {
 		g.notes = append(g.notes, "trusted on request: "+refusal.Error())
 		return nil
@@ -441,19 +694,16 @@ func (g *ManifestStorageGuard) judge(sm *storedManifest, key string, enc ObjectE
 // versionOf returns the upload data object key is stored under, or the upload
 // read when it is under none.
 func (g *ManifestStorageGuard) versionOf(key string) string {
-	for _, base := range UploadsPrefixes(g.prefix) {
-		if rest, ok := strings.CutPrefix(key, base); ok {
-			if id, _, ok := strings.Cut(rest, "/"); ok && id != "" {
-				return id
-			}
-		}
+	if id, ok := uploadOf(g.prefix, key); ok {
+		return id
 	}
 	return g.uploadID
 }
 
-// manifestOf finds upload id's manifest object the way a read finds it: an
-// encrypted one first, then a plaintext one, at the current location before
-// the legacy one (see DownloadFromS3WithSource).
+// manifestOf finds upload id's manifest object: the one the read used, when
+// the chain says which; otherwise the way a read finds it, an encrypted one
+// first, then a plaintext one, at the current location before the legacy one
+// (see DownloadFromS3WithSource).
 func (g *ManifestStorageGuard) manifestOf(ctx context.Context, id string) *storedManifest {
 	if sm, ok := g.versions[id]; ok {
 		return sm

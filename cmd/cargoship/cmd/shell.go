@@ -103,7 +103,7 @@ func runArchiveShell(ctx context.Context, s3URL, region string, cacheGB int64, t
 	kmsClient := newKMSClient(cfg, s3Client, bucket)
 
 	// The whole dataset of an incremental version, not its delta (#975).
-	m, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID, false)
+	m, es, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID, false)
 	if err != nil {
 		return err
 	}
@@ -112,8 +112,9 @@ func runArchiveShell(ctx context.Context, s3URL, region string, cacheGB int64, t
 	// SetBucket/SetPrefix: fetch from where the manifest was read, not the
 	// location baked into it at upload time (#335, #1032).
 	// #1581: as restore (#1560), a read of data whose plaintext manifest
-	// isn't stored under the data's KMS key fails.
-	storage := manifest.NewManifestStorageGuard(s3Client, bucket, actualPrefix, uploadID).FailReads().Trust(trustPlaintext)
+	// isn't stored under the data's KMS key fails; #1615: and so does one
+	// through a plaintext manifest of its chain.
+	storage := es.readGuard(s3Client, bucket, actualPrefix, uploadID, trustPlaintext)
 	se := manifest.NewSelectiveExtractor(m, storage, maxCacheBytes).SetBucket(bucket).SetPrefix(actualPrefix)
 	view, paths := shellView(m)
 

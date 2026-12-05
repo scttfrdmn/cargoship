@@ -176,6 +176,14 @@ it (every one written before v0.48.0, and any whose source was a directory) read
 exactly as before.
 :::
 
+::: tip `previous_manifest_id` and `dataset_id` (since v0.52.0)
+Every version of a chain records its dataset's `dataset_id`. A reader following
+`previous_manifest_id` refuses an ancestor that records a different `dataset_id`
+than the versions after it: the chain links into another dataset
+([#1615](https://github.com/scttfrdmn/cargoship/issues/1615)). A version that
+records none, written before dataset versioning, is followed as before.
+:::
+
 ## `FileEntry`
 
 One entry per file (or per part, for [split files](/reference/format/split-files)).

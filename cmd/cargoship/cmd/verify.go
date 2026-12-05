@@ -62,13 +62,15 @@ For a version written by sync, verify validates each version of the chain, and
 
 An encrypted manifest (--encrypt-manifest) is authenticated; nothing
 authenticates a plaintext one. When an upload's data is stored under a KMS key
-and its manifest is plaintext, --deep also checks that the manifest object is
-stored under the same key, as CargoShip has stored it since v0.44.0. One stored
-without the key may have replaced an encrypted manifest, so --deep fails. A
-manifest written before v0.44.0 can't be checked this way and gets a warning.
+and its manifest, or one of its version chain's, is plaintext, --deep also
+checks that each such manifest object is stored under the key of the data it
+decides, as CargoShip has stored it since v0.44.0: its own data, or for a
+version that stores none, the version before it's. One stored without the key
+may have replaced an encrypted manifest, so --deep fails. A manifest written
+before v0.44.0 can't be checked this way and gets a warning.
 --trust-plaintext-manifest accepts one you know is genuine. Without --deep,
 verify reads no data, so it can't refuse the manifest; it reads how one data
-object is stored, and warns when --deep would refuse it.
+object is stored, and warns when --deep would refuse the manifest read.
 
 Examples:
   # Check the manifest (fast: reads no stored data)
@@ -127,29 +129,42 @@ Exit Codes:
 			// #1039: say which form was verified; a plaintext manifest is not authenticated.
 			fmt.Printf("   Manifest form: %s\n", src)
 			fmt.Print(relocatedNote(uploadID, src.RelocatedFrom))
+
+			// #554: an incremental upload is a chain of delta manifests linked
+			// by PreviousManifestID, resolved here. #1615: the storage guard
+			// judges the manifest read against the data it resolves to through
+			// the chain, so it is resolved before the check below.
+			chain := []*manifest.Manifest{m}
+			srcs := map[string]manifest.ManifestSource{m.UploadID: src}
+			if m.PreviousManifestID != "" {
+				fetch := func(ctx context.Context, id string) (*manifest.Manifest, error) {
+					pm, psrc, err := manifest.DownloadFromS3WithSource(ctx, s3Client, kmsClient, bucket, prefix, id)
+					if err == nil {
+						srcs[id] = psrc
+					}
+					return pm, err
+				}
+				var cerr error
+				if chain, cerr = manifest.ResolveChain(ctx, m, fetch); cerr != nil {
+					return fmt.Errorf("failed to resolve incremental version chain: %w", cerr)
+				}
+			}
+			readChain := manifest.NewReadChain(prefix, chain, srcs)
 			if !deep {
 				// #1581: --deep checks this against every object it reads.
-				storage := manifest.NewManifestStorageGuard(s3Client, bucket, prefix, uploadID).Trust(trustPlaintext)
-				warnManifestStorage(ctx, os.Stdout, storage, m, src, prefix)
+				storage := manifest.NewManifestStorageGuard(s3Client, bucket, prefix, uploadID).Chain(readChain).Trust(trustPlaintext)
+				warnManifestStorage(ctx, os.Stdout, storage)
 			}
 			fmt.Println()
 
 			// Validate manifest using the validation framework (Issue #91).
 			//
-			// #554: an incremental upload is a chain of delta manifests linked by
-			// PreviousManifestID. The single-manifest validator's shard/ID-range and
+			// #554: the single-manifest validator's shard/ID-range and
 			// duplicate-chunk invariants hold only per-manifest, not on the merged
 			// view, so validate EACH version individually and then verify the full
 			// dataset (summary + --deep) against the merged effective manifest.
 			var validationResult *manifest.ValidationResult
-			if m.PreviousManifestID != "" {
-				fetch := func(ctx context.Context, id string) (*manifest.Manifest, error) {
-					return manifest.DownloadFromS3WithDecryption(ctx, s3Client, kmsClient, bucket, prefix, id)
-				}
-				chain, cerr := manifest.ResolveChain(ctx, m, fetch)
-				if cerr != nil {
-					return fmt.Errorf("failed to resolve incremental version chain: %w", cerr)
-				}
+			if len(chain) > 1 {
 				fmt.Printf("🔗 Incremental version chain: %d versions\n", len(chain))
 				fmt.Printf("🔍 Validating each version...\n\n")
 				for _, orig := range chain {
@@ -236,8 +251,9 @@ Exit Codes:
 				// not just that the manifest is internally consistent.
 				if deep {
 					// #1560: check each plaintext manifest against how its
-					// version's data is stored, as the data is read.
-					storage := manifest.NewManifestStorageGuard(s3Client, bucket, prefix, uploadID).Trust(trustPlaintext)
+					// version's data is stored, as the data is read; #1615:
+					// each of the chain's, the one read above all.
+					storage := manifest.NewManifestStorageGuard(s3Client, bucket, prefix, uploadID).Chain(readChain).Trust(trustPlaintext)
 					if err := runDeepVerify(ctx, storage, storage, m, bucket, prefix, verbose); err != nil {
 						if errors.Is(err, manifest.ErrManifestDowngrade) {
 							return errors.Join(ErrSilent, err)
@@ -573,19 +589,15 @@ func readRefusal(w io.Writer, storage manifestStorageVerdict, verb string, resto
 	return fmt.Errorf("%s refused: %w%s; %s", verb, err, written, trustPlaintextHint)
 }
 
-// warnManifestStorage is what verify says about how the manifest it read, from
-// src, is stored, without --deep (#1581). It reads no data, so it refuses
-// nothing and leaves the exit code alone, but one HEAD of a data object of
-// that version shows whether --deep would refuse the manifest. Only when that
-// object is under a KMS key does a second HEAD read how the manifest object
-// is stored.
-func warnManifestStorage(ctx context.Context, w io.Writer, storage *manifest.ManifestStorageGuard,
-	m *manifest.Manifest, src manifest.ManifestSource, prefix string) {
-	key := firstDataKey(m, prefix)
-	if src.Encrypted || key == "" {
-		return
-	}
-	err := storage.CheckObject(ctx, src, key)
+// warnManifestStorage is what verify says about how the manifest it read is
+// stored, without --deep (#1581). It reads no data, so it refuses nothing and
+// leaves the exit code alone, but one HEAD of a data object shows whether
+// --deep would refuse the manifest: the first the manifest names of its own,
+// or when it names none (#1615), the nearest older version's. Only when that
+// object is under a KMS key does a second HEAD read how a plaintext manifest
+// object is stored; an encrypted one takes none (see CheckHead).
+func warnManifestStorage(ctx context.Context, w io.Writer, storage *manifest.ManifestStorageGuard) {
+	err := storage.CheckHead(ctx)
 	for _, n := range storage.Notes() {
 		_, _ = fmt.Fprintf(w, "⚠️  %s\n", n)
 	}
@@ -597,23 +609,6 @@ func warnManifestStorage(ctx context.Context, w io.Writer, storage *manifest.Man
 	case err != nil:
 		_, _ = fmt.Fprintf(w, "   Manifest storage: not checked: %v\n", err)
 	}
-}
-
-// firstDataKey returns the object key, as a read resolves it under prefix, of
-// the first data object m names: its first chunk, else its first file's own
-// object. "" when it names none.
-func firstDataKey(m *manifest.Manifest, prefix string) string {
-	for _, c := range m.Chunks {
-		if c.S3Key != "" {
-			return manifest.ResolveObjectKeyAt(m.Prefix, prefix, m.Bucket, c.S3Key)
-		}
-	}
-	for _, f := range m.Files {
-		if f.S3Key != "" {
-			return manifest.ResolveObjectKeyAt(m.Prefix, prefix, m.Bucket, f.S3Key)
-		}
-	}
-	return ""
 }
 
 // checksumName names m's checksum algorithm for output: "sha256", or
