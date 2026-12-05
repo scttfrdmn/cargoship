@@ -5,6 +5,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // chunkEncryption returns how each chunk object of upload id under prefix is
@@ -96,6 +98,30 @@ func TestCreateUpload_ResumeKeepsTheUploadsKMSKey(t *testing.T) {
 			assert.Equal(t, ExitUsage, ExitCode(err), "%v: %v", keyArgs, err)
 			assert.ErrorContains(t, err, "without --resume")
 			assert.ElementsMatch(t, before, e.keys(t, prefix), "%v: a refused resume stores nothing", keyArgs)
+		}
+	})
+
+	t.Run("interrupted before its first save", func(t *testing.T) {
+		// No partial manifest: the local state records the key.
+		const prefix = "create-resume-kms-state"
+		id := fmt.Sprintf("20261205-%016x", time.Now().UnixNano())
+		abs, err := filepath.Abs(src)
+		require.NoError(t, err)
+		require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StartTime: time.Now(), LastSave: time.Now(),
+			SourceDir: abs, Bucket: e.bucket, Prefix: prefix, Region: testRegion, KMSKeyID: key}))
+		t.Cleanup(func() { _ = resume.DeleteState(id) })
+
+		out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id, "--kms-key-id", e.newKey(t))
+		require.Error(t, err, out)
+		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+		assert.Empty(t, e.keys(t, prefix), "a refused resume stores nothing")
+
+		out, err = e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id)
+		require.NoError(t, err, out)
+		chunks := e.chunkEncryption(t, prefix, id)
+		require.NotEmpty(t, chunks)
+		for k, enc := range chunks {
+			assert.Equal(t, key, enc.KMSKeyID, "%s is stored %s, not under the upload's key", k, enc)
 		}
 	})
 
