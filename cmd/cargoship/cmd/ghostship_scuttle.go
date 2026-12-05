@@ -57,15 +57,19 @@ Examples:
 				// targeted writers/<id>/ at the bucket root, which every fleet in the
 				// bucket with a writer of that name shares, so purging fleet A's
 				// writer deleted fleet B's backups.
-				b, base, perr := parseS3URL(purgeData)
+				// #1611: the base as fleetPurgePrefixes builds on it. A base
+				// with a dot segment, such as s3://B/. or s3://B/a/.., passed
+				// a check of the string as typed, then cleaned to the bucket
+				// root, so it is refused.
+				b, base, perr := parseFleetURL(purgeData)
 				if perr != nil {
 					return fmt.Errorf("%w: invalid --purge-data URL: %w", ErrUsage, perr) // #1309
 				}
-				if strings.Trim(base, "/") == "" {
+				if base == "" {
 					return fmt.Errorf("%w: --purge-data needs the fleet base, s3://BUCKET/BASE (the same base given to 'ghostship init'), "+
 						"so only this fleet's objects are deleted", ErrUsage)
 				}
-				purgeBucket, purgeBase = b, strings.Trim(base, "/")
+				purgeBucket, purgeBase = b, base
 			}
 			awsCfg, err := loadAWSConfigForProfile(cmd.Context(), profile, region, purgeBucket)
 			if err != nil {
