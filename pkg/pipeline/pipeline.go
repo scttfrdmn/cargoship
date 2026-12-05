@@ -2010,6 +2010,12 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 	p.uploadedKeysMu.Lock()
 	tracked := append([]string(nil), p.uploadedKeys...)
 	p.uploadedKeysMu.Unlock()
+	// #1628: and every chunk a PUT was sent for. S3 can hold one the run
+	// counts as failed, when the responses to its PUT were lost; a key that
+	// holds nothing deletes as a no-op.
+	if p.multiPrefixUploader != nil {
+		tracked = append(tracked, p.multiPrefixUploader.SentKeys()...)
+	}
 
 	// #1009: a resumed run keeps every chunk the manifest records and the partial
 	// manifest itself. That manifest is the only record of the chunks the earlier
@@ -2028,7 +2034,12 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 	}
 	keys := make([]string, 0, len(tracked)+1)
 	kept := 0
+	seenChunks := make(map[string]bool, len(tracked)) // a stored chunk is sent and tracked
 	for _, k := range tracked {
+		if seenChunks[k] {
+			continue
+		}
+		seenChunks[k] = true
 		if recorded[k] {
 			kept++
 			continue
