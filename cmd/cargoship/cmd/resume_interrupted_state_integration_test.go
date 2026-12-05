@@ -68,6 +68,13 @@ func (h *holdAfterFirstChunk) heldRequests() int {
 // leaving the local resume state the pipeline saves.
 func (e *uploadEmulator) interruptedPipelineUpload(t *testing.T, src, prefix, id, project string) {
 	t.Helper()
+	e.interruptedUploadWith(t, src, prefix, id, func(cfg *pipeline.PipelineConfig) { cfg.ProjectID = project })
+}
+
+// interruptedUploadWith is interruptedPipelineUpload with set applied to the
+// run's pipeline config, for an interrupted upload with other settings.
+func (e *uploadEmulator) interruptedUploadWith(t *testing.T, src, prefix, id string, set func(*pipeline.PipelineConfig)) {
+	t.Helper()
 	hold := &holdAfterFirstChunk{next: http.DefaultTransport}
 	held := s3.NewFromConfig(aws.Config{Region: testRegion, BaseEndpoint: aws.String(substrateURL),
 		Credentials: credentials.NewStaticCredentialsProvider("test", "test", "")},
@@ -76,12 +83,13 @@ func (e *uploadEmulator) interruptedPipelineUpload(t *testing.T, src, prefix, id
 	cfg.ScannerWorkers, cfg.ArchiverWorkers, cfg.UploaderWorkers = 1, 2, 2
 	cfg.S3Bucket, cfg.S3Prefix, cfg.S3Region, cfg.S3Client = e.bucket, prefix, testRegion, held
 	cfg.S3StorageClass = "STANDARD"
-	cfg.UploadID, cfg.SourcePath, cfg.ProjectID = id, src, project
+	cfg.UploadID, cfg.SourcePath = id, src
 	// The commands' own chunking, so the resume finds the stored chunk's files
 	// in one of its chunks and skips it.
 	cfg.ShardCount = 2
 	cfg.EnablePartialManifest = true
 	pipeline.RequireChunkedUpload(cfg)
+	set(cfg)
 	p, err := pipeline.NewPipeline(cfg)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = resume.DeleteState(id) })
