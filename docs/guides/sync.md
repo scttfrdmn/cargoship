@@ -51,7 +51,10 @@ It matches by path, not by machine or dataset name, which has consequences:
   that would record more than `--max-delete-percent` of the previous version's
   files as deleted is refused). Give
   each machine its own prefix, or its own `--writer-id`, which puts its uploads
-  under `writers/<id>/`.
+  under `writers/<id>/`. With a writer id, the prefix is a fleet base, so a prefix
+  with a `writers` segment (`s3://BUCKET/a/writers`) is refused, exit 2, as
+  [Ghost Ship](/enterprise/ghost-ship) refuses it
+  ([#1611](https://github.com/scttfrdmn/cargoship/issues/1611)).
 - **Two syncs of one source at the same time** both build on the same version, which
   forks the dataset. Each version restores, but neither has the other's changes.
   Both branches then number their versions the same way, so `--version N` can name

@@ -19,6 +19,7 @@ import (
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
+	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
@@ -187,6 +188,13 @@ version instead.
 			resolvedWriterID, err := pipeline.ResolveWriterID(writerID)
 			if err != nil {
 				return fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err) // #1331
+			}
+			// #1611: with a writer id the URL is a fleet base, which `ghostship
+			// run SOURCE_DIR S3_URL` refuses with a writers segment (#1424).
+			if resolvedWriterID != "" {
+				if err := fleet.ValidateBase(prefix); err != nil {
+					return fmt.Errorf("%w: %w", ErrUsage, err)
+				}
 			}
 			prefix = pipeline.WriterPrefix(prefix, resolvedWriterID)
 			// #1012: one form of the prefix for every key. As typed, "s3://b" and
