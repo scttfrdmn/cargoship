@@ -4,12 +4,17 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"net/http"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -77,11 +82,17 @@ func TestFinalManifestStored(t *testing.T) {
 // interrupts it (keeping everything) when that can't be told, and fails it
 // otherwise, keeping another upload's objects (#1436).
 func TestManifestWriteFailed(t *testing.T) {
-	writeErr := errors.New("read tcp: connection reset by peer")
+	lost := errors.New("read tcp: connection reset by peer")
+	exists := func(cause error) error {
+		return fmt.Errorf("%w: s3://b/k: %w", manifest.ErrManifestExists, cause)
+	}
 	for _, c := range []struct {
 		name            string
+		writeErr        error
+		taken           bool // the write compared the object at the key and found another upload's
 		getter          *manifestGetter
 		cancelled       bool
+		noRead          bool
 		wantSuccess     bool
 		wantInterrupted bool
 		wantTaken       bool
@@ -92,6 +103,19 @@ func TestManifestWriteFailed(t *testing.T) {
 		{name: "another upload's", getter: &manifestGetter{body: []byte("cargoship-test other")}, wantTaken: true},
 		{name: "cancelled, stored and ours", getter: &manifestGetter{body: sentManifest.Body}, cancelled: true, wantSuccess: true},
 		{name: "cancelled, not stored", getter: &manifestGetter{err: &types.NoSuchKey{}}, cancelled: true, wantInterrupted: true},
+		// A 4xx is S3 refusing the write: nothing was stored, so it isn't read
+		// back, though a read would say this run's bytes are there.
+		{name: "refused, 403", writeErr: responseError(http.StatusForbidden, "AccessDenied"), getter: &manifestGetter{body: sentManifest.Body}, noRead: true},
+		{name: "refused, 400", writeErr: responseError(http.StatusBadRequest, "KMS.DisabledException"), getter: &manifestGetter{err: errors.New("i/o timeout")}, noRead: true},
+		{name: "refused, cancelled", writeErr: responseError(http.StatusForbidden, "AccessDenied"), getter: &manifestGetter{body: sentManifest.Body}, cancelled: true, noRead: true, wantInterrupted: true},
+		// The write read the key back already and found another upload's.
+		{name: "taken, compared by the write", writeErr: exists(responseError(http.StatusPreconditionFailed, "PreconditionFailed")), taken: true, getter: &manifestGetter{err: errors.New("i/o timeout")}, noRead: true, wantTaken: true},
+		// A 412 the write couldn't compare, a 409 and a 5xx can follow an
+		// attempt that stored it.
+		{name: "412, the write's read-back failed", writeErr: exists(responseError(http.StatusPreconditionFailed, "PreconditionFailed")), getter: &manifestGetter{body: sentManifest.Body}, wantSuccess: true},
+		{name: "409", writeErr: exists(responseError(http.StatusConflict, "ConditionalRequestConflict")), getter: &manifestGetter{body: sentManifest.Body}, wantSuccess: true},
+		{name: "503", writeErr: responseError(http.StatusServiceUnavailable, "SlowDown"), getter: &manifestGetter{body: sentManifest.Body}, wantSuccess: true},
+		{name: "500, not stored", writeErr: responseError(http.StatusInternalServerError, "InternalError"), getter: &manifestGetter{err: &types.NoSuchKey{}}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := &Pipeline{config: &PipelineConfig{S3Client: c.getter, S3Bucket: "b", UploadID: "u", Quiet: true}}
@@ -102,9 +126,18 @@ func TestManifestWriteFailed(t *testing.T) {
 			}
 			result := &Result{Success: true}
 			sent := sentManifest
+			sent.Taken = c.taken
+			writeErr := c.writeErr
+			if writeErr == nil {
+				writeErr = lost
+			}
 			p.manifestWriteFailed(ctx, result, &sent, writeErr)
 
-			assert.Equal(t, 1, c.getter.gets, "the key is read back, on a context the cancel didn't reach")
+			if c.noRead {
+				assert.Zero(t, c.getter.gets, "the write's error settles it; the key isn't read again")
+			} else {
+				assert.Equal(t, 1, c.getter.gets, "the key is read back, on a context the cancel didn't reach")
+			}
 			assert.Equal(t, c.wantSuccess, result.Success, "errors: %v", result.Errors)
 			assert.Equal(t, c.wantInterrupted, result.Interrupted)
 			assert.Equal(t, c.wantTaken, p.uploadIDTaken)
@@ -120,6 +153,43 @@ func TestManifestWriteFailed(t *testing.T) {
 			if c.wantTaken {
 				assert.ErrorIs(t, result.Errors[0], manifest.ErrManifestExists)
 			}
+		})
+	}
+}
+
+// responseError is the error an S3 call returns when S3 answers status with an
+// error code.
+func responseError(status int, code string) error {
+	return &smithy.OperationError{ServiceID: "S3", OperationName: "PutObject", Err: &awshttp.ResponseError{
+		ResponseError: &smithyhttp.ResponseError{
+			Response: &smithyhttp.Response{Response: &http.Response{StatusCode: status}},
+			Err:      &smithy.GenericAPIError{Code: code, Message: "cargoship-test"},
+		},
+	}}
+}
+
+// TestWriteRefused: a 4xx other than 412 and 409 is S3 refusing a write; no
+// other error is.
+func TestWriteRefused(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"a transport error", errors.New("read tcp: connection reset by peer"), false},
+		{"400", responseError(http.StatusBadRequest, "EntityTooLarge"), true},
+		{"403", responseError(http.StatusForbidden, "AccessDenied"), true},
+		{"404", responseError(http.StatusNotFound, "NoSuchBucket"), true},
+		{"403, wrapped", fmt.Errorf("upload manifest: %w", responseError(http.StatusForbidden, "AccessDenied")), true},
+		{"409", responseError(http.StatusConflict, "ConditionalRequestConflict"), false},
+		{"412", responseError(http.StatusPreconditionFailed, "PreconditionFailed"), false},
+		{"301", responseError(http.StatusMovedPermanently, "PermanentRedirect"), false},
+		{"500", responseError(http.StatusInternalServerError, "InternalError"), false},
+		{"503", responseError(http.StatusServiceUnavailable, "SlowDown"), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			assert.Equal(t, c.want, writeRefused(c.err))
 		})
 	}
 }

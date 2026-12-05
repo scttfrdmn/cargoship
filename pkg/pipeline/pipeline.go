@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	tmtypes "github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager/types"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
@@ -1210,9 +1212,10 @@ func (p *Pipeline) uploadManifest(ctx context.Context, sent *manifest.SentObject
 		manifestData.Encryption.ManifestKMSKeyID = p.config.KMSKeyID
 
 		// Upload with encryption
+		// The write's error is returned as it is: manifestWriteFailed wraps it.
 		err = manifestData.UploadToS3WithEncryption(ctx, s3Client, kmsClient, true, manifest.CreateOnly(), manifest.RecordSent(sent))
 		if err != nil {
-			return p.manifestWriteError("failed to upload encrypted manifest", err)
+			return err
 		}
 
 		p.infof("✅ Encrypted manifest uploaded: s3://%s/%s (%d files, %d chunks)\n", p.config.S3Bucket,
@@ -1221,7 +1224,7 @@ func (p *Pipeline) uploadManifest(ctx context.Context, sent *manifest.SentObject
 		// Regular upload without encryption
 		err := manifestData.UploadToS3(ctx, s3Client, true, manifest.CreateOnly(), manifest.RecordSent(sent))
 		if err != nil {
-			return p.manifestWriteError("failed to upload manifest", err)
+			return err
 		}
 
 		p.infof("✅ Manifest uploaded: s3://%s/%s (%d files, %d chunks)\n", p.config.S3Bucket,
@@ -1340,6 +1343,25 @@ func (p *Pipeline) finalManifestStored(ctx context.Context, sent *manifest.SentO
 	return storedUnknown, err
 }
 
+// writeRefused reports whether S3 answered the final manifest's write with a
+// 4xx error, which says it stored nothing: AccessDenied, a disabled KMS key,
+// EntityTooLarge. The conditional write's 412 PreconditionFailed and 409
+// ConditionalRequestConflict are the exception, since they say an object is
+// at the key. A transport error, a lost response or a 5xx says neither, so
+// only those are read back (#1622).
+func writeRefused(err error) bool {
+	var re *awshttp.ResponseError
+	if !errors.As(err, &re) {
+		return false
+	}
+	switch status := re.HTTPStatusCode(); status {
+	case http.StatusPreconditionFailed, http.StatusConflict:
+		return false
+	default:
+		return status >= 400 && status < 500
+	}
+}
+
 // manifestWriteFailed settles a run whose final manifest write returned err,
 // by what is stored at the manifest's key (#1622). sent is the object the
 // write sent. Such a run used to count as failed, even when S3 had stored the
@@ -1354,13 +1376,27 @@ func (p *Pipeline) finalManifestStored(ctx context.Context, sent *manifest.SentO
 //   - It can't be told: the run is interrupted, so nothing is deleted and the
 //     resume state is kept (manifestUnconfirmed).
 //
+// The key isn't read when the write already settled it: S3 refused the write
+// (writeRefused), so nothing is stored, or the write's own check found
+// another upload's manifest there (sent.Taken). A read could only fail or say
+// so again, and a failed one made such a run "may or may not be stored".
+//
 // A write the caller cancelled (#1439) is an interrupted run unless the
 // manifest is this run's. The key is read on a context the cancel didn't
 // reach.
 func (p *Pipeline) manifestWriteFailed(ctx context.Context, result *Result, sent *manifest.SentObject, err error) {
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
-	defer cancel()
-	stored, rerr := p.finalManifestStored(rctx, sent)
+	var stored storedManifest
+	var rerr error
+	switch {
+	case sent != nil && sent.Taken:
+		stored = storedOther
+	case writeRefused(err):
+		stored = storedNone
+	default:
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
+		defer cancel()
+		stored, rerr = p.finalManifestStored(rctx, sent)
+	}
 	switch {
 	case stored == storedOurs:
 		p.infof("✅ Manifest uploaded: s3://%s/%s (stored; the response to its write was lost)\n", p.config.S3Bucket, sent.Key)
@@ -1373,11 +1409,15 @@ func (p *Pipeline) manifestWriteFailed(ctx context.Context, result *Result, sent
 		p.manifestUnconfirmed(ctx, result, sent.Key, err, rerr)
 		return
 	case stored == storedOther && !errors.Is(err, manifest.ErrManifestExists):
-		err = p.manifestWriteError("failed to upload manifest",
-			fmt.Errorf("%w: s3://%s/%s: %w", manifest.ErrManifestExists, p.config.S3Bucket, sent.Key, err))
+		err = fmt.Errorf("%w: s3://%s/%s (the write failed: %w)", manifest.ErrManifestExists, p.config.S3Bucket, sent.Key, err)
+	}
+	// err says "failed to upload manifest" already, as the manifest package
+	// wraps it; only another upload's manifest at the key needs saying (#1436).
+	if errors.Is(err, manifest.ErrManifestExists) {
+		err = p.manifestWriteError("final manifest", err)
 	}
 	result.Success = false
-	result.Errors = append(result.Errors, fmt.Errorf("upload manifest: %w", err))
+	result.Errors = append(result.Errors, err)
 	p.mu.Lock()
 	p.errors = append(p.errors, err)
 	p.mu.Unlock()

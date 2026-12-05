@@ -44,6 +44,10 @@ func CreateOnly() WriteOption {
 type SentObject struct {
 	Bucket, Key string
 	Body        []byte
+	// Taken is set when a CreateOnly write found an object at the key, read
+	// it back, and it was not Body: another upload's manifest. The write
+	// failed with ErrManifestExists, and a caller needn't read the key again.
+	Taken bool
 }
 
 // RecordSent records in s the object the write sends, before its first
@@ -104,6 +108,9 @@ func putManifestObject(ctx context.Context, client *s3.Client, in *s3.PutObjectI
 		}
 		if ours {
 			return nil
+		}
+		if o.sent != nil {
+			o.sent.Taken = true
 		}
 		return exists
 	case "NotImplemented":
