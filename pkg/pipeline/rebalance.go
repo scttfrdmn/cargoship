@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -570,32 +571,45 @@ func PrintShardBalance(balance *ShardBalance) {
 	fmt.Printf("─────────────────────────────────────────────\n\n")
 }
 
-// getChunkObject fetches the chunk object at key, resolved under readPrefix. When
-// key is NotFound it tries the key's manifest.LegacySlashedKey (#1121), as
-// restore does (#1113): an archive synced to "s3://b/p/" before #1012 stored its
-// chunks at "p//uploads/…", which ResolveObjectKey names "p/uploads/…". A miss at
-// both locations is still an error, naming both keys.
-func getChunkObject(ctx context.Context, s3Client *s3.Client, bucket, key, readPrefix string) (*s3.GetObjectOutput, error) {
+// chunkAlternates returns the other keys the chunk of m at key, resolved under
+// m's prefix, may be stored at (manifest.AlternateObjectKeys), as restore reads
+// it: an archive synced to "s3://b/p/" before #1012 stored its chunks at
+// "p//uploads/…" (#1121), and a balance before #1637 under a prefix or in a
+// bucket named "uploads" stored the chunks it made where that release's
+// resolution named them. A rebalance reads an archive where its manifest
+// records it (refuseRelocatedRebalance), so the recorded prefix is the read one.
+func chunkAlternates(m *manifest.Manifest, key string) []string {
+	return manifest.AlternateObjectKeys(m.Prefix, m.Prefix, m.Bucket, key)
+}
+
+// getChunkObject fetches the chunk object at key or, when key is NotFound, at
+// the first of alts that holds it (chunkAlternates), and returns the key it
+// was found at. A miss at every key is still an error, naming each key and
+// its error.
+func getChunkObject(ctx context.Context, s3Client *s3.Client, bucket, key string, alts []string) (*s3.GetObjectOutput, string, error) {
 	out, err := s3Client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
 	if err == nil || !isNoSuchKeyErr(err) {
-		return out, err
+		return out, key, err
 	}
-	legacy, ok := manifest.LegacySlashedKey(readPrefix, key)
-	if !ok {
-		return nil, err
+	if len(alts) == 0 {
+		return nil, "", err
 	}
-	out, lerr := s3Client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(legacy)})
-	if lerr != nil {
-		return nil, fmt.Errorf("%s: %w; at the pre-#1012 location %s: %w", key, err, legacy, lerr)
+	err = fmt.Errorf("%s: %w", key, err)
+	for _, alt := range alts {
+		out, aerr := s3Client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(alt)})
+		if aerr == nil {
+			return out, alt, nil
+		}
+		err = fmt.Errorf("%w; at %s: %w", err, alt, aerr)
 	}
-	return out, nil
+	return nil, "", err
 }
 
 // InspectSourceChunks returns the chunks plan reads files from, in chunk ID
 // order, as HeadObject finds them (#1531). Each is marked Vacated when no file
 // references it once the moves are made, which is how executeRebalancing
 // decides what to delete. A chunk missing at its key is looked for at its
-// pre-#1012 legacy key, as getChunkObject does.
+// other keys (chunkAlternates), as getChunkObject does.
 func InspectSourceChunks(ctx context.Context, client *s3.Client, bucket string, m *manifest.Manifest, plan *RebalancePlan) ([]SourceChunk, error) {
 	if plan == nil || len(plan.Moves) == 0 {
 		return nil, nil
@@ -640,7 +654,7 @@ func InspectSourceChunks(ctx context.Context, client *s3.Client, bucket string, 
 			return nil, fmt.Errorf("chunk %d not found in manifest", id)
 		}
 		key := manifest.ResolveObjectKey(m.Prefix, m.Bucket, c.S3Key)
-		head, found, err := headChunkObject(ctx, client, bucket, key, m.Prefix)
+		head, found, err := headChunkObject(ctx, client, bucket, key, chunkAlternates(m, key))
 		if err != nil {
 			return nil, fmt.Errorf("inspect source chunk %d: %w", id, err)
 		}
@@ -661,22 +675,26 @@ func InspectSourceChunks(ctx context.Context, client *s3.Client, bucket string, 
 	return out, nil
 }
 
-// headChunkObject is HeadObject of the chunk at key, or at its pre-#1012
-// legacy key when key is NotFound (#1121), and the key it was found at.
-func headChunkObject(ctx context.Context, client *s3.Client, bucket, key, readPrefix string) (*s3.HeadObjectOutput, string, error) {
+// headChunkObject is HeadObject of the chunk at key or, when key is NotFound,
+// at the first of alts that holds it (chunkAlternates), and the key it was
+// found at.
+func headChunkObject(ctx context.Context, client *s3.Client, bucket, key string, alts []string) (*s3.HeadObjectOutput, string, error) {
 	out, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
 	if err == nil {
 		return out, key, nil
 	}
-	legacy, ok := manifest.LegacySlashedKey(readPrefix, key)
-	if !isNoSuchKeyErr(err) || !ok {
-		return nil, "", fmt.Errorf("%s: %w", key, err)
+	err = fmt.Errorf("%s: %w", key, err)
+	if !isNoSuchKeyErr(err) {
+		return nil, "", err
 	}
-	out, lerr := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(legacy)})
-	if lerr != nil {
-		return nil, "", fmt.Errorf("%s: %w; at the pre-#1012 location %s: %w", key, err, legacy, lerr)
+	for _, alt := range alts {
+		out, aerr := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(alt)})
+		if aerr == nil {
+			return out, alt, nil
+		}
+		err = fmt.Errorf("%w; at %s: %w", err, alt, aerr)
 	}
-	return out, legacy, nil
+	return nil, "", err
 }
 
 // RefusalError is a rebalance refused before anything was read or written
@@ -727,9 +745,10 @@ func RebalanceStorageClass(sources []SourceChunk) (types.StorageClass, error) {
 }
 
 // downloadAndExtractFiles downloads a chunk from S3 and extracts specific files.
-// chunkKey is resolved under readPrefix, the manifest's prefix, which also names
-// the chunk's pre-#1012 location (getChunkObject).
-func downloadAndExtractFiles(ctx context.Context, s3Client *s3.Client, bucket, chunkKey, readPrefix string, filesToExtract []manifest.FileEntry, compressionType string) ([]extractedFile, error) {
+// The chunk is read at chunkKey, resolved under the manifest's prefix, or at
+// the first of alts that holds it (getChunkObject), and the key it was read at
+// is returned with the files.
+func downloadAndExtractFiles(ctx context.Context, s3Client *s3.Client, bucket, chunkKey string, alts []string, filesToExtract []manifest.FileEntry, compressionType string) ([]extractedFile, string, error) {
 	// Build file lookup map
 	fileMap := make(map[string]manifest.FileEntry)
 	for _, file := range filesToExtract {
@@ -737,9 +756,9 @@ func downloadAndExtractFiles(ctx context.Context, s3Client *s3.Client, bucket, c
 	}
 
 	// Download chunk from S3
-	result, err := getChunkObject(ctx, s3Client, bucket, chunkKey, readPrefix)
+	result, found, err := getChunkObject(ctx, s3Client, bucket, chunkKey, alts)
 	if err != nil {
-		return nil, fmt.Errorf("failed to download chunk %s: %w", chunkKey, err)
+		return nil, "", fmt.Errorf("failed to download chunk %s: %w", chunkKey, err)
 	}
 	defer func() {
 		_ = result.Body.Close()
@@ -754,16 +773,16 @@ func downloadAndExtractFiles(ctx context.Context, s3Client *s3.Client, bucket, c
 	case "zstd":
 		decoder, err := zstd.NewReader(result.Body)
 		if err != nil {
-			return nil, fmt.Errorf("failed to create zstd decoder: %w", err)
+			return nil, "", fmt.Errorf("failed to create zstd decoder: %w", err)
 		}
 		defer decoder.Close()
 		decompressor = decoder
 	case "gzip":
-		return nil, fmt.Errorf("gzip compression not yet supported for rebalancing")
+		return nil, "", fmt.Errorf("gzip compression not yet supported for rebalancing")
 	case "none":
 		decompressor = result.Body
 	default:
-		return nil, fmt.Errorf("unsupported compression type: %s", compressionType)
+		return nil, "", fmt.Errorf("unsupported compression type: %s", compressionType)
 	}
 
 	// Extract files from tar archive
@@ -776,7 +795,7 @@ func downloadAndExtractFiles(ctx context.Context, s3Client *s3.Client, bucket, c
 			break // End of archive
 		}
 		if err != nil {
-			return nil, fmt.Errorf("failed to read tar header: %w", err)
+			return nil, "", fmt.Errorf("failed to read tar header: %w", err)
 		}
 
 		// Check if this file should be extracted
@@ -795,14 +814,14 @@ func downloadAndExtractFiles(ctx context.Context, s3Client *s3.Client, bucket, c
 		// few KB of zstd can declare gigabytes) is refused before any of it is
 		// read, as restore refuses a size mismatch (#1040).
 		if header.Size != fileEntry.Size {
-			return nil, fmt.Errorf("file %s: the archive holds %d bytes but the manifest records %d", header.Name, header.Size, fileEntry.Size)
+			return nil, "", fmt.Errorf("file %s: the archive holds %d bytes but the manifest records %d", header.Name, header.Size, fileEntry.Size)
 		}
 		data, err := io.ReadAll(io.LimitReader(tarReader, fileEntry.Size))
 		if err != nil {
-			return nil, fmt.Errorf("failed to read file %s: %w", header.Name, err)
+			return nil, "", fmt.Errorf("failed to read file %s: %w", header.Name, err)
 		}
 		if int64(len(data)) != fileEntry.Size {
-			return nil, fmt.Errorf("file %s: the archive holds %d bytes but the manifest records %d", header.Name, len(data), fileEntry.Size)
+			return nil, "", fmt.Errorf("file %s: the archive holds %d bytes but the manifest records %d", header.Name, len(data), fileEntry.Size)
 		}
 
 		extracted = append(extracted, extractedFile{
@@ -820,10 +839,10 @@ func downloadAndExtractFiles(ctx context.Context, s3Client *s3.Client, bucket, c
 		for path := range fileMap {
 			missingFiles = append(missingFiles, path)
 		}
-		return nil, fmt.Errorf("failed to find %d files in chunk: %v", len(fileMap), missingFiles)
+		return nil, "", fmt.Errorf("failed to find %d files in chunk: %v", len(fileMap), missingFiles)
 	}
 
-	return extracted, nil
+	return extracted, found, nil
 }
 
 // createAndUploadChunk creates a tar.zst archive from extracted files and uploads to S3
@@ -955,7 +974,9 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 
 	// Step 2: Download and extract files from source chunks
 	extractedFilesByTarget := make(map[int][]extractedFile)
-	sourceChunkKeys := make(map[string]bool)
+	// sourceChunkKeys maps each source chunk's recorded key to the object key
+	// it was read at.
+	sourceChunkKeys := make(map[string]string)
 
 	for sourceChunkID, moves := range movesBySourceChunk {
 		// Find chunk metadata
@@ -979,9 +1000,12 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 		// Download and extract files
 		// #903: S3Key is relative to the manifest's prefix; fetching it raw 404'd
 		// under any prefix.
-		// #1121: a pre-#1012 slashed-prefix chunk is found at its legacy key.
-		extracted, err := downloadAndExtractFiles(ctx, config.S3Client, config.Bucket,
-			manifest.ResolveObjectKey(m.Prefix, m.Bucket, chunk.S3Key), m.Prefix, filesToExtract, config.CompressionType)
+		// #1121: a pre-#1012 slashed-prefix chunk is found at its legacy key,
+		// and #1637: one an earlier balance wrote under a prefix or in a
+		// bucket named "uploads" where that release's resolution named it.
+		key := manifest.ResolveObjectKey(m.Prefix, m.Bucket, chunk.S3Key)
+		extracted, found, err := downloadAndExtractFiles(ctx, config.S3Client, config.Bucket,
+			key, chunkAlternates(m, key), filesToExtract, config.CompressionType)
 		if err != nil {
 			return fmt.Errorf("failed to extract files from chunk %d: %w", sourceChunkID, err)
 		}
@@ -1001,7 +1025,7 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 
 		// A candidate for deletion only: whether it can go is decided after the
 		// moves, by whether anything still references it (#903).
-		sourceChunkKeys[chunk.S3Key] = true
+		sourceChunkKeys[chunk.S3Key] = found
 	}
 
 	// Step 3: Create and upload new chunks for each target shard
@@ -1069,15 +1093,22 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 	// #1121: a chunk of a pre-#1012 slashed-prefix archive is stored at its
 	// legacy twin ("p//uploads/…"), so that key goes on the list too; deleting
 	// the one of the two that doesn't exist is a no-op.
+	// #1637: so does the key the chunk was read at, when that was another
+	// (chunkAlternates). Only that one: the object at another of its keys can
+	// be another upload's, such as the same upload's copy at the bucket root.
 	legacyPrefix := m.Prefix != manifest.NormalizePrefix(m.Prefix)
 	kept := m.Chunks[:0]
 	for _, c := range m.Chunks {
 		key := manifest.ResolveObjectKey(m.Prefix, m.Bucket, c.S3Key)
-		if sourceChunkKeys[c.S3Key] && !referenced[key] {
-			result.ObsoleteChunkKeys = append(result.ObsoleteChunkKeys, key)
+		if found, ok := sourceChunkKeys[c.S3Key]; ok && !referenced[key] {
+			obsolete := []string{key}
 			if legacy, ok := manifest.LegacySlashedKey(m.Prefix, key); ok && legacyPrefix {
-				result.ObsoleteChunkKeys = append(result.ObsoleteChunkKeys, legacy)
+				obsolete = append(obsolete, legacy)
 			}
+			if !slices.Contains(obsolete, found) {
+				obsolete = append(obsolete, found)
+			}
+			result.ObsoleteChunkKeys = append(result.ObsoleteChunkKeys, obsolete...)
 			continue
 		}
 		kept = append(kept, c)

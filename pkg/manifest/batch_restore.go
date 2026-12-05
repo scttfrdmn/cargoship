@@ -838,25 +838,13 @@ func (se *SelectiveExtractor) readPrefix() string {
 	return se.manifest.Prefix
 }
 
-// LegacyObjectKey returns a legacy location of the object at key, a key from
-// ChunkKeysForPaths or AllChunkKeys, for a caller that must find it with
-// another S3 call: the Glacier pre-flight's HeadObject (#1105). The download
-// paths try every legacy location themselves (getStoredObject).
-//
-// The pre-flight takes one, so where an object has two this returns the one its
-// writer used: the pre-#1012 LegacySlashedKey for a chunk of an archive that
-// records a prefix with surrounding slashes, which only those writers left, and
-// otherwise the PriorObjectKey (#1637), the only one a direct upload can have.
-func (se *SelectiveExtractor) LegacyObjectKey(key string) (string, bool) {
-	scope := se.keyScope()
-	slashed, slashedOK := LegacySlashedKey(scope.readPrefix, key)
-	if slashedOK && se.manifest.Prefix != NormalizePrefix(se.manifest.Prefix) && !se.manifest.IsDirectUpload() {
-		return slashed, true
-	}
-	if prior, ok := PriorObjectKey(scope.recordedPrefix, scope.readPrefix, scope.bucket, key); ok {
-		return prior, true
-	}
-	return slashed, slashedOK
+// AlternateObjectKeys returns the other locations of the object at key, a key
+// from ChunkKeysForPaths or AllChunkKeys, in the order the downloads try them
+// (the package's AlternateObjectKeys), for a caller that must find it with
+// another S3 call: the Glacier pre-flight's HeadObject (#1105, #1637). The
+// download paths try them all themselves (getStoredObject).
+func (se *SelectiveExtractor) AlternateObjectKeys(key string) []string {
+	return se.keyScope().alternateKeys(key)
 }
 
 // keyScope is where the manifest's object keys resolve (resolveKey).

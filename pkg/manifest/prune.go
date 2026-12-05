@@ -110,7 +110,9 @@ func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFe
 	plan.Keep = sorted[:n]
 	plan.Prune = sorted[n:]
 
-	// Protect every object a kept version's effective view references.
+	// Protect every object a kept version's effective view references, at
+	// every key it may be stored at: restore reads it from the first of them
+	// that holds it (AlternateObjectKeys, #1637).
 	for _, k := range plan.Keep {
 		eff, err := ResolveEffective(ctx, k, fetch)
 		if err != nil {
@@ -118,6 +120,9 @@ func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFe
 		}
 		for _, key := range objectKeysOf(eff) {
 			plan.KeepObjectKeys[key] = true
+			for _, alt := range AlternateObjectKeys(eff.Prefix, eff.Prefix, eff.Bucket, key) {
+				plan.KeepObjectKeys[alt] = true
+			}
 		}
 	}
 	// A kept version whose parent is pruned chains through pruned ancestors →
@@ -157,6 +162,27 @@ func (p *PrunePlan) PrunableObjectKeys() []string {
 		}
 	}
 	sort.Strings(out)
+	return out
+}
+
+// PrunablePriorKeys maps the PriorObjectKey of each of PrunableObjectKeys to
+// that key, leaving out any a kept version may read (KeepObjectKeys). A writer
+// before #1637 may have stored the object there, where restore also reads it,
+// so a prune deletes it there too, but only when the object is not at its key:
+// then the object at the prior key is another one, such as the same upload's
+// copy at the bucket root.
+func (p *PrunePlan) PrunablePriorKeys() map[string]string {
+	out := map[string]string{}
+	for _, m := range p.Prune {
+		for _, key := range objectKeysOf(m) {
+			if key == "" || p.KeepObjectKeys[key] {
+				continue
+			}
+			if prior, ok := PriorObjectKey(m.Prefix, m.Prefix, m.Bucket, key); ok && !p.KeepObjectKeys[prior] {
+				out[prior] = key
+			}
+		}
+	}
 	return out
 }
 

@@ -962,7 +962,8 @@ func runCostUpload(ctx context.Context, stderr io.Writer, region, bucket, prefix
 	// table (#237) or live, net of the contract pricing. It was all STANDARD
 	// at $0.023, a price of this command's own.
 	calc := commandCalculator(ctx, stderr, awsCfg.Region)
-	stored, err := storedObjectsByClass(ctx, s3Client, bucket, manifest.OwnObjectKeys(m, prefix))
+	stored, err := storedObjectsByClass(ctx, s3Client, bucket, manifest.OwnObjectKeys(m, prefix),
+		func(key string) []string { return manifest.AlternateObjectKeys(m.Prefix, prefix, m.Bucket, key) })
 	if err != nil {
 		return err
 	}
@@ -1083,11 +1084,17 @@ type objectHeader interface {
 // storedObjectsByClass reads the class and size of each of keys in bucket
 // with HeadObject (#1443): the manifest doesn't record the class, and under
 // --auto-tier each object has its own. An object S3 reports no class for is
-// STANDARD. A key not found is counted in missing.
-func storedObjectsByClass(ctx context.Context, client objectHeader, bucket string, keys []string) (storedClasses, error) {
+// STANDARD. An object not at its key is looked for at alts' keys for it, as
+// restore reads it (headStoredObject, #1637); alts may be nil. A key not
+// found is counted in missing.
+func storedObjectsByClass(ctx context.Context, client objectHeader, bucket string, keys []string, alts func(key string) []string) (storedClasses, error) {
 	s := storedClasses{byClass: map[cargoconfig.StorageClass]*classObjects{}}
 	for _, key := range keys {
-		out, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+		var others []string
+		if alts != nil {
+			others = alts(key)
+		}
+		out, err := headStoredObject(ctx, client, bucket, key, others)
 		if err != nil {
 			if manifest.IsNotFound(err) {
 				s.missing++

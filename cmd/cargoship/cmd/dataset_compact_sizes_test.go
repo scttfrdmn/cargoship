@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -9,6 +11,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -60,5 +64,50 @@ func TestRecordRealChunkSizes(t *testing.T) {
 
 	if err := recordRealChunkSizes(context.Background(), sizeStubS3(t, http.StatusForbidden, ""), "b", "archives", merged()); err == nil {
 		t.Error("an old chunk whose size can't be read must stop the compaction")
+	}
+}
+
+// keyHeader answers HeadObject from sizes, and with errs[key] or a NotFound
+// for a key it doesn't hold, recording the keys asked for.
+type keyHeader struct {
+	sizes map[string]int64
+	errs  map[string]error
+	asked []string
+}
+
+func (h *keyHeader) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
+	k := aws.ToString(in.Key)
+	h.asked = append(h.asked, k)
+	if err := h.errs[k]; err != nil {
+		return nil, err
+	}
+	size, ok := h.sizes[k]
+	if !ok {
+		return nil, &types.NotFound{}
+	}
+	return &s3.HeadObjectOutput{ContentLength: aws.Int64(size)}, nil
+}
+
+// TestHeadStoredObject: an object NotFound at its key is read at the first of
+// its other keys that holds it (#1637), past one that fails otherwise. A miss
+// at every key is its key's NotFound, unless another key failed otherwise.
+func TestHeadStoredObject(t *testing.T) {
+	slowDown := &smithy.GenericAPIError{Code: "SlowDown", Message: "Please reduce your request rate."}
+	h := &keyHeader{sizes: map[string]int64{"third": 7}, errs: map[string]error{"second": slowDown}}
+	out, err := headStoredObject(context.Background(), h, "b", "first", []string{"second", "third"})
+	if err != nil || aws.ToInt64(out.ContentLength) != 7 {
+		t.Fatalf("headStoredObject = %v, %v; want the object at third", out, err)
+	}
+	if fmt.Sprint(h.asked) != "[first second third]" {
+		t.Errorf("asked for %v, want every key in order", h.asked)
+	}
+
+	_, err = headStoredObject(context.Background(), &keyHeader{}, "b", "first", []string{"second"})
+	if !manifest.IsNotFound(err) {
+		t.Errorf("a miss at every key = %v, want a NotFound", err)
+	}
+	_, err = headStoredObject(context.Background(), &keyHeader{errs: map[string]error{"second": slowDown}}, "b", "first", []string{"second", "third"})
+	if !errors.Is(err, slowDown) {
+		t.Errorf("a miss with another key failing otherwise = %v, want that error", err)
 	}
 }

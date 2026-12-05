@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -147,7 +149,7 @@ and --direct-upload, --force-direct-upload and --encrypt-manifest
 			if err != nil {
 				return fmt.Errorf("unable to list the objects of the pruned versions, so nothing was changed: %w", err)
 			}
-			deletionKeys = present.only(deletionKeys)
+			deletionKeys = withoutShadowedPriors(present.only(deletionKeys), plan.PrunablePriorKeys(), present)
 			if !force {
 				_, _ = fmt.Fprintf(out, "\n⚠️  This permanently deletes %d objects. Type 'yes' to confirm: ", len(deletionKeys))
 				reader := bufio.NewReader(os.Stdin)
@@ -214,13 +216,30 @@ and --direct-upload, --force-direct-upload and --encrypt-manifest
 // chunks there (restore reads them there, #1113), so each data key's legacy
 // slashed form is deleted too; deleting one that doesn't exist is a no-op. A twin
 // a kept version names is left alone.
+//
+// #1637: so is each data key's PriorObjectKey, where a writer before #1637 may
+// have stored the object (plan.PrunablePriorKeys). The prune deletes one only
+// when the object is not at its key (withoutShadowedPriors).
 func pruneDeletionKeys(prefix string, plan *manifest.PrunePlan) []string {
 	data := plan.PrunableObjectKeys()
 	keys := append([]string{}, data...)
+	seen := make(map[string]bool, len(data))
+	for _, k := range data {
+		seen[k] = true
+	}
+	add := func(k string) {
+		if !seen[k] {
+			seen[k] = true
+			keys = append(keys, k)
+		}
+	}
 	for _, k := range data {
 		if legacy, ok := manifest.LegacySlashedKey(prefix, k); ok && !plan.KeepObjectKeys[legacy] {
-			keys = append(keys, legacy)
+			add(legacy)
 		}
+	}
+	for _, prior := range slices.Sorted(maps.Keys(plan.PrunablePriorKeys())) {
+		add(prior)
 	}
 	return append(keys, prunedManifestKeys(prefix, plan)...)
 }

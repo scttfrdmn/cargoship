@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -313,9 +314,10 @@ func ResolveObjectKey(prefix, bucket, s3Key string) string {
 		return joinPrefix(prefix, bare)
 	case prefix == "" && bare == key && strings.HasPrefix(key, uploadsDir):
 		// At a bucket root, a key under "uploads/" is the object key, as every
-		// writer records it there: stripping a bucket named "uploads" from it
-		// would drop a segment of the key (#1637). Only a URL can carry the
-		// bucket.
+		// current writer records it there: stripping a bucket named "uploads"
+		// from it would drop a segment of the key (#1637). An uploader before
+		// v0.16.0 may have recorded one qualified with the bucket, so readers
+		// try the bucket-stripped key too (PriorObjectKey).
 		return key
 	}
 	key = resolveScopedKey(prefix, bucket, bare)
@@ -431,16 +433,24 @@ func rerootKey(recordedPrefix, readPrefix, key string) string {
 
 // PriorObjectKey returns the location that resolution before #1637 named for
 // the object that now resolves to key under readPrefix, for a manifest that
-// records recordedPrefix and bucket. ok is false when key is not a relative
-// chunk key under readPrefix, or the two resolutions agree.
+// records recordedPrefix and bucket. ok is false when the two resolutions
+// agree, or key under readPrefix is neither a relative chunk key nor, for a
+// manifest that records no prefix, a key under "uploads/".
 //
 // The two differ only under a prefix such as "uploads", or in a bucket named
-// "uploads", where the earlier resolution named an object that no chunked
-// uploader writes. Two writers did put objects there: a direct upload before
-// v0.31.0 recorded its objects' full keys, which under such a prefix can have
-// the shape of a relative chunk key, and rebalance from v0.42.0 until #1637
-// wrote each chunk it made where that resolution named. A reader tries this key
-// when the object is not at key, so those archives restore as they did.
+// "uploads". There the earlier resolution named objects that no current writer
+// stores, but earlier writers did put some there:
+//   - a direct upload before v0.31.0 recorded its objects' full keys, which
+//     under such a prefix can have the shape of a relative chunk key;
+//   - balance --execute from v0.42.0 until #1637 wrote each chunk it made
+//     where that resolution named;
+//   - an uploader before v0.16.0 recorded the Location S3 returned. AWS
+//     returns a URL, which both resolutions read alike, but a server that
+//     returned a bucket-qualified path without a scheme left "uploads/<key>"
+//     for the object <key> at the root of a bucket named "uploads".
+//
+// A reader tries this key when the object is not at key, so those archives
+// restore as they did.
 func PriorObjectKey(recordedPrefix, readPrefix, bucket, key string) (prior string, ok bool) {
 	rel := key
 	if at := strings.Trim(readPrefix, "/"); at != "" {
@@ -448,7 +458,8 @@ func PriorObjectKey(recordedPrefix, readPrefix, bucket, key string) (prior strin
 			return "", false
 		}
 	}
-	if !isRelativeChunkKey(rel) {
+	atRoot := strings.Trim(recordedPrefix, "/") == "" && strings.HasPrefix(rel, uploadsDir)
+	if !isRelativeChunkKey(rel) && !atRoot {
 		return "", false
 	}
 	prior = rerootKey(recordedPrefix, readPrefix, resolveBefore1637(recordedPrefix, bucket, rel))
@@ -486,25 +497,35 @@ type keyScope struct {
 	recordedPrefix, readPrefix, bucket string
 }
 
-// alternateKeys returns the other locations of the object that resolved to
-// key, in the order readers try them: its LegacySlashedKey (#1105), then its
-// PriorObjectKey (#1637).
-func (s keyScope) alternateKeys(key string) []string {
+// AlternateObjectKeys returns the other keys the object that resolved to key
+// may be stored at, in the order the readers try them, for a manifest that
+// records recordedPrefix and bucket and is read from readPrefix: its
+// LegacySlashedKey (#1105), then its PriorObjectKey (#1637). Restore and verify
+// --deep read an object at the first of key and these that holds it, so
+// anything that reads, deletes or tags an archive's objects looks at them too.
+func AlternateObjectKeys(recordedPrefix, readPrefix, bucket, key string) []string {
 	var alts []string
-	if k, ok := LegacySlashedKey(s.readPrefix, key); ok {
+	if k, ok := LegacySlashedKey(readPrefix, key); ok {
 		alts = append(alts, k)
 	}
-	if k, ok := PriorObjectKey(s.recordedPrefix, s.readPrefix, s.bucket, key); ok {
+	if k, ok := PriorObjectKey(recordedPrefix, readPrefix, bucket, key); ok && !slices.Contains(alts, k) {
 		alts = append(alts, k)
 	}
 	return alts
 }
 
+// alternateKeys returns the AlternateObjectKeys of key, resolved in s.
+func (s keyScope) alternateKeys(key string) []string {
+	return AlternateObjectKeys(s.recordedPrefix, s.readPrefix, s.bucket, key)
+}
+
 // getStoredObject runs in, a GetObject for a key resolved in scope. When that
-// key is NotFound it tries each of the key's alternateKeys in turn. A miss at
-// all of them is still a NotFound error, naming every key tried, so a missing
-// object fails as loudly as before. Every restore and deep-verify read goes
-// through here, so they agree on where an object is.
+// key is NotFound it tries each of the key's alternateKeys in turn, past any
+// that fails with another error. A miss at all of them is still a NotFound
+// error, naming every key tried, so a missing object fails as loudly as
+// before; when one of them failed otherwise, the first such error is returned
+// instead. Every restore and deep-verify read goes through here, so they agree
+// on where an object is.
 func getStoredObject(ctx context.Context, c S3Downloader, in *s3.GetObjectInput, scope keyScope) (*s3.GetObjectOutput, error) {
 	out, err := c.GetObject(ctx, in)
 	if err == nil || !isNotFound(err) {
@@ -514,6 +535,7 @@ func getStoredObject(ctx context.Context, c S3Downloader, in *s3.GetObjectInput,
 	if len(alts) == 0 {
 		return nil, err
 	}
+	var altErr error
 	for _, alt := range alts {
 		retry := *in
 		retry.Key = aws.String(alt)
@@ -521,9 +543,12 @@ func getStoredObject(ctx context.Context, c S3Downloader, in *s3.GetObjectInput,
 		switch {
 		case aerr == nil:
 			return got, nil
-		case !isNotFound(aerr):
-			return nil, fmt.Errorf("get %q: %w", alt, aerr)
+		case altErr == nil && !isNotFound(aerr):
+			altErr = fmt.Errorf("get %q (not at %q): %w", alt, aws.ToString(in.Key), aerr)
 		}
+	}
+	if altErr != nil {
+		return nil, altErr
 	}
 	quoted := make([]string, len(alts))
 	for i, alt := range alts {

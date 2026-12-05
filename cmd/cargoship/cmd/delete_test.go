@@ -105,6 +105,41 @@ func TestUploadObjectKeys_ResolvesAtTheReadPrefix(t *testing.T) {
 	}
 }
 
+// TestUploadObjectKeyGroups_PriorKeys (#1637): under the prefix "uploads" an
+// object may be where the resolution before #1637 named it, so delete looks
+// there too, and deletes it there only when the object is not at its key.
+func TestUploadObjectKeyGroups_PriorKeys(t *testing.T) {
+	const chunk = "uploads/id/shard-0/chunk-0.tar.zst"
+	chunked := &manifest.Manifest{Prefix: "uploads", Bucket: "b", Chunks: []manifest.ChunkEntry{{S3Key: chunk}}}
+	got := uploadObjectKeyGroups(chunked, "uploads")
+	want := [][]string{{"uploads/" + chunk, "uploads//" + chunk, chunk}}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("chunk groups = %v, want %v", got, want)
+	}
+	priors := uploadPriorKeys(chunked, "uploads")
+	if len(priors) != 1 || priors[chunk] != "uploads/"+chunk {
+		t.Errorf("prior keys = %v, want %s -> uploads/%s", priors, chunk, chunk)
+	}
+
+	direct := &manifest.Manifest{Prefix: "uploads", Bucket: "b", Files: []manifest.FileEntry{{S3Key: "uploads/d/shard-0/chunk-7.bin"}}}
+	got = uploadObjectKeyGroups(direct, "uploads")
+	want = [][]string{{"uploads/uploads/d/shard-0/chunk-7.bin", "uploads/d/shard-0/chunk-7.bin"}}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("direct groups = %v, want %v (a direct upload has no pre-#1012 twin)", got, want)
+	}
+}
+
+// TestWithoutShadowedPriors: a prior key is kept off the delete list when the
+// object is at the key it is the prior of (#1637).
+func TestWithoutShadowedPriors(t *testing.T) {
+	priors := map[string]string{"prior-a": "a", "prior-b": "b"}
+	present := existingSet{"a": 1, "prior-a": 1, "prior-b": 1}
+	got := withoutShadowedPriors([]string{"a", "prior-a", "prior-b", "c"}, priors, present)
+	if fmt.Sprint(got) != fmt.Sprint([]string{"a", "prior-b", "c"}) {
+		t.Errorf("withoutShadowedPriors = %v, want [a prior-b c]", got)
+	}
+}
+
 func TestUnreadableSummary(t *testing.T) {
 	var u []unreadableManifest
 	for i := 0; i < 7; i++ {

@@ -153,6 +153,31 @@ defer out.Body.Close()
 // out.Body is the .tar.zst (or .tar) chunk stream
 ```
 
+An archive an earlier release wrote can hold an object at another key. A sync
+before v0.44.0 to a prefix typed with a trailing slash stored its chunks at
+`<prefix>//uploads/…`, and under a prefix or in a bucket named `uploads` some
+writers before v0.52.0 stored objects where that release's resolution named
+them. When the `GetObject` is NotFound, try each key
+`manifest.AlternateObjectKeys` returns, in order, as CargoShip's restore and
+`verify --deep` do. It returns the key's `manifest.LegacySlashedKey`, then its
+`manifest.PriorObjectKey`:
+
+```go
+key := manifest.ResolveObjectKey(m.Prefix, m.Bucket, f.S3Key)
+out, err := s3Client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(m.Bucket), Key: aws.String(key)})
+for _, alt := range manifest.AlternateObjectKeys(m.Prefix, m.Prefix, m.Bucket, key) {
+	if err == nil || !manifest.IsNotFound(err) {
+		break
+	}
+	out, err = s3Client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(m.Bucket), Key: aws.String(alt)})
+}
+```
+
+For an archive read from another prefix than the one its manifest records (a
+copy or a move), resolve with `manifest.ResolveObjectKeyAt(m.Prefix, readPrefix,
+m.Bucket, f.S3Key)` and pass `readPrefix` as `AlternateObjectKeys`' second
+argument.
+
 ## Extracting a file from a chunk
 
 A chunk is a `tar` stream, optionally wrapped in one or more zstd frames. Branch

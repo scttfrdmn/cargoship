@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -223,6 +224,7 @@ Examples:
 			}
 			gone := missingDataObjects(m, prefix, present)
 			dataKeys, manifestKeys = present.only(dataKeys), present.only(manifestKeys)
+			dataKeys = withoutShadowedPriors(dataKeys, uploadPriorKeys(m, prefix), present)
 			// #1432: the upload's own uploads/<id>/ can hold objects its
 			// manifest doesn't name: a partial manifest whose delete failed,
 			// the chunks of an interrupted run. They go with it, before the
@@ -542,11 +544,20 @@ func uploadObjectKeys(m *manifest.Manifest, readPrefix string) []string {
 }
 
 // uploadObjectKeyGroups is uploadObjectKeys with each data object's keys
-// grouped: its key, then the other key it may be stored at (#1117). A key
-// appears in one group only.
+// grouped: its key, then the other keys it may be stored at (#1117, #1637). A
+// key appears in one group only.
 func uploadObjectKeyGroups(m *manifest.Manifest, readPrefix string) [][]string {
-	seen := make(map[string]bool)
-	var groups [][]string
+	var keys []string
+	if len(m.Chunks) == 0 {
+		for i := range m.Files {
+			keys = append(keys, resolveAt(m, readPrefix, m.Files[i].S3Key))
+		}
+	} else {
+		for i := range m.Chunks {
+			keys = append(keys, resolveAt(m, readPrefix, m.Chunks[i].S3Key))
+		}
+	}
+	seen := make(map[string]bool, len(keys))
 	add := func(g []string, k string) []string {
 		if k == "" || seen[k] {
 			return g
@@ -554,28 +565,56 @@ func uploadObjectKeyGroups(m *manifest.Manifest, readPrefix string) [][]string {
 		seen[k] = true
 		return append(g, k)
 	}
-	if len(m.Chunks) == 0 {
-		for i := range m.Files {
-			if g := add(nil, resolveAt(m, readPrefix, m.Files[i].S3Key)); g != nil {
-				groups = append(groups, g)
-			}
-		}
-		return groups
-	}
-	for i := range m.Chunks {
-		key := resolveAt(m, readPrefix, m.Chunks[i].S3Key)
+	var groups [][]string
+	for _, key := range keys {
 		g := add(nil, key)
+		if g == nil {
+			continue
+		}
 		// #1117: a pre-#1012 sync to "s3://b/p/" stored the chunks at
 		// "p//uploads/…", where restore also reads them (#1113). Delete that
 		// form too, or the chunks are left behind, unreferenced and billed.
-		if legacy, ok := manifest.LegacySlashedKey(readPrefix, key); ok && key != "" {
+		// A direct upload was never stored there.
+		if legacy, ok := manifest.LegacySlashedKey(readPrefix, key); ok && len(m.Chunks) > 0 {
 			g = add(g, legacy)
 		}
-		if g != nil {
-			groups = append(groups, g)
+		// #1637: a writer before #1637 may have stored the object where that
+		// resolution named it, where restore also reads it.
+		if prior, ok := manifest.PriorObjectKey(m.Prefix, readPrefix, m.Bucket, key); ok {
+			g = add(g, prior)
 		}
+		groups = append(groups, g)
 	}
 	return groups
+}
+
+// uploadPriorKeys maps the PriorObjectKey in each of m's uploadObjectKeyGroups
+// to the key it is the prior location of (#1637).
+func uploadPriorKeys(m *manifest.Manifest, readPrefix string) map[string]string {
+	priors := map[string]string{}
+	for _, g := range uploadObjectKeyGroups(m, readPrefix) {
+		if prior, ok := manifest.PriorObjectKey(m.Prefix, readPrefix, m.Bucket, g[0]); ok && slices.Contains(g, prior) {
+			priors[prior] = g[0]
+		}
+	}
+	return priors
+}
+
+// withoutShadowedPriors returns keys minus each key in priors (a prior key,
+// mapped to the key it is the prior location of) whose object is at that key
+// in present (#1637). The object at the prior key is then another one, such
+// as the same upload's copy at the bucket root, and is not deleted.
+func withoutShadowedPriors(keys []string, priors map[string]string, present existingSet) []string {
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if of, ok := priors[k]; ok {
+			if _, there := present[of]; there {
+				continue
+			}
+		}
+		out = append(out, k)
+	}
+	return out
 }
 
 // resolveAt resolves an entry's object key where the manifest was read from;
@@ -904,7 +943,8 @@ func unionIDs(a, b []string) []string {
 // readPrefix) names in its own entries, skipping the manifests in except
 // (#1022). Prune uses it so an object another manifest here still reads (a
 // version an earlier aborted prune compacted, or a dataset that one split) is
-// never deleted with the versions being pruned.
+// never deleted with the versions being pruned. An object is named at every
+// key a read may find it at (manifest.AlternateObjectKeys, #1637).
 func keysNotNamedBy(keys []string, all, except []*manifest.Manifest, readPrefix string) []string {
 	skip := make(map[string]bool, len(except))
 	for _, m := range except {
@@ -917,6 +957,9 @@ func keysNotNamedBy(keys []string, all, except []*manifest.Manifest, readPrefix 
 		}
 		for _, k := range manifest.OwnObjectKeys(m, readPrefix) {
 			named[k] = true
+			for _, alt := range manifest.AlternateObjectKeys(m.Prefix, readPrefix, m.Bucket, k) {
+				named[alt] = true
+			}
 		}
 	}
 	out := make([]string, 0, len(keys))

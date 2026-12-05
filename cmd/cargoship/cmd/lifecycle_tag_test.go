@@ -27,11 +27,15 @@ type fakeTagging struct {
 	tags    map[string]map[string]string // key -> tags; absent = no such object
 	puts    []string
 	putErrs map[string]error
+	getErrs map[string]error
 }
 
 func (f *fakeTagging) GetObjectTagging(_ context.Context, in *s3.GetObjectTaggingInput, _ ...func(*s3.Options)) (*s3.GetObjectTaggingOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.getErrs[aws.ToString(in.Key)]; err != nil {
+		return nil, err
+	}
 	cur, ok := f.tags[aws.ToString(in.Key)]
 	if !ok {
 		return nil, &s3types.NoSuchKey{}
@@ -126,13 +130,66 @@ func TestDataObjectKeys(t *testing.T) {
 		"p/uploads/u1/shard-1/chunk-1.tar.zst",
 		"p/uploads/u2/files/a.txt",
 		"p/uploads/u2/files/manifest.json.gz",
-	}, dataObjectKeys(ms, "p"))
+	}, keysOfObjects(dataObjectKeys(ms, "p")))
 
 	// Read from where the archive was moved to, not where it was written.
 	assert.Equal(t, []string{
 		"moved/x/uploads/u1/shard-0/chunk-0.tar.zst",
 		"moved/x/uploads/u1/shard-1/chunk-1.tar.zst",
-	}, dataObjectKeys(ms[:1], "moved/x"))
+	}, keysOfObjects(dataObjectKeys(ms[:1], "moved/x")))
+
+	// #1637: each object's other keys come with it, in the order restore
+	// tries them; a manifest-shaped one never does.
+	under := []*manifest.Manifest{{UploadID: "u3", Bucket: "b", Prefix: "uploads",
+		Chunks: []manifest.ChunkEntry{{S3Key: "uploads/u3/shard-0/chunk-0.tar.zst"}}}}
+	assert.Equal(t, []dataObject{{key: "uploads/uploads/u3/shard-0/chunk-0.tar.zst",
+		alts: []string{"uploads//uploads/u3/shard-0/chunk-0.tar.zst", "uploads/u3/shard-0/chunk-0.tar.zst"}}},
+		dataObjectKeys(under, "uploads"))
+}
+
+// keysOfObjects returns the keys of objects, in order.
+func keysOfObjects(objects []dataObject) []string {
+	keys := make([]string, len(objects))
+	for i, o := range objects {
+		keys[i] = o.key
+	}
+	return keys
+}
+
+// objectsAt returns a data object at each of keys, with no other keys.
+func objectsAt(keys ...string) []dataObject {
+	objects := make([]dataObject, len(keys))
+	for i, k := range keys {
+		objects[i] = dataObject{key: k}
+	}
+	return objects
+}
+
+// TestTagDataObject: an object NotFound at its key is tagged at the first of
+// its other keys that holds it (#1637), past one that fails otherwise. A miss
+// at every key is its key's error, unless another key failed otherwise.
+func TestTagDataObject(t *testing.T) {
+	slowDown := errors.New("SlowDown")
+	t.Run("tagged where it is", func(t *testing.T) {
+		f := &fakeTagging{tags: map[string]map[string]string{"third": {}}, getErrs: map[string]error{"second": slowDown}}
+		already, err := tagDataObject(context.Background(), f, "b", dataObject{key: "first", alts: []string{"second", "third"}}, false)
+		require.NoError(t, err)
+		assert.False(t, already)
+		assert.Equal(t, []string{"third"}, f.puts)
+		assert.Equal(t, lifecycle.ChunkTagValue, f.tags["third"][lifecycle.ChunkTagKey])
+	})
+	t.Run("nowhere", func(t *testing.T) {
+		f := &fakeTagging{tags: map[string]map[string]string{}}
+		_, err := tagDataObject(context.Background(), f, "b", dataObject{key: "first", alts: []string{"second"}}, false)
+		require.Error(t, err)
+		assert.True(t, manifest.IsNotFound(err), "a miss at every key is a NotFound: %v", err)
+	})
+	t.Run("nowhere, and another key failed otherwise", func(t *testing.T) {
+		f := &fakeTagging{tags: map[string]map[string]string{}, getErrs: map[string]error{"second": slowDown}}
+		_, err := tagDataObject(context.Background(), f, "b", dataObject{key: "first", alts: []string{"second", "third"}}, false)
+		require.ErrorIs(t, err, slowDown)
+		assert.Contains(t, err.Error(), "second")
+	})
 }
 
 func TestIsManifestObjectKey(t *testing.T) {
@@ -171,7 +228,7 @@ func TestTagExistingObjects(t *testing.T) {
 		keys = append(keys, k)
 	}
 	r := &tagExistingReport{}
-	tagExistingObjects(context.Background(), f, "b", keys, false, r)
+	tagExistingObjects(context.Background(), f, "b", objectsAt(keys...), false, r)
 	assert.Equal(t, len(keys), r.Objects)
 	assert.Equal(t, 42, r.Tagged)
 	assert.Equal(t, 1, r.AlreadyTagged)
@@ -185,7 +242,7 @@ func TestTagExistingObjects(t *testing.T) {
 
 	dry := &tagExistingReport{DryRun: true}
 	g := &fakeTagging{tags: map[string]map[string]string{"a": {}, "b": {lifecycle.ChunkTagKey: lifecycle.ChunkTagValue}}}
-	tagExistingObjects(context.Background(), g, "b", []string{"a", "b"}, true, dry)
+	tagExistingObjects(context.Background(), g, "b", objectsAt("a", "b"), true, dry)
 	assert.Empty(t, g.puts, "a dry run must not write tags")
 	assert.Equal(t, 1, dry.Tagged)
 	assert.Equal(t, 1, dry.AlreadyTagged)

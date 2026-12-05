@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -155,6 +158,34 @@ func TestObjectKeys_ChunkKeyUnderUploads(t *testing.T) {
 	}
 }
 
+// TestPlanKeepLast_PriorKeys (#1637): under the prefix "uploads" a version's
+// object may be where the resolution before #1637 named it. A kept version
+// protects it there too, and a pruned one's goes with it.
+func TestPlanKeepLast_PriorKeys(t *testing.T) {
+	v1, v2, v3, _ := buildChain3()
+	for _, m := range []*Manifest{v1, v2, v3} {
+		m.Prefix, m.Bucket = "uploads", "bkt"
+		for i := range m.Files {
+			m.Files[i].S3Key = "uploads/" + m.UploadID + "/shard-0/chunk-0.tar.zst"
+		}
+		for i := range m.Chunks {
+			m.Chunks[i].S3Key = "uploads/" + m.UploadID + "/shard-0/chunk-0.tar.zst"
+		}
+	}
+	plan, err := PlanKeepLast(context.Background(), []*Manifest{v1, v2, v3}, 1,
+		chainFetch(map[string]*Manifest{"u1": v1, "u2": v2, "u3": v3}))
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"uploads/uploads/u1/shard-0/chunk-0.tar.zst"}, plan.PrunableObjectKeys())
+	assert.Equal(t, map[string]string{"uploads/u1/shard-0/chunk-0.tar.zst": "uploads/uploads/u1/shard-0/chunk-0.tar.zst"},
+		plan.PrunablePriorKeys())
+	for _, id := range []string{"u2", "u3"} {
+		for _, k := range []string{"uploads/uploads/", "uploads//uploads/", "uploads/"} {
+			assert.True(t, plan.KeepObjectKeys[k+id+"/shard-0/chunk-0.tar.zst"], "a kept version's object at %s%s/…", k, id)
+		}
+	}
+}
+
 func TestPriorObjectKey(t *testing.T) {
 	const rebalanced = "uploads/20261205-0123456789abcdef/shard-1/chunk-rebalance-3.tar.zst"
 	tests := []struct {
@@ -171,6 +202,14 @@ func TestPriorObjectKey(t *testing.T) {
 		{"nested prefix a/uploads", "a/uploads", "a/uploads", "b", "a/uploads/" + chunk1637, "", false},
 		{"not a chunk key", "uploads", "uploads", "b", "uploads/" + direct1637, "", false},
 		{"key outside the read prefix", "uploads", "uploads", "b", "other/" + chunk1637, "", false},
+		// At a bucket root, a key under "uploads/" is taken for the object key,
+		// and its bucket-stripped form is the earlier resolution's.
+		{"bucket uploads, bucket root, bucket-qualified chunk", "", "", "uploads", "uploads/" + chunk1637, chunk1637, true},
+		{"bucket uploads, bucket root, direct key", "", "", "uploads", direct1637, "20261205-0123456789abcdef/files/d/a.txt", true},
+		{"bucket uploads, bucket root, read where it was copied", "", "moved", "uploads", "moved/" + direct1637,
+			"moved/20261205-0123456789abcdef/files/d/a.txt", true},
+		{"bucket root of another bucket", "", "", "b", direct1637, "", false},
+		{"bucket uploads, under a prefix, direct key", "p", "p", "uploads", "p/" + direct1637, "", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -232,9 +271,7 @@ func TestRestoreVerify_PriorObjectKey(t *testing.T) {
 			se := NewSelectiveExtractor(m, store, 0)
 			resolved := se.ChunkKeysForPaths(paths)
 			require.Len(t, resolved, 1)
-			alt, ok := se.LegacyObjectKey(resolved[0])
-			assert.True(t, ok)
-			assert.Equal(t, at, alt, "the Glacier pre-flight looks there too")
+			assert.Contains(t, se.AlternateObjectKeys(resolved[0]), at, "the Glacier pre-flight looks there too")
 
 			stats, err := se.BatchRestore(context.Background(), paths, t.TempDir())
 			require.NoError(t, err)
@@ -255,6 +292,99 @@ func TestRestoreVerify_PriorObjectKey(t *testing.T) {
 	}
 }
 
+// TestRestoreVerify_BucketQualifiedKeyAtBucketRoot: in a bucket named
+// "uploads", at the bucket root, a key under "uploads/" is taken for the object
+// key (#1637), which every current writer records there. An uploader before
+// v0.16.0 recorded the Location the server returned for a multipart upload,
+// and a server that returns a bucket-qualified path without its scheme left
+// "uploads/<key>" for the object at <key>: readers look there too.
+func TestRestoreVerify_BucketQualifiedKeyAtBucketRoot(t *testing.T) {
+	m, store, at := chunkedArchive1637(t, "uploads", "")
+	require.Equal(t, chunk1637, at)
+	qualified := "uploads/" + chunk1637
+	m.Chunks[0].S3Key = qualified
+	paths := make([]string, len(m.Files))
+	for i := range m.Files {
+		m.Files[i].S3Key = qualified
+		paths[i] = m.Files[i].Path
+	}
+
+	stats, err := NewSelectiveExtractor(m, store, 0).BatchRestore(context.Background(), paths, t.TempDir())
+	require.NoError(t, err)
+	require.Equal(t, int64(0), stats.Failed, "errors: %v", stats.Errors)
+	assert.Equal(t, int64(len(paths)), stats.Restored)
+	assert.Equal(t, qualified, store.askedFor()[0], "the key as recorded is tried first")
+
+	chunks, err := NewDeepVerifier(m, store).VerifyChunks(context.Background())
+	require.NoError(t, err)
+	assert.True(t, chunks.Passed(), "chunks: %+v", chunks.Chunks)
+}
+
+// failingStore is an s3Store whose GetObject of each key in errs fails with
+// that error.
+type failingStore struct {
+	*s3Store
+	errs map[string]error
+}
+
+func (s failingStore) GetObject(ctx context.Context, in *s3.GetObjectInput, opts ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
+	if err := s.errs[aws.ToString(in.Key)]; err != nil {
+		s.mu.Lock()
+		s.asked = append(s.asked, aws.ToString(in.Key))
+		s.mu.Unlock()
+		return nil, err
+	}
+	return s.s3Store.GetObject(ctx, in, opts...)
+}
+
+// TestRestore_AlternatesPastAnError: a read that is NotFound at its key tries
+// every other location, even after one of them fails with another error, and
+// reports that error only when no location holds the object. A chunk of an
+// archive that records "uploads/" (a sync before #1012) has two: its pre-#1012
+// key and, for one a balance wrote before #1637, its prior key.
+func TestRestore_AlternatesPastAnError(t *testing.T) {
+	slowDown := &smithy.GenericAPIError{Code: "SlowDown", Message: "Please reduce your request rate."}
+	slashed := "uploads//" + chunk1637
+	tests := []struct {
+		name      string
+		stored    bool // the chunk is at its prior key
+		wantError string
+	}{
+		{"found at the prior key", true, ""},
+		{"found nowhere", false, "SlowDown"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m, store, at := chunkedArchive1637(t, "b", "uploads")
+			m.Prefix = "uploads/"
+			object := store.objects[at]
+			store.objects = map[string][]byte{}
+			if tt.stored {
+				store.objects[chunk1637] = object
+			}
+			s := failingStore{s3Store: store, errs: map[string]error{slashed: slowDown}}
+			paths := make([]string, len(m.Files))
+			for i := range m.Files {
+				paths[i] = m.Files[i].Path
+			}
+
+			stats, err := NewSelectiveExtractor(m, s, 0).BatchRestore(context.Background(), paths, t.TempDir())
+			require.NoError(t, err)
+			asked := store.askedFor()
+			require.GreaterOrEqual(t, len(asked), 3, "every location is tried: asked for %v", asked)
+			assert.Equal(t, []string{at, slashed, chunk1637}, asked[:3], "every location is tried, in order")
+			if tt.wantError == "" {
+				require.Equal(t, int64(0), stats.Failed, "errors: %v", stats.Errors)
+				assert.Equal(t, int64(len(paths)), stats.Restored)
+				return
+			}
+			assert.Equal(t, int64(len(paths)), stats.Failed)
+			require.NotEmpty(t, stats.Errors)
+			assert.Contains(t, stats.Errors[0], tt.wantError, "the error that isn't NotFound is the one reported")
+		})
+	}
+}
+
 // TestRestore_ChunkKeyUnderUploadsMissingEverywhere: a chunk at none of its
 // locations still fails, naming every key tried.
 func TestRestore_ChunkKeyUnderUploadsMissingEverywhere(t *testing.T) {
@@ -268,18 +398,21 @@ func TestRestore_ChunkKeyUnderUploadsMissingEverywhere(t *testing.T) {
 	assert.Equal(t, []string{at, "uploads//" + chunk1637, chunk1637}, store.askedFor())
 }
 
-// TestSelectiveExtractor_LegacyObjectKeyPrefersTheWritersLocation: the Glacier
-// pre-flight takes one second location. A chunk of an archive that records
-// "uploads/" was written before #1012 at its slashed key; one that records
-// "uploads" can only be at its prior key.
-func TestSelectiveExtractor_LegacyObjectKeyPrefersTheWritersLocation(t *testing.T) {
-	m, _, at := chunkedArchive1637(t, "b", "uploads")
-	got, ok := NewSelectiveExtractor(m, &s3Store{}, 0).LegacyObjectKey(at)
-	assert.True(t, ok)
-	assert.Equal(t, chunk1637, got)
+// TestSelectiveExtractor_AlternateObjectKeys: the Glacier pre-flight looks at
+// every other location of a chunk, in the downloads' order. A chunk of an
+// archive under "uploads/" written before #1012 is at its slashed key, and one
+// a balance before #1637 wrote is at its prior key; an archive can have both.
+func TestSelectiveExtractor_AlternateObjectKeys(t *testing.T) {
+	for _, prefix := range []string{"uploads", "uploads/"} {
+		m, _, at := chunkedArchive1637(t, "b", prefix)
+		want := []string{"uploads//" + chunk1637, chunk1637}
+		assert.Equal(t, want, NewSelectiveExtractor(m, &s3Store{}, 0).AlternateObjectKeys(at), "prefix %q", prefix)
+		assert.Equal(t, want, AlternateObjectKeys(m.Prefix, m.Prefix, m.Bucket, at), "prefix %q", prefix)
+	}
 
-	m.Prefix = "uploads/"
-	got, ok = NewSelectiveExtractor(m, &s3Store{}, 0).LegacyObjectKey(at)
-	assert.True(t, ok)
-	assert.Equal(t, "uploads//"+chunk1637, got)
+	m, _, at := chunkedArchive1637(t, "b", "a/uploads")
+	assert.Equal(t, []string{"a/uploads//" + chunk1637}, AlternateObjectKeys(m.Prefix, m.Prefix, m.Bucket, at),
+		"where the resolutions agree there is only the pre-#1012 key")
+	m, _, at = chunkedArchive1637(t, "b", "")
+	assert.Empty(t, AlternateObjectKeys(m.Prefix, m.Prefix, m.Bucket, at), "a bucket root of another bucket has none")
 }

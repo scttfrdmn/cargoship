@@ -594,14 +594,21 @@ Examples:
 	return cmd
 }
 
+// dataObject is a data object the manifests reference: the key it resolves
+// to, and the other keys it may be stored at (manifest.AlternateObjectKeys).
+type dataObject struct {
+	key  string
+	alts []string
+}
+
 // dataObjectKeys returns the distinct data objects the manifests reference:
 // chunk keys and per-file keys (direct-mode objects, or the chunk a packed
 // file sits in), resolved against readPrefix, the prefix the manifests were
-// read from. A key shaped like a manifest is never returned, whatever a
-// manifest says.
-func dataObjectKeys(manifests []*manifest.Manifest, readPrefix string) []string {
+// read from, sorted by key. A key shaped like a manifest is never returned,
+// whatever a manifest says, and neither is an other key of that shape.
+func dataObjectKeys(manifests []*manifest.Manifest, readPrefix string) []dataObject {
 	seen := make(map[string]bool)
-	var keys []string
+	var objects []dataObject
 	add := func(m *manifest.Manifest, raw string) {
 		if raw == "" {
 			return
@@ -611,7 +618,13 @@ func dataObjectKeys(manifests []*manifest.Manifest, readPrefix string) []string 
 			return
 		}
 		seen[k] = true
-		keys = append(keys, k)
+		o := dataObject{key: k}
+		for _, alt := range manifest.AlternateObjectKeys(m.Prefix, readPrefix, m.Bucket, k) {
+			if !isManifestObjectKey(alt) {
+				o.alts = append(o.alts, alt)
+			}
+		}
+		objects = append(objects, o)
 	}
 	for _, m := range manifests {
 		for _, c := range m.Chunks {
@@ -621,8 +634,8 @@ func dataObjectKeys(manifests []*manifest.Manifest, readPrefix string) []string 
 			add(m, f.S3Key)
 		}
 	}
-	sort.Strings(keys)
-	return keys
+	sort.Slice(objects, func(i, j int) bool { return objects[i].key < objects[j].key })
+	return objects
 }
 
 // isManifestObjectKey reports whether key is one of an upload's own objects
@@ -635,44 +648,70 @@ func isManifestObjectKey(key string) bool {
 	return n >= 3 && parts[n-3] == "uploads" && strings.HasPrefix(parts[n-1], "manifest.")
 }
 
-// tagExistingObjects adds the chunk tag to each key that lacks it, keeping its
-// other tags, and records the outcome in report. In a dry run it only reads.
-func tagExistingObjects(ctx context.Context, api objectTaggingAPI, bucket string, keys []string, dryRun bool, report *tagExistingReport) {
+// tagExistingObjects adds the chunk tag to each object that lacks it, keeping
+// its other tags, and records the outcome in report. In a dry run it only
+// reads.
+func tagExistingObjects(ctx context.Context, api objectTaggingAPI, bucket string, objects []dataObject, dryRun bool, report *tagExistingReport) {
 	type outcome struct {
 		tagged, already bool
 		err             error
 	}
-	results := make([]outcome, len(keys))
+	results := make([]outcome, len(objects))
 	work := make(chan int)
 	var wg sync.WaitGroup
-	for w := 0; w < tagExistingWorkers && w < len(keys); w++ {
+	for w := 0; w < tagExistingWorkers && w < len(objects); w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for i := range work {
-				already, err := addChunkTag(ctx, api, bucket, keys[i], dryRun)
+				already, err := tagDataObject(ctx, api, bucket, objects[i], dryRun)
 				results[i] = outcome{tagged: err == nil && !already, already: already, err: err}
 			}
 		}()
 	}
-	for i := range keys {
+	for i := range objects {
 		work <- i
 	}
 	close(work)
 	wg.Wait()
 
-	report.Objects = len(keys)
+	report.Objects = len(objects)
 	for i, r := range results {
 		switch {
 		case r.err != nil:
 			report.Failed++
-			report.Failures = append(report.Failures, fmt.Sprintf("%s: %v", keys[i], r.err))
+			report.Failures = append(report.Failures, fmt.Sprintf("%s: %v", objects[i].key, r.err))
 		case r.already:
 			report.AlreadyTagged++
 		case r.tagged:
 			report.Tagged++
 		}
 	}
+}
+
+// tagDataObject is addChunkTag on o where it is stored: at its key or, when
+// that is NotFound, at the first of its other keys that holds it, as restore
+// reads it (#1637). An error other than NotFound at another key is returned
+// only when none holds the object; a miss at every key returns its key's.
+func tagDataObject(ctx context.Context, api objectTaggingAPI, bucket string, o dataObject, dryRun bool) (bool, error) {
+	already, err := addChunkTag(ctx, api, bucket, o.key, dryRun)
+	if err == nil || !manifest.IsNotFound(err) {
+		return already, err
+	}
+	var altErr error
+	for _, alt := range o.alts {
+		already, aerr := addChunkTag(ctx, api, bucket, alt, dryRun)
+		switch {
+		case aerr == nil:
+			return already, nil
+		case altErr == nil && !manifest.IsNotFound(aerr):
+			altErr = fmt.Errorf("at %s: %w", alt, aerr)
+		}
+	}
+	if altErr != nil {
+		return false, altErr
+	}
+	return false, err
 }
 
 // addChunkTag merges the chunk tag into key's tag set. PutObjectTagging

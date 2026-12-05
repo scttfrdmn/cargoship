@@ -238,22 +238,18 @@ func TestLegacySlashedPrefix_NoFallback(t *testing.T) {
 	}
 }
 
-// TestSelectiveExtractor_LegacyObjectKey: the pre-flight's second location for
-// a resolved key follows the read prefix, like the downloads.
-func TestSelectiveExtractor_LegacyObjectKey(t *testing.T) {
+// TestSelectiveExtractor_AlternateObjectKeys_Slashed: the pre-flight's
+// pre-#1012 location for a resolved key follows the read prefix, like the
+// downloads.
+func TestSelectiveExtractor_AlternateObjectKeys_Slashed(t *testing.T) {
 	m := &Manifest{Prefix: "orig/", Bucket: "b", Version: ManifestVersion}
 	se := NewSelectiveExtractor(m, &s3Store{}, 0)
 
-	got, ok := se.LegacyObjectKey("orig/uploads/u/chunk-0.tar.zst")
-	assert.True(t, ok)
-	assert.Equal(t, "orig//uploads/u/chunk-0.tar.zst", got)
+	assert.Equal(t, []string{"orig//uploads/u/chunk-0.tar.zst"}, se.AlternateObjectKeys("orig/uploads/u/chunk-0.tar.zst"))
 
 	se.SetPrefix("moved")
-	got, ok = se.LegacyObjectKey("moved/uploads/u/chunk-0.tar.zst")
-	assert.True(t, ok)
-	assert.Equal(t, "moved//uploads/u/chunk-0.tar.zst", got)
+	assert.Equal(t, []string{"moved//uploads/u/chunk-0.tar.zst"}, se.AlternateObjectKeys("moved/uploads/u/chunk-0.tar.zst"))
 
 	se.SetPrefix("")
-	_, ok = se.LegacyObjectKey("uploads/u/chunk-0.tar.zst")
-	assert.False(t, ok, "a bucket-root read has no legacy location")
+	assert.Empty(t, se.AlternateObjectKeys("uploads/u/chunk-0.tar.zst"), "a bucket-root read has no legacy location")
 }
