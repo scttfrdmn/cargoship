@@ -19,7 +19,9 @@ one of those refusals.
 - **A failed chunk ends the run.** The final manifest is written only when every
   chunk succeeded ([#902](https://github.com/scttfrdmn/cargoship/issues/902)).
   After a failure, `upload` deletes the objects that run stored and exits `1`,
-  and the next run starts again.
+  and the next run starts again. A failed write of the final manifest is read
+  back first, since S3 may have stored it
+  ([below](#may-or-may-not-be-stored-the-final-manifest-s-write-failed)).
 - **An interrupted run can be resumed.** After Ctrl-C, a crash or a killed
   process, the chunks already stored stay in S3, a partial manifest
   (`manifest.partial.json.gz`, or `manifest.partial.encrypted.json.gz` for an
@@ -104,6 +106,37 @@ remove each listed object with `aws s3 rm s3://…`. Or, if the upload has no
 `manifest.json.gz` (it failed, so it shouldn't), remove the whole upload:
 `cargoship scuttle --bucket my-bucket --prefix archives/uploads/<upload-id>/ --dry-run`,
 then run it again without `--dry-run`.
+
+### "may or may not be stored": the final manifest's write failed
+
+```
+⚠️  Upload 20260721-a1b2c3d4: the final manifest s3://my-bucket/archives/uploads/20260721-a1b2c3d4/manifest.json.gz may or may not be stored: its write failed (…), and reading it back failed (…). Nothing was deleted, so every object it would name is kept; rerun to finish the upload
+```
+
+A write can fail after S3 stored it: the response, and the response to every
+retry, was lost, as when the network drops. So when the final manifest's write
+fails, `upload` and `sync` read the manifest's key back before they delete
+anything ([#1622](https://github.com/scttfrdmn/cargoship/issues/1622)):
+
+- **The manifest stored there is this run's**, byte for byte: the upload is
+  complete, and the run says
+  `✅ Manifest uploaded: … (stored; the response to its write was lost)`.
+- **Nothing is stored there**, or another upload's manifest is: the run failed,
+  as above.
+- **The key can't be read back either**: the run deletes nothing, keeps its
+  resume state, prints the message above on stderr and exits `1`. After
+  `upload`, run the same command with `--resume`. It writes the manifest if it
+  isn't stored, and refuses with "already completed" if it is: the upload is
+  then complete. After `sync`, run `sync` again. If the manifest is stored, it
+  finds that version; if not, it uploads the changes again, and the first run's
+  objects stay under `uploads/<upload-id>/` with no manifest, for
+  `cargoship delete` to remove.
+
+Releases up to v0.51.1 counted every failed manifest write as a failed run, and
+its cleanup deleted the objects a stored manifest names. In a `sync` (v0.51.0 and
+v0.51.1) that was silent: the next sync found the stored version, which matched
+the source, and uploaded nothing. `cargoship verify --deep` on a version reports
+any object it names that is gone.
 
 ### Orphaned S3 multipart uploads
 

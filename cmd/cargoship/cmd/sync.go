@@ -1185,6 +1185,17 @@ func syncResultError(result *pipeline.Result) error {
 	if len(result.Errors) == 0 {
 		return fmt.Errorf("sync failed: the upload did not complete; no manifest was written, so rerun sync to upload the remaining files")
 	}
+	// #1622: the manifest's write failed, and whether S3 stored it anyway
+	// can't be told, so nothing was deleted. "No manifest was written" may be
+	// false here.
+	for _, err := range result.Errors {
+		var unconfirmed *pipeline.ManifestUnconfirmedError
+		if errors.As(err, &unconfirmed) {
+			return fmt.Errorf("sync failed: %w. Run sync again: if the manifest is stored, it finds upload %s as the "+
+				"newest version; if not, it uploads the changes again, and upload %s's objects stay in S3 with no manifest",
+				err, result.UploadID, result.UploadID)
+		}
+	}
 	return fmt.Errorf("sync failed with %d error(s); no manifest was written, so rerun sync to upload the remaining files: %w",
 		len(result.Errors), result.Errors[0])
 }

@@ -151,7 +151,8 @@ func (f *lostManifestFixture) config(u lostManifestUpload, client *s3.Client) *P
 	return cfg
 }
 
-// run runs upload u with fault in front of the emulator.
+// run runs upload u with fault in front of the emulator. Its error is
+// NewPipeline's (a resume of a completed upload is refused there) or Run's.
 func (f *lostManifestFixture) run(t *testing.T, u lostManifestUpload, fault *manifestWriteFault) (*Result, error) {
 	t.Helper()
 	client := f.plain
@@ -164,7 +165,9 @@ func (f *lostManifestFixture) run(t *testing.T, u lostManifestUpload, fault *man
 		})
 	}
 	p, err := NewPipeline(f.config(u, client))
-	require.NoError(t, err)
+	if err != nil {
+		return nil, err
+	}
 	return p.Run(f.ctx, u.src)
 }
 
