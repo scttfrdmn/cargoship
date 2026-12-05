@@ -184,12 +184,15 @@ func TestGhostshipRun_ANegativeScanIntervalItAdoptedStillRuns(t *testing.T) {
 	const want = "scan_interval -5m0s is negative, so it is ignored"
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		w, _ := f.rawStatus(t, "w1")["config_warning"].(string)
-		if strings.Contains(w, want) {
+		// The agent is running, so a read can overlap its write of the
+		// heartbeat and fail; the next one is retried.
+		hb, rerr := f.readRawStatus("w1")
+		w, _ := hb["config_warning"].(string)
+		if rerr == nil && strings.Contains(w, want) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("heartbeat config_warning = %q, want it to say %q\n%s", w, want, log.String())
+			t.Fatalf("heartbeat config_warning = %q (read: %v), want it to say %q\n%s", w, rerr, want, log.String())
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -235,14 +238,26 @@ func (f *fleetPull) waitForStatus(t *testing.T, log *lockedBuffer, writerID stri
 	}
 }
 
-// rawStatus is writerID's heartbeat as JSON, with every field it holds.
+// rawStatus is writerID's heartbeat as JSON, with every field it holds, read
+// once the agent has stopped.
 func (f *fleetPull) rawStatus(t *testing.T, writerID string) map[string]any {
 	t.Helper()
+	hb, err := f.readRawStatus(writerID)
+	require.NoError(t, err)
+	return hb
+}
+
+// readRawStatus reads writerID's heartbeat as JSON.
+func (f *fleetPull) readRawStatus(writerID string) (map[string]any, error) {
 	obj, err := f.e.s3.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String(f.e.bucket),
 		Key: aws.String(fleet.StatusKey("writers/" + writerID))})
-	require.NoError(t, err)
+	if err != nil {
+		return nil, err
+	}
 	defer func() { _ = obj.Body.Close() }()
 	var hb map[string]any
-	require.NoError(t, json.NewDecoder(obj.Body).Decode(&hb))
-	return hb
+	if err := json.NewDecoder(obj.Body).Decode(&hb); err != nil {
+		return nil, err
+	}
+	return hb, nil
 }
