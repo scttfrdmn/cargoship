@@ -149,16 +149,26 @@ elif grep -qE '^--- PASS: TestRoundTripProperty \(' "$LOG"; then
 fi
 rt_mismatches=$(grep -cF 'BYTE MISMATCH after round-trip for ' "$LOG" || true)
 rt_mismatches=${rt_mismatches:-0}
+# The files cell comes from the same result: the marker total counts files
+# compared, not files that matched.
 case "$rt_result" in
-  PASS) byte_identity="**0**" ;;
+  PASS)
+    identical_files="**${total_files}**"
+    byte_identity="**0**"
+    ;;
   FAIL)
     if [ "$rt_mismatches" -gt 0 ]; then
+      identical_files="**$((total_files - rt_mismatches))** (of ${total_files}; ${rt_mismatches} differ)"
       byte_identity="**${rt_mismatches}** (the round-trip test failed, see CI)"
     else
+      identical_files="**see CI** (the round-trip test failed)"
       byte_identity="**see CI** (the round-trip test failed)"
     fi
     ;;
-  *) byte_identity="**unknown, see CI** (the round-trip test's result is not in the log)" ;;
+  *)
+    identical_files="**unknown** (the round-trip test's result is not in the log)"
+    byte_identity="**unknown, see CI** (the round-trip test's result is not in the log)"
+    ;;
 esac
 
 commit_line=""
@@ -198,7 +208,7 @@ the source.
 
 | Metric | Value |
 |---|---|
-| Files round-tripped byte-identical | **${total_files}** |
+| Files round-tripped byte-identical | ${identical_files} |
 | Bytes round-tripped | **${bytes_h}** (${total_bytes} bytes) |
 | Storage paths exercised | ${storage_paths} |
 | Byte-identity failures | ${byte_identity} |
