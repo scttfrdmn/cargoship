@@ -139,7 +139,7 @@ refuse an upload it would price otherwise.
 **Manifest** — The JSON index of an upload (`manifest.json.gz`, gzip-compressed;
 `manifest.encrypted.json.gz` with `--encrypt-manifest`). It maps every file entry
 to where it is stored and records totals, compression, encryption, and optional
-Git/DVC metadata. The current format is 2.2; 2.0 and 2.1 remain readable, and a
+Git/DVC metadata. The current format is 2.3; 2.0 to 2.2 remain readable, and a
 3.x manifest is refused. It is the source of truth for all later operations — see
 the [manifest schema](/reference/format/manifest).
 
