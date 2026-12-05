@@ -347,6 +347,17 @@ delete, so their objects stay. `cargoship delete` removes them by the upload's
 URL (see
 [Deleting an interrupted upload](/guides/resuming#deleting-an-interrupted-upload)).
 
+A sync whose manifest write fails reads the manifest back before it deletes
+anything, since S3 may have stored it and only the responses were lost
+([#1622](https://github.com/scttfrdmn/cargoship/issues/1622)). If the manifest
+stored is this sync's, the version is recorded and the sync succeeds. If it
+can't be read back either, the sync deletes nothing and fails with "may or may
+not be stored"; run `sync` again (see
+[Recovery](/reference/recovery#may-or-may-not-be-stored-the-final-manifest-s-write-failed)).
+In v0.51.0 and v0.51.1 such a sync deleted the changed files' objects, which the
+stored version names, and the next sync found that version and uploaded nothing.
+`cargoship verify --deep` on a version reports any object it names that is gone.
+
 Since v0.51.0 a sync also fails when the version it builds on changes while it
 runs, as a `cargoship delete` of that version or a `dataset prune` that compacts
 it does. Nothing reserves that version, and before v0.51.0 the sync then recorded

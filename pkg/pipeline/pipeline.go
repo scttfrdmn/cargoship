@@ -1122,18 +1122,9 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 		p.keepResumeState(ctx)
 	}
 	if p.manifestBuilder != nil && p.config.UseRealS3 && result.Success {
-		if err := p.uploadManifest(ctx); err != nil {
-			if ctx.Err() != nil {
-				// #1439: the caller cancelled the write.
-				p.manifestWriteInterrupted(ctx, result, err)
-				return result
-			}
-			result.Success = false
-			result.Errors = append(result.Errors, fmt.Errorf("upload manifest: %w", err))
-			p.mu.Lock()
-			p.errors = append(p.errors, err)
-			p.mu.Unlock()
-			fmt.Printf("Error: failed to upload manifest (the uploaded chunks are not restorable without it): %v\n", err)
+		var sent manifest.SentObject
+		if err := p.uploadManifest(ctx, &sent); err != nil {
+			p.manifestWriteFailed(ctx, result, &sent, err)
 		}
 	}
 
@@ -1152,8 +1143,9 @@ func (p *Pipeline) scanError() error {
 	return p.scanner.Error()
 }
 
-// uploadManifest finalizes and uploads the manifest to S3
-func (p *Pipeline) uploadManifest(ctx context.Context) error {
+// uploadManifest finalizes and uploads the manifest to S3. It records in sent
+// the object it sends, so a failed write can be read back (#1622).
+func (p *Pipeline) uploadManifest(ctx context.Context, sent *manifest.SentObject) error {
 	builder := p.manifestBuilder.(*manifest.Builder)
 
 	// Issue #108: Export deduplication metadata if enabled
@@ -1218,7 +1210,7 @@ func (p *Pipeline) uploadManifest(ctx context.Context) error {
 		manifestData.Encryption.ManifestKMSKeyID = p.config.KMSKeyID
 
 		// Upload with encryption
-		err = manifestData.UploadToS3WithEncryption(ctx, s3Client, kmsClient, true, manifest.CreateOnly())
+		err = manifestData.UploadToS3WithEncryption(ctx, s3Client, kmsClient, true, manifest.CreateOnly(), manifest.RecordSent(sent))
 		if err != nil {
 			return p.manifestWriteError("failed to upload encrypted manifest", err)
 		}
@@ -1227,7 +1219,7 @@ func (p *Pipeline) uploadManifest(ctx context.Context) error {
 			manifest.UploadKey(p.config.S3Prefix, p.config.UploadID, manifest.EncryptedManifestFileNameGZ), len(manifestData.Files), len(manifestData.Chunks))
 	} else {
 		// Regular upload without encryption
-		err := manifestData.UploadToS3(ctx, s3Client, true, manifest.CreateOnly())
+		err := manifestData.UploadToS3(ctx, s3Client, true, manifest.CreateOnly(), manifest.RecordSent(sent))
 		if err != nil {
 			return p.manifestWriteError("failed to upload manifest", err)
 		}
@@ -1309,37 +1301,119 @@ func (p *Pipeline) deleteReplacedChunks(ctx context.Context) {
 	}
 }
 
-// finalManifestKey is the key uploadManifest writes the final manifest to.
-func (p *Pipeline) finalManifestKey() string {
-	name := manifest.ManifestFileNameGZ
-	if p.config.EncryptManifest {
-		name = manifest.EncryptedManifestFileNameGZ
+// storedManifest is what a read-back of the final manifest's key found after
+// a write of it failed (#1622).
+type storedManifest int
+
+const (
+	storedUnknown storedManifest = iota // the key couldn't be read back
+	storedNone                          // nothing is there, or the write sent nothing
+	storedOurs                          // the object this run sent
+	storedOther                         // another object: another upload's manifest
+)
+
+// finalManifestStored reads the final manifest's key back after a write that
+// failed, to tell whether S3 stored sent, the object the write sent, all the
+// same: a write fails when the response to its first attempt and to every
+// retry is lost, as when the network drops after S3 answers. It compares
+// bytes, as the CreateOnly write's own check does (#1515), so it holds for an
+// --encrypt-manifest upload too, whose bytes carry a data key drawn for this
+// write; no KMS call is needed. A client that can't read the key back gives
+// storedUnknown, as a failed read does.
+func (p *Pipeline) finalManifestStored(ctx context.Context, sent *manifest.SentObject) (storedManifest, error) {
+	if sent == nil || sent.Key == "" {
+		return storedNone, nil
 	}
-	return manifest.UploadKey(p.config.S3Prefix, p.config.UploadID, name)
+	client, ok := p.config.S3Client.(manifest.ObjectGetter)
+	if !ok {
+		return storedUnknown, fmt.Errorf("the S3 client (%T) can't read it", p.config.S3Client)
+	}
+	ours, err := sent.Stored(ctx, client)
+	switch {
+	case err == nil && ours:
+		return storedOurs, nil
+	case err == nil:
+		return storedOther, nil
+	case manifest.IsNotFound(err):
+		return storedNone, nil
+	}
+	return storedUnknown, err
 }
 
-// manifestWriteInterrupted handles a final manifest write that failed because
-// the caller cancelled the run, as SIGINT does in the CLI (#1439). It used to
-// count as a failed upload: cleanup ran on the cancelled context, so every
-// delete failed, and the local resume state was removed anyway, leaving the
-// chunks billed with nothing to resume them from. Whether the write reached S3
-// is checked on a context the signal didn't cancel. If it did, only the answer
-// was lost and the upload is complete. If it didn't, or that can't be told, the
-// run is interrupted and keeps its resume state.
-func (p *Pipeline) manifestWriteInterrupted(ctx context.Context, result *Result, err error) {
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
+// manifestWriteFailed settles a run whose final manifest write returned err,
+// by what is stored at the manifest's key (#1622). sent is the object the
+// write sent. Such a run used to count as failed, even when S3 had stored the
+// manifest and only the responses were lost, and its cleanup then deleted the
+// objects the stored manifest names. In a sync that lost each changed file's
+// only copy, silently: the next cycle found the stored version, matching the
+// source, and wrote nothing.
+//
+//   - This run's manifest: the upload is complete.
+//   - Nothing, or another upload's manifest (#1436): the run failed. Cleanup
+//     may run, except over another upload's objects (uploadIDTaken).
+//   - It can't be told: the run is interrupted, so nothing is deleted and the
+//     resume state is kept (manifestUnconfirmed).
+//
+// A write the caller cancelled (#1439) is an interrupted run unless the
+// manifest is this run's. The key is read on a context the cancel didn't
+// reach.
+func (p *Pipeline) manifestWriteFailed(ctx context.Context, result *Result, sent *manifest.SentObject, err error) {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
 	defer cancel()
-	key := p.finalManifestKey()
-	if client, ok := p.config.S3Client.(*s3.Client); ok {
-		_, herr := client.HeadObject(cctx, &s3.HeadObjectInput{Bucket: aws.String(p.config.S3Bucket), Key: aws.String(key)})
-		if herr == nil {
-			p.infof("✅ Manifest uploaded: s3://%s/%s (stored before the interrupt)\n", p.config.S3Bucket, key)
-			p.finishManifestWrite(ctx)
-			return
-		}
+	stored, rerr := p.finalManifestStored(rctx, sent)
+	switch {
+	case stored == storedOurs:
+		p.infof("✅ Manifest uploaded: s3://%s/%s (stored; the response to its write was lost)\n", p.config.S3Bucket, sent.Key)
+		p.finishManifestWrite(ctx)
+		return
+	case ctx.Err() != nil:
+		p.markInterrupted(ctx, result, fmt.Errorf("upload interrupted while writing the final manifest: %w", err))
+		return
+	case stored == storedUnknown:
+		p.manifestUnconfirmed(ctx, result, sent.Key, err, rerr)
+		return
+	case stored == storedOther && !errors.Is(err, manifest.ErrManifestExists):
+		err = p.manifestWriteError("failed to upload manifest",
+			fmt.Errorf("%w: s3://%s/%s: %w", manifest.ErrManifestExists, p.config.S3Bucket, sent.Key, err))
 	}
-	p.markInterrupted(ctx, result, fmt.Errorf("upload interrupted while writing the final manifest: %w", err))
+	result.Success = false
+	result.Errors = append(result.Errors, fmt.Errorf("upload manifest: %w", err))
+	p.mu.Lock()
+	p.errors = append(p.errors, err)
+	p.mu.Unlock()
+	fmt.Printf("Error: failed to upload manifest (the uploaded chunks are not restorable without it): %v\n", err)
 }
+
+// manifestUnconfirmed ends a run whose final manifest, at key, may or may not
+// be stored (#1622): its write failed with werr, and reading the key back
+// failed with rerr. A stored manifest would name every object the run stored,
+// so the run is interrupted, not failed: nothing is cleaned up, and the resume
+// state is kept. Its error says so, on stderr too.
+func (p *Pipeline) manifestUnconfirmed(ctx context.Context, result *Result, key string, werr, rerr error) {
+	uerr := &ManifestUnconfirmedError{Bucket: p.config.S3Bucket, Key: key, WriteErr: werr, ReadErr: rerr}
+	p.markInterrupted(ctx, result, uerr)
+	fmt.Fprintf(os.Stderr, "\n⚠️  Upload %s: %v\n", p.config.UploadID, uerr)
+}
+
+// ManifestUnconfirmedError is the error of a run whose final manifest may or
+// may not be stored (#1622): its write failed, as a write does when the
+// response to every attempt is lost, and its key couldn't be read back to
+// tell. Nothing was deleted, and the run's Result is Interrupted: a rerun
+// finishes the upload.
+type ManifestUnconfirmedError struct {
+	Bucket, Key string
+	WriteErr    error // the write's error
+	ReadErr     error // the read-back's
+}
+
+func (e *ManifestUnconfirmedError) Error() string {
+	return fmt.Sprintf("the final manifest s3://%s/%s may or may not be stored: its write failed (%v), and reading it back "+
+		"failed (%v). Nothing was deleted, so every object it would name is kept; rerun to finish the upload",
+		e.Bucket, e.Key, e.WriteErr, e.ReadErr)
+}
+
+// Unwrap returns the write's error and the read-back's.
+func (e *ManifestUnconfirmedError) Unwrap() []error { return []error{e.WriteErr, e.ReadErr} }
 
 // markInterrupted records on result that the caller cancelled the run (#1244)
 // and saves its resume state. Nothing is cleaned up on a cancelled context.
@@ -1936,6 +2010,12 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 	p.uploadedKeysMu.Lock()
 	tracked := append([]string(nil), p.uploadedKeys...)
 	p.uploadedKeysMu.Unlock()
+	// #1628: and every chunk a PUT was sent for. S3 can hold one the run
+	// counts as failed, when the responses to its PUT were lost; a key that
+	// holds nothing deletes as a no-op.
+	if p.multiPrefixUploader != nil {
+		tracked = append(tracked, p.multiPrefixUploader.SentKeys()...)
+	}
 
 	// #1009: a resumed run keeps every chunk the manifest records and the partial
 	// manifest itself. That manifest is the only record of the chunks the earlier
@@ -1954,7 +2034,12 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 	}
 	keys := make([]string, 0, len(tracked)+1)
 	kept := 0
+	seenChunks := make(map[string]bool, len(tracked)) // a stored chunk is sent and tracked
 	for _, k := range tracked {
+		if seenChunks[k] {
+			continue
+		}
+		seenChunks[k] = true
 		if recorded[k] {
 			kept++
 			continue
