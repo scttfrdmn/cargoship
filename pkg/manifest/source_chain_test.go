@@ -20,6 +20,7 @@ type chainVersion struct {
 	data      *storedObject // how its own chunk is stored; nil when it names none
 	foreign   []string      // other versions' chunks it names (a compacted version)
 	extra     map[string]storedObject
+	claim     string // the KMS key its manifest records its data under
 }
 
 // chunkOf is version id's chunk key under prefix p.
@@ -33,6 +34,9 @@ func buildChain(vs []chainVersion) (*storageFakeS3, *ReadChain) {
 	srcs := map[string]ManifestSource{}
 	for _, v := range vs {
 		m := &Manifest{UploadID: v.id, Prefix: "p"}
+		if v.claim != "" {
+			m.Encryption = &EncryptionMetadata{DataKMSKeyID: v.claim}
+		}
 		if v.data != nil {
 			m.Chunks = append(m.Chunks, ChunkEntry{S3Key: chunkOf(v.id)})
 			f.objects[chunkOf(v.id)] = *v.data
