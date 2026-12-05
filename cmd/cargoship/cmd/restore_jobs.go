@@ -261,7 +261,7 @@ The job must be in 'ready' status (run 'restore jobs check' first if unsure).`,
 
 			// #917: resolve the chain like `restore` does (#552); a plain download
 			// of an incremental version restored only its own changed files.
-			m, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID, false)
+			m, es, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID, false)
 			if err != nil {
 				job.Status = restore.JobStatusFailed
 				job.Error = err.Error()
@@ -273,8 +273,8 @@ The job must be in 'ready' status (run 'restore jobs check' first if unsure).`,
 			// SetBucket/SetPrefix: fetch from where the job's manifest was read,
 			// not the location recorded in the manifest (#335, #1032). #1560:
 			// as restore, refuse data whose plaintext manifest isn't stored
-			// under the data's KMS key.
-			storage := manifest.NewManifestStorageGuard(s3Client, bucket, actualPrefix, uploadID).FailReads().Trust(trustPlaintext)
+			// under the data's KMS key, or whose chain has one (#1615).
+			storage := es.readGuard(s3Client, bucket, actualPrefix, uploadID, trustPlaintext)
 			se := manifest.NewSelectiveExtractor(m, storage, maxCacheBytes).SetBucket(bucket).SetPrefix(actualPrefix).
 				SetVerify(!job.NoVerify).
 				SetFlatten(job.Flatten).

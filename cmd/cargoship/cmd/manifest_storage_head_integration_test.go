@@ -12,6 +12,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -195,15 +196,28 @@ func TestReaders_RefuseAPlaintextHeadChainedToAnotherUpload(t *testing.T) {
 			out, err := runOut(t, NewVerifyCmd(), c.args...)
 			t.Log(out)
 			require.Error(t, err, "%s must refuse a chain into another dataset:\n%s", c.name, out)
-			assert.ErrorContains(t, err, "dataset", c.name)
+			assert.ErrorIs(t, err, manifest.ErrChainDatasetMismatch, c.name)
 			assert.NotContains(t, out, "PASS", c.name)
 		}
-		dest := t.TempDir()
-		out, err := runOut(t, NewRestoreCmd(), url, dest, "--all", "--region", testRegion)
-		t.Log(out)
-		require.Error(t, err, "restore must refuse it:\n%s", out)
-		assert.ErrorContains(t, err, "dataset")
-		assertNoFiles(t, dest)
+		for _, c := range []struct {
+			name string
+			cmd  func() *cobra.Command
+		}{
+			{"restore", NewRestoreCmd},
+			{"download", NewDownloadCmd},
+			{"browse", func() *cobra.Command { return newBrowseCmd(selectAllFiles) }},
+		} {
+			dest := t.TempDir()
+			args := []string{url, dest, "--region", testRegion}
+			if c.name == "restore" {
+				args = append(args, "--all")
+			}
+			out, err := runOut(t, c.cmd(), args...)
+			t.Log(out)
+			require.Error(t, err, "%s must refuse it:\n%s", c.name, out)
+			assert.ErrorIs(t, err, manifest.ErrChainDatasetMismatch, c.name)
+			assertNoFiles(t, dest)
+		}
 	})
 
 	t.Run("the planted manifest records no dataset", func(t *testing.T) {
