@@ -94,7 +94,7 @@ denies `s3:PutObject` unless `s3:x-amz-server-side-encryption` is `aws:kms`.
 | Identity | Can | Can't |
 |----------|-----|-------|
 | **Operator** (your normal upload role) | Upload, restore, `delete`, `dataset prune`, `lifecycle`, and `scuttle`, within its IAM grants | Whatever its IAM policy and the bucket's Object Lock forbid |
-| **Fleet agent**, strict `--write-only` policy | Create and **overwrite** objects in its own `writers/<id>/` prefix; read its own signed config | Delete anything; list or read other writers; read back or decrypt its own data |
+| **Fleet agent**, strict `--write-only` policy | Create and **overwrite** objects in its own `writers/<id>/` prefix; list that prefix; read its own signed config, and its own manifests by exact name (S3 decrypts them under the fleet key on its behalf; since v0.51.0) | Delete anything; list or read other writers; read any chunk or direct-upload file; open a manifest written with `encrypt_manifest: true` |
 | **Restore-only reader** (break-glass) | `s3:GetObject` and `s3:ListBucket` on the data, and `kms:Decrypt` on the key | Write or delete anything |
 
 Without S3 Versioning, an overwrite by a compromised agent replaces the old object.
@@ -114,15 +114,21 @@ unattended agents:
 
 - **Write-only, delete-free per-writer IAM.** Each agent gets `s3:PutObject` (and the
   `s3:PutObjectTagging`, used only for the opt-in lifecycle chunk tag) on its own `writers/<id>/` prefix, scoped `s3:ListBucket`, read-only `s3:GetObject` on its config
-  prefix, and `kms:GenerateDataKey` — **no `s3:DeleteObject`, no `kms:Decrypt` of its own
-  (only the one S3 makes for an SSE-KMS multipart upload, via `kms:ViaService`), no access
-  to other writers**. A compromised agent can't read back, decrypt, or delete, but
+  prefix and, since v0.51.0, on its own manifests by exact name
+  ([#1561](https://github.com/scttfrdmn/cargoship/issues/1561)), and `kms:GenerateDataKey`
+  — **no `s3:DeleteObject`, no `kms:Decrypt` of its own (only the one S3 makes on its
+  behalf, via `kms:ViaService`: for an SSE-KMS multipart upload, and to decrypt the
+  manifests it reads), no access to other writers**. It can list its own prefix and read
+  its own manifests; it can't read any chunk or direct-upload file, delete anything, or
+  reach another writer. With `encrypt_manifest: true` it can't open its manifests. But
   `s3:PutObject` lets it overwrite objects in its own prefix. `cargoship ghostship
   iam-policy --write-only` emits the policy and `ghostship init --mint` provisions it.
   A signed-config agent's prefix is `writers/<id>/` at the bucket root
   ([#958](https://github.com/scttfrdmn/cargoship/issues/958)). Policies made before
   v0.46.0 lack the `kms:Decrypt`-through-S3 grant, so regenerate them before adding a
-  key.
+  key. A policy made before v0.51.0 lacks the manifest read, so its agent diffs against
+  its local manifest cache; regenerate it with `ghostship iam-policy --write-only` and
+  attach it to add the read.
 - **Fleet data is CMK-encrypted only when the config names the key.** The signed config's
   `s3_config.kms_key_id` (which `ghostship init --kms-key-arn` writes) stores every data
   object and manifest SSE-KMS under the fleet key; `encrypt_manifest: true` also

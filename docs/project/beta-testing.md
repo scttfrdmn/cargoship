@@ -68,13 +68,18 @@ Reporting these again costs you time and tells us nothing new.
 
 ## Specifically for write-only fleet agents
 
-A strict write-only identity cannot read its own previous manifest, so CargoShip keeps a
-**local manifest cache** and diffs against that. Two things to watch, because they are new:
+Since v0.51.0 a strict write-only identity can read its own manifests by exact name
+([#1561](https://github.com/scttfrdmn/cargoship/issues/1561)), so it diffs against its
+previous manifest in S3. With `encrypt_manifest: true` it can't open them, and with a
+policy made before v0.51.0 it can't read them, so CargoShip keeps a **local manifest
+cache** and diffs against that. Two things to watch:
 
-- **`delta_source` should be `cache`** (or `s3`) on steady-state cycles. A writer reporting
-  `none` every cycle is re-uploading everything — usually because the `cargoship-state`
-  volume is missing from the compose file, so the cache is recreated empty on each restart.
-- **One full cycle a month is expected.** The cache is trusted for 30 days, because it
+- **`delta_source` should be `s3`** on steady-state cycles with a v0.51+ policy, and
+  `cache` with `encrypt_manifest: true` or an older policy. Either is correct. A writer
+  reporting `none` every cycle is re-uploading everything — usually because it can't read
+  S3 and the `cargoship-state` volume is missing from the compose file, so the cache is
+  recreated empty on each restart.
+- **One full cycle a month is expected** of a writer on the cache. The cache is trusted for 30 days, because it
   cannot detect that objects it vouches for were deleted or lifecycled. Expiry forces a
   full re-establish on purpose.
 

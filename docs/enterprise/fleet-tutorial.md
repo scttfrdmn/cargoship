@@ -17,7 +17,7 @@ path.
   delete-capable identity for retention. Signs configs, watches the fleet, prunes.
 - **Each writer**: holds only a **write-only** IAM identity and the signing **public**
   key. Pulls its signed config from S3, backs up its own `writers/<id>/` prefix, and
-  can do nothing else.
+  reads back only its own manifests, by exact name.
 - **The bucket**: one bucket, two prefixes per writer — `<base>/fleet/<id>/`
   (operator-written config, agent-read-only) and `writers/<id>/` (agent-written data).
   The data prefix is at the **bucket root**, not under the base
@@ -25,9 +25,12 @@ path.
   the read-side commands at `s3://backups`.
 
 Trust rests on absence: the writer's policy has no `s3:DeleteObject`, no `kms:Decrypt`
-of its own (only the one S3 makes on its behalf during an SSE-KMS multipart upload),
-and no access to other writers. A compromised writer can create or overwrite objects
-in its own prefix, and nothing else; step 8 makes that history tamper-resistant.
+of its own (only the one S3 makes on its behalf, for an SSE-KMS multipart upload and to
+decrypt the manifests it reads), and no access to other writers. It can list its own
+prefix and read its own manifests by exact name; it can't read any chunk or
+direct-upload file, delete anything, or reach another writer. With
+`encrypt_manifest: true` it can't open its manifests. A compromised writer can create or
+overwrite objects in its own prefix; step 8 makes that history tamper-resistant.
 
 ## 0. Prerequisites
 
@@ -256,7 +259,7 @@ commands there:
 ```bash
 cargoship fleet status  s3://backups                # every writer: host, release, config version, age, health
 cargoship fleet status  s3://backups --json         # also config_error, delta_source, each source's upload_id
-cargoship fleet monitor s3://backups --once         # alert on writers gone stale
+cargoship fleet monitor s3://backups --once         # alert on stale or unhealthy writers, or none at all
 cargoship dashboard     s3://backups                # TUI; press 6 for the 🚢 Fleet tab
 ```
 
@@ -264,7 +267,7 @@ Once the agent has finished its first backup, `fleet status` shows a row for it:
 
 ```
 WRITER     HOST       VERSION  CONFIG  AGE  HEALTHY  SOURCES  LAST ERROR
-lab-nas-1  lab-nas-1  0.50.0   v1      2m   yes      2        -
+lab-nas-1  lab-nas-1  0.51.1   v1      2m   yes      2        -
 ```
 
 - **VERSION** is the cargoship release the agent runs, so an agent that missed an
@@ -281,10 +284,17 @@ and suggests the bucket root, where agents started with `--config-url` report.
 
 `fleet monitor` fires a stale-writer alert (and evaluates budgets) through the channels
 you configure with `cargoship alerts`; run it on a schedule from the control machine.
-With `--once` it exits 1 when a writer is stale or an alert or budget check fails, so
-cron or a CI job can report it. `fleet status` also exits 1 when a heartbeat exists but
-can't be read, which for a KMS fleet usually means the reading identity lacks
-`kms:Decrypt`. A writer with data but no heartbeat, or one that doesn't parse, is listed
+Since v0.51.0 it also alerts on a writer that checks in on time but is **unhealthy**
+(a refused config, a source with no recent successful backup, no sources, or a clock
+running ahead of S3's), and on a pass that finds **no writers at all**, unless you pass
+`--allow-empty`. Both are sent as stale-writer alerts. With `--once` it exits 1 when a
+writer is stale or unhealthy, no writer is found, or an alert or budget check fails, so
+cron or a CI job can report it.
+
+`fleet status` exits 1 only when a heartbeat exists but can't be read, which for a KMS
+fleet usually means the reading identity lacks `kms:Decrypt`. An unhealthy writer
+(`HEALTHY NO`) doesn't change its exit code; use `fleet monitor --once` for a check that
+fails on one. A writer with data but no heartbeat, or one that doesn't parse, is listed
 as unhealthy and counts as stale, except a new writer still in its first backup (see
 [Monitoring](/enterprise/ghost-ship#monitoring)). The alert secrets (`CARGOSHIP_SMTP_PASSWORD`,
 `CARGOSHIP_SLACK_WEBHOOK_URL`, `CARGOSHIP_WEBHOOK_URL`) must be in that job's

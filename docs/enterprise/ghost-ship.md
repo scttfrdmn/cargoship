@@ -10,8 +10,11 @@ key. Each writer:
 
 - writes only under its own `writers/<id>/` prefix;
 - pulls a signed config from S3;
-- can create, and **overwrite**, objects in its own prefix, but can't delete
-  anything, list or read other writers' data, or read back its own.
+- can create, and **overwrite**, objects in its own prefix;
+- can list its own prefix and read its own manifests by exact name (S3 decrypts
+  them under the fleet key on its behalf), but can't read any chunk or
+  direct-upload file, delete anything, or reach another writer. With
+  `encrypt_manifest: true` it can't open its manifests.
 
 To make a writer's history tamper-resistant, enable S3 Versioning and Object Lock
 on the bucket, and check them with `cargoship fleet lock-status`.
@@ -109,6 +112,11 @@ Each entry names one directory to back up. Only `path` is required.
 | `include_patterns` | **not implemented; refused** | The agent ignores it and backs up every file under `path` ([#710](https://github.com/scttfrdmn/cargoship/issues/710)). |
 | `min_age` | **not implemented; refused** | The agent backs up files whatever their age. |
 | `recursive` | **not implemented; refused** | The agent always walks `path` recursively. |
+
+`allow_empty_source` and `max_delete_percent` exist only as watch-path keys: the
+single-source `ghostship run SOURCE_DIR S3_URL` has no flag for either. An agent that
+needs one has to move to a config (`--config`, or a signed config with `--config-url`)
+whose watch path sets it.
 
 ::: warning Don't set the three unimplemented fields
 The agent ignores `include_patterns`, `min_age` and `recursive`: it backs up every
@@ -304,32 +312,45 @@ cargoship ghostship init s3://backups/nas --writer-id lab-nas-1 \
 
 By default it makes no AWS calls — attach the emitted `iam-policy.json` to a new IAM
 identity with your own tooling. That policy is the genuine write-only footprint
-(`ghostship iam-policy --write-only` emits it standalone): `s3:PutObject` and
-`s3:PutObjectTagging` (used only with `tag_chunks: true`, for the lifecycle chunk tag) on
-the writer's own prefix, scoped `s3:ListBucket`, read-only `s3:GetObject` on its config and
-on its own manifests by exact name, and on the fleet key `kms:GenerateDataKey` plus
-`kms:Decrypt` **only through S3** (`kms:ViaService`), which AWS requires for an SSE-KMS
-multipart upload. The manifest read is `writers/<id>/uploads/*/NAME`, one resource for each
-of `manifest.json.gz`, `manifest.json`, `manifest.encrypted.json.gz`,
-`manifest.encrypted.json`, `manifest.partial.json.gz` and
-`manifest.partial.encrypted.json.gz`, with an explicit deny on a direct upload's files
-(`writers/<id>/uploads/*/files/*`). A compromised writer can't decrypt or delete any data,
-though `s3:PutObject` lets it overwrite objects in its own prefix (Versioning keeps the old
-versions). It can't read back its data either, with one exception. IAM's `*` matches across
-`/`, so a file of a direct upload made before v0.44.0, which is stored at
-`uploads/<id>/<path>` rather than under `files/`, is readable if its name is exactly one of
-those six manifest names. No chunk is readable, and neither is a file named anything else,
-such as `k8s/manifest.yaml`. Its manifests name
-the files it backs up, their sizes and checksums, which it has already; it reads them so the
-agent diffs against what S3 holds, and reads back a manifest whose PUT response was lost
-([#1561](https://github.com/scttfrdmn/cargoship/issues/1561)). With
-`encrypt_manifest: true` it can't open them (it has no `kms:Decrypt` of its own), so the
-agent diffs against its local manifest cache. Before building on the version the cache
-names, it lists that version, and if a `cargoship delete` removed it, uploads a full version
-of the dataset instead of chaining to it. With `--kms-key-arn`
-the config skeleton also sets `s3_config.kms_key_id`, so the agent stores data and
-manifests under the key (see [Encryption](#encryption)). The bundle README walks through
-signing + uploading the config and `docker compose up -d`.
+(`ghostship iam-policy --write-only` emits it standalone).
+
+**What the writer's policy grants:**
+
+- `s3:PutObject` on the writer's own prefix, and `s3:PutObjectTagging`, used only with
+  `tag_chunks: true` for the lifecycle chunk tag.
+- `s3:ListBucket`, scoped to its own prefix.
+- Read-only `s3:GetObject` on its config.
+- Read-only `s3:GetObject` on its own manifests, by exact name
+  ([#1561](https://github.com/scttfrdmn/cargoship/issues/1561), since v0.51.0). The
+  resource is `writers/<id>/uploads/*/NAME`, one for each of `manifest.json.gz`,
+  `manifest.json`, `manifest.encrypted.json.gz`, `manifest.encrypted.json`,
+  `manifest.partial.json.gz` and `manifest.partial.encrypted.json.gz`. The manifests name
+  the files it backs up, their sizes and checksums, which it has already. It reads them so
+  that the agent diffs against what S3 holds, and to read back a manifest whose PUT
+  response was lost.
+- On the fleet key, `kms:GenerateDataKey`, and `kms:Decrypt` **only through S3**
+  (`kms:ViaService`): AWS requires it for an SSE-KMS multipart upload, and S3 uses it to
+  decrypt the manifests the writer reads.
+
+**What it doesn't grant:**
+
+- `s3:DeleteObject`, or any other delete: a compromised writer can't delete any data.
+  `s3:PutObject` still lets it overwrite objects in its own prefix; Versioning keeps the
+  old versions.
+- `kms:Decrypt` of its own. So with `encrypt_manifest: true` it can't open its manifests,
+  and the agent diffs against its local manifest cache instead. Before building on the
+  version the cache names, it lists that version, and if a `cargoship delete` removed it,
+  uploads a full version of the dataset instead of chaining to it.
+- Reading any chunk, or a direct upload's files: an explicit deny covers
+  `writers/<id>/uploads/*/files/*`. One exception: IAM's `*` matches across `/`, so a file
+  of a direct upload made before v0.44.0, stored at `uploads/<id>/<path>` rather than under
+  `files/`, is readable if its name is exactly one of the six manifest names. A file named
+  anything else, such as `k8s/manifest.yaml`, isn't.
+- Any access to another writer's prefix.
+
+With `--kms-key-arn` the config skeleton also sets `s3_config.kms_key_id`, so the agent
+stores data and manifests under the key (see [Encryption](#encryption)). The bundle README
+walks through signing + uploading the config and `docker compose up -d`.
 
 **`--mint` (turnkey provisioning).** If the control-machine credentials have
 `iam:Create*`, `ghostship init --mint` provisions the identity live: it creates the IAM
@@ -631,7 +652,7 @@ signed-config agents, point the commands at the bucket root:
 ```bash
 cargoship fleet status  s3://my-bucket                # last check-in and health, per writer
 cargoship fleet status  s3://my-bucket --json         # also config_error, delta_source
-cargoship fleet monitor s3://my-bucket --once         # alert on writers gone stale or unhealthy
+cargoship fleet monitor s3://my-bucket --once         # alert on stale or unhealthy writers, or none at all
 ```
 
 The table shows each writer's host, the cargoship release it runs (`VERSION`), the config
