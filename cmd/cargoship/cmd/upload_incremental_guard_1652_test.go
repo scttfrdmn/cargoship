@@ -48,6 +48,26 @@ func TestRefuseIncrementalDowngrade(t *testing.T) {
 	}
 }
 
+// TestRefuseHeadDowngrade pins the #1652 review's rule for the HEAD a new
+// version follows: no weaker than it either. --prev-manifest's own version
+// is refuseIncrementalDowngrade's, so it is skipped here.
+func TestRefuseHeadDowngrade(t *testing.T) {
+	const key = "arn:aws:kms:us-east-1:123456789012:key/a"
+	plain := &manifest.Manifest{UploadID: "u1", VersionOrdinal: 1}
+	encrypted := &manifest.Manifest{UploadID: "u2", VersionOrdinal: 2,
+		Encryption: &manifest.EncryptionMetadata{Enabled: true, DataKMSKeyID: key, ManifestEncrypted: true}}
+	assert.NoError(t, refuseHeadDowngrade(nil, "u1", "", false))
+	assert.NoError(t, refuseHeadDowngrade([]*manifest.Manifest{plain}, "u0", "", false))
+	assert.NoError(t, refuseHeadDowngrade([]*manifest.Manifest{encrypted}, "u2", "", false), "--prev-manifest's is judged elsewhere")
+	assert.NoError(t, refuseHeadDowngrade([]*manifest.Manifest{encrypted}, "u1", key, true))
+	err := refuseHeadDowngrade([]*manifest.Manifest{plain, encrypted}, "u1", key, false)
+	require.Error(t, err)
+	assert.Equal(t, ExitUsage, ExitCode(err))
+	assert.ErrorContains(t, err, "version 2 of this dataset (upload u2)")
+	assert.ErrorContains(t, err, "--encrypt-manifest")
+	assert.ErrorContains(t, err, "without --incremental")
+}
+
 // TestUpload_TrustPlaintextManifestNeedsIncremental pins #1652's flag to the
 // one thing it shapes, as #1464 does for the others: without --incremental
 // nothing is built on, so nothing is judged.

@@ -37,22 +37,25 @@ func TestVersionFromHead(t *testing.T) {
 		list     func(context.Context) ([]*manifest.Manifest, error)
 		want     int
 		warnings []string
+		heads    []*manifest.Manifest // #1652 review: the HEAD it follows, when not --prev-manifest's
 	}{
 		// other, version 9 of dataset E, is in all: it doesn't count.
-		{"on HEAD", v2, listed(all, nil), 3, nil},
-		{"on an older version", v1, listed(all, nil), 3, []string{"--prev-manifest is version 1 of dataset D, whose newest version is 2", "builds on version 1"}},
+		{"on HEAD", v2, listed(all, nil), 3, nil, nil},
+		{"on an older version", v1, listed(all, nil), 3, []string{"--prev-manifest is version 1 of dataset D, whose newest version is 2", "builds on version 1"},
+			[]*manifest.Manifest{v2}},
 		{"the destination can't be listed", v1, listed(nil, errors.New("cargoship-test AccessDenied")), 2,
-			[]string{"can't be listed", "numbered 2, after --prev-manifest's"}},
+			[]string{"can't be listed", "numbered 2, after --prev-manifest's"}, nil},
 		{"some manifests can't be read", v1, listed(all, unreadable), 3,
-			[]string{"1 manifest(s) under the destination can't be read", "--prev-manifest is version 1"}},
+			[]string{"1 manifest(s) under the destination can't be read", "--prev-manifest is version 1"}, []*manifest.Manifest{v2}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			plan := &incrementalPlan{prev: tt.prev, prevUploadID: tt.prev.UploadID, datasetID: "D", versionOrdinal: tt.prev.VersionOrdinal + 1}
 			var warn bytes.Buffer
-			id, ord := versionFromHead(context.Background(), &warn, plan, tt.list)
+			id, ord, heads := versionFromHead(context.Background(), &warn, plan, tt.list)
 			assert.Equal(t, "D", id)
 			assert.Equal(t, tt.want, ord)
+			assert.Equal(t, tt.heads, heads)
 			if len(tt.warnings) == 0 {
 				assert.Empty(t, warn.String())
 			}
