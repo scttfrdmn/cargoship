@@ -105,6 +105,16 @@ type SourceStatus struct {
 	// incremental cycle that was verified against S3 from one that trusted local
 	// state, and to notice a writer silently stuck on "none" re-uploading everything.
 	DeltaSource string `json:"delta_source,omitempty"`
+
+	// HeadUploadID is the upload ID of the version this source's next cycle
+	// builds on: the one its last cycle wrote, or found unchanged (#1561).
+	// `cargoship delete` of that upload warns while the heartbeat is recent.
+	// An agent before v0.51.0 doesn't write it.
+	HeadUploadID string `json:"head_upload_id,omitempty"`
+	// Warning is a problem the last cycle worked around without failing, for
+	// the operator to act on (#1561): the version it built on was gone, or
+	// couldn't be confirmed. Empty when there was none.
+	Warning string `json:"warning,omitempty"`
 }
 
 // WriterStatus is a ghostship writer's heartbeat, PUT to writers/<id>/status.json each
@@ -132,6 +142,12 @@ type WriterStatus struct {
 	// heartbeat a writer writes, so a writer can't set it.
 	StoredAt time.Time `json:"-"`
 }
+
+// DefaultStaleThreshold is how long since a writer last checked in before
+// `fleet monitor` counts it stale, unless --threshold says otherwise. A
+// heartbeat younger than this is a writer that is running: `cargoship delete`
+// warns when one is building on the upload it deletes (#1561).
+const DefaultStaleThreshold = 2 * time.Hour
 
 // MaxClockSkew is how far a writer's clock may run ahead of S3's before fleet
 // status and fleet monitor count the writer unhealthy (#1418). A heartbeat's
@@ -325,6 +341,34 @@ func isFinalManifestKey(uploadsPrefixes []string, key string) bool {
 		}
 	}
 	return false
+}
+
+// WriterIDFromPrefix returns the writer ID of prefix when it is a writer's
+// data prefix, [BASE/]writers/<id> (pipeline.WriterPrefix), where that
+// writer's uploads and heartbeat are.
+func WriterIDFromPrefix(prefix string) (string, bool) {
+	p := strings.Trim(prefix, "/")
+	dir, id := path.Split(p)
+	if id == "" || path.Base(strings.TrimSuffix(dir, "/")) != dataSegment {
+		return "", false
+	}
+	return id, true
+}
+
+// ReadWriterStatus reads the heartbeat of the writer whose data prefix is
+// writerPrefix. found is false, with no error, when it has none. The writer
+// is the one the key names (#1423), whatever the heartbeat's writer_id says.
+func ReadWriterStatus(ctx context.Context, api s3ReadAPI, bucket, writerPrefix string) (st WriterStatus, found bool, err error) {
+	writerPrefix = strings.Trim(writerPrefix, "/")
+	st, err = getWriterStatus(ctx, api, bucket, writerPrefix)
+	switch {
+	case errors.Is(err, errNoHeartbeat):
+		return WriterStatus{}, false, nil
+	case err != nil:
+		return WriterStatus{}, false, err
+	}
+	st.WriterID = path.Base(writerPrefix)
+	return st, true, nil
 }
 
 func getWriterStatus(ctx context.Context, api s3ReadAPI, bucket, writerPrefix string) (WriterStatus, error) {

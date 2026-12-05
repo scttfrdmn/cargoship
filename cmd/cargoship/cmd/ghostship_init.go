@@ -46,9 +46,11 @@ writer runs in signed config-over-S3 (pull) mode.
 
 The emitted IAM policy is write-only and delete-free: PutObject and PutObjectTagging
 (used only with tag_chunks) on the writer's own prefix, ListBucket scoped to it,
-read-only on its config and, with --kms-key-arn, kms:GenerateDataKey plus kms:Decrypt
-only through S3 (SSE-KMS multipart uploads need it). A compromised writer can neither
-read back, decrypt, nor delete any data. --kms-key-arn also sets the config's
+GetObject on its own manifests only, read-only on its config and, with --kms-key-arn,
+kms:GenerateDataKey plus kms:Decrypt only through S3 (SSE-KMS multipart uploads need
+it). A compromised writer can neither read back, decrypt, nor delete any data; it
+can read its own manifests, so it diffs against what S3 holds and sees when the
+version it builds on was deleted. --kms-key-arn also sets the config's
 s3_config.kms_key_id, so the agent stores data and manifests SSE-KMS under that key.
 
 Example:
@@ -287,8 +289,9 @@ services:
       - ./config-signing-public.pem:/etc/cargoship/config-signing-public.pem:ro
       - ./aws-credentials:/home/cargoship/.aws/credentials:ro
       # Resume state AND the manifest cache. A named volume keeps both across container
-      # recreates. KEEP IT: on a write-only writer the cache is the only record of what
-      # is already in S3, so losing it costs a full re-upload of the source.
+      # recreates. KEEP IT: a writer that can't read its manifests (encrypt_manifest:
+      # true, or a policy from before v0.51.0) diffs against the cache, so losing it
+      # costs a full re-upload of the source.
       - cargoship-state:/home/cargoship/.cargoship
       # TODO: mount each directory this writer backs up, READ-ONLY, at the same path
       # named in config.yaml's watch_paths. Read-only is deliberate: the agent only
@@ -367,6 +370,7 @@ func initReadme(id, bucket, base string) string {
 		"7. **Deploy**: `docker compose up -d` — on Synology DSM use `docker-compose up -d`,\n"+
 		"   which is a standalone binary there rather than a `docker` subcommand.\n\n"+
 		"The agent pulls + verifies its config every cycle (keep-last-good), writes only to\n"+
-		"its own `writers/%s/` prefix, and cannot read back, decrypt, or delete any data.\n",
+		"its own `writers/%s/` prefix, and cannot read back, decrypt, or delete any data.\n"+
+		"It can read its own manifests, nothing else under its prefix.\n",
 		id, bucket, base, bucket, base, id, bucket, base, id, bucket, id)
 }

@@ -78,9 +78,13 @@ Attach `iam-policy.json` to a new IAM user (or role) — with your own tooling, 
 or the console. That policy grants exactly: `s3:PutObject` and `s3:PutObjectTagging`
 (used only with `tag_chunks: true`, for the lifecycle chunk tag) on `writers/lab-nas-1/*`,
 `s3:ListBucket` scoped to it, read-only `s3:GetObject` on `nas/fleet/lab-nas-1/*` (the
-config under the fleet base), and on
-the fleet key `kms:GenerateDataKey` plus `kms:Decrypt` only through S3
-(`kms:ViaService`), which AWS requires for an SSE-KMS multipart upload. Nothing else.
+config under the fleet base) and on the writer's own manifests by exact name,
+`writers/lab-nas-1/uploads/*/manifest.json.gz` and the five other manifest names
+(denied on a direct upload's files), and on the fleet key `kms:GenerateDataKey` plus
+`kms:Decrypt` only through S3 (`kms:ViaService`), which AWS requires for an SSE-KMS
+multipart upload. Nothing else. [Ghost Ship](/enterprise/ghost-ship) lists the six names and the
+only data they still reach: a file of a direct upload made before v0.44.0 whose
+name is exactly one of them.
 
 Put the resulting access key + secret in `./lab-nas-1/aws-credentials` (standard AWS
 credentials-file format, mode 0600). `compose.yaml` mounts it read-only into the
@@ -115,10 +119,14 @@ bucket with that writer name shares. The purge reports them and prints the
 :::
 
 ::: tip Write-only trade-off
-Without `GetObject` on its data, the agent can't re-read its previous manifest from
-S3, so it diffs against its local manifest cache (keep the `cargoship-state` volume).
-If you'd rather it re-read the chain from S3 (at the cost of granting the writer
-read-back + `kms:Decrypt` on its own prefix), emit the non-strict policy with
+The agent reads its own manifests, never its data, so it diffs against the version chain
+in S3. With `encrypt_manifest: true` it can't open them (its `kms:Decrypt` is only through
+S3), so it diffs against its local manifest cache (keep the `cargoship-state` volume), and
+lists the cached version before building on it: if you deleted that version, the next
+cycle uploads the source in full instead
+([#1561](https://github.com/scttfrdmn/cargoship/issues/1561)). If you'd rather it read
+encrypted manifests too (at the cost of granting the writer read-back + `kms:Decrypt` on
+its own prefix), emit the non-strict policy with
 `cargoship ghostship iam-policy s3://backups/nas --writer-id lab-nas-1 --kms-key-arn …`
 (no `--write-only`).
 :::

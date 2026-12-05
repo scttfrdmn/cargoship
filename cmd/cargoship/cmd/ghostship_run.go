@@ -571,12 +571,12 @@ Examples:
 						}
 						continue
 					}
-					ss.OK = true
-					ss.LastError = ""
-					ss.LastSuccess = time.Now()
-					ss.NoChanges = res.NoChanges
-					ss.SyncType = res.SyncType
-					ss.DeltaSource = res.DeltaSource
+					recordCycleResult(ss, res, time.Now())
+					if res.ParentWarning != "" {
+						// #1561: the cycle succeeded, but around a version that was gone or
+						// couldn't be confirmed; the heartbeat carries it too.
+						srcLog.Warn("previous version", "warning", res.ParentWarning, "delta_source", res.DeltaSource)
+					}
 					if res.CacheNote != "" {
 						// The cache refused an entry or failed to save. Not fatal, but it means this
 						// or the next cycle re-uploads everything, so it must be visible.
@@ -585,11 +585,6 @@ Examples:
 					if res.CostNote != "" {
 						// #991: the writer's quota won't count this cycle.
 						srcLog.Warn("cost tracking failed", "err", res.CostNote)
-					}
-					if res.Result != nil {
-						ss.UploadID = res.Result.UploadID
-						ss.Files = res.Result.TotalFiles
-						ss.Bytes = res.Result.TotalBytes
 					}
 					switch {
 					case res.NoChanges:
@@ -814,6 +809,31 @@ func runLoop(ctx context.Context, interval time.Duration, once bool, fn func(con
 		case <-t.C:
 			_ = fn(ctx)
 		}
+	}
+}
+
+// recordCycleResult updates ss, a source's heartbeat entry, after a cycle of
+// it that succeeded at now.
+func recordCycleResult(ss *fleet.SourceStatus, res *syncRunResult, now time.Time) {
+	ss.OK = true
+	ss.LastError = ""
+	ss.LastSuccess = now
+	ss.NoChanges = res.NoChanges
+	ss.SyncType = res.SyncType
+	ss.DeltaSource = res.DeltaSource
+	ss.Warning = res.ParentWarning // #1561
+	if res.Result != nil {
+		ss.UploadID = res.Result.UploadID
+		ss.Files = res.Result.TotalFiles
+		ss.Bytes = res.Result.TotalBytes
+	}
+	// #1561: the version the next cycle builds on, which `cargoship delete`
+	// warns about. A dry run changes nothing, so it stays as it was.
+	switch {
+	case res.Result != nil:
+		ss.HeadUploadID = res.Result.UploadID
+	case res.NoChanges:
+		ss.HeadUploadID = res.PrevUploadID
 	}
 }
 

@@ -87,6 +87,10 @@ type syncRunResult struct {
 	// CostNote carries a failure to record the cycle's cost against the writer's
 	// budget (#991), for the caller to log. The bytes are in S3 either way.
 	CostNote string
+	// ParentWarning says, for the heartbeat, that the version this cycle
+	// would have built on was gone, so it uploaded a full version, or that
+	// it couldn't be confirmed (#1561). Empty otherwise.
+	ParentWarning string
 }
 
 // runOneSync performs exactly one incremental-sync cycle headlessly (no prints, no
@@ -114,13 +118,33 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	deltaSource := prev.source
 	cacheNote := prev.note
 	// #1506: the version read from S3 is looked at again just before this
-	// cycle's version is written. One from the cache can't be: the writer
-	// can't read S3.
+	// cycle's version is written. #1561: so is one from the cache. The writer
+	// can't read its manifests, but its role lists its own prefix, so it can
+	// see whether the version is still stored; when it isn't, the cycle
+	// uploads a full version in the same dataset instead of chaining to it.
 	var parent *syncParent
-	if previousManifest != nil && deltaSource == deltaSourceS3 {
+	var parentWarning string
+	switch {
+	case previousManifest != nil && deltaSource == deltaSourceS3:
 		var err error
 		if parent, err = snapshotSyncParent(ctx, p.s3Client, p.bucket, p.prefix, previousManifest.UploadID); err != nil {
 			return nil, err
+		}
+	case previousManifest != nil && deltaSource == deltaSourceCache:
+		cp, err := checkCachedParent(ctx, p, previousManifest)
+		if err != nil {
+			return nil, err
+		}
+		parent, parentWarning = cp.parent, cp.warning
+		if cp.gone {
+			// The cached manifest is the dataset as the deleted version left
+			// it: diffed against, it would leave out what only that version
+			// stored. It names the dataset and the version, so the full
+			// version continues it (manifest.NextFullVersion, #1454).
+			prev.identity = previousManifest
+			previousManifest = nil
+			syncType = manifest.SyncTypeFull
+			deltaSource = deltaSourceNone
 		}
 	}
 	writeClient := parent.guard(p.s3Client)
@@ -161,11 +185,12 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		// whether the objects are still in S3, which is exactly what the trust window
 		// exists to bound. Letting a quiescent dataset's entry expire forces a periodic
 		// full re-establish, which is the intended cost.
-		return &syncRunResult{NoChanges: true, Delta: delta, SyncType: syncType, DeltaSource: deltaSource, CacheNote: cacheNote}, nil
+		return &syncRunResult{NoChanges: true, Delta: delta, SyncType: syncType, PrevUploadID: prevUploadID(previousManifest),
+			DeltaSource: deltaSource, CacheNote: cacheNote, ParentWarning: parentWarning}, nil
 	}
 	if p.dryRun {
 		return &syncRunResult{Delta: delta, SyncType: syncType, PrevUploadID: prevUploadID(previousManifest),
-			DeltaSource: deltaSource, CacheNote: cacheNote}, nil
+			DeltaSource: deltaSource, CacheNote: cacheNote, ParentWarning: parentWarning}, nil
 	}
 
 	// #1018: only deletions. Record them as a version of their own; the pipeline
@@ -184,7 +209,8 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 			return nil, err
 		}
 		res := &syncRunResult{Delta: delta, Result: &pipeline.Result{Success: true, UploadID: m.UploadID},
-			SyncType: syncType, PrevUploadID: previousManifest.UploadID, DeltaSource: deltaSource, CacheNote: cacheNote}
+			SyncType: syncType, PrevUploadID: previousManifest.UploadID, DeltaSource: deltaSource, CacheNote: cacheNote,
+			ParentWarning: parentWarning}
 		cacheEffective(p, res, m, previousManifest)
 		return res, nil
 	}
@@ -232,7 +258,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		return nil, fmt.Errorf("sync run: %w", err)
 	}
 	res := &syncRunResult{Delta: delta, Result: result, SyncType: syncType, PrevUploadID: previousUploadID,
-		DeltaSource: deltaSource, CacheNote: cacheNote}
+		DeltaSource: deltaSource, CacheNote: cacheNote, ParentWarning: parentWarning}
 	if !result.Success {
 		// Do NOT cache a partial upload. Its manifest would list files as stored that
 		// never landed, and the next delta would skip them forever — the one failure mode
@@ -287,6 +313,46 @@ func cacheEffective(p syncRunParams, res *syncRunResult, m, previous *manifest.M
 	}
 }
 
+// cachedParentCheck is what a cycle found about the version its manifest
+// cache entry describes, the one it builds on (#1561).
+type cachedParentCheck struct {
+	// parent is its stored state, checked again before the new version's
+	// manifest is written (syncParent.guard). nil when it is gone or couldn't
+	// be listed.
+	parent *syncParent
+	// gone is set when it is no longer stored: a delete removed it.
+	gone bool
+	// warning is for the heartbeat when it is gone or couldn't be listed.
+	warning string
+}
+
+// checkCachedParent lists the upload cached, the manifest cache's entry for
+// this source, names: the version a write-only writer builds on (#1561). The
+// writer can't read its manifests, so it doesn't see a `cargoship delete` of
+// that version, and its next cycle diffed against the cache and chained to
+// it, a version that doesn't restore. Its role lists its own prefix, so the
+// cycle looks. A listing S3 denies (a role without s3:ListBucket on the
+// prefix) leaves the cycle on the cache, as before, with a warning; any other
+// failure to list fails the cycle, as a failure to read S3 does.
+func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Manifest) (cachedParentCheck, error) {
+	parent, err := snapshotSyncParent(ctx, p.s3Client, p.bucket, p.prefix, cached.UploadID)
+	var changed *parentChangedError
+	switch {
+	case err == nil:
+		return cachedParentCheck{parent: parent}, nil
+	case errors.As(err, &changed):
+		return cachedParentCheck{gone: true, warning: fmt.Sprintf("upload %s, the version this source's manifest cache "+
+			"builds on, is no longer in s3://%s/%s (it was deleted), so this cycle uploads every file again as a full "+
+			"version of the dataset instead of chaining to it", cached.UploadID, p.bucket, p.prefix)}, nil
+	case isAccessDenied(err):
+		return cachedParentCheck{warning: fmt.Sprintf("can't confirm that upload %s, the version this cycle builds on, "+
+			"is still in s3://%s/%s: listing it was denied (%v). A delete of it isn't seen, and the next version would "+
+			"chain to it and not restore. Give this writer's role the policy `cargoship ghostship iam-policy --write-only` "+
+			"prints, as `ghostship init --mint` does, which lists its own prefix", cached.UploadID, p.bucket, p.prefix, err)}, nil
+	}
+	return cachedParentCheck{}, err
+}
+
 // Delta sources reported in syncRunResult.DeltaSource and fleet.SourceStatus.
 const (
 	deltaSourceS3    = "s3"
@@ -326,10 +392,12 @@ func (r previousManifestResolution) syncType() string {
 //   - cache only when S3 denies access: the write-only case this exists for (#1024).
 //     It used to be used on ANY error, so a broken chain (an ancestor deleted or
 //     lost) hid behind the cache, and the agent kept writing increments on an
-//     unrestorable HEAD while the heartbeat said OK.
-//   - any other S3 error fails the cycle (err): throttling, a KMS denial, a corrupt
-//     or archived manifest, a broken chain. Guessing would either diff against stale
-//     state or re-upload everything as a new chain (#992).
+//     unrestorable HEAD while the heartbeat said OK. KMS refusing the key of an
+//     encrypted manifest the writer may GET is a denial too (#1561, isDenial). The
+//     cycle then lists the cached version before building on it (checkCachedParent).
+//   - any other S3 error fails the cycle (err): throttling, a KMS failure other than
+//     a denial, a corrupt or archived manifest, a broken chain. Guessing would either
+//     diff against stale state or re-upload everything as a new chain (#992).
 //   - a rejected entry yields no manifest and a note. Failing closed means a needless
 //     full re-upload, which costs bandwidth; trusting a bad entry skips files, which
 //     loses data.
@@ -417,11 +485,16 @@ func isAccessDenied(err error) bool {
 }
 
 // isDenial reports whether e itself, not anything it wraps, is S3's access
-// denial: an API error coded AccessDenied or Forbidden, or an HTTP 403.
+// denial: an API error coded AccessDenied or Forbidden, or an HTTP 403. Or
+// KMS's, AccessDeniedException (#1561): the write-only policy lets a writer
+// GET its own manifests, but its kms:Decrypt is only through S3, so KMS
+// refuses it the key of an --encrypt-manifest one. That manifest is as
+// unreadable to it as one S3 refuses, and its cache stands in, as it always
+// did; counting the refusal as any other failure failed every cycle.
 func isDenial(e error) bool {
 	if apiErr, ok := e.(smithy.APIError); ok {
 		switch apiErr.ErrorCode() {
-		case "AccessDenied", "Forbidden":
+		case "AccessDenied", "Forbidden", "AccessDeniedException":
 			return true
 		}
 	}

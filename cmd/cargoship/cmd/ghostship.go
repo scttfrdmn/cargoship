@@ -77,7 +77,18 @@ with tag_chunks / --tag-chunks). It is deliberately delete-free and cannot reach
 another writer's data: a compromised writer can't delete anything, but PutObject
 lets it overwrite its own objects, chunks and manifests included. Only S3
 Versioning or Object Lock on the bucket keeps the overwritten bytes (audit with
-'cargoship fleet lock-status'). With --kms-key-arn it
+'cargoship fleet lock-status'). With --write-only, GetObject is only on the
+writer's own manifests, by exact name: writers/<id>/uploads/*/NAME for
+manifest.json.gz, manifest.json, manifest.encrypted.json.gz,
+manifest.encrypted.json, manifest.partial.json.gz and
+manifest.partial.encrypted.json.gz. It is denied on a direct upload's files
+(uploads/*/files/*), so the only data still readable is a file of a
+direct upload in the layout before v0.44.0 (uploads/<id>/<path>) whose name is
+exactly one of those six. An agent reads back a manifest whose PUT response
+was lost, and lists its own prefix to see that the version it builds on is
+still stored. To give an existing writer this policy, put it in place of the one
+attached to its IAM identity (for a minted writer, a new default version of
+the managed policy 'ghostship init --mint' created). With --kms-key-arn it
 also grants kms:GenerateDataKey and kms:Decrypt on that one key (AWS requires both to
 multipart-upload SSE-KMS objects).
 
@@ -139,7 +150,7 @@ Examples:
 	cmd.Flags().StringVar(&writerID, "writer-id", "", "Writer identity to scope the policy to (writers/<id>/). 'auto' derives a stable per-host id; empty scopes to the base prefix")
 	cmd.Flags().StringVar(&kmsKeyARN, "kms-key-arn", "", "KMS key ARN for encrypted uploads; adds kms:GenerateDataKey and kms:Decrypt (only through S3 with --write-only) scoped to that key")
 	cmd.Flags().StringVarP(&output, "output", "o", "", "Write the policy JSON to this file instead of stdout")
-	cmd.Flags().BoolVar(&writeOnly, "write-only", false, "Emit the strict write-only policy: only PutObject and PutObjectTagging on data (no GetObject, and kms:Decrypt only through S3); a ghostship agent then diffs against its local manifest cache")
+	cmd.Flags().BoolVar(&writeOnly, "write-only", false, "Emit the strict write-only policy: only PutObject and PutObjectTagging on data, GetObject only on its own manifests, and kms:Decrypt only through S3")
 	return cmd
 }
 

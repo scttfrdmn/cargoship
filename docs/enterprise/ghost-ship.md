@@ -306,12 +306,27 @@ By default it makes no AWS calls — attach the emitted `iam-policy.json` to a n
 identity with your own tooling. That policy is the genuine write-only footprint
 (`ghostship iam-policy --write-only` emits it standalone): `s3:PutObject` and
 `s3:PutObjectTagging` (used only with `tag_chunks: true`, for the lifecycle chunk tag) on
-the writer's own prefix, scoped `s3:ListBucket`, read-only `s3:GetObject` on its config, and
-on the fleet key `kms:GenerateDataKey` plus `kms:Decrypt` **only through S3**
-(`kms:ViaService`), which AWS requires for an SSE-KMS multipart upload. A compromised
-writer can't read back, decrypt, or delete any data, though `s3:PutObject` lets it
-overwrite objects in its own prefix (Versioning keeps the old versions). Without read
-access to its previous manifest, the agent diffs against its local manifest cache. With `--kms-key-arn`
+the writer's own prefix, scoped `s3:ListBucket`, read-only `s3:GetObject` on its config and
+on its own manifests by exact name, and on the fleet key `kms:GenerateDataKey` plus
+`kms:Decrypt` **only through S3** (`kms:ViaService`), which AWS requires for an SSE-KMS
+multipart upload. The manifest read is `writers/<id>/uploads/*/NAME`, one resource for each
+of `manifest.json.gz`, `manifest.json`, `manifest.encrypted.json.gz`,
+`manifest.encrypted.json`, `manifest.partial.json.gz` and
+`manifest.partial.encrypted.json.gz`, with an explicit deny on a direct upload's files
+(`writers/<id>/uploads/*/files/*`). A compromised writer can't decrypt or delete any data,
+though `s3:PutObject` lets it overwrite objects in its own prefix (Versioning keeps the old
+versions). It can't read back its data either, with one exception. IAM's `*` matches across
+`/`, so a file of a direct upload made before v0.44.0, which is stored at
+`uploads/<id>/<path>` rather than under `files/`, is readable if its name is exactly one of
+those six manifest names. No chunk is readable, and neither is a file named anything else,
+such as `k8s/manifest.yaml`. Its manifests name
+the files it backs up, their sizes and checksums, which it has already; it reads them so the
+agent diffs against what S3 holds, and reads back a manifest whose PUT response was lost
+([#1561](https://github.com/scttfrdmn/cargoship/issues/1561)). With
+`encrypt_manifest: true` it can't open them (it has no `kms:Decrypt` of its own), so the
+agent diffs against its local manifest cache. Before building on the version the cache
+names, it lists that version, and if a `cargoship delete` removed it, uploads a full version
+of the dataset instead of chaining to it. With `--kms-key-arn`
 the config skeleton also sets `s3_config.kms_key_id`, so the agent stores data and
 manifests under the key (see [Encryption](#encryption)). The bundle README walks through
 signing + uploading the config and `docker compose up -d`.
@@ -340,6 +355,20 @@ matched `init` in v0.46.0, a policy it emitted for `s3://BUCKET/BASE` covered on
 ([#997](https://github.com/scttfrdmn/cargoship/issues/997)). Regenerate with
 `ghostship iam-policy … --write-only --kms-key-arn …` and replace the attached policy
 before adding `kms_key_id` to the writer's config.
+:::
+
+::: tip Policies made before v0.51.0
+A writer policy made with an earlier release has no `s3:GetObject` on the writer's
+manifests ([#1561](https://github.com/scttfrdmn/cargoship/issues/1561)). The agent works as
+before: it diffs against its manifest cache, and can't read back a manifest whose PUT
+response was lost ([#1515](https://github.com/scttfrdmn/cargoship/issues/1515)), so that
+cycle fails and the next one uploads its changes again. Its `s3:ListBucket` already
+lets it see that the version it builds on was deleted. To grant the read, regenerate the
+policy with `ghostship iam-policy … --write-only` (add `--kms-key-arn …` as before) and make
+it the attached policy. For a writer made with `--mint`, that is a new default version of
+the managed policy `cargoship-writer-<id>` under the IAM path `/cargoship/`
+(`aws iam create-policy-version … --set-as-default`). `init --mint` won't re-mint a writer
+that exists: it refuses, so an existing writer is never re-keyed.
 :::
 
 ::: warning Data written from a signed config
@@ -609,7 +638,12 @@ The table shows each writer's host, the cargoship release it runs (`VERSION`), t
 version it runs (`CONFIG`, `-` when it has no versioned config), age, health, source count
 and last error. Upgrade any agent whose `VERSION` is behind before you re-sign its config
 with a newer release. A failed config refresh (`config_error`) and where each cycle's delta
-came from (`delta_source`) are only in `--json`. Given a prefix below the bucket root,
+came from (`delta_source`) are only in `--json`. So is each source's `head_upload_id`, the
+version its next cycle builds on. A cycle that worked around a problem without failing
+leaves a `warning`, which the table shows as the last error (`warning: …`) while the writer
+stays healthy and `fleet monitor` logs: the version the cache names was deleted, so the cycle
+uploaded a full version, or the agent couldn't list its own prefix to check
+([#1561](https://github.com/scttfrdmn/cargoship/issues/1561)). Given a prefix below the bucket root,
 `fleet status` that finds no writers says to try the bucket root, where signed-config agents
 report (on stderr with `--json`). A heartbeat that exists but
 can't be read, usually for lack of `kms:Decrypt`, is reported after the others, and

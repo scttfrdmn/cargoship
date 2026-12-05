@@ -19,6 +19,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -75,6 +76,12 @@ version, or one that reuses its data), or if a manifest under the prefix can't
 be read, so a dependent can't be ruled out. It checks again just before
 deleting, after the confirmation prompt. If the uploads under the prefix
 can't be listed at all, it refuses outright.
+
+An upload under a fleet writer's prefix, [BASE/]writers/<id>/, may be the
+version that writer builds on. When the writer's heartbeat there checked in
+within the last 2h (fleet monitor's default threshold) and names the upload as
+the newest version of a source, delete warns, in a dry run too, and names the
+writer. Stop the writer before deleting it.
 
 The upload is named by its S3 URL, as upload prints it, or by --bucket,
 --prefix and --upload-id. A flag given with the URL must agree with it.
@@ -200,6 +207,11 @@ Examples:
 				return err
 			}
 			guard.report(uploadID, overrides)
+			// #1561: a fleet writer building on this upload doesn't refuse
+			// the delete, but its operator should stop it first.
+			if w := liveWriterWarning(ctx, s3Client, bucket, prefix, uploadID, time.Now()); w != "" {
+				fmt.Print(w)
+			}
 
 			// #1310: count, list and delete the objects that exist. Most of the
 			// keys above are names the upload may have used (the manifest's
@@ -1230,6 +1242,45 @@ func underUploadRoots(keys []string, prefix, uploadID string) []string {
 // upload, is one of its partial manifest's names.
 func isPartialManifestName(name string) bool {
 	return name == manifest.PartialManifestFileNameGZ || name == manifest.PartialEncryptedManifestFileNameGZ
+}
+
+// liveWriterWarning is what delete says when a fleet writer is building on
+// upload uploadID (#1561): the writer's heartbeat, checked in within fleet
+// monitor's default threshold (fleet.DefaultStaleThreshold), names the upload
+// as a source's head_upload_id, the version its next cycle builds on. A
+// fleet writer's uploads are under its own prefix, [BASE/]writers/<id>, with
+// its heartbeat, so only a delete under such a prefix looks. "" when there is
+// nothing to say: not a writer's prefix, no heartbeat, a stale one, one that
+// names another upload, or one from before head_upload_id.
+func liveWriterWarning(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, now time.Time) string {
+	id, ok := fleet.WriterIDFromPrefix(prefix)
+	if !ok {
+		return ""
+	}
+	st, found, err := fleet.ReadWriterStatus(ctx, client, bucket, prefix)
+	switch {
+	case err != nil:
+		return fmt.Sprintf("\n⚠️  Couldn't read writer %s's heartbeat, so it isn't known whether the writer uses this upload: %v\n", id, err)
+	case !found:
+		return ""
+	}
+	age := st.Age(now)
+	if age > fleet.DefaultStaleThreshold {
+		return ""
+	}
+	var paths []string
+	for _, s := range st.Sources {
+		if s.HeadUploadID == uploadID {
+			paths = append(paths, s.Path)
+		}
+	}
+	if len(paths) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("\n⚠️  Writer %s (host %s) checked in %s ago, building on this upload: it is the newest version of "+
+		"the writer's backup of %s.\n   Stop the writer before deleting it. A writer that keeps running finds the "+
+		"upload gone at its next cycle and doesn't build on it; one that can't read its manifests uploads that "+
+		"source again in full.\n", id, orDash(st.Hostname), humanizeAge(age), strings.Join(paths, ", "))
 }
 
 // isFinalManifestName reports whether name, an object name inside an upload,
