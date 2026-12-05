@@ -129,7 +129,7 @@ Examples:
 
 			// Step 1: Encrypted or plain, and for an incremental version the whole
 			// dataset rather than that version's delta (#975).
-			m, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID, allowRelocated)
+			m, es, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID, allowRelocated)
 			if err != nil {
 				return err
 			}
@@ -142,8 +142,9 @@ Examples:
 			// also missed verify-on-restore (#283) and the dataset-relative
 			// layout (#287). One extraction path, one sanitizer. (#311)
 			// #1581: as restore (#1560), a read of data whose plaintext
-			// manifest isn't stored under the data's KMS key fails.
-			storage := manifest.NewManifestStorageGuard(s3Client, bucket, actualPrefix, uploadID).FailReads().Trust(trustPlaintext)
+			// manifest isn't stored under the data's KMS key fails; #1615: and
+			// so does one through a plaintext manifest of its chain.
+			storage := es.readGuard(s3Client, bucket, actualPrefix, uploadID, trustPlaintext)
 			extractor := manifest.NewSelectiveExtractor(m, storage, 0).
 				SetBucket(bucket).       // where the manifest actually came from (#335)
 				SetPrefix(actualPrefix). // and the prefix it came from (#1032)

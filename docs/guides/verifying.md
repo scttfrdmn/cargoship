@@ -148,16 +148,36 @@ Storing an object under the key takes the right to use the key. So `--deep` chec
 how each version's plaintext manifest is stored against how that version's data is
 stored. Since v0.51.0 it fails when the manifest isn't stored under the data's key:
 someone who can write to the bucket, but can't use the key, may have replaced an
-encrypted manifest with it, for example to leave a file out. `restore`,
-`restore jobs download`, `download` (and the DVC remote, which runs it),
+encrypted manifest with it, for example to leave a file out. `restore` (and the
+DVC remote, which runs it), `restore jobs download`, `download`,
 `browse` and the archive shell's `get`, `cat` and `head` refuse such a manifest
 the same way, and write nothing from it.
 
+Since v0.52.0 this covers every plaintext manifest of the chain a version
+resolves to, and the one read above all
+([#1615](https://github.com/scttfrdmn/cargoship/issues/1615)). Each is checked
+against the data it decides: the first of its own data objects that's found, or
+for a version that stores none (one that records only deletions), the data of the
+version before it. CargoShip looks for up to three objects of each version, each
+at its `p//uploads/…` key too (an archive synced to a trailing-slash prefix before
+v0.44.0 is stored there, [#1105](https://github.com/scttfrdmn/cargoship/issues/1105)).
+A version none of whose objects is found, because they were deleted or because
+S3 refuses a HEAD of a missing object to a reader without `s3:ListBucket`,
+doesn't block the read. The check moves on to the version before it, and when no
+data under a KMS key is found there either, the manifest is checked against each
+object read of that version. Before, a version was checked only against the objects under
+its own `uploads/<id>/`, so a planted manifest that named no data of its own
+passed, though it decided which of its ancestors' files were read. A version
+that changed the KMS key is checked against its own data's key, so a chain
+synced under one key and then another still reads. A version linked to one that
+records another dataset is refused as well, whatever its manifest's form.
+
 Plain `verify` and `--quick` read no data, so they can't refuse the manifest.
-They read how one of the upload's data objects is stored (one HEAD request, and
-a second for the manifest object only when that data is under a KMS key) and
-warn when `--deep` would refuse it. The exit code still reports only the
-manifest's consistency.
+They read how one data object of the version read is stored (one HEAD request,
+and a second for the manifest object only when that data is under a KMS key) and
+warn when `--deep` would refuse it. For a version that stores no data of its
+own, that object is the version before it's. The exit code still reports only
+the manifest's consistency. Only `--deep` checks the older versions' manifests.
 
 A manifest written before v0.44.0 was stored under the bucket's default
 encryption, so it can't be checked this way, and gets a warning instead. If you

@@ -202,11 +202,11 @@ func TestManifestStorageGuard_EachVersionAgainstItsOwnManifest(t *testing.T) {
 	assert.Equal(t, "v1", ue.UploadID)
 }
 
-// TestManifestStorageGuard_CheckObject pins the check verify makes without
+// TestManifestStorageGuard_CheckHead pins the check verify makes without
 // --deep (#1581): it reads no data, so one HEAD of a data object shows how the
 // data is stored, and a second, of the manifest object read, only when that
 // data is under a KMS key.
-func TestManifestStorageGuard_CheckObject(t *testing.T) {
+func TestManifestStorageGuard_CheckHead(t *testing.T) {
 	const (
 		prefix = "p"
 		id     = "20261204-bbbb"
@@ -249,14 +249,20 @@ func TestManifestStorageGuard_CheckObject(t *testing.T) {
 		{name: "a manifest whose storage can't be read is refused",
 			objects: map[string]storedObject{chunk: {kms, recent}, plain: {kms, recent}},
 			headErr: map[string]error{plain: errors.New("throttled")}, src: plainSrc, wantRefus: true, wantHeads: 2},
+		{name: "a data object that isn't there is an error, not a refusal",
+			objects: map[string]storedObject{plain: {sses3, recent}}, src: plainSrc, wantErr: true,
+			wantHeads: 2}, // its key, then its legacy one (#1105)
 		{name: "a data object that can't be read is an error, not a refusal",
-			objects: map[string]storedObject{plain: {sses3, recent}}, src: plainSrc, wantErr: true, wantHeads: 1},
+			objects: map[string]storedObject{chunk: {kms, recent}, plain: {sses3, recent}},
+			headErr: map[string]error{chunk: errors.New("throttled")}, src: plainSrc, wantErr: true, wantHeads: 1},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &storageFakeS3{objects: tc.objects, headErr: tc.headErr}
-			g := NewManifestStorageGuard(f, "b", prefix, id).Trust(tc.trust)
-			err := g.CheckObject(context.Background(), tc.src, chunk)
+			m := &Manifest{UploadID: id, Prefix: prefix, Chunks: []ChunkEntry{{S3Key: chunk}}}
+			chain := NewReadChain(prefix, []*Manifest{m}, map[string]ManifestSource{id: tc.src})
+			g := NewManifestStorageGuard(f, "b", prefix, id).Chain(chain).Trust(tc.trust)
+			err := g.CheckHead(context.Background())
 			assert.Equal(t, tc.wantHeads, f.heads, "HEAD requests")
 			switch {
 			case tc.wantRefus:

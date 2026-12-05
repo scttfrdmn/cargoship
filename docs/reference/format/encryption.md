@@ -203,7 +203,12 @@ Three refusals protect a reader from a downgrade:
   that key, and storing an object under a key takes the right to use it. One
   stored without it may have replaced an encrypted manifest. A manifest
   written before v0.44.0 gets a warning instead, and
-  `--trust-plaintext-manifest` accepts one known to be genuine.
+  `--trust-plaintext-manifest` accepts one known to be genuine. Since v0.52.0
+  every plaintext manifest of the version chain a read resolves to is checked,
+  the one read above all, against the data it decides: the first data object
+  it stores of its own, or for a version that stores none, the version before
+  it's ([#1615](https://github.com/scttfrdmn/cargoship/issues/1615)). A chain
+  whose versions record different `dataset_id`s is refused too.
 - **An encrypted manifest that exists but can't be decrypted** is reported with
   the KMS error, not as a missing manifest (since v0.43.0,
   [#912](https://github.com/scttfrdmn/cargoship/issues/912)). A reader should not

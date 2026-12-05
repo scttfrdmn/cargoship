@@ -67,6 +67,30 @@ func ResolveEffective(ctx context.Context, m *Manifest, fetch ChainFetcher) (*Ma
 	return MergeChain(chain), nil
 }
 
+// ErrChainDatasetMismatch marks a version chain refused because an ancestor
+// records another dataset than the versions after it (#1615).
+var ErrChainDatasetMismatch = errors.New("the version chain links into another dataset")
+
+// ChainDatasetMismatchError is ErrChainDatasetMismatch for one link of a
+// chain: version UploadID, of a chain that records dataset Dataset, names
+// Parent, which records ParentDataset, as the version before it. Nothing
+// overrides the refusal, so it says how to remove the version (#1634 review).
+type ChainDatasetMismatchError struct {
+	UploadID, Dataset     string
+	Parent, ParentDataset string
+}
+
+func (e *ChainDatasetMismatchError) Error() string {
+	return fmt.Sprintf("resolve chain: upload %s names upload %s as the version before it, but %s records dataset %s "+
+		"and the versions from %s on record %s. CargoShip never links versions of two datasets, so upload %s's "+
+		"manifest was changed or put there by something else, and nothing is read through it. If upload %s isn't "+
+		"yours, remove it with `cargoship delete` of its uploads/%s URL: the versions before it then read as before",
+		e.UploadID, e.Parent, e.Parent, e.ParentDataset, e.UploadID, e.Dataset, e.UploadID, e.UploadID, e.UploadID)
+}
+
+// Unwrap returns ErrChainDatasetMismatch.
+func (e *ChainDatasetMismatchError) Unwrap() error { return ErrChainDatasetMismatch }
+
 // ResolveChain walks the PreviousManifestID chain from m (newest) back to the
 // root, returning the manifests newest-first (chain[0] == m). A cycle, or a
 // chain deeper than maxChainDepth, is an error — a corrupt chain must fail
@@ -74,6 +98,14 @@ func ResolveEffective(ctx context.Context, m *Manifest, fetch ChainFetcher) (*Ma
 // merged view should use ResolveEffective; verify uses this to validate each
 // version individually (single-manifest invariants hold per-manifest, not on
 // the merged view).
+//
+// #1615: every version of a chain records the same DatasetID (NextVersion
+// inherits it), so an ancestor that records another one than the versions
+// after it is refused with ErrChainDatasetMismatch. PreviousManifestID was
+// followed into any upload stored beside m: a planted manifest that named no
+// data and linked to an unrelated upload resolved to that upload's files. A
+// version that records no DatasetID (written before #521) is followed, as
+// before; the chain's dataset is then the first one an older version records.
 func ResolveChain(ctx context.Context, m *Manifest, fetch ChainFetcher) ([]*Manifest, error) {
 	if m == nil {
 		return nil, errors.New("resolve chain: nil manifest")
@@ -83,6 +115,7 @@ func ResolveChain(ctx context.Context, m *Manifest, fetch ChainFetcher) ([]*Mani
 	}
 	chain := []*Manifest{m}
 	seen := map[string]bool{m.UploadID: true}
+	dataset := m.DatasetID
 	cur := m
 	for cur.PreviousManifestID != "" {
 		prev := cur.PreviousManifestID
@@ -103,6 +136,13 @@ func ResolveChain(ctx context.Context, m *Manifest, fetch ChainFetcher) ([]*Mani
 		// a copy put in its place, and names that upload's objects.
 		if err := checkUploadID(anc, prev, ""); err != nil {
 			return nil, fmt.Errorf("resolve chain: ancestor %q: %w", prev, err)
+		}
+		if anc.DatasetID != "" {
+			if dataset != "" && anc.DatasetID != dataset {
+				return nil, &ChainDatasetMismatchError{UploadID: cur.UploadID, Dataset: dataset,
+					Parent: prev, ParentDataset: anc.DatasetID}
+			}
+			dataset = anc.DatasetID
 		}
 		seen[prev] = true
 		chain = append(chain, anc)
