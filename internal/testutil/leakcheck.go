@@ -111,16 +111,39 @@ func SkipIfShort(t *testing.T, reason string) {
 	}
 }
 
-// RequireNoGoroutineLeak is a simpler version that just checks for leaks without configuration
+// RequireNoGoroutineLeak fails t if the test leaves running a goroutine that
+// wasn't running when it called RequireNoGoroutineLeak. Call it first in the
+// test: it records the goroutines running now and checks when the test ends,
+// after the test's own cleanups (an httptest server's Close, say), retrying
+// while goroutines are still exiting. It used to check when it returned, at the
+// start of the test, so it flagged what earlier tests had left and never saw
+// what the test leaked.
+//
+// An idle keep-alive connection in an HTTP transport's pool isn't a leak, so
+// its net/http persistConn read and write loops are ignored. Don't use it in a
+// parallel test: goleak can't tell which test started a goroutine.
 func RequireNoGoroutineLeak(t *testing.T) {
 	t.Helper()
-	defer goleak.VerifyNone(t,
+	opts := []goleak.Option{
+		// Running before the test (an earlier test's idle keep-alives, say), so
+		// not the test's leak.
+		goleak.IgnoreCurrent(),
 		// Ignore common AWS SDK goroutines that may not cleanup immediately
 		goleak.IgnoreTopFunction("go.opencensus.io/stats/view.(*worker).start"),
 		goleak.IgnoreTopFunction("github.com/aws/aws-sdk-go-v2/internal/shareddefaults.init"),
 		// Ignore CloudWatch metrics publisher goroutine
 		goleak.IgnoreTopFunction("github.com/scttfrdmn/cargoship/pkg/aws/metrics.(*CloudWatchPublisher).startFlushTimer.func1"),
-	)
+		// An idle keep-alive connection in a transport's pool. Any function, not
+		// the top one: an idle read loop waits in internal/poll, which is on top.
+		goleak.IgnoreAnyFunction("net/http.(*persistConn).readLoop"),
+		goleak.IgnoreAnyFunction("net/http.(*persistConn).writeLoop"),
+	}
+	// Cleanups run last-registered first, so registering this before the test
+	// registers any of its own makes it run after them.
+	t.Cleanup(func() {
+		t.Helper()
+		goleak.VerifyNone(t, opts...)
+	})
 }
 
 // BenchmarkNoGoroutineLeak checks for goroutine leaks in benchmarks
