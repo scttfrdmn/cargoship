@@ -63,7 +63,7 @@ Examples:
 				// root, so it is refused.
 				b, base, perr := parseFleetURL(purgeData)
 				if perr != nil {
-					return fmt.Errorf("%w: invalid --purge-data URL: %w", ErrUsage, perr) // #1309
+					return fleetURLUsage("--purge-data URL", perr) // #1309
 				}
 				if base == "" {
 					return fmt.Errorf("%w: --purge-data needs the fleet base, s3://BUCKET/BASE (the same base given to 'ghostship init'), "+

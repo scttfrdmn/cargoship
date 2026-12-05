@@ -100,7 +100,7 @@ Examples:
 		RunE: func(cmd *cobra.Command, args []string) error {
 			bucket, prefix, err := parseFleetURL(args[0]) // #1309, #1611
 			if err != nil {
-				return fmt.Errorf("%w: invalid S3 URL: %w", ErrUsage, err)
+				return fleetURLUsage("S3 URL", err)
 			}
 			resolvedWriterID, err := pipeline.ResolveWriterID(writerID)
 			if err != nil {
@@ -493,7 +493,7 @@ Example:
 			}
 			bucket, base, err := parseFleetBase(configURL) // #1424, #1611
 			if err != nil {
-				return fmt.Errorf("%w: invalid --config-url: %w", ErrUsage, err)
+				return fleetURLUsage("--config-url", err)
 			}
 			id := writerID
 			for _, candidate := range []string{cfg.WriterID, cfg.ID} {

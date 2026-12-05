@@ -73,7 +73,7 @@ widening the writer's scope. `--writer-id auto` derives a valid one from the hos
 The ids `fleet` and `writers` are reserved: they name the layout's own segments
 ([#1424](https://github.com/scttfrdmn/cargoship/issues/1424)). For the same reason
 the fleet base (`s3://BUCKET/BASE` in `init`, `sign-config --config-url`,
-`run --config-url`, `run SOURCE_DIR S3_URL` and `iam-policy`) can't have a `writers`
+`run --config-url`, `run SOURCE_DIR S3_URL` and `iam-policy --writer-id`) can't have a `writers`
 segment: with the base `writers`, every writer's control prefix, `writers/fleet/<id>/`,
 would sit inside the data prefix of the writer named `fleet`, which that writer can write.
 No command takes a base with a `.` or `..` segment (`s3://BUCKET/.`, `s3://BUCKET/a/..`)

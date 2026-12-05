@@ -19,7 +19,7 @@ func CleanBase(base string) (string, error) {
 		if seg == "." || seg == ".." {
 			return "", fmt.Errorf("fleet base %q has a %q segment: S3 keys are literal, but the fleet's prefixes "+
 				"would resolve it, so the base would name another prefix than the one typed (#1611); give the base "+
-				"without one, or s3://BUCKET for the bucket root", base, seg)
+				"without one", base, seg)
 		}
 	}
 	return strings.Trim(path.Clean("/"+base), "/"), nil
