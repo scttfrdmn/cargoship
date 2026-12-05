@@ -133,9 +133,12 @@ type WriterStatus struct {
 	// ConfigError is set when the writer's last config refresh (pull mode) failed and it
 	// is still running the last-good config (#614): a stale-config signal visible to the
 	// control side. Empty when the running config is current.
-	ConfigError string         `json:"config_error,omitempty"`
-	UpdatedAt   time.Time      `json:"updated_at"`
-	Sources     []SourceStatus `json:"sources"`
+	ConfigError string `json:"config_error,omitempty"`
+	// UpdatedAt is when the writer wrote the heartbeat, on its clock. Omitted
+	// when zero: fleet status --json's row for a writer with no usable
+	// heartbeat has none, and used to report 0001-01-01 (#1592).
+	UpdatedAt time.Time      `json:"updated_at,omitzero"`
+	Sources   []SourceStatus `json:"sources"`
 
 	// StoredAt is when S3 stored the heartbeat, its LastModified, on the
 	// server's clock (#1418). ListWriterStatuses sets it. It isn't part of the

@@ -20,6 +20,7 @@ type chainVersion struct {
 	data      *storedObject // how its own chunk is stored; nil when it names none
 	foreign   []string      // other versions' chunks it names (a compacted version)
 	extra     map[string]storedObject
+	claim     string // the KMS key its manifest records its data under
 }
 
 // chunkOf is version id's chunk key under prefix p.
@@ -33,6 +34,9 @@ func buildChain(vs []chainVersion) (*storageFakeS3, *ReadChain) {
 	srcs := map[string]ManifestSource{}
 	for _, v := range vs {
 		m := &Manifest{UploadID: v.id, Prefix: "p"}
+		if v.claim != "" {
+			m.Encryption = &EncryptionMetadata{DataKMSKeyID: v.claim}
+		}
 		if v.data != nil {
 			m.Chunks = append(m.Chunks, ChunkEntry{S3Key: chunkOf(v.id)})
 			f.objects[chunkOf(v.id)] = *v.data
@@ -131,6 +135,56 @@ func TestManifestStorageGuard_JudgesEachPlaintextVersionOfTheChain(t *testing.T)
 		{name: "without the chain, the upload read is judged against all it reads",
 			chain: []chainVersion{{id: "v2", manifest: at(k2, recent), data: data(k2)},
 				{id: "v1", manifest: at(k1, recent), data: data(k1)}},
+			noChain: true, read: []string{chunkOf("v1")}, wantRefus: "v2"},
+
+		// #1618: a version compacted by prune names its former ancestors'
+		// objects, and their manifests are gone.
+		{name: "a compacted version after a key change",
+			chain: []chainVersion{{id: "v2", manifest: at(k2, recent), data: data(k2), foreign: []string{chunkOf("v1")},
+				extra: map[string]storedObject{chunkOf("v1"): at(k1, recent)}}},
+			read: []string{chunkOf("v1"), chunkOf("v2")}},
+		{name: "a compacted version with an encrypted manifest",
+			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k2, recent), data: data(k2),
+				foreign: []string{chunkOf("v1")}, extra: map[string]storedObject{chunkOf("v1"): at(k1, recent)}}},
+			read: []string{chunkOf("v1")}},
+		{name: "a compaction whose prune didn't delete the absorbed version",
+			chain: []chainVersion{{id: "v2", manifest: at(k2, recent), data: data(k2), foreign: []string{chunkOf("v1")},
+				extra: map[string]storedObject{chunkOf("v1"): at(k1, recent),
+					UploadKey("p", "v1", ManifestFileNameGZ): at(k1, recent)}}},
+			read: []string{chunkOf("v1"), chunkOf("v2")}},
+		{name: "a compacted version under a newer one",
+			chain: []chainVersion{{id: "v3", manifest: at(k2, recent), data: data(k2)},
+				{id: "v2", manifest: at(k2, recent), data: data(k2), foreign: []string{chunkOf("v1")},
+					extra: map[string]storedObject{chunkOf("v1"): at(k1, recent)}}},
+			read: []string{chunkOf("v1"), chunkOf("v3")}},
+		{name: "a planted manifest that names a pruned version's objects and none of its own",
+			chain: []chainVersion{{id: "v2", manifest: at(sses3, recent), foreign: []string{chunkOf("v1")},
+				extra: map[string]storedObject{chunkOf("v1"): at(k1, recent)}}},
+			read: []string{chunkOf("v1")}, wantRefus: "v2"},
+		{name: "a planted manifest whose own data isn't under a KMS key",
+			chain: []chainVersion{{id: "v2", manifest: at(sses3, recent), data: data(sses3), foreign: []string{chunkOf("v1")},
+				extra: map[string]storedObject{chunkOf("v1"): at(k1, recent)}}},
+			read: []string{chunkOf("v1")}, wantRefus: "v2"},
+		{name: "a planted manifest over a compacted version's own data",
+			chain: []chainVersion{{id: "v2", manifest: at(sses3, recent), data: data(k2), foreign: []string{chunkOf("v1")},
+				extra: map[string]storedObject{chunkOf("v1"): at(k1, recent)}}},
+			read: []string{chunkOf("v1")}, wantRefus: "v2"},
+		{name: "a planted manifest stored under another key than its own data",
+			chain: []chainVersion{{id: "v2", manifest: at(k1, recent), data: data(k2), foreign: []string{chunkOf("v1")},
+				extra: map[string]storedObject{chunkOf("v1"): at(k1, recent)}}},
+			read: []string{chunkOf("v1")}, wantRefus: "v2"},
+		{name: "a compacted version trusted on request doesn't vouch, but is trusted",
+			chain: []chainVersion{{id: "v2", manifest: at(sses3, recent), data: data(k2), foreign: []string{chunkOf("v1")},
+				extra: map[string]storedObject{chunkOf("v1"): at(k1, recent)}}},
+			read: []string{chunkOf("v1")}, trust: true, wantNote: "trusted on request"},
+		{name: "a planted ancestor that names a pruned version's objects, under a genuine HEAD",
+			chain: []chainVersion{{id: "v3", manifest: at(k2, recent), data: data(k2)},
+				{id: "v2", manifest: at(sses3, recent), foreign: []string{chunkOf("v1")},
+					extra: map[string]storedObject{chunkOf("v1"): at(k1, recent)}}},
+			read: []string{chunkOf("v1")}, wantRefus: "v2"},
+		{name: "without the chain, a pruned version's objects are judged against the upload read",
+			chain: []chainVersion{{id: "v2", manifest: at(k2, recent), data: data(k2), foreign: []string{chunkOf("v1")},
+				extra: map[string]storedObject{chunkOf("v1"): at(k1, recent)}}},
 			noChain: true, read: []string{chunkOf("v1")}, wantRefus: "v2"},
 	}
 	for _, tc := range tests {
