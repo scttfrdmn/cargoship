@@ -79,9 +79,9 @@ Examples:
   cargoship fleet status s3://backups/nas --json`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bucket, prefix, err := parseS3URL(args[0]) // #1118: the normalized prefix the agents write under
+			bucket, prefix, err := parseFleetURL(args[0]) // #1118, #1611: the normalized prefix the agents write under
 			if err != nil {
-				return fmt.Errorf("%w: invalid S3 target %q: %w", ErrUsage, args[0], err) // #1309
+				return fleetURLUsage(fmt.Sprintf("S3 target %q", args[0]), err) // #1309
 			}
 			profile, _ := cmd.Flags().GetString("profile")
 			region, _ := cmd.Flags().GetString("region")
@@ -269,9 +269,9 @@ Examples:
   cargoship fleet monitor s3://backups/nas --once`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bucket, prefix, err := parseS3URL(args[0]) // #1118: the normalized prefix the agents write under
+			bucket, prefix, err := parseFleetURL(args[0]) // #1118, #1611: the normalized prefix the agents write under
 			if err != nil {
-				return fmt.Errorf("%w: invalid S3 target %q: %w", ErrUsage, args[0], err) // #1309
+				return fleetURLUsage(fmt.Sprintf("S3 target %q", args[0]), err) // #1309
 			}
 			profile, _ := cmd.Flags().GetString("profile")
 			region, _ := cmd.Flags().GetString("region")
@@ -443,9 +443,9 @@ Examples:
 			if !ok {
 				return fmt.Errorf("%w: --fail-on must be critical, unknown or warn, got %q", ErrUsage, failOn)
 			}
-			bucket, base, err := parseS3URL(args[0]) // #1029: the lifecycle check is scoped to <base>/writers/
+			bucket, base, err := parseFleetURL(args[0]) // #1029, #1611: the lifecycle check is scoped to <base>/writers/
 			if err != nil {
-				return fmt.Errorf("%w: invalid S3 target %q: %w", ErrUsage, args[0], err) // #1309
+				return fleetURLUsage(fmt.Sprintf("S3 target %q", args[0]), err) // #1309
 			}
 			profile, _ := cmd.Flags().GetString("profile")
 			region, _ := cmd.Flags().GetString("region")
