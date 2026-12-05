@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -145,7 +146,7 @@ func TestWriterIAMPolicy(t *testing.T) {
 			Statement []struct {
 				Sid       string
 				Action    []string
-				Resource  string
+				Resource  policyResource
 				Condition map[string]map[string][]string
 			}
 		}
@@ -158,7 +159,7 @@ func TestWriterIAMPolicy(t *testing.T) {
 			// #990: SSE-KMS multipart needs kms:Decrypt. It may only be granted
 			// through S3, never for the writer to call KMS itself.
 			if hasAll(s.Action, "kms:Decrypt") {
-				if s.Resource != key {
+				if len(s.Resource) != 1 || s.Resource[0] != key {
 					t.Errorf("%s: kms:Decrypt on %q, want only the fleet key", s.Sid, s.Resource)
 				}
 				if got := s.Condition["StringLike"]["kms:ViaService"]; len(got) != 1 || got[0] != "s3.*.amazonaws.com" {
@@ -219,13 +220,55 @@ func TestWriterIAMPolicy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, want := range []string{
-			`"Resource": "arn:aws:s3:::my-bucket/uploads/*/manifest.*"`,
-			`"Resource": "arn:aws:s3:::my-bucket/uploads/*/files/*"`,
-		} {
-			if !strings.Contains(out, want) {
-				t.Errorf("policy lacks %s:\n%s", want, out)
+		want := []string{`"Resource": "arn:aws:s3:::my-bucket/uploads/*/files/*"`}
+		for _, name := range manifestObjectNames {
+			want = append(want, `"arn:aws:s3:::my-bucket/uploads/*/`+name+`"`)
+		}
+		for _, w := range want {
+			if !strings.Contains(out, w) {
+				t.Errorf("policy lacks %s:\n%s", w, out)
 			}
+		}
+	})
+
+	// #1561: IAM's "*" crosses "/", so a pattern like uploads/*/manifest.*
+	// would let a writer read any object under an upload named manifest.<x>:
+	// a file of a direct upload in the layout before #1020, which sits at
+	// uploads/<id>/<path> (k8s/manifest.yaml), or an object type added later.
+	// The read is by exact manifest name only. Every key below is checked
+	// against the policy with IAM's own matching.
+	t.Run("write-only GetObject reaches the manifests and nothing else (#1561)", func(t *testing.T) {
+		out, err := WriterIAMPolicy(WriterPolicyOptions{
+			Bucket: "fleet-bucket", DataPrefix: "writers/w1", ControlPrefix: "base/fleet/w1", WriteOnly: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		const up = "arn:aws:s3:::fleet-bucket/writers/w1/uploads/20261204-0123456789abcdef/"
+		for _, name := range manifestObjectNames {
+			if !canGetObject(t, out, up+name) {
+				t.Errorf("the writer can't read its manifest %s", name)
+			}
+		}
+		for _, key := range []string{
+			up + "k8s/manifest.yaml",                                          // a legacy direct upload's file
+			up + "k8s/manifest.json.bak",                                      // named like a manifest, but not one
+			up + "manifest.yaml",                                              // a future object type
+			up + "shard-0/chunk-1",                                            // a chunk
+			up + "shard-0/chunk-1.tar.zst",                                    // a chunk
+			up + "files/web/manifest.json",                                    // a direct upload's file named like a manifest
+			up + "files/manifest.json.gz",                                     // the same, at the top of files/
+			"arn:aws:s3:::fleet-bucket/writers/w1/status.json",                // the writer's heartbeat
+			"arn:aws:s3:::fleet-bucket/writers/w2/uploads/u/manifest.json.gz", // another writer
+		} {
+			if canGetObject(t, out, key) {
+				t.Errorf("the writer can read %s", key)
+			}
+		}
+		// What remains, said plainly in the docs: a legacy direct upload's
+		// file whose name is exactly a manifest's.
+		if !canGetObject(t, out, up+"k8s/manifest.json") {
+			t.Error("the documented residual changed: a legacy direct file named exactly manifest.json is readable")
 		}
 	})
 
@@ -246,6 +289,86 @@ func TestWriterIAMPolicy(t *testing.T) {
 			t.Error("empty bucket should error")
 		}
 	})
+}
+
+// policyResource decodes a statement's Resource, a string or a list.
+type policyResource []string
+
+func (r *policyResource) UnmarshalJSON(b []byte) error {
+	var one string
+	if err := json.Unmarshal(b, &one); err == nil {
+		*r = policyResource{one}
+		return nil
+	}
+	var many []string
+	if err := json.Unmarshal(b, &many); err != nil {
+		return err
+	}
+	*r = many
+	return nil
+}
+
+// iamGlob reports whether resource matches the IAM resource pattern, where
+// "*" matches any run of characters, "/" included, and "?" any one.
+func iamGlob(pattern, resource string) bool {
+	re := "^" + strings.NewReplacer(`\*`, ".*", `\?`, ".").Replace(regexp.QuoteMeta(pattern)) + "$"
+	return regexp.MustCompile(re).MatchString(resource)
+}
+
+// canGetObject reports whether policy lets its holder s3:GetObject the
+// object ARN resource, as IAM decides it for unconditioned statements: some
+// Allow names the action and matches, and no Deny does.
+func canGetObject(t *testing.T, policy, resource string) bool {
+	t.Helper()
+	var doc struct {
+		Statement []struct {
+			Effect    string
+			Action    []string
+			Resource  policyResource
+			Condition map[string]map[string][]string
+		}
+	}
+	if err := json.Unmarshal([]byte(policy), &doc); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	allowed := false
+	for _, s := range doc.Statement {
+		if !hasAll(s.Action, "s3:GetObject") {
+			continue
+		}
+		if len(s.Condition) > 0 {
+			t.Fatalf("a GetObject statement with a condition needs a real evaluator: %+v", s)
+		}
+		for _, p := range s.Resource {
+			if !iamGlob(p, resource) {
+				continue
+			}
+			if s.Effect == "Deny" {
+				return false
+			}
+			allowed = true
+		}
+	}
+	return allowed
+}
+
+func TestIAMGlob(t *testing.T) {
+	for _, tc := range []struct {
+		pattern, resource string
+		want              bool
+	}{
+		{"a/*/m.json", "a/x/m.json", true},
+		{"a/*/m.json", "a/x/y/m.json", true}, // "*" crosses "/"
+		{"a/*/m.json", "a/x/m.json.gz", false},
+		{"a/*/m.*", "a/x/k8s/m.yaml", true},
+		{"a/?/m", "a/x/m", true},
+		{"a/?/m", "a/xy/m", false},
+		{"a.b/*", "aXb/c", false}, // "." is literal
+	} {
+		if got := iamGlob(tc.pattern, tc.resource); got != tc.want {
+			t.Errorf("iamGlob(%q, %q) = %v, want %v", tc.pattern, tc.resource, got, tc.want)
+		}
+	}
 }
 
 // assertNoDestructive is the core safety invariant: an emitted writer policy must

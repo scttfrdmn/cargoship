@@ -31,7 +31,14 @@
       "Action": [
         "s3:GetObject"
       ],
-      "Resource": "arn:aws:s3:::fleet-bucket/writers/w1/uploads/*/manifest.*"
+      "Resource": [
+        "arn:aws:s3:::fleet-bucket/writers/w1/uploads/*/manifest.json.gz",
+        "arn:aws:s3:::fleet-bucket/writers/w1/uploads/*/manifest.json",
+        "arn:aws:s3:::fleet-bucket/writers/w1/uploads/*/manifest.encrypted.json.gz",
+        "arn:aws:s3:::fleet-bucket/writers/w1/uploads/*/manifest.encrypted.json",
+        "arn:aws:s3:::fleet-bucket/writers/w1/uploads/*/manifest.partial.json.gz",
+        "arn:aws:s3:::fleet-bucket/writers/w1/uploads/*/manifest.partial.encrypted.json.gz"
+      ]
     },
     {
       "Sid": "WriterNoDataRead",

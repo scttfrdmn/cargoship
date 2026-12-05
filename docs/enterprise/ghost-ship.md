@@ -307,11 +307,19 @@ identity with your own tooling. That policy is the genuine write-only footprint
 (`ghostship iam-policy --write-only` emits it standalone): `s3:PutObject` and
 `s3:PutObjectTagging` (used only with `tag_chunks: true`, for the lifecycle chunk tag) on
 the writer's own prefix, scoped `s3:ListBucket`, read-only `s3:GetObject` on its config and
-on its own manifests (`writers/<id>/uploads/*/manifest.*`, with an explicit deny on a direct
-upload's files), and on the fleet key `kms:GenerateDataKey` plus `kms:Decrypt` **only through
-S3** (`kms:ViaService`), which AWS requires for an SSE-KMS multipart upload. A compromised
-writer can't read back, decrypt, or delete any data, though `s3:PutObject` lets it
-overwrite objects in its own prefix (Versioning keeps the old versions). Its manifests name
+on its own manifests by exact name, and on the fleet key `kms:GenerateDataKey` plus
+`kms:Decrypt` **only through S3** (`kms:ViaService`), which AWS requires for an SSE-KMS
+multipart upload. The manifest read is `writers/<id>/uploads/*/NAME`, one resource for each
+of `manifest.json.gz`, `manifest.json`, `manifest.encrypted.json.gz`,
+`manifest.encrypted.json`, `manifest.partial.json.gz` and
+`manifest.partial.encrypted.json.gz`, with an explicit deny on a direct upload's files
+(`writers/<id>/uploads/*/files/*`). A compromised writer can't decrypt or delete any data,
+though `s3:PutObject` lets it overwrite objects in its own prefix (Versioning keeps the old
+versions). It can't read back its data either, with one exception. IAM's `*` matches across
+`/`, so a file of a direct upload made before v0.44.0, which is stored at
+`uploads/<id>/<path>` rather than under `files/`, is readable if its name is exactly one of
+those six manifest names. No chunk is readable, and neither is a file named anything else,
+such as `k8s/manifest.yaml`. Its manifests name
 the files it backs up, their sizes and checksums, which it has already; it reads them so the
 agent diffs against what S3 holds, and reads back a manifest whose PUT response was lost
 ([#1561](https://github.com/scttfrdmn/cargoship/issues/1561)). With

@@ -78,10 +78,13 @@ Attach `iam-policy.json` to a new IAM user (or role) — with your own tooling, 
 or the console. That policy grants exactly: `s3:PutObject` and `s3:PutObjectTagging`
 (used only with `tag_chunks: true`, for the lifecycle chunk tag) on `writers/lab-nas-1/*`,
 `s3:ListBucket` scoped to it, read-only `s3:GetObject` on `nas/fleet/lab-nas-1/*` (the
-config under the fleet base) and on the writer's own manifests,
-`writers/lab-nas-1/uploads/*/manifest.*` (denied on a direct upload's files), and on
-the fleet key `kms:GenerateDataKey` plus `kms:Decrypt` only through S3
-(`kms:ViaService`), which AWS requires for an SSE-KMS multipart upload. Nothing else.
+config under the fleet base) and on the writer's own manifests by exact name,
+`writers/lab-nas-1/uploads/*/manifest.json.gz` and the five other manifest names
+(denied on a direct upload's files), and on the fleet key `kms:GenerateDataKey` plus
+`kms:Decrypt` only through S3 (`kms:ViaService`), which AWS requires for an SSE-KMS
+multipart upload. Nothing else. [Ghost Ship](/enterprise/ghost-ship) lists the six names and the
+only data they still reach: a file of a direct upload made before v0.44.0 whose
+name is exactly one of them.
 
 Put the resulting access key + secret in `./lab-nas-1/aws-credentials` (standard AWS
 credentials-file format, mode 0600). `compose.yaml` mounts it read-only into the

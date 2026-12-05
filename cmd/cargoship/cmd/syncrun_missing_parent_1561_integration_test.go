@@ -53,18 +53,27 @@ func fleetRoleS3(base *s3.Client, writerPrefix string, read func(key string) boo
 	})
 }
 
-// manifestObjectsOnly is what the write-only policy lets a writer read since #1561:
-// its own uploads' manifest objects (uploads/*/manifest.*), never a direct
-// upload's files (uploads/*/files/*).
+// manifestObjectsOnly is what the write-only policy lets a writer read since
+// #1561, as IAM matches it: an Allow on uploads/*/NAME for each manifest
+// object name, where "*" crosses "/", and a Deny on uploads/*/files/*.
 func manifestObjectsOnly(writerPrefix string) func(string) bool {
 	uploads := manifest.UploadsPrefix(writerPrefix)
+	names := []string{
+		manifest.ManifestFileNameGZ, manifest.ManifestFileName,
+		manifest.EncryptedManifestFileNameGZ, manifest.EncryptedManifestFileName,
+		manifest.PartialManifestFileNameGZ, manifest.PartialEncryptedManifestFileNameGZ,
+	}
 	return func(key string) bool {
 		rest, ok := strings.CutPrefix(key, uploads)
-		if !ok {
+		if !ok || strings.Contains(rest, "/files/") {
 			return false
 		}
-		_, name, ok := strings.Cut(rest, "/")
-		return ok && !strings.HasPrefix(name, "files/") && strings.Contains("/"+name, "/manifest.")
+		for _, name := range names {
+			if strings.HasSuffix(rest, "/"+name) {
+				return true
+			}
+		}
+		return false
 	}
 }
 

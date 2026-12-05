@@ -26,8 +26,30 @@ type statement struct {
 	Sid       string              `json:"Sid"`
 	Effect    string              `json:"Effect"`
 	Action    []string            `json:"Action"`
-	Resource  string              `json:"Resource"`
+	Resource  resources           `json:"Resource"`
 	Condition map[string]condKeys `json:"Condition,omitempty"`
+}
+
+// resources is a statement's Resource: one ARN is written as a string, as
+// every statement had it before #1561, and several as a list.
+type resources []string
+
+// MarshalJSON writes r as IAM's Resource element: a string for one ARN, a
+// list for more.
+func (r resources) MarshalJSON() ([]byte, error) {
+	if len(r) == 1 {
+		return json.Marshal(r[0])
+	}
+	return json.Marshal([]string(r))
+}
+
+// manifestObjectNames are the object names of an upload's manifests, final
+// and partial, plaintext and encrypted (#1561): everything a write-only
+// writer may read under its uploads prefix.
+var manifestObjectNames = []string{
+	manifest.ManifestFileNameGZ, manifest.ManifestFileName,
+	manifest.EncryptedManifestFileNameGZ, manifest.EncryptedManifestFileName,
+	manifest.PartialManifestFileNameGZ, manifest.PartialEncryptedManifestFileNameGZ,
 }
 
 // condKeys is one IAM condition operator's key→values map (e.g.
@@ -53,9 +75,13 @@ type WriterPolicyOptions struct {
 	// kms:Decrypt only when S3 calls it on the writer's behalf (kms:ViaService), which
 	// SSE-KMS multipart uploads need (#990). A compromised writer can neither read
 	// back, decrypt, nor delete any data. It can read its own uploads' manifest
-	// objects (#1561), which name the files it backs up, their sizes and checksums,
-	// and the chunks, never a chunk or a file: so it reads back a manifest whose PUT
-	// response was lost (#1515), and an agent diffs against what S3 holds. An
+	// objects (#1561), by their exact names, which name the files it backs up, their
+	// sizes and checksums, and the chunks, never a chunk or a file: so it reads back a
+	// manifest whose PUT response was lost (#1515), and an agent diffs against what S3
+	// holds. The one data object it can read is a file of a direct upload in the
+	// layout before #1020 (uploads/<id>/<path>) whose name is exactly one of the
+	// manifest names (manifest.json, manifest.json.gz, and the encrypted and partial
+	// forms); a current direct upload's files, under uploads/<id>/files/, are denied. An
 	// --encrypt-manifest manifest it can't open, without kms:Decrypt of its own, so
 	// such an agent diffs against its local manifest cache. When false, the policy
 	// is delete-free but grants GetObject on the writer's own prefix (chain re-read)
@@ -108,7 +134,7 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 				Sid:      "WriterObjectAccess",
 				Effect:   "Allow",
 				Action:   objectActions,
-				Resource: objectResource,
+				Resource: resources{objectResource},
 			},
 			{
 				// ListBucket is a bucket-ARN action, gated to the writer's subtree
@@ -119,7 +145,7 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 				Sid:       "WriterListOwnPrefix",
 				Effect:    "Allow",
 				Action:    []string{"s3:ListBucket"},
-				Resource:  "arn:aws:s3:::" + o.Bucket,
+				Resource:  resources{"arn:aws:s3:::" + o.Bucket},
 				Condition: listCond,
 			},
 		},
@@ -127,23 +153,32 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 
 	if o.WriteOnly {
 		// #1561: the writer's own manifests, final and partial, plaintext and
-		// encrypted, are uploads/<id>/manifest.*. An IAM wildcard crosses "/",
-		// so the pattern also matches a direct upload's file named like one
-		// (uploads/<id>/files/…/manifest.json): the Deny keeps every file out.
-		// A chunk is uploads/<id>/shard-<n>/chunk-<m>…, which it doesn't match.
+		// encrypted, are uploads/<id>/<name> for the six manifestObjectNames,
+		// one resource each. An IAM wildcard crosses "/", so uploads/*/<name>
+		// also matches any object under an upload whose last segment is
+		// exactly <name>. A direct upload's files are uploads/<id>/files/…,
+		// which the Deny keeps out. What stays readable is a file of a direct
+		// upload in the layout before #1020 (uploads/<id>/<path>, which
+		// readers still accept) named exactly one of the six. A chunk
+		// (uploads/<id>/shard-<n>/chunk-<m>…) matches none, nor does a file
+		// such as k8s/manifest.yaml.
 		uploads := "arn:aws:s3:::" + o.Bucket + "/" + manifest.UploadsPrefix(p)
+		read := make(resources, 0, len(manifestObjectNames))
+		for _, name := range manifestObjectNames {
+			read = append(read, uploads+"*/"+name)
+		}
 		doc.Statement = append(doc.Statement,
 			statement{
 				Sid:      "WriterManifestRead",
 				Effect:   "Allow",
 				Action:   []string{"s3:GetObject"},
-				Resource: uploads + "*/manifest.*",
+				Resource: read,
 			},
 			statement{
 				Sid:      "WriterNoDataRead",
 				Effect:   "Deny",
 				Action:   []string{"s3:GetObject"},
-				Resource: uploads + "*/files/*",
+				Resource: resources{uploads + "*/files/*"},
 			})
 	}
 
@@ -154,7 +189,7 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 			Sid:      "WriterConfigRead",
 			Effect:   "Allow",
 			Action:   []string{"s3:GetObject"},
-			Resource: "arn:aws:s3:::" + o.Bucket + "/" + cp + "/*",
+			Resource: resources{"arn:aws:s3:::" + o.Bucket + "/" + cp + "/*"},
 		})
 	}
 
@@ -176,14 +211,14 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 			Sid:      "WriterKMS",
 			Effect:   "Allow",
 			Action:   kmsActions,
-			Resource: o.KMSKeyARN,
+			Resource: resources{o.KMSKeyARN},
 		})
 		if o.WriteOnly {
 			doc.Statement = append(doc.Statement, statement{
 				Sid:      "WriterKMSDecryptViaS3",
 				Effect:   "Allow",
 				Action:   []string{"kms:Decrypt"},
-				Resource: o.KMSKeyARN,
+				Resource: resources{o.KMSKeyARN},
 				Condition: map[string]condKeys{
 					"StringLike": {"kms:ViaService": {"s3.*.amazonaws.com"}},
 				},
