@@ -95,7 +95,9 @@ of `sync` runs appears as one dataset with several versions; see
 
 If the upload is killed part-way (Ctrl-C, a crash, a closed SSH session), run the
 same command again. In a terminal you're asked whether to resume; in a script, add
-`--resume`, or a new upload starts and the partial one stays in S3, billed. See
+`--resume`, or a new upload starts and the partial one stays in S3, billed. Since
+v0.51.0, `cargoship delete s3://BUCKET/PREFIX/uploads/<upload-id>` removes a
+partial upload you won't resume (`--dry-run` previews it). See
 [Resuming interrupted uploads](/guides/resuming).
 
 ## Preview cost first (optional)

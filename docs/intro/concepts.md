@@ -82,7 +82,17 @@ than misread, and so is one that requires a
 While an upload runs, a **partial manifest** (`manifest.partial.json.gz`, or
 `manifest.partial.encrypted.json.gz`) records progress so an interrupted upload can
 be [resumed](/guides/resuming). It is replaced by the final manifest when the upload
-completes.
+completes. Until then, the **interrupted upload**'s chunks are billed; since v0.51.0
+`cargoship delete` removes one that won't be resumed, and the **orphaned objects**
+a failed upload couldn't delete.
+
+Readers check the manifest before they trust it. Since v0.51.0 they refuse an
+**untrusted plaintext manifest**, one beside data under a KMS key that isn't
+stored under that key, since it may have replaced an encrypted one
+([more](/project/security#plaintext-manifests-over-kms-encrypted-data)). They also
+refuse a **relocated copy**, a manifest that records another upload's ID because
+it was copied or moved from it
+([more](/guides/inspecting#a-copied-or-moved-upload)).
 
 ## Archive
 

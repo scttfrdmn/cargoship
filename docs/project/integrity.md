@@ -123,7 +123,7 @@ This is enforced, not just claimed:
   standard-library tooling (`gzip`, `json`, `tar`) plus `zstd` — none of
   CargoShip's own code — proving the spec is sufficient for a third party to
   recover data in any language.
-- **Version fixtures** (`v2.0`, `v2.1`, `v2.2`) are checked in and must keep parsing and
+- **Version fixtures** (`v2.0`, `v2.1`, `v2.2`, `v2.3`) are checked in and must keep parsing and
   validating, so a format-version bump can't silently orphan older archives.
 
 If CargoShip disappeared tomorrow, your data would still come back with common
@@ -188,15 +188,21 @@ Being explicit about the boundaries is part of the model:
 - **Not tamper-proofing against an attacker with write access.** The checksums
   detect accidental corruption and bitrot. An adversary who can rewrite *both*
   a chunk and the manifest it's checksummed in could produce a self-consistent
-  forgery. For confidentiality and authenticated metadata, use
+  forgery. When the data is under a KMS key, readers refuse a plaintext manifest
+  that isn't stored under that key, which narrows this to someone who can use
+  the key: anyone allowed `kms:GenerateDataKey` on it, each fleet writer for its
+  own prefix included, can still write a plaintext manifest the check accepts
+  (see [Plaintext manifests over KMS-encrypted data](/project/security#plaintext-manifests-over-kms-encrypted-data)).
+  For confidentiality and authenticated metadata, use
   [manifest encryption](/project/security); for immutability, use S3 Object
   Lock — and audit that it's actually enabled with
   [`cargoship fleet lock-status`](/enterprise/ghost-ship), which reports bucket
   versioning + Object Lock + the abort-incomplete-MPU lifecycle rule.
 - **Fleet mode narrows the write-access threat.** A fleet agent's IAM is
-  **write-only and delete-free** (PutObject on its own `writers/<id>/` prefix, no
-  `s3:DeleteObject`, and `kms:Decrypt` only through S3 for SSE-KMS multipart
-  uploads), so a compromised agent cannot read other writers or delete anything.
+  **write-only and delete-free** (PutObject on its own `writers/<id>/` prefix,
+  GetObject only on its signed config and, since v0.51.0, its own manifests, no
+  `s3:DeleteObject`, and `kms:Decrypt` only through S3), so a compromised agent
+  cannot read its own or other writers' data, or delete anything.
   It *can* overwrite objects in its own prefix, chunks and manifests included:
   without S3 Versioning that replaces history. With S3 Versioning + Object Lock on
   the bucket, the earlier versions survive, and even a stolen *delete-capable*

@@ -158,10 +158,20 @@ See [live pricing](/guides/cost/estimate#live-pricing).
 
 - **Writer ID:** 1 to 63 characters from `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`,
   not only dots and without `..`. `ghostship init --mint` needs 47 or fewer, so
-  that the IAM user name `cargoship-writer-<id>` fits IAM's 64.
+  that the IAM user name `cargoship-writer-<id>` fits IAM's 64. Since v0.51.0 the
+  IDs `fleet` and `writers` are reserved, because they name segments of a fleet's
+  layout ([#1424](https://github.com/scttfrdmn/cargoship/issues/1424)).
+- **Fleet base:** since v0.51.0 a fleet base (`s3://BUCKET/BASE`) with a `writers`
+  segment, such as `s3://my-bucket/writers` or `s3://my-bucket/a/writers/b`, is
+  refused: the control prefixes under it would fall inside a writer's data prefix,
+  which that writer can write
+  ([#1424](https://github.com/scttfrdmn/cargoship/issues/1424)).
 - **File names** must be valid UTF-8; an upload that finds one that isn't fails,
   naming it ([#1003](https://github.com/scttfrdmn/cargoship/issues/1003)).
-- **Upload ID:** the UTC date and 8 random hex digits, such as `20260721-a1b2c3d4`.
+- **Upload ID:** the UTC date and 16 random hex digits, such as
+  `20261203-9f3a6c2e1b0d4f57`. An upload made before v0.51.0 has 8, such as
+  `20260721-a1b2c3d4`; both forms stay valid. A new upload refuses an ID already
+  in use ([#1436](https://github.com/scttfrdmn/cargoship/issues/1436)).
 
 ## See also
 

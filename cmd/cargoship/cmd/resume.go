@@ -141,6 +141,12 @@ Each state file contains upload progress, configuration, and file hashes.
 				return fmt.Errorf("resume failed: %w", err)
 			}
 			if !result.Success {
+				// #1622: the pipeline doesn't print an unconfirmed manifest's
+				// error, so this one isn't hidden behind the line below.
+				if u := unconfirmedManifest(result); u != nil {
+					return fmt.Errorf("%w. Run cargoship resume %s again: it writes the manifest if it isn't stored, "+
+						"and refuses with \"already completed\" if it is, and the upload is then complete", u, uploadID)
+				}
 				return fmt.Errorf("resume did not complete successfully")
 			}
 			// #991: an interrupted upload records no cost, so the completed upload

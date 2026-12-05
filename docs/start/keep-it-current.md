@@ -59,6 +59,8 @@ Useful flags:
 | `--dry-run` | Preview the delta; upload nothing. |
 | ~~`--checksum`~~ | **Not implemented; rejected with an error** ([#678](https://github.com/scttfrdmn/cargoship/issues/678)). Detection is size+mtime only — use `--force` to re-baseline a tree whose timestamps you do not trust. |
 | `--track-deletes` | Record files deleted locally, so restores reflect removals (opt-in; default is additive). |
+| `--allow-empty-source` | Sync a source that holds no files. Without it, such a sync is refused (exit `1`), since an unmounted share looks empty (since v0.51.0). |
+| `--max-delete-percent N` | With `--track-deletes`, the largest share (1-100) of the previous version's files one sync may record deleted. Default `50`; `100` turns the cap off. A sync over the cap is refused (exit `1`, since v0.51.0). |
 | `--force` | Ignore the previous manifest and do a full sync. |
 | `--project ID` | Count the sync against a [budget](/guides/cost/budgets). |
 | `--kms-key-id KEY` | Store data and manifests with SSE-KMS under your key; add `--encrypt-manifest` to encrypt the manifests too. |
@@ -97,6 +99,28 @@ credentials the cron user sees are the ones you configured in
 need setting in the crontab). A failed sync writes no version and exits non-zero, so
 alert on the exit code. There's nothing to resume after a failed sync: the next run
 compares against the last good version and uploads what's still missing.
+
+::: warning When a scheduled sync fails
+Since v0.51.0 these refusals stop a scheduled `sync` with exit `1`, every run, until
+you deal with them (see [An empty or shrinking source is refused](/guides/sync#an-empty-or-shrinking-source-is-refused)):
+
+- **An empty source.** A share that isn't mounted looks empty, so a sync of a
+  source that holds no files is refused. Mount it; if the directory really is
+  empty, pass `--allow-empty-source`.
+- **A mass deletion.** With `--track-deletes`, a sync that would record more than
+  50% of the previous version's files deleted is refused, since a partly mounted
+  source looks the same. If the deletions are real, pass `--max-delete-percent 100`
+  for that run.
+- **A version changed under it.** A sync fails when the version it builds on is
+  deleted, or rewritten by `dataset prune`, while it runs. The next run builds on
+  the dataset as it is then.
+
+A failed sync also deletes the objects it stored, so the role cron runs it as needs
+`s3:DeleteObject` on the prefix. Without it the objects stay, billed, under
+`uploads/<id>/`; `cargoship delete` removes them by the upload's URL (see
+[Deleting an interrupted upload](/guides/resuming#deleting-an-interrupted-upload)).
+See [Recovery](/reference/recovery#sync-exits-non-zero) for each message.
+:::
 
 ::: tip Scheduling `upload` instead?
 `sync` is the command for schedules. If a script re-runs `cargoship upload` after an
@@ -145,7 +169,7 @@ cargoship budget status --global                          # the org-wide ceiling
 ```
 
 Pass the same project to the scheduled job (`cargoship sync ... --project my-project`).
-`upload`, `sync`, `resume` and `ghostship run` refuse a run that would exceed a
+`upload`, `sync`, `create upload`, `migrate`, `resume` and `ghostship run` refuse a run that would exceed a
 configured quota *before* moving bytes, and record what each run stored. A global
 ceiling (`budget set --global`) applies to every run, with or without `--project`. A
 ghostship writer's budget is its writer id. "Spend" here is CargoShip's estimate,

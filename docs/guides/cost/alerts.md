@@ -52,7 +52,7 @@ Alerts fire on these conditions:
 | `volume_over_quota` | Volume exceeds the maximum quota |
 | `budget_projection` | At the burn rate over the project's history, spend passes the budget within 30 days |
 | `volume_projection` | At the volume rate over the project's history, volume passes the quota within 30 days |
-| `stale_writer` | A fleet writer's heartbeat is overdue, or a writer with data has none or an unparseable one (sent by `fleet monitor`, per writer) |
+| `stale_writer` | Sent by `fleet monitor`, per writer: a fleet writer's heartbeat is overdue, or a writer with data has none or an unparseable one. Since v0.51.0 also a writer that checks in but is unhealthy (a refused config, a source with no successful backup within `--threshold`, no sources, or a clock more than 5 minutes ahead of S3's), and a pass that finds no writers at all, unless `--allow-empty` is passed. See [Monitoring](/enterprise/ghost-ship#monitoring). |
 
 Each carries a severity: `info` (below threshold), `warning` (past threshold,
 under max), or `critical` (over max / action required). A cost alert's spend is

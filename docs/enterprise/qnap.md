@@ -1,20 +1,26 @@
 # QNAP / Synology NAS deployment
 
 Deploy a CargoShip [fleet writer](/enterprise/ghost-ship) on a NAS: an unattended,
-**write-only** agent that backs up the NAS's own directories to S3 on a schedule, pulls
-a **signed** config from S3, and cannot read back, decrypt, or delete anything — not
-even its own data. (It can overwrite objects in its own prefix; step 8 makes the
-history tamper-resistant.)
+**write-only** agent that backs up the NAS's own directories to S3 on a schedule and pulls
+a **signed** config from S3. It can list its own prefix and read its own manifests by
+exact name (S3 decrypts them under the fleet key on its behalf); it can't read any chunk
+or direct-upload file, delete anything, or reach another writer. With
+`encrypt_manifest: true` it can't open its manifests either. (It can overwrite objects in
+its own prefix; step 8 makes the history tamper-resistant.)
 
 Written for QNAP Container Station; Synology Container Manager is the same picture with
 its own volume paths. You drive setup from a **control machine** (your laptop) and the
 NAS only ever runs the agent.
 
 ::: tip Incremental sync works under the strict write-only policy
-A strict write-only identity **cannot read its previous manifest** from S3. CargoShip
-therefore keeps a **local manifest cache**: after each successful cycle it records what it
-stored, and the next cycle diffs against that instead of treating every file as new. So a
-write-only agent uploads only the delta — no read permission required.
+Since v0.51.0 the write-only policy lets the agent read its own manifests by exact name
+([#1561](https://github.com/scttfrdmn/cargoship/issues/1561)), so each cycle diffs
+against the previous manifest in S3 and uploads only the delta. A writer that can't read
+it, because the config sets `encrypt_manifest: true` or its policy was made before
+v0.51.0, uses a **local manifest cache** instead: after each successful cycle it records
+what it stored, and the next cycle diffs against that instead of treating every file as
+new. Either way a write-only agent uploads only the delta, with no read access to its
+data.
 
 The cache lives in the container's `cargoship-state` volume
 (`~/.cargoship/manifest-cache`), which is why the compose file mounts it: delete that
@@ -261,7 +267,7 @@ there:
 ```bash
 cargoship fleet status  s3://my-bucket              # host, release, config version, age, health
 cargoship fleet status  s3://my-bucket --json       # also config_error, delta_source
-cargoship fleet monitor s3://my-bucket --once       # alert on writers gone stale
+cargoship fleet monitor s3://my-bucket --once       # alert on stale or unhealthy writers, or none at all
 cargoship dashboard     s3://my-bucket              # TUI; press 6 for the Fleet tab
 ```
 
@@ -269,7 +275,7 @@ After the first backup finishes, the NAS has a row:
 
 ```
 WRITER     HOST       VERSION  CONFIG  AGE  HEALTHY  SOURCES  LAST ERROR
-lab-nas-1  lab-nas-1  0.50.0   v1      2m   yes      2        -
+lab-nas-1  lab-nas-1  0.51.1   v1      2m   yes      2        -
 ```
 
 `VERSION` is the cargoship release in the container, so a NAS still on an old image
@@ -347,7 +353,7 @@ CMK loses the data.
 | `Permission denied` reading `aws-credentials`, or an EC2 IMDS error | The container user can't read the file: `sudo chown 65532:65532 ~/cargoship/aws-credentials` on the NAS, keeping the mode 0600. |
 | Config refused: signature | The uploaded `config.yaml` no longer matches `config.yaml.sig`. Re-sign after **every** edit and upload both. |
 | Config refused: "widens scope" | You added a watch path (or enabled source deletion). That needs `allow_scope_expansion: true` in the signed config — deliberately, so a config pull cannot silently broaden what the NAS reads. |
-| Every cycle re-uploads everything | Check `delta_source` in `cargoship fleet status --json`. `none` every cycle means the manifest cache is not persisting — most often the `cargoship-state` volume is missing from the compose file, so the cache is recreated empty on each restart. A `manifest cache` warning in the agent log names the reason. Also expected for one cycle a month, when the 30-day trust window expires. |
+| Every cycle re-uploads everything | Check `delta_source` in `cargoship fleet status --json`. `none` every cycle means the agent has nothing to diff against: it can't read its previous manifest in S3 (`encrypt_manifest: true`, or a writer policy made before v0.51.0), and the manifest cache is not persisting — most often the `cargoship-state` volume is missing from the compose file, so the cache is recreated empty on each restart. A `manifest cache` warning in the agent log names the reason. Also expected for one cycle a month, when the 30-day trust window expires. |
 | `fleet status` reports a heartbeat it can't read, and exits 1 | The heartbeat is SSE-KMS under the fleet key. Give the control identity `kms:Decrypt` on the key. |
 | `fleet status` shows nothing | No heartbeat yet (give it one interval), or you pointed it at the fleet base. A signed-config agent writes its heartbeat at the bucket root, so use `s3://my-bucket`, not `s3://my-bucket/nas` ([#958](https://github.com/scttfrdmn/cargoship/issues/958)). |
 | Cycle fails: `cannot read the previous backup state` | The previous manifest exists but can't be read, and S3 didn't deny access (throttling, a KMS error, a corrupt object, a broken chain). Since v0.44.0 the agent fails the cycle instead of writing a new version on top of it. Fix the cause shown in `fleet status`; the error names the one-off `cargoship sync --force` that starts a new full version. |
@@ -359,7 +365,10 @@ CMK loses the data.
 - The agent runs as **non-root** (uid 65532) and mounts your data **read-only**.
 - Its IAM identity is **write-only and delete-free** — no `s3:DeleteObject`, no access to
   other writers, and (with `--write-only`) `kms:Decrypt` only through S3, for SSE-KMS
-  multipart uploads. A compromised NAS cannot delete or read back your backups. It can
+  multipart uploads and for reading its own manifests. It can list its own prefix and read
+  its own manifests by exact name; it can't read any chunk or direct-upload file. So a
+  compromised NAS cannot delete your backups or read their data back, though it can read
+  the manifests it wrote (with `encrypt_manifest: true`, not even those). It can
   overwrite objects in its own prefix, so enable Versioning and Object Lock (step 8).
 - With `--kms-key-arn`, the bundle's `config.yaml` sets `s3_config.kms_key_id`, so data and
   manifests are stored SSE-KMS under the fleet key. Add `encrypt_manifest: true` to also

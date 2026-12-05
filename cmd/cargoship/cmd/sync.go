@@ -1185,6 +1185,30 @@ func syncResultError(result *pipeline.Result) error {
 	if len(result.Errors) == 0 {
 		return fmt.Errorf("sync failed: the upload did not complete; no manifest was written, so rerun sync to upload the remaining files")
 	}
+	// #1622: the manifest's write failed, and whether S3 stored it anyway
+	// can't be told, so nothing was deleted. "No manifest was written" may be
+	// false here.
+	if u := unconfirmedManifest(result); u != nil {
+		return fmt.Errorf("sync failed: %w. Run sync again: if the manifest is stored, it finds upload %s as the "+
+			"newest version; if not, it uploads the changes again, and upload %s's objects stay in S3 with no manifest",
+			u, result.UploadID, result.UploadID)
+	}
 	return fmt.Errorf("sync failed with %d error(s); no manifest was written, so rerun sync to upload the remaining files: %w",
 		len(result.Errors), result.Errors[0])
+}
+
+// unconfirmedManifest returns the error of a run whose final manifest may or
+// may not be stored (#1622), or nil. The pipeline doesn't print it: each
+// command reports it, with how that command finishes the upload.
+func unconfirmedManifest(result *pipeline.Result) *pipeline.ManifestUnconfirmedError {
+	if result == nil {
+		return nil
+	}
+	for _, err := range result.Errors {
+		var u *pipeline.ManifestUnconfirmedError
+		if errors.As(err, &u) {
+			return u
+		}
+	}
+	return nil
 }

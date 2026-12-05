@@ -20,7 +20,7 @@ Throughout, replace the URL with the `s3://…/uploads/<upload-id>` URL that
 See what's in the upload without downloading any data:
 
 ```bash
-cargoship info s3://my-bucket/archives/uploads/20260721-a1b2c3d4
+cargoship info s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57
 ```
 
 This reads the manifest and prints totals (files, bytes, chunks, shards),
@@ -28,7 +28,7 @@ compression ratio, and encryption status. Add `--verbose` for per-shard detail o
 `--json` for scripting. To list individual files:
 
 ```bash
-cargoship list s3://my-bucket/archives/uploads/20260721-a1b2c3d4 --pattern '*.fastq'
+cargoship list s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57 --pattern '*.fastq'
 ```
 
 `list` prints each file with the absolute path it had when it was uploaded.
@@ -41,7 +41,7 @@ JSON document with the same files.
 ## Prove the data is intact
 
 ```bash
-cargoship verify --deep s3://my-bucket/archives/uploads/20260721-a1b2c3d4
+cargoship verify --deep s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57
 ```
 
 `--deep` downloads every stored object, recomputes its SHA-256 and compares it,
@@ -71,7 +71,7 @@ See [Verifying integrity](/guides/verifying) for the details.
 Get a single file back into a local directory:
 
 ```bash
-cargoship restore s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./restored \
+cargoship restore s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57 ./restored \
   --file path/inside/dataset.txt
 ```
 
@@ -86,7 +86,7 @@ For a disaster-recovery drill, restore the whole upload into an **empty**
 directory:
 
 ```bash
-cargoship restore s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./full-restore --all
+cargoship restore s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57 ./full-restore --all
 ```
 
 Files come back at their paths relative to the uploaded directory, with their
@@ -125,7 +125,7 @@ can be read. `restore` requests that, can price it first (`--dry-run`,
 To explore an archive like a filesystem without extracting it:
 
 ```bash
-cargoship shell s3://my-bucket/archives/uploads/20260721-a1b2c3d4
+cargoship shell s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57
 ```
 
 Then `ls`, `cd`, `cat`, `stat`, `find`, and `get` inside the archive. See

@@ -483,11 +483,16 @@ Examples:
 		Short: "Compare CargoShip costs vs competitors for benchmarking",
 		Long: `Calculate and compare costs for benchmark scenarios.
 
-Shows CargoShip's cost advantages:
-- Compression savings (20-70% data reduction)
-- Intelligent chunking (50% fewer requests)
-- Storage tier optimization (30-60% cost reduction)
-- Deduplication (variable savings)
+Models what CargoShip's packing changes against a tool that stores one object
+per file:
+- Compression, at the --compression-ratio you give it
+- Chunking: one PUT per chunk instead of one per file
+- The storage class you choose (--storage-class)
+- Deduplication, at the --dedup-ratio you give it
+
+The ratios are your inputs, not measurements: measure them on a sample of your
+data. Prices are AWS's (the Price List, else CargoShip's built-in table), less
+any contract pricing set under cost_control.pricing.
 
 Output format is JSON for easy integration with benchmark scripts.
 

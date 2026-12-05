@@ -29,6 +29,14 @@ func TestSyncResultError(t *testing.T) {
 			wantErr: true,
 			want:    []string{"2 error(s)", "rerun sync", "chunk-1"},
 		},
+		{
+			// #1622: the manifest may be stored, so the sync must not say none was.
+			name: "manifest may or may not be stored",
+			result: &pipeline.Result{UploadID: "u-1622", Interrupted: true, Errors: []error{&pipeline.ManifestUnconfirmedError{
+				Bucket: "b", Key: "p/uploads/u-1622/manifest.json.gz", WriteErr: chunkErr, ReadErr: errors.New("i/o timeout")}}},
+			wantErr: true,
+			want:    []string{"may or may not be stored", "Nothing was deleted", "Run sync again", "u-1622"},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -43,6 +51,9 @@ func TestSyncResultError(t *testing.T) {
 			}
 			if tc.result != nil && len(tc.result.Errors) > 0 {
 				assert.ErrorIs(t, err, chunkErr)
+			}
+			if tc.result != nil && tc.result.Interrupted {
+				assert.NotContains(t, err.Error(), "no manifest was written")
 			}
 		})
 	}

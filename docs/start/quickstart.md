@@ -61,15 +61,16 @@ ends with a summary and the commands for the next steps:
 ...
 📍 Location:
    S3 URL:            s3://my-bucket/archives
-   Manifest:          s3://my-bucket/archives/uploads/20260721-a1b2c3d4/manifest.json.gz
+   Manifest:          s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57/manifest.json.gz
 
 💡 Next steps:
-   • Verify upload:     cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4 --deep
-   • View info:         cargoship info s3://my-bucket/archives/uploads/20260721-a1b2c3d4
-   • List files:        cargoship list s3://my-bucket/archives/uploads/20260721-a1b2c3d4
+   • Verify upload:     cargoship verify s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57 --deep
+   • View info:         cargoship info s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57
+   • List files:        cargoship list s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57
 ```
 
-`20260721-a1b2c3d4` is the **upload ID**: the date plus 16 hex digits, or 8 for an upload made before v0.51.0, like this one. The
+`20261203-9f3a6c2e1b0d4f57` is the **upload ID**: the date plus 16 hex digits
+(an upload made before v0.51.0 has 8). The
 `s3://…/uploads/<upload-id>` URL is how every later command refers to this
 upload, so keep it. `--quiet` prints none of this; in a script, use `--json`,
 which prints the ID as `upload_id`. You can also find it later with
@@ -83,8 +84,8 @@ uploading.
 ## 4. Prove it's really there
 
 ```bash
-cargoship info s3://my-bucket/archives/uploads/20260721-a1b2c3d4
-cargoship verify --deep s3://my-bucket/archives/uploads/20260721-a1b2c3d4
+cargoship info s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57
+cargoship verify --deep s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57
 ```
 
 `info` summarises the manifest. `verify --deep` downloads every stored object and
@@ -95,7 +96,7 @@ the manifest is consistent and reads none of your data.
 ## 5. Restore a file back
 
 ```bash
-cargoship restore s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./restored \
+cargoship restore s3://my-bucket/archives/uploads/20261203-9f3a6c2e1b0d4f57 ./restored \
   --file path/inside/dataset.txt
 ```
 
