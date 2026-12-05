@@ -358,7 +358,10 @@ user `cargoship-writer-<id>`, attaches the write-only policy, creates an access 
 writes `aws-credentials` (0600) into the bundle, and runs the #529 access preflight.
 Decommission with **`cargoship ghostship scuttle <id>`** — it deletes the access keys,
 detaches + deletes the cargoship-managed policy, and deletes the user (idempotent; only
-the cargoship policy is deleted). `--purge-data s3://BUCKET/BASE --yes` additionally
+the cargoship policy is deleted). It deletes the policy's non-default versions first,
+which IAM requires before it deletes a policy, so a policy edited in place no longer
+stops `scuttle` before `--purge-data`
+([#1613](https://github.com/scttfrdmn/cargoship/issues/1613)). `--purge-data s3://BUCKET/BASE --yes` additionally
 deletes that writer's `<BASE>/fleet/<id>/` config and any `<BASE>/writers/<id>/` data. The
 base is required, so the purge can't reach another fleet in the same bucket.
 
@@ -651,15 +654,18 @@ signed-config agents, point the commands at the bucket root:
 
 ```bash
 cargoship fleet status  s3://my-bucket                # last check-in and health, per writer
-cargoship fleet status  s3://my-bucket --json         # also config_error, delta_source
+cargoship fleet status  s3://my-bucket --json         # also delta_source
 cargoship fleet monitor s3://my-bucket --once         # alert on stale or unhealthy writers, or none at all
 ```
 
-The table shows each writer's host, the cargoship release it runs (`VERSION`), the config
-version it runs (`CONFIG`, `-` when it has no versioned config), age, health, source count
-and last error. Upgrade any agent whose `VERSION` is behind before you re-sign its config
-with a newer release. A failed config refresh (`config_error`) and where each cycle's delta
-came from (`delta_source`) are only in `--json`. So is each source's `head_upload_id`, the
+The table shows each writer's host, its instance (`INSTANCE`, the start of the id an agent
+draws each time it starts; `--json` has the whole `instance_id`), the cargoship release it
+runs (`VERSION`), the config version it runs (`CONFIG`, `-` when it has no versioned config),
+age, health, source count and last error. Upgrade any agent whose `VERSION` is behind before
+you re-sign its config with a newer release. A writer whose last config pull was refused
+(`config_error`) is `HEALTHY NO`, with the refusal as its last error, as `fleet monitor`
+alerts on it ([#1613](https://github.com/scttfrdmn/cargoship/issues/1613)). Where each
+cycle's delta came from (`delta_source`) is only in `--json`. So is each source's `head_upload_id`, the
 version its next cycle builds on. A cycle that worked around a problem without failing
 leaves a `warning`, which the table shows as the last error (`warning: …`) while the writer
 stays healthy and `fleet monitor` logs: the version the cache names was deleted, so the cycle
@@ -693,6 +699,14 @@ has had no successful backup for longer than `--threshold` or has none recorded 
 records successes only since it started), when it lists no sources, or when its clock ran
 more than 5 minutes ahead of S3's. A source that failed its last cycle but succeeded within
 `--threshold` is logged as degraded, not alerted on.
+
+Run as a daemon (without `--once`), `fleet monitor` also remembers the `instance_id` each
+writer's heartbeat carries ([#1613](https://github.com/scttfrdmn/cargoship/issues/1613)).
+An agent draws a new one each time it starts, so a new id is logged as a restart. An id
+that comes back after another one means two agents are running as one writer, taking turns
+writing its heartbeat: one bundle deployed on two boxes, which the compose file gives the
+same host name. Either one keeps the writer looking fresh, so the writer is alerted on as
+unhealthy. Compare the `INSTANCE` column of successive `fleet status` runs to check by hand.
 
 A pass that finds **no writer at all** fails and alerts too: the URL is usually wrong.
 Given a prefix below the bucket root, it prints the bucket-root URL, where signed-config

@@ -266,7 +266,7 @@ there:
 
 ```bash
 cargoship fleet status  s3://my-bucket              # host, release, config version, age, health
-cargoship fleet status  s3://my-bucket --json       # also config_error, delta_source
+cargoship fleet status  s3://my-bucket --json       # also delta_source
 cargoship fleet monitor s3://my-bucket --once       # alert on stale or unhealthy writers, or none at all
 cargoship dashboard     s3://my-bucket              # TUI; press 6 for the Fleet tab
 ```
@@ -274,14 +274,15 @@ cargoship dashboard     s3://my-bucket              # TUI; press 6 for the Fleet
 After the first backup finishes, the NAS has a row:
 
 ```
-WRITER     HOST       VERSION  CONFIG  AGE  HEALTHY  SOURCES  LAST ERROR
-lab-nas-1  lab-nas-1  0.51.1   v1      2m   yes      2        -
+WRITER     HOST       INSTANCE  VERSION  CONFIG  AGE  HEALTHY  SOURCES  LAST ERROR
+lab-nas-1  lab-nas-1  6f1c2a9e  0.51.1   v1      2m   yes      2        -
 ```
 
 `VERSION` is the cargoship release in the container, so a NAS still on an old image
 stands out. `CONFIG` is the
 config `version` it runs: after you publish a new one, a NAS that still shows the old
-number refused it, and `fleet status --json` gives the reason in `config_error`.
+number refused it: it shows `HEALTHY NO`, with the reason as its `LAST ERROR`
+(`config_error` in `fleet status --json`).
 
 `fleet status`'s HOST column is the container's host name. The compose file `init`
 writes sets it with `hostname:`, to the writer id, so it stays the same when the
@@ -357,7 +358,7 @@ CMK loses the data.
 | `fleet status` reports a heartbeat it can't read, and exits 1 | The heartbeat is SSE-KMS under the fleet key. Give the control identity `kms:Decrypt` on the key. |
 | `fleet status` shows nothing | No heartbeat yet (give it one interval), or you pointed it at the fleet base. A signed-config agent writes its heartbeat at the bucket root, so use `s3://my-bucket`, not `s3://my-bucket/nas` ([#958](https://github.com/scttfrdmn/cargoship/issues/958)). |
 | Cycle fails: `cannot read the previous backup state` | The previous manifest exists but can't be read, and S3 didn't deny access (throttling, a KMS error, a corrupt object, a broken chain). Since v0.44.0 the agent fails the cycle instead of writing a new version on top of it. Fix the cause shown in `fleet status`; the error names the one-off `cargoship sync --force` that starts a new full version. |
-| Writer shows `config_error` but stays healthy | Working as designed: a bad config refresh keeps the **last-good** config running. Fix and re-upload; the next cycle adopts it. |
+| Writer shows `HEALTHY NO` with a refused config as its last error (`config_error`) | A bad config refresh keeps the **last-good** config running, and backups go on; the writer is unhealthy until it runs the config you published. Fix and re-upload; the next cycle adopts it. |
 | Looking for a metrics or health endpoint | There isn't one. The agent is outbound-only; `fleet status` and `docker logs` are the status channels. |
 
 ## Security notes

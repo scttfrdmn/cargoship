@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -99,4 +100,48 @@ func fleetCheckError(p fleetPass, budgetErr error) error {
 		return nil
 	}
 	return fmt.Errorf("fleet check: %s", strings.Join(problems, "; "))
+}
+
+// maxInstanceHistory bounds the instance ids fleet monitor remembers per
+// writer.
+const maxInstanceHistory = 8
+
+// instanceTracker holds the instance ids each writer's heartbeat has carried,
+// newest last, across one fleet monitor's passes (#1613). An agent draws a
+// new instance id each time it starts, so a new one is a restart. An earlier
+// one coming back means two agents run as the writer, taking turns writing
+// its heartbeat: one bundle on two boxes, which the compose file gives the
+// same host name. Each keeps the writer fresh while the other is gone. A
+// monitor run with --once makes one pass, so it sees neither.
+type instanceTracker map[string][]string
+
+// observe records that writer's heartbeat carries instance id. previous is
+// the id it carried before, when that differs, and returned reports whether
+// id is one it carried before that. A heartbeat without an id isn't recorded.
+func (tr instanceTracker) observe(writer, id string) (previous string, returned bool) {
+	seen := tr[writer]
+	if id == "" || (len(seen) > 0 && seen[len(seen)-1] == id) {
+		return "", false
+	}
+	if len(seen) > 0 {
+		previous = seen[len(seen)-1]
+	}
+	if i := slices.Index(seen, id); i >= 0 {
+		returned = true
+		seen = slices.Delete(seen, i, i+1)
+	}
+	seen = append(seen, id)
+	if len(seen) > maxInstanceHistory {
+		seen = seen[len(seen)-maxInstanceHistory:]
+	}
+	tr[writer] = seen
+	return previous, returned
+}
+
+// instanceProblem says that a writer's heartbeat went from instance previous
+// back to id, one it carried before (#1613).
+func instanceProblem(previous, id string) string {
+	return fmt.Sprintf("its heartbeat's instance_id went from %s back to %s, which it carried before: two agents are "+
+		"running as this writer, taking turns writing its heartbeat, so it looks fresh while either one runs (#1613)",
+		shortInstanceID(previous), shortInstanceID(id))
 }

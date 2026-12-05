@@ -34,6 +34,11 @@ checked too, and alerted on as unhealthy (#1420), when:
 A source that failed its last cycle but succeeded within the threshold is
 logged as degraded, not alerted on.
 
+Without --once, the monitor remembers the instance_id each writer's heartbeat
+carries, which an agent draws each time it starts (#1613). A new one is logged
+as a restart. One that comes back after another is two agents running as one
+writer, taking turns writing its heartbeat, so the writer is alerted on.
+
 A pass that finds no writer at all fails and alerts too (#1421): the URL is
 usually wrong. For a prefix below the bucket root it prints the bucket-root
 URL that --config-url agents report under. --allow-empty accepts an empty

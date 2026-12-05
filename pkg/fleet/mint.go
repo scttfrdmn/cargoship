@@ -38,6 +38,8 @@ type IAMWriterAPI interface {
 	ListAttachedUserPolicies(ctx context.Context, in *iam.ListAttachedUserPoliciesInput, optFns ...func(*iam.Options)) (*iam.ListAttachedUserPoliciesOutput, error)
 	DetachUserPolicy(ctx context.Context, in *iam.DetachUserPolicyInput, optFns ...func(*iam.Options)) (*iam.DetachUserPolicyOutput, error)
 	DeletePolicy(ctx context.Context, in *iam.DeletePolicyInput, optFns ...func(*iam.Options)) (*iam.DeletePolicyOutput, error)
+	ListPolicyVersions(ctx context.Context, in *iam.ListPolicyVersionsInput, optFns ...func(*iam.Options)) (*iam.ListPolicyVersionsOutput, error)
+	DeletePolicyVersion(ctx context.Context, in *iam.DeletePolicyVersionInput, optFns ...func(*iam.Options)) (*iam.DeletePolicyVersionOutput, error)
 	DeleteUser(ctx context.Context, in *iam.DeleteUserInput, optFns ...func(*iam.Options)) (*iam.DeleteUserOutput, error)
 	ListPolicies(ctx context.Context, in *iam.ListPoliciesInput, optFns ...func(*iam.Options)) (*iam.ListPoliciesOutput, error)
 }
@@ -180,9 +182,45 @@ func deleteOwnPolicy(ctx context.Context, api IAMWriterAPI, name, arn string) er
 		}
 		arn = found
 	}
+	if err := deletePolicyVersions(ctx, api, arn); err != nil {
+		return err
+	}
 	if _, err := api.DeletePolicy(ctx, &iam.DeletePolicyInput{PolicyArn: aws.String(arn)}); err != nil {
 		if !isNoSuchEntity(err) {
 			return fmt.Errorf("delete policy %s: %w", arn, err)
+		}
+	}
+	return nil
+}
+
+// deletePolicyVersions deletes every version of the policy arn but the default
+// one (#1613). IAM refuses DeletePolicy while a non-default version exists,
+// and giving a writer a new policy the documented way, a new default version
+// (#1561), leaves the old one behind: scuttle then failed before --purge-data,
+// every re-run the same way, and `init --mint` refused with "policy exists".
+// A policy that is already gone is not an error.
+func deletePolicyVersions(ctx context.Context, api IAMWriterAPI, arn string) error {
+	var old []string
+	pager := iam.NewListPolicyVersionsPaginator(api, &iam.ListPolicyVersionsInput{PolicyArn: aws.String(arn)})
+	for pager.HasMorePages() {
+		page, err := pager.NextPage(ctx)
+		if err != nil {
+			if isNoSuchEntity(err) {
+				return nil
+			}
+			return fmt.Errorf("list versions of policy %s: %w", arn, err)
+		}
+		for _, v := range page.Versions {
+			if !v.IsDefaultVersion {
+				old = append(old, aws.ToString(v.VersionId))
+			}
+		}
+	}
+	for _, id := range old {
+		if _, err := api.DeletePolicyVersion(ctx, &iam.DeletePolicyVersionInput{
+			PolicyArn: aws.String(arn), VersionId: aws.String(id),
+		}); err != nil && !isNoSuchEntity(err) {
+			return fmt.Errorf("delete version %s of policy %s: %w", id, arn, err)
 		}
 	}
 	return nil

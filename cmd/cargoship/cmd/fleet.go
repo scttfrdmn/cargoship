@@ -245,6 +245,11 @@ checked too, and alerted on as unhealthy (#1420), when:
 A source that failed its last cycle but succeeded within the threshold is
 logged as degraded, not alerted on.
 
+Without --once, the monitor remembers the instance_id each writer's heartbeat
+carries, which an agent draws each time it starts (#1613). A new one is logged
+as a restart. One that comes back after another is two agents running as one
+writer, taking turns writing its heartbeat, so the writer is alerted on.
+
 A pass that finds no writer at all fails and alerts too (#1421): the URL is
 usually wrong. For a prefix below the bucket root it prints the bucket-root
 URL that --config-url agents report under. --allow-empty accepts an empty
@@ -287,6 +292,8 @@ Examples:
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
 
+			// #1613: each writer's instance ids, across this monitor's passes.
+			instances := instanceTracker{}
 			check := func(ctx context.Context) error {
 				statuses, silent, unreadable, lErr := listWriterStatuses(ctx, client, bucket, prefix)
 				if lErr != nil {
@@ -305,6 +312,8 @@ Examples:
 				now := time.Now()
 				pass := fleetPass{writers: len(statuses) + len(silent)}
 				for _, st := range statuses {
+					// #1613: recorded before the stale check, so a stale writer's id counts too.
+					prevInstance, returned := instances.observe(st.WriterID, st.InstanceID)
 					// #1418: from the earlier of the writer's clock and S3's.
 					age := st.Age(now)
 					if age > threshold {
@@ -317,7 +326,16 @@ Examples:
 						continue
 					}
 					// #1420: a writer that checks in on time can still be failing.
-					if problems, failingFor := writerProblems(st, now, threshold); len(problems) > 0 {
+					problems, failingFor := writerProblems(st, now, threshold)
+					switch {
+					case returned: // #1613
+						problems = append(problems, instanceProblem(prevInstance, st.InstanceID))
+						failingFor = max(failingFor, threshold)
+					case prevInstance != "":
+						logger.Info("writer restarted: its heartbeat carries a new instance_id", "writer_id", st.WriterID,
+							"previous_instance_id", prevInstance, "instance_id", st.InstanceID)
+					}
+					if len(problems) > 0 {
 						pass.unhealthy++
 						detail := strings.Join(problems, "; ")
 						logger.Warn("writer unhealthy", "writer_id", st.WriterID, "host", st.Hostname, "age", humanizeAge(age), "detail", detail)
@@ -550,20 +568,17 @@ func renderFleetTable(cmd *cobra.Command, target string, statuses []fleet.Writer
 		return nil
 	}
 	tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "WRITER\tHOST\tVERSION\tCONFIG\tAGE\tHEALTHY\tSOURCES\tLAST ERROR")
+	_, _ = fmt.Fprintln(tw, "WRITER\tHOST\tINSTANCE\tVERSION\tCONFIG\tAGE\tHEALTHY\tSOURCES\tLAST ERROR")
 	for _, st := range statuses {
-		lastErr := firstSourceError(st.Sources)
-		if skew := st.ClockSkew(); skew > fleet.MaxClockSkew { // #1418
-			lastErr = clockSkewProblem(skew)
-		}
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\n",
-			orDash(st.WriterID), orDash(st.Hostname), orDash(st.CargoshipVersion), configVersionLabel(st.ConfigVersion),
-			humanizeAge(st.Age(now)), healthLabel(st.Healthy()), len(st.Sources), orDash(lastErr))
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\n",
+			orDash(st.WriterID), orDash(st.Hostname), orDash(shortInstanceID(st.InstanceID)), orDash(st.CargoshipVersion),
+			configVersionLabel(st.ConfigVersion), humanizeAge(st.Age(now)), healthLabel(st.Healthy()), len(st.Sources),
+			orDash(writerLastError(st)))
 	}
-	// A writer with no usable heartbeat (#1342) has no known host, version,
-	// config, age or sources.
+	// A writer with no usable heartbeat (#1342) has no known host, instance,
+	// version, config, age or sources.
 	for _, s := range silent {
-		_, _ = fmt.Fprintf(tw, "%s\t-\t-\t-\t-\t%s\t-\t%s\n", orDash(s.WriterID), healthLabel(false), silentWriterDetail(s, now))
+		_, _ = fmt.Fprintf(tw, "%s\t-\t-\t-\t-\t-\t%s\t-\t%s\n", orDash(s.WriterID), healthLabel(false), silentWriterDetail(s, now))
 	}
 	if err := tw.Flush(); err != nil {
 		return fmt.Errorf("render fleet table: %w", err)
@@ -630,6 +645,36 @@ func orDash(s string) string {
 		return "-"
 	}
 	return s
+}
+
+// writerLastError is fleet status's LAST ERROR for a writer whose heartbeat
+// was read: a clock running ahead of S3's (#1418), else a failing source's
+// error, else a refused config pull (#1613), else a source's warning (#1561).
+// A config_error used to be in --json only, so the table showed a writer the
+// monitor alerts on as healthy, with no error.
+func writerLastError(st fleet.WriterStatus) string {
+	if skew := st.ClockSkew(); skew > fleet.MaxClockSkew {
+		return clockSkewProblem(skew)
+	}
+	for _, s := range st.Sources {
+		if !s.OK && s.LastError != "" {
+			return s.LastError
+		}
+	}
+	if st.ConfigError != "" {
+		return fmt.Sprintf("config pull refused, running config %s: %s", configVersionLabel(st.ConfigVersion), st.ConfigError)
+	}
+	return firstSourceError(st.Sources)
+}
+
+// shortInstanceID is the first 8 characters of an agent's instance id, a
+// UUID drawn each time it starts, for the status table's INSTANCE column
+// (#1613); --json has the whole id.
+func shortInstanceID(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
 }
 
 // firstSourceError returns the first non-OK source's error, for the summary

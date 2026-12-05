@@ -98,6 +98,16 @@ func (f *fakeIAM) ListPolicies(_ context.Context, in *iam.ListPoliciesInput, _ .
 	return &iam.ListPoliciesOutput{Policies: out}, nil
 }
 
+// ListPolicyVersions and DeletePolicyVersion: a policy with only its default
+// version (fakeIAMVersions has more).
+func (f *fakeIAM) ListPolicyVersions(_ context.Context, in *iam.ListPolicyVersionsInput, _ ...func(*iam.Options)) (*iam.ListPolicyVersionsOutput, error) {
+	f.calls = append(f.calls, "ListPolicyVersions:"+aws.ToString(in.PolicyArn))
+	return &iam.ListPolicyVersionsOutput{Versions: []iamtypes.PolicyVersion{{VersionId: aws.String("v1"), IsDefaultVersion: true}}}, nil
+}
+func (f *fakeIAM) DeletePolicyVersion(_ context.Context, in *iam.DeletePolicyVersionInput, _ ...func(*iam.Options)) (*iam.DeletePolicyVersionOutput, error) {
+	return nil, iamAPIErr("DeleteConflict") // only the default version exists
+}
+
 func iamAPIErr(code string) error { return &smithy.GenericAPIError{Code: code, Message: code} }
 
 func TestMintWriter_HappyPath(t *testing.T) {
