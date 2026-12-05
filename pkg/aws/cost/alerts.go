@@ -12,6 +12,7 @@ import (
 	"net/smtp"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -912,25 +913,48 @@ func (n *BudgetAlertNotifier) getSlackUsername() string {
 	return "CargoShip Budget Alerts"
 }
 
-// CheckBudgetStatus evaluates budget status and generates alerts if needed. An
-// empty projectID checks the global budgets (#1079): the team ceiling (`budget
-// set --global`), then the legacy monthly budget or budget periods. It used to
-// ask GetProjectBudgetStatus for project "", which always errors, so no global
-// alert could ever be sent. No global budget configured means no alert.
+// CheckBudgetStatus returns the most severe alert CheckBudgetAlerts returns,
+// or nil when there is none.
 func (m *Manager) CheckBudgetStatus(ctx context.Context, projectID string) (*BudgetAlert, error) {
+	alerts, err := m.CheckBudgetAlerts(ctx, projectID)
+	if err != nil || len(alerts) == 0 {
+		return nil, err
+	}
+	return alerts[0], nil
+}
+
+// CheckBudgetAlerts returns every alert a budget's status calls for, the most
+// severe first (#1606): for each budget, its worst cost alert and its worst
+// volume alert. It used to return the first one it found, and it checked cost
+// first, so a cost warning hid a volume critical.
+//
+// An empty projectID checks the global budgets (#1079): the team ceiling
+// (`budget set --global`), then the legacy monthly budget or budget periods.
+// It used to ask GetProjectBudgetStatus for project "", which always errors,
+// so no global alert could ever be sent. No global budget configured means no
+// alert.
+func (m *Manager) CheckBudgetAlerts(_ context.Context, projectID string) ([]*BudgetAlert, error) {
 	if projectID == "" {
+		var alerts []*BudgetAlert
 		for _, status := range m.globalBudgetStatuses() {
-			if alert := budgetAlertFor("", status); alert != nil {
-				return alert, nil
-			}
+			alerts = append(alerts, budgetAlertsFor("", status)...)
 		}
-		return nil, nil
+		sortBySeverity(alerts)
+		return alerts, nil
 	}
 	status, err := m.GetProjectBudgetStatus(projectID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get budget status: %w", err)
 	}
-	return budgetAlertFor(projectID, status), nil
+	return budgetAlertsFor(projectID, status), nil
+}
+
+// sortBySeverity sorts alerts most severe first, keeping the order of alerts
+// that are as severe as each other.
+func sortBySeverity(alerts []*BudgetAlert) {
+	slices.SortStableFunc(alerts, func(a, b *BudgetAlert) int {
+		return severityRank(b.Severity) - severityRank(a.Severity)
+	})
 }
 
 // globalBudgetStatuses returns the status of each global budget that is
@@ -964,26 +988,40 @@ func listNetNote(a *pricelist.Amount) string {
 	return fmt.Sprintf(" net (list $%.2f, savings $%.2f)", a.ListCost, a.Savings)
 }
 
-// budgetAlertFor returns the alert status calls for, or nil. An empty
-// projectID is the global budget. A cost alert carries the spend at list
-// prices and net (#1391).
-func budgetAlertFor(projectID string, status *BudgetStatus) *BudgetAlert {
-	alert := budgetAlertForStatus(projectID, status)
-	if alert != nil && alert.MaxBudget > 0 {
-		spend := status.CurrentSpendListNet
-		alert.CurrentSpendListNet = &spend
-	}
-	return alert
-}
-
-// budgetAlertForStatus is budgetAlertFor without the list and net spend.
-func budgetAlertForStatus(projectID string, status *BudgetStatus) *BudgetAlert {
+// budgetAlertsFor returns the alerts status calls for, the most severe first
+// (#1606): its worst cost alert, over budget before the threshold before the
+// projection, and its worst volume alert, likewise. An empty projectID is the
+// global budget. A cost alert carries the spend at list prices and net
+// (#1391).
+func budgetAlertsFor(projectID string, status *BudgetStatus) []*BudgetAlert {
 	subject := fmt.Sprintf("Project %s", projectID)
 	if projectID == "" {
 		subject = "Spending across all projects"
 	}
+	var alerts []*BudgetAlert
+	if alert := costAlertFor(projectID, subject, status); alert != nil {
+		spend := status.CurrentSpendListNet
+		alert.CurrentSpendListNet = &spend
+		alerts = append(alerts, alert)
+	}
+	if alert := volumeAlertFor(projectID, subject, status); alert != nil {
+		alerts = append(alerts, alert)
+	}
+	sortBySeverity(alerts)
+	return alerts
+}
 
-	// Check for cost alerts
+// budgetAlertFor returns the most severe alert status calls for, or nil.
+func budgetAlertFor(projectID string, status *BudgetStatus) *BudgetAlert {
+	if alerts := budgetAlertsFor(projectID, status); len(alerts) > 0 {
+		return alerts[0]
+	}
+	return nil
+}
+
+// costAlertFor returns the worst cost alert status calls for, or nil. subject
+// names the budget in the description.
+func costAlertFor(projectID, subject string, status *BudgetStatus) *BudgetAlert {
 	if status.MaxBudget > 0 {
 		// Check if over budget (critical)
 		if status.OverBudget {
@@ -1046,8 +1084,12 @@ func budgetAlertForStatus(projectID string, status *BudgetStatus) *BudgetAlert {
 			}
 		}
 	}
+	return nil
+}
 
-	// Check for volume alerts
+// volumeAlertFor returns the worst volume alert status calls for, or nil.
+// subject names the budget in the description.
+func volumeAlertFor(projectID, subject string, status *BudgetStatus) *BudgetAlert {
 	if status.MaxVolumeGB > 0 {
 		// Check if over quota (critical)
 		if status.OverVolume {
@@ -1110,31 +1152,31 @@ func budgetAlertForStatus(projectID string, status *BudgetStatus) *BudgetAlert {
 			}
 		}
 	}
-
-	// No alerts triggered
 	return nil
 }
 
-// CheckAndNotifyBudgetStatus checks budget status and sends alerts if needed
+// CheckAndNotifyBudgetStatus checks a budget's status and sends each alert it
+// calls for, the most severe first (#1606). Each alert has a cooldown of its
+// own (#1605), and one that fails to send doesn't stop the others.
 func (m *Manager) CheckAndNotifyBudgetStatus(ctx context.Context, projectID string, notifier *BudgetAlertNotifier) error {
-	// Check budget status
-	alert, err := m.CheckBudgetStatus(ctx, projectID)
+	alerts, err := m.CheckBudgetAlerts(ctx, projectID)
 	if err != nil {
 		return fmt.Errorf("failed to check budget status: %w", err)
 	}
 
-	// No alert needed, or nowhere to send it. #1079: the global alert used to
-	// error before it got here, so a nil notifier was never reached.
-	if alert == nil || notifier == nil {
+	// Nowhere to send them. #1079: the global alert used to error before it
+	// got here, so a nil notifier was never reached.
+	if notifier == nil {
 		return nil
 	}
 
-	// Send alert
-	if err := notifier.SendAlert(ctx, alert); err != nil {
-		return fmt.Errorf("failed to send alert: %w", err)
+	var errs []error
+	for _, alert := range alerts {
+		if err := notifier.SendAlert(ctx, alert); err != nil {
+			errs = append(errs, fmt.Errorf("failed to send %s alert: %w", alert.Type, err))
+		}
 	}
-
-	return nil
+	return errors.Join(errs...)
 }
 
 // MonitorAllBudgets monitors all project budgets and sends alerts as needed. It

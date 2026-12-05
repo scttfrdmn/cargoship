@@ -66,6 +66,13 @@ Alerts cover each project budget and the org-wide ceiling (`budget set --global`
 cost and volume). A global alert has `is_global: true` and no project; global
 alerts are on by default.
 
+A budget's cost and volume are checked apart, and each sends its worst alert:
+over the limit, else past the threshold, else projected to pass the limit. A
+budget at 85% of its cost budget and over its volume quota sends the
+`volume_over_quota` critical first, then the `cost_threshold` warning. Before
+v0.52.0 the cost check came first and was the only one sent, so the volume
+critical was never raised.
+
 ## Email (SMTP)
 
 ```bash
