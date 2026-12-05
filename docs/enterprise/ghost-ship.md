@@ -64,10 +64,19 @@ watch_paths:
     storage_class: STANDARD_IA
     exclude_patterns: ["#recycle", ".aws", ".ssh", "@eaDir", ".DS_Store"]
   - path: /volume1/Documents
-scan_interval: 1h
+scan_interval: 1h             # how often the agent backs up
 ```
 
 `s3_config.bucket` in the signed config decides which bucket the agent writes to.
+
+`scan_interval` sets how often the agent runs a cycle. A pulled config that changes it
+applies from the cycle that adopts it, without a restart
+([#1612](https://github.com/scttfrdmn/cargoship/issues/1612)). `ghostship run --interval`
+overrides it, and says so: a warning in the agent's log and in each source's heartbeat
+`warning`. Without either, the agent cycles hourly. A `scan_interval` below zero is an
+invalid config. Before v0.52.0 the `compose.yaml` that `ghostship init` writes passed
+`--interval 1h`, so a fleet deployed from it cycled hourly whatever its config said;
+delete those two lines from an older bundle's `command:` for `scan_interval` to apply.
 
 A writer id is 1 to 63 characters from `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`, and can't
 be only dots or contain `..`. It becomes a key segment, an IAM policy resource and an
@@ -664,7 +673,9 @@ version its next cycle builds on. A cycle that worked around a problem without f
 leaves a `warning`, which the table shows as the last error (`warning: …`) while the writer
 stays healthy and `fleet monitor` logs: the version the cache names was deleted, so the cycle
 uploaded a full version, or the agent couldn't list its own prefix to check
-([#1561](https://github.com/scttfrdmn/cargoship/issues/1561)). Given a prefix below the bucket root,
+([#1561](https://github.com/scttfrdmn/cargoship/issues/1561)), or it runs on `--interval`
+in place of its config's `scan_interval`
+([#1612](https://github.com/scttfrdmn/cargoship/issues/1612)). Given a prefix below the bucket root,
 `fleet status` that finds no writers says to try the bucket root, where signed-config agents
 report (on stderr with `--json`). A heartbeat that exists but
 can't be read, usually for lack of `kms:Decrypt`, is reported after the others, and

@@ -241,7 +241,7 @@ func (p *configPuller) planAs(raw []byte, sig fleet.ConfigSignature, what string
 		keyWarnings = append(keyWarnings, fmt.Sprintf("%s: %s (re-sign it without the key: sign-config now refuses it)", what, k))
 	}
 	var problems []string
-	for _, is := range launch.ValidateConfig(cfg) {
+	for _, is := range validateGhostshipConfig(cfg) { // #1650
 		if is.Severity == launch.SeverityError {
 			problems = append(problems, is.Field+": "+is.Message)
 		}

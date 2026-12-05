@@ -152,7 +152,7 @@ watch_paths:
   - path: /volume1/Research
     storage_class: STANDARD_IA
     exclude_patterns: [".aws", ".ssh", "*.tmp"]
-scan_interval: 1h
+scan_interval: 1h               # how often the agent backs up; a change applies from the next cycle
 ```
 
 `s3_config.kms_key_id` stores every data object and manifest SSE-KMS under the fleet
@@ -241,7 +241,7 @@ Then, on the box, with the bundle (and its `aws-credentials`) present:
    ```
 
 The agent pulls `fleet/lab-nas-1/config.yaml`, **verifies the signature** against the
-baked public key, validates it, and starts backing up on the interval. An unsigned,
+baked public key, validates it, and starts backing up every `scan_interval`. An unsigned,
 wrong-key, or tampered config is refused and nothing is backed up. Every cycle it
 re-pulls and re-verifies; if a refresh fails it **keeps running the last-good config**
 and reports the problem in its heartbeat.

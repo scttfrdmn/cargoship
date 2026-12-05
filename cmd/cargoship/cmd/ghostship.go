@@ -237,7 +237,7 @@ Examples:
 				_, _ = fmt.Fprintf(out, "WARNING: %s\n", k)
 			}
 			var errCount, warnCount int
-			for _, is := range launch.ValidateConfig(cfg) {
+			for _, is := range validateGhostshipConfig(cfg) { // #1650
 				if is.Severity == launch.SeverityError {
 					errCount++
 				} else {
@@ -524,7 +524,7 @@ Example:
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "ERROR: %s\n", k)
 			}
 			var errCount int
-			for _, is := range launch.ValidateConfig(cfg) {
+			for _, is := range validateGhostshipConfig(cfg) { // #1650
 				if is.Severity == launch.SeverityError {
 					errCount++
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "ERROR: %s: %s\n", is.Field, is.Message)

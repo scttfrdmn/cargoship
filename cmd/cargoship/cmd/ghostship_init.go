@@ -234,7 +234,7 @@ s3_config:
 %s# encrypt_manifest: true   # with kms_key_id: also envelope-encrypt manifests, hiding file names
 watch_paths:
   - path: /data   # TODO: set the directory to back up
-scan_interval: 1h
+scan_interval: 1h   # how often the agent backs up; an adopted change applies from the next cycle
 `, id, bucket, base, id, bucket, base, id, id, id, bucket, kms)
 }
 
@@ -283,9 +283,7 @@ services:
       - /etc/cargoship/config-signing-public.pem
       - --writer-id
       - %q
-%s      - --interval
-      - 1h
-    volumes:
+%s    volumes:
       - ./config-signing-public.pem:/etc/cargoship/config-signing-public.pem:ro
       - ./aws-credentials:/home/cargoship/.aws/credentials:ro
       # Resume state AND the manifest cache. A named volume keeps both across container

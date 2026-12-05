@@ -267,6 +267,14 @@ Examples:
 			}
 			profile, _ := cmd.Flags().GetString("profile")
 			region, _ := cmd.Flags().GetString("region")
+			// #1650: time.NewTicker panicked on a non-positive --interval after
+			// the first pass, and a non-positive --threshold made every writer stale.
+			if interval <= 0 {
+				return fmt.Errorf("%w: --interval must be positive, got %s (#1650)", ErrUsage, interval)
+			}
+			if threshold <= 0 {
+				return fmt.Errorf("%w: --threshold must be positive, got %s (#1650)", ErrUsage, threshold)
+			}
 
 			// #986: --region, else AWS_REGION / the profile, else the bucket's.
 			awsCfg, err := loadAWSConfigForProfile(cmd.Context(), profile, region, bucket)

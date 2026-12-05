@@ -1,0 +1,160 @@
+//go:build integration
+
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/fleet"
+)
+
+// lockedBuffer is a bytes.Buffer the agent's logger and the test can share.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// startAgent runs `ghostship run --config-url` as a daemon, not --once, until
+// the returned stop is called, and returns its log.
+func (f *fleetPull) startAgent(t *testing.T, writerID string, extra ...string) (log *lockedBuffer, stop func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	log = &lockedBuffer{}
+	c := NewGhostshipCmd()
+	c.SetOut(log)
+	c.SetErr(log)
+	c.SetArgs(append([]string{"run", "--config-url", "s3://" + f.e.bucket + "/" + f.base, "--public-key", f.pub,
+		"--writer-id", writerID, "--ignore-budget", "--region", testRegion,
+		"--manifest-cache-dir", t.TempDir(), "--config-baseline-dir", f.baselineDir}, extra...))
+	done := make(chan error, 1)
+	go func() { done <- c.ExecuteContext(ctx) }()
+	var once sync.Once
+	stop = func() {
+		once.Do(func() {
+			cancel()
+			select {
+			case err := <-done:
+				require.NoError(t, err, log.String())
+			case <-time.After(30 * time.Second):
+				t.Errorf("the agent did not stop:\n%s", log.String())
+			}
+		})
+	}
+	t.Cleanup(stop)
+	return log, stop
+}
+
+// waitFor waits up to 30s for cond, then fails the test with what.
+func waitFor(t *testing.T, log *lockedBuffer, what string, cond func(log string) bool) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for !cond(log.String()) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the agent never %s:\n%s", what, log.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// hasStatus reports whether writerID's heartbeat exists.
+func (f *fleetPull) hasStatus(t *testing.T, writerID string) bool {
+	t.Helper()
+	_, err := f.e.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(f.e.bucket),
+		Key: aws.String(fleet.StatusKey("writers/" + writerID))})
+	return err == nil
+}
+
+// cycleLine is logged once per source per cycle with no changes.
+const cycleLine = "no changes; nothing to back up"
+
+// scanIntervalConfig is a signed config for writer w1 backing up src, cycling
+// every scan.
+func scanIntervalConfig(version int, bucket, src, scan string) string {
+	return fmt.Sprintf("id: w1\nversion: %d\ns3_config:\n  bucket: %s\nwatch_paths:\n  - path: %s\nscan_interval: %s\n",
+		version, bucket, src, scan)
+}
+
+// TestGhostshipRun_AdoptedScanIntervalReArmsTheTimer pins #1612's refresh
+// half: a config adopted on refresh with a new scan_interval used to wait for
+// a restart, because the loop's ticker was armed once at startup. The cycle
+// that adopts the config now re-arms it, so the next cycle comes on the new
+// interval.
+func TestGhostshipRun_AdoptedScanIntervalReArmsTheTimer(t *testing.T) {
+	f := newFleetPull(t)
+	src := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(src, "a.txt"), []byte("a"), 0o600))
+	f.publish(t, "w1", "w1", scanIntervalConfig(1, f.e.bucket, src, "300ms"))
+
+	log, stop := f.startAgent(t, "w1")
+	waitFor(t, log, "backed up", func(s string) bool { return strings.Contains(s, "backup cycle complete") })
+
+	// v2 cycles hourly, so the cycle that adopts it is the last one this test sees.
+	f.publish(t, "w1", "w1", scanIntervalConfig(2, f.e.bucket, src, "1h"))
+	waitFor(t, log, "adopted v2 and backed up", func(s string) bool {
+		i := strings.Index(s, "adopted new config")
+		return i >= 0 && strings.Contains(s[i:], cycleLine)
+	})
+	after := strings.Count(log.String(), cycleLine)
+	time.Sleep(1500 * time.Millisecond) // five of v1's intervals
+	if n := strings.Count(log.String(), cycleLine) - after; n > 0 {
+		t.Errorf("%d cycle(s) ran in 1.5s after the agent adopted scan_interval: 1h; the loop kept v1's 300ms:\n%s", n, log.String())
+	}
+	stop()
+}
+
+// TestGhostshipRun_IntervalOverridingScanIntervalWarns pins #1612's other
+// half: --interval wins over a signed scan_interval, as it always has, but it
+// now says so, in the log and in the heartbeat's warning, so an operator who
+// signs a scan_interval sees why it has no effect.
+func TestGhostshipRun_IntervalOverridingScanIntervalWarns(t *testing.T) {
+	f := newFleetPull(t)
+	src := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(src, "a.txt"), []byte("a"), 0o600))
+	f.publish(t, "w1", "w1", scanIntervalConfig(1, f.e.bucket, src, "15m"))
+
+	log, stop := f.startAgent(t, "w1", "--interval", "1h")
+	waitFor(t, log, "backed up", func(s string) bool { return strings.Contains(s, "backup cycle complete") })
+	// The heartbeat is written after the cycle's log line.
+	deadline := time.Now().Add(30 * time.Second)
+	for !f.hasStatus(t, "w1") {
+		if time.Now().After(deadline) {
+			t.Fatalf("the agent never wrote its heartbeat:\n%s", log.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	stop()
+
+	const want = "--interval 1h0m0s overrides the config's scan_interval 15m0s"
+	if !strings.Contains(log.String(), want) {
+		t.Errorf("the log does not say %q:\n%s", want, log.String())
+	}
+	st := f.status(t, "w1")
+	require.Len(t, st.Sources, 1)
+	if !strings.Contains(st.Sources[0].Warning, want) {
+		t.Errorf("heartbeat warning = %q, want it to say %q", st.Sources[0].Warning, want)
+	}
+}
