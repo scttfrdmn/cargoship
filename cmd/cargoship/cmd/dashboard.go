@@ -16,7 +16,6 @@ import (
 	pricingpkg "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	s3pkg "github.com/scttfrdmn/cargoship/pkg/aws/s3"
-	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/tui"
 )
@@ -207,10 +206,6 @@ func (d dashFleet) ListWriters(ctx context.Context) ([]tui.WriterSummary, error)
 	}
 	out := make([]tui.WriterSummary, 0, len(statuses))
 	for _, st := range statuses {
-		lastErr := firstSourceError(st.Sources)
-		if skew := st.ClockSkew(); skew > fleet.MaxClockSkew { // #1418
-			lastErr = clockSkewProblem(skew)
-		}
 		out = append(out, tui.WriterSummary{
 			WriterID:         st.WriterID,
 			Hostname:         st.Hostname,
@@ -219,8 +214,8 @@ func (d dashFleet) ListWriters(ctx context.Context) ([]tui.WriterSummary, error)
 			CargoshipVersion: st.CargoshipVersion,
 			ConfigVersion:    st.ConfigVersion,
 			ConfigError:      st.ConfigError,
-			LastError:        lastErr,
-			UpdatedAt:        st.CheckedInAt(), // #1418: not later than S3 stored it
+			LastError:        writerLastError(st), // fleet status's LAST ERROR (#1418, #1613)
+			UpdatedAt:        st.CheckedInAt(),    // #1418: not later than S3 stored it
 		})
 	}
 	// #1342: so is a writer with data but no usable heartbeat.

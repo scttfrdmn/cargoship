@@ -709,7 +709,10 @@ An agent draws a new one each time it starts, so a new id is logged as a restart
 that comes back after another one means two agents are running as one writer, taking turns
 writing its heartbeat: one bundle deployed on two boxes, which the compose file gives the
 same host name. Either one keeps the writer looking fresh, so the writer is alerted on as
-unhealthy. Compare the `INSTANCE` column of successive `fleet status` runs to check by hand.
+unhealthy. It stays unhealthy, and alerted on, until `--threshold` has passed since an id
+last came back, because a pass that sees the same agent twice in a row says nothing about
+whether the other one stopped. Compare the `INSTANCE` column of successive `fleet status`
+runs to check by hand.
 
 A pass that finds **no writer at all** fails and alerts too: the URL is usually wrong.
 Given a prefix below the bucket root, it prints the bucket-root URL, where signed-config

@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"text/tabwriter"
 	"time"
+	"unicode"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/spf13/cobra"
@@ -256,15 +257,19 @@ logged as degraded, not alerted on.
 Without --once, the monitor remembers the instance_id each writer's heartbeat
 carries, which an agent draws each time it starts (#1613). A new one is logged
 as a restart. One that comes back after another is two agents running as one
-writer, taking turns writing its heartbeat, so the writer is alerted on.
+writer, taking turns writing its heartbeat, so the writer is alerted on, and
+stays unhealthy until the threshold has passed since one last came back.
 
 A pass that finds no writer at all fails and alerts too (#1421): the URL is
 usually wrong. For a prefix below the bucket root it prints the bucket-root
 URL that --config-url agents report under. --allow-empty accepts an empty
 fleet, for one whose agents haven't reported yet.
 
-Alerts are de-duplicated per writer by the alert cooldown; a writer alerts at most
-once per cooldown window. With no alert channel configured, this still logs the fleet
+Alerts are de-duplicated per writer by the alert cooldown, which this process
+holds in memory: a writer alerts at most once per cooldown window while one
+monitor keeps running. The cooldown isn't saved, so each --once run (from cron,
+say) alerts again on every writer it finds stale or unhealthy (#1680).
+With no alert channel configured, this still logs the fleet
 state on every pass. Runs on an interval; --once does a single pass (for cron), and
 exits 1 when a writer is stale or unhealthy, no writer is found, or an alert or
 budget check fails.
@@ -301,13 +306,14 @@ Examples:
 			defer stop()
 
 			// #1613: each writer's instance ids, across this monitor's passes.
-			instances := instanceTracker{}
+			instances := newInstanceTracker()
 			check := func(ctx context.Context) error {
 				statuses, silent, unreadable, lErr := listWriterStatuses(ctx, client, bucket, prefix)
 				if lErr != nil {
 					logger.Error("failed to list writer statuses", "err", lErr)
 					return lErr
 				}
+				instances.retain(listedWriters(statuses, silent, unreadable))
 				// #1212: a writer whose heartbeat can't be read (no kms:Decrypt on
 				// the fleet key) can't be checked for staleness; it fails the pass.
 				var unreadableErr error
@@ -320,8 +326,10 @@ Examples:
 				now := time.Now()
 				pass := fleetPass{writers: len(statuses) + len(silent)}
 				for _, st := range statuses {
-					// #1613: recorded before the stale check, so a stale writer's id counts too.
-					prevInstance, returned := instances.observe(st.WriterID, st.InstanceID)
+					// #1613: recorded before the stale check, so a stale writer's id
+					// counts too. Two agents stay a problem for threshold after the
+					// heartbeat last went back to an earlier id.
+					restartedFrom, instanceIssue := instances.observe(st.WriterID, st.InstanceID, now, threshold)
 					// #1418: from the earlier of the writer's clock and S3's.
 					age := st.Age(now)
 					if age > threshold {
@@ -335,13 +343,13 @@ Examples:
 					}
 					// #1420: a writer that checks in on time can still be failing.
 					problems, failingFor := writerProblems(st, now, threshold)
-					switch {
-					case returned: // #1613
-						problems = append(problems, instanceProblem(prevInstance, st.InstanceID))
-						failingFor = max(failingFor, threshold)
-					case prevInstance != "":
+					if restartedFrom != "" { // #1613
 						logger.Info("writer restarted: its heartbeat carries a new instance_id", "writer_id", st.WriterID,
-							"previous_instance_id", prevInstance, "instance_id", st.InstanceID)
+							"previous_instance_id", restartedFrom, "instance_id", st.InstanceID)
+					}
+					if instanceIssue != "" {
+						problems = append(problems, instanceIssue)
+						failingFor = max(failingFor, threshold)
 					}
 					if len(problems) > 0 {
 						pass.unhealthy++
@@ -676,13 +684,24 @@ func writerLastError(st fleet.WriterStatus) string {
 }
 
 // shortInstanceID is the first 8 characters of an agent's instance id, a
-// UUID drawn each time it starts, for the status table's INSTANCE column
-// (#1613); --json has the whole id.
+// UUID drawn each time it starts, for the status table's INSTANCE column and
+// fleet monitor's alert detail (#1613); --json has the whole id. The writer sets it,
+// so it is cut on runes, and characters that don't print (a terminal escape,
+// a right-to-left override) are dropped first.
 func shortInstanceID(id string) string {
-	if len(id) > 8 {
-		return id[:8]
+	var b strings.Builder
+	n := 0
+	for _, r := range id {
+		if n == 8 {
+			break
+		}
+		if !unicode.IsPrint(r) {
+			continue
+		}
+		b.WriteRune(r)
+		n++
 	}
-	return id
+	return b.String()
 }
 
 // firstSourceError returns the first non-OK source's error, for the summary

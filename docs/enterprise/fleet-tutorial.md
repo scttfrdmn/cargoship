@@ -279,8 +279,10 @@ lab-nas-1  lab-nas-1  6f1c2a9e  0.51.1   v1      2m   yes      2        -
 - **HOST** is the container's host name, which the compose file sets to the writer
   ID. **INSTANCE** starts the id the agent drew when it started, so it changes on a
   restart; one that keeps flipping between two values is two agents running as one
-  writer. **SOURCES** counts the watch paths, and **LAST ERROR** is the first failing
-  one's error.
+  writer. **SOURCES** counts the watch paths.
+- **LAST ERROR** is the first of these that applies: the writer's clock running ahead
+  of S3's, a failing source's error, a refused config pull, or a source's warning
+  (`warning: …`). A dash means none.
 
 `fleet status` on `s3://backups/nas` (the fleet base) finds no writers: it says so
 and suggests the bucket root, where agents started with `--config-url` report.

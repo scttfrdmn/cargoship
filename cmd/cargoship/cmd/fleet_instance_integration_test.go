@@ -79,6 +79,11 @@ func TestFleetMonitor_InstanceIDThatComesBackAlerts(t *testing.T) {
 	restarted := log.String()
 	beat(a) // a: back again, so two agents run as nas-1
 	waitPass()
+	// #1613 review: the flap a,a,b,b,a,a. The passes after the return see a
+	// again, which is no sign that b stopped: b's next turn would bring it
+	// back. They used to log nas-1 ok, so an alert fired once per flip.
+	tail := len(log.String())
+	waitPass()
 	cancel()
 	require.NoError(t, <-done, log.String())
 
@@ -88,8 +93,32 @@ func TestFleetMonitor_InstanceIDThatComesBackAlerts(t *testing.T) {
 	if strings.Contains(restarted, "writer unhealthy") {
 		t.Errorf("a restart alone was alerted on:\n%s", restarted)
 	}
+	// Text only instanceProblem writes: the restart log names instance_id too.
+	const twoAgents = "two agents are running as this writer"
 	if !strings.Contains(log.String(), `msg="writer unhealthy" component=fleet-monitor writer_id=nas-1`) ||
-		!strings.Contains(log.String(), "instance_id") {
+		!strings.Contains(log.String(), twoAgents) {
 		t.Errorf("an instance_id that came back was not alerted on:\n%s", log.String())
+	}
+	after := log.String()[tail:]
+	if strings.Contains(after, `msg="writer ok" component=fleet-monitor writer_id=nas-1`) || !strings.Contains(after, twoAgents) {
+		t.Errorf("the passes after the instance_id came back logged nas-1 ok, inside the stale threshold:\n%s", after)
+	}
+}
+
+// TestDashFleet_LastErrorIsFleetStatus pins the #1613 review: the
+// dashboard's fleet view took a writer's last error from its sources, so a
+// writer whose config pull was refused showed none there while fleet status
+// showed the refusal (writerLastError).
+func TestDashFleet_LastErrorIsFleetStatus(t *testing.T) {
+	e := newUploadEmulator(t)
+	st := fleet.WriterStatus{WriterID: "nas-1", ConfigVersion: 4, UpdatedAt: time.Now(),
+		ConfigError: "refusing config version 3: below version 4, the one this writer runs (a rollback)",
+		Sources:     []fleet.SourceStatus{{Path: "/data", OK: true, LastSuccess: time.Now()}}}
+	e.heartbeat(t, "nas", st)
+	ws, err := dashFleet{client: e.s3, bucket: e.bucket, prefix: "nas"}.ListWriters(context.Background())
+	require.NoError(t, err)
+	require.Len(t, ws, 1)
+	if want := writerLastError(st); ws[0].LastError != want {
+		t.Errorf("the dashboard's last error = %q, want fleet status's, %q", ws[0].LastError, want)
 	}
 }
