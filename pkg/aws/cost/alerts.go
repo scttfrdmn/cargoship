@@ -102,6 +102,11 @@ type BudgetAlert struct {
 	// Actions and recommendations
 	Recommendation string `json:"recommendation,omitempty"`
 	ActionRequired bool   `json:"action_required"`
+
+	// condition tells apart alerts that share a Type, for the cooldown: fleet
+	// monitor's stale, silent and unhealthy writer and empty fleet alerts are
+	// all stale_writer (#1605). It isn't sent, so the wire format is unchanged.
+	condition string
 }
 
 // BudgetAlertType represents the type of budget alert
@@ -201,17 +206,29 @@ type BudgetAlertNotifier struct {
 	cooldowns     map[cooldownKey]cooldownEntry // set when a channel delivers
 }
 
-// cooldownKey is what one alert cooldown holds back (#1605): one type of alert,
-// for one scope, on one channel. It used to be the project (or "global") and
-// the channel alone, so any alert silenced every other for that project: an
-// 80% warning held back the over-budget critical, and a stale-writer alert
-// held back the budget alerts of the project named like the writer (a
-// ghostship writer's budget project is its writer id).
+// cooldownKey is what one alert cooldown holds back (#1605): one type of alert
+// (and condition, within the type), for one scope, on one channel. It used to
+// be the project (or "global") and the channel alone, so any alert silenced
+// every other for that project: an 80% warning held back the over-budget
+// critical, and a stale-writer alert held back the budget alerts of the
+// project named like the writer (a ghostship writer's budget project is its
+// writer id).
 type cooldownKey struct {
-	scope   string // alertScope's
-	kind    BudgetAlertType
-	channel string
+	scope     string // alertScope's
+	kind      BudgetAlertType
+	condition string // BudgetAlert.condition
+	channel   string
 }
+
+// Fleet monitor's conditions, which share AlertTypeStaleWriter (#1605): each
+// has a cooldown of its own, so an unhealthy alert for a writer doesn't hold
+// back its stale alert once its host dies.
+const (
+	conditionStaleWriter     = "stale"
+	conditionSilentWriter    = "silent"
+	conditionUnhealthyWriter = "unhealthy"
+	conditionEmptyFleet      = "empty_fleet"
+)
 
 // cooldownEntry is when a cooldown key last delivered, and how severe that
 // alert was: a more severe one isn't held back (#1605).
@@ -248,6 +265,18 @@ func severityRank(s BudgetAlertSeverity) int {
 		return 3
 	default:
 		return 0
+	}
+}
+
+// pruneCooldowns drops the cooldowns that no longer hold anything back, older
+// than the cooldown period (#1605). The map was never pruned, and a rebuilt
+// notifier carries it over, so a long-running fleet monitor kept an entry for
+// every writer, project and type it had ever alerted on.
+func (n *BudgetAlertNotifier) pruneCooldowns() {
+	for k, e := range n.cooldowns {
+		if time.Since(e.at) >= n.config.CooldownPeriod {
+			delete(n.cooldowns, k)
+		}
 	}
 }
 
@@ -329,9 +358,10 @@ func (n *BudgetAlertNotifier) send(ctx context.Context, alert *BudgetAlert) (del
 	// sent all the same (#1605).
 	scope := alertScope(alert)
 
+	n.pruneCooldowns()
 	var lastErr error
 	deliver := func(channel string, send func() error) {
-		ck := cooldownKey{scope: scope, kind: alert.Type, channel: channel}
+		ck := cooldownKey{scope: scope, kind: alert.Type, condition: alert.condition, channel: channel}
 		if last, ok := n.cooldowns[ck]; ok && time.Since(last.at) < n.config.CooldownPeriod &&
 			severityRank(alert.Severity) <= severityRank(last.severity) {
 			skipped = append(skipped, channel+": delivered within the cooldown period")
@@ -1230,8 +1260,8 @@ func (m *Manager) MonitorBudgets(ctx context.Context) error {
 // NotifyStaleWriter sends a stale-writer alert (#615/#630) for a ghostship fleet
 // writer that has not checked in within its freshness threshold, through the
 // Manager's configured notifier. The writer id is carried in the alert's ProjectID,
-// and the notifier's cooldown is per writer, apart from the writer's budget
-// project (#1605).
+// and the notifier's cooldown is per writer and condition (stale, silent,
+// unhealthy), apart from the writer's budget project (#1605).
 // A no-op (nil) when alerting is disabled or no channel is configured.
 func (m *Manager) NotifyStaleWriter(ctx context.Context, writerID string, age, threshold time.Duration) error {
 	alert := &BudgetAlert{
@@ -1244,6 +1274,7 @@ func (m *Manager) NotifyStaleWriter(ctx context.Context, writerID string, age, t
 		StaleSeconds:   age.Seconds(),
 		Recommendation: "Check the agent host: the ghostship process, its network egress, and its credentials.",
 		ActionRequired: true,
+		condition:      conditionStaleWriter,
 	}
 	return m.notifier.SendAlert(ctx, alert)
 }
@@ -1251,11 +1282,11 @@ func (m *Manager) NotifyStaleWriter(ctx context.Context, writerID string, age, t
 // NotifySilentWriter sends a stale-writer alert for a ghostship fleet writer
 // that has data under writers/<id>/ but no usable heartbeat (#1342), so it
 // can't be checked against its freshness threshold. detail says what is wrong
-// ("no heartbeat, newest object written 3h ago"). It is delivered and
-// de-duplicated like NotifyStaleWriter's alerts. StaleSeconds is age, the age
-// of the writer's newest object, but at least threshold: such a writer is stale
-// however recently it wrote data, and an alarm on WriterStaleSeconds must see
-// that.
+// ("no heartbeat, newest object written 3h ago"). It is delivered like
+// NotifyStaleWriter's alerts, with a cooldown of its own (#1605). StaleSeconds
+// is age, the age of the writer's newest object, but at least threshold: such
+// a writer is stale however recently it wrote data, and an alarm on
+// WriterStaleSeconds must see that.
 func (m *Manager) NotifySilentWriter(ctx context.Context, writerID, detail string, age, threshold time.Duration) error {
 	alert := &BudgetAlert{
 		ID:             fmt.Sprintf("stale-%s-%d", writerID, time.Now().Unix()),
@@ -1267,6 +1298,7 @@ func (m *Manager) NotifySilentWriter(ctx context.Context, writerID, detail strin
 		StaleSeconds:   max(age, threshold).Seconds(),
 		Recommendation: "Check the agent host: the ghostship process, its credentials, and that it can write writers/<id>/status.json.",
 		ActionRequired: true,
+		condition:      conditionSilentWriter,
 	}
 	return m.notifier.SendAlert(ctx, alert)
 }

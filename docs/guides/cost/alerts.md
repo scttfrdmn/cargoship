@@ -221,7 +221,11 @@ Since v0.52.0 the cooldown is per alert type. An 80% `cost_threshold` warning no
 longer holds back the project's `cost_over_budget` critical, and a writer's
 `stale_writer` alert no longer holds back the budget alerts of the project with
 the same name (a ghostship writer's budget project is its writer id). An alert
-more severe than the one its cooldown holds is sent all the same.
+more severe than the one its cooldown holds is sent all the same. The
+`stale_writer` alerts about a writer each have their own cooldown, one per
+condition (stale, no usable heartbeat, unhealthy), as does an empty-fleet
+alert. An unhealthy alert doesn't hold back the writer's stale alert when its
+host stops reporting.
 
 The cooldown is kept in the memory of the process that sends the alerts. A
 long-running `fleet monitor` or `ghostship run` keeps it between checks. A new
