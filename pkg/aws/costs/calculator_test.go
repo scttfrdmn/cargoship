@@ -90,85 +90,6 @@ func TestCalculateStorageCost(t *testing.T) {
 	}
 }
 
-func TestCalculateTransferCost(t *testing.T) {
-	calc := NewCalculator("us-east-1")
-	ctx := context.Background()
-
-	tests := []struct {
-		name   string
-		sizeGB float64
-		want   float64
-	}{
-		{
-			name:   "under 1GB free tier",
-			sizeGB: 0.5,
-			want:   0.0,
-		},
-		{
-			name:   "exactly 1GB free tier",
-			sizeGB: 1.0,
-			want:   0.0,
-		},
-		{
-			name:   "5GB with 4GB chargeable",
-			sizeGB: 5.0,
-			want:   0.36, // 4GB * $0.09/GB
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cost := calc.calculateTransferCost(ctx, tt.sizeGB)
-
-			if cost != tt.want {
-				t.Errorf("calculateTransferCost() = %v, want %v", cost, tt.want)
-			}
-		})
-	}
-}
-
-func TestCalculateTransferCostEdgeCases(t *testing.T) {
-	calc := NewCalculator("us-east-1")
-	ctx := context.Background()
-
-	tests := []struct {
-		name   string
-		sizeGB float64
-		want   float64
-	}{
-		{
-			name:   "exactly free tier boundary",
-			sizeGB: 1.0,
-			want:   0.0,
-		},
-		{
-			name:   "just over free tier",
-			sizeGB: 1.1,
-			want:   0.009000000000000008, // 0.1GB * $0.09/GB (floating point precision)
-		},
-		{
-			name:   "large transfer",
-			sizeGB: 100.0,
-			want:   8.91, // 99GB * $0.09/GB
-		},
-		{
-			name:   "zero size",
-			sizeGB: 0.0,
-			want:   0.0,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cost := calc.calculateTransferCost(ctx, tt.sizeGB)
-
-			if cost != tt.want {
-				t.Errorf("calculateTransferCost() = %v, want %v", cost, tt.want)
-			}
-		})
-	}
-}
-
 func TestCalculateRequestCostComprehensive(t *testing.T) {
 	calc := NewCalculator("us-east-1")
 	ctx := context.Background()
@@ -609,47 +530,6 @@ func TestCalculateRequestCostAllStorageClasses(t *testing.T) {
 			cost := calc.calculateRequestCost(ctx, tt.numRequests, tt.storageClass)
 			if cost != tt.wantCost {
 				t.Errorf("calculateRequestCost() = %v, want %v", cost, tt.wantCost)
-			}
-		})
-	}
-}
-
-func TestCalculateTransferCostLargeTransfers(t *testing.T) {
-	calc := NewCalculator("us-east-1")
-	ctx := context.Background()
-
-	tests := []struct {
-		name   string
-		sizeGB float64
-		want   float64
-	}{
-		{
-			name:   "very large transfer",
-			sizeGB: 1000.0,
-			want:   89.91, // (1000-1) * 0.09
-		},
-		{
-			name:   "edge case exactly 1GB",
-			sizeGB: 1.0,
-			want:   0.0,
-		},
-		{
-			name:   "tiny transfer",
-			sizeGB: 0.001,
-			want:   0.0,
-		},
-		{
-			name:   "fractional GB over limit",
-			sizeGB: 1.5,
-			want:   0.045, // 0.5 * 0.09
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cost := calc.calculateTransferCost(ctx, tt.sizeGB)
-			if cost != tt.want {
-				t.Errorf("calculateTransferCost() = %v, want %v", cost, tt.want)
 			}
 		})
 	}

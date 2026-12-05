@@ -435,16 +435,6 @@ func (c *Calculator) EgressRate(ctx context.Context) pricing.Rate {
 		pricingfallback.InternetEgressUSDPerGB)
 }
 
-// calculateTransferCost calculates data transfer cost (first 1GB free)
-func (c *Calculator) calculateTransferCost(ctx context.Context, sizeGB float64) float64 {
-	if sizeGB <= 1.0 {
-		return 0.0 // First 1GB is free
-	}
-
-	chargeableGB := sizeGB - 1.0
-	return chargeableGB * c.EgressRate(ctx).Net
-}
-
 // calculateRequestCost calculates PUT request costs. Both the live
 // PriceData.RequestPrice and the fallback table are USD per 1,000 requests.
 func (c *Calculator) calculateRequestCost(ctx context.Context, numRequests int, storageClass config.StorageClass) float64 {
