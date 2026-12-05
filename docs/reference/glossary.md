@@ -154,7 +154,7 @@ refuse an upload it would price otherwise.
 **Manifest** — The JSON index of an upload (`manifest.json.gz`, gzip-compressed;
 `manifest.encrypted.json.gz` with `--encrypt-manifest`). It maps every file entry
 to where it is stored and records totals, compression, encryption, and optional
-Git/DVC metadata. The current format is 2.2; 2.0 and 2.1 remain readable, and a
+Git/DVC metadata. The current format is 2.3; 2.0 to 2.2 remain readable, and a
 3.x manifest is refused. It is the source of truth for all later operations — see
 the [manifest schema](/reference/format/manifest).
 
@@ -251,8 +251,9 @@ the default, `optimized`, or `none`).
 produces one set of objects and one manifest, grouped under a unique upload ID.
 
 **Upload ID** — The identifier that namespaces everything an upload produces in
-S3, under `…/uploads/<upload-id>/`: the UTC date and 8 random hex digits, e.g.
-`20260721-a1b2c3d4`. You pass it, usually inside the `s3://…/uploads/<id>` URL
+S3, under `…/uploads/<upload-id>/`: the UTC date and 16 random hex digits, e.g.
+`20261203-9f3a6c2e1b0d4f57` (8 for an upload made before v0.51.0, such as
+`20260721-a1b2c3d4`). You pass it, usually inside the `s3://…/uploads/<id>` URL
 that `upload` prints, to inspection and restore commands.
 
 <a id="version"></a>**Version** — One upload within a [dataset](#dataset), with a 1-based ordinal.

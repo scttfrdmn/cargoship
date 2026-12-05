@@ -18,9 +18,10 @@ import CargoShip as a Go library.
   stopped `config --show` rewriting the config file. Read the release notes before
   upgrading.
 
-Even so, the packages marked **Stable** below are not broken casually — they get
-the [deprecation policy](#deprecation-policy) treatment rather than abrupt
-changes. Pin a version if you need certainty across minor bumps.
+This applies to the Go packages as well as to the CLI: before 1.0, a minor release
+can change any package, including those marked **Stable** below, without a
+deprecation period. The changelog lists each change. Pin a version if you need
+certainty across minor bumps.
 
 ## Policy after 1.0
 
@@ -32,24 +33,32 @@ Once CargoShip reaches `v1.0`, standard SemVer applies:
 
 ## Stability levels for the Go library
 
-Public APIs are classified into three levels:
+Public APIs are classified into three levels. Before 1.0 a level says how much a
+package is expected to change, not a promise that it won't: v0.51.0 made
+`S3Config.Validate` refuse `UseTransferAcceleration: true` and made
+`MultipartThreshold` take effect, changed the signature of
+`cost.Manager.RecordOperationCost`, and removed two `pipeline.RebalanceConfig`
+fields.
 
 - **Stable** — `pkg/aws/s3` (the `Transporter`, `Archive`, `UploadResult` types)
-  and `pkg/aws/config` (`S3Config`, `StorageClass` constants). Backward compatible
-  within the major version; new methods and fields may be added, but existing ones
-  are not removed or changed.
-- **Beta** — cost-control config. Usable but still evolving; changes come with a
-  deprecation notice (at least 2 minor versions).
+  and `pkg/aws/config` (`S3Config`, `StorageClass` constants). Changed only to fix
+  a defect, such as a setting that was accepted and never applied. New methods and
+  fields may be added.
+- **Beta** — cost-control config and `pkg/aws/cost`. Usable but still evolving;
+  may change in a minor release.
 - **Experimental** — `pkg/multiregion` (a library, not wired into the CLI, whose
-  transfer path is simulated; see [maturity](/project/maturity)), `pkg/staging`, and
-  `pkg/s3optimization` (predictive prefetching). May change in any version without
-  notice.
+  transfer path is simulated; see [maturity](/project/maturity)), `pkg/staging`,
+  `pkg/s3optimization` (predictive prefetching), and `pkg/pipeline`, the upload
+  pipeline the CLI drives. May change in any version without notice. A package not
+  listed here is unclassified: treat it as Experimental.
 
 ## Deprecation policy
 
-Breaking a stable API is a multi-step process: mark it `// Deprecated` with a
-replacement, keep both available for at least 2 minor versions (or 6 months) with
-a documented migration path, then remove it only in a major release.
+After 1.0, breaking a stable API is a multi-step process: mark it `// Deprecated`
+with a replacement, keep both available for at least 2 minor versions (or 6
+months) with a documented migration path, then remove it only in a major release.
+Before 1.0, a change is listed in the changelog instead, and a deprecation period
+is given where one is practical.
 
 ## Dependency pinning
 
@@ -65,7 +74,7 @@ first, and plan for major upgrades using the migration guide.
 
 ## See also
 
-- [Manifest schema (v2.2)](/reference/format/manifest) — the on-disk format version.
+- [Manifest schema (v2.3)](/reference/format/manifest) — the on-disk format version.
 - [Upgrading and behaviour changes](/start/upgrading).
 - [Reading archives (Go library)](/reference/format/library-api).
 - [CHANGELOG](https://github.com/scttfrdmn/cargoship/blob/main/CHANGELOG.md).

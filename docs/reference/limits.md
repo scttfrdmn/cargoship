@@ -168,7 +168,10 @@ See [live pricing](/guides/cost/estimate#live-pricing).
   ([#1424](https://github.com/scttfrdmn/cargoship/issues/1424)).
 - **File names** must be valid UTF-8; an upload that finds one that isn't fails,
   naming it ([#1003](https://github.com/scttfrdmn/cargoship/issues/1003)).
-- **Upload ID:** the UTC date and 8 random hex digits, such as `20260721-a1b2c3d4`.
+- **Upload ID:** the UTC date and 16 random hex digits, such as
+  `20261203-9f3a6c2e1b0d4f57`. An upload made before v0.51.0 has 8, such as
+  `20260721-a1b2c3d4`; both forms stay valid. A new upload refuses an ID already
+  in use ([#1436](https://github.com/scttfrdmn/cargoship/issues/1436)).
 
 ## See also
 

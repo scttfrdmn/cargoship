@@ -116,7 +116,7 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
       --tier-max string                  Maximum storage tier (STANDARD, STANDARD_IA, GLACIER, DEEP_ARCHIVE) - prevents automatic selection of more restrictive tiers
       --tier-strategy string             Tier chunking strategy (requires --auto-tier):
                                            youngest-file: Conservative strategy - assigns tier based on youngest file per chunk (default)
-                                           tier-aware:    Optimal cost - groups files by tier before chunking (30-60% savings)
+                                           tier-aware:    Lower cost - groups files by tier before chunking, so more data reaches the colder classes
 
                                          ⚠️  WARNING: --auto-tier, with either strategy, can store GLACIER/DEEP_ARCHIVE objects; tier-aware puts more data there:
                                            • GLACIER: 90-day minimum storage ($0.0036/GB-month, $0.01/GB retrieval, 3-5hr access)
@@ -140,7 +140,7 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
 ```
       --allow-public-observability   Permit the pprof/Prometheus endpoints to bind a non-loopback (public) interface; they are unauthenticated, so this exposes them to the network
       --context string               Override execution context (local, repl)
-      --memory-limit string          Set a memory limit for the run. This will slow things down, but will less likely to OOM in certain situations. Avoid this unless you are having memory issues.
+      --memory-limit string          Soft memory limit for the run, such as 4GiB (Go's runtime limit). The run is slower, but less likely to run out of memory; set it only if a run has memory problems
       --pprof                        Enable runtime profiling HTTP endpoint at localhost:6060
       --pprof-addr string            Address for runtime profiling HTTP endpoint (default "localhost:6060")
       --profile                      Enable performance profiling. This will generate profile files in a temp directory

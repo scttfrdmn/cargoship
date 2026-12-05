@@ -29,15 +29,15 @@ func NewCreatePipelineCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "upload SOURCE_DIR...",
 		Short: "Upload directories to S3 using streaming pipeline",
-		Long: `Upload directories to S3 using the high-performance streaming pipeline.
+		Long: `Upload directories to S3 using the streaming pipeline.
 
-This command replaces the legacy suitcase/rclone system with a modern streaming
-architecture that provides:
-- Real-time progress tracking with beautiful TUI
-- Multi-prefix S3 parallel uploads (8x throughput improvement)
-- Zero local disk usage (streaming directly to S3)
-- Automatic compression (zstd)
-- Intelligent chunking and sharding
+This is the tuning variant of 'cargoship upload' (see "upload vs. create upload"
+at https://cargoship.app/guides/upload-vs-create-upload). It provides:
+- Progress reporting while it runs
+- Parallel uploads across several S3 prefixes (shards)
+- No staging copy on local disk (data streams to S3)
+- zstd compression
+- Chunking and sharding of the files
 
 Each SOURCE_DIR is uploaded as its own upload, with its own upload ID and
 manifest, one after another; the first failure stops the run. Unless --workers

@@ -198,5 +198,5 @@ rm -rf ./syno-1 ./fleet-keys /tmp/nas-corpus /tmp/nas-restore
 ## See also
 
 - [NAS deployment guide](/enterprise/qnap) — the procedure this runbook exercises
-- [Beta tester brief](/project/beta-testing) — what an outside tester should try
+- [Tester brief](/project/beta-testing) — what an outside tester should try
 - [Verification reports](/project/verification-reports) — the automated per-release evidence
