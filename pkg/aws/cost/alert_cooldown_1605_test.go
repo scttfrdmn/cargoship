@@ -192,15 +192,15 @@ func TestCheckAndSendBudgetAlerts_WarningDoesNotHoldBackTheCritical(t *testing.T
 	ctx := context.Background()
 
 	mgr.GetReporter().RecordCost(CostRecord{Operation: "upload", Service: "s3", Cost: 8.5, Timestamp: time.Now()})
-	require.NoError(t, mgr.checkAndSendBudgetAlerts(ctx))
+	require.NoError(t, mgr.checkAndSendBudgetAlerts(ctx, ""))
 	require.Equal(t, []BudgetAlertType{AlertTypeCostThreshold}, log.types())
 
 	mgr.GetReporter().RecordCost(CostRecord{Operation: "upload", Service: "s3", Cost: 5, Timestamp: time.Now()})
-	require.NoError(t, mgr.checkAndSendBudgetAlerts(ctx))
+	require.NoError(t, mgr.checkAndSendBudgetAlerts(ctx, ""))
 	assert.Equal(t, []BudgetAlertType{AlertTypeCostThreshold, AlertTypeCostOverBudget}, log.types(),
 		"the over-budget critical must be sent during the warning's cooldown")
 
-	require.NoError(t, mgr.checkAndSendBudgetAlerts(ctx))
+	require.NoError(t, mgr.checkAndSendBudgetAlerts(ctx, ""))
 	assert.Len(t, log.types(), 2, "a repeated critical is held by the notifier's cooldown")
 }
 
@@ -229,10 +229,10 @@ func TestCheckAndSendBudgetAlerts_NothingDeliveredStartsNoCooldown(t *testing.T)
 	ctx := context.Background()
 	mgr.GetReporter().RecordCost(CostRecord{Operation: "upload", Service: "s3", Cost: 8.5, Timestamp: time.Now()})
 
-	require.NoError(t, mgr.checkAndSendBudgetAlerts(ctx))
+	require.NoError(t, mgr.checkAndSendBudgetAlerts(ctx, ""))
 	require.Zero(t, got.Load(), "alerts are off")
 	require.NoError(t, mgr.UpdateAlertConfig(&on))
-	require.NoError(t, mgr.checkAndSendBudgetAlerts(ctx))
+	require.NoError(t, mgr.checkAndSendBudgetAlerts(ctx, ""))
 	assert.Equal(t, int32(1), got.Load(), "an alert that wasn't delivered is sent on the next check")
 }
 

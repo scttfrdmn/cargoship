@@ -477,8 +477,8 @@ func (m *Manager) RecordOperationCost(ctx context.Context, operation string, fil
 		m.budgetTracker.currentSpend += estimate.TotalCost
 	}
 
-	// Check for budget alerts (Issue #133)
-	if err := m.checkAndSendBudgetAlerts(ctx); err != nil {
+	// Check for budget alerts (Issue #133): this project's and the global ones (#1679)
+	if err := m.checkAndSendBudgetAlerts(ctx, projectID); err != nil {
 		m.logger.Error("Failed to check budget alerts", "error", err)
 	}
 
@@ -515,7 +515,7 @@ func (m *Manager) RecordCompletedUploadByClass(ctx context.Context, fileName str
 		return fmt.Errorf("failed to record cost: %w", err)
 	}
 	saveErr := m.saveState()
-	if err := m.checkAndSendBudgetAlerts(ctx); err != nil {
+	if err := m.checkAndSendBudgetAlerts(ctx, projectID); err != nil {
 		m.logger.Error("Failed to check budget alerts", "error", err)
 	}
 	if saveErr != nil {
@@ -715,35 +715,34 @@ func (m *Manager) checkBudgetLimits(additionalCost float64) error {
 	return nil
 }
 
-// checkAndSendBudgetAlerts checks if budget alerts should be sent (Issue #133)
-// against the legacy monthly budget. With none set (#988) there is nothing to
-// alert on.
-func (m *Manager) checkAndSendBudgetAlerts(ctx context.Context) error {
-	if m.config.MaxMonthlyBudget <= 0 {
-		return nil
-	}
-	currentSpend := m.GetCurrentMonthSpend()
-	budgetUsed := currentSpend / m.config.MaxMonthlyBudget
-
-	if budgetUsed > m.config.AlertThreshold {
-		m.logger.Warn("Budget alert triggered",
-			"current_spend", currentSpend,
-			"max_budget", m.config.MaxMonthlyBudget,
-			"budget_used_percent", budgetUsed*100,
-			"alert_threshold_percent", m.config.AlertThreshold*100)
-
-		// Issue #133: Send actual alert notifications via configured channels.
-		// The notifier's cooldown (#1605) is the only one: per alert type and
-		// channel, started only by a delivery, and a more severe alert passes
-		// it. This path kept its own as well, blind to type and severity and
-		// started whether or not anything was delivered, so the 80% warning
-		// held back the over-budget critical for 24h.
-		if err := m.CheckAndNotifyBudgetStatus(ctx, "", m.notifier); err != nil {
-			m.logger.Error("Failed to send budget alert", "error", err)
-			return fmt.Errorf("failed to send budget alert: %w", err)
+// checkAndSendBudgetAlerts sends the alerts the budgets call for after spend
+// was recorded for projectID (Issue #133): that project's budget, if it has
+// one, and the global budgets (the `budget set --global` ceiling, the legacy
+// monthly budget and budget periods), if any is set.
+//
+// #1679: it returned at once unless the legacy MaxMonthlyBudget was set, which
+// defaults to 0, and then checked the global budget alone. So no upload, sync,
+// migrate, resume or ghostship cycle sent a project's alert or the ceiling's,
+// as the alerts guide says they do.
+//
+// The notifier's cooldown (#1605) is the only one: per alert type and channel,
+// started only by a delivery, and a more severe alert passes it. Alerts stay
+// opt-in: every channel is off until it is configured.
+func (m *Manager) checkAndSendBudgetAlerts(ctx context.Context, projectID string) error {
+	var errs []error
+	if _, ok := m.config.ProjectBudgets[projectID]; ok && projectID != "" {
+		if err := m.CheckAndNotifyBudgetStatus(ctx, projectID, m.notifier); err != nil {
+			errs = append(errs, fmt.Errorf("project %s: %w", projectID, err))
 		}
 	}
-
+	if len(m.globalBudgetStatuses()) > 0 {
+		if err := m.CheckAndNotifyBudgetStatus(ctx, "", m.notifier); err != nil {
+			errs = append(errs, fmt.Errorf("global budget: %w", err))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("failed to send budget alert: %w", err)
+	}
 	return nil
 }
 

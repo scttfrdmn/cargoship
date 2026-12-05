@@ -9,7 +9,11 @@ independently — one channel failing doesn't block the others.
 Alerts aren't sent by a background service. Budget alerts are checked by the
 process that records spend, right after an `upload`, `create upload`, `migrate`,
 `sync`, `resume` or
-`ghostship run` cycle completes; stale-writer alerts come from
+`ghostship run` cycle completes. Each such run checks the budget of the project
+it recorded spend for, if that project has one, and the global budgets
+(`budget set --global`), if any is set, so each run that finds a budget past a
+threshold alerts; a long-running `ghostship run` holds repeats for the
+cooldown described below. Stale-writer alerts come from
 `cargoship fleet monitor`. Nothing is sent between those runs.
 
 ::: warning Opt-in, off until you configure a channel
@@ -229,8 +233,8 @@ host stops reporting.
 
 The cooldown is kept in the memory of the process that sends the alerts. A
 long-running `fleet monitor` or `ghostship run` keeps it between checks. A new
-process, such as each `fleet monitor --once` run from cron, starts with none and
-sends every alert it finds.
+process, such as each `upload` or each `fleet monitor --once` run from cron,
+starts with none and sends every alert it finds.
 
 The cooldown is tracked per channel and starts only when that channel delivers.
 If an alert fails, for example because Slack is unreachable, the next check
