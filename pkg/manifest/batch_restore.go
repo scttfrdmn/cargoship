@@ -838,23 +838,41 @@ func (se *SelectiveExtractor) readPrefix() string {
 	return se.manifest.Prefix
 }
 
-// LegacyObjectKey returns the pre-#1012 location of the object at key, a key
-// from ChunkKeysForPaths or AllChunkKeys, for a caller that must find it with
+// LegacyObjectKey returns a legacy location of the object at key, a key from
+// ChunkKeysForPaths or AllChunkKeys, for a caller that must find it with
 // another S3 call: the Glacier pre-flight's HeadObject (#1105). The download
-// paths already try it themselves. See LegacySlashedKey.
+// paths try every legacy location themselves (getStoredObject).
+//
+// The pre-flight takes one, so where an object has two this returns the one its
+// writer used: the pre-#1012 LegacySlashedKey for a chunk of an archive that
+// records a prefix with surrounding slashes, which only those writers left, and
+// otherwise the PriorObjectKey (#1637), the only one a direct upload can have.
 func (se *SelectiveExtractor) LegacyObjectKey(key string) (string, bool) {
-	return LegacySlashedKey(se.readPrefix(), key)
+	scope := se.keyScope()
+	slashed, slashedOK := LegacySlashedKey(scope.readPrefix, key)
+	if slashedOK && se.manifest.Prefix != NormalizePrefix(se.manifest.Prefix) && !se.manifest.IsDirectUpload() {
+		return slashed, true
+	}
+	if prior, ok := PriorObjectKey(scope.recordedPrefix, scope.readPrefix, scope.bucket, key); ok {
+		return prior, true
+	}
+	return slashed, slashedOK
+}
+
+// keyScope is where the manifest's object keys resolve (resolveKey).
+func (se *SelectiveExtractor) keyScope() keyScope {
+	return keyScope{se.manifest.Prefix, se.readPrefix(), se.manifest.Bucket}
 }
 
 // getObject fetches the object the manifest key s3Key names, or the byte range
-// rng of it when rng is non-nil, at its legacy location if need be
+// rng of it when rng is non-nil, at a legacy location if need be
 // (getStoredObject).
 func (se *SelectiveExtractor) getObject(ctx context.Context, s3Key string, rng *string) (*s3.GetObjectOutput, error) {
 	return getStoredObject(ctx, se.s3Client, &s3.GetObjectInput{
 		Bucket: aws.String(se.objectBucket()),
 		Key:    aws.String(se.resolveKey(s3Key)),
 		Range:  rng,
-	}, se.readPrefix())
+	}, se.keyScope())
 }
 
 // ExtractFileByHash locates a file by its MD5 ContentHash and extracts it to

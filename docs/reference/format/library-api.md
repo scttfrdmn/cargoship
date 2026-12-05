@@ -135,14 +135,16 @@ sh := q.GetShard(2)  // *ShardEntry, or nil
 
 ## Downloading a chunk
 
-The manifest gives you the exact `s3_key` for any file's chunk — fetch it
-directly:
+The manifest gives you the `s3_key` of any file's chunk. It is normally
+relative to the manifest's prefix, so resolve it to the object key with
+`manifest.ResolveObjectKey` (see [the archive layout](/reference/format/archive-layout)),
+then fetch it:
 
 ```go
 f := q.FindFile("src/main.go")
 out, err := s3Client.GetObject(ctx, &s3.GetObjectInput{
 	Bucket: aws.String(m.Bucket),
-	Key:    aws.String(f.S3Key),
+	Key:    aws.String(manifest.ResolveObjectKey(m.Prefix, m.Bucket, f.S3Key)),
 })
 if err != nil {
 	return err
