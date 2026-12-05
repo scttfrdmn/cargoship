@@ -354,10 +354,10 @@ func uploadOf(prefix, key string) (id string, ok bool) {
 
 // ManifestStorageGuard is an S3Downloader over an upload's data that checks,
 // as KMS-encrypted data is read, the manifests it was read through (#1560,
-// #1615): a plaintext manifest that decides what is read must be stored under
-// the KMS key of that data, as CargoShip has stored every manifest of such an
-// upload since v0.44.0. See UnauthenticatedManifestError. Three checks, the
-// first before any such data is served:
+// #1615, #1618): a plaintext manifest that decides what is read must be
+// stored under the KMS key of that data, as CargoShip has stored every
+// manifest of such an upload since v0.44.0. See UnauthenticatedManifestError.
+// Four checks, the first before any such data is served:
 //
 //   - Each plaintext version of the chain the read resolved (Chain), the HEAD
 //     above all, is judged against the data it decides: the first data object
@@ -368,9 +368,15 @@ func uploadOf(prefix, key string) (id string, ok bool) {
 //     ancestors' files a read sees (#1615).
 //   - Each data object is judged against the manifest of the version whose
 //     root holds it. An object under no upload's root is judged against the
-//     upload read, and so is one whose version has no manifest.
+//     upload read.
 //   - Each plaintext version that names a data object under another version's
-//     root is judged against that object.
+//     root is judged against that object, unless it vouches for it (#1618): its
+//     manifest is stored under the KMS key of its own data, a key only its
+//     writer could use. A compacted version names its former ancestors'
+//     objects, stored under the key they were written with.
+//   - An object whose version has no manifest (prune deleted it after
+//     compacting the version into a later one) is judged by the versions that
+//     name it, as above, and against the upload read when none does.
 //
 // A version whose manifest is encrypted is not judged: its envelope
 // authenticates it. A version that stores its own data under a KMS key is
@@ -396,6 +402,7 @@ type ManifestStorageGuard struct {
 	mu       sync.Mutex
 	versions map[string]*storedManifest
 	own      map[int]*ownData // what a HEAD of each chain version's own data found
+	vouched  map[string]bool  // whether each chain version vouches for what it names (#1618)
 	judged   bool             // the chain was judged (#1615)
 	chainErr error            // what judging it refused
 	refused  []error
@@ -430,7 +437,8 @@ type ownData struct {
 // uploadID, whose manifests were read from bucket under prefix, through c.
 func NewManifestStorageGuard(c S3ObjectReader, bucket, prefix, uploadID string) *ManifestStorageGuard {
 	return &ManifestStorageGuard{c: c, bucket: bucket, prefix: prefix, uploadID: uploadID,
-		since: kmsManifestsSince, versions: map[string]*storedManifest{}, own: map[int]*ownData{}}
+		since: kmsManifestsSince, versions: map[string]*storedManifest{}, own: map[int]*ownData{},
+		vouched: map[string]bool{}}
 }
 
 // FailReads makes a read of data whose manifest is refused fail with the
@@ -536,17 +544,65 @@ func (g *ManifestStorageGuard) check(ctx context.Context, key string, enc Object
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	errs := []error{g.judgeChain(ctx)}
+	namers := g.namersOf(key)
 	sm := g.manifestOf(ctx, g.versionOf(key))
 	if !sm.found && sm.err == nil && sm.uploadID != g.uploadID {
-		sm = g.manifestOf(ctx, g.uploadID)
+		// Its version has no manifest: the versions that name it decide what
+		// is read of it (#1618), and the upload read when none does.
+		sm = nil
+		if len(namers) == 0 {
+			sm = g.manifestOf(ctx, g.uploadID)
+		}
 	}
-	errs = append(errs, g.verdict(ctx, sm, key, enc))
-	for _, id := range g.namersOf(key) {
-		if n := g.manifestOf(ctx, id); n != sm {
+	if sm != nil {
+		errs = append(errs, g.verdict(ctx, sm, key, enc))
+	}
+	for _, id := range namers {
+		if n := g.manifestOf(ctx, id); n != sm && !g.vouches(ctx, id) {
 			errs = append(errs, g.verdict(ctx, n, key, enc))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// vouches reports whether chain version id may name data objects under other
+// versions' roots that aren't stored under its key (#1618): its manifest is
+// encrypted, or plaintext and stored under the KMS key of its own data. Only
+// a writer who can use that key could have stored it there, as the checks of
+// the chain take it, so a version written after a key change vouches for the
+// objects it absorbed from versions written before. A version that names no
+// data of its own under a KMS key doesn't vouch, nor does one trusted only by
+// its age or on request; without a chain, none does.
+func (g *ManifestStorageGuard) vouches(ctx context.Context, id string) bool {
+	if g.chain == nil {
+		return false
+	}
+	if v, ok := g.vouched[id]; ok {
+		return v
+	}
+	v := false
+	for i := range g.chain.versions {
+		if g.chain.versions[i].id == id {
+			v = g.vouchesAt(ctx, i)
+			break
+		}
+	}
+	g.vouched[id] = v
+	return v
+}
+
+// vouchesAt is vouches for chain version i.
+func (g *ManifestStorageGuard) vouchesAt(ctx context.Context, i int) bool {
+	sm := g.manifestOf(ctx, g.chain.versions[i].id)
+	if sm.encrypted {
+		return true
+	}
+	o := g.ownOf(ctx, i)
+	if o.err != nil || !o.found || !o.enc.KMS() {
+		return false
+	}
+	g.stat(ctx, sm)
+	return sm.err == nil && sm.found && sm.enc.KMS() && sm.enc.KMSKeyID == o.enc.KMSKeyID
 }
 
 // judgeChain judges each plaintext version of the chain against the data it

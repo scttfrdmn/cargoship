@@ -208,7 +208,12 @@ Three refusals protect a reader from a downgrade:
   the one read above all, against the data it decides: the first data object
   it stores of its own, or for a version that stores none, the version before
   it's ([#1615](https://github.com/scttfrdmn/cargoship/issues/1615)). A chain
-  whose versions record different `dataset_id`s is refused too.
+  whose versions record different `dataset_id`s is refused too. A version
+  that names objects under another version's `uploads/<id>/`, as one compacted
+  by `dataset prune` does, is checked against those objects' key, unless its
+  manifest is encrypted or stored under the key of its own data
+  ([#1618](https://github.com/scttfrdmn/cargoship/issues/1618)): then it is
+  trusted for them, though they were written under an older key.
 - **An encrypted manifest that exists but can't be decrypted** is reported with
   the KMS error, not as a missing manifest (since v0.43.0,
   [#912](https://github.com/scttfrdmn/cargoship/issues/912)). A reader should not

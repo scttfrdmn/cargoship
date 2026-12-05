@@ -162,8 +162,15 @@ version before it. Before, a version was checked only against the objects under
 its own `uploads/<id>/`, so a planted manifest that named no data of its own
 passed, though it decided which of its ancestors' files were read. A version
 that changed the KMS key is checked against its own data's key, so a chain
-synced under one key and then another still reads. A version linked to one that
-records another dataset is refused as well, whatever its manifest's form.
+synced under one key and then another still reads. So does one pruned after the
+change ([#1618](https://github.com/scttfrdmn/cargoship/issues/1618)). The
+version `dataset prune` rewrites self-contained names the pruned versions'
+objects, which are stored under the old key, and their manifests are gone. A
+version whose manifest is stored under the key of its own data, or is
+encrypted, is trusted for the objects of other versions it names. Any other
+version that names them is checked against their key, so a planted manifest
+still can't. A version linked to one that records another dataset is refused as
+well, whatever its manifest's form.
 
 Plain `verify` and `--quick` read no data, so they can't refuse the manifest.
 They read how one data object of the version read is stored (one HEAD request,
