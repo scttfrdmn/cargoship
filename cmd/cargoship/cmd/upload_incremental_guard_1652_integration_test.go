@@ -67,7 +67,6 @@ func TestUpload_IncrementalRefusesAParentTheGuardRefuses(t *testing.T) {
 	e.reputWithoutSSE(t, manifest.UploadKey(prefix, v1, manifest.ManifestFileNameGZ))
 	t.Run("a plaintext manifest stored without the key", func(t *testing.T) {
 		out, err := e.upload(t, src, prefix, "--kms-key-id", k, "--incremental", "--prev-manifest", prev)
-		t.Log(err)
 		require.Error(t, err, out)
 		assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
 		assert.ErrorContains(t, err, "--trust-plaintext-manifest")
@@ -116,7 +115,6 @@ func TestUpload_IncrementalRefusesAnEncryptionDowngrade(t *testing.T) {
 			touchFile(t, src, "a.txt", "cargoship-test 1652 a, v2\n", time.Now().Add(-time.Hour))
 
 			out, err := e.upload(t, src, tc.prefix, append([]string{"--incremental", "--prev-manifest", prev}, tc.second...)...)
-			t.Log(err)
 			require.Error(t, err, out)
 			assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
 			assert.Len(t, versionsUnder(t, e, tc.prefix), 1, "no version is written under weaker encryption")
@@ -149,7 +147,6 @@ func TestJudgeIncrementalParent_ARoleThatCantReadIt(t *testing.T) {
 	t.Run("its manifests but not its data", func(t *testing.T) {
 		var notes bytes.Buffer
 		err := judgeIncrementalParent(ctx, store(fleetRoleS3(e.s3, prefix, manifestObjectsOnly(prefix)), &notes), prev)
-		t.Log(err)
 		require.Error(t, err, notes.String())
 		assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
 		assert.ErrorContains(t, err, "--trust-plaintext-manifest")
@@ -160,4 +157,122 @@ func TestJudgeIncrementalParent_ARoleThatCantReadIt(t *testing.T) {
 		assert.Contains(t, notes.String(), "can't be read")
 		assert.Contains(t, notes.String(), v1)
 	})
+}
+
+// legacyPlaintextChild rewrites upload id's encrypted manifest as the
+// plaintext one an older CargoShip wrote for a version uploaded with
+// --kms-key-id but without --encrypt-manifest: stored under the data's key,
+// recording the key and no manifest encryption.
+func (e *uploadEmulator) legacyPlaintextChild(t *testing.T, prefix, id, key string) {
+	t.Helper()
+	ctx := context.Background()
+	m, src, err := manifest.DownloadFromS3WithSource(ctx, e.s3, e.kms, e.bucket, prefix, id)
+	require.NoError(t, err)
+	require.True(t, src.Encrypted)
+	m.Encryption = &manifest.EncryptionMetadata{Enabled: true, DataKMSKeyID: key}
+	require.NoError(t, m.UploadToS3(ctx, e.s3, true))
+	e.deleteKeys(t, src.Key)
+}
+
+// TestUpload_IncrementalOnAChainOfMixedManifests pins the #1652 review's
+// first finding: the chain was read in the form of --prev-manifest's own
+// manifest, so a plaintext version built on an encrypted one, as `upload
+// --incremental --kms-key-id` without --encrypt-manifest wrote before
+// v0.52.0, asked for its parent's plaintext manifest, found none, and the
+// upload failed. A restore reads that chain.
+func TestUpload_IncrementalOnAChainOfMixedManifests(t *testing.T) {
+	e := newUploadEmulator(t) // KMS: skips without the emulator
+	k := e.newKey(t)
+	const prefix = "incr-guard-1652-mixed"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1652 a\n", "b.txt": "cargoship-test 1652 b\n"})
+	_, err := e.upload(t, src, prefix, "--kms-key-id", k, "--encrypt-manifest")
+	require.NoError(t, err)
+	v1 := e.newUploadID(t, prefix)
+	touchFile(t, src, "a.txt", "cargoship-test 1652 a, v2\n", time.Now().Add(-time.Hour))
+	out, err := e.upload(t, src, prefix, "--incremental", "--prev-manifest", e.decryptedPrevManifestFile(t, prefix, v1),
+		"--kms-key-id", k, "--encrypt-manifest")
+	require.NoError(t, err, out)
+	v2 := e.newUploadID(t, prefix, v1)
+	e.legacyPlaintextChild(t, prefix, v2, k)
+
+	touchFile(t, src, "b.txt", "cargoship-test 1652 b, v3\n", time.Now().Add(-30*time.Minute))
+	out, err = e.upload(t, src, prefix, "--incremental", "--prev-manifest", e.prevManifestFile(t, prefix, v2), "--kms-key-id", k)
+	require.NoError(t, err, out)
+	assert.Len(t, versionsUnder(t, e, prefix), 3)
+}
+
+// TestUpload_IncrementalOnAChainThatDoesntResolve pins the #1652 review's
+// second finding: a chain that can't be resolved, here an ancestor's
+// manifest deleted by hand, is refused, since the new version wouldn't
+// restore the files it doesn't change. The refusal names the way out.
+func TestUpload_IncrementalOnAChainThatDoesntResolve(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "incr-guard-1652-broken"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1652 a\n", "b.txt": "cargoship-test 1652 b\n"})
+	_, err := e.upload(t, src, prefix)
+	require.NoError(t, err)
+	v1 := e.newUploadID(t, prefix)
+	touchFile(t, src, "a.txt", "cargoship-test 1652 a, v2\n", time.Now().Add(-time.Hour))
+	out, err := e.upload(t, src, prefix, "--incremental", "--prev-manifest", e.prevManifestFile(t, prefix, v1))
+	require.NoError(t, err, out)
+	v2 := e.newUploadID(t, prefix, v1)
+	e.deleteKeys(t, manifest.UploadKey(prefix, v1, manifest.ManifestFileNameGZ))
+
+	touchFile(t, src, "b.txt", "cargoship-test 1652 b, v3\n", time.Now().Add(-30*time.Minute))
+	out, err = e.upload(t, src, prefix, "--incremental", "--prev-manifest", e.prevManifestFile(t, prefix, v2))
+	require.Error(t, err, out)
+	assert.ErrorContains(t, err, v1)
+	assert.ErrorContains(t, err, "upload without --incremental")
+	assert.Equal(t, []string{v2}, versionsUnder(t, e, prefix), "no version is built on it")
+}
+
+// TestUpload_IncrementalOnAReplacedEncryptedManifest pins the #1652
+// review's third finding: --prev-manifest records an encrypted manifest, and
+// the destination holds only a plaintext one in its place (#1629's shape).
+// That was "couldn't be checked … Retry", which no retry passes. It is a
+// downgrade, refused as a written manifest's is (CheckWrittenManifest).
+func TestUpload_IncrementalOnAReplacedEncryptedManifest(t *testing.T) {
+	e := newUploadEmulator(t) // KMS: skips without the emulator
+	k := e.newKey(t)
+	const prefix = "incr-guard-1652-replaced"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1652 a\n", "b.txt": "cargoship-test 1652 b\n"})
+	_, err := e.upload(t, src, prefix, "--kms-key-id", k, "--encrypt-manifest")
+	require.NoError(t, err)
+	v1 := e.newUploadID(t, prefix)
+	prev := e.decryptedPrevManifestFile(t, prefix, v1)
+	e.replaceEncryptedManifest(t, prefix, v1)
+
+	touchFile(t, src, "a.txt", "cargoship-test 1652 a, v2\n", time.Now().Add(-time.Hour))
+	out, err := e.upload(t, src, prefix, "--incremental", "--prev-manifest", prev, "--kms-key-id", k, "--encrypt-manifest")
+	require.Error(t, err, out)
+	assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
+	assert.NotContains(t, err.Error(), "Retry")
+	assert.Equal(t, []string{v1}, versionsUnder(t, e, prefix))
+}
+
+// TestUpload_IncrementalNoWeakerThanHead pins the #1652 review's fourth
+// finding: the new version is numbered after the dataset's HEAD (#1562), so
+// it becomes HEAD, but its encryption was held only to --prev-manifest's.
+// Built on a plaintext v1 with an encrypted v2 as HEAD, it wrote a plaintext
+// v3 as HEAD. It is refused as a downgrade from HEAD.
+func TestUpload_IncrementalNoWeakerThanHead(t *testing.T) {
+	e := newUploadEmulator(t) // KMS: skips without the emulator
+	k := e.newKey(t)
+	const prefix = "incr-guard-1652-head"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1652 a\n", "b.txt": "cargoship-test 1652 b\n"})
+	_, err := e.upload(t, src, prefix)
+	require.NoError(t, err)
+	v1 := e.newUploadID(t, prefix)
+	prev := e.prevManifestFile(t, prefix, v1)
+	touchFile(t, src, "a.txt", "cargoship-test 1652 a, v2\n", time.Now().Add(-time.Hour))
+	out, err := e.upload(t, src, prefix, "--incremental", "--prev-manifest", prev, "--kms-key-id", k, "--encrypt-manifest")
+	require.NoError(t, err, out)
+	v2 := e.newUploadID(t, prefix, v1)
+
+	touchFile(t, src, "b.txt", "cargoship-test 1652 b, v3\n", time.Now().Add(-30*time.Minute))
+	out, err = e.upload(t, src, prefix, "--incremental", "--prev-manifest", prev)
+	require.Error(t, err, out)
+	assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+	assert.ErrorContains(t, err, v2)
+	assert.Len(t, versionsUnder(t, e, prefix), 2, "no version is written under weaker encryption than HEAD")
 }
