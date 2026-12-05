@@ -381,22 +381,79 @@ func TestChunkKeys1637_DeleteRemovesPriorLocations(t *testing.T) {
 	t.Run("the same upload at the bucket root is kept", func(t *testing.T) {
 		e := newUploadEmulator(t)
 		m, url := e.upload1637(t, files1637, "--direct-upload=false")
-		from := prior1637 + "/uploads/" + m.UploadID + "/"
-		var copies []string
-		for _, k := range e.keys(t, prior1637) {
-			rest, ok := strings.CutPrefix(k, from)
-			require.True(t, ok, "only the upload is under the prefix: %s", k)
-			to := "uploads/" + m.UploadID + "/" + rest
-			_, err := e.s3.CopyObject(context.Background(), &s3.CopyObjectInput{Bucket: aws.String(e.bucket),
-				CopySource: aws.String(e.bucket + "/" + k), Key: aws.String(to)})
-			require.NoError(t, err)
-			copies = append(copies, to)
-		}
+		copies := e.copyToRoot(t, m.UploadID)
 
 		out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
 		require.NoError(t, err, out)
 		assert.ElementsMatch(t, copies, e.keys(t, prior1637), "delete must leave the bucket root's copy alone:\n%s", out)
 	})
+
+	// A delete that failed partway has removed the upload's chunks and kept its
+	// manifest, so the re-run finds none of them at their keys. The objects at
+	// their prior keys are then the bucket root's copy's, and they stay.
+	t.Run("a re-run keeps the same upload at the bucket root", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		m, url := e.upload1637(t, files1637, "--direct-upload=false")
+		copies := e.copyToRoot(t, m.UploadID)
+		e.deleteKeys(t, chunkKeysOf(e.keys(t, prior1637+"/uploads/"+m.UploadID))...)
+
+		out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
+		require.NoError(t, err, out)
+		assert.ElementsMatch(t, copies, e.keys(t, prior1637), "delete must leave the bucket root's copy alone:\n%s", out)
+	})
+}
+
+// copyToRoot copies every object of upload id under the prefix prior1637 to
+// the bucket root's uploads/<id>/: the same upload, copied to the bucket root,
+// with its objects at the keys the resolution before #1637 named for the
+// original's. It returns the copies' keys.
+func (e *uploadEmulator) copyToRoot(t *testing.T, id string) []string {
+	t.Helper()
+	from := prior1637 + "/uploads/" + id + "/"
+	var copies []string
+	for _, k := range e.keys(t, prior1637+"/uploads/"+id) {
+		to := "uploads/" + id + "/" + strings.TrimPrefix(k, from)
+		_, err := e.s3.CopyObject(context.Background(), &s3.CopyObjectInput{Bucket: aws.String(e.bucket),
+			CopySource: aws.String(e.bucket + "/" + k), Key: aws.String(to)})
+		require.NoError(t, err)
+		copies = append(copies, to)
+	}
+	require.NotEmpty(t, copies, "upload %s has objects to copy", id)
+	return copies
+}
+
+// TestChunkKeys1637_PruneKeepsAnotherUploadsObjects: a pruned version whose
+// chunk is already gone from its key has an object at the chunk's prior key
+// when the same version is copied to the bucket root. That object is the
+// copy's, so prune must leave it, as delete does.
+func TestChunkKeys1637_PruneKeepsAnotherUploadsObjects(t *testing.T) {
+	const line = "cargoship-test 1637 prune copy ..................................\n"
+	e := newUploadEmulator(t)
+	src := writeSourceTree(t, map[string]string{"a.bin": bigFile("v1 "+line, 6)})
+	require.NoError(t, e.sync(t, src, prior1637))
+	want := map[string]string{"a.bin": bigFile("v2 "+line, 6), "b.bin": bigFile("b "+line, 6)}
+	later := time.Now().Add(time.Minute)
+	for name, body := range want {
+		p := filepath.Join(src, name)
+		require.NoError(t, os.WriteFile(p, []byte(body), 0o600))
+		require.NoError(t, os.Chtimes(p, later, later))
+	}
+	require.NoError(t, e.sync(t, src, prior1637))
+	vs := deletionTestVersions(t, e, prior1637)
+	require.Len(t, vs, 2)
+	v1 := vs[0]
+	require.NotEmpty(t, v1.Chunks, "v1 must be chunked")
+	copies := e.copyToRoot(t, v1.UploadID)
+	e.deleteKeys(t, chunkKeysOf(e.keys(t, prior1637+"/uploads/"+v1.UploadID))...)
+	ds, err := manifest.DatasetIDOf(context.Background(), v1, nil)
+	require.NoError(t, err)
+	base := "s3://" + e.bucket + "/" + prior1637
+
+	out, err := runOut(t, NewDatasetCmd(), "prune", base, "--dataset-id", ds, "--keep-last", "1",
+		"--force", "--region", testRegion)
+	require.NoError(t, err, out)
+	assert.ElementsMatch(t, copies, e.keys(t, "uploads/"+v1.UploadID), "prune must leave the bucket root's copy alone:\n%s", out)
+	restoresAll(t, base, want, "--dataset-id", ds)
 }
 
 // TestChunkKeys1637_PruneRemovesPriorLocations: dataset prune left a pruned
@@ -478,6 +535,24 @@ func TestChunkKeys1637_BalanceReadsAndRemovesPriorLocations(t *testing.T) {
 	out, err := e.balance(t, prefix, id, nil, "--execute")
 	require.NoError(t, err, out)
 	assert.NotContains(t, e.keys(t, prefix), at, "the vacated chunk must be deleted where it was read:\n%s", out)
+	out, err = runOut(t, NewVerifyCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+id, "--region", testRegion, "--deep")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Deep verification PASS")
+}
+
+// TestChunkKeys1637_BalanceKeepsAnotherUploadsChunk: balance --execute reads
+// a source chunk that is gone from its key at its prior key. When the same
+// upload is copied to the bucket root, the object there is the copy's, so the
+// rebalance must not delete it once it has moved the files out.
+func TestChunkKeys1637_BalanceKeepsAnotherUploadsChunk(t *testing.T) {
+	e := newUploadEmulator(t)
+	prefix, id := balanceUpload(t, e, prior1637, 2, 16*1024, 4, "STANDARD")
+	copies := e.copyToRoot(t, id)
+	e.deleteKeys(t, chunkKeysOf(e.keys(t, prefix+"/uploads/"+id))...)
+
+	out, err := e.balance(t, prefix, id, nil, "--execute")
+	require.NoError(t, err, out)
+	assert.ElementsMatch(t, copies, e.keys(t, "uploads/"+id), "balance must leave the bucket root's copy alone:\n%s", out)
 	out, err = runOut(t, NewVerifyCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+id, "--region", testRegion, "--deep")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "Deep verification PASS")
