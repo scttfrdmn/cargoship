@@ -433,7 +433,9 @@ cargoship sync ./my-data s3://my-bucket/backups/ \
   `fleet monitor` alerts once the source has had no successful backup for longer than
   its threshold. A
   write-only writer may read its manifests but not its data, so it checks each plaintext
-  manifest against the KMS key the manifest records for its data. A writer that diffs
+  manifest against the KMS key the manifest records for its data. A manifest that records
+  none, such as one that names no data of its own, is checked against the key the version
+  before it records. So is a manifest whose data `sync` can't find. A writer that diffs
   against its manifest cache checks that the version it builds on is still stored as it
   wrote it: an encrypted manifest replaced by a plaintext one is refused. `cargoship sync
   --force`, run once for that source and writer, starts a new full version.

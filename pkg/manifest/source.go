@@ -246,10 +246,9 @@ type UnauthenticatedManifestError struct {
 
 func (e *UnauthenticatedManifestError) Error() string {
 	if e.Claimed {
-		return fmt.Sprintf("upload %s's plaintext manifest %s records its data stored %s, but is stored %s. CargoShip "+
-			"has stored such a manifest under its data key since v0.44.0, and nothing authenticates a plaintext manifest, "+
-			"so this one may have replaced an encrypted manifest (--encrypt-manifest), written by someone who can't use "+
-			"the key: it is not trusted", e.UploadID, e.Location, e.Data, e.Manifest)
+		return fmt.Sprintf("%s. CargoShip has stored such a manifest under its data key since v0.44.0, and nothing "+
+			"authenticates a plaintext manifest, so this one may have replaced an encrypted manifest (--encrypt-manifest), "+
+			"written by someone who can't use the key: it is not trusted", e.claimed())
 	}
 	if e.DataKey == "" && e.Err != nil {
 		return fmt.Sprintf("upload %s's plaintext manifest %s couldn't be checked against how the data it reads is stored: %v. "+
@@ -268,6 +267,19 @@ func (e *UnauthenticatedManifestError) Error() string {
 		"manifests under its data key since v0.44.0, and nothing authenticates a plaintext manifest, so this one may "+
 		"have replaced an encrypted manifest (--encrypt-manifest), written by someone who can't use the key: it is not trusted",
 		data, e.Location, e.Manifest)
+}
+
+// claimed says, for a Claimed refusal, what the manifest records and how it
+// is stored: the key of the data it reads, as its own manifest or, for one
+// that records none, the version's whose data it reads records it (#1634
+// review).
+func (e *UnauthenticatedManifestError) claimed() string {
+	if e.DataUploadID != "" && e.DataUploadID != e.UploadID {
+		return fmt.Sprintf("upload %s's plaintext manifest %s reads data that upload %s's manifest records stored %s, "+
+			"but is stored %s", e.UploadID, e.Location, e.DataUploadID, e.Data, e.Manifest)
+	}
+	return fmt.Sprintf("upload %s's plaintext manifest %s records its data stored %s, but is stored %s",
+		e.UploadID, e.Location, e.Data, e.Manifest)
 }
 
 // Unwrap returns ErrManifestDowngrade.
@@ -396,7 +408,8 @@ func uploadOf(prefix, key string) (id string, ok bool) {
 //   - Each plaintext version of the chain the read resolved (Chain), the HEAD
 //     above all, is judged against the data it decides: the first of its own
 //     data objects found (it looks for up to three it names under its own
-//     root, uploads/<id>/, each at its legacy key too, #1105), or, when none
+//     root, uploads/<id>/, each at its legacy key too, #1105, and stops at
+//     one S3 refuses the HEAD of), or, when none
 //     found is under a KMS key, the nearest older version's. Every genuine
 //     version names data of its own except one that records only deletions;
 //     a planted one may name none, to choose which of its ancestors' files a
@@ -473,8 +486,8 @@ type ownData struct {
 	key   string
 	found bool
 	enc   ObjectEncryption
-	// denied is the first HEAD S3 refused, when none was found: the object may
-	// be missing (S3 answers 403 for one without s3:ListBucket).
+	// denied is the HEAD S3 refused, which ended the search: the object may be
+	// missing (S3 answers 403 for one without s3:ListBucket).
 	denied error
 	err    error // a HEAD that failed otherwise
 }
@@ -597,8 +610,9 @@ func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 //
 // A writer that may read its manifests but not its data, as a write-only
 // fleet writer, can't see how the data is stored. When S3 denies a HEAD of
-// it, the version is judged by the key its manifest records its data under
-// (data_kms_key_id) instead: CargoShip stores a manifest that records one
+// it, or the data is gone, the version is judged by the key its manifest
+// records its data under (data_kms_key_id) instead, or when it records none,
+// the nearest older version's: CargoShip stores a manifest that records one
 // under a KMS key, so one stored under none is refused. That can't tell one
 // KMS key from another, as the data's own storage can.
 //
@@ -665,11 +679,19 @@ func (g *ManifestStorageGuard) checkForeign(ctx context.Context, key string) (ve
 }
 
 // judgeClaim judges chain version i by the KMS key its manifest records its
-// data under, for a writer S3 won't let HEAD the data (CheckChain, #1629). A
-// manifest that records none, or is stored under a KMS key, isn't refused.
+// data under, for a writer that can't see the data it decides (CheckChain,
+// #1629). A version that records none is judged by the key the nearest older
+// version records, as the data it decides is that version's: a manifest
+// planted to name no data records none (#1634 review). A manifest stored
+// under a KMS key isn't refused, nor is one when no version at or below it
+// records a key.
 func (g *ManifestStorageGuard) judgeClaim(ctx context.Context, i int) error {
 	v := g.chain.versions[i]
-	if v.claim == "" {
+	claim, claimer := "", ""
+	for j := i; j < len(g.chain.versions) && claim == ""; j++ {
+		claim, claimer = g.chain.versions[j].claim, g.chain.versions[j].id
+	}
+	if claim == "" {
 		return nil
 	}
 	sm := g.manifestOf(ctx, v.id)
@@ -682,16 +704,19 @@ func (g *ManifestStorageGuard) judgeClaim(ctx context.Context, i int) error {
 	case sm.enc.KMS():
 		return nil // stored under a KMS key, which takes the right to use one
 	}
-	claimed := ObjectEncryption{Algorithm: string(types.ServerSideEncryptionAwsKms), KMSKeyID: v.claim}
+	claimed := ObjectEncryption{Algorithm: string(types.ServerSideEncryptionAwsKms), KMSKeyID: claim}
+	refusal := &UnauthenticatedManifestError{UploadID: v.id, Location: sm.location, Manifest: sm.enc,
+		Data: claimed, Claimed: true}
+	if claimer != v.id {
+		refusal.DataUploadID = claimer
+	}
 	if sm.written.Before(g.since) {
-		g.notes = append(g.notes, fmt.Sprintf("upload %s's plaintext manifest %s records its data stored %s, and is stored %s. "+
-			"It was written on %s, before v0.44.0, when CargoShip stored the manifest of a --kms-key-id upload that way, "+
-			"so nothing shows whether it replaced an encrypted manifest", v.id, sm.location, claimed, sm.enc,
-			sm.written.UTC().Format(time.DateOnly)))
+		g.notes = append(g.notes, fmt.Sprintf("%s. It was written on %s, before v0.44.0, when CargoShip stored the "+
+			"manifest of a --kms-key-id upload that way, so nothing shows whether it replaced an encrypted manifest",
+			refusal.claimed(), sm.written.UTC().Format(time.DateOnly)))
 		return nil
 	}
-	return g.refuse(&UnauthenticatedManifestError{UploadID: v.id, Location: sm.location, Manifest: sm.enc,
-		Data: claimed, Claimed: true})
+	return g.refuse(refusal)
 }
 
 // check judges, for data object key stored as enc, the manifests that decided
@@ -859,7 +884,11 @@ func (g *ManifestStorageGuard) judgeVersion(ctx context.Context, i int) walk {
 
 // ownOf returns what HEADs of chain version i's own data objects found, once
 // per version. It looks for each object the chain samples in turn, until one
-// is found; one that isn't there, or whose HEAD S3 refuses, is passed over.
+// is found; one that isn't there is passed over. One whose HEAD S3 refuses
+// ends the search: the object may be missing (S3 refuses a HEAD of a missing
+// object without s3:ListBucket), but a writer S3 refuses one HEAD of a
+// version's data, as a write-only fleet writer, it refuses them all (#1629),
+// and sync's check of the chain makes them on every cycle.
 func (g *ManifestStorageGuard) ownOf(ctx context.Context, i int) *ownData {
 	if o, ok := g.own[i]; ok {
 		return o
@@ -873,14 +902,13 @@ func (g *ManifestStorageGuard) ownOf(ctx context.Context, i int) *ownData {
 		at, out, err := g.headData(ctx, key)
 		switch {
 		case err == nil:
-			o.key, o.found, o.denied = at, true, nil
+			o.key, o.found = at, true
 			o.enc = ObjectEncryption{Algorithm: string(out.ServerSideEncryption), KMSKeyID: aws.ToString(out.SSEKMSKeyId)}
 			return o
 		case isNotFound(err):
 		case isAccessDenied(err):
-			if o.denied == nil {
-				o.denied = err
-			}
+			o.denied = err
+			return o
 		default:
 			o.err = err
 			return o
