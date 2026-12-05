@@ -312,19 +312,35 @@ func (e *uploadEmulator) rebalanced1637(t *testing.T, m *manifest.Manifest) stri
 	return newKey
 }
 
+// rebalancedAtKey makes m's first chunk one that a balance --execute after
+// #1637 wrote: named "chunk-rebalance-<n>", and stored at its key. It returns
+// that key.
+func (e *uploadEmulator) rebalancedAtKey(t *testing.T, m *manifest.Manifest) string {
+	t.Helper()
+	require.NotEmpty(t, m.Chunks)
+	key := m.Chunks[0].S3Key
+	newKey := strings.Replace(key, "/chunk-", "/chunk-rebalance-", 1)
+	require.NotEqual(t, key, newKey)
+	at := manifest.ResolveObjectKey(m.Prefix, m.Bucket, newKey)
+	e.rekey(t, m, key, newKey, at)
+	return at
+}
+
 // directBefore031 makes the file at path of m, a direct upload under the
 // prefix prior1637, one that a direct upload before v0.31.0 stored: at
-// "<prefix>/<path>", the full key it records. It returns that key.
+// "<prefix>/<path>", the full key it records, in a manifest of format 2.1,
+// the last before v0.31.0. It returns that key.
 func (e *uploadEmulator) directBefore031(t *testing.T, m *manifest.Manifest, path string) string {
 	t.Helper()
 	var key string
 	for _, f := range m.Files {
-		if f.Path == path || strings.HasSuffix(f.Path, "/"+path) {
+		if strings.TrimPrefix(f.Path, filepath.ToSlash(filepath.Clean(m.SourcePath))+"/") == path {
 			key = f.S3Key
 		}
 	}
 	require.NotEmpty(t, key, "no file %s in %s", path, m.UploadID)
 	full := prior1637 + "/" + path
+	m.Version = "2.1"
 	e.rekey(t, m, key, full, full)
 	return full
 }
@@ -381,6 +397,7 @@ func TestChunkKeys1637_DeleteRemovesPriorLocations(t *testing.T) {
 	t.Run("the same upload at the bucket root is kept", func(t *testing.T) {
 		e := newUploadEmulator(t)
 		m, url := e.upload1637(t, files1637, "--direct-upload=false")
+		e.rebalancedAtKey(t, m)
 		copies := e.copyToRoot(t, m.UploadID)
 
 		out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
@@ -394,6 +411,7 @@ func TestChunkKeys1637_DeleteRemovesPriorLocations(t *testing.T) {
 	t.Run("a re-run keeps the same upload at the bucket root", func(t *testing.T) {
 		e := newUploadEmulator(t)
 		m, url := e.upload1637(t, files1637, "--direct-upload=false")
+		e.rebalancedAtKey(t, m)
 		copies := e.copyToRoot(t, m.UploadID)
 		e.deleteKeys(t, chunkKeysOf(e.keys(t, prior1637+"/uploads/"+m.UploadID))...)
 
@@ -403,6 +421,50 @@ func TestChunkKeys1637_DeleteRemovesPriorLocations(t *testing.T) {
 		assert.Contains(t, out, "may be another upload's", "delete says what it kept")
 		assert.Contains(t, out, "- uploads/"+m.UploadID+"/shard-0/", "and names it")
 	})
+
+	// Only balance --execute from v0.42.0 until #1637 wrote a chunk at its
+	// prior key, and only a chunk it made, named "chunk-rebalance-<n>". Any
+	// other chunk's prior key holds some other object, and a delete of an
+	// upload whose chunk is gone must not take it.
+	t.Run("a chunk no balance wrote has no prior key", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		m, url := e.upload1637(t, files1637, "--direct-upload=false")
+		gone := chunkKeysOf(e.keys(t, prior1637+"/uploads/"+m.UploadID))
+		require.NotEmpty(t, gone)
+		e.deleteKeys(t, gone...)
+		other := strings.TrimPrefix(gone[0], prior1637+"/")
+		e.putObject(t, other, "cargoship-test 1637 another object\n")
+
+		out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
+		require.NoError(t, err, out)
+		assert.Equal(t, []string{other}, e.keys(t, prior1637), "delete must leave an object it never wrote alone:\n%s", out)
+	})
+}
+
+// TestChunkKeys1637_DirectBefore031FullKeys: a direct upload before v0.31.0
+// recorded each file's full object key, "<prefix>/<path>" (format 2.1 and
+// before). Under the prefix "uploads" a file at "d/shard-0/chunk-7.bin" has a
+// key shaped like a relative chunk key, which #1637 joins with the prefix, so
+// it resolved to the key of the file at "uploads/d/shard-0/chunk-7.bin": a
+// restore of the first wrote the second's bytes, and a delete kept one.
+func TestChunkKeys1637_DirectBefore031FullKeys(t *testing.T) {
+	e := newUploadEmulator(t)
+	files := map[string]string{
+		chunkShapedFile:              "cargoship-test 1637 the chunk-shaped file\n",
+		"uploads/" + chunkShapedFile: "cargoship-test 1637 the file at its resolution\n",
+	}
+	m, url := e.upload1637(t, files, "--force-direct-upload")
+	var full []string
+	for path := range files {
+		full = append(full, e.directBefore031(t, m, path))
+	}
+	restoresAll(t, url, files)
+	out, err := runOut(t, NewVerifyCmd(), url, "--region", testRegion, "--deep")
+	require.NoError(t, err, out)
+
+	out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
+	require.NoError(t, err, out)
+	assert.Empty(t, e.keys(t, prior1637), "delete left part of %v behind:\n%s", full, out)
 }
 
 // copyToRoot copies every object of upload id under the prefix prior1637 to
@@ -445,6 +507,7 @@ func TestChunkKeys1637_PruneKeepsAnotherUploadsObjects(t *testing.T) {
 	require.Len(t, vs, 2)
 	v1 := vs[0]
 	require.NotEmpty(t, v1.Chunks, "v1 must be chunked")
+	e.rebalancedAtKey(t, v1)
 	copies := e.copyToRoot(t, v1.UploadID)
 	e.deleteKeys(t, chunkKeysOf(e.keys(t, prior1637+"/uploads/"+v1.UploadID))...)
 	ds, err := manifest.DatasetIDOf(context.Background(), v1, nil)
@@ -470,11 +533,15 @@ func TestChunkKeys1637_PruneRemovesPriorLocations(t *testing.T) {
 		// prior moves one of v1's objects to where a writer before #1637 put
 		// it, and returns its key.
 		prior func(t *testing.T, e *uploadEmulator, v1 *manifest.Manifest) string
+		// atPrior is whether that key is the object's prior key, which the
+		// prune's summary counts, rather than its key.
+		atPrior bool
 	}{
 		{
-			name: "a chunk balance wrote",
-			v1:   map[string]string{"a.bin": bigFile("v1 "+line, 6)},
-			v2:   map[string]string{"a.bin": bigFile("v2 "+line, 6), "b.bin": bigFile("b "+line, 6)},
+			name:    "a chunk balance wrote",
+			atPrior: true,
+			v1:      map[string]string{"a.bin": bigFile("v1 "+line, 6)},
+			v2:      map[string]string{"a.bin": bigFile("v2 "+line, 6), "b.bin": bigFile("b "+line, 6)},
 			prior: func(t *testing.T, e *uploadEmulator, v1 *manifest.Manifest) string {
 				require.NotEmpty(t, v1.Chunks, "v1 must be chunked")
 				return e.rebalanced1637(t, v1)
@@ -515,6 +582,15 @@ func TestChunkKeys1637_PruneRemovesPriorLocations(t *testing.T) {
 			restoresAll(t, base, tt.v2, "--dataset-id", ds)
 
 			out, err := runOut(t, NewDatasetCmd(), "prune", base, "--dataset-id", ds, "--keep-last", "1",
+				"--dry-run", "--region", testRegion)
+			require.NoError(t, err, out)
+			if tt.atPrior {
+				assert.Contains(t, out, "(1 may be at an earlier release's key)", "the summary counts the objects at their prior keys")
+			} else {
+				assert.NotContains(t, out, "earlier release's key")
+			}
+
+			out, err = runOut(t, NewDatasetCmd(), "prune", base, "--dataset-id", ds, "--keep-last", "1",
 				"--force", "--region", testRegion)
 			require.NoError(t, err, out)
 			assert.NotContains(t, e.keys(t, prior1637), at, "prune left the pruned version's object behind:\n%s", out)
@@ -550,6 +626,9 @@ func TestChunkKeys1637_BalanceReadsAndRemovesPriorLocations(t *testing.T) {
 func TestChunkKeys1637_BalanceKeepsAnotherUploadsChunk(t *testing.T) {
 	e := newUploadEmulator(t)
 	prefix, id := balanceUpload(t, e, prior1637, 2, 16*1024, 4, "STANDARD")
+	m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
+	require.NoError(t, err)
+	e.rebalancedAtKey(t, m)
 	copies := e.copyToRoot(t, id)
 	e.deleteKeys(t, chunkKeysOf(e.keys(t, prefix+"/uploads/"+id))...)
 
@@ -603,4 +682,23 @@ func TestChunkKeys1637_TagExistingFindsPriorLocations(t *testing.T) {
 			assert.Equal(t, lifecycle.ChunkTagValue, e.tags(t, at)[lifecycle.ChunkTagKey], "%s must be tagged:\n%s", at, out)
 		})
 	}
+}
+
+// TestChunkKeys1637_TagExistingKeepsOffAnotherUploadsObject: tag-existing
+// tags an object that is gone from its key where restore reads it, the first
+// of its other keys that holds it. When that is its prior key and the same
+// upload is copied to the bucket root, the object there is the copy's, and
+// tagging it would put the copy's chunk under this upload's lifecycle rule.
+func TestChunkKeys1637_TagExistingKeepsOffAnotherUploadsObject(t *testing.T) {
+	e := newUploadEmulator(t)
+	m, _ := e.upload1637(t, files1637, "--direct-upload=false")
+	e.rebalancedAtKey(t, m)
+	copies := e.copyToRoot(t, m.UploadID)
+	e.deleteKeys(t, chunkKeysOf(e.keys(t, prior1637+"/uploads/"+m.UploadID))...)
+
+	out, _ := e.tagExisting(t, prior1637)
+	for _, k := range chunkKeysOf(copies) {
+		assert.Empty(t, e.tags(t, k)[lifecycle.ChunkTagKey], "%s is the copy's, and must not be tagged:\n%s", k, out)
+	}
+	assert.Contains(t, out, "may be another upload's", "tag-existing says why it didn't tag it")
 }
