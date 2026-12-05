@@ -5,6 +5,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -107,9 +108,10 @@ func TestGhostshipRun_AdoptedScanIntervalReArmsTheTimer(t *testing.T) {
 	f := newFleetPull(t)
 	src := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(src, "a.txt"), []byte("a"), 0o600))
-	f.publish(t, "w1", "w1", scanIntervalConfig(1, f.e.bucket, src, "300ms"))
+	// Signed directly: sign-config refuses a scan_interval under a minute.
+	f.publishSignedBeforeStrictKeys(t, "w1", scanIntervalConfig(1, f.e.bucket, src, "300ms"))
 
-	log, stop := f.startAgent(t, "w1")
+	log, stop := f.startAgent(t, "w1", "--min-interval", "100ms") // below the 1m floor, for the test
 	waitFor(t, log, "backed up", func(s string) bool { return strings.Contains(s, "backup cycle complete") })
 
 	// v2 cycles hourly, so the cycle that adopts it is the last one this test sees.
@@ -128,8 +130,11 @@ func TestGhostshipRun_AdoptedScanIntervalReArmsTheTimer(t *testing.T) {
 
 // TestGhostshipRun_IntervalOverridingScanIntervalWarns pins #1612's other
 // half: --interval wins over a signed scan_interval, as it always has, but it
-// now says so, in the log and in the heartbeat's warning, so an operator who
-// signs a scan_interval sees why it has no effect.
+// now says so, in the log and in the heartbeat, so an operator who signs a
+// scan_interval sees why it has no effect. The #1612 review: it is the
+// writer's, so it is the heartbeat's config_warning, once. It used to be
+// joined into every source's warning (#1561, a problem the last cycle worked
+// around), so fleet status showed it as each writer's last error.
 func TestGhostshipRun_IntervalOverridingScanIntervalWarns(t *testing.T) {
 	f := newFleetPull(t)
 	src := t.TempDir()
@@ -137,24 +142,107 @@ func TestGhostshipRun_IntervalOverridingScanIntervalWarns(t *testing.T) {
 	f.publish(t, "w1", "w1", scanIntervalConfig(1, f.e.bucket, src, "15m"))
 
 	log, stop := f.startAgent(t, "w1", "--interval", "1h")
-	waitFor(t, log, "backed up", func(s string) bool { return strings.Contains(s, "backup cycle complete") })
-	// The heartbeat is written after the cycle's log line.
-	deadline := time.Now().Add(30 * time.Second)
-	for !f.hasStatus(t, "w1") {
-		if time.Now().After(deadline) {
-			t.Fatalf("the agent never wrote its heartbeat:\n%s", log.String())
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	f.waitForStatus(t, log, "w1")
 	stop()
 
 	const want = "--interval 1h0m0s overrides the config's scan_interval 15m0s"
 	if !strings.Contains(log.String(), want) {
 		t.Errorf("the log does not say %q:\n%s", want, log.String())
 	}
-	st := f.status(t, "w1")
-	require.Len(t, st.Sources, 1)
-	if !strings.Contains(st.Sources[0].Warning, want) {
-		t.Errorf("heartbeat warning = %q, want it to say %q", st.Sources[0].Warning, want)
+	hb := f.rawStatus(t, "w1")
+	if w, _ := hb["config_warning"].(string); !strings.Contains(w, want) {
+		t.Errorf("heartbeat config_warning = %q, want it to say %q", w, want)
 	}
+	for _, s := range hb["sources"].([]any) {
+		if w, _ := s.(map[string]any)["warning"].(string); strings.Contains(w, "--interval") {
+			t.Errorf("a source's warning carries the writer's interval warning: %q", w)
+		}
+	}
+}
+
+// TestGhostshipRun_ANegativeScanIntervalItAdoptedStillRuns pins the #1612
+// review's upgrade case. v0.51 ignored a negative scan_interval, so a fleet
+// can have adopted one. The first cut of #1612 refused it in the pulled config
+// and in the saved baseline alike, so the agent had no config to fall back to
+// and exited, which under `restart: unless-stopped` is a crash loop with no
+// backups and no heartbeat. The agent runs it on --interval and says so in
+// the heartbeat; validate-config and sign-config still refuse it.
+func TestGhostshipRun_ANegativeScanIntervalItAdoptedStillRuns(t *testing.T) {
+	f := newFleetPull(t)
+	src := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(src, "a.txt"), []byte("a"), 0o600))
+	// Signed as v0.51's sign-config signed it; this one refuses it.
+	f.publishSignedBeforeStrictKeys(t, "w1", scanIntervalConfig(1, f.e.bucket, src, "-5m"))
+
+	// It is adopted and saved as the baseline, as v0.51 did ...
+	out, err := f.runOnce(t, "w1")
+	require.NoError(t, err, out)
+	// ... and the agent restarts on it, with the pulled config and the
+	// baseline both at -5m. Its first cycle finds nothing new, and the
+	// heartbeat it then writes replaces the --once run's, which has no warning.
+	log, stop := f.startAgent(t, "w1")
+	const want = "scan_interval -5m0s is negative, so it is ignored"
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		w, _ := f.rawStatus(t, "w1")["config_warning"].(string)
+		if strings.Contains(w, want) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("heartbeat config_warning = %q, want it to say %q\n%s", w, want, log.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	stop()
+}
+
+// TestGhostshipRun_AScanIntervalBelowTheFloorIsRaised pins the #1612 review's
+// floor. A pulled config re-arms the timer (#1612), so a signed scan_interval
+// of 1ms made the agent cycle back to back: a pull, a listing and a heartbeat
+// with no pause, which S3 bills and throttles. An agent that adopts one cycles
+// every minute and says so; validate-config and sign-config refuse it.
+func TestGhostshipRun_AScanIntervalBelowTheFloorIsRaised(t *testing.T) {
+	f := newFleetPull(t)
+	src := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(src, "a.txt"), []byte("a"), 0o600))
+	// Signed directly: sign-config refuses it now.
+	f.publishSignedBeforeStrictKeys(t, "w1", scanIntervalConfig(1, f.e.bucket, src, "1ms"))
+
+	log, stop := f.startAgent(t, "w1")
+	f.waitForStatus(t, log, "w1")
+	time.Sleep(time.Second)
+	stop()
+	cycles := strings.Count(log.String(), "backup cycle complete") + strings.Count(log.String(), cycleLine)
+	if cycles > 1 {
+		t.Errorf("%d cycles ran in about a second on scan_interval: 1ms; want the first only:\n%s", cycles, log.String())
+	}
+	const want = "scan_interval 1ms is below the minimum, 1m0s"
+	if w, _ := f.rawStatus(t, "w1")["config_warning"].(string); !strings.Contains(w, want) {
+		t.Errorf("heartbeat config_warning = %q, want it to say %q", w, want)
+	}
+}
+
+// waitForStatus waits for the first cycle and the heartbeat written after it.
+func (f *fleetPull) waitForStatus(t *testing.T, log *lockedBuffer, writerID string) {
+	t.Helper()
+	waitFor(t, log, "backed up", func(s string) bool { return strings.Contains(s, "backup cycle complete") })
+	deadline := time.Now().Add(30 * time.Second)
+	for !f.hasStatus(t, writerID) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the agent never wrote its heartbeat:\n%s", log.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// rawStatus is writerID's heartbeat as JSON, with every field it holds.
+func (f *fleetPull) rawStatus(t *testing.T, writerID string) map[string]any {
+	t.Helper()
+	obj, err := f.e.s3.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String(f.e.bucket),
+		Key: aws.String(fleet.StatusKey("writers/" + writerID))})
+	require.NoError(t, err)
+	defer func() { _ = obj.Body.Close() }()
+	var hb map[string]any
+	require.NoError(t, json.NewDecoder(obj.Body).Decode(&hb))
+	return hb
 }

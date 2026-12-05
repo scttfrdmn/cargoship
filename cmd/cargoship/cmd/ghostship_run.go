@@ -32,6 +32,7 @@ func newGhostshipRunCmd() *cobra.Command {
 		configURL     string
 		publicKeyPath string
 		interval      time.Duration
+		minInterval   time.Duration // #1612 review: the floor; hidden, for tests
 		once          bool
 		flagWriterID  string
 		region        string
@@ -85,8 +86,11 @@ Stops cleanly on SIGINT/SIGTERM; --once runs a single cycle (for cron).
 
 A cycle runs every scan_interval of the config (--config or --config-url), and a
 pulled config that changes it applies from the cycle that adopts it. --interval
-overrides it, with a warning in the log and in the heartbeat; without either, a
-cycle runs hourly.
+overrides it, with a warning in the log and in the heartbeat's config_warning;
+without either, a cycle runs hourly. --interval must be at least 1m, except
+with --once. A scan_interval below 1m runs every minute, and a negative one is
+ignored, each with the same warning: validate-config and sign-config refuse
+both, but an agent that already runs one keeps backing up.
 
 A config key that no config field reads (a misspelling, such as exclude_pattern
 for exclude_patterns) is ignored, so each one is a warning naming its path and
@@ -109,9 +113,15 @@ Examples:
 			if shardCount < 1 || shardCount > 100 {
 				return fmt.Errorf("%w: --shard-count must be 1-100, got %d", ErrUsage, shardCount)
 			}
-			// #1650: time.NewTicker panicked on it after the first cycle.
-			if interval <= 0 {
-				return fmt.Errorf("%w: --interval must be positive, got %s (#1650)", ErrUsage, interval)
+			// #1650: time.NewTicker panicked on a non-positive one after the
+			// first cycle. #1612 review: a shorter cycle than minInterval pulls,
+			// lists and writes a heartbeat back to back. --once runs one cycle,
+			// so its --interval is never used and isn't checked.
+			if minInterval <= 0 {
+				return fmt.Errorf("%w: --min-interval must be positive, got %s", ErrUsage, minInterval)
+			}
+			if !once && interval < minInterval {
+				return fmt.Errorf("%w: --interval must be at least %s, got %s (#1650, #1612)", ErrUsage, minInterval, interval)
 			}
 			// #692: fail here, naming the file, rather than letting the AWS SDK fall
 			// through to EC2 IMDS and time out on an error that points nowhere near a
@@ -305,7 +315,7 @@ Examples:
 				for _, w := range running.warnings {
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", w)
 				}
-				effInterval, intervalWarning = cycleInterval(interval, cmd.Flags().Changed("interval"), running.cfg.ScanInterval)
+				effInterval, intervalWarning = cycleInterval(interval, cmd.Flags().Changed("interval"), running.cfg.ScanInterval, minInterval)
 			} else if configPath != "" {
 				if len(args) != 0 {
 					return fmt.Errorf("%w: --config takes no positional args (got %d); use either --config or SOURCE_DIR S3_URL", ErrUsage, len(args))
@@ -326,7 +336,7 @@ Examples:
 				if err := checkInertKeys(cmd.ErrOrStderr(), "config "+configPath, inert, strict); err != nil {
 					return err
 				}
-				issues := validateGhostshipConfig(cfg)
+				issues := launch.ValidateConfig(cfg) // a bad scan_interval is a warning here (cycleInterval, #1612)
 				if hasConfigErrors(issues) {
 					for _, is := range issues {
 						if is.Severity == launch.SeverityError {
@@ -344,7 +354,7 @@ Examples:
 				for _, w := range warnings {
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", w)
 				}
-				effInterval, intervalWarning = cycleInterval(interval, cmd.Flags().Changed("interval"), cfg.ScanInterval)
+				effInterval, intervalWarning = cycleInterval(interval, cmd.Flags().Changed("interval"), cfg.ScanInterval, minInterval)
 			} else {
 				if len(args) != 2 {
 					return fmt.Errorf("%w: require SOURCE_DIR and S3_URL, or use --config", ErrUsage)
@@ -471,7 +481,7 @@ Examples:
 					}
 					// #1612: the loop re-arms its timer when this changes it.
 					prevInterval, prevWarning := effInterval, intervalWarning
-					effInterval, intervalWarning = cycleInterval(interval, cmd.Flags().Changed("interval"), next.cfg.ScanInterval)
+					effInterval, intervalWarning = cycleInterval(interval, cmd.Flags().Changed("interval"), next.cfg.ScanInterval, minInterval)
 					if effInterval != prevInterval {
 						logger.Info("adopted a new scan_interval", "interval", effInterval.String(), "previous_interval", prevInterval.String())
 					}
@@ -618,11 +628,7 @@ Examples:
 				// #615: write one aggregated heartbeat for this writer (best-effort).
 				sts := make([]fleet.SourceStatus, 0, len(sources))
 				for _, p := range sources {
-					ss := *statusBySource[p.sourcePath]
-					if intervalWarning != "" && !once { // #1612
-						ss.Warning = joinWarnings(ss.Warning, intervalWarning)
-					}
-					sts = append(sts, ss)
+					sts = append(sts, *statusBySource[p.sourcePath])
 				}
 				st := fleet.WriterStatus{
 					WriterID:         writerID,
@@ -633,6 +639,9 @@ Examples:
 					ConfigError:      configError,
 					UpdatedAt:        time.Now(),
 					Sources:          sts,
+				}
+				if !once { // #1612: --once doesn't cycle, so it has no interval
+					st.ConfigWarning = intervalWarning
 				}
 				if werr := fleet.WriteStatus(ctx, sources[0].s3Client, sources[0].bucket, sources[0].prefix, st, sources[0].enc.kmsKeyID); werr != nil {
 					logger.Warn("failed to write heartbeat", "err", werr)
@@ -661,7 +670,10 @@ Examples:
 	cmd.Flags().StringVar(&configURL, "config-url", "", "Pull a signed config from S3 (s3://BUCKET/BASE); reads BASE/fleet/<id>/config.yaml, verified against --public-key")
 	cmd.Flags().StringVar(&publicKeyPath, "public-key", "", "PEM ed25519 public key the pulled config must verify against (required with --config-url)")
 	cmd.Flags().DurationVar(&interval, "interval", time.Hour,
-		"How often to run a backup cycle when the config sets no scan_interval; given, it overrides scan_interval, with a warning in the log and the heartbeat")
+		"How often to run a backup cycle when the config sets no scan_interval, at least 1m; given, it overrides scan_interval, with a warning in the log and the heartbeat")
+	cmd.Flags().DurationVar(&minInterval, "min-interval", minScanInterval,
+		"The shortest cycle --interval or a config's scan_interval may set (for tests)")
+	_ = cmd.Flags().MarkHidden("min-interval")
 	cmd.Flags().BoolVar(&once, "once", false, "Run a single cycle and exit (for cron / testing)")
 	cmd.Flags().StringVar(&flagWriterID, "writer-id", "", "Writer identity for fleet isolation (writers/<id>/). 'auto' derives a stable per-host id; overrides the config")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
@@ -855,44 +867,56 @@ func runLoopEvery(ctx context.Context, every func() time.Duration, once bool, fn
 	}
 }
 
+// minScanInterval is the shortest cycle ghostship run takes (#1612 review). A
+// pulled config re-arms the timer, so a signed scan_interval of 1ms made every
+// agent cycle back to back: a pull, a listing and a heartbeat with no pause,
+// which S3 bills and throttles. The hidden --min-interval lowers it for tests.
+const minScanInterval = time.Minute
+
 // cycleInterval is how often ghostship run backs up (#1612): the config's
-// scan_interval when --interval isn't given (flagSet), else flag. warning,
-// when --interval overrides a different scan_interval, says so, for the log
-// and the heartbeat. A scan_interval below zero is refused before this
-// (validateGhostshipConfig); zero means it isn't set.
-func cycleInterval(flag time.Duration, flagSet bool, scan time.Duration) (every time.Duration, warning string) {
+// scan_interval when --interval isn't given (flagSet), else flag. warning
+// says, for the log and the heartbeat, when the config's isn't the one used:
+// --interval overrides it; it is negative, which v0.51 ignored, so it is
+// ignored still; or it is below minimum, which it is raised to.
+// validate-config and sign-config refuse the last two (validateGhostshipConfig),
+// but an agent may already run such a config, and refusing it at startup
+// would leave it nothing to run. Zero means scan_interval isn't set.
+func cycleInterval(flag time.Duration, flagSet bool, scan, minimum time.Duration) (every time.Duration, warning string) {
 	switch {
-	case scan <= 0:
+	case scan < 0:
+		return flag, fmt.Sprintf("the config's scan_interval %s is negative, so it is ignored and a cycle runs every %s "+
+			"(--interval); fix it, bump the version and re-sign (#1612)", scan, flag)
+	case scan == 0:
 		return flag, ""
-	case !flagSet:
-		return scan, ""
-	case scan != flag:
+	case flagSet && scan != flag:
 		return flag, fmt.Sprintf("--interval %s overrides the config's scan_interval %s; remove --interval for "+
 			"the config's to apply (#1612)", flag, scan)
+	case flagSet:
+		return flag, ""
+	case scan < minimum:
+		return minimum, fmt.Sprintf("the config's scan_interval %s is below the minimum, %s, so a cycle runs every %s; "+
+			"fix it, bump the version and re-sign (#1612)", scan, minimum, minimum)
 	}
-	return flag, ""
-}
-
-// joinWarnings joins a heartbeat's warnings, either of which may be empty.
-func joinWarnings(a, b string) string {
-	switch {
-	case a == "":
-		return b
-	case b == "":
-		return a
-	}
-	return a + "; " + b
+	return scan, ""
 }
 
 // validateGhostshipConfig is launch.ValidateConfig plus the checks of what
-// only ghostship run reads (#1650): a scan_interval below zero, which it
-// ignored, cycling on --interval's default whatever the config said.
+// only ghostship run reads, for validate-config and sign-config, where a
+// config is checked before it is deployed: a scan_interval below zero
+// (#1650), which the agent ignores, or under minScanInterval (#1612 review),
+// which it raises. An agent doesn't refuse a config it already runs for
+// either (cycleInterval).
 func validateGhostshipConfig(cfg *launch.GhostShipConfig) []launch.ConfigIssue {
 	issues := launch.ValidateConfig(cfg)
-	if cfg.ScanInterval < 0 {
+	switch {
+	case cfg.ScanInterval < 0:
 		issues = append(issues, launch.ConfigIssue{Severity: launch.SeverityError, Field: "scan_interval",
-			Message: fmt.Sprintf("scan_interval must be positive, got %s; leave it out to cycle on the agent's --interval "+
-				"(#1650)", cfg.ScanInterval)})
+			Message: fmt.Sprintf("scan_interval must be positive, or left out to cycle on the agent's --interval; "+
+				"got %s (#1650)", cfg.ScanInterval)})
+	case cfg.ScanInterval > 0 && cfg.ScanInterval < minScanInterval:
+		issues = append(issues, launch.ConfigIssue{Severity: launch.SeverityError, Field: "scan_interval",
+			Message: fmt.Sprintf("scan_interval must be at least %s, got %s: each cycle pulls the config, lists the "+
+				"writer's prefix and writes a heartbeat (#1612)", minScanInterval, cfg.ScanInterval)})
 	}
 	return issues
 }

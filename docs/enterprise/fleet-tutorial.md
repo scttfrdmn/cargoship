@@ -152,7 +152,7 @@ watch_paths:
   - path: /volume1/Research
     storage_class: STANDARD_IA
     exclude_patterns: [".aws", ".ssh", "*.tmp"]
-scan_interval: 1h               # how often the agent backs up; a change applies from the next cycle
+scan_interval: 1h               # how often the agent backs up (1m or more); a change applies from the next cycle
 ```
 
 `s3_config.kms_key_id` stores every data object and manifest SSE-KMS under the fleet

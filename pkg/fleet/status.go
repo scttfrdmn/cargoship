@@ -134,6 +134,11 @@ type WriterStatus struct {
 	// is still running the last-good config (#614): a stale-config signal visible to the
 	// control side. Empty when the running config is current.
 	ConfigError string `json:"config_error,omitempty"`
+	// ConfigWarning says why the writer doesn't cycle on its config's
+	// scan_interval (#1612): --interval overrides it, or it is negative or
+	// below the minimum, which the agent runs anyway. It is the writer's, not
+	// a source's, and it doesn't make the writer unhealthy. Omitted when empty.
+	ConfigWarning string `json:"config_warning,omitempty"`
 	// UpdatedAt is when the writer wrote the heartbeat, on its clock. Omitted
 	// when zero: fleet status --json's row for a writer with no usable
 	// heartbeat has none, and used to report 0001-01-01 (#1592).

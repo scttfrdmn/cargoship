@@ -1,10 +1,13 @@
 package cmd
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -64,6 +67,12 @@ func TestGhostshipRunAndFleetMonitor_RefuseANonPositiveInterval(t *testing.T) {
 		"ghostship run --interval -1m": func() (string, error) {
 			return runGhostship(t, "run", src, "s3://b/nas", "--writer-id", "w1", "--ignore-budget", "--interval=-1m")
 		},
+		// #1612 review: a shorter cycle pulls, lists and writes a heartbeat
+		// back to back. Accepted, it runs as a daemon, so it is stopped.
+		"ghostship run --interval 30s": func() (string, error) {
+			return runGhostshipFor(t, 3*time.Second, "run", src, "s3://b/nas", "--writer-id", "w1", "--ignore-budget",
+				"--interval", "30s")
+		},
 		"fleet monitor --interval 0": func() (string, error) {
 			return runFleetMonitor(t, "monitor", "s3://b", "--interval", "0")
 		},
@@ -89,38 +98,126 @@ func TestGhostshipRunAndFleetMonitor_RefuseANonPositiveInterval(t *testing.T) {
 	}
 }
 
-// TestGhostshipRun_RefusesANegativeScanInterval pins #1650 for the config
-// key: a scan_interval below zero was ignored (only a positive one is used),
-// so the agent cycled on --interval's default, 1h, whatever the config said.
-// It is an invalid config.
-func TestGhostshipRun_RefusesANegativeScanInterval(t *testing.T) {
+// TestGhostshipRunAndFleetMonitor_IntervalIsUnusedUnderOnce: --once runs a
+// single cycle or pass, so its --interval is never used and isn't checked
+// (#1612 review). fleet monitor's --threshold judges the --once pass too, so
+// it is still checked (TestGhostshipRunAndFleetMonitor_RefuseANonPositiveInterval).
+func TestGhostshipRunAndFleetMonitor_IntervalIsUnusedUnderOnce(t *testing.T) {
 	t.Setenv("AWS_REGION", "us-east-1")
-	t.Setenv("AWS_ENDPOINT_URL", "http://127.0.0.1:1")
-	cfg := writeTypoBox(t, "id: lab1\nversion: 1\ns3_config:\n  bucket: b\nwatch_paths:\n  - path: "+t.TempDir()+
-		"\nscan_interval: -5m\n")
+	t.Setenv("AWS_ENDPOINT_URL", "http://127.0.0.1:1") // the run fails at its first request
+	src := t.TempDir()
+	for name, run := range map[string]func() (string, error){
+		"ghostship run --once --interval 0": func() (string, error) {
+			return runGhostship(t, "run", src, "s3://b/nas", "--writer-id", "w1", "--ignore-budget", "--once", "--interval", "0")
+		},
+		"fleet monitor --once --interval 0": func() (string, error) {
+			return runFleetMonitor(t, "monitor", "s3://b", "--once", "--interval", "0")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := run()
+			if err != nil && (ExitCode(err) == ExitUsage || strings.Contains(err.Error(), "--interval")) {
+				t.Errorf("%s refused the --interval it doesn't use: %v", name, err)
+			}
+		})
+	}
+}
+
+// TestGhostshipConfigChecks_RefuseABadScanInterval pins #1650 and the #1612
+// review for the config key, where a config is checked before it is
+// deployed: a scan_interval below zero was ignored (only a positive one is
+// used), and one under a minute makes every agent cycle back to back, each
+// cycle a pull, a listing and a heartbeat. validate-config and sign-config
+// refuse both. An agent that already runs such a config isn't refused it
+// (TestGhostshipRun_ConfigWithABadScanIntervalStillRuns).
+func TestGhostshipConfigChecks_RefuseABadScanInterval(t *testing.T) {
 	keyDir := t.TempDir()
 	if out, err := runGhostship(t, "config-keygen", "--out", keyDir); err != nil {
 		t.Fatalf("config-keygen: %v\n%s", err, out)
 	}
 	priv := filepath.Join(keyDir, "config-signing-private.pem")
-	for name, args := range map[string][]string{
-		"run --config":    {"run", "--config", cfg, "--ignore-budget", "--once"},
-		"validate-config": {"validate-config", cfg},
-		"sign-config":     {"sign-config", cfg, "--key", priv, "--config-url", "s3://b/nas"},
+	for scan, want := range map[string]string{
+		"-5m": "scan_interval: scan_interval must be positive, or left out",
+		"30s": "scan_interval: scan_interval must be at least 1m0s",
+		"1ms": "scan_interval: scan_interval must be at least 1m0s",
 	} {
-		t.Run(name, func(t *testing.T) {
-			out, err := runGhostship(t, args...)
-			if err == nil {
-				t.Fatalf("%s accepted scan_interval: -5m:\n%s", name, out)
-			}
-			if !strings.Contains(out, "scan_interval: scan_interval must be positive") {
-				t.Errorf("%s does not name scan_interval: %v\n%s", name, err, out)
-			}
-			if name == "run --config" && ExitCode(err) != ExitUsage {
-				t.Errorf("exit code %d, want %d (usage, an invalid config): %v", ExitCode(err), ExitUsage, err)
-			}
-		})
+		cfg := writeTypoBox(t, "id: lab1\nversion: 1\ns3_config:\n  bucket: b\nwatch_paths:\n  - path: "+t.TempDir()+
+			"\nscan_interval: "+scan+"\n")
+		for name, args := range map[string][]string{
+			"validate-config": {"validate-config", cfg},
+			"sign-config":     {"sign-config", cfg, "--key", priv, "--config-url", "s3://b/nas"},
+		} {
+			t.Run(name+" "+scan, func(t *testing.T) {
+				out, err := runGhostship(t, args...)
+				if err == nil {
+					t.Fatalf("%s accepted scan_interval: %s:\n%s", name, scan, out)
+				}
+				if !strings.Contains(out, want) {
+					t.Errorf("%s does not say %q: %v\n%s", name, want, err, out)
+				}
+			})
+		}
 	}
+	// A minute is enough.
+	cfg := writeTypoBox(t, "id: lab1\nversion: 1\ns3_config:\n  bucket: b\nwatch_paths:\n  - path: "+t.TempDir()+
+		"\nscan_interval: 1m\n")
+	if out, err := runGhostship(t, "validate-config", cfg); err != nil {
+		t.Errorf("validate-config refused scan_interval: 1m: %v\n%s", err, out)
+	}
+}
+
+// TestGhostshipRun_ConfigWithABadScanIntervalStillRuns pins the #1612
+// review's upgrade case for --config: v0.51 ignored a negative scan_interval,
+// so a box can run one. Refusing it at startup left the agent with nothing to
+// run, which under `restart: unless-stopped` is a crash loop with no backups
+// and no heartbeat. The agent runs the config and says why its scan_interval
+// isn't used.
+func TestGhostshipRun_ConfigWithABadScanIntervalStillRuns(t *testing.T) {
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("AWS_ENDPOINT_URL", "http://127.0.0.1:1") // the run fails at its first request
+	cfg := writeTypoBox(t, "id: lab1\nversion: 1\ns3_config:\n  bucket: b\nwatch_paths:\n  - path: "+t.TempDir()+
+		"\nscan_interval: -5m\n")
+	out, err := runGhostship(t, "run", "--config", cfg, "--ignore-budget", "--once")
+	if err != nil && (ExitCode(err) == ExitUsage || strings.Contains(out, "scan_interval must")) {
+		t.Errorf("run --config refused a config with scan_interval: -5m: %v\n%s", err, out)
+	}
+}
+
+// runGhostshipFor is runGhostship for a command that may run as a daemon: it
+// is stopped after d, and then returns nil.
+func runGhostshipFor(t *testing.T, d time.Duration, args ...string) (string, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+	cmd := NewGhostshipCmd()
+	var out lockedOut
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs(args)
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	err := cmd.ExecuteContext(ctx)
+	if ctx.Err() != nil {
+		err = nil // it ran until stopped
+	}
+	return out.String(), err
+}
+
+// lockedOut is a command's output, written by its goroutines.
+type lockedOut struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedOut) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedOut) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }
 
 // runFleetMonitor executes the fleet command tree with args, returning

@@ -277,7 +277,9 @@ Examples:
 			region, _ := cmd.Flags().GetString("region")
 			// #1650: time.NewTicker panicked on a non-positive --interval after
 			// the first pass, and a non-positive --threshold made every writer stale.
-			if interval <= 0 {
+			// --once makes one pass, so its --interval isn't used or checked; its
+			// --threshold judges that pass, so it is.
+			if !once && interval <= 0 {
 				return fmt.Errorf("%w: --interval must be positive, got %s (#1650)", ErrUsage, interval)
 			}
 			if threshold <= 0 {
