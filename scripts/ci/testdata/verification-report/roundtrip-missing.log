@@ -1,0 +1,17 @@
+=== RUN   TestRoundTripProperty
+=== RUN   TestRoundTripProperty/direct_upload
+    roundtrip_property_test.go:176: VERIFICATION_EVIDENCE mode=direct files=10 bytes=1059513 chunked=false
+=== RUN   TestRoundTripProperty/chunked_upload
+panic: test timed out after 30m0s
+	running tests:
+		TestRoundTripProperty (30m0s)
+		TestRoundTripProperty/chunked_upload (29m59s)
+
+goroutine 42 [running]:
+testing.(*M).startAlarm.func1()
+	/opt/hostedtoolcache/go/1.27.4/x64/src/testing/testing.go:2484 +0x394
+FAIL	github.com/scttfrdmn/cargoship/pkg/pipeline	1800.123s
+=== RUN   TestMonitorBudgets_SeesSpendRecordedByAnotherProcess
+--- PASS: TestMonitorBudgets_SeesSpendRecordedByAnotherProcess (0.45s)
+PASS
+ok  	github.com/scttfrdmn/cargoship/pkg/aws/cost	12.345s

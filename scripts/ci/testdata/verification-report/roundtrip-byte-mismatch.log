@@ -1,0 +1,29 @@
+=== RUN   TestRoundTripProperty
+=== RUN   TestRoundTripProperty/direct_upload
+    roundtrip_property_test.go:176: VERIFICATION_EVIDENCE mode=direct files=10 bytes=1059513 chunked=false
+=== RUN   TestRoundTripProperty/chunked_upload
+    roundtrip_property_test.go:161:
+        	Error Trace:	/home/runner/work/cargoship/cargoship/pkg/pipeline/roundtrip_property_test.go:161
+        	Error:      	Not equal:
+        	            	expected: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+        	            	actual  : "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752"
+        	Test:       	TestRoundTripProperty/chunked_upload
+        	Messages:   	BYTE MISMATCH after round-trip for deep/a/b/c/d/e/nested.bin (integrity invariant failed)
+    roundtrip_property_test.go:161:
+        	Error Trace:	/home/runner/work/cargoship/cargoship/pkg/pipeline/roundtrip_property_test.go:161
+        	Error:      	Not equal:
+        	            	expected: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+        	            	actual  : "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752"
+        	Test:       	TestRoundTripProperty/chunked_upload
+        	Messages:   	BYTE MISMATCH after round-trip for unicode-ñame with spaces.dat (integrity invariant failed)
+    roundtrip_property_test.go:166: round-trip OK: 10 files byte-identical across upload→restore
+    roundtrip_property_test.go:176: VERIFICATION_EVIDENCE mode=chunked files=10 bytes=62914560 chunked=true
+--- FAIL: TestRoundTripProperty (1.80s)
+    --- PASS: TestRoundTripProperty/direct_upload (0.36s)
+    --- FAIL: TestRoundTripProperty/chunked_upload (1.44s)
+FAIL
+FAIL	github.com/scttfrdmn/cargoship/pkg/pipeline	105.336s
+=== RUN   TestMonitorBudgets_SeesSpendRecordedByAnotherProcess
+--- PASS: TestMonitorBudgets_SeesSpendRecordedByAnotherProcess (0.45s)
+PASS
+ok  	github.com/scttfrdmn/cargoship/pkg/aws/cost	12.345s
