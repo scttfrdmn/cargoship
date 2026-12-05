@@ -38,6 +38,12 @@ be read, so a dependent can't be ruled out. It checks again just before
 deleting, after the confirmation prompt. If the uploads under the prefix
 can't be listed at all, it refuses outright.
 
+An upload under a fleet writer's prefix, [BASE/]writers/&lt;id&gt;/, may be the
+version that writer builds on. When the writer's heartbeat there checked in
+within the last 2h (fleet monitor's default threshold) and names the upload as
+the newest version of a source, delete warns, in a dry run too, and names the
+writer. Stop the writer before deleting it.
+
 The upload is named by its S3 URL, as upload prints it, or by --bucket,
 --prefix and --upload-id. A flag given with the URL must agree with it.
 

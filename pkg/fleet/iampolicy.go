@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 // iamPolicyVersion is the fixed AWS IAM policy language version.
@@ -49,12 +51,16 @@ type WriterPolicyOptions struct {
 	// PutObjectTagging opt-in chunk tags need, #1077) on the data prefix (no GetObject
 	// on data, no AbortMultipartUpload) and, with a KMS key, kms:GenerateDataKey plus
 	// kms:Decrypt only when S3 calls it on the writer's behalf (kms:ViaService), which
-	// SSE-KMS multipart uploads need (#990). This is the genuine write-only footprint —
-	// a compromised writer can neither read back, decrypt, nor delete any data. The
-	// previous manifest can't be re-read from S3, so incremental sync relies on the
-	// agent's local manifest cache. When false, the policy is delete-free but grants
-	// GetObject on the writer's own prefix (chain re-read) and kms:Decrypt outright
-	// (SSE-KMS multipart, and reading back its own encrypted manifests).
+	// SSE-KMS multipart uploads need (#990). A compromised writer can neither read
+	// back, decrypt, nor delete any data. It can read its own uploads' manifest
+	// objects (#1561), which name the files it backs up, their sizes and checksums,
+	// and the chunks, never a chunk or a file: so it reads back a manifest whose PUT
+	// response was lost (#1515), and an agent diffs against what S3 holds. An
+	// --encrypt-manifest manifest it can't open, without kms:Decrypt of its own, so
+	// such an agent diffs against its local manifest cache. When false, the policy
+	// is delete-free but grants GetObject on the writer's own prefix (chain re-read)
+	// and kms:Decrypt outright (SSE-KMS multipart, and reading back its own
+	// encrypted manifests).
 	WriteOnly bool
 }
 
@@ -74,7 +80,8 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 
 	objectResource := "arn:aws:s3:::" + o.Bucket + "/*"
 	var listCond map[string]condKeys
-	if p := strings.Trim(o.DataPrefix, "/"); p != "" {
+	p := strings.Trim(o.DataPrefix, "/")
+	if p != "" {
 		objectResource = "arn:aws:s3:::" + o.Bucket + "/" + p + "/*"
 		listCond = map[string]condKeys{
 			"StringLike": {"s3:prefix": {p + "/*"}},
@@ -106,6 +113,9 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 			{
 				// ListBucket is a bucket-ARN action, gated to the writer's subtree
 				// so it can enumerate only its own uploads (sync base detection).
+				// It covers the writer's uploads/ prefix, so an agent can see
+				// that the version it builds on is still stored (#1561), and a
+				// missing manifest is a 404, not a 403.
 				Sid:       "WriterListOwnPrefix",
 				Effect:    "Allow",
 				Action:    []string{"s3:ListBucket"},
@@ -113,6 +123,28 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 				Condition: listCond,
 			},
 		},
+	}
+
+	if o.WriteOnly {
+		// #1561: the writer's own manifests, final and partial, plaintext and
+		// encrypted, are uploads/<id>/manifest.*. An IAM wildcard crosses "/",
+		// so the pattern also matches a direct upload's file named like one
+		// (uploads/<id>/files/…/manifest.json): the Deny keeps every file out.
+		// A chunk is uploads/<id>/shard-<n>/chunk-<m>…, which it doesn't match.
+		uploads := "arn:aws:s3:::" + o.Bucket + "/" + manifest.UploadsPrefix(p)
+		doc.Statement = append(doc.Statement,
+			statement{
+				Sid:      "WriterManifestRead",
+				Effect:   "Allow",
+				Action:   []string{"s3:GetObject"},
+				Resource: uploads + "*/manifest.*",
+			},
+			statement{
+				Sid:      "WriterNoDataRead",
+				Effect:   "Deny",
+				Action:   []string{"s3:GetObject"},
+				Resource: uploads + "*/files/*",
+			})
 	}
 
 	if cp := strings.Trim(o.ControlPrefix, "/"); cp != "" {

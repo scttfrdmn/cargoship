@@ -332,6 +332,10 @@ Examples:
 							"writer_id", st.WriterID, "age", humanizeAge(age), "err", firstSourceError(st.Sources))
 						continue
 					}
+					if w := firstSourceError(st.Sources); w != "" { // #1561: a healthy writer's warning
+						logger.Warn("writer ok, but its last cycle warned", "writer_id", st.WriterID, "age", humanizeAge(age), "detail", w)
+						continue
+					}
 					logger.Info("writer ok", "writer_id", st.WriterID, "age", humanizeAge(age))
 				}
 				// #1342: a writer with data but no usable heartbeat can't show it
@@ -385,7 +389,7 @@ Examples:
 			return runLoop(ctx, interval, once, check)
 		},
 	}
-	cmd.Flags().DurationVar(&threshold, "threshold", 2*time.Hour, "Age since last check-in after which a writer is considered stale")
+	cmd.Flags().DurationVar(&threshold, "threshold", fleet.DefaultStaleThreshold, "Age since last check-in after which a writer is considered stale")
 	cmd.Flags().DurationVar(&interval, "interval", 15*time.Minute, "How often to check the fleet")
 	cmd.Flags().BoolVar(&once, "once", false, "Run a single check and exit (for cron / testing)")
 	cmd.Flags().BoolVar(&allowEmpty, "allow-empty", false, "Accept a fleet with no writers yet, instead of failing the check and alerting")
@@ -628,11 +632,17 @@ func orDash(s string) string {
 	return s
 }
 
-// firstSourceError returns the first non-OK source's error, for the summary column.
+// firstSourceError returns the first non-OK source's error, for the summary
+// column, or else the first source's warning (#1561), marked as one.
 func firstSourceError(sources []fleet.SourceStatus) string {
 	for _, s := range sources {
 		if !s.OK && s.LastError != "" {
 			return s.LastError
+		}
+	}
+	for _, s := range sources {
+		if s.Warning != "" {
+			return "warning: " + s.Warning
 		}
 	}
 	return ""

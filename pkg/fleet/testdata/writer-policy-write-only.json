@@ -1,0 +1,76 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "WriterObjectAccess",
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:PutObjectTagging"
+      ],
+      "Resource": "arn:aws:s3:::fleet-bucket/writers/w1/*"
+    },
+    {
+      "Sid": "WriterListOwnPrefix",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket"
+      ],
+      "Resource": "arn:aws:s3:::fleet-bucket",
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": [
+            "writers/w1/*"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "WriterManifestRead",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Resource": "arn:aws:s3:::fleet-bucket/writers/w1/uploads/*/manifest.*"
+    },
+    {
+      "Sid": "WriterNoDataRead",
+      "Effect": "Deny",
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Resource": "arn:aws:s3:::fleet-bucket/writers/w1/uploads/*/files/*"
+    },
+    {
+      "Sid": "WriterConfigRead",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Resource": "arn:aws:s3:::fleet-bucket/base/fleet/w1/*"
+    },
+    {
+      "Sid": "WriterKMS",
+      "Effect": "Allow",
+      "Action": [
+        "kms:GenerateDataKey"
+      ],
+      "Resource": "arn:aws:kms:us-west-2:111122223333:key/abcd"
+    },
+    {
+      "Sid": "WriterKMSDecryptViaS3",
+      "Effect": "Allow",
+      "Action": [
+        "kms:Decrypt"
+      ],
+      "Resource": "arn:aws:kms:us-west-2:111122223333:key/abcd",
+      "Condition": {
+        "StringLike": {
+          "kms:ViaService": [
+            "s3.*.amazonaws.com"
+          ]
+        }
+      }
+    }
+  ]
+}

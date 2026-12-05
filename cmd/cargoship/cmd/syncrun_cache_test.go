@@ -221,6 +221,21 @@ func TestResolvePreviousManifest(t *testing.T) {
 			wantUpload: "from-cache",
 		},
 		{
+			// #1561: the write-only policy lets a writer GET its manifests,
+			// but its kms:Decrypt is only through S3, so it can't open an
+			// --encrypt-manifest one itself. KMS refusing it is a denial too.
+			name:      "an encrypted manifest the writer may read but not decrypt uses the cache",
+			withStore: true,
+			seedCache: cachedManifest("from-cache"),
+			fromS3: s3Fails(&manifest.UnreadableManifestsError{Bucket: "b", ListPrefix: "p/uploads/",
+				Manifests: []manifest.UnreadableManifest{{UploadID: "v2", Err: fmt.Errorf(
+					"encrypted manifest s3://b/p/uploads/v2/manifest.encrypted.json.gz exists but could not be read: %w",
+					fmt.Errorf("failed to decrypt DEK using KMS: %w", &smithy.OperationError{ServiceID: "KMS", OperationName: "Decrypt",
+						Err: &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "not authorized to perform kms:Decrypt"}}))}}}),
+			wantSource: deltaSourceCache,
+			wantUpload: "from-cache",
+		},
+		{
 			name:      "a bare HTTP 403 counts as access denied",
 			withStore: true,
 			seedCache: cachedManifest("from-cache"),

@@ -2,6 +2,8 @@ package fleet
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -169,7 +171,8 @@ func TestWriterIAMPolicy(t *testing.T) {
 		if got := byid["WriterObjectAccess"]; len(got) != 2 || !hasAll(got, "s3:PutObject", "s3:PutObjectTagging") {
 			t.Errorf("write-only data actions = %v, want [s3:PutObject s3:PutObjectTagging]", got)
 		}
-		// GetObject is allowed ONLY on the config control prefix, never on data.
+		// GetObject is allowed ONLY on the config control prefix and the
+		// writer's own manifests (#1561), never on data.
 		if strings.Contains(out, `"arn:aws:s3:::my-bucket/backups/writers/w1/*"`) &&
 			hasAll(byid["WriterObjectAccess"], "s3:GetObject") {
 			t.Error("write-only must not grant GetObject on the data prefix")
@@ -185,6 +188,56 @@ func TestWriterIAMPolicy(t *testing.T) {
 		// Config read is still present (GetObject on the control prefix).
 		if got := byid["WriterConfigRead"]; len(got) != 1 || got[0] != "s3:GetObject" {
 			t.Errorf("write-only config-read = %v, want [s3:GetObject]", got)
+		}
+	})
+
+	// #1561: the write-only writer reads its own manifests, and nothing else
+	// under its prefix: it lists its own prefix to tell a deleted manifest
+	// (404) from a denied one (403), and to confirm the version it builds on
+	// is still stored. The whole policy `ghostship init` writes is pinned, so
+	// any change to what a writer may do shows up here.
+	t.Run("write-only policy as ghostship init writes it (#1561)", func(t *testing.T) {
+		out, err := WriterIAMPolicy(WriterPolicyOptions{
+			Bucket: "fleet-bucket", DataPrefix: "writers/w1", ControlPrefix: "base/fleet/w1",
+			KMSKeyARN: "arn:aws:kms:us-west-2:111122223333:key/abcd", WriteOnly: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertNoDestructive(t, out)
+		golden, err := os.ReadFile(filepath.Join("testdata", "writer-policy-write-only.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := out+"\n", string(golden); got != want {
+			t.Errorf("write-only policy changed.\ngot:\n%s\nwant (testdata/writer-policy-write-only.json):\n%s", got, want)
+		}
+	})
+
+	t.Run("write-only manifest read at a bucket root (#1561)", func(t *testing.T) {
+		out, err := WriterIAMPolicy(WriterPolicyOptions{Bucket: bucket, WriteOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{
+			`"Resource": "arn:aws:s3:::my-bucket/uploads/*/manifest.*"`,
+			`"Resource": "arn:aws:s3:::my-bucket/uploads/*/files/*"`,
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("policy lacks %s:\n%s", want, out)
+			}
+		}
+	})
+
+	t.Run("read-write policy is unchanged by #1561", func(t *testing.T) {
+		out, err := WriterIAMPolicy(WriterPolicyOptions{Bucket: bucket, DataPrefix: "backups/writers/w1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, sid := range []string{"WriterManifestRead", "WriterNoDataRead"} {
+			if strings.Contains(out, sid) {
+				t.Errorf("the read-write policy already reads its whole prefix; it has no %s:\n%s", sid, out)
+			}
 		}
 	})
 

@@ -15,9 +15,11 @@ writer runs in signed config-over-S3 (pull) mode.
 
 The emitted IAM policy is write-only and delete-free: PutObject and PutObjectTagging
 (used only with tag_chunks) on the writer's own prefix, ListBucket scoped to it,
-read-only on its config and, with --kms-key-arn, kms:GenerateDataKey plus kms:Decrypt
-only through S3 (SSE-KMS multipart uploads need it). A compromised writer can neither
-read back, decrypt, nor delete any data. --kms-key-arn also sets the config's
+GetObject on its own manifests only, read-only on its config and, with --kms-key-arn,
+kms:GenerateDataKey plus kms:Decrypt only through S3 (SSE-KMS multipart uploads need
+it). A compromised writer can neither read back, decrypt, nor delete any data; it
+can read its own manifests, so it diffs against what S3 holds and sees when the
+version it builds on was deleted. --kms-key-arn also sets the config's
 s3_config.kms_key_id, so the agent stores data and manifests SSE-KMS under that key.
 
 Example:
