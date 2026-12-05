@@ -103,6 +103,14 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 	if o.Bucket == "" {
 		return "", fmt.Errorf("bucket is required")
 	}
+	// #1613: every resource below is built from these, unescaped.
+	for _, v := range []struct{ what, value string }{
+		{"bucket", o.Bucket}, {"data prefix", o.DataPrefix}, {"control prefix", o.ControlPrefix},
+	} {
+		if err := checkIAMMetacharacters(v.what, v.value); err != nil {
+			return "", err
+		}
+	}
 
 	objectResource := "arn:aws:s3:::" + o.Bucket + "/*"
 	var listCond map[string]condKeys
@@ -186,10 +194,16 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 		doc.Statement = append(doc.Statement, statement{
 			// Read-only access to the writer's signed config (#614). GetObject only —
 			// the config is operator-written; the agent never writes the control prefix.
-			Sid:      "WriterConfigRead",
-			Effect:   "Allow",
-			Action:   []string{"s3:GetObject"},
-			Resource: resources{"arn:aws:s3:::" + o.Bucket + "/" + cp + "/*"},
+			// #1610: on the two objects a writer pulls (PullSignedConfig), by exact
+			// key. <cp>/* also granted anything else under the control prefix,
+			// such as a fleet whose base is nested under it, data included.
+			Sid:    "WriterConfigRead",
+			Effect: "Allow",
+			Action: []string{"s3:GetObject"},
+			Resource: resources{
+				"arn:aws:s3:::" + o.Bucket + "/" + ConfigKey(cp),
+				"arn:aws:s3:::" + o.Bucket + "/" + ConfigSigKey(cp),
+			},
 		})
 	}
 

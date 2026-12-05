@@ -3,6 +3,7 @@ package fleet
 import (
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"fmt"
 	"io"
 	"path"
@@ -37,21 +38,58 @@ func ControlPrefix(base, writerID string) string {
 // writers/<id>/ (pipeline.WriterPrefix).
 const dataSegment = "writers"
 
-// ValidateBase refuses a fleet base prefix with a writers segment (#1424). A
-// writer's control prefix, BASE/fleet/<id>/, must never fall inside another
-// writer's data prefix, which its IAM policy lets it write. With BASE
-// "writers", every control prefix, writers/fleet/<id>/, is inside the data
-// prefix of the writer whose id is fleet (a --config-url agent's data is at
-// the bucket root, writers/<id>/). A base below a writers/<id>/ prefix, or
-// under P/writers/ for any P, overlaps a writer's data the same way. The
-// configs are still signed, so this is a weakness rather than a bypass, but
-// a writer could overwrite the others' configs.
+// iamMetacharacters are the characters IAM reads specially in a policy
+// resource: "*" and "?" are wildcards, and "$" starts a policy variable
+// (${aws:username}).
+const iamMetacharacters = "*?$"
+
+// ErrIAMMetacharacter is the error, wrapped, of a fleet base or policy input
+// with a character IAM reads specially in a policy resource (#1613).
+var ErrIAMMetacharacter = errors.New("IAM wildcard or policy variable in an S3 prefix")
+
+// checkIAMMetacharacters refuses a value, what names it, with a character IAM
+// reads specially in a policy resource built from it (#1613).
+func checkIAMMetacharacters(what, v string) error {
+	if i := strings.IndexAny(v, iamMetacharacters); i >= 0 {
+		return fmt.Errorf("%w: %s %q has %q, which IAM reads as a wildcard or a policy variable: a writer policy "+
+			"built from it would also grant every prefix it matches, such as another fleet's (#1613); use one "+
+			"without '*', '?' or '$'", ErrIAMMetacharacter, what, v, v[i])
+	}
+	return nil
+}
+
+// ValidateBase refuses a fleet base prefix whose writers' prefixes would
+// overlap another writer's:
+//
+//   - A writers segment (#1424). A writer's control prefix, BASE/fleet/<id>/,
+//     must never fall inside another writer's data prefix, which its IAM
+//     policy lets it write. With BASE "writers", every control prefix,
+//     writers/fleet/<id>/, is inside the data prefix of the writer whose id is
+//     fleet (a --config-url agent's data is at the bucket root,
+//     writers/<id>/). A base below a writers/<id>/ prefix, or under
+//     P/writers/ for any P, overlaps a writer's data the same way. The
+//     configs are still signed, so this is a weakness rather than a bypass,
+//     but a writer could overwrite the others' configs.
+//   - A fleet segment (#1610). A base such as nas/fleet/w1 is fleet nas's
+//     control prefix for writer w1, which that writer reads, so the nested
+//     fleet's configs and data would sit under another fleet's writer.
+//   - "*", "?" or "$" (#1613). The base goes into the writer's IAM policy
+//     unescaped, so team* would also grant fleet teamB's writer of the same
+//     name.
 func ValidateBase(base string) error {
+	if err := checkIAMMetacharacters("fleet base", base); err != nil {
+		return err
+	}
 	for _, seg := range strings.Split(base, "/") {
-		if seg == dataSegment {
+		switch seg {
+		case dataSegment:
 			return fmt.Errorf("fleet base %q has a %q segment: the control prefixes under it, %s/<id>/, would be "+
 				"inside a writer's data prefix, which that writer can write (#1424); use a base without one",
 				base, dataSegment, path.Join(base, controlSegment))
+		case controlSegment:
+			return fmt.Errorf("fleet base %q has a %q segment: it could be another fleet's control prefix, "+
+				"BASE/%s/<id>/, which that fleet's writer <id> reads, so this fleet's configs and data would sit "+
+				"under another fleet's writer (#1610); use a base without one", base, controlSegment, controlSegment)
 		}
 	}
 	return nil

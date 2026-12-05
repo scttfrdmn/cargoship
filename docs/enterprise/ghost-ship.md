@@ -87,6 +87,15 @@ data prefix of the writer named `fleet`, which that writer can write.
 ("unusable heartbeat: it names writer …"), and `fleet monitor` alerts on it as
 stale, as for one that doesn't parse.
 
+Like a `writers` segment, a `fleet` segment in the fleet base is refused
+([#1610](https://github.com/scttfrdmn/cargoship/issues/1610)): `s3://BUCKET/nas/fleet/w1`
+is fleet `nas`'s control prefix for writer `w1`, which that writer reads, so a fleet
+there would sit under another fleet's writer. So is a base with `*`, `?` or `$`
+([#1613](https://github.com/scttfrdmn/cargoship/issues/1613)): the base goes into the
+writer's IAM policy, where they are a wildcard or a policy variable, so
+`s3://BUCKET/team*` would also grant fleet `teamB`'s writer of the same name.
+`iam-policy` refuses them in a base it's given without `--writer-id` too.
+
 Add `tag_chunks: true` at the top level, or pass `ghostship run --tag-chunks`, to
 write every chunk with the `cargoship-object=chunk` tag. That tag is what
 [lifecycle templates](/guides/cost/lifecycle) tier by. It's off by default, and
@@ -319,7 +328,10 @@ identity with your own tooling. That policy is the genuine write-only footprint
 - `s3:PutObject` on the writer's own prefix, and `s3:PutObjectTagging`, used only with
   `tag_chunks: true` for the lifecycle chunk tag.
 - `s3:ListBucket`, scoped to its own prefix.
-- Read-only `s3:GetObject` on its config.
+- Read-only `s3:GetObject` on its config, by exact key: `BASE/fleet/<id>/config.yaml` and
+  its signature, `config.yaml.sig`, the two objects an agent pulls
+  ([#1610](https://github.com/scttfrdmn/cargoship/issues/1610)). Before v0.52.0 it was
+  `BASE/fleet/<id>/*`, which also covered anything else stored there.
 - Read-only `s3:GetObject` on its own manifests, by exact name
   ([#1561](https://github.com/scttfrdmn/cargoship/issues/1561), since v0.51.0). The
   resource is `writers/<id>/uploads/*/NAME`, one for each of `manifest.json.gz`,
