@@ -3,6 +3,7 @@ package cost
 
 import (
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
@@ -594,9 +595,24 @@ func (u BudgetLimitsUpdate) apply(maxBudget, maxVolumeGB, alert, volumeAlert *fl
 	}
 }
 
-// validateBudgetLimits checks a budget's limits: maxima are 0 (unlimited) or
-// positive, and alert thresholds are fractions.
+// validateBudgetLimits checks a budget's limits: each is finite, maxima are 0
+// (unlimited) or positive, and alert thresholds are fractions. #1609: NaN and
+// ±Inf got through, to fail when the store was written ("json: unsupported
+// value"), and a NaN threshold was kept in memory all the same.
 func validateBudgetLimits(maxBudget, maxVolumeGB, costAlertThreshold, volumeAlertThreshold float64) error {
+	for _, f := range []struct {
+		name string
+		v    float64
+	}{
+		{"max budget", maxBudget},
+		{"max volume", maxVolumeGB},
+		{"cost alert threshold", costAlertThreshold},
+		{"volume alert threshold", volumeAlertThreshold},
+	} {
+		if math.IsNaN(f.v) || math.IsInf(f.v, 0) {
+			return fmt.Errorf("%s must be finite (use 0 for unlimited), got %v", f.name, f.v)
+		}
+	}
 	if maxBudget < 0 {
 		return fmt.Errorf("max budget cannot be negative (use 0 for unlimited)")
 	}
@@ -764,7 +780,10 @@ func (m *Manager) GetGlobalTeamBudgetStatus() *BudgetStatus {
 		status.BudgetRemaining = gb.MaxBudget - status.CurrentSpend
 		status.BudgetUsed = status.CurrentSpend / gb.MaxBudget
 		status.OverBudget = status.CurrentSpend > gb.MaxBudget
-		status.AlertTriggered = gb.AlertThreshold > 0 && status.BudgetUsed >= gb.AlertThreshold
+		// #1609: past the threshold, as a project's alert (projectBudgetStatusAt)
+		// and the budgets guide have it. It was >=, so at the threshold the
+		// global budget alerted and a project didn't.
+		status.AlertTriggered = gb.AlertThreshold > 0 && status.BudgetUsed > gb.AlertThreshold
 	}
 	// #1079: the volume ceiling too, which checkGlobalVolumeCeiling enforces
 	// but the status (and so the global alert) never reported.
@@ -775,7 +794,7 @@ func (m *Manager) GetGlobalTeamBudgetStatus() *BudgetStatus {
 		status.VolumeRemaining = gb.MaxVolumeGB - status.CurrentVolumeGB
 		status.VolumeUsed = status.CurrentVolumeGB / gb.MaxVolumeGB
 		status.OverVolume = status.CurrentVolumeGB > gb.MaxVolumeGB
-		status.VolumeAlertTriggered = gb.VolumeAlertThreshold > 0 && status.VolumeUsed >= gb.VolumeAlertThreshold
+		status.VolumeAlertTriggered = gb.VolumeAlertThreshold > 0 && status.VolumeUsed > gb.VolumeAlertThreshold
 	}
 	return status
 }

@@ -66,8 +66,12 @@ each upload's cost (see above), **net** of your
 [contract pricing](/guides/cost/pricing#contract-pricing). Alerts by default at
 80% of the limit.
 
-**Volume quota (GB)** — a maximum data volume. Tracks the total size uploaded,
-before compression. Alerts by default at 75% of the limit.
+**Volume quota (GB)** — a maximum data volume: the total size stored, as
+recorded after each upload. A chunked upload records the size of its archives,
+after compression; a direct upload records its files' size. The check before an
+upload can't know the compressed size yet, so it counts the source's size before
+compression. That errs safe: an upload that would fit once compressed can be
+refused. Alerts by default at 75% of the limit.
 
 Both limits are **cumulative**: they are compared with everything recorded for
 the project since its first record, and they never reset. `budget status`
@@ -407,7 +411,8 @@ For built-in notification channels (email, Slack, webhook, CloudWatch), use
 Every checked run goes through this sequence before transferring data:
 
 1. **Check the volume quota** — would the run's size (before compression) push
-   the projected volume past the limit?
+   the projected volume past the limit? The volume recorded afterwards is
+   what was stored, after compression.
 2. **Estimate** the run's cost from its size, storage class and region, at list
    prices, or net of your contract pricing when `cost_control.pricing` is set.
 3. **Check the cost budget** — would that push projected spend past the limit?

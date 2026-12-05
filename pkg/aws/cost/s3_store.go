@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -214,7 +215,57 @@ func (s *s3Store) corruptObjectError(key string, err error) error {
 		ErrBudgetStoreCorrupt, s.bucket, key, err)
 }
 
+// loadAttempts is how many reads of the store loadFromS3 makes for one that no
+// write changed while it ran (#1609).
+const loadAttempts = 5
+
+// errStoreMoved reports that the store's objects changed while loadOnce read
+// them, so what it read may not add up.
+var errStoreMoved = errors.New("the store's objects changed while they were read")
+
+// loadFromS3 reads the whole store, again if a write changed its objects while
+// it read them (#1609), and gives up with ErrBudgetStoreConflict after
+// loadAttempts reads.
+//
+// A read lists the objects and then gets them one at a time. `budget set` and
+// `budget remove` move a project's records between global.json and the
+// project's object in two writes (Save), so a read that listed before a move
+// and got the objects after it could see the records in neither: a set's new
+// object wasn't listed, and a remove's object was gone. A budget gate reading
+// then under-counted the project's spend. A listed object that is gone, or a
+// listing that differs once the objects are read, means a move overlapped the
+// read; a read that sees neither got each object either before or after any
+// move, and the records are in one of them (appendDistinct counts a record in
+// both once).
 func (s *s3Store) loadFromS3() (LedgerState, Token, error) {
+	for attempt := 1; ; attempt++ {
+		state, tok, err := s.loadOnce()
+		if !errors.Is(err, errStoreMoved) {
+			return state, tok, err
+		}
+		if attempt == loadAttempts {
+			return LedgerState{}, "", fmt.Errorf("%w: s3://%s/%s: %d reads in a row: %w",
+				ErrBudgetStoreConflict, s.bucket, s.prefix, loadAttempts, err)
+		}
+	}
+}
+
+// storeKeys is the store's own objects among keys, global.json and the project
+// objects, sorted.
+func (s *s3Store) storeKeys(keys []string) []string {
+	pfx := s.prefix + projectsPrefix
+	var out []string
+	for _, k := range keys {
+		if k == s.globalKey() || strings.HasPrefix(k, pfx) && strings.HasSuffix(k, ".json") {
+			out = append(out, k)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// loadOnce is one read of the whole store, or errStoreMoved.
+func (s *s3Store) loadOnce() (LedgerState, Token, error) {
 	keys, err := s.listKeys()
 	if err != nil {
 		return LedgerState{}, "", err
@@ -231,20 +282,21 @@ func (s *s3Store) loadFromS3() (LedgerState, Token, error) {
 		if gErr != nil {
 			return LedgerState{}, "", gErr
 		}
-		if body != nil {
-			var gd globalDoc
-			if uErr := json.Unmarshal(body, &gd); uErr != nil {
-				return LedgerState{}, "", s.corruptObjectError(s.globalKey(), uErr)
-			}
-			state.Records = appendDistinct(state.Records, gd.Records, seen)
-			for id, c := range gd.Carried {
-				state.Carried = mergeCarried(state.Carried, id, c)
-			}
-			tokenData.Global = etag
-			state.GlobalBudget = gd.GlobalBudget
-			state.AlertConfig = gd.AlertConfig
-			loaded[s.globalKey()] = loadedObject{etag: etag, body: body}
+		if body == nil {
+			return LedgerState{}, "", fmt.Errorf("%w: %s was listed, then gone", errStoreMoved, s.globalKey())
 		}
+		var gd globalDoc
+		if uErr := json.Unmarshal(body, &gd); uErr != nil {
+			return LedgerState{}, "", s.corruptObjectError(s.globalKey(), uErr)
+		}
+		state.Records = appendDistinct(state.Records, gd.Records, seen)
+		for id, c := range gd.Carried {
+			state.Carried = mergeCarried(state.Carried, id, c)
+		}
+		tokenData.Global = etag
+		state.GlobalBudget = gd.GlobalBudget
+		state.AlertConfig = gd.AlertConfig
+		loaded[s.globalKey()] = loadedObject{etag: etag, body: body}
 	}
 
 	// Project objects.
@@ -258,7 +310,7 @@ func (s *s3Store) loadFromS3() (LedgerState, Token, error) {
 			return LedgerState{}, "", gErr
 		}
 		if body == nil {
-			continue
+			return LedgerState{}, "", fmt.Errorf("%w: %s was listed, then gone", errStoreMoved, key)
 		}
 		var pd projectDoc
 		if uErr := json.Unmarshal(body, &pd); uErr != nil {
@@ -278,6 +330,15 @@ func (s *s3Store) loadFromS3() (LedgerState, Token, error) {
 		if pd.Carried != nil && id != "" {
 			state.Carried = mergeCarried(state.Carried, id, *pd.Carried)
 		}
+	}
+
+	// An object created (or deleted) since the listing: a move overlapped.
+	after, err := s.listKeys()
+	if err != nil {
+		return LedgerState{}, "", err
+	}
+	if !slices.Equal(s.storeKeys(keys), s.storeKeys(after)) {
+		return LedgerState{}, "", fmt.Errorf("%w: the objects listed changed", errStoreMoved)
 	}
 
 	s.loaded = loaded

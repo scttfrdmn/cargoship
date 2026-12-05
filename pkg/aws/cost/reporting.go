@@ -588,7 +588,7 @@ func (cr *CostReporter) calculateTrends(costs []CostRecord, start, end time.Time
 
 	totalCost := 0.0
 	totalSize := 0.0
-	totalOps := float64(len(costs))
+	totalOps := float64(countOperations(costs)) // #1609: not one per class
 
 	dailyCosts := make(map[string]float64)
 
@@ -739,6 +739,46 @@ func (cr *CostReporter) exportCSV(summary *CostSummary, outputPath string) error
 	}
 
 	return nil
+}
+
+// sameOperationWithin is how close in time the records of one operation are:
+// RecordArchivalCosts records an upload whose objects are in several storage
+// classes as one record per class, a nanosecond apart (#1497).
+const sameOperationWithin = time.Microsecond
+
+// countOperations is how many operations records hold (#1609). The records of
+// one upload in several storage classes (#1497) are one operation: they share
+// its operation, job ID and name, and are timestamped within
+// sameOperationWithin of each other. Each was counted as a file of its own
+// (`cost project`'s Total Files, a compliance report's) and as an operation
+// of its own (cost_per_operation). A record with no job ID is an operation of
+// its own.
+func countOperations(records []CostRecord) int {
+	type operation struct{ op, job, name string }
+	starts := map[operation][]time.Time{}
+	n := 0
+	for _, r := range records {
+		if r.JobID == "" {
+			n++
+			continue
+		}
+		k := operation{r.Operation, r.JobID, r.FileName}
+		if !nearAny(r.Timestamp, starts[k], sameOperationWithin) {
+			starts[k] = append(starts[k], r.Timestamp)
+			n++
+		}
+	}
+	return n
+}
+
+// nearAny reports whether t is within d of any of times.
+func nearAny(t time.Time, times []time.Time, d time.Duration) bool {
+	for _, u := range times {
+		if diff := t.Sub(u); diff < d && diff > -d {
+			return true
+		}
+	}
+	return false
 }
 
 // Utility functions
@@ -1062,11 +1102,11 @@ func (cr *CostReporter) GetProjectSummary(projectID string) (*ProjectSummary, er
 	}
 
 	totalSize := carried.SizeGB
+	summary.TotalFiles += countOperations(projectCosts) // #1609: an upload, not a record per class
 
 	for _, cost := range projectCosts {
 		summary.TotalCost += cost.Cost
 		summary.TotalSavings += cost.DiscountApplied
-		summary.TotalFiles++
 		totalSize += cost.SizeGB
 
 		summary.ByRegion[cost.Region] += cost.Cost
