@@ -72,6 +72,17 @@ proprietary datasets), not just file contents. The final manifest is stored as
 `manifest.partial.encrypted.json.gz`. An encrypted manifest is also authenticated:
 `info` and `verify` report it as `encrypted (KMS envelope, authenticated)`.
 
+A plaintext manifest is checked by how it's stored. Since v0.51.0 a reader
+(`restore`, `download`, `browse`, the archive shell, `verify --deep`) refuses a
+plaintext manifest beside data under a KMS key unless the manifest object is
+stored under that key too, as CargoShip has stored it since v0.44.0. Otherwise
+someone who can write to the bucket but can't use the key could replace an
+encrypted manifest with a plaintext one that leaves files out. Plain `verify`
+warns about one. See
+[Plaintext manifests over KMS-encrypted data](/project/security#plaintext-manifests-over-kms-encrypted-data)
+for what the check can't catch, and `--trust-plaintext-manifest` for a manifest
+you know is genuine.
+
 With `--encrypt-manifest`, every file is packed into chunks, including small
 uploads that would otherwise take the direct-upload fast path. That path stores
 each file as its own object named by its path, so anyone allowed to list the

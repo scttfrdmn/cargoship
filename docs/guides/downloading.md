@@ -23,6 +23,16 @@ cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./restored
 CargoShip reads the manifest, downloads every chunk, decompresses, and
 reconstructs the original directory tree under `./restored`.
 
+Since v0.51.0, `download` refuses a manifest it can't trust, with exit `1`, and
+writes nothing from it:
+
+- **A plaintext manifest that isn't stored under the KMS key of the data**, which
+  may have replaced an encrypted one. Find out how it got there, then pass
+  `--trust-plaintext-manifest` if it's genuine (see
+  [Recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)).
+- **A manifest that records another upload ID**, because the upload was copied or
+  moved from that one. `--allow-relocated` reads it from this upload's own objects.
+
 ## Selective extraction
 
 Most retrievals only need part of an archive. Narrow the extraction three ways —

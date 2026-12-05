@@ -138,6 +138,18 @@ v0.51.0 for a file without one).
   object would be written out silently). Leave it on unless you have a specific
   reason not to.
 
+The manifest is checked too, before anything is written. Since v0.51.0:
+
+- **A plaintext manifest over KMS-encrypted data.** When the data is under a KMS
+  key and the plaintext manifest isn't stored under that key, restore refuses it
+  (exit `1`), since it may have replaced an encrypted manifest. Find out how it got
+  there, then pass `--trust-plaintext-manifest` if it's genuine. See
+  [A restore refuses the manifest as not trusted](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted).
+- **A copied or moved upload.** A manifest that records another upload ID was
+  copied or moved from that upload, and the keys it names are that upload's.
+  Restore refuses it (exit `1`); `--allow-relocated` reads it from this upload's
+  own objects instead.
+
 For the guarantee this backs and how to audit it yourself, see the
 [Integrity model](/project/integrity).
 

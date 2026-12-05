@@ -232,6 +232,16 @@ prints a note rather than an estimate, and doesn't ask.
 reports are text only, so since v0.51.0 either one with `--format json` is a
 usage error (exit 2). Before, they printed text where a script expected JSON.
 
+## A copied or moved upload
+
+An upload copied or moved to another upload ID still has a manifest that records
+the original ID, and the keys it names are the original upload's. Since v0.51.0
+`info`, `list`, `verify`, `restore`, `download` and `browse` refuse such a
+manifest, with exit `1` and an error saying it records a different upload ID
+([#1426](https://github.com/scttfrdmn/cargoship/issues/1426)). Read as the copy,
+it named the original's objects, so `verify --deep` could pass after the copy's
+data was gone. `--allow-relocated` reads the copy from its own objects, with a
+warning that names the upload it was copied from.
 
 ## Best practices
 
