@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.51.1] - 2026-12-05
+
+Identical product code to v0.51.0. It is released so that the current version carries a passing
+real-AWS verification report.
+
+### Fixed
+- **The real-AWS verification run no longer fails on a test helper's mistake** (#1593). v0.51.0's
+  run failed: 53 of 54 suites passed, and the 20-file corpus round-tripped byte-identical. Two
+  `pkg/aws/cost` tests failed in the goroutine-leak helper. It ran its check when the test started,
+  so it flagged the idle HTTPS keep-alives that earlier tests had left, and it never checked the
+  test itself. It now checks when the test ends, ignores goroutines that were running before the
+  test, and ignores idle keep-alive connections. No real leaks were found across its 75 call sites.
+  **No product code changed.** The failed report stays attached to the v0.51.0 release, and its row
+  in the verification table is kept.
+- **The verification report's byte-identity cells come from the round-trip test's own result**
+  (#1594). v0.51.0's report printed "Byte-identity failures: ≥1" over a round-trip that passed,
+  because the cell came from the run's overall status. "Files round-tripped byte-identical"
+  printed the corpus total even when files differed. Both cells now come from
+  `TestRoundTripProperty`. A failure shows how many files differ, or "see CI" when the test failed
+  before comparing, or "unknown" when its result isn't in the log.
+
 ## [0.51.0] - 2026-12-05
 
 The fixes from audit 3 (#1415). Writes can no longer land on another upload, or on a dataset version
