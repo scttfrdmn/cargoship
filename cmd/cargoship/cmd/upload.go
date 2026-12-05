@@ -1558,7 +1558,8 @@ func incrementalGuard(p *syncParent, c *s3.Client) *s3.Client {
 // refusedIncremental returns the upload's failure when the check of the
 // version it builds on refused it (one of errs is a *parentChangedError),
 // after deleting what the upload stored under its own uploads/<uploadID>/: no
-// manifest names those objects. It returns nil for any other failure.
+// manifest names those objects. Its local resume state is removed then too
+// (#1625). It returns nil for any other failure.
 func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error) error {
 	var changed *parentChangedError
 	for _, err := range errs {
@@ -1573,6 +1574,11 @@ func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, 
 	if err := deleteUploadRoot(ctx, client, bucket, prefix, uploadID); err != nil {
 		return fmt.Errorf("%w. The objects this upload stored are left under s3://%s/%s%s/, and nothing names them: %v",
 			refused, bucket, manifest.UploadsPrefix(prefix), uploadID, err)
+	}
+	// #1625: nothing is left to resume, so the local resume state goes too. A
+	// resumed run keeps it on failure, and it named an upload that was gone.
+	if err := resume.DeleteState(uploadID); err != nil {
+		return fmt.Errorf("%w. The objects this upload stored were deleted, but not its local resume state: %v", refused, err)
 	}
 	return fmt.Errorf("%w. The objects this upload stored were deleted", refused)
 }

@@ -120,6 +120,22 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
 A completed upload can't be resumed: CargoShip checks for its final manifest and
 refuses, because a resumed run would overwrite its chunks and manifest.
 
+An upload started with `--incremental` builds on another version, and its resume
+checks that version as the upload did. Since v0.52.0 that includes
+`cargoship resume <upload-id>`
+([#1625](https://github.com/scttfrdmn/cargoship/issues/1625)):
+
+- **Gone before the resume.** If the version was deleted, or rewritten by
+  `dataset prune`, the resume exits `1` without uploading anything. The
+  interrupted upload can't be completed. Delete it with `cargoship delete`, as
+  the message says, and upload again with `--incremental` and the dataset's
+  current manifest.
+- **Changed while the resume runs.** The new version isn't recorded. What the
+  upload stored is deleted, and so is its local state.
+
+Before v0.52.0, `cargoship resume` recorded the version chained to one that was
+gone, and exited 0.
+
 ## Managing saved states
 
 ```bash

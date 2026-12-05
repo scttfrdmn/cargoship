@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -131,8 +132,20 @@ Each state file contains upload progress, configuration, and file hashes.
 				kmsClient = newKMSClient(awsCfg, s3Client, state.Bucket)
 			}
 
+			// #1625: an interrupted `upload --incremental` builds on another
+			// version, checked as upload checks it (#1562): now, and again just
+			// before the manifest is written. resume checked neither, so it
+			// recorded a version chained to one that was gone.
+			var parent *syncParent
+			if state.Settings != nil && state.Settings.PreviousUploadID != "" {
+				if parent, err = incrementalParent(ctx, cmd.ErrOrStderr(), s3Client, state.Bucket, state.Prefix,
+					state.Settings.PreviousUploadID); err != nil {
+					return resumeParentRefusal(state, err)
+				}
+			}
+
 			fmt.Printf("\n🔄 Resuming — already-uploaded chunks will be skipped.\n\n")
-			pipe, err := pipeline.NewPipeline(newResumePipelineConfig(state, s3Client, kmsClient))
+			pipe, err := pipeline.NewPipeline(newResumePipelineConfig(state, incrementalGuard(parent, s3Client), kmsClient))
 			if err != nil {
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}
@@ -141,6 +154,12 @@ Each state file contains upload progress, configuration, and file hashes.
 				return fmt.Errorf("resume failed: %w", err)
 			}
 			if !result.Success {
+				// #1625: the version it builds on changed while it ran, so this
+				// one wasn't recorded, and what it stored is removed, as upload
+				// does.
+				if refused := refusedIncremental(ctx, s3Client, state.Bucket, state.Prefix, state.UploadID, result.Errors); refused != nil {
+					return refused
+				}
 				// #1622: the pipeline doesn't print an unconfirmed manifest's
 				// error, so this one isn't hidden behind the line below.
 				if u := unconfirmedManifest(result); u != nil {
@@ -309,6 +328,20 @@ func requireResumeEncryption(s *config.FileSettings, state *resume.UploadState) 
 		"so resuming it would store the rest unencrypted too; start it again with a key "+
 		"('cargoship upload SOURCE s3://BUCKET/PREFIX --kms-key-id KEY --force-restart')",
 		ErrUsage, s.Path, state.UploadID)
+}
+
+// resumeParentRefusal is err, the refusal of a resume whose interrupted
+// incremental upload builds on a version that is gone or was rewritten
+// (#1625), with what to do about the objects the interrupted upload stored:
+// it can't be completed, and nothing else removes them. Any other err is
+// returned as it is.
+func resumeParentRefusal(state *resume.UploadState, err error) error {
+	var changed *parentChangedError
+	if !errors.As(err, &changed) {
+		return err
+	}
+	return fmt.Errorf("%w. Upload %s can't be resumed; delete what it stored with `cargoship delete s3://%s/%s%s`",
+		err, state.UploadID, state.Bucket, manifest.UploadsPrefix(state.Prefix), state.UploadID)
 }
 
 // displayUploadInfo displays formatted information about an upload state
