@@ -1,7 +1,14 @@
 package testutil
 
 import (
+	"bufio"
 	"context"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"strings"
 	"testing"
 	"time"
 )
@@ -55,4 +62,121 @@ func TestTestWithGoroutine(t *testing.T) {
 	default:
 		t.Error("goroutine did not start")
 	}
+}
+
+// leakScenarioEnv names the scenario TestRequireNoGoroutineLeakScenario plays
+// when this test binary re-runs itself. Unset, that test skips.
+const leakScenarioEnv = "CARGOSHIP_LEAKCHECK_SCENARIO"
+
+// TestRequireNoGoroutineLeak_ChecksTheTest pins that RequireNoGoroutineLeak
+// checks the goroutines the test leaves running, not the ones running before it
+// started. It used to defer goleak.VerifyNone inside the helper, so the check
+// ran when the helper returned, at the start of the test. It flagged the idle
+// HTTPS keep-alives earlier tests' real-AWS clients left in their pools (the
+// v0.51.0 real-AWS lane), and it never saw a goroutine the test leaked.
+// goleak reports through t.Error, so each scenario runs in a child process.
+func TestRequireNoGoroutineLeak_ChecksTheTest(t *testing.T) {
+	for _, tc := range []struct {
+		scenario string
+		wantLeak bool
+	}{
+		{"started_before", false},   // an earlier test's goroutine, still running
+		{"keepalive_before", false}, // an earlier test's idle keep-alive connection
+		{"keepalive_during", false}, // the test's own idle keep-alive: pooled, not leaked
+		{"leaked_during", true},     // the test starts a goroutine and leaves it running
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestRequireNoGoroutineLeakScenario$", "-test.count=1", "-test.v")
+			cmd.Env = append(os.Environ(), leakScenarioEnv+"="+tc.scenario)
+			out, err := cmd.CombinedOutput()
+			if !strings.Contains(string(out), "--- PASS: TestRequireNoGoroutineLeakScenario") &&
+				!strings.Contains(string(out), "--- FAIL: TestRequireNoGoroutineLeakScenario") {
+				t.Fatalf("the scenario didn't run (%v):\n%s", err, out)
+			}
+			flagged := strings.Contains(string(out), "found unexpected goroutines")
+			switch {
+			case tc.wantLeak && (err == nil || !flagged):
+				t.Errorf("a goroutine the test left running wasn't flagged (%v):\n%s", err, out)
+			case !tc.wantLeak && (err != nil || flagged):
+				t.Errorf("flagged goroutines the test didn't leak (%v):\n%s", err, out)
+			}
+		})
+	}
+}
+
+// TestRequireNoGoroutineLeakScenario plays one scenario of
+// TestRequireNoGoroutineLeak_ChecksTheTest, in a child process. Nothing stops
+// the goroutines it starts: stopping them would hide them from the check, and
+// the process exits when the test ends.
+func TestRequireNoGoroutineLeakScenario(t *testing.T) {
+	scenario := os.Getenv(leakScenarioEnv)
+	if scenario == "" {
+		t.Skip("run in a child process by TestRequireNoGoroutineLeak_ChecksTheTest")
+	}
+	stop := make(chan struct{})
+	switch scenario {
+	case "started_before":
+		go func() { <-stop }()
+		RequireNoGoroutineLeak(t)
+	case "keepalive_before":
+		getKeepAlive(t, keepAliveServer(t))
+		RequireNoGoroutineLeak(t)
+	case "keepalive_during":
+		url := keepAliveServer(t) // the server stands in for S3, outside the test
+		RequireNoGoroutineLeak(t)
+		getKeepAlive(t, url)
+	case "leaked_during":
+		RequireNoGoroutineLeak(t)
+		go func() { <-stop }()
+	default:
+		t.Fatalf("unknown scenario %q", scenario)
+	}
+}
+
+// keepAliveServer serves HTTP/1.1 on one goroutine, which it starts now. It
+// answers each request on a connection and waits for the next, so a client's
+// connection stays open and idle in its transport's pool, as one to S3 does.
+// It returns the server's URL.
+func keepAliveServer(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			br := bufio.NewReader(c)
+			for {
+				req, err := http.ReadRequest(br)
+				if err != nil {
+					break
+				}
+				_, _ = io.Copy(io.Discard, req.Body)
+				_ = req.Body.Close()
+				if _, err := io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"); err != nil {
+					break
+				}
+			}
+			_ = c.Close()
+		}
+	}()
+	return "http://" + ln.Addr().String()
+}
+
+// getKeepAlive makes one request with a client of its own and reads the whole
+// response, which leaves the connection idle in the client's pool: its
+// persistConn readLoop and writeLoop goroutines keep running.
+func getKeepAlive(t *testing.T, url string) {
+	t.Helper()
+	client := &http.Client{Transport: &http.Transport{}}
+	resp, err := client.Get(url)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
 }
