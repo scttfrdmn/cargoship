@@ -35,13 +35,15 @@ For a version written by sync, verify validates each version of the chain, and
 
 An encrypted manifest (--encrypt-manifest) is authenticated; nothing
 authenticates a plaintext one. When an upload's data is stored under a KMS key
-and its manifest is plaintext, --deep also checks that the manifest object is
-stored under the same key, as CargoShip has stored it since v0.44.0. One stored
-without the key may have replaced an encrypted manifest, so --deep fails. A
-manifest written before v0.44.0 can't be checked this way and gets a warning.
+and its manifest, or one of its version chain's, is plaintext, --deep also
+checks that each such manifest object is stored under the key of the data it
+decides, as CargoShip has stored it since v0.44.0: its own data, or for a
+version that stores none, the version before it's. One stored without the key
+may have replaced an encrypted manifest, so --deep fails. A manifest written
+before v0.44.0 can't be checked this way and gets a warning.
 --trust-plaintext-manifest accepts one you know is genuine. Without --deep,
 verify reads no data, so it can't refuse the manifest; it reads how one data
-object is stored, and warns when --deep would refuse it.
+object is stored, and warns when --deep would refuse the manifest read.
 
 Examples:
   # Check the manifest (fast: reads no stored data)
