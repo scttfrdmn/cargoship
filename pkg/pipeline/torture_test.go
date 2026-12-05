@@ -245,40 +245,95 @@ func TestTorture(t *testing.T) {
 	// chunks under one manifest compression_type. Every file must round-trip —
 	// the bug (decoding by the top-level field) left files in the plain .tar
 	// chunks unrestorable, which homogeneous corpora never exposed.
-	t.Run("mixed_compressibility", func(t *testing.T) {
-		src := t.TempDir()
-		// Compressible (.log) + already-compressed extensions (.zip, which the
-		// detector skips → plain .tar). Files ~6 MiB with a 4 MiB forced chunk
-		// size → each file is its own chunk, so the upload yields BOTH .tar.zst
-		// (the .log files, which also set the manifest's top-level type to zstd)
-		// and plain .tar chunks (the .zip files) — the #452 mixed case.
-		corpus := plantCompressibleFiles(t, src, []int{6 * 1024 * 1024, 6 * 1024 * 1024})
-		corpus = append(corpus, plantAlreadyCompressedFiles(t, src, rng, []int{6 * 1024 * 1024, 6 * 1024 * 1024})...)
-		// tortureRoundTrip restores ALL files and asserts byte-identity, so if the
-		// chunker produces a plain .tar chunk under a zstd manifest (the #452
-		// shape), a regression there fails here. The deterministic guarantee of
-		// the decode-by-extension fix lives in the manifest unit test
-		// (TestRestoreDecodesPlainTarChunkInMixedUpload); the chunker's exact
-		// chunk-kind split isn't controllable from here, so we log it, not assert.
-		m := tortureRoundTrip(t, corpus, src, func(pc *PipelineConfig) {
-			pc.ForceChunkSizeMB = 4
-		})
-		var zst, plain int
-		for _, c := range m.Chunks {
-			switch {
-			case strings.HasSuffix(c.S3Key, ".tar.zst"):
-				zst++
-				// #522: framed .tar.zst chunks omit the whole-object checksum.
-				require.Empty(t, c.Checksum, "framed .tar.zst chunk must omit the redundant whole-object checksum (#522)")
-			case strings.HasSuffix(c.S3Key, ".tar"):
-				plain++
-				// #522: plain (unframed) chunks keep the whole-object checksum as
-				// their only object-level integrity (no frames cover them).
-				require.NotEmpty(t, c.Checksum, "plain .tar chunk must keep its whole-object checksum (#522)")
+	//
+	// Compressible (.log) + already-compressed extensions (.zip, which the
+	// detector skips → plain .tar). Files ~6 MiB with a 4 MiB forced chunk size →
+	// each file is its own chunk, so the upload yields BOTH .tar.zst (the .log
+	// files, which also set the manifest's top-level type to zstd) and plain .tar
+	// chunks (the .zip files). Until #1511 (#1492) ForceChunkSizeMB did nothing,
+	// so all four files shared one chunk, 2 compressible to 2 not, stored as plain
+	// .tar: the subtest never saw a .tar.zst chunk, mixed or not.
+	//
+	// #522's rule, checked under each framing setting: a chunk with frames has no
+	// whole-object checksum (its frames' checksums are its integrity); a chunk
+	// without frames (plain .tar, or .tar.zst with framing off) has the SHA-256 of
+	// the stored object. And verify --deep passes. Each setting plants the same
+	// corpus, from its own seed, so only the frame size differs, and the number
+	// of settings doesn't shift the shared rng the later subtests draw from.
+	for _, framing := range []struct {
+		name string
+		size int64
+	}{
+		{"framing_off", 0},                   // the harness default
+		{"default_frames", DefaultFrameSize}, // 16 MiB: one frame per 6 MiB chunk
+		{"several_frames", 1024 * 1024},      // 1 MiB: several per chunk
+	} {
+		t.Run("mixed_compressibility/"+framing.name, func(t *testing.T) {
+			src := t.TempDir()
+			corpus := plantCompressibleFiles(t, src, []int{6 * 1024 * 1024, 6 * 1024 * 1024})
+			mixedRng := rand.New(rand.NewSource(0x452))
+			corpus = append(corpus, plantAlreadyCompressedFiles(t, src, mixedRng, []int{6 * 1024 * 1024, 6 * 1024 * 1024})...)
+			// tortureRoundTrip restores ALL files and asserts byte-identity, so a
+			// regression in decoding a plain .tar chunk under a zstd manifest (the
+			// #452 shape) fails here. The manifest unit test
+			// (TestRestoreDecodesPlainTarChunkInMixedUpload) pins the fix itself.
+			m := tortureRoundTrip(t, corpus, src, func(pc *PipelineConfig) {
+				pc.ForceChunkSizeMB = 4
+				pc.FrameSize = framing.size
+			})
+			s3Client, bucket := tortureS3Client(t)
+			ctx := context.Background()
+			var zst, plain int
+			for _, c := range m.Chunks {
+				compressed := strings.HasSuffix(c.S3Key, ".tar.zst")
+				if compressed {
+					zst++
+				} else {
+					require.True(t, strings.HasSuffix(c.S3Key, ".tar"), "chunk %s is neither .tar.zst nor .tar", c.S3Key)
+					plain++
+				}
+				if framing.size > 0 && compressed {
+					require.NotEmpty(t, c.Frames, "a compressed chunk with framing on has frames, one at least: %s", c.S3Key)
+				}
+				if !compressed {
+					require.Empty(t, c.Frames, "a plain .tar chunk has no frames: %s", c.S3Key)
+				}
+				if len(c.Frames) > 0 {
+					// #522: the frames' checksums cover the whole object.
+					require.Empty(t, c.Checksum, "a chunk with frames omits the redundant whole-object checksum (#522): %s", c.S3Key)
+					var total int64
+					for _, fr := range c.Frames {
+						require.NotEmpty(t, fr.Checksum, "each frame carries its own checksum: %s", c.S3Key)
+						total += fr.CompressedSize
+					}
+					require.Equal(t, c.CompressedSize, total, "the frames tile the object: %s", c.S3Key)
+					continue
+				}
+				// No frames: the whole-object checksum is the object's only
+				// integrity, so it must be the SHA-256 of the bytes stored.
+				obj, err := s3Client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket),
+					Key: aws.String(manifest.ResolveObjectKey(m.Prefix, bucket, c.S3Key))})
+				require.NoError(t, err)
+				stored, err := readAll(obj.Body)
+				require.NoError(t, err)
+				_ = obj.Body.Close()
+				require.Equal(t, sha256hex(stored), c.Checksum, "a chunk without frames records the SHA-256 of the stored object (#522): %s", c.S3Key)
+				require.Equal(t, int64(len(stored)), c.CompressedSize, "%s", c.S3Key)
 			}
-		}
-		t.Logf("mixed corpus chunk kinds: %d compressed (.tar.zst), %d plain (.tar)", zst, plain)
-	})
+			t.Logf("mixed corpus chunk kinds: %d compressed (.tar.zst), %d plain (.tar)", zst, plain)
+			require.Equal(t, 2, zst, "the .log files are compressed, one chunk each")
+			require.Equal(t, 2, plain, "the .zip files are stored as plain .tar, one chunk each")
+
+			chunks, err := manifest.NewDeepVerifier(m, s3Client).VerifyChunks(ctx)
+			require.NoError(t, err)
+			require.True(t, chunks.Passed(), "verify --deep, chunks: %d OK, %d mismatched, %d missing, %d unverifiable",
+				chunks.OK, chunks.Mismatched, chunks.Missing, chunks.Unverifiable)
+			files, err := manifest.NewDeepVerifier(m, s3Client).VerifyFiles(ctx)
+			require.NoError(t, err)
+			require.True(t, files.Passed(), "verify --deep, files: %d OK, %d mismatched, %d missing, %d unverifiable",
+				files.OK, files.Mismatched, files.Missing, files.Unverifiable)
+		})
+	}
 
 	// #119: resume must skip chunks already uploaded and never corrupt the data.
 	t.Run("resume_skips_completed", func(t *testing.T) {
@@ -725,6 +780,19 @@ func runDirectCrossUploadIsolation(t *testing.T) {
 	t.Logf("direct cross-upload isolation OK: v1 (%d B) survived a v2 (%d B) upload to the same prefix", len(v1), len(v2))
 }
 
+// tortureS3Client returns the S3 client tortureRoundTrip uploads with, and the
+// bucket it uploads to.
+func tortureS3Client(t *testing.T) (*s3.Client, string) {
+	t.Helper()
+	cfg, err := config.LoadDefaultConfig(context.Background(), config.WithRegion(tortureEnv("AWS_REGION", "us-east-1")))
+	require.NoError(t, err)
+	var s3Opts []func(*s3.Options)
+	if substrateURL != "" {
+		s3Opts = append(s3Opts, func(o *s3.Options) { o.UsePathStyle = true })
+	}
+	return s3.NewFromConfig(cfg, s3Opts...), tortureEnv("CARGOSHIP_TEST_BUCKET", "cargoship-pipeline-test")
+}
+
 // tortureRoundTrip uploads srcDir through the real pipeline, restores every file
 // via the real SelectiveExtractor, and asserts byte-identity. mutate lets a
 // scenario tweak the pipeline config (shard count/strategy, part size,
@@ -733,16 +801,8 @@ func tortureRoundTrip(t *testing.T, corpus []genFile, srcDir string, mutate func
 	t.Helper()
 	require.NotEmpty(t, corpus)
 
-	bucket := tortureEnv("CARGOSHIP_TEST_BUCKET", "cargoship-pipeline-test")
 	region := tortureEnv("AWS_REGION", "us-east-1")
-
-	cfg, err := config.LoadDefaultConfig(context.Background(), config.WithRegion(region))
-	require.NoError(t, err)
-	var s3Opts []func(*s3.Options)
-	if substrateURL != "" {
-		s3Opts = append(s3Opts, func(o *s3.Options) { o.UsePathStyle = true })
-	}
-	s3Client := s3.NewFromConfig(cfg, s3Opts...)
+	s3Client, bucket := tortureS3Client(t)
 	ctx := context.Background()
 
 	testPrefix := fmt.Sprintf("torture-%d", time.Now().UnixNano())
