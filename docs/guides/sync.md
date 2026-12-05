@@ -431,6 +431,25 @@ cargoship sync ./my-data s3://my-bucket/backups/ \
   its delta, so the caller needs `kms:Decrypt` on the key.
 - Once a dataset is encrypted, a sync without the same options fails rather than writing
   the next version under weaker encryption. `--force` starts a new full version instead.
+- Since v0.52.0 a sync checks the versions it builds on as `restore` checks them
+  ([#1629](https://github.com/scttfrdmn/cargoship/issues/1629), see
+  [A plaintext manifest beside KMS-encrypted data](/guides/verifying#a-plaintext-manifest-beside-kms-encrypted-data)).
+  A plaintext manifest that isn't stored under its data's KMS key is refused, and the
+  sync exits `1` without writing anything: a version built on it wouldn't restore.
+  `--dry-run` refuses too. Pass `--trust-plaintext-manifest` if you know the manifest is
+  genuine. Every later sync checks the chain again, so pass it each time, or use `--force`
+  once to start a full version that doesn't build on it.
+- A `ghostship run` cycle makes the same check. A refused cycle fails and backs up nothing.
+  Its heartbeat reports the source as failing, with the refusal as `last_error`, so
+  `fleet monitor` alerts once the source has had no successful backup for longer than
+  its threshold. A
+  write-only writer may read its manifests but not its data, so it checks each plaintext
+  manifest against the KMS key the manifest records for its data. A manifest that records
+  none, such as one that names no data of its own, is checked against the key the version
+  before it records. So is a manifest whose data `sync` can't find. A writer that diffs
+  against its manifest cache checks that the version it builds on is still stored as it
+  wrote it: an encrypted manifest replaced by a plaintext one is refused. `cargoship sync
+  --force`, run once for that source and writer, starts a new full version.
 
 ## sync vs. upload --incremental
 

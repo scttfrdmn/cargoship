@@ -25,14 +25,15 @@ prefix below the bucket root has no writers, the command says so and suggests
 the bucket root (on stderr with --json).
 
 A writer with objects under writers/&lt;id&gt;/ but no heartbeat, or one that
-doesn't parse, is listed after the others as HEALTHY NO, with the reason, when
-its newest object was written, and whether it has finished a backup. A new
-writer is like this until its first backup ends; see 'fleet monitor' for when
-it counts as stale. In --json such a writer has "heartbeat": "missing" or
-"unparseable", "last_activity" and "completed_backup". These rows don't change
-the exit code. A heartbeat that exists but can't be read (a fleet with a KMS
-key needs kms:Decrypt on it) is reported after the others, and the command
-exits 1.
+doesn't parse or names another writer, is listed after the others as HEALTHY
+NO, with the reason, when its newest object was written, and whether it has
+finished a backup. A new writer is like this until its first backup ends; see
+'fleet monitor' for when it counts as stale. In --json such a writer has
+"heartbeat": "missing", "unparseable", or "wrong_writer_id" (with
+"heartbeat_writer_id", the writer it names), "last_activity" and
+"completed_backup", and no "updated_at". These rows don't change the exit
+code. A heartbeat that exists but can't be read (a fleet with a KMS key needs
+kms:Decrypt on it) is reported after the others, and the command exits 1.
 
 Examples:
   cargoship fleet status s3://backups/nas

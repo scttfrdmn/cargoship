@@ -682,9 +682,12 @@ it stops. A writer whose clock ran more than 5 minutes ahead of S3's is `HEALTHY
 the skew as its last error; `--json` has `stored_at`, when S3 stored the heartbeat.
 
 A writer with objects under `writers/<id>/` but no usable heartbeat (no `status.json`, or
-one that doesn't parse) is listed after the others as `HEALTHY NO`, with the reason, how
-old its newest object is, and whether it has finished a backup. In `--json` it has
-`"heartbeat": "missing"` or `"unparseable"`, `last_activity` and `completed_backup`. These
+one that doesn't parse or names another writer) is listed after the others as `HEALTHY NO`,
+with the reason, how old its newest object is, and whether it has finished a backup. In
+`--json` it has `"heartbeat": "missing"`, `"unparseable"`, or `"wrong_writer_id"` with
+`heartbeat_writer_id`, the writer it names
+([#1592](https://github.com/scttfrdmn/cargoship/issues/1592)); `last_activity` and
+`completed_backup`; and no `updated_at`, which it used to report as `0001-01-01`. These
 rows don't change `fleet status`'s exit code. `fleet monitor` counts such a writer as
 stale and alerts on it, with one grace case: an agent writes its first heartbeat when its
 first backup ends, so a **new writer** with no heartbeat and no completed backup is "in its

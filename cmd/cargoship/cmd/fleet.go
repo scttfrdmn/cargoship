@@ -64,14 +64,15 @@ prefix below the bucket root has no writers, the command says so and suggests
 the bucket root (on stderr with --json).
 
 A writer with objects under writers/<id>/ but no heartbeat, or one that
-doesn't parse, is listed after the others as HEALTHY NO, with the reason, when
-its newest object was written, and whether it has finished a backup. A new
-writer is like this until its first backup ends; see 'fleet monitor' for when
-it counts as stale. In --json such a writer has "heartbeat": "missing" or
-"unparseable", "last_activity" and "completed_backup". These rows don't change
-the exit code. A heartbeat that exists but can't be read (a fleet with a KMS
-key needs kms:Decrypt on it) is reported after the others, and the command
-exits 1.
+doesn't parse or names another writer, is listed after the others as HEALTHY
+NO, with the reason, when its newest object was written, and whether it has
+finished a backup. A new writer is like this until its first backup ends; see
+'fleet monitor' for when it counts as stale. In --json such a writer has
+"heartbeat": "missing", "unparseable", or "wrong_writer_id" (with
+"heartbeat_writer_id", the writer it names), "last_activity" and
+"completed_backup", and no "updated_at". These rows don't change the exit
+code. A heartbeat that exists but can't be read (a fleet with a KMS key needs
+kms:Decrypt on it) is reported after the others, and the command exits 1.
 
 Examples:
   cargoship fleet status s3://backups/nas
@@ -143,9 +144,13 @@ type fleetStatusRow struct {
 	// HeartbeatStoredAt is when S3 stored the heartbeat, its LastModified
 	// (#1418): updated_at is on the writer's clock, this is on S3's.
 	HeartbeatStoredAt *time.Time `json:"stored_at,omitempty"`
-	// Heartbeat is "missing" or "unparseable" for a writer with no usable
-	// heartbeat.
+	// Heartbeat is "missing", "unparseable" or "wrong_writer_id" for a writer
+	// with no usable heartbeat.
 	Heartbeat string `json:"heartbeat,omitempty"`
+	// HeartbeatWriterID is the writer a "wrong_writer_id" heartbeat names: one
+	// under writers/<id>/ that names another writer parses, but isn't used
+	// (#1423, #1592).
+	HeartbeatWriterID string `json:"heartbeat_writer_id,omitempty"`
 	// LastActivity is when the writer's newest object was written.
 	LastActivity *time.Time `json:"last_activity,omitempty"`
 	// CompletedBackup reports whether the writer has finished a backup.
@@ -168,7 +173,10 @@ func fleetStatusRows(statuses []fleet.WriterStatus, silent []fleet.SilentWriter)
 	}
 	for _, s := range silent {
 		row := fleetStatusRow{WriterStatus: fleet.WriterStatus{WriterID: s.WriterID}, Heartbeat: "missing"}
-		if s.Unparseable {
+		switch {
+		case s.WrongWriterID != "": // #1592: it parses, so it isn't "unparseable"
+			row.Heartbeat, row.HeartbeatWriterID = "wrong_writer_id", s.WrongWriterID
+		case s.Unparseable:
 			row.Heartbeat = "unparseable"
 		}
 		if s.ListErr != nil {
