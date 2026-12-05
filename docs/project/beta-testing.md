@@ -1,17 +1,18 @@
 ---
-title: Beta tester brief
+title: Tester brief
 description: What to try, what is known-rough, and how to report findings — written for someone evaluating CargoShip for the first time.
 ---
 
-# Beta tester brief
+# Tester brief
 
 This page is for someone evaluating CargoShip who did not write it. It states what is
 worth exercising, what is **already known to be rough** so you don't spend time
-rediscovering it, and what a useful report looks like.
+rediscovering it, and what a useful report looks like. CargoShip is pre-1.0 and hasn't
+yet been declared beta; see [maturity](/project/maturity) for what is stable.
 
 If you are deploying fleet mode on a NAS, read this first and then the
 [NAS guide](/enterprise/qnap). If you used an earlier release, read
-[Upgrading and behaviour changes](/start/upgrading) first: v0.42–v0.46 changed what
+[Upgrading and behaviour changes](/start/upgrading) first: v0.42–v0.51 changed what
 several commands refuse.
 
 ## What is solid enough to lean on
@@ -109,6 +110,6 @@ not as a public issue.
 ## What we will not pretend
 
 There is no support SLA, no recovery-time objective, and this is pre-1.0 software whose
-beta components may change shape between minor releases. The thing we hold most firmly is
+components marked Beta or Experimental may change shape between minor releases. The thing we hold most firmly is
 the [archive-compatibility guarantee](/project/maturity#guarantees): archives written by one
 release stay readable by later ones within the documented format versions.

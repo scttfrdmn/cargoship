@@ -10,7 +10,7 @@ import (
 func NewCreateCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "create",
-		Short: "Create something!",
+		Short: "Create an upload (create upload) or a key pair (create keys)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// `create` on its own is not runnable; it dispatches to a subcommand.

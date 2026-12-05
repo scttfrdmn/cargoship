@@ -123,7 +123,7 @@ This is enforced, not just claimed:
   standard-library tooling (`gzip`, `json`, `tar`) plus `zstd` — none of
   CargoShip's own code — proving the spec is sufficient for a third party to
   recover data in any language.
-- **Version fixtures** (`v2.0`, `v2.1`, `v2.2`) are checked in and must keep parsing and
+- **Version fixtures** (`v2.0`, `v2.1`, `v2.2`, `v2.3`) are checked in and must keep parsing and
   validating, so a format-version bump can't silently orphan older archives.
 
 If CargoShip disappeared tomorrow, your data would still come back with common

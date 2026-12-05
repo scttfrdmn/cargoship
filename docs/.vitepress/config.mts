@@ -174,7 +174,7 @@ const sidebar = {
         { text: 'Format spec overview', link: '/reference/format/' },
         { text: 'Archive layout & shard keys', link: '/reference/format/archive-layout' },
         { text: 'Compression levels', link: '/reference/format/compression' },
-        { text: 'Manifest schema (v2.2)', link: '/reference/format/manifest' },
+        { text: 'Manifest schema (v2.3)', link: '/reference/format/manifest' },
         { text: 'Encryption metadata', link: '/reference/format/encryption' },
         { text: 'Split-file PAX records', link: '/reference/format/split-files' },
         { text: 'Reading archives (Go library)', link: '/reference/format/library-api' },
@@ -185,8 +185,8 @@ const sidebar = {
       collapsed: true,
       items: [
         { text: 'Overview', link: '/enterprise/' },
-        { text: 'ghostship reference', link: '/enterprise/ghost-ship' },
         { text: 'Fleet tutorial (end-to-end)', link: '/enterprise/fleet-tutorial' },
+        { text: 'ghostship reference', link: '/enterprise/ghost-ship' },
         { text: 'QNAP / NAS deployment', link: '/enterprise/qnap' },
       ],
     },
@@ -196,7 +196,7 @@ const sidebar = {
       items: [
         { text: 'Architecture', link: '/project/architecture' },
         { text: 'Project maturity & compatibility', link: '/project/maturity' },
-        { text: 'Beta tester brief', link: '/project/beta-testing' },
+        { text: 'Tester brief', link: '/project/beta-testing' },
         { text: 'NAS hardware test runbook', link: '/project/nas-hardware-testing' },
         { text: 'Capability verification', link: '/project/verification' },
         { text: 'Removed & deferred capabilities', link: '/project/roadmap' },

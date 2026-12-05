@@ -203,7 +203,7 @@ See [where the prices come from](/guides/cost/pricing#where-the-prices-come-from
 
 `cargoship --version`, the exact command with secrets removed, what you expected
 and what happened, your OS and architecture, and the rough file count and size.
-The [beta tester brief](/project/beta-testing#what-a-useful-report-contains) has
+The [tester brief](/project/beta-testing#what-a-useful-report-contains) has
 the full list.
 
 ## See also

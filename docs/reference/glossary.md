@@ -213,8 +213,9 @@ the default, `optimized`, or `none`).
 produces one set of objects and one manifest, grouped under a unique upload ID.
 
 **Upload ID** — The identifier that namespaces everything an upload produces in
-S3, under `…/uploads/<upload-id>/`: the UTC date and 8 random hex digits, e.g.
-`20260721-a1b2c3d4`. You pass it, usually inside the `s3://…/uploads/<id>` URL
+S3, under `…/uploads/<upload-id>/`: the UTC date and 16 random hex digits, e.g.
+`20261203-9f3a6c2e1b0d4f57` (8 for an upload made before v0.51.0, such as
+`20260721-a1b2c3d4`). You pass it, usually inside the `s3://…/uploads/<id>` URL
 that `upload` prints, to inspection and restore commands.
 
 <a id="version"></a>**Version** — One upload within a [dataset](#dataset), with a 1-based ordinal.

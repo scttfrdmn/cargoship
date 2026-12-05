@@ -193,6 +193,11 @@ if [ -n "$mfver" ]; then
     "pkg/manifest/schema.json|${mfver} is current"
     "docs/project/maturity.md|Manifest is \`v${mfver}\`"
     "docs/project/verification.md|portable format (${mfver})"
+    # #1604: these three said v2.2 for a release after 2.3 shipped, because
+    # nothing here looked at them.
+    "docs/index.md|gzipped JSON manifest (v${mfver})"
+    "docs/.vitepress/config.mts|Manifest schema (v${mfver})"
+    "docs/project/versioning.md|Manifest schema (v${mfver})"
   )
   for entry in "${mfdecls[@]}"; do
     f="${entry%%|*}"; needle="${entry#*|}"
