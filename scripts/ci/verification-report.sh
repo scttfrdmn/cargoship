@@ -130,6 +130,37 @@ if [ "$pkg_fail" -gt 0 ]; then
   exit_code=2
 fi
 
+# --- Round-trip invariant result (#1594) ---------------------------------------
+# The byte-identity cell comes from the round-trip test's own result, not the
+# run's overall status: another suite failing says nothing about byte identity
+# (v0.51.0 published ">=1" over a round-trip that passed). go test -v prints a
+# top-level test's result at column 0:
+#   --- PASS: TestRoundTripProperty (1.80s)
+# Each file that differs after restore is one testify failure whose message is
+#   BYTE MISMATCH after round-trip for <path> (integrity invariant failed)
+# The markers above are no use here: the comparison uses assert, so they are
+# emitted even when a file differs. No result line at all (a timeout, a build
+# failure, the test not run) is "unknown".
+rt_result=""
+if grep -qE '^--- FAIL: TestRoundTripProperty \(' "$LOG"; then
+  rt_result="FAIL"
+elif grep -qE '^--- PASS: TestRoundTripProperty \(' "$LOG"; then
+  rt_result="PASS"
+fi
+rt_mismatches=$(grep -cF 'BYTE MISMATCH after round-trip for ' "$LOG" || true)
+rt_mismatches=${rt_mismatches:-0}
+case "$rt_result" in
+  PASS) byte_identity="**0**" ;;
+  FAIL)
+    if [ "$rt_mismatches" -gt 0 ]; then
+      byte_identity="**${rt_mismatches}** (the round-trip test failed, see CI)"
+    else
+      byte_identity="**see CI** (the round-trip test failed)"
+    fi
+    ;;
+  *) byte_identity="**unknown, see CI** (the round-trip test's result is not in the log)" ;;
+esac
+
 commit_line=""
 [ -n "$COMMIT" ] && commit_line="- **Commit:** \`${COMMIT}\`"
 
@@ -170,7 +201,7 @@ the source.
 | Files round-tripped byte-identical | **${total_files}** |
 | Bytes round-tripped | **${bytes_h}** (${total_bytes} bytes) |
 | Storage paths exercised | ${storage_paths} |
-| Byte-identity failures | **$([ "$status" = "PASSED" ] && echo 0 || echo "≥1 — SEE CI")** |
+| Byte-identity failures | ${byte_identity} |
 ${writer_iso_section}
 
 ## Integration suites (real S3)

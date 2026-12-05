@@ -98,6 +98,13 @@ jobs:
       - name: Check the pricing fallback table isn't stale
         run: bash scripts/ci/check-pricing-fallback-age.sh
 
+      # The per-release verification report (#270) is generated only by the
+      # real-AWS lane, on a tag, so a wrong cell surfaces only in a published
+      # report. Its "Byte-identity failures" cell said ">=1" whenever ANY suite
+      # failed (#1594). Check the script against recorded go test logs here.
+      - name: Check the verification report script
+        run: bash scripts/ci/test-verification-report.sh
+
   e2e-quickstart:
     name: Quick Start E2E (emulator)
     runs-on: ubuntu-latest
