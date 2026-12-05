@@ -45,11 +45,8 @@ usually wrong. For a prefix below the bucket root it prints the bucket-root
 URL that --config-url agents report under. --allow-empty accepts an empty
 fleet, for one whose agents haven't reported yet.
 
-Alerts are de-duplicated per writer by the alert cooldown, which this process
-holds in memory: a writer alerts at most once per cooldown window while one
-monitor keeps running. The cooldown isn't saved, so each --once run (from cron,
-say) alerts again on every writer it finds stale or unhealthy (#1680).
-With no alert channel configured, this still logs the fleet
+Alerts are de-duplicated per writer by the alert cooldown; a writer alerts at most
+once per cooldown window. With no alert channel configured, this still logs the fleet
 state on every pass. Runs on an interval; --once does a single pass (for cron), and
 exits 1 when a writer is stale or unhealthy, no writer is found, or an alert or
 budget check fails.
