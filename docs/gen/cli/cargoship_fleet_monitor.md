@@ -42,6 +42,21 @@ checked too, and alerted on as unhealthy (#1420), when:
 A source that failed its last cycle but succeeded within the threshold is
 logged as degraded, not alerted on.
 
+Without --once, the monitor remembers the instance_id each writer's heartbeat
+carries, which an agent draws each time it starts (#1613). A new one is logged
+as a restart. One that comes back after another is two agents running as one
+writer, taking turns writing its heartbeat, so the writer is alerted on, and
+stays unhealthy until the threshold has passed since one last came back. The
+monitor sees only the heartbeat that is there when a pass reads it, so whether
+it notices two agents depends on when it samples: it must read one agent's
+heartbeat, then the other's, then the first's again. Two agents that write at
+nearly the same time, or a monitor that checks much less often than they
+cycle, can go unnoticed for a long time: an alert means two agents, but no
+alert doesn't mean one.
+
+--interval is how often the monitor checks the fleet, 1m or more: a shorter
+one is raised to 1m, with a warning.
+
 A pass that finds no writer at all fails and alerts too (#1421): the URL is
 usually wrong. For a prefix below the bucket root it prints the bucket-root
 URL that --config-url agents report under. --allow-empty accepts an empty

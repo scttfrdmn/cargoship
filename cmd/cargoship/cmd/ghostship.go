@@ -98,9 +98,9 @@ Examples:
     --kms-key-arn arn:aws:kms:us-west-2:123456789012:key/abcd-1234 -o policy.json`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bucket, prefix, err := parseS3URL(args[0])
+			bucket, prefix, err := parseFleetURL(args[0]) // #1309, #1611
 			if err != nil {
-				return fmt.Errorf("%w: invalid S3 URL: %w", ErrUsage, err) // #1309
+				return fleetURLUsage("S3 URL", err)
 			}
 			resolvedWriterID, err := pipeline.ResolveWriterID(writerID)
 			if err != nil {
@@ -119,6 +119,9 @@ Examples:
 			policy, err := fleet.WriterIAMPolicy(fleet.WriterPolicyOptions{
 				Bucket: bucket, DataPrefix: eff, ControlPrefix: ctrl, KMSKeyARN: kmsKeyARN, WriteOnly: writeOnly,
 			})
+			if errors.Is(err, fleet.ErrIAMMetacharacter) { // #1613: a base with no writer id isn't ValidateBase'd
+				return fmt.Errorf("%w: %w", ErrUsage, err)
+			}
 			if err != nil {
 				return err
 			}
@@ -491,12 +494,9 @@ Example:
 					"the control prefix the agent pulls it from (#1027); pass the s3://BUCKET/BASE given to 'ghostship init' "+
 					"and 'ghostship run --config-url'", ErrUsage)
 			}
-			bucket, base, err := parseS3URL(configURL)
+			bucket, base, err := parseFleetBase(configURL) // #1424, #1611
 			if err != nil {
-				return fmt.Errorf("%w: invalid --config-url: %w", ErrUsage, err)
-			}
-			if err := fleet.ValidateBase(base); err != nil {
-				return fmt.Errorf("%w: --config-url: %w", ErrUsage, err)
+				return fleetURLUsage("--config-url", err)
 			}
 			id := writerID
 			for _, candidate := range []string{cfg.WriterID, cfg.ID} {

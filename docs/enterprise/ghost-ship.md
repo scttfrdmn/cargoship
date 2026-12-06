@@ -101,9 +101,14 @@ widening the writer's scope. `--writer-id auto` derives a valid one from the hos
 The ids `fleet` and `writers` are reserved: they name the layout's own segments
 ([#1424](https://github.com/scttfrdmn/cargoship/issues/1424)). For the same reason
 the fleet base (`s3://BUCKET/BASE` in `init`, `sign-config --config-url`,
-`run --config-url` and `iam-policy`) can't have a `writers` segment: with the base
-`writers`, every writer's control prefix, `writers/fleet/<id>/`, would sit inside the
-data prefix of the writer named `fleet`, which that writer can write.
+`run --config-url`, `run SOURCE_DIR S3_URL` and `iam-policy --writer-id`) can't have a `writers`
+segment: with the base `writers`, every writer's control prefix, `writers/fleet/<id>/`,
+would sit inside the data prefix of the writer named `fleet`, which that writer can write.
+No command takes a base with a `.` or `..` segment (`s3://BUCKET/.`, `s3://BUCKET/a/..`)
+([#1611](https://github.com/scttfrdmn/cargoship/issues/1611)): S3 keys are literal, but
+the fleet's prefixes would resolve it, so `scuttle --purge-data s3://BUCKET/.` named the
+bucket root. Give the base without one; for the bucket root, where the `fleet`
+commands take one, give `s3://BUCKET`.
 
 `fleet status` and `fleet monitor` take a writer's id from its key,
 `writers/<id>/status.json`, not from the heartbeat's `writer_id`
@@ -111,6 +116,19 @@ data prefix of the writer named `fleet`, which that writer can write.
 `writer_id` names another writer isn't used: the writer is listed as `HEALTHY NO`
 ("unusable heartbeat: it names writer …"), and `fleet monitor` alerts on it as
 stale, as for one that doesn't parse.
+
+Like a `writers` segment, a `fleet` segment with another after it is refused in the
+fleet base ([#1610](https://github.com/scttfrdmn/cargoship/issues/1610)):
+`s3://BUCKET/nas/fleet/w1` is fleet `nas`'s control prefix for writer `w1`, which
+`scuttle w1 --purge-data s3://BUCKET/nas` cleans, so a fleet there would sit under
+another fleet's writer. A base that ends in `fleet`, such as `s3://BUCKET/corp/fleet`,
+is no writer's control prefix and is accepted. A base with `*`, `?` or `$` is refused
+too ([#1613](https://github.com/scttfrdmn/cargoship/issues/1613)): the base goes into the
+writer's IAM policy, where they are a wildcard or a policy variable, so
+`s3://BUCKET/team*` would also grant fleet `teamB`'s writer of the same name.
+`iam-policy` refuses them in a base it's given without `--writer-id` too, and `init` and
+`iam-policy` refuse them in `--kms-key-arn`: `key/*` would grant the writer
+`kms:GenerateDataKey` and `kms:Decrypt` on every key in the account.
 
 Add `tag_chunks: true` at the top level, or pass `ghostship run --tag-chunks`, to
 write every chunk with the `cargoship-object=chunk` tag. That tag is what
@@ -344,7 +362,10 @@ identity with your own tooling. That policy is the genuine write-only footprint
 - `s3:PutObject` on the writer's own prefix, and `s3:PutObjectTagging`, used only with
   `tag_chunks: true` for the lifecycle chunk tag.
 - `s3:ListBucket`, scoped to its own prefix.
-- Read-only `s3:GetObject` on its config.
+- Read-only `s3:GetObject` on its config, by exact key: `BASE/fleet/<id>/config.yaml` and
+  its signature, `config.yaml.sig`, the two objects an agent pulls
+  ([#1610](https://github.com/scttfrdmn/cargoship/issues/1610)). Before v0.52.0 it was
+  `BASE/fleet/<id>/*`, which also covered anything else stored there.
 - Read-only `s3:GetObject` on its own manifests, by exact name
   ([#1561](https://github.com/scttfrdmn/cargoship/issues/1561), since v0.51.0). The
   resource is `writers/<id>/uploads/*/NAME`, one for each of `manifest.json.gz`,
@@ -383,9 +404,19 @@ user `cargoship-writer-<id>`, attaches the write-only policy, creates an access 
 writes `aws-credentials` (0600) into the bundle, and runs the #529 access preflight.
 Decommission with **`cargoship ghostship scuttle <id>`** — it deletes the access keys,
 detaches + deletes the cargoship-managed policy, and deletes the user (idempotent; only
-the cargoship policy is deleted). `--purge-data s3://BUCKET/BASE --yes` additionally
+the cargoship policy is deleted). It deletes the policy's non-default versions first,
+which IAM requires before it deletes a policy, so a policy edited in place no longer
+stops `scuttle` before `--purge-data`
+([#1613](https://github.com/scttfrdmn/cargoship/issues/1613)). `--purge-data s3://BUCKET/BASE --yes` additionally
 deletes that writer's `<BASE>/fleet/<id>/` config and any `<BASE>/writers/<id>/` data. The
-base is required, so the purge can't reach another fleet in the same bucket.
+base is required, so the purge can't reach another fleet in the same bucket. Of
+`<BASE>/fleet/<id>/` it deletes only `config.yaml` and `config.yaml.sig`, the two objects
+the fleet keeps there, and names anything else it finds and leaves it: a fleet nested at
+the base `<BASE>/fleet/<id>`, which earlier releases accepted, keeps its data. Of
+`<BASE>/writers/<id>/` it leaves, and names, what is under `writers/` and `fleet/` there,
+the data and configs of a fleet nested at the base `<BASE>/writers/<id>`, which `ghostship`
+refuses since [#1424](https://github.com/scttfrdmn/cargoship/issues/1424). The writer's own
+data, its `uploads/` and heartbeat, is deleted.
 
 For a writer you created yourself (without `--mint`), `ghostship iam-policy` emits the
 same policy `init` does. It scopes data to `writers/<id>/` at the bucket root, where a
@@ -676,15 +707,21 @@ signed-config agents, point the commands at the bucket root:
 
 ```bash
 cargoship fleet status  s3://my-bucket                # last check-in and health, per writer
-cargoship fleet status  s3://my-bucket --json         # also config_error, delta_source
+cargoship fleet status  s3://my-bucket --json         # also delta_source
 cargoship fleet monitor s3://my-bucket --once         # alert on stale or unhealthy writers, or none at all
 ```
 
-The table shows each writer's host, the cargoship release it runs (`VERSION`), the config
-version it runs (`CONFIG`, `-` when it has no versioned config), age, health, source count
-and last error. Upgrade any agent whose `VERSION` is behind before you re-sign its config
-with a newer release. A failed config refresh (`config_error`) and where each cycle's delta
-came from (`delta_source`) are only in `--json`. So is each source's `head_upload_id`, the
+The table shows each writer's host, its instance (`INSTANCE`, the start of the id an agent
+draws each time it starts; `--json` has the whole `instance_id`), the cargoship release it
+runs (`VERSION`), the config version it runs (`CONFIG`, `-` when it has no versioned config),
+age, health, source count and last error. Upgrade any agent whose `VERSION` is behind before
+you re-sign its config with a newer release. A writer whose last config pull was refused
+(`config_error`) is `HEALTHY NO`, with the refusal as its last error, as `fleet monitor`
+alerts on it ([#1613](https://github.com/scttfrdmn/cargoship/issues/1613)). A source that
+failed without leaving an error shows as `source PATH failed`. The table, the dashboard and
+`fleet monitor`'s alerts show what a writer wrote with the characters that don't print,
+such as a terminal escape, dropped; `--json` has it as written. Where each
+cycle's delta came from (`delta_source`) is only in `--json`. So is each source's `head_upload_id`, the
 version its next cycle builds on. A cycle that worked around a problem without failing
 leaves a `warning`, which the table shows as the last error (`warning: …`) while the writer
 stays healthy and `fleet monitor` logs: the version the cache names was deleted, so the cycle
@@ -721,6 +758,24 @@ has had no successful backup for longer than `--threshold` or has none recorded 
 records successes only since it started), when it lists no sources, or when its clock ran
 more than 5 minutes ahead of S3's. A source that failed its last cycle but succeeded within
 `--threshold` is logged as degraded, not alerted on.
+
+Run as a daemon (without `--once`), `fleet monitor` also remembers the `instance_id` each
+writer's heartbeat carries ([#1613](https://github.com/scttfrdmn/cargoship/issues/1613)).
+An agent draws a new one each time it starts, so a new id is logged as a restart. An id
+that comes back after another one means two agents are running as one writer, taking turns
+writing its heartbeat: one bundle deployed on two boxes, which the compose file gives the
+same host name. Either one keeps the writer looking fresh, so the writer is alerted on as
+unhealthy. It stays unhealthy, and alerted on, until `--threshold` has passed since an id
+last came back, because a pass that sees the same agent twice in a row says nothing about
+whether the other one stopped. Compare the `INSTANCE` column of successive `fleet status`
+runs to check by hand.
+
+The check depends on when the monitor samples. A pass sees only the heartbeat that is
+there when it reads it, so the monitor must read one agent's heartbeat, then the other's,
+then the first's again. Two agents that write at nearly the same time, or a monitor that
+checks much less often than they cycle, can go unnoticed for a long time: an alert means
+two agents, but no alert doesn't mean one. `fleet monitor --interval` is `1m` or more; a
+shorter one is raised to `1m`, with a warning.
 
 A pass that finds **no writer at all** fails and alerts too: the URL is usually wrong.
 Given a prefix below the bucket root, it prints the bucket-root URL, where signed-config

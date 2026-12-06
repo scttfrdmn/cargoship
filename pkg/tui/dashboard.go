@@ -120,7 +120,7 @@ type WriterSummary struct {
 	CargoshipVersion string // the cargoship release the writer runs (#706); empty when unknown
 	ConfigVersion    int
 	ConfigError      string    // non-empty when the writer is running a stale config (#614)
-	LastError        string    // first failing source's error, if any
+	LastError        string    // fleet status's LAST ERROR: a failing source's error, else the ConfigError, else a warning
 	UpdatedAt        time.Time // last check-in; age is derived at render time
 }
 
@@ -610,13 +610,7 @@ func fleetRows(writers []WriterSummary, now time.Time) []table.Row {
 		if w.ConfigVersion > 0 {
 			cfg = fmt.Sprintf("v%d", w.ConfigVersion)
 		}
-		status := "-"
-		switch {
-		case w.ConfigError != "":
-			status = "cfg: " + w.ConfigError
-		case w.LastError != "":
-			status = w.LastError
-		}
+		status := orDashTUI(w.LastError) // #1613 review: fleet status's LAST ERROR, config_error included
 		rows = append(rows, table.Row{
 			orDashTUI(w.WriterID),
 			orDashTUI(w.Hostname),
