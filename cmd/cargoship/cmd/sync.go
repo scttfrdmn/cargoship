@@ -901,6 +901,15 @@ func (p *syncParent) verify(ctx context.Context) error {
 	if err != nil {
 		return &parentChangedError{uploadID: p.uploadID, what: "couldn't be checked", err: err}
 	}
+	if changed := p.compare(now); changed != nil {
+		return changed
+	}
+	return nil
+}
+
+// compare returns nil when now, the parent's objects as listed again, holds
+// every object the snapshot recorded, unchanged, and what changed otherwise.
+func (p *syncParent) compare(now map[string]string) *parentChangedError {
 	if !hasFinalManifest(now) {
 		return &parentChangedError{uploadID: p.uploadID, what: "was deleted"}
 	}
