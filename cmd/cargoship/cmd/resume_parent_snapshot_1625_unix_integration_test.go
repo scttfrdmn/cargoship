@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
@@ -150,6 +151,79 @@ func TestResume_ComparesTheParentWithItsStateWhenTheUploadStarted(t *testing.T) 
 				assertResumeWording(t, err, id)
 				_, serr := resume.LoadState(id)
 				assert.Error(t, serr, "nothing is left to resume, so the local state is removed")
+			})
+		}
+	}
+}
+
+// TestResume_ACompletedUploadWhoseStateWasKept pins #1625's third review
+// round, its fourth finding: a resume checked the version an upload builds on
+// and its version number before it found that the upload had completed. A
+// complete upload whose resume state was kept (the run stopped after its
+// manifest was stored) was refused once a later version took a number after
+// its own, or once a prune rewrote the version it builds on, and told to
+// delete what it stored: `cargoship delete` then removed a complete version.
+// It is refused as already completed now, before those checks, and nothing is
+// deleted.
+func TestResume_ACompletedUploadWhoseStateWasKept(t *testing.T) {
+	cmds := []struct {
+		name   string
+		resume func(t *testing.T, e *uploadEmulator, v twoVersions, prev, id string) (string, error)
+	}{
+		{"cargoship resume", func(t *testing.T, _ *uploadEmulator, _ twoVersions, _, id string) (string, error) {
+			return runResumeCmd(t, id)
+		}},
+		{"upload --resume", func(t *testing.T, e *uploadEmulator, v twoVersions, prev, _ string) (string, error) {
+			return e.upload(t, v.src, v.prefix, "--resume", "--incremental", "--prev-manifest", prev, "--direct-upload=false")
+		}},
+	}
+	changes := []parentChange{
+		{"a later version", func(t *testing.T, e *uploadEmulator, prefix, id string) func() error {
+			return func() error {
+				ctx := context.Background()
+				m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, id)
+				if err != nil {
+					return err
+				}
+				m.UploadID = fmt.Sprintf("20261206-%016x", time.Now().UnixNano())
+				m.VersionOrdinal, m.PreviousManifestID = m.VersionOrdinal+1, id
+				return m.UploadToS3(ctx, e.s3, true)
+			}
+		}},
+		parentChanges[2], // a prune rewrote the version it builds on
+	}
+	for _, cmd := range cmds {
+		for i, c := range changes {
+			t.Run(cmd.name+"/"+c.name, func(t *testing.T) {
+				e := newUploadEmulator(t)
+				v := newTwoVersions(t, e, fmt.Sprintf("resume-parent-1625-done-%s-%d", strings.Fields(cmd.name)[1], i))
+				rewriteVersion(t, v.src, "v3")
+				prev := e.prevManifestFile(t, v.prefix, v.parent)
+				id := e.interruptedUploadCmd(t, v.src, v.prefix, "--incremental", "--prev-manifest", prev, "--direct-upload=false")
+				state, err := resume.LoadState(id)
+				require.NoError(t, err)
+				snap, err := resume.LoadParentSnapshot(id)
+				require.NoError(t, err)
+				require.NotNil(t, snap, "the upload saved the version it builds on as it started")
+				out, err := runResumeCmd(t, id)
+				require.NoError(t, err, out)
+				// As a run that stopped once its manifest was stored leaves it.
+				require.NoError(t, resume.SaveState(state))
+				require.NoError(t, resume.SaveParentSnapshot(id, snap))
+				target := id
+				if i == 1 {
+					target = v.parent
+				}
+				require.NoError(t, c.act(t, e, v.prefix, target)())
+				before := e.keys(t, v.prefix)
+
+				out, err = cmd.resume(t, e, v, prev, id)
+				require.Error(t, err, out)
+				assert.ErrorContains(t, err, "already completed")
+				assert.NotContains(t, err.Error(), "cargoship delete", "a complete version isn't to be deleted")
+				assert.Contains(t, versionsUnder(t, e, v.prefix), id)
+				assert.ElementsMatch(t, before, e.keys(t, v.prefix), "nothing is uploaded or deleted")
+				assert.True(t, resume.StateExists(id), "it is refused as the pipeline refuses a completed upload, which keeps the state")
 			})
 		}
 	}

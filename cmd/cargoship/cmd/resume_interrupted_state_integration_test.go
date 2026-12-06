@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,6 +62,36 @@ func (h *holdAfterFirstChunk) heldRequests() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.held
+}
+
+// TestHoldAfterFirstChunk_HoldsOnlyChunkWrites pins the #1625 review's third
+// round, fifth finding: the hold held every request for a chunk after the
+// first, HEADs and GETs too. #1652's judgment of the version an upload builds
+// on HEADs that version's chunks, so with it every upload interrupted through
+// this hold hung. Only a PUT of another chunk is held.
+func TestHoldAfterFirstChunk_HoldsOnlyChunkWrites(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(srv.Close)
+	hold := &holdAfterFirstChunk{next: http.DefaultTransport}
+	client := &http.Client{Transport: hold}
+	do := func(method, path string, wait time.Duration) error {
+		ctx, cancel := context.WithTimeout(context.Background(), wait)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, method, srv.URL+path, nil)
+		require.NoError(t, err)
+		resp, err := client.Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		return err
+	}
+	require.NoError(t, do(http.MethodPut, "/b/p/uploads/u/shard-0/chunk-0.tar.zst", 2*time.Second), "the first chunk goes through")
+	for _, method := range []string{http.MethodHead, http.MethodGet} {
+		assert.NoError(t, do(method, "/b/p/uploads/parent/shard-1/chunk-1.tar.zst", 2*time.Second), "a %s of a chunk isn't held", method)
+	}
+	assert.Zero(t, hold.heldRequests())
+	assert.Error(t, do(http.MethodPut, "/b/p/uploads/u/shard-1/chunk-1.tar.zst", 100*time.Millisecond), "another chunk's PUT is held")
+	assert.Equal(t, 1, hold.heldRequests())
 }
 
 // interruptedPipelineUpload runs a chunked upload of src under prefix in
