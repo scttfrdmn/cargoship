@@ -108,6 +108,14 @@ Without `--version` or `--as-of`, `--dataset-id` restores the latest version.
 `--version` and `--as-of` are mutually exclusive. `--as-of` names a day in your
 local time zone and includes every version made on it.
 
+A version counts as made when it and every version it builds on were made, so a
+version recorded with an earlier time than its parent, after the writer's clock
+stepped back, isn't taken for a day before its parent's. In a forked dataset
+(two syncs built on one version), `--as-of` takes the version on the branch the
+latest version continues, as `--version` does. `browse --as-of` and
+`dataset diff` with a date select the same way. Before v0.52.0 they took the
+newest version recorded on or before the day, whatever it built on.
+
 Two names from different versions can differ only in case or Unicode
 normalization (`Data.csv` in version 1, `data.csv` in version 2). The manifest
 can't tell a rename from two separate files, and a case-insensitive destination
