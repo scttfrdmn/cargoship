@@ -84,7 +84,9 @@ WARNING: This operation is IRREVERSIBLE. All data will be permanently deleted.
 Before deleting, it refuses if the upload is still needed: if a newer
 version chains through it or another upload names its objects (a compacted
 version, or one that reuses its data), or if a manifest under the prefix can't
-be read, so a dependent can't be ruled out. It checks again just before
+be read, so a dependent can't be ruled out. An interrupted upload counts by
+its partial manifest, since resume would finish it on those objects; resume
+it, or delete it, first. It checks again just before
 deleting, after the confirmation prompt. If the uploads under the prefix
 can't be listed at all, it refuses outright.
 
@@ -967,6 +969,11 @@ type deleteGuard struct {
 	refs       []string             // other uploads whose own entries name an object the delete removes (#1022)
 	unreadable []unreadableManifest // manifests that exist but couldn't be read, so either could be true (#919)
 	all        []*manifest.Manifest // every manifest it read, so delete can keep what another one names (#1432)
+
+	// interrupted are the uploads among deps and refs that have only a
+	// partial manifest: interrupted runs, which resume would finish on the
+	// objects the delete removes (#1625).
+	interrupted []string
 }
 
 // guardOverrides are the explicit flags that let a delete go ahead despite a
@@ -996,23 +1003,36 @@ type guardOverrides struct {
 // upload ID, is refused by the listing, but delete already read it.
 func checkDeleteGuard(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID string,
 	keys []string) (*deleteGuard, error) {
-	all, unreadable, err := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
+	ids, interruptedIDs, err := listUploadIDs(ctx, s3Client, bucket, prefix)
 	if err != nil {
 		return nil, fmt.Errorf("unable to verify that no other upload depends on %s, so nothing was deleted; "+
 			"fix the listing (permissions, throttling) and retry: %w", uploadID, err)
 	}
+	all, unreadable := readFinalManifests(ctx, s3Client, kmsClient, bucket, prefix, ids)
+	// #1625: an interrupted upload's partial manifest records its parent and
+	// names its objects as a final one does, and resume finishes the upload
+	// on them, so it is a dependent too.
+	partials, unreadablePartials := readPartialManifests(ctx, s3Client, kmsClient, bucket, prefix, interruptedIDs)
+	unreadable = dropDataFilesAtManifestKeys(bucket, prefix, all, append(unreadable, unreadablePartials...))
+	all = append(all, partials...)
 	var others []unreadableManifest
 	for _, u := range unreadable {
 		if u.UploadID != uploadID {
 			others = append(others, u)
 		}
 	}
-	return &deleteGuard{
+	g := &deleteGuard{
 		deps:       manifest.DependentUploads(uploadID, all),
 		refs:       manifest.ReferencingUploads(keys, all, prefix, uploadID),
 		unreadable: others,
 		all:        all,
-	}, nil
+	}
+	for _, m := range partials {
+		if m.UploadID != uploadID && slices.Contains(g.dependents(), m.UploadID) {
+			g.interrupted = append(g.interrupted, m.UploadID)
+		}
+	}
+	return g, nil
 }
 
 // dependents is every upload the delete would strand: the chain dependents,
@@ -1038,6 +1058,10 @@ func (g *deleteGuard) report(uploadID string, o guardOverrides) {
 		fmt.Printf("\n⛔ %d other upload(s) name objects %s stored (a compacted version, or one that reuses its data):\n   %s\n",
 			len(g.refs), uploadID, strings.Join(g.refs, ", "))
 	}
+	if len(g.interrupted) > 0 {
+		fmt.Printf("   Interrupted:      %s (a partial manifest only; resume would finish it on objects this delete "+
+			"removes, so resume it, or delete it, first)\n", strings.Join(g.interrupted, ", "))
+	}
 	if len(g.dependents()) > 0 {
 		fmt.Println("   Deleting it would make those uploads unrestorable.")
 		if o.dependents {
@@ -1050,8 +1074,12 @@ func (g *deleteGuard) report(uploadID string, o guardOverrides) {
 // blocks it or each guard that does is explicitly overridden.
 func (g *deleteGuard) refusal(uploadID string, o guardOverrides) error {
 	if deps := g.dependents(); len(deps) > 0 && !o.dependents {
-		return fmt.Errorf("refusing to delete %s: %d dependent upload(s) (%s) would be stranded; "+
-			"re-run with --allow-dependents to delete it anyway", uploadID, len(deps), strings.Join(deps, ", "))
+		interrupted := ""
+		if len(g.interrupted) > 0 {
+			interrupted = fmt.Sprintf(" (interrupted, with a partial manifest only: %s)", strings.Join(g.interrupted, ", "))
+		}
+		return fmt.Errorf("refusing to delete %s: %d dependent upload(s) (%s) would be stranded%s; "+
+			"re-run with --allow-dependents to delete it anyway", uploadID, len(deps), strings.Join(deps, ", "), interrupted)
 	}
 	if len(g.unreadable) > 0 && !o.unreadable {
 		return fmt.Errorf("refusing to delete %s: %d upload manifest(s) under this prefix could not be read, so a version that "+
@@ -1637,8 +1665,22 @@ func isFinalManifestName(name string) bool {
 // every version stored at the other from the delete guard, and finding the ID
 // by the first "uploads" segment misparsed a prefix that has one of its own.
 func listUploadManifestsChecked(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string) ([]*manifest.Manifest, []unreadableManifest, error) {
+	ids, _, err := listUploadIDs(ctx, s3Client, bucket, prefix)
+	if err != nil {
+		return nil, nil, err
+	}
+	manifests, unreadable := readFinalManifests(ctx, s3Client, kmsClient, bucket, prefix, ids)
+	return manifests, dropDataFilesAtManifestKeys(bucket, prefix, manifests, unreadable), nil
+}
+
+// listUploadIDs returns the IDs of the uploads under prefix that have a final
+// manifest object, and of those that have only a partial one: interrupted
+// uploads, which resume finishes (#1625). Each is in list order. It lists the
+// locations listUploadManifestsChecked describes.
+func listUploadIDs(ctx context.Context, s3Client *s3.Client, bucket, prefix string) (final, interrupted []string, err error) {
 	seen := make(map[string]bool)
-	var ids []string
+	partial := make(map[string]bool)
+	var partialOrder []string
 	for _, listPrefix := range manifest.UploadsPrefixes(prefix) {
 		paginator := s3.NewListObjectsV2Paginator(s3Client, &s3.ListObjectsV2Input{
 			Bucket: aws.String(bucket),
@@ -1653,15 +1695,31 @@ func listUploadManifestsChecked(ctx context.Context, s3Client *s3.Client, kmsCli
 				// Only final manifest objects tell us an upload's identity and
 				// chain: plaintext and encrypted, compressed or not.
 				id, name, ok := manifest.UploadIDFromKey(listPrefix, aws.ToString(obj.Key))
-				if !ok || !isFinalManifestName(name) || seen[id] {
-					continue
+				switch {
+				case !ok:
+				case isFinalManifestName(name) && !seen[id]:
+					seen[id] = true
+					final = append(final, id)
+				case isPartialManifestName(name) && !partial[id]:
+					partial[id] = true
+					partialOrder = append(partialOrder, id)
 				}
-				seen[id] = true
-				ids = append(ids, id)
 			}
 		}
 	}
+	for _, id := range partialOrder {
+		if !seen[id] {
+			interrupted = append(interrupted, id)
+		}
+	}
+	return final, interrupted, nil
+}
 
+// readFinalManifests reads the final manifest of each upload in ids. An
+// upload whose manifest is gone by then is left out; one whose manifest
+// can't be read is unreadable (#919).
+func readFinalManifests(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string,
+	ids []string) ([]*manifest.Manifest, []unreadableManifest) {
 	var manifests []*manifest.Manifest
 	var unreadable []unreadableManifest
 	for _, id := range ids {
@@ -1674,7 +1732,36 @@ func listUploadManifestsChecked(ctx context.Context, s3Client *s3.Client, kmsCli
 		}
 		manifests = append(manifests, m)
 	}
-	return manifests, dropDataFilesAtManifestKeys(bucket, prefix, manifests, unreadable), nil
+	return manifests, unreadable
+}
+
+// readPartialManifests reads the partial manifest of each interrupted upload
+// in ids (listUploadIDs), as resume would (#1625). An upload whose partial
+// manifest is gone by then is left out; one whose partial manifest can't be
+// read is unreadable. So is one whose partial manifest records another upload
+// ID, a copy or a move, as a final manifest that does is (#1426): read as the
+// upload it records, it was skipped as the upload being deleted, or took that
+// upload's place among the dependents.
+func readPartialManifests(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string,
+	ids []string) ([]*manifest.Manifest, []unreadableManifest) {
+	var manifests []*manifest.Manifest
+	var unreadable []unreadableManifest
+	for _, id := range ids {
+		m, err := manifest.DownloadPartialManifestFromS3WithDecryption(ctx, s3Client, kmsClient, bucket, prefix, id)
+		if err != nil {
+			if !manifest.IsNotFound(err) {
+				unreadable = append(unreadable, unreadableManifest{UploadID: id, Err: err})
+			}
+			continue
+		}
+		if m.UploadID != id {
+			unreadable = append(unreadable, unreadableManifest{UploadID: id,
+				Err: &manifest.UploadIDMismatchError{Requested: id, Recorded: m.UploadID}})
+			continue
+		}
+		manifests = append(manifests, m)
+	}
+	return manifests, unreadable
 }
 
 // dropDataFilesAtManifestKeys returns unreadable without the entries whose
