@@ -428,7 +428,7 @@ func (t *MultiRegionS3Transporter) initializeRegionTransporters(ctx context.Cont
 			if awsconfig.IsLocalStackConfig() {
 				o.UsePathStyle = true
 			}
-		})
+		}, awsconfig.WithoutChecksumSkipLogs)
 		t.clients[region.Name] = client
 
 		// Create adaptive transporter

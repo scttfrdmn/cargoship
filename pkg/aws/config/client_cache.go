@@ -100,7 +100,8 @@ func (c *S3ClientCache) GetOrCreate(ctx context.Context, key ClientCacheKey, htt
 	}
 
 	// #986: follow S3's wrong-region answers rather than failing on them.
-	client := s3.NewFromConfig(cfg, WithBucketRegionRedirect(os.Stderr))
+	// #1631: and don't log each GET the SDK can't checksum.
+	client := s3.NewFromConfig(cfg, WithBucketRegionRedirect(os.Stderr), WithoutChecksumSkipLogs)
 
 	// Cache both config and client
 	c.configs[keyHash] = cfg
