@@ -16,7 +16,7 @@ same script.
 | `dataset prune` | The versions of a dataset older than the newest `--keep-last` N, and every object no kept version references. | `--dry-run` | Prompt (`--force` skips it). Refuses if a manifest can't be read, or the data was copied or moved. A kept version whose parent goes is rewritten self-contained first, after backing it up to `.pre-compact.bak`. Encrypted-manifest datasets and mixed direct/chunked chains aren't supported. |
 | `balance --execute` | Source chunks no file references any more, after the rebalanced manifest is stored. | `--dry-run` | Refuses encrypted uploads, copied or moved data, chunks that must be restored before they can be read, and chunks in more than one storage class. Prompt when deleting chunks younger than their class's minimum storage duration (`--yes` skips it). |
 | `migrate --delete-original` | The original `tar.zst` archive. | `--dry-run` | Deletes it only if every file is in the new upload at its size; otherwise keeps it and exits `1`. |
-| `ghostship scuttle` | A minted writer's IAM user, access keys and CargoShip policy. With `--purge-data s3://BUCKET/BASE`, also `<BASE>/writers/<id>/` and `<BASE>/fleet/<id>/`. | none | `--purge-data` needs `--yes` and the fleet base. Data a signed-config agent wrote at the bucket root is reported, not deleted. |
+| `ghostship scuttle` | A minted writer's IAM user, access keys and CargoShip policy. With `--purge-data s3://BUCKET/BASE`, also `<BASE>/writers/<id>/` and `<BASE>/fleet/<id>/`. | none | `--purge-data` needs `--yes` and the fleet base, which can't be the bucket root or have a `.` or `..` segment. Data a signed-config agent wrote at the bucket root is reported, not deleted. |
 | `lifecycle --template` | Objects, later, through S3: `compliance-retention` **expires every object** under the prefix after 2555 days. | `--list-templates`; `--estimate-size` (estimates the savings, writes nothing) | Merges into the bucket's rules; rules with other IDs are kept. |
 | `lifecycle --remove` | CargoShip's lifecycle rules (IDs starting `cargoship-`). | none | Other rules are kept. If the current rules can't be read, nothing is written. |
 | `restore --overwrite`, `download --overwrite`, `browse --overwrite`, `restore jobs download --overwrite`, shell `get -f` | Local files at the destination, replaced by the archived copy. | `restore --dry-run` | Without the flag, a restore that would replace a file is refused before anything is written. Each file is replaced atomically. |
@@ -51,6 +51,16 @@ same script.
   `upload --auto-tier` prompt does. So does a `delete --dry-run` that reports
   the delete would be refused, so a script's dry run catches what the real
   delete would refuse. Each used to exit `0`.
+- **`ghostship scuttle --purge-data` and `<BASE>/fleet/<id>/`.** There it deletes
+  only `config.yaml` and `config.yaml.sig`, the two objects the fleet keeps under a
+  writer's control prefix. It names anything else it finds there and leaves it, such
+  as a fleet nested at the base `<BASE>/fleet/<id>`, which `ghostship` refuses since
+  [#1610](https://github.com/scttfrdmn/cargoship/issues/1610). Earlier releases
+  deleted all of `<BASE>/fleet/<id>/`. Of the writer's data prefix,
+  `<BASE>/writers/<id>/`, it likewise leaves and names what is under `writers/` and
+  `fleet/` there, a fleet nested at the base `<BASE>/writers/<id>` (refused since
+  [#1424](https://github.com/scttfrdmn/cargoship/issues/1424)); earlier releases
+  deleted that too.
 
 ::: warning Versioned and Object Lock buckets
 CargoShip deletes the current version of each key only. On a bucket with S3

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 
@@ -27,11 +28,15 @@ type fakeTagging struct {
 	tags    map[string]map[string]string // key -> tags; absent = no such object
 	puts    []string
 	putErrs map[string]error
+	getErrs map[string]error
 }
 
 func (f *fakeTagging) GetObjectTagging(_ context.Context, in *s3.GetObjectTaggingInput, _ ...func(*s3.Options)) (*s3.GetObjectTaggingOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.getErrs[aws.ToString(in.Key)]; err != nil {
+		return nil, err
+	}
 	cur, ok := f.tags[aws.ToString(in.Key)]
 	if !ok {
 		return nil, &s3types.NoSuchKey{}
@@ -62,6 +67,24 @@ func (f *fakeTagging) PutObjectTagging(_ context.Context, in *s3.PutObjectTaggin
 	}
 	f.tags[k] = set
 	return &s3.PutObjectTaggingOutput{}, nil
+}
+
+// ListObjectsV2 lists the objects f holds under the prefix, in key order.
+func (f *fakeTagging) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := &s3.ListObjectsV2Output{}
+	keys := make([]string, 0, len(f.tags))
+	for k := range f.tags {
+		if strings.HasPrefix(k, aws.ToString(in.Prefix)) {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		out.Contents = append(out.Contents, s3types.Object{Key: aws.String(k)})
+	}
+	return out, nil
 }
 
 func TestAddChunkTag(t *testing.T) {
@@ -126,13 +149,115 @@ func TestDataObjectKeys(t *testing.T) {
 		"p/uploads/u1/shard-1/chunk-1.tar.zst",
 		"p/uploads/u2/files/a.txt",
 		"p/uploads/u2/files/manifest.json.gz",
-	}, dataObjectKeys(ms, "p"))
+	}, keysOfObjects(dataObjectKeys(ms, "p")))
 
 	// Read from where the archive was moved to, not where it was written.
 	assert.Equal(t, []string{
 		"moved/x/uploads/u1/shard-0/chunk-0.tar.zst",
 		"moved/x/uploads/u1/shard-1/chunk-1.tar.zst",
-	}, dataObjectKeys(ms[:1], "moved/x"))
+	}, keysOfObjects(dataObjectKeys(ms[:1], "moved/x")))
+
+	// #1637: each object's other keys come with it, in the order restore
+	// tries them, and its pre-#1012 twin is named; a manifest-shaped one never
+	// does. Only a chunk balance made has a prior key.
+	under := []*manifest.Manifest{{UploadID: "u3", Bucket: "b", Prefix: "uploads",
+		Chunks: []manifest.ChunkEntry{{S3Key: "uploads/u3/shard-0/chunk-rebalance-0.tar.zst"}, {S3Key: "uploads/u3/shard-0/chunk-1.tar.zst"}}}}
+	assert.Equal(t, []dataObject{
+		{key: "uploads/uploads/u3/shard-0/chunk-1.tar.zst",
+			alts: []string{"uploads//uploads/u3/shard-0/chunk-1.tar.zst"},
+			twin: "uploads//uploads/u3/shard-0/chunk-1.tar.zst"},
+		{key: "uploads/uploads/u3/shard-0/chunk-rebalance-0.tar.zst",
+			alts: []string{"uploads//uploads/u3/shard-0/chunk-rebalance-0.tar.zst", "uploads/u3/shard-0/chunk-rebalance-0.tar.zst"},
+			twin: "uploads//uploads/u3/shard-0/chunk-rebalance-0.tar.zst"},
+	}, dataObjectKeys(under, "uploads"))
+}
+
+// keysOfObjects returns the keys of objects, in order.
+func keysOfObjects(objects []dataObject) []string {
+	keys := make([]string, len(objects))
+	for i, o := range objects {
+		keys[i] = o.key
+	}
+	return keys
+}
+
+// objectsAt returns a data object at each of keys, with no other keys.
+func objectsAt(keys ...string) []dataObject {
+	objects := make([]dataObject, len(keys))
+	for i, k := range keys {
+		objects[i] = dataObject{key: k}
+	}
+	return objects
+}
+
+// TestTagDataObject: an object NotFound at its key is tagged at the first of
+// its other keys that holds it (#1637), past one that fails otherwise. A miss
+// at every key is its key's error, unless another key failed otherwise.
+func TestTagDataObject(t *testing.T) {
+	slowDown := errors.New("SlowDown")
+	t.Run("tagged where it is", func(t *testing.T) {
+		f := &fakeTagging{tags: map[string]map[string]string{"third": {}}, getErrs: map[string]error{"second": slowDown}}
+		already, err := tagDataObject(context.Background(), f, "b", dataObject{key: "first", alts: []string{"second", "third"}}, false)
+		require.NoError(t, err)
+		assert.False(t, already)
+		assert.Equal(t, []string{"third"}, f.puts)
+		assert.Equal(t, lifecycle.ChunkTagValue, f.tags["third"][lifecycle.ChunkTagKey])
+	})
+	t.Run("nowhere", func(t *testing.T) {
+		f := &fakeTagging{tags: map[string]map[string]string{}}
+		_, err := tagDataObject(context.Background(), f, "b", dataObject{key: "first", alts: []string{"second"}}, false)
+		require.Error(t, err)
+		assert.True(t, manifest.IsNotFound(err), "a miss at every key is a NotFound: %v", err)
+	})
+	t.Run("nowhere, and another key failed otherwise", func(t *testing.T) {
+		f := &fakeTagging{tags: map[string]map[string]string{}, getErrs: map[string]error{"second": slowDown}}
+		_, err := tagDataObject(context.Background(), f, "b", dataObject{key: "first", alts: []string{"second", "third"}}, false)
+		require.ErrorIs(t, err, slowDown)
+		assert.Contains(t, err.Error(), "second")
+	})
+	// S3 answers a request for a missing key 403, not 404, to a caller
+	// without s3:ListBucket (#1637).
+	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
+	t.Run("denied where it is missing", func(t *testing.T) {
+		f := &fakeTagging{tags: map[string]map[string]string{"third": {}}, getErrs: map[string]error{"first": denied, "second": denied}}
+		_, err := tagDataObject(context.Background(), f, "b", dataObject{key: "first", alts: []string{"second", "third"}}, false)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"third"}, f.puts)
+	})
+	t.Run("denied writing the tags where it is", func(t *testing.T) {
+		f := &fakeTagging{tags: map[string]map[string]string{"first": {}, "second": {}}, putErrs: map[string]error{"first": denied}}
+		_, err := tagDataObject(context.Background(), f, "b", dataObject{key: "first", alts: []string{"second"}}, false)
+		require.ErrorIs(t, err, denied)
+		assert.Equal(t, []string{"first"}, f.puts, "an object found at its key is tagged there or not at all")
+	})
+	// The same upload copied to the bucket root stores its chunks at the
+	// prior keys of the original's: an object found at one of them is the
+	// copy's, and tagging it would put it under the original's lifecycle.
+	t.Run("not at a prior key another upload is stored at", func(t *testing.T) {
+		const key, prior = "uploads/uploads/u/shard-0/chunk-rebalance-0.tar.zst", "uploads/u/shard-0/chunk-rebalance-0.tar.zst"
+		f := &fakeTagging{tags: map[string]map[string]string{prior: {}, "uploads/u/" + manifest.ManifestFileNameGZ: {}}}
+		_, err := tagDataObject(context.Background(), f, "b", dataObject{key: key, alts: []string{prior}}, false)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "may be another upload's")
+		assert.Contains(t, err.Error(), prior)
+		assert.Empty(t, f.puts, "nothing is tagged")
+	})
+	t.Run("at a prior key no upload is stored at", func(t *testing.T) {
+		const key, prior = "uploads/uploads/u/shard-0/chunk-rebalance-0.tar.zst", "uploads/u/shard-0/chunk-rebalance-0.tar.zst"
+		f := &fakeTagging{tags: map[string]map[string]string{prior: {}}}
+		_, err := tagDataObject(context.Background(), f, "b", dataObject{key: key, alts: []string{prior}}, false)
+		require.NoError(t, err)
+		assert.Equal(t, []string{prior}, f.puts)
+	})
+	// A sync before #1012 stored the chunks at their twin, in their own
+	// upload's root, so that root's manifest says nothing against tagging.
+	t.Run("at its pre-#1012 twin", func(t *testing.T) {
+		const key, twin = "uploads/uploads/u/shard-0/chunk-0.tar.zst", "uploads//uploads/u/shard-0/chunk-0.tar.zst"
+		f := &fakeTagging{tags: map[string]map[string]string{twin: {}, "uploads//uploads/u/" + manifest.ManifestFileNameGZ: {}}}
+		_, err := tagDataObject(context.Background(), f, "b", dataObject{key: key, alts: []string{twin}, twin: twin}, false)
+		require.NoError(t, err)
+		assert.Equal(t, []string{twin}, f.puts)
+	})
 }
 
 func TestIsManifestObjectKey(t *testing.T) {
@@ -171,7 +296,7 @@ func TestTagExistingObjects(t *testing.T) {
 		keys = append(keys, k)
 	}
 	r := &tagExistingReport{}
-	tagExistingObjects(context.Background(), f, "b", keys, false, r)
+	tagExistingObjects(context.Background(), f, "b", objectsAt(keys...), false, r)
 	assert.Equal(t, len(keys), r.Objects)
 	assert.Equal(t, 42, r.Tagged)
 	assert.Equal(t, 1, r.AlreadyTagged)
@@ -185,7 +310,7 @@ func TestTagExistingObjects(t *testing.T) {
 
 	dry := &tagExistingReport{DryRun: true}
 	g := &fakeTagging{tags: map[string]map[string]string{"a": {}, "b": {lifecycle.ChunkTagKey: lifecycle.ChunkTagValue}}}
-	tagExistingObjects(context.Background(), g, "b", []string{"a", "b"}, true, dry)
+	tagExistingObjects(context.Background(), g, "b", objectsAt("a", "b"), true, dry)
 	assert.Empty(t, g.puts, "a dry run must not write tags")
 	assert.Equal(t, 1, dry.Tagged)
 	assert.Equal(t, 1, dry.AlreadyTagged)

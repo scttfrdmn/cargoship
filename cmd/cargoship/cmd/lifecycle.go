@@ -508,6 +508,9 @@ const tagExistingWorkers = 16
 type objectTaggingAPI interface {
 	GetObjectTagging(ctx context.Context, in *s3.GetObjectTaggingInput, optFns ...func(*s3.Options)) (*s3.GetObjectTaggingOutput, error)
 	PutObjectTagging(ctx context.Context, in *s3.PutObjectTaggingInput, optFns ...func(*s3.Options)) (*s3.PutObjectTaggingOutput, error)
+	// ListObjectsV2 checks whether an upload is stored where an object was
+	// found, when that is not its key (tagDataObject).
+	ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, optFns ...func(*s3.Options)) (*s3.ListObjectsV2Output, error)
 }
 
 // tagExistingReport is what one tag-existing run found and did.
@@ -594,35 +597,54 @@ Examples:
 	return cmd
 }
 
+// dataObject is a data object the manifests reference: the key it resolves
+// to, and the other keys it may be stored at (manifest.ObjectKeys), of which
+// twin is its pre-#1012 one (manifest.LegacySlashedKey).
+type dataObject struct {
+	key  string
+	alts []string
+	twin string
+}
+
 // dataObjectKeys returns the distinct data objects the manifests reference:
 // chunk keys and per-file keys (direct-mode objects, or the chunk a packed
 // file sits in), resolved against readPrefix, the prefix the manifests were
-// read from. A key shaped like a manifest is never returned, whatever a
-// manifest says.
-func dataObjectKeys(manifests []*manifest.Manifest, readPrefix string) []string {
+// read from, sorted by key. A key shaped like a manifest is never returned,
+// whatever a manifest says, and neither is an other key of that shape.
+func dataObjectKeys(manifests []*manifest.Manifest, readPrefix string) []dataObject {
 	seen := make(map[string]bool)
-	var keys []string
-	add := func(m *manifest.Manifest, raw string) {
+	var objects []dataObject
+	add := func(at *manifest.ObjectKeys, raw string) {
 		if raw == "" {
 			return
 		}
-		k := manifest.ResolveObjectKeyAt(m.Prefix, readPrefix, m.Bucket, raw)
+		k := at.Key(raw)
 		if k == "" || seen[k] || isManifestObjectKey(k) {
 			return
 		}
 		seen[k] = true
-		keys = append(keys, k)
+		o := dataObject{key: k}
+		for _, alt := range at.Alternates(k) {
+			if !isManifestObjectKey(alt) {
+				o.alts = append(o.alts, alt)
+			}
+		}
+		if twin, ok := manifest.LegacySlashedKey(readPrefix, k); ok {
+			o.twin = twin
+		}
+		objects = append(objects, o)
 	}
 	for _, m := range manifests {
+		at := manifest.NewObjectKeys(m, readPrefix)
 		for _, c := range m.Chunks {
-			add(m, c.S3Key)
+			add(at, c.S3Key)
 		}
 		for _, f := range m.Files {
-			add(m, f.S3Key)
+			add(at, f.S3Key)
 		}
 	}
-	sort.Strings(keys)
-	return keys
+	sort.Slice(objects, func(i, j int) bool { return objects[i].key < objects[j].key })
+	return objects
 }
 
 // isManifestObjectKey reports whether key is one of an upload's own objects
@@ -635,44 +657,74 @@ func isManifestObjectKey(key string) bool {
 	return n >= 3 && parts[n-3] == "uploads" && strings.HasPrefix(parts[n-1], "manifest.")
 }
 
-// tagExistingObjects adds the chunk tag to each key that lacks it, keeping its
-// other tags, and records the outcome in report. In a dry run it only reads.
-func tagExistingObjects(ctx context.Context, api objectTaggingAPI, bucket string, keys []string, dryRun bool, report *tagExistingReport) {
+// tagExistingObjects adds the chunk tag to each object that lacks it, keeping
+// its other tags, and records the outcome in report. In a dry run it only
+// reads.
+func tagExistingObjects(ctx context.Context, api objectTaggingAPI, bucket string, objects []dataObject, dryRun bool, report *tagExistingReport) {
 	type outcome struct {
 		tagged, already bool
 		err             error
 	}
-	results := make([]outcome, len(keys))
+	results := make([]outcome, len(objects))
 	work := make(chan int)
 	var wg sync.WaitGroup
-	for w := 0; w < tagExistingWorkers && w < len(keys); w++ {
+	for w := 0; w < tagExistingWorkers && w < len(objects); w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for i := range work {
-				already, err := addChunkTag(ctx, api, bucket, keys[i], dryRun)
+				already, err := tagDataObject(ctx, api, bucket, objects[i], dryRun)
 				results[i] = outcome{tagged: err == nil && !already, already: already, err: err}
 			}
 		}()
 	}
-	for i := range keys {
+	for i := range objects {
 		work <- i
 	}
 	close(work)
 	wg.Wait()
 
-	report.Objects = len(keys)
+	report.Objects = len(objects)
 	for i, r := range results {
 		switch {
 		case r.err != nil:
 			report.Failed++
-			report.Failures = append(report.Failures, fmt.Sprintf("%s: %v", keys[i], r.err))
+			report.Failures = append(report.Failures, fmt.Sprintf("%s: %v", objects[i].key, r.err))
 		case r.already:
 			report.AlreadyTagged++
 		case r.tagged:
 			report.Tagged++
 		}
 	}
+}
+
+// tagDataObject merges the chunk tag into o's tag set where o is stored: at
+// its key or, when it misses there, at the first of its other keys that holds
+// it, as restore reads it (#1637, manifest.ReadAtAlternates). The tags are
+// read to find it, and written only where they were read. It reports whether
+// the object already carried the tag.
+//
+// An object found at its prior key is tagged there only when no upload is
+// stored in that key's root, as delete deletes one: the same upload copied to
+// the bucket root stores its objects at exactly those keys, and tagging the
+// copy's would put it under this upload's lifecycle rule.
+func tagDataObject(ctx context.Context, api objectTaggingAPI, bucket string, o dataObject, dryRun bool) (bool, error) {
+	cur, at, err := manifest.ReadAtAlternates(o.key, o.alts, func(k string) (*s3.GetObjectTaggingOutput, error) {
+		return api.GetObjectTagging(ctx, &s3.GetObjectTaggingInput{Bucket: aws.String(bucket), Key: aws.String(k)})
+	})
+	if err != nil {
+		return false, fmt.Errorf("read tags: %w", err)
+	}
+	if at != o.key && at != o.twin {
+		root, err := manifest.NewStoredUploads(api, bucket).Holding(ctx, at)
+		if err != nil {
+			return false, fmt.Errorf("not at its key, and can't check whether another upload stores %s: %w", at, err)
+		}
+		if root != "" {
+			return false, fmt.Errorf("not at its key, and not tagged at %s: the object there may be another upload's (one is stored at %s)", at, root)
+		}
+	}
+	return putChunkTag(ctx, api, bucket, at, cur.TagSet, dryRun)
 }
 
 // addChunkTag merges the chunk tag into key's tag set. PutObjectTagging
@@ -683,8 +735,15 @@ func addChunkTag(ctx context.Context, api objectTaggingAPI, bucket, key string, 
 	if err != nil {
 		return false, fmt.Errorf("read tags: %w", err)
 	}
-	set := make([]s3types.Tag, 0, len(cur.TagSet)+1)
-	for _, t := range cur.TagSet {
+	return putChunkTag(ctx, api, bucket, key, cur.TagSet, dryRun)
+}
+
+// putChunkTag writes key's tag set, tags as read, with the chunk tag added. It
+// reports whether tags already held the tag, and writes nothing then or on a
+// dry run.
+func putChunkTag(ctx context.Context, api objectTaggingAPI, bucket, key string, tags []s3types.Tag, dryRun bool) (bool, error) {
+	set := make([]s3types.Tag, 0, len(tags)+1)
+	for _, t := range tags {
 		if aws.ToString(t.Key) == lifecycle.ChunkTagKey {
 			if aws.ToString(t.Value) == lifecycle.ChunkTagValue {
 				return true, nil

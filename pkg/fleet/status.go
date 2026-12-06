@@ -184,9 +184,12 @@ func (w WriterStatus) ClockSkew() time.Duration {
 }
 
 // Healthy reports whether the writer's most recent cycle succeeded for every
-// source, and its clock is within MaxClockSkew of S3's.
+// source, its clock is within MaxClockSkew of S3's, and its last config pull
+// wasn't refused. #1613: a writer with a ConfigError runs the last config it
+// adopted, which fleet monitor alerts on (#1420); fleet status showed it
+// healthy.
 func (w WriterStatus) Healthy() bool {
-	if len(w.Sources) == 0 || w.ClockSkew() > MaxClockSkew {
+	if len(w.Sources) == 0 || w.ClockSkew() > MaxClockSkew || w.ConfigError != "" {
 		return false
 	}
 	for _, s := range w.Sources {

@@ -17,15 +17,29 @@ import (
 // writes m in this build's format, whose sizes restore trusts, so the estimate
 // (12 MiB for a 1.8 KB chunk) made restore reject the object as truncated. A
 // chunk that can't be read stops the compaction before anything is rewritten.
+// A chunk is read where restore reads it: its key resolved in the prefix and
+// bucket m records, re-rooted at prefix, or another of its keys
+// (manifest.ObjectKeys, #1637).
 func recordRealChunkSizes(ctx context.Context, s3Client *s3.Client, bucket, prefix string, m *manifest.Manifest) error {
+	at := manifest.NewObjectKeys(m, prefix)
 	for _, i := range manifest.ChunksWithUntrustedSize(m) {
 		c := &m.Chunks[i]
-		key := manifest.ResolveObjectKey(prefix, bucket, c.S3Key)
-		head, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+		key := at.Key(c.S3Key)
+		head, err := headStoredObject(ctx, s3Client, bucket, key, at.Alternates(key))
 		if err != nil {
 			return fmt.Errorf("read the size of chunk %s, written before format 2.1: %w", key, err)
 		}
 		c.CompressedSize = aws.ToInt64(head.ContentLength)
 	}
 	return nil
+}
+
+// headStoredObject is HeadObject of the object at key or, when it misses
+// there, at the first of alts that holds it (manifest.ObjectKeys.Alternates,
+// manifest.ReadAtAlternates), where restore reads it (#1637).
+func headStoredObject(ctx context.Context, c objectHeader, bucket, key string, alts []string) (*s3.HeadObjectOutput, error) {
+	out, _, err := manifest.ReadAtAlternates(key, alts, func(k string) (*s3.HeadObjectOutput, error) {
+		return c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(k)})
+	})
+	return out, err
 }

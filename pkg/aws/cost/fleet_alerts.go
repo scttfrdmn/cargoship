@@ -24,7 +24,7 @@ func (m *Manager) NotifyUnhealthyWriter(ctx context.Context, writerID, detail st
 		ProjectID:      writerID,
 		Description:    fmt.Sprintf("writer %q checks in, but is unhealthy (threshold %s): %s", writerID, threshold, detail),
 		StaleSeconds:   max(failingFor, threshold).Seconds(),
-		Recommendation: "Check the agent's log for the failing source or the refused config (its paths, permissions, credentials and signed config) and the host's clock.",
+		Recommendation: "Check the agent's log for the failing source or the refused config (its paths, permissions, credentials and signed config) and the host's clock. If two agents run as the writer, find the second box running its bundle and stop it.",
 		ActionRequired: true,
 	}
 	return m.notifier.SendAlert(ctx, alert)

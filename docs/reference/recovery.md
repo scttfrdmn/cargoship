@@ -505,7 +505,8 @@ record, and every total with them.
 
 An agent checks each pulled config before it adopts it. A refused config is never
 run: the agent keeps running its last-good config, reports `config_error` in its
-heartbeat (`fleet status --json`), and `--once` exits non-zero. Read the reason in
+heartbeat (`fleet status` shows the writer `HEALTHY NO`, with the refusal as its last
+error), and `--once` exits non-zero. Read the reason in
 the agent's log or in `config_error`:
 
 | The agent says | What to do |

@@ -80,8 +80,9 @@ The `./lab-nas-1/` bundle contains:
 Attach `iam-policy.json` to a new IAM user (or role) — with your own tooling, Terraform,
 or the console. That policy grants exactly: `s3:PutObject` and `s3:PutObjectTagging`
 (used only with `tag_chunks: true`, for the lifecycle chunk tag) on `writers/lab-nas-1/*`,
-`s3:ListBucket` scoped to it, read-only `s3:GetObject` on `nas/fleet/lab-nas-1/*` (the
-config under the fleet base) and on the writer's own manifests by exact name,
+`s3:ListBucket` scoped to it, read-only `s3:GetObject` on its config and signature by
+exact key, `nas/fleet/lab-nas-1/config.yaml` and `nas/fleet/lab-nas-1/config.yaml.sig`
+(under the fleet base), and on the writer's own manifests by exact name,
 `writers/lab-nas-1/uploads/*/manifest.json.gz` and the five other manifest names
 (denied on a direct upload's files), and on the fleet key `kms:GenerateDataKey` plus
 `kms:Decrypt` only through S3 (`kms:ViaService`), which AWS requires for an SSE-KMS
@@ -258,7 +259,7 @@ commands there:
 
 ```bash
 cargoship fleet status  s3://backups                # every writer: host, release, config version, age, health
-cargoship fleet status  s3://backups --json         # also config_error, delta_source, each source's upload_id
+cargoship fleet status  s3://backups --json         # also delta_source, each source's upload_id
 cargoship fleet monitor s3://backups --once         # alert on stale or unhealthy writers, or none at all
 cargoship dashboard     s3://backups                # TUI; press 6 for the 🚢 Fleet tab
 ```
@@ -266,18 +267,23 @@ cargoship dashboard     s3://backups                # TUI; press 6 for the 🚢 
 Once the agent has finished its first backup, `fleet status` shows a row for it:
 
 ```
-WRITER     HOST       VERSION  CONFIG  AGE  HEALTHY  SOURCES  LAST ERROR
-lab-nas-1  lab-nas-1  0.51.1   v1      2m   yes      2        -
+WRITER     HOST       INSTANCE  VERSION  CONFIG  AGE  HEALTHY  SOURCES  LAST ERROR
+lab-nas-1  lab-nas-1  6f1c2a9e  0.51.1   v1      2m   yes      2        -
 ```
 
 - **VERSION** is the cargoship release the agent runs, so an agent that missed an
   upgrade stands out.
 - **CONFIG** is the config `version` it runs (`-` for an agent with no versioned
   config). After a rollout, every writer should show the new version; one that
-  doesn't refused it, and `--json` gives the reason in `config_error`.
+  doesn't refused it, and shows `HEALTHY NO` with the reason as its **LAST ERROR**
+  (`config_error` in `--json`).
 - **HOST** is the container's host name, which the compose file sets to the writer
-  ID. **SOURCES** counts the watch paths, and **LAST ERROR** is the first failing
-  one's error.
+  ID. **INSTANCE** starts the id the agent drew when it started, so it changes on a
+  restart; one that keeps flipping between two values is two agents running as one
+  writer. **SOURCES** counts the watch paths.
+- **LAST ERROR** is the first of these that applies: the writer's clock running ahead
+  of S3's, a failing source's error (`source PATH failed` when it left none), a
+  refused config pull, or a source's warning (`warning: …`). A dash means none.
 
 `fleet status` on `s3://backups/nas` (the fleet base) finds no writers: it says so
 and suggests the bucket root, where agents started with `--config-url` report.
@@ -327,8 +333,8 @@ its own prefix. `fleet status` lists them all.
 
 Edit, **bump `version`**, re-sign, and re-upload — the running agent adopts it on the
 next cycle and reports the new version in `fleet status`'s `CONFIG` column. A writer
-whose `CONFIG` stays at the old number refused the config; `fleet status --json`
-gives the reason in `config_error`. Two guardrails:
+whose `CONFIG` stays at the old number refused the config; it shows `HEALTHY NO`, with
+the reason as its `LAST ERROR` (`config_error` in `--json`). Two guardrails:
 
 - **Check the change** before deploy:
   ```bash
