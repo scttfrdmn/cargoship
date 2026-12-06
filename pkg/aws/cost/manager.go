@@ -650,7 +650,9 @@ func (m *Manager) RecordCompletedUpload(ctx context.Context, fileName string, si
 // stored its data in one or more storage classes (#1497: --auto-tier stores
 // each chunk, or each direct file, in a class of its own): one ledger record
 // per class, each priced at that class's net rate, then one save and one
-// budget-alert check. It returns RecordCompletedUpload's errors.
+// budget-alert check. A class's storage is priced on its StoredBytes when the
+// caller measured it, and on its raw SizeBytes otherwise (#1702); the volume
+// quota counts SizeBytes either way. It returns RecordCompletedUpload's errors.
 func (m *Manager) RecordCompletedUploadByClass(ctx context.Context, fileName string, usage []ClassUsage, region string, jobID string, projectID string, tags map[string]string) error {
 	if err := m.reporter.RecordArchivalCosts(ctx, fileName, usage, region, jobID, projectID, tags); err != nil {
 		return fmt.Errorf("failed to record cost: %w", err)

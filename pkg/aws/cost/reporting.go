@@ -58,13 +58,21 @@ func (cr *CostReporter) now() time.Time {
 // before contract pricing has DiscountApplied 0, so it reads as list = net =
 // Cost (Amount).
 type CostRecord struct {
-	Timestamp       time.Time         `json:"timestamp"`
-	Operation       string            `json:"operation"` // "upload", "download", "storage"
-	Service         string            `json:"service"`   // "s3", "ec2", etc.
-	Region          string            `json:"region"`
-	StorageClass    string            `json:"storage_class,omitempty"`
-	SizeBytes       int64             `json:"size_bytes"`
-	SizeGB          float64           `json:"size_gb"`
+	Timestamp    time.Time `json:"timestamp"`
+	Operation    string    `json:"operation"` // "upload", "download", "storage"
+	Service      string    `json:"service"`   // "s3", "ec2", etc.
+	Region       string    `json:"region"`
+	StorageClass string    `json:"storage_class,omitempty"`
+	SizeBytes    int64     `json:"size_bytes"`
+	SizeGB       float64   `json:"size_gb"`
+	// StoredBytes is what S3 stores for the record's data, the size its
+	// storage was priced on (#1702; ClassUsage.StoredBytes). 0 is not
+	// measured: the storage was priced on SizeBytes. SizeBytes and SizeGB stay
+	// the raw size, which the volume quota counts. Omitted when 0, so a record
+	// without it, and every record written before it, round-trips unchanged. A
+	// release before it that rewrites the record drops the field but keeps the
+	// record's Cost, which was priced when the record was written.
+	StoredBytes     int64             `json:"stored_bytes,omitempty"`
 	Cost            float64           `json:"cost"`
 	OriginalCost    float64           `json:"original_cost"`
 	DiscountApplied float64           `json:"discount_applied"`
@@ -297,11 +305,18 @@ func (cr *CostReporter) RecordArchivalCost(ctx context.Context, fileName string,
 }
 
 // ClassUsage is what one archival operation stored in one storage class
-// (#1497): SizeBytes as Objects data objects (0 = not known; see
+// (#1497): SizeBytes of data as Objects data objects (0 = not known; see
 // EstimateArchivalCost).
+//
+// SizeBytes is the raw size, the data protected: what the volume quota counts.
+// StoredBytes is what S3 stores for it, the size its storage is billed on
+// (#1702): a chunked upload's compressed chunk objects, a direct upload's
+// files. 0 is not measured, and the record is priced on SizeBytes, which
+// overstates the cost of compressible data rather than understating it.
 type ClassUsage struct {
 	StorageClass config.StorageClass
 	SizeBytes    int64
+	StoredBytes  int64
 	Objects      int64
 }
 
@@ -337,8 +352,13 @@ func (cr *CostReporter) RecordArchivalCosts(ctx context.Context, fileName string
 func (cr *CostReporter) archivalRecord(ctx context.Context, at time.Time, fileName string, u ClassUsage, region, jobID, projectID string, tags map[string]string) (CostRecord, error) {
 	sizeGB := float64(u.SizeBytes) / (1024 * 1024 * 1024)
 
-	// Get cost estimate
-	estimate, err := cr.pricingMgr.EstimateArchivalCost(ctx, sizeGB, u.Objects, u.StorageClass, region)
+	// #1702: priced on what S3 stores, when that is measured; the raw size
+	// otherwise. The record's size stays raw, for the volume quota.
+	pricedGB := sizeGB
+	if u.StoredBytes > 0 {
+		pricedGB = float64(u.StoredBytes) / (1024 * 1024 * 1024)
+	}
+	estimate, err := cr.pricingMgr.EstimateArchivalCost(ctx, pricedGB, u.Objects, u.StorageClass, region)
 	if err != nil {
 		return CostRecord{}, fmt.Errorf("failed to estimate archival cost: %w", err)
 	}
@@ -352,6 +372,7 @@ func (cr *CostReporter) archivalRecord(ctx context.Context, at time.Time, fileNa
 		StorageClass:    string(u.StorageClass),
 		SizeBytes:       u.SizeBytes,
 		SizeGB:          sizeGB,
+		StoredBytes:     u.StoredBytes,
 		Cost:            estimate.TotalCost, // net: what budgets enforce (#1391)
 		OriginalCost:    estimate.TotalCostListNet.ListCost,
 		DiscountApplied: estimate.TotalCostListNet.Savings,
