@@ -50,11 +50,10 @@ cargoship create upload SOURCE_DIR... [flags]
       --cleanup-on-failure           Automatically delete partial uploads on error (default true)
   -h, --help                         help for upload
       --http2                        Enable HTTP/2 (default true)
-      --http2-max-streams int        Max concurrent HTTP/2 streams per connection (default 250)
-      --idle-conn-timeout duration   Idle connection timeout (default 5m0s)
+      --idle-conn-timeout duration   Idle connection timeout; 0 for no limit (default 5m0s)
       --ignore-budget                Skip the pre-upload budget/volume cap check, including the refusal when the budget store can't be loaded (#1249, #1078)
       --kms-key-id string            AWS KMS key ID or ARN: data and manifests stored with SSE-KMS; default: the config file's storage.kms_key_id
-      --max-idle-conns int           Max idle connections per host (default 100)
+      --max-idle-conns int           Max connections per host, open and idle; 0 sets no limit on connections, and Go's 2 idle (default 100)
       --network-profile string       Network tuning profile: default, aggressive, conservative (default "default")
       --no-cleanup                   Disable automatic cleanup on failure (for debugging)
       --prefix string                S3 key prefix (optional)
