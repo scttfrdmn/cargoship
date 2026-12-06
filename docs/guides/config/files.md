@@ -20,8 +20,8 @@ configuration reference.
 Every other key is accepted, and `config --validate` checks its value, but it has
 **no effect**: no command reads it. So that a setting you rely on isn't silently
 ignored, each run names the file's unread keys on stderr, and
-`cargoship config --validate` lists them all (and still exits 0, so an existing
-config keeps working).
+`cargoship config --validate` lists them all and counts each as a warning (it
+still exits 0, so an existing config keeps working).
 
 The rest of `cost_control` is not read either. Budgets live in the budget store: set them with
 `cargoship budget set <project> --cost USD --volume GB`, or `budget set --global`
@@ -117,9 +117,14 @@ its keys CargoShip reads and which have no effect. `--validate-detailed` does th
 same and also tests your AWS credentials (before v0.51.0 it didn't read the
 file on its own, so it reported a region the file sets as not set). It tests
 bucket access only for a `storage.default_bucket` in the file, a key nothing
-else reads, which is why it's shown with ℹ️ rather than ✅; use
-`cargoship access-check s3://BUCKET/PREFIX` to check a bucket you actually use.
-The summary's warning count is the number of ⚠️ lines above it.
+else reads; use `cargoship access-check s3://BUCKET/PREFIX` to check a bucket you
+actually use. A key no command reads (`storage.default_bucket`, and every
+`upload`, `metrics`, `logging` and `cargohold` key, defaults included) is shown
+with ℹ️ rather than ✅, and says it isn't read; its value is still checked. The summary's warning count
+is the ⚠️ check lines above it plus each key listed as set and not read. Before
+v0.52.0 it left those keys out, so a file whose keys were all unread could report
+`Warnings: 0` under the list of them, and it ticked ✅ beside defaults nothing reads
+([#1630](https://github.com/scttfrdmn/cargoship/issues/1630)).
 
 ## Editing
 
