@@ -20,12 +20,23 @@ import (
 // agent before #1561 wrote it).
 func putHeartbeat(t *testing.T, e *uploadEmulator, prefix string, updated time.Time, head string) {
 	t.Helper()
+	putHeartbeatWith(t, e, prefix, updated, head, nil)
+}
+
+// putHeartbeatWith is putHeartbeat with the heartbeat's extra fields, such
+// as scan_interval_seconds.
+func putHeartbeatWith(t *testing.T, e *uploadEmulator, prefix string, updated time.Time, head string, extra map[string]any) {
+	t.Helper()
 	src := map[string]any{"path": "/share/data", "ok": true, "files": 2, "bytes": 34, "no_changes": false}
 	if head != "" {
 		src["head_upload_id"] = head
 	}
-	body, err := json.Marshal(map[string]any{"writer_id": "w1", "hostname": "nas-1", "instance_id": "i-1",
-		"cargoship_version": "0.51.0", "updated_at": updated.UTC(), "sources": []any{src}})
+	hb := map[string]any{"writer_id": "w1", "hostname": "nas-1", "instance_id": "i-1",
+		"cargoship_version": "0.51.0", "updated_at": updated.UTC(), "sources": []any{src}}
+	for k, v := range extra {
+		hb[k] = v
+	}
+	body, err := json.Marshal(hb)
 	require.NoError(t, err)
 	_, err = e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
 		Key: aws.String(prefix + "/status.json"), Body: bytes.NewReader(body)})
@@ -89,4 +100,33 @@ func TestDelete_WarnsWhenAWriterBuildsOnTheUpload(t *testing.T) {
 	require.NoError(t, err, "the warning doesn't refuse the delete: %s", out)
 	assert.Contains(t, out, warning)
 	assert.Empty(t, deletionTestVersions(t, e, prefix))
+}
+
+// TestDelete_WarnsWhenASlowCyclingWriterBuildsOnTheUpload: a writer signed
+// with scan_interval: 6h checks in every 6h, so fleet monitor counts it live
+// for twice that (WriterStatus.StaleThreshold, #1663). delete judged it by the
+// 2h default alone, and said nothing of a writer 3h into its cycle that was
+// building on the upload. Twice its cycle on, it is stale, and delete is quiet.
+func TestDelete_WarnsWhenASlowCyclingWriterBuildsOnTheUpload(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "writers/w1"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test a\n"})
+	require.NoError(t, e.sync(t, src, prefix))
+	vs := deletionTestVersions(t, e, prefix)
+	require.Len(t, vs, 1)
+	id := vs[0].UploadID
+	target := "s3://" + e.bucket + "/" + prefix + "/uploads/" + id
+	const warning = "building on this upload"
+	cycle := map[string]any{"scan_interval_seconds": int64(6 * time.Hour / time.Second)}
+
+	putHeartbeatWith(t, e, prefix, time.Now().Add(-3*time.Hour), id, cycle)
+	out, err := runOut(t, NewDeleteCmd(), target, "--dry-run", "--region", testRegion)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, warning, "a writer 3h into a 6h cycle is live")
+	assert.Contains(t, out, "Writer w1 (host nas-1) checked in 3h")
+
+	putHeartbeatWith(t, e, prefix, time.Now().Add(-13*time.Hour), id, cycle)
+	out, err = runOut(t, NewDeleteCmd(), target, "--dry-run", "--region", testRegion)
+	require.NoError(t, err, out)
+	assert.NotContains(t, out, warning, "a writer 13h past a 6h cycle's check-in is stale")
 }

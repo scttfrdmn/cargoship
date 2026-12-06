@@ -92,8 +92,9 @@ can't be listed at all, it refuses outright.
 
 An upload under a fleet writer's prefix, [BASE/]writers/<id>/, may be the
 version that writer builds on. When the writer's heartbeat there checked in
-within the last 2h (fleet monitor's default threshold) and names the upload as
-the newest version of a source, delete warns, in a dry run too, and names the
+within the last 2h (fleet monitor's default threshold), or within twice its
+cycle when its heartbeat reports a longer one, and names the upload as the
+newest version of a source, delete warns, in a dry run too, and names the
 writer. Stop the writer before deleting it.
 
 The upload is named by its S3 URL, as upload prints it, or by --bucket,
@@ -1606,8 +1607,10 @@ func isPartialManifestName(name string) bool {
 }
 
 // liveWriterWarning is what delete says when a fleet writer is building on
-// upload uploadID (#1561): the writer's heartbeat, checked in within fleet
-// monitor's default threshold (fleet.DefaultStaleThreshold), names the upload
+// upload uploadID (#1561): the writer's heartbeat, checked in within the
+// threshold fleet monitor judges it by, its default (fleet.DefaultStaleThreshold)
+// or twice the cycle the heartbeat reports when that is longer
+// (WriterStatus.StaleThreshold, #1663), names the upload
 // as a source's head_upload_id, the version its next cycle builds on. A
 // fleet writer's uploads are under its own prefix, [BASE/]writers/<id>, with
 // its heartbeat, so only a delete under such a prefix looks. "" when there is
@@ -1625,8 +1628,10 @@ func liveWriterWarning(ctx context.Context, client *s3.Client, bucket, prefix, u
 	case !found:
 		return ""
 	}
+	// A writer signed with scan_interval: 6h checks in every 6h; judged by
+	// the 2h default alone, it went unmentioned for most of its cycle.
 	age := st.Age(now)
-	if age > fleet.DefaultStaleThreshold {
+	if age > st.StaleThreshold(fleet.DefaultStaleThreshold) {
 		return ""
 	}
 	var paths []string
