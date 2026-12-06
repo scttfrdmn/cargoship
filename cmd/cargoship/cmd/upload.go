@@ -425,16 +425,6 @@ Examples:
 			// that request; the manifest, KMS and cost records use the bucket's.
 			region = cargoconfig.ClientBucketRegion(s3Client, bucket)
 
-			// Optional access-control posture preflight (#529): report whether
-			// the target bucket is exposed before writing to it, and (with
-			// --fail-on) abort if the posture is too weak.
-			if checkAccess, _ := cmd.Flags().GetBool("check-access"); checkAccess {
-				failOn, _ := cmd.Flags().GetString("fail-on")
-				if err := runAccessPreflight(ctx, s3Client, region, "", kmsKeyID, bucket, prefix, failOn); err != nil {
-					return err
-				}
-			}
-
 			// The directory read: the source itself, or the one its link points
 			// to (#1359). The manifest records it as source_path, and the link
 			// as source_link.
@@ -464,44 +454,42 @@ Examples:
 				if derr != nil {
 					fmt.Printf("⚠️  Warning: Failed to check for interrupted uploads: %v\n", derr)
 				} else if detectedState != nil && !detectedState.IsComplete() {
-					// #1628: what a resume keeps is settled before the prompt, so
-					// flags a resume can't take exit 2 before anyone answers yes,
-					// not after. Without a terminal there is no prompt, and no
-					// resume unless --resume asks for one.
-					shouldPrompt := resume.ShouldPromptForResume(detectedState)
-					var kept resumeKept
-					if resumeFlag || (shouldPrompt && isInteractive(os.Stdin)) {
-						var aerr error
-						if kept, aerr = keptOnResume(detectedState, resumeAsked{
-							encryption: encryptionFlags{
-								kmsKeyID: kmsKeyID, encryptManifest: encryptManifest,
-								keySet: cmd.Flags().Changed("kms-key-id"), manifestSet: cmd.Flags().Changed("encrypt-manifest"),
-							},
-							storageClass: storageClass, autoTier: autoTier,
-							tiers: tierSettings{hotDays: hotDays, coldDays: coldDays, archiveDays: archiveDays,
-								max: tierMax, strategy: tierStrategy},
-							changed:      cmd.Flags().Changed,
-							directUpload: directUpload, forceDirectUpload: forceDirectUpload, noDirectUpload: noDirectUpload,
-							chunkFlags: chunkFlags, shardCount: shardCount,
-						}); aerr != nil {
-							return aerr
-						}
+					// #1628 review: with --resume, what a resume keeps is settled
+					// before anything else. In a terminal the prompt comes first,
+					// so a "no" starts a new upload whatever the flags, and a "yes"
+					// the flags can't resume is refused, saying a "no" starts fresh.
+					asked := resumeAsked{
+						encryption: encryptionFlags{
+							kmsKeyID: kmsKeyID, encryptManifest: encryptManifest,
+							keySet: cmd.Flags().Changed("kms-key-id"), manifestSet: cmd.Flags().Changed("encrypt-manifest"),
+						},
+						storageClass: storageClass, autoTier: autoTier,
+						tiers: tierSettings{hotDays: hotDays, coldDays: coldDays, archiveDays: archiveDays,
+							max: tierMax, strategy: tierStrategy},
+						changed:      cmd.Flags().Changed,
+						directUpload: directUpload, forceDirectUpload: forceDirectUpload, noDirectUpload: noDirectUpload,
+						chunkFlags: chunkFlags, shardCount: shardCount,
+						incremental: incrementalMode, prev: prevLoaded,
 					}
+					shouldPrompt := resume.ShouldPromptForResume(detectedState)
 					resumeThis := resumeFlag // explicit --resume: no prompt
 					if !resumeFlag && shouldPrompt {
 						resumeThis = promptForResume(detectedState)
 					}
 					if resumeThis {
+						kept, aerr := keptOnResume(detectedState, asked)
+						if aerr != nil {
+							if !resumeFlag {
+								return fmt.Errorf("%w. Answering no to the prompt starts a new upload instead", aerr)
+							}
+							return aerr
+						}
 						kmsKeyID, encryptManifest, storageClass = kept.kmsKeyID, kept.encryptManifest, kept.storageClass
 						hotDays, coldDays, archiveDays = kept.tiers.hotDays, kept.tiers.coldDays, kept.tiers.archiveDays
 						tierMax, tierStrategy = kept.tiers.max, kept.tiers.strategy
 						resumeMode, shardCount = kept.mode, kept.shardCount
 						if !autoTier {
 							jsonRes.StorageClass = storageClass
-						}
-						// #1623: and as the version it started as.
-						if aerr := resumeIncremental(detectedState, incrementalMode, prevLoaded); aerr != nil {
-							return aerr
 						}
 						resumeUploadID = detectedState.UploadID
 						fmt.Printf("🔄 Resuming upload %s — already-uploaded chunks will be skipped.\n\n", resumeUploadID)
@@ -515,6 +503,17 @@ Examples:
 				if resumeFlag && resumeUploadID == "" && derr == nil {
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "--resume: no interrupted upload of %s to s3://%s/%s to resume; "+
 						"starting a new upload\n", absPath, bucket, prefix)
+				}
+			}
+
+			// Optional access-control posture preflight (#529): report whether
+			// the target bucket is exposed before writing to it, and (with
+			// --fail-on) abort if the posture is too weak. #1628 review: after the
+			// resume is decided, so it checks the key the upload is resumed with.
+			if checkAccess, _ := cmd.Flags().GetBool("check-access"); checkAccess {
+				failOn, _ := cmd.Flags().GetString("fail-on")
+				if err := runAccessPreflight(ctx, s3Client, region, "", kmsKeyID, bucket, prefix, failOn); err != nil {
+					return err
 				}
 			}
 
@@ -1378,10 +1377,16 @@ Examples:
 // --storage-class that names another class exits 2, and so does a resume
 // that turns --auto-tier on or off: each would store the rest of the upload
 // in classes the chunks already stored aren't in. A state saved before the
-// settings were recorded (#1011) says nothing of --auto-tier, and isn't
-// checked for it.
+// settings were recorded (#1011) says nothing of --auto-tier, but an
+// --auto-tier upload recorded STANDARD, the flag's default, so one in another
+// class wasn't tiered, and --auto-tier on it exits 2 too (#1628 review).
 func resumeStorageClass(state *resume.UploadState, storageClass string, classSet, autoTier bool) (string, error) {
 	const restart = "or use --force-restart to start a new upload"
+	if state.Settings == nil && autoTier && state.StorageClass != "" &&
+		!strings.EqualFold(state.StorageClass, string(cargoconfig.StorageClassStandard)) {
+		return "", fmt.Errorf("%w: upload %s was started in %s, so not with --auto-tier, which would store the rest "+
+			"of it in other classes; resume it without --auto-tier, %s", ErrUsage, state.UploadID, state.StorageClass, restart)
+	}
 	if state.Settings != nil {
 		switch tiered := state.Settings.Tier != nil; {
 		case tiered && !autoTier:
@@ -1467,8 +1472,10 @@ type resumeAsked struct {
 	// directUpload, forceDirectUpload and noDirectUpload are --direct-upload,
 	// --force-direct-upload and --direct-upload=false.
 	directUpload, forceDirectUpload, noDirectUpload bool
-	chunkFlags                                      []string // the chunk-shaping flags passed
-	shardCount                                      int      // --shard-count, 0 for automatic
+	chunkFlags                                      []string           // the chunk-shaping flags passed
+	shardCount                                      int                // --shard-count, 0 for automatic
+	incremental                                     bool               // --incremental
+	prev                                            *manifest.Manifest // --prev-manifest, read; nil without --incremental
 }
 
 // resumeKept is what a resume keeps from the upload it continues.
@@ -1483,10 +1490,11 @@ type resumeKept struct {
 
 // keptOnResume returns what a resume of state keeps from the upload it
 // continues, asked being its flags: the encryption (#913, #1527), the storage
-// class and --tier-* settings (#1628), the transfer mode (#1282) and the
-// shard count (#1439) the upload started with. Flags that ask for others exit
-// 2. upload settles this before it asks whether to resume (#1628), so a "yes"
-// isn't followed by a refusal.
+// class and --tier-* settings (#1628), the transfer mode (#1282), the shard
+// count (#1439) and the version (#1623) the upload started with. Flags that
+// ask for others exit 2. upload settles this once the resume is decided: with
+// --resume before anything else, and in a terminal after a "yes", so a "no"
+// starts a new upload whatever the flags (#1628 review).
 func keptOnResume(state *resume.UploadState, asked resumeAsked) (resumeKept, error) {
 	var k resumeKept
 	var err error
@@ -1508,6 +1516,10 @@ func keptOnResume(state *resume.UploadState, asked resumeAsked) (resumeKept, err
 			ErrUsage, state.UploadID, strings.Join(asked.chunkFlags, ", "), shapesVerb(asked.chunkFlags))
 	}
 	if k.shardCount, err = resumeShardCount(state, asked.shardCount); err != nil {
+		return resumeKept{}, err
+	}
+	// #1623: and as the version it started as.
+	if err := resumeIncremental(state, asked.incremental, asked.prev); err != nil {
 		return resumeKept{}, err
 	}
 	return k, nil
@@ -1623,11 +1635,17 @@ func planIncremental(ctx context.Context, prevManifestPath, absPath string, fetc
 	return planIncrementalFrom(ctx, prev, absPath, fetch, located)
 }
 
-// loadPrevManifest reads --prev-manifest's file.
+// loadPrevManifest reads --prev-manifest's file. One that records no upload
+// ID is no upload's manifest, so no version can build on it: a usage error
+// that says so (#1628 review), not a resume refused as building on "upload ".
 func loadPrevManifest(path string) (*manifest.Manifest, error) {
 	prev, err := manifest.LoadManifestFromFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("load previous manifest: %w", err)
+	}
+	if prev.UploadID == "" {
+		return nil, fmt.Errorf("%w: --prev-manifest %s records no upload ID, so it isn't an upload's manifest and no "+
+			"version can build on it; pass the manifest of the upload to build on", ErrUsage, path)
 	}
 	return prev, nil
 }
@@ -2094,18 +2112,21 @@ func resumeIncremental(st *resume.UploadState, incremental bool, prev *manifest.
 // again, so what it stored is no version's. It exited 0 as "No changes" and
 // left the upload's objects and resume state behind, so every later run found
 // it again. Its state is removed; its objects are named for `cargoship
-// delete`.
+// delete`, which refuses an upload that stored something too recently to be
+// told from a running one, so the message says how long to wait (#1628
+// review).
 func nothingToResume(bucket, prefix, uploadID, prevUploadID string) error {
 	root := fmt.Sprintf("s3://%s/%s%s", bucket, manifest.UploadsPrefix(prefix), uploadID)
 	what := fmt.Sprintf("upload %s, the upload this run resumes, has nothing left to upload: nothing has changed since "+
 		"upload %s, the version it builds on, so the files it was uploading are as they were. It isn't recorded as a "+
 		"version", uploadID, prevUploadID)
+	del := fmt.Sprintf("Delete what it stored with `cargoship delete %s` once %d minutes have passed since its partial "+
+		"manifest was saved (%d since it stored anything, if it saved none): delete refuses an upload that may still "+
+		"be running", root, int(interruptedQuietPeriod/time.Minute), int(orphanQuietPeriod/time.Minute))
 	if err := resume.DeleteState(uploadID); err != nil {
-		return fmt.Errorf("%s, and its resume state couldn't be removed: %w. Delete what it stored with `cargoship delete %s`",
-			what, err, root)
+		return fmt.Errorf("%s, and its resume state couldn't be removed: %w. %s", what, err, del)
 	}
-	return fmt.Errorf("%s, and its resume state was removed, so the next run uploads afresh. Delete what it stored with "+
-		"`cargoship delete %s`", what, root)
+	return fmt.Errorf("%s, and its resume state was removed, so the next run uploads afresh. %s", what, del)
 }
 
 // autoTierMayArchive reports whether --auto-tier, as configured by sel, can store

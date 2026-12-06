@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"syscall"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
@@ -188,4 +191,49 @@ func TestKeptOnResume(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, ExitUsage, ExitCode(err))
 	assert.ErrorContains(t, err, "in no chunk")
+}
+
+// TestResumeStorageClass_AutoTierOnAnOldState pins #1628's review: a state
+// saved before #1011 says nothing of --auto-tier, but one in a class other
+// than STANDARD wasn't started with it (--auto-tier refuses --storage-class,
+// and doesn't read the config file's class), so --auto-tier on it exits 2.
+func TestResumeStorageClass_AutoTierOnAnOldState(t *testing.T) {
+	glacier := &resume.UploadState{UploadID: "u", StorageClass: "GLACIER"}
+	_, err := resumeStorageClass(glacier, "STANDARD", false, true)
+	require.Error(t, err)
+	assert.Equal(t, ExitUsage, ExitCode(err))
+	assert.ErrorContains(t, err, "upload u was started in GLACIER")
+	assert.ErrorContains(t, err, "resume it without --auto-tier")
+
+	for _, class := range []string{"STANDARD", "standard", ""} {
+		got, err := resumeStorageClass(&resume.UploadState{UploadID: "u", StorageClass: class}, "STANDARD", false, true)
+		require.NoError(t, err, "a STANDARD state may have been tiered: %q", class)
+		assert.Equal(t, "STANDARD", got)
+	}
+}
+
+// TestNothingToResume_SaysDeleteWaits pins #1628's review of #1623:
+// nothingToResume names `cargoship delete` for what the upload stored, and
+// delete refuses an upload whose partial manifest was saved in the last 5
+// minutes, as a running upload's is. The message says so.
+func TestNothingToResume_SaysDeleteWaits(t *testing.T) {
+	err := nothingToResume("b", "p", "20261205-nothing", "20261205-prev")
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "cargoship delete s3://b/p/uploads/20261205-nothing")
+	assert.ErrorContains(t, err, "5 minutes")
+}
+
+// TestLoadPrevManifest_NoUploadID pins #1628's review of #1623: a
+// --prev-manifest that records no upload ID was refused as "upload ," by the
+// resume's check. It is a usage error that says what is wrong.
+func TestLoadPrevManifest_NoUploadID(t *testing.T) {
+	data, err := (&manifest.Manifest{Version: manifest.ManifestVersion}).ToJSON()
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "prev.json")
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+	_, err = loadPrevManifest(path)
+	require.Error(t, err)
+	assert.Equal(t, ExitUsage, ExitCode(err))
+	assert.ErrorContains(t, err, "records no upload ID")
+	assert.ErrorContains(t, err, path)
 }

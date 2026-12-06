@@ -142,8 +142,10 @@ Each state file contains upload progress, configuration, and file hashes.
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}
 			// #1628: SIGINT or SIGTERM stops the run as it stops upload's (#1244):
-			// it keeps what it stored and saves the state. It ran on a context
-			// nothing cancelled, so a signal killed it mid-run.
+			// it keeps what it stored and saves the partial manifest. It ran on a
+			// context nothing cancelled, so a signal killed it mid-run. A resumed
+			// run doesn't save the local state (the pipeline saves it only for a
+			// run that isn't a resume), so that stays as the first run left it.
 			runCtx, caughtSignal, stopSignals := cancelOnSignal(ctx)
 			result, err := pipe.Run(runCtx, state.SourceDir)
 			stopSignals()

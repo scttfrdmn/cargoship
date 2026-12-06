@@ -189,10 +189,16 @@ before that shows `Every file stored; resume writes the final manifest`: resume 
 to write the manifest.
 
 Since v0.52.0, `cargoship resume <upload-id>` stops on Ctrl-C or `SIGTERM` as an
-upload does. It saves both checkpoints, exits `130` or `143`, and names the
+upload does. It saves the partial manifest, exits `130` or `143`, and names the
 command that continues it. A resume that fails lists the errors that failed it,
 and keeps what it stored. Before v0.52.0 a signal killed it mid-run, and a
 failure said only `resume did not complete successfully`.
+
+A resumed run, whether `cargoship resume` or `upload --resume`, doesn't update
+the local state file: it stays as the run that started the upload last saved it.
+So `cargoship resume list` shows that run's progress, and the next resume still
+finds the upload. The partial manifest in S3 records what every run stored, and
+a resume skips those chunks whatever the local state says.
 
 ## Cleaning up
 
