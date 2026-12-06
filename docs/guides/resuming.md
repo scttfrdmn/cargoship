@@ -168,6 +168,13 @@ its final manifest is written. One that stored every file but was interrupted
 before that shows `Every file stored; resume writes the final manifest`: resume it
 to write the manifest.
 
+A resumed run, whether `cargoship resume` or `upload --resume`, keeps saving the
+upload's local state as it goes, so `resume list` shows how far the latest run
+got. The state keeps the settings and start time the upload was started with,
+and a save never records less progress than the state already holds. Before
+v0.52.0 a resumed run saved no local state, so `resume list`, and the prompt's
+1% rule, showed the first run's progress however far later runs got.
+
 ## Cleaning up
 
 State files are small, but they accumulate. `cargoship resume clean` removes them:
