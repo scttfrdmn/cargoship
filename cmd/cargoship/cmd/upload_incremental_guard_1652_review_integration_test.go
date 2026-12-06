@@ -260,16 +260,26 @@ func TestUpload_IncrementalNoWeakerThanASibling(t *testing.T) {
 // sixth finding: the version --prev-manifest names was listed and judged
 // before the scan, even when the scan found nothing to upload and no version
 // was written. A run with no changes now reads no more than it needs, so one
-// on a chain with an ancestor gone ends as "No changes", as there are none,
-// and writes nothing.
+// on a version the check refuses ends as "No changes", as there are none, and
+// writes nothing; with a change it is refused.
 func TestUpload_IncrementalWithNoChangesChecksNoParent(t *testing.T) {
-	e := newUploadEmulator(t)
+	e := newUploadEmulator(t) // KMS: skips without the emulator
+	k := e.newKey(t)
 	const prefix = "incr-guard-1652-nochange"
 	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1652 a\n", "b.txt": "cargoship-test 1652 b\n"})
-	ids := e.incrementalChainOf(t, src, prefix, 2)
-	e.deleteKeys(t, manifest.UploadKey(prefix, ids[0], manifest.ManifestFileNameGZ))
+	_, err := e.upload(t, src, prefix, "--kms-key-id", k)
+	require.NoError(t, err)
+	v1 := e.newUploadID(t, prefix)
+	prev := e.prevManifestFile(t, prefix, v1)
+	e.reputWithoutSSE(t, manifest.UploadKey(prefix, v1, manifest.ManifestFileNameGZ))
 
-	out, err := e.upload(t, src, prefix, "--incremental", "--prev-manifest", e.prevManifestFile(t, prefix, ids[1]))
+	out, err := e.upload(t, src, prefix, "--kms-key-id", k, "--incremental", "--prev-manifest", prev)
 	require.NoError(t, err, out)
-	assert.Equal(t, []string{ids[1]}, versionsUnder(t, e, prefix))
+	assert.Equal(t, []string{v1}, versionsUnder(t, e, prefix))
+
+	touchFile(t, src, "a.txt", "cargoship-test 1652 a, v2\n", time.Now().Add(-time.Hour))
+	out, err = e.upload(t, src, prefix, "--kms-key-id", k, "--incremental", "--prev-manifest", prev)
+	require.Error(t, err, out)
+	assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
+	assert.Equal(t, []string{v1}, versionsUnder(t, e, prefix))
 }

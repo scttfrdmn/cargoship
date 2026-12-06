@@ -767,18 +767,7 @@ Examples:
 					if err := located(lctx, prev); err != nil {
 						return err
 					}
-					if err := refuseIncrementalDowngrade(prev, kmsKeyID, encryptManifest); err != nil {
-						return err
-					}
-					// #1562, #1652 review: its stored state is recorded before it's
-					// judged, so a change after the judgment, during the scan, is
-					// seen when the new version is written, not taken as the
-					// baseline.
-					var err error
-					if parent, err = incrementalParent(lctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, prev.UploadID); err != nil {
-						return err
-					}
-					return judgeIncrementalParent(lctx, guarded, prev)
+					return refuseIncrementalDowngrade(prev, kmsKeyID, encryptManifest)
 				})
 				if err != nil {
 					return err
@@ -808,13 +797,28 @@ Examples:
 					jsonRes.Unchanged, jsonRes.PreviousUploadID = true, prevUploadID
 					return nil
 				}
+				// #1562, #1652 review: its stored state is recorded before it's
+				// judged, so a change after the judgment is seen when the new
+				// version is written, not taken as the baseline. Both wait for
+				// the plan (#1652 review): a run with no changes writes no
+				// version, so has none to check them for.
+				if parent, err = incrementalParent(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, prevUploadID); err != nil {
+					return err
+				}
+				if err := judgeIncrementalParent(ctx, guarded, plan.prev); err != nil {
+					return err
+				}
 				// #1562: numbered after the dataset's HEAD, not after --prev-manifest.
-				var heads []*manifest.Manifest
+				var heads datasetHeads
 				datasetID, versionOrdinal, heads = versionFromHead(ctx, cmd.ErrOrStderr(), plan, func(lctx context.Context) ([]*manifest.Manifest, error) {
 					return manifest.ListAllManifestsWithDecryption(lctx, guarded.s3, guarded.kmsClient(), guarded.bucket, guarded.prefix)
 				})
-				// #1652 review: and so no weaker than that HEAD.
-				if err := refuseHeadDowngrade(heads, prevUploadID, kmsKeyID, encryptManifest); err != nil {
+				// #1652 review: and so no weaker than any version it follows as
+				// HEAD, nor than a manifest that can't be read, which may be one.
+				if err := refuseHeadDowngrade(heads.versions, prevUploadID, kmsKeyID, encryptManifest); err != nil {
+					return err
+				}
+				if err := refuseUnreadHeadDowngrade(ctx, guarded.s3, bucket, prefix, heads.unread, kmsKeyID, encryptManifest); err != nil {
 					return err
 				}
 			}
@@ -1555,12 +1559,10 @@ func planIncrementalFrom(ctx context.Context, prev *manifest.Manifest, absPath s
 // When the destination can't be listed (a write-only role) plan's number
 // stands, with a warning.
 //
-// heads are the dataset's versions numbered next-1 when that is above
-// --prev-manifest's: the HEAD the new version follows, for its encryption
-// (refuseHeadDowngrade, #1652 review). Nil when the new version follows
-// --prev-manifest's.
+// heads are what the new version is held to besides --prev-manifest, for
+// its encryption (refuseHeadDowngrade, #1652 review).
 func versionFromHead(ctx context.Context, warn io.Writer, plan *incrementalPlan,
-	list func(context.Context) ([]*manifest.Manifest, error)) (datasetID string, ordinal int, heads []*manifest.Manifest) {
+	list func(context.Context) ([]*manifest.Manifest, error)) (datasetID string, ordinal int, heads datasetHeads) {
 	all, err := list(ctx)
 	var unreadable *manifest.UnreadableManifestsError
 	switch {
@@ -1568,23 +1570,48 @@ func versionFromHead(ctx context.Context, warn io.Writer, plan *incrementalPlan,
 		// The rest were read; one of these could be a newer version.
 		_, _ = fmt.Fprintf(warn, "⚠️  %d manifest(s) under the destination can't be read, so this version's number "+
 			"may repeat one of theirs: %v\n", len(unreadable.Manifests), err)
+		for _, u := range unreadable.Manifests {
+			if u.UploadID != plan.prevUploadID {
+				heads.unread = append(heads.unread, u)
+			}
+		}
 	case err != nil:
 		_, _ = fmt.Fprintf(warn, "⚠️  the destination's versions can't be listed (%v), so this upload is numbered %d, "+
 			"after --prev-manifest's; that repeats a number if the dataset has a newer version\n", err, plan.versionOrdinal)
-		return plan.datasetID, plan.versionOrdinal, nil
+		return plan.datasetID, plan.versionOrdinal, datasetHeads{}
 	}
 	id, next, ok := manifest.NextFullVersion(ctx, plan.prev, all)
-	if !ok || id != plan.datasetID || next <= plan.versionOrdinal {
-		return plan.datasetID, plan.versionOrdinal, nil
+	if !ok || id != plan.datasetID {
+		return plan.datasetID, plan.versionOrdinal, heads
 	}
 	base := max(plan.prev.VersionOrdinal, 1)
+	heads.versions = datasetVersions(ctx, all, plan.prev, id, base)
+	if next <= plan.versionOrdinal {
+		return plan.datasetID, plan.versionOrdinal, heads
+	}
 	_, _ = fmt.Fprintf(warn, "⚠️  --prev-manifest is version %d of dataset %s, whose newest version is %d. This upload is "+
 		"version %d, and builds on version %d: it uploads what changed since version %d\n", base, id, next-1, next, base, base)
-	return id, next, datasetVersions(ctx, all, plan.prev, id, next-1)
+	return id, next, heads
 }
 
-// datasetVersions returns the manifests among all numbered ordinal in
-// dataset datasetID, prev's, as manifest.NextFullVersion counts them.
+// datasetHeads are what an `upload --incremental` version is held to besides
+// --prev-manifest, for its encryption (#1652 review). It is numbered after the
+// dataset's newest version, so it follows every version numbered at or after
+// --prev-manifest's as the newest, a sibling of --prev-manifest (another
+// version at its number, a fork) included. Only the versions numbered as the
+// newest, and only when that was above --prev-manifest's, were held to.
+type datasetHeads struct {
+	// versions are the dataset's versions numbered at or after
+	// --prev-manifest's, other than it.
+	versions []*manifest.Manifest
+	// unread are the manifests under the destination, other than
+	// --prev-manifest's, that couldn't be read: any may be one of versions.
+	unread []manifest.UnreadableManifest
+}
+
+// datasetVersions returns the manifests among all, other than prev, numbered
+// from ordinal on in dataset datasetID, prev's, as manifest.NextFullVersion
+// counts them.
 func datasetVersions(ctx context.Context, all []*manifest.Manifest, prev *manifest.Manifest, datasetID string, ordinal int) []*manifest.Manifest {
 	byID := make(map[string]*manifest.Manifest, len(all)+1)
 	for _, m := range all {
@@ -1599,7 +1626,7 @@ func datasetVersions(ctx context.Context, all []*manifest.Manifest, prev *manife
 	}
 	var out []*manifest.Manifest
 	for _, m := range all {
-		if m.VersionOrdinal != ordinal {
+		if m.VersionOrdinal < ordinal || m.UploadID == prev.UploadID {
 			continue
 		}
 		if id, err := manifest.DatasetIDOf(ctx, m, fetch); err == nil && id == datasetID {
@@ -1756,20 +1783,83 @@ func refuseIncrementalDowngrade(prev *manifest.Manifest, kmsKeyID string, encryp
 
 // refuseHeadDowngrade fails an `upload --incremental` whose new version, the
 // dataset's HEAD once written (versionFromHead, #1562), would have weaker
-// encryption than heads, the versions it follows as HEAD (#1652 review). Its
-// encryption was held only to --prev-manifest's, so a plaintext version
-// written on an older plaintext one became HEAD above an encrypted one.
+// encryption than heads, the versions it follows as HEAD (#1652 review;
+// datasetHeads.versions). Its encryption was held only to --prev-manifest's,
+// so a plaintext version written on an older plaintext one became HEAD above
+// an encrypted one.
 func refuseHeadDowngrade(heads []*manifest.Manifest, prevUploadID, kmsKeyID string, encryptManifest bool) error {
 	for _, h := range heads {
 		if h.UploadID == prevUploadID {
 			continue
 		}
-		version := fmt.Sprintf("version %d of this dataset (upload %s), its newest, which this upload follows as HEAD,", h.VersionOrdinal, h.UploadID)
+		version := fmt.Sprintf("version %d of this dataset (upload %s), numbered at or after --prev-manifest's, which this "+
+			"upload follows as the newest version,", h.VersionOrdinal, h.UploadID)
 		if err := refuseWeakerEncryption(h, version, "upload without --incremental to store a full version", kmsKeyID, encryptManifest); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// refuseUnreadHeadDowngrade is refuseHeadDowngrade for the manifests under
+// the destination that couldn't be read (datasetHeads.unread, #1652 review):
+// any may be a version the new one follows as HEAD, an encrypted manifest
+// this role can't decrypt most of all, so the new version is held to the
+// encryption each is stored with, as HEAD requests show it (unreadEncryption).
+// They were left out, so a plaintext version was written above an encrypted
+// one that couldn't be read.
+func refuseUnreadHeadDowngrade(ctx context.Context, c manifest.S3ObjectReader, bucket, prefix string,
+	unread []manifest.UnreadableManifest, kmsKeyID string, encryptManifest bool) error {
+	if encryptManifest {
+		return nil // as strong as any: --encrypt-manifest needs --kms-key-id
+	}
+	for _, u := range unread {
+		kms, encrypted, what := unreadEncryption(ctx, c, bucket, prefix, u.UploadID)
+		var pass string
+		switch {
+		case encrypted:
+			pass = "--kms-key-id and --encrypt-manifest"
+		case kms && kmsKeyID == "":
+			pass = "--kms-key-id"
+		default:
+			continue
+		}
+		return fmt.Errorf("%w: upload %s, a manifest under the destination that can't be read (%v), %s, and may be a "+
+			"version of this dataset that this upload would follow as its newest; pass %s to keep its encryption, make it "+
+			"readable and retry, or upload without --incremental to store a full version",
+			ErrUsage, u.UploadID, u.Err, what, pass)
+	}
+	return nil
+}
+
+// unreadEncryption says how upload id's final manifest, one that couldn't be
+// read, is stored, from HEAD requests: as an encrypted manifest (kms and
+// encrypted both, as --encrypt-manifest needs a key), as a plaintext one
+// under a KMS key (kms), or under neither, when what is "". What the HEADs
+// can't show counts as the strongest it could be. what says which, for a
+// refusal.
+func unreadEncryption(ctx context.Context, c manifest.S3ObjectReader, bucket, prefix, id string) (kms, encrypted bool, what string) {
+	src, err := manifest.LocateManifest(ctx, c, bucket, prefix, id, true)
+	switch {
+	case err == nil:
+		return true, true, fmt.Sprintf("has an encrypted manifest, s3://%s/%s", src.Bucket, src.Key)
+	case !noManifestThere(err):
+		return true, true, fmt.Sprintf("can't be shown not to have an encrypted manifest (%v)", err)
+	}
+	if src, err = manifest.LocateManifest(ctx, c, bucket, prefix, id, false); err != nil {
+		if noManifestThere(err) {
+			return false, false, "" // deleted since it was listed
+		}
+		return true, true, fmt.Sprintf("can't be shown not to be encrypted (%v)", err)
+	}
+	out, err := c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(src.Key)})
+	switch {
+	case err != nil:
+		return true, false, fmt.Sprintf("has a plaintext manifest whose encryption can't be read (%v)", err)
+	case out.ServerSideEncryption == types.ServerSideEncryptionAwsKms, out.ServerSideEncryption == types.ServerSideEncryptionAwsKmsDsse:
+		return true, false, fmt.Sprintf("has a plaintext manifest stored under KMS key %s", aws.ToString(out.SSEKMSKeyId))
+	}
+	return false, false, ""
 }
 
 // incrementalRole is the role of the version an `upload --incremental`
