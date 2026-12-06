@@ -948,13 +948,94 @@ func (p *syncParent) unnamedData(m *manifest.Manifest) []string {
 // can't read the stored manifest to check its data, so the cycle builds on
 // the version as stored, as a restore reads it, and says so. It used to
 // upload every file again, warning that a delete had left the version
-// without its data. Otherwise the version is gone as far as the dataset goes
-// (#1638).
+// without its data. Only what a balance leaves counts (balanced): a direct
+// upload's lost file, or lost data beside a stray .DS_Store, a folder marker
+// or another tool's leftover, is lost data (#1758 review). Otherwise the
+// version is gone as far as the dataset goes (#1638).
 func lostCachedParent(parent *syncParent, cached *manifest.Manifest, lost *parentDataLostError) cachedParentCheck {
-	if unnamed := parent.unnamedData(cached); len(unnamed) > 0 {
+	if unnamed := parent.unnamedData(cached); parent.balanced(cached, lost.lost, unnamed) {
 		return cachedParentCheck{parent: parent, warning: lost.rewrittenWarning(unnamed)}
 	}
 	return cachedParentCheck{gone: true, warning: lost.cacheWarning()}
+}
+
+// balanced reports whether lost, the data objects m names that are gone
+// (checkData), and unnamed, the data objects stored under the parent's roots
+// that m doesn't name (unnamedData), are what `cargoship balance --execute`
+// leaves of the version m records (#1751, #1758 review). A balance vacates
+// only chunks, and stores only chunks under its own names in their place, so
+// every lost key must be one of m's chunks, and every unnamed one a balance
+// chunk, and there must be at least one.
+func (p *syncParent) balanced(m *manifest.Manifest, lost, unnamed []string) bool {
+	if len(unnamed) == 0 {
+		return false
+	}
+	at := manifest.NewObjectKeys(m, p.prefix)
+	chunks := make(map[string]bool, len(m.Chunks))
+	for i := range m.Chunks {
+		if k := m.Chunks[i].S3Key; k != "" {
+			chunks[at.Key(k)] = true
+		}
+	}
+	for _, k := range lost {
+		if !chunks[k] {
+			return false
+		}
+	}
+	for _, k := range unnamed {
+		if !p.isBalanceChunk(k) {
+			return false
+		}
+	}
+	return true
+}
+
+// isBalanceChunk reports whether k, a key under the parent's roots, is named
+// as `cargoship balance --execute` names the chunks it stores: pipeline's
+// executeRebalancing writes uploads/<id>/shard-N/chunk-rebalance-M.tar.zst,
+// or .tar uncompressed.
+func (p *syncParent) isBalanceChunk(k string) bool {
+	for _, root := range uploadRoots(p.prefix, p.uploadID) {
+		if rel, ok := strings.CutPrefix(k, root); ok {
+			return balanceChunkName(rel)
+		}
+	}
+	return false
+}
+
+// balanceChunkName reports whether rel, a key relative to a version's root,
+// is shard-N/chunk-rebalance-M.tar.zst or shard-N/chunk-rebalance-M.tar.
+func balanceChunkName(rel string) bool {
+	shard, name, ok := strings.Cut(rel, "/")
+	if !ok {
+		return false
+	}
+	if n, ok := strings.CutPrefix(shard, "shard-"); !ok || !isDecimal(n) {
+		return false
+	}
+	name, ok = strings.CutPrefix(name, "chunk-rebalance-")
+	if !ok {
+		return false
+	}
+	for _, ext := range []string{".tar.zst", ".tar"} {
+		if id, ok := strings.CutSuffix(name, ext); ok && isDecimal(id) {
+			return true
+		}
+	}
+	return false
+}
+
+// isDecimal reports whether s is one or more ASCII digits.
+func isDecimal(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // parentDataLostError is a sync refusing to build on a version whose

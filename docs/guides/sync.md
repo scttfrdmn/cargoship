@@ -401,6 +401,12 @@ their place, which an interrupted delete never leaves. Its cycle builds on the
 balanced version as a restore reads it, and its heartbeat warning says the
 version was rewritten and that the writer, which can't read the new manifest,
 couldn't check its data ([#1751](https://github.com/scttfrdmn/cargoship/issues/1751)).
+Only what a balance leaves counts as a rewrite. Every object the cache names
+that is gone must be a chunk, and everything else stored under the version's
+`uploads/<id>/` must be a chunk under a balance's name
+(`shard-N/chunk-rebalance-M.tar.zst`, or `.tar` uncompressed). A direct upload's
+lost file, or lost data beside anything else, such as a stray `.DS_Store` or a
+folder marker, is lost data, and the cycle uploads a full version.
 
 ## JSON output
 

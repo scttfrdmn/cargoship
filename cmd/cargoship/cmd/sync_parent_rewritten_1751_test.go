@@ -24,6 +24,7 @@ func TestLostCachedParent(t *testing.T) {
 	tests := []struct {
 		name    string
 		cached  []string // chunk keys the cached manifest names, relative to the parent's root
+		direct  []string // its direct upload's file keys, relative to the parent's root
 		listed  []string // keys under p/
 		unnamed []string // nil: not rewritten
 		intact  bool     // checkData finds nothing gone
@@ -44,6 +45,31 @@ func TestLostCachedParent(t *testing.T) {
 		{name: "nothing gone is nothing rewritten", cached: []string{chunk0},
 			listed: []string{own + chunk0, own + "shard-1/chunk-rebalance-1.tar.zst", own + manifest.ManifestFileNameGZ},
 			intact: true},
+		{name: "balanced, uncompressed", cached: []string{chunk0, chunk1},
+			listed:  []string{own + chunk1, own + "shard-2/chunk-rebalance-3.tar", own + manifest.ManifestFileNameGZ},
+			unnamed: []string{own + "shard-2/chunk-rebalance-3.tar"}},
+		{name: "balanced, at the pre-#1012 root", cached: []string{chunk0, chunk1},
+			listed: []string{own + chunk1, "p//uploads/" + parent + "/shard-2/chunk-rebalance-3.tar.zst",
+				own + manifest.ManifestFileNameGZ},
+			unnamed: []string{"p//uploads/" + parent + "/shard-2/chunk-rebalance-3.tar.zst"}},
+		// #1758 round 3, item 5: lost data beside any unnamed object was
+		// called a rewrite. A balance vacates only chunks, and stores only
+		// chunk-rebalance-N chunks in their place, so anything else is lost.
+		{name: "a direct upload's file lost next to a stray object", direct: []string{"files/a.txt", "files/b.txt"},
+			listed: []string{own + "files/b.txt", own + ".DS_Store", own + manifest.ManifestFileNameGZ}},
+		{name: "a chunk lost next to a stray object", cached: []string{chunk0, chunk1},
+			listed: []string{own + chunk1, own + ".DS_Store", own + manifest.ManifestFileNameGZ}},
+		{name: "a chunk lost next to a folder marker", cached: []string{chunk0, chunk1},
+			listed: []string{own + chunk1, own + "shard-0/", own + manifest.ManifestFileNameGZ}},
+		{name: "a chunk lost next to a chunk not under a balance's name", cached: []string{chunk0, chunk1},
+			listed: []string{own + chunk1, own + "shard-2/chunk-7.tar.zst", own + manifest.ManifestFileNameGZ}},
+		{name: "a chunk lost next to a balance's chunk with another extension", cached: []string{chunk0, chunk1},
+			listed: []string{own + chunk1, own + "shard-2/chunk-rebalance-3.tar.gz", own + manifest.ManifestFileNameGZ}},
+		{name: "a balance's chunk beside a stray object", cached: []string{chunk0, chunk1},
+			listed: []string{own + chunk1, own + "shard-2/chunk-rebalance-3.tar.zst", own + ".DS_Store",
+				own + manifest.ManifestFileNameGZ}},
+		{name: "a direct file lost next to a balance's chunk", cached: []string{chunk0}, direct: []string{"files/a.txt"},
+			listed: []string{own + chunk0, own + "shard-2/chunk-rebalance-3.tar", own + manifest.ManifestFileNameGZ}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -52,6 +78,9 @@ func TestLostCachedParent(t *testing.T) {
 				key := "uploads/" + parent + "/" + k
 				m.Chunks = append(m.Chunks, manifest.ChunkEntry{ID: i, S3Key: key})
 				m.Files = append(m.Files, manifest.FileEntry{Path: k + ".txt", S3Key: key, ChunkID: i})
+			}
+			for _, k := range tt.direct {
+				m.Files = append(m.Files, manifest.FileEntry{Path: k, S3Key: "uploads/" + parent + "/" + k})
 			}
 			p := &syncParent{bucket: "b", prefix: "p", uploadID: parent, objects: map[string]string{}}
 			for _, k := range tt.listed {
@@ -81,6 +110,32 @@ func TestLostCachedParent(t *testing.T) {
 			assert.Contains(t, warning, tt.unnamed[0], "and one stored in its place")
 			assert.NotContains(t, warning, "delete", "nothing says a delete removed them")
 		})
+	}
+}
+
+// TestBalanceChunkName: the names `cargoship balance --execute` gives the
+// chunks it stores (pipeline.executeRebalancing), and nothing else (#1758
+// review).
+func TestBalanceChunkName(t *testing.T) {
+	for rel, want := range map[string]bool{
+		"shard-2/chunk-rebalance-3.tar.zst":    true,
+		"shard-12/chunk-rebalance-140.tar":     true,
+		"shard-2/chunk-3.tar.zst":              false,
+		"shard-2/chunk-rebalance-3.tar.gz":     false,
+		"shard-2/chunk-rebalance-.tar.zst":     false,
+		"shard-2/chunk-rebalance-3x.tar.zst":   false,
+		"shard-/chunk-rebalance-3.tar.zst":     false,
+		"shard-a/chunk-rebalance-3.tar.zst":    false,
+		"chunk-rebalance-3.tar.zst":            false,
+		"x/shard-2/chunk-rebalance-3.tar.zst":  false,
+		"shard-2/chunk-rebalance-3.tar.zst/x":  false,
+		"shard-2/sub/chunk-rebalance-3.tar":    false,
+		".DS_Store":                            false,
+		"shard-0/":                             false,
+		"files/shard-2/chunk-rebalance-3.tar":  false,
+		"shard-2/chunk-rebalance-3.tar.zst.gz": false,
+	} {
+		assert.Equal(t, want, balanceChunkName(rel), rel)
 	}
 }
 
