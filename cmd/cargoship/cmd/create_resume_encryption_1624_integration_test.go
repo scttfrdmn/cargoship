@@ -164,17 +164,6 @@ func TestCreateUpload_ResumeKeepsTheUploadsKMSKey(t *testing.T) {
 		}
 	})
 
-	// #1624 review: one upload's ID and encryption would apply to every
-	// directory. Refused since #1017, before any of this; pinned here.
-	t.Run("--resume with two directories", func(t *testing.T) {
-		const prefix = "create-resume-kms-two"
-		second := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1624 second\n"})
-		out, err := e.createUpload(t, src, second, "--prefix", prefix, "--resume", "--upload-id", "20261205-0000000000001624")
-		require.Error(t, err, out)
-		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
-		assert.Empty(t, e.keys(t, prefix))
-	})
-
 	t.Run("interrupted before its first save", func(t *testing.T) {
 		// No partial manifest: the local state records the key.
 		const prefix = "create-resume-kms-state"

@@ -2,6 +2,7 @@ package resume
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,6 +17,11 @@ const (
 	// StateTempExtension is used for atomic writes
 	StateTempExtension = ".json.tmp"
 )
+
+// ErrStateNotFound is LoadState's error when no state is saved for the upload
+// ID. Any other error means a state may be saved but can't be read (#1624
+// review), which a caller must not take for none.
+var ErrStateNotFound = errors.New("state file not found")
 
 // GetStateDir returns the directory where state files are stored
 // Default: ~/.cargoship/state/
@@ -107,7 +113,7 @@ func LoadState(uploadID string) (*UploadState, error) {
 	data, err := os.ReadFile(stateFile)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("state file not found for upload ID: %s", uploadID)
+			return nil, fmt.Errorf("%w for upload ID: %s", ErrStateNotFound, uploadID)
 		}
 		return nil, fmt.Errorf("failed to read state file: %w", err)
 	}

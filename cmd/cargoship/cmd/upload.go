@@ -1842,8 +1842,12 @@ func resumeEncryptionOr(state *resume.UploadState, f encryptionFlags, restart st
 		return "", false, fmt.Errorf("%w: upload %s was started with --kms-key-id %s, and --kms-key-id \"\" would store the "+
 			"rest without it; resume it without the flag, %s", ErrUsage, state.UploadID, state.KMSKeyID, restart)
 	case state.KMSKeyID != "" && f.kmsKeyID != "" && f.kmsKeyID != state.KMSKeyID:
-		return "", false, fmt.Errorf("%w: upload %s was started with --kms-key-id %s, not %s; resume it with the same key, %s",
-			ErrUsage, state.UploadID, state.KMSKeyID, f.keySource(), restart)
+		// #1624 review: the key is compared as written, so an alias, key ID
+		// or ARN of the same key is refused too; the refusal says so.
+		return "", false, fmt.Errorf("%w: upload %s was started with --kms-key-id %s, not %s; resume it with the same key, "+
+			"written as it was then (%s: an alias, key ID or ARN of the same key counts as another), or without "+
+			"--kms-key-id to take it, %s",
+			ErrUsage, state.UploadID, state.KMSKeyID, f.keySource(), state.KMSKeyID, restart)
 	case !state.EncryptManifest && f.encryptManifest:
 		return "", false, fmt.Errorf("%w: upload %s was started without --encrypt-manifest; resume it without the flag, %s",
 			ErrUsage, state.UploadID, restart)

@@ -95,6 +95,17 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   upload's partial manifest records; run it without `--resume` to start a new
   upload instead. Before v0.52.0 it stored the rest of the chunks without the
   key when `--kms-key-id` wasn't repeated, while the manifest recorded the key.
+  The key is compared as written: an alias, key ID or ARN of the same key counts
+  as another, so leave `--kms-key-id` out to take the upload's own.
+  `security.require_encryption` is checked against the key the resume takes,
+  so a resume without `--kms-key-id` of an upload that has a key isn't refused.
+  A resume of another source's upload is refused for that first. An upload
+  started with `--encrypt-manifest` is refused (exit `2`), naming
+  `cargoship resume <upload-id>` (on the host that started it, which holds its
+  resume state), also when only its encrypted partial manifest is there. A local
+  resume state that can't be read (a corrupt file) fails the resume (exit `1`)
+  rather than counting as none: remove the file under `~/.cargoship/state/`,
+  or run without `--resume`.
 - **Settings.** `cargoship resume <upload-id>` rebuilds every upload setting from the
   saved state, including per-file checksums, exclude patterns and `--tag-chunks`.
 - **Budgets.** `cargoship resume` checks the upload's project budget for what is

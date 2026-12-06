@@ -255,8 +255,12 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 	if !cmd.Flags().Changed("kms-key-id") && settings.KMSKeyID != "" {
 		kmsKeyID = settings.KMSKeyID
 	}
-	if err := requireEncryption(settings, kmsKeyID, "create upload"); err != nil {
-		return err
+	// #1624 review: a resume is checked once it has taken the upload's key,
+	// below, so a keyless resume of an upload that has one isn't refused.
+	if !resumeMode {
+		if err := requireEncryption(settings, kmsKeyID, "create upload"); err != nil {
+			return err
+		}
 	}
 
 	// Build HTTP transport configuration based on network profile and flags
@@ -444,20 +448,30 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 	// --resume's rules (#1527). Without --kms-key-id the rest of the chunks
 	// were stored without the key, while the manifest recorded it.
 	if resumeMode {
-		started, err := storedResumeEncryption(ctx, s3Client, bucket, prefix, pipelineConfig.ResumeUploadID)
+		started, err := storedResumeEncryption(ctx, s3Client, bucket, prefix, sourceDirs[0], pipelineConfig.ResumeUploadID)
 		if err != nil {
 			return err
 		}
 		if started != nil {
 			if started.EncryptManifest {
+				// #1624 review: found by its encrypted partial manifest alone
+				// (no local state), it is resumed where it was started.
+				where := ""
+				if started.SourceDir == "" {
+					where = " on the host that started it, which holds its resume state"
+				}
 				return fmt.Errorf("%w: upload %s was started with --encrypt-manifest, which create upload doesn't take; "+
-					"resume it with `cargoship resume %s`", ErrUsage, started.UploadID, started.UploadID)
+					"resume it with `cargoship resume %s`%s", ErrUsage, started.UploadID, started.UploadID, where)
 			}
 			if kmsKeyID, _, err = resumeEncryptionOr(started, encryptionFlags{kmsKeyID: kmsKeyID, keySet: cmd.Flags().Changed("kms-key-id")},
 				"or run it without --resume to start a new upload"); err != nil {
 				return err
 			}
 			pipelineConfig.KMSKeyID = kmsKeyID
+		}
+		// #1459, #1624 review: with the upload's key taken.
+		if err := requireEncryption(settings, kmsKeyID, "create upload"); err != nil {
+			return err
 		}
 	}
 
@@ -716,10 +730,25 @@ func createUploadTextProgress(w io.Writer) func(pipeline.Progress) {
 // it has none because it was interrupted before the first save, what its local
 // resume state records. Nil when neither is there; the resume then starts the
 // upload afresh under the ID.
-func storedResumeEncryption(ctx context.Context, client *s3.Client, bucket, prefix, id string) (*resume.UploadState, error) {
+//
+// #1624 review:
+//   - An upload of another source or destination than source to
+//     bucket/prefix is refused for that first, as the pipeline would refuse
+//     it (pipeline.ResumeTargetMismatch, #1435), not for its key.
+//   - An upload with only an encrypted partial manifest (--encrypt-manifest),
+//     resumed where its local state isn't, records EncryptManifest, with no
+//     SourceDir.
+//   - A local state that can't be read is an error, not "no state": taking
+//     it for none stored the rest under the bucket's default encryption.
+//     The not-found predicate is the pipeline's too (isNoSuchKeyErr).
+func storedResumeEncryption(ctx context.Context, client *s3.Client, bucket, prefix, source, id string) (*resume.UploadState, error) {
 	m, err := manifest.DownloadPartialManifestFromS3(ctx, client, bucket, prefix, id)
 	switch {
 	case err == nil:
+		if err := pipeline.ResumeTargetMismatch(m, source, bucket, prefix); err != nil {
+			return nil, fmt.Errorf("refusing to resume: %w; resuming it would add this run's files to it. "+
+				"Resume it with the source and destination it was started with, or start a new upload", err)
+		}
 		started := &resume.UploadState{UploadID: id}
 		if e := m.Encryption; e != nil {
 			started.KMSKeyID, started.EncryptManifest = e.DataKMSKeyID, e.ManifestEncrypted
@@ -728,10 +757,44 @@ func storedResumeEncryption(ctx context.Context, client *s3.Client, bucket, pref
 	case !manifest.IsNotFound(err):
 		return nil, fmt.Errorf("read the partial manifest of upload %s to resume it with its encryption: %w", id, err)
 	}
-	if st, lerr := resume.LoadState(id); lerr == nil && st.Bucket == bucket && manifest.NormalizePrefix(st.Prefix) == prefix {
-		return st, nil
+	st, err := resume.LoadState(id)
+	switch {
+	case err == nil:
+		if st.Bucket == bucket && manifest.NormalizePrefix(st.Prefix) == prefix {
+			return st, nil
+		}
+	case !errors.Is(err, resume.ErrStateNotFound):
+		return nil, fmt.Errorf("read the resume state of upload %s to resume it with its encryption: %w", id, err)
+	}
+	encrypted, err := hasEncryptedPartial(ctx, client, bucket, prefix, id)
+	switch {
+	case err != nil:
+		return nil, err
+	case encrypted:
+		return &resume.UploadState{UploadID: id, EncryptManifest: true}, nil
 	}
 	return nil, nil
+}
+
+// hasEncryptedPartial reports whether upload id has an encrypted partial
+// manifest under bucket/prefix, at either key layout (#1012), with HEAD
+// requests: create upload can't read one (it takes no --encrypt-manifest).
+// A HEAD S3 refuses (a reader without s3:ListBucket gets 403 for a missing
+// object) counts as none, as the pipeline's own look does.
+func hasEncryptedPartial(ctx context.Context, client *s3.Client, bucket, prefix, id string) (bool, error) {
+	for _, base := range manifest.UploadsPrefixes(prefix) {
+		key := base + id + "/" + manifest.PartialEncryptedManifestFileNameGZ
+		_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+		switch {
+		case err == nil:
+			return true, nil
+		case isAccessDenied(err):
+			return false, nil
+		case !manifest.IsNotFound(err):
+			return false, fmt.Errorf("HEAD s3://%s/%s to resume upload %s with its encryption: %w", bucket, key, id, err)
+		}
+	}
+	return false, nil
 }
 
 // partialReader reads the plaintext partial manifest of upload uploadID.
