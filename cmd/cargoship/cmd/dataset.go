@@ -473,16 +473,7 @@ func selectDatasetVersion(ctx context.Context, all []*manifest.Manifest, fetch m
 	case version > 0:
 		return selectOrdinal(members, datasetID, version)
 	case !asOf.IsZero():
-		var best *manifest.Manifest
-		for _, m := range members {
-			if !m.CreatedAt.After(asOf) && (best == nil || m.CreatedAt.After(best.CreatedAt)) {
-				best = m
-			}
-		}
-		if best == nil {
-			return nil, fmt.Errorf("dataset %q has no version at or before %s", datasetID, asOf.Format("2006-01-02"))
-		}
-		return best, nil
+		return selectAsOf(members, datasetID, asOf)
 	default:
 		return datasetHead(members), nil
 	}
@@ -498,6 +489,69 @@ func datasetHead(members []*manifest.Manifest) *manifest.Manifest {
 		}
 	}
 	return best
+}
+
+// selectAsOf picks the version of a dataset that was its newest at asOf
+// (#1640). A version counts from its effective time: the newest CreatedAt of
+// it and its ancestors. A writer's clock that stepped back (#1453) can record
+// a version as older than the one it builds on, and picking by its own
+// CreatedAt returned a version holding changes made after asOf. In a forked
+// dataset the version on HEAD's line wins, as selectOrdinal picks (#1454,
+// #1621): another branch's version is taken only when no version on HEAD's
+// line is old enough, as for versions that record no parent at all.
+func selectAsOf(members []*manifest.Manifest, datasetID string, asOf time.Time) (*manifest.Manifest, error) {
+	byID := make(map[string]*manifest.Manifest, len(members))
+	for _, m := range members {
+		byID[m.UploadID] = m
+	}
+	effective := func(m *manifest.Manifest) time.Time {
+		at := m.CreatedAt
+		seen := map[string]bool{m.UploadID: true}
+		for p := byID[m.PreviousManifestID]; p != nil && !seen[p.UploadID]; p = byID[p.PreviousManifestID] {
+			seen[p.UploadID] = true
+			if p.CreatedAt.After(at) {
+				at = p.CreatedAt
+			}
+		}
+		return at
+	}
+	onLine := headLine(members, byID)
+	// newer reports whether m, at its effective time at, is a later version
+	// than best: by time, then, for versions of one time, by version number.
+	newer := func(m *manifest.Manifest, at time.Time, best *manifest.Manifest, bestAt time.Time) bool {
+		return best == nil || at.After(bestAt) || at.Equal(bestAt) && m.VersionOrdinal > best.VersionOrdinal
+	}
+	var best, line *manifest.Manifest
+	var bestAt, lineAt time.Time
+	for _, m := range members {
+		at := effective(m)
+		if at.After(asOf) {
+			continue
+		}
+		if newer(m, at, best, bestAt) {
+			best, bestAt = m, at
+		}
+		if onLine[m.UploadID] && newer(m, at, line, lineAt) {
+			line, lineAt = m, at
+		}
+	}
+	switch {
+	case line != nil:
+		return line, nil
+	case best != nil:
+		return best, nil
+	}
+	return nil, fmt.Errorf("dataset %q has no version at or before %s", datasetID, asOf.Format("2006-01-02"))
+}
+
+// headLine returns the upload IDs of a dataset's HEAD (datasetHead) and of
+// each ancestor of it among members.
+func headLine(members []*manifest.Manifest, byID map[string]*manifest.Manifest) map[string]bool {
+	onLine := map[string]bool{}
+	for cur := datasetHead(members); cur != nil && !onLine[cur.UploadID]; cur = byID[cur.PreviousManifestID] {
+		onLine[cur.UploadID] = true
+	}
+	return onLine
 }
 
 // selectOrdinal picks version n of a dataset. In a forked dataset (two syncs
@@ -523,10 +577,7 @@ func selectOrdinal(members []*manifest.Manifest, datasetID string, n int) (*mani
 		byID[m.UploadID] = m
 	}
 	head := datasetHead(members)
-	onLine := map[string]bool{}
-	for cur := head; cur != nil && !onLine[cur.UploadID]; cur = byID[cur.PreviousManifestID] {
-		onLine[cur.UploadID] = true
-	}
+	onLine := headLine(members, byID)
 	for _, c := range cands {
 		if onLine[c.UploadID] {
 			return c, nil
