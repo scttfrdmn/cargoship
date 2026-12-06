@@ -69,20 +69,36 @@ type SilentWriter struct {
 	// CompletedBackup reports whether the writer has a final manifest, so has
 	// finished at least one backup.
 	CompletedBackup bool
+	// UnfinishedUploads is how many of the writer's uploads have objects and
+	// no final manifest (#1614): each start of a backup that didn't finish.
+	UnfinishedUploads int
 	// ListErr is why the writer's objects couldn't be listed, which leaves
-	// LastActivity and CompletedBackup unknown.
+	// LastActivity, CompletedBackup and UnfinishedUploads unknown.
 	ListErr error
 }
+
+// MaxFirstBackupStarts is how many times a writer's first backup may have
+// started, none of them finished, and the writer still count as in its first
+// backup (#1614). A sync can't resume, so each restart of the agent starts
+// the backup over under a new upload, and the one that crashed leaves its
+// chunks. A reboot or a container update during a long first backup is a
+// restart or two, so two starts are tolerated; a third is taken as an agent
+// that crash-loops, which writes chunks and never a heartbeat and would
+// otherwise be "in its first backup" for as long as it kept crashing.
+const MaxFirstBackupStarts = 2
 
 // InFirstBackup reports whether s is a new writer still in its first backup
 // at now. An agent writes its first heartbeat when its first cycle ends, so
 // until then it has data and no heartbeat. It is in its first backup while it
-// has no status.json at all, no completed backup, and an object written within
-// threshold. A writer whose uploads stopped for longer than threshold, or that
-// completed a backup without a heartbeat, or whose heartbeat doesn't parse, is
-// not; fleet monitor counts it as stale.
+// has no status.json at all, no completed backup, an object written within
+// threshold, and no more than MaxFirstBackupStarts unfinished uploads. A
+// writer whose uploads stopped for longer than threshold, or that completed a
+// backup without a heartbeat, or whose heartbeat doesn't parse, or whose
+// first backup started over more often than that, is not; fleet monitor
+// counts it as stale.
 func (s SilentWriter) InFirstBackup(now time.Time, threshold time.Duration) bool {
 	return !s.Unparseable && s.ListErr == nil && !s.CompletedBackup &&
+		s.UnfinishedUploads <= MaxFirstBackupStarts &&
 		!s.LastActivity.IsZero() && now.Sub(s.LastActivity) <= threshold
 }
 
@@ -357,11 +373,12 @@ var finalManifestNames = map[string]bool{
 }
 
 // describeSilentWriter lists the objects under writerPrefix, a writer with no
-// usable heartbeat, to find when it last wrote an object and whether it has
-// finished a backup.
+// usable heartbeat, to find when it last wrote an object, whether it has
+// finished a backup, and how many of its uploads it didn't finish.
 func describeSilentWriter(ctx context.Context, api s3ReadAPI, bucket, writerPrefix string, unparseable bool) SilentWriter {
 	s := SilentWriter{WriterID: path.Base(writerPrefix), Unparseable: unparseable}
 	uploads := manifest.UploadsPrefixes(writerPrefix)
+	finished := map[string]bool{} // upload id -> has a final manifest
 	pager := s3.NewListObjectsV2Paginator(api, &s3.ListObjectsV2Input{
 		Bucket: aws.String(bucket),
 		Prefix: aws.String(writerPrefix + "/"),
@@ -376,23 +393,34 @@ func describeSilentWriter(ctx context.Context, api s3ReadAPI, bucket, writerPref
 			if t := aws.ToTime(obj.LastModified); t.After(s.LastActivity) {
 				s.LastActivity = t
 			}
-			if !s.CompletedBackup && isFinalManifestKey(uploads, aws.ToString(obj.Key)) {
+			id, final, ok := uploadOfKey(uploads, aws.ToString(obj.Key))
+			if !ok {
+				continue
+			}
+			finished[id] = finished[id] || final
+			if final {
 				s.CompletedBackup = true
 			}
+		}
+	}
+	for _, done := range finished {
+		if !done {
+			s.UnfinishedUploads++
 		}
 	}
 	return s
 }
 
-// isFinalManifestKey reports whether key is an upload's final manifest under
-// one of uploadsPrefixes.
-func isFinalManifestKey(uploadsPrefixes []string, key string) bool {
+// uploadOfKey returns the id of the upload key belongs to, under one of
+// uploadsPrefixes, and whether key is that upload's final manifest. ok is
+// false for a key that is no upload's.
+func uploadOfKey(uploadsPrefixes []string, key string) (id string, final, ok bool) {
 	for _, p := range uploadsPrefixes {
-		if _, name, ok := manifest.UploadIDFromKey(p, key); ok && finalManifestNames[name] {
-			return true
+		if id, name, found := manifest.UploadIDFromKey(p, key); found {
+			return id, finalManifestNames[name], true
 		}
 	}
-	return false
+	return "", false, false
 }
 
 // WriterIDFromPrefix returns the writer ID of prefix when it is a writer's

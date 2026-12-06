@@ -964,6 +964,19 @@ func cycleInterval(flag time.Duration, flagSet bool, scan, minimum time.Duration
 // either (cycleInterval).
 func validateGhostshipConfig(cfg *launch.GhostShipConfig) []launch.ConfigIssue {
 	issues := launch.ValidateConfig(cfg)
+	// #1614: before it is deployed, a watch path must be absolute and clean.
+	// An agent checks the path as written for links, so it doesn't refuse
+	// one it already runs.
+	for i, wp := range cfg.WatchPaths {
+		if wp.Path == "" {
+			continue // ValidateConfig says so
+		}
+		if why := watchPathProblem(wp.Path); why != "" {
+			issues = append(issues, launch.ConfigIssue{Severity: launch.SeverityError, Field: fmt.Sprintf("watch_paths[%d].path", i),
+				Message: fmt.Sprintf("watch path %q %s: give the directory as an absolute, clean path, the form the agent "+
+					"pins and compares it in (#1614)", wp.Path, why)})
+		}
+	}
 	switch {
 	case cfg.ScanInterval < 0:
 		issues = append(issues, launch.ConfigIssue{Severity: launch.SeverityError, Field: "scan_interval",
@@ -975,6 +988,42 @@ func validateGhostshipConfig(cfg *launch.GhostShipConfig) []launch.ConfigIssue {
 				"writer's prefix and writes a heartbeat (#1612)", minScanInterval, cfg.ScanInterval)})
 	}
 	return issues
+}
+
+// watchPathProblem says why p isn't an absolute, clean watch path, or "" when
+// it is (#1614). A config is signed on the operator's machine for an agent
+// that may run another OS, so both forms are accepted, whatever this one is:
+// a POSIX path (/data) and a Windows one (C:\data, \\server\share). Clean
+// means no "." or ".." segment, and no empty one: no doubled separator, and
+// none at the end but the root's. A ".." after a link resolves from the
+// link's target, so /x/link/../secret names a directory other than it reads
+// as.
+func watchPathProblem(p string) string {
+	var rest string
+	switch {
+	case strings.HasPrefix(p, `\\`):
+		rest = p[2:]
+	case len(p) >= 3 && p[1] == ':' && (p[2] == '\\' || p[2] == '/') &&
+		('a' <= p[0] && p[0] <= 'z' || 'A' <= p[0] && p[0] <= 'Z'):
+		rest = p[3:]
+	case strings.HasPrefix(p, "/"):
+		rest = p[1:]
+	default:
+		return "isn't absolute"
+	}
+	if rest == "" {
+		return "" // a root
+	}
+	// Either separator, as the agent's OS may be the other one.
+	for _, seg := range strings.Split(strings.ReplaceAll(rest, `\`, "/"), "/") {
+		switch seg {
+		case ".", "..":
+			return `has a "." or ".." segment`
+		case "":
+			return "has an empty segment (a doubled separator, or one at the end)"
+		}
+	}
+	return ""
 }
 
 // recordCycleResult updates ss, a source's heartbeat entry, after a cycle of

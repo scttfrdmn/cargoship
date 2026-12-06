@@ -303,6 +303,43 @@ func TestListWriterStatuses_SilentWriterObjects(t *testing.T) {
 	}
 }
 
+// TestListWriterStatuses_CountsUnfinishedUploads pins #1614 item 3: a first
+// backup that crash-loops writes chunks under a new upload on each restart,
+// as a sync can't resume, and never a heartbeat, so it showed "first backup
+// in progress" for as long as it kept failing. The listing counts the
+// writer's uploads with objects and no final manifest.
+func TestListWriterStatuses_CountsUnfinishedUploads(t *testing.T) {
+	api := &fakeReadAPI{
+		commonPrefixes: []string{"nas/writers/loop/", "nas/writers/done/"},
+		keys: []string{
+			"nas/writers/loop/uploads/u1/shard-0/chunk-0.tar.zst",
+			"nas/writers/loop/uploads/u1/shard-0/chunk-1.tar.zst",
+			"nas/writers/loop/uploads/u2/shard-0/chunk-0.tar.zst",
+			"nas/writers/loop/uploads/u3/shard-0/chunk-0.tar.zst",
+			"nas/writers/done/uploads/u1/shard-0/chunk-0.tar.zst",
+			"nas/writers/done/uploads/u1/manifest.json.gz",
+			"nas/writers/done/uploads/u2/shard-0/chunk-0.tar.zst",
+		},
+	}
+	_, silent, err := ListWriterStatuses(context.Background(), api, "bucket", "nas")
+	if err != nil {
+		t.Fatalf("ListWriterStatuses: %v", err)
+	}
+	byID := map[string]SilentWriter{}
+	for _, s := range silent {
+		byID[s.WriterID] = s
+	}
+	if got := byID["loop"].UnfinishedUploads; got != 3 {
+		t.Errorf("loop: UnfinishedUploads = %d, want 3 (u1, u2 and u3, none with a final manifest)", got)
+	}
+	if got := byID["done"].UnfinishedUploads; got != 1 {
+		t.Errorf("done: UnfinishedUploads = %d, want 1 (u2; u1 has its final manifest)", got)
+	}
+	if byID["loop"].InFirstBackup(fakeModTime, time.Hour) {
+		t.Error("a first backup started three times, none finished, is still called in progress")
+	}
+}
+
 // TestSilentWriter_InFirstBackup pins the grace rule (#1342): only a writer
 // with no heartbeat at all, no completed backup, and an object written within
 // the threshold is a new writer in its first backup.
@@ -321,6 +358,11 @@ func TestSilentWriter_InFirstBackup(t *testing.T) {
 		{"unparseable heartbeat", SilentWriter{LastActivity: now.Add(-time.Minute), Unparseable: true}, false},
 		{"objects not listed", SilentWriter{ListErr: errors.New("denied")}, false},
 		{"no objects found", SilentWriter{}, false},
+		// #1614 item 3: a sync can't resume, so each restart of a first
+		// backup starts another upload. A reboot or two is tolerated; a
+		// first backup started a third time is a crash loop.
+		{"restarted once", SilentWriter{LastActivity: now.Add(-time.Minute), UnfinishedUploads: 2}, true},
+		{"started over a third time", SilentWriter{LastActivity: now.Add(-time.Minute), UnfinishedUploads: 3}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

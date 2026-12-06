@@ -120,18 +120,35 @@ func absPath(path string) string {
 	return path
 }
 
-// linkInPath returns the first component of path, made absolute and clean,
-// that is a symbolic link: path itself, or a directory above it (#1417). It
-// returns "" when no component is one, or when one can't be read (the scan
-// then names the path, #705). Each component is checked with Lstat, rather
-// than comparing the path with filepath.EvalSymlinks', which on Windows also
+// linkInPath returns the first component of path, made absolute, that is a
+// symbolic link: path itself, or a directory above it (#1417). It returns ""
+// when no component is one, or when one can't be read (the scan then names
+// the path, #705). Each component is checked with Lstat, rather than
+// comparing the path with filepath.EvalSymlinks', which on Windows also
 // rewrites a short (8.3) name or a component's case without any link.
+//
+// #1614: the components are taken as written, not cleaned as text first. The
+// OS resolves a ".." after a link from the link's target, so /x/link/../secret
+// cleaned to /x/secret, where no link was found, while the scan read
+// wherever link/.. resolves. A ".." here comes before any link, so it is the
+// parent the OS takes too.
 func linkInPath(path string) string {
-	abs := absPath(path)
+	abs := path
+	if !filepath.IsAbs(abs) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return ""
+		}
+		abs = wd + string(filepath.Separator) + path
+	}
 	vol := filepath.VolumeName(abs)
 	cur := vol + string(filepath.Separator)
-	for _, part := range strings.Split(abs[len(vol):], string(filepath.Separator)) {
-		if part == "" {
+	for _, part := range strings.FieldsFunc(abs[len(vol):], func(r rune) bool { return os.IsPathSeparator(uint8(r)) }) {
+		switch part {
+		case ".":
+			continue
+		case "..":
+			cur = filepath.Dir(cur)
 			continue
 		}
 		cur = filepath.Join(cur, part)

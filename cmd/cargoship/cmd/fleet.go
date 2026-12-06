@@ -219,6 +219,10 @@ func silentWriterDetail(s fleet.SilentWriter, now time.Time) string {
 	}
 	if !s.Unparseable && !s.CompletedBackup {
 		what += ", no backup completed yet"
+		if s.UnfinishedUploads > fleet.MaxFirstBackupStarts { // #1614: a crash loop
+			what += fmt.Sprintf(": its first backup started %d times and none finished, so the agent may be "+
+				"crash-looping (check its log)", s.UnfinishedUploads)
+		}
 	}
 	if s.LastActivity.IsZero() {
 		return what + ", no objects found"
@@ -250,7 +254,10 @@ that doesn't parse) can't report its freshness, so it is stale too, with one
 exception. An agent writes its first heartbeat when its first backup ends, so a
 new writer is in its first backup, not stale, while it has no heartbeat, no
 completed backup, and has written an object within the threshold. Once its
-uploads stop for longer than the threshold, it is stale.
+uploads stop for longer than the threshold, it is stale. A first backup can't
+resume, so each restart starts another upload; one with three or more uploads
+and no final manifest is stale whatever their age, as the agent may be
+crash-looping (#1614).
 
 A writer's age is taken from the earlier of the heartbeat's updated_at, on the
 writer's clock, and when S3 stored it, on S3's, so a writer whose clock runs
