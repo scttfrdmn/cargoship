@@ -572,10 +572,18 @@ func allClasses() []config.StorageClass {
 // (REDUCED_REDUNDANCY, EXPRESS_ONEZONE), in any spelling ParseStorageClass
 // takes. For any other class it is the highest storage price the table
 // holds, which errs high, where StoragePrice's STANDARD default could err
-// low: own is false, so the caller can flag it.
+// low: own is false, so the caller can flag it. No class is STANDARD, as a
+// cost record with none is.
+//
+// Every price for a legacy cost record goes through it, never StoragePrice
+// or another stack's fallback, whose defaults (STANDARD's price for a class
+// they don't know) can err low.
 func StoragePriceErringHigh(storageClass config.StorageClass) (price float64, own bool) {
 	known := slices.Concat(allClasses(), unmodelledClasses())
 	name := config.StorageClass(strings.ReplaceAll(strings.ToUpper(strings.TrimSpace(string(storageClass))), "-", "_"))
+	if name == "" {
+		name = config.StorageClassStandard
+	}
 	if slices.Contains(known, name) {
 		return StoragePrice(name), true
 	}

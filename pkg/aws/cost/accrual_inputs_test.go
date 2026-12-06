@@ -2,6 +2,7 @@ package cost
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
@@ -192,6 +193,35 @@ func TestAccrualLedger_LateWholeCloseBeforeASettledPrune(t *testing.T) {
 	again := mustSettle(t, settled, day(2027, 4, 1))
 	assert.Empty(t, again.Entries, "closed at the boundary it arrived after: dropped")
 	assertAmount(t, whole.ListCost, whole.NetCost, again.TotalCost(lifetime[0], lifetime[1]).Total(), "and settled")
+}
+
+// TestAccrualEntry_PartialBeforeWholeAtOneInstant (#1747's review, round
+// 4): a late delete takes effect at the settled boundary, and a prune
+// stamped at that same instant applied before or after it by their ids, so
+// the total depended on the ids. At one instant a partial close now applies
+// first, and the delete closes what the prune's listing left.
+func TestAccrualEntry_PartialBeforeWholeAtOneInstant(t *testing.T) {
+	e := testEntry("e", "p", config.StorageClassDeepArchive, 10*gib, 10, day(2027, 1, 1))
+	e.MinDays = 180 // to 30 June
+	settled := mustSettle(t, AccrualLedger{Entries: []AccrualEntry{e}}, day(2027, 3, 1))
+	require.Len(t, settled.Entries, 1)
+	prune := AccrualClose{At: day(2027, 3, 1), Reason: ClosePrune, StoredBytes: 4 * gib, Objects: 4, RemainingBytes: 5 * gib, RemainingObjects: 5}
+	del := AccrualClose{At: day(2027, 1, 10), Whole: true, Reason: CloseDelete} // late: takes effect on 1 March
+
+	rest := storageMonths(day(2027, 3, 1), day(2027, 6, 30))
+	settledPart := e.monthly(10*gib, 10).Times(storageMonths(day(2027, 1, 1), day(2027, 3, 1)))
+	pruned := e.monthly(int64(math.Round(10*float64(gib)*4/9)), 4).Times(rest) // 4/9 of what was open
+	deleted := e.monthly(5*gib, 5).Times(rest)                                 // what the prune's listing left
+	want := settledPart.Plus(pruned).Plus(deleted)
+	for _, ids := range [][2]string{{"a", "b"}, {"b", "a"}} {
+		l := settled
+		l.Entries = []AccrualEntry{settled.Entries[0]}
+		p, d := prune, del
+		p.ID, d.ID = ids[0], ids[1]
+		l.Entries[0].Closes = []AccrualClose{d, p}
+		require.NoError(t, l.Validate())
+		assertAmount(t, want.ListCost, want.NetCost, l.TotalCost(lifetime[0], lifetime[1]).Total(), "prune "+p.ID+", delete "+d.ID)
+	}
 }
 
 // TestAccrualEntry_ValidateSettledClose: a close marked settled is before

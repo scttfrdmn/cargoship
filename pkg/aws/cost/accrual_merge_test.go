@@ -103,6 +103,23 @@ func TestMergeAccrualEntry(t *testing.T) {
 		assert.Equal(t, dear.Rate, got.Rate)
 	}
 
+	// The copy written with the upload's record keeps its rate, frozen at the
+	// upload (P11), and its location, over an adoption of the same record by a
+	// writer that loaded between the record's save and the entry's, at any
+	// rate.
+	recorded := e
+	recorded.Location = "s3://b/p"
+	adopted := e
+	adopted.Origin = AccrualAdopted
+	adopted.Rate = tableRate(config.StorageClassStandardIA, 0.95)
+	for _, pair := range [][2]AccrualEntry{{recorded, adopted}, {adopted, recorded}} {
+		got, err := mergeEntry(pair[0], pair[1])
+		require.NoError(t, err)
+		assert.Equal(t, AccrualFromRecord, got.Origin)
+		assert.Equal(t, recorded.Rate, got.Rate, "the rate frozen at the upload")
+		assert.Equal(t, "s3://b/p", got.Location)
+	}
+
 	conflict := stale
 	conflict.Closes = slices.Clone(stale.Closes)
 	conflict.Closes[0].RemainingBytes++
@@ -125,6 +142,16 @@ func TestAccrualEntry_PruneOfEmptyObjects(t *testing.T) {
 
 	e.RawBytes = gib // the entry has bytes, so the prune must list them
 	assert.ErrorContains(t, e.Validate(), "both")
+
+	// What counts is what is open at the close: after a prune that took all
+	// the bytes, a prune of the empty objects left lists none.
+	e.Closes = []AccrualClose{
+		{ID: "bytes", At: day(2027, 2, 1), Reason: ClosePrune, StoredBytes: gib, Objects: 2, RemainingObjects: 3},
+		{ID: "empty", At: day(2027, 3, 1), Reason: ClosePrune, Objects: 1, RemainingObjects: 2},
+	}
+	require.NoError(t, e.Validate())
+	_, closed = e.ClosedAt()
+	assert.False(t, closed, "two empty objects are left")
 }
 
 // TestAccrualEntry_ValidateRecordedClassSpelling: a recorded class is one
@@ -156,4 +183,9 @@ func TestNewAccrualEntry_UnpricedClass(t *testing.T) {
 	price, own := pricingfallback.StoragePriceErringHigh("SOME_NEW_CLASS")
 	assert.False(t, own, "flagged")
 	assert.InDelta(t, highest, price, 1e-12, "the table's highest")
+
+	// A record with no class is STANDARD (NewAccrualEntry), not unpriced.
+	price, own = pricingfallback.StoragePriceErringHigh("")
+	assert.True(t, own)
+	assert.InDelta(t, pricingfallback.StoragePrice(config.StorageClassStandard), price, 1e-12, "no class is STANDARD")
 }
