@@ -494,7 +494,8 @@ The ratios are your inputs, not measurements: measure them on a sample of your
 data. Prices are AWS's (the Price List, else CargoShip's built-in table), less
 any contract pricing set under cost_control.pricing.
 
-Output format is JSON for easy integration with benchmark scripts.
+Output format is JSON for easy integration with benchmark scripts. --chart
+prints text charts instead, so it can't go with --json (exit 2).
 
 Examples:
   # Compare CargoShip (3:1 compression) vs competitor (no compression)
@@ -516,6 +517,11 @@ Examples:
 			dedupRatio, _ := cmd.Flags().GetFloat64("dedup-ratio")
 			storageClassStr, _ := cmd.Flags().GetString("storage-class")
 			showChart, _ := cmd.Flags().GetBool("chart")
+			// #1649: --chart prints text charts instead of the document, so
+			// with --json stdout wasn't JSON.
+			if showChart && jsonOutput {
+				return fmt.Errorf("%w: --chart draws text charts and --json asks for the JSON document; pass one (the document is the default output)", ErrUsage)
+			}
 
 			// Parse storage class
 			storageClass, err := parseStorageClass(storageClassStr)

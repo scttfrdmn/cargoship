@@ -42,6 +42,10 @@ type syncRunParams struct {
 	// max_delete_percent (0 = manifest.DefaultMaxDeletePercent).
 	allowEmptySource bool
 	maxDeletePercent int
+	// #1632: a single source's opt-ins are flags (--allow-empty-source,
+	// --max-delete-percent), so its refusals name those, not the config's
+	// keys.
+	guardFlagOptIns bool
 	// #710: patterns from the signed config's watch_paths[].exclude_patterns. Matched
 	// per path segment relative to the source, so a directory pattern excludes its
 	// whole subtree.
@@ -137,6 +141,12 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		if parent, err = snapshotSyncParent(ctx, p.s3Client, p.bucket, p.prefix, previousManifest.UploadID); err != nil {
 			return nil, err
 		}
+		// #1638: a version an interrupted delete left without its data is
+		// refused, every cycle, until it is deleted: the cycle after that
+		// builds on the version before it.
+		if err := parent.checkData(previousManifest); err != nil {
+			return nil, err
+		}
 	case previousManifest != nil && deltaSource == deltaSourceCache:
 		cp, err := checkCachedParent(ctx, p, previousManifest)
 		if err != nil {
@@ -179,9 +189,11 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	// #1450: an unmounted share or a missing bind mount leaves the watch path
 	// empty. The cycle fails, every interval until it is mounted, rather than
 	// record every file deleted (or report no changes for ever).
-	guard := manifest.DeletionGuard{AllowEmptySource: p.allowEmptySource, MaxDeletePercent: p.maxDeletePercent,
-		EmptySourceOptIn: "allow_empty_source: true on this watch path in the config",
-		MaxDeleteOptIn:   "max_delete_percent on this watch path in the config"}
+	guard := manifest.DeletionGuard{AllowEmptySource: p.allowEmptySource, MaxDeletePercent: p.maxDeletePercent}
+	if !p.guardFlagOptIns { // the guard's own opt-ins are the flags
+		guard.EmptySourceOptIn = "allow_empty_source: true on this watch path in the config"
+		guard.MaxDeleteOptIn = "max_delete_percent on this watch path in the config"
+	}
 	scan := loadWriterScan(p)
 	var guardErr error
 	switch {
@@ -432,7 +444,8 @@ type cachedParentCheck struct {
 	// manifest is written (syncParent.guard). nil when it is gone or couldn't
 	// be listed.
 	parent *syncParent
-	// gone is set when it is no longer stored: a delete removed it.
+	// gone is set when it is no longer stored: a delete removed it, or
+	// removed its data and was interrupted before its manifest (#1638).
 	gone bool
 	// warning is for the heartbeat when it is gone or couldn't be listed.
 	warning string
@@ -468,6 +481,15 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 				cerr = parentRefusedError(p, cerr)
 			}
 			return cachedParentCheck{}, cerr
+		}
+		// #1638: a version an interrupted delete left without its data is
+		// gone as far as the dataset goes. The writer can't read the version
+		// before it to build on, as a sync that reads its manifests does once
+		// the version is deleted, so it starts a full version, as for one
+		// deleted outright.
+		var lost *parentDataLostError
+		if errors.As(parent.checkData(cached), &lost) {
+			return cachedParentCheck{gone: true, warning: lost.cacheWarning()}, nil
 		}
 		return cachedParentCheck{parent: parent}, nil
 	case errors.As(err, &changed):
@@ -602,26 +624,109 @@ type parentCheck struct {
 	notes io.Writer // gets what the check couldn't prove; nil drops it
 }
 
-// sourcedFetcher is s.fetcherFor(head), also recording in srcs the manifest
-// object each version is read from, for the guard (#1629). It makes the same
-// requests.
+// sourcedFetcher reads the version chain of head, the newest version, as a
+// restore reads it, also recording in srcs the manifest object each version
+// is read from, for the guard (#1629).
+//
+// #1652: each version is read in either form, so a plaintext version built
+// on an encrypted one (`upload --incremental --kms-key-id` without
+// --encrypt-manifest wrote that before v0.52.0) finds its parent. Before, the
+// chain was read in head's form alone, and that lookup failed.
+//
+// #1652 review: each version is read first in the form of the version read
+// before it (head's, for head's parent), since a chain is mostly of one
+// form: one GET a version. Reading the encrypted form first cost a
+// plaintext chain four GETs a version of keys that aren't there. A role
+// without s3:ListBucket gets 403 for those, so a plaintext chain read as
+// AccessDenied, and a role that may skip what it can't read skipped the
+// check. readVersion says how each form gives way to the other.
 func (s syncManifestStore) sourcedFetcher(head *manifest.Manifest, srcs map[string]manifest.ManifestSource) manifest.ChainFetcher {
 	encrypted := head != nil && head.Encryption != nil && head.Encryption.ManifestEncrypted
 	return func(ctx context.Context, id string) (*manifest.Manifest, error) {
-		var m *manifest.Manifest
-		var src manifest.ManifestSource
-		var err error
-		if encrypted {
-			m, src, err = manifest.DownloadFromS3WithSource(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix, id)
-		} else {
-			m, src, err = manifest.DownloadPlaintextWithSource(ctx, s.s3, s.bucket, s.prefix, id)
-		}
+		m, src, err := s.readVersion(ctx, id, encrypted)
 		if err == nil {
 			srcs[id] = src
+			encrypted = src.Encrypted
 		}
 		return m, err
 	}
 }
+
+// readVersion reads upload id's final manifest as a restore reads it
+// (manifest.DownloadFromS3WithSource: the encrypted form, then the plaintext
+// one), except that with encryptedFirst unset the plaintext form is tried
+// first (#1652 review). It gives way to the restore's read when it isn't
+// there, when S3 refuses it, or when it records manifest encryption, which
+// the restore refuses when no encrypted form is stored. S3 refuses a GET of a
+// key that isn't there with 403 to a role without s3:ListBucket.
+//
+// With encryptedFirst, an encrypted form S3 refuses gives way to a plaintext
+// one that records no manifest encryption, for the same reason. A KMS denial
+// doesn't: that encrypted manifest is there.
+//
+// A plaintext form read first while an encrypted one is stored too, which
+// CargoShip never writes, is judged by the guard as the plaintext manifest it
+// is (an unauthenticated one beside KMS data is refused), not trusted for the
+// encrypted one a restore would read.
+func (s syncManifestStore) readVersion(ctx context.Context, id string, encryptedFirst bool) (*manifest.Manifest, manifest.ManifestSource, error) {
+	if encryptedFirst {
+		m, src, err := manifest.DownloadFromS3WithSource(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix, id)
+		if err == nil || !s3Refused(err) {
+			return m, src, err
+		}
+		pm, psrc, perr := manifest.DownloadPlaintextWithSource(ctx, s.s3, s.bucket, s.prefix, id)
+		if perr == nil && !claimsManifestEncryption(pm) {
+			return pm, psrc, nil
+		}
+		return nil, src, err
+	}
+	m, src, err := manifest.DownloadPlaintextWithSource(ctx, s.s3, s.bucket, s.prefix, id)
+	switch {
+	case err == nil && !claimsManifestEncryption(m):
+		return m, src, nil
+	case err == nil, manifest.IsNotFound(err), s3Refused(err):
+		return manifest.DownloadFromS3WithSource(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix, id)
+	}
+	return nil, src, err
+}
+
+// claimsManifestEncryption reports whether plaintext manifest m records
+// manifest encryption, which a restore refuses in a plaintext manifest of an
+// upload with no encrypted one (#1039).
+func claimsManifestEncryption(m *manifest.Manifest) bool {
+	e := m.Encryption
+	return e != nil && (e.ManifestEncrypted || e.ManifestKMSKeyID != "" || e.EncryptedDEK != "" || e.Algorithm != "")
+}
+
+// s3Refused reports whether err is S3 refusing the request, an AccessDenied
+// or a 403, as it refuses a GET or HEAD of a key that isn't there to a role
+// without s3:ListBucket. A KMS denial (AccessDeniedException) isn't one.
+func s3Refused(err error) bool {
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.ErrorCode() {
+		case "AccessDenied", "Forbidden":
+			return true
+		}
+	}
+	var respErr *awshttp.ResponseError
+	return errors.As(err, &respErr) && respErr.HTTPStatusCode() == http.StatusForbidden
+}
+
+// chainRole is the part of the version guardedChain judges, for what it
+// says, and what it does when that version's chain can't be read (#1652).
+type chainRole struct {
+	// name follows the version's upload ID in what guardedChain says.
+	name string
+	// skipUnread lets a role that S3 or KMS refuses the chain or the
+	// manifest (a write-only one) go on unchecked, told so on parent.notes.
+	// Without it, that is an error like any other.
+	skipUnread bool
+}
+
+// syncBuildsOn is the role of the version a sync builds on: a refusal it
+// can't read is returned, and the agent's cache stands in (#1455).
+var syncBuildsOn = chainRole{name: "the version this sync builds on"}
 
 // guardedChain resolves the version chain of latest, the newest manifest of
 // the source, and judges it as a read of the dataset judges it (#1629): a
@@ -629,32 +734,108 @@ func (s syncManifestStore) sourcedFetcher(head *manifest.Manifest, srcs map[stri
 // doesn't restore, and nothing said so until a restore. latest's own
 // manifest object is found with HEAD requests, since the lister read it
 // (manifest.LocateManifest). A refusal wraps manifest.ErrManifestDowngrade.
-func (s syncManifestStore) guardedChain(ctx context.Context, latest *manifest.Manifest) ([]*manifest.Manifest, error) {
+// role names latest in its errors (#1652: `upload --incremental` judges its
+// --prev-manifest's chain here too); with role.skipUnread, a chain the role
+// can't read all of returns a nil chain once the part it read is judged.
+func (s syncManifestStore) guardedChain(ctx context.Context, latest *manifest.Manifest, role chainRole) ([]*manifest.Manifest, error) {
+	notes := s.parent.notes
+	if notes == nil {
+		notes = io.Discard
+	}
+	unread := func(err error) bool {
+		return role.skipUnread && isAccessDenied(err)
+	}
 	srcs := map[string]manifest.ManifestSource{}
 	chain := []*manifest.Manifest{latest}
+	partial := false
 	if latest.PreviousManifestID != "" {
-		var err error
-		if chain, err = manifest.ResolveChain(ctx, latest, s.sourcedFetcher(latest, srcs)); err != nil {
-			return nil, fmt.Errorf("resolve the version chain of upload %s: %w", latest.UploadID, err)
+		// #1652 review: the ancestors read, in chain order, so a role that
+		// can't read one still judges the versions after it. One it couldn't
+		// read skipped the whole check.
+		var read []*manifest.Manifest
+		fetch := s.sourcedFetcher(latest, srcs)
+		resolved, err := manifest.ResolveChain(ctx, latest, func(fctx context.Context, id string) (*manifest.Manifest, error) {
+			m, err := fetch(fctx, id)
+			if err == nil {
+				read = append(read, m)
+			}
+			return m, err
+		})
+		switch {
+		case err == nil:
+			chain = resolved
+		case unread(err):
+			oldest := latest
+			if len(read) > 0 {
+				oldest = read[len(read)-1]
+			}
+			_, _ = fmt.Fprintf(notes, "⚠️  upload %s, which upload %s, %s, chains to, can't be read (%v), so it and the "+
+				"versions before it aren't checked as a restore would check them; the %d after it are\n",
+				oldest.PreviousManifestID, latest.UploadID, role.name, err, len(read)+1)
+			chain, partial = append(chain, read...), true
+		default:
+			return nil, fmt.Errorf("resolve the version chain of upload %s, %s: %w", latest.UploadID, role.name, err)
 		}
 	}
-	encrypted := latest.Encryption != nil && latest.Encryption.ManifestEncrypted
-	src, err := manifest.LocateManifest(ctx, s.s3, s.bucket, s.prefix, latest.UploadID, encrypted)
+	src, err := s.locateManifest(ctx, latest, role)
 	if err != nil {
-		return nil, fmt.Errorf("find the manifest of upload %s: %w", latest.UploadID, err)
+		if unread(err) {
+			_, _ = fmt.Fprintf(notes, "⚠️  the manifest of upload %s, %s, can't be read (%v), so its version chain isn't "+
+				"checked as a restore would check it\n", latest.UploadID, role.name, err)
+			return nil, nil
+		}
+		return nil, err
 	}
 	srcs[latest.UploadID] = src
 	guard := manifest.NewManifestStorageGuard(s.s3, s.bucket, s.prefix, latest.UploadID).
 		Chain(manifest.NewReadChain(s.prefix, chain, srcs)).Trust(s.parent.trust)
 	if err := guard.CheckChain(ctx); err != nil {
-		return nil, fmt.Errorf("upload %s, the version this sync builds on: %w", latest.UploadID, err)
+		return nil, fmt.Errorf("upload %s, %s: %w", latest.UploadID, role.name, err)
 	}
-	if s.parent.notes != nil {
-		for _, n := range guard.Notes() {
-			_, _ = fmt.Fprintf(s.parent.notes, "⚠️  %s\n", n)
-		}
+	for _, n := range guard.Notes() {
+		_, _ = fmt.Fprintf(notes, "⚠️  %s\n", n)
+	}
+	if partial {
+		return nil, nil
 	}
 	return chain, nil
+}
+
+// locateManifest finds latest's own manifest object, of the form latest
+// records, with HEAD requests (manifest.LocateManifest).
+//
+// #1652: a version that records an encrypted manifest, of which only a
+// plaintext one is stored, is refused as manifest.CheckWrittenManifest
+// refuses it, with manifest.ErrManifestDowngrade: CargoShip never writes
+// that, so the plaintext one may have replaced the encrypted one. It was
+// "has no manifest", which no retry gets past. #1652 review: only when no
+// encrypted one is there; a HEAD that failed otherwise (a 500, a timeout)
+// doesn't show that, and is returned. Round 3: or when S3 refused it, as it
+// refuses a HEAD of a key that isn't there to a role without s3:ListBucket.
+// That refusal was returned, which a role that can't read the manifest goes
+// on past, so the plaintext one in its place was built on unchecked.
+func (s syncManifestStore) locateManifest(ctx context.Context, latest *manifest.Manifest, role chainRole) (manifest.ManifestSource, error) {
+	encrypted := latest.Encryption != nil && latest.Encryption.ManifestEncrypted
+	src, err := manifest.LocateManifest(ctx, s.s3, s.bucket, s.prefix, latest.UploadID, encrypted)
+	if err == nil {
+		return src, nil
+	}
+	if encrypted && (noManifestThere(err) || s3Refused(err)) {
+		if plain, perr := manifest.LocateManifest(ctx, s.s3, s.bucket, s.prefix, latest.UploadID, false); perr == nil {
+			return manifest.ManifestSource{}, fmt.Errorf("%w: upload %s, %s, was written with an encrypted manifest, but "+
+				"s3://%s holds only a plaintext one, s3://%s/%s. Nothing authenticates a plaintext manifest, so it may have "+
+				"replaced the encrypted one, written by someone who can't use the key: it is not trusted",
+				manifest.ErrManifestDowngrade, latest.UploadID, role.name, plain.Bucket, plain.Bucket, plain.Key)
+		}
+	}
+	return manifest.ManifestSource{}, fmt.Errorf("find the manifest of upload %s, %s: %w", latest.UploadID, role.name, err)
+}
+
+// noManifestThere reports whether err, from manifest.LocateManifest, is its
+// "has no manifest": every HEAD it made found nothing. Its other errors wrap
+// the HEAD's that failed; that one wraps nothing.
+func noManifestThere(err error) bool {
+	return err != nil && errors.Unwrap(err) == nil
 }
 
 // newerCacheEntryError is the refusal of a sync whose only record of its

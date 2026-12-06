@@ -307,6 +307,10 @@ version instead.
 					if parent, err = snapshotSyncParent(ctx, s3Client, bucket, prefix, previousManifest.UploadID); err != nil {
 						return fmt.Errorf("sync failed: %w", err)
 					}
+					// #1638: nor on one an interrupted delete left without its data.
+					if err := parent.checkData(previousManifest); err != nil {
+						return fmt.Errorf("sync failed: %w", err)
+					}
 					if !quiet {
 						fmt.Printf("✅ Found previous manifest: %s (%d files, %s)\n",
 							previousManifest.UploadID,
@@ -723,20 +727,44 @@ func (e syncEncryption) manifestKMS() encryption.KMSClient {
 // (#990). A different key is allowed (rotation). --force starts a new full
 // version instead, which is how to drop encryption deliberately.
 func refuseEncryptionDowngrade(prev *manifest.Manifest, kmsKeyID string, encryptManifest bool) error {
+	if prev == nil {
+		return nil
+	}
+	return refuseWeakerEncryption(prev, "the previous version (upload "+prev.UploadID+")",
+		passOr("--force to start a new full version"), kmsKeyID, encryptManifest)
+}
+
+// refuseWeakerEncryption fails a write of the next version of an encrypted
+// dataset with weaker encryption than prev's: its data under the bucket's
+// default encryption, or a plaintext manifest listing the changed files
+// (#990; `upload --incremental` too since #1652). A different key is
+// allowed (rotation). version names prev in the usage error, and way says
+// how past it, given pass, the flag that keeps the encryption, and keep,
+// what it keeps (passOr; #1652 review round 3: a resumed upload can't pass
+// it).
+func refuseWeakerEncryption(prev *manifest.Manifest, version string, way func(pass, keep string) string,
+	kmsKeyID string, encryptManifest bool) error {
 	if prev == nil || prev.Encryption == nil {
 		return nil
 	}
 	if prev.Encryption.DataKMSKeyID != "" && kmsKeyID == "" {
-		return fmt.Errorf("%w: the previous version (upload %s) stored its data under KMS key %s; "+
-			"pass --kms-key-id to keep encrypting this dataset, or --force to start a new full version without it",
-			ErrUsage, prev.UploadID, prev.Encryption.DataKMSKeyID)
+		return fmt.Errorf("%w: %s stored its data under KMS key %s; %s",
+			ErrUsage, version, prev.Encryption.DataKMSKeyID, way("--kms-key-id", "to keep encrypting this dataset"))
 	}
 	if prev.Encryption.ManifestEncrypted && !encryptManifest {
-		return fmt.Errorf("%w: the previous version (upload %s) has an encrypted manifest; "+
-			"pass --encrypt-manifest to keep its file names encrypted, or --force to start a new full version without it",
-			ErrUsage, prev.UploadID)
+		return fmt.Errorf("%w: %s has an encrypted manifest; %s",
+			ErrUsage, version, way("--encrypt-manifest", "to keep its file names encrypted"))
 	}
 	return nil
+}
+
+// passOr is refuseWeakerEncryption's way past for a writer that may pass the
+// flag: pass it, or remedy, the way to write a version without that
+// encryption deliberately, one that doesn't build on the version refused.
+func passOr(remedy string) func(pass, keep string) string {
+	return func(pass, keep string) string {
+		return fmt.Sprintf("pass %s %s, or %s without it", pass, keep, remedy)
+	}
 }
 
 // newSyncPipelineConfig builds the pipeline config for `cargoship sync`.
@@ -873,6 +901,90 @@ func snapshotSyncParent(ctx context.Context, client *s3.Client, bucket, prefix, 
 	}
 	p.objects = objects
 	return p, nil
+}
+
+// checkData returns a *parentDataLostError when m, the dataset as of the
+// parent as the sync read it, names data objects under the parent's own
+// uploads/<id>/ that the snapshot holds at none of the keys a read of m finds
+// them at (#1638), and nil otherwise. A delete removes an upload's data
+// objects before its manifest, so one interrupted between them leaves a
+// manifest whose files are gone, and a sync that built on it recorded them
+// as stored and never uploaded them again. The objects m names under its
+// ancestors' roots aren't checked: a delete of one of those is refused while a
+// version depends on it (#592, #1022).
+func (p *syncParent) checkData(m *manifest.Manifest) error {
+	roots := uploadRoots(p.prefix, p.uploadID)
+	own := func(k string) bool {
+		for _, r := range roots {
+			if strings.HasPrefix(k, r) {
+				return true
+			}
+		}
+		return false
+	}
+	at := manifest.NewObjectKeys(m, p.prefix)
+	var named int
+	var lost []string
+	for _, k := range manifest.OwnObjectKeys(m, p.prefix) {
+		if !own(k) {
+			continue
+		}
+		named++
+		if _, ok := p.objects[k]; ok {
+			continue
+		}
+		// An alternate outside the parent's roots isn't in the listing, so
+		// an object that may be there isn't counted lost.
+		found, listed := false, true
+		for _, alt := range at.Alternates(k) {
+			_, ok := p.objects[alt]
+			found = found || ok
+			listed = listed && own(alt)
+		}
+		if !found && listed {
+			lost = append(lost, k)
+		}
+	}
+	if len(lost) == 0 {
+		return nil
+	}
+	sort.Strings(lost)
+	return &parentDataLostError{bucket: p.bucket, prefix: p.prefix, uploadID: p.uploadID, lost: lost, named: named}
+}
+
+// parentDataLostError is a sync refusing to build on a version whose
+// manifest is stored but whose own data objects aren't all (#1638).
+type parentDataLostError struct {
+	bucket, prefix, uploadID string
+	lost                     []string // sorted
+	named                    int      // the data objects its manifest names under its own root
+}
+
+func (e *parentDataLostError) Error() string {
+	return fmt.Sprintf("upload %s, the version this sync builds on, %s. A version built on it would record its "+
+		"files as stored, and they wouldn't restore, so nothing was recorded. Finish the delete with "+
+		"`cargoship delete %s` and sync again, which builds on the version before it, or run `cargoship sync "+
+		"--force` to upload every file as a full version of the dataset", e.uploadID, e.what(), e.url())
+}
+
+// cacheWarning is the heartbeat warning of a cycle that builds a full
+// version instead, as a write-only writer does (checkCachedParent).
+func (e *parentDataLostError) cacheWarning() string {
+	return fmt.Sprintf("upload %s, the version this source's manifest cache builds on, %s, so this cycle uploads "+
+		"every file again as a full version of the dataset instead of chaining to it. Its files don't all restore "+
+		"from it: finish the delete with `cargoship delete %s`", e.uploadID, e.what(), e.url())
+}
+
+// what says what is missing, and why it may be.
+func (e *parentDataLostError) what() string {
+	return fmt.Sprintf("is missing %d of the %d data objects its manifest names under its own uploads/%s/ (%s "+
+		"among them), as a `cargoship delete` interrupted before it removed the manifest leaves it", len(e.lost),
+		e.named, e.uploadID, e.lost[0])
+}
+
+// url is the upload's own S3 URL, as `cargoship delete` takes it.
+func (e *parentDataLostError) url() string {
+	return "s3://" + e.bucket + "/" + manifest.UploadsPrefix(e.prefix) + e.uploadID
 }
 
 // list returns every object under the parent's uploads/<id>/ with its ETag.
@@ -1192,7 +1304,7 @@ func resolveSyncChain(ctx context.Context, s syncManifestStore, latest *manifest
 	if latest == nil {
 		return nil, fmt.Errorf("%w: %s", errNoPreviousManifest, sourcePath)
 	}
-	chain, err := s.guardedChain(ctx, latest) // #1629: judged as a read judges it
+	chain, err := s.guardedChain(ctx, latest, syncBuildsOn) // #1629: judged as a read judges it
 	if err != nil {
 		return nil, err
 	}

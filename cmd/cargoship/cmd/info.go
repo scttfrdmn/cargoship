@@ -387,6 +387,11 @@ func resolveUploadTarget(args []string, bucket, prefix, uploadID *string) error 
 	if *uploadID == "" {
 		return fmt.Errorf("%w: upload ID is required (give s3://bucket/prefix/uploads/<id> or --upload-id)", ErrUsage)
 	}
+	// #1620: an ID given by --upload-id passes the checks parseUploadPath
+	// applies to one in the URL.
+	if *uploadID == "uploads" || strings.Contains(*uploadID, "/") {
+		return fmt.Errorf("%w: --upload-id %q is not an upload ID (an upload ID holds no \"/\")", ErrUsage, *uploadID)
+	}
 	return nil
 }
 
