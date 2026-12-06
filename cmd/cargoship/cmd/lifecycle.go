@@ -667,13 +667,16 @@ func tagExistingObjects(ctx context.Context, api objectTaggingAPI, bucket string
 	}
 	results := make([]outcome, len(objects))
 	work := make(chan int)
+	// One for every worker, so each root a prior key is in is listed once
+	// (#1691), not once per object.
+	stored := manifest.NewStoredUploads(api, bucket)
 	var wg sync.WaitGroup
 	for w := 0; w < tagExistingWorkers && w < len(objects); w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for i := range work {
-				already, err := tagDataObject(ctx, api, bucket, objects[i], dryRun)
+				already, err := tagDataObject(ctx, api, stored, bucket, objects[i], dryRun)
 				results[i] = outcome{tagged: err == nil && !already, already: already, err: err}
 			}
 		}()
@@ -707,8 +710,9 @@ func tagExistingObjects(ctx context.Context, api objectTaggingAPI, bucket string
 // An object found at its prior key is tagged there only when no upload is
 // stored in that key's root, as delete deletes one: the same upload copied to
 // the bucket root stores its objects at exactly those keys, and tagging the
-// copy's would put it under this upload's lifecycle rule.
-func tagDataObject(ctx context.Context, api objectTaggingAPI, bucket string, o dataObject, dryRun bool) (bool, error) {
+// copy's would put it under this upload's lifecycle rule. stored says which
+// roots hold an upload; the workers share it.
+func tagDataObject(ctx context.Context, api objectTaggingAPI, stored *manifest.StoredUploads, bucket string, o dataObject, dryRun bool) (bool, error) {
 	cur, at, err := manifest.ReadAtAlternates(o.key, o.alts, func(k string) (*s3.GetObjectTaggingOutput, error) {
 		return api.GetObjectTagging(ctx, &s3.GetObjectTaggingInput{Bucket: aws.String(bucket), Key: aws.String(k)})
 	})
@@ -716,7 +720,7 @@ func tagDataObject(ctx context.Context, api objectTaggingAPI, bucket string, o d
 		return false, fmt.Errorf("read tags: %w", err)
 	}
 	if at != o.key && at != o.twin {
-		root, err := manifest.NewStoredUploads(api, bucket).Holding(ctx, at)
+		root, err := stored.Holding(ctx, at)
 		if err != nil {
 			return false, fmt.Errorf("not at its key, and can't check whether another upload stores %s: %w", at, err)
 		}

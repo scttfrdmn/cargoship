@@ -237,14 +237,14 @@ Examples:
 			// keys above are names the upload may have used (the manifest's
 			// other forms, the pre-#1012 locations), and counting them all
 			// reported "9 S3 objects" for a direct upload that holds 2.
-			present, listed, err := existingObjects(ctx, s3Client, bucket, prefix, keysToDelete)
+			// #1637: an object at an earlier release's key is deleted only
+			// when it can't be another upload's.
+			priors := uploadPriorKeys(m, prefix)
+			present, listed, err := existingObjects(ctx, s3Client, bucket, prefix, keysToDelete, priors)
 			if err != nil {
 				return fmt.Errorf("unable to list the objects of upload %s, so nothing was deleted: %w", m.UploadID, err)
 			}
 			dataKeys, manifestKeys = present.only(dataKeys), present.only(manifestKeys)
-			// #1637: an object at an earlier release's key is deleted only
-			// when it can't be another upload's.
-			priors := uploadPriorKeys(m, prefix)
 			dataKeys, keptPriors, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), dataKeys, priors, present)
 			if err != nil {
 				return fmt.Errorf("unable to check the objects of upload %s, so nothing was deleted: %w", m.UploadID, err)
@@ -794,15 +794,18 @@ type s3ListObjectsAPI interface {
 // (#1310). A key inside an upload under prefix (<prefix>/uploads/<id>/, or the
 // legacy form) is looked for in one LIST of that upload's objects, so an
 // upload's keys cost a LIST request per 1,000 objects, not a request each. So
-// is a chunk's prior key (#1637), in the root its chunks share
-// (chunkRootOf): inside another upload root, or in a bucket named "uploads",
-// "<prefix>/<id>/". Any other key is looked for by a LIST with the key as its
-// prefix. Listing needs s3:ListBucket, as delete's guard already does; a HEAD
-// of a missing key without it returns 403, not 404.
+// is a chunk's prior key (#1637), one of priors' keys (uploadPriorKeys), in
+// the root its chunks share (chunkRootOf): inside another upload root, or in
+// a bucket named "uploads", "<prefix>/<id>/". Any other key is looked for by
+// a LIST with the key as its prefix, even one named like a chunk, such as a
+// direct upload's file before v0.31.0, which would otherwise page through its
+// whole directory (#1691). Listing needs s3:ListBucket, as delete's guard
+// already does; a HEAD of a missing key without it returns 403, not 404.
 //
 // listed is every object those upload LISTs found, named in keys or not, so
 // delete can see what else is under the upload (#1432).
-func existingObjects(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, keys []string) (found, listed existingSet, err error) {
+func existingObjects(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, keys []string,
+	priors map[string][]string) (found, listed existingSet, err error) {
 	want := make(map[string]bool, len(keys))
 	roots := make(map[string]bool)
 	var rootOrder, loose []string
@@ -812,7 +815,7 @@ func existingObjects(ctx context.Context, client s3ListObjectsAPI, bucket, prefi
 		}
 		want[k] = true
 		root, ok := uploadRootOf(prefix, k)
-		if !ok {
+		if _, prior := priors[k]; !ok && prior {
 			root, ok = chunkRootOf(k)
 		}
 		switch {

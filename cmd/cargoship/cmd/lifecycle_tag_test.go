@@ -29,6 +29,7 @@ type fakeTagging struct {
 	puts    []string
 	putErrs map[string]error
 	getErrs map[string]error
+	lists   int // ListObjectsV2 requests
 }
 
 func (f *fakeTagging) GetObjectTagging(_ context.Context, in *s3.GetObjectTaggingInput, _ ...func(*s3.Options)) (*s3.GetObjectTaggingOutput, error) {
@@ -73,6 +74,7 @@ func (f *fakeTagging) PutObjectTagging(_ context.Context, in *s3.PutObjectTaggin
 func (f *fakeTagging) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.lists++
 	out := &s3.ListObjectsV2Output{}
 	keys := make([]string, 0, len(f.tags))
 	for k := range f.tags {
@@ -197,7 +199,7 @@ func TestTagDataObject(t *testing.T) {
 	slowDown := errors.New("SlowDown")
 	t.Run("tagged where it is", func(t *testing.T) {
 		f := &fakeTagging{tags: map[string]map[string]string{"third": {}}, getErrs: map[string]error{"second": slowDown}}
-		already, err := tagDataObject(context.Background(), f, "b", dataObject{key: "first", alts: []string{"second", "third"}}, false)
+		already, err := tagDataObject(context.Background(), f, manifest.NewStoredUploads(f, "b"), "b", dataObject{key: "first", alts: []string{"second", "third"}}, false)
 		require.NoError(t, err)
 		assert.False(t, already)
 		assert.Equal(t, []string{"third"}, f.puts)
@@ -205,13 +207,13 @@ func TestTagDataObject(t *testing.T) {
 	})
 	t.Run("nowhere", func(t *testing.T) {
 		f := &fakeTagging{tags: map[string]map[string]string{}}
-		_, err := tagDataObject(context.Background(), f, "b", dataObject{key: "first", alts: []string{"second"}}, false)
+		_, err := tagDataObject(context.Background(), f, manifest.NewStoredUploads(f, "b"), "b", dataObject{key: "first", alts: []string{"second"}}, false)
 		require.Error(t, err)
 		assert.True(t, manifest.IsNotFound(err), "a miss at every key is a NotFound: %v", err)
 	})
 	t.Run("nowhere, and another key failed otherwise", func(t *testing.T) {
 		f := &fakeTagging{tags: map[string]map[string]string{}, getErrs: map[string]error{"second": slowDown}}
-		_, err := tagDataObject(context.Background(), f, "b", dataObject{key: "first", alts: []string{"second", "third"}}, false)
+		_, err := tagDataObject(context.Background(), f, manifest.NewStoredUploads(f, "b"), "b", dataObject{key: "first", alts: []string{"second", "third"}}, false)
 		require.ErrorIs(t, err, slowDown)
 		assert.Contains(t, err.Error(), "second")
 	})
@@ -220,13 +222,13 @@ func TestTagDataObject(t *testing.T) {
 	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
 	t.Run("denied where it is missing", func(t *testing.T) {
 		f := &fakeTagging{tags: map[string]map[string]string{"third": {}}, getErrs: map[string]error{"first": denied, "second": denied}}
-		_, err := tagDataObject(context.Background(), f, "b", dataObject{key: "first", alts: []string{"second", "third"}}, false)
+		_, err := tagDataObject(context.Background(), f, manifest.NewStoredUploads(f, "b"), "b", dataObject{key: "first", alts: []string{"second", "third"}}, false)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"third"}, f.puts)
 	})
 	t.Run("denied writing the tags where it is", func(t *testing.T) {
 		f := &fakeTagging{tags: map[string]map[string]string{"first": {}, "second": {}}, putErrs: map[string]error{"first": denied}}
-		_, err := tagDataObject(context.Background(), f, "b", dataObject{key: "first", alts: []string{"second"}}, false)
+		_, err := tagDataObject(context.Background(), f, manifest.NewStoredUploads(f, "b"), "b", dataObject{key: "first", alts: []string{"second"}}, false)
 		require.ErrorIs(t, err, denied)
 		assert.Equal(t, []string{"first"}, f.puts, "an object found at its key is tagged there or not at all")
 	})
@@ -236,7 +238,7 @@ func TestTagDataObject(t *testing.T) {
 	t.Run("not at a prior key another upload is stored at", func(t *testing.T) {
 		const key, prior = "uploads/uploads/u/shard-0/chunk-rebalance-0.tar.zst", "uploads/u/shard-0/chunk-rebalance-0.tar.zst"
 		f := &fakeTagging{tags: map[string]map[string]string{prior: {}, "uploads/u/" + manifest.ManifestFileNameGZ: {}}}
-		_, err := tagDataObject(context.Background(), f, "b", dataObject{key: key, alts: []string{prior}}, false)
+		_, err := tagDataObject(context.Background(), f, manifest.NewStoredUploads(f, "b"), "b", dataObject{key: key, alts: []string{prior}}, false)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "may be another upload's")
 		assert.Contains(t, err.Error(), prior)
@@ -245,7 +247,7 @@ func TestTagDataObject(t *testing.T) {
 	t.Run("at a prior key no upload is stored at", func(t *testing.T) {
 		const key, prior = "uploads/uploads/u/shard-0/chunk-rebalance-0.tar.zst", "uploads/u/shard-0/chunk-rebalance-0.tar.zst"
 		f := &fakeTagging{tags: map[string]map[string]string{prior: {}}}
-		_, err := tagDataObject(context.Background(), f, "b", dataObject{key: key, alts: []string{prior}}, false)
+		_, err := tagDataObject(context.Background(), f, manifest.NewStoredUploads(f, "b"), "b", dataObject{key: key, alts: []string{prior}}, false)
 		require.NoError(t, err)
 		assert.Equal(t, []string{prior}, f.puts)
 	})
@@ -254,7 +256,7 @@ func TestTagDataObject(t *testing.T) {
 	t.Run("at its pre-#1012 twin", func(t *testing.T) {
 		const key, twin = "uploads/uploads/u/shard-0/chunk-0.tar.zst", "uploads//uploads/u/shard-0/chunk-0.tar.zst"
 		f := &fakeTagging{tags: map[string]map[string]string{twin: {}, "uploads//uploads/u/" + manifest.ManifestFileNameGZ: {}}}
-		_, err := tagDataObject(context.Background(), f, "b", dataObject{key: key, alts: []string{twin}, twin: twin}, false)
+		_, err := tagDataObject(context.Background(), f, manifest.NewStoredUploads(f, "b"), "b", dataObject{key: key, alts: []string{twin}, twin: twin}, false)
 		require.NoError(t, err)
 		assert.Equal(t, []string{twin}, f.puts)
 	})
@@ -317,6 +319,26 @@ func TestTagExistingObjects(t *testing.T) {
 	assert.NoError(t, tagExistingError(dry, nil))
 
 	tagExistingObjects(context.Background(), g, "b", nil, false, &tagExistingReport{})
+}
+
+// TestTagExistingObjects_ListsEachPriorRootOnce pins #1691 item 5: every
+// object found at its prior key asks whether an upload is stored in that
+// key's root, and a new StoredUploads per object meant its cache never
+// helped: 100 chunks in one root cost 200 identical LISTs (the root and its
+// pre-#1012 twin, for each chunk). The workers share one now, so each root is
+// listed once.
+func TestTagExistingObjects_ListsEachPriorRootOnce(t *testing.T) {
+	f := &fakeTagging{tags: map[string]map[string]string{}}
+	var objects []dataObject
+	for i := 0; i < 100; i++ {
+		prior := fmt.Sprintf("uploads/u/shard-0/chunk-rebalance-%d.tar.zst", i)
+		f.tags[prior] = map[string]string{}
+		objects = append(objects, dataObject{key: "uploads/" + prior, alts: []string{prior}})
+	}
+	r := &tagExistingReport{}
+	tagExistingObjects(context.Background(), f, "b", objects, false, r)
+	require.Equal(t, 100, r.Tagged, "every chunk is at a prior key no upload is stored at: %v", r.Failures)
+	assert.Equal(t, 2, f.lists, "uploads/u/ and /uploads/u/, each listed once")
 }
 
 func TestTagExistingError_Unreadable(t *testing.T) {
