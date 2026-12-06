@@ -167,6 +167,33 @@ func TestAccrualLedger_LateCloseBeforeASettledOne(t *testing.T) {
 	}
 }
 
+// TestAccrualLedger_LateWholeCloseBeforeASettledPrune (#1747's review,
+// round 3): a delete that arrives after a settlement, dated before a prune
+// already settled, took effect first in the order of the deletions' times. It
+// closed all 10 GiB, so the prune never applied, and its 4 GiB, whose early
+// deletion the digest already holds, was charged again: more than S3 bills
+// for deleting the whole entry early. A late whole close now takes its place
+// at the settled boundary, after the prune, and closes what the prune left.
+func TestAccrualLedger_LateWholeCloseBeforeASettledPrune(t *testing.T) {
+	e := testEntry("e", "p", config.StorageClassDeepArchive, 10*gib, 10, day(2027, 1, 1))
+	e.MinDays = 180 // to 30 June
+	e.Closes = []AccrualClose{{
+		ID: "prune", At: day(2027, 1, 20), Reason: ClosePrune,
+		StoredBytes: 4 * gib, Objects: 4, RemainingBytes: 6 * gib, RemainingObjects: 6,
+	}}
+	settled := mustSettle(t, AccrualLedger{Entries: []AccrualEntry{e}}, day(2027, 3, 1))
+	require.Len(t, settled.Entries, 1)
+	settled.Entries[0].Closes = append(settled.Entries[0].Closes, AccrualClose{ID: "delete", At: day(2027, 1, 10), Whole: true, Reason: CloseDelete})
+	require.NoError(t, settled.Validate())
+
+	// The most S3 bills for 10 GiB deleted before its minimum: the minimum.
+	whole := e.monthly(10*gib, 10).Times(storageMonths(day(2027, 1, 1), day(2027, 6, 30)))
+	assertAmount(t, whole.ListCost, whole.NetCost, settled.TotalCost(lifetime[0], lifetime[1]).Total(), "the whole minimum, once")
+	again := mustSettle(t, settled, day(2027, 4, 1))
+	assert.Empty(t, again.Entries, "closed at the boundary it arrived after: dropped")
+	assertAmount(t, whole.ListCost, whole.NetCost, again.TotalCost(lifetime[0], lifetime[1]).Total(), "and settled")
+}
+
 // TestAccrualEntry_ValidateSettledClose: a close marked settled is before
 // the entry's settled accrual; one after it would book no early deletion.
 func TestAccrualEntry_ValidateSettledClose(t *testing.T) {
@@ -288,7 +315,8 @@ func TestAccrualLedger_Validate(t *testing.T) {
 
 // TestAccrualLedger_CostCountsAnEntryOnce: an entry id twice counted twice,
 // and a stale copy of a dropped entry counted beside its digest. The totals
-// and Settle now take an id once, and skip one already dropped.
+// now take an id once, and skip one already dropped; Settle refuses both
+// (TestAccrualLedger_SettleValidatesFirst).
 func TestAccrualLedger_CostCountsAnEntryOnce(t *testing.T) {
 	want := settledLedger(t)
 	dup := settledLedger(t)
@@ -299,9 +327,8 @@ func TestAccrualLedger_CostCountsAnEntryOnce(t *testing.T) {
 	for name, l := range map[string]AccrualLedger{"a duplicate entry": dup, "a dropped entry's stale copy": stale} {
 		assertSameCost(t, want.TotalCost(lifetime[0], lifetime[1]), l.TotalCost(lifetime[0], lifetime[1]), name+": total")
 		assertSameCost(t, want.ProjectCost("p", lifetime[0], lifetime[1]), l.ProjectCost("p", lifetime[0], lifetime[1]), name+": project")
-		next, wantNext := mustSettle(t, l, day(2027, 4, 1)), mustSettle(t, want, day(2027, 4, 1))
-		assertSameCost(t, wantNext.TotalCost(lifetime[0], lifetime[1]), next.TotalCost(lifetime[0], lifetime[1]), name+": settled")
-		assert.Equal(t, wantNext.Entries, next.Entries, name+": settled entries")
+		_, err := l.Settle(day(2027, 4, 1), day(2027, 5, 15))
+		assert.Error(t, err, name+": not settled")
 	}
 }
 

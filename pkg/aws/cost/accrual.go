@@ -21,8 +21,11 @@ package cost
 // entry.
 
 import (
+	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -81,6 +84,10 @@ const (
 	RateTable = "table"
 	// RateCustom is a price override (cost_control.pricing.price_overrides).
 	RateCustom = "custom"
+	// RateHighest is the fallback table's highest storage price, for a class
+	// it has no price for (pricingfallback.StoragePriceErringHigh), which
+	// errs high.
+	RateHighest = "highest"
 )
 
 // AccrualRate is the prices an entry accrues at, frozen when it was recorded
@@ -354,15 +361,29 @@ type accrualCharge struct {
 // timeline returns the spans e stores data over, in order, and its
 // early-deletion charges. The last span is open unless e is fully closed.
 //
-// Closes apply in the order of their At, then their ID, each id once. A
-// close takes effect at its At, or at the entry's settled accrual
+// A close takes effect at its At, or at the entry's settled accrual
 // (accrueFrom) when it is dated before it: the digest already holds the
 // storage before that, so the rest of the minimum is booked there. A settled
 // close books no charge: its early deletion is in the digest.
+//
+// Closes apply in order of their At, then their ID, each id once, except
+// that an unsettled whole close is placed where it takes effect,
+// latest(At, accrueFrom). A whole close dated before a settled prune then
+// closes what the prune left, rather than all of it, which would charge the
+// pruned bytes' early deletion a second time. Partial closes keep the order
+// of their At, because each one's listing measures what the ones before it
+// left.
 func (e *AccrualEntry) timeline() ([]accrualSpan, []accrualCharge) {
+	lo := e.accrueFrom().UTC()
+	order := func(c AccrualClose) time.Time {
+		if c.Whole && !c.Settled {
+			return latest(c.At.UTC(), lo)
+		}
+		return c.At.UTC()
+	}
 	closes := slices.Clone(e.Closes)
 	slices.SortStableFunc(closes, func(a, b AccrualClose) int {
-		if c := a.At.Compare(b.At); c != 0 {
+		if c := order(a).Compare(order(b)); c != 0 {
 			return c
 		}
 		return strings.Compare(a.ID, b.ID)
@@ -370,7 +391,6 @@ func (e *AccrualEntry) timeline() ([]accrualSpan, []accrualCharge) {
 	var spans []accrualSpan
 	var charges []accrualCharge
 	cur := accrualSpan{from: e.Start.UTC(), bytes: e.PricedBytes(), objects: e.Objects}
-	lo := e.accrueFrom().UTC()
 	minEnd := e.minimumEnd()
 	applied := make(map[string]bool, len(closes))
 	for _, c := range closes {
@@ -573,8 +593,11 @@ func (e *AccrualEntry) validate() error {
 		return fmt.Errorf("a negative size: %d raw bytes, %d stored, %d objects", e.RawBytes, e.StoredBytes, e.Objects)
 	case !slices.Contains(pricingfallback.Classes(), e.Class):
 		return fmt.Errorf("storage class %q isn't one CargoShip prices", e.Class)
-	case e.RecordedClass != "" && slices.Contains(pricingfallback.Classes(), config.StorageClass(e.RecordedClass)):
-		return fmt.Errorf("recorded class %q is one CargoShip prices: it is the entry's class, not a recorded one", e.RecordedClass)
+	}
+	if e.RecordedClass != "" {
+		if c, err := pricingfallback.ParseStorageClass(e.RecordedClass); err == nil {
+			return fmt.Errorf("recorded class %q is %s, one CargoShip prices: it is the entry's class, not a recorded one", e.RecordedClass, c)
+		}
 	}
 	if err := e.validateMinDays(); err != nil {
 		return err
@@ -592,7 +615,7 @@ func (e *AccrualEntry) validate() error {
 	}
 	seen := make(map[string]bool, len(e.Closes))
 	for _, c := range e.Closes {
-		if err := c.validate(); err != nil {
+		if err := c.validate(e.PricedBytes(), e.Objects); err != nil {
 			return fmt.Errorf("close %q: %w", c.ID, err)
 		}
 		if seen[c.ID] {
@@ -644,7 +667,11 @@ func (e *AccrualEntry) validateRate() error {
 	return nil
 }
 
-func (c AccrualClose) validate() error {
+// validate reports why c can't be applied to an entry of bytes stored as
+// objects objects. A partial close lists both, deleted and remaining, except
+// a dimension the entry has none of (a prune of empty objects lists no
+// bytes).
+func (c AccrualClose) validate(bytes, objects int64) error {
 	switch {
 	case c.ID == "":
 		return errors.New("a close has no id")
@@ -659,7 +686,7 @@ func (c AccrualClose) validate() error {
 		switch {
 		case !listsBytes && !listsObjects:
 			return errors.New("a partial close that lists nothing can't say what it deleted")
-		case !listsBytes || !listsObjects:
+		case !listsBytes && bytes > 0, !listsObjects && objects > 0:
 			return errors.New("a partial close must list both bytes and objects, deleted and remaining")
 		}
 	}
@@ -674,7 +701,9 @@ func (c AccrualClose) validate() error {
 // Cost is what d settled in [from, to): each day whose start is in the
 // window, with from taken back to its UTC midnight. It is exact when from and
 // to are UTC midnights; a window starting within a day takes that whole day,
-// and so errs high.
+// and so errs high. Two windows split within a day both take that day, so
+// their sum counts it twice: high again, and no budget window is split so
+// (P10).
 func (d AccrualDigest) Cost(from, to time.Time) AccrualCost {
 	f := from.UTC()
 	from = time.Date(f.Year(), f.Month(), f.Day(), 0, 0, 0, 0, time.UTC)
@@ -807,13 +836,18 @@ func SettlementBoundary(now time.Time) time.Time {
 // bounded by UTC midnights changes its total.
 //
 // Each close folded is marked Settled, so the entry doesn't book its early
-// deletion again. An entry id already dropped, or a second entry with an id,
-// is left out (live), not counted twice.
+// deletion again.
 //
 // Settle is a pure function of l and boundary: it doesn't change l, and
-// settling again at the same boundary changes nothing. It refuses a boundary
+// settling again at the same boundary changes nothing. It refuses a ledger
+// Validate refuses: from an entry id twice (a stale copy beside a settled
+// one) or an entry its digest dropped, it would fold accrual the digest holds
+// a second time, and its result would pass Validate. It refuses a boundary
 // after now, which would fold storage not yet accrued into the digest.
 func (l AccrualLedger) Settle(boundary, now time.Time) (AccrualLedger, error) {
+	if err := l.Validate(); err != nil {
+		return AccrualLedger{}, fmt.Errorf("settle accrual: %w", err)
+	}
 	if boundary.After(now) {
 		return AccrualLedger{}, fmt.Errorf("settle accrual: boundary %s is after now (%s)", boundary.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339))
 	}
@@ -827,8 +861,7 @@ func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 	for p, d := range l.Digests {
 		out.Digests[p] = AccrualDigest{SettledThrough: d.SettledThrough, Days: maps.Clone(d.Days), Dropped: slices.Clone(d.Dropped)}
 	}
-	for _, i := range l.live() {
-		e := l.Entries[i]
+	for _, e := range l.Entries { // Validate: each id once, none dropped
 		e.Closes = slices.Clone(e.Closes)
 		e.Rate.Discounts = slices.Clone(e.Rate.Discounts)
 		lo := e.accrueFrom()
@@ -866,4 +899,94 @@ func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 		out.Digests[e.Project] = d
 	}
 	return out
+}
+
+// mergeClose merges two copies of one close. A close is written once, by the
+// writer that deleted the data, and only Settled changes after: a copy that
+// says it is settled wins, so its early deletion isn't booked again. Copies
+// that differ in anything else are refused.
+func mergeClose(a, b AccrualClose) (AccrualClose, error) {
+	x, y := a, b
+	x.At, y.At, x.Settled, y.Settled = time.Time{}, time.Time{}, false, false
+	if x != y || !a.At.Equal(b.At) {
+		return AccrualClose{}, fmt.Errorf("two copies of close %q differ: %+v and %+v", a.ID, a, b)
+	}
+	a.Settled = a.Settled || b.Settled
+	return a, nil
+}
+
+// mergeEntry merges two copies of one entry, as two writers' reads of the
+// store can hold them: the later settlement's AccrueFrom (a stale copy's
+// would count the settled stretch again), and the union of their closes,
+// each id merged by mergeClose (a stale copy's unsettled close would book
+// its early deletion again). The merge doesn't depend on the order of a and
+// b.
+//
+// The store applies each writer's changes to a fresh read of the ledger and
+// settles again (#1472's second half); mergeEntry is the safety net for two
+// copies of an entry, not that path.
+//
+// What an entry was recorded with doesn't change, except that two adoptions
+// of one record each price it: the copy at the higher net rate, then list
+// rate, wins (errs high), and then the one that sorts last, so the choice is
+// the same either way round. Copies of different recordings (size, class,
+// start) are refused.
+func mergeEntry(a, b AccrualEntry) (AccrualEntry, error) {
+	if a.ID != b.ID {
+		return AccrualEntry{}, fmt.Errorf("merge accrual entries: ids %q and %q differ", a.ID, b.ID)
+	}
+	keep, err := preferRecording(a, b)
+	if err != nil {
+		return AccrualEntry{}, err
+	}
+	other := b
+	if keep {
+		a, other = b, a
+	}
+	// a is the copy kept; other is the one merged into it.
+	if a.Project != other.Project || a.UploadID != other.UploadID || a.Class != other.Class ||
+		a.RecordedClass != other.RecordedClass || a.Region != other.Region || a.RawBytes != other.RawBytes ||
+		a.StoredBytes != other.StoredBytes || a.Objects != other.Objects || a.MinDays != other.MinDays ||
+		!a.Start.Equal(other.Start) {
+		return AccrualEntry{}, fmt.Errorf("two copies of accrual entry %q differ in what was recorded", a.ID)
+	}
+	a.AccrueFrom = latest(a.AccrueFrom, other.AccrueFrom)
+	byID := make(map[string]AccrualClose, len(a.Closes)+len(other.Closes))
+	for _, c := range slices.Concat(a.Closes, other.Closes) {
+		if was, ok := byID[c.ID]; ok {
+			if c, err = mergeClose(was, c); err != nil {
+				return AccrualEntry{}, fmt.Errorf("accrual entry %q: %w", a.ID, err)
+			}
+		}
+		byID[c.ID] = c
+	}
+	a.Closes = slices.SortedFunc(maps.Values(byID), func(x, y AccrualClose) int {
+		return cmp.Or(x.At.Compare(y.At), strings.Compare(x.ID, y.ID))
+	})
+	if len(a.Closes) == 0 {
+		a.Closes = nil
+	}
+	return a, nil
+}
+
+// preferRecording reports whether b's recording (its rate, one-time cost,
+// origin and location) is kept over a's: the higher net rate, then list
+// rate, then the one whose encoding sorts last.
+func preferRecording(a, b AccrualEntry) (bool, error) {
+	if c := cmp.Or(cmp.Compare(b.Rate.Net, a.Rate.Net), cmp.Compare(b.Rate.List, a.Rate.List)); c != 0 {
+		return c > 0, nil
+	}
+	recording := func(e AccrualEntry) ([]byte, error) {
+		e.AccrueFrom, e.Closes = time.Time{}, nil
+		return json.Marshal(e)
+	}
+	x, err := recording(a)
+	if err != nil {
+		return false, fmt.Errorf("merge accrual entry %q: %w", a.ID, err)
+	}
+	y, err := recording(b)
+	if err != nil {
+		return false, fmt.Errorf("merge accrual entry %q: %w", b.ID, err)
+	}
+	return bytes.Compare(y, x) > 0, nil
 }

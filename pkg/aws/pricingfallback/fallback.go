@@ -15,6 +15,7 @@ package pricingfallback
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
@@ -45,15 +46,32 @@ func StoragePrice(storageClass config.StorageClass) float64 {
 		return 0.004
 	case config.StorageClassDeepArchive:
 		return 0.00099
-	case "REDUCED_REDUNDANCY":
-		// Not modelled (Classes), but an old record can name it, and the
-		// accrual ledger adopts such a record at this price (#1472): $0.024
-		// for the first TB in the recorded Price List (TimedStorage-RRS-
-		// ByteHrs), above STANDARD's $0.023 the default would give.
-		return 0.024
 	default:
+		if price, ok := unmodelledStoragePrice(storageClass); ok {
+			return price
+		}
 		return 0.023
 	}
+}
+
+// unmodelledStoragePrice is the storage price of a class CargoShip doesn't
+// model (Classes), and so never stores data in, but an old record can name:
+// the recorded Price List's (us-east-1, 2026-12-03) first tier. The accrual
+// ledger adopts such a record at it (#1472); STANDARD's $0.023, the default,
+// is below both.
+func unmodelledStoragePrice(storageClass config.StorageClass) (float64, bool) {
+	switch storageClass {
+	case "REDUCED_REDUNDANCY":
+		return 0.024, true // TimedStorage-RRS-ByteHrs, to 1 TB
+	case "EXPRESS_ONEZONE":
+		return 0.11, true // TimedStorage-XZ-ByteHrs
+	}
+	return 0, false
+}
+
+// unmodelledClasses are the classes unmodelledStoragePrice prices.
+func unmodelledClasses() []config.StorageClass {
+	return []config.StorageClass{"REDUCED_REDUNDANCY", "EXPRESS_ONEZONE"}
 }
 
 // InternetEgressUSDPerGB is the price of S3 data transfer out to the internet,
@@ -546,4 +564,23 @@ func allClasses() []config.StorageClass {
 		config.StorageClassGlacier,
 		config.StorageClassDeepArchive,
 	}
+}
+
+// StoragePriceErringHigh returns the storage price to hold a record of
+// storageClass to, in USD per GB-month, and whether it is the class's own.
+// It is StoragePrice for a class the table prices, modelled or not
+// (REDUCED_REDUNDANCY, EXPRESS_ONEZONE), in any spelling ParseStorageClass
+// takes. For any other class it is the highest storage price the table
+// holds, which errs high, where StoragePrice's STANDARD default could err
+// low: own is false, so the caller can flag it.
+func StoragePriceErringHigh(storageClass config.StorageClass) (price float64, own bool) {
+	known := slices.Concat(allClasses(), unmodelledClasses())
+	name := config.StorageClass(strings.ReplaceAll(strings.ToUpper(strings.TrimSpace(string(storageClass))), "-", "_"))
+	if slices.Contains(known, name) {
+		return StoragePrice(name), true
+	}
+	for _, c := range known {
+		price = max(price, StoragePrice(c))
+	}
+	return price, false
 }
