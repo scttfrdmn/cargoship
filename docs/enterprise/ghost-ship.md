@@ -146,7 +146,7 @@ Each entry names one directory to back up. Only `path` is required.
 
 | Field | Status | What it does |
 |---|---|---|
-| `path` | **works** | Absolute, clean path to back up: no `.` or `..` segment, no doubled or trailing separator. `validate-config` and `sign-config` refuse any other form (since v0.52.0, [#1614](https://github.com/scttfrdmn/cargoship/issues/1614)). Mount it into the container read-only at the same path. |
+| `path` | **works** | Absolute, clean path to back up: no `.` or `..` segment, no doubled or trailing separator. `validate-config` and `sign-config` refuse any other form (since v0.52.0, [#1614](https://github.com/scttfrdmn/cargoship/issues/1614)). An agent still runs a relative path it is given (in a config signed before that, or as `ghostship run SOURCE_DIR S3_URL`), and backs it up by its absolute path from its working directory, as `sync` does ([#1642](https://github.com/scttfrdmn/cargoship/issues/1642)). Mount it into the container read-only at the same path. |
 | `exclude_patterns` | **works** | Patterns to omit (see below). |
 | `storage_class` | **works** | Per-path S3 storage class, e.g. `STANDARD_IA`, `GLACIER_IR`. |
 | `follow_root_symlink` | **works** (since v0.48.0) | `true` lets the agent back up a `path` that is a symbolic link to a directory, or has one in a directory above it, pinned to the directory it first resolves to. See [A watch path that is a symbolic link](#a-watch-path-that-is-a-symbolic-link). |

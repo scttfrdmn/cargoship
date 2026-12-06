@@ -567,6 +567,26 @@ Examples:
 						p.sourceLink = abs
 					}
 				}
+				// #1642 item 3: the cycle backs up dir by its absolute path, as
+				// sync does. A relative one went into the manifest's source_path
+				// and the manifest cache's key as written, so the dataset match,
+				// which makes both sides absolute, depended on the working
+				// directory, and the cache key didn't. It is made absolute here,
+				// after the link check and the pins, which keep the watch path as
+				// written. It is cleaned only once watchRoot has read it: then it
+				// found no link in it as written, or resolved each, so its ".."
+				// names the parent the OS takes. One that can't be read is left
+				// as written for the scan to name, since cleaning a ".." after
+				// a link could name a directory that exists (#1614).
+				if !filepath.IsAbs(dir) {
+					abs, aErr := absAsWritten(dir)
+					if _, lErr := os.Lstat(dir); lErr == nil {
+						abs, aErr = filepath.Abs(dir)
+					}
+					if aErr == nil {
+						dir = abs
+					}
+				}
 				p.sourcePath = dir
 				return p, nil
 			}
