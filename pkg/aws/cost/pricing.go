@@ -123,6 +123,19 @@ type CostEstimate struct {
 	// chunked one one per chunk.
 	Objects        int64 `json:"objects"`
 	ObjectsAssumed bool  `json:"objects_assumed,omitempty"`
+
+	// rates are the prices the storage was priced at, which the accrual entry
+	// recorded with the estimate accrues at (#1472, P11).
+	rates estimateRates
+}
+
+// estimateRates are an estimate's storage prices: the class's, STANDARD's
+// for the archive classes' 8 KB an object, and Intelligent-Tiering's
+// monitoring fee, each at list and net, and where the class's came from.
+type estimateRates struct {
+	storage, standard, monitoring pricelist.Rate
+	// source is RateLive, RateTable or RateCustom.
+	source string
 }
 
 // AssumedObjectBytes is the object size EstimateArchivalCost assumes when it
@@ -157,6 +170,21 @@ func (pm *PricingManager) usedPrice(e *CostEstimate, component pricingfallback.C
 		e.Fallbacks = append(e.Fallbacks, *cached.fallback)
 		e.FallbackVerifiedOn = pricingfallback.VerifiedOn
 	}
+}
+
+// rateSource is where r, the price cached under cacheKey under the contract,
+// came from, as an accrual rate names it: RateCustom for a price override,
+// RateLive for the Price List's, RateTable otherwise.
+func (pm *PricingManager) rateSource(cacheKey string, r pricelist.Rate) string {
+	if r.Override {
+		return RateCustom
+	}
+	pm.cache.mu.RLock()
+	defer pm.cache.mu.RUnlock()
+	if pm.cache.data[cacheKey].Source == "aws_api" {
+		return RateLive
+	}
+	return RateTable
 }
 
 // applied adds the names of what changed r's price to e.DiscountsApplied.
@@ -292,12 +320,14 @@ func (pm *PricingManager) EstimateArchivalCost(ctx context.Context, sizeGB float
 	storage := pm.contract.Rate(storageClass, pricingfallback.ComponentStorage, "", storagePrice)
 	storageCost := storage.Cost(billed.ClassGB)
 	pm.usedPrice(estimate, pricingfallback.ComponentStorage, string(storageClass), storageCacheKey(storageClass, region), storage)
+	estimate.rates.storage, estimate.rates.source = storage, pm.rateSource(storageCacheKey(storageClass, region), storage)
 	if billed.StandardGB > 0 {
 		standardPrice, err := pm.getStoragePrice(ctx, config.StorageClassStandard, region)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get STANDARD storage price for the archive overhead: %w", err)
 		}
 		standard := pm.contract.Rate(config.StorageClassStandard, pricingfallback.ComponentStorage, "", standardPrice)
+		estimate.rates.standard = standard
 		storageCost = storageCost.Plus(standard.Cost(billed.StandardGB))
 		pm.usedPrice(estimate, pricingfallback.ComponentStorage, string(config.StorageClassStandard),
 			storageCacheKey(config.StorageClassStandard, region), standard)
@@ -311,6 +341,7 @@ func (pm *PricingManager) EstimateArchivalCost(ctx context.Context, sizeGB float
 
 	listMonitoring := pricingfallback.MonitoringCost(storageClass, stored, avgObjectKB)
 	monitoring := pm.contract.Rate(storageClass, pricingfallback.ComponentMonitoring, "", pricingfallback.IntelligentTieringMonitoringFee)
+	estimate.rates.monitoring = monitoring
 	estimate.MonitoringCostListNet = monitoring.Cost(listMonitoring / pricingfallback.IntelligentTieringMonitoringFee)
 	estimate.Breakdown.ServiceBreakdown["monitoring"] = estimate.MonitoringCostListNet.NetCost
 	if listMonitoring > 0 {

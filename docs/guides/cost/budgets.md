@@ -366,7 +366,9 @@ S3 store.
 If the store exists but can't be parsed, for example after a hand edit or a disk
 error, cargoship stops using it. `budget`, `cost` and `alerts` commands fail with
 an error that names the file, and no cargoship command overwrites it. Repair the
-JSON, or move the file aside to start over with no budgets.
+JSON, or move the file aside to start over with no budgets. Move its
+[accrual ledger](#the-accrual-ledger) (`budgets.accrual.json` beside it) aside
+with it, or the ledger keeps the spend the old file recorded.
 
 An S3 store keeps each budgeted project in an object of its own,
 `projects/<project-id>.json`. An object whose budget names another project
@@ -396,6 +398,66 @@ What each one checks, and records once it has stored its data:
 
 Without `--project`, only the global ceiling applies. Each of these takes
 `--ignore-budget` to skip the check.
+
+### The accrual ledger
+
+Since v0.52.0, cargoship also keeps an accrual ledger beside the store's
+records ([#1444](https://github.com/scttfrdmn/cargoship/issues/1444)). It holds
+one entry for each recorded upload in each storage class, with the size stored
+and the rate it was priced at, so that storage can be costed by the day it
+accrues rather than once when the upload is recorded. Budgets are still
+enforced on the records, as before. The ledger is kept so that a later release
+can enforce on accrued cost with the history in place.
+
+| Store | The accrual ledger |
+|---|---|
+| a local file, `budgets.json` | `budgets.accrual.json` beside it (a store file of another name gets `.accrual.json` added to its name) |
+| `s3://bucket/prefix` | `prefix/accrual/v1/meta.json` and up to 16 shards, `prefix/accrual/v1/shard-NN.json`; the local copy of an S3 store gets a `budgets.accrual.json` of its own |
+
+No cargoship before v0.52.0 reads or writes these, and the store's own files
+keep the format they have always had, so a machine that hasn't been updated
+yet keeps working on a shared store. A record written by such a machine, or
+before the update, gets its entry when an updated machine next saves the
+ledger, once, priced from cargoship's built-in table for its storage class,
+erring high where the table can't price it exactly. Records already folded into
+a carried-forward total become one entry for their project, priced as
+`STANDARD`.
+
+Every machine that shares an S3 store needs `s3:GetObject` and `s3:PutObject`
+on the ledger's objects as well as on the store's. A policy scoped to
+`global.json` and `projects/*` is not enough:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": ["s3:GetObject", "s3:PutObject"],
+  "Resource": [
+    "arn:aws:s3:::research-data/budgets/global.json",
+    "arn:aws:s3:::research-data/budgets/projects/*",
+    "arn:aws:s3:::research-data/budgets/accrual/*"
+  ]
+}
+```
+
+While budgets are enforced on the records, a ledger cargoship can't use stops
+nothing. Every command that loads the store warns, naming the object, and goes
+on with the records:
+
+- **Access denied.** The warning names the object, the permission, and the
+  `accrual/*` resource the policy needs. The ledger isn't written, and its
+  entries are made once the policy allows it.
+- **A newer cargoship wrote it.** This one doesn't read it and never writes it,
+  and keeps budgets on its own records.
+- **It doesn't parse, or holds a value no cargoship writes**, such as a negative
+  size. It is never overwritten, so it is kept for diagnosis. Repair it, or move
+  it aside (the local file, or the S3 objects under `accrual/`) to start the
+  ledger again: the next save makes an entry for each of the store's records.
+
+::: warning Fix these before budgets move to the ledger
+Once a release enforces budgets on the accrual ledger, the budget-checked
+commands will refuse in these three cases instead of warning, as they refuse a
+store they can't load. Grant the `accrual/*` permissions now.
+:::
 
 ## Common patterns
 

@@ -460,7 +460,9 @@ cached. No cargoship command overwrites a store it can't parse.
    on the store's prefix, network), or **repair the JSON** of a local file.
 3. **If you can't repair it,** move the file aside to start over with no budgets,
    and set them again with `budget set`. The spend it recorded is then gone from
-   every total.
+   every total. Move its accrual ledger (`budgets.accrual.json` beside it, since
+   v0.52.0) aside with it, or the ledger keeps that spend. See
+   [the accrual ledger](/guides/cost/budgets#the-accrual-ledger).
 4. **To keep working meanwhile,** pass `--ignore-budget`. That runs with no budget
    check at all, so nothing stops a run that would pass a limit, and the run isn't
    recorded in a store that can't be loaded. Use it for a run you'd approve anyway.

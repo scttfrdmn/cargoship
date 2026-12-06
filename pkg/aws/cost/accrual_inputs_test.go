@@ -319,12 +319,12 @@ func TestAccrualLedger_Validate(t *testing.T) {
 		{"accrual from after what its digest settled", func(l *AccrualLedger) { l.Entries[0].AccrueFrom = day(2027, 4, 1) }, "settled"},
 		{"dropped ids out of order", func(l *AccrualLedger) {
 			d := l.Digests["p"]
-			d.Dropped = []string{"e2", "a"}
+			d.Dropped = []AccrualDropped{{ID: "e2"}, {ID: "a"}}
 			l.Digests["p"] = d
 		}, "sorted"},
 		{"a dropped id twice", func(l *AccrualLedger) {
 			d := l.Digests["p"]
-			d.Dropped = []string{"e2", "e2"}
+			d.Dropped = []AccrualDropped{{ID: "e2"}, {ID: "e2"}}
 			l.Digests["p"] = d
 		}, "sorted"},
 		{"an entry that can't be priced", func(l *AccrualLedger) { l.Entries[0].Rate.List = 0 }, "storage rate"},

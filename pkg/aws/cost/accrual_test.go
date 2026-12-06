@@ -550,7 +550,8 @@ func TestAccrualLedger_Settle(t *testing.T) {
 	p, q := settled.Digests["p"], settled.Digests["q"]
 	assert.Equal(t, boundary, p.SettledThrough)
 	assert.Equal(t, boundary, q.SettledThrough)
-	assert.Equal(t, []string{"e2"}, p.Dropped, "a dropped entry is remembered, so it isn't adopted again")
+	require.Len(t, p.Dropped, 1, "a dropped entry is remembered, so it isn't adopted again")
+	assert.Equal(t, "e2", p.Dropped[0].ID)
 	assert.Empty(t, q.Dropped)
 	assert.Positive(t, p.Days["2027-02-05"].EarlyDeletion.ListCost, "the early deletion is in the digest, on its day")
 	require.NoError(t, p.Validate())

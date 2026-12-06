@@ -3,8 +3,9 @@ package cost
 // The accrual ledger (#1444, #1472): what CargoShip's stored data costs over
 // time, as S3 bills it, in place of one month of storage recorded once per
 // upload. This file is the model and its arithmetic only, with no I/O. The
-// store, adoption of legacy records and the Manager's writes come later
-// (#1472's second half); the legacy ledger, and every limit, are unchanged.
+// store is accrual_store.go; adoption of legacy records, and the Manager's
+// writes of an entry with each record, are accrual_adopt.go. The legacy
+// ledger is written as before, and every limit is still enforced on it.
 //
 // An entry is one upload's data in one storage class. Its storage accrues
 // from its start at the rate frozen when it was recorded (P11) until closes
@@ -243,16 +244,57 @@ func (c AccrualCost) Plus(o AccrualCost) AccrualCost {
 type AccrualDigest struct {
 	SettledThrough time.Time              `json:"settled_through"`
 	Days           map[string]AccrualCost `json:"days,omitempty"`
-	// Dropped is the ids of the entries settlement dropped, sorted and each
-	// once, so a legacy record whose entry is gone isn't adopted a second
-	// time, and a stale copy of the entry isn't counted.
-	Dropped []string `json:"dropped,omitempty"`
+	// Dropped is the entries settlement dropped, sorted by id and each once,
+	// so a legacy record whose entry is gone isn't adopted a second time, and
+	// a stale copy of the entry isn't counted. Adoption prunes one once its
+	// record has been trimmed from the legacy ledger, into Trimmed.
+	Dropped []AccrualDropped `json:"dropped,omitempty"`
+	// Carried is the legacy records trimmed into the project's carried totals
+	// (#1275) that its carried entries stand for: the records no entry had
+	// when they were trimmed (adoptLegacy).
+	Carried AccrualCount `json:"carried,omitzero"`
+	// Trimmed is the legacy records trimmed after their entries were dropped,
+	// whose ids adoption pruned from Dropped: their accrual is in the digest.
+	Trimmed AccrualCount `json:"trimmed,omitzero"`
+}
+
+// AccrualDropped is an entry settlement dropped, as its project's digest
+// keeps it: what adoption needs to tell whether the entry's legacy record has
+// been trimmed (Start), and to count it then (RawBytes).
+type AccrualDropped struct {
+	ID       string        `json:"id"`
+	Origin   AccrualOrigin `json:"origin"`
+	RawBytes int64         `json:"raw_bytes"`
+	Start    time.Time     `json:"start"`
+}
+
+// AccrualCount is a number of legacy records and their raw bytes.
+type AccrualCount struct {
+	Records int   `json:"records"`
+	Bytes   int64 `json:"bytes"`
+}
+
+// plus is c and o added.
+func (c AccrualCount) plus(o AccrualCount) AccrualCount {
+	return AccrualCount{Records: c.Records + o.Records, Bytes: c.Bytes + o.Bytes}
 }
 
 // dropped reports whether d dropped the entry id.
 func (d AccrualDigest) dropped(id string) bool {
-	_, found := slices.BinarySearch(d.Dropped, id)
+	_, found := d.droppedAt(id)
 	return found
+}
+
+// droppedAt is where id is, or would go, in d.Dropped, and whether it is
+// there.
+func (d AccrualDigest) droppedAt(id string) (int, bool) {
+	return slices.BinarySearchFunc(d.Dropped, id, func(x AccrualDropped, id string) int { return strings.Compare(x.ID, id) })
+}
+
+// clone is a copy of d that shares nothing with it.
+func (d AccrualDigest) clone() AccrualDigest {
+	d.Days, d.Dropped = maps.Clone(d.Days), slices.Clone(d.Dropped)
+	return d
 }
 
 // MaxMinDays is the longest minimum storage duration an entry may have: ten
@@ -830,9 +872,17 @@ func (l AccrualLedger) Validate() error {
 		if err := d.Validate(); err != nil {
 			return fmt.Errorf("project %q: %w", p, err)
 		}
-		for i := 1; i < len(d.Dropped); i++ {
-			if d.Dropped[i-1] >= d.Dropped[i] {
-				return fmt.Errorf("project %q: accrual digest's dropped ids aren't sorted, each once (%q, then %q)", p, d.Dropped[i-1], d.Dropped[i])
+		for i, x := range d.Dropped {
+			if x.ID == "" || x.RawBytes < 0 {
+				return fmt.Errorf("project %q: accrual digest drops an entry with no id or a negative size", p)
+			}
+			if i > 0 && d.Dropped[i-1].ID >= x.ID {
+				return fmt.Errorf("project %q: accrual digest's dropped ids aren't sorted, each once (%q, then %q)", p, d.Dropped[i-1].ID, x.ID)
+			}
+		}
+		for _, c := range []AccrualCount{d.Carried, d.Trimmed} {
+			if c.Records < 0 || c.Bytes < 0 {
+				return fmt.Errorf("project %q: accrual digest counts %d records of %d bytes, below 0", p, c.Records, c.Bytes)
 			}
 		}
 	}
@@ -897,7 +947,7 @@ func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 	boundary = time.Date(b.Year(), b.Month(), b.Day(), 0, 0, 0, 0, time.UTC)
 	out := AccrualLedger{Digests: make(map[string]AccrualDigest, len(l.Digests))}
 	for p, d := range l.Digests {
-		out.Digests[p] = AccrualDigest{SettledThrough: d.SettledThrough, Days: maps.Clone(d.Days), Dropped: slices.Clone(d.Dropped)}
+		out.Digests[p] = d.clone()
 	}
 	for _, e := range l.Entries { // Validate: each id once, none dropped
 		e.Closes = slices.Clone(e.Closes)
@@ -922,8 +972,8 @@ func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 			d.SettledThrough = boundary
 		}
 		if end, closed := e.ClosedAt(); closed && end.Before(boundary) {
-			if i, found := slices.BinarySearch(d.Dropped, e.ID); !found {
-				d.Dropped = slices.Insert(d.Dropped, i, e.ID)
+			if i, found := d.droppedAt(e.ID); !found {
+				d.Dropped = slices.Insert(d.Dropped, i, AccrualDropped{ID: e.ID, Origin: e.Origin, RawBytes: e.RawBytes, Start: e.Start.UTC()})
 			}
 		} else {
 			for j := range e.Closes {
@@ -961,17 +1011,18 @@ func mergeClose(a, b AccrualClose) (AccrualClose, error) {
 // b.
 //
 // The store applies each writer's changes to a fresh read of the ledger and
-// settles again (#1472's second half); mergeEntry is the safety net for two
-// copies of an entry, not that path.
+// settles again (applyOwnEntries); mergeEntry merges a writer's entry into
+// the copy the fresh read holds.
 //
 // What an entry was recorded with doesn't change, except that a record can
 // be adopted by a writer that loaded the store between the record's save and
 // its entry's, or by two writers, each pricing it. The copy written with the
-// record wins over an adoption, at any rate (its rate is the upload's, P11).
-// Between adoptions, the copy at the higher net rate, then list rate, wins
-// (errs high), and then the one that sorts last, so the choice is the same
-// either way round. Copies of different recordings (size, class, start) are
-// refused.
+// record wins over an adoption, at any rate (its rate is the upload's, P11),
+// with its object count, stored size and minimum, which an adoption can't
+// know. Between adoptions, the copy at the higher net rate, then list rate,
+// wins (errs high), and then the one that sorts last, so the choice is the
+// same either way round. Copies of different recordings (project, size,
+// class, start) are refused.
 func mergeEntry(a, b AccrualEntry) (AccrualEntry, error) {
 	if a.ID != b.ID {
 		return AccrualEntry{}, fmt.Errorf("merge accrual entries: ids %q and %q differ", a.ID, b.ID)
@@ -984,11 +1035,16 @@ func mergeEntry(a, b AccrualEntry) (AccrualEntry, error) {
 	if keep {
 		a, other = b, a
 	}
-	// a is the copy kept; other is the one merged into it.
+	// a is the copy kept; other is the one merged into it. An adoption can't
+	// know what the upload measured: it has no object count, a release before
+	// #1702 dropped the record's stored size when it rewrote the record (R5),
+	// and its minimum is the adopting binary's table. So against the copy
+	// written with the record, those are the record's copy's.
+	adoption := (a.Origin == AccrualFromRecord) != (other.Origin == AccrualFromRecord)
 	if a.Project != other.Project || a.UploadID != other.UploadID || a.Class != other.Class ||
 		a.RecordedClass != other.RecordedClass || a.Region != other.Region || a.RawBytes != other.RawBytes ||
-		a.StoredBytes != other.StoredBytes || a.Objects != other.Objects || a.MinDays != other.MinDays ||
-		!a.Start.Equal(other.Start) {
+		!a.Start.Equal(other.Start) ||
+		!adoption && (a.StoredBytes != other.StoredBytes || a.Objects != other.Objects || a.MinDays != other.MinDays) {
 		return AccrualEntry{}, fmt.Errorf("two copies of accrual entry %q differ in what was recorded", a.ID)
 	}
 	a.AccrueFrom = latest(a.AccrueFrom, other.AccrueFrom)
