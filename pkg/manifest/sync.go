@@ -833,10 +833,7 @@ func (g DeletionGuard) Check(root string, scanned int, previous *Manifest, delta
 		}
 		return &EmptySourceError{Root: root, PreviousFiles: prevFiles, PreviousUploadID: prevID, OptIn: g.emptyOptIn()}
 	}
-	pct := g.MaxDeletePercent
-	if pct <= 0 {
-		pct = DefaultMaxDeletePercent
-	}
+	pct := g.maxPercent()
 	if delta == nil || prevFiles == 0 || pct >= 100 {
 		return nil
 	}
@@ -848,9 +845,10 @@ func (g DeletionGuard) Check(root string, scanned int, previous *Manifest, delta
 
 // CheckFull is Check for a full version: one that builds on no earlier
 // version but takes the place of replaced, the dataset as of its newest
-// version, as that dataset's newest (#1639). A sync whose manifest cache entry
-// expired, one whose cached newest version was deleted, and `sync --force`
-// upload one. It records only the files the scan finds, so every file of
+// version, as that dataset's newest (#1639). `sync --force` uploads one; a
+// ghostship writer's, after its manifest cache entry expired or its cached
+// version was deleted, is checked by CheckScan. It records only the files the
+// scan finds, so every file of
 // replaced it leaves out drops out of the dataset from it on, with
 // --track-deletes or without, and a later dataset prune deletes their data.
 // Those files count as Check counts a version's deletions; Check alone saw no
@@ -891,6 +889,45 @@ func leftOut(local []FileInfo, replaced *Manifest) []string {
 		out = append(out, f.Path)
 	}
 	return out
+}
+
+// CheckScan is CheckFull for an unattended writer (#1639 review): a full
+// version a ghostship writer uploads when its manifest cache entry expired, or
+// when the version it cached was deleted, is checked against how many files
+// the writer's cycles last found, lastFiles at lastAt, rather than against the
+// dataset. A writer that doesn't track deletes keeps every path it ever saw in
+// its dataset, so a drop folder whose files came and went was refused at every
+// expiry, and its backups stopped. Its own recent count is what tells a source
+// that just lost files from one whose files came and went. record names the
+// file the count is kept in, the way past a real loss. An empty scan is
+// Check's to judge, as it is for an incremental version.
+func (g DeletionGuard) CheckScan(root string, scanned, lastFiles int, lastAt time.Time, record string) error {
+	if scanned == 0 {
+		return g.Check(root, scanned, nil, nil)
+	}
+	if g.WithinCap(scanned, lastFiles) {
+		return nil
+	}
+	return &DeletionCapError{Root: root, Deleted: lastFiles - scanned, PreviousFiles: lastFiles, MaxPercent: g.maxPercent(),
+		OptIn: g.maxDeleteOptIn(), Full: true, LastScanAt: lastAt, LastScanRecord: record}
+}
+
+// WithinCap reports whether a scan that found scanned files is within the
+// cap of lastFiles, the count found before: whether no more than
+// MaxDeletePercent of them are gone. A writer's LastScan record moves only by
+// a scan within the cap, so a source that drops by more keeps the count it
+// had (#1639 review).
+func (g DeletionGuard) WithinCap(scanned, lastFiles int) bool {
+	pct := g.maxPercent()
+	return pct >= 100 || scanned >= lastFiles || (lastFiles-scanned)*100 <= pct*lastFiles
+}
+
+// maxPercent is MaxDeletePercent, or DefaultMaxDeletePercent when it is unset.
+func (g DeletionGuard) maxPercent() int {
+	if g.MaxDeletePercent <= 0 {
+		return DefaultMaxDeletePercent
+	}
+	return g.MaxDeletePercent
 }
 
 func (g DeletionGuard) emptyOptIn() string {
@@ -959,15 +996,34 @@ type DeletionCapError struct {
 	// then the newest version of the dataset it replaces.
 	Full             bool
 	PreviousUploadID string
+	// LastScanRecord, set by DeletionGuard.CheckScan, is the file that
+	// records PreviousFiles, the count the writer's cycles last found, at
+	// LastScanAt. The refused version was checked against that count rather
+	// than against the dataset.
+	LastScanRecord string
+	LastScanAt     time.Time
 }
 
 func (e *DeletionCapError) Error() string {
+	if e.LastScanRecord != "" {
+		return fmt.Sprintf("refusing to upload a full version of %s: its scan found %s, %d fewer than the %d this "+
+			"writer's cycles found at %s (%d%%, over the %d%% cap). A full version builds on no earlier version, so the "+
+			"files it leaves out drop out of the dataset from it on, and a later dataset prune deletes their data. Check "+
+			"that %s is fully mounted (in a container, that every bind mount's source exists), and whether new "+
+			"exclude_patterns leave the files out. If they are really gone, delete %s on the writer host: the next cycle "+
+			"uploads the full version and records the count it finds. Or raise the cap with %s (100 turns it off)",
+			e.Root, countNoun(int64(e.PreviousFiles-e.Deleted), "file", "files"), e.Deleted, e.PreviousFiles,
+			e.LastScanAt.UTC().Format(time.RFC3339),
+			e.Deleted*100/e.PreviousFiles, e.MaxPercent, e.Root, e.LastScanRecord, e.OptIn)
+	}
 	if e.Full {
 		return fmt.Sprintf("refusing to upload a full version of %s without %d of the %d files of the version it replaces "+
 			"(upload %s; %d%%, over the %d%% cap). A full version builds on no earlier version, so the files it leaves "+
 			"out drop out of the dataset from it on, with or without delete tracking, and a later dataset prune deletes "+
-			"their data. A source that is partly missing, such as a share with a sub-mount gone, looks like this. Check "+
-			"the source; if those files are really gone, raise the cap with %s (100 turns it off)",
+			"their data. A source that is partly missing, such as a share with a sub-mount gone, looks like this. So do "+
+			"a file renamed only in case, new excludes, files deleted by a sync without --track-deletes (the dataset "+
+			"still holds them), and a chain whose versions were synced from different source roots (#1713). Check the "+
+			"source; if those files are really gone, raise the cap with %s (100 turns it off)",
 			e.Root, e.Deleted, e.PreviousFiles, e.PreviousUploadID, e.Deleted*100/e.PreviousFiles, e.MaxPercent, e.OptIn)
 	}
 	return fmt.Sprintf("refusing to record %d of the %d files in the previous version of %s deleted (%d%%, over the %d%% cap). "+

@@ -214,23 +214,49 @@ records anything, `--dry-run` included, and exits `1` when:
   are real, or a lower value for a tighter one. The cap counts only recorded
   deletions, so for an incremental version it applies only with
   `--track-deletes`.
-- **A full version would leave out more than half of the dataset's files**
+- **A full version would leave out more than half of the files**
   (since v0.52.0, [#1639](https://github.com/scttfrdmn/cargoship/issues/1639)).
   A `--force` sync, and a `ghostship` cycle whose manifest cache entry expired
   or whose cached version was deleted, upload a full version that builds on no
-  earlier one. It records only the files the scan finds, so the files of the
-  dataset it leaves out drop out of the dataset from it on, with or without
-  `--track-deletes`, and a later prune deletes their data. The same cap counts
-  them against the dataset as of the version it replaces, its whole chain.
-  Before v0.52.0 these full versions weren't checked, so a partly mounted source
-  became the dataset's newest version.
+  earlier one. It records only the files the scan finds, so the files it leaves
+  out drop out of the dataset from it on, with or without `--track-deletes`, and
+  a later prune deletes their data. Before v0.52.0 these full versions weren't
+  checked, so a partly mounted source became the dataset's newest version.
+  - `sync --force` counts the files of the dataset it leaves out, the dataset as
+    of the version it replaces, merged through that version's chain. When the
+    chain can't be resolved, as when a version of it was deleted with
+    `--allow-dependents` (a plain sync then refuses and names `--force`), it
+    counts against the versions of the dataset still stored, merged newest-wins
+    back to the newest full one, and says so on stderr. When even the dataset
+    can't be told, as for a chain of manifests from before dataset versioning
+    with a link missing, it refuses unless `--max-delete-percent 100`. Besides a
+    missing mount, files are left out by a rename that changes only case, new
+    excludes, files deleted by syncs without `--track-deletes` (the dataset still
+    holds them), and a chain whose versions were synced from different source
+    roots ([#1713](https://github.com/scttfrdmn/cargoship/issues/1713)). The
+    refusal names these.
+  - A `ghostship` writer counts against how many files its own cycles last
+    found, which it records on the writer host, not against the dataset: a
+    writer that doesn't track deletes, the default, keeps every path it ever saw
+    in its dataset, so a drop folder would be refused at every expiry. A cycle
+    moves the count only when its scan is within the cap of it, so a share
+    that's half mounted can't lower it, and that cycle warns in the heartbeat at
+    once. See
+    [A full version is checked against the writer's last count](/enterprise/ghost-ship#a-full-version-is-checked-against-the-writer-s-last-count)
+    for the record and how to reset it. The count doesn't depend on the cache
+    entry, so it also covers the full version after a cache format change, whose
+    older entry names only the dataset and not its files. With no count
+    recorded, as for the first full version after an upgrade from a release
+    before v0.52.0 when the entry expires before a cycle records one, or with a
+    record that can't be read, the full version is checked only for an empty
+    source.
 
 ```text
 Error: refusing to record 3 of the 4 files in the previous version of /mnt/share deleted (75%, over the 50% cap). A source that is partly missing, such as a share with a sub-mount gone, looks like a mass deletion, and a later dataset prune turns recorded deletions into deleted data. Check the source; if the deletions are real, raise the cap with --max-delete-percent (100 turns it off)
 ```
 
 ```text
-Error: refusing to upload a full version of /mnt/share without 3 of the 4 files of the version it replaces (upload 20261206-…; 75%, over the 50% cap). A full version builds on no earlier version, so the files it leaves out drop out of the dataset from it on, with or without delete tracking, and a later dataset prune deletes their data. A source that is partly missing, such as a share with a sub-mount gone, looks like this. Check the source; if those files are really gone, raise the cap with --max-delete-percent (100 turns it off)
+Error: refusing to upload a full version of /mnt/share without 3 of the 4 files of the version it replaces (upload 20261206-…; 75%, over the 50% cap). A full version builds on no earlier version, so the files it leaves out drop out of the dataset from it on, with or without delete tracking, and a later dataset prune deletes their data. A source that is partly missing, such as a share with a sub-mount gone, looks like this. So do a file renamed only in case, new excludes, files deleted by a sync without --track-deletes (the dataset still holds them), and a chain whose versions were synced from different source roots (#1713). Check the source; if those files are really gone, raise the cap with --max-delete-percent (100 turns it off)
 ```
 
 A [`ghostship`](/enterprise/ghost-ship#watch-paths-reference) cycle makes the same

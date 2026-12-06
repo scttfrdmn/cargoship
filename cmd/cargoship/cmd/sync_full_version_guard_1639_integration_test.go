@@ -27,8 +27,9 @@ func partlyMountedTree(t *testing.T) (src string, unmount func()) {
 }
 
 // assertFullVersionRefused checks that err is the deletion guard's refusal of
-// a full version that would leave out 3 of the 4 files of the version it
-// replaces (#1639).
+// a full version that would leave out 3 of the 4 files of the dataset (#1639):
+// for sync --force, the dataset's, and for a ghostship cycle, the count its
+// cycles last found (#1639 review).
 func assertFullVersionRefused(t *testing.T, err error, optIn string) {
 	t.Helper()
 	var capErr *manifest.DeletionCapError
@@ -37,7 +38,7 @@ func assertFullVersionRefused(t *testing.T, err error, optIn string) {
 	}
 	t.Log(err)
 	assert.Equal(t, 3, capErr.Deleted)
-	assert.Equal(t, 4, capErr.PreviousFiles, "counted against the whole dataset, not the newest version's own files")
+	assert.Equal(t, 4, capErr.PreviousFiles, "counted against all 4, not the newest version's own files")
 	assert.Contains(t, err.Error(), "full version")
 	assert.Contains(t, err.Error(), optIn)
 }
@@ -47,8 +48,8 @@ func assertFullVersionRefused(t *testing.T, err error, optIn string) {
 // dataset (#1454), but the #1450 guard ran against nothing, so a partly
 // mounted source became HEAD without the missing files, with or without
 // track_deletes, and a later prune deleted their data. The guard now counts
-// the files of the version the full version replaces that the scan didn't
-// find.
+// how many fewer files the scan found than the writer's cycles last found;
+// the cycle that saw the share half mounted doesn't move that count.
 func TestRunOneSync_ExpiredCacheFullVersionIsGuarded(t *testing.T) {
 	for _, trackDeletes := range []bool{true, false} {
 		t.Run(map[bool]string{true: "track_deletes", false: "no track_deletes"}[trackDeletes], func(t *testing.T) {
@@ -101,7 +102,7 @@ func TestRunOneSync_ExpiredCacheFullVersionIsGuarded(t *testing.T) {
 
 // TestRunOneSync_DeletedHeadFullVersionIsGuarded: a write-only writer whose
 // cached HEAD was deleted uploads a full version (#1561), which is guarded
-// against the dataset the cache records (#1639).
+// against the count of files the writer's cycles last found (#1639).
 func TestRunOneSync_DeletedHeadFullVersionIsGuarded(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()

@@ -321,7 +321,10 @@ version instead.
 				}
 				syncType = manifest.SyncTypeFull
 				replaced, stored = forcedPredecessor(ctx, store, root)
-				replacedDataset = forcedDataset(ctx, replaced, stored) // #1639
+				var fdErr error
+				if replacedDataset, fdErr = forcedDataset(ctx, replaced, stored, maxDeletePercent >= 100); fdErr != nil { // #1639
+					return fdErr
+				}
 			}
 
 			// Step 2: Scan local filesystem
@@ -1095,21 +1098,74 @@ func forcedPredecessor(ctx context.Context, s syncManifestStore, root manifest.S
 // replaces, its chain resolved among all (forcedPredecessor), for the
 // deletion guard (#1639). HEAD's own manifest lists only what it changed, so
 // the guard counts the files the full version leaves out of the whole
-// dataset. nil when there is no HEAD; when its chain can't be resolved, it
-// says so on stderr and returns nil, and the guard counts none, as --force is
-// also how a sync gets past a chain it can't read (#992).
-func forcedDataset(ctx context.Context, latest *manifest.Manifest, all []*manifest.Manifest) *manifest.Manifest {
+// dataset. nil when there is no HEAD.
+//
+// --force is also how a sync gets past a chain it can't resolve (#992), such
+// as one with a version deleted with --allow-dependents, and the full version
+// still continues the dataset. The dataset is then what the versions of it
+// that all holds record (datasetOfReadable), which it says on stderr. When
+// latest's dataset can't be told either, the sync is refused, unless guardOff
+// (--max-delete-percent 100) says not to count (#1639 review).
+func forcedDataset(ctx context.Context, latest *manifest.Manifest, all []*manifest.Manifest, guardOff bool) (*manifest.Manifest, error) {
 	if latest == nil {
-		return nil
+		return nil, nil
 	}
 	eff, err := manifest.ResolveEffective(ctx, latest, inMemoryFetch(all))
-	if err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "⚠️  --force: the dataset as of upload %s can't be resolved through its version chain "+
-			"(%v), so the files this full version leaves out of it aren't checked against --max-delete-percent\n",
-			latest.UploadID, err)
-		return nil
+	if err == nil {
+		return eff, nil
 	}
-	return eff
+	if guardOff {
+		return nil, nil
+	}
+	if eff, n := datasetOfReadable(ctx, latest, all); eff != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "⚠️  --force: the dataset as of upload %s can't be resolved through its version chain "+
+			"(%v), so the files this full version leaves out are counted against the %d stored version(s) of it, "+
+			"back to the newest full one\n", latest.UploadID, err, n)
+		return eff, nil
+	}
+	return nil, fmt.Errorf("refusing to upload a full version in place of upload %s: its version chain can't be resolved "+
+		"(%v), and the versions of its dataset can't be told among those stored, so the files the full version would "+
+		"leave out of the dataset can't be counted against --max-delete-percent. A full version builds on no earlier "+
+		"version, so those files drop out of the dataset from it on, and a later dataset prune deletes their data. "+
+		"Check the source; to upload it anyway, pass --max-delete-percent 100", latest.UploadID, err)
+}
+
+// datasetOfReadable merges, newest-wins, the versions among all of latest's
+// dataset numbered no later than latest, from latest back to the newest full
+// version among them, and returns the merge and how many it merged (#1639
+// review). It stands in for the dataset when latest's chain can't be
+// resolved: a version that is gone takes what only it recorded with it. nil
+// when latest's dataset can't be told (a legacy manifest whose chain is
+// broken).
+func datasetOfReadable(ctx context.Context, latest *manifest.Manifest, all []*manifest.Manifest) (*manifest.Manifest, int) {
+	fetch := inMemoryFetch(all)
+	id, err := manifest.DatasetIDOf(ctx, latest, fetch)
+	if err != nil {
+		return nil, 0
+	}
+	members := []*manifest.Manifest{latest}
+	for _, m := range all {
+		if m.UploadID == latest.UploadID || m.VersionOrdinal > latest.VersionOrdinal {
+			continue
+		}
+		if mid, err := manifest.DatasetIDOf(ctx, m, fetch); err == nil && mid == id {
+			members = append(members, m)
+		}
+	}
+	sort.SliceStable(members[1:], func(i, j int) bool {
+		a, b := members[1+i], members[1+j]
+		if a.VersionOrdinal != b.VersionOrdinal {
+			return a.VersionOrdinal > b.VersionOrdinal
+		}
+		return a.CreatedAt.After(b.CreatedAt)
+	})
+	for i, m := range members {
+		if m.PreviousManifestID == "" {
+			members = members[:i+1]
+			break
+		}
+	}
+	return manifest.MergeChain(members), len(members)
 }
 
 // resolveSyncPredecessor returns the dataset a sync diffs against: the newest
