@@ -31,6 +31,10 @@ may have replaced an encrypted manifest (--encrypt-manifest), so cat, head and
 get read nothing through it; --trust-plaintext-manifest accepts one you know
 is genuine. One written before v0.44.0 gets a warning.
 
+An upload copied or moved here, whose manifest records another upload ID, is
+refused unless --allow-relocated is given; then it is read from its own
+objects, as restore, browse and download read it.
+
 ```
 cargoship shell [S3_URL] [flags]
 ```
@@ -38,6 +42,7 @@ cargoship shell [S3_URL] [flags]
 ### Options
 
 ```
+      --allow-relocated            Read an upload copied or moved here whose manifest records another upload ID, from its own objects (keys under the recorded upload's uploads/<id>/ are read under this upload's)
       --cache-gb int               LRU chunk cache size in GB (default 10)
   -h, --help                       help for shell
   -r, --region string              AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)

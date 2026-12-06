@@ -195,6 +195,9 @@ Examples:
 `,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseInheritedJSON(cmd); err != nil {
+				return err
+			}
 			// #1307: only the flags passed change; the rest keep their values.
 			u := passedBudgetLimits(cmd, costBudget, volumeQuota, costAlertThreshold, volumeAlertThreshold)
 			if err := validateBudgetFlags(u); err != nil {
@@ -270,12 +273,28 @@ Examples:
 `,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseInheritedJSON(cmd); err != nil {
+				return err
+			}
 			projectID := args[0]
 			return runBudgetRemove(cmd.Context(), *store, projectID)
 		},
 	}
 
 	return cmd
+}
+
+// refuseInheritedJSON is a usage error when cmd, a budget command that prints
+// no JSON, was given --json. Under `cost budget` it inherits cost's --json, so
+// `cost budget set p1 --cost 5 --json` printed "✅ Budget set" where a script
+// expected a document (#1649); `budget set --json` was already refused, as an
+// unknown flag.
+func refuseInheritedJSON(cmd *cobra.Command) error {
+	if f := cmd.Flags().Lookup("json"); f != nil && f.Changed {
+		return fmt.Errorf("%w: %s prints no JSON, so --json can't apply; drop it (budget status and budget list take --json)",
+			ErrUsage, cmd.CommandPath())
+	}
+	return nil
 }
 
 // Implementation functions

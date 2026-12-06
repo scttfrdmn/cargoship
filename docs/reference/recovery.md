@@ -64,7 +64,10 @@ resumes one without retyping the source and destination. See
 - **The resume carries the upload's encryption.** It reuses the saved
   `--kms-key-id` and `--encrypt-manifest`. A different `--kms-key-id` is an
   error, and an encrypted upload resumed without its KMS settings is refused
-  rather than finished in plaintext.
+  rather than finished in plaintext. `create upload --resume` reuses the key
+  the upload's partial manifest records (or its local resume state, when the
+  partial manifest records no encryption), and refuses another one (exit `2`)
+  since v0.52.0.
 - **The resume keeps the upload's shard count** (since v0.51.0). A
   `--shard-count` that disagrees with the one the upload started with exits `2`:
   resume without `--shard-count`, or start a new upload with `--force-restart`.
@@ -267,10 +270,11 @@ manifest key (or remove the delete marker over the encrypted manifest), then run
 `verify --deep` again. Rotate the credentials that wrote it, and review who can
 write to the bucket. See the [security model](/project/security#plaintext-manifests-over-kms-encrypted-data).
 
-In v0.51, `sync` and a `ghostship` cycle don't make this check, so they can build
-a new version on such a manifest, and a restore of that version is then refused,
-naming it. This is changing:
-[#1629](https://github.com/scttfrdmn/cargoship/issues/1629) makes them refuse it
+In v0.51, `sync`, a `ghostship` cycle and `upload --incremental` don't make this
+check, so they can build a new version on such a manifest, and a restore of that
+version is then refused, naming it. This is changing:
+[#1629](https://github.com/scttfrdmn/cargoship/issues/1629) and
+[#1652](https://github.com/scttfrdmn/cargoship/issues/1652) make them refuse it
 too.
 
 ### A chunk fails verification / looks damaged

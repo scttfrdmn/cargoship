@@ -1,0 +1,149 @@
+//go:build compat
+
+// Package compat is the released-binary compatibility lane (#1444): it runs
+// RELEASED cargoship binaries and the current build against the same budget
+// store, and checks that neither loses or changes what the other recorded.
+//
+// The budget store is shared by every agent that points at it, and a fleet
+// upgrades one agent at a time, so an old binary and a new one write the same
+// objects. An old binary drops any field it doesn't know when it rewrites an
+// object, and it never checks the store's version (#1444's design, §2.1).
+// Tests built from the current tree can't show what a released binary does
+// with a store this build wrote; only the released binary can. So the lane
+// downloads them (releases_test.go) and drives each against the in-process
+// Substrate S3 emulator and against a local file store
+// (budget_store_test.go).
+//
+// The accrual ledger's cases join it in #1444's PR 3: an old binary rewriting
+// the store leaves every accrual/* object byte-for-byte unchanged
+// (budgetStore.snapshot holds them), and this build refuses an accrual
+// document of a future format.
+//
+// Run with:
+//
+//	go test -tags compat -v ./tests/compat/ -timeout 15m
+//
+// Fetching needs the gh CLI authenticated, by GH_TOKEN or GH_CONFIG_DIR, since
+// the test runs under an isolated HOME. A version that can't be fetched is
+// skipped loudly (a GitHub Actions warning in CI); set CARGOSHIP_COMPAT_REQUIRE
+// to fail instead. Downloads are cached by version in $CARGOSHIP_COMPAT_CACHE
+// (default: cargoship-compat-releases under the temp directory).
+//
+// CI runs the lane in .github/workflows/compat.yml, on a change to the budget
+// store's code, the budget commands or the lane.
+package compat
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+
+	substrate "github.com/scttfrdmn/substrate/emulator"
+)
+
+var (
+	// substrateURL is the emulator's endpoint.
+	substrateURL string
+	// currentBin is the cargoship binary built from this tree.
+	currentBin string
+	// binDir holds the binaries this run built or extracted.
+	binDir string
+)
+
+func TestMain(m *testing.M) {
+	os.Exit(run(m))
+}
+
+func run(m *testing.M) int {
+	url, cancel, err := launchSubstrate()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "compat: start emulator: %v\n", err)
+		return 1
+	}
+	defer cancel()
+	substrateURL = url
+	// Point every binary's SDK at the emulator: AWS_ENDPOINT_URL is read by
+	// every release's SDK, and a 127.0.0.1 endpoint makes S3 path-style.
+	for k, v := range map[string]string{
+		"AWS_ENDPOINT_URL":      url,
+		"AWS_ACCESS_KEY_ID":     "test",
+		"AWS_SECRET_ACCESS_KEY": "test",
+		"AWS_REGION":            "us-east-1",
+	} {
+		if err := os.Setenv(k, v); err != nil {
+			fmt.Fprintf(os.Stderr, "compat: set %s: %v\n", k, err)
+			return 1
+		}
+	}
+
+	binDir, err = os.MkdirTemp("", "cargoship-compat-bin")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "compat: %v\n", err)
+		return 1
+	}
+	defer func() { _ = os.RemoveAll(binDir) }()
+	currentBin = filepath.Join(binDir, "current", "cargoship")
+	if err := buildCargoship(currentBin); err != nil {
+		fmt.Fprintf(os.Stderr, "compat: build cargoship: %v\n", err)
+		return 1
+	}
+	return m.Run()
+}
+
+// buildCargoship builds this tree's cargoship binary at bin.
+func buildCargoship(bin string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "go", "build", "-o", bin, "../../cmd/cargoship").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%w\n%s", err, out)
+	}
+	return nil
+}
+
+// launchSubstrate starts an in-process Substrate S3 emulator on a free local
+// port and returns its base URL and a func that stops it, as tests/e2e does.
+func launchSubstrate() (string, context.CancelFunc, error) {
+	cfg := substrate.DefaultConfig()
+	cfg.EventStore.Enabled = false
+	cfg.Log.Level = "error"
+
+	state := substrate.NewMemoryStateManager()
+	tc := substrate.NewTimeController(time.Now())
+	registry := substrate.NewPluginRegistry()
+	logger := substrate.NewDefaultLogger(slog.LevelError, false)
+	store := substrate.NewEventStore(cfg.EventStore.ToEventStoreConfig(), substrate.WithTimeController(tc))
+	if err := substrate.RegisterDefaultPlugins(context.Background(), registry, state, tc, logger, store, nil); err != nil {
+		return "", nil, fmt.Errorf("register plugins: %w", err)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", nil, fmt.Errorf("listen: %w", err)
+	}
+	srv := substrate.NewServer(*cfg, registry, store, state, tc, logger)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { _ = srv.Serve(ctx, ln) }()
+
+	url := fmt.Sprintf("http://%s", ln.Addr().String())
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/health", nil)
+		if err != nil {
+			cancel()
+			return "", nil, err
+		}
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			_ = resp.Body.Close()
+			return url, cancel, nil
+		}
+	}
+	cancel()
+	return "", nil, fmt.Errorf("emulator did not become healthy")
+}

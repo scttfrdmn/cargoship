@@ -2,6 +2,7 @@ package resume
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,6 +17,11 @@ const (
 	// StateTempExtension is used for atomic writes
 	StateTempExtension = ".json.tmp"
 )
+
+// ErrStateNotFound is LoadState's error when no state is saved for the upload
+// ID. Any other error means a state may be saved but can't be read (#1624
+// review), which a caller must not take for none.
+var ErrStateNotFound = errors.New("state file not found")
 
 // GetStateDir returns the directory where state files are stored
 // Default: ~/.cargoship/state/
@@ -107,7 +113,7 @@ func LoadState(uploadID string) (*UploadState, error) {
 	data, err := os.ReadFile(stateFile)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("state file not found for upload ID: %s", uploadID)
+			return nil, fmt.Errorf("%w for upload ID: %s", ErrStateNotFound, uploadID)
 		}
 		return nil, fmt.Errorf("failed to read state file: %w", err)
 	}
@@ -288,14 +294,30 @@ func FindStateBySource(sourceDir, bucket, prefix string) (*UploadState, error) {
 	return nil, nil // No match found
 }
 
+// ErrInvalidUploadID is ValidateUploadID's error, and so that of every
+// function here given an upload ID that can't name a state file.
+var ErrInvalidUploadID = errors.New("invalid upload ID")
+
+// ValidateUploadID returns an error wrapping ErrInvalidUploadID when uploadID
+// can't name a state file: it is empty, "." or "..", or holds a path
+// separator or "..", so it would place the file outside the state directory
+// (#921). A command that takes an upload ID checks it with this before it
+// makes a request (#1624 review), so a bad one is a usage error.
+func ValidateUploadID(uploadID string) error {
+	if uploadID == "" || uploadID == "." || uploadID == ".." ||
+		strings.ContainsAny(uploadID, `/\`) || strings.Contains(uploadID, "..") {
+		return fmt.Errorf("%w %q", ErrInvalidUploadID, uploadID)
+	}
+	return nil
+}
+
 // statePath returns the state file for uploadID inside stateDir, refusing an
 // ID that would place it elsewhere (#921). The ID comes from user input or from
 // the JSON of a state file found on disk, and was joined unchecked, so a crafted
 // ID like "../x" made DeleteState remove a file outside the state directory.
 func statePath(stateDir, uploadID string) (string, error) {
-	if uploadID == "" || uploadID == "." || uploadID == ".." ||
-		strings.ContainsAny(uploadID, `/\`) || strings.Contains(uploadID, "..") {
-		return "", fmt.Errorf("invalid upload ID %q", uploadID)
+	if err := ValidateUploadID(uploadID); err != nil {
+		return "", err
 	}
 	return filepath.Join(stateDir, uploadID+StateFileExtension), nil
 }

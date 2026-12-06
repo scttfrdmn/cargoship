@@ -55,7 +55,9 @@ func run(bucket, key string, sizeKB int, profile, region string) error {
 
 	// Step 2: Create S3 client
 	fmt.Println("Step 2: Creating S3 client...")
-	client := s3.NewFromConfig(cfg)
+	// Without the option, the SDK logs a debug line on stderr for each GET it
+	// can't checksum, such as every ranged GET.
+	client := s3.NewFromConfig(cfg, func(o *s3.Options) { o.DisableLogOutputChecksumValidationSkipped = true })
 	fmt.Println("✓ S3 client created")
 
 	// Step 3: Configure CargoShip

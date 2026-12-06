@@ -30,6 +30,7 @@ func NewShellCmd() *cobra.Command {
 		region         string
 		cacheGB        int64
 		trustPlaintext bool // #1581
+		allowRelocated bool // #1715
 	)
 
 	cmd := &cobra.Command{
@@ -61,11 +62,15 @@ A plaintext manifest beside data stored under a KMS key must itself be stored
 under that key, as CargoShip has stored it since v0.44.0. One stored without it
 may have replaced an encrypted manifest (--encrypt-manifest), so cat, head and
 get read nothing through it; --trust-plaintext-manifest accepts one you know
-is genuine. One written before v0.44.0 gets a warning.`,
+is genuine. One written before v0.44.0 gets a warning.
+
+An upload copied or moved here, whose manifest records another upload ID, is
+refused unless --allow-relocated is given; then it is read from its own
+objects, as restore, browse and download read it.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 1 {
-				return runArchiveShell(cmd.Context(), args[0], region, cacheGB, trustPlaintext)
+				return runArchiveShell(cmd.Context(), args[0], region, cacheGB, trustPlaintext, allowRelocated)
 			}
 			// No S3 URL provided — fall back to the generic CargoShip REPL.
 			logger := slog.Default()
@@ -78,12 +83,14 @@ is genuine. One written before v0.44.0 gets a warning.`,
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, "LRU chunk cache size in GB")
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext)
+	addAllowRelocatedFlag(cmd, &allowRelocated)
 	return cmd
 }
 
 // runArchiveShell loads the manifest from s3URL and starts the filesystem REPL.
-// trustPlaintext is --trust-plaintext-manifest.
-func runArchiveShell(ctx context.Context, s3URL, region string, cacheGB int64, trustPlaintext bool) error {
+// trustPlaintext is --trust-plaintext-manifest, and allowRelocated is
+// --allow-relocated (#1715; shell passed false, so it couldn't open a copy).
+func runArchiveShell(ctx context.Context, s3URL, region string, cacheGB int64, trustPlaintext, allowRelocated bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -103,7 +110,7 @@ func runArchiveShell(ctx context.Context, s3URL, region string, cacheGB int64, t
 	kmsClient := newKMSClient(cfg, s3Client, bucket)
 
 	// The whole dataset of an incremental version, not its delta (#975).
-	m, es, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID, false)
+	m, es, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID, allowRelocated)
 	if err != nil {
 		return err
 	}

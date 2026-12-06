@@ -114,7 +114,7 @@ func newStoreForSpec(ctx context.Context, spec string, awsCfg aws.Config) (Budge
 	if !isS3 {
 		return localStore{path: spec}, nil
 	}
-	client := s3.NewFromConfig(awsCfg, config.WithBucketRegionRedirect(os.Stderr))
+	client := s3.NewFromConfig(awsCfg, config.WithBucketRegionRedirect(os.Stderr), config.WithoutChecksumSkipLogs)
 	// Mirror to the local store so `budget status` still works offline.
 	mirror := localStore{}
 	return newS3Store(ctx, client, bucket, prefix, &mirror), nil
@@ -219,7 +219,7 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 	// Initialize S3 client for reporting (if configured)
 	var s3Client *s3.Client
 	if cfg.Reporting.Enabled && cfg.Reporting.ReportBucket != "" {
-		s3Client = s3.NewFromConfig(awsCfg)
+		s3Client = s3.NewFromConfig(awsCfg, config.WithoutChecksumSkipLogs)
 	}
 
 	// Initialize cost reporter
@@ -650,7 +650,9 @@ func (m *Manager) RecordCompletedUpload(ctx context.Context, fileName string, si
 // stored its data in one or more storage classes (#1497: --auto-tier stores
 // each chunk, or each direct file, in a class of its own): one ledger record
 // per class, each priced at that class's net rate, then one save and one
-// budget-alert check. It returns RecordCompletedUpload's errors.
+// budget-alert check. A class's storage is priced on its StoredBytes when the
+// caller measured it, and on its raw SizeBytes otherwise (#1702); the volume
+// quota counts SizeBytes either way. It returns RecordCompletedUpload's errors.
 func (m *Manager) RecordCompletedUploadByClass(ctx context.Context, fileName string, usage []ClassUsage, region string, jobID string, projectID string, tags map[string]string) error {
 	if err := m.reporter.RecordArchivalCosts(ctx, fileName, usage, region, jobID, projectID, tags); err != nil {
 		return fmt.Errorf("failed to record cost: %w", err)

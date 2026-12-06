@@ -81,6 +81,13 @@ func (e *uploadEmulator) openMultipart(t *testing.T, key string) {
 
 // openMultipartKeys returns the keys of the multipart uploads in progress
 // under prefix.
+//
+// The emulator (Substrate v0.130.0, emulator/s3_plugin.go listMultipartUploads)
+// ignores ListMultipartUploads' Prefix and returns every multipart upload in
+// the bucket (#1715). This helper, and delete's listOpenUploads, keep only the
+// keys under the prefix they asked for, so the emulator and S3 give them the
+// same set: no test here passes because the server filters nothing, and a
+// wrong Prefix would be as wrong against either.
 func (e *uploadEmulator) openMultipartKeys(t *testing.T, prefix string) []string {
 	t.Helper()
 	var keys []string

@@ -10,6 +10,10 @@ const ntfsTimePrecision = 100 * time.Nanosecond
 // 2 s time plus a 10 ms increment. External drives are commonly exFAT.
 const exfatTimePrecision = 10 * time.Millisecond
 
+// fatTimePrecision is the unit FAT stores modification times in. Linux
+// truncates a time to it; Windows may round it up (#1643).
+const fatTimePrecision = 2 * time.Second
+
 // FileChanged reports whether a local file with the given size and modification
 // time differs from its entry in a previous manifest, by the rule sync uses
 // (#918): any size difference, or any modification-time difference beyond a

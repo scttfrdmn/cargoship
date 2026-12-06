@@ -83,9 +83,11 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
 - **Which commands refuse** (exit `1`): `restore` (and so a `dvc pull`), `restore jobs download`,
   `download`, `browse`, the archive shell's
   `get`, `cat` and `head`, and `verify --deep`. **Which warn:** plain `verify` and
-  `verify --quick`, whose exit code doesn't change. In v0.51, `sync` and
-  `ghostship run` don't check the previous version they build on. This is
-  changing ([#1629](https://github.com/scttfrdmn/cargoship/issues/1629)).
+  `verify --quick`, whose exit code doesn't change. In v0.51, `sync`,
+  `ghostship run` and `upload --incremental` don't check the previous version
+  they build on. This is changing
+  ([#1629](https://github.com/scttfrdmn/cargoship/issues/1629),
+  [#1652](https://github.com/scttfrdmn/cargoship/issues/1652)).
 - **The override.** Each refusing command takes `--trust-plaintext-manifest`, to
   read the manifest once you've found out how it got there. See
   [A restore refuses the manifest as not trusted](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted).
@@ -183,6 +185,13 @@ unattended agents:
   writer's config doesn't verify for another. The last-good config is saved locally, so a
   restart or a `--once` run still refuses a widening, a lower `version` (a replayed older
   config), or an unbound old-format signature once a bound one was adopted.
+- **A signature proves who wrote a config, not that it's current.** Signed configs carry
+  no time, so anyone who can write a writer's control prefix can withhold a newer config,
+  or hold the agent on an older signed version it hasn't passed yet. The agent reports no
+  error for that: it runs a config it verified. Spot it with `fleet status`, which shows
+  each writer's config version (CONFIG; `config_version` in `--json`): one behind the version you published is held back.
+  Signed freshness (a signing time and an expiry) is
+  [#1712](https://github.com/scttfrdmn/cargoship/issues/1712).
 - **Break-glass restore is separate.** Recovery uses a distinct role with bucket read +
   `kms:Decrypt`, never the write-only agent identity — so decryption capability isn't sitting
   on the backup boxes.

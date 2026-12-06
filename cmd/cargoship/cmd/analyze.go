@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"slices"
 	"time"
@@ -108,6 +109,15 @@ func runAnalyze(cmd *cobra.Command, args []string) error {
 	// #1463: checked only after the whole bucket had been scanned.
 	if analyzeFormat != "table" && analyzeFormat != "json" {
 		return fmt.Errorf("%w: unsupported --format %q (want table or json)", ErrUsage, analyzeFormat)
+	}
+	// #1651: it is the list's MaxKeys, so 0 or less failed the scan, and
+	// without --sampling nothing reads it.
+	if !analyzeEnableSampling {
+		if err := flagsApplyOnly(cmd, "with --sampling", "sample-size"); err != nil {
+			return err
+		}
+	} else if analyzeSampleSize < 1 || analyzeSampleSize > math.MaxInt32 {
+		return fmt.Errorf("%w: --sample-size must be 1 or more (at most %d), got %d", ErrUsage, math.MaxInt32, analyzeSampleSize)
 	}
 
 	// #894: with --format json, stdout is the JSON report alone.

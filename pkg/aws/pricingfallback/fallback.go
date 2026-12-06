@@ -15,6 +15,7 @@ package pricingfallback
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
@@ -46,8 +47,31 @@ func StoragePrice(storageClass config.StorageClass) float64 {
 	case config.StorageClassDeepArchive:
 		return 0.00099
 	default:
+		if price, ok := unmodelledStoragePrice(storageClass); ok {
+			return price
+		}
 		return 0.023
 	}
+}
+
+// unmodelledStoragePrice is the storage price of a class CargoShip doesn't
+// model (Classes), and so never stores data in, but an old record can name:
+// the recorded Price List's (us-east-1, 2026-12-03) first tier. The accrual
+// ledger adopts such a record at it (#1472); STANDARD's $0.023, the default,
+// is below both.
+func unmodelledStoragePrice(storageClass config.StorageClass) (float64, bool) {
+	switch storageClass {
+	case "REDUCED_REDUNDANCY":
+		return 0.024, true // TimedStorage-RRS-ByteHrs, to 1 TB
+	case "EXPRESS_ONEZONE":
+		return 0.11, true // TimedStorage-XZ-ByteHrs
+	}
+	return 0, false
+}
+
+// unmodelledClasses are the classes unmodelledStoragePrice prices.
+func unmodelledClasses() []config.StorageClass {
+	return []config.StorageClass{"REDUCED_REDUNDANCY", "EXPRESS_ONEZONE"}
 }
 
 // InternetEgressUSDPerGB is the price of S3 data transfer out to the internet,
@@ -249,6 +273,37 @@ func GetRequestPrice(storageClass config.StorageClass) float64 {
 	default:
 		// STANDARD, INTELLIGENT_TIERING, GLACIER, DEEP_ARCHIVE.
 		return 0.0004
+	}
+}
+
+// The minimum storage durations, in days (#169, #1472). S3 bills an object
+// deleted, or moved to another class, before its class's minimum for the days
+// that are left, at the class's storage price. This is the one table (#237):
+// pkg/aws/costs and the accrual ledger in pkg/aws/cost both read it here.
+const (
+	MinStorageDaysStandardIA  = 30
+	MinStorageDaysOneZoneIA   = 30
+	MinStorageDaysGlacierIR   = 90
+	MinStorageDaysGlacier     = 90
+	MinStorageDaysDeepArchive = 180
+)
+
+// MinStorageDays returns storageClass's minimum storage duration in days, or
+// 0 when it has none: STANDARD and INTELLIGENT_TIERING.
+func MinStorageDays(storageClass config.StorageClass) int {
+	switch storageClass {
+	case config.StorageClassStandardIA:
+		return MinStorageDaysStandardIA
+	case config.StorageClassOneZoneIA:
+		return MinStorageDaysOneZoneIA
+	case config.StorageClassGlacierIR:
+		return MinStorageDaysGlacierIR
+	case config.StorageClassGlacier:
+		return MinStorageDaysGlacier
+	case config.StorageClassDeepArchive:
+		return MinStorageDaysDeepArchive
+	default:
+		return 0
 	}
 }
 
@@ -509,4 +564,31 @@ func allClasses() []config.StorageClass {
 		config.StorageClassGlacier,
 		config.StorageClassDeepArchive,
 	}
+}
+
+// StoragePriceErringHigh returns the storage price to hold a record of
+// storageClass to, in USD per GB-month, and whether it is the class's own.
+// It is StoragePrice for a class the table prices, modelled or not
+// (REDUCED_REDUNDANCY, EXPRESS_ONEZONE), in any spelling ParseStorageClass
+// takes. For any other class it is the highest storage price the table
+// holds, which errs high, where StoragePrice's STANDARD default could err
+// low: own is false, so the caller can flag it. No class is STANDARD, as a
+// cost record with none is.
+//
+// Every price for a legacy cost record goes through it, never StoragePrice
+// or another stack's fallback, whose defaults (STANDARD's price for a class
+// they don't know) can err low.
+func StoragePriceErringHigh(storageClass config.StorageClass) (price float64, own bool) {
+	known := slices.Concat(allClasses(), unmodelledClasses())
+	name := config.StorageClass(strings.ReplaceAll(strings.ToUpper(strings.TrimSpace(string(storageClass))), "-", "_"))
+	if name == "" {
+		name = config.StorageClassStandard
+	}
+	if slices.Contains(known, name) {
+		return StoragePrice(name), true
+	}
+	for _, c := range known {
+		price = max(price, StoragePrice(c))
+	}
+	return price, false
 }

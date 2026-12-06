@@ -90,7 +90,37 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   one, or `--kms-key-id ""` or `--encrypt-manifest=false` on one that started
   with it. Use `--force-restart` to start a new upload instead. Before v0.51.0 a
   key or `--encrypt-manifest` added at resume was taken, so the chunks stored
-  before the resume and after it were encrypted differently.
+  before the resume and after it were encrypted differently. `create upload
+  --resume` follows the same rules for `--kms-key-id`, against the key the
+  upload's partial manifest records; run it without `--resume` to start a new
+  upload instead. Before v0.52.0 it stored the rest of the chunks without the
+  key when `--kms-key-id` wasn't repeated, while the manifest recorded the key.
+  The key is compared as written: an alias, key ID or ARN of the same key counts
+  as another, so leave `--kms-key-id` out to take the upload's own, unless
+  `storage.kms_key_id` names another key. A key from
+  `storage.kms_key_id` isn't dropped by leaving the flag out, so that refusal
+  names `--kms-key-id <the upload's key>` (or `--kms-key-id ""` for an upload
+  started without one), which overrides the config file.
+  `security.require_encryption` is checked against the key the resume takes,
+  by `upload --resume`, `create upload --resume` and `cargoship resume` alike.
+  So a resume without `--kms-key-id` of an upload that has a key isn't
+  refused. A resume of an upload started without a key exits `2`, since a
+  resume can't add one, and the message names how to start a new upload with
+  a key. Before v0.52.0 `upload --resume` checked the key its flags gave: it
+  refused the first, and told the second to pass a key that the resume then
+  refused.
+  A resume of another source's upload is refused for that first, whether the
+  partial manifest or the local resume state records the source. A partial
+  manifest that records no encryption is resumed with the key the local resume
+  state records, and one whose encryption the local state contradicts is
+  refused (exit `1`). An upload started with `--encrypt-manifest` is refused
+  (exit `2`), naming `cargoship resume <upload-id>`, on the host that started it
+  when only its encrypted partial manifest is there. A local resume state that
+  can't be read (a corrupt file), or a HEAD of the encrypted partial manifest
+  that S3 refuses, fails the resume (exit `1`) rather than counting as none:
+  for the state, remove the file under `~/.cargoship/state/`, or run without
+  `--resume`. An `--upload-id` that can't name an upload (`..` or a `/` in
+  it) exits `2` before any request.
 - **Settings.** `cargoship resume <upload-id>` rebuilds every upload setting from the
   saved state, including per-file checksums, exclude patterns and `--tag-chunks`.
 - **Budgets.** `cargoship resume` checks the upload's project budget for what is

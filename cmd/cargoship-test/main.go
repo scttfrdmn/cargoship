@@ -120,7 +120,7 @@ func runTest(ctx context.Context, logger *slog.Logger) (*launch.TestResults, err
 		return nil, fmt.Errorf("failed to load AWS config: %w", err)
 	}
 
-	s3Client := s3.NewFromConfig(cfg)
+	s3Client := s3.NewFromConfig(cfg, awsconfig.WithoutChecksumSkipLogs)
 
 	// Configure S3 settings
 	s3Config := awsconfig.S3Config{
