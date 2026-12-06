@@ -100,7 +100,7 @@ func TestIncrementalParent_WriteOnlyRoleWarns(t *testing.T) {
 			assert.Nil(t, p)
 			assert.Contains(t, warn.String(), tt.warn)
 			assert.NotContains(t, warn.String(), "sync")
-			assert.Nil(t, incrementalGuard(p, nil, tt.role), "no parent, no guard")
+			assert.Nil(t, incrementalGuard(p, nil, tt.role, nil), "no parent, no guard")
 
 			warn.Reset()
 			_, err = incrementalParent(context.Background(), &warn, deniedS3("InternalError"), "b", "p", "u1", tt.role)

@@ -161,7 +161,8 @@ func LoadParentSnapshot(uploadID string) (*ParentSnapshot, error) {
 }
 
 // DeleteParentSnapshot removes the parent snapshot of upload uploadID, if it
-// has one. DeleteState removes it with the state file.
+// has one. DeleteState removes it with the state file, and
+// CleanupOrphanedParentSnapshots one whose state is gone.
 func DeleteParentSnapshot(uploadID string) error {
 	stateDir, err := GetStateDir()
 	if err != nil {
@@ -304,8 +305,13 @@ func DeleteState(uploadID string) error {
 	if err := os.Remove(stateFile); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to delete state file: %w", err)
 	}
-	// #1625: and the snapshot the upload saved beside it, if any.
-	return DeleteParentSnapshot(uploadID)
+	// #1625: and the snapshot the upload saved beside it, if any. The state
+	// is gone, so one left behind is a warning, and `resume clean` removes it
+	// later (CleanupOrphanedParentSnapshots).
+	if err := DeleteParentSnapshot(uploadID); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: the state of upload %s was deleted, but not its parent snapshot: %v\n", uploadID, err)
+	}
+	return nil
 }
 
 // MarkCompleted records in uploadID's state that its upload completed, for a
@@ -341,8 +347,50 @@ func CleanupOldStates(maxAge time.Duration) (int, error) {
 			deletedCount++
 		}
 	}
+	// #1625: and the parent snapshots no state is left for.
+	if _, err := CleanupOrphanedParentSnapshots(maxAge); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: %v\n", err)
+	}
 
 	return deletedCount, nil
+}
+
+// CleanupOrphanedParentSnapshots removes the parent snapshots that no state
+// file is left for, last written more than olderThan ago, and returns how many
+// it removed (#1625). A snapshot outlives its state when the upload was killed
+// before its first save, or when DeleteState couldn't remove it. A recent one
+// may be a running upload's, which saves its state only once its first chunk
+// is stored, so it is kept.
+func CleanupOrphanedParentSnapshots(olderThan time.Duration) (int, error) {
+	stateDir, err := GetStateDir()
+	if err != nil {
+		return 0, fmt.Errorf("failed to get state directory: %w", err)
+	}
+	entries, err := os.ReadDir(stateDir)
+	if os.IsNotExist(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("failed to read state directory: %w", err)
+	}
+	cutoff := time.Now().Add(-olderThan)
+	removed := 0
+	for _, entry := range entries {
+		uploadID, ok := strings.CutSuffix(entry.Name(), ParentSnapshotExtension)
+		if !ok || entry.IsDir() || StateExists(uploadID) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		if err := DeleteParentSnapshot(uploadID); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: failed to delete orphaned parent snapshot %s: %v\n", uploadID, err)
+			continue
+		}
+		removed++
+	}
+	return removed, nil
 }
 
 // StateExists checks if a state file exists for the given upload ID

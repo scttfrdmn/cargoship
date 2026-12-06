@@ -446,7 +446,8 @@ Examples:
 			// chunks already uploaded (resume fields applied to the config below).
 			// #1439: before the shard count is chosen, which a resume keeps.
 			var resumeUploadID string
-			var resumeMode string // #1282: the interrupted upload's transfer mode
+			var resumeMode string           // #1282: the interrupted upload's transfer mode
+			var resumed *resume.UploadState // #1625: the state of the upload this run resumes
 			// #1623 review: --prev-manifest is read once, for the resume's check
 			// and the plan, so both see the same manifest.
 			var prevLoaded *manifest.Manifest
@@ -495,7 +496,7 @@ Examples:
 						if aerr = resumeIncremental(detectedState, incrementalMode, prevLoaded); aerr != nil {
 							return aerr
 						}
-						resumeUploadID = detectedState.UploadID
+						resumeUploadID, resumed = detectedState.UploadID, detectedState
 						fmt.Printf("🔄 Resuming upload %s — already-uploaded chunks will be skipped.\n\n", resumeUploadID)
 					} else if !resumeFlag && resume.ShouldPromptForResume(detectedState) {
 						fmt.Println("Starting fresh upload...")
@@ -508,6 +509,12 @@ Examples:
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "--resume: no interrupted upload of %s to s3://%s/%s to resume; "+
 						"starting a new upload\n", absPath, bucket, prefix)
 				}
+			}
+			// #1625: what the parent check says, and keeps when it can't run, is
+			// a resume's when this run resumes an upload.
+			role := parentRole{}
+			if resumed != nil {
+				role = parentRole{resumed: resumeUploadID, again: "run the same command with --resume again"}
 			}
 
 			// Issue #106: Auto-detect optimal shard count if not specified
@@ -779,7 +786,19 @@ Examples:
 				datasetID, versionOrdinal = versionFromHead(ctx, cmd.ErrOrStderr(), plan, func(lctx context.Context) ([]*manifest.Manifest, error) {
 					return manifest.ListAllManifestsWithDecryption(lctx, store.s3, store.kmsClient(), store.bucket, store.prefix)
 				})
-				if parent, err = incrementalParent(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, prevUploadID, parentRole{}); err != nil {
+				if resumed == nil {
+					if parent, err = incrementalParent(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, prevUploadID, role); err != nil {
+						return err
+					}
+				}
+			}
+			// #1625 review: a resumed run checks what `cargoship resume` checks:
+			// the version it builds on, against the snapshot its upload saved
+			// when it started (a new snapshot missed a change made since), and
+			// that no other upload took its version number.
+			var numbered *numberCheck
+			if resumed != nil {
+				if parent, numbered, err = resumeChecks(ctx, cmd.ErrOrStderr(), s3Client, kmsClient, resumed); err != nil {
 					return err
 				}
 			}
@@ -811,7 +830,7 @@ Examples:
 			pipelineConfig.S3Prefix = prefix
 			pipelineConfig.S3Region = region
 			pipelineConfig.WriterID = resolvedWriterID
-			pipelineConfig.S3Client = incrementalGuard(parent, s3Client, parentRole{}) // #1562: s3Client without a parent
+			pipelineConfig.S3Client = incrementalGuard(parent, s3Client, role, numbered) // #1562: s3Client without a parent
 			pipelineConfig.S3StorageClass = storageClass
 			pipelineConfig.TierSelector = tierSelector         // Issue #32: Automatic tier selection
 			pipelineConfig.TierChunkingStrategy = tierStrategy // Issue #164: Tier chunking strategy
@@ -1092,8 +1111,12 @@ Examples:
 				}
 				// #1562: the version --incremental builds on changed, so this one
 				// wasn't recorded, and what it stored is removed.
-				if refused := refusedIncremental(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors, parentRole{}); refused != nil {
+				if refused := refusedIncremental(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors, role); refused != nil {
 					return refused
+				}
+				// #1625 review: or another upload took the resumed version's number.
+				if taken := numberTaken(result.Errors); taken != nil && resumed != nil {
+					return abandonResume(taken, resumed)
 				}
 				// #1622, #1651: the final manifest may be stored. Nothing was
 				// deleted, and --resume finishes the upload either way.
@@ -1550,11 +1573,23 @@ func versionFromHead(ctx context.Context, warn io.Writer, plan *incrementalPlan,
 }
 
 // parentRole is the command an incremental version's parent check speaks for
-// (#1625): `upload --incremental` (resumed is ""), or `cargoship resume`
-// finishing the interrupted upload resumed. The check is the same; what its
-// refusals and warnings say is the command's.
+// (#1625): `upload --incremental` (resumed is ""), or a resume, `cargoship
+// resume` or `upload --resume`, finishing the interrupted upload resumed. The
+// check is the same; what its refusals and warnings say is the command's.
 type parentRole struct {
 	resumed string
+	// again is what to run to resume the upload again, once a check that
+	// couldn't run can (#1625 review); a resume's only.
+	again string
+}
+
+// retry is what to do once the check couldn't run: it showed no change, so
+// a resume keeps what its upload stored, and its local resume state.
+func (r parentRole) retry() string {
+	if r.resumed == "" {
+		return "Upload again"
+	}
+	return fmt.Sprintf("Nothing was deleted, and upload %s's local resume state is kept: %s", r.resumed, r.again)
 }
 
 // version names the parent, upload id.
@@ -1635,20 +1670,29 @@ func saveParentSnapshot(warn io.Writer, uploadID string, p *syncParent) (drop fu
 
 // incrementalGuard returns c with p's check run before the write of the new
 // version's final manifest (syncParent.guard, #1506), the refusal said for
-// role (#1562). A nil p returns c.
-func incrementalGuard(p *syncParent, c *s3.Client, role parentRole) *s3.Client {
-	if p == nil || c == nil {
+// role (#1562), and numbered's, a resume's check of its version number
+// (#1625 review). With neither it returns c.
+func incrementalGuard(p *syncParent, c *s3.Client, role parentRole, numbered *numberCheck) *s3.Client {
+	if (p == nil && numbered == nil) || c == nil {
 		return c
 	}
 	check := middleware.InitializeMiddlewareFunc("CargoShipIncrementalParentCheck", func(ctx context.Context, in middleware.InitializeInput,
 		next middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {
-		if put, ok := in.Parameters.(*s3.PutObjectInput); ok && p.isNewVersionManifest(aws.ToString(put.Key)) {
-			if err := p.verify(ctx); err != nil {
-				var changed *parentChangedError
-				if errors.As(err, &changed) {
-					err = incrementalParentError(role, changed)
+		if put, ok := in.Parameters.(*s3.PutObjectInput); ok {
+			key := aws.ToString(put.Key)
+			if p != nil && p.isNewVersionManifest(key) {
+				if err := p.verify(ctx); err != nil {
+					var changed *parentChangedError
+					if errors.As(err, &changed) {
+						err = incrementalParentError(role, changed)
+					}
+					return middleware.InitializeOutput{}, middleware.Metadata{}, err
 				}
-				return middleware.InitializeOutput{}, middleware.Metadata{}, err
+			}
+			if numbered != nil && numbered.isManifest(key) {
+				if err := numbered.check(ctx); err != nil {
+					return middleware.InitializeOutput{}, middleware.Metadata{}, err
+				}
 			}
 		}
 		return next.HandleInitialize(ctx, in)
@@ -1660,11 +1704,37 @@ func incrementalGuard(p *syncParent, c *s3.Client, role parentRole) *s3.Client {
 	})
 }
 
+// numberCheck is a resume's check that no other upload took the version
+// number of the upload it resumes, run again just before that upload's final
+// manifest is written (#1625 review): it ran only before the resume uploaded
+// anything, so a version stored while the resume ran was missed.
+type numberCheck struct {
+	prefix, uploadID string
+	check            func(context.Context) error
+}
+
+// isManifest reports whether key is the final manifest of the upload n
+// resumes.
+func (n *numberCheck) isManifest(key string) bool {
+	for _, lp := range manifest.UploadsPrefixes(n.prefix) {
+		if id, name, ok := manifest.UploadIDFromKey(lp, key); ok {
+			return id == n.uploadID && isFinalManifestName(name)
+		}
+	}
+	return false
+}
+
 // refusedIncremental returns the upload's failure when the check of the
 // version it builds on refused it (one of errs is a *parentChangedError),
 // after deleting what the upload stored under its own uploads/<uploadID>/: no
 // manifest names those objects. Its local resume state is removed then too
 // (#1625). It returns nil for any other failure.
+//
+// #1625 review: a check that couldn't run (the version's LIST failed: a 503
+// SlowDown, a timeout) shows no change, so a resume deletes nothing and keeps
+// its local state, and can run again. It deleted what every run of the upload
+// had stored. A new upload's run has no earlier runs, and its failure's
+// cleanup has removed what it stored, as for any failed upload.
 func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error,
 	role parentRole) error {
 	var changed *parentChangedError
@@ -1677,6 +1747,9 @@ func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, 
 		return nil
 	}
 	refused := incrementalParentError(role, changed)
+	if changed.err != nil && role.resumed != "" {
+		return refused
+	}
 	if err := deleteUploadRoot(ctx, client, bucket, prefix, uploadID); err != nil {
 		return fmt.Errorf("%w. The objects this upload stored are left under s3://%s/%s%s/, and nothing names them: %w",
 			refused, bucket, manifest.UploadsPrefix(prefix), uploadID, err)
@@ -1706,11 +1779,13 @@ type incrementalParentChangedError struct {
 
 // Error says what changed, for the command that refused.
 func (e *incrementalParentChangedError) Error() string {
-	msg := fmt.Sprintf("%s %s %s", e.role.version(e.changed.uploadID), e.changed.what, e.role.when())
 	if e.changed.err != nil {
-		msg += ": " + e.changed.err.Error()
+		// #1625 review: the check couldn't run, which shows no change.
+		return fmt.Sprintf("%s %s just before this version's manifest was written: %v; it can't be shown to be there, so "+
+			"the version was not recorded. %s", e.role.version(e.changed.uploadID), e.changed.what, e.changed.err, e.role.retry())
 	}
-	return msg + "; the new version would chain to it and might not restore, so it was not recorded. " + e.role.remedy()
+	return fmt.Sprintf("%s %s %s; the new version would chain to it and might not restore, so it was not recorded. %s",
+		e.role.version(e.changed.uploadID), e.changed.what, e.role.when(), e.role.remedy())
 }
 
 // Unwrap returns the shared check's *parentChangedError.

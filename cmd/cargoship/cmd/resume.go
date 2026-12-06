@@ -143,19 +143,14 @@ Each state file contains upload progress, configuration, and file hashes.
 			// the manifest is written. resume checked neither, so it recorded a
 			// version chained to one that was gone. Nor may another version
 			// have taken its number since.
-			var parent *syncParent
-			role := parentRole{resumed: state.UploadID}
-			if state.Settings != nil && state.Settings.PreviousUploadID != "" {
-				if parent, err = resumedParent(ctx, cmd.ErrOrStderr(), s3Client, state); err != nil {
-					return resumeParentRefusal(state, err)
-				}
-			}
-			if err := resumedVersionFree(ctx, cmd.ErrOrStderr(), s3Client, kmsClient, state); err != nil {
+			role := parentRole{resumed: state.UploadID, again: fmt.Sprintf("run `cargoship resume %s` again", state.UploadID)}
+			parent, numbered, err := resumeChecks(ctx, cmd.ErrOrStderr(), s3Client, kmsClient, state)
+			if err != nil {
 				return err
 			}
 
 			fmt.Printf("\n🔄 Resuming — already-uploaded chunks will be skipped.\n\n")
-			pipe, err := pipeline.NewPipeline(newResumePipelineConfig(state, incrementalGuard(parent, s3Client, role), kmsClient))
+			pipe, err := pipeline.NewPipeline(newResumePipelineConfig(state, incrementalGuard(parent, s3Client, role, numbered), kmsClient))
 			if err != nil {
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}
@@ -169,6 +164,11 @@ Each state file contains upload progress, configuration, and file hashes.
 				// does.
 				if refused := refusedIncremental(ctx, s3Client, state.Bucket, state.Prefix, state.UploadID, result.Errors, role); refused != nil {
 					return refused
+				}
+				// #1625 review: or another upload took its version number while
+				// it ran.
+				if taken := numberTaken(result.Errors); taken != nil {
+					return abandonResume(taken, state)
 				}
 				// #1622: the pipeline doesn't print an unconfirmed manifest's
 				// error, so this one isn't hidden behind the line below.
@@ -375,28 +375,62 @@ func abandonResume(err error, state *resume.UploadState) error {
 	return fmt.Errorf("%w. Upload %s can't be resumed, so its local resume state was removed; %s", err, state.UploadID, del)
 }
 
+// resumeChecks runs the checks a resume of state's interrupted upload makes
+// before it uploads anything, for `cargoship resume` and `upload --resume`
+// alike (#1625): the version it builds on, against the snapshot the upload
+// saved when it started (resumedParent), and its version number
+// (resumedVersionFree). It returns that version's check and the number's, to
+// run again just before the manifest is written (incrementalGuard); each is
+// nil when there is nothing to check. A refusal removes the local state,
+// which can't be resumed (abandonResume).
+func resumeChecks(ctx context.Context, warn io.Writer, client *s3.Client, kmsClient *kms.Client,
+	state *resume.UploadState) (parent *syncParent, numbered *numberCheck, err error) {
+	if state.Settings != nil && state.Settings.PreviousUploadID != "" {
+		if parent, err = resumedParent(ctx, warn, client, state); err != nil {
+			return nil, nil, resumeParentRefusal(state, err)
+		}
+	}
+	if err := resumedVersionFree(ctx, warn, client, kmsClient, state); err != nil {
+		return nil, nil, abandonResume(err, state)
+	}
+	if s := state.Settings; s != nil && s.DatasetID != "" && s.VersionOrdinal > 1 {
+		numbered = &numberCheck{prefix: state.Prefix, uploadID: state.UploadID, check: func(ctx context.Context) error {
+			// What it couldn't list or read was said above.
+			return resumedVersionFree(ctx, io.Discard, client, kmsClient, state)
+		}}
+	}
+	return parent, numbered, nil
+}
+
 // resumedParent returns the check of the version state's interrupted
-// incremental upload builds on (#1625), for `cargoship resume` to run now and
-// again just before the manifest is written. It checks the version against
-// the snapshot the upload saved when it started, so a delete or rewrite of it
-// between the interruption and the resume is seen. A state with no snapshot
-// (saved before v0.52.0, or by an upload that couldn't list the version) gets
-// one taken now, and a warning that a change made before the resume isn't
-// seen. A role that can't list the destination gets a warning and no check,
-// as upload does (#1562).
+// incremental upload builds on (#1625), to run now and again just before the
+// manifest is written. It checks the version against the snapshot the upload
+// saved when it started, so a delete or rewrite of it between the
+// interruption and the resume is seen. A state with no snapshot (saved before
+// v0.52.0, or by an upload that couldn't list the version), or with one the
+// resume can't use (it can't be read, or it is of another version), gets one
+// taken now, and a warning that a change made before the resume isn't seen. A
+// role that can't list the destination gets a warning and no check, as upload
+// does (#1562).
 func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, state *resume.UploadState) (*syncParent, error) {
 	id, role := state.Settings.PreviousUploadID, parentRole{resumed: state.UploadID}
 	saved, err := resume.LoadParentSnapshot(state.UploadID)
+	var why string
 	switch {
 	case err != nil:
-		return nil, fmt.Errorf("load the snapshot of %s: %w", role.version(id), err)
+		// #1625 review: it failed every resume of the upload the same way.
+		why = fmt.Sprintf("upload %s's snapshot of the version it builds on (upload %s), as it was when the upload "+
+			"started, can't be read (%v)", state.UploadID, id, err)
 	case saved != nil && saved.UploadID != id:
-		return nil, fmt.Errorf("the snapshot upload %s saved is of upload %s, not of %s", state.UploadID, saved.UploadID, role.version(id))
+		why = fmt.Sprintf("upload %s's snapshot of the version it builds on is of upload %s, not of upload %s",
+			state.UploadID, saved.UploadID, id)
 	case saved == nil:
-		_, _ = fmt.Fprintf(warn, "⚠️  upload %s's resume state records no snapshot of the version it builds on (upload %s) as "+
-			"it was when the upload started (a state saved before v0.52.0, or by an upload that couldn't list it), so a "+
-			"delete or rewrite of it before this resume isn't seen; one from now until the manifest is written is\n",
-			state.UploadID, id)
+		why = fmt.Sprintf("upload %s's resume state records no snapshot of the version it builds on (upload %s) as it "+
+			"was when the upload started (a state saved before v0.52.0, or by an upload that couldn't list it)", state.UploadID, id)
+	}
+	if why != "" {
+		_, _ = fmt.Fprintf(warn, "⚠️  %s, so a delete or rewrite of it before this resume isn't seen; one from now until the "+
+			"manifest is written is\n", why)
 		return incrementalParent(ctx, warn, client, state.Bucket, state.Prefix, id, role)
 	}
 	p := &syncParent{client: client, bucket: state.Bucket, prefix: state.Prefix, uploadID: id, objects: saved.Objects}
@@ -414,14 +448,14 @@ func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, state
 	return p, nil
 }
 
-// resumedVersionFree returns nil unless another upload is already the version
-// of the dataset state's interrupted upload would be, or a later one (#1625):
-// one stored while it waited. The resumed pipeline takes the version number
-// from the upload's partial manifest, so it can't be numbered again, and a
-// resume would give the dataset two versions with one number, a fork. It is
-// refused with ErrUsage, and the local state, which can't be resumed, is
-// removed. A destination whose versions can't be listed or read gets a
-// warning.
+// resumedVersionFree returns a *versionTakenError when another upload is
+// already the version of the dataset state's interrupted upload would be, or
+// a later one (#1625): one stored while it waited, or while it runs, when the
+// check runs again just before the manifest is written. The resumed pipeline
+// takes the version number from the upload's partial manifest, so it can't be
+// numbered again, and a resume would give the dataset two versions with one
+// number, a fork. A destination whose versions can't be listed or read gets a
+// warning on warn, and nil.
 func resumedVersionFree(ctx context.Context, warn io.Writer, client *s3.Client, kmsClient *kms.Client, state *resume.UploadState) error {
 	s := state.Settings
 	if s == nil || s.DatasetID == "" || s.VersionOrdinal <= 1 {
@@ -439,18 +473,52 @@ func resumedVersionFree(ctx context.Context, warn io.Writer, client *s3.Client, 
 			"dataset unchecked: that repeats a number if another upload took it\n", err, state.UploadID, s.VersionOrdinal)
 		return nil
 	}
-	taken := takenVersion(ctx, all, s.DatasetID, s.VersionOrdinal, state.UploadID)
+	taken := takenVersion(ctx, warn, all, s.DatasetID, s.VersionOrdinal, state.UploadID)
 	if taken == nil {
 		return nil
 	}
-	return abandonResume(fmt.Errorf("%w: upload %s would be version %d of dataset %s, and upload %s is already version %d of it, "+
-		"so the dataset would hold two versions with one number. %s", ErrUsage, state.UploadID, s.VersionOrdinal, s.DatasetID,
-		taken.UploadID, taken.VersionOrdinal, parentRole{resumed: state.UploadID}.remedy()), state)
+	return &versionTakenError{uploadID: state.UploadID, datasetID: s.DatasetID, ordinal: s.VersionOrdinal, taken: taken}
+}
+
+// versionTakenError is a resume refused because another upload is already
+// the version of the dataset the resumed upload would be, or a later one
+// (#1625). It is a usage error.
+type versionTakenError struct {
+	uploadID, datasetID string
+	ordinal             int
+	taken               *manifest.Manifest
+}
+
+// Error names the upload that holds the number, and the way on.
+func (e *versionTakenError) Error() string {
+	return fmt.Sprintf("usage error: upload %s would be version %d of dataset %s, and upload %s is already version %d of it, "+
+		"so the dataset would hold two versions with one number. %s", e.uploadID, e.ordinal, e.datasetID,
+		e.taken.UploadID, e.taken.VersionOrdinal, parentRole{resumed: e.uploadID}.remedy())
+}
+
+// Unwrap returns ErrUsage, so the refusal exits 2.
+func (e *versionTakenError) Unwrap() error { return ErrUsage }
+
+// numberTaken returns the *versionTakenError among errs, the failures of a
+// resumed run, when the check just before its manifest was written refused
+// it; nil otherwise.
+func numberTaken(errs []error) error {
+	var taken *versionTakenError
+	for _, err := range errs {
+		if errors.As(err, &taken) {
+			return taken
+		}
+	}
+	return nil
 }
 
 // takenVersion returns the newest of all, other than upload self, that is
-// version ordinal or a later one of dataset datasetID; nil if none is.
-func takenVersion(ctx context.Context, all []*manifest.Manifest, datasetID string, ordinal int, self string) *manifest.Manifest {
+// version ordinal or a later one of dataset datasetID; nil if none is. A
+// manifest whose dataset can't be determined (a legacy chain with a missing
+// ancestor) is taken as its own dataset's, as manifest.NextVersion takes it
+// when it numbers a version, and warn says so (#1625 review: it was passed
+// over without a word).
+func takenVersion(ctx context.Context, warn io.Writer, all []*manifest.Manifest, datasetID string, ordinal int, self string) *manifest.Manifest {
 	byID := make(map[string]*manifest.Manifest, len(all))
 	for _, m := range all {
 		byID[m.UploadID] = m
@@ -466,7 +534,14 @@ func takenVersion(ctx context.Context, all []*manifest.Manifest, datasetID strin
 		if m.UploadID == self || m.VersionOrdinal < ordinal || (taken != nil && m.VersionOrdinal <= taken.VersionOrdinal) {
 			continue
 		}
-		if id, err := manifest.DatasetIDOf(ctx, m, fetch); err == nil && id == datasetID {
+		id, err := manifest.DatasetIDOf(ctx, m, fetch)
+		if err != nil {
+			_, _ = fmt.Fprintf(warn, "⚠️  upload %s, version %d of a dataset, is taken as its own dataset's: its dataset can't be "+
+				"determined (%v). If it is a version of dataset %s, upload %s repeats a number\n", m.UploadID, m.VersionOrdinal,
+				err, datasetID, self)
+			id = m.UploadID
+		}
+		if id == datasetID {
 			taken = m
 		}
 	}
@@ -644,6 +719,11 @@ func cleanCompletedStates() (int, error) {
 			}
 			count++
 		}
+	}
+	// #1625: and the parent snapshots no state is left for. A day old, since a
+	// running upload saves its state only once its first chunk is stored.
+	if _, err := resume.CleanupOrphanedParentSnapshots(24 * time.Hour); err != nil {
+		fmt.Printf("⚠️  Warning: %v\n", err)
 	}
 
 	return count, nil

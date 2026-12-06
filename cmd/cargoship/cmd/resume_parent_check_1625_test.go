@@ -1,9 +1,14 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -62,7 +67,7 @@ func TestTakenVersion(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := takenVersion(context.Background(), tt.all, "d", 3, "self")
+			got := takenVersion(context.Background(), io.Discard, tt.all, "d", 3, "self")
 			if tt.want == "" {
 				assert.Nil(t, got)
 				return
@@ -71,4 +76,39 @@ func TestTakenVersion(t *testing.T) {
 			assert.Equal(t, tt.want, got.UploadID)
 		})
 	}
+
+	// #1625 review: a manifest whose dataset can't be determined is its own
+	// dataset's, as manifest.NextVersion takes it, and that is said.
+	var warn bytes.Buffer
+	orphaned := []*manifest.Manifest{m("q", "", "gone", 3), m("d", "", "gone", 4)}
+	got := takenVersion(context.Background(), &warn, orphaned, "d", 3, "self")
+	require.NotNil(t, got, "a legacy root is its own dataset, and its upload ID is the dataset's")
+	assert.Equal(t, "d", got.UploadID)
+	assert.Contains(t, warn.String(), "upload q, version 3 of a dataset, is taken as its own dataset's")
+}
+
+// TestCleanCompletedStates_RemovesOrphanedSnapshots pins #1625's review:
+// `resume clean --completed` left a parent snapshot whose state was gone. It
+// now removes one older than a day; a newer one may be a running upload's,
+// which saves its state only once its first chunk is stored.
+func TestCleanCompletedStates_RemovesOrphanedSnapshots(t *testing.T) {
+	const orphan, recent = "20261205-clean-orphan", "20261205-clean-recent"
+	snap := &resume.ParentSnapshot{UploadID: "20261205-parent", Objects: map[string]string{"k": "e"}}
+	for _, id := range []string{orphan, recent} {
+		require.NoError(t, resume.SaveParentSnapshot(id, snap))
+		t.Cleanup(func() { _ = resume.DeleteState(id) })
+	}
+	dir, err := resume.GetStateDir()
+	require.NoError(t, err)
+	old := time.Now().Add(-48 * time.Hour)
+	require.NoError(t, os.Chtimes(filepath.Join(dir, orphan+resume.ParentSnapshotExtension), old, old))
+
+	_, err = cleanCompletedStates()
+	require.NoError(t, err)
+	got, err := resume.LoadParentSnapshot(orphan)
+	require.NoError(t, err)
+	assert.Nil(t, got, "the orphaned snapshot is removed")
+	got, err = resume.LoadParentSnapshot(recent)
+	require.NoError(t, err)
+	assert.NotNil(t, got, "a recent one may be a running upload's")
 }
