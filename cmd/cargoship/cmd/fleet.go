@@ -322,6 +322,20 @@ Examples:
 			if threshold <= 0 {
 				return fmt.Errorf("%w: --threshold must be positive, got %s (#1650)", ErrUsage, threshold)
 			}
+			// #1613 review: --interval 1ms ran each pass straight after the last.
+			// One below the minimum is raised to it, as ghostship run's is
+			// (#1612). The hidden --min-interval is for tests: below the
+			// minimum, only the test harness may set it (#1663 review). Both
+			// before AWS config and the cost manager load (#1664 review).
+			if err := checkMinInterval(minInterval, minMonitorInterval); err != nil {
+				return err
+			}
+			logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), nil)).With("component", "fleet-monitor")
+			if !once && interval < minInterval {
+				logger.Warn("--interval is below the minimum, so the fleet is checked at the minimum",
+					"requested", interval.String(), "interval", minInterval.String())
+				interval = minInterval
+			}
 
 			// #986: --region, else AWS_REGION / the profile, else the bucket's.
 			awsCfg, err := loadAWSConfigForProfile(cmd.Context(), profile, region, bucket)
@@ -336,8 +350,6 @@ Examples:
 			if mErr != nil {
 				return fmt.Errorf("load cost manager (needed for alerting): %w", mErr)
 			}
-
-			logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), nil)).With("component", "fleet-monitor")
 
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
@@ -373,7 +385,11 @@ Examples:
 					}
 					// #1418: from the earlier of the writer's clock and S3's.
 					age := st.Age(now)
-					if limit := st.StaleThreshold(threshold); age > limit { // #1612: twice a slower writer's cycle
+					// #1612: twice a slower writer's cycle. One limit judges the
+					// writer, stale or unhealthy, and is what its alert quotes
+					// (#1663 review).
+					limit := st.StaleThreshold(threshold)
+					if age > limit {
 						pass.stale++
 						logger.Warn("writer stale", "writer_id", st.WriterID, "host", st.Hostname, "age", humanizeAge(age))
 						if aErr := mgr.NotifyStaleWriter(ctx, st.WriterID, age, limit); aErr != nil {
@@ -383,7 +399,7 @@ Examples:
 						continue
 					}
 					// #1420: a writer that checks in on time can still be failing.
-					problems, failingFor := writerProblems(st, now, threshold)
+					problems, failingFor := writerProblems(st, now, limit)
 					if instanceIssue != "" {
 						problems = append(problems, instanceIssue)
 						failingFor = max(failingFor, threshold)
@@ -392,7 +408,7 @@ Examples:
 						pass.unhealthy++
 						detail := strings.Join(problems, "; ")
 						logger.Warn("writer unhealthy", "writer_id", st.WriterID, "host", st.Hostname, "age", humanizeAge(age), "detail", detail)
-						if aErr := mgr.NotifyUnhealthyWriter(ctx, st.WriterID, detail, failingFor, threshold); aErr != nil {
+						if aErr := mgr.NotifyUnhealthyWriter(ctx, st.WriterID, detail, failingFor, limit); aErr != nil {
 							pass.alertFailures++
 							logger.Error("failed to send unhealthy-writer alert", "writer_id", st.WriterID, "err", aErr)
 						}
@@ -454,16 +470,6 @@ Examples:
 				return errors.Join(fleetCheckError(pass, bErr), unreadableErr)
 			}
 
-			// #1613 review: --interval 1ms ran each pass straight after the last.
-			// One below the minimum is raised to it, as ghostship run's is (#1612).
-			if minInterval <= 0 {
-				return fmt.Errorf("%w: --min-interval must be positive, got %s", ErrUsage, minInterval)
-			}
-			if !once && interval < minInterval {
-				logger.Warn("--interval is below the minimum, so the fleet is checked at the minimum",
-					"requested", interval.String(), "interval", minInterval.String())
-				interval = minInterval
-			}
 			if !once {
 				logger.Info("fleet monitor started", "threshold", threshold.String(), "interval", interval.String())
 			}

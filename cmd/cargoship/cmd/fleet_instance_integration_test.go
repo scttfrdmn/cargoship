@@ -43,6 +43,7 @@ func (l *syncedLog) String() string {
 // unhealthy.
 func TestFleetMonitor_InstanceIDThatComesBackAlerts(t *testing.T) {
 	e := newUploadEmulator(t)
+	allowShortIntervals(t) // --min-interval 100ms (#1663 review)
 	const a, b = "aaaaaaaa-1111-4111-8111-111111111111", "bbbbbbbb-2222-4222-8222-222222222222"
 	beat := func(instance string) {
 		e.heartbeat(t, "", fleet.WriterStatus{WriterID: "nas-1", InstanceID: instance, UpdatedAt: time.Now(),
@@ -110,6 +111,7 @@ func TestFleetMonitor_InstanceIDThatComesBackAlerts(t *testing.T) {
 // where its new instance_id first showed up never had its restart logged.
 func TestFleetMonitor_AStaleWritersRestartIsLogged(t *testing.T) {
 	e := newUploadEmulator(t)
+	allowShortIntervals(t) // --min-interval 100ms (#1663 review)
 	const a, b = "aaaaaaaa-1111-4111-8111-111111111111", "bbbbbbbb-2222-4222-8222-222222222222"
 	beat := func(instance string, at time.Time) {
 		e.heartbeat(t, "", fleet.WriterStatus{WriterID: "nas-1", InstanceID: instance, UpdatedAt: at,
@@ -160,6 +162,7 @@ func TestFleetMonitor_AStaleWritersRestartIsLogged(t *testing.T) {
 // it, with a warning, as ghostship run's is (#1612).
 func TestFleetMonitor_AnIntervalBelowTheFloorIsRaised(t *testing.T) {
 	e := newUploadEmulator(t)
+	allowShortIntervals(t) // --min-interval 250ms (#1663 review)
 	e.heartbeat(t, "", fleet.WriterStatus{WriterID: "nas-1", UpdatedAt: time.Now(),
 		Sources: []fleet.SourceStatus{{Path: "/data", OK: true, LastSuccess: time.Now()}}})
 

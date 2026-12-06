@@ -165,6 +165,35 @@ func TestGhostshipRun_MinIntervalIsForTests(t *testing.T) {
 	}
 }
 
+// TestFleetMonitor_MinIntervalIsForTests pins the #1663 review for fleet
+// monitor's hidden --min-interval (#1664), as ghostship run's: below a
+// minute it is refused, exit 2, unless the test harness allows it. And the
+// #1664 review: it is checked, and a low --interval raised, before the AWS
+// config and the cost manager load, so a profile that can't load doesn't
+// hide the usage error.
+func TestFleetMonitor_MinIntervalIsForTests(t *testing.T) {
+	t.Setenv("CARGOSHIP_TEST_SHORT_INTERVALS", "")
+	const noProfile = "cargoship-test-no-such-profile" // the AWS config fails to load
+	for _, tc := range []struct{ name, minInterval string }{
+		{"below a minute", "1s"},
+		{"zero", "0"},
+	} {
+		out, err := runFleetMonitor(t, "monitor", "s3://b/nas", "--profile", noProfile, "--min-interval", tc.minInterval)
+		if code := ExitCode(err); err == nil || code != ExitUsage || !strings.Contains(err.Error(), "--min-interval") {
+			t.Errorf("%s: --min-interval %s = %v (exit %d), want a usage error naming it\n%s", tc.name, tc.minInterval, err, code, out)
+		}
+	}
+	out, err := runFleetMonitor(t, "monitor", "s3://b/nas", "--profile", noProfile, "--interval", "1ms")
+	if err == nil || !strings.Contains(out, "below the minimum") {
+		t.Errorf("--interval 1ms isn't raised before the AWS config loads: %v\n%s", err, out)
+	}
+	allowShortIntervals(t)
+	if out, err := runFleetMonitor(t, "monitor", "s3://b/nas", "--profile", noProfile, "--min-interval", "1s"); err != nil &&
+		strings.Contains(err.Error(), "--min-interval") {
+		t.Errorf("--min-interval 1s under the test harness was refused: %v\n%s", err, out)
+	}
+}
+
 // allowShortIntervals lets the test's ghostship run and fleet monitor take a
 // --min-interval below a minute (#1663 review).
 func allowShortIntervals(t *testing.T) {

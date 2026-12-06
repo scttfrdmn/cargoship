@@ -6,7 +6,11 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -66,5 +70,44 @@ func TestFleetMonitor_LogsAHealthyWritersConfigWarning(t *testing.T) {
 	require.NoError(t, err, out)
 	if !strings.Contains(out, `msg="writer ok, but`) || !strings.Contains(out, "overrides the config's scan_interval 15m0s") {
 		t.Errorf("the monitor doesn't log the writer's config_warning:\n%s", out)
+	}
+}
+
+// TestFleetMonitor_AnUnhealthyAlertQuotesTheRuleThatFired pins the #1663
+// review: a writer signed with scan_interval: 6h is judged on twice that, so
+// a source that last backed up 13h ago is a problem past 12h, not past
+// --threshold 2h. The alert quoted "threshold 2h0m0s" all the same. It now
+// quotes the 12h the monitor judged the writer on.
+func TestFleetMonitor_AnUnhealthyAlertQuotesTheRuleThatFired(t *testing.T) {
+	e := newUploadEmulator(t)
+	alertsStore(t)
+	var mu sync.Mutex
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(b))
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+	hook := srv.URL + "/hooks/cargoship-test"
+	t.Setenv("CARGOSHIP_WEBHOOK_URL", hook)
+	out, err := runAlerts(t, "configure", "webhook", "--webhook-url", hook)
+	require.NoError(t, err, out)
+
+	now := time.Now().UTC()
+	e.rawHeartbeat(t, "nas", fmt.Sprintf(`{"writer_id":"w1","hostname":"w1","instance_id":"a","cargoship_version":"0.52.0",`+
+		`"scan_interval_seconds":21600,"updated_at":%q,"sources":[{"path":"/data","ok":false,"last_error":"permission denied",`+
+		`"last_success":%q}]}`, now.Format(time.RFC3339Nano), now.Add(-13*time.Hour).Format(time.RFC3339Nano)))
+	out, err = e.monitorOnce(t, "s3://"+e.bucket+"/nas", "--threshold", "2h")
+	require.Error(t, err, "a source with no backup for 13h, on a 6h cycle, is a problem:\n%s", out)
+	require.Contains(t, out, `msg="writer unhealthy" component=fleet-monitor writer_id=w1`)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, bodies, 1, "one unhealthy-writer alert:\n%s", out)
+	if !strings.Contains(bodies[0], "threshold 12h0m0s") {
+		t.Errorf("the alert doesn't quote the 12h the writer was judged on:\n%s", bodies[0])
 	}
 }
