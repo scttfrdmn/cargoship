@@ -73,7 +73,7 @@ func enableRequestMetrics(ctx context.Context, config *BenchmarkConfig) (*metric
 	if err != nil {
 		return nil, fmt.Errorf("load aws config: %w", err)
 	}
-	mc := &metricsClients{s3: s3.NewFromConfig(cfg), cw: cloudwatch.NewFromConfig(cfg)}
+	mc := &metricsClients{s3: s3.NewFromConfig(cfg, cscfg.WithoutChecksumSkipLogs), cw: cloudwatch.NewFromConfig(cfg)}
 
 	labels := plannedLabels(config)
 	for _, label := range labels {

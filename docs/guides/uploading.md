@@ -148,6 +148,46 @@ that version, so it could repeat a number the dataset already had. If the
 destination can't be listed (a write-only role), it is numbered after
 `--prev-manifest`'s version, with a warning.
 
+Since v0.52.0 the version it builds on is checked before anything is uploaded,
+as `sync` checks its own
+([#1652](https://github.com/scttfrdmn/cargoship/issues/1652)). The first check
+below, against `--prev-manifest`'s own version, comes before the scan, so it
+applies to every run. The rest wait for the scan: a run that finds nothing to
+upload writes no version, so it skips them.
+
+- **Encryption.** The new version can't have weaker encryption than the one it
+  builds on. If that version stored its data under a KMS key, pass
+  `--kms-key-id` (another key is allowed). If its manifest is encrypted, pass
+  `--encrypt-manifest`. Otherwise the upload exits `2`, even when nothing has
+  changed: an unchanged run without the version's `--kms-key-id` exits `2`, not
+  `0`. Once the scan finds something to upload, the new version also can't be
+  weaker than any other version of the dataset numbered at or after that one:
+  one at the same number (a fork) or a newer one. The new version follows them
+  all as the newest. A manifest under the destination that can't be read might
+  be one of those versions, so it counts too, at the encryption it is stored
+  with. Upload without `--incremental` to store a full version without the
+  encryption.
+- **A plaintext manifest beside KMS-encrypted data.** `--prev-manifest`'s
+  version, and each version it chains to, is read and checked in the
+  destination as `restore` reads and checks it (see
+  [A plaintext manifest beside KMS-encrypted data](/guides/verifying#a-plaintext-manifest-beside-kms-encrypted-data)).
+  A plaintext manifest that isn't stored under its data's KMS key is refused,
+  and the upload exits `1` without uploading anything: a version built on it
+  wouldn't restore. Pass `--trust-plaintext-manifest` if you know the manifest
+  is genuine, or upload without `--incremental`. A role that can't read a
+  version of the chain checks the versions after it and warns about that one
+  and those before it. A role without `s3:ListBucket`, which S3 answers with
+  403 for a key that isn't there, is still checked in full.
+- **A replaced encrypted manifest.** If `--prev-manifest` records an encrypted
+  manifest and the destination holds only a plaintext one for that version,
+  the upload exits `1`: CargoShip never writes that, so the plaintext one may
+  have replaced it. `--trust-plaintext-manifest` doesn't change this.
+- **A chain that can't be read.** If a version the chain needs can't be read,
+  for example an older version's manifest was deleted by hand, the upload
+  exits `1` without uploading anything: a version built on it wouldn't
+  restore the files it doesn't change. Fix the chain, or upload without
+  `--incremental` to store a full version.
+
 The version it builds on is checked again just before the new manifest is
 written. If that version was deleted, or rewritten by `dataset prune`, while the
 upload ran, the new version isn't recorded and what it stored is deleted (since
@@ -158,7 +198,11 @@ An interrupted `--incremental` upload resumes with the same `--incremental
 --prev-manifest` and `--resume`, or with `cargoship resume <upload-id>`. Since
 v0.52.0 a resume whose `--incremental` or `--prev-manifest` disagrees with the
 upload's exits `2`; see
-[What a resume keeps](/guides/resuming#what-a-resume-keeps).
+[What a resume keeps](/guides/resuming#what-a-resume-keeps). A resume also
+keeps the encryption it started with, so when a check above refuses one, it
+can't pass another `--kms-key-id` or drop `--incremental`. Other than with
+`--trust-plaintext-manifest`, the way past is to start over with
+`--force-restart`, and the refusal says so.
 
 For a dedicated sync workflow (including delete tracking), see
 [Incremental sync](/guides/sync).

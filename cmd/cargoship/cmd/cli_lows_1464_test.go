@@ -96,8 +96,10 @@ func TestConfigValidate_ReadsTheFileAndCountsWarnings(t *testing.T) {
 	assert.Contains(t, out, "Region: eu-west-2")
 	assert.NotContains(t, out, "✅ Default Bucket", "storage.default_bucket is read by no command")
 	checks, _, _ := strings.Cut(out, "Validation Summary:")
-	n := len(warnLine.FindAllString(checks, -1))
-	assert.Contains(t, out, "Warnings: "+strconv.Itoa(n), "each ⚠️ check line is a counted warning:\n%s", out)
+	// #1630: and each listed unread key (storage.default_bucket and
+	// upload.chunk_size here), which this used to leave out.
+	n := len(warnLine.FindAllString(checks, -1)) + len(unreadKeyLine.FindAllString(checks, -1))
+	assert.Contains(t, out, "Warnings: "+strconv.Itoa(n), "each ⚠️ check line and each unread key is a counted warning:\n%s", out)
 
 	// --validate-detailed reads the file too. Its AWS checks fail on the
 	// test's fake endpoint, which is fine: the region is what's checked.

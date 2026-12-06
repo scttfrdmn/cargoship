@@ -34,6 +34,11 @@ verify against the ed25519 --public-key (the agent bakes only the public key). A
 unsigned, wrong-key, or tampered config is refused. Outbound-only: no inbound port.
 Stops cleanly on SIGINT/SIGTERM; --once runs a single cycle (for cron).
 
+With --config-url, one agent runs per writer and control prefix (#1614): it
+holds a lock in --config-baseline-dir while it runs, and a second one, --once
+included, exits 1 naming the host, pid and start time the first one recorded
+in its lock file.
+
 A cycle runs every scan_interval of the config (--config or --config-url), and a
 pulled config that changes it applies from the cycle that adopts it. --interval
 overrides it, with a warning in the log and in the heartbeat's config_warning;
@@ -68,9 +73,10 @@ cargoship ghostship run [SOURCE_DIR S3_URL] [flags]
 ### Options
 
 ```
+      --allow-empty-source           With SOURCE_DIR S3_URL: back up a source directory that holds no files (refused by default: an unmounted share looks empty). A config sets allow_empty_source on a watch path instead
       --compression-level int        Fixed zstd level (1-22); 0 = content-aware per-chunk selection
       --config string                Ghostship config file (fleet mode); backs up each watch_paths entry
-      --config-baseline-dir string   Directory holding the last signed config this writer adopted, which every pulled config is checked against (default ~/.cargoship/fleet-baseline)
+      --config-baseline-dir string   Directory holding the last signed config this writer adopted, which every pulled config is checked against, and the lock that keeps a second agent for the writer from running; keep it on a local disk (default ~/.cargoship/fleet-baseline)
       --config-url string            Pull a signed config from S3 (s3://BUCKET/BASE); reads BASE/fleet/<id>/config.yaml, verified against --public-key
       --encrypt-manifest             Encrypt manifests with KMS envelope encryption (needs a KMS key); a config's encrypt_manifest: true also turns it on
   -h, --help                         help for run
@@ -78,6 +84,7 @@ cargoship ghostship run [SOURCE_DIR S3_URL] [flags]
       --interval duration            How often to run a backup cycle when the config sets no scan_interval (one below 1m runs every minute); given, it overrides scan_interval, with a warning in the log and the heartbeat (default 1h0m0s)
       --kms-key-id string            AWS KMS key ID or ARN: data and manifests stored with SSE-KMS (a config's s3_config.kms_key_id sets it too; the two must agree); default: the config file's storage.kms_key_id
       --manifest-cache-dir string    Directory for the local manifest cache (default ~/.cargoship/manifest-cache)
+      --max-delete-percent int       With SOURCE_DIR S3_URL: refuse a cycle that records more than this share (1-100) of the previous version's files deleted; 100 turns the cap off. A config sets max_delete_percent on a watch path instead (default 50)
       --no-manifest-cache            Disable the local manifest cache. A write-only writer then has no previous manifest to diff against and re-uploads every file each cycle
       --once                         Run a single cycle and exit (for cron / testing)
       --public-key string            PEM ed25519 public key the pulled config must verify against (required with --config-url)

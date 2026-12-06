@@ -114,7 +114,7 @@ func newStoreForSpec(ctx context.Context, spec string, awsCfg aws.Config) (Budge
 	if !isS3 {
 		return localStore{path: spec}, nil
 	}
-	client := s3.NewFromConfig(awsCfg, config.WithBucketRegionRedirect(os.Stderr))
+	client := s3.NewFromConfig(awsCfg, config.WithBucketRegionRedirect(os.Stderr), config.WithoutChecksumSkipLogs)
 	// Mirror to the local store so `budget status` still works offline.
 	mirror := localStore{}
 	return newS3Store(ctx, client, bucket, prefix, &mirror), nil
@@ -166,13 +166,21 @@ func validateConfigBudgets(cfg *config.CostControlConfig) error {
 // round, point 4). A threshold of 0 is no threshold alert (#1609), as for a
 // project, and a budget period's alert_threshold has no default, so a period
 // written without one alerts only once it is over budget. A config file can't
-// tell a 0 it says from one it leaves out, so this says it either way.
+// tell a 0 it says from one it leaves out, so this says it either way. A
+// period with a volume quota and no volume_alert_threshold is named too
+// (#1716).
 func warnNoAlertThreshold(cfg *config.CostControlConfig, logger *slog.Logger) {
 	const hint = "set alert_threshold (for example 0.8) for an alert before the limit"
 	for i, p := range cfg.BudgetPeriods {
 		if p.MaxBudget > 0 && p.AlertThreshold == 0 {
 			logger.Warn("budget period has no alert_threshold: it alerts only when over budget",
 				"period", fmt.Sprintf("cost_control.budget_periods[%d]", i), "type", p.Type, "hint", hint)
+		}
+		// #1716: likewise its volume quota, which now alerts.
+		if p.MaxVolumeGB > 0 && p.VolumeAlertThreshold == 0 {
+			logger.Warn("budget period has no volume_alert_threshold: it alerts only when over its volume quota",
+				"period", fmt.Sprintf("cost_control.budget_periods[%d]", i), "type", p.Type,
+				"hint", "set volume_alert_threshold (for example 0.75) for an alert before the quota")
 		}
 	}
 	if cfg.MaxMonthlyBudget > 0 && cfg.AlertThreshold == 0 {
@@ -211,7 +219,7 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 	// Initialize S3 client for reporting (if configured)
 	var s3Client *s3.Client
 	if cfg.Reporting.Enabled && cfg.Reporting.ReportBucket != "" {
-		s3Client = s3.NewFromConfig(awsCfg)
+		s3Client = s3.NewFromConfig(awsCfg, config.WithoutChecksumSkipLogs)
 	}
 
 	// Initialize cost reporter
@@ -642,7 +650,9 @@ func (m *Manager) RecordCompletedUpload(ctx context.Context, fileName string, si
 // stored its data in one or more storage classes (#1497: --auto-tier stores
 // each chunk, or each direct file, in a class of its own): one ledger record
 // per class, each priced at that class's net rate, then one save and one
-// budget-alert check. It returns RecordCompletedUpload's errors.
+// budget-alert check. A class's storage is priced on its StoredBytes when the
+// caller measured it, and on its raw SizeBytes otherwise (#1702); the volume
+// quota counts SizeBytes either way. It returns RecordCompletedUpload's errors.
 func (m *Manager) RecordCompletedUploadByClass(ctx context.Context, fileName string, usage []ClassUsage, region string, jobID string, projectID string, tags map[string]string) error {
 	if err := m.reporter.RecordArchivalCosts(ctx, fileName, usage, region, jobID, projectID, tags); err != nil {
 		return fmt.Errorf("failed to record cost: %w", err)
@@ -751,6 +761,7 @@ func (m *Manager) GetBudgetStatus() map[string]interface{} {
 			"grant_name":      budgetPeriod.GrantName,
 			"enable_rollover": budgetPeriod.EnableRollover,
 		}
+		m.addPeriodVolume(status, budgetPeriod, start, end, now)
 
 		// Add overage/savings information
 		if !capped {
@@ -771,6 +782,40 @@ func (m *Manager) GetBudgetStatus() map[string]interface{} {
 
 	// Fall back to legacy monthly budget system
 	return m.getLegacyBudgetStatus(currentSpend)
+}
+
+// addPeriodVolume adds a budget period's volume quota to its status, when it
+// has one: the volume recorded within the period's bounds, which
+// checkBudgetPeriodVolume enforces, its share of the quota, the threshold, and
+// the projection to the period's end. A volume_alert_threshold of 0 is no
+// threshold alert, as for every budget (alertsPast); going over the quota
+// still alerts.
+//
+// #1716: the period's status had no volume, so its volume quota never alerted
+// and its volume_alert_threshold, which validateConfigBudgets checks, was read
+// by nothing.
+func (m *Manager) addPeriodVolume(status map[string]interface{}, p config.BudgetPeriod, start, end, now time.Time) {
+	if p.MaxVolumeGB <= 0 {
+		return
+	}
+	volume := m.reporter.GetCurrentPeriodVolume(start, end)
+	used := volume / p.MaxVolumeGB
+	status["max_volume_gb"] = p.MaxVolumeGB
+	status["current_volume_gb"] = volume
+	status["volume_remaining"] = p.MaxVolumeGB - volume
+	status["volume_used"] = used
+	status["volume_alert_threshold"] = p.VolumeAlertThreshold
+	status["over_volume"] = volume > p.MaxVolumeGB
+	status["volume_alert_triggered"] = alertsPast(used, p.VolumeAlertThreshold)
+	// The cost's burn rate and projection, of volume, as a project's volume
+	// is projected (projectBudgetStatusAt).
+	rate, rateErr := p.CalculateBurnRate(volume, now)
+	projected, projErr := p.ProjectEndOfPeriodSpend(volume, now)
+	if rateErr == nil && projErr == nil {
+		status["daily_volume_burn_rate"] = rate
+		status["projected_eop_volume"] = projected
+		status["will_exceed_volume"] = projected > p.MaxVolumeGB
+	}
 }
 
 // getLegacyBudgetStatus provides backward compatibility with old monthly budget
@@ -841,8 +886,9 @@ func (m *Manager) checkBudgetLimits(additionalCost float64) error {
 	projectedSpend := currentSpend + additionalCost
 
 	if projectedSpend > m.config.MaxMonthlyBudget {
-		return fmt.Errorf("operation would exceed monthly budget: projected $%.2f, budget $%.2f",
-			projectedSpend, m.config.MaxMonthlyBudget)
+		return fmt.Errorf("operation would exceed monthly budget by $%s: projected $%s, budget $%s",
+			smallAmount(projectedSpend-m.config.MaxMonthlyBudget), smallAmount(projectedSpend),
+			smallAmount(m.config.MaxMonthlyBudget))
 	}
 
 	return nil

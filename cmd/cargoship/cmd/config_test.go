@@ -768,12 +768,13 @@ func TestRunConfigFlagPrecedence(t *testing.T) {
 	os.Stdout = w
 
 	cmd := NewConfigCmd()
-	// Set multiple flags - generate should take precedence
+	// #1651: --generate used to take precedence and drop --show and
+	// --validate without a word. It is now a usage error that runs neither.
 	err := cmd.Flags().Set("generate", "true")
 	require.NoError(t, err)
-	err = cmd.Flags().Set("show", "true") // This should be ignored
+	err = cmd.Flags().Set("show", "true")
 	require.NoError(t, err)
-	err = cmd.Flags().Set("validate", "true") // This should be ignored
+	err = cmd.Flags().Set("validate", "true")
 	require.NoError(t, err)
 
 	err = cmd.RunE(cmd, []string{})
@@ -782,14 +783,14 @@ func TestRunConfigFlagPrecedence(t *testing.T) {
 	_ = w.Close()
 	os.Stdout = originalStdout
 
-	assert.NoError(t, err)
+	require.Error(t, err)
+	assert.Equal(t, ExitUsage, ExitCode(err))
+	assert.Contains(t, err.Error(), "--validate, --show")
 
-	// Should only run generate, not other actions
 	var buf bytes.Buffer
 	_, _ = buf.ReadFrom(r)
 	output := buf.String()
-	assert.Contains(t, output, "# CargoShip Configuration Example")
-	// Should not contain validation output
+	assert.NotContains(t, output, "# CargoShip Configuration Example")
 	assert.NotContains(t, output, "✅ Configuration is valid!")
 }
 

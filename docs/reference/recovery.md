@@ -64,7 +64,10 @@ resumes one without retyping the source and destination. See
 - **The resume carries the upload's encryption.** It reuses the saved
   `--kms-key-id` and `--encrypt-manifest`. A different `--kms-key-id` is an
   error, and an encrypted upload resumed without its KMS settings is refused
-  rather than finished in plaintext.
+  rather than finished in plaintext. `create upload --resume` reuses the key
+  the upload's partial manifest records (or its local resume state, when the
+  partial manifest records no encryption), and refuses another one (exit `2`)
+  since v0.52.0.
 - **The resume keeps the upload's shard count** (since v0.51.0). A
   `--shard-count` that disagrees with the one the upload started with exits `2`:
   resume without `--shard-count`, or start a new upload with `--force-restart`.
@@ -78,8 +81,9 @@ resumes one without retyping the source and destination. See
   also removes the state of interrupted uploads. Their objects then stay in S3,
   billed, and can't be resumed by re-running the command. Remove them with
   `cargoship delete s3://my-bucket/archives/uploads/<upload-id> --dry-run`
-  (then without `--dry-run`), and abort their multipart uploads (below). Since
-  v0.51.0 `delete` reads an interrupted upload's partial manifest. It keeps any
+  (then without `--dry-run`); since v0.52.0 it also aborts their multipart
+  uploads (below). Since v0.51.0 `delete` reads an interrupted upload's partial
+  manifest. It keeps any
   object another upload names, and refuses while the partial manifest is less
   than 5 minutes old, since the upload may still be running. See
   [Deleting an interrupted upload](/guides/resuming#deleting-an-interrupted-upload).
@@ -169,7 +173,11 @@ any object it names that is gone.
 
 A killed upload can leave incomplete multipart uploads. They are billed, they
 don't appear in `aws s3 ls`, and `aws s3 rm --recursive` does not remove them
-([#715](https://github.com/scttfrdmn/cargoship/issues/715)). List and abort them:
+([#715](https://github.com/scttfrdmn/cargoship/issues/715)). Since v0.52.0
+`cargoship delete` aborts those under the upload it deletes, once none of them
+has received a part for 15 minutes
+([#1616](https://github.com/scttfrdmn/cargoship/issues/1616)). For any other,
+list and abort them:
 
 ```bash
 aws s3api list-multipart-uploads --bucket my-bucket --prefix archives/
@@ -262,10 +270,11 @@ manifest key (or remove the delete marker over the encrypted manifest), then run
 `verify --deep` again. Rotate the credentials that wrote it, and review who can
 write to the bucket. See the [security model](/project/security#plaintext-manifests-over-kms-encrypted-data).
 
-In v0.51, `sync` and a `ghostship` cycle don't make this check, so they can build
-a new version on such a manifest, and a restore of that version is then refused,
-naming it. This is changing:
-[#1629](https://github.com/scttfrdmn/cargoship/issues/1629) makes them refuse it
+In v0.51, `sync`, a `ghostship` cycle and `upload --incremental` don't make this
+check, so they can build a new version on such a manifest, and a restore of that
+version is then refused, naming it. This is changing:
+[#1629](https://github.com/scttfrdmn/cargoship/issues/1629) and
+[#1652](https://github.com/scttfrdmn/cargoship/issues/1652) make them refuse it
 too.
 
 ### A chunk fails verification / looks damaged

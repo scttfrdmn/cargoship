@@ -74,6 +74,7 @@ func NewUploadCmd() *cobra.Command {
 		// Issue #179: Incremental sync
 		incrementalMode bool
 		prevManifest    string
+		trustPlaintext  bool // #1652: --trust-plaintext-manifest, for the chain --incremental builds on
 
 		// Issue #180: DVC .dvc file generation
 		generateDVCFiles bool
@@ -262,6 +263,9 @@ Examples:
 			if err := validateTracingFlags(enableTracing, tracingExporter, tracingEndpoint); err != nil {
 				return err
 			}
+			if err := validateUploadNumbers(cmd); err != nil { // #1651
+				return err
+			}
 			allowPublic, _ := cmd.Flags().GetBool("allow-public-observability")
 			if err := bindguard.Guard("Prometheus metrics", prometheusAddr, allowPublic); err != nil {
 				return fmt.Errorf("%w: %w", ErrUsage, err)
@@ -280,6 +284,11 @@ Examples:
 			if prevManifest != "" && !incrementalMode {
 				return fmt.Errorf("%w: --prev-manifest is only used with --incremental", ErrUsage)
 			}
+			if !incrementalMode {
+				if err := flagsApplyOnly(cmd, "with --incremental", "trust-plaintext-manifest"); err != nil { // #1652
+					return err
+				}
+			}
 
 			// #989: the config file's storage.default_storage_class and
 			// storage.kms_key_id are the flags' defaults, and
@@ -295,8 +304,16 @@ Examples:
 			if !cmd.Flags().Changed("kms-key-id") && settings.KMSKeyID != "" {
 				kmsKeyID = settings.KMSKeyID
 			}
-			if err := requireEncryption(settings, kmsKeyID, "upload"); err != nil {
-				return err
+			// #1624 review round 3: a resume stores the rest under the key the
+			// upload started with, so it is checked against that key once the
+			// resume is decided, below. It was checked against the flags here,
+			// so an upload started with a key and resumed without the flag was
+			// refused. Checked here, before any request, when there is nothing
+			// to resume, or a key to check already.
+			if forceRestart || kmsKeyID != "" || !interruptedUploadOf(root.Resolved, bucket, prefix) {
+				if err := requireEncryption(settings, kmsKeyID, "upload"); err != nil {
+					return err
+				}
 			}
 
 			// Validate encryption flags (Issue #163)
@@ -361,6 +378,8 @@ Examples:
 				if err := flagsApplyOnly(cmd, "with --auto-tier", "tier-max", "tier-hot-days", "tier-cold-days", "tier-archive-days"); err != nil {
 					return err
 				}
+			} else if err := validateTierDays(cmd); err != nil { // #1651
+				return err
 			}
 			if checkAccess, _ := cmd.Flags().GetBool("check-access"); !checkAccess {
 				if err := flagsApplyOnly(cmd, "with --check-access", "fail-on"); err != nil {
@@ -469,11 +488,19 @@ Examples:
 						resumeThis = promptForResume(detectedState)
 					}
 					if resumeThis {
+						// #1624 review round 3: security.require_encryption, against
+						// the key the resume takes. First, since only a new upload
+						// can take a key the upload started without.
+						if aerr := requireStartedEncryption(settings, detectedState, "upload",
+							"use --force-restart, with --kms-key-id or storage.kms_key_id, to start a new upload with a key"); aerr != nil {
+							return aerr
+						}
 						// #913, #1527: resume with the encryption the upload started with.
 						var aerr error
 						kmsKeyID, encryptManifest, aerr = resumeEncryption(detectedState, encryptionFlags{
 							kmsKeyID: kmsKeyID, encryptManifest: encryptManifest,
 							keySet: cmd.Flags().Changed("kms-key-id"), manifestSet: cmd.Flags().Changed("encrypt-manifest"),
+							configKeyID: settings.KMSKeyID,
 						})
 						if aerr != nil {
 							return aerr
@@ -509,12 +536,22 @@ Examples:
 						"starting a new upload\n", absPath, bucket, prefix)
 				}
 			}
+			// #1624 review round 3: a new upload, with its own key. The check
+			// above was skipped if an interrupted upload could be resumed.
+			if resumeUploadID == "" {
+				if err := requireEncryption(settings, kmsKeyID, "upload"); err != nil {
+					return err
+				}
+			}
 
 			// Issue #106: Auto-detect optimal shard count if not specified
 			var estimateAtimes pipeline.AccessTimes // #1539: its samples' access times, from before it read them
+			// #1632: printed with the configuration, once it is known whether
+			// the upload makes chunks to shard.
+			var shardEstimate *pipeline.CalculationResult
 			if shardCount == 0 {
 				if !quiet {
-					fmt.Println("🔍 Analyzing workload for optimal shard count...")
+					fmt.Println("🔍 Analyzing workload...")
 				}
 
 				calculator := pipeline.NewAdaptiveShardCalculator()
@@ -528,17 +565,7 @@ Examples:
 				} else {
 					shardCount = result.ShardCount
 					estimateAtimes = result.AccessTimes
-
-					if !quiet {
-						fmt.Printf("\n📊 Auto-selected shard count: %d\n\n", shardCount)
-						fmt.Println(result.Rationale)
-
-						// Print warnings if any
-						for _, warning := range result.Warnings {
-							fmt.Printf("⚠️  %s\n", warning)
-						}
-						fmt.Println()
-					}
+					shardEstimate = &result
 				}
 			}
 
@@ -588,18 +615,23 @@ Examples:
 					ServiceVersion: "v" + versionpkg.Version,
 				}
 
-				tracerProvider, err := tracing.NewTracerProvider(ctx, tracingConfig)
-				if err != nil {
-					return fmt.Errorf("failed to initialize tracing: %w", err)
-				}
-				if tracerProvider != nil {
-					defer func() {
-						shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-						defer cancel()
-						if err := tracerProvider.Shutdown(shutdownCtx); err != nil {
-							_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to shutdown tracer: %v\n", err)
-						}
-					}()
+				// #1651: tracing.Config reads a rate of 0 as its default, 1.0, so
+				// --tracing-sample-rate 0 recorded every trace. It records none: no
+				// provider starts, and the spans go to otel's no-op one.
+				if tracingSampleRate > 0 {
+					tracerProvider, err := tracing.NewTracerProvider(ctx, tracingConfig)
+					if err != nil {
+						return fmt.Errorf("failed to initialize tracing: %w", err)
+					}
+					if tracerProvider != nil {
+						defer func() {
+							shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+							defer cancel()
+							if err := tracerProvider.Shutdown(shutdownCtx); err != nil {
+								_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to shutdown tracer: %v\n", err)
+							}
+						}()
+					}
 				}
 
 				if !quiet {
@@ -743,9 +775,27 @@ Examples:
 			// sync does since #1506); nil without one.
 			var parent *syncParent
 			if incrementalMode {
+				// #1652: the version it builds on is judged as sync judges its
+				// parent: no weaker encryption than it, and a chain a read trusts.
+				// The versions are read as a restore reads them, so with a KMS
+				// client even without encryption flags: an encrypted one may be
+				// among them (building the client makes no request).
+				readKMS := kmsClient
+				if readKMS == nil {
+					readKMS = newKMSClient(awsCfg, s3Client, bucket)
+				}
+				guarded := syncManifestStore{s3: s3Client, kms: readKMS, bucket: bucket, prefix: prefix,
+					parent: parentCheck{trust: trustPlaintext, notes: cmd.ErrOrStderr()}}
+				located := prevManifestLocated(s3Client, bucket, prefix)
+				way := incrementalWay{resumed: resumeUploadID} // #1652 review round 3
 				plan, err := planIncrementalFrom(ctx, prevLoaded, absPath, func(fctx context.Context, id string) (*manifest.Manifest, error) {
 					return manifest.DownloadFromS3(fctx, s3Client, bucket, prefix, id)
-				}, prevManifestLocated(s3Client, bucket, prefix))
+				}, func(lctx context.Context, prev *manifest.Manifest) error {
+					if err := located(lctx, prev); err != nil {
+						return err
+					}
+					return refuseIncrementalDowngrade(prev, kmsKeyID, encryptManifest, way)
+				})
 				if err != nil {
 					return err
 				}
@@ -774,12 +824,28 @@ Examples:
 					jsonRes.Unchanged, jsonRes.PreviousUploadID = true, prevUploadID
 					return nil
 				}
-				// #1562: numbered after the dataset's HEAD, not after --prev-manifest.
-				store := syncManifestStore{s3: s3Client, kms: kmsClient, bucket: bucket, prefix: prefix}
-				datasetID, versionOrdinal = versionFromHead(ctx, cmd.ErrOrStderr(), plan, func(lctx context.Context) ([]*manifest.Manifest, error) {
-					return manifest.ListAllManifestsWithDecryption(lctx, store.s3, store.kmsClient(), store.bucket, store.prefix)
-				})
+				// #1562, #1652 review: its stored state is recorded before it's
+				// judged, so a change after the judgment is seen when the new
+				// version is written, not taken as the baseline. Both wait for
+				// the plan (#1652 review): a run with no changes writes no
+				// version, so has none to check them for.
 				if parent, err = incrementalParent(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, prevUploadID); err != nil {
+					return err
+				}
+				if err := judgeIncrementalParent(ctx, guarded, plan.prev, way); err != nil {
+					return err
+				}
+				// #1562: numbered after the dataset's HEAD, not after --prev-manifest.
+				var heads datasetHeads
+				datasetID, versionOrdinal, heads = versionFromHead(ctx, cmd.ErrOrStderr(), plan, func(lctx context.Context) ([]*manifest.Manifest, error) {
+					return manifest.ListAllManifestsWithDecryption(lctx, guarded.s3, guarded.kmsClient(), guarded.bucket, guarded.prefix)
+				})
+				// #1652 review: and so no weaker than any version it follows as
+				// HEAD, nor than a manifest that can't be read, which may be one.
+				if err := refuseHeadDowngrade(heads.versions, prevUploadID, kmsKeyID, encryptManifest, way); err != nil {
+					return err
+				}
+				if err := refuseUnreadHeadDowngrade(ctx, guarded.s3, bucket, prefix, heads.unread, kmsKeyID, encryptManifest, way); err != nil {
 					return err
 				}
 			}
@@ -937,27 +1003,44 @@ Examples:
 			}
 
 			if !quiet {
+				// #1632: a direct upload makes no chunk to shard or compress, so
+				// the shard analysis, count and strategy and the compression
+				// level are the chunked path's only.
+				direct := plannedDirectUpload(pipelineConfig, absPath, shardEstimate, resumeUploadID != "" && resumeMode == "")
+				if shardEstimate != nil && !direct {
+					fmt.Printf("\n📊 Auto-selected shard count: %d\n\n", shardEstimate.ShardCount)
+					fmt.Println(shardEstimate.Rationale)
+					for _, warning := range shardEstimate.Warnings {
+						fmt.Printf("⚠️  %s\n", warning)
+					}
+					fmt.Println()
+				}
 				fmt.Printf("🚢 Upload Configuration:\n")
 				fmt.Printf("   Source:            %s\n", absPath)
 				if root.IsLink() {
 					fmt.Printf("                      (followed from the symbolic link %s)\n", root.Given)
 				}
 				fmt.Printf("   Destination:       s3://%s/%s\n", bucket, prefix)
-				// Show whether shard count was auto-selected or manual
-				if cmd.Flags().Changed("shard-count") {
-					fmt.Printf("   Shard Count:       %d (manual)\n", shardCount)
+				if direct {
+					fmt.Printf("   Storage:           %s\n", manifest.DirectStorageLabel)
+					fmt.Printf("   Compression:       none (each file is stored as it is)\n")
 				} else {
-					fmt.Printf("   Shard Count:       %d (auto-selected)\n", shardCount)
-				}
-				fmt.Printf("   Shard Strategy:    %s\n", shardStrategy)
-				// #316: report what compression will actually do. zstd has only
-				// four tiers, so echoing the requested number alone would imply
-				// finer control than exists.
-				if effectiveCompressionLevel != 0 {
-					fmt.Printf("   Compression Level: %d (zstd %s, fixed — content-aware selection off)\n",
-						effectiveCompressionLevel, pipeline.EffectiveZstdTier(effectiveCompressionLevel))
-				} else {
-					fmt.Printf("   Compression Level: content-aware (per chunk, zstd 1-9)\n")
+					// Show whether shard count was auto-selected or manual
+					if cmd.Flags().Changed("shard-count") {
+						fmt.Printf("   Shard Count:       %d (manual)\n", shardCount)
+					} else {
+						fmt.Printf("   Shard Count:       %d (auto-selected)\n", shardCount)
+					}
+					fmt.Printf("   Shard Strategy:    %s\n", shardStrategy)
+					// #316: report what compression will actually do. zstd has only
+					// four tiers, so echoing the requested number alone would imply
+					// finer control than exists.
+					if effectiveCompressionLevel != 0 {
+						fmt.Printf("   Compression Level: %d (zstd %s, fixed — content-aware selection off)\n",
+							effectiveCompressionLevel, pipeline.EffectiveZstdTier(effectiveCompressionLevel))
+					} else {
+						fmt.Printf("   Compression Level: content-aware (per chunk, zstd 1-9)\n")
+					}
 				}
 				fmt.Printf("   Storage Class:     %s\n\n", storageClass)
 			}
@@ -988,10 +1071,11 @@ Examples:
 				if mgr != nil {
 					var srcBytes int64
 					sf, sErr := manifest.ScanLocalFiles(absPath)
-					if sErr == nil {
-						for _, f := range sf {
-							srcBytes += f.Size
-						}
+					if sErr != nil {
+						return gateScanError("upload", absPath, sErr) // #1682
+					}
+					for _, f := range sf {
+						srcBytes += f.Size
 					}
 					// #1294: a direct upload stores each file as its own object.
 					// #1443: --auto-tier at its dearest class, not STANDARD.
@@ -1338,11 +1422,12 @@ Examples:
 	cmd.Flags().Bool("direct-upload", false, "Store each file as its own object, without archiving or compression. Unset: chosen automatically for small trees; --direct-upload=false: never, pack every file into chunks")
 	cmd.Flags().Bool("force-direct-upload", false, "Force direct upload regardless of thresholds (for benchmarking)")
 	cmd.Flags().Int("direct-upload-threshold-mb", 500, "Max total size in MB for automatic direct upload; 0 turns automatic direct upload off")
-	cmd.Flags().Int("direct-upload-workers", 256, "Worker count for direct upload (default: 256)")
+	cmd.Flags().Int("direct-upload-workers", 256, "Worker count for direct upload; 0 means the default")
 
 	// Issue #179: Incremental sync flags
 	cmd.Flags().BoolVar(&incrementalMode, "incremental", false, "Enable incremental sync: only upload new or changed files")
 	cmd.Flags().StringVar(&prevManifest, "prev-manifest", "", "Path to previous manifest JSON (or .json.gz) for incremental sync")
+	addTrustPlaintextManifestFlag(cmd, &trustPlaintext) // #1652: for the version chain --incremental builds on
 
 	// Issue #180: DVC .dvc file generation
 	cmd.Flags().BoolVar(&generateDVCFiles, "generate-dvc-files", false, "Generate DVC sidecar .dvc files after upload")
@@ -1518,8 +1603,11 @@ func planIncrementalFrom(ctx context.Context, prev *manifest.Manifest, absPath s
 // still builds on the version --prev-manifest names, and a warning says so.
 // When the destination can't be listed (a write-only role) plan's number
 // stands, with a warning.
+//
+// heads are what the new version is held to besides --prev-manifest, for
+// its encryption (refuseHeadDowngrade, #1652 review).
 func versionFromHead(ctx context.Context, warn io.Writer, plan *incrementalPlan,
-	list func(context.Context) ([]*manifest.Manifest, error)) (datasetID string, ordinal int) {
+	list func(context.Context) ([]*manifest.Manifest, error)) (datasetID string, ordinal int, heads datasetHeads) {
 	all, err := list(ctx)
 	var unreadable *manifest.UnreadableManifestsError
 	switch {
@@ -1527,19 +1615,70 @@ func versionFromHead(ctx context.Context, warn io.Writer, plan *incrementalPlan,
 		// The rest were read; one of these could be a newer version.
 		_, _ = fmt.Fprintf(warn, "⚠️  %d manifest(s) under the destination can't be read, so this version's number "+
 			"may repeat one of theirs: %v\n", len(unreadable.Manifests), err)
+		for _, u := range unreadable.Manifests {
+			if u.UploadID != plan.prevUploadID {
+				heads.unread = append(heads.unread, u)
+			}
+		}
 	case err != nil:
 		_, _ = fmt.Fprintf(warn, "⚠️  the destination's versions can't be listed (%v), so this upload is numbered %d, "+
 			"after --prev-manifest's; that repeats a number if the dataset has a newer version\n", err, plan.versionOrdinal)
-		return plan.datasetID, plan.versionOrdinal
+		return plan.datasetID, plan.versionOrdinal, datasetHeads{}
 	}
 	id, next, ok := manifest.NextFullVersion(ctx, plan.prev, all)
-	if !ok || id != plan.datasetID || next <= plan.versionOrdinal {
-		return plan.datasetID, plan.versionOrdinal
+	if !ok || id != plan.datasetID {
+		return plan.datasetID, plan.versionOrdinal, heads
 	}
 	base := max(plan.prev.VersionOrdinal, 1)
+	heads.versions = datasetVersions(ctx, all, plan.prev, id, base)
+	if next <= plan.versionOrdinal {
+		return plan.datasetID, plan.versionOrdinal, heads
+	}
 	_, _ = fmt.Fprintf(warn, "⚠️  --prev-manifest is version %d of dataset %s, whose newest version is %d. This upload is "+
 		"version %d, and builds on version %d: it uploads what changed since version %d\n", base, id, next-1, next, base, base)
-	return id, next
+	return id, next, heads
+}
+
+// datasetHeads are what an `upload --incremental` version is held to besides
+// --prev-manifest, for its encryption (#1652 review). It is numbered after the
+// dataset's newest version, so it follows every version numbered at or after
+// --prev-manifest's as the newest, a sibling of --prev-manifest (another
+// version at its number, a fork) included. Only the versions numbered as the
+// newest, and only when that was above --prev-manifest's, were held to.
+type datasetHeads struct {
+	// versions are the dataset's versions numbered at or after
+	// --prev-manifest's, other than it.
+	versions []*manifest.Manifest
+	// unread are the manifests under the destination, other than
+	// --prev-manifest's, that couldn't be read: any may be one of versions.
+	unread []manifest.UnreadableManifest
+}
+
+// datasetVersions returns the manifests among all, other than prev, numbered
+// from ordinal on in dataset datasetID, prev's, as manifest.NextFullVersion
+// counts them.
+func datasetVersions(ctx context.Context, all []*manifest.Manifest, prev *manifest.Manifest, datasetID string, ordinal int) []*manifest.Manifest {
+	byID := make(map[string]*manifest.Manifest, len(all)+1)
+	for _, m := range all {
+		byID[m.UploadID] = m
+	}
+	byID[prev.UploadID] = prev
+	fetch := func(_ context.Context, id string) (*manifest.Manifest, error) {
+		if m, found := byID[id]; found {
+			return m, nil
+		}
+		return nil, fmt.Errorf("manifest %s is not among those listed", id)
+	}
+	var out []*manifest.Manifest
+	for _, m := range all {
+		if m.VersionOrdinal < ordinal || m.UploadID == prev.UploadID {
+			continue
+		}
+		if id, err := manifest.DatasetIDOf(ctx, m, fetch); err == nil && id == datasetID {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // incrementalParent records the stored state of upload uploadID, the version
@@ -1671,6 +1810,173 @@ func prevManifestLocated(s3Client *s3.Client, bucket, prefix string) func(contex
 			"pass the manifest of an upload in the destination", ErrUsage,
 			prev.UploadID, written, bucket, prefix)
 	}
+}
+
+// refuseIncrementalDowngrade fails an `upload --incremental` that would write
+// the next version of an encrypted dataset with weaker encryption than prev's,
+// its --prev-manifest (#1652; sync's rule, #990): under the bucket's default
+// encryption, or with a plaintext manifest listing the changed files. A
+// different key is allowed (rotation). A full upload, without --incremental,
+// is how to drop encryption deliberately; way says how past a refusal.
+func refuseIncrementalDowngrade(prev *manifest.Manifest, kmsKeyID string, encryptManifest bool, way incrementalWay) error {
+	if prev == nil {
+		return nil
+	}
+	return refuseWeakerEncryption(prev, "the version this upload builds on (upload "+prev.UploadID+", --prev-manifest)",
+		way.encryption, kmsKeyID, encryptManifest)
+}
+
+// refuseHeadDowngrade fails an `upload --incremental` whose new version, the
+// dataset's HEAD once written (versionFromHead, #1562), would have weaker
+// encryption than heads, the versions it follows as HEAD (#1652 review;
+// datasetHeads.versions). Its encryption was held only to --prev-manifest's,
+// so a plaintext version written on an older plaintext one became HEAD above
+// an encrypted one. way says how past a refusal.
+func refuseHeadDowngrade(heads []*manifest.Manifest, prevUploadID, kmsKeyID string, encryptManifest bool, way incrementalWay) error {
+	for _, h := range heads {
+		if h.UploadID == prevUploadID {
+			continue
+		}
+		version := fmt.Sprintf("version %d of this dataset (upload %s), numbered at or after --prev-manifest's, which this "+
+			"upload follows as the newest version,", h.VersionOrdinal, h.UploadID)
+		if err := refuseWeakerEncryption(h, version, way.encryption, kmsKeyID, encryptManifest); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// refuseUnreadHeadDowngrade is refuseHeadDowngrade for the manifests under
+// the destination that couldn't be read (datasetHeads.unread, #1652 review):
+// any may be a version the new one follows as HEAD, an encrypted manifest
+// this role can't decrypt most of all, so the new version is held to the
+// encryption each is stored with, as HEAD requests show it (unreadEncryption).
+// They were left out, so a plaintext version was written above an encrypted
+// one that couldn't be read. way says how past a refusal.
+func refuseUnreadHeadDowngrade(ctx context.Context, c manifest.S3ObjectReader, bucket, prefix string,
+	unread []manifest.UnreadableManifest, kmsKeyID string, encryptManifest bool, way incrementalWay) error {
+	if encryptManifest {
+		return nil // as strong as any: --encrypt-manifest needs --kms-key-id
+	}
+	for _, u := range unread {
+		kms, encrypted, what := unreadEncryption(ctx, c, bucket, prefix, u.UploadID)
+		var pass string
+		switch {
+		case encrypted:
+			pass = "--kms-key-id and --encrypt-manifest"
+		case kms && kmsKeyID == "":
+			pass = "--kms-key-id"
+		default:
+			continue
+		}
+		return fmt.Errorf("%w: upload %s, a manifest under the destination that can't be read (%v), %s, and may be a "+
+			"version of this dataset that this upload would follow as its newest; %s",
+			ErrUsage, u.UploadID, u.Err, what, way.unread(pass))
+	}
+	return nil
+}
+
+// unreadEncryption says how upload id's final manifest, one that couldn't be
+// read, is stored, from HEAD requests: as an encrypted manifest (kms and
+// encrypted both, as --encrypt-manifest needs a key), as a plaintext one
+// under a KMS key (kms), or under neither, when what is "". What the HEADs
+// can't show counts as the strongest it could be. what says which, for a
+// refusal.
+func unreadEncryption(ctx context.Context, c manifest.S3ObjectReader, bucket, prefix, id string) (kms, encrypted bool, what string) {
+	src, err := manifest.LocateManifest(ctx, c, bucket, prefix, id, true)
+	switch {
+	case err == nil:
+		return true, true, fmt.Sprintf("has an encrypted manifest, s3://%s/%s", src.Bucket, src.Key)
+	case !noManifestThere(err):
+		return true, true, fmt.Sprintf("can't be shown not to have an encrypted manifest (%v)", err)
+	}
+	if src, err = manifest.LocateManifest(ctx, c, bucket, prefix, id, false); err != nil {
+		if noManifestThere(err) {
+			return false, false, "" // deleted since it was listed
+		}
+		return true, true, fmt.Sprintf("can't be shown not to be encrypted (%v)", err)
+	}
+	out, err := c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(src.Key)})
+	switch {
+	case err != nil:
+		return true, false, fmt.Sprintf("has a plaintext manifest whose encryption can't be read (%v)", err)
+	case out.ServerSideEncryption == types.ServerSideEncryptionAwsKms, out.ServerSideEncryption == types.ServerSideEncryptionAwsKmsDsse:
+		return true, false, fmt.Sprintf("has a plaintext manifest stored under KMS key %s", aws.ToString(out.SSEKMSKeyId))
+	}
+	return false, false, ""
+}
+
+// incrementalRole is the role of the version an `upload --incremental`
+// builds on, its --prev-manifest's, for guardedChain (#1652): a role that
+// can't read the chain (a write-only one) gets a warning and no check, as
+// the other --prev-manifest checks do.
+var incrementalRole = chainRole{name: "the version this upload builds on (--prev-manifest)", skipUnread: true}
+
+// incrementalWay says how past an `upload --incremental` refusal to build on
+// a version (#1652): pass the flags that keep its encryption, or upload
+// without --incremental to store a full version that doesn't build on it.
+// #1652 review round 3: a resumed upload can do neither, since a resume keeps
+// the --incremental and the encryption the upload started with
+// (resumeIncremental, resumeEncryption), so it is told to start over with
+// --force-restart. resumed is the ID of the upload a resume continues, ""
+// for a new upload.
+type incrementalWay struct{ resumed string }
+
+// encryption is refuseWeakerEncryption's way past: pass, the flag that keeps
+// keep, or a full version without it.
+func (w incrementalWay) encryption(pass, keep string) string {
+	if w.resumed == "" {
+		return passOr("upload without --incremental to store a full version")(pass, keep)
+	}
+	return fmt.Sprintf("a resume keeps the encryption upload %s started with, so use --force-restart to start a new "+
+		"upload, with %s %s, or without --incremental to store a full version without it", w.resumed, pass, keep)
+}
+
+// unread is refuseUnreadHeadDowngrade's way past: pass, the flags that keep
+// the encryption of a manifest that can't be read, or a full version.
+func (w incrementalWay) unread(pass string) string {
+	if w.resumed == "" {
+		return fmt.Sprintf("pass %s to keep its encryption, make it readable and retry, or upload without "+
+			"--incremental to store a full version", pass)
+	}
+	return fmt.Sprintf("make it readable and retry, or, as a resume keeps the encryption upload %s started with, use "+
+		"--force-restart to start a new upload, with %s to keep its encryption, or without --incremental to store a "+
+		"full version", w.resumed, pass)
+}
+
+// full is the way past a refusal of the version's chain: a full version that
+// doesn't build on it.
+func (w incrementalWay) full() string {
+	if w.resumed == "" {
+		return "upload without --incremental to store every file as a full version that doesn't build on it"
+	}
+	return "use --force-restart without --incremental to start a new upload that stores every file as a full " +
+		"version that doesn't build on it (a resume keeps --incremental)"
+}
+
+// judgeIncrementalParent judges the version chain an `upload --incremental`
+// builds on, prev's (the --prev-manifest), as a read of the dataset judges it
+// (#1652; sync's guardedChain, #1629): a version built on a chain a read
+// refuses doesn't restore, and nothing said so until a restore. prev's own
+// manifest object in the destination is found with HEAD requests, and its
+// ancestors are read from there. store.parent.trust is
+// --trust-plaintext-manifest, which makes a refusal a note. A refusal wraps
+// manifest.ErrManifestDowngrade. A chain that can't be resolved, or checked,
+// is refused too (#1652 review): a version built on it might not restore the
+// files it doesn't change. way says how past a refusal.
+func judgeIncrementalParent(ctx context.Context, store syncManifestStore, prev *manifest.Manifest, way incrementalWay) error {
+	_, err := store.guardedChain(ctx, prev, incrementalRole)
+	if err == nil {
+		return nil
+	}
+	if ue := (*manifest.UnauthenticatedManifestError)(nil); errors.As(err, &ue) {
+		return fmt.Errorf("upload refused: %w; %s, or %s", err, trustPlaintextHint, way.full())
+	}
+	if errors.Is(err, manifest.ErrManifestDowngrade) {
+		return fmt.Errorf("upload refused: %w. A version built on it wouldn't restore: %s", err, way.full())
+	}
+	return fmt.Errorf("upload refused: %w. Until that is fixed, a version built on it might not restore the files it "+
+		"doesn't change; fix it and retry, or %s", err, way.full())
 }
 
 // uploadManifestExists reports whether upload uploadID has a final manifest,
@@ -1841,6 +2147,7 @@ type encryptionFlags struct {
 	encryptManifest bool   // --encrypt-manifest
 	keySet          bool   // --kms-key-id was on the command line, even as ""
 	manifestSet     bool   // --encrypt-manifest was on the command line, even as false
+	configKeyID     string // the config file's storage.kms_key_id, which a run without --kms-key-id takes
 }
 
 // keySource names where f's KMS key came from, for an error message.
@@ -1849,6 +2156,13 @@ func (f encryptionFlags) keySource() string {
 		return "--kms-key-id " + f.kmsKeyID
 	}
 	return "storage.kms_key_id " + f.kmsKeyID + " in the config file"
+}
+
+// interruptedUploadOf reports whether an interrupted upload of source to
+// bucket and prefix has a saved state, which a run can resume.
+func interruptedUploadOf(source, bucket, prefix string) bool {
+	st, err := resume.DetectInterruptedUpload(source, bucket, prefix)
+	return err == nil && st != nil && !st.IsComplete()
 }
 
 // resumeEncryption returns the KMS key and manifest encryption a resuming
@@ -1862,17 +2176,45 @@ func (f encryptionFlags) keySource() string {
 // stored the chunks before the resume and after it under different encryption
 // within one upload.
 func resumeEncryption(state *resume.UploadState, f encryptionFlags) (string, bool, error) {
-	const restart = "or use --force-restart to start a new upload"
+	return resumeEncryptionOr(state, f, "or use --force-restart to start a new upload")
+}
+
+// resumeEncryptionOr is resumeEncryption for a command whose refusals name
+// restart, how it starts a new upload instead (#1624: create upload has no
+// --force-restart).
+func resumeEncryptionOr(state *resume.UploadState, f encryptionFlags, restart string) (string, bool, error) {
 	switch {
+	case state.KMSKeyID == "" && f.kmsKeyID != "" && !f.keySet:
+		// #1624 review: a key from the config file isn't dropped by leaving
+		// out --kms-key-id; an empty one overrides it.
+		return "", false, fmt.Errorf("%w: upload %s was started without a KMS key, and %s would encrypt only the chunks "+
+			"stored from now on; resume it with --kms-key-id \"\", which overrides the config file, to store the rest "+
+			"without a key as it started, %s", ErrUsage, state.UploadID, f.keySource(), restart)
 	case state.KMSKeyID == "" && f.kmsKeyID != "":
 		return "", false, fmt.Errorf("%w: upload %s was started without a KMS key, and %s would encrypt only the chunks "+
 			"stored from now on; resume it without the key, %s", ErrUsage, state.UploadID, f.keySource(), restart)
 	case state.KMSKeyID != "" && f.kmsKeyID == "" && f.keySet:
 		return "", false, fmt.Errorf("%w: upload %s was started with --kms-key-id %s, and --kms-key-id \"\" would store the "+
 			"rest without it; resume it without the flag, %s", ErrUsage, state.UploadID, state.KMSKeyID, restart)
+	case state.KMSKeyID != "" && f.kmsKeyID != "" && f.kmsKeyID != state.KMSKeyID && !f.keySet:
+		// #1624 review: the key came from storage.kms_key_id, which leaving
+		// out --kms-key-id doesn't drop, so the refusal names the flag that
+		// overrides it.
+		return "", false, fmt.Errorf("%w: upload %s was started with --kms-key-id %s, and %s names another; resume it "+
+			"with --kms-key-id %s, which overrides the config file, %s",
+			ErrUsage, state.UploadID, state.KMSKeyID, f.keySource(), state.KMSKeyID, restart)
 	case state.KMSKeyID != "" && f.kmsKeyID != "" && f.kmsKeyID != state.KMSKeyID:
-		return "", false, fmt.Errorf("%w: upload %s was started with --kms-key-id %s, not %s; resume it with the same key, %s",
-			ErrUsage, state.UploadID, state.KMSKeyID, f.keySource(), restart)
+		// #1624 review: the key is compared as written, so an alias, key ID
+		// or ARN of the same key is refused too; the refusal says so. Round
+		// 3: leaving out --kms-key-id takes the upload's key only when
+		// storage.kms_key_id doesn't name another.
+		take := ", or without --kms-key-id to take it"
+		if f.configKeyID != "" && f.configKeyID != state.KMSKeyID {
+			take = ""
+		}
+		return "", false, fmt.Errorf("%w: upload %s was started with --kms-key-id %s, not %s; resume it with the same key, "+
+			"written as it was then (%s: an alias, key ID or ARN of the same key counts as another)%s, %s",
+			ErrUsage, state.UploadID, state.KMSKeyID, f.keySource(), state.KMSKeyID, take, restart)
 	case !state.EncryptManifest && f.encryptManifest:
 		return "", false, fmt.Errorf("%w: upload %s was started without --encrypt-manifest; resume it without the flag, %s",
 			ErrUsage, state.UploadID, restart)
@@ -2063,4 +2405,24 @@ func directObjectsStored(m *manifest.Manifest, result *pipeline.Result) int64 {
 		return int64(n)
 	}
 	return result.TotalFiles
+}
+
+// plannedDirectUpload reports whether the upload cfg configures will store
+// each file as its own object, for the configuration it prints (#1632). An
+// explicit or resumed direct upload will; an automatic choice is the
+// pipeline's own, for the workload est, the shard estimate, counted.
+// Without est, or for a resume whose transfer mode the pipeline finds from
+// the objects stored (unknownMode), it says no, and the chunked path's lines
+// are printed, as before.
+func plannedDirectUpload(cfg *pipeline.PipelineConfig, root string, est *pipeline.CalculationResult, unknownMode bool) bool {
+	switch {
+	case !cfg.UseRealS3:
+		return false
+	case cfg.EnableDirectUpload || cfg.ForceDirectUpload:
+		return true
+	case est == nil || unknownMode:
+		return false
+	}
+	direct, err := pipeline.PlanDirectUploadFor(cfg, root, est.FileCount, est.RawSize)
+	return err == nil && direct
 }

@@ -124,6 +124,14 @@ type RebalanceResult struct {
 	// the old manifest pointing at deleted objects (#903).
 	ObsoleteChunkKeys []string
 
+	// KeptPriorKeys are the keys of vacated source chunks that were read at
+	// their prior key (#1637) and are not in ObsoleteChunkKeys, because an
+	// upload is stored in that key's root and the object there may be its
+	// (obsoleteAt). Nothing this upload stores references them once its
+	// manifest is updated, so they stay, still billed, until whoever owns them
+	// deletes them (#1691).
+	KeptPriorKeys []string
+
 	// StorageClass is the class the new chunks were written in: the one every
 	// source chunk is in (#1531). SourceChunks are those chunks. Both are set
 	// on execution only.
@@ -1097,8 +1105,12 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 			if slashed && legacyPrefix {
 				obsolete = append(obsolete, legacy)
 			}
-			if !slices.Contains(obsolete, read.key) && read.deletable {
-				obsolete = append(obsolete, read.key)
+			if !slices.Contains(obsolete, read.key) {
+				if read.deletable {
+					obsolete = append(obsolete, read.key)
+				} else {
+					result.KeptPriorKeys = append(result.KeptPriorKeys, read.key)
+				}
 			}
 			result.ObsoleteChunkKeys = append(result.ObsoleteChunkKeys, obsolete...)
 			continue

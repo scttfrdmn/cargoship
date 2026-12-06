@@ -3,7 +3,10 @@ package manifest
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -76,6 +79,39 @@ func TestReadAtAlternates(t *testing.T) {
 	assert.Equal(t, error(notFound), err, "with no alternates, the key's error as it is")
 }
 
+// TestReadAtAlternates_KeepsTheKeysDenial pins #1691 item 2: when S3 refused
+// the request at its key and an alternate then failed another way (a 503, an
+// archived object), the alternate's error was returned and the real denial
+// disappeared. The key's denial is the error now, with the alternate's
+// failure as context; after a miss at its key, the alternate's failure is
+// still the error.
+func TestReadAtAlternates_KeepsTheKeysDenial(t *testing.T) {
+	notFound := &types.NoSuchKey{}
+	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
+	archived := &types.InvalidObjectState{Message: aws.String("The operation is not valid for the object's storage class")}
+	read := func(errs map[string]error) error {
+		_, _, err := ReadAtAlternates("k", []string{"a1", "a2"}, func(key string) (string, error) {
+			if err := errs[key]; err != nil {
+				return "", err
+			}
+			return "", notFound
+		})
+		return err
+	}
+
+	err := read(map[string]error{"k": denied, "a1": archived})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, denied, "the key's denial is the error")
+	assert.True(t, strings.HasPrefix(err.Error(), denied.Error()), "the denial comes first: %v", err)
+	var state *types.InvalidObjectState
+	assert.ErrorAs(t, err, &state, "with the alternate's failure as context")
+	assert.Contains(t, err.Error(), `"a1"`)
+
+	err = read(map[string]error{"k": notFound, "a1": archived})
+	require.ErrorAs(t, err, &state, "after a miss at its key, the alternate's failure is the error")
+	assert.NotErrorIs(t, err, notFound)
+}
+
 func TestUploadRootsOf(t *testing.T) {
 	tests := []struct {
 		key  string
@@ -136,6 +172,74 @@ func TestStoredUploads_Holding(t *testing.T) {
 
 	_, err = NewStoredUploads(listedKeys{err: errors.New("AccessDenied")}, "b").Holding(context.Background(), "uploads/u/c")
 	assert.ErrorContains(t, err, "AccessDenied")
+}
+
+// lockedLister is countingLister safe for concurrent use.
+type lockedLister struct {
+	mu sync.Mutex
+	countingLister
+}
+
+func (l *lockedLister) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.countingLister.ListObjectsV2(ctx, in, opts...)
+}
+
+// TestStoredUploads_SharedByWorkers pins #1691 item 5: lifecycle's tagging
+// workers share one StoredUploads, so it must be safe for concurrent use,
+// and a root that several workers ask about at once is still listed once.
+func TestStoredUploads_SharedByWorkers(t *testing.T) {
+	l := &lockedLister{countingLister: countingLister{listedKeys: listedKeys{keys: []string{
+		"uploads/held/" + ManifestFileNameGZ,
+	}}}}
+	s := NewStoredUploads(l, "b")
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for _, tt := range []struct{ key, want string }{
+				{fmt.Sprintf("uploads/held/shard-0/chunk-rebalance-%d.tar", i), "uploads/held/"},
+				{fmt.Sprintf("uploads/free/shard-0/chunk-rebalance-%d.tar", i), ""},
+			} {
+				got, err := s.Holding(context.Background(), tt.key)
+				assert.NoError(t, err)
+				assert.Equal(t, tt.want, got, tt.key)
+			}
+		}()
+	}
+	wg.Wait()
+	slices.Sort(l.prefixes)
+	assert.Equal(t, []string{
+		"/uploads/free/manifest.", "uploads/free/manifest.", "uploads/held/manifest.",
+	}, l.prefixes, "each root is listed once, however many workers ask")
+}
+
+// TestStoredUploads_AFailedListingIsNotKept: a root whose LIST failed is
+// listed again the next time, so a transient failure doesn't stick.
+func TestStoredUploads_AFailedListingIsNotKept(t *testing.T) {
+	l := &flakyLister{fail: 1, keys: listedKeys{keys: []string{"uploads/u/" + ManifestFileNameGZ}}}
+	s := NewStoredUploads(l, "b")
+	_, err := s.Holding(context.Background(), "uploads/u/shard-0/chunk-0.tar")
+	require.Error(t, err)
+	got, err := s.Holding(context.Background(), "uploads/u/shard-0/chunk-0.tar")
+	require.NoError(t, err)
+	assert.Equal(t, "uploads/u/", got)
+}
+
+// flakyLister fails its first fail requests, then lists keys.
+type flakyLister struct {
+	fail int
+	keys listedKeys
+}
+
+func (l *flakyLister) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
+	if l.fail > 0 {
+		l.fail--
+		return nil, errors.New("SlowDown")
+	}
+	return l.keys.ListObjectsV2(ctx, in, opts...)
 }
 
 // TestManifestNamePrefix: StoredUploads finds an upload's manifest by the

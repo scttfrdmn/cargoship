@@ -146,7 +146,7 @@ Each entry names one directory to back up. Only `path` is required.
 
 | Field | Status | What it does |
 |---|---|---|
-| `path` | **works** | Absolute path to back up. Mount it into the container read-only at the same path. |
+| `path` | **works** | Absolute, clean path to back up: no `.` or `..` segment, no doubled or trailing separator. `validate-config` and `sign-config` refuse any other form (since v0.52.0, [#1614](https://github.com/scttfrdmn/cargoship/issues/1614)). An agent still runs a relative path it is given (in a config signed before that, or as `ghostship run SOURCE_DIR S3_URL`), and backs it up by its absolute path from its working directory, as `sync` does ([#1642](https://github.com/scttfrdmn/cargoship/issues/1642)). Mount it into the container read-only at the same path. |
 | `exclude_patterns` | **works** | Patterns to omit (see below). |
 | `storage_class` | **works** | Per-path S3 storage class, e.g. `STANDARD_IA`, `GLACIER_IR`. |
 | `follow_root_symlink` | **works** (since v0.48.0) | `true` lets the agent back up a `path` that is a symbolic link to a directory, or has one in a directory above it, pinned to the directory it first resolves to. See [A watch path that is a symbolic link](#a-watch-path-that-is-a-symbolic-link). |
@@ -156,10 +156,11 @@ Each entry names one directory to back up. Only `path` is required.
 | `min_age` | **not implemented; refused** | The agent backs up files whatever their age. |
 | `recursive` | **not implemented; refused** | The agent always walks `path` recursively. |
 
-`allow_empty_source` and `max_delete_percent` exist only as watch-path keys: the
-single-source `ghostship run SOURCE_DIR S3_URL` has no flag for either. An agent that
-needs one has to move to a config (`--config`, or a signed config with `--config-url`)
-whose watch path sets it.
+The single-source `ghostship run SOURCE_DIR S3_URL` has no watch path, so it takes
+these two as flags instead: `--allow-empty-source` and `--max-delete-percent` (since
+v0.52.0, [#1632](https://github.com/scttfrdmn/cargoship/issues/1632)). Its refusals
+name the flags. With a config (`--config` or `--config-url`) the flags are a usage
+error (exit `2`), since the config sets these keys on each watch path.
 
 ::: warning Don't set the three unimplemented fields
 The agent ignores `include_patterns`, `min_age` and `recursive`: it backs up every
@@ -217,8 +218,12 @@ link on the box could then point a signed backup at other data.
 A `path` with a link in **any** directory above it is followed through that link
 just as much (#1417): `/volume1/share/docs`, where `share` is a link, reads wherever
 `share` points. So the rules below apply to a link anywhere in the path, including
-system links such as macOS's `/tmp` → `/private/tmp`. The error then names the link
-and the directory the path resolves to:
+system links such as macOS's `/tmp` → `/private/tmp`. A `..` after a link climbs out
+of the directory the link points to, as the OS reads it, so since v0.52.0 the agent
+treats `/volume1/share/../secret` as reached through `share` too
+([#1614](https://github.com/scttfrdmn/cargoship/issues/1614)); `validate-config` and
+`sign-config` refuse such a path outright. The error then names the link and the
+directory the path resolves to:
 
 ```text
 watch path /volume1/share/docs resolves to /volume2/share/docs through the symbolic link /volume1/share, and ghostship follows a symlinked watch path only when its config sets follow_root_symlink: true on it (#1359). ...
@@ -395,7 +400,15 @@ identity with your own tooling. That policy is the genuine write-only footprint
 - Any access to another writer's prefix.
 
 With `--kms-key-arn` the config skeleton also sets `s3_config.kms_key_id`, so the agent
-stores data and manifests under the key (see [Encryption](#encryption)). The bundle README
+stores data and manifests under the key (see [Encryption](#encryption)). It must be the
+key's ARN, `arn:aws:kms:REGION:ACCOUNT:key/KEY-ID`. The key's ARN may be in any partition
+(`arn:aws-cn:kms:…`, `arn:aws-us-gov:kms:…`), but the S3 statements of the minted policy name
+the `aws` partition only, so in another partition the policy grants no S3 access
+([#1763](https://github.com/scttfrdmn/cargoship/issues/1763)). A policy grants a KMS
+key by its key ARN only, so `init` and `iam-policy` refuse a key id, an alias or an alias
+ARN with exit `2` (`aws kms describe-key --key-id alias/NAME` prints the key ARN). Before
+v0.52.0 they wrote one into the policy, which then granted no key, so every SSE-KMS write
+was denied. A missing or invalid `--writer-id` exits `2` too; it exited `1`. The bundle README
 walks through signing + uploading the config and `docker compose up -d`.
 
 **`--mint` (turnkey provisioning).** If the control-machine credentials have
@@ -567,6 +580,44 @@ with nothing saved every restart was a first start, so a rollback or a scope wid
 adopted unchecked. The same holds for a [pin](#a-watch-path-that-is-a-symbolic-link): a
 followed watch path whose pin can't be saved isn't backed up.
 
+**One agent per writer** (since v0.52.0,
+[#1614](https://github.com/scttfrdmn/cargoship/issues/1614)). Two agents for one writer,
+such as a cron `--once` beside a daemon, share its saved config, and the one still on an
+older config could save it over the newer one the other had adopted, so the next restart
+accepted the older version again. So an agent in pull mode holds an exclusive lock on its
+writer's baseline for as long as it runs: a `.lock` file next to the saved config, which
+the operating system releases when the agent exits, however it exits. A second
+`ghostship run --config-url` for the same writer and control prefix, `--once` included,
+exits `1` and names the one that holds it, as its lock file records it: the host, the pid
+and when it took the lock. A lock file the agent can't write records nothing, so then the
+error names no process (an earlier one's record would be stale). The agent opens only a
+regular file there, not a symbolic link (on Windows, a reparse point), a directory or a
+named pipe, and refuses to start if it finds one: remove it, and the next start creates
+the lock file afresh.
+
+```text
+Error: another process (pid 4242 on host lab-nas-1, started 2026-12-06T09:00:00Z) holds the lock /home/cargoship/.cargoship/fleet-baseline/3f…a1.lock for writer "lab-nas-1" at s3://my-bucket/nas/fleet/lab-nas-1, so another `ghostship run` for this writer is running. ...
+```
+
+A daemon already runs every cycle, so drop the cron entry beside it. Also, an agent never
+saves a config over a saved config of a higher version. If one appears (another agent the
+lock didn't stop), the save is refused, and the next cycle reloads the saved config and
+checks the pulled config against it, running the saved config's version if the pulled
+one is refused. That check reads the saved config and then replaces it, two steps, so it
+is the lock that keeps another agent's save out from between them; without the lock it only
+narrows the window. An agent that can't create the lock file, because it can't write the
+baseline directory, warns and runs without it: it can't save a config there either, so
+it adopts none (see above).
+
+::: warning Keep the baseline directory on a local disk
+The lock is only as good as the file system's locking. On an NFS or SMB share, a lock
+taken on one host may not stop an agent on another, so two hosts sharing one baseline
+directory through `--config-baseline-dir` aren't kept from running as one writer, and the
+version check above doesn't make up for it: two agents saving at the same moment can still
+replace a newer saved config. Give each host its own local baseline directory (the compose
+file's `cargoship-state` volume is local).
+:::
+
 **A saved config that can't run still guards.** A saved config can stop being runnable
 after the writer adopted it: it has an unknown key and the agent now runs `--strict`, a
 validation rule added in an upgrade rejects it, or it was signed by a key you have since
@@ -598,6 +649,16 @@ Four checks apply against the last-good config:
   re-sign each config with `--config-url` (an older agent can't verify a bound
   signature).
 - **No silent scope-widening** (below).
+
+::: warning A signature proves who wrote a config, not that it's current
+The checks above stop a config the writer has already passed. They can't stop one it
+hasn't seen yet: a signed config carries no time, so anyone who can write the control
+prefix can withhold a newer config, or hold the agent on an older signed version above
+the one it adopted. The agent runs what it verified and reports no `config_error`. Spot
+it with `cargoship fleet status`: a writer whose CONFIG column (`config_version` in `--json`) is behind the version
+you published is being held back. Keep write access to the control prefix to the
+operator. Signed freshness is [#1712](https://github.com/scttfrdmn/cargoship/issues/1712).
+:::
 
 **Check a change before you deploy it.** `cargoship ghostship validate-config new.yaml
 --baseline deployed.yaml` applies all four checks against the config the writer runs.
@@ -758,7 +819,12 @@ rows don't change `fleet status`'s exit code. `fleet monitor` counts such a writ
 stale and alerts on it, with one grace case: an agent writes its first heartbeat when its
 first backup ends, so a **new writer** with no heartbeat and no completed backup is "in its
 first backup", not stale, while its newest object is younger than `--threshold`. If its
-uploads stop for longer than that, it is stale. A writer that has never written anything
+uploads stop for longer than that, it is stale. A first backup interrupted by a restart
+can't resume, so the agent starts it over under a new upload; a reboot and a container
+update give two of those, beside the upload in progress. Since v0.52.0 a writer with
+**four or more** uploads that have objects and no final manifest (three restarts) is
+stale whatever their age, and the reason says the agent may be crash-looping
+([#1614](https://github.com/scttfrdmn/cargoship/issues/1614)). A writer that has never written anything
 has no `writers/<id>/` prefix, so the control side can't see it at all.
 
 A writer that checks in on time can still be failing, so `fleet monitor` checks a fresh

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -78,7 +79,7 @@ Examples:
 	}
 
 	cmd.Flags().StringVarP(&balanceFormat, "format", "f", "table", "Output format (table, json); json reports the analysis, not --dry-run or --execute")
-	cmd.Flags().Float64Var(&balanceThreshold, "threshold", 2.0, "Imbalance threshold (max/avg ratio)")
+	cmd.Flags().Float64Var(&balanceThreshold, "threshold", 2.0, "Imbalance threshold: the largest shard over the average (max/avg ratio), 1 or more")
 	cmd.Flags().StringVar(&balanceProfile, "profile", "", "AWS profile to use")
 	cmd.Flags().StringVar(&balanceRegion, "region", "", regionFlagUsage)
 	cmd.Flags().BoolVar(&balanceExecute, "execute", false, "Execute rebalancing (modifies data)")
@@ -112,6 +113,12 @@ func refuseBalanceJSONRebalance(cmd *cobra.Command, _ []string) error {
 
 func runBalance(cmd *cobra.Command, args []string) error {
 	s3URL := args[0]
+
+	// #1651: a max/avg ratio is never below 1, so a threshold under 1 called
+	// every upload imbalanced, and a NaN called none.
+	if !(balanceThreshold >= 1) || math.IsInf(balanceThreshold, 1) {
+		return fmt.Errorf("%w: --threshold must be 1 or more (the largest shard over the average), got %v", ErrUsage, balanceThreshold)
+	}
 
 	// Parse S3 URL to extract bucket, prefix, and upload ID
 	// Expected format: s3://bucket/prefix/uploads/upload-id
@@ -318,12 +325,27 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 		if warning != "" {
 			_, _ = fmt.Fprintf(errOut, "Warning: %s\n", warning)
 		}
+		// #1715: a vacated chunk is deleted at every key it may be at (its
+		// legacy twin, the key it was read at), and S3 answers a delete of a
+		// missing key with success, so counting the deletes said "Deleted 2
+		// of 2" for one chunk. Count, and delete, the objects that exist, as
+		// delete (#1310) and prune (#1454) do.
+		vacated := result.ObsoleteChunkKeys
+		if present, _, perr := existingObjects(ctx, s3Client, bucket, prefix, vacated, nil); perr != nil {
+			_, _ = fmt.Fprintf(errOut, "Warning: couldn't list which of the vacated chunks' keys hold an object, so each "+
+				"key is deleted and counted: %v\n", perr)
+		} else {
+			vacated, deletable = present.only(vacated), present.only(deletable)
+		}
 		deleted, errs := pipeline.DeleteObsoleteChunks(ctx, s3Client, bucket, deletable)
-		p("🧹 Deleted %d of %d vacated chunk(s)\n", deleted, len(result.ObsoleteChunkKeys))
+		p("🧹 Deleted %d of %d vacated chunk(s)\n", deleted, len(vacated))
 		for _, err := range errs {
 			_, _ = fmt.Fprintf(errOut, "Warning: %v (left in place; nothing references it)\n", err)
 		}
 	}
+	// #1691: a vacated chunk read at its prior key, where another upload is
+	// stored, stays there; say so, as delete and prune do.
+	printKeptPriors(out, result.KeptPriorKeys)
 
 	p("✅ Rebalancing complete!\n")
 	return nil

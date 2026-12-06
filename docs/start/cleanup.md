@@ -35,7 +35,9 @@ the other upload's data, so `delete` keeps it and lists it as `Kept`. `delete`
 is scoped to one upload: it won't touch other uploads in the same bucket. It refuses, before and
 again after the prompt, when something still needs the upload: a newer version of a
 `sync` dataset that chains through it, another upload that reuses its objects, or a
-manifest under the prefix it can't read (so it can't rule out a dependent). The
+manifest under the prefix it can't read (so it can't rule out a dependent). Since
+v0.52.0 an interrupted upload counts too, by its partial manifest: `resume` would
+finish it on the objects the delete removes, so resume it, or delete it, first. The
 error names the upload that blocks it. `--allow-dependents` and `--allow-unreadable`
 override those two checks, and leave whatever depended on the upload unrestorable.
 
@@ -47,9 +49,19 @@ no manifest at all, unless something under it was written in the last 15
 minutes. See
 [Deleting an interrupted upload](/guides/resuming#deleting-an-interrupted-upload).
 
+Since v0.52.0 `delete` also aborts the multipart uploads a stopped run left open
+under the upload's `uploads/<id>/`, whose parts S3 bills until then, and counts
+them as `Aborted`. It refuses while one of them received a part in the last 15
+minutes. The aborts come before any object is deleted, so if S3 refuses one,
+`delete` stops with nothing deleted and exits `1`. That takes
+`s3:ListBucketMultipartUploads`, `s3:ListMultipartUploadParts` and
+`s3:AbortMultipartUpload`, which the [minimal IAM policy](/start/aws-setup#minimal-iam-policy)
+grants.
+
 An upload under a fleet writer's prefix, `writers/<id>/`, may be the version that
 writer's next cycle builds on. When the writer's heartbeat there checked in within the
-last 2 hours (`fleet monitor`'s default threshold) and names the upload as the newest
+last 2 hours (`fleet monitor`'s default threshold), or within twice its cycle when its
+heartbeat reports a longer one (since v0.52.0), and names the upload as the newest
 version of one of its sources, `delete` warns, in a dry run too, and names the writer
 and the source. The warning doesn't stop the delete: stop the writer first. A writer
 that keeps running sees the upload is gone at its next cycle and doesn't build on it;
@@ -60,7 +72,7 @@ before v0.51.0 don't name the upload, so they give no warning.
 ::: warning Versioned buckets keep the data
 On a bucket with S3 Versioning (or Object Lock), `delete` and `scuttle` only add
 delete markers. The old versions stay, and are billed, until a lifecycle rule or
-you remove them. An interrupted multipart upload isn't removed either; see
+you remove them. `scuttle` doesn't abort multipart uploads; see
 [Orphaned multipart uploads](/reference/recovery#orphaned-s3-multipart-uploads) for
 finding and aborting those.
 :::
