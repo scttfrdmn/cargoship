@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"os/signal"
 	"sync"
 	"syscall"
 	"testing"
@@ -79,6 +81,10 @@ func (e *uploadEmulator) interruptedUploadCmd(t *testing.T, src, prefix string, 
 	}
 	require.Eventually(t, func() bool { return hold.heldRequests() > 0 && saved() }, 60*time.Second, 20*time.Millisecond,
 		"the upload must store its first chunk, and save its state, with a second chunk to hold")
+	// Without this, a SIGTERM the upload's handler doesn't take ends the test binary.
+	keep := make(chan os.Signal, 1)
+	signal.Notify(keep, syscall.SIGTERM)
+	defer signal.Stop(keep)
 	require.NoError(t, syscall.Kill(syscall.Getpid(), syscall.SIGTERM))
 	var r result
 	select {

@@ -79,28 +79,68 @@ func deniedS3(code string) *s3.Client {
 // list (a fleet writer, #1024) can't record the parent, so it isn't checked
 // again; the upload goes ahead, with a warning, as --prev-manifest's
 // location check does (#1087). Any other failure to list fails the upload.
+// #1625: each says it of the command that runs the check, and neither of
+// sync.
 func TestIncrementalParent_WriteOnlyRoleWarns(t *testing.T) {
-	var warn bytes.Buffer
-	p, err := incrementalParent(context.Background(), &warn, deniedS3("AccessDenied"), "b", "p", "u1")
-	require.NoError(t, err)
-	assert.Nil(t, p)
-	assert.Contains(t, warn.String(), "can't be listed")
-	assert.Nil(t, incrementalGuard(p, nil), "no parent, no guard")
+	tests := []struct {
+		name       string
+		role       parentRole
+		warn, fail string
+	}{
+		{"upload", parentRole{}, "the version this upload builds on (upload u1, --prev-manifest) can't be listed",
+			"record the version this upload builds on (upload u1, --prev-manifest)"},
+		{"resume", parentRole{resumed: "u2"}, "the version upload u2 builds on (upload u1) can't be listed",
+			"record the version upload u2 builds on (upload u1)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var warn bytes.Buffer
+			p, err := incrementalParent(context.Background(), &warn, deniedS3("AccessDenied"), "b", "p", "u1", tt.role)
+			require.NoError(t, err)
+			assert.Nil(t, p)
+			assert.Contains(t, warn.String(), tt.warn)
+			assert.NotContains(t, warn.String(), "sync")
+			assert.Nil(t, incrementalGuard(p, nil, tt.role), "no parent, no guard")
 
-	warn.Reset()
-	_, err = incrementalParent(context.Background(), &warn, deniedS3("InternalError"), "b", "p", "u1")
-	require.Error(t, err)
-	assert.Empty(t, warn.String())
+			warn.Reset()
+			_, err = incrementalParent(context.Background(), &warn, deniedS3("InternalError"), "b", "p", "u1", tt.role)
+			require.Error(t, err)
+			assert.ErrorContains(t, err, tt.fail)
+			assert.NotContains(t, err.Error(), "sync")
+			assert.Empty(t, warn.String())
+		})
+	}
 }
 
 // TestIncrementalParentError_SaysUpload: the refusal names the parent and
 // --prev-manifest, not sync, and still unwraps to the shared check's error.
+// #1625: a resume's says when the upload it finishes started, and what to
+// run instead, not the --prev-manifest it wasn't given.
 func TestIncrementalParentError_SaysUpload(t *testing.T) {
-	changed := &parentChangedError{uploadID: "u1", what: "was deleted"}
-	err := incrementalParentError(changed)
-	assert.Contains(t, err.Error(), "upload u1, --prev-manifest")
-	assert.NotContains(t, err.Error(), "sync")
-	var got *parentChangedError
-	assert.True(t, errors.As(err, &got))
-	assert.Same(t, changed, got)
+	tests := []struct {
+		name     string
+		role     parentRole
+		want     []string
+		wantNone []string
+	}{
+		{"upload", parentRole{}, []string{"upload u1, --prev-manifest", "was deleted while the upload ran",
+			"Pass the manifest of the dataset's current version as --prev-manifest and upload again"}, []string{"sync"}},
+		{"resume", parentRole{resumed: "u2"}, []string{"the version upload u2 builds on (upload u1) was deleted since upload u2 started",
+			"`cargoship upload --incremental`"}, []string{"sync", ", --prev-manifest)", "while the upload ran", "Pass the manifest"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			changed := &parentChangedError{uploadID: "u1", what: "was deleted"}
+			err := incrementalParentError(tt.role, changed)
+			for _, w := range tt.want {
+				assert.Contains(t, err.Error(), w)
+			}
+			for _, w := range tt.wantNone {
+				assert.NotContains(t, err.Error(), w)
+			}
+			var got *parentChangedError
+			assert.True(t, errors.As(err, &got))
+			assert.Same(t, changed, got)
+		})
+	}
 }

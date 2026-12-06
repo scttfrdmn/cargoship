@@ -125,16 +125,30 @@ checks that version as the upload did. Since v0.52.0 that includes
 `cargoship resume <upload-id>`
 ([#1625](https://github.com/scttfrdmn/cargoship/issues/1625)):
 
-- **Gone before the resume.** If the version was deleted, or rewritten by
-  `dataset prune`, the resume exits `1` without uploading anything. The
-  interrupted upload can't be completed. Delete it with `cargoship delete`, as
-  the message says, and upload again with `--incremental` and the dataset's
-  current manifest.
+- **Compared with the version as the upload found it.** When it starts, the
+  upload saves a snapshot of that version (its manifest and data objects, by
+  ETag) beside its local state, and `cargoship resume` compares the version
+  with it. A state saved before v0.52.0 has no snapshot, and neither has one
+  whose upload couldn't list the version. For those the resume takes a
+  snapshot when it starts and warns that it can't see changes made before
+  then. It still sees a version whose manifest is gone, and any change after
+  the resume starts.
+- **Changed before the resume.** If the version was deleted, lost objects, or
+  was rewritten by `dataset prune`, the resume exits `1` without uploading
+  anything. The interrupted upload can't be completed, so its local state is
+  removed. Delete what it stored with `cargoship delete`, as the message
+  says. Then upload again with `cargoship upload --incremental`, passing the
+  dataset's current manifest as `--prev-manifest`.
 - **Changed while the resume runs.** The new version isn't recorded. What the
   upload stored is deleted, and so is its local state.
+- **Its version number taken.** Another upload may have become the version
+  this one would be, or a later one, since it started. The resume would then
+  give the dataset two versions with one number, so it exits `2` without
+  uploading anything. The local state is removed. Delete what the upload stored
+  and upload again, as above.
 
 Before v0.52.0, `cargoship resume` recorded the version chained to one that was
-gone, and exited 0.
+gone, or numbered as another version already was, and exited 0.
 
 ## Managing saved states
 
