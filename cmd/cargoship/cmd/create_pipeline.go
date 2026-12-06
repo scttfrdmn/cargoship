@@ -447,7 +447,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		for _, dir := range sourceDirs {
 			files, sErr := manifest.ScanLocalFiles(dir)
 			if sErr != nil {
-				continue
+				return gateScanError("upload", dir, sErr) // #1682
 			}
 			var dirBytes int64
 			for _, f := range files {

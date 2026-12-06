@@ -73,7 +73,7 @@ func TestExistingObjects(t *testing.T) {
 	keys := append(manifest.ManifestObjectKeys("p", "u1"),
 		"p/uploads/u1/files/a", "p/uploads/u1/files/b", "p/uploads/u1/files/c", "p/uploads/u1/files/gone",
 		"p//uploads/u1/files/a", "p/uploads/u2/files/x", "p/legacy-direct-file", "p/legacy-missing")
-	got, listed, err := existingObjects(context.Background(), f, "b", "p", keys)
+	got, listed, err := existingObjects(context.Background(), f, "b", "p", keys, nil)
 	require.NoError(t, err)
 	assert.Contains(t, listed, "p/uploads/u1/files/a")
 	assert.NotContains(t, listed, "p/uploads/u3/files/z", "only the uploads it was asked about are listed")
@@ -89,7 +89,7 @@ func TestExistingObjects(t *testing.T) {
 	assert.NotContains(t, f.prefixes, "p/uploads/u1/files/a", "not by a request per key")
 
 	f.err = errors.New("AccessDenied")
-	_, _, err = existingObjects(context.Background(), f, "b", "p", keys)
+	_, _, err = existingObjects(context.Background(), f, "b", "p", keys, nil)
 	assert.ErrorContains(t, err, "AccessDenied")
 }
 
@@ -104,10 +104,12 @@ func TestExistingObjects_PriorKeysByUpload(t *testing.T) {
 		"uploads/u1/shard-1/chunk-2.tar.zst": 3,
 	}}
 	var keys []string
+	priors := map[string][]string{}
 	for _, c := range []string{"shard-0/chunk-0.tar.zst", "shard-0/chunk-1.tar.zst", "shard-1/chunk-2.tar.zst", "shard-1/chunk-3.tar.zst"} {
 		keys = append(keys, "uploads/uploads/u1/"+c, "uploads/u1/"+c)
+		priors["uploads/u1/"+c] = []string{"uploads/uploads/u1/" + c}
 	}
-	got, _, err := existingObjects(context.Background(), f, "b", "uploads", keys)
+	got, _, err := existingObjects(context.Background(), f, "b", "uploads", keys, priors)
 	require.NoError(t, err)
 	assert.Equal(t, existingSet{
 		"uploads/u1/shard-0/chunk-0.tar.zst": 1, "uploads/u1/shard-0/chunk-1.tar.zst": 2, "uploads/u1/shard-1/chunk-2.tar.zst": 3,
@@ -130,7 +132,11 @@ func TestExistingObjects_PriorKeysInBucketUploads(t *testing.T) {
 		"p/uploads/u1/shard-1/chunk-rebalance-1.tar.zst", "p/u1/shard-1/chunk-rebalance-1.tar.zst",
 		"p/uploads/u1/shard-1/chunk-rebalance-2.tar.zst", "p/u1/shard-1/chunk-rebalance-2.tar.zst",
 	}
-	got, _, err := existingObjects(context.Background(), f, "uploads", "p", keys)
+	priors := map[string][]string{}
+	for i := 0; i < len(keys); i += 2 {
+		priors[keys[i+1]] = []string{keys[i]}
+	}
+	got, _, err := existingObjects(context.Background(), f, "uploads", "p", keys, priors)
 	require.NoError(t, err)
 	assert.Equal(t, existingSet{"p/u1/shard-0/chunk-rebalance-0.tar.zst": 1, "p/u1/shard-1/chunk-rebalance-1.tar.zst": 2}, got)
 	assert.Equal(t, []string{"p/uploads/u1/", "p/u1/"}, f.prefixes, "one LIST per upload")
@@ -138,10 +144,33 @@ func TestExistingObjects_PriorKeysInBucketUploads(t *testing.T) {
 	// At the bucket root, the prior key is "<id>/shard-<n>/…".
 	f.prefixes = nil
 	got, _, err = existingObjects(context.Background(), f, "uploads", "",
-		[]string{"uploads/u2/shard-0/chunk-rebalance-0.tar.zst", "u2/shard-0/chunk-rebalance-0.tar.zst", "u2/shard-1/chunk-rebalance-1.tar.zst"})
+		[]string{"uploads/u2/shard-0/chunk-rebalance-0.tar.zst", "u2/shard-0/chunk-rebalance-0.tar.zst", "u2/shard-1/chunk-rebalance-1.tar.zst"},
+		map[string][]string{
+			"u2/shard-0/chunk-rebalance-0.tar.zst": {"uploads/u2/shard-0/chunk-rebalance-0.tar.zst"},
+			"u2/shard-1/chunk-rebalance-1.tar.zst": {"uploads/u2/shard-1/chunk-rebalance-1.tar.zst"},
+		})
 	require.NoError(t, err)
 	assert.Equal(t, existingSet{"u2/shard-0/chunk-rebalance-0.tar.zst": 3}, got)
 	assert.Equal(t, []string{"uploads/u2/", "u2/"}, f.prefixes, "one LIST per upload")
+}
+
+// TestExistingObjects_OnlyPriorKeysByRoot pins #1691 item 4: a key outside
+// every upload root was grouped by the root its name has the shape of
+// (chunkRootOf) whether or not it was a prior key, so a direct upload's file
+// before v0.31.0, recorded by its full key, named like a chunk, made delete
+// page through the whole directory it is in. Only a prior key is grouped; any
+// other key gets a LIST of its own.
+func TestExistingObjects_OnlyPriorKeysByRoot(t *testing.T) {
+	f := &fakeLister{pageSize: 2, objects: map[string]int64{
+		"p/data/shard-1/chunk-notes.txt": 4,
+	}}
+	for _, k := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
+		f.objects["p/data/shard-1/"+k+".csv"] = 1 // the rest of the directory
+	}
+	got, _, err := existingObjects(context.Background(), f, "b", "p", []string{"p/data/shard-1/chunk-notes.txt"}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, existingSet{"p/data/shard-1/chunk-notes.txt": 4}, got)
+	assert.Equal(t, []string{"p/data/shard-1/chunk-notes.txt"}, f.prefixes, "a LIST of the key, not of its directory")
 }
 
 // TestUnlistedObjects pins #1432: what is under the upload's own prefix,

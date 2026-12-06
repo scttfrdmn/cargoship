@@ -150,6 +150,27 @@ func TestCheck_AltKeysMissEverywhereStaysLoud(t *testing.T) {
 	assert.Contains(t, err.Error(), `"uploads/u/chunk-0.tar.zst"`)
 }
 
+// TestCheck_AltKeysKeepTheKeysDenial pins #1691 item 2 for the pre-flight:
+// when S3 refused the HEAD at the chunk's key and another of its keys then
+// failed some other way, that failure was reported and the denial, the real
+// problem, disappeared. The key's denial is the error now, with the other
+// failure as context.
+func TestCheck_AltKeysKeepTheKeysDenial(t *testing.T) {
+	const key = "p/uploads/u/chunk-0.tar.zst"
+	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "denied"}
+	slowDown := &smithy.GenericAPIError{Code: "SlowDown", Message: "Please reduce your request rate."}
+	c := &sparseGlacierClient{keyErrs: map[string]error{key: denied, "p//uploads/u/chunk-0.tar.zst": slowDown}}
+	gr := NewGlacierRestorer(c, 0)
+	gr.AltKeys = slashed
+	_, err := gr.Check(context.Background(), "b", []string{key}, RestoreTierStandard)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, denied, "the key's denial is the error")
+	assert.ErrorIs(t, err, slowDown, "with the other key's failure as context")
+	assert.True(t, isAccessDenied(err))
+	assert.Contains(t, err.Error(), fmt.Sprintf("HeadObject %q: %v", key, denied))
+	assert.Less(t, strings.Index(err.Error(), "denied"), strings.Index(err.Error(), "SlowDown"), "the denial comes first: %v", err)
+}
+
 // TestCheck_AltKeysOnAMiss: a NotFound, or an AccessDenied, which S3 returns
 // for a missing key to a caller without s3:ListBucket (#1637), sends Check to
 // the other locations. When none holds the chunk, a 403 at its key is reported

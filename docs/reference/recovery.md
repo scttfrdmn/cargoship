@@ -78,8 +78,9 @@ resumes one without retyping the source and destination. See
   also removes the state of interrupted uploads. Their objects then stay in S3,
   billed, and can't be resumed by re-running the command. Remove them with
   `cargoship delete s3://my-bucket/archives/uploads/<upload-id> --dry-run`
-  (then without `--dry-run`), and abort their multipart uploads (below). Since
-  v0.51.0 `delete` reads an interrupted upload's partial manifest. It keeps any
+  (then without `--dry-run`); since v0.52.0 it also aborts their multipart
+  uploads (below). Since v0.51.0 `delete` reads an interrupted upload's partial
+  manifest. It keeps any
   object another upload names, and refuses while the partial manifest is less
   than 5 minutes old, since the upload may still be running. See
   [Deleting an interrupted upload](/guides/resuming#deleting-an-interrupted-upload).
@@ -169,7 +170,11 @@ any object it names that is gone.
 
 A killed upload can leave incomplete multipart uploads. They are billed, they
 don't appear in `aws s3 ls`, and `aws s3 rm --recursive` does not remove them
-([#715](https://github.com/scttfrdmn/cargoship/issues/715)). List and abort them:
+([#715](https://github.com/scttfrdmn/cargoship/issues/715)). Since v0.52.0
+`cargoship delete` aborts those under the upload it deletes, once none of them
+has received a part for 15 minutes
+([#1616](https://github.com/scttfrdmn/cargoship/issues/1616)). For any other,
+list and abort them:
 
 ```bash
 aws s3api list-multipart-uploads --bucket my-bucket --prefix archives/

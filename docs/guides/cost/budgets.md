@@ -51,6 +51,9 @@ project volume quota exceeded: project=genomics-2026, max_volume=2000.00 GB, cur
 ```
 
 A cost budget's refusal (`project budget exceeded: …`) has the same shape in USD.
+Amounts are to two decimals, except one under 0.01 that isn't zero, which
+shows its first two significant digits: an overage of $0.004 reads
+`overage=0.0040 USD`, not `0.00`.
 With contract pricing set, its `current_spend` and `additional_cost` are **net**
 figures, the ones the budget is enforced on, though the message doesn't say so.
 The global ceiling's refusals start `global budget exceeded` and
@@ -162,7 +165,12 @@ cargoship budget status --global
 
 With no budget set, nothing is enforced. CargoShip has no built-in default
 cap, so no upload is refused until you set one. The `cost_control` settings in
-`~/.cargoship.yaml` don't set budgets; use `cargoship budget set`.
+`~/.cargoship.yaml` don't set budgets; use `cargoship budget set`. A config
+file that tries to (`cost_control.project_budgets`, `global_budget`,
+`budget_periods`, `max_monthly_budget` or `alert_threshold`) is refused by every
+budget-checked command, with exit `2`, since that budget would never be enforced.
+Move each one to the budget store with `budget set`, then remove it from the
+file. See [Config files](/guides/config/files#what-the-file-sets).
 
 ::: warning Check the project ID
 If an upload proceeds past a limit you thought you set, confirm that the
@@ -217,6 +225,12 @@ CargoShip's Go library with one. `budget set` writes no budget period, and
 `cargoship` reads no budget periods from the config file, so for a budget you
 set with `--cost-alert 0` there is no cost threshold alert. The volume threshold
 has no such fallback.
+
+For such a program, a budget period's volume quota (`max_volume_gb`) alerts as
+a project's does: past its `volume_alert_threshold` (0 is no threshold alert),
+over the quota, and when the period's volume is projected past the quota at the
+period's end. It counts the volume recorded within the period, as the check
+before an upload does. Before v0.52.0 a period's volume quota never alerted.
 
 ## Checking status
 

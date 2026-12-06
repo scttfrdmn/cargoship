@@ -27,6 +27,20 @@ The rest of `cost_control` is not read either. Budgets live in the budget store:
 `cargoship budget set <project> --cost USD --volume GB`, or `budget set --global`
 for the org-wide ceiling. See [Budgets & volume quotas](/guides/cost/budgets).
 
+A file that sets a budget is refused by the commands that check budgets
+(`upload`, `create upload`, `sync`, `resume`, `migrate` and `ghostship run`),
+with exit `2`. A budget there would never be enforced. The keys are
+`cost_control.project_budgets`, `global_budget`, `budget_periods`,
+`max_monthly_budget` and `alert_threshold`. The error names the keys the file
+sets. Set each budget with `cargoship budget set`, which still runs, then
+remove the keys from the file. Or pass `--ignore-budget` to run without the
+budget check. Every other command only warns about the keys.
+
+::: warning Changed in v0.52.0
+Before v0.52.0 these commands only warned about a budget in the config file,
+then ran with no budget enforced.
+:::
+
 ## File locations
 
 CargoShip searches these paths in order and uses the first that exists:

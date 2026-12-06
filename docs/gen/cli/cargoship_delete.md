@@ -9,13 +9,20 @@ Delete a complete CargoShip upload including all chunks, shards, and manifest.
 The delete command removes an entire upload from S3:
 1. Downloads manifest to identify all S3 objects
 2. Lists them, so it counts and deletes only the objects that exist
-3. Deletes its data objects: the chunk archives across all shards, or a
+3. Aborts the multipart uploads left open under its uploads/&lt;id&gt;/ by a run
+   that stopped while storing a chunk, whose parts S3 bills until then
+4. Deletes its data objects: the chunk archives across all shards, or a
    direct upload's one object per file
-4. Deletes every other object under the upload's own uploads/&lt;id&gt;/ that the
+5. Deletes every other object under the upload's own uploads/&lt;id&gt;/ that the
    manifest doesn't name (a partial manifest, chunks of an interrupted run),
    except one another upload's manifest names: that is kept, and reported
-5. Deletes the manifest file
-6. Shows summary of deleted objects and the space freed
+6. Deletes the manifest file
+7. Shows summary of deleted objects and the space freed
+
+A multipart upload there that received a part in the last 15 minutes is a
+run still storing a chunk, so delete refuses until none has. If S3 refuses to
+abort one, delete stops before deleting anything, so the upload is as it was,
+and exits 1.
 
 An interrupted upload, which has no final manifest, only the partial manifest
 its run saved, is deleted the same way from its partial manifest, which goes
@@ -28,15 +35,17 @@ saved shows only by the chunks it stores.
 A run that stopped before it saved any manifest (a sync that was interrupted
 or crashed, a failed ghostship cycle) leaves only its objects under
 uploads/&lt;id&gt;/. Delete finds them by
-listing that prefix, and refuses while anything there was written, or a
-multipart upload there received a part, in the last 15 minutes.
+listing that prefix, and refuses while anything there was written in the
+last 15 minutes.
 
 WARNING: This operation is IRREVERSIBLE. All data will be permanently deleted.
 
 Before deleting, it refuses if the upload is still needed: if a newer
 version chains through it or another upload names its objects (a compacted
 version, or one that reuses its data), or if a manifest under the prefix can't
-be read, so a dependent can't be ruled out. It checks again just before
+be read, so a dependent can't be ruled out. An interrupted upload counts by
+its partial manifest, since resume would finish it on those objects; resume
+it, or delete it, first. It checks again just before
 deleting, after the confirmation prompt. If the uploads under the prefix
 can't be listed at all, it refuses outright.
 

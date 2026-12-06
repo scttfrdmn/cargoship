@@ -663,7 +663,9 @@ func UnrecordableFullKeys(m *Manifest) []string {
 // an earlier release stored at another key is found with or without that
 // permission. An alternate that fails with NotFound or AccessDenied is passed
 // over: the object is not there, or not there for this caller. When none
-// succeeds, the first alternate that failed otherwise is the error; failing
+// succeeds, the first alternate that failed otherwise is the error, after an
+// AccessDenied at key when there was one (#1691): the denial is then the
+// likelier cause, and is what errors.Is and errors.As find first. Failing
 // that, a NotFound at key is returned naming every key tried, and an
 // AccessDenied at key is returned as it is.
 func ReadAtAlternates[T any](key string, alts []string, op func(key string) (T, error)) (T, string, error) {
@@ -687,6 +689,8 @@ func ReadAtAlternates[T any](key string, alts []string, op func(key string) (T, 
 		}
 	}
 	switch {
+	case altErr != nil && isAccessDenied(err):
+		return none, "", fmt.Errorf("%w; and %w", err, altErr)
 	case altErr != nil:
 		return none, "", altErr
 	case !isNotFound(err):
@@ -741,16 +745,28 @@ func UploadRootsOf(key string) []string {
 
 // StoredUploads says whether an object is in the root of an upload whose
 // manifest is stored there, with a LIST of each root it looks at, once. It is
-// not safe for concurrent use.
+// safe for concurrent use, so workers can share one and its cache (#1691): a
+// root that several ask about at once is listed once, and they wait for it.
+// A LIST that failed isn't kept; the next to ask lists again.
 type StoredUploads struct {
 	c      s3.ListObjectsV2APIClient
 	bucket string
-	held   map[string]bool
+
+	mu    sync.Mutex
+	roots map[string]*rootListing
+}
+
+// rootListing is the LIST of one root: held and err are set before done is
+// closed.
+type rootListing struct {
+	done chan struct{}
+	held bool
+	err  error
 }
 
 // NewStoredUploads returns a StoredUploads that lists bucket with c.
 func NewStoredUploads(c s3.ListObjectsV2APIClient, bucket string) *StoredUploads {
-	return &StoredUploads{c: c, bucket: bucket, held: map[string]bool{}}
+	return &StoredUploads{c: c, bucket: bucket, roots: map[string]*rootListing{}}
 }
 
 // Holding returns the root of an upload that key is in (UploadRootsOf) and
@@ -761,23 +777,59 @@ func NewStoredUploads(c s3.ListObjectsV2APIClient, bucket string) *StoredUploads
 // An object at a PriorObjectKey that is in such a root may be that upload's,
 // such as the same upload's copy at the bucket root, so delete, prune and
 // balance leave it in place (#1637).
+//
+// A root counts from its upload's first manifest object on: an upload still
+// writing its first chunks into a root, before it saves its first partial
+// manifest there, is not seen (#1691). The window is narrow. A prior key
+// exists only for a chunk balance made and for a chunk stored at a bucket
+// root before format 2.1 (mayBeAtPriorKey), and it is in another upload's
+// root only when that upload is the same one copied, or written, there: an
+// object at the prior key would have to arrive between the copy's first chunk
+// and its first manifest, while the original is balanced, deleted or pruned.
 func (s *StoredUploads) Holding(ctx context.Context, key string) (string, error) {
 	for _, root := range UploadRootsOf(key) {
-		held, ok := s.held[root]
-		if !ok {
-			p := root + manifestNamePrefix
-			out, err := s.c.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(s.bucket), Prefix: aws.String(p), MaxKeys: aws.Int32(1)})
-			if err != nil {
-				return "", fmt.Errorf("list s3://%s/%s: %w", s.bucket, p, err)
-			}
-			held = len(out.Contents) > 0
-			s.held[root] = held
+		held, err := s.holds(ctx, root)
+		if err != nil {
+			return "", err
 		}
 		if held {
 			return root, nil
 		}
 	}
 	return "", nil
+}
+
+// holds reports whether root has a manifest object directly in it, listing
+// it at most once at a time, and once for good when the LIST succeeds.
+func (s *StoredUploads) holds(ctx context.Context, root string) (bool, error) {
+	s.mu.Lock()
+	l, listed := s.roots[root]
+	if !listed {
+		l = &rootListing{done: make(chan struct{})}
+		s.roots[root] = l
+	}
+	s.mu.Unlock()
+	if listed {
+		select {
+		case <-l.done:
+			return l.held, l.err
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
+	}
+
+	p := root + manifestNamePrefix
+	out, err := s.c.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(s.bucket), Prefix: aws.String(p), MaxKeys: aws.Int32(1)})
+	if err != nil {
+		l.err = fmt.Errorf("list s3://%s/%s: %w", s.bucket, p, err)
+		s.mu.Lock()
+		delete(s.roots, root)
+		s.mu.Unlock()
+	} else {
+		l.held = len(out.Contents) > 0
+	}
+	close(l.done)
+	return l.held, l.err
 }
 
 // manifestNamePrefix starts the name of every manifest object of an upload:
