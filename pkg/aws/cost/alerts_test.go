@@ -427,6 +427,7 @@ func TestCheckBudgetStatusNoAlert(t *testing.T) {
 }
 
 func TestCheckAndNotifyBudgetStatus(t *testing.T) {
+	isolateBudgetStore(t)
 	testutil.RequireNoGoroutineLeak(t)
 
 	// Create test HTTP server
@@ -490,6 +491,7 @@ func TestCheckAndNotifyBudgetStatus(t *testing.T) {
 }
 
 func TestMonitorAllBudgets(t *testing.T) {
+	isolateBudgetStore(t)
 	testutil.RequireNoGoroutineLeak(t)
 
 	// Create test HTTP server

@@ -355,11 +355,14 @@ func (n *BudgetAlertNotifier) send(ctx context.Context, alert *BudgetAlert) (del
 	var lastErr error
 	deliver := func(channel string, send func() error) {
 		ck := cooldownKey{scope: scope, kind: alert.Type, condition: alert.condition, channel: channel}
-		if n.cooldowns.held(ck, n.config.CooldownPeriod) {
-			skipped = append(skipped, channel+": delivered within the cooldown period")
-			return // delivered recently on this channel
+		// Reserved until the send ends, so a check running at once in
+		// another goroutine doesn't deliver it too (the #1679 review).
+		if why := n.cooldowns.reserve(ck, n.config.CooldownPeriod); why != "" {
+			skipped = append(skipped, channel+": "+why)
+			return
 		}
 		if err := send(); err != nil {
+			n.cooldowns.release(ck)
 			if lastErr != nil {
 				lastErr = fmt.Errorf("%v; %s alert failed: %w", lastErr, channel, err)
 			} else {

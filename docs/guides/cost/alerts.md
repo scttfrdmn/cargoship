@@ -13,8 +13,10 @@ process that records spend, right after an `upload`, `create upload`, `migrate`,
 it recorded spend for, if that project has one, and the global budgets
 (`budget set --global`), if any is set, as the budget store holds them when
 the run records its spend: a long-running `ghostship run` checks a budget set
-after it started. A run that finds a budget past a threshold logs a warning for
-each alert, and sends it unless the cooldown described below holds it back.
+after it started. A run that finds a budget past a threshold sends each alert
+unless the cooldown described below holds it back. It also logs each alert as a
+warning, even with no channel configured. The log has a cooldown of its own,
+like a channel's: a repeat within it is logged at debug level.
 Stale-writer alerts come from `cargoship fleet monitor`. Nothing is sent
 between those runs.
 
@@ -233,15 +235,25 @@ alerts about a writer each have their own cooldown, one per condition (stale,
 no usable heartbeat, unhealthy), as does an empty-fleet alert. An unhealthy
 alert doesn't hold back the writer's stale alert when its host stops reporting.
 
-Since v0.52.0 the cooldown is kept in a file, `alert_cooldowns.json`, beside the
-local budget store (in `~/.cargoship/`, or `$XDG_DATA_HOME/cargoship/`, or the
-directory of the file `CARGOSHIP_BUDGET_STORE` names), so the processes on one
-host share it: each `upload` or `fleet monitor --once` run from cron is held by
-the alerts the runs before it sent. The file is per host or container, even
-with an `s3://` budget store, and a host or container whose data directory
-isn't kept (a container without a volume for it) starts each run with no
-cooldown and sends every alert it finds. A file that can't be read is logged
-and treated as empty.
+Since v0.52.0 the cooldown is kept in a file, `alert_cooldowns.json`, so the
+processes on one host share it. Each `upload` or `fleet monitor --once` run from
+cron is held by the alerts the runs before it sent. A long-running `fleet
+monitor` or `ghostship run` re-reads the file when it changes, so it is held by
+an alert a cron run sent after it started. The file is kept:
+
+- beside a local budget store's file: the default (`~/.cargoship/budgets.json`,
+  or `$XDG_DATA_HOME/cargoship/budgets.json`), or the file that `--store`,
+  `cost_control.budget_store_location` or `CARGOSHIP_BUDGET_STORE` names;
+- with an `s3://` budget store, in this host's data directory
+  (`~/.cargoship/`, or `$XDG_DATA_HOME/cargoship/`). The budgets are shared
+  through S3, but the cooldown is not.
+
+The file is per host or container either way. A host or container whose data
+directory isn't kept (a container without a volume for it) starts each run with
+no cooldown and sends every alert it finds. Each entry expires after the
+cooldown period of the process that sent the alert. An entry dated in the
+future (the clock was set back) is dropped. A file that can't be read is logged
+and treated as empty. Deleting the file clears every cooldown.
 
 The cooldown is tracked per channel and starts only when that channel delivers.
 If an alert fails, for example because Slack is unreachable, the next check

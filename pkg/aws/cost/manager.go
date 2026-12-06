@@ -199,10 +199,10 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 		effectiveAlert = DefaultBudgetAlertConfig()
 	}
 	notifier := NewBudgetAlertNotifier(withSecretsFromEnv(effectiveAlert), awsCfg)
-	// #1680: the cooldowns are kept in a file on this host, so the next process
-	// (an hourly cron upload, `fleet monitor --once`) doesn't resend what this
-	// one sent.
-	if path, err := alertCooldownsPath(); err != nil {
+	// #1680: the cooldowns are kept in a file on this host, beside the store's
+	// file, so the next process (an hourly cron upload, `fleet monitor
+	// --once`) doesn't resend what this one sent.
+	if path, err := alertCooldownsPath(store); err != nil {
 		logger.Warn("no place to keep the alert cooldowns; the next process may resend an alert this one sends", "error", err)
 	} else {
 		notifier.cooldowns.keepIn(path, logger)
@@ -778,7 +778,9 @@ func (m *Manager) checkBudgetLimits(additionalCost float64) error {
 // (#1680). Alerts stay opt-in: every channel is off until it is configured.
 // So each alert is logged as a warning as well, whether a channel delivers it
 // or not: with no channel configured the log is the only sign of a budget
-// past its threshold (the #1679 review).
+// past its threshold (the #1679 review). The log has a cooldown of its own,
+// like a channel's, so a 5-minute ghostship cycle doesn't warn 288 times a
+// day; a repeat within it is logged at debug level.
 func (m *Manager) checkAndSendBudgetAlerts(ctx context.Context, projectID string) error {
 	var errs []error
 	if _, ok := m.config.ProjectBudgets[projectID]; ok && projectID != "" {
@@ -798,17 +800,39 @@ func (m *Manager) checkAndSendBudgetAlerts(ctx context.Context, projectID string
 }
 
 // logAndNotify is CheckAndNotifyBudgetStatus through the Manager's notifier,
-// with each alert logged as a warning first.
+// with each alert logged first: as a warning, or at debug level when the
+// log's cooldown holds it.
 func (m *Manager) logAndNotify(ctx context.Context, projectID string) error {
 	alerts, err := m.CheckBudgetAlerts(ctx, projectID)
 	if err != nil {
 		return fmt.Errorf("failed to check budget status: %w", err)
 	}
 	for _, a := range alerts {
-		m.logger.Warn("budget alert", "type", a.Type, "severity", a.Severity,
-			"project_id", a.ProjectID, "global", a.IsGlobal, "description", a.Description)
+		m.logAlert(a)
 	}
 	return sendAlerts(ctx, m.notifier, alerts)
+}
+
+// logChannel is the log's cooldown channel.
+const logChannel = "log"
+
+// logAlert logs a: as a warning, once per cooldown period on this host for
+// its scope and type, as a channel delivers it, and at debug level otherwise.
+func (m *Manager) logAlert(a *BudgetAlert) {
+	attrs := []any{"type", a.Type, "severity", a.Severity,
+		"project_id", a.ProjectID, "global", a.IsGlobal, "description", a.Description}
+	if m.notifier == nil {
+		m.logger.Warn("budget alert", attrs...)
+		return
+	}
+	k := cooldownKey{scope: alertScope(a), kind: a.Type, condition: a.condition, channel: logChannel}
+	period := m.notifier.config.CooldownPeriod
+	if why := m.notifier.cooldowns.reserve(k, period); why != "" {
+		m.logger.Debug("budget alert", append(attrs, "held", why)...)
+		return
+	}
+	m.logger.Warn("budget alert", attrs...)
+	m.notifier.cooldowns.delivered(k, period)
 }
 
 // generateScheduledReports generates reports according to schedule

@@ -365,6 +365,7 @@ func TestCheckProjectBudgetEnforcement(t *testing.T) {
 
 // TestGetProjectBudgetStatus tests getting project budget status (Issue #147 Phase 4)
 func TestGetProjectBudgetStatus(t *testing.T) {
+	isolateBudgetStore(t)
 	testutil.RequireNoGoroutineLeak(t)
 
 	now := time.Now()

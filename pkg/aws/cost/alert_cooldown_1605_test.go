@@ -139,6 +139,7 @@ func TestCooldown_ScopesAreApart(t *testing.T) {
 // $10 alerting at 80%, whose notifier delivers to srvURL.
 func legacyBudgetWebhookManager(t *testing.T, srvURL string) *Manager {
 	t.Helper()
+	isolateBudgetStore(t)
 	mgr, err := NewManager(&config.CostControlConfig{MaxMonthlyBudget: 10, AlertThreshold: 0.8}, aws.Config{}, nil)
 	require.NoError(t, err)
 	require.NoError(t, mgr.UpdateAlertConfig(&BudgetAlertConfig{
@@ -245,10 +246,10 @@ func TestCooldown_ExpiredEntriesArePruned(t *testing.T) {
 	}, aws.Config{})
 	expired := cooldownKey{scope: "fleet:gone", kind: AlertTypeStaleWriter, channel: "webhook"}
 	held := cooldownKey{scope: "project:p", kind: AlertTypeCostThreshold, channel: "webhook"}
-	n.cooldowns.at[expired] = time.Now().Add(-2 * time.Hour)
-	n.cooldowns.at[held] = time.Now()
+	n.cooldowns.entries[expired] = cooldownEntry{at: time.Now().Add(-2 * time.Hour), until: time.Now().Add(-time.Hour)}
+	n.cooldowns.entries[held] = cooldownEntry{at: time.Now(), until: time.Now().Add(time.Hour)}
 
 	require.NoError(t, n.SendAlert(context.Background(), &BudgetAlert{Type: AlertTypeCostOverBudget, Severity: SeverityCritical, ProjectID: "q"}))
-	assert.NotContains(t, n.cooldowns.at, expired, "an entry past the cooldown period is dropped")
-	assert.Contains(t, n.cooldowns.at, held, "one still within it is kept")
+	assert.NotContains(t, n.cooldowns.entries, expired, "an entry past the cooldown period is dropped")
+	assert.Contains(t, n.cooldowns.entries, held, "one still within it is kept")
 }

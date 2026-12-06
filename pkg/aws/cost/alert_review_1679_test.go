@@ -103,9 +103,10 @@ func TestCooldown_FileKeepsOnlyLiveEntries(t *testing.T) {
 	isolateBudgetStore(t)
 	path := cooldownFileForTest(t)
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	stamp := func(d time.Duration) string { return time.Now().Add(d).UTC().Format(time.RFC3339Nano) }
 	seed := `{"version":1,"cooldowns":[` +
-		`{"scope":"project:old","type":"cost_threshold","channel":"webhook","at":"` + time.Now().Add(-48*time.Hour).UTC().Format(time.RFC3339Nano) + `"},` +
-		`{"scope":"project:live","type":"cost_threshold","channel":"webhook","at":"` + time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano) + `"}]}`
+		`{"scope":"project:old","type":"cost_threshold","channel":"webhook","at":"` + stamp(-48*time.Hour) + `","until":"` + stamp(-24*time.Hour) + `"},` +
+		`{"scope":"project:live","type":"cost_threshold","channel":"webhook","at":"` + stamp(-time.Hour) + `","until":"` + stamp(23*time.Hour) + `"}]}`
 	require.NoError(t, os.WriteFile(path, []byte(seed), 0o600))
 
 	srv, _ := newAlertLog(t)
