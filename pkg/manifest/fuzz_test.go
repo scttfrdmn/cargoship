@@ -252,6 +252,10 @@ func FuzzResolveObjectKey(f *testing.F) {
 	f.Add("p", "uploads", "uploads/x/shard-0/chunk-0.tar.zst")
 	f.Add("", "uploads", "uploads/x/files/a.txt")
 	f.Add("uploads", "uploads", "http://h/uploads/uploads/x/shard-0/chunk-0.tar.zst")
+	// #1656: a path-style URL of a bucket named like the prefix.
+	f.Add("data", "data", "https://s3.amazonaws.com/data/data/uploads/x/shard-0/chunk-0.tar.zst")
+	f.Add("", "data", "http://h/data/data/x")
+	f.Add("data", "data", "http://data.h/data/uploads/x/c")
 
 	f.Fuzz(func(t *testing.T, prefix, bucket, s3Key string) {
 		// A manifest Prefix is an S3 key prefix, never a URL — only the stored
