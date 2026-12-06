@@ -4,6 +4,12 @@ import "time"
 
 // UploadState represents the persistent state of an upload session
 // Saved locally to ~/.cargoship/state/{upload-id}.json for fast resume
+// The commands whose cycles a state records (UploadSettings.Cycle).
+const (
+	CycleSync      = "sync"
+	CycleGhostship = "ghostship"
+)
+
 type UploadState struct {
 	// Upload identification
 	UploadID  string    `json:"upload_id"`
@@ -80,6 +86,13 @@ type UploadSettings struct {
 	DeletedPaths     []string `json:"deleted_paths,omitempty"`
 	DatasetID        string   `json:"dataset_id,omitempty"`
 	VersionOrdinal   int      `json:"version_ordinal,omitempty"`
+	// Cycle is the command whose cycle the upload is (#1625 review):
+	// CycleSync for `cargoship sync`, CycleGhostship for a `cargoship
+	// ghostship run` agent's, "" for an upload. A cycle saves no snapshot of
+	// the version it builds on, and the way on from a resume that can't
+	// complete is the command's next cycle: an `upload --incremental` records
+	// none of the files the cycle found deleted.
+	Cycle string `json:"cycle,omitempty"`
 
 	// SourceLink: the upload followed this symbolic link to SourceDir (#1359),
 	// so the resumed upload's manifest records it too.
