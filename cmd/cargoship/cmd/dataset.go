@@ -59,7 +59,8 @@ before anything is deleted.
 
 An interrupted upload (one with a partial manifest only) that builds on a
 version prune would remove, or names an object it would delete, stops the
-prune, in a dry run too: resume it, or delete it, first.
+prune, in a dry run too: resume it, or delete it, first. So does one whose
+partial manifest can't be read; the refusal names the delete that removes it.
 
 WARNING: deletion is IRREVERSIBLE. Use --dry-run to preview. Encrypted-manifest
 datasets and mixed direct/chunked chains are not yet supported. A chain is mixed
@@ -214,6 +215,10 @@ and --direct-upload, --force-direct-upload and --encrypt-manifest
 			if err := interruptedRefusal(ctx, s3Client, kmsClient, bucket, prefix, plan, after, deletionKeys); err != nil {
 				return fmt.Errorf("%w; aborting before any delete (the compacted versions are valid)", err)
 			}
+			//    The window from these checks to the deletes below is accepted:
+			//    an upload that starts on a pruned version, or saves its first
+			//    partial manifest, in it isn't seen. It is the same window
+			//    relistUnchanged leaves for a new final version.
 			// 4. Delete the pruned objects that no kept version references and
 			//    no other manifest here names (#1022): a version compacted by an
 			//    earlier aborted prune, or a legacy dataset that one split in two.
@@ -410,8 +415,7 @@ func interruptedRefusal(ctx context.Context, s3Client *s3.Client, kmsClient *kms
 	}
 	partials, unreadable := readPartialManifests(ctx, s3Client, kmsClient, bucket, prefix, ids)
 	if len(unreadable) > 0 {
-		return fmt.Errorf("refusing to prune: %d interrupted upload(s)' partial manifest(s) could not be read, so whether "+
-			"one builds on a version this prune removes can't be ruled out (%s)", len(unreadable), unreadableSummary(unreadable))
+		return unreadablePartialsRefusal(bucket, prefix, unreadable)
 	}
 	stranded := strandedInterrupted(plan, all, partials, prefix, deletionKeys)
 	if len(stranded) == 0 {

@@ -15,7 +15,8 @@ before anything is deleted.
 
 An interrupted upload (one with a partial manifest only) that builds on a
 version prune would remove, or names an object it would delete, stops the
-prune, in a dry run too: resume it, or delete it, first.
+prune, in a dry run too: resume it, or delete it, first. So does one whose
+partial manifest can't be read; the refusal names the delete that removes it.
 
 WARNING: deletion is IRREVERSIBLE. Use --dry-run to preview. Encrypted-manifest
 datasets and mixed direct/chunked chains are not yet supported. A chain is mixed

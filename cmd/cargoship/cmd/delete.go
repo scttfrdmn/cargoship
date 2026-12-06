@@ -73,6 +73,16 @@ running. It also refuses while anything else under uploads/<id>/ was written
 in the last 5 minutes, since a running upload whose partial manifest can't be
 saved shows only by the chunks it stores.
 
+An interrupted upload whose partial manifest can't be read (it is corrupt, or
+under a KMS key you can't use) is refused, since that manifest says what the
+upload stored. If the upload is abandoned, --allow-unreadable deletes it
+anyway: every object under its uploads/<id>/, the partial manifest last,
+except one another upload's manifest names. Delete takes only the objects
+there from a readable partial manifest too, so nothing is missed. The other
+checks still apply. One whose partial manifest records another upload ID was
+copied or moved here; --allow-relocated deletes only the objects under its
+own uploads/<id>/.
+
 A run that stopped before it saved any manifest (a sync that was interrupted
 or crashed, a failed ghostship cycle) leaves only its objects under
 uploads/<id>/. Delete finds them by
@@ -160,9 +170,15 @@ Examples:
 			var interrupted *uploadManifestState
 			if manifest.IsNotFound(err) {
 				var st uploadManifestState
-				if st, m, err = loadInterruptedUpload(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated, err); err == nil {
+				if st, m, err = loadInterruptedUpload(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated,
+					allowUnreadable, err); err == nil {
 					interrupted = &st
-					fmt.Printf("   No final manifest: upload %s was interrupted, so its partial manifest is read instead\n", uploadID)
+					if st.unreadable != nil { // #1714
+						fmt.Printf("   No final manifest: upload %s was interrupted, and its partial manifest can't be read (%v); "+
+							"--allow-unreadable is set, so every object under its uploads/%s/ is deleted\n", uploadID, st.unreadable, uploadID)
+					} else {
+						fmt.Printf("   No final manifest: upload %s was interrupted, so its partial manifest is read instead\n", uploadID)
+					}
 				}
 			}
 			// #1563: a run that stopped before it saved a manifest of any
@@ -287,9 +303,13 @@ Examples:
 			default:
 				fmt.Printf("\n⚠️  Will delete upload: %s\n", m.UploadID)
 			}
+			unreadablePartial := interrupted != nil && interrupted.unreadable != nil // #1714
 			switch {
 			case orphan != nil:
 				// No manifest says what the objects hold.
+			case unreadablePartial:
+				fmt.Printf("   Partial manifest: can't be read, so what the upload holds isn't known: every object under "+
+					"uploads/%s/ is deleted\n", uploadID)
 			case m.IsDirectUpload():
 				fmt.Printf("   Files:            %s files\n", humanize.Comma(m.TotalFiles))
 				// #1310: no compressed size, shards or chunks to report.
@@ -310,7 +330,7 @@ Examples:
 			if gone > 0 {
 				fmt.Printf("   Already gone:     %d data object(s) the manifest names are not in S3\n", gone)
 			}
-			if len(unlisted) > 0 && orphan == nil {
+			if len(unlisted) > 0 && orphan == nil && !unreadablePartial {
 				fmt.Printf("   Not in manifest:  %d object(s) under uploads/%s/ the manifest doesn't name "+
 					"(a partial manifest, chunks of an interrupted run); deleted with it\n", len(unlisted), uploadID)
 			}
@@ -320,9 +340,11 @@ Examples:
 			}
 			printKept(uploadID, kept, keptBy)
 			printKeptPriors(os.Stdout, keptPriors)
-			fmt.Printf("   Created:          %s (%s)\n", // #1254: humanize.Time says "ago"
-				m.CreatedAt.Format(time.RFC3339),
-				humanize.Time(m.CreatedAt))
+			if !m.CreatedAt.IsZero() { // an unreadable partial manifest records none (#1714)
+				fmt.Printf("   Created:          %s (%s)\n", // #1254: humanize.Time says "ago"
+					m.CreatedAt.Format(time.RFC3339),
+					humanize.Time(m.CreatedAt))
+			}
 			fmt.Println()
 
 			// Dry run - just show what would be deleted
@@ -548,7 +570,8 @@ Examples:
 	cmd.Flags().BoolVar(&allowDependents, "allow-dependents", false,
 		"Delete even though newer versions chain through this upload or other uploads name its objects (they become unrestorable)")
 	cmd.Flags().BoolVar(&allowUnreadable, "allow-unreadable", false,
-		"Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable)")
+		"Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable); "+
+			"for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/")
 	cmd.Flags().BoolVar(&allowRelocated, "allow-relocated", false,
 		"Delete a copied or moved upload, whose manifest records a different prefix or upload ID; only its own objects, under --prefix and its own uploads/<id>/, are removed")
 
@@ -1188,6 +1211,10 @@ type uploadManifestState struct {
 	saved   time.Time // the newest partial manifest's LastModified
 	written time.Time // the newest LastModified of any other object there
 	now     time.Time // S3's clock at the listing (its Date header), else the local one
+
+	// unreadable is why its partial manifest can't be read, when
+	// --allow-unreadable deletes it anyway (#1714); nil otherwise.
+	unreadable error
 }
 
 // listUploadManifestState lists everything under upload uploadID's own
@@ -1265,8 +1292,15 @@ func (st *uploadManifestState) refusal(uploadID string) error {
 // loadInterruptedUpload reads the partial manifest of upload uploadID, whose
 // final manifest isn't stored: notFound is that download's error, returned
 // as it is when there is no partial manifest either (#1534).
+//
+// A partial manifest that can't be read, corrupt or under a KMS key the
+// caller can't use, is refused unless allowUnreadable (#1714). With it, the
+// upload is read as one that names nothing, so every object under its own
+// uploads/<id>/ is deleted as one its manifest doesn't name (#1432), the
+// partial manifest last. Nothing it stored is missed: delete takes only the
+// objects under those roots from a partial manifest anyway (#1534).
 func loadInterruptedUpload(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID string,
-	allowRelocated bool, notFound error) (uploadManifestState, *manifest.Manifest, error) {
+	allowRelocated, allowUnreadable bool, notFound error) (uploadManifestState, *manifest.Manifest, error) {
 	st, err := listUploadManifestState(ctx, s3Client, bucket, prefix, uploadID)
 	if err != nil {
 		return st, nil, fmt.Errorf("upload %s has no final manifest, and its partial manifest can't be looked for: %w", uploadID, err)
@@ -1275,8 +1309,17 @@ func loadInterruptedUpload(ctx context.Context, s3Client *s3.Client, kmsClient *
 		return st, nil, notFound
 	}
 	m, err := manifest.DownloadPartialManifestFromS3WithDecryption(ctx, s3Client, kmsClient, bucket, prefix, uploadID)
-	if err != nil {
+	switch {
+	case err == nil:
+	case manifest.IsNotFound(err):
 		return st, nil, fmt.Errorf("upload %s has no final manifest, and its partial manifest can't be read: %w", uploadID, err)
+	case !allowUnreadable:
+		return st, nil, fmt.Errorf("upload %s has no final manifest, and its partial manifest can't be read: %w. Fix the access "+
+			"and retry, or, if the upload is abandoned, re-run with --allow-unreadable to delete every object under its "+
+			"uploads/%s/", uploadID, err, uploadID)
+	default:
+		st.unreadable = err
+		return st, &manifest.Manifest{UploadID: uploadID, Bucket: bucket, Prefix: prefix}, nil
 	}
 	if m.UploadID != uploadID && !allowRelocated {
 		return st, nil, fmt.Errorf("the partial manifest of upload %s records upload ID %q, so it was copied or moved here; "+
@@ -1765,6 +1808,33 @@ func readPartialManifests(ctx context.Context, s3Client *s3.Client, kmsClient *k
 		manifests = append(manifests, m)
 	}
 	return manifests, unreadable
+}
+
+// unreadablePartialsRefusal is prune's refusal for the interrupted uploads
+// under prefix whose partial manifests readPartialManifests couldn't read,
+// naming for each the delete that removes it (#1714 review). No flag of
+// prune's skips one, so until it is fixed or deleted it stops every prune
+// there. A partial manifest that records another upload ID was copied or
+// moved here, and delete removes only the copy's own objects with
+// --allow-relocated; any other is deleted, every object under its
+// uploads/<id>/, with --allow-unreadable.
+func unreadablePartialsRefusal(bucket, prefix string, unreadable []unreadableManifest) error {
+	var b strings.Builder
+	for _, u := range unreadable {
+		url := uploadURL(bucket, prefix, u.UploadID)
+		var mismatch *manifest.UploadIDMismatchError
+		if errors.As(u.Err, &mismatch) {
+			_, _ = fmt.Fprintf(&b, "\n  - %s: its partial manifest records upload %s, so it was copied or moved here. "+
+				"Delete the copy: `cargoship delete %s --allow-relocated` removes only the objects under its own uploads/%s/.",
+				u.UploadID, mismatch.Recorded, url, u.UploadID)
+			continue
+		}
+		_, _ = fmt.Fprintf(&b, "\n  - %s: %v. Fix the access (s3:GetObject, or kms:Decrypt on its key) and run prune "+
+			"again, or, if the upload is abandoned, delete it: `cargoship delete %s --allow-unreadable` removes every "+
+			"object under its uploads/%s/.", u.UploadID, u.Err, url, u.UploadID)
+	}
+	return fmt.Errorf("refusing to prune: %d interrupted upload(s)' partial manifest(s) could not be read, so whether one "+
+		"builds on a version this prune removes can't be ruled out:%s", len(unreadable), b.String())
 }
 
 // dropDataFilesAtManifestKeys returns unreadable without the entries whose

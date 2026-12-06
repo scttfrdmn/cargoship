@@ -31,7 +31,10 @@ same script.
   - `--allow-dependents` overrides the dependents refusal, and makes those
     uploads unrestorable.
   - `--allow-unreadable` overrides the refusal when a manifest under the prefix
-    can't be read.
+    can't be read. Since v0.52.0 it also deletes an interrupted upload whose own
+    partial manifest can't be read: every object under its `uploads/<id>/`,
+    except one another upload names. Until then such an upload stops every
+    `dataset prune` under the prefix, and the refusal names this command.
   - `--allow-relocated` deletes only the copy of an upload that was copied or
     moved from another prefix.
   - A failed listing has no override.
