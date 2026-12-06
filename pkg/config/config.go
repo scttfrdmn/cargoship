@@ -317,7 +317,9 @@ func (m *Manager) validateConfig() error {
 	// AWS_REGION / the profile, else the bucket's own.
 
 	// Validate storage class; unset means the commands' default (STANDARD).
-	if sc := m.config.Storage.DefaultStorageClass; sc != "" && !awsconfig.IsValidStorageClass(awsconfig.StorageClass(sc)) {
+	// #1651: as the writers read it, so "standard", which every writer takes,
+	// isn't refused here.
+	if sc := m.config.Storage.DefaultStorageClass; sc != "" && !awsconfig.IsValidStorageClass(awsconfig.NormalizeStorageClass(sc)) {
 		return fmt.Errorf("invalid storage class: %s", sc)
 	}
 
@@ -493,13 +495,16 @@ const exampleConfig = `# CargoShip configuration. CargoShip reads only the keys 
 #   profile: my-profile
 #
 # storage:
-#   # The default --storage-class of upload and sync (otherwise STANDARD).
+#   # The default --storage-class of upload, sync, create upload, migrate and
+#   # ghostship run (otherwise STANDARD).
 #   default_storage_class: INTELLIGENT_TIERING
-#   # The default --kms-key-id of upload, and the SSE-KMS key sync stores data under.
+#   # The default --kms-key-id of upload, sync, create upload, migrate and
+#   # ghostship run.
 #   kms_key_id: alias/my-archive-key
 #
 # security:
-#   # true: upload and sync refuse to run without a KMS key.
+#   # true: upload, sync, create upload, migrate and ghostship run refuse to
+#   # run without a KMS key, and resume refuses an upload started without one.
 #   require_encryption: true
 #
 # magika:

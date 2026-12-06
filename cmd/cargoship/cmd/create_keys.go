@@ -19,6 +19,27 @@ var gpgKeyType gpg.KeyType
 // that echoes its command line.
 const passphraseEnvVar = "CARGOSHIP_GPG_PASSPHRASE"
 
+// minRSABits is the smallest RSA key the OpenPGP library generates.
+const minRSABits = 1024
+
+// bitsUsage is create keys --bits's help.
+const bitsUsage = "Bit length of an RSA key: 1024 or more, or 0 for the default (4096); not with --type x25519"
+
+// checkKeyBits checks --bits for a key of type keyType; set is whether --bits
+// was given. 0 is the default RSA size, 4096 (gpg.NewKeyPair). Under 1024 was
+// the OpenPGP library's own refusal, which exited 1 (#1651). An unset --type
+// is RSA. An X25519 key has no bit length, so --bits with one, which was
+// ignored, is refused (#1760).
+func checkKeyBits(keyType gpg.KeyType, bits int, set bool) error {
+	switch {
+	case keyType == gpg.X25519Type && set:
+		return fmt.Errorf("%w: --bits is the size of an RSA key; an X25519 key has no bit length, so leave --bits out", ErrUsage)
+	case keyType != gpg.X25519Type && bits != 0 && bits < minRSABits:
+		return fmt.Errorf("%w: --bits must be %d or more for an RSA key, or 0 for the default (4096), got %d", ErrUsage, minRSABits, bits)
+	}
+	return nil
+}
+
 // NewCreateKeysCmd generates a new subcommand for creating key pairs
 func NewCreateKeysCmd() *cobra.Command {
 	return &cobra.Command{
@@ -44,6 +65,9 @@ existing private.key or public.key is never overwritten.`,
 			bits, err := cmd.Flags().GetInt("bits")
 			if err != nil {
 				return fmt.Errorf("could not get bits flag: %w", err)
+			}
+			if err := checkKeyBits(gpgKeyType, bits, cmd.Flags().Changed("bits")); err != nil {
+				return err
 			}
 			noPassphrase, err := cmd.Flags().GetBool("no-passphrase")
 			if err != nil {
@@ -165,13 +189,17 @@ func bindCreateKeys(createCmd *cobra.Command) {
 	}
 
 	checkErr(err, "")
+	// Each command tree starts with --type unset: the variable is package
+	// state, so a tree built after a run with --type x25519 inherited it, and
+	// refused --bits (#1760).
+	gpgKeyType = gpg.NullKeyType
 	createKeysCmd.PersistentFlags().Var(&gpgKeyType, "type", "key type (rsa, x25519)")
 	if err := createKeysCmd.RegisterFlagCompletionFunc("type", gpg.KeyTypeCompletion); err != nil {
 		panic(err)
 	}
 	createKeysCmd.PersistentFlags().Lookup("type").DefValue = "rsa"
 
-	createKeysCmd.PersistentFlags().IntP("bits", "b", 4096, "Bit length of the key")
+	createKeysCmd.PersistentFlags().IntP("bits", "b", 4096, bitsUsage)
 	if berr := createKeysCmd.RegisterFlagCompletionFunc("bits", func(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}); berr != nil {

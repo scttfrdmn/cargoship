@@ -65,12 +65,13 @@ Example:
 			if err != nil {
 				return fleetURLUsage("S3 URL", err)
 			}
+			// #1651: usage errors (exit 2); they exited 1.
 			id, err := pipeline.ResolveWriterID(writerID)
 			if err != nil {
-				return fmt.Errorf("invalid --writer-id: %w", err)
+				return fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err)
 			}
 			if id == "" {
-				return fmt.Errorf("--writer-id is required (a bundle is per-writer); pass one or 'auto'")
+				return fmt.Errorf("%w: --writer-id is required (a bundle is per-writer); pass one or 'auto'", ErrUsage)
 			}
 
 			// Validate the public key up front so the bundle can't ship a broken key.
@@ -91,7 +92,9 @@ Example:
 				KMSKeyARN: kmsKeyARN, WriteOnly: true,
 			})
 			if err != nil {
-				if errors.Is(err, fleet.ErrIAMMetacharacter) { // a bucket such as bk*, as in iam-policy
+				// A bucket such as bk*, as in iam-policy, or a --kms-key-arn that
+				// isn't a key ARN (#1651).
+				if errors.Is(err, fleet.ErrIAMMetacharacter) || errors.Is(err, fleet.ErrInvalidKMSKeyARN) {
 					return fmt.Errorf("%w: %w", ErrUsage, err)
 				}
 				return err
@@ -159,7 +162,8 @@ Example:
 	}
 	cmd.Flags().StringVar(&writerID, "writer-id", "", "Writer identity for this bundle (writers/<id>/). 'auto' derives a stable per-host id")
 	cmd.Flags().StringVar(&kmsKeyARN, "kms-key-arn", "",
-		"Fleet KMS key ARN: the config's s3_config.kms_key_id, and kms:GenerateDataKey plus kms:Decrypt only through S3, scoped to that key")
+		"Fleet KMS key ARN (arn:aws:kms:REGION:ACCOUNT:key/KEY-ID, not an alias): the config's s3_config.kms_key_id, "+
+			"and kms:GenerateDataKey plus kms:Decrypt only through S3, scoped to that key")
 	cmd.Flags().StringVar(&publicKey, "public-key", "", "Path to the config-signing public key (from 'ghostship config-keygen') to bake into the bundle (required)")
 	cmd.Flags().StringVar(&outDir, "out", "", "Directory to write the bundle into (default ./<writer-id>)")
 	// Must name a PUBLISHED image: the emitted compose file is meant to be run as-is

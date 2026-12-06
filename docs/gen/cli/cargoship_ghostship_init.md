@@ -37,7 +37,7 @@ cargoship ghostship init S3_URL [flags]
 ```
   -h, --help                 help for init
       --image string         Container image to run in the emitted compose file (default "ghcr.io/scttfrdmn/cargoship:<this binary's version>")
-      --kms-key-arn string   Fleet KMS key ARN: the config's s3_config.kms_key_id, and kms:GenerateDataKey plus kms:Decrypt only through S3, scoped to that key
+      --kms-key-arn string   Fleet KMS key ARN (arn:aws:kms:REGION:ACCOUNT:key/KEY-ID, not an alias): the config's s3_config.kms_key_id, and kms:GenerateDataKey plus kms:Decrypt only through S3, scoped to that key
       --mint                 Provision the IAM identity live (create user + write-only policy + access key) and write credentials into the bundle; requires iam:Create* on the caller
       --out string           Directory to write the bundle into (default ./<writer-id>)
       --profile string       AWS profile to use for --mint

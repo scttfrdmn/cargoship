@@ -142,6 +142,10 @@ cargoship analyze s3://my-bucket --sampling
 cargoship analyze s3://my-bucket --sampling --sample-size 50000
 ```
 
+`--sample-size` must be 1 or more, and applies only with `--sampling`; anything
+else is a usage error (exit `2`). Before v0.52.0 a size without `--sampling` was
+ignored, and one of 0 or less failed the scan.
+
 Sampled runs label their figures as estimates and note the sample size. Use a
 full scan for billing-grade numbers and sampling for a quick order-of-magnitude
 read on a huge bucket.

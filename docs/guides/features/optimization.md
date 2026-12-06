@@ -105,7 +105,8 @@ cargoship upload ./data s3://my-bucket/data/ --force-direct-upload
 - `--direct-upload-threshold-mb` — max total size for *automatic* direct upload
   (default 500). `0` turns automatic direct mode off (since v0.47.0; before, it
   meant the default). The 1,000-file and 5 MB-average limits are fixed.
-- `--direct-upload-workers` — worker count for direct mode (default 256).
+- `--direct-upload-workers` — worker count for direct mode (default 256; `0`
+  means the default, and a negative count is refused since v0.52.0).
 
 `--encrypt-manifest` always packs. So does setting a flag that shapes chunks:
 `--compression-level`, `--shard-count`, `--shard-strategy`, `--enable-dedup` or

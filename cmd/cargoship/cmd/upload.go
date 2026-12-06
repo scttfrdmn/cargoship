@@ -263,6 +263,9 @@ Examples:
 			if err := validateTracingFlags(enableTracing, tracingExporter, tracingEndpoint); err != nil {
 				return err
 			}
+			if err := validateUploadNumbers(cmd); err != nil { // #1651
+				return err
+			}
 			allowPublic, _ := cmd.Flags().GetBool("allow-public-observability")
 			if err := bindguard.Guard("Prometheus metrics", prometheusAddr, allowPublic); err != nil {
 				return fmt.Errorf("%w: %w", ErrUsage, err)
@@ -375,6 +378,8 @@ Examples:
 				if err := flagsApplyOnly(cmd, "with --auto-tier", "tier-max", "tier-hot-days", "tier-cold-days", "tier-archive-days"); err != nil {
 					return err
 				}
+			} else if err := validateTierDays(cmd); err != nil { // #1651
+				return err
 			}
 			if checkAccess, _ := cmd.Flags().GetBool("check-access"); !checkAccess {
 				if err := flagsApplyOnly(cmd, "with --check-access", "fail-on"); err != nil {
@@ -541,9 +546,12 @@ Examples:
 
 			// Issue #106: Auto-detect optimal shard count if not specified
 			var estimateAtimes pipeline.AccessTimes // #1539: its samples' access times, from before it read them
+			// #1632: printed with the configuration, once it is known whether
+			// the upload makes chunks to shard.
+			var shardEstimate *pipeline.CalculationResult
 			if shardCount == 0 {
 				if !quiet {
-					fmt.Println("🔍 Analyzing workload for optimal shard count...")
+					fmt.Println("🔍 Analyzing workload...")
 				}
 
 				calculator := pipeline.NewAdaptiveShardCalculator()
@@ -557,17 +565,7 @@ Examples:
 				} else {
 					shardCount = result.ShardCount
 					estimateAtimes = result.AccessTimes
-
-					if !quiet {
-						fmt.Printf("\n📊 Auto-selected shard count: %d\n\n", shardCount)
-						fmt.Println(result.Rationale)
-
-						// Print warnings if any
-						for _, warning := range result.Warnings {
-							fmt.Printf("⚠️  %s\n", warning)
-						}
-						fmt.Println()
-					}
+					shardEstimate = &result
 				}
 			}
 
@@ -617,18 +615,23 @@ Examples:
 					ServiceVersion: "v" + versionpkg.Version,
 				}
 
-				tracerProvider, err := tracing.NewTracerProvider(ctx, tracingConfig)
-				if err != nil {
-					return fmt.Errorf("failed to initialize tracing: %w", err)
-				}
-				if tracerProvider != nil {
-					defer func() {
-						shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-						defer cancel()
-						if err := tracerProvider.Shutdown(shutdownCtx); err != nil {
-							_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to shutdown tracer: %v\n", err)
-						}
-					}()
+				// #1651: tracing.Config reads a rate of 0 as its default, 1.0, so
+				// --tracing-sample-rate 0 recorded every trace. It records none: no
+				// provider starts, and the spans go to otel's no-op one.
+				if tracingSampleRate > 0 {
+					tracerProvider, err := tracing.NewTracerProvider(ctx, tracingConfig)
+					if err != nil {
+						return fmt.Errorf("failed to initialize tracing: %w", err)
+					}
+					if tracerProvider != nil {
+						defer func() {
+							shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+							defer cancel()
+							if err := tracerProvider.Shutdown(shutdownCtx); err != nil {
+								_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: failed to shutdown tracer: %v\n", err)
+							}
+						}()
+					}
 				}
 
 				if !quiet {
@@ -1000,27 +1003,44 @@ Examples:
 			}
 
 			if !quiet {
+				// #1632: a direct upload makes no chunk to shard or compress, so
+				// the shard analysis, count and strategy and the compression
+				// level are the chunked path's only.
+				direct := plannedDirectUpload(pipelineConfig, absPath, shardEstimate, resumeUploadID != "" && resumeMode == "")
+				if shardEstimate != nil && !direct {
+					fmt.Printf("\n📊 Auto-selected shard count: %d\n\n", shardEstimate.ShardCount)
+					fmt.Println(shardEstimate.Rationale)
+					for _, warning := range shardEstimate.Warnings {
+						fmt.Printf("⚠️  %s\n", warning)
+					}
+					fmt.Println()
+				}
 				fmt.Printf("🚢 Upload Configuration:\n")
 				fmt.Printf("   Source:            %s\n", absPath)
 				if root.IsLink() {
 					fmt.Printf("                      (followed from the symbolic link %s)\n", root.Given)
 				}
 				fmt.Printf("   Destination:       s3://%s/%s\n", bucket, prefix)
-				// Show whether shard count was auto-selected or manual
-				if cmd.Flags().Changed("shard-count") {
-					fmt.Printf("   Shard Count:       %d (manual)\n", shardCount)
+				if direct {
+					fmt.Printf("   Storage:           %s\n", manifest.DirectStorageLabel)
+					fmt.Printf("   Compression:       none (each file is stored as it is)\n")
 				} else {
-					fmt.Printf("   Shard Count:       %d (auto-selected)\n", shardCount)
-				}
-				fmt.Printf("   Shard Strategy:    %s\n", shardStrategy)
-				// #316: report what compression will actually do. zstd has only
-				// four tiers, so echoing the requested number alone would imply
-				// finer control than exists.
-				if effectiveCompressionLevel != 0 {
-					fmt.Printf("   Compression Level: %d (zstd %s, fixed — content-aware selection off)\n",
-						effectiveCompressionLevel, pipeline.EffectiveZstdTier(effectiveCompressionLevel))
-				} else {
-					fmt.Printf("   Compression Level: content-aware (per chunk, zstd 1-9)\n")
+					// Show whether shard count was auto-selected or manual
+					if cmd.Flags().Changed("shard-count") {
+						fmt.Printf("   Shard Count:       %d (manual)\n", shardCount)
+					} else {
+						fmt.Printf("   Shard Count:       %d (auto-selected)\n", shardCount)
+					}
+					fmt.Printf("   Shard Strategy:    %s\n", shardStrategy)
+					// #316: report what compression will actually do. zstd has only
+					// four tiers, so echoing the requested number alone would imply
+					// finer control than exists.
+					if effectiveCompressionLevel != 0 {
+						fmt.Printf("   Compression Level: %d (zstd %s, fixed — content-aware selection off)\n",
+							effectiveCompressionLevel, pipeline.EffectiveZstdTier(effectiveCompressionLevel))
+					} else {
+						fmt.Printf("   Compression Level: content-aware (per chunk, zstd 1-9)\n")
+					}
 				}
 				fmt.Printf("   Storage Class:     %s\n\n", storageClass)
 			}
@@ -1402,7 +1422,7 @@ Examples:
 	cmd.Flags().Bool("direct-upload", false, "Store each file as its own object, without archiving or compression. Unset: chosen automatically for small trees; --direct-upload=false: never, pack every file into chunks")
 	cmd.Flags().Bool("force-direct-upload", false, "Force direct upload regardless of thresholds (for benchmarking)")
 	cmd.Flags().Int("direct-upload-threshold-mb", 500, "Max total size in MB for automatic direct upload; 0 turns automatic direct upload off")
-	cmd.Flags().Int("direct-upload-workers", 256, "Worker count for direct upload (default: 256)")
+	cmd.Flags().Int("direct-upload-workers", 256, "Worker count for direct upload; 0 means the default")
 
 	// Issue #179: Incremental sync flags
 	cmd.Flags().BoolVar(&incrementalMode, "incremental", false, "Enable incremental sync: only upload new or changed files")
@@ -2385,4 +2405,24 @@ func directObjectsStored(m *manifest.Manifest, result *pipeline.Result) int64 {
 		return int64(n)
 	}
 	return result.TotalFiles
+}
+
+// plannedDirectUpload reports whether the upload cfg configures will store
+// each file as its own object, for the configuration it prints (#1632). An
+// explicit or resumed direct upload will; an automatic choice is the
+// pipeline's own, for the workload est, the shard estimate, counted.
+// Without est, or for a resume whose transfer mode the pipeline finds from
+// the objects stored (unknownMode), it says no, and the chunked path's lines
+// are printed, as before.
+func plannedDirectUpload(cfg *pipeline.PipelineConfig, root string, est *pipeline.CalculationResult, unknownMode bool) bool {
+	switch {
+	case !cfg.UseRealS3:
+		return false
+	case cfg.EnableDirectUpload || cfg.ForceDirectUpload:
+		return true
+	case est == nil || unknownMode:
+		return false
+	}
+	direct, err := pipeline.PlanDirectUploadFor(cfg, root, est.FileCount, est.RawSize)
+	return err == nil && direct
 }
