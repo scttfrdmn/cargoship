@@ -146,7 +146,7 @@ Each entry names one directory to back up. Only `path` is required.
 
 | Field | Status | What it does |
 |---|---|---|
-| `path` | **works** | Absolute path to back up. Mount it into the container read-only at the same path. |
+| `path` | **works** | Absolute, clean path to back up: no `.` or `..` segment, no doubled or trailing separator. `validate-config` and `sign-config` refuse any other form (since v0.52.0, [#1614](https://github.com/scttfrdmn/cargoship/issues/1614)). An agent still runs a relative path it is given (in a config signed before that, or as `ghostship run SOURCE_DIR S3_URL`), and backs it up by its absolute path from its working directory, as `sync` does ([#1642](https://github.com/scttfrdmn/cargoship/issues/1642)). Mount it into the container read-only at the same path. |
 | `exclude_patterns` | **works** | Patterns to omit (see below). |
 | `storage_class` | **works** | Per-path S3 storage class, e.g. `STANDARD_IA`, `GLACIER_IR`. |
 | `follow_root_symlink` | **works** (since v0.48.0) | `true` lets the agent back up a `path` that is a symbolic link to a directory, or has one in a directory above it, pinned to the directory it first resolves to. See [A watch path that is a symbolic link](#a-watch-path-that-is-a-symbolic-link). |
@@ -217,8 +217,12 @@ link on the box could then point a signed backup at other data.
 A `path` with a link in **any** directory above it is followed through that link
 just as much (#1417): `/volume1/share/docs`, where `share` is a link, reads wherever
 `share` points. So the rules below apply to a link anywhere in the path, including
-system links such as macOS's `/tmp` → `/private/tmp`. The error then names the link
-and the directory the path resolves to:
+system links such as macOS's `/tmp` → `/private/tmp`. A `..` after a link climbs out
+of the directory the link points to, as the OS reads it, so since v0.52.0 the agent
+treats `/volume1/share/../secret` as reached through `share` too
+([#1614](https://github.com/scttfrdmn/cargoship/issues/1614)); `validate-config` and
+`sign-config` refuse such a path outright. The error then names the link and the
+directory the path resolves to:
 
 ```text
 watch path /volume1/share/docs resolves to /volume2/share/docs through the symbolic link /volume1/share, and ghostship follows a symlinked watch path only when its config sets follow_root_symlink: true on it (#1359). ...
@@ -599,6 +603,16 @@ Four checks apply against the last-good config:
   signature).
 - **No silent scope-widening** (below).
 
+::: warning A signature proves who wrote a config, not that it's current
+The checks above stop a config the writer has already passed. They can't stop one it
+hasn't seen yet: a signed config carries no time, so anyone who can write the control
+prefix can withhold a newer config, or hold the agent on an older signed version above
+the one it adopted. The agent runs what it verified and reports no `config_error`. Spot
+it with `cargoship fleet status`: a writer whose CONFIG column (`config_version` in `--json`) is behind the version
+you published is being held back. Keep write access to the control prefix to the
+operator. Signed freshness is [#1712](https://github.com/scttfrdmn/cargoship/issues/1712).
+:::
+
 **Check a change before you deploy it.** `cargoship ghostship validate-config new.yaml
 --baseline deployed.yaml` applies all four checks against the config the writer runs.
 It exits `1` with an `ERROR:` line for each of the following, naming both versions or
@@ -758,7 +772,12 @@ rows don't change `fleet status`'s exit code. `fleet monitor` counts such a writ
 stale and alerts on it, with one grace case: an agent writes its first heartbeat when its
 first backup ends, so a **new writer** with no heartbeat and no completed backup is "in its
 first backup", not stale, while its newest object is younger than `--threshold`. If its
-uploads stop for longer than that, it is stale. A writer that has never written anything
+uploads stop for longer than that, it is stale. A first backup interrupted by a restart
+can't resume, so the agent starts it over under a new upload; a reboot and a container
+update give two of those, beside the upload in progress. Since v0.52.0 a writer with
+**four or more** uploads that have objects and no final manifest (three restarts) is
+stale whatever their age, and the reason says the agent may be crash-looping
+([#1614](https://github.com/scttfrdmn/cargoship/issues/1614)). A writer that has never written anything
 has no `writers/<id>/` prefix, so the control side can't see it at all.
 
 A writer that checks in on time can still be failing, so `fleet monitor` checks a fresh
