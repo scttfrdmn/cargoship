@@ -195,3 +195,52 @@ func TestUploadResume_KeepsTheTierThresholds(t *testing.T) {
 		})
 	}
 }
+
+// TestUploadResume_AutoTierOnAnOldStateInAnotherClass pins #1628's review: a
+// state saved before #1011 recorded the settings says nothing of
+// --auto-tier, so `upload --resume --auto-tier` wasn't checked, and an upload
+// started in GLACIER resumed tiered, its chunks in GLACIER and the rest in
+// the classes --auto-tier picks. --auto-tier never stores in a recorded class
+// other than STANDARD (it refuses --storage-class), so such a state started
+// without it, and the resume now exits 2.
+func TestUploadResume_AutoTierOnAnOldStateInAnotherClass(t *testing.T) {
+	e := newUploadEmulator(t)
+	src := interruptedSource(t)
+	const prefix = "resume-old-class-1628"
+	id := fmt.Sprintf("20261205-%016x", time.Now().UnixNano())
+	e.interruptedUploadWith(t, src, prefix, id, func(cfg *pipeline.PipelineConfig) { cfg.S3StorageClass = "GLACIER" })
+	old, err := resume.LoadState(id)
+	require.NoError(t, err)
+	old.Settings = nil // as saved before #1011
+	require.NoError(t, resume.SaveState(old))
+	before := e.keys(t, prefix)
+
+	out, err := e.upload(t, src, prefix, "--resume", "--auto-tier", "--yes")
+	require.Error(t, err, "an upload started in GLACIER must not resume tiered: %s", out)
+	assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+	assert.ErrorContains(t, err, id)
+	assert.ErrorContains(t, err, "GLACIER")
+	assert.ErrorContains(t, err, "without --auto-tier")
+	assert.ElementsMatch(t, before, e.keys(t, prefix), "nothing is uploaded")
+}
+
+// TestUploadResume_ChecksAccessWithTheUploadsKey pins #1628's review:
+// --check-access ran before the resume decided the KMS key, so `upload
+// --resume --check-access` of an upload started with --kms-key-id checked the
+// bucket's default key, or none, instead of the key the rest is stored under.
+func TestUploadResume_ChecksAccessWithTheUploadsKey(t *testing.T) {
+	e := newUploadEmulator(t)
+	src := interruptedSource(t)
+	const prefix = "resume-access-1628"
+	key := e.newKey(t)
+	id := fmt.Sprintf("20261205-%016x", time.Now().UnixNano())
+	e.interruptedUploadWith(t, src, prefix, id, func(cfg *pipeline.PipelineConfig) { cfg.KMSKeyID = key })
+
+	var out string
+	var err error
+	stdout := captureStdout(t, func() { out, err = e.upload(t, src, prefix, "--resume", "--check-access") })
+	require.NoError(t, err, out)
+	assert.Contains(t, stdout, "Access-control posture", "the access check ran")
+	assert.Contains(t, stdout, key, "it checks the key the upload stores the rest under")
+	assert.NotContains(t, stdout, "No default SSE-KMS key on the bucket to inspect")
+}

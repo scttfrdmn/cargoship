@@ -34,10 +34,11 @@ func TestResumeCmd_StopsOnASignal(t *testing.T) {
 	id := fmt.Sprintf("20261205-%016x", time.Now().UnixNano())
 	e.interruptedPipelineUpload(t, src, prefix, id, "")
 	held := make(chan struct{}, 1)
-	useEndpoint(t, chunkProxy(t, func(_ http.ResponseWriter, r *http.Request) bool {
+	useEndpoint(t, chunkProxy(t, func(w http.ResponseWriter, r *http.Request) bool {
 		// Read first: the server sees the client go only once the body is read.
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
+			http.Error(w, "cargoship-test 1628: the chunk body could not be read", http.StatusInternalServerError) // not an empty 200
 			return true
 		}
 		select {
@@ -105,10 +106,11 @@ func TestUploadResume_AutoTierAfterAResumeOfAnOldState(t *testing.T) {
 
 	// Resume it once and stop that run with SIGTERM at its first chunk write.
 	held := make(chan struct{}, 1)
-	useEndpoint(t, chunkProxy(t, func(_ http.ResponseWriter, r *http.Request) bool {
+	useEndpoint(t, chunkProxy(t, func(w http.ResponseWriter, r *http.Request) bool {
 		// Read first: the server sees the client go only once the body is read.
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
+			http.Error(w, "cargoship-test 1628: the chunk body could not be read", http.StatusInternalServerError) // not an empty 200
 			return true
 		}
 		select {
