@@ -92,9 +92,14 @@ is set, worker counts are sized from the first directory. --resume and
 	// Network tuning flags
 	cmd.Flags().String("network-profile", "default", "Network tuning profile: default, aggressive, conservative")
 	cmd.Flags().Bool("http2", true, "Enable HTTP/2")
+	// #1651: it set HTTPTransportConfig.MaxConcurrentStreams, which the transport
+	// never applies. Kept so a script that passes it doesn't break.
 	cmd.Flags().Int("http2-max-streams", 250, "Max concurrent HTTP/2 streams per connection")
-	cmd.Flags().Int("max-idle-conns", 100, "Max idle connections per host")
-	cmd.Flags().Duration("idle-conn-timeout", 300*time.Second, "Idle connection timeout")
+	_ = cmd.Flags().MarkDeprecated("http2-max-streams",
+		"it has no effect: the HTTP/2 stream limit isn't settable on the transport create upload builds (#1651)")
+	cmd.Flags().Int("max-idle-conns", 100,
+		"Max connections per host, open and idle; 0 sets no limit on connections, and Go's 2 idle")
+	cmd.Flags().Duration("idle-conn-timeout", 300*time.Second, "Idle connection timeout; 0 for no limit")
 
 	// Resume capability flags (Issue #157)
 	cmd.Flags().Bool("resume", false, "Resume a previous incomplete upload")
@@ -170,6 +175,9 @@ func createPipelinePreRunE(cmd *cobra.Command, args []string) error {
 	if mb, _ := cmd.Flags().GetInt64("chunk-size-mb"); mb != 0 && (mb < minChunkSizeMB || mb > maxChunkSizeMB) {
 		return fmt.Errorf("%w: --chunk-size-mb must be 0 (adaptive) or %d-%d, got %d", ErrUsage, minChunkSizeMB, maxChunkSizeMB, mb)
 	}
+	if err := validateCreateUploadNumbers(cmd); err != nil { // #1651
+		return err
+	}
 
 	// Validate progress format
 	progressFormat, _ := cmd.Flags().GetString("progress-format")
@@ -234,7 +242,6 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 	chunkSizeMB, _ := cmd.Flags().GetInt64("chunk-size-mb")
 	networkProfile, _ := cmd.Flags().GetString("network-profile")
 	enableHTTP2, _ := cmd.Flags().GetBool("http2")
-	maxStreams, _ := cmd.Flags().GetInt("http2-max-streams")
 	maxIdleConns, _ := cmd.Flags().GetInt("max-idle-conns")
 	idleConnTimeout, _ := cmd.Flags().GetDuration("idle-conn-timeout")
 	resumeMode, _ := cmd.Flags().GetBool("resume")
@@ -288,9 +295,6 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 	// Apply CLI flag overrides
 	if cmd.Flags().Changed("http2") {
 		httpConfig.EnableHTTP2 = enableHTTP2
-	}
-	if cmd.Flags().Changed("http2-max-streams") {
-		httpConfig.MaxConcurrentStreams = maxStreams
 	}
 	if cmd.Flags().Changed("max-idle-conns") {
 		httpConfig.MaxIdleConnsPerHost = maxIdleConns
