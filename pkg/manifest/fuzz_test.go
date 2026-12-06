@@ -212,6 +212,16 @@ func FuzzRestorePath(f *testing.F) {
 			t.Fatalf("flatten=true produced a nested path: entryPath=%q -> %q (want direct child of %q)",
 				entryPath, absGot, absDest)
 		}
+
+		// The shell shows a file at RestoreRelativePath and opens it there
+		// after a restore, so it must name the path restore wrote (#1620).
+		if !flatten {
+			rel, rerr := RestoreRelativePath(se.manifest, entryPath)
+			if rerr != nil || filepath.Join(destDir, filepath.FromSlash(rel)) != got {
+				t.Fatalf("RestoreRelativePath disagrees with restorePath: entryPath=%q sourcePath=%q -> %q (%v), restored at %q",
+					entryPath, sourcePath, rel, rerr, got)
+			}
+		}
 	})
 }
 

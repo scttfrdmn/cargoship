@@ -141,12 +141,23 @@ func runArchiveShell(ctx context.Context, s3URL, region string, cacheGB int64, t
 // filesystem resolves every path the user types without its leading slash, so
 // browsing m itself matched nothing: ls at the root panicked, and stat, cat,
 // head and get found no file (#983).
+//
+// Each path is the one a restore writes the file at, so cat, head and get
+// find what they restored. On Unix, `\` is an ordinary filename character, so
+// a Windows archive's `\`-separated paths showed as flat names that cat and
+// head couldn't open and get misreported (#1620); restore reads them as the
+// separators they were (#1047), and so does the shell now.
 func shellView(m *manifest.Manifest) (*manifest.Manifest, map[string]string) {
 	view := *m
 	view.Files = make([]manifest.FileEntry, len(m.Files))
 	paths := make(map[string]string, len(m.Files))
 	for i, f := range m.Files {
-		rel := strings.TrimLeft(filepath.ToSlash(manifest.RelativeToSource(m.SourcePath, f.Path)), "/")
+		rel, err := manifest.RestoreRelativePath(m, f.Path)
+		if err != nil {
+			// No safe name to restore to: shown as recorded, and get says
+			// why a restore refuses it.
+			rel = strings.TrimLeft(filepath.ToSlash(manifest.RelativeToSource(m.SourcePath, f.Path)), "/")
+		}
 		paths[rel] = f.Path
 		f.Path = rel
 		view.Files[i] = f
