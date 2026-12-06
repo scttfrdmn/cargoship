@@ -22,6 +22,7 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/config"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/launch"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
@@ -45,6 +46,11 @@ func newGhostshipRunCmd() *cobra.Command {
 		tagChunks     bool   // #1077: opt-in lifecycle tag
 		kmsKeyID      string // #990
 		encryptMan    bool   // #990
+
+		// #1632: the #1450 opt-ins of a single source (SOURCE_DIR S3_URL).
+		// A config sets them on each watch path.
+		allowEmptySource bool
+		maxDeletePercent int
 
 		noManifestCache  bool
 		manifestCacheDir string
@@ -117,6 +123,16 @@ Examples:
 			// count panicked building the manifest (makeslice).
 			if shardCount < 1 || shardCount > 100 {
 				return fmt.Errorf("%w: --shard-count must be 1-100, got %d", ErrUsage, shardCount)
+			}
+			// #1632: checked as sync checks it. With a config, which sets them
+			// on each watch path, the flags are refused rather than dropped.
+			if configURL != "" || configPath != "" {
+				if err := flagsApplyOnly(cmd, "with SOURCE_DIR S3_URL: a config sets allow_empty_source and "+
+					"max_delete_percent on each watch path", "allow-empty-source", "max-delete-percent"); err != nil {
+					return err
+				}
+			} else if maxDeletePercent < 1 || maxDeletePercent > 100 {
+				return fmt.Errorf("%w: --max-delete-percent must be 1-100, got %d", ErrUsage, maxDeletePercent)
 			}
 			// #1650: time.NewTicker panicked on a non-positive one after the
 			// first cycle. --once runs one cycle, so its --interval is never
@@ -404,6 +420,7 @@ Examples:
 					region: region, writerID: writerID, projectID: writerID, storageClass: storageClass, shardCount: shardCount,
 					shardStrategy: shardStrategy, compressionLevel: compression, trackDeletes: trackDeletes,
 					tagChunks: tagChunks, enc: syncEncryption{kmsKeyID: kmsKeyID, encryptManifest: encryptMan},
+					allowEmptySource: allowEmptySource, maxDeletePercent: maxDeletePercent, guardFlagOptIns: true, // #1632
 				}}
 			}
 
@@ -717,6 +734,10 @@ Examples:
 		"Shard distribution strategy (round-robin, hash, size, type, directory)")
 	cmd.Flags().IntVar(&compression, "compression-level", 0, "Fixed zstd level (1-22); 0 = content-aware per-chunk selection")
 	cmd.Flags().BoolVar(&trackDeletes, "track-deletes", false, "Record files deleted since the last backup in the manifest")
+	cmd.Flags().BoolVar(&allowEmptySource, "allow-empty-source", false,
+		"With SOURCE_DIR S3_URL: back up a source directory that holds no files (refused by default: an unmounted share looks empty). A config sets allow_empty_source on a watch path instead")
+	cmd.Flags().IntVar(&maxDeletePercent, "max-delete-percent", manifest.DefaultMaxDeletePercent,
+		"With SOURCE_DIR S3_URL: refuse a cycle that records more than this share (1-100) of the previous version's files deleted; 100 turns the cap off. A config sets max_delete_percent on a watch path instead")
 	cmd.Flags().BoolVar(&ignoreBudget, "ignore-budget", false, "Skip the per-writer budget/volume cap check, including the refusal when the budget store can't be loaded (#629, #1078)")
 	cmd.Flags().BoolVar(&noManifestCache, "no-manifest-cache", false,
 		"Disable the local manifest cache. A write-only writer then has no previous manifest to diff against and re-uploads every file each cycle")

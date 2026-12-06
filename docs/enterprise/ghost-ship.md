@@ -156,10 +156,11 @@ Each entry names one directory to back up. Only `path` is required.
 | `min_age` | **not implemented; refused** | The agent backs up files whatever their age. |
 | `recursive` | **not implemented; refused** | The agent always walks `path` recursively. |
 
-`allow_empty_source` and `max_delete_percent` exist only as watch-path keys: the
-single-source `ghostship run SOURCE_DIR S3_URL` has no flag for either. An agent that
-needs one has to move to a config (`--config`, or a signed config with `--config-url`)
-whose watch path sets it.
+The single-source `ghostship run SOURCE_DIR S3_URL` has no watch path, so it takes
+these two as flags instead: `--allow-empty-source` and `--max-delete-percent` (since
+v0.52.0, [#1632](https://github.com/scttfrdmn/cargoship/issues/1632)). Its refusals
+name the flags. With a config (`--config` or `--config-url`) the flags are a usage
+error (exit `2`), since the config sets these keys on each watch path.
 
 ::: warning Don't set the three unimplemented fields
 The agent ignores `include_patterns`, `min_age` and `recursive`: it backs up every

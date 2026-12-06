@@ -42,6 +42,10 @@ type syncRunParams struct {
 	// max_delete_percent (0 = manifest.DefaultMaxDeletePercent).
 	allowEmptySource bool
 	maxDeletePercent int
+	// #1632: a single source's opt-ins are flags (--allow-empty-source,
+	// --max-delete-percent), so its refusals name those, not the config's
+	// keys.
+	guardFlagOptIns bool
 	// #710: patterns from the signed config's watch_paths[].exclude_patterns. Matched
 	// per path segment relative to the source, so a directory pattern excludes its
 	// whole subtree.
@@ -179,9 +183,11 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	// #1450: an unmounted share or a missing bind mount leaves the watch path
 	// empty. The cycle fails, every interval until it is mounted, rather than
 	// record every file deleted (or report no changes for ever).
-	guard := manifest.DeletionGuard{AllowEmptySource: p.allowEmptySource, MaxDeletePercent: p.maxDeletePercent,
-		EmptySourceOptIn: "allow_empty_source: true on this watch path in the config",
-		MaxDeleteOptIn:   "max_delete_percent on this watch path in the config"}
+	guard := manifest.DeletionGuard{AllowEmptySource: p.allowEmptySource, MaxDeletePercent: p.maxDeletePercent}
+	if !p.guardFlagOptIns { // the guard's own opt-ins are the flags
+		guard.EmptySourceOptIn = "allow_empty_source: true on this watch path in the config"
+		guard.MaxDeleteOptIn = "max_delete_percent on this watch path in the config"
+	}
 	if err := guard.Check(p.sourcePath, len(localFiles), previousManifest, delta); err != nil {
 		return nil, err
 	}
