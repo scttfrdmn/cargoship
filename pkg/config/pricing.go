@@ -7,6 +7,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/scttfrdmn/cargoship/internal/yamlkeys"
 	awsconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
@@ -56,25 +57,23 @@ type pricingRead struct {
 }
 
 // resolve follows an alias to the node it names.
-func resolve(n *yaml.Node) *yaml.Node {
-	for n != nil && n.Kind == yaml.AliasNode {
-		n = n.Alias
-	}
-	return n
+func resolve(n *yaml.Node) *yaml.Node { return yamlkeys.Deref(n) }
+
+// child returns the value of key in mapping m, or nil, through aliases and
+// "<<" merge keys (#1644).
+func child(m *yaml.Node, key string) *yaml.Node {
+	_, v := yamlkeys.Lookup(m, key)
+	return resolve(v)
 }
 
-// child returns the value of key in mapping m, or nil.
-func child(m *yaml.Node, key string) *yaml.Node {
-	m = resolve(m)
-	if m == nil || m.Kind != yaml.MappingNode {
-		return nil
+// entries returns mapping m's keys and values, through "<<" merge keys
+// (#1644): a key merged in was read as a key named "<<", and dropped.
+func entries(m *yaml.Node, at string) ([]yamlkeys.Entry, error) {
+	es, err := yamlkeys.Entries(m)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", at, err)
 	}
-	for i := 0; i+1 < len(m.Content); i += 2 {
-		if m.Content[i].Value == key {
-			return resolve(m.Content[i+1])
-		}
-	}
-	return nil
+	return es, nil
 }
 
 // isNull reports whether n is absent or YAML null.
@@ -146,8 +145,12 @@ func readEgressWaiver(n *yaml.Node) (*awsconfig.EgressWaiver, []string, error) {
 	}
 	w := &awsconfig.EgressWaiver{}
 	read := []string{egressWaiverKey}
-	for i := 0; i+1 < len(n.Content); i += 2 {
-		key, val := n.Content[i].Value, resolve(n.Content[i+1])
+	es, err := entries(n, egressWaiverKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, e := range es {
+		key, val := e.Key.Value, resolve(e.Value)
 		switch key {
 		case "program":
 			if val.Kind != yaml.ScalarNode || val.Tag == "!!null" {
@@ -190,8 +193,12 @@ func readDiscounts(n *yaml.Node) ([]awsconfig.Discount, []string, error) {
 		}
 		var d awsconfig.Discount
 		hasPercent := false
-		for j := 0; j+1 < len(item.Content); j += 2 {
-			key, val := item.Content[j].Value, resolve(item.Content[j+1])
+		es, err := entries(item, at)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, e := range es {
+			key, val := e.Key.Value, resolve(e.Value)
 			switch key {
 			case "name":
 				if val.Kind != yaml.ScalarNode || val.Decode(&d.Name) != nil {
@@ -267,8 +274,12 @@ func readOverrides(n *yaml.Node) (map[awsconfig.StorageClass]awsconfig.PriceOver
 	}
 	out := map[awsconfig.StorageClass]awsconfig.PriceOverride{}
 	var read []string
-	for i := 0; i+1 < len(n.Content); i += 2 {
-		raw, rates := n.Content[i].Value, resolve(n.Content[i+1])
+	classes, err := entries(n, priceOverridesKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, c := range classes {
+		raw, rates := c.Key.Value, resolve(c.Value)
 		at := priceOverridesKey + "." + raw
 		class, err := pricingfallback.ParseStorageClass(raw)
 		if err != nil {
@@ -284,8 +295,12 @@ func readOverrides(n *yaml.Node) (map[awsconfig.StorageClass]awsconfig.PriceOver
 		if !isNull(rates) && rates.Kind != yaml.MappingNode {
 			return nil, nil, fmt.Errorf("%s must be a mapping of rates (%s)", at, strings.Join(awsconfig.PriceOverrideKeys(), ", "))
 		}
-		for j := 0; rates.Kind == yaml.MappingNode && j+1 < len(rates.Content); j += 2 {
-			key, val := rates.Content[j].Value, resolve(rates.Content[j+1])
+		rateEntries, err := entries(rates, at)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, e := range rateEntries {
+			key, val := e.Key.Value, resolve(e.Value)
 			if !slices.Contains(awsconfig.PriceOverrideKeys(), key) {
 				continue
 			}
