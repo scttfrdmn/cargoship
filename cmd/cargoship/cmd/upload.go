@@ -832,6 +832,10 @@ Examples:
 				if err := judgeIncrementalParent(ctx, guarded, plan.prev, way); err != nil {
 					return err
 				}
+				// #1746: nor one an interrupted delete left without its data, as sync refuses since #1638.
+				if err := checkIncrementalParentData(parent, plan.prev); err != nil {
+					return err
+				}
 				// #1562: numbered after the dataset's HEAD, not after --prev-manifest.
 				var heads datasetHeads
 				datasetID, versionOrdinal, heads = versionFromHead(ctx, cmd.ErrOrStderr(), plan, func(lctx context.Context) ([]*manifest.Manifest, error) {
@@ -1755,6 +1759,42 @@ func (e *incrementalParentChangedError) Error() string {
 }
 
 func (e *incrementalParentChangedError) Unwrap() error { return e.changed }
+
+// checkIncrementalParentData returns an *incrementalParentDataError when m,
+// the manifest of the version an `upload --incremental` builds on, names data
+// objects under the version's own uploads/<id>/ that p, the snapshot of it,
+// doesn't hold (#1746; syncParent.checkData, #1638). The new version would
+// record the files it doesn't change as stored, at objects that are gone. A
+// nil p (a role that can't list the destination) has nothing to check against.
+func checkIncrementalParentData(p *syncParent, m *manifest.Manifest) error {
+	if p == nil {
+		return nil
+	}
+	if err := p.checkData(m); err != nil {
+		var lost *parentDataLostError
+		if errors.As(err, &lost) {
+			return &incrementalParentDataError{lost: lost}
+		}
+		return err
+	}
+	return nil
+}
+
+// incrementalParentDataError is an `upload --incremental` refusing to build on
+// a version missing data objects of its own (#1746), as sync refuses one
+// (#1638). It unwraps to the *parentDataLostError.
+type incrementalParentDataError struct {
+	lost *parentDataLostError
+}
+
+func (e *incrementalParentDataError) Error() string {
+	return fmt.Sprintf("upload %s, the version this upload builds on (--prev-manifest), %s. A version built on it "+
+		"would record its files as stored, and they wouldn't restore, so nothing was uploaded. Finish the delete "+
+		"with `cargoship delete %s`, then upload again with --prev-manifest naming another version of the "+
+		"dataset, or upload without --incremental to store every file", e.lost.uploadID, e.lost.what(), e.lost.url())
+}
+
+func (e *incrementalParentDataError) Unwrap() error { return e.lost }
 
 // prevManifestLocated returns the check that --prev-manifest's upload is in the
 // destination (#1087). The new version chains to it, and restore fetches the

@@ -110,6 +110,7 @@ at the end. See [Limits and sizing](/reference/limits#manifest-size).
 | `refusing to resume: … resuming it would add this run's files to it`, or `refusing to resume upload …: it is an upload of …, not of …` | Since v0.51.0 a resume must name the source and destination the upload was started with ([#1435](https://github.com/scttfrdmn/cargoship/issues/1435)). Use those, or start a new upload. See [Recovery](/reference/recovery#interrupted-upload-ctrl-c-network-drop-crash). |
 | `upload … stores its chunks over N shards, and --shard-count M would resume it over M; …` (exit `2`) | Resume without `--shard-count`, or with the upload's own count, or use `--force-restart`. |
 | `no interrupted upload of DIR found under s3://…` (`create upload --resume`, exit `1`) | No partial manifest under the prefix records that source and destination. Check both against the run you meant to resume; the message counts the uploads it skipped. |
+| `upload …, the version this upload builds on (--prev-manifest), is missing N of the M data objects its manifest names …` | Since v0.52.0 ([#1746](https://github.com/scttfrdmn/cargoship/issues/1746)). A `cargoship delete` of that version was interrupted after it removed data objects but before the manifest, so its files don't all restore. Run the `cargoship delete` the message prints to finish it. Then upload again with `--prev-manifest` naming another version of the dataset, or without `--incremental` to store every file. See [Uploading](/guides/uploading). |
 
 ## Sync
 
