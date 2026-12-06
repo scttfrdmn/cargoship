@@ -189,6 +189,10 @@ func ReadFileSettings(path string) (*FileSettings, error) {
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
 		return s, fmt.Errorf("%s is not a YAML mapping", path)
 	}
+	// Keys are read whatever their case, as viper reads them (#1614).
+	if err := foldKeyCase(doc.Content[0]); err != nil {
+		return s, fmt.Errorf("%s: %w", path, err)
+	}
 
 	leaves := leafKeys(doc.Content[0])
 

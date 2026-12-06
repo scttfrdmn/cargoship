@@ -172,10 +172,12 @@ func writeMerged(path string, full *yaml.Node, want map[string]bool, header stri
 
 // mergeKey sets key to val in the mapping node m. A mapping merges into an
 // existing mapping key by key; anything else replaces the old value, keeping its
-// comments.
+// comments. A key matches whatever its case, as the file is read (#1614): an
+// existing Storage: section got a second, storage:, section, and viper read
+// the old value.
 func mergeKey(m, key, val *yaml.Node) {
 	for i := 0; i+1 < len(m.Content); i += 2 {
-		if m.Content[i].Value != key.Value {
+		if !strings.EqualFold(m.Content[i].Value, key.Value) {
 			continue
 		}
 		old := m.Content[i+1]

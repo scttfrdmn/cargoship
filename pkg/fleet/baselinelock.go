@@ -21,7 +21,8 @@ var errLockHeld = errors.New("lock held")
 var ErrBaselineDirUnwritable = errors.New("the fleet config baseline directory can't be written")
 
 // ErrBaselineLockNotRegular means something other than a regular file is at a
-// writer's lock path: a symbolic link, a directory, a named pipe, or on
+// writer's lock path: a symbolic link, a directory, a named pipe, a hard link
+// (a regular file with another name, #1719 follow-up), or on
 // Windows a reparse point (review round 2 of #1614). The agent truncates and
 // writes its lock file, so Lock refuses to open one that could name another
 // file, and leaves it as it is.
@@ -85,7 +86,8 @@ func (s *BaselineStore) LockPath(control, writerID string) string {
 // names no holder, as what the file says was left by an earlier one. When
 // there is none and it can't be created, the error wraps
 // ErrBaselineDirUnwritable. Anything at the lock path that isn't a regular
-// file is refused with an error wrapping ErrBaselineLockNotRegular.
+// file, or is a hard link, is refused with an error wrapping
+// ErrBaselineLockNotRegular.
 //
 // A lock file on a network file system (NFS, SMB) may not be seen as locked
 // by another host, so keep the baseline directory on a local disk.
@@ -154,7 +156,32 @@ func openLockFile(path string) (f *os.File, readOnly bool, err error) {
 		_ = f.Close()
 		return nil, false, lockNotRegular(path, fi.Mode())
 	}
+	// #1719 follow-up: a hard link is a regular file, and the open, which
+	// doesn't follow a symbolic link, opens it all the same, so the agent
+	// truncated and wrote the file's other name.
+	n, err := linkCount(f)
+	if err != nil {
+		_ = f.Close()
+		return nil, false, fmt.Errorf("stat fleet config baseline lock %s: %w", path, err)
+	}
+	switch {
+	case n == 0:
+		// Removed since it was opened: a lock on it excludes no agent that
+		// creates the file afresh.
+		_ = f.Close()
+		return nil, false, fmt.Errorf("fleet config baseline lock %s was removed as it was opened; start the agent again", path)
+	case n != 1:
+		_ = f.Close()
+		return nil, false, lockHardLinked(path, n)
+	}
 	return f, readOnly, nil
+}
+
+// lockHardLinked is the refusal of a lock file with n names.
+func lockHardLinked(path string, n uint64) error {
+	return fmt.Errorf("fleet config baseline lock %s is a hard link (one of %d names of one file), %w of its own (#1614): the agent "+
+		"writes its lock file, so it won't open one that could name another file. Remove it, and check what put it "+
+		"there; the agent creates the lock file afresh", path, n, ErrBaselineLockNotRegular)
 }
 
 // lockNotRegular is the refusal of a lock path that holds mode's kind of file.

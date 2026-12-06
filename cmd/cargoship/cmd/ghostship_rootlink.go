@@ -81,6 +81,12 @@ func watchRoot(path string, follow bool, pinned string, hints rootLinkHints) (di
 		return path, false, nil
 	}
 	resolved, rerr := filepath.EvalSymlinks(path)
+	if rerr == nil {
+		// #1717 follow-up: EvalSymlinks of a relative path through a
+		// relative link is relative, and a pin is kept in the baseline, so
+		// from another working directory it named another directory.
+		resolved = absPath(resolved)
+	}
 	// what says how path reaches the directory it resolves to (to).
 	what := func(to string) string {
 		if link == path || link == absPath(path) {
@@ -103,11 +109,15 @@ func watchRoot(path string, follow bool, pinned string, hints rootLinkHints) (di
 	if st, serr := os.Stat(resolved); serr != nil || !st.IsDir() {
 		return "", false, fmt.Errorf("watch path %s %s, which is not a directory", path, what(resolved))
 	}
-	switch pinned {
-	case "":
+	switch {
+	case pinned == "":
 		return resolved, true, nil
-	case resolved:
+	case pinned == resolved:
 		return resolved, false, nil
+	case !filepath.IsAbs(pinned) && absPath(pinned) == resolved:
+		// A relative pin saved before the #1717 follow-up, of the directory
+		// it names from here: pinned again, absolute.
+		return resolved, true, nil
 	}
 	return "", false, fmt.Errorf("watch path %s %s, but this writer pinned it to %s when it first "+
 		"backed it up (#1359), so it refuses to back up %s. "+hints.repin, path, what(resolved), pinned, resolved, pinned)

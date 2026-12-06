@@ -244,7 +244,11 @@ So:
   skipped. The first cycle backs up the directory and **pins** it. In pull mode
   (`--config-url`) the pin is saved in the writer's
   [baseline](#signed-config-over-s3-pull-mode), as `root_links` (watch path →
-  directory), so a restart or a `--once` run keeps it.
+  directory), so a restart or a `--once` run keeps it. The directory is absolute, even
+  for a relative `path` through a relative link. Before v0.52.0 such a pin was saved
+  relative, so it named a different directory from another working directory. A relative
+  pin saved then is pinned again, absolute, when it names the same directory from the
+  agent's working directory.
 - **Once the link points anywhere else**, every cycle for that path is refused, and
   the baseline is left as it is. The error names both directories:
 
@@ -583,9 +587,10 @@ the operating system releases when the agent exits, however it exits. A second
 exits `1` and names the one that holds it, as its lock file records it: the host, the pid
 and when it took the lock. A lock file the agent can't write records nothing, so then the
 error names no process (an earlier one's record would be stale). The agent opens only a
-regular file there, not a symbolic link (on Windows, a reparse point), a directory or a
-named pipe, and refuses to start if it finds one: remove it, and the next start creates
-the lock file afresh.
+regular file there with no other name. It refuses to start if it finds a symbolic link
+(on Windows, a reparse point), a directory, a named pipe, or a hard link to another
+file: remove it, and the next start creates the lock file afresh. Before v0.52.0 a hard
+link was opened, and the agent overwrote the other file with its lock record.
 
 ```text
 Error: another process (pid 4242 on host lab-nas-1, started 2026-12-06T09:00:00Z) holds the lock /home/cargoship/.cargoship/fleet-baseline/3f…a1.lock for writer "lab-nas-1" at s3://my-bucket/nas/fleet/lab-nas-1, so another `ghostship run` for this writer is running. ...
