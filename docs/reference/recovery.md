@@ -65,7 +65,8 @@ resumes one without retyping the source and destination. See
   `--kms-key-id` and `--encrypt-manifest`. A different `--kms-key-id` is an
   error, and an encrypted upload resumed without its KMS settings is refused
   rather than finished in plaintext. `create upload --resume` reuses the key
-  the upload's partial manifest records, and refuses another one (exit `2`)
+  the upload's partial manifest records (or its local resume state, when the
+  partial manifest records no encryption), and refuses another one (exit `2`)
   since v0.52.0.
 - **The resume keeps the upload's shard count** (since v0.51.0). A
   `--shard-count` that disagrees with the one the upload started with exits `2`:

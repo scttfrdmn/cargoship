@@ -1870,12 +1870,25 @@ func resumeEncryption(state *resume.UploadState, f encryptionFlags) (string, boo
 // --force-restart).
 func resumeEncryptionOr(state *resume.UploadState, f encryptionFlags, restart string) (string, bool, error) {
 	switch {
+	case state.KMSKeyID == "" && f.kmsKeyID != "" && !f.keySet:
+		// #1624 review: a key from the config file isn't dropped by leaving
+		// out --kms-key-id; an empty one overrides it.
+		return "", false, fmt.Errorf("%w: upload %s was started without a KMS key, and %s would encrypt only the chunks "+
+			"stored from now on; resume it with --kms-key-id \"\", which overrides the config file, to store the rest "+
+			"without a key as it started, %s", ErrUsage, state.UploadID, f.keySource(), restart)
 	case state.KMSKeyID == "" && f.kmsKeyID != "":
 		return "", false, fmt.Errorf("%w: upload %s was started without a KMS key, and %s would encrypt only the chunks "+
 			"stored from now on; resume it without the key, %s", ErrUsage, state.UploadID, f.keySource(), restart)
 	case state.KMSKeyID != "" && f.kmsKeyID == "" && f.keySet:
 		return "", false, fmt.Errorf("%w: upload %s was started with --kms-key-id %s, and --kms-key-id \"\" would store the "+
 			"rest without it; resume it without the flag, %s", ErrUsage, state.UploadID, state.KMSKeyID, restart)
+	case state.KMSKeyID != "" && f.kmsKeyID != "" && f.kmsKeyID != state.KMSKeyID && !f.keySet:
+		// #1624 review: the key came from storage.kms_key_id, which leaving
+		// out --kms-key-id doesn't drop, so the refusal names the flag that
+		// overrides it.
+		return "", false, fmt.Errorf("%w: upload %s was started with --kms-key-id %s, and %s names another; resume it "+
+			"with --kms-key-id %s, which overrides the config file, %s",
+			ErrUsage, state.UploadID, state.KMSKeyID, f.keySource(), state.KMSKeyID, restart)
 	case state.KMSKeyID != "" && f.kmsKeyID != "" && f.kmsKeyID != state.KMSKeyID:
 		// #1624 review: the key is compared as written, so an alias, key ID
 		// or ARN of the same key is refused too; the refusal says so.
