@@ -773,10 +773,10 @@ stale and alerts on it, with one grace case: an agent writes its first heartbeat
 first backup ends, so a **new writer** with no heartbeat and no completed backup is "in its
 first backup", not stale, while its newest object is younger than `--threshold`. If its
 uploads stop for longer than that, it is stale. A first backup interrupted by a restart
-can't resume, so the agent starts it over under a new upload; a reboot or a container
-update gives one or two of those. Since v0.52.0 a writer with **three or more** uploads
-that have objects and no final manifest is stale whatever their age, and the reason says
-the agent may be crash-looping
+can't resume, so the agent starts it over under a new upload; a reboot and a container
+update give two of those, beside the upload in progress. Since v0.52.0 a writer with
+**four or more** uploads that have objects and no final manifest (three restarts) is
+stale whatever their age, and the reason says the agent may be crash-looping
 ([#1614](https://github.com/scttfrdmn/cargoship/issues/1614)). A writer that has never written anything
 has no `writers/<id>/` prefix, so the control side can't see it at all.
 

@@ -316,6 +316,7 @@ func TestListWriterStatuses_CountsUnfinishedUploads(t *testing.T) {
 			"nas/writers/loop/uploads/u1/shard-0/chunk-1.tar.zst",
 			"nas/writers/loop/uploads/u2/shard-0/chunk-0.tar.zst",
 			"nas/writers/loop/uploads/u3/shard-0/chunk-0.tar.zst",
+			"nas/writers/loop/uploads/u4/shard-0/chunk-0.tar.zst",
 			"nas/writers/done/uploads/u1/shard-0/chunk-0.tar.zst",
 			"nas/writers/done/uploads/u1/manifest.json.gz",
 			"nas/writers/done/uploads/u2/shard-0/chunk-0.tar.zst",
@@ -329,14 +330,14 @@ func TestListWriterStatuses_CountsUnfinishedUploads(t *testing.T) {
 	for _, s := range silent {
 		byID[s.WriterID] = s
 	}
-	if got := byID["loop"].UnfinishedUploads; got != 3 {
-		t.Errorf("loop: UnfinishedUploads = %d, want 3 (u1, u2 and u3, none with a final manifest)", got)
+	if got := byID["loop"].UnfinishedUploads; got != 4 {
+		t.Errorf("loop: UnfinishedUploads = %d, want 4 (u1 to u4, none with a final manifest)", got)
 	}
 	if got := byID["done"].UnfinishedUploads; got != 1 {
 		t.Errorf("done: UnfinishedUploads = %d, want 1 (u2; u1 has its final manifest)", got)
 	}
 	if byID["loop"].InFirstBackup(fakeModTime, time.Hour) {
-		t.Error("a first backup started three times, none finished, is still called in progress")
+		t.Error("a first backup restarted three times, none finished, is still called in progress")
 	}
 }
 
@@ -359,10 +360,13 @@ func TestSilentWriter_InFirstBackup(t *testing.T) {
 		{"objects not listed", SilentWriter{ListErr: errors.New("denied")}, false},
 		{"no objects found", SilentWriter{}, false},
 		// #1614 item 3: a sync can't resume, so each restart of a first
-		// backup starts another upload. A reboot or two is tolerated; a
-		// first backup started a third time is a crash loop.
+		// backup starts another upload, and the one in progress is
+		// unfinished too. Two restarts are tolerated (review round 2: a
+		// reboot and a container update left three uploads, which was
+		// flagged); a third restart is a crash loop.
 		{"restarted once", SilentWriter{LastActivity: now.Add(-time.Minute), UnfinishedUploads: 2}, true},
-		{"started over a third time", SilentWriter{LastActivity: now.Add(-time.Minute), UnfinishedUploads: 3}, false},
+		{"rebooted, then updated, and still uploading", SilentWriter{LastActivity: now.Add(-time.Minute), UnfinishedUploads: 3}, true},
+		{"restarted a third time", SilentWriter{LastActivity: now.Add(-time.Minute), UnfinishedUploads: 4}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

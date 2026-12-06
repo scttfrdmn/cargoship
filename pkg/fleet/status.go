@@ -77,28 +77,39 @@ type SilentWriter struct {
 	ListErr error
 }
 
-// MaxFirstBackupStarts is how many times a writer's first backup may have
-// started, none of them finished, and the writer still count as in its first
-// backup (#1614). A sync can't resume, so each restart of the agent starts
-// the backup over under a new upload, and the one that crashed leaves its
-// chunks. A reboot or a container update during a long first backup is a
-// restart or two, so two starts are tolerated; a third is taken as an agent
+// MaxFirstBackupRestarts is how many times a writer's first backup may have
+// restarted, none of its uploads finished, and the writer still count as in
+// its first backup (#1614). A sync can't resume, so each restart of the agent
+// starts the backup over under a new upload, and the one that was cut short
+// leaves its chunks. A reboot and a container update during a long first
+// backup are two restarts, so two are tolerated; a third is taken as an agent
 // that crash-loops, which writes chunks and never a heartbeat and would
 // otherwise be "in its first backup" for as long as it kept crashing.
-const MaxFirstBackupStarts = 2
+//
+// The upload in progress has no final manifest either, so a writer restarted
+// n times has n+1 unfinished uploads (review round 2 of #1614: the limit was
+// compared with the uploads, so a reboot and an update left three and a
+// writer still uploading was called stale).
+const MaxFirstBackupRestarts = 2
+
+// FirstBackupCrashLoop reports whether s's first backup has restarted more
+// than MaxFirstBackupRestarts times: more unfinished uploads than those
+// restarts and the one in progress.
+func (s SilentWriter) FirstBackupCrashLoop() bool {
+	return s.UnfinishedUploads > MaxFirstBackupRestarts+1
+}
 
 // InFirstBackup reports whether s is a new writer still in its first backup
 // at now. An agent writes its first heartbeat when its first cycle ends, so
 // until then it has data and no heartbeat. It is in its first backup while it
 // has no status.json at all, no completed backup, an object written within
-// threshold, and no more than MaxFirstBackupStarts unfinished uploads. A
-// writer whose uploads stopped for longer than threshold, or that completed a
-// backup without a heartbeat, or whose heartbeat doesn't parse, or whose
-// first backup started over more often than that, is not; fleet monitor
+// threshold, and a first backup restarted no more than MaxFirstBackupRestarts
+// times. A writer whose uploads stopped for longer than threshold, or that
+// completed a backup without a heartbeat, or whose heartbeat doesn't parse,
+// or whose first backup restarted more often than that, is not; fleet monitor
 // counts it as stale.
 func (s SilentWriter) InFirstBackup(now time.Time, threshold time.Duration) bool {
-	return !s.Unparseable && s.ListErr == nil && !s.CompletedBackup &&
-		s.UnfinishedUploads <= MaxFirstBackupStarts &&
+	return !s.Unparseable && s.ListErr == nil && !s.CompletedBackup && !s.FirstBackupCrashLoop() &&
 		!s.LastActivity.IsZero() && now.Sub(s.LastActivity) <= threshold
 }
 

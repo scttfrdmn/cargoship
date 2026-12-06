@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/scttfrdmn/cargoship/pkg/launch"
 )
@@ -133,17 +134,17 @@ func absPath(path string) string {
 // wherever link/.. resolves. A ".." here comes before any link, so it is the
 // parent the OS takes too.
 func linkInPath(path string) string {
-	abs := path
-	if !filepath.IsAbs(abs) {
-		wd, err := os.Getwd()
-		if err != nil {
-			return ""
-		}
-		abs = wd + string(filepath.Separator) + path
+	abs, err := absAsWritten(path)
+	if err != nil {
+		return ""
 	}
 	vol := filepath.VolumeName(abs)
 	cur := vol + string(filepath.Separator)
-	for _, part := range strings.FieldsFunc(abs[len(vol):], func(r rune) bool { return os.IsPathSeparator(uint8(r)) }) {
+	// #1614: a separator is a byte below utf8.RuneSelf. uint8(r) took the
+	// low byte of any rune, so a component such as Яндекс (Я is U+042F) was
+	// split at "/" and Lstat failed, which hid a link after it.
+	isSep := func(r rune) bool { return r < utf8.RuneSelf && os.IsPathSeparator(byte(r)) }
+	for _, part := range strings.FieldsFunc(abs[len(vol):], isSep) {
 		switch part {
 		case ".":
 			continue
@@ -161,6 +162,32 @@ func linkInPath(path string) string {
 		}
 	}
 	return ""
+}
+
+// absAsWritten makes path absolute without cleaning it, which would take a
+// ".." after a link as text (#1614). A relative path is joined to the working
+// directory. On Windows a path can also be relative to a drive: \data is on
+// the working directory's drive, and C:data is in drive C's current
+// directory. Joining either to the working directory as text named another
+// directory.
+func absAsWritten(path string) (string, error) {
+	if filepath.IsAbs(path) {
+		return path, nil
+	}
+	vol := filepath.VolumeName(path)
+	rest := path[len(vol):]
+	if vol == "" && rest != "" && os.IsPathSeparator(rest[0]) { // \data
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		return filepath.VolumeName(wd) + rest, nil
+	}
+	base, err := filepath.Abs(vol + ".") // the working directory, or for C:data drive C's
+	if err != nil {
+		return "", err
+	}
+	return base + string(filepath.Separator) + rest, nil
 }
 
 // rootLinkTarget is where the symbolic link path points, made absolute
