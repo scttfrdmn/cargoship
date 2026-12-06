@@ -38,6 +38,13 @@ was stored before the signal, the upload is complete. Before v0.51.0 such a sign
 ran the failed-upload cleanup and removed the local state, so `--resume` started
 over.
 
+Since v0.52.0, `cargoship resume <upload-id>` stops on Ctrl-C or `SIGTERM` as an
+upload does. It saves the partial manifest and the upload's local resume state,
+exits `130` or `143`, and names the command that continues it. A resume that
+fails lists the errors that failed it, and keeps what it stored. Before v0.52.0
+a signal killed it mid-run, and a failure said only `resume did not complete
+successfully`.
+
 Resuming reads the partial manifest, skips those chunks, and uploads the rest.
 After a crash or `kill -9`, up to 30 seconds of work is done again. When the upload
 completes, the partial manifest and the local state are removed.
@@ -48,10 +55,12 @@ Run the **same** `cargoship upload` command again (same source, same destination
 What happens next depends on where it runs:
 
 - **In a terminal**, CargoShip shows the interrupted upload and asks
-  `Resume this upload? [Y/n]`. Since v0.52.0 it first checks that the
-  command's flags can resume it (see [What a resume keeps](#what-a-resume-keeps)),
-  and exits `2` before asking if they can't. Before v0.52.0 it asked, and
-  refused after a "yes".
+  `Resume this upload? [Y/n]`. A "no" starts a new upload, whatever the
+  command's flags. After a "yes", the flags are checked against what the
+  resume keeps (see [What a resume keeps](#what-a-resume-keeps)). If they
+  can't resume it, it exits `2`, and since v0.52.0 the message says that
+  answering no starts a new upload instead. With `--resume` there is no
+  prompt, and the flags are checked at once.
 - **In a script, cron job or CI** (no terminal on stdin), it doesn't ask and
   doesn't resume. It prints `Non-interactive terminal detected - skipping resume
   prompt and starting a fresh upload`, names `--resume`, and starts a **new**
@@ -187,18 +196,6 @@ when it started and was last saved, and its status. An upload is complete only o
 its final manifest is written. One that stored every file but was interrupted
 before that shows `Every file stored; resume writes the final manifest`: resume it
 to write the manifest.
-
-Since v0.52.0, `cargoship resume <upload-id>` stops on Ctrl-C or `SIGTERM` as an
-upload does. It saves the partial manifest, exits `130` or `143`, and names the
-command that continues it. A resume that fails lists the errors that failed it,
-and keeps what it stored. Before v0.52.0 a signal killed it mid-run, and a
-failure said only `resume did not complete successfully`.
-
-A resumed run, whether `cargoship resume` or `upload --resume`, doesn't update
-the local state file: it stays as the run that started the upload last saved it.
-So `cargoship resume list` shows that run's progress, and the next resume still
-finds the upload. The partial manifest in S3 records what every run stored, and
-a resume skips those chunks whatever the local state says.
 
 ## Cleaning up
 
