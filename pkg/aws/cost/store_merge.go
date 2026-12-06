@@ -357,7 +357,9 @@ func saveMerged(store BudgetStore, d ledgerDelta, wait func(attempt int)) error 
 		fresh, tok, err := store.Load()
 		if errors.Is(err, ErrBudgetStoreConflict) {
 			// #1609: writers kept moving the store's objects while it was read;
-			// back off and read it again, as after a Save's conflict.
+			// back off and read it again, as after a Save's conflict. The s3
+			// store reads once for these re-reads (s3Store.rereadSince), so its
+			// own retries aren't nested in these (the review's round 4).
 			lastErr = fmt.Errorf("read budget store before save: %w", err)
 			continue
 		}
@@ -379,11 +381,17 @@ func saveMerged(store BudgetStore, d ledgerDelta, wait func(attempt int)) error 
 // mergeSaveBackoff sleeps a jittered, exponentially growing interval so
 // contending writers spread out instead of colliding in lockstep.
 func mergeSaveBackoff(attempt int) {
+	time.Sleep(mergeSaveDelay(attempt))
+}
+
+// mergeSaveDelay is mergeSaveBackoff's interval for attempt: jittered, and
+// growing exponentially up to mergeSaveMaxWait.
+func mergeSaveDelay(attempt int) time.Duration {
 	wait := mergeSaveBaseWait << attempt
 	if wait <= 0 || wait > mergeSaveMaxWait {
 		wait = mergeSaveMaxWait
 	}
-	time.Sleep(wait/2 + jitter(wait/2))
+	return wait/2 + jitter(wait/2)
 }
 
 // jitter returns a random duration in [0, limit]. It reads crypto/rand, since

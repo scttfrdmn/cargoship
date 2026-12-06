@@ -210,6 +210,15 @@ creates gets the defaults in the table above, so it has threshold alerts unless
 you pass 0. Budgets live in the budget store only: no command reads budgets
 from the [config file](/guides/config/files).
 
+One exception, which no command creates: a project's cost alert threshold of 0
+takes the `alert_threshold` of a budget period that applies to the project, if
+there is one. That is a `budget_period` stored with the project's budget, or the
+active `cost_control.budget_periods` entry of a program that configures
+CargoShip's Go library with one. `budget set` writes no budget period, and
+`cargoship` reads no budget periods from the config file, so for a budget you
+set with `--cost-alert 0` there is no cost threshold alert. The volume threshold
+has no such fallback.
+
 ## Checking status
 
 ```bash

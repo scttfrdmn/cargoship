@@ -409,6 +409,16 @@ func (m *Manager) projectBudgetStatusAt(projectID string, now time.Time) (*Budge
 	// A legacy budget period configured for the project, or the active global
 	// one, still supplies a default alert threshold and a grant name. It no
 	// longer bounds the totals: enforcement never honoured it.
+	//
+	// The default is why a project's cost threshold of 0 is not always "no
+	// threshold alert": with a period that applies, 0 takes the period's
+	// alert_threshold. The store can't tell a 0 that was set from one that
+	// wasn't (alert_threshold is omitempty), and a set flag in
+	// config.ProjectBudget would reach every reader and writer of it, so the
+	// fallback stays, and the budgets guide says when it applies (the review's
+	// round 4). No command sets a budget period: `budget set` writes none, and
+	// the CLI reads no config-file periods. The volume threshold has no
+	// fallback.
 	period := m.configuredBudgetPeriod(projectBudget)
 	alertThreshold := projectBudget.AlertThreshold
 	grantName := ""

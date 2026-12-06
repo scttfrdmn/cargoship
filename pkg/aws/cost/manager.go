@@ -136,6 +136,13 @@ func validateConfigBudgets(cfg *config.CostControlConfig) error {
 		if err := validateBudgetLimits(b.MaxBudget, b.MaxVolumeGB, b.AlertThreshold, b.VolumeAlertThreshold); err != nil {
 			return fmt.Errorf("config file: cost_control.project_budgets[%q]: %w", id, err)
 		}
+		// Its own budget period, which configuredBudgetPeriod reads before
+		// the active global one (the review's round 4).
+		if p := b.BudgetPeriod; p != nil {
+			if err := validateBudgetLimits(p.MaxBudget, p.MaxVolumeGB, p.AlertThreshold, p.VolumeAlertThreshold); err != nil {
+				return fmt.Errorf("config file: cost_control.project_budgets[%q].budget_period: %w", id, err)
+			}
+		}
 	}
 	if g := cfg.GlobalBudget; g != nil {
 		if err := validateBudgetLimits(g.MaxBudget, g.MaxVolumeGB, g.AlertThreshold, g.VolumeAlertThreshold); err != nil {
@@ -187,6 +194,9 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 	}
 	if store == nil {
 		store = localStore{}
+	}
+	if s, ok := store.(*s3Store); ok && s.logger == nil {
+		s.logger = logger // its warnings go where the Manager's go (the review's round 4)
 	}
 	if err := validateConfigBudgets(cfg); err != nil {
 		return nil, err
