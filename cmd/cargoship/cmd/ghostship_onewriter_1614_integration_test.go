@@ -20,8 +20,9 @@ import (
 // writer, a cron --once beside a daemon, shared the writer's baseline file,
 // and the one on the older config could overwrite the newer baseline the other
 // had saved, so a restart accepted that older version again. A second agent
-// for the same writer and control prefix now exits 1, naming the pid of the
-// one that holds the writer's lock. Another writer, with its baseline in the
+// for the same writer and control prefix now exits 1, naming the host and
+// pid of the one that holds the writer's lock (review round 2: as its lock
+// file records them). Another writer, with its baseline in the
 // same directory, still runs, and once the daemon stops, --once runs too.
 func TestGhostshipRun_OneAgentPerWriter(t *testing.T) {
 	f := newFleetPull(t)
@@ -37,6 +38,9 @@ func TestGhostshipRun_OneAgentPerWriter(t *testing.T) {
 	require.Error(t, err, "a --once for writer w1 ran beside its daemon:\n%s", out)
 	assert.Equal(t, 1, ExitCode(err), "a second agent for a writer is an error, not a usage error: %v", err)
 	assert.Contains(t, err.Error(), fmt.Sprintf("pid %d", os.Getpid()), "the refusal names the holder's pid")
+	if host, hErr := os.Hostname(); hErr == nil {
+		assert.Contains(t, err.Error(), fmt.Sprintf("pid %d on host %s, started ", os.Getpid(), host), "and its host and start")
+	}
 
 	out, err = f.runOnce(t, "w2")
 	require.NoError(t, err, "writer w2 has its own lock:\n%s", out)

@@ -130,6 +130,15 @@ var ErrBaselineSuperseded = errors.New("superseded by a newer baseline")
 // has a higher version than b (#1614): saving it would let a restart accept
 // b's version again. One that doesn't verify, or doesn't parse, is replaced,
 // as the caller already decided what it records.
+//
+// The check is a Load and then a rename, not one atomic step: a baseline
+// saved between the two is replaced. The lock (Lock) is what keeps that from
+// happening. `ghostship run` takes the writer's lock before it loads or saves
+// the baseline and holds it until it exits, so no other agent for the writer
+// saves in between. Where the lock doesn't hold, this check only narrows the
+// window (review round 2 of #1614): on a network file system whose locks
+// another host doesn't see, or for an agent that runs without it because it
+// can't create the lock file, which can't write a baseline either.
 func (s *BaselineStore) Save(b Baseline, pub ed25519.PublicKey) error {
 	if cur, err := s.Load(b.Control, b.WriterID, pub); err == nil && cur.Version > b.Version {
 		return fmt.Errorf("fleet config baseline %s holds version %d, above version %d, so another process for writer %q "+

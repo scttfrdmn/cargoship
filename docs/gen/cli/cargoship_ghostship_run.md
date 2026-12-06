@@ -36,7 +36,8 @@ Stops cleanly on SIGINT/SIGTERM; --once runs a single cycle (for cron).
 
 With --config-url, one agent runs per writer and control prefix (#1614): it
 holds a lock in --config-baseline-dir while it runs, and a second one, --once
-included, exits 1 naming the pid of the first.
+included, exits 1 naming the host, pid and start time the first one recorded
+in its lock file.
 
 A cycle runs every scan_interval of the config (--config or --config-url), and a
 pulled config that changes it applies from the cycle that adopts it. --interval

@@ -3,10 +3,12 @@ package fleet
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // errLockHeld is what lockFile returns when another open file holds the lock.
@@ -18,19 +20,41 @@ var errLockHeld = errors.New("lock held")
 // (#1614), and an agent adopts only a config it can save (#1419).
 var ErrBaselineDirUnwritable = errors.New("the fleet config baseline directory can't be written")
 
+// ErrBaselineLockNotRegular means something other than a regular file is at a
+// writer's lock path: a symbolic link, a directory, a named pipe, or on
+// Windows a reparse point (review round 2 of #1614). The agent truncates and
+// writes its lock file, so Lock refuses to open one that could name another
+// file, and leaves it as it is.
+var ErrBaselineLockNotRegular = errors.New("not a regular file")
+
 // BaselineLockedError means another process holds a writer's baseline lock
 // (#1614): an agent for the same writer and control location is running.
+//
+// The holder's host, pid and start time are what its lock file records. They
+// are zero when the file records no holder, or when it couldn't have been
+// written: a lock file opened read-only holds only what an earlier holder
+// left (review round 2 of #1614).
 type BaselineLockedError struct {
 	Path     string // the lock file
 	WriterID string
 	Control  string
-	PID      int // the holder's process id, 0 when the lock file doesn't say
+	Host     string    // the holder's hostname, "" when the lock file doesn't say
+	PID      int       // the holder's process id on Host, 0 when the lock file doesn't say
+	Started  time.Time // when the holder took the lock, zero when the lock file doesn't say
 }
 
 func (e *BaselineLockedError) Error() string {
 	holder := "another process"
 	if e.PID > 0 {
-		holder = fmt.Sprintf("another process (pid %d)", e.PID)
+		var b strings.Builder
+		fmt.Fprintf(&b, "pid %d", e.PID)
+		if e.Host != "" {
+			fmt.Fprintf(&b, " on host %s", e.Host)
+		}
+		if !e.Started.IsZero() {
+			fmt.Fprintf(&b, ", started %s", e.Started.UTC().Format(time.RFC3339))
+		}
+		holder = "another process (" + b.String() + ")"
 	}
 	return fmt.Sprintf("%s holds the lock %s for writer %q at %s", holder, e.Path, e.WriterID, e.Control)
 }
@@ -48,16 +72,20 @@ func (s *BaselineStore) LockPath(control, writerID string) string {
 }
 
 // Lock takes the exclusive lock on the baseline of writerID at control, without
-// waiting, and writes this process's id into the lock file (#1614). Two agents
-// for one writer share its baseline, and the one on an older config could save
-// it over a newer one. The lock is advisory, and is held until Close or the
-// process exits. When another process holds it, the error is a
-// *BaselineLockedError naming that process's id. The lock file stays behind;
-// a later Lock reuses it.
+// waiting, and records this process in the lock file as host=<hostname>
+// pid=<n> started=<RFC3339> (#1614). Two agents for one writer share its
+// baseline, and the one on an older config could save it over a newer one.
+// The lock is advisory, and is held until Close or the process exits. When
+// another process holds it, the error is a *BaselineLockedError with the
+// holder its lock file records. The lock file stays behind; a later Lock
+// reuses it.
 //
 // A lock file that exists but can't be written, as on a read-only file
-// system, is locked opened for reading. When there is none and it can't be
-// created, the error wraps ErrBaselineDirUnwritable.
+// system, is locked opened for reading, and records nothing: a refusal then
+// names no holder, as what the file says was left by an earlier one. When
+// there is none and it can't be created, the error wraps
+// ErrBaselineDirUnwritable. Anything at the lock path that isn't a regular
+// file is refused with an error wrapping ErrBaselineLockNotRegular.
 //
 // A lock file on a network file system (NFS, SMB) may not be seen as locked
 // by another host, so keep the baseline directory on a local disk.
@@ -66,30 +94,89 @@ func (s *BaselineStore) Lock(control, writerID string) (*BaselineLock, error) {
 		return nil, fmt.Errorf("%w: create %s: %w", ErrBaselineDirUnwritable, s.dir, err)
 	}
 	path := s.LockPath(control, writerID)
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600) // #nosec G304 -- a fixed name under the agent's own state directory
+	f, readOnly, err := openLockFile(path)
 	if err != nil {
-		rf, rErr := os.Open(path) // #nosec G304 -- as above
-		switch {
-		case errors.Is(rErr, fs.ErrNotExist):
-			return nil, fmt.Errorf("%w: create %s: %w", ErrBaselineDirUnwritable, path, err)
-		case rErr != nil:
-			return nil, fmt.Errorf("open fleet config baseline lock %s: %w", path, err)
-		}
-		f = rf
+		return nil, err
 	}
 	if err := lockFile(f); err != nil {
-		_ = f.Close()
-		if errors.Is(err, errLockHeld) {
-			return nil, &BaselineLockedError{Path: path, WriterID: writerID, Control: control, PID: lockHolder(path)}
+		defer func() { _ = f.Close() }()
+		if !errors.Is(err, errLockHeld) {
+			return nil, fmt.Errorf("lock fleet config baseline %s: %w", path, err)
 		}
-		return nil, fmt.Errorf("lock fleet config baseline %s: %w", path, err)
+		held := &BaselineLockedError{Path: path, WriterID: writerID, Control: control}
+		// A lock file this process can't write, its holder couldn't write
+		// either. The record is read from the file this process opened, so
+		// a link put at the path since isn't followed.
+		if r := readLockRecord(f); r != nil && !readOnly {
+			held.Host, held.PID, held.Started = r.Host, r.PID, r.Started
+		}
+		return nil, held
 	}
-	// The pid is only for the refusal a second agent prints; the lock is
-	// held whether or not it was written.
-	if f.Truncate(0) == nil {
-		_, _ = f.WriteAt([]byte(strconv.Itoa(os.Getpid())+"\n"), 0)
+	// The record is only for the refusal a second agent prints; the lock is
+	// held whether or not it was written. Between the lock and the write the
+	// file still holds the previous holder's record, whose start time then
+	// gives it away.
+	if !readOnly && f.Truncate(0) == nil {
+		_, _ = f.WriteAt(lockRecord(time.Now()), 0)
 	}
 	return &BaselineLock{f: f}, nil
+}
+
+// openLockFile opens the lock file at path for reading and writing, creating
+// it, or, when it can't be written, for reading only (readOnly). It refuses,
+// with an error wrapping ErrBaselineLockNotRegular, anything at path that
+// isn't a regular file (review round 2 of #1614): the open doesn't follow a
+// symbolic link (openLock), and what it opened must be a regular file, so the
+// agent can't be made to truncate and write another file, or to create one.
+func openLockFile(path string) (f *os.File, readOnly bool, err error) {
+	f, err = openLock(path, true)
+	if err != nil {
+		// Checked before the read-only open, which would wait on a named
+		// pipe for a writer.
+		if fi, lErr := os.Lstat(path); lErr == nil && !fi.Mode().IsRegular() {
+			return nil, false, lockNotRegular(path, fi.Mode())
+		}
+		rf, rErr := openLock(path, false)
+		switch {
+		case errors.Is(rErr, fs.ErrNotExist):
+			return nil, false, fmt.Errorf("%w: create %s: %w", ErrBaselineDirUnwritable, path, err)
+		case rErr != nil:
+			return nil, false, fmt.Errorf("open fleet config baseline lock %s: %w", path, err)
+		}
+		f, readOnly = rf, true
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, false, fmt.Errorf("stat fleet config baseline lock %s: %w", path, err)
+	}
+	if !fi.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, false, lockNotRegular(path, fi.Mode())
+	}
+	return f, readOnly, nil
+}
+
+// lockNotRegular is the refusal of a lock path that holds mode's kind of file.
+func lockNotRegular(path string, mode fs.FileMode) error {
+	what := "something else"
+	switch {
+	case mode&fs.ModeSymlink != 0:
+		what = "a symbolic link"
+	case mode.IsDir():
+		what = "a directory"
+	case mode&fs.ModeNamedPipe != 0:
+		what = "a named pipe"
+	case mode&fs.ModeSocket != 0:
+		what = "a socket"
+	case mode&fs.ModeDevice != 0:
+		what = "a device"
+	case mode&fs.ModeIrregular != 0:
+		what = "a reparse point"
+	}
+	return fmt.Errorf("fleet config baseline lock %s is %s, %w (#1614): the agent writes its lock file, so it won't "+
+		"open one that could name another file. Remove it, and check what put it there; the agent creates the lock "+
+		"file afresh", path, what, ErrBaselineLockNotRegular)
 }
 
 // Close releases the lock.
@@ -106,16 +193,93 @@ func (l *BaselineLock) Close() error {
 	return cErr
 }
 
-// lockHolder reads the process id the holder wrote into the lock file, 0 when
-// it can't be read: the holder may not have written it yet.
-func lockHolder(path string) int {
-	data, err := os.ReadFile(path) // #nosec G304 -- a fixed name under the agent's own state directory
-	if err != nil {
-		return 0
+// maxLockRecord bounds the lock record read back: a whole one is under 300
+// bytes.
+const maxLockRecord = 512
+
+// lockHolderRecord is the holder a lock file records (review round 2 of
+// #1614): host=<hostname> pid=<n> started=<RFC3339>, the host left out when
+// the holder has no hostname a record can carry.
+type lockHolderRecord struct {
+	Host    string
+	PID     int
+	Started time.Time
+}
+
+// lockRecord is this process's lock record, taken at now.
+func lockRecord(now time.Time) []byte {
+	rec := fmt.Sprintf("pid=%d started=%s\n", os.Getpid(), now.UTC().Format(time.RFC3339))
+	if host, err := os.Hostname(); err == nil && validLockHost(host) {
+		rec = "host=" + host + " " + rec
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil || pid <= 0 {
-		return 0
+	return []byte(rec)
+}
+
+// readLockRecord reads the record at the start of f, nil when there is no
+// whole one: the holder may not have written it yet.
+func readLockRecord(f *os.File) *lockHolderRecord {
+	buf := make([]byte, maxLockRecord+1)
+	n, err := f.ReadAt(buf, 0)
+	if (err != nil && !errors.Is(err, io.EOF)) || n > maxLockRecord {
+		return nil
 	}
-	return pid
+	return parseLockRecord(buf[:n])
+}
+
+// parseLockRecord parses one record line, nil unless it is a whole one: a
+// positive pid, an RFC 3339 start time, an optional hostname of the
+// characters a hostname has, and nothing else. A refusal quotes the record,
+// so nothing else a damaged or planted file says gets into it.
+func parseLockRecord(data []byte) *lockHolderRecord {
+	line, ok := strings.CutSuffix(string(data), "\n")
+	if !ok || strings.ContainsAny(line, "\r\n") {
+		return nil
+	}
+	var r lockHolderRecord
+	seen := map[string]bool{}
+	for _, field := range strings.Split(line, " ") {
+		k, v, ok := strings.Cut(field, "=")
+		if !ok || seen[k] {
+			return nil
+		}
+		seen[k] = true
+		var err error
+		switch k {
+		case "host":
+			if !validLockHost(v) {
+				return nil
+			}
+			r.Host = v
+		case "pid":
+			if r.PID, err = strconv.Atoi(v); err != nil || r.PID <= 0 {
+				return nil
+			}
+		case "started":
+			if r.Started, err = time.Parse(time.RFC3339, v); err != nil {
+				return nil
+			}
+		default:
+			return nil
+		}
+	}
+	if r.PID == 0 || r.Started.IsZero() {
+		return nil
+	}
+	return &r
+}
+
+// validLockHost reports whether host is a hostname a lock record carries: 1
+// to 253 letters, digits, dots, hyphens and underscores.
+func validLockHost(host string) bool {
+	if host == "" || len(host) > 253 {
+		return false
+	}
+	for _, c := range []byte(host) {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '.', c == '-', c == '_':
+		default:
+			return false
+		}
+	}
+	return true
 }

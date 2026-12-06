@@ -112,24 +112,12 @@ func TestBaselineStore_LockUnwritable(t *testing.T) {
 }
 
 // TestBaselineLockedError_UnknownPID: a lock file that names no process (the
-// holder hasn't written it yet) still gives a refusal, without a pid.
+// holder hasn't written it yet) still gives a refusal, without a pid. Which
+// lock files name none is TestParseLockRecord's.
 func TestBaselineLockedError_UnknownPID(t *testing.T) {
 	e := &BaselineLockedError{Path: "/x/a.lock", WriterID: "w1", Control: "s3://b/fleet/w1/"}
 	if got := e.Error(); strings.Contains(got, "pid") || !strings.Contains(got, "another process holds") {
 		t.Errorf("Error() = %q", got)
-	}
-	dir := t.TempDir()
-	for name, body := range map[string]string{"empty": "", "junk": "x\n", "negative": "-4\n"} {
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if pid := lockHolder(path); pid != 0 {
-			t.Errorf("lockHolder(%s) = %d, want 0", name, pid)
-		}
-	}
-	if pid := lockHolder(filepath.Join(dir, "missing")); pid != 0 {
-		t.Errorf("lockHolder(missing) = %d, want 0", pid)
 	}
 }
 
