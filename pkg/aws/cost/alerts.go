@@ -109,8 +109,9 @@ type BudgetAlert struct {
 	condition string
 
 	// scope is which global budget a global alert is about, for its cooldown
-	// (the #1679 review): "global:team", "global:monthly" or
-	// "global:period:<type>". Empty for every other alert. It isn't sent.
+	// (the #1679 review): "global:team", "global:monthly:<yyyy-mm>" or
+	// "global:period:<type>:<start>" (globalBudgets). Empty for every other
+	// alert. It isn't sent.
 	scope string
 }
 
@@ -994,10 +995,12 @@ type globalBudget struct {
 
 // globalBudgets returns each global budget that is configured: the team
 // ceiling ("global:team"), then the active budget period
-// ("global:period:<type>") or else the legacy monthly budget
-// ("global:monthly"). Each has a cooldown scope of its own (the #1679
-// review): they shared "global", so the first to alert held back the
-// other's alerts of the same type for the cooldown period.
+// ("global:period:<type>:<start>") or else the legacy monthly budget
+// ("global:monthly:<yyyy-mm>"). Each has a cooldown scope of its own (the
+// #1679 review): they shared "global", so the first to alert held back the
+// other's alerts of the same type for the cooldown period. A period's scope
+// has the period's start, so an alert sent at the end of one period doesn't
+// hold back the next period's (round 5). The team ceiling has no period.
 func (m *Manager) globalBudgets() []globalBudget {
 	var out []globalBudget
 	if gb := m.config.GlobalBudget; gb != nil && (gb.MaxBudget > 0 || gb.MaxVolumeGB > 0) {
@@ -1009,10 +1012,13 @@ func (m *Manager) globalBudgets() []globalBudget {
 		if i < 0 || i >= len(m.config.BudgetPeriods) {
 			i = 0 // as GetBudgetStatus picks it
 		}
-		scope := "global:period:" + string(m.config.BudgetPeriods[i].Type)
-		out = append(out, globalBudget{scope: scope, status: m.GetGlobalBudgetStatus()})
+		status := m.GetGlobalBudgetStatus()
+		scope := "global:period:" + string(m.config.BudgetPeriods[i].Type) + ":" + status.PeriodStart
+		out = append(out, globalBudget{scope: scope, status: status})
 	case m.config.MaxMonthlyBudget > 0:
-		out = append(out, globalBudget{scope: "global:monthly", status: m.GetGlobalBudgetStatus()})
+		// The month GetCurrentMonthCosts totals.
+		scope := "global:monthly:" + time.Now().Format("2006-01")
+		out = append(out, globalBudget{scope: scope, status: m.GetGlobalBudgetStatus()})
 	}
 	return out
 }

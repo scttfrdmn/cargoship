@@ -19,13 +19,13 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 )
 
-// cooldownFileForTest is where the alert cooldowns of a test's Manager are
-// kept: beside its budget store file (isolateBudgetStore).
+// cooldownFileForTest is where the alert cooldowns of a test's Manager on the
+// default store (isolateBudgetStore's) are kept.
 func cooldownFileForTest(t *testing.T) string {
 	t.Helper()
-	p, err := budgetStorePath()
+	p, err := alertCooldownsPath(localStore{})
 	require.NoError(t, err)
-	return filepath.Join(filepath.Dir(p), "alert_cooldowns.json")
+	return p
 }
 
 // TestCooldown_EachGlobalBudgetHasItsOwn pins the #1679 review's point 8:

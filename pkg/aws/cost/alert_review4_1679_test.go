@@ -76,11 +76,11 @@ func TestCooldown_DeletingTheFileClearsThem(t *testing.T) {
 	assert.Len(t, log.types(), 2)
 }
 
-// TestCooldown_KeptBesideTheStoreItWasBuiltOn pins point 2: the path came
-// from budgetStorePath, which knows only CARGOSHIP_BUDGET_STORE and the
-// default, so a store named by --store or cost_control.budget_store_location
-// had its cooldowns kept beside the default store.
-func TestCooldown_KeptBesideTheStoreItWasBuiltOn(t *testing.T) {
+// TestCooldown_KeptForTheStoreItWasBuiltOn pins point 2: the path came from
+// budgetStorePath, which knows only CARGOSHIP_BUDGET_STORE and the default, so
+// a store named by --store or cost_control.budget_store_location had the
+// default store's cooldowns.
+func TestCooldown_KeptForTheStoreItWasBuiltOn(t *testing.T) {
 	testutil.RequireNoGoroutineLeak(t)
 	isolateBudgetStore(t)
 	srv, log := newAlertLog(t)
@@ -96,17 +96,22 @@ func TestCooldown_KeptBesideTheStoreItWasBuiltOn(t *testing.T) {
 	require.NoError(t, mgr.RecordCompletedUpload(ctx, "f", 2*gib, 1, config.StorageClassStandard, "us-east-1", "j1", "p", nil))
 	require.Len(t, log.types(), 1)
 
-	assert.FileExists(t, filepath.Join(filepath.Dir(store), alertCooldownsFile))
-	assert.NoFileExists(t, cooldownFileForTest(t), "not beside the default store")
+	own, err := alertCooldownsPath(localStore{path: store})
+	require.NoError(t, err)
+	assert.FileExists(t, own)
+	assert.NoFileExists(t, cooldownFileForTest(t), "not the default store's")
 }
 
 // TestCooldown_AnS3StoresAreKeptInTheDataDirectory: with an s3:// store the
-// cooldowns stay per host, in cargoship's data directory.
+// cooldowns stay per host, in cargoship's data directory, named for the store.
 func TestCooldown_AnS3StoresAreKeptInTheDataDirectory(t *testing.T) {
 	isolateBudgetStore(t)
 	path, err := alertCooldownsPath(newTestS3Store(newFakeS3()))
 	require.NoError(t, err)
-	assert.Equal(t, filepath.Join(os.Getenv("XDG_DATA_HOME"), "cargoship", alertCooldownsFile), path)
+	assert.Equal(t, filepath.Join(os.Getenv("XDG_DATA_HOME"), "cargoship"), filepath.Dir(path))
+	local, err := alertCooldownsPath(localStore{})
+	require.NoError(t, err)
+	assert.NotEqual(t, local, path, "apart from the local store's")
 }
 
 // TestCooldown_AShortPeriodKeepsALongOnesEntries pins point 4: a save pruned

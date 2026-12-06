@@ -15,8 +15,11 @@ it recorded spend for, if that project has one, and the global budgets
 the run records its spend: a long-running `ghostship run` checks a budget set
 after it started. A run that finds a budget past a threshold sends each alert
 unless the cooldown described below holds it back. It also logs each alert as a
-warning, even with no channel configured. The log has a cooldown of its own,
-like a channel's: a repeat within it is logged at debug level.
+warning on stderr, even with no channel configured. The log's cooldown is the
+process's own, not shared with other processes: each `upload` warns about each
+alert it finds, whatever a cron job or a daemon on the host has sent, and a
+long-running `ghostship run` warns once per cooldown period, logging a repeat
+within it at debug level.
 Stale-writer alerts come from `cargoship fleet monitor`. Nothing is sent
 between those runs.
 
@@ -230,30 +233,30 @@ longer holds back the project's `cost_over_budget` critical, and a writer's
 `stale_writer` alert no longer holds back the budget alerts of the project with
 the same name (a ghostship writer's budget project is its writer id). Each
 global budget has a cooldown of its own: the `budget set --global` ceiling, and
-the legacy monthly budget or the active budget period. The `stale_writer`
+the legacy monthly budget or the active budget period. A monthly budget's or a
+budget period's cooldown is per period, so an alert sent at the end of one
+month doesn't hold back the next month's. The `stale_writer`
 alerts about a writer each have their own cooldown, one per condition (stale,
 no usable heartbeat, unhealthy), as does an empty-fleet alert. An unhealthy
 alert doesn't hold back the writer's stale alert when its host stops reporting.
 
-Since v0.52.0 the cooldown is kept in a file, `alert_cooldowns.json`, so the
-processes on one host share it. Each `upload` or `fleet monitor --once` run from
-cron is held by the alerts the runs before it sent. A long-running `fleet
-monitor` or `ghostship run` re-reads the file when it changes, so it is held by
-an alert a cron run sent after it started. The file is kept:
+Since v0.52.0 a channel's cooldown is kept in a file, so the processes on one
+host share it. Each `upload` or `fleet monitor --once` run from cron is held by
+the alerts the runs before it sent. A long-running `fleet monitor` or
+`ghostship run` re-reads the file when it changes, so it is held by an alert a
+cron run sent after it started.
 
-- beside a local budget store's file: the default (`~/.cargoship/budgets.json`,
-  or `$XDG_DATA_HOME/cargoship/budgets.json`), or the file that `--store`,
-  `cost_control.budget_store_location` or `CARGOSHIP_BUDGET_STORE` names;
-- with an `s3://` budget store, in this host's data directory
-  (`~/.cargoship/`, or `$XDG_DATA_HOME/cargoship/`). The budgets are shared
-  through S3, but the cooldown is not.
-
-The file is per host or container either way. A host or container whose data
-directory isn't kept (a container without a volume for it) starts each run with
-no cooldown and sends every alert it finds. Each entry expires after the
-cooldown period of the process that sent the alert. An entry dated in the
-future (the clock was set back) is dropped. A file that can't be read is logged
-and treated as empty. Deleting the file clears every cooldown.
+The file is in this host's data directory (`~/.cargoship/`, or
+`$XDG_DATA_HOME/cargoship/`), one per budget store:
+`alert_cooldowns-<hash>.json`, the hash naming the store (a local store's file,
+or an `s3://` store's bucket and prefix). It is per host or container: a budget
+store on NFS or EFS, or in S3, shares the budgets between hosts, but not the
+cooldown. A host or container whose data directory isn't kept (a container
+without a volume for it) starts each run with no cooldown and sends every alert
+it finds. Each entry expires after the cooldown period of the process that sent
+the alert. An entry dated in the future (the clock was set back) is dropped. A
+file that can't be read is logged and holds nothing back. Deleting the file
+clears every cooldown; a running process clears its own when it next checks.
 
 The cooldown is tracked per channel and starts only when that channel delivers.
 If an alert fails, for example because Slack is unreachable, the next check

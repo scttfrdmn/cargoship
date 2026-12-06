@@ -33,6 +33,7 @@ type Manager struct {
 	reporter      *CostReporter
 	budgetTracker *BudgetTracker
 	notifier      *BudgetAlertNotifier // Issue #133: Budget alert notifier
+	logCooldowns  *alertCooldowns      // the log's cooldown, in this process's memory only (logAlert)
 	alertConfig   *BudgetAlertConfig   // #630: persisted alert config (nil = defaults); secrets sourced from env
 	store         BudgetStore          // #246: durable budget limits + cost ledger
 	logger        *slog.Logger
@@ -199,9 +200,9 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 		effectiveAlert = DefaultBudgetAlertConfig()
 	}
 	notifier := NewBudgetAlertNotifier(withSecretsFromEnv(effectiveAlert), awsCfg)
-	// #1680: the cooldowns are kept in a file on this host, beside the store's
-	// file, so the next process (an hourly cron upload, `fleet monitor
-	// --once`) doesn't resend what this one sent.
+	// #1680: the cooldowns are kept in a file on this host, in its data
+	// directory and named for the store, so the next process (an hourly cron
+	// upload, `fleet monitor --once`) doesn't resend what this one sent.
 	if path, err := alertCooldownsPath(store); err != nil {
 		logger.Warn("no place to keep the alert cooldowns; the next process may resend an alert this one sends", "error", err)
 	} else {
@@ -214,6 +215,7 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 		reporter:      reporter,
 		budgetTracker: budgetTracker,
 		notifier:      notifier,
+		logCooldowns:  newAlertCooldowns(),
 		alertConfig:   loadedAlert,
 		store:         store,
 		logger:        logger.With("component", "cost-manager"),
@@ -249,11 +251,12 @@ func (m *Manager) currentState() LedgerState {
 // carried forward as totals (#1275). A store that cannot be read is never
 // written.
 //
-// A save then adopts what it wrote, as Reload adopts what it reads: the
-// store's budgets, spend and alert config, with this process's changes merged
-// in. A long-running process (ghostship run) built its Manager once, so the
-// alert check after it recorded spend never saw a budget set since it started
-// (the #1679 review). The save had read the store anyway.
+// A save then adopts the budgets and spend it wrote, as Reload adopts what it
+// reads: the store's, with this process's changes merged in. A long-running
+// process (ghostship run) built its Manager once, so the alert check after it
+// recorded spend never saw a budget set since it started (the #1679 review).
+// The save had read the store anyway. It doesn't adopt the alert config
+// (adopt says why); Reload does.
 func (m *Manager) saveState() error {
 	if m.store == nil {
 		m.store = localStore{}
@@ -290,14 +293,22 @@ func (s savingStore) Save(state LedgerState, token Token) error {
 	return nil
 }
 
-// adopt makes view, the store's state with the config file's budgets on top
-// (withFileBudgets), this Manager's view and its baseline.
+// adopt makes the budgets and spend of view, the state a save wrote with the
+// config file's budgets on top (withFileBudgets), this Manager's, and view
+// its baseline.
+//
+// It keeps this Manager's alert config, and its baseline says so, so the next
+// save doesn't write it back over another process's. Adopting the store's
+// rebuilt the notifier with the secrets of the environment only, so a
+// webhook URL or SMTP password this process was given (UpdateAlertConfig)
+// was dropped by a save of the store another process had changed (the #1679
+// review, round 5). The next Reload adopts the store's alert config.
 func (m *Manager) adopt(view LedgerState) {
 	m.config.ProjectBudgets = view.ProjectBudgets
 	m.config.GlobalBudget = view.GlobalBudget
 	m.reporter.SeedRecords(view.Records)
 	m.reporter.SeedCarried(view.Carried)
-	m.adoptAlertConfig(view.AlertConfig)
+	view.AlertConfig = m.alertConfig
 	m.baseline = fingerprintLedger(view)
 }
 
@@ -816,8 +827,15 @@ func (m *Manager) logAndNotify(ctx context.Context, projectID string) error {
 // logChannel is the log's cooldown channel.
 const logChannel = "log"
 
-// logAlert logs a: as a warning, once per cooldown period on this host for
-// its scope and type, as a channel delivers it, and at debug level otherwise.
+// logAlert logs a: as a warning, once per cooldown period in this process for
+// its scope and type, and at debug level otherwise.
+//
+// The log's cooldown is this process's alone (m.logCooldowns), never the
+// cooldown file the channels share: an interactive `upload` warns on stderr
+// at each run, which may be the only signal its user gets, and a long-running
+// `ghostship run` once per cooldown. Kept in the file, a cron run or a daemon
+// on the host silenced the interactive user's warning (the #1679 review,
+// round 5).
 func (m *Manager) logAlert(a *BudgetAlert) {
 	attrs := []any{"type", a.Type, "severity", a.Severity,
 		"project_id", a.ProjectID, "global", a.IsGlobal, "description", a.Description}
@@ -825,14 +843,17 @@ func (m *Manager) logAlert(a *BudgetAlert) {
 		m.logger.Warn("budget alert", attrs...)
 		return
 	}
+	if m.logCooldowns == nil {
+		m.logCooldowns = newAlertCooldowns()
+	}
 	k := cooldownKey{scope: alertScope(a), kind: a.Type, condition: a.condition, channel: logChannel}
 	period := m.notifier.config.CooldownPeriod
-	if why := m.notifier.cooldowns.reserve(k, period); why != "" {
+	if why := m.logCooldowns.reserve(k, period); why != "" {
 		m.logger.Debug("budget alert", append(attrs, "held", why)...)
 		return
 	}
 	m.logger.Warn("budget alert", attrs...)
-	m.notifier.cooldowns.delivered(k, period)
+	m.logCooldowns.delivered(k, period)
 }
 
 // generateScheduledReports generates reports according to schedule
