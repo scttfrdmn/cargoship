@@ -56,7 +56,7 @@ Only these keys change what a command does; a command-line flag wins over each:
 
 Every other key below is accepted and validated but has **no effect**. Each run
 names a file's unread keys on stderr, and `cargoship config --validate` lists them
-(it still exits 0). The rest of `cost_control` isn't read: budgets live in the
+and counts each as a warning (it still exits 0). The rest of `cost_control` isn't read: budgets live in the
 budget store (`cargoship budget set`). A file that sets a budget there
 (`cost_control.project_budgets`, `global_budget`, `budget_periods`,
 `max_monthly_budget` or `alert_threshold`) is refused by every budget-checked
@@ -225,11 +225,21 @@ discounts, and aren't modelled.
 
 `cargoship config --validate` enforces: `storage.default_storage_class`, when set,
 is one of the seven valid classes (`aws.region` is optional);
-`upload.max_concurrency` is 1–100; `metrics.namespace` is set when metrics are
-enabled; `logging.level` is one of debug/info/warn/error; `cargohold.shard_count`
+`upload.max_concurrency` is positive (above 100 is a warning);
+`metrics.namespace` is set when metrics are enabled (a warning);
+`logging.level` is one of debug/info/warn/error; `cargohold.shard_count`
 is 1–100 and `shard_strategy` is one of round-robin/hash/size/type/directory;
 `cargohold.compression_level` is 1–22; `magika.batch_size` is 1–10000 and
 `magika.timeout` parses as a duration.
+
+It ticks ✅ only beside a key from [Which keys are read](#which-keys-are-read).
+The `upload`, `metrics`, `logging` and `cargohold` values, defaults included, are
+checked but shown with ℹ️ and "(not read)", since no command reads them. Then it
+lists the file's keys that have no effect, and its "Warnings: N" counts each of
+them as well as each ⚠️ check. Before v0.52.0 those keys weren't counted, so a
+file of unread keys could validate with "Warnings: 0" under the list of them, and
+the defaults nothing reads were ticked
+([#1630](https://github.com/scttfrdmn/cargoship/issues/1630)).
 
 ::: tip
 `cargoship config --generate` prints every key CargoShip reads, commented out, so

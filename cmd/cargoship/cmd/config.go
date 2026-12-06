@@ -234,7 +234,9 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 	fmt.Printf("  ✅ SSE Encryption: %t\n", cfg.Storage.SSEEncryption)
 	fmt.Println()
 
-	// Validate Upload Configuration
+	// Validate Upload Configuration. #1630: no command reads the upload,
+	// metrics, logging or cargohold keys, so their lines are ℹ️ "(not read)",
+	// not ✅, though their values are still checked.
 	fmt.Println("Upload Configuration:")
 	if cfg.Upload.MaxConcurrency <= 0 {
 		errors = append(errors, "Max concurrency must be positive")
@@ -243,7 +245,7 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 		warnings = append(warnings, fmt.Sprintf("Max concurrency is very high (%d), may cause resource issues", cfg.Upload.MaxConcurrency))
 		fmt.Printf("  ⚠️  Max Concurrency: %d (high)\n", cfg.Upload.MaxConcurrency)
 	} else {
-		fmt.Printf("  ✅ Max Concurrency: %d\n", cfg.Upload.MaxConcurrency)
+		fmt.Printf("  ℹ️  Max Concurrency: %d (not read)\n", cfg.Upload.MaxConcurrency)
 	}
 
 	// Validate chunk size
@@ -257,7 +259,7 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 			warnings = append(warnings, "Chunk size below S3 minimum (5MB) for multipart uploads")
 			fmt.Printf("  ⚠️  Chunk Size: %s (below 5MB minimum)\n", chunkSize)
 		} else {
-			fmt.Printf("  ✅ Chunk Size: %s\n", chunkSize)
+			fmt.Printf("  ℹ️  Chunk Size: %s (not read)\n", chunkSize)
 		}
 	} else {
 		// #1449: a note, not a warning; it was printed as ⚠️ and not counted,
@@ -278,22 +280,22 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 			errors = append(errors, fmt.Sprintf("Invalid compression type: %s", cfg.Upload.CompressionType))
 			fmt.Printf("  ❌ Compression: %s (invalid)\n", cfg.Upload.CompressionType)
 		} else {
-			fmt.Printf("  ✅ Compression: %s\n", cfg.Upload.CompressionType)
+			fmt.Printf("  ℹ️  Compression: %s (not read)\n", cfg.Upload.CompressionType)
 		}
 	}
 
-	fmt.Printf("  ✅ Adaptive Sizing: %t\n", cfg.Upload.EnableAdaptiveSizing)
+	fmt.Printf("  ℹ️  Adaptive Sizing: %t (not read)\n", cfg.Upload.EnableAdaptiveSizing)
 	fmt.Println()
 
 	// Validate Metrics Configuration
 	fmt.Println("Metrics Configuration:")
-	fmt.Printf("  ✅ Enabled: %t\n", cfg.Metrics.Enabled)
+	fmt.Printf("  ℹ️  Enabled: %t (not read)\n", cfg.Metrics.Enabled)
 	if cfg.Metrics.Enabled {
 		if cfg.Metrics.Namespace == "" {
 			warnings = append(warnings, "Metrics enabled but namespace not set")
 			fmt.Println("  ⚠️  Namespace: Not set")
 		} else {
-			fmt.Printf("  ✅ Namespace: %s\n", cfg.Metrics.Namespace)
+			fmt.Printf("  ℹ️  Namespace: %s (not read)\n", cfg.Metrics.Namespace)
 		}
 	}
 	fmt.Println()
@@ -312,7 +314,7 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 		errors = append(errors, fmt.Sprintf("Invalid log level: %s", cfg.Logging.Level))
 		fmt.Printf("  ❌ Level: %s (invalid)\n", cfg.Logging.Level)
 	} else if cfg.Logging.Level != "" {
-		fmt.Printf("  ✅ Level: %s\n", cfg.Logging.Level)
+		fmt.Printf("  ℹ️  Level: %s (not read)\n", cfg.Logging.Level)
 	} else {
 		fmt.Println("  ℹ️  Level: Not set (will use default)")
 	}
@@ -320,13 +322,13 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 
 	// Validate the sharding configuration, the cargohold: section (Issue #101)
 	fmt.Println("Sharding Configuration (cargohold:):")
-	fmt.Printf("  ✅ Enabled: %t\n", cfg.CargoHold.Enable)
+	fmt.Printf("  ℹ️  Enabled: %t (not read)\n", cfg.CargoHold.Enable)
 
 	if cfg.CargoHold.ShardCount < 1 || cfg.CargoHold.ShardCount > 100 {
 		errors = append(errors, fmt.Sprintf("Invalid shard count: %d (must be 1-100)", cfg.CargoHold.ShardCount))
 		fmt.Printf("  ❌ Shard Count: %d (invalid)\n", cfg.CargoHold.ShardCount)
 	} else {
-		fmt.Printf("  ✅ Shard Count: %d\n", cfg.CargoHold.ShardCount)
+		fmt.Printf("  ℹ️  Shard Count: %d (not read)\n", cfg.CargoHold.ShardCount)
 	}
 
 	// #316: single source of truth for the valid set, shared with the
@@ -336,14 +338,14 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 		errors = append(errors, fmt.Sprintf("Invalid shard strategy: %s", cfg.CargoHold.ShardStrategy))
 		fmt.Printf("  ❌ Shard Strategy: %s (invalid)\n", cfg.CargoHold.ShardStrategy)
 	} else {
-		fmt.Printf("  ✅ Shard Strategy: %s\n", cfg.CargoHold.ShardStrategy)
+		fmt.Printf("  ℹ️  Shard Strategy: %s (not read)\n", cfg.CargoHold.ShardStrategy)
 	}
 
 	if cfg.CargoHold.CompressionLevel < 1 || cfg.CargoHold.CompressionLevel > 22 {
 		errors = append(errors, fmt.Sprintf("Invalid compression level: %d (must be 1-22)", cfg.CargoHold.CompressionLevel))
 		fmt.Printf("  ❌ Compression Level: %d (invalid)\n", cfg.CargoHold.CompressionLevel)
 	} else {
-		fmt.Printf("  ✅ Compression Level: %d\n", cfg.CargoHold.CompressionLevel)
+		fmt.Printf("  ℹ️  Compression Level: %d (not read)\n", cfg.CargoHold.CompressionLevel)
 	}
 	fmt.Println()
 
@@ -354,6 +356,14 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 	// be dropped, so the file validated while every command refused it.
 	if s, err := config.LoadFileSettings(configFile); err == nil {
 		printConfigKeyReport(os.Stdout, s)
+		// #1630: each one is a warning, counted in the summary. They were
+		// listed, then summed up as "Warnings: 0".
+		for _, k := range s.Unread {
+			warnings = append(warnings, k+" is set, but CargoShip doesn't read it (no effect)")
+		}
+		for _, k := range s.CostControl {
+			warnings = append(warnings, k+" is set, but CargoShip doesn't read it (budgets live in the budget store)")
+		}
 	} else {
 		errors = append(errors, err.Error())
 		fmt.Printf("❌ %v\n\n", err)
