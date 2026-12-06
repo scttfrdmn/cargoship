@@ -105,8 +105,11 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 	if config.LocalStateSaveInterval == 0 {
 		config.LocalStateSaveInterval = 30 * time.Second
 	}
-	// EnableLocalState defaults to true if using real S3
-	if config.UseRealS3 && !config.ResumeMode {
+	// EnableLocalState defaults to true if using real S3. #1722: a resumed run
+	// too; it was off in ResumeMode, so a resumed run never saved its
+	// progress, and `resume list` and the prompt's <1% rule read the first
+	// run's however far the resumed one got.
+	if config.UseRealS3 {
 		config.EnableLocalState = true
 	}
 
@@ -337,10 +340,37 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 	// #1011: it records the upload's settings so `cargoship resume` rebuilds the
 	// same upload.
 	if config.EnableLocalState && config.UseRealS3 {
-		p.uploadState = NewUploadState(config)
+		p.uploadState = localUploadState(config)
 	}
 
 	return p, nil
+}
+
+// localUploadState returns the local resume state this run saves (#119). A
+// resumed run continues the one the upload saved (#1722), so the settings and
+// start time recorded then are kept and the progress becomes this run's. It
+// starts a new state when none is saved here (the upload was started on
+// another host), and, with a warning, when the saved one can't be read or
+// records another source or destination. A run that resumes nothing, the
+// #1439 one under a resume ID with no saved progress in S3 included, starts a
+// new state.
+func localUploadState(config *PipelineConfig) *resume.UploadState {
+	if !config.ResumeMode || config.ResumeUploadID == "" {
+		return NewUploadState(config)
+	}
+	st, err := resume.LoadState(config.ResumeUploadID)
+	switch {
+	case err == nil && st.Bucket == config.S3Bucket && st.Prefix == config.S3Prefix &&
+		sameSourcePath(st.SourceDir, config.SourcePath):
+		return st
+	case err == nil:
+		fmt.Fprintf(os.Stderr, "⚠️  The local resume state of upload %s records another source or destination, so "+
+			"this run saves a new one\n", config.ResumeUploadID)
+	case resume.StateExists(config.ResumeUploadID):
+		fmt.Fprintf(os.Stderr, "⚠️  Can't read the local resume state of upload %s (%v), so this run saves a new one\n",
+			config.ResumeUploadID, err)
+	}
+	return NewUploadState(config)
 }
 
 // Run executes the pipeline
@@ -1542,25 +1572,43 @@ const interruptSaveTimeout = 30 * time.Second
 func (p *Pipeline) saveInterruptedState(ctx context.Context) {
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
 	defer cancel()
-	saved := false
+	partial, local := false, false
 	if p.config.EnablePartialManifest && p.manifestBuilder != nil && p.config.UseRealS3 {
 		if err := p.savePartialManifest(saveCtx); err != nil {
 			fmt.Printf("Warning: failed to save the partial manifest for resume: %v\n", err)
 		} else {
-			saved = true
+			partial = true
 		}
 	}
 	if p.config.EnableLocalState && p.uploadState != nil {
 		if err := p.saveLocalState(); err != nil {
 			fmt.Printf("Warning: failed to save the local resume state: %v\n", err)
 		} else {
-			saved = true
+			local = true
 		}
 	}
-	if saved {
-		fmt.Printf("\nUpload %s interrupted: the chunks stored so far are kept and the resume state is saved; "+
-			"run the same command with --resume to continue it\n", p.config.UploadID)
+	if msg := interruptedMessage(p.config.UploadID, partial, local); msg != "" {
+		fmt.Print(msg)
 	}
+}
+
+// interruptedMessage is what an interrupted run prints, given which of its
+// resume states it saved: the partial manifest in S3, and the local state (a
+// sync saves no partial manifest). #1722: it said "the resume state is saved"
+// when only the partial manifest was, as on every resumed run, which saved
+// no local state.
+func interruptedMessage(uploadID string, partial, local bool) string {
+	var saved string
+	switch {
+	case local:
+		saved = "the resume state is saved"
+	case partial:
+		saved = "its partial manifest is saved in S3, but its local resume state isn't"
+	default:
+		return ""
+	}
+	return fmt.Sprintf("\nUpload %s interrupted: the chunks stored so far are kept and %s; "+
+		"run the same command with --resume to continue it\n", uploadID, saved)
 }
 
 // savePartialManifestPeriodically saves the partial manifest to S3 once the
@@ -1721,11 +1769,22 @@ func (p *Pipeline) saveLocalState() error {
 	// Update progress from pipeline tracker. #1438: the totals were never set,
 	// so every state recorded 0 of 0, and the completed counts included failed
 	// and cancelled chunks. Both are now the scan's and the stored chunks'.
+	//
+	// #1722: a resumed run continues the state an earlier run saved, and until
+	// its scan and the chunks it skips catch up, its counts are below the
+	// recorded ones. A save never moves them back: `resume list` and the
+	// prompt's <1% rule read them. A fresh run's counts only grow.
+	// (The package's own max takes ints.)
+	atLeast := func(recorded *int64, now int64) {
+		if now > *recorded {
+			*recorded = now
+		}
+	}
 	p.progress.mu.RLock()
-	state.TotalFiles = p.progress.progress.TotalFiles
-	state.TotalBytes = p.progress.progress.TotalBytes
-	state.CompletedFiles = p.progress.progress.StoredFiles
-	state.CompletedBytes = p.progress.progress.StoredBytes
+	atLeast(&state.TotalFiles, p.progress.progress.TotalFiles)
+	atLeast(&state.TotalBytes, p.progress.progress.TotalBytes)
+	atLeast(&state.CompletedFiles, p.progress.progress.StoredFiles)
+	atLeast(&state.CompletedBytes, p.progress.progress.StoredBytes)
 	p.progress.mu.RUnlock()
 
 	// Save to disk with atomic write
