@@ -123,6 +123,7 @@ sync. See the [FAQ](/reference/faq#why-did-my-nightly-job-re-upload-everything).
 | `source directory … holds no files` | Since v0.51.0 a sync of an empty source is refused, because a share that isn't mounted looks empty. Mount it; if it really is empty, pass `--allow-empty-source`. A fleet watch path sets `allow_empty_source: true` instead. |
 | `refusing to record N of the M files in the previous version of … deleted (…%, over the P% cap)` | With `--track-deletes`, a sync may record at most `--max-delete-percent` (default 50) of the previous version's files deleted, since a partly mounted source looks the same. Check the source; if the deletions are real, pass `--max-delete-percent 100` for that run (a watch path's `max_delete_percent`). |
 | `the previous version this sync builds on (upload …) … while the sync ran; …` | That version was deleted, or rewritten by `dataset prune`, during the sync, so the new version wasn't recorded. Run `sync` again: it builds on the dataset as it is now. |
+| `upload …, the version this sync builds on, is missing N of the M data objects its manifest names …` | Since v0.52.0. A `cargoship delete` of that version was interrupted after it removed data objects but before the manifest, so its files don't all restore. Run the `cargoship delete` the message prints to finish it; the next `sync` builds on the version before it. Or run `sync --force` to upload every file as a full version. See [Sync](/guides/sync). |
 
 ## Restore and delete
 

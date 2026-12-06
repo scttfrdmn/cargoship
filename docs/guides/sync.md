@@ -370,8 +370,28 @@ the previous version's objects when it reads it, and again just before it writes
 its own manifest. If one of them is gone or was rewritten, the sync records
 nothing, deletes the objects it stored, and fails, naming that version. The next
 run builds on the dataset as it is then. A [`ghostship`](/enterprise/ghost-ship)
-writer that diffs against its local manifest cache can't read S3, so it can't
-make this check.
+writer that diffs against its local manifest cache can't read its manifests, but
+since v0.51.0 it lists the version it builds on the same way, and uploads a full
+version in the same dataset when that version was deleted.
+
+Since v0.52.0 a sync also refuses to build on a version whose manifest is stored
+but whose own data objects aren't all
+([#1638](https://github.com/scttfrdmn/cargoship/issues/1638)). `cargoship delete`
+removes an upload's data objects before its manifest, so a delete interrupted
+between them leaves a manifest whose files are gone. Before v0.52.0 the next sync
+built on it, recorded the unchanged files as stored, and never uploaded them
+again, so they didn't restore. Now the sync names the version and the objects it
+is missing, records nothing, and exits `1`, and so does every sync after, until
+you either:
+
+- finish the delete with the `cargoship delete s3://…/uploads/<id>` it prints; the
+  next sync builds on the version before it, or
+- run `sync --force`, which uploads every file as a full version of the dataset.
+
+A `ghostship run` cycle that reads its manifests fails the same way. A writer that
+diffs against its manifest cache can't read the version before the broken one,
+so its cycle uploads a full version in the same dataset, as for a version that
+was deleted, and its heartbeat warning names the version to delete.
 
 ## JSON output
 

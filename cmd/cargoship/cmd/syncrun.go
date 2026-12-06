@@ -131,6 +131,12 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		if parent, err = snapshotSyncParent(ctx, p.s3Client, p.bucket, p.prefix, previousManifest.UploadID); err != nil {
 			return nil, err
 		}
+		// #1638: a version an interrupted delete left without its data is
+		// refused, every cycle, until it is deleted: the cycle after that
+		// builds on the version before it.
+		if err := parent.checkData(previousManifest); err != nil {
+			return nil, err
+		}
 	case previousManifest != nil && deltaSource == deltaSourceCache:
 		cp, err := checkCachedParent(ctx, p, previousManifest)
 		if err != nil {
@@ -327,7 +333,8 @@ type cachedParentCheck struct {
 	// manifest is written (syncParent.guard). nil when it is gone or couldn't
 	// be listed.
 	parent *syncParent
-	// gone is set when it is no longer stored: a delete removed it.
+	// gone is set when it is no longer stored: a delete removed it, or
+	// removed its data and was interrupted before its manifest (#1638).
 	gone bool
 	// warning is for the heartbeat when it is gone or couldn't be listed.
 	warning string
@@ -363,6 +370,15 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 				cerr = parentRefusedError(p, cerr)
 			}
 			return cachedParentCheck{}, cerr
+		}
+		// #1638: a version an interrupted delete left without its data is
+		// gone as far as the dataset goes. The writer can't read the version
+		// before it to build on, as a sync that reads its manifests does once
+		// the version is deleted, so it starts a full version, as for one
+		// deleted outright.
+		var lost *parentDataLostError
+		if errors.As(parent.checkData(cached), &lost) {
+			return cachedParentCheck{gone: true, warning: lost.cacheWarning()}, nil
 		}
 		return cachedParentCheck{parent: parent}, nil
 	case errors.As(err, &changed):
