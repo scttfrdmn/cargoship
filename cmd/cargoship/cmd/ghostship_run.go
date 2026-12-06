@@ -84,6 +84,11 @@ verify against the ed25519 --public-key (the agent bakes only the public key). A
 unsigned, wrong-key, or tampered config is refused. Outbound-only: no inbound port.
 Stops cleanly on SIGINT/SIGTERM; --once runs a single cycle (for cron).
 
+With --config-url, one agent runs per writer and control prefix (#1614): it
+holds a lock in --config-baseline-dir while it runs, and a second one, --once
+included, exits 1 naming the host, pid and start time the first one recorded
+in its lock file.
+
 A cycle runs every scan_interval of the config (--config or --config-url), and a
 pulled config that changes it applies from the cycle that adopts it. --interval
 overrides it, with a warning in the log and in the heartbeat's config_warning;
@@ -201,6 +206,9 @@ Examples:
 				// The pulled config refused at startup in favour of the baseline;
 				// --once reports it as the run's error (#1027).
 				startupRefusal error
+				// #1614: a save found a newer baseline, saved by another
+				// process for this writer; the next refresh reloads it first.
+				reloadBaseline bool
 				// #1425: how the config adopted at startup widens the scope of
 				// the one saved before it (allow_scope_expansion let it), logged
 				// as a refresh logs its widenings. Under --once (cron) every
@@ -284,6 +292,29 @@ Examples:
 				puller = &configPuller{s3: s3Client, bucket: bucket, controlPrefix: fleet.ControlPrefix(base, writerID),
 					writerID: writerID, pub: pub, store: store, defaults: d, strict: strict}
 
+				// #1614: one agent per writer, for as long as it runs. Two (a
+				// cron --once beside a daemon) shared the writer's baseline, and
+				// the one on an older config could save it over the newer one,
+				// which a restart then accepted.
+				lock, lErr := store.Lock(puller.control(), writerID)
+				var held *fleet.BaselineLockedError
+				switch {
+				case errors.As(lErr, &held):
+					return fmt.Errorf("%w, so another `ghostship run` for this writer is running. A writer runs one agent "+
+						"at a time: two share its baseline, and the one on an older config could save it over the newer one "+
+						"(#1614). Stop the other agent, or let it run the cycles; a --once beside a daemon isn't needed", lErr)
+				case errors.Is(lErr, fleet.ErrBaselineDirUnwritable):
+					// No agent can save a baseline there either, so none can
+					// replace a newer one; a config this one can't save is
+					// refused below (#1419).
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v; running without the lock that keeps a second agent "+
+						"for this writer from running (#1614). Make %s writable by the agent's user\n", lErr, store.Dir())
+				case lErr != nil:
+					return fmt.Errorf("lock this writer's baseline: %w", lErr)
+				default:
+					defer func() { _ = lock.Close() }()
+				}
+
 				// #1027: check the pulled config against the last one this writer
 				// adopted, persisted across restarts, not only against one held in
 				// memory since this process started. If it is refused, run that
@@ -303,6 +334,7 @@ Examples:
 					// next start checks against an older one, or none at all.
 					if sErr := puller.save(next, lastGood); sErr != nil {
 						next, pErr = nil, puller.unsavedRefusal(next.cfg.Version, ref, sErr)
+						reloadBaseline = errors.Is(sErr, fleet.ErrBaselineSuperseded)
 					}
 				}
 				switch {
@@ -468,17 +500,49 @@ Examples:
 			var refreshConfig func(context.Context)
 			if puller != nil {
 				refreshConfig = func(ctx context.Context) {
-					next, rErr := puller.pull(ctx, running.reference())
-					if rErr == nil {
-						// #1419: as at startup, a config that can't be saved isn't adopted.
-						if sErr := puller.save(next, running); sErr != nil {
-							rErr = puller.unsavedRefusal(next.cfg.Version, running.reference(), sErr)
+					// #1614: once a save found a newer baseline, saved by another
+					// process for this writer, the pulled config is checked against
+					// that baseline, and a refused one falls back to its config,
+					// not to the older one running.
+					ref, fallback := running.reference(), running
+					if reloadBaseline {
+						r, lg, note, bErr := puller.baseline()
+						if bErr != nil {
+							configError = bErr.Error()
+							logger.Warn("could not reload this writer's baseline; keeping the running config", "err", bErr, "running_version", configVersion)
+							return
+						}
+						reloadBaseline = false
+						if note != "" {
+							logger.Warn("reloaded baseline", "note", note)
+						}
+						if r != nil {
+							ref = r
+							logger.Info("reloaded this writer's baseline", "baseline_version", r.cfg.Version, "running_version", configVersion)
+						}
+						if lg != nil {
+							fallback = lg
 						}
 					}
+					next, rErr := puller.pull(ctx, ref)
+					if rErr == nil {
+						// #1419: as at startup, a config that can't be saved isn't adopted.
+						if sErr := puller.save(next, fallback); sErr != nil {
+							rErr = puller.unsavedRefusal(next.cfg.Version, ref, sErr)
+							reloadBaseline = errors.Is(sErr, fleet.ErrBaselineSuperseded)
+						}
+					}
+					refusal := ""
 					if rErr != nil {
-						configError = rErr.Error()
-						logger.Warn("config refresh refused; keeping last-good", "err", rErr, "running_version", configVersion)
-						return
+						refusal = rErr.Error()
+						if fallback == running {
+							configError = refusal
+							logger.Warn("config refresh refused; keeping last-good", "err", rErr, "running_version", configVersion)
+							return
+						}
+						logger.Warn("config refresh refused; running the config in this writer's reloaded baseline", "err", rErr,
+							"version", fallback.cfg.Version, "running_version", configVersion)
+						next = fallback
 					}
 					attachClients(next.sources)
 					changed := !bytes.Equal(next.raw, running.raw)
@@ -508,7 +572,7 @@ Examples:
 					sources = next.sources
 					configVersion = next.cfg.Version
 					running = next
-					configError = ""
+					configError = refusal
 				}
 			}
 
@@ -551,10 +615,14 @@ Examples:
 						// path isn't backed up until the pin can be saved.
 						if sErr := puller.savePins(running); sErr != nil {
 							delete(links, p.sourcePath)
+							fix := fmt.Sprintf("Make %s writable by the agent's user", puller.store.Dir())
+							if errors.Is(sErr, fleet.ErrBaselineSuperseded) { // #1614
+								reloadBaseline = true
+								fix = "The next cycle reloads the newer baseline first"
+							}
 							return p, fmt.Errorf("could not save the pin of watch path %s to %s in this writer's baseline (%w), "+
 								"so it refuses to back it up: after a restart the link would be pinned afresh, wherever it "+
-								"then points (#1359, #1419). Make %s writable by the agent's user",
-								p.sourcePath, dir, sErr, puller.store.Dir())
+								"then points (#1359, #1419). %s", p.sourcePath, dir, sErr, fix)
 						}
 					}
 					logger.Info("pinned a symbolic-link watch path to its directory", "source", p.sourcePath, "directory", dir)
@@ -743,7 +811,7 @@ Examples:
 	cmd.Flags().StringVar(&manifestCacheDir, "manifest-cache-dir", "",
 		"Directory for the local manifest cache (default ~/.cargoship/manifest-cache)")
 	cmd.Flags().StringVar(&baselineDir, "config-baseline-dir", "",
-		"Directory holding the last signed config this writer adopted, which every pulled config is checked against (default ~/.cargoship/fleet-baseline)")
+		"Directory holding the last signed config this writer adopted, which every pulled config is checked against, and the lock that keeps a second agent for the writer from running; keep it on a local disk (default ~/.cargoship/fleet-baseline)")
 	cmd.Flags().BoolVar(&strict, "strict", false,
 		"Refuse a config (--config or --config-url) with a key no config field reads, or with a key the agent doesn't implement (include_patterns, min_age or recursive on a watch path, or a legacy-daemon setting), instead of warning about it")
 	return cmd

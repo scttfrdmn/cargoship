@@ -34,6 +34,11 @@ verify against the ed25519 --public-key (the agent bakes only the public key). A
 unsigned, wrong-key, or tampered config is refused. Outbound-only: no inbound port.
 Stops cleanly on SIGINT/SIGTERM; --once runs a single cycle (for cron).
 
+With --config-url, one agent runs per writer and control prefix (#1614): it
+holds a lock in --config-baseline-dir while it runs, and a second one, --once
+included, exits 1 naming the host, pid and start time the first one recorded
+in its lock file.
+
 A cycle runs every scan_interval of the config (--config or --config-url), and a
 pulled config that changes it applies from the cycle that adopts it. --interval
 overrides it, with a warning in the log and in the heartbeat's config_warning;
@@ -70,7 +75,7 @@ cargoship ghostship run [SOURCE_DIR S3_URL] [flags]
 ```
       --compression-level int        Fixed zstd level (1-22); 0 = content-aware per-chunk selection
       --config string                Ghostship config file (fleet mode); backs up each watch_paths entry
-      --config-baseline-dir string   Directory holding the last signed config this writer adopted, which every pulled config is checked against (default ~/.cargoship/fleet-baseline)
+      --config-baseline-dir string   Directory holding the last signed config this writer adopted, which every pulled config is checked against, and the lock that keeps a second agent for the writer from running; keep it on a local disk (default ~/.cargoship/fleet-baseline)
       --config-url string            Pull a signed config from S3 (s3://BUCKET/BASE); reads BASE/fleet/<id>/config.yaml, verified against --public-key
       --encrypt-manifest             Encrypt manifests with KMS envelope encryption (needs a KMS key); a config's encrypt_manifest: true also turns it on
   -h, --help                         help for run
