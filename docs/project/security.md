@@ -83,9 +83,11 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
 - **Which commands refuse** (exit `1`): `restore` (and so a `dvc pull`), `restore jobs download`,
   `download`, `browse`, the archive shell's
   `get`, `cat` and `head`, and `verify --deep`. **Which warn:** plain `verify` and
-  `verify --quick`, whose exit code doesn't change. In v0.51, `sync` and
-  `ghostship run` don't check the previous version they build on. This is
-  changing ([#1629](https://github.com/scttfrdmn/cargoship/issues/1629)).
+  `verify --quick`, whose exit code doesn't change. In v0.51, `sync`,
+  `ghostship run` and `upload --incremental` don't check the previous version
+  they build on. This is changing
+  ([#1629](https://github.com/scttfrdmn/cargoship/issues/1629),
+  [#1652](https://github.com/scttfrdmn/cargoship/issues/1652)).
 - **The override.** Each refusing command takes `--trust-plaintext-manifest`, to
   read the manifest once you've found out how it got there. See
   [A restore refuses the manifest as not trusted](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted).

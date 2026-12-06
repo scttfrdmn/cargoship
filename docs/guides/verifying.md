@@ -153,34 +153,10 @@ DVC remote, which runs it), `restore jobs download`, `download`,
 `browse` and the archive shell's `get`, `cat` and `head` refuse such a manifest
 the same way, and write nothing from it. Since v0.52.0 `sync` and `ghostship
 run` also refuse to build a new version on one
-([#1629](https://github.com/scttfrdmn/cargoship/issues/1629)): that version
+([#1629](https://github.com/scttfrdmn/cargoship/issues/1629)), and so does
+`upload --incremental` on its `--prev-manifest`'s chain
+([#1652](https://github.com/scttfrdmn/cargoship/issues/1652)): that version
 wouldn't restore.
-
-Since v0.52.0 this covers every plaintext manifest of the chain a version
-resolves to, and the one read above all
-([#1615](https://github.com/scttfrdmn/cargoship/issues/1615)). Each is checked
-against the data it decides: the first of its own data objects that's found, or
-for a version that stores none (one that records only deletions), the data of the
-version before it. CargoShip looks for up to three objects of each version, each
-at its `p//uploads/…` key too (an archive synced to a trailing-slash prefix before
-v0.44.0 is stored there, [#1105](https://github.com/scttfrdmn/cargoship/issues/1105)).
-A version none of whose objects is found, because they were deleted or because
-S3 refuses a HEAD of a missing object to a reader without `s3:ListBucket`,
-doesn't block the read. The check moves on to the version before it, and when no
-data under a KMS key is found there either, the manifest is checked against each
-object read of that version. Before, a version was checked only against the objects under
-its own `uploads/<id>/`, so a planted manifest that named no data of its own
-passed, though it decided which of its ancestors' files were read. A version
-that changed the KMS key is checked against its own data's key, so a chain
-synced under one key and then another still reads. So does one pruned after the
-change ([#1618](https://github.com/scttfrdmn/cargoship/issues/1618)). The
-version `dataset prune` rewrites self-contained names the pruned versions'
-objects, which are stored under the old key, and their manifests are gone. A
-version whose manifest is stored under the key of its own data, or is
-encrypted, is trusted for the objects of other versions it names. Any other
-version that names them is checked against their key, so a planted manifest
-still can't. A version linked to one that records another dataset is refused as
-well, whatever its manifest's form.
 
 Since v0.52.0 this covers every plaintext manifest of the chain a version
 resolves to, and the one read above all
