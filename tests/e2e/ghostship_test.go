@@ -402,8 +402,8 @@ func startPullDaemon(t *testing.T, client *s3.Client, bucket, base, writerID, pu
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	cmd := exec.CommandContext(ctx, cargoshipBin, "ghostship", "run",
 		"--config-url", "s3://"+bucket+"/"+base, "--public-key", pubPath,
-		"--writer-id", writerID, "--interval", "1s", "--region", "us-east-1")
-	cmd.Env = os.Environ()
+		"--writer-id", writerID, "--interval", "1s", "--min-interval", "1s", "--region", "us-east-1")
+	cmd.Env = append(os.Environ(), "CARGOSHIP_TEST_SHORT_INTERVALS=1") // for --min-interval 1s (#1663 review)
 	var buf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &buf, &buf
 	if err := cmd.Start(); err != nil {
@@ -498,8 +498,8 @@ func TestGhostshipRun_ConfigPull_KeepLastGood(t *testing.T) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, cargoshipBin, "ghostship", "run",
 		"--config-url", "s3://"+bucket+"/nas", "--public-key", pub,
-		"--writer-id", "kl-1", "--interval", "1s", "--region", "us-east-1")
-	cmd.Env = os.Environ()
+		"--writer-id", "kl-1", "--interval", "1s", "--min-interval", "1s", "--region", "us-east-1")
+	cmd.Env = append(os.Environ(), "CARGOSHIP_TEST_SHORT_INTERVALS=1") // for --min-interval 1s (#1663 review)
 	var buf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &buf, &buf
 	if err := cmd.Start(); err != nil {

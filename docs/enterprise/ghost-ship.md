@@ -64,10 +64,35 @@ watch_paths:
     storage_class: STANDARD_IA
     exclude_patterns: ["#recycle", ".aws", ".ssh", "@eaDir", ".DS_Store"]
   - path: /volume1/Documents
-scan_interval: 1h
+scan_interval: 1h             # how often the agent backs up (1m or more)
 ```
 
 `s3_config.bucket` in the signed config decides which bucket the agent writes to.
+
+`scan_interval` sets how often the agent runs a cycle. A pulled config that changes it
+applies from the cycle that adopts it, without a restart
+([#1612](https://github.com/scttfrdmn/cargoship/issues/1612)). `ghostship run --interval`
+overrides it, and says so: a warning in the agent's log and in the heartbeat's
+`config_warning`, which `fleet status --json` shows and `fleet monitor` logs. Without
+either, the agent cycles hourly. `--interval` must be positive, except with `--once`,
+which runs one cycle; one under `1m` runs every minute, with a warning.
+`validate-config` and `sign-config` refuse a `scan_interval` below zero or under `1m`.
+An agent already running such a config keeps backing up, with the same warning: below
+zero, it cycles on `--interval`; under `1m`, every minute. Fix the config, bump its
+`version` and re-sign it.
+
+The heartbeat of an agent with a signed config reports that config's `scan_interval`
+(`scan_interval_seconds`). `fleet monitor` gives a writer twice that, at most 7 days, when
+it is longer than `--threshold` (default `2h`), so a writer signed with
+`scan_interval: 6h` isn't stale between its cycles. A local `--interval` doesn't change
+it: the allowance is what the operator signed. An agent with no signed config (`--config`,
+or `SOURCE_DIR S3_URL`) reports the cycle it runs instead (`cycle_interval_seconds`). An
+agent before v0.52.0 reports neither: for such a fleet, give `fleet monitor` a
+`--threshold` longer than its longest `scan_interval`.
+
+Before v0.52.0 the `compose.yaml` that `ghostship init` writes passed
+`--interval 1h`, so a fleet deployed from it cycled hourly whatever its config said;
+delete those two lines from an older bundle's `command:` for `scan_interval` to apply.
 
 A writer id is 1 to 63 characters from `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`, and can't
 be only dots or contain `..`. It becomes a key segment, an IAM policy resource and an

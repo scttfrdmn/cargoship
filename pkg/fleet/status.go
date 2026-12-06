@@ -134,6 +134,25 @@ type WriterStatus struct {
 	// is still running the last-good config (#614): a stale-config signal visible to the
 	// control side. Empty when the running config is current.
 	ConfigError string `json:"config_error,omitempty"`
+	// ConfigWarning says why the writer doesn't cycle on its scan_interval or
+	// --interval as given (#1612): with a config, --interval overrides its
+	// scan_interval, or the scan_interval is negative or below the minimum,
+	// which the agent runs anyway; in any mode, --interval is below the
+	// minimum, which the agent raises it to. It is the writer's, not a
+	// source's, and it doesn't make the writer unhealthy. Omitted when empty.
+	ConfigWarning string `json:"config_warning,omitempty"`
+	// ScanIntervalSeconds is the scan_interval of the signed config the
+	// writer runs (#1663 review), which fleet monitor allows twice of
+	// (StaleThreshold). Set only by an agent run with --config-url, when the
+	// config sets one. Zero (omitted) under --once.
+	ScanIntervalSeconds int64 `json:"scan_interval_seconds,omitempty"`
+	// CycleIntervalSeconds is how often a writer with no signed config runs a
+	// cycle, and so writes this heartbeat (#1612): its --config's
+	// scan_interval, or --interval. An agent run with --config-url doesn't set
+	// it, so a local --interval can't widen what fleet monitor allows a writer
+	// whose operator signed its config (#1663 review). Zero (omitted) under
+	// --once, and from an agent before v0.52.0.
+	CycleIntervalSeconds int64 `json:"cycle_interval_seconds,omitempty"`
 	// UpdatedAt is when the writer wrote the heartbeat, on its clock. Omitted
 	// when zero: fleet status --json's row for a writer with no usable
 	// heartbeat has none, and used to report 0001-01-01 (#1592).
@@ -172,6 +191,33 @@ func (w WriterStatus) CheckedInAt() time.Time {
 
 // Age is how long before now the writer last checked in (CheckedInAt).
 func (w WriterStatus) Age(now time.Time) time.Duration { return now.Sub(w.CheckedInAt()) }
+
+// MaxReportedCycleInterval caps what StaleThreshold allows a writer from the
+// cycle its heartbeat reports. The writer sets it, and a dead writer's last
+// heartbeat keeps it, so a huge one would hide that writer from fleet monitor
+// for good. The #1663 review: it caps the allowance, twice the cycle, not the
+// cycle, which let a week's cycle hide a dead writer for two.
+const MaxReportedCycleInterval = 7 * 24 * time.Hour
+
+// StaleThreshold is how long the writer may go without checking in before
+// it is stale: threshold, or twice the cycle its heartbeat reports, at most
+// MaxReportedCycleInterval, when that is longer (#1612). A writer signed with
+// scan_interval: 6h checks in every 6h, which a 2h threshold called stale
+// between its cycles. The cycle is the signed config's scan_interval
+// (ScanIntervalSeconds) when the heartbeat has one, as the operator signed it
+// (#1663 review); else CycleIntervalSeconds, which only a writer with no
+// signed config reports.
+func (w WriterStatus) StaleThreshold(threshold time.Duration) time.Duration {
+	seconds := w.CycleIntervalSeconds
+	if w.ScanIntervalSeconds > 0 {
+		seconds = w.ScanIntervalSeconds
+	}
+	allowance := MaxReportedCycleInterval
+	if seconds < int64(MaxReportedCycleInterval/(2*time.Second)) {
+		allowance = 2 * time.Duration(seconds) * time.Second
+	}
+	return max(threshold, allowance)
+}
 
 // ClockSkew is how far the writer's clock ran ahead of S3's when it wrote the
 // heartbeat: UpdatedAt minus StoredAt. Negative when it ran behind, and zero
