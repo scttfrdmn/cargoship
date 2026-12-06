@@ -302,6 +302,12 @@ type ReadChain struct {
 	// root, resolved, to the versions that name it: a compacted version names
 	// its former ancestors' objects.
 	foreign map[string][]string
+	// alts maps each data object the chain names that may be at its
+	// PriorObjectKey, resolved, to the other keys a read looks for it at
+	// (ObjectKeys.Alternates), and resolved maps each such prior key back to
+	// it (#1665). An object a read finds at one is the same object.
+	alts     map[string][]string
+	resolved map[string]string
 }
 
 // readVersion is one version of a ReadChain.
@@ -328,9 +334,12 @@ const ownSamples = 3
 // newest first as ResolveChain returns them (one manifest for an upload with
 // no parent), read under prefix. srcs holds the manifest object each version
 // was read from, by upload ID; the guard looks for one it doesn't hold as a
-// read looks for it.
+// read looks for it. Each data object is where a read finds it
+// (NewObjectKeys): at its key, or one of its alternates (#1665).
 func NewReadChain(prefix string, chain []*Manifest, srcs map[string]ManifestSource) *ReadChain {
-	rc := &ReadChain{prefix: NormalizePrefix(prefix), index: map[string]int{}, foreign: map[string][]string{}}
+	rc := &ReadChain{prefix: NormalizePrefix(prefix), index: map[string]int{}, foreign: map[string][]string{},
+		alts: map[string][]string{}, resolved: map[string]string{}}
+	named := map[string]bool{}
 	for i, m := range chain {
 		if m == nil {
 			continue
@@ -339,13 +348,21 @@ func NewReadChain(prefix string, chain []*Manifest, srcs map[string]ManifestSour
 		if m.Encryption != nil {
 			v.claim = m.Encryption.DataKMSKeyID
 		}
+		at := NewObjectKeys(m, prefix)
 		seen := map[string]bool{}
 		for _, k := range namedObjectKeys(m) {
-			key := ResolveObjectKeyAt(m.Prefix, prefix, m.Bucket, k)
+			key := at.Key(k)
 			if seen[key] {
 				continue
 			}
 			seen[key] = true
+			named[key] = true
+			if prior, ok := at.PriorObjectKey(key); ok {
+				rc.alts[key] = at.Alternates(key)
+				if _, taken := rc.resolved[prior]; !taken {
+					rc.resolved[prior] = key
+				}
+			}
 			// An object under no upload's root is the upload read's, as
 			// versionOf has it.
 			id, under := uploadOf(rc.prefix, key)
@@ -363,6 +380,13 @@ func NewReadChain(prefix string, chain []*Manifest, srcs map[string]ManifestSour
 		}
 		rc.index[v.id] = len(rc.versions)
 		rc.versions = append(rc.versions, v)
+	}
+	// A prior key that is also the key of an object the chain names is that
+	// object's.
+	for prior := range rc.resolved {
+		if named[prior] {
+			delete(rc.resolved, prior)
+		}
 	}
 	return rc
 }
@@ -408,8 +432,9 @@ func uploadOf(prefix, key string) (id string, ok bool) {
 //   - Each plaintext version of the chain the read resolved (Chain), the HEAD
 //     above all, is judged against the data it decides: the first of its own
 //     data objects found (it looks for up to three it names under its own
-//     root, uploads/<id>/, each at its legacy key too, #1105, and stops at
-//     one S3 refuses the HEAD of), or, when none
+//     root, uploads/<id>/, each where a read looks for it, its legacy and
+//     prior keys too, #1105 and #1665, and stops at one S3 refuses the HEAD
+//     of), or, when none
 //     found is under a KMS key, the nearest older version's. Every genuine
 //     version names data of its own except one that records only deletions;
 //     a planted one may name none, to choose which of its ancestors' files a
@@ -661,7 +686,8 @@ func (g *ManifestStorageGuard) CheckChain(ctx context.Context) error {
 // checkForeign judges, for CheckChain, the manifests that decide data object
 // key, which a version names under another version's root: verdict is their
 // refusal, and lookup a HEAD of the object that failed. An object that isn't
-// there (at its key or its legacy one, #1105), or isn't under a KMS key,
+// there (at its key or any other a read looks for it at, #1105, #1665), or
+// isn't under a KMS key,
 // decides nothing here.
 func (g *ManifestStorageGuard) checkForeign(ctx context.Context, key string) (verdict, lookup error) {
 	at, out, err := g.headData(ctx, key)
@@ -918,27 +944,79 @@ func (g *ManifestStorageGuard) ownOf(ctx context.Context, i int) *ownData {
 }
 
 // headData HEADs data object key and, when it isn't there or S3 refuses the
-// HEAD, the object at its legacy key, as a read looks for it (#1105). at is
-// the key the object was found at. The error names the key; it is a refusal
-// when either HEAD was refused, and NotFound when neither object is there.
+// HEAD, the object at each of the other keys a read looks for it at, in turn
+// (alternatesOf: #1105, #1637). at is the key the object was found at. The
+// error names the key; when the object is at none of them, it is the first
+// HEAD of an alternate that failed otherwise, else a refusal when any HEAD was
+// refused, and NotFound when the object is at none of the keys.
 func (g *ManifestStorageGuard) headData(ctx context.Context, key string) (at string, out *s3.HeadObjectOutput, err error) {
-	out, err = g.c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(g.bucket), Key: aws.String(key)})
-	if err == nil {
+	head := func(k string) (*s3.HeadObjectOutput, error) {
+		out, err := g.c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(g.bucket), Key: aws.String(k)})
+		if err != nil {
+			return nil, fmt.Errorf("HEAD s3://%s/%s: %w", g.bucket, k, err)
+		}
+		return out, nil
+	}
+	if out, err = head(key); err == nil {
 		return key, out, nil
 	}
-	err = fmt.Errorf("HEAD s3://%s/%s: %w", g.bucket, key, err)
-	legacy, ok := LegacySlashedKey(g.prefix, key)
-	if !ok || !isNotFound(err) && !isAccessDenied(err) {
+	if !isNotFound(err) && !isAccessDenied(err) {
 		return "", nil, err
 	}
-	out, lerr := g.c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(g.bucket), Key: aws.String(legacy)})
+	var denied, failed error
+	if isAccessDenied(err) {
+		denied = err
+	}
+	for _, alt := range g.alternatesOf(key) {
+		aout, aerr := head(alt)
+		switch {
+		case aerr == nil:
+			return alt, aout, nil
+		case isNotFound(aerr):
+		case isAccessDenied(aerr):
+			if denied == nil {
+				denied = aerr
+			}
+		case failed == nil:
+			failed = aerr
+		}
+	}
 	switch {
-	case lerr == nil:
-		return legacy, out, nil
-	case isNotFound(lerr), isAccessDenied(lerr) && isAccessDenied(err):
-		return "", nil, err
+	case failed != nil:
+		return "", nil, failed
+	case denied != nil:
+		return "", nil, denied
 	}
-	return "", nil, fmt.Errorf("HEAD s3://%s/%s: %w", g.bucket, legacy, lerr)
+	return "", nil, err
+}
+
+// alternatesOf returns the other keys data object key may be stored at, in
+// the order a read tries them (ObjectKeys.Alternates): its pre-#1012 twin
+// (#1105), then, for an object the chain names, the key the resolution before
+// #1637 named for it (#1665).
+func (g *ManifestStorageGuard) alternatesOf(key string) []string {
+	if g.chain != nil {
+		if alts, ok := g.chain.alts[key]; ok {
+			return alts
+		}
+	}
+	if legacy, ok := LegacySlashedKey(g.prefix, key); ok {
+		return []string{legacy}
+	}
+	return nil
+}
+
+// resolvedOf returns the key of the data object the chain names whose
+// PriorObjectKey is key, where a read may find it (#1665), and key when it is
+// no such key: the object at a prior key is that object, and in that
+// object's version's root, which the prior key may not be.
+func (g *ManifestStorageGuard) resolvedOf(key string) string {
+	if g.chain != nil {
+		if r, ok := g.chain.resolved[key]; ok {
+			return r
+		}
+	}
+	return key
 }
 
 // namersOf returns the versions that name data object key under another
@@ -948,6 +1026,7 @@ func (g *ManifestStorageGuard) namersOf(key string) []string {
 	if g.chain == nil {
 		return []string{g.uploadID}
 	}
+	key = g.resolvedOf(key)
 	if rest, ok := strings.CutPrefix(key, legacyUploadsPrefix(g.prefix)); ok {
 		key = UploadsPrefix(g.prefix) + rest // the legacy twin of a key the chain names (#1105)
 	}
@@ -1016,9 +1095,10 @@ func (g *ManifestStorageGuard) refuse(refusal *UnauthenticatedManifestError) err
 }
 
 // versionOf returns the upload data object key is stored under, or the upload
-// read when it is under none.
+// read when it is under none. An object at the PriorObjectKey of one the
+// chain names is stored under that one's upload (resolvedOf).
 func (g *ManifestStorageGuard) versionOf(key string) string {
-	if id, ok := uploadOf(g.prefix, key); ok {
+	if id, ok := uploadOf(g.prefix, g.resolvedOf(key)); ok {
 		return id
 	}
 	return g.uploadID
