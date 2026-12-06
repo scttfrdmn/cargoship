@@ -737,15 +737,15 @@ const (
 	DeepArchiveRestorePerGBBulk     = pricingfallback.DeepArchiveRetrievalPerGBBulk
 )
 
-// Minimum storage duration requirements (in days)
-// Early deletion incurs prorated charges for remaining days
-// Issue #169 Phase 3: Early deletion penalties
+// Minimum storage duration requirements (in days): early deletion incurs
+// prorated charges for the remaining days (#169 Phase 3). They are the one
+// table in pricingfallback (#237, #1472), which the accrual ledger reads too.
 const (
-	MinStorageDurationStandardIA  = 30  // 30 days
-	MinStorageDurationOneZoneIA   = 30  // 30 days
-	MinStorageDurationGlacierIR   = 90  // 90 days
-	MinStorageDurationGlacier     = 90  // 90 days
-	MinStorageDurationDeepArchive = 180 // 180 days
+	MinStorageDurationStandardIA  = pricingfallback.MinStorageDaysStandardIA
+	MinStorageDurationOneZoneIA   = pricingfallback.MinStorageDaysOneZoneIA
+	MinStorageDurationGlacierIR   = pricingfallback.MinStorageDaysGlacierIR
+	MinStorageDurationGlacier     = pricingfallback.MinStorageDaysGlacier
+	MinStorageDurationDeepArchive = pricingfallback.MinStorageDaysDeepArchive
 )
 
 // EstimateWithComparison calculates naive vs chunking cost comparison
