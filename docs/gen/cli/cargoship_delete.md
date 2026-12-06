@@ -21,7 +21,9 @@ An interrupted upload, which has no final manifest, only the partial manifest
 its run saved, is deleted the same way from its partial manifest, which goes
 last. Since a running upload saves that partial manifest every 30 seconds,
 delete refuses one saved less than 5 minutes ago: the upload may still be
-running.
+running. It also refuses while anything else under uploads/&lt;id&gt;/ was written
+in the last 5 minutes, since a running upload whose partial manifest can't be
+saved shows only by the chunks it stores.
 
 A run that stopped before it saved any manifest (a sync that was interrupted
 or crashed, a failed ghostship cycle) leaves only its objects under
