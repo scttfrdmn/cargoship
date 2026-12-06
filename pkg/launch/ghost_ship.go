@@ -619,7 +619,7 @@ func (gs *GhostShip) createOptimizedTransporter(ctx context.Context) (interface{
 	}
 
 	// Create S3 client
-	s3Client := s3.NewFromConfig(cfg)
+	s3Client := s3.NewFromConfig(cfg, cargoshipconfig.WithoutChecksumSkipLogs)
 
 	if gs.config.OptimizationConfig != nil {
 		// Create optimized transporter

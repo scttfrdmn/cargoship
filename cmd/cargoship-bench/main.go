@@ -20,6 +20,7 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/benchharness"
 	"github.com/scttfrdmn/cargoship/pkg/corpus"
 	"github.com/scttfrdmn/cargoship/pkg/s3count"
@@ -119,7 +120,7 @@ func newInstrumentedClient(ctx context.Context, region, endpoint string) (*awss3
 	}
 	counter := s3count.New()
 	counter.Instrument(&cfg)
-	var opts []func(*awss3.Options)
+	opts := []func(*awss3.Options){cargoconfig.WithoutChecksumSkipLogs}
 	if endpoint != "" {
 		cfg.BaseEndpoint = aws.String(endpoint)
 		opts = append(opts, func(o *awss3.Options) { o.UsePathStyle = true })

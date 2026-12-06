@@ -114,7 +114,7 @@ func newStoreForSpec(ctx context.Context, spec string, awsCfg aws.Config) (Budge
 	if !isS3 {
 		return localStore{path: spec}, nil
 	}
-	client := s3.NewFromConfig(awsCfg, config.WithBucketRegionRedirect(os.Stderr))
+	client := s3.NewFromConfig(awsCfg, config.WithBucketRegionRedirect(os.Stderr), config.WithoutChecksumSkipLogs)
 	// Mirror to the local store so `budget status` still works offline.
 	mirror := localStore{}
 	return newS3Store(ctx, client, bucket, prefix, &mirror), nil
@@ -219,7 +219,7 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 	// Initialize S3 client for reporting (if configured)
 	var s3Client *s3.Client
 	if cfg.Reporting.Enabled && cfg.Reporting.ReportBucket != "" {
-		s3Client = s3.NewFromConfig(awsCfg)
+		s3Client = s3.NewFromConfig(awsCfg, config.WithoutChecksumSkipLogs)
 	}
 
 	// Initialize cost reporter

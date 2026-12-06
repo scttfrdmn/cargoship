@@ -59,7 +59,9 @@ func main() {
 		log.Fatalf("Failed to load AWS config: %v", err)
 	}
 
-	s3Client := s3.NewFromConfig(cfg)
+	// Without the option, the SDK logs a debug line on stderr for each GET it
+	// can't checksum, such as every ranged GET.
+	s3Client := s3.NewFromConfig(cfg, func(o *s3.Options) { o.DisableLogOutputChecksumValidationSkipped = true })
 
 	// Download manifest
 	fmt.Println("Downloading manifest...")
