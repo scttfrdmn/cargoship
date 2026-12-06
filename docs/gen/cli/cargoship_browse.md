@@ -52,7 +52,7 @@ cargoship browse S3_URL [OUTPUT_DIR] [flags]
       --cache-gb int               LRU chunk cache size in GB (0 = default 10 GB) (default 10)
       --dataset-id string          Browse a version of this dataset (S3_URL is then the bucket/prefix); see 'cargoship dataset list'
   -h, --help                       help for browse
-      --max-restore-cost float     Abort if the estimated retrieval cost exceeds this USD amount (above 0; default: no cap)
+      --max-restore-cost float     Abort if the estimated retrieval cost exceeds this USD amount (more than 0; default: no cap)
       --newest-name-wins           When names from different versions differ only in case or Unicode normalization and the destination can't tell them apart, restore the newer version's file and leave the older out (a rename, or two files; by default the restore is refused)
       --overwrite                  Replace files that already exist at the destination (by default the restore is refused)
   -r, --region string              AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)

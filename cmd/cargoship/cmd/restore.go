@@ -744,23 +744,36 @@ func retrievalCostLines(report *s3pkg.AccessibilityReport, suffix string) string
 // would have changed without a word (#1651), before any S3 request. Days of 0
 // or less became the default 7 (NewGlacierRestorer). A cap of 0 or less turned
 // the cap off, so a user who meant "spend nothing" had no cap; unset is still
-// no cap.
+// no cap. An infinite cap is no cap either, so it is refused the same way.
 func checkGlacierFlags(cmd *cobra.Command, days int32, maxCost float64) error {
 	if days < 1 {
 		return fmt.Errorf("%w: --restore-days must be 1 or more, got %d", ErrUsage, days)
 	}
-	if cmd.Flags().Changed("max-restore-cost") && (!(maxCost > 0) || math.IsInf(maxCost, 1)) {
-		return fmt.Errorf("%w: --max-restore-cost must be above 0, got %v: leave it out for no cap", ErrUsage, maxCost)
+	if !cmd.Flags().Changed("max-restore-cost") {
+		return nil
+	}
+	switch {
+	case math.IsInf(maxCost, 1):
+		return fmt.Errorf("%w: --max-restore-cost must be a finite amount; omit the flag for no cap (got %v)", ErrUsage, maxCost)
+	case !(maxCost > 0): // NaN too
+		return fmt.Errorf("%w: --max-restore-cost must be more than 0; omit the flag for no cap (got %v)", ErrUsage, maxCost)
 	}
 	return nil
 }
 
+// maxCacheGB is the largest --cache-gb whose size in bytes fits in an int64:
+// 8589934591.
+const maxCacheGB = math.MaxInt64 >> 30
+
 // checkCacheGB refuses a --cache-gb the chunk cache can't use (#1651): one
-// below 0, or so large its bytes overflow, became the default 10 GB
-// (manifest.NewChunkCache). 0 is the default.
+// below 0, or so large its bytes overflow (past maxCacheGB), became the
+// default 10 GB (manifest.NewChunkCache). 0 is the default.
 func checkCacheGB(gb int64) error {
-	if gb < 0 || gb > math.MaxInt64>>30 {
+	switch {
+	case gb < 0:
 		return fmt.Errorf("%w: --cache-gb must be 0 (the default, 10 GB) or more, got %d", ErrUsage, gb)
+	case gb > maxCacheGB:
+		return fmt.Errorf("%w: --cache-gb must be %d or less (the most GB whose bytes fit in 64 bits), got %d", ErrUsage, int64(maxCacheGB), gb)
 	}
 	return nil
 }
@@ -768,7 +781,7 @@ func checkCacheGB(gb int64) error {
 // Help texts of the flags checkGlacierFlags and checkCacheGB check.
 const (
 	restoreDaysUsage    = "Days to keep a Glacier restored copy available (1 or more)"
-	maxRestoreCostUsage = "Abort if the estimated retrieval cost exceeds this USD amount (above 0; default: no cap)"
+	maxRestoreCostUsage = "Abort if the estimated retrieval cost exceeds this USD amount (more than 0; default: no cap)"
 	cacheGBUsage        = "LRU chunk cache size in GB (0 = default 10 GB)"
 )
 

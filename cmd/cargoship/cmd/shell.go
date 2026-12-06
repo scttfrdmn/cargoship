@@ -69,10 +69,12 @@ refused unless --allow-relocated is given; then it is read from its own
 objects, as restore, browse and download read it.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// #1651, and the #1767 review: checked with or without a URL, so
+			// a bad value isn't taken without a word by the generic REPL.
+			if err := checkCacheGB(cacheGB); err != nil {
+				return err
+			}
 			if len(args) == 1 {
-				if err := checkCacheGB(cacheGB); err != nil { // #1651
-					return err
-				}
 				return runArchiveShell(cmd.Context(), args[0], region, cacheGB, trustPlaintext, allowRelocated)
 			}
 			// No S3 URL provided — fall back to the generic CargoShip REPL.

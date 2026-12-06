@@ -227,7 +227,8 @@ for you and reports the estimated cost:
 - `--restore-days` — how many days to keep the restored copy available (default 7;
   1 or more).
 - `--max-restore-cost` — abort if the estimated retrieval cost exceeds this USD limit.
-  Leave it out for no cap; a value must be above 0. Before v0.52.0, `0` or a
+  Leave it out for no cap; a value must be more than 0, and finite. To see the cost
+  and request nothing, use `--dry-run`. Before v0.52.0, `0` or a
   negative value turned the cap off without a word, and `--restore-days 0` or less
   kept the copy for the default 7 days; each is now a usage error (exit `2`).
   The check runs before any retrieval is requested, so an aborted restore costs nothing.

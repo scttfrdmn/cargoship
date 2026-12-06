@@ -81,7 +81,7 @@ cargoship restore S3_URL OUTPUT_DIR [flags]
       --hash string                MD5 content hash of the file to restore
   -h, --help                       help for restore
       --json                       Output restore statistics as JSON
-      --max-restore-cost float     Abort if the estimated retrieval cost exceeds this USD amount (above 0; default: no cap)
+      --max-restore-cost float     Abort if the estimated retrieval cost exceeds this USD amount (more than 0; default: no cap)
       --newest-name-wins           When names from different versions differ only in case or Unicode normalization and the destination can't tell them apart, restore the newer version's file and leave the older out (a rename, or two files; by default the restore is refused)
       --no-verify                  Skip restore-time checksum verification (faster, but won't detect corrupted stored data)
       --overwrite                  Replace files that already exist at the destination (by default the restore is refused)
