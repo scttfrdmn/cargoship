@@ -107,6 +107,11 @@ type BudgetAlert struct {
 	// monitor's stale, silent and unhealthy writer and empty fleet alerts are
 	// all stale_writer (#1605). It isn't sent, so the wire format is unchanged.
 	condition string
+
+	// scope is which global budget a global alert is about, for its cooldown
+	// (the #1679 review): "global:team", "global:monthly" or
+	// "global:period:<type>". Empty for every other alert. It isn't sent.
+	scope string
 }
 
 // BudgetAlertType represents the type of budget alert
@@ -203,7 +208,7 @@ type BudgetAlertNotifier struct {
 	awsConfig     aws.Config
 	cloudwatchSvc cloudWatchAPI
 	httpClient    *http.Client
-	cooldowns     map[cooldownKey]cooldownEntry // set when a channel delivers
+	cooldowns     *alertCooldowns // set when a channel delivers; shared with a rebuilt notifier
 }
 
 // cooldownKey is what one alert cooldown holds back (#1605): one type of alert
@@ -230,22 +235,21 @@ const (
 	conditionEmptyFleet      = "empty_fleet"
 )
 
-// cooldownEntry is when a cooldown key last delivered, and how severe that
-// alert was: a more severe one isn't held back (#1605).
-type cooldownEntry struct {
-	at       time.Time
-	severity BudgetAlertSeverity
-}
-
 // alertScope is what an alert is about, for its cooldown (#1605): "fleet:"
 // and the writer (or fleet) for a fleet health alert, which carries that in
-// ProjectID; "global" for the global budget; "project:" and the project for a
-// project budget. The prefixes keep a writer apart from the budget project of
-// the same name, and a project named "global" apart from the global budget.
+// ProjectID; the global budget's own scope (BudgetAlert.scope: the team
+// ceiling, the legacy monthly budget or a budget period) for a global budget
+// alert, else "global"; "project:" and the project for a project budget. The
+// prefixes keep a writer apart from the budget project of the same name, and
+// a project named "global" apart from the global budgets. Each global budget
+// has a scope of its own (the #1679 review): they shared "global", so the
+// first to alert silenced the others' alerts of the same type for 24h.
 func alertScope(a *BudgetAlert) string {
 	switch {
 	case a.Type == AlertTypeStaleWriter:
 		return "fleet:" + a.ProjectID
+	case a.scope != "":
+		return a.scope
 	case a.ProjectID == "":
 		return "global"
 	default:
@@ -268,19 +272,8 @@ func severityRank(s BudgetAlertSeverity) int {
 	}
 }
 
-// pruneCooldowns drops the cooldowns that no longer hold anything back, older
-// than the cooldown period (#1605). The map was never pruned, and a rebuilt
-// notifier carries it over, so a long-running fleet monitor kept an entry for
-// every writer, project and type it had ever alerted on.
-func (n *BudgetAlertNotifier) pruneCooldowns() {
-	for k, e := range n.cooldowns {
-		if time.Since(e.at) >= n.config.CooldownPeriod {
-			delete(n.cooldowns, k)
-		}
-	}
-}
-
-// NewBudgetAlertNotifier creates a new budget alert notifier
+// NewBudgetAlertNotifier creates a new budget alert notifier. Its cooldowns are
+// kept in memory; a Manager's notifier keeps them in a file as well (#1680).
 func NewBudgetAlertNotifier(config *BudgetAlertConfig, awsConfig aws.Config) *BudgetAlertNotifier {
 	if config == nil {
 		config = DefaultBudgetAlertConfig()
@@ -289,7 +282,7 @@ func NewBudgetAlertNotifier(config *BudgetAlertConfig, awsConfig aws.Config) *Bu
 	notifier := &BudgetAlertNotifier{
 		config:    config,
 		awsConfig: awsConfig,
-		cooldowns: make(map[cooldownKey]cooldownEntry),
+		cooldowns: newAlertCooldowns(),
 		httpClient: &http.Client{
 			Timeout: config.WebhookTimeout,
 		},
@@ -354,18 +347,17 @@ func (n *BudgetAlertNotifier) send(ctx context.Context, alert *BudgetAlert) (del
 	// when that channel delivers (#1041). A failed delivery used to start it
 	// anyway, so one network blip silenced the alert for 24h; and a channel
 	// that failed while another succeeded is retried without re-sending on the
-	// one that worked. An alert more severe than the one its cooldown holds is
-	// sent all the same (#1605).
+	// one that worked. (A more severe alert of the same type used to pass the
+	// cooldown, but each type has one severity, so that never happened; the
+	// #1679 review dropped the rule.)
 	scope := alertScope(alert)
 
-	n.pruneCooldowns()
 	var lastErr error
 	deliver := func(channel string, send func() error) {
 		ck := cooldownKey{scope: scope, kind: alert.Type, condition: alert.condition, channel: channel}
-		if last, ok := n.cooldowns[ck]; ok && time.Since(last.at) < n.config.CooldownPeriod &&
-			severityRank(alert.Severity) <= severityRank(last.severity) {
+		if n.cooldowns.held(ck, n.config.CooldownPeriod) {
 			skipped = append(skipped, channel+": delivered within the cooldown period")
-			return // delivered recently on this channel, at least as severe
+			return // delivered recently on this channel
 		}
 		if err := send(); err != nil {
 			if lastErr != nil {
@@ -375,7 +367,7 @@ func (n *BudgetAlertNotifier) send(ctx context.Context, alert *BudgetAlert) (del
 			}
 			return
 		}
-		n.cooldowns[ck] = cooldownEntry{at: time.Now(), severity: alert.Severity}
+		n.cooldowns.delivered(ck, n.config.CooldownPeriod)
 		delivered = append(delivered, channel)
 	}
 	// unusable records an enabled channel that can't be tried.
@@ -966,8 +958,11 @@ func (m *Manager) CheckBudgetStatus(ctx context.Context, projectID string) (*Bud
 func (m *Manager) CheckBudgetAlerts(_ context.Context, projectID string) ([]*BudgetAlert, error) {
 	if projectID == "" {
 		var alerts []*BudgetAlert
-		for _, status := range m.globalBudgetStatuses() {
-			alerts = append(alerts, budgetAlertsFor("", status)...)
+		for _, gb := range m.globalBudgets() {
+			for _, a := range budgetAlertsFor("", gb.status) {
+				a.scope = gb.scope
+				alerts = append(alerts, a)
+			}
 		}
 		sortBySeverity(alerts)
 		return alerts, nil
@@ -987,15 +982,34 @@ func sortBySeverity(alerts []*BudgetAlert) {
 	})
 }
 
-// globalBudgetStatuses returns the status of each global budget that is
-// configured: the team ceiling, then the legacy monthly budget / budget periods.
-func (m *Manager) globalBudgetStatuses() []*BudgetStatus {
-	var out []*BudgetStatus
+// globalBudget is one configured global budget's status, and the scope its
+// alerts' cooldowns have.
+type globalBudget struct {
+	scope  string
+	status *BudgetStatus
+}
+
+// globalBudgets returns each global budget that is configured: the team
+// ceiling ("global:team"), then the active budget period
+// ("global:period:<type>") or else the legacy monthly budget
+// ("global:monthly"). Each has a cooldown scope of its own (the #1679
+// review): they shared "global", so the first to alert held back the
+// other's alerts of the same type for the cooldown period.
+func (m *Manager) globalBudgets() []globalBudget {
+	var out []globalBudget
 	if gb := m.config.GlobalBudget; gb != nil && (gb.MaxBudget > 0 || gb.MaxVolumeGB > 0) {
-		out = append(out, m.GetGlobalTeamBudgetStatus())
+		out = append(out, globalBudget{scope: "global:team", status: m.GetGlobalTeamBudgetStatus()})
 	}
-	if m.config.MaxMonthlyBudget > 0 || len(m.config.BudgetPeriods) > 0 {
-		out = append(out, m.GetGlobalBudgetStatus())
+	switch {
+	case len(m.config.BudgetPeriods) > 0:
+		i := m.config.ActiveBudgetPeriodIndex
+		if i < 0 || i >= len(m.config.BudgetPeriods) {
+			i = 0 // as GetBudgetStatus picks it
+		}
+		scope := "global:period:" + string(m.config.BudgetPeriods[i].Type)
+		out = append(out, globalBudget{scope: scope, status: m.GetGlobalBudgetStatus()})
+	case m.config.MaxMonthlyBudget > 0:
+		out = append(out, globalBudget{scope: "global:monthly", status: m.GetGlobalBudgetStatus()})
 	}
 	return out
 }
@@ -1193,7 +1207,12 @@ func (m *Manager) CheckAndNotifyBudgetStatus(ctx context.Context, projectID stri
 	if err != nil {
 		return fmt.Errorf("failed to check budget status: %w", err)
 	}
+	return sendAlerts(ctx, notifier, alerts)
+}
 
+// sendAlerts sends each of alerts through notifier, and returns every send's
+// error. A nil notifier sends nothing.
+func sendAlerts(ctx context.Context, notifier *BudgetAlertNotifier, alerts []*BudgetAlert) error {
 	// Nowhere to send them. #1079: the global alert used to error before it
 	// got here, so a nil notifier was never reached.
 	if notifier == nil {

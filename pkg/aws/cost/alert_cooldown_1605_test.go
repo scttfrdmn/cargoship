@@ -106,38 +106,6 @@ func TestCooldown_WarningDoesNotSilenceACritical(t *testing.T) {
 	assert.Len(t, log.types(), 2, "a repeated critical is held by its own cooldown")
 }
 
-// TestCooldown_HigherSeverityBypasses pins #1605's severity rule on the
-// notifier: an alert of the same scope, type and channel is held by the
-// cooldown only when what was delivered was at least as severe.
-func TestCooldown_HigherSeverityBypasses(t *testing.T) {
-	testutil.RequireNoGoroutineLeak(t)
-	srv, log := newAlertLog(t)
-	n := NewBudgetAlertNotifier(&BudgetAlertConfig{
-		Enabled: true, WebhookEnabled: true, WebhookURL: srv.URL, WebhookTimeout: 5 * time.Second,
-		CooldownPeriod: 24 * time.Hour, SendProjectAlerts: true, SendGlobalAlerts: true,
-	}, aws.Config{})
-	ctx := context.Background()
-	send := func(sev BudgetAlertSeverity) {
-		t.Helper()
-		require.NoError(t, n.SendAlert(ctx, &BudgetAlert{Type: AlertTypeBudgetProjection, Severity: sev, ProjectID: "p", Timestamp: time.Now()}))
-	}
-
-	send(SeverityInfo)
-	send(SeverityWarning) // more severe: sent
-	send(SeverityInfo)    // less severe than what was delivered: held
-	send(SeverityWarning) // as severe: held
-	send(SeverityCritical)
-	send(SeverityWarning)
-	send(SeverityCritical)
-	var sevs []BudgetAlertSeverity
-	log.mu.Lock()
-	for _, a := range log.alerts {
-		sevs = append(sevs, a.Severity)
-	}
-	log.mu.Unlock()
-	assert.Equal(t, []BudgetAlertSeverity{SeverityInfo, SeverityWarning, SeverityCritical}, sevs)
-}
-
 // TestCooldown_ScopesAreApart: the cooldown keeps a fleet writer, the budget
 // project of the same id, and the global budget apart, and each alert type
 // apart within them (#1605).
@@ -277,10 +245,10 @@ func TestCooldown_ExpiredEntriesArePruned(t *testing.T) {
 	}, aws.Config{})
 	expired := cooldownKey{scope: "fleet:gone", kind: AlertTypeStaleWriter, channel: "webhook"}
 	held := cooldownKey{scope: "project:p", kind: AlertTypeCostThreshold, channel: "webhook"}
-	n.cooldowns[expired] = cooldownEntry{at: time.Now().Add(-2 * time.Hour), severity: SeverityCritical}
-	n.cooldowns[held] = cooldownEntry{at: time.Now(), severity: SeverityWarning}
+	n.cooldowns.at[expired] = time.Now().Add(-2 * time.Hour)
+	n.cooldowns.at[held] = time.Now()
 
 	require.NoError(t, n.SendAlert(context.Background(), &BudgetAlert{Type: AlertTypeCostOverBudget, Severity: SeverityCritical, ProjectID: "q"}))
-	assert.NotContains(t, n.cooldowns, expired, "an entry past the cooldown period is dropped")
-	assert.Contains(t, n.cooldowns, held, "one still within it is kept")
+	assert.NotContains(t, n.cooldowns.at, expired, "an entry past the cooldown period is dropped")
+	assert.Contains(t, n.cooldowns.at, held, "one still within it is kept")
 }

@@ -199,6 +199,14 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 		effectiveAlert = DefaultBudgetAlertConfig()
 	}
 	notifier := NewBudgetAlertNotifier(withSecretsFromEnv(effectiveAlert), awsCfg)
+	// #1680: the cooldowns are kept in a file on this host, so the next process
+	// (an hourly cron upload, `fleet monitor --once`) doesn't resend what this
+	// one sent.
+	if path, err := alertCooldownsPath(); err != nil {
+		logger.Warn("no place to keep the alert cooldowns; the next process may resend an alert this one sends", "error", err)
+	} else {
+		notifier.cooldowns.keepIn(path, logger)
+	}
 
 	m := &Manager{
 		config:        cfg,
@@ -240,6 +248,12 @@ func (m *Manager) currentState() LedgerState {
 // stay one document (#246); the ledger is bounded FIFO, its trimmed records
 // carried forward as totals (#1275). A store that cannot be read is never
 // written.
+//
+// A save then adopts what it wrote, as Reload adopts what it reads: the
+// store's budgets, spend and alert config, with this process's changes merged
+// in. A long-running process (ghostship run) built its Manager once, so the
+// alert check after it recorded spend never saw a budget set since it started
+// (the #1679 review). The save had read the store anyway.
 func (m *Manager) saveState() error {
 	if m.store == nil {
 		m.store = localStore{}
@@ -253,11 +267,38 @@ func (m *Manager) saveState() error {
 		return nil
 	}
 	d.maxRecords = m.ledgerCap
-	if err := saveMerged(m.store, d, m.saveWait); err != nil {
+	var saved LedgerState
+	if err := saveMerged(savingStore{BudgetStore: m.store, saved: &saved}, d, m.saveWait); err != nil {
 		return err
 	}
-	m.baseline = fingerprintLedger(cur)
+	m.adopt(m.withFileBudgets(saved))
 	return nil
+}
+
+// savingStore is a BudgetStore that keeps the last state it saved in *saved.
+type savingStore struct {
+	BudgetStore
+	saved *LedgerState
+}
+
+// Save saves state, and keeps it when the save succeeds.
+func (s savingStore) Save(state LedgerState, token Token) error {
+	if err := s.BudgetStore.Save(state, token); err != nil {
+		return err
+	}
+	*s.saved = state
+	return nil
+}
+
+// adopt makes view, the store's state with the config file's budgets on top
+// (withFileBudgets), this Manager's view and its baseline.
+func (m *Manager) adopt(view LedgerState) {
+	m.config.ProjectBudgets = view.ProjectBudgets
+	m.config.GlobalBudget = view.GlobalBudget
+	m.reporter.SeedRecords(view.Records)
+	m.reporter.SeedCarried(view.Carried)
+	m.adoptAlertConfig(view.AlertConfig)
+	m.baseline = fingerprintLedger(view)
 }
 
 // Reload re-reads the budget store and replaces this Manager's view of it with
@@ -334,11 +375,18 @@ func (m *Manager) adoptAlertConfig(ac *BudgetAlertConfig) {
 	if effective == nil {
 		effective = DefaultBudgetAlertConfig()
 	}
-	n := NewBudgetAlertNotifier(withSecretsFromEnv(effective), m.awsConfig)
+	m.notifier = m.rebuiltNotifier(withSecretsFromEnv(effective))
+}
+
+// rebuiltNotifier returns a notifier for config that shares the current
+// notifier's cooldowns (and so their file, #1680), so a new alert config
+// doesn't resend an alert the cooldown is holding back.
+func (m *Manager) rebuiltNotifier(config *BudgetAlertConfig) *BudgetAlertNotifier {
+	n := NewBudgetAlertNotifier(config, m.awsConfig)
 	if m.notifier != nil {
 		n.cooldowns = m.notifier.cooldowns
 	}
-	m.notifier = n
+	return n
 }
 
 // persistLedger is the best-effort variant of saveState used on the
@@ -725,18 +773,21 @@ func (m *Manager) checkBudgetLimits(additionalCost float64) error {
 // migrate, resume or ghostship cycle sent a project's alert or the ceiling's,
 // as the alerts guide says they do.
 //
-// The notifier's cooldown (#1605) is the only one: per alert type and channel,
-// started only by a delivery, and a more severe alert passes it. Alerts stay
-// opt-in: every channel is off until it is configured.
+// The notifier's cooldown (#1605) is the only one: per alert scope, type and
+// channel, started only by a delivery, and kept in a file on this host
+// (#1680). Alerts stay opt-in: every channel is off until it is configured.
+// So each alert is logged as a warning as well, whether a channel delivers it
+// or not: with no channel configured the log is the only sign of a budget
+// past its threshold (the #1679 review).
 func (m *Manager) checkAndSendBudgetAlerts(ctx context.Context, projectID string) error {
 	var errs []error
 	if _, ok := m.config.ProjectBudgets[projectID]; ok && projectID != "" {
-		if err := m.CheckAndNotifyBudgetStatus(ctx, projectID, m.notifier); err != nil {
+		if err := m.logAndNotify(ctx, projectID); err != nil {
 			errs = append(errs, fmt.Errorf("project %s: %w", projectID, err))
 		}
 	}
-	if len(m.globalBudgetStatuses()) > 0 {
-		if err := m.CheckAndNotifyBudgetStatus(ctx, "", m.notifier); err != nil {
+	if len(m.globalBudgets()) > 0 {
+		if err := m.logAndNotify(ctx, ""); err != nil {
 			errs = append(errs, fmt.Errorf("global budget: %w", err))
 		}
 	}
@@ -744,6 +795,20 @@ func (m *Manager) checkAndSendBudgetAlerts(ctx context.Context, projectID string
 		return fmt.Errorf("failed to send budget alert: %w", err)
 	}
 	return nil
+}
+
+// logAndNotify is CheckAndNotifyBudgetStatus through the Manager's notifier,
+// with each alert logged as a warning first.
+func (m *Manager) logAndNotify(ctx context.Context, projectID string) error {
+	alerts, err := m.CheckBudgetAlerts(ctx, projectID)
+	if err != nil {
+		return fmt.Errorf("failed to check budget status: %w", err)
+	}
+	for _, a := range alerts {
+		m.logger.Warn("budget alert", "type", a.Type, "severity", a.Severity,
+			"project_id", a.ProjectID, "global", a.IsGlobal, "description", a.Description)
+	}
+	return sendAlerts(ctx, m.notifier, alerts)
 }
 
 // generateScheduledReports generates reports according to schedule
@@ -968,7 +1033,7 @@ func (m *Manager) UpdateAlertConfig(config *BudgetAlertConfig) error {
 	if err := m.saveState(); err != nil {
 		return fmt.Errorf("persist alert config: %w", err)
 	}
-	m.notifier = NewBudgetAlertNotifier(effective, m.awsConfig)
+	m.notifier = m.rebuiltNotifier(effective)
 	return nil
 }
 
