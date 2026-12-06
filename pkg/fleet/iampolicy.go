@@ -100,6 +100,12 @@ type WriterPolicyOptions struct {
 	ControlPrefix string
 	// KMSKeyARN is the optional fleet customer master key.
 	KMSKeyARN string
+	// Region is the region the writer's bucket is in. The policy's ARNs are
+	// in its AWS partition (#1763): arn:aws-cn:s3:::… for cn-north-1, and so
+	// on (PartitionOfRegion). The KMS key ARN's partition, when there is one,
+	// must be the same; with no region it is the policy's. With neither, the
+	// partition is aws.
+	Region string
 	// WriteOnly emits the strict write-only agent policy (#613): PutObject (plus the
 	// PutObjectTagging opt-in chunk tags need, #1077) on the data prefix (no GetObject
 	// on data, no AbortMultipartUpload) and, with a KMS key, kms:GenerateDataKey plus
@@ -149,12 +155,19 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 			return "", err
 		}
 	}
+	// #1763: every ARN below named the aws partition, so in aws-cn or
+	// aws-us-gov the policy granted no S3 access.
+	part, err := policyPartition(o.Region, o.KMSKeyARN)
+	if err != nil {
+		return "", err
+	}
+	bucketARN := "arn:" + part.id + ":s3:::" + o.Bucket
 
-	objectResource := "arn:aws:s3:::" + o.Bucket + "/*"
+	objectResource := bucketARN + "/*"
 	var listCond map[string]condKeys
 	p := strings.Trim(o.DataPrefix, "/")
 	if p != "" {
-		objectResource = "arn:aws:s3:::" + o.Bucket + "/" + p + "/*"
+		objectResource = bucketARN + "/" + p + "/*"
 		listCond = map[string]condKeys{
 			"StringLike": {"s3:prefix": {p + "/*"}},
 		}
@@ -191,7 +204,7 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 				Sid:       "WriterListOwnPrefix",
 				Effect:    "Allow",
 				Action:    []string{"s3:ListBucket"},
-				Resource:  resources{"arn:aws:s3:::" + o.Bucket},
+				Resource:  resources{bucketARN},
 				Condition: listCond,
 			},
 		},
@@ -208,7 +221,7 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 		// readers still accept) named exactly one of the six. A chunk
 		// (uploads/<id>/shard-<n>/chunk-<m>…) matches none, nor does a file
 		// such as k8s/manifest.yaml.
-		uploads := "arn:aws:s3:::" + o.Bucket + "/" + manifest.UploadsPrefix(p)
+		uploads := bucketARN + "/" + manifest.UploadsPrefix(p)
 		read := make(resources, 0, len(manifestObjectNames))
 		for _, name := range manifestObjectNames {
 			read = append(read, uploads+"*/"+name)
@@ -239,8 +252,8 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 			Effect: "Allow",
 			Action: []string{"s3:GetObject"},
 			Resource: resources{
-				"arn:aws:s3:::" + o.Bucket + "/" + ConfigKey(cp),
-				"arn:aws:s3:::" + o.Bucket + "/" + ConfigSigKey(cp),
+				bucketARN + "/" + ConfigKey(cp),
+				bucketARN + "/" + ConfigSigKey(cp),
 			},
 		})
 	}
@@ -271,8 +284,10 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 				Effect:   "Allow",
 				Action:   []string{"kms:Decrypt"},
 				Resource: resources{o.KMSKeyARN},
+				// #1763: S3 in the key's partition, s3.REGION.amazonaws.com.cn
+				// in China; s3.*.amazonaws.com never matched there.
 				Condition: map[string]condKeys{
-					"StringLike": {"kms:ViaService": {"s3.*.amazonaws.com"}},
+					"StringLike": {"kms:ViaService": {"s3.*." + part.dnsSuffix}},
 				},
 			})
 		}

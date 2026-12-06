@@ -38,6 +38,11 @@ the managed policy 'ghostship init --mint' created). With --kms-key-arn it
 also grants kms:GenerateDataKey and kms:Decrypt on that one key (AWS requires both to
 multipart-upload SSE-KMS objects).
 
+The policy's ARNs are in the AWS partition of the --kms-key-arn, else of --region
+(arn:aws-cn:s3:::... for cn-north-1, arn:aws-us-gov:s3:::... for us-gov-west-1), else
+of the region the AWS SDK finds, else aws. A --region and a --kms-key-arn in
+different partitions are a usage error.
+
 Examples:
   cargoship ghostship iam-policy s3://my-bucket/backups --writer-id lab-nas-1
   cargoship ghostship iam-policy s3://my-bucket/backups --writer-id auto \
@@ -54,6 +59,7 @@ cargoship ghostship iam-policy S3_URL [flags]
   -h, --help                 help for iam-policy
       --kms-key-arn string   KMS key ARN for encrypted uploads (arn:aws:kms:REGION:ACCOUNT:key/KEY-ID, not an alias); adds kms:GenerateDataKey and kms:Decrypt (only through S3 with --write-only) scoped to that key
   -o, --output string        Write the policy JSON to this file instead of stdout
+  -r, --region string        AWS region of the bucket, whose partition the policy's ARNs are in (arn:aws-cn:… for cn-*, arn:aws-us-gov:… for us-gov-*) (default: the --kms-key-arn's partition, else AWS_REGION, the profile or the config file's aws.region, else us-east-1)
       --write-only           Emit the strict write-only policy: only PutObject and PutObjectTagging on data, GetObject only on its own manifests, and kms:Decrypt only through S3
       --writer-id string     Writer identity to scope the policy to (writers/<id>/). 'auto' derives a stable per-host id; empty scopes to the base prefix
 ```

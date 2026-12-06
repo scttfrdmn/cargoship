@@ -22,6 +22,11 @@ can read its own manifests, so it diffs against what S3 holds and sees when the
 version it builds on was deleted. --kms-key-arn also sets the config's
 s3_config.kms_key_id, so the agent stores data and manifests SSE-KMS under that key.
 
+The policy's ARNs are in the AWS partition of the --kms-key-arn, else of --region
+(arn:aws-cn:s3:::... for cn-north-1, arn:aws-us-gov:s3:::... for us-gov-west-1), else
+of the region the AWS SDK finds for --profile, else aws. A --region and a
+--kms-key-arn in different partitions are a usage error.
+
 Example:
   cargoship ghostship config-keygen --out ./keys
   cargoship ghostship init s3://backups/nas --writer-id lab-nas-1 \
@@ -40,9 +45,9 @@ cargoship ghostship init S3_URL [flags]
       --kms-key-arn string   Fleet KMS key ARN (arn:aws:kms:REGION:ACCOUNT:key/KEY-ID, not an alias): the config's s3_config.kms_key_id, and kms:GenerateDataKey plus kms:Decrypt only through S3, scoped to that key
       --mint                 Provision the IAM identity live (create user + write-only policy + access key) and write credentials into the bundle; requires iam:Create* on the caller
       --out string           Directory to write the bundle into (default ./<writer-id>)
-      --profile string       AWS profile to use for --mint
+      --profile string       AWS profile to use for --mint, and whose region gives the policy's partition when --region and --kms-key-arn are unset
       --public-key string    Path to the config-signing public key (from 'ghostship config-keygen') to bake into the bundle (required)
-  -r, --region string        AWS region for the emitted compose file and --mint calls (default: the agent uses AWS_REGION, else the bucket's region)
+  -r, --region string        AWS region for the emitted compose file and --mint calls, and whose partition the policy's ARNs are in (default: the agent uses AWS_REGION, else the bucket's region; the policy's partition is the --kms-key-arn's, else that of AWS_REGION, the profile or the config file's aws.region, else aws)
       --writer-id string     Writer identity for this bundle (writers/<id>/). 'auto' derives a stable per-host id
 ```
 

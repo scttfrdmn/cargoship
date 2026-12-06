@@ -401,10 +401,9 @@ identity with your own tooling. That policy is the genuine write-only footprint
 
 With `--kms-key-arn` the config skeleton also sets `s3_config.kms_key_id`, so the agent
 stores data and manifests under the key (see [Encryption](#encryption)). It must be the
-key's ARN, `arn:aws:kms:REGION:ACCOUNT:key/KEY-ID`. The key's ARN may be in any partition
-(`arn:aws-cn:kms:…`, `arn:aws-us-gov:kms:…`), but the S3 statements of the minted policy name
-the `aws` partition only, so in another partition the policy grants no S3 access
-([#1763](https://github.com/scttfrdmn/cargoship/issues/1763)). A policy grants a KMS
+key's ARN, `arn:aws:kms:REGION:ACCOUNT:key/KEY-ID`, in any partition (`arn:aws-cn:kms:…`,
+`arn:aws-us-gov:kms:…`). The policy's ARNs are then in the key's partition (see "The
+policy's partition" below). A policy grants a KMS
 key by its key ARN only, so `init` and `iam-policy` refuse a key id, an alias or an alias
 ARN with exit `2` (`aws kms describe-key --key-id alias/NAME` prints the key ARN). Before
 v0.52.0 they wrote one into the policy, which then granted no key, so every SSE-KMS write
@@ -445,6 +444,18 @@ For a writer you created yourself (without `--mint`), `ghostship iam-policy` emi
 same policy `init` does. It scopes data to `writers/<id>/` at the bucket root, where a
 `--config-url` agent writes. Pass `--data-under-base` for a writer that runs
 `cargoship sync --writer-id` or `ghostship run SOURCE s3://BUCKET/BASE`.
+
+**The policy's partition.** The policy's ARNs are in the partition the writer's account
+is in: `arn:aws-cn:s3:::…` for a China region, `arn:aws-us-gov:s3:::…` for GovCloud, and
+likewise for the other partitions. `init` and `iam-policy` take the partition from
+`--kms-key-arn` when one is given, else from `--region`, else from the region the AWS SDK
+finds (`AWS_REGION`, the profile, the config file's `aws.region`), else `aws`. Neither
+makes an AWS call for it. With `--write-only`, `kms:Decrypt` is granted only through S3
+in that partition (`s3.*.amazonaws.com.cn` in China). A `--region` and a
+`--kms-key-arn` in different partitions, or a key ARN whose region isn't in its own
+partition, exit `2`. Before v0.52.0 every S3 ARN named the `aws` partition. In another
+partition the policy granted no S3 access, so every write was denied
+([#1763](https://github.com/scttfrdmn/cargoship/issues/1763)).
 
 ::: warning Regenerate policies made before v0.46.0
 A writer policy made with an earlier release has no `kms:Decrypt` through S3, so the
