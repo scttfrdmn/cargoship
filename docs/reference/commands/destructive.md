@@ -11,7 +11,7 @@ same script.
 
 | Command | What it removes | Preview | Guards |
 |---------|-----------------|---------|--------|
-| `delete` | One upload: its chunks, direct-upload objects and manifest, and anything else under its `uploads/<id>/` that no other upload names. | `--dry-run` | Prompt (`--yes` skips it). Refuses if a newer version or another upload depends on it, if a manifest under the prefix can't be read, if the uploads can't be listed, or if the upload was copied or moved from another prefix. |
+| `delete` | One upload: its chunks, direct-upload objects and manifest, anything else under its `uploads/<id>/` that no other upload names, and the multipart uploads left open there. | `--dry-run` | Prompt (`--yes` skips it). Refuses if a newer version or another upload depends on it, if a manifest under the prefix can't be read, if the uploads or the multipart uploads under it can't be listed, if one of those received a part in the last 15 minutes, or if the upload was copied or moved from another prefix. |
 | `scuttle` | **Every object** under `--prefix`, or in the whole bucket without one, including data CargoShip didn't write. | `--dry-run` | Type the bucket name, then `SCUTTLE`, then `yes` (`--force` skips all three). A prefix matches whole path segments only, so `backup` doesn't match `backup-2024/`. The prefix is `--prefix` only: a positional argument (`scuttle --bucket B test-data/`) exits `2`, where it used to be ignored and the whole bucket targeted (#1645). |
 | `dataset prune` | The versions of a dataset older than the newest `--keep-last` N, and every object no kept version references. | `--dry-run` | Prompt (`--force` skips it). Refuses if a manifest can't be read, or the data was copied or moved. A kept version whose parent goes is rewritten self-contained first, after backing it up to `.pre-compact.bak`. Encrypted-manifest datasets and mixed direct/chunked chains aren't supported. |
 | `balance --execute` | Source chunks no file references any more, after the rebalanced manifest is stored. | `--dry-run` | Refuses encrypted uploads, copied or moved data, chunks that must be restored before they can be read, and chunks in more than one storage class. Prompt when deleting chunks younger than their class's minimum storage duration (`--yes` skips it). |
@@ -41,11 +41,21 @@ same script.
   An object there that another upload's manifest names is that upload's data, so
   `delete` never removes it. It lists that object as `Kept`, with the upload that
   names it. Releases before v0.51.0 deleted only the keys the manifest names.
+- **Open multipart uploads are aborted** (since v0.52.0). A run that stopped
+  while storing a chunk leaves its multipart upload open under `uploads/<id>/`,
+  and S3 bills its parts until it is aborted. `delete` aborts every one there
+  that has received no part for 15 minutes, for a complete, interrupted or
+  manifest-less upload alike, and counts them (`Incomplete:` in the plan,
+  `Aborted:` in the summary). One that received a part more recently is a run
+  still storing a chunk, so `delete` refuses. Releases before v0.52.0 left them
+  open and reported success.
 - **Incomplete deletes are reported.** If S3 refuses any key (Object Lock, a
   bucket policy, a missing permission), `delete` and `scuttle` say the deletion
-  is **incomplete**, list the keys, and exit `1`. `delete` removes an upload's
-  data objects before its manifest, and keeps the manifest when any of them
-  failed, so running the same `delete` again retries the rest.
+  is **incomplete**, list the keys, and exit `1`. `delete` aborts an upload's
+  open multipart uploads first, and stops with nothing deleted (exit `1`) when S3
+  refuses an abort. It then removes the data objects before the manifest, and
+  keeps the manifest when any of them failed, so running the same `delete` again
+  retries the rest.
 - **Nothing deleted exits `1`** (since v0.51.0). A declined `delete`, `scuttle`
   or `dataset prune` prompt deletes nothing and exits `1`, as a declined
   `upload --auto-tier` prompt does. So does a `delete --dry-run` that reports

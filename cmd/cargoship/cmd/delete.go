@@ -18,7 +18,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
-	"github.com/aws/smithy-go/middleware"
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
@@ -51,13 +50,20 @@ func NewDeleteCmd() *cobra.Command {
 The delete command removes an entire upload from S3:
 1. Downloads manifest to identify all S3 objects
 2. Lists them, so it counts and deletes only the objects that exist
-3. Deletes its data objects: the chunk archives across all shards, or a
+3. Aborts the multipart uploads left open under its uploads/<id>/ by a run
+   that stopped while storing a chunk, whose parts S3 bills until then
+4. Deletes its data objects: the chunk archives across all shards, or a
    direct upload's one object per file
-4. Deletes every other object under the upload's own uploads/<id>/ that the
+5. Deletes every other object under the upload's own uploads/<id>/ that the
    manifest doesn't name (a partial manifest, chunks of an interrupted run),
    except one another upload's manifest names: that is kept, and reported
-5. Deletes the manifest file
-6. Shows summary of deleted objects and the space freed
+6. Deletes the manifest file
+7. Shows summary of deleted objects and the space freed
+
+A multipart upload there that received a part in the last 15 minutes is a
+run still storing a chunk, so delete refuses until none has. If S3 refuses to
+abort one, delete stops before deleting anything, so the upload is as it was,
+and exits 1.
 
 An interrupted upload, which has no final manifest, only the partial manifest
 its run saved, is deleted the same way from its partial manifest, which goes
@@ -70,8 +76,8 @@ saved shows only by the chunks it stores.
 A run that stopped before it saved any manifest (a sync that was interrupted
 or crashed, a failed ghostship cycle) leaves only its objects under
 uploads/<id>/. Delete finds them by
-listing that prefix, and refuses while anything there was written, or a
-multipart upload there received a part, in the last 15 minutes.
+listing that prefix, and refuses while anything there was written in the
+last 15 minutes.
 
 WARNING: This operation is IRREVERSIBLE. All data will be permanently deleted.
 
@@ -170,6 +176,13 @@ Examples:
 			}
 			if err != nil {
 				return fmt.Errorf("failed to download manifest from S3: %w", err)
+			}
+			// #1616: a run that stopped while storing a chunk left its
+			// multipart upload open under uploads/<id>/, and S3 bills its
+			// parts until it is aborted. listOrphanState listed them already.
+			open, err := uploadOpenUploads(ctx, s3Client, bucket, prefix, uploadID, orphan)
+			if err != nil {
+				return fmt.Errorf("unable to list the multipart uploads of upload %s, so nothing was deleted: %w", uploadID, err)
 			}
 
 			// #1023: a copy or a move of an upload records the prefix it was
@@ -299,10 +312,9 @@ Examples:
 				fmt.Printf("   Not in manifest:  %d object(s) under uploads/%s/ the manifest doesn't name "+
 					"(a partial manifest, chunks of an interrupted run); deleted with it\n", len(unlisted), uploadID)
 			}
-			if orphan != nil && orphan.stale > 0 {
+			if n := len(open.stale); n > 0 {
 				fmt.Printf("   Incomplete:       %d multipart upload(s) under uploads/%s/ that received no part for over %s; "+
-					"they aren't objects, so they are not deleted (S3 bills their parts until they are aborted)\n",
-					orphan.stale, uploadID, orphanQuietPeriod)
+					"aborted with it (S3 bills their parts until they are)\n", n, uploadID, orphanQuietPeriod)
 			}
 			printKept(uploadID, kept, keptBy)
 			printKeptPriors(os.Stdout, keptPriors)
@@ -323,6 +335,10 @@ Examples:
 					}
 				}
 				fmt.Printf("\nTotal: %d S3 objects\n", len(objectKeys))
+				if len(open.stale) > 0 {
+					fmt.Printf("\n🔍 Dry run - would abort %d multipart upload(s):\n", len(open.stale))
+					printOpenUploads(bucket, open.stale)
+				}
 				// #1464: a dry run of a delete that would be refused exits 1, as
 				// the delete would, so a script's dry run catches it. It exited 0.
 				refused := false
@@ -339,6 +355,10 @@ Examples:
 					refused = true
 				}
 				if err := orphan.refusal(uploadID); err != nil { // #1563
+					fmt.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
+					refused = true
+				}
+				if err := open.refusal(uploadID); err != nil { // #1616
 					fmt.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
 					refused = true
 				}
@@ -362,6 +382,9 @@ Examples:
 				return err
 			}
 			if err := orphan.refusal(uploadID); err != nil { // #1563
+				return err
+			}
+			if err := open.refusal(uploadID); err != nil { // #1616
 				return err
 			}
 
@@ -408,6 +431,7 @@ Examples:
 				}
 			}
 			// #1563: a run with no manifest may have resumed writing, or saved one.
+			var orphanNow *orphanState
 			if orphan != nil {
 				now, err := listOrphanState(ctx, s3Client, bucket, prefix, uploadID)
 				if err != nil {
@@ -416,6 +440,16 @@ Examples:
 				if err := now.refusal(uploadID); err != nil {
 					return fmt.Errorf("%w (found re-checking just before the delete)", err)
 				}
+				orphanNow = &now
+			}
+			// #1616: a run may have started storing a chunk there meanwhile;
+			// what is aborted is what is stale now.
+			open, err = uploadOpenUploads(ctx, s3Client, bucket, prefix, uploadID, orphanNow)
+			if err != nil {
+				return fmt.Errorf("unable to re-check the multipart uploads of upload %s just before the delete, so nothing was deleted: %w", uploadID, err)
+			}
+			if err := open.refusal(uploadID); err != nil {
+				return fmt.Errorf("%w (found re-checking just before the delete)", err)
 			}
 			// #1432: an upload written while it waited may name one of the
 			// objects the manifest doesn't; that one is kept too.
@@ -430,13 +464,26 @@ Examples:
 			keptPriors = append(keptPriors, keptPriorsNow...)
 			objectKeys = append(append(append([]string(nil), dataKeys...), unlisted...), manifestKeys...)
 
+			// #1616: first the multipart uploads a run left open. One S3
+			// refuses to abort (a role without s3:AbortMultipartUpload)
+			// stops the delete before any object is deleted, so the upload
+			// stays whole. Deleting the objects first left the manifest
+			// naming chunks that were gone, and every re-run did the same.
+			startTime := time.Now()
+			aborted, abortFailed := abortOpenUploads(ctx, s3Client, bucket, open.stale)
+			if len(abortFailed) > 0 {
+				printAbortFailures(abortFailed)
+				fmt.Printf("   Nothing was deleted: the upload is as it was. Make sure this role may "+
+					"s3:AbortMultipartUpload under uploads/%s/, then run delete again.\n", uploadID)
+				return abortRefusedError(uploadID, len(abortFailed))
+			}
+
 			// Delete the data objects and those the manifest doesn't name,
 			// then the manifest. #1029: a key S3 refused used to end in
 			// "Deletion complete!" and exit 0. The manifest goes only once
 			// every other object is gone, so a re-run can still find what is
 			// left.
 			fmt.Printf("\n🗑️  Deleting %d objects...\n", len(objectKeys))
-			startTime := time.Now()
 
 			progress := func(done int) { fmt.Printf("   Deleted %d/%d objects...\n", done, len(objectKeys)) }
 			first := append(append([]string(nil), dataKeys...), unlisted...)
@@ -467,10 +514,14 @@ Examples:
 					}
 					fmt.Printf("   - %s: %s\n", aws.ToString(e.Key), aws.ToString(e.Message))
 				}
-			} else {
+			}
+			if len(failed) == 0 {
 				fmt.Printf("\n✅ Deletion complete!\n")
 			}
 			fmt.Printf("   Objects deleted:  %d objects\n", deletedCount)
+			if aborted > 0 {
+				fmt.Printf("   Aborted:          %d multipart upload(s), and their parts\n", aborted)
+			}
 			fmt.Printf("   Space freed:      %s\n", humanize.Bytes(uint64(present.total(attempted)-present.total(failedKeys(failed)))))
 			fmt.Printf("   Duration:         %s\n", duration.Round(time.Millisecond))
 			fmt.Printf("   Upload ID:        %s\n", uploadID)
@@ -478,10 +529,8 @@ Examples:
 			printKeptPriors(os.Stdout, keptPriors)
 
 			if len(failed) > 0 {
-				if manifestKept {
-					fmt.Printf("   The manifest was kept, so re-running this delete retries the rest.\n")
-				}
-				return fmt.Errorf("deletion incomplete: %d of %d object(s) of upload %s could not be deleted", len(failed), len(objectKeys), uploadID)
+				fmt.Printf("   The manifest was kept, so re-running this delete retries the rest.\n")
+				return incompleteDeleteError(uploadID, len(failed), len(objectKeys))
 			}
 			return nil
 		},
@@ -1214,27 +1263,19 @@ const orphanQuietPeriod = 15 * time.Minute
 // orphanState is what an upload's own uploads/<id>/ holds when it has no
 // manifest, final or partial (#1563).
 type orphanState struct {
-	objects  int       // objects under it
-	oldest   time.Time // the oldest object's LastModified
-	written  time.Time // the newest object's LastModified
-	manifest bool      // a final or partial manifest is stored now
-	active   time.Time // the newest part (else start) of a multipart upload under it receiving parts
-	stale    int       // multipart uploads under it that received no part within orphanQuietPeriod
-	now      time.Time // S3's clock at the listing, else the local one
+	objects  int         // objects under it
+	oldest   time.Time   // the oldest object's LastModified
+	written  time.Time   // the newest object's LastModified
+	manifest bool        // a final or partial manifest is stored now
+	open     openUploads // the multipart uploads in progress under it
+	now      time.Time   // S3's clock at the listing, else the local one
 }
 
 // listOrphanState lists everything under upload uploadID's own uploads/<id>/,
 // current and pre-#1012 forms, and the multipart uploads in progress there
-// with their parts. A multipart upload's object doesn't exist until it
-// completes, so its parts are the only sign of a chunk being stored.
+// (listOpenUploads).
 func listOrphanState(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string) (orphanState, error) {
 	var st orphanState
-	clock := func(md middleware.Metadata) {
-		if t, ok := awsmiddleware.GetServerTime(md); ok && st.now.IsZero() {
-			st.now = t
-		}
-	}
-	var mpus []types.MultipartUpload
 	for _, root := range uploadRoots(prefix, uploadID) {
 		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
 		for pages.HasMorePages() {
@@ -1242,7 +1283,9 @@ func listOrphanState(ctx context.Context, client *s3.Client, bucket, prefix, upl
 			if err != nil {
 				return st, fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
 			}
-			clock(page.ResultMetadata)
+			if t, ok := awsmiddleware.GetServerTime(page.ResultMetadata); ok && st.now.IsZero() {
+				st.now = t
+			}
 			for _, o := range page.Contents {
 				st.objects++
 				lm := aws.ToTime(o.LastModified)
@@ -1257,15 +1300,66 @@ func listOrphanState(ctx context.Context, client *s3.Client, bucket, prefix, upl
 				}
 			}
 		}
-		uploads := s3.NewListMultipartUploadsPaginator(client, &s3.ListMultipartUploadsInput{Bucket: aws.String(bucket), Prefix: aws.String(root)})
-		for uploads.HasMorePages() {
-			page, err := uploads.NextPage(ctx)
+	}
+	open, err := listOpenUploads(ctx, client, bucket, prefix, uploadID)
+	if err != nil {
+		return st, err
+	}
+	st.open = open
+	if st.now.IsZero() {
+		st.now = open.now
+	}
+	return st, nil
+}
+
+// openUploads is what multipart uploads are in progress under an upload's
+// own uploads/<id>/ (#1563, #1616). A multipart upload's object doesn't exist
+// until it completes, so its parts are the only sign of a chunk being
+// stored, and S3 bills them until it is completed or aborted.
+type openUploads struct {
+	stale  []types.MultipartUpload // received no part within orphanQuietPeriod: delete aborts them
+	active time.Time               // the newest part (else start) of one still receiving parts
+	now    time.Time               // S3's clock at the listing, else the local one
+}
+
+// s3MultipartAPI is the multipart calls delete makes; *s3.Client satisfies
+// it.
+type s3MultipartAPI interface {
+	s3.ListMultipartUploadsAPIClient
+	s3.ListPartsAPIClient
+	AbortMultipartUpload(ctx context.Context, in *s3.AbortMultipartUploadInput, optFns ...func(*s3.Options)) (*s3.AbortMultipartUploadOutput, error)
+}
+
+// listOpenUploads lists the multipart uploads in progress under upload
+// uploadID's own uploads/<id>/, current and pre-#1012 forms, with their
+// parts. One that received a part within orphanQuietPeriod is a run storing a
+// chunk there (active); any other was left by a run that stopped (stale),
+// and delete aborts it (#1616). Only a multipart upload whose key is under
+// those roots is counted, so a server that ignores the listing's Prefix
+// can't have another upload's aborted.
+func listOpenUploads(ctx context.Context, client s3MultipartAPI, bucket, prefix, uploadID string) (openUploads, error) {
+	var st openUploads
+	seen := map[[2]string]bool{}
+	var mpus []types.MultipartUpload
+	for _, root := range uploadRoots(prefix, uploadID) {
+		pages := s3.NewListMultipartUploadsPaginator(client, &s3.ListMultipartUploadsInput{Bucket: aws.String(bucket), Prefix: aws.String(root)})
+		for pages.HasMorePages() {
+			page, err := pages.NextPage(ctx)
 			if err != nil {
 				return st, fmt.Errorf("list the multipart uploads under s3://%s/%s, which show whether a run is still storing "+
 					"a chunk there: %w", bucket, root, err)
 			}
-			clock(page.ResultMetadata)
-			mpus = append(mpus, page.Uploads...)
+			if t, ok := awsmiddleware.GetServerTime(page.ResultMetadata); ok && st.now.IsZero() {
+				st.now = t
+			}
+			for _, u := range page.Uploads {
+				id := [2]string{aws.ToString(u.Key), aws.ToString(u.UploadId)}
+				if !strings.HasPrefix(id[0], root) || seen[id] {
+					continue
+				}
+				seen[id] = true
+				mpus = append(mpus, u)
+			}
 		}
 	}
 	if st.now.IsZero() {
@@ -1282,14 +1376,107 @@ func listOrphanState(ctx context.Context, client *s3.Client, bucket, prefix, upl
 			}
 			continue
 		}
-		st.stale++
+		st.stale = append(st.stale, u)
 	}
 	return st, nil
 }
 
+// refusal returns why upload uploadID can't be deleted while a multipart
+// upload under it is receiving parts, or nil (also for a nil o): a run is
+// storing a chunk there, and the manifest it writes would name objects that
+// are gone (#1563, #1616). S3's clock is used, so a local clock that runs
+// fast can't make a running one look stopped.
+func (o *openUploads) refusal(uploadID string) error {
+	if o == nil || o.active.IsZero() {
+		return nil
+	}
+	return fmt.Errorf("refusing to delete %s: a multipart upload under uploads/%s/ received a part %s ago, so a sync or "+
+		"upload storing a chunk there may still be running, and the manifest it writes would name objects that are gone. "+
+		"Make sure it has stopped, and retry once no multipart upload there has received a part for %s",
+		uploadID, uploadID, max(o.now.Sub(o.active), 0).Round(time.Second), orphanQuietPeriod)
+}
+
+// uploadOpenUploads returns the multipart uploads in progress under upload
+// uploadID (listOpenUploads), or those orphan's listing found when it is set:
+// an upload with no manifest is found by listing them with its objects.
+func uploadOpenUploads(ctx context.Context, client s3MultipartAPI, bucket, prefix, uploadID string, orphan *orphanState) (*openUploads, error) {
+	if orphan != nil {
+		return &orphan.open, nil
+	}
+	open, err := listOpenUploads(ctx, client, bucket, prefix, uploadID)
+	if err != nil {
+		return nil, err
+	}
+	return &open, nil
+}
+
+// printOpenUploads lists up to ten of the multipart uploads in us.
+func printOpenUploads(bucket string, us []types.MultipartUpload) {
+	for i, u := range us {
+		if i == 10 {
+			fmt.Printf("   ... and %d more\n", len(us)-10)
+			break
+		}
+		fmt.Printf("   - s3://%s/%s (started %s)\n", bucket, aws.ToString(u.Key), aws.ToTime(u.Initiated).Format(time.RFC3339))
+	}
+}
+
+// incompleteDeleteError is delete's error when S3 refused failed of the total
+// objects of upload uploadID (#1029).
+func incompleteDeleteError(uploadID string, failed, total int) error {
+	return fmt.Errorf("deletion incomplete: %d of %d object(s) of upload %s could not be deleted", failed, total, uploadID)
+}
+
+// abortRefusedError is delete's error when S3 refused to abort abortFailed of
+// the multipart uploads under upload uploadID (#1616). Those are aborted
+// before any object is deleted, so nothing was.
+func abortRefusedError(uploadID string, abortFailed int) error {
+	return fmt.Errorf("deletion stopped, nothing was deleted: %d multipart upload(s) under uploads/%s/ could not be aborted, "+
+		"so S3 still bills their parts", abortFailed, uploadID)
+}
+
+// printAbortFailures lists up to ten of the multipart uploads delete could
+// not abort, with why.
+func printAbortFailures(failed []abortFailure) {
+	fmt.Printf("\n⚠️  Deletion stopped: %d multipart upload(s) could not be aborted, so S3 still bills their parts:\n", len(failed))
+	for i, f := range failed {
+		if i == 10 {
+			fmt.Printf("   ... and %d more\n", len(failed)-10)
+			break
+		}
+		fmt.Printf("   - %s: %v\n", f.key, f.err)
+	}
+}
+
+// abortFailure is a multipart upload delete could not abort.
+type abortFailure struct {
+	key string
+	err error
+}
+
+// abortOpenUploads aborts the stale multipart uploads delete found under an
+// upload (#1616), and returns how many it aborted and those it could not. One
+// that is gone already, completed or aborted since it was listed, is neither.
+func abortOpenUploads(ctx context.Context, client s3MultipartAPI, bucket string, stale []types.MultipartUpload) (int, []abortFailure) {
+	aborted := 0
+	var failed []abortFailure
+	for _, u := range stale {
+		_, err := client.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{Bucket: aws.String(bucket), Key: u.Key, UploadId: u.UploadId})
+		var gone *types.NoSuchUpload
+		switch {
+		case err == nil:
+			aborted++
+		case errors.As(err, &gone):
+		default:
+			failed = append(failed, abortFailure{key: aws.ToString(u.Key), err: err})
+		}
+	}
+	return aborted, failed
+}
+
 // lastPartTime returns when multipart upload u last received a part, or when
 // it started if it has none.
-func lastPartTime(ctx context.Context, client *s3.Client, bucket string, u types.MultipartUpload) (time.Time, error) {
+func lastPartTime(ctx context.Context, client s3.ListPartsAPIClient, bucket string, u types.MultipartUpload) (time.Time, error) {
 	last := aws.ToTime(u.Initiated)
 	parts := s3.NewListPartsPaginator(client, &s3.ListPartsInput{Bucket: aws.String(bucket), Key: u.Key, UploadId: u.UploadId})
 	for parts.HasMorePages() {
@@ -1315,6 +1502,8 @@ func lastPartTime(ctx context.Context, client *s3.Client, bucket string, u types
 // manifest shows it is alive only by what it writes, and the manifest it
 // writes when it finishes would name objects that are gone. S3's clock is
 // used, so a local clock that runs fast can't make a running one look stopped.
+// A multipart upload still receiving parts is refused by st.open's refusal,
+// which delete checks for every upload (#1616).
 func (st *orphanState) refusal(uploadID string) error {
 	if st == nil {
 		return nil
@@ -1325,9 +1514,6 @@ func (st *orphanState) refusal(uploadID string) error {
 	case st.manifest:
 		return fmt.Errorf("refusing to delete %s: a manifest of it is stored now, so its run saved one while delete ran; "+
 			"run delete again", uploadID)
-	case !st.active.IsZero():
-		return fmt.Errorf("refusing to delete %s: it has no manifest, and a multipart upload under it received a part %s ago, "+
-			running, uploadID, max(st.now.Sub(st.active), 0).Round(time.Second), uploadID, orphanQuietPeriod)
 	case st.now.Sub(st.written) < orphanQuietPeriod:
 		return fmt.Errorf("refusing to delete %s: it has no manifest, and an object under it was written %s ago, "+
 			running, uploadID, max(st.now.Sub(st.written), 0).Round(time.Second), uploadID, orphanQuietPeriod)
@@ -1347,7 +1533,7 @@ func loadOrphanUpload(ctx context.Context, s3Client *s3.Client, bucket, prefix, 
 	if err != nil {
 		return st, nil, fmt.Errorf("upload %s has no manifest, and what is stored under it can't be looked for: %w", uploadID, err)
 	}
-	if st.objects == 0 && st.active.IsZero() && st.stale == 0 {
+	if st.objects == 0 && st.open.active.IsZero() && len(st.open.stale) == 0 {
 		return st, nil, notFound
 	}
 	if st.manifest {

@@ -138,7 +138,9 @@ sync. See the [FAQ](/reference/faq#why-did-my-nightly-job-re-upload-everything).
 | `refusing to delete …: N dependent upload(s) … would be stranded` | A newer version chains through this upload. Delete the dependents first, or `--allow-dependents` (they become unrestorable). |
 | `refusing to delete …: N upload manifest(s) under this prefix could not be read` | Fix access to those manifests. `--allow-unreadable` deletes anyway. |
 | `refusing to delete …: it has no final manifest, and its partial manifest was saved … ago, so the upload may still be running …` | An interrupted upload is deleted only once its partial manifest is 5 minutes old, since a running upload saves it every 30 seconds. Make sure the upload has stopped, then retry. |
-| `refusing to delete …: it has no manifest, and an object under it was written … ago, …` (or a multipart upload under it received a part) | An upload with no manifest, such as a failed one, is deleted only once nothing under it has been written for 15 minutes. Make sure no run is still writing it, then retry. |
+| `refusing to delete …: it has no manifest, and an object under it was written … ago, …` | An upload with no manifest, such as a failed one, is deleted only once nothing under it has been written for 15 minutes. Make sure no run is still writing it, then retry. |
+| `refusing to delete …: a multipart upload under uploads/<id>/ received a part … ago, …` | Any upload, complete, interrupted or with no manifest: a multipart upload under it that received a part in the last 15 minutes is a run still storing a chunk there. Make sure no upload, sync or balance is writing there, then retry once none has received a part for 15 minutes. |
+| `deletion stopped, nothing was deleted: N multipart upload(s) under uploads/<id>/ could not be aborted, …` | S3 refused `AbortMultipartUpload`, usually because the role lacks `s3:AbortMultipartUpload`. `delete` aborts them before it deletes any object, so the upload is as it was. Grant the action (the [minimal IAM policy](/start/aws-setup#minimal-iam-policy) has it) and run `delete` again. |
 
 ## Budgets & pricing
 
