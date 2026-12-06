@@ -471,14 +471,23 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 				return fmt.Errorf("%w: upload %s was started with --encrypt-manifest, which create upload doesn't take; "+
 					"resume it with `cargoship resume %s`%s", ErrUsage, started.UploadID, started.UploadID, where)
 			}
-			if kmsKeyID, _, err = resumeEncryptionOr(started, encryptionFlags{kmsKeyID: kmsKeyID, keySet: cmd.Flags().Changed("kms-key-id")},
+			// #1459, #1624 review round 3: against the key the resume takes,
+			// first, since only a new upload can take a key the upload started
+			// without. It said to pass --kms-key-id or set storage.kms_key_id,
+			// which the resume then refused.
+			if err := requireStartedEncryption(settings, started, "create upload",
+				"run it without --resume, with --kms-key-id or storage.kms_key_id, to start a new upload with a key"); err != nil {
+				return err
+			}
+			if kmsKeyID, _, err = resumeEncryptionOr(started, encryptionFlags{kmsKeyID: kmsKeyID,
+				keySet: cmd.Flags().Changed("kms-key-id"), configKeyID: settings.KMSKeyID},
 				"or run it without --resume to start a new upload"); err != nil {
 				return err
 			}
 			pipelineConfig.KMSKeyID = kmsKeyID
-		}
-		// #1459, #1624 review: with the upload's key taken.
-		if err := requireEncryption(settings, kmsKeyID, "create upload"); err != nil {
+		} else if err := requireEncryption(settings, kmsKeyID, "create upload"); err != nil {
+			// #1459: nothing to resume was found, so it runs as a new upload,
+			// with its own key.
 			return err
 		}
 	}

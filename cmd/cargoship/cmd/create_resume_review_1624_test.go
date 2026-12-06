@@ -69,6 +69,36 @@ func TestResumeEncryption_AKeyFromTheConfigFile(t *testing.T) {
 	assert.Equal(t, key, k)
 }
 
+// TestResumeEncryption_AnotherKeyFlagWithAThirdInTheConfigFile pins the #1624
+// review's third round, item 9: a --kms-key-id other than the upload's key was
+// told to resume without --kms-key-id to take the upload's, which takes
+// storage.kms_key_id's instead. That advice stays only where it holds.
+func TestResumeEncryption_AnotherKeyFlagWithAThirdInTheConfigFile(t *testing.T) {
+	const key, other, third = "arn:aws:kms:us-east-1:1:key/k", "arn:aws:kms:us-east-1:1:key/o", "arn:aws:kms:us-east-1:1:key/t"
+	for _, tc := range []struct {
+		name, configKey string
+		take            bool
+	}{
+		{"no key in the config file", "", true},
+		{"the upload's key in the config file", key, true},
+		{"a third key in the config file", third, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := resumeEncryption(&resume.UploadState{UploadID: "u", KMSKeyID: key},
+				encryptionFlags{kmsKeyID: other, keySet: true, configKeyID: tc.configKey})
+			require.Error(t, err)
+			assert.Equal(t, ExitUsage, ExitCode(err))
+			assert.ErrorContains(t, err, "--kms-key-id "+key)
+			assert.ErrorContains(t, err, "--force-restart")
+			if tc.take {
+				assert.ErrorContains(t, err, "or without --kms-key-id to take it")
+			} else {
+				assert.NotContains(t, err.Error(), "without --kms-key-id", "that takes storage.kms_key_id's key")
+			}
+		})
+	}
+}
+
 // TestValidateUploadID pins the rule an upload ID must meet to name a resume
 // state (#921), exported for the commands that take one (#1624 review).
 func TestValidateUploadID(t *testing.T) {
