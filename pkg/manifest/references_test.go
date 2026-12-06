@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -55,5 +56,42 @@ func TestReferencingUploads(t *testing.T) {
 	}
 	if got := ReferencingUploads(nil, all, "ds", "u1"); got != nil {
 		t.Errorf("no keys → no referencing uploads, got %v", got)
+	}
+}
+
+// TestReferencingUploads_CreditsAlternateKeys pins #1666: an object is named
+// at every key a read may find it at (ObjectKeys), as keysNotNamedBy counts
+// it, so a manifest that names one of the keys a delete removes only at its
+// alternate form still refers to it. ReferencingUploads matched resolved keys
+// only, so the #1022 guard didn't refuse, and the delete removed an object a
+// surviving manifest reads.
+func TestReferencingUploads_CreditsAlternateKeys(t *testing.T) {
+	tests := []struct {
+		name   string
+		prefix string
+		m      *Manifest
+		keys   []string // what the delete removes
+	}{
+		{"the key an earlier balance stored a chunk at (#1637)", "uploads",
+			&Manifest{UploadID: "u2", Prefix: "uploads", Version: "2.3",
+				Chunks: []ChunkEntry{{S3Key: "uploads/u1/shard-0/chunk-rebalance-3.tar.zst"}}},
+			[]string{"uploads/u1/shard-0/chunk-rebalance-3.tar.zst"}},
+		{"the pre-#1012 twin of a chunk (#1105)", "p",
+			&Manifest{UploadID: "u2", Prefix: "p", Version: "2.3",
+				Chunks: []ChunkEntry{{S3Key: "uploads/u1/shard-0/chunk-0.tar.zst"}}},
+			[]string{"p//uploads/u1/shard-0/chunk-0.tar.zst"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			own := OwnObjectKeys(tc.m, tc.prefix)
+			for _, k := range tc.keys {
+				if slices.Contains(own, k) {
+					t.Fatalf("fixture: %s names %s at its key, not only at an alternate", tc.m.UploadID, k)
+				}
+			}
+			if got := ReferencingUploads(tc.keys, []*Manifest{tc.m}, tc.prefix, "u1"); !reflect.DeepEqual(got, []string{"u2"}) {
+				t.Errorf("ReferencingUploads(%v) = %v, want [u2]: u2 reads the object at %v", tc.keys, got, own)
+			}
+		})
 	}
 }

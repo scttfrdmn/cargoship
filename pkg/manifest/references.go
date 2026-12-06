@@ -39,6 +39,11 @@ func OwnObjectKeys(m *Manifest, readPrefix string) []string {
 // only, so it can't see a manifest that prune compacted: that manifest has no
 // parent, yet names its former ancestors' objects by key, and deleting one of
 // those ancestors removed objects a surviving version reads.
+//
+// An object is named at every key a read of m may find it at: its key and
+// its Alternates (ObjectKeys, #1666), as delete's keysNotNamedBy counts it. A
+// manifest that resolves an entry to another key than the one being deleted
+// (it records another Prefix or Bucket, say) can still read the object there.
 func ReferencingUploads(keys []string, all []*Manifest, readPrefix, exclude string) []string {
 	if len(keys) == 0 {
 		return nil
@@ -52,12 +57,26 @@ func ReferencingUploads(keys []string, all []*Manifest, readPrefix, exclude stri
 		if m == nil || m.UploadID == exclude {
 			continue
 		}
-		for _, k := range OwnObjectKeys(m, readPrefix) {
-			if target[k] {
-				refs = append(refs, m.UploadID)
-				break
-			}
+		if namesAny(m, readPrefix, target) {
+			refs = append(refs, m.UploadID)
 		}
 	}
 	return refs
+}
+
+// namesAny reports whether m, read from readPrefix, names an object at any
+// key in target: its key, or one of its Alternates.
+func namesAny(m *Manifest, readPrefix string, target map[string]bool) bool {
+	at := NewObjectKeys(m, readPrefix)
+	for _, k := range OwnObjectKeys(m, readPrefix) {
+		if target[k] {
+			return true
+		}
+		for _, alt := range at.Alternates(k) {
+			if target[alt] {
+				return true
+			}
+		}
+	}
+	return false
 }
