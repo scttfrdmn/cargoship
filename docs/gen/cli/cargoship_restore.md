@@ -34,6 +34,13 @@ may have replaced an encrypted manifest (--encrypt-manifest), so restore
 refuses it and writes nothing from it; --trust-plaintext-manifest accepts one
 you know is genuine. One written before v0.44.0 gets a warning.
 
+An incremental version whose chain's versions record different source
+directories (an upload --incremental --prev-manifest of a parent uploaded from
+another directory) is refused: files are matched by their whole path, so a
+file a newer version replaced would come back, and an older directory's files
+would be written under their whole path. --allow-mixed-roots restores it
+anyway. Restore, list and verify name each directory and its versions.
+
 Examples:
   # Restore a file by its MD5 hash
   cargoship restore s3://my-bucket/uploads/20261201-a1b2c3d4 ./out \
@@ -68,6 +75,7 @@ cargoship restore S3_URL OUTPUT_DIR [flags]
 
 ```
       --all                        Restore every file recorded in the upload's manifest (disaster recovery); cannot be combined with --hash/--file/--git-commit/--dvc-stage
+      --allow-mixed-roots          Restore a version whose chain's versions were uploaded from different source directories: files a newer version replaced come back, and an older directory's files are written under their whole path
       --allow-relocated            Read an upload copied or moved here whose manifest records another upload ID, from its own objects (keys under the recorded upload's uploads/<id>/ are read under this upload's)
       --as-of string               With --dataset-id: restore the newest version made on or before this day (YYYY-MM-DD, in the local time zone)
       --cache-gb int               LRU chunk cache size in GB (0 = default 10 GB) (default 10)
