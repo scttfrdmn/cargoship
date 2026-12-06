@@ -111,11 +111,21 @@ func (s *AdaptiveChunkingStrategy) groupByDirectory(files []File, chunkSize int6
 		dirMap[dir] = append(dirMap[dir], files[i])
 	}
 
-	// Create chunks directory by directory
+	// Create chunks directory by directory, in name order (#1626). Ranging
+	// over the map gave a random order, so the same files went into other
+	// chunks on each run, and a resume, which skips a chunk only when its file
+	// set matches a stored one's, uploaded nearly every chunk again.
+	dirs := make([]string, 0, len(dirMap))
+	for dir := range dirMap {
+		dirs = append(dirs, dir)
+	}
+	sort.Strings(dirs)
+
 	chunks := []Chunk{}
 	currentChunk := Chunk{ID: 0}
 
-	for _, dirFiles := range dirMap {
+	for _, dir := range dirs {
+		dirFiles := dirMap[dir]
 		for i := range dirFiles {
 			file := dirFiles[i]
 
