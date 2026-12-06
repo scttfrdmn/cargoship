@@ -48,7 +48,10 @@ Run the **same** `cargoship upload` command again (same source, same destination
 What happens next depends on where it runs:
 
 - **In a terminal**, CargoShip shows the interrupted upload and asks
-  `Resume this upload? [Y/n]`.
+  `Resume this upload? [Y/n]`. Since v0.52.0 it first checks that the
+  command's flags can resume it (see [What a resume keeps](#what-a-resume-keeps)),
+  and exits `2` before asking if they can't. Before v0.52.0 it asked, and
+  refused after a "yes".
 - **In a script, cron job or CI** (no terminal on stdin), it doesn't ask and
   doesn't resume. It prints `Non-interactive terminal detected - skipping resume
   prompt and starting a fresh upload`, names `--resume`, and starts a **new**
@@ -93,11 +96,21 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   before the resume and after it were encrypted differently.
 - **Storage class** (since v0.52.0). `upload --resume` stores the rest of the
   upload in the storage class it started with, as `cargoship resume` does,
-  whatever `--storage-class` or the config file defaults to now. These exit `2`:
-  a `--storage-class` that names another class, `--auto-tier` added to an
-  upload that started without it, and `--auto-tier` left off one that started
-  with it. Use `--force-restart` to start a new upload instead. Before v0.52.0
-  the rest went to the flag's default class, beside chunks stored in another.
+  whatever `--storage-class` or the config file defaults to now. An
+  `--auto-tier` upload resumes with `--auto-tier`, and tiers the rest by the
+  `--tier-hot-days`, `--tier-cold-days`, `--tier-archive-days`, `--tier-max`
+  and `--tier-strategy` it started with, not by the flags' defaults. These
+  exit `2`: a `--storage-class` that names another class, a `--tier-*` flag
+  with another value, `--auto-tier` added to an upload that started without
+  it, and `--auto-tier` left off one that started with it. Use
+  `--force-restart` to start a new upload instead. Before v0.52.0 the rest went
+  to the flag's default class, beside chunks stored in another, and an
+  `--auto-tier` resume tiered by the flags as given.
+
+  A config file whose `storage.default_storage_class` isn't a storage class
+  still stops `upload --resume` (exit `2`), though the resume doesn't use it.
+  Fix the file, pass the upload's own `--storage-class`, or resume it with
+  `cargoship resume <upload-id>`, which doesn't read that setting.
 - **Settings.** `cargoship resume <upload-id>` rebuilds every upload setting from the
   saved state, including per-file checksums, exclude patterns and `--tag-chunks`.
 - **Budgets.** `cargoship resume` checks the upload's project budget for what is

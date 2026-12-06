@@ -144,9 +144,9 @@ func TestResumeCmd_SaysWhyItFailed(t *testing.T) {
 
 // TestUploadResume_KeepsTheTierThresholds pins #1628's review: `upload
 // --resume --auto-tier` tiered the rest of an upload by the --tier-* flags
-// as given, their defaults included, not by the thresholds the upload
-// started with. A resume now takes the recorded ones, and a --tier-* flag
-// that names another exits 2.
+// as given, their defaults included, not by the thresholds and the
+// --tier-strategy the upload started with. A resume now takes the recorded
+// ones, and a --tier-* flag that names another exits 2.
 func TestUploadResume_KeepsTheTierThresholds(t *testing.T) {
 	capped := func(cfg *pipeline.PipelineConfig) {
 		cfg.TierSelector = &pipeline.StorageTierSelector{Enabled: true, DefaultClass: types.StorageClassStandard,
@@ -177,6 +177,7 @@ func TestUploadResume_KeepsTheTierThresholds(t *testing.T) {
 	}{
 		{"another --tier-hot-days", []string{"--tier-hot-days", "30"}, "--tier-hot-days 7"},
 		{"another --tier-max", []string{"--tier-max", "GLACIER"}, "--tier-max STANDARD_IA"},
+		{"another --tier-strategy", []string{"--tier-strategy", "tier-aware"}, "--tier-strategy youngest-file"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)

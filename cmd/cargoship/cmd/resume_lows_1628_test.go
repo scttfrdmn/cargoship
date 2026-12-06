@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 	"syscall"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -85,4 +87,105 @@ func TestResumeInterruptedError(t *testing.T) {
 	assert.Equal(t, ExitInterrupted, ExitCode(err))
 	assert.ErrorContains(t, err, "`cargoship resume u`")
 	assert.NotContains(t, err.Error(), "--resume")
+}
+
+// TestResumeTierSettings pins #1628's review: an --auto-tier resume tiers by
+// the --tier-* settings the upload started with, and a --tier-* flag passed
+// with another value exits 2.
+func TestResumeTierSettings(t *testing.T) {
+	capped := &resume.UploadState{UploadID: "u", Settings: &resume.UploadSettings{
+		Tier: &resume.TierSettings{HotDays: 7, ColdDays: 60, ArchiveDays: 120, MaxTier: "STANDARD_IA"}}}
+	uncapped := &resume.UploadState{UploadID: "u", Settings: &resume.UploadSettings{TierChunkingStrategy: "tier-aware",
+		Tier: &resume.TierSettings{HotDays: 7, ColdDays: 60, ArchiveDays: 120}}}
+	defaults := tierSettings{hotDays: 30, coldDays: 90, archiveDays: 180, strategy: "youngest-file"}
+	started := tierSettings{hotDays: 7, coldDays: 60, archiveDays: 120, max: types.StorageClassStandardIa, strategy: "youngest-file"}
+	withMax := func(c types.StorageClass) tierSettings { s := defaults; s.max = c; return s }
+	tests := []struct {
+		name      string
+		state     *resume.UploadState
+		tiers     tierSettings
+		passed    []string
+		want      tierSettings
+		wantUsage string
+	}{
+		{"the flags' defaults", capped, defaults, nil, started, ""},
+		{"the same values", capped, started, []string{"tier-hot-days", "tier-max", "tier-strategy"}, started, ""},
+		{"another --tier-hot-days", capped, defaults, []string{"tier-hot-days"}, tierSettings{},
+			"with --tier-hot-days 7, and --tier-hot-days is 30; resume it without --tier-hot-days, or with 7,"},
+		{"another --tier-cold-days", capped, defaults, []string{"tier-cold-days"}, tierSettings{}, "--tier-cold-days 60"},
+		{"another --tier-archive-days", capped, defaults, []string{"tier-archive-days"}, tierSettings{}, "--tier-archive-days 120"},
+		{"another --tier-max", capped, withMax(types.StorageClassGlacier), []string{"tier-max"}, tierSettings{},
+			"with --tier-max STANDARD_IA, and --tier-max is GLACIER; resume it without --tier-max, or with STANDARD_IA"},
+		{"an empty --tier-max", capped, defaults, []string{"tier-max"}, tierSettings{}, "--tier-max is empty"},
+		{"a --tier-max on an uncapped upload", uncapped, withMax(types.StorageClassStandardIa), []string{"tier-max"}, tierSettings{},
+			"started without --tier-max, and --tier-max is STANDARD_IA; resume it without --tier-max, or use"},
+		{"the strategy it started with", uncapped, defaults, nil,
+			tierSettings{hotDays: 7, coldDays: 60, archiveDays: 120, strategy: "tier-aware"}, ""},
+		{"another --tier-strategy", uncapped, defaults, []string{"tier-strategy"}, tierSettings{}, "--tier-strategy tier-aware"},
+		{"a state with no tier selector", &resume.UploadState{UploadID: "u", Settings: &resume.UploadSettings{}},
+			defaults, []string{"tier-hot-days"}, defaults, ""},
+		{"a state with no settings", &resume.UploadState{UploadID: "u"}, defaults, []string{"tier-hot-days"}, defaults, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := resumeTierSettings(tt.state, tt.tiers, func(flag string) bool { return slices.Contains(tt.passed, flag) })
+			if tt.wantUsage == "" {
+				require.NoError(t, err)
+				assert.Equal(t, tt.want, got)
+				return
+			}
+			require.Error(t, err)
+			assert.Equal(t, ExitUsage, ExitCode(err))
+			assert.ErrorContains(t, err, "upload u was started ")
+			assert.ErrorContains(t, err, tt.wantUsage)
+			assert.ErrorContains(t, err, "--force-restart")
+		})
+	}
+}
+
+// TestKeptOnResume: a resume keeps what the upload started with, and a flag
+// that asks for another refuses it. upload settles this before it asks
+// whether to resume (#1628).
+func TestKeptOnResume(t *testing.T) {
+	state := &resume.UploadState{UploadID: "u", KMSKeyID: "alias/k", EncryptManifest: true, ShardCount: 6,
+		Settings: &resume.UploadSettings{TransferMode: resume.TransferModeChunked,
+			Tier: &resume.TierSettings{HotDays: 7, ColdDays: 60, ArchiveDays: 120, MaxTier: "STANDARD_IA"}}}
+	none := func(string) bool { return false }
+	asked := resumeAsked{storageClass: "STANDARD", autoTier: true, changed: none,
+		tiers: tierSettings{hotDays: 30, coldDays: 90, archiveDays: 180, strategy: "youngest-file"}}
+
+	k, err := keptOnResume(state, asked)
+	require.NoError(t, err)
+	assert.Equal(t, resumeKept{kmsKeyID: "alias/k", encryptManifest: true, storageClass: "STANDARD",
+		tiers: tierSettings{hotDays: 7, coldDays: 60, archiveDays: 120, max: types.StorageClassStandardIa, strategy: "youngest-file"},
+		mode:  resume.TransferModeChunked, shardCount: 6}, k)
+
+	for _, tc := range []struct {
+		name string
+		set  func(*resumeAsked)
+		want string
+	}{
+		{"another key", func(a *resumeAsked) { a.encryption = encryptionFlags{kmsKeyID: "alias/other", keySet: true} },
+			"was started with --kms-key-id alias/k"},
+		{"--auto-tier dropped", func(a *resumeAsked) { a.autoTier = false }, "with --auto-tier"},
+		{"another --tier-hot-days", func(a *resumeAsked) { a.changed = func(f string) bool { return f == "tier-hot-days" } },
+			"--tier-hot-days 7"},
+		{"--direct-upload", func(a *resumeAsked) { a.directUpload = true }, "stores its files in chunks"},
+		{"another --shard-count", func(a *resumeAsked) { a.shardCount = 9 }, "over 6 shards"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := asked
+			tc.set(&a)
+			_, err := keptOnResume(state, a)
+			require.Error(t, err)
+			assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+			assert.ErrorContains(t, err, tc.want)
+		})
+	}
+
+	direct := &resume.UploadState{UploadID: "u", Settings: &resume.UploadSettings{TransferMode: resume.TransferModeDirect}}
+	_, err = keptOnResume(direct, resumeAsked{storageClass: "STANDARD", changed: none, chunkFlags: []string{"--chunk-size-mb"}})
+	require.Error(t, err)
+	assert.Equal(t, ExitUsage, ExitCode(err))
+	assert.ErrorContains(t, err, "in no chunk")
 }

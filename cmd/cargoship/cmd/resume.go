@@ -334,11 +334,14 @@ func resumeFailure(warn io.Writer, uploadID string, result *pipeline.Result) err
 // 143, and names the command that continues it.
 type resumeInterruptedError struct{ *InterruptedError }
 
+// Error names the signal, and the command that continues the resume.
 func (e *resumeInterruptedError) Error() string {
 	return fmt.Sprintf("resume of upload %s interrupted by %s: the chunks stored so far and the resume state are kept; "+
 		"run `cargoship resume %s` to continue it", e.UploadID, signalName(e.Signal), e.UploadID)
 }
 
+// Unwrap returns the *InterruptedError, whose exit code is 130 for SIGINT and
+// 143 for SIGTERM.
 func (e *resumeInterruptedError) Unwrap() error { return e.InterruptedError }
 
 // requireResumeEncryption enforces the config file's security.require_encryption
