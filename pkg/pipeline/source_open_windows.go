@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -68,10 +69,6 @@ type fileAttributeTagInfo struct {
 	ReparseTag     uint32
 }
 
-// reparseTagNameSurrogate is the bit of a reparse tag that marks a link: a
-// symbolic link, a junction or a mount point names another object.
-const reparseTagNameSurrogate = 0x20000000
-
 // scanMode is the type of the object h is open on, as the scan treats it:
 // os.ModeSymlink for a link (a name-surrogate reparse point), os.ModeDir for
 // a directory, and 0 for any other file. A reparse point that isn't a link
@@ -91,28 +88,41 @@ func scanMode(h windows.Handle) (os.FileMode, error) {
 	return 0, nil
 }
 
-// entryIdentity is the identity of name in parent (#1711 review: its volume
-// serial number and file ID; Go's Lstat on Windows doesn't read the file ID),
-// and its type (scanMode). It opens name relative to parent's handle (#1732
-// review round 3), for its attributes only (no data access, so it breaks no
-// oplock and leaves the access time), sharing every access, and without
-// following a link. An NTFS file ID carries a sequence number, which changes
-// when its MFT record is reused for another file, so it needs no birth time.
-func entryIdentity(parent scanDir, name string) (string, os.FileMode, error) {
+// entryIdentity is what the scan records of name in parent (scanStat): its
+// identity (#1711 review: its volume serial number and file ID; Go's Lstat on
+// Windows doesn't read the file ID), its type (scanMode), and its size and
+// times (#1732 review round 4), as GetFileTimes gives them from Walk's Lstat.
+// It opens name relative to parent's handle (#1732 review round 3), for its
+// attributes only (no data access, so it breaks no oplock and leaves the
+// access time), sharing every access, and without following a link. An NTFS
+// file ID carries a sequence number, which changes when its MFT record is
+// reused for another file, so it needs no birth time.
+func entryIdentity(parent scanDir, name string) (scanStat, error) {
 	h, err := openRelative(parent, name, windows.FILE_READ_ATTRIBUTES, 0, shareAll)
 	if err != nil {
-		return "", 0, &os.PathError{Op: "open", Path: name, Err: err}
+		return scanStat{}, &os.PathError{Op: "open", Path: name, Err: err}
 	}
 	defer func() { _ = windows.CloseHandle(h) }()
 	mode, err := scanMode(h)
 	if err != nil {
-		return "", 0, &os.PathError{Op: "stat", Path: name, Err: err}
+		return scanStat{}, &os.PathError{Op: "stat", Path: name, Err: err}
 	}
 	id, err := handleIdentity(h)
 	if err != nil {
-		return "", 0, &os.PathError{Op: "stat", Path: name, Err: err}
+		return scanStat{}, &os.PathError{Op: "stat", Path: name, Err: err}
 	}
-	return id, mode, nil
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		return scanStat{}, &os.PathError{Op: "stat", Path: name, Err: err}
+	}
+	return scanStat{
+		id:    id,
+		mode:  mode,
+		size:  int64(info.FileSizeHigh)<<32 | int64(info.FileSizeLow),
+		atime: time.Unix(0, info.LastAccessTime.Nanoseconds()),
+		mtime: time.Unix(0, info.LastWriteTime.Nanoseconds()),
+		ctime: time.Unix(0, info.CreationTime.Nanoseconds()),
+	}, nil
 }
 
 // closeScanDir closes a directory openScanRoot or openScanDir opened.
@@ -199,7 +209,7 @@ func openBelowRoot(_ context.Context, sourceDir, rel, fullPath string, _ bool) (
 		}
 		component := filepath.Join(parts[:i+1]...)
 		if attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-			return nil, linkOnPathError(fullPath, component)
+			return nil, reparsePointError(fullPath, component, reparseTagOf(h))
 		}
 		if attrs&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
 			return nil, fmt.Errorf("refusing to read %q: %s on its path is no longer a directory", fullPath, component)
@@ -217,8 +227,9 @@ func openBelowRoot(_ context.Context, sourceDir, rel, fullPath string, _ bool) (
 		_ = windows.CloseHandle(h)
 		return nil, &os.PathError{Op: "stat", Path: fullPath, Err: err}
 	case attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0:
+		tag := reparseTagOf(h)
 		_ = windows.CloseHandle(h)
-		return nil, linkOnPathError(fullPath, "")
+		return nil, reparsePointError(fullPath, "", tag)
 	case attrs&windows.FILE_ATTRIBUTE_DIRECTORY != 0:
 		_ = windows.CloseHandle(h)
 		return nil, notRegularFile(fullPath, os.ModeDir)
@@ -263,6 +274,17 @@ func openRelative(dir windows.Handle, name string, access, options, share uint32
 		return windows.InvalidHandle, err
 	}
 	return h, nil
+}
+
+// reparseTagOf is the reparse tag of the reparse point h is open on, or 0 if
+// it can't be read.
+func reparseTagOf(h windows.Handle) uint32 {
+	var info fileAttributeTagInfo
+	if err := windows.GetFileInformationByHandleEx(h, windows.FileAttributeTagInfo, (*byte)(unsafe.Pointer(&info)),
+		uint32(unsafe.Sizeof(info))); err != nil {
+		return 0
+	}
+	return info.ReparseTag
 }
 
 // attributes returns the file attributes of the object h is open on.

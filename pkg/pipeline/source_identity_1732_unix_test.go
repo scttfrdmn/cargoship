@@ -169,8 +169,9 @@ func TestArchiverStage_AnInterruptDoesntWaitOutLeases(t *testing.T) {
 // TestScan_TheIdentityCarriesTheBirthTime pins the fourth item of round 3.
 // An identity was the device and inode number, and a file system reuses a
 // freed inode number for another file. It carries the file's birth time, too,
-// where the file system records one: statx's btime on Linux, st_birthtime on
-// macOS and FreeBSD.
+// where the file system records one that nothing changes: statx's btime on
+// Linux (round 4 dropped macOS's and FreeBSD's st_birthtime, which a call can
+// move back).
 func TestScan_TheIdentityCarriesTheBirthTime(t *testing.T) {
 	src := t.TempDir()
 	write1732(t, filepath.Join(src, "x.txt"), "cargoship-test 1732 born\n")

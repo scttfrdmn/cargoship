@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // errNowLink and errNoLongerDir are openScanDir's errors for a directory the
@@ -69,21 +70,33 @@ func (t *scanTrail) enter(path string) error {
 	return nil
 }
 
-// identity is the identity of the file at path, read in the directory above
-// it on the trail without following a link, and its type now.
-func (t *scanTrail) identity(path string) (string, os.FileMode, error) {
+// scanStat is what the scan reads of a file in the directory above it on the
+// trail: its identity and type, and the size and times the scan records for
+// it. They come from one stat (#1732 review round 4): Walk's lstat, by path,
+// gave the size and times of whatever file the path led to, outside the
+// tree too, and the access time decides a file's storage tier.
+type scanStat struct {
+	id                  string
+	mode                os.FileMode // the type bits
+	size                int64
+	atime, mtime, ctime time.Time // ctime is the creation time on Windows, as GetFileTimes gives it
+}
+
+// identity is what the scan records of the file at path (scanStat), read in
+// the directory above it on the trail without following a link.
+func (t *scanTrail) identity(path string) (scanStat, error) {
 	path = filepath.Clean(path)
 	if path == t.root { // a root that is a file
 		d, err := openScanRoot(filepath.Dir(path))
 		if err != nil {
-			return "", 0, err
+			return scanStat{}, err
 		}
 		defer closeScanDir(d)
 		return entryIdentity(d, filepath.Base(path))
 	}
 	parent, err := t.parent(path)
 	if err != nil {
-		return "", 0, err
+		return scanStat{}, err
 	}
 	return entryIdentity(parent, filepath.Base(path))
 }

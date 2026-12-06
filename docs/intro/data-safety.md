@@ -41,17 +41,24 @@ backup, upload from a filesystem snapshot, or pause the writers.
   so a file the upload excluded could be stored under the scanned file's name
   ([#1711](https://github.com/scttfrdmn/cargoship/issues/1711)).
 - **Nor is a file renamed over the scanned one.** The scan records each file's
-  identity (its device and inode, with its birth time on Linux and macOS, or
-  on Windows its volume and file ID), and a read that opens a file with
-  another identity is refused the same way. This covers a file, or a
-  directory on its path, moved into the scanned one's place. The scan reads
-  each identity in the directory it holds open, without following a link, so
-  a directory swapped for a link while the scan runs can't give it another
-  file's. The check of what to compress opens the file the same way. Before
-  v0.52.0 a rename was read and stored under the scanned name, and that check
-  opened the path itself, following links and waiting on a FIFO. On Windows
-  the scan opens each file once more, for its attributes only, to read its
-  file ID.
+  identity: its device and inode, with its birth time on Linux, or on Windows
+  its volume and file ID. A read that opens a file with another identity is
+  refused the same way. This covers a file, or a directory on its path, moved
+  into the scanned one's place.
+  - On a Linux SMB (cifs) mount the identity is the device and the birth
+    time, without the inode number, which the SMB client can change for the
+    same file.
+  - macOS and FreeBSD keep a birth time too, but setting a file's
+    modification time before it moves it back, so it isn't used there.
+  - The scan reads each identity in the directory it holds open, without
+    following a link, so a directory swapped for a link while the scan runs
+    can't give it another file's. It takes the size and times it records
+    from the same stat.
+  - The check of what to compress opens the file the same way.
+  - Before v0.52.0 a rename was read and stored under the scanned name, and
+    that check opened the path itself, following links and waiting on a FIFO.
+  - On Windows the scan opens each file once more, for its attributes only,
+    to read its file ID.
 - **A source that holds only links**, or only FIFOs, sockets and devices, fails
   with exit 1, "nothing to upload", and writes no manifest. Before v0.47.0 it
   finished with 0 files. An empty directory still uploads as an empty manifest.

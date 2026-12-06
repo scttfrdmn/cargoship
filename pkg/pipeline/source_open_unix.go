@@ -159,14 +159,14 @@ func openedIdentity(f *os.File) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var id string
+	var st scanStat
 	var statErr error
 	if err := rc.Control(func(fd uintptr) {
-		id, _, statErr = statIdentity(int(fd), "") //nolint:gosec // G115: a descriptor fits an int
+		st, statErr = statIdentity(int(fd), "") //nolint:gosec // G115: a descriptor fits an int
 	}); err != nil {
 		return "", err
 	}
-	return id, statErr
+	return st.id, statErr
 }
 
 // scanDir is a directory the scan holds open: a descriptor.
@@ -191,33 +191,35 @@ func openScanDir(parent scanDir, name string) (scanDir, error) {
 	if err == nil {
 		return fd, nil
 	}
-	if _, mode, serr := statIdentity(parent, name); serr == nil {
+	if st, serr := statIdentity(parent, name); serr == nil {
 		switch {
-		case mode&os.ModeSymlink != 0:
+		case st.mode&os.ModeSymlink != 0:
 			return -1, errNowLink
-		case !mode.IsDir():
+		case !st.mode.IsDir():
 			return -1, errNoLongerDir
 		}
 	}
 	return -1, &os.PathError{Op: "openat", Path: name, Err: err}
 }
 
-// entryIdentity is the identity of name in parent, not following a link, and
-// its type.
-func entryIdentity(parent scanDir, name string) (string, os.FileMode, error) {
-	id, mode, err := statIdentity(parent, name)
+// entryIdentity is what the scan records of name in parent (scanStat), not
+// following a link.
+func entryIdentity(parent scanDir, name string) (scanStat, error) {
+	st, err := statIdentity(parent, name)
 	if err != nil {
-		return "", 0, &os.PathError{Op: "fstatat", Path: name, Err: err}
+		return scanStat{}, &os.PathError{Op: "fstatat", Path: name, Err: err}
 	}
-	return id, mode, nil
+	return st, nil
 }
 
 // closeScanDir closes a directory openScanRoot or openScanDir opened.
 func closeScanDir(d scanDir) { _ = unix.Close(d) }
 
-// fstatIdentity is statIdentity with fstatat (fstat when name is ""), and
-// birth is the birth time stat gives, "" if none.
-func fstatIdentity(dir int, name string, birth func(*unix.Stat_t) string) (string, os.FileMode, error) {
+// fstatIdentity is statIdentity with fstatat (fstat when name is ""), on a
+// file system of type fsType, with birth, the birth time statx gave or ""
+// (sourceIdentity). stat gives none on Linux, and where it has one (macOS,
+// FreeBSD) it can be changed (source_identity_other.go).
+func fstatIdentity(dir int, name string, fsType int64, birth string) (scanStat, error) {
 	var st unix.Stat_t
 	err := ignoringEINTR(func() error {
 		if name == "" {
@@ -226,10 +228,16 @@ func fstatIdentity(dir int, name string, birth func(*unix.Stat_t) string) (strin
 		return unix.Fstatat(dir, name, &st, unix.AT_SYMLINK_NOFOLLOW)
 	})
 	if err != nil {
-		return "", 0, err
+		return scanStat{}, err
 	}
-	//nolint:gosec // G115: a mode is 16 or 32 bits
-	return fmt.Sprintf("%d:%d", st.Dev, st.Ino) + birth(&st), modeType(uint32(st.Mode)), nil
+	return scanStat{
+		id:    sourceIdentity(uint64(st.Dev), st.Ino, fsType, birth), //nolint:gosec // G115: a device number is never negative
+		mode:  modeType(uint32(st.Mode)),                             //nolint:gosec // G115: a mode is 16 or 32 bits
+		size:  st.Size,
+		atime: time.Unix(st.Atim.Unix()),
+		mtime: time.Unix(st.Mtim.Unix()),
+		ctime: time.Unix(st.Ctim.Unix()),
+	}, nil
 }
 
 // ignoringEINTR calls fn until it returns an error other than EINTR.
@@ -260,4 +268,29 @@ func modeType(mode uint32) os.FileMode {
 		return os.ModeDevice
 	}
 	return os.ModeIrregular
+}
+
+// The statfs f_type of Linux's SMB clients: cifs and smb3 (CIFS_SUPER_MAGIC,
+// SMB2_SUPER_MAGIC) and the old smbfs (SMB_SUPER_MAGIC).
+const (
+	cifsSuperMagic = 0xFF534D42
+	smb2SuperMagic = 0xFE534D42
+	smbSuperMagic  = 0x517B
+)
+
+// sourceIdentity is a source file's identity (#1711 review): its device and
+// inode number, and birth, its birth time ("@sec.nsec") where one is kept
+// that nothing can change, or "" (#1732 review rounds 3 and 4). On a file
+// system of type fsType (statfs's f_type; 0 where it isn't read) that is
+// Linux's SMB client, the inode number is left out (#1732 review round 4):
+// the client makes inode numbers up when the server gives none it can use
+// (noserverino, which it also falls back to by itself), and makes up another
+// for the same file once its inode is evicted from the cache. There the
+// identity is the device and the birth time, the server's creation time.
+func sourceIdentity(dev, ino uint64, fsType int64, birth string) string {
+	switch uint32(fsType) { //nolint:gosec // G115: f_type magics are 32 bits; a 32-bit f_type is negative
+	case cifsSuperMagic, smb2SuperMagic, smbSuperMagic:
+		return fmt.Sprintf("%d:-", dev) + birth
+	}
+	return fmt.Sprintf("%d:%d", dev, ino) + birth
 }

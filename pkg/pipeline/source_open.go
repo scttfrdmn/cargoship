@@ -132,3 +132,32 @@ func ensureRegularFile(f *os.File, name string) error {
 func notRegularFile(name string, mode os.FileMode) error {
 	return fmt.Errorf("refusing to read %q: not a regular file (%s)", name, mode.Type())
 }
+
+// Windows reparse tags: the bit that marks a link (a symbolic link, a junction
+// or a mount point names another object), and IO_REPARSE_TAG_DEDUP, a file
+// Windows Data Deduplication has optimized.
+const (
+	reparseTagNameSurrogate = 0x20000000
+	ioReparseTagDedup       = 0x80000013
+)
+
+// reparsePointError is openBelowRoot's refusal, on Windows, of component
+// (relative to the source root, or "" for the file itself) on fullPath's
+// path, a reparse point with tag (#1732 review round 4). A link, or a tag
+// that couldn't be read (0), is linkOnPathError. Any other reparse point was
+// one at the scan, too, which leaves it for the open to judge, so the error
+// says what it is rather than that it is "now a symlink".
+func reparsePointError(fullPath, component string, tag uint32) error {
+	switch {
+	case tag == 0 || tag&reparseTagNameSurrogate != 0:
+		return linkOnPathError(fullPath, component)
+	case component != "":
+		return fmt.Errorf("refusing to read %q: %s on its path is a reparse point (tag 0x%08X), not a directory "+
+			"cargoship reads through", fullPath, component, tag)
+	case tag == ioReparseTagDedup:
+		return fmt.Errorf("refusing to read %q: it is a deduplicated file (Windows Data Deduplication), which "+
+			"cargoship can't read safely; upload it from a copy on a volume without deduplication", fullPath)
+	}
+	return fmt.Errorf("refusing to read %q: it is a reparse point (tag 0x%08X), not a regular file cargoship can read safely",
+		fullPath, tag)
+}

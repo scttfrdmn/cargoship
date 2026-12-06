@@ -613,29 +613,22 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 			// must be (a rename over it isn't a link, and was read). #1732
 			// review round 3: read in the directory the walk holds open, not
 			// through the path Walk lstat'd, which a directory swapped for a
-			// link redirects. Every file the scan emits has one.
-			id, mode, err := trail.identity(path)
+			// link redirects. Every file the scan emits has one. Round 4: and
+			// its size and times, from the same stat, not Walk's.
+			st, err := trail.identity(path)
 			if err != nil {
 				return s.trailError(rootPath, path, false, err)
 			}
-			if info.Mode().IsRegular() && !mode.IsRegular() {
+			if info.Mode().IsRegular() && !st.mode.IsRegular() {
 				// Replaced since Walk's lstat: skipped as what it is now.
-				if mode&os.ModeSymlink != 0 {
+				if st.mode&os.ModeSymlink != 0 {
 					s.skipSymlink(path, "symbolic link (not followed)")
 				} else {
-					s.skipNonRegular(path, mode)
+					s.skipNonRegular(path, st.mode)
 				}
 				return nil
 			}
-
-			// Extract extended file times (atime, ctime) if available
-			// Non-fatal: if extraction fails, continue with zero values
-			atime, mtime, ctime, err := GetFileTimes(info)
-			if err != nil {
-				atime = time.Time{} // Zero value
-				mtime = info.ModTime()
-				ctime = time.Time{}
-			}
+			atime, mtime, ctime := st.atime, st.mtime, st.ctime
 			// #1539: a file CargoShip read before the scan reached it (a sample
 			// of the shard estimate) is tiered from its access time before that
 			// read, which the read can have updated.
@@ -644,7 +637,7 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 			}
 
 			// Initialize metadata map
-			metadata := map[string]string{sourceIDKey: id}
+			metadata := map[string]string{sourceIDKey: st.id}
 
 			// Store extended times in metadata (if available)
 			if !atime.IsZero() {
@@ -656,7 +649,7 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 			// #1516: a file the resumed upload already stored is grouped in the
 			// class it was stored in, not by an access time its read can have
 			// updated.
-			if class, ok := s.storedTier(ctx, filepath.ToSlash(path), info.Size(), mtime); ok {
+			if class, ok := s.storedTier(ctx, filepath.ToSlash(path), st.size, mtime); ok {
 				metadata[chunking.StoredTierKey] = string(class)
 			}
 
@@ -672,7 +665,7 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 			// Windows APIs accept either separator.
 			case fileChan <- chunking.File{
 				Path:      filepath.ToSlash(path),
-				Size:      info.Size(),
+				Size:      st.size,
 				ModTime:   mtime,
 				Directory: filepath.ToSlash(filepath.Dir(path)),
 				Metadata:  metadata,
