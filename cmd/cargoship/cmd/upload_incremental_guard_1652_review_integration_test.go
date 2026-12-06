@@ -5,6 +5,10 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
 // withS3Middleware returns base with f run on each request, before it leaves
@@ -282,4 +287,122 @@ func TestUpload_IncrementalWithNoChangesChecksNoParent(t *testing.T) {
 	require.Error(t, err, out)
 	assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
 	assert.Equal(t, []string{v1}, versionsUnder(t, e, prefix))
+}
+
+// TestUpload_IncrementalWithNoChangesKeepsTheEncryption pins what the #1652
+// review's third round, second finding, documents: the encryption check
+// against --prev-manifest's own version comes before the scan, so a run that
+// finds nothing to upload is refused without the version's --kms-key-id too
+// (exit 2), and with it ends as "No changes".
+func TestUpload_IncrementalWithNoChangesKeepsTheEncryption(t *testing.T) {
+	e := newUploadEmulator(t) // KMS: skips without the emulator
+	k := e.newKey(t)
+	const prefix = "incr-guard-1652-nochange-enc"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1652 a\n"})
+	_, err := e.upload(t, src, prefix, "--kms-key-id", k)
+	require.NoError(t, err)
+	v1 := e.newUploadID(t, prefix)
+	prev := e.prevManifestFile(t, prefix, v1)
+
+	out, err := e.upload(t, src, prefix, "--incremental", "--prev-manifest", prev)
+	require.Error(t, err, out)
+	assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+	assert.ErrorContains(t, err, "--kms-key-id")
+	out, err = e.upload(t, src, prefix, "--kms-key-id", k, "--incremental", "--prev-manifest", prev)
+	require.NoError(t, err, out)
+	assert.Equal(t, []string{v1}, versionsUnder(t, e, prefix))
+}
+
+// TestJudgeIncrementalParent_AReplacedEncryptedManifestWithoutListBucket pins
+// the #1652 review's third round, first finding: S3 answers a role without
+// s3:ListBucket with 403, not 404, for the HEAD of an encrypted manifest that
+// isn't there, so the plaintext one that may have replaced it wasn't looked
+// for. The refusal read as a role that can't read the manifest, which goes on
+// with a warning, and the upload built on the plaintext one. A refused HEAD of
+// the encrypted form looks for the plaintext one too.
+func TestJudgeIncrementalParent_AReplacedEncryptedManifestWithoutListBucket(t *testing.T) {
+	e := newUploadEmulator(t) // KMS: skips without the emulator
+	ctx := context.Background()
+	k := e.newKey(t)
+	const prefix = "incr-guard-1652-nolist-replaced"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1652 a\n"})
+	_, err := e.upload(t, src, prefix, "--kms-key-id", k, "--encrypt-manifest")
+	require.NoError(t, err)
+	v1 := e.newUploadID(t, prefix)
+	prev, err := manifest.DownloadFromS3WithDecryption(ctx, e.s3, e.kms, e.bucket, prefix, v1)
+	require.NoError(t, err)
+	var notes bytes.Buffer
+	store := syncManifestStore{s3: noListBucket(e.s3), kms: e.kms, bucket: e.bucket, prefix: prefix,
+		parent: parentCheck{notes: &notes}}
+
+	require.NoError(t, judgeIncrementalParent(ctx, store, prev), "the encrypted manifest is there")
+	e.replaceEncryptedManifest(t, prefix, v1)
+	err = judgeIncrementalParent(ctx, store, prev)
+	require.Error(t, err, "a refused HEAD of the encrypted manifest doesn't skip the check: %s", notes.String())
+	assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
+	assert.ErrorContains(t, err, "holds only a plaintext one")
+}
+
+// TestUpload_ResumedIncrementalRefusalsNameForceRestart pins the #1652
+// review's third round, third finding: a resumed `upload --incremental`
+// refused to build on its version was told to upload without --incremental,
+// or to pass --kms-key-id, and a resume refuses both: it keeps the
+// --incremental and the encryption the upload started with
+// (resumeIncremental, resumeEncryption). It is told to start over with
+// --force-restart.
+func TestUpload_ResumedIncrementalRefusalsNameForceRestart(t *testing.T) {
+	e := newUploadEmulator(t) // KMS: skips without the emulator
+	ctx := context.Background()
+	k := e.newKey(t)
+	src := interruptedSource(t)
+	const prefix = "incr-guard-1652-resumed"
+	_, err := e.upload(t, src, prefix, "--direct-upload=false", "--kms-key-id", k)
+	require.NoError(t, err)
+	v1 := e.newUploadID(t, prefix)
+	first, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, v1)
+	require.NoError(t, err)
+	prev := e.prevManifestFile(t, prefix, v1)
+	// Two of the three chunks' worth of files change, so an incremental
+	// upload on v1 is interrupted after its first chunk with one to go.
+	var changed []string
+	for i := 0; i < 2*interruptedFiles/3; i++ {
+		rel := fmt.Sprintf("f%04d.dat", i)
+		buf := make([]byte, 4<<10)
+		_, err := rand.Read(buf)
+		require.NoError(t, err)
+		copy(buf, fmt.Sprintf("cargoship-test 1652 resumed %04d v2\n", i))
+		require.NoError(t, os.WriteFile(filepath.Join(src, rel), buf, 0o600))
+		changed = append(changed, rel)
+	}
+	onV1 := func(key string) func(*pipeline.PipelineConfig) {
+		return func(cfg *pipeline.PipelineConfig) {
+			cfg.SyncType, cfg.PreviousUploadID = manifest.SyncTypeIncremental, v1
+			cfg.IncludeOnlyFiles = changed
+			cfg.DatasetID, cfg.VersionOrdinal = first.DatasetID, 2
+			cfg.KMSKeyID = key
+		}
+	}
+	refused := func(t *testing.T) error {
+		t.Helper()
+		before := e.keys(t, prefix)
+		out, err := e.upload(t, src, prefix, "--resume", "--incremental", "--prev-manifest", prev)
+		require.Error(t, err, out)
+		assert.ErrorContains(t, err, "--force-restart")
+		assert.NotContains(t, err.Error(), "upload without --incremental", "a resume keeps --incremental")
+		assert.ElementsMatch(t, before, e.keys(t, prefix), "a refused resume stores nothing")
+		return err
+	}
+
+	t.Run("weaker encryption than the version it builds on", func(t *testing.T) {
+		e.interruptedUploadWith(t, src, prefix, "20261206-1652aaaaaaaa0001", onV1(""))
+		err := refused(t)
+		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+		assert.NotContains(t, err.Error(), "pass --kms-key-id", "a resume keeps the encryption it started with")
+	})
+	t.Run("a version the chain judgment refuses", func(t *testing.T) {
+		e.interruptedUploadWith(t, src, prefix, "20261206-1652aaaaaaaa0002", onV1(k))
+		e.reputWithoutSSE(t, manifest.UploadKey(prefix, v1, manifest.ManifestFileNameGZ))
+		err := refused(t)
+		assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
+	})
 }
