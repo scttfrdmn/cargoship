@@ -13,14 +13,14 @@ import (
 // openReparseSafe opens path with CreateFile, sharing reads and writes as
 // os.OpenFile does. FILE_FLAG_OPEN_REPARSE_POINT opens a reparse point at
 // path (a symbolic link, a junction) itself rather than what it names, and
-// one is refused: os.OpenFile follows it.
-func openReparseSafe(path string, access, disposition uint32) (*os.File, error) {
+// one is refused: os.OpenFile follows it. flags are more FILE_FLAG_ bits.
+func openReparseSafe(path string, access, disposition, flags uint32) (*os.File, error) {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, &fs.PathError{Op: "open", Path: path, Err: err}
 	}
 	h, err := windows.CreateFile(name, access, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-		nil, disposition, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+		nil, disposition, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT|flags, 0)
 	if err != nil {
 		return nil, &fs.PathError{Op: "open", Path: path, Err: err}
 	}
@@ -38,9 +38,11 @@ func openReparseSafe(path string, access, disposition uint32) (*os.File, error) 
 
 // openRecord opens the record at path for reading without following a
 // reparse point there (#1639 round 4). The caller checks the open file is
-// regular.
+// regular. FILE_FLAG_BACKUP_SEMANTICS opens a directory there too, as
+// os.Open does, so it is refused as not a regular file rather than as
+// access denied.
 func openRecord(path string) (*os.File, error) {
-	return openReparseSafe(path, windows.GENERIC_READ, windows.OPEN_EXISTING)
+	return openReparseSafe(path, windows.GENERIC_READ, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS)
 }
 
 // lockRegion is the byte range LockFileEx locks, as the fleet baseline lock
@@ -51,7 +53,7 @@ func lockRegion() *windows.Overlapped { return &windows.Overlapped{OffsetHigh: 1
 // missing, and waits for it: the LockFileEx lock the fleet baseline lock
 // takes, held only around a record's read and write.
 func lockRecord(path string) (*os.File, error) {
-	f, err := openReparseSafe(path, windows.GENERIC_READ|windows.GENERIC_WRITE, windows.OPEN_ALWAYS)
+	f, err := openReparseSafe(path, windows.GENERIC_READ|windows.GENERIC_WRITE, windows.OPEN_ALWAYS, 0)
 	if err != nil {
 		return nil, err
 	}

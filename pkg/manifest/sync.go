@@ -1022,9 +1022,14 @@ type DeletionCapError struct {
 // through `docker compose exec`. The path is absolute, since the commands
 // run from another directory (round 4), and quoted for a shell.
 func (e *DeletionCapError) LastScanReset() string {
+	// A record path rooted with "/" is kept as it is: it is the agent's
+	// own path, and a container's on a Windows host, where filepath.Abs
+	// would give it the host's drive (#1639 round 4).
 	record := e.LastScanRecord
-	if abs, err := filepath.Abs(record); err == nil {
-		record = abs
+	if !filepath.IsAbs(record) && !strings.HasPrefix(record, "/") {
+		if abs, err := filepath.Abs(record); err == nil {
+			record = abs
+		}
 	}
 	q := shellQuote(record)
 	return fmt.Sprintf("delete the record of that count, with `docker compose exec ghostship rm %s` from the directory "+
