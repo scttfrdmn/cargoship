@@ -33,6 +33,13 @@ backup, upload from a filesystem snapshot, or pause the writers.
   to is stored; the target is stored only if it is itself a regular file inside
   the tree. Since v0.47.0 each skipped link is named in a warning on stderr (past
   20, a count).
+- **A link that appears after the scan isn't followed either.** A file, or a
+  directory on its path, that is replaced by a link between the scan and the
+  read is refused, naming the path and the link: the upload fails (exit 1)
+  rather than store another file under the scanned name. Before v0.52.0 a
+  directory replaced by a link to another directory of the tree was followed,
+  so a file the upload excluded could be stored under the scanned file's name
+  ([#1711](https://github.com/scttfrdmn/cargoship/issues/1711)).
 - **A source that holds only links**, or only FIFOs, sockets and devices, fails
   with exit 1, "nothing to upload", and writes no manifest. Before v0.47.0 it
   finished with 0 files. An empty directory still uploads as an empty manifest.
