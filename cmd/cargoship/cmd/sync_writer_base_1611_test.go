@@ -17,7 +17,17 @@ func TestSync_WriterIDRefusesALayoutBase(t *testing.T) {
 	t.Setenv("AWS_REGION", "us-east-1")
 	t.Setenv("AWS_ENDPOINT_URL", "http://127.0.0.1:1") // a sync that got past the check must not reach AWS
 	src := t.TempDir()
-	for _, base := range []string{"s3://b/writers", "s3://b/a/writers/x"} {
+	for base, issue := range map[string]string{
+		"s3://b/writers":     "#1424",
+		"s3://b/a/writers/x": "#1424",
+		// #1683 review: ghostship reads a base through fleet.CleanBase
+		// (#1658), which refuses these. sync resolved them: s3://b/a/.. wrote
+		// to the bucket root's writers/lab1/, which --config-url agents of
+		// every fleet in the bucket share.
+		"s3://b/a/..":   "#1611",
+		"s3://b/./nas":  "#1611",
+		"s3://b/nas/..": "#1611",
+	} {
 		t.Run(base, func(t *testing.T) {
 			c := NewSyncCmd()
 			var out bytes.Buffer
@@ -32,8 +42,8 @@ func TestSync_WriterIDRefusesALayoutBase(t *testing.T) {
 			if code := ExitCode(err); code != ExitUsage {
 				t.Errorf("exit code %d, want %d (usage): %v", code, ExitUsage, err)
 			}
-			if !strings.Contains(err.Error(), "#1424") {
-				t.Errorf("error does not explain the writers segment: %v", err)
+			if !strings.Contains(err.Error(), issue) {
+				t.Errorf("error does not cite %s: %v", issue, err)
 			}
 		})
 	}
