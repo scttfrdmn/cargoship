@@ -26,7 +26,7 @@ import (
 func writerProblems(st fleet.WriterStatus, now time.Time, threshold time.Duration) (problems []string, failingFor time.Duration) {
 	if st.ConfigError != "" {
 		problems = append(problems, fmt.Sprintf("its last config pull was refused, so it runs config %s: %s",
-			configVersionLabel(st.ConfigVersion), st.ConfigError))
+			configVersionLabel(st.ConfigVersion), printable(st.ConfigError)))
 		failingFor = threshold
 	}
 	if len(st.Sources) == 0 {
@@ -40,11 +40,11 @@ func writerProblems(st fleet.WriterStatus, now time.Time, threshold time.Duratio
 		switch since := now.Sub(s.LastSuccess); {
 		case s.LastSuccess.IsZero():
 			problems = append(problems, fmt.Sprintf("source %s is failing, with no successful backup recorded: %s",
-				s.Path, orDash(s.LastError)))
+				printable(s.Path), orDash(printable(s.LastError))))
 			failingFor = max(failingFor, threshold)
 		case since > threshold:
 			problems = append(problems, fmt.Sprintf("source %s has had no successful backup for %s: %s",
-				s.Path, humanizeAge(since), orDash(s.LastError)))
+				printable(s.Path), humanizeAge(since), orDash(printable(s.LastError))))
 			failingFor = max(failingFor, since)
 		}
 	}
@@ -105,6 +105,11 @@ func fleetCheckError(p fleetPass, budgetErr error) error {
 // maxInstanceHistory bounds the instance ids fleet monitor remembers per
 // writer.
 const maxInstanceHistory = 8
+
+// minMonitorInterval is the shortest --interval fleet monitor checks a fleet
+// at; a shorter one is raised to it (#1613 review). --interval 1ms ran each
+// pass straight after the last.
+const minMonitorInterval = time.Minute
 
 // instanceTracker holds the instance ids each writer's heartbeat has carried,
 // newest last, across one fleet monitor's passes (#1613). An agent draws a

@@ -44,12 +44,24 @@ func newFleetStatusCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "status S3_URL",
 		Short: "Show the last-known status of every writer in a fleet",
-		Long: `List every writer that has reported under the given fleet prefix, with the
-cargoship version it runs (VERSION), the fleet config version it runs (CONFIG,
-"-" for an agent run without a versioned config), how long ago it last checked
-in, whether its most recent cycle was healthy, and its per-source counts. Upgrade
-an agent whose VERSION is behind before re-signing its config with a newer
-release.
+		Long: `List every writer that has reported under the given fleet prefix, with its
+host (HOST), the start of the instance id its agent draws each time it starts
+(INSTANCE; --json has the whole instance_id), the cargoship version it runs
+(VERSION), the fleet config version it runs (CONFIG, "-" for an agent run
+without a versioned config), how long ago it last checked in (AGE), whether it
+is healthy (HEALTHY), and how many sources it backs up (SOURCES). Upgrade an
+agent whose VERSION is behind before re-signing its config with a newer
+release. An INSTANCE that changes between runs is a restart; one that flips
+between two values is two agents running as one writer (see 'fleet monitor').
+
+A writer is HEALTHY NO when a source failed its last cycle, its heartbeat lists
+no sources, its last config pull was refused (a config_error: it runs the last
+config it adopted), or its clock ran ahead of S3's (below). LAST ERROR is the
+first that applies of: the clock skew, a failing source's error ("source PATH
+failed" when it left none), the refused config pull, and a source's warning
+("warning: ...", for a writer that is still healthy). The table shows what a
+writer wrote with characters that don't print dropped; --json has it as
+written.
 
 AGE is from the earlier of the heartbeat's updated_at, on the writer's clock,
 and when S3 stored it, on S3's (#1418). A writer whose clock ran more than 5m
@@ -216,10 +228,11 @@ func silentWriterDetail(s fleet.SilentWriter, now time.Time) string {
 
 func newFleetMonitorCmd() *cobra.Command {
 	var (
-		threshold  time.Duration
-		interval   time.Duration
-		once       bool
-		allowEmpty bool
+		threshold   time.Duration
+		interval    time.Duration
+		minInterval time.Duration
+		once        bool
+		allowEmpty  bool
 	)
 	cmd := &cobra.Command{
 		Use:   "monitor S3_URL",
@@ -258,7 +271,16 @@ Without --once, the monitor remembers the instance_id each writer's heartbeat
 carries, which an agent draws each time it starts (#1613). A new one is logged
 as a restart. One that comes back after another is two agents running as one
 writer, taking turns writing its heartbeat, so the writer is alerted on, and
-stays unhealthy until the threshold has passed since one last came back.
+stays unhealthy until the threshold has passed since one last came back. The
+monitor sees only the heartbeat that is there when a pass reads it, so whether
+it notices two agents depends on when it samples: it must read one agent's
+heartbeat, then the other's, then the first's again. Two agents that write at
+nearly the same time, or a monitor that checks much less often than they
+cycle, can go unnoticed for a long time: an alert means two agents, but no
+alert doesn't mean one.
+
+--interval is how often the monitor checks the fleet, 1m or more: a shorter
+one is raised to 1m, with a warning.
 
 A pass that finds no writer at all fails and alerts too (#1421): the URL is
 usually wrong. For a prefix below the bucket root it prints the bucket-root
@@ -327,6 +349,10 @@ Examples:
 					// counts too. Two agents stay a problem for threshold after the
 					// heartbeat last went back to an earlier id.
 					restartedFrom, instanceIssue := instances.observe(st.WriterID, st.InstanceID, now, threshold)
+					if restartedFrom != "" { // logged before the stale check, which a restart may fail (#1613 review)
+						logger.Info("writer restarted: its heartbeat carries a new instance_id", "writer_id", st.WriterID,
+							"previous_instance_id", restartedFrom, "instance_id", st.InstanceID)
+					}
 					// #1418: from the earlier of the writer's clock and S3's.
 					age := st.Age(now)
 					if age > threshold {
@@ -340,10 +366,6 @@ Examples:
 					}
 					// #1420: a writer that checks in on time can still be failing.
 					problems, failingFor := writerProblems(st, now, threshold)
-					if restartedFrom != "" { // #1613
-						logger.Info("writer restarted: its heartbeat carries a new instance_id", "writer_id", st.WriterID,
-							"previous_instance_id", restartedFrom, "instance_id", st.InstanceID)
-					}
 					if instanceIssue != "" {
 						problems = append(problems, instanceIssue)
 						failingFor = max(failingFor, threshold)
@@ -414,6 +436,16 @@ Examples:
 				return errors.Join(fleetCheckError(pass, bErr), unreadableErr)
 			}
 
+			// #1613 review: --interval 1ms ran each pass straight after the last.
+			// One below the minimum is raised to it, as ghostship run's is (#1612).
+			if minInterval <= 0 {
+				return fmt.Errorf("%w: --min-interval must be positive, got %s", ErrUsage, minInterval)
+			}
+			if !once && interval < minInterval {
+				logger.Warn("--interval is below the minimum, so the fleet is checked at the minimum",
+					"requested", interval.String(), "interval", minInterval.String())
+				interval = minInterval
+			}
 			if !once {
 				logger.Info("fleet monitor started", "threshold", threshold.String(), "interval", interval.String())
 			}
@@ -426,6 +458,9 @@ Examples:
 	cmd.Flags().BoolVar(&allowEmpty, "allow-empty", false, "Accept a fleet with no writers yet, instead of failing the check and alerting")
 	cmd.Flags().String("region", "", regionFlagUsage)
 	cmd.Flags().String("profile", "", "AWS profile for the S3 target")
+	// For tests, which can't wait a minute a pass.
+	cmd.Flags().DurationVar(&minInterval, "min-interval", minMonitorInterval, "The shortest --interval")
+	_ = cmd.Flags().MarkHidden("min-interval")
 	return cmd
 }
 
@@ -584,7 +619,7 @@ func renderFleetTable(cmd *cobra.Command, target string, statuses []fleet.Writer
 	_, _ = fmt.Fprintln(tw, "WRITER\tHOST\tINSTANCE\tVERSION\tCONFIG\tAGE\tHEALTHY\tSOURCES\tLAST ERROR")
 	for _, st := range statuses {
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\n",
-			orDash(st.WriterID), orDash(st.Hostname), orDash(shortInstanceID(st.InstanceID)), orDash(st.CargoshipVersion),
+			orDash(st.WriterID), orDash(printable(st.Hostname)), orDash(shortInstanceID(st.InstanceID)), orDash(printable(st.CargoshipVersion)),
 			configVersionLabel(st.ConfigVersion), humanizeAge(st.Age(now)), healthLabel(st.Healthy()), len(st.Sources),
 			orDash(writerLastError(st)))
 	}
@@ -664,54 +699,84 @@ func orDash(s string) string {
 // was read: a clock running ahead of S3's (#1418), else a failing source's
 // error, else a refused config pull (#1613), else a source's warning (#1561).
 // A config_error used to be in --json only, so the table showed a writer the
-// monitor alerts on as healthy, with no error.
+// monitor alerts on as healthy, with no error. What the writer wrote is made
+// printable.
 func writerLastError(st fleet.WriterStatus) string {
 	if skew := st.ClockSkew(); skew > fleet.MaxClockSkew {
 		return clockSkewProblem(skew)
 	}
-	for _, s := range st.Sources {
-		if !s.OK && s.LastError != "" {
-			return s.LastError
-		}
+	if e := sourceFailure(st.Sources); e != "" {
+		return e
 	}
 	if st.ConfigError != "" {
-		return fmt.Sprintf("config pull refused, running config %s: %s", configVersionLabel(st.ConfigVersion), st.ConfigError)
+		return fmt.Sprintf("config pull refused, running config %s: %s", configVersionLabel(st.ConfigVersion), printable(st.ConfigError))
 	}
-	return firstSourceError(st.Sources)
+	return sourceWarning(st.Sources)
+}
+
+// printable is s, which a writer wrote in its heartbeat, made safe for a
+// terminal and an alert (#1613 review): whitespace, such as a newline, becomes
+// a space, and other characters that don't print, such as a terminal escape
+// or a right-to-left override, are dropped. fleet status --json has the
+// heartbeat as the writer wrote it.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsPrint(r):
+			return r
+		case unicode.IsSpace(r):
+			return ' '
+		default:
+			return -1
+		}
+	}, s)
 }
 
 // shortInstanceID is the first 8 characters of an agent's instance id, a
 // UUID drawn each time it starts, for the status table's INSTANCE column and
-// fleet monitor's alert detail (#1613); --json has the whole id. The writer sets it,
-// so it is cut on runes, and characters that don't print (a terminal escape,
-// a right-to-left override) are dropped first.
+// fleet monitor's alert detail (#1613); --json has the whole id. The writer
+// sets it, so it is made printable first, and cut on runes.
 func shortInstanceID(id string) string {
-	var b strings.Builder
-	n := 0
-	for _, r := range id {
-		if n == 8 {
-			break
-		}
-		if !unicode.IsPrint(r) {
-			continue
-		}
-		b.WriteRune(r)
-		n++
+	r := []rune(printable(id))
+	if len(r) > 8 {
+		r = r[:8]
 	}
-	return b.String()
+	return string(r)
 }
 
-// firstSourceError returns the first non-OK source's error, for the summary
-// column, or else the first source's warning (#1561), marked as one.
+// firstSourceError is why the first failing source failed (sourceFailure),
+// for the summary column, or else the first source's warning (#1561), marked
+// as one.
 func firstSourceError(sources []fleet.SourceStatus) string {
+	if e := sourceFailure(sources); e != "" {
+		return e
+	}
+	return sourceWarning(sources)
+}
+
+// sourceFailure is the first failing source's error or, when no failing
+// source has one, that the first of them failed (#1613 review): LAST ERROR
+// used to fall through to another source's warning. Empty when none failed.
+func sourceFailure(sources []fleet.SourceStatus) string {
+	failed := ""
 	for _, s := range sources {
-		if !s.OK && s.LastError != "" {
-			return s.LastError
+		switch {
+		case s.OK:
+		case s.LastError != "":
+			return printable(s.LastError)
+		case failed == "":
+			failed = "source " + printable(s.Path) + " failed"
 		}
 	}
+	return failed
+}
+
+// sourceWarning is the first source's warning (#1561), marked as one, or
+// empty when none warned.
+func sourceWarning(sources []fleet.SourceStatus) string {
 	for _, s := range sources {
 		if s.Warning != "" {
-			return "warning: " + s.Warning
+			return "warning: " + printable(s.Warning)
 		}
 	}
 	return ""

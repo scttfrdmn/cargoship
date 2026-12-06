@@ -208,12 +208,12 @@ func (d dashFleet) ListWriters(ctx context.Context) ([]tui.WriterSummary, error)
 	for _, st := range statuses {
 		out = append(out, tui.WriterSummary{
 			WriterID:         st.WriterID,
-			Hostname:         st.Hostname,
+			Hostname:         printable(st.Hostname), // #1613 review: the writer wrote these
 			Healthy:          st.Healthy(),
 			Sources:          len(st.Sources),
-			CargoshipVersion: st.CargoshipVersion,
+			CargoshipVersion: printable(st.CargoshipVersion),
 			ConfigVersion:    st.ConfigVersion,
-			ConfigError:      st.ConfigError,
+			ConfigError:      printable(st.ConfigError),
 			LastError:        writerLastError(st), // fleet status's LAST ERROR (#1418, #1613)
 			UpdatedAt:        st.CheckedInAt(),    // #1418: not later than S3 stored it
 		})

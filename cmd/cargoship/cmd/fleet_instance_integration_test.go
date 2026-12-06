@@ -54,7 +54,7 @@ func TestFleetMonitor_InstanceIDThatComesBackAlerts(t *testing.T) {
 	defer cancel()
 	log := &syncedLog{}
 	c := NewFleetCmd()
-	c.SetArgs([]string{"monitor", "s3://" + e.bucket, "--interval", "100ms", "--region", testRegion})
+	c.SetArgs([]string{"monitor", "s3://" + e.bucket, "--interval", "100ms", "--min-interval", "100ms", "--region", testRegion})
 	c.SetOut(log)
 	c.SetErr(log)
 	c.SilenceUsage, c.SilenceErrors = true, true
@@ -105,6 +105,94 @@ func TestFleetMonitor_InstanceIDThatComesBackAlerts(t *testing.T) {
 	}
 }
 
+// TestFleetMonitor_AStaleWritersRestartIsLogged pins the #1613 review: the
+// restart was logged after the stale check, so a writer stale on the pass
+// where its new instance_id first showed up never had its restart logged.
+func TestFleetMonitor_AStaleWritersRestartIsLogged(t *testing.T) {
+	e := newUploadEmulator(t)
+	const a, b = "aaaaaaaa-1111-4111-8111-111111111111", "bbbbbbbb-2222-4222-8222-222222222222"
+	beat := func(instance string, at time.Time) {
+		e.heartbeat(t, "", fleet.WriterStatus{WriterID: "nas-1", InstanceID: instance, UpdatedAt: at,
+			Sources: []fleet.SourceStatus{{Path: "/data", OK: true, LastSuccess: at}}})
+	}
+	beat(a, time.Now())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	log := &syncedLog{}
+	c := NewFleetCmd()
+	c.SetArgs([]string{"monitor", "s3://" + e.bucket, "--interval", "100ms", "--min-interval", "100ms", "--region", testRegion})
+	c.SetOut(log)
+	c.SetErr(log)
+	c.SilenceUsage, c.SilenceErrors = true, true
+	done := make(chan error, 1)
+	go func() { done <- c.ExecuteContext(ctx) }()
+
+	passes := func() int { return strings.Count(log.String(), "fleet check complete") }
+	waitPass := func() {
+		t.Helper()
+		n := passes()
+		deadline := time.Now().Add(30 * time.Second)
+		for passes() < n+2 {
+			if time.Now().After(deadline) {
+				t.Fatalf("the monitor stopped passing:\n%s", log.String())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	waitPass()
+	beat(b, time.Now().Add(-3*time.Hour)) // a new agent, whose heartbeat is already stale
+	waitPass()
+	cancel()
+	require.NoError(t, <-done, log.String())
+
+	if !strings.Contains(log.String(), `msg="writer stale" component=fleet-monitor writer_id=nas-1`) {
+		t.Fatalf("the writer isn't stale:\n%s", log.String())
+	}
+	if !strings.Contains(log.String(), "writer restarted") {
+		t.Errorf("a stale writer's new instance_id is not logged as a restart:\n%s", log.String())
+	}
+}
+
+// TestFleetMonitor_AnIntervalBelowTheFloorIsRaised pins the #1613 review:
+// fleet monitor --interval 1ms ran each pass straight after the last. One
+// below the minimum (1m, which --min-interval lowers for tests) is raised to
+// it, with a warning, as ghostship run's is (#1612).
+func TestFleetMonitor_AnIntervalBelowTheFloorIsRaised(t *testing.T) {
+	e := newUploadEmulator(t)
+	e.heartbeat(t, "", fleet.WriterStatus{WriterID: "nas-1", UpdatedAt: time.Now(),
+		Sources: []fleet.SourceStatus{{Path: "/data", OK: true, LastSuccess: time.Now()}}})
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	log := &syncedLog{}
+	c := NewFleetCmd()
+	c.SetArgs([]string{"monitor", "s3://" + e.bucket, "--interval", "1ms", "--min-interval", "250ms", "--region", testRegion})
+	c.SetOut(log)
+	c.SetErr(log)
+	c.SilenceUsage, c.SilenceErrors = true, true
+	require.NoError(t, c.ExecuteContext(ctx), log.String())
+
+	// A pass at the start, then one every 250ms: 5 in the second.
+	if n := strings.Count(log.String(), "fleet check complete"); n > 6 {
+		t.Errorf("--interval 1ms made %d passes in a second, want at most 6 with the 250ms minimum", n)
+	}
+	if !strings.Contains(log.String(), "below the minimum") || !strings.Contains(log.String(), "interval=250ms") {
+		t.Errorf("the raised --interval isn't logged:\n%s", log.String())
+	}
+
+	c = NewFleetCmd()
+	c.SetArgs([]string{"monitor", "s3://" + e.bucket, "--min-interval", "0", "--region", testRegion})
+	c.SetOut(log)
+	c.SetErr(log)
+	c.SilenceUsage, c.SilenceErrors = true, true
+	ctx, cancel = context.WithTimeout(context.Background(), time.Second) // a monitor that started runs until then
+	defer cancel()
+	if err := c.ExecuteContext(ctx); ExitCode(err) != ExitUsage {
+		t.Errorf("--min-interval 0 = %v, want a usage error", err)
+	}
+}
+
 // TestDashFleet_LastErrorIsFleetStatus pins the #1613 review: the
 // dashboard's fleet view took a writer's last error from its sources, so a
 // writer whose config pull was refused showed none there while fleet status
@@ -120,5 +208,26 @@ func TestDashFleet_LastErrorIsFleetStatus(t *testing.T) {
 	require.Len(t, ws, 1)
 	if want := writerLastError(st); ws[0].LastError != want {
 		t.Errorf("the dashboard's last error = %q, want fleet status's, %q", ws[0].LastError, want)
+	}
+}
+
+// TestDashFleet_WriterTextIsPrintable pins the #1613 review: the dashboard
+// showed a heartbeat's hostname and version as the writer wrote them, terminal
+// escapes and all, as fleet status's table did.
+func TestDashFleet_WriterTextIsPrintable(t *testing.T) {
+	e := newUploadEmulator(t)
+	const esc = "\x1b]0;owned\x07"
+	e.heartbeat(t, "nas", fleet.WriterStatus{WriterID: "nas-1", Hostname: "nas-1" + esc, CargoshipVersion: "0.52.0" + esc,
+		ConfigError: "refused" + esc, UpdatedAt: time.Now(),
+		Sources: []fleet.SourceStatus{{Path: "/data", OK: false, LastError: "denied" + esc}}})
+	ws, err := dashFleet{client: e.s3, bucket: e.bucket, prefix: "nas"}.ListWriters(context.Background())
+	require.NoError(t, err)
+	require.Len(t, ws, 1)
+	w := ws[0]
+	for what, s := range map[string]string{"hostname": w.Hostname, "version": w.CargoshipVersion,
+		"config error": w.ConfigError, "last error": w.LastError} {
+		if strings.ContainsAny(s, "\x1b\x07") {
+			t.Errorf("the dashboard's %s is %q, with what doesn't print", what, s)
+		}
 	}
 }

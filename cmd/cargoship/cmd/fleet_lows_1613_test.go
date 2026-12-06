@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
@@ -135,6 +136,90 @@ func TestInstanceTracker(t *testing.T) {
 	got := instanceProblem(instanceReturn{previous: "aaaaaaaa-1111", id: "bbbbbbbb-2222", at: t0}, t0)
 	if !strings.Contains(got, "aaaaaaaa back to bbbbbbbb, which") || !strings.Contains(got, "two agents") {
 		t.Errorf("instanceProblem = %q", got)
+	}
+}
+
+// unprintable is the first rune of s that doesn't print, other than a
+// newline, or -1 when there is none.
+func unprintable(s string) rune {
+	for _, r := range s {
+		if r != '\n' && !unicode.IsPrint(r) {
+			return r
+		}
+	}
+	return -1
+}
+
+// TestFleetOutput_WriterTextIsPrintable pins the #1613 review. LAST ERROR now
+// shows the heartbeat's config_error, and the table showed its hostname,
+// version, source errors and warnings as the writer wrote them: a writer, or
+// whoever holds its key, could put a terminal escape on the operator's
+// screen, or in fleet monitor's alert. Characters that don't print are dropped,
+// and whitespace becomes a space.
+func TestFleetOutput_WriterTextIsPrintable(t *testing.T) {
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	const esc = "\x1b]0;owned\x07\x1b[2J"
+	failing := fleet.WriterStatus{
+		WriterID: "nas-1", Hostname: "nas" + esc, CargoshipVersion: "0.52.0" + esc, UpdatedAt: now,
+		ConfigError: "refused" + esc,
+		Sources: []fleet.SourceStatus{
+			{Path: "/data" + esc, OK: false, LastError: "open\u202e /data:\npermission denied" + esc},
+			{Path: "/home", OK: true, Warning: "the version" + esc + " was gone"},
+		},
+	}
+	configOnly := failing
+	configOnly.Sources = []fleet.SourceStatus{{Path: "/data", OK: true, LastSuccess: now}}
+	warnOnly := failing
+	warnOnly.ConfigError = ""
+	warnOnly.Sources = failing.Sources[1:]
+
+	cmd := NewFleetCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	if err := renderFleetTable(cmd, "s3://b", []fleet.WriterStatus{failing, configOnly, warnOnly}, nil, now); err != nil {
+		t.Fatal(err)
+	}
+	if r := unprintable(out.String()); r != -1 {
+		t.Errorf("the fleet status table has %U:\n%q", r, out.String())
+	}
+	problems, _ := writerProblems(failing, now, time.Hour)
+	texts := map[string]string{
+		"writerLastError (failing source)": writerLastError(failing),
+		"writerLastError (config_error)":   writerLastError(configOnly),
+		"writerLastError (warning)":        writerLastError(warnOnly),
+		"firstSourceError":                 firstSourceError(failing.Sources),
+		"writerProblems (the alert)":       strings.Join(problems, "; "),
+	}
+	for what, s := range texts {
+		if r := unprintable(s); r != -1 || strings.Contains(s, "\n") {
+			t.Errorf("%s has %U: %q", what, r, s)
+		}
+	}
+	if got := writerLastError(failing); got != "open /data: permission denied]0;owned[2J" {
+		t.Errorf("writerLastError = %q, want the error with what doesn't print dropped and the newline a space", got)
+	}
+}
+
+// TestWriterLastError_AFailedSourceWithoutAnError pins the #1613 review: a
+// source that failed without a last_error left LAST ERROR to the next thing
+// on the list, another source's warning, so a failing writer's only error was
+// "warning: ...". It now names the source that failed.
+func TestWriterLastError_AFailedSourceWithoutAnError(t *testing.T) {
+	st := fleet.WriterStatus{WriterID: "nas-1", Sources: []fleet.SourceStatus{
+		{Path: "/home", OK: true, Warning: "the version it built on was gone"},
+		{Path: "/data", OK: false},
+	}}
+	if got, want := writerLastError(st), "source /data failed"; got != want {
+		t.Errorf("writerLastError = %q, want %q", got, want)
+	}
+	if got, want := firstSourceError(st.Sources), "source /data failed"; got != want {
+		t.Errorf("firstSourceError (fleet monitor's degraded log) = %q, want %q", got, want)
+	}
+	// A source's error still comes first, then a refused config pull.
+	st.Sources = append(st.Sources, fleet.SourceStatus{Path: "/srv", OK: false, LastError: "disk full"})
+	st.ConfigError = "refusing config version 3"
+	if got := writerLastError(st); got != "disk full" {
+		t.Errorf("writerLastError = %q, want the failing source's error", got)
 	}
 }
 

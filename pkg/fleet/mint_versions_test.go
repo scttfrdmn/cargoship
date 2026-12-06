@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -16,14 +17,23 @@ type fakeIAMVersions struct {
 	fakeIAM
 	versions        []iamtypes.PolicyVersion
 	deletedVersions []string
+	// listErr and deleteVersionErr, when set, are what ListPolicyVersions
+	// and DeletePolicyVersion return.
+	listErr, deleteVersionErr error
 }
 
 func (f *fakeIAMVersions) ListPolicyVersions(_ context.Context, in *iam.ListPolicyVersionsInput, _ ...func(*iam.Options)) (*iam.ListPolicyVersionsOutput, error) {
 	f.calls = append(f.calls, "ListPolicyVersions:"+aws.ToString(in.PolicyArn))
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	return &iam.ListPolicyVersionsOutput{Versions: f.versions}, nil
 }
 
 func (f *fakeIAMVersions) DeletePolicyVersion(_ context.Context, in *iam.DeletePolicyVersionInput, _ ...func(*iam.Options)) (*iam.DeletePolicyVersionOutput, error) {
+	if f.deleteVersionErr != nil {
+		return nil, f.deleteVersionErr
+	}
 	id := aws.ToString(in.VersionId)
 	for i, v := range f.versions {
 		if aws.ToString(v.VersionId) != id {
@@ -80,5 +90,67 @@ func TestScuttleWriterIAM_DeletesNonDefaultPolicyVersions(t *testing.T) {
 				t.Errorf("deleted versions = %v, want the non-default ones, [v1 v3]", got)
 			}
 		})
+	}
+}
+
+// TestScuttleWriterIAM_AListingRefusedStillDeletesThePolicy pins the #1613
+// review. Scuttle didn't list a policy's versions before, so an operator role
+// without iam:ListPolicyVersions scuttled fine, and now failed after deleting
+// the user, leaving the policy for `init --mint` to refuse. A refused listing
+// no longer stops it: DeletePolicy is still tried, and the listing is reported
+// only when DeletePolicy fails because versions are left.
+func TestScuttleWriterIAM_AListingRefusedStillDeletesThePolicy(t *testing.T) {
+	const arn = "arn:aws:iam::123456789012:policy/cargoship/cargoship-writer-w1"
+	for name, tc := range map[string]struct {
+		versions []iamtypes.PolicyVersion
+		wantErr  bool
+	}{
+		"only the default version": {versions: []iamtypes.PolicyVersion{{VersionId: aws.String("v1"), IsDefaultVersion: true}}},
+		"non-default versions left": {
+			versions: []iamtypes.PolicyVersion{{VersionId: aws.String("v1")}, {VersionId: aws.String("v2"), IsDefaultVersion: true}},
+			wantErr:  true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeIAMVersions{versions: tc.versions, listErr: iamAPIErr("AccessDenied")}
+			f.attachedPolicies = []iamtypes.AttachedPolicy{{PolicyName: aws.String("cargoship-writer-w1"), PolicyArn: aws.String(arn)}}
+			err := ScuttleWriterIAM(context.Background(), f, "w1")
+			if !tc.wantErr {
+				if err != nil {
+					t.Fatalf("ScuttleWriterIAM with the version listing refused: %v, want the policy deleted anyway", err)
+				}
+				if len(f.deletedPolicies) != 1 || f.deletedPolicies[0] != arn {
+					t.Errorf("deleted policies = %v, want [%s]", f.deletedPolicies, arn)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("ScuttleWriterIAM = nil, want the DeleteConflict reported")
+			}
+			for _, want := range []string{"DeleteConflict", "AccessDenied", "iam:ListPolicyVersions"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q doesn't say %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+// TestScuttleWriterIAM_AVersionDeleteRefusedIsReported checks that only a
+// refused LISTING is let through: when the versions were listed and deleting
+// one is refused, scuttle says so rather than trying DeletePolicy.
+func TestScuttleWriterIAM_AVersionDeleteRefusedIsReported(t *testing.T) {
+	const arn = "arn:aws:iam::123456789012:policy/cargoship/cargoship-writer-w1"
+	f := &fakeIAMVersions{
+		versions:         []iamtypes.PolicyVersion{{VersionId: aws.String("v1")}, {VersionId: aws.String("v2"), IsDefaultVersion: true}},
+		deleteVersionErr: iamAPIErr("AccessDenied"),
+	}
+	f.attachedPolicies = []iamtypes.AttachedPolicy{{PolicyName: aws.String("cargoship-writer-w1"), PolicyArn: aws.String(arn)}}
+	err := ScuttleWriterIAM(context.Background(), f, "w1")
+	if err == nil || !strings.Contains(err.Error(), "delete version v1") {
+		t.Fatalf("ScuttleWriterIAM = %v, want the refused version delete reported", err)
+	}
+	if len(f.deletedPolicies) != 0 {
+		t.Errorf("deleted policies = %v, want none", f.deletedPolicies)
 	}
 }

@@ -182,16 +182,32 @@ func deleteOwnPolicy(ctx context.Context, api IAMWriterAPI, name, arn string) er
 		}
 		arn = found
 	}
-	if err := deletePolicyVersions(ctx, api, arn); err != nil {
-		return err
+	// #1613 review: scuttle didn't list versions before, so an operator role
+	// without iam:ListPolicyVersions scuttled fine. Its refused listing
+	// doesn't stop the scuttle, which has deleted the user by now: a policy
+	// with only its default version deletes anyway.
+	listErr := deletePolicyVersions(ctx, api, arn)
+	if listErr != nil && !errors.Is(listErr, errVersionsUnlisted) {
+		return listErr
 	}
 	if _, err := api.DeletePolicy(ctx, &iam.DeletePolicyInput{PolicyArn: aws.String(arn)}); err != nil {
-		if !isNoSuchEntity(err) {
+		switch {
+		case isNoSuchEntity(err):
+		case listErr != nil && iamErrCode(err) == "DeleteConflict":
+			return fmt.Errorf("delete policy %s: %w: it has versions other than the default, which must be deleted "+
+				"first, and listing them was refused (%w): give the operator role iam:ListPolicyVersions and "+
+				"iam:DeletePolicyVersion, or delete them with `aws iam delete-policy-version`, and re-run scuttle",
+				arn, err, listErr)
+		default:
 			return fmt.Errorf("delete policy %s: %w", arn, err)
 		}
 	}
 	return nil
 }
+
+// errVersionsUnlisted marks deletePolicyVersions' error when listing the
+// policy's versions was refused, before it deleted any.
+var errVersionsUnlisted = errors.New("listing the policy's versions was refused")
 
 // deletePolicyVersions deletes every version of the policy arn but the default
 // one (#1613). IAM refuses DeletePolicy while a non-default version exists,
@@ -207,6 +223,9 @@ func deletePolicyVersions(ctx context.Context, api IAMWriterAPI, arn string) err
 		if err != nil {
 			if isNoSuchEntity(err) {
 				return nil
+			}
+			if isAccessDenied(err) {
+				return fmt.Errorf("%w: list versions of policy %s: %w", errVersionsUnlisted, arn, err)
 			}
 			return fmt.Errorf("list versions of policy %s: %w", arn, err)
 		}
@@ -257,3 +276,10 @@ func iamErrCode(err error) string {
 
 func isEntityAlreadyExists(err error) bool { return iamErrCode(err) == "EntityAlreadyExists" }
 func isNoSuchEntity(err error) bool        { return iamErrCode(err) == "NoSuchEntity" }
+
+// isAccessDenied reports whether err is IAM refusing the call for want of a
+// permission.
+func isAccessDenied(err error) bool {
+	c := iamErrCode(err)
+	return c == "AccessDenied" || c == "AccessDeniedException"
+}
