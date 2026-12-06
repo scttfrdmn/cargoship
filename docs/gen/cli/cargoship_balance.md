@@ -52,7 +52,7 @@ cargoship balance <s3://bucket/prefix/uploads/upload-id> [flags]
       --profile string    AWS profile to use
       --region string     AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
       --tag-chunks        Write every chunk and direct-mode object with the tag cargoship-object=chunk that lifecycle templates tier by (needs s3:PutObjectTagging; manifests are never tagged)
-      --threshold float   Imbalance threshold (max/avg ratio) (default 2)
+      --threshold float   Imbalance threshold: the largest shard over the average (max/avg ratio), 1 or more (default 2)
       --yes               With --execute, don't ask before deleting chunks younger than their storage class's minimum storage duration, which S3 bills as an early deletion
 ```
 

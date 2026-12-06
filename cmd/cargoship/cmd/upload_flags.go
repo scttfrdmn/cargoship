@@ -122,6 +122,47 @@ func validateTracingFlags(enabled bool, exporter, endpoint string) error {
 	return nil
 }
 
+// validateUploadNumbers checks upload's --direct-upload-workers and
+// --tracing-sample-rate (#1651). Any value ran the upload: a negative worker
+// count as the default, 256, and a rate outside 0.0-1.0 as the nearer end.
+func validateUploadNumbers(cmd *cobra.Command) error {
+	if w, _ := cmd.Flags().GetInt("direct-upload-workers"); w < 0 {
+		return fmt.Errorf("%w: --direct-upload-workers must be 0 (the default, 256) or more, got %d", ErrUsage, w)
+	}
+	if r, _ := cmd.Flags().GetFloat64("tracing-sample-rate"); !(r >= 0 && r <= 1) { // and NaN
+		return fmt.Errorf("%w: --tracing-sample-rate must be between 0.0 and 1.0, got %v", ErrUsage, r)
+	}
+	return nil
+}
+
+// validateTierDays checks --auto-tier's --tier-hot-days, --tier-cold-days and
+// --tier-archive-days (#1651). A negative count put every file in that class
+// or a colder one. Their order isn't checked: equal or swapped thresholds
+// leave a class out, which a tiering policy can want.
+func validateTierDays(cmd *cobra.Command) error {
+	for _, name := range []string{"tier-hot-days", "tier-cold-days", "tier-archive-days"} {
+		if d, _ := cmd.Flags().GetInt(name); d < 0 {
+			return fmt.Errorf("%w: --%s must be 0 or more, got %d", ErrUsage, name, d)
+		}
+	}
+	return nil
+}
+
+// validateCreateUploadNumbers checks create upload's --max-idle-conns and
+// --idle-conn-timeout (#1651). --max-idle-conns sets the per-host limits on
+// connections and on idle ones, where 0 is Go's: no limit on connections, and
+// 2 idle. A negative count kept no connection for reuse, and a negative
+// timeout meant no limit, as 0 does.
+func validateCreateUploadNumbers(cmd *cobra.Command) error {
+	if n, _ := cmd.Flags().GetInt("max-idle-conns"); n < 0 {
+		return fmt.Errorf("%w: --max-idle-conns must be 0 (no limit on connections per host) or more, got %d", ErrUsage, n)
+	}
+	if d, _ := cmd.Flags().GetDuration("idle-conn-timeout"); d < 0 {
+		return fmt.Errorf("%w: --idle-conn-timeout must be 0 (no limit) or more, got %s", ErrUsage, d)
+	}
+	return nil
+}
+
 // validateStorageClassFlag returns the class a --storage-class value names, in
 // S3's spelling, or a usage error for a class CargoShip doesn't store in
 // (#1463). It is case-insensitive and takes "-" for "_", as the cost commands
@@ -129,7 +170,7 @@ func validateTracingFlags(enabled bool, exporter, endpoint string) error {
 // so a typo was found by PutObject, after three retries, and the budget gate
 // had already priced it at the STANDARD rate.
 func validateStorageClassFlag(class string) (string, error) {
-	c := cargoconfig.StorageClass(strings.ReplaceAll(strings.ToUpper(strings.TrimSpace(class)), "-", "_"))
+	c := cargoconfig.NormalizeStorageClass(class)
 	if !cargoconfig.IsValidStorageClass(c) {
 		return "", fmt.Errorf("%w: invalid --storage-class %q (must be STANDARD, STANDARD_IA, ONEZONE_IA, "+
 			"INTELLIGENT_TIERING, GLACIER, GLACIER_IR or DEEP_ARCHIVE)", ErrUsage, class)

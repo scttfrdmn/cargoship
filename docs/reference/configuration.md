@@ -46,7 +46,7 @@ Only these keys change what a command does; a command-line flag wins over each:
 | `storage.kms_key_id` | The default `--kms-key-id` of `upload`, `sync`, `create upload`, `migrate` and `ghostship run` (for `ghostship run`, its `--kms-key-id` or a ghostship config's `s3_config.kms_key_id` wins over it). Before v0.51.0, `create upload`, `migrate` and `ghostship run` ignored it. |
 | `security.require_encryption` | When `true`, `upload`, `sync`, `create upload`, `migrate` and `ghostship run` refuse to run without a KMS key (exit `2`), and `resume` refuses an upload that was started without one. The key can come from `--kms-key-id` or `storage.kms_key_id`, and for `ghostship run` also from its config's `s3_config.kms_key_id`. Before v0.51.0, `create upload`, `migrate`, `resume` and `ghostship run` ignored it. `true` or `false`, unquoted: any other value (a quoted `"true"`, `1`, an empty value) stops every other command with exit `2`, and `config --validate` reports it with exit `1`. |
 | `storage.sse_encryption` | Only checked with `require_encryption`: `false` contradicts it, so the command refuses. `true` or `false`, unquoted; any other value stops every other command with exit `2`, and `config --validate` reports it with exit `1`. |
-| `magika.*` | [Magika file-type detection](/guides/features/magika) (see [`magika`](#magika)): `enabled`, `binary_path`, `batch_size`, `timeout`, `enable_cache`, `use_mime_type` and `include_scores`. Any other key under `magika:` is unread. A value of the wrong type stops every command with exit `2`. |
+| `magika.*` | [Magika file-type detection](/guides/features/magika) (see [`magika`](#magika)): `enabled`, `binary_path`, `batch_size`, `timeout`, `enable_cache`, `use_mime_type` and `include_scores`, in any case (`Magika:` / `Enabled:` is read; before v0.52.0 it was applied but listed as unread). Any other key under `magika:` is unread. A value of the wrong type stops every command with exit `2`. |
 | `cost_control.upload_history_location` | Turns on the per-upload outcome history (`cargoship cost history`) and says where it's kept, when `CARGOSHIP_UPLOAD_HISTORY` is unset: `true` for the default file, or an absolute or `~/` path. A relative path is a usage error (exit `2`). Before v0.51.0 it was documented but not read. |
 | `cost_control.budget_store_location` | The budget store that `upload`, `create upload`, `migrate`, `sync`, `resume` and `ghostship run` enforce budgets from, and that `budget` (without `--store`), `alerts`, the `cost` reports, `dashboard` and `fleet monitor` use. `CARGOSHIP_BUDGET_STORE` overrides it. An absolute path, `~/path`, or `s3://bucket/prefix`; anything else is a usage error. See [where budgets are stored](/guides/cost/budgets#where-budgets-are-stored). |
 | `cost_control.pricing.discounts` | Contract discounts, such as an EDP or a PPA: a list of `{name, percent, storage_classes, components}` taken off list prices one after another. Every cost estimate, cost record and budget check is net of them, with the list and savings beside. See [`cost_control.pricing`](#cost-control-pricing). |
@@ -65,6 +65,20 @@ would never be enforced. The old discount keys under
 `cost_control.pricing` (`global_discount`, `service_discounts`, `custom_pricing`,
 `reserved_instance_discounts`, `savings_plans_discounts`, `enterprise_discount`)
 were never read either, and each run names them with what replaces them.
+
+YAML anchors, aliases (`*name`) and `<<` merge keys work for every key above, as
+in any YAML reader: `security: *common` reads the keys `common` sets. Before
+v0.52.0 a key reached through either was silently not read
+([#1644](https://github.com/scttfrdmn/cargoship/issues/1644)), so
+`require_encryption: true` set through an alias wasn't enforced. A list or a
+mapping where one of these keys takes one value (`kms_key_id: [alias/lab]`), or a
+section set to a value (`security: true`), now stops every command with exit `2`,
+naming the key and its line, as a file that can't be parsed does; `config --validate`
+reports it with exit `1`. So does an alias of a mapping it's inside (`a: &a {b: *a}`),
+which YAML readers refuse too, and a file that expands to more than 10,000 keys,
+merged mappings and list items, counting what an alias names at each use. An
+anchor's key that a read key uses through an alias (`common.require_encryption`
+above) isn't listed as having no effect.
 
 ## Schema
 
@@ -224,7 +238,9 @@ discounts, and aren't modelled.
 ## Validation
 
 `cargoship config --validate` enforces: `storage.default_storage_class`, when set,
-is one of the seven valid classes (`aws.region` is optional);
+is one of the seven valid classes, read as the writers read it, in any case and with
+`-` for `_` (`aws.region` is optional). Before v0.52.0 `--validate` and `--show`
+refused `standard`, which every writer takes;
 `upload.max_concurrency` is positive (above 100 is a warning);
 `metrics.namespace` is set when metrics are enabled (a warning);
 `logging.level` is one of debug/info/warn/error; `cargohold.shard_count`
@@ -244,7 +260,9 @@ the defaults nothing reads were ticked
 ::: tip
 `cargoship config --generate` prints every key CargoShip reads, commented out, so
 you can start from a working file rather than build one by hand. Write it to a new
-file; don't redirect it over an existing config.
+file; don't redirect it over an existing config. It reads no file, so `--file`,
+`--validate`, `--validate-detailed`, `--show`, `--edit` or `--format` with it is a
+usage error (exit `2`); before v0.52.0 they were dropped.
 :::
 
 ## See also

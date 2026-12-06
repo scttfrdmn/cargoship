@@ -144,6 +144,21 @@ func PlanDirectUpload(ctx context.Context, cfg *PipelineConfig, rootPath string)
 	return choice.direct, err
 }
 
+// PlanDirectUploadFor is PlanDirectUpload for a workload already counted:
+// fileCount files and totalSize bytes under rootPath, as EstimateWorkload
+// counts them (CalculationResult's FileCount and RawSize), so a caller that
+// has them needn't walk the tree again (#1632). It walks rootPath only for a
+// total over MaxSinglePutSize, to look for a file direct mode can't store.
+func PlanDirectUploadFor(cfg *PipelineConfig, rootPath string, fileCount, totalSize int64) (bool, error) {
+	c := *cfg
+	applyDirectUploadDefaults(&c)
+	c.Quiet = true
+	if !c.UseRealS3 {
+		return false, nil
+	}
+	return (&Pipeline{config: &c}).directForWorkload(rootPath, fileCount, totalSize)
+}
+
 // directManifestBuilder is the interface satisfied by *manifest.Builder for direct upload mode.
 // Using a minimal interface keeps direct_uploader.go decoupled from the concrete type.
 type directManifestBuilder interface {

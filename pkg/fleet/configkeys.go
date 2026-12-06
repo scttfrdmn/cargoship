@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/scttfrdmn/cargoship/internal/yamlkeys"
 )
 
 // UnknownKey is a key in a YAML config that decoding ignores, because no field
@@ -136,9 +138,7 @@ func strictUnknownFields(raw []byte, t reflect.Type) ([]UnknownKey, error) {
 	return keys, nil
 }
 
-// maxKeyWalkDepth bounds the walk, which follows aliases.
-const maxKeyWalkDepth = 64
-
+// keyWalker's walk is bounded by yamlkeys.MaxDepth, as it follows aliases.
 type keyWalker struct {
 	found []UnknownKey
 }
@@ -148,7 +148,7 @@ var yamlUnmarshalerType = reflect.TypeOf((*yaml.Unmarshaler)(nil)).Elem()
 // walk records every key under n that a value of type t doesn't read, the way
 // yaml.v3 matches keys to fields.
 func (w *keyWalker) walk(n *yaml.Node, t reflect.Type, path string, depth int) {
-	if n == nil || depth > maxKeyWalkDepth {
+	if n == nil || depth > yamlkeys.MaxDepth {
 		return
 	}
 	switch n.Kind {
@@ -175,7 +175,7 @@ func (w *keyWalker) walk(n *yaml.Node, t reflect.Type, path string, depth int) {
 		fields := structKeys(t)
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			k, v := n.Content[i], n.Content[i+1]
-			if isMergeKey(k) {
+			if yamlkeys.IsMergeKey(k) {
 				w.walkMerge(v, t, path, depth+1)
 				continue
 			}
@@ -197,7 +197,7 @@ func (w *keyWalker) walk(n *yaml.Node, t reflect.Type, path string, depth int) {
 		}
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			k, v := n.Content[i], n.Content[i+1]
-			if isMergeKey(k) {
+			if yamlkeys.IsMergeKey(k) {
 				w.walkMerge(v, t, path, depth+1)
 				continue
 			}
@@ -223,10 +223,6 @@ func (w *keyWalker) walkMerge(v *yaml.Node, t reflect.Type, path string, depth i
 		return
 	}
 	w.walk(v, t, path, depth)
-}
-
-func isMergeKey(k *yaml.Node) bool {
-	return k.Kind == yaml.ScalarNode && k.Value == "<<" && (k.Tag == "" || k.Tag == "!" || k.Tag == "!!merge")
 }
 
 func joinKeyPath(path, key string) string {
