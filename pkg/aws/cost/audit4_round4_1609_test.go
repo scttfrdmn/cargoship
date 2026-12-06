@@ -16,33 +16,6 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 )
 
-// TestS3Store_LoadKeysAProjectByItsObject pins round 4 of the #1609 review,
-// point 11: global.json names the project objects by their keys (Save writes
-// a budget to the object of its map key), but a read filed each object under
-// the project ID inside it. Where the two differ (a hand-edited or imported
-// object), global.json named an object no read found, so every Load backed off
-// and warned, and a Save wrote the budget to a second object.
-func TestS3Store_LoadKeysAProjectByItsObject(t *testing.T) {
-	f := newFakeS3()
-	seedObject(f, ".cargoship/global.json", globalDoc{Version: StoreVersion, ProjectObjects: []string{"a"}})
-	seedObject(f, ".cargoship/projects/a.json", projectDoc{Version: StoreVersion,
-		Budget: config.ProjectBudget{ProjectID: "b", MaxBudget: 10}})
-	s := newTestS3Store(f)
-	waits := 0
-	s.wait = func(int) { waits++ }
-
-	state, tok, err := s.Load()
-	require.NoError(t, err)
-	assert.Zero(t, waits, "a read that met no move stands")
-	require.Contains(t, state.ProjectBudgets, "a", "filed under its object's key")
-	assert.Equal(t, 10.0, state.ProjectBudgets["a"].MaxBudget)
-
-	require.NoError(t, s.Save(state, tok))
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	assert.NotContains(t, f.objects, ".cargoship/projects/b.json", "the budget stays in its object")
-}
-
 // TestNewManager_ValidatesAProjectsOwnBudgetPeriod pins point 12:
 // validateConfigBudgets checked the budget periods and every project budget's
 // limits, but not a project's own budget_period, which configuredBudgetPeriod

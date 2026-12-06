@@ -311,13 +311,21 @@ func TestTrimLedger_TheCutAgreesWithTheCount(t *testing.T) {
 // TestTrimLedger_AnOperationIntoThisSavesRecordsStillTrims pins the review's
 // point 6: the cut moved back before an operation it would split, and when
 // that operation reached into this save's own records it moved back to the
-// start, so the ledger was never trimmed.
+// start, so the ledger was never trimmed. Round 6: this save can't fold that
+// operation whole, and folding every persisted record lost the stored
+// ledger's detail, so this save folds none of it, and the next save, which
+// has all of its records, folds it whole.
 func TestTrimLedger_AnOperationIntoThisSavesRecordsStillTrims(t *testing.T) {
 	t0 := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	recs := perClassUpload("u1", t0, 4) // three persisted, one this save's
 	kept, carried := trimLedger(recs, 3, 2, nil)
-	assert.Len(t, kept, 1, "every persisted record is folded")
-	assert.Equal(t, 3, carried["p"].Records)
+	assert.Len(t, kept, 4, "the operation reaches into this save's records: not folded yet")
+	assert.Empty(t, carried)
+
+	kept, carried = trimLedger(kept, 4, 2, carried) // the next save
+	assert.Empty(t, kept, "folded whole")
+	assert.Equal(t, 4, carried["p"].Records)
+	assert.Equal(t, 1, carried["p"].operations(), "as one operation")
 }
 
 // TestNewManager_BudgetPeriodThresholds pins the review's point 4: a budget

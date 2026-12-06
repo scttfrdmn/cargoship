@@ -69,14 +69,9 @@ type s3Store struct {
 	// done.
 	wait func(attempt int)
 
-	// rereadSince is when another writer last got in first: a Save lost a
-	// conditional write, or a Load gave up on a store that kept moving. It is
-	// zero after a Save, or a re-read, that met no one. A Load soon after is
-	// saveMerged's retry, which reads once (rereadOnce) rather than retrying
-	// inside each of saveMerged's attempts. lastMoved is the last such read
-	// that met a move, for rereadOnce's stable-object rule.
-	rereadSince time.Time
-	lastMoved   *storeRead
+	// lastMoved is the last of saveMerged's re-reads (reread) that met a
+	// move, for its stable-object rule.
+	lastMoved *storeRead
 
 	// logger gets the store's warnings; nil is slog.Default.
 	logger *slog.Logger
@@ -224,17 +219,24 @@ func (s *s3Store) projectKey(projectID string) string {
 // kept changing while it was read (ErrBudgetStoreConflict, #1609): S3 is up,
 // so the caller retries it; the mirror's copy is older than either read, and a
 // gate reading it would count less than the store holds. Nor is a read cut
-// short by its context (Ctrl-C).
+// short by its context (Ctrl-C). Nor is an object that holds another
+// project's budget (misfiledObjectError).
 //
-// A Load within saveRereadWindow of another writer getting in first (a lost
-// conditional write, or a Load that gave up) is saveMerged's retry, and reads
-// once (rereadOnce).
+// saveMerged's re-read after another writer got in first is reread, which
+// reads once.
 func (s *s3Store) Load() (LedgerState, Token, error) {
-	load := s.loadFromS3
-	if !s.rereadSince.IsZero() && time.Since(s.rereadSince) < saveRereadWindow {
-		load = s.rereadOnce
-	}
-	state, tok, err := load()
+	return s.load(s.loadFromS3)
+}
+
+// reread is saveMerged's re-read after another writer got in first
+// (loadFor): Load, reading once (rereadOnce).
+func (s *s3Store) reread() (LedgerState, Token, error) {
+	return s.load(s.rereadOnce)
+}
+
+// load is Load, reading the store with read.
+func (s *s3Store) load(read func() (LedgerState, Token, error)) (LedgerState, Token, error) {
+	state, tok, err := read()
 	if err != nil {
 		if s.mirror != nil && !errors.Is(err, ErrBudgetStoreCorrupt) &&
 			!errors.Is(err, ErrBudgetStoreConflict) && !errors.Is(err, errStoreMoved) &&
@@ -252,6 +254,23 @@ func (s *s3Store) Load() (LedgerState, Token, error) {
 func (s *s3Store) corruptObjectError(key string, err error) error {
 	return fmt.Errorf("%w: s3://%s/%s: %v (budgets cannot be enforced from it; cargoship will not overwrite it, so repair or remove the object)",
 		ErrBudgetStoreCorrupt, s.bucket, key, err)
+}
+
+// misfiledObjectError names a project object, key, whose budget is another
+// project's: the object is keyID's, as its key names it, and the budget in it
+// names innerID. cargoship never writes one; a hand edit or a copy does.
+//
+// It matches ErrBudgetStoreCorrupt, so the read fails, the local copy isn't
+// served, and nothing is written over the object. Read as keyID's (the
+// review's round 4), the budget was enforced on keyID, innerID had none, and
+// the next save moved the records in it that innerID recorded to global.json,
+// all without a word. Read as innerID's, as v0.51 and older read it, a save
+// wrote the budget to innerID's object on the condition of the ETag of
+// keyID's, and left keyID's in place. cargoship can't tell which project the
+// budget is for, so it enforces neither (the review's round 6).
+func (s *s3Store) misfiledObjectError(key, keyID, innerID string) error {
+	return fmt.Errorf("%w: s3://%s/%s is project %q's object, but the budget in it is project %q's (cargoship can't tell which project the budget is for, so it enforces neither and will not overwrite the object: set its project_id to %q, or move it to s3://%s/%s)",
+		ErrBudgetStoreCorrupt, s.bucket, key, keyID, innerID, keyID, s.bucket, s.projectKey(innerID))
 }
 
 // loadAttempts is how many reads of the store loadFromS3 makes for one that no
@@ -320,7 +339,6 @@ func (s *s3Store) loadFromS3() (LedgerState, Token, error) {
 			err = s.unlistedError(read.unlisted)
 		}
 		if attempt == loadAttempts {
-			s.rereadSince = time.Now() // saveMerged's retry reads once
 			return LedgerState{}, "", fmt.Errorf("%w: s3://%s/%s: %d reads in a row: %w",
 				ErrBudgetStoreConflict, s.bucket, s.prefix, loadAttempts, err)
 		}
@@ -331,23 +349,21 @@ func (s *s3Store) loadFromS3() (LedgerState, Token, error) {
 	}
 }
 
-// saveRereadWindow is how soon after another writer got in first a Load
-// counts as saveMerged's retry: well over saveMerged's longest backoff, so
-// its re-reads are inside it, and short, so a later gate reads in full.
-const saveRereadWindow = 4 * mergeSaveMaxWait
-
-// rereadOnce is saveMerged's re-read after another writer got in first: one
-// read of the store, and a read that met a move is ErrBudgetStoreConflict for
-// saveMerged to retry after its own backoff. Each of saveMerged's attempts
-// re-read with a full Load, so a move retried up to loadAttempts reads, with
-// backoffs, inside each of up to maxMergeSaveAttempts attempts (the review's
-// round 4).
+// rereadOnce is saveMerged's re-read after another writer got in first
+// (reread): one read of the store, and a read that met a move is
+// ErrBudgetStoreConflict for saveMerged to retry after its own backoff. Each
+// of saveMerged's attempts re-read with a full Load, so a move retried up to
+// loadAttempts reads, with backoffs, inside each of up to
+// maxMergeSaveAttempts attempts (the review's round 4).
 //
 // As in loadFromS3, a global.json naming the same missing objects at the same
 // ETag as the last such read is a stable missing object, and the read stands.
-// A read that met a move is never written from, so this never under-counts:
-// a Load that saveMerged doesn't make, within the window, gets an error for a
-// move rather than a count.
+// A read that met a move is never written from, so this never under-counts.
+//
+// Only saveMerged reads this way, and it says so (loadFor). This used to be
+// any Load within 2s of a lost conditional write or a Load that gave up, so a
+// budget gate's Reload then read once too, and failed on a move that a full
+// Load reads through (the review's round 6).
 func (s *s3Store) rereadOnce() (LedgerState, Token, error) {
 	read, err := s.loadOnce()
 	if err == nil && len(read.unlisted) > 0 {
@@ -361,14 +377,13 @@ func (s *s3Store) rereadOnce() (LedgerState, Token, error) {
 		}
 	}
 	if errors.Is(err, errStoreMoved) {
-		s.rereadSince = time.Now() // saveMerged's next attempt reads once too
 		return LedgerState{}, "", fmt.Errorf("%w: s3://%s/%s: one read: %w",
 			ErrBudgetStoreConflict, s.bucket, s.prefix, err)
 	}
 	if err != nil {
 		return LedgerState{}, "", err
 	}
-	s.lastMoved, s.rereadSince = nil, time.Time{}
+	s.lastMoved = nil
 	s.loaded = read.loaded
 	return read.state, read.token, nil
 }
@@ -515,12 +530,15 @@ func (s *s3Store) loadOnce() (storeRead, error) {
 			return storeRead{}, s.corruptObjectError(key, uErr)
 		}
 		// The object's key names the project, as Save writes it and
-		// global.json's project_objects names it. The ID inside the object
-		// can differ (an object edited by hand, or imported): filing the
-		// budget under that made global.json name an object no read found,
-		// so every Load backed off and warned, and a Save wrote the budget
-		// to a second object (the review's round 4).
+		// global.json's project_objects names it. Filing the budget under
+		// the ID inside the object made global.json name an object no read
+		// found, so every Load backed off and warned, and a Save wrote the
+		// budget to a second object (the review's round 4). An object whose
+		// budget names another project is refused (misfiledObjectError).
 		id := projectIDFromKey(key, pfx)
+		if inner := pd.Budget.ProjectID; inner != "" && inner != id {
+			return storeRead{}, s.misfiledObjectError(key, id, inner)
+		}
 		if id != "" {
 			state.ProjectBudgets[id] = pd.Budget
 			tokenData.Projects[id] = etag
@@ -563,14 +581,8 @@ func (s *s3Store) loadOnce() (storeRead, error) {
 // A 412 on any object returns ErrBudgetStoreConflict; objects already written
 // in this call stay written, which is safe because the caller re-loads and
 // re-applies the same change set (saveMerged), and the re-load reads once
-// (rereadSince).
-func (s *s3Store) Save(state LedgerState, token Token) (err error) {
-	defer func() {
-		s.rereadSince = time.Time{}
-		if errors.Is(err, ErrBudgetStoreConflict) {
-			s.rereadSince = time.Now()
-		}
-	}()
+// (reread).
+func (s *s3Store) Save(state LedgerState, token Token) error {
 	prev := decodeToken(token)
 
 	// Route records to their owning object: a record whose ProjectID has a budget

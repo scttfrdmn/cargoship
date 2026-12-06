@@ -38,7 +38,9 @@ type BudgetStatus struct {
 
 	// Budget limits and usage. CurrentSpend is net of the contract pricing
 	// (#1391), what the budget is enforced on; CurrentSpendListNet is it at
-	// list prices and net, and the savings.
+	// list prices and net, and the savings. AlertThreshold is the threshold
+	// AlertTriggered was judged on: for a project whose own is 0, a budget
+	// period's (projectBudgetStatusAt). Its alerts report it (#1609).
 	MaxBudget           float64          `json:"max_budget"`
 	CurrentSpend        float64          `json:"current_spend"`
 	CurrentSpendListNet pricelist.Amount `json:"current_spend_list_net"`

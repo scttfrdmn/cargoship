@@ -44,21 +44,36 @@ func TestBudgetStore_S3LoadsWhileOthersRecord(t *testing.T) {
 	}
 
 	// Two writers record to budgeted projects (their own objects), one to a
-	// project without a budget (global.json).
+	// project without a budget (global.json). The writers don't touch t: their
+	// errors, and the reads', are checked once every writer is done, so a
+	// failed read can't end the test while writers still run (the review's
+	// round 6).
 	projects := []string{"p1609a", "p1609b", "p1609-unbudgeted"}
 	const uploads = 4
-	var wg sync.WaitGroup
+	var (
+		wg        sync.WaitGroup
+		mu        sync.Mutex
+		writeErrs []error
+	)
 	for _, project := range projects {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			fail := func(err error) {
+				mu.Lock()
+				defer mu.Unlock()
+				writeErrs = append(writeErrs, fmt.Errorf("%s: %w", project, err))
+			}
 			m, err := open()
-			if !assert.NoError(t, err) {
+			if err != nil {
+				fail(err)
 				return
 			}
 			for i := range uploads {
-				assert.NoError(t, m.RecordCompletedUpload(ctx, fmt.Sprintf("f%d", i), 1<<20, 1,
-					cargoconfig.StorageClassStandard, testRegion, fmt.Sprintf("%s-%d", project, i), project, nil))
+				if err := m.RecordCompletedUpload(ctx, fmt.Sprintf("f%d", i), 1<<20, 1,
+					cargoconfig.StorageClassStandard, testRegion, fmt.Sprintf("%s-%d", project, i), project, nil); err != nil {
+					fail(err)
+				}
 			}
 		}()
 	}
@@ -66,15 +81,20 @@ func TestBudgetStore_S3LoadsWhileOthersRecord(t *testing.T) {
 	go func() { wg.Wait(); close(done) }()
 
 	reads := 0
+	var readErrs []error
 	for running := true; running; reads++ {
 		select {
 		case <-done:
 			running = false
 		default:
 		}
-		_, err := open()
-		require.NoError(t, err, "read %d of the store while others record", reads)
+		if _, err := open(); err != nil {
+			readErrs = append(readErrs, fmt.Errorf("read %d of the store while others record: %w", reads, err))
+		}
 	}
+	wg.Wait()
+	assert.Empty(t, writeErrs, "every upload is recorded")
+	require.Empty(t, readErrs, "no read fails")
 
 	m, err := open()
 	require.NoError(t, err)

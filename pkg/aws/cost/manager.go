@@ -362,6 +362,11 @@ func (s savingStore) Save(state LedgerState, token Token) error {
 	return nil
 }
 
+// reread is the wrapped store's re-read for saveMerged (loadFor).
+func (s savingStore) reread() (LedgerState, Token, error) {
+	return loadFor(s.BudgetStore, true)
+}
+
 // adopt makes the budgets and spend of view, the state a save wrote with the
 // config file's budgets on top (withFileBudgets), this Manager's, and view
 // its baseline.

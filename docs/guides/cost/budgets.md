@@ -66,12 +66,11 @@ each upload's cost (see above), **net** of your
 [contract pricing](/guides/cost/pricing#contract-pricing). Alerts by default at
 80% of the limit.
 
-**Volume quota (GB)** — a maximum data volume: the total size stored, as
-recorded after each upload. A chunked upload records the size of its archives,
-after compression; a direct upload records its files' size. The check before an
-upload can't know the compressed size yet, so it counts the source's size before
-compression. That errs safe: an upload that would fit once compressed can be
-refused. Alerts by default at 75% of the limit.
+**Volume quota (GB)** — a maximum data volume: the total size uploaded, as
+recorded after each upload. That is the size of the files before compression,
+for a chunked upload and a direct upload alike; a chunked upload adds any
+archive padding to it. The check before an upload counts the source's size, the
+same measure. Alerts by default at 75% of the limit.
 
 Both limits are **cumulative**: they are compared with everything recorded for
 the project since its first record, and they never reset. `budget status`
@@ -355,6 +354,14 @@ error, cargoship stops using it. `budget`, `cost` and `alerts` commands fail wit
 an error that names the file, and no cargoship command overwrites it. Repair the
 JSON, or move the file aside to start over with no budgets.
 
+An S3 store keeps each budgeted project in an object of its own,
+`projects/<project-id>.json`. An object whose budget names another project
+(its `budget.project_id`), as a hand edit or a copy can leave it, is refused the
+same way: cargoship can't tell which of the two projects the budget is for, so
+it enforces neither. The error names the object and both projects. Set the
+`project_id` to the project the object's name has, or move the object to the
+other project's name.
+
 `upload`, `create upload`, `migrate`, `sync`, `resume` and `ghostship run` check
 budgets before they write anything, so a store they can't load stops them too. That covers a store that
 can't be parsed, one they can't read, and an S3 store they can't reach with no
@@ -426,8 +433,8 @@ For built-in notification channels (email, Slack, webhook, CloudWatch), use
 Every checked run goes through this sequence before transferring data:
 
 1. **Check the volume quota** — would the run's size (before compression) push
-   the projected volume past the limit? The volume recorded afterwards is
-   what was stored, after compression.
+   the projected volume past the limit? The volume recorded afterwards is the
+   same measure, plus any archive padding.
 2. **Estimate** the run's cost from its size, storage class and region, at list
    prices, or net of your contract pricing when `cost_control.pricing` is set.
 3. **Check the cost budget** — would that push projected spend past the limit?
