@@ -95,8 +95,9 @@ multipart-upload SSE-KMS objects).
 
 The policy's ARNs are in the AWS partition of the --kms-key-arn, else of --region
 (arn:aws-cn:s3:::... for cn-north-1, arn:aws-us-gov:s3:::... for us-gov-west-1), else
-of the region the AWS SDK finds, else aws. A --region and a --kms-key-arn in
-different partitions are a usage error.
+of the region the AWS SDK finds, else of us-east-1, which is in aws. A --region and a
+--kms-key-arn in different partitions, and a --region not written in lower case with
+no spaces, are usage errors; a profile it can't load is an error.
 
 Examples:
   cargoship ghostship iam-policy s3://my-bucket/backups --writer-id lab-nas-1
@@ -122,13 +123,18 @@ Examples:
 				ctrl = fleet.ControlPrefix(prefix, resolvedWriterID)
 			}
 
+			policyRegion, err := writerPolicyRegion(cmd.Context(), "", region, kmsKeyARN) // #1763
+			if err != nil {
+				return err
+			}
 			policy, err := fleet.WriterIAMPolicy(fleet.WriterPolicyOptions{
 				Bucket: bucket, DataPrefix: eff, ControlPrefix: ctrl, KMSKeyARN: kmsKeyARN, WriteOnly: writeOnly,
-				Region: writerPolicyRegion(cmd.Context(), "", region, kmsKeyARN), // #1763
+				Region: policyRegion,
 			})
 			// #1613: a base with no writer id isn't ValidateBase'd. #1651: a
 			// --kms-key-arn that isn't a key ARN went into the policy. #1763:
-			// a --region and a --kms-key-arn in different partitions.
+			// a --region and a --kms-key-arn in different partitions, or a
+			// --region not written as one.
 			if isWriterPolicyUsage(err) {
 				return fmt.Errorf("%w: %w", ErrUsage, err)
 			}
@@ -166,8 +172,8 @@ Examples:
 	cmd.Flags().StringVarP(&output, "output", "o", "", "Write the policy JSON to this file instead of stdout")
 	cmd.Flags().BoolVar(&writeOnly, "write-only", false, "Emit the strict write-only policy: only PutObject and PutObjectTagging on data, GetObject only on its own manifests, and kms:Decrypt only through S3")
 	cmd.Flags().StringVarP(&region, "region", "r", "", "AWS region of the bucket, whose partition the policy's ARNs are in (arn:aws-cn:… for cn-*, "+
-		"arn:aws-us-gov:… for us-gov-*) (default: the --kms-key-arn's partition, else AWS_REGION, the profile or the config file's "+
-		"aws.region, else us-east-1)")
+		"arn:aws-us-gov:… for us-gov-*) (default: the --kms-key-arn's partition, else that of AWS_REGION, the profile or the config "+
+		"file's aws.region, else of us-east-1, which is in aws)")
 	return cmd
 }
 

@@ -104,7 +104,8 @@ type WriterPolicyOptions struct {
 	// in its AWS partition (#1763): arn:aws-cn:s3:::… for cn-north-1, and so
 	// on (PartitionOfRegion). The KMS key ARN's partition, when there is one,
 	// must be the same; with no region it is the policy's. With neither, the
-	// partition is aws.
+	// partition is aws. A region not written as one, in lower case with no
+	// spaces, is refused (ErrInvalidRegion).
 	Region string
 	// WriteOnly emits the strict write-only agent policy (#613): PutObject (plus the
 	// PutObjectTagging opt-in chunk tags need, #1077) on the data prefix (no GetObject
@@ -284,10 +285,15 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 				Effect:   "Allow",
 				Action:   []string{"kms:Decrypt"},
 				Resource: resources{o.KMSKeyARN},
-				// #1763: S3 in the key's partition, s3.REGION.amazonaws.com.cn
-				// in China; s3.*.amazonaws.com never matched there.
+				// s3.*.amazonaws.com in every partition, the endpoint's own
+				// domain notwithstanding. The AWS KMS Developer Guide
+				// (conditions-kms.html, kms:ViaService): "Use the
+				// .amazonaws.com suffix of the AWS KMS ViaService name in all
+				// AWS partitions." The first #1763 fix wrote
+				// s3.*.amazonaws.com.cn in aws-cn, which matched no request, so
+				// every SSE-KMS multipart part was denied there.
 				Condition: map[string]condKeys{
-					"StringLike": {"kms:ViaService": {"s3.*." + part.dnsSuffix}},
+					"StringLike": {"kms:ViaService": {"s3.*.amazonaws.com"}},
 				},
 			})
 		}

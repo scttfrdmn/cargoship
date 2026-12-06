@@ -24,8 +24,9 @@ s3_config.kms_key_id, so the agent stores data and manifests SSE-KMS under that 
 
 The policy's ARNs are in the AWS partition of the --kms-key-arn, else of --region
 (arn:aws-cn:s3:::... for cn-north-1, arn:aws-us-gov:s3:::... for us-gov-west-1), else
-of the region the AWS SDK finds for --profile, else aws. A --region and a
---kms-key-arn in different partitions are a usage error.
+of the region the AWS SDK finds for --profile, else of us-east-1, which is in aws. A
+--region and a --kms-key-arn in different partitions, and a --region not written in
+lower case with no spaces, are usage errors; a --profile it can't load is an error.
 
 Example:
   cargoship ghostship config-keygen --out ./keys
@@ -47,7 +48,7 @@ cargoship ghostship init S3_URL [flags]
       --out string           Directory to write the bundle into (default ./<writer-id>)
       --profile string       AWS profile to use for --mint, and whose region gives the policy's partition when --region and --kms-key-arn are unset
       --public-key string    Path to the config-signing public key (from 'ghostship config-keygen') to bake into the bundle (required)
-  -r, --region string        AWS region for the emitted compose file and --mint calls, and whose partition the policy's ARNs are in (default: the agent uses AWS_REGION, else the bucket's region; the policy's partition is the --kms-key-arn's, else that of AWS_REGION, the profile or the config file's aws.region, else aws)
+  -r, --region string        AWS region for the emitted compose file and --mint calls, and whose partition the policy's ARNs are in (default: the agent uses AWS_REGION, else the bucket's region; the policy's partition is the --kms-key-arn's, else that of AWS_REGION, the profile or the config file's aws.region, else of us-east-1, which is in aws)
       --writer-id string     Writer identity for this bundle (writers/<id>/). 'auto' derives a stable per-host id
 ```
 

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -13,36 +14,61 @@ import (
 // would grant nothing.
 var ErrPartitionMismatch = errors.New("the region and the KMS key ARN are in different AWS partitions")
 
-// ErrUnknownPartition means a KMS key ARN names a partition CargoShip has no
-// service domain for, so the write-only policy's kms:ViaService condition
-// can't name S3 there (#1763).
+// ErrUnknownPartition means a KMS key ARN names a partition that isn't one of
+// AWS's (#1763). Most likely it is misspelt (aws-gov for aws-us-gov), and a
+// policy whose ARNs named it would match nothing.
 var ErrUnknownPartition = errors.New("unknown AWS partition")
 
-// awsPartition is one AWS partition: its ARN name, the regions in it, and the
-// domain its service endpoints are under. The table is the AWS SDK's
-// (aws-sdk-go-v2 internal/endpoints/awsrulesfn/partitions.go), which can't be
-// imported.
+// ErrInvalidRegion means a writer policy's region isn't written as an AWS
+// region is: lower case, with no spaces (#1770 review).
+var ErrInvalidRegion = errors.New("not an AWS region name")
+
+// regionName is how every AWS region is written: lower-case words and
+// numbers joined by hyphens. The SDK looks a region up as it is given, so
+// CN-NORTH-1 or "cn-north-1 " matched no partition and was taken to be in
+// aws.
+var regionName = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// awsPartition is one AWS partition: its ARN name and the regions in it, by
+// name and by pattern. The table is the AWS SDK's (aws-sdk-go-v2 v1.48.0,
+// internal/endpoints/awsrulesfn/partitions.go), which can't be imported.
 type awsPartition struct {
-	id        string
-	regions   *regexp.Regexp
-	dnsSuffix string
+	id string
+	// named are the SDK's regions of the partition, by name. They are matched
+	// before any partition's pattern, as the SDK matches them; the
+	// aws-*-global pseudo-regions match no pattern.
+	named   []string
+	regions *regexp.Regexp
 }
 
 var awsPartitions = []awsPartition{
-	{"aws", regexp.MustCompile(`^(us|eu|ap|sa|ca|me|af|il|mx)-\w+-\d+$`), "amazonaws.com"},
-	{"aws-cn", regexp.MustCompile(`^cn-\w+-\d+$`), "amazonaws.com.cn"},
-	{"aws-us-gov", regexp.MustCompile(`^us-gov-\w+-\d+$`), "amazonaws.com"},
-	{"aws-iso", regexp.MustCompile(`^us-iso-\w+-\d+$`), "c2s.ic.gov"},
-	{"aws-iso-b", regexp.MustCompile(`^us-isob-\w+-\d+$`), "sc2s.sgov.gov"},
-	{"aws-iso-e", regexp.MustCompile(`^eu-isoe-\w+-\d+$`), "cloud.adc-e.uk"},
-	{"aws-iso-f", regexp.MustCompile(`^us-isof-\w+-\d+$`), "csp.hci.ic.gov"},
-	{"aws-eusc", regexp.MustCompile(`^eusc-(de)-\w+-\d+$`), "amazonaws.eu"},
+	{"aws", []string{
+		"af-south-1", "ap-east-1", "ap-east-2", "ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-south-1",
+		"ap-south-2", "ap-southeast-1", "ap-southeast-2", "ap-southeast-3", "ap-southeast-4", "ap-southeast-5",
+		"ap-southeast-6", "ap-southeast-7", "aws-global", "ca-central-1", "ca-west-1", "eu-central-1", "eu-central-2",
+		"eu-north-1", "eu-south-1", "eu-south-2", "eu-west-1", "eu-west-2", "eu-west-3", "il-central-1", "me-central-1",
+		"me-south-1", "me-west-1", "mx-central-1", "sa-east-1", "sa-west-1", "us-east-1", "us-east-2", "us-west-1",
+		"us-west-2",
+	}, regexp.MustCompile(`^(us|eu|ap|sa|ca|me|af|il|mx)-\w+-\d+$`)},
+	{"aws-cn", []string{"aws-cn-global", "cn-north-1", "cn-northwest-1"}, regexp.MustCompile(`^cn-\w+-\d+$`)},
+	{"aws-us-gov", []string{"aws-us-gov-global", "us-gov-east-1", "us-gov-west-1"}, regexp.MustCompile(`^us-gov-\w+-\d+$`)},
+	{"aws-iso", []string{"aws-iso-global", "us-iso-east-1", "us-iso-west-1"}, regexp.MustCompile(`^us-iso-\w+-\d+$`)},
+	{"aws-iso-b", []string{"aws-iso-b-global", "us-isob-east-1", "us-isob-west-1"}, regexp.MustCompile(`^us-isob-\w+-\d+$`)},
+	{"aws-iso-e", []string{"aws-iso-e-global", "eu-isoe-west-1"}, regexp.MustCompile(`^eu-isoe-\w+-\d+$`)},
+	{"aws-iso-f", []string{"aws-iso-f-global", "us-isof-east-1", "us-isof-south-1"}, regexp.MustCompile(`^us-isof-\w+-\d+$`)},
+	{"aws-eusc", []string{"eusc-de-east-1"}, regexp.MustCompile(`^eusc-(de)-\w+-\d+$`)},
 }
 
 // PartitionOfRegion returns the AWS partition region is in: aws-cn for
-// cn-north-1, aws-us-gov for us-gov-west-1, and so on. A region that matches
-// no partition is taken to be in aws, as the AWS SDK takes it.
+// cn-north-1 or aws-cn-global, aws-us-gov for us-gov-west-1, and so on. As
+// the AWS SDK finds it: a region the SDK names first, then the partitions'
+// patterns, and a region that matches none is taken to be in aws.
 func PartitionOfRegion(region string) string {
+	for _, p := range awsPartitions {
+		if slices.Contains(p.named, region) {
+			return p.id
+		}
+	}
 	for _, p := range awsPartitions {
 		if p.regions.MatchString(region) {
 			return p.id
@@ -63,11 +89,15 @@ func partitionByID(id string) (awsPartition, bool) {
 
 // policyPartition returns the partition a writer policy's ARNs are in
 // (#1763): the KMS key ARN's when there is one, else region's, else aws. A
-// KMS key ARN whose partition isn't its own region's, or isn't region's, is
-// refused.
+// region not written as one is refused, and so is a KMS key ARN whose
+// partition isn't AWS's, isn't its own region's, or isn't region's.
 func policyPartition(region, kmsKeyARN string) (awsPartition, error) {
 	id := "aws"
 	if region != "" {
+		if !regionName.MatchString(region) {
+			return awsPartition{}, fmt.Errorf("%w: %q: a region is written in lower case with no spaces, such as us-east-1 or cn-north-1",
+				ErrInvalidRegion, region)
+		}
 		id = PartitionOfRegion(region)
 	}
 	// arn:PARTITION:kms:REGION:ACCOUNT:key/KEY-ID, checked by checkKMSKeyARN.
@@ -76,8 +106,8 @@ func policyPartition(region, kmsKeyARN string) (awsPartition, error) {
 		_, known := partitionByID(keyPart)
 		switch {
 		case !known:
-			return awsPartition{}, fmt.Errorf("%w %q (the KMS key %s): a writer policy can be made for %s", ErrUnknownPartition,
-				keyPart, kmsKeyARN, partitionIDs())
+			return awsPartition{}, fmt.Errorf("%w %q in the KMS key %s: the AWS partitions are %s, and a policy whose ARNs "+
+				"named another matches nothing", ErrUnknownPartition, keyPart, kmsKeyARN, partitionIDs())
 		case PartitionOfRegion(keyRegion) != keyPart:
 			return awsPartition{}, fmt.Errorf("%w: the KMS key %s names the partition %s and the region %s, which is in %s",
 				ErrPartitionMismatch, kmsKeyARN, keyPart, keyRegion, PartitionOfRegion(keyRegion))
@@ -91,7 +121,7 @@ func policyPartition(region, kmsKeyARN string) (awsPartition, error) {
 	return p, nil
 }
 
-// partitionIDs lists the partitions a writer policy can be made for.
+// partitionIDs lists the AWS partitions.
 func partitionIDs() string {
 	ids := make([]string, 0, len(awsPartitions))
 	for _, p := range awsPartitions {
