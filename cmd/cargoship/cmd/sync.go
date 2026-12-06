@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -872,15 +873,7 @@ func snapshotSyncParent(ctx context.Context, client *s3.Client, bucket, prefix, 
 // ancestors' roots aren't checked: a delete of one of those is refused while a
 // version depends on it (#592, #1022).
 func (p *syncParent) checkData(m *manifest.Manifest) error {
-	roots := uploadRoots(p.prefix, p.uploadID)
-	own := func(k string) bool {
-		for _, r := range roots {
-			if strings.HasPrefix(k, r) {
-				return true
-			}
-		}
-		return false
-	}
+	own := p.owns
 	at := manifest.NewObjectKeys(m, p.prefix)
 	var named int
 	var lost []string
@@ -909,6 +902,30 @@ func (p *syncParent) checkData(m *manifest.Manifest) error {
 	}
 	sort.Strings(lost)
 	return &parentDataLostError{bucket: p.bucket, prefix: p.prefix, uploadID: p.uploadID, lost: lost, named: named}
+}
+
+// owns reports whether k is under one of the parent's own roots
+// (uploadRoots): its uploads/<id>/, or that key's pre-#1012 twin.
+func (p *syncParent) owns(k string) bool {
+	for _, r := range uploadRoots(p.prefix, p.uploadID) {
+		if strings.HasPrefix(k, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// dataObjects returns, sorted, the data objects the snapshot holds under the
+// parent's roots: every object listed but its manifests.
+func (p *syncParent) dataObjects() []string {
+	var keys []string
+	for k := range p.objects {
+		if !isManifestObjectKey(k) {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // unnamedData returns, sorted, the data objects the snapshot holds under the
@@ -942,19 +959,24 @@ func (p *syncParent) unnamedData(m *manifest.Manifest) []string {
 // when lost, checkData's error, says data objects cached, the writer's own
 // record of the version, names are gone (checkCachedParent).
 //
-// #1751: when others the cache doesn't name are stored in their place, the
-// version was rewritten since it was cached, as `cargoship balance --execute`
-// rewrites one, and an interrupted delete never leaves one so. The writer
-// can't read the stored manifest to check its data, so the cycle builds on
-// the version as stored, as a restore reads it, and says so. It used to
-// upload every file again, warning that a delete had left the version
-// without its data. Only what a balance leaves counts (balanced): a direct
-// upload's lost file, or lost data beside a stray .DS_Store, a folder marker
-// or another tool's leftover, is lost data (#1758 review). Otherwise the
-// version is gone as far as the dataset goes (#1638).
+// #1751: when a balance's chunks are stored in their place, the version was
+// rewritten since it was cached, as `cargoship balance --execute` rewrites
+// one. The writer can't read the stored manifest to check its data, so the
+// cycle builds on the version as stored, as a restore reads it, and says so.
+// It used to upload every file again, warning that a delete had left the
+// version without its data. Only what a balance leaves counts (balanced): a
+// direct upload's lost file, or lost data beside a stray .DS_Store, a folder
+// marker, another tool's leftover or a chunk numbered as no balance numbers
+// it, is lost data (#1758 review). Otherwise the version is gone as far as
+// the dataset goes (#1638).
+//
+// An interrupted delete, or a removal outside CargoShip, can leave that
+// shape too, when it leaves a balance chunk: the cycle can't tell a loss
+// between the balance and itself from the balance (#1758 round 4). What it
+// built on is recorded (checkRewrites), so a later loss is seen.
 func lostCachedParent(parent *syncParent, cached *manifest.Manifest, lost *parentDataLostError) cachedParentCheck {
 	if unnamed := parent.unnamedData(cached); parent.balanced(cached, lost.lost, unnamed) {
-		return cachedParentCheck{parent: parent, warning: lost.rewrittenWarning(unnamed)}
+		return cachedParentCheck{parent: parent, warning: lost.rewrittenWarning(unnamed), rewritten: true}
 	}
 	return cachedParentCheck{gone: true, warning: lost.cacheWarning()}
 }
@@ -966,15 +988,33 @@ func lostCachedParent(parent *syncParent, cached *manifest.Manifest, lost *paren
 // only chunks, and stores only chunks under its own names in their place, so
 // every lost key must be one of m's chunks, and every unnamed one a balance
 // chunk, and there must be at least one.
+//
+// A balance chunk is also numbered as a balance numbers it (#1758 round 4):
+// pipeline's executeRebalancing gives each new chunk an ID above every chunk
+// of the version, and puts it in one of the version's shards. So its M must
+// be above the ID of every chunk m names under the parent's roots, and its N
+// one of m's shards, or the shard of one of those chunks.
 func (p *syncParent) balanced(m *manifest.Manifest, lost, unnamed []string) bool {
 	if len(unnamed) == 0 {
 		return false
 	}
 	at := manifest.NewObjectKeys(m, p.prefix)
 	chunks := make(map[string]bool, len(m.Chunks))
+	shards := make(map[int]bool, len(m.Shards))
+	for _, s := range m.Shards {
+		shards[s.ID] = true
+	}
+	maxID := -1
 	for i := range m.Chunks {
-		if k := m.Chunks[i].S3Key; k != "" {
-			chunks[at.Key(k)] = true
+		c := &m.Chunks[i]
+		if c.S3Key == "" {
+			continue
+		}
+		k := at.Key(c.S3Key)
+		chunks[k] = true
+		if p.owns(k) {
+			maxID = max(maxID, c.ID)
+			shards[c.ShardID] = true
 		}
 	}
 	for _, k := range lost {
@@ -983,59 +1023,68 @@ func (p *syncParent) balanced(m *manifest.Manifest, lost, unnamed []string) bool
 		}
 	}
 	for _, k := range unnamed {
-		if !p.isBalanceChunk(k) {
+		shard, id, ok := p.balanceChunk(k)
+		if !ok || !shards[shard] || id <= maxID {
 			return false
 		}
 	}
 	return true
 }
 
-// isBalanceChunk reports whether k, a key under the parent's roots, is named
-// as `cargoship balance --execute` names the chunks it stores: pipeline's
-// executeRebalancing writes uploads/<id>/shard-N/chunk-rebalance-M.tar.zst,
-// or .tar uncompressed.
-func (p *syncParent) isBalanceChunk(k string) bool {
+// balanceChunk returns the shard N and the chunk ID M of k, a key under the
+// parent's roots, when it is named as `cargoship balance --execute` names
+// the chunks it stores: pipeline's executeRebalancing writes
+// uploads/<id>/shard-N/chunk-rebalance-M.tar.zst, or .tar uncompressed.
+func (p *syncParent) balanceChunk(k string) (shard, id int, ok bool) {
 	for _, root := range uploadRoots(p.prefix, p.uploadID) {
-		if rel, ok := strings.CutPrefix(k, root); ok {
-			return balanceChunkName(rel)
+		if rel, under := strings.CutPrefix(k, root); under {
+			return parseBalanceChunkName(rel)
 		}
 	}
-	return false
+	return 0, 0, false
 }
 
-// balanceChunkName reports whether rel, a key relative to a version's root,
-// is shard-N/chunk-rebalance-M.tar.zst or shard-N/chunk-rebalance-M.tar.
-func balanceChunkName(rel string) bool {
-	shard, name, ok := strings.Cut(rel, "/")
-	if !ok {
-		return false
+// parseBalanceChunkName returns N and M when rel, a key relative to a
+// version's root, is shard-N/chunk-rebalance-M.tar.zst or
+// shard-N/chunk-rebalance-M.tar.
+func parseBalanceChunkName(rel string) (shard, id int, ok bool) {
+	dir, name, found := strings.Cut(rel, "/")
+	if !found {
+		return 0, 0, false
 	}
-	if n, ok := strings.CutPrefix(shard, "shard-"); !ok || !isDecimal(n) {
-		return false
+	n, found := strings.CutPrefix(dir, "shard-")
+	if !found {
+		return 0, 0, false
 	}
-	name, ok = strings.CutPrefix(name, "chunk-rebalance-")
-	if !ok {
-		return false
+	if shard, ok = decimal(n); !ok {
+		return 0, 0, false
+	}
+	if name, found = strings.CutPrefix(name, "chunk-rebalance-"); !found {
+		return 0, 0, false
 	}
 	for _, ext := range []string{".tar.zst", ".tar"} {
-		if id, ok := strings.CutSuffix(name, ext); ok && isDecimal(id) {
-			return true
+		if m, cut := strings.CutSuffix(name, ext); cut {
+			if id, ok = decimal(m); ok {
+				return shard, id, true
+			}
 		}
 	}
-	return false
+	return 0, 0, false
 }
 
-// isDecimal reports whether s is one or more ASCII digits.
-func isDecimal(s string) bool {
+// decimal returns s as a number when it is one or more ASCII digits that fit
+// an int.
+func decimal(s string) (int, bool) {
 	if s == "" {
-		return false
+		return 0, false
 	}
 	for i := 0; i < len(s); i++ {
 		if s[i] < '0' || s[i] > '9' {
-			return false
+			return 0, false
 		}
 	}
-	return true
+	n, err := strconv.Atoi(s)
+	return n, err == nil
 }
 
 // parentDataLostError is a sync refusing to build on a version whose
@@ -1057,8 +1106,8 @@ func (e *parentDataLostError) Error() string {
 // cacheWarning is the heartbeat warning of a cycle that builds a full
 // version instead, as a write-only writer does (checkCachedParent).
 func (e *parentDataLostError) cacheWarning() string {
-	return fmt.Sprintf("upload %s, the version this source's manifest cache builds on, %s, and nothing the cache "+
-		"doesn't name is stored there in their place, so this cycle uploads every file again as a full version of "+
+	return fmt.Sprintf("upload %s, the version this source's manifest cache builds on, %s, and what is stored there "+
+		"isn't what `cargoship balance --execute` leaves, so this cycle uploads every file again as a full version of "+
 		"the dataset instead of chaining to it. %s If a delete of it was interrupted, finish it with "+
 		"`cargoship delete %s`", e.uploadID, e.what(), lostDataCauses, e.url())
 }

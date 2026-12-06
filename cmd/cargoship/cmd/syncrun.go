@@ -324,6 +324,18 @@ func cacheEffective(p syncRunParams, res *syncRunResult, m, previous *manifest.M
 	if sErr := p.manifestCache.Save(cacheKeyFor(p), effective, versionpkg.Version); sErr != nil {
 		res.CacheNote = sErr.Error()
 	}
+	// #1758 round 4: a full version builds on no earlier one, so the
+	// versions this writer found rewritten are out of its chain. A record
+	// left behind would fail a later cycle on a version it no longer needs.
+	if previous == nil {
+		if err := p.manifestCache.SaveRewrites(cacheKeyFor(p), nil); err != nil {
+			note := "clear the record of rewritten versions: " + err.Error()
+			if res.CacheNote != "" {
+				note = res.CacheNote + "; " + note
+			}
+			res.CacheNote = note
+		}
+	}
 }
 
 // cachedParentCheck is what a cycle found about the version its manifest
@@ -339,6 +351,9 @@ type cachedParentCheck struct {
 	// warning is for the heartbeat when it is gone, couldn't be listed, or
 	// was rewritten since it was cached (#1751).
 	warning string
+	// rewritten is set when parent was rewritten since it was cached, and
+	// is built on as stored (lostCachedParent).
+	rewritten bool
 }
 
 // checkCachedParent lists the upload cached, the manifest cache's entry for
@@ -377,11 +392,14 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 		// before it to build on, as a sync that reads its manifests does once
 		// the version is deleted, so it starts a full version, as for one
 		// deleted outright.
+		cp := cachedParentCheck{parent: parent}
 		var lost *parentDataLostError
 		if errors.As(parent.checkData(cached), &lost) {
-			return lostCachedParent(parent, cached, lost), nil
+			if cp = lostCachedParent(parent, cached, lost); cp.gone {
+				return cp, nil
+			}
 		}
-		return cachedParentCheck{parent: parent}, nil
+		return checkRewrites(ctx, p, cp)
 	case errors.As(err, &changed):
 		return cachedParentCheck{gone: true, warning: fmt.Sprintf("upload %s, the version this source's manifest cache "+
 			"builds on, is no longer in s3://%s/%s (it was deleted), so this cycle uploads every file again as a full "+
@@ -393,6 +411,82 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 			"prints, as `ghostship init --mint` does, which lists its own prefix", cached.UploadID, p.bucket, p.prefix, err)}, nil
 	}
 	return cachedParentCheck{}, err
+}
+
+// checkRewrites holds a cycle that builds on cp.parent to what earlier
+// cycles listed of the versions they found rewritten and built on (#1758
+// round 4). The writer can't read a rewritten version's stored manifest, so
+// that listing is all it knows of the version's data. An object of it that
+// is gone, of the parent or of a version the dataset chains through, is lost
+// data, as #1638's is, and the cycle uploads a full version. So is a record
+// that can't be used: it can't vouch for the versions it named. When the
+// parent is itself a rewrite, what the cycle listed of it is recorded for
+// the cycles after, except in a dry run. A full version clears the record
+// (cacheEffective).
+func checkRewrites(ctx context.Context, p syncRunParams, cp cachedParentCheck) (cachedParentCheck, error) {
+	k := cacheKeyFor(p)
+	rewrites, err := p.manifestCache.LoadRewrites(k)
+	if err != nil {
+		return cachedParentCheck{gone: true, warning: fmt.Sprintf("the record of the versions this writer found "+
+			"rewritten since it cached them, and built on, can't be used (%v), so this cycle can't check that their "+
+			"data is still stored, and uploads every file again as a full version of the dataset instead of chaining "+
+			"to them", err)}, nil
+	}
+	keep := make([]manifestcache.Rewrite, 0, len(rewrites)+1)
+	for _, r := range rewrites {
+		stored := cp.parent.objects
+		if r.UploadID != cp.parent.uploadID {
+			anc, err := snapshotSyncParent(ctx, p.s3Client, p.bucket, p.prefix, r.UploadID)
+			var changed *parentChangedError
+			switch {
+			case errors.As(err, &changed):
+				stored = nil // its manifest is gone, and with it the version
+			case err != nil:
+				return cachedParentCheck{}, fmt.Errorf("check upload %s, which this writer found rewritten and the "+
+					"dataset chains through: %w", r.UploadID, err)
+			default:
+				stored = anc.objects
+			}
+		}
+		if gone := missingObjects(stored, r.Objects); len(gone) > 0 {
+			return cachedParentCheck{gone: true, warning: rewriteLostWarning(p, r, gone)}, nil
+		}
+		if r.UploadID != cp.parent.uploadID || !cp.rewritten {
+			keep = append(keep, r)
+		}
+	}
+	if cp.rewritten && !p.dryRun {
+		keep = append(keep, manifestcache.Rewrite{UploadID: cp.parent.uploadID, At: time.Now(),
+			Objects: cp.parent.dataObjects()})
+		if err := p.manifestCache.SaveRewrites(k, keep); err != nil {
+			cp.warning += fmt.Sprintf(". What this cycle listed of it wasn't recorded (%v), so a cycle after this "+
+				"one doesn't see a loss of it", err)
+		}
+	}
+	return cp, nil
+}
+
+// missingObjects returns the keys, sorted, that stored doesn't hold.
+func missingObjects(stored map[string]string, keys []string) []string {
+	var gone []string
+	for _, k := range keys {
+		if _, ok := stored[k]; !ok {
+			gone = append(gone, k)
+		}
+	}
+	return gone
+}
+
+// rewriteLostWarning is the heartbeat warning of a cycle that uploads a full
+// version because objects gone were listed under r's version, which this
+// writer found rewritten and built on (checkRewrites).
+func rewriteLostWarning(p syncRunParams, r manifestcache.Rewrite, gone []string) string {
+	return fmt.Sprintf("upload %s, a version this writer found rewritten since it cached it, and built on, at %s, is "+
+		"missing %d of the %d data objects it listed under its uploads/%s/ then (%s among them). %s So does a "+
+		"second `cargoship balance --execute` of it. The dataset in s3://%s/%s chains through it, and this writer "+
+		"can't read its stored manifest to check, so this cycle uploads every file again as a full version of the "+
+		"dataset instead of chaining to it", r.UploadID, r.At.UTC().Format(time.RFC3339), len(gone), len(r.Objects),
+		r.UploadID, gone[0], lostDataCauses, p.bucket, p.prefix)
 }
 
 // Delta sources reported in syncRunResult.DeltaSource and fleet.SourceStatus.

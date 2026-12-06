@@ -396,17 +396,45 @@ was deleted, and its heartbeat warning names the version.
 `cargoship balance --execute` doesn't leave a version so: it stores the manifest
 that names the new chunks before it deletes the ones it vacated. A writer that
 diffs against its manifest cache still holds the manifest from before the
-balance, which names the vacated chunks, but it finds the new ones stored in
-their place, which an interrupted delete never leaves. Its cycle builds on the
-balanced version as a restore reads it, and its heartbeat warning says the
-version was rewritten and that the writer, which can't read the new manifest,
-couldn't check its data ([#1751](https://github.com/scttfrdmn/cargoship/issues/1751)).
-Only what a balance leaves counts as a rewrite. Every object the cache names
-that is gone must be a chunk, and everything else stored under the version's
-`uploads/<id>/` must be a chunk under a balance's name
-(`shard-N/chunk-rebalance-M.tar.zst`, or `.tar` uncompressed). A direct upload's
-lost file, or lost data beside anything else, such as a stray `.DS_Store` or a
-folder marker, is lost data, and the cycle uploads a full version.
+balance, which names the vacated chunks, but it finds the balance's chunks
+stored in their place. Its cycle builds on the balanced version as a restore
+reads it, and its heartbeat warning says the version was rewritten and that the
+writer, which can't read the new manifest, couldn't check its data
+([#1751](https://github.com/scttfrdmn/cargoship/issues/1751)). Only what a
+balance leaves counts as a rewrite:
+
+- every object the cache names that is gone is a chunk;
+- everything else stored under the version's `uploads/<id>/` is a chunk under a
+  balance's name, `shard-N/chunk-rebalance-M.tar.zst` (or `.tar` uncompressed),
+  where N is one of the version's shards and M is above the ID of every chunk
+  the cache names under it, as a balance numbers them;
+- and there is at least one such chunk.
+
+A direct upload's lost file, or lost data beside anything else, such as a stray
+`.DS_Store`, a folder marker or a chunk numbered as no balance numbers it, is
+lost data, and the cycle uploads a full version.
+
+The cycle that builds on a rewritten version records what it listed under the
+version's `uploads/<id>/`, beside the cache entry
+(`~/.cargoship/manifest-cache/<hash>.rewrites`). From then until the writer's
+next full version, every cycle checks that each of those objects is still
+stored, for that version and for any other rewritten version the dataset
+chains through. When one is gone, as a later interrupted delete or a removal
+outside CargoShip leaves it, the cycle uploads a full version and its heartbeat
+warning names the version and the object. So does a second balance of the same
+version, which vacates the first one's chunks, and a record that can't be read.
+
+The writer can't see a loss between the balance and the first cycle that lists
+the version after it. That cycle takes what it finds for what the balance left,
+as long as it has the shape above. So when, in that window, an interrupted
+`cargoship delete` of the version, or a removal outside CargoShip, takes chunks
+the balance stored or kept but leaves at least one balance chunk and no other
+data object the cache names, the cycle records the lost files as stored. The
+same goes for a cached chunk lost after a balance that failed once it had
+stored some of its chunks: `balance` doesn't remove those, and they look like
+a finished balance's. To close the window, run a cycle soon after a balance, and
+check a version a delete or a failed balance may have touched with
+`cargoship verify --deep` from a role that can read it.
 
 ## JSON output
 

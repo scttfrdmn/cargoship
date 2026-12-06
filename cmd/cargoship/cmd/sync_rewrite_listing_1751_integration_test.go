@@ -102,6 +102,7 @@ func TestRunOneSync_RewrittenAncestorThatLosesDataGivesAFullVersion(t *testing.T
 	touchFile(t, src, "b.dat", want["b.dat"], time.Now().Add(-time.Hour))
 	res, err = runOneSync(ctx, p)
 	require.NoError(t, err)
+	require.False(t, res.NoChanges)
 	vs := deletionTestVersions(t, e, p.prefix)
 	require.Len(t, vs, 2)
 	require.Equal(t, v1, vs[1].PreviousManifestID, "v2 builds on the balanced v1")

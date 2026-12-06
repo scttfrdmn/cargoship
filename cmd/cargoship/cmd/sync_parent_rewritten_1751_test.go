@@ -77,6 +77,21 @@ func TestLostCachedParent(t *testing.T) {
 		{name: "a balance's chunk beside a stray object", cached: []string{chunk0, chunk1},
 			listed: []string{own + chunk1, own + "shard-2/chunk-rebalance-3.tar.zst", own + ".DS_Store",
 				own + manifest.ManifestFileNameGZ}},
+		// #1758 round 4, item 2: a balance numbers its chunks above every
+		// chunk of the version, and puts them in the version's shards.
+		{name: "the reviewer's example, a lost chunk-0 beside chunk-rebalance-0 in shard-9", cached: []string{chunk0},
+			listed: []string{own + "shard-9/chunk-rebalance-0.tar", own + manifest.ManifestFileNameGZ}},
+		{name: "a chunk lost next to a balance name in none of the version's shards", cached: []string{chunk0, chunk1},
+			listed: []string{own + chunk1, own + "shard-9/chunk-rebalance-5.tar.zst", own + manifest.ManifestFileNameGZ}},
+		{name: "a chunk lost next to a balance name numbered as a cached chunk", cached: []string{chunk0, chunk1},
+			listed: []string{own + chunk1, own + "shard-2/chunk-rebalance-1.tar.zst", own + manifest.ManifestFileNameGZ}},
+		{name: "a chunk lost next to a balance name numbered below a cached chunk", cached: []string{chunk0, chunk1},
+			listed: []string{own + chunk1, own + "shard-2/chunk-rebalance-0.tar.zst", own + manifest.ManifestFileNameGZ}},
+		{name: "a chunk lost next to one good balance chunk and one in no shard", cached: []string{chunk0, chunk1},
+			listed: []string{own + chunk1, own + "shard-2/chunk-rebalance-3.tar.zst", own + "shard-4/chunk-rebalance-4.tar.zst",
+				own + manifest.ManifestFileNameGZ}},
+		{name: "a chunk lost next to a balance name whose number doesn't fit an int", cached: []string{chunk0, chunk1},
+			listed: []string{own + chunk1, own + "shard-2/chunk-rebalance-99999999999999999999.tar.zst", own + manifest.ManifestFileNameGZ}},
 		{name: "a direct file lost next to a balance's chunk", cached: []string{chunk0}, direct: []string{"files/a.txt"},
 			listed: []string{own + chunk0, own + "shard-2/chunk-rebalance-3.tar", own + manifest.ManifestFileNameGZ}},
 	}
@@ -127,28 +142,38 @@ func TestLostCachedParent(t *testing.T) {
 }
 
 // TestBalanceChunkName: the names `cargoship balance --execute` gives the
-// chunks it stores (pipeline.executeRebalancing), and nothing else (#1758
-// review).
+// chunks it stores (pipeline.executeRebalancing), and nothing else, with
+// their shard and chunk ID (#1758 review, round 4).
 func TestBalanceChunkName(t *testing.T) {
-	for rel, want := range map[string]bool{
-		"shard-2/chunk-rebalance-3.tar.zst":    true,
-		"shard-12/chunk-rebalance-140.tar":     true,
-		"shard-2/chunk-3.tar.zst":              false,
-		"shard-2/chunk-rebalance-3.tar.gz":     false,
-		"shard-2/chunk-rebalance-.tar.zst":     false,
-		"shard-2/chunk-rebalance-3x.tar.zst":   false,
-		"shard-/chunk-rebalance-3.tar.zst":     false,
-		"shard-a/chunk-rebalance-3.tar.zst":    false,
-		"chunk-rebalance-3.tar.zst":            false,
-		"x/shard-2/chunk-rebalance-3.tar.zst":  false,
-		"shard-2/chunk-rebalance-3.tar.zst/x":  false,
-		"shard-2/sub/chunk-rebalance-3.tar":    false,
-		".DS_Store":                            false,
-		"shard-0/":                             false,
-		"files/shard-2/chunk-rebalance-3.tar":  false,
-		"shard-2/chunk-rebalance-3.tar.zst.gz": false,
+	for rel, want := range map[string][2]int{
+		"shard-2/chunk-rebalance-3.tar.zst": {2, 3},
+		"shard-12/chunk-rebalance-140.tar":  {12, 140},
+		"shard-0/chunk-rebalance-0.tar":     {0, 0},
 	} {
-		assert.Equal(t, want, balanceChunkName(rel), rel)
+		shard, id, ok := parseBalanceChunkName(rel)
+		assert.True(t, ok, rel)
+		assert.Equal(t, want, [2]int{shard, id}, rel)
+	}
+	for rel, want := range map[string]bool{
+		"shard-2/chunk-3.tar.zst":                          false,
+		"shard-2/chunk-rebalance-3.tar.gz":                 false,
+		"shard-2/chunk-rebalance-.tar.zst":                 false,
+		"shard-2/chunk-rebalance-3x.tar.zst":               false,
+		"shard-/chunk-rebalance-3.tar.zst":                 false,
+		"shard-a/chunk-rebalance-3.tar.zst":                false,
+		"chunk-rebalance-3.tar.zst":                        false,
+		"x/shard-2/chunk-rebalance-3.tar.zst":              false,
+		"shard-2/chunk-rebalance-3.tar.zst/x":              false,
+		"shard-2/sub/chunk-rebalance-3.tar":                false,
+		".DS_Store":                                        false,
+		"shard-0/":                                         false,
+		"files/shard-2/chunk-rebalance-3.tar":              false,
+		"shard-2/chunk-rebalance-3.tar.zst.gz":             false,
+		"shard-2/chunk-rebalance-99999999999999999999.tar": false,
+		"shard-99999999999999999999/chunk-rebalance-3.tar": false,
+	} {
+		_, _, ok := parseBalanceChunkName(rel)
+		assert.Equal(t, want, ok, rel)
 	}
 }
 
