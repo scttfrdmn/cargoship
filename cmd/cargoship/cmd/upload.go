@@ -216,6 +216,9 @@ Examples:
 				return fmt.Errorf("%w: --frame-size %q is over the largest frame size, %d bytes (8 EiB less one byte)",
 					ErrUsage, frameSize, int64(math.MaxInt64))
 			}
+			if err := validateFrameSize(frameSize, frameSizeBytes); err != nil { // #1627: and the smallest
+				return err
+			}
 
 			// Validate shard count: 0 = auto (4-32), 1-32 = manual. #1044: the
 			// message said 4-32 while 1-3 were accepted, and a bad value exited 1.
@@ -450,6 +453,15 @@ Examples:
 			// #1439: before the shard count is chosen, which a resume keeps.
 			var resumeUploadID string
 			var resumeMode string // #1282: the interrupted upload's transfer mode
+			// #1623 review: --prev-manifest is read once, for the resume's check
+			// and the plan, so both see the same manifest.
+			var prevLoaded *manifest.Manifest
+			if incrementalMode {
+				var lerr error
+				if prevLoaded, lerr = loadPrevManifest(prevManifest); lerr != nil {
+					return lerr
+				}
+			}
 			if !forceRestart {
 				detectedState, derr := resume.DetectInterruptedUpload(absPath, bucket, prefix)
 				if derr != nil {
@@ -483,6 +495,10 @@ Examples:
 						}
 						// #1439: and over the shards it started with.
 						if shardCount, aerr = resumeShardCount(detectedState, shardCount); aerr != nil {
+							return aerr
+						}
+						// #1623: and as the version it started as.
+						if aerr = resumeIncremental(detectedState, incrementalMode, prevLoaded); aerr != nil {
 							return aerr
 						}
 						resumeUploadID = detectedState.UploadID
@@ -745,7 +761,7 @@ Examples:
 				guarded := syncManifestStore{s3: s3Client, kms: readKMS, bucket: bucket, prefix: prefix,
 					parent: parentCheck{trust: trustPlaintext, notes: cmd.ErrOrStderr()}}
 				located := prevManifestLocated(s3Client, bucket, prefix)
-				plan, err := planIncremental(ctx, prevManifest, absPath, func(fctx context.Context, id string) (*manifest.Manifest, error) {
+				plan, err := planIncrementalFrom(ctx, prevLoaded, absPath, func(fctx context.Context, id string) (*manifest.Manifest, error) {
 					return manifest.DownloadFromS3(fctx, s3Client, bucket, prefix, id)
 				}, func(lctx context.Context, prev *manifest.Manifest) error {
 					if err := located(lctx, prev); err != nil {
@@ -783,6 +799,9 @@ Examples:
 				// scanner reads as "every file", so it ran a full upload labelled
 				// incremental.
 				if len(includeOnlyFiles) == 0 {
+					if resumeUploadID != "" { // #1623 review
+						return nothingToResume(bucket, prefix, resumeUploadID, prevUploadID)
+					}
 					if !quiet {
 						fmt.Printf("✅ No changes since upload %s: nothing to upload.\n", prevUploadID)
 					}
@@ -1298,7 +1317,7 @@ Examples:
 	// #436: frame the compressed chunk stream for random-access single-file
 	// restore. 0 disables it (a single zstd frame per chunk, the pre-2.1 layout).
 	cmd.Flags().StringVar(&frameSize, "frame-size", "16MiB",
-		"Cut compressed chunks into random-access zstd frames every N bytes (e.g. 16MiB, 64MB); 0 disables framing")
+		"Cut compressed chunks into random-access zstd frames every N bytes (e.g. 16MiB, 64MB; at least 64KiB); 0 disables framing")
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "Disable progress display")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, uploadJSONFlagHelp) // #1279
 	// #316: --interactive has never had an implementation on the live upload
@@ -1485,10 +1504,26 @@ type incrementalPlan struct {
 // located checks that the predecessor is one the destination holds (#1087).
 func planIncremental(ctx context.Context, prevManifestPath, absPath string, fetch manifest.ChainFetcher,
 	located func(context.Context, *manifest.Manifest) error) (*incrementalPlan, error) {
-	prev, err := manifest.LoadManifestFromFile(prevManifestPath)
+	prev, err := loadPrevManifest(prevManifestPath)
+	if err != nil {
+		return nil, err
+	}
+	return planIncrementalFrom(ctx, prev, absPath, fetch, located)
+}
+
+// loadPrevManifest reads --prev-manifest's file.
+func loadPrevManifest(path string) (*manifest.Manifest, error) {
+	prev, err := manifest.LoadManifestFromFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("load previous manifest: %w", err)
 	}
+	return prev, nil
+}
+
+// planIncrementalFrom is planIncremental with --prev-manifest already read,
+// so a resume checks the same manifest the plan diffs against (#1623 review).
+func planIncrementalFrom(ctx context.Context, prev *manifest.Manifest, absPath string, fetch manifest.ChainFetcher,
+	located func(context.Context, *manifest.Manifest) error) (*incrementalPlan, error) {
 	if err := located(ctx, prev); err != nil {
 		return nil, err
 	}
@@ -1981,6 +2016,81 @@ func resumeEncryption(state *resume.UploadState, f encryptionFlags) (string, boo
 		return "", false, fmt.Errorf("upload %s was started with --encrypt-manifest but its saved state has no KMS key", state.UploadID)
 	}
 	return state.KMSKeyID, state.EncryptManifest, nil
+}
+
+// resumeIncremental checks that `upload --resume` resumes the interrupted
+// upload st as the version it started as (#1623): a full upload without
+// --incremental, and an incremental one with --incremental and the manifest of
+// the version it builds on as --prev-manifest (prev, nil without
+// --incremental). The partial manifest the resume continues records the
+// version's parent, and the final manifest keeps it, while the change set and
+// the parent check came from this run's flags. So a full upload resumed with
+// --incremental was recorded with no parent and only some of its files, and an
+// incremental one resumed on another --prev-manifest chained to the version it
+// started on while the check watched the other. A disagreement is a usage
+// error. A state saved before the settings were recorded (#1011) isn't
+// checked.
+//
+// #1623 review: an upload started incremental is one whose state records a
+// parent or the incremental sync type; one that records the type and no
+// parent can't be checked, so it isn't resumed. And an interrupted `cargoship
+// sync` saves its state under the same key, with the files it deleted since
+// its parent. `upload --resume` doesn't carry them, so it recorded the version
+// without their deletions and a restore brought them back: that state is
+// `cargoship resume`'s, which does.
+func resumeIncremental(st *resume.UploadState, incremental bool, prev *manifest.Manifest) error {
+	if st == nil || st.Settings == nil {
+		return nil
+	}
+	if n := len(st.Settings.DeletedPaths); n > 0 {
+		return fmt.Errorf("%w: upload %s was started by `cargoship sync`, as a version that records %d file(s) deleted "+
+			"since the one it builds on, and `upload --resume` would record it without those deletions, so a restore "+
+			"would bring the files back; resume it with `cargoship resume %s`, or use --force-restart to start a new upload",
+			ErrUsage, st.UploadID, n, st.UploadID)
+	}
+	parent := st.Settings.PreviousUploadID
+	startedIncremental := parent != "" || st.Settings.SyncType == manifest.SyncTypeIncremental
+	switch {
+	case !startedIncremental && incremental:
+		return fmt.Errorf("%w: upload %s was started as a full upload, and --incremental would resume it as a version "+
+			"that builds on another; resume it without --incremental and --prev-manifest, or use --force-restart to "+
+			"start a new incremental upload", ErrUsage, st.UploadID)
+	case !startedIncremental:
+		return nil
+	case parent == "":
+		return fmt.Errorf("%w: upload %s was started with --incremental, and its resume state doesn't record the version "+
+			"it builds on, so it can't be resumed as that version; use --force-restart to start a new upload", ErrUsage, st.UploadID)
+	case !incremental:
+		return fmt.Errorf("%w: upload %s was started with --incremental, as a version that builds on upload %s; resume it "+
+			"with --incremental and upload %s's manifest as --prev-manifest, or with `cargoship resume %s`, or use "+
+			"--force-restart to start a new upload", ErrUsage, st.UploadID, parent, parent, st.UploadID)
+	}
+	if prev.UploadID != parent {
+		return fmt.Errorf("%w: upload %s was started with --incremental on upload %s, and --prev-manifest is upload %s; "+
+			"resume it with upload %s's manifest as --prev-manifest, or with `cargoship resume %s`, or use "+
+			"--force-restart to start a new upload", ErrUsage, st.UploadID, parent, prev.UploadID, parent, st.UploadID)
+	}
+	return nil
+}
+
+// nothingToResume is the failure of an `upload --resume --incremental` of
+// upload uploadID whose change set, against prevUploadID, is now empty
+// (#1623 review): the files it was uploading are as they were in that version
+// again, so what it stored is no version's. It exited 0 as "No changes" and
+// left the upload's objects and resume state behind, so every later run found
+// it again. Its state is removed; its objects are named for `cargoship
+// delete`.
+func nothingToResume(bucket, prefix, uploadID, prevUploadID string) error {
+	root := fmt.Sprintf("s3://%s/%s%s", bucket, manifest.UploadsPrefix(prefix), uploadID)
+	what := fmt.Sprintf("upload %s, the upload this run resumes, has nothing left to upload: nothing has changed since "+
+		"upload %s, the version it builds on, so the files it was uploading are as they were. It isn't recorded as a "+
+		"version", uploadID, prevUploadID)
+	if err := resume.DeleteState(uploadID); err != nil {
+		return fmt.Errorf("%s, and its resume state couldn't be removed: %w. Delete what it stored with `cargoship delete %s`",
+			what, err, root)
+	}
+	return fmt.Errorf("%s, and its resume state was removed, so the next run uploads afresh. Delete what it stored with "+
+		"`cargoship delete %s`", what, root)
 }
 
 // autoTierMayArchive reports whether --auto-tier, as configured by sel, can store

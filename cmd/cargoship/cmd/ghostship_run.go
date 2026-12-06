@@ -188,11 +188,23 @@ Examples:
 			// AWS client is built up front because --config-url pulls the config from S3
 			// before sources are known. #986: --region, else AWS_REGION / the
 			// profile, else the bucket's own region (the --config-url bucket, or
-			// S3_URL's); malformed URLs are reported below.
+			// S3_URL's). The fleet base is checked first: loading AWS config
+			// can look the bucket's region up, and a refused base exits 2
+			// without a request (#1611).
 			var regionBucket string
 			switch {
 			case configURL != "":
-				regionBucket, _, _ = parseS3URL(configURL)
+				b, _, perr := parseFleetBase(configURL)
+				if perr != nil {
+					return fleetURLUsage("--config-url", perr)
+				}
+				regionBucket = b
+			case configPath == "" && len(args) == 2:
+				b, _, perr := parseFleetBase(args[1])
+				if perr != nil {
+					return fleetURLUsage("S3 URL", perr)
+				}
+				regionBucket = b
 			case len(args) == 2:
 				regionBucket, _, _ = parseS3URL(args[1])
 			}
@@ -217,12 +229,9 @@ Examples:
 				if publicKeyPath == "" {
 					return fmt.Errorf("%w: --public-key is required with --config-url (the trusted config-signing key)", ErrUsage)
 				}
-				bucket, base, perr := parseS3URL(configURL)
+				bucket, base, perr := parseFleetBase(configURL) // #1309, #1424, #1611
 				if perr != nil {
-					return fmt.Errorf("%w: invalid --config-url: %w", ErrUsage, perr) // #1309
-				}
-				if verr := fleet.ValidateBase(base); verr != nil {
-					return fmt.Errorf("%w: --config-url: %w", ErrUsage, verr)
+					return fleetURLUsage("--config-url", perr)
 				}
 				writerID, err = pipeline.ResolveWriterID(flagWriterID)
 				if err != nil {
@@ -348,9 +357,11 @@ Examples:
 				if !info.IsDir() {
 					return fmt.Errorf("source path must be a directory: %s", sourceDir)
 				}
-				bucket, prefix, perr := parseS3URL(s3URL)
+				// #1611: S3_URL is the fleet base the writer's data prefix is
+				// built under, so it is refused as --config-url's is (#1424).
+				bucket, prefix, perr := parseFleetBase(s3URL)
 				if perr != nil {
-					return fmt.Errorf("%w: invalid S3 URL: %w", ErrUsage, perr) // #1309
+					return fleetURLUsage("S3 URL", perr) // #1309
 				}
 				writerID, err = pipeline.ResolveWriterID(flagWriterID)
 				if err != nil {

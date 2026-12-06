@@ -5,25 +5,34 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// policyResources returns each statement's Resource, by Sid.
+// policyResources returns each statement's Resource, by Sid: one ARN, or
+// several joined with ",".
 func policyResources(t *testing.T, policy []byte) map[string]string {
 	t.Helper()
 	var doc struct {
 		Statement []struct {
 			Sid      string
-			Resource string
+			Resource json.RawMessage
 		}
 	}
 	require.NoError(t, json.Unmarshal(policy, &doc), string(policy))
 	out := map[string]string{}
 	for _, s := range doc.Statement {
-		out[s.Sid] = s.Resource
+		var one string
+		if json.Unmarshal(s.Resource, &one) == nil {
+			out[s.Sid] = one
+			continue
+		}
+		var many []string
+		require.NoError(t, json.Unmarshal(s.Resource, &many), string(s.Resource))
+		out[s.Sid] = strings.Join(many, ",")
 	}
 	return out
 }
@@ -64,7 +73,8 @@ func TestGhostshipIAMPolicy_MatchesInit(t *testing.T) {
 	// The read-back variant scopes the same prefixes.
 	res := policyResources(t, iamPolicyStdout(t, "s3://backups/nas", "--writer-id", "lab-nas-1"))
 	assert.Equal(t, "arn:aws:s3:::backups/writers/lab-nas-1/*", res["WriterObjectAccess"])
-	assert.Equal(t, "arn:aws:s3:::backups/nas/fleet/lab-nas-1/*", res["WriterConfigRead"])
+	assert.Equal(t, "arn:aws:s3:::backups/nas/fleet/lab-nas-1/config.yaml,arn:aws:s3:::backups/nas/fleet/lab-nas-1/config.yaml.sig",
+		res["WriterConfigRead"]) // #1610: by exact key
 }
 
 // TestIAMPolicyDataPrefix covers the layouts iam-policy can scope (#997).
@@ -88,5 +98,6 @@ func TestIAMPolicyDataPrefix(t *testing.T) {
 
 	res := policyResources(t, iamPolicyStdout(t, "s3://backups/nas", "--writer-id", "w1", "--data-under-base"))
 	assert.Equal(t, "arn:aws:s3:::backups/nas/writers/w1/*", res["WriterObjectAccess"])
-	assert.Equal(t, "arn:aws:s3:::backups/nas/fleet/w1/*", res["WriterConfigRead"])
+	assert.Equal(t, "arn:aws:s3:::backups/nas/fleet/w1/config.yaml,arn:aws:s3:::backups/nas/fleet/w1/config.yaml.sig",
+		res["WriterConfigRead"]) // #1610: by exact key
 }

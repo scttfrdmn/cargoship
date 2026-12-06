@@ -98,7 +98,14 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   cost, so a resume that completes it (`cargoship resume`, `upload --resume` or
   `create upload --resume`) records the whole upload, at the size its final
   manifest gives. Before v0.51.0 it left out the chunks the resumed run skipped
-  as already stored.
+  as already stored. `cargoship resume` finishes an upload started with
+  `--auto-tier` tiered, with the thresholds its saved state records. Since
+  v0.52.0 it checks the budget at the dearest storage class `--auto-tier` can
+  reach, and records the cost per class, as `upload --auto-tier` does
+  ([#1607](https://github.com/scttfrdmn/cargoship/issues/1607)). Each class is
+  recorded at the size of the files its chunks hold, including the chunks
+  stored before the interruption. Before v0.52.0 it priced the whole upload at
+  the upload's one storage class.
 - **Transfer mode** (since v0.47.0). An upload that started as
   [direct objects](/intro/concepts#direct-upload) resumes as direct objects, and
   one packed into chunks resumes into chunks, whatever the tree or the flags would
@@ -112,6 +119,27 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   `--shard-count` that disagrees exits `2`. Before v0.51.0 the count was chosen
   again, and a resume with a larger one wrote a manifest `verify` rejected
   ("invalid shard ID").
+- **The version it builds on** (since v0.52.0). An upload started with
+  `--incremental` resumes as a version of the upload its `--prev-manifest`
+  named, and a full upload resumes as a full one. An `upload --resume` whose
+  `--incremental` or `--prev-manifest` disagrees exits `2`: a full upload resumed
+  with `--incremental`, an incremental one resumed without it, or one resumed
+  with the manifest of another upload. Re-run the command the upload was started
+  with, use `cargoship resume <upload-id>` (which takes the change set from the
+  saved state), or start a new upload with `--force-restart`. Before v0.52.0
+  these resumes exited 0. A full upload resumed with `--incremental` was
+  recorded with no parent, holding only some of its files.
+  - An interrupted `cargoship sync` saves its state the same way, with the
+    files it deleted. `upload --resume` can't carry those deletions, so it
+    exits `2` for such an upload: resume it with `cargoship resume <upload-id>`.
+    Before, the version was recorded without them, and a restore brought the
+    deleted files back.
+  - If nothing has changed since the version an interrupted `--incremental`
+    upload builds on, an `upload --resume` has nothing left to upload. It
+    exits `1`, removes the upload's local state, and names the
+    `cargoship delete s3://<bucket>/<prefix>/uploads/<upload-id>` that removes
+    what it stored. Before, it exited 0 as "No changes" and left both behind,
+    so the next run found the upload again.
 - **The saved state, once complete.** A completed resume removes the local state
   it was started from, also when it found no saved progress in S3 and ran as a
   new upload under the same ID (before v0.51.0 that state stayed, and the next

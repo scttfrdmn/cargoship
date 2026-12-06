@@ -183,6 +183,12 @@ upload ran, the new version isn't recorded and what it stored is deleted (since
 v0.51.0, as `sync` does): download the dataset's current manifest and upload
 again. A role that can't list the destination skips the check, with a warning.
 
+An interrupted `--incremental` upload resumes with the same `--incremental
+--prev-manifest` and `--resume`, or with `cargoship resume <upload-id>`. Since
+v0.52.0 a resume whose `--incremental` or `--prev-manifest` disagrees with the
+upload's exits `2`; see
+[What a resume keeps](/guides/resuming#what-a-resume-keeps).
+
 For a dedicated sync workflow (including delete tracking), see
 [Incremental sync](/guides/sync).
 

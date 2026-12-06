@@ -55,15 +55,15 @@ func TestRenderFleetTable_VersionAndConfig(t *testing.T) {
 	}
 	rows := fleetTableCells(t, out.String())
 
-	wantHeader := []string{"WRITER", "HOST", "VERSION", "CONFIG", "AGE", "HEALTHY", "SOURCES", "LAST ERROR"}
+	wantHeader := []string{"WRITER", "HOST", "INSTANCE", "VERSION", "CONFIG", "AGE", "HEALTHY", "SOURCES", "LAST ERROR"}
 	if strings.Join(rows[0], "|") != strings.Join(wantHeader, "|") {
 		t.Fatalf("header = %q, want %q\n%s", rows[0], wantHeader, out.String())
 	}
 	want := map[string][]string{
-		"nas-old":    {"nas-old", "old.local", "0.47.1", "v6", "2m", "yes", "1", "-"},
-		"nas-new":    {"nas-new", "new.local", "0.49.0", "v7", "1m", "yes", "1", "-"},
-		"nas-flags":  {"nas-flags", "flags.local", "0.49.0", "-", "1m", "NO", "1", "disk gone"},
-		"nas-silent": {"nas-silent", "-", "-", "-", "-", "NO", "-", "no heartbeat, no backup completed yet, newest object written 1m ago"},
+		"nas-old":    {"nas-old", "old.local", "-", "0.47.1", "v6", "2m", "yes", "1", "-"},
+		"nas-new":    {"nas-new", "new.local", "-", "0.49.0", "v7", "1m", "yes", "1", "-"},
+		"nas-flags":  {"nas-flags", "flags.local", "-", "0.49.0", "-", "1m", "NO", "1", "disk gone"},
+		"nas-silent": {"nas-silent", "-", "-", "-", "-", "-", "NO", "-", "no heartbeat, no backup completed yet, newest object written 1m ago"},
 	}
 	if len(rows) != 1+len(want) {
 		t.Fatalf("want %d writer rows, got %d:\n%s", len(want), len(rows)-1, out.String())

@@ -4,12 +4,24 @@ Show the last-known status of every writer in a fleet
 
 ### Synopsis
 
-List every writer that has reported under the given fleet prefix, with the
-cargoship version it runs (VERSION), the fleet config version it runs (CONFIG,
-"-" for an agent run without a versioned config), how long ago it last checked
-in, whether its most recent cycle was healthy, and its per-source counts. Upgrade
-an agent whose VERSION is behind before re-signing its config with a newer
-release.
+List every writer that has reported under the given fleet prefix, with its
+host (HOST), the start of the instance id its agent draws each time it starts
+(INSTANCE; --json has the whole instance_id), the cargoship version it runs
+(VERSION), the fleet config version it runs (CONFIG, "-" for an agent run
+without a versioned config), how long ago it last checked in (AGE), whether it
+is healthy (HEALTHY), and how many sources it backs up (SOURCES). Upgrade an
+agent whose VERSION is behind before re-signing its config with a newer
+release. An INSTANCE that changes between runs is a restart; one that flips
+between two values is two agents running as one writer (see 'fleet monitor').
+
+A writer is HEALTHY NO when a source failed its last cycle, its heartbeat lists
+no sources, its last config pull was refused (a config_error: it runs the last
+config it adopted), or its clock ran ahead of S3's (below). LAST ERROR is the
+first that applies of: the clock skew, a failing source's error ("source PATH
+failed" when it left none), the refused config pull, and a source's warning
+("warning: ...", for a writer that is still healthy). The table shows what a
+writer wrote with characters that don't print dropped; --json has it as
+written.
 
 AGE is from the earlier of the heartbeat's updated_at, on the writer's clock,
 and when S3 stored it, on S3's (#1418). A writer whose clock ran more than 5m
@@ -25,14 +37,15 @@ prefix below the bucket root has no writers, the command says so and suggests
 the bucket root (on stderr with --json).
 
 A writer with objects under writers/&lt;id&gt;/ but no heartbeat, or one that
-doesn't parse, is listed after the others as HEALTHY NO, with the reason, when
-its newest object was written, and whether it has finished a backup. A new
-writer is like this until its first backup ends; see 'fleet monitor' for when
-it counts as stale. In --json such a writer has "heartbeat": "missing" or
-"unparseable", "last_activity" and "completed_backup". These rows don't change
-the exit code. A heartbeat that exists but can't be read (a fleet with a KMS
-key needs kms:Decrypt on it) is reported after the others, and the command
-exits 1.
+doesn't parse or names another writer, is listed after the others as HEALTHY
+NO, with the reason, when its newest object was written, and whether it has
+finished a backup. A new writer is like this until its first backup ends; see
+'fleet monitor' for when it counts as stale. In --json such a writer has
+"heartbeat": "missing", "unparseable", or "wrong_writer_id" (with
+"heartbeat_writer_id", the writer it names), "last_activity" and
+"completed_backup", and no "updated_at". These rows don't change the exit
+code. A heartbeat that exists but can't be read (a fleet with a KMS key needs
+kms:Decrypt on it) is reported after the others, and the command exits 1.
 
 Examples:
   cargoship fleet status s3://backups/nas

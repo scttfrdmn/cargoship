@@ -548,12 +548,22 @@ func TestGhostshipRun_ConfigPull_KeepLastGood(t *testing.T) {
 	writeFile(t, filepath.Join(src, "a.txt"), "two")
 
 	// 3) The daemon rejects the bad config: it surfaces config_error, keeps running v1
-	//    (never adopts version 99), and stays healthy (still backing up last-good).
+	//    (never adopts version 99), and keeps backing up under last-good. The writer
+	//    isn't healthy while it runs a config other than the one published, which
+	//    fleet monitor alerts on (#1420, #1613).
 	st := waitFor("config_error set while still running last-good v1", func(st fleet.WriterStatus) bool {
 		return st.ConfigError != "" && st.ConfigVersion == 1
 	})
-	if !st.Healthy() {
-		t.Errorf("daemon should keep backing up under the last-good config: %+v", st.Sources)
+	if len(st.Sources) == 0 {
+		t.Fatal("the heartbeat lists no sources")
+	}
+	for _, src := range st.Sources {
+		if !src.OK {
+			t.Errorf("daemon should keep backing up under the last-good config: %+v", st.Sources)
+		}
+	}
+	if st.Healthy() {
+		t.Errorf("a writer with a config_error should be unhealthy (#1613): %+v", st)
 	}
 }
 
