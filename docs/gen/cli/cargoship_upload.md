@@ -89,7 +89,7 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
       --fail-on string                   With --check-access, abort if the worst finding is at least this severe: none, unknown, warn, critical (warn/critical do NOT trip on checks that couldn't be evaluated — use 'unknown' to also fail when a check was denied) (default "none")
       --force-direct-upload              Force direct upload regardless of thresholds (for benchmarking)
       --force-restart                    Ignore saved state and start fresh upload (bypasses resume detection)
-      --frame-size string                Cut compressed chunks into random-access zstd frames every N bytes (e.g. 16MiB, 64MB); 0 disables framing (default "16MiB")
+      --frame-size string                Cut compressed chunks into random-access zstd frames every N bytes (e.g. 16MiB, 64MB; at least 64KiB); 0 disables framing (default "16MiB")
       --generate-dvc-files               Generate DVC sidecar .dvc files after upload
       --git-metadata                     Embed Git repository metadata (commit, branch, tag, remote) in the manifest
   -h, --help                             help for upload

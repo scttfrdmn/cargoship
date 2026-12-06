@@ -7,10 +7,13 @@ import (
 
 // TestFleetPurgePrefixes pins #920 part 1: a purge is scoped to the fleet base.
 // It used to delete writers/<id>/ at the bucket root, shared by every fleet in
-// the bucket with a writer of that name.
+// the bucket with a writer of that name. Of the control prefix it deletes only
+// the config and its signature (TestGhostshipScuttle_PurgeKeepsAFleetNestedUnderTheControlPrefix).
 func TestFleetPurgePrefixes(t *testing.T) {
-	got := fleetPurgePrefixes("fleets/a", "nas-1")
-	want := []string{"fleets/a/writers/nas-1", "fleets/a/fleet/nas-1"}
+	data, control, keys := fleetPurgeTargets("fleets/a", "nas-1")
+	got := append([]string{data, control}, keys...)
+	want := []string{"fleets/a/writers/nas-1", "fleets/a/fleet/nas-1",
+		"fleets/a/fleet/nas-1/config.yaml", "fleets/a/fleet/nas-1/config.yaml.sig"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("prefixes = %v, want %v", got, want)
 	}

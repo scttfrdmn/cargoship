@@ -93,6 +93,57 @@ func TestExistingObjects(t *testing.T) {
 	assert.ErrorContains(t, err, "AccessDenied")
 }
 
+// TestExistingObjects_PriorKeysByUpload: an upload's objects at their prior
+// keys (#1637) are outside its own uploads/<id>/, but inside another upload
+// root. They are found by one LIST of that root, not a LIST each: an upload of
+// 20,000 chunks under s3://b/uploads made 20,000 requests.
+func TestExistingObjects_PriorKeysByUpload(t *testing.T) {
+	f := &fakeLister{pageSize: 1000, objects: map[string]int64{
+		"uploads/u1/shard-0/chunk-0.tar.zst": 1,
+		"uploads/u1/shard-0/chunk-1.tar.zst": 2,
+		"uploads/u1/shard-1/chunk-2.tar.zst": 3,
+	}}
+	var keys []string
+	for _, c := range []string{"shard-0/chunk-0.tar.zst", "shard-0/chunk-1.tar.zst", "shard-1/chunk-2.tar.zst", "shard-1/chunk-3.tar.zst"} {
+		keys = append(keys, "uploads/uploads/u1/"+c, "uploads/u1/"+c)
+	}
+	got, _, err := existingObjects(context.Background(), f, "b", "uploads", keys)
+	require.NoError(t, err)
+	assert.Equal(t, existingSet{
+		"uploads/u1/shard-0/chunk-0.tar.zst": 1, "uploads/u1/shard-0/chunk-1.tar.zst": 2, "uploads/u1/shard-1/chunk-2.tar.zst": 3,
+	}, got)
+	assert.Equal(t, []string{"uploads/uploads/u1/", "uploads/u1/"}, f.prefixes, "one LIST per upload root")
+}
+
+// TestExistingObjects_PriorKeysInBucketUploads: in a bucket named "uploads"
+// the resolution before #1637 dropped the "uploads/" segment of a chunk's key,
+// so a chunk's prior key is "<prefix>/<id>/shard-<n>/…", in no upload root.
+// They are found by one LIST of "<prefix>/<id>/", not a LIST each.
+func TestExistingObjects_PriorKeysInBucketUploads(t *testing.T) {
+	f := &fakeLister{pageSize: 1000, objects: map[string]int64{
+		"p/u1/shard-0/chunk-rebalance-0.tar.zst": 1,
+		"p/u1/shard-1/chunk-rebalance-1.tar.zst": 2,
+		"u2/shard-0/chunk-rebalance-0.tar.zst":   3,
+	}}
+	keys := []string{
+		"p/uploads/u1/shard-0/chunk-rebalance-0.tar.zst", "p/u1/shard-0/chunk-rebalance-0.tar.zst",
+		"p/uploads/u1/shard-1/chunk-rebalance-1.tar.zst", "p/u1/shard-1/chunk-rebalance-1.tar.zst",
+		"p/uploads/u1/shard-1/chunk-rebalance-2.tar.zst", "p/u1/shard-1/chunk-rebalance-2.tar.zst",
+	}
+	got, _, err := existingObjects(context.Background(), f, "uploads", "p", keys)
+	require.NoError(t, err)
+	assert.Equal(t, existingSet{"p/u1/shard-0/chunk-rebalance-0.tar.zst": 1, "p/u1/shard-1/chunk-rebalance-1.tar.zst": 2}, got)
+	assert.Equal(t, []string{"p/uploads/u1/", "p/u1/"}, f.prefixes, "one LIST per upload")
+
+	// At the bucket root, the prior key is "<id>/shard-<n>/…".
+	f.prefixes = nil
+	got, _, err = existingObjects(context.Background(), f, "uploads", "",
+		[]string{"uploads/u2/shard-0/chunk-rebalance-0.tar.zst", "u2/shard-0/chunk-rebalance-0.tar.zst", "u2/shard-1/chunk-rebalance-1.tar.zst"})
+	require.NoError(t, err)
+	assert.Equal(t, existingSet{"u2/shard-0/chunk-rebalance-0.tar.zst": 3}, got)
+	assert.Equal(t, []string{"uploads/u2/", "u2/"}, f.prefixes, "one LIST per upload")
+}
+
 // TestUnlistedObjects pins #1432: what is under the upload's own prefix,
 // current or legacy, and not among its keys, is found; another upload's
 // objects, listed because a compacted manifest names them, are not.

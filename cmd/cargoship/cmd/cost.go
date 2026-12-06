@@ -967,7 +967,8 @@ func runCostUpload(ctx context.Context, stderr io.Writer, region, bucket, prefix
 	// table (#237) or live, net of the contract pricing. It was all STANDARD
 	// at $0.023, a price of this command's own.
 	calc := commandCalculator(ctx, stderr, awsCfg.Region)
-	stored, err := storedObjectsByClass(ctx, s3Client, bucket, manifest.OwnObjectKeys(m, prefix))
+	stored, err := storedObjectsByClass(ctx, s3Client, bucket, manifest.OwnObjectKeys(m, prefix),
+		manifest.NewObjectKeys(m, prefix).Alternates)
 	if err != nil {
 		return err
 	}
@@ -1088,11 +1089,17 @@ type objectHeader interface {
 // storedObjectsByClass reads the class and size of each of keys in bucket
 // with HeadObject (#1443): the manifest doesn't record the class, and under
 // --auto-tier each object has its own. An object S3 reports no class for is
-// STANDARD. A key not found is counted in missing.
-func storedObjectsByClass(ctx context.Context, client objectHeader, bucket string, keys []string) (storedClasses, error) {
+// STANDARD. An object not at its key is looked for at alts' keys for it, as
+// restore reads it (headStoredObject, #1637); alts may be nil. A key not
+// found is counted in missing.
+func storedObjectsByClass(ctx context.Context, client objectHeader, bucket string, keys []string, alts func(key string) []string) (storedClasses, error) {
 	s := storedClasses{byClass: map[cargoconfig.StorageClass]*classObjects{}}
 	for _, key := range keys {
-		out, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+		var others []string
+		if alts != nil {
+			others = alts(key)
+		}
+		out, err := headStoredObject(ctx, client, bucket, key, others)
 		if err != nil {
 			if manifest.IsNotFound(err) {
 				s.missing++
@@ -1329,7 +1336,7 @@ func runProjectSummary(ctx context.Context, region, projectID, period string, js
 	if len(summary.ByRegion) > 0 {
 		fmt.Printf("🌍 %s\n", makeHeader("Cost by Region"))
 		for region, regionCost := range summary.ByRegion {
-			percent := (regionCost / summary.TotalCost) * 100
+			percent := percentOf(regionCost, summary.TotalCost)
 			fmt.Printf("   %-20s $%.4f (%.1f%%)%s\n", region, regionCost, percent, v.note(summary.ByRegionListNet[region]))
 		}
 		fmt.Println()
@@ -1339,13 +1346,22 @@ func runProjectSummary(ctx context.Context, region, projectID, period string, js
 	if len(summary.ByStorageClass) > 0 {
 		fmt.Printf("💾 %s\n", makeHeader("Cost by Storage Class"))
 		for class, classCost := range summary.ByStorageClass {
-			percent := (classCost / summary.TotalCost) * 100
+			percent := percentOf(classCost, summary.TotalCost)
 			fmt.Printf("   %-25s $%.4f (%.1f%%)%s\n", class, classCost, percent, v.note(summary.ByStorageClassListNet[class]))
 		}
 		fmt.Println()
 	}
 
 	return nil
+}
+
+// percentOf is part as a percentage of whole, or 0 when whole isn't above 0
+// (#1608): a project whose records cost nothing printed "NaN%".
+func percentOf(part, whole float64) float64 {
+	if whole <= 0 {
+		return 0
+	}
+	return part / whole * 100
 }
 
 // runForecast generates cost forecasts using the forecast engine

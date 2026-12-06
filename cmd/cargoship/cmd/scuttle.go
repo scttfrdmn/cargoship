@@ -70,6 +70,10 @@ Examples:
   # Force scuttle without confirmation (DANGEROUS)
   cargoship scuttle --bucket my-bucket --force
 `,
+		// #1645: no Args let cobra's legacyArgs accept any positional, so
+		// `scuttle --bucket B test-data/` ignored the prefix the user meant and
+		// targeted the whole bucket. A positional is a usage error (exit 2).
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
 

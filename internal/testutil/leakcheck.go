@@ -124,9 +124,22 @@ func SkipIfShort(t *testing.T, reason string) {
 // parallel test: goleak can't tell which test started a goroutine.
 func RequireNoGoroutineLeak(t *testing.T) {
 	t.Helper()
-	opts := []goleak.Option{
-		// Running before the test (an earlier test's idle keep-alives, say), so
-		// not the test's leak.
+	opts := notLeaks()
+	// Cleanups run last-registered first, so registering this before the test
+	// registers any of its own makes it run after them.
+	t.Cleanup(func() {
+		t.Helper()
+		goleak.VerifyNone(t, opts...)
+	})
+}
+
+// notLeaks are the goroutines RequireNoGoroutineLeak and
+// BenchmarkNoGoroutineLeak don't count as leaks. It snapshots the goroutines
+// running now, so call it before the code under check starts any.
+func notLeaks() []goleak.Option {
+	return []goleak.Option{
+		// Running before the test or benchmark (an earlier test's idle
+		// keep-alives, say, or the testing package's own), so not its leak.
 		goleak.IgnoreCurrent(),
 		// Ignore common AWS SDK goroutines that may not cleanup immediately
 		goleak.IgnoreTopFunction("go.opencensus.io/stats/view.(*worker).start"),
@@ -138,22 +151,22 @@ func RequireNoGoroutineLeak(t *testing.T) {
 		goleak.IgnoreAnyFunction("net/http.(*persistConn).readLoop"),
 		goleak.IgnoreAnyFunction("net/http.(*persistConn).writeLoop"),
 	}
-	// Cleanups run last-registered first, so registering this before the test
-	// registers any of its own makes it run after them.
-	t.Cleanup(func() {
-		t.Helper()
-		goleak.VerifyNone(t, opts...)
-	})
 }
 
-// BenchmarkNoGoroutineLeak checks for goroutine leaks in benchmarks
+// BenchmarkNoGoroutineLeak runs benchFunc and fails b if benchFunc leaves
+// running a goroutine that wasn't running when BenchmarkNoGoroutineLeak was
+// called. It ignores what RequireNoGoroutineLeak ignores, idle keep-alive
+// connections included.
+//
+// It used to take no snapshot, so it flagged every goroutine running when
+// benchFunc returned (#1599). That included the testing package's own
+// goroutine running the benchmark, so it failed every benchmark, and anything
+// an earlier test or benchmark left running.
 func BenchmarkNoGoroutineLeak(b *testing.B, benchFunc func(b *testing.B)) {
 	b.Helper()
 
-	defer goleak.VerifyNone(&testingTB{b},
-		goleak.IgnoreTopFunction("go.opencensus.io/stats/view.(*worker).start"),
-		goleak.IgnoreTopFunction("github.com/aws/aws-sdk-go-v2/internal/shareddefaults.init"),
-	)
+	opts := notLeaks() // before benchFunc starts anything
+	defer goleak.VerifyNone(&testingTB{b}, opts...)
 
 	benchFunc(b)
 }
