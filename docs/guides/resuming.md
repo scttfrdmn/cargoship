@@ -216,7 +216,11 @@ manifest last. An object there that another upload's manifest names is kept.
 
 A running upload has no final manifest either, so `delete` refuses an upload
 whose partial manifest was saved less than 5 minutes ago (a running upload saves
-it every 30 seconds): its final manifest would name chunks that are gone. It
+it every 30 seconds): its final manifest would name chunks that are gone. Since
+v0.52.0 it also refuses while anything else under the upload's `uploads/<id>/`
+was written in the last 5 minutes: a running upload whose partial manifest can't
+be saved shows only by the chunks it stores. Before, such an upload looked
+interrupted, and `delete` removed the chunks it was still storing. It
 checks again just before deleting, and refuses an upload that was resumed, or
 completed, in the meantime. Before v0.51.0, `delete` read only the final
 manifest, so it failed with `NoSuchKey` for every interrupted upload.

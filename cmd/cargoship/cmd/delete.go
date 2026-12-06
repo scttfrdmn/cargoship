@@ -63,7 +63,9 @@ An interrupted upload, which has no final manifest, only the partial manifest
 its run saved, is deleted the same way from its partial manifest, which goes
 last. Since a running upload saves that partial manifest every 30 seconds,
 delete refuses one saved less than 5 minutes ago: the upload may still be
-running.
+running. It also refuses while anything else under uploads/<id>/ was written
+in the last 5 minutes, since a running upload whose partial manifest can't be
+saved shows only by the chunks it stores.
 
 A run that stopped before it saved any manifest (a sync that was interrupted
 or crashed, a failed ghostship cycle) leaves only its objects under
@@ -1099,21 +1101,24 @@ func unreadableSummary(u []unreadableManifest) string {
 const interruptedQuietPeriod = 5 * time.Minute
 
 // uploadManifestState is what an upload's own uploads/<id>/ holds of its
-// manifests (#1534).
+// manifests (#1534), and when anything else there was last written (#1621).
 type uploadManifestState struct {
 	final   bool      // a final manifest is stored
 	partial []string  // the keys of its partial manifests
 	saved   time.Time // the newest partial manifest's LastModified
+	written time.Time // the newest LastModified of any other object there
 	now     time.Time // S3's clock at the listing (its Date header), else the local one
 }
 
-// listUploadManifestState lists the manifests under upload uploadID's own
-// uploads/<id>/, current and pre-#1012 forms. Every manifest name starts with
-// "manifest", so that is all it lists.
+// listUploadManifestState lists everything under upload uploadID's own
+// uploads/<id>/, current and pre-#1012 forms: its manifests, and when
+// anything else there was last written. A running upload whose partial
+// manifest saves keep failing (#1160) shows only by the chunks it stores, so
+// the manifests alone can't tell it from an interrupted one (#1621).
 func listUploadManifestState(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, uploadID string) (uploadManifestState, error) {
 	var st uploadManifestState
 	for _, root := range uploadRoots(prefix, uploadID) {
-		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root + "manifest")})
+		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
 		for pages.HasMorePages() {
 			page, err := pages.NextPage(ctx)
 			if err != nil {
@@ -1123,15 +1128,17 @@ func listUploadManifestState(ctx context.Context, client s3ListObjectsAPI, bucke
 				st.now = t
 			}
 			for _, o := range page.Contents {
-				key := aws.ToString(o.Key)
+				key, lm := aws.ToString(o.Key), aws.ToTime(o.LastModified)
 				switch name := strings.TrimPrefix(key, root); {
 				case isFinalManifestName(name):
 					st.final = true
 				case isPartialManifestName(name):
 					st.partial = append(st.partial, key)
-					if lm := aws.ToTime(o.LastModified); lm.After(st.saved) {
+					if lm.After(st.saved) {
 						st.saved = lm
 					}
+				case lm.After(st.written):
+					st.written = lm
 				}
 			}
 		}
@@ -1145,10 +1152,10 @@ func listUploadManifestState(ctx context.Context, client s3ListObjectsAPI, bucke
 // refusal returns why the interrupted upload uploadID can't be deleted now,
 // or nil (also for a nil st, an upload with a final manifest). One that
 // completed since delete first looked is a complete upload now; one whose
-// partial manifest was saved within interruptedQuietPeriod may still be
-// running, and the final manifest it then writes would name chunks that are
-// gone. S3's clock is used, so a local clock that runs fast can't make a
-// running upload look stopped.
+// partial manifest, or anything else under it, was written within
+// interruptedQuietPeriod may still be running, and the final manifest it then
+// writes would name chunks that are gone. S3's clock is used, so a local
+// clock that runs fast can't make a running upload look stopped.
 func (st *uploadManifestState) refusal(uploadID string) error {
 	if st == nil {
 		return nil
@@ -1162,6 +1169,15 @@ func (st *uploadManifestState) refusal(uploadID string) error {
 			"upload may still be running (a running upload saves it every 30 seconds). Deleting it would leave the final "+
 			"manifest it writes naming chunks that are gone. Make sure it has stopped, and retry once the partial manifest "+
 			"is %s old", uploadID, max(age, 0).Round(time.Second), interruptedQuietPeriod)
+	}
+	// #1621: a running upload whose partial manifest saves keep failing
+	// (#1160) has an old one, but still stores chunks.
+	if age := st.now.Sub(st.written); age < interruptedQuietPeriod {
+		return fmt.Errorf("refusing to delete %s: it has no final manifest, and an object under it was written %s ago, so the "+
+			"upload may still be running (one whose partial manifest can't be saved shows only by the chunks it stores). "+
+			"Deleting it would leave the final manifest it writes naming chunks that are gone. Make sure it has stopped, and "+
+			"retry once nothing under uploads/%s/ has been written for %s", uploadID, max(age, 0).Round(time.Second), uploadID,
+			interruptedQuietPeriod)
 	}
 	return nil
 }
