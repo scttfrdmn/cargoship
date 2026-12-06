@@ -1469,9 +1469,14 @@ func (dv *DeepVerifier) VerifyFiles(ctx context.Context) (*FilesVerifyResult, er
 	for i := range dv.manifest.Chunks {
 		chunkByKey[dv.manifest.Chunks[i].S3Key] = &dv.manifest.Chunks[i]
 	}
+	// #1617: the object a duplicate restores from is read too. A later
+	// version that changed the original's content stores the original in an
+	// object of its own, and the duplicate can then be the only entry naming
+	// the one holding its content; reading only the objects that non-duplicate
+	// entries name reported it MISSING, while restore wrote it intact.
 	byKey := make(map[string]bool)
 	for _, f := range dv.manifest.Files {
-		if !f.IsDuplicate {
+		if !f.IsDuplicate || f.S3Key != "" {
 			byKey[f.S3Key] = true
 		}
 	}
@@ -1499,11 +1504,20 @@ func (dv *DeepVerifier) VerifyFiles(ctx context.Context) (*FilesVerifyResult, er
 			// layout). This used to `continue`, which left the file unseen and the
 			// closing sweep reported it MISSING — data loss announced for data that
 			// was present and restorable.
+			var dup *FileEntry
+			own := false
 			for i := range dv.manifest.Files {
 				f := &dv.manifest.Files[i]
-				if f.S3Key != key || f.IsDuplicate {
+				if f.S3Key != key {
 					continue
 				}
+				if f.IsDuplicate {
+					if dup == nil {
+						dup = f
+					}
+					continue
+				}
+				own = true
 				fr := dv.verifyStandaloneObject(ctx, f)
 				seen[entryKeyOf(f)] = true
 				if fr.Actual != "" {
@@ -1513,6 +1527,11 @@ func (dv *DeepVerifier) VerifyFiles(ctx context.Context) (*FilesVerifyResult, er
 					failed[key] = &chunkFailure{status: fr.Status, detail: fr.Detail}
 				}
 				result.add(fr)
+			}
+			if !own && dup != nil {
+				// #1617: only duplicates name the object, so it is read for
+				// them, and they report what it holds.
+				dv.holdStandaloneObject(ctx, dup, held, failed)
 			}
 			continue
 		}
@@ -1609,6 +1628,23 @@ func verifyDuplicate(f *FileEntry, held map[string]map[string]bool, failed map[s
 		fr.Detail = fmt.Sprintf("duplicate: no file in %s holds its content", f.S3Key)
 	}
 	return fr
+}
+
+// holdStandaloneObject reads the object dup restores from, stored as a file
+// of its own (the direct-upload layout) that no other entry names, and
+// records its content hash in held, or in failed why it couldn't be read, as
+// verifyDuplicate reads them (#1617).
+func (dv *DeepVerifier) holdStandaloneObject(ctx context.Context, dup *FileEntry, held map[string]map[string]bool,
+	failed map[string]*chunkFailure) {
+	f := *dup
+	f.Checksum = "" // the hash is compared by verifyDuplicate
+	fr := dv.verifyStandaloneObject(ctx, &f)
+	switch {
+	case fr.Actual != "":
+		held[f.S3Key] = map[string]bool{fr.Actual: true}
+	default:
+		failed[f.S3Key] = &chunkFailure{status: fr.Status, detail: fr.Detail}
+	}
 }
 
 // verifyStandaloneObject verifies a file stored as its OWN S3 object rather than
