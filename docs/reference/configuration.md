@@ -62,6 +62,16 @@ budget store (`cargoship budget set`). The old discount keys under
 `reserved_instance_discounts`, `savings_plans_discounts`, `enterprise_discount`)
 were never read either, and each run names them with what replaces them.
 
+YAML anchors, aliases (`*name`) and `<<` merge keys work for every key above, as
+in any YAML reader: `security: *common` reads the keys `common` sets. Before
+v0.52.0 a key reached through either was silently not read
+([#1644](https://github.com/scttfrdmn/cargoship/issues/1644)), so
+`require_encryption: true` set through an alias wasn't enforced. A list or a
+mapping where one of these keys takes one value (`kms_key_id: [alias/lab]`), or a
+section set to a value (`security: true`), now stops every command with exit `2`,
+naming the key, as a file that can't be parsed does; `config --validate` reports it
+with exit `1`.
+
 ## Schema
 
 The file has nine top-level sections. Defaults below are the values

@@ -3,7 +3,9 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/spf13/viper"
 	"gopkg.in/yaml.v3"
 
+	"github.com/scttfrdmn/cargoship/internal/yamlkeys"
 	awsconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 )
 
@@ -190,20 +193,42 @@ func ReadFileSettings(path string) (*FileSettings, error) {
 		return s, fmt.Errorf("%s is not a YAML mapping", path)
 	}
 
-	leaves := leafKeys(doc.Content[0])
-
-	str := func(key string) string {
-		if n, ok := leaves[key]; ok && n.Kind == yaml.ScalarNode {
-			return strings.TrimSpace(n.Value)
-		}
-		return ""
+	leaves, err := leafKeys(doc.Content[0])
+	if err != nil {
+		return s, fmt.Errorf("%s: %w", path, err)
 	}
-	s.Region = str("aws.region")
-	s.Profile = str("aws.profile")
-	s.KMSKeyID = str("storage.kms_key_id")
-	s.StorageClass = strings.ToUpper(str("storage.default_storage_class"))
-	s.BudgetStore = str(budgetStoreKey)
-	s.UploadHistory = str(uploadHistoryKey)
+	// #1644: a read section set to a value or a list (security: true), or
+	// a list or a mapping where a read key takes one value, read as unset.
+	// Each is refused, like a file that can't be parsed.
+	for _, key := range slices.Sorted(maps.Keys(leaves)) {
+		if n := leaves[key]; readSection(key) && !isNull(n) && n.Kind != yaml.MappingNode {
+			return s, fmt.Errorf("%s: %s must be a mapping of its keys, not %s (line %d)", path, key, nodeKind(n), n.Line)
+		}
+	}
+	for _, sk := range []struct {
+		key string
+		dst *string
+	}{
+		{"aws.region", &s.Region},
+		{"aws.profile", &s.Profile},
+		{"storage.kms_key_id", &s.KMSKeyID},
+		{"storage.default_storage_class", &s.StorageClass},
+		{budgetStoreKey, &s.BudgetStore},
+		{uploadHistoryKey, &s.UploadHistory},
+	} {
+		n, ok := leaves[sk.key]
+		switch {
+		case !ok && mappingUnder(leaves, sk.key):
+			return s, fmt.Errorf("%s: %s takes one value, not a mapping", path, sk.key)
+		case !ok || isNull(n):
+			// unset; a "~" read as the value "~"
+		case n.Kind != yaml.ScalarNode:
+			return s, fmt.Errorf("%s: %s takes one value, not %s (line %d)", path, sk.key, nodeKind(n), n.Line)
+		default:
+			*sk.dst = strings.TrimSpace(n.Value)
+		}
+	}
+	s.StorageClass = strings.ToUpper(s.StorageClass)
 	// A boolean key that isn't true or false is refused, like a file that
 	// can't be parsed (#1349, #1460). Ignoring it turned the setting off: a
 	// quoted require_encryption: "true" disabled enforcement while config
@@ -219,6 +244,9 @@ func ReadFileSettings(path string) (*FileSettings, error) {
 	} {
 		n, ok := leaves[b.key]
 		if !ok {
+			if mappingUnder(leaves, b.key) { // #1644: flattened, it read as unset
+				return s, fmt.Errorf("%s: %s must be true or false, not a mapping", path, b.key)
+			}
 			continue
 		}
 		v, err := decodeBool(n)
@@ -283,28 +311,91 @@ func decodeBool(n *yaml.Node) (bool, error) {
 }
 
 // leafKeys returns the leaf keys of mapping m as dotted paths, each with its
-// value node.
-func leafKeys(m *yaml.Node) map[string]*yaml.Node {
+// value node, through aliases and "<<" merge keys (#1644).
+func leafKeys(m *yaml.Node) (map[string]*yaml.Node, error) {
 	out := map[string]*yaml.Node{}
-	flatten("", m, out)
-	return out
+	if err := flatten("", m, out, 0); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
-// flatten records the leaf keys of mapping m under prefix. A sequence, a
-// scalar or an empty mapping is a leaf.
-func flatten(prefix string, m *yaml.Node, out map[string]*yaml.Node) {
-	for i := 0; i+1 < len(m.Content); i += 2 {
-		key := m.Content[i].Value
+// flatten records the leaf keys of mapping m under prefix, as a YAML decoder
+// reads them: an alias is the node it names, and a "<<" merge key's mappings
+// are merged in (#1644). They were taken for leaves, so a read key reached
+// through either was dropped. A sequence, a scalar or an empty mapping is a
+// leaf, its value dereferenced.
+func flatten(prefix string, m *yaml.Node, out map[string]*yaml.Node, depth int) error {
+	entries, err := yamlkeys.Entries(m)
+	if err != nil {
+		return fmt.Errorf("%s: %w", keyOrTop(prefix), err)
+	}
+	for _, e := range entries {
+		key := e.Key.Value
 		if prefix != "" {
 			key = prefix + "." + key
 		}
-		val := m.Content[i+1]
-		if val.Kind == yaml.MappingNode && len(val.Content) > 0 {
-			flatten(key, val, out)
-			continue
+		val := yamlkeys.Deref(e.Value)
+		if val == nil {
+			return fmt.Errorf("%s: aliases nested deeper than %d", key, yamlkeys.MaxDepth)
+		}
+		if val.Kind == yaml.MappingNode && depth < yamlkeys.MaxDepth {
+			sub, err := yamlkeys.Entries(val)
+			if err != nil {
+				return fmt.Errorf("%s: %w", key, err)
+			}
+			if len(sub) > 0 {
+				if err := flatten(key, val, out, depth+1); err != nil {
+					return err
+				}
+				continue
+			}
 		}
 		out[key] = val
 	}
+	return nil
+}
+
+// keyOrTop names prefix in an error: the top level when it is "".
+func keyOrTop(prefix string) string {
+	if prefix == "" {
+		return "the top level"
+	}
+	return prefix
+}
+
+// nodeKind names a node's kind for a refusal: "a list", "a mapping" or "a
+// value".
+func nodeKind(n *yaml.Node) string {
+	switch n.Kind {
+	case yaml.SequenceNode:
+		return "a list"
+	case yaml.MappingNode:
+		return "a mapping"
+	}
+	return "a value"
+}
+
+// mappingUnder reports whether a leaf sits under key: key's value is a
+// mapping, which flatten breaks into its keys.
+func mappingUnder(leaves map[string]*yaml.Node, key string) bool {
+	for k := range leaves {
+		if strings.HasPrefix(k, key+".") {
+			return true
+		}
+	}
+	return false
+}
+
+// readSection reports whether key is a section that holds read keys (aws,
+// storage, cost_control.pricing), not a read key itself.
+func readSection(key string) bool {
+	for _, r := range readKeys {
+		if strings.HasPrefix(r, key+".") {
+			return true
+		}
+	}
+	return false
 }
 
 // isReadKey reports whether key is read: a read key, a key under a read
