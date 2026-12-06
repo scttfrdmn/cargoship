@@ -988,10 +988,11 @@ Examples:
 				if mgr != nil {
 					var srcBytes int64
 					sf, sErr := manifest.ScanLocalFiles(absPath)
-					if sErr == nil {
-						for _, f := range sf {
-							srcBytes += f.Size
-						}
+					if sErr != nil {
+						return gateScanError("upload", absPath, sErr) // #1682
+					}
+					for _, f := range sf {
+						srcBytes += f.Size
 					}
 					// #1294: a direct upload stores each file as its own object.
 					// #1443: --auto-tier at its dearest class, not STANDARD.
