@@ -893,30 +893,40 @@ func leftOut(local []FileInfo, replaced *Manifest) []string {
 
 // CheckScan is CheckFull for an unattended writer (#1639 review): a full
 // version a ghostship writer uploads when its manifest cache entry expired, or
-// when the version it cached was deleted, is checked against how many files
-// the writer's cycles last found, lastFiles at lastAt, rather than against the
+// when the version it cached was deleted, is checked against the anchor of
+// the writer's record, anchor at anchorAt: the count its last full version
+// found, or the most any cycle found since. It isn't checked against the
 // dataset. A writer that doesn't track deletes keeps every path it ever saw in
 // its dataset, so a drop folder whose files came and went was refused at every
 // expiry, and its backups stopped. Its own recent count is what tells a source
 // that just lost files from one whose files came and went. record names the
 // file the count is kept in, the way past a real loss. An empty scan is
 // Check's to judge, as it is for an incremental version.
-func (g DeletionGuard) CheckScan(root string, scanned, lastFiles int, lastAt time.Time, record string) error {
+func (g DeletionGuard) CheckScan(root string, scanned, anchor int, anchorAt time.Time, record string) error {
 	if scanned == 0 {
 		return g.Check(root, scanned, nil, nil)
 	}
-	if g.WithinCap(scanned, lastFiles) {
+	if g.WithinCap(scanned, anchor) {
 		return nil
 	}
-	return &DeletionCapError{Root: root, Deleted: lastFiles - scanned, PreviousFiles: lastFiles, MaxPercent: g.maxPercent(),
-		OptIn: g.maxDeleteOptIn(), Full: true, LastScanAt: lastAt, LastScanRecord: record}
+	return g.ScanDrop(root, scanned, anchor, anchorAt, record)
+}
+
+// ScanDrop is the DeletionCapError for a scan of root that found scanned
+// files, below anchor, the anchor at anchorAt of a writer's record kept in
+// record (#1639 review). CheckScan returns it for a full version, and a
+// ghostship cycle that goes ahead words its heartbeat warning from it, so the
+// two can't disagree. It doesn't judge: callers check WithinCap first.
+func (g DeletionGuard) ScanDrop(root string, scanned, anchor int, anchorAt time.Time, record string) *DeletionCapError {
+	return &DeletionCapError{Root: root, Deleted: anchor - scanned, PreviousFiles: anchor, MaxPercent: g.maxPercent(),
+		OptIn: g.maxDeleteOptIn(), Full: true, LastScanAt: anchorAt, LastScanRecord: record}
 }
 
 // WithinCap reports whether a scan that found scanned files is within the
 // cap of lastFiles, the count found before: whether no more than
 // MaxDeletePercent of them are gone. A writer's LastScan record moves only by
-// a scan within the cap, so a source that drops by more keeps the count it
-// had (#1639 review).
+// a scan within the cap of its anchor, so a source that drops by more from
+// it, at once or in steps, keeps the count it had (#1639 review).
 func (g DeletionGuard) WithinCap(scanned, lastFiles int) bool {
 	pct := g.maxPercent()
 	return pct >= 100 || scanned >= lastFiles || (lastFiles-scanned)*100 <= pct*lastFiles
@@ -996,12 +1006,29 @@ type DeletionCapError struct {
 	// then the newest version of the dataset it replaces.
 	Full             bool
 	PreviousUploadID string
-	// LastScanRecord, set by DeletionGuard.CheckScan, is the file that
-	// records PreviousFiles, the count the writer's cycles last found, at
+	// LastScanRecord, set by DeletionGuard.CheckScan and ScanDrop, is the
+	// file that records PreviousFiles, the anchor of the writer's count: what
+	// its last full version found, or the most a cycle found since, at
 	// LastScanAt. The refused version was checked against that count rather
 	// than against the dataset.
 	LastScanRecord string
 	LastScanAt     time.Time
+}
+
+// LastScanReset says how to delete LastScanRecord, the way past a refusal
+// for a source whose files are really gone (#1639 review). In the container
+// the compose.yaml `ghostship init` writes runs, the record's path is in the
+// container's cargoship-state volume, not on the host, so it is deleted
+// through `docker compose exec`. The path is quoted for a shell.
+func (e *DeletionCapError) LastScanReset() string {
+	q := shellQuote(e.LastScanRecord)
+	return fmt.Sprintf("delete the record of that count, with `docker compose exec ghostship rm %s` from the directory "+
+		"that holds the compose.yaml `ghostship init` wrote, or with `rm %s` on a host that runs the agent without compose", q, q)
+}
+
+// shellQuote is s as one single-quoted POSIX shell word.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func (e *DeletionCapError) Error() string {
@@ -1010,11 +1037,11 @@ func (e *DeletionCapError) Error() string {
 			"writer's cycles found at %s (%d%%, over the %d%% cap). A full version builds on no earlier version, so the "+
 			"files it leaves out drop out of the dataset from it on, and a later dataset prune deletes their data. Check "+
 			"that %s is fully mounted (in a container, that every bind mount's source exists), and whether new "+
-			"exclude_patterns leave the files out. If they are really gone, delete %s on the writer host: the next cycle "+
-			"uploads the full version and records the count it finds. Or raise the cap with %s (100 turns it off)",
+			"exclude_patterns leave the files out. If they are really gone, %s: the next cycle uploads the full version "+
+			"and records the count it finds. Or raise the cap with %s (100 turns it off)",
 			e.Root, countNoun(int64(e.PreviousFiles-e.Deleted), "file", "files"), e.Deleted, e.PreviousFiles,
 			e.LastScanAt.UTC().Format(time.RFC3339),
-			e.Deleted*100/e.PreviousFiles, e.MaxPercent, e.Root, e.LastScanRecord, e.OptIn)
+			e.Deleted*100/e.PreviousFiles, e.MaxPercent, e.Root, e.LastScanReset(), e.OptIn)
 	}
 	if e.Full {
 		return fmt.Sprintf("refusing to upload a full version of %s without %d of the %d files of the version it replaces "+

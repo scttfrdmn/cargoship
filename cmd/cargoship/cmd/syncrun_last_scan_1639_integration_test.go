@@ -42,7 +42,9 @@ func removeFiles(t *testing.T, src string, from, to int) {
 // its dataset. The full version it uploads when its cache entry expires was
 // guarded against that dataset, so a drop folder whose files came and went
 // was refused at every expiry, and its backups stopped. It is guarded
-// against what the writer's own recent cycles found instead.
+// against what the writer's own cycles found instead: the anchor of its
+// record, which a folder that churns within the cap of it stays within
+// (#1639 round 3).
 func TestRunOneSync_DropFolderFullVersionIsNotRefused(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
@@ -51,23 +53,26 @@ func TestRunOneSync_DropFolderFullVersionIsNotRefused(t *testing.T) {
 	_, err := runOneSync(ctx, p)
 	require.NoError(t, err)
 
-	// The folder loses 3 files, then 3 more: each cycle within the cap of
-	// the one before, 6 of the 10 in all.
-	for _, drop := range [][2]int{{0, 3}, {3, 6}} {
-		removeFiles(t, src, drop[0], drop[1])
-		res, err := runOneSync(ctx, p)
-		require.NoError(t, err)
-		require.True(t, res.NoChanges, "without track_deletes a deletion records nothing")
-	}
+	// The folder loses 3 files, then 2 more as 1 arrives: 6 files, within
+	// the cap of the 10 the full version found, while the dataset holds 11.
+	removeFiles(t, src, 0, 3)
+	res, err := runOneSync(ctx, p)
+	require.NoError(t, err)
+	require.True(t, res.NoChanges, "without track_deletes a deletion records nothing")
+	removeFiles(t, src, 3, 5)
+	addFiles(t, src, 10, 11)
+	res, err = runOneSync(ctx, p)
+	require.NoError(t, err)
+	assert.Empty(t, heartbeatWarning(res))
 
 	backdateCacheEntry(t, p.manifestCache, manifestcache.DefaultMaxAge+24*time.Hour)
-	res, err := runOneSync(ctx, p)
-	require.NoError(t, err, "the folder lost its files over time, not in one go: the full version is not refused")
+	res, err = runOneSync(ctx, p)
+	require.NoError(t, err, "the folder churned within the cap: the full version is not refused")
 	assert.Equal(t, manifest.SyncTypeFull, res.SyncType)
 	vs := deletionTestVersions(t, e, p.prefix)
-	require.Len(t, vs, 2)
-	assert.Equal(t, vs[0].DatasetID, vs[1].DatasetID)
-	assert.Len(t, vs[1].Files, 4)
+	require.Len(t, vs, 3)
+	assert.Equal(t, vs[0].DatasetID, vs[2].DatasetID)
+	assert.Len(t, vs[2].Files, 6)
 }
 
 // TestRunOneSync_HalfMountedShareKeepsTheLastScan pins #1639's review. With

@@ -151,7 +151,7 @@ Each entry names one directory to back up. Only `path` is required.
 | `storage_class` | **works** | Per-path S3 storage class, e.g. `STANDARD_IA`, `GLACIER_IR`. |
 | `follow_root_symlink` | **works** (since v0.48.0) | `true` lets the agent back up a `path` that is a symbolic link to a directory, or has one in a directory above it, pinned to the directory it first resolves to. See [A watch path that is a symbolic link](#a-watch-path-that-is-a-symbolic-link). |
 | `allow_empty_source` | **works** (since v0.51.0) | `true` lets a cycle go ahead when `path` holds no files. Without it the cycle fails: an unmounted share, or the directory Docker creates for a missing bind-mount source, is empty, and with `--track-deletes` the cycle would record every file deleted. See [An empty or shrinking source is refused](/guides/sync#an-empty-or-shrinking-source-is-refused). |
-| `max_delete_percent` | **works** (since v0.51.0) | The largest share (`1`-`100`) of the previous version's files one cycle may record deleted, and, since v0.52.0, of the files the writer's cycles last found that a full version (after the manifest cache entry expired, or its cached version was deleted) may be without. See [A full version is checked against the writer's last count](#a-full-version-is-checked-against-the-writer-s-last-count). Omitted means `50`; `100` turns the cap off. A cycle over the cap fails. |
+| `max_delete_percent` | **works** (since v0.51.0) | The largest share (`1`-`100`) of the previous version's files one cycle may record deleted, and, since v0.52.0, of the files the writer's last full version found, or the most a cycle found since, that a full version (after the manifest cache entry expired, or its cached version was deleted) may be without. See [A full version is checked against the writer's last count](#a-full-version-is-checked-against-the-writer-s-last-count). Omitted means `50`; `100` turns the cap off. A cycle over the cap fails. |
 | `include_patterns` | **not implemented; refused** | The agent ignores it and backs up every file under `path` ([#710](https://github.com/scttfrdmn/cargoship/issues/710)). |
 | `min_age` | **not implemented; refused** | The agent backs up files whatever their age. |
 | `recursive` | **not implemented; refused** | The agent always walks `path` recursively. |
@@ -352,29 +352,43 @@ expires (every 30 days) or when the version it names was deleted. A full version
 no earlier one, so every file its scan doesn't find drops out of the dataset, with or
 without `--track-deletes`, and a later `dataset prune` deletes its data. Since v0.52.0
 ([#1639](https://github.com/scttfrdmn/cargoship/issues/1639)) the agent checks that full
-version against how many files its own cycles last found, not against the dataset: a
+version against how many files its own cycles found, not against the dataset: a
 writer that doesn't track deletes keeps every path it ever saw in its dataset, so a drop
 folder whose files come and go would be refused at every expiry.
 
 Each successful cycle records its count in a file of its own beside the cache entry, in
 the `cargoship-state` volume (`~/.cargoship/manifest-cache/<hash>.lastscan`, mode `0600`).
-A cycle moves the count only when its scan is within `max_delete_percent` (default `50`)
-of it. A bigger drop keeps the old count, and the cycle, which without `--track-deletes`
-records no deletion and goes ahead, leaves a heartbeat warning at once:
+The record is anchored:
+
+- **The anchor** is the count the writer's last full version found. A cycle that finds
+  more raises it. Nothing else lowers it.
+- **A full version is checked against the anchor.** It may be at most `max_delete_percent`
+  (default `50`) below it.
+- **A cycle within the cap of the anchor** records its count.
+- **A cycle further below the anchor** records nothing. Without `--track-deletes` such a
+  cycle records no deletion and goes ahead, but it leaves a heartbeat warning, on that
+  cycle and on every cycle after it until the files are back. A drop counts from the
+  anchor, not from the cycle before, so a share that loses its files in small steps can't
+  walk the count down to what the full version at expiry then finds.
+- **An empty scan,** which goes ahead only with `allow_empty_source: true`, never moves
+  the record.
+
+The warning looks like this:
 
 ```text
-warning: the scan of /data found 40 files, 60 fewer than the 100 this writer's cycles found at 2026-12-01T09:30:00Z (60%, over the 50% cap). The count stays at 100, so the full version this writer uploads when its manifest cache entry expires, or when the version it cached is deleted, is refused until the files are back. …
+warning: the scan of /data found 40 files, 60 fewer than the 100 this writer's cycles found at 2026-12-01T09:30:00Z (60%, over the 50% cap). The full version this writer uploads when its manifest cache entry expires, or when the version it cached is deleted, is checked against 100, so it is refused until the files are back, and this warning repeats each cycle until then. …
 ```
 
 The full version is then refused until the files are back, and the cycle fails each
 interval with an error that names the record's path. If the files really are gone, reset
-the count once, on the writer host, by deleting the file the error names. In the
-container `init`'s `compose.yaml` runs, that is:
+the count once by deleting the record. The warning and the error name both commands. In
+the container `init`'s `compose.yaml` runs, from the directory that holds `compose.yaml`:
 
 ```bash
-docker compose exec ghostship rm /home/cargoship/.cargoship/manifest-cache/<hash>.lastscan
+docker compose exec ghostship rm '/home/cargoship/.cargoship/manifest-cache/<hash>.lastscan'
 ```
 
+For an agent run without compose, `rm` the path the error names on the host that runs it.
 The next cycle uploads the full version and records the count it finds. Or raise the watch
 path's `max_delete_percent` (`100` turns the check off) and re-sign the config. With no
 count recorded, as for the first full version after upgrading from a release before v0.52.0

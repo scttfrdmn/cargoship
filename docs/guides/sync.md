@@ -235,13 +235,15 @@ records anything, `--dry-run` included, and exits `1` when:
     holds them), and a chain whose versions were synced from different source
     roots ([#1713](https://github.com/scttfrdmn/cargoship/issues/1713)). The
     refusal names these.
-  - A `ghostship` writer counts against how many files its own cycles last
-    found, which it records on the writer host, not against the dataset: a
-    writer that doesn't track deletes, the default, keeps every path it ever saw
-    in its dataset, so a drop folder would be refused at every expiry. A cycle
-    moves the count only when its scan is within the cap of it, so a share
-    that's half mounted can't lower it, and that cycle warns in the heartbeat at
-    once. See
+  - A `ghostship` writer counts against how many files its own cycles found,
+    which it records in its state volume, not against the dataset: a writer
+    that doesn't track deletes, the default, keeps every path it ever saw in its
+    dataset, so a drop folder would be refused at every expiry. The count is
+    anchored at the writer's last full version, or the most a cycle found
+    since. A drop counts from that anchor, not from the cycle before, so a
+    share that's half mounted, or loses its files in small steps, can't lower
+    it. Each cycle more than the cap below it warns in the heartbeat. An empty scan
+    that `allow_empty_source` lets go ahead never moves it. See
     [A full version is checked against the writer's last count](/enterprise/ghost-ship#a-full-version-is-checked-against-the-writer-s-last-count)
     for the record and how to reset it. The count doesn't depend on the cache
     entry, so it also covers the full version after a cache format change, whose

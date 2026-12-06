@@ -1,6 +1,7 @@
 package manifestcache
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -23,12 +24,15 @@ func TestLastScan_RoundTrip(t *testing.T) {
 	assert.False(t, ok, "nothing recorded yet")
 
 	at := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
-	require.NoError(t, s.SaveLastScan(k, 10, at))
+	anchorAt := at.Add(-time.Hour)
+	require.NoError(t, s.SaveLastScan(LastScan{Key: k, Files: 10, At: at, Anchor: 12, AnchorAt: anchorAt}))
 	ls, ok, err := s.LoadLastScan(k)
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, 10, ls.Files)
 	assert.True(t, ls.At.Equal(at))
+	assert.Equal(t, 12, ls.Anchor)
+	assert.True(t, ls.AnchorAt.Equal(anchorAt))
 	if runtime.GOOS != "windows" {
 		fi, err := os.Stat(s.LastScanPath(k))
 		require.NoError(t, err)
@@ -68,12 +72,30 @@ func TestLastScan_UnusableIsNoRecord(t *testing.T) {
 		assert.False(t, ok)
 		assert.Zero(t, ls.Files)
 	})
+	t.Run("no count", func(t *testing.T) {
+		// #1639 round 3: a record without its files field read as a count
+		// of 0, which every scan is within the cap of.
+		s, err := NewStore(t.TempDir())
+		require.NoError(t, err)
+		at := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)
+		raw, err := json.Marshal(struct {
+			Key      Key       `json:"key"`
+			At       time.Time `json:"at"`
+			Anchor   int       `json:"anchor"`
+			AnchorAt time.Time `json:"anchor_at"`
+		}{k, at, 10, at})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(s.LastScanPath(k), raw, 0o600))
+		_, ok, err := s.LoadLastScan(k)
+		assert.Error(t, err, "no count is no record, not a count of 0")
+		assert.False(t, ok)
+	})
 	t.Run("another key's", func(t *testing.T) {
 		s, err := NewStore(t.TempDir())
 		require.NoError(t, err)
 		other := k
 		other.SourcePath = "/elsewhere"
-		require.NoError(t, s.SaveLastScan(other, 7, time.Now()))
+		require.NoError(t, s.SaveLastScan(scanOf(other, 7)))
 		require.NoError(t, os.Rename(s.LastScanPath(other), s.LastScanPath(k)))
 		_, ok, err := s.LoadLastScan(k)
 		assert.Error(t, err)
@@ -93,7 +115,7 @@ func TestLastScan_UnusableIsNoRecord(t *testing.T) {
 		assert.Error(t, err, "a link is not followed")
 		assert.False(t, ok)
 
-		require.NoError(t, s.SaveLastScan(k, 3, time.Now()))
+		require.NoError(t, s.SaveLastScan(scanOf(k, 3)))
 		got, err := os.ReadFile(target)
 		require.NoError(t, err)
 		assert.Equal(t, "cargoship-test keep\n", string(got), "the save replaced the link and didn't write through it")
@@ -105,4 +127,31 @@ func TestLastScan_UnusableIsNoRecord(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, 3, ls.Files)
 	})
+}
+
+// scanOf is a record of n files for k, anchored at n, now.
+func scanOf(k Key, n int) LastScan {
+	now := time.Now()
+	return LastScan{Key: k, Files: n, At: now, Anchor: n, AnchorAt: now}
+}
+
+// TestLastScan_InvalidCountIsNoRecord: a record whose anchor is below its
+// count, or with no time, or a negative count, is no record (#1639 round 3).
+func TestLastScan_InvalidCountIsNoRecord(t *testing.T) {
+	k := Key{Bucket: "b", Prefix: "writers/w1", SourcePath: "/data", WriterID: "w1"}
+	now := time.Now()
+	for name, ls := range map[string]LastScan{
+		"anchor below the count": {Key: k, Files: 10, At: now, Anchor: 9, AnchorAt: now},
+		"no anchor time":         {Key: k, Files: 10, At: now, Anchor: 10},
+		"a negative count":       {Key: k, Files: -1, At: now, Anchor: 10, AnchorAt: now},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, err := NewStore(t.TempDir())
+			require.NoError(t, err)
+			require.NoError(t, s.SaveLastScan(ls))
+			_, ok, err := s.LoadLastScan(k)
+			assert.Error(t, err)
+			assert.False(t, ok)
+		})
+	}
 }

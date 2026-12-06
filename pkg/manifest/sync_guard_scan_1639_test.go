@@ -67,11 +67,24 @@ func TestDeletionCapError_LastScan(t *testing.T) {
 		"the 100 this writer's cycles found at 2026-12-01T09:30:00Z (60%, over the 50% cap)")
 	assert.Contains(t, msg, "Check that /mnt/share is fully mounted")
 	assert.Contains(t, msg, "exclude_patterns")
-	assert.Contains(t, msg, "delete /state/manifest-cache/abc.lastscan on the writer host")
+	assert.Contains(t, msg, "`docker compose exec ghostship rm '/state/manifest-cache/abc.lastscan'` from the directory "+
+		"that holds the compose.yaml `ghostship init` wrote, or with `rm '/state/manifest-cache/abc.lastscan'` on a host "+
+		"that runs the agent without compose: the next cycle")
 	assert.Contains(t, msg, "max_delete_percent on this watch path in the config (100 turns it off)")
 
 	err = DeletionGuard{}.CheckScan("/mnt/share", 1, 4, at, "/r")
 	assert.Contains(t, err.Error(), "its scan found 1 file, 3 fewer than the 4")
+}
+
+// TestDeletionCapError_LastScanResetQuotesThePath: the reset commands are
+// pasted into a shell, so the record's path is one word there whatever it
+// holds (#1639 round 3).
+func TestDeletionCapError_LastScanResetQuotesThePath(t *testing.T) {
+	e := DeletionGuard{}.ScanDrop("/src", 1, 4, time.Now(), "/Volumes/External HD/it's $HOME/abc.lastscan")
+	assert.Contains(t, e.LastScanReset(), `docker compose exec ghostship rm '/Volumes/External HD/it'\''s $HOME/abc.lastscan'`)
+	assert.Contains(t, e.LastScanReset(), "`rm '/Volumes/External HD/it'\\''s $HOME/abc.lastscan'` on a host")
+	assert.Equal(t, 3, e.Deleted)
+	assert.Equal(t, 4, e.PreviousFiles)
 }
 
 // TestDeletionCapError_FullNamesTheCauses: an interactive full version's
