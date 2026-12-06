@@ -57,7 +57,11 @@ Only these keys change what a command does; a command-line flag wins over each:
 Every other key below is accepted and validated but has **no effect**. Each run
 names a file's unread keys on stderr, and `cargoship config --validate` lists them
 (it still exits 0). The rest of `cost_control` isn't read: budgets live in the
-budget store (`cargoship budget set`). The old discount keys under
+budget store (`cargoship budget set`). A file that sets a budget there
+(`cost_control.project_budgets`, `global_budget`, `budget_periods`,
+`max_monthly_budget` or `alert_threshold`) is refused by every budget-checked
+command with exit `2`, unless `--ignore-budget` is passed, since that budget
+would never be enforced. The old discount keys under
 `cost_control.pricing` (`global_discount`, `service_discounts`, `custom_pricing`,
 `reserved_instance_discounts`, `savings_plans_discounts`, `enterprise_discount`)
 were never read either, and each run names them with what replaces them.
