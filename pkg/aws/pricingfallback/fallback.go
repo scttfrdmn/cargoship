@@ -252,6 +252,37 @@ func GetRequestPrice(storageClass config.StorageClass) float64 {
 	}
 }
 
+// The minimum storage durations, in days (#169, #1472). S3 bills an object
+// deleted, or moved to another class, before its class's minimum for the days
+// that are left, at the class's storage price. This is the one table (#237):
+// pkg/aws/costs and the accrual ledger in pkg/aws/cost both read it here.
+const (
+	MinStorageDaysStandardIA  = 30
+	MinStorageDaysOneZoneIA   = 30
+	MinStorageDaysGlacierIR   = 90
+	MinStorageDaysGlacier     = 90
+	MinStorageDaysDeepArchive = 180
+)
+
+// MinStorageDays returns storageClass's minimum storage duration in days, or
+// 0 when it has none: STANDARD and INTELLIGENT_TIERING.
+func MinStorageDays(storageClass config.StorageClass) int {
+	switch storageClass {
+	case config.StorageClassStandardIA:
+		return MinStorageDaysStandardIA
+	case config.StorageClassOneZoneIA:
+		return MinStorageDaysOneZoneIA
+	case config.StorageClassGlacierIR:
+		return MinStorageDaysGlacierIR
+	case config.StorageClassGlacier:
+		return MinStorageDaysGlacier
+	case config.StorageClassDeepArchive:
+		return MinStorageDaysDeepArchive
+	default:
+		return 0
+	}
+}
+
 // MinBillableObjectBytes returns the size S3 bills each smaller object at in a
 // storage class, or 0 when the class has no minimum (STANDARD,
 // INTELLIGENT_TIERING). STANDARD_IA, ONEZONE_IA and GLACIER_IR bill at least
