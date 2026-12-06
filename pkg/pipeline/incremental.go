@@ -2,6 +2,7 @@
 package pipeline
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -87,6 +88,28 @@ func NewIncrementalScanner(prev *manifest.Manifest, cacheFile string) (*Incremen
 		fileIndex: fileIndex,
 		cache:     cache,
 	}, nil
+}
+
+// NewChainIncrementalScanner is NewIncrementalScanner against prev's effective
+// file set (#1723): the files of every version of its chain, merged as
+// restore merges them (manifest.ResolveEffective), with fetch reading the
+// versions before it. An incremental version records only what changed in
+// it, so against its own files a file unchanged since an earlier version is
+// taken for a new one and uploaded again. A version with no parent is its own
+// effective file set, and fetch isn't called. A chain that can't be resolved
+// is an error; the caller decides whether to fall back to prev's own files,
+// which uploads more than the change set but loses nothing.
+func NewChainIncrementalScanner(ctx context.Context, prev *manifest.Manifest, fetch manifest.ChainFetcher,
+	cacheFile string) (*IncrementalScanner, error) {
+	if prev == nil {
+		return nil, fmt.Errorf("previous manifest must not be nil")
+	}
+	effective, err := manifest.ResolveEffective(ctx, prev, fetch)
+	if err != nil {
+		return nil, fmt.Errorf("read the versions upload %s builds on, to compare against every file it holds: %w",
+			prev.UploadID, err)
+	}
+	return NewIncrementalScanner(effective, cacheFile)
 }
 
 // ShouldUpload returns true when the file at absPath (with relative path relPath
