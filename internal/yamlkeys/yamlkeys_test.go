@@ -1,8 +1,11 @@
 package yamlkeys
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -88,6 +91,59 @@ func TestEntries_Merge(t *testing.T) {
 	}
 	if es[0].Merge != nil || es[1].Merge == nil || es[1].Merge.Line != 4 {
 		t.Errorf("Merge = %v, %v; want nil, then the alias at line 4", es[0].Merge, es[1].Merge)
+	}
+}
+
+// TestLookup_MergeChain pins review round 3 of #1644: Lookup searched a
+// merged mapping each time a merge named it, so 30 mappings, each merging the
+// next twice, with no cycle, were 2^29 searches for a key none of them has.
+// Each mapping is searched once.
+func TestLookup_MergeChain(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("m30: &m30 {z: 1}\n")
+	for l := 29; l >= 1; l-- {
+		fmt.Fprintf(&b, "m%d: &m%d {<<: [*m%d, *m%d]}\n", l, l, l+1, l+1)
+	}
+	_, top := Lookup(root(t, b.String()+"top:\n  <<: *m1\n"), "top")
+	done := make(chan [2]*yaml.Node, 1)
+	go func() {
+		missing, _ := Lookup(top, "missing")
+		z, _ := Lookup(top, "z")
+		done <- [2]*yaml.Node{missing, z}
+	}()
+	select {
+	case got := <-done:
+		if got[0] != nil || got[1] == nil || got[1].Value != "z" {
+			t.Errorf("Lookup(missing), Lookup(z) = %v, %v; want nil, then z", got[0], got[1])
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Lookup still running after 1s")
+	}
+}
+
+// TestReader: a Reader reads each mapping once, and refuses, as yaml.v3
+// refuses excessive aliasing, once its calls have read more than its budget
+// (#1644, review round 3).
+func TestReader(t *testing.T) {
+	r := root(t, "a: &a {x: 1}\nb: &b {<<: [*a, *a, *a], y: 2}\nc: *b\n")
+	_, b := Lookup(r, "b")
+	_, c := Lookup(r, "c")
+	rd := NewReader(100)
+	first, err := rd.Entries(b)
+	if err != nil || len(first) != 2 {
+		t.Fatalf("Entries(b) = %v, %v; want y and x", first, err)
+	}
+	if again, err := rd.Entries(c); err != nil || &again[0] != &first[0] {
+		t.Errorf("Entries(c), an alias of b, = %v, %v; want b's entries, not read again", again, err)
+	}
+
+	// Reading b takes its 2 keys, 3 merge items and a's 1 key: 6. Each read
+	// of it after the first is the 2 keys it returns.
+	rd = NewReader(9)
+	for i, want := range []error{nil, nil, ErrExcessiveAliasing} {
+		if _, err := rd.Entries(b); !errors.Is(err, want) {
+			t.Errorf("read %d of b with a budget of 9: %v, want %v", i+1, err, want)
+		}
 	}
 }
 

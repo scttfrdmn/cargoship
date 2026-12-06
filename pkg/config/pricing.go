@@ -59,17 +59,28 @@ type pricingRead struct {
 // resolve follows an alias to the node it names.
 func resolve(n *yaml.Node) *yaml.Node { return yamlkeys.Deref(n) }
 
-// child returns the value of key in mapping m, or nil, through aliases and
-// "<<" merge keys (#1644).
-func child(m *yaml.Node, key string) *yaml.Node {
-	_, v := yamlkeys.Lookup(m, key)
-	return resolve(v)
+// child returns the value of key in mapping m, at, or nil, through aliases
+// and "<<" merge keys (#1644). It reads m with r, the settings walk's Reader:
+// a search of its own read a merged mapping each time a merge named it, and
+// hung on a chain of merges with no cycle (#1644, review round 3).
+func child(r *yamlkeys.Reader, m *yaml.Node, key, at string) (*yaml.Node, error) {
+	es, err := entries(r, m, at)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range es {
+		if e.Key.Value == key {
+			return resolve(e.Value), nil
+		}
+	}
+	return nil, nil
 }
 
-// entries returns mapping m's keys and values, through "<<" merge keys
-// (#1644): a key merged in was read as a key named "<<", and dropped.
-func entries(m *yaml.Node, at string) ([]yamlkeys.Entry, error) {
-	es, err := yamlkeys.Entries(m)
+// entries returns mapping m's keys and values, at, through "<<" merge keys
+// (#1644): a key merged in was read as a key named "<<", and dropped. r reads
+// each mapping once, and counts each read against the file's budget.
+func entries(r *yamlkeys.Reader, m *yaml.Node, at string) ([]yamlkeys.Entry, error) {
+	es, err := r.Entries(m)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", at, err)
 	}
@@ -82,13 +93,21 @@ func isNull(n *yaml.Node) bool {
 }
 
 // readPricing reads cost_control.pricing from the document's root mapping
-// (#1391). The keys it reads are strict: a value that isn't what its key takes
-// is an error, as is a discount or override that would change prices other
-// than intended (Validate); an unknown key inside a discount or an override is
-// returned in unread, for the #989 warning.
-func readPricing(root *yaml.Node) (pricingRead, error) {
+// (#1391), with r, the settings walk's Reader (#1644). The keys it reads are
+// strict: a value that isn't what its key takes is an error, as is a discount
+// or override that would change prices other than intended (Validate); an
+// unknown key inside a discount or an override is returned in unread, for the
+// #989 warning.
+func readPricing(r *yamlkeys.Reader, root *yaml.Node) (pricingRead, error) {
 	pr := pricingRead{read: map[string]bool{}}
-	pricing := child(child(root, "cost_control"), "pricing")
+	cc, err := child(r, root, costControlSection, "the top level")
+	if err != nil {
+		return pr, err
+	}
+	pricing, err := child(r, cc, "pricing", costControlSection)
+	if err != nil {
+		return pr, err
+	}
 	if isNull(pricing) || pricing.Kind == yaml.MappingNode {
 		pr.read[pricingSection] = true // an empty section sets nothing
 	}
@@ -96,16 +115,23 @@ func readPricing(root *yaml.Node) (pricingRead, error) {
 		return pr, nil
 	}
 
-	if n := child(pricing, "discounts"); n != nil {
+	n, err := child(r, pricing, "discounts", pricingSection)
+	if err != nil {
+		return pr, err
+	}
+	if n != nil {
 		pr.read[discountsKey] = true
-		discounts, unread, err := readDiscounts(n)
+		discounts, unread, err := readDiscounts(r, n)
 		if err != nil {
 			return pr, err
 		}
 		pr.cfg.Discounts, pr.unread = discounts, append(pr.unread, unread...)
 	}
-	if n := child(pricing, "price_overrides"); n != nil {
-		overrides, read, err := readOverrides(n)
+	if n, err = child(r, pricing, "price_overrides", pricingSection); err != nil {
+		return pr, err
+	}
+	if n != nil {
+		overrides, read, err := readOverrides(r, n)
 		if err != nil {
 			return pr, err
 		}
@@ -115,8 +141,11 @@ func readPricing(root *yaml.Node) (pricingRead, error) {
 			pr.read[k] = true
 		}
 	}
-	if n := child(pricing, "egress_waiver"); n != nil {
-		waiver, read, err := readEgressWaiver(n)
+	if n, err = child(r, pricing, "egress_waiver", pricingSection); err != nil {
+		return pr, err
+	}
+	if n != nil {
+		waiver, read, err := readEgressWaiver(r, n)
 		if err != nil {
 			return pr, err
 		}
@@ -136,7 +165,7 @@ func readPricing(root *yaml.Node) (pricingRead, error) {
 // leaf keys it read; any other key in it is left out, so it is reported as
 // unread (cap_percent and monthly_aws_spend_usd, from an early design, are not
 // modelled: GDEW is applied at the payer account).
-func readEgressWaiver(n *yaml.Node) (*awsconfig.EgressWaiver, []string, error) {
+func readEgressWaiver(r *yamlkeys.Reader, n *yaml.Node) (*awsconfig.EgressWaiver, []string, error) {
 	if isNull(n) {
 		return nil, []string{egressWaiverKey}, nil
 	}
@@ -145,7 +174,7 @@ func readEgressWaiver(n *yaml.Node) (*awsconfig.EgressWaiver, []string, error) {
 	}
 	w := &awsconfig.EgressWaiver{}
 	read := []string{egressWaiverKey}
-	es, err := entries(n, egressWaiverKey)
+	es, err := entries(r, n, egressWaiverKey)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -175,8 +204,10 @@ func readEgressWaiver(n *yaml.Node) (*awsconfig.EgressWaiver, []string, error) {
 }
 
 // readDiscounts reads cost_control.pricing.discounts: a list of
-// {name, percent, storage_classes?, components?}.
-func readDiscounts(n *yaml.Node) ([]awsconfig.Discount, []string, error) {
+// {name, percent, storage_classes?, components?}. The settings walk doesn't
+// enter a list, so r's budget is what bounds a list of aliases of one big
+// discount, each of whose unread keys was listed again (#1644).
+func readDiscounts(r *yamlkeys.Reader, n *yaml.Node) ([]awsconfig.Discount, []string, error) {
 	if isNull(n) {
 		return nil, nil, nil
 	}
@@ -193,7 +224,7 @@ func readDiscounts(n *yaml.Node) ([]awsconfig.Discount, []string, error) {
 		}
 		var d awsconfig.Discount
 		hasPercent := false
-		es, err := entries(item, at)
+		es, err := entries(r, item, at)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -265,7 +296,7 @@ func scalarList(n *yaml.Node, key, example string) ([]string, error) {
 // storage class to its fixed rates. It returns the leaf keys it read, as
 // leafKeys names them (the class as the file spells it). A rate key it
 // doesn't know is left out of them, so it is reported as unread.
-func readOverrides(n *yaml.Node) (map[awsconfig.StorageClass]awsconfig.PriceOverride, []string, error) {
+func readOverrides(r *yamlkeys.Reader, n *yaml.Node) (map[awsconfig.StorageClass]awsconfig.PriceOverride, []string, error) {
 	if isNull(n) {
 		return nil, nil, nil
 	}
@@ -274,7 +305,7 @@ func readOverrides(n *yaml.Node) (map[awsconfig.StorageClass]awsconfig.PriceOver
 	}
 	out := map[awsconfig.StorageClass]awsconfig.PriceOverride{}
 	var read []string
-	classes, err := entries(n, priceOverridesKey)
+	classes, err := entries(r, n, priceOverridesKey)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -295,7 +326,7 @@ func readOverrides(n *yaml.Node) (map[awsconfig.StorageClass]awsconfig.PriceOver
 		if !isNull(rates) && rates.Kind != yaml.MappingNode {
 			return nil, nil, fmt.Errorf("%s must be a mapping of rates (%s)", at, strings.Join(awsconfig.PriceOverrideKeys(), ", "))
 		}
-		rateEntries, err := entries(rates, at)
+		rateEntries, err := entries(r, rates, at)
 		if err != nil {
 			return nil, nil, err
 		}

@@ -69,9 +69,10 @@ v0.52.0 a key reached through either was silently not read
 `require_encryption: true` set through an alias wasn't enforced. A list or a
 mapping where one of these keys takes one value (`kms_key_id: [alias/lab]`), or a
 section set to a value (`security: true`), now stops every command with exit `2`,
-naming the key, as a file that can't be parsed does; `config --validate` reports it
-with exit `1`. So does an alias of a mapping it's inside (`a: &a {b: *a}`), which
-YAML readers refuse too, and aliases that expand to more than 10,000 keys. An
+naming the key and its line, as a file that can't be parsed does; `config --validate`
+reports it with exit `1`. So does an alias of a mapping it's inside (`a: &a {b: *a}`),
+which YAML readers refuse too, and aliases and merge keys that take more than 10,000
+keys and merged mappings to read. An
 anchor's key that a read key uses through an alias (`common.require_encryption`
 above) isn't listed as having no effect.
 

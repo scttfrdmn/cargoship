@@ -193,7 +193,10 @@ func ReadFileSettings(path string) (*FileSettings, error) {
 		return s, fmt.Errorf("%s is not a YAML mapping", path)
 	}
 
-	lv, err := leafKeys(doc.Content[0])
+	// One Reader for the walk and the contract-pricing reader: each mapping is
+	// read once, and all they read counts against one budget (#1644).
+	r := yamlkeys.NewReader(maxExpandedKeys)
+	lv, err := leafKeys(r, doc.Content[0])
 	if err != nil {
 		return s, fmt.Errorf("%s: %w", path, err)
 	}
@@ -219,8 +222,8 @@ func ReadFileSettings(path string) (*FileSettings, error) {
 	} {
 		n, ok := leaves[sk.key]
 		switch {
-		case !ok && mappingUnder(leaves, sk.key):
-			return s, fmt.Errorf("%s: %s takes one value, not a mapping", path, sk.key)
+		case !ok && lv.maps[sk.key] != nil:
+			return s, fmt.Errorf("%s: %s takes one value, not a mapping (%s)", path, sk.key, lv.where(sk.key, lv.maps[sk.key]))
 		case !ok || isNull(n):
 			// unset; a "~" read as the value "~"
 		case n.Kind != yaml.ScalarNode:
@@ -245,8 +248,8 @@ func ReadFileSettings(path string) (*FileSettings, error) {
 	} {
 		n, ok := leaves[b.key]
 		if !ok {
-			if mappingUnder(leaves, b.key) { // #1644: flattened, it read as unset
-				return s, fmt.Errorf("%s: %s must be true or false, not a mapping", path, b.key)
+			if m := lv.maps[b.key]; m != nil { // #1644: flattened, it read as unset
+				return s, fmt.Errorf("%s: %s must be true or false, not a mapping (%s)", path, b.key, lv.where(b.key, m))
 			}
 			continue
 		}
@@ -262,7 +265,7 @@ func ReadFileSettings(path string) (*FileSettings, error) {
 	}
 	// Contract pricing (#1391): a value it can't use is refused like a file
 	// that can't be parsed, since ignoring it would misstate every cost.
-	pricing, err := readPricing(doc.Content[0])
+	pricing, err := readPricing(r, doc.Content[0])
 	if err != nil {
 		return s, fmt.Errorf("%s: %w", path, err)
 	}
@@ -321,17 +324,25 @@ func decodeBool(n *yaml.Node) (bool, error) {
 	return b, nil
 }
 
-// maxExpandedKeys bounds the keys flatten reads, each alias's counted at every
-// use: a few aliases of aliases can name millions of keys (#1644), which
-// yaml.v3 refuses as "excessive aliasing" too. A config file has dozens.
+// maxExpandedKeys bounds the work of reading a config file (#1644): the keys
+// the settings walk and the contract-pricing reader read, each alias's
+// counted at every use, and the keys and merge items read to find them (see
+// yamlkeys.Reader). A few aliases of aliases can name millions of keys, and a
+// few aliases of a mapping that merges many can read millions of mappings for
+// a few keys. yaml.v3 refuses both as "excessive aliasing" too. A config file
+// has dozens of keys.
 const maxExpandedKeys = 10000
 
 // leaves are a mapping's leaf keys as dotted paths, each with its value node,
 // through aliases and "<<" merge keys (#1644).
 type leaves struct {
 	nodes map[string]*yaml.Node
-	// via is the line of the alias or merge key a leaf is reached through,
-	// the nearest the top, or 0. The value's own line is the anchor's.
+	// maps are the keys whose value is a mapping with keys, which the walk
+	// broke into its leaves, each with the mapping.
+	maps map[string]*yaml.Node
+	// via is the line of the alias or merge key a leaf or a mapping is
+	// reached through, the nearest the top, or 0. The value's own line is the
+	// anchor's.
 	via map[string]int
 }
 
@@ -344,10 +355,18 @@ func (l leaves) where(key string, n *yaml.Node) string {
 	return fmt.Sprintf("line %d", n.Line)
 }
 
-// leafKeys returns the leaf keys of mapping m (#1644).
-func leafKeys(m *yaml.Node) (leaves, error) {
-	f := flattener{leaves: leaves{nodes: map[string]*yaml.Node{}, via: map[string]int{}}, inside: map[*yaml.Node]bool{}}
-	if err := f.flatten("", m, 0, 0); err != nil {
+// leafKeys returns the leaf keys of mapping m (#1644), read with r.
+func leafKeys(r *yamlkeys.Reader, m *yaml.Node) (leaves, error) {
+	f := flattener{
+		leaves: leaves{nodes: map[string]*yaml.Node{}, maps: map[string]*yaml.Node{}, via: map[string]int{}},
+		inside: map[*yaml.Node]bool{},
+		r:      r,
+	}
+	entries, err := r.Entries(m)
+	if err != nil {
+		return leaves{}, fmt.Errorf("%s: %w", keyOrTop(""), err)
+	}
+	if err := f.flatten("", m, entries, 0, 0); err != nil {
 		return leaves{}, err
 	}
 	return f.leaves, nil
@@ -357,28 +376,22 @@ func leafKeys(m *yaml.Node) (leaves, error) {
 type flattener struct {
 	leaves
 	inside map[*yaml.Node]bool // mappings on the current path
-	keys   int                 // keys read so far
+	r      *yamlkeys.Reader    // reads each mapping once, within the budget
 }
 
-// flatten records the leaf keys of mapping m under prefix, as a YAML decoder
-// reads them: an alias is the node it names, and a "<<" merge key's mappings
-// are merged in (#1644). They were taken for leaves, so a read key reached
-// through either was dropped. A sequence, a scalar or an empty mapping is a
-// leaf, its value dereferenced. via is the line of the alias prefix is
-// reached through, or 0.
+// flatten records the leaf keys of mapping m, whose entries are entries,
+// under prefix, as a YAML decoder reads them: an alias is the node it names,
+// and a "<<" merge key's mappings are merged in (#1644). They were taken for
+// leaves, so a read key reached through either was dropped. A sequence, a
+// scalar or an empty mapping is a leaf, its value dereferenced. via is the
+// line of the alias prefix is reached through, or 0.
 //
 // An alias of a mapping the walk is inside is refused, as yaml.v3 refuses it
 // ("anchor value contains itself"): with no record of the path, `a: &a {b:
 // *a, c: *a}` walked 2^64 paths, and every command hung reading the file. So
-// is a file whose aliases expand to more than maxExpandedKeys keys.
-func (f *flattener) flatten(prefix string, m *yaml.Node, via, depth int) error {
-	entries, err := yamlkeys.Entries(m)
-	if err != nil {
-		return fmt.Errorf("%s: %w", keyOrTop(prefix), err)
-	}
-	if f.keys += len(entries); f.keys > maxExpandedKeys {
-		return fmt.Errorf("%s: aliases expand to more than %d keys (excessive aliasing)", keyOrTop(prefix), maxExpandedKeys)
-	}
+// is a file that takes more than maxExpandedKeys keys and merge items to read
+// (f.r's budget).
+func (f *flattener) flatten(prefix string, m *yaml.Node, entries []yamlkeys.Entry, via, depth int) error {
 	f.inside[m] = true
 	defer delete(f.inside, m)
 	for _, e := range entries {
@@ -402,12 +415,13 @@ func (f *flattener) flatten(prefix string, m *yaml.Node, via, depth int) error {
 			if f.inside[val] {
 				return fmt.Errorf("%s: the alias at line %d names a mapping it's inside (a recursive alias)", key, e.Value.Line)
 			}
-			sub, err := yamlkeys.Entries(val)
+			sub, err := f.r.Entries(val)
 			if err != nil {
 				return fmt.Errorf("%s: %w", key, err)
 			}
 			if len(sub) > 0 {
-				if err := f.flatten(key, val, at, depth+1); err != nil {
+				f.maps[key], f.via[key] = val, at
+				if err := f.flatten(key, val, sub, at, depth+1); err != nil {
 					return err
 				}
 				continue
@@ -436,17 +450,6 @@ func nodeKind(n *yaml.Node) string {
 		return "a mapping"
 	}
 	return "a value"
-}
-
-// mappingUnder reports whether a leaf sits under key: key's value is a
-// mapping, which flatten breaks into its keys.
-func mappingUnder(leaves map[string]*yaml.Node, key string) bool {
-	for k := range leaves {
-		if strings.HasPrefix(k, key+".") {
-			return true
-		}
-	}
-	return false
 }
 
 // readSection reports whether key is a section that holds read keys (aws,

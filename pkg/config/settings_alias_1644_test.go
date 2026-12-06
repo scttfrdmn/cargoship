@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/scttfrdmn/cargoship/internal/yamlkeys"
 )
 
 // TestReadFileSettings_AliasesAndMergeKeys pins #1644: a read key reached
@@ -184,7 +186,7 @@ func TestReadPricing_BadMerge(t *testing.T) {
 			if err := yaml.Unmarshal([]byte(tc.text), &doc); err != nil {
 				t.Fatal(err)
 			}
-			_, err := readPricing(doc.Content[0])
+			_, err := readPricing(yamlkeys.NewReader(maxExpandedKeys), doc.Content[0])
 			if err == nil || !strings.Contains(err.Error(), tc.at) || !strings.Contains(err.Error(), "<<") {
 				t.Errorf("readPricing = %v, want a merge-key error at %s", err, tc.at)
 			}

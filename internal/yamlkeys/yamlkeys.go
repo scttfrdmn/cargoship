@@ -5,6 +5,7 @@
 package yamlkeys
 
 import (
+	"errors"
 	"fmt"
 
 	"gopkg.in/yaml.v3"
@@ -35,15 +36,20 @@ func IsMergeKey(k *yaml.Node) bool {
 // over a merged one, and an earlier merged mapping over a later one. Both are
 // nil when n is not a mapping or doesn't have key. The value isn't
 // dereferenced.
+//
+// Each mapping is searched once. It was searched each time a merge named it,
+// so 30 mappings, each merging the next twice, with no cycle, were 2^29
+// searches for a key none of them has (#1644).
 func Lookup(n *yaml.Node, key string) (k, v *yaml.Node) {
-	return lookup(n, key, 0)
+	return lookup(n, key, 0, map[*yaml.Node]bool{})
 }
 
-func lookup(n *yaml.Node, key string, depth int) (k, v *yaml.Node) {
+func lookup(n *yaml.Node, key string, depth int, searched map[*yaml.Node]bool) (k, v *yaml.Node) {
 	n = Deref(n)
-	if n == nil || n.Kind != yaml.MappingNode || depth > MaxDepth {
+	if n == nil || n.Kind != yaml.MappingNode || depth > MaxDepth || searched[n] {
 		return nil, nil
 	}
+	searched[n] = true
 	var merges []*yaml.Node
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		kn, vn := n.Content[i], n.Content[i+1]
@@ -59,13 +65,13 @@ func lookup(n *yaml.Node, key string, depth int) (k, v *yaml.Node) {
 		m = Deref(m)
 		if m != nil && m.Kind == yaml.SequenceNode {
 			for _, c := range m.Content {
-				if k, v = lookup(c, key, depth+1); k != nil {
+				if k, v = lookup(c, key, depth+1, searched); k != nil {
 					return k, v
 				}
 			}
 			continue
 		}
-		if k, v = lookup(m, key, depth+1); k != nil {
+		if k, v = lookup(m, key, depth+1, searched); k != nil {
 			return k, v
 		}
 	}
@@ -89,11 +95,66 @@ type Entry struct {
 // yaml.v3 refuses too. A mapping merged twice is read once: the second time
 // adds no key.
 func Entries(n *yaml.Node) ([]Entry, error) {
-	w := entryWalk{seen: map[string]bool{}, inside: map[*yaml.Node]bool{}, merged: map[*yaml.Node]bool{}}
+	return readEntries(n, nil)
+}
+
+func readEntries(n *yaml.Node, r *Reader) ([]Entry, error) {
+	w := entryWalk{seen: map[string]bool{}, inside: map[*yaml.Node]bool{}, merged: map[*yaml.Node]bool{}, r: r}
 	if err := w.entries(n, nil, 0); err != nil {
 		return nil, err
 	}
 	return w.out, nil
+}
+
+// ErrExcessiveAliasing is the error a Reader returns once it has read more
+// than its budget.
+var ErrExcessiveAliasing = errors.New("excessive aliasing")
+
+// Reader reads the keys of one document's mappings, as Entries does, for a
+// walk that reads some of them many times: the config file's settings walk
+// and its contract-pricing reader (#1644). It reads each mapping once and
+// keeps its keys. And it counts the work of each call against a budget, as
+// yaml.v3 refuses excessive aliasing: the keys a call returns from a mapping
+// already read, or the keys and merge items it reads to find them. Counting
+// keys alone wasn't enough: k aliases of a mapping that merges n mappings with
+// the same key are k keys, and read n*k mappings.
+type Reader struct {
+	cache  map[*yaml.Node][]Entry
+	budget int
+	spent  int
+}
+
+// NewReader returns a Reader whose calls, together, read at most budget keys
+// and merge items.
+func NewReader(budget int) *Reader {
+	return &Reader{cache: map[*yaml.Node][]Entry{}, budget: budget}
+}
+
+// Entries is Entries(n) for the Reader's document. The error matches
+// ErrExcessiveAliasing once the Reader's calls have read more than its budget.
+func (r *Reader) Entries(n *yaml.Node) ([]Entry, error) {
+	n = Deref(n)
+	if es, ok := r.cache[n]; ok {
+		return es, r.spend(len(es))
+	}
+	es, err := readEntries(n, r)
+	if err != nil {
+		return nil, err
+	}
+	r.cache[n] = es
+	return es, nil
+}
+
+// spend counts k keys or merge items read against the budget. A nil Reader
+// has none.
+func (r *Reader) spend(k int) error {
+	if r == nil {
+		return nil
+	}
+	if r.spent += k; r.spent > r.budget {
+		return fmt.Errorf("aliases and merge keys expand to more than %d keys and merged mappings (%w)", r.budget, ErrExcessiveAliasing)
+	}
+	return nil
 }
 
 // entryWalk is one Entries call.
@@ -101,6 +162,7 @@ type entryWalk struct {
 	seen   map[string]bool     // keys already taken, which win over a later merge's
 	inside map[*yaml.Node]bool // mappings on the current merge path
 	merged map[*yaml.Node]bool // mappings already read
+	r      *Reader             // the budget, or nil for none
 	out    []Entry
 }
 
@@ -111,6 +173,9 @@ func (w *entryWalk) entries(n, merge *yaml.Node, depth int) error {
 	}
 	if depth > MaxDepth {
 		return fmt.Errorf("line %d: merge keys nested deeper than %d", n.Line, MaxDepth)
+	}
+	if err := w.r.spend(len(n.Content) / 2); err != nil {
+		return err
 	}
 	w.inside[n] = true
 	defer func() { w.inside[n], w.merged[n] = false, true }()
@@ -135,6 +200,9 @@ func (w *entryWalk) entries(n, merge *yaml.Node, depth int) error {
 			maps = []*yaml.Node{m}
 		case dm != nil && dm.Kind == yaml.SequenceNode:
 			maps = dm.Content
+			if err := w.r.spend(len(maps)); err != nil {
+				return err
+			}
 		default:
 			return fmt.Errorf("line %d: a << merge key takes a mapping or a list of mappings", m.Line)
 		}
