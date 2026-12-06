@@ -549,7 +549,7 @@ Examples:
 			// a resume's when this run resumes an upload.
 			role := parentRole{}
 			if resumed != nil {
-				role = parentRole{resumed: resumeUploadID, again: "run the same command with --resume again"}
+				role = parentRole{resumed: resumeUploadID, sync: startedBySync(resumed), again: "run the same command with --resume again"}
 			}
 
 			// Issue #106: Auto-detect optimal shard count if not specified
@@ -784,16 +784,17 @@ Examples:
 			// looked at again just before the new version is written (#1562, as
 			// sync does since #1506); nil without one.
 			var parent *syncParent
+			// #1652: the versions are read as a restore reads them, so with a
+			// KMS client even without encryption flags: an encrypted one may be
+			// among them (building the client makes no request). #1625 review:
+			// a resume's check of its version number too.
+			readKMS := kmsClient
+			if readKMS == nil {
+				readKMS = newKMSClient(awsCfg, s3Client, bucket)
+			}
 			if incrementalMode {
 				// #1652: the version it builds on is judged as sync judges its
 				// parent: no weaker encryption than it, and a chain a read trusts.
-				// The versions are read as a restore reads them, so with a KMS
-				// client even without encryption flags: an encrypted one may be
-				// among them (building the client makes no request).
-				readKMS := kmsClient
-				if readKMS == nil {
-					readKMS = newKMSClient(awsCfg, s3Client, bucket)
-				}
 				guarded := syncManifestStore{s3: s3Client, kms: readKMS, bucket: bucket, prefix: prefix,
 					parent: parentCheck{trust: trustPlaintext, notes: cmd.ErrOrStderr()}}
 				located := prevManifestLocated(s3Client, bucket, prefix)
@@ -868,7 +869,7 @@ Examples:
 			// that no other upload took its version number.
 			var numbered *numberCheck
 			if resumed != nil {
-				if parent, numbered, err = resumeChecks(ctx, cmd.ErrOrStderr(), s3Client, kmsClient, resumed); err != nil {
+				if parent, numbered, err = resumeChecks(ctx, cmd.ErrOrStderr(), s3Client, readKMS, resumed); err != nil {
 					return err
 				}
 			}
@@ -1704,6 +1705,9 @@ func datasetVersions(ctx context.Context, all []*manifest.Manifest, prev *manife
 // check is the same; what its refusals and warnings say is the command's.
 type parentRole struct {
 	resumed string
+	// sync is set when the upload resumed is a `cargoship sync` cycle
+	// (startedBySync, #1625 review).
+	sync bool
 	// again is what to run to resume the upload again, once a check that
 	// couldn't run can (#1625 review); a resume's only.
 	again string
@@ -1738,6 +1742,12 @@ func (r parentRole) when() string {
 func (r parentRole) remedy() string {
 	if r.resumed == "" {
 		return "Pass the manifest of the dataset's current version as --prev-manifest and upload again"
+	}
+	if r.sync {
+		// #1625 review: an upload records none of the files the sync found
+		// deleted, so a restore would bring them back.
+		return "Run the same `cargoship sync` again: it builds on the dataset's current version, and records the files " +
+			"the source no longer has, which an upload doesn't"
 	}
 	return "Upload the source again with `cargoship upload --incremental` and the manifest of the dataset's current " +
 		"version as --prev-manifest"

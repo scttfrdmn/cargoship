@@ -112,3 +112,29 @@ func TestCleanCompletedStates_RemovesOrphanedSnapshots(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotNil(t, got, "a recent one may be a running upload's")
 }
+
+// TestStartedBySync pins #1625's review: a sync cycle's state is told from
+// an upload's, by what the sync records, or by the deletions only a sync
+// records in a state saved before that, and a resume of one is told to run
+// the sync again, not to upload with --incremental.
+func TestStartedBySync(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		settings *resume.UploadSettings
+		want     bool
+	}{
+		{"no settings", nil, false},
+		{"an upload --incremental", &resume.UploadSettings{PreviousUploadID: "p"}, false},
+		{"a sync cycle", &resume.UploadSettings{PreviousUploadID: "p", Sync: true}, true},
+		{"a sync cycle saved before the sync was recorded", &resume.UploadSettings{DeletedPaths: []string{"d"}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, startedBySync(&resume.UploadState{Settings: tc.settings}))
+		})
+	}
+	taken := &manifest.Manifest{UploadID: "u3", VersionOrdinal: 3}
+	assert.Contains(t, (&versionTakenError{uploadID: "u", ordinal: 3, taken: taken, sync: true}).Error(),
+		"Run the same `cargoship sync` again")
+	assert.Contains(t, (&versionTakenError{uploadID: "u", ordinal: 3, taken: taken}).Error(), "`cargoship upload --incremental`")
+	assert.True(t, newSyncPipelineConfig(syncPipelineParams{}).SyncCycle, "a sync's pipeline records the cycle in its state")
+}

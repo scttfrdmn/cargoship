@@ -800,6 +800,8 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	// #521: dataset-versioning identity, inherited from the predecessor.
 	cfg.DatasetID = p.datasetID
 	cfg.VersionOrdinal = p.versionOrdinal
+	// #1625 review: so a resume of the cycle says what it is.
+	cfg.SyncCycle = true
 
 	// #990: sync used to set no KMS field, so every sync and ghostship version
 	// was stored under the bucket's default encryption.

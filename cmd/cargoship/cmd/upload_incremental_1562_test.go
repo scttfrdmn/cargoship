@@ -140,6 +140,9 @@ func TestIncrementalParentError_SaysUpload(t *testing.T) {
 			"Pass the manifest of the dataset's current version as --prev-manifest and upload again"}, []string{"sync"}},
 		{"resume", parentRole{resumed: "u2"}, []string{"the version upload u2 builds on (upload u1) was deleted since upload u2 started",
 			"`cargoship upload --incremental`"}, []string{"sync", ", --prev-manifest)", "while the upload ran", "Pass the manifest"}},
+		// #1625 review: an upload records none of a sync's deletions.
+		{"resume of a sync cycle", parentRole{resumed: "u2", sync: true}, []string{"since upload u2 started",
+			"Run the same `cargoship sync` again"}, []string{"cargoship upload --incremental", "Pass the manifest"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

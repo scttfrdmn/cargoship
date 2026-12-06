@@ -122,6 +122,14 @@ func TestResume_ASyncCycle(t *testing.T) {
 		assert.Contains(t, out, "was started by `cargoship sync`, which saves no snapshot of the version it builds on")
 		assert.NotContains(t, out, "a state saved before v0.52.0")
 	})
+	t.Run("a cycle that deleted nothing", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		v := newTwoVersions(t, e, "resume-1759-sync-marked")
+		id := syncCycleState(t, e, v, func(cfg *pipeline.PipelineConfig) { cfg.SyncCycle, cfg.DeletedPaths = true, nil })
+		out, err := runResumeCmd(t, id)
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "was started by `cargoship sync`, which saves no snapshot of the version it builds on")
+	})
 	t.Run("the parent deleted before the resume", func(t *testing.T) {
 		e := newUploadEmulator(t)
 		v := newTwoVersions(t, e, "resume-1759-sync-gone")

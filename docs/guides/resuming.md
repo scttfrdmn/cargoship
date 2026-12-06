@@ -193,17 +193,21 @@ check it the same way
   upload saves a snapshot of that version (its manifest and data objects, by
   ETag) beside its local state, and the resume compares the version with it.
   A state saved before v0.52.0 has no snapshot, and neither has one whose
-  upload couldn't list the version. A snapshot that can't be read, or that is
-  of another version, counts as none. For those the resume takes a snapshot
-  when it starts and warns that it can't see changes made before then. It
-  still sees a version whose manifest is gone, and any change after the
-  resume starts.
+  upload couldn't list the version, nor an interrupted `cargoship sync`
+  cycle's: a sync saves none, and the warning says it is a sync's. A snapshot
+  that can't be read, or that is of another version, counts as none. For those
+  the resume takes a snapshot when it starts, saves it for a resume after this
+  one, and warns that it can't see changes made before then. It still sees a
+  version whose manifest is gone, and any change after the resume starts.
 - **Changed before the resume.** If the version was deleted, lost objects, or
   was rewritten by `dataset prune`, the resume exits `1` without uploading
   anything. The interrupted upload can't be completed, so its local state is
   removed. Delete what it stored with `cargoship delete`, as the message
   says. Then upload again with `cargoship upload --incremental`, passing the
-  dataset's current manifest as `--prev-manifest`.
+  dataset's current manifest as `--prev-manifest`. For a `cargoship sync`
+  cycle, run the same sync again instead: it builds on the dataset's current
+  version and records the files the source no longer has, which an upload
+  doesn't, so a restore would bring them back.
 - **Changed while the resume runs.** The new version isn't recorded. What the
   upload stored is deleted, and so is its local state.
 - **Couldn't be checked.** If listing the version fails just before the
@@ -217,7 +221,9 @@ check it the same way
   above. The check runs before the resume uploads anything, and again just
   before its manifest is written. A version whose dataset can't be determined
   (a legacy chain with a missing ancestor) is taken as its own dataset's, as
-  numbering a new version takes it, and the resume names it in a warning.
+  numbering a new version takes it, and the resume names it in a warning. The
+  versions are read with KMS, so an encrypted version holds its number whether
+  or not the upload resumed is encrypted.
 
 Before v0.52.0, `cargoship resume` recorded the version chained to one that was
 gone, or numbered as another version already was, and exited 0, and

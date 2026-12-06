@@ -80,6 +80,11 @@ type UploadSettings struct {
 	DeletedPaths     []string `json:"deleted_paths,omitempty"`
 	DatasetID        string   `json:"dataset_id,omitempty"`
 	VersionOrdinal   int      `json:"version_ordinal,omitempty"`
+	// Sync is set for a `cargoship sync` cycle (#1625 review). It saves no
+	// snapshot of the version it builds on, and the way on from a resume that
+	// can't complete is the same sync, run again: an `upload --incremental`
+	// records none of the files the sync found deleted.
+	Sync bool `json:"sync,omitempty"`
 
 	// SourceLink: the upload followed this symbolic link to SourceDir (#1359),
 	// so the resumed upload's manifest records it too.
