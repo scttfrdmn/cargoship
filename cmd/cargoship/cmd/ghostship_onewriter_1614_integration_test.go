@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -82,6 +83,19 @@ func TestGhostshipRun_ReloadsANewerBaseline(t *testing.T) {
 	waitFor(t, log, "ran the reloaded baseline's config", func(s string) bool {
 		return strings.Contains(s, "running the config in this writer's reloaded baseline")
 	})
+	// The refresh logs that at the start of a cycle; the cycle's heartbeat
+	// comes at its end.
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		hb, err := f.readRawStatus("w1")
+		if err == nil && hb["config_version"] == float64(3) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no heartbeat with config_version 3 (last: %v, %v):\n%s", hb, err, log.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	stop()
 
 	logs := log.String()
