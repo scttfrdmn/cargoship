@@ -339,8 +339,7 @@ type cachedParentCheck struct {
 	// gone is set when it is no longer stored: a delete removed it, or
 	// removed its data and was interrupted before its manifest (#1638).
 	gone bool
-	// warning is for the heartbeat when it is gone, or it or the versions it
-	// builds on couldn't be listed (#1643).
+	// warning is for the heartbeat when it is gone or couldn't be listed.
 	warning string
 }
 
