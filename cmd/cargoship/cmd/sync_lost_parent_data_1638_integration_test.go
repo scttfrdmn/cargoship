@@ -5,6 +5,7 @@ package cmd
 import (
 	"context"
 	"path"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,12 +20,15 @@ import (
 
 // dropUploadData deletes every object under upload uploadID's own
 // uploads/<id>/ except its manifest, as a `cargoship delete` interrupted
-// after its data batches leaves it (#1638), and returns the keys deleted.
-func dropUploadData(t *testing.T, e *uploadEmulator, prefix, uploadID string) []string {
+// after its data batches leaves it (#1638), and returns the keys deleted. With
+// only, it deletes just the objects whose key ends in one of them, as a delete
+// killed between its batches leaves it.
+func dropUploadData(t *testing.T, e *uploadEmulator, prefix, uploadID string, only ...string) []string {
 	t.Helper()
 	var dropped []string
 	for _, k := range e.keysUnder(t, prefix, uploadID) {
-		if isFinalManifestName(path.Base(k)) {
+		named := slices.ContainsFunc(only, func(s string) bool { return strings.HasSuffix(k, s) })
+		if isFinalManifestName(path.Base(k)) || (len(only) > 0 && !named) {
 			continue
 		}
 		_, err := e.s3.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(k)})
@@ -100,7 +104,7 @@ func TestRunOneSync_ParentWithLostDataIsRefused(t *testing.T) {
 	first, err := runOneSync(ctx, p)
 	require.NoError(t, err)
 	v1 := first.Result.UploadID
-	dropUploadData(t, e, p.prefix, v1)
+	dropUploadData(t, e, p.prefix, v1, "/files/b.txt")
 
 	for _, change := range []bool{false, true} {
 		if change {
@@ -111,6 +115,7 @@ func TestRunOneSync_ParentWithLostDataIsRefused(t *testing.T) {
 			t.Log(err)
 			assert.Contains(t, err.Error(), v1)
 			assert.Contains(t, err.Error(), "cargoship sync --force")
+			assert.Contains(t, err.Error(), "missing 1 of the 2 data objects")
 		} else {
 			t.Logf("changed=%v: NoChanges=%v DeltaSource=%s", change, res.NoChanges, res.DeltaSource)
 		}

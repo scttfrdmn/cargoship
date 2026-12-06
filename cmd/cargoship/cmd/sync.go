@@ -302,6 +302,10 @@ version instead.
 					if parent, err = snapshotSyncParent(ctx, s3Client, bucket, prefix, previousManifest.UploadID); err != nil {
 						return fmt.Errorf("sync failed: %w", err)
 					}
+					// #1638: nor on one an interrupted delete left without its data.
+					if err := parent.checkData(previousManifest); err != nil {
+						return fmt.Errorf("sync failed: %w", err)
+					}
 					if !quiet {
 						fmt.Printf("✅ Found previous manifest: %s (%d files, %s)\n",
 							previousManifest.UploadID,
@@ -856,6 +860,90 @@ func snapshotSyncParent(ctx context.Context, client *s3.Client, bucket, prefix, 
 	}
 	p.objects = objects
 	return p, nil
+}
+
+// checkData returns a *parentDataLostError when m, the dataset as of the
+// parent as the sync read it, names data objects under the parent's own
+// uploads/<id>/ that the snapshot holds at none of the keys a read of m finds
+// them at (#1638), and nil otherwise. A delete removes an upload's data
+// objects before its manifest, so one interrupted between them leaves a
+// manifest whose files are gone, and a sync that built on it recorded them
+// as stored and never uploaded them again. The objects m names under its
+// ancestors' roots aren't checked: a delete of one of those is refused while a
+// version depends on it (#592, #1022).
+func (p *syncParent) checkData(m *manifest.Manifest) error {
+	roots := uploadRoots(p.prefix, p.uploadID)
+	own := func(k string) bool {
+		for _, r := range roots {
+			if strings.HasPrefix(k, r) {
+				return true
+			}
+		}
+		return false
+	}
+	at := manifest.NewObjectKeys(m, p.prefix)
+	var named int
+	var lost []string
+	for _, k := range manifest.OwnObjectKeys(m, p.prefix) {
+		if !own(k) {
+			continue
+		}
+		named++
+		if _, ok := p.objects[k]; ok {
+			continue
+		}
+		// An alternate outside the parent's roots isn't in the listing, so
+		// an object that may be there isn't counted lost.
+		found, listed := false, true
+		for _, alt := range at.Alternates(k) {
+			_, ok := p.objects[alt]
+			found = found || ok
+			listed = listed && own(alt)
+		}
+		if !found && listed {
+			lost = append(lost, k)
+		}
+	}
+	if len(lost) == 0 {
+		return nil
+	}
+	sort.Strings(lost)
+	return &parentDataLostError{bucket: p.bucket, prefix: p.prefix, uploadID: p.uploadID, lost: lost, named: named}
+}
+
+// parentDataLostError is a sync refusing to build on a version whose
+// manifest is stored but whose own data objects aren't all (#1638).
+type parentDataLostError struct {
+	bucket, prefix, uploadID string
+	lost                     []string // sorted
+	named                    int      // the data objects its manifest names under its own root
+}
+
+func (e *parentDataLostError) Error() string {
+	return fmt.Sprintf("upload %s, the version this sync builds on, %s. A version built on it would record its "+
+		"files as stored, and they wouldn't restore, so nothing was recorded. Finish the delete with "+
+		"`cargoship delete %s` and sync again, which builds on the version before it, or run `cargoship sync "+
+		"--force` to upload every file as a full version of the dataset", e.uploadID, e.what(), e.url())
+}
+
+// cacheWarning is the heartbeat warning of a cycle that builds a full
+// version instead, as a write-only writer does (checkCachedParent).
+func (e *parentDataLostError) cacheWarning() string {
+	return fmt.Sprintf("upload %s, the version this source's manifest cache builds on, %s, so this cycle uploads "+
+		"every file again as a full version of the dataset instead of chaining to it. Its files don't all restore "+
+		"from it: finish the delete with `cargoship delete %s`", e.uploadID, e.what(), e.url())
+}
+
+// what says what is missing, and why it may be.
+func (e *parentDataLostError) what() string {
+	return fmt.Sprintf("is missing %d of the %d data objects its manifest names under its own uploads/%s/ (%s "+
+		"among them), as a `cargoship delete` interrupted before it removed the manifest leaves it", len(e.lost),
+		e.named, e.uploadID, e.lost[0])
+}
+
+// url is the upload's own S3 URL, as `cargoship delete` takes it.
+func (e *parentDataLostError) url() string {
+	return "s3://" + e.bucket + "/" + manifest.UploadsPrefix(e.prefix) + e.uploadID
 }
 
 // list returns every object under the parent's uploads/<id>/ with its ETag.
