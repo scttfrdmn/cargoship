@@ -220,8 +220,9 @@ Error: refusing to record 3 of the 4 files in the previous version of /mnt/share
 
 A [`ghostship`](/enterprise/ghost-ship#watch-paths-reference) cycle makes the same
 checks. Its opt-ins are the watch path's `allow_empty_source: true` and
-`max_delete_percent` keys, and a refused cycle fails every interval until the
-source is back.
+`max_delete_percent` keys, or for a single-source `ghostship run SOURCE_DIR S3_URL`
+the `--allow-empty-source` and `--max-delete-percent` flags. A refused cycle fails
+every interval until the source is back.
 
 ::: warning Reclaim storage with `dataset prune`, not age-based expiration
 To free space, use reference-aware garbage collection:

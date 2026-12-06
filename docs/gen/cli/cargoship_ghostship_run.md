@@ -73,6 +73,7 @@ cargoship ghostship run [SOURCE_DIR S3_URL] [flags]
 ### Options
 
 ```
+      --allow-empty-source           With SOURCE_DIR S3_URL: back up a source directory that holds no files (refused by default: an unmounted share looks empty). A config sets allow_empty_source on a watch path instead
       --compression-level int        Fixed zstd level (1-22); 0 = content-aware per-chunk selection
       --config string                Ghostship config file (fleet mode); backs up each watch_paths entry
       --config-baseline-dir string   Directory holding the last signed config this writer adopted, which every pulled config is checked against, and the lock that keeps a second agent for the writer from running; keep it on a local disk (default ~/.cargoship/fleet-baseline)
@@ -83,6 +84,7 @@ cargoship ghostship run [SOURCE_DIR S3_URL] [flags]
       --interval duration            How often to run a backup cycle when the config sets no scan_interval (one below 1m runs every minute); given, it overrides scan_interval, with a warning in the log and the heartbeat (default 1h0m0s)
       --kms-key-id string            AWS KMS key ID or ARN: data and manifests stored with SSE-KMS (a config's s3_config.kms_key_id sets it too; the two must agree); default: the config file's storage.kms_key_id
       --manifest-cache-dir string    Directory for the local manifest cache (default ~/.cargoship/manifest-cache)
+      --max-delete-percent int       With SOURCE_DIR S3_URL: refuse a cycle that records more than this share (1-100) of the previous version's files deleted; 100 turns the cap off. A config sets max_delete_percent on a watch path instead (default 50)
       --no-manifest-cache            Disable the local manifest cache. A write-only writer then has no previous manifest to diff against and re-uploads every file each cycle
       --once                         Run a single cycle and exit (for cron / testing)
       --public-key string            PEM ed25519 public key the pulled config must verify against (required with --config-url)
