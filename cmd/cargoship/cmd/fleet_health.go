@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,7 +26,7 @@ import (
 func writerProblems(st fleet.WriterStatus, now time.Time, threshold time.Duration) (problems []string, failingFor time.Duration) {
 	if st.ConfigError != "" {
 		problems = append(problems, fmt.Sprintf("its last config pull was refused, so it runs config %s: %s",
-			configVersionLabel(st.ConfigVersion), st.ConfigError))
+			configVersionLabel(st.ConfigVersion), printable(st.ConfigError)))
 		failingFor = threshold
 	}
 	if len(st.Sources) == 0 {
@@ -39,11 +40,11 @@ func writerProblems(st fleet.WriterStatus, now time.Time, threshold time.Duratio
 		switch since := now.Sub(s.LastSuccess); {
 		case s.LastSuccess.IsZero():
 			problems = append(problems, fmt.Sprintf("source %s is failing, with no successful backup recorded: %s",
-				s.Path, orDash(s.LastError)))
+				printable(s.Path), orDash(printable(s.LastError))))
 			failingFor = max(failingFor, threshold)
 		case since > threshold:
 			problems = append(problems, fmt.Sprintf("source %s has had no successful backup for %s: %s",
-				s.Path, humanizeAge(since), orDash(s.LastError)))
+				printable(s.Path), humanizeAge(since), orDash(printable(s.LastError))))
 			failingFor = max(failingFor, since)
 		}
 	}
@@ -99,4 +100,118 @@ func fleetCheckError(p fleetPass, budgetErr error) error {
 		return nil
 	}
 	return fmt.Errorf("fleet check: %s", strings.Join(problems, "; "))
+}
+
+// maxInstanceHistory bounds the instance ids fleet monitor remembers per
+// writer.
+const maxInstanceHistory = 8
+
+// minMonitorInterval is the shortest --interval fleet monitor checks a fleet
+// at; a shorter one is raised to it (#1613 review). --interval 1ms ran each
+// pass straight after the last.
+const minMonitorInterval = time.Minute
+
+// instanceTracker holds the instance ids each writer's heartbeat has carried,
+// newest last, across one fleet monitor's passes (#1613). An agent draws a
+// new instance id each time it starts, so a new one is a restart. An earlier
+// one coming back means two agents run as the writer, taking turns writing
+// its heartbeat: one bundle on two boxes, which the compose file gives the
+// same host name. Each keeps the writer fresh while the other is gone. A
+// monitor run with --once makes one pass, so it sees neither.
+type instanceTracker struct {
+	seen map[string][]string
+	// returned is each writer's latest return to an earlier id. The passes
+	// after one see the same id again, which is no sign the other agent
+	// stopped: its next turn brings its own id back (#1613 review).
+	returned map[string]instanceReturn
+}
+
+// instanceReturn is a writer's heartbeat going from instance previous back
+// to id, one it carried before, seen at at.
+type instanceReturn struct {
+	previous, id string
+	at           time.Time
+}
+
+func newInstanceTracker() *instanceTracker {
+	return &instanceTracker{seen: map[string][]string{}, returned: map[string]instanceReturn{}}
+}
+
+// observe records that writer's heartbeat carries instance id, at now.
+// restartedFrom is the id it carried before when id is a new one: a restart.
+// problem says two agents run as the writer, from when its heartbeat goes
+// back to an earlier id until window after the latest time it did. A
+// heartbeat without an id isn't recorded.
+func (tr *instanceTracker) observe(writer, id string, now time.Time, window time.Duration) (restartedFrom, problem string) {
+	seen := tr.seen[writer]
+	if id != "" && (len(seen) == 0 || seen[len(seen)-1] != id) {
+		var previous string
+		if len(seen) > 0 {
+			previous = seen[len(seen)-1]
+		}
+		if i := slices.Index(seen, id); i >= 0 {
+			tr.returned[writer] = instanceReturn{previous: previous, id: id, at: now}
+			seen = slices.Delete(seen, i, i+1)
+		} else {
+			restartedFrom = previous
+		}
+		seen = append(seen, id)
+		if len(seen) > maxInstanceHistory {
+			seen = seen[len(seen)-maxInstanceHistory:]
+		}
+		tr.seen[writer] = seen
+	}
+	if r, ok := tr.returned[writer]; ok {
+		if now.Sub(r.at) <= window {
+			return restartedFrom, instanceProblem(r, now)
+		}
+		delete(tr.returned, writer)
+	}
+	return restartedFrom, ""
+}
+
+// retain forgets every writer not in listed, the writers this pass listed,
+// so a long-running monitor doesn't keep each writer it ever saw (#1613
+// review).
+func (tr *instanceTracker) retain(listed map[string]bool) {
+	for w := range tr.seen {
+		if !listed[w] {
+			delete(tr.seen, w)
+		}
+	}
+	for w := range tr.returned {
+		if !listed[w] {
+			delete(tr.returned, w)
+		}
+	}
+}
+
+// listedWriters is the writers a fleet listing names: with a heartbeat,
+// without a usable one, or with one that can't be read.
+func listedWriters(statuses []fleet.WriterStatus, silent []fleet.SilentWriter, unreadable *fleet.UnreadableHeartbeatsError) map[string]bool {
+	listed := make(map[string]bool, len(statuses)+len(silent))
+	for _, st := range statuses {
+		listed[st.WriterID] = true
+	}
+	for _, s := range silent {
+		listed[s.WriterID] = true
+	}
+	if unreadable != nil {
+		for id := range unreadable.Writers {
+			listed[id] = true
+		}
+	}
+	return listed
+}
+
+// instanceProblem says that a writer's heartbeat went back to an instance id
+// it carried before (#1613), and when, if not now.
+func instanceProblem(r instanceReturn, now time.Time) string {
+	when := ""
+	if ago := now.Sub(r.at); ago >= time.Second {
+		when = " " + humanizeAge(ago) + " ago"
+	}
+	return fmt.Sprintf("its heartbeat's instance_id went from %s back to %s%s, which it carried before: two agents are "+
+		"running as this writer, taking turns writing its heartbeat, so it looks fresh while either one runs (#1613)",
+		shortInstanceID(r.previous), shortInstanceID(r.id), when)
 }

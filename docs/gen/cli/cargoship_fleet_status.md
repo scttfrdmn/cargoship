@@ -4,12 +4,24 @@ Show the last-known status of every writer in a fleet
 
 ### Synopsis
 
-List every writer that has reported under the given fleet prefix, with the
-cargoship version it runs (VERSION), the fleet config version it runs (CONFIG,
-"-" for an agent run without a versioned config), how long ago it last checked
-in, whether its most recent cycle was healthy, and its per-source counts. Upgrade
-an agent whose VERSION is behind before re-signing its config with a newer
-release.
+List every writer that has reported under the given fleet prefix, with its
+host (HOST), the start of the instance id its agent draws each time it starts
+(INSTANCE; --json has the whole instance_id), the cargoship version it runs
+(VERSION), the fleet config version it runs (CONFIG, "-" for an agent run
+without a versioned config), how long ago it last checked in (AGE), whether it
+is healthy (HEALTHY), and how many sources it backs up (SOURCES). Upgrade an
+agent whose VERSION is behind before re-signing its config with a newer
+release. An INSTANCE that changes between runs is a restart; one that flips
+between two values is two agents running as one writer (see 'fleet monitor').
+
+A writer is HEALTHY NO when a source failed its last cycle, its heartbeat lists
+no sources, its last config pull was refused (a config_error: it runs the last
+config it adopted), or its clock ran ahead of S3's (below). LAST ERROR is the
+first that applies of: the clock skew, a failing source's error ("source PATH
+failed" when it left none), the refused config pull, and a source's warning
+("warning: ...", for a writer that is still healthy). The table shows what a
+writer wrote with characters that don't print dropped; --json has it as
+written.
 
 AGE is from the earlier of the heartbeat's updated_at, on the writer's clock,
 and when S3 stored it, on S3's (#1418). A writer whose clock ran more than 5m
