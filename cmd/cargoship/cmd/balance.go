@@ -318,8 +318,20 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 		if warning != "" {
 			_, _ = fmt.Fprintf(errOut, "Warning: %s\n", warning)
 		}
+		// #1715: a vacated chunk is deleted at every key it may be at (its
+		// legacy twin, the key it was read at), and S3 answers a delete of a
+		// missing key with success, so counting the deletes said "Deleted 2
+		// of 2" for one chunk. Count, and delete, the objects that exist, as
+		// delete (#1310) and prune (#1454) do.
+		vacated := result.ObsoleteChunkKeys
+		if present, _, perr := existingObjects(ctx, s3Client, bucket, prefix, vacated, nil); perr != nil {
+			_, _ = fmt.Fprintf(errOut, "Warning: couldn't list which of the vacated chunks' keys hold an object, so each "+
+				"key is deleted and counted: %v\n", perr)
+		} else {
+			vacated, deletable = present.only(vacated), present.only(deletable)
+		}
 		deleted, errs := pipeline.DeleteObsoleteChunks(ctx, s3Client, bucket, deletable)
-		p("🧹 Deleted %d of %d vacated chunk(s)\n", deleted, len(result.ObsoleteChunkKeys))
+		p("🧹 Deleted %d of %d vacated chunk(s)\n", deleted, len(vacated))
 		for _, err := range errs {
 			_, _ = fmt.Fprintf(errOut, "Warning: %v (left in place; nothing references it)\n", err)
 		}

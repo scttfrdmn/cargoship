@@ -14,8 +14,8 @@ stored under the KMS key of the data, since it may have replaced an encrypted
 one: `browse` restores nothing, and the shell's `get`, `cat` and `head` fail.
 Find out how it got there, then pass `--trust-plaintext-manifest` if it's
 genuine (see [Recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)).
-`browse` also refuses an upload copied or moved from another upload ID, unless
-`--allow-relocated` is given.
+Both also refuse an upload copied or moved from another upload ID, unless
+`--allow-relocated` is given (`shell` has the flag since v0.52.0).
 
 ## Shell
 
