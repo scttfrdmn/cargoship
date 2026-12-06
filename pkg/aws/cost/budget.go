@@ -555,6 +555,29 @@ func (m *Manager) GetGlobalBudgetStatus() *BudgetStatus {
 	if v, ok := legacyStatus["alert_triggered"].(bool); ok {
 		status.AlertTriggered = v
 	}
+	// A budget period's volume quota (#1716; addPeriodVolume).
+	for key, field := range map[string]*float64{
+		"max_volume_gb":          &status.MaxVolumeGB,
+		"current_volume_gb":      &status.CurrentVolumeGB,
+		"volume_remaining":       &status.VolumeRemaining,
+		"volume_used":            &status.VolumeUsed,
+		"volume_alert_threshold": &status.VolumeAlertThreshold,
+		"daily_volume_burn_rate": &status.DailyVolumeBurnRate,
+		"projected_eop_volume":   &status.ProjectedEOPVolume,
+	} {
+		if v, ok := legacyStatus[key].(float64); ok {
+			*field = v
+		}
+	}
+	for key, field := range map[string]*bool{
+		"over_volume":            &status.OverVolume,
+		"volume_alert_triggered": &status.VolumeAlertTriggered,
+		"will_exceed_volume":     &status.WillExceedVolume,
+	} {
+		if v, ok := legacyStatus[key].(bool); ok {
+			*field = v
+		}
+	}
 	if v, ok := legacyStatus["grant_name"].(string); ok {
 		status.GrantName = v
 	}
