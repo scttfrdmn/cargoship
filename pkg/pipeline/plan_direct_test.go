@@ -40,6 +40,14 @@ func TestPlanDirectUpload(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 			assert.Equal(t, before, cfg, "the plan must not change the caller's config")
 
+			// #1632: and the plan for the workload counted already.
+			n, size, err := EstimateWorkload(context.Background(), root)
+			require.NoError(t, err)
+			got, err = PlanDirectUploadFor(&cfg, root, n, size)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got, "PlanDirectUploadFor")
+			assert.Equal(t, before, cfg, "PlanDirectUploadFor must not change the caller's config")
+
 			// The same choice a started pipeline makes.
 			p := &Pipeline{config: &cfg}
 			applyDirectUploadDefaults(p.config)
@@ -70,6 +78,15 @@ func TestPlanDirectUpload_FileOverSinglePut(t *testing.T) {
 
 	_, err = PlanDirectUpload(ctx, &PipelineConfig{UseRealS3: true, EnableDirectUpload: true}, root)
 	assert.ErrorContains(t, err, "5 GiB", "an explicit direct upload fails up front")
+
+	// #1632: the plan for the workload counted already looks for the file too.
+	n, size, err := EstimateWorkload(ctx, root)
+	require.NoError(t, err)
+	direct, err = PlanDirectUploadFor(auto, root, n, size)
+	require.NoError(t, err)
+	assert.False(t, direct, "PlanDirectUploadFor: automatic direct mode falls back to chunks")
+	_, err = PlanDirectUploadFor(&PipelineConfig{UseRealS3: true, EnableDirectUpload: true}, root, n, size)
+	assert.ErrorContains(t, err, "5 GiB", "PlanDirectUploadFor: an explicit direct upload fails up front")
 }
 
 // TestResult_StoredObjects: one object per file in direct mode, one per chunk

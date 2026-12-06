@@ -22,7 +22,9 @@ stage by stage in a tracing backend.
 - `--tracing-endpoint` — collector address; **required** for the `otlp` exporter,
   which speaks OTLP over gRPC without TLS (for example `localhost:4317`).
 - `--tracing-sample-rate` — fraction of traces to record, `0.0`–`1.0` (default
-  `1.0`, meaning trace every run). Lower it for high-volume automation.
+  `1.0`, meaning trace every run). Lower it for high-volume automation. `0`
+  records none (before v0.52.0 it recorded every trace), and a rate outside the
+  range is refused.
 
 The spans cover the upload as a whole (`upload`), each pipeline stage
 (`pipeline.<stage>`) and each chunk (`pipeline.job`).

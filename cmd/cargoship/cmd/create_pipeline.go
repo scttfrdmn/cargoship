@@ -93,8 +93,9 @@ is set, worker counts are sized from the first directory. --resume and
 	cmd.Flags().String("network-profile", "default", "Network tuning profile: default, aggressive, conservative")
 	cmd.Flags().Bool("http2", true, "Enable HTTP/2")
 	cmd.Flags().Int("http2-max-streams", 250, "Max concurrent HTTP/2 streams per connection")
-	cmd.Flags().Int("max-idle-conns", 100, "Max idle connections per host")
-	cmd.Flags().Duration("idle-conn-timeout", 300*time.Second, "Idle connection timeout")
+	cmd.Flags().Int("max-idle-conns", 100,
+		"Max connections per host, open and idle; 0 sets no limit on connections, and Go's 2 idle")
+	cmd.Flags().Duration("idle-conn-timeout", 300*time.Second, "Idle connection timeout; 0 for no limit")
 
 	// Resume capability flags (Issue #157)
 	cmd.Flags().Bool("resume", false, "Resume a previous incomplete upload")
@@ -169,6 +170,9 @@ func createPipelinePreRunE(cmd *cobra.Command, args []string) error {
 	// #1492: a size the chunker can use, or 0 (adaptive).
 	if mb, _ := cmd.Flags().GetInt64("chunk-size-mb"); mb != 0 && (mb < minChunkSizeMB || mb > maxChunkSizeMB) {
 		return fmt.Errorf("%w: --chunk-size-mb must be 0 (adaptive) or %d-%d, got %d", ErrUsage, minChunkSizeMB, maxChunkSizeMB, mb)
+	}
+	if err := validateCreateUploadNumbers(cmd); err != nil { // #1651
+		return err
 	}
 
 	// Validate progress format
