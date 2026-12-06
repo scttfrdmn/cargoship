@@ -105,3 +105,13 @@ func TestUploadNumberFlags_BoundsAreAccepted(t *testing.T) {
 		assert.NoError(t, validateCreateUploadNumbers(c), "%v", args)
 	}
 }
+
+// TestCreateUpload_HTTP2MaxStreamsSaysItDoesNothing: create upload's
+// --http2-max-streams was copied into HTTPTransportConfig.MaxConcurrentStreams,
+// which the transport never applies (#1651). It is deprecated, as #1044's
+// no-op flags are: hidden from help, and saying so when it is passed.
+func TestCreateUpload_HTTP2MaxStreamsSaysItDoesNothing(t *testing.T) {
+	f := NewCreatePipelineCmd().Flags().Lookup("http2-max-streams")
+	require.NotNil(t, f, "kept, so a script that passes it doesn't break")
+	assert.Contains(t, f.Deprecated, "it has no effect")
+}
