@@ -512,7 +512,7 @@ func TestAccrualLedger_Settle(t *testing.T) {
 	require.Equal(t, day(2027, 3, 1), boundary)
 
 	l := settleLedger()
-	settled := l.Settle(boundary)
+	settled := mustSettle(t, l, boundary)
 	assert.Equal(t, settleLedger(), l, "Settle doesn't change its receiver")
 
 	windows := [][2]time.Time{
@@ -556,9 +556,9 @@ func TestAccrualLedger_Settle(t *testing.T) {
 	require.NoError(t, p.Validate())
 	require.NoError(t, q.Validate())
 
-	assert.Equal(t, settled, settled.Settle(boundary), "idempotent")
+	assert.Equal(t, settled, mustSettle(t, settled, boundary), "idempotent")
 
-	stepped := settleLedger().Settle(day(2027, 2, 1)).Settle(boundary)
+	stepped := mustSettle(t, mustSettle(t, settleLedger(), day(2027, 2, 1)), boundary)
 	assert.Equal(t, settled.Entries, stepped.Entries, "settling in steps")
 	for _, w := range windows {
 		assertSameCost(t, settled.TotalCost(w[0], w[1]), stepped.TotalCost(w[0], w[1]), "stepped "+w[0].Format(time.DateOnly))

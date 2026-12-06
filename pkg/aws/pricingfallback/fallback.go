@@ -45,6 +45,12 @@ func StoragePrice(storageClass config.StorageClass) float64 {
 		return 0.004
 	case config.StorageClassDeepArchive:
 		return 0.00099
+	case "REDUCED_REDUNDANCY":
+		// Not modelled (Classes), but an old record can name it, and the
+		// accrual ledger adopts such a record at this price (#1472): $0.024
+		// for the first TB in the recorded Price List (TimedStorage-RRS-
+		// ByteHrs), above STANDARD's $0.023 the default would give.
+		return 0.024
 	default:
 		return 0.023
 	}
