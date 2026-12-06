@@ -34,7 +34,9 @@ WARNING: This operation is IRREVERSIBLE. All data will be permanently deleted.
 Before deleting, it refuses if the upload is still needed: if a newer
 version chains through it or another upload names its objects (a compacted
 version, or one that reuses its data), or if a manifest under the prefix can't
-be read, so a dependent can't be ruled out. It checks again just before
+be read, so a dependent can't be ruled out. An interrupted upload counts by
+its partial manifest, since resume would finish it on those objects; resume
+it, or delete it, first. It checks again just before
 deleting, after the confirmation prompt. If the uploads under the prefix
 can't be listed at all, it refuses outright.
 

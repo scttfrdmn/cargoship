@@ -45,9 +45,33 @@ func TestDelete_RefusesTheParentOfAnInterruptedVersion(t *testing.T) {
 
 	out, err = runOut(t, NewDeleteCmd(), v1URL, "--region", testRegion, "--yes", "--dry-run")
 	require.Error(t, err, "a dry run reports the refusal too:\n%s", out)
-	assert.Contains(t, err.Error(), v2)
+	assert.Contains(t, out, "would be REFUSED")
+	assert.Contains(t, out, v2)
 
 	out, err = runOut(t, NewDeleteCmd(), v1URL, "--region", testRegion, "--yes", "--allow-dependents")
 	require.NoError(t, err, out)
 	assert.NotContains(t, e.keys(t, prefix), v1Manifest, "--allow-dependents deletes it anyway")
+}
+
+// TestDelete_AnUnreadablePartialManifestIsUnreadable: a partial manifest
+// that can't be read could be an interrupted version of the upload being
+// deleted, so it refuses the delete as an unreadable final manifest does
+// (#919), and --allow-unreadable overrides it.
+func TestDelete_AnUnreadablePartialManifestIsUnreadable(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "unreadable-partial-1625"
+	m, _ := e.uploadChunked(t, prefix)
+	const other = "20261205-0123456789abcdef"
+	e.putObject(t, prefix+"/uploads/"+other+"/"+manifest.PartialManifestFileNameGZ, "cargoship-test 1625 not a manifest")
+	staleListing(t, nil)
+
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + m.UploadID
+	out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
+	require.Error(t, err, out)
+	assert.Contains(t, err.Error(), other)
+	assert.Contains(t, err.Error(), "--allow-unreadable")
+
+	out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes", "--allow-unreadable")
+	require.NoError(t, err, out)
+	assert.NotContains(t, e.keys(t, prefix), manifest.UploadKey(prefix, m.UploadID, manifest.ManifestFileNameGZ))
 }

@@ -25,7 +25,9 @@ same script.
 
 - **`delete` in detail.** It refuses to delete an upload that is still needed:
   one a newer version chains through, or whose objects another upload names. It
-  checks again after the confirmation prompt. `--yes` skips only the prompt.
+  counts an interrupted upload by its partial manifest, since `resume` would
+  finish it on those objects (since v0.52.0). It checks again after the
+  confirmation prompt. `--yes` skips only the prompt.
   - `--allow-dependents` overrides the dependents refusal, and makes those
     uploads unrestorable.
   - `--allow-unreadable` overrides the refusal when a manifest under the prefix

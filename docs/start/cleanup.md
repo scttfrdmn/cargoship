@@ -35,7 +35,9 @@ the other upload's data, so `delete` keeps it and lists it as `Kept`. `delete`
 is scoped to one upload: it won't touch other uploads in the same bucket. It refuses, before and
 again after the prompt, when something still needs the upload: a newer version of a
 `sync` dataset that chains through it, another upload that reuses its objects, or a
-manifest under the prefix it can't read (so it can't rule out a dependent). The
+manifest under the prefix it can't read (so it can't rule out a dependent). Since
+v0.52.0 an interrupted upload counts too, by its partial manifest: `resume` would
+finish it on the objects the delete removes, so resume it, or delete it, first. The
 error names the upload that blocks it. `--allow-dependents` and `--allow-unreadable`
 override those two checks, and leave whatever depended on the upload unrestorable.
 
