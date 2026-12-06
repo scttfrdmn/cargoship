@@ -119,9 +119,12 @@ A file is re-uploaded when either
 - its **size** differs from the manifest, or
 - its **modification time** differs from the manifest. A time that is the recorded
   one rounded down to a coarser filesystem's precision (NTFS's 100 ns, 1 µs,
-  exFAT's 10 ms, 1 s, or FAT's 2 s) counts as the same, so a tree restored onto
-  such a filesystem is not re-uploaded. exFAT, common on external drives, was
-  added in v0.51.0; before, a tree restored onto it was uploaded again in full.
+  1 ms, exFAT's 10 ms, 1 s, or FAT's 2 s), or rounded up to FAT's 2 s, counts as
+  the same, so a tree restored onto such a filesystem is not re-uploaded. exFAT,
+  common on external drives, was added in v0.51.0; before, a tree restored onto it
+  was uploaded again in full. 1 ms (a copy through Java's `File.setLastModified`,
+  some FUSE mounts) and FAT rounded up, as Windows may round it, were added in
+  v0.52.0 ([#1643](https://github.com/scttfrdmn/cargoship/issues/1643)).
 
 This is quick because it never re-reads file contents. Paths are compared in slash
 form on every OS. Before v0.44.0, a Windows sync saw every file below the top level
@@ -372,7 +375,11 @@ nothing, deletes the objects it stored, and fails, naming that version. The next
 run builds on the dataset as it is then. A [`ghostship`](/enterprise/ghost-ship)
 writer that diffs against its local manifest cache can't read its manifests, but
 since v0.51.0 it lists the version it builds on the same way, and uploads a full
-version in the same dataset when that version was deleted.
+version in the same dataset when that version was deleted. Since v0.52.0 it also
+does so when a version whose files the dataset still reads was deleted under it,
+as `cargoship delete --allow-dependents` deletes one
+([#1643](https://github.com/scttfrdmn/cargoship/issues/1643)): it lists which
+uploads under its prefix still hold objects, once a cycle.
 
 Since v0.52.0 a sync also refuses to build on a version whose manifest is stored
 but whose own data objects aren't all

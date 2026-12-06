@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
+	"strings"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
@@ -380,6 +383,19 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 		if errors.As(parent.checkData(cached), &lost) {
 			return cachedParentCheck{gone: true, warning: lost.cacheWarning()}, nil
 		}
+		// #1643: so is one built on a version whose objects it reads that
+		// was deleted, as `delete --allow-dependents` deletes one.
+		gone, err := goneUploads(ctx, p.s3Client, p.bucket, p.prefix, cached)
+		if err != nil {
+			return cachedParentCheck{}, fmt.Errorf("check the versions upload %s builds on: %w", cached.UploadID, err)
+		}
+		if len(gone) > 0 {
+			return cachedParentCheck{gone: true, warning: fmt.Sprintf("upload %s, the version this source's manifest "+
+				"cache builds on, reads files from %s, which %s no longer in s3://%s/%s (deleted, as `cargoship delete "+
+				"--allow-dependents` deletes a version others build on), so the dataset as cached doesn't restore. This "+
+				"cycle uploads every file again as a full version of the dataset instead of chaining to it",
+				cached.UploadID, uploadList(gone), isAre(len(gone)), p.bucket, p.prefix)}, nil
+		}
 		return cachedParentCheck{parent: parent}, nil
 	case errors.As(err, &changed):
 		return cachedParentCheck{gone: true, warning: fmt.Sprintf("upload %s, the version this source's manifest cache "+
@@ -392,6 +408,63 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 			"prints, as `ghostship init --mint` does, which lists its own prefix", cached.UploadID, p.bucket, p.prefix, err)}, nil
 	}
 	return cachedParentCheck{}, err
+}
+
+// goneUploads returns, sorted, the uploads other than cached's own that hold
+// objects cached, the dataset as a manifest cache entry records it, reads, but
+// that no longer hold any object under prefix (#1643): a version under the
+// cached one, deleted with `delete --allow-dependents`. A write-only writer
+// can't read its manifests, so it doesn't see that; it can list its own
+// prefix, and one listing of its uploads/ with a "/" delimiter names every
+// upload that still holds objects. A version whose files a later one all
+// replaced holds none that cached reads, so its delete isn't seen here.
+func goneUploads(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, cached *manifest.Manifest) ([]string, error) {
+	lps := manifest.UploadsPrefixes(prefix)
+	present := make(map[string]bool)
+	for _, lp := range lps {
+		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
+			Prefix: aws.String(lp), Delimiter: aws.String("/")})
+		for pages.HasMorePages() {
+			page, err := pages.NextPage(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("list s3://%s/%s: %w", bucket, lp, err)
+			}
+			for _, cp := range page.CommonPrefixes {
+				present[strings.TrimSuffix(strings.TrimPrefix(aws.ToString(cp.Prefix), lp), "/")] = true
+			}
+		}
+	}
+	seen := make(map[string]bool)
+	var gone []string
+	for _, k := range manifest.OwnObjectKeys(cached, prefix) {
+		for _, lp := range lps {
+			if id, _, ok := manifest.UploadIDFromKey(lp, k); ok {
+				if id != cached.UploadID && !present[id] && !seen[id] {
+					seen[id] = true
+					gone = append(gone, id)
+				}
+				break
+			}
+		}
+	}
+	sort.Strings(gone)
+	return gone, nil
+}
+
+// uploadList names ids, "upload X" or "uploads X, Y".
+func uploadList(ids []string) string {
+	if len(ids) == 1 {
+		return "upload " + ids[0]
+	}
+	return "uploads " + strings.Join(ids, ", ")
+}
+
+// isAre is "is" for one, "are" otherwise.
+func isAre(n int) string {
+	if n == 1 {
+		return "is"
+	}
+	return "are"
 }
 
 // Delta sources reported in syncRunResult.DeltaSource and fleet.SourceStatus.

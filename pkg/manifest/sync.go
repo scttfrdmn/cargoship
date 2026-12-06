@@ -192,17 +192,22 @@ func hasChanged(local FileInfo, manifest FileEntry, opts *SyncOptions) bool {
 //
 // #1004: 100 ns was missing, so a tree recorded with nanosecond times on Linux or
 // macOS and restored onto NTFS read as changed in every file and was re-uploaded
-// in full by the next sync. #1454: the same for exFAT's 10 ms.
+// in full by the next sync. #1454: the same for exFAT's 10 ms. #1643: and for
+// 1 ms, the precision of a copy through Java's File.setLastModified and some
+// FUSE mounts, and for FAT's 2 s rounded up, as Windows may round it.
 func sameModTime(local, recorded time.Time) bool {
 	if local.Equal(recorded) {
 		return true
 	}
-	for _, d := range []time.Duration{ntfsTimePrecision, time.Microsecond, exfatTimePrecision, time.Second, 2 * time.Second} {
+	for _, d := range []time.Duration{ntfsTimePrecision, time.Microsecond, time.Millisecond, exfatTimePrecision, time.Second, fatTimePrecision} {
 		if local.Equal(recorded.Truncate(d)) {
 			return true
 		}
 	}
-	return false
+	// recorded isn't on FAT's grid (Equal above took the time that is), so it
+	// rounds up to the next 2 s.
+	return local.Equal(recorded.Truncate(fatTimePrecision).Add(fatTimePrecision)) &&
+		!recorded.Equal(recorded.Truncate(fatTimePrecision))
 }
 
 // ScanLocalFiles scans a directory and returns file information for sync comparison (Issue #148).
