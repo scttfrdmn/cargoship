@@ -70,6 +70,9 @@ objects, as restore, browse and download read it.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 1 {
+				if err := checkCacheGB(cacheGB); err != nil { // #1651
+					return err
+				}
 				return runArchiveShell(cmd.Context(), args[0], region, cacheGB, trustPlaintext, allowRelocated)
 			}
 			// No S3 URL provided — fall back to the generic CargoShip REPL.
@@ -81,7 +84,7 @@ objects, as restore, browse and download read it.`,
 	}
 
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
-	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, "LRU chunk cache size in GB")
+	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, cacheGBUsage)
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext)
 	addAllowRelocatedFlag(cmd, &allowRelocated)
 	return cmd

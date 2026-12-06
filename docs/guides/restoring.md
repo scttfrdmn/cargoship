@@ -224,8 +224,12 @@ for you and reports the estimated cost:
   more. S3 has no expedited retrieval from DEEP_ARCHIVE, so `--tier expedited` is
   refused before anything is requested when a chunk to restore is in DEEP_ARCHIVE.
 - `--wait` — block until the thaw finishes, then download automatically.
-- `--restore-days` — how many days to keep the restored copy available (default 7).
+- `--restore-days` — how many days to keep the restored copy available (default 7;
+  1 or more).
 - `--max-restore-cost` — abort if the estimated retrieval cost exceeds this USD limit.
+  Leave it out for no cap; a value must be above 0. Before v0.52.0, `0` or a
+  negative value turned the cap off without a word, and `--restore-days 0` or less
+  kept the copy for the default 7 days; each is now a usage error (exit `2`).
   The check runs before any retrieval is requested, so an aborted restore costs nothing.
   It compares the **net** retrieval cost, after your
   [contract pricing](/guides/cost/pricing#contract-pricing).

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -76,6 +77,7 @@ Glacier/Deep Archive support:
 
 Budget controls:
   --max-restore-cost : Abort if estimated retrieval cost exceeds this USD limit
+                       (above 0; leave it out for no cap)
 
 A plaintext manifest beside data stored under a KMS key must itself be stored
 under that key, as CargoShip has stored it since v0.44.0. One stored without it
@@ -124,6 +126,12 @@ Examples:
 			restoreTier, err := s3pkg.ParseRestoreTier(tier)
 			if err != nil {
 				return fmt.Errorf("%w: --tier: %w", ErrUsage, err)
+			}
+			if err := checkGlacierFlags(cmd, restoreDays, maxRestoreCost); err != nil { // #1651
+				return err
+			}
+			if err := checkCacheGB(cacheGB); err != nil {
+				return err
 			}
 
 			// --all restores the whole upload; it is standalone (validated before any
@@ -441,13 +449,13 @@ Examples:
 	cmd.Flags().StringVar(&dvcStage, "dvc-stage", "", "Restore all files produced by this DVC pipeline stage")
 	cmd.Flags().BoolVar(&all, "all", false, "Restore every file recorded in the upload's manifest (disaster recovery); cannot be combined with --hash/--file/--git-commit/--dvc-stage")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
-	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, "LRU chunk cache size in GB (0 = default 10 GB)")
+	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, cacheGBUsage)
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Output restore statistics as JSON")
 	cmd.Flags().StringVar(&tier, "tier", "", "Glacier retrieval tier: expedited (1-5 min; not for DEEP_ARCHIVE), standard (default; 3-5 h, Deep Archive within 12 h), bulk (5-12 h, Deep Archive within 48 h)")
 	cmd.Flags().BoolVar(&wait, "wait", false, "Block until Glacier restoration completes before downloading")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be restored without downloading")
-	cmd.Flags().Float64Var(&maxRestoreCost, "max-restore-cost", 0, "Abort if estimated retrieval cost exceeds this USD amount")
-	cmd.Flags().Int32Var(&restoreDays, "restore-days", 7, "Days to keep Glacier restored copy available")
+	cmd.Flags().Float64Var(&maxRestoreCost, "max-restore-cost", 0, maxRestoreCostUsage)
+	cmd.Flags().Int32Var(&restoreDays, "restore-days", 7, restoreDaysUsage)
 	cmd.Flags().BoolVar(&noVerify, "no-verify", false, "Skip restore-time checksum verification (faster, but won't detect corrupted stored data)")
 	cmd.Flags().BoolVar(&flatten, "flatten", false, "Write restored files by basename into the output dir instead of recreating their directory structure")
 	existing.add(cmd)
@@ -732,8 +740,40 @@ func retrievalCostLines(report *s3pkg.AccessibilityReport, suffix string) string
 	return b.String()
 }
 
+// checkGlacierFlags refuses a --restore-days or --max-restore-cost the run
+// would have changed without a word (#1651), before any S3 request. Days of 0
+// or less became the default 7 (NewGlacierRestorer). A cap of 0 or less turned
+// the cap off, so a user who meant "spend nothing" had no cap; unset is still
+// no cap.
+func checkGlacierFlags(cmd *cobra.Command, days int32, maxCost float64) error {
+	if days < 1 {
+		return fmt.Errorf("%w: --restore-days must be 1 or more, got %d", ErrUsage, days)
+	}
+	if cmd.Flags().Changed("max-restore-cost") && (!(maxCost > 0) || math.IsInf(maxCost, 1)) {
+		return fmt.Errorf("%w: --max-restore-cost must be above 0, got %v: leave it out for no cap", ErrUsage, maxCost)
+	}
+	return nil
+}
+
+// checkCacheGB refuses a --cache-gb the chunk cache can't use (#1651): one
+// below 0, or so large its bytes overflow, became the default 10 GB
+// (manifest.NewChunkCache). 0 is the default.
+func checkCacheGB(gb int64) error {
+	if gb < 0 || gb > math.MaxInt64>>30 {
+		return fmt.Errorf("%w: --cache-gb must be 0 (the default, 10 GB) or more, got %d", ErrUsage, gb)
+	}
+	return nil
+}
+
+// Help texts of the flags checkGlacierFlags and checkCacheGB check.
+const (
+	restoreDaysUsage    = "Days to keep a Glacier restored copy available (1 or more)"
+	maxRestoreCostUsage = "Abort if the estimated retrieval cost exceeds this USD amount (above 0; default: no cap)"
+	cacheGBUsage        = "LRU chunk cache size in GB (0 = default 10 GB)"
+)
+
 // glacierPreflight checks the chunks a restore needs and applies the
-// --max-restore-cost cap (0 = no cap). It sends no RestoreObject: retrieval is
+// --max-restore-cost cap (0, its default, is no cap). It sends no RestoreObject: retrieval is
 // billed, so it is a separate step (requestGlacierRestores) that a caller takes
 // only once the cap and any --dry-run have had their say. Requesting while
 // estimating is how both checks came to run after the money was spent (#973).

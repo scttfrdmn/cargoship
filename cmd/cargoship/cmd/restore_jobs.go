@@ -219,6 +219,9 @@ flag: its download is refused, and the job stays ready for a run with
 		RunE: func(cmd *cobra.Command, args []string) error {
 			jobID := args[0]
 			ctx := context.Background()
+			if err := checkCacheGB(cacheGB); err != nil { // #1651: before the job is looked up
+				return err
+			}
 
 			store, err := restore.NewDefaultStore()
 			if err != nil {
@@ -375,7 +378,7 @@ flag: its download is refused, and the job stays ready for a run with
 		},
 	}
 
-	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, "LRU chunk cache size in GB")
+	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, cacheGBUsage)
 	cmd.Flags().StringVar(&outputOverride, "output", "", "Restore into this directory instead of the one saved with the job")
 	existing.add(cmd)
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext) // #1560

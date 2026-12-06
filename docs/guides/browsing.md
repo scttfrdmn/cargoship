@@ -73,7 +73,9 @@ wrong location. Like `restore`, `get` refuses to replace an existing file unless
 you pass `-f`.
 
 Flags: `-r`/`--region` (default: `AWS_REGION` or the profile, else the bucket's region) and `--cache-gb` to size the LRU
-chunk cache (default 10 GB). Called without an S3 URL, `cargoship shell` starts
+chunk cache (default 10 GB, which `0` also means; below 0 is a usage error, exit `2`,
+on `shell`, `browse`, `restore` and `restore jobs download`; before v0.52.0 it
+became the default). Called without an S3 URL, `cargoship shell` starts
 the generic CargoShip REPL instead of an archive shell.
 
 ## Browse (TUI)
@@ -124,8 +126,10 @@ cargoship browse s3://my-bucket/.../20260721-a1b2c3d4 --tier standard --wait
   `sync` dataset; `S3_URL` is then the bucket and prefix (see
   [Restoring a dataset version](/guides/restoring#restoring-a-dataset-version)).
 - `--wait` — block until the Glacier thaw completes, then download.
-- `--restore-days` — days to keep the restored copy (default 7).
+- `--restore-days` — days to keep the restored copy (default 7; 1 or more).
 - `--max-restore-cost` — abort if the estimated retrieval cost exceeds this USD limit.
+  Leave it out for no cap; a value must be above 0 (`0` turned the cap off before
+  v0.52.0, and is now a usage error, exit `2`, as in `restore`).
   The check runs before any retrieval is requested, against the net cost after your
   [contract pricing](/guides/cost/pricing#contract-pricing). The summary after the
   restore also estimates the
