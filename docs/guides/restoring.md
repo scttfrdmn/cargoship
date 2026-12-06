@@ -164,7 +164,20 @@ The manifest is checked too, before anything is written. Since v0.51.0:
   files would be written under their whole path. Since v0.52.0 restore refuses it
   (exit `1`), and restore, `list` and `verify` name each directory and the
   versions that record it. `--allow-mixed-roots` restores it anyway
-  ([#1713](https://github.com/scttfrdmn/cargoship/issues/1713)).
+  ([#1713](https://github.com/scttfrdmn/cargoship/issues/1713)). The same holds
+  for:
+  - **A compacted chain.** `dataset prune` refuses to compact such a chain, in a
+    dry run too, unless `--allow-mixed-roots`. A compacted chain is one manifest
+    with one root, so readers judge it by its files instead: restore refuses one
+    whose files aren't all under the root it records, and `list` and `verify`
+    name that root and a file outside it. That covers one compacted before
+    v0.52.0.
+  - **`download`.** With no `--files`, `--pattern` or `--shard-ids` it writes
+    every file, as `restore --all` does, so it refuses too. A selector only gets
+    the warning.
+  - **`restore jobs download`.** A job keeps the restore's `--allow-mixed-roots`.
+    One saved without it, as every job before v0.52.0 was, is refused and stays
+    ready for a run with the flag.
 
 For the guarantee this backs and how to audit it yourself, see the
 [Integrity model](/project/integrity).

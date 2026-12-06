@@ -31,6 +31,7 @@ func NewDownloadCmd() *cobra.Command {
 
 		allowRelocated bool // #1426
 		trustPlaintext bool // #1581
+		allowMixed     bool // #1713 review
 	)
 
 	cmd := &cobra.Command{
@@ -57,6 +58,13 @@ under that key, as CargoShip has stored it since v0.44.0. One stored without it
 may have replaced an encrypted manifest (--encrypt-manifest), so download
 refuses it and writes nothing from it; --trust-plaintext-manifest accepts one
 you know is genuine. One written before v0.44.0 gets a warning.
+
+A version whose files don't share one source root (a chain uploaded from
+different directories, or such a chain a prune compacted) gets a warning. With
+no selector, which writes every file as restore --all does, download refuses
+it, as restore does: a file a newer version replaced would come back, and an
+older directory's files would be written under their whole path.
+--allow-mixed-roots downloads them anyway.
 
 Examples:
   # Download all files from an upload
@@ -132,6 +140,14 @@ Examples:
 			m, es, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID, allowRelocated)
 			if err != nil {
 				return err
+			}
+			// #1713 review: with no selector every file is written, as by
+			// restore --all, which refuses a version whose files don't share
+			// one root. A selector chooses the files, and the warning above
+			// says why some land under their whole path.
+			if len(selectors) == 0 && es.mixedRoots.any() && !allowMixed {
+				return es.mixedRoots.refusal("download", uploadID, "re-run with --allow-mixed-roots to download every "+
+					"file anyway, or choose files with --files, --pattern or --shard-ids")
 			}
 
 			// One extractor selects and downloads. Both storage layouts go
@@ -292,6 +308,7 @@ Examples:
 	existing.add(cmd)
 	addAllowRelocatedFlag(cmd, &allowRelocated)
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext)
+	addAllowMixedRootsFlag(cmd, &allowMixed, "Download every file of") // #1713 review
 
 	return cmd
 }

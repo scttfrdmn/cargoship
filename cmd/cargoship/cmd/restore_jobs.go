@@ -204,6 +204,7 @@ func newRestoreJobsDownloadCmd() *cobra.Command {
 	var existing existingFileFlags // #915
 	var trustPlaintext bool        // #1560
 	var allowRelocated bool        // #1619
+	var allowMixed bool            // #1713 review
 
 	cmd := &cobra.Command{
 		Use:   "download <job-id>",
@@ -214,7 +215,12 @@ The job must be in 'ready' status (run 'restore jobs check' first if unsure).
 A job saved by 'restore --allow-relocated' downloads the copied or moved
 upload as that restore read it. A job saved before v0.52.0 doesn't record the
 flag: its download is refused, and the job stays ready for a run with
---allow-relocated.`,
+--allow-relocated.
+
+Likewise a job saved by 'restore --allow-mixed-roots' downloads a version whose
+files don't share one source root. A job saved without it, as every job
+before v0.52.0 was, is refused for such a version, and stays ready for a run
+with --allow-mixed-roots.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			jobID := args[0]
@@ -284,6 +290,18 @@ flag: its download is refused, and the job stays ready for a run with
 				job.Error = err.Error()
 				_ = store.Save(job)
 				return fmt.Errorf("load manifest: %w", err)
+			}
+			// #1713 review: as restore refuses it, with the restore's
+			// --allow-mixed-roots, saved with the job, or this run's. Nothing
+			// is written, so the job stays ready for a run with the flag.
+			if es.mixedRoots.any() && !job.AllowMixedRoots && !allowMixed {
+				refusal := es.mixedRoots.refusal("download", uploadID, fmt.Sprintf("re-run `cargoship restore jobs "+
+					"download %s --allow-mixed-roots` to download it anyway", jobID))
+				job.Status = restore.JobStatusReady
+				if sErr := store.Save(job); sErr != nil {
+					return fmt.Errorf("%w (and the job couldn't be set back to ready: %v)", refusal, sErr)
+				}
+				return refusal
 			}
 
 			maxCacheBytes := cacheGB * 1024 * 1024 * 1024
@@ -378,8 +396,9 @@ flag: its download is refused, and the job stays ready for a run with
 	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, "LRU chunk cache size in GB")
 	cmd.Flags().StringVar(&outputOverride, "output", "", "Restore into this directory instead of the one saved with the job")
 	existing.add(cmd)
-	addTrustPlaintextManifestFlag(cmd, &trustPlaintext) // #1560
-	addAllowRelocatedFlag(cmd, &allowRelocated)         // #1619
+	addTrustPlaintextManifestFlag(cmd, &trustPlaintext)  // #1560
+	addAllowRelocatedFlag(cmd, &allowRelocated)          // #1619
+	addAllowMixedRootsFlag(cmd, &allowMixed, "Download") // #1713 review: for a job saved without it
 	return cmd
 }
 

@@ -20,6 +20,14 @@ the mode follows the whole source tree's file count and size at each version,
 and --direct-upload, --force-direct-upload and --encrypt-manifest
 (https://github.com/scttfrdmn/cargoship/issues/1269).
 
+A kept version whose chain's versions were uploaded from different source
+directories (an upload --incremental --prev-manifest of a parent from another
+directory) isn't compacted, so the prune is refused, in a dry run too: the
+compacted manifest would merge both into one, with one root. Restore refuses
+such a chain, and --allow-mixed-roots compacts it anyway; readers still name
+the files outside the root it records, and restore refuses it without the
+same flag.
+
 ```
 cargoship dataset prune S3_URL --dataset-id ID --keep-last N [flags]
 ```
@@ -27,6 +35,7 @@ cargoship dataset prune S3_URL --dataset-id ID --keep-last N [flags]
 ### Options
 
 ```
+      --allow-mixed-roots   Compact a kept version whose chain's versions were uploaded from different source directories into one manifest (restore then refuses it, and readers warn, without the same flag)
       --dataset-id string   Dataset ID to prune (from 'cargoship dataset list')
       --dry-run             Preview what would be pruned without deleting
       --force               Skip the confirmation prompt

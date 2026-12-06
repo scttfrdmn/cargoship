@@ -39,7 +39,10 @@ directories (an upload --incremental --prev-manifest of a parent uploaded from
 another directory) is refused: files are matched by their whole path, so a
 file a newer version replaced would come back, and an older directory's files
 would be written under their whole path. --allow-mixed-roots restores it
-anyway. Restore, list and verify name each directory and its versions.
+anyway. Restore, list and verify name each directory and its versions. So is
+a version a prune compacted from such a chain, whose files aren't all under
+the source root its manifest records; restore, list and verify name that root
+and a file outside it.
 
 Examples:
   # Restore a file by its MD5 hash
@@ -75,7 +78,7 @@ cargoship restore S3_URL OUTPUT_DIR [flags]
 
 ```
       --all                        Restore every file recorded in the upload's manifest (disaster recovery); cannot be combined with --hash/--file/--git-commit/--dvc-stage
-      --allow-mixed-roots          Restore a version whose chain's versions were uploaded from different source directories: files a newer version replaced come back, and an older directory's files are written under their whole path
+      --allow-mixed-roots          Restore a version whose chain's versions were uploaded from different source directories, or a prune compacted such a chain: files a newer version replaced come back, and an older directory's files are written under their whole path
       --allow-relocated            Read an upload copied or moved here whose manifest records another upload ID, from its own objects (keys under the recorded upload's uploads/<id>/ are read under this upload's)
       --as-of string               With --dataset-id: restore the newest version made on or before this day (YYYY-MM-DD, in the local time zone)
       --cache-gb int               LRU chunk cache size in GB (0 = default 10 GB) (default 10)

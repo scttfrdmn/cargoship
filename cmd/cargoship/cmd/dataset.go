@@ -44,7 +44,7 @@ read-only; 'prune' performs destructive, irreversible garbage collection.`,
 func newDatasetPruneCmd() *cobra.Command {
 	var region, datasetID string
 	var keepLast int
-	var dryRun, force bool
+	var dryRun, force, allowMixed bool
 	cmd := &cobra.Command{
 		Use:   "prune S3_URL --dataset-id ID --keep-last N",
 		Short: "Delete old versions of a dataset, keeping the newest N (garbage collection)",
@@ -62,7 +62,15 @@ datasets and mixed direct/chunked chains are not yet supported. A chain is mixed
 when some versions were stored as direct uploads and others packed into chunks:
 the mode follows the whole source tree's file count and size at each version,
 and --direct-upload, --force-direct-upload and --encrypt-manifest
-(https://github.com/scttfrdmn/cargoship/issues/1269).`,
+(https://github.com/scttfrdmn/cargoship/issues/1269).
+
+A kept version whose chain's versions were uploaded from different source
+directories (an upload --incremental --prev-manifest of a parent from another
+directory) isn't compacted, so the prune is refused, in a dry run too: the
+compacted manifest would merge both into one, with one root. Restore refuses
+such a chain, and --allow-mixed-roots compacts it anyway; readers still name
+the files outside the root it records, and restore refuses it without the
+same flag.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
@@ -134,6 +142,11 @@ and --direct-upload, --force-direct-upload and --encrypt-manifest
 			_, _ = fmt.Fprintf(out, "  Prune: %s\n", versionLabels(plan.Prune))
 			for _, id := range plan.CompactIDs {
 				_, _ = fmt.Fprintf(out, "  Compact: upload %s is rewritten self-contained (backup .pre-compact.bak) before its ancestors are removed.\n", id)
+			}
+			// #1713 review: compaction bakes a chain's roots into one
+			// manifest, where readers can't tell its versions apart.
+			if err := mixedCompactions(ctx, out, plan, fetch, allowMixed); err != nil {
+				return err
 			}
 			// #1637: an object a balance before #1637 wrote is at its prior
 			// key, and is deleted there; it is one of the data objects.
@@ -220,6 +233,9 @@ and --direct-upload, --force-direct-upload and --encrypt-manifest
 	cmd.Flags().IntVar(&keepLast, "keep-last", 0, "Keep the newest N versions; delete older ones (required, >= 1)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Preview what would be pruned without deleting")
 	cmd.Flags().BoolVar(&force, "force", false, "Skip the confirmation prompt")
+	cmd.Flags().BoolVar(&allowMixed, "allow-mixed-roots", false,
+		"Compact a kept version whose chain's versions were uploaded from different source directories into one manifest "+
+			"(restore then refuses it, and readers warn, without the same flag)")
 	return cmd
 }
 
@@ -283,6 +299,53 @@ func prunedManifestKeys(prefix string, plan *manifest.PrunePlan) []string {
 		}
 	}
 	return keys
+}
+
+// mixedCompactions refuses a prune of plan whose compaction would merge a
+// kept version's chain of different source roots into one manifest, unless
+// allow (#1713 review). compactVersion writes MergeChain(chain) with no
+// parent and the newest version's root, so MixedSourceRoots, which readers
+// judge a chain by, then sees one version; restore refused the chain, and
+// would write the compacted one silently, bringing back files a newer
+// version replaced. With allow, it says so on out and goes ahead: readers
+// see the compacted manifest's files outside its root (OutsideSourceRoot).
+func mixedCompactions(ctx context.Context, out io.Writer, plan *manifest.PrunePlan, fetch manifest.ChainFetcher, allow bool) error {
+	var mixed []string
+	for _, id := range plan.CompactIDs {
+		target, err := fetch(ctx, id)
+		if err != nil {
+			return fmt.Errorf("load compaction target %s: %w", id, err)
+		}
+		chain, err := manifest.ResolveChain(ctx, target, fetch)
+		if err != nil {
+			return fmt.Errorf("resolve chain of %s: %w", id, err)
+		}
+		roots := manifest.MixedSourceRoots(chain)
+		if roots == nil {
+			continue
+		}
+		named := make([]string, len(roots))
+		for i, r := range roots {
+			named[i] = fmt.Sprintf("%s in %s", r.SourcePath, strings.Join(r.UploadIDs, ", "))
+		}
+		mixed = append(mixed, fmt.Sprintf("upload %s's chain records %d source roots (%s)", id, len(roots),
+			strings.Join(named, "; ")))
+	}
+	if len(mixed) == 0 {
+		return nil
+	}
+	if allow {
+		for _, m := range mixed {
+			_, _ = fmt.Fprintf(out, "  ⚠️  Compact: %s. --allow-mixed-roots is set, so they are merged into one manifest: "+
+				"restore refuses it, and readers warn, without the same flag.\n", m)
+		}
+		return nil
+	}
+	return fmt.Errorf("refusing to prune: compacting would merge a chain uploaded from different source directories "+
+		"into one manifest with one root, where its versions can no longer be told apart: %s. A restore of it would "+
+		"bring back files a newer version replaced, and write an older root's files under their whole path (#1713). "+
+		"Re-run with --allow-mixed-roots to compact it anyway; restore then refuses it, and readers warn, without the "+
+		"same flag", strings.Join(mixed, "; "))
 }
 
 // compactVersion rewrites the upload's manifest as a self-contained (full)
