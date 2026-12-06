@@ -664,11 +664,12 @@ func downloadedLine(m *manifest.Manifest, n int64) string {
 }
 
 // chunkRestorer returns the Glacier restorer for the chunks se restores. It
-// also looks for a chunk at its pre-#1012 location, as se's downloads do, so
-// an archive synced to a slashed prefix passes the pre-flight (#1105).
+// also looks for a chunk at its other locations, as se's downloads do, so an
+// archive synced to a slashed prefix (#1105), or one with chunks where an
+// earlier release's resolution named them (#1637), passes the pre-flight.
 func chunkRestorer(c s3pkg.GlacierS3Client, days int32, se *manifest.SelectiveExtractor) *s3pkg.GlacierRestorer {
 	gr := s3pkg.NewGlacierRestorer(c, days)
-	gr.AltKey = se.LegacyObjectKey
+	gr.AltKeys = se.AlternateObjectKeys
 	// #1391: the retrieval estimate, and the --max-restore-cost cap, are net
 	// of the config file's contract pricing.
 	gr.Contract = userContract()

@@ -128,8 +128,8 @@ field-level signal, but the key extension is always definitive.
 
 By default the archiver cuts each compressed chunk's zstd stream into
 independently decodable frames — a new frame once 16 MiB of uncompressed bytes
-have accumulated (`upload --frame-size N` changes the size; `0` writes a single
-frame) — and records a **frame index** in the manifest. A reader can then fetch
+have accumulated (`upload --frame-size N` changes the size, to at least 64 KiB;
+`0` writes a single frame) — and records a **frame index** in the manifest. A reader can then fetch
 and decode just the frames that hold one file, instead of the whole chunk. A
 single-frame chunk (`--frame-size 0`, a plain `.tar` chunk, or a pre-2.1 archive)
 has no index, so restoring one file from it means reading the whole object.

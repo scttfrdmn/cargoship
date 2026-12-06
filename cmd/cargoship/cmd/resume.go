@@ -101,11 +101,15 @@ Each state file contains upload progress, configuration, and file hashes.
 				// #1294: the files left are one object each if the upload stores
 				// them directly. The plan needs no clients.
 				var objects int64
+				var classes []cargoconfig.StorageClass
 				if costMgr != nil {
-					objects = gateObjects(ctx, newResumePipelineConfig(state, nil, nil), state.SourceDir,
-						int(max(state.TotalFiles-state.CompletedFiles, 0)))
+					cfg := newResumePipelineConfig(state, nil, nil)
+					objects = gateObjects(ctx, cfg, state.SourceDir, int(max(state.TotalFiles-state.CompletedFiles, 0)))
+					// #1607: the state restores --auto-tier, so the rest can land in
+					// any class it reaches, priced at the dearest as upload's is (#1443).
+					classes = autoTierClasses(cfg.TierSelector)
 				}
-				load := budgetLoad{sizeGB: float64(remaining) / (1024 * 1024 * 1024), objects: objects}
+				load := budgetLoad{sizeGB: float64(remaining) / (1024 * 1024 * 1024), objects: objects, classes: classes}
 				if err := enforceBudgetCaps(ctx, costMgr, projectID, cargoconfig.StorageClass(state.StorageClass), state.Region, load); err != nil {
 					return err
 				}
@@ -175,11 +179,18 @@ Each state file contains upload progress, configuration, and file hashes.
 				return fmt.Errorf("resume did not complete successfully")
 			}
 			// #991: an interrupted upload records no cost, so the completed upload
-			// is recorded whole, as upload would have.
+			// is recorded whole, as upload would have. #1607: per class, as upload
+			// records it (#1497): the state restores --auto-tier, and result counts
+			// the chunks the interrupted runs stored too. And with its --tag values.
+			bytes := resumedUploadBytes(pipe.GetManifest(), max(state.TotalBytes, result.TotalBytes))
+			var tags map[string]string
+			if state.Settings != nil {
+				tags = state.Settings.Tags
+			}
 			recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 				projectID: projectID, storageClass: state.StorageClass, region: state.Region,
-				uploadID: state.UploadID, objects: result.StoredObjects(),
-				bytes: resumedUploadBytes(pipe.GetManifest(), max(state.TotalBytes, result.TotalBytes)),
+				uploadID: state.UploadID, objects: result.StoredObjects(), bytes: bytes,
+				usage: uploadClassUsage(state.StorageClass, result, bytes), tags: tags,
 			})
 			fmt.Printf("✅ Upload %s resumed and completed.\n", uploadID)
 			return nil

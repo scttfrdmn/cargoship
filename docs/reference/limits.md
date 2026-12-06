@@ -55,7 +55,11 @@ no flags to change it. See
   decodable zstd frames, so restoring one file fetches only the frames that hold
   it, with a ranged GET. `upload --frame-size` changes it (`64MiB`, for example),
   and `0` turns framing off. A value of 8 EiB or more exits `2`; before v0.51.0
-  it wrapped negative and turned framing off without a word. See
+  it wrapped negative and turned framing off without a word. Since v0.52.0 a
+  value under 64 KiB, other than `0`, exits `2` too
+  ([#1627](https://github.com/scttfrdmn/cargoship/issues/1627)). Before that,
+  `--frame-size 16`, meant as MiB, cut a frame every 16 bytes: more compressed
+  bytes than the source, and a manifest that can run out of memory. See
   [the frame index](/reference/format/compression#random-access-frame-index-format-2-1).
 
 ## Shards and upload concurrency

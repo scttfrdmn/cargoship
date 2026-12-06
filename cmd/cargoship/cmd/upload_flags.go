@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/spf13/cobra"
@@ -53,6 +55,29 @@ func validateShardStrategy(name string) error {
 		return fmt.Errorf("%w: --shard-strategy: %w", ErrUsage, err)
 	}
 	return nil
+}
+
+// minFrameSize is the smallest --frame-size but 0 (#1627): 64 KiB.
+const minFrameSize = 64 << 10
+
+// validateFrameSize checks --frame-size's value s, parsed to n bytes
+// (#1627): 0 (no frame index), or at least 64 KiB. Only the largest value
+// was bounded, so `--frame-size 16`, meant as MiB, framed every 16 bytes: 4
+// MB of source became 256,684 frames, a compressed size 1.8 times the source
+// and a 66 MB manifest. A smaller value is a usage error that suggests the
+// MiB value s's number likely meant. Every command that takes --frame-size
+// calls it; upload is the only one, and no config key sets the frame size.
+func validateFrameSize(s string, n uint64) error {
+	if n == 0 || n >= minFrameSize {
+		return nil
+	}
+	hint := "the default is 16MiB"
+	num := strings.TrimSpace(strings.TrimRightFunc(strings.TrimSpace(s), unicode.IsLetter))
+	if v, err := strconv.ParseFloat(num, 64); err == nil && v >= 1 && v <= 1024 {
+		hint = "did you mean " + num + "MiB?"
+	}
+	return fmt.Errorf("%w: --frame-size %q is %d bytes, and a frame size is 0 (no frame index) or at least 64KiB; %s",
+		ErrUsage, s, n, hint)
 }
 
 // chunkShapingFlags are upload's flags that act only on chunks. A direct-mode

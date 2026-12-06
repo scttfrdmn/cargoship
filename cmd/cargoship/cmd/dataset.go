@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -125,6 +127,7 @@ and --direct-upload, --force-direct-upload and --encrypt-manifest
 			}
 
 			deletionKeys := pruneDeletionKeys(prefix, plan)
+			priors := plan.PrunablePriorKeys()
 
 			_, _ = fmt.Fprintf(out, "Dataset %s: keep %d newest, prune %d older version(s).\n", datasetID, len(plan.Keep), len(plan.Prune))
 			_, _ = fmt.Fprintf(out, "  Keep:  %s\n", versionLabels(plan.Keep))
@@ -132,7 +135,13 @@ and --direct-upload, --force-direct-upload and --encrypt-manifest
 			for _, id := range plan.CompactIDs {
 				_, _ = fmt.Fprintf(out, "  Compact: upload %s is rewritten self-contained (backup .pre-compact.bak) before its ancestors are removed.\n", id)
 			}
-			_, _ = fmt.Fprintf(out, "  Delete: %d data object(s) + %d pruned manifest(s).\n", len(plan.PrunableObjectKeys()), len(plan.Prune))
+			// #1637: an object a balance before #1637 wrote is at its prior
+			// key, and is deleted there; it is one of the data objects.
+			atPrior := ""
+			if len(priors) > 0 {
+				atPrior = fmt.Sprintf(" (%d may be at an earlier release's key)", len(priors))
+			}
+			_, _ = fmt.Fprintf(out, "  Delete: %d data object(s)%s + %d pruned manifest(s).\n", len(plan.PrunableObjectKeys()), atPrior, len(plan.Prune))
 
 			if dryRun {
 				_, _ = fmt.Fprintln(out, "\n🔍 Dry run — nothing deleted.")
@@ -147,7 +156,13 @@ and --direct-upload, --force-direct-upload and --encrypt-manifest
 			if err != nil {
 				return fmt.Errorf("unable to list the objects of the pruned versions, so nothing was changed: %w", err)
 			}
-			deletionKeys = present.only(deletionKeys)
+			// #1637: an object at an earlier release's key is deleted only
+			// when it can't be another upload's.
+			deletionKeys, keptPriors, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), present.only(deletionKeys), priors, present)
+			if err != nil {
+				return fmt.Errorf("unable to check the objects of the pruned versions, so nothing was changed: %w", err)
+			}
+			printKeptPriors(out, keptPriors)
 			if !force {
 				_, _ = fmt.Fprintf(out, "\n⚠️  This permanently deletes %d objects. Type 'yes' to confirm: ", len(deletionKeys))
 				reader := bufio.NewReader(os.Stdin)
@@ -188,6 +203,13 @@ and --direct-upload, --force-direct-upload and --encrypt-manifest
 			//    no other manifest here names (#1022): a version compacted by an
 			//    earlier aborted prune, or a legacy dataset that one split in two.
 			deletionKeys = keysNotNamedBy(deletionKeys, after, plan.Prune, prefix)
+			//    #1637: and no upload stored at an earlier release's key
+			//    meanwhile.
+			deletionKeys, keptNow, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), deletionKeys, priors, present)
+			if err != nil {
+				return fmt.Errorf("unable to re-check the objects of the pruned versions, so nothing was deleted: %w", err)
+			}
+			printKeptPriors(out, keptNow)
 			deleted, err := deleteS3Objects(ctx, s3Client, bucket, deletionKeys)
 			_, _ = fmt.Fprintf(out, "✅ Pruned %d version(s); deleted %d object(s).\n", len(plan.Prune), deleted)
 			return err
@@ -214,13 +236,30 @@ and --direct-upload, --force-direct-upload and --encrypt-manifest
 // chunks there (restore reads them there, #1113), so each data key's legacy
 // slashed form is deleted too; deleting one that doesn't exist is a no-op. A twin
 // a kept version names is left alone.
+//
+// #1637: so is the PriorObjectKey of each chunk a balance before #1637 may have
+// stored there (plan.PrunablePriorKeys). The prune deletes one only when it
+// can't be another upload's (deletablePriors).
 func pruneDeletionKeys(prefix string, plan *manifest.PrunePlan) []string {
 	data := plan.PrunableObjectKeys()
 	keys := append([]string{}, data...)
+	seen := make(map[string]bool, len(data))
+	for _, k := range data {
+		seen[k] = true
+	}
+	add := func(k string) {
+		if !seen[k] {
+			seen[k] = true
+			keys = append(keys, k)
+		}
+	}
 	for _, k := range data {
 		if legacy, ok := manifest.LegacySlashedKey(prefix, k); ok && !plan.KeepObjectKeys[legacy] {
-			keys = append(keys, legacy)
+			add(legacy)
 		}
+	}
+	for _, prior := range slices.Sorted(maps.Keys(plan.PrunablePriorKeys())) {
+		add(prior)
 	}
 	return append(keys, prunedManifestKeys(prefix, plan)...)
 }
@@ -270,6 +309,13 @@ func compactVersion(ctx context.Context, s3Client *s3.Client, bucket, prefix, up
 		return fmt.Errorf("resolve chain of %s: %w", uploadID, err)
 	}
 	merged := manifest.MergeChain(chain)
+	// #1637: a direct upload before v0.31.0 recorded full keys, which only
+	// its own format reads as such; written into this one, some would name
+	// another object.
+	if paths := manifest.UnrecordableFullKeys(merged); len(paths) > 0 {
+		return fmt.Errorf("compaction of %s: %d file(s) a direct upload before v0.31.0 stored, such as %s, "+
+			"are at keys a compacted manifest can't name, so it isn't compacted", uploadID, len(paths), paths[0])
+	}
 	if err := recordRealChunkSizes(ctx, s3Client, bucket, prefix, merged); err != nil {
 		return fmt.Errorf("compaction of %s: %w", uploadID, err)
 	}
