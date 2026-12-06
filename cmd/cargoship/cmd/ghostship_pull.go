@@ -284,19 +284,27 @@ func (p *configPuller) unsavedRefusal(version int, ref *configReference, err err
 	if ref != nil {
 		instead = fmt.Sprintf("the last one saved is version %d", ref.cfg.Version)
 	}
+	fix := fmt.Sprintf("Make %s writable by the agent's user", p.store.Dir())
+	if errors.Is(err, fleet.ErrBaselineSuperseded) { // #1614
+		instead = "the saved one is newer"
+		fix = "The next cycle reloads it first, and checks the pulled config against it"
+	}
 	return fmt.Errorf("refusing config version %d: could not save it as this writer's baseline (%w). A writer adopts "+
 		"only a config it can save, because every later start checks the pulled config against the saved one for a "+
-		"rollback, an unbound signature and a scope widening (#1027, #1419); %s. Make %s writable by the agent's user",
-		version, err, instead, p.store.Dir())
+		"rollback, an unbound signature and a scope widening (#1027, #1419); %s. %s",
+		version, err, instead, fix)
 }
 
 // savePins persists a as the writer's baseline, with its pins (#1359): the
-// cycle that pins a followed link saves them at once.
+// cycle that pins a followed link saves them at once. An error wrapping
+// fleet.ErrBaselineSuperseded means the saved baseline is of a higher version
+// than a, adopted by another process for this writer (#1614): the caller
+// reloads it before it saves again.
 func (p *configPuller) savePins(a *adoptedConfig) error {
 	return p.store.Save(fleet.Baseline{
 		Control: p.control(), WriterID: p.writerID, Version: a.cfg.Version,
 		Config: a.raw, Signature: a.signature, AdoptedAt: a.adoptedAt, RootLinks: a.rootLinks,
-	})
+	}, p.pub)
 }
 
 // refusePulledConfig returns why a writer must not adopt next in place of prev,

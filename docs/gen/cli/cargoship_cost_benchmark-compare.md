@@ -17,7 +17,8 @@ The ratios are your inputs, not measurements: measure them on a sample of your
 data. Prices are AWS's (the Price List, else CargoShip's built-in table), less
 any contract pricing set under cost_control.pricing.
 
-Output format is JSON for easy integration with benchmark scripts.
+Output format is JSON for easy integration with benchmark scripts. --chart
+prints text charts instead, so it can't go with --json (exit 2).
 
 Examples:
   # Compare CargoShip (3:1 compression) vs competitor (no compression)

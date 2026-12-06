@@ -185,6 +185,13 @@ unattended agents:
   writer's config doesn't verify for another. The last-good config is saved locally, so a
   restart or a `--once` run still refuses a widening, a lower `version` (a replayed older
   config), or an unbound old-format signature once a bound one was adopted.
+- **A signature proves who wrote a config, not that it's current.** Signed configs carry
+  no time, so anyone who can write a writer's control prefix can withhold a newer config,
+  or hold the agent on an older signed version it hasn't passed yet. The agent reports no
+  error for that: it runs a config it verified. Spot it with `fleet status`, which shows
+  each writer's config version (CONFIG; `config_version` in `--json`): one behind the version you published is held back.
+  Signed freshness (a signing time and an expiry) is
+  [#1712](https://github.com/scttfrdmn/cargoship/issues/1712).
 - **Break-glass restore is separate.** Recovery uses a distinct role with bucket read +
   `kms:Decrypt`, never the write-only agent identity — so decryption capability isn't sitting
   on the backup boxes.
