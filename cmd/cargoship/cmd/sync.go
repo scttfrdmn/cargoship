@@ -188,6 +188,15 @@ version instead.
 			if err != nil {
 				return fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err) // #1331
 			}
+			// #1611: with a writer id the URL is a fleet base, read as `ghostship
+			// run SOURCE_DIR S3_URL` reads it (parseFleetBase): one with a "." or
+			// ".." segment, which s3://b/a/.. made the bucket root's
+			// writers/<id>/, or a writers segment (#1424) is refused.
+			if resolvedWriterID != "" {
+				if _, prefix, err = parseFleetBase(s3URL); err != nil {
+					return fleetURLUsage("S3 URL", err)
+				}
+			}
 			prefix = pipeline.WriterPrefix(prefix, resolvedWriterID)
 			// #1012: one form of the prefix for every key. As typed, "s3://b" and
 			// "s3://b/p/" put the manifest at "/uploads/…" and "p//uploads/…".
