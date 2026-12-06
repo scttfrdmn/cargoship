@@ -28,6 +28,9 @@ func TestLostCachedParent(t *testing.T) {
 		listed  []string // keys under p/
 		unnamed []string // nil: not rewritten
 		intact  bool     // checkData finds nothing gone
+		// noneUnnamed: every object stored is one the cache names, at one of
+		// the keys a read finds it at.
+		noneUnnamed bool
 	}{
 		{name: "balanced: a cached chunk vacated, new ones stored", cached: []string{chunk0, chunk1},
 			listed: []string{own + chunk1, own + "shard-2/chunk-rebalance-3.tar.zst", own + "shard-3/chunk-rebalance-4.tar.zst",
@@ -39,7 +42,13 @@ func TestLostCachedParent(t *testing.T) {
 			listed: []string{own + manifest.ManifestFileNameGZ, own + manifest.PartialManifestFileNameGZ,
 				own + manifest.EncryptedManifestFileNameGZ, "p//uploads/" + parent + "/" + manifest.ManifestFileNameGZ}},
 		{name: "a named chunk at its pre-#1012 key isn't unnamed", cached: []string{chunk0, chunk1},
-			listed: []string{"p//uploads/" + parent + "/" + chunk1, own + manifest.ManifestFileNameGZ}},
+			listed: []string{"p//uploads/" + parent + "/" + chunk1, own + manifest.ManifestFileNameGZ}, noneUnnamed: true},
+		// #1758 round 4, nit 3: a kept chunk at its legacy key is named, so
+		// it doesn't spoil a balance's shape.
+		{name: "balanced, with a kept chunk at its pre-#1012 key", cached: []string{chunk0, chunk1},
+			listed: []string{"p//uploads/" + parent + "/" + chunk1, own + "shard-2/chunk-rebalance-3.tar.zst",
+				own + manifest.ManifestFileNameGZ},
+			unnamed: []string{own + "shard-2/chunk-rebalance-3.tar.zst"}},
 		// A balance whose manifest write failed leaves its new chunks, and the
 		// manifest it didn't replace still has all of its own.
 		{name: "nothing gone is nothing rewritten", cached: []string{chunk0},
@@ -73,10 +82,11 @@ func TestLostCachedParent(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: parent, Bucket: "b", Prefix: "p"}
+			m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: parent, Bucket: "b", Prefix: "p",
+				Shards: []manifest.ShardEntry{{ID: 0}, {ID: 1}, {ID: 2}, {ID: 3}}}
 			for i, k := range tt.cached {
 				key := "uploads/" + parent + "/" + k
-				m.Chunks = append(m.Chunks, manifest.ChunkEntry{ID: i, S3Key: key})
+				m.Chunks = append(m.Chunks, manifest.ChunkEntry{ID: i, S3Key: key, ShardID: i})
 				m.Files = append(m.Files, manifest.FileEntry{Path: k + ".txt", S3Key: key, ChunkID: i})
 			}
 			for _, k := range tt.direct {
@@ -92,6 +102,9 @@ func TestLostCachedParent(t *testing.T) {
 				return
 			}
 			require.False(t, tt.intact, "checkData finds %v gone", lost.lost)
+			if tt.noneUnnamed {
+				assert.Empty(t, p.unnamedData(m))
+			}
 			cp := lostCachedParent(p, m, lost)
 			if tt.unnamed == nil {
 				assert.True(t, cp.gone, "#1638's lost data")
