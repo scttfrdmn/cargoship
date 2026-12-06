@@ -157,6 +157,14 @@ The manifest is checked too, before anything is written. Since v0.51.0:
   copied or moved from that upload, and the keys it names are that upload's.
   Restore refuses it (exit `1`); `--allow-relocated` reads it from this upload's
   own objects instead.
+- **A chain uploaded from more than one directory.** An `upload --incremental
+  --prev-manifest` of a parent uploaded from another directory made a chain whose
+  versions record different source roots. Files are matched by their whole path,
+  so a file a newer version replaced would come back, and an older directory's
+  files would be written under their whole path. Since v0.52.0 restore refuses it
+  (exit `1`), and restore, `list` and `verify` name each directory and the
+  versions that record it. `--allow-mixed-roots` restores it anyway
+  ([#1713](https://github.com/scttfrdmn/cargoship/issues/1713)).
 
 For the guarantee this backs and how to audit it yourself, see the
 [Integrity model](/project/integrity).

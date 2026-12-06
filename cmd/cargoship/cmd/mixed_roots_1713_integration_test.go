@@ -65,6 +65,7 @@ func TestReaders_AChainOfTwoSourceRootsIsLoud(t *testing.T) {
 	dest := t.TempDir()
 	out, err = runOut(t, NewRestoreCmd(), url, dest, "--all", "--region", testRegion)
 	if assert.Error(t, err, "restore wrote a chain of two roots without a word:\n%s", out) {
+		t.Logf("%s%v", out, err)
 		assert.ErrorContains(t, err, "--allow-mixed-roots")
 		assert.ErrorContains(t, err, first.SourcePath)
 		assert.ErrorContains(t, err, m2.SourcePath)

@@ -110,6 +110,7 @@ JSON output (--json):
 				return err
 			}
 			_, _ = fmt.Fprint(progress, relocatedNote(uploadID, es.relocatedFrom))
+			_, _ = fmt.Fprint(progress, mixedRootsWarning(uploadID, es.mixedRoots)) // #1713
 
 			// Create query interface
 			query := manifest.NewManifestQuery(m)

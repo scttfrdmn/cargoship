@@ -148,6 +148,7 @@ Exit Codes:
 				if chain, cerr = manifest.ResolveChain(ctx, m, fetch); cerr != nil {
 					return fmt.Errorf("failed to resolve incremental version chain: %w", cerr)
 				}
+				fmt.Print(mixedRootsWarning(uploadID, manifest.MixedSourceRoots(chain))) // #1713
 			}
 			readChain := manifest.NewReadChain(prefix, chain, srcs)
 			if !deep {

@@ -48,6 +48,7 @@ func NewRestoreCmd() *cobra.Command {
 		asOfStr        string
 		allowRelocated bool // #1426
 		trustPlaintext bool // #1560
+		allowMixed     bool // #1713: --allow-mixed-roots
 	)
 
 	cmd := &cobra.Command{
@@ -82,6 +83,13 @@ under that key, as CargoShip has stored it since v0.44.0. One stored without it
 may have replaced an encrypted manifest (--encrypt-manifest), so restore
 refuses it and writes nothing from it; --trust-plaintext-manifest accepts one
 you know is genuine. One written before v0.44.0 gets a warning.
+
+An incremental version whose chain's versions record different source
+directories (an upload --incremental --prev-manifest of a parent uploaded from
+another directory) is refused: files are matched by their whole path, so a
+file a newer version replaced would come back, and an older directory's files
+would be written under their whole path. --allow-mixed-roots restores it
+anyway. Restore, list and verify name each directory and its versions.
 
 Examples:
   # Restore a file by its MD5 hash
@@ -177,6 +185,12 @@ Examples:
 			m, es, err := loadEffectiveManifestTo(ctx, progress, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated)
 			if err != nil {
 				return err
+			}
+			// #1713: a chain whose versions record different source roots
+			// restores files a newer version replaced, and the older roots'
+			// files under their whole path. Not without being asked.
+			if len(es.mixedRoots) > 0 && !allowMixed {
+				return mixedRootsError(uploadID, es.mixedRoots)
 			}
 
 			maxCacheBytes := cacheGB * 1024 * 1024 * 1024
@@ -456,6 +470,9 @@ Examples:
 	cmd.Flags().StringVar(&asOfStr, "as-of", "", "With --dataset-id: restore the newest version made on or before this day (YYYY-MM-DD, in the local time zone)")
 	addAllowRelocatedFlag(cmd, &allowRelocated)
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext)
+	cmd.Flags().BoolVar(&allowMixed, "allow-mixed-roots", false,
+		"Restore a version whose chain's versions were uploaded from different source directories: files a newer "+
+			"version replaced come back, and an older directory's files are written under their whole path")
 
 	cmd.AddCommand(newRestoreJobsCmd())
 	return cmd
@@ -560,6 +577,7 @@ func resolveEffectiveManifest(ctx context.Context, s3Client *s3.Client, kmsClien
 	}
 	es.chained = true
 	es.chain = manifest.NewReadChain(actualPrefix, chain, srcs)
+	es.mixedRoots = manifest.MixedSourceRoots(chain) // #1713
 	return manifest.MergeChain(chain), es, nil
 }
 
@@ -578,6 +596,41 @@ type effectiveSource struct {
 	// chain is the versions resolved, for the guard a read goes through
 	// (#1615); set whenever the manifest resolved.
 	chain *manifest.ReadChain
+
+	// mixedRoots are the source roots the chain's versions record when they
+	// differ (manifest.MixedSourceRoots, #1713); nil when they agree.
+	mixedRoots []manifest.ChainRoot
+}
+
+// mixedRootsWarning is what a reader says of upload uploadID when the
+// versions of its chain record different source roots (#1713), naming each
+// root and the versions that record it; "" when roots is nil.
+func mixedRootsWarning(uploadID string, roots []manifest.ChainRoot) string {
+	if len(roots) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	_, _ = fmt.Fprintf(&b, "⚠️  Upload %s's version chain records %d source roots, so its versions' files don't share one "+
+		"root (#1713):\n", uploadID, len(roots))
+	for _, r := range roots {
+		_, _ = fmt.Fprintf(&b, "     %s: %s\n", r.SourcePath, strings.Join(r.UploadIDs, ", "))
+	}
+	_, _ = fmt.Fprintf(&b, "   Files are matched by their whole path, so a file a newer version replaced under another root "+
+		"is still in the dataset, and a restore writes the files of every root but %s under their whole path.\n",
+		roots[0].SourcePath)
+	return b.String()
+}
+
+// mixedRootsError is restore's refusal of upload uploadID, whose chain's
+// versions record the source roots roots (#1713), without --allow-mixed-roots.
+func mixedRootsError(uploadID string, roots []manifest.ChainRoot) error {
+	named := make([]string, len(roots))
+	for i, r := range roots {
+		named[i] = fmt.Sprintf("%s in %s", r.SourcePath, strings.Join(r.UploadIDs, ", "))
+	}
+	return fmt.Errorf("refusing to restore upload %s: its version chain records %d source roots (%s), so a restore would "+
+		"bring back files a newer version replaced and write an older root's files under their whole path; "+
+		"re-run with --allow-mixed-roots to restore it anyway", uploadID, len(roots), strings.Join(named, "; "))
 }
 
 // readGuard returns the guard a reader reads the upload's data through
@@ -645,6 +698,7 @@ func loadEffectiveManifestTo(ctx context.Context, w io.Writer, s3Client *s3.Clie
 		return nil, es, err
 	}
 	_, _ = fmt.Fprint(w, relocatedNote(uploadID, es.relocatedFrom))
+	_, _ = fmt.Fprint(w, mixedRootsWarning(uploadID, es.mixedRoots))
 	if es.chained {
 		_, _ = fmt.Fprintf(w, "🔗 Resolved incremental version chain: %d files across the full dataset\n\n", m.TotalFiles)
 	} else if m.IsDirectUpload() {
