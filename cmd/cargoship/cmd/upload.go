@@ -295,8 +295,16 @@ Examples:
 			if !cmd.Flags().Changed("kms-key-id") && settings.KMSKeyID != "" {
 				kmsKeyID = settings.KMSKeyID
 			}
-			if err := requireEncryption(settings, kmsKeyID, "upload"); err != nil {
-				return err
+			// #1624 review round 3: a resume stores the rest under the key the
+			// upload started with, so it is checked against that key once the
+			// resume is decided, below. It was checked against the flags here,
+			// so an upload started with a key and resumed without the flag was
+			// refused. Checked here, before any request, when there is nothing
+			// to resume, or a key to check already.
+			if forceRestart || kmsKeyID != "" || !interruptedUploadOf(root.Resolved, bucket, prefix) {
+				if err := requireEncryption(settings, kmsKeyID, "upload"); err != nil {
+					return err
+				}
 			}
 
 			// Validate encryption flags (Issue #163)
@@ -469,11 +477,19 @@ Examples:
 						resumeThis = promptForResume(detectedState)
 					}
 					if resumeThis {
+						// #1624 review round 3: security.require_encryption, against
+						// the key the resume takes. First, since only a new upload
+						// can take a key the upload started without.
+						if aerr := requireStartedEncryption(settings, detectedState, "upload",
+							"use --force-restart, with --kms-key-id or storage.kms_key_id, to start a new upload with a key"); aerr != nil {
+							return aerr
+						}
 						// #913, #1527: resume with the encryption the upload started with.
 						var aerr error
 						kmsKeyID, encryptManifest, aerr = resumeEncryption(detectedState, encryptionFlags{
 							kmsKeyID: kmsKeyID, encryptManifest: encryptManifest,
 							keySet: cmd.Flags().Changed("kms-key-id"), manifestSet: cmd.Flags().Changed("encrypt-manifest"),
+							configKeyID: settings.KMSKeyID,
 						})
 						if aerr != nil {
 							return aerr
@@ -507,6 +523,13 @@ Examples:
 				if resumeFlag && resumeUploadID == "" && derr == nil {
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "--resume: no interrupted upload of %s to s3://%s/%s to resume; "+
 						"starting a new upload\n", absPath, bucket, prefix)
+				}
+			}
+			// #1624 review round 3: a new upload, with its own key. The check
+			// above was skipped if an interrupted upload could be resumed.
+			if resumeUploadID == "" {
+				if err := requireEncryption(settings, kmsKeyID, "upload"); err != nil {
+					return err
 				}
 			}
 
@@ -1842,6 +1865,7 @@ type encryptionFlags struct {
 	encryptManifest bool   // --encrypt-manifest
 	keySet          bool   // --kms-key-id was on the command line, even as ""
 	manifestSet     bool   // --encrypt-manifest was on the command line, even as false
+	configKeyID     string // the config file's storage.kms_key_id, which a run without --kms-key-id takes
 }
 
 // keySource names where f's KMS key came from, for an error message.
@@ -1850,6 +1874,13 @@ func (f encryptionFlags) keySource() string {
 		return "--kms-key-id " + f.kmsKeyID
 	}
 	return "storage.kms_key_id " + f.kmsKeyID + " in the config file"
+}
+
+// interruptedUploadOf reports whether an interrupted upload of source to
+// bucket and prefix has a saved state, which a run can resume.
+func interruptedUploadOf(source, bucket, prefix string) bool {
+	st, err := resume.DetectInterruptedUpload(source, bucket, prefix)
+	return err == nil && st != nil && !st.IsComplete()
 }
 
 // resumeEncryption returns the KMS key and manifest encryption a resuming
@@ -1863,17 +1894,45 @@ func (f encryptionFlags) keySource() string {
 // stored the chunks before the resume and after it under different encryption
 // within one upload.
 func resumeEncryption(state *resume.UploadState, f encryptionFlags) (string, bool, error) {
-	const restart = "or use --force-restart to start a new upload"
+	return resumeEncryptionOr(state, f, "or use --force-restart to start a new upload")
+}
+
+// resumeEncryptionOr is resumeEncryption for a command whose refusals name
+// restart, how it starts a new upload instead (#1624: create upload has no
+// --force-restart).
+func resumeEncryptionOr(state *resume.UploadState, f encryptionFlags, restart string) (string, bool, error) {
 	switch {
+	case state.KMSKeyID == "" && f.kmsKeyID != "" && !f.keySet:
+		// #1624 review: a key from the config file isn't dropped by leaving
+		// out --kms-key-id; an empty one overrides it.
+		return "", false, fmt.Errorf("%w: upload %s was started without a KMS key, and %s would encrypt only the chunks "+
+			"stored from now on; resume it with --kms-key-id \"\", which overrides the config file, to store the rest "+
+			"without a key as it started, %s", ErrUsage, state.UploadID, f.keySource(), restart)
 	case state.KMSKeyID == "" && f.kmsKeyID != "":
 		return "", false, fmt.Errorf("%w: upload %s was started without a KMS key, and %s would encrypt only the chunks "+
 			"stored from now on; resume it without the key, %s", ErrUsage, state.UploadID, f.keySource(), restart)
 	case state.KMSKeyID != "" && f.kmsKeyID == "" && f.keySet:
 		return "", false, fmt.Errorf("%w: upload %s was started with --kms-key-id %s, and --kms-key-id \"\" would store the "+
 			"rest without it; resume it without the flag, %s", ErrUsage, state.UploadID, state.KMSKeyID, restart)
+	case state.KMSKeyID != "" && f.kmsKeyID != "" && f.kmsKeyID != state.KMSKeyID && !f.keySet:
+		// #1624 review: the key came from storage.kms_key_id, which leaving
+		// out --kms-key-id doesn't drop, so the refusal names the flag that
+		// overrides it.
+		return "", false, fmt.Errorf("%w: upload %s was started with --kms-key-id %s, and %s names another; resume it "+
+			"with --kms-key-id %s, which overrides the config file, %s",
+			ErrUsage, state.UploadID, state.KMSKeyID, f.keySource(), state.KMSKeyID, restart)
 	case state.KMSKeyID != "" && f.kmsKeyID != "" && f.kmsKeyID != state.KMSKeyID:
-		return "", false, fmt.Errorf("%w: upload %s was started with --kms-key-id %s, not %s; resume it with the same key, %s",
-			ErrUsage, state.UploadID, state.KMSKeyID, f.keySource(), restart)
+		// #1624 review: the key is compared as written, so an alias, key ID
+		// or ARN of the same key is refused too; the refusal says so. Round
+		// 3: leaving out --kms-key-id takes the upload's key only when
+		// storage.kms_key_id doesn't name another.
+		take := ", or without --kms-key-id to take it"
+		if f.configKeyID != "" && f.configKeyID != state.KMSKeyID {
+			take = ""
+		}
+		return "", false, fmt.Errorf("%w: upload %s was started with --kms-key-id %s, not %s; resume it with the same key, "+
+			"written as it was then (%s: an alias, key ID or ARN of the same key counts as another)%s, %s",
+			ErrUsage, state.UploadID, state.KMSKeyID, f.keySource(), state.KMSKeyID, take, restart)
 	case !state.EncryptManifest && f.encryptManifest:
 		return "", false, fmt.Errorf("%w: upload %s was started without --encrypt-manifest; resume it without the flag, %s",
 			ErrUsage, state.UploadID, restart)

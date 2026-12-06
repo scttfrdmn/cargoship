@@ -1,6 +1,7 @@
 package resume
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -248,8 +249,8 @@ func TestCleanupOldStates(t *testing.T) {
 
 	// Verify old state was deleted
 	_, err = LoadState("old-state")
-	if err == nil {
-		t.Error("Old state should have been deleted")
+	if !errors.Is(err, ErrStateNotFound) {
+		t.Errorf("Old state should have been deleted: LoadState = %v, want ErrStateNotFound", err)
 	}
 
 	// Verify recent state still exists
