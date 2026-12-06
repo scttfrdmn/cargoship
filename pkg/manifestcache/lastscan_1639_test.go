@@ -90,6 +90,26 @@ func TestLastScan_UnusableIsNoRecord(t *testing.T) {
 		assert.Error(t, err, "no count is no record, not a count of 0")
 		assert.False(t, ok)
 	})
+	t.Run("no anchor", func(t *testing.T) {
+		// #1639 round 4: a record with its count but no anchor is no record.
+		// Without the check the load would dereference a nil anchor.
+		s, err := NewStore(t.TempDir())
+		require.NoError(t, err)
+		at := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)
+		raw, err := json.Marshal(struct {
+			Key   Key       `json:"key"`
+			Files int       `json:"files"`
+			At    time.Time `json:"at"`
+		}{k, 10, at})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(s.LastScanPath(k), raw, 0o600))
+		var ls LastScan
+		var ok bool
+		require.NotPanics(t, func() { ls, ok, err = s.LoadLastScan(k) })
+		assert.Error(t, err, "no anchor is no record")
+		assert.False(t, ok)
+		assert.Zero(t, ls)
+	})
 	t.Run("another key's", func(t *testing.T) {
 		s, err := NewStore(t.TempDir())
 		require.NoError(t, err)
@@ -107,18 +127,27 @@ func TestLastScan_UnusableIsNoRecord(t *testing.T) {
 		}
 		s, err := NewStore(t.TempDir())
 		require.NoError(t, err)
-		target := filepath.Join(t.TempDir(), "elsewhere")
-		require.NoError(t, os.WriteFile(target, []byte("cargoship-test keep\n"), 0o600))
+		// #1639 round 4: the link names a valid record for this key, so only
+		// not following it refuses it.
+		elsewhere, err := NewStore(t.TempDir())
+		require.NoError(t, err)
+		require.NoError(t, elsewhere.SaveLastScan(scanOf(k, 9)))
+		target := elsewhere.LastScanPath(k)
+		valid, err := os.ReadFile(target)
+		require.NoError(t, err)
+		_, ok, err := elsewhere.LoadLastScan(k)
+		require.NoError(t, err)
+		require.True(t, ok, "the link's target is a valid record")
 		require.NoError(t, os.Symlink(target, s.LastScanPath(k)))
 
-		_, ok, err := s.LoadLastScan(k)
+		_, ok, err = s.LoadLastScan(k)
 		assert.Error(t, err, "a link is not followed")
 		assert.False(t, ok)
 
 		require.NoError(t, s.SaveLastScan(scanOf(k, 3)))
 		got, err := os.ReadFile(target)
 		require.NoError(t, err)
-		assert.Equal(t, "cargoship-test keep\n", string(got), "the save replaced the link and didn't write through it")
+		assert.Equal(t, string(valid), string(got), "the save replaced the link and didn't write through it")
 		fi, err := os.Lstat(s.LastScanPath(k))
 		require.NoError(t, err)
 		assert.True(t, fi.Mode().IsRegular())
