@@ -2060,6 +2060,9 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 	if p.multiPrefixUploader != nil {
 		tracked = append(tracked, p.multiPrefixUploader.SentKeys()...)
 	}
+	if p.s3Uploader != nil { // #1643: the single-prefix uploader's too
+		tracked = append(tracked, p.s3Uploader.SentKeys()...)
+	}
 
 	// #1009: a resumed run keeps every chunk the manifest records and the partial
 	// manifest itself. That manifest is the only record of the chunks the earlier
