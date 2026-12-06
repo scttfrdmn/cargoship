@@ -348,7 +348,46 @@ func resolveFullKey(prefix, bucket, s3Key string) string {
 		// too (ObjectKeys).
 		return key
 	}
+	if objectKey, ok := pathStyleObjectKey(key, bare, bucket); ok {
+		// #1656: the path of a path-style URL is the bucket, then the object
+		// key. The key under a prefix named like the bucket ("data" in bucket
+		// "data") starts with the prefix too, so "data/data/uploads/..." passed
+		// for an already scoped key, and the bucket was kept: the chunk
+		// resolved to an object never written.
+		return scopeUnder(prefix, objectKey)
+	}
 	return resolveScopedKey(prefix, bucket, bare)
+}
+
+// pathStyleObjectKey returns the object key of key, a stored key without
+// leading slashes, when it is a path-style URL of bucket: one whose host
+// doesn't name the bucket, as a virtual-hosted URL's does, and whose path,
+// bare, starts with the bucket. ok is false otherwise.
+func pathStyleObjectKey(key, bare, bucket string) (objectKey string, ok bool) {
+	if bare == key || bucket == "" {
+		return "", false
+	}
+	i := strings.Index(key, "://")
+	host, _, _ := strings.Cut(key[i+3:], "/")
+	if strings.HasPrefix(host, bucket+".") {
+		return "", false
+	}
+	rest, ok := strings.CutPrefix(bare, bucket+"/")
+	if !ok {
+		return "", false
+	}
+	// As in resolveScopedKey: dropping the bucket can expose another leading
+	// slash, or a scheme-like token a second pass would strip.
+	return stripURLScheme(strings.TrimLeft(rest, "/")), true
+}
+
+// scopeUnder returns key under prefix (trimmed of slashes) unless it is
+// already there, or prefix is empty.
+func scopeUnder(prefix, key string) string {
+	if prefix != "" && key != prefix && !strings.HasPrefix(key, prefix+"/") {
+		return prefix + "/" + key
+	}
+	return key
 }
 
 // uploadsDir is the first segment of every upload's keys under a prefix.
@@ -422,10 +461,7 @@ func resolveScopedKey(prefix, bucket, key string) string {
 	key = stripURLScheme(key)
 
 	// Prepend the manifest Prefix unless it's already there (or empty).
-	if prefix != "" && key != prefix && !strings.HasPrefix(key, prefix+"/") {
-		key = prefix + "/" + key
-	}
-	return key
+	return scopeUnder(prefix, key)
 }
 
 // ResolveObjectKeyAt is ResolveObjectKey for an archive that is read from
