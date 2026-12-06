@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -126,7 +127,7 @@ func TestGhostshipRunAndFleetMonitor_IntervalIsUnusedUnderOnce(t *testing.T) {
 func TestGhostshipRun_AnIntervalBelowTheFloorIsRaised(t *testing.T) {
 	t.Setenv("AWS_REGION", "us-east-1")
 	t.Setenv("AWS_ENDPOINT_URL", "http://127.0.0.1:1") // its cycles fail at their first request
-	out, err := runGhostshipFor(t, 3*time.Second, "run", t.TempDir(), "s3://b/nas", "--writer-id", "w1",
+	out, err := runGhostshipUntilStarted(t, "run", t.TempDir(), "s3://b/nas", "--writer-id", "w1",
 		"--ignore-budget", "--interval", "30s")
 	if err != nil {
 		t.Fatalf("ghostship run --interval 30s was refused: %v\n%s", err, out)
@@ -135,6 +136,40 @@ func TestGhostshipRun_AnIntervalBelowTheFloorIsRaised(t *testing.T) {
 		!strings.Contains(out, "interval=1m0s") {
 		t.Errorf("ghostship run --interval 30s doesn't say it runs every minute:\n%s", out)
 	}
+}
+
+// TestGhostshipRun_MinIntervalIsForTests pins the #1663 review: the hidden
+// --min-interval was reachable in production, and switched the 1m floor off.
+// A value below a minute is refused, exit 2, unless the test harness's
+// environment variable allows it; one above raises the floor.
+func TestGhostshipRun_MinIntervalIsForTests(t *testing.T) {
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("AWS_ENDPOINT_URL", "http://127.0.0.1:1") // the run fails at its first request
+	run := func(minInterval string) (string, error) {
+		return runGhostship(t, "run", t.TempDir(), "s3://b/nas", "--writer-id", "w1", "--ignore-budget", "--once",
+			"--min-interval", minInterval)
+	}
+	t.Setenv("CARGOSHIP_TEST_SHORT_INTERVALS", "")
+	out, err := run("1s")
+	if code := ExitCode(err); err == nil || code != ExitUsage || !strings.Contains(err.Error(), "--min-interval") {
+		t.Errorf("--min-interval 1s outside a test = %v (exit %d), want a usage error naming it\n%s", err, code, out)
+	}
+	for _, ok := range []string{"1m", "2h"} {
+		if out, err := run(ok); err != nil && strings.Contains(err.Error(), "--min-interval") {
+			t.Errorf("--min-interval %s was refused: %v\n%s", ok, err, out)
+		}
+	}
+	allowShortIntervals(t)
+	if out, err := run("1s"); err != nil && strings.Contains(err.Error(), "--min-interval") {
+		t.Errorf("--min-interval 1s under the test harness was refused: %v\n%s", err, out)
+	}
+}
+
+// allowShortIntervals lets the test's ghostship run and fleet monitor take a
+// --min-interval below a minute (#1663 review).
+func allowShortIntervals(t *testing.T) {
+	t.Helper()
+	t.Setenv("CARGOSHIP_TEST_SHORT_INTERVALS", "1")
 }
 
 // TestGhostshipConfigChecks_RefuseABadScanInterval pins #1650 and the #1612
@@ -197,11 +232,15 @@ func TestGhostshipRun_ConfigWithABadScanIntervalStillRuns(t *testing.T) {
 	}
 }
 
-// runGhostshipFor is runGhostship for a command that may run as a daemon: it
-// is stopped after d, and then returns nil.
-func runGhostshipFor(t *testing.T, d time.Duration, args ...string) (string, error) {
+// runGhostshipUntilStarted is runGhostship for `ghostship run` as a daemon:
+// it stops the agent once it logs "ghostship started", and returns its output
+// and error. One that exits before then returns its error at once. The
+// #1663 review: the error is returned whenever it came, unless it is the
+// stop's own (context.Canceled), where a fixed 3s run dropped any error
+// after it; and an agent that never starts fails the test after 30s.
+func runGhostshipUntilStarted(t *testing.T, args ...string) (string, error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), d)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cmd := NewGhostshipCmd()
 	var out lockedOut
@@ -209,9 +248,25 @@ func runGhostshipFor(t *testing.T, d time.Duration, args ...string) (string, err
 	cmd.SetErr(&out)
 	cmd.SetArgs(args)
 	cmd.SilenceErrors, cmd.SilenceUsage = true, true
-	err := cmd.ExecuteContext(ctx)
-	if ctx.Err() != nil {
-		err = nil // it ran until stopped
+	done := make(chan error, 1)
+	go func() { done <- cmd.ExecuteContext(ctx) }()
+	deadline := time.Now().Add(30 * time.Second)
+	for !strings.Contains(out.String(), "ghostship started") {
+		select {
+		case err := <-done:
+			return out.String(), err
+		case <-time.After(10 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			err := <-done
+			t.Fatalf("the agent never logged \"ghostship started\" (stopped with %v):\n%s", err, out.String())
+		}
+	}
+	cancel()
+	err := <-done
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		err = nil
 	}
 	return out.String(), err
 }

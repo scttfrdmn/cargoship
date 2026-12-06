@@ -81,10 +81,13 @@ An agent already running such a config keeps backing up, with the same warning: 
 zero, it cycles on `--interval`; under `1m`, every minute. Fix the config, bump its
 `version` and re-sign it.
 
-The heartbeat reports the cycle the agent runs (`cycle_interval_seconds`). `fleet
-monitor` gives a writer twice that when it is longer than `--threshold` (default `2h`),
-so a writer signed with `scan_interval: 6h` isn't stale between its cycles. An agent
-before v0.52.0 doesn't report its cycle: for such a fleet, give `fleet monitor` a
+The heartbeat of an agent with a signed config reports that config's `scan_interval`
+(`scan_interval_seconds`). `fleet monitor` gives a writer twice that, at most 7 days, when
+it is longer than `--threshold` (default `2h`), so a writer signed with
+`scan_interval: 6h` isn't stale between its cycles. A local `--interval` doesn't change
+it: the allowance is what the operator signed. An agent with no signed config (`--config`,
+or `SOURCE_DIR S3_URL`) reports the cycle it runs instead (`cycle_interval_seconds`). An
+agent before v0.52.0 reports neither: for such a fleet, give `fleet monitor` a
 `--threshold` longer than its longest `scan_interval`.
 
 Before v0.52.0 the `compose.yaml` that `ghostship init` writes passed

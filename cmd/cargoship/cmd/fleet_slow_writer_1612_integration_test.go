@@ -31,15 +31,15 @@ func (e *uploadEmulator) rawHeartbeat(t *testing.T, base, body string) {
 // a signed scan_interval now sets the cycle, so a writer signed with
 // scan_interval: 6h checks in every 6h, and fleet monitor's default
 // --threshold, 2h, called it stale between cycles. The agent reports its
-// cycle in the heartbeat (cycle_interval_seconds), and the monitor allows a
-// writer twice that when it is longer than --threshold.
+// signed scan_interval in the heartbeat (scan_interval_seconds), and the
+// monitor allows a writer twice that when it is longer than --threshold.
 func TestFleetMonitor_ASlowWriterIsJudgedOnItsInterval(t *testing.T) {
 	e := newUploadEmulator(t)
 	url := "s3://" + e.bucket + "/nas"
 	beat := func(ago time.Duration) {
 		at := time.Now().Add(-ago).UTC().Format(time.RFC3339Nano)
 		e.rawHeartbeat(t, "nas", fmt.Sprintf(`{"writer_id":"w1","hostname":"w1","instance_id":"a","cargoship_version":"0.52.0",`+
-			`"cycle_interval_seconds":21600,"updated_at":%q,"sources":[{"path":"/data","ok":true,"last_success":%q}]}`, at, at))
+			`"scan_interval_seconds":21600,"updated_at":%q,"sources":[{"path":"/data","ok":true,"last_success":%q}]}`, at, at))
 	}
 
 	beat(3 * time.Hour) // between two 6h cycles

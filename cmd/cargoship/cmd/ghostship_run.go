@@ -91,9 +91,11 @@ without either, a cycle runs hourly. --interval must be positive, except with
 --once. A --interval or scan_interval below 1m runs every minute, and a
 negative scan_interval is ignored, each with the same warning: validate-config
 and sign-config refuse such a scan_interval, but an agent that already runs
-one keeps backing up. The heartbeat reports the cycle the agent runs
-(cycle_interval_seconds), and fleet monitor gives a writer twice it when that
-is longer than its --threshold.
+one keeps backing up. For fleet monitor, which gives a writer twice its cycle
+(at most 7 days) when that is longer than its --threshold, the heartbeat
+reports the signed config's scan_interval (scan_interval_seconds) with
+--config-url, so a local --interval can't widen it; without a signed config,
+the cycle the agent runs (cycle_interval_seconds).
 
 A config key that no config field reads (a misspelling, such as exclude_pattern
 for exclude_patterns) is ignored, so each one is a warning naming its path and
@@ -121,8 +123,8 @@ Examples:
 			// used and isn't checked. A positive one below minInterval is
 			// raised to it, with a warning (cycleInterval, #1612 review): an
 			// agent deployed with one must still start.
-			if minInterval <= 0 {
-				return fmt.Errorf("%w: --min-interval must be positive, got %s", ErrUsage, minInterval)
+			if err := checkMinInterval(minInterval, minScanInterval); err != nil {
+				return err
 			}
 			if !once && interval <= 0 {
 				return fmt.Errorf("%w: --interval must be positive, got %s (#1650)", ErrUsage, interval)
@@ -646,7 +648,16 @@ Examples:
 				}
 				if !once { // #1612: --once doesn't cycle, so it has no interval
 					st.ConfigWarning = intervalWarning
-					st.CycleIntervalSeconds = int64(effInterval / time.Second) // for fleet monitor's staleness
+					// For fleet monitor's staleness (StaleThreshold). #1663 review:
+					// with a signed config, the operator's scan_interval, not the
+					// cycle a local --interval sets.
+					if puller != nil {
+						if s := running.cfg.ScanInterval; s > 0 {
+							st.ScanIntervalSeconds = int64(s / time.Second)
+						}
+					} else {
+						st.CycleIntervalSeconds = int64(effInterval / time.Second)
+					}
 				}
 				if werr := fleet.WriteStatus(ctx, sources[0].s3Client, sources[0].bucket, sources[0].prefix, st, sources[0].enc.kmsKeyID); werr != nil {
 					logger.Warn("failed to write heartbeat", "err", werr)
@@ -877,6 +888,25 @@ func runLoopEvery(ctx context.Context, every func() time.Duration, once bool, fn
 // agent cycle back to back: a pull, a listing and a heartbeat with no pause,
 // which S3 bills and throttles. The hidden --min-interval lowers it for tests.
 const minScanInterval = time.Minute
+
+// shortIntervalsEnv is the environment variable the test harness sets to 1
+// so the hidden --min-interval of ghostship run and fleet monitor can go
+// below a minute (#1663 review). Without it the flag can only raise the
+// floor: it was reachable in production, where it switched the floor off.
+const shortIntervalsEnv = "CARGOSHIP_TEST_SHORT_INTERVALS"
+
+// checkMinInterval refuses a hidden --min-interval that isn't positive, or
+// is below floor outside the test harness (shortIntervalsEnv).
+func checkMinInterval(minInterval, floor time.Duration) error {
+	if minInterval <= 0 {
+		return fmt.Errorf("%w: --min-interval must be positive, got %s", ErrUsage, minInterval)
+	}
+	if minInterval < floor && os.Getenv(shortIntervalsEnv) != "1" {
+		return fmt.Errorf("%w: --min-interval %s is below %s, which only the test harness may set (#1663)",
+			ErrUsage, minInterval, floor)
+	}
+	return nil
+}
 
 // cycleInterval is how often ghostship run backs up (#1612): the config's
 // scan_interval when --interval isn't given (flagSet), else flag. warning

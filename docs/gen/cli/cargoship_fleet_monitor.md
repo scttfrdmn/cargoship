@@ -23,11 +23,13 @@ A writer's age is taken from the earlier of the heartbeat's updated_at, on the
 writer's clock, and when S3 stored it, on S3's, so a writer whose clock runs
 ahead can't look fresh (#1418).
 
-A writer whose heartbeat reports a cycle (cycle_interval_seconds: its
-scan_interval or --interval) longer than half the threshold is given twice
-its cycle instead, so one that backs up every 6h isn't stale between cycles
-(#1612). An agent before v0.52.0 doesn't report one, so for such a fleet give
---threshold more than its longest scan_interval.
+A writer whose heartbeat reports a cycle longer than half the threshold is
+given twice its cycle instead, at most 7 days, so one that backs up every 6h
+isn't stale between cycles (#1612). The cycle is its signed config's
+scan_interval (scan_interval_seconds), or, for an agent with no signed
+config, the cycle it runs (cycle_interval_seconds). An agent before v0.52.0
+reports neither, so for such a fleet give --threshold more than its longest
+scan_interval.
 
 A writer that checks in on time can still be failing, so a fresh heartbeat is
 checked too, and alerted on as unhealthy (#1420), when:

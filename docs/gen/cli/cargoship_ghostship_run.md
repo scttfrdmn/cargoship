@@ -41,9 +41,11 @@ without either, a cycle runs hourly. --interval must be positive, except with
 --once. A --interval or scan_interval below 1m runs every minute, and a
 negative scan_interval is ignored, each with the same warning: validate-config
 and sign-config refuse such a scan_interval, but an agent that already runs
-one keeps backing up. The heartbeat reports the cycle the agent runs
-(cycle_interval_seconds), and fleet monitor gives a writer twice it when that
-is longer than its --threshold.
+one keeps backing up. For fleet monitor, which gives a writer twice its cycle
+(at most 7 days) when that is longer than its --threshold, the heartbeat
+reports the signed config's scan_interval (scan_interval_seconds) with
+--config-url, so a local --interval can't widen it; without a signed config,
+the cycle the agent runs (cycle_interval_seconds).
 
 A config key that no config field reads (a misspelling, such as exclude_pattern
 for exclude_patterns) is ignored, so each one is a warning naming its path and

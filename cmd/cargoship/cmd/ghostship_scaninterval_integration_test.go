@@ -111,6 +111,7 @@ func TestGhostshipRun_AdoptedScanIntervalReArmsTheTimer(t *testing.T) {
 	// Signed directly: sign-config refuses a scan_interval under a minute.
 	f.publishSignedBeforeStrictKeys(t, "w1", scanIntervalConfig(1, f.e.bucket, src, "300ms"))
 
+	allowShortIntervals(t)
 	log, stop := f.startAgent(t, "w1", "--min-interval", "100ms") // below the 1m floor, for the test
 	waitFor(t, log, "backed up", func(s string) bool { return strings.Contains(s, "backup cycle complete") })
 
@@ -158,9 +159,58 @@ func TestGhostshipRun_IntervalOverridingScanIntervalWarns(t *testing.T) {
 			t.Errorf("a source's warning carries the writer's interval warning: %q", w)
 		}
 	}
-	// #1612 review: the cycle it runs on, for fleet monitor's staleness.
-	if got, _ := hb["cycle_interval_seconds"].(float64); got != 3600 {
-		t.Errorf("heartbeat cycle_interval_seconds = %v, want 3600 (--interval 1h)", hb["cycle_interval_seconds"])
+	// #1663 review: fleet monitor allows twice the signed scan_interval, not
+	// the local --interval, which the heartbeat doesn't report: it would let a
+	// box's compose file widen what the operator signed.
+	if got, _ := hb["scan_interval_seconds"].(float64); got != 900 {
+		t.Errorf("heartbeat scan_interval_seconds = %v, want 900 (the signed 15m)", hb["scan_interval_seconds"])
+	}
+	if got, ok := hb["cycle_interval_seconds"]; ok {
+		t.Errorf("heartbeat cycle_interval_seconds = %v, want none from an agent with a signed config", got)
+	}
+}
+
+// TestGhostshipRun_FlagModeReportsItsCycle: with no signed config, the
+// heartbeat's cycle_interval_seconds is the --interval the agent runs, for
+// fleet monitor (#1612), and it has no scan_interval_seconds (#1663 review).
+func TestGhostshipRun_FlagModeReportsItsCycle(t *testing.T) {
+	e := newUploadEmulator(t)
+	src := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(src, "a.txt"), []byte("a"), 0o600))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	log := &lockedBuffer{}
+	c := NewGhostshipCmd()
+	c.SetOut(log)
+	c.SetErr(log)
+	c.SetArgs([]string{"run", src, "s3://" + e.bucket + "/nas", "--writer-id", "w1", "--interval", "2h",
+		"--ignore-budget", "--region", testRegion, "--manifest-cache-dir", t.TempDir()})
+	done := make(chan error, 1)
+	go func() { done <- c.ExecuteContext(ctx) }()
+	var hb map[string]any
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		out, err := e.s3.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String(e.bucket),
+			Key: aws.String("nas/writers/w1/status.json")})
+		if err == nil {
+			derr := json.NewDecoder(out.Body).Decode(&hb)
+			_ = out.Body.Close()
+			if derr == nil {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the agent wrote no heartbeat:\n%s", log.String())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	require.NoError(t, <-done, log.String())
+	if got, _ := hb["cycle_interval_seconds"].(float64); got != 7200 {
+		t.Errorf("heartbeat cycle_interval_seconds = %v, want 7200 (--interval 2h)", hb["cycle_interval_seconds"])
+	}
+	if got, ok := hb["scan_interval_seconds"]; ok {
+		t.Errorf("heartbeat scan_interval_seconds = %v, want none without a signed config", got)
 	}
 }
 
