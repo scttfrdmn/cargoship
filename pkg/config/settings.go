@@ -472,11 +472,8 @@ func readSection(key string) bool {
 // isReadKey reports whether key is read: a read key, a key under a read
 // section, or an empty section that holds read keys (a bare "aws:").
 func isReadKey(key string) bool {
-	// #1651: the magika section is read through viper, which folds case, so
-	// Magika.Enabled is read. Every other key is read exact-case.
-	if k := strings.ToLower(key); k == "magika" || strings.HasPrefix(k, "magika.") {
-		key = k
-	}
+	// Key case was folded as the file was read (foldKeyCase), as viper folds
+	// it, so Magika.Enabled is magika.enabled here (#1651, #1614).
 	for _, r := range readKeys {
 		if key == r || strings.HasPrefix(key, r+".") || strings.HasPrefix(r, key+".") {
 			return true
