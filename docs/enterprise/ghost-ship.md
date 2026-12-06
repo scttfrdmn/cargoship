@@ -387,11 +387,18 @@ deletes that writer's `<BASE>/fleet/<id>/` config and any `<BASE>/writers/<id>/`
 base is required, so the purge can't reach another fleet in the same bucket. Of
 `<BASE>/fleet/<id>/` it deletes only `config.yaml` and `config.yaml.sig`, the two objects
 the fleet keeps there, and names anything else it finds and leaves it: a fleet nested at
-the base `<BASE>/fleet/<id>`, which earlier releases accepted, keeps its data. Of
-`<BASE>/writers/<id>/` it leaves, and names, what is under `writers/` and `fleet/` there,
-the data and configs of a fleet nested at the base `<BASE>/writers/<id>`, which `ghostship`
-refuses since [#1424](https://github.com/scttfrdmn/cargoship/issues/1424). The writer's own
-data, its `uploads/` and heartbeat, is deleted.
+the base `<BASE>/fleet/<id>`, which earlier releases accepted, keeps its data. The
+writer's own data under `<BASE>/writers/<id>/`, its `uploads/` and heartbeat, is deleted.
+When any object there is under a `writers/` or `fleet/` directory, at any depth, the purge
+is refused before anything is changed, the IAM identity included, and exits `1` naming up
+to 10 of them ([#1699](https://github.com/scttfrdmn/cargoship/issues/1699)). Such objects
+may be the data and configs of a fleet nested at a base under the writer's data prefix,
+which `ghostship` refuses since [#1424](https://github.com/scttfrdmn/cargoship/issues/1424)
+but earlier releases accepted. Run `scuttle <id>` without `--purge-data` to revoke the
+identity alone. If the objects are the writer's own, a backed-up directory named `writers`
+or `fleet`, delete them with `cargoship scuttle --bucket BUCKET --prefix <BASE>/writers/<id>`
+after checking, then re-run the purge for the config. A purge that fails after deleting
+objects says how many it deleted.
 
 For a writer you created yourself (without `--mint`), `ghostship iam-policy` emits the
 same policy `init` does. It scopes data to `writers/<id>/` at the bucket root, where a
