@@ -194,6 +194,7 @@ type DirectUploaderConfig struct {
 	Prefix          string                // S3 key prefix (optional)
 	UploadID        string                // Upload session ID; keys are isolated under uploads/<id>/ so distinct uploads never share an object key (#591)
 	SourcePath      string                // Source root; keys preserve each file's path relative to it (#480)
+	mounts          *smbMounts            // The run's SMB mounts, which each file's identity is checked on (#1732 review round 6)
 	FileChecksums   bool                  // Record a SHA-256 per file in the manifest (CSH-SEC-002; on by default, --no-file-checksums opts out)
 	Workers         int                   // Number of concurrent upload workers
 	MaxRetries      int                   // Maximum upload retry attempts
@@ -476,7 +477,7 @@ func (s *DirectUploaderStage) storeFile(ctx context.Context, file chunking.File,
 	// Open the file through a root anchored at the source dir so a path swapped
 	// to a symlink after scanning can't redirect the read outside the tree
 	// (CSH-SEC-001).
-	f, err := openContainedSourceFile(ctx, s.config.SourcePath, file.Path, scannedID(file))
+	f, err := openContainedSourceFile(ctx, s.config.SourcePath, file.Path, scannedID(file), s.config.mounts)
 	if err != nil {
 		return "", fmt.Errorf("failed to open file %s: %w", file.Path, err)
 	}

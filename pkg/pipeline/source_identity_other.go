@@ -12,10 +12,6 @@ package pipeline
 // the scan and the read failed the run. APFS doesn't reuse a freed inode
 // number; elsewhere a file given the inode number of one removed since the
 // scan isn't told from it.
-func statIdentity(dir int, name string) (scanStat, error) {
-	return fstatIdentity(dir, name, 0, "")
+func statIdentity(dir int, name string, m *smbMounts) (scanStat, error) {
+	return fstatIdentity(dir, name, 0, "", m)
 }
-
-// smbServerInodes is false: only Linux's SMB client is told by its f_type
-// (sourceIdentity), which fstatIdentity isn't given here.
-func smbServerInodes(uint64) bool { return false }

@@ -525,7 +525,7 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 		var nonUTF8 []string  // #1003: relative paths left out because of their names
 		var emitted int64     // #1239: files sent on, to tell "all skipped" from empty
 		var rootTarget string // #1359: where the root points, when it is a link
-		trail := newScanTrail(rootPath)
+		trail := newScanTrail(rootPath, s.config.mounts)
 		defer trail.close()
 		err := filepath.Walk(rootPath, func(path string, info os.FileInfo, err error) error {
 			if err != nil {

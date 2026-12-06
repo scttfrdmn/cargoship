@@ -4,6 +4,7 @@ package pipeline
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -35,8 +36,10 @@ import (
 // and inode. On SMB, the inode number is kept when the mount numbers inodes
 // from the server's file IDs (serverino, the default), and left out when it
 // makes them up (noserverino); this device is no SMB mount, so it is left out.
+// (Round 6: the mounts are this run's, read from an empty mountinfo.)
 func TestSourceIdentity_UsesTheBirthTimeOnlyWhereItIsReliable(t *testing.T) {
 	const dev, ino, birth = uint64(0xFFFF_FFFF), uint64(12), "@5.000000006"
+	m := mounts1732("", io.Discard)
 	for _, tc := range []struct {
 		name   string
 		fsType int64
@@ -57,11 +60,11 @@ func TestSourceIdentity_UsesTheBirthTimeOnlyWhereItIsReliable(t *testing.T) {
 		{"the old smbfs", 0x517B, "4294967295:-"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, sourceIdentity(dev, ino, tc.fsType, birth), "f_type %#x", tc.fsType)
+			assert.Equal(t, tc.want, m.sourceIdentity(dev, ino, tc.fsType, birth), "f_type %#x", tc.fsType)
 		})
 	}
 	// Where the inode number is left out, another one is the same file.
-	assert.Equal(t, sourceIdentity(dev, 12, 0xFF534D42, birth), sourceIdentity(dev, 99, 0xFF534D42, "@7.000000008"))
+	assert.Equal(t, m.sourceIdentity(dev, 12, 0xFF534D42, birth), m.sourceIdentity(dev, 99, 0xFF534D42, "@7.000000008"))
 }
 
 // TestScan_SkipsAFileReplacedAfterWalksLstat pins the scanner's skip (#1732

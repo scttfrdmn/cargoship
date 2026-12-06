@@ -50,7 +50,7 @@ func (e *containedSampleEstimator) EstimateCompressionRatio(path string) (float6
 	}
 
 	// #1732 review round 3: a sample doesn't wait for a lease to be broken.
-	f, err := probeContainedSourceFile(e.root, path, "")
+	f, err := probeContainedSourceFile(e.root, path, "", nil) // no identity to check
 	if err != nil {
 		return 1.0, fmt.Errorf("failed to open file: %w", err)
 	}

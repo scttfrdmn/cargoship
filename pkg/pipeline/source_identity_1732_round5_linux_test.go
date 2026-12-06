@@ -38,7 +38,9 @@ func TestCIFSServerInodes(t *testing.T) {
 		{"0:56", false}, // not SMB
 		{"0:99", false}, // not mounted
 	} {
-		assert.Equal(t, tc.want, cifsServerInodes(strings.NewReader(mountinfo), tc.majMin), tc.majMin)
+		got, err := cifsServerInodes(strings.NewReader(mountinfo), tc.majMin)
+		assert.NoError(t, err)
+		assert.Equal(t, tc.want, got, tc.majMin)
 	}
 }
 
@@ -111,7 +113,7 @@ func statIdentity1732(t *testing.T, dir, name string) scanStat {
 	d, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	require.NoError(t, err)
 	defer func() { _ = unix.Close(d) }()
-	st, err := statIdentity(d, name)
+	st, err := statIdentity(d, name, newSMBMounts())
 	require.NoError(t, err)
 	return st
 }

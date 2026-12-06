@@ -63,6 +63,12 @@ backup, upload from a filesystem snapshot, or pause the writers.
   - Some FUSE file systems give the same file another inode number once the
     kernel forgets it, which fails the run loudly too; see
     [Troubleshooting](/reference/troubleshooting).
+  - The default `rclone mount` numbers a file by a hash of its directory's
+    inode number and its name. That gives no false mismatch, but a file
+    renamed over the scanned one gets the scanned one's number there, so the
+    check can't see the rename.
+  - If the mount table (`/proc/self/mountinfo`) can't be read, an SMB mount
+    is taken to make its inode numbers up, and a warning names its device.
   - macOS and FreeBSD keep a birth time too, but setting a file's
     modification time before it moves it back, so it isn't used there.
   - The scan reads each identity in the directory it holds open, without

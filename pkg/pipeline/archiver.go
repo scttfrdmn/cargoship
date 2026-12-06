@@ -553,7 +553,7 @@ func (s *ArchiverStage) getMmapReader(ctx context.Context, path, scanned string)
 
 	// Open through a root anchored at the source dir (CSH-SEC-001): a path
 	// swapped to a symlink after scanning can't redirect the read outside the tree.
-	file, err := openContainedSourceFile(ctx, s.config.SourcePath, path, scanned)
+	file, err := openContainedSourceFile(ctx, s.config.SourcePath, path, scanned, s.config.mounts)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -585,7 +585,7 @@ func (s *ArchiverStage) getMmapReader(ctx context.Context, path, scanned string)
 // readContainedFile reads a whole source file through openContainedSourceFile,
 // and returns its contents and the opened file's info (CSH-SEC-001, #1010).
 func (s *ArchiverStage) readContainedFile(ctx context.Context, path, scanned string) ([]byte, os.FileInfo, error) {
-	f, err := openContainedSourceFile(ctx, s.config.SourcePath, path, scanned)
+	f, err := openContainedSourceFile(ctx, s.config.SourcePath, path, scanned, s.config.mounts)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -657,7 +657,7 @@ func (s *ArchiverStage) Process(ctx context.Context, job *Job) error {
 		// review round 3: and it doesn't wait for a lease to be broken; the
 		// archive's read does, once.
 		shouldCompress, _ := s.compressionDetector.ShouldCompress(file.Path, func() (*os.File, error) {
-			return probeContainedSourceFile(s.config.SourcePath, file.Path, scannedID(file))
+			return probeContainedSourceFile(s.config.SourcePath, file.Path, scannedID(file), s.config.mounts)
 		})
 		if shouldCompress {
 			compressibleCount++
@@ -1201,7 +1201,7 @@ func archiveMemberPath(path string) string {
 // Supports partial file reads with offset/length for split files
 func (s *ArchiverStage) addFileToArchiveWithMetadata(ctx context.Context, tw *tar.Writer, fr *framer, job *Job, file chunking.File) error {
 	// Open through a root anchored at the source dir (CSH-SEC-001).
-	f, err := openContainedSourceFile(ctx, s.config.SourcePath, file.Path, scannedID(file))
+	f, err := openContainedSourceFile(ctx, s.config.SourcePath, file.Path, scannedID(file), s.config.mounts)
 	if err != nil {
 		return fmt.Errorf("failed to open file: %w", err)
 	}

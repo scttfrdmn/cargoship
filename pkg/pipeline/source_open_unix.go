@@ -3,12 +3,16 @@
 package pipeline
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -154,7 +158,7 @@ func openLeasedRetry(ctx context.Context, dir int, name, fullPath string, flags 
 
 // openedIdentity is the identity of the file f is open on, as
 // scanTrail.identity gives the scan's (statIdentity).
-func openedIdentity(f *os.File) (string, error) {
+func openedIdentity(f *os.File, m *smbMounts) (string, error) {
 	rc, err := f.SyscallConn()
 	if err != nil {
 		return "", err
@@ -162,7 +166,7 @@ func openedIdentity(f *os.File) (string, error) {
 	var st scanStat
 	var statErr error
 	if err := rc.Control(func(fd uintptr) {
-		st, statErr = statIdentity(int(fd), "") //nolint:gosec // G115: a descriptor fits an int
+		st, statErr = statIdentity(int(fd), "", m) //nolint:gosec // G115: a descriptor fits an int
 	}); err != nil {
 		return "", err
 	}
@@ -185,13 +189,13 @@ func openScanRoot(path string) (scanDir, error) {
 // openScanDir opens directory name in parent, relative to parent and without
 // following a link, as openBelowRoot opens each directory on a path. It is
 // errNowLink when name is now a link, and errNoLongerDir when it is now
-// something else.
-func openScanDir(parent scanDir, name string) (scanDir, error) {
+// something else. m is the run's mounts.
+func openScanDir(parent scanDir, name string, m *smbMounts) (scanDir, error) {
 	fd, err := openatRetry(parent, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC)
 	if err == nil {
 		return fd, nil
 	}
-	if st, serr := statIdentity(parent, name); serr == nil {
+	if st, serr := statIdentity(parent, name, m); serr == nil {
 		switch {
 		case st.mode&os.ModeSymlink != 0:
 			return -1, errNowLink
@@ -203,9 +207,9 @@ func openScanDir(parent scanDir, name string) (scanDir, error) {
 }
 
 // entryIdentity is what the scan records of name in parent (scanStat), not
-// following a link.
-func entryIdentity(parent scanDir, name string) (scanStat, error) {
-	st, err := statIdentity(parent, name)
+// following a link, on the run's mounts m.
+func entryIdentity(parent scanDir, name string, m *smbMounts) (scanStat, error) {
+	st, err := statIdentity(parent, name, m)
 	if err != nil {
 		return scanStat{}, &os.PathError{Op: "fstatat", Path: name, Err: err}
 	}
@@ -217,9 +221,10 @@ func closeScanDir(d scanDir) { _ = unix.Close(d) }
 
 // fstatIdentity is statIdentity with fstatat (fstat when name is ""), on a
 // file system of type fsType, with birth, the birth time statx gave or ""
-// (sourceIdentity). stat gives none on Linux, and where it has one (macOS,
-// FreeBSD) it can be changed (source_identity_other.go).
-func fstatIdentity(dir int, name string, fsType int64, birth string) (scanStat, error) {
+// (smbMounts.sourceIdentity, on the run's mounts m). stat gives none on
+// Linux, and where it has one (macOS, FreeBSD) it can be changed
+// (source_identity_other.go).
+func fstatIdentity(dir int, name string, fsType int64, birth string, m *smbMounts) (scanStat, error) {
 	var st unix.Stat_t
 	err := ignoringEINTR(func() error {
 		if name == "" {
@@ -231,8 +236,8 @@ func fstatIdentity(dir int, name string, fsType int64, birth string) (scanStat, 
 		return scanStat{}, err
 	}
 	return scanStat{
-		id:    sourceIdentity(uint64(st.Dev), st.Ino, fsType, birth), //nolint:gosec // G115: a device number is never negative
-		mode:  modeType(uint32(st.Mode)),                             //nolint:gosec // G115: a mode is 16 or 32 bits
+		id:    m.sourceIdentity(uint64(st.Dev), st.Ino, fsType, birth), //nolint:gosec // G115: a device number is never negative
+		mode:  modeType(uint32(st.Mode)),                               //nolint:gosec // G115: a mode is 16 or 32 bits
 		size:  st.Size,
 		atime: time.Unix(st.Atim.Unix()),
 		mtime: time.Unix(st.Mtim.Unix()),
@@ -292,6 +297,33 @@ const (
 // message.
 const identityFields = "device and inode"
 
+// smbMounts is, for one pipeline run, whether each SMB mount the run reads
+// from numbers its inodes from the server's file IDs (#1732 review rounds 5
+// and 6). A device is looked up once in a run, so the scan and the read of a
+// file judge its identity alike. Round 6: it was kept for the life of the
+// process. A cifs mount has an anonymous device number, which the kernel
+// gives the next mount once it is unmounted, and `ghostship run` runs every
+// cycle in one process, so after a remount between cycles the answer was the
+// old mount's. Pipeline.Run makes one for each run. A nil *smbMounts looks a
+// device up each time it is asked.
+type smbMounts struct {
+	mu        sync.Mutex
+	serverino map[uint64]bool // by device, once looked up
+	// mountinfo opens /proc/self/mountinfo; tests replace it.
+	mountinfo func() (io.ReadCloser, error)
+	// warn is where a mountinfo that can't be read is said, once for each
+	// device in the run.
+	warn io.Writer
+}
+
+// newSMBMounts returns a run's smbMounts.
+func newSMBMounts() *smbMounts {
+	return &smbMounts{serverino: map[uint64]bool{}, mountinfo: openMountInfo, warn: os.Stderr}
+}
+
+// openMountInfo opens the mount table of the process's mount namespace.
+func openMountInfo() (io.ReadCloser, error) { return os.Open("/proc/self/mountinfo") }
+
 // sourceIdentity is a source file's identity (#1711 review): its device and
 // inode number and, on a file system of type fsType (statfs's f_type; 0
 // where it isn't read) that sets it once, birth, the birth time statx gave
@@ -306,18 +338,81 @@ const identityFields = "device and inode"
 // (Samba). Each false mismatch failed a whole backup.
 //
 // On Linux's SMB client the inode number is kept where the mount numbers
-// inodes from the server's file IDs (serverino, the default;
-// smbServerInodes), and left out where it makes them up (noserverino): there
-// the identity is the device alone, and a file renamed over the scanned one
-// isn't seen.
-func sourceIdentity(dev, ino uint64, fsType int64, birth string) string {
+// inodes from the server's file IDs (serverino, the default; serverInodes),
+// and left out where it makes them up (noserverino): there the identity is
+// the device alone, and a file renamed over the scanned one isn't seen.
+func (m *smbMounts) sourceIdentity(dev, ino uint64, fsType int64, birth string) string {
 	switch uint32(fsType) { //nolint:gosec // G115: f_type magics are 32 bits; a 32-bit f_type is negative
 	case ext4SuperMagic, xfsSuperMagic, btrfsSuperMagic, tmpfsMagic:
 		return fmt.Sprintf("%d:%d", dev, ino) + birth
 	case cifsSuperMagic, smb2SuperMagic, smbSuperMagic:
-		if !smbServerInodes(dev) {
+		if !m.serverInodes(dev) {
 			return fmt.Sprintf("%d:-", dev)
 		}
 	}
 	return fmt.Sprintf("%d:%d", dev, ino)
+}
+
+// serverInodes reports whether the SMB mount of device dev numbers its
+// inodes from the server's persistent file IDs (#1732 review round 5): its
+// super options in the mount table include serverino, the cifs default,
+// which the client drops by itself, and says so there, when the server gives
+// none. With noserverino it makes inode numbers up, and another for the same
+// file once its inode leaves the cache. A mount table that can't be read is
+// said on m.warn (round 6: it wasn't), and leaves the inode number out.
+func (m *smbMounts) serverInodes(dev uint64) bool {
+	if m == nil {
+		m = newSMBMounts()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if v, ok := m.serverino[dev]; ok {
+		return v
+	}
+	majMin := fmt.Sprintf("%d:%d", unix.Major(dev), unix.Minor(dev))
+	serverino, err := m.read(majMin)
+	if err != nil {
+		_, _ = fmt.Fprintf(m.warn, "⚠️  the mount table can't be read (%v), so the SMB mount of device %s is taken to make "+
+			"its inode numbers up: its files' identity is the device only, and the check that a file wasn't replaced "+
+			"since the scan is weaker there\n", err, majMin)
+	}
+	m.serverino[dev] = serverino
+	return serverino
+}
+
+// read reports whether the mount table has an SMB mount of device majMin
+// with serverino (cifsServerInodes).
+func (m *smbMounts) read(majMin string) (bool, error) {
+	r, err := m.mountinfo()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = r.Close() }()
+	return cifsServerInodes(r, majMin)
+}
+
+// cifsServerInodes reports whether mountinfo, in /proc/self/mountinfo's
+// format, has an SMB mount (cifs, smb3) of device majMin ("major:minor")
+// whose super options include serverino.
+func cifsServerInodes(mountinfo io.Reader, majMin string) (bool, error) {
+	sc := bufio.NewScanner(mountinfo)
+	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	for sc.Scan() {
+		// ID, parent ID, major:minor, root, mount point, options, optional
+		// fields, "-", type, source, super options.
+		fields := strings.Fields(sc.Text())
+		if len(fields) < 10 || fields[2] != majMin {
+			continue
+		}
+		sep := slices.Index(fields[6:], "-")
+		if sep < 0 || len(fields) < 6+sep+4 {
+			continue
+		}
+		fsType, superOptions := fields[6+sep+1], fields[6+sep+3]
+		if fsType != "cifs" && fsType != "smb3" {
+			continue
+		}
+		return slices.Contains(strings.Split(superOptions, ","), "serverino"), nil
+	}
+	return false, sc.Err()
 }

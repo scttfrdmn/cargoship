@@ -13,7 +13,7 @@ import (
 
 // openForTest is ShouldCompress's open for path, a file no scan found.
 func openForTest(path string) func() (*os.File, error) {
-	return func() (*os.File, error) { return openContainedSourceFile(context.Background(), "", path, "") }
+	return func() (*os.File, error) { return openContainedSourceFile(context.Background(), "", path, "", nil) }
 }
 
 // TestShouldCompress_GenomicsExtensionsAreFrameless guards #511: already-compressed

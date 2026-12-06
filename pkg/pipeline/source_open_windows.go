@@ -42,7 +42,7 @@ func openScanRoot(path string) (scanDir, error) {
 // without following a link, as openBelowRoot opens each directory on a path
 // (#1732 review round 3). It is errNowLink when name is now a link (scanMode),
 // and errNoLongerDir when it is now a file.
-func openScanDir(parent scanDir, name string) (scanDir, error) {
+func openScanDir(parent scanDir, name string, _ *smbMounts) (scanDir, error) {
 	h, err := openRelative(parent, name, windows.FILE_LIST_DIRECTORY|windows.FILE_READ_ATTRIBUTES,
 		windows.FILE_OPEN_FOR_BACKUP_INTENT, shareAll)
 	if err != nil {
@@ -84,6 +84,13 @@ func scanMode(h windows.Handle) (os.FileMode, error) {
 // message.
 const identityFields = "volume and file ID"
 
+// smbMounts is the run's record of its SMB mounts (source_open_unix.go),
+// which a Windows identity doesn't need: an SMB file ID is the server's.
+type smbMounts struct{ _ byte }
+
+// newSMBMounts returns a run's smbMounts.
+func newSMBMounts() *smbMounts { return &smbMounts{} }
+
 // entryIdentity is what the scan records of name in parent (scanStat): its
 // identity (#1711 review: its volume serial number and file ID; Go's Lstat on
 // Windows doesn't read the file ID), its type (scanMode), and its size and
@@ -93,7 +100,7 @@ const identityFields = "volume and file ID"
 // access time), sharing every access, and without following a link. An NTFS
 // file ID carries a sequence number, which changes when its MFT record is
 // reused for another file, so it needs no birth time.
-func entryIdentity(parent scanDir, name string) (scanStat, error) {
+func entryIdentity(parent scanDir, name string, _ *smbMounts) (scanStat, error) {
 	h, err := openRelative(parent, name, windows.FILE_READ_ATTRIBUTES, 0, shareAll)
 	if err != nil {
 		return scanStat{}, &os.PathError{Op: "open", Path: name, Err: err}
@@ -126,7 +133,7 @@ func closeScanDir(d scanDir) { _ = windows.CloseHandle(d) }
 
 // openedIdentity is the identity of the file f is open on, as entryIdentity
 // gives the scan's.
-func openedIdentity(f *os.File) (string, error) {
+func openedIdentity(f *os.File, _ *smbMounts) (string, error) {
 	return handleIdentity(windows.Handle(f.Fd()))
 }
 

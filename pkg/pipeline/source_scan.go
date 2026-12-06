@@ -32,8 +32,9 @@ var (
 // The trail holds one handle for each directory on the path, so a walk holds
 // as many as the tree is deep.
 type scanTrail struct {
-	root string
-	dirs []trailDir
+	root   string
+	dirs   []trailDir
+	mounts *smbMounts // the run's (#1732 review round 6)
 }
 
 // trailDir is a directory on the trail: its cleaned path, and its handle.
@@ -42,8 +43,10 @@ type trailDir struct {
 	dir  scanDir
 }
 
-// newScanTrail returns the trail of a walk of root.
-func newScanTrail(root string) *scanTrail { return &scanTrail{root: filepath.Clean(root)} }
+// newScanTrail returns the trail of a walk of root, on the run's mounts.
+func newScanTrail(root string, mounts *smbMounts) *scanTrail {
+	return &scanTrail{root: filepath.Clean(root), mounts: mounts}
+}
 
 // enter opens directory path, which the walk has just listed: the root by
 // its path, and any other relative to the directory above it on the trail.
@@ -62,7 +65,7 @@ func (t *scanTrail) enter(path string) error {
 	if err != nil {
 		return err
 	}
-	d, err := openScanDir(parent, filepath.Base(path))
+	d, err := openScanDir(parent, filepath.Base(path), t.mounts)
 	if err != nil {
 		return err
 	}
@@ -92,13 +95,13 @@ func (t *scanTrail) identity(path string) (scanStat, error) {
 			return scanStat{}, err
 		}
 		defer closeScanDir(d)
-		return entryIdentity(d, filepath.Base(path))
+		return entryIdentity(d, filepath.Base(path), t.mounts)
 	}
 	parent, err := t.parent(path)
 	if err != nil {
 		return scanStat{}, err
 	}
-	return entryIdentity(parent, filepath.Base(path))
+	return entryIdentity(parent, filepath.Base(path), t.mounts)
 }
 
 // parent is the directory above path on the trail, after closing those the

@@ -50,33 +50,36 @@ func scannedID(file chunking.File) string { return file.Metadata[sourceIDKey] }
 // #1732 review round 3: on Linux, an open of a file another process holds a
 // lease on waits for the lease to be broken (openLeasedRetry), and ctx ends
 // the wait.
-func openContainedSourceFile(ctx context.Context, sourceDir, fullPath, scanned string) (*os.File, error) {
-	return openSource(ctx, sourceDir, fullPath, scanned, true)
+//
+// mounts is the run's (#1732 review round 6), which the identity is read on.
+func openContainedSourceFile(ctx context.Context, sourceDir, fullPath, scanned string, mounts *smbMounts) (*os.File, error) {
+	return openSource(ctx, sourceDir, fullPath, scanned, true, mounts)
 }
 
 // probeContainedSourceFile is openContainedSourceFile for a read the upload
 // can do without: the compression probe, and the shard estimate's samples. It
 // doesn't wait for a lease to be broken (#1732 review round 3): a leased file
 // is refused at once, and only the archive's read waits for it.
-func probeContainedSourceFile(sourceDir, fullPath, scanned string) (*os.File, error) {
-	return openSource(context.Background(), sourceDir, fullPath, scanned, false)
+func probeContainedSourceFile(sourceDir, fullPath, scanned string, mounts *smbMounts) (*os.File, error) {
+	return openSource(context.Background(), sourceDir, fullPath, scanned, false, mounts)
 }
 
 // openSource is openContainedSourceFile, waiting for a lease to be broken
 // only when wait is set.
-func openSource(ctx context.Context, sourceDir, fullPath, scanned string, wait bool) (*os.File, error) {
+func openSource(ctx context.Context, sourceDir, fullPath, scanned string, wait bool, mounts *smbMounts) (*os.File, error) {
 	f, err := openContained(ctx, sourceDir, fullPath, wait)
 	if err != nil || scanned == "" {
 		return f, err
 	}
-	id, err := openedIdentity(f)
+	id, err := openedIdentity(f, mounts)
 	if err == nil && id != scanned {
 		// #1732 review round 5: it said the file was replaced, and a network
-		// or FUSE file system can give the same file another identity.
+		// or FUSE file system can give the same file another identity. Round
+		// 6: it quotes its troubleshooting row's own text.
 		err = fmt.Errorf("refusing to read %q: its identity (%s) changed since the scan. It, or a directory on its "+
 			"path, was replaced, as a rename does, or, on a network or FUSE file system, the file system gave the "+
-			"same file another identity: see \"identity changed since the scan\" at %s", fullPath, identityFields,
-			troubleshootingURL)
+			"same file another identity: see the troubleshooting row %q at %s", fullPath, identityFields,
+			identityChangedRow, troubleshootingURL)
 	}
 	if err != nil {
 		_ = f.Close()
@@ -138,8 +141,11 @@ func notRegularFile(name string, mode os.FileMode) error {
 }
 
 // troubleshootingURL is the troubleshooting guide, which explains the
-// identity check's refusal.
-const troubleshootingURL = "https://cargoship.app/reference/troubleshooting"
+// identity check's refusal, and identityChangedRow the text of its row there.
+const (
+	troubleshootingURL = "https://cargoship.app/reference/troubleshooting"
+	identityChangedRow = "its identity (…) changed since the scan"
+)
 
 // Windows reparse tags: the bit that marks a link (a symbolic link, a junction
 // or a mount point names another object), and IO_REPARSE_TAG_DEDUP, a file
