@@ -117,10 +117,24 @@ func (s *BaselineStore) Load(control, writerID string, pub ed25519.PublicKey) (*
 	return &b, nil
 }
 
+// ErrBaselineSuperseded means the store holds a verified baseline of a higher
+// version than the one being saved (#1614): another process for the writer
+// adopted a newer config since this one read the baseline. Save keeps the
+// newer one, and the caller reloads it before it saves again.
+var ErrBaselineSuperseded = errors.New("superseded by a newer baseline")
+
 // Save records b as the baseline for its writer and control location. It writes a
 // temporary file and renames it over the old one, so a crash leaves either the
-// old baseline or the new one.
-func (s *BaselineStore) Save(b Baseline) error {
+// old baseline or the new one. It refuses, with an error wrapping
+// ErrBaselineSuperseded, to replace a baseline that verifies against pub and
+// has a higher version than b (#1614): saving it would let a restart accept
+// b's version again. One that doesn't verify, or doesn't parse, is replaced,
+// as the caller already decided what it records.
+func (s *BaselineStore) Save(b Baseline, pub ed25519.PublicKey) error {
+	if cur, err := s.Load(b.Control, b.WriterID, pub); err == nil && cur.Version > b.Version {
+		return fmt.Errorf("fleet config baseline %s holds version %d, above version %d, so another process for writer %q "+
+			"adopted a newer config (#1614): %w", s.Path(b.Control, b.WriterID), cur.Version, b.Version, b.WriterID, ErrBaselineSuperseded)
+	}
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return fmt.Errorf("create fleet config baseline directory %s: %w", s.dir, err)
 	}
