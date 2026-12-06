@@ -124,7 +124,11 @@ A file is re-uploaded when either
   common on external drives, was added in v0.51.0; before, a tree restored onto it
   was uploaded again in full. 1 ms (a copy through Java's `File.setLastModified`,
   some FUSE mounts) and FAT rounded up, as Windows may round it, were added in
-  v0.52.0 ([#1643](https://github.com/scttfrdmn/cargoship/issues/1643)).
+  v0.52.0 ([#1643](https://github.com/scttfrdmn/cargoship/issues/1643)). Only a
+  time recorded finer than a second rounds up: on a whole-second filesystem (HFS+,
+  ext4 with 128-byte inodes, sshfs) the next second is what a same-size rewrite
+  reads, so it counts as changed. A whole odd second copied to FAT therefore reads
+  as changed once.
 
 This is quick because it never re-reads file contents. Paths are compared in slash
 form on every OS. Before v0.44.0, a Windows sync saw every file below the top level
@@ -378,8 +382,12 @@ since v0.51.0 it lists the version it builds on the same way, and uploads a full
 version in the same dataset when that version was deleted. Since v0.52.0 it also
 does so when a version whose files the dataset still reads was deleted under it,
 as `cargoship delete --allow-dependents` deletes one
-([#1643](https://github.com/scttfrdmn/cargoship/issues/1643)): it lists which
-uploads under its prefix still hold objects, once a cycle.
+([#1643](https://github.com/scttfrdmn/cargoship/issues/1643)). Each cycle it
+lists which uploads under its prefix still hold objects. That takes two requests,
+one for `uploads/` and one for the `//uploads/` a sync before v0.44.0 used, plus one
+more for each further 1000 uploads. If S3 denies that listing, the cycle builds
+on the version as before and its heartbeat warns that a deleted version under it
+isn't seen.
 
 Since v0.52.0 a sync also refuses to build on a version whose manifest is stored
 but whose own data objects aren't all

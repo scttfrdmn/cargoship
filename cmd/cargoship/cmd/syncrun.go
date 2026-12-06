@@ -339,7 +339,8 @@ type cachedParentCheck struct {
 	// gone is set when it is no longer stored: a delete removed it, or
 	// removed its data and was interrupted before its manifest (#1638).
 	gone bool
-	// warning is for the heartbeat when it is gone or couldn't be listed.
+	// warning is for the heartbeat when it is gone, or it or the versions it
+	// builds on couldn't be listed (#1643).
 	warning string
 }
 
@@ -374,6 +375,30 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 			}
 			return cachedParentCheck{}, cerr
 		}
+		// #1643: a version built on one whose objects it reads that was
+		// deleted, as `delete --allow-dependents` deletes one, is gone as far
+		// as the dataset goes. This is checked before the version's own data,
+		// so that what the cycle finds there can't skip it. A listing S3
+		// denies leaves it unchecked, with a warning, as a denied listing of
+		// the version itself does: it is never read as a delete.
+		var warning string
+		gone, err := goneUploads(ctx, p.s3Client, p.bucket, p.prefix, cached)
+		switch {
+		case isAccessDenied(err):
+			warning = fmt.Sprintf("can't confirm that the versions upload %s, the version this cycle builds on, reads "+
+				"files from are still in s3://%s/%s: listing its uploads/ was denied (%v). A delete of one of them isn't "+
+				"seen, and the next version would chain to it and not restore. Give this writer's role the policy "+
+				"`cargoship ghostship iam-policy --write-only` prints, as `ghostship init --mint` does, which lists its "+
+				"own prefix", cached.UploadID, p.bucket, p.prefix, err)
+		case err != nil:
+			return cachedParentCheck{}, fmt.Errorf("check the versions upload %s builds on: %w", cached.UploadID, err)
+		case len(gone) > 0:
+			return cachedParentCheck{gone: true, warning: fmt.Sprintf("upload %s, the version this source's manifest "+
+				"cache builds on, reads files from %s, which %s no longer in s3://%s/%s (deleted, as `cargoship delete "+
+				"--allow-dependents` deletes a version others build on), so the dataset as cached doesn't restore. This "+
+				"cycle uploads every file again as a full version of the dataset instead of chaining to it",
+				cached.UploadID, uploadList(gone), isAre(len(gone)), p.bucket, p.prefix)}, nil
+		}
 		// #1638: a version an interrupted delete left without its data is
 		// gone as far as the dataset goes. The writer can't read the version
 		// before it to build on, as a sync that reads its manifests does once
@@ -383,20 +408,7 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 		if errors.As(parent.checkData(cached), &lost) {
 			return cachedParentCheck{gone: true, warning: lost.cacheWarning()}, nil
 		}
-		// #1643: so is one built on a version whose objects it reads that
-		// was deleted, as `delete --allow-dependents` deletes one.
-		gone, err := goneUploads(ctx, p.s3Client, p.bucket, p.prefix, cached)
-		if err != nil {
-			return cachedParentCheck{}, fmt.Errorf("check the versions upload %s builds on: %w", cached.UploadID, err)
-		}
-		if len(gone) > 0 {
-			return cachedParentCheck{gone: true, warning: fmt.Sprintf("upload %s, the version this source's manifest "+
-				"cache builds on, reads files from %s, which %s no longer in s3://%s/%s (deleted, as `cargoship delete "+
-				"--allow-dependents` deletes a version others build on), so the dataset as cached doesn't restore. This "+
-				"cycle uploads every file again as a full version of the dataset instead of chaining to it",
-				cached.UploadID, uploadList(gone), isAre(len(gone)), p.bucket, p.prefix)}, nil
-		}
-		return cachedParentCheck{parent: parent}, nil
+		return cachedParentCheck{parent: parent, warning: warning}, nil
 	case errors.As(err, &changed):
 		return cachedParentCheck{gone: true, warning: fmt.Sprintf("upload %s, the version this source's manifest cache "+
 			"builds on, is no longer in s3://%s/%s (it was deleted), so this cycle uploads every file again as a full "+
@@ -415,9 +427,13 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 // that no longer hold any object under prefix (#1643): a version under the
 // cached one, deleted with `delete --allow-dependents`. A write-only writer
 // can't read its manifests, so it doesn't see that; it can list its own
-// prefix, and one listing of its uploads/ with a "/" delimiter names every
-// upload that still holds objects. A version whose files a later one all
-// replaced holds none that cached reads, so its delete isn't seen here.
+// prefix, and a listing with a "/" delimiter of each of its uploads/ roots,
+// current and pre-#1012, names every upload that still holds objects: two
+// requests, and one more for each further 1000 uploads. A version whose files
+// a later one all replaced holds none that cached reads, so its delete isn't
+// seen here. Nor is a delete of one interrupted before its manifest, whose
+// root still holds that (#1643 review); a delete of a version others build on
+// starts only with --allow-dependents, which says they break.
 func goneUploads(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, cached *manifest.Manifest) ([]string, error) {
 	lps := manifest.UploadsPrefixes(prefix)
 	present := make(map[string]bool)

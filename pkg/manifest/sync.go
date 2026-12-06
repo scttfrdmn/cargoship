@@ -204,10 +204,13 @@ func sameModTime(local, recorded time.Time) bool {
 			return true
 		}
 	}
-	// recorded isn't on FAT's grid (Equal above took the time that is), so it
-	// rounds up to the next 2 s.
-	return local.Equal(recorded.Truncate(fatTimePrecision).Add(fatTimePrecision)) &&
-		!recorded.Equal(recorded.Truncate(fatTimePrecision))
+	// FAT's round-up, only for a time recorded finer than a second (#1643
+	// review). On a whole-second filesystem (HFS+, ext4 with 128-byte inodes,
+	// sshfs) a time recorded as 10:30:15 rounds up to 10:30:16, and that is
+	// also what a same-size rewrite in the next second reads, so it counted as
+	// unchanged and was never uploaded. A whole odd second copied to FAT reads
+	// as changed once instead.
+	return recorded.Nanosecond() != 0 && local.Equal(recorded.Truncate(fatTimePrecision).Add(fatTimePrecision))
 }
 
 // ScanLocalFiles scans a directory and returns file information for sync comparison (Issue #148).
