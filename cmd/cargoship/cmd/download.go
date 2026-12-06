@@ -100,6 +100,14 @@ Examples:
 			if err := manifest.ValidatePattern(pattern); err != nil {
 				return fmt.Errorf("%w: --pattern: %v", ErrUsage, err)
 			}
+			// #1760: a shard the upload doesn't have selected nothing, and
+			// the rest were downloaded. One under 0 can't be any upload's;
+			// the rest are checked against the manifest.
+			for _, id := range shardIDs {
+				if id < 0 {
+					return fmt.Errorf("%w: --shard-ids must be 0 or more, got %d", ErrUsage, id)
+				}
+			}
 
 			// #1238: the upload's URL, parsed as info parses it.
 			bucket, actualPrefix, uploadID, err := parseUploadURL(args[0])
@@ -177,9 +185,13 @@ Examples:
 				// Download files matching pattern
 				filesToDownload = query.ListFiles(pattern)
 			} else if len(shardIDs) > 0 {
-				// Download all files from specific shards
+				// Download all files from specific shards. #1760: one the upload
+				// doesn't have selected nothing, and the rest were downloaded.
 				for _, shardID := range shardIDs {
 					shardFiles := query.FilesInShard(shardID)
+					if shardID >= m.ShardCount && len(shardFiles) == 0 {
+						return fmt.Errorf("%w: --shard-ids %d: the upload has %s ('info --verbose' lists them)", ErrUsage, shardID, shardsOf(m.ShardCount))
+					}
 					filesToDownload = append(filesToDownload, shardFiles...)
 				}
 			} else {
@@ -333,6 +345,17 @@ func parseS3URL(s3URL string) (bucket, prefix string, err error) {
 	// #1118: one prefix form, as parseS3Destination returns (#1012). "s3://b//p"
 	// reached the readers and writers as "/p", a different S3 key prefix.
 	return bucket, manifest.NormalizePrefix(prefix), nil
+}
+
+// shardsOf names an upload's n shards for a refusal: "shards 0 to 7".
+func shardsOf(n int) string {
+	switch n {
+	case 0:
+		return "no shard count"
+	case 1:
+		return "one shard, 0"
+	}
+	return fmt.Sprintf("shards 0 to %d", n-1)
 }
 
 // selectFilesByPath resolves each --files path by the rule restore --file

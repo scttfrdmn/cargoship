@@ -63,6 +63,11 @@ func TestResolveUploadTarget(t *testing.T) {
 		{name: "no upload id", bucket: "b", wantUsage: true},
 		{name: "not s3", args: []string{"https://b/p/uploads/u1"}, wantUsage: true},
 		{name: "no uploads segment", args: []string{"s3://b/p/u1"}, wantUsage: true},
+		// #1620: the URL's ID was checked for "/" and the "uploads" marker,
+		// and a flag-given ID wasn't.
+		{name: "--upload-id with a slash", bucket: "b", uploadID: "a/b", wantUsage: true},
+		{name: "--upload-id uploads", bucket: "b", uploadID: "uploads", wantUsage: true},
+		{name: "--upload-id naming a nested key", bucket: "b", prefix: "p", uploadID: "u1/manifest.json.gz", wantUsage: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -76,6 +81,24 @@ func TestResolveUploadTarget(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tt.want, [3]string{b, p, u})
 		})
+	}
+}
+
+// TestUploadIDFlag_RefusedWithASlash pins #1620 in each command that takes
+// --upload-id: an ID with "/" in it, or the "uploads" marker, is a usage error
+// before any S3 request.
+func TestUploadIDFlag_RefusedWithASlash(t *testing.T) {
+	for _, path := range [][]string{{"info"}, {"list"}, {"delete"}, {"verify"}, {"cost", "upload"}} {
+		for _, id := range []string{"a/b", "uploads"} {
+			t.Run(strings.Join(path, " ")+" "+id, func(t *testing.T) {
+				fake := configHome(t, "")
+				out, err := runRootAll(t, append(path, "--bucket", "b", "--upload-id", id)...)
+				require.Error(t, err, out)
+				require.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+				require.Contains(t, err.Error(), "is not an upload ID")
+				require.Empty(t, fake.seen(), "an S3 request was sent")
+			})
+		}
 	}
 }
 

@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
+	"strings"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
@@ -42,6 +45,10 @@ type syncRunParams struct {
 	// max_delete_percent (0 = manifest.DefaultMaxDeletePercent).
 	allowEmptySource bool
 	maxDeletePercent int
+	// #1632: a single source's opt-ins are flags (--allow-empty-source,
+	// --max-delete-percent), so its refusals name those, not the config's
+	// keys.
+	guardFlagOptIns bool
 	// #710: patterns from the signed config's watch_paths[].exclude_patterns. Matched
 	// per path segment relative to the source, so a directory pattern excludes its
 	// whole subtree.
@@ -179,9 +186,11 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	// #1450: an unmounted share or a missing bind mount leaves the watch path
 	// empty. The cycle fails, every interval until it is mounted, rather than
 	// record every file deleted (or report no changes for ever).
-	guard := manifest.DeletionGuard{AllowEmptySource: p.allowEmptySource, MaxDeletePercent: p.maxDeletePercent,
-		EmptySourceOptIn: "allow_empty_source: true on this watch path in the config",
-		MaxDeleteOptIn:   "max_delete_percent on this watch path in the config"}
+	guard := manifest.DeletionGuard{AllowEmptySource: p.allowEmptySource, MaxDeletePercent: p.maxDeletePercent}
+	if !p.guardFlagOptIns { // the guard's own opt-ins are the flags
+		guard.EmptySourceOptIn = "allow_empty_source: true on this watch path in the config"
+		guard.MaxDeleteOptIn = "max_delete_percent on this watch path in the config"
+	}
 	if err := guard.Check(p.sourcePath, len(localFiles), previousManifest, delta); err != nil {
 		return nil, err
 	}
@@ -371,6 +380,30 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 			}
 			return cachedParentCheck{}, cerr
 		}
+		// #1643: a version built on one whose objects it reads that was
+		// deleted, as `delete --allow-dependents` deletes one, is gone as far
+		// as the dataset goes. This is checked before the version's own data,
+		// so that what the cycle finds there can't skip it. A listing S3
+		// denies leaves it unchecked, with a warning, as a denied listing of
+		// the version itself does: it is never read as a delete.
+		var warning string
+		gone, err := goneUploads(ctx, p.s3Client, p.bucket, p.prefix, cached)
+		switch {
+		case isAccessDenied(err):
+			warning = fmt.Sprintf("can't confirm that the versions upload %s, the version this cycle builds on, reads "+
+				"files from are still in s3://%s/%s: listing its uploads/ was denied (%v). A delete of one of them isn't "+
+				"seen, and the next version would chain to it and not restore. Give this writer's role the policy "+
+				"`cargoship ghostship iam-policy --write-only` prints, as `ghostship init --mint` does, which lists its "+
+				"own prefix", cached.UploadID, p.bucket, p.prefix, err)
+		case err != nil:
+			return cachedParentCheck{}, fmt.Errorf("check the versions upload %s builds on: %w", cached.UploadID, err)
+		case len(gone) > 0:
+			return cachedParentCheck{gone: true, warning: fmt.Sprintf("upload %s, the version this source's manifest "+
+				"cache builds on, reads files from %s, which %s no longer in s3://%s/%s (deleted, as `cargoship delete "+
+				"--allow-dependents` deletes a version others build on), so the dataset as cached doesn't restore. This "+
+				"cycle uploads every file again as a full version of the dataset instead of chaining to it",
+				cached.UploadID, uploadList(gone), isAre(len(gone)), p.bucket, p.prefix)}, nil
+		}
 		// #1638: a version an interrupted delete left without its data is
 		// gone as far as the dataset goes. The writer can't read the version
 		// before it to build on, as a sync that reads its manifests does once
@@ -380,7 +413,7 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 		if errors.As(parent.checkData(cached), &lost) {
 			return cachedParentCheck{gone: true, warning: lost.cacheWarning()}, nil
 		}
-		return cachedParentCheck{parent: parent}, nil
+		return cachedParentCheck{parent: parent, warning: warning}, nil
 	case errors.As(err, &changed):
 		return cachedParentCheck{gone: true, warning: fmt.Sprintf("upload %s, the version this source's manifest cache "+
 			"builds on, is no longer in s3://%s/%s (it was deleted), so this cycle uploads every file again as a full "+
@@ -392,6 +425,67 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 			"prints, as `ghostship init --mint` does, which lists its own prefix", cached.UploadID, p.bucket, p.prefix, err)}, nil
 	}
 	return cachedParentCheck{}, err
+}
+
+// goneUploads returns, sorted, the uploads other than cached's own that hold
+// objects cached, the dataset as a manifest cache entry records it, reads, but
+// that no longer hold any object under prefix (#1643): a version under the
+// cached one, deleted with `delete --allow-dependents`. A write-only writer
+// can't read its manifests, so it doesn't see that; it can list its own
+// prefix, and a listing with a "/" delimiter of each of its uploads/ roots,
+// current and pre-#1012, names every upload that still holds objects: two
+// requests, and one more for each further 1000 uploads. A version whose files
+// a later one all replaced holds none that cached reads, so its delete isn't
+// seen here. Nor is a delete of one interrupted before its manifest, whose
+// root still holds that (#1643 review); a delete of a version others build on
+// starts only with --allow-dependents, which says they break.
+func goneUploads(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, cached *manifest.Manifest) ([]string, error) {
+	lps := manifest.UploadsPrefixes(prefix)
+	present := make(map[string]bool)
+	for _, lp := range lps {
+		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
+			Prefix: aws.String(lp), Delimiter: aws.String("/")})
+		for pages.HasMorePages() {
+			page, err := pages.NextPage(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("list s3://%s/%s: %w", bucket, lp, err)
+			}
+			for _, cp := range page.CommonPrefixes {
+				present[strings.TrimSuffix(strings.TrimPrefix(aws.ToString(cp.Prefix), lp), "/")] = true
+			}
+		}
+	}
+	seen := make(map[string]bool)
+	var gone []string
+	for _, k := range manifest.OwnObjectKeys(cached, prefix) {
+		for _, lp := range lps {
+			if id, _, ok := manifest.UploadIDFromKey(lp, k); ok {
+				if id != cached.UploadID && !present[id] && !seen[id] {
+					seen[id] = true
+					gone = append(gone, id)
+				}
+				break
+			}
+		}
+	}
+	sort.Strings(gone)
+	return gone, nil
+}
+
+// uploadList names ids, "upload X" or "uploads X, Y".
+func uploadList(ids []string) string {
+	if len(ids) == 1 {
+		return "upload " + ids[0]
+	}
+	return "uploads " + strings.Join(ids, ", ")
+}
+
+// isAre is "is" for one, "are" otherwise.
+func isAre(n int) string {
+	if n == 1 {
+		return "is"
+	}
+	return "are"
 }
 
 // Delta sources reported in syncRunResult.DeltaSource and fleet.SourceStatus.

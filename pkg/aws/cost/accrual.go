@@ -1,0 +1,1045 @@
+package cost
+
+// The accrual ledger (#1444, #1472): what CargoShip's stored data costs over
+// time, as S3 bills it, in place of one month of storage recorded once per
+// upload. This file is the model and its arithmetic only, with no I/O. The
+// store, adoption of legacy records and the Manager's writes come later
+// (#1472's second half); the legacy ledger, and every limit, are unchanged.
+//
+// An entry is one upload's data in one storage class. Its storage accrues
+// from its start at the rate frozen when it was recorded (P11) until closes
+// (deletions, #1473) end it. The cost of a window [from, to) is:
+//   - its storage, over the overlap of each stored span with the window,
+//     prorated by UTC calendar month (P10), as S3 bills byte-hours;
+//   - its requests, booked at its start;
+//   - its early-deletion charges, booked at each close before the class's
+//     minimum storage duration;
+//   - the settled days of each project's digest that fall in the window.
+//
+// Settlement folds the accrued past into a per-project daily digest, so the
+// entries stay bounded by the data still stored. It never drops an open
+// entry.
+
+import (
+	"bytes"
+	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"math"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/scttfrdmn/cargoship/pkg/aws/config"
+	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
+)
+
+// AccrualOrigin says how an accrual entry came to be.
+type AccrualOrigin string
+
+// The origins of an accrual entry.
+const (
+	// AccrualFromRecord is an entry written with its legacy record, by the
+	// command that stored the data.
+	AccrualFromRecord AccrualOrigin = "record"
+	// AccrualAdopted is an entry made from a legacy record that had none: one
+	// a release before the accrual ledger wrote.
+	AccrualAdopted AccrualOrigin = "adopted"
+	// AccrualCarried is an entry made from a project's carried totals
+	// (#1275), the records a trim folded away.
+	AccrualCarried AccrualOrigin = "carried"
+	// AccrualReconciled is an entry `budget reconcile` opened from an S3
+	// listing (#1477).
+	AccrualReconciled AccrualOrigin = "reconcile"
+)
+
+// CloseReason says what closed part of an accrual entry.
+type CloseReason string
+
+// The reasons part of an entry is closed (#1473).
+const (
+	// CloseDelete is `delete` of the upload.
+	CloseDelete CloseReason = "delete"
+	// ClosePrune is `dataset prune`, which deletes the objects no kept version
+	// names.
+	ClosePrune CloseReason = "prune"
+	// CloseScuttle is `scuttle` or `ghostship scuttle --purge-data`.
+	CloseScuttle CloseReason = "scuttle"
+	// CloseReconcile is `budget reconcile`, which found the data gone or
+	// changed.
+	CloseReconcile CloseReason = "reconcile"
+)
+
+// Where an entry's rate came from, for AccrualRate.Source.
+const (
+	// RateLive is the AWS Price List.
+	RateLive = "live"
+	// RateTable is the fallback table (pricingfallback), dated by
+	// AccrualRate.VerifiedOn.
+	RateTable = "table"
+	// RateCustom is a price override (cost_control.pricing.price_overrides).
+	RateCustom = "custom"
+	// RateHighest is the fallback table's highest storage price, for a class
+	// it has no price for (pricingfallback.StoragePriceErringHigh), which
+	// errs high.
+	RateHighest = "highest"
+)
+
+// AccrualRate is the prices an entry accrues at, frozen when it was recorded
+// (P11): USD per GB-month for storage, at list and net of the contract
+// pricing (#1391). Budgets are enforced on net.
+type AccrualRate struct {
+	// List and Net are the entry's class's storage price.
+	List float64 `json:"list"`
+	Net  float64 `json:"net"`
+	// StandardList and StandardNet are STANDARD's storage price, which S3
+	// bills GLACIER's and DEEP_ARCHIVE's 8 KB an object at (#1445).
+	StandardList float64 `json:"standard_list,omitempty"`
+	StandardNet  float64 `json:"standard_net,omitempty"`
+	// MonitoringList and MonitoringNet are INTELLIGENT_TIERING's monitoring
+	// fee, per 1,000 objects a month.
+	MonitoringList float64 `json:"monitoring_list,omitempty"`
+	MonitoringNet  float64 `json:"monitoring_net,omitempty"`
+	// Source is where the storage price came from: RateLive, RateTable or
+	// RateCustom.
+	Source string `json:"source"`
+	// PricedAt is when the prices were taken.
+	PricedAt time.Time `json:"priced_at"`
+	// VerifiedOn is the fallback table's date (pricingfallback.VerifiedOn)
+	// when a price came from it.
+	VerifiedOn string `json:"verified_on,omitempty"`
+	// Discounts names the discounts and price overrides that made Net.
+	Discounts []string `json:"discounts,omitempty"`
+}
+
+// AccrualClose is a deletion of some or all of an entry's data (#1473). It
+// covers only what S3 confirmed deleted.
+//
+// A whole close (Whole) ends the entry, whatever its byte count: an entry
+// priced on raw bytes never adds up to the stored bytes a listing measures. A
+// partial close (a prune) gives what it deleted (StoredBytes, Objects) and
+// what its listing found left (RemainingBytes, RemainingObjects), in bytes
+// and in objects: a listing has both, and Validate requires both. It closes
+// the fraction deleted ÷ listed of what is open, and the entry then accrues
+// on what is left, as measured. A dimension a close doesn't give follows the
+// other's fraction instead, and a partial close that lists nothing closes
+// nothing (both err high).
+//
+// A close dated before the entry's settled accrual (AccrueFrom: another
+// writer's clock, or a merge after a settlement) is taken at AccrueFrom, since
+// the digest already holds the storage before it, and the rest of the
+// minimum is booked there. Settle marks each close it folds (Settled), and a
+// settled close books no early deletion again: the digest holds it. A late
+// prune dated before a settled one can then charge a little more than S3
+// bills at most (about 5%), since the settled prune's charge was priced on
+// what was open before the late one; it errs high, and is accepted.
+type AccrualClose struct {
+	// ID identifies the close, so concurrent writers' closes merge as a set.
+	ID string `json:"id"`
+	// At is when the data was deleted.
+	At time.Time `json:"at"`
+	// Whole closes the whole entry.
+	Whole bool `json:"whole,omitempty"`
+	// StoredBytes and Objects are what a partial close deleted.
+	StoredBytes int64 `json:"stored_bytes,omitempty"`
+	Objects     int64 `json:"objects,omitempty"`
+	// RemainingBytes and RemainingObjects are what a partial close's listing
+	// found left.
+	RemainingBytes   int64 `json:"remaining_bytes,omitempty"`
+	RemainingObjects int64 `json:"remaining_objects,omitempty"`
+	// Reason is what deleted the data.
+	Reason CloseReason `json:"reason"`
+	// By names the writer that deleted it.
+	By string `json:"by,omitempty"`
+	// Settled marks a close whose effect, its early deletion with it, is in
+	// its project's digest.
+	Settled bool `json:"settled,omitempty"`
+}
+
+// AccrualEntry is one upload's data in one storage class, accruing over time
+// (#1472). An --auto-tier upload has one entry per class, as it has one
+// legacy record per class (#1497).
+type AccrualEntry struct {
+	// ID is the entry's legacy record's identity (AccrualID), so a record and
+	// its entry always match.
+	ID string `json:"id"`
+	// Project and UploadID are the record's.
+	Project  string `json:"project"`
+	UploadID string `json:"upload_id"`
+	// Location is the upload's s3://bucket/prefix; empty when it isn't known
+	// (an adopted entry).
+	Location string `json:"location,omitempty"`
+	// Class is the storage class the entry is priced by, one CargoShip
+	// models (pricingfallback.Classes).
+	Class config.StorageClass `json:"class"`
+	// RecordedClass is the class the record named when CargoShip doesn't
+	// model it (REDUCED_REDUNDANCY, which an old config could name). Class is
+	// then STANDARD, whose billing rules (no minimum size or duration) are
+	// RRS's too, and the rate must be the recorded class's own price, or one
+	// that errs high. Empty otherwise.
+	RecordedClass string `json:"recorded_class,omitempty"`
+	Region        string `json:"region"`
+	// RawBytes is the data protected, the record's SizeBytes: what the volume
+	// quota counts.
+	RawBytes int64 `json:"raw_bytes"`
+	// StoredBytes is what S3 stores for it (#1702); 0 is not measured, and
+	// the entry then accrues on RawBytes (PricedBytes).
+	StoredBytes int64 `json:"stored_bytes,omitempty"`
+	// Objects is how many data objects it is stored as; 0 is not known, and
+	// the entry is priced as AssumedObjects of its size.
+	Objects int64       `json:"objects,omitempty"`
+	Rate    AccrualRate `json:"rate"`
+	// OneTime is the upload's requests, booked at Start.
+	OneTime pricelist.Amount `json:"one_time"`
+	// MinDays is the class's minimum storage duration when the entry was
+	// recorded (pricingfallback.MinStorageDays): at least the class's today,
+	// and at most MaxMinDays.
+	MinDays int `json:"min_days,omitempty"`
+	// Start is when the upload was recorded, the record's timestamp. The
+	// minimum storage duration counts from it.
+	Start time.Time `json:"start"`
+	// AccrueFrom is where the entry's unsettled accrual starts: Start, or the
+	// settlement boundary once its past is in its project's digest.
+	AccrueFrom time.Time      `json:"accrue_from"`
+	Closes     []AccrualClose `json:"closes,omitempty"`
+	Origin     AccrualOrigin  `json:"origin"`
+}
+
+// AccrualCost is what accrued over a window, at list prices and net.
+type AccrualCost struct {
+	// Storage is the storage, the minimum sizes, the archive overhead and
+	// Intelligent-Tiering's monitoring fee.
+	Storage pricelist.Amount `json:"storage,omitzero"`
+	// Requests is the requests of the uploads recorded in the window.
+	Requests pricelist.Amount `json:"requests,omitzero"`
+	// EarlyDeletion is the charges for data deleted before its class's
+	// minimum storage duration, in the window that holds each deletion.
+	EarlyDeletion pricelist.Amount `json:"early_deletion,omitzero"`
+}
+
+// Total is c's components added.
+func (c AccrualCost) Total() pricelist.Amount {
+	return c.Storage.Plus(c.Requests).Plus(c.EarlyDeletion)
+}
+
+// Plus returns c and o added, component by component.
+func (c AccrualCost) Plus(o AccrualCost) AccrualCost {
+	return AccrualCost{
+		Storage:       c.Storage.Plus(o.Storage),
+		Requests:      c.Requests.Plus(o.Requests),
+		EarlyDeletion: c.EarlyDeletion.Plus(o.EarlyDeletion),
+	}
+}
+
+// AccrualDigest is a project's settled accrual: what it accrued on each UTC
+// day before SettledThrough, keyed by the day (2006-01-02). It is exact for
+// every window bounded by UTC midnights, which every budget window is (P10);
+// a window starting within a day takes that whole day (Cost).
+type AccrualDigest struct {
+	SettledThrough time.Time              `json:"settled_through"`
+	Days           map[string]AccrualCost `json:"days,omitempty"`
+	// Dropped is the ids of the entries settlement dropped, sorted and each
+	// once, so a legacy record whose entry is gone isn't adopted a second
+	// time, and a stale copy of the entry isn't counted.
+	Dropped []string `json:"dropped,omitempty"`
+}
+
+// dropped reports whether d dropped the entry id.
+func (d AccrualDigest) dropped(id string) bool {
+	_, found := slices.BinarySearch(d.Dropped, id)
+	return found
+}
+
+// MaxMinDays is the longest minimum storage duration an entry may have: ten
+// years, far beyond any class's.
+const MaxMinDays = 3650
+
+// AccrualLedger is the accrual state: the entries not yet settled away, and
+// each project's digest.
+type AccrualLedger struct {
+	Entries []AccrualEntry
+	Digests map[string]AccrualDigest
+}
+
+// AccrualID returns the id of the entry for legacy record r: a hash of its
+// identity across writers (recordKey: job, file name and timestamp).
+func AccrualID(r CostRecord) string {
+	sum := sha256.Sum256([]byte(recordKey(r)))
+	return hex.EncodeToString(sum[:16])
+}
+
+// NewAccrualEntry returns the entry for legacy record r, stored as objects
+// objects (0 when not known), at rate, with the upload's requests oneTime. It
+// takes the record's class (STANDARD when it has none), its raw size
+// (SizeBytes, or SizeGB for a record that has only that), its stored size
+// (StoredBytes, #1702), and its timestamp in UTC as its start. It has no
+// Location: a record doesn't say where its data is.
+//
+// A class CargoShip doesn't model is kept in RecordedClass, and the entry is
+// priced by STANDARD's rules (see RecordedClass), so a store holding one
+// isn't refused. The caller prices it at that class's rate
+// (pricingfallback.StoragePrice has REDUCED_REDUNDANCY's own), or higher.
+func NewAccrualEntry(r CostRecord, objects int64, rate AccrualRate, oneTime pricelist.Amount, origin AccrualOrigin) AccrualEntry {
+	class := config.StorageClassStandard
+	var recorded string
+	if r.StorageClass != "" {
+		if c, err := pricingfallback.ParseStorageClass(r.StorageClass); err == nil {
+			class = c
+		} else {
+			recorded = r.StorageClass
+		}
+	}
+	raw := r.SizeBytes
+	if raw == 0 && r.SizeGB > 0 {
+		raw = int64(math.Round(r.SizeGB * (1 << 30)))
+	}
+	upload := r.JobID
+	if upload == "" {
+		upload = r.FileName
+	}
+	start := r.Timestamp.UTC()
+	return AccrualEntry{
+		ID:            AccrualID(r),
+		Project:       r.ProjectID,
+		UploadID:      upload,
+		Class:         class,
+		RecordedClass: recorded,
+		Region:        r.Region,
+		RawBytes:      raw,
+		StoredBytes:   r.StoredBytes,
+		Objects:       objects,
+		Rate:          rate,
+		OneTime:       oneTime,
+		MinDays:       pricingfallback.MinStorageDays(class),
+		Start:         start,
+		AccrueFrom:    start,
+		Origin:        origin,
+	}
+}
+
+// PricedBytes is the size e's storage accrues on: StoredBytes when it was
+// measured, RawBytes otherwise. It is the rule archivalRecord prices a
+// record by (#1702).
+func (e *AccrualEntry) PricedBytes() int64 {
+	if e.StoredBytes > 0 {
+		return e.StoredBytes
+	}
+	return e.RawBytes
+}
+
+// minimumEnd is when e's minimum storage duration ends: MinDays UTC days
+// after Start, with MinDays taken as 0 to MaxMinDays (Validate refuses one
+// outside it).
+func (e *AccrualEntry) minimumEnd() time.Time {
+	return e.Start.UTC().AddDate(0, 0, min(max(e.MinDays, 0), MaxMinDays))
+}
+
+// accrueFrom is where e's unsettled accrual starts: AccrueFrom, but never
+// before Start.
+func (e *AccrualEntry) accrueFrom() time.Time {
+	if e.AccrueFrom.Before(e.Start) {
+		return e.Start
+	}
+	return e.AccrueFrom
+}
+
+// accrualSpan is a stretch of time over which an entry stores bytes as
+// objects objects. A zero to is open: it runs on.
+type accrualSpan struct {
+	from, to       time.Time
+	bytes, objects int64
+}
+
+// accrualCharge is an early-deletion charge, booked at at.
+type accrualCharge struct {
+	at     time.Time
+	amount pricelist.Amount
+}
+
+// timeline returns the spans e stores data over, in order, and its
+// early-deletion charges. The last span is open unless e is fully closed.
+//
+// Closes apply in orderedCloses' order. A close takes effect at its At, or at
+// the entry's settled accrual (accrueFrom) when it is dated before it: the
+// digest already holds the storage before that, so the rest of the minimum is
+// booked there. A settled close books no charge: its early deletion is in the
+// digest.
+//
+// Known, and accepted because it errs high: a late prune dated before a
+// settled prune applies before it, by their At, though its charge is booked
+// at the boundary. The settled prune's charge, folded into the digest, was
+// priced on what was open before the late prune, so together they can
+// charge a little more than S3 bills at most for deleting it all early
+// (GLACIER_IR, 10 GiB: $0.127134 against $0.121290). It takes another
+// writer's clock and a merge after a settlement.
+func (e *AccrualEntry) timeline() ([]accrualSpan, []accrualCharge) {
+	var spans []accrualSpan
+	var charges []accrualCharge
+	cur := accrualSpan{from: e.Start.UTC(), bytes: e.PricedBytes(), objects: e.Objects}
+	lo := e.accrueFrom().UTC()
+	minEnd := e.minimumEnd()
+	for _, c := range e.orderedCloses() {
+		closedBytes, closedObjects, leftBytes, leftObjects, ok := c.split(cur.bytes, cur.objects)
+		if !ok {
+			continue
+		}
+		at := latest(c.At.UTC(), lo, cur.from)
+		if at.After(cur.from) {
+			spans = append(spans, accrualSpan{from: cur.from, to: at, bytes: cur.bytes, objects: cur.objects})
+		}
+		if !c.Settled && at.Before(minEnd) && (closedBytes > 0 || closedObjects > 0) {
+			charges = append(charges, accrualCharge{
+				at:     at,
+				amount: e.monthly(closedBytes, closedObjects).Times(storageMonths(at, minEnd)),
+			})
+		}
+		if leftBytes <= 0 && leftObjects <= 0 {
+			return spans, charges // fully closed at at
+		}
+		cur = accrualSpan{from: at, bytes: leftBytes, objects: leftObjects}
+	}
+	return append(spans, cur), charges
+}
+
+// orderedCloses is e's closes in the order they apply, each id once (Validate
+// refuses an id twice): by their At, except that an unsettled whole close is
+// placed where it takes effect, latest(At, accrueFrom); at one instant,
+// partial closes before whole ones; then by ID.
+//
+// A whole close dated before a settled prune then closes what the prune
+// left, rather than all of it, which would charge the pruned bytes' early
+// deletion a second time; and at one instant a delete closes what a prune's
+// listing left, whatever their ids. Partial closes keep the order of their
+// At, because each one's listing measures what the ones before it left.
+func (e *AccrualEntry) orderedCloses() []AccrualClose {
+	lo := e.accrueFrom().UTC()
+	order := func(c AccrualClose) time.Time {
+		if c.Whole && !c.Settled {
+			return latest(c.At.UTC(), lo)
+		}
+		return c.At.UTC()
+	}
+	whole := func(c AccrualClose) int {
+		if c.Whole {
+			return 1
+		}
+		return 0
+	}
+	closes := slices.Clone(e.Closes)
+	slices.SortStableFunc(closes, func(a, b AccrualClose) int {
+		return cmp.Or(order(a).Compare(order(b)), cmp.Compare(whole(a), whole(b)), strings.Compare(a.ID, b.ID))
+	})
+	seen := make(map[string]bool, len(closes))
+	return slices.DeleteFunc(closes, func(c AccrualClose) bool {
+		dup := seen[c.ID]
+		seen[c.ID] = true
+		return dup
+	})
+}
+
+// split applies c to bytes stored as objects objects: what it closed and
+// what is left. What is left is what c's listing found, in each dimension it
+// lists; a dimension it doesn't list closes the other's fraction, and keeps
+// the rest. ok is false for a partial close that lists nothing, which closes
+// nothing.
+func (c AccrualClose) split(bytes, objects int64) (closedBytes, closedObjects, leftBytes, leftObjects int64, ok bool) {
+	if c.Whole {
+		return bytes, objects, 0, 0, true
+	}
+	listedBytes := c.StoredBytes + c.RemainingBytes
+	listedObjects := c.Objects + c.RemainingObjects
+	if listedBytes <= 0 && listedObjects <= 0 {
+		return 0, 0, bytes, objects, false
+	}
+	byBytes := fraction(c.StoredBytes, listedBytes)
+	byObjects := fraction(c.Objects, listedObjects)
+	if listedBytes <= 0 {
+		byBytes = byObjects
+	}
+	if listedObjects <= 0 {
+		byObjects = byBytes
+	}
+	closedBytes = int64(math.Round(float64(bytes) * byBytes))
+	closedObjects = int64(math.Round(float64(objects) * byObjects))
+	leftBytes, leftObjects = c.RemainingBytes, c.RemainingObjects
+	if listedBytes <= 0 {
+		leftBytes = bytes - closedBytes
+	}
+	if listedObjects <= 0 {
+		leftObjects = objects - closedObjects
+	}
+	return closedBytes, closedObjects, leftBytes, leftObjects, true
+}
+
+// fraction is part ÷ whole, 0 when whole isn't positive.
+func fraction(part, whole int64) float64 {
+	if whole <= 0 {
+		return 0
+	}
+	return float64(part) / float64(whole)
+}
+
+// monthly is a calendar month of bytes stored as objects objects in e's
+// class at e's rate, as S3 bills it and as EstimateArchivalCost prices it:
+// the billed size (pricingfallback.BilledStorageGB) at the class's price, the
+// archive classes' 8 KB an object at STANDARD's, and Intelligent-Tiering's
+// monitoring fee.
+func (e *AccrualEntry) monthly(bytes, objects int64) pricelist.Amount {
+	if bytes <= 0 && objects <= 0 {
+		return pricelist.Amount{}
+	}
+	bytes = max(bytes, 0)
+	sizeGB := float64(bytes) / (1 << 30)
+	if objects <= 0 {
+		objects = AssumedObjects(sizeGB)
+	}
+	avgObjectKB := float64(bytes) / float64(objects) / 1024
+	billed := pricingfallback.BilledStorageGB(e.Class, int(objects), sizeGB, avgObjectKB)
+	m := pricelist.Rate{List: e.Rate.List, Net: e.Rate.Net}.Cost(billed.ClassGB)
+	if billed.StandardGB > 0 {
+		m = m.Plus(pricelist.Rate{List: e.Rate.StandardList, Net: e.Rate.StandardNet}.Cost(billed.StandardGB))
+	}
+	if fee := pricingfallback.MonitoringCost(e.Class, int(objects), avgObjectKB); fee > 0 {
+		thousands := fee / pricingfallback.IntelligentTieringMonitoringFee
+		m = m.Plus(pricelist.Rate{List: e.Rate.MonitoringList, Net: e.Rate.MonitoringNet}.Cost(thousands))
+	}
+	return m
+}
+
+// ClosedAt returns when e was fully closed, and false while any of it is
+// still stored.
+func (e *AccrualEntry) ClosedAt() (time.Time, bool) {
+	spans, _ := e.timeline()
+	if len(spans) == 0 {
+		return e.Start.UTC(), true // closed at its start
+	}
+	if last := spans[len(spans)-1]; !last.to.IsZero() {
+		return last.to, true
+	}
+	return time.Time{}, false
+}
+
+// Cost is what e accrued in [from, to), past its settled accrual: storage
+// over the overlap of each stored span with the window, its requests if it
+// started in the window, and the early-deletion charges booked in it. A
+// window that runs past now projects the open spans to its end.
+func (e *AccrualEntry) Cost(from, to time.Time) AccrualCost {
+	var c AccrualCost
+	if !to.After(from) {
+		return c
+	}
+	lo := e.accrueFrom()
+	spans, charges := e.timeline()
+	for _, s := range spans {
+		a := latest(s.from, from, lo)
+		b := to
+		if !s.to.IsZero() && s.to.Before(b) {
+			b = s.to
+		}
+		if b.After(a) {
+			c.Storage = c.Storage.Plus(e.monthly(s.bytes, s.objects).Times(storageMonths(a, b)))
+		}
+	}
+	if within(e.Start, from, to) && !e.Start.Before(lo) {
+		c.Requests = e.OneTime
+	}
+	for _, ch := range charges { // never before lo, nor a settled close's
+		if within(ch.at, from, to) {
+			c.EarlyDeletion = c.EarlyDeletion.Plus(ch.amount)
+		}
+	}
+	return c
+}
+
+// latest is the latest of ts.
+func latest(ts ...time.Time) time.Time {
+	return slices.MaxFunc(ts, func(a, b time.Time) int { return a.Compare(b) })
+}
+
+// within reports whether t is in [from, to).
+func within(t, from, to time.Time) bool {
+	return !t.Before(from) && t.Before(to)
+}
+
+// storageMonths is how many months of storage [from, to) is as S3 bills it:
+// per UTC calendar month, the time in the month over the month's length. A
+// day of February is 1/28 of a month and a day of March 1/31.
+func storageMonths(from, to time.Time) float64 {
+	from, to = from.UTC(), to.UTC()
+	var months float64
+	for m := time.Date(from.Year(), from.Month(), 1, 0, 0, 0, 0, time.UTC); m.Before(to); {
+		next := m.AddDate(0, 1, 0)
+		a, b := latest(m, from), to
+		if next.Before(b) {
+			b = next
+		}
+		if b.After(a) {
+			months += float64(b.Sub(a)) / float64(next.Sub(m))
+		}
+		m = next
+	}
+	return months
+}
+
+// isAmount reports whether a holds only finite, non-negative figures.
+func isAmount(a pricelist.Amount) bool {
+	for _, v := range []float64{a.ListCost, a.NetCost} {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			return false
+		}
+	}
+	return !math.IsNaN(a.Savings) && !math.IsInf(a.Savings, 0)
+}
+
+// Validate reports why e can't be priced or applied, or nil. The store
+// refuses an entry that fails it rather than reading it as zero.
+func (e *AccrualEntry) Validate() error {
+	if err := e.validate(); err != nil {
+		return fmt.Errorf("accrual entry %q: %w", e.ID, err)
+	}
+	return nil
+}
+
+func (e *AccrualEntry) validate() error {
+	switch {
+	case e.ID == "":
+		return errors.New("it has no id")
+	case e.Start.IsZero():
+		return errors.New("it has no start")
+	case e.RawBytes < 0 || e.StoredBytes < 0 || e.Objects < 0:
+		return fmt.Errorf("a negative size: %d raw bytes, %d stored, %d objects", e.RawBytes, e.StoredBytes, e.Objects)
+	case !slices.Contains(pricingfallback.Classes(), e.Class):
+		return fmt.Errorf("storage class %q isn't one CargoShip prices", e.Class)
+	}
+	if e.RecordedClass != "" {
+		if c, err := pricingfallback.ParseStorageClass(e.RecordedClass); err == nil {
+			return fmt.Errorf("recorded class %q is %s, one CargoShip prices: it is the entry's class, not a recorded one", e.RecordedClass, c)
+		}
+	}
+	if err := e.validateMinDays(); err != nil {
+		return err
+	}
+	switch e.Origin {
+	case AccrualFromRecord, AccrualAdopted, AccrualCarried, AccrualReconciled:
+	default:
+		return fmt.Errorf("unknown origin %q", e.Origin)
+	}
+	if err := e.validateRate(); err != nil {
+		return err
+	}
+	if !isAmount(e.OneTime) {
+		return fmt.Errorf("its one-time cost %+v isn't a cost", e.OneTime)
+	}
+	seen := make(map[string]bool, len(e.Closes))
+	for _, c := range e.Closes {
+		if err := c.validate(); err != nil {
+			return fmt.Errorf("close %q: %w", c.ID, err)
+		}
+		if seen[c.ID] {
+			return fmt.Errorf("close %q is in it twice", c.ID)
+		}
+		seen[c.ID] = true
+		if c.Settled && !c.At.Before(e.accrueFrom()) {
+			return fmt.Errorf("close %q is marked settled, but isn't before the entry's settled accrual (%s)", c.ID, e.accrueFrom().UTC().Format(time.RFC3339))
+		}
+	}
+	return e.validateListings()
+}
+
+// validateListings refuses a partial close that doesn't list both bytes and
+// objects, deleted and remaining, of what is open when it applies, in the
+// order timeline applies them. A dimension with nothing open needn't be
+// listed: a prune of empty objects, even after another prune took all the
+// bytes, lists none.
+func (e *AccrualEntry) validateListings() error {
+	bytes, objects := e.PricedBytes(), e.Objects
+	for _, c := range e.orderedCloses() {
+		if c.Whole {
+			return nil // nothing is open after it
+		}
+		if (c.StoredBytes+c.RemainingBytes <= 0 && bytes > 0) || (c.Objects+c.RemainingObjects <= 0 && objects > 0) {
+			return fmt.Errorf("close %q: a partial close must list both bytes and objects, deleted and remaining, of what is open (%d bytes, %d objects)", c.ID, bytes, objects)
+		}
+		_, _, leftBytes, leftObjects, ok := c.split(bytes, objects)
+		if !ok {
+			continue // lists nothing: validate refuses it
+		}
+		if leftBytes <= 0 && leftObjects <= 0 {
+			return nil
+		}
+		bytes, objects = leftBytes, leftObjects
+	}
+	return nil
+}
+
+// validateMinDays refuses a minimum storage duration below e's class's
+// today, since a lower one books too little early deletion, or above
+// MaxMinDays. One above the class's is a minimum since lowered, and stands.
+func (e *AccrualEntry) validateMinDays() error {
+	floor := pricingfallback.MinStorageDays(e.Class)
+	switch {
+	case e.MinDays < 0:
+		return fmt.Errorf("a negative minimum storage duration: %d days", e.MinDays)
+	case e.MinDays < floor:
+		return fmt.Errorf("a minimum storage duration of %d days, below %s's minimum of %d", e.MinDays, e.Class, floor)
+	case e.MinDays > MaxMinDays:
+		return fmt.Errorf("a minimum storage duration of %d days, over the most an entry may have (%d)", e.MinDays, MaxMinDays)
+	}
+	return nil
+}
+
+// validateRate refuses a rate that isn't a price, and one that leaves a part
+// of e's storage at $0: a list price of 0 for the class, for STANDARD's 8 KB
+// an object (GLACIER, DEEP_ARCHIVE), or for INTELLIGENT_TIERING's
+// monitoring. A net of 0 is a price (credits).
+func (e *AccrualEntry) validateRate() error {
+	r := e.Rate
+	for _, v := range []float64{r.List, r.Net, r.StandardList, r.StandardNet, r.MonitoringList, r.MonitoringNet} {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			return fmt.Errorf("a rate of %v isn't a price", v)
+		}
+	}
+	switch {
+	case r.List <= 0:
+		return fmt.Errorf("no storage rate for %s: a list price of 0 would price it at $0", e.Class)
+	case pricingfallback.BilledStorageGB(e.Class, 1, 1, 1<<20).StandardGB > 0 && r.StandardList <= 0:
+		return fmt.Errorf("no STANDARD rate for %s's 8 KB an object (standard_list)", e.Class)
+	case pricingfallback.MonitoringCost(e.Class, 1, 1<<20) > 0 && r.MonitoringList <= 0:
+		return fmt.Errorf("no monitoring rate for %s (monitoring_list)", e.Class)
+	}
+	return nil
+}
+
+// validate reports why c can't be applied to any entry. Whether a partial
+// close lists enough of what is open is the entry's (validateListings).
+func (c AccrualClose) validate() error {
+	switch {
+	case c.ID == "":
+		return errors.New("a close has no id")
+	case c.At.IsZero():
+		return errors.New("the close has no time")
+	case c.StoredBytes < 0 || c.Objects < 0 || c.RemainingBytes < 0 || c.RemainingObjects < 0:
+		return errors.New("the close has a negative size")
+	case !c.Whole && c.StoredBytes+c.RemainingBytes <= 0 && c.Objects+c.RemainingObjects <= 0:
+		return errors.New("a partial close that lists nothing can't say what it deleted")
+	}
+	switch c.Reason {
+	case CloseDelete, ClosePrune, CloseScuttle, CloseReconcile:
+	default:
+		return fmt.Errorf("the close has an unknown reason %q", c.Reason)
+	}
+	return nil
+}
+
+// Cost is what d settled in [from, to): each day whose start is in the
+// window, with from taken back to its UTC midnight. It is exact when from and
+// to are UTC midnights; a window starting within a day takes that whole day,
+// and so errs high. Two windows split within a day both take that day, so
+// their sum counts it twice: high again, and no budget window is split so
+// (P10).
+func (d AccrualDigest) Cost(from, to time.Time) AccrualCost {
+	f := from.UTC()
+	from = time.Date(f.Year(), f.Month(), f.Day(), 0, 0, 0, 0, time.UTC)
+	var c AccrualCost
+	for _, k := range slices.Sorted(maps.Keys(d.Days)) {
+		day, err := time.Parse(time.DateOnly, k)
+		if err != nil {
+			continue // Validate refuses it
+		}
+		if within(day, from, to) {
+			c = c.Plus(d.Days[k])
+		}
+	}
+	return c
+}
+
+// Validate reports why d can't be read, or nil: a day that isn't a date, a
+// day at or after SettledThrough, or a figure that isn't a cost.
+func (d AccrualDigest) Validate() error {
+	for _, k := range slices.Sorted(maps.Keys(d.Days)) {
+		day, err := time.Parse(time.DateOnly, k)
+		if err != nil {
+			return fmt.Errorf("accrual digest day %q isn't a day (YYYY-MM-DD)", k)
+		}
+		if !day.Before(d.SettledThrough) {
+			return fmt.Errorf("accrual digest day %s is not before its settled_through %s", k, d.SettledThrough.UTC().Format(time.DateOnly))
+		}
+		c := d.Days[k]
+		if !isAmount(c.Storage) || !isAmount(c.Requests) || !isAmount(c.EarlyDeletion) {
+			return fmt.Errorf("accrual digest day %s holds a figure that isn't a number of dollars", k)
+		}
+	}
+	return nil
+}
+
+// ProjectCost is what project accrued in [from, to): its digest's days and
+// its entries' (each counted once; see live).
+func (l AccrualLedger) ProjectCost(project string, from, to time.Time) AccrualCost {
+	c := l.Digests[project].Cost(from, to)
+	for _, i := range l.live() {
+		if l.Entries[i].Project == project {
+			c = c.Plus(l.Entries[i].Cost(from, to))
+		}
+	}
+	return c
+}
+
+// TotalCost is what every project accrued in [from, to), for the global
+// ceiling.
+func (l AccrualLedger) TotalCost(from, to time.Time) AccrualCost {
+	var c AccrualCost
+	for _, p := range slices.Sorted(maps.Keys(l.Digests)) {
+		c = c.Plus(l.Digests[p].Cost(from, to))
+	}
+	for _, i := range l.live() {
+		c = c.Plus(l.Entries[i].Cost(from, to))
+	}
+	return c
+}
+
+// live is the indexes of l's entries that count: each id's first entry,
+// unless its project's digest dropped it (its accrual is in the digest).
+// Validate refuses a ledger where these differ from all of them.
+func (l AccrualLedger) live() []int {
+	seen := make(map[string]bool, len(l.Entries))
+	out := make([]int, 0, len(l.Entries))
+	for i := range l.Entries {
+		e := &l.Entries[i]
+		if seen[e.ID] || l.Digests[e.Project].dropped(e.ID) {
+			continue
+		}
+		seen[e.ID] = true
+		out = append(out, i)
+	}
+	return out
+}
+
+// Validate reports why l can't be read, or nil: an entry or a digest that
+// fails its own Validate, an entry id twice, an entry its project's digest
+// dropped, an entry whose settled accrual (AccrueFrom after Start) its
+// project's digest doesn't hold, or a Dropped list that isn't sorted with
+// each id once.
+func (l AccrualLedger) Validate() error {
+	for _, p := range slices.Sorted(maps.Keys(l.Digests)) {
+		d := l.Digests[p]
+		if err := d.Validate(); err != nil {
+			return fmt.Errorf("project %q: %w", p, err)
+		}
+		for i := 1; i < len(d.Dropped); i++ {
+			if d.Dropped[i-1] >= d.Dropped[i] {
+				return fmt.Errorf("project %q: accrual digest's dropped ids aren't sorted, each once (%q, then %q)", p, d.Dropped[i-1], d.Dropped[i])
+			}
+		}
+	}
+	seen := make(map[string]bool, len(l.Entries))
+	for i := range l.Entries {
+		e := &l.Entries[i]
+		if err := e.Validate(); err != nil {
+			return err
+		}
+		if seen[e.ID] {
+			return fmt.Errorf("accrual entry %q is in the ledger twice", e.ID)
+		}
+		seen[e.ID] = true
+		d := l.Digests[e.Project]
+		if d.dropped(e.ID) {
+			return fmt.Errorf("accrual entry %q was dropped into project %q's digest, and is in the ledger again", e.ID, e.Project)
+		}
+		if e.AccrueFrom.After(e.Start) && d.SettledThrough.Before(e.AccrueFrom) {
+			return fmt.Errorf("accrual entry %q accrues from %s, but project %q's digest has settled only through %s",
+				e.ID, e.AccrueFrom.UTC().Format(time.RFC3339), e.Project, d.SettledThrough.UTC().Format(time.RFC3339))
+		}
+	}
+	return nil
+}
+
+// SettlementBoundary is where settlement folds accrual up to at now: the UTC
+// month start a full month before now's month. On 15 April it is 1 March.
+func SettlementBoundary(now time.Time) time.Time {
+	n := now.UTC()
+	return time.Date(n.Year(), n.Month()-1, 1, 0, 0, 0, 0, time.UTC)
+}
+
+// Settle returns l with the accrual before boundary (a UTC midnight; a time
+// within a day is taken to that day's start) folded into each project's
+// digest, day by day. An entry's AccrueFrom moves up to the boundary. An
+// entry is dropped, and its id kept in the digest's Dropped, only when it is
+// fully closed before the boundary, so all its accrual, its early deletion
+// with it, is in the digest. An open entry is never dropped. No window
+// bounded by UTC midnights changes its total.
+//
+// Each close folded is marked Settled, so the entry doesn't book its early
+// deletion again.
+//
+// Settle is a pure function of l and boundary: it doesn't change l, and
+// settling again at the same boundary changes nothing. It refuses a ledger
+// Validate refuses: from an entry id twice (a stale copy beside a settled
+// one) or an entry its digest dropped, it would fold accrual the digest holds
+// a second time, and its result would pass Validate. It refuses a boundary
+// after now, which would fold storage not yet accrued into the digest.
+func (l AccrualLedger) Settle(boundary, now time.Time) (AccrualLedger, error) {
+	if err := l.Validate(); err != nil {
+		return AccrualLedger{}, fmt.Errorf("settle accrual: %w", err)
+	}
+	if boundary.After(now) {
+		return AccrualLedger{}, fmt.Errorf("settle accrual: boundary %s is after now (%s)", boundary.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339))
+	}
+	return l.settle(boundary), nil
+}
+
+func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
+	b := boundary.UTC()
+	boundary = time.Date(b.Year(), b.Month(), b.Day(), 0, 0, 0, 0, time.UTC)
+	out := AccrualLedger{Digests: make(map[string]AccrualDigest, len(l.Digests))}
+	for p, d := range l.Digests {
+		out.Digests[p] = AccrualDigest{SettledThrough: d.SettledThrough, Days: maps.Clone(d.Days), Dropped: slices.Clone(d.Dropped)}
+	}
+	for _, e := range l.Entries { // Validate: each id once, none dropped
+		e.Closes = slices.Clone(e.Closes)
+		e.Rate.Discounts = slices.Clone(e.Rate.Discounts)
+		lo := e.accrueFrom()
+		if !lo.Before(boundary) {
+			out.Entries = append(out.Entries, e)
+			continue
+		}
+		d := out.Digests[e.Project]
+		if d.Days == nil {
+			d.Days = map[string]AccrualCost{}
+		}
+		for day := time.Date(lo.Year(), lo.Month(), lo.Day(), 0, 0, 0, 0, time.UTC); day.Before(boundary); day = day.AddDate(0, 0, 1) {
+			c := e.Cost(day, day.AddDate(0, 0, 1))
+			if c != (AccrualCost{}) {
+				k := day.Format(time.DateOnly)
+				d.Days[k] = d.Days[k].Plus(c)
+			}
+		}
+		if boundary.After(d.SettledThrough) {
+			d.SettledThrough = boundary
+		}
+		if end, closed := e.ClosedAt(); closed && end.Before(boundary) {
+			if i, found := slices.BinarySearch(d.Dropped, e.ID); !found {
+				d.Dropped = slices.Insert(d.Dropped, i, e.ID)
+			}
+		} else {
+			for j := range e.Closes {
+				if e.Closes[j].At.Before(boundary) {
+					e.Closes[j].Settled = true // takes effect before the boundary (timeline)
+				}
+			}
+			e.AccrueFrom = boundary
+			out.Entries = append(out.Entries, e)
+		}
+		out.Digests[e.Project] = d
+	}
+	return out
+}
+
+// mergeClose merges two copies of one close. A close is written once, by the
+// writer that deleted the data, and only Settled changes after: a copy that
+// says it is settled wins, so its early deletion isn't booked again. Copies
+// that differ in anything else are refused.
+func mergeClose(a, b AccrualClose) (AccrualClose, error) {
+	x, y := a, b
+	x.At, y.At, x.Settled, y.Settled = time.Time{}, time.Time{}, false, false
+	if x != y || !a.At.Equal(b.At) {
+		return AccrualClose{}, fmt.Errorf("two copies of close %q differ: %+v and %+v", a.ID, a, b)
+	}
+	a.Settled = a.Settled || b.Settled
+	return a, nil
+}
+
+// mergeEntry merges two copies of one entry, as two writers' reads of the
+// store can hold them: the later settlement's AccrueFrom (a stale copy's
+// would count the settled stretch again), and the union of their closes,
+// each id merged by mergeClose (a stale copy's unsettled close would book
+// its early deletion again). The merge doesn't depend on the order of a and
+// b.
+//
+// The store applies each writer's changes to a fresh read of the ledger and
+// settles again (#1472's second half); mergeEntry is the safety net for two
+// copies of an entry, not that path.
+//
+// What an entry was recorded with doesn't change, except that a record can
+// be adopted by a writer that loaded the store between the record's save and
+// its entry's, or by two writers, each pricing it. The copy written with the
+// record wins over an adoption, at any rate (its rate is the upload's, P11).
+// Between adoptions, the copy at the higher net rate, then list rate, wins
+// (errs high), and then the one that sorts last, so the choice is the same
+// either way round. Copies of different recordings (size, class, start) are
+// refused.
+func mergeEntry(a, b AccrualEntry) (AccrualEntry, error) {
+	if a.ID != b.ID {
+		return AccrualEntry{}, fmt.Errorf("merge accrual entries: ids %q and %q differ", a.ID, b.ID)
+	}
+	keep, err := preferRecording(a, b)
+	if err != nil {
+		return AccrualEntry{}, err
+	}
+	other := b
+	if keep {
+		a, other = b, a
+	}
+	// a is the copy kept; other is the one merged into it.
+	if a.Project != other.Project || a.UploadID != other.UploadID || a.Class != other.Class ||
+		a.RecordedClass != other.RecordedClass || a.Region != other.Region || a.RawBytes != other.RawBytes ||
+		a.StoredBytes != other.StoredBytes || a.Objects != other.Objects || a.MinDays != other.MinDays ||
+		!a.Start.Equal(other.Start) {
+		return AccrualEntry{}, fmt.Errorf("two copies of accrual entry %q differ in what was recorded", a.ID)
+	}
+	a.AccrueFrom = latest(a.AccrueFrom, other.AccrueFrom)
+	byID := make(map[string]AccrualClose, len(a.Closes)+len(other.Closes))
+	for _, c := range slices.Concat(a.Closes, other.Closes) {
+		if was, ok := byID[c.ID]; ok {
+			if c, err = mergeClose(was, c); err != nil {
+				return AccrualEntry{}, fmt.Errorf("accrual entry %q: %w", a.ID, err)
+			}
+		}
+		byID[c.ID] = c
+	}
+	a.Closes = slices.SortedFunc(maps.Values(byID), func(x, y AccrualClose) int {
+		return cmp.Or(x.At.Compare(y.At), strings.Compare(x.ID, y.ID))
+	})
+	if len(a.Closes) == 0 {
+		a.Closes = nil
+	}
+	return a, nil
+}
+
+// preferRecording reports whether b's recording (its rate, one-time cost,
+// origin and location) is kept over a's: the copy written with the upload's
+// record (AccrualFromRecord), whose rate was frozen at the upload (P11) and
+// which knows its location; then the higher net rate, then list rate; then
+// the one whose encoding sorts last.
+func preferRecording(a, b AccrualEntry) (bool, error) {
+	fromRecord := func(e AccrualEntry) int {
+		if e.Origin == AccrualFromRecord {
+			return 1
+		}
+		return 0
+	}
+	if c := cmp.Or(
+		cmp.Compare(fromRecord(b), fromRecord(a)),
+		cmp.Compare(b.Rate.Net, a.Rate.Net),
+		cmp.Compare(b.Rate.List, a.Rate.List),
+	); c != 0 {
+		return c > 0, nil
+	}
+	recording := func(e AccrualEntry) ([]byte, error) {
+		e.AccrueFrom, e.Closes = time.Time{}, nil
+		return json.Marshal(e)
+	}
+	x, err := recording(a)
+	if err != nil {
+		return false, fmt.Errorf("merge accrual entry %q: %w", a.ID, err)
+	}
+	y, err := recording(b)
+	if err != nil {
+		return false, fmt.Errorf("merge accrual entry %q: %w", b.ID, err)
+	}
+	return bytes.Compare(y, x) > 0, nil
+}

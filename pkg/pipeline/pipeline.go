@@ -562,15 +562,21 @@ func (p *Pipeline) chooseTransferMode(ctx context.Context, rootPath string) (tra
 	if c.walkErr != nil {
 		return c, nil
 	}
-	c.direct = p.shouldUseDirectUpload(c.fileCount, c.totalSize)
-	if c.direct && c.totalSize > MaxSinglePutSize {
-		fits, err := p.directModeFits(rootPath)
-		if err != nil {
-			return c, err
-		}
-		c.direct = fits
+	var err error
+	c.direct, err = p.directForWorkload(rootPath, c.fileCount, c.totalSize)
+	return c, err
+}
+
+// directForWorkload is chooseTransferMode's choice for rootPath's workload,
+// fileCount files and totalSize bytes, as EstimateWorkload counts them.
+func (p *Pipeline) directForWorkload(rootPath string, fileCount, totalSize int64) (bool, error) {
+	if !p.shouldUseDirectUpload(fileCount, totalSize) {
+		return false, nil
 	}
-	return c, nil
+	if totalSize > MaxSinglePutSize {
+		return p.directModeFits(rootPath)
+	}
+	return true, nil
 }
 
 // startStages initializes and starts all pipeline stages
