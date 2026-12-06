@@ -66,6 +66,31 @@ func TestEntries_BadMerge(t *testing.T) {
 	}
 }
 
+// TestEntries_RecursiveMerge: a mapping that merges a mapping it's inside is
+// refused, as yaml.v3 refuses it, rather than walked to MaxDepth (#1644,
+// review round 2).
+func TestEntries_RecursiveMerge(t *testing.T) {
+	for _, text := range []string{"m: &m {<<: *m, x: 1}\n", "m: &m {<<: {<<: *m}}\n"} {
+		_, m := Lookup(root(t, text), "m")
+		if _, err := Entries(m); err == nil || !strings.Contains(err.Error(), "recursive") {
+			t.Errorf("%q: Entries error = %v, want a recursive-alias error", text, err)
+		}
+	}
+}
+
+// TestEntries_Merge: a merged key names the "<<" value, written in the
+// mapping, that brought it in; a key written there names none.
+func TestEntries_Merge(t *testing.T) {
+	_, m := Lookup(root(t, "b: &b {x: 1}\nm:\n  y: 2\n  <<: *b\n"), "m")
+	es, err := Entries(m)
+	if err != nil || len(es) != 2 {
+		t.Fatalf("Entries = %v, %v", es, err)
+	}
+	if es[0].Merge != nil || es[1].Merge == nil || es[1].Merge.Line != 4 {
+		t.Errorf("Merge = %v, %v; want nil, then the alias at line 4", es[0].Merge, es[1].Merge)
+	}
+}
+
 // TestDeref: an alias is followed to the node it names.
 func TestDeref(t *testing.T) {
 	r := root(t, "a: &a 1\nb: *a\n")

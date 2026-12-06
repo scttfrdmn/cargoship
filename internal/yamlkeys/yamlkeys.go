@@ -75,29 +75,45 @@ func lookup(n *yaml.Node, key string, depth int) (k, v *yaml.Node) {
 // Entry is one key of a mapping and its value, which isn't dereferenced.
 type Entry struct {
 	Key, Value *yaml.Node
+	// Merge is the "<<" value that brought the key in: the outermost one,
+	// written in the mapping Entries was given. It is nil for a key written
+	// there.
+	Merge *yaml.Node
 }
 
 // Entries returns the keys of the mapping n as yaml.v3 decodes it: the keys
 // written in n, in order, then each key merged in through "<<" that n doesn't
 // already have, an earlier merged mapping before a later one. It returns nil
 // when n is not a mapping, and an error when a merge key's value isn't a
-// mapping or a list of mappings, which yaml.v3 refuses too.
+// mapping or a list of mappings, or merges a mapping it's inside, which
+// yaml.v3 refuses too. A mapping merged twice is read once: the second time
+// adds no key.
 func Entries(n *yaml.Node) ([]Entry, error) {
-	var out []Entry
-	if err := entries(n, map[string]bool{}, &out, 0); err != nil {
+	w := entryWalk{seen: map[string]bool{}, inside: map[*yaml.Node]bool{}, merged: map[*yaml.Node]bool{}}
+	if err := w.entries(n, nil, 0); err != nil {
 		return nil, err
 	}
-	return out, nil
+	return w.out, nil
 }
 
-func entries(n *yaml.Node, seen map[string]bool, out *[]Entry, depth int) error {
+// entryWalk is one Entries call.
+type entryWalk struct {
+	seen   map[string]bool     // keys already taken, which win over a later merge's
+	inside map[*yaml.Node]bool // mappings on the current merge path
+	merged map[*yaml.Node]bool // mappings already read
+	out    []Entry
+}
+
+func (w *entryWalk) entries(n, merge *yaml.Node, depth int) error {
 	n = Deref(n)
-	if n == nil || n.Kind != yaml.MappingNode {
+	if n == nil || n.Kind != yaml.MappingNode || w.merged[n] {
 		return nil
 	}
 	if depth > MaxDepth {
 		return fmt.Errorf("line %d: merge keys nested deeper than %d", n.Line, MaxDepth)
 	}
+	w.inside[n] = true
+	defer func() { w.inside[n], w.merged[n] = false, true }()
 	var merges []*yaml.Node
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		kn, vn := n.Content[i], n.Content[i+1]
@@ -105,28 +121,36 @@ func entries(n *yaml.Node, seen map[string]bool, out *[]Entry, depth int) error 
 			merges = append(merges, vn)
 			continue
 		}
-		if seen[kn.Value] {
+		if w.seen[kn.Value] {
 			continue
 		}
-		seen[kn.Value] = true
-		*out = append(*out, Entry{Key: kn, Value: vn})
+		w.seen[kn.Value] = true
+		w.out = append(w.out, Entry{Key: kn, Value: vn, Merge: merge})
 	}
 	for _, m := range merges {
 		dm := Deref(m)
 		var maps []*yaml.Node
 		switch {
 		case dm != nil && dm.Kind == yaml.MappingNode:
-			maps = []*yaml.Node{dm}
+			maps = []*yaml.Node{m}
 		case dm != nil && dm.Kind == yaml.SequenceNode:
 			maps = dm.Content
 		default:
 			return fmt.Errorf("line %d: a << merge key takes a mapping or a list of mappings", m.Line)
 		}
 		for _, c := range maps {
-			if dc := Deref(c); dc == nil || dc.Kind != yaml.MappingNode {
+			dc := Deref(c)
+			if dc == nil || dc.Kind != yaml.MappingNode {
 				return fmt.Errorf("line %d: a << merge key takes a mapping or a list of mappings", c.Line)
 			}
-			if err := entries(c, seen, out, depth+1); err != nil {
+			if w.inside[dc] {
+				return fmt.Errorf("line %d: a << merge key merges a mapping it's inside (a recursive alias)", c.Line)
+			}
+			outer := merge
+			if outer == nil {
+				outer = c
+			}
+			if err := w.entries(dc, outer, depth+1); err != nil {
 				return err
 			}
 		}

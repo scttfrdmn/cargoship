@@ -29,6 +29,9 @@ func TestConfigAliasesAndNonScalars_UploadReadsOrRefuses(t *testing.T) {
 			[]string{"sets security.require_encryption", "needs a KMS key"}},
 		{"kms_key_id as a list", "storage:\n  kms_key_id: [alias/lab]\n",
 			[]string{"storage.kms_key_id takes one value, not a list"}},
+		// Review round 2: the file walk followed this for 2^64 paths, so
+		// every command hung before it could refuse the file.
+		{"a recursive alias", "a: &a {b: *a, c: *a}\n", []string{"a recursive alias"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := unparseableConfigHome(t, tc.text)
