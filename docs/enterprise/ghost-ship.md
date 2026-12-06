@@ -76,9 +76,14 @@ widening the writer's scope. `--writer-id auto` derives a valid one from the hos
 The ids `fleet` and `writers` are reserved: they name the layout's own segments
 ([#1424](https://github.com/scttfrdmn/cargoship/issues/1424)). For the same reason
 the fleet base (`s3://BUCKET/BASE` in `init`, `sign-config --config-url`,
-`run --config-url` and `iam-policy`) can't have a `writers` segment: with the base
-`writers`, every writer's control prefix, `writers/fleet/<id>/`, would sit inside the
-data prefix of the writer named `fleet`, which that writer can write.
+`run --config-url`, `run SOURCE_DIR S3_URL` and `iam-policy --writer-id`) can't have a `writers`
+segment: with the base `writers`, every writer's control prefix, `writers/fleet/<id>/`,
+would sit inside the data prefix of the writer named `fleet`, which that writer can write.
+No command takes a base with a `.` or `..` segment (`s3://BUCKET/.`, `s3://BUCKET/a/..`)
+([#1611](https://github.com/scttfrdmn/cargoship/issues/1611)): S3 keys are literal, but
+the fleet's prefixes would resolve it, so `scuttle --purge-data s3://BUCKET/.` named the
+bucket root. Give the base without one; for the bucket root, where the `fleet`
+commands take one, give `s3://BUCKET`.
 
 `fleet status` and `fleet monitor` take a writer's id from its key,
 `writers/<id>/status.json`, not from the heartbeat's `writer_id`

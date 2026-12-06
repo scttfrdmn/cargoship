@@ -215,6 +215,9 @@ Examples:
 				return fmt.Errorf("%w: --frame-size %q is over the largest frame size, %d bytes (8 EiB less one byte)",
 					ErrUsage, frameSize, int64(math.MaxInt64))
 			}
+			if err := validateFrameSize(frameSize, frameSizeBytes); err != nil { // #1627: and the smallest
+				return err
+			}
 
 			// Validate shard count: 0 = auto (4-32), 1-32 = manual. #1044: the
 			// message said 4-32 while 1-3 were accepted, and a bad value exited 1.
@@ -1263,7 +1266,7 @@ Examples:
 	// #436: frame the compressed chunk stream for random-access single-file
 	// restore. 0 disables it (a single zstd frame per chunk, the pre-2.1 layout).
 	cmd.Flags().StringVar(&frameSize, "frame-size", "16MiB",
-		"Cut compressed chunks into random-access zstd frames every N bytes (e.g. 16MiB, 64MB); 0 disables framing")
+		"Cut compressed chunks into random-access zstd frames every N bytes (e.g. 16MiB, 64MB; at least 64KiB); 0 disables framing")
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "Disable progress display")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, uploadJSONFlagHelp) // #1279
 	// #316: --interactive has never had an implementation on the live upload

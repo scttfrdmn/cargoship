@@ -177,53 +177,94 @@ func TestPipelineCoordinatorUpdatePrefixMetrics(t *testing.T) {
 	_ = coordinator.Stop()
 }
 
+// TestPipelineCoordinatorConcurrency schedules uploads from many goroutines.
+// Nothing drains the prefix queues or completes an upload here, so a prefix
+// refuses more uploads once its queue (PipelineDepth) or its congestion window
+// (in-flight uploads) is full.
 func TestPipelineCoordinatorConcurrency(t *testing.T) {
-	ctx := context.Background()
-	config := DefaultCoordinationConfig()
-	congestionController := NewGlobalCongestionController(config)
-	coordinator := NewPipelineCoordinator(ctx, config, congestionController)
-
-	err := coordinator.Start()
-	require.NoError(t, err)
-
-	// Register multiple prefixes concurrently
-	var wg sync.WaitGroup
-	for i := 0; i < 10; i++ {
-		wg.Add(1)
-		go func(id int) {
-			defer wg.Done()
-			prefixID := fmt.Sprintf("prefix-%d", id)
-			err := coordinator.RegisterPrefix(prefixID, 100.0)
-			assert.NoError(t, err)
-		}(i)
+	cases := []struct {
+		name   string
+		window int // GlobalCongestionWindow; 0 keeps the default
+		depth  int // PipelineDepth; 0 keeps the default
+		// want is a refusal that must occur at least once; "" requires none.
+		want string
+	}{
+		{name: "defaults"},
+		{name: "tiny congestion window", window: 1, want: "congestion_window_full"},
+		{name: "tiny queue", depth: 1, want: "prefix_queue_full"},
 	}
-	wg.Wait()
-
-	// Verify all prefixes were registered
-	coordinator.mu.RLock()
-	assert.Equal(t, 10, len(coordinator.prefixChannels))
-	coordinator.mu.RUnlock()
-
-	// Schedule uploads concurrently
-	for i := 0; i < 50; i++ {
-		wg.Add(1)
-		go func(id int) {
-			defer wg.Done()
-			upload := &ScheduledUpload{
-				ArchivePath:   fmt.Sprintf("/test/archive-%d.tar", id),
-				Priority:      3,
-				EstimatedSize: 1024 * 1024,
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			config := DefaultCoordinationConfig()
+			if tc.window > 0 {
+				config.GlobalCongestionWindow = tc.window
 			}
-			err := coordinator.ScheduleUpload(upload)
-			// Some uploads might fail due to queue full, which is expected
-			if err != nil {
-				assert.Contains(t, err.Error(), "prefix_queue_full")
+			if tc.depth > 0 {
+				config.PipelineDepth = tc.depth
 			}
-		}(i)
+			coordinator := NewPipelineCoordinator(context.Background(), config, NewGlobalCongestionController(config))
+			require.NoError(t, coordinator.Start())
+			defer func() { _ = coordinator.Stop() }()
+
+			// Register multiple prefixes concurrently
+			var wg sync.WaitGroup
+			for i := 0; i < 10; i++ {
+				wg.Add(1)
+				go func(id int) {
+					defer wg.Done()
+					prefixID := fmt.Sprintf("prefix-%d", id)
+					assert.NoError(t, coordinator.RegisterPrefix(prefixID, 100.0))
+				}(i)
+			}
+			wg.Wait()
+
+			// Verify all prefixes were registered
+			coordinator.mu.RLock()
+			assert.Equal(t, 10, len(coordinator.prefixChannels))
+			coordinator.mu.RUnlock()
+
+			// Schedule uploads concurrently. 50 uploads over 10 prefixes put
+			// at least two on one prefix, so a window or queue of 1 refuses.
+			var mu sync.Mutex
+			refusals := map[string]int{}
+			for i := 0; i < 50; i++ {
+				wg.Add(1)
+				go func(id int) {
+					defer wg.Done()
+					upload := &ScheduledUpload{
+						ArchivePath:   fmt.Sprintf("/test/archive-%d.tar", id),
+						Priority:      3,
+						EstimatedSize: 1024 * 1024,
+					}
+					err := coordinator.ScheduleUpload(upload)
+					if err == nil {
+						return
+					}
+					// #1689: both refusals are expected. The test accepted
+					// only prefix_queue_full, but AllocateResources charges
+					// an in-flight slot before the queue send, even when
+					// the queue then refuses, so a prefix given more than
+					// GlobalCongestionWindow uploads refuses with
+					// congestion_window_full (and sooner if a background
+					// loop shrinks the window). It flaked on Windows.
+					var coordErr *CoordinationError
+					if !assert.ErrorAs(t, err, &coordErr) {
+						return
+					}
+					assert.Contains(t, []string{"prefix_queue_full", "congestion_window_full"}, coordErr.Type,
+						"unexpected refusal: %v", err)
+					mu.Lock()
+					refusals[coordErr.Type]++
+					mu.Unlock()
+				}(i)
+			}
+			wg.Wait()
+
+			if tc.want != "" {
+				assert.Positive(t, refusals[tc.want], "expected a %s refusal, got %v", tc.want, refusals)
+			}
+		})
 	}
-	wg.Wait()
-
-	_ = coordinator.Stop()
 }
 
 func TestCoordinationError(t *testing.T) {

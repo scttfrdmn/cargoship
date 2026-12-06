@@ -224,6 +224,8 @@ func FuzzRestorePath(f *testing.F) {
 // Invariants for any inputs:
 //   - the result is never itself a URL (a URL reaching GetObject is #273/#281)
 //   - when prefix is non-empty, the result is prefix-scoped
+//   - a relative chunk key resolves to prefix + "/" + key, whatever the prefix
+//     and bucket (#1637)
 //   - the function never panics
 //
 // Note the first invariant is "is not a URL", not "contains no '://'": S3 permits
@@ -245,6 +247,11 @@ func FuzzResolveObjectKey(f *testing.F) {
 	// resolve pass mangled to "" — resolution was not idempotent for an empty
 	// prefix. Found by FuzzResolveObjectKey.
 	f.Add("", "0", "0/A://")
+	// #1637: a relative chunk key under a prefix or in a bucket it starts with.
+	f.Add("uploads", "b", "uploads/x/shard-0/chunk-0.tar.zst")
+	f.Add("p", "uploads", "uploads/x/shard-0/chunk-0.tar.zst")
+	f.Add("", "uploads", "uploads/x/files/a.txt")
+	f.Add("uploads", "uploads", "http://h/uploads/uploads/x/shard-0/chunk-0.tar.zst")
 
 	f.Fuzz(func(t *testing.T, prefix, bucket, s3Key string) {
 		// A manifest Prefix is an S3 key prefix, never a URL — only the stored
@@ -262,6 +269,16 @@ func FuzzResolveObjectKey(f *testing.F) {
 		if u, err := url.Parse(got); err == nil && u.Scheme != "" && u.Host != "" {
 			t.Fatalf("resolved key is still a URL: prefix=%q bucket=%q s3Key=%q -> %q",
 				prefix, bucket, s3Key, got)
+		}
+
+		// The uploaders write a chunk at prefix + "/" + its recorded key, so a
+		// relative chunk key resolves there even when it starts with the prefix
+		// or the bucket (#1637).
+		if rel := strings.TrimLeft(s3Key, "/"); isRelativeChunkKey(rel) {
+			if want := joinPrefix(strings.Trim(prefix, "/"), rel); got != want {
+				t.Fatalf("relative chunk key not joined with the prefix: prefix=%q bucket=%q s3Key=%q -> %q, want %q",
+					prefix, bucket, s3Key, got, want)
+			}
 		}
 
 		// With a non-empty prefix the key must be prefix-scoped, otherwise the

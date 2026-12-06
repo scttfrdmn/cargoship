@@ -60,12 +60,9 @@ Example:
     --public-key ./keys/config-signing-public.pem --out ./lab-nas-1`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bucket, base, err := parseS3URL(args[0])
+			bucket, base, err := parseFleetBase(args[0]) // #1309, #1424, #1611
 			if err != nil {
-				return fmt.Errorf("%w: invalid S3 URL: %w", ErrUsage, err) // #1309
-			}
-			if err := fleet.ValidateBase(base); err != nil {
-				return fmt.Errorf("%w: %w", ErrUsage, err)
+				return fleetURLUsage("S3 URL", err)
 			}
 			id, err := pipeline.ResolveWriterID(writerID)
 			if err != nil {
