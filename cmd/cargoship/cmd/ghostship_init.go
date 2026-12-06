@@ -234,7 +234,7 @@ s3_config:
 %s# encrypt_manifest: true   # with kms_key_id: also envelope-encrypt manifests, hiding file names
 watch_paths:
   - path: /data   # TODO: set the directory to back up
-scan_interval: 1h   # how often the agent backs up; an adopted change applies from the next cycle
+scan_interval: 1h   # how often the agent backs up, 1m or more; an adopted change applies from the next cycle
 `, id, bucket, base, id, bucket, base, id, id, id, bucket, kms)
 }
 

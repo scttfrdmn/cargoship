@@ -29,6 +29,11 @@ func TestCycleInterval(t *testing.T) {
 		{time.Hour, false, 30 * time.Second, time.Minute, "scan_interval 30s is below the minimum, 1m0s"},
 		{time.Hour, false, time.Millisecond, time.Minute, "scan_interval 1ms is below the minimum, 1m0s"},
 		{time.Hour, true, 30 * time.Second, time.Hour, "--interval 1h0m0s overrides the config's scan_interval 30s"},
+		// Round E: a --interval below the floor, such as a v0.51 compose
+		// file's --interval 30s, is raised to it, as a scan_interval is.
+		{30 * time.Second, true, 0, time.Minute, "--interval 30s is below the minimum, 1m0s, so a cycle runs every 1m0s"},
+		{30 * time.Second, true, 15 * time.Minute, time.Minute, "--interval 30s is below the minimum, 1m0s"},
+		{30 * time.Second, true, -5 * time.Minute, time.Minute, "--interval 30s is below the minimum, 1m0s"},
 	} {
 		every, warning := cycleInterval(tc.flag, tc.flagSet, tc.scan, minimum)
 		if every != tc.every {

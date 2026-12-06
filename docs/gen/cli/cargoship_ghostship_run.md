@@ -37,10 +37,13 @@ Stops cleanly on SIGINT/SIGTERM; --once runs a single cycle (for cron).
 A cycle runs every scan_interval of the config (--config or --config-url), and a
 pulled config that changes it applies from the cycle that adopts it. --interval
 overrides it, with a warning in the log and in the heartbeat's config_warning;
-without either, a cycle runs hourly. --interval must be at least 1m, except
-with --once. A scan_interval below 1m runs every minute, and a negative one is
-ignored, each with the same warning: validate-config and sign-config refuse
-both, but an agent that already runs one keeps backing up.
+without either, a cycle runs hourly. --interval must be positive, except with
+--once. A --interval or scan_interval below 1m runs every minute, and a
+negative scan_interval is ignored, each with the same warning: validate-config
+and sign-config refuse such a scan_interval, but an agent that already runs
+one keeps backing up. The heartbeat reports the cycle the agent runs
+(cycle_interval_seconds), and fleet monitor gives a writer twice it when that
+is longer than its --threshold.
 
 A config key that no config field reads (a misspelling, such as exclude_pattern
 for exclude_patterns) is ignored, so each one is a warning naming its path and
@@ -70,7 +73,7 @@ cargoship ghostship run [SOURCE_DIR S3_URL] [flags]
       --encrypt-manifest             Encrypt manifests with KMS envelope encryption (needs a KMS key); a config's encrypt_manifest: true also turns it on
   -h, --help                         help for run
       --ignore-budget                Skip the per-writer budget/volume cap check, including the refusal when the budget store can't be loaded (#629, #1078)
-      --interval duration            How often to run a backup cycle when the config sets no scan_interval, at least 1m; given, it overrides scan_interval, with a warning in the log and the heartbeat (default 1h0m0s)
+      --interval duration            How often to run a backup cycle when the config sets no scan_interval (one below 1m runs every minute); given, it overrides scan_interval, with a warning in the log and the heartbeat (default 1h0m0s)
       --kms-key-id string            AWS KMS key ID or ARN: data and manifests stored with SSE-KMS (a config's s3_config.kms_key_id sets it too; the two must agree); default: the config file's storage.kms_key_id
       --manifest-cache-dir string    Directory for the local manifest cache (default ~/.cargoship/manifest-cache)
       --no-manifest-cache            Disable the local manifest cache. A write-only writer then has no previous manifest to diff against and re-uploads every file each cycle

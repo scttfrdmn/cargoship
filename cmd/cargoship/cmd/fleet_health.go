@@ -21,8 +21,10 @@ import (
 //     wrote the heartbeat, which makes its own timestamps untrustworthy.
 //
 // A source that failed its last cycle but succeeded within threshold is not a
-// problem yet: fleet monitor logs it as degraded.
+// problem yet: fleet monitor logs it as degraded. A writer that cycles less
+// often than threshold/2 is given twice its cycle (StaleThreshold, #1612).
 func writerProblems(st fleet.WriterStatus, now time.Time, threshold time.Duration) (problems []string, failingFor time.Duration) {
+	threshold = st.StaleThreshold(threshold)
 	if st.ConfigError != "" {
 		problems = append(problems, fmt.Sprintf("its last config pull was refused, so it runs config %s: %s",
 			configVersionLabel(st.ConfigVersion), st.ConfigError))
@@ -52,6 +54,19 @@ func writerProblems(st fleet.WriterStatus, now time.Time, threshold time.Duratio
 		failingFor = max(failingFor, threshold)
 	}
 	return problems, failingFor
+}
+
+// healthyWriterWarning is what fleet monitor logs for a healthy writer that
+// warned: a source's warning (#1561), its config_warning (#1612), or both.
+func healthyWriterWarning(st fleet.WriterStatus) string {
+	var ws []string
+	if w := firstSourceError(st.Sources); w != "" {
+		ws = append(ws, w)
+	}
+	if st.ConfigWarning != "" {
+		ws = append(ws, "config warning: "+st.ConfigWarning)
+	}
+	return strings.Join(ws, "; ")
 }
 
 // clockSkewProblem says that a writer's clock ran skew ahead of S3's (#1418).

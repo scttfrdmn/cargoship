@@ -242,6 +242,12 @@ A writer's age is taken from the earlier of the heartbeat's updated_at, on the
 writer's clock, and when S3 stored it, on S3's, so a writer whose clock runs
 ahead can't look fresh (#1418).
 
+A writer whose heartbeat reports a cycle (cycle_interval_seconds: its
+scan_interval or --interval) longer than half the threshold is given twice
+its cycle instead, so one that backs up every 6h isn't stale between cycles
+(#1612). An agent before v0.52.0 doesn't report one, so for such a fleet give
+--threshold more than its longest scan_interval.
+
 A writer that checks in on time can still be failing, so a fresh heartbeat is
 checked too, and alerted on as unhealthy (#1420), when:
   - it reports a config_error: its last config pull was refused, and it runs
@@ -325,10 +331,10 @@ Examples:
 				for _, st := range statuses {
 					// #1418: from the earlier of the writer's clock and S3's.
 					age := st.Age(now)
-					if age > threshold {
+					if limit := st.StaleThreshold(threshold); age > limit { // #1612: twice a slower writer's cycle
 						pass.stale++
 						logger.Warn("writer stale", "writer_id", st.WriterID, "host", st.Hostname, "age", humanizeAge(age))
-						if aErr := mgr.NotifyStaleWriter(ctx, st.WriterID, age, threshold); aErr != nil {
+						if aErr := mgr.NotifyStaleWriter(ctx, st.WriterID, age, limit); aErr != nil {
 							pass.alertFailures++
 							logger.Error("failed to send stale-writer alert", "writer_id", st.WriterID, "err", aErr)
 						}
@@ -350,7 +356,7 @@ Examples:
 							"writer_id", st.WriterID, "age", humanizeAge(age), "err", firstSourceError(st.Sources))
 						continue
 					}
-					if w := firstSourceError(st.Sources); w != "" { // #1561: a healthy writer's warning
+					if w := healthyWriterWarning(st); w != "" { // #1561, #1612: a healthy writer's warnings
 						logger.Warn("writer ok, but its last cycle warned", "writer_id", st.WriterID, "age", humanizeAge(age), "detail", w)
 						continue
 					}
@@ -407,7 +413,7 @@ Examples:
 			return runLoop(ctx, interval, once, check)
 		},
 	}
-	cmd.Flags().DurationVar(&threshold, "threshold", fleet.DefaultStaleThreshold, "Age since last check-in after which a writer is considered stale")
+	cmd.Flags().DurationVar(&threshold, "threshold", fleet.DefaultStaleThreshold, "Age since last check-in after which a writer is considered stale, or twice the cycle its heartbeat reports when that is longer")
 	cmd.Flags().DurationVar(&interval, "interval", 15*time.Minute, "How often to check the fleet")
 	cmd.Flags().BoolVar(&once, "once", false, "Run a single check and exit (for cron / testing)")
 	cmd.Flags().BoolVar(&allowEmpty, "allow-empty", false, "Accept a fleet with no writers yet, instead of failing the check and alerting")

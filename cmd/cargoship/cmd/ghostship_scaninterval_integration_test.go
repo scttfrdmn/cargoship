@@ -158,6 +158,10 @@ func TestGhostshipRun_IntervalOverridingScanIntervalWarns(t *testing.T) {
 			t.Errorf("a source's warning carries the writer's interval warning: %q", w)
 		}
 	}
+	// #1612 review: the cycle it runs on, for fleet monitor's staleness.
+	if got, _ := hb["cycle_interval_seconds"].(float64); got != 3600 {
+		t.Errorf("heartbeat cycle_interval_seconds = %v, want 3600 (--interval 1h)", hb["cycle_interval_seconds"])
+	}
 }
 
 // TestGhostshipRun_ANegativeScanIntervalItAdoptedStillRuns pins the #1612

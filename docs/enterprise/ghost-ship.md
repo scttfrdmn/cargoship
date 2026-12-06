@@ -73,12 +73,21 @@ scan_interval: 1h             # how often the agent backs up (1m or more)
 applies from the cycle that adopts it, without a restart
 ([#1612](https://github.com/scttfrdmn/cargoship/issues/1612)). `ghostship run --interval`
 overrides it, and says so: a warning in the agent's log and in the heartbeat's
-`config_warning`, which `fleet status --json` shows. Without either, the agent cycles
-hourly. `--interval` must be at least `1m`, except with `--once`, which runs one cycle.
+`config_warning`, which `fleet status --json` shows and `fleet monitor` logs. Without
+either, the agent cycles hourly. `--interval` must be positive, except with `--once`,
+which runs one cycle; one under `1m` runs every minute, with a warning.
 `validate-config` and `sign-config` refuse a `scan_interval` below zero or under `1m`.
 An agent already running such a config keeps backing up, with the same warning: below
 zero, it cycles on `--interval`; under `1m`, every minute. Fix the config, bump its
-`version` and re-sign it. Before v0.52.0 the `compose.yaml` that `ghostship init` writes passed
+`version` and re-sign it.
+
+The heartbeat reports the cycle the agent runs (`cycle_interval_seconds`). `fleet
+monitor` gives a writer twice that when it is longer than `--threshold` (default `2h`),
+so a writer signed with `scan_interval: 6h` isn't stale between its cycles. An agent
+before v0.52.0 doesn't report its cycle: for such a fleet, give `fleet monitor` a
+`--threshold` longer than its longest `scan_interval`.
+
+Before v0.52.0 the `compose.yaml` that `ghostship init` writes passed
 `--interval 1h`, so a fleet deployed from it cycled hourly whatever its config said;
 delete those two lines from an older bundle's `command:` for `scan_interval` to apply.
 

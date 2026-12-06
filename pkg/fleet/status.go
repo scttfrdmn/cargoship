@@ -139,6 +139,10 @@ type WriterStatus struct {
 	// below the minimum, which the agent runs anyway. It is the writer's, not
 	// a source's, and it doesn't make the writer unhealthy. Omitted when empty.
 	ConfigWarning string `json:"config_warning,omitempty"`
+	// CycleIntervalSeconds is how often the writer runs a cycle, and so
+	// writes this heartbeat (#1612): its scan_interval or --interval. Zero
+	// (omitted) under --once, and from an agent before v0.52.0.
+	CycleIntervalSeconds int64 `json:"cycle_interval_seconds,omitempty"`
 	// UpdatedAt is when the writer wrote the heartbeat, on its clock. Omitted
 	// when zero: fleet status --json's row for a writer with no usable
 	// heartbeat has none, and used to report 0001-01-01 (#1592).
@@ -177,6 +181,24 @@ func (w WriterStatus) CheckedInAt() time.Time {
 
 // Age is how long before now the writer last checked in (CheckedInAt).
 func (w WriterStatus) Age(now time.Time) time.Duration { return now.Sub(w.CheckedInAt()) }
+
+// MaxReportedCycleInterval caps the cycle interval StaleThreshold takes from
+// a heartbeat. The writer sets it, and a dead writer's last heartbeat keeps
+// it, so a huge one would hide that writer from fleet monitor for good.
+const MaxReportedCycleInterval = 7 * 24 * time.Hour
+
+// StaleThreshold is how long the writer may go without checking in before
+// it is stale: threshold, or twice the cycle interval its heartbeat reports
+// (at most MaxReportedCycleInterval) when that is longer (#1612). A writer
+// signed with scan_interval: 6h checks in every 6h, which a 2h threshold
+// called stale between its cycles.
+func (w WriterStatus) StaleThreshold(threshold time.Duration) time.Duration {
+	interval := MaxReportedCycleInterval
+	if w.CycleIntervalSeconds < int64(MaxReportedCycleInterval/time.Second) {
+		interval = time.Duration(w.CycleIntervalSeconds) * time.Second
+	}
+	return max(threshold, 2*interval)
+}
 
 // ClockSkew is how far the writer's clock ran ahead of S3's when it wrote the
 // heartbeat: UpdatedAt minus StoredAt. Negative when it ran behind, and zero

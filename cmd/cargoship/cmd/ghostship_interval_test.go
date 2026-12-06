@@ -67,12 +67,6 @@ func TestGhostshipRunAndFleetMonitor_RefuseANonPositiveInterval(t *testing.T) {
 		"ghostship run --interval -1m": func() (string, error) {
 			return runGhostship(t, "run", src, "s3://b/nas", "--writer-id", "w1", "--ignore-budget", "--interval=-1m")
 		},
-		// #1612 review: a shorter cycle pulls, lists and writes a heartbeat
-		// back to back. Accepted, it runs as a daemon, so it is stopped.
-		"ghostship run --interval 30s": func() (string, error) {
-			return runGhostshipFor(t, 3*time.Second, "run", src, "s3://b/nas", "--writer-id", "w1", "--ignore-budget",
-				"--interval", "30s")
-		},
 		"fleet monitor --interval 0": func() (string, error) {
 			return runFleetMonitor(t, "monitor", "s3://b", "--interval", "0")
 		},
@@ -120,6 +114,26 @@ func TestGhostshipRunAndFleetMonitor_IntervalIsUnusedUnderOnce(t *testing.T) {
 				t.Errorf("%s refused the --interval it doesn't use: %v", name, err)
 			}
 		})
+	}
+}
+
+// TestGhostshipRun_AnIntervalBelowTheFloorIsRaised pins round E of the
+// #1612 review. The first cut refused a positive --interval under the 1m
+// floor, exit 2, so an agent deployed with --interval 30s from a v0.51
+// compose file (or 10s on a test fleet) stopped starting, which under
+// `restart: unless-stopped` is a crash loop. It runs every minute instead,
+// and says so; only a --interval at zero or below is refused.
+func TestGhostshipRun_AnIntervalBelowTheFloorIsRaised(t *testing.T) {
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("AWS_ENDPOINT_URL", "http://127.0.0.1:1") // its cycles fail at their first request
+	out, err := runGhostshipFor(t, 3*time.Second, "run", t.TempDir(), "s3://b/nas", "--writer-id", "w1",
+		"--ignore-budget", "--interval", "30s")
+	if err != nil {
+		t.Fatalf("ghostship run --interval 30s was refused: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "--interval 30s is below the minimum, 1m0s, so a cycle runs every 1m0s") ||
+		!strings.Contains(out, "interval=1m0s") {
+		t.Errorf("ghostship run --interval 30s doesn't say it runs every minute:\n%s", out)
 	}
 }
 

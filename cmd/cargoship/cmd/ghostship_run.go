@@ -87,10 +87,13 @@ Stops cleanly on SIGINT/SIGTERM; --once runs a single cycle (for cron).
 A cycle runs every scan_interval of the config (--config or --config-url), and a
 pulled config that changes it applies from the cycle that adopts it. --interval
 overrides it, with a warning in the log and in the heartbeat's config_warning;
-without either, a cycle runs hourly. --interval must be at least 1m, except
-with --once. A scan_interval below 1m runs every minute, and a negative one is
-ignored, each with the same warning: validate-config and sign-config refuse
-both, but an agent that already runs one keeps backing up.
+without either, a cycle runs hourly. --interval must be positive, except with
+--once. A --interval or scan_interval below 1m runs every minute, and a
+negative scan_interval is ignored, each with the same warning: validate-config
+and sign-config refuse such a scan_interval, but an agent that already runs
+one keeps backing up. The heartbeat reports the cycle the agent runs
+(cycle_interval_seconds), and fleet monitor gives a writer twice it when that
+is longer than its --threshold.
 
 A config key that no config field reads (a misspelling, such as exclude_pattern
 for exclude_patterns) is ignored, so each one is a warning naming its path and
@@ -114,14 +117,15 @@ Examples:
 				return fmt.Errorf("%w: --shard-count must be 1-100, got %d", ErrUsage, shardCount)
 			}
 			// #1650: time.NewTicker panicked on a non-positive one after the
-			// first cycle. #1612 review: a shorter cycle than minInterval pulls,
-			// lists and writes a heartbeat back to back. --once runs one cycle,
-			// so its --interval is never used and isn't checked.
+			// first cycle. --once runs one cycle, so its --interval is never
+			// used and isn't checked. A positive one below minInterval is
+			// raised to it, with a warning (cycleInterval, #1612 review): an
+			// agent deployed with one must still start.
 			if minInterval <= 0 {
 				return fmt.Errorf("%w: --min-interval must be positive, got %s", ErrUsage, minInterval)
 			}
-			if !once && interval < minInterval {
-				return fmt.Errorf("%w: --interval must be at least %s, got %s (#1650, #1612)", ErrUsage, minInterval, interval)
+			if !once && interval <= 0 {
+				return fmt.Errorf("%w: --interval must be positive, got %s (#1650)", ErrUsage, interval)
 			}
 			// #692: fail here, naming the file, rather than letting the AWS SDK fall
 			// through to EC2 IMDS and time out on an error that points nowhere near a
@@ -178,14 +182,14 @@ Examples:
 			var (
 				writerID      string
 				sources       []syncRunParams
-				effInterval   = interval
 				configVersion int
 				configError   string
 				err           error
 
-				// #1612: says when --interval overrides the config's
-				// scan_interval, for the log and the heartbeat.
-				intervalWarning string
+				// #1612: the cycle interval, and why it isn't the config's
+				// scan_interval or --interval, for the log and the heartbeat.
+				// This is the flag mode's; a config's replaces it below.
+				effInterval, intervalWarning = cycleInterval(interval, cmd.Flags().Changed("interval"), 0, minInterval)
 
 				// Set only in --config-url (pull) mode, so a per-cycle refresh can
 				// re-pull + re-verify the config against the same key/prefix, and
@@ -642,6 +646,7 @@ Examples:
 				}
 				if !once { // #1612: --once doesn't cycle, so it has no interval
 					st.ConfigWarning = intervalWarning
+					st.CycleIntervalSeconds = int64(effInterval / time.Second) // for fleet monitor's staleness
 				}
 				if werr := fleet.WriteStatus(ctx, sources[0].s3Client, sources[0].bucket, sources[0].prefix, st, sources[0].enc.kmsKeyID); werr != nil {
 					logger.Warn("failed to write heartbeat", "err", werr)
@@ -670,7 +675,7 @@ Examples:
 	cmd.Flags().StringVar(&configURL, "config-url", "", "Pull a signed config from S3 (s3://BUCKET/BASE); reads BASE/fleet/<id>/config.yaml, verified against --public-key")
 	cmd.Flags().StringVar(&publicKeyPath, "public-key", "", "PEM ed25519 public key the pulled config must verify against (required with --config-url)")
 	cmd.Flags().DurationVar(&interval, "interval", time.Hour,
-		"How often to run a backup cycle when the config sets no scan_interval, at least 1m; given, it overrides scan_interval, with a warning in the log and the heartbeat")
+		"How often to run a backup cycle when the config sets no scan_interval (one below 1m runs every minute); given, it overrides scan_interval, with a warning in the log and the heartbeat")
 	cmd.Flags().DurationVar(&minInterval, "min-interval", minScanInterval,
 		"The shortest cycle --interval or a config's scan_interval may set (for tests)")
 	_ = cmd.Flags().MarkHidden("min-interval")
@@ -877,27 +882,37 @@ const minScanInterval = time.Minute
 // scan_interval when --interval isn't given (flagSet), else flag. warning
 // says, for the log and the heartbeat, when the config's isn't the one used:
 // --interval overrides it; it is negative, which v0.51 ignored, so it is
-// ignored still; or it is below minimum, which it is raised to.
-// validate-config and sign-config refuse the last two (validateGhostshipConfig),
-// but an agent may already run such a config, and refusing it at startup
-// would leave it nothing to run. Zero means scan_interval isn't set.
+// ignored still; or it is below minimum, which it is raised to. A positive
+// flag below minimum is raised to it too. validate-config and sign-config
+// refuse such a scan_interval (validateGhostshipConfig), but an agent may
+// already run one, or be deployed with such a --interval, and refusing it at
+// startup would leave it nothing to run. Zero means scan_interval isn't set.
 func cycleInterval(flag time.Duration, flagSet bool, scan, minimum time.Duration) (every time.Duration, warning string) {
 	switch {
 	case scan < 0:
-		return flag, fmt.Sprintf("the config's scan_interval %s is negative, so it is ignored and a cycle runs every %s "+
-			"(--interval); fix it, bump the version and re-sign (#1612)", scan, flag)
+		every = max(flag, minimum)
+		warning = fmt.Sprintf("the config's scan_interval %s is negative, so it is ignored and a cycle runs every %s "+
+			"(--interval); fix it, bump the version and re-sign (#1612)", scan, every)
 	case scan == 0:
-		return flag, ""
+		every = flag
 	case flagSet && scan != flag:
-		return flag, fmt.Sprintf("--interval %s overrides the config's scan_interval %s; remove --interval for "+
+		every = flag
+		warning = fmt.Sprintf("--interval %s overrides the config's scan_interval %s; remove --interval for "+
 			"the config's to apply (#1612)", flag, scan)
 	case flagSet:
-		return flag, ""
+		every = flag
 	case scan < minimum:
 		return minimum, fmt.Sprintf("the config's scan_interval %s is below the minimum, %s, so a cycle runs every %s; "+
 			"fix it, bump the version and re-sign (#1612)", scan, minimum, minimum)
+	default:
+		return scan, ""
 	}
-	return scan, ""
+	if flag < minimum { // only --interval can be below it now
+		every = minimum
+		warning = strings.TrimPrefix(warning+"; "+fmt.Sprintf("--interval %s is below the minimum, %s, so a cycle runs every %s (#1612)",
+			flag, minimum, minimum), "; ")
+	}
+	return every, warning
 }
 
 // validateGhostshipConfig is launch.ValidateConfig plus the checks of what

@@ -23,6 +23,12 @@ A writer's age is taken from the earlier of the heartbeat's updated_at, on the
 writer's clock, and when S3 stored it, on S3's, so a writer whose clock runs
 ahead can't look fresh (#1418).
 
+A writer whose heartbeat reports a cycle (cycle_interval_seconds: its
+scan_interval or --interval) longer than half the threshold is given twice
+its cycle instead, so one that backs up every 6h isn't stale between cycles
+(#1612). An agent before v0.52.0 doesn't report one, so for such a fleet give
+--threshold more than its longest scan_interval.
+
 A writer that checks in on time can still be failing, so a fresh heartbeat is
 checked too, and alerted on as unhealthy (#1420), when:
   - it reports a config_error: its last config pull was refused, and it runs
@@ -62,7 +68,7 @@ cargoship fleet monitor S3_URL [flags]
       --once                 Run a single check and exit (for cron / testing)
       --profile string       AWS profile for the S3 target
       --region string        AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
-      --threshold duration   Age since last check-in after which a writer is considered stale (default 2h0m0s)
+      --threshold duration   Age since last check-in after which a writer is considered stale, or twice the cycle its heartbeat reports when that is longer (default 2h0m0s)
 ```
 
 ### Options inherited from parent commands
