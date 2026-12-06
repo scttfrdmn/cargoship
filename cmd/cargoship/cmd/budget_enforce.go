@@ -182,3 +182,13 @@ func gateObjects(ctx context.Context, cfg *pipeline.PipelineConfig, rootPath str
 	}
 	return 0
 }
+
+// gateScanError refuses action when the scan that sizes source for the gate
+// failed with err (#1682). upload and create upload dropped that error and
+// priced the source at 0 bytes, so it passed every cap. Only the pipeline's
+// own scan, which fails on the same paths, kept such a source from being
+// uploaded unpriced.
+func gateScanError(action, source string, err error) error {
+	return fmt.Errorf("refusing to %s: the budget check can't size %s, so it can't price the %s: %w "+
+		"(pass --ignore-budget to %s without the budget check)", action, source, action, err, action)
+}
