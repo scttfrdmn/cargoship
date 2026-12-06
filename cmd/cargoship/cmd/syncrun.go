@@ -53,6 +53,10 @@ type syncRunParams struct {
 	// #990: the signed config's s3_config.kms_key_id and encrypt_manifest. The
 	// KMS client also decrypts an encrypted predecessor read from S3.
 	enc syncEncryption
+	// #1641: the config's watch_paths[].drop_encryption (--drop-encryption for
+	// a single source). A cycle with weaker encryption than the dataset it
+	// would continue starts a new dataset instead of being refused.
+	dropEncryption bool
 
 	// #1359: the config's watch_paths[].follow_root_symlink. The ghostship
 	// cycle follows a sourcePath that is a symbolic link only with it, and pins
@@ -115,11 +119,18 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	}
 	// #1641: as `cargoship sync` refuses (#990), a cycle doesn't write the next
 	// version of an encrypted dataset with weaker encryption than the version
-	// it builds on, read from S3 or from the cache. A config that dropped
+	// it builds on, read from S3 or from the cache, nor the full version that
+	// continues it when the cache entry expired. A config that dropped
 	// encrypt_manifest, or its KMS key, put the changed files' names in a
 	// plaintext manifest, or their data under the bucket's default encryption.
-	if err := refuseFleetEncryptionDowngrade(prev.manifest, p.enc); err != nil {
-		return nil, err
+	// drop_encryption says it is meant: the cycle starts a new dataset.
+	var dropWarning string
+	if err := refuseFleetEncryptionDowngrade(p, prev); err != nil {
+		if !p.dropEncryption {
+			return nil, err
+		}
+		dropWarning = droppedEncryptionWarning(prev)
+		prev = previousManifestResolution{source: deltaSourceNone, note: prev.note}
 	}
 	previousManifest := prev.manifest
 	datasetFetch := store.fetcherFor(previousManifest) // for NextVersion below
@@ -132,7 +143,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	// see whether the version is still stored; when it isn't, the cycle
 	// uploads a full version in the same dataset instead of chaining to it.
 	var parent *syncParent
-	var parentWarning string
+	parentWarning := dropWarning
 	switch {
 	case previousManifest != nil && deltaSource == deltaSourceS3:
 		var err error
@@ -517,25 +528,46 @@ func parentRefusedError(p syncRunParams, err error) error {
 // refuseFleetEncryptionDowngrade is refuseEncryptionDowngrade for an agent
 // cycle (#1641), worded for a fleet writer: its encryption is the signed
 // config's s3_config.kms_key_id and encrypt_manifest (in flag mode,
-// --kms-key-id and --encrypt-manifest), and the agent has no --force.
-func refuseFleetEncryptionDowngrade(prev *manifest.Manifest, enc syncEncryption) error {
-	if prev == nil {
+// --kms-key-id and --encrypt-manifest), and the agent has no --force. It
+// checks the version the cycle builds on, or, when the cache entry expired,
+// the dataset the entry names, which the cycle's full version continues
+// (#1454). An entry at an older schema names no encryption, so its full
+// version isn't checked.
+func refuseFleetEncryptionDowngrade(p syncRunParams, prev previousManifestResolution) error {
+	m, version := prev.manifest, ""
+	if m != nil {
+		version = "the version this cycle builds on (upload " + m.UploadID + ")"
+	} else if m = prev.identity; m != nil {
+		version = "upload " + m.UploadID + ", the newest version of the dataset this cycle's full version continues,"
+	}
+	if m == nil {
 		return nil
 	}
-	return refuseWeakerEncryption(prev, "the version this cycle builds on (upload "+prev.UploadID+")",
-		fleetEncryptionWay, enc.kmsKeyID, enc.encryptManifest)
+	return refuseWeakerEncryption(m, version, fleetEncryptionWay(p, m, prev.manifest != nil && prev.source == deltaSourceS3),
+		p.enc.kmsKeyID, p.enc.encryptManifest)
 }
 
-// fleetEncryptionWay is refuseWeakerEncryption's way past for an agent cycle:
-// put the setting back, or start a new full version without it on purpose.
-func fleetEncryptionWay(pass, keep string) string {
-	setting := "s3_config.kms_key_id"
-	if pass == "--encrypt-manifest" {
-		setting = "encrypt_manifest: true"
+// fleetEncryptionWay is refuseWeakerEncryption's way past for an agent cycle
+// on m: put the setting back, or say in the signed config that dropping it is
+// meant (drop_encryption). readable is a writer that read m from S3, for
+// which `cargoship sync --force` also works. A write-only writer can't read
+// the encrypted manifests, so it stays on its cache, and that remedy doesn't
+// end the refusals (#1641 review).
+func fleetEncryptionWay(p syncRunParams, m *manifest.Manifest, readable bool) func(pass, keep string) string {
+	return func(pass, keep string) string {
+		setting := "s3_config.kms_key_id"
+		if pass == "--encrypt-manifest" {
+			setting = "encrypt_manifest: true"
+		}
+		way := fmt.Sprintf("set %s in the signed config again (%s in flag mode) %s. To drop it on purpose, set "+
+			"drop_encryption: true on this watch path and re-sign the config (--drop-encryption in flag mode): the next "+
+			"cycle starts a new dataset with a full version, and %s stays as it is", setting, pass, keep, datasetOf(m))
+		if readable {
+			way += fmt.Sprintf(". As this writer can read its manifests, `%s` once also works: it uploads a full "+
+				"version of the dataset without it", forceSyncCommand(p))
+		}
+		return way
 	}
-	return fmt.Sprintf("set %s in the signed config again (%s in flag mode) %s. To drop it on purpose, run "+
-		"`cargoship sync --force` once for this source and writer, which starts a new full version without it",
-		setting, pass, keep)
 }
 
 // parentCheck is how a sync judges the versions it builds on (#1629).

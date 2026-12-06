@@ -152,6 +152,7 @@ Each entry names one directory to back up. Only `path` is required.
 | `follow_root_symlink` | **works** (since v0.48.0) | `true` lets the agent back up a `path` that is a symbolic link to a directory, or has one in a directory above it, pinned to the directory it first resolves to. See [A watch path that is a symbolic link](#a-watch-path-that-is-a-symbolic-link). |
 | `allow_empty_source` | **works** (since v0.51.0) | `true` lets a cycle go ahead when `path` holds no files. Without it the cycle fails: an unmounted share, or the directory Docker creates for a missing bind-mount source, is empty, and with `--track-deletes` the cycle would record every file deleted. See [An empty or shrinking source is refused](/guides/sync#an-empty-or-shrinking-source-is-refused). |
 | `max_delete_percent` | **works** (since v0.51.0) | The largest share (`1`-`100`) of the previous version's files one cycle may record deleted. Omitted means `50`; `100` turns the cap off. A cycle over the cap fails. |
+| `drop_encryption` | **works** (since v0.52.0) | `true` says the config drops this path's encryption on purpose. The next cycle with weaker encryption than the dataset it would continue starts a new dataset with a full version, and leaves the encrypted one as it is. Without it that cycle fails. See [Encryption](#encryption). |
 | `include_patterns` | **not implemented; refused** | The agent ignores it and backs up every file under `path` ([#710](https://github.com/scttfrdmn/cargoship/issues/710)). |
 | `min_age` | **not implemented; refused** | The agent backs up files whatever their age. |
 | `recursive` | **not implemented; refused** | The agent always walks `path` recursively. |
@@ -699,15 +700,26 @@ s3_config:
 - A pulled config that drops `kms_key_id` or `encrypt_manifest` is refused unless it sets
   `allow_scope_expansion: true`, like a scope widening.
 - Since v0.52.0 a cycle doesn't write the next version of an encrypted dataset with
-  weaker encryption than the version it builds on, as `cargoship sync` doesn't
+  weaker encryption than that dataset's newest version, as `cargoship sync` doesn't
   ([#1641](https://github.com/scttfrdmn/cargoship/issues/1641)). That covers a config
   accepted with `allow_scope_expansion: true`, one signed before that check, and a
-  flag-mode agent run without `--kms-key-id` or `--encrypt-manifest`. The cycle fails
-  each interval, with the error in the heartbeat, until the setting is back. To drop
-  the encryption on purpose, run `cargoship sync --force` once for that source and
-  writer: it starts a new full version that doesn't build on the encrypted ones. Before
-  v0.52.0 the cycle wrote a version with a plaintext manifest listing the changed files,
-  or its data under the bucket's default encryption.
+  flag-mode agent run without `--kms-key-id` or `--encrypt-manifest`. It also covers the
+  full version a write-only writer uploads when its manifest cache entry expires, which
+  continues the same dataset. The cycle fails each interval, with the error in the
+  heartbeat, until the setting is back. Before v0.52.0 the cycle wrote a version with a
+  plaintext manifest listing the changed files, or its data under the bucket's default
+  encryption.
+
+  To drop the encryption on purpose, set `drop_encryption: true` on the watch path and
+  re-sign the config (`--drop-encryption` in flag mode). The next cycle starts a new
+  dataset with a full version. It doesn't build on the encrypted dataset, which stays as
+  it is, and the heartbeat warns once, naming it. The key acts only on a cycle that would
+  weaken a dataset's encryption, so you can remove it once the new dataset exists. A pulled config that drops `kms_key_id` or `encrypt_manifest`
+  still needs `allow_scope_expansion: true` to be adopted. A writer that can read its
+  own manifests can instead run the `cargoship sync --force --writer-id <id> <path>
+  s3://<bucket>/<base>` the error names, once. A write-only writer can't: it can't read
+  the encrypted manifests that command leaves, so it stays on its cache and is refused
+  again.
 - The heartbeat (`writers/<id>/status.json`) is stored SSE-KMS under the same key. The
   writer policy's `kms:GenerateDataKey` on that key covers it. Reading heartbeats
   (`fleet status`, `fleet monitor`, the dashboard) needs `kms:Decrypt` on the key; a

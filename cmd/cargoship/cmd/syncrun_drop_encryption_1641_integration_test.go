@@ -110,7 +110,7 @@ func TestGhostshipRun_DropEncryptionStartsANewDataset(t *testing.T) {
 			t.Log(err)
 			assert.Contains(t, err.Error(), "drop_encryption: true on this watch path")
 			if tc.readable {
-				assert.Contains(t, err.Error(), "cargoship sync --force --writer-id w1 "+abs+" s3://"+e.bucket+"/",
+				assert.Contains(t, err.Error(), "cargoship sync --force --writer-id w1 "+shellWord(abs)+" s3://"+e.bucket+"/",
 					"a writer that reads its manifests is given the exact command")
 			} else {
 				assert.NotContains(t, err.Error(), "cargoship sync --force", "it doesn't help a writer that can't read them")
