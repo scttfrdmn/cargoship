@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // TestVersionFromHead pins #1562's numbering: an `upload --incremental`
@@ -141,7 +142,7 @@ func TestIncrementalParentError_SaysUpload(t *testing.T) {
 		{"resume", parentRole{resumed: "u2"}, []string{"the version upload u2 builds on (upload u1) was deleted since upload u2 started",
 			"`cargoship upload --incremental`"}, []string{"sync", ", --prev-manifest)", "while the upload ran", "Pass the manifest"}},
 		// #1625 review: an upload records none of a sync's deletions.
-		{"resume of a sync cycle", parentRole{resumed: "u2", sync: true}, []string{"since upload u2 started",
+		{"resume of a sync cycle", parentRole{resumed: "u2", cycle: resume.CycleSync}, []string{"since upload u2 started",
 			"Run the same `cargoship sync` again"}, []string{"cargoship upload --incremental", "Pass the manifest"}},
 	}
 	for _, tt := range tests {

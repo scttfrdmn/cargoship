@@ -554,7 +554,7 @@ Examples:
 			// a resume's when this run resumes an upload.
 			role := parentRole{}
 			if resumed != nil {
-				role = parentRole{resumed: resumeUploadID, sync: startedBySync(resumed), again: "run the same command with --resume again"}
+				role = parentRole{resumed: resumeUploadID, cycle: cycleOf(resumed), again: "run the same command with --resume again"}
 			}
 
 			// Issue #106: Auto-detect optimal shard count if not specified
@@ -872,7 +872,7 @@ Examples:
 			// that no other upload took its version number.
 			var numbered *numberCheck
 			if resumed != nil {
-				if parent, numbered, err = resumeChecks(ctx, cmd.ErrOrStderr(), s3Client, readKMS, resumed); err != nil {
+				if parent, numbered, err = resumeChecks(ctx, cmd.ErrOrStderr(), s3Client, readKMS, resumed, role); err != nil {
 					return err
 				}
 			}
@@ -1209,6 +1209,10 @@ Examples:
 				// #1625 review: or another upload took the resumed version's number.
 				if taken := numberTaken(result.Errors); taken != nil && resumed != nil {
 					return abandonResume(taken, resumed)
+				}
+				// #1625 review round 3: or couldn't check it, which keeps the state.
+				if unchecked := numberUnchecked(result.Errors); unchecked != nil && resumed != nil {
+					return unchecked
 				}
 				// #1622, #1651: the final manifest may be stored. Nothing was
 				// deleted, and --resume finishes the upload either way.
@@ -1725,9 +1729,10 @@ func datasetVersions(ctx context.Context, all []*manifest.Manifest, prev *manife
 // check is the same; what its refusals and warnings say is the command's.
 type parentRole struct {
 	resumed string
-	// sync is set when the upload resumed is a `cargoship sync` cycle
-	// (startedBySync, #1625 review).
-	sync bool
+	// cycle is the command whose cycle the upload resumed is (cycleOf, #1625
+	// review): resume.CycleSync, resume.CycleGhostship, cycleUnknown, or ""
+	// for an upload.
+	cycle string
 	// again is what to run to resume the upload again, once a check that
 	// couldn't run can (#1625 review); a resume's only.
 	again string
@@ -1763,11 +1768,20 @@ func (r parentRole) remedy() string {
 	if r.resumed == "" {
 		return "Pass the manifest of the dataset's current version as --prev-manifest and upload again"
 	}
-	if r.sync {
-		// #1625 review: an upload records none of the files the sync found
-		// deleted, so a restore would bring them back.
-		return "Run the same `cargoship sync` again: it builds on the dataset's current version, and records the files " +
-			"the source no longer has, which an upload doesn't"
+	// #1625 review: an upload records none of the files a cycle found
+	// deleted, so a restore would bring them back. Round 3: a ghostship
+	// agent's cycle is redone by the agent.
+	const redo = "it builds on the dataset's current version, and records the files the source no longer has, which an " +
+		"upload doesn't"
+	switch r.cycle {
+	case "":
+	case resume.CycleSync:
+		return "Run the same `cargoship sync` again: " + redo
+	case resume.CycleGhostship:
+		return "Let the `cargoship ghostship run` agent run its next cycle: " + redo
+	default:
+		return "Run the same `cargoship sync` again, or, for a `cargoship ghostship run` agent's cycle, let it run its " +
+			"next one: " + redo
 	}
 	return "Upload the source again with `cargoship upload --incremental` and the manifest of the dataset's current " +
 		"version as --prev-manifest"

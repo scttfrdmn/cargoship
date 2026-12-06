@@ -159,10 +159,11 @@ func TestResume_AWriteTimeNumberCheckThatCantRun(t *testing.T) {
 }
 
 // TestUploadResume_AnEncryptedVersionHoldsAFullVersionsNumber pins #1759's
-// review round 3, item 2: only `resumedVersionFree` guards a resume that
-// isn't --incremental, so its KMS read is tested there: a full version that
-// continues a dataset, as `sync --force` stores one (NextFullVersion), whose
-// number an encrypted version took while it was interrupted.
+// review round 3, item 2: only the version-number check (`versionCheck`,
+// once `resumedVersionFree`) guards a resume that isn't --incremental, so its
+// KMS read is tested there: a full version that continues a dataset, as
+// `sync --force` stores one (NextFullVersion), whose number an encrypted
+// version took while it was interrupted.
 func TestUploadResume_AnEncryptedVersionHoldsAFullVersionsNumber(t *testing.T) {
 	ctx := context.Background()
 	e := newUploadEmulator(t) // KMS: skips without the emulator

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -67,7 +68,7 @@ func TestTakenVersion(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := takenVersion(context.Background(), io.Discard, tt.all, "d", 3, "self")
+			got := takenVersion(context.Background(), io.Discard, tt.all, "d", 3, "self", nil)
 			if tt.want == "" {
 				assert.Nil(t, got)
 				return
@@ -81,10 +82,16 @@ func TestTakenVersion(t *testing.T) {
 	// dataset's, as manifest.NextVersion takes it, and that is said.
 	var warn bytes.Buffer
 	orphaned := []*manifest.Manifest{m("q", "", "gone", 3), m("d", "", "gone", 4)}
-	got := takenVersion(context.Background(), &warn, orphaned, "d", 3, "self")
+	warned := map[string]bool{}
+	got := takenVersion(context.Background(), &warn, orphaned, "d", 3, "self", warned)
 	require.NotNil(t, got, "a legacy root is its own dataset, and its upload ID is the dataset's")
 	assert.Equal(t, "d", got.UploadID)
 	assert.Contains(t, warn.String(), "upload q, version 3 of a dataset, is taken as its own dataset's")
+	// #1625 review round 3: the check at the manifest's write says it of one
+	// the check before didn't.
+	warn.Reset()
+	takenVersion(context.Background(), &warn, orphaned, "d", 3, "self", warned)
+	assert.Empty(t, warn.String(), "said once")
 }
 
 // TestCleanCompletedStates_RemovesOrphanedSnapshots pins #1625's review:
@@ -113,28 +120,60 @@ func TestCleanCompletedStates_RemovesOrphanedSnapshots(t *testing.T) {
 	assert.NotNil(t, got, "a recent one may be a running upload's")
 }
 
-// TestStartedBySync pins #1625's review: a sync cycle's state is told from
-// an upload's, by what the sync records, or by the deletions only a sync
-// records in a state saved before that, and a resume of one is told to run
-// the sync again, not to upload with --incremental.
-func TestStartedBySync(t *testing.T) {
+// TestCycleOf pins #1625's review: a cycle's state is told from an upload's,
+// by the command the cycle records (round 3: a ghostship agent's from
+// `cargoship sync`'s), or, saved before that, by the deletions only a cycle
+// records, which can't tell the two commands apart. A resume of one is told
+// to run that command's next cycle, not to upload with --incremental.
+func TestCycleOf(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		settings *resume.UploadSettings
-		want     bool
+		want     string
 	}{
-		{"no settings", nil, false},
-		{"an upload --incremental", &resume.UploadSettings{PreviousUploadID: "p"}, false},
-		{"a sync cycle", &resume.UploadSettings{PreviousUploadID: "p", Sync: true}, true},
-		{"a sync cycle saved before the sync was recorded", &resume.UploadSettings{DeletedPaths: []string{"d"}}, true},
+		{"no settings", nil, ""},
+		{"an upload --incremental", &resume.UploadSettings{PreviousUploadID: "p"}, ""},
+		{"a sync cycle", &resume.UploadSettings{PreviousUploadID: "p", Cycle: resume.CycleSync}, resume.CycleSync},
+		{"a ghostship cycle", &resume.UploadSettings{PreviousUploadID: "p", Cycle: resume.CycleGhostship}, resume.CycleGhostship},
+		{"a cycle saved before the cycle was recorded", &resume.UploadSettings{DeletedPaths: []string{"d"}}, cycleUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, startedBySync(&resume.UploadState{Settings: tc.settings}))
+			assert.Equal(t, tc.want, cycleOf(&resume.UploadState{Settings: tc.settings}))
 		})
 	}
 	taken := &manifest.Manifest{UploadID: "u3", VersionOrdinal: 3}
-	assert.Contains(t, (&versionTakenError{uploadID: "u", ordinal: 3, taken: taken, sync: true}).Error(),
-		"Run the same `cargoship sync` again")
-	assert.Contains(t, (&versionTakenError{uploadID: "u", ordinal: 3, taken: taken}).Error(), "`cargoship upload --incremental`")
-	assert.True(t, newSyncPipelineConfig(syncPipelineParams{}).SyncCycle, "a sync's pipeline records the cycle in its state")
+	for _, tc := range []struct{ cycle, want, not string }{
+		{resume.CycleSync, "Run the same `cargoship sync` again", "ghostship"},
+		{resume.CycleGhostship, "Let the `cargoship ghostship run` agent run its next cycle", "Run the same `cargoship sync`"},
+		{cycleUnknown, "Run the same `cargoship sync` again, or, for a `cargoship ghostship run` agent's cycle", ""},
+		{"", "`cargoship upload --incremental`", "cycle"},
+	} {
+		msg := (&versionTakenError{uploadID: "u", ordinal: 3, taken: taken, cycle: tc.cycle}).Error()
+		assert.Contains(t, msg, tc.want, tc.cycle)
+		if tc.not != "" {
+			assert.NotContains(t, msg, tc.not, tc.cycle)
+		}
+	}
+	assert.Equal(t, resume.CycleSync, newSyncPipelineConfig(syncPipelineParams{}).SyncCycle,
+		"a sync's pipeline records the cycle in its state")
+	assert.Equal(t, resume.CycleGhostship,
+		newSyncPipelineConfig(ghostshipPipelineParams(syncRunParams{}, nil, "", "", nil, "", 0)).SyncCycle,
+		"and a ghostship agent's, its own")
+}
+
+// TestVersionUncheckedError pins #1625's review round 3: a number check that
+// couldn't run at the manifest's write says what failed and what to run
+// again, keeps the state, and is found among a run's failures.
+func TestVersionUncheckedError(t *testing.T) {
+	cause := errors.New("cargoship-test 503 SlowDown")
+	err := &versionUncheckedError{uploadID: "u", datasetID: "d", ordinal: 3, why: "the destination's versions can't be listed",
+		err: cause, role: parentRole{resumed: "u", again: "run `cargoship resume u` again"}}
+	assert.Contains(t, err.Error(), "the version number upload u resumes as (version 3 of dataset d) couldn't be checked "+
+		"just before its manifest was written: the destination's versions can't be listed (cargoship-test 503 SlowDown)")
+	assert.Contains(t, err.Error(), "local resume state is kept: run `cargoship resume u` again")
+	assert.ErrorIs(t, err, cause)
+	assert.NotErrorIs(t, err, ErrUsage, "it isn't a usage error")
+	wrapped := fmt.Errorf("failed to upload manifest to S3: %w", err)
+	assert.Same(t, err, numberUnchecked([]error{errors.New("other"), wrapped}))
+	assert.Nil(t, numberUnchecked([]error{errors.New("other")}))
 }

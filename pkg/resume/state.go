@@ -111,6 +111,10 @@ const ParentSnapshotExtension = ".parent"
 type ParentSnapshot struct {
 	UploadID string            `json:"upload_id"`
 	Objects  map[string]string `json:"objects"`
+	// TakenByResume is set on a snapshot a resume took, of an upload that had
+	// none it could use (#1625 review round 3): a change before that resume
+	// isn't seen, and every later resume says so.
+	TakenByResume bool `json:"taken_by_resume,omitempty"`
 }
 
 // SaveParentSnapshot saves snap as the parent snapshot of upload uploadID,
