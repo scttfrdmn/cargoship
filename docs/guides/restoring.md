@@ -349,7 +349,12 @@ Before v0.51.0 it exited 0 in every case.
 to restore somewhere other than the directory saved with the job (needed when the
 job was saved with a relative path and you run it from another directory), and
 `--overwrite` / `--skip-existing`. A download refused because files exist leaves
-the job in place, so you can run it again with one of those flags. See the
+the job in place, so you can run it again with one of those flags. A job saved by
+`restore --allow-relocated` downloads the copied or moved upload the same way.
+Before v0.52.0 the job didn't record the flag, so its download was refused, with
+a hint to use `--allow-relocated`, which `restore jobs download` didn't have, and
+the job was marked failed. Such a job is now refused and left ready; run
+`restore jobs download JOB_ID --allow-relocated`. See the
 [command reference](/reference/commands/inspect) for the complete `restore jobs`
 flags.
 

@@ -7,6 +7,11 @@ Download files from a ready restore job
 Download the files for a restore job whose Glacier restore has completed.
 The job must be in 'ready' status (run 'restore jobs check' first if unsure).
 
+A job saved by 'restore --allow-relocated' downloads the copied or moved
+upload as that restore read it. A job saved before v0.52.0 doesn't record the
+flag: its download is refused, and the job stays ready for a run with
+--allow-relocated.
+
 ```
 cargoship restore jobs download <job-id> [flags]
 ```
@@ -14,6 +19,7 @@ cargoship restore jobs download <job-id> [flags]
 ### Options
 
 ```
+      --allow-relocated            Read an upload copied or moved here whose manifest records another upload ID, from its own objects (keys under the recorded upload's uploads/<id>/ are read under this upload's)
       --cache-gb int               LRU chunk cache size in GB (default 10)
   -h, --help                       help for download
       --newest-name-wins           When names from different versions differ only in case or Unicode normalization and the destination can't tell them apart, restore the newer version's file and leave the older out (a rename, or two files; by default the restore is refused)
