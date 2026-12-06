@@ -176,7 +176,53 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   `--resume` refused the completed upload).
 
 A completed upload can't be resumed: CargoShip checks for its final manifest and
-refuses, because a resumed run would overwrite its chunks and manifest.
+refuses, because a resumed run would overwrite its chunks and manifest. Since
+v0.52.0 that check comes before the checks below. So a completed upload whose
+local state was left behind (the run stopped just after its manifest was
+stored) is refused as completed, and its state is kept. The checks below no
+longer judge it as an interrupted upload, and none of them tells you to delete
+it.
+
+An upload started with `--incremental` builds on another version, and its resume
+checks that version as the upload did. Since v0.52.0 that includes
+`cargoship resume <upload-id>`, and `cargoship resume` and `upload --resume`
+check it the same way
+([#1625](https://github.com/scttfrdmn/cargoship/issues/1625)):
+
+- **Compared with the version as the upload found it.** When it starts, the
+  upload saves a snapshot of that version (its manifest and data objects, by
+  ETag) beside its local state, and the resume compares the version with it.
+  A state saved before v0.52.0 has no snapshot, and neither has one whose
+  upload couldn't list the version. A snapshot that can't be read, or that is
+  of another version, counts as none. For those the resume takes a snapshot
+  when it starts and warns that it can't see changes made before then. It
+  still sees a version whose manifest is gone, and any change after the
+  resume starts.
+- **Changed before the resume.** If the version was deleted, lost objects, or
+  was rewritten by `dataset prune`, the resume exits `1` without uploading
+  anything. The interrupted upload can't be completed, so its local state is
+  removed. Delete what it stored with `cargoship delete`, as the message
+  says. Then upload again with `cargoship upload --incremental`, passing the
+  dataset's current manifest as `--prev-manifest`.
+- **Changed while the resume runs.** The new version isn't recorded. What the
+  upload stored is deleted, and so is its local state.
+- **Couldn't be checked.** If listing the version fails just before the
+  manifest is written (a `503 SlowDown`, a timeout), nothing shows it changed.
+  The version isn't recorded, but nothing is deleted and the local state is
+  kept: run the resume again.
+- **Its version number taken.** Another upload may have become the version
+  this one would be, or a later one, since it started. The resume would then
+  give the dataset two versions with one number, so it exits `2`, and the
+  local state is removed. Delete what the upload stored and upload again, as
+  above. The check runs before the resume uploads anything, and again just
+  before its manifest is written. A version whose dataset can't be determined
+  (a legacy chain with a missing ancestor) is taken as its own dataset's, as
+  numbering a new version takes it, and the resume names it in a warning.
+
+Before v0.52.0, `cargoship resume` recorded the version chained to one that was
+gone, or numbered as another version already was, and exited 0, and
+`upload --resume` took a new snapshot of the version, so it missed a change made
+before the resume.
 
 ## Managing saved states
 
@@ -221,6 +267,12 @@ cargoship resume clean --completed
 
 Give one of the two. Since v0.51.0, `--completed` with `--older-than` is refused
 (exit `2`); `--older-than` used to be ignored with it.
+
+Since v0.52.0 both also remove an `--incremental` upload's parent snapshot
+(`<upload-id>.parent`) whose state is gone, as when the upload was killed before
+its first save. `--older-than` removes one older than its threshold, and
+`--completed` one older than a day. A newer one may be a running upload's, which
+saves its state only once its first chunk is stored.
 
 ::: warning `resume clean` can orphan a partial upload
 Without `--completed`, `resume clean` also removes the state of **interrupted**
