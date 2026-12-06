@@ -58,7 +58,7 @@ func TestOpenContainedSourceFile_RefusesALinkedDirectory(t *testing.T) {
 	for _, dir := range []string{"b", "a/b", "a/b/c"} {
 		t.Run(dir, func(t *testing.T) {
 			src, scanned := linkedDirTree1711(t, dir)
-			f, err := openContainedSourceFile(src, scanned, "")
+			f, err := openContainedSourceFile(context.Background(), src, scanned, "")
 			if err == nil {
 				body, _ := io.ReadAll(f)
 				_ = f.Close()
@@ -78,7 +78,7 @@ func TestOpenContainedSourceFile_OpensNestedFiles(t *testing.T) {
 	path := filepath.Join(src, "a", "b", "c", "file.txt")
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
 	require.NoError(t, os.WriteFile(path, []byte("cargoship-test 1711 nested"), 0o600))
-	f, err := openContainedSourceFile(src, path, "")
+	f, err := openContainedSourceFile(context.Background(), src, path, "")
 	require.NoError(t, err)
 	body, err := io.ReadAll(f)
 	require.NoError(t, err)
@@ -89,11 +89,11 @@ func TestOpenContainedSourceFile_OpensNestedFiles(t *testing.T) {
 	if err := os.Symlink(src, link); err != nil {
 		t.Skipf("can't make a link here: %v", err)
 	}
-	f, err = openContainedSourceFile(link, filepath.Join(link, "a", "b", "c", "file.txt"), "")
+	f, err = openContainedSourceFile(context.Background(), link, filepath.Join(link, "a", "b", "c", "file.txt"), "")
 	require.NoError(t, err, "the source root itself may be a link")
 	require.NoError(t, f.Close())
 
-	_, err = openContainedSourceFile(src, filepath.Join(src, "a", "missing.txt"), "")
+	_, err = openContainedSourceFile(context.Background(), src, filepath.Join(src, "a", "missing.txt"), "")
 	assert.True(t, errors.Is(err, os.ErrNotExist), "a file gone since the scan is not-exist: %v", err)
 }
 

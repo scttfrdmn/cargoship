@@ -3,6 +3,7 @@ package pipeline
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -46,7 +47,7 @@ func TestWindowsUpload_ChunkedModeIsNotWorldWritable(t *testing.T) {
 	files := []chunking.File{{Path: path, Size: info.Size(), ModTime: info.ModTime()}}
 	job := &Job{Chunk: chunking.Chunk{Files: files}, Metadata: map[string]string{}}
 	var total int64
-	require.NoError(t, stage.addFilesWithParallelIO(tw, &framer{tw: tw, cwU: cwU}, job, files, &total))
+	require.NoError(t, stage.addFilesWithParallelIO(context.Background(), tw, &framer{tw: tw, cwU: cwU}, job, files, &total))
 	require.NoError(t, tw.Close())
 
 	tr := tar.NewReader(&buf)

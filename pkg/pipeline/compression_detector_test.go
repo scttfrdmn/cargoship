@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"context"
 	"crypto/rand"
 	"os"
 	"path/filepath"
@@ -12,7 +13,7 @@ import (
 
 // openForTest is ShouldCompress's open for path, a file no scan found.
 func openForTest(path string) func() (*os.File, error) {
-	return func() (*os.File, error) { return openContainedSourceFile("", path, "") }
+	return func() (*os.File, error) { return openContainedSourceFile(context.Background(), "", path, "") }
 }
 
 // TestShouldCompress_GenomicsExtensionsAreFrameless guards #511: already-compressed

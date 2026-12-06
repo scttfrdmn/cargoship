@@ -3,12 +3,12 @@
 package pipeline
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -27,8 +27,9 @@ import (
 // regular file is refused unopened (#1010: opening a FIFO blocks until a
 // writer appears, and a device can act on an open). It is opened O_NONBLOCK, so
 // one swapped in after the check doesn't block either, and ensureRegularFile
-// refuses it.
-func openBelowRoot(sourceDir, rel, fullPath string) (*os.File, error) {
+// refuses it. A file another process holds a lease on is waited for, under
+// ctx, when wait is set (openLeasedRetry).
+func openBelowRoot(ctx context.Context, sourceDir, rel, fullPath string, wait bool) (*os.File, error) {
 	dir, err := openatRetry(unix.AT_FDCWD, sourceDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC)
 	if err != nil {
 		// Can't anchor a root (e.g. sourceDir vanished): fail closed.
@@ -58,7 +59,7 @@ func openBelowRoot(sourceDir, rel, fullPath string) (*os.File, error) {
 	}
 
 	f, err := noatime.OpenWith(func(flag int) (*os.File, error) {
-		fd, err := openLeasedRetry(dir, leaf, fullPath, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC|flag)
+		fd, err := openLeasedRetry(ctx, dir, leaf, fullPath, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC|flag, wait)
 		if err != nil {
 			return nil, err // as it is, so noatime can tell a refused flag
 		}
@@ -117,7 +118,11 @@ var leaseBreakWait = 45 * time.Second
 // broken; the break still starts. It is retried, with a backoff, until the
 // holder has let go or leaseBreakWait has passed, and then the error names the
 // lease.
-func openLeasedRetry(dir int, name, fullPath string, flags int) (int, error) {
+//
+// #1732 review round 3: the wait ends when ctx does, with ctx's error, so an
+// interrupt isn't held up by leased files. Without wait (the compression
+// probe) a leased file is refused at once.
+func openLeasedRetry(ctx context.Context, dir int, name, fullPath string, flags int, wait bool) (int, error) {
 	deadline := time.Now().Add(leaseBreakWait)
 	backoff := 10 * time.Millisecond
 	for {
@@ -125,36 +130,106 @@ func openLeasedRetry(dir int, name, fullPath string, flags int) (int, error) {
 		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EAGAIN) {
 			return fd, err
 		}
+		if !wait {
+			return -1, fmt.Errorf("another process holds a lease on %s (as an SMB or NFS server does for a "+
+				"client's cached copy): %w", filepath.Base(fullPath), err)
+		}
 		if time.Now().Add(backoff).After(deadline) {
 			return -1, fmt.Errorf("another process holds a lease on %s (as an SMB or NFS server does for a "+
 				"client's cached copy), and it wasn't given up within %s: %w", filepath.Base(fullPath), leaseBreakWait, err)
 		}
-		time.Sleep(backoff)
+		t := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return -1, fmt.Errorf("waiting for another process to give up its lease on %s: %w",
+				filepath.Base(fullPath), ctx.Err())
+		case <-t.C:
+		}
 		if backoff *= 2; backoff > time.Second {
 			backoff = time.Second
 		}
 	}
 }
 
-// scanIdentity is the identity of the file the scan found at path, which info
-// describes (its Lstat): the device and inode number (#1711 review). "" if
-// info carries none.
-func scanIdentity(_ string, info os.FileInfo) string {
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return ""
-	}
-	return fmt.Sprintf("%d:%d", st.Dev, st.Ino)
-}
-
-// openedIdentity is the identity of the file f is open on, as scanIdentity
-// gives it.
+// openedIdentity is the identity of the file f is open on, as
+// scanTrail.identity gives the scan's (statIdentity).
 func openedIdentity(f *os.File) (string, error) {
-	info, err := f.Stat()
+	rc, err := f.SyscallConn()
 	if err != nil {
 		return "", err
 	}
-	return scanIdentity(f.Name(), info), nil
+	var id string
+	var statErr error
+	if err := rc.Control(func(fd uintptr) {
+		id, _, statErr = statIdentity(int(fd), "") //nolint:gosec // G115: a descriptor fits an int
+	}); err != nil {
+		return "", err
+	}
+	return id, statErr
+}
+
+// scanDir is a directory the scan holds open: a descriptor.
+type scanDir = int
+
+// openScanRoot opens the scan's root directory, by its path: a link there is
+// followed, as openBelowRoot follows one (it is the source the user named).
+func openScanRoot(path string) (scanDir, error) {
+	fd, err := openatRetry(unix.AT_FDCWD, path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC)
+	if err != nil {
+		return -1, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	return fd, nil
+}
+
+// openScanDir opens directory name in parent, relative to parent and without
+// following a link, as openBelowRoot opens each directory on a path. It is
+// errNowLink when name is now a link, and errNoLongerDir when it is now
+// something else.
+func openScanDir(parent scanDir, name string) (scanDir, error) {
+	fd, err := openatRetry(parent, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC)
+	if err == nil {
+		return fd, nil
+	}
+	if _, mode, serr := statIdentity(parent, name); serr == nil {
+		switch {
+		case mode&os.ModeSymlink != 0:
+			return -1, errNowLink
+		case !mode.IsDir():
+			return -1, errNoLongerDir
+		}
+	}
+	return -1, &os.PathError{Op: "openat", Path: name, Err: err}
+}
+
+// entryIdentity is the identity of name in parent, not following a link, and
+// its type.
+func entryIdentity(parent scanDir, name string) (string, os.FileMode, error) {
+	id, mode, err := statIdentity(parent, name)
+	if err != nil {
+		return "", 0, &os.PathError{Op: "fstatat", Path: name, Err: err}
+	}
+	return id, mode, nil
+}
+
+// closeScanDir closes a directory openScanRoot or openScanDir opened.
+func closeScanDir(d scanDir) { _ = unix.Close(d) }
+
+// fstatIdentity is statIdentity with fstatat (fstat when name is ""), and
+// birth is the birth time stat gives, "" if none.
+func fstatIdentity(dir int, name string, birth func(*unix.Stat_t) string) (string, os.FileMode, error) {
+	var st unix.Stat_t
+	err := ignoringEINTR(func() error {
+		if name == "" {
+			return unix.Fstat(dir, &st)
+		}
+		return unix.Fstatat(dir, name, &st, unix.AT_SYMLINK_NOFOLLOW)
+	})
+	if err != nil {
+		return "", 0, err
+	}
+	//nolint:gosec // G115: a mode is 16 or 32 bits
+	return fmt.Sprintf("%d:%d", st.Dev, st.Ino) + birth(&st), modeType(uint32(st.Mode)), nil
 }
 
 // ignoringEINTR calls fn until it returns an error other than EINTR.

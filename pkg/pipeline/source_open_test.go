@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -26,7 +27,7 @@ func TestOpenContainedSourceFile_RejectsSymlinkSwap(t *testing.T) {
 	// 1. A genuine regular file opens and reads.
 	good := filepath.Join(srcDir, "data.bin")
 	require.NoError(t, os.WriteFile(good, []byte("real data"), 0o644))
-	f, err := openContainedSourceFile(srcDir, good, "")
+	f, err := openContainedSourceFile(context.Background(), srcDir, good, "")
 	require.NoError(t, err)
 	require.NoError(t, f.Close())
 
@@ -34,7 +35,7 @@ func TestOpenContainedSourceFile_RejectsSymlinkSwap(t *testing.T) {
 	// exfiltration scenario) — must be refused.
 	require.NoError(t, os.Remove(good))
 	require.NoError(t, os.Symlink(secret, good))
-	_, err = openContainedSourceFile(srcDir, good, "")
+	_, err = openContainedSourceFile(context.Background(), srcDir, good, "")
 	require.Error(t, err, "a symlink to an out-of-tree secret must be refused")
 
 	// 3. Swap to a symlink pointing to another IN-tree file — also refused (the
@@ -43,7 +44,7 @@ func TestOpenContainedSourceFile_RejectsSymlinkSwap(t *testing.T) {
 	require.NoError(t, os.WriteFile(inTree, []byte("other"), 0o644))
 	require.NoError(t, os.Remove(good))
 	require.NoError(t, os.Symlink(inTree, good))
-	_, err = openContainedSourceFile(srcDir, good, "")
+	_, err = openContainedSourceFile(context.Background(), srcDir, good, "")
 	require.Error(t, err, "a leaf symlink must be refused even when it targets an in-tree file")
 }
 
@@ -54,7 +55,7 @@ func TestOpenContainedSourceFile_RejectsNonRegular(t *testing.T) {
 	sub := filepath.Join(srcDir, "adir")
 	require.NoError(t, os.Mkdir(sub, 0o755))
 
-	_, err := openContainedSourceFile(srcDir, sub, "")
+	_, err := openContainedSourceFile(context.Background(), srcDir, sub, "")
 	require.Error(t, err, "a directory must not be opened as a source file")
 }
 
@@ -63,6 +64,6 @@ func TestOpenContainedSourceFile_RejectsNonRegular(t *testing.T) {
 func TestOpenContainedSourceFile_RejectsEscape(t *testing.T) {
 	srcDir := t.TempDir()
 
-	_, err := openContainedSourceFile(srcDir, filepath.Join(srcDir, "..", "escape.txt"), "")
+	_, err := openContainedSourceFile(context.Background(), srcDir, filepath.Join(srcDir, "..", "escape.txt"), "")
 	require.Error(t, err, "a path escaping the source root must be refused")
 }

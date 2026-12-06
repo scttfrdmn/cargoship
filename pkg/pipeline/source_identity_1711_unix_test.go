@@ -4,6 +4,7 @@ package pipeline
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -42,14 +43,14 @@ func TestOpenContainedSourceFile_WaitsForALeaseBreak(t *testing.T) {
 
 	refusals := 3
 	openat = leased(&refusals)
-	f, err := openContainedSourceFile(dir, path, "")
+	f, err := openContainedSourceFile(context.Background(), dir, path, "")
 	require.NoError(t, err, "the open is retried until the lease is given up")
 	_ = f.Close()
 	assert.Zero(t, refusals)
 
 	leaseBreakWait, refusals = 50*time.Millisecond, -1 // never given up
 	openat = leased(&refusals)
-	_, err = openContainedSourceFile(dir, path, "")
+	_, err = openContainedSourceFile(context.Background(), dir, path, "")
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "holds a lease on leased.txt")
 	assert.ErrorIs(t, err, unix.EWOULDBLOCK)

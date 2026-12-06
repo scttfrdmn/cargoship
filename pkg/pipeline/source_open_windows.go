@@ -3,6 +3,7 @@
 package pipeline
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -13,32 +14,112 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// scanIdentity is the identity of the file the scan found at path (#1711
-// review): its volume serial number and file ID. Go's Lstat on Windows
-// doesn't read the file ID, so this opens path once more, for its attributes
-// only (no data access, so it breaks no oplock and leaves the access time),
-// sharing every access, and without following a link. "" if it can't.
-func scanIdentity(path string, _ os.FileInfo) string {
+// shareAll shares every access: the scan's handles, held while it walks the
+// tree, don't stop another process renaming or removing what they are open
+// on.
+const shareAll = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
+
+// scanDir is a directory the scan holds open: a handle.
+type scanDir = windows.Handle
+
+// openScanRoot opens the scan's root directory, by its path: a link there is
+// followed, as openBelowRoot follows one (it is the source the user named).
+func openScanRoot(path string) (scanDir, error) {
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
-		return ""
+		return windows.InvalidHandle, err
 	}
-	h, err := windows.CreateFile(p, windows.FILE_READ_ATTRIBUTES,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
-		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	h, err := windows.CreateFile(p, windows.FILE_LIST_DIRECTORY|windows.FILE_READ_ATTRIBUTES, shareAll, nil,
+		windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
 	if err != nil {
-		return ""
+		return windows.InvalidHandle, &os.PathError{Op: "open", Path: path, Err: err}
 	}
-	defer func() { _ = windows.CloseHandle(h) }()
-	id, err := handleIdentity(h)
-	if err != nil {
-		return ""
-	}
-	return id
+	return h, nil
 }
 
-// openedIdentity is the identity of the file f is open on, as scanIdentity
-// gives it.
+// openScanDir opens directory name in parent, relative to parent's handle and
+// without following a link, as openBelowRoot opens each directory on a path
+// (#1732 review round 3). It is errNowLink when name is now a link (scanMode),
+// and errNoLongerDir when it is now a file.
+func openScanDir(parent scanDir, name string) (scanDir, error) {
+	h, err := openRelative(parent, name, windows.FILE_LIST_DIRECTORY|windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_OPEN_FOR_BACKUP_INTENT, shareAll)
+	if err != nil {
+		return windows.InvalidHandle, &os.PathError{Op: "open", Path: name, Err: err}
+	}
+	mode, err := scanMode(h)
+	switch {
+	case err != nil:
+		err = &os.PathError{Op: "stat", Path: name, Err: err}
+	case mode&os.ModeSymlink != 0:
+		err = errNowLink
+	case !mode.IsDir():
+		err = errNoLongerDir
+	default:
+		return h, nil
+	}
+	_ = windows.CloseHandle(h)
+	return windows.InvalidHandle, err
+}
+
+// fileAttributeTagInfo is FILE_ATTRIBUTE_TAG_INFO.
+type fileAttributeTagInfo struct {
+	FileAttributes uint32
+	ReparseTag     uint32
+}
+
+// reparseTagNameSurrogate is the bit of a reparse tag that marks a link: a
+// symbolic link, a junction or a mount point names another object.
+const reparseTagNameSurrogate = 0x20000000
+
+// scanMode is the type of the object h is open on, as the scan treats it:
+// os.ModeSymlink for a link (a name-surrogate reparse point), os.ModeDir for
+// a directory, and 0 for any other file. A reparse point that isn't a link
+// (a deduplicated or cloud file) is left for the open to judge.
+func scanMode(h windows.Handle) (os.FileMode, error) {
+	var info fileAttributeTagInfo
+	if err := windows.GetFileInformationByHandleEx(h, windows.FileAttributeTagInfo, (*byte)(unsafe.Pointer(&info)),
+		uint32(unsafe.Sizeof(info))); err != nil {
+		return 0, err
+	}
+	switch {
+	case info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 && info.ReparseTag&reparseTagNameSurrogate != 0:
+		return os.ModeSymlink, nil
+	case info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0:
+		return os.ModeDir, nil
+	}
+	return 0, nil
+}
+
+// entryIdentity is the identity of name in parent (#1711 review: its volume
+// serial number and file ID; Go's Lstat on Windows doesn't read the file ID),
+// and its type (scanMode). It opens name relative to parent's handle (#1732
+// review round 3), for its attributes only (no data access, so it breaks no
+// oplock and leaves the access time), sharing every access, and without
+// following a link. An NTFS file ID carries a sequence number, which changes
+// when its MFT record is reused for another file, so it needs no birth time.
+func entryIdentity(parent scanDir, name string) (string, os.FileMode, error) {
+	h, err := openRelative(parent, name, windows.FILE_READ_ATTRIBUTES, 0, shareAll)
+	if err != nil {
+		return "", 0, &os.PathError{Op: "open", Path: name, Err: err}
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	mode, err := scanMode(h)
+	if err != nil {
+		return "", 0, &os.PathError{Op: "stat", Path: name, Err: err}
+	}
+	id, err := handleIdentity(h)
+	if err != nil {
+		return "", 0, &os.PathError{Op: "stat", Path: name, Err: err}
+	}
+	return id, mode, nil
+}
+
+// closeScanDir closes a directory openScanRoot or openScanDir opened.
+func closeScanDir(d scanDir) { _ = windows.CloseHandle(d) }
+
+// openedIdentity is the identity of the file f is open on, as entryIdentity
+// gives the scan's.
 func openedIdentity(f *os.File) (string, error) {
 	return handleIdentity(windows.Handle(f.Fd()))
 }
@@ -84,7 +165,10 @@ func handleIdentity(h windows.Handle) (string, error) {
 // be emptied and made a junction, and a path through it then followed the
 // junction. A link in sourceDir, the source the user named, is followed once,
 // when the root is opened.
-func openBelowRoot(sourceDir, rel, fullPath string) (*os.File, error) {
+//
+// Linux's lease wait (openLeasedRetry) has no counterpart here, so ctx and
+// wait go unused.
+func openBelowRoot(_ context.Context, sourceDir, rel, fullPath string, _ bool) (*os.File, error) {
 	var held []windows.Handle
 	defer func() {
 		for _, h := range held {
@@ -104,7 +188,7 @@ func openBelowRoot(sourceDir, rel, fullPath string) (*os.File, error) {
 	parts := strings.Split(rel, string(os.PathSeparator))
 	for i, name := range parts[:len(parts)-1] {
 		h, err := openRelative(dir, name, windows.FILE_LIST_DIRECTORY|windows.FILE_READ_ATTRIBUTES,
-			windows.FILE_OPEN_FOR_BACKUP_INTENT)
+			windows.FILE_OPEN_FOR_BACKUP_INTENT, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE)
 		if err != nil {
 			return nil, &os.PathError{Op: "open", Path: fullPath, Err: err}
 		}
@@ -123,7 +207,7 @@ func openBelowRoot(sourceDir, rel, fullPath string) (*os.File, error) {
 		dir = h
 	}
 
-	h, err := openRelative(dir, parts[len(parts)-1], windows.GENERIC_READ, 0)
+	h, err := openRelative(dir, parts[len(parts)-1], windows.GENERIC_READ, 0, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: fullPath, Err: err}
 	}
@@ -156,11 +240,11 @@ func openHandle(path string, access, flags uint32) (windows.Handle, error) {
 }
 
 // openRelative opens name in the directory dir is open on, relative to dir's
-// handle, with access and NtCreateFile options, and without following a link
-// in name (#1711 review). It shares read and write access but not delete
-// access, as openHandle does, and opens for synchronous I/O, as CreateFile
-// does.
-func openRelative(dir windows.Handle, name string, access, options uint32) (windows.Handle, error) {
+// handle, with access, NtCreateFile options and share, and without following
+// a link in name (#1711 review). openBelowRoot shares read and write access
+// but not delete access, as openHandle does. It opens for synchronous I/O, as
+// CreateFile does.
+func openRelative(dir windows.Handle, name string, access, options, share uint32) (windows.Handle, error) {
 	objName, err := windows.NewNTUnicodeString(name)
 	if err != nil {
 		return windows.InvalidHandle, err
@@ -169,8 +253,7 @@ func openRelative(dir windows.Handle, name string, access, options uint32) (wind
 	oa.Length = uint32(unsafe.Sizeof(oa))
 	var h windows.Handle
 	var iosb windows.IO_STATUS_BLOCK
-	err = windows.NtCreateFile(&h, access|windows.SYNCHRONIZE, &oa, &iosb, nil, 0,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, windows.FILE_OPEN,
+	err = windows.NtCreateFile(&h, access|windows.SYNCHRONIZE, &oa, &iosb, nil, 0, share, windows.FILE_OPEN,
 		options|windows.FILE_OPEN_REPARSE_POINT|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0)
 	var status windows.NTStatus
 	if errors.As(err, &status) {

@@ -11,7 +11,7 @@ import (
 )
 
 // containedSampleEstimator is the shard estimate's sampleEstimator: it reads
-// each sample through openContainedSourceFile below root (#1711 review), so
+// each sample through probeContainedSourceFile below root (#1711 review), so
 // a sample swapped for a link or a FIFO after the estimate's walk is refused
 // rather than followed or blocked on. chunking.CompressionEstimator, which it
 // replaces here, opened the path by name. It estimates as that one does: zstd
@@ -49,7 +49,8 @@ func (e *containedSampleEstimator) EstimateCompressionRatio(path string) (float6
 		}
 	}
 
-	f, err := openContainedSourceFile(e.root, path, "")
+	// #1732 review round 3: a sample doesn't wait for a lease to be broken.
+	f, err := probeContainedSourceFile(e.root, path, "")
 	if err != nil {
 		return 1.0, fmt.Errorf("failed to open file: %w", err)
 	}

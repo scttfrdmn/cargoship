@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -35,17 +36,36 @@ func scannedID(file chunking.File) string { return file.Metadata[sourceIDKey] }
 //
 // #1711 review: a rename isn't a link, so a file, or a directory on its path,
 // renamed over the one the scan found was opened. scanned is the identity the
-// scan recorded for the file (scanIdentity: device and inode, or volume and
-// file ID on Windows), and a file opened that has another is refused. "" skips
-// the check, for a read of a file no scan found (the shard estimate's
-// samples).
+// scan recorded for the file (scanTrail.identity: device, inode number and
+// birth time, or volume and file ID on Windows), and a file opened that has
+// another is refused. "" skips the check, for a read of a file no scan found
+// (the shard estimate's samples); the scan records an identity for every file
+// it finds, or skips the file, or fails (#1732 review round 3).
 //
 // #1516: the file is opened so that reading it leaves its access time alone,
 // where the OS allows it (O_NOATIME on Linux, for a file the process owns), so
 // the upload doesn't make the file look just accessed to a later --auto-tier
 // upload or resume.
-func openContainedSourceFile(sourceDir, fullPath, scanned string) (*os.File, error) {
-	f, err := openContained(sourceDir, fullPath)
+//
+// #1732 review round 3: on Linux, an open of a file another process holds a
+// lease on waits for the lease to be broken (openLeasedRetry), and ctx ends
+// the wait.
+func openContainedSourceFile(ctx context.Context, sourceDir, fullPath, scanned string) (*os.File, error) {
+	return openSource(ctx, sourceDir, fullPath, scanned, true)
+}
+
+// probeContainedSourceFile is openContainedSourceFile for a read the upload
+// can do without: the compression probe, and the shard estimate's samples. It
+// doesn't wait for a lease to be broken (#1732 review round 3): a leased file
+// is refused at once, and only the archive's read waits for it.
+func probeContainedSourceFile(sourceDir, fullPath, scanned string) (*os.File, error) {
+	return openSource(context.Background(), sourceDir, fullPath, scanned, false)
+}
+
+// openSource is openContainedSourceFile, waiting for a lease to be broken
+// only when wait is set.
+func openSource(ctx context.Context, sourceDir, fullPath, scanned string, wait bool) (*os.File, error) {
+	f, err := openContained(ctx, sourceDir, fullPath, wait)
 	if err != nil || scanned == "" {
 		return f, err
 	}
@@ -61,12 +81,12 @@ func openContainedSourceFile(sourceDir, fullPath, scanned string) (*os.File, err
 	return f, nil
 }
 
-// openContained is openContainedSourceFile without the identity check.
-func openContained(sourceDir, fullPath string) (*os.File, error) {
+// openContained is openSource without the identity check.
+func openContained(ctx context.Context, sourceDir, fullPath string, wait bool) (*os.File, error) {
 	if sourceDir == "" {
 		// #1711 review: no open by path. #1010: a non-regular file is still
 		// refused before it is opened (a FIFO's open blocks).
-		return openBelowRoot(filepath.Dir(fullPath), filepath.Base(fullPath), fullPath)
+		return openBelowRoot(ctx, filepath.Dir(fullPath), filepath.Base(fullPath), fullPath, wait)
 	}
 
 	rel, err := filepath.Rel(sourceDir, fullPath)
@@ -80,7 +100,7 @@ func openContained(sourceDir, fullPath string) (*os.File, error) {
 	// openBelowRoot follows no link below the root, in any component (the scan
 	// follows none: FollowSymlinks is never set). The root itself may be one:
 	// it is the source the user named.
-	return openBelowRoot(sourceDir, rel, fullPath)
+	return openBelowRoot(ctx, sourceDir, rel, fullPath, wait)
 }
 
 // linkOnPathError is openBelowRoot's refusal of a link in the path: component,
