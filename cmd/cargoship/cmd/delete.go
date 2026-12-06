@@ -1536,7 +1536,10 @@ func readFinalManifests(ctx context.Context, s3Client *s3.Client, kmsClient *kms
 // readPartialManifests reads the partial manifest of each interrupted upload
 // in ids (listUploadIDs), as resume would (#1625). An upload whose partial
 // manifest is gone by then is left out; one whose partial manifest can't be
-// read is unreadable.
+// read is unreadable. So is one whose partial manifest records another upload
+// ID, a copy or a move, as a final manifest that does is (#1426): read as the
+// upload it records, it was skipped as the upload being deleted, or took that
+// upload's place among the dependents.
 func readPartialManifests(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string,
 	ids []string) ([]*manifest.Manifest, []unreadableManifest) {
 	var manifests []*manifest.Manifest
@@ -1547,6 +1550,11 @@ func readPartialManifests(ctx context.Context, s3Client *s3.Client, kmsClient *k
 			if !manifest.IsNotFound(err) {
 				unreadable = append(unreadable, unreadableManifest{UploadID: id, Err: err})
 			}
+			continue
+		}
+		if m.UploadID != id {
+			unreadable = append(unreadable, unreadableManifest{UploadID: id,
+				Err: &manifest.UploadIDMismatchError{Requested: id, Recorded: m.UploadID}})
 			continue
 		}
 		manifests = append(manifests, m)
