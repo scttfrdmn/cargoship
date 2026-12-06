@@ -36,6 +36,18 @@ file found by name.
 
 ## Which keys are read
 
+Keys are read whatever their case: `Storage:` with `Default_Storage_Class:` sets
+`storage.default_storage_class`, and an unread key is named in lower case. The
+names under `cost_control.pricing.price_overrides` (storage classes) and
+`storage.object_tagging` (tags) keep the case you wrote. A mapping that sets one
+key twice in two cases (`aws:` and `AWS:`, or `kms_key_id` and `KMS_Key_ID`)
+stops every command with exit `2`, and `config --validate` reports it with exit
+`1`. Before v0.52.0 the commands read keys only in lower case, while
+`config --validate` read them whatever their case. So
+`Default_Storage_Class: glacierr` failed validation, while the commands stored
+their data in `STANDARD` and warned that the key had no effect
+([#1614](https://github.com/scttfrdmn/cargoship/issues/1614)).
+
 Only these keys change what a command does; a command-line flag wins over each:
 
 | Key | What it does |
@@ -65,18 +77,6 @@ would never be enforced. The old discount keys under
 `cost_control.pricing` (`global_discount`, `service_discounts`, `custom_pricing`,
 `reserved_instance_discounts`, `savings_plans_discounts`, `enterprise_discount`)
 were never read either, and each run names them with what replaces them.
-
-Keys are read whatever their case: `Storage:` with `Default_Storage_Class:` sets
-`storage.default_storage_class`, and an unread key is named in lower case. The
-names under `cost_control.pricing.price_overrides` (storage classes) and
-`storage.object_tagging` (tags) keep the case you wrote. A mapping that sets one
-key twice in two cases (`aws:` and `AWS:`, or `kms_key_id` and `KMS_Key_ID`)
-stops every command with exit `2`, and `config --validate` reports it with exit
-`1`. Before v0.52.0 the commands read keys only in lower case, while
-`config --validate` read them whatever their case. So
-`Default_Storage_Class: glacierr` failed validation, while the commands stored
-their data in `STANDARD` and warned that the key had no effect
-([#1614](https://github.com/scttfrdmn/cargoship/issues/1614)).
 
 ## Schema
 
