@@ -44,6 +44,10 @@ func (b *Baseline) Bound() bool { return b.Signature.Bound() }
 // under dir.
 type BaselineStore struct {
 	dir string
+	// beforeLock, when set, runs in Lock between the lock file's open and
+	// its lock, with the lock file's path: a test's way to change the file
+	// there (#1769 review).
+	beforeLock func(path string)
 }
 
 // DefaultBaselineDir is ~/.cargoship/fleet-baseline, next to the manifest cache,

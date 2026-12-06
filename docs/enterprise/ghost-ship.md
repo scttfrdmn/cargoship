@@ -245,7 +245,9 @@ So:
   (`--config-url`) the pin is saved in the writer's
   [baseline](#signed-config-over-s3-pull-mode), as `root_links` (watch path →
   directory), so a restart or a `--once` run keeps it. The directory is absolute, even
-  for a relative `path` through a relative link. Before v0.52.0 such a pin was saved
+  for a relative `path` through a relative link. It is the directory itself, with every
+  link resolved, those in the agent's working directory included, so repointing any of
+  them is seen. Before v0.52.0 such a pin was saved
   relative, so it named a different directory from another working directory. A relative
   pin saved then is pinned again, absolute, when it names the same directory from the
   agent's working directory.

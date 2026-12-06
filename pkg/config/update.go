@@ -174,10 +174,13 @@ func writeMerged(path string, full *yaml.Node, want map[string]bool, header stri
 // existing mapping key by key; anything else replaces the old value, keeping its
 // comments. A key matches whatever its case, as the file is read (#1614): an
 // existing Storage: section got a second, storage:, section, and viper read
-// the old value.
+// the old value. Case is folded as the readers fold it, with strings.ToLower
+// (#1769 review): strings.EqualFold also takes ſ (U+017F) for s, and wrote
+// storage keys into an ſtorage: section neither reader reads as storage.
 func mergeKey(m, key, val *yaml.Node) {
 	for i := 0; i+1 < len(m.Content); i += 2 {
-		if !strings.EqualFold(m.Content[i].Value, key.Value) {
+		//lint:ignore SA6005 the readers fold with strings.ToLower, which EqualFold doesn't match
+		if strings.ToLower(m.Content[i].Value) != strings.ToLower(key.Value) { //nolint:staticcheck // as above
 			continue
 		}
 		old := m.Content[i+1]

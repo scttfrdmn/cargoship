@@ -39,10 +39,14 @@ file found by name.
 Keys are read whatever their case: `Storage:` with `Default_Storage_Class:` sets
 `storage.default_storage_class`, and an unread key is named in lower case. The
 names under `cost_control.pricing.price_overrides` (storage classes) and
-`storage.object_tagging` (tags) keep the case you wrote. A mapping that sets one
-key twice in two cases (`aws:` and `AWS:`, or `kms_key_id` and `KMS_Key_ID`)
-stops every command with exit `2`, and `config --validate` reports it with exit
-`1`. Before v0.52.0 the commands read keys only in lower case, while
+`storage.object_tagging` (tags) keep the case you wrote.
+
+A mapping that sets a key CargoShip reads twice in two cases (`aws:` and `AWS:`,
+or `kms_key_id` and `KMS_Key_ID`) stops every command with exit `2`, and
+`config --validate` reports it with exit `1`. That includes keys a `<<` merge
+brings in, so `aws: {<<: *base, region: eu-west-1}` is refused when `base` spells
+the key `Region`. Two such keys that nothing reads are listed among the unread
+keys as you wrote them. Before v0.52.0 the commands read keys only in lower case, while
 `config --validate` read them whatever their case. So
 `Default_Storage_Class: glacierr` failed validation, while the commands stored
 their data in `STANDARD` and warned that the key had no effect

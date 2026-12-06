@@ -100,6 +100,9 @@ func (s *BaselineStore) Lock(control, writerID string) (*BaselineLock, error) {
 	if err != nil {
 		return nil, err
 	}
+	if s.beforeLock != nil {
+		s.beforeLock(path)
+	}
 	if err := lockFile(f); err != nil {
 		defer func() { _ = f.Close() }()
 		if !errors.Is(err, errLockHeld) {
@@ -113,6 +116,12 @@ func (s *BaselineStore) Lock(control, writerID string) (*BaselineLock, error) {
 			held.Host, held.PID, held.Started = r.Host, r.PID, r.Started
 		}
 		return nil, held
+	}
+	// #1769 review: checked again now the lock is held. A name made for the
+	// file since the open, or the file's removal, would otherwise go unseen.
+	if err := checkLockLinks(f, path); err != nil {
+		_ = f.Close()
+		return nil, err
 	}
 	// The record is only for the refusal a second agent prints; the lock is
 	// held whether or not it was written. Between the lock and the write the
@@ -156,25 +165,32 @@ func openLockFile(path string) (f *os.File, readOnly bool, err error) {
 		_ = f.Close()
 		return nil, false, lockNotRegular(path, fi.Mode())
 	}
-	// #1719 follow-up: a hard link is a regular file, and the open, which
-	// doesn't follow a symbolic link, opens it all the same, so the agent
-	// truncated and wrote the file's other name.
+	if err := checkLockLinks(f, path); err != nil {
+		_ = f.Close()
+		return nil, false, err
+	}
+	return f, readOnly, nil
+}
+
+// checkLockLinks refuses the open lock file f, at path, unless path is its
+// one name (#1719 follow-up): a hard link is a regular file, and the open,
+// which doesn't follow a symbolic link, opens it all the same, so the agent
+// truncated and wrote the file's other name. A file with no name left, one
+// removed since it was opened, is refused too: a lock on it excludes no agent
+// that creates the file afresh. Lock checks again once it holds the lock
+// (#1769 review), so a name made or removed in between is seen.
+func checkLockLinks(f *os.File, path string) error {
 	n, err := linkCount(f)
 	if err != nil {
-		_ = f.Close()
-		return nil, false, fmt.Errorf("stat fleet config baseline lock %s: %w", path, err)
+		return fmt.Errorf("stat fleet config baseline lock %s: %w", path, err)
 	}
 	switch {
 	case n == 0:
-		// Removed since it was opened: a lock on it excludes no agent that
-		// creates the file afresh.
-		_ = f.Close()
-		return nil, false, fmt.Errorf("fleet config baseline lock %s was removed as it was opened; start the agent again", path)
+		return fmt.Errorf("fleet config baseline lock %s was removed as it was opened; start the agent again", path)
 	case n != 1:
-		_ = f.Close()
-		return nil, false, lockHardLinked(path, n)
+		return lockHardLinked(path, n)
 	}
-	return f, readOnly, nil
+	return nil
 }
 
 // lockHardLinked is the refusal of a lock file with n names.

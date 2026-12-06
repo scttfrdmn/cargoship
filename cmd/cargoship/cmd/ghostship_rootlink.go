@@ -80,13 +80,13 @@ func watchRoot(path string, follow bool, pinned string, hints rootLinkHints) (di
 		}
 		return path, false, nil
 	}
-	resolved, rerr := filepath.EvalSymlinks(path)
-	if rerr == nil {
-		// #1717 follow-up: EvalSymlinks of a relative path through a
-		// relative link is relative, and a pin is kept in the baseline, so
-		// from another working directory it named another directory.
-		resolved = absPath(resolved)
-	}
+	// #1717 follow-up: EvalSymlinks of a relative path through a relative
+	// link is relative, and a pin is kept in the baseline, so from another
+	// working directory it named another directory. #1769 review: the path is
+	// made absolute first, so a link in the working directory is resolved
+	// too; made absolute after, through $PWD, the pin kept that link, and a
+	// link repointed since matched it.
+	resolved, rerr := filepath.EvalSymlinks(underWorkingDir(path))
 	// what says how path reaches the directory it resolves to (to).
 	what := func(to string) string {
 		if link == path || link == absPath(path) {
@@ -114,13 +114,42 @@ func watchRoot(path string, follow bool, pinned string, hints rootLinkHints) (di
 		return resolved, true, nil
 	case pinned == resolved:
 		return resolved, false, nil
-	case !filepath.IsAbs(pinned) && absPath(pinned) == resolved:
+	case !filepath.IsAbs(pinned) && resolvedPin(pinned) == resolved:
 		// A relative pin saved before the #1717 follow-up, of the directory
 		// it names from here: pinned again, absolute.
 		return resolved, true, nil
 	}
 	return "", false, fmt.Errorf("watch path %s %s, but this writer pinned it to %s when it first "+
 		"backed it up (#1359), so it refuses to back up %s. "+hints.repin, path, what(resolved), pinned, resolved, pinned)
+}
+
+// resolvedPin is the directory a relative pin names from here, through every
+// link, the working directory's included, as watchRoot resolves a path; ""
+// when it names none.
+func resolvedPin(pinned string) string {
+	dir, err := filepath.EvalSymlinks(underWorkingDir(pinned))
+	if err != nil {
+		return ""
+	}
+	return dir
+}
+
+// underWorkingDir is a relative path joined to the working directory, and an
+// absolute one as it is. Unlike filepath.Abs it doesn't clean the path, so a
+// ".." after a link is the parent of the link's target, as the OS reads it,
+// rather than of the link.
+func underWorkingDir(path string) string {
+	if filepath.IsAbs(path) {
+		return path
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return path
+	}
+	if path != "" && os.IsPathSeparator(path[0]) {
+		return filepath.VolumeName(wd) + path // a Windows path rooted on the working directory's drive
+	}
+	return wd + string(filepath.Separator) + path
 }
 
 // absPath is path made absolute, or path itself when it can't be.
