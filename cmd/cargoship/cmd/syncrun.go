@@ -176,8 +176,17 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	guard := manifest.DeletionGuard{AllowEmptySource: p.allowEmptySource, MaxDeletePercent: p.maxDeletePercent,
 		EmptySourceOptIn: "allow_empty_source: true on this watch path in the config",
 		MaxDeleteOptIn:   "max_delete_percent on this watch path in the config"}
-	if err := guard.Check(p.sourcePath, len(localFiles), previousManifest, delta); err != nil {
-		return nil, err
+	var guardErr error
+	if previousManifest != nil {
+		guardErr = guard.Check(p.sourcePath, len(localFiles), previousManifest, delta)
+	} else {
+		// #1639: a full version that continues the dataset, after the cache
+		// entry expired or the cached version was deleted, leaves out what
+		// the scan doesn't find of the dataset it replaces.
+		guardErr = guard.CheckFull(p.sourcePath, localFiles, prev.identity)
+	}
+	if guardErr != nil {
+		return nil, guardErr
 	}
 
 	if !delta.HasChanges() {
@@ -393,7 +402,8 @@ type previousManifestResolution struct {
 	err      error  // the previous state exists but can't be read: fail the cycle
 	// identity is a cache entry refused only for its age, read for the dataset
 	// it names and never diffed against: the full version this cycle uploads
-	// continues that dataset (#1454). nil otherwise.
+	// continues that dataset (#1454), and the deletion guard counts the files
+	// of it that version leaves out (#1639). nil otherwise.
 	identity *manifest.Manifest
 }
 

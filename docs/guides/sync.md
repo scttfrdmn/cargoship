@@ -212,10 +212,25 @@ records anything, `--dry-run` included, and exits `1` when:
   rare for a backup source, and rarely deliberate without the operator knowing.
   Pass `--max-delete-percent 100` to turn the cap off for a run whose deletions
   are real, or a lower value for a tighter one. The cap counts only recorded
-  deletions, so it applies only with `--track-deletes`.
+  deletions, so for an incremental version it applies only with
+  `--track-deletes`.
+- **A full version would leave out more than half of the dataset's files**
+  (since v0.52.0, [#1639](https://github.com/scttfrdmn/cargoship/issues/1639)).
+  A `--force` sync, and a `ghostship` cycle whose manifest cache entry expired
+  or whose cached version was deleted, upload a full version that builds on no
+  earlier one. It records only the files the scan finds, so the files of the
+  dataset it leaves out drop out of the dataset from it on, with or without
+  `--track-deletes`, and a later prune deletes their data. The same cap counts
+  them against the dataset as of the version it replaces, its whole chain.
+  Before v0.52.0 these full versions weren't checked, so a partly mounted source
+  became the dataset's newest version.
 
 ```text
 Error: refusing to record 3 of the 4 files in the previous version of /mnt/share deleted (75%, over the 50% cap). A source that is partly missing, such as a share with a sub-mount gone, looks like a mass deletion, and a later dataset prune turns recorded deletions into deleted data. Check the source; if the deletions are real, raise the cap with --max-delete-percent (100 turns it off)
+```
+
+```text
+Error: refusing to upload a full version of /mnt/share without 3 of the 4 files of the version it replaces (upload 20261206-…; 75%, over the 50% cap). A full version builds on no earlier version, so the files it leaves out drop out of the dataset from it on, with or without delete tracking, and a later dataset prune deletes their data. A source that is partly missing, such as a share with a sub-mount gone, looks like this. Check the source; if those files are really gone, raise the cap with --max-delete-percent (100 turns it off)
 ```
 
 A [`ghostship`](/enterprise/ghost-ship#watch-paths-reference) cycle makes the same

@@ -846,6 +846,53 @@ func (g DeletionGuard) Check(root string, scanned int, previous *Manifest, delta
 	return nil
 }
 
+// CheckFull is Check for a full version: one that builds on no earlier
+// version but takes the place of replaced, the dataset as of its newest
+// version, as that dataset's newest (#1639). A sync whose manifest cache entry
+// expired, one whose cached newest version was deleted, and `sync --force`
+// upload one. It records only the files the scan finds, so every file of
+// replaced it leaves out drops out of the dataset from it on, with
+// --track-deletes or without, and a later dataset prune deletes their data.
+// Those files count as Check counts a version's deletions; Check alone saw no
+// previous version, so a partly mounted source became the dataset's newest
+// version. local is the scan. A nil replaced is a first sync, so only an
+// empty source is refused.
+func (g DeletionGuard) CheckFull(root string, local []FileInfo, replaced *Manifest) error {
+	if replaced == nil {
+		return g.Check(root, len(local), nil, nil)
+	}
+	err := g.Check(root, len(local), replaced, &DeltaResult{Deleted: leftOut(local, replaced)})
+	var capErr *DeletionCapError
+	if errors.As(err, &capErr) {
+		capErr.Full, capErr.PreviousUploadID = true, replaced.UploadID
+	}
+	return err
+}
+
+// leftOut returns the paths, as replaced records them, of its files that
+// local doesn't hold, a split file's once, matched as ComputeDelta matches
+// them.
+func leftOut(local []FileInfo, replaced *Manifest) []string {
+	have := make(map[string]bool, len(local))
+	for i := range local {
+		if !local[i].IsDir {
+			have[deltaKey(local[i].Path)] = true
+		}
+	}
+	seen := make(map[string]bool, len(replaced.Files))
+	var out []string
+	for i := range replaced.Files {
+		f := &replaced.Files[i]
+		k := deltaKey(RelativeToSource(replaced.SourcePath, f.Path))
+		if have[k] || seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, f.Path)
+	}
+	return out
+}
+
 func (g DeletionGuard) emptyOptIn() string {
 	if g.EmptySourceOptIn != "" {
 		return g.EmptySourceOptIn
@@ -898,7 +945,8 @@ func (e *EmptySourceError) Error() string {
 }
 
 // DeletionCapError is a sync refused because it would record more than
-// MaxPercent of the previous version's files deleted (#1450).
+// MaxPercent of the previous version's files deleted (#1450), or, as a full
+// version, leave them out (#1639).
 type DeletionCapError struct {
 	Root          string
 	Deleted       int
@@ -906,9 +954,22 @@ type DeletionCapError struct {
 	MaxPercent    int
 	// OptIn names the option that raises the cap.
 	OptIn string
+	// Full is set for a full version (DeletionGuard.CheckFull), which leaves
+	// the files out rather than recording them deleted; PreviousUploadID is
+	// then the newest version of the dataset it replaces.
+	Full             bool
+	PreviousUploadID string
 }
 
 func (e *DeletionCapError) Error() string {
+	if e.Full {
+		return fmt.Sprintf("refusing to upload a full version of %s without %d of the %d files of the version it replaces "+
+			"(upload %s; %d%%, over the %d%% cap). A full version builds on no earlier version, so the files it leaves "+
+			"out drop out of the dataset from it on, with or without delete tracking, and a later dataset prune deletes "+
+			"their data. A source that is partly missing, such as a share with a sub-mount gone, looks like this. Check "+
+			"the source; if those files are really gone, raise the cap with %s (100 turns it off)",
+			e.Root, e.Deleted, e.PreviousFiles, e.PreviousUploadID, e.Deleted*100/e.PreviousFiles, e.MaxPercent, e.OptIn)
+	}
 	return fmt.Sprintf("refusing to record %d of the %d files in the previous version of %s deleted (%d%%, over the %d%% cap). "+
 		"A source that is partly missing, such as a share with a sub-mount gone, looks like a mass deletion, and a later "+
 		"dataset prune turns recorded deletions into deleted data. Check the source; if the deletions are real, raise "+
