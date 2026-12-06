@@ -162,7 +162,12 @@ cargoship budget status --global
 
 With no budget set, nothing is enforced. CargoShip has no built-in default
 cap, so no upload is refused until you set one. The `cost_control` settings in
-`~/.cargoship.yaml` don't set budgets; use `cargoship budget set`.
+`~/.cargoship.yaml` don't set budgets; use `cargoship budget set`. A config
+file that tries to (`cost_control.project_budgets`, `global_budget`,
+`budget_periods`, `max_monthly_budget` or `alert_threshold`) is refused by every
+budget-checked command, with exit `2`, since that budget would never be enforced.
+Move each one to the budget store with `budget set`, then remove it from the
+file. See [Config files](/guides/config/files#what-the-file-sets).
 
 ::: warning Check the project ID
 If an upload proceeds past a limit you thought you set, confirm that the
