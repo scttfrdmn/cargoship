@@ -60,7 +60,8 @@ grants.
 
 An upload under a fleet writer's prefix, `writers/<id>/`, may be the version that
 writer's next cycle builds on. When the writer's heartbeat there checked in within the
-last 2 hours (`fleet monitor`'s default threshold) and names the upload as the newest
+last 2 hours (`fleet monitor`'s default threshold), or within twice its cycle when its
+heartbeat reports a longer one (since v0.52.0), and names the upload as the newest
 version of one of its sources, `delete` warns, in a dry run too, and names the writer
 and the source. The warning doesn't stop the delete: stop the writer first. A writer
 that keeps running sees the upload is gone at its next cycle and doesn't build on it;

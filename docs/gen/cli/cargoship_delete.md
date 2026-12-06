@@ -51,8 +51,9 @@ can't be listed at all, it refuses outright.
 
 An upload under a fleet writer's prefix, [BASE/]writers/&lt;id&gt;/, may be the
 version that writer builds on. When the writer's heartbeat there checked in
-within the last 2h (fleet monitor's default threshold) and names the upload as
-the newest version of a source, delete warns, in a dry run too, and names the
+within the last 2h (fleet monitor's default threshold), or within twice its
+cycle when its heartbeat reports a longer one, and names the upload as the
+newest version of a source, delete warns, in a dry run too, and names the
 writer. Stop the writer before deleting it.
 
 The upload is named by its S3 URL, as upload prints it, or by --bucket,
