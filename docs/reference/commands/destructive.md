@@ -56,11 +56,14 @@ same script.
   writer's control prefix. It names anything else it finds there and leaves it, such
   as a fleet nested at the base `<BASE>/fleet/<id>`, which `ghostship` refuses since
   [#1610](https://github.com/scttfrdmn/cargoship/issues/1610). Earlier releases
-  deleted all of `<BASE>/fleet/<id>/`. Of the writer's data prefix,
-  `<BASE>/writers/<id>/`, it likewise leaves and names what is under `writers/` and
-  `fleet/` there, a fleet nested at the base `<BASE>/writers/<id>` (refused since
-  [#1424](https://github.com/scttfrdmn/cargoship/issues/1424)); earlier releases
-  deleted that too.
+  deleted all of `<BASE>/fleet/<id>/`. When any object under the writer's data
+  prefix, `<BASE>/writers/<id>/`, is under a `writers/` or `fleet/` directory there,
+  at any depth, the purge is refused before anything is changed, the IAM identity
+  included. It exits `1` and names up to 10 of them
+  ([#1699](https://github.com/scttfrdmn/cargoship/issues/1699)). They may be a
+  fleet nested at a base under that prefix (refused since
+  [#1424](https://github.com/scttfrdmn/cargoship/issues/1424)), which earlier
+  releases deleted.
 
 ::: warning Versioned and Object Lock buckets
 CargoShip deletes the current version of each key only. On a bucket with S3
