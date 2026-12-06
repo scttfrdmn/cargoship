@@ -424,9 +424,10 @@ func (gr *GlacierRestorer) WaitForRestore(ctx context.Context, bucket string, ke
 // AltKeys' locations for it in turn. A miss is a NotFound, or an AccessDenied,
 // which S3 returns for a missing key to a caller without s3:ListBucket
 // (#1637); a location that misses either way is passed over. When none holds
-// the object, the first location that failed otherwise is reported; failing
-// that, a NotFound is reported against key, naming every location, and key's
-// AccessDenied as it is.
+// the object, the first location that failed otherwise is reported, after
+// key's AccessDenied when there was one (#1691), since the denial is then the
+// likelier cause; failing that, a NotFound is reported against key, naming
+// every location, and key's AccessDenied as it is.
 func (gr *GlacierRestorer) locate(ctx context.Context, bucket, key string) (*GlacierObjectInfo, error) {
 	info, err := gr.headObject(ctx, bucket, key)
 	if err == nil {
@@ -451,6 +452,8 @@ func (gr *GlacierRestorer) locate(ctx context.Context, bucket, key string) (*Gla
 		}
 	}
 	switch {
+	case altErr != nil && isAccessDenied(err):
+		return nil, fmt.Errorf("HeadObject %q: %w; and %w", key, err, altErr)
 	case altErr != nil:
 		return nil, altErr
 	case !isNotFound(err):

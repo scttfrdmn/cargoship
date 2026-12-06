@@ -153,7 +153,10 @@ keys (`ObjectKeys.Alternates`), and `delete`, `dataset prune`, `balance` and
 `lifecycle tag-existing` find it there too. They remove or tag an object at an
 earlier release's key only when the object is at none of its other keys and no
 upload's manifest is stored in the upload folder that key is in. The same
-upload copied to the bucket root stores its objects at exactly those keys. The
+upload copied to the bucket root stores its objects at exactly those keys. A
+folder counts from its first manifest object (a partial manifest included),
+so don't run those commands on an upload while its copy is still being
+written to the bucket root, before the copy's first manifest is stored. The
 scheme here is for understanding and for tools that scan a bucket without a
 manifest.
 :::

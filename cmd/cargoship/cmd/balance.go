@@ -324,6 +324,9 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 			_, _ = fmt.Fprintf(errOut, "Warning: %v (left in place; nothing references it)\n", err)
 		}
 	}
+	// #1691: a vacated chunk read at its prior key, where another upload is
+	// stored, stays there; say so, as delete and prune do.
+	printKeptPriors(out, result.KeptPriorKeys)
 
 	p("✅ Rebalancing complete!\n")
 	return nil

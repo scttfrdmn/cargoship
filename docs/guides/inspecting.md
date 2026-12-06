@@ -202,6 +202,13 @@ copied or moved one. `--tag-chunks` tags the chunks it writes for lifecycle
 templates. `balance` also supports `--format json` for scripting.
 :::
 
+A chunk an earlier release stored at another key
+([archive layout](/reference/format/archive-layout)) is read there. When that
+key is in the folder of an upload stored there, such as the same upload
+copied to the bucket root, the chunk there may be that upload's, so `--execute`
+doesn't delete it. Since v0.52.0 it lists these under `Kept:`. Before, it said
+nothing, and the chunk stayed, still billed.
+
 ### Storage classes and early deletion
 
 `--execute` writes the new chunks in the storage class of the chunks they come
