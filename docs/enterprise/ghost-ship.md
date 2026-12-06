@@ -698,6 +698,16 @@ s3_config:
   readable without the key names a file.
 - A pulled config that drops `kms_key_id` or `encrypt_manifest` is refused unless it sets
   `allow_scope_expansion: true`, like a scope widening.
+- Since v0.52.0 a cycle doesn't write the next version of an encrypted dataset with
+  weaker encryption than the version it builds on, as `cargoship sync` doesn't
+  ([#1641](https://github.com/scttfrdmn/cargoship/issues/1641)). That covers a config
+  accepted with `allow_scope_expansion: true`, one signed before that check, and a
+  flag-mode agent run without `--kms-key-id` or `--encrypt-manifest`. The cycle fails
+  each interval, with the error in the heartbeat, until the setting is back. To drop
+  the encryption on purpose, run `cargoship sync --force` once for that source and
+  writer: it starts a new full version that doesn't build on the encrypted ones. Before
+  v0.52.0 the cycle wrote a version with a plaintext manifest listing the changed files,
+  or its data under the bucket's default encryption.
 - The heartbeat (`writers/<id>/status.json`) is stored SSE-KMS under the same key. The
   writer policy's `kms:GenerateDataKey` on that key covers it. Reading heartbeats
   (`fleet status`, `fleet monitor`, the dashboard) needs `kms:Decrypt` on the key; a

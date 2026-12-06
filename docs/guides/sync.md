@@ -455,6 +455,8 @@ cargoship sync ./my-data s3://my-bucket/backups/ \
   its delta, so the caller needs `kms:Decrypt` on the key.
 - Once a dataset is encrypted, a sync without the same options fails rather than writing
   the next version under weaker encryption. `--force` starts a new full version instead.
+  A [`ghostship`](/enterprise/ghost-ship#encryption) cycle refuses the same since v0.52.0
+  ([#1641](https://github.com/scttfrdmn/cargoship/issues/1641)).
 - Since v0.52.0 a sync checks the versions it builds on as `restore` checks them
   ([#1629](https://github.com/scttfrdmn/cargoship/issues/1629), see
   [A plaintext manifest beside KMS-encrypted data](/guides/verifying#a-plaintext-manifest-beside-kms-encrypted-data)).

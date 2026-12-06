@@ -113,6 +113,14 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	if prev.err != nil {
 		return nil, prev.err
 	}
+	// #1641: as `cargoship sync` refuses (#990), a cycle doesn't write the next
+	// version of an encrypted dataset with weaker encryption than the version
+	// it builds on, read from S3 or from the cache. A config that dropped
+	// encrypt_manifest, or its KMS key, put the changed files' names in a
+	// plaintext manifest, or their data under the bucket's default encryption.
+	if err := refuseFleetEncryptionDowngrade(prev.manifest, p.enc); err != nil {
+		return nil, err
+	}
 	previousManifest := prev.manifest
 	datasetFetch := store.fetcherFor(previousManifest) // for NextVersion below
 	syncType := prev.syncType()
@@ -504,6 +512,30 @@ func parentRefusedError(p syncRunParams, err error) error {
 		"wouldn't restore. Find out who wrote that manifest; once you know the dataset is genuine, run "+
 		"`cargoship sync --force` once for this source and writer to start a new full version that doesn't build on it",
 		p.bucket, p.prefix, err)
+}
+
+// refuseFleetEncryptionDowngrade is refuseEncryptionDowngrade for an agent
+// cycle (#1641), worded for a fleet writer: its encryption is the signed
+// config's s3_config.kms_key_id and encrypt_manifest (in flag mode,
+// --kms-key-id and --encrypt-manifest), and the agent has no --force.
+func refuseFleetEncryptionDowngrade(prev *manifest.Manifest, enc syncEncryption) error {
+	if prev == nil {
+		return nil
+	}
+	return refuseWeakerEncryption(prev, "the version this cycle builds on (upload "+prev.UploadID+")",
+		fleetEncryptionWay, enc.kmsKeyID, enc.encryptManifest)
+}
+
+// fleetEncryptionWay is refuseWeakerEncryption's way past for an agent cycle:
+// put the setting back, or start a new full version without it on purpose.
+func fleetEncryptionWay(pass, keep string) string {
+	setting := "s3_config.kms_key_id"
+	if pass == "--encrypt-manifest" {
+		setting = "encrypt_manifest: true"
+	}
+	return fmt.Sprintf("set %s in the signed config again (%s in flag mode) %s. To drop it on purpose, run "+
+		"`cargoship sync --force` once for this source and writer, which starts a new full version without it",
+		setting, pass, keep)
 }
 
 // parentCheck is how a sync judges the versions it builds on (#1629).
