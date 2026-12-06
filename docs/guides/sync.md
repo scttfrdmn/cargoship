@@ -378,20 +378,29 @@ Since v0.52.0 a sync also refuses to build on a version whose manifest is stored
 but whose own data objects aren't all
 ([#1638](https://github.com/scttfrdmn/cargoship/issues/1638)). `cargoship delete`
 removes an upload's data objects before its manifest, so a delete interrupted
-between them leaves a manifest whose files are gone. Before v0.52.0 the next sync
-built on it, recorded the unchanged files as stored, and never uploaded them
-again, so they didn't restore. Now the sync names the version and the objects it
-is missing, records nothing, and exits `1`, and so does every sync after, until
-you either:
+between them leaves a manifest whose files are gone. So does removing an upload's
+objects outside CargoShip. Before v0.52.0 the next sync built on it, recorded the
+unchanged files as stored, and never uploaded them again, so they didn't restore.
+Now the sync names the version and the objects it is missing, records nothing,
+and exits `1`, and so does every sync after, until you either:
 
-- finish the delete with the `cargoship delete s3://…/uploads/<id>` it prints; the
-  next sync builds on the version before it, or
+- finish an interrupted delete with the `cargoship delete s3://…/uploads/<id>` it
+  prints; the next sync builds on the version before it, or
 - run `sync --force`, which uploads every file as a full version of the dataset.
 
 A `ghostship run` cycle that reads its manifests fails the same way. A writer that
 diffs against its manifest cache can't read the version before the broken one,
 so its cycle uploads a full version in the same dataset, as for a version that
-was deleted, and its heartbeat warning names the version to delete.
+was deleted, and its heartbeat warning names the version.
+
+`cargoship balance --execute` doesn't leave a version so: it stores the manifest
+that names the new chunks before it deletes the ones it vacated. A writer that
+diffs against its manifest cache still holds the manifest from before the
+balance, which names the vacated chunks, but it finds the new ones stored in
+their place, which an interrupted delete never leaves. Its cycle builds on the
+balanced version as a restore reads it, and its heartbeat warning says the
+version was rewritten and that the writer, which can't read the new manifest,
+couldn't check its data ([#1751](https://github.com/scttfrdmn/cargoship/issues/1751)).
 
 ## JSON output
 

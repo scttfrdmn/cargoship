@@ -336,7 +336,8 @@ type cachedParentCheck struct {
 	// gone is set when it is no longer stored: a delete removed it, or
 	// removed its data and was interrupted before its manifest (#1638).
 	gone bool
-	// warning is for the heartbeat when it is gone or couldn't be listed.
+	// warning is for the heartbeat when it is gone, couldn't be listed, or
+	// was rewritten since it was cached (#1751).
 	warning string
 }
 
@@ -378,7 +379,7 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 		// deleted outright.
 		var lost *parentDataLostError
 		if errors.As(parent.checkData(cached), &lost) {
-			return cachedParentCheck{gone: true, warning: lost.cacheWarning()}, nil
+			return lostCachedParent(parent, cached, lost), nil
 		}
 		return cachedParentCheck{parent: parent}, nil
 	case errors.As(err, &changed):

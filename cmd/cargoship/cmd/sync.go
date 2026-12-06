@@ -911,6 +911,52 @@ func (p *syncParent) checkData(m *manifest.Manifest) error {
 	return &parentDataLostError{bucket: p.bucket, prefix: p.prefix, uploadID: p.uploadID, lost: lost, named: named}
 }
 
+// unnamedData returns, sorted, the data objects the snapshot holds under the
+// parent's own uploads/<id>/ that m names at none of the keys a read of m
+// finds them at (#1751). A version's writer names every data object it
+// stores, and a delete only removes objects, so one that m, the writer's own
+// record of the version, doesn't name was stored since, under a manifest
+// written after m: `cargoship balance --execute` packs the files it moves
+// into new chunks, stores a manifest naming them, and then deletes the chunks
+// it vacated. Manifest objects aren't data.
+func (p *syncParent) unnamedData(m *manifest.Manifest) []string {
+	at := manifest.NewObjectKeys(m, p.prefix)
+	named := make(map[string]bool)
+	for _, k := range manifest.OwnObjectKeys(m, p.prefix) {
+		named[k] = true
+		for _, alt := range at.Alternates(k) {
+			named[alt] = true
+		}
+	}
+	var unnamed []string
+	for k := range p.objects {
+		if !named[k] && !isManifestObjectKey(k) {
+			unnamed = append(unnamed, k)
+		}
+	}
+	sort.Strings(unnamed)
+	return unnamed
+}
+
+// lostCachedParent is what a write-only writer's cycle finds about parent
+// when lost, checkData's error, says data objects cached, the writer's own
+// record of the version, names are gone (checkCachedParent).
+//
+// #1751: when others the cache doesn't name are stored in their place, the
+// version was rewritten since it was cached, as `cargoship balance --execute`
+// rewrites one, and an interrupted delete never leaves one so. The writer
+// can't read the stored manifest to check its data, so the cycle builds on
+// the version as stored, as a restore reads it, and says so. It used to
+// upload every file again, warning that a delete had left the version
+// without its data. Otherwise the version is gone as far as the dataset goes
+// (#1638).
+func lostCachedParent(parent *syncParent, cached *manifest.Manifest, lost *parentDataLostError) cachedParentCheck {
+	if unnamed := parent.unnamedData(cached); len(unnamed) > 0 {
+		return cachedParentCheck{parent: parent, warning: lost.rewrittenWarning(unnamed)}
+	}
+	return cachedParentCheck{gone: true, warning: lost.cacheWarning()}
+}
+
 // parentDataLostError is a sync refusing to build on a version whose
 // manifest is stored but whose own data objects aren't all (#1638).
 type parentDataLostError struct {
@@ -920,26 +966,46 @@ type parentDataLostError struct {
 }
 
 func (e *parentDataLostError) Error() string {
-	return fmt.Sprintf("upload %s, the version this sync builds on, %s. A version built on it would record its "+
-		"files as stored, and they wouldn't restore, so nothing was recorded. Finish the delete with "+
-		"`cargoship delete %s` and sync again, which builds on the version before it, or run `cargoship sync "+
-		"--force` to upload every file as a full version of the dataset", e.uploadID, e.what(), e.url())
+	return fmt.Sprintf("upload %s, the version this sync builds on, %s. %s A version built on it would record its "+
+		"files as stored, and they wouldn't restore, so nothing was recorded. If a delete of it was interrupted, "+
+		"finish it with `cargoship delete %s` and sync again, which builds on the version before it. Or run "+
+		"`cargoship sync --force` to upload every file as a full version of the dataset", e.uploadID, e.what(),
+		lostDataCauses, e.url())
 }
 
 // cacheWarning is the heartbeat warning of a cycle that builds a full
 // version instead, as a write-only writer does (checkCachedParent).
 func (e *parentDataLostError) cacheWarning() string {
-	return fmt.Sprintf("upload %s, the version this source's manifest cache builds on, %s, so this cycle uploads "+
-		"every file again as a full version of the dataset instead of chaining to it. Its files don't all restore "+
-		"from it: finish the delete with `cargoship delete %s`", e.uploadID, e.what(), e.url())
+	return fmt.Sprintf("upload %s, the version this source's manifest cache builds on, %s, and nothing the cache "+
+		"doesn't name is stored there in their place, so this cycle uploads every file again as a full version of "+
+		"the dataset instead of chaining to it. %s If a delete of it was interrupted, finish it with "+
+		"`cargoship delete %s`", e.uploadID, e.what(), lostDataCauses, e.url())
 }
 
-// what says what is missing, and why it may be.
+// rewrittenWarning is the heartbeat warning of a cycle that builds on a
+// version rewritten since its writer cached it (#1751). unnamed, sorted and
+// not empty, are the data objects stored under the version's own root that
+// the cache doesn't name (syncParent.unnamedData).
+func (e *parentDataLostError) rewrittenWarning(unnamed []string) string {
+	return fmt.Sprintf("upload %s, the version this source's manifest cache builds on, was rewritten since this "+
+		"writer cached it, as `cargoship balance --execute` rewrites one: %d of the %d data objects the cache names "+
+		"under its uploads/%s/ are gone (%s among them), and %d it doesn't name are stored there (%s among them). "+
+		"This writer can't read the stored manifest, so it can't check the version's data; it builds on the version "+
+		"as stored, which is what a restore reads", e.uploadID, len(e.lost), e.named, e.uploadID, e.lost[0],
+		len(unnamed), unnamed[0])
+}
+
+// what says what is missing.
 func (e *parentDataLostError) what() string {
 	return fmt.Sprintf("is missing %d of the %d data objects its manifest names under its own uploads/%s/ (%s "+
-		"among them), as a `cargoship delete` interrupted before it removed the manifest leaves it", len(e.lost),
-		e.named, e.uploadID, e.lost[0])
+		"among them)", len(e.lost), e.named, e.uploadID, e.lost[0])
 }
+
+// lostDataCauses says why a version's manifest may name data objects that
+// are gone. A balance doesn't leave one so: it stores the manifest that no
+// longer names the chunks it vacated before it deletes them (#903).
+const lostDataCauses = "A `cargoship delete` interrupted before it removed the manifest leaves a version so, as " +
+	"does removing its objects outside CargoShip."
 
 // url is the upload's own S3 URL, as `cargoship delete` takes it.
 func (e *parentDataLostError) url() string {

@@ -49,6 +49,11 @@ func TestRunOneSync_BalancedCachedParentIsBuiltOn(t *testing.T) {
 	assert.Equal(t, []string{v1}, syncUploadIDs(t, e, p.prefix), "no full version is uploaded")
 	t.Logf("parent warning: %s", res.ParentWarning)
 	assert.NotContains(t, res.ParentWarning, "delete", "nothing was deleted, so it must not send the operator to delete a version")
+	// The writer can't read the rebalanced manifest, so it says it builds on
+	// a version it couldn't check.
+	assert.Contains(t, res.ParentWarning, v1)
+	assert.Contains(t, res.ParentWarning, "rewritten")
+	assert.Contains(t, res.ParentWarning, "can't check")
 	if t.Failed() {
 		t.FailNow()
 	}
@@ -63,6 +68,47 @@ func TestRunOneSync_BalancedCachedParentIsBuiltOn(t *testing.T) {
 	require.Len(t, vs, 2)
 	assert.Equal(t, v1, vs[1].PreviousManifestID, "it builds on the balanced version")
 	assert.Equal(t, manifest.SyncTypeIncremental, vs[1].SyncType)
+	assertDatasetRestores(t, e, p.prefix, want)
+
+	// The cycle after builds on the new version, which this writer wrote and
+	// nothing rewrote: nothing to warn about.
+	res, err = runOneSync(ctx, p)
+	require.NoError(t, err)
+	assert.True(t, res.NoChanges)
+	assert.Equal(t, deltaSourceCache, res.DeltaSource)
+	assert.Empty(t, res.ParentWarning)
+}
+
+// TestRunOneSync_BalancedCachedParentWithLostDataGivesAFullVersion: a balanced version
+// that then lost data objects the cache names, with nothing stored in their
+// place, is still #1638's lost data: the cycle uploads a full version, and
+// the warning doesn't say the balance did it (#1751).
+func TestRunOneSync_BalancedCachedParentWithLostDataGivesAFullVersion(t *testing.T) {
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	want := map[string]string{"a.dat": randomText(t, 5<<20+1<<19), "b.dat": randomText(t, 5<<20+1<<19)}
+	src := writeSourceTree(t, want)
+	p := fleetCycleParams(t, e, src, fleetRoleS3(e.s3, "writers/w1", nil))
+	p.shardCount = 4
+	first, err := runOneSync(ctx, p)
+	require.NoError(t, err)
+	v1 := first.Result.UploadID
+	out, err := e.balance(t, p.prefix, v1, nil, "--execute")
+	require.NoError(t, err, out)
+	// Then a delete of it removes its data and is interrupted before its
+	// manifest.
+	dropUploadData(t, e, p.prefix, v1)
+
+	res, err := runOneSync(ctx, p)
+	require.NoError(t, err)
+	require.False(t, res.NoChanges, "the files the cache says are stored are gone")
+	assert.Contains(t, res.ParentWarning, v1)
+	assert.Contains(t, res.ParentWarning, "missing")
+	assert.NotContains(t, res.ParentWarning, "rewritten")
+	vs := deletionTestVersions(t, e, p.prefix)
+	require.Len(t, vs, 2)
+	assert.Empty(t, vs[1].PreviousManifestID, "the new version must not chain to %s", v1)
+	assert.Equal(t, manifest.SyncTypeFull, vs[1].SyncType)
 	assertDatasetRestores(t, e, p.prefix, want)
 }
 
