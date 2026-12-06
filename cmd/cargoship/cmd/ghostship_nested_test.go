@@ -72,6 +72,24 @@ func TestGhostship_RefusesANestedOrWildcardFleetBase(t *testing.T) {
 	if code := ExitCode(err); code != ExitUsage {
 		t.Errorf("init s3://bk*/nas: exit code %d, want %d (usage): %v", code, ExitUsage, err)
 	}
+
+	// #1662 review: --kms-key-arn goes into the policy as given, so key/*
+	// granted kms:GenerateDataKey and kms:Decrypt on every key in the account.
+	const wildKey = "arn:aws:kms:us-east-1:123456789012:key/*"
+	for name, args := range map[string][]string{
+		"iam-policy": {"iam-policy", "s3://b/nas", "--writer-id", "x", "--data-under-base", "--write-only", "--kms-key-arn", wildKey},
+		"init": {"init", "s3://b/nas", "--writer-id", "lab1", "--public-key", pub, "--kms-key-arn", wildKey,
+			"--out", filepath.Join(t.TempDir(), "bundle")},
+	} {
+		out, err := runGhostship(t, args...)
+		if err == nil {
+			t.Errorf("%s accepted --kms-key-arn %s:\n%s", name, wildKey, out)
+			continue
+		}
+		if code := ExitCode(err); code != ExitUsage {
+			t.Errorf("%s --kms-key-arn %s: exit code %d, want %d (usage): %v", name, wildKey, code, ExitUsage, err)
+		}
+	}
 }
 
 // TestGhostship_AcceptsABaseEndingInFleet: only a fleet segment followed by

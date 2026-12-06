@@ -12,9 +12,11 @@ but left intact).
 
 With --purge-data it ALSO deletes that writer's S3 data (&lt;base&gt;/writers/&lt;id&gt;/) and
 config (&lt;base&gt;/fleet/&lt;id&gt;/config.yaml and its .sig) under the given fleet base —
-irreversible, so it requires --yes. Anything else under &lt;base&gt;/fleet/&lt;id&gt;/, such as
-a fleet nested there, is named and left. The base is required, so one fleet's purge
-can't reach another's data. Data an
+irreversible, so it requires --yes. Anything else under &lt;base&gt;/fleet/&lt;id&gt;/, and
+anything under &lt;base&gt;/writers/&lt;id&gt;/writers/ or &lt;base&gt;/writers/&lt;id&gt;/fleet/, is
+named and left: a fleet nested at either of those bases, which earlier releases
+accepted, keeps its data and configs there. The base is required, so one fleet's
+purge can't reach another's data. Data an
 agent wrote from a signed config, at writers/&lt;id&gt;/ in the bucket root, is shared by
 every fleet with that writer name; it is reported, not deleted.
 

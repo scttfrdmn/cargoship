@@ -3,7 +3,6 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -34,9 +33,11 @@ but left intact).
 
 With --purge-data it ALSO deletes that writer's S3 data (<base>/writers/<id>/) and
 config (<base>/fleet/<id>/config.yaml and its .sig) under the given fleet base —
-irreversible, so it requires --yes. Anything else under <base>/fleet/<id>/, such as
-a fleet nested there, is named and left. The base is required, so one fleet's purge
-can't reach another's data. Data an
+irreversible, so it requires --yes. Anything else under <base>/fleet/<id>/, and
+anything under <base>/writers/<id>/writers/ or <base>/writers/<id>/fleet/, is
+named and left: a fleet nested at either of those bases, which earlier releases
+accepted, keeps its data and configs there. The base is required, so one fleet's
+purge can't reach another's data. Data an
 agent wrote from a signed config, at writers/<id>/ in the bucket root, is shared by
 every fleet with that writer name; it is reported, not deleted.
 
@@ -84,7 +85,7 @@ Examples:
 			if purgeData != "" {
 				s3Client := newS3Client(awsCfg)
 				dataPrefix, control, configKeys := fleetPurgeTargets(purgeBase, id)
-				total, derr := purgeS3Prefix(cmd.Context(), s3Client, purgeBucket, dataPrefix)
+				total, dataLeft, derr := purgeWriterData(cmd.Context(), s3Client, purgeBucket, dataPrefix)
 				if derr != nil {
 					return fmt.Errorf("purge %s: %w", dataPrefix, derr)
 				}
@@ -95,11 +96,19 @@ Examples:
 				total += n
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Purged %d object(s) for writer %q under s3://%s/%s (data + config).\n",
 					total, id, purgeBucket, purgeBase)
-				if len(left) > 0 {
+				if len(dataLeft) > 0 {
+					count, names := describeLeft(dataLeft)
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
-						"⚠️  %d other object(s) under s3://%s/%s/ were NOT deleted: the purge deletes only the writer's config and "+
+						"⚠️  %s object(s) under s3://%s/%s/writers/ and %s/fleet/ were NOT deleted: they may be a fleet nested "+
+							"at the base %s (refused since #1424): %s\n",
+						count, purgeBucket, dataPrefix, dataPrefix, dataPrefix, names)
+				}
+				if len(left) > 0 {
+					count, names := describeLeft(left)
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
+						"⚠️  %s other object(s) under s3://%s/%s/ were NOT deleted: the purge deletes only the writer's config and "+
 							"its signature there, and these may be a fleet nested at the base %s (refused since #1610): %s\n",
-						len(left), purgeBucket, control, control, quoteSome(left, 10))
+						count, purgeBucket, control, control, names)
 				}
 
 				// Agents started from a signed config write to writers/<id>/ at the
@@ -123,36 +132,123 @@ Examples:
 	return cmd
 }
 
-// purgeS3Prefix lists and deletes every object under bucket/<prefix>/ and returns the
-// count deleted.
-func purgeS3Prefix(ctx context.Context, client *s3.Client, bucket, prefix string) (int, error) {
-	keys, err := listS3Keys(ctx, client, bucket, prefix)
-	if err != nil || len(keys) == 0 {
-		return 0, err
-	}
-	return deleteS3Objects(ctx, client, bucket, keys)
-}
+// leftSample is how many of the objects a purge leaves it names. It lists one
+// more, to tell whether there are others.
+const leftSample = 10
 
-// purgeS3Keys deletes those of keys that exist under bucket/<prefix>/, and
-// returns how many it deleted and the other objects there, which it left.
-func purgeS3Keys(ctx context.Context, client *s3.Client, bucket, prefix string, keys []string) (int, []string, error) {
-	listed, err := listS3Keys(ctx, client, bucket, prefix)
-	if err != nil {
-		return 0, nil, err
-	}
-	var del, left []string
-	for _, k := range listed {
-		if slices.Contains(keys, k) {
-			del = append(del, k)
-		} else {
-			left = append(left, k)
+// purgeWriterData deletes every object under bucket/<prefix>/, a writer's
+// data prefix, but those under <prefix>/writers/ and <prefix>/fleet/. It
+// returns how many it deleted, and up to leftSample+1 of those it left (#1662
+// review). A fleet nested at the base <prefix>, which ValidateBase refuses
+// since #1424 but an older layout can hold, keeps its writers' data and
+// configs there, and they went too. The writer's own objects are its
+// heartbeat and its uploads/. What it leaves it only samples, so a nested
+// fleet's chunks aren't listed.
+func purgeWriterData(ctx context.Context, client *s3.Client, bucket, prefix string) (int, []string, error) {
+	top := strings.TrimSuffix(prefix, "/") + "/"
+	nested := map[string]bool{top + "writers/": true, top + "fleet/": true}
+	var del, subs []string
+	pager := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{
+		Bucket:    aws.String(bucket),
+		Prefix:    aws.String(top),
+		Delimiter: aws.String("/"),
+	})
+	for pager.HasMorePages() {
+		page, err := pager.NextPage(ctx)
+		if err != nil {
+			return 0, nil, fmt.Errorf("list %s: %w", top, err)
+		}
+		for _, o := range page.Contents {
+			del = append(del, aws.ToString(o.Key))
+		}
+		for _, cp := range page.CommonPrefixes {
+			subs = append(subs, aws.ToString(cp.Prefix))
 		}
 	}
+	var left []string
+	for _, sub := range subs {
+		if nested[sub] {
+			keys, err := sampleS3Prefix(ctx, client, bucket, sub)
+			if err != nil {
+				return 0, nil, err
+			}
+			left = append(left, keys...)
+			continue
+		}
+		keys, err := listS3Keys(ctx, client, bucket, sub)
+		if err != nil {
+			return 0, nil, err
+		}
+		del = append(del, keys...)
+	}
+	left = left[:min(len(left), leftSample+1)]
 	if len(del) == 0 {
 		return 0, left, nil
 	}
 	n, err := deleteS3Objects(ctx, client, bucket, del)
 	return n, left, err
+}
+
+// purgeS3Keys deletes those of keys that exist, each under bucket/<prefix>/,
+// and returns how many it deleted and up to leftSample+1 of the other objects
+// under prefix, which it left. It doesn't list all of prefix (#1662 review):
+// a fleet nested there can hold any number of objects. Each key is looked for
+// with a listing of one object from the key, which is the key when it exists:
+// that needs s3:ListBucket only, as the rest of the purge does, and a key
+// that isn't there isn't deleted, which in a versioned bucket would add a
+// delete marker.
+func purgeS3Keys(ctx context.Context, client *s3.Client, bucket, prefix string, keys []string) (int, []string, error) {
+	var del []string
+	for _, k := range keys {
+		out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+			Bucket:  aws.String(bucket),
+			Prefix:  aws.String(k),
+			MaxKeys: aws.Int32(1),
+		})
+		if err != nil {
+			return 0, nil, fmt.Errorf("list %s: %w", k, err)
+		}
+		if len(out.Contents) > 0 && aws.ToString(out.Contents[0].Key) == k {
+			del = append(del, k)
+		}
+	}
+	n := 0
+	if len(del) > 0 {
+		var err error
+		if n, err = deleteS3Objects(ctx, client, bucket, del); err != nil {
+			return n, nil, err
+		}
+	}
+	left, err := sampleS3Prefix(ctx, client, bucket, prefix)
+	return n, left, err
+}
+
+// sampleS3Prefix lists up to leftSample+1 of the objects under
+// bucket/<prefix>/.
+func sampleS3Prefix(ctx context.Context, client *s3.Client, bucket, prefix string) ([]string, error) {
+	p := strings.TrimSuffix(prefix, "/") + "/"
+	out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+		Bucket:  aws.String(bucket),
+		Prefix:  aws.String(p),
+		MaxKeys: aws.Int32(leftSample + 1),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list %s: %w", p, err)
+	}
+	keys := make([]string, 0, len(out.Contents))
+	for _, o := range out.Contents {
+		keys = append(keys, aws.ToString(o.Key))
+	}
+	return keys, nil
+}
+
+// describeLeft says how many objects a purge left, from a sample of up to
+// leftSample+1 of them (sampleS3Prefix), and names up to leftSample.
+func describeLeft(sample []string) (count, names string) {
+	if len(sample) > leftSample {
+		return fmt.Sprintf("more than %d", leftSample), quoteSome(sample[:leftSample], leftSample) + ", and more"
+	}
+	return strconv.Itoa(len(sample)), quoteSome(sample, leftSample)
 }
 
 // listS3Keys lists every object key under bucket/<prefix>/.

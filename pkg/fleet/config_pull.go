@@ -45,14 +45,15 @@ const iamMetacharacters = "*?$"
 
 // ErrIAMMetacharacter is the error, wrapped, of a fleet base or policy input
 // with a character IAM reads specially in a policy resource (#1613).
-var ErrIAMMetacharacter = errors.New("IAM wildcard or policy variable in an S3 prefix")
+var ErrIAMMetacharacter = errors.New("IAM wildcard or policy variable in a policy resource")
 
 // checkIAMMetacharacters refuses a value, what names it, with a character IAM
 // reads specially in a policy resource built from it (#1613).
 func checkIAMMetacharacters(what, v string) error {
 	if i := strings.IndexAny(v, iamMetacharacters); i >= 0 {
 		return fmt.Errorf("%w: %s %q has %q, which IAM reads as a wildcard or a policy variable: a writer policy "+
-			"built from it would also grant every prefix it matches, such as another fleet's (#1613); use one "+
+			"built from it would also grant every resource it matches, such as another fleet's prefix or another "+
+			"KMS key (#1613); use one "+
 			"without '*', '?' or '$'", ErrIAMMetacharacter, what, v, v[i])
 	}
 	return nil

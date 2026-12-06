@@ -103,9 +103,11 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 	if o.Bucket == "" {
 		return "", fmt.Errorf("bucket is required")
 	}
-	// #1613: every resource below is built from these, unescaped.
+	// #1613: every resource below is built from these, unescaped. #1662
+	// review: the KMS key ARN too, so key/* granted every key in the account.
 	for _, v := range []struct{ what, value string }{
 		{"bucket", o.Bucket}, {"data prefix", o.DataPrefix}, {"control prefix", o.ControlPrefix},
+		{"KMS key ARN", o.KMSKeyARN},
 	} {
 		if err := checkIAMMetacharacters(v.what, v.value); err != nil {
 			return "", err

@@ -89,6 +89,10 @@ func TestWriterIAMPolicy_RefusesIAMMetacharacters(t *testing.T) {
 		{Bucket: "bkt", DataPrefix: "writers/w1", ControlPrefix: "team?/fleet/w1"},
 		{Bucket: "bkt", DataPrefix: "${aws:username}"},
 		{Bucket: "bk*", DataPrefix: "writers/w1"},
+		// #1662 review: the KMS statements' resource is the ARN as given, so
+		// key/* granted GenerateDataKey and Decrypt on every key in the account.
+		{Bucket: "bkt", DataPrefix: "writers/w1", KMSKeyARN: "arn:aws:kms:us-east-1:123456789012:key/*"},
+		{Bucket: "bkt", DataPrefix: "writers/w1", KMSKeyARN: "arn:aws:kms:us-east-1:123456789012:key/1234?", WriteOnly: true},
 	} {
 		if out, err := WriterIAMPolicy(o); err == nil {
 			t.Errorf("WriterIAMPolicy(%+v) emitted a policy:\n%s", o, out)
