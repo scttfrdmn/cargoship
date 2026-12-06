@@ -57,6 +57,10 @@ the pruned versions' manifests can be removed without breaking it; the original
 is backed up to a ".pre-compact.bak" object first, and the rewrite is verified
 before anything is deleted.
 
+An interrupted upload (one with a partial manifest only) that builds on a
+version prune would remove, or names an object it would delete, stops the
+prune, in a dry run too: resume it, or delete it, first.
+
 WARNING: deletion is IRREVERSIBLE. Use --dry-run to preview. Encrypted-manifest
 datasets and mixed direct/chunked chains are not yet supported. A chain is mixed
 when some versions were stored as direct uploads and others packed into chunks:
@@ -142,6 +146,11 @@ and --direct-upload, --force-direct-upload and --encrypt-manifest
 				atPrior = fmt.Sprintf(" (%d may be at an earlier release's key)", len(priors))
 			}
 			_, _ = fmt.Fprintf(out, "  Delete: %d data object(s)%s + %d pruned manifest(s).\n", len(plan.PrunableObjectKeys()), atPrior, len(plan.Prune))
+			// #1714: and no interrupted upload builds on what it removes, in a
+			// dry run too.
+			if err := interruptedRefusal(ctx, s3Client, kmsClient, bucket, prefix, plan, all, deletionKeys); err != nil {
+				return err
+			}
 
 			if dryRun {
 				_, _ = fmt.Fprintln(out, "\n🔍 Dry run — nothing deleted.")
@@ -184,6 +193,9 @@ and --direct-upload, --force-direct-upload and --encrypt-manifest
 			if _, err := relistUnchanged(ctx, s3Client, kmsClient, bucket, prefix, datasetID, all, "rewriting anything"); err != nil {
 				return err
 			}
+			if err := interruptedRefusal(ctx, s3Client, kmsClient, bucket, prefix, plan, all, deletionKeys); err != nil {
+				return fmt.Errorf("%w; aborting before rewriting anything", err)
+			}
 			// 2. Compact every kept version whose parent is pruned (verified) so
 			//    a mid-run failure never strands a kept version. A forked dataset
 			//    has one per branch (#1019).
@@ -198,6 +210,9 @@ and --direct-upload, --force-direct-upload and --encrypt-manifest
 			after, err := relistUnchanged(ctx, s3Client, kmsClient, bucket, prefix, datasetID, all, "any delete")
 			if err != nil {
 				return err
+			}
+			if err := interruptedRefusal(ctx, s3Client, kmsClient, bucket, prefix, plan, after, deletionKeys); err != nil {
+				return fmt.Errorf("%w; aborting before any delete (the compacted versions are valid)", err)
 			}
 			// 4. Delete the pruned objects that no kept version references and
 			//    no other manifest here names (#1022): a version compacted by an
@@ -374,6 +389,100 @@ func relistUnchanged(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Cl
 		return nil, fmt.Errorf("the dataset changed during prune (a new version appeared, or one was removed); aborting before %s; re-run prune to plan against the current versions", step)
 	}
 	return after, nil
+}
+
+// interruptedRefusal returns why a prune of plan must not go ahead for the
+// interrupted uploads under prefix, or nil (#1714). An interrupted upload has
+// a partial manifest only, so the versions prune lists leave it out, yet its
+// partial manifest records its parent, and resume finishes the upload on it:
+// a prune that removed the version it builds on left the resume a parent that
+// was gone, as delete did before #1625. all are the final manifests under
+// prefix, and deletionKeys the objects the prune deletes.
+//
+// A partial manifest that can't be read, or records another upload ID
+// (readPartialManifests), could be one that does, so it refuses the prune as
+// an unreadable final manifest does (#919).
+func interruptedRefusal(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string,
+	plan *manifest.PrunePlan, all []*manifest.Manifest, deletionKeys []string) error {
+	_, ids, err := listUploadIDs(ctx, s3Client, bucket, prefix)
+	if err != nil {
+		return fmt.Errorf("unable to list the interrupted uploads under this prefix, so nothing was changed: %w", err)
+	}
+	partials, unreadable := readPartialManifests(ctx, s3Client, kmsClient, bucket, prefix, ids)
+	if len(unreadable) > 0 {
+		return fmt.Errorf("refusing to prune: %d interrupted upload(s)' partial manifest(s) could not be read, so whether "+
+			"one builds on a version this prune removes can't be ruled out (%s)", len(unreadable), unreadableSummary(unreadable))
+	}
+	stranded := strandedInterrupted(plan, all, partials, prefix, deletionKeys)
+	if len(stranded) == 0 {
+		return nil
+	}
+	var b strings.Builder
+	for _, s := range stranded {
+		_, _ = fmt.Fprintf(&b, "\n  - %s %s. Resume it on the machine that ran it (`cargoship resume %s`, or its upload "+
+			"command again with --resume), or delete it (`cargoship delete %s`).", s.id, s.why, s.id, uploadURL(bucket, prefix, s.id))
+	}
+	return fmt.Errorf("refusing to prune: %d interrupted upload(s), with a partial manifest only, need what this prune "+
+		"removes, and a resume would then record a version that can't be restored:%s\nResume or delete each one, then "+
+		"run prune again", len(stranded), b.String())
+}
+
+// strandedUpload is an interrupted upload a prune would strand, and why.
+type strandedUpload struct{ id, why string }
+
+// strandedInterrupted returns the uploads among partials, interrupted ones,
+// that a prune of plan strands: one whose chain, followed through all and
+// partials, reaches a pruned version before a kept one, and one that names an
+// object in deletionKeys. A chain that reaches a kept version first is
+// whole, since that version is kept and rewritten self-contained when its
+// parent is pruned.
+func strandedInterrupted(plan *manifest.PrunePlan, all, partials []*manifest.Manifest, prefix string,
+	deletionKeys []string) []strandedUpload {
+	kept := make(map[string]bool, len(plan.Keep))
+	for _, m := range plan.Keep {
+		kept[m.UploadID] = true
+	}
+	pruned := make(map[string]*manifest.Manifest, len(plan.Prune))
+	for _, m := range plan.Prune {
+		pruned[m.UploadID] = m
+	}
+	byID := make(map[string]*manifest.Manifest, len(all)+len(partials))
+	for _, m := range slices.Concat(all, partials) {
+		byID[m.UploadID] = m
+	}
+	refs := manifest.ReferencingUploads(deletionKeys, partials, prefix, "")
+	var out []strandedUpload
+	for _, p := range partials {
+		if on := prunedAncestor(p, kept, pruned, byID); on != nil {
+			out = append(out, strandedUpload{p.UploadID, "builds on " + versionLabels([]*manifest.Manifest{on}) +
+				", which this prune removes"})
+		} else if slices.Contains(refs, p.UploadID) {
+			out = append(out, strandedUpload{p.UploadID, "names objects this prune deletes"})
+		}
+	}
+	return out
+}
+
+// prunedAncestor returns the pruned version m's chain reaches before any kept
+// one, or nil. The walk ends at a kept version, an ancestor not in byID, or a
+// cycle.
+func prunedAncestor(m *manifest.Manifest, kept map[string]bool, pruned, byID map[string]*manifest.Manifest) *manifest.Manifest {
+	visited := map[string]bool{m.UploadID: true}
+	for cur := m.PreviousManifestID; cur != "" && !visited[cur]; {
+		if p, ok := pruned[cur]; ok {
+			return p
+		}
+		if kept[cur] {
+			return nil
+		}
+		visited[cur] = true
+		parent, ok := byID[cur]
+		if !ok {
+			return nil
+		}
+		cur = parent.PreviousManifestID
+	}
+	return nil
 }
 
 // datasetMembers returns the sorted, comma-joined upload IDs of dataset
