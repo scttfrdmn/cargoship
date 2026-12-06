@@ -19,6 +19,9 @@ var gpgKeyType gpg.KeyType
 // that echoes its command line.
 const passphraseEnvVar = "CARGOSHIP_GPG_PASSPHRASE"
 
+// minRSABits is the smallest RSA key the OpenPGP library generates.
+const minRSABits = 1024
+
 // NewCreateKeysCmd generates a new subcommand for creating key pairs
 func NewCreateKeysCmd() *cobra.Command {
 	return &cobra.Command{
@@ -44,6 +47,11 @@ existing private.key or public.key is never overwritten.`,
 			bits, err := cmd.Flags().GetInt("bits")
 			if err != nil {
 				return fmt.Errorf("could not get bits flag: %w", err)
+			}
+			// #1651: the OpenPGP library's own refusal, which exited 1. An
+			// unset --type is RSA.
+			if gpgKeyType != gpg.X25519Type && bits < minRSABits {
+				return fmt.Errorf("%w: --bits must be %d or more for an RSA key, got %d", ErrUsage, minRSABits, bits)
 			}
 			noPassphrase, err := cmd.Flags().GetBool("no-passphrase")
 			if err != nil {

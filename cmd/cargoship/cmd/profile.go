@@ -83,6 +83,15 @@ func newProfileCollectCmd() *cobra.Command {
 By default, profiles are saved to a temporary directory. Use --output-dir
 to specify a custom location.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// #1651: 0 or less wrote an empty CPU profile or trace. Only
+			// those two read it.
+			if !o.cpu && !o.trace {
+				if err := flagsApplyOnly(cmd, "with --cpu or --trace", "duration"); err != nil {
+					return err
+				}
+			} else if o.duration < 1 {
+				return fmt.Errorf("%w: --duration must be 1 or more seconds, got %d", ErrUsage, o.duration)
+			}
 			return runProfileCollect(&o)
 		},
 	}

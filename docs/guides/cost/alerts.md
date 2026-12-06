@@ -222,7 +222,13 @@ The test used to report success with nothing sent.
 
 `alerts configure`, `enable` and `disable` print what they changed only once it's
 saved. A Slack channel configured earlier no longer blocks saving the others in a
-process without its URL.
+process without its URL. `alerts configure --smtp-port` must be 1-65535 (exit `2`);
+before v0.52.0 any number was saved.
+
+`alerts config` says, for an enabled Slack or webhook channel, whether its URL
+variable is set where you run it, and warns when it isn't: without it, that
+channel's alerts are skipped. Before v0.52.0 Slack always showed
+`Webhook: (configured)`, and the webhook channel said nothing when its URL was unset.
 
 Delivery errors name a Slack or webhook endpoint by scheme and host only, such
 as `https://hooks.slack.com`. The path and query, which carry the webhook's

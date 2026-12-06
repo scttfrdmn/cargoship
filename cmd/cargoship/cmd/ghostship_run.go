@@ -138,6 +138,10 @@ Examples:
 			if err := validateShardStrategy(shardStrategy); err != nil { // #1348: exit 2
 				return err
 			}
+			// #1651: sync's and migrate's check. 99 ran every cycle.
+			if err := validateCompressionLevel(compression); err != nil {
+				return err
+			}
 			// #1459: the config file's storage.kms_key_id and
 			// security.require_encryption, which upload and sync apply (#989), used
 			// to be ignored here, so a run wrote under the bucket's default

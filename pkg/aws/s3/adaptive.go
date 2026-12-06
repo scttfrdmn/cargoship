@@ -541,17 +541,33 @@ func (a *AdaptiveUploader) calculateConfidence() float64 {
 	return (networkConfidence + historyConfidence) / 2.0
 }
 
-// generateReasoningText explains the optimization choices
+// generateReasoningText explains the optimization choices. #1651: with no
+// successful network sample it cites none; it said "poor network conditions
+// (0.0 MB/s avg)", from a bandwidth nothing measured.
 func (a *AdaptiveUploader) generateReasoningText(fileSize int64, contentType string, chunkSize int64, concurrency int) string {
-	condition := a.GetNetworkCondition()
+	network := "no network measurement"
+	if a.networkMonitor.measured() {
+		network = fmt.Sprintf("%s network conditions (%.1f MB/s avg)", a.GetNetworkCondition(), a.networkMonitor.GetAverageBandwidth())
+	}
 
-	return fmt.Sprintf("Based on %s network conditions (%.1f MB/s avg), %s content type, and %.1f MB file size. Optimized for %d concurrent %.1f MB chunks.",
-		condition,
-		a.networkMonitor.GetAverageBandwidth(),
+	return fmt.Sprintf("Based on %s, %s content type, and %.1f MB file size. Optimized for %d concurrent %.1f MB chunks.",
+		network,
 		contentType,
 		float64(fileSize)/(1024*1024),
 		concurrency,
 		float64(chunkSize)/(1024*1024))
+}
+
+// measured reports whether a successful sample has set the averages.
+func (nm *NetworkMonitor) measured() bool {
+	nm.mutex.RLock()
+	defer nm.mutex.RUnlock()
+	for _, s := range nm.samples {
+		if s.Success {
+			return true
+		}
+	}
+	return false
 }
 
 // Helper function for max

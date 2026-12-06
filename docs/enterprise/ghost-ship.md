@@ -395,7 +395,12 @@ identity with your own tooling. That policy is the genuine write-only footprint
 - Any access to another writer's prefix.
 
 With `--kms-key-arn` the config skeleton also sets `s3_config.kms_key_id`, so the agent
-stores data and manifests under the key (see [Encryption](#encryption)). The bundle README
+stores data and manifests under the key (see [Encryption](#encryption)). It must be the
+key's ARN, `arn:aws:kms:REGION:ACCOUNT:key/KEY-ID` (any partition): a policy grants a KMS
+key by its key ARN only, so `init` and `iam-policy` refuse a key id, an alias or an alias
+ARN with exit `2` (`aws kms describe-key --key-id alias/NAME` prints the key ARN). Before
+v0.52.0 they wrote one into the policy, which then granted no key, so every SSE-KMS write
+was denied. A missing or invalid `--writer-id` exits `2` too; it exited `1`. The bundle README
 walks through signing + uploading the config and `docker compose up -d`.
 
 **`--mint` (turnkey provisioning).** If the control-machine credentials have

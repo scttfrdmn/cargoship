@@ -5,7 +5,9 @@ package fleet
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -13,6 +15,35 @@ import (
 
 // iamPolicyVersion is the fixed AWS IAM policy language version.
 const iamPolicyVersion = "2012-10-17"
+
+// ErrInvalidKMSKeyARN is the error, wrapped, of a WriterPolicyOptions.KMSKeyARN
+// that isn't a KMS key ARN (#1651).
+var ErrInvalidKMSKeyARN = errors.New("not a KMS key ARN")
+
+// kmsKeyARN matches a KMS key ARN in any partition (aws, aws-cn, aws-us-gov,
+// aws-iso-b, ...): arn:PARTITION:kms:REGION:ACCOUNT:key/KEY-ID, the key id a
+// UUID or a multi-Region key's mrk-... id.
+var kmsKeyARN = regexp.MustCompile(`^arn:aws(-[a-z]+)*:kms:[a-z]+(-[a-z]+)+-[0-9]+:[0-9]{12}:key/[A-Za-z0-9-]+$`)
+
+// kmsAliasARN matches a KMS alias ARN.
+var kmsAliasARN = regexp.MustCompile(`^arn:aws(-[a-z]+)*:kms:[^:]*:[^:]*:alias/`)
+
+// checkKMSKeyARN refuses a KMS key ARN the policy's KMS statements can't
+// grant (#1651). They name the key as their resource, and IAM matches a key
+// by its key ARN alone, so a key id, an alias or "not-an-arn" there grants
+// no key, and every SSE-KMS write the writer makes is denied.
+func checkKMSKeyARN(arn string) error {
+	switch {
+	case kmsKeyARN.MatchString(arn):
+		return nil
+	case kmsAliasARN.MatchString(arn):
+		return fmt.Errorf("%w: %q is an alias ARN, and a policy's resource matches a key by its key ARN only, "+
+			"so it would grant no key; pass the key ARN the alias names (aws kms describe-key --key-id %s)",
+			ErrInvalidKMSKeyARN, arn, arn)
+	}
+	return fmt.Errorf("%w: %q: a writer policy grants the key by its ARN, arn:aws:kms:REGION:ACCOUNT:key/KEY-ID "+
+		"(aws kms describe-key --key-id ID-OR-ALIAS prints it)", ErrInvalidKMSKeyARN, arn)
+}
 
 // policyDoc / statement are minimal emit-only IAM policy types. The parse-side
 // structs in pkg/aws/access are unexported and drop Action/Resource, so they
@@ -110,6 +141,11 @@ func WriterIAMPolicy(o WriterPolicyOptions) (string, error) {
 		{"KMS key ARN", o.KMSKeyARN},
 	} {
 		if err := checkIAMMetacharacters(v.what, v.value); err != nil {
+			return "", err
+		}
+	}
+	if o.KMSKeyARN != "" {
+		if err := checkKMSKeyARN(o.KMSKeyARN); err != nil {
 			return "", err
 		}
 	}

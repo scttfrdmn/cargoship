@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -112,6 +113,12 @@ func refuseBalanceJSONRebalance(cmd *cobra.Command, _ []string) error {
 
 func runBalance(cmd *cobra.Command, args []string) error {
 	s3URL := args[0]
+
+	// #1651: a max/avg ratio is never below 1, so a threshold under 1 called
+	// every upload imbalanced, and a NaN called none.
+	if !(balanceThreshold >= 1) || math.IsInf(balanceThreshold, 1) {
+		return fmt.Errorf("%w: --threshold must be 1 or more (the largest shard over the average), got %v", ErrUsage, balanceThreshold)
+	}
 
 	// Parse S3 URL to extract bucket, prefix, and upload ID
 	// Expected format: s3://bucket/prefix/uploads/upload-id
