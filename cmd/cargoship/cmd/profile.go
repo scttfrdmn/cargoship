@@ -97,7 +97,7 @@ to specify a custom location.`,
 	}
 
 	cmd.Flags().StringVarP(&o.outputDir, "output-dir", "o", "", "Output directory for profile files (default: temp dir)")
-	cmd.Flags().IntVarP(&o.duration, "duration", "d", 30, "Duration in seconds for CPU profiling")
+	cmd.Flags().IntVarP(&o.duration, "duration", "d", 30, "Seconds to collect a CPU profile (--cpu) or an execution trace (--trace) for, 1 or more")
 	cmd.Flags().BoolVar(&o.cpu, "cpu", false, "Collect CPU profile")
 	cmd.Flags().BoolVar(&o.memory, "memory", false, "Collect memory profile")
 	cmd.Flags().BoolVar(&o.goroutine, "goroutine", false, "Collect goroutine profile")

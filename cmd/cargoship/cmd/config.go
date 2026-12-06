@@ -227,18 +227,14 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 		}
 	}
 
-	// #1651: the writers' check (validateStorageClassFlag), as LoadConfig's
-	// is. This had its own list, with REDUCED_REDUNDANCY, which every writer
-	// refuses.
+	// #1651: LoadConfig has refused a class the writers refuse
+	// (validateStorageClassFlag) before this runs, so the class is shown as
+	// the writers use it. This had its own list, with REDUCED_REDUNDANCY,
+	// which every writer refuses.
 	if sc := cfg.Storage.DefaultStorageClass; sc != "" {
-		class := cargoconfig.NormalizeStorageClass(sc)
-		switch {
-		case !cargoconfig.IsValidStorageClass(class):
-			errors = append(errors, fmt.Sprintf("Invalid storage class: %s", sc))
-			fmt.Printf("  ❌ Storage Class: %s (invalid)\n", sc)
-		case string(class) != sc:
+		if class := cargoconfig.NormalizeStorageClass(sc); string(class) != sc {
 			fmt.Printf("  ✅ Storage Class: %s (%s)\n", sc, class)
-		default:
+		} else {
 			fmt.Printf("  ✅ Storage Class: %s\n", sc)
 		}
 	}

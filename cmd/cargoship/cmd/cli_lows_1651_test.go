@@ -215,6 +215,7 @@ var numericFlags = map[string]numericFlag{
 	"create upload --workers":           {owner: "upload stream: checked (create_pipeline.go:134)"},
 	"dashboard --refresh":               {args: []string{"dashboard", "--refresh", "-1s"}, want: "--refresh must be 0"},
 	"dataset prune --keep-last":         {args: []string{"dataset", "prune", "s3://b/p", "--dataset-id", "d", "--keep-last", "0"}, want: "--keep-last must be >= 1"},
+	"download --shard-ids":              {args: []string{"download", "s3://b/p", "SRC", "--shard-ids", "0,-1"}, want: "--shard-ids must be 0 or more"},
 	"download --workers":                {args: []string{"download", "s3://b/p", "SRC", "--workers", "0"}, want: "--workers must be at least 1"},
 	"estimate --bandwidth":              {args: []string{"estimate", "SRC", "--bandwidth", "-1"}, want: "--bandwidth must be 0 (not set) or more"},
 	"estimate --max-prefixes":           {args: []string{"estimate", "SRC", "--max-prefixes", "-1"}, want: "--max-prefixes must be 0 (automatic) or more"},
@@ -253,13 +254,14 @@ var numericFlags = map[string]numericFlag{
 
 // TestNumericFlags_EveryOneIsRecorded walks the command tree for numeric
 // flags (#1651 item 9) and requires a numericFlags row for each, and a flag
-// for each row.
+// for each row. A list of numbers is a numeric flag too (#1760 review round
+// 2): download --shard-ids 0,999 dropped 999 without a word.
 func TestNumericFlags_EveryOneIsRecorded(t *testing.T) {
 	found := map[string]bool{}
 	var walk func(c *cobra.Command)
 	walk = func(c *cobra.Command) {
 		c.LocalFlags().VisitAll(func(f *pflag.Flag) {
-			switch f.Value.Type() {
+			switch strings.TrimSuffix(f.Value.Type(), "Slice") {
 			case "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64",
 				"float32", "float64", "duration":
 				found[strings.TrimPrefix(c.CommandPath()+" --"+f.Name, "cargoship ")] = true
