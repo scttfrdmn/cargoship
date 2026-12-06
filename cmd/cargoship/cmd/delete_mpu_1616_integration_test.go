@@ -163,24 +163,31 @@ func TestDelete_RefusesAnUploadWithAMultipartUploadReceivingParts(t *testing.T) 
 }
 
 // TestDelete_AMultipartUploadThatCannotBeAbortedIsReported: an abort S3
-// refuses leaves the parts billed, so delete says the deletion is incomplete,
-// keeps the manifest so a re-run retries, and exits non-zero.
+// refuses (a role without s3:AbortMultipartUpload) stops the delete before
+// any object is deleted, and exits non-zero. The objects used to go first and
+// the abort after, so every chunk was deleted and the manifest kept naming
+// them, and every re-run did the same (review round 2).
 func TestDelete_AMultipartUploadThatCannotBeAbortedIsReported(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "mpu1616denied"
 	m, url := e.uploadChunked(t, prefix)
 	key := prefix + "/uploads/" + m.UploadID + "/shard-3/chunk-in-flight.tar.zst"
 	e.openMultipart(t, key)
+	before := e.keysUnder(t, prefix, m.UploadID)
+	require.Contains(t, before, manifest.UploadKey(prefix, m.UploadID, manifest.ManifestFileNameGZ))
+	require.Greater(t, len(before), 1, "the upload has data objects besides its manifest")
 	staleMultipart(t, true)
 
-	out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
-	t.Log(out)
-	require.Error(t, err, out)
-	assert.Contains(t, err.Error(), "could not be aborted")
-	assert.Contains(t, out, "Deletion incomplete")
-	assert.Contains(t, out, key)
-	assert.NotContains(t, out, "Deletion complete!")
-	assert.Equal(t, []string{manifest.UploadKey(prefix, m.UploadID, manifest.ManifestFileNameGZ)}, e.keysUnder(t, prefix, m.UploadID),
-		"the manifest is kept, so a re-run finds the upload")
-	assert.Len(t, e.openMultipartKeys(t, prefix), 1)
+	for run := 1; run <= 2; run++ {
+		out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
+		t.Log(out)
+		require.Error(t, err, out)
+		assert.Contains(t, err.Error(), "could not be aborted")
+		assert.Contains(t, err.Error(), "nothing was deleted")
+		assert.Contains(t, out, key)
+		assert.NotContains(t, out, "Deletion complete!")
+		assert.NotContains(t, out, "Deleting ", "run %d: no object may be deleted before the aborts succeed", run)
+		assert.Equal(t, before, e.keysUnder(t, prefix, m.UploadID), "run %d: every object and the manifest stay", run)
+		assert.Len(t, e.openMultipartKeys(t, prefix), 1)
+	}
 }
