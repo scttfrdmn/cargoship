@@ -366,6 +366,7 @@ func TestCheckProjectBudgetEnforcement(t *testing.T) {
 
 // TestGetProjectBudgetStatus tests getting project budget status (Issue #147 Phase 4)
 func TestGetProjectBudgetStatus(t *testing.T) {
+	isolateBudgetStore(t)
 	testutil.RequireNoGoroutineLeak(t)
 	// #1598: a store of its own. It asserts project1's exact totals, and the
 	// shared store holds what other tests (and this one, under -count>1)
