@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -109,28 +110,47 @@ func (e *uploadEmulator) interruptedUploadCmd(t *testing.T, src, prefix string, 
 // the resume, wasn't seen: the resume recorded a version chained to a
 // manifest that was rewritten, or to one that had lost data, and exited 0.
 // The upload now saves the version's stored state when it starts, and the
-// resume compares the version with that.
+// resume compares the version with that. #1625's review: `upload --resume
+// --incremental` took a new snapshot instead, so it missed the same changes.
+// It now goes through the same check.
 func TestResume_ComparesTheParentWithItsStateWhenTheUploadStarted(t *testing.T) {
-	for i, c := range parentChanges {
-		t.Run(c.name+" before the resume", func(t *testing.T) {
-			e := newUploadEmulator(t)
-			v := newTwoVersions(t, e, fmt.Sprintf("resume-parent-1625-snap-%d", i))
-			rewriteVersion(t, v.src, "v3")
-			id := e.interruptedUploadCmd(t, v.src, v.prefix, "--incremental",
-				"--prev-manifest", e.prevManifestFile(t, v.prefix, v.parent), "--direct-upload=false")
-			require.NoError(t, c.act(t, e, v.prefix, v.parent)())
-			before := e.keys(t, v.prefix+"/uploads/"+id)
+	for _, cmd := range []struct {
+		name   string
+		resume func(t *testing.T, e *uploadEmulator, v twoVersions, prev, id string) (string, error)
+	}{
+		{"cargoship resume", func(t *testing.T, _ *uploadEmulator, _ twoVersions, _, id string) (string, error) {
+			return runResumeCmd(t, id)
+		}},
+		{"upload --resume", func(t *testing.T, e *uploadEmulator, v twoVersions, prev, _ string) (string, error) {
+			return e.upload(t, v.src, v.prefix, "--resume", "--incremental", "--prev-manifest", prev, "--direct-upload=false")
+		}},
+	} {
+		for i, c := range parentChanges {
+			t.Run(cmd.name+"/"+c.name+" before the resume", func(t *testing.T) {
+				e := newUploadEmulator(t)
+				v := newTwoVersions(t, e, fmt.Sprintf("resume-parent-1625-snap-%s-%d", strings.Fields(cmd.name)[1], i))
+				rewriteVersion(t, v.src, "v3")
+				prev := e.prevManifestFile(t, v.prefix, v.parent)
+				id := e.interruptedUploadCmd(t, v.src, v.prefix, "--incremental", "--prev-manifest", prev, "--direct-upload=false")
+				require.NoError(t, c.act(t, e, v.prefix, v.parent)())
+				before := e.keys(t, v.prefix+"/uploads/"+id)
 
-			out, err := runResumeCmd(t, id)
-			require.Error(t, err, "a resume must not record a version on a parent that changed since the upload started: %s", out)
-			var changed *parentChangedError
-			assert.True(t, errors.As(err, &changed), "%v", err)
-			assert.ErrorContains(t, err, v.parent)
-			assertResumeWording(t, err, id)
-			assert.NotContains(t, versionsUnder(t, e, v.prefix), id, "no version is recorded")
-			assert.ElementsMatch(t, before, e.keys(t, v.prefix+"/uploads/"+id), "nothing is uploaded or deleted")
-			_, serr := resume.LoadState(id)
-			assert.Error(t, serr, "nothing is left to resume, so the local state is removed")
-		})
+				out, err := cmd.resume(t, e, v, prev, id)
+				require.Error(t, err, "a resume must not record a version on a parent that changed since the upload started: %s", out)
+				assert.NotContains(t, versionsUnder(t, e, v.prefix), id, "no version is recorded")
+				assert.ElementsMatch(t, before, e.keys(t, v.prefix+"/uploads/"+id), "nothing is uploaded or deleted")
+				if cmd.name == "upload --resume" && i == 0 {
+					// A deleted parent's manifest isn't stored, so upload refuses
+					// --prev-manifest before any check of the resume (#1087).
+					return
+				}
+				var changed *parentChangedError
+				assert.True(t, errors.As(err, &changed), "%v", err)
+				assert.ErrorContains(t, err, v.parent)
+				assertResumeWording(t, err, id)
+				_, serr := resume.LoadState(id)
+				assert.Error(t, serr, "nothing is left to resume, so the local state is removed")
+			})
+		}
 	}
 }
