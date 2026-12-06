@@ -270,10 +270,11 @@ manifest key (or remove the delete marker over the encrypted manifest), then run
 `verify --deep` again. Rotate the credentials that wrote it, and review who can
 write to the bucket. See the [security model](/project/security#plaintext-manifests-over-kms-encrypted-data).
 
-In v0.51, `sync` and a `ghostship` cycle don't make this check, so they can build
-a new version on such a manifest, and a restore of that version is then refused,
-naming it. This is changing:
-[#1629](https://github.com/scttfrdmn/cargoship/issues/1629) makes them refuse it
+In v0.51, `sync`, a `ghostship` cycle and `upload --incremental` don't make this
+check, so they can build a new version on such a manifest, and a restore of that
+version is then refused, naming it. This is changing:
+[#1629](https://github.com/scttfrdmn/cargoship/issues/1629) and
+[#1652](https://github.com/scttfrdmn/cargoship/issues/1652) make them refuse it
 too.
 
 ### A chunk fails verification / looks damaged
