@@ -76,7 +76,11 @@ type BudgetAlert struct {
 
 	// Cost metrics (if cost alert). CurrentSpend is net of the contract
 	// pricing (#1391), what the budget is enforced on; CurrentSpendListNet is
-	// it at list prices and net, and the savings.
+	// it at list prices and net, and the savings. ThresholdPercent is the
+	// alert threshold the budget's status used (BudgetStatus.AlertThreshold)
+	// as a percent, 80 for 0.8, and 0 (omitted) for none. It was
+	// MaxBudget*0.8, a dollar amount at a fixed fraction (#1609, the
+	// review's round 6). VolumeThresholdPercent is the same for volume.
 	MaxBudget           float64           `json:"max_budget,omitempty"`
 	CurrentSpend        float64           `json:"current_spend,omitempty"`
 	CurrentSpendListNet *pricelist.Amount `json:"current_spend_list_net,omitempty"`
@@ -1090,7 +1094,7 @@ func costAlertFor(projectID, subject string, status *BudgetStatus) *BudgetAlert 
 				CurrentSpend:      status.CurrentSpend,
 				BudgetRemaining:   status.BudgetRemaining,
 				BudgetUsedPercent: status.BudgetUsed * 100,
-				ThresholdPercent:  status.MaxBudget * 0.8,
+				ThresholdPercent:  status.AlertThreshold * 100,
 				Recommendation:    "Immediate action required: Budget exceeded. Consider pausing uploads or requesting additional budget.",
 				ActionRequired:    true,
 			}
@@ -1110,7 +1114,7 @@ func costAlertFor(projectID, subject string, status *BudgetStatus) *BudgetAlert 
 				CurrentSpend:      status.CurrentSpend,
 				BudgetRemaining:   status.BudgetRemaining,
 				BudgetUsedPercent: status.BudgetUsed * 100,
-				ThresholdPercent:  status.MaxBudget * 0.8,
+				ThresholdPercent:  status.AlertThreshold * 100,
 				Recommendation:    fmt.Sprintf("Budget threshold reached. %.2f%% of budget consumed. Consider optimizing uploads or requesting additional budget.", status.BudgetUsed*100),
 				ActionRequired:    false,
 			}
@@ -1131,7 +1135,7 @@ func costAlertFor(projectID, subject string, status *BudgetStatus) *BudgetAlert 
 				CurrentSpend:      status.CurrentSpend,
 				BudgetRemaining:   status.BudgetRemaining,
 				BudgetUsedPercent: status.BudgetUsed * 100,
-				ThresholdPercent:  status.MaxBudget * 0.8,
+				ThresholdPercent:  status.AlertThreshold * 100,
 				Recommendation:    fmt.Sprintf("Current burn rate ($%.2f/day) will exceed budget. Projected spend %s: $%.2f", status.DailyBurnRate, projectionWhen(status), status.ProjectedEOPSpend),
 				ActionRequired:    false,
 			}
@@ -1158,7 +1162,7 @@ func volumeAlertFor(projectID, subject string, status *BudgetStatus) *BudgetAler
 				CurrentVolumeGB:        status.CurrentVolumeGB,
 				VolumeRemaining:        status.VolumeRemaining,
 				VolumeUsedPercent:      status.VolumeUsed * 100,
-				VolumeThresholdPercent: status.MaxVolumeGB * 0.75,
+				VolumeThresholdPercent: status.VolumeAlertThreshold * 100,
 				Recommendation:         "Immediate action required: Volume quota exceeded. Consider pausing uploads or requesting additional quota.",
 				ActionRequired:         true,
 			}
@@ -1178,7 +1182,7 @@ func volumeAlertFor(projectID, subject string, status *BudgetStatus) *BudgetAler
 				CurrentVolumeGB:        status.CurrentVolumeGB,
 				VolumeRemaining:        status.VolumeRemaining,
 				VolumeUsedPercent:      status.VolumeUsed * 100,
-				VolumeThresholdPercent: status.MaxVolumeGB * 0.75,
+				VolumeThresholdPercent: status.VolumeAlertThreshold * 100,
 				Recommendation:         fmt.Sprintf("Volume threshold reached. %.2f%% of quota consumed. Consider optimizing data volume or requesting additional quota.", status.VolumeUsed*100),
 				ActionRequired:         false,
 			}
@@ -1199,7 +1203,7 @@ func volumeAlertFor(projectID, subject string, status *BudgetStatus) *BudgetAler
 				CurrentVolumeGB:        status.CurrentVolumeGB,
 				VolumeRemaining:        status.VolumeRemaining,
 				VolumeUsedPercent:      status.VolumeUsed * 100,
-				VolumeThresholdPercent: status.MaxVolumeGB * 0.75,
+				VolumeThresholdPercent: status.VolumeAlertThreshold * 100,
 				Recommendation:         fmt.Sprintf("Current volume rate (%.2f GB/day) will exceed quota. Projected volume %s: %.2f GB", status.DailyVolumeBurnRate, projectionWhen(status), status.ProjectedEOPVolume),
 				ActionRequired:         false,
 			}

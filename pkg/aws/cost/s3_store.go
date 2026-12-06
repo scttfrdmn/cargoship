@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -60,6 +63,18 @@ type s3Store struct {
 	// can skip objects it would rewrite byte-for-byte. Not writing an unchanged
 	// object keeps writers that touch different projects from conflicting.
 	loaded map[string]loadedObject
+
+	// wait backs off between Load's reads of a store that changed while it
+	// read it (#1609); nil is mergeSaveDelay's backoff, cut short when ctx is
+	// done.
+	wait func(attempt int)
+
+	// lastMoved is the last of saveMerged's re-reads (reread) that met a
+	// move, for its stable-object rule.
+	lastMoved *storeRead
+
+	// logger gets the store's warnings; nil is slog.Default.
+	logger *slog.Logger
 }
 
 // loadedObject is one store object as read by Load.
@@ -119,6 +134,12 @@ type globalDoc struct {
 	Carried      map[string]CarriedTotals `json:"carried,omitempty"`
 	GlobalBudget *config.GlobalBudget     `json:"global_budget,omitempty"`
 	AlertConfig  *BudgetAlertConfig       `json:"alert_config,omitempty"` // #630
+
+	// ProjectObjects names, sorted, the projects that had objects of their own
+	// when this was written (#1609): the objects holding the records that
+	// aren't here. Save always writes it, an empty list for none, so it is nil
+	// only in a global.json an older version wrote. Older versions ignore it.
+	ProjectObjects []string `json:"project_objects"`
 }
 
 // parseStoreSpec classifies a budget-store location. An empty spec means the
@@ -194,11 +215,32 @@ func (s *s3Store) projectKey(projectID string) string {
 // but does not parse is an error wrapping ErrBudgetStoreCorrupt, and is never
 // papered over with the mirror. Nor is a mirror that was never written (#1078):
 // it would load as an empty state, and every budget would silently go
-// unenforced while S3 is down.
+// unenforced while S3 is down. Nor is a store that S3 served but other writers
+// kept changing while it was read (ErrBudgetStoreConflict, #1609): S3 is up,
+// so the caller retries it; the mirror's copy is older than either read, and a
+// gate reading it would count less than the store holds. Nor is a read cut
+// short by its context (Ctrl-C). Nor is an object that holds another
+// project's budget (misfiledObjectError).
+//
+// saveMerged's re-read after another writer got in first is reread, which
+// reads once.
 func (s *s3Store) Load() (LedgerState, Token, error) {
-	state, tok, err := s.loadFromS3()
+	return s.load(s.loadFromS3)
+}
+
+// reread is saveMerged's re-read after another writer got in first
+// (loadFor): Load, reading once (rereadOnce).
+func (s *s3Store) reread() (LedgerState, Token, error) {
+	return s.load(s.rereadOnce)
+}
+
+// load is Load, reading the store with read.
+func (s *s3Store) load(read func() (LedgerState, Token, error)) (LedgerState, Token, error) {
+	state, tok, err := read()
 	if err != nil {
-		if s.mirror != nil && !errors.Is(err, ErrBudgetStoreCorrupt) {
+		if s.mirror != nil && !errors.Is(err, ErrBudgetStoreCorrupt) &&
+			!errors.Is(err, ErrBudgetStoreConflict) && !errors.Is(err, errStoreMoved) &&
+			!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			if ms, mTok, mErr := s.mirror.Load(); mErr == nil && mTok != localTokenAbsent {
 				return ms, "", nil // empty token: reads OK, writes must re-Load from S3
 			}
@@ -214,65 +256,294 @@ func (s *s3Store) corruptObjectError(key string, err error) error {
 		ErrBudgetStoreCorrupt, s.bucket, key, err)
 }
 
+// misfiledObjectError names a project object, key, whose budget is another
+// project's: the object is keyID's, as its key names it, and the budget in it
+// names innerID. cargoship never writes one; a hand edit or a copy does.
+//
+// It matches ErrBudgetStoreCorrupt, so the read fails, the local copy isn't
+// served, and nothing is written over the object. Read as keyID's (the
+// review's round 4), the budget was enforced on keyID, innerID had none, and
+// the next save moved the records in it that innerID recorded to global.json,
+// all without a word. Read as innerID's, as v0.51 and older read it, a save
+// wrote the budget to innerID's object on the condition of the ETag of
+// keyID's, and left keyID's in place. cargoship can't tell which project the
+// budget is for, so it enforces neither (the review's round 6).
+func (s *s3Store) misfiledObjectError(key, keyID, innerID string) error {
+	return fmt.Errorf("%w: s3://%s/%s is project %q's object, but the budget in it is project %q's (cargoship can't tell which project the budget is for, so it enforces neither and will not overwrite the object: set its project_id to %q, or move it to s3://%s/%s)",
+		ErrBudgetStoreCorrupt, s.bucket, key, keyID, innerID, keyID, s.bucket, s.projectKey(innerID))
+}
+
+// loadAttempts is how many reads of the store loadFromS3 makes for one that no
+// write changed while it ran (#1609).
+const loadAttempts = 5
+
+// errStoreMoved reports that the store's objects changed while loadOnce read
+// them, so what it read may not add up.
+var errStoreMoved = errors.New("the store's objects changed while they were read")
+
+// loadFromS3 reads the whole store, again if a budget move may have hidden
+// records from the read (#1609), backing off between reads, and gives up with
+// ErrBudgetStoreConflict after loadAttempts reads.
+//
+// A read lists the objects and then gets them one at a time. `budget set` and
+// `budget remove` move a project's records between global.json and the
+// project's object in two writes (Save): a set writes the project's object,
+// then global.json without the records; a remove writes global.json with them,
+// then deletes the object. A read that met a move halfway could find the
+// records in neither object, and a budget gate reading then under-counted the
+// project's spend. Only a move can hide a record, and a move shows in one of
+// two ways:
+//
+//   - a listed object is gone when it is read (a remove deleted it), or
+//   - the global.json read names a project object the read didn't list (a set
+//     created it, then moved records out of global.json into it).
+//
+// Records appended by other uploads, the steady writes of a fleet, move no
+// record, so a read that meets them stands (the review's second round: every
+// changed ETag counted as a move, and under a fleet's writes reads retried and
+// gave up). A global.json an older version wrote doesn't name its project
+// objects, so for it the read lists again and any change in the names is a
+// move, as before.
+//
+// global.json can name an object that is gone for good: a remove's delete that
+// landed after another writer rewrote global.json from a read taken before the
+// remove. That is not a move under way, so when a second read finds the same
+// global.json naming the same missing objects, the read stands, with a warning,
+// rather than failing every Load until the store is repaired by hand. Any
+// budget change rewrites global.json from what exists, and repairs it.
 func (s *s3Store) loadFromS3() (LedgerState, Token, error) {
-	keys, err := s.listKeys()
+	wait := s.wait
+	if wait == nil {
+		// Cut short by Ctrl-C (the review's round 4): time.Sleep waited out
+		// every backoff.
+		wait = func(attempt int) { sleepCtx(s.ctx, mergeSaveDelay(attempt)) }
+	}
+	var last *storeRead
+	for attempt := 1; ; attempt++ {
+		read, err := s.loadOnce()
+		if err != nil && !errors.Is(err, errStoreMoved) {
+			return LedgerState{}, "", err
+		}
+		if err == nil && len(read.unlisted) == 0 {
+			s.loaded = read.loaded
+			return read.state, read.token, nil
+		}
+		if err == nil {
+			if last != nil && sameETag(last.globalETag, read.globalETag) && slices.Equal(last.unlisted, read.unlisted) {
+				s.log().Warn("budget store: global.json names project objects that don't exist; their spend can't be counted, and the next budget change rewrites global.json without them",
+					"store", "s3://"+s.bucket+"/"+s.prefix, "projects", quoteIDs(read.unlisted))
+				s.loaded = read.loaded
+				return read.state, read.token, nil
+			}
+			last = &read
+			err = s.unlistedError(read.unlisted)
+		}
+		if attempt == loadAttempts {
+			return LedgerState{}, "", fmt.Errorf("%w: s3://%s/%s: %d reads in a row: %w",
+				ErrBudgetStoreConflict, s.bucket, s.prefix, loadAttempts, err)
+		}
+		wait(attempt)
+		if cerr := s.ctx.Err(); cerr != nil {
+			return LedgerState{}, "", fmt.Errorf("read budget store s3://%s/%s: %w", s.bucket, s.prefix, cerr)
+		}
+	}
+}
+
+// rereadOnce is saveMerged's re-read after another writer got in first
+// (reread): one read of the store, and a read that met a move is
+// ErrBudgetStoreConflict for saveMerged to retry after its own backoff. Each
+// of saveMerged's attempts re-read with a full Load, so a move retried up to
+// loadAttempts reads, with backoffs, inside each of up to
+// maxMergeSaveAttempts attempts (the review's round 4).
+//
+// As in loadFromS3, a global.json naming the same missing objects at the same
+// ETag as the last such read is a stable missing object, and the read stands.
+// A read that met a move is never written from, so this never under-counts.
+//
+// Only saveMerged reads this way, and it says so (loadFor). This used to be
+// any Load within 2s of a lost conditional write or a Load that gave up, so a
+// budget gate's Reload then read once too, and failed on a move that a full
+// Load reads through (the review's round 6).
+func (s *s3Store) rereadOnce() (LedgerState, Token, error) {
+	read, err := s.loadOnce()
+	if err == nil && len(read.unlisted) > 0 {
+		last := s.lastMoved
+		if last != nil && sameETag(last.globalETag, read.globalETag) && slices.Equal(last.unlisted, read.unlisted) {
+			s.log().Warn("budget store: global.json names project objects that don't exist; their spend can't be counted, and the next budget change rewrites global.json without them",
+				"store", "s3://"+s.bucket+"/"+s.prefix, "projects", quoteIDs(read.unlisted))
+		} else {
+			s.lastMoved = &read
+			err = s.unlistedError(read.unlisted)
+		}
+	}
+	if errors.Is(err, errStoreMoved) {
+		return LedgerState{}, "", fmt.Errorf("%w: s3://%s/%s: one read: %w",
+			ErrBudgetStoreConflict, s.bucket, s.prefix, err)
+	}
 	if err != nil {
 		return LedgerState{}, "", err
+	}
+	s.lastMoved = nil
+	s.loaded = read.loaded
+	return read.state, read.token, nil
+}
+
+// unlistedError is errStoreMoved for a global.json naming project objects the
+// read didn't list.
+func (s *s3Store) unlistedError(unlisted []string) error {
+	return fmt.Errorf("%w: %s names project objects that weren't listed: %s",
+		errStoreMoved, s.globalKey(), quoteIDs(unlisted))
+}
+
+// log is the store's logger.
+func (s *s3Store) log() *slog.Logger {
+	if s.logger != nil {
+		return s.logger
+	}
+	return slog.Default()
+}
+
+// quoteIDs renders project IDs for a log line or an error, each quoted: they
+// are user input (the review's round 4).
+func quoteIDs(ids []string) string {
+	q := make([]string, len(ids))
+	for i, id := range ids {
+		q[i] = strconv.Quote(id)
+	}
+	return strings.Join(q, ", ")
+}
+
+// sleepCtx sleeps d, or until ctx is done.
+func sleepCtx(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+	}
+}
+
+// storeRead is one read of the whole store.
+type storeRead struct {
+	state  LedgerState
+	token  Token
+	loaded map[string]loadedObject
+
+	// globalETag is global.json's ETag as read, and unlisted the project
+	// objects it names that the read didn't list, sorted.
+	globalETag string
+	unlisted   []string
+}
+
+// sameETag reports whether two ETags name the same object version. S3 quotes
+// them; some S3-compatible stores and proxies don't, or change the hex case.
+func sameETag(a, b string) bool {
+	return strings.EqualFold(strings.Trim(a, `"`), strings.Trim(b, `"`))
+}
+
+// projectObjectIDs is the sorted IDs of budgets' project objects, as
+// globalDoc.ProjectObjects names them: never nil, so an empty list is written.
+func projectObjectIDs(budgets map[string]config.ProjectBudget) []string {
+	ids := make([]string, 0, len(budgets))
+	for id := range budgets {
+		if id != "" {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// storeKeys is the store's own objects among keys, global.json and the project
+// objects, sorted.
+func (s *s3Store) storeKeys(keys []string) []string {
+	pfx := s.prefix + projectsPrefix
+	var out []string
+	for _, k := range keys {
+		if k == s.globalKey() || strings.HasPrefix(k, pfx) && strings.HasSuffix(k, ".json") {
+			out = append(out, k)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// loadOnce is one read of the whole store, or errStoreMoved when a listed
+// object was gone by the time it was read. A global.json that names project
+// objects the read didn't list is reported in storeRead.unlisted, for
+// loadFromS3 to judge.
+func (s *s3Store) loadOnce() (storeRead, error) {
+	keys, err := s.listKeys()
+	if err != nil {
+		return storeRead{}, err
 	}
 
 	state := LedgerState{Version: StoreVersion, ProjectBudgets: map[string]config.ProjectBudget{}}
 	tokenData := s3Token{Projects: map[string]string{}}
 	loaded := map[string]loadedObject{}
 	seen := map[string]bool{} // record identities contributed by earlier objects
+	read := storeRead{}
+	var named []string // the project objects global.json names; nil if it doesn't
+	hasGlobal := hasKey(keys, s.globalKey())
 
 	// Global object.
-	if hasKey(keys, s.globalKey()) {
+	if hasGlobal {
 		body, etag, gErr := s.getObject(s.globalKey())
 		if gErr != nil {
-			return LedgerState{}, "", gErr
+			return storeRead{}, gErr
 		}
-		if body != nil {
-			var gd globalDoc
-			if uErr := json.Unmarshal(body, &gd); uErr != nil {
-				return LedgerState{}, "", s.corruptObjectError(s.globalKey(), uErr)
-			}
-			state.Records = appendDistinct(state.Records, gd.Records, seen)
-			for id, c := range gd.Carried {
-				state.Carried = mergeCarried(state.Carried, id, c)
-			}
-			tokenData.Global = etag
-			state.GlobalBudget = gd.GlobalBudget
-			state.AlertConfig = gd.AlertConfig
-			loaded[s.globalKey()] = loadedObject{etag: etag, body: body}
+		if body == nil {
+			return storeRead{}, fmt.Errorf("%w: %s was listed, then gone", errStoreMoved, s.globalKey())
 		}
+		var gd globalDoc
+		if uErr := json.Unmarshal(body, &gd); uErr != nil {
+			return storeRead{}, s.corruptObjectError(s.globalKey(), uErr)
+		}
+		state.Records = appendDistinct(state.Records, gd.Records, seen)
+		for id, c := range gd.Carried {
+			state.Carried = mergeCarried(state.Carried, id, c)
+		}
+		tokenData.Global = etag
+		state.GlobalBudget = gd.GlobalBudget
+		state.AlertConfig = gd.AlertConfig
+		loaded[s.globalKey()] = loadedObject{etag: etag, body: body}
+		read.globalETag = etag
+		named = gd.ProjectObjects
 	}
 
 	// Project objects.
 	pfx := s.prefix + projectsPrefix
+	readIDs := map[string]bool{}
 	for _, key := range keys {
 		if !strings.HasPrefix(key, pfx) || !strings.HasSuffix(key, ".json") {
 			continue
 		}
 		body, etag, gErr := s.getObject(key)
 		if gErr != nil {
-			return LedgerState{}, "", gErr
+			return storeRead{}, gErr
 		}
 		if body == nil {
-			continue
+			return storeRead{}, fmt.Errorf("%w: %s was listed, then gone", errStoreMoved, key)
 		}
 		var pd projectDoc
 		if uErr := json.Unmarshal(body, &pd); uErr != nil {
-			return LedgerState{}, "", s.corruptObjectError(key, uErr)
+			return storeRead{}, s.corruptObjectError(key, uErr)
 		}
-		id := pd.Budget.ProjectID
-		if id == "" {
-			// Recover the ID from the key if the doc didn't carry it.
-			id = projectIDFromKey(key, pfx)
+		// The object's key names the project, as Save writes it and
+		// global.json's project_objects names it. Filing the budget under
+		// the ID inside the object made global.json name an object no read
+		// found, so every Load backed off and warned, and a Save wrote the
+		// budget to a second object (the review's round 4). An object whose
+		// budget names another project is refused (misfiledObjectError).
+		id := projectIDFromKey(key, pfx)
+		if inner := pd.Budget.ProjectID; inner != "" && inner != id {
+			return storeRead{}, s.misfiledObjectError(key, id, inner)
 		}
 		if id != "" {
 			state.ProjectBudgets[id] = pd.Budget
 			tokenData.Projects[id] = etag
 			loaded[key] = loadedObject{etag: etag, body: body}
+			readIDs[id] = true
 		}
 		state.Records = appendDistinct(state.Records, pd.Records, seen)
 		if pd.Carried != nil && id != "" {
@@ -280,8 +551,28 @@ func (s *s3Store) loadFromS3() (LedgerState, Token, error) {
 		}
 	}
 
-	s.loaded = loaded
-	return state, encodeToken(tokenData), nil
+	switch {
+	case named != nil:
+		for _, id := range named {
+			if !readIDs[id] {
+				read.unlisted = append(read.unlisted, id)
+			}
+		}
+		slices.Sort(read.unlisted)
+	case hasGlobal:
+		// A global.json from an older version doesn't name its project
+		// objects: an object created or deleted since the listing may be a move.
+		after, err := s.listKeys()
+		if err != nil {
+			return storeRead{}, err
+		}
+		if !slices.Equal(s.storeKeys(keys), s.storeKeys(after)) {
+			return storeRead{}, fmt.Errorf("%w: the objects listed changed", errStoreMoved)
+		}
+	}
+
+	read.state, read.token, read.loaded = state, encodeToken(tokenData), loaded
+	return read, nil
 }
 
 // Save splits the whole LedgerState into per-object docs and writes each one
@@ -289,7 +580,8 @@ func (s *s3Store) loadFromS3() (LedgerState, Token, error) {
 // the complete document: a nil GlobalBudget or AlertConfig is written as unset.
 // A 412 on any object returns ErrBudgetStoreConflict; objects already written
 // in this call stay written, which is safe because the caller re-loads and
-// re-applies the same change set (saveMerged).
+// re-applies the same change set (saveMerged), and the re-load reads once
+// (reread).
 func (s *s3Store) Save(state LedgerState, token Token) error {
 	prev := decodeToken(token)
 
@@ -320,7 +612,8 @@ func (s *s3Store) Save(state LedgerState, token Token) error {
 		}
 	}
 
-	gdoc := globalDoc{Version: StoreVersion, Records: globalRecords, Carried: globalCarried, GlobalBudget: state.GlobalBudget, AlertConfig: state.AlertConfig}
+	gdoc := globalDoc{Version: StoreVersion, Records: globalRecords, Carried: globalCarried, GlobalBudget: state.GlobalBudget, AlertConfig: state.AlertConfig,
+		ProjectObjects: projectObjectIDs(state.ProjectBudgets)}
 	if err := s.saveObject(s.globalKey(), prev.Global, gdoc); err != nil {
 		return err
 	}
@@ -407,6 +700,7 @@ func (s *s3Store) getObject(key string) ([]byte, string, error) {
 	return body, aws.ToString(out.ETag), nil
 }
 
+// listKeys lists the keys of the objects under the store's prefix.
 func (s *s3Store) listKeys() ([]string, error) {
 	var keys []string
 	var token *string

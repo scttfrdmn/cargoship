@@ -348,7 +348,7 @@ func TestTrimLedger_KeepsNewest(t *testing.T) {
 	require.Len(t, out, maxLedgerRecords)
 	assert.Equal(t, "newest", out[len(out)-1].JobID)
 	assert.Equal(t, "r2", out[0].JobID, "the two oldest are dropped")
-	assert.Equal(t, CarriedTotals{Records: 2, Cost: 2, First: time.Unix(0, 0).UTC(), Last: time.Unix(1, 0).UTC()}, carried["p"],
+	assert.Equal(t, CarriedTotals{Records: 2, Operations: 2, Cost: 2, First: time.Unix(0, 0).UTC(), Last: time.Unix(1, 0).UTC()}, carried["p"],
 		"and carried forward (#1275)")
 }
 

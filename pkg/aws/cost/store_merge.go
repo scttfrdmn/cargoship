@@ -296,27 +296,83 @@ func mergeGlobalBudget(base, mine, fresh *config.GlobalBudget) *config.GlobalBud
 // oldest persisted records are trimmed, and if a save adds more records than the
 // cap, the ledger stays over the cap until a later save. Records merged from
 // several writers are not in time order, so the persisted ones are ordered by
-// timestamp before cutting.
+// timestamp before cutting, and the cut splits no operation (ledgerCut).
 func trimLedger(records []CostRecord, persisted, limit int, carried map[string]CarriedTotals) ([]CostRecord, map[string]CarriedTotals) {
-	trim := min(len(records)-limit, persisted)
-	if trim <= 0 {
+	want := min(len(records)-limit, persisted)
+	if want <= 0 {
 		return records, carried
 	}
 	old := records[:persisted]
 	sort.SliceStable(old, func(i, j int) bool { return old[i].Timestamp.Before(old[j].Timestamp) })
+	trim := ledgerCut(operationGroups(records), persisted, want)
+	if trim == 0 {
+		return records, carried
+	}
 	if carried == nil {
 		carried = make(map[string]CarriedTotals)
 	}
+	byProject := map[string][]CostRecord{}
+	var ids []string
 	for _, r := range old[:trim] {
-		c := carried[r.ProjectID]
-		c.add(r)
-		carried[r.ProjectID] = c
+		if _, ok := byProject[r.ProjectID]; !ok {
+			ids = append(ids, r.ProjectID)
+		}
+		byProject[r.ProjectID] = append(byProject[r.ProjectID], r)
+	}
+	for _, id := range ids {
+		c := carried[id]
+		c.addOperations(byProject[id])
+		carried[id] = c
 	}
 	return records[trim:], carried
 }
 
+// ledgerCut returns how many of the oldest records trimLedger folds: want or
+// more, at a cut that splits no operation, grouped as group has them
+// (operationGroups, as countOperations groups them). group's first persisted
+// entries are the store's records, oldest first, and the rest are this save's.
+//
+// #1609: an operation split by the cut (an --auto-tier upload's records, one
+// per storage class) counts on both sides of it. So the cut moves past the
+// last record of each operation it would split. An operation that reaches into
+// this save's records can't be folded whole, since a save never folds its own
+// additions, so the cut stops before its first record: as close to want as
+// it can get there, and short of it if it must be. The ledger then stays over
+// the cap until a later save, which has all of that operation's records and
+// folds it whole. The cut used to run past it into this save's records, and
+// was then cut back to every persisted record, so one such operation folded
+// the whole stored ledger and the reports lost all their detail (the review's
+// round 6).
+func ledgerCut(group []int, persisted, want int) int {
+	last := map[int]int{}
+	for i, g := range group {
+		last[g] = i
+	}
+	stop := persisted // the first record of the first operation into this save's
+	for i := range persisted {
+		if last[group[i]] >= persisted {
+			stop = i
+			break
+		}
+	}
+	// A cut before record k splits nothing when no operation before it ends
+	// at or after it.
+	cut, reach := 0, -1
+	for k := 1; k <= stop; k++ {
+		reach = max(reach, last[group[k-1]])
+		if reach < k {
+			cut = k
+			if k >= want {
+				break
+			}
+		}
+	}
+	return cut
+}
+
 // saveMerged applies d to a fresh read of store and writes the result with the
-// read's token, retrying when another writer got in first. It never writes when
+// read's token, retrying when another writer got in first: a Save's conflict,
+// or a read that kept meeting other writers' moves (#1609). It never writes when
 // the read fails, so an unreadable store is never overwritten. wait(attempt)
 // backs off between attempts; nil uses jittered exponential backoff.
 func saveMerged(store BudgetStore, d ledgerDelta, wait func(attempt int)) error {
@@ -328,7 +384,17 @@ func saveMerged(store BudgetStore, d ledgerDelta, wait func(attempt int)) error 
 		if attempt > 0 {
 			wait(attempt)
 		}
-		fresh, tok, err := store.Load()
+		// Every attempt after the first is a re-read after another writer got
+		// in first.
+		fresh, tok, err := loadFor(store, attempt > 0)
+		if errors.Is(err, ErrBudgetStoreConflict) {
+			// #1609: writers kept moving the store's objects while it was read;
+			// back off and read it again, as after a Save's conflict. The s3
+			// store reads once for these re-reads (s3Store.reread), so its own
+			// retries aren't nested in these (the review's round 4).
+			lastErr = fmt.Errorf("read budget store before save: %w", err)
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("read budget store before save: %w", err)
 		}
@@ -344,14 +410,40 @@ func saveMerged(store BudgetStore, d ledgerDelta, wait func(attempt int)) error 
 	return fmt.Errorf("budget store kept changing across %d save attempts: %w", maxMergeSaveAttempts, lastErr)
 }
 
+// rereader is a BudgetStore with a read of its own for saveMerged's re-read
+// after another writer got in first (#1609): the s3 store's reads once
+// (s3Store.reread).
+type rereader interface {
+	reread() (LedgerState, Token, error)
+}
+
+// loadFor reads store for saveMerged: with its reread, if it has one, when
+// this is a re-read after another writer got in first, and with Load
+// otherwise. saveMerged says which it is. The s3 store used to guess, taking
+// any Load within 2s of another writer getting in first for saveMerged's
+// re-read, so a budget gate reading then read once too, and failed on a move
+// a full Load reads through (the review's round 6).
+func loadFor(store BudgetStore, reread bool) (LedgerState, Token, error) {
+	if r, ok := store.(rereader); ok && reread {
+		return r.reread()
+	}
+	return store.Load()
+}
+
 // mergeSaveBackoff sleeps a jittered, exponentially growing interval so
 // contending writers spread out instead of colliding in lockstep.
 func mergeSaveBackoff(attempt int) {
+	time.Sleep(mergeSaveDelay(attempt))
+}
+
+// mergeSaveDelay is mergeSaveBackoff's interval for attempt: jittered, and
+// growing exponentially up to mergeSaveMaxWait.
+func mergeSaveDelay(attempt int) time.Duration {
 	wait := mergeSaveBaseWait << attempt
 	if wait <= 0 || wait > mergeSaveMaxWait {
 		wait = mergeSaveMaxWait
 	}
-	time.Sleep(wait/2 + jitter(wait/2))
+	return wait/2 + jitter(wait/2)
 }
 
 // jitter returns a random duration in [0, limit]. It reads crypto/rand, since

@@ -155,11 +155,17 @@ volume metrics, a recommendation, and an `action_required` flag:
   "project_id": "genomics-2026",
   "max_budget": 1000.00,
   "current_spend": 1050.00,
-  "budget_used_percent": 1.05,
+  "budget_used_percent": 105,
+  "threshold_percent": 80,
   "recommendation": "Halt operations or increase budget",
   "action_required": true
 }
 ```
+
+`budget_used_percent` and `threshold_percent` are percents: the share of the
+budget used, and the budget's cost alert threshold (`--cost-alert 0.8` is 80).
+A volume alert has `volume_used_percent` and `volume_threshold_percent`. A
+threshold of 0, no threshold alert, is left out.
 
 ## CloudWatch
 

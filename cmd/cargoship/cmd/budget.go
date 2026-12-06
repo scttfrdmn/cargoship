@@ -216,8 +216,8 @@ Examples:
 	const keeps = "; unless passed, an existing budget keeps its own"
 	cmd.Flags().Float64Var(&costBudget, "cost", 0, "Maximum cost budget in USD (0 = unlimited)"+keeps)
 	cmd.Flags().Float64Var(&volumeQuota, "volume", 0, "Maximum volume quota in GB (0 = unlimited)"+keeps)
-	cmd.Flags().Float64Var(&costAlertThreshold, "cost-alert", cost.DefaultCostAlertThreshold, "Cost alert threshold (0.0-1.0)"+keeps)
-	cmd.Flags().Float64Var(&volumeAlertThreshold, "volume-alert", cost.DefaultVolumeAlertThreshold, "Volume alert threshold (0.0-1.0)"+keeps)
+	cmd.Flags().Float64Var(&costAlertThreshold, "cost-alert", cost.DefaultCostAlertThreshold, "Cost alert threshold (0.0-1.0; 0 = no threshold alert)"+keeps)
+	cmd.Flags().Float64Var(&volumeAlertThreshold, "volume-alert", cost.DefaultVolumeAlertThreshold, "Volume alert threshold (0.0-1.0; 0 = no threshold alert)"+keeps)
 	cmd.Flags().BoolVar(&global, "global", false, "Set the org/team-wide budget ceiling (across all projects) instead of a per-project budget")
 
 	return cmd
@@ -391,8 +391,10 @@ func passedBudgetLimits(cmd *cobra.Command, costBudget, volumeQuota, costAlert, 
 
 // validateBudgetFlags refuses a passed limit the budget store would refuse,
 // before the store is loaded (#1463): --cost and --volume are 0 (unlimited) or
-// more, and the alert thresholds are fractions, 0.0-1.0. The store's refusal
-// exited 1. NaN, which the store's checks let through, is refused too.
+// more, and finite, and the alert thresholds are fractions, 0.0-1.0. The
+// store's refusal exited 1. NaN is refused too, and so is ±Inf (#1609), which
+// the flag parser reads from "inf" or "infinity" and which then failed to
+// encode when the store was written.
 func validateBudgetFlags(u cost.BudgetLimitsUpdate) error {
 	for _, f := range []struct {
 		name     string
@@ -410,6 +412,8 @@ func validateBudgetFlags(u cost.BudgetLimitsUpdate) error {
 			return fmt.Errorf("%w: %s must be between 0.0 and 1.0, got %v", ErrUsage, f.name, *f.v)
 		case !f.fraction && (math.IsNaN(*f.v) || *f.v < 0):
 			return fmt.Errorf("%w: %s must be 0 (unlimited) or more, got %v", ErrUsage, f.name, *f.v)
+		case !f.fraction && math.IsInf(*f.v, 1):
+			return fmt.Errorf("%w: %s must be finite (0 is unlimited), got %v", ErrUsage, f.name, *f.v)
 		}
 	}
 	return nil

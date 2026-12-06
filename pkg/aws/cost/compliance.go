@@ -141,7 +141,7 @@ func (cr *CostReporter) buildComplianceReport(budgetID, grantNumber, reportType 
 		GrantNumber:    grantNumber,
 		BudgetID:       budgetID,
 		Currency:       "USD",
-		TotalFiles:     int64(carried.Records),
+		TotalFiles:     int64(carried.operations()), // #1609: operations, not records
 		TotalSizeGB:    carried.SizeGB,
 		TotalCost:      carried.Cost,
 		PeriodStart:    carried.First,
@@ -160,8 +160,8 @@ func (cr *CostReporter) buildComplianceReport(budgetID, grantNumber, reportType 
 	stageSet := make(map[string]bool)
 	pipelineSet := make(map[string]bool)
 
+	report.TotalFiles += int64(countOperations(records)) // #1609: an upload, not a record per class
 	for _, c := range records {
-		report.TotalFiles++
 		report.TotalSizeGB += c.SizeGB
 		report.TotalCost += c.Cost
 

@@ -9,6 +9,7 @@ import (
 	"maps"
 	"math"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -119,6 +120,67 @@ func newStoreForSpec(ctx context.Context, spec string, awsCfg aws.Config) (Budge
 	return newS3Store(ctx, client, bucket, prefix, &mirror), nil
 }
 
+// validateConfigBudgets checks the budgets the config file sets, as `budget
+// set` checks its own (#1609). They skipped validateBudgetLimits, so a YAML
+// .inf or .nan reached the store and every later save failed to encode it, and
+// a threshold of 80 (meant as 80%) was taken and never alerted.
+func validateConfigBudgets(cfg *config.CostControlConfig) error {
+	ids := make([]string, 0, len(cfg.ProjectBudgets))
+	for id := range cfg.ProjectBudgets {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		b := cfg.ProjectBudgets[id]
+		if err := validateBudgetLimits(b.MaxBudget, b.MaxVolumeGB, b.AlertThreshold, b.VolumeAlertThreshold); err != nil {
+			return fmt.Errorf("config file: cost_control.project_budgets[%q]: %w", id, err)
+		}
+		// Its own budget period, which configuredBudgetPeriod reads before
+		// the active global one (the review's round 4).
+		if p := b.BudgetPeriod; p != nil {
+			if err := validateBudgetLimits(p.MaxBudget, p.MaxVolumeGB, p.AlertThreshold, p.VolumeAlertThreshold); err != nil {
+				return fmt.Errorf("config file: cost_control.project_budgets[%q].budget_period: %w", id, err)
+			}
+		}
+	}
+	if g := cfg.GlobalBudget; g != nil {
+		if err := validateBudgetLimits(g.MaxBudget, g.MaxVolumeGB, g.AlertThreshold, g.VolumeAlertThreshold); err != nil {
+			return fmt.Errorf("config file: cost_control.global_budget: %w", err)
+		}
+	}
+	// The budget periods and the legacy monthly budget, likewise (the
+	// review's second round, point 4).
+	for i, p := range cfg.BudgetPeriods {
+		if err := validateBudgetLimits(p.MaxBudget, p.MaxVolumeGB, p.AlertThreshold, p.VolumeAlertThreshold); err != nil {
+			return fmt.Errorf("config file: cost_control.budget_periods[%d]: %w", i, err)
+		}
+	}
+	if err := validateBudgetLimits(cfg.MaxMonthlyBudget, 0, cfg.AlertThreshold, 0); err != nil {
+		return fmt.Errorf("config file: cost_control (max_monthly_budget, alert_threshold): %w", err)
+	}
+	return nil
+}
+
+// warnNoAlertThreshold names each budget period, and the legacy monthly
+// budget, that has a cost limit but no alert threshold (the review's second
+// round, point 4). A threshold of 0 is no threshold alert (#1609), as for a
+// project, and a budget period's alert_threshold has no default, so a period
+// written without one alerts only once it is over budget. A config file can't
+// tell a 0 it says from one it leaves out, so this says it either way.
+func warnNoAlertThreshold(cfg *config.CostControlConfig, logger *slog.Logger) {
+	const hint = "set alert_threshold (for example 0.8) for an alert before the limit"
+	for i, p := range cfg.BudgetPeriods {
+		if p.MaxBudget > 0 && p.AlertThreshold == 0 {
+			logger.Warn("budget period has no alert_threshold: it alerts only when over budget",
+				"period", fmt.Sprintf("cost_control.budget_periods[%d]", i), "type", p.Type, "hint", hint)
+		}
+	}
+	if cfg.MaxMonthlyBudget > 0 && cfg.AlertThreshold == 0 {
+		logger.Warn("monthly budget has no alert_threshold: it alerts only when over budget",
+			"max_monthly_budget", cfg.MaxMonthlyBudget, "hint", hint)
+	}
+}
+
 // newManagerWithStore is the injectable constructor used by tests to supply a
 // custom BudgetStore. Production code uses NewManager.
 func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logger *slog.Logger, store BudgetStore) (*Manager, error) {
@@ -132,6 +194,13 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 	if store == nil {
 		store = localStore{}
 	}
+	if s, ok := store.(*s3Store); ok && s.logger == nil {
+		s.logger = logger // its warnings go where the Manager's go (the review's round 4)
+	}
+	if err := validateConfigBudgets(cfg); err != nil {
+		return nil, err
+	}
+	warnNoAlertThreshold(cfg, logger)
 
 	// Initialize pricing manager
 	pricingMgr, err := NewPricingManager(&cfg.Pricing, awsCfg, logger)
@@ -291,6 +360,11 @@ func (s savingStore) Save(state LedgerState, token Token) error {
 	}
 	*s.saved = state
 	return nil
+}
+
+// reread is the wrapped store's re-read for saveMerged (loadFor).
+func (s savingStore) reread() (LedgerState, Token, error) {
+	return loadFor(s.BudgetStore, true)
 }
 
 // adopt makes the budgets and spend of view, the state a save wrote with the
@@ -671,7 +745,7 @@ func (m *Manager) GetBudgetStatus() map[string]interface{} {
 
 			// Status flags
 			"over_budget":     budgetUsed > 1.0,
-			"alert_triggered": capped && budgetUsed > budgetPeriod.AlertThreshold,
+			"alert_triggered": capped && alertsPast(budgetUsed, budgetPeriod.AlertThreshold), // #1609: 0 is no threshold alert
 
 			// Grant-specific information
 			"grant_name":      budgetPeriod.GrantName,
@@ -708,7 +782,7 @@ func (m *Manager) getLegacyBudgetStatus(currentSpend float64) map[string]interfa
 	if m.config.MaxMonthlyBudget > 0 {
 		budgetUsed = currentSpend / m.config.MaxMonthlyBudget
 		remaining = m.config.MaxMonthlyBudget - currentSpend
-		alerting = budgetUsed > m.config.AlertThreshold
+		alerting = alertsPast(budgetUsed, m.config.AlertThreshold) // #1609: 0 is no threshold alert
 	}
 
 	return map[string]interface{}{

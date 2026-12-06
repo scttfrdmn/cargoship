@@ -74,8 +74,14 @@ type LedgerState struct {
 // Cost is the records' net cost and DiscountApplied their savings, so both
 // their list and net totals carry forward (#1391): Amount. Discounts names
 // the discounts and price overrides they were priced with.
+//
+// Operations is how many operations (uploads) the records were (#1609): an
+// --auto-tier upload is a record per storage class (#1497). A ledger trimmed
+// before Operations was carried has none, and each of its records counts as
+// one operation (operations), as each counted as a file before.
 type CarriedTotals struct {
 	Records         int       `json:"records"`
+	Operations      int       `json:"operations,omitempty"`
 	Cost            float64   `json:"cost"`
 	DiscountApplied float64   `json:"discount_applied,omitempty"`
 	Discounts       []string  `json:"discounts,omitempty"`
@@ -99,6 +105,24 @@ func (c *CarriedTotals) add(r CostRecord) {
 	c.Discounts = pricelist.MergeNames(c.Discounts, r.Discounts...)
 	c.SizeBytes += r.SizeBytes
 	c.SizeGB += r.SizeGB
+}
+
+// operations is how many operations c holds: Operations, or for a ledger
+// trimmed before Operations was carried (#1609), one per record.
+func (c CarriedTotals) operations() int {
+	if c.Operations == 0 {
+		return c.Records
+	}
+	return c.Operations
+}
+
+// addOperations folds records, whole operations of one project, into c.
+func (c *CarriedTotals) addOperations(records []CostRecord) {
+	ops := c.operations() + countOperations(records)
+	for _, r := range records {
+		c.add(r)
+	}
+	c.Operations = ops
 }
 
 // Amount is the carried records' cost at list prices and net (#1391), as
