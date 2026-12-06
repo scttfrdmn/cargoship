@@ -119,8 +119,7 @@ type WriterSummary struct {
 	Sources          int
 	CargoshipVersion string // the cargoship release the writer runs (#706); empty when unknown
 	ConfigVersion    int
-	ConfigError      string    // non-empty when the writer is running a stale config (#614)
-	LastError        string    // fleet status's LAST ERROR: a failing source's error, else the ConfigError, else a warning
+	LastError        string    // fleet status's LAST ERROR: a failing source's error, else its config_error, else a warning
 	UpdatedAt        time.Time // last check-in; age is derived at render time
 }
 

@@ -407,7 +407,10 @@ detaches + deletes the cargoship-managed policy, and deletes the user (idempoten
 the cargoship policy is deleted). It deletes the policy's non-default versions first,
 which IAM requires before it deletes a policy, so a policy edited in place no longer
 stops `scuttle` before `--purge-data`
-([#1613](https://github.com/scttfrdmn/cargoship/issues/1613)). `--purge-data s3://BUCKET/BASE --yes` additionally
+([#1613](https://github.com/scttfrdmn/cargoship/issues/1613)). A policy that another
+principal also holds can't be deleted: `scuttle` still deletes the user and its keys, but
+leaves the policy and its versions, and exits `1` naming it, so detach it from the others
+and re-run ([#1704](https://github.com/scttfrdmn/cargoship/issues/1704)). `--purge-data s3://BUCKET/BASE --yes` additionally
 deletes that writer's `<BASE>/fleet/<id>/` config and any `<BASE>/writers/<id>/` data. The
 base is required, so the purge can't reach another fleet in the same bucket. Of
 `<BASE>/fleet/<id>/` it deletes only `config.yaml` and `config.yaml.sig`, the two objects
