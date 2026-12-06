@@ -85,7 +85,7 @@ func TestReadFileSettings_RecursiveAndExcessiveAliases(t *testing.T) {
 		{"an alias of the mapping it's in", "a: &a {b: *a}\n", "recursive"},
 		{"an alias of a mapping above it", "a: &a\n  x:\n    y: *a\n", "recursive"},
 		{"a merge of the mapping it's in", "a: &a {<<: *a, x: 1}\n", "recursive"},
-		{"aliases that expand to a million keys", fanOut(10, 6), "excessive aliasing"},
+		{"aliases that expand to a million keys", fanOut(10, 6), "expands to more than 10000 keys"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

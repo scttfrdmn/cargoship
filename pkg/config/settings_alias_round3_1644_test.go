@@ -103,7 +103,7 @@ func TestCheckConfigFile_MergeChainDoesNotHang(t *testing.T) {
 // added one key to the count and read all n mappings, twice: 600 KB of it,
 // 20,000 mappings and 4,000 aliases, read 160 million. A mapping is now read
 // once per walk, and the merges read count against the cap too, so the file
-// is refused as excessive aliasing, as yaml.v3 refuses it.
+// is refused, as yaml.v3 refuses it as excessive aliasing.
 func TestReadFileSettings_MergeFanInIsBounded(t *testing.T) {
 	text := mergeFanIn(20000, 4000)
 	if len(text) < 500_000 {
@@ -111,8 +111,8 @@ func TestReadFileSettings_MergeFanInIsBounded(t *testing.T) {
 	}
 	start := time.Now()
 	_, err := readSettingsWithin(t, text, walkLimit(t, text))
-	if err == nil || !strings.Contains(err.Error(), "excessive aliasing") {
-		t.Errorf("ReadFileSettings = %v, want it refused as excessive aliasing", err)
+	if err == nil || !strings.Contains(err.Error(), "expands to more than 10000 keys") {
+		t.Errorf("ReadFileSettings = %v, want it refused as expanding to more than 10000 keys", err)
 	}
 	t.Logf("%d bytes, refused in %s", len(text), time.Since(start))
 }
@@ -145,8 +145,8 @@ func TestReadFileSettings_DiscountAliasesAreBounded(t *testing.T) {
 	}
 	b.WriteString("]\n")
 	_, err := readSettingsWithin(t, b.String(), walkLimit(t, b.String()))
-	if err == nil || !strings.Contains(err.Error(), "excessive aliasing") || !strings.Contains(err.Error(), discountsKey) {
-		t.Errorf("ReadFileSettings = %v, want the discounts refused as excessive aliasing", err)
+	if err == nil || !strings.Contains(err.Error(), "expands to more than 10000 keys") || !strings.Contains(err.Error(), discountsKey) {
+		t.Errorf("ReadFileSettings = %v, want the discounts refused as expanding too far", err)
 	}
 }
 

@@ -326,11 +326,13 @@ func decodeBool(n *yaml.Node) (bool, error) {
 
 // maxExpandedKeys bounds the work of reading a config file (#1644): the keys
 // the settings walk and the contract-pricing reader read, each alias's
-// counted at every use, and the keys and merge items read to find them (see
-// yamlkeys.Reader). A few aliases of aliases can name millions of keys, and a
-// few aliases of a mapping that merges many can read millions of mappings for
-// a few keys. yaml.v3 refuses both as "excessive aliasing" too. A config file
-// has dozens of keys.
+// counted at every use, the keys and merge items read to find them, and the
+// items of each list the pricing reader reads (see yamlkeys.Reader). A few
+// aliases of aliases can name millions of keys, a few aliases of a mapping
+// that merges many can read millions of mappings for a few keys, and
+// thousands of discounts can each name one long list. yaml.v3 refuses those
+// as "excessive aliasing" too. A config file has dozens of keys, so one with
+// more than this and no alias is refused as well.
 const maxExpandedKeys = 10000
 
 // leaves are a mapping's leaf keys as dotted paths, each with its value node,

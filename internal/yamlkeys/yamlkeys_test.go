@@ -140,7 +140,7 @@ func TestReader(t *testing.T) {
 	// Reading b takes its 2 keys, 3 merge items and a's 1 key: 6. Each read
 	// of it after the first is the 2 keys it returns.
 	rd = NewReader(9)
-	for i, want := range []error{nil, nil, ErrExcessiveAliasing} {
+	for i, want := range []error{nil, nil, ErrTooManyKeys} {
 		if _, err := rd.Entries(b); !errors.Is(err, want) {
 			t.Errorf("read %d of b with a budget of 9: %v, want %v", i+1, err, want)
 		}

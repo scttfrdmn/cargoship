@@ -106,32 +106,44 @@ func readEntries(n *yaml.Node, r *Reader) ([]Entry, error) {
 	return w.out, nil
 }
 
-// ErrExcessiveAliasing is the error a Reader returns once it has read more
-// than its budget.
-var ErrExcessiveAliasing = errors.New("excessive aliasing")
+// ErrTooManyKeys is the error a Reader returns once it has read more than its
+// budget.
+var ErrTooManyKeys = errors.New("too many keys")
 
 // Reader reads the keys of one document's mappings, as Entries does, for a
 // walk that reads some of them many times: the config file's settings walk
 // and its contract-pricing reader (#1644). It reads each mapping once and
 // keeps its keys. And it counts the work of each call against a budget, as
 // yaml.v3 refuses excessive aliasing: the keys a call returns from a mapping
-// already read, or the keys and merge items it reads to find them. Counting
-// keys alone wasn't enough: k aliases of a mapping that merges n mappings with
-// the same key are k keys, and read n*k mappings.
+// already read, or the keys and merge items it reads to find them, and the
+// items of each list read (SpendList). Counting keys alone wasn't enough: k
+// aliases of a mapping that merges n mappings with the same key are k keys,
+// and read n*k mappings; k aliases of an n-item list read n*k items. A
+// document with more keys than the budget and no alias is refused too.
 type Reader struct {
 	cache  map[*yaml.Node][]Entry
 	budget int
 	spent  int
 }
 
-// NewReader returns a Reader whose calls, together, read at most budget keys
-// and merge items.
+// NewReader returns a Reader whose calls, together, read at most budget keys,
+// merge items and list items.
 func NewReader(budget int) *Reader {
 	return &Reader{cache: map[*yaml.Node][]Entry{}, budget: budget}
 }
 
+// SpendList counts the items of the list n, which the caller is about to
+// read, against the budget, each time it is read (#1644, review round 4). The
+// error matches ErrTooManyKeys past the budget.
+func (r *Reader) SpendList(n *yaml.Node) error {
+	if n = Deref(n); n == nil {
+		return nil
+	}
+	return r.spend(len(n.Content))
+}
+
 // Entries is Entries(n) for the Reader's document. The error matches
-// ErrExcessiveAliasing once the Reader's calls have read more than its budget.
+// ErrTooManyKeys once the Reader's calls have read more than its budget.
 func (r *Reader) Entries(n *yaml.Node) ([]Entry, error) {
 	n = Deref(n)
 	if es, ok := r.cache[n]; ok {
@@ -145,14 +157,15 @@ func (r *Reader) Entries(n *yaml.Node) ([]Entry, error) {
 	return es, nil
 }
 
-// spend counts k keys or merge items read against the budget. A nil Reader
-// has none.
+// spend counts k keys, merge items or list items read against the budget. A
+// nil Reader has none. The message names no alias: a file of more keys than
+// the budget with none is refused too, and was told of aliases it hasn't.
 func (r *Reader) spend(k int) error {
 	if r == nil {
 		return nil
 	}
 	if r.spent += k; r.spent > r.budget {
-		return fmt.Errorf("aliases and merge keys expand to more than %d keys and merged mappings (%w)", r.budget, ErrExcessiveAliasing)
+		return fmt.Errorf("%w: the file expands to more than %d keys, merged mappings and list items", ErrTooManyKeys, r.budget)
 	}
 	return nil
 }

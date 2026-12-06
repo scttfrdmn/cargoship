@@ -206,13 +206,17 @@ func readEgressWaiver(r *yamlkeys.Reader, n *yaml.Node) (*awsconfig.EgressWaiver
 // readDiscounts reads cost_control.pricing.discounts: a list of
 // {name, percent, storage_classes?, components?}. The settings walk doesn't
 // enter a list, so r's budget is what bounds a list of aliases of one big
-// discount, each of whose unread keys was listed again (#1644).
+// discount, each of whose unread keys was listed again, and discounts that
+// each name one big list (#1644): every list read is spent from it.
 func readDiscounts(r *yamlkeys.Reader, n *yaml.Node) ([]awsconfig.Discount, []string, error) {
 	if isNull(n) {
 		return nil, nil, nil
 	}
 	if n.Kind != yaml.SequenceNode {
 		return nil, nil, fmt.Errorf("%s must be a list of discounts, each {name, percent}", discountsKey)
+	}
+	if err := r.SpendList(n); err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", discountsKey, err)
 	}
 	var out []awsconfig.Discount
 	var unread []string
@@ -242,7 +246,7 @@ func readDiscounts(r *yamlkeys.Reader, n *yaml.Node) ([]awsconfig.Discount, []st
 				}
 				hasPercent = true
 			case "storage_classes":
-				names, err := scalarList(val, at+".storage_classes", "[GLACIER, DEEP_ARCHIVE]")
+				names, err := scalarList(r, val, at+".storage_classes", "[GLACIER, DEEP_ARCHIVE]")
 				if err != nil {
 					return nil, nil, err
 				}
@@ -254,7 +258,7 @@ func readDiscounts(r *yamlkeys.Reader, n *yaml.Node) ([]awsconfig.Discount, []st
 					d.StorageClasses = append(d.StorageClasses, class)
 				}
 			case "components":
-				names, err := scalarList(val, at+".components", "[storage, requests]")
+				names, err := scalarList(r, val, at+".components", "[storage, requests]")
 				if err != nil {
 					return nil, nil, err
 				}
@@ -273,13 +277,18 @@ func readDiscounts(r *yamlkeys.Reader, n *yaml.Node) ([]awsconfig.Discount, []st
 	return out, unread, nil
 }
 
-// scalarList reads a YAML list of scalars at key; example shows its form.
-func scalarList(n *yaml.Node, key, example string) ([]string, error) {
+// scalarList reads a YAML list of scalars at key; example shows its form. Its
+// items are spent from r's budget each time it is read: one list named by
+// thousands of discounts was read in full for each (#1644, review round 4).
+func scalarList(r *yamlkeys.Reader, n *yaml.Node, key, example string) ([]string, error) {
 	if isNull(n) {
 		return nil, nil
 	}
 	if n.Kind != yaml.SequenceNode {
 		return nil, fmt.Errorf("%s must be a list, as %s", key, example)
+	}
+	if err := r.SpendList(n); err != nil {
+		return nil, fmt.Errorf("%s: %w", key, err)
 	}
 	out := make([]string, 0, len(n.Content))
 	for _, item := range n.Content {

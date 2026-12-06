@@ -71,8 +71,8 @@ mapping where one of these keys takes one value (`kms_key_id: [alias/lab]`), or 
 section set to a value (`security: true`), now stops every command with exit `2`,
 naming the key and its line, as a file that can't be parsed does; `config --validate`
 reports it with exit `1`. So does an alias of a mapping it's inside (`a: &a {b: *a}`),
-which YAML readers refuse too, and aliases and merge keys that take more than 10,000
-keys and merged mappings to read. An
+which YAML readers refuse too, and a file that expands to more than 10,000 keys,
+merged mappings and list items, counting what an alias names at each use. An
 anchor's key that a read key uses through an alias (`common.require_encryption`
 above) isn't listed as having no effect.
 
