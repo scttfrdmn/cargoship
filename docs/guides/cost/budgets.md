@@ -412,16 +412,22 @@ can enforce on accrued cost with the history in place.
 | Store | The accrual ledger |
 |---|---|
 | a local file, `budgets.json` | `budgets.accrual.json` beside it (a store file of another name gets `.accrual.json` added to its name) |
-| `s3://bucket/prefix` | `prefix/accrual/v1/meta.json` and up to 16 shards, `prefix/accrual/v1/shard-NN.json`; the local copy of an S3 store gets a `budgets.accrual.json` of its own |
+| `s3://bucket/prefix` | `prefix/accrual/v1/meta.json` and up to 16 shards, `prefix/accrual/v1/shard-NN.json`; the local copy of an S3 store is a `budgets.accrual.json` beside the local copy of its records, which names the S3 location it copies. It is read only while S3 can't be reached, only for that location, and nothing is saved from it |
 
 No cargoship before v0.52.0 reads or writes these, and the store's own files
 keep the format they have always had, so a machine that hasn't been updated
 yet keeps working on a shared store. A record written by such a machine, or
 before the update, gets its entry when an updated machine next saves the
 ledger, once, priced from cargoship's built-in table for its storage class,
-erring high where the table can't price it exactly. Records already folded into
-a carried-forward total become one entry for their project, priced as
-`STANDARD`.
+erring high where the table can't price it exactly. The table holds
+`us-east-1`'s prices, so a record that cost more than the table prices it (one
+in another region, say) is priced up to its own cost for its first month.
+Records already folded into a carried-forward total become one entry for their
+project, priced as `STANDARD`, or up to what the records cost if that was more.
+
+A record that leaves the store keeps its entry. One folded into a
+carried-forward total isn't counted a second time, and one that a release
+before v0.47.0 dropped (those releases keep no total) still counts.
 
 Every machine that shares an S3 store needs `s3:GetObject` and `s3:PutObject`
 on the ledger's objects as well as on the store's. A policy scoped to

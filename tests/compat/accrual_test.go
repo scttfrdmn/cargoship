@@ -201,18 +201,8 @@ func TestOldBinaryTrimLeavesAccrualTotals(t *testing.T) {
 	forEachReleaseAndStore(t, func(t *testing.T, old string, s *budgetStore) {
 		s.run(t, currentBin, "budget", "set", "p", "--cost", "100000", "--volume", "100000")
 		m := s.manager(t)
-		// Half-hourly from seven months back, so most of it is settled into
-		// the digest, in three classes, one a minimum duration's.
-		classes := []string{"STANDARD", "STANDARD_IA", "DEEP_ARCHIVE"}
-		start := time.Now().UTC().Add(-capRecords * 30 * time.Minute).Truncate(time.Second)
-		for i := range capRecords {
-			job := fmt.Sprintf("bulk-%05d", i)
-			m.GetReporter().RecordCost(cost.CostRecord{
-				Timestamp: start.Add(time.Duration(i) * 30 * time.Minute), Operation: "upload", Service: "s3", Region: "us-east-1",
-				StorageClass: classes[i%len(classes)], SizeBytes: gib, SizeGB: 1, Cost: 0.01, OriginalCost: 0.01,
-				Currency: "USD", FileName: job, JobID: job, ProjectID: "p", OperationID: "op-" + job,
-			})
-		}
+		start := bulkStart()
+		craftBulk(m, start, 0, capRecords)
 		persist(t, m)
 
 		records := s.records(t)
@@ -230,19 +220,47 @@ func TestOldBinaryTrimLeavesAccrualTotals(t *testing.T) {
 
 		got := s.manager(t).AccrualLedger()
 		gotByID, wasByID := entriesByID(t, got), entriesByID(t, was)
+		kept := map[string]bool{}
+		for _, r := range trimmed {
+			kept[cost.AccrualID(r)] = true
+		}
+		// A release from v0.47.0 carries what it trims, and an older one drops
+		// it: each trimmed record's entry is marked so, and stands for it.
+		n := capRecords + 2 - len(trimmed)
+		seen := got.Digests["p"].Carried
+		left := cost.AccrualLeftGone
+		if seen.Records > 0 {
+			left = cost.AccrualLeftCarried
+			assert.Equal(t, n, seen.Records, "the digest holds the carried totals %s left", binName(old))
+		}
 		var added []string
+		marked := 0
 		for id, e := range gotByID {
 			w, ok := wasByID[id]
 			if !ok {
 				added = append(added, id)
 				continue
 			}
+			if !kept[id] {
+				assert.Equal(t, left, e.Left, "entry %s, whose record %s trimmed", id, binName(old))
+				e.Left = ""
+				marked++
+			}
 			assert.Equal(t, mustJSON(t, w), mustJSON(t, e), "entry %s", id)
 		}
+		assert.Equal(t, n, marked, "each trimmed record's entry is marked, and no other")
 		require.Len(t, added, 1, "one entry more, %s's upload's: no carried entry counts a trimmed record again", binName(old))
 		assert.Equal(t, cost.AccrualAdopted, gotByID[added[0]].Origin)
 		assert.Len(t, gotByID, len(wasByID)+1, "every entry is kept")
-		assert.JSONEq(t, mustJSON(t, was.Digests), mustJSON(t, got.Digests), "the digests are as they were")
+		withoutCarried := func(ds map[string]cost.AccrualDigest) map[string]cost.AccrualDigest {
+			out := maps.Clone(ds)
+			for p, d := range out {
+				d.Carried = cost.AccrualSeen{}
+				out[p] = d
+			}
+			return out
+		}
+		assert.JSONEq(t, mustJSON(t, withoutCarried(was.Digests)), mustJSON(t, withoutCarried(got.Digests)), "the digests are as they were, but for the carried totals")
 
 		// This build's next save stores the adoption; the totals before the
 		// trim, less what was recorded since, hold.
@@ -267,6 +285,103 @@ func TestOldBinaryTrimLeavesAccrualTotals(t *testing.T) {
 			assertSameCost(t, want, have, "window from "+w[0].Format(time.DateOnly))
 		}
 	})
+}
+
+// bulkStart is when craftBulk's records start: half-hourly from then to
+// now, capRecords of them reach back seven months, so most of their accrual
+// is settled into the digest.
+func bulkStart() time.Time {
+	return time.Now().UTC().Add(-capRecords * 30 * time.Minute).Truncate(time.Second)
+}
+
+// craftBulk records n uploads of 1 GiB in project p, in m's memory only, the
+// i-th half an hour after start for i from from, in three classes, one a
+// minimum duration's, each an operation of its own.
+func craftBulk(m *cost.Manager, start time.Time, from, n int) {
+	classes := []string{"STANDARD", "STANDARD_IA", "DEEP_ARCHIVE"}
+	for i := from; i < from+n; i++ {
+		job := fmt.Sprintf("bulk-%05d", i)
+		m.GetReporter().RecordCost(cost.CostRecord{
+			Timestamp: start.Add(time.Duration(i) * 30 * time.Minute), Operation: "upload", Service: "s3", Region: "us-east-1",
+			StorageClass: classes[i%len(classes)], SizeBytes: gib, SizeGB: 1, Cost: 0.01, OriginalCost: 0.01,
+			Currency: "USD", FileName: job, JobID: job, ProjectID: "p", OperationID: "op-" + job,
+		})
+	}
+}
+
+// setAccrualObjects writes objects as s's accrual objects, by key as
+// accrualObjects has them.
+func (s *budgetStore) setAccrualObjects(t *testing.T, objects map[string][]byte) {
+	t.Helper()
+	for k, v := range objects {
+		if s.kind == "local" {
+			require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(s.file), k), v, 0o600))
+			continue
+		}
+		_, err := s3Client().PutObject(context.Background(), &s3.PutObjectInput{
+			Bucket: aws.String(s.bucket), Key: aws.String(s.prefix + k), Body: bytes.NewReader(v),
+		})
+		require.NoError(t, err)
+	}
+}
+
+// TestOldBinariesTrimWipeAndTrimAgain: a store at the record cap. Its two
+// oldest records have entries; the rest were recorded while this build
+// couldn't read the ledger, so they have none. v0.51.1 trims the oldest into
+// the carried totals; v0.44.0 then saves, dropping the totals and trimming
+// the next by dropping it; v0.51.1 trims again, carrying a record no entry
+// stands for, the totals starting from nothing. This build then stands for
+// every record once: the dropped one by its entry, the one carried last by a
+// carried entry (the #1768 review, case b, on released binaries).
+func TestOldBinariesTrimWipeAndTrimAgain(t *testing.T) {
+	newer, older := releasedBinary(t, "v0.51.1"), releasedBinary(t, "v0.44.0")
+	for _, kind := range []string{"local", "s3"} {
+		t.Run(kind, func(t *testing.T) {
+			s := newBudgetStore(t, kind)
+			s.run(t, currentBin, "budget", "set", "p", "--cost", "100000", "--volume", "100000")
+			start := bulkStart()
+			m := s.manager(t)
+			craftBulk(m, start, 0, 2)
+			persist(t, m)
+			ledger := s.accrualObjects(t)
+			require.NotEmpty(t, ledger)
+
+			unreadable := map[string][]byte{}
+			for k := range ledger {
+				if !strings.HasSuffix(k, ".lock") {
+					unreadable[k] = []byte(`{"format": 1, "entries": [`)
+				}
+			}
+			s.setAccrualObjects(t, unreadable)
+			m = s.manager(t)
+			craftBulk(m, start, 2, capRecords-4)
+			persist(t, m)
+			s.setAccrualObjects(t, ledger)
+
+			every := s.records(t)
+			require.Len(t, every, capRecords, "at the cap, none trimmed yet")
+			for _, bin := range []string{newer, older, newer} {
+				s.upload(t, bin, "p")
+				maps.Copy(every, s.records(t))
+			}
+			require.Len(t, s.records(t), capRecords, "each upload trimmed one")
+			require.Len(t, every, capRecords+3)
+
+			var want int64
+			for _, r := range every {
+				if r.ProjectID == "p" {
+					want += r.SizeBytes
+				}
+			}
+			var have int64
+			for _, e := range s.manager(t).AccrualLedger().Entries {
+				if e.Project == "p" {
+					have += e.RawBytes
+				}
+			}
+			assert.Equal(t, want, have, "every record of p once, the trimmed and the dropped")
+		})
+	}
 }
 
 // without is l without the entries ids holds.

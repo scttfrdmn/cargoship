@@ -15,7 +15,10 @@ package cost
 //     removed never moves them, and a settlement or adoption of a project is
 //     one object's write. Each object is written with a conditional PUT, as
 //     the legacy objects are. Its offline mirror is the sibling of the legacy
-//     mirror's file.
+//     mirror's file, which names the S3 location it mirrors (mirror_of): the
+//     mirror is the default local store's file, which another store's mirror
+//     can have written. It is served only for that location, and never saved
+//     from.
 //
 // Every document carries "format": 1. A document of a higher format was
 // written by a newer cargoship, and this one neither reads nor writes it
@@ -72,6 +75,9 @@ type accrualDoc struct {
 	Format  int                      `json:"format"`
 	Entries []AccrualEntry           `json:"entries,omitempty"`
 	Digests map[string]AccrualDigest `json:"digests,omitempty"`
+	// MirrorOf is the S3 location (s3://bucket/prefix) a local file mirrors,
+	// when an S3 store's mirror wrote it; empty for a local store's own.
+	MirrorOf string `json:"mirror_of,omitempty"`
 }
 
 // decodeAccrualDoc parses an accrual document. One of a format above
@@ -100,6 +106,12 @@ func decodeAccrualDoc(data []byte) (accrualDoc, error) {
 // sorted by project, start and id, so an unchanged ledger is the same bytes
 // and isn't written again.
 func encodeAccrualDoc(entries []AccrualEntry, digests map[string]AccrualDigest) ([]byte, error) {
+	return encodeMirrorDoc(entries, digests, "")
+}
+
+// encodeMirrorDoc is encodeAccrualDoc for a mirror of the S3 location
+// mirrorOf; empty for a document that is no mirror.
+func encodeMirrorDoc(entries []AccrualEntry, digests map[string]AccrualDigest, mirrorOf string) ([]byte, error) {
 	entries = slices.Clone(entries)
 	slices.SortFunc(entries, func(a, b AccrualEntry) int {
 		return cmp.Or(strings.Compare(a.Project, b.Project), a.Start.Compare(b.Start), strings.Compare(a.ID, b.ID))
@@ -107,7 +119,7 @@ func encodeAccrualDoc(entries []AccrualEntry, digests map[string]AccrualDigest) 
 	if len(digests) == 0 {
 		digests = nil
 	}
-	return json.MarshalIndent(accrualDoc{Format: accrualFormat, Entries: entries, Digests: digests}, "", "  ")
+	return json.MarshalIndent(accrualDoc{Format: accrualFormat, Entries: entries, Digests: digests, MirrorOf: mirrorOf}, "", "  ")
 }
 
 // accrualRead is one read of the accrual ledger.
@@ -119,6 +131,9 @@ type accrualRead struct {
 	// save from the read then doesn't settle: settling only bounds the
 	// ledger's size, and no total changes without it.
 	now time.Time
+	// mirror is a read the local mirror served, S3 being unreachable: a view
+	// only, which no save is made from (errAccrualFromMirror).
+	mirror bool
 }
 
 // accrualStore persists the accrual ledger. A save is a compare-and-swap
@@ -151,10 +166,13 @@ func (s localStore) accrualStore() accrualStore { return &localAccrualStore{budg
 func (s *s3Store) accrualStore() accrualStore {
 	a := &s3AccrualStore{client: s.client, bucket: s.bucket, prefix: s.prefix, ctx: s.ctx}
 	if s.mirror != nil {
-		a.mirror = &localAccrualStore{budget: *s.mirror}
+		a.mirror = &localAccrualStore{budget: *s.mirror, mirrorOf: a.location()}
 	}
 	return a
 }
+
+// location is the store's S3 location, as its mirror names it.
+func (s *s3AccrualStore) location() string { return "s3://" + s.bucket + "/" + s.prefix }
 
 // accrualSibling is the accrual ledger's file beside a local store's file:
 // budgets.json's is budgets.accrual.json, and a file not named .json gets
@@ -173,6 +191,11 @@ type localAccrualStore struct {
 	budget localStore
 	// clock is the store's clock; nil is time.Now.
 	clock func() time.Time
+	// mirrorOf is the S3 location this file mirrors, for an S3 store's
+	// mirror: a save names it in the file, and a load refuses a file that
+	// names another (or none), which is another store's ledger. Empty for a
+	// local store's own ledger, which reads the file whatever it names.
+	mirrorOf string
 }
 
 // file is the ledger's file.
@@ -193,36 +216,41 @@ func (s *localAccrualStore) now() time.Time {
 
 // loadAccrual reads the ledger. A missing file is an empty ledger with the
 // absent token. One that doesn't parse, or that Validate refuses, matches
-// ErrBudgetStoreCorrupt; one of a newer format, errAccrualNewerFormat.
+// ErrBudgetStoreCorrupt; one of a newer format, errAccrualNewerFormat. A
+// mirror's file that mirrors another location is an error too.
 func (s *localAccrualStore) loadAccrual() (accrualRead, error) {
 	path, err := s.file()
 	if err != nil {
 		return accrualRead{}, err
 	}
-	l, tok, err := readAccrualFile(path)
+	l, mirrorOf, tok, err := readAccrualFile(path)
 	if err != nil {
 		return accrualRead{}, err
+	}
+	if s.mirrorOf != "" && tok != localTokenAbsent && mirrorOf != s.mirrorOf {
+		return accrualRead{}, fmt.Errorf("accrual ledger %q mirrors %q, not %s", path, mirrorOf, s.mirrorOf)
 	}
 	return accrualRead{ledger: l, token: tok, now: s.now()}, nil
 }
 
-// readAccrualFile reads and checks the ledger file at path.
-func readAccrualFile(path string) (AccrualLedger, Token, error) {
+// readAccrualFile reads and checks the ledger file at path, and the S3
+// location it names as the one it mirrors.
+func readAccrualFile(path string) (AccrualLedger, string, Token, error) {
 	data, err := readStoreFile(path)
 	if os.IsNotExist(err) {
-		return AccrualLedger{}, localTokenAbsent, nil
+		return AccrualLedger{}, "", localTokenAbsent, nil
 	}
 	if err != nil {
-		return AccrualLedger{}, "", fmt.Errorf("read accrual ledger %q: %w", path, err)
+		return AccrualLedger{}, "", "", fmt.Errorf("read accrual ledger %q: %w", path, err)
 	}
 	d, err := decodeAccrualDoc(data)
 	if err == nil {
 		l := AccrualLedger{Entries: d.Entries, Digests: d.Digests}
 		if err = l.Validate(); err == nil {
-			return l, localToken(data), nil
+			return l, d.MirrorOf, localToken(data), nil
 		}
 	}
-	return AccrualLedger{}, "", accrualDocError(fmt.Sprintf("%q", path), err)
+	return AccrualLedger{}, "", "", accrualDocError(fmt.Sprintf("%q", path), err)
 }
 
 // accrualDocError is the error for an accrual document, where, that can't be
@@ -242,7 +270,7 @@ func (s *localAccrualStore) saveAccrual(l AccrualLedger, tok Token) error {
 	if err != nil {
 		return err
 	}
-	data, err := encodeAccrualDoc(l.Entries, l.Digests)
+	data, err := encodeMirrorDoc(l.Entries, l.Digests, s.mirrorOf)
 	if err != nil {
 		return fmt.Errorf("encode accrual ledger: %w", err)
 	}
@@ -251,7 +279,7 @@ func (s *localAccrualStore) saveAccrual(l AccrualLedger, tok Token) error {
 		return err
 	}
 	defer unlock()
-	_, current, err := readAccrualFile(path)
+	_, _, current, err := readAccrualFile(path)
 	if err != nil {
 		return err
 	}
@@ -314,8 +342,9 @@ type accrualObject struct {
 // Validate refuses, or that holds a project another shard should, matches
 // ErrBudgetStoreCorrupt; one of a newer format is errAccrualNewerFormat.
 // Neither is served from the mirror. When S3 can't be reached, a mirror that
-// was written is served, with an empty token, so a save from it can only
-// create objects, and no time, so it doesn't settle.
+// was written, for this location (localAccrualStore.mirrorOf), is served as
+// a view: marked as the mirror's, which no save is made from, with an empty
+// token and no time.
 func (s *s3AccrualStore) loadAccrual() (accrualRead, error) {
 	keys := s.keys()
 	objs := make([]accrualObject, len(keys))
@@ -334,7 +363,7 @@ func (s *s3AccrualStore) loadAccrual() (accrualRead, error) {
 		}
 		if s.mirror != nil && !errors.Is(o.err, context.Canceled) && !errors.Is(o.err, context.DeadlineExceeded) {
 			if r, err := s.mirror.loadAccrual(); err == nil && r.token != localTokenAbsent {
-				return accrualRead{ledger: r.ledger}, nil
+				return accrualRead{ledger: r.ledger, mirror: true}, nil
 			}
 		}
 		return accrualRead{}, fmt.Errorf("read accrual ledger s3://%s/%s: %w", s.bucket, keys[i], o.err)
@@ -358,7 +387,9 @@ func (s *s3AccrualStore) loadAccrual() (accrualRead, error) {
 		case i == 0 && (len(d.Entries) > 0 || len(d.Digests) > 0):
 			err = errors.New("meta.json holds entries or digests, which only the shards hold")
 		case i > 0:
-			err = misplaced(d, i-1)
+			if err = misplaced(d, i-1); err == nil {
+				err = AccrualLedger{Entries: d.Entries, Digests: d.Digests}.Validate()
+			}
 		}
 		if err != nil {
 			return accrualRead{}, accrualDocError("s3://"+s.bucket+"/"+key, err)
@@ -371,7 +402,7 @@ func (s *s3AccrualStore) loadAccrual() (accrualRead, error) {
 			l.Digests[p] = dg
 		}
 	}
-	if err := l.Validate(); err != nil {
+	if err := l.Validate(); err != nil { // across the shards: an entry id in two
 		return accrualRead{}, accrualDocError("s3://"+s.bucket+"/"+s.prefix+accrualDir, err)
 	}
 	tok, err := json.Marshal(etags)
@@ -536,14 +567,33 @@ func headerDate(h http.Header) time.Time {
 // read when another writer got in first. It never writes when the read
 // fails, so a ledger it can't read is never overwritten. It returns what it
 // wrote.
+//
+// wait backs off before each attempt after the first; nil is
+// mergeSaveDelay's backoff, cut short when the store's context ends (an S3
+// store's: the command's, which Ctrl-C cancels). Once it has ended, no
+// further attempt is made.
 func saveAccrualMerged(store accrualStore, apply func(accrualRead) (AccrualLedger, error), wait func(attempt int)) (AccrualLedger, error) {
+	ctx := context.Background()
+	if s, ok := store.(*s3AccrualStore); ok && s.ctx != nil {
+		ctx = s.ctx
+	}
 	if wait == nil {
-		wait = mergeSaveBackoff
+		wait = func(attempt int) {
+			t := time.NewTimer(mergeSaveDelay(attempt))
+			defer t.Stop()
+			select {
+			case <-t.C:
+			case <-ctx.Done():
+			}
+		}
 	}
 	var lastErr error
 	for attempt := range maxMergeSaveAttempts {
 		if attempt > 0 {
 			wait(attempt)
+			if err := ctx.Err(); err != nil {
+				return AccrualLedger{}, fmt.Errorf("save accrual ledger: %w (after %w)", err, lastErr)
+			}
 		}
 		r, err := store.loadAccrual()
 		if err != nil {

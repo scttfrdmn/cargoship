@@ -13,11 +13,12 @@ import (
 )
 
 // legacyRecord is an upload record as every release writes it: no stored
-// size, no operation id.
+// size, no operation id. Its cost is below what the table prices it at, so
+// it is adopted at the table's prices (adoptedEntry's floor doesn't apply).
 func legacyRecord(job, project, class string, size int64, at time.Time) CostRecord {
 	return CostRecord{
 		Timestamp: at, Operation: "upload", Service: "s3", Region: "us-east-1", StorageClass: class,
-		SizeBytes: size, SizeGB: float64(size) / float64(gib), Cost: 0.5, OriginalCost: 0.5, Currency: "USD",
+		SizeBytes: size, SizeGB: float64(size) / float64(gib), Cost: 0.0001, OriginalCost: 0.0001, Currency: "USD",
 		FileName: job, JobID: job, ProjectID: project,
 	}
 }
@@ -119,9 +120,10 @@ func TestAdoptLegacy_UnderAContract(t *testing.T) {
 
 // TestAdoptLegacy_CarriedTotals: the records a trim folded into carried
 // totals become one carried entry at the first save (§2.4), erring high:
-// STANDARD, on their raw bytes, from the first of them. Records trimmed
-// later that had entries are covered by them; records trimmed that no entry
-// stood for (the pathological old-only stretch) become another.
+// STANDARD, on their raw bytes, from the first of them, and the digest keeps
+// the totals as adoption saw them. Of the records trimmed later, one that
+// had an entry is marked as carried, its entry standing for it; one no entry
+// stood for (the pathological old-only stretch) gets another carried entry.
 func TestAdoptLegacy_CarriedTotals(t *testing.T) {
 	p := accrualPricer{contract: pricelist.NewContract(nil)}
 	first, last := day(2026, 3, 1), day(2026, 9, 1)
@@ -137,7 +139,8 @@ func TestAdoptLegacy_CarriedTotals(t *testing.T) {
 	assert.EqualValues(t, 5, c.Objects, "a record is an object at least")
 	assert.Equal(t, first, c.Start)
 	assert.Equal(t, CarriedForwardKey, c.UploadID)
-	assert.Equal(t, AccrualCount{Records: 5, Bytes: 50 * gib}, migrated.Digests["p"].Carried, "counted with the entry, in one object")
+	assert.Equal(t, AccrualSeen{Records: 5, Bytes: 50 * gib, First: first, Last: last}, migrated.Digests["p"].Carried,
+		"the totals as adoption saw them, with the entry, in one object")
 
 	again, _ := adoptLegacy(migrated, legacy, p, adoptNow.Add(time.Hour))
 	assert.Equal(t, migrated, again, "the carried records are covered: nothing more")
@@ -151,6 +154,7 @@ func TestAdoptLegacy_CarriedTotals(t *testing.T) {
 	require.NoError(t, got.Validate())
 	byID := entriesByID(t, got)
 	require.Len(t, byID, 3, "the migration's carried entry, the seen record's, and one for the unseen")
+	assert.Equal(t, AccrualLeftCarried, byID[AccrualID(seen)].Left, "the seen record's entry stands for it, carried")
 	var residual []AccrualEntry
 	for _, e := range got.Entries {
 		if e.Origin == AccrualCarried && e.ID != c.ID {
@@ -158,19 +162,84 @@ func TestAdoptLegacy_CarriedTotals(t *testing.T) {
 		}
 	}
 	require.Len(t, residual, 1)
-	assert.Equal(t, 3*gib, residual[0].RawBytes, "the unseen record's bytes: the carried bytes less what entries cover")
+	assert.Equal(t, 3*gib, residual[0].RawBytes, "the unseen record's bytes: the bytes carried since, less the seen record's")
 	assert.EqualValues(t, 1, residual[0].Objects)
-	assert.Equal(t, AccrualCount{Records: 6, Bytes: 53 * gib}, got.Digests["p"].Carried)
+	assert.Equal(t, seenOf(trimmed), got.Digests["p"].Carried)
+	assert.Equal(t, 55*gib, representedBytes(got, "p"), "every carried record once")
 
 	stable, _ := adoptLegacy(got, LedgerState{Carried: map[string]CarriedTotals{"p": trimmed}}, p, adoptNow)
 	assert.Equal(t, got, stable)
 }
 
+// TestAdoptLegacy_TheTrimmedBoundary: a record whose entry's start is the
+// carried totals' first or last record's time (one record trimmed: both) is
+// one they carry, its entry standing for it, so no carried entry counts it
+// again.
+func TestAdoptLegacy_TheTrimmedBoundary(t *testing.T) {
+	p := accrualPricer{contract: pricelist.NewContract(nil)}
+	c := CarriedTotals{Records: 2, SizeBytes: 3 * gib, First: day(2026, 3, 1), Last: day(2026, 3, 9)}
+	for name, at := range map[string]time.Time{"first": c.First, "last": c.Last} {
+		t.Run(name, func(t *testing.T) {
+			r := legacyRecord("r", "p", "STANDARD", 2*gib, at)
+			withR, _ := adoptLegacy(AccrualLedger{}, LedgerState{Records: []CostRecord{r}}, p, adoptNow)
+			got, _ := adoptLegacy(withR, LedgerState{Carried: map[string]CarriedTotals{"p": c}}, p, adoptNow)
+			require.NoError(t, got.Validate())
+			assert.Equal(t, AccrualLeftCarried, entriesByID(t, got)[AccrualID(r)].Left)
+			assert.Equal(t, 3*gib, representedBytes(got, "p"), "r once, and the other record by a carried entry")
+		})
+	}
+	t.Run("one record", func(t *testing.T) {
+		r := legacyRecord("r", "p", "STANDARD", 2*gib, day(2026, 3, 1))
+		withR, _ := adoptLegacy(AccrualLedger{}, LedgerState{Records: []CostRecord{r}}, p, adoptNow)
+		c := CarriedTotals{Records: 1, SizeBytes: 2 * gib, First: r.Timestamp, Last: r.Timestamp}
+		got, _ := adoptLegacy(withR, LedgerState{Carried: map[string]CarriedTotals{"p": c}}, p, adoptNow)
+		require.Len(t, got.Entries, 1, "no carried entry")
+		assert.Equal(t, AccrualLeftCarried, got.Entries[0].Left)
+	})
+}
+
+// TestAdoptLegacy_CarriedEntriesDiffer: two trims that each carry one record
+// no entry stands for, of the same size, give two carried entries, whose ids
+// differ: the totals they were made between do.
+func TestAdoptLegacy_CarriedEntriesDiffer(t *testing.T) {
+	p := accrualPricer{contract: pricelist.NewContract(nil)}
+	one := CarriedTotals{Records: 1, SizeBytes: gib, First: day(2026, 3, 1), Last: day(2026, 3, 1)}
+	two := CarriedTotals{Records: 2, SizeBytes: 2 * gib, First: day(2026, 3, 1), Last: day(2026, 3, 2)}
+	got := adoptSteps(AccrualLedger{}, p, LedgerState{Carried: map[string]CarriedTotals{"p": one}}, LedgerState{Carried: map[string]CarriedTotals{"p": two}})
+	require.NoError(t, got.Validate(), "each id once")
+	require.Len(t, entriesByID(t, got), 2)
+	assert.Equal(t, 2*gib, representedBytes(got, "p"))
+}
+
+// TestAdoptLegacy_CarriedSizeGB: carried totals with no byte count (folded
+// from records that have only SizeGB) are carried on their SizeGB.
+func TestAdoptLegacy_CarriedSizeGB(t *testing.T) {
+	p := accrualPricer{contract: pricelist.NewContract(nil)}
+	c := CarriedTotals{Records: 2, SizeGB: 5, First: day(2026, 3, 1), Last: day(2026, 3, 2)}
+	got, _ := adoptLegacy(AccrualLedger{}, LedgerState{Carried: map[string]CarriedTotals{"p": c}}, p, adoptNow)
+	require.Len(t, got.Entries, 1)
+	assert.Equal(t, 5*gib, got.Entries[0].RawBytes)
+}
+
+// TestAdoptLegacy_EachRecordOnceOnly: a record the legacy ledger holds twice
+// is adopted once, and one adoption can't price (a hand edit's negative
+// size) isn't adopted: its id is returned.
+func TestAdoptLegacy_EachRecordOnceOnly(t *testing.T) {
+	p := accrualPricer{contract: pricelist.NewContract(nil)}
+	r := legacyRecord("r", "p", "STANDARD", gib, day(2027, 1, 3))
+	bad := legacyRecord("bad", "p", "STANDARD", -1, day(2027, 1, 4))
+	got, skipped := adoptLegacy(AccrualLedger{}, LedgerState{Records: []CostRecord{r, r, bad}}, p, adoptNow)
+	require.NoError(t, got.Validate())
+	require.Len(t, got.Entries, 1)
+	assert.Equal(t, AccrualID(r), got.Entries[0].ID)
+	assert.Equal(t, []string{AccrualID(bad)}, skipped)
+}
+
 // TestAdoptLegacy_PrunesTrimmedDropped: a dropped entry's id is kept only
 // while its record is in the legacy ledger, where it stops the record being
-// adopted again. Once the record is trimmed, the id is pruned and counted
-// in the digest's Trimmed, so the carried records it stood for stay covered
-// and no carried entry counts them again.
+// adopted again. Once the record has left, the id is pruned, and a record
+// the carried totals carry that it stood for is counted with them, so no
+// carried entry counts it again.
 func TestAdoptLegacy_PrunesTrimmedDropped(t *testing.T) {
 	p := accrualPricer{contract: pricelist.NewContract(nil)}
 	old := legacyRecord("old", "p", "STANDARD", 4*gib, day(2026, 1, 5))
@@ -194,8 +263,7 @@ func TestAdoptLegacy_PrunesTrimmedDropped(t *testing.T) {
 	require.NoError(t, l.Validate())
 	legacy := LedgerState{
 		Records: []CostRecord{kept},
-		// old was trimmed; later wasn't (it is newer than the newest trimmed
-		// record: a snapshot taken before another writer saved it).
+		// old was trimmed into the carried totals; later left uncarried.
 		Carried: map[string]CarriedTotals{"p": {Records: 1, SizeBytes: 4 * gib, First: old.Timestamp, Last: day(2026, 2, 1)}},
 	}
 	got, _ := adoptLegacy(l, legacy, p, adoptNow)
@@ -205,27 +273,148 @@ func TestAdoptLegacy_PrunesTrimmedDropped(t *testing.T) {
 	for _, x := range d.Dropped {
 		ids = append(ids, x.ID)
 	}
-	assert.ElementsMatch(t, []string{AccrualID(kept), AccrualID(later), "reconciled"}, ids,
-		"only the trimmed record's id is pruned; an entry with no legacy record never is")
-	assert.Equal(t, AccrualCount{Records: 1, Bytes: 4 * gib}, d.Trimmed)
+	assert.ElementsMatch(t, []string{AccrualID(kept), "reconciled"}, ids,
+		"the ids of the records that left are pruned; one of a record still there, or with no legacy record, never is")
+	assert.Equal(t, seenOf(legacy.Carried["p"]), d.Carried)
 	assert.Empty(t, got.Entries, "the trimmed record is covered: no carried entry, and nothing adopted again")
 
 	again, _ := adoptLegacy(got, legacy, p, adoptNow)
 	assert.Equal(t, got, again)
 }
 
-// TestAdoptLegacy_ANewerRecordIsntTrimmed: a record missing from the legacy
-// snapshot because another writer saved it after the snapshot was read
-// (its entry is newer than the newest record trimmed) doesn't count as a
-// trimmed one, which would leave a trimmed record no entry stands for
-// uncounted (errs low).
-func TestAdoptLegacy_ANewerRecordIsntTrimmed(t *testing.T) {
+// representedBytes is the raw bytes l's entries of project stand for.
+func representedBytes(l AccrualLedger, project string) int64 {
+	var n int64
+	for _, e := range l.Entries {
+		if e.Project == project {
+			n += e.RawBytes
+		}
+	}
+	return n
+}
+
+// adoptSteps adopts each of steps into l in turn, as successive saves do.
+func adoptSteps(l AccrualLedger, p accrualPricer, steps ...LedgerState) AccrualLedger {
+	for _, s := range steps {
+		l, _ = adoptLegacy(l, s, p, adoptNow)
+	}
+	return l
+}
+
+// TestAdoptLegacy_AWipeOfTheCarriedTotals: a release before v0.47.0 drops
+// the carried totals when it saves, and a later trim starts them again from
+// nothing. The records the new totals carry are new ones, and a record no
+// entry stands for among them gets one, whether or not a save saw the totals
+// wiped (the #1768 review: 50 GiB against 53).
+func TestAdoptLegacy_AWipeOfTheCarriedTotals(t *testing.T) {
 	p := accrualPricer{contract: pricelist.NewContract(nil)}
-	newer := testEntry("newer", "p", config.StorageClassStandard, 7*gib, 1, day(2026, 12, 1))
-	legacy := LedgerState{Carried: map[string]CarriedTotals{"p": {Records: 1, SizeBytes: gib, First: day(2026, 1, 1), Last: day(2026, 1, 1)}}}
-	got, _ := adoptLegacy(AccrualLedger{Entries: []AccrualEntry{newer}}, legacy, p, adoptNow)
-	require.Len(t, got.Entries, 2)
-	assert.Equal(t, AccrualCount{Records: 1, Bytes: gib}, got.Digests["p"].Carried, "the trimmed record gets a carried entry")
+	migrated, _ := adoptLegacy(AccrualLedger{}, LedgerState{Carried: map[string]CarriedTotals{
+		"p": {Records: 5, SizeBytes: 50 * gib, First: day(2026, 1, 1), Last: day(2026, 2, 1)},
+	}}, p, adoptNow)
+	require.Equal(t, 50*gib, representedBytes(migrated, "p"))
+	retrimmed := LedgerState{Carried: map[string]CarriedTotals{
+		"p": {Records: 1, SizeBytes: 3 * gib, First: day(2026, 3, 1), Last: day(2026, 3, 1)},
+	}}
+	for name, steps := range map[string][]LedgerState{
+		"the wipe seen":     {{}, retrimmed},
+		"the wipe not seen": {retrimmed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := adoptSteps(migrated, p, steps...)
+			require.NoError(t, got.Validate())
+			assert.Equal(t, 53*gib, representedBytes(got, "p"))
+			assert.Equal(t, got, adoptSteps(got, p, retrimmed), "adopting again adopts nothing")
+		})
+	}
+}
+
+// TestAdoptLegacy_ARecordDroppedUncarried: a release before v0.47.0 trims
+// by dropping records, carrying nothing. A record it drops that has an entry
+// isn't one a later trim's carried totals count, though it is older than
+// their newest: the record they do count, which no entry stands for, gets
+// one (the #1768 review: 2 GiB against 6).
+func TestAdoptLegacy_ARecordDroppedUncarried(t *testing.T) {
+	p := accrualPricer{contract: pricelist.NewContract(nil)}
+	x := legacyRecord("x", "p", "STANDARD", 2*gib, day(2026, 1, 5))
+	withX, _ := adoptLegacy(AccrualLedger{}, LedgerState{Records: []CostRecord{x}}, p, adoptNow)
+	trimmedY := LedgerState{Carried: map[string]CarriedTotals{
+		"p": {Records: 1, SizeBytes: 4 * gib, First: day(2026, 2, 1), Last: day(2026, 2, 1)},
+	}}
+	for name, steps := range map[string][]LedgerState{
+		"the drop seen":     {{}, trimmedY},
+		"the drop not seen": {trimmedY},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := adoptSteps(withX, p, steps...)
+			require.NoError(t, got.Validate())
+			assert.Equal(t, 6*gib, representedBytes(got, "p"))
+			assert.Equal(t, got, adoptSteps(got, p, trimmedY), "adopting again adopts nothing")
+		})
+	}
+}
+
+// firstMonthList is what e books at list prices in the calendar month from
+// its start, a month's first day.
+func firstMonthList(e AccrualEntry) float64 {
+	return e.Cost(e.Start, e.Start.AddDate(0, 1, 0)).Total().ListCost
+}
+
+// TestAdoptLegacy_ErrsHighOnTheRecordsRegion: the fallback table is
+// us-east-1's, and a record's own list cost floors what its entry books in
+// its first month, so adoption never counts less for a record than the
+// legacy ledger did (the #1768 review). A record of another region priced
+// dearer than the table prices it has every price scaled up by as much; a
+// us-east-1 record priced dearer has only its requests scaled (the object
+// count adoption assumes missed some), its storage at the table's price; one
+// priced cheaper is adopted at the table's prices. So are carried totals
+// recorded dearer than their carried entry, as a whole.
+func TestAdoptLegacy_ErrsHighOnTheRecordsRegion(t *testing.T) {
+	p := accrualPricer{contract: pricelist.NewContract(nil)}
+	table := pricingfallback.StoragePrice(config.StorageClassStandard)
+	plain := p.adoptedEntry(legacyRecord("plain", "p", "STANDARD", 10*gib, day(2027, 1, 1)), adoptNow)
+	month := firstMonthList(plain)
+	require.Greater(t, 0.5, month, "the records below are dearer than the table, or the test tests nothing")
+
+	dear := legacyRecord("dear", "p", "STANDARD", 10*gib, day(2027, 2, 1))
+	dear.Region, dear.OriginalCost, dear.Cost = "sa-east-1", 0.5, 0.5
+	requests := legacyRecord("requests", "p", "STANDARD", 10*gib, day(2027, 3, 1))
+	requests.OriginalCost, requests.Cost = 0.5, 0.5
+	cheap := legacyRecord("cheap", "p", "STANDARD", 10*gib, day(2027, 4, 1))
+	cheap.Region, cheap.OriginalCost, cheap.Cost = "sa-east-1", month/2, month/2
+	got, _ := adoptLegacy(AccrualLedger{}, LedgerState{Records: []CostRecord{dear, requests, cheap}}, p, adoptNow)
+	require.NoError(t, got.Validate())
+	byID := entriesByID(t, got)
+
+	d := byID[AccrualID(dear)]
+	assert.InDelta(t, 0.5, firstMonthList(d), 1e-9, "another region's record: its own cost, for its first month")
+	assert.InDelta(t, table*0.5/month, d.Rate.List, 1e-12, "the table's rate, scaled as far as the record was dearer")
+	assert.InDelta(t, plain.OneTime.ListCost*0.5/month, d.OneTime.ListCost, 1e-12, "its requests too")
+
+	r := byID[AccrualID(requests)]
+	assert.InDelta(t, 0.5, firstMonthList(r), 1e-9, "a us-east-1 record: its own cost, for its first month")
+	assert.InDelta(t, table, r.Rate.List, 1e-12, "us-east-1's storage at the table's price")
+	assert.InDelta(t, 0.5-(month-plain.OneTime.ListCost), r.OneTime.ListCost, 1e-9, "what it cost beyond the table is requests")
+
+	c := byID[AccrualID(cheap)]
+	assert.InDelta(t, month, firstMonthList(c), 1e-12, "the table's, which is dearer")
+	assert.InDelta(t, table, c.Rate.List, 1e-12)
+
+	carried := CarriedTotals{Records: 2, SizeBytes: 10 * gib, Cost: 1, DiscountApplied: 0.2, First: day(2026, 3, 1), Last: day(2026, 3, 2)}
+	withCarried, _ := adoptLegacy(AccrualLedger{}, LedgerState{Carried: map[string]CarriedTotals{"q": carried}}, p, adoptNow)
+	require.Len(t, withCarried.Entries, 1)
+	assert.InDelta(t, 1.2, firstMonthList(withCarried.Entries[0]), 1e-9, "the carried records' list cost, for the whole of them")
+}
+
+// TestAdoptLegacy_SourcesAFlooredRate: a rate scaled up to a record's own
+// cost says so (RateRecord); one only whose requests were is the table's.
+func TestAdoptLegacy_SourcesAFlooredRate(t *testing.T) {
+	p := accrualPricer{contract: pricelist.NewContract(nil)}
+	dear := legacyRecord("dear", "p", "STANDARD", 10*gib, day(2027, 2, 1))
+	dear.Region, dear.OriginalCost, dear.Cost = "sa-east-1", 0.5, 0.5
+	requests := legacyRecord("requests", "p", "STANDARD", 10*gib, day(2027, 3, 1))
+	requests.OriginalCost, requests.Cost = 0.5, 0.5
+	assert.Equal(t, RateRecord, p.adoptedEntry(dear, adoptNow).Rate.Source)
+	assert.Equal(t, RateTable, p.adoptedEntry(requests, adoptNow).Rate.Source)
 }
 
 // TestApplyOwnEntries: a writer's own entries applied to a fresh read: one
@@ -248,7 +437,7 @@ func TestApplyOwnEntries(t *testing.T) {
 		Entries: []AccrualEntry{adopted},
 		Digests: map[string]AccrualDigest{"p": {SettledThrough: day(2027, 3, 1), Dropped: []AccrualDropped{{ID: "gone"}}}},
 	}
-	got, err := applyOwnEntries(fresh, []AccrualEntry{own, added, dropped})
+	got, err := applyOwnEntries(fresh, []AccrualEntry{own, added, dropped}, LedgerState{Records: []CostRecord{r}})
 	require.NoError(t, err)
 	require.NoError(t, got.Validate())
 	byID := entriesByID(t, got)
@@ -261,8 +450,30 @@ func TestApplyOwnEntries(t *testing.T) {
 	assert.Equal(t, day(2027, 3, 1), took.AccrueFrom, "the settled stretch stays settled")
 	assert.Contains(t, byID, "new")
 
-	_, err = applyOwnEntries(AccrualLedger{Entries: []AccrualEntry{own}}, []AccrualEntry{own})
+	_, err = applyOwnEntries(AccrualLedger{Entries: []AccrualEntry{own}}, []AccrualEntry{own}, LedgerState{Records: []CostRecord{r}})
 	require.NoError(t, err, "a retry after a partial write applies again cleanly")
+}
+
+// TestApplyOwnEntries_ARecordThatLeft: an entry this process hasn't saved,
+// whose record has left the legacy ledger since its save, is left out when
+// the record is one of the carried totals adoption has already seen (a
+// carried entry stands for it), and is added otherwise, for adoption to mark.
+func TestApplyOwnEntries_ARecordThatLeft(t *testing.T) {
+	rec := legacyRecord("inside", "p", "STANDARD", gib, day(2027, 1, 5))
+	inside := testEntry(AccrualID(rec), "p", config.StorageClassStandard, gib, 1, rec.Timestamp)
+	outside := testEntry("outside", "p", config.StorageClassStandard, gib, 1, day(2027, 2, 5))
+	fresh := AccrualLedger{Digests: map[string]AccrualDigest{"p": {
+		Carried: AccrualSeen{Records: 3, Bytes: 3 * gib, First: day(2027, 1, 1), Last: day(2027, 1, 31)},
+	}}}
+	got, err := applyOwnEntries(fresh, []AccrualEntry{inside, outside}, LedgerState{})
+	require.NoError(t, err)
+	byID := entriesByID(t, got)
+	assert.NotContains(t, byID, inside.ID)
+	assert.Contains(t, byID, "outside")
+
+	kept, err := applyOwnEntries(fresh, []AccrualEntry{inside}, LedgerState{Records: []CostRecord{rec}})
+	require.NoError(t, err)
+	assert.Len(t, kept.Entries, 1, "a record still in the legacy ledger: its entry is added")
 }
 
 // TestAccrualMerge_Commutes: two writers' saves, applied to the store in
@@ -284,7 +495,7 @@ func TestAccrualMerge_Commutes(t *testing.T) {
 	legacy := LedgerState{Records: []CostRecord{ra, rb, rOld}}
 	now := day(2027, 2, 10) // settles rOld's adoption, through 1 January
 	save := func(fresh AccrualLedger, own AccrualEntry) AccrualLedger {
-		l, err := applyOwnEntries(fresh, []AccrualEntry{own})
+		l, err := applyOwnEntries(fresh, []AccrualEntry{own}, legacy)
 		require.NoError(t, err)
 		l, _ = adoptLegacy(l, legacy, p, now)
 		l, err = l.Settle(SettlementBoundary(now), now)

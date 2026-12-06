@@ -1,10 +1,16 @@
 package cost
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -112,6 +118,7 @@ func TestLocalAccrualStore(t *testing.T) {
 	}{
 		{"unparseable", "{not json", ErrBudgetStoreCorrupt},
 		{"no format", `{"entries": []}`, ErrBudgetStoreCorrupt},
+		{"format 0", `{"format": 0, "entries": []}`, ErrBudgetStoreCorrupt},
 		{"refused by Validate", `{"format": 1, "entries": [{"id": "", "class": "STANDARD"}]}`, ErrBudgetStoreCorrupt},
 		{"a newer format", `{"format": 2, "entries": "a shape this build doesn't know"}`, errAccrualNewerFormat},
 	} {
@@ -140,7 +147,7 @@ func TestS3AccrualStore_Shards(t *testing.T) {
 	assert.True(t, r.now.IsZero(), "the fake sends no Date: no time, so no settling")
 
 	l := testLedger(t)
-	l.Digests = map[string]AccrualDigest{"alpha": {Carried: AccrualCount{Records: 2, Bytes: 10}}}
+	l.Digests = map[string]AccrualDigest{"alpha": {Carried: AccrualSeen{Records: 2, Bytes: 10, First: day(2026, 1, 1), Last: day(2026, 1, 2)}}}
 	require.NoError(t, store.saveAccrual(l, r.token))
 
 	shardOf := func(p string) string { return store.shardKey(accrualShard(p)) }
@@ -190,6 +197,13 @@ func TestS3AccrualStore_Refusals(t *testing.T) {
 			require.NoError(t, err)
 			return s.shardKey((accrualShard("alpha") + 1) % accrualShards), data
 		}, ErrBudgetStoreCorrupt},
+		{"refused by Validate", func(s *s3AccrualStore) (string, []byte) {
+			e := testEntry("a1", "alpha", config.StorageClassStandard, gib, 1, day(2027, 1, 5))
+			e.RawBytes = -1
+			data, err := encodeAccrualDoc([]AccrualEntry{e}, nil)
+			require.NoError(t, err)
+			return s.shardKey(accrualShard("alpha")), data
+		}, ErrBudgetStoreCorrupt},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFakeS3()
@@ -201,6 +215,21 @@ func TestS3AccrualStore_Refusals(t *testing.T) {
 			assert.Contains(t, err.Error(), key, "the error names the object")
 		})
 	}
+}
+
+// TestS3AccrualStore_AnIDInTwoShards: an entry id in two shards (each valid
+// alone) is refused: settling both copies would count its accrual twice.
+func TestS3AccrualStore_AnIDInTwoShards(t *testing.T) {
+	f := newFakeS3()
+	store := newTestS3Store(f).accrualStore().(*s3AccrualStore)
+	for _, project := range []string{"alpha", "beta"} {
+		data, err := encodeAccrualDoc([]AccrualEntry{testEntry("same", project, config.StorageClassStandard, gib, 1, day(2027, 1, 5))}, nil)
+		require.NoError(t, err)
+		key := store.shardKey(accrualShard(project))
+		f.objects[key], f.etags[key] = data, `"`+project+`"`
+	}
+	_, err := store.loadAccrual()
+	require.ErrorIs(t, err, ErrBudgetStoreCorrupt)
 }
 
 // deniedS3 is an s3API whose credentials may not get or put objects under
@@ -269,8 +298,11 @@ func (unreachableGetS3) GetObject(context.Context, *s3.GetObjectInput, ...func(*
 }
 
 // TestS3AccrualStore_Mirror: with S3 unreachable, a mirror that was written
-// is served, with no token (a save from it can only create objects) and no
-// time (it doesn't settle); one never written isn't (#1078).
+// for this location is served as a view (marked as the mirror's, which no
+// save is made from), with no token and no time (it doesn't settle); one
+// never written isn't (#1078), and nor is one another location's mirror
+// wrote, or a local store's own ledger in the same file (the mirror is the
+// default local store's file).
 func TestS3AccrualStore_Mirror(t *testing.T) {
 	f := newFakeS3()
 	mirror := localStore{path: filepath.Join(t.TempDir(), "budgets.json")}
@@ -287,21 +319,73 @@ func TestS3AccrualStore_Mirror(t *testing.T) {
 	got, err := down.loadAccrual()
 	require.NoError(t, err)
 	sameLedger(t, l, got.ledger, "the mirror")
+	assert.True(t, got.mirror, "a view, which no save is made from")
 	assert.Empty(t, got.token)
 	assert.True(t, got.now.IsZero())
+
+	elsewhere := newS3Store(context.Background(), unreachableGetS3{f}, "other-bucket", "team/", &mirror).accrualStore()
+	_, err = elsewhere.loadAccrual()
+	require.Error(t, err, "another location's mirror isn't served")
+
+	own := mirror.accrualStore()
+	r, err = own.loadAccrual()
+	require.NoError(t, err, "a local store reads the file, whatever it mirrors")
+	require.NoError(t, own.saveAccrual(r.ledger, r.token))
+	_, err = down.loadAccrual()
+	require.Error(t, err, "a local store's own ledger isn't served as the S3 store's mirror")
 }
 
-// substrateS3 is an S3 client on an in-process Substrate emulator, with a
-// bucket.
-func substrateS3(t *testing.T) *s3.Client {
+// TestS3AccrualStore_AStaleWriterConflicts: a save from a read before
+// another writer's write of the same shard is refused (If-Match its ETag at
+// the read), and the other writer's shard is left as it wrote it.
+func TestS3AccrualStore_AStaleWriterConflicts(t *testing.T) {
+	f := newFakeS3()
+	store := newTestS3Store(f).accrualStore().(*s3AccrualStore)
+	r, err := store.loadAccrual()
+	require.NoError(t, err)
+	require.NoError(t, store.saveAccrual(testLedger(t), r.token))
+
+	stale, err := store.loadAccrual()
+	require.NoError(t, err)
+	fresh, err := store.loadAccrual()
+	require.NoError(t, err)
+	l := fresh.ledger.clone()
+	l.Entries = append(l.Entries, testEntry("a2", "alpha", config.StorageClassStandard, gib, 1, day(2027, 2, 5)))
+	require.NoError(t, store.saveAccrual(l, fresh.token))
+	shard := store.shardKey(accrualShard("alpha"))
+	written := bytes.Clone(f.objects[shard])
+
+	s := stale.ledger.clone()
+	s.Entries = append(s.Entries, testEntry("a3", "alpha", config.StorageClassStandard, gib, 1, day(2027, 2, 6)))
+	require.ErrorIs(t, store.saveAccrual(s, stale.token), ErrBudgetStoreConflict)
+	assert.Equal(t, written, f.objects[shard], "the other writer's shard is as it wrote it")
+}
+
+// substrateS3At is an S3 client on an in-process Substrate emulator, with a
+// bucket, every response's Date header at, through a proxy, so a test can
+// tell S3's time from this host's; a zero at leaves the emulator's.
+func substrateS3At(t *testing.T, at time.Time) *s3.Client {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("the Substrate emulator: not in -short")
 	}
 	ts := substrate.StartTestServer(t)
+	endpoint := ts.URL
+	if !at.IsZero() {
+		target, err := url.Parse(ts.URL)
+		require.NoError(t, err)
+		proxy := httputil.NewSingleHostReverseProxy(target)
+		proxy.ModifyResponse = func(r *http.Response) error {
+			r.Header.Set("Date", at.UTC().Format(http.TimeFormat))
+			return nil
+		}
+		ps := httptest.NewServer(proxy)
+		t.Cleanup(ps.Close)
+		endpoint = ps.URL
+	}
 	client := s3.NewFromConfig(aws.Config{
 		Region:       "us-east-1",
-		BaseEndpoint: aws.String(ts.URL),
+		BaseEndpoint: aws.String(endpoint),
 		Credentials:  credentials.NewStaticCredentialsProvider("test", "test", ""),
 	}, func(o *s3.Options) { o.UsePathStyle = true })
 	_, err := client.CreateBucket(context.Background(), &s3.CreateBucketInput{Bucket: aws.String("accrual-test")})
@@ -309,25 +393,56 @@ func substrateS3(t *testing.T) *s3.Client {
 	return client
 }
 
+// storeTime is the time substrateS3At's responses give, far from this
+// host's.
+var storeTime = time.Date(2035, 1, 1, 12, 0, 0, 0, time.UTC)
+
+// everyShardLedger is a valid ledger with an entry in every shard.
+func everyShardLedger(t *testing.T) AccrualLedger {
+	t.Helper()
+	var l AccrualLedger
+	seen := map[int]bool{}
+	for i := 0; len(seen) < accrualShards; i++ {
+		project := fmt.Sprintf("project-%d", i)
+		if seen[accrualShard(project)] {
+			continue
+		}
+		seen[accrualShard(project)] = true
+		l.Entries = append(l.Entries, testEntry("e-"+project, project, config.StorageClassStandard, gib, 1, day(2027, 1, 5)))
+	}
+	require.NoError(t, l.Validate())
+	return l
+}
+
 // TestS3AccrualStore_DateHeader: the time a read gives, which settles the
-// ledger, is S3's (the Date header of its responses), not this host's, for
-// an absent ledger and for a written one; and the store's conditional
-// writes hold against a real S3 API.
+// ledger, is S3's (the Date header of its responses), not this host's: for
+// an absent ledger (404s), and for a ledger with every object written (GETs
+// alone); and the store's conditional writes hold against a real S3 API.
 func TestS3AccrualStore_DateHeader(t *testing.T) {
-	client := substrateS3(t)
+	client := substrateS3At(t, storeTime)
 	store := newS3Store(context.Background(), client, "accrual-test", "team/", nil).accrualStore()
 
 	r, err := store.loadAccrual()
 	require.NoError(t, err)
-	assert.WithinDuration(t, time.Now(), r.now, time.Minute, "a 404's Date")
+	assert.Equal(t, storeTime, r.now, "a 404's Date")
 	require.Equal(t, time.UTC, r.now.Location())
 
-	l := testLedger(t)
+	l := everyShardLedger(t)
 	require.NoError(t, store.saveAccrual(l, r.token))
-	require.ErrorIs(t, store.saveAccrual(AccrualLedger{}, r.token), ErrBudgetStoreConflict)
+	require.ErrorIs(t, store.saveAccrual(AccrualLedger{}, r.token), ErrBudgetStoreConflict, "If-None-Match")
 
 	got, err := store.loadAccrual()
 	require.NoError(t, err)
 	sameLedger(t, l, got.ledger, "round trip")
-	assert.WithinDuration(t, time.Now(), got.now, time.Minute, "a GET's Date")
+	assert.Equal(t, storeTime, got.now, "the GETs' Date, with every object there")
+
+	stale := got
+	again, err := store.loadAccrual()
+	require.NoError(t, err)
+	changed := again.ledger.clone()
+	changed.Entries[0].RawBytes++
+	require.NoError(t, store.saveAccrual(changed, again.token))
+	moved := stale.ledger.clone()
+	moved.Entries[0].RawBytes += 2
+	require.ErrorIs(t, store.saveAccrual(moved, stale.token), ErrBudgetStoreConflict, "If-Match")
 }

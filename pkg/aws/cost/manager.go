@@ -244,6 +244,12 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 	// A store that cannot be read is fatal (#1031): continuing with an empty state
 	// would silently stop enforcing every budget, and the next save would replace
 	// the store with that empty state.
+	//
+	// #1472: the accrual ledger beside the store is read first, and every legacy
+	// record adopted into it: a record another writer trimmed between the reads
+	// is then one that left, never one adopted again (accrualBook).
+	book := &accrualBook{store: accrualStoreFor(store), pricer: accrualPricer{contract: pricingMgr.contract}}
+	accrual, accrualErr := book.read()
 	state, _, err := store.Load()
 	if err != nil {
 		return nil, fmt.Errorf("load budgets: %w", err)
@@ -307,10 +313,11 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 	// Budgets that came from the config file are part of the baseline, so they
 	// are not copied into the store unless this process changes them.
 	m.baseline = fingerprintLedger(m.currentState())
-	// #1472: the accrual ledger beside the store, every legacy record adopted.
 	// One it can't read is warned of, and the legacy store carries on.
-	m.accrual = &accrualBook{store: accrualStoreFor(store), pricer: accrualPricer{contract: pricingMgr.contract}, logger: m.logger}
-	m.accrual.load(state)
+	book.logger = m.logger
+	book.readLegacy = func() (LedgerState, Token, error) { return m.store.Load() }
+	book.loadFrom(accrual, accrualErr, state)
+	m.accrual = book
 	return m, nil
 }
 
@@ -395,13 +402,12 @@ func (m *Manager) saveLedger() (LedgerState, error) {
 // returned: nothing enforces the accrual ledger yet (#1475), the records are
 // saved, and a later load adopts them.
 func (m *Manager) saveRecorded() error {
-	saved, err := m.saveLedger()
-	if err != nil {
+	if _, err := m.saveLedger(); err != nil {
 		return err
 	}
 	book := m.accrualBook()
 	book.wait = m.saveWait
-	_ = book.save(saved) // warned of
+	_ = book.save() // warned of; it reads the store again, after the accrual ledger
 	return nil
 }
 
@@ -483,6 +489,8 @@ func (m *Manager) Reload() error {
 	if m.store == nil {
 		m.store = localStore{}
 	}
+	book := m.accrualBook()
+	accrual, accrualErr := book.read() // before the store: adoptLegacy's precondition
 	fresh, _, err := m.store.Load()
 	if err != nil {
 		return fmt.Errorf("reload budgets: %w", err)
@@ -502,7 +510,7 @@ func (m *Manager) Reload() error {
 	m.reporter.SeedCarried(state.Carried)
 	m.adoptAlertConfig(state.AlertConfig)
 	m.baseline = fingerprintLedger(view)
-	m.accrualBook().load(state) // one it can't read is warned of
+	book.loadFrom(accrual, accrualErr, state) // one it can't read is warned of
 	return nil
 }
 
