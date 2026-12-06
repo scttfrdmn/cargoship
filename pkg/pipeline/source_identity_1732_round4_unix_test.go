@@ -70,20 +70,3 @@ func TestScan_RecordsTheSizeAndTimesOfTheFileItIdentifies(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, atime.Equal(inTime), "its access time, not %s", atime)
 }
-
-// TestSourceIdentity_OnSMBLeavesOutTheInodeNumber pins the fourth item of
-// round 4. Linux's SMB client makes up inode numbers when the server gives
-// none it can use (noserverino, which it also falls back to by itself), and
-// makes up another when the inode is evicted from its cache. So the same
-// file could have another inode number at the open than at the scan, and the
-// run failed on a NAS mount. On an SMB file system the identity is the
-// device and the birth time.
-func TestSourceIdentity_OnSMBLeavesOutTheInodeNumber(t *testing.T) {
-	const ext4 = 0xEF53
-	assert.Equal(t, "2049:12@5.000000006", sourceIdentity(2049, 12, ext4, "@5.000000006"))
-	for _, fs := range []int64{0xFF534D42, 0xFE534D42, 0x517B} { // cifs, smb3, the old smbfs
-		assert.Equal(t, "2049:-@5.000000006", sourceIdentity(2049, 12, fs, "@5.000000006"), "f_type %#x", fs)
-		assert.Equal(t, sourceIdentity(2049, 12, fs, "@5.000000006"), sourceIdentity(2049, 99, fs, "@5.000000006"),
-			"another inode number for the same file on f_type %#x", fs)
-	}
-}

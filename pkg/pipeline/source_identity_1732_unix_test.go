@@ -92,7 +92,7 @@ func TestScan_ReadsEachIdentityInTheDirectoryTheWalkIsIn(t *testing.T) {
 
 			archived, said := archive1711(t, src, file)
 			assert.NotContains(t, archived, secretContent1711, "a file from outside the tree must not be archived")
-			assert.Contains(t, said, "isn't the file the scan found", "the swap must be reported")
+			assert.Contains(t, said, "its identity (device and inode) changed since the scan", "the swap must be reported")
 		})
 	}
 }

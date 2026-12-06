@@ -69,24 +69,20 @@ type fileAttributeTagInfo struct {
 	ReparseTag     uint32
 }
 
-// scanMode is the type of the object h is open on, as the scan treats it:
-// os.ModeSymlink for a link (a name-surrogate reparse point), os.ModeDir for
-// a directory, and 0 for any other file. A reparse point that isn't a link
-// (a deduplicated or cloud file) is left for the open to judge.
+// scanMode is the type of the object h is open on, as the scan treats it
+// (windowsScanMode).
 func scanMode(h windows.Handle) (os.FileMode, error) {
 	var info fileAttributeTagInfo
 	if err := windows.GetFileInformationByHandleEx(h, windows.FileAttributeTagInfo, (*byte)(unsafe.Pointer(&info)),
 		uint32(unsafe.Sizeof(info))); err != nil {
 		return 0, err
 	}
-	switch {
-	case info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 && info.ReparseTag&reparseTagNameSurrogate != 0:
-		return os.ModeSymlink, nil
-	case info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0:
-		return os.ModeDir, nil
-	}
-	return 0, nil
+	return windowsScanMode(info.FileAttributes, info.ReparseTag), nil
 }
+
+// identityFields is what a source file's identity is made of here, for a
+// message.
+const identityFields = "volume and file ID"
 
 // entryIdentity is what the scan records of name in parent (scanStat): its
 // identity (#1711 review: its volume serial number and file ID; Go's Lstat on
@@ -207,12 +203,14 @@ func openBelowRoot(_ context.Context, sourceDir, rel, fullPath string, _ bool) (
 		if err != nil {
 			return nil, &os.PathError{Op: "stat", Path: fullPath, Err: err}
 		}
-		component := filepath.Join(parts[:i+1]...)
+		// #1732 review round 5: by the scan's rule, so a OneDrive folder is
+		// read through, and a link isn't.
+		var tag uint32
 		if attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-			return nil, reparsePointError(fullPath, component, reparseTagOf(h))
+			tag = reparseTagOf(h)
 		}
-		if attrs&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
-			return nil, fmt.Errorf("refusing to read %q: %s on its path is no longer a directory", fullPath, component)
+		if err := windowsPathDir(fullPath, filepath.Join(parts[:i+1]...), attrs, tag); err != nil {
+			return nil, err
 		}
 		dir = h
 	}
@@ -229,7 +227,7 @@ func openBelowRoot(_ context.Context, sourceDir, rel, fullPath string, _ bool) (
 	case attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0:
 		tag := reparseTagOf(h)
 		_ = windows.CloseHandle(h)
-		return nil, reparsePointError(fullPath, "", tag)
+		return nil, reparsePointError(fullPath, tag)
 	case attrs&windows.FILE_ATTRIBUTE_DIRECTORY != 0:
 		_ = windows.CloseHandle(h)
 		return nil, notRegularFile(fullPath, os.ModeDir)

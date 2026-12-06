@@ -116,7 +116,10 @@ func TestArchiverStage_AFileRenamedOverTheScannedOneIsNotArchived(t *testing.T) 
 
 			archived, said := archive1711(t, src, file)
 			assert.NotContains(t, archived, secretContent1711, "a file renamed over the scanned one must not be archived")
-			assert.Contains(t, said, "isn't the file the scan found", "the swap must be reported")
+			// #1732 review round 5: it says the identity changed, and that a
+			// network or FUSE file system can change it with no replacement.
+			assert.Contains(t, said, "changed since the scan", "the swap must be reported")
+			assert.Contains(t, said, "on a network or FUSE file system", "with what else changes an identity")
 		})
 	}
 

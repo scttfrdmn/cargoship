@@ -278,19 +278,46 @@ const (
 	smbSuperMagic  = 0x517B
 )
 
+// The statfs f_type of the Linux file systems that set a file's birth time
+// once, when it is created (#1732 review round 5): ext2/3/4
+// (EXT4_SUPER_MAGIC), xfs, btrfs and tmpfs.
+const (
+	ext4SuperMagic  = 0xEF53
+	xfsSuperMagic   = 0x58465342
+	btrfsSuperMagic = 0x9123683E
+	tmpfsMagic      = 0x01021994
+)
+
+// identityFields is what a source file's identity is made of here, for a
+// message.
+const identityFields = "device and inode"
+
 // sourceIdentity is a source file's identity (#1711 review): its device and
-// inode number, and birth, its birth time ("@sec.nsec") where one is kept
-// that nothing can change, or "" (#1732 review rounds 3 and 4). On a file
-// system of type fsType (statfs's f_type; 0 where it isn't read) that is
-// Linux's SMB client, the inode number is left out (#1732 review round 4):
-// the client makes inode numbers up when the server gives none it can use
-// (noserverino, which it also falls back to by itself), and makes up another
-// for the same file once its inode is evicted from the cache. There the
-// identity is the device and the birth time, the server's creation time.
+// inode number and, on a file system of type fsType (statfs's f_type; 0
+// where it isn't read) that sets it once, birth, the birth time statx gave
+// ("@sec.nsec", or "") (#1732 review rounds 3 to 5).
+//
+// The birth time only tells a file apart from another given the inode number
+// of one removed between the scan and the read, so it is used only where it
+// is reliable. Round 5: on overlayfs a touch, append or chmod of a file in a
+// lower layer copies it up into a new inode, with a new birth time, and on
+// SMB the server can carry a removed file's creation time over to a new one
+// given its name (NTFS tunneling) or derive one from the file's other times
+// (Samba). Each false mismatch failed a whole backup.
+//
+// On Linux's SMB client the inode number is kept where the mount numbers
+// inodes from the server's file IDs (serverino, the default;
+// smbServerInodes), and left out where it makes them up (noserverino): there
+// the identity is the device alone, and a file renamed over the scanned one
+// isn't seen.
 func sourceIdentity(dev, ino uint64, fsType int64, birth string) string {
 	switch uint32(fsType) { //nolint:gosec // G115: f_type magics are 32 bits; a 32-bit f_type is negative
+	case ext4SuperMagic, xfsSuperMagic, btrfsSuperMagic, tmpfsMagic:
+		return fmt.Sprintf("%d:%d", dev, ino) + birth
 	case cifsSuperMagic, smb2SuperMagic, smbSuperMagic:
-		return fmt.Sprintf("%d:-", dev) + birth
+		if !smbServerInodes(dev) {
+			return fmt.Sprintf("%d:-", dev)
+		}
 	}
-	return fmt.Sprintf("%d:%d", dev, ino) + birth
+	return fmt.Sprintf("%d:%d", dev, ino)
 }

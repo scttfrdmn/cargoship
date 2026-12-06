@@ -15,3 +15,7 @@ package pipeline
 func statIdentity(dir int, name string) (scanStat, error) {
 	return fstatIdentity(dir, name, 0, "")
 }
+
+// smbServerInodes is false: only Linux's SMB client is told by its f_type
+// (sourceIdentity), which fstatIdentity isn't given here.
+func smbServerInodes(uint64) bool { return false }

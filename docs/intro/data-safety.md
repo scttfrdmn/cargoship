@@ -41,13 +41,28 @@ backup, upload from a filesystem snapshot, or pause the writers.
   so a file the upload excluded could be stored under the scanned file's name
   ([#1711](https://github.com/scttfrdmn/cargoship/issues/1711)).
 - **Nor is a file renamed over the scanned one.** The scan records each file's
-  identity: its device and inode, with its birth time on Linux, or on Windows
-  its volume and file ID. A read that opens a file with another identity is
-  refused the same way. This covers a file, or a directory on its path, moved
-  into the scanned one's place.
-  - On a Linux SMB (cifs) mount the identity is the device and the birth
-    time, without the inode number, which the SMB client can change for the
-    same file.
+  identity: its device and inode, or on Windows its volume and file ID. On
+  Linux's ext2/3/4, xfs, btrfs and tmpfs, which set a file's birth time once,
+  when it is created, the identity carries that too, so a new file given a
+  removed one's inode number isn't taken for it. A read that opens a file
+  with another identity is refused the same way. This covers a file, or a
+  directory on its path, moved into the scanned one's place.
+  - Elsewhere the birth time isn't used. On overlayfs a write to a file in a
+    lower layer (a `touch`, an append, a `chmod`) copies it up with a new
+    one, and an SMB server can carry a removed file's creation time over to
+    a new file given its name.
+  - On a Linux SMB (cifs) mount with `serverino`, the default, the inode
+    number is the server's file ID. With `noserverino` the client makes
+    inode numbers up, and can give the same file another one, so there the
+    identity is the device only. On such a mount the check is effectively
+    off: a file renamed over the scanned one isn't caught.
+  - An overlay mounted with `xino=off` whose layers are on different file
+    systems can change the device and inode of a file a write copies up (the
+    kernel's `Documentation/filesystems/overlayfs.rst`), so a copy-up there
+    between the scan and the read fails the run, loudly.
+  - Some FUSE file systems give the same file another inode number once the
+    kernel forgets it, which fails the run loudly too; see
+    [Troubleshooting](/reference/troubleshooting).
   - macOS and FreeBSD keep a birth time too, but setting a file's
     modification time before it moves it back, so it isn't used there.
   - The scan reads each identity in the directory it holds open, without

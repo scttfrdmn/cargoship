@@ -71,8 +71,12 @@ func openSource(ctx context.Context, sourceDir, fullPath, scanned string, wait b
 	}
 	id, err := openedIdentity(f)
 	if err == nil && id != scanned {
-		err = fmt.Errorf("refusing to read %q: it isn't the file the scan found (it, or a directory on its path, "+
-			"was replaced since the scan, as a rename does); upload it again", fullPath)
+		// #1732 review round 5: it said the file was replaced, and a network
+		// or FUSE file system can give the same file another identity.
+		err = fmt.Errorf("refusing to read %q: its identity (%s) changed since the scan. It, or a directory on its "+
+			"path, was replaced, as a rename does, or, on a network or FUSE file system, the file system gave the "+
+			"same file another identity: see \"identity changed since the scan\" at %s", fullPath, identityFields,
+			troubleshootingURL)
 	}
 	if err != nil {
 		_ = f.Close()
@@ -133,6 +137,10 @@ func notRegularFile(name string, mode os.FileMode) error {
 	return fmt.Errorf("refusing to read %q: not a regular file (%s)", name, mode.Type())
 }
 
+// troubleshootingURL is the troubleshooting guide, which explains the
+// identity check's refusal.
+const troubleshootingURL = "https://cargoship.app/reference/troubleshooting"
+
 // Windows reparse tags: the bit that marks a link (a symbolic link, a junction
 // or a mount point names another object), and IO_REPARSE_TAG_DEDUP, a file
 // Windows Data Deduplication has optimized.
@@ -141,19 +149,62 @@ const (
 	ioReparseTagDedup       = 0x80000013
 )
 
-// reparsePointError is openBelowRoot's refusal, on Windows, of component
-// (relative to the source root, or "" for the file itself) on fullPath's
-// path, a reparse point with tag (#1732 review round 4). A link, or a tag
-// that couldn't be read (0), is linkOnPathError. Any other reparse point was
-// one at the scan, too, which leaves it for the open to judge, so the error
-// says what it is rather than that it is "now a symlink".
-func reparsePointError(fullPath, component string, tag uint32) error {
+// The Windows file attributes the scan and the open judge a path's objects
+// by: FILE_ATTRIBUTE_DIRECTORY and FILE_ATTRIBUTE_REPARSE_POINT.
+const (
+	fileAttributeDirectory    = 0x10
+	fileAttributeReparsePoint = 0x400
+)
+
+// reparseIsLink reports whether a Windows reparse point with tag is a link,
+// which neither the scan nor the open follows (#1732 review round 5): a name
+// surrogate (IsReparseTagNameSurrogate: a symbolic link, a junction, a mount
+// point), or one whose tag couldn't be read (0). Any other reparse point is
+// what its attributes say: a OneDrive folder (0x9000601A) is a directory,
+// which both read through, as Go's Lstat does.
+func reparseIsLink(tag uint32) bool { return tag == 0 || tag&reparseTagNameSurrogate != 0 }
+
+// windowsScanMode is the type the scan gives an object on Windows with attrs
+// and, for a reparse point, tag: os.ModeSymlink for a link (reparseIsLink),
+// os.ModeDir for a directory, and 0 for any other file. A reparse point that
+// isn't a link and isn't a directory (a deduplicated or cloud file) is left
+// for the open to judge.
+func windowsScanMode(attrs, tag uint32) os.FileMode {
 	switch {
-	case tag == 0 || tag&reparseTagNameSurrogate != 0:
+	case attrs&fileAttributeReparsePoint != 0 && reparseIsLink(tag):
+		return os.ModeSymlink
+	case attrs&fileAttributeDirectory != 0:
+		return os.ModeDir
+	}
+	return 0
+}
+
+// windowsPathDir is openBelowRoot's judgement, on Windows, of component
+// (relative to the source root) on fullPath's path, opened with attrs and,
+// for a reparse point, tag: nil to open the next one in it, or the refusal.
+// It is windowsScanMode's rule (#1732 review round 5): every reparse point
+// on the path was refused, so each file under a OneDrive folder, which the
+// scan walks as a directory, failed the run.
+func windowsPathDir(fullPath, component string, attrs, tag uint32) error {
+	switch windowsScanMode(attrs, tag) {
+	case os.ModeSymlink:
 		return linkOnPathError(fullPath, component)
-	case component != "":
-		return fmt.Errorf("refusing to read %q: %s on its path is a reparse point (tag 0x%08X), not a directory "+
-			"cargoship reads through", fullPath, component, tag)
+	case os.ModeDir:
+		return nil
+	}
+	return fmt.Errorf("refusing to read %q: %s on its path is no longer a directory", fullPath, component)
+}
+
+// reparsePointError is openBelowRoot's refusal, on Windows, of the file
+// fullPath, a reparse point with tag (#1732 review round 4). A link
+// (reparseIsLink) is linkOnPathError. Any other reparse point was one at the
+// scan, too, which leaves it for the open to judge, so the error says what it
+// is rather than that it is "now a symlink". A directory on the path is
+// windowsPathDir's.
+func reparsePointError(fullPath string, tag uint32) error {
+	switch {
+	case reparseIsLink(tag):
+		return linkOnPathError(fullPath, "")
 	case tag == ioReparseTagDedup:
 		return fmt.Errorf("refusing to read %q: it is a deduplicated file (Windows Data Deduplication), which "+
 			"cargoship can't read safely; upload it from a copy on a volume without deduplication", fullPath)
