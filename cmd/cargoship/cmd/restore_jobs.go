@@ -203,12 +203,18 @@ func newRestoreJobsDownloadCmd() *cobra.Command {
 	var outputOverride string
 	var existing existingFileFlags // #915
 	var trustPlaintext bool        // #1560
+	var allowRelocated bool        // #1619
 
 	cmd := &cobra.Command{
 		Use:   "download <job-id>",
 		Short: "Download files from a ready restore job",
 		Long: `Download the files for a restore job whose Glacier restore has completed.
-The job must be in 'ready' status (run 'restore jobs check' first if unsure).`,
+The job must be in 'ready' status (run 'restore jobs check' first if unsure).
+
+A job saved by 'restore --allow-relocated' downloads the copied or moved
+upload as that restore read it. A job saved before v0.52.0 doesn't record the
+flag: its download is refused, and the job stays ready for a run with
+--allow-relocated.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			jobID := args[0]
@@ -261,8 +267,19 @@ The job must be in 'ready' status (run 'restore jobs check' first if unsure).`,
 
 			// #917: resolve the chain like `restore` does (#552); a plain download
 			// of an incremental version restored only its own changed files.
-			m, es, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID, false)
+			// #1619: the restore's --allow-relocated, saved with the job, or
+			// this run's, for a job saved before it was.
+			m, es, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID,
+				job.AllowRelocated || allowRelocated)
 			if err != nil {
+				var relocated *manifest.UploadIDMismatchError
+				if errors.As(err, &relocated) {
+					// Nothing was read: the job stays ready for a run with
+					// --allow-relocated, which the error's hint names.
+					job.Status = restore.JobStatusReady
+					_ = store.Save(job)
+					return fmt.Errorf("load manifest: %w", err)
+				}
 				job.Status = restore.JobStatusFailed
 				job.Error = err.Error()
 				_ = store.Save(job)
@@ -362,6 +379,7 @@ The job must be in 'ready' status (run 'restore jobs check' first if unsure).`,
 	cmd.Flags().StringVar(&outputOverride, "output", "", "Restore into this directory instead of the one saved with the job")
 	existing.add(cmd)
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext) // #1560
+	addAllowRelocatedFlag(cmd, &allowRelocated)         // #1619
 	return cmd
 }
 

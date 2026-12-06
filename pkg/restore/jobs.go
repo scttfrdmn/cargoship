@@ -64,6 +64,9 @@ type Job struct {
 	NoVerify bool `json:"no_verify,omitempty"`
 	// NewestNameWins repeats the restore's --newest-name-wins (#1433).
 	NewestNameWins bool `json:"newest_name_wins,omitempty"`
+	// AllowRelocated repeats the restore's --allow-relocated (#1619): the
+	// upload is a copy or a move of another, read from its own objects.
+	AllowRelocated bool `json:"allow_relocated,omitempty"`
 	// Region is the AWS region of the bucket.
 	Region string `json:"region"`
 	// Selection records what was targeted in the manifest.

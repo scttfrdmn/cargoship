@@ -331,6 +331,7 @@ Examples:
 							job.Prefix, job.UploadID = prefix, uploadID
 							job.Flatten, job.NoVerify = flatten, noVerify
 							job.NewestNameWins = existing.newestNameWins // #1433
+							job.AllowRelocated = allowRelocated          // #1619
 							jobErr = jobStore.Save(job)
 						}
 						if jobErr == nil {
