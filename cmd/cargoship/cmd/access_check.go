@@ -13,7 +13,6 @@ import (
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/access"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
-	s3pkg "github.com/scttfrdmn/cargoship/pkg/aws/s3"
 )
 
 // NewAccessCheckCmd creates the 'access-check' command: a read-only report on
@@ -29,7 +28,8 @@ func NewAccessCheckCmd() *cobra.Command {
 	)
 
 	cmd := &cobra.Command{
-		Use:   "access-check [s3://bucket/prefix]",
+		Use:   "access-check [s3://bucket/prefix ...]",
+		Args:  cobra.ArbitraryArgs, // #1646: each URL is checked
 		Short: "Report the access-control posture of a target bucket",
 		Long: `Report whether the bucket CargoShip writes to (or reads from) is exposed:
 public access, wildcard-principal grants in the bucket policy or ACL, object
@@ -44,6 +44,12 @@ check, that check reports "unknown" with the IAM action it needs, and the rest
 of the report still runs. Checks are bucket-level (a prefix is recorded for
 context but S3 policy/ACL/BPA/ownership apply to the whole bucket).
 
+Give several URLs and access-check reports on each in turn; with --format json
+it writes one JSON report per URL, one after another. Every URL is parsed
+before any bucket is checked. --bucket and --prefix apply to each URL: a
+--prefix gives a URL with no prefix its own, and a flag that disagrees with a
+URL is a usage error.
+
 Examples:
   # Report on a bucket/prefix
   cargoship access-check s3://my-bucket/archives
@@ -57,61 +63,71 @@ Examples:
   # Inspect a specific KMS key's policy instead of the bucket default
   cargoship access-check s3://my-bucket/archives --kms-key-id alias/cargoship
 
+  # Two buckets, each reported on
+  cargoship access-check s3://my-bucket/archives s3://my-other-bucket
+
 Exit Codes:
-  0 - Report produced (regardless of findings)
-  1 - Could not reach the bucket (missing/invalid credentials, no such bucket)
+  0 - Report produced (regardless of findings), for each URL given
+  1 - Could not reach the bucket, or any bucket given (missing/invalid credentials, no such bucket)
   2 - Usage error
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
 
-			if len(args) > 0 {
-				parsedBucket, parsedPrefix, err := s3pkg.ParseS3URL(args[0])
-				if err != nil {
-					return fmt.Errorf("%w: invalid S3 URL: %w", ErrUsage, err) // #1463
-				}
-				if bucket == "" {
-					bucket = parsedBucket
-				}
-				if prefix == "" {
-					prefix = parsedPrefix
-				}
-			}
-			if bucket == "" {
-				return fmt.Errorf("%w: bucket is required (provide an s3:// URL or --bucket)", ErrUsage) // #1463
+			// #1646: every URL is checked, not just the first, and all are
+			// parsed before any is checked.
+			targets, err := resolveBucketTargets(args, bucket, prefix)
+			if err != nil {
+				return err
 			}
 			if format != "table" && format != "json" {
 				return fmt.Errorf("%w: unsupported --format %q (want table or json)", ErrUsage, format)
 			}
 
-			// #986: --region, else AWS_REGION / the profile, else the bucket's
-			// own region; a configured region that isn't the bucket's is
-			// corrected on the first request.
-			cfg, err := loadAWSConfigForProfile(ctx, profile, region, bucket)
-			if err != nil {
-				return fmt.Errorf("failed to load AWS config: %w", err)
-			}
-			s3Client := newS3Client(cfg)
+			// checkOne checks one bucket. Its parameters stand in for the
+			// flags of the same names, which resolveBucketTargets applied.
+			checkOne := func(bucket, prefix string) error {
+				// #986: --region, else AWS_REGION / the profile, else the bucket's
+				// own region; a configured region that isn't the bucket's is
+				// corrected on the first request.
+				cfg, err := loadAWSConfigForProfile(ctx, profile, region, bucket)
+				if err != nil {
+					return fmt.Errorf("failed to load AWS config: %w", err)
+				}
+				s3Client := newS3Client(cfg)
 
-			checker := &access.Checker{
-				S3:       s3Client,
-				STS:      sts.NewFromConfig(cfg),
-				KMS:      newKMSClient(cfg, s3Client, bucket),
-				KMSKeyID: kmsKeyID,
-			}
-			report, err := checker.Check(ctx, bucket, prefix)
-			if err != nil {
-				return fmt.Errorf("access check failed: %w", err)
-			}
-			report.Region = cargoconfig.ClientBucketRegion(s3Client, bucket)
+				checker := &access.Checker{
+					S3:       s3Client,
+					STS:      sts.NewFromConfig(cfg),
+					KMS:      newKMSClient(cfg, s3Client, bucket),
+					KMSKeyID: kmsKeyID,
+				}
+				report, err := checker.Check(ctx, bucket, prefix)
+				if err != nil {
+					return fmt.Errorf("access check failed: %w", err)
+				}
+				report.Region = cargoconfig.ClientBucketRegion(s3Client, bucket)
 
-			if format == "json" {
-				enc := json.NewEncoder(os.Stdout)
-				enc.SetIndent("", "  ")
-				return enc.Encode(report)
+				// With several URLs, the JSON is a report per URL, one after another.
+				if format == "json" {
+					enc := json.NewEncoder(os.Stdout)
+					enc.SetIndent("", "  ")
+					return enc.Encode(report)
+				}
+				printAccessReport(report)
+				return nil
 			}
-			printAccessReport(report)
-			return nil
+
+			names := make([]string, len(targets))
+			for i, t := range targets {
+				names[i] = t.url
+			}
+			return eachTarget(cmd.ErrOrStderr(), names, "access checks failed", func(i int) error {
+				if i > 0 && format == "table" {
+					fmt.Println()
+				}
+				return checkOne(targets[i].bucket, targets[i].prefix)
+			})
 		},
 	}
 

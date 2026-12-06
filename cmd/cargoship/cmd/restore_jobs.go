@@ -42,6 +42,7 @@ job and trigger the download once the objects are ready.`,
 func newRestoreJobsListCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
+		Args:  cobra.NoArgs,
 		Short: "List all restore jobs",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			store, err := restore.NewDefaultStore()
@@ -89,6 +90,7 @@ func newRestoreJobsCheckCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "check [job-id]",
+		Args:  cobra.MaximumNArgs(1),
 		Short: "Check Glacier restore status for pending jobs",
 		Long: `Poll S3 for each pending job and mark jobs as 'ready' when all their chunks
 are accessible. If a job ID is given, only that job is checked.
@@ -389,6 +391,7 @@ func newRestoreJobsCleanCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "clean",
+		Args:  cobra.NoArgs,
 		Short: "Remove completed and failed restore jobs",
 		Long:  `Delete completed and failed restore jobs older than the given duration (default: 24h).`,
 		RunE: func(cmd *cobra.Command, _ []string) error {

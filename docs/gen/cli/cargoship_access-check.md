@@ -17,6 +17,12 @@ check, that check reports "unknown" with the IAM action it needs, and the rest
 of the report still runs. Checks are bucket-level (a prefix is recorded for
 context but S3 policy/ACL/BPA/ownership apply to the whole bucket).
 
+Give several URLs and access-check reports on each in turn; with --format json
+it writes one JSON report per URL, one after another. Every URL is parsed
+before any bucket is checked. --bucket and --prefix apply to each URL: a
+--prefix gives a URL with no prefix its own, and a flag that disagrees with a
+URL is a usage error.
+
 Examples:
   # Report on a bucket/prefix
   cargoship access-check s3://my-bucket/archives
@@ -30,14 +36,17 @@ Examples:
   # Inspect a specific KMS key's policy instead of the bucket default
   cargoship access-check s3://my-bucket/archives --kms-key-id alias/cargoship
 
+  # Two buckets, each reported on
+  cargoship access-check s3://my-bucket/archives s3://my-other-bucket
+
 Exit Codes:
-  0 - Report produced (regardless of findings)
-  1 - Could not reach the bucket (missing/invalid credentials, no such bucket)
+  0 - Report produced (regardless of findings), for each URL given
+  1 - Could not reach the bucket, or any bucket given (missing/invalid credentials, no such bucket)
   2 - Usage error
 
 
 ```
-cargoship access-check [s3://bucket/prefix] [flags]
+cargoship access-check [s3://bucket/prefix ...] [flags]
 ```
 
 ### Options

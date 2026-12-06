@@ -77,6 +77,7 @@ func newAlertsConfigCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "config",
+		Args:  cobra.NoArgs,
 		Short: "Show current alert configuration",
 		Long: `Display the current alert notification configuration.
 
@@ -179,6 +180,7 @@ func newAlertsTestCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "test",
+		Args:  cobra.NoArgs,
 		Short: "Test alert notification delivery",
 		Long: `Send a test alert to verify notification configuration.
 

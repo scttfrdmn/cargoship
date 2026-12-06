@@ -29,7 +29,8 @@ func NewVerifyCmd() *cobra.Command {
 	)
 
 	cmd := &cobra.Command{
-		Use:   "verify [s3://bucket/prefix/uploads/upload-id]",
+		Use:   "verify [s3://bucket/prefix/uploads/upload-id ...]",
+		Args:  cobra.ArbitraryArgs, // #1646: each URL is verified
 		Short: "Check an upload's manifest; with --deep, re-read and re-hash its stored data",
 		Long: `Verify the integrity of a CargoShip upload, at one of three depths.
 
@@ -72,6 +73,11 @@ before v0.44.0 can't be checked this way and gets a warning.
 verify reads no data, so it can't refuse the manifest; it reads how one data
 object is stored, and warns when --deep would refuse the manifest read.
 
+Give several upload URLs and verify checks each of them in turn, all of them
+whatever any one finds, and fails if any does. Every URL is parsed before any
+upload is read. --bucket, --prefix and --upload-id apply to each URL, and one
+that disagrees with a URL is a usage error.
+
 Examples:
   # Check the manifest (fast: reads no stored data)
   cargoship verify s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4
@@ -88,211 +94,231 @@ Examples:
   # Verbose output with detailed errors
   cargoship verify s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4 --verbose
 
+  # Two uploads, each checked
+  cargoship verify s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4 s3://my-bucket/cargoship/uploads/20261202-e5f6a7b8
+
 Exit Codes:
   0 - All checks passed
-  1 - Verification failed (errors found)
+  1 - Verification failed (errors found, in any upload given)
   2 - Usage error (no bucket or upload ID, an invalid S3 URL, an unknown flag)
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
 
-			// The S3 URL argument (Issue #98) or the flags, parsed the way info,
-			// list and delete parse them (#1210).
-			if err := resolveUploadTarget(args, &bucket, &prefix, &uploadID); err != nil {
+			// The S3 URL arguments (Issue #98) or the flags, parsed the way info,
+			// list and delete parse them (#1210). #1646: every URL is verified,
+			// not just the first, and all are parsed before any is verified.
+			targets, err := resolveUploadTargets(args, bucket, prefix, uploadID)
+			if err != nil {
 				return err
 			}
 
-			// Load AWS config
-			cfg, err := loadAWSConfig(ctx, region, bucket)
-			if err != nil {
-				return fmt.Errorf("failed to load AWS config: %w", err)
-			}
-
-			s3Client := newS3Client(cfg)
-			kmsClient := newKMSClient(cfg, s3Client, bucket)
-
-			// Download the manifest, decrypting it when the upload used
-			// --encrypt-manifest. DownloadFromS3WithDecryption transparently
-			// handles both plaintext (manifest.json.gz) and KMS-encrypted
-			// (manifest.encrypted.json.gz) manifests, so `verify` works on
-			// encrypted uploads instead of 404ing on the plaintext name (#474).
-			fmt.Printf("📥 Downloading manifest: s3://%s/%s/uploads/%s/\n", bucket, prefix, uploadID)
-			// #1426: a manifest that records another upload ID is refused
-			// unless --allow-relocated; it named the original's objects, so
-			// --deep checked those.
-			m, src, err := downloadUploadManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated)
-			if err != nil {
-				return fmt.Errorf("failed to download manifest from S3: %w", err)
-			}
-
-			fmt.Printf("✅ Manifest downloaded successfully\n")
-			// #1039: say which form was verified; a plaintext manifest is not authenticated.
-			fmt.Printf("   Manifest form: %s\n", src)
-			fmt.Print(relocatedNote(uploadID, src.RelocatedFrom))
-
-			// #554: an incremental upload is a chain of delta manifests linked
-			// by PreviousManifestID, resolved here. #1615: the storage guard
-			// judges the manifest read against the data it resolves to through
-			// the chain, so it is resolved before the check below.
-			chain := []*manifest.Manifest{m}
-			srcs := map[string]manifest.ManifestSource{m.UploadID: src}
-			if m.PreviousManifestID != "" {
-				fetch := func(ctx context.Context, id string) (*manifest.Manifest, error) {
-					pm, psrc, err := manifest.DownloadFromS3WithSource(ctx, s3Client, kmsClient, bucket, prefix, id)
-					if err == nil {
-						srcs[id] = psrc
-					}
-					return pm, err
+			// verifyOne verifies one upload. Its parameters stand in for the
+			// flags of the same names, which resolveUploadTargets applied.
+			verifyOne := func(bucket, prefix, uploadID string) error {
+				// Load AWS config
+				cfg, err := loadAWSConfig(ctx, region, bucket)
+				if err != nil {
+					return fmt.Errorf("failed to load AWS config: %w", err)
 				}
-				var cerr error
-				if chain, cerr = manifest.ResolveChain(ctx, m, fetch); cerr != nil {
-					return fmt.Errorf("failed to resolve incremental version chain: %w", cerr)
-				}
-			}
-			readChain := manifest.NewReadChain(prefix, chain, srcs)
-			if !deep {
-				// #1581: --deep checks this against every object it reads.
-				storage := manifest.NewManifestStorageGuard(s3Client, bucket, prefix, uploadID).Chain(readChain).Trust(trustPlaintext)
-				warnManifestStorage(ctx, os.Stdout, storage)
-			}
-			fmt.Println()
 
-			// Validate manifest using the validation framework (Issue #91).
-			//
-			// #554: the single-manifest validator's shard/ID-range and
-			// duplicate-chunk invariants hold only per-manifest, not on the merged
-			// view, so validate EACH version individually and then verify the full
-			// dataset (summary + --deep) against the merged effective manifest.
-			var validationResult *manifest.ValidationResult
-			if len(chain) > 1 {
-				fmt.Printf("🔗 Incremental version chain: %d versions\n", len(chain))
-				fmt.Printf("🔍 Validating each version...\n\n")
-				for _, orig := range chain {
-					v := manifest.NewValidator(orig)
-					var res *manifest.ValidationResult
-					if quick {
-						res = v.ValidateQuick()
-					} else {
-						res = v.Validate()
+				s3Client := newS3Client(cfg)
+				kmsClient := newKMSClient(cfg, s3Client, bucket)
+
+				// Download the manifest, decrypting it when the upload used
+				// --encrypt-manifest. DownloadFromS3WithDecryption transparently
+				// handles both plaintext (manifest.json.gz) and KMS-encrypted
+				// (manifest.encrypted.json.gz) manifests, so `verify` works on
+				// encrypted uploads instead of 404ing on the plaintext name (#474).
+				fmt.Printf("📥 Downloading manifest: s3://%s/%s/uploads/%s/\n", bucket, prefix, uploadID)
+				// #1426: a manifest that records another upload ID is refused
+				// unless --allow-relocated; it named the original's objects, so
+				// --deep checked those.
+				m, src, err := downloadUploadManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated)
+				if err != nil {
+					return fmt.Errorf("failed to download manifest from S3: %w", err)
+				}
+
+				fmt.Printf("✅ Manifest downloaded successfully\n")
+				// #1039: say which form was verified; a plaintext manifest is not authenticated.
+				fmt.Printf("   Manifest form: %s\n", src)
+				fmt.Print(relocatedNote(uploadID, src.RelocatedFrom))
+
+				// #554: an incremental upload is a chain of delta manifests linked
+				// by PreviousManifestID, resolved here. #1615: the storage guard
+				// judges the manifest read against the data it resolves to through
+				// the chain, so it is resolved before the check below.
+				chain := []*manifest.Manifest{m}
+				srcs := map[string]manifest.ManifestSource{m.UploadID: src}
+				if m.PreviousManifestID != "" {
+					fetch := func(ctx context.Context, id string) (*manifest.Manifest, error) {
+						pm, psrc, err := manifest.DownloadFromS3WithSource(ctx, s3Client, kmsClient, bucket, prefix, id)
+						if err == nil {
+							srcs[id] = psrc
+						}
+						return pm, err
 					}
-					if !res.Valid {
-						fmt.Printf("❌ Validation FAILED for version %s\n\n", orig.UploadID)
-						printValidationFailure(res, verbose)
-						return ErrSilent
+					var cerr error
+					if chain, cerr = manifest.ResolveChain(ctx, m, fetch); cerr != nil {
+						return fmt.Errorf("failed to resolve incremental version chain: %w", cerr)
 					}
 				}
-				fmt.Printf("✅ All %d versions structurally valid\n\n", len(chain))
-				// Resolve the full current dataset for the summary + deep verify.
-				m = manifest.MergeChain(chain)
-				// #1046: dataset-completeness used to be hard-coded true. It is now
-				// checked against the merged dataset.
-				validationResult = validateChainDataset(chain, m)
-			} else {
-				fmt.Printf("🔍 Validating manifest integrity...\n")
-				validator := manifest.NewValidator(m)
-				if quick {
-					fmt.Printf("   Mode: Quick validation (metadata only)\n\n")
-					validationResult = validator.ValidateQuick()
-				} else {
-					fmt.Printf("   Mode: Full validation (all checks)\n\n")
-					validationResult = validator.Validate()
-				}
-			}
-
-			// Display validation results
-			if validationResult.Valid {
-				fmt.Printf("✅ Validation: PASS\n\n")
-
-				// Display summary
-				fmt.Printf("📊 Dataset Summary:\n")
-				fmt.Printf("   Upload ID:        %s\n", m.UploadID)
-				fmt.Printf("   Total Files:      %s files\n", humanize.Comma(m.TotalFiles))
-				fmt.Printf("   Total Size:       %s\n", humanize.Bytes(uint64(m.TotalBytes)))
-				direct := m.IsDirectUpload()
-				if direct {
-					// #1310: a direct upload has no shards or chunks to count;
-					// its integrity rests on each file's own checksum.
-					fmt.Printf("   Storage:          %s\n", manifest.DirectStorageLabel)
-					fmt.Printf("   Checksums:        %s\n", directChecksumCoverage(m))
-				} else {
-					fmt.Printf("   Total Shards:     %d\n", m.ShardCount)
-					fmt.Printf("   Total Chunks:     %d\n", m.TotalChunks)
-					fmt.Printf("   Checksums:        %s\n", chunkedChecksumCoverage(m)) // #1329
+				readChain := manifest.NewReadChain(prefix, chain, srcs)
+				if !deep {
+					// #1581: --deep checks this against every object it reads.
+					storage := manifest.NewManifestStorageGuard(s3Client, bucket, prefix, uploadID).Chain(readChain).Trust(trustPlaintext)
+					warnManifestStorage(ctx, os.Stdout, storage)
 				}
 				fmt.Println()
 
-				// Show warnings if any
-				if validationResult.HasWarnings() {
-					fmt.Printf("⚠️  Warnings: %d\n", len(validationResult.Warnings))
-					if verbose {
-						fmt.Println()
-						for _, warning := range validationResult.Warnings {
-							fmt.Printf("   • %s\n", warning.Message)
+				// Validate manifest using the validation framework (Issue #91).
+				//
+				// #554: the single-manifest validator's shard/ID-range and
+				// duplicate-chunk invariants hold only per-manifest, not on the merged
+				// view, so validate EACH version individually and then verify the full
+				// dataset (summary + --deep) against the merged effective manifest.
+				var validationResult *manifest.ValidationResult
+				if len(chain) > 1 {
+					fmt.Printf("🔗 Incremental version chain: %d versions\n", len(chain))
+					fmt.Printf("🔍 Validating each version...\n\n")
+					for _, orig := range chain {
+						v := manifest.NewValidator(orig)
+						var res *manifest.ValidationResult
+						if quick {
+							res = v.ValidateQuick()
+						} else {
+							res = v.Validate()
 						}
-						fmt.Println()
+						if !res.Valid {
+							fmt.Printf("❌ Validation FAILED for version %s\n\n", orig.UploadID)
+							printValidationFailure(res, verbose)
+							return ErrSilent
+						}
+					}
+					fmt.Printf("✅ All %d versions structurally valid\n\n", len(chain))
+					// Resolve the full current dataset for the summary + deep verify.
+					m = manifest.MergeChain(chain)
+					// #1046: dataset-completeness used to be hard-coded true. It is now
+					// checked against the merged dataset.
+					validationResult = validateChainDataset(chain, m)
+				} else {
+					fmt.Printf("🔍 Validating manifest integrity...\n")
+					validator := manifest.NewValidator(m)
+					if quick {
+						fmt.Printf("   Mode: Quick validation (metadata only)\n\n")
+						validationResult = validator.ValidateQuick()
 					} else {
-						fmt.Printf("   💡 Use --verbose to see detailed warnings\n\n")
+						fmt.Printf("   Mode: Full validation (all checks)\n\n")
+						validationResult = validator.Validate()
 					}
 				}
 
-				// Show validation checks passed
-				if verbose {
-					fmt.Printf("✅ Checks Passed:\n")
-					for check, passed := range validationResult.Checks {
-						if passed {
-							fmt.Printf("   ✓ %s\n", check)
-						}
+				// Display validation results
+				if validationResult.Valid {
+					fmt.Printf("✅ Validation: PASS\n\n")
+
+					// Display summary
+					fmt.Printf("📊 Dataset Summary:\n")
+					fmt.Printf("   Upload ID:        %s\n", m.UploadID)
+					fmt.Printf("   Total Files:      %s files\n", humanize.Comma(m.TotalFiles))
+					fmt.Printf("   Total Size:       %s\n", humanize.Bytes(uint64(m.TotalBytes)))
+					direct := m.IsDirectUpload()
+					if direct {
+						// #1310: a direct upload has no shards or chunks to count;
+						// its integrity rests on each file's own checksum.
+						fmt.Printf("   Storage:          %s\n", manifest.DirectStorageLabel)
+						fmt.Printf("   Checksums:        %s\n", directChecksumCoverage(m))
+					} else {
+						fmt.Printf("   Total Shards:     %d\n", m.ShardCount)
+						fmt.Printf("   Total Chunks:     %d\n", m.TotalChunks)
+						fmt.Printf("   Checksums:        %s\n", chunkedChecksumCoverage(m)) // #1329
 					}
 					fmt.Println()
-				}
 
-				// Deep verification (#271): re-download stored objects and
-				// recompute checksums to confirm the DATA matches the manifest,
-				// not just that the manifest is internally consistent.
-				if deep {
-					// #1560: check each plaintext manifest against how its
-					// version's data is stored, as the data is read; #1615:
-					// each of the chain's, the one read above all.
-					storage := manifest.NewManifestStorageGuard(s3Client, bucket, prefix, uploadID).Chain(readChain).Trust(trustPlaintext)
-					if err := runDeepVerify(ctx, storage, storage, m, bucket, prefix, verbose); err != nil {
-						if errors.Is(err, manifest.ErrManifestDowngrade) {
-							return errors.Join(ErrSilent, err)
+					// Show warnings if any
+					if validationResult.HasWarnings() {
+						fmt.Printf("⚠️  Warnings: %d\n", len(validationResult.Warnings))
+						if verbose {
+							fmt.Println()
+							for _, warning := range validationResult.Warnings {
+								fmt.Printf("   • %s\n", warning.Message)
+							}
+							fmt.Println()
+						} else {
+							fmt.Printf("   💡 Use --verbose to see detailed warnings\n\n")
 						}
-
-						// runDeepVerify prints its own per-file diagnostics, so
-						// report failure by exit code alone. Returning instead of
-						// calling os.Exit lets PersistentPostRun close the CPU
-						// profile when --profile is set.
-						return ErrSilent
 					}
+
+					// Show validation checks passed
+					if verbose {
+						fmt.Printf("✅ Checks Passed:\n")
+						for check, passed := range validationResult.Checks {
+							if passed {
+								fmt.Printf("   ✓ %s\n", check)
+							}
+						}
+						fmt.Println()
+					}
+
+					// Deep verification (#271): re-download stored objects and
+					// recompute checksums to confirm the DATA matches the manifest,
+					// not just that the manifest is internally consistent.
+					if deep {
+						// #1560: check each plaintext manifest against how its
+						// version's data is stored, as the data is read; #1615:
+						// each of the chain's, the one read above all.
+						storage := manifest.NewManifestStorageGuard(s3Client, bucket, prefix, uploadID).Chain(readChain).Trust(trustPlaintext)
+						if err := runDeepVerify(ctx, storage, storage, m, bucket, prefix, verbose); err != nil {
+							if errors.Is(err, manifest.ErrManifestDowngrade) {
+								return errors.Join(ErrSilent, err)
+							}
+
+							// runDeepVerify prints its own per-file diagnostics, so
+							// report failure by exit code alone. Returning instead of
+							// calling os.Exit lets PersistentPostRun close the CPU
+							// profile when --profile is set.
+							return ErrSilent
+						}
+						return nil
+					}
+
+					// "verified" would overstate this: nothing was downloaded or hashed
+					// here. This path checks that the manifest is internally consistent
+					// and describes the files it claims; it does not touch the stored
+					// bytes. Saying "verified" here and then recommending --deep (which
+					// until #713 failed on healthy data) was actively misleading.
+					fmt.Printf("✅ Manifest is consistent and describes %s files\n", humanize.Comma(m.TotalFiles))
+					if len(m.Files) == 0 {
+						// #1046: say so, rather than leave "0 files" to be noticed.
+						fmt.Printf("⚠️  Note: %s. There is nothing in it to restore.\n", emptyUploadReason)
+						return nil
+					}
+					if direct {
+						fmt.Printf("   💡 Run with --deep to download each file's object and check it against its %s checksum\n", checksumName(m))
+						return nil
+					}
+					fmt.Printf("   💡 Run with --deep to download the stored data and check it against the manifest's checksums\n")
 					return nil
 				}
 
-				// "verified" would overstate this: nothing was downloaded or hashed
-				// here. This path checks that the manifest is internally consistent
-				// and describes the files it claims; it does not touch the stored
-				// bytes. Saying "verified" here and then recommending --deep (which
-				// until #713 failed on healthy data) was actively misleading.
-				fmt.Printf("✅ Manifest is consistent and describes %s files\n", humanize.Comma(m.TotalFiles))
-				if len(m.Files) == 0 {
-					// #1046: say so, rather than leave "0 files" to be noticed.
-					fmt.Printf("⚠️  Note: %s. There is nothing in it to restore.\n", emptyUploadReason)
-					return nil
-				}
-				if direct {
-					fmt.Printf("   💡 Run with --deep to download each file's object and check it against its %s checksum\n", checksumName(m))
-					return nil
-				}
-				fmt.Printf("   💡 Run with --deep to download the stored data and check it against the manifest's checksums\n")
-				return nil
+				// Validation failed
+				fmt.Printf("❌ Validation: FAIL\n\n")
+				printValidationFailure(validationResult, verbose)
+				// The failed checks are already printed; report failure through the
+				// exit code without a duplicate error line.
+				return ErrSilent
 			}
 
-			// Validation failed
-			fmt.Printf("❌ Validation: FAIL\n\n")
-			printValidationFailure(validationResult, verbose)
-			// The failed checks are already printed; report failure through the
-			// exit code without a duplicate error line.
-			return ErrSilent
+			return eachTarget(cmd.ErrOrStderr(), uploadTargetNames(targets), "uploads failed verification", func(i int) error {
+				t := targets[i]
+				if len(targets) > 1 {
+					if i > 0 {
+						fmt.Println()
+					}
+					fmt.Printf("━━━ Upload %d of %d: %s\n\n", i+1, len(targets), t.url)
+				}
+				return verifyOne(t.bucket, t.prefix, t.uploadID)
+			})
 		},
 	}
 

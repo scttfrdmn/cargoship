@@ -185,6 +185,7 @@ Each state file contains upload progress, configuration, and file hashes.
 func newResumeListCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "list",
+		Args:  cobra.NoArgs,
 		Short: "List all resumable uploads",
 		Long: `List all resumable uploads with their current progress.
 
@@ -233,6 +234,7 @@ func newResumeCleanCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "clean",
+		Args:  cobra.NoArgs,
 		Short: "Clean up old or completed upload states",
 		Long: `Remove old state files to free up disk space.
 

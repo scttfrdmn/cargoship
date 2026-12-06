@@ -45,6 +45,11 @@ before v0.44.0 can't be checked this way and gets a warning.
 verify reads no data, so it can't refuse the manifest; it reads how one data
 object is stored, and warns when --deep would refuse the manifest read.
 
+Give several upload URLs and verify checks each of them in turn, all of them
+whatever any one finds, and fails if any does. Every URL is parsed before any
+upload is read. --bucket, --prefix and --upload-id apply to each URL, and one
+that disagrees with a URL is a usage error.
+
 Examples:
   # Check the manifest (fast: reads no stored data)
   cargoship verify s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4
@@ -61,14 +66,17 @@ Examples:
   # Verbose output with detailed errors
   cargoship verify s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4 --verbose
 
+  # Two uploads, each checked
+  cargoship verify s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4 s3://my-bucket/cargoship/uploads/20261202-e5f6a7b8
+
 Exit Codes:
   0 - All checks passed
-  1 - Verification failed (errors found)
+  1 - Verification failed (errors found, in any upload given)
   2 - Usage error (no bucket or upload ID, an invalid S3 URL, an unknown flag)
 
 
 ```
-cargoship verify [s3://bucket/prefix/uploads/upload-id] [flags]
+cargoship verify [s3://bucket/prefix/uploads/upload-id ...] [flags]
 ```
 
 ### Options

@@ -232,6 +232,7 @@ func newBudgetListCmd(store *string) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "list",
+		Args:  cobra.NoArgs,
 		Short: "List all project budgets",
 		Long: `List all configured project budgets and their current status.
 
