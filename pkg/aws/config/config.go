@@ -193,8 +193,11 @@ type BudgetPeriod struct {
 	// Alert threshold (0.0-1.0, percentage of budget)
 	AlertThreshold float64 `yaml:"alert_threshold" json:"alert_threshold"`
 
-	// Volume alert threshold (0.0-1.0, percentage of volume quota)
-	// If not set, uses AlertThreshold for both cost and volume
+	// Volume alert threshold (0.0-1.0, a fraction of MaxVolumeGB). A volume
+	// threshold alert is sent once the volume recorded in the period is past
+	// it. 0 is no threshold alert; going over MaxVolumeGB still alerts, and
+	// so does a projection past it at the period's end. It has no fallback:
+	// AlertThreshold doesn't take its place.
 	VolumeAlertThreshold float64 `yaml:"volume_alert_threshold,omitempty" json:"volume_alert_threshold,omitempty"`
 }
 

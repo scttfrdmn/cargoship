@@ -218,6 +218,12 @@ CargoShip's Go library with one. `budget set` writes no budget period, and
 set with `--cost-alert 0` there is no cost threshold alert. The volume threshold
 has no such fallback.
 
+For such a program, a budget period's volume quota (`max_volume_gb`) alerts as
+a project's does: past its `volume_alert_threshold` (0 is no threshold alert),
+over the quota, and when the period's volume is projected past the quota at the
+period's end. It counts the volume recorded within the period, as the check
+before an upload does. Before v0.52.0 a period's volume quota never alerted.
+
 ## Checking status
 
 ```bash
