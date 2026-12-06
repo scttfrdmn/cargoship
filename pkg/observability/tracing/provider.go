@@ -4,6 +4,7 @@ package tracing
 import (
 	"context"
 	"fmt"
+	"os"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
@@ -61,7 +62,12 @@ func NewTracerProvider(ctx context.Context, cfg Config) (*sdktrace.TracerProvide
 	var exporter sdktrace.SpanExporter
 	switch cfg.ExporterType {
 	case "stdout":
+		// #1649: os.Stdout as it is now. The exporter's default is the
+		// os.Stdout of package init, so `upload --json --tracing`, which
+		// points os.Stdout at stderr while it runs, printed its spans on the
+		// real stdout, ahead of the JSON document.
 		exporter, err = stdouttrace.New(
+			stdouttrace.WithWriter(os.Stdout),
 			stdouttrace.WithPrettyPrint(),
 		)
 		if err != nil {
