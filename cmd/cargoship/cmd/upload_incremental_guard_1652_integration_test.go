@@ -146,14 +146,14 @@ func TestJudgeIncrementalParent_ARoleThatCantReadIt(t *testing.T) {
 
 	t.Run("its manifests but not its data", func(t *testing.T) {
 		var notes bytes.Buffer
-		err := judgeIncrementalParent(ctx, store(fleetRoleS3(e.s3, prefix, manifestObjectsOnly(prefix)), &notes), prev)
+		err := judgeIncrementalParent(ctx, store(fleetRoleS3(e.s3, prefix, manifestObjectsOnly(prefix)), &notes), prev, incrementalWay{})
 		require.Error(t, err, notes.String())
 		assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
 		assert.ErrorContains(t, err, "--trust-plaintext-manifest")
 	})
 	t.Run("neither", func(t *testing.T) {
 		var notes bytes.Buffer
-		require.NoError(t, judgeIncrementalParent(ctx, store(fleetRoleS3(e.s3, prefix, nil), &notes), prev))
+		require.NoError(t, judgeIncrementalParent(ctx, store(fleetRoleS3(e.s3, prefix, nil), &notes), prev, incrementalWay{}))
 		assert.Contains(t, notes.String(), "can't be read")
 		assert.Contains(t, notes.String(), v1)
 	})

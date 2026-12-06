@@ -41,7 +41,7 @@ func TestRefuseIncrementalDowngrade(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			prev := &manifest.Manifest{UploadID: "20261205-parent", Encryption: tt.enc}
-			err := refuseIncrementalDowngrade(prev, tt.kmsKeyID, tt.encryptManifest)
+			err := refuseIncrementalDowngrade(prev, tt.kmsKeyID, tt.encryptManifest, incrementalWay{})
 			if tt.want == "" {
 				assert.NoError(t, err)
 				return
@@ -51,8 +51,25 @@ func TestRefuseIncrementalDowngrade(t *testing.T) {
 			assert.ErrorContains(t, err, tt.want)
 			assert.ErrorContains(t, err, "upload 20261205-parent")
 			assert.ErrorContains(t, err, "without --incremental")
+			assertResumedWay(t, refuseIncrementalDowngrade(prev, tt.kmsKeyID, tt.encryptManifest, resumedWay), tt.want)
 		})
 	}
+}
+
+// resumedWay is the incrementalWay of a resumed upload.
+var resumedWay = incrementalWay{resumed: "20261206-resumed"}
+
+// assertResumedWay checks that err, a refusal of an upload resuming
+// resumedWay's, names --force-restart as the way past it, and neither pass,
+// a flag the resume keeps as the upload started, nor uploading without
+// --incremental, which it refuses (#1652 review round 3).
+func assertResumedWay(t *testing.T, err error, pass string) {
+	t.Helper()
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "--force-restart")
+	assert.ErrorContains(t, err, "upload 20261206-resumed")
+	assert.NotContains(t, err.Error(), "pass "+pass)
+	assert.NotContains(t, err.Error(), "upload without --incremental")
 }
 
 // TestRefuseHeadDowngrade pins the #1652 review's rule for the HEAD a new
@@ -63,16 +80,18 @@ func TestRefuseHeadDowngrade(t *testing.T) {
 	plain := &manifest.Manifest{UploadID: "u1", VersionOrdinal: 1}
 	encrypted := &manifest.Manifest{UploadID: "u2", VersionOrdinal: 2,
 		Encryption: &manifest.EncryptionMetadata{Enabled: true, DataKMSKeyID: key, ManifestEncrypted: true}}
-	assert.NoError(t, refuseHeadDowngrade(nil, "u1", "", false))
-	assert.NoError(t, refuseHeadDowngrade([]*manifest.Manifest{plain}, "u0", "", false))
-	assert.NoError(t, refuseHeadDowngrade([]*manifest.Manifest{encrypted}, "u2", "", false), "--prev-manifest's is judged elsewhere")
-	assert.NoError(t, refuseHeadDowngrade([]*manifest.Manifest{encrypted}, "u1", key, true))
-	err := refuseHeadDowngrade([]*manifest.Manifest{plain, encrypted}, "u1", key, false)
+	way := incrementalWay{}
+	assert.NoError(t, refuseHeadDowngrade(nil, "u1", "", false, way))
+	assert.NoError(t, refuseHeadDowngrade([]*manifest.Manifest{plain}, "u0", "", false, way))
+	assert.NoError(t, refuseHeadDowngrade([]*manifest.Manifest{encrypted}, "u2", "", false, way), "--prev-manifest's is judged elsewhere")
+	assert.NoError(t, refuseHeadDowngrade([]*manifest.Manifest{encrypted}, "u1", key, true, way))
+	err := refuseHeadDowngrade([]*manifest.Manifest{plain, encrypted}, "u1", key, false, way)
 	require.Error(t, err)
 	assert.Equal(t, ExitUsage, ExitCode(err))
 	assert.ErrorContains(t, err, "version 2 of this dataset (upload u2)")
 	assert.ErrorContains(t, err, "--encrypt-manifest")
 	assert.ErrorContains(t, err, "without --incremental")
+	assertResumedWay(t, refuseHeadDowngrade([]*manifest.Manifest{plain, encrypted}, "u1", key, false, resumedWay), "--encrypt-manifest")
 }
 
 // headsOnly is a manifest.S3ObjectReader whose HEADs head answers, by key,
@@ -128,7 +147,7 @@ func TestRefuseUnreadHeadDowngrade(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := refuseUnreadHeadDowngrade(context.Background(), tt.c, "b", "p", unread, tt.kmsKeyID, tt.encryptManifest)
+			err := refuseUnreadHeadDowngrade(context.Background(), tt.c, "b", "p", unread, tt.kmsKeyID, tt.encryptManifest, incrementalWay{})
 			if tt.want == "" {
 				assert.NoError(t, err)
 				return
@@ -139,6 +158,8 @@ func TestRefuseUnreadHeadDowngrade(t *testing.T) {
 			assert.ErrorContains(t, err, "cargoship-test can't decrypt")
 			assert.ErrorContains(t, err, tt.want)
 			assert.ErrorContains(t, err, "without --incremental")
+			assertResumedWay(t, refuseUnreadHeadDowngrade(context.Background(), tt.c, "b", "p", unread, tt.kmsKeyID,
+				tt.encryptManifest, resumedWay), "--kms-key-id")
 		})
 	}
 }

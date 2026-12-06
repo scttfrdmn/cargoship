@@ -710,31 +710,40 @@ func refuseEncryptionDowngrade(prev *manifest.Manifest, kmsKeyID string, encrypt
 		return nil
 	}
 	return refuseWeakerEncryption(prev, "the previous version (upload "+prev.UploadID+")",
-		"--force to start a new full version", kmsKeyID, encryptManifest)
+		passOr("--force to start a new full version"), kmsKeyID, encryptManifest)
 }
 
 // refuseWeakerEncryption fails a write of the next version of an encrypted
 // dataset with weaker encryption than prev's: its data under the bucket's
 // default encryption, or a plaintext manifest listing the changed files
 // (#990; `upload --incremental` too since #1652). A different key is
-// allowed (rotation). version names prev in the usage error, and remedy is
-// the way to write a version without that encryption deliberately, one that
-// doesn't build on prev.
-func refuseWeakerEncryption(prev *manifest.Manifest, version, remedy, kmsKeyID string, encryptManifest bool) error {
+// allowed (rotation). version names prev in the usage error, and way says
+// how past it, given pass, the flag that keeps the encryption, and keep,
+// what it keeps (passOr; #1652 review round 3: a resumed upload can't pass
+// it).
+func refuseWeakerEncryption(prev *manifest.Manifest, version string, way func(pass, keep string) string,
+	kmsKeyID string, encryptManifest bool) error {
 	if prev == nil || prev.Encryption == nil {
 		return nil
 	}
 	if prev.Encryption.DataKMSKeyID != "" && kmsKeyID == "" {
-		return fmt.Errorf("%w: %s stored its data under KMS key %s; "+
-			"pass --kms-key-id to keep encrypting this dataset, or %s without it",
-			ErrUsage, version, prev.Encryption.DataKMSKeyID, remedy)
+		return fmt.Errorf("%w: %s stored its data under KMS key %s; %s",
+			ErrUsage, version, prev.Encryption.DataKMSKeyID, way("--kms-key-id", "to keep encrypting this dataset"))
 	}
 	if prev.Encryption.ManifestEncrypted && !encryptManifest {
-		return fmt.Errorf("%w: %s has an encrypted manifest; "+
-			"pass --encrypt-manifest to keep its file names encrypted, or %s without it",
-			ErrUsage, version, remedy)
+		return fmt.Errorf("%w: %s has an encrypted manifest; %s",
+			ErrUsage, version, way("--encrypt-manifest", "to keep its file names encrypted"))
 	}
 	return nil
+}
+
+// passOr is refuseWeakerEncryption's way past for a writer that may pass the
+// flag: pass it, or remedy, the way to write a version without that
+// encryption deliberately, one that doesn't build on the version refused.
+func passOr(remedy string) func(pass, keep string) string {
+	return func(pass, keep string) string {
+		return fmt.Sprintf("pass %s %s, or %s without it", pass, keep, remedy)
+	}
 }
 
 // newSyncPipelineConfig builds the pipeline config for `cargoship sync`.

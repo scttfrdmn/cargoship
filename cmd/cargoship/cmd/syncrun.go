@@ -682,14 +682,17 @@ func (s syncManifestStore) guardedChain(ctx context.Context, latest *manifest.Ma
 // that, so the plaintext one may have replaced the encrypted one. It was
 // "has no manifest", which no retry gets past. #1652 review: only when no
 // encrypted one is there; a HEAD that failed otherwise (a 500, a timeout)
-// doesn't show that, and is returned.
+// doesn't show that, and is returned. Round 3: or when S3 refused it, as it
+// refuses a HEAD of a key that isn't there to a role without s3:ListBucket.
+// That refusal was returned, which a role that can't read the manifest goes
+// on past, so the plaintext one in its place was built on unchecked.
 func (s syncManifestStore) locateManifest(ctx context.Context, latest *manifest.Manifest, role chainRole) (manifest.ManifestSource, error) {
 	encrypted := latest.Encryption != nil && latest.Encryption.ManifestEncrypted
 	src, err := manifest.LocateManifest(ctx, s.s3, s.bucket, s.prefix, latest.UploadID, encrypted)
 	if err == nil {
 		return src, nil
 	}
-	if encrypted && noManifestThere(err) {
+	if encrypted && (noManifestThere(err) || s3Refused(err)) {
 		if plain, perr := manifest.LocateManifest(ctx, s.s3, s.bucket, s.prefix, latest.UploadID, false); perr == nil {
 			return manifest.ManifestSource{}, fmt.Errorf("%w: upload %s, %s, was written with an encrypted manifest, but "+
 				"s3://%s holds only a plaintext one, s3://%s/%s. Nothing authenticates a plaintext manifest, so it may have "+

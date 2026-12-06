@@ -761,13 +761,14 @@ Examples:
 				guarded := syncManifestStore{s3: s3Client, kms: readKMS, bucket: bucket, prefix: prefix,
 					parent: parentCheck{trust: trustPlaintext, notes: cmd.ErrOrStderr()}}
 				located := prevManifestLocated(s3Client, bucket, prefix)
+				way := incrementalWay{resumed: resumeUploadID} // #1652 review round 3
 				plan, err := planIncrementalFrom(ctx, prevLoaded, absPath, func(fctx context.Context, id string) (*manifest.Manifest, error) {
 					return manifest.DownloadFromS3(fctx, s3Client, bucket, prefix, id)
 				}, func(lctx context.Context, prev *manifest.Manifest) error {
 					if err := located(lctx, prev); err != nil {
 						return err
 					}
-					return refuseIncrementalDowngrade(prev, kmsKeyID, encryptManifest)
+					return refuseIncrementalDowngrade(prev, kmsKeyID, encryptManifest, way)
 				})
 				if err != nil {
 					return err
@@ -805,7 +806,7 @@ Examples:
 				if parent, err = incrementalParent(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, prevUploadID); err != nil {
 					return err
 				}
-				if err := judgeIncrementalParent(ctx, guarded, plan.prev); err != nil {
+				if err := judgeIncrementalParent(ctx, guarded, plan.prev, way); err != nil {
 					return err
 				}
 				// #1562: numbered after the dataset's HEAD, not after --prev-manifest.
@@ -815,10 +816,10 @@ Examples:
 				})
 				// #1652 review: and so no weaker than any version it follows as
 				// HEAD, nor than a manifest that can't be read, which may be one.
-				if err := refuseHeadDowngrade(heads.versions, prevUploadID, kmsKeyID, encryptManifest); err != nil {
+				if err := refuseHeadDowngrade(heads.versions, prevUploadID, kmsKeyID, encryptManifest, way); err != nil {
 					return err
 				}
-				if err := refuseUnreadHeadDowngrade(ctx, guarded.s3, bucket, prefix, heads.unread, kmsKeyID, encryptManifest); err != nil {
+				if err := refuseUnreadHeadDowngrade(ctx, guarded.s3, bucket, prefix, heads.unread, kmsKeyID, encryptManifest, way); err != nil {
 					return err
 				}
 			}
@@ -1772,13 +1773,13 @@ func prevManifestLocated(s3Client *s3.Client, bucket, prefix string) func(contex
 // its --prev-manifest (#1652; sync's rule, #990): under the bucket's default
 // encryption, or with a plaintext manifest listing the changed files. A
 // different key is allowed (rotation). A full upload, without --incremental,
-// is how to drop encryption deliberately.
-func refuseIncrementalDowngrade(prev *manifest.Manifest, kmsKeyID string, encryptManifest bool) error {
+// is how to drop encryption deliberately; way says how past a refusal.
+func refuseIncrementalDowngrade(prev *manifest.Manifest, kmsKeyID string, encryptManifest bool, way incrementalWay) error {
 	if prev == nil {
 		return nil
 	}
 	return refuseWeakerEncryption(prev, "the version this upload builds on (upload "+prev.UploadID+", --prev-manifest)",
-		"upload without --incremental to store a full version", kmsKeyID, encryptManifest)
+		way.encryption, kmsKeyID, encryptManifest)
 }
 
 // refuseHeadDowngrade fails an `upload --incremental` whose new version, the
@@ -1786,15 +1787,15 @@ func refuseIncrementalDowngrade(prev *manifest.Manifest, kmsKeyID string, encryp
 // encryption than heads, the versions it follows as HEAD (#1652 review;
 // datasetHeads.versions). Its encryption was held only to --prev-manifest's,
 // so a plaintext version written on an older plaintext one became HEAD above
-// an encrypted one.
-func refuseHeadDowngrade(heads []*manifest.Manifest, prevUploadID, kmsKeyID string, encryptManifest bool) error {
+// an encrypted one. way says how past a refusal.
+func refuseHeadDowngrade(heads []*manifest.Manifest, prevUploadID, kmsKeyID string, encryptManifest bool, way incrementalWay) error {
 	for _, h := range heads {
 		if h.UploadID == prevUploadID {
 			continue
 		}
 		version := fmt.Sprintf("version %d of this dataset (upload %s), numbered at or after --prev-manifest's, which this "+
 			"upload follows as the newest version,", h.VersionOrdinal, h.UploadID)
-		if err := refuseWeakerEncryption(h, version, "upload without --incremental to store a full version", kmsKeyID, encryptManifest); err != nil {
+		if err := refuseWeakerEncryption(h, version, way.encryption, kmsKeyID, encryptManifest); err != nil {
 			return err
 		}
 	}
@@ -1807,9 +1808,9 @@ func refuseHeadDowngrade(heads []*manifest.Manifest, prevUploadID, kmsKeyID stri
 // this role can't decrypt most of all, so the new version is held to the
 // encryption each is stored with, as HEAD requests show it (unreadEncryption).
 // They were left out, so a plaintext version was written above an encrypted
-// one that couldn't be read.
+// one that couldn't be read. way says how past a refusal.
 func refuseUnreadHeadDowngrade(ctx context.Context, c manifest.S3ObjectReader, bucket, prefix string,
-	unread []manifest.UnreadableManifest, kmsKeyID string, encryptManifest bool) error {
+	unread []manifest.UnreadableManifest, kmsKeyID string, encryptManifest bool, way incrementalWay) error {
 	if encryptManifest {
 		return nil // as strong as any: --encrypt-manifest needs --kms-key-id
 	}
@@ -1825,9 +1826,8 @@ func refuseUnreadHeadDowngrade(ctx context.Context, c manifest.S3ObjectReader, b
 			continue
 		}
 		return fmt.Errorf("%w: upload %s, a manifest under the destination that can't be read (%v), %s, and may be a "+
-			"version of this dataset that this upload would follow as its newest; pass %s to keep its encryption, make it "+
-			"readable and retry, or upload without --incremental to store a full version",
-			ErrUsage, u.UploadID, u.Err, what, pass)
+			"version of this dataset that this upload would follow as its newest; %s",
+			ErrUsage, u.UploadID, u.Err, what, way.unread(pass))
 	}
 	return nil
 }
@@ -1868,8 +1868,47 @@ func unreadEncryption(ctx context.Context, c manifest.S3ObjectReader, bucket, pr
 // the other --prev-manifest checks do.
 var incrementalRole = chainRole{name: "the version this upload builds on (--prev-manifest)", skipUnread: true}
 
-// incrementalFullVersion is the way past a refusal to build on a version.
-const incrementalFullVersion = "upload without --incremental to store every file as a full version that doesn't build on it"
+// incrementalWay says how past an `upload --incremental` refusal to build on
+// a version (#1652): pass the flags that keep its encryption, or upload
+// without --incremental to store a full version that doesn't build on it.
+// #1652 review round 3: a resumed upload can do neither, since a resume keeps
+// the --incremental and the encryption the upload started with
+// (resumeIncremental, resumeEncryption), so it is told to start over with
+// --force-restart. resumed is the ID of the upload a resume continues, ""
+// for a new upload.
+type incrementalWay struct{ resumed string }
+
+// encryption is refuseWeakerEncryption's way past: pass, the flag that keeps
+// keep, or a full version without it.
+func (w incrementalWay) encryption(pass, keep string) string {
+	if w.resumed == "" {
+		return passOr("upload without --incremental to store a full version")(pass, keep)
+	}
+	return fmt.Sprintf("a resume keeps the encryption upload %s started with, so use --force-restart to start a new "+
+		"upload, with %s %s, or without --incremental to store a full version without it", w.resumed, pass, keep)
+}
+
+// unread is refuseUnreadHeadDowngrade's way past: pass, the flags that keep
+// the encryption of a manifest that can't be read, or a full version.
+func (w incrementalWay) unread(pass string) string {
+	if w.resumed == "" {
+		return fmt.Sprintf("pass %s to keep its encryption, make it readable and retry, or upload without "+
+			"--incremental to store a full version", pass)
+	}
+	return fmt.Sprintf("make it readable and retry, or, as a resume keeps the encryption upload %s started with, use "+
+		"--force-restart to start a new upload, with %s to keep its encryption, or without --incremental to store a "+
+		"full version", w.resumed, pass)
+}
+
+// full is the way past a refusal of the version's chain: a full version that
+// doesn't build on it.
+func (w incrementalWay) full() string {
+	if w.resumed == "" {
+		return "upload without --incremental to store every file as a full version that doesn't build on it"
+	}
+	return "use --force-restart without --incremental to start a new upload that stores every file as a full " +
+		"version that doesn't build on it (a resume keeps --incremental)"
+}
 
 // judgeIncrementalParent judges the version chain an `upload --incremental`
 // builds on, prev's (the --prev-manifest), as a read of the dataset judges it
@@ -1880,20 +1919,20 @@ const incrementalFullVersion = "upload without --incremental to store every file
 // --trust-plaintext-manifest, which makes a refusal a note. A refusal wraps
 // manifest.ErrManifestDowngrade. A chain that can't be resolved, or checked,
 // is refused too (#1652 review): a version built on it might not restore the
-// files it doesn't change.
-func judgeIncrementalParent(ctx context.Context, store syncManifestStore, prev *manifest.Manifest) error {
+// files it doesn't change. way says how past a refusal.
+func judgeIncrementalParent(ctx context.Context, store syncManifestStore, prev *manifest.Manifest, way incrementalWay) error {
 	_, err := store.guardedChain(ctx, prev, incrementalRole)
 	if err == nil {
 		return nil
 	}
 	if ue := (*manifest.UnauthenticatedManifestError)(nil); errors.As(err, &ue) {
-		return fmt.Errorf("upload refused: %w; %s, or %s", err, trustPlaintextHint, incrementalFullVersion)
+		return fmt.Errorf("upload refused: %w; %s, or %s", err, trustPlaintextHint, way.full())
 	}
 	if errors.Is(err, manifest.ErrManifestDowngrade) {
-		return fmt.Errorf("upload refused: %w. A version built on it wouldn't restore: %s", err, incrementalFullVersion)
+		return fmt.Errorf("upload refused: %w. A version built on it wouldn't restore: %s", err, way.full())
 	}
 	return fmt.Errorf("upload refused: %w. Until that is fixed, a version built on it might not restore the files it "+
-		"doesn't change; fix it and retry, or %s", err, incrementalFullVersion)
+		"doesn't change; fix it and retry, or %s", err, way.full())
 }
 
 // uploadManifestExists reports whether upload uploadID has a final manifest,
