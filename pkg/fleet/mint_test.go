@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,6 +30,12 @@ type fakeIAM struct {
 	deletedUser     bool
 
 	localPolicies []iamtypes.Policy // returned by ListPolicies (Scope=Local)
+
+	// otherAttachments is how many principals but the writer's user hold
+	// the policy, in GetPolicy's AttachmentCount; getPolicyErr, when set,
+	// is what GetPolicy returns.
+	otherAttachments int32
+	getPolicyErr     error
 }
 
 func (f *fakeIAM) CreatePolicy(_ context.Context, in *iam.CreatePolicyInput, _ ...func(*iam.Options)) (*iam.CreatePolicyOutput, error) {
@@ -106,6 +113,22 @@ func (f *fakeIAM) ListPolicyVersions(_ context.Context, in *iam.ListPolicyVersio
 }
 func (f *fakeIAM) DeletePolicyVersion(_ context.Context, in *iam.DeletePolicyVersionInput, _ ...func(*iam.Options)) (*iam.DeletePolicyVersionOutput, error) {
 	return nil, iamAPIErr("DeleteConflict") // only the default version exists
+}
+
+// GetPolicy counts the writer's user, while it holds the policy and hasn't
+// detached it, and otherAttachments.
+func (f *fakeIAM) GetPolicy(_ context.Context, in *iam.GetPolicyInput, _ ...func(*iam.Options)) (*iam.GetPolicyOutput, error) {
+	arn := aws.ToString(in.PolicyArn)
+	f.calls = append(f.calls, "GetPolicy:"+arn)
+	if f.getPolicyErr != nil {
+		return nil, f.getPolicyErr
+	}
+	n := f.otherAttachments
+	if slices.ContainsFunc(f.attachedPolicies, func(p iamtypes.AttachedPolicy) bool { return aws.ToString(p.PolicyArn) == arn }) &&
+		!slices.Contains(f.detached, arn) {
+		n++
+	}
+	return &iam.GetPolicyOutput{Policy: &iamtypes.Policy{Arn: in.PolicyArn, AttachmentCount: aws.Int32(n)}}, nil
 }
 
 func iamAPIErr(code string) error { return &smithy.GenericAPIError{Code: code, Message: code} }

@@ -38,6 +38,7 @@ type IAMWriterAPI interface {
 	ListAttachedUserPolicies(ctx context.Context, in *iam.ListAttachedUserPoliciesInput, optFns ...func(*iam.Options)) (*iam.ListAttachedUserPoliciesOutput, error)
 	DetachUserPolicy(ctx context.Context, in *iam.DetachUserPolicyInput, optFns ...func(*iam.Options)) (*iam.DetachUserPolicyOutput, error)
 	DeletePolicy(ctx context.Context, in *iam.DeletePolicyInput, optFns ...func(*iam.Options)) (*iam.DeletePolicyOutput, error)
+	GetPolicy(ctx context.Context, in *iam.GetPolicyInput, optFns ...func(*iam.Options)) (*iam.GetPolicyOutput, error)
 	ListPolicyVersions(ctx context.Context, in *iam.ListPolicyVersionsInput, optFns ...func(*iam.Options)) (*iam.ListPolicyVersionsOutput, error)
 	DeletePolicyVersion(ctx context.Context, in *iam.DeletePolicyVersionInput, optFns ...func(*iam.Options)) (*iam.DeletePolicyVersionOutput, error)
 	DeleteUser(ctx context.Context, in *iam.DeleteUserInput, optFns ...func(*iam.Options)) (*iam.DeleteUserOutput, error)
@@ -128,7 +129,7 @@ func ScuttleWriterIAM(ctx context.Context, api IAMWriterAPI, writerID string) er
 	keys, err := api.ListAccessKeys(ctx, &iam.ListAccessKeysInput{UserName: aws.String(name)})
 	if err != nil {
 		if isNoSuchEntity(err) {
-			return deleteOwnPolicy(ctx, api, name, "") // user already gone; its policy may not be
+			return deleteOwnPolicy(ctx, api, name, "", policyHolders{}) // user already gone; its policy may not be
 		}
 		return fmt.Errorf("list access keys for %s: %w", name, err)
 	}
@@ -146,15 +147,22 @@ func ScuttleWriterIAM(ctx context.Context, api IAMWriterAPI, writerID string) er
 	}
 	var ownPolicyARN string
 	for _, p := range attached.AttachedPolicies {
-		arn := aws.ToString(p.PolicyArn)
+		// Only the policy cargoship created for this writer is a delete candidate.
+		if arn := aws.ToString(p.PolicyArn); aws.ToString(p.PolicyName) == name || strings.HasSuffix(arn, iamPath+name) {
+			ownPolicyARN = arn
+		}
+	}
+	var holders policyHolders
+	if ownPolicyARN != "" {
+		// #1704: read while the user still holds the policy, as IAM's
+		// count can lag a detach.
+		holders = otherPolicyHolders(ctx, api, ownPolicyARN, true)
+	}
+	for _, p := range attached.AttachedPolicies {
 		if _, err := api.DetachUserPolicy(ctx, &iam.DetachUserPolicyInput{
 			UserName: aws.String(name), PolicyArn: p.PolicyArn,
 		}); err != nil {
-			return fmt.Errorf("detach policy %s: %w", arn, err)
-		}
-		// Only the policy cargoship created for this writer is a delete candidate.
-		if aws.ToString(p.PolicyName) == name || strings.HasSuffix(arn, iamPath+name) {
-			ownPolicyARN = arn
+			return fmt.Errorf("detach policy %s: %w", aws.ToString(p.PolicyArn), err)
 		}
 	}
 
@@ -164,14 +172,51 @@ func ScuttleWriterIAM(ctx context.Context, api IAMWriterAPI, writerID string) er
 		}
 	}
 
-	return deleteOwnPolicy(ctx, api, name, ownPolicyARN)
+	return deleteOwnPolicy(ctx, api, name, ownPolicyARN, holders)
+}
+
+// policyHolders is what GetPolicy said of who else holds a writer's policy
+// (#1704).
+type policyHolders struct {
+	// others is how many principals other than the writer's user hold it.
+	others int32
+	// unknown is GetPolicy's error, when it failed, so others isn't known.
+	unknown error
+}
+
+// otherPolicyHolders reads how many principals other than the writer's user
+// hold the policy arn, from GetPolicy's AttachmentCount; held says whether
+// the user holds it, so is in the count. A failed GetPolicy doesn't stop the
+// scuttle, which revokes the writer either way: it is recorded, and a
+// DeleteConflict then names it. A policy that is gone has no holders.
+func otherPolicyHolders(ctx context.Context, api IAMWriterAPI, arn string, held bool) policyHolders {
+	out, err := api.GetPolicy(ctx, &iam.GetPolicyInput{PolicyArn: aws.String(arn)})
+	switch {
+	case err == nil:
+	case isNoSuchEntity(err):
+		return policyHolders{}
+	default:
+		return policyHolders{unknown: fmt.Errorf("get policy %s: %w", arn, err)}
+	}
+	if out.Policy == nil {
+		return policyHolders{}
+	}
+	n := aws.ToInt32(out.Policy.AttachmentCount)
+	if held {
+		n--
+	}
+	return policyHolders{others: max(n, 0)}
 }
 
 // deleteOwnPolicy deletes the customer-managed policy cargoship created for the
 // writer identity name. arn is its ARN when the caller found it attached to the
-// user; otherwise the policy is looked up by name under iamPath, and none is not an
-// error.
-func deleteOwnPolicy(ctx context.Context, api IAMWriterAPI, name, arn string) error {
+// user, and holders who else held it then; otherwise the policy is looked up by
+// name under iamPath, and none is not an error.
+//
+// #1704: a policy another principal holds can't be deleted, so it is left,
+// with its versions, and named. Its non-default versions used to be deleted
+// first, and DeletePolicy failed all the same.
+func deleteOwnPolicy(ctx context.Context, api IAMWriterAPI, name, arn string, holders policyHolders) error {
 	if arn == "" {
 		found, err := findOwnPolicy(ctx, api, name)
 		if err != nil {
@@ -181,6 +226,12 @@ func deleteOwnPolicy(ctx context.Context, api IAMWriterAPI, name, arn string) er
 			return nil
 		}
 		arn = found
+		holders = otherPolicyHolders(ctx, api, arn, false)
+	}
+	if holders.others > 0 {
+		return fmt.Errorf("delete policy %s: it is still attached to %d other principal(s), so it was left, with its "+
+			"versions (the writer's user and its keys are deleted): detach it from them (`aws iam list-entities-for-policy "+
+			"--policy-arn %s` lists them) and re-run scuttle", arn, holders.others, arn)
 	}
 	// #1613 review: scuttle didn't list versions before, so an operator role
 	// without iam:ListPolicyVersions scuttled fine. Its refused listing
@@ -193,16 +244,32 @@ func deleteOwnPolicy(ctx context.Context, api IAMWriterAPI, name, arn string) er
 	if _, err := api.DeletePolicy(ctx, &iam.DeletePolicyInput{PolicyArn: aws.String(arn)}); err != nil {
 		switch {
 		case isNoSuchEntity(err):
-		case listErr != nil && iamErrCode(err) == "DeleteConflict":
-			return fmt.Errorf("delete policy %s: %w: it has versions other than the default, which must be deleted "+
-				"first, and listing them was refused (%w): give the operator role iam:ListPolicyVersions and "+
-				"iam:DeletePolicyVersion, or delete them with `aws iam delete-policy-version`, and re-run scuttle",
-				arn, err, listErr)
+		case iamErrCode(err) == "DeleteConflict":
+			return deleteConflictError(arn, err, listErr, holders.unknown)
 		default:
 			return fmt.Errorf("delete policy %s: %w", arn, err)
 		}
 	}
 	return nil
+}
+
+// deleteConflictError is DeletePolicy's DeleteConflict on the policy arn. IAM
+// returns it for either of two causes, so it names both (#1704): versions
+// other than the default left, or another principal that holds the policy.
+// listErr and holdersErr are the version listing's and GetPolicy's errors,
+// when they failed, which say why scuttle couldn't tell.
+func deleteConflictError(arn string, err, listErr, holdersErr error) error {
+	why := []string{"it has versions other than the default, which must be deleted first, or it is attached to " +
+		"another principal, which must let it go first"}
+	if listErr != nil {
+		why = append(why, fmt.Sprintf("listing its versions was refused (%v): give the operator role "+
+			"iam:ListPolicyVersions and iam:DeletePolicyVersion, or delete them with `aws iam delete-policy-version`", listErr))
+	}
+	if holdersErr != nil {
+		why = append(why, fmt.Sprintf("reading who holds it failed (%v): give the operator role iam:GetPolicy, or "+
+			"list them with `aws iam list-entities-for-policy --policy-arn %s` and detach them", holdersErr, arn))
+	}
+	return fmt.Errorf("delete policy %s: %w: %s; then re-run scuttle", arn, err, strings.Join(why, "; "))
 }
 
 // errVersionsUnlisted marks deletePolicyVersions' error when listing the

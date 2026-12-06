@@ -50,6 +50,9 @@ func (f *fakeIAMVersions) DeletePolicyVersion(_ context.Context, in *iam.DeleteP
 }
 
 func (f *fakeIAMVersions) DeletePolicy(ctx context.Context, in *iam.DeletePolicyInput, opts ...func(*iam.Options)) (*iam.DeletePolicyOutput, error) {
+	if f.otherAttachments > 0 {
+		return nil, iamAPIErr("DeleteConflict") // "Cannot delete a policy attached to entities"
+	}
 	for _, v := range f.versions {
 		if !v.IsDefaultVersion {
 			return nil, iamAPIErr("DeleteConflict") // "Cannot delete a policy with non-default versions"
@@ -152,5 +155,69 @@ func TestScuttleWriterIAM_AVersionDeleteRefusedIsReported(t *testing.T) {
 	}
 	if len(f.deletedPolicies) != 0 {
 		t.Errorf("deleted policies = %v, want none", f.deletedPolicies)
+	}
+}
+
+// TestScuttleWriterIAM_KeepsAPolicyAttachedElsewhere pins the #1664 review
+// (#1704): scuttle deleted the policy's non-default versions, then
+// DeletePolicy failed because the policy was attached to another principal
+// too. Its version history was gone, and it still wasn't deleted. Scuttle
+// now reads the policy's attachment count first and, when something else
+// holds it, revokes the writer, leaves the policy and its versions, and names
+// it.
+func TestScuttleWriterIAM_KeepsAPolicyAttachedElsewhere(t *testing.T) {
+	const arn = "arn:aws:iam::123456789012:policy/cargoship/cargoship-writer-w1"
+	for name, attached := range map[string]bool{"user holds the policy": true, "user already gone": false} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeIAMVersions{versions: []iamtypes.PolicyVersion{
+				{VersionId: aws.String("v1")},
+				{VersionId: aws.String("v2"), IsDefaultVersion: true},
+			}}
+			f.otherAttachments = 1
+			if attached {
+				f.accessKeys = []string{"AKIAOLD"}
+				f.attachedPolicies = []iamtypes.AttachedPolicy{{PolicyName: aws.String("cargoship-writer-w1"), PolicyArn: aws.String(arn)}}
+			} else {
+				f.listKeysErr = iamAPIErr("NoSuchEntity")
+				f.localPolicies = []iamtypes.Policy{{PolicyName: aws.String("cargoship-writer-w1"), Path: aws.String("/cargoship/"), Arn: aws.String(arn)}}
+			}
+			err := ScuttleWriterIAM(context.Background(), f, "w1")
+			if err == nil || !strings.Contains(err.Error(), arn) || !strings.Contains(err.Error(), "attached to 1 other") {
+				t.Errorf("ScuttleWriterIAM = %v, want a refusal naming %s as attached to 1 other principal", err, arn)
+			}
+			if len(f.deletedVersions) != 0 {
+				t.Errorf("deleted versions = %v, want none: the policy can't be deleted", f.deletedVersions)
+			}
+			if attached && (!f.deletedUser || len(f.deletedKeys) != 1) {
+				t.Errorf("user deleted = %v, keys deleted = %v: the writer must still be revoked", f.deletedUser, f.deletedKeys)
+			}
+		})
+	}
+}
+
+// TestScuttleWriterIAM_ADeleteConflictNamesBothCauses pins the #1664 review
+// (#1704): with the version listing and GetPolicy both refused, scuttle
+// can't tell why DeletePolicy failed with DeleteConflict, and the message
+// named only versions left. It names both: versions, or another principal
+// that still holds the policy.
+func TestScuttleWriterIAM_ADeleteConflictNamesBothCauses(t *testing.T) {
+	const arn = "arn:aws:iam::123456789012:policy/cargoship/cargoship-writer-w1"
+	f := &fakeIAMVersions{
+		versions: []iamtypes.PolicyVersion{{VersionId: aws.String("v1")}, {VersionId: aws.String("v2"), IsDefaultVersion: true}},
+		listErr:  iamAPIErr("AccessDenied"),
+	}
+	f.getPolicyErr = iamAPIErr("AccessDenied")
+	f.attachedPolicies = []iamtypes.AttachedPolicy{{PolicyName: aws.String("cargoship-writer-w1"), PolicyArn: aws.String(arn)}}
+	err := ScuttleWriterIAM(context.Background(), f, "w1")
+	if err == nil {
+		t.Fatal("ScuttleWriterIAM = nil, want the DeleteConflict reported")
+	}
+	for _, want := range []string{"DeleteConflict", "versions other than the default", "attached to another", "iam:GetPolicy"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q doesn't say %q", err, want)
+		}
+	}
+	if !f.deletedUser {
+		t.Error("the user wasn't deleted: a refused GetPolicy mustn't stop the revoke")
 	}
 }

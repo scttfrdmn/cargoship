@@ -224,8 +224,7 @@ func TestDashFleet_WriterTextIsPrintable(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, ws, 1)
 	w := ws[0]
-	for what, s := range map[string]string{"hostname": w.Hostname, "version": w.CargoshipVersion,
-		"config error": w.ConfigError, "last error": w.LastError} {
+	for what, s := range map[string]string{"hostname": w.Hostname, "version": w.CargoshipVersion, "last error": w.LastError} {
 		if strings.ContainsAny(s, "\x1b\x07") {
 			t.Errorf("the dashboard's %s is %q, with what doesn't print", what, s)
 		}

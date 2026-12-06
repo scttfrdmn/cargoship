@@ -213,7 +213,6 @@ func (d dashFleet) ListWriters(ctx context.Context) ([]tui.WriterSummary, error)
 			Sources:          len(st.Sources),
 			CargoshipVersion: printable(st.CargoshipVersion),
 			ConfigVersion:    st.ConfigVersion,
-			ConfigError:      printable(st.ConfigError),
 			LastError:        writerLastError(st), // fleet status's LAST ERROR (#1418, #1613)
 			UpdatedAt:        st.CheckedInAt(),    // #1418: not later than S3 stored it
 		})
