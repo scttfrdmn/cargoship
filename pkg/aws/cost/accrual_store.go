@@ -563,16 +563,17 @@ func headerDate(h http.Header) time.Time {
 }
 
 // saveAccrualMerged reads store, applies the writer's changes to what it read
-// (apply), and writes the result against the read's token, again from a fresh
-// read when another writer got in first. It never writes when the read
-// fails, so a ledger it can't read is never overwritten. It returns what it
-// wrote.
+// (apply, given the attempt, from 0), and writes the result against the
+// read's token, again from a fresh read when another writer got in first.
+// The first attempt applies to first, a read the caller made, when it isn't
+// nil. It never writes when the read fails, so a ledger it can't read is
+// never overwritten. It returns what it wrote.
 //
 // wait backs off before each attempt after the first; nil is
 // mergeSaveDelay's backoff, cut short when the store's context ends (an S3
 // store's: the command's, which Ctrl-C cancels). Once it has ended, no
 // further attempt is made.
-func saveAccrualMerged(store accrualStore, apply func(accrualRead) (AccrualLedger, error), wait func(attempt int)) (AccrualLedger, error) {
+func saveAccrualMerged(store accrualStore, first *accrualRead, apply func(r accrualRead, attempt int) (AccrualLedger, error), wait func(attempt int)) (AccrualLedger, error) {
 	ctx := context.Background()
 	if s, ok := store.(*s3AccrualStore); ok && s.ctx != nil {
 		ctx = s.ctx
@@ -595,11 +596,15 @@ func saveAccrualMerged(store accrualStore, apply func(accrualRead) (AccrualLedge
 				return AccrualLedger{}, fmt.Errorf("save accrual ledger: %w (after %w)", err, lastErr)
 			}
 		}
-		r, err := store.loadAccrual()
-		if err != nil {
-			return AccrualLedger{}, err
+		r := first
+		if attempt > 0 || r == nil {
+			read, err := store.loadAccrual()
+			if err != nil {
+				return AccrualLedger{}, err
+			}
+			r = &read
 		}
-		l, err := apply(r)
+		l, err := apply(*r, attempt)
 		if err != nil {
 			return AccrualLedger{}, err
 		}

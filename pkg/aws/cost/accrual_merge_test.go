@@ -120,13 +120,53 @@ func TestMergeAccrualEntry(t *testing.T) {
 		assert.Equal(t, "s3://b/p", got.Location)
 	}
 
+	// What became of the record is the ledger's copy's: an adoption marked as
+	// carried keeps the mark when the copy written with the record takes it
+	// over (a writer's own never says). Two copies that say differently are
+	// refused.
+	carried := adopted
+	carried.Left = AccrualLeftCarried
+	for _, pair := range [][2]AccrualEntry{{recorded, carried}, {carried, recorded}} {
+		got, err := mergeEntry(pair[0], pair[1])
+		require.NoError(t, err)
+		assert.Equal(t, AccrualFromRecord, got.Origin)
+		assert.Equal(t, AccrualLeftCarried, got.Left, "the mark is kept")
+	}
+	gone := recorded
+	gone.Left = AccrualLeftGone
+	_, err := mergeEntry(carried, gone)
+	assert.ErrorContains(t, err, "what became of its record")
+
 	conflict := stale
 	conflict.Closes = slices.Clone(stale.Closes)
 	conflict.Closes[0].RemainingBytes++
-	_, err := mergeEntry(later, conflict)
+	_, err = mergeEntry(later, conflict)
 	assert.ErrorContains(t, err, "differ")
 	_, err = mergeEntry(e, testEntry("other", "p", config.StorageClassStandardIA, gib, 1, day(2027, 1, 1)))
 	assert.ErrorContains(t, err, "id")
+}
+
+// TestAccrualLedger_SettleDropsALeftRecordsEntryWhole: a fully closed entry
+// settles into its digest and is dropped. Its id is kept, so its record
+// isn't adopted again, while the record is in the legacy ledger; one whose
+// record has left (Left) isn't, as adoption has accounted for the record
+// and no adoption can find it again (it would be a leaver again).
+func TestAccrualLedger_SettleDropsALeftRecordsEntryWhole(t *testing.T) {
+	closed := func(id string, left AccrualLeft) AccrualEntry {
+		e := testEntry(id, "p", config.StorageClassStandard, gib, 1, day(2027, 1, 1))
+		e.Closes = []AccrualClose{{ID: "c-" + id, At: day(2027, 1, 20), Whole: true, Reason: CloseDelete}}
+		e.Left = left
+		return e
+	}
+	for _, left := range []AccrualLeft{AccrualLeftCarried, AccrualLeftGone} {
+		got := mustSettle(t, AccrualLedger{Entries: []AccrualEntry{closed("there", ""), closed("left", left)}}, day(2027, 3, 1))
+		assert.Empty(t, got.Entries, "both settled away")
+		var ids []string
+		for _, x := range got.Digests["p"].Dropped {
+			ids = append(ids, x.ID)
+		}
+		assert.Equal(t, []string{"there"}, ids, "%s: only the id of the entry whose record is there", left)
+	}
 }
 
 // TestAccrualEntry_PruneOfEmptyObjects: a prune of zero-byte objects lists

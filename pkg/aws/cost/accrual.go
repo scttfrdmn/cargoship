@@ -89,11 +89,12 @@ const (
 	// it has no price for (pricingfallback.StoragePriceErringHigh), which
 	// errs high.
 	RateHighest = "highest"
-	// RateRecord is an adopted record's own list cost a GB, when it is dearer
-	// than the fallback table's price: the table is us-east-1's, and the
-	// record was priced for its own region when it was recorded. It includes
-	// the record's requests and a month's minimums, so it errs high.
-	RateRecord = "record"
+	// RateRegional is the fallback table's price scaled up toward the record's
+	// region's, for an adopted record that cost more than the table prices it
+	// at: the table is us-east-1's. It is scaled as far as the record was
+	// dearer, and no further than the ledger's entries priced from the AWS
+	// Price List show the region's price above the table's (observedPremiums).
+	RateRegional = "regional"
 )
 
 // AccrualRate is the prices an entry accrues at, frozen when it was recorded
@@ -112,7 +113,7 @@ type AccrualRate struct {
 	MonitoringList float64 `json:"monitoring_list,omitempty"`
 	MonitoringNet  float64 `json:"monitoring_net,omitempty"`
 	// Source is where the storage price came from: RateLive, RateTable,
-	// RateCustom, RateHighest or RateRecord.
+	// RateCustom, RateHighest or RateRegional.
 	Source string `json:"source"`
 	// PricedAt is when the prices were taken.
 	PricedAt time.Time `json:"priced_at"`
@@ -215,8 +216,10 @@ type AccrualEntry struct {
 	Closes     []AccrualClose `json:"closes,omitempty"`
 	Origin     AccrualOrigin  `json:"origin"`
 	// Left is what became of the entry's legacy record once it left the
-	// legacy ledger, as adoption found it: empty while the record is there.
-	// Set once; the entry stands for its record either way.
+	// legacy ledger, as adoption found it: empty while the record is there,
+	// and again once it is back (a v0.14.0 save, or a backup of the store
+	// restored, brings back records trimmed since). The entry stands for its
+	// record either way.
 	Left AccrualLeft `json:"left,omitempty"`
 }
 
@@ -278,6 +281,18 @@ type AccrualDigest struct {
 	// entry whose record was trimmed into them (Left carried), a dropped one,
 	// or a carried entry for the records no entry stood for (adoptLegacy).
 	Carried AccrualSeen `json:"carried,omitzero"`
+	// CarriedPeak is the most the carried totals have held since they last
+	// started again, when that is more than Carried. Totals that shrink and
+	// keep their first record were rolled back (a backup of the store
+	// restored): the ledger stands for every record CarriedPeak counts, so
+	// the records carried again up to it are counted already.
+	CarriedPeak AccrualSeen `json:"carried_peak,omitzero"`
+}
+
+// peak is the most d's carried totals have held since they last started
+// again: CarriedPeak, widened by Carried.
+func (d AccrualDigest) peak() AccrualSeen {
+	return d.CarriedPeak.widen(d.Carried)
 }
 
 // AccrualSeen is a project's legacy carried totals as adoption saw them: how
@@ -298,19 +313,51 @@ func seenOf(c CarriedTotals) AccrualSeen {
 	return AccrualSeen{Records: c.Records, Bytes: carriedBytes(c), First: c.First.UTC(), Last: c.Last.UTC()}
 }
 
-// extends reports whether s is prev with more records trimmed into it: the
-// same totals, grown. Totals a release before v0.47.0 dropped (it saves
-// none), which a later trim started again from nothing, aren't: they hold
-// fewer records or bytes, or start later, or end earlier.
-func (s AccrualSeen) extends(prev AccrualSeen) bool {
-	return prev.Records > 0 && s.Records >= prev.Records && s.Bytes >= prev.Bytes &&
-		!s.First.After(prev.First) && !s.Last.Before(prev.Last)
+// restarts reports whether s, the carried totals now, started again since
+// peak, the most they held: they hold no record (a release before v0.47.0
+// saved, which drops them, or a v0.14.0 save), or their first record is
+// later than peak's (a trim folded only records newer than any peak holds).
+// Totals that shrink and keep their first record, or start earlier, were
+// rolled back, not started again.
+func (s AccrualSeen) restarts(peak AccrualSeen) bool {
+	return s.Records == 0 || s.First.After(peak.First)
+}
+
+// less is the records and bytes s holds beyond r, each at least 0.
+func (s AccrualSeen) less(r AccrualSeen) recordCount {
+	return recordCount{records: max(s.Records-r.Records, 0), bytes: max(s.Bytes-r.Bytes, 0)}
+}
+
+// widen is the most of s and r: the more records and bytes, the earlier
+// first record and the later last. Totals that hold no record are none.
+func (s AccrualSeen) widen(r AccrualSeen) AccrualSeen {
+	switch {
+	case s.Records <= 0:
+		return r
+	case r.Records <= 0:
+		return s
+	}
+	first := s.First
+	if r.First.Before(first) {
+		first = r.First
+	}
+	return AccrualSeen{Records: max(s.Records, r.Records), Bytes: max(s.Bytes, r.Bytes), First: first, Last: latest(s.Last, r.Last)}
 }
 
 // spans reports whether a record at t is one s could carry: t is within
 // [First, Last], both ends included.
 func (s AccrualSeen) spans(t time.Time) bool {
 	return s.Records > 0 && !t.Before(s.First) && !t.After(s.Last)
+}
+
+// validate reports why s aren't totals: a negative count, or records with no
+// first time or a last before it.
+func (s AccrualSeen) validate() error {
+	if s.Records < 0 || s.Bytes < 0 || (s.Records > 0 && (s.First.IsZero() || s.Last.Before(s.First))) {
+		return fmt.Errorf("%d records of %d bytes, %s to %s, aren't totals",
+			s.Records, s.Bytes, s.First.UTC().Format(time.RFC3339), s.Last.UTC().Format(time.RFC3339))
+	}
+	return nil
 }
 
 // AccrualDropped is an entry settlement dropped, as its project's digest
@@ -957,9 +1004,11 @@ func (l AccrualLedger) Validate() error {
 				return fmt.Errorf("project %q: accrual digest's dropped ids aren't sorted, each once (%q, then %q)", p, d.Dropped[i-1].ID, x.ID)
 			}
 		}
-		if c := d.Carried; c.Records < 0 || c.Bytes < 0 || (c.Records > 0 && (c.First.IsZero() || c.Last.Before(c.First))) {
-			return fmt.Errorf("project %q: accrual digest's carried totals (%d records of %d bytes, %s to %s) aren't totals", p,
-				c.Records, c.Bytes, c.First.UTC().Format(time.RFC3339), c.Last.UTC().Format(time.RFC3339))
+		if err := d.Carried.validate(); err != nil {
+			return fmt.Errorf("project %q: accrual digest's carried totals: %w", p, err)
+		}
+		if err := d.CarriedPeak.validate(); err != nil {
+			return fmt.Errorf("project %q: accrual digest's most carried: %w", p, err)
 		}
 	}
 	seen := make(map[string]bool, len(l.Entries))
@@ -1125,7 +1174,10 @@ func mergeEntry(a, b AccrualEntry) (AccrualEntry, error) {
 		!adoption && (a.StoredBytes != other.StoredBytes || a.Objects != other.Objects || a.MinDays != other.MinDays) {
 		return AccrualEntry{}, fmt.Errorf("two copies of accrual entry %q differ in what was recorded", a.ID)
 	}
-	// What became of the record is the ledger's, set once by adoption.
+	// What became of the record is the ledger's, which adoption sets: a copy
+	// that says wins over one that doesn't (a writer's own, which never
+	// does), and the next adoption corrects it. Two that say differently are
+	// two adoptions' of one ledger, which no save makes.
 	if a.Left != "" && other.Left != "" && a.Left != other.Left {
 		return AccrualEntry{}, fmt.Errorf("two copies of accrual entry %q differ in what became of its record (%q, %q)", a.ID, a.Left, other.Left)
 	}

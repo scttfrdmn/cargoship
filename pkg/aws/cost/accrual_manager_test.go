@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"os"
@@ -21,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
+	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 )
 
 // twoClassUsage is a multi-class upload: one record, and one entry, a class.
@@ -69,14 +72,20 @@ func writeLegacyStore(t *testing.T, store localStore, state LedgerState) {
 	require.NoError(t, store.Save(state, ""))
 }
 
-// orderStore is a local store that logs its saves and its accrual ledger's.
+// orderStore is a local store that logs its reads and saves, and its accrual
+// ledger's.
 type orderStore struct {
 	localStore
 	log *[]string
 }
 
+func (s orderStore) Load() (LedgerState, Token, error) {
+	*s.log = append(*s.log, "read legacy")
+	return s.localStore.Load()
+}
+
 func (s orderStore) Save(state LedgerState, tok Token) error {
-	*s.log = append(*s.log, "legacy")
+	*s.log = append(*s.log, "save legacy")
 	return s.localStore.Save(state, tok)
 }
 
@@ -89,9 +98,37 @@ type loggingAccrualStore struct {
 	log *[]string
 }
 
+func (s loggingAccrualStore) loadAccrual() (accrualRead, error) {
+	*s.log = append(*s.log, "read accrual")
+	return s.accrualStore.loadAccrual()
+}
+
 func (s loggingAccrualStore) saveAccrual(l AccrualLedger, tok Token) error {
-	*s.log = append(*s.log, "accrual")
+	*s.log = append(*s.log, "save accrual")
 	return s.accrualStore.saveAccrual(l, tok)
+}
+
+// TestManager_ReadsTheAccrualLedgerFirst: a load, a reload and an upload's
+// save each read the accrual ledger before the legacy ledger they adopt with
+// it (adoptLegacy's precondition, the #1768 review). The upload's entries'
+// save adopts what its records' save wrote, which that save read from the
+// store after the accrual ledger, so it reads neither again.
+func TestManager_ReadsTheAccrualLedgerFirst(t *testing.T) {
+	store, sibling := localTestStore(t)
+	writeLegacyStore(t, store, LedgerState{Records: []CostRecord{legacyRecord("old", "p", "STANDARD", gib, time.Now().Add(-time.Hour))}})
+	var order []string
+	m := testManager(t, orderStore{localStore: store, log: &order}, nil)
+	assert.Equal(t, []string{"read accrual", "read legacy"}, order, "a load")
+
+	order = order[:0]
+	require.NoError(t, m.Reload())
+	assert.Equal(t, []string{"read accrual", "read legacy"}, order, "a reload")
+
+	order = order[:0]
+	require.NoError(t, m.RecordCompletedUploadByClass(context.Background(), "up", twoClassUsage[:1], "us-east-1", "up", "p", nil))
+	assert.Equal(t, []string{"read accrual", "read legacy", "save legacy", "save accrual"}, order, "an upload's save")
+	assert.Len(t, entriesByID(t, AccrualLedger{Entries: readAccrualDoc(t, sibling).Entries}), 2,
+		"the old record adopted, and the upload's own")
 }
 
 // TestManager_RecordsAnEntryAfterEachRecord: an upload this build records
@@ -103,7 +140,7 @@ func TestManager_RecordsAnEntryAfterEachRecord(t *testing.T) {
 	var order []string
 	m := testManager(t, orderStore{localStore: store, log: &order}, nil)
 	require.NoError(t, m.RecordCompletedUploadByClass(context.Background(), "up-1", twoClassUsage, "us-east-1", "up-1", "p", nil))
-	assert.Equal(t, []string{"legacy", "accrual"}, order, "the record first, then its entry")
+	assert.Equal(t, []string{"read accrual", "read legacy", "read accrual", "read legacy", "save legacy", "save accrual"}, order, "the record first, then its entry")
 
 	d := readAccrualDoc(t, sibling)
 	assert.Equal(t, 1, d.Format)
@@ -531,23 +568,46 @@ func staleCase(t *testing.T) (localStore, string, *Manager, *Manager) {
 	return store, sibling, a, b
 }
 
-// TestManager_AStaleSnapshotCountsNoRecordTwice: b saves its record, and
-// before it saves its entry, a's upload trims r1 into the carried totals and
-// saves the ledger, a carried entry standing for r1. b's entry save then
-// mustn't adopt r1 from the records it saved: r1 would count twice, for
-// good (the #1768 review).
+// TestManager_AStaleSnapshotCountsNoRecordTwice: b reads the accrual ledger
+// and saves its record, and before it saves its entry, a's upload trims r1
+// into the carried totals and saves the ledger, a carried entry standing for
+// r1. b's entry save then mustn't adopt r1 from the records it saved: r1
+// would count twice, for good (the #1768 review). Its write conflicts with
+// a's, and it reads both ledgers again. a's upload landing before b's read
+// is the same.
 func TestManager_AStaleSnapshotCountsNoRecordTwice(t *testing.T) {
-	store, sibling, a, b := staleCase(t)
 	ctx := context.Background()
-	b.accrual.store = hookAccrualStore{accrualStore: b.accrual.store, once: &sync.Once{}, before: func() {
-		require.NoError(t, a.RecordCompletedUploadByClass(ctx, "a", twoClassUsage[:1], "us-east-1", "a", "p", nil))
-	}}
-	require.NoError(t, b.RecordCompletedUploadByClass(ctx, "b", twoClassUsage[1:], "us-east-1", "b", "p", nil))
+	upload := func(t *testing.T, m *Manager) func() {
+		return func() {
+			assert.NoError(t, m.RecordCompletedUploadByClass(ctx, "a", twoClassUsage[:1], "us-east-1", "a", "p", nil))
+		}
+	}
+	for name, hook := range map[string]func(t *testing.T, a, b *Manager) *atomic.Int32{
+		"before b's entry save": func(t *testing.T, a, b *Manager) *atomic.Int32 {
+			var conflicts atomic.Int32
+			b.accrual.store = raceAccrualStore{accrualStore: b.accrual.store, once: &sync.Once{}, before: upload(t, a), conflicts: &conflicts}
+			return &conflicts
+		},
+		"before b reads the ledger": func(t *testing.T, a, b *Manager) *atomic.Int32 {
+			b.accrual.store = hookAccrualStore{accrualStore: b.accrual.store, once: &sync.Once{}, before: upload(t, a)}
+			return nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store, sibling, a, b := staleCase(t)
+			conflicts := hook(t, a, b)
+			require.NoError(t, b.RecordCompletedUploadByClass(ctx, "b", twoClassUsage[1:], "us-east-1", "b", "p", nil))
 
-	fresh, _, err := store.Load()
-	require.NoError(t, err)
-	require.Equal(t, 1, fresh.Carried["p"].Records, "a's save trimmed r1, or the case tests nothing")
-	assert.Equal(t, legacyBytes(t, store, "p"), storedBytes(readAccrualDoc(t, sibling), "p"), "each record once")
+			fresh, _, err := store.Load()
+			require.NoError(t, err)
+			require.Equal(t, 1, fresh.Carried["p"].Records, "a's save trimmed r1, or the case tests nothing")
+			if conflicts != nil {
+				require.Positive(t, conflicts.Load(), "b's entry save conflicted with a's, and read again")
+			}
+			assert.Empty(t, b.accrual.pending, "b's entry is saved")
+			assert.Equal(t, legacyBytes(t, store, "p"), storedBytes(readAccrualDoc(t, sibling), "p"), "each record once")
+		})
+	}
 }
 
 // TestManager_AnEmptySaveCountsNoRecordTwice: the same, when b's entry save
@@ -605,4 +665,125 @@ func TestManager_ConcurrentWritersKeepEveryEntry(t *testing.T) {
 	raw, err := os.ReadFile(sibling)
 	require.NoError(t, err)
 	require.True(t, json.Valid(raw))
+}
+
+// TestManager_ReloadReadsTheAccrualLedger: a reload takes another writer's
+// entries from the store, with what their uploads measured, rather than
+// adopting their records.
+func TestManager_ReloadReadsTheAccrualLedger(t *testing.T) {
+	store, _ := localTestStore(t)
+	a, b := testManager(t, store, nil), testManager(t, store, nil)
+	require.NoError(t, b.RecordCompletedUploadByClass(context.Background(), "b", twoClassUsage[1:], "us-east-1", "b", "p", nil))
+	require.NoError(t, a.Reload())
+	records := a.reporter.SnapshotRecords()
+	require.Len(t, records, 1)
+	e := entriesByID(t, a.AccrualLedger())[AccrualID(records[0])]
+	assert.Equal(t, AccrualFromRecord, e.Origin, "b's entry, from the store")
+	assert.EqualValues(t, 30, e.Objects)
+}
+
+// TestManager_ABudgetSaveAdoptsWhatItWrote: a save with no upload (a budget
+// set) reads the store, and its view adopts what it wrote: another writer's
+// record with it.
+func TestManager_ABudgetSaveAdoptsWhatItWrote(t *testing.T) {
+	store, _ := localTestStore(t)
+	a, b := testManager(t, store, nil), testManager(t, store, nil)
+	require.NoError(t, b.RecordCompletedUploadByClass(context.Background(), "b", twoClassUsage[1:], "us-east-1", "b", "p", nil))
+	require.NoError(t, a.SetProjectBudget("q", 10, 10, 0.8, 0.8))
+	fresh, _, err := store.Load()
+	require.NoError(t, err)
+	require.Len(t, fresh.Records, 1)
+	assert.Contains(t, entriesByID(t, a.AccrualLedger()), AccrualID(fresh.Records[0]), "b's record, in a's view")
+}
+
+// TestManager_AdoptsOnTheStoresTime: a load adopts the store's records at
+// the store's time (S3's Date header), as a save settles at it, not this
+// host's.
+func TestManager_AdoptsOnTheStoresTime(t *testing.T) {
+	isolateBudgetStore(t)
+	ctx := context.Background()
+	client := substrateS3At(t, storeTime)
+	seed := newS3Store(ctx, client, "accrual-test", "team/", nil)
+	_, tok, err := seed.Load()
+	require.NoError(t, err)
+	old := legacyRecord("old", "p", "STANDARD", gib, time.Now().Add(-time.Hour))
+	require.NoError(t, seed.Save(LedgerState{Version: StoreVersion, Records: []CostRecord{old}}, tok))
+
+	m := testManager(t, newS3Store(ctx, client, "accrual-test", "team/", nil), nil)
+	e := entriesByID(t, m.AccrualLedger())[AccrualID(old)]
+	assert.Equal(t, storeTime, e.Rate.PricedAt.UTC())
+}
+
+// TestManager_BoundsItsUnsavedEntries: a long-running process whose accrual
+// saves keep failing keeps the latest entries, as many as the cap, and warns
+// once; every upload's record is saved, for a later load to adopt.
+func TestManager_BoundsItsUnsavedEntries(t *testing.T) {
+	store, _ := localTestStore(t)
+	var log bytes.Buffer
+	m := testManager(t, store, &log)
+	m.accrual.store = &flakyAccrualStore{accrualStore: m.accrual.store, fail: 100}
+	m.accrual.pendingCap = 3
+	for i := range 5 {
+		job := fmt.Sprintf("up-%d", i)
+		require.NoError(t, m.RecordCompletedUploadByClass(context.Background(), job, twoClassUsage[:1], "us-east-1", job, "p", nil))
+	}
+	var kept []string
+	for _, e := range m.accrual.pending {
+		kept = append(kept, e.UploadID)
+	}
+	assert.Equal(t, []string{"up-2", "up-3", "up-4"}, kept, "the latest")
+	assert.Equal(t, 1, strings.Count(log.String(), "keeps only the latest entries"), log.String())
+	fresh, _, err := store.Load()
+	require.NoError(t, err)
+	assert.Len(t, fresh.Records, 5)
+}
+
+// conflictOnceStore refuses its first save as a conflict.
+type conflictOnceStore struct {
+	accrualStore
+	done *atomic.Bool
+}
+
+func (s conflictOnceStore) saveAccrual(l AccrualLedger, tok Token) error {
+	if s.done.CompareAndSwap(false, true) {
+		return ErrBudgetStoreConflict
+	}
+	return s.accrualStore.saveAccrual(l, tok)
+}
+
+// TestAccrualBook_NeverAdoptsTheMirrorsLegacyLedger: a save never adopts a
+// read of the legacy ledger the local mirror served (no token: S3 couldn't
+// be reached): it is refused, and nothing is written. Its first attempt
+// adopts the legacy save's state; one after a conflict reads the legacy
+// ledger again, and is refused the same.
+func TestAccrualBook_NeverAdoptsTheMirrorsLegacyLedger(t *testing.T) {
+	r := legacyRecord("r", "p", "STANDARD", gib, day(2027, 1, 3))
+	for name, saved := range map[string]*LedgerState{
+		"with nothing saved": nil,
+		"after a conflict":   {Records: []CostRecord{r}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store, sibling := localTestStore(t)
+			var reads int
+			b := &accrualBook{
+				store:  conflictOnceStore{accrualStore: store.accrualStore(), done: &atomic.Bool{}},
+				pricer: accrualPricer{contract: pricelist.NewContract(nil)},
+				logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+				wait:   noWait,
+				readLegacy: func() (LedgerState, Token, error) {
+					reads++
+					return LedgerState{Records: []CostRecord{r}}, "", nil
+				},
+			}
+			if saved == nil {
+				b.store = store.accrualStore()
+			}
+			first, err := b.read()
+			require.NoError(t, err)
+			require.ErrorIs(t, b.save(first, nil, saved), errAccrualFromMirror)
+			assert.Equal(t, 1, reads)
+			_, err = os.Stat(sibling)
+			assert.ErrorIs(t, err, os.ErrNotExist, "nothing written")
+		})
+	}
 }

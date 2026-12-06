@@ -276,14 +276,6 @@ func (cr *CostReporter) SeedCarried(carried map[string]CarriedTotals) {
 	cr.carried = cloneCarried(carried)
 }
 
-// snapshotCarried returns a copy of the carried-forward totals SeedCarried
-// set.
-func (cr *CostReporter) snapshotCarried() map[string]CarriedTotals {
-	cr.mu.RLock()
-	defer cr.mu.RUnlock()
-	return cloneCarried(cr.carried)
-}
-
 // carriedOverlapsLocked reports whether the carried-forward totals of projectID,
 // or of any project when projectID is "", may hold records from [start, end); a
 // zero end leaves the window open (#1291). The caller holds cr.mu.

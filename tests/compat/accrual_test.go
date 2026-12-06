@@ -309,9 +309,8 @@ func craftBulk(m *cost.Manager, start time.Time, from, n int) {
 	}
 }
 
-// setAccrualObjects writes objects as s's accrual objects, by key as
-// accrualObjects has them.
-func (s *budgetStore) setAccrualObjects(t *testing.T, objects map[string][]byte) {
+// setObjects writes objects into s, by key as snapshot has them.
+func (s *budgetStore) setObjects(t *testing.T, objects map[string][]byte) {
 	t.Helper()
 	for k, v := range objects {
 		if s.kind == "local" {
@@ -325,6 +324,67 @@ func (s *budgetStore) setAccrualObjects(t *testing.T, objects map[string][]byte)
 	}
 }
 
+// legacyObjects is s's legacy ledger: every object in s (snapshot) but the
+// accrual ledger's and the locks.
+func (s *budgetStore) legacyObjects(t *testing.T) map[string][]byte {
+	t.Helper()
+	out := s.snapshot(t)
+	maps.DeleteFunc(out, func(k string, _ []byte) bool {
+		return strings.Contains(k, "accrual") || strings.HasSuffix(k, ".lock")
+	})
+	return out
+}
+
+// restoreLegacy puts s's legacy ledger back as objects (legacyObjects) had
+// it, as restoring a backup of it does: each object written back, and any
+// written since removed. The accrual ledger is left as it is.
+func (s *budgetStore) restoreLegacy(t *testing.T, objects map[string][]byte) {
+	t.Helper()
+	for k := range s.legacyObjects(t) {
+		if _, ok := objects[k]; ok {
+			continue
+		}
+		if s.kind == "local" {
+			require.NoError(t, os.Remove(filepath.Join(filepath.Dir(s.file), k)))
+			continue
+		}
+		_, err := s3Client().DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(s.prefix + k)})
+		require.NoError(t, err)
+	}
+	s.setObjects(t, objects)
+}
+
+// sizeOf is the size of project's records.
+func sizeOf(records map[string]cost.CostRecord, project string) int64 {
+	var n int64
+	for _, r := range records {
+		if r.ProjectID == project {
+			n += r.SizeBytes
+		}
+	}
+	return n
+}
+
+// rawOf is the raw size project's entries stand for.
+func rawOf(entries map[string]cost.AccrualEntry, project string) int64 {
+	var n int64
+	for _, e := range entries {
+		if e.Project == project {
+			n += e.RawBytes
+		}
+	}
+	return n
+}
+
+// assertEachOfOnce checks that the ledger s stores, and this build's next
+// load's view of it, stand for each of project's records in every once.
+func (s *budgetStore) assertEachOfOnce(t *testing.T, every map[string]cost.CostRecord, project, after string) {
+	t.Helper()
+	want := sizeOf(every, project)
+	assert.Equal(t, want, rawOf(s.storedAccrual(t), project), "after %s, the stored ledger: every record of %s once", after, project)
+	assert.Equal(t, want, rawOf(entriesByID(t, s.manager(t).AccrualLedger()), project), "after %s, this build's view: every record of %s once", after, project)
+}
+
 // TestOldBinariesTrimWipeAndTrimAgain: a store at the record cap. Its two
 // oldest records have entries; the rest were recorded while this build
 // couldn't read the ledger, so they have none. v0.51.1 trims the oldest into
@@ -332,7 +392,8 @@ func (s *budgetStore) setAccrualObjects(t *testing.T, objects map[string][]byte)
 // the next by dropping it; v0.51.1 trims again, carrying a record no entry
 // stands for, the totals starting from nothing. This build then stands for
 // every record once: the dropped one by its entry, the one carried last by a
-// carried entry (the #1768 review, case b, on released binaries).
+// carried entry (the #1768 review, case b, on released binaries). Its own
+// upload trims once more and saves, and the ledger it stores still does.
 func TestOldBinariesTrimWipeAndTrimAgain(t *testing.T) {
 	newer, older := releasedBinary(t, "v0.51.1"), releasedBinary(t, "v0.44.0")
 	for _, kind := range []string{"local", "s3"} {
@@ -352,11 +413,11 @@ func TestOldBinariesTrimWipeAndTrimAgain(t *testing.T) {
 					unreadable[k] = []byte(`{"format": 1, "entries": [`)
 				}
 			}
-			s.setAccrualObjects(t, unreadable)
+			s.setObjects(t, unreadable)
 			m = s.manager(t)
 			craftBulk(m, start, 2, capRecords-4)
 			persist(t, m)
-			s.setAccrualObjects(t, ledger)
+			s.setObjects(t, ledger)
 
 			every := s.records(t)
 			require.Len(t, every, capRecords, "at the cap, none trimmed yet")
@@ -366,20 +427,64 @@ func TestOldBinariesTrimWipeAndTrimAgain(t *testing.T) {
 			}
 			require.Len(t, s.records(t), capRecords, "each upload trimmed one")
 			require.Len(t, every, capRecords+3)
+			assert.Equal(t, sizeOf(every, "p"), rawOf(entriesByID(t, s.manager(t).AccrualLedger()), "p"),
+				"every record of p once, the trimmed and the dropped")
 
-			var want int64
-			for _, r := range every {
-				if r.ProjectID == "p" {
-					want += r.SizeBytes
+			s.upload(t, currentBin, "p")
+			maps.Copy(every, s.records(t))
+			require.Len(t, every, capRecords+4)
+			require.Len(t, s.records(t), capRecords, "this build's upload trimmed one")
+			s.assertEachOfOnce(t, every, "p", "this build's trim and save")
+		})
+	}
+}
+
+// TestOldBinaryBringsBackWhatWasTrimmed: a store at the record cap, each
+// record with an entry. This build's upload trims the two oldest into the
+// carried totals, marking their entries so. v0.14.0's save of a snapshot
+// from before that writes it whole: the two are back, and the totals gone
+// (the #1768 review, round 3), as restoring a backup of the store does; the
+// store is put back so, and v0.14.0 then uploads, dropping the oldest at its
+// cap. This build's upload trims the next, which it had trimmed before, into
+// totals that start again: its entry stands for it, and no carried entry
+// counts it again. The ledger this build's save stores, and its next view,
+// stand for each record once.
+func TestOldBinaryBringsBackWhatWasTrimmed(t *testing.T) {
+	v014 := releasedBinary(t, "v0.14.0")
+	for _, kind := range []string{"local", "s3"} {
+		t.Run(kind, func(t *testing.T) {
+			s := newBudgetStore(t, kind)
+			s.run(t, currentBin, "budget", "set", "p", "--cost", "100000", "--volume", "100000")
+			m := s.manager(t)
+			craftBulk(m, bulkStart(), 0, capRecords-1)
+			persist(t, m)
+			every := s.records(t)
+			require.Len(t, every, capRecords, "at the cap")
+			require.Len(t, s.storedAccrual(t), capRecords, "each record with an entry")
+			before := s.legacyObjects(t)
+
+			require.NoError(t, s.manager(t).RecordCompletedUploadByClass(context.Background(), "trims", twoClasses, "us-east-1", "trims", "p", nil))
+			maps.Copy(every, s.records(t))
+			require.Len(t, every, capRecords+2, "this build trimmed two")
+			carried := 0
+			for _, e := range s.storedAccrual(t) {
+				if e.Left == cost.AccrualLeftCarried {
+					carried++
 				}
 			}
-			var have int64
-			for _, e := range s.manager(t).AccrualLedger().Entries {
-				if e.Project == "p" {
-					have += e.RawBytes
-				}
-			}
-			assert.Equal(t, want, have, "every record of p once, the trimmed and the dropped")
+			require.Equal(t, 2, carried, "the trimmed records' entries are marked, or the case tests nothing")
+
+			s.restoreLegacy(t, before)
+			s.upload(t, v014, "p")
+			maps.Copy(every, s.records(t))
+			require.Len(t, every, capRecords+3)
+			require.Len(t, s.records(t), capRecords, "v0.14.0 dropped one at its cap")
+
+			s.upload(t, currentBin, "p")
+			maps.Copy(every, s.records(t))
+			require.Len(t, every, capRecords+4)
+			require.Len(t, s.records(t), capRecords, "this build trimmed one")
+			s.assertEachOfOnce(t, every, "p", "this build's trim and save")
 		})
 	}
 }

@@ -371,43 +371,46 @@ func (m *Manager) saveState() error {
 	return err
 }
 
-// saveLedger is saveState, returning the store's ledger as the save left it:
-// what it wrote, or, with nothing to write, this Manager's view.
-func (m *Manager) saveLedger() (LedgerState, error) {
+// saveLedger is saveState, returning the store's ledger as the save wrote
+// it, or nil when there was nothing to write.
+func (m *Manager) saveLedger() (*LedgerState, error) {
 	if m.store == nil {
 		m.store = localStore{}
 	}
 	if m.baseline.budgets == nil {
 		m.baseline = fingerprintLedger(LedgerState{})
 	}
-	cur := m.currentState()
-	d := diffLedger(m.baseline, cur)
+	d := diffLedger(m.baseline, m.currentState())
 	if d.empty() {
-		cur.Carried = m.reporter.snapshotCarried()
-		return cur, nil
+		return nil, nil
 	}
 	d.maxRecords = m.ledgerCap
 	var saved LedgerState
 	if err := saveMerged(savingStore{BudgetStore: m.store, saved: &saved}, d, m.saveWait); err != nil {
-		return LedgerState{}, err
+		return nil, err
 	}
 	m.adopt(m.withFileBudgets(saved))
 	m.accrualBook().refresh(saved)
-	return saved, nil
+	return &saved, nil
 }
 
 // saveRecorded saves the ledger with the records this process recorded,
 // then their accrual entries (#1444 §2.4's write order): an entry is saved
-// only once its record is. An accrual save that fails is warned of, not
-// returned: nothing enforces the accrual ledger yet (#1475), the records are
-// saved, and a later load adopts them.
+// only once its record is. The accrual ledger is read before the records'
+// save, and the entries' first save attempt adopts what that save wrote,
+// which it read from the store after (accrualBook.save), so it reads the
+// store no further. An accrual save that fails is warned of, not returned:
+// nothing enforces the accrual ledger yet (#1475), the records are saved,
+// and a later load adopts them.
 func (m *Manager) saveRecorded() error {
-	if _, err := m.saveLedger(); err != nil {
+	book := m.accrualBook()
+	first, readErr := book.read()
+	saved, err := m.saveLedger()
+	if err != nil {
 		return err
 	}
-	book := m.accrualBook()
 	book.wait = m.saveWait
-	_ = book.save() // warned of; it reads the store again, after the accrual ledger
+	_ = book.save(first, readErr, saved) // warned of
 	return nil
 }
 

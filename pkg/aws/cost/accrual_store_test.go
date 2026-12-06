@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -191,6 +192,11 @@ func TestS3AccrualStore_Refusals(t *testing.T) {
 		{"unparseable", func(s *s3AccrualStore) (string, []byte) {
 			return s.metaKey(), []byte(`{"format": 1`)
 		}, ErrBudgetStoreCorrupt},
+		{"meta.json holding entries", func(s *s3AccrualStore) (string, []byte) {
+			data, err := encodeAccrualDoc([]AccrualEntry{testEntry("a1", "alpha", config.StorageClassStandard, gib, 1, day(2027, 1, 5))}, nil)
+			require.NoError(t, err)
+			return s.metaKey(), data
+		}, ErrBudgetStoreCorrupt},
 		{"misplaced", func(s *s3AccrualStore) (string, []byte) {
 			e := testEntry("a1", "alpha", config.StorageClassStandard, gib, 1, day(2027, 1, 5))
 			data, err := encodeAccrualDoc([]AccrualEntry{e}, nil)
@@ -333,6 +339,79 @@ func TestS3AccrualStore_Mirror(t *testing.T) {
 	require.NoError(t, own.saveAccrual(r.ledger, r.token))
 	_, err = down.loadAccrual()
 	require.Error(t, err, "a local store's own ledger isn't served as the S3 store's mirror")
+}
+
+// failingGetS3 is an s3API whose gets fail with err.
+type failingGetS3 struct {
+	s3API
+	err error
+}
+
+func (f failingGetS3) GetObject(context.Context, *s3.GetObjectInput, ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
+	return nil, f.err
+}
+
+// TestS3AccrualStore_NoMirrorOnceTheCommandEnds: a read cut short by the
+// command's end (its context canceled, or past its deadline) isn't S3 out
+// of reach: it fails, and the mirror isn't served in its place.
+func TestS3AccrualStore_NoMirrorOnceTheCommandEnds(t *testing.T) {
+	f := newFakeS3()
+	mirror := localStore{path: filepath.Join(t.TempDir(), "budgets.json")}
+	up := newS3Store(context.Background(), f, "test-bucket", "team/", &mirror).accrualStore()
+	r, err := up.loadAccrual()
+	require.NoError(t, err)
+	require.NoError(t, up.saveAccrual(testLedger(t), r.token))
+	got, err := newS3Store(context.Background(), unreachableGetS3{f}, "test-bucket", "team/", &mirror).accrualStore().loadAccrual()
+	require.NoError(t, err)
+	require.True(t, got.mirror, "S3 out of reach: the mirror, or the case tests nothing")
+
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		down := newS3Store(context.Background(), failingGetS3{s3API: f, err: fmt.Errorf("operation error S3: GetObject: %w", cause)}, "test-bucket", "team/", &mirror).accrualStore()
+		got, err := down.loadAccrual()
+		require.ErrorIs(t, err, cause)
+		assert.False(t, got.mirror)
+	}
+}
+
+// onPutS3 is an s3API that calls onPut with how many PUTs it has made, after
+// each.
+type onPutS3 struct {
+	*fakeS3
+	n     *atomic.Int32
+	onPut func(n int32)
+}
+
+func (s onPutS3) PutObject(ctx context.Context, in *s3.PutObjectInput, opts ...func(*s3.Options)) (*s3.PutObjectOutput, error) {
+	out, err := s.fakeS3.PutObject(ctx, in, opts...)
+	s.onPut(s.n.Add(1))
+	return out, err
+}
+
+// TestSaveAccrualMerged_StopsWhenTheCommandEnds: a save that keeps
+// conflicting stops once the store's context ends (Ctrl-C): the backoff it
+// is in is cut short, and no attempt follows. The error says why, with the
+// conflict it was retrying.
+func TestSaveAccrualMerged_StopsWhenTheCommandEnds(t *testing.T) {
+	f := newFakeS3()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var at atomic.Int64
+	client := onPutS3{fakeS3: f, n: &atomic.Int32{}, onPut: func(n int32) {
+		if n == 6 { // the next backoff is 250 ms at least (mergeSaveDelay)
+			at.Store(time.Now().UnixNano())
+			time.AfterFunc(20*time.Millisecond, cancel)
+		}
+	}}
+	store := newS3Store(ctx, client, "test-bucket", ".cargoship/", nil).accrualStore().(*s3AccrualStore)
+	for _, key := range store.keys() {
+		f.alwaysFail412[key] = true
+	}
+	_, err := saveAccrualMerged(store, nil, func(accrualRead, int) (AccrualLedger, error) { return testLedger(t), nil }, nil)
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorIs(t, err, ErrBudgetStoreConflict, "with the conflict it was retrying")
+	require.NotZero(t, at.Load(), "six attempts conflicted, or the case tests nothing")
+	assert.Less(t, time.Since(time.Unix(0, at.Load())), 200*time.Millisecond, "the backoff was cut short")
+	assert.EqualValues(t, 6, client.n.Load(), "no attempt after the end")
 }
 
 // TestS3AccrualStore_AStaleWriterConflicts: a save from a read before

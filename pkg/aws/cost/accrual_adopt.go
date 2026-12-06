@@ -13,18 +13,21 @@ package cost
 //     with what became of it (AccrualEntry.Left): trimmed into its project's
 //     carried totals (#1275), or gone uncarried (a release before v0.47.0
 //     trims by dropping records, and drops the carried totals whenever it
-//     saves). Each project's digest keeps the carried totals as adoption last
-//     saw them (AccrualDigest.Carried), and the records carried since that no
-//     entry stands for become a carried entry, erring high. So the ledger
-//     stands for each carried record once: by its own entry, or by a carried
-//     entry, never both.
+//     saves). A record that comes back (v0.14.0 saves the snapshot it loaded,
+//     and a backup of the store can be restored) is unmarked. Each project's
+//     digest keeps the carried totals as adoption last saw them, and the most
+//     they held (AccrualDigest.Carried, CarriedPeak), and the records carried
+//     beyond that no entry stands for become a carried entry, erring high. So
+//     the ledger stands for each carried record once: by its own entry, or by
+//     a carried entry, never both.
 //
-// Adoption reads the legacy ledger after the accrual ledger, on every save
-// attempt (accrualBook.save): an entry is written after its record, so every
-// entry's record was in the legacy ledger before the legacy ledger was read,
-// and a record a later read doesn't have has left it. A snapshot read before
-// the accrual ledger could show a record another writer has since trimmed and
-// counted, and adopting it would count it twice (the #1768 review).
+// Adoption reads the legacy ledger after the accrual ledger (accrualBook.save
+// adopts the legacy save that followed its read of the accrual ledger): an
+// entry is written after its record, so every entry's record was in the
+// legacy ledger before the legacy ledger was read, and a record a later read
+// doesn't have has left it. A snapshot read before the accrual ledger could
+// show a record another writer has since trimmed and counted, and adopting
+// it would count it twice (the #1768 review).
 //
 // Nothing enforces the accrual ledger yet (#1475, PR 7 of #1444): every
 // limit is still checked on the legacy ledger. So until then a ledger this
@@ -52,10 +55,6 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
-// fallbackRegion is the region pricingfallback's table prices: its prices are
-// us-east-1's (the package's doc).
-const fallbackRegion = "us-east-1"
-
 // accrualPricer prices the entries adoption makes: from the fallback table,
 // through pricingfallback.StoragePriceErringHigh, under the user's contract
 // pricing (cost_control.pricing).
@@ -66,8 +65,8 @@ type accrualPricer struct {
 // rate is the rate of an entry of class, recorded as recorded when that is
 // a class CargoShip doesn't model, at now, and whether the table has the
 // class's own storage price. Every table price is scaled by k (1, or more
-// for a record priced dearer than the table: floored) before the contract
-// pricing applies; an override is the user's price, and isn't scaled.
+// toward the price of a dearer region: floor) before the contract pricing
+// applies; an override is the user's price, and isn't scaled.
 func (p accrualPricer) rate(class config.StorageClass, recorded string, now time.Time, k float64) (AccrualRate, bool) {
 	priced := config.StorageClass(cmp.Or(recorded, string(class)))
 	list, own := pricingfallback.StoragePriceErringHigh(priced)
@@ -77,7 +76,7 @@ func (p accrualPricer) rate(class config.StorageClass, recorded string, now time
 	case storage.Override:
 		r.Source = RateCustom
 	case k > 1:
-		r.Source = RateRecord
+		r.Source = RateRegional
 	case !own:
 		r.Source = RateHighest
 	}
@@ -134,29 +133,92 @@ func (p accrualPricer) price(e *AccrualEntry, k, kReq float64, now time.Time) {
 // adoptedEntry is the entry adoption makes for legacy record r at now: the
 // record's class, size and time (NewAccrualEntry), no object count (priced
 // as AssumedObjects), the table's rate for the record's class, erring high,
-// and its requests as RequestsToUpload counts them.
-//
-// The record's own list cost floors its first month (firstMonth), so an
-// entry never accrues less for it than the legacy ledger counted. The table
-// is us-east-1's: for a record of another region priced dearer than the
-// table prices it, every price is scaled up by as much, its storage rate
-// then RateRecord's; for a us-east-1 record, what it cost beyond the table
-// is requests the assumed object count missed, and only they are.
-func (p accrualPricer) adoptedEntry(r CostRecord, now time.Time) AccrualEntry {
+// and its requests as RequestsToUpload counts them. The record's own list
+// cost floors its first month (floor), so an entry never accrues less for it
+// than the legacy ledger counted; prem is the ledger's observed premiums
+// (observedPremiums), which bound how far its recurring prices go up.
+func (p accrualPricer) adoptedEntry(r CostRecord, prem premiums, now time.Time) AccrualEntry {
 	e := NewAccrualEntry(r, 0, AccrualRate{}, pricelist.Amount{}, AccrualAdopted)
 	p.price(&e, 1, 1, now)
-	recorded, table := recordedList(r), e.firstMonth()
-	if !(table > 0 && recorded > table) {
-		return e
-	}
-	if r.Region == fallbackRegion {
-		if e.OneTime.ListCost > 0 {
-			p.price(&e, 1, (e.OneTime.ListCost+recorded-table)/e.OneTime.ListCost, now)
-		}
-		return e
-	}
-	p.price(&e, recorded/table, recorded/table, now)
+	p.floor(&e, recordedList(r), prem.of(e.Region, e.Class), now)
 	return e
+}
+
+// floor prices e, priced from the table, up to recorded in its first month
+// (firstMonth), when recorded, what its record cost at list prices, is more.
+// No record tells what made it dearer: its region's prices above the
+// table's (us-east-1's), or requests for objects beyond the count adoption
+// assumes (a small --chunk-size-mb makes many). So every price is scaled up
+// as far as the record was dearer, but no further than premium, the region's
+// price over the table's as far as the ledger shows it (1 when it shows
+// none): the storage and monitoring prices, which every month books, then
+// never exceed the region's. The rest is requests, booked once, at the
+// upload (OneTime): the first month is recorded, and no later month books it
+// again.
+func (p accrualPricer) floor(e *AccrualEntry, recorded, premium float64, now time.Time) {
+	table := e.firstMonth()
+	if !(table > 0 && recorded > table) {
+		return
+	}
+	k := min(recorded/table, max(premium, 1))
+	if k > 1 {
+		p.price(e, k, k, now)
+	}
+	// RequestsToUpload counts a PUT at least, at a price above 0 in every
+	// class, so OneTime is never 0.
+	if rest := recorded - e.firstMonth(); rest > 0 && e.OneTime.ListCost > 0 {
+		p.price(e, k, k*(e.OneTime.ListCost+rest)/e.OneTime.ListCost, now)
+	}
+}
+
+// regionClass is a region's storage class.
+type regionClass struct {
+	region string
+	class  config.StorageClass
+}
+
+// premiums is how far above the fallback table's storage price each
+// region's class is priced, as observedPremiums finds it.
+type premiums map[regionClass]float64
+
+// observedPremiums is how far above the table's storage prices the
+// ledger's entries show each region's classes: for each region and class,
+// the most any entry this build recorded there (AccrualFromRecord), priced
+// from the AWS Price List (RateLive), is priced at, list over the table's.
+// The table is us-east-1's and has no other region's prices; an adoption
+// prices a record of a region the ledger has no such entry for at the
+// table's, after its first month.
+func observedPremiums(entries []AccrualEntry) premiums {
+	out := premiums{}
+	for _, e := range entries {
+		if e.Origin != AccrualFromRecord || e.Rate.Source != RateLive || e.RecordedClass != "" {
+			continue
+		}
+		table, own := pricingfallback.StoragePriceErringHigh(e.Class)
+		if !own || table <= 0 {
+			continue
+		}
+		k := regionClass{region: e.Region, class: e.Class}
+		out[k] = max(out[k], e.Rate.List/table)
+	}
+	return out
+}
+
+// of is the premium of class in region, at least 1.
+func (p premiums) of(region string, class config.StorageClass) float64 {
+	return max(p[regionClass{region: region, class: class}], 1)
+}
+
+// dearest is the most any region's STANDARD is priced over the table's, at
+// least 1: carried totals keep no region, and their entry is STANDARD's.
+func (p premiums) dearest() float64 {
+	k := 1.0
+	for rc, v := range p {
+		if rc.class == config.StorageClassStandard {
+			k = max(k, v)
+		}
+	}
+	return k
 }
 
 // recordedList is r's cost at list prices in USD, or 0 when it isn't in USD.
@@ -169,14 +231,16 @@ func recordedList(r CostRecord) float64 {
 
 // carriedEntry is the entry for residual, legacy records of project trimmed
 // into carried totals c (seen, as adoption sees them) that no entry stands
-// for, carried since prev, the totals adoption saw before. It errs high
-// (§2.4): STANDARD, the dearest class CargoShip uploads to, on the records'
-// raw bytes, all of it from the first carried record's time, as one object a
-// record, and scaled up as far as the carried records were recorded dearer
-// than that (carriedFloor). Its id is the project's and the totals it was
-// made between, so every writer makes the same one.
-func (p accrualPricer) carriedEntry(project string, c CarriedTotals, prev, seen AccrualSeen, residual recordCount, now time.Time) AccrualEntry {
-	sum := sha256.Sum256([]byte("carried\x00" + project + "\x00" + seenKey(prev) + "\x00" + seenKey(seen)))
+// for, carried since prev, the totals adoption saw before, which held peak
+// at most. It errs high (§2.4): STANDARD, the dearest class CargoShip
+// uploads to, on the records' raw bytes, all of it from the first carried
+// record's time, as one object a record. Its first month is floored at its
+// share of what the carried records cost, as far as they were recorded
+// dearer than that (carriedFloor; floor, its recurring prices bounded by
+// premium). Its id is the project's and the totals it was made between, so
+// every writer makes the same one.
+func (p accrualPricer) carriedEntry(project string, c CarriedTotals, prev, peak, seen AccrualSeen, residual recordCount, premium float64, now time.Time) AccrualEntry {
+	sum := sha256.Sum256([]byte("carried\x00" + project + "\x00" + seenKey(prev) + "\x00" + seenKey(peak) + "\x00" + seenKey(seen)))
 	start := seen.First
 	e := AccrualEntry{
 		ID:         hex.EncodeToString(sum[:16]),
@@ -189,8 +253,8 @@ func (p accrualPricer) carriedEntry(project string, c CarriedTotals, prev, seen 
 		AccrueFrom: start,
 		Origin:     AccrualCarried,
 	}
-	k := p.carriedFloor(c, now)
-	p.price(&e, k, k, now)
+	p.price(&e, 1, 1, now)
+	p.floor(&e, e.firstMonth()*p.carriedFloor(c, now), premium, now)
 	return e
 }
 
@@ -269,6 +333,8 @@ func (l AccrualLedger) clone() AccrualLedger {
 // adoptLegacy returns l with the legacy ledger legacy adopted (§2.4), at now:
 //   - each record with no entry, and none its project's digest dropped, gets
 //     one (adoptedEntry);
+//   - an entry whose record is back in the legacy ledger is marked as there
+//     (Left cleared);
 //   - each project's records that have left the legacy ledger since adoption
 //     last looked are marked as carried or gone, and the records carried
 //     since that no entry stands for get a carried entry (leftLedger).
@@ -285,6 +351,7 @@ func adoptLegacy(l AccrualLedger, legacy LedgerState, p accrualPricer, now time.
 	for _, e := range out.Entries {
 		have[e.ID] = true
 	}
+	prem := observedPremiums(out.Entries)
 	inLedger := make(map[string]bool, len(legacy.Records))
 	var skipped []string
 	for _, r := range legacy.Records {
@@ -293,13 +360,18 @@ func adoptLegacy(l AccrualLedger, legacy LedgerState, p accrualPricer, now time.
 		if have[id] || out.Digests[r.ProjectID].dropped(id) {
 			continue
 		}
-		e := p.adoptedEntry(r, now)
+		e := p.adoptedEntry(r, prem, now)
 		if e.Validate() != nil {
 			skipped = append(skipped, id)
 			continue
 		}
 		out.Entries = append(out.Entries, e)
 		have[id] = true
+	}
+	for i := range out.Entries {
+		if inLedger[out.Entries[i].ID] {
+			out.Entries[i].Left = "" // back, if it had left
+		}
 	}
 
 	projects := map[string]bool{}
@@ -317,33 +389,49 @@ func adoptLegacy(l AccrualLedger, legacy LedgerState, p accrualPricer, now time.
 		}
 	}
 	for _, project := range slices.Sorted(maps.Keys(projects)) {
-		out = p.leftLedger(out, project, legacy.Carried[project], inLedger, now)
+		out = p.leftLedger(out, project, legacy.Carried[project], inLedger, prem.dearest(), now)
 	}
 	return out, skipped
 }
 
 // leftLedger returns l with project's records that have left the legacy
 // ledger since adoption last looked accounted for, at now. c is the
-// project's carried totals now, and inLedger holds the ids of the records
-// the legacy ledger holds.
+// project's carried totals now, inLedger holds the ids of the records the
+// legacy ledger holds, and premium bounds a carried entry's recurring prices
+// (floor).
 //
-// The records carried since adoption last looked (fresh) are the totals'
-// growth since the digest's Carried, or all of them when they aren't those
-// totals grown (a release before v0.47.0 dropped them, and a trim started
-// again). Each entry, kept or dropped, whose record has left is a leaver.
-// Oldest first, a leaver the totals could carry (AccrualSeen.spans) is
-// marked as carried while fewer than fresh are, and every other is marked
-// as gone: it still stands for its record, which the totals don't count.
-// The fresh records no leaver stands for get a carried entry. A dropped
-// leaver is pruned from the digest, as no adoption can find its record
-// again. The digest's Carried is then c, which the ledger stands for every
-// record of.
-func (p accrualPricer) leftLedger(l AccrualLedger, project string, c CarriedTotals, inLedger map[string]bool, now time.Time) AccrualLedger {
+// The totals now (seen) are the digest's (Carried, which held peak at most)
+// grown, rolled back, or started again (AccrualSeen.restarts):
+//   - Grown: the records carried beyond peak are new to the ledger. After a
+//     rollback (a backup of the store restored), the records carried again
+//     up to peak are counted already.
+//   - Started again (a release before v0.47.0, or v0.14.0, saved, dropping
+//     the totals, or v0.14.0 brought back records others trimmed, and its
+//     own cap dropped the oldest): every record they carry is new to them,
+//     and so is every record whose entry was marked as carried into the
+//     totals before, now gone.
+//
+// Each entry, kept or dropped, whose record has left and that isn't marked
+// as carried into these totals is a leaver. Oldest first, a leaver the
+// totals could carry (AccrualSeen.spans) is marked as carried while there
+// are fewer than the records carried since: one peak could carry as carried
+// again, any other as carried beyond. Every other leaver is marked as gone:
+// it still stands for its record, which the totals don't count. The records
+// carried beyond peak that no leaver stands for get a carried entry. A
+// dropped leaver is pruned from the digest, as no adoption can find its
+// record again. The digest's Carried is then seen, which the ledger stands
+// for every record of, and CarriedPeak the most the totals held since they
+// started.
+func (p accrualPricer) leftLedger(l AccrualLedger, project string, c CarriedTotals, inLedger map[string]bool, premium float64, now time.Time) AccrualLedger {
 	was, had := l.Digests[project]
-	prev, seen := was.Carried, seenOf(c)
-	fresh := recordCount{records: seen.Records, bytes: seen.Bytes}
-	if seen.extends(prev) {
-		fresh = recordCount{records: seen.Records - prev.Records, bytes: seen.Bytes - prev.Bytes}
+	prev, peak, seen := was.Carried, was.peak(), seenOf(c)
+	restart := seen.restarts(peak)
+	beyond := seen.less(peak) // carried beyond the most the totals held
+	again := 0                // carried again, up to it, after a rollback
+	if restart {
+		beyond = recordCount{records: seen.Records, bytes: seen.Bytes}
+	} else {
+		again = seen.less(prev).records - beyond.records // peak holds prev
 	}
 
 	type leaver struct {
@@ -354,7 +442,10 @@ func (p accrualPricer) leftLedger(l AccrualLedger, project string, c CarriedTota
 	}
 	var leavers []leaver
 	for i, e := range l.Entries {
-		if e.Project == project && e.standsForARecord() && e.Left == "" && !inLedger[e.ID] {
+		if e.Project != project || !e.standsForARecord() || inLedger[e.ID] {
+			continue
+		}
+		if e.Left == "" || restart && e.Left == AccrualLeftCarried {
 			leavers = append(leavers, leaver{start: e.Start.UTC(), id: e.ID, bytes: e.RawBytes, entry: i})
 		}
 	}
@@ -372,20 +463,32 @@ func (p accrualPricer) leftLedger(l AccrualLedger, project string, c CarriedTota
 	var counted recordCount
 	for _, x := range leavers {
 		left := AccrualLeftGone
-		if counted.records < fresh.records && seen.spans(x.start) {
-			left = AccrualLeftCarried
-			counted = counted.plus(x.bytes)
+		switch {
+		case !seen.spans(x.start):
+		case !restart && peak.spans(x.start):
+			if again > 0 {
+				left, again = AccrualLeftCarried, again-1
+			}
+		case counted.records < beyond.records:
+			left, counted = AccrualLeftCarried, counted.plus(x.bytes)
 		}
 		if x.entry >= 0 {
 			l.Entries[x.entry].Left = left
 		}
 	}
-	if residual := fresh.records - counted.records; residual > 0 {
-		r := recordCount{records: residual, bytes: max(fresh.bytes-counted.bytes, 0)}
-		l.Entries = append(l.Entries, p.carriedEntry(project, c, prev, seen, r, now))
+	if residual := beyond.records - counted.records; residual > 0 {
+		r := recordCount{records: residual, bytes: max(beyond.bytes-counted.bytes, 0)}
+		l.Entries = append(l.Entries, p.carriedEntry(project, c, prev, peak, seen, r, premium, now))
 	}
-	d.Carried = seen
-	if had || d.Carried != was.Carried || len(d.Dropped) != len(was.Dropped) {
+	most := seen
+	if !restart {
+		most = peak.widen(seen)
+	}
+	d.Carried, d.CarriedPeak = seen, AccrualSeen{}
+	if most != seen {
+		d.CarriedPeak = most
+	}
+	if had || d.Carried != was.Carried || d.CarriedPeak != was.CarriedPeak || len(d.Dropped) != len(was.Dropped) {
 		if l.Digests == nil {
 			l.Digests = map[string]AccrualDigest{}
 		}
@@ -402,9 +505,9 @@ func (p accrualPricer) leftLedger(l AccrualLedger, project string, c CarriedTota
 // dropped is left out, since the digest holds its accrual.
 //
 // So is one whose record has left the legacy ledger (legacy doesn't hold it)
-// into the carried totals adoption has seen, when fresh doesn't have it: a
-// carried entry already stands for it. One whose record left any other way
-// is added, and adoption then marks it.
+// into the carried totals adoption has seen (the most they held), when fresh
+// doesn't have it: a carried entry already stands for it. One whose record
+// left any other way is added, and adoption then marks it.
 func applyOwnEntries(fresh AccrualLedger, own []AccrualEntry, legacy LedgerState) (AccrualLedger, error) {
 	out := fresh.clone()
 	at := make(map[string]int, len(out.Entries))
@@ -425,7 +528,7 @@ func applyOwnEntries(fresh AccrualLedger, own []AccrualEntry, legacy LedgerState
 			continue
 		}
 		d := out.Digests[e.Project]
-		if d.dropped(e.ID) || !inLedger[e.ID] && d.Carried.spans(e.Start.UTC()) {
+		if d.dropped(e.ID) || !inLedger[e.ID] && d.peak().spans(e.Start.UTC()) {
 			continue
 		}
 		at[e.ID] = len(out.Entries)
@@ -466,8 +569,9 @@ type accrualBook struct {
 	// stored was read (adoptLegacy's precondition).
 	legacy LedgerState
 	// pending is the entries of the uploads this process recorded, not yet
-	// saved.
-	pending []AccrualEntry
+	// saved: at most pendingCap (0 is maxPendingAccrual), the latest.
+	pending    []AccrualEntry
+	pendingCap int
 	// view is stored with pending applied and the legacy ledger adopted.
 	view AccrualLedger
 
@@ -478,7 +582,17 @@ type accrualBook struct {
 	// warned is the last warning given, so a long-running process gives each
 	// once.
 	warned string
+	// droppedPending is whether pending entries have been dropped, which is
+	// warned of once.
+	droppedPending bool
 }
+
+// maxPendingAccrual is how many unsaved entries a book keeps: as many as the
+// legacy ledger keeps records. A long-running process whose accrual saves
+// keep failing (credentials denied accrual/*) would otherwise keep every
+// upload's entry in memory. An entry dropped loses only how its upload was
+// priced: its record is saved, and a later load adopts it.
+const maxPendingAccrual = maxLedgerRecords
 
 // now is the book's clock.
 func (b *accrualBook) now() time.Time {
@@ -546,23 +660,37 @@ func (b *accrualBook) refreshLocked(now time.Time) {
 }
 
 // record adds the entries of an upload this process recorded, to be saved
-// after its records.
+// after its records. Past maxPendingAccrual, the oldest are dropped, with a
+// warning, once.
 func (b *accrualBook) record(entries ...AccrualEntry) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.pending = append(b.pending, entries...)
+	if n := len(b.pending) - cmp.Or(b.pendingCap, maxPendingAccrual); n > 0 {
+		b.pending = slices.Delete(b.pending, 0, n)
+		if !b.droppedPending {
+			b.droppedPending = true
+			b.logger.Warn("budget store: the accrual ledger hasn't been saved for many uploads, so this process keeps only the latest entries; the uploads' records are saved, and a later load adopts the rest at the table's prices",
+				"kept", len(b.pending))
+		}
+	}
 }
 
-// save writes the ledger, after a save of the legacy ledger. Each attempt
-// reads the store's ledger, then the legacy ledger (adoptLegacy's
-// precondition), applies this process's pending entries, adopts the legacy
-// ledger, and settles the past when the read gives the store's time (S3's
-// Date header; a local store's clock). A ledger that can't be read is never
-// written, and nor is one read, or a legacy ledger read, from the local
-// mirror (errAccrualFromMirror). A save that fails is warned of (warn) and
+// save writes the ledger, after a save of the legacy ledger: first is a read
+// of the store's ledger made before that save (readErr, why it couldn't be
+// made), and saved the legacy ledger the save wrote, nil when it had nothing
+// to write. Each attempt applies this process's pending entries to a read of
+// the store's ledger, adopts a read of the legacy ledger made after it
+// (adoptLegacy's precondition), and settles the past when the read gives the
+// store's time (S3's Date header; a local store's clock). The first attempt
+// adopts saved, read from the store after first by the save that wrote it;
+// with nothing saved, or after a conflict, an attempt reads both again, the
+// store's ledger first. A ledger that can't be read is never written, and
+// nor is one read, or a legacy ledger read, from the local mirror
+// (errAccrualFromMirror). A save that fails is warned of (warn) and
 // returned, and the pending entries are kept for the next save; their
 // records are saved, and a later load adopts them meanwhile.
-func (b *accrualBook) save() error {
+func (b *accrualBook) save(first accrualRead, readErr error, saved *LedgerState) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.store == nil {
@@ -570,16 +698,25 @@ func (b *accrualBook) save() error {
 		b.refreshLocked(b.now())
 		return nil
 	}
-	saved, err := saveAccrualMerged(b.store, func(r accrualRead) (AccrualLedger, error) {
+	if readErr != nil {
+		return b.failed(readErr)
+	}
+	written, err := saveAccrualMerged(b.store, &first, func(r accrualRead, attempt int) (AccrualLedger, error) {
 		if r.mirror {
 			return AccrualLedger{}, errAccrualFromMirror
 		}
-		legacy, tok, err := b.readLegacy()
-		switch {
-		case err != nil:
-			return AccrualLedger{}, fmt.Errorf("read the budget store, to adopt it into the accrual ledger: %w", err)
-		case tok == "":
-			return AccrualLedger{}, errAccrualFromMirror
+		var legacy LedgerState
+		if attempt == 0 && saved != nil {
+			legacy = *saved
+		} else {
+			fresh, tok, err := b.readLegacy()
+			switch {
+			case err != nil:
+				return AccrualLedger{}, fmt.Errorf("read the budget store, to adopt it into the accrual ledger: %w", err)
+			case tok == "":
+				return AccrualLedger{}, errAccrualFromMirror
+			}
+			legacy = fresh
 		}
 		b.legacy = legacy
 		l, err := applyOwnEntries(r.ledger, b.pending, legacy)
@@ -593,16 +730,22 @@ func (b *accrualBook) save() error {
 		return l.Settle(SettlementBoundary(r.now), r.now)
 	}, b.wait)
 	if err != nil {
-		if isAccrualProblem(err) {
-			b.problem = err
-		}
-		b.warn(err)
-		b.refreshLocked(b.now())
-		return err
+		return b.failed(err)
 	}
-	b.stored, b.pending, b.problem = saved, nil, nil
+	b.stored, b.pending, b.problem = written, nil, nil
 	b.refreshLocked(b.now())
 	return nil
+}
+
+// failed is a save that failed with err: warned of, and kept as the problem
+// when it is one (isAccrualProblem). The caller holds b.mu.
+func (b *accrualBook) failed(err error) error {
+	if isAccrualProblem(err) {
+		b.problem = err
+	}
+	b.warn(err)
+	b.refreshLocked(b.now())
+	return err
 }
 
 // applyOrKeep is l with own applied, or l when they don't merge.

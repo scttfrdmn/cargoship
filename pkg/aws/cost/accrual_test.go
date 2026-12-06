@@ -377,6 +377,10 @@ func TestAccrualEntry_Validate(t *testing.T) {
 		{"a close with negative counts", func(e *AccrualEntry) { e.Closes[0].RemainingBytes = -1 }, "close"},
 		{"a close with no reason", func(e *AccrualEntry) { e.Closes[0].Reason = "" }, "close"},
 		{"a partial close that lists nothing", func(e *AccrualEntry) { e.Closes[0].Whole = false }, "lists nothing"},
+		{"an unknown left", func(e *AccrualEntry) { e.Left = "lost" }, "unknown left"},
+		{"left on an entry with no record", func(e *AccrualEntry) {
+			e.Origin, e.UploadID, e.Left = AccrualCarried, CarriedForwardKey, AccrualLeftCarried
+		}, "has no record"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

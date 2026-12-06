@@ -420,14 +420,38 @@ yet keeps working on a shared store. A record written by such a machine, or
 before the update, gets its entry when an updated machine next saves the
 ledger, once, priced from cargoship's built-in table for its storage class,
 erring high where the table can't price it exactly. The table holds
-`us-east-1`'s prices, so a record that cost more than the table prices it (one
-in another region, say) is priced up to its own cost for its first month.
+`us-east-1`'s prices. A record can cost more than the table's price for a
+month of its storage and its upload requests, because its region's prices are
+higher or because its upload made more objects than the table assumes (a
+small `--chunk-size-mb` makes many). An entry is then raised so that its first
+calendar month costs what the record cost, at list prices:
+
+- **Its monthly prices**, which it books every month for as long as it is
+  stored, are raised by as much as the record was dearer, but no further
+  than the record's region is dearer than the table. That is, at most as far
+  above the table as the ledger's own entries, priced from the AWS Price List
+  in that region and class, show. These prices are the storage rate and, where
+  the class has them, the archive classes' per-object overhead and
+  Intelligent-Tiering's monitoring fee. With no such entry, they stay the
+  table's.
+- **The rest** is booked once, at the upload, as requests, so no later month
+  books it again.
+
 Records already folded into a carried-forward total become one entry for their
-project, priced as `STANDARD`, or up to what the records cost if that was more.
+project, priced as `STANDARD`. It is raised in the same way to what the
+records cost, if that was more, its monthly prices at most as far as the
+dearest `STANDARD` price the ledger shows in any region.
 
 A record that leaves the store keeps its entry. One folded into a
 carried-forward total isn't counted a second time, and one that a release
-before v0.47.0 dropped (those releases keep no total) still counts.
+before v0.47.0 dropped (those releases keep no total) still counts. Records
+can come back, when a v0.14.0 machine saves a copy of the store it read
+before another machine trimmed it, or when a backup of the store is restored.
+They still have their one entry, and leaving again doesn't count them again.
+Carried-forward totals can shrink while their oldest record stays the same
+(the same causes). That is taken as a rollback, not a new start: the most
+they held stays counted, once. Only totals that start again, from nothing or
+from a later record, are counted afresh.
 
 Every machine that shares an S3 store needs `s3:GetObject` and `s3:PutObject`
 on the ledger's objects as well as on the store's. A policy scoped to
