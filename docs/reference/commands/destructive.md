@@ -51,10 +51,11 @@ same script.
   open and reported success.
 - **Incomplete deletes are reported.** If S3 refuses any key (Object Lock, a
   bucket policy, a missing permission), `delete` and `scuttle` say the deletion
-  is **incomplete**, list the keys, and exit `1`; so does `delete` when S3
-  refuses to abort a multipart upload. `delete` removes an upload's data objects and aborts its multipart
-  uploads before deleting its manifest, and keeps the manifest when any of them
-  failed, so running the same `delete` again retries the rest.
+  is **incomplete**, list the keys, and exit `1`. `delete` aborts an upload's
+  open multipart uploads first, and stops with nothing deleted (exit `1`) when S3
+  refuses an abort. It then removes the data objects before the manifest, and
+  keeps the manifest when any of them failed, so running the same `delete` again
+  retries the rest.
 - **Nothing deleted exits `1`** (since v0.51.0). A declined `delete`, `scuttle`
   or `dataset prune` prompt deletes nothing and exits `1`, as a declined
   `upload --auto-tier` prompt does. So does a `delete --dry-run` that reports

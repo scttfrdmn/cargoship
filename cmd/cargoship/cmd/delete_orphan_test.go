@@ -75,10 +75,7 @@ func TestOpenUploads_Refusal(t *testing.T) {
 // TestIncompleteDeleteError: an upload whose objects S3 refused to delete,
 // or whose multipart uploads it refused to abort, says which (#1029, #1616).
 func TestIncompleteDeleteError(t *testing.T) {
-	assert.EqualError(t, incompleteDeleteError("u1", 2, 5, 0), "deletion incomplete: 2 of 5 object(s) of upload u1 could not be deleted")
-	assert.EqualError(t, incompleteDeleteError("u1", 0, 5, 1),
-		"deletion incomplete: 1 multipart upload(s) under uploads/u1/ could not be aborted, so S3 still bills their parts")
-	assert.EqualError(t, incompleteDeleteError("u1", 2, 5, 1),
-		"deletion incomplete: 2 of 5 object(s) of upload u1 could not be deleted, and 1 multipart upload(s) under uploads/u1/ "+
-			"could not be aborted, so S3 still bills their parts")
+	assert.EqualError(t, incompleteDeleteError("u1", 2, 5), "deletion incomplete: 2 of 5 object(s) of upload u1 could not be deleted")
+	assert.EqualError(t, abortRefusedError("u1", 1),
+		"deletion stopped, nothing was deleted: 1 multipart upload(s) under uploads/u1/ could not be aborted, so S3 still bills their parts")
 }

@@ -49,7 +49,8 @@ minutes. See
 Since v0.52.0 `delete` also aborts the multipart uploads a stopped run left open
 under the upload's `uploads/<id>/`, whose parts S3 bills until then, and counts
 them as `Aborted`. It refuses while one of them received a part in the last 15
-minutes, and exits `1` if S3 refuses an abort. That takes
+minutes. The aborts come before any object is deleted, so if S3 refuses one,
+`delete` stops with nothing deleted and exits `1`. That takes
 `s3:ListBucketMultipartUploads`, `s3:ListMultipartUploadParts` and
 `s3:AbortMultipartUpload`, which the [minimal IAM policy](/start/aws-setup#minimal-iam-policy)
 grants.

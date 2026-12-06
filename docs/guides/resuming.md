@@ -206,8 +206,9 @@ upload open, and S3 bills its parts until it is aborted. Since v0.52.0 `delete`
 aborts the ones under the upload's `uploads/<id>/`, whichever kind of upload it
 is, and counts them (`Incomplete:` in the plan, `Aborted:` in the summary). It
 refuses while one of them received a part in the last 15 minutes, since a run
-may still be storing it. If S3 refuses an abort, `delete` says the deletion is
-incomplete, keeps the manifest so a re-run retries, and exits `1`. Before
+may still be storing it. It aborts them before it deletes any object, so if S3
+refuses an abort (a role without `s3:AbortMultipartUpload`), `delete` stops
+with nothing deleted, says which ones it couldn't abort, and exits `1`. Before
 v0.52.0 it left them open and reported success.
 
 ## Starting fresh

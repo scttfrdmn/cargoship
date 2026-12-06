@@ -50,20 +50,20 @@ func NewDeleteCmd() *cobra.Command {
 The delete command removes an entire upload from S3:
 1. Downloads manifest to identify all S3 objects
 2. Lists them, so it counts and deletes only the objects that exist
-3. Deletes its data objects: the chunk archives across all shards, or a
+3. Aborts the multipart uploads left open under its uploads/<id>/ by a run
+   that stopped while storing a chunk, whose parts S3 bills until then
+4. Deletes its data objects: the chunk archives across all shards, or a
    direct upload's one object per file
-4. Deletes every other object under the upload's own uploads/<id>/ that the
+5. Deletes every other object under the upload's own uploads/<id>/ that the
    manifest doesn't name (a partial manifest, chunks of an interrupted run),
    except one another upload's manifest names: that is kept, and reported
-5. Aborts the multipart uploads left open under its uploads/<id>/ by a run
-   that stopped while storing a chunk, whose parts S3 bills until then
 6. Deletes the manifest file
 7. Shows summary of deleted objects and the space freed
 
 A multipart upload there that received a part in the last 15 minutes is a
 run still storing a chunk, so delete refuses until none has. If S3 refuses to
-abort one, delete says the deletion is incomplete, keeps the manifest so a
-re-run retries, and exits 1.
+abort one, delete stops before deleting anything, so the upload is as it was,
+and exits 1.
 
 An interrupted upload, which has no final manifest, only the partial manifest
 its run saved, is deleted the same way from its partial manifest, which goes
@@ -462,13 +462,26 @@ Examples:
 			keptPriors = append(keptPriors, keptPriorsNow...)
 			objectKeys = append(append(append([]string(nil), dataKeys...), unlisted...), manifestKeys...)
 
+			// #1616: first the multipart uploads a run left open. One S3
+			// refuses to abort (a role without s3:AbortMultipartUpload)
+			// stops the delete before any object is deleted, so the upload
+			// stays whole. Deleting the objects first left the manifest
+			// naming chunks that were gone, and every re-run did the same.
+			startTime := time.Now()
+			aborted, abortFailed := abortOpenUploads(ctx, s3Client, bucket, open.stale)
+			if len(abortFailed) > 0 {
+				printAbortFailures(abortFailed)
+				fmt.Printf("   Nothing was deleted: the upload is as it was. Make sure this role may "+
+					"s3:AbortMultipartUpload under uploads/%s/, then run delete again.\n", uploadID)
+				return abortRefusedError(uploadID, len(abortFailed))
+			}
+
 			// Delete the data objects and those the manifest doesn't name,
 			// then the manifest. #1029: a key S3 refused used to end in
 			// "Deletion complete!" and exit 0. The manifest goes only once
 			// every other object is gone, so a re-run can still find what is
 			// left.
 			fmt.Printf("\n🗑️  Deleting %d objects...\n", len(objectKeys))
-			startTime := time.Now()
 
 			progress := func(done int) { fmt.Printf("   Deleted %d/%d objects...\n", done, len(objectKeys)) }
 			first := append(append([]string(nil), dataKeys...), unlisted...)
@@ -477,9 +490,7 @@ Examples:
 				return fmt.Errorf("deletion incomplete: %d of %d objects deleted, the manifest was kept: %w", deletedCount, len(objectKeys), err)
 			}
 			attempted := first
-			// #1616: with the objects, the multipart uploads a run left open.
-			aborted, abortFailed := abortOpenUploads(ctx, s3Client, bucket, open.stale)
-			manifestKept := len(failed) > 0 || len(abortFailed) > 0
+			manifestKept := len(failed) > 0
 			if !manifestKept {
 				n, mfailed, err := deleteKeyBatches(ctx, s3Client, bucket, manifestKeys, deletedCount, progress)
 				deletedCount += n
@@ -502,17 +513,7 @@ Examples:
 					fmt.Printf("   - %s: %s\n", aws.ToString(e.Key), aws.ToString(e.Message))
 				}
 			}
-			if len(abortFailed) > 0 {
-				fmt.Printf("\n⚠️  Deletion incomplete: %d multipart upload(s) could not be aborted, so S3 still bills their parts:\n", len(abortFailed))
-				for i, f := range abortFailed {
-					if i == 10 {
-						fmt.Printf("   ... and %d more\n", len(abortFailed)-10)
-						break
-					}
-					fmt.Printf("   - %s: %v\n", f.key, f.err)
-				}
-			}
-			if len(failed) == 0 && len(abortFailed) == 0 {
+			if len(failed) == 0 {
 				fmt.Printf("\n✅ Deletion complete!\n")
 			}
 			fmt.Printf("   Objects deleted:  %d objects\n", deletedCount)
@@ -525,11 +526,9 @@ Examples:
 			printKept(uploadID, kept, keptBy)
 			printKeptPriors(os.Stdout, keptPriors)
 
-			if len(failed) > 0 || len(abortFailed) > 0 {
-				if manifestKept {
-					fmt.Printf("   The manifest was kept, so re-running this delete retries the rest.\n")
-				}
-				return incompleteDeleteError(uploadID, len(failed), len(objectKeys), len(abortFailed))
+			if len(failed) > 0 {
+				fmt.Printf("   The manifest was kept, so re-running this delete retries the rest.\n")
+				return incompleteDeleteError(uploadID, len(failed), len(objectKeys))
 			}
 			return nil
 		},
@@ -1407,18 +1406,30 @@ func printOpenUploads(bucket string, us []types.MultipartUpload) {
 }
 
 // incompleteDeleteError is delete's error when S3 refused failed of the total
-// objects of upload uploadID, or refused to abort abortFailed of its
-// multipart uploads (#1029, #1616).
-func incompleteDeleteError(uploadID string, failed, total, abortFailed int) error {
-	var parts []string
-	if failed > 0 {
-		parts = append(parts, fmt.Sprintf("%d of %d object(s) of upload %s could not be deleted", failed, total, uploadID))
+// objects of upload uploadID (#1029).
+func incompleteDeleteError(uploadID string, failed, total int) error {
+	return fmt.Errorf("deletion incomplete: %d of %d object(s) of upload %s could not be deleted", failed, total, uploadID)
+}
+
+// abortRefusedError is delete's error when S3 refused to abort abortFailed of
+// the multipart uploads under upload uploadID (#1616). Those are aborted
+// before any object is deleted, so nothing was.
+func abortRefusedError(uploadID string, abortFailed int) error {
+	return fmt.Errorf("deletion stopped, nothing was deleted: %d multipart upload(s) under uploads/%s/ could not be aborted, "+
+		"so S3 still bills their parts", abortFailed, uploadID)
+}
+
+// printAbortFailures lists up to ten of the multipart uploads delete could
+// not abort, with why.
+func printAbortFailures(failed []abortFailure) {
+	fmt.Printf("\n⚠️  Deletion stopped: %d multipart upload(s) could not be aborted, so S3 still bills their parts:\n", len(failed))
+	for i, f := range failed {
+		if i == 10 {
+			fmt.Printf("   ... and %d more\n", len(failed)-10)
+			break
+		}
+		fmt.Printf("   - %s: %v\n", f.key, f.err)
 	}
-	if abortFailed > 0 {
-		parts = append(parts, fmt.Sprintf("%d multipart upload(s) under uploads/%s/ could not be aborted, so S3 still bills their parts",
-			abortFailed, uploadID))
-	}
-	return fmt.Errorf("deletion incomplete: %s", strings.Join(parts, ", and "))
 }
 
 // abortFailure is a multipart upload delete could not abort.
