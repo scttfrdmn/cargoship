@@ -31,7 +31,9 @@ import (
 )
 
 // holdAfterFirstChunk lets the first chunk object through and holds every
-// request for another chunk until the request is cancelled.
+// PUT of another chunk until the request is cancelled. A HEAD or GET of a
+// chunk goes through (#1625 review round 3): #1652's judgment of the version
+// an upload builds on HEADs that version's chunks.
 type holdAfterFirstChunk struct {
 	next  http.RoundTripper
 	mu    sync.Mutex
@@ -40,7 +42,7 @@ type holdAfterFirstChunk struct {
 }
 
 func (h *holdAfterFirstChunk) RoundTrip(r *http.Request) (*http.Response, error) {
-	if strings.Contains(r.URL.Path, "/chunk-") {
+	if r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/chunk-") {
 		h.mu.Lock()
 		if h.first == "" {
 			h.first = r.URL.Path

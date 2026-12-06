@@ -7,6 +7,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/dustin/go-humanize"
@@ -144,6 +145,9 @@ Each state file contains upload progress, configuration, and file hashes.
 			// version chained to one that was gone. Nor may another version
 			// have taken its number since.
 			role := parentRole{resumed: state.UploadID, again: fmt.Sprintf("run `cargoship resume %s` again", state.UploadID)}
+			if err := refuseCompletedResume(ctx, s3Client, state); err != nil { // #1625 review round 3
+				return err
+			}
 			parent, numbered, err := resumeChecks(ctx, cmd.ErrOrStderr(), s3Client, kmsClient, state)
 			if err != nil {
 				return err
@@ -375,6 +379,33 @@ func abandonResume(err error, state *resume.UploadState) error {
 	return fmt.Errorf("%w. Upload %s can't be resumed, so its local resume state was removed; %s", err, state.UploadID, del)
 }
 
+// refuseCompletedResume refuses a resume of state's upload when it already
+// completed, its final manifest stored, as the pipeline refuses it (#904):
+// a resumed run would overwrite its chunks and manifest. A HEAD that fails
+// other than with NotFound refuses it too, as the pipeline's does, since it
+// can't rule that out.
+//
+// #1625 review round 3: both resumes run it before resumeChecks, which judge
+// the upload as an interrupted one. A complete upload whose resume state was
+// kept (the run stopped after its manifest was stored) was refused when a
+// later version had taken a number after its own, or a prune had rewritten
+// the version it builds on, and the refusal removed its state and said to
+// delete what it stored: `cargoship delete` then removed a complete version.
+func refuseCompletedResume(ctx context.Context, client manifest.S3ObjectReader, state *resume.UploadState) error {
+	for _, key := range manifest.ManifestObjectKeys(state.Prefix, state.UploadID) {
+		_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(state.Bucket), Key: aws.String(key)})
+		switch {
+		case err == nil:
+			return fmt.Errorf("upload %s already completed (s3://%s/%s exists); refusing to resume it, since a resumed "+
+				"run would overwrite its chunks and manifest", state.UploadID, state.Bucket, key)
+		case !manifest.IsNotFound(err):
+			return fmt.Errorf("check whether upload %s already completed (s3://%s/%s; HeadObject on a missing key "+
+				"returns 403 without s3:ListBucket): %w", state.UploadID, state.Bucket, key, err)
+		}
+	}
+	return nil
+}
+
 // resumeChecks runs the checks a resume of state's interrupted upload makes
 // before it uploads anything, for `cargoship resume` and `upload --resume`
 // alike (#1625): the version it builds on, against the snapshot the upload
@@ -382,7 +413,8 @@ func abandonResume(err error, state *resume.UploadState) error {
 // (resumedVersionFree). It returns that version's check and the number's, to
 // run again just before the manifest is written (incrementalGuard); each is
 // nil when there is nothing to check. A refusal removes the local state,
-// which can't be resumed (abandonResume).
+// which can't be resumed (abandonResume). The caller runs
+// refuseCompletedResume first: these checks judge an interrupted upload.
 func resumeChecks(ctx context.Context, warn io.Writer, client *s3.Client, kmsClient *kms.Client,
 	state *resume.UploadState) (parent *syncParent, numbered *numberCheck, err error) {
 	if state.Settings != nil && state.Settings.PreviousUploadID != "" {

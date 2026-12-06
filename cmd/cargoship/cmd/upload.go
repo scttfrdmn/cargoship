@@ -496,6 +496,12 @@ Examples:
 						if aerr = resumeIncremental(detectedState, incrementalMode, prevLoaded); aerr != nil {
 							return aerr
 						}
+						// #1625 review round 3: a completed upload is refused before
+						// anything judges it as an interrupted one (resumeChecks, and
+						// nothingToResume), which said to delete a complete version.
+						if aerr = refuseCompletedResume(ctx, s3Client, detectedState); aerr != nil {
+							return aerr
+						}
 						resumeUploadID, resumed = detectedState.UploadID, detectedState
 						fmt.Printf("🔄 Resuming upload %s — already-uploaded chunks will be skipped.\n\n", resumeUploadID)
 					} else if !resumeFlag && resume.ShouldPromptForResume(detectedState) {

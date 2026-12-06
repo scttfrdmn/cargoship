@@ -146,7 +146,12 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   `--resume` refused the completed upload).
 
 A completed upload can't be resumed: CargoShip checks for its final manifest and
-refuses, because a resumed run would overwrite its chunks and manifest.
+refuses, because a resumed run would overwrite its chunks and manifest. Since
+v0.52.0 that check comes before the checks below. So a completed upload whose
+local state was left behind (the run stopped just after its manifest was
+stored) is refused as completed, and its state is kept. The checks below no
+longer judge it as an interrupted upload, and none of them tells you to delete
+it.
 
 An upload started with `--incremental` builds on another version, and its resume
 checks that version as the upload did. Since v0.52.0 that includes
