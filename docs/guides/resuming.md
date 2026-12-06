@@ -199,10 +199,16 @@ failed `ghostship` cycle (a fleet writer can't delete), or an upload that
 crashed before its first save. Since v0.51.0 `delete` finds them by
 listing the upload's `uploads/<id>/` and says so (`Will delete upload with no
 manifest`). With nothing to show such a run is alive, it refuses while anything
-under that prefix was written in the last 15 minutes, or a multipart upload
-there received a part in that time. A multipart upload that has received
-nothing for longer isn't an object, so it isn't deleted; see
-[Orphaned multipart uploads](/reference/recovery#orphaned-s3-multipart-uploads).
+under that prefix was written in the last 15 minutes.
+
+A run that stopped while it stored a chunk also leaves that chunk's multipart
+upload open, and S3 bills its parts until it is aborted. Since v0.52.0 `delete`
+aborts the ones under the upload's `uploads/<id>/`, whichever kind of upload it
+is, and counts them (`Incomplete:` in the plan, `Aborted:` in the summary). It
+refuses while one of them received a part in the last 15 minutes, since a run
+may still be storing it. If S3 refuses an abort, `delete` says the deletion is
+incomplete, keeps the manifest so a re-run retries, and exits `1`. Before
+v0.52.0 it left them open and reported success.
 
 ## Starting fresh
 
@@ -228,8 +234,9 @@ stays in S3 until you delete it.
 - **Use `resume clean --completed`** for routine tidying, so interrupted uploads
   stay resumable.
 - **Add an abort rule for incomplete multipart uploads** (every
-  [lifecycle template](/guides/cost/lifecycle) has one): a killed upload can leave
-  parts that `delete` doesn't remove.
+  [lifecycle template](/guides/cost/lifecycle) has one): `delete` aborts those
+  under the upload it deletes, but a killed upload you never delete keeps its
+  parts billed.
 :::
 
 ## See also
