@@ -105,43 +105,68 @@ func syncCycleState(t *testing.T, e *uploadEmulator, v twoVersions, set func(*pi
 	return id
 }
 
+// cycleKinds1759 are the cycles a resume tells apart (#1759 review rounds 2
+// and 3), as each command's pipeline records them: `cargoship sync`'s and a
+// ghostship agent's, both with no deletions, so the record alone tells them
+// from an upload's; and one saved before the cycle was recorded, which only
+// its deletions tell from an upload's, and not from each other. started is
+// what the warning that there is no snapshot says, remedy what a refusal
+// says to do, and not what it mustn't say.
+var cycleKinds1759 = []struct {
+	name                 string
+	set                  func(*pipeline.PipelineConfig)
+	started, remedy, not string
+}{
+	{"cargoship sync", func(cfg *pipeline.PipelineConfig) {
+		cfg.SyncCycle, cfg.DeletedPaths = newSyncPipelineConfig(syncPipelineParams{}).SyncCycle, nil
+	}, "was started by `cargoship sync`, which saves no snapshot of the version it builds on",
+		"Run the same `cargoship sync` again", "ghostship"},
+	{"a ghostship agent", func(cfg *pipeline.PipelineConfig) {
+		g := newSyncPipelineConfig(ghostshipPipelineParams(syncRunParams{}, nil, "", "", nil, "", 0))
+		cfg.SyncCycle, cfg.DeletedPaths = g.SyncCycle, nil
+	}, "was started by a `cargoship ghostship run` cycle, which saves no snapshot of the version it builds on",
+		"`cargoship ghostship run`", "Run the same `cargoship sync` again"},
+	{"saved before the cycle was recorded", nil,
+		"was started by `cargoship sync` or a `cargoship ghostship run` cycle, which saves no snapshot of the version it builds on",
+		"`cargoship ghostship run`", ""},
+}
+
 // TestResume_ASyncCycle pins #1759's review, item 4: `cargoship resume` of an
 // interrupted sync cycle blamed its missing snapshot of the version it builds
 // on on "a state saved before v0.52.0", though sync saves none, and a refusal
 // told the user to upload the source again with `cargoship upload
 // --incremental`, which records none of the files the sync found deleted, so
 // a restore would bring them back. It names the sync now, and the way on:
-// the same sync, run again.
+// the same sync, run again. Round 3, item 4: a ghostship agent's cycle was
+// told to run `cargoship sync`; it names the agent now, and a state that
+// can't tell the two apart names both.
 func TestResume_ASyncCycle(t *testing.T) {
-	t.Run("a parent that is there", func(t *testing.T) {
-		e := newUploadEmulator(t)
-		v := newTwoVersions(t, e, "resume-1759-sync-ok")
-		id := syncCycleState(t, e, v, nil)
-		out, err := runResumeCmd(t, id)
-		require.NoError(t, err, out)
-		assert.Contains(t, out, "was started by `cargoship sync`, which saves no snapshot of the version it builds on")
-		assert.NotContains(t, out, "a state saved before v0.52.0")
-	})
-	t.Run("a cycle that deleted nothing", func(t *testing.T) {
-		e := newUploadEmulator(t)
-		v := newTwoVersions(t, e, "resume-1759-sync-marked")
-		id := syncCycleState(t, e, v, func(cfg *pipeline.PipelineConfig) { cfg.SyncCycle, cfg.DeletedPaths = true, nil })
-		out, err := runResumeCmd(t, id)
-		require.NoError(t, err, out)
-		assert.Contains(t, out, "was started by `cargoship sync`, which saves no snapshot of the version it builds on")
-	})
-	t.Run("the parent deleted before the resume", func(t *testing.T) {
-		e := newUploadEmulator(t)
-		v := newTwoVersions(t, e, "resume-1759-sync-gone")
-		id := syncCycleState(t, e, v, nil)
-		e.deleteKeys(t, e.keys(t, v.prefix+"/uploads/"+v.parent)...)
-		out, err := runResumeCmd(t, id)
-		require.Error(t, err, out)
-		var changed *parentChangedError
-		assert.True(t, errors.As(err, &changed), "%v", err)
-		assert.ErrorContains(t, err, "Run the same `cargoship sync` again")
-		assert.NotContains(t, err.Error(), "cargoship upload --incremental", "an upload records none of the sync's deletions")
-	})
+	for i, k := range cycleKinds1759 {
+		t.Run(k.name+"/a parent that is there", func(t *testing.T) {
+			e := newUploadEmulator(t)
+			v := newTwoVersions(t, e, fmt.Sprintf("resume-1759-sync-ok-%d", i))
+			id := syncCycleState(t, e, v, k.set)
+			out, err := runResumeCmd(t, id)
+			require.NoError(t, err, out)
+			assert.Contains(t, out, k.started)
+			assert.NotContains(t, out, "a state saved before v0.52.0")
+		})
+		t.Run(k.name+"/the parent deleted before the resume", func(t *testing.T) {
+			e := newUploadEmulator(t)
+			v := newTwoVersions(t, e, fmt.Sprintf("resume-1759-sync-gone-%d", i))
+			id := syncCycleState(t, e, v, k.set)
+			e.deleteKeys(t, e.keys(t, v.prefix+"/uploads/"+v.parent)...)
+			out, err := runResumeCmd(t, id)
+			require.Error(t, err, out)
+			var changed *parentChangedError
+			assert.True(t, errors.As(err, &changed), "%v", err)
+			assert.ErrorContains(t, err, k.remedy)
+			assert.NotContains(t, err.Error(), "cargoship upload --incremental", "an upload records none of the cycle's deletions")
+			if k.not != "" {
+				assert.NotContains(t, err.Error(), k.not)
+			}
+		})
+	}
 }
 
 // TestResumedParent_SavesTheSnapshotItTakes pins #1759's review, item 6: a
