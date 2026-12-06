@@ -884,8 +884,9 @@ func (m *Manager) checkBudgetLimits(additionalCost float64) error {
 	projectedSpend := currentSpend + additionalCost
 
 	if projectedSpend > m.config.MaxMonthlyBudget {
-		return fmt.Errorf("operation would exceed monthly budget: projected $%.2f, budget $%.2f",
-			projectedSpend, m.config.MaxMonthlyBudget)
+		return fmt.Errorf("operation would exceed monthly budget by $%s: projected $%s, budget $%s",
+			smallAmount(projectedSpend-m.config.MaxMonthlyBudget), smallAmount(projectedSpend),
+			smallAmount(m.config.MaxMonthlyBudget))
 	}
 
 	return nil

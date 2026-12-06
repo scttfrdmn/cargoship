@@ -51,6 +51,9 @@ project volume quota exceeded: project=genomics-2026, max_volume=2000.00 GB, cur
 ```
 
 A cost budget's refusal (`project budget exceeded: …`) has the same shape in USD.
+Amounts are to two decimals, except one under 0.01 that isn't zero, which
+shows its first two significant digits: an overage of $0.004 reads
+`overage=0.0040 USD`, not `0.00`.
 With contract pricing set, its `current_spend` and `additional_cost` are **net**
 figures, the ones the budget is enforced on, though the message doesn't say so.
 The global ceiling's refusals start `global budget exceeded` and

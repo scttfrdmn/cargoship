@@ -4,6 +4,7 @@ package cost
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"time"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
@@ -94,21 +95,38 @@ type BudgetExceededError struct {
 	Currency       string
 }
 
+// Error names the budget and its amounts, each to the cent or, under a cent,
+// to its first two significant digits (smallAmount).
 func (e *BudgetExceededError) Error() string {
 	if e.ProjectID != "" {
 		return fmt.Sprintf(
-			"project budget exceeded: project=%s, max_budget=%.2f %s, current_spend=%.2f %s, "+
-				"additional_cost=%.2f %s, projected_spend=%.2f %s, overage=%.2f %s",
-			e.ProjectID, e.MaxBudget, e.Currency, e.CurrentSpend, e.Currency,
-			e.AdditionalCost, e.Currency, e.ProjectedSpend, e.Currency, e.Overage, e.Currency,
+			"project budget exceeded: project=%s, max_budget=%s %s, current_spend=%s %s, "+
+				"additional_cost=%s %s, projected_spend=%s %s, overage=%s %s",
+			e.ProjectID, smallAmount(e.MaxBudget), e.Currency, smallAmount(e.CurrentSpend), e.Currency,
+			smallAmount(e.AdditionalCost), e.Currency, smallAmount(e.ProjectedSpend), e.Currency,
+			smallAmount(e.Overage), e.Currency,
 		)
 	}
 	return fmt.Sprintf(
-		"global budget exceeded: max_budget=%.2f %s, current_spend=%.2f %s, "+
-			"additional_cost=%.2f %s, projected_spend=%.2f %s, overage=%.2f %s",
-		e.MaxBudget, e.Currency, e.CurrentSpend, e.Currency,
-		e.AdditionalCost, e.Currency, e.ProjectedSpend, e.Currency, e.Overage, e.Currency,
+		"global budget exceeded: max_budget=%s %s, current_spend=%s %s, "+
+			"additional_cost=%s %s, projected_spend=%s %s, overage=%s %s",
+		smallAmount(e.MaxBudget), e.Currency, smallAmount(e.CurrentSpend), e.Currency,
+		smallAmount(e.AdditionalCost), e.Currency, smallAmount(e.ProjectedSpend), e.Currency,
+		smallAmount(e.Overage), e.Currency,
 	)
+}
+
+// smallAmount formats an amount for a refusal: to two decimals, or, when that
+// would read 0.00 for an amount that isn't zero, to its first two significant
+// digits (0.0040 for 0.004). #1688: a refusal for an overage under a cent read
+// "overage=0.00 USD", so it showed no reason, and a few MB over a volume quota
+// read 0.00 GB the same way.
+func smallAmount(v float64) string {
+	s := strconv.FormatFloat(v, 'f', 2, 64)
+	if v == 0 || (s != "0.00" && s != "-0.00") {
+		return s
+	}
+	return strconv.FormatFloat(v, 'f', 1-int(math.Floor(math.Log10(math.Abs(v)))), 64)
 }
 
 // VolumeQuotaExceededError represents an error when volume quota would be exceeded
@@ -122,20 +140,22 @@ type VolumeQuotaExceededError struct {
 	Overage         float64
 }
 
+// Error names the quota and its volumes, formatted as BudgetExceededError's
+// amounts are (smallAmount).
 func (e *VolumeQuotaExceededError) Error() string {
 	if e.ProjectID != "" {
 		return fmt.Sprintf(
-			"project volume quota exceeded: project=%s, max_volume=%.2f GB, current_volume=%.2f GB, "+
-				"additional_volume=%.2f GB, projected_volume=%.2f GB, overage=%.2f GB",
-			e.ProjectID, e.MaxVolumeGB, e.CurrentVolumeGB,
-			e.AdditionalGB, e.ProjectedVolume, e.Overage,
+			"project volume quota exceeded: project=%s, max_volume=%s GB, current_volume=%s GB, "+
+				"additional_volume=%s GB, projected_volume=%s GB, overage=%s GB",
+			e.ProjectID, smallAmount(e.MaxVolumeGB), smallAmount(e.CurrentVolumeGB),
+			smallAmount(e.AdditionalGB), smallAmount(e.ProjectedVolume), smallAmount(e.Overage),
 		)
 	}
 	return fmt.Sprintf(
-		"global volume quota exceeded: max_volume=%.2f GB, current_volume=%.2f GB, "+
-			"additional_volume=%.2f GB, projected_volume=%.2f GB, overage=%.2f GB",
-		e.MaxVolumeGB, e.CurrentVolumeGB,
-		e.AdditionalGB, e.ProjectedVolume, e.Overage,
+		"global volume quota exceeded: max_volume=%s GB, current_volume=%s GB, "+
+			"additional_volume=%s GB, projected_volume=%s GB, overage=%s GB",
+		smallAmount(e.MaxVolumeGB), smallAmount(e.CurrentVolumeGB),
+		smallAmount(e.AdditionalGB), smallAmount(e.ProjectedVolume), smallAmount(e.Overage),
 	)
 }
 
