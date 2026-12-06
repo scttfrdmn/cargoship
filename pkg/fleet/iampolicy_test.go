@@ -104,7 +104,7 @@ func TestWriterIAMPolicy(t *testing.T) {
 			Statement []struct {
 				Sid      string
 				Action   []string
-				Resource string
+				Resource policyResource
 			}
 		}
 		if err := json.Unmarshal([]byte(out), &doc); err != nil {
@@ -113,7 +113,7 @@ func TestWriterIAMPolicy(t *testing.T) {
 		var cfg *struct {
 			Sid      string
 			Action   []string
-			Resource string
+			Resource policyResource
 		}
 		for i := range doc.Statement {
 			if doc.Statement[i].Sid == "WriterConfigRead" {
@@ -123,8 +123,10 @@ func TestWriterIAMPolicy(t *testing.T) {
 		if cfg == nil {
 			t.Fatalf("expected a WriterConfigRead statement:\n%s", out)
 		}
-		if cfg.Resource != "arn:aws:s3:::my-bucket/backups/fleet/w1/*" {
-			t.Errorf("config-read resource = %q", cfg.Resource)
+		// #1610: the config and its signature, by exact key.
+		if got := strings.Join(cfg.Resource, ","); got != "arn:aws:s3:::my-bucket/backups/fleet/w1/config.yaml,"+
+			"arn:aws:s3:::my-bucket/backups/fleet/w1/config.yaml.sig" {
+			t.Errorf("config-read resource = %q", got)
 		}
 		if len(cfg.Action) != 1 || cfg.Action[0] != "s3:GetObject" {
 			t.Errorf("config-read must be GetObject-only, got %v", cfg.Action)

@@ -137,7 +137,7 @@ func TestRequireNoGoroutineLeakScenario(t *testing.T) {
 // answers each request on a connection and waits for the next, so a client's
 // connection stays open and idle in its transport's pool, as one to S3 does.
 // It returns the server's URL.
-func keepAliveServer(t *testing.T) string {
+func keepAliveServer(t testing.TB) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -170,7 +170,7 @@ func keepAliveServer(t *testing.T) string {
 // getKeepAlive makes one request with a client of its own and reads the whole
 // response, which leaves the connection idle in the client's pool: its
 // persistConn readLoop and writeLoop goroutines keep running.
-func getKeepAlive(t *testing.T, url string) {
+func getKeepAlive(t testing.TB, url string) {
 	t.Helper()
 	client := &http.Client{Transport: &http.Transport{}}
 	resp, err := client.Get(url)
@@ -179,4 +179,67 @@ func getKeepAlive(t *testing.T, url string) {
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
+}
+
+// TestBenchmarkNoGoroutineLeak_ChecksTheBenchmark pins that
+// BenchmarkNoGoroutineLeak checks the goroutines the benchmark leaves running,
+// not the ones running before it started (#1599), as
+// TestRequireNoGoroutineLeak_ChecksTheTest pins for RequireNoGoroutineLeak.
+// It took no snapshot, so it flagged every goroutine running when the
+// benchmark ended. That included the testing package's own goroutine running
+// the benchmark, so it failed every benchmark, as well as an earlier
+// benchmark's goroutines and an idle keep-alive connection in a client's pool.
+// goleak reports through b.Error, so each scenario runs in a child process.
+func TestBenchmarkNoGoroutineLeak_ChecksTheBenchmark(t *testing.T) {
+	for _, tc := range []struct {
+		scenario string
+		wantLeak bool
+	}{
+		{"started_before", false},   // an earlier benchmark's goroutine, still running
+		{"keepalive_before", false}, // an earlier benchmark's idle keep-alive connection
+		{"keepalive_during", false}, // the benchmark's own idle keep-alive: pooled, not leaked
+		{"leaked_during", true},     // the benchmark starts a goroutine and leaves it running
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			cmd := exec.Command(os.Args[0], "-test.run=^$", "-test.bench=^BenchmarkNoGoroutineLeakScenario$", "-test.benchtime=1x", "-test.count=1")
+			cmd.Env = append(os.Environ(), leakScenarioEnv+"="+tc.scenario)
+			out, err := cmd.CombinedOutput()
+			if !strings.Contains(string(out), "BenchmarkNoGoroutineLeakScenario") {
+				t.Fatalf("the scenario didn't run (%v):\n%s", err, out)
+			}
+			flagged := strings.Contains(string(out), "found unexpected goroutines")
+			switch {
+			case tc.wantLeak && (err == nil || !flagged):
+				t.Errorf("a goroutine the benchmark left running wasn't flagged (%v):\n%s", err, out)
+			case !tc.wantLeak && (err != nil || flagged):
+				t.Errorf("flagged goroutines the benchmark didn't leak (%v):\n%s", err, out)
+			}
+		})
+	}
+}
+
+// BenchmarkNoGoroutineLeakScenario plays one scenario of
+// TestBenchmarkNoGoroutineLeak_ChecksTheBenchmark, in a child process. As in
+// TestRequireNoGoroutineLeakScenario, nothing stops the goroutines it starts.
+func BenchmarkNoGoroutineLeakScenario(b *testing.B) {
+	scenario := os.Getenv(leakScenarioEnv)
+	if scenario == "" {
+		b.Skip("run in a child process by TestBenchmarkNoGoroutineLeak_ChecksTheBenchmark")
+	}
+	stop := make(chan struct{})
+	switch scenario {
+	case "started_before":
+		go func() { <-stop }()
+		BenchmarkNoGoroutineLeak(b, func(*testing.B) {})
+	case "keepalive_before":
+		getKeepAlive(b, keepAliveServer(b))
+		BenchmarkNoGoroutineLeak(b, func(*testing.B) {})
+	case "keepalive_during":
+		url := keepAliveServer(b) // the server stands in for S3, outside the benchmark
+		BenchmarkNoGoroutineLeak(b, func(b *testing.B) { getKeepAlive(b, url) })
+	case "leaked_during":
+		BenchmarkNoGoroutineLeak(b, func(*testing.B) { go func() { <-stop }() })
+	default:
+		b.Fatalf("unknown scenario %q", scenario)
+	}
 }

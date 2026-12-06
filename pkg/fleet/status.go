@@ -133,9 +133,12 @@ type WriterStatus struct {
 	// ConfigError is set when the writer's last config refresh (pull mode) failed and it
 	// is still running the last-good config (#614): a stale-config signal visible to the
 	// control side. Empty when the running config is current.
-	ConfigError string         `json:"config_error,omitempty"`
-	UpdatedAt   time.Time      `json:"updated_at"`
-	Sources     []SourceStatus `json:"sources"`
+	ConfigError string `json:"config_error,omitempty"`
+	// UpdatedAt is when the writer wrote the heartbeat, on its clock. Omitted
+	// when zero: fleet status --json's row for a writer with no usable
+	// heartbeat has none, and used to report 0001-01-01 (#1592).
+	UpdatedAt time.Time      `json:"updated_at,omitzero"`
+	Sources   []SourceStatus `json:"sources"`
 
 	// StoredAt is when S3 stored the heartbeat, its LastModified, on the
 	// server's clock (#1418). ListWriterStatuses sets it. It isn't part of the
@@ -181,9 +184,12 @@ func (w WriterStatus) ClockSkew() time.Duration {
 }
 
 // Healthy reports whether the writer's most recent cycle succeeded for every
-// source, and its clock is within MaxClockSkew of S3's.
+// source, its clock is within MaxClockSkew of S3's, and its last config pull
+// wasn't refused. #1613: a writer with a ConfigError runs the last config it
+// adopted, which fleet monitor alerts on (#1420); fleet status showed it
+// healthy.
 func (w WriterStatus) Healthy() bool {
-	if len(w.Sources) == 0 || w.ClockSkew() > MaxClockSkew {
+	if len(w.Sources) == 0 || w.ClockSkew() > MaxClockSkew || w.ConfigError != "" {
 		return false
 	}
 	for _, s := range w.Sources {

@@ -76,6 +76,6 @@ func TestRenderFleetTable_ShowsAWarning(t *testing.T) {
 	require.NoError(t, renderFleetTable(cmd, "s3://b/p", statuses, nil, now))
 	rows := fleetTableCells(t, out.String())
 	require.Len(t, rows, 2, out.String())
-	assert.Equal(t, "yes", rows[1][5], "a warning doesn't make the writer unhealthy")
-	assert.True(t, strings.HasPrefix(rows[1][7], "warning: can't confirm upload v2"), "LAST ERROR = %q", rows[1][7])
+	assert.Equal(t, "yes", rows[1][6], "a warning doesn't make the writer unhealthy")
+	assert.True(t, strings.HasPrefix(rows[1][8], "warning: can't confirm upload v2"), "LAST ERROR = %q", rows[1][8])
 }

@@ -317,6 +317,12 @@ type FileEntry struct {
 	// restore can tell names from different versions from names in one.
 	// Not serialized.
 	chainDepth int
+
+	// fullKey is whether S3Key is the object's full key, as a direct upload
+	// before v0.31.0 recorded it (ObjectKeys). MergeChain sets it, because the
+	// merged view carries the newest manifest's Version while holding older
+	// versions' files. Not serialized.
+	fullKey bool
 }
 
 // ChunkEntry represents a single chunk (tar.zst archive) in the manifest

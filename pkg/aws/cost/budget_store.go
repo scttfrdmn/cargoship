@@ -33,17 +33,24 @@ func budgetStorePath() (string, error) {
 	if override := os.Getenv(budgetStoreEnvOverride); override != "" && !isStoreURL(override) {
 		return override, nil
 	}
-	base := os.Getenv("XDG_DATA_HOME")
-	if base == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("get home dir: %w", err)
-		}
-		base = filepath.Join(home, ".cargoship")
-	} else {
-		base = filepath.Join(base, "cargoship")
+	base, err := dataDir()
+	if err != nil {
+		return "", err
 	}
 	return filepath.Join(base, "budgets.json"), nil
+}
+
+// dataDir is cargoship's data directory on this host:
+// $XDG_DATA_HOME/cargoship, else ~/.cargoship.
+func dataDir() (string, error) {
+	if base := os.Getenv("XDG_DATA_HOME"); base != "" {
+		return filepath.Join(base, "cargoship"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("get home dir: %w", err)
+	}
+	return filepath.Join(home, ".cargoship"), nil
 }
 
 // StoreExists reports whether the budget store spec names a store that has been

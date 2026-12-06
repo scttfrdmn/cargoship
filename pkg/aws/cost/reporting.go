@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -612,7 +614,7 @@ func (cr *CostReporter) calculateTrends(costs []CostRecord, start, end time.Time
 
 	// Calendar days, not 24-hour ones (#1528).
 	days := float64(calendarDays(start, end))
-	if days == 0 {
+	if days < 1 {
 		days = 1
 	}
 
@@ -620,31 +622,47 @@ func (cr *CostReporter) calculateTrends(costs []CostRecord, start, end time.Time
 		DailyAverage:      totalCost / days,
 		WeeklyAverage:     totalCost / days * 7,
 		MonthlyProjection: totalCost / days * 30,
-		CostPerGB:         totalCost / totalSize,
-		CostPerOperation:  totalCost / totalOps,
+	}
+	// #1608: each ratio only over a denominator above 0. A period whose
+	// records stored no bytes (a direct upload of empty files records request
+	// cost with 0 bytes) made CostPerGB +Inf, and `cost report --json` failed.
+	if totalSize > 0 {
+		trends.CostPerGB = totalCost / totalSize
+	}
+	if totalOps > 0 {
+		trends.CostPerOperation = totalCost / totalOps
 	}
 
-	// Calculate growth rate (simplified)
+	// Growth from the first half of the days to the second (simplified), in
+	// date order (#1608): it split them in Go's randomized map order, so the
+	// same data gave a different rate from one run to the next. The keys are
+	// reportDay's YYYY-MM-DD, so they sort as dates.
 	if len(dailyCosts) > 1 {
-		var values []float64
-		for _, v := range dailyCosts {
-			values = append(values, v)
+		dates := slices.Sorted(maps.Keys(dailyCosts))
+		values := make([]float64, 0, len(dates))
+		for _, d := range dates {
+			values = append(values, dailyCosts[d])
 		}
 
-		if len(values) >= 2 {
-			firstHalf := values[:len(values)/2]
-			secondHalf := values[len(values)/2:]
-
-			firstAvg := average(firstHalf)
-			secondAvg := average(secondHalf)
-
-			if firstAvg > 0 {
-				trends.GrowthRate = ((secondAvg - firstAvg) / firstAvg) * 100
-			}
+		firstAvg := average(values[:len(values)/2])
+		secondAvg := average(values[len(values)/2:])
+		if firstAvg > 0 {
+			trends.GrowthRate = ((secondAvg - firstAvg) / firstAvg) * 100
 		}
 	}
 
-	return trends
+	return finiteTrends(trends)
+}
+
+// finiteTrends returns t with each field that is NaN or ±Inf as 0, so a
+// report always encodes as JSON (#1608). A non-finite cost in a record, or a
+// sum that overflows, would make one so.
+func finiteTrends(t CostTrends) CostTrends {
+	for _, f := range []*float64{&t.DailyAverage, &t.WeeklyAverage, &t.MonthlyProjection,
+		&t.GrowthRate, &t.SeasonalVariation, &t.CostPerGB, &t.CostPerOperation} {
+		*f = finite(*f)
+	}
+	return t
 }
 
 func (cr *CostReporter) generateRecommendations(costs []CostRecord) []CostRecommendation {

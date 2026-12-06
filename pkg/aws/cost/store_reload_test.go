@@ -248,7 +248,8 @@ func TestReload_AlertConfigChange(t *testing.T) {
 	m, err := NewManager(testCostConfig(), aws.Config{}, nil)
 	require.NoError(t, err)
 	require.NoError(t, m.UpdateAlertConfig(webhookAlerts(srv.URL)))
-	m.notifier.lastAlertTimes["p\x00webhook"] = time.Now()
+	held := cooldownKey{scope: "project:p", kind: AlertTypeCostThreshold, channel: "webhook"}
+	m.notifier.cooldowns.entries[held] = cooldownEntry{at: time.Now(), until: time.Now().Add(time.Hour)}
 
 	before := m.notifier
 	require.NoError(t, m.Reload())
@@ -263,5 +264,5 @@ func TestReload_AlertConfigChange(t *testing.T) {
 	require.NoError(t, m.Reload())
 	assert.NotSame(t, before, m.notifier, "a changed alert config rebuilds the notifier")
 	assert.Equal(t, 2*time.Hour, m.GetAlertConfig().CooldownPeriod)
-	assert.Contains(t, m.notifier.lastAlertTimes, "p\x00webhook", "the cooldowns carry over")
+	assert.Contains(t, m.notifier.cooldowns.entries, held, "the cooldowns carry over")
 }

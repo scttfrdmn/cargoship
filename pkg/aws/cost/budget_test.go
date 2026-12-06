@@ -304,6 +304,7 @@ func TestListProjectBudgets(t *testing.T) {
 // TestCheckProjectBudgetEnforcement tests budget enforcement (Issue #147 Phase 4)
 func TestCheckProjectBudgetEnforcement(t *testing.T) {
 	testutil.RequireNoGoroutineLeak(t)
+	isolateBudgetStore(t) // #1598: its limits assume no project1 spend yet
 
 	now := time.Now()
 	cfg := &config.CostControlConfig{
@@ -367,6 +368,10 @@ func TestCheckProjectBudgetEnforcement(t *testing.T) {
 func TestGetProjectBudgetStatus(t *testing.T) {
 	isolateBudgetStore(t)
 	testutil.RequireNoGoroutineLeak(t)
+	// #1598: a store of its own. It asserts project1's exact totals, and the
+	// shared store holds what other tests (and this one, under -count>1)
+	// recorded for project1.
+	isolateBudgetStore(t)
 
 	now := time.Now()
 	cfg := &config.CostControlConfig{
@@ -470,6 +475,9 @@ func findSubstring(s, substr string) bool {
 // TestRecordOperationCostWithBudgetEnforcement tests full integration (Issue #147 Phase 4)
 func TestRecordOperationCostWithBudgetEnforcement(t *testing.T) {
 	testutil.RequireNoGoroutineLeak(t)
+	// #1598: its 1 GB for project1 went into the shared store, where
+	// TestGetProjectBudgetStatus read it on the next -count.
+	isolateBudgetStore(t)
 
 	ctx := context.Background()
 	now := time.Now()

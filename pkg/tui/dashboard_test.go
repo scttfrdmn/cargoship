@@ -191,17 +191,26 @@ func TestFleetRows(t *testing.T) {
 	now := time.Date(2026, 9, 16, 12, 0, 0, 0, time.UTC)
 	rows := fleetRows([]WriterSummary{
 		{WriterID: "lab-nas-1", Hostname: "nas", Healthy: true, Sources: 2, ConfigVersion: 5, UpdatedAt: now.Add(-90 * time.Second)},
-		{WriterID: "lab-nas-2", Hostname: "nas2", Healthy: false, Sources: 1, ConfigVersion: 3, ConfigError: "bad sig", UpdatedAt: now.Add(-3 * time.Hour)},
+		// #1613 review: LastError is fleet status's LAST ERROR, which has the
+		// config_error unless a source is failing. The row showed the
+		// config_error ahead of the failing source.
+		{WriterID: "lab-nas-2", Hostname: "nas2", Healthy: false, Sources: 1, ConfigVersion: 3, ConfigError: "bad sig",
+			LastError: "open /data: permission denied", UpdatedAt: now.Add(-3 * time.Hour)},
+		{WriterID: "lab-nas-3", Healthy: false, Sources: 1, ConfigError: "bad sig",
+			LastError: "config pull refused, running config v3: bad sig", UpdatedAt: now},
 	}, now)
-	if len(rows) != 2 {
-		t.Fatalf("want 2 rows, got %d", len(rows))
+	if len(rows) != 3 {
+		t.Fatalf("want 3 rows, got %d", len(rows))
 	}
 	// Columns: Writer, Host, Age, Healthy, Src, Version, Cfg, Status.
-	if rows[0][0] != "lab-nas-1" || rows[0][2] != "1m" || rows[0][3] != "yes" || rows[0][6] != "v5" {
+	if rows[0][0] != "lab-nas-1" || rows[0][2] != "1m" || rows[0][3] != "yes" || rows[0][6] != "v5" || rows[0][7] != "-" {
 		t.Errorf("healthy row not mapped: %v", rows[0])
 	}
-	if rows[1][3] != "NO" || rows[1][2] != "3h" || rows[1][7] != "cfg: bad sig" {
-		t.Errorf("unhealthy/stale-config row not mapped: %v", rows[1])
+	if rows[1][3] != "NO" || rows[1][2] != "3h" || rows[1][7] != "open /data: permission denied" {
+		t.Errorf("unhealthy row doesn't show its last error: %v", rows[1])
+	}
+	if rows[2][7] != "config pull refused, running config v3: bad sig" {
+		t.Errorf("stale-config row doesn't show its last error: %v", rows[2])
 	}
 	empty := fleetRows(nil, now)
 	if len(empty) != 1 || empty[0][0] == "" || empty[0][3] != "" {

@@ -25,7 +25,7 @@ func TestNewBudgetAlertNotifier(t *testing.T) {
 	assert.NotNil(t, notifier)
 	assert.Equal(t, cfg, notifier.config)
 	assert.NotNil(t, notifier.httpClient)
-	assert.NotNil(t, notifier.lastAlertTimes)
+	assert.NotNil(t, notifier.cooldowns)
 }
 
 func TestDefaultBudgetAlertConfig(t *testing.T) {
@@ -427,6 +427,7 @@ func TestCheckBudgetStatusNoAlert(t *testing.T) {
 }
 
 func TestCheckAndNotifyBudgetStatus(t *testing.T) {
+	isolateBudgetStore(t)
 	testutil.RequireNoGoroutineLeak(t)
 
 	// Create test HTTP server
@@ -490,6 +491,7 @@ func TestCheckAndNotifyBudgetStatus(t *testing.T) {
 }
 
 func TestMonitorAllBudgets(t *testing.T) {
+	isolateBudgetStore(t)
 	testutil.RequireNoGoroutineLeak(t)
 
 	// Create test HTTP server

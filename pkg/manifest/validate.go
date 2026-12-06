@@ -88,8 +88,10 @@ func (vr *ValidationResult) Summary() string {
 type Validator struct {
 	manifest *Manifest
 
-	// uploadsPrefixes are where the manifest's uploads live, for entryOwner.
+	// uploadsPrefixes are where the manifest's uploads live, and keys where
+	// its objects are, for entryOwner.
 	uploadsPrefixes []string
+	keys            *ObjectKeys
 }
 
 // NewValidator creates a new manifest validator
@@ -329,10 +331,11 @@ func (v *Validator) entryOwner(key string) string {
 	if key == "" {
 		return m.UploadID
 	}
-	if v.uploadsPrefixes == nil {
+	if v.keys == nil {
 		v.uploadsPrefixes = UploadsPrefixes(m.Prefix)
+		v.keys = NewObjectKeys(m, m.Prefix)
 	}
-	full := ResolveObjectKey(m.Prefix, m.Bucket, key)
+	full := v.keys.Key(key)
 	for _, lp := range v.uploadsPrefixes {
 		if id, _, ok := UploadIDFromKey(lp, full); ok {
 			return id
