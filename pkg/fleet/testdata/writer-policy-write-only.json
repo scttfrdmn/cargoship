@@ -54,7 +54,10 @@
       "Action": [
         "s3:GetObject"
       ],
-      "Resource": "arn:aws:s3:::fleet-bucket/base/fleet/w1/*"
+      "Resource": [
+        "arn:aws:s3:::fleet-bucket/base/fleet/w1/config.yaml",
+        "arn:aws:s3:::fleet-bucket/base/fleet/w1/config.yaml.sig"
+      ]
     },
     {
       "Sid": "WriterKMS",

@@ -51,6 +51,16 @@ same script.
   `upload --auto-tier` prompt does. So does a `delete --dry-run` that reports
   the delete would be refused, so a script's dry run catches what the real
   delete would refuse. Each used to exit `0`.
+- **`ghostship scuttle --purge-data` and `<BASE>/fleet/<id>/`.** There it deletes
+  only `config.yaml` and `config.yaml.sig`, the two objects the fleet keeps under a
+  writer's control prefix. It names anything else it finds there and leaves it, such
+  as a fleet nested at the base `<BASE>/fleet/<id>`, which `ghostship` refuses since
+  [#1610](https://github.com/scttfrdmn/cargoship/issues/1610). Earlier releases
+  deleted all of `<BASE>/fleet/<id>/`. Of the writer's data prefix,
+  `<BASE>/writers/<id>/`, it likewise leaves and names what is under `writers/` and
+  `fleet/` there, a fleet nested at the base `<BASE>/writers/<id>` (refused since
+  [#1424](https://github.com/scttfrdmn/cargoship/issues/1424)); earlier releases
+  deleted that too.
 
 ::: warning Versioned and Object Lock buckets
 CargoShip deletes the current version of each key only. On a bucket with S3

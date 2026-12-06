@@ -92,6 +92,19 @@ commands take one, give `s3://BUCKET`.
 ("unusable heartbeat: it names writer …"), and `fleet monitor` alerts on it as
 stale, as for one that doesn't parse.
 
+Like a `writers` segment, a `fleet` segment with another after it is refused in the
+fleet base ([#1610](https://github.com/scttfrdmn/cargoship/issues/1610)):
+`s3://BUCKET/nas/fleet/w1` is fleet `nas`'s control prefix for writer `w1`, which
+`scuttle w1 --purge-data s3://BUCKET/nas` cleans, so a fleet there would sit under
+another fleet's writer. A base that ends in `fleet`, such as `s3://BUCKET/corp/fleet`,
+is no writer's control prefix and is accepted. A base with `*`, `?` or `$` is refused
+too ([#1613](https://github.com/scttfrdmn/cargoship/issues/1613)): the base goes into the
+writer's IAM policy, where they are a wildcard or a policy variable, so
+`s3://BUCKET/team*` would also grant fleet `teamB`'s writer of the same name.
+`iam-policy` refuses them in a base it's given without `--writer-id` too, and `init` and
+`iam-policy` refuse them in `--kms-key-arn`: `key/*` would grant the writer
+`kms:GenerateDataKey` and `kms:Decrypt` on every key in the account.
+
 Add `tag_chunks: true` at the top level, or pass `ghostship run --tag-chunks`, to
 write every chunk with the `cargoship-object=chunk` tag. That tag is what
 [lifecycle templates](/guides/cost/lifecycle) tier by. It's off by default, and
@@ -324,7 +337,10 @@ identity with your own tooling. That policy is the genuine write-only footprint
 - `s3:PutObject` on the writer's own prefix, and `s3:PutObjectTagging`, used only with
   `tag_chunks: true` for the lifecycle chunk tag.
 - `s3:ListBucket`, scoped to its own prefix.
-- Read-only `s3:GetObject` on its config.
+- Read-only `s3:GetObject` on its config, by exact key: `BASE/fleet/<id>/config.yaml` and
+  its signature, `config.yaml.sig`, the two objects an agent pulls
+  ([#1610](https://github.com/scttfrdmn/cargoship/issues/1610)). Before v0.52.0 it was
+  `BASE/fleet/<id>/*`, which also covered anything else stored there.
 - Read-only `s3:GetObject` on its own manifests, by exact name
   ([#1561](https://github.com/scttfrdmn/cargoship/issues/1561), since v0.51.0). The
   resource is `writers/<id>/uploads/*/NAME`, one for each of `manifest.json.gz`,
@@ -365,7 +381,14 @@ Decommission with **`cargoship ghostship scuttle <id>`** — it deletes the acce
 detaches + deletes the cargoship-managed policy, and deletes the user (idempotent; only
 the cargoship policy is deleted). `--purge-data s3://BUCKET/BASE --yes` additionally
 deletes that writer's `<BASE>/fleet/<id>/` config and any `<BASE>/writers/<id>/` data. The
-base is required, so the purge can't reach another fleet in the same bucket.
+base is required, so the purge can't reach another fleet in the same bucket. Of
+`<BASE>/fleet/<id>/` it deletes only `config.yaml` and `config.yaml.sig`, the two objects
+the fleet keeps there, and names anything else it finds and leaves it: a fleet nested at
+the base `<BASE>/fleet/<id>`, which earlier releases accepted, keeps its data. Of
+`<BASE>/writers/<id>/` it leaves, and names, what is under `writers/` and `fleet/` there,
+the data and configs of a fleet nested at the base `<BASE>/writers/<id>`, which `ghostship`
+refuses since [#1424](https://github.com/scttfrdmn/cargoship/issues/1424). The writer's own
+data, its `uploads/` and heartbeat, is deleted.
 
 For a writer you created yourself (without `--mint`), `ghostship iam-policy` emits the
 same policy `init` does. It scopes data to `writers/<id>/` at the bucket root, where a

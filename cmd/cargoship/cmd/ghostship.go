@@ -119,6 +119,9 @@ Examples:
 			policy, err := fleet.WriterIAMPolicy(fleet.WriterPolicyOptions{
 				Bucket: bucket, DataPrefix: eff, ControlPrefix: ctrl, KMSKeyARN: kmsKeyARN, WriteOnly: writeOnly,
 			})
+			if errors.Is(err, fleet.ErrIAMMetacharacter) { // #1613: a base with no writer id isn't ValidateBase'd
+				return fmt.Errorf("%w: %w", ErrUsage, err)
+			}
 			if err != nil {
 				return err
 			}
