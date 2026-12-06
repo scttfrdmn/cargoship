@@ -312,14 +312,22 @@ Each file is typically 10-50 KB.
 // says otherwise. So an upload started without a key is refused, and has to be
 // started again with one.
 func requireResumeEncryption(s *config.FileSettings, state *resume.UploadState) error {
-	err := requireEncryption(s, state.KMSKeyID, "resume")
+	return requireStartedEncryption(s, state, "resume",
+		"start it again with a key ('cargoship upload SOURCE s3://BUCKET/PREFIX --kms-key-id KEY --force-restart')")
+}
+
+// requireStartedEncryption is requireResumeEncryption for command, which
+// resumes the upload state started: restart says how command starts a new
+// upload with a key instead (#1624 review round 3). Pointing a resume at
+// --kms-key-id or storage.kms_key_id led into the resume's own refusal,
+// since a resume takes only the key the upload started with.
+func requireStartedEncryption(s *config.FileSettings, state *resume.UploadState, command, restart string) error {
+	err := requireEncryption(s, state.KMSKeyID, command)
 	if err == nil || s.SSEDisabled {
 		return err
 	}
 	return fmt.Errorf("%w: %s sets security.require_encryption, and upload %s was started without a KMS key, "+
-		"so resuming it would store the rest unencrypted too; start it again with a key "+
-		"('cargoship upload SOURCE s3://BUCKET/PREFIX --kms-key-id KEY --force-restart')",
-		ErrUsage, s.Path, state.UploadID)
+		"so resuming it would store the rest unencrypted too; %s", ErrUsage, s.Path, state.UploadID, restart)
 }
 
 // displayUploadInfo displays formatted information about an upload state
