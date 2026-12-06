@@ -23,10 +23,10 @@ import (
 var readKeys = []string{
 	"aws.region",                    // the region, after --region (cmd/region.go)
 	"aws.profile",                   // the AWS profile, after --profile
-	"storage.kms_key_id",            // default for upload --kms-key-id; sync's KMS key
+	"storage.kms_key_id",            // default for upload/sync/create upload/migrate/ghostship run --kms-key-id (#1459)
 	"storage.default_storage_class", // default for upload/sync/create upload/migrate/ghostship run --storage-class (#1532)
 	sseEncryptionKey,                // false contradicts security.require_encryption
-	requireEncryptionKey,            // upload and sync refuse to run without a KMS key
+	requireEncryptionKey,            // those five refuse to run without a KMS key; resume, an upload started without one
 	// File-type detection (cmd/magika_config.go): MagikaConfig's fields, key
 	// by key, so a typo under magika: is reported (#1464).
 	"magika.enabled",
@@ -468,6 +468,11 @@ func readSection(key string) bool {
 // isReadKey reports whether key is read: a read key, a key under a read
 // section, or an empty section that holds read keys (a bare "aws:").
 func isReadKey(key string) bool {
+	// #1651: the magika section is read through viper, which folds case, so
+	// Magika.Enabled is read. Every other key is read exact-case.
+	if k := strings.ToLower(key); k == "magika" || strings.HasPrefix(k, "magika.") {
+		key = k
+	}
 	for _, r := range readKeys {
 		if key == r || strings.HasPrefix(key, r+".") || strings.HasPrefix(r, key+".") {
 			return true

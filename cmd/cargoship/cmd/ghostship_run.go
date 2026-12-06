@@ -159,6 +159,10 @@ Examples:
 			if err := validateShardStrategy(shardStrategy); err != nil { // #1348: exit 2
 				return err
 			}
+			// #1651: sync's and migrate's check. 99 ran every cycle.
+			if err := validateCompressionLevel(compression); err != nil {
+				return err
+			}
 			// #1459: the config file's storage.kms_key_id and
 			// security.require_encryption, which upload and sync apply (#989), used
 			// to be ignored here, so a run wrote under the bucket's default
@@ -894,20 +898,26 @@ func runEncryption(cfg *launch.GhostShipConfig, d runDefaults) (syncEncryption, 
 // writer-scoped source under writers/<id>/ at the bucket root. Storage class:
 // per-source storage_class, else s3_config.storage_class, else the run default.
 // Encryption comes from runEncryption (#990). Returns a warning when
-// archival_rules are present (ignored in sync mode).
+// archival_rules are present (ignored in sync mode). A writer id it can't use
+// is a usage error, as on every other path (#1760): it exited 1.
 func buildRunPlan(cfg *launch.GhostShipConfig, flagWriterID string, d runDefaults) (writerID string, sources []syncRunParams, warnings []string, err error) {
+	var from string
 	switch {
 	case flagWriterID != "":
+		from = "--writer-id"
 		writerID, err = pipeline.ResolveWriterID(flagWriterID)
 	case cfg.WriterID != "":
+		from = "the config's writer_id"
 		writerID, err = pipeline.SanitizeWriterID(cfg.WriterID)
 	case cfg.ID != "":
+		from = "the config's id"
 		writerID, err = pipeline.SanitizeWriterID(cfg.ID)
 	default:
+		from = "CARGOSHIP_WRITER_ID"
 		writerID, err = pipeline.ResolveWriterID("") // env, else ""
 	}
 	if err != nil {
-		return "", nil, nil, fmt.Errorf("resolve writer id: %w", err)
+		return "", nil, nil, fmt.Errorf("%w: invalid %s: %w", ErrUsage, from, err)
 	}
 	enc, err := runEncryption(cfg, d)
 	if err != nil {

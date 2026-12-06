@@ -20,7 +20,7 @@ cargoship create keys [flags]
 ### Options
 
 ```
-  -b, --bits int             Bit length of the key (default 4096)
+  -b, --bits int             Bit length of an RSA key: 1024 or more, or 0 for the default (4096); not with --type x25519 (default 4096)
   -d, --destination string   Directory to write files in to. Defaults to the current directory
   -e, --email string         Email of the key
   -h, --help                 help for keys

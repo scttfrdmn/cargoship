@@ -129,7 +129,7 @@ func validateTracingFlags(enabled bool, exporter, endpoint string) error {
 // so a typo was found by PutObject, after three retries, and the budget gate
 // had already priced it at the STANDARD rate.
 func validateStorageClassFlag(class string) (string, error) {
-	c := cargoconfig.StorageClass(strings.ReplaceAll(strings.ToUpper(strings.TrimSpace(class)), "-", "_"))
+	c := cargoconfig.NormalizeStorageClass(class)
 	if !cargoconfig.IsValidStorageClass(c) {
 		return "", fmt.Errorf("%w: invalid --storage-class %q (must be STANDARD, STANDARD_IA, ONEZONE_IA, "+
 			"INTELLIGENT_TIERING, GLACIER, GLACIER_IR or DEEP_ARCHIVE)", ErrUsage, class)
