@@ -31,8 +31,8 @@ func TestWriterScan_IsAnchored(t *testing.T) {
 	g := manifest.DeletionGuard{MaxDeleteOptIn: "max_delete_percent on this watch path in the config"}
 	cycle := func(scanned int, full bool) *syncRunResult {
 		t.Helper()
-		res := &syncRunResult{}
-		res.recordScan(loadWriterScan(p), g, p.sourcePath, scanned, full, time.Now())
+		res := &syncRunResult{DeltaSource: deltaSourceCache}
+		res.recordScan(loadWriterScan(p), g, p.sourcePath, scanned, full, 0, time.Now())
 		return res
 	}
 	last := func() [2]int { // the record's files and anchor
@@ -103,8 +103,8 @@ func TestWriterScan_UnusableRecordIsNoRecord(t *testing.T) {
 		var empty *manifest.EmptySourceError
 		assert.True(t, errors.As(ws.checkFull(g, p.sourcePath, 0), &empty))
 
-		res := &syncRunResult{}
-		res.recordScan(ws, g, p.sourcePath, 3, false, time.Now())
+		res := &syncRunResult{DeltaSource: deltaSourceCache}
+		res.recordScan(ws, g, p.sourcePath, 3, false, 0, time.Now())
 		assert.Contains(t, res.ScanWarning, "can't be used")
 		assert.Contains(t, res.ScanWarning, "corrupt")
 		assert.Empty(t, res.CacheNote)
@@ -119,15 +119,15 @@ func TestWriterScan_UnusableRecordIsNoRecord(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Join(path, "in-the-way"), 0o700))
 
 		res := &syncRunResult{CacheNote: "earlier note"}
-		res.recordScan(loadWriterScan(p), g, p.sourcePath, 3, false, time.Now())
+		res.recordScan(loadWriterScan(p), g, p.sourcePath, 3, false, 0, time.Now())
 		assert.Contains(t, res.ScanWarning, "not a regular file")
 		assert.Contains(t, res.CacheNote, "earlier note; save the count of files this cycle found")
 	})
 	t.Run("no manifest cache", func(t *testing.T) {
 		ws := loadWriterScan(syncRunParams{})
 		assert.NoError(t, ws.checkFull(g, "/data", 1))
-		res := &syncRunResult{}
-		res.recordScan(ws, g, "/data", 1, false, time.Now())
+		res := &syncRunResult{DeltaSource: deltaSourceCache}
+		res.recordScan(ws, g, "/data", 1, false, 0, time.Now())
 		assert.Empty(t, res.ScanWarning)
 		assert.Empty(t, res.CacheNote)
 	})

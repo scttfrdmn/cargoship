@@ -1019,11 +1019,26 @@ type DeletionCapError struct {
 // for a source whose files are really gone (#1639 review). In the container
 // the compose.yaml `ghostship init` writes runs, the record's path is in the
 // container's cargoship-state volume, not on the host, so it is deleted
-// through `docker compose exec`. The path is quoted for a shell.
+// through `docker compose exec`. The path is absolute, since the commands
+// run from another directory (round 4), and quoted for a shell.
 func (e *DeletionCapError) LastScanReset() string {
-	q := shellQuote(e.LastScanRecord)
+	record := e.LastScanRecord
+	if abs, err := filepath.Abs(record); err == nil {
+		record = abs
+	}
+	q := shellQuote(record)
 	return fmt.Sprintf("delete the record of that count, with `docker compose exec ghostship rm %s` from the directory "+
 		"that holds the compose.yaml `ghostship init` wrote, or with `rm %s` on a host that runs the agent without compose", q, q)
+}
+
+// Percent is Deleted as a percentage of PreviousFiles, rounded up, so a
+// share over the cap never reads as at or under it (#1639 round 4): 101 of
+// 200 is 51%, not 50%.
+func (e *DeletionCapError) Percent() int {
+	if e.PreviousFiles <= 0 {
+		return 0
+	}
+	return (e.Deleted*100 + e.PreviousFiles - 1) / e.PreviousFiles
 }
 
 // shellQuote is s as one single-quoted POSIX shell word.
@@ -1041,7 +1056,7 @@ func (e *DeletionCapError) Error() string {
 			"and records the count it finds. Or raise the cap with %s (100 turns it off)",
 			e.Root, countNoun(int64(e.PreviousFiles-e.Deleted), "file", "files"), e.Deleted, e.PreviousFiles,
 			e.LastScanAt.UTC().Format(time.RFC3339),
-			e.Deleted*100/e.PreviousFiles, e.MaxPercent, e.Root, e.LastScanReset(), e.OptIn)
+			e.Percent(), e.MaxPercent, e.Root, e.LastScanReset(), e.OptIn)
 	}
 	if e.Full {
 		return fmt.Sprintf("refusing to upload a full version of %s without %d of the %d files of the version it replaces "+
@@ -1051,13 +1066,13 @@ func (e *DeletionCapError) Error() string {
 			"a file renamed only in case, new excludes, files deleted by a sync without --track-deletes (the dataset "+
 			"still holds them), and a chain whose versions were synced from different source roots (#1713). Check the "+
 			"source; if those files are really gone, raise the cap with %s (100 turns it off)",
-			e.Root, e.Deleted, e.PreviousFiles, e.PreviousUploadID, e.Deleted*100/e.PreviousFiles, e.MaxPercent, e.OptIn)
+			e.Root, e.Deleted, e.PreviousFiles, e.PreviousUploadID, e.Percent(), e.MaxPercent, e.OptIn)
 	}
 	return fmt.Sprintf("refusing to record %d of the %d files in the previous version of %s deleted (%d%%, over the %d%% cap). "+
 		"A source that is partly missing, such as a share with a sub-mount gone, looks like a mass deletion, and a later "+
 		"dataset prune turns recorded deletions into deleted data. Check the source; if the deletions are real, raise "+
 		"the cap with %s (100 turns it off)",
-		e.Deleted, e.PreviousFiles, e.Root, e.Deleted*100/e.PreviousFiles, e.MaxPercent, e.OptIn)
+		e.Deleted, e.PreviousFiles, e.Root, e.Percent(), e.MaxPercent, e.OptIn)
 }
 
 // GetChangedFiles returns all files that need to be uploaded (new + modified)

@@ -240,9 +240,11 @@ records anything, `--dry-run` included, and exits `1` when:
     that doesn't track deletes, the default, keeps every path it ever saw in its
     dataset, so a drop folder would be refused at every expiry. The count is
     anchored at the writer's last full version, or the most a cycle found
-    since. A drop counts from that anchor, not from the cycle before, so a
-    share that's half mounted, or loses its files in small steps, can't lower
-    it. Each cycle more than the cap below it warns in the heartbeat. An empty scan
+    since, less the deletions versions recorded since. A drop counts from that
+    anchor, not from the cycle before, so a share that's half mounted, or loses
+    its files in small steps, can't lower it. Each cycle of a writer that diffs
+    against its manifest cache more than the cap below it warns in the
+    heartbeat. An empty scan
     that `allow_empty_source` lets go ahead never moves it. See
     [A full version is checked against the writer's last count](/enterprise/ghost-ship#a-full-version-is-checked-against-the-writer-s-last-count)
     for the record and how to reset it. The count doesn't depend on the cache

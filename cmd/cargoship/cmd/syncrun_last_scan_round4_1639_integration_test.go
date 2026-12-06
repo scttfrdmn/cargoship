@@ -112,10 +112,10 @@ func TestRunOneSync_AnchorRiseSurvivesACrashAfterTheWrite(t *testing.T) {
 func TestWriterScan_TwoAgentsKeepTheRise(t *testing.T) {
 	p := writerScanParams(t)
 	g := manifest.DeletionGuard{}
-	(&syncRunResult{}).recordScan(loadWriterScan(p), g, p.sourcePath, 10, true, time.Now())
+	(&syncRunResult{}).recordScan(loadWriterScan(p), g, p.sourcePath, 10, true, 0, time.Now())
 	a, b := loadWriterScan(p), loadWriterScan(p)
-	(&syncRunResult{}).recordScan(a, g, p.sourcePath, 30, false, time.Now())
-	(&syncRunResult{}).recordScan(b, g, p.sourcePath, 10, false, time.Now())
+	(&syncRunResult{}).recordScan(a, g, p.sourcePath, 30, false, 0, time.Now())
+	(&syncRunResult{}).recordScan(b, g, p.sourcePath, 10, false, 0, time.Now())
 
 	ls, ok, err := p.manifestCache.LoadLastScan(cacheKeyFor(p))
 	require.NoError(t, err)
@@ -130,7 +130,7 @@ func TestWriterScan_TwoAgentsKeepTheRise(t *testing.T) {
 func TestWriterScan_ConcurrentCyclesKeepTheMost(t *testing.T) {
 	p := writerScanParams(t)
 	g := manifest.DeletionGuard{MaxDeletePercent: 100}
-	(&syncRunResult{}).recordScan(loadWriterScan(p), g, p.sourcePath, 1, true, time.Now())
+	(&syncRunResult{}).recordScan(loadWriterScan(p), g, p.sourcePath, 1, true, 0, time.Now())
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 	for n := 2; n <= 41; n++ {
@@ -139,7 +139,7 @@ func TestWriterScan_ConcurrentCyclesKeepTheMost(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			(&syncRunResult{}).recordScan(ws, g, p.sourcePath, n, false, time.Now())
+			(&syncRunResult{}).recordScan(ws, g, p.sourcePath, n, false, 0, time.Now())
 		}()
 	}
 	close(start)

@@ -212,6 +212,15 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	if guardErr != nil {
 		return nil, guardErr
 	}
+	// #1639 round 4: the anchor rises before the version is written, so an
+	// agent that dies after writing it doesn't lose the rise.
+	if !p.dryRun {
+		if note := scan.raise(len(localFiles), time.Now()); note != "" && cacheNote != "" {
+			cacheNote += "; " + note
+		} else if note != "" {
+			cacheNote = note
+		}
+	}
 
 	if !delta.HasChanges() {
 		// Deliberately NOT refreshing the cache entry's timestamp here. A no-change cycle
@@ -222,7 +231,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		res := &syncRunResult{NoChanges: true, Delta: delta, SyncType: syncType, PrevUploadID: prevUploadID(previousManifest),
 			DeltaSource: deltaSource, CacheNote: cacheNote, ParentWarning: parentWarning}
 		if !p.dryRun {
-			res.recordScan(scan, guard, p.sourcePath, len(localFiles), previousManifest == nil, time.Now())
+			res.recordScan(scan, guard, p.sourcePath, len(localFiles), previousManifest == nil, len(delta.Deleted), time.Now())
 		}
 		return res, nil
 	}
@@ -250,7 +259,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 			SyncType: syncType, PrevUploadID: previousManifest.UploadID, DeltaSource: deltaSource, CacheNote: cacheNote,
 			ParentWarning: parentWarning}
 		cacheEffective(p, res, m, previousManifest)
-		res.recordScan(scan, guard, p.sourcePath, len(localFiles), previousManifest == nil, time.Now())
+		res.recordScan(scan, guard, p.sourcePath, len(localFiles), previousManifest == nil, len(delta.Deleted), time.Now())
 		return res, nil
 	}
 
@@ -335,7 +344,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 			res.CacheNote = "pipeline reported success but exposed no manifest to cache"
 		}
 	}
-	res.recordScan(scan, guard, p.sourcePath, len(localFiles), previousManifest == nil, time.Now())
+	res.recordScan(scan, guard, p.sourcePath, len(localFiles), previousManifest == nil, len(delta.Deleted), time.Now())
 	return res, nil
 }
 
@@ -378,22 +387,60 @@ func (ws writerScan) checkFull(g manifest.DeletionGuard, root string, scanned in
 	return g.CheckScan(root, scanned, ws.last.Anchor, ws.last.AnchorAt, ws.store.LastScanPath(ws.key))
 }
 
+// raise records, before the cycle writes its version, that its scan of root
+// found scanned files, when that is more than the record's anchor (#1639
+// round 4). The record otherwise moves only once the version is written, so
+// an agent that died in between lost the rise, and once the source lost
+// what it gained, the full version at expiry dropped it. Raising the anchor
+// early can only refuse a full version, never let one through. An empty
+// scan never moves the record. It returns a cache note when the record
+// can't be written.
+func (ws writerScan) raise(scanned int, now time.Time) string {
+	if ws.store == nil || scanned == 0 {
+		return ""
+	}
+	err := ws.store.UpdateLastScan(ws.key, func(cur manifestcache.LastScan, ok bool) (manifestcache.LastScan, bool) {
+		switch {
+		case !ok:
+			return manifestcache.LastScan{Files: scanned, At: now, Anchor: scanned, AnchorAt: now}, true
+		case scanned > cur.Anchor:
+			cur.Anchor, cur.AnchorAt = scanned, now
+			return cur, true
+		}
+		return cur, false
+	})
+	if err != nil {
+		return "record the count of files this cycle found before writing its version: " + err.Error()
+	}
+	return ""
+}
+
 // recordScan records scanned, the count of a cycle of root that went ahead at
 // now, in the writer's LastScan (#1639 review). full is a full version: one
-// with no previous manifest.
+// with no previous manifest. deleted is how many deletions the version
+// records, which the guard accepted.
 //
 // The record is anchored. A full version, or a cycle with no usable record,
-// sets the anchor, the count the next full version is checked against, to the
-// count it found. Any other cycle raises the anchor to a count above it, and
-// moves the record only when its count is within the cap of the anchor. A
-// bigger drop from the anchor, such as a half-mounted share that a cycle
-// recording no deletions doesn't refuse, keeps the record, and res carries a
-// warning that names the counts on every cycle until the files are back,
-// however small each step to the drop was. An empty scan, which goes ahead
-// only with allow_empty_source, never moves the record. A record that can't
-// be saved is a cache note: the next full version is checked against the one
-// before it.
-func (res *syncRunResult) recordScan(ws writerScan, g manifest.DeletionGuard, root string, scanned int, full bool, now time.Time) {
+// sets the anchor, the count the next full version is checked against, to
+// the count it found. Any other cycle raises the anchor to a count above it,
+// lowers it by the deletions it records (round 4: those files are out of the
+// dataset, so a full version without them leaves nothing out), and moves the
+// record only when its count is within the cap of the anchor. A bigger drop
+// from the anchor, such as a half-mounted share that a cycle recording no
+// deletions doesn't refuse, keeps the record. A cycle that diffs against the
+// manifest cache then warns, on every cycle until the files are back,
+// however small each step to the drop was; a writer that reads its
+// manifests never uploads the full version the anchor guards, so it doesn't
+// (round 4). An empty scan, which goes ahead only with allow_empty_source,
+// never moves the record.
+//
+// The record is written from the record on disk, under its lock, not from
+// the one the cycle loaded, so a rise another cycle recorded since, as a
+// second agent sharing the cache dir would, is kept (round 4). A record that
+// can't be saved is a cache note: the next full version is checked against
+// the one before it.
+func (res *syncRunResult) recordScan(ws writerScan, g manifest.DeletionGuard, root string, scanned int, full bool,
+	deleted int, now time.Time) {
 	if ws.store == nil {
 		return
 	}
@@ -401,15 +448,39 @@ func (res *syncRunResult) recordScan(ws writerScan, g manifest.DeletionGuard, ro
 	if scanned == 0 {
 		return
 	}
-	next := manifestcache.LastScan{Key: ws.key, Files: scanned, At: now, Anchor: scanned, AnchorAt: now}
-	if ws.ok && !full && ws.last.Anchor > scanned {
-		next.Anchor, next.AnchorAt = ws.last.Anchor, ws.last.AnchorAt
-		if !g.WithinCap(scanned, next.Anchor) {
-			res.ScanWarning = scanDropWarning(g.ScanDrop(root, scanned, next.Anchor, next.AnchorAt, ws.store.LastScanPath(ws.key)))
-			return
-		}
+	raised := scanned // what the anchor was when this cycle raised it
+	if ws.ok && ws.last.Anchor > raised {
+		raised = ws.last.Anchor
 	}
-	if err := ws.store.SaveLastScan(next); err != nil {
+	var drop *manifest.DeletionCapError
+	err := ws.store.UpdateLastScan(ws.key, func(cur manifestcache.LastScan, ok bool) (manifestcache.LastScan, bool) {
+		if !ok {
+			return manifestcache.LastScan{Files: scanned, At: now, Anchor: scanned, AnchorAt: now}, true
+		}
+		next := cur
+		switch {
+		case cur.Anchor > raised:
+			// Another cycle raised it since this one loaded it: it stands.
+		case full:
+			next.Anchor, next.AnchorAt = scanned, now
+		default:
+			next.Anchor -= min(deleted, next.Anchor)
+			if scanned >= next.Anchor {
+				next.Anchor, next.AnchorAt = scanned, now
+			}
+		}
+		if g.WithinCap(scanned, next.Anchor) {
+			next.Files, next.At = scanned, now
+		} else {
+			drop = g.ScanDrop(root, scanned, next.Anchor, next.AnchorAt, ws.store.LastScanPath(ws.key))
+			next.Files = min(next.Files, next.Anchor)
+		}
+		return next, next != cur
+	})
+	if drop != nil && res.DeltaSource == deltaSourceCache {
+		res.ScanWarning = scanDropWarning(drop)
+	}
+	if err != nil {
 		note := "save the count of files this cycle found: " + err.Error()
 		if res.CacheNote != "" {
 			note = res.CacheNote + "; " + note
@@ -431,7 +502,7 @@ func scanDropWarning(e *manifest.DeletionCapError) string {
 		"cached is deleted, is checked against %d, so it is refused until the files are back, and this warning repeats "+
 		"each cycle until then. Check that %s is fully mounted (in a container, that every bind mount's source exists), "+
 		"and whether new exclude_patterns leave the files out. If they are really gone, %s. Or raise the cap with %s",
-		e.Root, found, e.Deleted, e.PreviousFiles, e.LastScanAt.UTC().Format(time.RFC3339), e.Deleted*100/e.PreviousFiles,
+		e.Root, found, e.Deleted, e.PreviousFiles, e.LastScanAt.UTC().Format(time.RFC3339), e.Percent(),
 		e.MaxPercent, e.PreviousFiles, e.Root, e.LastScanReset(), e.OptIn)
 }
 

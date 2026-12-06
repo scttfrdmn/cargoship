@@ -361,17 +361,25 @@ the `cargoship-state` volume (`~/.cargoship/manifest-cache/<hash>.lastscan`, mod
 The record is anchored:
 
 - **The anchor** is the count the writer's last full version found. A cycle that finds
-  more raises it. Nothing else lowers it.
+  more raises it, before it uploads anything, so an agent that stops after the upload
+  keeps the rise. A version that records deletions (with `--track-deletes`, which the
+  cap accepted) lowers it by those deletions: those files are out of the dataset, so a
+  full version without them leaves nothing out. Nothing else lowers it.
 - **A full version is checked against the anchor.** It may be at most `max_delete_percent`
   (default `50`) below it.
 - **A cycle within the cap of the anchor** records its count.
 - **A cycle further below the anchor** records nothing. Without `--track-deletes` such a
-  cycle records no deletion and goes ahead, but it leaves a heartbeat warning, on that
-  cycle and on every cycle after it until the files are back. A drop counts from the
-  anchor, not from the cycle before, so a share that loses its files in small steps can't
-  walk the count down to what the full version at expiry then finds.
+  cycle records no deletion and goes ahead. A writer that diffs against its manifest cache
+  (a write-only role) leaves a heartbeat warning, on that cycle and on every cycle after it
+  until the files are back. A drop counts from the anchor, not from the cycle before, so a
+  share that loses its files in small steps can't walk the count down to what the full
+  version at expiry then finds. A writer that reads its versions from S3 doesn't warn: it
+  never uploads the full version the anchor guards.
 - **An empty scan,** which goes ahead only with `allow_empty_source: true`, never moves
   the record.
+- **Two agents that share the cache directory** don't write over each other's count:
+  each cycle re-reads the record under an exclusive lock on `<hash>.lastscan.lock` beside
+  it, so a rise one agent recorded stands. The lock file stays behind; it holds nothing.
 
 The warning looks like this:
 

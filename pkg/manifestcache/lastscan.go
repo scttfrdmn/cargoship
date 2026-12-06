@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -21,11 +22,11 @@ import (
 // files came and went.
 //
 // The record is anchored. A full version sets Anchor to the count it found,
-// and a cycle that finds more raises it, but no other cycle lowers it. A
-// cycle within the cap of Anchor records its count as Files; one further
-// below it records nothing. So a share that loses its files in steps, each
-// within the cap of the one before, can't walk the count down to what the
-// full version at expiry then finds.
+// a cycle that finds more raises it, and the deletions a version records
+// lower it; nothing else does. A cycle within the cap of Anchor records its
+// count as Files; one further below it records nothing. So a share that
+// loses its files in steps, each within the cap of the one before, can't
+// walk the count down to what the full version at expiry then finds.
 type LastScan struct {
 	Key Key `json:"key"`
 	// Files is how many files the last cycle that moved the record found,
@@ -33,7 +34,8 @@ type LastScan struct {
 	Files int       `json:"files"`
 	At    time.Time `json:"at"`
 	// Anchor is how many files the writer's last full version found, or the
-	// most any cycle found since, at AnchorAt. It is never below Files.
+	// most any cycle found since, less the deletions recorded since, at
+	// AnchorAt. It is never below Files.
 	Anchor   int       `json:"anchor"`
 	AnchorAt time.Time `json:"anchor_at"`
 }
@@ -60,23 +62,44 @@ func (s *Store) LastScanPath(k Key) string {
 	return filepath.Join(s.dir, strings.TrimSuffix(k.filename(), ".json")+lastScanSuffix)
 }
 
+// lastScanLockSuffix names the file a LastScan's writes lock (lockRecord).
+// It stays behind: removing it while a cycle holds it would let the next
+// cycle lock a new file beside it.
+const lastScanLockSuffix = ".lastscan.lock"
+
+// maxLastScanBytes bounds what a record's read takes in. A record is a few
+// hundred bytes.
+const maxLastScanBytes = 64 << 10
+
+func (s *Store) lastScanLockPath(k Key) string {
+	return filepath.Join(s.dir, strings.TrimSuffix(k.filename(), ".json")+lastScanLockSuffix)
+}
+
 // LoadLastScan returns k's LastScan, and false when none is recorded. An
 // error is a record that is there but can't be used: not a regular file (a
 // link there is never followed), unreadable, corrupt, without a count or an
 // anchor, or for another key. Callers treat it as no record and say so; it
-// is never a count of 0.
+// is never a count of 0. The record is opened without following a link and
+// then checked through the open file (#1639 round 4), so it can't be swapped
+// for a link between a check of its path and its read.
 func (s *Store) LoadLastScan(k Key) (LastScan, bool, error) {
 	path := s.LastScanPath(k)
-	fi, err := os.Lstat(path)
+	r, err := openRecord(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return LastScan{}, false, nil
+	case err != nil:
+		return LastScan{}, false, fmt.Errorf("manifestcache: last scan %s isn't read (a link there isn't followed): %w", path, err)
+	}
+	defer func() { _ = r.Close() }() // read-only: a close error loses nothing
+	fi, err := r.Stat()
+	switch {
 	case err != nil:
 		return LastScan{}, false, fmt.Errorf("manifestcache: last scan %s: %w", path, err)
 	case !fi.Mode().IsRegular():
 		return LastScan{}, false, fmt.Errorf("manifestcache: last scan %s is not a regular file (%v), so it isn't read", path, fi.Mode().Type())
 	}
-	data, err := os.ReadFile(path)
+	data, err := io.ReadAll(io.LimitReader(r, maxLastScanBytes))
 	if err != nil {
 		return LastScan{}, false, fmt.Errorf("manifestcache: read last scan %s: %w", path, err)
 	}
@@ -93,6 +116,37 @@ func (s *Store) LoadLastScan(k Key) (LastScan, bool, error) {
 		return LastScan{}, false, fmt.Errorf("manifestcache: last scan %s doesn't record a valid count", path)
 	}
 	return LastScan{Key: f.Key, Files: *f.Files, At: f.At, Anchor: *f.Anchor, AnchorAt: f.AnchorAt}, true, nil
+}
+
+// UpdateLastScan replaces k's LastScan with what update makes of it, under
+// an exclusive lock on k's record, so two cycles that share the cache
+// directory, as two agents for one writer would, can't write over each
+// other's change (#1639 round 4). update gets the record on disk, and false
+// when there is none or it can't be used (the cycle reported that when it
+// loaded it), and returns the record to write and whether to write it.
+func (s *Store) UpdateLastScan(k Key, update func(cur LastScan, ok bool) (LastScan, bool)) (err error) {
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return fmt.Errorf("manifestcache: create cache dir: %w", err)
+	}
+	lock, err := lockRecord(s.lastScanLockPath(k))
+	if err != nil {
+		return fmt.Errorf("manifestcache: lock last scan: %w", err)
+	}
+	defer func() {
+		if uerr := unlockRecord(lock); uerr != nil && err == nil {
+			err = fmt.Errorf("manifestcache: unlock last scan: %w", uerr)
+		}
+	}()
+	cur, ok, lerr := s.LoadLastScan(k)
+	if lerr != nil {
+		cur, ok = LastScan{}, false
+	}
+	next, write := update(cur, ok)
+	if !write {
+		return nil
+	}
+	next.Key = k
+	return s.SaveLastScan(next)
 }
 
 // SaveLastScan records ls as its key's LastScan. It writes a new file, 0600
