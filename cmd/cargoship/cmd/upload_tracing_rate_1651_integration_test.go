@@ -11,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	tracenoop "go.opentelemetry.io/otel/trace/noop"
 )
 
 // TestUpload_TracingSampleRateZeroRecordsNoTrace pins #1651: tracing.Config
@@ -18,6 +20,10 @@ import (
 // recorded and exported every trace while the upload printed "Sample Rate:
 // 0%". The collector is a TCP listener that counts the exporter's
 // connections; the 1.0 case shows a trace reaches it.
+//
+// #1764 review: each case starts on a no-op global tracer provider. The
+// upload with tracing sets the global one and shuts it down when it ends, so
+// the "0" case ran on the provider the "1.0" case had shut down.
 func TestUpload_TracingSampleRateZeroRecordsNoTrace(t *testing.T) {
 	e := newUploadEmulator(t)
 	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1651 tracing\n"})
@@ -26,6 +32,10 @@ func TestUpload_TracingSampleRateZeroRecordsNoTrace(t *testing.T) {
 		exported bool
 	}{{"1.0", true}, {"0", false}} {
 		t.Run(tt.rate, func(t *testing.T) {
+			prev := otel.GetTracerProvider()
+			otel.SetTracerProvider(tracenoop.NewTracerProvider())
+			t.Cleanup(func() { otel.SetTracerProvider(prev) })
+
 			ln, err := net.Listen("tcp", "127.0.0.1:0")
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = ln.Close() })
