@@ -567,6 +567,36 @@ with nothing saved every restart was a first start, so a rollback or a scope wid
 adopted unchecked. The same holds for a [pin](#a-watch-path-that-is-a-symbolic-link): a
 followed watch path whose pin can't be saved isn't backed up.
 
+**One agent per writer** (since v0.52.0,
+[#1614](https://github.com/scttfrdmn/cargoship/issues/1614)). Two agents for one writer,
+such as a cron `--once` beside a daemon, share its saved config, and the one still on an
+older config could save it over the newer one the other had adopted, so the next restart
+accepted the older version again. So an agent in pull mode holds an exclusive lock on its
+writer's baseline for as long as it runs: a `.lock` file next to the saved config, which
+the operating system releases when the agent exits, however it exits. A second
+`ghostship run --config-url` for the same writer and control prefix, `--once` included,
+exits `1` and names the pid of the one that holds it:
+
+```text
+Error: another process (pid 4242) holds the lock /home/cargoship/.cargoship/fleet-baseline/3f…a1.lock for writer "lab-nas-1" at s3://my-bucket/nas/fleet/lab-nas-1, so another `ghostship run` for this writer is running. ...
+```
+
+A daemon already runs every cycle, so drop the cron entry beside it. Also, an agent never
+saves a config over a saved config of a higher version. If one appears (another agent the
+lock didn't stop), the save is refused, and the next cycle reloads the saved config and
+checks the pulled config against it, running the saved config's version if the pulled
+one is refused. An agent that can't create the lock file, because it can't write the
+baseline directory, warns and runs without it: it can't save a config there either, so
+it adopts none (see above).
+
+::: warning Keep the baseline directory on a local disk
+The lock is only as good as the file system's locking. On an NFS or SMB share, a lock
+taken on one host may not stop an agent on another, so two hosts sharing one baseline
+directory through `--config-baseline-dir` aren't kept from running as one writer. Give
+each host its own local baseline directory (the compose file's `cargoship-state` volume
+is local).
+:::
+
 **A saved config that can't run still guards.** A saved config can stop being runnable
 after the writer adopted it: it has an unknown key and the agent now runs `--strict`, a
 validation rule added in an upgrade rejects it, or it was signed by a key you have since

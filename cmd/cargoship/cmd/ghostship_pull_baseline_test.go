@@ -34,7 +34,7 @@ func (f *baselineFixture) save(t *testing.T, version int, raw string, key ed2551
 	t.Helper()
 	control := fleet.ControlLocation(f.p.bucket, fleet.ControlPrefix("nas", writer))
 	require.NoError(t, f.p.store.Save(fleet.Baseline{Control: control, WriterID: writer, Version: version,
-		Config: []byte(raw), Signature: fleet.SignBoundConfig(key, []byte(raw), writer, control)}))
+		Config: []byte(raw), Signature: fleet.SignBoundConfig(key, []byte(raw), writer, control)}, f.p.pub))
 	if writer != f.p.writerID { // another writer's file, placed where w1's belongs
 		require.NoError(t, os.Rename(f.p.store.Path(control, writer), f.path()))
 	}
