@@ -70,7 +70,6 @@ func TestUploadResume_KeepsTheStorageClass(t *testing.T) {
 			id := interrupted(t, e, src, prefix, tc.set)
 			before := e.keys(t, prefix)
 			out, err := e.upload(t, src, prefix, append([]string{"--resume"}, tc.args...)...)
-			t.Log(err)
 			require.Error(t, err, out)
 			assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
 			assert.ErrorContains(t, err, id)
@@ -135,9 +134,63 @@ func TestResumeCmd_SaysWhyItFailed(t *testing.T) {
 	}))
 
 	out, err := runResumeCmd(t, id)
-	t.Log(err)
 	require.Error(t, err, out)
 	assert.ErrorContains(t, err, "chunk writes are refused", "the error that failed the upload")
+	assert.Contains(t, out, "Resume failed", "the errors are listed, as upload lists them")
+	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
 	_, serr := resume.LoadState(id)
 	assert.NoError(t, serr, "a failed resume keeps its state, so it can be resumed again")
+}
+
+// TestUploadResume_KeepsTheTierThresholds pins #1628's review: `upload
+// --resume --auto-tier` tiered the rest of an upload by the --tier-* flags
+// as given, their defaults included, not by the thresholds the upload
+// started with. A resume now takes the recorded ones, and a --tier-* flag
+// that names another exits 2.
+func TestUploadResume_KeepsTheTierThresholds(t *testing.T) {
+	capped := func(cfg *pipeline.PipelineConfig) {
+		cfg.TierSelector = &pipeline.StorageTierSelector{Enabled: true, DefaultClass: types.StorageClassStandard,
+			HotDays: 7, ColdDays: 60, ArchiveDays: 120, MaxTier: types.StorageClassStandardIa, FallbackToMtime: true}
+	}
+
+	t.Run("the thresholds it started with", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		src := interruptedSource(t)
+		const prefix = "resume-tiers-1628"
+		id := fmt.Sprintf("20261205-%016x", time.Now().UnixNano())
+		e.interruptedUploadWith(t, src, prefix, id, capped)
+		// No --yes, and no --tier-max: the --tier-max STANDARD_IA the upload
+		// started with keeps the archive classes out, so there is nothing to
+		// confirm. With the flags' defaults there is, and no terminal to ask.
+		out, err := e.upload(t, src, prefix, "--resume", "--auto-tier")
+		require.NoError(t, err, out)
+		for class := range e.storedByClass(t, prefix) {
+			assert.NotContains(t, []cargoconfig.StorageClass{cargoconfig.StorageClassGlacier, cargoconfig.StorageClassDeepArchive},
+				class, "the upload's --tier-max keeps the rest out of the archive classes")
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"another --tier-hot-days", []string{"--tier-hot-days", "30"}, "--tier-hot-days 7"},
+		{"another --tier-max", []string{"--tier-max", "GLACIER"}, "--tier-max STANDARD_IA"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			src := interruptedSource(t)
+			prefix := "resume-tiers-1628-" + strings.ReplaceAll(strings.TrimPrefix(tc.name, "another --"), " ", "-")
+			id := fmt.Sprintf("20261205-%016x", time.Now().UnixNano())
+			e.interruptedUploadWith(t, src, prefix, id, capped)
+			before := e.keys(t, prefix)
+			out, err := e.upload(t, src, prefix, append([]string{"--resume", "--auto-tier", "--yes"}, tc.args...)...)
+			require.Error(t, err, out)
+			assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+			assert.ErrorContains(t, err, id)
+			assert.ErrorContains(t, err, tc.want)
+			assert.ElementsMatch(t, before, e.keys(t, prefix), "nothing is uploaded")
+		})
+	}
 }
