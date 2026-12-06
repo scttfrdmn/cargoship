@@ -239,6 +239,11 @@ func NewPricingManager(cfg *config.PricingConfig, awsCfg aws.Config, logger *slo
 // per file, so many small files are many objects, each billed at the class's
 // minimum size and each a PUT (#1294).
 //
+// sizeGB is priced as the bytes S3 stores. The recorded cost passes the
+// upload's stored size when it was measured (ClassUsage.StoredBytes, #1702),
+// and its raw size otherwise; the gate, which runs before anything is
+// compressed, passes the raw size.
+//
 // Each object is billed as S3 bills it (pricingfallback.BilledStorageGB): at
 // least the class's minimum size, and GLACIER's and DEEP_ARCHIVE's 40 KB on
 // every object, 32 KB at the class's price and 8 KB at STANDARD's. Its
