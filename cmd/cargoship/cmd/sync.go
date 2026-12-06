@@ -785,15 +785,20 @@ type completedCost struct {
 	uploadID     string
 	bytes        int64
 	objects      int64 // data objects stored (pipeline.Result.StoredObjects); 0 = not known (#1294)
+	// usage is what it stored in each storage class (uploadClassUsage), for
+	// one whose objects can be in several (--auto-tier, #1497, #1607); nil
+	// records bytes and objects in storageClass.
+	usage []cost.ClassUsage
+	tags  map[string]string // the upload's --tag values
 }
 
 // recordCompletedCost records c against its project and the global ceiling
-// (#991), so `budget status` and the next pre-write gate see it. It records
-// when c names a project, as upload does, or when a budget store exists, so the
-// global ceiling fills too; an unbudgeted sync never creates a store. mgr is
-// the manager the gate loaded, nil when the gate was skipped; one is loaded if
-// needed. Best-effort: a failure is a warning on warn, since the bytes are
-// already in S3.
+// (#991), so `budget status` and the next pre-write gate see it, one record
+// per storage class (#1607). It records when c names a project, as upload
+// does, or when a budget store exists, so the global ceiling fills too; an
+// unbudgeted sync never creates a store. mgr is the manager the gate loaded,
+// nil when the gate was skipped; one is loaded if needed. Best-effort: a
+// failure is a warning on warn, since the bytes are already in S3.
 func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c completedCost) {
 	if c.projectID == "" && !budgetStoreExists() {
 		return
@@ -805,8 +810,11 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 			return
 		}
 	}
-	if err := mgr.RecordCompletedUpload(ctx, c.uploadID, c.bytes, c.objects, cargoconfig.StorageClass(c.storageClass), c.region,
-		c.uploadID, c.projectID, nil); err != nil {
+	usage := c.usage
+	if len(usage) == 0 {
+		usage = []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(c.storageClass), SizeBytes: c.bytes, Objects: c.objects}}
+	}
+	if err := mgr.RecordCompletedUploadByClass(ctx, c.uploadID, usage, c.region, c.uploadID, c.projectID, c.tags); err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking failed: %v\n", err)
 	}
 }

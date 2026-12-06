@@ -3,7 +3,6 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"io"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/kms"
@@ -155,9 +154,19 @@ Each state file contains upload progress, configuration, and file hashes.
 				return fmt.Errorf("resume did not complete successfully")
 			}
 			// #991: an interrupted upload records no cost, so the completed upload
-			// is recorded whole, as upload would have; #1607: per class.
-			recordResumedCost(ctx, cmd.ErrOrStderr(), costMgr, state, result,
-				resumedUploadBytes(pipe.GetManifest(), max(state.TotalBytes, result.TotalBytes)))
+			// is recorded whole, as upload would have. #1607: per class, as upload
+			// records it (#1497): the state restores --auto-tier, and result counts
+			// the chunks the interrupted runs stored too. And with its --tag values.
+			bytes := resumedUploadBytes(pipe.GetManifest(), max(state.TotalBytes, result.TotalBytes))
+			var tags map[string]string
+			if state.Settings != nil {
+				tags = state.Settings.Tags
+			}
+			recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
+				projectID: projectID, storageClass: state.StorageClass, region: state.Region,
+				uploadID: state.UploadID, objects: result.StoredObjects(), bytes: bytes,
+				usage: uploadClassUsage(state.StorageClass, result, bytes), tags: tags,
+			})
 			fmt.Printf("✅ Upload %s resumed and completed.\n", uploadID)
 			return nil
 		},
@@ -378,36 +387,6 @@ func newResumePipelineConfig(state *resume.UploadState, s3Client *s3.Client, kms
 	}
 	pipeline.ApplyUploadSettings(cfg, state.Settings)
 	return cfg
-}
-
-// recordResumedCost records the upload a resume completed against its
-// project and the global ceiling, as recordCompletedCost does (#991), but per
-// storage class (#1607; upload's #1497): the saved state restores --auto-tier,
-// so the chunks are in the classes the tier selector chose. uploadClassUsage
-// reads them from result, which counts the chunks the interrupted runs
-// stored too. bytes is the whole upload's size. Best-effort: a failure is a
-// warning on warn, since the upload is complete.
-func recordResumedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, state *resume.UploadState,
-	result *pipeline.Result, bytes int64) {
-	projectID := ""
-	var tags map[string]string
-	if state.Settings != nil {
-		projectID, tags = state.Settings.ProjectID, state.Settings.Tags
-	}
-	if projectID == "" && !budgetStoreExists() {
-		return
-	}
-	if mgr == nil {
-		var err error
-		if mgr, err = loadCostManager(ctx); err != nil {
-			_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: %v\n", err)
-			return
-		}
-	}
-	if err := mgr.RecordCompletedUploadByClass(ctx, state.UploadID, uploadClassUsage(state.StorageClass, result, bytes),
-		state.Region, state.UploadID, projectID, tags); err != nil {
-		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking failed: %v\n", err)
-	}
 }
 
 func displayUploadInfo(state *resume.UploadState) {

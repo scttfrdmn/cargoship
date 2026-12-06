@@ -10,12 +10,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
@@ -69,7 +72,6 @@ func TestResume_AutoTierGatesAndRecordsEachClass(t *testing.T) {
 
 		runBudgetCmd(t, "set", project, "--cost", strconv.FormatFloat((standard.TotalCost+worst)/2, 'g', -1, 64))
 		out, err := runResumeCmd(t, id)
-		t.Log(err)
 		var over *cost.BudgetExceededError
 		require.True(t, errors.As(err, &over), "the gate must price a resumed --auto-tier upload at its dearest class, got %v\n%s", err, out)
 		assert.InDelta(t, worst, over.AdditionalCost, 1e-12)
@@ -110,5 +112,28 @@ func TestResume_AutoTierGatesAndRecordsEachClass(t *testing.T) {
 			require.NoError(t, err)
 			assert.InDelta(t, est.TotalCost, r.Cost, 1e-12, "%s: its objects at %s's rate", class, class)
 		}
+
+		// #1607 review: each class at the size of the files its chunks hold,
+		// the chunk the interrupted run stored too, as the ledger records an
+		// upload in one class (the manifest's TotalBytes), so the records add
+		// up to the size the manifest gives.
+		m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, project, id)
+		require.NoError(t, err)
+		files := map[cargoconfig.StorageClass]int64{}
+		for _, c := range m.Chunks {
+			h, err := e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(project + "/" + c.S3Key)})
+			require.NoError(t, err, c.S3Key)
+			class := cargoconfig.StorageClass(h.StorageClass)
+			if class == "" {
+				class = cargoconfig.StorageClassStandard
+			}
+			files[class] += c.UncompressedSize
+		}
+		var recordedGB float64
+		for class, r := range got {
+			recordedGB += r.SizeGB
+			assert.InEpsilon(t, float64(files[class])/(1<<30), r.SizeGB, 1e-9, "%s: the size of the files its chunks hold", class)
+		}
+		assert.InEpsilon(t, float64(m.TotalBytes)/(1<<30), recordedGB, 1e-9, "the records must add up to the size the manifest gives")
 	})
 }

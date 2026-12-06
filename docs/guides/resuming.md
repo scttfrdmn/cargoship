@@ -98,12 +98,14 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   cost, so a resume that completes it (`cargoship resume`, `upload --resume` or
   `create upload --resume`) records the whole upload, at the size its final
   manifest gives. Before v0.51.0 it left out the chunks the resumed run skipped
-  as already stored. An upload started with `--auto-tier` resumes tiered.
-  Since v0.52.0, `cargoship resume` checks its budget at the dearest storage
-  class `--auto-tier` can reach, and records the cost per class, as `upload
-  --auto-tier` does
-  ([#1607](https://github.com/scttfrdmn/cargoship/issues/1607)). Before that,
-  it priced the whole upload as the upload's one storage class.
+  as already stored. `cargoship resume` finishes an upload started with
+  `--auto-tier` tiered, with the thresholds its saved state records. Since
+  v0.52.0 it checks the budget at the dearest storage class `--auto-tier` can
+  reach, and records the cost per class, as `upload --auto-tier` does
+  ([#1607](https://github.com/scttfrdmn/cargoship/issues/1607)). Each class is
+  recorded at the size of the files its chunks hold, including the chunks
+  stored before the interruption. Before v0.52.0 it priced the whole upload at
+  the upload's one storage class.
 - **Transfer mode** (since v0.47.0). An upload that started as
   [direct objects](/intro/concepts#direct-upload) resumes as direct objects, and
   one packed into chunks resumes into chunks, whatever the tree or the flags would
