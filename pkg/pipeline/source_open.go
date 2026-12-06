@@ -6,8 +6,15 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/scttfrdmn/cargoship/internal/noatime"
+	"github.com/scttfrdmn/cargoship/pkg/chunking"
 )
+
+// sourceIDKey is the chunking.File metadata key under which the scan records
+// the identity of the file it found (#1711 review), for the open to compare.
+const sourceIDKey = "source_id"
+
+// scannedID is the identity the scan recorded for file, "" if none.
+func scannedID(file chunking.File) string { return file.Metadata[sourceIDKey] }
 
 // openContainedSourceFile opens fullPath for reading below sourceDir, following
 // no symlink below it, closing the source-side TOCTOU/symlink-substitution hole
@@ -22,25 +29,44 @@ import (
 //
 // The root is opened afresh per call: the extra dir open is negligible against the
 // per-file S3 PUT and avoids any shared-root lifecycle. When sourceDir is empty
-// (not a normal upload path) it falls back to a direct open with the regular-file
-// check only. Callers must Close the returned file.
+// (not a normal upload path) the file's own directory is the root, so only the
+// file itself is opened without following a link. Callers must Close the
+// returned file.
+//
+// #1711 review: a rename isn't a link, so a file, or a directory on its path,
+// renamed over the one the scan found was opened. scanned is the identity the
+// scan recorded for the file (scanIdentity: device and inode, or volume and
+// file ID on Windows), and a file opened that has another is refused. "" skips
+// the check, for a read of a file no scan found (the shard estimate's
+// samples).
 //
 // #1516: the file is opened so that reading it leaves its access time alone,
 // where the OS allows it (O_NOATIME on Linux, for a file the process owns), so
 // the upload doesn't make the file look just accessed to a later --auto-tier
 // upload or resume.
-func openContainedSourceFile(sourceDir, fullPath string) (*os.File, error) {
+func openContainedSourceFile(sourceDir, fullPath, scanned string) (*os.File, error) {
+	f, err := openContained(sourceDir, fullPath)
+	if err != nil || scanned == "" {
+		return f, err
+	}
+	id, err := openedIdentity(f)
+	if err == nil && id != scanned {
+		err = fmt.Errorf("refusing to read %q: it isn't the file the scan found (it, or a directory on its path, "+
+			"was replaced since the scan, as a rename does); upload it again", fullPath)
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// openContained is openContainedSourceFile without the identity check.
+func openContained(sourceDir, fullPath string) (*os.File, error) {
 	if sourceDir == "" {
-		// #1010: refuse a non-regular file before opening it. Opening a FIFO blocks
-		// until a writer appears, so the check after the open came too late.
-		if fi, serr := os.Stat(fullPath); serr == nil && !fi.Mode().IsRegular() {
-			return nil, notRegularFile(fullPath, fi.Mode())
-		}
-		f, err := noatime.Open(fullPath)
-		if err != nil {
-			return nil, err
-		}
-		return f, ensureRegularFile(f, fullPath)
+		// #1711 review: no open by path. #1010: a non-regular file is still
+		// refused before it is opened (a FIFO's open blocks).
+		return openBelowRoot(filepath.Dir(fullPath), filepath.Base(fullPath), fullPath)
 	}
 
 	rel, err := filepath.Rel(sourceDir, fullPath)

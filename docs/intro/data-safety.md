@@ -40,6 +40,15 @@ backup, upload from a filesystem snapshot, or pause the writers.
   directory replaced by a link to another directory of the tree was followed,
   so a file the upload excluded could be stored under the scanned file's name
   ([#1711](https://github.com/scttfrdmn/cargoship/issues/1711)).
+- **Nor is a file renamed over the scanned one.** The scan records each file's
+  identity (its device and inode, or on Windows its volume and file ID), and a
+  read that opens a file with another identity is refused the same way. This
+  covers a file, or a directory on its path, moved into the scanned one's
+  place. The check of what to compress opens the file the same way. Before
+  v0.52.0 a rename was read and stored under the scanned name, and that check
+  opened the path itself, following links and waiting on a FIFO. On Windows
+  the scan opens each file once more, for its attributes only, to read its
+  file ID.
 - **A source that holds only links**, or only FIFOs, sockets and devices, fails
   with exit 1, "nothing to upload", and writes no manifest. Before v0.47.0 it
   finished with 0 files. An empty directory still uploads as an empty manifest.

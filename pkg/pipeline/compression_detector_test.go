@@ -10,18 +10,23 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// openForTest is ShouldCompress's open for path, a file no scan found.
+func openForTest(path string) func() (*os.File, error) {
+	return func() (*os.File, error) { return openContainedSourceFile("", path, "") }
+}
+
 // TestShouldCompress_GenomicsExtensionsAreFrameless guards #511: already-compressed
 // genomics formats must be recognized by extension so they are stored frameless
 // (plain .tar), not wrapped in a pointless zstd frame.
 func TestShouldCompress_GenomicsExtensionsAreFrameless(t *testing.T) {
 	d := NewCompressionDetector()
 	for _, name := range []string{"sample.cram", "reads.bam", "calls.bcf"} {
-		should, reason := d.ShouldCompress(name)
+		should, reason := d.ShouldCompress(name, openForTest(name))
 		assert.False(t, should, "%s must not be compressed", name)
 		assert.Contains(t, reason, "already_compressed_extension", "%s", name)
 	}
 	// A plainly compressible file is still compressed.
-	should, _ := d.ShouldCompress("notes.txt")
+	should, _ := d.ShouldCompress("notes.txt", openForTest("notes.txt"))
 	assert.True(t, should)
 }
 
@@ -33,7 +38,7 @@ func TestShouldCompress_CRAMMagic(t *testing.T) {
 	body := append([]byte("CRAM"), make([]byte, 1024)...) // CRAM magic + padding
 	require.NoError(t, os.WriteFile(p, body, 0o600))
 
-	should, reason := NewCompressionDetector().ShouldCompress(p)
+	should, reason := NewCompressionDetector().ShouldCompress(p, openForTest(p))
 	assert.False(t, should)
 	assert.Contains(t, reason, "already_compressed_magic:CRAM")
 }
@@ -59,14 +64,14 @@ func TestShouldCompress_LargeIncompressibleProbe(t *testing.T) {
 	copy(buf, noMagicPrefix)
 	require.NoError(t, os.WriteFile(incompressible, buf, 0o600))
 
-	should, reason := NewCompressionDetector().ShouldCompress(incompressible)
+	should, reason := NewCompressionDetector().ShouldCompress(incompressible, openForTest(incompressible))
 	assert.False(t, should, "a large incompressible unknown-ext file must be frameless")
 	assert.Equal(t, "incompressible_probe", reason)
 
 	// 9 MiB of zeros → highly compressible.
 	compressible := filepath.Join(dir, "zeros.xyz")
 	require.NoError(t, os.WriteFile(compressible, make([]byte, 9<<20), 0o600))
-	should, _ = NewCompressionDetector().ShouldCompress(compressible)
+	should, _ = NewCompressionDetector().ShouldCompress(compressible, openForTest(compressible))
 	assert.True(t, should, "a large compressible unknown-ext file must still be compressed")
 
 	// Small incompressible file: below the probe threshold, left as compressible
@@ -77,7 +82,7 @@ func TestShouldCompress_LargeIncompressibleProbe(t *testing.T) {
 	require.NoError(t, err)
 	copy(sbuf, noMagicPrefix)
 	require.NoError(t, os.WriteFile(small, sbuf, 0o600))
-	should, reason = NewCompressionDetector().ShouldCompress(small)
+	should, reason = NewCompressionDetector().ShouldCompress(small, openForTest(small))
 	assert.True(t, should, "a small file is not probed")
 	assert.Equal(t, "compressible", reason)
 }

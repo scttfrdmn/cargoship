@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -56,7 +58,7 @@ func openBelowRoot(sourceDir, rel, fullPath string) (*os.File, error) {
 	}
 
 	f, err := noatime.OpenWith(func(flag int) (*os.File, error) {
-		fd, err := openatRetry(dir, leaf, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC|flag)
+		fd, err := openLeasedRetry(dir, leaf, fullPath, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC|flag)
 		if err != nil {
 			return nil, err // as it is, so noatime can tell a refused flag
 		}
@@ -93,11 +95,66 @@ func componentError(dir int, name, fullPath, component string, err error) error 
 // openatRetry is unix.Openat, retried on EINTR as package os retries its opens.
 func openatRetry(dir int, name string, flags int) (int, error) {
 	for {
-		fd, err := unix.Openat(dir, name, flags, 0)
+		fd, err := openat(dir, name, flags, 0)
 		if !errors.Is(err, unix.EINTR) {
 			return fd, err
 		}
 	}
+}
+
+// openat is unix.Openat; tests replace it.
+var openat = unix.Openat
+
+// leaseBreakWait bounds how long openLeasedRetry waits for a lease to be
+// broken: Linux's default /proc/sys/fs/lease-break-time, 45 s, after which the
+// kernel breaks the lease itself.
+var leaseBreakWait = 45 * time.Second
+
+// openLeasedRetry is openatRetry for the file, opened O_NONBLOCK (#1711
+// review). On Linux an O_NONBLOCK open of a file another process holds a
+// conflicting lease on (an SMB or NFS server, for a client's cached copy)
+// fails with EWOULDBLOCK at once, rather than blocking while the lease is
+// broken; the break still starts. It is retried, with a backoff, until the
+// holder has let go or leaseBreakWait has passed, and then the error names the
+// lease.
+func openLeasedRetry(dir int, name, fullPath string, flags int) (int, error) {
+	deadline := time.Now().Add(leaseBreakWait)
+	backoff := 10 * time.Millisecond
+	for {
+		fd, err := openatRetry(dir, name, flags)
+		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EAGAIN) {
+			return fd, err
+		}
+		if time.Now().Add(backoff).After(deadline) {
+			return -1, fmt.Errorf("another process holds a lease on %s (as an SMB or NFS server does for a "+
+				"client's cached copy), and it wasn't given up within %s: %w", filepath.Base(fullPath), leaseBreakWait, err)
+		}
+		time.Sleep(backoff)
+		if backoff *= 2; backoff > time.Second {
+			backoff = time.Second
+		}
+	}
+}
+
+// scanIdentity is the identity of the file the scan found at path, which info
+// describes (its Lstat): the device and inode number (#1711 review). "" if
+// info carries none.
+func scanIdentity(_ string, info os.FileInfo) string {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf("%d:%d", st.Dev, st.Ino)
+}
+
+// openedIdentity is the identity of the file f is open on, as scanIdentity
+// gives it.
+func openedIdentity(f *os.File) (string, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	return scanIdentity(f.Name(), info), nil
 }
 
 // ignoringEINTR calls fn until it returns an error other than EINTR.

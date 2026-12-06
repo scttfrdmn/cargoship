@@ -540,7 +540,7 @@ func (s *ArchiverStage) Stop() error {
 // Returns the reader, the mapped file's info and true if mmap was used, or nils
 // and false if the file is too small.
 // Issue #34 Phase 2.1: Now uses LRU cache with automatic eviction
-func (s *ArchiverStage) getMmapReader(path string) (*ioutils.MmapReader, os.FileInfo, bool, error) {
+func (s *ArchiverStage) getMmapReader(path, scanned string) (*ioutils.MmapReader, os.FileInfo, bool, error) {
 	// Try to load from cache first
 	if reader, file, ok := s.mmapCache.Get(path); ok {
 		info, err := file.Stat()
@@ -553,7 +553,7 @@ func (s *ArchiverStage) getMmapReader(path string) (*ioutils.MmapReader, os.File
 
 	// Open through a root anchored at the source dir (CSH-SEC-001): a path
 	// swapped to a symlink after scanning can't redirect the read outside the tree.
-	file, err := openContainedSourceFile(s.config.SourcePath, path)
+	file, err := openContainedSourceFile(s.config.SourcePath, path, scanned)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -584,8 +584,8 @@ func (s *ArchiverStage) getMmapReader(path string) (*ioutils.MmapReader, os.File
 
 // readContainedFile reads a whole source file through openContainedSourceFile,
 // and returns its contents and the opened file's info (CSH-SEC-001, #1010).
-func (s *ArchiverStage) readContainedFile(path string) ([]byte, os.FileInfo, error) {
-	f, err := openContainedSourceFile(s.config.SourcePath, path)
+func (s *ArchiverStage) readContainedFile(path, scanned string) ([]byte, os.FileInfo, error) {
+	f, err := openContainedSourceFile(s.config.SourcePath, path, scanned)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -646,7 +646,12 @@ func (s *ArchiverStage) Process(ctx context.Context, job *Job) error {
 	compressibleCount := 0
 	preCompressedCount := 0
 	for _, file := range job.Chunk.Files {
-		shouldCompress, _ := s.compressionDetector.ShouldCompress(file.Path)
+		// #1711 review: the probe reads the file through the contained open,
+		// as the archive does. It opened the path, following links, blocking
+		// on a FIFO, and reading up to 1 MiB of whatever was there.
+		shouldCompress, _ := s.compressionDetector.ShouldCompress(file.Path, func() (*os.File, error) {
+			return openContainedSourceFile(s.config.SourcePath, file.Path, scannedID(file))
+		})
 		if shouldCompress {
 			compressibleCount++
 		} else {
@@ -1031,7 +1036,7 @@ func (s *ArchiverStage) addFilesWithParallelIO(tw *tar.Writer, fr *framer, job *
 				// Phase 5 Optimized: Use mmap for split files to enable zero-copy sharing
 				if fd.File.TotalParts > 1 {
 					// Try to use mmap for large files (shared across all parts)
-					mmapReader, info, usedMmap, err := s.getMmapReader(fd.Path)
+					mmapReader, info, usedMmap, err := s.getMmapReader(fd.Path, scannedID(fd.File))
 					if err != nil {
 						fd.Err = fmt.Errorf("failed to open file: %w", err)
 						close(fd.Done)
@@ -1060,7 +1065,7 @@ func (s *ArchiverStage) addFilesWithParallelIO(tw *tar.Writer, fr *framer, job *
 						s.releaseMmapReader(fd.Path)
 					} else {
 						// File too small for mmap - use regular read
-						data, info, err := s.readContainedFile(fd.Path)
+						data, info, err := s.readContainedFile(fd.Path, scannedID(fd.File))
 						if err != nil {
 							fd.Err = fmt.Errorf("failed to read file: %w", err)
 							close(fd.Done)
@@ -1092,7 +1097,7 @@ func (s *ArchiverStage) addFilesWithParallelIO(tw *tar.Writer, fr *framer, job *
 					}
 				} else {
 					// Not a split file - read entire file normally
-					data, info, err := s.readContainedFile(fd.Path)
+					data, info, err := s.readContainedFile(fd.Path, scannedID(fd.File))
 					if err != nil {
 						fd.Err = fmt.Errorf("failed to read file: %w", err)
 					} else {
@@ -1188,7 +1193,7 @@ func archiveMemberPath(path string) string {
 // Supports partial file reads with offset/length for split files
 func (s *ArchiverStage) addFileToArchiveWithMetadata(tw *tar.Writer, fr *framer, job *Job, file chunking.File) error {
 	// Open through a root anchored at the source dir (CSH-SEC-001).
-	f, err := openContainedSourceFile(s.config.SourcePath, file.Path)
+	f, err := openContainedSourceFile(s.config.SourcePath, file.Path, scannedID(file))
 	if err != nil {
 		return fmt.Errorf("failed to open file: %w", err)
 	}

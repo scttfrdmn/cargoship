@@ -461,7 +461,7 @@ func (s *DirectUploaderStage) storeFile(ctx context.Context, file chunking.File,
 	// Open the file through a root anchored at the source dir so a path swapped
 	// to a symlink after scanning can't redirect the read outside the tree
 	// (CSH-SEC-001).
-	f, err := openContainedSourceFile(s.config.SourcePath, file.Path)
+	f, err := openContainedSourceFile(s.config.SourcePath, file.Path, scannedID(file))
 	if err != nil {
 		return "", fmt.Errorf("failed to open file %s: %w", file.Path, err)
 	}

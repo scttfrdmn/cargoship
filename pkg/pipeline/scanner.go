@@ -575,6 +575,11 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 
 			// Initialize metadata map
 			metadata := make(map[string]string)
+			// #1711 review: the file the scan found, which the archiver's open
+			// must be (a rename over it isn't a link, and was read).
+			if id := scanIdentity(path, info); id != "" {
+				metadata[sourceIDKey] = id
+			}
 
 			// Store extended times in metadata (if available)
 			if !atime.IsZero() {

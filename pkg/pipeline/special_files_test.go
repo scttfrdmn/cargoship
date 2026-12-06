@@ -96,7 +96,7 @@ func TestOpenContainedSourceFile_FIFODoesNotBlock(t *testing.T) {
 			var err error
 			withDeadline(t, 10*time.Second, "openContainedSourceFile", func() {
 				var f *os.File
-				if f, err = openContainedSourceFile(dir, fifo); err == nil {
+				if f, err = openContainedSourceFile(dir, fifo, ""); err == nil {
 					_ = f.Close()
 				}
 			})
