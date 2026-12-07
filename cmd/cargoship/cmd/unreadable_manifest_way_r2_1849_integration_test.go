@@ -87,6 +87,8 @@ func TestSync_AnUnreadableManifestThatLaterVersionsBuildOn(t *testing.T) {
 	// objects are minutes old here, not the days such a manifest has been
 	// there, so the listing reports them older.
 	staleListing(t, nil)
+	require.NotEmpty(t, e.keysUnder(t, prefix, v1[0]), "the damaged upload's data is there to delete")
+	require.NotEmpty(t, e.keysUnder(t, prefix, v2))
 	del := func(id string) (string, error) {
 		return runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+id, "--region", testRegion, "--yes")
 	}
@@ -98,8 +100,8 @@ func TestSync_AnUnreadableManifestThatLaterVersionsBuildOn(t *testing.T) {
 	require.NoError(t, err, out)
 	out, err = del(v1[0])
 	require.NoError(t, err, out)
-	assert.Empty(t, e.keys(t, prefix+"/uploads/"+v1[0]+"/"), "the damaged upload's objects are gone")
-	assert.Empty(t, e.keys(t, prefix+"/uploads/"+v2+"/"), "and so are the later version's")
+	assert.Empty(t, e.keysUnder(t, prefix, v1[0]), "the damaged upload's objects are gone")
+	assert.Empty(t, e.keysUnder(t, prefix, v2), "and so are the later version's")
 }
 
 // TestRunOneSync_AnUnreadableManifestThatLaterVersionsBuildOn is I1 for a
