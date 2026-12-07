@@ -248,7 +248,8 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 	// #1472: the accrual ledger beside the store is read first, and every legacy
 	// record adopted into it: a record another writer trimmed between the reads
 	// is then one that left, never one adopted again (accrualBook).
-	book := &accrualBook{store: accrualStoreFor(store), pricer: pricingMgr.accrualPricer()}
+	astore := accrualStoreFor(store)
+	book := &accrualBook{store: astore, pricer: pricingMgr.accrualPricer(accrualContext(astore))}
 	accrual, accrualErr := book.read()
 	state, _, err := store.Load()
 	if err != nil {
@@ -333,7 +334,7 @@ func (m *Manager) AccrualLedger() AccrualLedger {
 // none.
 func (m *Manager) accrualBook() *accrualBook {
 	if m.accrual == nil {
-		m.accrual = &accrualBook{pricer: m.pricingMgr.accrualPricer(), logger: m.logger}
+		m.accrual = &accrualBook{pricer: m.pricingMgr.accrualPricer(accrualContext(nil)), logger: m.logger}
 	}
 	return m.accrual
 }

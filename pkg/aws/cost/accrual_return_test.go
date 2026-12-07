@@ -154,10 +154,14 @@ func TestAdoptLegacy_ABackupRestored(t *testing.T) {
 }
 
 // regionalPricingClient is a Price List that lists storage prices (USD a
-// GB-month) by region and volume type, and no other product.
+// GB-month) by region and volume type, and no other product. Like the SDK's
+// client, it fails once its context has ended.
 type regionalPricingClient map[string]map[string]string
 
-func (c regionalPricingClient) GetProducts(_ context.Context, in *pricing.GetProductsInput, _ ...func(*pricing.Options)) (*pricing.GetProductsOutput, error) {
+func (c regionalPricingClient) GetProducts(ctx context.Context, in *pricing.GetProductsInput, _ ...func(*pricing.Options)) (*pricing.GetProductsOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("operation error Pricing: GetProducts: %w", err)
+	}
 	var region, volume string
 	for _, f := range in.Filters {
 		switch aws.ToString(f.Field) {

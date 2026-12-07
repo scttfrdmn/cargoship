@@ -753,6 +753,37 @@ func TestManager_AdoptsAtThePriceListsRate(t *testing.T) {
 	}
 }
 
+// TestManager_AsksThePriceListUnderTheCommandsContext: adoption on an S3
+// store asks the Price List under the store's context, the command's, so
+// once a Ctrl-C ends it, adoption asks nothing more and prices from the
+// table, as the store's own reads stop.
+func TestManager_AsksThePriceListUnderTheCommandsContext(t *testing.T) {
+	t.Cleanup(pricingfallback.SetWarningOutput(io.Discard))
+	for _, tt := range []struct {
+		name  string
+		ended bool
+	}{
+		{"the command running", false},
+		{"the command ended", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			m := testManager(t, newS3Store(ctx, newFakeS3(), "test-bucket", ".cargoship/", nil), nil)
+			m.pricingMgr.config.UseAWSPricingAPI = true
+			m.pricingMgr.pricingAPI = regionalPricingClient{"sa-east-1": {"Standard": "0.0405"}}
+			if tt.ended {
+				cancel()
+			}
+			price, ok := m.accrual.pricer.live(config.StorageClassStandard, "sa-east-1")
+			assert.Equal(t, !tt.ended, ok, "the Price List's answer")
+			if ok {
+				assert.InDelta(t, 0.0405, price, 1e-12)
+			}
+		})
+	}
+}
+
 // TestManager_BoundsItsUnsavedEntries: a long-running process whose accrual
 // saves keep failing keeps the latest entries, as many as the cap, and warns
 // once; every upload's record is saved, for a later load to adopt.

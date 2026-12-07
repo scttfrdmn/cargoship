@@ -562,6 +562,16 @@ func headerDate(h http.Header) time.Time {
 	return t.UTC()
 }
 
+// accrualContext is the context store's requests are made under: an S3
+// store's, the command's, which Ctrl-C cancels, or context.Background() for
+// a store that keeps none.
+func accrualContext(store accrualStore) context.Context {
+	if s, ok := store.(*s3AccrualStore); ok && s.ctx != nil {
+		return s.ctx
+	}
+	return context.Background()
+}
+
 // saveAccrualMerged reads store, applies the writer's changes to what it read
 // (apply, given the attempt, from 0), and writes the result against the
 // read's token, again from a fresh read when another writer got in first.
@@ -574,10 +584,7 @@ func headerDate(h http.Header) time.Time {
 // store's: the command's, which Ctrl-C cancels). Once it has ended, no
 // further attempt is made.
 func saveAccrualMerged(store accrualStore, first *accrualRead, apply func(r accrualRead, attempt int) (AccrualLedger, error), wait func(attempt int)) (AccrualLedger, error) {
-	ctx := context.Background()
-	if s, ok := store.(*s3AccrualStore); ok && s.ctx != nil {
-		ctx = s.ctx
-	}
+	ctx := accrualContext(store)
 	if wait == nil {
 		wait = func(attempt int) {
 			t := time.NewTimer(mergeSaveDelay(attempt))

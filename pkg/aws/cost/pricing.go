@@ -445,16 +445,16 @@ func (pm *PricingManager) getStoragePrice(ctx context.Context, storageClass conf
 }
 
 // liveStoragePrice is class's storage price in region from the AWS Price
-// List, at list prices, and whether the Price List gave it: false with the
-// API off, with no region, or when the lookup fails, which getStoragePrice
-// warns of and caches, so a failing Price List isn't asked again for each
-// record (#657, #1443). Adoption prices a legacy record's rate with it
-// (#1472), as an upload's own entry is priced.
-func (pm *PricingManager) liveStoragePrice(class config.StorageClass, region string) (float64, bool) {
+// List, at list prices, asked under ctx, and whether the Price List gave it:
+// false with the API off, with no region, or when the lookup fails, which
+// getStoragePrice warns of and caches, so a failing Price List isn't asked
+// again for each record (#657, #1443). Adoption prices a legacy record's
+// rate with it (#1472), as an upload's own entry is priced.
+func (pm *PricingManager) liveStoragePrice(ctx context.Context, class config.StorageClass, region string) (float64, bool) {
 	if region == "" || !pm.apiOn() {
 		return 0, false
 	}
-	price, err := pm.getStoragePrice(context.Background(), class, region)
+	price, err := pm.getStoragePrice(ctx, class, region)
 	if err != nil || pm.storagePriceSource(class, region) != "aws_api" {
 		return 0, false
 	}
@@ -462,9 +462,12 @@ func (pm *PricingManager) liveStoragePrice(class config.StorageClass, region str
 }
 
 // accrualPricer is the pricer adoption prices legacy records with: under pm's
-// contract, from the Price List where it answers.
-func (pm *PricingManager) accrualPricer() accrualPricer {
-	return accrualPricer{contract: pm.contract, live: pm.liveStoragePrice}
+// contract, from the Price List where it answers, asked under ctx (an S3
+// store's: the command's, accrualContext).
+func (pm *PricingManager) accrualPricer(ctx context.Context) accrualPricer {
+	return accrualPricer{contract: pm.contract, live: func(class config.StorageClass, region string) (float64, bool) {
+		return pm.liveStoragePrice(ctx, class, region)
+	}}
 }
 
 // storageCacheKey is getStoragePrice's cache key.
