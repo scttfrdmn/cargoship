@@ -155,18 +155,3 @@ func (c *HTTPTransportConfig) BuildTransport() *http.Transport {
 
 	return transport
 }
-
-// SetTCPBuffers sets TCP socket buffer sizes on a connection
-func (c *HTTPTransportConfig) SetTCPBuffers(conn net.Conn) error {
-	if tcpConn, ok := conn.(*net.TCPConn); ok {
-		if err := tcpConn.SetReadBuffer(c.ReadBufferSize); err != nil {
-			return err
-		}
-		if err := tcpConn.SetWriteBuffer(c.WriteBufferSize); err != nil {
-			return err
-		}
-		// Enable TCP_NODELAY (disable Nagle's algorithm)
-		return tcpConn.SetNoDelay(true)
-	}
-	return nil
-}

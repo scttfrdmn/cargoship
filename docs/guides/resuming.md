@@ -120,7 +120,11 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   that S3 refuses, fails the resume (exit `1`) rather than counting as none:
   for the state, remove the file under `~/.cargoship/state/`, or run without
   `--resume`. An `--upload-id` that can't name an upload (`..` or a `/` in
-  it) exits `2` before any request.
+  it) exits `2` before any request. Since v0.52.0, `create upload` with
+  `--upload-id` or `--skip-existing` and no `--resume` exits `2` as well,
+  before any request: they apply only to a resume, and the run was a new
+  upload under a new ID
+  ([#1648](https://github.com/scttfrdmn/cargoship/issues/1648)).
 - **Settings.** `cargoship resume <upload-id>` rebuilds every upload setting from the
   saved state, including per-file checksums, exclude patterns and `--tag-chunks`.
 - **Budgets.** `cargoship resume` checks the upload's project budget for what is
