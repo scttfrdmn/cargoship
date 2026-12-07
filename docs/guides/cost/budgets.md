@@ -698,6 +698,162 @@ commands will refuse in these three cases instead of warning, as they refuse a
 store they can't load. Grant the `accrual/*` permissions now.
 :::
 
+### Reconciling the ledger with S3
+
+The ledger knows what cargoship recorded. Data deleted outside cargoship, moved
+to another class by a lifecycle rule, or stored at a size the record didn't
+measure isn't in it until `cargoship budget reconcile` checks it against an S3
+listing ([#1477](https://github.com/scttfrdmn/cargoship/issues/1477)):
+
+```bash
+# What would change: a dry run, which writes nothing
+cargoship budget reconcile project1
+
+# Write it
+cargoship budget reconcile project1 --apply
+
+# The plan as JSON, with a code for each change
+cargoship budget reconcile --json
+```
+
+It lists `<prefix>/uploads/` under the location of each open entry, and sums
+each upload's data objects by storage class. Every object under
+`uploads/<id>/` is data except cargoship's manifests, partial manifests
+(`manifest.partial*`) and compaction backups (`*.pre-compact.bak`). That
+covers a chunked upload's `shard-N/` chunks and a direct upload's files,
+wherever its release put them: `uploads/<id>/files/<path>` from v0.44.0,
+and `uploads/<id>/<path>` from v0.31.0 to v0.43.x. What it
+finds is written as closes and new entries dated at the snapshot, the store's
+time when the listing began. Nothing already in the ledger is rewritten.
+Without `--apply` it only says what it would write; with it, it says exactly
+what it wrote.
+
+Locations are compared in one form, `s3://bucket/prefix` with no slash at
+either end of the prefix, so `s3://b/p/` and `s3://b/p` are the same location.
+The output quotes every location, bucket, upload ID and project it names, so a
+character that changes how a line reads, such as a bidi override or a
+zero-width space, shows as an escape.
+
+| Code | What it found | What it writes |
+|---|---|---|
+| `gone` | none of the upload's objects is stored | a close of its entry at the snapshot |
+| `class_closed`, `class_opened` | the upload's data is in another class now | a close of the old class's entry, which charges the rest of that class's minimum storage duration, as S3 bills a transition, and a new entry in the class it is in now |
+| `resized` | it stores another size in its entry's class | a correction to the size listed, from the snapshot on. If a measured entry shrank, the difference is charged as deleted, with any early deletion. An entry priced on its raw size is measured from then on, and its past stays as recorded |
+| `located` | an entry with no location was found under a `--location` by its upload ID | the location, so later runs check it unasked |
+| `adopted` | with `--adopt`, data no open entry stands for | a new entry in the project named |
+
+**A close dates the deletion at the snapshot, so it errs high.** The data left
+at some time between when the ledger last saw it (its upload, or the last
+correction of its size, which the output gives) and the snapshot. Its storage
+is counted to the snapshot. Before the class's minimum storage duration it
+makes no difference, since the rest of the minimum is charged either way.
+After it, the overcount is the storage from when the data left to the
+snapshot.
+
+An entry it opens is priced at today's prices: the AWS Price List's where it
+answers, otherwise the built-in table's, which the output warns of, with the
+table's date. It books no requests, since the data wasn't uploaded then. Its
+class's minimum counts from the snapshot, later than S3 counts it, so an
+early deletion of it can be charged more than S3 charges, or when S3 charges
+none (errs high).
+
+**It leaves an entry as it is when it can't tell.** Each such entry is listed
+with its code and the reason:
+
+- `bucket_not_found`: S3 answered that the bucket doesn't exist. A wrong
+  endpoint, or an S3-compatible endpoint, can answer that for a bucket that
+  does exist, and closing every entry in it would undercount spend. So nothing
+  is closed until `--bucket-gone BUCKET` confirms it. The entries are listed
+  under their bucket, and the command exits 1 while any are left.
+- `recent`: the upload was recorded, or an entry of it closed, within
+  `--min-age` (15 minutes) of the snapshot. Another machine's clock can be
+  behind the store's, and the listing may have missed what it was storing.
+  The next run judges it.
+- `manifest_only`: its manifest is stored, but nothing else is under
+  `uploads/<id>/`. A direct upload before v0.31.0 stored its files at
+  `<prefix>/<path>`, outside it, so reconcile can't tell whether they are
+  still there.
+- `not_found`, `ambiguous`: an entry with no location isn't under any
+  `--location` given, or is under more than one. It is never closed for
+  that, since it may be stored anywhere.
+- `mixed_projects`, `shared_class`, `empty_objects`, `bad_location`: its
+  upload can't be matched to one entry, or its location can't be listed. An
+  upload whose entries are in more than one project is still closed, `gone`
+  or `bucket_gone`, when none of it is stored.
+
+Any other listing failure, such as access denied, stops the reconcile before
+it writes anything.
+
+**Entries with no location.** An entry adopted from a release before v0.52.0
+has none: that release's records don't say where an upload is stored.
+`--location s3://bucket/prefix` lists that location too, and matches each such
+entry to it by its upload ID:
+
+```bash
+cargoship budget reconcile project1 --location s3://research-data/backups --apply
+```
+
+**Untracked data.** An upload under a listed location that no open entry
+stands for is reported as untracked. `--adopt` opens entries for it in the
+project named, from the snapshot, once it has a final manifest, was stored
+before `--min-age`, and no entry of its upload, under any location or
+project, was closed within it:
+
+```bash
+cargoship budget reconcile project1 --location s3://research-data/backups --adopt --apply
+```
+
+**Where it errs, and which way:**
+
+- **A versioned bucket errs low.** A delete there leaves a delete marker, and
+  the objects' noncurrent versions are still stored and billed until a
+  lifecycle rule expires them. Reconcile lists current objects only, so it
+  closes the upload as `gone`, and the ledger then undercounts what S3 bills
+  for those versions. Expire noncurrent versions with a lifecycle rule, or
+  budget for them separately.
+- **An S3-compatible endpoint that doesn't report storage classes errs
+  high.** One that lists every object as STANDARD, or with no class, makes
+  an entry in GLACIER, DEEP_ARCHIVE or another class look moved:
+  `class_closed` books the rest of its minimum storage duration, and
+  `class_opened` opens a STANDARD entry. Run reconcile against such an
+  endpoint only for entries in STANDARD.
+- **An object that isn't CargoShip's, under `uploads/<id>/`, errs high.**
+  Everything there except CargoShip's control objects is counted as the
+  upload's data. That includes an object you stored there yourself, and a
+  directory marker a console or a tool such as rclone created (`shard-0/`).
+  A marker is 0 bytes, but it counts as one of the upload's objects. A class
+  billed per object (a minimum object size, an archive's overhead per
+  object, Intelligent-Tiering's monitoring fee) then prices the entry on one
+  object more, and a raw-basis entry's correction counts it.
+- **A file named like a control object errs low.** A direct upload from
+  v0.31.0 to v0.43.x whose source root held a file named `manifest.json`,
+  `manifest.partial…` or `<final manifest>.pre-compact.bak` stored it at the
+  upload's root. Reconcile takes it for a control object, so that file's
+  size isn't counted.
+- **Deleting a copy CargoShip didn't record errs low.** Once `delete`,
+  `dataset prune` and `ghostship scuttle` record their deletions in the
+  ledger ([#1473](https://github.com/scttfrdmn/cargoship/issues/1473)), a
+  deletion matches an entry with no location by its upload ID alone. Say you
+  copied an upload elsewhere outside CargoShip, with `aws s3 sync`, and then
+  deleted the copy. The deletion closes the entry, which stood for the
+  original, still stored. Once `--min-age` has passed, `budget reconcile
+  <project> --location <original> --adopt --apply` opens it again.
+- It doesn't see incomplete multipart uploads.
+
+It doesn't re-price an entry whose data didn't change
+([#1883](https://github.com/scttfrdmn/cargoship/issues/1883)).
+
+Reconcile needs `s3:ListBucket` on each bucket it lists, and, with `--apply`,
+the store's `accrual/*` permissions above:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": "s3:ListBucket",
+  "Resource": "arn:aws:s3:::research-data"
+}
+```
+
 ## Common patterns
 
 **Per-grant tracking.** Give each grant its own project and budget, then check

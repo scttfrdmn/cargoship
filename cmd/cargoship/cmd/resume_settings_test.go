@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -139,8 +140,8 @@ func TestResume_RebuiltConfigEqualsOriginal(t *testing.T) {
 		SourcePath: "/data", FileChecksums: false, EnableDeduplication: true,
 		IncludeOnlyFiles: []string{"/data/a"}, ExcludePatterns: []string{"#recycle"},
 		SyncType: "incremental", PreviousUploadID: "20251231-prev", DeletedPaths: []string{"/data/gone"},
-		DatasetID: "20251201-root", VersionOrdinal: 3, ProjectID: "proj", Tags: map[string]string{"k": "v"},
-		TierChunkingStrategy: "tier-aware", TagChunks: true,
+		DatasetID: "20251201-root", VersionOrdinal: 3, ProjectID: "proj", Tags: map[string]string{"k": "v"}, Replaces: "20251230-head",
+		TierChunkingStrategy: "tier-aware", TagChunks: true, AllowMixedRoots: new(true), // #1827
 		TierSelector: &pipeline.StorageTierSelector{Enabled: true, DefaultClass: types.StorageClassStandard,
 			HotDays: 5, ColdDays: 50, ArchiveDays: 500, MaxTier: types.StorageClassGlacier, FallbackToMtime: true},
 	}
@@ -148,6 +149,14 @@ func TestResume_RebuiltConfigEqualsOriginal(t *testing.T) {
 	st, err := resume.LoadState(orig.UploadID)
 	require.NoError(t, err)
 	got := newResumePipelineConfig(st, &s3.Client{}, nil)
+	// #1835 review: the rebuilt selector applies the access times the first
+	// run recorded only to a file not modified since that run started, which
+	// the first run's own selector has no need of.
+	require.NotNil(t, got.TierSelector)
+	require.False(t, st.StartTime.IsZero())
+	assert.True(t, got.TierSelector.RecordedSince.Equal(st.StartTime),
+		"the resume bounds the recorded access times by the first run's start")
+	got.TierSelector.RecordedSince = time.Time{}
 
 	ov, gv := reflect.ValueOf(orig).Elem(), reflect.ValueOf(got).Elem()
 	compared := 0

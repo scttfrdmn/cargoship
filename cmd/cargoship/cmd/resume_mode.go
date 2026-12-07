@@ -15,6 +15,13 @@ import (
 // A state saved before the mode was recorded returns "", and the resume
 // chooses as before.
 func resumeTransferMode(st *resume.UploadState, directUpload, forceDirect, noDirect bool) (string, error) {
+	return resumeTransferModeOr(st, directUpload, forceDirect, noDirect, "or use --force-restart to start a new upload")
+}
+
+// resumeTransferModeOr is resumeTransferMode for a command whose refusals
+// name restart as the way to start a new upload instead (#1895 review round
+// 2, keptOnResume).
+func resumeTransferModeOr(st *resume.UploadState, directUpload, forceDirect, noDirect bool, restart string) (string, error) {
 	if st == nil || st.Settings == nil {
 		return "", nil
 	}
@@ -22,12 +29,10 @@ func resumeTransferMode(st *resume.UploadState, directUpload, forceDirect, noDir
 	switch {
 	case mode == resume.TransferModeChunked && (directUpload || forceDirect):
 		return "", fmt.Errorf("%w: upload %s stores its files in chunks, and --direct-upload or --force-direct-upload "+
-			"would resume it as direct objects; resume it without the flag, or use --force-restart to start a new upload",
-			ErrUsage, st.UploadID)
+			"would resume it as direct objects; resume it without the flag, %s", ErrUsage, st.UploadID, restart)
 	case mode == resume.TransferModeDirect && noDirect:
 		return "", fmt.Errorf("%w: upload %s stores each file as its own object, and --direct-upload=false would "+
-			"resume it into chunks; resume it without the flag, or use --force-restart to start a new upload",
-			ErrUsage, st.UploadID)
+			"resume it into chunks; resume it without the flag, %s", ErrUsage, st.UploadID, restart)
 	}
 	return mode, nil
 }

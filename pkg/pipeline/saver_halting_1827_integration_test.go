@@ -174,6 +174,11 @@ func (h *heldSaves) RoundTrip(r *http.Request) (*http.Response, error) {
 // only the save in flight, and its took < 2*bound+5s told the bound apart
 // only from the 30 s default. Here both saves are held to their bounds, so
 // the run takes both, one after the other, and not much more.
+//
+// #1860: not much more is under half a bound more. It was under three bounds,
+// which a run bounding the interrupt's own save at 1.5 bounds passed, at
+// 2.51 s. The slowest run measured took 2.032 s, under -race at a load
+// average of 30.
 func TestInterrupt_TakesTwoSaveBoundsAtMost(t *testing.T) {
 	const bound = time.Second
 	f := newModeFixture(t)
@@ -207,5 +212,5 @@ func TestInterrupt_TakesTwoSaveBoundsAtMost(t *testing.T) {
 	t.Logf("the interrupt took %s, at a bound of %s", took, bound)
 	assert.Equal(t, int32(2), held.saves.Load(), "the save in flight, then the interrupt's own")
 	assert.GreaterOrEqual(t, took, 2*bound, "the interrupt's save starts once the save in flight is abandoned")
-	assert.Less(t, took, 3*bound, "and the run returns at the second bound")
+	assert.Less(t, took, 2*bound+bound/2, "and the run returns at the second bound")
 }

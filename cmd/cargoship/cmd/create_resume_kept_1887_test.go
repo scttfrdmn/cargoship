@@ -47,6 +47,13 @@ func TestKeptOnResume_ByCreate(t *testing.T) {
 			"stores its chunks over 6 shards, and --shards 9 would resume it over 9; resume it without --shards"},
 		{"--storage-class on a tiered upload", tiered, func(a *resumeAsked) { a.autoTier, a.changed = true, only("storage-class") },
 			"was started with --auto-tier, which picks each chunk's storage class, so --storage-class STANDARD"},
+		// #1895 review round 2: the tier and transfer-mode refusals take the
+		// command's restart too. create upload has none of their flags today.
+		{"another --tier-hot-days", tiered, func(a *resumeAsked) {
+			a.autoTier, a.changed, a.tiers = true, only("tier-hot-days"), tierSettings{hotDays: 9}
+		}, "was started with --tier-hot-days 7, and --tier-hot-days is 9"},
+		{"--direct-upload on a chunked upload", state, func(a *resumeAsked) { a.directUpload = true },
+			"stores its files in chunks, and --direct-upload or --force-direct-upload would resume it as direct objects"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := asked

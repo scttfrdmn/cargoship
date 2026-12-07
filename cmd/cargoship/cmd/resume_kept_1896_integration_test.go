@@ -246,7 +246,7 @@ func TestResumes_KeepTheProject(t *testing.T) {
 			out, err := e.createUpload(t, src, "--prefix", prefix, "--project", project, "--no-cleanup")
 			require.Error(t, err, out)
 			useEndpoint(t, substrateURL)
-			states, err := resume.ListStates()
+			states, _, err := resume.ListStates()
 			require.NoError(t, err)
 			for _, s := range states {
 				if s.Bucket == e.bucket && s.Prefix == prefix {

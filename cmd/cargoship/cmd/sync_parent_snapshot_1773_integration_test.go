@@ -24,13 +24,14 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
-// holdingEndpoint is an S3 endpoint in front of the emulator that holds
-// every chunk PUT after the first (holdAfterFirstChunk) until release.
-func holdingEndpoint(t *testing.T) (endpoint string, hold *holdAfterFirstChunk, release func()) {
+// holdingEndpointVia is an S3 endpoint in front of the emulator that holds
+// every chunk PUT after the first (holdAfterFirstChunk) until release, and
+// sends the requests it doesn't hold through next (#1848).
+func holdingEndpointVia(t *testing.T, next http.RoundTripper) (endpoint string, hold *holdAfterFirstChunk, release func()) {
 	t.Helper()
 	target, err := url.Parse(substrateURL)
 	require.NoError(t, err)
-	hold = &holdAfterFirstChunk{next: http.DefaultTransport}
+	hold = &holdAfterFirstChunk{next: next}
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	proxy.Transport = hold
 	// A held request waits for its context, which the server doesn't cancel
@@ -61,13 +62,21 @@ func holdingEndpoint(t *testing.T) (endpoint string, hold *holdAfterFirstChunk, 
 // test.
 func (e *uploadEmulator) interruptedCycle(t *testing.T, prefix string, run func(ctx context.Context, endpoint string) error) string {
 	t.Helper()
-	endpoint, hold, release := holdingEndpoint(t)
+	return e.interruptedCycleVia(t, prefix, http.DefaultTransport, run)
+}
+
+// interruptedCycleVia is interruptedCycle through holdingEndpointVia's next
+// (#1848).
+func (e *uploadEmulator) interruptedCycleVia(t *testing.T, prefix string, next http.RoundTripper,
+	run func(ctx context.Context, endpoint string) error) string {
+	t.Helper()
+	endpoint, hold, release := holdingEndpointVia(t, next)
 	ctx, interrupt := context.WithCancel(context.Background())
 	defer interrupt()
 	done := make(chan error, 1)
 	go func() { done <- run(ctx, endpoint) }()
 	stateOf := func() string {
-		states, err := resume.ListStates()
+		states, _, err := resume.ListStates()
 		if err != nil {
 			return ""
 		}
@@ -123,9 +132,11 @@ func assertNoParentSnapshot(t *testing.T, id string) {
 	assert.Nil(t, snap, "a cycle that completed leaves no snapshot")
 }
 
-// syncCycles1773 are the two commands whose cycles #1773 covers. Each stores
-// a source as two versions and interrupts a third on the second, and returns
-// the prefix, the second version and the interrupted cycle's upload ID.
+// syncCycles1773 are the cycles #1773 covers: sync's and ghostship run's,
+// one that reads S3 and, since #1848, a write-only one on its manifest cache.
+// Each stores a source as two versions and interrupts a third on the second,
+// and returns the prefix, the second version and the interrupted cycle's
+// upload ID.
 var syncCycles1773 = []struct {
 	name string
 	run  func(t *testing.T, e *uploadEmulator, n int) (prefix, parent, id string)
@@ -162,6 +173,31 @@ var syncCycles1773 = []struct {
 		id := e.interruptedCycle(t, p.prefix, func(ctx context.Context, endpoint string) error {
 			held := p
 			held.s3Client = s3.New(e.s3.Options(), func(o *s3.Options) { o.BaseEndpoint = aws.String(endpoint) })
+			_, err := runOneSync(ctx, held)
+			return err
+		})
+		return p.prefix, res.Result.UploadID, id
+	}},
+	// #1848 item 5: a write-only writer's cycle, which diffs against its
+	// manifest cache since it can't read its manifests, snapshots the version
+	// it builds on by listing its own prefix.
+	{"a write-only ghostship cycle on its manifest cache", func(t *testing.T, e *uploadEmulator, _ int) (string, string, string) {
+		ctx := context.Background()
+		src := interruptedSource(t)
+		p := fleetCycleParams(t, e, src, fleetRoleS3(e.s3, "writers/w1", nil))
+		_, err := runOneSync(ctx, p)
+		require.NoError(t, err)
+		rewriteVersion(t, src, "v2")
+		res, err := runOneSync(ctx, p)
+		require.NoError(t, err)
+		require.Equal(t, deltaSourceCache, res.DeltaSource)
+		assert.Empty(t, res.ParentWarning)
+		assertNoParentSnapshot(t, res.Result.UploadID)
+		rewriteVersion(t, src, "v3")
+		id := e.interruptedCycle(t, p.prefix, func(ctx context.Context, endpoint string) error {
+			held := p
+			held.s3Client = fleetRoleS3(s3.New(e.s3.Options(), func(o *s3.Options) { o.BaseEndpoint = aws.String(endpoint) }),
+				"writers/w1", nil)
 			_, err := runOneSync(ctx, held)
 			return err
 		})

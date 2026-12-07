@@ -98,4 +98,10 @@ func TestNewBuilderFromExisting_KeepsChainAndEncryption(t *testing.T) {
 	assert.True(t, m.Encryption.ManifestEncrypted)
 	assert.NotSame(t, enc, m.Encryption, "the encryption block is copied, not shared")
 	require.NotNil(t, m.Deduplication)
+
+	// #1890 review round 3: a resumed full version records what it replaced.
+	b, err = NewBuilderFromExisting(&Manifest{UploadID: "v3", SyncType: SyncTypeFull, DatasetID: "v1",
+		VersionOrdinal: 3, ReplacesManifestID: "v2"})
+	require.NoError(t, err)
+	assert.Equal(t, "v2", b.Build().ReplacesManifestID)
 }
