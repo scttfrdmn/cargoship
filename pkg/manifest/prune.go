@@ -66,14 +66,12 @@ func mixedChainError(a, b *Manifest) error {
 // mixedCompactionError is prune's refusal to compact kept version k, whose
 // chain back to its full version, full, mixes modes (#1817). Only that chain
 // is merged, so the refusal names k and full, and the --keep-last values that
-// compact no chain that mixes modes: keep, the one that keeps full, as long
-// as it prunes something (#1831), and fewer, the largest below the one asked
-// for, or 0 when there is none. A kept range that starts at a full version
-// compacts nothing. keep names a value that prunes nothing when full is the
-// oldest version: it kept every version.
-func mixedCompactionError(k, full *Manifest, keep, fewer, total int, mixed error) error {
+// plan a prune (keepLastThatPlans): keep, the one that keeps full, and fewer,
+// the largest below the one asked for, each 0 when it doesn't plan one. A
+// kept range that starts at a full version compacts nothing of its branch.
+func mixedCompactionError(k, full *Manifest, keep, fewer int, mixed error) error {
 	var ways []string
-	if keep < total {
+	if keep > 0 {
 		ways = append(ways, fmt.Sprintf("--keep-last %d keeps version %d, so the range kept starts at a full version", keep,
 			full.VersionOrdinal))
 	}
@@ -160,16 +158,15 @@ func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFe
 	if mixed != nil {
 		fewer := 0
 		for m := n - 1; m >= 1 && fewer == 0; m-- {
-			_, other, err := compactions(ctx, sorted, m, fetch)
-			if err != nil {
-				return nil, err
-			}
-			if other == nil {
+			if keepLastThatPlans(ctx, sorted, m, fetch) {
 				fewer = m
 			}
 		}
-		return nil, mixedCompactionError(mixed.k, mixed.full, keepThrough(sorted, mixed.full), fewer, len(sorted),
-			mixedChainError(mixed.a, mixed.b))
+		keep := keepThrough(sorted, mixed.full)
+		if !keepLastThatPlans(ctx, sorted, keep, fetch) {
+			keep = 0
+		}
+		return nil, mixedCompactionError(mixed.k, mixed.full, keep, fewer, mixedChainError(mixed.a, mixed.b))
 	}
 	plan.CompactIDs = compact
 
@@ -192,6 +189,20 @@ func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFe
 		}
 	}
 	return plan, nil
+}
+
+// keepLastThatPlans reports whether a --keep-last m of sorted (newest first)
+// is one prune's refusal may name: it prunes something (#1831), and every
+// chain it compacts resolves and has one mode (#1890 review round 2). The
+// --keep-last that keeps a mixed chain's full version can compact another
+// branch's mixed chain, so it was named and refused in turn, and a smaller
+// value whose chains couldn't be resolved made the refusal that error.
+func keepLastThatPlans(ctx context.Context, sorted []*Manifest, m int, fetch ChainFetcher) bool {
+	if m < 1 || m >= len(sorted) {
+		return false
+	}
+	_, mixed, err := compactions(ctx, sorted, m, fetch)
+	return err == nil && mixed == nil
 }
 
 // keepThrough returns the --keep-last that keeps v: its place in sorted,

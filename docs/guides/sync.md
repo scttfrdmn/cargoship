@@ -241,7 +241,13 @@ deleted is refused, in a dry run too. Restore the files from an older version
 first if they matter, keep more versions, or pass `--allow-dropping-files`. A
 file a version recorded deleted, while the syncs still tracked deletes, isn't
 one: the prune names it and goes ahead. A version written before v0.52.0
-records nothing, so for it the prune only warns.
+records nothing, so for it the prune only warns. Each copy of a file the prune
+drops is judged along the versions that build on the one holding it, branch by
+branch: where the dataset forks, as when two agents shared one writer id, a
+delete one branch recorded says nothing of a copy the other still reads
+([#1842](https://github.com/scttfrdmn/cargoship/issues/1842)). A full version,
+or one whose parent was deleted with `delete --allow-dependents`, continues
+the versions numbered just below it.
 
 ### An empty or shrinking source is refused
 
@@ -352,8 +358,9 @@ them:
   ([#1817](https://github.com/scttfrdmn/cargoship/issues/1817)): a kept range
   that starts at a full version compacts nothing, so `prune` deletes the older
   versions whatever their mode. The refusal names the `--keep-last` that keeps
-  the chain's full version, when that prunes anything, and the largest smaller
-  one that compacts no chain that mixes, when there is one
+  the chain's full version, and the largest smaller one, each only when it
+  prunes anything and compacts no chain that mixes: keeping one branch's full
+  version can still compact another branch's mixed chain
   ([#1831](https://github.com/scttfrdmn/cargoship/issues/1831)). Before, it
   refused a dataset that had ever mixed, for good. The data stays fully restorable. A version that only records
   deletions stores neither, so it doesn't make a chain mixed. Before v0.51.0 it
