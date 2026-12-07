@@ -96,12 +96,12 @@ Examples:
 			var chainErr error
 			var m *manifest.Manifest
 			var src manifest.ManifestSource
+			var es effectiveSource
 			if json {
 				if m, src, err = downloadUploadManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated); err != nil {
 					return fmt.Errorf("failed to download manifest from S3: %w", err)
 				}
 			} else {
-				var es effectiveSource
 				eff, es, err = resolveEffectiveManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated)
 				if es.own == nil {
 					return err // the version's own manifest couldn't be read
@@ -115,6 +115,8 @@ Examples:
 				_, _ = fmt.Fprint(os.Stderr, note)
 			} else {
 				fmt.Print(note)
+				// #1713: a chain of two source roots, as list and restore say.
+				fmt.Print(es.mixedRoots.warning(uploadID))
 			}
 
 			// JSON output for scripting

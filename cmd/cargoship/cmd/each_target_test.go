@@ -148,11 +148,15 @@ func TestEachTarget(t *testing.T) {
 // checked once, the first time, with one warning that names each repeat.
 func TestOnceEach(t *testing.T) {
 	a, b := "s3://b/p/uploads/20261201-a1b2c3d4", "s3://b/q/uploads/20261201-a1b2c3d4"
-	targets, err := resolveUploadTargets([]string{a, b, a, a, "s3://b/p/" + "/uploads/20261201-a1b2c3d4"}, "", "", "")
+	// #1792: another upload under a's prefix is another target. Without it,
+	// a key that left the upload ID out passed, and verify of two uploads
+	// under one prefix would check the first alone.
+	c := "s3://b/p/uploads/20261202-e5f6a7b8"
+	targets, err := resolveUploadTargets([]string{a, b, a, c, a, "s3://b/p/" + "/uploads/20261201-a1b2c3d4"}, "", "", "")
 	require.NoError(t, err)
 	logger, logs := bufLogger()
 	kept := onceEach(logger, targets, uploadKey, func(t uploadTarget) string { return t.url })
-	assert.Equal(t, []string{a, b}, uploadTargetNames(kept))
+	assert.Equal(t, []string{a, b, c}, uploadTargetNames(kept))
 	assert.Equal(t, 1, strings.Count(logs.String(), "given more than once"), logs.String())
 	assert.Equal(t, 1, strings.Count(logs.String(), a), "each repeat named once: %s", logs.String())
 

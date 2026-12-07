@@ -328,28 +328,42 @@ type ClassUsage struct {
 // apart by job, name and time (recordKey), keeps each one. They share an
 // operation ID (#1609), so they count as one operation.
 func (cr *CostReporter) RecordArchivalCosts(ctx context.Context, fileName string, usage []ClassUsage, region string, jobID string, projectID string, tags map[string]string) error {
+	_, err := cr.recordArchivalCosts(ctx, fileName, usage, region, jobID, projectID, tags)
+	return err
+}
+
+// pricedRecord is a record RecordArchivalCosts recorded, with the estimate
+// it was priced from, which its accrual entry is made from (#1472).
+type pricedRecord struct {
+	record   CostRecord
+	estimate *CostEstimate
+}
+
+// recordArchivalCosts is RecordArchivalCosts, returning what it recorded.
+func (cr *CostReporter) recordArchivalCosts(ctx context.Context, fileName string, usage []ClassUsage, region string, jobID string, projectID string, tags map[string]string) ([]pricedRecord, error) {
 	if len(usage) == 0 {
-		return fmt.Errorf("no storage class to record for %s", fileName)
+		return nil, fmt.Errorf("no storage class to record for %s", fileName)
 	}
 	now := time.Now()
 	opID := newOperationID()
-	records := make([]CostRecord, 0, len(usage))
+	records := make([]pricedRecord, 0, len(usage))
 	for i, u := range usage {
-		record, err := cr.archivalRecord(ctx, now.Add(time.Duration(i)), fileName, u, region, jobID, projectID, tags)
+		record, estimate, err := cr.archivalRecord(ctx, now.Add(time.Duration(i)), fileName, u, region, jobID, projectID, tags)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		record.OperationID = opID
-		records = append(records, record)
+		records = append(records, pricedRecord{record: record, estimate: estimate})
 	}
-	for _, record := range records {
-		cr.RecordCost(record)
+	for _, r := range records {
+		cr.RecordCost(r.record) // keeps its identity: it has a time
 	}
-	return nil
+	return records, nil
 }
 
-// archivalRecord prices u and returns its record, timestamped at.
-func (cr *CostReporter) archivalRecord(ctx context.Context, at time.Time, fileName string, u ClassUsage, region, jobID, projectID string, tags map[string]string) (CostRecord, error) {
+// archivalRecord prices u and returns its record, timestamped at, and the
+// estimate it priced it from.
+func (cr *CostReporter) archivalRecord(ctx context.Context, at time.Time, fileName string, u ClassUsage, region, jobID, projectID string, tags map[string]string) (CostRecord, *CostEstimate, error) {
 	sizeGB := float64(u.SizeBytes) / (1024 * 1024 * 1024)
 
 	// #1702: priced on what S3 stores, when that is measured; the raw size
@@ -360,7 +374,7 @@ func (cr *CostReporter) archivalRecord(ctx context.Context, at time.Time, fileNa
 	}
 	estimate, err := cr.pricingMgr.EstimateArchivalCost(ctx, pricedGB, u.Objects, u.StorageClass, region)
 	if err != nil {
-		return CostRecord{}, fmt.Errorf("failed to estimate archival cost: %w", err)
+		return CostRecord{}, nil, fmt.Errorf("failed to estimate archival cost: %w", err)
 	}
 
 	// Record the cost
@@ -391,7 +405,7 @@ func (cr *CostReporter) archivalRecord(ctx context.Context, at time.Time, fileNa
 		record.GitCommit = tags["git_commit"]
 		record.ExperimentID = tags["experiment_id"]
 	}
-	return record, nil
+	return record, estimate, nil
 }
 
 // GenerateReport generates a cost report for the specified period

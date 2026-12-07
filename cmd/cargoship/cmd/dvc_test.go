@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -115,7 +116,7 @@ func TestDVCStatus_Unchanged(t *testing.T) {
 		t.Fatalf("compute hash: %v", err)
 	}
 
-	status := computeFileStatus(fpath, hash)
+	status := computeFileStatus(io.Discard, dir, fpath, hash)
 	if status != "unchanged" {
 		t.Errorf("status = %q, want unchanged", status)
 	}
@@ -130,14 +131,14 @@ func TestDVCStatus_Modified(t *testing.T) {
 	}
 
 	// Pass a hash that does NOT match the file.
-	status := computeFileStatus(fpath, "0000000000000000000000000000000000000000")
+	status := computeFileStatus(io.Discard, dir, fpath, "0000000000000000000000000000000000000000")
 	if status != "modified" {
 		t.Errorf("status = %q, want modified", status)
 	}
 }
 
 func TestDVCStatus_Missing(t *testing.T) {
-	status := computeFileStatus("/nonexistent/path/file.txt", "anyhash")
+	status := computeFileStatus(io.Discard, "/nonexistent/path", "/nonexistent/path/file.txt", "anyhash")
 	if status != "missing" {
 		t.Errorf("status = %q, want missing", status)
 	}
@@ -147,14 +148,15 @@ func TestDVCStatus_Missing(t *testing.T) {
 // no MD5 (a --no-file-checksums upload) can't be compared, and saying
 // "unchanged" claimed a comparison that never happened.
 func TestDVCStatus_NoChecksum(t *testing.T) {
-	fpath := filepath.Join(t.TempDir(), "file.txt")
+	dir := t.TempDir()
+	fpath := filepath.Join(dir, "file.txt")
 	if err := os.WriteFile(fpath, []byte("cargoship-dvc-no-checksum"), 0o644); err != nil {
 		t.Fatalf("write file: %v", err)
 	}
-	if status := computeFileStatus(fpath, ""); status != "cannot compare (no checksum)" {
+	if status := computeFileStatus(io.Discard, filepath.Dir(fpath), fpath, ""); status != "cannot compare (no checksum)" {
 		t.Errorf("status = %q, want %q", status, "cannot compare (no checksum)")
 	}
-	if status := computeFileStatus(filepath.Join(t.TempDir(), "absent"), ""); status != "missing" {
+	if status := computeFileStatus(io.Discard, dir, filepath.Join(dir, "absent"), ""); status != "missing" {
 		t.Errorf("an absent file with no checksum: status = %q, want missing", status)
 	}
 }

@@ -877,8 +877,9 @@ func (g DeletionGuard) Check(root string, scanned int, previous *Manifest, delta
 // CheckFull is Check for a full version: one that builds on no earlier
 // version but takes the place of replaced, the dataset as of its newest
 // version, as that dataset's newest (#1639). `sync --force` uploads one; a
-// ghostship writer's, after its manifest cache entry expired or its cached
-// version was deleted, is checked by CheckScan. It records only the files the
+// ghostship writer's, after its expired manifest cache entry couldn't be
+// re-validated (#1757) or its cached version was deleted, is checked by
+// CheckScan. It records only the files the
 // scan finds, so every file of
 // replaced it leaves out drops out of the dataset from it on, with
 // --track-deletes or without, and a later dataset prune deletes their data.
@@ -896,6 +897,17 @@ func (g DeletionGuard) CheckFull(root string, local []FileInfo, replaced *Manife
 		capErr.Full, capErr.PreviousUploadID = true, replaced.UploadID
 	}
 	return err
+}
+
+// LeftOut returns the paths, as replaced records them, of the files of
+// replaced, a dataset, that a full version of local leaves out of it: what
+// CheckFull counts, for a caller that names them (#1757). nil for a nil
+// replaced.
+func LeftOut(local []FileInfo, replaced *Manifest) []string {
+	if replaced == nil {
+		return nil
+	}
+	return leftOut(local, replaced)
 }
 
 // leftOut returns the paths, as replaced records them, of its files that
@@ -923,8 +935,8 @@ func leftOut(local []FileInfo, replaced *Manifest) []string {
 }
 
 // CheckScan is CheckFull for an unattended writer (#1639 review): a full
-// version a ghostship writer uploads when its manifest cache entry expired, or
-// when the version it cached was deleted, is checked against the anchor of
+// version a ghostship writer uploads when its expired manifest cache entry
+// couldn't be re-validated (#1757), or when the version it cached was deleted, is checked against the anchor of
 // the writer's record, anchor at anchorAt: the count its last full version
 // found, or the most any cycle found since. It isn't checked against the
 // dataset. A writer that doesn't track deletes keeps every path it ever saw in

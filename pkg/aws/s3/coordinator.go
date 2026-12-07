@@ -562,6 +562,10 @@ func (pc *PipelineCoordinator) ScheduleUpload(upload *ScheduledUpload) error {
 	case pc.prefixChannels[optimalPrefix] <- upload:
 		return nil
 	default:
+		// #1695: give the allocation back. Each refusal kept its in-flight
+		// slot, so refusals filled the prefix's congestion window and every
+		// schedule after failed with congestion_window_full.
+		pc.congestionControl.ReleaseResources(upload)
 		return &CoordinationError{
 			Type:     "prefix_queue_full",
 			Message:  "prefix upload queue is full",

@@ -131,10 +131,20 @@ const (
 
 func createPipelinePreRunE(cmd *cobra.Command, args []string) error {
 	// #1017: each directory is its own upload, and --resume / --upload-id name
-	// one upload, so they can't apply to several directories.
-	if len(args) > 1 && (cmd.Flags().Changed("resume") || cmd.Flags().Changed("upload-id")) {
+	// one upload, so they can't apply to several directories. #1834: set to a
+	// value that asks for nothing (--resume=false, --upload-id ""), they don't.
+	if len(args) > 1 && len(askingFlags(cmd, "resume", "upload-id")) > 0 {
 		return fmt.Errorf("%w: --resume and --upload-id resume one upload, so they take exactly one SOURCE_DIR (got %d)",
 			ErrUsage, len(args))
+	}
+	// #1648: --upload-id and --skip-existing are read only when the upload
+	// resumes, so without --resume the run was a new upload under a new ID.
+	// #1834: only a value that asks for something counts: --skip-existing=false
+	// and --upload-id "" ask for nothing, as a new upload does.
+	if resuming, _ := cmd.Flags().GetBool("resume"); !resuming {
+		if err := flagsApplyOnly(cmd, "with --resume", askingFlags(cmd, "upload-id", "skip-existing")...); err != nil {
+			return err
+		}
 	}
 	// #1624 review: an ID that can't name a resume state (#921) failed with
 	// exit 1 once the bucket had been reached.
@@ -436,8 +446,15 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 	// (ScannerConfig.ChunkTargetSizeMB), and the resume state records it. A
 	// small tree would otherwise go direct, one object per file, and make no
 	// chunks for the size to apply to, so a set size packs into chunks.
+	// #1647: and --shards, which spreads chunks over prefixes, was dropped
+	// the same way, without a word. Setting either packs into chunks, and
+	// says so, as upload's chunk-only flags do (#1461).
+	chunkFlags := changedFlags(cmd, "shards")
 	if chunkSizeMB > 0 {
 		pipelineConfig.ForceChunkSizeMB = int(chunkSizeMB)
+		chunkFlags = append(chunkFlags, "--chunk-size-mb")
+	}
+	if len(chunkFlags) > 0 {
 		pipeline.DisableAutoDirectUpload(pipelineConfig)
 	}
 
@@ -465,6 +482,21 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			return err
 		}
 		if started != nil {
+			// #1798 review round 2: a resume keeps the transfer mode the upload
+			// started in (#1282), so on one that stores each file as its own
+			// object these flags can't apply. It said it packed every file into
+			// chunks, and resumed direct. Upload refuses them so (#1461).
+			if len(chunkFlags) > 0 {
+				mode, err := resumedTransferMode(ctx, s3Client, bucket, prefix, sourceDirs[0], started.UploadID)
+				if err != nil {
+					return err
+				}
+				if mode == resume.TransferModeDirect {
+					return fmt.Errorf("%w: upload %s stores each file as its own object, in no chunk, and %s %s chunks; "+
+						"resume it without them, or run without --resume to start a new upload",
+						ErrUsage, started.UploadID, strings.Join(chunkFlags, ", "), shapesVerb(chunkFlags))
+				}
+			}
 			if started.EncryptManifest {
 				// #1624 review: found by its encrypted partial manifest alone
 				// (no local state), it is resumed where it was started.
@@ -494,6 +526,10 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			// with its own key.
 			return err
 		}
+	}
+
+	if len(chunkFlags) > 0 && !quiet {
+		_, _ = fmt.Fprint(out, chunkFlagsNotice(chunkFlags))
 	}
 
 	// #1249: the caps, for every directory's upload together. #1294: each is
@@ -813,6 +849,28 @@ func storedResumeEncryption(ctx context.Context, client *s3.Client, bucket, pref
 		return &resume.UploadState{UploadID: id, EncryptManifest: true}, true, nil
 	}
 	return nil, false, nil
+}
+
+// resumedTransferMode is the transfer mode upload id resumes in (#1798 review
+// round 2): its local state's, or, when that records none, the one its
+// partial manifest shows, as the pipeline keeps it (keepStoredTransferMode).
+// It is "" when neither tells, and the resume then chooses.
+func resumedTransferMode(ctx context.Context, client *s3.Client, bucket, prefix, source, id string) (string, error) {
+	local, err := localResumeState(id, source, bucket, prefix)
+	if err != nil {
+		return "", err
+	}
+	if local != nil && local.Settings != nil && local.Settings.TransferMode != "" {
+		return local.Settings.TransferMode, nil
+	}
+	m, err := manifest.DownloadPartialManifestFromS3(ctx, client, bucket, prefix, id)
+	switch {
+	case manifest.IsNotFound(err):
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("read the partial manifest of upload %s to resume it in its transfer mode: %w", id, err)
+	}
+	return parentTransferMode(m), nil
 }
 
 // localResumeState returns upload id's local resume state, nil when none is

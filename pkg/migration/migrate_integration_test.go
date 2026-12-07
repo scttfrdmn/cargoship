@@ -107,7 +107,8 @@ func putTarGz(t *testing.T, client *s3.Client, key string, entries []entry) {
 // PipelineConfig without FileChecksums or FrameSize, so a migrated archive had
 // no per-file checksums and no frame index, and --delete-original deleted an
 // original whose replacement couldn't be verified file by file. The files are
-// large enough (>5 MiB on average) to take the chunked path, which frames.
+// large enough (>5 MiB on average) to take the chunked path, which frames,
+// even before migrate always packed into chunks (#1811).
 func TestMigrate_RecordsChecksumsAndFrames(t *testing.T) {
 	ctx := context.Background()
 	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion("us-east-1"))

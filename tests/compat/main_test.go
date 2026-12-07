@@ -14,10 +14,14 @@
 // Substrate S3 emulator and against a local file store
 // (budget_store_test.go).
 //
-// The accrual ledger's cases join it in #1444's PR 3: an old binary rewriting
-// the store leaves every accrual/* object byte-for-byte unchanged
-// (budgetStore.snapshot holds them), and this build refuses an accrual
-// document of a future format.
+// The accrual ledger's cases (accrual_test.go) check what #1444 §2.6 asks:
+// an old binary's upload, sync cycle, budget set and remove, and trim at the
+// record cap leave every accrual object byte-for-byte unchanged; this build
+// adopts each old record once, and an old trim changes no accrual total; and
+// this build never rewrites an accrual document of a newer format, or one it
+// can't read. Until enforcement moves to the accrual ledger (#1444's PR 7),
+// this build warns of such a document and carries on with the records;
+// from PR 7 it refuses.
 //
 // Run with:
 //

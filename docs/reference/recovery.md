@@ -464,7 +464,9 @@ cached. No cargoship command overwrites a store it can't parse.
    on the store's prefix, network), or **repair the JSON** of a local file.
 3. **If you can't repair it,** move the file aside to start over with no budgets,
    and set them again with `budget set`. The spend it recorded is then gone from
-   every total.
+   every total. Move its accrual ledger (`budgets.accrual.json` beside it, since
+   v0.52.0) aside with it, or the ledger keeps that spend. See
+   [the accrual ledger](/guides/cost/budgets#the-accrual-ledger).
 4. **To keep working meanwhile,** pass `--ignore-budget`. That runs with no budget
    check at all, so nothing stops a run that would pass a limit, and the run isn't
    recorded in a store that can't be loaded. Use it for a run you'd approve anyway.
@@ -485,6 +487,15 @@ Error: cost_control.require_live_pricing is set, and the budget check would take
   have it; add it there if the agent must price live.
 - **`couldn't be reached`:** the machine can't reach the Price List endpoint in
   us-east-1 (no network, or a VPC with only an S3 endpoint). Allow that traffic.
+- **`throttled or failed the request`:** the Price List throttled the request,
+  or failed it (a 5xx). Run the command again later.
+- **`credentials were expired or not recognized`:** AWS didn't take the
+  credentials the request was signed with (an expired session token, an
+  unknown access key, a bad, incomplete or missing signature, or a skewed
+  clock). Refresh them, as in "Expired or rotated credentials mid-run" above,
+  and run the command again.
+- **`rejected the request`:** the Price List answered with an error, which the
+  warning gives (a query it doesn't know, for instance). Fix what it names.
 - **`has no S3 prices for` the region:** the Price List doesn't cover it; this
   setting can't be met there, so turn it off for that machine.
 - **For one run,** `--ignore-budget` skips the check entirely.

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -151,7 +152,12 @@ version instead.
 				return fmt.Errorf("%w: --encrypt-manifest requires --kms-key-id (or storage.kms_key_id in the config file) to be set", ErrUsage)
 			}
 
-			ctx := context.Background()
+			// #1773: the command's, as `cargoship ghostship run` runs its
+			// cycles, so a caller can cancel the run (main's is Background).
+			ctx := cmd.Context()
+			if ctx == nil {
+				ctx = context.Background()
+			}
 
 			// Parse arguments
 			sourcePath := args[0]
@@ -214,6 +220,10 @@ version instead.
 			if err := validateCompressionLevel(compressionLevel); err != nil {
 				return err
 			}
+			// #1647: these shape chunks, and automatic direct mode makes none,
+			// so a small tree dropped them without a word. Setting one packs
+			// the tree into chunks, as upload does (#1461).
+			chunkFlags := chunkFlagsSet(cmd)
 			// #989: the config file's storage.default_storage_class is the
 			// --storage-class default, and security.require_encryption refuses a
 			// sync with no KMS key, from --kms-key-id or the file (above).
@@ -287,6 +297,10 @@ version instead.
 					var legacy *legacyChunksError
 					if errors.As(err, &legacy) {
 						_, _ = fmt.Fprintf(os.Stderr, "⚠️  %v\n", legacy)
+						// #1642: the full version continues the chain's dataset, as
+						// a --force version does (#1454), and is guarded as one is
+						// against what it leaves out of it (#1639).
+						replaced, stored, replacedDataset = legacy.chain[0], legacy.chain, legacy.dataset
 					} else if !quiet {
 						fmt.Println("📝 No previous manifest found - performing full sync")
 					}
@@ -386,6 +400,9 @@ version instead.
 				err = guard.CheckFull(absPath, localFiles, replacedDataset)
 			}
 			if err != nil {
+				return err
+			}
+			if err := refuseEmptyForce(force, absPath, localFiles, replaced, replacedDataset); err != nil {
 				return err
 			}
 
@@ -499,6 +516,7 @@ version instead.
 				storageClass:     storageClass,
 				tagChunks:        tagChunks, // #1077
 				shardCount:       shardCount,
+				trackDeletes:     trackDeletes,
 				shardStrategy:    shardStrategy,
 				compressionLevel: effectiveCompression,
 				sourcePath:       absPath,
@@ -513,7 +531,13 @@ version instead.
 				s3Client:         writeClient,    // #1506
 				enc:              enc,            // #990
 				cleanupOnFailure: true,           // #1563
+				chunkFlags:       chunkFlags,     // #1647
+				// #1798 review round 1: an incremental keeps its dataset's mode.
+				parentMode: parentTransferMode(previousManifest),
 			})
+			if notice := syncModeNotice(chunkFlags, parentTransferMode(previousManifest), encryptManifest, " (sync --force)"); notice != "" && !quiet {
+				_, _ = fmt.Fprint(cmd.OutOrStdout(), notice)
+			}
 			// Issue #30: AI file-type detection, if configured.
 			pipelineConfig.MagikaConfig = magikaConfigFromViper()
 			pipelineConfig.Quiet = quiet // #1254: the pipeline's own lines too
@@ -543,6 +567,11 @@ version instead.
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}
 			jsonRes.UploadID = pipelineConfig.UploadID // #1279: a failure can name it
+			// #1773: the version this sync builds on, as it is stored now, beside
+			// the resume state, as `upload --incremental` saves it (#1625): a
+			// `cargoship resume` of an interrupted sync compares the version with
+			// how the sync found it. Kept only while a state to resume is.
+			defer saveParentSnapshot(cmd.ErrOrStderr(), pipelineConfig.UploadID, parent)()
 
 			// Inform user about filtered upload
 			if !quiet {
@@ -673,6 +702,7 @@ type syncPipelineParams struct {
 	// (CSH-SEC-002); only `sync --no-file-checksums` turns it off.
 	fileChecksums  bool
 	deletedPaths   []string
+	trackDeletes   bool
 	datasetID      string // #521: inherited dataset chain identity ("" = new dataset)
 	versionOrdinal int    // #521: this version's position in the chain
 	s3Client       *s3.Client
@@ -689,6 +719,14 @@ type syncPipelineParams struct {
 	// ghostship is set for a `cargoship ghostship run` agent's cycle, which
 	// its resume state records (#1625 review round 3).
 	ghostship bool
+	// chunkFlags are the chunk-only flags set on the command line
+	// (chunkShapingFlags). Any packs the tree into chunks (#1647): automatic
+	// direct mode makes none, and dropped them without a word.
+	chunkFlags []string
+	// parentMode is how the dataset an incremental builds on stores its
+	// files (parentTransferMode), which the incremental keeps; "" for a full
+	// version, which chooses afresh (#1798 review round 1).
+	parentMode string
 }
 
 // syncEncryption is how a sync stores a version (#990): data objects SSE-KMS
@@ -817,6 +855,7 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	cfg.SyncType = p.syncType
 	cfg.PreviousUploadID = p.previousUploadID
 	cfg.DeletedPaths = p.deletedPaths
+	cfg.TrackDeletes = &p.trackDeletes // #1757
 
 	// #521: dataset-versioning identity, inherited from the predecessor.
 	cfg.DatasetID = p.datasetID
@@ -838,7 +877,61 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	// interrupted run is not cleaned up (its deletes would be cancelled too);
 	// delete removes it.
 	cfg.CleanupOnFailure = p.cleanupOnFailure
+
+	// #1647: a chunk-only flag packs the tree into chunks. #1798 review
+	// round 1: but an incremental keeps the transfer mode of the dataset it
+	// builds on, so a dataset's mode changes only at a full version. A
+	// chunk-only flag on a small tree mixed a direct dataset, and prune
+	// refuses a mixed one. On a direct dataset the flags apply from its next
+	// full version.
+	switch p.parentMode {
+	case resume.TransferModeChunked:
+		pipeline.DisableAutoDirectUpload(cfg)
+	case resume.TransferModeDirect:
+		pipeline.KeepDirectUpload(cfg)
+	default:
+		if len(p.chunkFlags) > 0 {
+			pipeline.DisableAutoDirectUpload(cfg)
+		}
+	}
 	return cfg
+}
+
+// parentTransferMode is how m, the dataset an incremental sync builds on with
+// its chain merged, stores its files (#1798 review round 1):
+// resume.TransferModeDirect when each file is its own object, and
+// resume.TransferModeChunked when it has chunks, as a mixed one does too,
+// since chunks store any file. It is "" when m is nil, as for a full
+// version, or stores neither, as a dataset of deletions only.
+func parentTransferMode(m *manifest.Manifest) string {
+	switch {
+	case m == nil:
+		return ""
+	case m.IsDirectUpload():
+		return resume.TransferModeDirect
+	case len(m.Chunks) > 0:
+		return resume.TransferModeChunked
+	}
+	return ""
+}
+
+// syncModeNotice is the line sync (and a ghostship run cycle, with how "")
+// prints about the transfer mode a version takes, or "" for none: a version
+// with chunk-only flags packs into chunks (chunkFlagsNotice), but an
+// incremental of a dataset whose versions are direct objects (parentMode)
+// keeps that, and the flags wait for a full version (#1798 review round 1),
+// unless --encrypt-manifest packs it into chunks anyway, which mixes the
+// dataset (round 2).
+func syncModeNotice(chunkFlags []string, parentMode string, encryptManifest bool, how string) string {
+	switch {
+	case parentMode == resume.TransferModeDirect && encryptManifest:
+		return encryptManifestModeNotice(how)
+	case len(chunkFlags) == 0:
+		return ""
+	case parentMode == resume.TransferModeDirect:
+		return chunkFlagsDeferredNotice(chunkFlags, how)
+	}
+	return chunkFlagsNotice(chunkFlags)
 }
 
 // completedCost is one finished upload or sync to record against a budget.
@@ -923,15 +1016,7 @@ func snapshotSyncParent(ctx context.Context, client *s3.Client, bucket, prefix, 
 // ancestors' roots aren't checked: a delete of one of those is refused while a
 // version depends on it (#592, #1022).
 func (p *syncParent) checkData(m *manifest.Manifest) error {
-	roots := uploadRoots(p.prefix, p.uploadID)
-	own := func(k string) bool {
-		for _, r := range roots {
-			if strings.HasPrefix(k, r) {
-				return true
-			}
-		}
-		return false
-	}
+	own := p.owns
 	at := manifest.NewObjectKeys(m, p.prefix)
 	var named int
 	var lost []string
@@ -962,6 +1047,189 @@ func (p *syncParent) checkData(m *manifest.Manifest) error {
 	return &parentDataLostError{bucket: p.bucket, prefix: p.prefix, uploadID: p.uploadID, lost: lost, named: named}
 }
 
+// owns reports whether k is under one of the parent's own roots
+// (uploadRoots): its uploads/<id>/, or that key's pre-#1012 twin.
+func (p *syncParent) owns(k string) bool {
+	for _, r := range uploadRoots(p.prefix, p.uploadID) {
+		if strings.HasPrefix(k, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// dataObjects returns, sorted, the data objects the snapshot holds under the
+// parent's roots: every object listed but its manifests.
+func (p *syncParent) dataObjects() []string {
+	var keys []string
+	for k := range p.objects {
+		if !isManifestObjectKey(k) {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// unnamedData returns, sorted, the data objects the snapshot holds under the
+// parent's own uploads/<id>/ that m names at none of the keys a read of m
+// finds them at (#1751). A version's writer names every data object it
+// stores, and a delete only removes objects, so one that m, the writer's own
+// record of the version, doesn't name was stored since, under a manifest
+// written after m: `cargoship balance --execute` packs the files it moves
+// into new chunks, stores a manifest naming them, and then deletes the chunks
+// it vacated. Manifest objects aren't data.
+func (p *syncParent) unnamedData(m *manifest.Manifest) []string {
+	at := manifest.NewObjectKeys(m, p.prefix)
+	named := make(map[string]bool)
+	for _, k := range manifest.OwnObjectKeys(m, p.prefix) {
+		named[k] = true
+		for _, alt := range at.Alternates(k) {
+			named[alt] = true
+		}
+	}
+	var unnamed []string
+	for k := range p.objects {
+		if !named[k] && !isManifestObjectKey(k) {
+			unnamed = append(unnamed, k)
+		}
+	}
+	sort.Strings(unnamed)
+	return unnamed
+}
+
+// lostCachedParent is what a write-only writer's cycle finds about parent
+// when lost, checkData's error, says data objects cached, the writer's own
+// record of the version, names are gone (checkCachedParent).
+//
+// #1751: when a balance's chunks are stored in their place, the version was
+// rewritten since it was cached, as `cargoship balance --execute` rewrites
+// one. The writer can't read the stored manifest to check its data, so the
+// cycle builds on the version as stored, as a restore reads it, and says so.
+// It used to upload every file again, warning that a delete had left the
+// version without its data. Only what a balance leaves counts (balanced): a
+// direct upload's lost file, or lost data beside a stray .DS_Store, a folder
+// marker, another tool's leftover or a chunk numbered as no balance numbers
+// it, is lost data (#1758 review). Otherwise the version is gone as far as
+// the dataset goes (#1638).
+//
+// An interrupted delete, or a removal outside CargoShip, can leave that
+// shape too, when it leaves a balance chunk: the cycle can't tell a loss
+// between the balance and itself from the balance (#1758 round 4). What it
+// built on is recorded (checkRewrites), so a later loss is seen.
+func lostCachedParent(parent *syncParent, cached *manifest.Manifest, lost *parentDataLostError) cachedParentCheck {
+	if unnamed := parent.unnamedData(cached); parent.balanced(cached, lost.lost, unnamed) {
+		return cachedParentCheck{parent: parent, warning: lost.rewrittenWarning(unnamed, cacheBuildsOn), rewritten: true}
+	}
+	return cachedParentCheck{gone: true, warning: lost.cacheWarning()}
+}
+
+// balanced reports whether lost, the data objects m names that are gone
+// (checkData), and unnamed, the data objects stored under the parent's roots
+// that m doesn't name (unnamedData), are what `cargoship balance --execute`
+// leaves of the version m records (#1751, #1758 review). A balance vacates
+// only chunks, and stores only chunks under its own names in their place, so
+// every lost key must be one of m's chunks, and every unnamed one a balance
+// chunk, and there must be at least one.
+//
+// A balance chunk is also numbered as a balance numbers it (#1758 round 4):
+// pipeline's executeRebalancing gives each new chunk an ID above every chunk
+// of the version, and puts it in one of the version's shards. So its M must
+// be above the ID of every chunk m names under the parent's roots, and its N
+// one of m's shards, or the shard of one of those chunks.
+func (p *syncParent) balanced(m *manifest.Manifest, lost, unnamed []string) bool {
+	if len(unnamed) == 0 {
+		return false
+	}
+	at := manifest.NewObjectKeys(m, p.prefix)
+	chunks := make(map[string]bool, len(m.Chunks))
+	shards := make(map[int]bool, len(m.Shards))
+	for _, s := range m.Shards {
+		shards[s.ID] = true
+	}
+	maxID := -1
+	for i := range m.Chunks {
+		c := &m.Chunks[i]
+		if c.S3Key == "" {
+			continue
+		}
+		k := at.Key(c.S3Key)
+		chunks[k] = true
+		if p.owns(k) {
+			maxID = max(maxID, c.ID)
+			shards[c.ShardID] = true
+		}
+	}
+	for _, k := range lost {
+		if !chunks[k] {
+			return false
+		}
+	}
+	for _, k := range unnamed {
+		shard, id, ok := p.balanceChunk(k)
+		if !ok || !shards[shard] || id <= maxID {
+			return false
+		}
+	}
+	return true
+}
+
+// balanceChunk returns the shard N and the chunk ID M of k, a key under the
+// parent's roots, when it is named as `cargoship balance --execute` names
+// the chunks it stores: pipeline's executeRebalancing writes
+// uploads/<id>/shard-N/chunk-rebalance-M.tar.zst, or .tar uncompressed.
+func (p *syncParent) balanceChunk(k string) (shard, id int, ok bool) {
+	for _, root := range uploadRoots(p.prefix, p.uploadID) {
+		if rel, under := strings.CutPrefix(k, root); under {
+			return parseBalanceChunkName(rel)
+		}
+	}
+	return 0, 0, false
+}
+
+// parseBalanceChunkName returns N and M when rel, a key relative to a
+// version's root, is shard-N/chunk-rebalance-M.tar.zst or
+// shard-N/chunk-rebalance-M.tar.
+func parseBalanceChunkName(rel string) (shard, id int, ok bool) {
+	dir, name, found := strings.Cut(rel, "/")
+	if !found {
+		return 0, 0, false
+	}
+	n, found := strings.CutPrefix(dir, "shard-")
+	if !found {
+		return 0, 0, false
+	}
+	if shard, ok = decimal(n); !ok {
+		return 0, 0, false
+	}
+	if name, found = strings.CutPrefix(name, "chunk-rebalance-"); !found {
+		return 0, 0, false
+	}
+	for _, ext := range []string{".tar.zst", ".tar"} {
+		if m, cut := strings.CutSuffix(name, ext); cut {
+			if id, ok = decimal(m); ok {
+				return shard, id, true
+			}
+		}
+	}
+	return 0, 0, false
+}
+
+// decimal returns s as a number when it is one or more ASCII digits that fit
+// an int.
+func decimal(s string) (int, bool) {
+	if s == "" {
+		return 0, false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(s)
+	return n, err == nil
+}
+
 // parentDataLostError is a sync refusing to build on a version whose
 // manifest is stored but whose own data objects aren't all (#1638).
 type parentDataLostError struct {
@@ -971,25 +1239,76 @@ type parentDataLostError struct {
 }
 
 func (e *parentDataLostError) Error() string {
-	return fmt.Sprintf("upload %s, the version this sync builds on, %s. A version built on it would record its "+
-		"files as stored, and they wouldn't restore, so nothing was recorded. Finish the delete with "+
-		"`cargoship delete %s` and sync again, which builds on the version before it, or run `cargoship sync "+
-		"--force` to upload every file as a full version of the dataset", e.uploadID, e.what(), e.url())
+	return fmt.Sprintf("upload %s, the version this sync builds on, %s. %s A version built on it would record its "+
+		"files as stored, and they wouldn't restore, so nothing was recorded. %s and sync again, which builds on the "+
+		"version before it. Or run `cargoship sync --force` to upload every file as a full version of the dataset",
+		e.uploadID, e.what(), lostDataCauses, sentence(e.ifInterrupted()))
 }
 
 // cacheWarning is the heartbeat warning of a cycle that builds a full
 // version instead, as a write-only writer does (checkCachedParent).
 func (e *parentDataLostError) cacheWarning() string {
-	return fmt.Sprintf("upload %s, the version this source's manifest cache builds on, %s, so this cycle uploads "+
-		"every file again as a full version of the dataset instead of chaining to it. Its files don't all restore "+
-		"from it: finish the delete with `cargoship delete %s`", e.uploadID, e.what(), e.url())
+	return fmt.Sprintf("upload %s, the version this source's manifest cache builds on, %s, and what is stored there "+
+		"isn't what `cargoship balance --execute` leaves, so this cycle uploads every file again as a full version of "+
+		"the dataset instead of chaining to it. %s %s", e.uploadID, e.what(), lostDataCauses, sentence(e.ifInterrupted()))
 }
 
-// what says what is missing, and why it may be.
+// rewrittenWarning is the heartbeat warning of a cycle that builds on a
+// version rewritten since its writer cached it (#1751), named by its role:
+// cacheBuildsOn or datasetReadsFrom. unnamed, sorted and not empty, are the
+// data objects stored under the version's own root that the cache doesn't
+// name (syncParent.unnamedData).
+func (e *parentDataLostError) rewrittenWarning(unnamed []string, role string) string {
+	return fmt.Sprintf("upload %s, %s, was rewritten since this writer cached it, as `cargoship balance --execute` "+
+		"rewrites one: %d of the %d data objects the cache names "+
+		"under its uploads/%s/ are gone (%s among them), and %d it doesn't name are stored there (%s among them). "+
+		"This writer can't read the stored manifest, so it can't check the version's data; it builds on the version "+
+		"as stored, which is what a restore reads", e.uploadID, role, len(e.lost), e.named, e.uploadID, e.lost[0],
+		len(unnamed), unnamed[0])
+}
+
+// The roles rewrittenWarning names a rewritten version by: the version the
+// cycle builds on (lostCachedParent), and one the dataset it builds on reads
+// files from, found when the writer re-validated its expired entry (#1757
+// round 2, checkRewrites).
+const (
+	cacheBuildsOn    = "the version this source's manifest cache builds on"
+	datasetReadsFrom = "a version the dataset this source's manifest cache builds on reads files from"
+)
+
+// what says what is missing.
 func (e *parentDataLostError) what() string {
 	return fmt.Sprintf("is missing %d of the %d data objects its manifest names under its own uploads/%s/ (%s "+
-		"among them), as a `cargoship delete` interrupted before it removed the manifest leaves it", len(e.lost),
-		e.named, e.uploadID, e.lost[0])
+		"among them)", len(e.lost), e.named, e.uploadID, e.lost[0])
+}
+
+// lostDataCauses says why a version's manifest may name data objects that
+// are gone. A balance doesn't leave one so: it stores the manifest that no
+// longer names the chunks it vacated before it deletes them (#903). Every
+// refusal and warning about such a version, sync's, the manifest cache's, an
+// incremental upload's and a resume's, says it, and then ifInterrupted
+// (#1751 review, #1796).
+const lostDataCauses = "A `cargoship delete` interrupted before it removed the manifest leaves a version so, as " +
+	"does removing its objects outside CargoShip."
+
+// ifInterrupted is what every refusal and warning about the version says to
+// run for the cause of lostDataCauses CargoShip can finish: a delete of the
+// version, only if one was interrupted (#1761 review round 3), since the
+// objects that aren't stored don't show which cause it was. The version is
+// named by its ID, as a resume's refusal, which names two uploads, needs.
+// It is a clause; sentence starts a sentence with it.
+func (e *parentDataLostError) ifInterrupted() string {
+	return fmt.Sprintf("if a delete of upload %s was interrupted, finish it with `cargoship delete %s`", e.uploadID,
+		e.url())
+}
+
+// sentence is s with its first letter upper-cased, to start a sentence. s is
+// ASCII.
+func sentence(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 // url is the upload's own S3 URL, as `cargoship delete` takes it.
@@ -1329,9 +1648,14 @@ func resolveSyncChain(ctx context.Context, s syncManifestStore, latest *manifest
 	}
 	for _, m := range chain {
 		if manifest.HasUnreachableLegacyChunks(m) {
-			return nil, &legacyChunksError{uploadID: m.UploadID, prefix: m.Prefix}
+			return nil, &legacyChunksError{uploadID: m.UploadID, prefix: m.Prefix, chain: chain, dataset: mergedDataset(chain)}
 		}
 	}
+	return mergedDataset(chain), nil
+}
+
+// mergedDataset merges chain, newest first, into the dataset it describes.
+func mergedDataset(chain []*manifest.Manifest) *manifest.Manifest {
 	merged := manifest.MergeChain(chain)
 	// #1455: a chain written before #521 records no dataset ID; it is its
 	// root's upload ID (manifest.DatasetIDOf). NextVersion derived it by
@@ -1342,21 +1666,58 @@ func resolveSyncChain(ctx context.Context, s syncManifestStore, latest *manifest
 	if merged.DatasetID == "" && len(chain) > 1 {
 		merged.DatasetID = chain[len(chain)-1].UploadID
 	}
-	return merged, nil
+	return merged
 }
 
-// legacyChunksError means a version in the chain stored its chunks at keys a
-// restore can't reach (manifest.HasUnreachableLegacyChunks, #1012). Extending
-// that chain would leave every unchanged file in the new version pointing at
-// them, so the sync uploads a full version instead. It wraps
-// errNoPreviousManifest for that reason.
+// refuseEmptyForce refuses a full version of root whose scan, local, is
+// empty, in place of a dataset that holds files (#1642): the one a --force
+// sync asks for, and, since #1757 round 2, the one a sync of a chain with
+// pre-#1012 "//" chunks gets (legacyChunksError). A full version of no files
+// has no changes, so nothing was recorded: the dataset's newest version
+// still held every file, and the sync reported it unchanged. replaced is
+// the version the full version replaces as HEAD, nil when there is none,
+// and dataset the dataset as of replaced, nil when it couldn't be resolved.
+// --allow-empty-source --track-deletes without --force records the files
+// deleted, except on a legacy chain, which a sync doesn't build on.
+func refuseEmptyForce(force bool, root string, local []manifest.FileInfo, replaced, dataset *manifest.Manifest) error {
+	if dataset == nil {
+		dataset = replaced
+	}
+	if replaced == nil || len(local) > 0 || len(dataset.Files) == 0 {
+		return nil
+	}
+	refusal := fmt.Sprintf("refusing to upload a full version of %s in place of upload %s: the source holds no files, and "+
+		"a full version of none records nothing, so the dataset would still hold every file it holds now", root,
+		replaced.UploadID)
+	if force {
+		return fmt.Errorf("%s. To record them deleted, run sync without --force, with --allow-empty-source "+
+			"--track-deletes", refusal)
+	}
+	return fmt.Errorf("%s. The dataset's chain has chunks at the \"//\" keys cargoship wrote before #1012, which a sync "+
+		"doesn't build on, so a sync can't record the files deleted either. Check that the source is mounted. If the "+
+		"files are really gone and the backup shouldn't hold them, delete the dataset's versions with `cargoship delete`",
+		refusal)
+}
+
+// legacyChunksError means a version in the chain stored its chunks at the
+// "//" keys cargoship wrote before #1012 (manifest.HasUnreachableLegacyChunks).
+// A restore reads them there since #1113, but a sync doesn't extend that
+// chain, which would leave every unchanged file in the new version pointing
+// at them: it uploads a full version instead, which stores every file at the
+// keys cargoship writes now. It wraps errNoPreviousManifest for that reason.
 type legacyChunksError struct {
 	uploadID, prefix string
+	// chain is the chain, newest first, and dataset the dataset it
+	// describes, which the full version continues and is guarded against
+	// (#1642).
+	chain   []*manifest.Manifest
+	dataset *manifest.Manifest
 }
 
 func (e *legacyChunksError) Error() string {
-	return fmt.Sprintf("previous version %s was written under the prefix %q, so its chunks sit at \"//\" keys a restore "+
-		"can't reach (#1012); uploading a full version so this one restores", e.uploadID, e.prefix)
+	return fmt.Sprintf("previous version %s was written under the prefix %q, before #1012, so its chunks sit at \"//\" "+
+		"keys; a restore reads them there (#1113), but a sync doesn't build on them, so this uploads a full version, "+
+		"which stores every file at the keys cargoship writes now", e.uploadID, e.prefix)
 }
 
 func (e *legacyChunksError) Unwrap() error { return errNoPreviousManifest }

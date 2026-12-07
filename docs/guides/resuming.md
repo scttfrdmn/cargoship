@@ -28,7 +28,10 @@ chunk is stored and then **every 30 seconds**:
 **Ctrl-C (`SIGINT`) or `SIGTERM`** stops the upload cleanly: it saves both
 checkpoints as they are at that moment, keeps the chunks already stored, and exits
 `130` (`SIGINT`) or `143` (`SIGTERM`) with a message naming `--resume`. A second
-Ctrl-C ends it at once. Before v0.47.0 the first checkpoint waited for the first
+Ctrl-C ends it at once. Saving can take up to 60 seconds: a save of the partial
+manifest in flight at the signal finishes first, then the upload saves its own,
+each bounded at 30 seconds. Under a supervisor that kills after a grace period,
+allow at least that ([Docker](/start/install#docker)). Before v0.47.0 the first checkpoint waited for the first
 30-second tick and a signal saved nothing, so an upload killed early had nothing to
 resume.
 
@@ -120,7 +123,13 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   that S3 refuses, fails the resume (exit `1`) rather than counting as none:
   for the state, remove the file under `~/.cargoship/state/`, or run without
   `--resume`. An `--upload-id` that can't name an upload (`..` or a `/` in
-  it) exits `2` before any request.
+  it) exits `2` before any request. Since v0.52.0, `create upload` with
+  `--upload-id` or `--skip-existing` and no `--resume` exits `2` as well,
+  before any request: they apply only to a resume, and the run was a new
+  upload under a new ID
+  ([#1648](https://github.com/scttfrdmn/cargoship/issues/1648)). A
+  `--skip-existing=false` or an empty `--upload-id` asks for nothing, so it
+  is accepted ([#1834](https://github.com/scttfrdmn/cargoship/issues/1834)).
 - **Settings.** `cargoship resume <upload-id>` rebuilds every upload setting from the
   saved state, including per-file checksums, exclude patterns and `--tag-chunks`.
 - **Budgets.** `cargoship resume` checks the upload's project budget for what is
@@ -192,10 +201,11 @@ check it the same way
 - **Compared with the version as the upload found it.** When it starts, the
   upload saves a snapshot of that version (its manifest and data objects, by
   ETag) beside its local state, and the resume compares the version with it.
-  A state saved before v0.52.0 has no snapshot, and neither has one whose
-  upload couldn't list the version, nor an interrupted cycle of
-  `cargoship sync` or of a `cargoship ghostship run` agent: a cycle saves
-  none, and the warning names the command. A snapshot that can't be read, or
+  An interrupted cycle of `cargoship sync` or of a `cargoship ghostship run`
+  agent saves one too
+  ([#1773](https://github.com/scttfrdmn/cargoship/issues/1773)). A state saved
+  before v0.52.0 has no snapshot, and neither has one whose upload or cycle
+  couldn't list the version; for a cycle's, the warning names the command. A snapshot that can't be read, or
   that is of another version, counts as none. For those the resume takes a
   snapshot when it starts, saves it for a resume after this one, and warns
   that it can't see a rewrite made before then. A later resume that compares
