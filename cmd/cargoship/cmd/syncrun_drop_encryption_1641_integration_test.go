@@ -35,9 +35,8 @@ func TestRunOneSync_EncryptionDowngradeIsRefusedAtExpiry(t *testing.T) {
 	p.enc = syncEncryption{kmsClient: e.kms}
 	_, err = runOneSync(ctx, p)
 	require.Error(t, err, "refused while the entry is fresh")
+	expireToAFullVersion(t, e, p)
 	before := e.keys(t, p.prefix)
-
-	backdateCacheEntry(t, p.manifestCache, manifestcache.DefaultMaxAge+24*time.Hour)
 	res, err := runOneSync(ctx, p)
 	if res != nil {
 		t.Logf("DeltaSource=%s SyncType=%s CacheNote=%q", res.DeltaSource, res.SyncType, res.CacheNote)

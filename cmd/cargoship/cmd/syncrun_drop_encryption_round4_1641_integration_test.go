@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
-	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 )
 
 // TestRunOneSync_DropEncryptionAtExpiryStartsANewDataset pins #1762's
@@ -32,9 +31,8 @@ func TestRunOneSync_DropEncryptionAtExpiryStartsANewDataset(t *testing.T) {
 	p.enc = syncEncryption{kmsKeyID: key, encryptManifest: true, kmsClient: e.kms}
 	first, err := runOneSync(ctx, p)
 	require.NoError(t, err)
+	expireToAFullVersion(t, e, p)
 	encKeys := e.keysUnder(t, p.prefix, first.Result.UploadID)
-
-	backdateCacheEntry(t, p.manifestCache, manifestcache.DefaultMaxAge+24*time.Hour)
 	p.enc = syncEncryption{kmsClient: e.kms}
 	p.dropEncryption = true
 	res, err := runOneSync(ctx, p)
@@ -43,6 +41,9 @@ func TestRunOneSync_DropEncryptionAtExpiryStartsANewDataset(t *testing.T) {
 	assert.Equal(t, manifest.SyncTypeFull, res.SyncType)
 	assert.Contains(t, res.ParentWarning, "new dataset")
 	assert.Contains(t, res.ParentWarning, first.Result.UploadID)
+	// #1757 round 1, M16: the entry couldn't be re-validated, but the new
+	// dataset leaves nothing of the old one out, so there is no word of it.
+	assert.NotContains(t, res.ParentWarning, "had expired")
 
 	fresh, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, p.prefix, res.Result.UploadID)
 	require.NoError(t, err, "a plaintext manifest")

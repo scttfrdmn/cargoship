@@ -13,8 +13,9 @@ import (
 )
 
 // LastScan is a writer's record of how many files its cycles of a source
-// found (#1639 review). The full version it uploads when its entry expires,
-// or when the version it cached was deleted, is checked against Anchor. A
+// found (#1639 review). The full version it uploads when its expired entry
+// can't be re-validated (#1757), or when the version it cached was deleted,
+// is checked against Anchor. A
 // full version leaves out every file of the dataset the scan doesn't find,
 // and a dataset that doesn't record deletes holds every path it ever saw, so
 // the writer's own recent count, not that dataset, is what tells a source
