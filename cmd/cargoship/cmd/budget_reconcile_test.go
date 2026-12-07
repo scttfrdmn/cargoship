@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strconv"
@@ -32,14 +33,23 @@ type fakeBuckets struct {
 	pageSize int
 	listed   []string // "bucket/prefix" of each request
 	// pages is how a truncated page ends: "" with the next token,
-	// "no-token" with none, "same-token" with the token it was asked for.
+	// "no-token" with none, "same-token" with the token it was asked for,
+	// "cycle" going back to the first token it gave (A, B, A), and
+	// "unflagged" with the next token but not marked truncated.
 	pages string
+	first *string // the first token given, for "cycle"
 }
+
+// maxFakeRequests is how many requests a fakeBuckets answers: a listing
+// that never ends fails fast, not at the test's timeout (#1903 N4).
+const maxFakeRequests = 1000
 
 func (f *fakeBuckets) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
 	bucket, prefix := aws.ToString(in.Bucket), aws.ToString(in.Prefix)
 	f.listed = append(f.listed, bucket+"/"+prefix)
 	switch {
+	case len(f.listed) > maxFakeRequests:
+		return nil, fmt.Errorf("fakeBuckets: more than %d requests, a listing that doesn't end", maxFakeRequests)
 	case f.fail != nil:
 		return nil, f.fail
 	case f.missing[bucket]:
@@ -64,6 +74,14 @@ func (f *fakeBuckets) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input
 				out.NextContinuationToken, out.Contents = in.ContinuationToken, nil
 				return out, nil
 			}
+		case "cycle":
+			if f.first == nil {
+				f.first = out.NextContinuationToken
+			} else if aws.ToString(in.ContinuationToken) != aws.ToString(f.first) {
+				out.NextContinuationToken = f.first
+			}
+		case "unflagged":
+			out.IsTruncated = nil
 		}
 	}
 	out.Contents = keys
@@ -369,14 +387,19 @@ func TestBudgetReconcile_QuotesWhatItNames(t *testing.T) {
 			bucket, prefix, upload := "b"+r, "p"+r, "up"+r
 			loc := "s3://" + bucket + "/" + prefix
 			recordUpload(t, "p", "up-1", cargoconfig.StorageClassStandard, 1000, 2)
+			recordUpload(t, "p", "up-2", cargoconfig.StorageClassStandard, 1000, 2)
 			f := &fakeBuckets{pageSize: 1000}
 			at := time.Now().Add(-time.Hour)
 			f.put(bucket, prefix+"/uploads/up-1/shard-0/chunk-0.tar.zst", 1000, s3types.ObjectStorageClassStandard, at)
 			f.put(bucket, prefix+"/uploads/"+upload+"/shard-0/chunk-0.tar.zst", 10, s3types.ObjectStorageClassStandard, at)
+			// A class S3 lists is printed as listed, for one CargoShip doesn't
+			// model (#1903 N3).
+			f.put(bucket, prefix+"/uploads/up-2/shard-0/chunk-0.tar.zst", 1000, s3types.ObjectStorageClass("STANDARD"+r), at)
 			found, err := reconcileRun(t, f, reconcileOptions{project: "p", locations: []string{loc}, apply: true})
 			require.NoError(t, err, found)
 			assert.Contains(t, found, "located")
 			assert.Contains(t, found, "untracked")
+			assert.Contains(t, found, "class_opened")
 
 			f.missing = map[string]bool{bucket: true}
 			missing, err := reconcileRun(t, f, reconcileOptions{})
@@ -413,11 +436,18 @@ func TestBudgetReconcile_DirectUploadWithoutFiles(t *testing.T) {
 }
 
 // TestListReconcileLocation_RefusesABrokenPagination: a truncated page with
-// no token to go on, or with the token it was asked for, would end the
-// listing early or never, and a listing cut short would close what it
-// didn't reach as gone. It is a listing error, and nothing is changed.
+// no token to go on, or with a token it was already asked for (the last, or
+// an earlier one), or a page with a token to go on that isn't marked
+// truncated, would end the listing early or never, and a listing cut short
+// would close what it didn't reach as gone. It is a listing error, and
+// nothing is changed.
 func TestListReconcileLocation_RefusesABrokenPagination(t *testing.T) {
-	for pages, says := range map[string]string{"no-token": "no token to go on", "same-token": "the token it was asked for"} {
+	for pages, says := range map[string]string{
+		"no-token":   "a truncated page with no token to go on",
+		"same-token": "a truncated page with a token it was already asked for",
+		"cycle":      "a truncated page with a token it was already asked for",
+		"unflagged":  "a page not marked truncated with a token to go on",
+	} {
 		t.Run(pages, func(t *testing.T) {
 			sibling := reconcileStore(t)
 			recordUpload(t, "p", "up-1", cargoconfig.StorageClassStandard, 1000, 2)
@@ -432,7 +462,7 @@ func TestListReconcileLocation_RefusesABrokenPagination(t *testing.T) {
 			f.pages = pages
 			_, _, err = listReconcileLocation(context.Background(), f, "b", "p")
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), "truncated page with "+says)
+			assert.Contains(t, err.Error(), "S3 answered "+says)
 			out, err := reconcileRun(t, f, reconcileOptions{project: "p", locations: []string{"s3://b/p"}, apply: true})
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "nothing was changed")
@@ -480,6 +510,7 @@ func TestListReconcileLocation(t *testing.T) {
 	f.put("b", "p/uploads/u4/z.txt", 500, s3types.ObjectStorageClassStandard, at)
 	f.put("b", "p/uploads/u4/docs/manifest.json.gz", 7, s3types.ObjectStorageClassStandard, at)
 	f.put("b", "p/uploads/u4/docs/manifest.partial.json.gz", 3, s3types.ObjectStorageClassStandard, at)
+	f.put("b", "p/uploads/u4/docs/manifest.json.gz.pre-compact.bak", 11, s3types.ObjectStorageClassStandard, at)
 	f.put("b", "p/uploads/u4/manifest.json.gz", 1, s3types.ObjectStorageClassStandard, at)
 	f.put("b", "p/uploads/u4/manifest.json.gz.pre-compact.bak", 1, s3types.ObjectStorageClassStandard, at)
 	f.put("b", "p/uploads/u4/manifest.partial.encrypted.json.gz", 1, s3types.ObjectStorageClassStandard, at)
@@ -491,7 +522,7 @@ func TestListReconcileLocation(t *testing.T) {
 		"u1": {Data: map[string]cost.ListedClass{"STANDARD": {Bytes: 10, Objects: 1}, "GLACIER": {Bytes: 50, Objects: 2}},
 			Manifest: true, Newest: at.Add(time.Hour)},
 		"u2": {Data: map[string]cost.ListedClass{"STANDARD": {Bytes: 5, Objects: 1}}, Other: 1, Newest: at},
-		"u4": {Data: map[string]cost.ListedClass{"STANDARD": {Bytes: 1010, Objects: 5}}, Manifest: true, Other: 2, Newest: at},
+		"u4": {Data: map[string]cost.ListedClass{"STANDARD": {Bytes: 1021, Objects: 6}}, Manifest: true, Other: 2, Newest: at},
 	}, got, "a control object is one only at the upload's root")
 
 	f.missing = map[string]bool{"b": true}
