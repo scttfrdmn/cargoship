@@ -501,6 +501,26 @@ func TestPlanDeletion_ZeroByteObjectsRemain(t *testing.T) {
 	assert.Equal(t, [2]int64{0, 2}, [2]int64{bytes, objects})
 }
 
+// TestPlanDeletion_OnlyEmptyObjects: a prune of empty objects alone deletes
+// no bytes, but objects, so it closes them, and the entry accrues on the
+// object it left: a class billed per object prices it on that one (#1913
+// review, round 3).
+func TestPlanDeletion_OnlyEmptyObjects(t *testing.T) {
+	e := locatedEntry("a", "p", config.StorageClassStandard, gib, gib, 3)
+	require.True(t, e.measured())
+	out, rep := deletionOf(t, partialDeletion(e.UploadID, ClosePrune, map[string]DeletedClass{
+		"STANDARD": {DeletedBytes: 0, DeletedObjects: 2, RemainingBytes: gib, RemainingObjects: 1},
+	}), deletionAt, e)
+	require.Equal(t, []DeletionCode{DeletionPartial}, closedCodes(rep))
+	assert.Empty(t, rep.Skipped)
+	c := rep.Closed[0]
+	assert.Equal(t, [4]int64{0, 2, gib, 1}, [4]int64{c.DeletedBytes, c.DeletedObjects, c.RemainingBytes, c.RemainingObjects})
+	got := entryByID(t, out, e.ID)
+	bytes, objects, open := got.openSize()
+	require.True(t, open)
+	assert.Equal(t, [2]int64{gib, 1}, [2]int64{bytes, objects})
+}
+
 // TestPlanDeletion_Refuses: what a deletion must give, refused before it
 // plans anything.
 func TestPlanDeletion_Refuses(t *testing.T) {

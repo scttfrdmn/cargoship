@@ -837,7 +837,7 @@ cargoship budget reconcile project1 --location s3://research-data/backups --adop
   copied an upload elsewhere outside CargoShip, with `aws s3 sync`, and then
   deleted the copy. The deletion closes the entry, which stood for the
   original, still stored. Once `--min-age` has passed, `budget reconcile
-  --location <original> --adopt` opens it again.
+  <project> --location <original> --adopt --apply` opens it again.
 - It doesn't see incomplete multipart uploads.
 
 It doesn't re-price an entry whose data didn't change

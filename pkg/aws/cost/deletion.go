@@ -33,8 +33,13 @@ package cost
 // A partial deletion closes only entries it can tell apart: when two open
 // entries of the upload are in one class, or its open entries are in more
 // than one project, which of them stands for the data deleted can't be told,
-// so none of them is closed. An entry left open errs high, which a later
-// `budget reconcile` can correct.
+// so none of them is closed. An entry left open errs high. A later `budget
+// reconcile` corrects one with no location once a --location finds it, but
+// not the entries a partial deletion left as ambiguous, for sharing a class,
+// or as mixed_projects: reconcile can't tell them apart either (shared_class,
+// mixed_projects). While any of the upload's data is listed there they stay
+// open, erring high, until a deletion of all of it closes them, or a
+// reconcile finds none of it stored (gone).
 
 import (
 	"context"
