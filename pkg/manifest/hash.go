@@ -24,11 +24,11 @@ func ComputeContentHash(filePath string) (string, error) {
 	}
 	defer func() { _ = f.Close() }()
 
-	h := md5.New() //nolint:gosec // MD5 required for DVC protocol compatibility, not used for security // nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5 -- DVC protocol hash, not security
-	if _, err := io.Copy(h, f); err != nil {
+	h, err := ContentHashOf(f)
+	if err != nil {
 		return "", fmt.Errorf("hash %s: %w", filePath, err)
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return h, nil
 }
 
 // computeContentHashWithStat hashes filePath and returns the hash together with

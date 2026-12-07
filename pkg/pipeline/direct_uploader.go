@@ -254,6 +254,10 @@ type DirectUploaderStage struct {
 	// two files can't share one (#1335).
 	keysMu sync.Mutex
 	keys   map[string]string
+
+	// warnedSize holds the paths warnChangedSize has warned of (#1822 review
+	// round 1).
+	warnedSize sync.Map
 }
 
 // NewDirectUploaderStage creates a new direct uploader stage
@@ -368,7 +372,7 @@ func (s *DirectUploaderStage) dispatcher(ctx context.Context) {
 				fileCopy := file
 				class := s.fileStorageClass(job.Chunk.PreAssignedTier, fileCopy)
 				fileWg.Add(1)
-				s.submitFileUpload(ctx, fileCopy, class, &fileWg, func(storedIn types.StorageClass, err error) {
+				s.submitFileUpload(ctx, fileCopy, class, &fileWg, func(storedIn types.StorageClass, stored int64, err error) {
 					if err != nil {
 						jobErrMu.Lock()
 						if jobErr == nil {
@@ -377,8 +381,12 @@ func (s *DirectUploaderStage) dispatcher(ctx context.Context) {
 						jobErrMu.Unlock()
 						return
 					}
-					atomic.AddInt64(&jobBytes, fileCopy.Size)
-					job.addStored(storedIn, fileCopy.Size, 1) // #1497: per file under --auto-tier
+					// #1822 review round 1: the bytes the object holds, which the
+					// manifest records (#1015), not the scan's size. A file that
+					// changed size after the scan left the budget ledger and
+					// Result.TotalBytes at the scan's figure.
+					atomic.AddInt64(&jobBytes, stored)
+					job.addStored(storedIn, stored, 1) // #1497: per file under --auto-tier
 				})
 			}
 
@@ -419,19 +427,21 @@ func (s *DirectUploaderStage) storedClass(ctx context.Context, key string, rule 
 
 // submitFileUpload submits a single file upload, stored in class, to the worker
 // pool. onDone is called after the worker completes, with the class the file's
-// object is in (storeFile) and the upload error (nil on success).
-func (s *DirectUploaderStage) submitFileUpload(ctx context.Context, file chunking.File, class types.StorageClass, wg *sync.WaitGroup, onDone func(types.StorageClass, error)) {
+// object is in and the bytes it holds (storeFile), and the upload error (nil
+// on success).
+func (s *DirectUploaderStage) submitFileUpload(ctx context.Context, file chunking.File, class types.StorageClass,
+	wg *sync.WaitGroup, onDone func(types.StorageClass, int64, error)) {
 	err := s.pool.Submit(func(workerCtx context.Context) error {
 		defer wg.Done()
-		storedIn, uploadErr := s.storeFile(workerCtx, file, class)
-		onDone(storedIn, uploadErr)
+		storedIn, stored, uploadErr := s.storeFile(workerCtx, file, class)
+		onDone(storedIn, stored, uploadErr)
 		return uploadErr
 	})
 
 	if err != nil {
 		// If submission failed, still decrement WaitGroup
 		wg.Done()
-		onDone("", err)
+		onDone("", 0, err)
 		// Log error but continue processing other files
 		s.mu.Lock()
 		s.stats.JobsFailed++
@@ -441,26 +451,29 @@ func (s *DirectUploaderStage) submitFileUpload(ctx context.Context, file chunkin
 
 // uploadFile uploads a single file to S3 in storage class class.
 func (s *DirectUploaderStage) uploadFile(ctx context.Context, file chunking.File, class types.StorageClass) error {
-	_, err := s.storeFile(ctx, file, class)
+	_, _, err := s.storeFile(ctx, file, class)
 	return err
 }
 
 // storeFile is uploadFile, returning the class the file's object is in: class,
 // or, for a file a resumed upload finds the interrupted run stored, the class
-// that run stored it in (#1497).
-func (s *DirectUploaderStage) storeFile(ctx context.Context, file chunking.File, class types.StorageClass) (types.StorageClass, error) {
+// that run stored it in (#1497). It returns the bytes the object holds too
+// (#1822 review round 1): those sent, which the manifest records (#1015), or,
+// for a file the interrupted run stored, the size its entry records, which
+// the scan's matches (storedDirectFile).
+func (s *DirectUploaderStage) storeFile(ctx context.Context, file chunking.File, class types.StorageClass) (types.StorageClass, int64, error) {
 	startTime := time.Now()
 
 	// #1047: refuse before sending. A file over the single-PUT limit used to be
 	// sent in full before S3 rejected it.
 	if file.Size > MaxSinglePutSize {
-		return "", errTooLargeForDirect(file.Path, file.Size)
+		return "", 0, errTooLargeForDirect(file.Path, file.Size)
 	}
 
 	// Build S3 key
 	s3Key := s.buildS3Key(file.Path)
 	if err := s.claimKey(s3Key, file.Path); err != nil {
-		return "", err
+		return "", 0, err
 	}
 
 	// #1318: a resumed upload doesn't send a file the interrupted run stored.
@@ -469,11 +482,11 @@ func (s *DirectUploaderStage) storeFile(ctx context.Context, file chunking.File,
 	if s.config.Stored != nil {
 		stored, err := s.config.Stored(ctx, file, s3Key)
 		if err != nil {
-			return "", err
+			return "", 0, err
 		}
 		if stored {
 			atomic.AddInt64(&s.filesSkipped, 1)
-			return s.storedClass(ctx, s3Key, class), nil // #1497
+			return s.storedClass(ctx, s3Key, class), file.Size, nil // #1497
 		}
 	}
 
@@ -482,7 +495,7 @@ func (s *DirectUploaderStage) storeFile(ctx context.Context, file chunking.File,
 	// (CSH-SEC-001).
 	f, err := openContainedSourceFile(ctx, s.config.SourcePath, file.Path, scannedID(file), s.config.mounts)
 	if err != nil {
-		return "", fmt.Errorf("failed to open file %s: %w", file.Path, err)
+		return "", 0, fmt.Errorf("failed to open file %s: %w", file.Path, err)
 	}
 	defer func() {
 		_ = f.Close()
@@ -498,7 +511,7 @@ func (s *DirectUploaderStage) storeFile(ctx context.Context, file chunking.File,
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():
-				return "", ctx.Err()
+				return "", 0, ctx.Err()
 			case <-time.After(s.config.RetryDelay):
 			}
 		}
@@ -536,10 +549,11 @@ func (s *DirectUploaderStage) storeFile(ctx context.Context, file chunking.File,
 		}
 		s.mu.Unlock()
 
-		return class, nil
+		s.warnChangedSize(file, sent.size)
+		return class, sent.size, nil
 	}
 
-	return "", fmt.Errorf("upload failed after %d attempts for %s: %w", s.config.MaxRetries, file.Path, lastErr)
+	return "", 0, fmt.Errorf("upload failed after %d attempts for %s: %w", s.config.MaxRetries, file.Path, lastErr)
 }
 
 // sentFile is what one successful direct PUT sent.

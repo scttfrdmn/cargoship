@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
-	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 )
 
 // partlyMountedTree is a source of four files, three of them on a
@@ -75,7 +74,7 @@ func TestRunOneSync_ExpiredCacheFullVersionIsGuarded(t *testing.T) {
 			}
 			before := len(deletionTestVersions(t, e, p.prefix))
 
-			backdateCacheEntry(t, p.manifestCache, manifestcache.DefaultMaxAge+24*time.Hour)
+			expireToAFullVersion(t, e, p)
 			res, err = runOneSync(ctx, p)
 			if res != nil {
 				t.Logf("DeltaSource=%s SyncType=%s CacheNote=%q", res.DeltaSource, res.SyncType, res.CacheNote)

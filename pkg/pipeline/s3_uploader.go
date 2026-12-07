@@ -238,6 +238,7 @@ func (s *S3UploaderStage) Process(ctx context.Context, job *Job) error {
 		job.EndTime = time.Now()
 		job.Skipped = true // #447: so waitForCompletion counts it as skipped, not uploaded
 		// #1497: still stored, and billed, in the class the interrupted run chose.
+		// What the interrupted run archived: see S3MultiPrefixUploaderStage (#1820).
 		job.addStored(s.pipeline.resumedChunkClass(ctx, job, s.config), job.Chunk.TotalSize, 1)
 
 		// Update statistics (but not bytes processed since we didn't actually upload)
@@ -378,7 +379,12 @@ func (s *S3UploaderStage) uploadToS3(ctx context.Context, job *Job) error {
 	// Build S3 key with prefix
 	s3Key := objectKeyFor(s.config.Prefix, job.S3Key)
 
-	// Prepare metadata
+	// Prepare metadata. #1822 review round 1: cargoship-chunk-size stays the
+	// scan's sum. It is sent with the request that starts the upload, before
+	// the archiver has written the chunk it streams, so the bytes archived
+	// (job.uncompressedSize, which the manifest records) aren't known yet, and
+	// S3 can't change an object's metadata after it is stored but by copying
+	// it. Nothing reads it; the manifest is the record.
 	metadata := map[string]string{
 		"cargoship-chunk-id":    fmt.Sprintf("%d", job.ID),
 		"cargoship-file-count":  fmt.Sprintf("%d", len(job.Chunk.Files)),

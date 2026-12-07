@@ -32,8 +32,10 @@ func TestPrune_CompactsAnOldRootChainRestorably(t *testing.T) {
 	newBody := strings.Repeat("cargoship-test: added on top of a v0.16.1 root, then pruned\n", 6<<20/60)
 	writeFile(t, filepath.Join(newSrc, "added.txt"), newBody)
 	prev := filepath.Join(dir, "objects", filepath.FromSlash(fm.ManifestKey))
+	// #1713: newSrc isn't the directory the fixture was uploaded from, which
+	// the upload refuses without --allow-mixed-roots (see the prune below).
 	out := runCargoship(t, "upload", newSrc, fmt.Sprintf("s3://%s/%s", bucket, fm.Prefix),
-		"--incremental", "--prev-manifest", prev, "--region", "us-east-1")
+		"--incremental", "--prev-manifest", prev, "--allow-mixed-roots", "--region", "us-east-1")
 	deltaID := extractUploadID(t, out)
 
 	// #1713: the root was uploaded from the directory the fixture was made
