@@ -329,6 +329,13 @@ files are not merely skipped — they stop being reported as new work on every c
 ([#716](https://github.com/scttfrdmn/cargoship/issues/716)). Excluded directories are
 pruned rather than walked, so a large excluded tree costs nothing per cycle.
 
+Since v0.52.0 `cargoship sync --exclude` takes the same patterns. A cycle refusal whose
+way past is a new full version, such as `cannot read the previous backup state`, names
+the `docker compose exec ghostship cargoship sync --force …` command to run, with each
+of the watch path's patterns as an `--exclude`, and its encryption
+([#1784](https://github.com/scttfrdmn/cargoship/issues/1784)). Before, it named a bare `cargoship sync --force`,
+which backed up the excluded files.
+
 Changing `exclude_patterns` for a path that is already backed up stops those files
 being uploaded. If the agent runs with `ghostship run --track-deletes`, the next
 cycle also records them as deleted. Delete tracking is a flag of `ghostship run`,

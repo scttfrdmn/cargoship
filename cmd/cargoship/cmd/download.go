@@ -320,7 +320,7 @@ Examples:
 	existing.add(cmd)
 	addAllowRelocatedFlag(cmd, &allowRelocated)
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext)
-	addAllowMixedRootsFlag(cmd, &allowMixed, "Download every file of") // #1713 review
+	addAllowMixedRootsFlag(cmd, &allowMixed, "Download files of") // #1713 review; a selection too (#1735, #1785)
 
 	return cmd
 }

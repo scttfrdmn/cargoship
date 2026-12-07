@@ -62,7 +62,7 @@ cargoship download S3_URL [OUTPUT_DIR] [flags]
 ### Options
 
 ```
-      --allow-mixed-roots          Download every file of a version whose chain's versions were uploaded from different source directories, or a prune compacted such a chain: files a newer version replaced come back, and an older directory's files are written under their whole path
+      --allow-mixed-roots          Download files of a version whose chain's versions were uploaded from different source directories, or a prune compacted such a chain: files a newer version replaced come back, and an older directory's files are written under their whole path
       --allow-relocated            Read an upload copied or moved here whose manifest records another upload ID, from its own objects (keys under the recorded upload's uploads/<id>/ are read under this upload's)
       --dry-run                    Show what would be downloaded without actually downloading
       --files strings              Comma-separated file paths to download: the recorded path, a unique path suffix, or a unique file name (as restore --file)

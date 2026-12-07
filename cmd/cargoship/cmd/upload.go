@@ -1870,7 +1870,9 @@ func planIncremental(ctx context.Context, prevManifestPath, absPath string, fetc
 // the version its state names, under the --allow-mixed-roots its upload was
 // run with (resumedMixedRootsRule); way says which.
 func refuseMixedRoot(w io.Writer, prev *manifest.Manifest, absPath string, rule mixedRootsRule, way incrementalWay) error {
-	here := &manifest.Manifest{UploadID: "this upload", SourcePath: filepath.ToSlash(absPath)}
+	// absPath as the OS spells it: a Windows UNC root, `\\srv\share`, is
+	// one whatever its files (#1833 review).
+	here := &manifest.Manifest{UploadID: "this upload", SourcePath: absPath}
 	roots := manifest.MixedSourceRoots([]*manifest.Manifest{prev, here})
 	if roots == nil {
 		return nil

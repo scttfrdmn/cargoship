@@ -50,6 +50,7 @@ func NewSyncCmd() *cobra.Command {
 		trustPlaintext   bool   // #1629: --trust-plaintext-manifest
 		jsonOut          bool   // #1279: print jsonRes on stdout at the end
 		jsonRes          uploadResult
+		excludes         []string // #1784: --exclude, a watch path's exclude_patterns
 	)
 
 	cmd := &cobra.Command{
@@ -83,6 +84,10 @@ not detected. Use --force for a full re-upload when you need certainty.
 --force uploads every file again as a full version that reuses nothing stored
 before. It stays in the source's dataset as its newest version, so restore and
 prune see one history; earlier versions are kept until you prune them.
+
+--exclude leaves out the paths a pattern matches, as a ghostship watch path's
+exclude_patterns does. Pass the same patterns on every sync of a source: a sync
+without one backs up what it left out as new files.
 
 A source directory that holds no files is refused, since an unmounted share
 or a missing container bind mount looks exactly like one: a first sync of it
@@ -138,6 +143,9 @@ version instead.
 			// #1450: a share of the previous version's files.
 			if maxDeletePercent < 1 || maxDeletePercent > 100 {
 				return fmt.Errorf("%w: --max-delete-percent must be 1-100, got %d", ErrUsage, maxDeletePercent)
+			}
+			if err := validateExcludes(excludes); err != nil { // #1784
+				return err
 			}
 			// #989/#990: the config file's storage.kms_key_id is the --kms-key-id
 			// default, as for upload. It used to be set on the pipeline config apart
@@ -351,7 +359,7 @@ version instead.
 				fmt.Println("\n🔍 Scanning local filesystem...")
 			}
 
-			tree, err := manifest.ScanLocalTree(absPath, nil)
+			tree, err := manifest.ScanLocalTree(absPath, excludes) // #1784
 			if err != nil {
 				return fmt.Errorf("failed to scan local files: %w", err)
 			}
@@ -522,6 +530,7 @@ version instead.
 				sourcePath:       absPath,
 				sourceLink:       root.Link(), // #1359
 				includeFiles:     includeFiles,
+				excludePatterns:  excludes,         // #1784: a full sync's pipeline scans the tree itself
 				fileChecksums:    !noFileChecksums, // #725: on unless explicitly disabled
 				syncType:         syncType,
 				previousUploadID: previousUploadID,
@@ -678,6 +687,11 @@ version instead.
 	cmd.Flags().BoolVar(&jsonOut, "json", false, uploadJSONFlagHelp) // #1279
 	// Issue #520: writer isolation (fleet).
 	cmd.Flags().StringVar(&writerID, "writer-id", "", "Writer identity for fleet isolation: objects go under writers/<id>/. 'auto' derives a stable per-host id; empty = single-writer layout (default)")
+	// #1784: a ghostship watch path's exclude_patterns, so the full version a
+	// fleet refusal names backs up what the agent's cycles do.
+	cmd.Flags().StringArrayVar(&excludes, "exclude", nil,
+		"Leave out paths matching this pattern, as a ghostship watch path's exclude_patterns: matched relative to "+
+			"SOURCE_DIR, a pattern without / matches any path segment (a directory and all under it). Repeatable")
 
 	return cmd
 }
@@ -1236,13 +1250,24 @@ type parentDataLostError struct {
 	bucket, prefix, uploadID string
 	lost                     []string // sorted
 	named                    int      // the data objects its manifest names under its own root
+	// fleetWay is set for an agent cycle's refusal (fleetDataLost): the
+	// fleetForceSync that uploads a full version as the watch path is
+	// configured. "" for a plain sync, whose own --force does.
+	fleetWay string
 }
 
 func (e *parentDataLostError) Error() string {
+	again := " and sync again, which builds on the version before it"
+	full := "run `cargoship sync --force` to upload every file as a full version of the dataset"
+	if e.fleetWay != "" {
+		// #1828 review: a bare `cargoship sync --force` scans with no
+		// excludes, so its full version backed up what the watch path's
+		// exclude_patterns keep out, without its encryption (#1784).
+		again, full = "; the next cycle builds on the version before it", e.fleetWay
+	}
 	return fmt.Sprintf("upload %s, the version this sync builds on, %s. %s A version built on it would record its "+
-		"files as stored, and they wouldn't restore, so nothing was recorded. %s and sync again, which builds on the "+
-		"version before it. Or run `cargoship sync --force` to upload every file as a full version of the dataset",
-		e.uploadID, e.what(), lostDataCauses, sentence(e.ifInterrupted()))
+		"files as stored, and they wouldn't restore, so nothing was recorded. %s%s. Or %s",
+		e.uploadID, e.what(), lostDataCauses, sentence(e.ifInterrupted()), again, full)
 }
 
 // cacheWarning is the heartbeat warning of a cycle that builds a full

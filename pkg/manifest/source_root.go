@@ -38,19 +38,28 @@ func OutsideSourceRoot(m *Manifest) OutsideRoot {
 // (#1735 review).
 //
 // Paths are compared in clean slash form (cleanSlash), so a root recorded
-// relative or unclean holds the paths the scanner walked under it.
+// relative or unclean holds the paths the scanner walked under it. A root
+// judged a Windows one (windowsRoot) makes `\` a separator in each path, and
+// so does a path judged one itself (windowsPath): a Windows writer's relative
+// root, such as "data", says nothing of its OS, but its files' paths do,
+// "data\x.txt" (#1785). So do they of a root spelled as a UNC path
+// (uncRoot).
 func FilesOutsideRoot(sourcePath string, files []FileEntry) OutsideRoot {
 	if sourcePath == "" {
 		return OutsideRoot{}
 	}
-	win := windowsSourcePath(sourcePath)
-	root := cleanSlash(win, sourcePath)
+	win, unc := windowsRoot(sourcePath), uncRoot(sourcePath, files)
+	root, winRoot := cleanUNC(slashed(win, sourcePath), unc), cleanUNC(slashed(true, sourcePath), unc)
 	out := OutsideRoot{SourcePath: sourcePath}
 	for _, f := range files {
 		if f.S3Key == "" {
 			continue // never stored, so never restored (#902)
 		}
-		if underRoot(root, cleanSlash(win, f.Path)) {
+		r, w := root, win
+		if !w && windowsPath(f.Path) {
+			r, w = winRoot, true
+		}
+		if underRoot(r, cleanSlash(w, f.Path)) {
 			continue
 		}
 		out.Files++
@@ -68,23 +77,98 @@ func FilesOutsideRoot(sourcePath string, files []FileEntry) OutsideRoot {
 // as `ghostship run ./my-data` records "./my-data" with files under
 // "my-data/", or "/srv/./data" with files under "/srv/data/", is then equal
 // to the paths walked under it (#1735 review).
+//
+// A path spelled as a UNC one, with exactly two leading slashes, keeps
+// them, which path.Clean would make one: `//srv/share/x` isn't the POSIX
+// path /srv/share/x (#1785). A Windows writer records a UNC root's files so,
+// as `\\srv\share\x` before v0.45.0 and as `//srv/share/x` since (#1047),
+// and a POSIX scanner records its files cleaned. A root is judged by its
+// files too (uncRoot), since a POSIX root may be spelled so.
 func cleanSlash(win bool, p string) string {
+	return cleanUNC(slashed(win, p), true)
+}
+
+// slashed is p with "/" for its separators: a Windows path's (win) `\` on
+// any OS, and otherwise the OS's own, as filepath.ToSlash slashes them.
+func slashed(win bool, p string) string {
 	if win {
-		p = strings.ReplaceAll(p, `\`, "/")
-	} else {
-		p = filepath.ToSlash(p)
+		return strings.ReplaceAll(p, `\`, "/")
 	}
-	return path.Clean(p)
+	return filepath.ToSlash(p)
+}
+
+// uncSpelled reports whether p, slashed, starts with exactly two slashes,
+// as a UNC path does. "///srv" is /srv.
+func uncSpelled(p string) bool {
+	return strings.HasPrefix(p, "//") && !strings.HasPrefix(p, "///")
+}
+
+// cleanUNC is p, slashed, cleaned, keeping the two leading slashes of a
+// path spelled as a UNC one when unc says it is one.
+func cleanUNC(p string, unc bool) string {
+	unc = unc && uncSpelled(p)
+	p = path.Clean(p)
+	if unc {
+		p = "/" + p
+	}
+	return p
+}
+
+// uncRoot reports whether sourcePath, the source root of files, is a UNC
+// path (#1833 review). `\\srv\share` is one: only Windows spells a path so.
+// `//srv/share`, as a Windows writer has recorded a UNC root since v0.45.0
+// (#1047), is one only when a stored file of it is spelled as one too. A
+// ghostship writer on POSIX recorded its root as configured before v0.52.0,
+// so `//Volumes/data` too, which POSIX reads as /Volumes/data, and its
+// scanner the files under it cleaned, as /Volumes/data/x.txt.
+func uncRoot(sourcePath string, files []FileEntry) bool {
+	if !uncSpelled(strings.ReplaceAll(sourcePath, `\`, "/")) {
+		return false
+	}
+	if strings.HasPrefix(sourcePath, `\\`) {
+		return true
+	}
+	for i := range files {
+		if f := &files[i]; f.S3Key != "" && uncSpelled(strings.ReplaceAll(f.Path, `\`, "/")) {
+			return true
+		}
+	}
+	return false
+}
+
+// rootKey is sourcePath, a source root, in the clean slash form
+// FilesOutsideRoot compares its files with, read as a UNC path when unc says
+// it is one (uncRoot): one key for every spelling of a root.
+func rootKey(sourcePath string, unc bool) string {
+	return cleanUNC(slashed(windowsRoot(sourcePath), sourcePath), unc)
+}
+
+// windowsRoot reports whether a source root is a Windows one, whose `\` is a
+// separator on any OS: an absolute Windows path (windowsSourcePath), a
+// drive-relative one ("C:foo"), or one judged so by windowsPath, as `.\data`
+// or "data\" (#1785).
+func windowsRoot(p string) bool {
+	return windowsSourcePath(p) || hasDrive(p) || windowsPath(p)
+}
+
+// windowsPath reports whether p is spelled as only a Windows writer spells a
+// path: with `\` and no "/" (#1785). A POSIX name may hold a `\`, but the
+// scanner records a path under its root with "/" on a POSIX writer, so only a
+// name at the top of a relative root is read wrong, and only when its `\`
+// moves it in or out of the root.
+func windowsPath(p string) bool {
+	return strings.Contains(p, `\`) && !strings.Contains(p, "/")
 }
 
 // underRoot reports whether p is root or under it, both in cleanSlash form.
-// A root of "." holds every relative path that doesn't leave it.
+// A root of "." holds every relative path that doesn't leave it, and a root
+// of "/" every absolute one but a UNC path.
 func underRoot(root, p string) bool {
 	switch root {
 	case ".":
 		return !path.IsAbs(p) && p != ".." && !strings.HasPrefix(p, "../")
 	case "/":
-		return path.IsAbs(p)
+		return path.IsAbs(p) && !strings.HasPrefix(p, "//")
 	}
 	return p == root || strings.HasPrefix(p, root+"/")
 }

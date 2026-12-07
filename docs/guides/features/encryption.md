@@ -113,6 +113,12 @@ delete any you find.
 - **`ghostship run`** takes `--kms-key-id` and `--encrypt-manifest`, or
   `s3_config.kms_key_id` and `encrypt_manifest: true` in its fleet config. A signed
   config that drops either is refused unless it sets `allow_scope_expansion: true`.
+  Since v0.52.0 a cycle also refuses to write the next version of an encrypted
+  dataset with weaker encryption than that dataset's newest version, as `sync`
+  does ([#1641](https://github.com/scttfrdmn/cargoship/issues/1641)). Put the setting back, or, to drop it on
+  purpose, set `drop_encryption: true` on the watch path and re-sign the config
+  (`--drop-encryption` in flag mode): the next cycle starts a new dataset. See
+  [Encryption](/enterprise/ghost-ship#encryption).
   Writers provisioned before v0.46.0 need their IAM policy regenerated
   (`cargoship ghostship iam-policy --kms-key-arn …`) before they can use a key.
 
