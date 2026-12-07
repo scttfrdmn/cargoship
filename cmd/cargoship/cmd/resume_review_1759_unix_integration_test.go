@@ -62,7 +62,7 @@ func TestResume_AnEncryptedVersionHoldsTheNumber(t *testing.T) {
 			// Another upload of the source on the same version, encrypted, is
 			// version 3, the number the interrupted one has.
 			_, err := e.upload(t, copySource(t, u.src), u.prefix, "--incremental", "--prev-manifest", prev,
-				"--direct-upload=false", "--kms-key-id", e.newKey(t), "--encrypt-manifest")
+				"--direct-upload=false", "--kms-key-id", e.newKey(t), "--encrypt-manifest", "--allow-mixed-roots")
 			require.NoError(t, err)
 			taken := e.newUploadID(t, u.prefix, u.root, u.parent, u.id)
 			m, err := manifest.DownloadFromS3WithDecryption(ctx, e.s3, e.kms, e.bucket, u.prefix, taken)
@@ -213,7 +213,8 @@ func TestResumedParent_SavesTheSnapshotItTakes(t *testing.T) {
 func TestUploadResume_RefusesATakenVersionNumber(t *testing.T) {
 	e := newUploadEmulator(t)
 	u, prev := interruptedIncrementalCmd(t, e, "resume-1759-taken")
-	_, err := e.upload(t, copySource(t, u.src), u.prefix, "--incremental", "--prev-manifest", prev, "--direct-upload=false")
+	_, err := e.upload(t, copySource(t, u.src), u.prefix, "--incremental", "--prev-manifest", prev, "--direct-upload=false",
+		"--allow-mixed-roots")
 	require.NoError(t, err)
 	taken := e.newUploadID(t, u.prefix, u.root, u.parent, u.id)
 	before := e.keys(t, u.prefix+"/uploads/"+u.id)
