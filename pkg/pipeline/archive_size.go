@@ -3,6 +3,7 @@ package pipeline
 import (
 	"fmt"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
@@ -92,10 +93,22 @@ func (j *Job) uncompressedSize() int64 {
 // A split file's part can't be re-cut, so a split file that changed size fails
 // its chunk instead.
 func (s *ArchiverStage) warnChangedSize(file chunking.File, size int64) {
+	warnChangedSizeOnce(&s.warnedSize, file, size)
+}
+
+// warnChangedSize is the archiver's warning for a file uploaded as its own
+// object (#1822 review round 1), which is sent at its size when it is read
+// (#1015).
+func (s *DirectUploaderStage) warnChangedSize(file chunking.File, size int64) {
+	warnChangedSizeOnce(&s.warnedSize, file, size)
+}
+
+// warnChangedSizeOnce is warnChangedSize, once a path in warned.
+func warnChangedSizeOnce(warned *sync.Map, file chunking.File, size int64) {
 	if file.TotalParts > 1 || size == file.Size {
 		return
 	}
-	if _, said := s.warnedSize.LoadOrStore(file.Path, true); said {
+	if _, said := warned.LoadOrStore(file.Path, true); said {
 		return
 	}
 	fmt.Fprintf(os.Stderr, "⚠️  %q changed size during the upload (%d bytes when scanned, %d when read): "+

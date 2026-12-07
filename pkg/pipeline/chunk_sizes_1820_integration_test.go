@@ -121,3 +121,76 @@ func TestUpload_ChunkSizesAreTheBytesArchived(t *testing.T) {
 		})
 	}
 }
+
+// TestUpload_DirectSizesAreTheBytesSent pins #1822 review round 1 (I1) end to
+// end. A file uploaded as its own object is sent at its size when it is read,
+// and its manifest entry records that size (#1015), but the budget ledger and
+// Result.TotalBytes kept the scan's size, and nothing warned: the review's
+// probe scanned 4000 bytes, recorded 1051576, and said nothing. They now
+// count the bytes sent, and the upload warns of the file.
+func TestUpload_DirectSizesAreTheBytesSent(t *testing.T) {
+	bucket := os.Getenv("CARGOSHIP_TEST_BUCKET")
+	if bucket == "" {
+		bucket = "cargoship-pipeline-test"
+	}
+	region := os.Getenv("AWS_REGION")
+	if region == "" {
+		region = "us-east-1"
+	}
+	ctx := context.Background()
+	awsCfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
+	require.NoError(t, err)
+	client := s3.NewFromConfig(awsCfg, func(o *s3.Options) { o.UsePathStyle = substrateURL != "" })
+
+	src := t.TempDir()
+	for _, name := range []string{"a.dat", "b.dat"} {
+		require.NoError(t, os.WriteFile(filepath.Join(src, name), bytes.Repeat([]byte("s"), 4000), 0o600))
+	}
+	grown := make([]byte, 1_051_576)
+	_, err = rand.Read(grown)
+	require.NoError(t, err)
+	after := map[string][]byte{"a.dat": grown}
+	changed := map[string]bool{}
+
+	cfg := DefaultUploadConfig()
+	cfg.ScannerWorkers, cfg.UploaderWorkers = 1, 1
+	cfg.S3Bucket, cfg.S3Prefix, cfg.S3Region, cfg.S3Client = bucket, fmt.Sprintf("direct-sizes-1822-%d", time.Now().UnixNano()), region, client
+	cfg.SourcePath = src
+	cfg.ForceDirectUpload = true
+	p, err := NewPipeline(cfg)
+	require.NoError(t, err)
+	p.scanVisited = func(path string) {
+		name := filepath.Base(path)
+		if data, ok := after[name]; ok && !changed[name] {
+			changed[name] = true
+			require.NoError(t, os.WriteFile(path, data, 0o600))
+		}
+	}
+	var result *Result
+	said := captureStderr(t, func() {
+		result, err = p.Run(ctx, src)
+	})
+	require.NoError(t, err)
+	require.True(t, result.Success, "errors: %v", result.Errors)
+	require.True(t, changed["a.dat"], "the walk visits a.dat")
+
+	m, err := manifest.DownloadFromS3(ctx, client, bucket, cfg.S3Prefix, result.UploadID)
+	require.NoError(t, err)
+	require.True(t, m.IsDirectUpload(), "the files are stored as their own objects")
+	var recorded int64
+	for _, f := range m.Files {
+		recorded += f.Size
+	}
+	require.Equal(t, int64(len(grown)+4000), recorded, "the file entries record the bytes sent (#1015)")
+
+	var ledger int64
+	for _, c := range result.StoredByClass {
+		ledger += c.Bytes
+	}
+	assert.Equal(t, recorded, ledger, "the budget ledger counts the bytes sent, not the scan's 8000")
+	assert.Equal(t, recorded, result.TotalBytes, "and so does the result's total")
+	assert.Equal(t, int64(8000), result.Progress.StoredBytes,
+		"the resume state's completed bytes are in the scan's measure, as its total is")
+	assert.Equal(t, 1, strings.Count(said, fmt.Sprintf("%q changed size during the upload (4000 bytes when scanned, %d when read)",
+		filepath.Join(src, "a.dat"), len(grown))), said)
+}
