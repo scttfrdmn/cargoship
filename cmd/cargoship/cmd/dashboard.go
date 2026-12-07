@@ -112,10 +112,13 @@ func dashboardPreRunE(cmd *cobra.Command, args []string) error {
 	if len(set) == 0 {
 		return nil
 	}
-	flags := strings.Join(set, " and ")
-	return fmt.Errorf("%w: %s apply only to an S3 target's views (Inventory, Analyze, Fleet), and no S3 target was given; "+
+	flags, verb := strings.Join(set, " and "), "apply"
+	if len(set) == 1 { // #1632
+		verb = "applies"
+	}
+	return fmt.Errorf("%w: %s %s only to an S3 target's views (Inventory, Analyze, Fleet), and no S3 target was given; "+
 		"the cost views use the credentials and region the budget gates use. Pass s3://bucket[/prefix], or drop %s",
-		ErrUsage, flags, flags)
+		ErrUsage, flags, verb, flags)
 }
 
 // runDashboard starts the TUI dashboard.
@@ -213,7 +216,6 @@ func (d dashFleet) ListWriters(ctx context.Context) ([]tui.WriterSummary, error)
 			Sources:          len(st.Sources),
 			CargoshipVersion: printable(st.CargoshipVersion),
 			ConfigVersion:    st.ConfigVersion,
-			ConfigError:      printable(st.ConfigError),
 			LastError:        writerLastError(st), // fleet status's LAST ERROR (#1418, #1613)
 			UpdatedAt:        st.CheckedInAt(),    // #1418: not later than S3 stored it
 		})

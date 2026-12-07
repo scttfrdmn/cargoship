@@ -53,7 +53,8 @@ func newGhostshipIAMPolicyCmd() *cobra.Command {
 		kmsKeyARN string
 		output    string
 		writeOnly bool
-		underBase bool // #997
+		underBase bool   // #997
+		region    string // #1763
 	)
 	cmd := &cobra.Command{
 		Use:   "iam-policy S3_URL",
@@ -92,6 +93,12 @@ the managed policy 'ghostship init --mint' created). With --kms-key-arn it
 also grants kms:GenerateDataKey and kms:Decrypt on that one key (AWS requires both to
 multipart-upload SSE-KMS objects).
 
+The policy's ARNs are in the AWS partition of the --kms-key-arn, else of --region
+(arn:aws-cn:s3:::... for cn-north-1, arn:aws-us-gov:s3:::... for us-gov-west-1), else
+of the region the AWS SDK finds, else of us-east-1, which is in aws. A --region and a
+--kms-key-arn in different partitions, and a --region not written in lower case with
+no spaces, are usage errors; a profile it can't load is an error.
+
 Examples:
   cargoship ghostship iam-policy s3://my-bucket/backups --writer-id lab-nas-1
   cargoship ghostship iam-policy s3://my-bucket/backups --writer-id auto \
@@ -104,7 +111,7 @@ Examples:
 			}
 			resolvedWriterID, err := pipeline.ResolveWriterID(writerID)
 			if err != nil {
-				return fmt.Errorf("invalid --writer-id: %w", err)
+				return fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err) // #1651: it exited 1
 			}
 			eff := iamPolicyDataPrefix(prefix, resolvedWriterID, underBase)
 			var ctrl string
@@ -116,10 +123,19 @@ Examples:
 				ctrl = fleet.ControlPrefix(prefix, resolvedWriterID)
 			}
 
+			policyRegion, err := writerPolicyRegion(cmd.Context(), "", region, kmsKeyARN) // #1763
+			if err != nil {
+				return err
+			}
 			policy, err := fleet.WriterIAMPolicy(fleet.WriterPolicyOptions{
 				Bucket: bucket, DataPrefix: eff, ControlPrefix: ctrl, KMSKeyARN: kmsKeyARN, WriteOnly: writeOnly,
+				Region: policyRegion,
 			})
-			if errors.Is(err, fleet.ErrIAMMetacharacter) { // #1613: a base with no writer id isn't ValidateBase'd
+			// #1613: a base with no writer id isn't ValidateBase'd. #1651: a
+			// --kms-key-arn that isn't a key ARN went into the policy. #1763:
+			// a --region and a --kms-key-arn in different partitions, or a
+			// --region not written as one.
+			if isWriterPolicyUsage(err) {
 				return fmt.Errorf("%w: %w", ErrUsage, err)
 			}
 			if err != nil {
@@ -151,9 +167,13 @@ Examples:
 		"Scope data to PREFIX/writers/<id>/, where 'cargoship sync --writer-id' and 'ghostship run SOURCE_DIR S3_URL' write, "+
 			"instead of the bucket-root writers/<id>/ a --config-url agent writes to")
 	cmd.Flags().StringVar(&writerID, "writer-id", "", "Writer identity to scope the policy to (writers/<id>/). 'auto' derives a stable per-host id; empty scopes to the base prefix")
-	cmd.Flags().StringVar(&kmsKeyARN, "kms-key-arn", "", "KMS key ARN for encrypted uploads; adds kms:GenerateDataKey and kms:Decrypt (only through S3 with --write-only) scoped to that key")
+	cmd.Flags().StringVar(&kmsKeyARN, "kms-key-arn", "", "KMS key ARN for encrypted uploads (arn:aws:kms:REGION:ACCOUNT:key/KEY-ID, not an alias); "+
+		"adds kms:GenerateDataKey and kms:Decrypt (only through S3 with --write-only) scoped to that key")
 	cmd.Flags().StringVarP(&output, "output", "o", "", "Write the policy JSON to this file instead of stdout")
 	cmd.Flags().BoolVar(&writeOnly, "write-only", false, "Emit the strict write-only policy: only PutObject and PutObjectTagging on data, GetObject only on its own manifests, and kms:Decrypt only through S3")
+	cmd.Flags().StringVarP(&region, "region", "r", "", "AWS region of the bucket, whose partition the policy's ARNs are in (arn:aws-cn:… for cn-*, "+
+		"arn:aws-us-gov:… for us-gov-*) (default: the --kms-key-arn's partition, else that of AWS_REGION, the profile or the config "+
+		"file's aws.region, else of us-east-1, which is in aws)")
 	return cmd
 }
 
@@ -240,7 +260,7 @@ Examples:
 				_, _ = fmt.Fprintf(out, "WARNING: %s\n", k)
 			}
 			var errCount, warnCount int
-			for _, is := range launch.ValidateConfig(cfg) {
+			for _, is := range validateGhostshipConfig(cfg) { // #1650
 				if is.Severity == launch.SeverityError {
 					errCount++
 				} else {
@@ -524,7 +544,7 @@ Example:
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "ERROR: %s\n", k)
 			}
 			var errCount int
-			for _, is := range launch.ValidateConfig(cfg) {
+			for _, is := range validateGhostshipConfig(cfg) { // #1650
 				if is.Severity == launch.SeverityError {
 					errCount++
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "ERROR: %s: %s\n", is.Field, is.Message)

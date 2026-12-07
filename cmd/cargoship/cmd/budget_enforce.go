@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/config"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
@@ -19,7 +21,14 @@ import (
 //
 // With no budget store at all there is no budget to enforce, so a load failure
 // only warns on warn and returns a nil manager (enforceBudgetCaps is then a no-op).
+//
+// A config file that sets a budget refuses too, as a usage error (#1694):
+// budgets aren't read from the file, so the command would run with none of
+// them enforced.
 func loadBudgetGate(ctx context.Context, warn io.Writer, action string) (*cost.Manager, error) {
+	if err := refuseFileBudgets(userSettings(), action); err != nil {
+		return nil, err
+	}
 	mgr, err := loadCostManager(ctx)
 	if err == nil {
 		return mgr, nil
@@ -30,6 +39,42 @@ func loadBudgetGate(ctx context.Context, warn io.Writer, action string) (*cost.M
 	}
 	_, _ = fmt.Fprintf(warn, "⚠️  budget check skipped: there is no budget store, and the cost manager could not load: %v\n", err)
 	return nil, nil
+}
+
+// fileBudgetSections are the cost_control sections that set a budget or its
+// alert in the config file. No command reads them: budgets live in the budget
+// store.
+var fileBudgetSections = []string{
+	"cost_control.project_budgets",
+	"cost_control.global_budget",
+	"cost_control.budget_periods",
+	"cost_control.max_monthly_budget",
+	"cost_control.alert_threshold",
+}
+
+// refuseFileBudgets refuses a budget-checked command, action, whose config
+// file s sets a budget (#1694). Such a budget isn't read, so the command ran
+// with it unenforced, and the warning every run gives was the only sign. Each
+// command that doesn't check budgets, budget set among them, keeps just that
+// warning.
+func refuseFileBudgets(s *config.FileSettings, action string) error {
+	var keys []string
+	for _, k := range s.CostControl {
+		for _, sec := range fileBudgetSections {
+			if k == sec || strings.HasPrefix(k, sec+".") {
+				keys = append(keys, k)
+				break
+			}
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: refusing to %s: %s sets %s, but CargoShip doesn't read budgets from the config file, "+
+		"so none of them would be enforced. Set each in the budget store with "+
+		"'cargoship budget set <project> --cost USD --volume GB' (or 'cargoship budget set --global'), "+
+		"then remove them from the file; or pass --ignore-budget to %s without the budget check",
+		ErrUsage, action, s.Path, summarizeKeys(keys), action)
 }
 
 // enforceBudgetCaps is the pre-write cost/volume gate (#629): it refuses an upload or
@@ -136,4 +181,14 @@ func gateObjects(ctx context.Context, cfg *pipeline.PipelineConfig, rootPath str
 		return int64(files)
 	}
 	return 0
+}
+
+// gateScanError refuses action when the scan that sizes source for the gate
+// failed with err (#1682). upload and create upload dropped that error and
+// priced the source at 0 bytes, so it passed every cap. Only the pipeline's
+// own scan, which fails on the same paths, kept such a source from being
+// uploaded unpriced.
+func gateScanError(action, source string, err error) error {
+	return fmt.Errorf("refusing to %s: the budget check can't size %s, so it can't price the %s: %w "+
+		"(pass --ignore-budget to %s without the budget check)", action, source, action, err, action)
 }

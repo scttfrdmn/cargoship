@@ -26,6 +26,14 @@ may have replaced an encrypted manifest (--encrypt-manifest), so download
 refuses it and writes nothing from it; --trust-plaintext-manifest accepts one
 you know is genuine. One written before v0.44.0 gets a warning.
 
+A version whose files don't share one source root (a chain uploaded from
+different directories, or such a chain a prune compacted) gets a warning. A
+download that would write a file outside the version's source root is
+refused, as restore is, with no selector or with one (--pattern '*' selects
+every file): such a file may be one a newer version replaced, and it would be
+written under its whole path. A selection under the root gets the warning
+only. --allow-mixed-roots downloads them anyway.
+
 Examples:
   # Download all files from an upload
   cargoship download s3://my-bucket/uploads/20261201-a1b2c3d4 ./restored
@@ -48,12 +56,13 @@ Examples:
 
 
 ```
-cargoship download S3_URL OUTPUT_DIR [flags]
+cargoship download S3_URL [OUTPUT_DIR] [flags]
 ```
 
 ### Options
 
 ```
+      --allow-mixed-roots          Download every file of a version whose chain's versions were uploaded from different source directories, or a prune compacted such a chain: files a newer version replaced come back, and an older directory's files are written under their whole path
       --allow-relocated            Read an upload copied or moved here whose manifest records another upload ID, from its own objects (keys under the recorded upload's uploads/<id>/ are read under this upload's)
       --dry-run                    Show what would be downloaded without actually downloading
       --files strings              Comma-separated file paths to download: the recorded path, a unique path suffix, or a unique file name (as restore --file)

@@ -38,7 +38,9 @@ or a missing container bind mount looks exactly like one: a first sync of it
 would store nothing, and a later one would record every file deleted (with
 --track-deletes) or report no changes. Pass --allow-empty-source when an empty
 directory is expected. A sync that would record more than --max-delete-percent
-(default 50) of the previous version's files deleted is refused too.
+(default 50) of the previous version's files deleted is refused too, and so is
+a --force version that would leave out more than that share of the dataset's
+files: they drop out of the dataset whether or not deletes are tracked.
 
 Examples:
   # First sync: uploads all files
@@ -91,7 +93,7 @@ cargoship sync SOURCE_DIR S3_URL [flags]
       --ignore-budget              Skip the pre-sync budget/volume cap check, including the refusal when the budget store can't be loaded (#991, #1078)
       --json                       Print one JSON result object on stdout when the run ends (progress and logs go to stderr)
       --kms-key-id string          AWS KMS key ID or ARN for encryption (data and manifests stored with SSE-KMS); default: the config file's storage.kms_key_id
-      --max-delete-percent int     Refuse a sync that records more than this share (1-100) of the previous version's files deleted; 100 turns the cap off (default 50)
+      --max-delete-percent int     Refuse a sync that records more than this share (1-100) of the previous version's files deleted, or a --force version that leaves out more than this share of the dataset's files; 100 turns the cap off (default 50)
       --no-file-checksums          Disable per-file content checksums (faster, but 'verify --deep' can't confirm per-file integrity)
       --project string             Project ID the sync's volume and cost count against ('cargoship budget set <project>'); empty = the global ceiling only
   -q, --quiet                      Quiet mode (minimal output)

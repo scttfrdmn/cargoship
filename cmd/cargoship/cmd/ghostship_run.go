@@ -22,6 +22,7 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/config"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/launch"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
@@ -32,6 +33,7 @@ func newGhostshipRunCmd() *cobra.Command {
 		configURL     string
 		publicKeyPath string
 		interval      time.Duration
+		minInterval   time.Duration // #1612 review: the floor; hidden, for tests
 		once          bool
 		flagWriterID  string
 		region        string
@@ -45,10 +47,16 @@ func newGhostshipRunCmd() *cobra.Command {
 		kmsKeyID      string // #990
 		encryptMan    bool   // #990
 
+		// #1632: the #1450 opt-ins of a single source (SOURCE_DIR S3_URL).
+		// A config sets them on each watch path.
+		allowEmptySource bool
+		maxDeletePercent int
+
 		noManifestCache  bool
 		manifestCacheDir string
 		baselineDir      string // #1027
 		strict           bool   // #1306: refuse a config with unknown keys
+		dropEncryption   bool   // #1641: a single source's drop_encryption
 	)
 	cmd := &cobra.Command{
 		Use:   "run [SOURCE_DIR S3_URL]",
@@ -83,6 +91,24 @@ verify against the ed25519 --public-key (the agent bakes only the public key). A
 unsigned, wrong-key, or tampered config is refused. Outbound-only: no inbound port.
 Stops cleanly on SIGINT/SIGTERM; --once runs a single cycle (for cron).
 
+With --config-url, one agent runs per writer and control prefix (#1614): it
+holds a lock in --config-baseline-dir while it runs, and a second one, --once
+included, exits 1 naming the host, pid and start time the first one recorded
+in its lock file.
+
+A cycle runs every scan_interval of the config (--config or --config-url), and a
+pulled config that changes it applies from the cycle that adopts it. --interval
+overrides it, with a warning in the log and in the heartbeat's config_warning;
+without either, a cycle runs hourly. --interval must be positive, except with
+--once. A --interval or scan_interval below 1m runs every minute, and a
+negative scan_interval is ignored, each with the same warning: validate-config
+and sign-config refuse such a scan_interval, but an agent that already runs
+one keeps backing up. For fleet monitor, which gives a writer twice its cycle
+(at most 7 days) when that is longer than its --threshold, the heartbeat
+reports the signed config's scan_interval (scan_interval_seconds) with
+--config-url, so a local --interval can't widen it; without a signed config,
+the cycle the agent runs (cycle_interval_seconds).
+
 A config key that no config field reads (a misspelling, such as exclude_pattern
 for exclude_patterns) is ignored, so each one is a warning naming its path and
 line. So are include_patterns, min_age and recursive on a watch path, which
@@ -104,6 +130,27 @@ Examples:
 			if shardCount < 1 || shardCount > 100 {
 				return fmt.Errorf("%w: --shard-count must be 1-100, got %d", ErrUsage, shardCount)
 			}
+			// #1632: checked as sync checks it. With a config, which sets them
+			// on each watch path, the flags are refused rather than dropped.
+			if configURL != "" || configPath != "" {
+				if err := flagsApplyOnly(cmd, "with SOURCE_DIR S3_URL: a config sets allow_empty_source and "+
+					"max_delete_percent on each watch path", "allow-empty-source", "max-delete-percent"); err != nil {
+					return err
+				}
+			} else if maxDeletePercent < 1 || maxDeletePercent > 100 {
+				return fmt.Errorf("%w: --max-delete-percent must be 1-100, got %d", ErrUsage, maxDeletePercent)
+			}
+			// #1650: time.NewTicker panicked on a non-positive one after the
+			// first cycle. --once runs one cycle, so its --interval is never
+			// used and isn't checked. A positive one below minInterval is
+			// raised to it, with a warning (cycleInterval, #1612 review): an
+			// agent deployed with one must still start.
+			if err := checkMinInterval(minInterval, minScanInterval); err != nil {
+				return err
+			}
+			if !once && interval <= 0 {
+				return fmt.Errorf("%w: --interval must be positive, got %s (#1650)", ErrUsage, interval)
+			}
 			// #692: fail here, naming the file, rather than letting the AWS SDK fall
 			// through to EC2 IMDS and time out on an error that points nowhere near a
 			// credentials file the container user cannot read.
@@ -111,6 +158,10 @@ Examples:
 				return err
 			}
 			if err := validateShardStrategy(shardStrategy); err != nil { // #1348: exit 2
+				return err
+			}
+			// #1651: sync's and migrate's check. 99 ran every cycle.
+			if err := validateCompressionLevel(compression); err != nil {
 				return err
 			}
 			// #1459: the config file's storage.kms_key_id and
@@ -149,6 +200,11 @@ Examples:
 			if encryptMan && kmsKeyID == "" && singleSource {
 				return fmt.Errorf("%w: --encrypt-manifest requires --kms-key-id (or storage.kms_key_id in the config file) to be set", ErrUsage)
 			}
+			// #1641: a config says so on each watch path, where it is signed.
+			if dropEncryption && !singleSource {
+				return fmt.Errorf("%w: --drop-encryption applies only with SOURCE_DIR S3_URL: a config sets drop_encryption: "+
+					"true on each watch path, where it is signed", ErrUsage)
+			}
 			d := runDefaults{
 				region: region, storageClass: storageClass, shardCount: shardCount,
 				shardStrategy: shardStrategy, compression: compression, trackDeletes: trackDeletes,
@@ -159,10 +215,14 @@ Examples:
 			var (
 				writerID      string
 				sources       []syncRunParams
-				effInterval   = interval
 				configVersion int
 				configError   string
 				err           error
+
+				// #1612: the cycle interval, and why it isn't the config's
+				// scan_interval or --interval, for the log and the heartbeat.
+				// This is the flag mode's; a config's replaces it below.
+				effInterval, intervalWarning = cycleInterval(interval, cmd.Flags().Changed("interval"), 0, minInterval)
 
 				// Set only in --config-url (pull) mode, so a per-cycle refresh can
 				// re-pull + re-verify the config against the same key/prefix, and
@@ -172,6 +232,9 @@ Examples:
 				// The pulled config refused at startup in favour of the baseline;
 				// --once reports it as the run's error (#1027).
 				startupRefusal error
+				// #1614: a save found a newer baseline, saved by another
+				// process for this writer; the next refresh reloads it first.
+				reloadBaseline bool
 				// #1425: how the config adopted at startup widens the scope of
 				// the one saved before it (allow_scope_expansion let it), logged
 				// as a refresh logs its widenings. Under --once (cron) every
@@ -255,6 +318,29 @@ Examples:
 				puller = &configPuller{s3: s3Client, bucket: bucket, controlPrefix: fleet.ControlPrefix(base, writerID),
 					writerID: writerID, pub: pub, store: store, defaults: d, strict: strict}
 
+				// #1614: one agent per writer, for as long as it runs. Two (a
+				// cron --once beside a daemon) shared the writer's baseline, and
+				// the one on an older config could save it over the newer one,
+				// which a restart then accepted.
+				lock, lErr := store.Lock(puller.control(), writerID)
+				var held *fleet.BaselineLockedError
+				switch {
+				case errors.As(lErr, &held):
+					return fmt.Errorf("%w, so another `ghostship run` for this writer is running. A writer runs one agent "+
+						"at a time: two share its baseline, and the one on an older config could save it over the newer one "+
+						"(#1614). Stop the other agent, or let it run the cycles; a --once beside a daemon isn't needed", lErr)
+				case errors.Is(lErr, fleet.ErrBaselineDirUnwritable):
+					// No agent can save a baseline there either, so none can
+					// replace a newer one; a config this one can't save is
+					// refused below (#1419).
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v; running without the lock that keeps a second agent "+
+						"for this writer from running (#1614). Make %s writable by the agent's user\n", lErr, store.Dir())
+				case lErr != nil:
+					return fmt.Errorf("lock this writer's baseline: %w", lErr)
+				default:
+					defer func() { _ = lock.Close() }()
+				}
+
 				// #1027: check the pulled config against the last one this writer
 				// adopted, persisted across restarts, not only against one held in
 				// memory since this process started. If it is refused, run that
@@ -274,6 +360,7 @@ Examples:
 					// next start checks against an older one, or none at all.
 					if sErr := puller.save(next, lastGood); sErr != nil {
 						next, pErr = nil, puller.unsavedRefusal(next.cfg.Version, ref, sErr)
+						reloadBaseline = errors.Is(sErr, fleet.ErrBaselineSuperseded)
 					}
 				}
 				switch {
@@ -301,9 +388,7 @@ Examples:
 				for _, w := range running.warnings {
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", w)
 				}
-				if !cmd.Flags().Changed("interval") && running.cfg.ScanInterval > 0 {
-					effInterval = running.cfg.ScanInterval
-				}
+				effInterval, intervalWarning = cycleInterval(interval, cmd.Flags().Changed("interval"), running.cfg.ScanInterval, minInterval)
 			} else if configPath != "" {
 				if len(args) != 0 {
 					return fmt.Errorf("%w: --config takes no positional args (got %d); use either --config or SOURCE_DIR S3_URL", ErrUsage, len(args))
@@ -324,7 +409,7 @@ Examples:
 				if err := checkInertKeys(cmd.ErrOrStderr(), "config "+configPath, inert, strict); err != nil {
 					return err
 				}
-				issues := launch.ValidateConfig(cfg)
+				issues := launch.ValidateConfig(cfg) // a bad scan_interval is a warning here (cycleInterval, #1612)
 				if hasConfigErrors(issues) {
 					for _, is := range issues {
 						if is.Severity == launch.SeverityError {
@@ -342,9 +427,7 @@ Examples:
 				for _, w := range warnings {
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", w)
 				}
-				if !cmd.Flags().Changed("interval") && cfg.ScanInterval > 0 {
-					effInterval = cfg.ScanInterval
-				}
+				effInterval, intervalWarning = cycleInterval(interval, cmd.Flags().Changed("interval"), cfg.ScanInterval, minInterval)
 			} else {
 				if len(args) != 2 {
 					return fmt.Errorf("%w: require SOURCE_DIR and S3_URL, or use --config", ErrUsage)
@@ -379,11 +462,15 @@ Examples:
 					region: region, writerID: writerID, projectID: writerID, storageClass: storageClass, shardCount: shardCount,
 					shardStrategy: shardStrategy, compressionLevel: compression, trackDeletes: trackDeletes,
 					tagChunks: tagChunks, enc: syncEncryption{kmsKeyID: kmsKeyID, encryptManifest: encryptMan},
+					allowEmptySource: allowEmptySource, maxDeletePercent: maxDeletePercent, guardFlagOptIns: true, // #1632
 				}}
 			}
 
 			if len(sources) == 0 {
 				return fmt.Errorf("no sources to back up (config has no watch_paths)")
+			}
+			if dropEncryption { // #1641: the single source's; with a config it is refused above
+				sources[0].dropEncryption = true
 			}
 
 			// #629: per-writer cap gate. Build the cost manager once; nil = enforcement
@@ -443,17 +530,49 @@ Examples:
 			var refreshConfig func(context.Context)
 			if puller != nil {
 				refreshConfig = func(ctx context.Context) {
-					next, rErr := puller.pull(ctx, running.reference())
-					if rErr == nil {
-						// #1419: as at startup, a config that can't be saved isn't adopted.
-						if sErr := puller.save(next, running); sErr != nil {
-							rErr = puller.unsavedRefusal(next.cfg.Version, running.reference(), sErr)
+					// #1614: once a save found a newer baseline, saved by another
+					// process for this writer, the pulled config is checked against
+					// that baseline, and a refused one falls back to its config,
+					// not to the older one running.
+					ref, fallback := running.reference(), running
+					if reloadBaseline {
+						r, lg, note, bErr := puller.baseline()
+						if bErr != nil {
+							configError = bErr.Error()
+							logger.Warn("could not reload this writer's baseline; keeping the running config", "err", bErr, "running_version", configVersion)
+							return
+						}
+						reloadBaseline = false
+						if note != "" {
+							logger.Warn("reloaded baseline", "note", note)
+						}
+						if r != nil {
+							ref = r
+							logger.Info("reloaded this writer's baseline", "baseline_version", r.cfg.Version, "running_version", configVersion)
+						}
+						if lg != nil {
+							fallback = lg
 						}
 					}
+					next, rErr := puller.pull(ctx, ref)
+					if rErr == nil {
+						// #1419: as at startup, a config that can't be saved isn't adopted.
+						if sErr := puller.save(next, fallback); sErr != nil {
+							rErr = puller.unsavedRefusal(next.cfg.Version, ref, sErr)
+							reloadBaseline = errors.Is(sErr, fleet.ErrBaselineSuperseded)
+						}
+					}
+					refusal := ""
 					if rErr != nil {
-						configError = rErr.Error()
-						logger.Warn("config refresh refused; keeping last-good", "err", rErr, "running_version", configVersion)
-						return
+						refusal = rErr.Error()
+						if fallback == running {
+							configError = refusal
+							logger.Warn("config refresh refused; keeping last-good", "err", rErr, "running_version", configVersion)
+							return
+						}
+						logger.Warn("config refresh refused; running the config in this writer's reloaded baseline", "err", rErr,
+							"version", fallback.cfg.Version, "running_version", configVersion)
+						next = fallback
 					}
 					attachClients(next.sources)
 					changed := !bytes.Equal(next.raw, running.raw)
@@ -471,10 +590,19 @@ Examples:
 							logger.Warn(unboundSignatureWarning)
 						}
 					}
+					// #1612: the loop re-arms its timer when this changes it.
+					prevInterval, prevWarning := effInterval, intervalWarning
+					effInterval, intervalWarning = cycleInterval(interval, cmd.Flags().Changed("interval"), next.cfg.ScanInterval, minInterval)
+					if effInterval != prevInterval {
+						logger.Info("adopted a new scan_interval", "interval", effInterval.String(), "previous_interval", prevInterval.String())
+					}
+					if intervalWarning != "" && intervalWarning != prevWarning && !once {
+						logger.Warn(intervalWarning)
+					}
 					sources = next.sources
 					configVersion = next.cfg.Version
 					running = next
-					configError = ""
+					configError = refusal
 				}
 			}
 
@@ -517,10 +645,14 @@ Examples:
 						// path isn't backed up until the pin can be saved.
 						if sErr := puller.savePins(running); sErr != nil {
 							delete(links, p.sourcePath)
+							fix := fmt.Sprintf("Make %s writable by the agent's user", puller.store.Dir())
+							if errors.Is(sErr, fleet.ErrBaselineSuperseded) { // #1614
+								reloadBaseline = true
+								fix = "The next cycle reloads the newer baseline first"
+							}
 							return p, fmt.Errorf("could not save the pin of watch path %s to %s in this writer's baseline (%w), "+
 								"so it refuses to back it up: after a restart the link would be pinned afresh, wherever it "+
-								"then points (#1359, #1419). Make %s writable by the agent's user",
-								p.sourcePath, dir, sErr, puller.store.Dir())
+								"then points (#1359, #1419). %s", p.sourcePath, dir, sErr, fix)
 						}
 					}
 					logger.Info("pinned a symbolic-link watch path to its directory", "source", p.sourcePath, "directory", dir)
@@ -531,6 +663,26 @@ Examples:
 					p.sourceLink = p.sourcePath
 					if abs, aErr := filepath.Abs(p.sourcePath); aErr == nil {
 						p.sourceLink = abs
+					}
+				}
+				// #1642 item 3: the cycle backs up dir by its absolute path, as
+				// sync does. A relative one went into the manifest's source_path
+				// and the manifest cache's key as written, so the dataset match,
+				// which makes both sides absolute, depended on the working
+				// directory, and the cache key didn't. It is made absolute here,
+				// after the link check and the pins, which keep the watch path as
+				// written. It is cleaned only once watchRoot has read it: then it
+				// found no link in it as written, or resolved each, so its ".."
+				// names the parent the OS takes. One that can't be read is left
+				// as written for the scan to name, since cleaning a ".." after
+				// a link could name a directory that exists (#1614).
+				if !filepath.IsAbs(dir) {
+					abs, aErr := absAsWritten(dir)
+					if _, lErr := os.Lstat(dir); lErr == nil {
+						abs, aErr = filepath.Abs(dir)
+					}
+					if aErr == nil {
+						dir = abs
 					}
 				}
 				p.sourcePath = dir
@@ -588,6 +740,10 @@ Examples:
 						// couldn't be confirmed; the heartbeat carries it too.
 						srcLog.Warn("previous version", "warning", res.ParentWarning, "delta_source", res.DeltaSource)
 					}
+					if res.ScanWarning != "" {
+						// #1639 review: the scan found far fewer files than the cycles before it.
+						srcLog.Warn("source scan", "warning", res.ScanWarning)
+					}
 					if res.CacheNote != "" {
 						// The cache refused an entry or failed to save. Not fatal, but it means this
 						// or the next cycle re-uploads everything, so it must be visible.
@@ -623,6 +779,19 @@ Examples:
 					UpdatedAt:        time.Now(),
 					Sources:          sts,
 				}
+				if !once { // #1612: --once doesn't cycle, so it has no interval
+					st.ConfigWarning = intervalWarning
+					// For fleet monitor's staleness (StaleThreshold). #1663 review:
+					// with a signed config, the operator's scan_interval, not the
+					// cycle a local --interval sets.
+					if puller != nil {
+						if s := running.cfg.ScanInterval; s > 0 {
+							st.ScanIntervalSeconds = int64(s / time.Second)
+						}
+					} else {
+						st.CycleIntervalSeconds = int64(effInterval / time.Second)
+					}
+				}
 				if werr := fleet.WriteStatus(ctx, sources[0].s3Client, sources[0].bucket, sources[0].prefix, st, sources[0].enc.kmsKeyID); werr != nil {
 					logger.Warn("failed to write heartbeat", "err", werr)
 				}
@@ -630,9 +799,13 @@ Examples:
 			}
 
 			if !once {
+				if intervalWarning != "" {
+					logger.Warn(intervalWarning)
+				}
 				logger.Info("ghostship started", "sources", len(sources), "interval", effInterval.String())
 			}
-			err = runLoop(ctx, effInterval, once, cycle)
+			// #1612: a refresh that adopts a new scan_interval changes effInterval.
+			err = runLoopEvery(ctx, func() time.Duration { return effInterval }, once, cycle)
 			if once && startupRefusal != nil {
 				// #1027: the cycle ran on the last-good config. Fail the run anyway, so
 				// cron or whatever runs --once sees that the published config was refused.
@@ -645,7 +818,11 @@ Examples:
 	cmd.Flags().StringVar(&configPath, "config", "", "Ghostship config file (fleet mode); backs up each watch_paths entry")
 	cmd.Flags().StringVar(&configURL, "config-url", "", "Pull a signed config from S3 (s3://BUCKET/BASE); reads BASE/fleet/<id>/config.yaml, verified against --public-key")
 	cmd.Flags().StringVar(&publicKeyPath, "public-key", "", "PEM ed25519 public key the pulled config must verify against (required with --config-url)")
-	cmd.Flags().DurationVar(&interval, "interval", time.Hour, "How often to run a backup cycle (overrides config scan_interval)")
+	cmd.Flags().DurationVar(&interval, "interval", time.Hour,
+		"How often to run a backup cycle when the config sets no scan_interval (one below 1m runs every minute); given, it overrides scan_interval, with a warning in the log and the heartbeat")
+	cmd.Flags().DurationVar(&minInterval, "min-interval", minScanInterval,
+		"The shortest cycle --interval or a config's scan_interval may set (for tests)")
+	_ = cmd.Flags().MarkHidden("min-interval")
 	cmd.Flags().BoolVar(&once, "once", false, "Run a single cycle and exit (for cron / testing)")
 	cmd.Flags().StringVar(&flagWriterID, "writer-id", "", "Writer identity for fleet isolation (writers/<id>/). 'auto' derives a stable per-host id; overrides the config")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
@@ -656,19 +833,25 @@ Examples:
 		"AWS KMS key ID or ARN: data and manifests stored with SSE-KMS (a config's s3_config.kms_key_id sets it too; the two must agree); default: the config file's storage.kms_key_id")
 	cmd.Flags().BoolVar(&encryptMan, "encrypt-manifest", false,
 		"Encrypt manifests with KMS envelope encryption (needs a KMS key); a config's encrypt_manifest: true also turns it on")
+	cmd.Flags().BoolVar(&dropEncryption, "drop-encryption", false,
+		"With SOURCE_DIR S3_URL: back up with weaker encryption than the dataset has (no --kms-key-id, or no --encrypt-manifest) by starting a new dataset with a full version; refused without it. A config sets drop_encryption on a watch path instead")
 	cmd.Flags().BoolVar(&tagChunks, "tag-chunks", false, tagChunksFlagHelp+"; a config's tag_chunks: true also turns it on") // #1077
 	cmd.Flags().IntVar(&shardCount, "shard-count", 10, "Number of shards for parallel uploads (1-100)")
 	cmd.Flags().StringVar(&shardStrategy, "shard-strategy", pipeline.ShardStrategyRoundRobin,
 		"Shard distribution strategy (round-robin, hash, size, type, directory)")
 	cmd.Flags().IntVar(&compression, "compression-level", 0, "Fixed zstd level (1-22); 0 = content-aware per-chunk selection")
 	cmd.Flags().BoolVar(&trackDeletes, "track-deletes", false, "Record files deleted since the last backup in the manifest")
+	cmd.Flags().BoolVar(&allowEmptySource, "allow-empty-source", false,
+		"With SOURCE_DIR S3_URL: back up a source directory that holds no files (refused by default: an unmounted share looks empty). A config sets allow_empty_source on a watch path instead")
+	cmd.Flags().IntVar(&maxDeletePercent, "max-delete-percent", manifest.DefaultMaxDeletePercent,
+		"With SOURCE_DIR S3_URL: refuse a cycle that records more than this share (1-100) of the previous version's files deleted; 100 turns the cap off. A config sets max_delete_percent on a watch path instead")
 	cmd.Flags().BoolVar(&ignoreBudget, "ignore-budget", false, "Skip the per-writer budget/volume cap check, including the refusal when the budget store can't be loaded (#629, #1078)")
 	cmd.Flags().BoolVar(&noManifestCache, "no-manifest-cache", false,
 		"Disable the local manifest cache. A write-only writer then has no previous manifest to diff against and re-uploads every file each cycle")
 	cmd.Flags().StringVar(&manifestCacheDir, "manifest-cache-dir", "",
 		"Directory for the local manifest cache (default ~/.cargoship/manifest-cache)")
 	cmd.Flags().StringVar(&baselineDir, "config-baseline-dir", "",
-		"Directory holding the last signed config this writer adopted, which every pulled config is checked against (default ~/.cargoship/fleet-baseline)")
+		"Directory holding the last signed config this writer adopted, which every pulled config is checked against, and the lock that keeps a second agent for the writer from running; keep it on a local disk (default ~/.cargoship/fleet-baseline)")
 	cmd.Flags().BoolVar(&strict, "strict", false,
 		"Refuse a config (--config or --config-url) with a key no config field reads, or with a key the agent doesn't implement (include_patterns, min_age or recursive on a watch path, or a legacy-daemon setting), instead of warning about it")
 	return cmd
@@ -730,20 +913,26 @@ func runEncryption(cfg *launch.GhostShipConfig, d runDefaults) (syncEncryption, 
 // writer-scoped source under writers/<id>/ at the bucket root. Storage class:
 // per-source storage_class, else s3_config.storage_class, else the run default.
 // Encryption comes from runEncryption (#990). Returns a warning when
-// archival_rules are present (ignored in sync mode).
+// archival_rules are present (ignored in sync mode). A writer id it can't use
+// is a usage error, as on every other path (#1760): it exited 1.
 func buildRunPlan(cfg *launch.GhostShipConfig, flagWriterID string, d runDefaults) (writerID string, sources []syncRunParams, warnings []string, err error) {
+	var from string
 	switch {
 	case flagWriterID != "":
+		from = "--writer-id"
 		writerID, err = pipeline.ResolveWriterID(flagWriterID)
 	case cfg.WriterID != "":
+		from = "the config's writer_id"
 		writerID, err = pipeline.SanitizeWriterID(cfg.WriterID)
 	case cfg.ID != "":
+		from = "the config's id"
 		writerID, err = pipeline.SanitizeWriterID(cfg.ID)
 	default:
+		from = "CARGOSHIP_WRITER_ID"
 		writerID, err = pipeline.ResolveWriterID("") // env, else ""
 	}
 	if err != nil {
-		return "", nil, nil, fmt.Errorf("resolve writer id: %w", err)
+		return "", nil, nil, fmt.Errorf("%w: invalid %s: %w", ErrUsage, from, err)
 	}
 	enc, err := runEncryption(cfg, d)
 	if err != nil {
@@ -782,6 +971,7 @@ func buildRunPlan(cfg *launch.GhostShipConfig, flagWriterID string, d runDefault
 			followRootSymlink: wp.FollowRootSymlink, // #1359
 			allowEmptySource:  wp.AllowEmptySource,  // #1450
 			maxDeletePercent:  wp.MaxDeletePercent,  // #1450
+			dropEncryption:    wp.DropEncryption,    // #1641
 			enc:               enc,                  // #990; attachClients adds the KMS client
 		})
 	}
@@ -806,12 +996,24 @@ func hasConfigErrors(issues []launch.ConfigIssue) bool {
 // is canceled. When once is true it returns fn's error; in loop mode per-cycle
 // errors are handled by fn (logged) and the loop keeps running — an unattended
 // backup should survive a transient failure and try again next interval.
+// interval must be positive unless once.
 func runLoop(ctx context.Context, interval time.Duration, once bool, fn func(context.Context) error) error {
+	return runLoopEvery(ctx, func() time.Duration { return interval }, once, fn)
+}
+
+// runLoopEvery is runLoop with an interval that can change from one cycle to
+// the next (#1612): after each cycle it asks every for the interval, and
+// re-arms the timer when it changed, so the next cycle comes that long after
+// the one that changed it. A ghostship agent that adopts a config with a new
+// scan_interval used to keep the interval it started with until it restarted.
+// every must return a positive interval unless once.
+func runLoopEvery(ctx context.Context, every func() time.Duration, once bool, fn func(context.Context) error) error {
 	err := fn(ctx)
 	if once {
 		return err
 	}
-	t := time.NewTicker(interval)
+	cur := every()
+	t := time.NewTicker(cur)
 	defer t.Stop()
 	for {
 		select {
@@ -819,8 +1021,144 @@ func runLoop(ctx context.Context, interval time.Duration, once bool, fn func(con
 			return nil
 		case <-t.C:
 			_ = fn(ctx)
+			if next := every(); next != cur {
+				cur = next
+				t.Reset(cur)
+			}
 		}
 	}
+}
+
+// minScanInterval is the shortest cycle ghostship run takes (#1612 review). A
+// pulled config re-arms the timer, so a signed scan_interval of 1ms made every
+// agent cycle back to back: a pull, a listing and a heartbeat with no pause,
+// which S3 bills and throttles. The hidden --min-interval lowers it for tests.
+const minScanInterval = time.Minute
+
+// shortIntervalsEnv is the environment variable the test harness sets to 1
+// so the hidden --min-interval of ghostship run and fleet monitor can go
+// below a minute (#1663 review). Without it the flag can only raise the
+// floor: it was reachable in production, where it switched the floor off.
+const shortIntervalsEnv = "CARGOSHIP_TEST_SHORT_INTERVALS"
+
+// checkMinInterval refuses a hidden --min-interval that isn't positive, or
+// is below floor outside the test harness (shortIntervalsEnv).
+func checkMinInterval(minInterval, floor time.Duration) error {
+	if minInterval <= 0 {
+		return fmt.Errorf("%w: --min-interval must be positive, got %s", ErrUsage, minInterval)
+	}
+	if minInterval < floor && os.Getenv(shortIntervalsEnv) != "1" {
+		return fmt.Errorf("%w: --min-interval %s is below %s, which only the test harness may set (#1663)",
+			ErrUsage, minInterval, floor)
+	}
+	return nil
+}
+
+// cycleInterval is how often ghostship run backs up (#1612): the config's
+// scan_interval when --interval isn't given (flagSet), else flag. warning
+// says, for the log and the heartbeat, when the config's isn't the one used:
+// --interval overrides it; it is negative, which v0.51 ignored, so it is
+// ignored still; or it is below minimum, which it is raised to. A positive
+// flag below minimum is raised to it too. validate-config and sign-config
+// refuse such a scan_interval (validateGhostshipConfig), but an agent may
+// already run one, or be deployed with such a --interval, and refusing it at
+// startup would leave it nothing to run. Zero means scan_interval isn't set.
+func cycleInterval(flag time.Duration, flagSet bool, scan, minimum time.Duration) (every time.Duration, warning string) {
+	switch {
+	case scan < 0:
+		every = max(flag, minimum)
+		warning = fmt.Sprintf("the config's scan_interval %s is negative, so it is ignored and a cycle runs every %s "+
+			"(--interval); fix it, bump the version and re-sign (#1612)", scan, every)
+	case scan == 0:
+		every = flag
+	case flagSet && scan != flag:
+		every = flag
+		warning = fmt.Sprintf("--interval %s overrides the config's scan_interval %s; remove --interval for "+
+			"the config's to apply (#1612)", flag, scan)
+	case flagSet:
+		every = flag
+	case scan < minimum:
+		return minimum, fmt.Sprintf("the config's scan_interval %s is below the minimum, %s, so a cycle runs every %s; "+
+			"fix it, bump the version and re-sign (#1612)", scan, minimum, minimum)
+	default:
+		return scan, ""
+	}
+	if flag < minimum { // only --interval can be below it now
+		every = minimum
+		warning = strings.TrimPrefix(warning+"; "+fmt.Sprintf("--interval %s is below the minimum, %s, so a cycle runs every %s (#1612)",
+			flag, minimum, minimum), "; ")
+	}
+	return every, warning
+}
+
+// validateGhostshipConfig is launch.ValidateConfig plus the checks of what
+// only ghostship run reads, for validate-config and sign-config, where a
+// config is checked before it is deployed: a scan_interval below zero
+// (#1650), which the agent ignores, or under minScanInterval (#1612 review),
+// which it raises. An agent doesn't refuse a config it already runs for
+// either (cycleInterval).
+func validateGhostshipConfig(cfg *launch.GhostShipConfig) []launch.ConfigIssue {
+	issues := launch.ValidateConfig(cfg)
+	// #1614: before it is deployed, a watch path must be absolute and clean.
+	// An agent checks the path as written for links, so it doesn't refuse
+	// one it already runs.
+	for i, wp := range cfg.WatchPaths {
+		if wp.Path == "" {
+			continue // ValidateConfig says so
+		}
+		if why := watchPathProblem(wp.Path); why != "" {
+			issues = append(issues, launch.ConfigIssue{Severity: launch.SeverityError, Field: fmt.Sprintf("watch_paths[%d].path", i),
+				Message: fmt.Sprintf("watch path %q %s: give the directory as an absolute, clean path, the form the agent "+
+					"pins and compares it in (#1614)", wp.Path, why)})
+		}
+	}
+	switch {
+	case cfg.ScanInterval < 0:
+		issues = append(issues, launch.ConfigIssue{Severity: launch.SeverityError, Field: "scan_interval",
+			Message: fmt.Sprintf("scan_interval must be positive, or left out to cycle on the agent's --interval; "+
+				"got %s (#1650)", cfg.ScanInterval)})
+	case cfg.ScanInterval > 0 && cfg.ScanInterval < minScanInterval:
+		issues = append(issues, launch.ConfigIssue{Severity: launch.SeverityError, Field: "scan_interval",
+			Message: fmt.Sprintf("scan_interval must be at least %s, got %s: each cycle pulls the config, lists the "+
+				"writer's prefix and writes a heartbeat (#1612)", minScanInterval, cfg.ScanInterval)})
+	}
+	return issues
+}
+
+// watchPathProblem says why p isn't an absolute, clean watch path, or "" when
+// it is (#1614). A config is signed on the operator's machine for an agent
+// that may run another OS, so both forms are accepted, whatever this one is:
+// a POSIX path (/data) and a Windows one (C:\data, \\server\share). Clean
+// means no "." or ".." segment, and no empty one: no doubled separator, and
+// none at the end but the root's. A ".." after a link resolves from the
+// link's target, so /x/link/../secret names a directory other than it reads
+// as.
+func watchPathProblem(p string) string {
+	var rest string
+	switch {
+	case strings.HasPrefix(p, `\\`):
+		rest = p[2:]
+	case len(p) >= 3 && p[1] == ':' && (p[2] == '\\' || p[2] == '/') &&
+		('a' <= p[0] && p[0] <= 'z' || 'A' <= p[0] && p[0] <= 'Z'):
+		rest = p[3:]
+	case strings.HasPrefix(p, "/"):
+		rest = p[1:]
+	default:
+		return "isn't absolute"
+	}
+	if rest == "" {
+		return "" // a root
+	}
+	// Either separator, as the agent's OS may be the other one.
+	for _, seg := range strings.Split(strings.ReplaceAll(rest, `\`, "/"), "/") {
+		switch seg {
+		case ".", "..":
+			return `has a "." or ".." segment`
+		case "":
+			return "has an empty segment (a doubled separator, or one at the end)"
+		}
+	}
+	return ""
 }
 
 // recordCycleResult updates ss, a source's heartbeat entry, after a cycle of
@@ -833,6 +1171,12 @@ func recordCycleResult(ss *fleet.SourceStatus, res *syncRunResult, now time.Time
 	ss.SyncType = res.SyncType
 	ss.DeltaSource = res.DeltaSource
 	ss.Warning = res.ParentWarning // #1561
+	if res.ScanWarning != "" {     // #1639 review
+		if ss.Warning != "" {
+			ss.Warning += "; "
+		}
+		ss.Warning += res.ScanWarning
+	}
 	if res.Result != nil {
 		ss.UploadID = res.Result.UploadID
 		ss.Files = res.Result.TotalFiles

@@ -95,7 +95,7 @@ func newBudgetStatusCmd(store *string) *cobra.Command {
 	)
 
 	cmd := &cobra.Command{
-		Use:   "status <project-id>",
+		Use:   "status [project-id]",
 		Short: "Show budget status for a project",
 		Long: `Display detailed budget status for a specific project.
 
@@ -153,7 +153,7 @@ func newBudgetSetCmd(store *string) *cobra.Command {
 	)
 
 	cmd := &cobra.Command{
-		Use:   "set <project-id>",
+		Use:   "set [project-id]",
 		Short: "Set budget and quota for a project",
 		Long: `Set cost budget and/or volume quota for a specific project.
 
@@ -195,6 +195,9 @@ Examples:
 `,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseInheritedJSON(cmd); err != nil {
+				return err
+			}
 			// #1307: only the flags passed change; the rest keep their values.
 			u := passedBudgetLimits(cmd, costBudget, volumeQuota, costAlertThreshold, volumeAlertThreshold)
 			if err := validateBudgetFlags(u); err != nil {
@@ -216,8 +219,8 @@ Examples:
 	const keeps = "; unless passed, an existing budget keeps its own"
 	cmd.Flags().Float64Var(&costBudget, "cost", 0, "Maximum cost budget in USD (0 = unlimited)"+keeps)
 	cmd.Flags().Float64Var(&volumeQuota, "volume", 0, "Maximum volume quota in GB (0 = unlimited)"+keeps)
-	cmd.Flags().Float64Var(&costAlertThreshold, "cost-alert", cost.DefaultCostAlertThreshold, "Cost alert threshold (0.0-1.0)"+keeps)
-	cmd.Flags().Float64Var(&volumeAlertThreshold, "volume-alert", cost.DefaultVolumeAlertThreshold, "Volume alert threshold (0.0-1.0)"+keeps)
+	cmd.Flags().Float64Var(&costAlertThreshold, "cost-alert", cost.DefaultCostAlertThreshold, "Cost alert threshold (0.0-1.0; 0 = no threshold alert)"+keeps)
+	cmd.Flags().Float64Var(&volumeAlertThreshold, "volume-alert", cost.DefaultVolumeAlertThreshold, "Volume alert threshold (0.0-1.0; 0 = no threshold alert)"+keeps)
 	cmd.Flags().BoolVar(&global, "global", false, "Set the org/team-wide budget ceiling (across all projects) instead of a per-project budget")
 
 	return cmd
@@ -229,6 +232,7 @@ func newBudgetListCmd(store *string) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "list",
+		Args:  cobra.NoArgs,
 		Short: "List all project budgets",
 		Long: `List all configured project budgets and their current status.
 
@@ -270,12 +274,28 @@ Examples:
 `,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseInheritedJSON(cmd); err != nil {
+				return err
+			}
 			projectID := args[0]
 			return runBudgetRemove(cmd.Context(), *store, projectID)
 		},
 	}
 
 	return cmd
+}
+
+// refuseInheritedJSON is a usage error when cmd, a budget command that prints
+// no JSON, was given --json. Under `cost budget` it inherits cost's --json, so
+// `cost budget set p1 --cost 5 --json` printed "✅ Budget set" where a script
+// expected a document (#1649); `budget set --json` was already refused, as an
+// unknown flag.
+func refuseInheritedJSON(cmd *cobra.Command) error {
+	if f := cmd.Flags().Lookup("json"); f != nil && f.Changed {
+		return fmt.Errorf("%w: %s prints no JSON, so --json can't apply; drop it (budget status and budget list take --json)",
+			ErrUsage, cmd.CommandPath())
+	}
+	return nil
 }
 
 // Implementation functions
@@ -391,8 +411,10 @@ func passedBudgetLimits(cmd *cobra.Command, costBudget, volumeQuota, costAlert, 
 
 // validateBudgetFlags refuses a passed limit the budget store would refuse,
 // before the store is loaded (#1463): --cost and --volume are 0 (unlimited) or
-// more, and the alert thresholds are fractions, 0.0-1.0. The store's refusal
-// exited 1. NaN, which the store's checks let through, is refused too.
+// more, and finite, and the alert thresholds are fractions, 0.0-1.0. The
+// store's refusal exited 1. NaN is refused too, and so is ±Inf (#1609), which
+// the flag parser reads from "inf" or "infinity" and which then failed to
+// encode when the store was written.
 func validateBudgetFlags(u cost.BudgetLimitsUpdate) error {
 	for _, f := range []struct {
 		name     string
@@ -410,6 +432,8 @@ func validateBudgetFlags(u cost.BudgetLimitsUpdate) error {
 			return fmt.Errorf("%w: %s must be between 0.0 and 1.0, got %v", ErrUsage, f.name, *f.v)
 		case !f.fraction && (math.IsNaN(*f.v) || *f.v < 0):
 			return fmt.Errorf("%w: %s must be 0 (unlimited) or more, got %v", ErrUsage, f.name, *f.v)
+		case !f.fraction && math.IsInf(*f.v, 1):
+			return fmt.Errorf("%w: %s must be finite (0 is unlimited), got %v", ErrUsage, f.name, *f.v)
 		}
 	}
 	return nil

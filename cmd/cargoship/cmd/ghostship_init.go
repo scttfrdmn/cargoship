@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -54,6 +53,12 @@ can read its own manifests, so it diffs against what S3 holds and sees when the
 version it builds on was deleted. --kms-key-arn also sets the config's
 s3_config.kms_key_id, so the agent stores data and manifests SSE-KMS under that key.
 
+The policy's ARNs are in the AWS partition of the --kms-key-arn, else of --region
+(arn:aws-cn:s3:::... for cn-north-1, arn:aws-us-gov:s3:::... for us-gov-west-1), else
+of the region the AWS SDK finds for --profile, else of us-east-1, which is in aws. A
+--region and a --kms-key-arn in different partitions, and a --region not written in
+lower case with no spaces, are usage errors; a --profile it can't load is an error.
+
 Example:
   cargoship ghostship config-keygen --out ./keys
   cargoship ghostship init s3://backups/nas --writer-id lab-nas-1 \
@@ -65,12 +70,13 @@ Example:
 			if err != nil {
 				return fleetURLUsage("S3 URL", err)
 			}
+			// #1651: usage errors (exit 2); they exited 1.
 			id, err := pipeline.ResolveWriterID(writerID)
 			if err != nil {
-				return fmt.Errorf("invalid --writer-id: %w", err)
+				return fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err)
 			}
 			if id == "" {
-				return fmt.Errorf("--writer-id is required (a bundle is per-writer); pass one or 'auto'")
+				return fmt.Errorf("%w: --writer-id is required (a bundle is per-writer); pass one or 'auto'", ErrUsage)
 			}
 
 			// Validate the public key up front so the bundle can't ship a broken key.
@@ -86,12 +92,19 @@ Example:
 			// the URL's base for data); the signed config lives under <base>/fleet/<id>/.
 			dataPrefix := pipeline.WriterPrefix("", id)
 			controlPrefix := fleet.ControlPrefix(base, id)
+			policyRegion, err := writerPolicyRegion(cmd.Context(), profile, region, kmsKeyARN) // #1763
+			if err != nil {
+				return err
+			}
 			policy, err := fleet.WriterIAMPolicy(fleet.WriterPolicyOptions{
 				Bucket: bucket, DataPrefix: dataPrefix, ControlPrefix: controlPrefix,
-				KMSKeyARN: kmsKeyARN, WriteOnly: true,
+				KMSKeyARN: kmsKeyARN, WriteOnly: true, Region: policyRegion,
 			})
 			if err != nil {
-				if errors.Is(err, fleet.ErrIAMMetacharacter) { // a bucket such as bk*, as in iam-policy
+				// A bucket such as bk*, as in iam-policy, a --kms-key-arn that
+				// isn't a key ARN (#1651), or a --region and a --kms-key-arn in
+				// different partitions, or a --region not written as one (#1763).
+				if isWriterPolicyUsage(err) {
 					return fmt.Errorf("%w: %w", ErrUsage, err)
 				}
 				return err
@@ -159,7 +172,8 @@ Example:
 	}
 	cmd.Flags().StringVar(&writerID, "writer-id", "", "Writer identity for this bundle (writers/<id>/). 'auto' derives a stable per-host id")
 	cmd.Flags().StringVar(&kmsKeyARN, "kms-key-arn", "",
-		"Fleet KMS key ARN: the config's s3_config.kms_key_id, and kms:GenerateDataKey plus kms:Decrypt only through S3, scoped to that key")
+		"Fleet KMS key ARN (arn:aws:kms:REGION:ACCOUNT:key/KEY-ID, not an alias): the config's s3_config.kms_key_id, "+
+			"and kms:GenerateDataKey plus kms:Decrypt only through S3, scoped to that key")
 	cmd.Flags().StringVar(&publicKey, "public-key", "", "Path to the config-signing public key (from 'ghostship config-keygen') to bake into the bundle (required)")
 	cmd.Flags().StringVar(&outDir, "out", "", "Directory to write the bundle into (default ./<writer-id>)")
 	// Must name a PUBLISHED image: the emitted compose file is meant to be run as-is
@@ -173,8 +187,10 @@ Example:
 	// hypothetical: the v0.34.0 bump desynced this exact page and wedged the docs
 	// deploy. Display-only; the value in `image` is untouched.
 	cmd.Flags().Lookup("image").DefValue = "ghcr.io/scttfrdmn/cargoship:<this binary's version>"
-	cmd.Flags().StringVarP(&region, "region", "r", "", "AWS region for the emitted compose file and --mint calls (default: the agent uses AWS_REGION, else the bucket's region)")
-	cmd.Flags().StringVar(&profile, "profile", "", "AWS profile to use for --mint")
+	cmd.Flags().StringVarP(&region, "region", "r", "", "AWS region for the emitted compose file and --mint calls, and whose partition the policy's ARNs "+
+		"are in (default: the agent uses AWS_REGION, else the bucket's region; the policy's partition is the --kms-key-arn's, else "+
+		"that of AWS_REGION, the profile or the config file's aws.region, else of us-east-1, which is in aws)")
+	cmd.Flags().StringVar(&profile, "profile", "", "AWS profile to use for --mint, and whose region gives the policy's partition when --region and --kms-key-arn are unset")
 	cmd.Flags().BoolVar(&mint, "mint", false, "Provision the IAM identity live (create user + write-only policy + access key) and write credentials into the bundle; requires iam:Create* on the caller")
 	_ = cmd.MarkFlagRequired("public-key")
 	return cmd
@@ -235,7 +251,7 @@ s3_config:
 %s# encrypt_manifest: true   # with kms_key_id: also envelope-encrypt manifests, hiding file names
 watch_paths:
   - path: /data   # TODO: set the directory to back up
-scan_interval: 1h
+scan_interval: 1h   # how often the agent backs up, 1m or more; an adopted change applies from the next cycle
 `, id, bucket, base, id, bucket, base, id, id, id, bucket, kms)
 }
 
@@ -284,9 +300,7 @@ services:
       - /etc/cargoship/config-signing-public.pem
       - --writer-id
       - %q
-%s      - --interval
-      - 1h
-    volumes:
+%s    volumes:
       - ./config-signing-public.pem:/etc/cargoship/config-signing-public.pem:ro
       - ./aws-credentials:/home/cargoship/.aws/credentials:ro
       # Resume state AND the manifest cache. A named volume keeps both across container

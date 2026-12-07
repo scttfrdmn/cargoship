@@ -212,36 +212,6 @@ func TestDeduplicationIndex_FindFile(t *testing.T) {
 	}
 }
 
-func TestDeduplicationIndex_FindFileByPath(t *testing.T) {
-	// Create temporary test file
-	tmpDir := t.TempDir()
-	testFile := filepath.Join(tmpDir, "test.txt")
-	content := []byte("path-findable content")
-	if err := os.WriteFile(testFile, content, 0644); err != nil {
-		t.Fatalf("Failed to create test file: %v", err)
-	}
-
-	index := NewFileDeduplicationIndex()
-
-	// Add file
-	_, _, err := index.AddFile(testFile, 0, 0, "s3://bucket/chunk-0")
-	if err != nil {
-		t.Fatalf("Failed to add file: %v", err)
-	}
-
-	// Find file by path
-	loc, err := index.FindFileByPath(testFile)
-	if err != nil {
-		t.Fatalf("Failed to find file by path: %v", err)
-	}
-	if loc == nil {
-		t.Fatal("Expected to find file by path")
-	}
-	if loc.Path != testFile {
-		t.Errorf("Expected Path=%s, got %s", testFile, loc.Path)
-	}
-}
-
 func TestDifferentFilesAreUnique(t *testing.T) {
 	// Create two different temporary files
 	tmpDir := t.TempDir()
@@ -418,47 +388,6 @@ func TestUpdateFileLocation(t *testing.T) {
 	}
 }
 
-func TestUpdateFileLocationByPath(t *testing.T) {
-	// Create temporary test file
-	tmpDir := t.TempDir()
-	testFile := filepath.Join(tmpDir, "test.txt")
-	if err := os.WriteFile(testFile, []byte("test content"), 0644); err != nil {
-		t.Fatalf("Failed to create test file: %v", err)
-	}
-
-	index := NewFileDeduplicationIndex()
-
-	// Add file with placeholder location
-	_, _, err := index.AddFile(testFile, -1, -1, "")
-	if err != nil {
-		t.Fatalf("Failed to add file: %v", err)
-	}
-
-	// Update location by path
-	err = index.UpdateFileLocationByPath(testFile, 7, 15, "s3://bucket/shard-7/chunk-15")
-	if err != nil {
-		t.Fatalf("Failed to update location by path: %v", err)
-	}
-
-	// Verify location was updated
-	loc, err := index.FindFileByPath(testFile)
-	if err != nil {
-		t.Fatalf("Failed to find file by path: %v", err)
-	}
-	if loc == nil {
-		t.Fatal("Expected to find file after update")
-	}
-	if loc.ShardID != 7 {
-		t.Errorf("Expected ShardID=7, got %d", loc.ShardID)
-	}
-	if loc.ChunkID != 15 {
-		t.Errorf("Expected ChunkID=15, got %d", loc.ChunkID)
-	}
-	if loc.S3Key != "s3://bucket/shard-7/chunk-15" {
-		t.Errorf("Expected S3Key=s3://bucket/shard-7/chunk-15, got %s", loc.S3Key)
-	}
-}
-
 func TestUpdateFileLocation_NotFound(t *testing.T) {
 	index := NewFileDeduplicationIndex()
 
@@ -466,16 +395,6 @@ func TestUpdateFileLocation_NotFound(t *testing.T) {
 	err := index.UpdateFileLocation("nonexistent-hash", 0, 0, "s3://bucket/chunk-0")
 	if err == nil {
 		t.Error("Expected error for non-existent hash")
-	}
-}
-
-func TestUpdateFileLocationByPath_NonexistentFile(t *testing.T) {
-	index := NewFileDeduplicationIndex()
-
-	// Try to update location for non-existent file
-	err := index.UpdateFileLocationByPath("/nonexistent/file.txt", 0, 0, "s3://bucket/chunk-0")
-	if err == nil {
-		t.Error("Expected error for non-existent file")
 	}
 }
 

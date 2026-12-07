@@ -24,7 +24,11 @@ func TestMain(m *testing.M) {
 
 // isolateBudgetStore points the persistent budget store (#241) at a fresh file
 // unique to this test, so budget mutations in one test can't leak into another.
+// The alert cooldowns (#1680) are kept beside it, and those of a Manager on
+// another store in the data directory, which is the test's own too.
 func isolateBudgetStore(t *testing.T) {
 	t.Helper()
-	t.Setenv(budgetStoreEnvOverride, filepath.Join(t.TempDir(), "budgets.json"))
+	dir := t.TempDir()
+	t.Setenv(budgetStoreEnvOverride, filepath.Join(dir, "budgets.json"))
+	t.Setenv("XDG_DATA_HOME", dir)
 }

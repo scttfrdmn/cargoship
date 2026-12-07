@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/scttfrdmn/cargoship/pkg/launch"
 )
@@ -79,7 +80,13 @@ func watchRoot(path string, follow bool, pinned string, hints rootLinkHints) (di
 		}
 		return path, false, nil
 	}
-	resolved, rerr := filepath.EvalSymlinks(path)
+	// #1717 follow-up: EvalSymlinks of a relative path through a relative
+	// link is relative, and a pin is kept in the baseline, so from another
+	// working directory it named another directory. #1769 review: the path is
+	// made absolute first, so a link in the working directory is resolved
+	// too; made absolute after, through $PWD, the pin kept that link, and a
+	// link repointed since matched it.
+	resolved, rerr := filepath.EvalSymlinks(underWorkingDir(path))
 	// what says how path reaches the directory it resolves to (to).
 	what := func(to string) string {
 		if link == path || link == absPath(path) {
@@ -102,14 +109,47 @@ func watchRoot(path string, follow bool, pinned string, hints rootLinkHints) (di
 	if st, serr := os.Stat(resolved); serr != nil || !st.IsDir() {
 		return "", false, fmt.Errorf("watch path %s %s, which is not a directory", path, what(resolved))
 	}
-	switch pinned {
-	case "":
+	switch {
+	case pinned == "":
 		return resolved, true, nil
-	case resolved:
+	case pinned == resolved:
 		return resolved, false, nil
+	case !filepath.IsAbs(pinned) && resolvedPin(pinned) == resolved:
+		// A relative pin saved before the #1717 follow-up, of the directory
+		// it names from here: pinned again, absolute.
+		return resolved, true, nil
 	}
 	return "", false, fmt.Errorf("watch path %s %s, but this writer pinned it to %s when it first "+
 		"backed it up (#1359), so it refuses to back up %s. "+hints.repin, path, what(resolved), pinned, resolved, pinned)
+}
+
+// resolvedPin is the directory a relative pin names from here, through every
+// link, the working directory's included, as watchRoot resolves a path; ""
+// when it names none.
+func resolvedPin(pinned string) string {
+	dir, err := filepath.EvalSymlinks(underWorkingDir(pinned))
+	if err != nil {
+		return ""
+	}
+	return dir
+}
+
+// underWorkingDir is a relative path joined to the working directory, and an
+// absolute one as it is. Unlike filepath.Abs it doesn't clean the path, so a
+// ".." after a link is the parent of the link's target, as the OS reads it,
+// rather than of the link.
+func underWorkingDir(path string) string {
+	if filepath.IsAbs(path) {
+		return path
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return path
+	}
+	if path != "" && os.IsPathSeparator(path[0]) {
+		return filepath.VolumeName(wd) + path // a Windows path rooted on the working directory's drive
+	}
+	return wd + string(filepath.Separator) + path
 }
 
 // absPath is path made absolute, or path itself when it can't be.
@@ -120,18 +160,35 @@ func absPath(path string) string {
 	return path
 }
 
-// linkInPath returns the first component of path, made absolute and clean,
-// that is a symbolic link: path itself, or a directory above it (#1417). It
-// returns "" when no component is one, or when one can't be read (the scan
-// then names the path, #705). Each component is checked with Lstat, rather
-// than comparing the path with filepath.EvalSymlinks', which on Windows also
+// linkInPath returns the first component of path, made absolute, that is a
+// symbolic link: path itself, or a directory above it (#1417). It returns ""
+// when no component is one, or when one can't be read (the scan then names
+// the path, #705). Each component is checked with Lstat, rather than
+// comparing the path with filepath.EvalSymlinks', which on Windows also
 // rewrites a short (8.3) name or a component's case without any link.
+//
+// #1614: the components are taken as written, not cleaned as text first. The
+// OS resolves a ".." after a link from the link's target, so /x/link/../secret
+// cleaned to /x/secret, where no link was found, while the scan read
+// wherever link/.. resolves. A ".." here comes before any link, so it is the
+// parent the OS takes too.
 func linkInPath(path string) string {
-	abs := absPath(path)
+	abs, err := absAsWritten(path)
+	if err != nil {
+		return ""
+	}
 	vol := filepath.VolumeName(abs)
 	cur := vol + string(filepath.Separator)
-	for _, part := range strings.Split(abs[len(vol):], string(filepath.Separator)) {
-		if part == "" {
+	// #1614: a separator is a byte below utf8.RuneSelf. uint8(r) took the
+	// low byte of any rune, so a component such as Яндекс (Я is U+042F) was
+	// split at "/" and Lstat failed, which hid a link after it.
+	isSep := func(r rune) bool { return r < utf8.RuneSelf && os.IsPathSeparator(byte(r)) }
+	for _, part := range strings.FieldsFunc(abs[len(vol):], isSep) {
+		switch part {
+		case ".":
+			continue
+		case "..":
+			cur = filepath.Dir(cur)
 			continue
 		}
 		cur = filepath.Join(cur, part)
@@ -144,6 +201,32 @@ func linkInPath(path string) string {
 		}
 	}
 	return ""
+}
+
+// absAsWritten makes path absolute without cleaning it, which would take a
+// ".." after a link as text (#1614). A relative path is joined to the working
+// directory. On Windows a path can also be relative to a drive: \data is on
+// the working directory's drive, and C:data is in drive C's current
+// directory. Joining either to the working directory as text named another
+// directory.
+func absAsWritten(path string) (string, error) {
+	if filepath.IsAbs(path) {
+		return path, nil
+	}
+	vol := filepath.VolumeName(path)
+	rest := path[len(vol):]
+	if vol == "" && rest != "" && os.IsPathSeparator(rest[0]) { // \data
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		return filepath.VolumeName(wd) + rest, nil
+	}
+	base, err := filepath.Abs(vol + ".") // the working directory, or for C:data drive C's
+	if err != nil {
+		return "", err
+	}
+	return base + string(filepath.Separator) + rest, nil
 }
 
 // rootLinkTarget is where the symbolic link path points, made absolute

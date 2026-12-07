@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -273,13 +274,18 @@ func TestSaveIsAtomicAndOverwrites(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadDir: %v", err)
 	}
+	var files []string
 	for _, e := range entries {
 		if filepath.Ext(e.Name()) == ".tmp" {
 			t.Errorf("leftover temp file %q", e.Name())
 		}
+		// The entry's lock file stays, one per key (#1757 round 2).
+		if !strings.HasSuffix(e.Name(), entryLockSuffix) {
+			files = append(files, e.Name())
+		}
 	}
-	if len(entries) != 1 {
-		t.Errorf("got %d entries, want 1 (overwrite, not accumulate)", len(entries))
+	if len(files) != 1 {
+		t.Errorf("got %d entries (%v), want 1 (overwrite, not accumulate)", len(files), files)
 	}
 }
 

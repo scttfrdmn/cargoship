@@ -20,6 +20,7 @@ import (
 // webhook server, plus a way to read the last alert it received.
 func staleWriterWebhookManager(t *testing.T, srvURL string, cooldown time.Duration) *Manager {
 	t.Helper()
+	isolateBudgetStore(t)
 	mgr, err := NewManager(&config.CostControlConfig{}, aws.Config{}, nil)
 	require.NoError(t, err)
 	require.NoError(t, mgr.UpdateAlertConfig(&BudgetAlertConfig{
@@ -143,6 +144,7 @@ func TestSendCloudWatchAlert_StaleWriterIsSupported(t *testing.T) {
 }
 
 func TestMonitorBudgets_UsesInternalNotifier(t *testing.T) {
+	isolateBudgetStore(t)
 	testutil.RequireNoGoroutineLeak(t)
 
 	var count int32

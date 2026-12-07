@@ -371,6 +371,45 @@ func (se *SelectiveExtractor) digestMismatch(entry *FileEntry, sum []byte) bool 
 // source paths and a crafted manifest could contain `..`, so leading
 // slashes/volume and `.`/`..` segments are stripped and containment verified.
 func (se *SelectiveExtractor) restorePath(destDir, entryPath string) (string, error) {
+	clean, err := se.restoreSegments(entryPath)
+	if err != nil {
+		return "", err
+	}
+
+	out := filepath.Join(append([]string{destDir}, clean...)...)
+
+	// Belt-and-suspenders: confirm the result is within destDir.
+	absDest, err := filepath.Abs(destDir)
+	if err != nil {
+		return "", err
+	}
+	absOut, err := filepath.Abs(out)
+	if err != nil {
+		return "", err
+	}
+	if absOut != absDest && !strings.HasPrefix(absOut, absDest+string(filepath.Separator)) {
+		return "", fmt.Errorf("refusing to restore %q: path escapes destination", entryPath)
+	}
+	return out, nil
+}
+
+// RestoreRelativePath returns the path, in slash form and relative to the
+// output directory, at which a restore of m writes the file the manifest
+// records as entryPath, in the default layout (not --flatten). It fails, as
+// the restore does, when entryPath has no safe path component. The shell
+// browses these paths, so what it shows is where get writes a file, a Windows
+// archive's `\`-separated paths included (#1620).
+func RestoreRelativePath(m *Manifest, entryPath string) (string, error) {
+	clean, err := (&SelectiveExtractor{manifest: m}).restoreSegments(entryPath)
+	if err != nil {
+		return "", err
+	}
+	return strings.Join(clean, "/"), nil
+}
+
+// restoreSegments returns the path components, under the destination, that
+// restorePath writes entryPath at.
+func (se *SelectiveExtractor) restoreSegments(entryPath string) ([]string, error) {
 	rel := se.relativeEntryPath(entryPath)
 
 	if se.flatten {
@@ -392,24 +431,9 @@ func (se *SelectiveExtractor) restorePath(destDir, entryPath string) (string, er
 		clean = append(clean, seg)
 	}
 	if len(clean) == 0 {
-		return "", fmt.Errorf("refusing to restore %q: no safe path components", entryPath)
+		return nil, fmt.Errorf("refusing to restore %q: no safe path components", entryPath)
 	}
-
-	out := filepath.Join(append([]string{destDir}, clean...)...)
-
-	// Belt-and-suspenders: confirm the result is within destDir.
-	absDest, err := filepath.Abs(destDir)
-	if err != nil {
-		return "", err
-	}
-	absOut, err := filepath.Abs(out)
-	if err != nil {
-		return "", err
-	}
-	if absOut != absDest && !strings.HasPrefix(absOut, absDest+string(filepath.Separator)) {
-		return "", fmt.Errorf("refusing to restore %q: path escapes destination", entryPath)
-	}
-	return out, nil
+	return clean, nil
 }
 
 // restoreModTime stamps a restored file with the modification time the manifest

@@ -108,6 +108,14 @@ Without `--version` or `--as-of`, `--dataset-id` restores the latest version.
 `--version` and `--as-of` are mutually exclusive. `--as-of` names a day in your
 local time zone and includes every version made on it.
 
+A version counts as made when it and every version it builds on were made, so a
+version recorded with an earlier time than its parent, after the writer's clock
+stepped back, isn't taken for a day before its parent's. In a forked dataset
+(two syncs built on one version), `--as-of` takes the version on the branch the
+latest version continues, as `--version` does. `browse --as-of` and
+`dataset diff` with a date select the same way. Before v0.52.0 they took the
+newest version recorded on or before the day, whatever it built on.
+
 Two names from different versions can differ only in case or Unicode
 normalization (`Data.csv` in version 1, `data.csv` in version 2). The manifest
 can't tell a rename from two separate files, and a case-insensitive destination
@@ -149,6 +157,33 @@ The manifest is checked too, before anything is written. Since v0.51.0:
   copied or moved from that upload, and the keys it names are that upload's.
   Restore refuses it (exit `1`); `--allow-relocated` reads it from this upload's
   own objects instead.
+- **A chain uploaded from more than one directory.** An `upload --incremental
+  --prev-manifest` of a parent uploaded from another directory made a chain whose
+  versions record different source roots. Files are matched by their whole path,
+  so a file a newer version replaced would come back, and an older directory's
+  files would be written under their whole path. Since v0.52.0 restore refuses it
+  (exit `1`), and restore, `list` and `verify` name each directory and the
+  versions that record it. `--allow-mixed-roots` restores it anyway
+  ([#1713](https://github.com/scttfrdmn/cargoship/issues/1713)). The same holds
+  for:
+  - **A compacted chain.** `dataset prune` refuses to compact such a chain, in a
+    dry run too, unless `--allow-mixed-roots`. A compacted chain is one manifest
+    with one root, so readers judge it by its files instead: restore refuses one
+    whose files aren't all under the root it records, and `list` and `verify`
+    name that root and a file outside it. That covers one compacted before
+    v0.52.0. A root recorded relative or unclean (`ghostship run ./my-data`
+    records `./my-data`) is compared clean, so it holds the files walked under
+    it.
+  - **`download`.** It refuses to write a file outside the version's source
+    root, whether no selector chose the files or one did (`--pattern '*'`
+    selects every file). A selection of files under that root only gets the
+    warning.
+  - **The `dvc` commands.** `dvc export` refuses, as `download` does, since it
+    would write `.dvc` files for the copies a newer version replaced. `dvc
+    stages` and `dvc status` warn, on stderr, so `--json` output stays clean.
+  - **`restore jobs download`.** A job keeps the restore's `--allow-mixed-roots`.
+    One saved without it, as every job before v0.52.0 was, is refused and stays
+    ready for a run with the flag.
 
 For the guarantee this backs and how to audit it yourself, see the
 [Integrity model](/project/integrity).
@@ -216,8 +251,13 @@ for you and reports the estimated cost:
   more. S3 has no expedited retrieval from DEEP_ARCHIVE, so `--tier expedited` is
   refused before anything is requested when a chunk to restore is in DEEP_ARCHIVE.
 - `--wait` — block until the thaw finishes, then download automatically.
-- `--restore-days` — how many days to keep the restored copy available (default 7).
+- `--restore-days` — how many days to keep the restored copy available (default 7;
+  1 or more).
 - `--max-restore-cost` — abort if the estimated retrieval cost exceeds this USD limit.
+  Leave it out for no cap; a value must be more than 0, and finite. To see the cost
+  and request nothing, use `--dry-run`. Before v0.52.0, `0` or a
+  negative value turned the cap off without a word, and `--restore-days 0` or less
+  kept the copy for the default 7 days; each is now a usage error (exit `2`).
   The check runs before any retrieval is requested, so an aborted restore costs nothing.
   It compares the **net** retrieval cost, after your
   [contract pricing](/guides/cost/pricing#contract-pricing).
@@ -349,7 +389,12 @@ Before v0.51.0 it exited 0 in every case.
 to restore somewhere other than the directory saved with the job (needed when the
 job was saved with a relative path and you run it from another directory), and
 `--overwrite` / `--skip-existing`. A download refused because files exist leaves
-the job in place, so you can run it again with one of those flags. See the
+the job in place, so you can run it again with one of those flags. A job saved by
+`restore --allow-relocated` downloads the copied or moved upload the same way.
+Before v0.52.0 the job didn't record the flag, so its download was refused, with
+a hint to use `--allow-relocated`, which `restore jobs download` didn't have, and
+the job was marked failed. Such a job is now refused and left ready; run
+`restore jobs download JOB_ID --allow-relocated`. See the
 [command reference](/reference/commands/inspect) for the complete `restore jobs`
 flags.
 

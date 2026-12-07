@@ -1,0 +1,77 @@
+name: Released-Binary Compatibility
+
+# The released-binary compatibility lane (#1444): RELEASED cargoship binaries
+# and this build share one budget store, as a fleet's agents do while it
+# upgrades one at a time, and neither may lose or change what the other
+# recorded. Only a released binary can show what it does with a store this
+# build wrote, so the lane downloads the releases tests/compat/releases_test.go
+# names (gh release download, checked against each release's checksums.txt),
+# and runs them against the in-process Substrate emulator and a local file
+# store. No real AWS.
+#
+# NOT a required check, and path-filtered on purpose: it runs only when the
+# budget store's code, the budget commands or the lane itself change. A
+# path-filtered required check never reports on a PR outside its paths, which
+# blocks that PR forever (see cross-platform-smoke.yml), so making this
+# required means dropping the filter first.
+#
+# A release that can't be downloaded is skipped with a warning annotation, not
+# silently; set CARGOSHIP_COMPAT_REQUIRE to fail instead.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'pkg/aws/cost/**'
+      - 'cmd/cargoship/cmd/budget*.go'
+      - 'tests/compat/**'
+      - '.github/workflows/compat.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'pkg/aws/cost/**'
+      - 'cmd/cargoship/cmd/budget*.go'
+      - 'tests/compat/**'
+      - '.github/workflows/compat.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compat-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: '1.27.4'
+
+jobs:
+  compat:
+    name: Released-binary compatibility (budget store)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # The tests run under an isolated HOME, so gh authenticates by token.
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      # Releases don't change once published: cache the verified archives by
+      # the list of versions (releases_test.go). Each run still checks every
+      # archive against its checksums file.
+      - name: Cache released binaries
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cargoship-compat-releases
+          key: compat-releases-${{ runner.os }}-${{ hashFiles('tests/compat/releases_test.go') }}
+
+      - name: Run the compatibility lane
+        env:
+          CARGOSHIP_COMPAT_CACHE: ${{ runner.temp }}/cargoship-compat-releases
+        run: go test -tags compat -v -count=1 ./tests/compat/ -timeout 15m

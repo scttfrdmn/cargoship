@@ -44,6 +44,10 @@ func (b *Baseline) Bound() bool { return b.Signature.Bound() }
 // under dir.
 type BaselineStore struct {
 	dir string
+	// beforeLock, when set, runs in Lock between the lock file's open and
+	// its lock, with the lock file's path: a test's way to change the file
+	// there (#1769 review).
+	beforeLock func(path string)
 }
 
 // DefaultBaselineDir is ~/.cargoship/fleet-baseline, next to the manifest cache,
@@ -117,10 +121,33 @@ func (s *BaselineStore) Load(control, writerID string, pub ed25519.PublicKey) (*
 	return &b, nil
 }
 
+// ErrBaselineSuperseded means the store holds a verified baseline of a higher
+// version than the one being saved (#1614): another process for the writer
+// adopted a newer config since this one read the baseline. Save keeps the
+// newer one, and the caller reloads it before it saves again.
+var ErrBaselineSuperseded = errors.New("superseded by a newer baseline")
+
 // Save records b as the baseline for its writer and control location. It writes a
 // temporary file and renames it over the old one, so a crash leaves either the
-// old baseline or the new one.
-func (s *BaselineStore) Save(b Baseline) error {
+// old baseline or the new one. It refuses, with an error wrapping
+// ErrBaselineSuperseded, to replace a baseline that verifies against pub and
+// has a higher version than b (#1614): saving it would let a restart accept
+// b's version again. One that doesn't verify, or doesn't parse, is replaced,
+// as the caller already decided what it records.
+//
+// The check is a Load and then a rename, not one atomic step: a baseline
+// saved between the two is replaced. The lock (Lock) is what keeps that from
+// happening. `ghostship run` takes the writer's lock before it loads or saves
+// the baseline and holds it until it exits, so no other agent for the writer
+// saves in between. Where the lock doesn't hold, this check only narrows the
+// window (review round 2 of #1614): on a network file system whose locks
+// another host doesn't see, or for an agent that runs without it because it
+// can't create the lock file, which can't write a baseline either.
+func (s *BaselineStore) Save(b Baseline, pub ed25519.PublicKey) error {
+	if cur, err := s.Load(b.Control, b.WriterID, pub); err == nil && cur.Version > b.Version {
+		return fmt.Errorf("fleet config baseline %s holds version %d, above version %d, so another process for writer %q "+
+			"adopted a newer config (#1614): %w", s.Path(b.Control, b.WriterID), cur.Version, b.Version, b.WriterID, ErrBaselineSuperseded)
+	}
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return fmt.Errorf("create fleet config baseline directory %s: %w", s.dir, err)
 	}

@@ -76,6 +76,29 @@ type S3UploaderStage struct {
 
 	// Logging (Issue #155)
 	logger *slog.Logger
+
+	// sent is the prefix-relative key of every chunk this run sent a PUT for,
+	// stored or not (#1643, as #1628 for the multi-prefix uploader). sentMu
+	// guards it.
+	sentMu sync.Mutex
+	sent   []string
+}
+
+// noteSent records that a PUT is about to be sent for key.
+func (s *S3UploaderStage) noteSent(key string) {
+	s.sentMu.Lock()
+	defer s.sentMu.Unlock()
+	s.sent = append(s.sent, key)
+}
+
+// SentKeys returns the prefix-relative key of every chunk this run sent a PUT
+// for, stored or not. A chunk a resumed run skipped as already stored isn't
+// listed. A failed upload's cleanup deletes them (#1643): S3 may hold a chunk
+// the run counts as failed.
+func (s *S3UploaderStage) SentKeys() []string {
+	s.sentMu.Lock()
+	defer s.sentMu.Unlock()
+	return append([]string(nil), s.sent...)
 }
 
 // NewS3UploaderStage creates a new real S3 uploader stage
@@ -233,6 +256,12 @@ func (s *S3UploaderStage) Process(ctx context.Context, job *Job) error {
 		}
 		return nil
 	}
+
+	// #1643: before the first attempt, as the multi-prefix uploader notes its
+	// chunks (#1628). S3 can store an attempt whose response, and every
+	// retry's, is lost; the key was tracked only once a PUT succeeded, so a
+	// failed run's cleanup left that chunk in S3, billed, with no manifest.
+	s.noteSent(job.S3Key)
 
 	// Upload with retries
 	var lastErr error

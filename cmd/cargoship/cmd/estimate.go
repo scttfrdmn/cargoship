@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"sort"
 	"strings"
@@ -42,7 +43,7 @@ var (
 // NewEstimateCmd creates the estimate command for cost calculation
 func NewEstimateCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "estimate [path]",
+		Use:   "estimate <path>",
 		Short: "Estimate AWS costs for archiving data",
 		Long: `Estimate the cost of archiving data to AWS S3.
 
@@ -124,6 +125,14 @@ func runEstimate(cmd *cobra.Command, args []string) error {
 	// #1463: checked only after the tree had been scanned and priced.
 	if estimateFormat != "table" && estimateFormat != "json" {
 		return fmt.Errorf("%w: unsupported --format %q (want table or json)", ErrUsage, estimateFormat)
+	}
+	// #1651: a negative or NaN bandwidth read as not set, and a negative
+	// prefix count as automatic.
+	if !(estimateBandwidth >= 0) || math.IsInf(estimateBandwidth, 1) {
+		return fmt.Errorf("%w: --bandwidth must be 0 (not set) or more MB/s, got %v", ErrUsage, estimateBandwidth)
+	}
+	if estimateMaxPrefixes < 0 {
+		return fmt.Errorf("%w: --max-prefixes must be 0 (automatic) or more, got %d", ErrUsage, estimateMaxPrefixes)
 	}
 
 	// Validate path exists

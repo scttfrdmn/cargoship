@@ -44,7 +44,7 @@ read-only; 'prune' performs destructive, irreversible garbage collection.`,
 func newDatasetPruneCmd() *cobra.Command {
 	var region, datasetID string
 	var keepLast int
-	var dryRun, force bool
+	var dryRun, force, allowMixed bool
 	cmd := &cobra.Command{
 		Use:   "prune S3_URL --dataset-id ID --keep-last N",
 		Short: "Delete old versions of a dataset, keeping the newest N (garbage collection)",
@@ -57,12 +57,28 @@ the pruned versions' manifests can be removed without breaking it; the original
 is backed up to a ".pre-compact.bak" object first, and the rewrite is verified
 before anything is deleted.
 
+An interrupted upload (one with a partial manifest only) that builds on a
+version prune would remove, or names an object it would delete, stops the
+prune, in a dry run too: resume it, or delete it, first. So does one whose
+partial manifest can't be read; the refusal names the delete that removes it.
+
 WARNING: deletion is IRREVERSIBLE. Use --dry-run to preview. Encrypted-manifest
-datasets and mixed direct/chunked chains are not yet supported. A chain is mixed
-when some versions were stored as direct uploads and others packed into chunks:
-the mode follows the whole source tree's file count and size at each version,
-and --direct-upload, --force-direct-upload and --encrypt-manifest
-(https://github.com/scttfrdmn/cargoship/issues/1269).`,
+datasets are not yet supported, and neither is compacting a mixed chain: one
+whose versions, from the kept version back to its full version, were partly
+stored as direct uploads and partly packed into chunks. The mode follows the
+whole source tree's file count and size at each version, and --direct-upload,
+--force-direct-upload and --encrypt-manifest
+(https://github.com/scttfrdmn/cargoship/issues/1269). Such a prune is refused.
+A kept range that starts at a full version compacts nothing, so it prunes
+whatever mode the older versions were stored in.
+
+A kept version whose chain's versions were uploaded from different source
+directories (an upload --incremental --prev-manifest of a parent from another
+directory) isn't compacted, so the prune is refused, in a dry run too: the
+compacted manifest would merge both into one, with one root. Restore refuses
+such a chain, and --allow-mixed-roots compacts it anyway; readers still name
+the files outside the root it records, and restore refuses it without the
+same flag.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
@@ -135,6 +151,11 @@ and --direct-upload, --force-direct-upload and --encrypt-manifest
 			for _, id := range plan.CompactIDs {
 				_, _ = fmt.Fprintf(out, "  Compact: upload %s is rewritten self-contained (backup .pre-compact.bak) before its ancestors are removed.\n", id)
 			}
+			// #1713 review: compaction bakes a chain's roots into one
+			// manifest, where readers can't tell its versions apart.
+			if err := mixedCompactions(ctx, out, plan, fetch, allowMixed); err != nil {
+				return err
+			}
 			// #1637: an object a balance before #1637 wrote is at its prior
 			// key, and is deleted there; it is one of the data objects.
 			atPrior := ""
@@ -142,6 +163,11 @@ and --direct-upload, --force-direct-upload and --encrypt-manifest
 				atPrior = fmt.Sprintf(" (%d may be at an earlier release's key)", len(priors))
 			}
 			_, _ = fmt.Fprintf(out, "  Delete: %d data object(s)%s + %d pruned manifest(s).\n", len(plan.PrunableObjectKeys()), atPrior, len(plan.Prune))
+			// #1714: and no interrupted upload builds on what it removes, in a
+			// dry run too.
+			if err := interruptedRefusal(ctx, s3Client, kmsClient, bucket, prefix, plan, all, deletionKeys); err != nil {
+				return err
+			}
 
 			if dryRun {
 				_, _ = fmt.Fprintln(out, "\n🔍 Dry run — nothing deleted.")
@@ -152,7 +178,7 @@ and --direct-upload, --force-direct-upload and --encrypt-manifest
 			// have used (each manifest's other forms, the pre-#1012
 			// locations), so counting them reported 10 objects deleted for a
 			// version that held 2.
-			present, _, err := existingObjects(ctx, s3Client, bucket, prefix, deletionKeys)
+			present, _, err := existingObjects(ctx, s3Client, bucket, prefix, deletionKeys, priors)
 			if err != nil {
 				return fmt.Errorf("unable to list the objects of the pruned versions, so nothing was changed: %w", err)
 			}
@@ -184,6 +210,9 @@ and --direct-upload, --force-direct-upload and --encrypt-manifest
 			if _, err := relistUnchanged(ctx, s3Client, kmsClient, bucket, prefix, datasetID, all, "rewriting anything"); err != nil {
 				return err
 			}
+			if err := interruptedRefusal(ctx, s3Client, kmsClient, bucket, prefix, plan, all, deletionKeys); err != nil {
+				return fmt.Errorf("%w; aborting before rewriting anything", err)
+			}
 			// 2. Compact every kept version whose parent is pruned (verified) so
 			//    a mid-run failure never strands a kept version. A forked dataset
 			//    has one per branch (#1019).
@@ -199,6 +228,13 @@ and --direct-upload, --force-direct-upload and --encrypt-manifest
 			if err != nil {
 				return err
 			}
+			if err := interruptedRefusal(ctx, s3Client, kmsClient, bucket, prefix, plan, after, deletionKeys); err != nil {
+				return fmt.Errorf("%w; aborting before any delete (the compacted versions are valid)", err)
+			}
+			//    The window from these checks to the deletes below is accepted:
+			//    an upload that starts on a pruned version, or saves its first
+			//    partial manifest, in it isn't seen. It is the same window
+			//    relistUnchanged leaves for a new final version.
 			// 4. Delete the pruned objects that no kept version references and
 			//    no other manifest here names (#1022): a version compacted by an
 			//    earlier aborted prune, or a legacy dataset that one split in two.
@@ -220,6 +256,9 @@ and --direct-upload, --force-direct-upload and --encrypt-manifest
 	cmd.Flags().IntVar(&keepLast, "keep-last", 0, "Keep the newest N versions; delete older ones (required, >= 1)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Preview what would be pruned without deleting")
 	cmd.Flags().BoolVar(&force, "force", false, "Skip the confirmation prompt")
+	cmd.Flags().BoolVar(&allowMixed, "allow-mixed-roots", false,
+		"Compact a kept version whose chain's versions were uploaded from different source directories into one manifest "+
+			"(restore then refuses it, and readers warn, without the same flag)")
 	return cmd
 }
 
@@ -285,6 +324,59 @@ func prunedManifestKeys(prefix string, plan *manifest.PrunePlan) []string {
 	return keys
 }
 
+// mixedCompactions refuses a prune of plan whose compaction would merge a
+// kept version's chain of different source roots into one manifest, unless
+// allow (#1713 review). compactVersion writes MergeChain(chain) with no
+// parent and the newest version's root, so MixedSourceRoots, which readers
+// judge a chain by, then sees one version; restore refused the chain, and
+// would write the compacted one silently, bringing back files a newer
+// version replaced. With allow, it says so on out and goes ahead: readers
+// see the compacted manifest's files outside its root (OutsideSourceRoot).
+func mixedCompactions(ctx context.Context, out io.Writer, plan *manifest.PrunePlan, fetch manifest.ChainFetcher, allow bool) error {
+	var mixed []string
+	for _, id := range plan.CompactIDs {
+		target, err := fetch(ctx, id)
+		if err != nil {
+			return fmt.Errorf("load compaction target %s: %w", id, err)
+		}
+		chain, err := manifest.ResolveChain(ctx, target, fetch)
+		if err != nil {
+			return fmt.Errorf("resolve chain of %s: %w", id, err)
+		}
+		roots := manifest.MixedSourceRoots(chain)
+		if roots == nil {
+			continue
+		}
+		named := make([]string, len(roots))
+		for i, r := range roots {
+			named[i] = fmt.Sprintf("%s in %s", r.SourcePath, strings.Join(r.UploadIDs, ", "))
+		}
+		mixed = append(mixed, fmt.Sprintf("upload %s's chain records %d source roots (%s)", id, len(roots),
+			strings.Join(named, "; ")))
+	}
+	if len(mixed) == 0 {
+		return nil
+	}
+	if allow {
+		for _, m := range mixed {
+			_, _ = fmt.Fprintf(out, "  ⚠️  Compact: %s. --allow-mixed-roots is set, so they are merged into one manifest: "+
+				"restore refuses it, and readers warn, without the same flag.\n", m)
+		}
+		return nil
+	}
+	return fmt.Errorf("refusing to prune: compacting would merge a chain uploaded from different source directories "+
+		"into one manifest with one root, where its versions can no longer be told apart: %s. A restore of it would "+
+		"bring back files a newer version replaced, and write an older root's files under their whole path (#1713). "+
+		"Re-run with --allow-mixed-roots to compact it anyway; restore then refuses it, and readers warn, without the "+
+		"same flag", strings.Join(mixed, "; "))
+}
+
+// preCompactBackupSuffix names the copy compactVersion keeps of a manifest
+// it rewrites, beside it. A writer that can't read its manifests takes one
+// for a compaction when it re-validates its expired cache entry (#1757
+// round 2, expiredListing.throughCompaction).
+const preCompactBackupSuffix = ".pre-compact.bak"
+
 // compactVersion rewrites the upload's manifest as a self-contained (full)
 // manifest — the merged effective view of its chain — so pruning its ancestors
 // won't strand it. The original manifest object is copied to a
@@ -328,7 +420,7 @@ func compactVersion(ctx context.Context, s3Client *s3.Client, bucket, prefix, up
 	if err != nil {
 		return err
 	}
-	bakKey := origKey + ".pre-compact.bak"
+	bakKey := origKey + preCompactBackupSuffix
 	backup := &s3.CopyObjectInput{
 		Bucket:     aws.String(bucket),
 		CopySource: aws.String(bucket + "/" + origKey),
@@ -374,6 +466,99 @@ func relistUnchanged(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Cl
 		return nil, fmt.Errorf("the dataset changed during prune (a new version appeared, or one was removed); aborting before %s; re-run prune to plan against the current versions", step)
 	}
 	return after, nil
+}
+
+// interruptedRefusal returns why a prune of plan must not go ahead for the
+// interrupted uploads under prefix, or nil (#1714). An interrupted upload has
+// a partial manifest only, so the versions prune lists leave it out, yet its
+// partial manifest records its parent, and resume finishes the upload on it:
+// a prune that removed the version it builds on left the resume a parent that
+// was gone, as delete did before #1625. all are the final manifests under
+// prefix, and deletionKeys the objects the prune deletes.
+//
+// A partial manifest that can't be read, or records another upload ID
+// (readPartialManifests), could be one that does, so it refuses the prune as
+// an unreadable final manifest does (#919).
+func interruptedRefusal(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string,
+	plan *manifest.PrunePlan, all []*manifest.Manifest, deletionKeys []string) error {
+	_, ids, err := listUploadIDs(ctx, s3Client, bucket, prefix)
+	if err != nil {
+		return fmt.Errorf("unable to list the interrupted uploads under this prefix, so nothing was changed: %w", err)
+	}
+	partials, unreadable := readPartialManifests(ctx, s3Client, kmsClient, bucket, prefix, ids)
+	if len(unreadable) > 0 {
+		return unreadablePartialsRefusal(bucket, prefix, unreadable)
+	}
+	stranded := strandedInterrupted(plan, all, partials, prefix, deletionKeys)
+	if len(stranded) == 0 {
+		return nil
+	}
+	var b strings.Builder
+	for _, s := range stranded {
+		_, _ = fmt.Fprintf(&b, "\n  - %s %s. Resume it on the machine that ran it (`cargoship resume %s`, or its upload "+
+			"command again with --resume), or delete it (`cargoship delete %s`).", s.id, s.why, s.id, uploadURL(bucket, prefix, s.id))
+	}
+	return fmt.Errorf("refusing to prune: %d interrupted upload(s), with a partial manifest only, need what this prune "+
+		"removes, and a resume would then record a version that can't be restored:%s\nResume or delete each one, then "+
+		"run prune again", len(stranded), b.String())
+}
+
+// strandedUpload is an interrupted upload a prune would strand, and why.
+type strandedUpload struct{ id, why string }
+
+// strandedInterrupted returns the uploads among partials, interrupted ones,
+// that a prune of plan strands: one whose chain, followed through all and
+// partials, reaches a pruned version before a kept one, and one that names an
+// object in deletionKeys. A chain that reaches a kept version first is
+// whole, since that version is kept and rewritten self-contained when its
+// parent is pruned.
+func strandedInterrupted(plan *manifest.PrunePlan, all, partials []*manifest.Manifest, prefix string,
+	deletionKeys []string) []strandedUpload {
+	kept := make(map[string]bool, len(plan.Keep))
+	for _, m := range plan.Keep {
+		kept[m.UploadID] = true
+	}
+	pruned := make(map[string]*manifest.Manifest, len(plan.Prune))
+	for _, m := range plan.Prune {
+		pruned[m.UploadID] = m
+	}
+	byID := make(map[string]*manifest.Manifest, len(all)+len(partials))
+	for _, m := range slices.Concat(all, partials) {
+		byID[m.UploadID] = m
+	}
+	refs := manifest.ReferencingUploads(deletionKeys, partials, prefix, "")
+	var out []strandedUpload
+	for _, p := range partials {
+		if on := prunedAncestor(p, kept, pruned, byID); on != nil {
+			out = append(out, strandedUpload{p.UploadID, "builds on " + versionLabels([]*manifest.Manifest{on}) +
+				", which this prune removes"})
+		} else if slices.Contains(refs, p.UploadID) {
+			out = append(out, strandedUpload{p.UploadID, "names objects this prune deletes"})
+		}
+	}
+	return out
+}
+
+// prunedAncestor returns the pruned version m's chain reaches before any kept
+// one, or nil. The walk ends at a kept version, an ancestor not in byID, or a
+// cycle.
+func prunedAncestor(m *manifest.Manifest, kept map[string]bool, pruned, byID map[string]*manifest.Manifest) *manifest.Manifest {
+	visited := map[string]bool{m.UploadID: true}
+	for cur := m.PreviousManifestID; cur != "" && !visited[cur]; {
+		if p, ok := pruned[cur]; ok {
+			return p
+		}
+		if kept[cur] {
+			return nil
+		}
+		visited[cur] = true
+		parent, ok := byID[cur]
+		if !ok {
+			return nil
+		}
+		cur = parent.PreviousManifestID
+	}
+	return nil
 }
 
 // datasetMembers returns the sorted, comma-joined upload IDs of dataset
@@ -473,16 +658,7 @@ func selectDatasetVersion(ctx context.Context, all []*manifest.Manifest, fetch m
 	case version > 0:
 		return selectOrdinal(members, datasetID, version)
 	case !asOf.IsZero():
-		var best *manifest.Manifest
-		for _, m := range members {
-			if !m.CreatedAt.After(asOf) && (best == nil || m.CreatedAt.After(best.CreatedAt)) {
-				best = m
-			}
-		}
-		if best == nil {
-			return nil, fmt.Errorf("dataset %q has no version at or before %s", datasetID, asOf.Format("2006-01-02"))
-		}
-		return best, nil
+		return selectAsOf(members, datasetID, asOf)
 	default:
 		return datasetHead(members), nil
 	}
@@ -498,6 +674,69 @@ func datasetHead(members []*manifest.Manifest) *manifest.Manifest {
 		}
 	}
 	return best
+}
+
+// selectAsOf picks the version of a dataset that was its newest at asOf
+// (#1640). A version counts from its effective time: the newest CreatedAt of
+// it and its ancestors. A writer's clock that stepped back (#1453) can record
+// a version as older than the one it builds on, and picking by its own
+// CreatedAt returned a version holding changes made after asOf. In a forked
+// dataset the version on HEAD's line wins, as selectOrdinal picks (#1454,
+// #1621): another branch's version is taken only when no version on HEAD's
+// line is old enough, as for versions that record no parent at all.
+func selectAsOf(members []*manifest.Manifest, datasetID string, asOf time.Time) (*manifest.Manifest, error) {
+	byID := make(map[string]*manifest.Manifest, len(members))
+	for _, m := range members {
+		byID[m.UploadID] = m
+	}
+	effective := func(m *manifest.Manifest) time.Time {
+		at := m.CreatedAt
+		seen := map[string]bool{m.UploadID: true}
+		for p := byID[m.PreviousManifestID]; p != nil && !seen[p.UploadID]; p = byID[p.PreviousManifestID] {
+			seen[p.UploadID] = true
+			if p.CreatedAt.After(at) {
+				at = p.CreatedAt
+			}
+		}
+		return at
+	}
+	onLine := headLine(members, byID)
+	// newer reports whether m, at its effective time at, is a later version
+	// than best: by time, then, for versions of one time, by version number.
+	newer := func(m *manifest.Manifest, at time.Time, best *manifest.Manifest, bestAt time.Time) bool {
+		return best == nil || at.After(bestAt) || at.Equal(bestAt) && m.VersionOrdinal > best.VersionOrdinal
+	}
+	var best, line *manifest.Manifest
+	var bestAt, lineAt time.Time
+	for _, m := range members {
+		at := effective(m)
+		if at.After(asOf) {
+			continue
+		}
+		if newer(m, at, best, bestAt) {
+			best, bestAt = m, at
+		}
+		if onLine[m.UploadID] && newer(m, at, line, lineAt) {
+			line, lineAt = m, at
+		}
+	}
+	switch {
+	case line != nil:
+		return line, nil
+	case best != nil:
+		return best, nil
+	}
+	return nil, fmt.Errorf("dataset %q has no version at or before %s", datasetID, asOf.Format("2006-01-02"))
+}
+
+// headLine returns the upload IDs of a dataset's HEAD (datasetHead) and of
+// each ancestor of it among members.
+func headLine(members []*manifest.Manifest, byID map[string]*manifest.Manifest) map[string]bool {
+	onLine := map[string]bool{}
+	for cur := datasetHead(members); cur != nil && !onLine[cur.UploadID]; cur = byID[cur.PreviousManifestID] {
+		onLine[cur.UploadID] = true
+	}
+	return onLine
 }
 
 // selectOrdinal picks version n of a dataset. In a forked dataset (two syncs
@@ -523,10 +762,7 @@ func selectOrdinal(members []*manifest.Manifest, datasetID string, n int) (*mani
 		byID[m.UploadID] = m
 	}
 	head := datasetHead(members)
-	onLine := map[string]bool{}
-	for cur := head; cur != nil && !onLine[cur.UploadID]; cur = byID[cur.PreviousManifestID] {
-		onLine[cur.UploadID] = true
-	}
+	onLine := headLine(members, byID)
 	for _, c := range cands {
 		if onLine[c.UploadID] {
 			return c, nil

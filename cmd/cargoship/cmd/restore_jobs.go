@@ -42,6 +42,7 @@ job and trigger the download once the objects are ready.`,
 func newRestoreJobsListCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
+		Args:  cobra.NoArgs,
 		Short: "List all restore jobs",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			store, err := restore.NewDefaultStore()
@@ -89,6 +90,7 @@ func newRestoreJobsCheckCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "check [job-id]",
+		Args:  cobra.MaximumNArgs(1),
 		Short: "Check Glacier restore status for pending jobs",
 		Long: `Poll S3 for each pending job and mark jobs as 'ready' when all their chunks
 are accessible. If a job ID is given, only that job is checked.
@@ -203,16 +205,31 @@ func newRestoreJobsDownloadCmd() *cobra.Command {
 	var outputOverride string
 	var existing existingFileFlags // #915
 	var trustPlaintext bool        // #1560
+	var allowRelocated bool        // #1619
+	var allowMixed bool            // #1713 review
 
 	cmd := &cobra.Command{
 		Use:   "download <job-id>",
 		Short: "Download files from a ready restore job",
 		Long: `Download the files for a restore job whose Glacier restore has completed.
-The job must be in 'ready' status (run 'restore jobs check' first if unsure).`,
+The job must be in 'ready' status (run 'restore jobs check' first if unsure).
+
+A job saved by 'restore --allow-relocated' downloads the copied or moved
+upload as that restore read it. A job saved before v0.52.0 doesn't record the
+flag: its download is refused, and the job stays ready for a run with
+--allow-relocated.
+
+Likewise a job saved by 'restore --allow-mixed-roots' downloads a version whose
+files don't share one source root. A job saved without it, as every job
+before v0.52.0 was, is refused for such a version, and stays ready for a run
+with --allow-mixed-roots.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			jobID := args[0]
 			ctx := context.Background()
+			if err := checkCacheGB(cacheGB); err != nil { // #1651: before the job is looked up
+				return err
+			}
 
 			store, err := restore.NewDefaultStore()
 			if err != nil {
@@ -261,12 +278,35 @@ The job must be in 'ready' status (run 'restore jobs check' first if unsure).`,
 
 			// #917: resolve the chain like `restore` does (#552); a plain download
 			// of an incremental version restored only its own changed files.
-			m, es, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID, false)
+			// #1619: the restore's --allow-relocated, saved with the job, or
+			// this run's, for a job saved before it was.
+			m, es, err := loadEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID,
+				job.AllowRelocated || allowRelocated)
 			if err != nil {
+				var relocated *manifest.UploadIDMismatchError
+				if errors.As(err, &relocated) {
+					// Nothing was read: the job stays ready for a run with
+					// --allow-relocated, which the error's hint names.
+					job.Status = restore.JobStatusReady
+					_ = store.Save(job)
+					return fmt.Errorf("load manifest: %w", err)
+				}
 				job.Status = restore.JobStatusFailed
 				job.Error = err.Error()
 				_ = store.Save(job)
 				return fmt.Errorf("load manifest: %w", err)
+			}
+			// #1713 review: as restore refuses it, with the restore's
+			// --allow-mixed-roots, saved with the job, or this run's. Nothing
+			// is written, so the job stays ready for a run with the flag.
+			if es.mixedRoots.any() && !job.AllowMixedRoots && !allowMixed {
+				refusal := es.mixedRoots.refusal("download", uploadID, fmt.Sprintf("re-run `cargoship restore jobs "+
+					"download %s --allow-mixed-roots` to download it anyway", jobID))
+				job.Status = restore.JobStatusReady
+				if sErr := store.Save(job); sErr != nil {
+					return fmt.Errorf("%w (and the job couldn't be set back to ready: %v)", refusal, sErr)
+				}
+				return refusal
 			}
 
 			maxCacheBytes := cacheGB * 1024 * 1024 * 1024
@@ -358,10 +398,12 @@ The job must be in 'ready' status (run 'restore jobs check' first if unsure).`,
 		},
 	}
 
-	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, "LRU chunk cache size in GB")
+	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, cacheGBUsage)
 	cmd.Flags().StringVar(&outputOverride, "output", "", "Restore into this directory instead of the one saved with the job")
 	existing.add(cmd)
-	addTrustPlaintextManifestFlag(cmd, &trustPlaintext) // #1560
+	addTrustPlaintextManifestFlag(cmd, &trustPlaintext)  // #1560
+	addAllowRelocatedFlag(cmd, &allowRelocated)          // #1619
+	addAllowMixedRootsFlag(cmd, &allowMixed, "Download") // #1713 review: for a job saved without it
 	return cmd
 }
 
@@ -371,6 +413,7 @@ func newRestoreJobsCleanCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "clean",
+		Args:  cobra.NoArgs,
 		Short: "Remove completed and failed restore jobs",
 		Long:  `Delete completed and failed restore jobs older than the given duration (default: 24h).`,
 		RunE: func(cmd *cobra.Command, _ []string) error {

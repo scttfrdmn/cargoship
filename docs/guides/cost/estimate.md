@@ -209,7 +209,10 @@ approval workflows. The default `--format table` is meant for humans.
   network condition is shown (`network_condition` is `not measured` in JSON).
   Before v0.51.0 the help said `0` auto-detects, and the output showed
   "Network Condition: poor" and "Confidence Level: 0%" for a link nothing had
-  measured.
+  measured. Before v0.52.0 the upload optimization's reasoning still began "Based
+  on poor network conditions (0.0 MB/s avg)"; without `--bandwidth` it now says
+  there was no network measurement. A negative or NaN `--bandwidth`, or a
+  negative `--max-prefixes`, is a usage error (exit `2`); they read as not set.
 - `--show-recommendations` / `--show-parallel` / `--show-upload-optimization` — on by
   default; each adds an advisory section (storage-class picks, parallel-upload
   tuning, chunk sizing). Disable any you don't want in scripted output.

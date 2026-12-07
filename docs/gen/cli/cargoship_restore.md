@@ -27,12 +27,23 @@ Glacier/Deep Archive support:
 
 Budget controls:
   --max-restore-cost : Abort if estimated retrieval cost exceeds this USD limit
+                       (above 0; leave it out for no cap)
 
 A plaintext manifest beside data stored under a KMS key must itself be stored
 under that key, as CargoShip has stored it since v0.44.0. One stored without it
 may have replaced an encrypted manifest (--encrypt-manifest), so restore
 refuses it and writes nothing from it; --trust-plaintext-manifest accepts one
 you know is genuine. One written before v0.44.0 gets a warning.
+
+An incremental version whose chain's versions record different source
+directories (an upload --incremental --prev-manifest of a parent uploaded from
+another directory) is refused: files are matched by their whole path, so a
+file a newer version replaced would come back, and an older directory's files
+would be written under their whole path. --allow-mixed-roots restores it
+anyway. Restore, list and verify name each directory and its versions. So is
+a version a prune compacted from such a chain, whose files aren't all under
+the source root its manifest records; restore, list and verify name that root
+and a file outside it.
 
 Examples:
   # Restore a file by its MD5 hash
@@ -68,6 +79,7 @@ cargoship restore S3_URL OUTPUT_DIR [flags]
 
 ```
       --all                        Restore every file recorded in the upload's manifest (disaster recovery); cannot be combined with --hash/--file/--git-commit/--dvc-stage
+      --allow-mixed-roots          Restore a version whose chain's versions were uploaded from different source directories, or a prune compacted such a chain: files a newer version replaced come back, and an older directory's files are written under their whole path
       --allow-relocated            Read an upload copied or moved here whose manifest records another upload ID, from its own objects (keys under the recorded upload's uploads/<id>/ are read under this upload's)
       --as-of string               With --dataset-id: restore the newest version made on or before this day (YYYY-MM-DD, in the local time zone)
       --cache-gb int               LRU chunk cache size in GB (0 = default 10 GB) (default 10)
@@ -80,12 +92,12 @@ cargoship restore S3_URL OUTPUT_DIR [flags]
       --hash string                MD5 content hash of the file to restore
   -h, --help                       help for restore
       --json                       Output restore statistics as JSON
-      --max-restore-cost float     Abort if estimated retrieval cost exceeds this USD amount
+      --max-restore-cost float     Abort if the estimated retrieval cost exceeds this USD amount (more than 0; default: no cap)
       --newest-name-wins           When names from different versions differ only in case or Unicode normalization and the destination can't tell them apart, restore the newer version's file and leave the older out (a rename, or two files; by default the restore is refused)
       --no-verify                  Skip restore-time checksum verification (faster, but won't detect corrupted stored data)
       --overwrite                  Replace files that already exist at the destination (by default the restore is refused)
   -r, --region string              AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
-      --restore-days int32         Days to keep Glacier restored copy available (default 7)
+      --restore-days int32         Days to keep a Glacier restored copy available (1 or more) (default 7)
       --skip-existing              Keep files that already exist at the destination and restore the rest
       --tier string                Glacier retrieval tier: expedited (1-5 min; not for DEEP_ARCHIVE), standard (default; 3-5 h, Deep Archive within 12 h), bulk (5-12 h, Deep Archive within 48 h)
       --trust-plaintext-manifest   Accept a plaintext manifest that isn't stored under the KMS key of its upload's data (written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest

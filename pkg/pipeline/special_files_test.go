@@ -96,7 +96,7 @@ func TestOpenContainedSourceFile_FIFODoesNotBlock(t *testing.T) {
 			var err error
 			withDeadline(t, 10*time.Second, "openContainedSourceFile", func() {
 				var f *os.File
-				if f, err = openContainedSourceFile(dir, fifo); err == nil {
+				if f, err = openContainedSourceFile(context.Background(), dir, fifo, "", nil); err == nil {
 					_ = f.Close()
 				}
 			})
@@ -139,7 +139,7 @@ func TestArchiver_ParallelPathReadsThroughTheSourceRoot(t *testing.T) {
 	tw := tar.NewWriter(cwU)
 	job := &Job{Chunk: chunking.Chunk{Files: files}, Metadata: map[string]string{}}
 	var total int64
-	err = stage.addFilesWithParallelIO(tw, &framer{tw: tw, cwU: cwU}, job, files, &total)
+	err = stage.addFilesWithParallelIO(context.Background(), tw, &framer{tw: tw, cwU: cwU}, job, files, &total)
 	require.Error(t, err, "the swapped-in symlink must be refused")
 	assert.Contains(t, err.Error(), "symlink")
 	assert.NotContains(t, buf.String(), "PRIVATE KEY", "the secret must not reach the archive")

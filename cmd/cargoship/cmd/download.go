@@ -31,10 +31,11 @@ func NewDownloadCmd() *cobra.Command {
 
 		allowRelocated bool // #1426
 		trustPlaintext bool // #1581
+		allowMixed     bool // #1713 review
 	)
 
 	cmd := &cobra.Command{
-		Use:   "download S3_URL OUTPUT_DIR",
+		Use:   "download S3_URL [OUTPUT_DIR]",
 		Short: "Download and extract files from a CargoShip upload",
 		Long: `Download and selectively extract files from a CargoShip upload using the manifest.
 
@@ -57,6 +58,14 @@ under that key, as CargoShip has stored it since v0.44.0. One stored without it
 may have replaced an encrypted manifest (--encrypt-manifest), so download
 refuses it and writes nothing from it; --trust-plaintext-manifest accepts one
 you know is genuine. One written before v0.44.0 gets a warning.
+
+A version whose files don't share one source root (a chain uploaded from
+different directories, or such a chain a prune compacted) gets a warning. A
+download that would write a file outside the version's source root is
+refused, as restore is, with no selector or with one (--pattern '*' selects
+every file): such a file may be one a newer version replaced, and it would be
+written under its whole path. A selection under the root gets the warning
+only. --allow-mixed-roots downloads them anyway.
 
 Examples:
   # Download all files from an upload
@@ -100,6 +109,14 @@ Examples:
 			if err := manifest.ValidatePattern(pattern); err != nil {
 				return fmt.Errorf("%w: --pattern: %v", ErrUsage, err)
 			}
+			// #1760: a shard the upload doesn't have selected nothing, and
+			// the rest were downloaded. One under 0 can't be any upload's;
+			// the rest are checked against the manifest.
+			for _, id := range shardIDs {
+				if id < 0 {
+					return fmt.Errorf("%w: --shard-ids must be 0 or more, got %d", ErrUsage, id)
+				}
+			}
 
 			// #1238: the upload's URL, parsed as info parses it.
 			bucket, actualPrefix, uploadID, err := parseUploadURL(args[0])
@@ -133,7 +150,6 @@ Examples:
 			if err != nil {
 				return err
 			}
-
 			// One extractor selects and downloads. Both storage layouts go
 			// through it: `download` used to carry its own tar loop for the
 			// chunked case, which joined the untrusted tar header name onto the
@@ -177,9 +193,13 @@ Examples:
 				// Download files matching pattern
 				filesToDownload = query.ListFiles(pattern)
 			} else if len(shardIDs) > 0 {
-				// Download all files from specific shards
+				// Download all files from specific shards. #1760: one the upload
+				// doesn't have selected nothing, and the rest were downloaded.
 				for _, shardID := range shardIDs {
 					shardFiles := query.FilesInShard(shardID)
+					if shardID >= m.ShardCount && len(shardFiles) == 0 {
+						return fmt.Errorf("%w: --shard-ids %d: the upload has %s ('info --verbose' lists them)", ErrUsage, shardID, shardsOf(m.ShardCount))
+					}
 					filesToDownload = append(filesToDownload, shardFiles...)
 				}
 			} else {
@@ -193,6 +213,14 @@ Examples:
 				}
 				fmt.Println("⚠️  The manifest records no files")
 				return nil
+			}
+			// #1713 review: as restore --all refuses a version whose files
+			// don't share one root, by the files selected (#1735 review), not
+			// by whether a selector was given: --pattern '*' selects them all.
+			// A selection under the version's root gets the warning above.
+			if sel := manifest.FilesOutsideRoot(m.SourcePath, filesToDownload); sel.Files > 0 && !allowMixed {
+				return es.mixedRoots.outsideRefusal("download", uploadID, "the files selected", sel,
+					"re-run with --allow-mixed-roots to download them anyway, or select only files under "+sel.SourcePath)
 			}
 
 			// Calculate total size
@@ -292,6 +320,7 @@ Examples:
 	existing.add(cmd)
 	addAllowRelocatedFlag(cmd, &allowRelocated)
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext)
+	addAllowMixedRootsFlag(cmd, &allowMixed, "Download every file of") // #1713 review
 
 	return cmd
 }
@@ -333,6 +362,17 @@ func parseS3URL(s3URL string) (bucket, prefix string, err error) {
 	// #1118: one prefix form, as parseS3Destination returns (#1012). "s3://b//p"
 	// reached the readers and writers as "/p", a different S3 key prefix.
 	return bucket, manifest.NormalizePrefix(prefix), nil
+}
+
+// shardsOf names an upload's n shards for a refusal: "shards 0 to 7".
+func shardsOf(n int) string {
+	switch n {
+	case 0:
+		return "no shard count"
+	case 1:
+		return "one shard, 0"
+	}
+	return fmt.Sprintf("shards 0 to %d", n-1)
 }
 
 // selectFilesByPath resolves each --files path by the rule restore --file

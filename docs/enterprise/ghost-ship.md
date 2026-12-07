@@ -64,10 +64,35 @@ watch_paths:
     storage_class: STANDARD_IA
     exclude_patterns: ["#recycle", ".aws", ".ssh", "@eaDir", ".DS_Store"]
   - path: /volume1/Documents
-scan_interval: 1h
+scan_interval: 1h             # how often the agent backs up (1m or more)
 ```
 
 `s3_config.bucket` in the signed config decides which bucket the agent writes to.
+
+`scan_interval` sets how often the agent runs a cycle. A pulled config that changes it
+applies from the cycle that adopts it, without a restart
+([#1612](https://github.com/scttfrdmn/cargoship/issues/1612)). `ghostship run --interval`
+overrides it, and says so: a warning in the agent's log and in the heartbeat's
+`config_warning`, which `fleet status --json` shows and `fleet monitor` logs. Without
+either, the agent cycles hourly. `--interval` must be positive, except with `--once`,
+which runs one cycle; one under `1m` runs every minute, with a warning.
+`validate-config` and `sign-config` refuse a `scan_interval` below zero or under `1m`.
+An agent already running such a config keeps backing up, with the same warning: below
+zero, it cycles on `--interval`; under `1m`, every minute. Fix the config, bump its
+`version` and re-sign it.
+
+The heartbeat of an agent with a signed config reports that config's `scan_interval`
+(`scan_interval_seconds`). `fleet monitor` gives a writer twice that, at most 7 days, when
+it is longer than `--threshold` (default `2h`), so a writer signed with
+`scan_interval: 6h` isn't stale between its cycles. A local `--interval` doesn't change
+it: the allowance is what the operator signed. An agent with no signed config (`--config`,
+or `SOURCE_DIR S3_URL`) reports the cycle it runs instead (`cycle_interval_seconds`). An
+agent before v0.52.0 reports neither: for such a fleet, give `fleet monitor` a
+`--threshold` longer than its longest `scan_interval`.
+
+Before v0.52.0 the `compose.yaml` that `ghostship init` writes passed
+`--interval 1h`, so a fleet deployed from it cycled hourly whatever its config said;
+delete those two lines from an older bundle's `command:` for `scan_interval` to apply.
 
 A writer id is 1 to 63 characters from `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`, and can't
 be only dots or contain `..`. It becomes a key segment, an IAM policy resource and an
@@ -121,20 +146,22 @@ Each entry names one directory to back up. Only `path` is required.
 
 | Field | Status | What it does |
 |---|---|---|
-| `path` | **works** | Absolute path to back up. Mount it into the container read-only at the same path. |
+| `path` | **works** | Absolute, clean path to back up: no `.` or `..` segment, no doubled or trailing separator. `validate-config` and `sign-config` refuse any other form (since v0.52.0, [#1614](https://github.com/scttfrdmn/cargoship/issues/1614)). An agent still runs a relative path it is given (in a config signed before that, or as `ghostship run SOURCE_DIR S3_URL`), and backs it up by its absolute path from its working directory, as `sync` does ([#1642](https://github.com/scttfrdmn/cargoship/issues/1642)). Mount it into the container read-only at the same path. |
 | `exclude_patterns` | **works** | Patterns to omit (see below). |
 | `storage_class` | **works** | Per-path S3 storage class, e.g. `STANDARD_IA`, `GLACIER_IR`. |
 | `follow_root_symlink` | **works** (since v0.48.0) | `true` lets the agent back up a `path` that is a symbolic link to a directory, or has one in a directory above it, pinned to the directory it first resolves to. See [A watch path that is a symbolic link](#a-watch-path-that-is-a-symbolic-link). |
+| `drop_encryption` | **works** (since v0.52.0) | `true` says the config drops this path's encryption on purpose. The next cycle with weaker encryption than the dataset it would continue starts a new dataset with a full version, and leaves the encrypted one as it is. Without it that cycle fails. See [Encryption](#encryption). |
 | `allow_empty_source` | **works** (since v0.51.0) | `true` lets a cycle go ahead when `path` holds no files. Without it the cycle fails: an unmounted share, or the directory Docker creates for a missing bind-mount source, is empty, and with `--track-deletes` the cycle would record every file deleted. See [An empty or shrinking source is refused](/guides/sync#an-empty-or-shrinking-source-is-refused). |
-| `max_delete_percent` | **works** (since v0.51.0) | The largest share (`1`-`100`) of the previous version's files one cycle may record deleted. Omitted means `50`; `100` turns the cap off. A cycle over the cap fails. |
+| `max_delete_percent` | **works** (since v0.51.0) | The largest share (`1`-`100`) of the previous version's files one cycle may record deleted, and, since v0.52.0, of the files the writer's last full version found, or the most a cycle found since, that a full version (after an expired manifest cache entry couldn't be re-validated, or its cached version was deleted) may be without. See [A full version is checked against the writer's last count](#a-full-version-is-checked-against-the-writer-s-last-count). Omitted means `50`; `100` turns the cap off. A cycle over the cap fails. |
 | `include_patterns` | **not implemented; refused** | The agent ignores it and backs up every file under `path` ([#710](https://github.com/scttfrdmn/cargoship/issues/710)). |
 | `min_age` | **not implemented; refused** | The agent backs up files whatever their age. |
 | `recursive` | **not implemented; refused** | The agent always walks `path` recursively. |
 
-`allow_empty_source` and `max_delete_percent` exist only as watch-path keys: the
-single-source `ghostship run SOURCE_DIR S3_URL` has no flag for either. An agent that
-needs one has to move to a config (`--config`, or a signed config with `--config-url`)
-whose watch path sets it.
+The single-source `ghostship run SOURCE_DIR S3_URL` has no watch path, so it takes
+these two as flags instead: `--allow-empty-source` and `--max-delete-percent` (since
+v0.52.0, [#1632](https://github.com/scttfrdmn/cargoship/issues/1632)). Its refusals
+name the flags. With a config (`--config` or `--config-url`) the flags are a usage
+error (exit `2`), since the config sets these keys on each watch path.
 
 ::: warning Don't set the three unimplemented fields
 The agent ignores `include_patterns`, `min_age` and `recursive`: it backs up every
@@ -192,8 +219,12 @@ link on the box could then point a signed backup at other data.
 A `path` with a link in **any** directory above it is followed through that link
 just as much (#1417): `/volume1/share/docs`, where `share` is a link, reads wherever
 `share` points. So the rules below apply to a link anywhere in the path, including
-system links such as macOS's `/tmp` → `/private/tmp`. The error then names the link
-and the directory the path resolves to:
+system links such as macOS's `/tmp` → `/private/tmp`. A `..` after a link climbs out
+of the directory the link points to, as the OS reads it, so since v0.52.0 the agent
+treats `/volume1/share/../secret` as reached through `share` too
+([#1614](https://github.com/scttfrdmn/cargoship/issues/1614)); `validate-config` and
+`sign-config` refuse such a path outright. The error then names the link and the
+directory the path resolves to:
 
 ```text
 watch path /volume1/share/docs resolves to /volume2/share/docs through the symbolic link /volume1/share, and ghostship follows a symlinked watch path only when its config sets follow_root_symlink: true on it (#1359). ...
@@ -214,7 +245,13 @@ So:
   skipped. The first cycle backs up the directory and **pins** it. In pull mode
   (`--config-url`) the pin is saved in the writer's
   [baseline](#signed-config-over-s3-pull-mode), as `root_links` (watch path →
-  directory), so a restart or a `--once` run keeps it.
+  directory), so a restart or a `--once` run keeps it. The directory is absolute, even
+  for a relative `path` through a relative link. It is the directory itself, with every
+  link resolved, those in the agent's working directory included, so repointing any of
+  them is seen. Before v0.52.0 such a pin was saved
+  relative, so it named a different directory from another working directory. A relative
+  pin saved then is pinned again, absolute, when it names the same directory from the
+  agent's working directory.
 - **Once the link points anywhere else**, every cycle for that path is refused, and
   the baseline is left as it is. The error names both directories:
 
@@ -315,6 +352,118 @@ v0.47.0 such keys are reported rather than silently dropped (#1306):
 
 See also [Signed config over S3](#signed-config-over-s3-pull-mode) below.
 
+### An expired cache entry is re-validated
+
+A writer that diffs against its manifest cache trusts the entry for 30 days, because the
+cache can't see that an object it names was deleted, expired by a lifecycle rule, or lost.
+Before v0.52.0 the writer then uploaded a full version. Without `--track-deletes`, that
+version left out every file deleted locally since the last one, and once `dataset prune`
+removed the versions before it, the backup no longer held those files, though the writer
+was configured not to record deletes.
+
+Since v0.52.0 ([#1757](https://github.com/scttfrdmn/cargoship/issues/1757)) the cycle
+checks the entry against what is stored instead, and refreshes it, so the cycle chains on
+as before it expired, when both of these hold:
+
+- **Every data object the entry names is listed,** at its key or at one a read finds it
+  at. The cycle lists the writer's `uploads/` prefix, in its current and pre-v0.44.0
+  forms, with no delimiter: one request per 1,000 objects, once every 30 days. A version
+  whose objects are gone because `cargoship balance --execute` rewrote it, with only the
+  chunks a balance stores in their place, counts as stored. The cycle builds on it as
+  stored, and records what it listed of it, as it does for the version it builds on
+  ([#1751](https://github.com/scttfrdmn/cargoship/issues/1751)).
+- **The chain a restore of the entry's version reads is stored.** When the cycle can read
+  the manifests, it reads them as a restore does, from the entry's version along each
+  version's previous one, and needs exactly those. A version that `dataset prune`
+  compacted builds on nothing, so the versions it pruned aren't needed. When it can't
+  read them (a write-only role can't decrypt an encrypted manifest, and a role without
+  `s3:GetObject` on them can't read a plaintext one), it judges the chain the entry
+  records from the listing: it needs a manifest for each version, up to the first whose
+  root holds the `.pre-compact.bak` a prune leaves when it compacts a version. The log
+  line says when it stopped there. An entry that records no chain, as one written before
+  v0.52.0 doesn't, can't be judged that way, so it gets a full version, which records
+  one.
+
+Only keys are compared, not sizes. Before v0.52.0, the full version at every expiry
+uploaded every file still in the source again, so it also replaced an object that had
+been overwritten in place with different bytes. A refresh doesn't upload them, so it
+doesn't repair such an object: run `cargoship verify --deep` to find one.
+
+When something is missing, the role may not list the prefix, or the chain can't be
+judged, the cycle uploads a full version as before. A dry run uploads nothing and says it
+would. The heartbeat warning of that full version says why, and names each file of the
+dataset that version leaves out: the first 20, then a count. A file whose data object is
+still stored stays only in the older versions, until they are pruned. One whose data
+object is gone is lost. The warning is in the heartbeat for that one cycle's interval
+only, and `fleet monitor` doesn't alert on it, so check the agent's log, or the heartbeat
+just after an expiry, for it.
+
+### A full version is checked against the writer's last count
+
+A writer that diffs against its manifest cache uploads a full version when the version its
+entry names was deleted, and when an expired entry can't be
+[re-validated](#an-expired-cache-entry-is-re-validated). A full version builds on
+no earlier one, so every file its scan doesn't find drops out of the dataset, with or
+without `--track-deletes`, and a later `dataset prune` deletes its data. Since v0.52.0
+([#1639](https://github.com/scttfrdmn/cargoship/issues/1639)) the agent checks that full
+version against how many files its own cycles found, not against the dataset: a
+writer that doesn't track deletes keeps every path it ever saw in its dataset, so a drop
+folder whose files come and go would be refused at every expiry.
+
+Each successful cycle records its count in a file of its own beside the cache entry, in
+the `cargoship-state` volume (`~/.cargoship/manifest-cache/<hash>.lastscan`, mode `0600`).
+The record is anchored:
+
+- **The anchor** is the count the writer's last full version found. A cycle that finds
+  more raises it, before it uploads anything, so an agent that stops after the upload
+  keeps the rise. A version that records deletions (with `--track-deletes`, which the
+  cap accepted) lowers it by those deletions: those files are out of the dataset, so a
+  full version without them leaves nothing out. A
+  [refresh](#an-expired-cache-entry-is-re-validated) of an expired cache entry vouches for
+  the dataset as a full version does, so it resets the anchor to its count, but only when
+  that count is within the cap of the anchor. Nothing else lowers it.
+- **A full version is checked against the anchor.** It may be at most `max_delete_percent`
+  (default `50`) below it.
+- **A cycle within the cap of the anchor** records its count.
+- **A cycle further below the anchor** records nothing. Without `--track-deletes` such a
+  cycle records no deletion and goes ahead. A writer that diffs against its manifest cache
+  (a write-only role) leaves a heartbeat warning, on that cycle and on every cycle after it
+  until the files are back. A drop counts from the anchor, not from the cycle before, so a
+  share that loses its files in small steps can't walk the count down to what the full
+  version at expiry then finds. A writer that reads its versions from S3 doesn't warn: it
+  never uploads the full version the anchor guards.
+- **An empty scan,** which goes ahead only with `allow_empty_source: true`, never moves
+  the record.
+- **Two agents that share the cache directory** don't write over each other's count:
+  each cycle re-reads the record under an exclusive lock on `<hash>.lastscan.lock` beside
+  it, so a rise one agent recorded stands. The lock file stays behind; it holds nothing.
+  Two agents for one writer with local configs that share a cache can still race the
+  guard's check before an upload, while an agent in pull mode can't, because the
+  [baseline lock](#signed-config-over-s3-pull-mode) ([#1614](https://github.com/scttfrdmn/cargoship/issues/1614)) lets only one run per writer.
+
+The warning looks like this:
+
+```text
+warning: the scan of /data found 40 files, 60 fewer than the 100 this writer's cycles found at 2026-12-01T09:30:00Z (60%, over the 50% cap). The full version this writer uploads when its expired manifest cache entry can't be re-validated, or when the version it cached is deleted, is checked against 100, so it is refused until the files are back, and this warning repeats each cycle until then. …
+```
+
+The full version is then refused until the files are back, and the cycle fails each
+interval with an error that names the record's path. If the files really are gone, reset
+the count once by deleting the record. The warning and the error name both commands. In
+the container `init`'s `compose.yaml` runs, from the directory that holds `compose.yaml`:
+
+```bash
+docker compose exec ghostship rm '/home/cargoship/.cargoship/manifest-cache/<hash>.lastscan'
+```
+
+For an agent run without compose, `rm` the path the error names on the host that runs it.
+The next cycle uploads the full version and records the count it finds. Or raise the watch
+path's `max_delete_percent` (`100` turns the check off) and re-sign the config. With no
+count recorded, as for the first full version after upgrading from a release before v0.52.0
+when the entry expires before any cycle records one, or with a record that can't be read
+(which the heartbeat warns about, and the next cycle replaces), the full version is checked
+only for an empty source. A link at the record's path is never followed.
+
 ## Provisioning a writer (`init`)
 
 `cargoship ghostship init` scaffolds a complete, deployable bundle for one writer —
@@ -370,7 +519,14 @@ identity with your own tooling. That policy is the genuine write-only footprint
 - Any access to another writer's prefix.
 
 With `--kms-key-arn` the config skeleton also sets `s3_config.kms_key_id`, so the agent
-stores data and manifests under the key (see [Encryption](#encryption)). The bundle README
+stores data and manifests under the key (see [Encryption](#encryption)). It must be the
+key's ARN, `arn:aws:kms:REGION:ACCOUNT:key/KEY-ID`, in any partition (`arn:aws-cn:kms:…`,
+`arn:aws-us-gov:kms:…`). The policy's ARNs are then in the key's partition (see "The
+policy's partition" below). A policy grants a KMS
+key by its key ARN only, so `init` and `iam-policy` refuse a key id, an alias or an alias
+ARN with exit `2` (`aws kms describe-key --key-id alias/NAME` prints the key ARN). Before
+v0.52.0 they wrote one into the policy, which then granted no key, so every SSE-KMS write
+was denied. A missing or invalid `--writer-id` exits `2` too; it exited `1`. The bundle README
 walks through signing + uploading the config and `docker compose up -d`.
 
 **`--mint` (turnkey provisioning).** If the control-machine credentials have
@@ -382,21 +538,55 @@ detaches + deletes the cargoship-managed policy, and deletes the user (idempoten
 the cargoship policy is deleted). It deletes the policy's non-default versions first,
 which IAM requires before it deletes a policy, so a policy edited in place no longer
 stops `scuttle` before `--purge-data`
-([#1613](https://github.com/scttfrdmn/cargoship/issues/1613)). `--purge-data s3://BUCKET/BASE --yes` additionally
+([#1613](https://github.com/scttfrdmn/cargoship/issues/1613)). A policy that another
+principal also holds can't be deleted: `scuttle` still deletes the user and its keys, but
+leaves the policy and its versions, and exits `1` naming it, so detach it from the others
+and re-run ([#1704](https://github.com/scttfrdmn/cargoship/issues/1704)). `--purge-data s3://BUCKET/BASE --yes` additionally
 deletes that writer's `<BASE>/fleet/<id>/` config and any `<BASE>/writers/<id>/` data. The
 base is required, so the purge can't reach another fleet in the same bucket. Of
 `<BASE>/fleet/<id>/` it deletes only `config.yaml` and `config.yaml.sig`, the two objects
 the fleet keeps there, and names anything else it finds and leaves it: a fleet nested at
-the base `<BASE>/fleet/<id>`, which earlier releases accepted, keeps its data. Of
-`<BASE>/writers/<id>/` it leaves, and names, what is under `writers/` and `fleet/` there,
-the data and configs of a fleet nested at the base `<BASE>/writers/<id>`, which `ghostship`
-refuses since [#1424](https://github.com/scttfrdmn/cargoship/issues/1424). The writer's own
-data, its `uploads/` and heartbeat, is deleted.
+the base `<BASE>/fleet/<id>`, which earlier releases accepted, keeps its data. The
+writer's own data under `<BASE>/writers/<id>/`, its `uploads/` and heartbeat, is deleted.
+When any object there is under a `writers/` or `fleet/` directory, at any depth, the purge
+is refused before anything is changed, the IAM identity included, and exits `1` naming up
+to 10 of them ([#1699](https://github.com/scttfrdmn/cargoship/issues/1699)). Such objects
+may be the data and configs of a fleet nested at a base under the writer's data prefix,
+which `ghostship` refuses since [#1424](https://github.com/scttfrdmn/cargoship/issues/1424)
+but earlier releases accepted. Run `scuttle <id>` without `--purge-data` to revoke the
+identity alone. If the objects are the writer's own, a backed-up directory named `writers`
+or `fleet`, delete them with `cargoship scuttle --bucket BUCKET --prefix <BASE>/writers/<id>`
+after checking, then re-run the purge for the config. A purge that fails after deleting
+objects says how many it deleted.
 
 For a writer you created yourself (without `--mint`), `ghostship iam-policy` emits the
 same policy `init` does. It scopes data to `writers/<id>/` at the bucket root, where a
 `--config-url` agent writes. Pass `--data-under-base` for a writer that runs
 `cargoship sync --writer-id` or `ghostship run SOURCE s3://BUCKET/BASE`.
+
+**The policy's partition.** The policy's ARNs are in the partition the writer's account
+is in: `arn:aws-cn:s3:::…` for a China region, `arn:aws-us-gov:s3:::…` for GovCloud, and
+likewise for the other partitions. `init` and `iam-policy` take the partition from
+`--kms-key-arn` when one is given, else from `--region`, else from the region the AWS SDK
+finds (`AWS_REGION`, the profile, the config file's `aws.region`), else from `us-east-1`,
+which is in `aws`. The `aws-*-global` pseudo-regions are in their own partitions, as the
+SDK has them. A FIPS pseudo-region (`fips-us-gov-west-1`, `us-gov-west-1-fips`) is in
+the partition of the region it names, since the S3 client sends its requests there with
+FIPS endpoints. Neither command makes an AWS call for it, and a profile it can't load is an
+error. With `--write-only`, `kms:Decrypt` is granted only through S3: `kms:ViaService`
+is `s3.*.amazonaws.com` in every partition, China's included, as the AWS KMS guide
+specifies. These exit `2`:
+
+- a `--region` and a `--kms-key-arn` in different partitions;
+- a key ARN whose region isn't in its own partition, or whose partition isn't an AWS
+  partition (such as `aws-gov` for `aws-us-gov`);
+- a region that isn't written in lower case with no spaces, such as `CN-NORTH-1`. The
+  refusal names what set it: `--region`, `AWS_REGION`, `AWS_DEFAULT_REGION`, the AWS
+  profile, or `aws.region` in the config file.
+
+Before v0.52.0 every S3 ARN named the `aws` partition. In another partition the policy
+granted no S3 access, so every write was denied
+([#1763](https://github.com/scttfrdmn/cargoship/issues/1763)).
 
 ::: warning Regenerate policies made before v0.46.0
 A writer policy made with an earlier release has no `kms:Decrypt` through S3, so the
@@ -532,6 +722,45 @@ with nothing saved every restart was a first start, so a rollback or a scope wid
 adopted unchecked. The same holds for a [pin](#a-watch-path-that-is-a-symbolic-link): a
 followed watch path whose pin can't be saved isn't backed up.
 
+**One agent per writer** (since v0.52.0,
+[#1614](https://github.com/scttfrdmn/cargoship/issues/1614)). Two agents for one writer,
+such as a cron `--once` beside a daemon, share its saved config, and the one still on an
+older config could save it over the newer one the other had adopted, so the next restart
+accepted the older version again. So an agent in pull mode holds an exclusive lock on its
+writer's baseline for as long as it runs: a `.lock` file next to the saved config, which
+the operating system releases when the agent exits, however it exits. A second
+`ghostship run --config-url` for the same writer and control prefix, `--once` included,
+exits `1` and names the one that holds it, as its lock file records it: the host, the pid
+and when it took the lock. A lock file the agent can't write records nothing, so then the
+error names no process (an earlier one's record would be stale). The agent opens only a
+regular file there with no other name. It refuses to start if it finds a symbolic link
+(on Windows, a reparse point), a directory, a named pipe, or a hard link to another
+file: remove it, and the next start creates the lock file afresh. Before v0.52.0 a hard
+link was opened, and the agent overwrote the other file with its lock record.
+
+```text
+Error: another process (pid 4242 on host lab-nas-1, started 2026-12-06T09:00:00Z) holds the lock /home/cargoship/.cargoship/fleet-baseline/3f…a1.lock for writer "lab-nas-1" at s3://my-bucket/nas/fleet/lab-nas-1, so another `ghostship run` for this writer is running. ...
+```
+
+A daemon already runs every cycle, so drop the cron entry beside it. Also, an agent never
+saves a config over a saved config of a higher version. If one appears (another agent the
+lock didn't stop), the save is refused, and the next cycle reloads the saved config and
+checks the pulled config against it, running the saved config's version if the pulled
+one is refused. That check reads the saved config and then replaces it, two steps, so it
+is the lock that keeps another agent's save out from between them; without the lock it only
+narrows the window. An agent that can't create the lock file, because it can't write the
+baseline directory, warns and runs without it: it can't save a config there either, so
+it adopts none (see above).
+
+::: warning Keep the baseline directory on a local disk
+The lock is only as good as the file system's locking. On an NFS or SMB share, a lock
+taken on one host may not stop an agent on another, so two hosts sharing one baseline
+directory through `--config-baseline-dir` aren't kept from running as one writer, and the
+version check above doesn't make up for it: two agents saving at the same moment can still
+replace a newer saved config. Give each host its own local baseline directory (the compose
+file's `cargoship-state` volume is local).
+:::
+
 **A saved config that can't run still guards.** A saved config can stop being runnable
 after the writer adopted it: it has an unknown key and the agent now runs `--strict`, a
 validation rule added in an upgrade rejects it, or it was signed by a key you have since
@@ -563,6 +792,16 @@ Four checks apply against the last-good config:
   re-sign each config with `--config-url` (an older agent can't verify a bound
   signature).
 - **No silent scope-widening** (below).
+
+::: warning A signature proves who wrote a config, not that it's current
+The checks above stop a config the writer has already passed. They can't stop one it
+hasn't seen yet: a signed config carries no time, so anyone who can write the control
+prefix can withhold a newer config, or hold the agent on an older signed version above
+the one it adopted. The agent runs what it verified and reports no `config_error`. Spot
+it with `cargoship fleet status`: a writer whose CONFIG column (`config_version` in `--json`) is behind the version
+you published is being held back. Keep write access to the control prefix to the
+operator. Signed freshness is [#1712](https://github.com/scttfrdmn/cargoship/issues/1712).
+:::
 
 **Check a change before you deploy it.** `cargoship ghostship validate-config new.yaml
 --baseline deployed.yaml` applies all four checks against the config the writer runs.
@@ -663,6 +902,27 @@ s3_config:
   readable without the key names a file.
 - A pulled config that drops `kms_key_id` or `encrypt_manifest` is refused unless it sets
   `allow_scope_expansion: true`, like a scope widening.
+- Since v0.52.0 a cycle doesn't write the next version of an encrypted dataset with
+  weaker encryption than that dataset's newest version, as `cargoship sync` doesn't
+  ([#1641](https://github.com/scttfrdmn/cargoship/issues/1641)). That covers a config
+  accepted with `allow_scope_expansion: true`, one signed before that check, and a
+  flag-mode agent run without `--kms-key-id` or `--encrypt-manifest`. It also covers the
+  full version a write-only writer uploads when its expired manifest cache entry can't be
+  re-validated, which continues the same dataset. The cycle fails each interval, with the error in the
+  heartbeat, until the setting is back. Before v0.52.0 the cycle wrote a version with a
+  plaintext manifest listing the changed files, or its data under the bucket's default
+  encryption.
+
+  To drop the encryption on purpose, set `drop_encryption: true` on the watch path and
+  re-sign the config (`--drop-encryption` in flag mode). The next cycle starts a new
+  dataset with a full version. It doesn't build on the encrypted dataset, which stays as
+  it is, and the heartbeat warns once, naming it. The key acts only on a cycle that would
+  weaken a dataset's encryption, so you can remove it once the new dataset exists. A pulled config that drops `kms_key_id` or `encrypt_manifest`
+  still needs `allow_scope_expansion: true` to be adopted. `drop_encryption` is the one
+  way past the refusal. `cargoship sync --force` isn't: a write-only writer can't read
+  the encrypted manifests it leaves, so it stays on its cache and is refused again, and
+  for a writer that can read them it adds a plaintext full version to the encrypted
+  dataset.
 - The heartbeat (`writers/<id>/status.json`) is stored SSE-KMS under the same key. The
   writer policy's `kms:GenerateDataKey` on that key covers it. Reading heartbeats
   (`fleet status`, `fleet monitor`, the dashboard) needs `kms:Decrypt` on the key; a
@@ -723,7 +983,12 @@ rows don't change `fleet status`'s exit code. `fleet monitor` counts such a writ
 stale and alerts on it, with one grace case: an agent writes its first heartbeat when its
 first backup ends, so a **new writer** with no heartbeat and no completed backup is "in its
 first backup", not stale, while its newest object is younger than `--threshold`. If its
-uploads stop for longer than that, it is stale. A writer that has never written anything
+uploads stop for longer than that, it is stale. A first backup interrupted by a restart
+can't resume, so the agent starts it over under a new upload; a reboot and a container
+update give two of those, beside the upload in progress. Since v0.52.0 a writer with
+**four or more** uploads that have objects and no final manifest (three restarts) is
+stale whatever their age, and the reason says the agent may be crash-looping
+([#1614](https://github.com/scttfrdmn/cargoship/issues/1614)). A writer that has never written anything
 has no `writers/<id>/` prefix, so the control side can't see it at all.
 
 A writer that checks in on time can still be failing, so `fleet monitor` checks a fresh

@@ -11,9 +11,9 @@ same script.
 
 | Command | What it removes | Preview | Guards |
 |---------|-----------------|---------|--------|
-| `delete` | One upload: its chunks, direct-upload objects and manifest, and anything else under its `uploads/<id>/` that no other upload names. | `--dry-run` | Prompt (`--yes` skips it). Refuses if a newer version or another upload depends on it, if a manifest under the prefix can't be read, if the uploads can't be listed, or if the upload was copied or moved from another prefix. |
+| `delete` | One upload: its chunks, direct-upload objects and manifest, anything else under its `uploads/<id>/` that no other upload names, and the multipart uploads left open there. | `--dry-run` | Prompt (`--yes` skips it). Refuses if a newer version or another upload depends on it, if a manifest under the prefix can't be read, if the uploads or the multipart uploads under it can't be listed, if one of those received a part in the last 15 minutes, or if the upload was copied or moved from another prefix. |
 | `scuttle` | **Every object** under `--prefix`, or in the whole bucket without one, including data CargoShip didn't write. | `--dry-run` | Type the bucket name, then `SCUTTLE`, then `yes` (`--force` skips all three). A prefix matches whole path segments only, so `backup` doesn't match `backup-2024/`. The prefix is `--prefix` only: a positional argument (`scuttle --bucket B test-data/`) exits `2`, where it used to be ignored and the whole bucket targeted (#1645). |
-| `dataset prune` | The versions of a dataset older than the newest `--keep-last` N, and every object no kept version references. | `--dry-run` | Prompt (`--force` skips it). Refuses if a manifest can't be read, or the data was copied or moved. A kept version whose parent goes is rewritten self-contained first, after backing it up to `.pre-compact.bak`. Encrypted-manifest datasets and mixed direct/chunked chains aren't supported. |
+| `dataset prune` | The versions of a dataset older than the newest `--keep-last` N, and every object no kept version references. | `--dry-run` | Prompt (`--force` skips it). Refuses if a manifest can't be read, the data was copied or moved, or an interrupted upload builds on a version it removes. A kept version whose parent goes is rewritten self-contained first, after backing it up to `.pre-compact.bak`. Encrypted-manifest datasets aren't supported, and neither is compacting a chain of direct and chunked versions; deleting whole versions of either mode is. |
 | `balance --execute` | Source chunks no file references any more, after the rebalanced manifest is stored. | `--dry-run` | Refuses encrypted uploads, copied or moved data, chunks that must be restored before they can be read, and chunks in more than one storage class. Prompt when deleting chunks younger than their class's minimum storage duration (`--yes` skips it). |
 | `migrate --delete-original` | The original `tar.zst` archive. | `--dry-run` | Deletes it only if every file is in the new upload at its size; otherwise keeps it and exits `1`. |
 | `ghostship scuttle` | A minted writer's IAM user, access keys and CargoShip policy. With `--purge-data s3://BUCKET/BASE`, also `<BASE>/writers/<id>/` and `<BASE>/fleet/<id>/`. | none | `--purge-data` needs `--yes` and the fleet base, which can't be the bucket root or have a `.` or `..` segment. Data a signed-config agent wrote at the bucket root is reported, not deleted. |
@@ -25,11 +25,16 @@ same script.
 
 - **`delete` in detail.** It refuses to delete an upload that is still needed:
   one a newer version chains through, or whose objects another upload names. It
-  checks again after the confirmation prompt. `--yes` skips only the prompt.
+  counts an interrupted upload by its partial manifest, since `resume` would
+  finish it on those objects (since v0.52.0). It checks again after the
+  confirmation prompt. `--yes` skips only the prompt.
   - `--allow-dependents` overrides the dependents refusal, and makes those
     uploads unrestorable.
   - `--allow-unreadable` overrides the refusal when a manifest under the prefix
-    can't be read.
+    can't be read. Since v0.52.0 it also deletes an interrupted upload whose own
+    partial manifest can't be read: every object under its `uploads/<id>/`,
+    except one another upload names. Until then such an upload stops every
+    `dataset prune` under the prefix, and the refusal names this command.
   - `--allow-relocated` deletes only the copy of an upload that was copied or
     moved from another prefix.
   - A failed listing has no override.
@@ -41,11 +46,21 @@ same script.
   An object there that another upload's manifest names is that upload's data, so
   `delete` never removes it. It lists that object as `Kept`, with the upload that
   names it. Releases before v0.51.0 deleted only the keys the manifest names.
+- **Open multipart uploads are aborted** (since v0.52.0). A run that stopped
+  while storing a chunk leaves its multipart upload open under `uploads/<id>/`,
+  and S3 bills its parts until it is aborted. `delete` aborts every one there
+  that has received no part for 15 minutes, for a complete, interrupted or
+  manifest-less upload alike, and counts them (`Incomplete:` in the plan,
+  `Aborted:` in the summary). One that received a part more recently is a run
+  still storing a chunk, so `delete` refuses. Releases before v0.52.0 left them
+  open and reported success.
 - **Incomplete deletes are reported.** If S3 refuses any key (Object Lock, a
   bucket policy, a missing permission), `delete` and `scuttle` say the deletion
-  is **incomplete**, list the keys, and exit `1`. `delete` removes an upload's
-  data objects before its manifest, and keeps the manifest when any of them
-  failed, so running the same `delete` again retries the rest.
+  is **incomplete**, list the keys, and exit `1`. `delete` aborts an upload's
+  open multipart uploads first, and stops with nothing deleted (exit `1`) when S3
+  refuses an abort. It then removes the data objects before the manifest, and
+  keeps the manifest when any of them failed, so running the same `delete` again
+  retries the rest.
 - **Nothing deleted exits `1`** (since v0.51.0). A declined `delete`, `scuttle`
   or `dataset prune` prompt deletes nothing and exits `1`, as a declined
   `upload --auto-tier` prompt does. So does a `delete --dry-run` that reports
@@ -56,11 +71,14 @@ same script.
   writer's control prefix. It names anything else it finds there and leaves it, such
   as a fleet nested at the base `<BASE>/fleet/<id>`, which `ghostship` refuses since
   [#1610](https://github.com/scttfrdmn/cargoship/issues/1610). Earlier releases
-  deleted all of `<BASE>/fleet/<id>/`. Of the writer's data prefix,
-  `<BASE>/writers/<id>/`, it likewise leaves and names what is under `writers/` and
-  `fleet/` there, a fleet nested at the base `<BASE>/writers/<id>` (refused since
-  [#1424](https://github.com/scttfrdmn/cargoship/issues/1424)); earlier releases
-  deleted that too.
+  deleted all of `<BASE>/fleet/<id>/`. When any object under the writer's data
+  prefix, `<BASE>/writers/<id>/`, is under a `writers/` or `fleet/` directory there,
+  at any depth, the purge is refused before anything is changed, the IAM identity
+  included. It exits `1` and names up to 10 of them
+  ([#1699](https://github.com/scttfrdmn/cargoship/issues/1699)). They may be a
+  fleet nested at a base under that prefix (refused since
+  [#1424](https://github.com/scttfrdmn/cargoship/issues/1424)), which earlier
+  releases deleted.
 
 ::: warning Versioned and Object Lock buckets
 CargoShip deletes the current version of each key only. On a bucket with S3

@@ -44,18 +44,18 @@ Examples:
 
 
 ```
-cargoship cost budget set <project-id> [flags]
+cargoship cost budget set [project-id] [flags]
 ```
 
 ### Options
 
 ```
       --cost float           Maximum cost budget in USD (0 = unlimited); unless passed, an existing budget keeps its own
-      --cost-alert float     Cost alert threshold (0.0-1.0); unless passed, an existing budget keeps its own (default 0.8)
+      --cost-alert float     Cost alert threshold (0.0-1.0; 0 = no threshold alert); unless passed, an existing budget keeps its own (default 0.8)
       --global               Set the org/team-wide budget ceiling (across all projects) instead of a per-project budget
   -h, --help                 help for set
       --volume float         Maximum volume quota in GB (0 = unlimited); unless passed, an existing budget keeps its own
-      --volume-alert float   Volume alert threshold (0.0-1.0); unless passed, an existing budget keeps its own (default 0.75)
+      --volume-alert float   Volume alert threshold (0.0-1.0; 0 = no threshold alert); unless passed, an existing budget keeps its own (default 0.75)
 ```
 
 ### Options inherited from parent commands

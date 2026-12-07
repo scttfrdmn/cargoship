@@ -69,20 +69,47 @@ type SilentWriter struct {
 	// CompletedBackup reports whether the writer has a final manifest, so has
 	// finished at least one backup.
 	CompletedBackup bool
+	// UnfinishedUploads is how many of the writer's uploads have objects and
+	// no final manifest (#1614): each start of a backup that didn't finish.
+	UnfinishedUploads int
 	// ListErr is why the writer's objects couldn't be listed, which leaves
-	// LastActivity and CompletedBackup unknown.
+	// LastActivity, CompletedBackup and UnfinishedUploads unknown.
 	ListErr error
+}
+
+// MaxFirstBackupRestarts is how many times a writer's first backup may have
+// restarted, none of its uploads finished, and the writer still count as in
+// its first backup (#1614). A sync can't resume, so each restart of the agent
+// starts the backup over under a new upload, and the one that was cut short
+// leaves its chunks. A reboot and a container update during a long first
+// backup are two restarts, so two are tolerated; a third is taken as an agent
+// that crash-loops, which writes chunks and never a heartbeat and would
+// otherwise be "in its first backup" for as long as it kept crashing.
+//
+// The upload in progress has no final manifest either, so a writer restarted
+// n times has n+1 unfinished uploads (review round 2 of #1614: the limit was
+// compared with the uploads, so a reboot and an update left three and a
+// writer still uploading was called stale).
+const MaxFirstBackupRestarts = 2
+
+// FirstBackupCrashLoop reports whether s's first backup has restarted more
+// than MaxFirstBackupRestarts times: more unfinished uploads than those
+// restarts and the one in progress.
+func (s SilentWriter) FirstBackupCrashLoop() bool {
+	return s.UnfinishedUploads > MaxFirstBackupRestarts+1
 }
 
 // InFirstBackup reports whether s is a new writer still in its first backup
 // at now. An agent writes its first heartbeat when its first cycle ends, so
 // until then it has data and no heartbeat. It is in its first backup while it
-// has no status.json at all, no completed backup, and an object written within
-// threshold. A writer whose uploads stopped for longer than threshold, or that
-// completed a backup without a heartbeat, or whose heartbeat doesn't parse, is
-// not; fleet monitor counts it as stale.
+// has no status.json at all, no completed backup, an object written within
+// threshold, and a first backup restarted no more than MaxFirstBackupRestarts
+// times. A writer whose uploads stopped for longer than threshold, or that
+// completed a backup without a heartbeat, or whose heartbeat doesn't parse,
+// or whose first backup restarted more often than that, is not; fleet monitor
+// counts it as stale.
 func (s SilentWriter) InFirstBackup(now time.Time, threshold time.Duration) bool {
-	return !s.Unparseable && s.ListErr == nil && !s.CompletedBackup &&
+	return !s.Unparseable && s.ListErr == nil && !s.CompletedBackup && !s.FirstBackupCrashLoop() &&
 		!s.LastActivity.IsZero() && now.Sub(s.LastActivity) <= threshold
 }
 
@@ -134,6 +161,25 @@ type WriterStatus struct {
 	// is still running the last-good config (#614): a stale-config signal visible to the
 	// control side. Empty when the running config is current.
 	ConfigError string `json:"config_error,omitempty"`
+	// ConfigWarning says why the writer doesn't cycle on its scan_interval or
+	// --interval as given (#1612): with a config, --interval overrides its
+	// scan_interval, or the scan_interval is negative or below the minimum,
+	// which the agent runs anyway; in any mode, --interval is below the
+	// minimum, which the agent raises it to. It is the writer's, not a
+	// source's, and it doesn't make the writer unhealthy. Omitted when empty.
+	ConfigWarning string `json:"config_warning,omitempty"`
+	// ScanIntervalSeconds is the scan_interval of the signed config the
+	// writer runs (#1663 review), which fleet monitor allows twice of
+	// (StaleThreshold). Set only by an agent run with --config-url, when the
+	// config sets one. Zero (omitted) under --once.
+	ScanIntervalSeconds int64 `json:"scan_interval_seconds,omitempty"`
+	// CycleIntervalSeconds is how often a writer with no signed config runs a
+	// cycle, and so writes this heartbeat (#1612): its --config's
+	// scan_interval, or --interval. An agent run with --config-url doesn't set
+	// it, so a local --interval can't widen what fleet monitor allows a writer
+	// whose operator signed its config (#1663 review). Zero (omitted) under
+	// --once, and from an agent before v0.52.0.
+	CycleIntervalSeconds int64 `json:"cycle_interval_seconds,omitempty"`
 	// UpdatedAt is when the writer wrote the heartbeat, on its clock. Omitted
 	// when zero: fleet status --json's row for a writer with no usable
 	// heartbeat has none, and used to report 0001-01-01 (#1592).
@@ -172,6 +218,33 @@ func (w WriterStatus) CheckedInAt() time.Time {
 
 // Age is how long before now the writer last checked in (CheckedInAt).
 func (w WriterStatus) Age(now time.Time) time.Duration { return now.Sub(w.CheckedInAt()) }
+
+// MaxReportedCycleInterval caps what StaleThreshold allows a writer from the
+// cycle its heartbeat reports. The writer sets it, and a dead writer's last
+// heartbeat keeps it, so a huge one would hide that writer from fleet monitor
+// for good. The #1663 review: it caps the allowance, twice the cycle, not the
+// cycle, which let a week's cycle hide a dead writer for two.
+const MaxReportedCycleInterval = 7 * 24 * time.Hour
+
+// StaleThreshold is how long the writer may go without checking in before
+// it is stale: threshold, or twice the cycle its heartbeat reports, at most
+// MaxReportedCycleInterval, when that is longer (#1612). A writer signed with
+// scan_interval: 6h checks in every 6h, which a 2h threshold called stale
+// between its cycles. The cycle is the signed config's scan_interval
+// (ScanIntervalSeconds) when the heartbeat has one, as the operator signed it
+// (#1663 review); else CycleIntervalSeconds, which only a writer with no
+// signed config reports.
+func (w WriterStatus) StaleThreshold(threshold time.Duration) time.Duration {
+	seconds := w.CycleIntervalSeconds
+	if w.ScanIntervalSeconds > 0 {
+		seconds = w.ScanIntervalSeconds
+	}
+	allowance := MaxReportedCycleInterval
+	if seconds < int64(MaxReportedCycleInterval/(2*time.Second)) {
+		allowance = 2 * time.Duration(seconds) * time.Second
+	}
+	return max(threshold, allowance)
+}
 
 // ClockSkew is how far the writer's clock ran ahead of S3's when it wrote the
 // heartbeat: UpdatedAt minus StoredAt. Negative when it ran behind, and zero
@@ -311,11 +384,12 @@ var finalManifestNames = map[string]bool{
 }
 
 // describeSilentWriter lists the objects under writerPrefix, a writer with no
-// usable heartbeat, to find when it last wrote an object and whether it has
-// finished a backup.
+// usable heartbeat, to find when it last wrote an object, whether it has
+// finished a backup, and how many of its uploads it didn't finish.
 func describeSilentWriter(ctx context.Context, api s3ReadAPI, bucket, writerPrefix string, unparseable bool) SilentWriter {
 	s := SilentWriter{WriterID: path.Base(writerPrefix), Unparseable: unparseable}
 	uploads := manifest.UploadsPrefixes(writerPrefix)
+	finished := map[string]bool{} // upload id -> has a final manifest
 	pager := s3.NewListObjectsV2Paginator(api, &s3.ListObjectsV2Input{
 		Bucket: aws.String(bucket),
 		Prefix: aws.String(writerPrefix + "/"),
@@ -330,23 +404,34 @@ func describeSilentWriter(ctx context.Context, api s3ReadAPI, bucket, writerPref
 			if t := aws.ToTime(obj.LastModified); t.After(s.LastActivity) {
 				s.LastActivity = t
 			}
-			if !s.CompletedBackup && isFinalManifestKey(uploads, aws.ToString(obj.Key)) {
+			id, final, ok := uploadOfKey(uploads, aws.ToString(obj.Key))
+			if !ok {
+				continue
+			}
+			finished[id] = finished[id] || final
+			if final {
 				s.CompletedBackup = true
 			}
+		}
+	}
+	for _, done := range finished {
+		if !done {
+			s.UnfinishedUploads++
 		}
 	}
 	return s
 }
 
-// isFinalManifestKey reports whether key is an upload's final manifest under
-// one of uploadsPrefixes.
-func isFinalManifestKey(uploadsPrefixes []string, key string) bool {
+// uploadOfKey returns the id of the upload key belongs to, under one of
+// uploadsPrefixes, and whether key is that upload's final manifest. ok is
+// false for a key that is no upload's.
+func uploadOfKey(uploadsPrefixes []string, key string) (id string, final, ok bool) {
 	for _, p := range uploadsPrefixes {
-		if _, name, ok := manifest.UploadIDFromKey(p, key); ok && finalManifestNames[name] {
-			return true
+		if id, name, found := manifest.UploadIDFromKey(p, key); found {
+			return id, finalManifestNames[name], true
 		}
 	}
-	return false
+	return "", false, false
 }
 
 // WriterIDFromPrefix returns the writer ID of prefix when it is a writer's

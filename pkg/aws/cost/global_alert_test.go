@@ -107,6 +107,7 @@ func TestCheckBudgetStatus_Global(t *testing.T) {
 // TestCheckAndNotifyBudgetStatus_GlobalReachesTheNotifier: the global alert is
 // now delivered; a nil notifier is not a panic.
 func TestCheckAndNotifyBudgetStatus_GlobalReachesTheNotifier(t *testing.T) {
+	isolateBudgetStore(t)
 	ctx := context.Background()
 	var got []BudgetAlert
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

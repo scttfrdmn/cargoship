@@ -51,6 +51,9 @@ project volume quota exceeded: project=genomics-2026, max_volume=2000.00 GB, cur
 ```
 
 A cost budget's refusal (`project budget exceeded: …`) has the same shape in USD.
+Amounts are to two decimals, except one under 0.01 that isn't zero, which
+shows its first two significant digits: an overage of $0.004 reads
+`overage=0.0040 USD`, not `0.00`.
 With contract pricing set, its `current_spend` and `additional_cost` are **net**
 figures, the ones the budget is enforced on, though the message doesn't say so.
 The global ceiling's refusals start `global budget exceeded` and
@@ -66,8 +69,11 @@ each upload's cost (see above), **net** of your
 [contract pricing](/guides/cost/pricing#contract-pricing). Alerts by default at
 80% of the limit.
 
-**Volume quota (GB)** — a maximum data volume. Tracks the total size uploaded,
-before compression. Alerts by default at 75% of the limit.
+**Volume quota (GB)** — a maximum data volume: the total size uploaded, as
+recorded after each upload. That is the size of the files before compression,
+for a chunked upload and a direct upload alike; a chunked upload adds any
+archive padding to it. The check before an upload counts the source's size, the
+same measure. Alerts by default at 75% of the limit.
 
 Both limits are **cumulative**: they are compared with everything recorded for
 the project since its first record, and they never reset. `budget status`
@@ -159,7 +165,12 @@ cargoship budget status --global
 
 With no budget set, nothing is enforced. CargoShip has no built-in default
 cap, so no upload is refused until you set one. The `cost_control` settings in
-`~/.cargoship.yaml` don't set budgets; use `cargoship budget set`.
+`~/.cargoship.yaml` don't set budgets; use `cargoship budget set`. A config
+file that tries to (`cost_control.project_budgets`, `global_budget`,
+`budget_periods`, `max_monthly_budget` or `alert_threshold`) is refused by every
+budget-checked command, with exit `2`, since that budget would never be enforced.
+Move each one to the budget store with `budget set`, then remove it from the
+file. See [Config files](/guides/config/files#what-the-file-sets).
 
 ::: warning Check the project ID
 If an upload proceeds past a limit you thought you set, confirm that the
@@ -169,15 +180,15 @@ If an upload proceeds past a limit you thought you set, confirm that the
 ## Setting and adjusting budgets
 
 ```bash
-cargoship budget set <project-id> [flags]
+cargoship budget set [project-id] [flags]   # a project ID, or --global for the org-wide budget
 ```
 
 | Flag | Meaning | Default |
 |------|---------|---------|
 | `--cost` | Max cost budget in USD (0 = unlimited) | 0 |
 | `--volume` | Max volume quota in GB (0 = unlimited) | 0 |
-| `--cost-alert` | Cost alert threshold, 0.0–1.0 | 0.8 |
-| `--volume-alert` | Volume alert threshold, 0.0–1.0 | 0.75 |
+| `--cost-alert` | Cost alert threshold, 0.0–1.0 (0 = no threshold alert) | 0.8 |
+| `--volume-alert` | Volume alert threshold, 0.0–1.0 (0 = no threshold alert) | 0.75 |
 
 Only the flags you pass change. On an existing budget, every limit and threshold
 you leave out keeps its value; the defaults apply to a new budget. To remove a
@@ -199,6 +210,27 @@ cargoship budget set clinical-2026 --cost 0 --volume 0
 Alert thresholds decide *when you're warned*, not when uploads are blocked —
 blocking always happens at 100% of the limit. Lower thresholds for high-risk
 projects, higher for stable ones.
+
+A threshold of 0 turns off the threshold alert, for a project and for the
+global ceiling alike. Going over the limit still alerts. A budget `budget set`
+creates gets the defaults in the table above, so it has threshold alerts unless
+you pass 0. Budgets live in the budget store only: no command reads budgets
+from the [config file](/guides/config/files).
+
+One exception, which no command creates: a project's cost alert threshold of 0
+takes the `alert_threshold` of a budget period that applies to the project, if
+there is one. That is a `budget_period` stored with the project's budget, or the
+active `cost_control.budget_periods` entry of a program that configures
+CargoShip's Go library with one. `budget set` writes no budget period, and
+`cargoship` reads no budget periods from the config file, so for a budget you
+set with `--cost-alert 0` there is no cost threshold alert. The volume threshold
+has no such fallback.
+
+For such a program, a budget period's volume quota (`max_volume_gb`) alerts as
+a project's does: past its `volume_alert_threshold` (0 is no threshold alert),
+over the quota, and when the period's volume is projected past the quota at the
+period's end. It counts the volume recorded within the period, as the check
+before an upload does. Before v0.52.0 a period's volume quota never alerted.
 
 ## Checking status
 
@@ -336,6 +368,14 @@ error, cargoship stops using it. `budget`, `cost` and `alerts` commands fail wit
 an error that names the file, and no cargoship command overwrites it. Repair the
 JSON, or move the file aside to start over with no budgets.
 
+An S3 store keeps each budgeted project in an object of its own,
+`projects/<project-id>.json`. An object whose budget names another project
+(its `budget.project_id`), as a hand edit or a copy can leave it, is refused the
+same way: cargoship can't tell which of the two projects the budget is for, so
+it enforces neither. The error names the object and both projects. Set the
+`project_id` to the project the object's name has, or move the object to the
+other project's name.
+
 `upload`, `create upload`, `migrate`, `sync`, `resume` and `ghostship run` check
 budgets before they write anything, so a store they can't load stops them too. That covers a store that
 can't be parsed, one they can't read, and an S3 store they can't reach with no
@@ -407,7 +447,8 @@ For built-in notification channels (email, Slack, webhook, CloudWatch), use
 Every checked run goes through this sequence before transferring data:
 
 1. **Check the volume quota** — would the run's size (before compression) push
-   the projected volume past the limit?
+   the projected volume past the limit? The volume recorded afterwards is the
+   same measure, plus any archive padding.
 2. **Estimate** the run's cost from its size, storage class and region, at list
    prices, or net of your contract pricing when `cost_control.pricing` is set.
 3. **Check the cost budget** — would that push projected spend past the limit?

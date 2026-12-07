@@ -403,8 +403,10 @@ func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 		}()
 	}
 
-	// Start all stages
-	if err := p.startStages(ctx, rootPath); err != nil {
+	// Start all stages. #1732 review round 6: the run's record of its SMB
+	// mounts, which the scan and the reads judge identities on, is this run's
+	// alone: a later run (the next ghostship cycle) looks them up again.
+	if err := p.startStages(ctx, rootPath, newSMBMounts()); err != nil {
 		if uploadSpan != nil && p.tracer != nil {
 			tracer := p.tracer.(*tracing.PipelineTracer)
 			tracer.RecordError(uploadSpan, err)
@@ -562,15 +564,21 @@ func (p *Pipeline) chooseTransferMode(ctx context.Context, rootPath string) (tra
 	if c.walkErr != nil {
 		return c, nil
 	}
-	c.direct = p.shouldUseDirectUpload(c.fileCount, c.totalSize)
-	if c.direct && c.totalSize > MaxSinglePutSize {
-		fits, err := p.directModeFits(rootPath)
-		if err != nil {
-			return c, err
-		}
-		c.direct = fits
+	var err error
+	c.direct, err = p.directForWorkload(rootPath, c.fileCount, c.totalSize)
+	return c, err
+}
+
+// directForWorkload is chooseTransferMode's choice for rootPath's workload,
+// fileCount files and totalSize bytes, as EstimateWorkload counts them.
+func (p *Pipeline) directForWorkload(rootPath string, fileCount, totalSize int64) (bool, error) {
+	if !p.shouldUseDirectUpload(fileCount, totalSize) {
+		return false, nil
 	}
-	return c, nil
+	if totalSize > MaxSinglePutSize {
+		return p.directModeFits(rootPath)
+	}
+	return true, nil
 }
 
 // startStages initializes and starts all pipeline stages
@@ -632,15 +640,19 @@ func buildScannerConfig(cfg *PipelineConfig, rootPath string) *ScannerConfig {
 	}
 }
 
-func (p *Pipeline) startStages(ctx context.Context, rootPath string) error {
+// startStages builds and starts the run's stages, which read source files'
+// identities on mounts, the run's record of its SMB mounts.
+func (p *Pipeline) startStages(ctx context.Context, rootPath string, mounts *smbMounts) error {
 	var err error
 
 	// Create scanner stage
 	scannerConfig := buildScannerConfig(p.config, rootPath)
+	scannerConfig.mounts = mounts
 	p.scanner, err = NewScannerStage(scannerConfig, p.chunkChan, p) // Pass pipeline reference for manifest tracking
 	if err != nil {
 		return fmt.Errorf("failed to create scanner: %w", err)
 	}
+	p.scanner.visited = p.scanVisited // #1741: nil but in tests
 	if p.resumeIdx != nil {
 		// #904: number this run's chunks above every stored one, so a re-uploaded
 		// chunk's key can't overwrite a stored chunk that other entries still use.
@@ -685,8 +697,9 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string) error {
 			S3Client:        p.config.S3Client.(S3Uploader),
 			Bucket:          p.config.S3Bucket,
 			Prefix:          p.config.S3Prefix,
-			UploadID:        p.config.UploadID,      // #591: isolate direct objects under uploads/<id>/
-			SourcePath:      p.config.SourcePath,    // #480: keys preserve directory structure
+			UploadID:        p.config.UploadID,   // #591: isolate direct objects under uploads/<id>/
+			SourcePath:      p.config.SourcePath, // #480: keys preserve directory structure
+			mounts:          mounts,
 			FileChecksums:   p.config.FileChecksums, // CSH-SEC-002: per-file SHA-256 in direct mode too
 			Workers:         p.config.DirectUploadWorkers,
 			MaxRetries:      3,
@@ -732,6 +745,7 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string) error {
 	archiverConfig := &ArchiverConfig{
 		Workers:         p.config.ArchiverWorkers,
 		SourcePath:      p.config.SourcePath, // CSH-SEC-001: confine source reads to the scan root
+		mounts:          mounts,
 		CompressionType: "zstd",
 		BufferSize:      64 * 1024, // 64KB
 		UploadID:        p.config.UploadID,
@@ -1528,9 +1542,22 @@ func (p *Pipeline) haltSavers() {
 	p.saversWG.Wait()
 }
 
-// interruptSaveTimeout bounds the resume-state save after an interrupt, which
-// runs on a context the interrupt didn't cancel.
+// interruptSaveTimeout bounds a resume-state save once the run is cancelled:
+// the interrupt's own save, which runs on a context the interrupt didn't
+// cancel, and a periodic save in flight at the interrupt (periodicSave).
+// haltSavers waits for the second before the first starts, so an interrupt
+// can take up to twice this to save its state and return (#1779 review round
+// 2), which a supervisor's grace period before it kills the process has to
+// allow for.
 const interruptSaveTimeout = 30 * time.Second
+
+// interruptSaveBound is p.saveBound, or interruptSaveTimeout when it is unset.
+func (p *Pipeline) interruptSaveBound() time.Duration {
+	if p.saveBound > 0 {
+		return p.saveBound
+	}
+	return interruptSaveTimeout
+}
 
 // saveInterruptedState saves the partial manifest and the local resume state of
 // a run the caller cancelled (#1244), so `--resume` continues from what it
@@ -1540,7 +1567,7 @@ const interruptSaveTimeout = 30 * time.Second
 // in flight at the interrupt may have stored its object, and only a resume
 // under the same upload ID replaces it rather than orphaning it (#1359).
 func (p *Pipeline) saveInterruptedState(ctx context.Context) {
-	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.interruptSaveBound())
 	defer cancel()
 	saved := false
 	if p.config.EnablePartialManifest && p.manifestBuilder != nil && p.config.UseRealS3 {
@@ -1586,12 +1613,62 @@ func (p *Pipeline) savePartialManifestPeriodically(ctx context.Context) {
 			first = nil // once
 		case <-ticker.C:
 		}
-		// An interrupt cancels a save in flight; the interrupted run saves its
-		// own snapshot afterwards, so that is not worth a warning.
-		if err := p.savePartialManifest(ctx); err != nil && ctx.Err() == nil {
-			// Log warning but don't fail the upload
-			fmt.Printf("Warning: Failed to save partial manifest: %v\n", err)
+		// The interrupted run saves its own snapshot. #1779 review round 2: nor
+		// does a save start once haltSavers has begun, which the select may
+		// not have chosen when a tick was ready too.
+		if ctx.Err() != nil || p.saversHalting() {
+			return
 		}
+		p.periodicSave(ctx)
+	}
+}
+
+// saversHalting reports whether haltSavers has begun.
+func (p *Pipeline) saversHalting() bool {
+	select {
+	case <-p.saversStop:
+		return true
+	default:
+		return false
+	}
+}
+
+// errSaveAbandoned is the cause of a periodic save's cancellation once the
+// run's interrupt has given it its bound (#1779 review round 2).
+var errSaveAbandoned = errors.New("abandoned at its bound after the interrupt")
+
+// periodicSave makes one of savePartialManifestPeriodically's saves (#1779).
+// It runs on a context the run's cancellation doesn't cancel. A save
+// cancelled while its PUT was in flight is abandoned, not undone: S3 may
+// still store the request it received, and the emulator does, after the
+// interrupt's own save, a newer snapshot. The partial manifest then recorded
+// fewer files than the upload had stored. haltSavers waits for this save, so
+// the interrupt's is the last one written.
+//
+// #1779 review round 2: the save has no deadline while the run is live, as
+// before #1779, so a large partial manifest on a slow link is stored. It had
+// the interrupt's bound, so every such save failed, and an interrupted upload
+// had no resume point in S3. Once the run is cancelled, the save has
+// interruptSaveBound more, and is then abandoned with a warning, since S3 may
+// still store it after the interrupt's own save. That costs no data, as a
+// resume uploads again what the partial manifest doesn't record, only work.
+func (p *Pipeline) periodicSave(ctx context.Context) {
+	saveCtx, abandon := context.WithCancelCause(context.WithoutCancel(ctx))
+	defer abandon(nil)
+	bound := p.interruptSaveBound()
+	// A timer that fires once the save is over cancels nothing.
+	stop := context.AfterFunc(ctx, func() { time.AfterFunc(bound, func() { abandon(errSaveAbandoned) }) })
+	defer stop()
+	err := p.savePartialManifest(saveCtx)
+	switch {
+	case err == nil:
+	case errors.Is(context.Cause(saveCtx), errSaveAbandoned):
+		fmt.Printf("Warning: the partial-manifest save in flight at the interrupt was abandoned after %s: S3 may still "+
+			"store it after the interrupt's own save, so the partial manifest may record fewer files than were stored, "+
+			"and a resume may upload those again\n", bound)
+	default:
+		// Log warning but don't fail the upload
+		fmt.Printf("Warning: Failed to save partial manifest: %v\n", err)
 	}
 }
 
@@ -2059,6 +2136,9 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 	// holds nothing deletes as a no-op.
 	if p.multiPrefixUploader != nil {
 		tracked = append(tracked, p.multiPrefixUploader.SentKeys()...)
+	}
+	if p.s3Uploader != nil { // #1643: the single-prefix uploader's too
+		tracked = append(tracked, p.s3Uploader.SentKeys()...)
 	}
 
 	// #1009: a resumed run keeps every chunk the manifest records and the partial

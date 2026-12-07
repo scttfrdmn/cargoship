@@ -77,18 +77,28 @@ func newProfileCollectCmd() *cobra.Command {
 	var o profileCollectOptions
 	cmd := &cobra.Command{
 		Use:   "collect",
+		Args:  cobra.NoArgs,
 		Short: "Collect performance profiles",
 		Long: `Collect various performance profiles for analysis.
 
 By default, profiles are saved to a temporary directory. Use --output-dir
 to specify a custom location.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// #1651: 0 or less wrote an empty CPU profile or trace. Only
+			// those two read it.
+			if !o.cpu && !o.trace {
+				if err := flagsApplyOnly(cmd, "with --cpu or --trace", "duration"); err != nil {
+					return err
+				}
+			} else if o.duration < 1 {
+				return fmt.Errorf("%w: --duration must be 1 or more seconds, got %d", ErrUsage, o.duration)
+			}
 			return runProfileCollect(&o)
 		},
 	}
 
 	cmd.Flags().StringVarP(&o.outputDir, "output-dir", "o", "", "Output directory for profile files (default: temp dir)")
-	cmd.Flags().IntVarP(&o.duration, "duration", "d", 30, "Duration in seconds for CPU profiling")
+	cmd.Flags().IntVarP(&o.duration, "duration", "d", 30, "Seconds to collect a CPU profile (--cpu) or an execution trace (--trace) for, 1 or more")
 	cmd.Flags().BoolVar(&o.cpu, "cpu", false, "Collect CPU profile")
 	cmd.Flags().BoolVar(&o.memory, "memory", false, "Collect memory profile")
 	cmd.Flags().BoolVar(&o.goroutine, "goroutine", false, "Collect goroutine profile")
@@ -104,6 +114,7 @@ func newProfileListCmd() *cobra.Command {
 	var dir string
 	cmd := &cobra.Command{
 		Use:   "list",
+		Args:  cobra.NoArgs,
 		Short: "List available profile files",
 		Long:  `List all profile files in the default profile directory.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -119,6 +130,7 @@ func newProfileListCmd() *cobra.Command {
 func newProfileStatsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "stats",
+		Args:  cobra.NoArgs,
 		Short: "Show current runtime statistics",
 		Long: `Show current runtime statistics including memory usage,
 goroutines, and GC statistics.`,

@@ -116,6 +116,7 @@ Available contexts:
 func newContextListCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:     "list",
+		Args:    cobra.NoArgs,
 		Aliases: []string{"ls"},
 		Short:   "List all available execution contexts",
 		Long:    `List all available execution contexts with descriptions.`,
@@ -127,6 +128,7 @@ func newContextListCmd() *cobra.Command {
 func newContextShowCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "show",
+		Args:  cobra.NoArgs,
 		Short: "Show detailed context information",
 		Long: `Show detailed information about the current context including
 cached endpoints, working directory, and context file location.`,
@@ -138,6 +140,7 @@ cached endpoints, working directory, and context file location.`,
 func newContextResetCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "reset",
+		Args:  cobra.NoArgs,
 		Short: "Reset context to default (local)",
 		Long: `Reset the execution context to default (local) and remove
 the context cache file. This is useful for troubleshooting or

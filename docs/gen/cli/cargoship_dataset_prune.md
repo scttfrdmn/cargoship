@@ -13,12 +13,28 @@ the pruned versions' manifests can be removed without breaking it; the original
 is backed up to a ".pre-compact.bak" object first, and the rewrite is verified
 before anything is deleted.
 
+An interrupted upload (one with a partial manifest only) that builds on a
+version prune would remove, or names an object it would delete, stops the
+prune, in a dry run too: resume it, or delete it, first. So does one whose
+partial manifest can't be read; the refusal names the delete that removes it.
+
 WARNING: deletion is IRREVERSIBLE. Use --dry-run to preview. Encrypted-manifest
-datasets and mixed direct/chunked chains are not yet supported. A chain is mixed
-when some versions were stored as direct uploads and others packed into chunks:
-the mode follows the whole source tree's file count and size at each version,
-and --direct-upload, --force-direct-upload and --encrypt-manifest
-(https://github.com/scttfrdmn/cargoship/issues/1269).
+datasets are not yet supported, and neither is compacting a mixed chain: one
+whose versions, from the kept version back to its full version, were partly
+stored as direct uploads and partly packed into chunks. The mode follows the
+whole source tree's file count and size at each version, and --direct-upload,
+--force-direct-upload and --encrypt-manifest
+(https://github.com/scttfrdmn/cargoship/issues/1269). Such a prune is refused.
+A kept range that starts at a full version compacts nothing, so it prunes
+whatever mode the older versions were stored in.
+
+A kept version whose chain's versions were uploaded from different source
+directories (an upload --incremental --prev-manifest of a parent from another
+directory) isn't compacted, so the prune is refused, in a dry run too: the
+compacted manifest would merge both into one, with one root. Restore refuses
+such a chain, and --allow-mixed-roots compacts it anyway; readers still name
+the files outside the root it records, and restore refuses it without the
+same flag.
 
 ```
 cargoship dataset prune S3_URL --dataset-id ID --keep-last N [flags]
@@ -27,6 +43,7 @@ cargoship dataset prune S3_URL --dataset-id ID --keep-last N [flags]
 ### Options
 
 ```
+      --allow-mixed-roots   Compact a kept version whose chain's versions were uploaded from different source directories into one manifest (restore then refuses it, and readers warn, without the same flag)
       --dataset-id string   Dataset ID to prune (from 'cargoship dataset list')
       --dry-run             Preview what would be pruned without deleting
       --force               Skip the confirmation prompt

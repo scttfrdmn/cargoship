@@ -77,6 +77,7 @@ func newAlertsConfigCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "config",
+		Args:  cobra.NoArgs,
 		Short: "Show current alert configuration",
 		Long: `Display the current alert notification configuration.
 
@@ -105,7 +106,7 @@ Examples:
 
 func newAlertsConfigureCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "configure [channel]",
+		Use:   "configure <channel>",
 		Short: "Configure alert notification channels",
 		Long: `Configure specific alert notification channels.
 
@@ -143,6 +144,10 @@ Examples:
 			if err := validateAlertChannel(channel); err != nil {
 				return err
 			}
+			// #1651: 0 and 70000 were saved, and every email alert then failed.
+			if p, _ := cmd.Flags().GetInt("smtp-port"); p < 1 || p > 65535 {
+				return fmt.Errorf("%w: --smtp-port must be 1-65535, got %d", ErrUsage, p)
+			}
 			return runAlertsConfigure(cmd.Context(), channel, cmd)
 		},
 	}
@@ -175,6 +180,7 @@ func newAlertsTestCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "test",
+		Args:  cobra.NoArgs,
 		Short: "Test alert notification delivery",
 		Long: `Send a test alert to verify notification configuration.
 
@@ -209,7 +215,7 @@ Examples:
 
 func newAlertsEnableCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "enable [channel]",
+		Use:   "enable <channel>",
 		Short: "Enable alert notification channel",
 		Long: `Enable a specific alert notification channel.
 
@@ -241,7 +247,7 @@ Examples:
 
 func newAlertsDisableCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "disable [channel]",
+		Use:   "disable <channel>",
 		Short: "Disable alert notification channel",
 		Long: `Disable a specific alert notification channel.
 
@@ -336,7 +342,13 @@ func runAlertsConfig(ctx context.Context, jsonOutput bool) error {
 		if config.SlackUsername != "" {
 			fmt.Printf("  Username:       %s\n", config.SlackUsername)
 		}
-		fmt.Println("  Webhook:        (configured)")
+		// #1651: the URL is never stored, so this said "(configured)" with
+		// nothing to send to. GetAlertConfig fills it from the environment.
+		if config.SlackWebhookURL != "" {
+			fmt.Println("  Webhook:        set by CARGOSHIP_SLACK_WEBHOOK_URL here (not stored: each process that sends alerts needs it)")
+		} else {
+			fmt.Println("  Webhook:        ⚠️  not set: set CARGOSHIP_SLACK_WEBHOOK_URL where alerts are sent; the URL isn't stored, and without it Slack alerts are skipped")
+		}
 	} else {
 		fmt.Println("  Status:         ⏸️  Disabled")
 	}
@@ -349,6 +361,8 @@ func runAlertsConfig(ctx context.Context, jsonOutput bool) error {
 		fmt.Printf("  Timeout:        %v\n", config.WebhookTimeout)
 		if config.WebhookURL != "" {
 			fmt.Printf("  URL:            %s/... (path hidden: it can carry the credential)\n", cost.RedactURL(config.WebhookURL))
+		} else { // #1651
+			fmt.Println("  URL:            ⚠️  not set: set CARGOSHIP_WEBHOOK_URL where alerts are sent; the URL isn't stored, and without it webhook alerts are skipped")
 		}
 	} else {
 		fmt.Println("  Status:         ⏸️  Disabled")

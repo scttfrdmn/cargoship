@@ -219,6 +219,10 @@ func silentWriterDetail(s fleet.SilentWriter, now time.Time) string {
 	}
 	if !s.Unparseable && !s.CompletedBackup {
 		what += ", no backup completed yet"
+		if s.FirstBackupCrashLoop() { // #1614: a crash loop
+			what += fmt.Sprintf(": its first backup started %d times and none finished, so the agent may be "+
+				"crash-looping (check its log)", s.UnfinishedUploads)
+		}
 	}
 	if s.LastActivity.IsZero() {
 		return what + ", no objects found"
@@ -250,11 +254,23 @@ that doesn't parse) can't report its freshness, so it is stale too, with one
 exception. An agent writes its first heartbeat when its first backup ends, so a
 new writer is in its first backup, not stale, while it has no heartbeat, no
 completed backup, and has written an object within the threshold. Once its
-uploads stop for longer than the threshold, it is stale.
+uploads stop for longer than the threshold, it is stale. A first backup can't
+resume, so each restart starts another upload. Two restarts (a reboot and a
+container update) are tolerated; a writer with four or more uploads and no
+final manifest, the one in progress and three restarts, is stale whatever
+their age, as the agent may be crash-looping (#1614).
 
 A writer's age is taken from the earlier of the heartbeat's updated_at, on the
 writer's clock, and when S3 stored it, on S3's, so a writer whose clock runs
 ahead can't look fresh (#1418).
+
+A writer whose heartbeat reports a cycle longer than half the threshold is
+given twice its cycle instead, at most 7 days, so one that backs up every 6h
+isn't stale between cycles (#1612). The cycle is its signed config's
+scan_interval (scan_interval_seconds), or, for an agent with no signed
+config, the cycle it runs (cycle_interval_seconds). An agent before v0.52.0
+reports neither, so for such a fleet give --threshold more than its longest
+scan_interval.
 
 A writer that checks in on time can still be failing, so a fresh heartbeat is
 checked too, and alerted on as unhealthy (#1420), when:
@@ -287,8 +303,11 @@ usually wrong. For a prefix below the bucket root it prints the bucket-root
 URL that --config-url agents report under. --allow-empty accepts an empty
 fleet, for one whose agents haven't reported yet.
 
-Alerts are de-duplicated per writer by the alert cooldown; a writer alerts at most
-once per cooldown window. With no alert channel configured, this still logs the fleet
+Alerts are de-duplicated by the alert cooldown: a writer alerts at most once per
+cooldown window for each condition. The cooldown is kept in a file in this host's
+data directory, so --once runs from cron share it; it is per host or container, and
+one whose data directory isn't kept starts each run with none. With no alert channel
+configured, this still logs the fleet
 state on every pass. Runs on an interval; --once does a single pass (for cron), and
 exits 1 when a writer is stale or unhealthy, no writer is found, or an alert or
 budget check fails.
@@ -304,6 +323,30 @@ Examples:
 			}
 			profile, _ := cmd.Flags().GetString("profile")
 			region, _ := cmd.Flags().GetString("region")
+			// #1650: time.NewTicker panicked on a non-positive --interval after
+			// the first pass, and a non-positive --threshold made every writer stale.
+			// --once makes one pass, so its --interval isn't used or checked; its
+			// --threshold judges that pass, so it is.
+			if !once && interval <= 0 {
+				return fmt.Errorf("%w: --interval must be positive, got %s (#1650)", ErrUsage, interval)
+			}
+			if threshold <= 0 {
+				return fmt.Errorf("%w: --threshold must be positive, got %s (#1650)", ErrUsage, threshold)
+			}
+			// #1613 review: --interval 1ms ran each pass straight after the last.
+			// One below the minimum is raised to it, as ghostship run's is
+			// (#1612). The hidden --min-interval is for tests: below the
+			// minimum, only the test harness may set it (#1663 review). Both
+			// before AWS config and the cost manager load (#1664 review).
+			if err := checkMinInterval(minInterval, minMonitorInterval); err != nil {
+				return err
+			}
+			logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), nil)).With("component", "fleet-monitor")
+			if !once && interval < minInterval {
+				logger.Warn("--interval is below the minimum, so the fleet is checked at the minimum",
+					"requested", interval.String(), "interval", minInterval.String())
+				interval = minInterval
+			}
 
 			// #986: --region, else AWS_REGION / the profile, else the bucket's.
 			awsCfg, err := loadAWSConfigForProfile(cmd.Context(), profile, region, bucket)
@@ -318,8 +361,6 @@ Examples:
 			if mErr != nil {
 				return fmt.Errorf("load cost manager (needed for alerting): %w", mErr)
 			}
-
-			logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), nil)).With("component", "fleet-monitor")
 
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
@@ -355,17 +396,21 @@ Examples:
 					}
 					// #1418: from the earlier of the writer's clock and S3's.
 					age := st.Age(now)
-					if age > threshold {
+					// #1612: twice a slower writer's cycle. One limit judges the
+					// writer, stale or unhealthy, and is what its alert quotes
+					// (#1663 review).
+					limit := st.StaleThreshold(threshold)
+					if age > limit {
 						pass.stale++
 						logger.Warn("writer stale", "writer_id", st.WriterID, "host", st.Hostname, "age", humanizeAge(age))
-						if aErr := mgr.NotifyStaleWriter(ctx, st.WriterID, age, threshold); aErr != nil {
+						if aErr := mgr.NotifyStaleWriter(ctx, st.WriterID, age, limit); aErr != nil {
 							pass.alertFailures++
 							logger.Error("failed to send stale-writer alert", "writer_id", st.WriterID, "err", aErr)
 						}
 						continue
 					}
 					// #1420: a writer that checks in on time can still be failing.
-					problems, failingFor := writerProblems(st, now, threshold)
+					problems, failingFor := writerProblems(st, now, limit)
 					if instanceIssue != "" {
 						problems = append(problems, instanceIssue)
 						failingFor = max(failingFor, threshold)
@@ -374,7 +419,7 @@ Examples:
 						pass.unhealthy++
 						detail := strings.Join(problems, "; ")
 						logger.Warn("writer unhealthy", "writer_id", st.WriterID, "host", st.Hostname, "age", humanizeAge(age), "detail", detail)
-						if aErr := mgr.NotifyUnhealthyWriter(ctx, st.WriterID, detail, failingFor, threshold); aErr != nil {
+						if aErr := mgr.NotifyUnhealthyWriter(ctx, st.WriterID, detail, failingFor, limit); aErr != nil {
 							pass.alertFailures++
 							logger.Error("failed to send unhealthy-writer alert", "writer_id", st.WriterID, "err", aErr)
 						}
@@ -385,7 +430,7 @@ Examples:
 							"writer_id", st.WriterID, "age", humanizeAge(age), "err", firstSourceError(st.Sources))
 						continue
 					}
-					if w := firstSourceError(st.Sources); w != "" { // #1561: a healthy writer's warning
+					if w := healthyWriterWarning(st); w != "" { // #1561, #1612: a healthy writer's warnings
 						logger.Warn("writer ok, but its last cycle warned", "writer_id", st.WriterID, "age", humanizeAge(age), "detail", w)
 						continue
 					}
@@ -436,23 +481,13 @@ Examples:
 				return errors.Join(fleetCheckError(pass, bErr), unreadableErr)
 			}
 
-			// #1613 review: --interval 1ms ran each pass straight after the last.
-			// One below the minimum is raised to it, as ghostship run's is (#1612).
-			if minInterval <= 0 {
-				return fmt.Errorf("%w: --min-interval must be positive, got %s", ErrUsage, minInterval)
-			}
-			if !once && interval < minInterval {
-				logger.Warn("--interval is below the minimum, so the fleet is checked at the minimum",
-					"requested", interval.String(), "interval", minInterval.String())
-				interval = minInterval
-			}
 			if !once {
 				logger.Info("fleet monitor started", "threshold", threshold.String(), "interval", interval.String())
 			}
 			return runLoop(ctx, interval, once, check)
 		},
 	}
-	cmd.Flags().DurationVar(&threshold, "threshold", fleet.DefaultStaleThreshold, "Age since last check-in after which a writer is considered stale")
+	cmd.Flags().DurationVar(&threshold, "threshold", fleet.DefaultStaleThreshold, "Age since last check-in after which a writer is considered stale, or twice the cycle its heartbeat reports when that is longer")
 	cmd.Flags().DurationVar(&interval, "interval", 15*time.Minute, "How often to check the fleet")
 	cmd.Flags().BoolVar(&once, "once", false, "Run a single check and exit (for cron / testing)")
 	cmd.Flags().BoolVar(&allowEmpty, "allow-empty", false, "Accept a fleet with no writers yet, instead of failing the check and alerting")

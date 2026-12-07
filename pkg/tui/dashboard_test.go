@@ -194,9 +194,9 @@ func TestFleetRows(t *testing.T) {
 		// #1613 review: LastError is fleet status's LAST ERROR, which has the
 		// config_error unless a source is failing. The row showed the
 		// config_error ahead of the failing source.
-		{WriterID: "lab-nas-2", Hostname: "nas2", Healthy: false, Sources: 1, ConfigVersion: 3, ConfigError: "bad sig",
+		{WriterID: "lab-nas-2", Hostname: "nas2", Healthy: false, Sources: 1, ConfigVersion: 3,
 			LastError: "open /data: permission denied", UpdatedAt: now.Add(-3 * time.Hour)},
-		{WriterID: "lab-nas-3", Healthy: false, Sources: 1, ConfigError: "bad sig",
+		{WriterID: "lab-nas-3", Healthy: false, Sources: 1,
 			LastError: "config pull refused, running config v3: bad sig", UpdatedAt: now},
 	}, now)
 	if len(rows) != 3 {

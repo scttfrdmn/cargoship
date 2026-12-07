@@ -174,3 +174,70 @@ func findFileResult(res *FilesVerifyResult, path string) *FileVerifyResult {
 	}
 	return nil
 }
+
+// TestDeepVerify_DuplicateWhoseOriginalChangedLater pins #1617: a later
+// version that changed the original's content records the original in a
+// chunk of its own, so in the chain the duplicate is the only entry naming
+// the chunk that holds its content. Only chunks named by a non-duplicate
+// entry were read, so the duplicate was reported MISSING, a false FAIL, while
+// restore wrote it byte-identical. The chunk a duplicate restores from is
+// read too.
+func TestDeepVerify_DuplicateWhoseOriginalChangedLater(t *testing.T) {
+	for _, framed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("framed=%v", framed), func(t *testing.T) {
+			fx := newDedupFixture(t, framed)
+			var dupOnly []FileEntry
+			for _, f := range fx.m.Files {
+				if f.IsDuplicate {
+					dupOnly = append(dupOnly, f)
+				}
+			}
+			fx.m.Files = dupOnly
+			fx.m.TotalFiles = int64(len(dupOnly))
+
+			res, err := NewDeepVerifier(fx.m, &rangeDownloader{object: fx.object}).VerifyFiles(context.Background())
+			require.NoError(t, err)
+			dup := findFileResult(res, dedupDup)
+			require.NotNil(t, dup)
+			assert.Equal(t, ChunkVerifyOK, dup.Status, dup.Detail)
+			assert.True(t, res.Passed(), "%+v", res.Files)
+
+			// Content the chunk doesn't hold still fails.
+			fx.m.Files[0].DuplicateOfHash = hex.EncodeToString(make([]byte, 32))
+			res, err = NewDeepVerifier(fx.m, &rangeDownloader{object: fx.object}).VerifyFiles(context.Background())
+			require.NoError(t, err)
+			dup = findFileResult(res, dedupDup)
+			require.NotNil(t, dup)
+			assert.Equal(t, ChunkVerifyMismatch, dup.Status, dup.Detail)
+		})
+	}
+}
+
+// TestDeepVerify_DirectDuplicateWhoseOriginalChangedLater is #1617 for a
+// direct upload, where the duplicate restores from the original's own
+// object: once no other entry names that object, it is read for the
+// duplicate.
+func TestDeepVerify_DirectDuplicateWhoseOriginalChangedLater(t *testing.T) {
+	content := bytes.Repeat([]byte("cargoship-dedup-direct-"), 100)
+	sum := sha256.Sum256(content)
+	hash := hex.EncodeToString(sum[:])
+	const object = "uploads/v1/files/a.txt"
+	m := &Manifest{ChecksumAlgorithm: ChecksumAlgorithmSHA256, Files: []FileEntry{{
+		Path: "b.txt", Size: int64(len(content)), S3Key: object, IsDuplicate: true,
+		DuplicateOfHash: hash, Checksum: hash, OriginalS3Key: object,
+	}}, TotalFiles: 1}
+
+	res, err := NewDeepVerifier(m, &rangeDownloader{object: content}).VerifyFiles(context.Background())
+	require.NoError(t, err)
+	dup := findFileResult(res, "b.txt")
+	require.NotNil(t, dup)
+	assert.Equal(t, ChunkVerifyOK, dup.Status, dup.Detail)
+	assert.True(t, res.Passed(), "%+v", res.Files)
+	assert.Equal(t, 1, res.TotalFiles)
+
+	res, err = NewDeepVerifier(m, &rangeDownloader{object: []byte("other bytes")}).VerifyFiles(context.Background())
+	require.NoError(t, err)
+	dup = findFileResult(res, "b.txt")
+	require.NotNil(t, dup)
+	assert.Equal(t, ChunkVerifyMismatch, dup.Status, dup.Detail)
+}

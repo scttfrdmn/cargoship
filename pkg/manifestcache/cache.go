@@ -16,7 +16,10 @@
 // entry (missing, truncated, corrupt, written by a different schema, describing a
 // different destination, or simply too old) makes Load reject it, and the caller falls
 // back to a full sync. A full re-upload is expensive; a wrongly skipped file is data
-// loss, so the asymmetry is deliberate.
+// loss, so the asymmetry is deliberate. An entry refused only for its age (ErrExpired)
+// may be read again with LoadExpired, and trusted again with Refresh, only by a caller
+// that has just listed every data object it names as stored, and the manifest of every
+// version a restore of its version reads (#1757).
 //
 // The cache is never authoritative. Callers must prefer the manifest in S3 whenever
 // they can read it, and use the cache only as a fallback.
@@ -30,6 +33,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -52,9 +57,17 @@ const SchemaVersion = 2
 
 // DefaultMaxAge bounds how long a cached manifest is trusted. The cache cannot detect
 // that objects it vouches for were deleted, expired by a lifecycle rule, or lost, so
-// trusting one indefinitely would let such a gap persist forever. Expiring it forces a
-// periodic full sync that re-establishes the real contents of the destination.
+// trusting one indefinitely would let such a gap persist forever. Expiring it makes the
+// writer re-establish the real contents of the destination: by listing them (#1757),
+// or with a full sync.
 const DefaultMaxAge = 30 * 24 * time.Hour
+
+// ErrExpired is returned, wrapped, by Load for an entry that passed every other check
+// and is refused only because it is older than maxAge (#1757). It is no reason for a
+// full sync by itself: the caller may read the entry with LoadExpired, check it against
+// what is stored, and trust it again with Refresh. A caller that doesn't check it treats
+// it as any other refusal.
+var ErrExpired = errors.New("manifestcache: the entry has expired")
 
 // ErrNotFound reports that no cache entry exists for a key. It is an ordinary
 // condition — the first sync of a source always hits it — and is distinguished from a
@@ -97,6 +110,13 @@ type Entry struct {
 	UploadID         string          `json:"upload_id"`
 	ManifestSHA256   string          `json:"manifest_sha256"`
 	Manifest         json.RawMessage `json:"manifest"`
+	// Chain is the upload IDs of the versions the manifest's dataset chains
+	// through, newest (UploadID) first, back to its full version, when the
+	// writer knows them all (#1757). Save extends it from the entry before;
+	// it is empty when that entry didn't record it, as one written before
+	// v0.52.0 doesn't, until the writer's next full version. It is optional,
+	// so it needs no schema bump: a build that doesn't know it ignores it.
+	Chain []string `json:"chain,omitempty"`
 }
 
 // Store is a directory of cache entries.
@@ -132,7 +152,9 @@ func NewStore(dir string) (*Store, error) {
 // Dir reports the directory the store writes to.
 func (s *Store) Dir() string { return s.dir }
 
-// Save writes m to the cache under k, replacing any existing entry.
+// Save writes m to the cache under k, replacing any existing entry. It holds k's entry
+// lock across its read of the entry it replaces and its write, as Refresh does, so two
+// agents sharing the cache directory can't write over each other's entry (#1757).
 //
 // m must be the EFFECTIVE manifest — the full dataset as of this cycle, not the
 // increment this cycle uploaded. Storing the raw per-cycle manifest is what caused
@@ -146,7 +168,12 @@ func (s *Store) Dir() string { return s.dir }
 //
 // The write is atomic (temp file then rename) so a crash mid-write leaves the previous
 // entry intact rather than a truncated one.
-func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string) error {
+//
+// The entry's Chain is m's alone for a full version (no PreviousManifestID), and m's
+// followed by the Chain of the entry it replaces when that entry is m's previous
+// version and recorded one (#1757). Otherwise the chain isn't known, and none is
+// recorded.
+func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string) (err error) {
 	if m == nil {
 		return errors.New("manifestcache: save: nil manifest")
 	}
@@ -154,6 +181,11 @@ func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string) error
 	if err != nil {
 		return fmt.Errorf("manifestcache: marshal manifest: %w", err)
 	}
+	unlock, err := s.lockEntry(k)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, unlock()) }()
 	e := Entry{
 		SchemaVersion:    SchemaVersion,
 		Key:              k,
@@ -162,10 +194,33 @@ func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string) error
 		UploadID:         m.UploadID,
 		ManifestSHA256:   sha256Hex(raw),
 		Manifest:         raw,
+		Chain:            s.chainOf(k, m),
 	}
+	return s.write(k, e)
+}
+
+// chainOf is the Chain of the entry Save writes for m under k (#1757).
+func (s *Store) chainOf(k Key, m *manifest.Manifest) []string {
+	if m.PreviousManifestID == "" {
+		return []string{m.UploadID}
+	}
+	before, err := s.entry(k)
+	switch {
+	case err != nil || len(before.Chain) == 0:
+		return nil
+	case before.UploadID == m.UploadID: // the same version, saved again
+		return before.Chain
+	case before.UploadID == m.PreviousManifestID:
+		return append([]string{m.UploadID}, before.Chain...)
+	}
+	return nil
+}
+
+// write installs e as the entry for k.
+func (s *Store) write(k Key, e Entry) error {
 	// json.Marshal, NOT MarshalIndent: indenting the entry also RE-INDENTS the embedded
 	// json.RawMessage, so the manifest bytes on disk would no longer be the bytes the
-	// digest above was taken over and every Load would fail the checksum. The entry is
+	// digest Save took over and every Load would fail the checksum. The entry is
 	// machine-read, so compactness costs nothing.
 	data, err := json.Marshal(e)
 	if err != nil {
@@ -192,17 +247,121 @@ func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string) error
 }
 
 // Load returns the cached manifest for k, or an error explaining why no cached
-// manifest can be trusted. maxAge <= 0 uses DefaultMaxAge.
+// manifest can be trusted. maxAge <= 0 uses DefaultMaxAge. An entry refused only for
+// its age is an error that wraps ErrExpired.
 //
 // Callers must treat any error as "no previous manifest" and fall back to a full sync,
-// except ErrWrittenByNewerCargoship (#1582): see there. Load never returns a partially validated manifest: the entry must parse, declare the
+// except ErrWrittenByNewerCargoship (#1582) and ErrExpired (#1757): see there. Load
+// never returns a partially validated manifest: the entry must parse, declare the
 // current schema, carry the requested key, be within maxAge, and have a manifest whose
 // SHA-256 matches the digest recorded when it was written.
 func (s *Store) Load(k Key, maxAge time.Duration) (*manifest.Manifest, error) {
 	if maxAge <= 0 {
 		maxAge = DefaultMaxAge
 	}
-	return s.load(k, maxAge, false)
+	m, _, err := s.load(k, maxAge, loadFresh)
+	return m, err
+}
+
+// LoadExpired returns the cached manifest for k, and the Chain its entry records,
+// with every check Load makes except its age (#1757). It is for a caller whose entry
+// Load refused with ErrExpired, and the manifest must not be diffed against until the
+// caller has listed every data object it names, and the manifest of every version a
+// restore of its version reads, as still stored: that is what the age limit exists to
+// make it do. A caller that has then calls Refresh. An entry at an older schema is
+// refused, as Load refuses it.
+func (s *Store) LoadExpired(k Key) (*manifest.Manifest, []string, error) {
+	m, e, err := s.load(k, 0, loadAnyAge)
+	if err != nil {
+		return nil, nil, err
+	}
+	return m, e.Chain, nil
+}
+
+// Refresh records the entry for k as cached now (#1757): its caller has listed every
+// data object the entry names, and the manifest of every version in chain, as still
+// stored, so the entry is trusted again for another maxAge. chain is the versions a
+// restore of the entry's version reads, newest (uploadID) first, as the caller found
+// them, and becomes the entry's Chain (#1757 round 2): a `dataset prune` that compacts
+// a version removes the manifests of the versions before it, so the chain the entry
+// recorded may name versions a restore no longer reads. Nothing else in it changes.
+// uploadID is the version the caller listed for: an entry that describes another
+// version now, as one a second cycle saved since does, isn't refreshed, nor is one
+// Load would refuse for anything but its age. Refresh holds k's entry lock, as Save
+// does, so a Save by another agent sharing the cache directory isn't written over.
+func (s *Store) Refresh(k Key, uploadID string, chain []string) (err error) {
+	if len(chain) == 0 || chain[0] != uploadID {
+		return fmt.Errorf("manifestcache: refresh: the chain %v doesn't start at upload %s", chain, uploadID)
+	}
+	unlock, err := s.lockEntry(k)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, unlock()) }()
+	e, err := s.entry(k)
+	if err != nil {
+		return err
+	}
+	if e.UploadID != uploadID {
+		return fmt.Errorf("manifestcache: refresh: the entry now describes upload %s, not %s", e.UploadID, uploadID)
+	}
+	e.CachedAt = time.Now().UTC()
+	e.Chain = slices.Clone(chain)
+	return s.write(k, e)
+}
+
+// entryLockSuffix names the file an entry's writes lock (lockEntry). It
+// isn't ".json", so it is never taken for an entry, and it stays behind, as
+// the LastScan's lock does (lastScanLockSuffix).
+const entryLockSuffix = ".entry.lock"
+
+func (s *Store) entryLockPath(k Key) string {
+	return filepath.Join(s.dir, strings.TrimSuffix(k.filename(), ".json")+entryLockSuffix)
+}
+
+// lockEntry takes an exclusive lock on k's entry, as UpdateLastScan takes one
+// on its LastScan, and returns its release. Save and Refresh each read the
+// entry before they write it (its Chain, its upload ID), and hold the lock
+// across both.
+func (s *Store) lockEntry(k Key) (func() error, error) {
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return nil, fmt.Errorf("manifestcache: create cache dir: %w", err)
+	}
+	lock, err := lockRecord(s.entryLockPath(k))
+	if err != nil {
+		return nil, fmt.Errorf("manifestcache: lock entry: %w", err)
+	}
+	return func() error {
+		if err := unlockRecord(lock); err != nil {
+			return fmt.Errorf("manifestcache: unlock entry: %w", err)
+		}
+		return nil
+	}, nil
+}
+
+// entry reads the entry for k with every check load makes but its age and its
+// manifest's format: it parses, is at SchemaVersion, carries k, and its manifest
+// matches its digest.
+func (s *Store) entry(k Key) (Entry, error) {
+	data, err := os.ReadFile(filepath.Join(s.dir, k.filename())) // #nosec G304 -- dir + a digest-derived name
+	if err != nil {
+		if os.IsNotExist(err) {
+			return Entry{}, ErrNotFound
+		}
+		return Entry{}, fmt.Errorf("manifestcache: read entry: %w", err)
+	}
+	var e Entry
+	switch err := json.Unmarshal(data, &e); {
+	case err != nil:
+		return Entry{}, fmt.Errorf("manifestcache: entry is not valid JSON: %w", err)
+	case e.SchemaVersion != SchemaVersion:
+		return Entry{}, fmt.Errorf("manifestcache: entry schema %d, want %d", e.SchemaVersion, SchemaVersion)
+	case e.Key != k:
+		return Entry{}, errors.New("manifestcache: entry describes a different destination")
+	case sha256Hex(e.Manifest) != e.ManifestSHA256:
+		return Entry{}, errors.New("manifestcache: manifest checksum mismatch")
+	}
+	return e, nil
 }
 
 // LoadIdentity returns the cached manifest for k with every check Load makes
@@ -210,7 +369,8 @@ func (s *Store) Load(k Key, maxAge time.Duration) (*manifest.Manifest, error) {
 // and nothing else (#1454). A caller whose entry Load refused as too old
 // uploads a full version, and continues that dataset rather than starting a new
 // one. The file list of an expired entry must never be diffed against: that is
-// what the age limit exists to prevent.
+// what the age limit exists to prevent. The deletion guard checks that full
+// version against the writer's LastScan, not this list (#1639).
 //
 // An entry at an older schema, which Load refuses, is read for those two
 // fields alone, when they can be read, after the destination and digest
@@ -218,52 +378,63 @@ func (s *Store) Load(k Key, maxAge time.Duration) (*manifest.Manifest, error) {
 // SchemaVersion bump, every entry on disk is older, and a write-only writer
 // would otherwise start a new dataset.
 func (s *Store) LoadIdentity(k Key) (*manifest.Manifest, error) {
-	return s.load(k, 0, true)
+	m, _, err := s.load(k, 0, loadIdentity)
+	return m, err
 }
 
-// load reads and validates the entry for k, against maxAge. identityOnly, for
-// LoadIdentity, skips the age check and takes an older entry's identity.
-func (s *Store) load(k Key, maxAge time.Duration, identityOnly bool) (*manifest.Manifest, error) {
+// loadMode is what load checks.
+type loadMode int
+
+const (
+	loadFresh    loadMode = iota // Load: every check, the age against maxAge
+	loadAnyAge                   // LoadExpired: every check but the age
+	loadIdentity                 // LoadIdentity: every check but the age, and an older entry's identity
+)
+
+// load reads and validates the entry for k, as mode says, and returns its
+// manifest and the entry.
+func (s *Store) load(k Key, maxAge time.Duration, mode loadMode) (*manifest.Manifest, Entry, error) {
 	path := filepath.Join(s.dir, k.filename())
 	data, err := os.ReadFile(path) // #nosec G304 -- path is dir + a digest-derived name
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, ErrNotFound
+			return nil, Entry{}, ErrNotFound
 		}
-		return nil, fmt.Errorf("manifestcache: read entry: %w", err)
+		return nil, Entry{}, fmt.Errorf("manifestcache: read entry: %w", err)
 	}
 
 	var e Entry
 	if err := json.Unmarshal(data, &e); err != nil {
-		return nil, fmt.Errorf("manifestcache: entry is not valid JSON (ignoring): %w", err)
+		return nil, Entry{}, fmt.Errorf("manifestcache: entry is not valid JSON (ignoring): %w", err)
 	}
 	if e.SchemaVersion > SchemaVersion {
-		return nil, newerEntry(e, fmt.Errorf("its schema %d is newer than this cargoship's %d", e.SchemaVersion, SchemaVersion))
+		return nil, Entry{}, newerEntry(e, fmt.Errorf("its schema %d is newer than this cargoship's %d", e.SchemaVersion, SchemaVersion))
 	}
 	var older error // an older schema: its identity, at most, is read
 	if e.SchemaVersion != SchemaVersion {
 		older = fmt.Errorf("manifestcache: entry schema %d, want %d (ignoring)", e.SchemaVersion, SchemaVersion)
-		if !identityOnly {
-			return nil, older
+		if mode != loadIdentity {
+			return nil, Entry{}, older
 		}
 	}
 	if e.Key != k {
 		// Only reachable via a digest collision or a hand-edited file, but the whole
 		// point of storing the key is to not take the filename's word for it.
-		return nil, fmt.Errorf("manifestcache: entry describes a different destination (ignoring)")
-	}
-	if age := time.Since(e.CachedAt); !identityOnly && age > maxAge {
-		return nil, fmt.Errorf("manifestcache: entry is %s old, limit %s (ignoring, forcing a full sync)",
-			age.Truncate(time.Hour), maxAge)
+		return nil, Entry{}, fmt.Errorf("manifestcache: entry describes a different destination (ignoring)")
 	}
 	if sha256Hex(e.Manifest) != e.ManifestSHA256 {
-		return nil, fmt.Errorf("manifestcache: manifest checksum mismatch (ignoring)")
+		return nil, Entry{}, fmt.Errorf("manifestcache: manifest checksum mismatch (ignoring)")
+	}
+	// The age last, so that ErrExpired means the age alone (#1757).
+	if age := time.Since(e.CachedAt); mode == loadFresh && age > maxAge {
+		return nil, Entry{}, fmt.Errorf("manifestcache: entry is %s old, limit %s (ignoring it until what it names "+
+			"is listed as stored, or uploading a full version): %w", age.Truncate(time.Hour), maxAge, ErrExpired)
 	}
 	if older != nil {
 		if id, ok := olderIdentity(e.Manifest); ok {
-			return id, nil
+			return id, e, nil
 		}
-		return nil, older
+		return nil, Entry{}, older
 	}
 
 	// #1504: through FromJSON, so a manifest from a newer format version, or
@@ -271,12 +442,12 @@ func (s *Store) load(k Key, maxAge time.Duration, identityOnly bool) (*manifest.
 	// is when read from S3.
 	m, err := manifest.FromJSON(e.Manifest)
 	if errors.Is(err, manifest.ErrNeedsNewerCargoship) {
-		return nil, newerEntry(e, err)
+		return nil, Entry{}, newerEntry(e, err)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("manifestcache: cached manifest can't be read (ignoring): %w", err)
+		return nil, Entry{}, fmt.Errorf("manifestcache: cached manifest can't be read (ignoring): %w", err)
 	}
-	return m, nil
+	return m, e, nil
 }
 
 // ErrWrittenByNewerCargoship is returned, wrapped, for an entry a newer
@@ -324,11 +495,17 @@ func olderIdentity(raw json.RawMessage) (*manifest.Manifest, bool) {
 	return &manifest.Manifest{DatasetID: id.DatasetID, VersionOrdinal: id.VersionOrdinal}, true
 }
 
-// Delete removes the entry for k. A missing entry is not an error.
+// Delete removes everything the store keeps for k: its entry and that
+// entry's lock file, its LastScan and that record's lock file, and its
+// Rewrites (#1758 round 5). A missing one is not an error. It is for a
+// source no cycle runs for: the locks stay behind while cycles run
+// (lastScanLockSuffix, entryLockSuffix).
 func (s *Store) Delete(k Key) error {
-	err := os.Remove(filepath.Join(s.dir, k.filename()))
-	if err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("manifestcache: delete entry: %w", err)
+	for _, path := range []string{filepath.Join(s.dir, k.filename()), s.entryLockPath(k), s.LastScanPath(k),
+		s.lastScanLockPath(k), s.RewritesPath(k)} {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("manifestcache: delete entry: %w", err)
+		}
 	}
 	return nil
 }

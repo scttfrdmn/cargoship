@@ -126,7 +126,7 @@ func LookupBucketRegion(ctx context.Context, cfg aws.Config, bucket string) (str
 
 	probe := cfg.Copy()
 	probe.Region = DefaultRegion
-	client := s3.NewFromConfig(probe, func(o *s3.Options) { o.RetryMaxAttempts = 1 })
+	client := s3.NewFromConfig(probe, func(o *s3.Options) { o.RetryMaxAttempts = 1 }, WithoutChecksumSkipLogs)
 	out, err := client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(bucket)})
 	if err == nil {
 		if r := strings.TrimSpace(aws.ToString(out.BucketRegion)); r != "" {

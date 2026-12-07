@@ -17,11 +17,23 @@ that doesn't parse) can't report its freshness, so it is stale too, with one
 exception. An agent writes its first heartbeat when its first backup ends, so a
 new writer is in its first backup, not stale, while it has no heartbeat, no
 completed backup, and has written an object within the threshold. Once its
-uploads stop for longer than the threshold, it is stale.
+uploads stop for longer than the threshold, it is stale. A first backup can't
+resume, so each restart starts another upload. Two restarts (a reboot and a
+container update) are tolerated; a writer with four or more uploads and no
+final manifest, the one in progress and three restarts, is stale whatever
+their age, as the agent may be crash-looping (#1614).
 
 A writer's age is taken from the earlier of the heartbeat's updated_at, on the
 writer's clock, and when S3 stored it, on S3's, so a writer whose clock runs
 ahead can't look fresh (#1418).
+
+A writer whose heartbeat reports a cycle longer than half the threshold is
+given twice its cycle instead, at most 7 days, so one that backs up every 6h
+isn't stale between cycles (#1612). The cycle is its signed config's
+scan_interval (scan_interval_seconds), or, for an agent with no signed
+config, the cycle it runs (cycle_interval_seconds). An agent before v0.52.0
+reports neither, so for such a fleet give --threshold more than its longest
+scan_interval.
 
 A writer that checks in on time can still be failing, so a fresh heartbeat is
 checked too, and alerted on as unhealthy (#1420), when:
@@ -54,8 +66,11 @@ usually wrong. For a prefix below the bucket root it prints the bucket-root
 URL that --config-url agents report under. --allow-empty accepts an empty
 fleet, for one whose agents haven't reported yet.
 
-Alerts are de-duplicated per writer by the alert cooldown; a writer alerts at most
-once per cooldown window. With no alert channel configured, this still logs the fleet
+Alerts are de-duplicated by the alert cooldown: a writer alerts at most once per
+cooldown window for each condition. The cooldown is kept in a file in this host's
+data directory, so --once runs from cron share it; it is per host or container, and
+one whose data directory isn't kept starts each run with none. With no alert channel
+configured, this still logs the fleet
 state on every pass. Runs on an interval; --once does a single pass (for cron), and
 exits 1 when a writer is stale or unhealthy, no writer is found, or an alert or
 budget check fails.
@@ -77,7 +92,7 @@ cargoship fleet monitor S3_URL [flags]
       --once                 Run a single check and exit (for cron / testing)
       --profile string       AWS profile for the S3 target
       --region string        AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
-      --threshold duration   Age since last check-in after which a writer is considered stale (default 2h0m0s)
+      --threshold duration   Age since last check-in after which a writer is considered stale, or twice the cycle its heartbeat reports when that is longer (default 2h0m0s)
 ```
 
 ### Options inherited from parent commands

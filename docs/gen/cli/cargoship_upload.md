@@ -74,13 +74,14 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
 ### Options
 
 ```
+      --allow-mixed-roots                With --incremental, record a version of another directory than --prev-manifest's upload: the chain then has two source roots, which restore refuses without --allow-mixed-roots, and a file the new version replaced stays in it
       --auto-tier                        Store each chunk (each file, in direct mode) in a class chosen from its files' last access: STANDARD, STANDARD_IA, GLACIER or DEEP_ARCHIVE. Asks for confirmation unless --yes or --tier-max STANDARD_IA; with neither and no terminal to ask on, it refuses (exit 2)
       --check-access                     Report the target bucket's access-control posture before uploading (see the 'access-check' command)
       --compression-level int            Fixed zstd compression level for every chunk (1-22), overriding the per-chunk content-aware selection; 0 is content-aware
       --congestion-control string        TCP congestion control for S3 sockets (Linux): bbr, cubic, or auto (bbr when the kernel allows it, else the kernel default) (default "auto")
       --direct-upload                    Store each file as its own object, without archiving or compression. Unset: chosen automatically for small trees; --direct-upload=false: never, pack every file into chunks
       --direct-upload-threshold-mb int   Max total size in MB for automatic direct upload; 0 turns automatic direct upload off (default 500)
-      --direct-upload-workers int        Worker count for direct upload (default: 256) (default 256)
+      --direct-upload-workers int        Worker count for direct upload; 0 means the default (default 256)
       --dvc-auto                         Auto-discover DVC stages from dvc.yaml and annotate each file entry with its stage name
       --dvc-output-dir string            Directory to write .dvc files (default: source directory)
       --dvc-stage string                 DVC pipeline stage name to extract provenance from (reads dvc.yaml + dvc.lock)
@@ -131,6 +132,7 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
       --tracing-exporter string          Tracing exporter: stdout, otlp, none (default "stdout")
       --tracing-sample-rate float        Trace sampling rate (0.0-1.0, default: 1.0 = 100%) (default 1)
       --transporter string               S3 transporter type: basic, optimized, none (staging and adaptive are deprecated aliases of basic) (default "basic")
+      --trust-plaintext-manifest         Accept a plaintext manifest that isn't stored under the KMS key of its upload's data (written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest
       --writer-id string                 Writer identity for fleet isolation: objects go under writers/<id>/. 'auto' derives a stable per-host id; empty = single-writer layout (default)
   -y, --yes                              Skip confirmation prompts (auto-accept warnings)
 ```

@@ -146,8 +146,10 @@ cargoship dataset prune s3://my-bucket/archives --dataset-id 20261203-9f3a6c2e1b
   --keep-last 5 --dry-run
 ```
 
-`prune` refuses datasets that mix direct and chunked versions, and datasets with
-encrypted manifests; see [Incremental sync](/guides/sync#tracking-deletions).
+`prune` refuses to compact a chain that mixes direct and chunked versions, and
+datasets with encrypted manifests; see [Incremental sync](/guides/sync#tracking-deletions).
+A kept range that starts at a full version compacts nothing, so it prunes
+whatever mode the older versions were stored in.
 
 `verify` checks a pruned dataset like any other. The version prune rewrote
 self-contained holds the chunks of every version it merged, each with the chunk
@@ -161,7 +163,9 @@ deletions, though it restored and synced correctly.
 Adaptive sharding usually spreads data evenly, but skewed file-size
 distributions can leave one shard much larger than the rest. `cargoship balance`
 reports the imbalance ratio (largest shard ÷ average). An upload is flagged
-imbalanced when that ratio exceeds the `--threshold` (default `2.0`).
+imbalanced when that ratio exceeds the `--threshold` (default `2.0`). The ratio is
+never below 1, so a `--threshold` below 1 is a usage error (exit `2`); before
+v0.52.0 it flagged every upload.
 
 ```bash
 # Read-only analysis
@@ -201,6 +205,13 @@ encrypted upload (the new chunks and manifest wouldn't carry its encryption) and
 copied or moved one. `--tag-chunks` tags the chunks it writes for lifecycle
 templates. `balance` also supports `--format json` for scripting.
 :::
+
+A chunk an earlier release stored at another key
+([archive layout](/reference/format/archive-layout)) is read there. When that
+key is in the folder of an upload stored there, such as the same upload
+copied to the bucket root, the chunk there may be that upload's, so `--execute`
+doesn't delete it. Since v0.52.0 it lists these under `Kept:`. Before, it said
+nothing, and the chunk stayed, still billed.
 
 ### Storage classes and early deletion
 

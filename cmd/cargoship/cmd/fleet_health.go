@@ -11,27 +11,29 @@ import (
 
 // writerProblems returns why a writer whose heartbeat is fresh is unhealthy
 // enough for fleet monitor to alert on (#1420, #1418), and for how long its
-// backups have been failing (at least threshold when that is unknown). nil
-// means none:
+// backups have been failing (at least limit when that is unknown). limit is
+// the writer's st.StaleThreshold, which the caller computes once, so the
+// stale check, this and the alert use one rule (#1663 review). nil means
+// none:
 //   - a config_error: its last config pull was refused, so it runs the last
 //     config it adopted;
-//   - a source with no successful backup for longer than threshold, or with
-//     none recorded (an agent records successes only since it started);
+//   - a source with no successful backup for longer than limit, or with none
+//     recorded (an agent records successes only since it started);
 //   - a heartbeat that lists no sources;
 //   - a clock that ran more than fleet.MaxClockSkew ahead of S3's when it
 //     wrote the heartbeat, which makes its own timestamps untrustworthy.
 //
-// A source that failed its last cycle but succeeded within threshold is not a
+// A source that failed its last cycle but succeeded within limit is not a
 // problem yet: fleet monitor logs it as degraded.
-func writerProblems(st fleet.WriterStatus, now time.Time, threshold time.Duration) (problems []string, failingFor time.Duration) {
+func writerProblems(st fleet.WriterStatus, now time.Time, limit time.Duration) (problems []string, failingFor time.Duration) {
 	if st.ConfigError != "" {
 		problems = append(problems, fmt.Sprintf("its last config pull was refused, so it runs config %s: %s",
 			configVersionLabel(st.ConfigVersion), printable(st.ConfigError)))
-		failingFor = threshold
+		failingFor = limit
 	}
 	if len(st.Sources) == 0 {
 		problems = append(problems, "its heartbeat lists no sources")
-		failingFor = threshold
+		failingFor = limit
 	}
 	for _, s := range st.Sources {
 		if s.OK {
@@ -41,8 +43,8 @@ func writerProblems(st fleet.WriterStatus, now time.Time, threshold time.Duratio
 		case s.LastSuccess.IsZero():
 			problems = append(problems, fmt.Sprintf("source %s is failing, with no successful backup recorded: %s",
 				printable(s.Path), orDash(printable(s.LastError))))
-			failingFor = max(failingFor, threshold)
-		case since > threshold:
+			failingFor = max(failingFor, limit)
+		case since > limit:
 			problems = append(problems, fmt.Sprintf("source %s has had no successful backup for %s: %s",
 				printable(s.Path), humanizeAge(since), orDash(printable(s.LastError))))
 			failingFor = max(failingFor, since)
@@ -50,9 +52,22 @@ func writerProblems(st fleet.WriterStatus, now time.Time, threshold time.Duratio
 	}
 	if skew := st.ClockSkew(); skew > fleet.MaxClockSkew {
 		problems = append(problems, clockSkewProblem(skew))
-		failingFor = max(failingFor, threshold)
+		failingFor = max(failingFor, limit)
 	}
 	return problems, failingFor
+}
+
+// healthyWriterWarning is what fleet monitor logs for a healthy writer that
+// warned: a source's warning (#1561), its config_warning (#1612), or both.
+func healthyWriterWarning(st fleet.WriterStatus) string {
+	var ws []string
+	if w := firstSourceError(st.Sources); w != "" {
+		ws = append(ws, w)
+	}
+	if st.ConfigWarning != "" {
+		ws = append(ws, "config warning: "+printable(st.ConfigWarning))
+	}
+	return strings.Join(ws, "; ")
 }
 
 // clockSkewProblem says that a writer's clock ran skew ahead of S3's (#1418).

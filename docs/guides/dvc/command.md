@@ -45,6 +45,16 @@ each file is looked up at its path relative to the upload's source, the same
 layout `dvc export` writes. A file is compared by its MD5. When the manifest
 records none for it (an upload made with `--no-file-checksums`), a file that is
 present reports `cannot compare (no checksum)` rather than `unchanged`.
+
+Since v0.52.0 each file is opened as an upload opens a source file
+([#1821](https://github.com/scttfrdmn/cargoship/issues/1821)). A link isn't
+followed, and a FIFO, socket or device isn't opened, so one can't hang the
+command. Such a file, or a directory, reports
+`cannot compare (not a regular file)`. A file that can't be read, or one
+below a linked directory, reports `cannot compare (unreadable)`, and the
+reason goes to stderr. Before, these were reported `missing`, or a link's
+target was compared. A checkout made with DVC's `symlink` cache type holds
+links, so check one made with the `copy`, `reflink` or `hardlink` type.
 `--stage` filters the comparison to files from one DVC stage; `--json` and
 `--region` behave as above.
 
@@ -79,6 +89,14 @@ DVC 2 one, hashing a text file after converting its CRLF line endings to LF, so
 a CRLF text file in a sidecar written before v0.47.0 can look modified. Run
 `cargoship dvc export --force` to rewrite those sidecars. The sidecars target
 DVC 3, which dvc-cargoship requires.
+
+A version whose files aren't all under the source root it records (a chain
+uploaded from different directories, or one a prune compacted) is refused, as
+`download` refuses it: a file a newer version replaced would get a sidecar
+too, at its whole path. `--allow-mixed-roots` writes them anyway. `dvc stages`
+and `dvc status` read such a version and warn on stderr, so their `--json`
+output is unchanged ([#1713](https://github.com/scttfrdmn/cargoship/issues/1713),
+[restoring](/guides/restoring)).
 
 ## Restoring by stage
 

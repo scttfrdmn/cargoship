@@ -19,7 +19,7 @@ cargoship profile collect [flags]
       --allocs              Collect allocation profile
       --block               Collect blocking operations profile
       --cpu                 Collect CPU profile
-  -d, --duration int        Duration in seconds for CPU profiling (default 30)
+  -d, --duration int        Seconds to collect a CPU profile (--cpu) or an execution trace (--trace) for, 1 or more (default 30)
       --goroutine           Collect goroutine profile
   -h, --help                help for collect
       --memory              Collect memory profile

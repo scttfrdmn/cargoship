@@ -144,6 +144,21 @@ func PlanDirectUpload(ctx context.Context, cfg *PipelineConfig, rootPath string)
 	return choice.direct, err
 }
 
+// PlanDirectUploadFor is PlanDirectUpload for a workload already counted:
+// fileCount files and totalSize bytes under rootPath, as EstimateWorkload
+// counts them (CalculationResult's FileCount and RawSize), so a caller that
+// has them needn't walk the tree again (#1632). It walks rootPath only for a
+// total over MaxSinglePutSize, to look for a file direct mode can't store.
+func PlanDirectUploadFor(cfg *PipelineConfig, rootPath string, fileCount, totalSize int64) (bool, error) {
+	c := *cfg
+	applyDirectUploadDefaults(&c)
+	c.Quiet = true
+	if !c.UseRealS3 {
+		return false, nil
+	}
+	return (&Pipeline{config: &c}).directForWorkload(rootPath, fileCount, totalSize)
+}
+
 // directManifestBuilder is the interface satisfied by *manifest.Builder for direct upload mode.
 // Using a minimal interface keeps direct_uploader.go decoupled from the concrete type.
 type directManifestBuilder interface {
@@ -179,6 +194,7 @@ type DirectUploaderConfig struct {
 	Prefix          string                // S3 key prefix (optional)
 	UploadID        string                // Upload session ID; keys are isolated under uploads/<id>/ so distinct uploads never share an object key (#591)
 	SourcePath      string                // Source root; keys preserve each file's path relative to it (#480)
+	mounts          *smbMounts            // The run's SMB mounts, which each file's identity is checked on (#1732 review round 6)
 	FileChecksums   bool                  // Record a SHA-256 per file in the manifest (CSH-SEC-002; on by default, --no-file-checksums opts out)
 	Workers         int                   // Number of concurrent upload workers
 	MaxRetries      int                   // Maximum upload retry attempts
@@ -244,6 +260,9 @@ type DirectUploaderStage struct {
 func NewDirectUploaderStage(config *DirectUploaderConfig, input <-chan *Job, output chan<- *Job) (*DirectUploaderStage, error) {
 	if config == nil {
 		return nil, fmt.Errorf("config cannot be nil")
+	}
+	if config.mounts == nil { // #1732 review round 7, as NewScannerStage
+		config.mounts = newSMBMounts()
 	}
 	if config.S3Client == nil {
 		return nil, fmt.Errorf("S3Client cannot be nil")
@@ -461,7 +480,7 @@ func (s *DirectUploaderStage) storeFile(ctx context.Context, file chunking.File,
 	// Open the file through a root anchored at the source dir so a path swapped
 	// to a symlink after scanning can't redirect the read outside the tree
 	// (CSH-SEC-001).
-	f, err := openContainedSourceFile(s.config.SourcePath, file.Path)
+	f, err := openContainedSourceFile(ctx, s.config.SourcePath, file.Path, scannedID(file), s.config.mounts)
 	if err != nil {
 		return "", fmt.Errorf("failed to open file %s: %w", file.Path, err)
 	}

@@ -9,6 +9,7 @@ import (
 	"maps"
 	"math"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -33,6 +34,7 @@ type Manager struct {
 	reporter      *CostReporter
 	budgetTracker *BudgetTracker
 	notifier      *BudgetAlertNotifier // Issue #133: Budget alert notifier
+	logCooldowns  *alertCooldowns      // the log's cooldown, in this process's memory only (logAlert)
 	alertConfig   *BudgetAlertConfig   // #630: persisted alert config (nil = defaults); secrets sourced from env
 	store         BudgetStore          // #246: durable budget limits + cost ledger
 	logger        *slog.Logger
@@ -58,8 +60,6 @@ type BudgetTracker struct {
 	maxBudget      float64
 	alertThreshold float64
 	currentSpend   float64
-	lastAlertSent  time.Time
-	alertCooldown  time.Duration
 }
 
 // CostApprovalRequest represents a request for cost approval
@@ -114,10 +114,79 @@ func newStoreForSpec(ctx context.Context, spec string, awsCfg aws.Config) (Budge
 	if !isS3 {
 		return localStore{path: spec}, nil
 	}
-	client := s3.NewFromConfig(awsCfg, config.WithBucketRegionRedirect(os.Stderr))
+	client := s3.NewFromConfig(awsCfg, config.WithBucketRegionRedirect(os.Stderr), config.WithoutChecksumSkipLogs)
 	// Mirror to the local store so `budget status` still works offline.
 	mirror := localStore{}
 	return newS3Store(ctx, client, bucket, prefix, &mirror), nil
+}
+
+// validateConfigBudgets checks the budgets the config file sets, as `budget
+// set` checks its own (#1609). They skipped validateBudgetLimits, so a YAML
+// .inf or .nan reached the store and every later save failed to encode it, and
+// a threshold of 80 (meant as 80%) was taken and never alerted.
+func validateConfigBudgets(cfg *config.CostControlConfig) error {
+	ids := make([]string, 0, len(cfg.ProjectBudgets))
+	for id := range cfg.ProjectBudgets {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		b := cfg.ProjectBudgets[id]
+		if err := validateBudgetLimits(b.MaxBudget, b.MaxVolumeGB, b.AlertThreshold, b.VolumeAlertThreshold); err != nil {
+			return fmt.Errorf("config file: cost_control.project_budgets[%q]: %w", id, err)
+		}
+		// Its own budget period, which configuredBudgetPeriod reads before
+		// the active global one (the review's round 4).
+		if p := b.BudgetPeriod; p != nil {
+			if err := validateBudgetLimits(p.MaxBudget, p.MaxVolumeGB, p.AlertThreshold, p.VolumeAlertThreshold); err != nil {
+				return fmt.Errorf("config file: cost_control.project_budgets[%q].budget_period: %w", id, err)
+			}
+		}
+	}
+	if g := cfg.GlobalBudget; g != nil {
+		if err := validateBudgetLimits(g.MaxBudget, g.MaxVolumeGB, g.AlertThreshold, g.VolumeAlertThreshold); err != nil {
+			return fmt.Errorf("config file: cost_control.global_budget: %w", err)
+		}
+	}
+	// The budget periods and the legacy monthly budget, likewise (the
+	// review's second round, point 4).
+	for i, p := range cfg.BudgetPeriods {
+		if err := validateBudgetLimits(p.MaxBudget, p.MaxVolumeGB, p.AlertThreshold, p.VolumeAlertThreshold); err != nil {
+			return fmt.Errorf("config file: cost_control.budget_periods[%d]: %w", i, err)
+		}
+	}
+	if err := validateBudgetLimits(cfg.MaxMonthlyBudget, 0, cfg.AlertThreshold, 0); err != nil {
+		return fmt.Errorf("config file: cost_control (max_monthly_budget, alert_threshold): %w", err)
+	}
+	return nil
+}
+
+// warnNoAlertThreshold names each budget period, and the legacy monthly
+// budget, that has a cost limit but no alert threshold (the review's second
+// round, point 4). A threshold of 0 is no threshold alert (#1609), as for a
+// project, and a budget period's alert_threshold has no default, so a period
+// written without one alerts only once it is over budget. A config file can't
+// tell a 0 it says from one it leaves out, so this says it either way. A
+// period with a volume quota and no volume_alert_threshold is named too
+// (#1716).
+func warnNoAlertThreshold(cfg *config.CostControlConfig, logger *slog.Logger) {
+	const hint = "set alert_threshold (for example 0.8) for an alert before the limit"
+	for i, p := range cfg.BudgetPeriods {
+		if p.MaxBudget > 0 && p.AlertThreshold == 0 {
+			logger.Warn("budget period has no alert_threshold: it alerts only when over budget",
+				"period", fmt.Sprintf("cost_control.budget_periods[%d]", i), "type", p.Type, "hint", hint)
+		}
+		// #1716: likewise its volume quota, which now alerts.
+		if p.MaxVolumeGB > 0 && p.VolumeAlertThreshold == 0 {
+			logger.Warn("budget period has no volume_alert_threshold: it alerts only when over its volume quota",
+				"period", fmt.Sprintf("cost_control.budget_periods[%d]", i), "type", p.Type,
+				"hint", "set volume_alert_threshold (for example 0.75) for an alert before the quota")
+		}
+	}
+	if cfg.MaxMonthlyBudget > 0 && cfg.AlertThreshold == 0 {
+		logger.Warn("monthly budget has no alert_threshold: it alerts only when over budget",
+			"max_monthly_budget", cfg.MaxMonthlyBudget, "hint", hint)
+	}
 }
 
 // newManagerWithStore is the injectable constructor used by tests to supply a
@@ -133,6 +202,13 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 	if store == nil {
 		store = localStore{}
 	}
+	if s, ok := store.(*s3Store); ok && s.logger == nil {
+		s.logger = logger // its warnings go where the Manager's go (the review's round 4)
+	}
+	if err := validateConfigBudgets(cfg); err != nil {
+		return nil, err
+	}
+	warnNoAlertThreshold(cfg, logger)
 
 	// Initialize pricing manager
 	pricingMgr, err := NewPricingManager(&cfg.Pricing, awsCfg, logger)
@@ -143,7 +219,7 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 	// Initialize S3 client for reporting (if configured)
 	var s3Client *s3.Client
 	if cfg.Reporting.Enabled && cfg.Reporting.ReportBucket != "" {
-		s3Client = s3.NewFromConfig(awsCfg)
+		s3Client = s3.NewFromConfig(awsCfg, config.WithoutChecksumSkipLogs)
 	}
 
 	// Initialize cost reporter
@@ -153,7 +229,6 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 	budgetTracker := &BudgetTracker{
 		maxBudget:      cfg.MaxMonthlyBudget,
 		alertThreshold: cfg.AlertThreshold,
-		alertCooldown:  24 * time.Hour, // Don't spam alerts
 	}
 
 	// Load persisted budget state so `budget set` survives across CLI
@@ -202,6 +277,14 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 		effectiveAlert = DefaultBudgetAlertConfig()
 	}
 	notifier := NewBudgetAlertNotifier(withSecretsFromEnv(effectiveAlert), awsCfg)
+	// #1680: the cooldowns are kept in a file on this host, in its data
+	// directory and named for the store, so the next process (an hourly cron
+	// upload, `fleet monitor --once`) doesn't resend what this one sent.
+	if path, err := alertCooldownsPath(store); err != nil {
+		logger.Warn("no place to keep the alert cooldowns; the next process may resend an alert this one sends", "error", err)
+	} else {
+		notifier.cooldowns.keepIn(path, logger)
+	}
 
 	m := &Manager{
 		config:        cfg,
@@ -209,6 +292,7 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 		reporter:      reporter,
 		budgetTracker: budgetTracker,
 		notifier:      notifier,
+		logCooldowns:  newAlertCooldowns(),
 		alertConfig:   loadedAlert,
 		store:         store,
 		logger:        logger.With("component", "cost-manager"),
@@ -243,6 +327,13 @@ func (m *Manager) currentState() LedgerState {
 // stay one document (#246); the ledger is bounded FIFO, its trimmed records
 // carried forward as totals (#1275). A store that cannot be read is never
 // written.
+//
+// A save then adopts the budgets and spend it wrote, as Reload adopts what it
+// reads: the store's, with this process's changes merged in. A long-running
+// process (ghostship run) built its Manager once, so the alert check after it
+// recorded spend never saw a budget set since it started (the #1679 review).
+// The save had read the store anyway. It doesn't adopt the alert config
+// (adopt says why); Reload does.
 func (m *Manager) saveState() error {
 	if m.store == nil {
 		m.store = localStore{}
@@ -256,11 +347,51 @@ func (m *Manager) saveState() error {
 		return nil
 	}
 	d.maxRecords = m.ledgerCap
-	if err := saveMerged(m.store, d, m.saveWait); err != nil {
+	var saved LedgerState
+	if err := saveMerged(savingStore{BudgetStore: m.store, saved: &saved}, d, m.saveWait); err != nil {
 		return err
 	}
-	m.baseline = fingerprintLedger(cur)
+	m.adopt(m.withFileBudgets(saved))
 	return nil
+}
+
+// savingStore is a BudgetStore that keeps the last state it saved in *saved.
+type savingStore struct {
+	BudgetStore
+	saved *LedgerState
+}
+
+// Save saves state, and keeps it when the save succeeds.
+func (s savingStore) Save(state LedgerState, token Token) error {
+	if err := s.BudgetStore.Save(state, token); err != nil {
+		return err
+	}
+	*s.saved = state
+	return nil
+}
+
+// reread is the wrapped store's re-read for saveMerged (loadFor).
+func (s savingStore) reread() (LedgerState, Token, error) {
+	return loadFor(s.BudgetStore, true)
+}
+
+// adopt makes the budgets and spend of view, the state a save wrote with the
+// config file's budgets on top (withFileBudgets), this Manager's, and view
+// its baseline.
+//
+// It keeps this Manager's alert config, and its baseline says so, so the next
+// save doesn't write it back over another process's. Adopting the store's
+// rebuilt the notifier with the secrets of the environment only, so a
+// webhook URL or SMTP password this process was given (UpdateAlertConfig)
+// was dropped by a save of the store another process had changed (the #1679
+// review, round 5). The next Reload adopts the store's alert config.
+func (m *Manager) adopt(view LedgerState) {
+	m.config.ProjectBudgets = view.ProjectBudgets
+	m.config.GlobalBudget = view.GlobalBudget
+	m.reporter.SeedRecords(view.Records)
+	m.reporter.SeedCarried(view.Carried)
+	view.AlertConfig = m.alertConfig
+	m.baseline = fingerprintLedger(view)
 }
 
 // Reload re-reads the budget store and replaces this Manager's view of it with
@@ -337,11 +468,18 @@ func (m *Manager) adoptAlertConfig(ac *BudgetAlertConfig) {
 	if effective == nil {
 		effective = DefaultBudgetAlertConfig()
 	}
-	n := NewBudgetAlertNotifier(withSecretsFromEnv(effective), m.awsConfig)
+	m.notifier = m.rebuiltNotifier(withSecretsFromEnv(effective))
+}
+
+// rebuiltNotifier returns a notifier for config that shares the current
+// notifier's cooldowns (and so their file, #1680), so a new alert config
+// doesn't resend an alert the cooldown is holding back.
+func (m *Manager) rebuiltNotifier(config *BudgetAlertConfig) *BudgetAlertNotifier {
+	n := NewBudgetAlertNotifier(config, m.awsConfig)
 	if m.notifier != nil {
-		n.lastAlertTimes = m.notifier.lastAlertTimes
+		n.cooldowns = m.notifier.cooldowns
 	}
-	m.notifier = n
+	return n
 }
 
 // persistLedger is the best-effort variant of saveState used on the
@@ -480,8 +618,8 @@ func (m *Manager) RecordOperationCost(ctx context.Context, operation string, fil
 		m.budgetTracker.currentSpend += estimate.TotalCost
 	}
 
-	// Check for budget alerts (Issue #133)
-	if err := m.checkAndSendBudgetAlerts(ctx); err != nil {
+	// Check for budget alerts (Issue #133): this project's and the global ones (#1679)
+	if err := m.checkAndSendBudgetAlerts(ctx, projectID); err != nil {
 		m.logger.Error("Failed to check budget alerts", "error", err)
 	}
 
@@ -512,13 +650,15 @@ func (m *Manager) RecordCompletedUpload(ctx context.Context, fileName string, si
 // stored its data in one or more storage classes (#1497: --auto-tier stores
 // each chunk, or each direct file, in a class of its own): one ledger record
 // per class, each priced at that class's net rate, then one save and one
-// budget-alert check. It returns RecordCompletedUpload's errors.
+// budget-alert check. A class's storage is priced on its StoredBytes when the
+// caller measured it, and on its raw SizeBytes otherwise (#1702); the volume
+// quota counts SizeBytes either way. It returns RecordCompletedUpload's errors.
 func (m *Manager) RecordCompletedUploadByClass(ctx context.Context, fileName string, usage []ClassUsage, region string, jobID string, projectID string, tags map[string]string) error {
 	if err := m.reporter.RecordArchivalCosts(ctx, fileName, usage, region, jobID, projectID, tags); err != nil {
 		return fmt.Errorf("failed to record cost: %w", err)
 	}
 	saveErr := m.saveState()
-	if err := m.checkAndSendBudgetAlerts(ctx); err != nil {
+	if err := m.checkAndSendBudgetAlerts(ctx, projectID); err != nil {
 		m.logger.Error("Failed to check budget alerts", "error", err)
 	}
 	if saveErr != nil {
@@ -615,12 +755,13 @@ func (m *Manager) GetBudgetStatus() map[string]interface{} {
 
 			// Status flags
 			"over_budget":     budgetUsed > 1.0,
-			"alert_triggered": capped && budgetUsed > budgetPeriod.AlertThreshold,
+			"alert_triggered": capped && alertsPast(budgetUsed, budgetPeriod.AlertThreshold), // #1609: 0 is no threshold alert
 
 			// Grant-specific information
 			"grant_name":      budgetPeriod.GrantName,
 			"enable_rollover": budgetPeriod.EnableRollover,
 		}
+		m.addPeriodVolume(status, budgetPeriod, start, end, now)
 
 		// Add overage/savings information
 		if !capped {
@@ -643,6 +784,40 @@ func (m *Manager) GetBudgetStatus() map[string]interface{} {
 	return m.getLegacyBudgetStatus(currentSpend)
 }
 
+// addPeriodVolume adds a budget period's volume quota to its status, when it
+// has one: the volume recorded within the period's bounds, which
+// checkBudgetPeriodVolume enforces, its share of the quota, the threshold, and
+// the projection to the period's end. A volume_alert_threshold of 0 is no
+// threshold alert, as for every budget (alertsPast); going over the quota
+// still alerts.
+//
+// #1716: the period's status had no volume, so its volume quota never alerted
+// and its volume_alert_threshold, which validateConfigBudgets checks, was read
+// by nothing.
+func (m *Manager) addPeriodVolume(status map[string]interface{}, p config.BudgetPeriod, start, end, now time.Time) {
+	if p.MaxVolumeGB <= 0 {
+		return
+	}
+	volume := m.reporter.GetCurrentPeriodVolume(start, end)
+	used := volume / p.MaxVolumeGB
+	status["max_volume_gb"] = p.MaxVolumeGB
+	status["current_volume_gb"] = volume
+	status["volume_remaining"] = p.MaxVolumeGB - volume
+	status["volume_used"] = used
+	status["volume_alert_threshold"] = p.VolumeAlertThreshold
+	status["over_volume"] = volume > p.MaxVolumeGB
+	status["volume_alert_triggered"] = alertsPast(used, p.VolumeAlertThreshold)
+	// The cost's burn rate and projection, of volume, as a project's volume
+	// is projected (projectBudgetStatusAt).
+	rate, rateErr := p.CalculateBurnRate(volume, now)
+	projected, projErr := p.ProjectEndOfPeriodSpend(volume, now)
+	if rateErr == nil && projErr == nil {
+		status["daily_volume_burn_rate"] = rate
+		status["projected_eop_volume"] = projected
+		status["will_exceed_volume"] = projected > p.MaxVolumeGB
+	}
+}
+
 // getLegacyBudgetStatus provides backward compatibility with old monthly budget
 // system. A MaxMonthlyBudget of 0 (the default) means no budget is set (#988):
 // usage reads 0 and nothing is over budget or alerting, matching enforcement.
@@ -652,7 +827,7 @@ func (m *Manager) getLegacyBudgetStatus(currentSpend float64) map[string]interfa
 	if m.config.MaxMonthlyBudget > 0 {
 		budgetUsed = currentSpend / m.config.MaxMonthlyBudget
 		remaining = m.config.MaxMonthlyBudget - currentSpend
-		alerting = budgetUsed > m.config.AlertThreshold
+		alerting = alertsPast(budgetUsed, m.config.AlertThreshold) // #1609: 0 is no threshold alert
 	}
 
 	return map[string]interface{}{
@@ -711,46 +886,94 @@ func (m *Manager) checkBudgetLimits(additionalCost float64) error {
 	projectedSpend := currentSpend + additionalCost
 
 	if projectedSpend > m.config.MaxMonthlyBudget {
-		return fmt.Errorf("operation would exceed monthly budget: projected $%.2f, budget $%.2f",
-			projectedSpend, m.config.MaxMonthlyBudget)
+		return fmt.Errorf("operation would exceed monthly budget by $%s: projected $%s, budget $%s",
+			smallAmount(projectedSpend-m.config.MaxMonthlyBudget), smallAmount(projectedSpend),
+			smallAmount(m.config.MaxMonthlyBudget))
 	}
 
 	return nil
 }
 
-// checkAndSendBudgetAlerts checks if budget alerts should be sent (Issue #133)
-// against the legacy monthly budget. With none set (#988) there is nothing to
-// alert on.
-func (m *Manager) checkAndSendBudgetAlerts(ctx context.Context) error {
-	if m.config.MaxMonthlyBudget <= 0 {
-		return nil
-	}
-	currentSpend := m.GetCurrentMonthSpend()
-	budgetUsed := currentSpend / m.config.MaxMonthlyBudget
-
-	// Check if alert threshold exceeded and cooldown period passed
-	if budgetUsed > m.config.AlertThreshold {
-		timeSinceLastAlert := time.Since(m.budgetTracker.lastAlertSent)
-		if timeSinceLastAlert > m.budgetTracker.alertCooldown {
-			m.logger.Warn("Budget alert triggered",
-				"current_spend", currentSpend,
-				"max_budget", m.config.MaxMonthlyBudget,
-				"budget_used_percent", budgetUsed*100,
-				"alert_threshold_percent", m.config.AlertThreshold*100)
-
-			// Issue #133: Send actual alert notifications via configured channels
-			// Check global budget and send alert if needed
-			if err := m.CheckAndNotifyBudgetStatus(ctx, "", m.notifier); err != nil {
-				m.logger.Error("Failed to send budget alert", "error", err)
-				return fmt.Errorf("failed to send budget alert: %w", err)
-			}
-
-			// Update last alert timestamp to respect cooldown
-			m.budgetTracker.lastAlertSent = time.Now()
+// checkAndSendBudgetAlerts sends the alerts the budgets call for after spend
+// was recorded for projectID (Issue #133): that project's budget, if it has
+// one, and the global budgets (the `budget set --global` ceiling, the legacy
+// monthly budget and budget periods), if any is set.
+//
+// #1679: it returned at once unless the legacy MaxMonthlyBudget was set, which
+// defaults to 0, and then checked the global budget alone. So no upload, sync,
+// migrate, resume or ghostship cycle sent a project's alert or the ceiling's,
+// as the alerts guide says they do.
+//
+// The notifier's cooldown (#1605) is the only one: per alert scope, type and
+// channel, started only by a delivery, and kept in a file on this host
+// (#1680). Alerts stay opt-in: every channel is off until it is configured.
+// So each alert is logged as a warning as well, whether a channel delivers it
+// or not: with no channel configured the log is the only sign of a budget
+// past its threshold (the #1679 review). The log has a cooldown of its own,
+// like a channel's, so a 5-minute ghostship cycle doesn't warn 288 times a
+// day; a repeat within it is logged at debug level.
+func (m *Manager) checkAndSendBudgetAlerts(ctx context.Context, projectID string) error {
+	var errs []error
+	if _, ok := m.config.ProjectBudgets[projectID]; ok && projectID != "" {
+		if err := m.logAndNotify(ctx, projectID); err != nil {
+			errs = append(errs, fmt.Errorf("project %s: %w", projectID, err))
 		}
 	}
-
+	if len(m.globalBudgets()) > 0 {
+		if err := m.logAndNotify(ctx, ""); err != nil {
+			errs = append(errs, fmt.Errorf("global budget: %w", err))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("failed to send budget alert: %w", err)
+	}
 	return nil
+}
+
+// logAndNotify is CheckAndNotifyBudgetStatus through the Manager's notifier,
+// with each alert logged first: as a warning, or at debug level when the
+// log's cooldown holds it.
+func (m *Manager) logAndNotify(ctx context.Context, projectID string) error {
+	alerts, err := m.CheckBudgetAlerts(ctx, projectID)
+	if err != nil {
+		return fmt.Errorf("failed to check budget status: %w", err)
+	}
+	for _, a := range alerts {
+		m.logAlert(a)
+	}
+	return sendAlerts(ctx, m.notifier, alerts)
+}
+
+// logChannel is the log's cooldown channel.
+const logChannel = "log"
+
+// logAlert logs a: as a warning, once per cooldown period in this process for
+// its scope and type, and at debug level otherwise.
+//
+// The log's cooldown is this process's alone (m.logCooldowns), never the
+// cooldown file the channels share: an interactive `upload` warns on stderr
+// at each run, which may be the only signal its user gets, and a long-running
+// `ghostship run` once per cooldown. Kept in the file, a cron run or a daemon
+// on the host silenced the interactive user's warning (the #1679 review,
+// round 5).
+func (m *Manager) logAlert(a *BudgetAlert) {
+	attrs := []any{"type", a.Type, "severity", a.Severity,
+		"project_id", a.ProjectID, "global", a.IsGlobal, "description", a.Description}
+	if m.notifier == nil {
+		m.logger.Warn("budget alert", attrs...)
+		return
+	}
+	if m.logCooldowns == nil {
+		m.logCooldowns = newAlertCooldowns()
+	}
+	k := cooldownKey{scope: alertScope(a), kind: a.Type, condition: a.condition, channel: logChannel}
+	period := m.notifier.config.CooldownPeriod
+	if why := m.logCooldowns.reserve(k, period); why != "" {
+		m.logger.Debug("budget alert", append(attrs, "held", why)...)
+		return
+	}
+	m.logger.Warn("budget alert", attrs...)
+	m.logCooldowns.delivered(k, period)
 }
 
 // generateScheduledReports generates reports according to schedule
@@ -975,7 +1198,7 @@ func (m *Manager) UpdateAlertConfig(config *BudgetAlertConfig) error {
 	if err := m.saveState(); err != nil {
 		return fmt.Errorf("persist alert config: %w", err)
 	}
-	m.notifier = NewBudgetAlertNotifier(effective, m.awsConfig)
+	m.notifier = m.rebuiltNotifier(effective)
 	return nil
 }
 

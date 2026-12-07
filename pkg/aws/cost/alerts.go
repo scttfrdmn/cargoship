@@ -12,6 +12,7 @@ import (
 	"net/smtp"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -75,7 +76,11 @@ type BudgetAlert struct {
 
 	// Cost metrics (if cost alert). CurrentSpend is net of the contract
 	// pricing (#1391), what the budget is enforced on; CurrentSpendListNet is
-	// it at list prices and net, and the savings.
+	// it at list prices and net, and the savings. ThresholdPercent is the
+	// alert threshold the budget's status used (BudgetStatus.AlertThreshold)
+	// as a percent, 80 for 0.8, and 0 (omitted) for none. It was
+	// MaxBudget*0.8, a dollar amount at a fixed fraction (#1609, the
+	// review's round 6). VolumeThresholdPercent is the same for volume.
 	MaxBudget           float64           `json:"max_budget,omitempty"`
 	CurrentSpend        float64           `json:"current_spend,omitempty"`
 	CurrentSpendListNet *pricelist.Amount `json:"current_spend_list_net,omitempty"`
@@ -93,14 +98,25 @@ type BudgetAlert struct {
 	ProjectedVolumeGB      float64 `json:"projected_volume_gb,omitempty"` // volume_projection: the projected volume
 
 	// Fleet metrics (if stale-writer alert, #615/#630). For a stale_writer alert the
-	// writer id is carried in ProjectID (so per-writer cooldown falls out of the
-	// existing project-keyed cooldown), and StaleSeconds is how long since the writer
-	// last checked in.
+	// writer id is carried in ProjectID, and the cooldown is per writer, apart
+	// from the budget project of the same name (#1605). StaleSeconds is how long
+	// since the writer last checked in.
 	StaleSeconds float64 `json:"stale_seconds,omitempty"`
 
 	// Actions and recommendations
 	Recommendation string `json:"recommendation,omitempty"`
 	ActionRequired bool   `json:"action_required"`
+
+	// condition tells apart alerts that share a Type, for the cooldown: fleet
+	// monitor's stale, silent and unhealthy writer and empty fleet alerts are
+	// all stale_writer (#1605). It isn't sent, so the wire format is unchanged.
+	condition string
+
+	// scope is which global budget a global alert is about, for its cooldown
+	// (the #1679 review): "global:team", "global:monthly:<yyyy-mm>" or
+	// "global:period:<type>:<start>" (globalBudgets). Empty for every other
+	// alert. It isn't sent.
+	scope string
 }
 
 // BudgetAlertType represents the type of budget alert
@@ -193,23 +209,85 @@ type cloudWatchAPI interface {
 
 // BudgetAlertNotifier manages budget alert notifications
 type BudgetAlertNotifier struct {
-	config         *BudgetAlertConfig
-	awsConfig      aws.Config
-	cloudwatchSvc  cloudWatchAPI
-	httpClient     *http.Client
-	lastAlertTimes map[string]time.Time // key: (projectID or "global") + "\x00" + channel; set on delivery
+	config        *BudgetAlertConfig
+	awsConfig     aws.Config
+	cloudwatchSvc cloudWatchAPI
+	httpClient    *http.Client
+	cooldowns     *alertCooldowns // set when a channel delivers; shared with a rebuilt notifier
 }
 
-// NewBudgetAlertNotifier creates a new budget alert notifier
+// cooldownKey is what one alert cooldown holds back (#1605): one type of alert
+// (and condition, within the type), for one scope, on one channel. It used to
+// be the project (or "global") and the channel alone, so any alert silenced
+// every other for that project: an 80% warning held back the over-budget
+// critical, and a stale-writer alert held back the budget alerts of the
+// project named like the writer (a ghostship writer's budget project is its
+// writer id).
+type cooldownKey struct {
+	scope     string // alertScope's
+	kind      BudgetAlertType
+	condition string // BudgetAlert.condition
+	channel   string
+}
+
+// Fleet monitor's conditions, which share AlertTypeStaleWriter (#1605): each
+// has a cooldown of its own, so an unhealthy alert for a writer doesn't hold
+// back its stale alert once its host dies.
+const (
+	conditionStaleWriter     = "stale"
+	conditionSilentWriter    = "silent"
+	conditionUnhealthyWriter = "unhealthy"
+	conditionEmptyFleet      = "empty_fleet"
+)
+
+// alertScope is what an alert is about, for its cooldown (#1605): "fleet:"
+// and the writer (or fleet) for a fleet health alert, which carries that in
+// ProjectID; the global budget's own scope (BudgetAlert.scope: the team
+// ceiling, the legacy monthly budget or a budget period) for a global budget
+// alert, else "global"; "project:" and the project for a project budget. The
+// prefixes keep a writer apart from the budget project of the same name, and
+// a project named "global" apart from the global budgets. Each global budget
+// has a scope of its own (the #1679 review): they shared "global", so the
+// first to alert silenced the others' alerts of the same type for 24h.
+func alertScope(a *BudgetAlert) string {
+	switch {
+	case a.Type == AlertTypeStaleWriter:
+		return "fleet:" + a.ProjectID
+	case a.scope != "":
+		return a.scope
+	case a.ProjectID == "":
+		return "global"
+	default:
+		return "project:" + a.ProjectID
+	}
+}
+
+// severityRank orders severities, info < warning < critical. An unknown
+// severity ranks below info.
+func severityRank(s BudgetAlertSeverity) int {
+	switch s {
+	case SeverityInfo:
+		return 1
+	case SeverityWarning:
+		return 2
+	case SeverityCritical:
+		return 3
+	default:
+		return 0
+	}
+}
+
+// NewBudgetAlertNotifier creates a new budget alert notifier. Its cooldowns are
+// kept in memory; a Manager's notifier keeps them in a file as well (#1680).
 func NewBudgetAlertNotifier(config *BudgetAlertConfig, awsConfig aws.Config) *BudgetAlertNotifier {
 	if config == nil {
 		config = DefaultBudgetAlertConfig()
 	}
 
 	notifier := &BudgetAlertNotifier{
-		config:         config,
-		awsConfig:      awsConfig,
-		lastAlertTimes: make(map[string]time.Time),
+		config:    config,
+		awsConfig: awsConfig,
+		cooldowns: newAlertCooldowns(),
 		httpClient: &http.Client{
 			Timeout: config.WebhookTimeout,
 		},
@@ -270,23 +348,26 @@ func (n *BudgetAlertNotifier) send(ctx context.Context, alert *BudgetAlert) (del
 		return delivered, skipped, nil
 	}
 
-	// Cooldown is per (project or "global", channel), and starts only when that
-	// channel delivers (#1041). A failed delivery used to start it anyway, so one
-	// network blip silenced the alert for 24h; and a channel that failed while
-	// another succeeded is retried without re-sending on the one that worked.
-	key := "global"
-	if alert.ProjectID != "" {
-		key = alert.ProjectID
-	}
+	// Cooldown is per (scope, alert type, channel) (#1605), and starts only
+	// when that channel delivers (#1041). A failed delivery used to start it
+	// anyway, so one network blip silenced the alert for 24h; and a channel
+	// that failed while another succeeded is retried without re-sending on the
+	// one that worked. (A more severe alert of the same type used to pass the
+	// cooldown, but each type has one severity, so that never happened; the
+	// #1679 review dropped the rule.)
+	scope := alertScope(alert)
 
 	var lastErr error
 	deliver := func(channel string, send func() error) {
-		ck := key + "\x00" + channel
-		if last, ok := n.lastAlertTimes[ck]; ok && time.Since(last) < n.config.CooldownPeriod {
-			skipped = append(skipped, channel+": delivered within the cooldown period")
-			return // delivered recently on this channel
+		ck := cooldownKey{scope: scope, kind: alert.Type, condition: alert.condition, channel: channel}
+		// Reserved until the send ends, so a check running at once in
+		// another goroutine doesn't deliver it too (the #1679 review).
+		if why := n.cooldowns.reserve(ck, n.config.CooldownPeriod); why != "" {
+			skipped = append(skipped, channel+": "+why)
+			return
 		}
 		if err := send(); err != nil {
+			n.cooldowns.release(ck)
 			if lastErr != nil {
 				lastErr = fmt.Errorf("%v; %s alert failed: %w", lastErr, channel, err)
 			} else {
@@ -294,7 +375,7 @@ func (n *BudgetAlertNotifier) send(ctx context.Context, alert *BudgetAlert) (del
 			}
 			return
 		}
-		n.lastAlertTimes[ck] = time.Now()
+		n.cooldowns.delivered(ck, n.config.CooldownPeriod)
 		delivered = append(delivered, channel)
 	}
 	// unusable records an enabled channel that can't be tried.
@@ -862,36 +943,86 @@ func (n *BudgetAlertNotifier) getSlackUsername() string {
 	return "CargoShip Budget Alerts"
 }
 
-// CheckBudgetStatus evaluates budget status and generates alerts if needed. An
-// empty projectID checks the global budgets (#1079): the team ceiling (`budget
-// set --global`), then the legacy monthly budget or budget periods. It used to
-// ask GetProjectBudgetStatus for project "", which always errors, so no global
-// alert could ever be sent. No global budget configured means no alert.
+// CheckBudgetStatus returns the most severe alert CheckBudgetAlerts returns,
+// or nil when there is none.
 func (m *Manager) CheckBudgetStatus(ctx context.Context, projectID string) (*BudgetAlert, error) {
+	alerts, err := m.CheckBudgetAlerts(ctx, projectID)
+	if err != nil || len(alerts) == 0 {
+		return nil, err
+	}
+	return alerts[0], nil
+}
+
+// CheckBudgetAlerts returns every alert a budget's status calls for, the most
+// severe first (#1606): for each budget, its worst cost alert and its worst
+// volume alert. It used to return the first one it found, and it checked cost
+// first, so a cost warning hid a volume critical.
+//
+// An empty projectID checks the global budgets (#1079): the team ceiling
+// (`budget set --global`), then the legacy monthly budget or budget periods.
+// It used to ask GetProjectBudgetStatus for project "", which always errors,
+// so no global alert could ever be sent. No global budget configured means no
+// alert.
+func (m *Manager) CheckBudgetAlerts(_ context.Context, projectID string) ([]*BudgetAlert, error) {
 	if projectID == "" {
-		for _, status := range m.globalBudgetStatuses() {
-			if alert := budgetAlertFor("", status); alert != nil {
-				return alert, nil
+		var alerts []*BudgetAlert
+		for _, gb := range m.globalBudgets() {
+			for _, a := range budgetAlertsFor("", gb.status) {
+				a.scope = gb.scope
+				alerts = append(alerts, a)
 			}
 		}
-		return nil, nil
+		sortBySeverity(alerts)
+		return alerts, nil
 	}
 	status, err := m.GetProjectBudgetStatus(projectID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get budget status: %w", err)
 	}
-	return budgetAlertFor(projectID, status), nil
+	return budgetAlertsFor(projectID, status), nil
 }
 
-// globalBudgetStatuses returns the status of each global budget that is
-// configured: the team ceiling, then the legacy monthly budget / budget periods.
-func (m *Manager) globalBudgetStatuses() []*BudgetStatus {
-	var out []*BudgetStatus
+// sortBySeverity sorts alerts most severe first, keeping the order of alerts
+// that are as severe as each other.
+func sortBySeverity(alerts []*BudgetAlert) {
+	slices.SortStableFunc(alerts, func(a, b *BudgetAlert) int {
+		return severityRank(b.Severity) - severityRank(a.Severity)
+	})
+}
+
+// globalBudget is one configured global budget's status, and the scope its
+// alerts' cooldowns have.
+type globalBudget struct {
+	scope  string
+	status *BudgetStatus
+}
+
+// globalBudgets returns each global budget that is configured: the team
+// ceiling ("global:team"), then the active budget period
+// ("global:period:<type>:<start>") or else the legacy monthly budget
+// ("global:monthly:<yyyy-mm>"). Each has a cooldown scope of its own (the
+// #1679 review): they shared "global", so the first to alert held back the
+// other's alerts of the same type for the cooldown period. A period's scope
+// has the period's start, so an alert sent at the end of one period doesn't
+// hold back the next period's (round 5). The team ceiling has no period.
+func (m *Manager) globalBudgets() []globalBudget {
+	var out []globalBudget
 	if gb := m.config.GlobalBudget; gb != nil && (gb.MaxBudget > 0 || gb.MaxVolumeGB > 0) {
-		out = append(out, m.GetGlobalTeamBudgetStatus())
+		out = append(out, globalBudget{scope: "global:team", status: m.GetGlobalTeamBudgetStatus()})
 	}
-	if m.config.MaxMonthlyBudget > 0 || len(m.config.BudgetPeriods) > 0 {
-		out = append(out, m.GetGlobalBudgetStatus())
+	switch {
+	case len(m.config.BudgetPeriods) > 0:
+		i := m.config.ActiveBudgetPeriodIndex
+		if i < 0 || i >= len(m.config.BudgetPeriods) {
+			i = 0 // as GetBudgetStatus picks it
+		}
+		status := m.GetGlobalBudgetStatus()
+		scope := "global:period:" + string(m.config.BudgetPeriods[i].Type) + ":" + status.PeriodStart
+		out = append(out, globalBudget{scope: scope, status: status})
+	case m.config.MaxMonthlyBudget > 0:
+		// The month GetCurrentMonthCosts totals.
+		scope := "global:monthly:" + time.Now().Format("2006-01")
+		out = append(out, globalBudget{scope: scope, status: m.GetGlobalBudgetStatus()})
 	}
 	return out
 }
@@ -914,26 +1045,40 @@ func listNetNote(a *pricelist.Amount) string {
 	return fmt.Sprintf(" net (list $%.2f, savings $%.2f)", a.ListCost, a.Savings)
 }
 
-// budgetAlertFor returns the alert status calls for, or nil. An empty
-// projectID is the global budget. A cost alert carries the spend at list
-// prices and net (#1391).
-func budgetAlertFor(projectID string, status *BudgetStatus) *BudgetAlert {
-	alert := budgetAlertForStatus(projectID, status)
-	if alert != nil && alert.MaxBudget > 0 {
-		spend := status.CurrentSpendListNet
-		alert.CurrentSpendListNet = &spend
-	}
-	return alert
-}
-
-// budgetAlertForStatus is budgetAlertFor without the list and net spend.
-func budgetAlertForStatus(projectID string, status *BudgetStatus) *BudgetAlert {
+// budgetAlertsFor returns the alerts status calls for, the most severe first
+// (#1606): its worst cost alert, over budget before the threshold before the
+// projection, and its worst volume alert, likewise. An empty projectID is the
+// global budget. A cost alert carries the spend at list prices and net
+// (#1391).
+func budgetAlertsFor(projectID string, status *BudgetStatus) []*BudgetAlert {
 	subject := fmt.Sprintf("Project %s", projectID)
 	if projectID == "" {
 		subject = "Spending across all projects"
 	}
+	var alerts []*BudgetAlert
+	if alert := costAlertFor(projectID, subject, status); alert != nil {
+		spend := status.CurrentSpendListNet
+		alert.CurrentSpendListNet = &spend
+		alerts = append(alerts, alert)
+	}
+	if alert := volumeAlertFor(projectID, subject, status); alert != nil {
+		alerts = append(alerts, alert)
+	}
+	sortBySeverity(alerts)
+	return alerts
+}
 
-	// Check for cost alerts
+// budgetAlertFor returns the most severe alert status calls for, or nil.
+func budgetAlertFor(projectID string, status *BudgetStatus) *BudgetAlert {
+	if alerts := budgetAlertsFor(projectID, status); len(alerts) > 0 {
+		return alerts[0]
+	}
+	return nil
+}
+
+// costAlertFor returns the worst cost alert status calls for, or nil. subject
+// names the budget in the description.
+func costAlertFor(projectID, subject string, status *BudgetStatus) *BudgetAlert {
 	if status.MaxBudget > 0 {
 		// Check if over budget (critical)
 		if status.OverBudget {
@@ -949,7 +1094,7 @@ func budgetAlertForStatus(projectID string, status *BudgetStatus) *BudgetAlert {
 				CurrentSpend:      status.CurrentSpend,
 				BudgetRemaining:   status.BudgetRemaining,
 				BudgetUsedPercent: status.BudgetUsed * 100,
-				ThresholdPercent:  status.MaxBudget * 0.8,
+				ThresholdPercent:  status.AlertThreshold * 100,
 				Recommendation:    "Immediate action required: Budget exceeded. Consider pausing uploads or requesting additional budget.",
 				ActionRequired:    true,
 			}
@@ -969,7 +1114,7 @@ func budgetAlertForStatus(projectID string, status *BudgetStatus) *BudgetAlert {
 				CurrentSpend:      status.CurrentSpend,
 				BudgetRemaining:   status.BudgetRemaining,
 				BudgetUsedPercent: status.BudgetUsed * 100,
-				ThresholdPercent:  status.MaxBudget * 0.8,
+				ThresholdPercent:  status.AlertThreshold * 100,
 				Recommendation:    fmt.Sprintf("Budget threshold reached. %.2f%% of budget consumed. Consider optimizing uploads or requesting additional budget.", status.BudgetUsed*100),
 				ActionRequired:    false,
 			}
@@ -990,14 +1135,18 @@ func budgetAlertForStatus(projectID string, status *BudgetStatus) *BudgetAlert {
 				CurrentSpend:      status.CurrentSpend,
 				BudgetRemaining:   status.BudgetRemaining,
 				BudgetUsedPercent: status.BudgetUsed * 100,
-				ThresholdPercent:  status.MaxBudget * 0.8,
+				ThresholdPercent:  status.AlertThreshold * 100,
 				Recommendation:    fmt.Sprintf("Current burn rate ($%.2f/day) will exceed budget. Projected spend %s: $%.2f", status.DailyBurnRate, projectionWhen(status), status.ProjectedEOPSpend),
 				ActionRequired:    false,
 			}
 		}
 	}
+	return nil
+}
 
-	// Check for volume alerts
+// volumeAlertFor returns the worst volume alert status calls for, or nil.
+// subject names the budget in the description.
+func volumeAlertFor(projectID, subject string, status *BudgetStatus) *BudgetAlert {
 	if status.MaxVolumeGB > 0 {
 		// Check if over quota (critical)
 		if status.OverVolume {
@@ -1013,7 +1162,7 @@ func budgetAlertForStatus(projectID string, status *BudgetStatus) *BudgetAlert {
 				CurrentVolumeGB:        status.CurrentVolumeGB,
 				VolumeRemaining:        status.VolumeRemaining,
 				VolumeUsedPercent:      status.VolumeUsed * 100,
-				VolumeThresholdPercent: status.MaxVolumeGB * 0.75,
+				VolumeThresholdPercent: status.VolumeAlertThreshold * 100,
 				Recommendation:         "Immediate action required: Volume quota exceeded. Consider pausing uploads or requesting additional quota.",
 				ActionRequired:         true,
 			}
@@ -1033,7 +1182,7 @@ func budgetAlertForStatus(projectID string, status *BudgetStatus) *BudgetAlert {
 				CurrentVolumeGB:        status.CurrentVolumeGB,
 				VolumeRemaining:        status.VolumeRemaining,
 				VolumeUsedPercent:      status.VolumeUsed * 100,
-				VolumeThresholdPercent: status.MaxVolumeGB * 0.75,
+				VolumeThresholdPercent: status.VolumeAlertThreshold * 100,
 				Recommendation:         fmt.Sprintf("Volume threshold reached. %.2f%% of quota consumed. Consider optimizing data volume or requesting additional quota.", status.VolumeUsed*100),
 				ActionRequired:         false,
 			}
@@ -1054,37 +1203,42 @@ func budgetAlertForStatus(projectID string, status *BudgetStatus) *BudgetAlert {
 				CurrentVolumeGB:        status.CurrentVolumeGB,
 				VolumeRemaining:        status.VolumeRemaining,
 				VolumeUsedPercent:      status.VolumeUsed * 100,
-				VolumeThresholdPercent: status.MaxVolumeGB * 0.75,
+				VolumeThresholdPercent: status.VolumeAlertThreshold * 100,
 				Recommendation:         fmt.Sprintf("Current volume rate (%.2f GB/day) will exceed quota. Projected volume %s: %.2f GB", status.DailyVolumeBurnRate, projectionWhen(status), status.ProjectedEOPVolume),
 				ActionRequired:         false,
 			}
 		}
 	}
-
-	// No alerts triggered
 	return nil
 }
 
-// CheckAndNotifyBudgetStatus checks budget status and sends alerts if needed
+// CheckAndNotifyBudgetStatus checks a budget's status and sends each alert it
+// calls for, the most severe first (#1606). Each alert has a cooldown of its
+// own (#1605), and one that fails to send doesn't stop the others.
 func (m *Manager) CheckAndNotifyBudgetStatus(ctx context.Context, projectID string, notifier *BudgetAlertNotifier) error {
-	// Check budget status
-	alert, err := m.CheckBudgetStatus(ctx, projectID)
+	alerts, err := m.CheckBudgetAlerts(ctx, projectID)
 	if err != nil {
 		return fmt.Errorf("failed to check budget status: %w", err)
 	}
+	return sendAlerts(ctx, notifier, alerts)
+}
 
-	// No alert needed, or nowhere to send it. #1079: the global alert used to
-	// error before it got here, so a nil notifier was never reached.
-	if alert == nil || notifier == nil {
+// sendAlerts sends each of alerts through notifier, and returns every send's
+// error. A nil notifier sends nothing.
+func sendAlerts(ctx context.Context, notifier *BudgetAlertNotifier, alerts []*BudgetAlert) error {
+	// Nowhere to send them. #1079: the global alert used to error before it
+	// got here, so a nil notifier was never reached.
+	if notifier == nil {
 		return nil
 	}
 
-	// Send alert
-	if err := notifier.SendAlert(ctx, alert); err != nil {
-		return fmt.Errorf("failed to send alert: %w", err)
+	var errs []error
+	for _, alert := range alerts {
+		if err := notifier.SendAlert(ctx, alert); err != nil {
+			errs = append(errs, fmt.Errorf("failed to send %s alert: %w", alert.Type, err))
+		}
 	}
-
-	return nil
+	return errors.Join(errs...)
 }
 
 // MonitorAllBudgets monitors all project budgets and sends alerts as needed. It
@@ -1137,8 +1291,9 @@ func (m *Manager) MonitorBudgets(ctx context.Context) error {
 
 // NotifyStaleWriter sends a stale-writer alert (#615/#630) for a ghostship fleet
 // writer that has not checked in within its freshness threshold, through the
-// Manager's configured notifier. The writer id is carried in the alert's ProjectID
-// so the notifier's existing per-project cooldown gives per-writer de-duplication.
+// Manager's configured notifier. The writer id is carried in the alert's ProjectID,
+// and the notifier's cooldown is per writer and condition (stale, silent,
+// unhealthy), apart from the writer's budget project (#1605).
 // A no-op (nil) when alerting is disabled or no channel is configured.
 func (m *Manager) NotifyStaleWriter(ctx context.Context, writerID string, age, threshold time.Duration) error {
 	alert := &BudgetAlert{
@@ -1151,6 +1306,7 @@ func (m *Manager) NotifyStaleWriter(ctx context.Context, writerID string, age, t
 		StaleSeconds:   age.Seconds(),
 		Recommendation: "Check the agent host: the ghostship process, its network egress, and its credentials.",
 		ActionRequired: true,
+		condition:      conditionStaleWriter,
 	}
 	return m.notifier.SendAlert(ctx, alert)
 }
@@ -1158,11 +1314,11 @@ func (m *Manager) NotifyStaleWriter(ctx context.Context, writerID string, age, t
 // NotifySilentWriter sends a stale-writer alert for a ghostship fleet writer
 // that has data under writers/<id>/ but no usable heartbeat (#1342), so it
 // can't be checked against its freshness threshold. detail says what is wrong
-// ("no heartbeat, newest object written 3h ago"). It is delivered and
-// de-duplicated like NotifyStaleWriter's alerts. StaleSeconds is age, the age
-// of the writer's newest object, but at least threshold: such a writer is stale
-// however recently it wrote data, and an alarm on WriterStaleSeconds must see
-// that.
+// ("no heartbeat, newest object written 3h ago"). It is delivered like
+// NotifyStaleWriter's alerts, with a cooldown of its own (#1605). StaleSeconds
+// is age, the age of the writer's newest object, but at least threshold: such
+// a writer is stale however recently it wrote data, and an alarm on
+// WriterStaleSeconds must see that.
 func (m *Manager) NotifySilentWriter(ctx context.Context, writerID, detail string, age, threshold time.Duration) error {
 	alert := &BudgetAlert{
 		ID:             fmt.Sprintf("stale-%s-%d", writerID, time.Now().Unix()),
@@ -1174,6 +1330,7 @@ func (m *Manager) NotifySilentWriter(ctx context.Context, writerID, detail strin
 		StaleSeconds:   max(age, threshold).Seconds(),
 		Recommendation: "Check the agent host: the ghostship process, its credentials, and that it can write writers/<id>/status.json.",
 		ActionRequired: true,
+		condition:      conditionSilentWriter,
 	}
 	return m.notifier.SendAlert(ctx, alert)
 }

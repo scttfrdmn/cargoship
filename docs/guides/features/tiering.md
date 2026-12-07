@@ -41,6 +41,9 @@ With the defaults:
 | 90 (`--tier-cold-days`) to under 180 | `GLACIER` |
 | 180 (`--tier-archive-days`) or more | `DEEP_ARCHIVE` |
 
+Each threshold is 0 or more; a negative one is refused (since v0.52.0). Their
+order isn't checked, so two equal thresholds leave the class between them out.
+
 The age is the file's **access time** (atime), or its modification time when the
 filesystem reports no access time. Access times are unreliable on many systems: a
 filesystem mounted `noatime` never updates them and `relatime` updates them only

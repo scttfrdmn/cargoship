@@ -12,13 +12,16 @@ but left intact).
 
 With --purge-data it ALSO deletes that writer's S3 data (&lt;base&gt;/writers/&lt;id&gt;/) and
 config (&lt;base&gt;/fleet/&lt;id&gt;/config.yaml and its .sig) under the given fleet base —
-irreversible, so it requires --yes. Anything else under &lt;base&gt;/fleet/&lt;id&gt;/, and
-anything under &lt;base&gt;/writers/&lt;id&gt;/writers/ or &lt;base&gt;/writers/&lt;id&gt;/fleet/, is
-named and left: a fleet nested at either of those bases, which earlier releases
-accepted, keeps its data and configs there. The base is required, so one fleet's
-purge can't reach another's data. Data an
-agent wrote from a signed config, at writers/&lt;id&gt;/ in the bucket root, is shared by
-every fleet with that writer name; it is reported, not deleted.
+irreversible, so it requires --yes. Anything else under &lt;base&gt;/fleet/&lt;id&gt;/ is
+named and left: a fleet nested at that base, which earlier releases accepted,
+keeps its data and configs there. A purge is refused, before anything is
+changed, when any object under &lt;base&gt;/writers/&lt;id&gt;/ is under a writers/ or fleet/
+directory there, at any depth: a fleet nested at a base under the writer's data
+prefix keeps its data and configs there. The refusal names them; the identity
+can still be revoked alone, without --purge-data. The base is required, so one
+fleet's purge can't reach another's data. Data an agent wrote from a signed
+config, at writers/&lt;id&gt;/ in the bucket root, is shared by every fleet with that
+writer name; it is reported, not deleted.
 
 This is the fleet-writer counterpart to 'cargoship scuttle' (which wipes bucket data).
 

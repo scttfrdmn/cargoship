@@ -348,7 +348,46 @@ func resolveFullKey(prefix, bucket, s3Key string) string {
 		// too (ObjectKeys).
 		return key
 	}
+	if objectKey, ok := pathStyleObjectKey(key, bare, bucket); ok {
+		// #1656: the path of a path-style URL is the bucket, then the object
+		// key. The key under a prefix named like the bucket ("data" in bucket
+		// "data") starts with the prefix too, so "data/data/uploads/..." passed
+		// for an already scoped key, and the bucket was kept: the chunk
+		// resolved to an object never written.
+		return scopeUnder(prefix, objectKey)
+	}
 	return resolveScopedKey(prefix, bucket, bare)
+}
+
+// pathStyleObjectKey returns the object key of key, a stored key without
+// leading slashes, when it is a path-style URL of bucket: one whose host
+// doesn't name the bucket, as a virtual-hosted URL's does, and whose path,
+// bare, starts with the bucket. ok is false otherwise.
+func pathStyleObjectKey(key, bare, bucket string) (objectKey string, ok bool) {
+	if bare == key || bucket == "" {
+		return "", false
+	}
+	i := strings.Index(key, "://")
+	host, _, _ := strings.Cut(key[i+3:], "/")
+	if strings.HasPrefix(host, bucket+".") {
+		return "", false
+	}
+	rest, ok := strings.CutPrefix(bare, bucket+"/")
+	if !ok {
+		return "", false
+	}
+	// As in resolveScopedKey: dropping the bucket can expose another leading
+	// slash, or a scheme-like token a second pass would strip.
+	return stripURLScheme(strings.TrimLeft(rest, "/")), true
+}
+
+// scopeUnder returns key under prefix (trimmed of slashes) unless it is
+// already there, or prefix is empty.
+func scopeUnder(prefix, key string) string {
+	if prefix != "" && key != prefix && !strings.HasPrefix(key, prefix+"/") {
+		return prefix + "/" + key
+	}
+	return key
 }
 
 // uploadsDir is the first segment of every upload's keys under a prefix.
@@ -422,10 +461,7 @@ func resolveScopedKey(prefix, bucket, key string) string {
 	key = stripURLScheme(key)
 
 	// Prepend the manifest Prefix unless it's already there (or empty).
-	if prefix != "" && key != prefix && !strings.HasPrefix(key, prefix+"/") {
-		key = prefix + "/" + key
-	}
-	return key
+	return scopeUnder(prefix, key)
 }
 
 // ResolveObjectKeyAt is ResolveObjectKey for an archive that is read from
@@ -627,7 +663,9 @@ func UnrecordableFullKeys(m *Manifest) []string {
 // an earlier release stored at another key is found with or without that
 // permission. An alternate that fails with NotFound or AccessDenied is passed
 // over: the object is not there, or not there for this caller. When none
-// succeeds, the first alternate that failed otherwise is the error; failing
+// succeeds, the first alternate that failed otherwise is the error, after an
+// AccessDenied at key when there was one (#1691): the denial is then the
+// likelier cause, and is what errors.Is and errors.As find first. Failing
 // that, a NotFound at key is returned naming every key tried, and an
 // AccessDenied at key is returned as it is.
 func ReadAtAlternates[T any](key string, alts []string, op func(key string) (T, error)) (T, string, error) {
@@ -651,6 +689,8 @@ func ReadAtAlternates[T any](key string, alts []string, op func(key string) (T, 
 		}
 	}
 	switch {
+	case altErr != nil && isAccessDenied(err):
+		return none, "", fmt.Errorf("%w; and %w", err, altErr)
 	case altErr != nil:
 		return none, "", altErr
 	case !isNotFound(err):
@@ -705,16 +745,28 @@ func UploadRootsOf(key string) []string {
 
 // StoredUploads says whether an object is in the root of an upload whose
 // manifest is stored there, with a LIST of each root it looks at, once. It is
-// not safe for concurrent use.
+// safe for concurrent use, so workers can share one and its cache (#1691): a
+// root that several ask about at once is listed once, and they wait for it.
+// A LIST that failed isn't kept; the next to ask lists again.
 type StoredUploads struct {
 	c      s3.ListObjectsV2APIClient
 	bucket string
-	held   map[string]bool
+
+	mu    sync.Mutex
+	roots map[string]*rootListing
+}
+
+// rootListing is the LIST of one root: held and err are set before done is
+// closed.
+type rootListing struct {
+	done chan struct{}
+	held bool
+	err  error
 }
 
 // NewStoredUploads returns a StoredUploads that lists bucket with c.
 func NewStoredUploads(c s3.ListObjectsV2APIClient, bucket string) *StoredUploads {
-	return &StoredUploads{c: c, bucket: bucket, held: map[string]bool{}}
+	return &StoredUploads{c: c, bucket: bucket, roots: map[string]*rootListing{}}
 }
 
 // Holding returns the root of an upload that key is in (UploadRootsOf) and
@@ -725,23 +777,59 @@ func NewStoredUploads(c s3.ListObjectsV2APIClient, bucket string) *StoredUploads
 // An object at a PriorObjectKey that is in such a root may be that upload's,
 // such as the same upload's copy at the bucket root, so delete, prune and
 // balance leave it in place (#1637).
+//
+// A root counts from its upload's first manifest object on: an upload still
+// writing its first chunks into a root, before it saves its first partial
+// manifest there, is not seen (#1691). The window is narrow. A prior key
+// exists only for a chunk balance made and for a chunk stored at a bucket
+// root before format 2.1 (mayBeAtPriorKey), and it is in another upload's
+// root only when that upload is the same one copied, or written, there: an
+// object at the prior key would have to arrive between the copy's first chunk
+// and its first manifest, while the original is balanced, deleted or pruned.
 func (s *StoredUploads) Holding(ctx context.Context, key string) (string, error) {
 	for _, root := range UploadRootsOf(key) {
-		held, ok := s.held[root]
-		if !ok {
-			p := root + manifestNamePrefix
-			out, err := s.c.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(s.bucket), Prefix: aws.String(p), MaxKeys: aws.Int32(1)})
-			if err != nil {
-				return "", fmt.Errorf("list s3://%s/%s: %w", s.bucket, p, err)
-			}
-			held = len(out.Contents) > 0
-			s.held[root] = held
+		held, err := s.holds(ctx, root)
+		if err != nil {
+			return "", err
 		}
 		if held {
 			return root, nil
 		}
 	}
 	return "", nil
+}
+
+// holds reports whether root has a manifest object directly in it, listing
+// it at most once at a time, and once for good when the LIST succeeds.
+func (s *StoredUploads) holds(ctx context.Context, root string) (bool, error) {
+	s.mu.Lock()
+	l, listed := s.roots[root]
+	if !listed {
+		l = &rootListing{done: make(chan struct{})}
+		s.roots[root] = l
+	}
+	s.mu.Unlock()
+	if listed {
+		select {
+		case <-l.done:
+			return l.held, l.err
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
+	}
+
+	p := root + manifestNamePrefix
+	out, err := s.c.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(s.bucket), Prefix: aws.String(p), MaxKeys: aws.Int32(1)})
+	if err != nil {
+		l.err = fmt.Errorf("list s3://%s/%s: %w", s.bucket, p, err)
+		s.mu.Lock()
+		delete(s.roots, root)
+		s.mu.Unlock()
+	} else {
+		l.held = len(out.Contents) > 0
+	}
+	close(l.done)
+	return l.held, l.err
 }
 
 // manifestNamePrefix starts the name of every manifest object of an upload:
@@ -1469,9 +1557,14 @@ func (dv *DeepVerifier) VerifyFiles(ctx context.Context) (*FilesVerifyResult, er
 	for i := range dv.manifest.Chunks {
 		chunkByKey[dv.manifest.Chunks[i].S3Key] = &dv.manifest.Chunks[i]
 	}
+	// #1617: the object a duplicate restores from is read too. A later
+	// version that changed the original's content stores the original in an
+	// object of its own, and the duplicate can then be the only entry naming
+	// the one holding its content; reading only the objects that non-duplicate
+	// entries name reported it MISSING, while restore wrote it intact.
 	byKey := make(map[string]bool)
 	for _, f := range dv.manifest.Files {
-		if !f.IsDuplicate {
+		if !f.IsDuplicate || f.S3Key != "" {
 			byKey[f.S3Key] = true
 		}
 	}
@@ -1499,11 +1592,20 @@ func (dv *DeepVerifier) VerifyFiles(ctx context.Context) (*FilesVerifyResult, er
 			// layout). This used to `continue`, which left the file unseen and the
 			// closing sweep reported it MISSING — data loss announced for data that
 			// was present and restorable.
+			var dup *FileEntry
+			own := false
 			for i := range dv.manifest.Files {
 				f := &dv.manifest.Files[i]
-				if f.S3Key != key || f.IsDuplicate {
+				if f.S3Key != key {
 					continue
 				}
+				if f.IsDuplicate {
+					if dup == nil {
+						dup = f
+					}
+					continue
+				}
+				own = true
 				fr := dv.verifyStandaloneObject(ctx, f)
 				seen[entryKeyOf(f)] = true
 				if fr.Actual != "" {
@@ -1513,6 +1615,11 @@ func (dv *DeepVerifier) VerifyFiles(ctx context.Context) (*FilesVerifyResult, er
 					failed[key] = &chunkFailure{status: fr.Status, detail: fr.Detail}
 				}
 				result.add(fr)
+			}
+			if !own && dup != nil {
+				// #1617: only duplicates name the object, so it is read for
+				// them, and they report what it holds.
+				dv.holdStandaloneObject(ctx, dup, held, failed)
 			}
 			continue
 		}
@@ -1609,6 +1716,23 @@ func verifyDuplicate(f *FileEntry, held map[string]map[string]bool, failed map[s
 		fr.Detail = fmt.Sprintf("duplicate: no file in %s holds its content", f.S3Key)
 	}
 	return fr
+}
+
+// holdStandaloneObject reads the object dup restores from, stored as a file
+// of its own (the direct-upload layout) that no other entry names, and
+// records its content hash in held, or in failed why it couldn't be read, as
+// verifyDuplicate reads them (#1617).
+func (dv *DeepVerifier) holdStandaloneObject(ctx context.Context, dup *FileEntry, held map[string]map[string]bool,
+	failed map[string]*chunkFailure) {
+	f := *dup
+	f.Checksum = "" // the hash is compared by verifyDuplicate
+	fr := dv.verifyStandaloneObject(ctx, &f)
+	switch {
+	case fr.Actual != "":
+		held[f.S3Key] = map[string]bool{fr.Actual: true}
+	default:
+		failed[f.S3Key] = &chunkFailure{status: fr.Status, detail: fr.Detail}
+	}
 }
 
 // verifyStandaloneObject verifies a file stored as its OWN S3 object rather than

@@ -9,39 +9,61 @@ Delete a complete CargoShip upload including all chunks, shards, and manifest.
 The delete command removes an entire upload from S3:
 1. Downloads manifest to identify all S3 objects
 2. Lists them, so it counts and deletes only the objects that exist
-3. Deletes its data objects: the chunk archives across all shards, or a
+3. Aborts the multipart uploads left open under its uploads/&lt;id&gt;/ by a run
+   that stopped while storing a chunk, whose parts S3 bills until then
+4. Deletes its data objects: the chunk archives across all shards, or a
    direct upload's one object per file
-4. Deletes every other object under the upload's own uploads/&lt;id&gt;/ that the
+5. Deletes every other object under the upload's own uploads/&lt;id&gt;/ that the
    manifest doesn't name (a partial manifest, chunks of an interrupted run),
    except one another upload's manifest names: that is kept, and reported
-5. Deletes the manifest file
-6. Shows summary of deleted objects and the space freed
+6. Deletes the manifest file
+7. Shows summary of deleted objects and the space freed
+
+A multipart upload there that received a part in the last 15 minutes is a
+run still storing a chunk, so delete refuses until none has. If S3 refuses to
+abort one, delete stops before deleting anything, so the upload is as it was,
+and exits 1.
 
 An interrupted upload, which has no final manifest, only the partial manifest
 its run saved, is deleted the same way from its partial manifest, which goes
 last. Since a running upload saves that partial manifest every 30 seconds,
 delete refuses one saved less than 5 minutes ago: the upload may still be
-running.
+running. It also refuses while anything else under uploads/&lt;id&gt;/ was written
+in the last 5 minutes, since a running upload whose partial manifest can't be
+saved shows only by the chunks it stores.
+
+An interrupted upload whose partial manifest can't be read (it is corrupt, or
+under a KMS key you can't use) is refused, since that manifest says what the
+upload stored. If the upload is abandoned, --allow-unreadable deletes it
+anyway: every object under its uploads/&lt;id&gt;/, the partial manifest last,
+except one another upload's manifest names. Delete takes only the objects
+there from a readable partial manifest too, so nothing is missed. The other
+checks still apply. One whose partial manifest records another upload ID was
+copied or moved here; --allow-relocated deletes only the objects under its
+own uploads/&lt;id&gt;/.
 
 A run that stopped before it saved any manifest (a sync that was interrupted
 or crashed, a failed ghostship cycle) leaves only its objects under
 uploads/&lt;id&gt;/. Delete finds them by
-listing that prefix, and refuses while anything there was written, or a
-multipart upload there received a part, in the last 15 minutes.
+listing that prefix, and refuses while anything there was written in the
+last 15 minutes.
 
 WARNING: This operation is IRREVERSIBLE. All data will be permanently deleted.
 
 Before deleting, it refuses if the upload is still needed: if a newer
 version chains through it or another upload names its objects (a compacted
 version, or one that reuses its data), or if a manifest under the prefix can't
-be read, so a dependent can't be ruled out. It checks again just before
+be read, so a dependent can't be ruled out. An interrupted upload counts by
+its partial manifest, since resume would finish it on those objects; resume
+it, or delete it, first. It checks again just before
 deleting, after the confirmation prompt. If the uploads under the prefix
 can't be listed at all, it refuses outright.
 
 An upload under a fleet writer's prefix, [BASE/]writers/&lt;id&gt;/, may be the
 version that writer builds on. When the writer's heartbeat there checked in
-within the last 2h (fleet monitor's default threshold) and names the upload as
-the newest version of a source, delete warns, in a dry run too, and names the
+within the last 2h (fleet monitor's default threshold), or within twice its
+cycle when its heartbeat reports a longer one, and names the upload as the
+newest version of a source, delete warns, in a dry run too, and names the
 writer. Stop the writer before deleting it.
 
 The upload is named by its S3 URL, as upload prints it, or by --bucket,
@@ -81,7 +103,7 @@ cargoship delete [s3://bucket/prefix/uploads/upload-id] [flags]
 ```
       --allow-dependents   Delete even though newer versions chain through this upload or other uploads name its objects (they become unrestorable)
       --allow-relocated    Delete a copied or moved upload, whose manifest records a different prefix or upload ID; only its own objects, under --prefix and its own uploads/<id>/, are removed
-      --allow-unreadable   Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable)
+      --allow-unreadable   Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable); for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/
   -b, --bucket string      S3 bucket name (or provide S3 URL as argument)
       --dry-run            Show what would be deleted without actually deleting
   -h, --help               help for delete

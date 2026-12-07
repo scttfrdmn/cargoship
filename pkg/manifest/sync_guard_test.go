@@ -92,3 +92,58 @@ func TestDeletionGuard_Messages(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "allow_empty_source: true")
 }
+
+// TestDeletionGuard_CheckFull pins #1639: a full version that takes the place
+// of a dataset's newest version is refused when it would leave out more of
+// that dataset's files than the cap allows, counted as a version's deletions
+// are.
+func TestDeletionGuard_CheckFull(t *testing.T) {
+	scan := func(names ...string) []FileInfo {
+		var fs []FileInfo
+		for _, n := range names {
+			fs = append(fs, FileInfo{Path: n})
+		}
+		return fs
+	}
+	replaced := guardPrevious(4) // /src/f0 (two parts) to /src/f3
+	replaced.SourcePath = "/src"
+	tests := []struct {
+		name      string
+		guard     DeletionGuard
+		local     []FileInfo
+		replaced  *Manifest
+		wantEmpty bool
+		wantLeft  int // > 0: a *DeletionCapError leaving out this many
+	}{
+		{name: "first sync", local: scan("f0")},
+		{name: "empty first sync", wantEmpty: true},
+		{name: "every file found", local: scan("f0", "f1", "f2", "f3", "new"), replaced: replaced},
+		{name: "half left out is at the cap", local: scan("f0", "f1"), replaced: replaced},
+		{name: "a split file is one file", local: scan("f1"), replaced: replaced, wantLeft: 3},
+		{name: "directories aren't files", local: append(scan("f0"), FileInfo{Path: "f1", IsDir: true}),
+			replaced: replaced, wantLeft: 3},
+		{name: "cap off", guard: DeletionGuard{MaxDeletePercent: 100}, local: scan("f0"), replaced: replaced},
+		{name: "empty source", local: nil, replaced: replaced, wantEmpty: true},
+		{name: "an identity with no file list", local: scan("f0"), replaced: &Manifest{UploadID: "u1", DatasetID: "d"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.guard.CheckFull("/src", tt.local, tt.replaced)
+			var empty *EmptySourceError
+			var capErr *DeletionCapError
+			assert.Equal(t, tt.wantEmpty, errors.As(err, &empty), "EmptySourceError: %v", err)
+			if assert.Equal(t, tt.wantLeft > 0, errors.As(err, &capErr), "DeletionCapError: %v", err) && capErr != nil {
+				assert.Equal(t, tt.wantLeft, capErr.Deleted)
+				assert.Equal(t, 4, capErr.PreviousFiles)
+				assert.True(t, capErr.Full)
+				assert.Equal(t, "u1", capErr.PreviousUploadID)
+				assert.Contains(t, err.Error(), "refusing to upload a full version of /src without 3 of the 4 files of "+
+					"the version it replaces (upload u1; 75%, over the 50% cap)")
+				assert.Contains(t, err.Error(), "--max-delete-percent")
+			}
+			if !tt.wantEmpty && tt.wantLeft == 0 {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}

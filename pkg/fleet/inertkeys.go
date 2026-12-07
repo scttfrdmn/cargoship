@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/scttfrdmn/cargoship/internal/yamlkeys"
 )
 
 // InertKey is a key that a ghostship config can set and no ghostship agent
@@ -117,7 +119,7 @@ func InertKeys(raw []byte) ([]InertKey, error) {
 		n := root
 		var k *yaml.Node
 		for _, seg := range ik.path {
-			if k, n = lookupKey(n, seg, 0); k == nil {
+			if k, n = yamlkeys.Lookup(n, seg); k == nil {
 				break
 			}
 		}
@@ -134,22 +136,22 @@ func InertKeys(raw []byte) ([]InertKey, error) {
 // keys set on the watch paths of the document root, in line order within each
 // watch path.
 func inertWatchPathKeysIn(root *yaml.Node) []InertKey {
-	_, paths := lookupKey(root, "watch_paths", 0)
-	paths = derefAlias(paths)
+	_, paths := yamlkeys.Lookup(root, "watch_paths")
+	paths = yamlkeys.Deref(paths)
 	if paths == nil || paths.Kind != yaml.SequenceNode {
 		return nil
 	}
 	var found []InertKey
 	for i, entry := range paths.Content {
 		var watchPath string
-		if _, v := lookupKey(entry, "path", 0); v != nil {
-			if v = derefAlias(v); v != nil && v.Kind == yaml.ScalarNode {
+		if _, v := yamlkeys.Lookup(entry, "path"); v != nil {
+			if v = yamlkeys.Deref(v); v != nil && v.Kind == yaml.ScalarNode {
 				watchPath = v.Value
 			}
 		}
 		var keys []InertKey
 		for _, ik := range inertWatchPathKeys {
-			k, _ := lookupKey(entry, ik.key, 0)
+			k, _ := yamlkeys.Lookup(entry, ik.key)
 			if k == nil {
 				continue
 			}
@@ -161,52 +163,4 @@ func inertWatchPathKeysIn(root *yaml.Node) []InertKey {
 		found = append(found, keys...)
 	}
 	return found
-}
-
-// lookupKey returns the key and value nodes of key in the mapping n, following
-// aliases and "<<" merge keys as yaml.v3 decodes them: a key written in n wins
-// over a merged one, and an earlier merged mapping over a later one. Both are
-// nil when n is not a mapping or doesn't have key.
-func lookupKey(n *yaml.Node, key string, depth int) (k, v *yaml.Node) {
-	n = derefAlias(n)
-	if n == nil || n.Kind != yaml.MappingNode || depth > maxKeyWalkDepth {
-		return nil, nil
-	}
-	var merges []*yaml.Node
-	for i := 0; i+1 < len(n.Content); i += 2 {
-		kn, vn := n.Content[i], n.Content[i+1]
-		if isMergeKey(kn) {
-			merges = append(merges, vn)
-			continue
-		}
-		if kn.Kind == yaml.ScalarNode && kn.Value == key {
-			return kn, vn
-		}
-	}
-	for _, m := range merges {
-		m = derefAlias(m)
-		if m != nil && m.Kind == yaml.SequenceNode {
-			for _, c := range m.Content {
-				if k, v = lookupKey(c, key, depth+1); k != nil {
-					return k, v
-				}
-			}
-			continue
-		}
-		if k, v = lookupKey(m, key, depth+1); k != nil {
-			return k, v
-		}
-	}
-	return nil, nil
-}
-
-// derefAlias follows n through any aliases to the node they name.
-func derefAlias(n *yaml.Node) *yaml.Node {
-	for i := 0; n != nil && n.Kind == yaml.AliasNode; i++ {
-		if i > maxKeyWalkDepth {
-			return nil
-		}
-		n = n.Alias
-	}
-	return n
 }

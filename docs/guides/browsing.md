@@ -14,8 +14,8 @@ stored under the KMS key of the data, since it may have replaced an encrypted
 one: `browse` restores nothing, and the shell's `get`, `cat` and `head` fail.
 Find out how it got there, then pass `--trust-plaintext-manifest` if it's
 genuine (see [Recovery](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted)).
-`browse` also refuses an upload copied or moved from another upload ID, unless
-`--allow-relocated` is given.
+Both also refuse an upload copied or moved from another upload ID, unless
+`--allow-relocated` is given (`shell` has the flag since v0.52.0).
 
 ## Shell
 
@@ -64,11 +64,19 @@ Goodbye.
 ```
 
 `Hash` is the file's MD5. Paths in the shell are relative to the uploaded
-directory. Like `restore`, `get` refuses to replace an existing file unless you
-pass `-f`.
+directory: each is the path `restore` writes the file at. That includes an
+archive written on Windows before v0.45.0, whose manifest records `\`-separated
+paths. Since v0.52.0 the shell shows such an archive as its directory tree, as
+`restore` does. Before that, on macOS and Linux it showed flat names holding the
+whole Windows path, `cat` and `head` couldn't open them, and `get` reported the
+wrong location. Like `restore`, `get` refuses to replace an existing file unless
+you pass `-f`.
 
 Flags: `-r`/`--region` (default: `AWS_REGION` or the profile, else the bucket's region) and `--cache-gb` to size the LRU
-chunk cache (default 10 GB). Called without an S3 URL, `cargoship shell` starts
+chunk cache (default 10 GB, which `0` also means). Below 0, or above 8589934591 (the
+most GB whose size in bytes fits in 64 bits), is a usage error, exit `2`, on `shell`
+(with or without an S3 URL), `browse`, `restore` and `restore jobs download`; before
+v0.52.0 it became the default. Called without an S3 URL, `cargoship shell` starts
 the generic CargoShip REPL instead of an archive shell.
 
 ## Browse (TUI)
@@ -119,8 +127,10 @@ cargoship browse s3://my-bucket/.../20260721-a1b2c3d4 --tier standard --wait
   `sync` dataset; `S3_URL` is then the bucket and prefix (see
   [Restoring a dataset version](/guides/restoring#restoring-a-dataset-version)).
 - `--wait` — block until the Glacier thaw completes, then download.
-- `--restore-days` — days to keep the restored copy (default 7).
+- `--restore-days` — days to keep the restored copy (default 7; 1 or more).
 - `--max-restore-cost` — abort if the estimated retrieval cost exceeds this USD limit.
+  Leave it out for no cap; a value must be more than 0, and finite (`0` turned the cap
+  off before v0.52.0, and is now a usage error, exit `2`, as in `restore`).
   The check runs before any retrieval is requested, against the net cost after your
   [contract pricing](/guides/cost/pricing#contract-pricing). The summary after the
   restore also estimates the

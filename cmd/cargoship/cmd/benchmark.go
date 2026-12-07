@@ -27,6 +27,7 @@ var (
 func NewBenchmarkCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "benchmark",
+		Args:  cobra.NoArgs,
 		Short: "Benchmark compression algorithms",
 		Long: `Benchmark different compression algorithms to find the optimal one for your data.
 

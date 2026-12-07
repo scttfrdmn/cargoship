@@ -106,7 +106,7 @@ func (f *fakeS3) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _ .
 	var contents []s3types.Object
 	for k := range f.objects {
 		if strings.HasPrefix(k, prefix) {
-			contents = append(contents, s3types.Object{Key: aws.String(k)})
+			contents = append(contents, s3types.Object{Key: aws.String(k), ETag: aws.String(f.etags[k])}) // as S3 lists them
 		}
 	}
 	return &s3.ListObjectsV2Output{Contents: contents}, nil

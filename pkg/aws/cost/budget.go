@@ -3,6 +3,8 @@ package cost
 
 import (
 	"fmt"
+	"math"
+	"strconv"
 	"time"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
@@ -37,7 +39,9 @@ type BudgetStatus struct {
 
 	// Budget limits and usage. CurrentSpend is net of the contract pricing
 	// (#1391), what the budget is enforced on; CurrentSpendListNet is it at
-	// list prices and net, and the savings.
+	// list prices and net, and the savings. AlertThreshold is the threshold
+	// AlertTriggered was judged on: for a project whose own is 0, a budget
+	// period's (projectBudgetStatusAt). Its alerts report it (#1609).
 	MaxBudget           float64          `json:"max_budget"`
 	CurrentSpend        float64          `json:"current_spend"`
 	CurrentSpendListNet pricelist.Amount `json:"current_spend_list_net"`
@@ -91,21 +95,38 @@ type BudgetExceededError struct {
 	Currency       string
 }
 
+// Error names the budget and its amounts, each to the cent or, under a cent,
+// to its first two significant digits (smallAmount).
 func (e *BudgetExceededError) Error() string {
 	if e.ProjectID != "" {
 		return fmt.Sprintf(
-			"project budget exceeded: project=%s, max_budget=%.2f %s, current_spend=%.2f %s, "+
-				"additional_cost=%.2f %s, projected_spend=%.2f %s, overage=%.2f %s",
-			e.ProjectID, e.MaxBudget, e.Currency, e.CurrentSpend, e.Currency,
-			e.AdditionalCost, e.Currency, e.ProjectedSpend, e.Currency, e.Overage, e.Currency,
+			"project budget exceeded: project=%s, max_budget=%s %s, current_spend=%s %s, "+
+				"additional_cost=%s %s, projected_spend=%s %s, overage=%s %s",
+			e.ProjectID, smallAmount(e.MaxBudget), e.Currency, smallAmount(e.CurrentSpend), e.Currency,
+			smallAmount(e.AdditionalCost), e.Currency, smallAmount(e.ProjectedSpend), e.Currency,
+			smallAmount(e.Overage), e.Currency,
 		)
 	}
 	return fmt.Sprintf(
-		"global budget exceeded: max_budget=%.2f %s, current_spend=%.2f %s, "+
-			"additional_cost=%.2f %s, projected_spend=%.2f %s, overage=%.2f %s",
-		e.MaxBudget, e.Currency, e.CurrentSpend, e.Currency,
-		e.AdditionalCost, e.Currency, e.ProjectedSpend, e.Currency, e.Overage, e.Currency,
+		"global budget exceeded: max_budget=%s %s, current_spend=%s %s, "+
+			"additional_cost=%s %s, projected_spend=%s %s, overage=%s %s",
+		smallAmount(e.MaxBudget), e.Currency, smallAmount(e.CurrentSpend), e.Currency,
+		smallAmount(e.AdditionalCost), e.Currency, smallAmount(e.ProjectedSpend), e.Currency,
+		smallAmount(e.Overage), e.Currency,
 	)
+}
+
+// smallAmount formats an amount for a refusal: to two decimals, or, when that
+// would read 0.00 for an amount that isn't zero, to its first two significant
+// digits (0.0040 for 0.004). #1688: a refusal for an overage under a cent read
+// "overage=0.00 USD", so it showed no reason, and a few MB over a volume quota
+// read 0.00 GB the same way.
+func smallAmount(v float64) string {
+	s := strconv.FormatFloat(v, 'f', 2, 64)
+	if v == 0 || (s != "0.00" && s != "-0.00") {
+		return s
+	}
+	return strconv.FormatFloat(v, 'f', 1-int(math.Floor(math.Log10(math.Abs(v)))), 64)
 }
 
 // VolumeQuotaExceededError represents an error when volume quota would be exceeded
@@ -119,20 +140,22 @@ type VolumeQuotaExceededError struct {
 	Overage         float64
 }
 
+// Error names the quota and its volumes, formatted as BudgetExceededError's
+// amounts are (smallAmount).
 func (e *VolumeQuotaExceededError) Error() string {
 	if e.ProjectID != "" {
 		return fmt.Sprintf(
-			"project volume quota exceeded: project=%s, max_volume=%.2f GB, current_volume=%.2f GB, "+
-				"additional_volume=%.2f GB, projected_volume=%.2f GB, overage=%.2f GB",
-			e.ProjectID, e.MaxVolumeGB, e.CurrentVolumeGB,
-			e.AdditionalGB, e.ProjectedVolume, e.Overage,
+			"project volume quota exceeded: project=%s, max_volume=%s GB, current_volume=%s GB, "+
+				"additional_volume=%s GB, projected_volume=%s GB, overage=%s GB",
+			e.ProjectID, smallAmount(e.MaxVolumeGB), smallAmount(e.CurrentVolumeGB),
+			smallAmount(e.AdditionalGB), smallAmount(e.ProjectedVolume), smallAmount(e.Overage),
 		)
 	}
 	return fmt.Sprintf(
-		"global volume quota exceeded: max_volume=%.2f GB, current_volume=%.2f GB, "+
-			"additional_volume=%.2f GB, projected_volume=%.2f GB, overage=%.2f GB",
-		e.MaxVolumeGB, e.CurrentVolumeGB,
-		e.AdditionalGB, e.ProjectedVolume, e.Overage,
+		"global volume quota exceeded: max_volume=%s GB, current_volume=%s GB, "+
+			"additional_volume=%s GB, projected_volume=%s GB, overage=%s GB",
+		smallAmount(e.MaxVolumeGB), smallAmount(e.CurrentVolumeGB),
+		smallAmount(e.AdditionalGB), smallAmount(e.ProjectedVolume), smallAmount(e.Overage),
 	)
 }
 
@@ -396,7 +419,8 @@ func (m *Manager) projectBudgetStatusAt(projectID string, now time.Time) (*Budge
 		volumeUsed = currentVolumeGB / projectBudget.MaxVolumeGB
 		volumeRemaining = projectBudget.MaxVolumeGB - currentVolumeGB
 		overVolume = volumeUsed > 1.0
-		volumeAlertTriggered = volumeUsed > projectBudget.VolumeAlertThreshold
+		// #1609: a threshold of 0 is no threshold alert, as for the ceiling.
+		volumeAlertTriggered = alertsPast(volumeUsed, projectBudget.VolumeAlertThreshold)
 		if historyDays > 0 {
 			dailyVolumeBurnRate = currentVolumeGB / float64(historyDays)
 		}
@@ -407,6 +431,16 @@ func (m *Manager) projectBudgetStatusAt(projectID string, now time.Time) (*Budge
 	// A legacy budget period configured for the project, or the active global
 	// one, still supplies a default alert threshold and a grant name. It no
 	// longer bounds the totals: enforcement never honoured it.
+	//
+	// The default is why a project's cost threshold of 0 is not always "no
+	// threshold alert": with a period that applies, 0 takes the period's
+	// alert_threshold. The store can't tell a 0 that was set from one that
+	// wasn't (alert_threshold is omitempty), and a set flag in
+	// config.ProjectBudget would reach every reader and writer of it, so the
+	// fallback stays, and the budgets guide says when it applies (the review's
+	// round 4). No command sets a budget period: `budget set` writes none, and
+	// the CLI reads no config-file periods. The volume threshold has no
+	// fallback.
 	period := m.configuredBudgetPeriod(projectBudget)
 	alertThreshold := projectBudget.AlertThreshold
 	grantName := ""
@@ -441,7 +475,7 @@ func (m *Manager) projectBudgetStatusAt(projectID string, now time.Time) (*Budge
 		ProjectionDays:    projectionDays,
 
 		OverBudget:     budgetUsed > 1.0,
-		AlertTriggered: projectBudget.MaxBudget > 0 && budgetUsed > alertThreshold,
+		AlertTriggered: projectBudget.MaxBudget > 0 && alertsPast(budgetUsed, alertThreshold),
 
 		// Volume quota fields
 		MaxVolumeGB:          projectBudget.MaxVolumeGB,
@@ -541,6 +575,29 @@ func (m *Manager) GetGlobalBudgetStatus() *BudgetStatus {
 	if v, ok := legacyStatus["alert_triggered"].(bool); ok {
 		status.AlertTriggered = v
 	}
+	// A budget period's volume quota (#1716; addPeriodVolume).
+	for key, field := range map[string]*float64{
+		"max_volume_gb":          &status.MaxVolumeGB,
+		"current_volume_gb":      &status.CurrentVolumeGB,
+		"volume_remaining":       &status.VolumeRemaining,
+		"volume_used":            &status.VolumeUsed,
+		"volume_alert_threshold": &status.VolumeAlertThreshold,
+		"daily_volume_burn_rate": &status.DailyVolumeBurnRate,
+		"projected_eop_volume":   &status.ProjectedEOPVolume,
+	} {
+		if v, ok := legacyStatus[key].(float64); ok {
+			*field = v
+		}
+	}
+	for key, field := range map[string]*bool{
+		"over_volume":            &status.OverVolume,
+		"volume_alert_triggered": &status.VolumeAlertTriggered,
+		"will_exceed_volume":     &status.WillExceedVolume,
+	} {
+		if v, ok := legacyStatus[key].(bool); ok {
+			*field = v
+		}
+	}
 	if v, ok := legacyStatus["grant_name"].(string); ok {
 		status.GrantName = v
 	}
@@ -594,20 +651,41 @@ func (u BudgetLimitsUpdate) apply(maxBudget, maxVolumeGB, alert, volumeAlert *fl
 	}
 }
 
-// validateBudgetLimits checks a budget's limits: maxima are 0 (unlimited) or
-// positive, and alert thresholds are fractions.
+// alertsPast reports whether used (a fraction of a limit) is past an alert
+// threshold. A threshold of 0 is no threshold alert, for every budget (#1609):
+// it meant "never" for the global ceiling and "on any usage" for a project's
+// cost and volume and the budget periods. Being over the limit alerts apart.
+func alertsPast(used, threshold float64) bool {
+	return threshold > 0 && used > threshold
+}
+
+// validateBudgetLimits checks a budget's limits: each is finite, maxima are 0
+// (unlimited) or positive, and alert thresholds are fractions. #1609: NaN and
+// ±Inf got through, to fail when the store was written ("json: unsupported
+// value"), and a NaN threshold was kept in memory all the same.
 func validateBudgetLimits(maxBudget, maxVolumeGB, costAlertThreshold, volumeAlertThreshold float64) error {
+	for _, f := range []struct {
+		name string
+		v    float64
+	}{
+		{"max budget", maxBudget},
+		{"max volume", maxVolumeGB},
+	} {
+		if math.IsNaN(f.v) || math.IsInf(f.v, 0) {
+			return fmt.Errorf("%s must be finite (use 0 for unlimited), got %v", f.name, f.v)
+		}
+	}
 	if maxBudget < 0 {
 		return fmt.Errorf("max budget cannot be negative (use 0 for unlimited)")
 	}
 	if maxVolumeGB < 0 {
 		return fmt.Errorf("max volume cannot be negative (use 0 for unlimited)")
 	}
-	if costAlertThreshold < 0 || costAlertThreshold > 1 {
-		return fmt.Errorf("cost alert threshold must be between 0.0 and 1.0")
+	if math.IsNaN(costAlertThreshold) || costAlertThreshold < 0 || costAlertThreshold > 1 {
+		return fmt.Errorf("cost alert threshold must be a fraction from 0.0 to 1.0 (0 is no threshold alert), got %v", costAlertThreshold)
 	}
-	if volumeAlertThreshold < 0 || volumeAlertThreshold > 1 {
-		return fmt.Errorf("volume alert threshold must be between 0.0 and 1.0")
+	if math.IsNaN(volumeAlertThreshold) || volumeAlertThreshold < 0 || volumeAlertThreshold > 1 {
+		return fmt.Errorf("volume alert threshold must be a fraction from 0.0 to 1.0 (0 is no threshold alert), got %v", volumeAlertThreshold)
 	}
 	return nil
 }
@@ -764,7 +842,10 @@ func (m *Manager) GetGlobalTeamBudgetStatus() *BudgetStatus {
 		status.BudgetRemaining = gb.MaxBudget - status.CurrentSpend
 		status.BudgetUsed = status.CurrentSpend / gb.MaxBudget
 		status.OverBudget = status.CurrentSpend > gb.MaxBudget
-		status.AlertTriggered = gb.AlertThreshold > 0 && status.BudgetUsed >= gb.AlertThreshold
+		// #1609: past the threshold, as a project's alert (projectBudgetStatusAt)
+		// and the budgets guide have it. It was >=, so at the threshold the
+		// global budget alerted and a project didn't.
+		status.AlertTriggered = alertsPast(status.BudgetUsed, gb.AlertThreshold)
 	}
 	// #1079: the volume ceiling too, which checkGlobalVolumeCeiling enforces
 	// but the status (and so the global alert) never reported.
@@ -775,7 +856,7 @@ func (m *Manager) GetGlobalTeamBudgetStatus() *BudgetStatus {
 		status.VolumeRemaining = gb.MaxVolumeGB - status.CurrentVolumeGB
 		status.VolumeUsed = status.CurrentVolumeGB / gb.MaxVolumeGB
 		status.OverVolume = status.CurrentVolumeGB > gb.MaxVolumeGB
-		status.VolumeAlertTriggered = gb.VolumeAlertThreshold > 0 && status.VolumeUsed >= gb.VolumeAlertThreshold
+		status.VolumeAlertTriggered = alertsPast(status.VolumeUsed, gb.VolumeAlertThreshold)
 	}
 	return status
 }

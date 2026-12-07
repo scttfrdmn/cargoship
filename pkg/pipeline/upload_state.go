@@ -65,6 +65,7 @@ func UploadSettingsFromConfig(config *PipelineConfig) *resume.UploadSettings {
 		DeletedPaths:         slices.Clone(config.DeletedPaths),
 		DatasetID:            config.DatasetID,
 		VersionOrdinal:       config.VersionOrdinal,
+		Cycle:                config.SyncCycle,
 		WriterID:             config.WriterID,
 		SourceLink:           config.SourceLink, // #1359
 		ProjectID:            config.ProjectID,
@@ -107,6 +108,7 @@ func ApplyUploadSettings(config *PipelineConfig, s *resume.UploadSettings) {
 	config.DeletedPaths = slices.Clone(s.DeletedPaths)
 	config.DatasetID = s.DatasetID
 	config.VersionOrdinal = s.VersionOrdinal
+	config.SyncCycle = s.Cycle
 	config.WriterID = s.WriterID
 	config.SourceLink = s.SourceLink // #1359
 	config.ProjectID = s.ProjectID
