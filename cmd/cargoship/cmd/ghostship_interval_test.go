@@ -98,6 +98,7 @@ func TestGhostshipRunAndFleetMonitor_RefuseANonPositiveInterval(t *testing.T) {
 // (#1612 review). fleet monitor's --threshold judges the --once pass too, so
 // it is still checked (TestGhostshipRunAndFleetMonitor_RefuseANonPositiveInterval).
 func TestGhostshipRunAndFleetMonitor_IntervalIsUnusedUnderOnce(t *testing.T) {
+	isolateDataHome(t)
 	t.Setenv("AWS_REGION", "us-east-1")
 	t.Setenv("AWS_ENDPOINT_URL", "http://127.0.0.1:1") // the run fails at its first request
 	src := t.TempDir()

@@ -132,9 +132,6 @@ func TestJSONFlag_StdoutIsOneDocument(t *testing.T) {
 		}
 		t.Run(path, func(t *testing.T) {
 			configHome(t, "")
-			// The budget store too: under the test binary's XDG_DATA_HOME it
-			// holds other tests' uploads, located where this fake refuses them.
-			t.Setenv("XDG_DATA_HOME", t.TempDir())
 			if tc.before != nil {
 				_, stderr, err := runSplit(t, tc.before...)
 				require.NoError(t, err, stderr)
