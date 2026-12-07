@@ -345,6 +345,12 @@ func supersedeEncryption(was *resume.UploadState, f encryptionFlags, by, absPath
 	if len(dropped) == 0 {
 		return nil
 	}
+	if f.kmsKeyID == "" && !f.keySet && len(asks) > 0 {
+		// #1895 review round 2: --encrypt-manifest=false isn't why there is no
+		// key, so the run names none too. It read "passes
+		// --encrypt-manifest=false, so it would be stored without a KMS key".
+		asks = append([]string{"names no KMS key"}, asks...)
+	}
 	names := "names no encryption for it"
 	switch {
 	case len(asks) > 0:
