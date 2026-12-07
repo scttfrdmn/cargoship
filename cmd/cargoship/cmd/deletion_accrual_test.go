@@ -34,6 +34,10 @@ func TestAccrualDeletionOf(t *testing.T) {
 		sibling = "p/uploads/u10/shard-00/chunk-0000.tar.zst" // u10, whose ID u1 prefixes
 		other   = "p/uploads/u2/shard-00/chunk-0000.tar.zst"
 		loose   = "p/notes.txt"
+		rebal7  = "p/uploads/u1/shard-1/chunk-rebalance-7.tar.zst"
+		rebal8  = "p/uploads/u1/shard-2/chunk-rebalance-8.tar"
+		rebal9  = "p/uploads/u1/shard-3/chunk-rebalance-9.tar.zst"
+		rebalGl = "p/uploads/u1/shard-3/chunk-rebalance-10.tar.zst" // in a class nothing was deleted in
 	)
 	std := string(s3types.ObjectStorageClassStandard)
 	gl := string(s3types.ObjectStorageClassGlacier)
@@ -41,6 +45,7 @@ func TestAccrualDeletionOf(t *testing.T) {
 		chunk0: {std, 100}, chunk1: {std, 200}, chunk2: {std, 400}, file: {gl, 50},
 		final: {std, 10}, partial: {std, 5}, backup: {std, 7}, legacy: {std, 100},
 		sibling: {std, 1000}, other: {std, 2000}, loose: {std, 3000},
+		rebal7: {std, 60}, rebal8: {std, 70}, rebal9: {std, 80}, rebalGl: {gl, 90},
 	}
 	pick := func(keys ...string) map[string]listedObject {
 		out := map[string]listedObject{}
@@ -145,6 +150,32 @@ func TestAccrualDeletionOf(t *testing.T) {
 			confirmed: set(chunk0),
 			after:     pick(chunk0),
 			want:      cost.AccrualDeletion{UploadID: "u1", Location: "s3://b/p", Reason: cost.CloseDelete},
+		},
+		{
+			// #1473: each balance chunk, deleted or left, in a class it
+			// deleted data in, so the store closes each against its cohort.
+			name:      "balance chunks: each deleted, and each left in a class it deleted in",
+			u:         u1,
+			before:    pick(chunk0, rebal7, rebal8, rebal9, rebalGl),
+			confirmed: set(chunk0, rebal7),
+			after:     pick(rebal8, rebal9, rebalGl),
+			want: cost.AccrualDeletion{UploadID: "u1", Location: "s3://b/p", Reason: cost.CloseDelete, Classes: map[string]cost.DeletedClass{
+				std: {DeletedBytes: 160, DeletedObjects: 2, RemainingBytes: 150, RemainingObjects: 2},
+			}, Chunks: []cost.DeletedChunk{
+				{ListedChunk: cost.ListedChunk{ID: 7, Class: std, Bytes: 60}, Deleted: true},
+				{ListedChunk: cost.ListedChunk{ID: 8, Class: std, Bytes: 70}},
+				{ListedChunk: cost.ListedChunk{ID: 9, Class: std, Bytes: 80}},
+			}},
+			ok: true,
+		},
+		{
+			name:      "balance chunks all deleted: whole, with no chunks",
+			u:         u1,
+			before:    pick(rebal7, rebal8),
+			confirmed: set(rebal7, rebal8),
+			after:     pick(),
+			want:      cost.AccrualDeletion{UploadID: "u1", Location: "s3://b/p", Reason: cost.CloseDelete, Whole: true},
+			ok:        true,
 		},
 		{
 			name:      "an upload given with a slash: its pre-#1012 root counts, its location doesn't keep the slash",

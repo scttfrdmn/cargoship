@@ -61,6 +61,17 @@ duration (30 days for STANDARD_IA and ONEZONE_IA, 90 for GLACIER_IR) for the
 days remaining: --dry-run estimates that charge, and --execute asks before it
 (--yes skips the question; with no terminal to ask on, it refuses, exit 2).
 
+With a budget store, --execute records what it did once the updated manifest
+is stored. The new chunks open an accrual entry of their own, named by their
+chunk IDs, at the current price, with a fresh minimum storage duration and
+the balance's requests. What S3 confirms deleted of the chunks it vacated
+closes the entry each was in, booking any early deletion: the upload's own,
+an earlier balance's, or the entry of a pruned version whose chunk a
+compacted manifest names. It warns when that takes or keeps a cost budget
+over its limit, and never refuses. A balance whose manifest isn't stored
+records nothing, and budget reconcile counts any new chunks it kept in the
+upload's own entry, reported as unattributed.
+
 When --execute fails before the updated manifest is stored, it deletes the
 new chunks it wrote, and the previous manifest stays as it was. So does an
 interrupt while it writes chunks. Each run's new chunks have keys of their own,
@@ -257,6 +268,14 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(out, format, a...) }
 
+	// #1473: an execution's requests are booked on the new chunks' accrual
+	// entry, as an upload's are on its own.
+	var counter *requestCounter
+	if !dryRun {
+		counter = &requestCounter{}
+		s3Client = countRequests(s3Client, counter)
+	}
+
 	// Configure rebalancing. #1531: the new chunks get the class of the chunks
 	// they come from, which RebalanceShards finds; they were all STANDARD.
 	var confirmErr error
@@ -351,6 +370,14 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 		p("✅ The updated manifest is stored (the response to its write was lost)\n")
 	}
 
+	// #1473: the manifest naming the new chunks is stored, so the budget
+	// store records them, and what S3 confirms deleted of the vacated chunks,
+	// however the rest ends.
+	rec := listBeforeRebalance(ctx, errOut, s3Client, bucket, uploadAt{prefix: prefix, id: uploadID}, result, counter,
+		len(result.ObsoleteChunkKeys) > 0)
+	var confirmed []string
+	defer func() { rec.record(ctx, out, errOut, confirmed) }()
+
 	// #1171: a pre-#1012 archive also has the old manifest at the legacy
 	// "p//uploads/<id>/" key, which names the chunks deleted below. Remove it
 	// first; if that fails, keep the chunks so the old manifest stays valid.
@@ -393,8 +420,17 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 		}
 		deleted, errs := pipeline.DeleteObsoleteChunks(ctx, s3Client, bucket, deletable)
 		p("🧹 Deleted %d of %d vacated chunk(s)\n", deleted, len(vacated))
+		failed := map[string]bool{}
 		for _, err := range errs {
 			_, _ = fmt.Fprintf(errOut, "Warning: %v (left in place; nothing references it)\n", err)
+			if de := (*pipeline.ChunkDeleteError)(nil); errors.As(err, &de) {
+				failed[de.Key] = true
+			}
+		}
+		for _, k := range deletable {
+			if !failed[k] {
+				confirmed = append(confirmed, k)
+			}
 		}
 	}
 	// #1691: a vacated chunk read at its prior key, where another upload is
