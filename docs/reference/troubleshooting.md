@@ -98,7 +98,7 @@ at the end. See [Limits and sizing](/reference/limits#manifest-size).
 |---------|-------------|
 | `invalid storage class` | Use one of STANDARD, STANDARD_IA, ONEZONE_IA, INTELLIGENT_TIERING, GLACIER, GLACIER_IR, DEEP_ARCHIVE. |
 | `Non-interactive terminal detected - skipping resume prompt` | A script re-ran an interrupted upload. Without `--resume` it starts a new upload. Add `--resume`. |
-| `upload … already completed …; refusing to resume it` | The saved state belongs to a finished upload. Run `cargoship resume clean --completed`, or use `--force-restart`. |
+| `upload … already completed …; refusing to resume it` | The saved state belongs to a finished upload, which a killed run left. Since v0.52.0 the refusal marks it completed, so run `cargoship resume clean --completed` to remove it. If it says the state couldn't be marked, delete the state file it names. Use `--force-restart` to upload the source again as a new version. |
 | `upload … was started with --encrypt-manifest; resume it with the same KMS settings` | Resume with the upload's `--kms-key-id` and `--encrypt-manifest`. |
 | `upload … was started with --kms-key-id …`, `… was started without a KMS key` or `… without --encrypt-manifest` (exit 2) | A resume keeps the encryption the upload started with. Resume without the encryption flags (the saved ones are used), or use `--force-restart` to start a new upload. |
 | `cleanup incomplete: deleted X of N objects; K left: …` | A failed upload couldn't delete everything it stored. See [Recovery](/reference/recovery#cleanup-incomplete-a-failed-upload-left-objects-behind). |

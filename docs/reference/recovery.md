@@ -95,9 +95,22 @@ upload 20260721-a1b2c3d4 already completed (s3://…/manifest.json.gz exists); r
 ```
 
 A finished upload can't be resumed: the resumed run would overwrite its chunks
-and manifest ([#904](https://github.com/scttfrdmn/cargoship/issues/904)). Clear
-the stale state with `cargoship resume clean --completed`, or start a new upload
-with `--force-restart`.
+and manifest ([#904](https://github.com/scttfrdmn/cargoship/issues/904)). Its
+local resume state was left by a run that stopped after it stored the manifest
+and before it removed the state (`kill -9`, the OOM killer, a crash, a closed SSH
+session). Since v0.52.0 the refusal marks that state completed and says so, so
+nothing offers to resume the upload again
+([#1756](https://github.com/scttfrdmn/cargoship/issues/1756)):
+
+1. An upload is killed after its final manifest is stored.
+2. A later run offers to resume it, from the state it left.
+3. The resume is refused as above, and the state is marked completed.
+4. `cargoship resume clean --completed` removes the state.
+
+Before v0.52.0 the state wasn't marked, so `resume clean --completed` didn't
+remove it. If the refusal says the state couldn't be marked, delete the state
+file it names. To upload the source again as a new version, use
+`--force-restart`.
 
 ### "cleanup incomplete": a failed upload left objects behind
 

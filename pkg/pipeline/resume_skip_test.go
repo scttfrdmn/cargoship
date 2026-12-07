@@ -15,6 +15,7 @@ import (
 
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 var t0 = time.Unix(1_700_000_000, 0).UTC()
@@ -154,4 +155,49 @@ func TestRefuseCompletedResume(t *testing.T) {
 	err = refuseCompletedResume(ctx, &fakeHead{err: errors.New("AccessDenied")}, "b", "p", "u")
 	require.Error(t, err)
 	assert.True(t, strings.Contains(err.Error(), "s3:ListBucket"), err.Error())
+}
+
+// TestRefuseCompletedResume_MarksTheKeptState pins #1756: the refusal of a
+// completed upload's resume marks the local state a killed run left
+// completed, so `resume clean --completed` removes it, and says so. A
+// resume that isn't refused, or whose check failed, leaves the state as it is.
+func TestRefuseCompletedResume_MarksTheKeptState(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name    string
+		head    *fakeHead
+		refused bool
+		marked  bool
+	}{
+		{name: "final manifest stored", head: &fakeHead{}, refused: true, marked: true},
+		{name: "no final manifest", head: &fakeHead{err: &types.NotFound{}}},
+		{name: "check denied", head: &fakeHead{err: errors.New("AccessDenied")}, refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := "refuse-1756-" + strings.ReplaceAll(tc.name, " ", "-")
+			require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StartTime: time.Now()}))
+			t.Cleanup(func() { _ = resume.DeleteState(id) })
+
+			err := refuseCompletedResume(ctx, tc.head, "b", "p", id)
+			if tc.refused {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			st, lerr := resume.LoadState(id)
+			require.NoError(t, lerr, "the state is kept")
+			assert.Equal(t, tc.marked, st.IsComplete())
+			if tc.marked {
+				assert.ErrorContains(t, err, "`cargoship resume clean --completed` removes it")
+			} else if err != nil {
+				assert.NotContains(t, err.Error(), "clean --completed")
+			}
+		})
+	}
+
+	// With no state on this machine the refusal says nothing of one.
+	err := refuseCompletedResume(ctx, &fakeHead{}, "b", "p", "refuse-1756-none")
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "resume state")
+	assert.False(t, resume.StateExists("refuse-1756-none"))
 }

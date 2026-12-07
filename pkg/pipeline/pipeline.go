@@ -581,10 +581,10 @@ func (p *Pipeline) directForWorkload(rootPath string, fileCount, totalSize int64
 	return true, nil
 }
 
-// startStages initializes and starts all pipeline stages
 // refuseCompletedResume returns an error if uploadID already has a final manifest
 // (#904). An error other than not-found also stops the resume, since it means the
-// check could not rule out overwriting a completed upload.
+// check could not rule out overwriting a completed upload. #1756: a refusal
+// marks the upload's local resume state completed (resume.MarkFoundCompleted).
 func refuseCompletedResume(ctx context.Context, client headObjectAPI, bucket, prefix, uploadID string) error {
 	// #1012: every location a final manifest may have, current and legacy. The
 	// keys were built from the prefix as given, so at a bucket root this checked
@@ -592,8 +592,14 @@ func refuseCompletedResume(ctx context.Context, client headObjectAPI, bucket, pr
 	for _, key := range manifest.ManifestObjectKeys(prefix, uploadID) {
 		_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
 		if err == nil {
-			return fmt.Errorf("upload %s already completed (s3://%s/%s exists); refusing to resume it, "+
+			refusal := fmt.Sprintf("upload %s already completed (s3://%s/%s exists); refusing to resume it, "+
 				"since a resumed run would overwrite its chunks and manifest", uploadID, bucket, key)
+			// #1756: and its local state, which a run killed before it
+			// removed it left, is marked completed.
+			if note := resume.MarkFoundCompleted(uploadID); note != "" {
+				refusal += ". " + note
+			}
+			return errors.New(refusal)
 		}
 		if !isNoSuchKeyErr(err) {
 			return fmt.Errorf("check whether upload %s already completed (s3://%s/%s; HeadObject on a missing key "+

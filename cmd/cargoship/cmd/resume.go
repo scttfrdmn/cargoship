@@ -408,13 +408,22 @@ func abandonResume(err error, state *resume.UploadState) error {
 // later version had taken a number after its own, or a prune had rewritten
 // the version it builds on, and the refusal removed its state and said to
 // delete what it stored: `cargoship delete` then removed a complete version.
+//
+// #1756: a refusal marks the upload's local resume state completed
+// (resume.MarkFoundCompleted), so `resume clean --completed` removes it.
 func refuseCompletedResume(ctx context.Context, client manifest.S3ObjectReader, state *resume.UploadState) error {
 	for _, key := range manifest.ManifestObjectKeys(state.Prefix, state.UploadID) {
 		_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(state.Bucket), Key: aws.String(key)})
 		switch {
 		case err == nil:
-			return fmt.Errorf("upload %s already completed (s3://%s/%s exists); refusing to resume it, since a resumed "+
-				"run would overwrite its chunks and manifest", state.UploadID, state.Bucket, key)
+			refusal := fmt.Sprintf("upload %s already completed (s3://%s/%s exists); refusing to resume it, since a "+
+				"resumed run would overwrite its chunks and manifest", state.UploadID, state.Bucket, key)
+			// #1756: and its local state, which a run killed before it
+			// removed it left, is marked completed.
+			if note := resume.MarkFoundCompleted(state.UploadID); note != "" {
+				refusal += ". " + note
+			}
+			return errors.New(refusal)
 		case !manifest.IsNotFound(err):
 			return fmt.Errorf("check whether upload %s already completed (s3://%s/%s; HeadObject on a missing key "+
 				"returns 403 without s3:ListBucket): %w", state.UploadID, state.Bucket, key, err)

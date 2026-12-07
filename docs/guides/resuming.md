@@ -288,7 +288,11 @@ cargoship resume clean --completed
   `1d12h`).
 - `--completed` — clean only uploads that finished successfully, whatever their
   age. A completed upload removes its own state, so this finds only a state that
-  couldn't be removed then; the upload marks that state completed instead.
+  couldn't be removed then; the upload marks that state completed instead. A run
+  killed before it could do either left a state not marked completed. Since
+  v0.52.0 a resume of that upload is refused, as it completed, and the refusal
+  marks the state, so `--completed` removes it then
+  ([#1756](https://github.com/scttfrdmn/cargoship/issues/1756)).
 
 Give one of the two. Since v0.51.0, `--completed` with `--older-than` is refused
 (exit `2`); `--older-than` used to be ignored with it.

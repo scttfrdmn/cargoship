@@ -337,6 +337,33 @@ func MarkCompleted(uploadID string) error {
 	return SaveState(state)
 }
 
+// MarkFoundCompleted marks uploadID's local state completed (MarkCompleted)
+// when a resume of the upload is refused because its final manifest is
+// stored (#1756), and returns what the refusal says of the state: "" when
+// there is none on this machine. An upload killed between storing its
+// manifest and removing its state (kill -9, the OOM killer, a crash, a closed
+// SSH session) left a state not marked completed, which `resume clean
+// --completed` didn't remove, and which every run of the source offered to
+// resume, to be refused again.
+func MarkFoundCompleted(uploadID string) string {
+	err := MarkCompleted(uploadID)
+	switch {
+	case err == nil:
+		return "Its local resume state is marked completed now, so nothing offers to resume it again, and " +
+			"`cargoship resume clean --completed` removes it"
+	case errors.Is(err, ErrStateNotFound):
+		return ""
+	}
+	where := "its state file"
+	if dir, derr := GetStateDir(); derr == nil {
+		if p, perr := statePath(dir, uploadID); perr == nil {
+			where = p
+		}
+	}
+	return fmt.Sprintf("Its local resume state couldn't be marked completed (%v), so `cargoship resume clean "+
+		"--completed` doesn't remove it: delete %s", err, where)
+}
+
 // CleanupOldStates removes state files older than the specified duration
 func CleanupOldStates(maxAge time.Duration) (int, error) {
 	states, err := ListStates()
