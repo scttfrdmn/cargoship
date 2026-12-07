@@ -75,6 +75,10 @@ type Job struct {
 	// modification time actually archived when they differ from the scan's (#910).
 	archived   map[string]archivedFile
 	archivedMu sync.Mutex
+	// archivedBytes is the file bytes the archiver wrote to the chunk, once
+	// archivedBytesSet (#1820). Guarded by archivedMu; read by uncompressedSize.
+	archivedBytes    int64
+	archivedBytesSet bool
 
 	// #436: per-file data offset within the chunk's uncompressed tar stream,
 	// captured by the archiver's framer, keyed like fileChecksums (path, or
