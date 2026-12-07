@@ -36,12 +36,19 @@ func TestPrune_CompactsAnOldRootChainRestorably(t *testing.T) {
 		"--incremental", "--prev-manifest", prev, "--region", "us-east-1")
 	deltaID := extractUploadID(t, out)
 
+	// #1713: the root was uploaded from the directory the fixture was made
+	// in, and the delta from newSrc, so the chain records two source roots:
+	// prune compacts it, and restore reads the compacted HEAD, only with
+	// --allow-mixed-roots (the root's files are written under their whole
+	// path, which findFileByBase finds). This test is about the format
+	// versions, not the layout.
 	runCargoship(t, "dataset", "prune", fmt.Sprintf("s3://%s/%s", bucket, fm.Prefix),
-		"--dataset-id", fm.UploadID, "--keep-last", "1", "--force", "--region", "us-east-1")
+		"--dataset-id", fm.UploadID, "--keep-last", "1", "--force", "--allow-mixed-roots", "--region", "us-east-1")
 
 	restoreDir := t.TempDir()
 	headURL := fmt.Sprintf("s3://%s/%s/uploads/%s", bucket, fm.Prefix, deltaID)
-	if out, err := runCargoshipAllowErr(t, "restore", headURL, restoreDir, "--all", "--region", "us-east-1"); err != nil {
+	if out, err := runCargoshipAllowErr(t, "restore", headURL, restoreDir, "--all", "--allow-mixed-roots",
+		"--region", "us-east-1"); err != nil {
 		t.Fatalf("restoring the compacted HEAD of an old-root chain failed: %v\n%s", err, out)
 	}
 	for _, f := range fm.Files {

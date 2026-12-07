@@ -1,0 +1,127 @@
+package config
+
+import (
+	"strings"
+	"testing"
+)
+
+// TestReadFileSettings_MergedKeyInAnotherCase pins the #1769 review: a key a
+// "<<" merge brings in, in another case than the mapping's own, wasn't
+// refused. With base: &b {Region: us-west-2} and aws: {<<: *b, region:
+// eu-west-1}, the writers read eu-west-1 (the merge's override), and viper,
+// which sees two keys and keeps one, read us-west-2.
+func TestReadFileSettings_MergedKeyInAnotherCase(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		want       []string
+	}{
+		{"an explicit key over a merged one", "base: &b\n  Region: us-west-2\naws:\n  <<: *b\n  region: eu-west-1\n",
+			[]string{"aws.region is set twice", "Region (line 2)", "region (line 5)"}},
+		{"two merged mappings", "a: &a\n  Region: us-west-2\nb: &b\n  region: eu-west-1\naws:\n  <<: [*a, *b]\n",
+			[]string{"aws.region is set twice", "Region (line 2)", "region (line 4)"}},
+		{"an inline merge", "aws:\n  <<: {Profile: p1}\n  profile: p2\n",
+			[]string{"aws.profile is set twice", "Profile (line 2)", "profile (line 3)"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := writeSettingsFile(t, tc.text)
+			_, err := ReadFileSettings(p)
+			if err == nil {
+				t.Fatalf("ReadFileSettings accepted %q", tc.text)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q doesn't contain %q", err, want)
+				}
+			}
+		})
+	}
+
+	// A merged key in the mapping's own case is YAML's override, and one in
+	// another case with none of the mapping's own is read folded: both as
+	// viper reads them.
+	for _, tc := range []struct{ name, text, want string }{
+		{"an override in one case", "base: &b\n  region: us-west-2\naws:\n  <<: *b\n  region: eu-west-1\n", "eu-west-1"},
+		{"a merged key alone", "base: &b\n  Region: us-west-2\naws:\n  <<: *b\n", "us-west-2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := writeSettingsFile(t, tc.text)
+			s, err := ReadFileSettings(p)
+			if err != nil {
+				t.Fatalf("ReadFileSettings: %v", err)
+			}
+			if s.Region != tc.want {
+				t.Errorf("Region = %q, want %q", s.Region, tc.want)
+			}
+			if got := viperString(t, p, "aws.region"); got != tc.want {
+				t.Errorf("viper reads aws.region as %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestReadFileSettings_KeyInTwoCasesNothingReads pins the #1769 review: the
+// refusal of a key set twice in two cases fired where nothing reads the key,
+// and stopped every command with exit 2, where main reported both keys as
+// unread. A key nothing reads is left as the file spells it.
+func TestReadFileSettings_KeyInTwoCasesNothingReads(t *testing.T) {
+	for _, tc := range []struct{ name, text, want string }{
+		{"an unread section", "x-defaults:\n  Foo: 1\n  foo: 2\n", "x-defaults.Foo,x-defaults.foo"},
+		{"an unread key in a read section", "storage:\n  Bogus: 1\n  bogus: 2\n  kms_key_id: alias/k\n", "storage.Bogus,storage.bogus"},
+		{"an unread section, twice", "X-Defaults:\n  a: 1\nx-defaults:\n  b: 2\n", "X-Defaults.a,x-defaults.b"},
+		{"merged in", "x-base: &b\n  Foo: 1\nx-defaults:\n  <<: *b\n  foo: 2\n", "x-base.foo,x-defaults.foo"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := readSettingsFromText(t, tc.text)
+			if err != nil {
+				t.Fatalf("ReadFileSettings: %v", err)
+			}
+			if got := strings.Join(s.Unread, ","); got != tc.want {
+				t.Errorf("Unread = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestWriteConfigKeys_MatchesKeysAsTheyAreRead pins the #1769 review:
+// WriteConfigKeys matched an existing key with strings.EqualFold, which takes
+// the long s (ſ, U+017F) for an s, while viper and ReadFileSettings fold case
+// with strings.ToLower, which doesn't. So setup wrote storage.kms_key_id into
+// an ſtorage: section, and neither reader saw it.
+func TestWriteConfigKeys_MatchesKeysAsTheyAreRead(t *testing.T) {
+	p := writeSettingsFile(t, "ſtorage:\n  kms_key_id: alias/old\n")
+	if _, err := WriteConfigKeys(p, map[string]string{"storage.kms_key_id": "alias/new"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	s, err := ReadFileSettings(p)
+	if err != nil {
+		t.Fatalf("ReadFileSettings: %v", err)
+	}
+	if s.KMSKeyID != "alias/new" {
+		t.Errorf("KMSKeyID = %q, want alias/new", s.KMSKeyID)
+	}
+	if got := viperString(t, p, "storage.kms_key_id"); got != "alias/new" {
+		t.Errorf("viper reads storage.kms_key_id as %q, want alias/new", got)
+	}
+}
+
+// TestReadFileSettings_NameKeyedAnchorAliasedWhereKeysAreRead pins the #1769
+// review: a mapping reached first under storage.object_tagging or
+// price_overrides kept its keys' case, at every alias of it. Aliased where
+// its keys are read, ReadFileSettings read no Region where viper reads one.
+func TestReadFileSettings_NameKeyedAnchorAliasedWhereKeysAreRead(t *testing.T) {
+	_, err := readSettingsFromText(t, "storage:\n  object_tagging: &t\n    Region: us-west-2\naws: *t\n")
+	want := "aws is the mapping storage.object_tagging is"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("error %v, want one containing %q", err, want)
+	}
+	// Keys in lower case read the same either way, and an alias where
+	// nothing reads the keys is left alone.
+	for _, text := range []string{
+		"storage:\n  object_tagging: &t\n    region: us-west-2\naws: *t\n",
+		"storage:\n  object_tagging: &t\n    Project: genome\nx-tags: *t\n",
+	} {
+		if _, err := readSettingsFromText(t, text); err != nil {
+			t.Errorf("ReadFileSettings(%q): %v", text, err)
+		}
+	}
+}

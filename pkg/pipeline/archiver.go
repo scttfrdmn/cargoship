@@ -330,6 +330,9 @@ func NewArchiverStage(config *ArchiverConfig, input <-chan *Job, output chan<- *
 	if config == nil {
 		return nil, fmt.Errorf("archiver config cannot be nil")
 	}
+	if config.mounts == nil { // #1732 review round 7, as NewScannerStage
+		config.mounts = newSMBMounts()
+	}
 
 	// Issue #105: Create multi-level encoder pools for content-aware compression
 	// Pool size = 2× workers to prevent blocking (8 workers × 2 = 16 encoders per level)
@@ -389,6 +392,9 @@ func NewArchiverStage(config *ArchiverConfig, input <-chan *Job, output chan<- *
 func NewArchiverStageWithSharding(config *ArchiverConfig, input <-chan *Job, outputs map[string]chan<- *Job, shardCount int) (*ArchiverStage, error) {
 	if config == nil {
 		return nil, fmt.Errorf("archiver config cannot be nil")
+	}
+	if config.mounts == nil { // #1732 review round 7, as NewScannerStage
+		config.mounts = newSMBMounts()
 	}
 	if len(outputs) == 0 {
 		return nil, fmt.Errorf("outputs map cannot be empty in sharding mode")
@@ -540,7 +546,7 @@ func (s *ArchiverStage) Stop() error {
 // Returns the reader, the mapped file's info and true if mmap was used, or nils
 // and false if the file is too small.
 // Issue #34 Phase 2.1: Now uses LRU cache with automatic eviction
-func (s *ArchiverStage) getMmapReader(path string) (*ioutils.MmapReader, os.FileInfo, bool, error) {
+func (s *ArchiverStage) getMmapReader(ctx context.Context, path, scanned string) (*ioutils.MmapReader, os.FileInfo, bool, error) {
 	// Try to load from cache first
 	if reader, file, ok := s.mmapCache.Get(path); ok {
 		info, err := file.Stat()
@@ -553,7 +559,7 @@ func (s *ArchiverStage) getMmapReader(path string) (*ioutils.MmapReader, os.File
 
 	// Open through a root anchored at the source dir (CSH-SEC-001): a path
 	// swapped to a symlink after scanning can't redirect the read outside the tree.
-	file, err := openContainedSourceFile(s.config.SourcePath, path)
+	file, err := openContainedSourceFile(ctx, s.config.SourcePath, path, scanned, s.config.mounts)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -584,8 +590,8 @@ func (s *ArchiverStage) getMmapReader(path string) (*ioutils.MmapReader, os.File
 
 // readContainedFile reads a whole source file through openContainedSourceFile,
 // and returns its contents and the opened file's info (CSH-SEC-001, #1010).
-func (s *ArchiverStage) readContainedFile(path string) ([]byte, os.FileInfo, error) {
-	f, err := openContainedSourceFile(s.config.SourcePath, path)
+func (s *ArchiverStage) readContainedFile(ctx context.Context, path, scanned string) ([]byte, os.FileInfo, error) {
+	f, err := openContainedSourceFile(ctx, s.config.SourcePath, path, scanned, s.config.mounts)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -646,7 +652,19 @@ func (s *ArchiverStage) Process(ctx context.Context, job *Job) error {
 	compressibleCount := 0
 	preCompressedCount := 0
 	for _, file := range job.Chunk.Files {
-		shouldCompress, _ := s.compressionDetector.ShouldCompress(file.Path)
+		// #1732 review round 3: an interrupt ends the probe loop too, which
+		// ran before the context was looked at.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// #1711 review: the probe reads the file through the contained open,
+		// as the archive does. It opened the path, following links, blocking
+		// on a FIFO, and reading up to 1 MiB of whatever was there. #1732
+		// review round 3: and it doesn't wait for a lease to be broken; the
+		// archive's read does, once.
+		shouldCompress, _ := s.compressionDetector.ShouldCompress(file.Path, func() (*os.File, error) {
+			return probeContainedSourceFile(s.config.SourcePath, file.Path, scannedID(file), s.config.mounts)
+		})
 		if shouldCompress {
 			compressibleCount++
 		} else {
@@ -799,7 +817,7 @@ func (s *ArchiverStage) Process(ctx context.Context, job *Job) error {
 
 		// Add all files to archive with parallel I/O optimization
 		var totalSize int64
-		if err := s.addFilesWithParallelIO(tw, fr, job, job.Chunk.Files, &totalSize); err != nil {
+		if err := s.addFilesWithParallelIO(ctx, tw, fr, job, job.Chunk.Files, &totalSize); err != nil {
 			streamErr = err
 			_ = pw.CloseWithError(err)
 			return
@@ -997,11 +1015,12 @@ type fileData struct {
 // addFilesWithParallelIO adds files to archive with parallel I/O optimization
 // Files are read in parallel by a worker pool, but written to tar sequentially
 // to maintain tar format integrity. This provides 4-8x speedup for I/O bound workloads.
-func (s *ArchiverStage) addFilesWithParallelIO(tw *tar.Writer, fr *framer, job *Job, files []chunking.File, totalSize *int64) error {
+// ctx ends an open's wait for a lease to be broken (#1732 review round 3).
+func (s *ArchiverStage) addFilesWithParallelIO(ctx context.Context, tw *tar.Writer, fr *framer, job *Job, files []chunking.File, totalSize *int64) error {
 	// For very small file counts, parallel I/O overhead isn't worth it
 	if len(files) < 3 {
 		for _, file := range files {
-			if err := s.addFileToArchiveWithMetadata(tw, fr, job, file); err != nil {
+			if err := s.addFileToArchiveWithMetadata(ctx, tw, fr, job, file); err != nil {
 				return err
 			}
 			*totalSize += file.Size
@@ -1031,7 +1050,7 @@ func (s *ArchiverStage) addFilesWithParallelIO(tw *tar.Writer, fr *framer, job *
 				// Phase 5 Optimized: Use mmap for split files to enable zero-copy sharing
 				if fd.File.TotalParts > 1 {
 					// Try to use mmap for large files (shared across all parts)
-					mmapReader, info, usedMmap, err := s.getMmapReader(fd.Path)
+					mmapReader, info, usedMmap, err := s.getMmapReader(ctx, fd.Path, scannedID(fd.File))
 					if err != nil {
 						fd.Err = fmt.Errorf("failed to open file: %w", err)
 						close(fd.Done)
@@ -1060,7 +1079,7 @@ func (s *ArchiverStage) addFilesWithParallelIO(tw *tar.Writer, fr *framer, job *
 						s.releaseMmapReader(fd.Path)
 					} else {
 						// File too small for mmap - use regular read
-						data, info, err := s.readContainedFile(fd.Path)
+						data, info, err := s.readContainedFile(ctx, fd.Path, scannedID(fd.File))
 						if err != nil {
 							fd.Err = fmt.Errorf("failed to read file: %w", err)
 							close(fd.Done)
@@ -1092,7 +1111,7 @@ func (s *ArchiverStage) addFilesWithParallelIO(tw *tar.Writer, fr *framer, job *
 					}
 				} else {
 					// Not a split file - read entire file normally
-					data, info, err := s.readContainedFile(fd.Path)
+					data, info, err := s.readContainedFile(ctx, fd.Path, scannedID(fd.File))
 					if err != nil {
 						fd.Err = fmt.Errorf("failed to read file: %w", err)
 					} else {
@@ -1186,9 +1205,9 @@ func archiveMemberPath(path string) string {
 
 // addFileToArchiveWithMetadata adds a file to archive with full metadata support (Phase 5)
 // Supports partial file reads with offset/length for split files
-func (s *ArchiverStage) addFileToArchiveWithMetadata(tw *tar.Writer, fr *framer, job *Job, file chunking.File) error {
+func (s *ArchiverStage) addFileToArchiveWithMetadata(ctx context.Context, tw *tar.Writer, fr *framer, job *Job, file chunking.File) error {
 	// Open through a root anchored at the source dir (CSH-SEC-001).
-	f, err := openContainedSourceFile(s.config.SourcePath, file.Path)
+	f, err := openContainedSourceFile(ctx, s.config.SourcePath, file.Path, scannedID(file), s.config.mounts)
 	if err != nil {
 		return fmt.Errorf("failed to open file: %w", err)
 	}

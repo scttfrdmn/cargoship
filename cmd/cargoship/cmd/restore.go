@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -48,6 +49,7 @@ func NewRestoreCmd() *cobra.Command {
 		asOfStr        string
 		allowRelocated bool // #1426
 		trustPlaintext bool // #1560
+		allowMixed     bool // #1713: --allow-mixed-roots
 	)
 
 	cmd := &cobra.Command{
@@ -76,12 +78,23 @@ Glacier/Deep Archive support:
 
 Budget controls:
   --max-restore-cost : Abort if estimated retrieval cost exceeds this USD limit
+                       (above 0; leave it out for no cap)
 
 A plaintext manifest beside data stored under a KMS key must itself be stored
 under that key, as CargoShip has stored it since v0.44.0. One stored without it
 may have replaced an encrypted manifest (--encrypt-manifest), so restore
 refuses it and writes nothing from it; --trust-plaintext-manifest accepts one
 you know is genuine. One written before v0.44.0 gets a warning.
+
+An incremental version whose chain's versions record different source
+directories (an upload --incremental --prev-manifest of a parent uploaded from
+another directory) is refused: files are matched by their whole path, so a
+file a newer version replaced would come back, and an older directory's files
+would be written under their whole path. --allow-mixed-roots restores it
+anyway. Restore, list and verify name each directory and its versions. So is
+a version a prune compacted from such a chain, whose files aren't all under
+the source root its manifest records; restore, list and verify name that root
+and a file outside it.
 
 Examples:
   # Restore a file by its MD5 hash
@@ -124,6 +137,12 @@ Examples:
 			restoreTier, err := s3pkg.ParseRestoreTier(tier)
 			if err != nil {
 				return fmt.Errorf("%w: --tier: %w", ErrUsage, err)
+			}
+			if err := checkGlacierFlags(cmd, restoreDays, maxRestoreCost); err != nil { // #1651
+				return err
+			}
+			if err := checkCacheGB(cacheGB); err != nil {
+				return err
 			}
 
 			// --all restores the whole upload; it is standalone (validated before any
@@ -177,6 +196,12 @@ Examples:
 			m, es, err := loadEffectiveManifestTo(ctx, progress, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated)
 			if err != nil {
 				return err
+			}
+			// #1713: a chain whose versions record different source roots
+			// restores files a newer version replaced, and the older roots'
+			// files under their whole path. Not without being asked.
+			if es.mixedRoots.any() && !allowMixed {
+				return es.mixedRoots.refusal("restore", uploadID, "re-run with --allow-mixed-roots to restore it anyway")
 			}
 
 			maxCacheBytes := cacheGB * 1024 * 1024 * 1024
@@ -332,6 +357,7 @@ Examples:
 							job.Flatten, job.NoVerify = flatten, noVerify
 							job.NewestNameWins = existing.newestNameWins // #1433
 							job.AllowRelocated = allowRelocated          // #1619
+							job.AllowMixedRoots = allowMixed             // #1713 review
 							jobErr = jobStore.Save(job)
 						}
 						if jobErr == nil {
@@ -441,13 +467,13 @@ Examples:
 	cmd.Flags().StringVar(&dvcStage, "dvc-stage", "", "Restore all files produced by this DVC pipeline stage")
 	cmd.Flags().BoolVar(&all, "all", false, "Restore every file recorded in the upload's manifest (disaster recovery); cannot be combined with --hash/--file/--git-commit/--dvc-stage")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
-	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, "LRU chunk cache size in GB (0 = default 10 GB)")
+	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, cacheGBUsage)
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Output restore statistics as JSON")
 	cmd.Flags().StringVar(&tier, "tier", "", "Glacier retrieval tier: expedited (1-5 min; not for DEEP_ARCHIVE), standard (default; 3-5 h, Deep Archive within 12 h), bulk (5-12 h, Deep Archive within 48 h)")
 	cmd.Flags().BoolVar(&wait, "wait", false, "Block until Glacier restoration completes before downloading")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be restored without downloading")
-	cmd.Flags().Float64Var(&maxRestoreCost, "max-restore-cost", 0, "Abort if estimated retrieval cost exceeds this USD amount")
-	cmd.Flags().Int32Var(&restoreDays, "restore-days", 7, "Days to keep Glacier restored copy available")
+	cmd.Flags().Float64Var(&maxRestoreCost, "max-restore-cost", 0, maxRestoreCostUsage)
+	cmd.Flags().Int32Var(&restoreDays, "restore-days", 7, restoreDaysUsage)
 	cmd.Flags().BoolVar(&noVerify, "no-verify", false, "Skip restore-time checksum verification (faster, but won't detect corrupted stored data)")
 	cmd.Flags().BoolVar(&flatten, "flatten", false, "Write restored files by basename into the output dir instead of recreating their directory structure")
 	existing.add(cmd)
@@ -456,6 +482,7 @@ Examples:
 	cmd.Flags().StringVar(&asOfStr, "as-of", "", "With --dataset-id: restore the newest version made on or before this day (YYYY-MM-DD, in the local time zone)")
 	addAllowRelocatedFlag(cmd, &allowRelocated)
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext)
+	addAllowMixedRootsFlag(cmd, &allowMixed, "Restore")
 
 	cmd.AddCommand(newRestoreJobsCmd())
 	return cmd
@@ -545,6 +572,7 @@ func resolveEffectiveManifest(ctx context.Context, s3Client *s3.Client, kmsClien
 	srcs := map[string]manifest.ManifestSource{m.UploadID: src}
 	if m.PreviousManifestID == "" {
 		es.chain = manifest.NewReadChain(actualPrefix, []*manifest.Manifest{m}, srcs)
+		es.mixedRoots = mixedRootsOf([]*manifest.Manifest{m}, m) // #1713 review: a compacted chain
 		return m, es, nil
 	}
 	fetch := func(ctx context.Context, prevID string) (*manifest.Manifest, error) {
@@ -560,7 +588,9 @@ func resolveEffectiveManifest(ctx context.Context, s3Client *s3.Client, kmsClien
 	}
 	es.chained = true
 	es.chain = manifest.NewReadChain(actualPrefix, chain, srcs)
-	return manifest.MergeChain(chain), es, nil
+	eff := manifest.MergeChain(chain)
+	es.mixedRoots = mixedRootsOf(chain, eff) // #1713
+	return eff, es, nil
 }
 
 // effectiveSource is how resolveEffectiveManifest arrived at its manifest.
@@ -578,6 +608,111 @@ type effectiveSource struct {
 	// chain is the versions resolved, for the guard a read goes through
 	// (#1615); set whenever the manifest resolved.
 	chain *manifest.ReadChain
+
+	// mixedRoots is how the dataset's files don't share one source root
+	// (#1713); its zero value when they do.
+	mixedRoots mixedRoots
+}
+
+// mixedRoots is how the files of an upload's dataset don't share one source
+// root (#1713): the roots its chain's versions record, when they differ, or,
+// when they agree, the files the merged dataset holds outside the root it
+// records. That is what's left of a chain of two roots once a prune compacts
+// it into one manifest (#1713 review), which MixedSourceRoots sees as one
+// version.
+type mixedRoots struct {
+	roots   []manifest.ChainRoot // manifest.MixedSourceRoots
+	outside manifest.OutsideRoot // manifest.OutsideSourceRoot, when roots is nil
+}
+
+// mixedRootsOf is chain's mixedRoots; eff is the dataset it merges to
+// (manifest.MergeChain, or the one version itself).
+func mixedRootsOf(chain []*manifest.Manifest, eff *manifest.Manifest) mixedRoots {
+	if roots := manifest.MixedSourceRoots(chain); roots != nil {
+		return mixedRoots{roots: roots}
+	}
+	return mixedRoots{outside: manifest.OutsideSourceRoot(eff)}
+}
+
+// any reports whether the files don't share one root.
+func (mr mixedRoots) any() bool { return len(mr.roots) > 0 || mr.outside.Files > 0 }
+
+// filesCount is "1 file" or "N files".
+func filesCount(n int) string {
+	if n == 1 {
+		return "1 file"
+	}
+	return fmt.Sprintf("%d files", n)
+}
+
+// warning is what a reader says of upload uploadID when its files don't
+// share one root, naming each root and the versions that record it, or the
+// root its manifest records and a file outside it; "" when they do.
+func (mr mixedRoots) warning(uploadID string) string {
+	var b strings.Builder
+	switch {
+	case len(mr.roots) > 0:
+		_, _ = fmt.Fprintf(&b, "⚠️  Upload %s's version chain records %d source roots, so its versions' files don't share one "+
+			"root (#1713):\n", uploadID, len(mr.roots))
+		for _, r := range mr.roots {
+			_, _ = fmt.Fprintf(&b, "     %s: %s\n", r.SourcePath, strings.Join(r.UploadIDs, ", "))
+		}
+		_, _ = fmt.Fprintf(&b, "   Files are matched by their whole path, so a file a newer version replaced under another root "+
+			"is still in the dataset, and a restore writes the files of every root but %s under their whole path.\n",
+			mr.roots[0].SourcePath)
+	case mr.outside.Files > 0:
+		_, _ = fmt.Fprintf(&b, "⚠️  Some of upload %s's files aren't under the source root it records, %s: %s outside it, "+
+			"such as %s (#1713). Its versions were uploaded from different directories and merged into one manifest, as a "+
+			"prune that compacts them does.\n", uploadID, mr.outside.SourcePath, filesCount(mr.outside.Files), mr.outside.First)
+		_, _ = fmt.Fprintf(&b, "   Files are matched by their whole path, so a file a newer version replaced under another root "+
+			"is still in the dataset, and a restore writes the files outside %s under their whole path.\n",
+			mr.outside.SourcePath)
+	}
+	return b.String()
+}
+
+// refusal is the refusal to verb (restore, download) upload uploadID, whose
+// files don't share one root, without --allow-mixed-roots; hint says how to
+// go ahead.
+func (mr mixedRoots) refusal(verb, uploadID, hint string) error {
+	if len(mr.roots) == 0 {
+		return fmt.Errorf("refusing to %s upload %s: some of its files aren't under the source root it records (%s): %s "+
+			"outside it, such as %s. Its versions were uploaded from different directories and merged into one manifest, "+
+			"so a %s would bring back files a newer version replaced and write those files under their whole path; %s",
+			verb, uploadID, mr.outside.SourcePath, filesCount(mr.outside.Files), mr.outside.First, verb, hint)
+	}
+	return fmt.Errorf("refusing to %s upload %s: its version chain records %d source roots (%s), so a %s would "+
+		"bring back files a newer version replaced and write an older root's files under their whole path; %s",
+		verb, uploadID, len(mr.roots), mr.named(), verb, hint)
+}
+
+// named is each root and the versions that record it, for a refusal.
+func (mr mixedRoots) named() string {
+	named := make([]string, len(mr.roots))
+	for i, r := range mr.roots {
+		named[i] = fmt.Sprintf("%s in %s", r.SourcePath, strings.Join(r.UploadIDs, ", "))
+	}
+	return strings.Join(named, "; ")
+}
+
+// outsideRefusal is the refusal to verb (download, export) upload uploadID
+// without --allow-mixed-roots when sel, the files it would write (what:
+// "the files selected"), holds some outside the source root its version
+// records (#1735 review). Such a file may be a copy a newer version replaced,
+// and is placed (its .dvc file, for export) under its whole path. hint says
+// how to go ahead.
+func (mr mixedRoots) outsideRefusal(verb, uploadID, what string, sel manifest.OutsideRoot, hint string) error {
+	count := fmt.Sprintf("%d of %s are", sel.Files, what)
+	if sel.Files == 1 {
+		count = "1 of " + what + " is"
+	}
+	why := "its versions were uploaded from different directories and merged into one manifest"
+	if len(mr.roots) > 0 {
+		why = fmt.Sprintf("its version chain records %d source roots (%s)", len(mr.roots), mr.named())
+	}
+	return fmt.Errorf("refusing to %s upload %s: %s outside the source root its version records (%s), such as %s, as %s. "+
+		"Files are matched by their whole path, so such a file may be a copy a newer version replaced, and is placed "+
+		"under its whole path; %s", verb, uploadID, count, sel.SourcePath, sel.First, why, hint)
 }
 
 // readGuard returns the guard a reader reads the upload's data through
@@ -628,6 +763,15 @@ func addAllowRelocatedFlag(cmd *cobra.Command, v *bool) {
 			"(keys under the recorded upload's uploads/<id>/ are read under this upload's)")
 }
 
+// addAllowMixedRootsFlag adds --allow-mixed-roots (#1713), for a command that
+// writes a version's files; verb begins its help ("Restore", "Download").
+func addAllowMixedRootsFlag(cmd *cobra.Command, v *bool, verb string) {
+	cmd.Flags().BoolVar(v, "allow-mixed-roots", false,
+		verb+" a version whose chain's versions were uploaded from different source directories, or a prune "+
+			"compacted such a chain: files a newer version replaced come back, and an older directory's files are "+
+			"written under their whole path")
+}
+
 // loadEffectiveManifest is resolveEffectiveManifest with progress output on
 // stdout.
 func loadEffectiveManifest(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, actualPrefix, uploadID string,
@@ -645,6 +789,7 @@ func loadEffectiveManifestTo(ctx context.Context, w io.Writer, s3Client *s3.Clie
 		return nil, es, err
 	}
 	_, _ = fmt.Fprint(w, relocatedNote(uploadID, es.relocatedFrom))
+	_, _ = fmt.Fprint(w, es.mixedRoots.warning(uploadID))
 	if es.chained {
 		_, _ = fmt.Fprintf(w, "🔗 Resolved incremental version chain: %d files across the full dataset\n\n", m.TotalFiles)
 	} else if m.IsDirectUpload() {
@@ -732,8 +877,53 @@ func retrievalCostLines(report *s3pkg.AccessibilityReport, suffix string) string
 	return b.String()
 }
 
+// checkGlacierFlags refuses a --restore-days or --max-restore-cost the run
+// would have changed without a word (#1651), before any S3 request. Days of 0
+// or less became the default 7 (NewGlacierRestorer). A cap of 0 or less turned
+// the cap off, so a user who meant "spend nothing" had no cap; unset is still
+// no cap. An infinite cap is no cap either, so it is refused the same way.
+func checkGlacierFlags(cmd *cobra.Command, days int32, maxCost float64) error {
+	if days < 1 {
+		return fmt.Errorf("%w: --restore-days must be 1 or more, got %d", ErrUsage, days)
+	}
+	if !cmd.Flags().Changed("max-restore-cost") {
+		return nil
+	}
+	switch {
+	case math.IsInf(maxCost, 1):
+		return fmt.Errorf("%w: --max-restore-cost must be a finite amount; omit the flag for no cap (got %v)", ErrUsage, maxCost)
+	case !(maxCost > 0): // NaN too
+		return fmt.Errorf("%w: --max-restore-cost must be more than 0; omit the flag for no cap (got %v)", ErrUsage, maxCost)
+	}
+	return nil
+}
+
+// maxCacheGB is the largest --cache-gb whose size in bytes fits in an int64:
+// 8589934591.
+const maxCacheGB = math.MaxInt64 >> 30
+
+// checkCacheGB refuses a --cache-gb the chunk cache can't use (#1651): one
+// below 0, or so large its bytes overflow (past maxCacheGB), became the
+// default 10 GB (manifest.NewChunkCache). 0 is the default.
+func checkCacheGB(gb int64) error {
+	switch {
+	case gb < 0:
+		return fmt.Errorf("%w: --cache-gb must be 0 (the default, 10 GB) or more, got %d", ErrUsage, gb)
+	case gb > maxCacheGB:
+		return fmt.Errorf("%w: --cache-gb must be %d or less (the most GB whose bytes fit in 64 bits), got %d", ErrUsage, int64(maxCacheGB), gb)
+	}
+	return nil
+}
+
+// Help texts of the flags checkGlacierFlags and checkCacheGB check.
+const (
+	restoreDaysUsage    = "Days to keep a Glacier restored copy available (1 or more)"
+	maxRestoreCostUsage = "Abort if the estimated retrieval cost exceeds this USD amount (more than 0; default: no cap)"
+	cacheGBUsage        = "LRU chunk cache size in GB (0 = default 10 GB)"
+)
+
 // glacierPreflight checks the chunks a restore needs and applies the
-// --max-restore-cost cap (0 = no cap). It sends no RestoreObject: retrieval is
+// --max-restore-cost cap (0, its default, is no cap). It sends no RestoreObject: retrieval is
 // billed, so it is a separate step (requestGlacierRestores) that a caller takes
 // only once the cap and any --dry-run have had their say. Requesting while
 // estimating is how both checks came to run after the money was spent (#973).

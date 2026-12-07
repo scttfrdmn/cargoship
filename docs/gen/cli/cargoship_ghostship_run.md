@@ -78,6 +78,7 @@ cargoship ghostship run [SOURCE_DIR S3_URL] [flags]
       --config string                Ghostship config file (fleet mode); backs up each watch_paths entry
       --config-baseline-dir string   Directory holding the last signed config this writer adopted, which every pulled config is checked against, and the lock that keeps a second agent for the writer from running; keep it on a local disk (default ~/.cargoship/fleet-baseline)
       --config-url string            Pull a signed config from S3 (s3://BUCKET/BASE); reads BASE/fleet/<id>/config.yaml, verified against --public-key
+      --drop-encryption              With SOURCE_DIR S3_URL: back up with weaker encryption than the dataset has (no --kms-key-id, or no --encrypt-manifest) by starting a new dataset with a full version; refused without it. A config sets drop_encryption on a watch path instead
       --encrypt-manifest             Encrypt manifests with KMS envelope encryption (needs a KMS key); a config's encrypt_manifest: true also turns it on
   -h, --help                         help for run
       --ignore-budget                Skip the per-writer budget/volume cap check, including the refusal when the budget store can't be loaded (#629, #1078)

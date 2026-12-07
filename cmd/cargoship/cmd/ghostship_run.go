@@ -56,6 +56,7 @@ func newGhostshipRunCmd() *cobra.Command {
 		manifestCacheDir string
 		baselineDir      string // #1027
 		strict           bool   // #1306: refuse a config with unknown keys
+		dropEncryption   bool   // #1641: a single source's drop_encryption
 	)
 	cmd := &cobra.Command{
 		Use:   "run [SOURCE_DIR S3_URL]",
@@ -198,6 +199,11 @@ Examples:
 			}
 			if encryptMan && kmsKeyID == "" && singleSource {
 				return fmt.Errorf("%w: --encrypt-manifest requires --kms-key-id (or storage.kms_key_id in the config file) to be set", ErrUsage)
+			}
+			// #1641: a config says so on each watch path, where it is signed.
+			if dropEncryption && !singleSource {
+				return fmt.Errorf("%w: --drop-encryption applies only with SOURCE_DIR S3_URL: a config sets drop_encryption: "+
+					"true on each watch path, where it is signed", ErrUsage)
 			}
 			d := runDefaults{
 				region: region, storageClass: storageClass, shardCount: shardCount,
@@ -462,6 +468,9 @@ Examples:
 
 			if len(sources) == 0 {
 				return fmt.Errorf("no sources to back up (config has no watch_paths)")
+			}
+			if dropEncryption { // #1641: the single source's; with a config it is refused above
+				sources[0].dropEncryption = true
 			}
 
 			// #629: per-writer cap gate. Build the cost manager once; nil = enforcement
@@ -731,6 +740,10 @@ Examples:
 						// couldn't be confirmed; the heartbeat carries it too.
 						srcLog.Warn("previous version", "warning", res.ParentWarning, "delta_source", res.DeltaSource)
 					}
+					if res.ScanWarning != "" {
+						// #1639 review: the scan found far fewer files than the cycles before it.
+						srcLog.Warn("source scan", "warning", res.ScanWarning)
+					}
 					if res.CacheNote != "" {
 						// The cache refused an entry or failed to save. Not fatal, but it means this
 						// or the next cycle re-uploads everything, so it must be visible.
@@ -820,6 +833,8 @@ Examples:
 		"AWS KMS key ID or ARN: data and manifests stored with SSE-KMS (a config's s3_config.kms_key_id sets it too; the two must agree); default: the config file's storage.kms_key_id")
 	cmd.Flags().BoolVar(&encryptMan, "encrypt-manifest", false,
 		"Encrypt manifests with KMS envelope encryption (needs a KMS key); a config's encrypt_manifest: true also turns it on")
+	cmd.Flags().BoolVar(&dropEncryption, "drop-encryption", false,
+		"With SOURCE_DIR S3_URL: back up with weaker encryption than the dataset has (no --kms-key-id, or no --encrypt-manifest) by starting a new dataset with a full version; refused without it. A config sets drop_encryption on a watch path instead")
 	cmd.Flags().BoolVar(&tagChunks, "tag-chunks", false, tagChunksFlagHelp+"; a config's tag_chunks: true also turns it on") // #1077
 	cmd.Flags().IntVar(&shardCount, "shard-count", 10, "Number of shards for parallel uploads (1-100)")
 	cmd.Flags().StringVar(&shardStrategy, "shard-strategy", pipeline.ShardStrategyRoundRobin,
@@ -956,6 +971,7 @@ func buildRunPlan(cfg *launch.GhostShipConfig, flagWriterID string, d runDefault
 			followRootSymlink: wp.FollowRootSymlink, // #1359
 			allowEmptySource:  wp.AllowEmptySource,  // #1450
 			maxDeletePercent:  wp.MaxDeletePercent,  // #1450
+			dropEncryption:    wp.DropEncryption,    // #1641
 			enc:               enc,                  // #990; attachClients adds the KMS client
 		})
 	}
@@ -1155,6 +1171,12 @@ func recordCycleResult(ss *fleet.SourceStatus, res *syncRunResult, now time.Time
 	ss.SyncType = res.SyncType
 	ss.DeltaSource = res.DeltaSource
 	ss.Warning = res.ParentWarning // #1561
+	if res.ScanWarning != "" {     // #1639 review
+		if ss.Warning != "" {
+			ss.Warning += "; "
+		}
+		ss.Warning += res.ScanWarning
+	}
 	if res.Result != nil {
 		ss.UploadID = res.Result.UploadID
 		ss.Files = res.Result.TotalFiles

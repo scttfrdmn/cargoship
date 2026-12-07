@@ -38,6 +38,14 @@ type WatchPath struct {
 	// means the default, manifest.DefaultMaxDeletePercent; 100 turns the cap
 	// off.
 	MaxDeletePercent int `json:"max_delete_percent,omitempty" yaml:"max_delete_percent,omitempty"`
+
+	// DropEncryption says the operator means to back this watch path up
+	// with weaker encryption than its dataset has (#1641): no KMS key, or
+	// plaintext manifests. Without it such a cycle is refused. With it the
+	// cycle starts a new dataset with a full version, so plaintext never
+	// extends the encrypted dataset, which stays as it was. It does nothing
+	// once the dataset the path builds on is no longer encrypted.
+	DropEncryption bool `json:"drop_encryption,omitempty" yaml:"drop_encryption,omitempty"`
 }
 
 // JobState represents the state of an archival job.

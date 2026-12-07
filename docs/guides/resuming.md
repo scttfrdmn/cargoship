@@ -228,12 +228,21 @@ check it the same way
   (a legacy chain with a missing ancestor) is taken as its own dataset's, as
   numbering a new version takes it, and the resume names it in a warning. The
   versions are read with KMS, so an encrypted version holds its number whether
-  or not the upload resumed is encrypted. If the versions can't be listed, or
-  some can't be read, before the resume uploads anything, it warns and goes
-  on. If that happens just before the manifest is written (a list that fails,
-  or a manifest stored since the resume started that can't be read), the
-  version isn't recorded, nothing is deleted, and the local state is kept, as
-  under **Couldn't be checked**: run the resume again.
+  or not the upload resumed is encrypted. Before the resume uploads anything:
+  - if listing the versions is denied, the resume exits `1` without uploading
+    anything, names the permission the check needs (`s3:ListBucket` on the
+    destination's `uploads/`), and keeps the local state: grant it, then run
+    the resume again;
+  - if the listing fails otherwise (a `503 SlowDown`, a timeout), or some
+    versions can't be read, it warns and goes on.
+
+  Just before the manifest is written, the check runs again. A version that
+  holds the number, among those it reads, exits `2` as above. Otherwise, if
+  the listing fails, or a manifest stored since the resume started can't be
+  read, the version isn't recorded, nothing is deleted, and the local state
+  is kept, as under **Couldn't be checked**: run the resume again. A manifest
+  that couldn't be read before the resume started stays a warning, so one
+  broken manifest doesn't block every resume.
 
 Before v0.52.0, `cargoship resume` recorded the version chained to one that was
 gone, or numbered as another version already was, and exited 0, and

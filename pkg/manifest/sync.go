@@ -841,10 +841,7 @@ func (g DeletionGuard) Check(root string, scanned int, previous *Manifest, delta
 		}
 		return &EmptySourceError{Root: root, PreviousFiles: prevFiles, PreviousUploadID: prevID, OptIn: g.emptyOptIn()}
 	}
-	pct := g.MaxDeletePercent
-	if pct <= 0 {
-		pct = DefaultMaxDeletePercent
-	}
+	pct := g.maxPercent()
 	if delta == nil || prevFiles == 0 || pct >= 100 {
 		return nil
 	}
@@ -852,6 +849,103 @@ func (g DeletionGuard) Check(root string, scanned int, previous *Manifest, delta
 		return &DeletionCapError{Root: root, Deleted: n, PreviousFiles: prevFiles, MaxPercent: pct, OptIn: g.maxDeleteOptIn()}
 	}
 	return nil
+}
+
+// CheckFull is Check for a full version: one that builds on no earlier
+// version but takes the place of replaced, the dataset as of its newest
+// version, as that dataset's newest (#1639). `sync --force` uploads one; a
+// ghostship writer's, after its manifest cache entry expired or its cached
+// version was deleted, is checked by CheckScan. It records only the files the
+// scan finds, so every file of
+// replaced it leaves out drops out of the dataset from it on, with
+// --track-deletes or without, and a later dataset prune deletes their data.
+// Those files count as Check counts a version's deletions; Check alone saw no
+// previous version, so a partly mounted source became the dataset's newest
+// version. local is the scan. A nil replaced is a first sync, so only an
+// empty source is refused.
+func (g DeletionGuard) CheckFull(root string, local []FileInfo, replaced *Manifest) error {
+	if replaced == nil {
+		return g.Check(root, len(local), nil, nil)
+	}
+	err := g.Check(root, len(local), replaced, &DeltaResult{Deleted: leftOut(local, replaced)})
+	var capErr *DeletionCapError
+	if errors.As(err, &capErr) {
+		capErr.Full, capErr.PreviousUploadID = true, replaced.UploadID
+	}
+	return err
+}
+
+// leftOut returns the paths, as replaced records them, of its files that
+// local doesn't hold, a split file's once, matched as ComputeDelta matches
+// them.
+func leftOut(local []FileInfo, replaced *Manifest) []string {
+	have := make(map[string]bool, len(local))
+	for i := range local {
+		if !local[i].IsDir {
+			have[deltaKey(local[i].Path)] = true
+		}
+	}
+	seen := make(map[string]bool, len(replaced.Files))
+	var out []string
+	for i := range replaced.Files {
+		f := &replaced.Files[i]
+		k := deltaKey(RelativeToSource(replaced.SourcePath, f.Path))
+		if have[k] || seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, f.Path)
+	}
+	return out
+}
+
+// CheckScan is CheckFull for an unattended writer (#1639 review): a full
+// version a ghostship writer uploads when its manifest cache entry expired, or
+// when the version it cached was deleted, is checked against the anchor of
+// the writer's record, anchor at anchorAt: the count its last full version
+// found, or the most any cycle found since. It isn't checked against the
+// dataset. A writer that doesn't track deletes keeps every path it ever saw in
+// its dataset, so a drop folder whose files came and went was refused at every
+// expiry, and its backups stopped. Its own recent count is what tells a source
+// that just lost files from one whose files came and went. record names the
+// file the count is kept in, the way past a real loss. An empty scan is
+// Check's to judge, as it is for an incremental version.
+func (g DeletionGuard) CheckScan(root string, scanned, anchor int, anchorAt time.Time, record string) error {
+	if scanned == 0 {
+		return g.Check(root, scanned, nil, nil)
+	}
+	if g.WithinCap(scanned, anchor) {
+		return nil
+	}
+	return g.ScanDrop(root, scanned, anchor, anchorAt, record)
+}
+
+// ScanDrop is the DeletionCapError for a scan of root that found scanned
+// files, below anchor, the anchor at anchorAt of a writer's record kept in
+// record (#1639 review). CheckScan returns it for a full version, and a
+// ghostship cycle that goes ahead words its heartbeat warning from it, so the
+// two can't disagree. It doesn't judge: callers check WithinCap first.
+func (g DeletionGuard) ScanDrop(root string, scanned, anchor int, anchorAt time.Time, record string) *DeletionCapError {
+	return &DeletionCapError{Root: root, Deleted: anchor - scanned, PreviousFiles: anchor, MaxPercent: g.maxPercent(),
+		OptIn: g.maxDeleteOptIn(), Full: true, LastScanAt: anchorAt, LastScanRecord: record}
+}
+
+// WithinCap reports whether a scan that found scanned files is within the
+// cap of lastFiles, the count found before: whether no more than
+// MaxDeletePercent of them are gone. A writer's LastScan record moves only by
+// a scan within the cap of its anchor, so a source that drops by more from
+// it, at once or in steps, keeps the count it had (#1639 review).
+func (g DeletionGuard) WithinCap(scanned, lastFiles int) bool {
+	pct := g.maxPercent()
+	return pct >= 100 || scanned >= lastFiles || (lastFiles-scanned)*100 <= pct*lastFiles
+}
+
+// maxPercent is MaxDeletePercent, or DefaultMaxDeletePercent when it is unset.
+func (g DeletionGuard) maxPercent() int {
+	if g.MaxDeletePercent <= 0 {
+		return DefaultMaxDeletePercent
+	}
+	return g.MaxDeletePercent
 }
 
 func (g DeletionGuard) emptyOptIn() string {
@@ -906,7 +1000,8 @@ func (e *EmptySourceError) Error() string {
 }
 
 // DeletionCapError is a sync refused because it would record more than
-// MaxPercent of the previous version's files deleted (#1450).
+// MaxPercent of the previous version's files deleted (#1450), or, as a full
+// version, leave them out (#1639).
 type DeletionCapError struct {
 	Root          string
 	Deleted       int
@@ -914,14 +1009,83 @@ type DeletionCapError struct {
 	MaxPercent    int
 	// OptIn names the option that raises the cap.
 	OptIn string
+	// Full is set for a full version (DeletionGuard.CheckFull), which leaves
+	// the files out rather than recording them deleted; PreviousUploadID is
+	// then the newest version of the dataset it replaces.
+	Full             bool
+	PreviousUploadID string
+	// LastScanRecord, set by DeletionGuard.CheckScan and ScanDrop, is the
+	// file that records PreviousFiles, the anchor of the writer's count: what
+	// its last full version found, or the most a cycle found since, at
+	// LastScanAt. The refused version was checked against that count rather
+	// than against the dataset.
+	LastScanRecord string
+	LastScanAt     time.Time
+}
+
+// LastScanReset says how to delete LastScanRecord, the way past a refusal
+// for a source whose files are really gone (#1639 review). In the container
+// the compose.yaml `ghostship init` writes runs, the record's path is in the
+// container's cargoship-state volume, not on the host, so it is deleted
+// through `docker compose exec`. The path is absolute, since the commands
+// run from another directory (round 4), and quoted for a shell.
+func (e *DeletionCapError) LastScanReset() string {
+	// A record path rooted with "/" is kept as it is: it is the agent's
+	// own path, and a container's on a Windows host, where filepath.Abs
+	// would give it the host's drive (#1639 round 4).
+	record := e.LastScanRecord
+	if !filepath.IsAbs(record) && !strings.HasPrefix(record, "/") {
+		if abs, err := filepath.Abs(record); err == nil {
+			record = abs
+		}
+	}
+	q := shellQuote(record)
+	return fmt.Sprintf("delete the record of that count, with `docker compose exec ghostship rm %s` from the directory "+
+		"that holds the compose.yaml `ghostship init` wrote, or with `rm %s` on a host that runs the agent without compose", q, q)
+}
+
+// Percent is Deleted as a percentage of PreviousFiles, rounded up, so a
+// share over the cap never reads as at or under it (#1639 round 4): 101 of
+// 200 is 51%, not 50%.
+func (e *DeletionCapError) Percent() int {
+	if e.PreviousFiles <= 0 {
+		return 0
+	}
+	return (e.Deleted*100 + e.PreviousFiles - 1) / e.PreviousFiles
+}
+
+// shellQuote is s as one single-quoted POSIX shell word.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func (e *DeletionCapError) Error() string {
+	if e.LastScanRecord != "" {
+		return fmt.Sprintf("refusing to upload a full version of %s: its scan found %s, %d fewer than the %d this "+
+			"writer's cycles found at %s (%d%%, over the %d%% cap). A full version builds on no earlier version, so the "+
+			"files it leaves out drop out of the dataset from it on, and a later dataset prune deletes their data. Check "+
+			"that %s is fully mounted (in a container, that every bind mount's source exists), and whether new "+
+			"exclude_patterns leave the files out. If they are really gone, %s: the next cycle uploads the full version "+
+			"and records the count it finds. Or raise the cap with %s (100 turns it off)",
+			e.Root, countNoun(int64(e.PreviousFiles-e.Deleted), "file", "files"), e.Deleted, e.PreviousFiles,
+			e.LastScanAt.UTC().Format(time.RFC3339),
+			e.Percent(), e.MaxPercent, e.Root, e.LastScanReset(), e.OptIn)
+	}
+	if e.Full {
+		return fmt.Sprintf("refusing to upload a full version of %s without %d of the %d files of the version it replaces "+
+			"(upload %s; %d%%, over the %d%% cap). A full version builds on no earlier version, so the files it leaves "+
+			"out drop out of the dataset from it on, with or without delete tracking, and a later dataset prune deletes "+
+			"their data. A source that is partly missing, such as a share with a sub-mount gone, looks like this. So do "+
+			"a file renamed only in case, new excludes, files deleted by a sync without --track-deletes (the dataset "+
+			"still holds them), and a chain whose versions were synced from different source roots (#1713). Check the "+
+			"source; if those files are really gone, raise the cap with %s (100 turns it off)",
+			e.Root, e.Deleted, e.PreviousFiles, e.PreviousUploadID, e.Percent(), e.MaxPercent, e.OptIn)
+	}
 	return fmt.Sprintf("refusing to record %d of the %d files in the previous version of %s deleted (%d%%, over the %d%% cap). "+
 		"A source that is partly missing, such as a share with a sub-mount gone, looks like a mass deletion, and a later "+
 		"dataset prune turns recorded deletions into deleted data. Check the source; if the deletions are real, raise "+
 		"the cap with %s (100 turns it off)",
-		e.Deleted, e.PreviousFiles, e.Root, e.Deleted*100/e.PreviousFiles, e.MaxPercent, e.OptIn)
+		e.Deleted, e.PreviousFiles, e.Root, e.Percent(), e.MaxPercent, e.OptIn)
 }
 
 // GetChangedFiles returns all files that need to be uploaded (new + modified)
