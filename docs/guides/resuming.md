@@ -42,7 +42,7 @@ ran the failed-upload cleanup and removed the local state, so `--resume` started
 over.
 
 Since v0.52.0, `cargoship resume <upload-id>` stops on Ctrl-C or `SIGTERM` as an
-upload does. It saves the partial manifest, keeps the upload's local resume state,
+upload does. It saves the partial manifest and the upload's local resume state,
 exits `130` or `143`, and names the command that continues it. A resume that
 fails lists the errors that failed it, and keeps what it stored. Before v0.52.0
 a signal killed it mid-run, and a failure said only `resume did not complete
@@ -155,6 +155,17 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   to the flag's default class, beside chunks stored in another, and an
   `--auto-tier` resume tiered by the flags as given.
 
+  `create upload --resume` keeps the class too, from the upload's local resume
+  state, and checks the budget and records the cost in it
+  ([#1887](https://github.com/scttfrdmn/cargoship/issues/1887)). A
+  `--storage-class` that names another class exits `2`; run it without
+  `--resume` to start a new upload instead. It resumes an `--auto-tier` upload
+  tiered, and `--storage-class` on one exits `2`. It checks that upload's budget
+  at the dearest class the tiers can reach, and records the cost per class. Without
+  the local state (another host), the class isn't known, so the rest goes to
+  `--storage-class`'s class. Before v0.52.0 the rest went to `--storage-class`'s
+  class, `STANDARD` by default, and the budget and the ledger priced it there.
+
   A config file whose `storage.default_storage_class` isn't a storage class
   still stops `upload --resume` (exit `2`), though the resume doesn't use it.
   Fix the file, pass the upload's own `--storage-class`, or resume it with
@@ -197,7 +208,12 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   started with, not the automatic choice, which can differ on another host. A
   `--shard-count` that disagrees exits `2`. Before v0.51.0 the count was chosen
   again, and a resume with a larger one wrote a manifest `verify` rejected
-  ("invalid shard ID").
+  ("invalid shard ID"). Since v0.52.0 a `create upload --resume` with a
+  `--shards` that disagrees exits `2` too
+  ([#1887](https://github.com/scttfrdmn/cargoship/issues/1887)), against the
+  count the local resume state records, or, with no state on this host, the
+  one the partial manifest records. Before, it kept the upload's count and
+  ignored the flag.
 - **The version it builds on** (since v0.52.0). An upload started with
   `--incremental` resumes as a version of the upload its `--prev-manifest`
   named, and a full upload resumes as a full one. An `upload --resume` whose
@@ -393,6 +409,13 @@ when it started and was last saved, and its status. An upload is complete only o
 its final manifest is written. One that stored every file but was interrupted
 before that shows `Every file stored; resume writes the final manifest`: resume it
 to write the manifest.
+
+A resumed run, whether `cargoship resume` or `upload --resume`, keeps saving the
+upload's local state as it goes, so `resume list` shows how far the latest run
+got. The state keeps the settings and start time the upload was started with,
+and a save never records less progress than the state already holds. Before
+v0.52.0 a resumed run saved no local state, so `resume list`, and the prompt's
+1% rule, showed the first run's progress however far later runs got.
 
 A run that stored every file but whose final manifest's write failed with
 nothing stored, as when S3 answers `AccessDenied`, keeps its state too since

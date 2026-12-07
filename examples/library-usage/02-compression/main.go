@@ -138,10 +138,12 @@ func displayFileDetails(file *manifest.FileEntry, m *manifest.Manifest) {
 	fmt.Printf("Modified:     %s\n", file.ModTime.Format("2006-01-02 15:04:05"))
 	fmt.Println()
 
-	// Find the chunk this file is in
+	// Find the chunk this file is in, by the key the file names: a chunk ID
+	// is unique only among one upload's chunks, and a manifest dataset prune
+	// compacted holds several chunks with the same ID (#1930)
 	var chunkEntry *manifest.ChunkEntry
 	for i := range m.Chunks {
-		if m.Chunks[i].ID == file.ChunkID {
+		if m.Chunks[i].S3Key == file.S3Key {
 			chunkEntry = &m.Chunks[i]
 			break
 		}

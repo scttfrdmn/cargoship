@@ -106,8 +106,11 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 	if config.LocalStateSaveInterval == 0 {
 		config.LocalStateSaveInterval = 30 * time.Second
 	}
-	// EnableLocalState defaults to true if using real S3
-	if config.UseRealS3 && !config.ResumeMode {
+	// EnableLocalState defaults to true if using real S3. #1722: a resumed run
+	// too; it was off in ResumeMode, so a resumed run never saved its
+	// progress, and `resume list` and the prompt's <1% rule read the first
+	// run's however far the resumed one got.
+	if config.UseRealS3 {
 		config.EnableLocalState = true
 	}
 
@@ -345,10 +348,37 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 	// #1011: it records the upload's settings so `cargoship resume` rebuilds the
 	// same upload.
 	if config.EnableLocalState && config.UseRealS3 {
-		p.uploadState = NewUploadState(config)
+		p.uploadState = localUploadState(config)
 	}
 
 	return p, nil
+}
+
+// localUploadState returns the local resume state this run saves (#119). A
+// resumed run continues the one the upload saved (#1722), so the settings and
+// start time recorded then are kept and the progress becomes this run's. It
+// starts a new state when none is saved here (the upload was started on
+// another host), and, with a warning, when the saved one can't be read or
+// records another source or destination. A run that resumes nothing, the
+// #1439 one under a resume ID with no saved progress in S3 included, starts a
+// new state.
+func localUploadState(config *PipelineConfig) *resume.UploadState {
+	if !config.ResumeMode || config.ResumeUploadID == "" {
+		return NewUploadState(config)
+	}
+	st, err := resume.LoadState(config.ResumeUploadID)
+	switch {
+	case err == nil && st.Bucket == config.S3Bucket && st.Prefix == config.S3Prefix &&
+		sameSourcePath(st.SourceDir, config.SourcePath):
+		return st
+	case err == nil:
+		fmt.Fprintf(os.Stderr, "⚠️  The local resume state of upload %s records another source or destination, so "+
+			"this run saves a new one\n", config.ResumeUploadID)
+	case resume.StateExists(config.ResumeUploadID):
+		fmt.Fprintf(os.Stderr, "⚠️  Can't read the local resume state of upload %s (%v), so this run saves a new one\n",
+			config.ResumeUploadID, err)
+	}
+	return NewUploadState(config)
 }
 
 // Run executes the pipeline
@@ -1573,7 +1603,7 @@ func (p *Pipeline) markInterrupted(ctx context.Context, result *Result, err erro
 // nothing never had one, so a failed run with cleanup off kept its chunks and
 // its partial manifest and no local state, and `cargoship resume <id>` said
 // "state file not found". It is saved here as the interrupted run's is
-// (saveInterruptedState). A resumed run keeps none of its own (ResumeMode).
+// (saveInterruptedState). A resumed run saves the state it continues (#1722).
 //
 // #1899: it runs too when every file was stored (allStored) and the final
 // manifest's write failed with nothing stored at its key, as when S3 refuses
@@ -1615,6 +1645,13 @@ func (p *Pipeline) keepResumeState(ctx context.Context, allStored bool) {
 // recordTransferMode notes in the local resume state whether this upload stores
 // its files directly or in chunks (#1282). The first save happens once the
 // first chunk or file is stored, after this.
+//
+// A state with no settings is one saved before #1011 recorded them, which a
+// resumed run continues (#1722). It records none: settings holding only the
+// mode read as settings recorded with their zero values, so a resume of the
+// upload took it as started without --auto-tier, and refused one with it. A
+// resume of such a state takes the mode from what its partial manifest stored
+// (keepStoredTransferMode, #1338).
 func (p *Pipeline) recordTransferMode(direct bool) {
 	if p.uploadState == nil {
 		return
@@ -1627,7 +1664,7 @@ func (p *Pipeline) recordTransferMode(direct bool) {
 	defer p.uploadStateMu.Unlock()
 	st := p.uploadState.(*resume.UploadState)
 	if st.Settings == nil {
-		st.Settings = &resume.UploadSettings{}
+		return
 	}
 	st.Settings.TransferMode = mode
 }
@@ -1681,25 +1718,43 @@ func (p *Pipeline) interruptSaveBound() time.Duration {
 func (p *Pipeline) saveInterruptedState(ctx context.Context) {
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.interruptSaveBound())
 	defer cancel()
-	saved := false
+	partial, local := false, false
 	if p.config.EnablePartialManifest && p.manifestBuilder != nil && p.config.UseRealS3 {
 		if err := p.savePartialManifest(saveCtx); err != nil {
 			fmt.Printf("Warning: failed to save the partial manifest for resume: %v\n", err)
 		} else {
-			saved = true
+			partial = true
 		}
 	}
 	if p.config.EnableLocalState && p.uploadState != nil {
 		if err := p.saveLocalState(); err != nil {
 			fmt.Printf("Warning: failed to save the local resume state: %v\n", err)
 		} else {
-			saved = true
+			local = true
 		}
 	}
-	if saved {
-		fmt.Printf("\nUpload %s interrupted: the chunks stored so far are kept and the resume state is saved; "+
-			"run the same command with --resume to continue it\n", p.config.UploadID)
+	if msg := interruptedMessage(p.config.UploadID, partial, local); msg != "" {
+		fmt.Print(msg)
 	}
+}
+
+// interruptedMessage is what an interrupted run prints, given which of its
+// resume states it saved: the partial manifest in S3, and the local state (a
+// sync saves no partial manifest). #1722: it said "the resume state is saved"
+// when only the partial manifest was, as on every resumed run, which saved
+// no local state.
+func interruptedMessage(uploadID string, partial, local bool) string {
+	var saved string
+	switch {
+	case local:
+		saved = "the resume state is saved"
+	case partial:
+		saved = "its partial manifest is saved in S3, but its local resume state isn't"
+	default:
+		return ""
+	}
+	return fmt.Sprintf("\nUpload %s interrupted: the chunks stored so far are kept and %s; "+
+		"run the same command with --resume to continue it\n", uploadID, saved)
 }
 
 // savePartialManifestPeriodically saves the partial manifest to S3 once the
@@ -1918,17 +1973,38 @@ func (p *Pipeline) saveLocalState() error {
 	// Update progress from pipeline tracker. #1438: the totals were never set,
 	// so every state recorded 0 of 0, and the completed counts included failed
 	// and cancelled chunks. Both are now the scan's and the stored chunks'.
+	//
+	// #1722: a resumed run continues the state an earlier run saved, and until
+	// its scan and the chunks it skips catch up, its counts are below the
+	// recorded ones. A save never moves them back: `resume list` and the
+	// prompt's <1% rule read them. A fresh run's counts only grow.
+	// (The package's own max takes ints.)
+	atLeast := func(recorded *int64, now int64) {
+		if now > *recorded {
+			*recorded = now
+		}
+	}
 	p.progress.mu.RLock()
-	state.TotalFiles = p.progress.progress.TotalFiles
-	state.TotalBytes = p.progress.progress.TotalBytes
-	state.CompletedFiles = p.progress.progress.StoredFiles
-	state.CompletedBytes = p.progress.progress.StoredBytes
+	atLeast(&state.TotalFiles, p.progress.progress.TotalFiles)
+	atLeast(&state.TotalBytes, p.progress.progress.TotalBytes)
+	atLeast(&state.CompletedFiles, p.progress.progress.StoredFiles)
+	atLeast(&state.CompletedBytes, p.progress.progress.StoredBytes)
 	p.progress.mu.RUnlock()
 	// #1825: and the access times the scan has tiered the files by so far.
+	// #1729 review, F1: over the ones the state records. A resumed run
+	// continues its upload's state (#1722), and its scan makes the records
+	// again only as it goes, so replacing them dropped those of every file it
+	// hadn't reached yet. The next resume tiered those by their current access
+	// times, which the earlier runs' reads refreshed: it chunked them otherwise
+	// and stored them again in other classes. The run's record of a file it
+	// has scanned replaces the state's, as of one that changed since.
 	if s := state.Settings; s != nil && s.Tier != nil {
 		p.accessRecordsMu.Lock()
 		if len(p.accessRecords) > 0 {
-			s.Tier.AccessRecords = maps.Clone(p.accessRecords)
+			merged := make(map[string]string, len(s.Tier.AccessRecords)+len(p.accessRecords))
+			maps.Copy(merged, s.Tier.AccessRecords)
+			maps.Copy(merged, p.accessRecords)
+			s.Tier.AccessRecords = merged
 		}
 		p.accessRecordsMu.Unlock()
 	}
@@ -1949,8 +2025,9 @@ func (p *Pipeline) saveLocalState() error {
 // modification time, size and identity st, the scan's stat, gives of the file,
 // for the local resume state. A resume tiers the file by it while it is the
 // same file (#1825, #1835 review). Only a tier-aware run that keeps a state
-// records them: a resumed run keeps none of its own, so its upload's first
-// run's stay. p may be nil.
+// records them. A resumed run continues its upload's state (#1722), and
+// records the access times it tiered by, which for a file the state records
+// are the recorded ones, so they stay. p may be nil.
 func (p *Pipeline) recordAccessTime(rel string, atime time.Time, st scanStat) {
 	if p == nil || p.uploadState == nil || rel == "" || atime.IsZero() ||
 		p.config.TierSelector == nil || !p.config.TierSelector.Enabled {
@@ -1974,11 +2051,13 @@ func (p *Pipeline) deleteLocalState() {
 		uploadID = p.uploadState.(*resume.UploadState).UploadID
 		p.uploadStateMu.Unlock()
 	case p.config.ResumeUploadID != "" && p.config.UploadID == p.config.ResumeUploadID:
-		// #1244: a resumed run keeps no state of its own; the file is the
-		// interrupted run's. Left behind once the upload completed, it made the
-		// next `upload --resume` refuse the completed upload. #1439: also when
-		// the resume found no saved progress and ran as a fresh upload under the
-		// ID, which turns ResumeMode off; it keyed on ResumeMode.
+		// #1244: a run under its upload's ID with no state of its own
+		// (EnableLocalState off): the file is the interrupted run's. Left behind
+		// once the upload completed, it made the next `upload --resume` refuse
+		// the completed upload. #1439: also when the resume found no saved
+		// progress and ran as a fresh upload under the ID, which turns
+		// ResumeMode off; it keyed on ResumeMode. #1722: a resumed run with
+		// local state on continues that state, so the case above removes it.
 		uploadID = p.config.ResumeUploadID
 	}
 	if uploadID == "" {
