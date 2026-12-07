@@ -915,12 +915,22 @@ func isAccessDenied(err error) bool {
 }
 
 // isDenial reports whether e itself, not anything it wraps, is S3's access
-// denial: an API error coded AccessDenied or Forbidden, or an HTTP 403. Or
-// KMS's, AccessDeniedException (#1561): the write-only policy lets a writer
-// GET its own manifests, but its kms:Decrypt is only through S3, so KMS
-// refuses it the key of an --encrypt-manifest one. That manifest is as
-// unreadable to it as one S3 refuses, and its cache stands in, as it always
-// did; counting the refusal as any other failure failed every cycle.
+// denial: an API error coded AccessDenied, or Forbidden, the code of a HEAD's
+// 403, which has no body to say why. Or KMS's, AccessDeniedException (#1561):
+// the write-only policy lets a writer GET its own manifests, but its
+// kms:Decrypt is only through S3, so KMS refuses it the key of an
+// --encrypt-manifest one. That manifest is as unreadable to it as one S3
+// refuses, and its cache stands in, as it always did; counting the refusal as
+// any other failure failed every cycle.
+//
+// #1778: an S3 error is judged by its code alone. The comment said any HTTP
+// 403 was a denial, but S3's *s3shared.ResponseError unwraps straight to the
+// API error, past the *awshttp.ResponseError it embeds, so the status check
+// below never sees one; it matches only a bare *awshttp.ResponseError, as
+// another service's client may return. That is what keeps a 403 that is no
+// refused permission (SignatureDoesNotMatch, RequestTimeTooSkewed,
+// InvalidAccessKeyId) from being taken for one, as #1777's s3:ListBucket
+// remedy relies on.
 func isDenial(e error) bool {
 	if apiErr, ok := e.(smithy.APIError); ok {
 		switch apiErr.ErrorCode() {

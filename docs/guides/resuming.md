@@ -231,8 +231,9 @@ check it the same way
   or not the upload resumed is encrypted. Before the resume uploads anything:
   - if listing the versions is denied, the resume exits `1` without uploading
     anything, names the permission the check needs (`s3:ListBucket` on the
-    destination's `uploads/`), and keeps the local state: grant it, then run
-    the resume again;
+    destination's `<prefix>/uploads/` and on the legacy `<prefix>//uploads/`,
+    where versions before v0.44.0 stored some manifests), and
+    keeps the local state: grant it, then run the resume again;
   - if the listing fails otherwise (a `503 SlowDown`, a timeout), or some
     versions can't be read, it warns and goes on.
 

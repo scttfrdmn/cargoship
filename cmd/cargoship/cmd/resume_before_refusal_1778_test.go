@@ -1,0 +1,57 @@
+package cmd
+
+import (
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
+)
+
+// TestBeforeRefusal pins #1778 nit 2: of the refusals of the version check
+// before a resume uploads anything, only a number another upload holds shows
+// the resume can't complete, so only it abandons the resume, removing the
+// local state and saying to delete what the upload stored. Every refusal but
+// a denied listing was abandoned, so one the check gave later would have
+// removed the state of a resume that could still complete.
+func TestBeforeRefusal(t *testing.T) {
+	for i, tc := range []struct {
+		name      string
+		err       func(id string) error
+		abandoned bool
+	}{
+		{"a number another upload holds", func(id string) error {
+			return &versionTakenError{uploadID: id, datasetID: "d", ordinal: 3,
+				taken: &manifest.Manifest{UploadID: "other", VersionOrdinal: 3}}
+		}, true},
+		{"a denied listing", func(id string) error {
+			return &versionUnlistedError{uploadID: id, datasetID: "d", ordinal: 3, bucket: "b", prefix: "p",
+				err: errors.New("cargoship-test 1778: AccessDenied")}
+		}, false},
+		{"any other refusal", func(string) error {
+			return errors.New("cargoship-test 1778: a refusal the check may give later")
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := fmt.Sprintf("20261206-1778%012d", i)
+			state := &resume.UploadState{UploadID: id, Bucket: "b", Prefix: "p", StartTime: time.Now()}
+			require.NoError(t, resume.SaveState(state))
+			t.Cleanup(func() { _ = resume.DeleteState(id) })
+			refusal := tc.err(id)
+
+			err := beforeRefusal(refusal, state)
+			require.ErrorIs(t, err, refusal)
+			assert.Equal(t, !tc.abandoned, resume.StateExists(id), "the local state is kept unless abandoned")
+			if tc.abandoned {
+				assert.ErrorContains(t, err, "its local resume state was removed")
+				return
+			}
+			assert.Equal(t, refusal, err, "the refusal is returned as it is")
+		})
+	}
+}
