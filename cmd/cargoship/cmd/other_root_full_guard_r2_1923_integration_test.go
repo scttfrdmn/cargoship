@@ -72,7 +72,9 @@ func TestRunOneSync_ARemovedRecordStillGoesThrough(t *testing.T) {
 	require.NoError(t, err)
 	record := p.manifestCache.LastScanPath(cacheKeyFor(p))
 	require.FileExists(t, record)
-	require.FileExists(t, record+".lock")
+	fi, err := os.Stat(record + ".lock")
+	require.NoError(t, err)
+	assert.Positive(t, fi.Size(), "the lock is marked once the record is saved (#1928 review round 3)")
 
 	removeFiles(t, src, 0, 6)
 	expireToAFullVersion(t, e, p)
@@ -118,12 +120,17 @@ func TestRunOneSync_AChainOfTwoRootsRefusedAgainstTheCountNamesTheCap(t *testing
 	assert.ErrorContains(t, err, "for this one cycle (100 turns it off), and put it back once the full version is "+
 		"written: deleting the record of that count doesn't get past this refusal")
 
-	// The reset it named: refused again, against the dataset.
+	// The reset it named: refused again, against the dataset. #1928 review
+	// round 3 (N3): with no count, the refusal names raising the cap too.
 	require.NoError(t, os.Remove(capErr.LastScanRecord))
 	_, err = runOneSync(ctx, p)
 	require.ErrorAs(t, err, &capErr, "refused again")
+	t.Log(err)
 	assert.Empty(t, capErr.LastScanRecord, "against the dataset")
 	assert.Equal(t, 4, capErr.PreviousFiles, "B's files only")
+	assert.ErrorContains(t, err, "for this one cycle (100 turns it off), and put it back once the full version is "+
+		"written: a full version in place of a chain of two roots, with no count of this writer's to check it "+
+		"against, is checked against the dataset, so there is no record to delete")
 }
 
 // TestRunOneSync_ALegacyChainsFullVersionIsCheckedAgainstTheDataset pins

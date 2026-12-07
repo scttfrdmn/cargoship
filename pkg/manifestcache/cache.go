@@ -572,10 +572,16 @@ func olderIdentity(raw json.RawMessage) (*manifest.Manifest, bool) {
 // entry's lock file, its LastScan and that record's lock file, and its
 // Rewrites (#1758 round 5). A missing one is not an error. It is for a
 // source no cycle runs for: the locks stay behind while cycles run
-// (lastScanLockSuffix, entryLockSuffix).
+// (lastScanLockSuffix, entryLockSuffix). #1928 review round 3: the
+// record's lock, which marks that a record was written (LastScanWritten), is
+// unmarked first and removed last, so a Delete that stops part way leaves k
+// reading as never written, not as reset.
 func (s *Store) Delete(k Key) error {
+	if err := s.unmarkLastScan(k); err != nil {
+		return fmt.Errorf("manifestcache: delete entry: %w", err)
+	}
 	for _, path := range []string{filepath.Join(s.dir, k.filename()), s.entryLockPath(k), s.LastScanPath(k),
-		s.lastScanLockPath(k), s.RewritesPath(k)} {
+		s.RewritesPath(k), s.lastScanLockPath(k)} {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("manifestcache: delete entry: %w", err)
 		}

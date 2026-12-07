@@ -383,10 +383,13 @@ records anything, `--dry-run` included, and exits `1` when:
     can't be read, the full version is checked against the dataset instead,
     as `sync --force` checks one, and a refusal names the record to delete
     ([#1923](https://github.com/scttfrdmn/cargoship/issues/1923)). So is one
-    with no count ever recorded, as on the first cycle after an upgrade from a
-    release before v0.52.0, and its refusal says to raise the cap for one
-    cycle, since there is no record to delete. Only a record you deleted
-    leaves the full version checked for an empty source alone
+    with no count ever recorded, as on the first cycle of any kind after an
+    upgrade from a release before v0.52.0, and its refusal says to raise the
+    cap for one cycle, since there is no record to delete. Until a count is
+    recorded, a cycle whose scan the dataset would refuse as a full version,
+    such as a partly mounted source's with no changes, records none, and its
+    heartbeat warns. Only a record you deleted leaves the full version checked
+    for an empty source alone
     ([No count recorded](/enterprise/ghost-ship#no-count-recorded)).
 
 ```text

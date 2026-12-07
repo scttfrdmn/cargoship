@@ -67,22 +67,72 @@ func (s *Store) LastScanPath(k Key) string {
 // It stays behind: removing it while a cycle holds it would let the next
 // cycle lock a new file beside it. It is also the mark that a record was
 // written for its key here (LastScanWritten, #1928 review round 2), so
-// nothing but Delete, for a source no cycle runs for, removes it.
+// nothing but Delete, for a source no cycle runs for, removes it, and Delete
+// removes it last.
 const lastScanLockSuffix = ".lastscan.lock"
+
+// lastScanWrittenMark is what UpdateLastScan writes into a record's lock file
+// once the record is saved (LastScanWritten).
+const lastScanWrittenMark = "1\n"
 
 // LastScanWritten reports whether a LastScan was ever written for k in this
 // store (#1928 review round 2). UpdateLastScan, which every cycle's write
-// goes through, creates the record's lock file before it writes, and the
-// lock stays, so a record that is missing beside it was removed, as the
-// reset a refusal names removes it. A record missing with no lock beside it
-// was never written here: as on the first cycle after an upgrade from a
-// release before v0.52.0, after the cache volume was recreated, or for a
-// watch path whose spelling, and so its key, changed (#1717). A lock that
-// can't be checked counts as none, so the full version is checked against
-// the dataset, failing closed.
+// goes through, writes a mark into the record's lock file once the record is
+// saved, and the lock stays, so a record that is missing beside a marked
+// lock was removed, as the reset a refusal names removes it. A record
+// missing with no marked lock beside it was never written here: as on the
+// first cycle after an upgrade from a release before v0.52.0, after the
+// cache volume was recreated, or for a watch path whose spelling, and so its
+// key, changed (#1717). #1928 review round 3: the lock alone, which
+// UpdateLastScan creates before it saves, marked the record written, so a
+// crash or a full disk between the two read as a reset. A lock that is empty,
+// not a regular file, or can't be checked counts as none, so the full
+// version is checked against the dataset, failing closed.
 func (s *Store) LastScanWritten(k Key) bool {
-	_, err := os.Lstat(s.lastScanLockPath(k))
-	return err == nil
+	fi, err := os.Lstat(s.lastScanLockPath(k))
+	return err == nil && fi.Mode().IsRegular() && fi.Size() > 0
+}
+
+// markLastScanWritten writes the mark LastScanWritten checks into path, k's
+// lock, which lock holds: nil on a platform with no lock (lockRecord), where
+// the file is written by its name.
+func markLastScanWritten(lock *os.File, path string) error {
+	if lock == nil {
+		return os.WriteFile(path, []byte(lastScanWrittenMark), 0o600)
+	}
+	if fi, err := lock.Stat(); err == nil && fi.Size() > 0 {
+		return nil
+	}
+	_, err := lock.WriteAt([]byte(lastScanWrittenMark), 0)
+	return err
+}
+
+// unmarkLastScan empties k's lock, under the lock, so k reads as never
+// written (#1928 review round 3): Delete does it first, so a Delete that
+// stops part way, between the record and the lock, doesn't leave a marked
+// lock with no record beside it, which reads as a reset. A lock that isn't a
+// marked regular file is left as it is.
+func (s *Store) unmarkLastScan(k Key) error {
+	path := s.lastScanLockPath(k)
+	if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 {
+		return nil
+	}
+	lock, err := lockRecord(path)
+	if err != nil {
+		return fmt.Errorf("manifestcache: lock last scan: %w", err)
+	}
+	if lock == nil {
+		err = os.Truncate(path, 0)
+	} else {
+		err = lock.Truncate(0)
+	}
+	if uerr := unlockRecord(lock); err == nil {
+		err = uerr
+	}
+	if err != nil {
+		return fmt.Errorf("manifestcache: unmark last scan: %w", err)
+	}
+	return nil
 }
 
 // maxLastScanBytes bounds what a record's read takes in. A record is a few
@@ -141,9 +191,9 @@ func (s *Store) LoadLastScan(k Key) (LastScan, bool, error) {
 // directory, as two agents for one writer would, can't write over each
 // other's change (#1639 round 4). update gets the record on disk, and false
 // when there is none or it can't be used (the cycle reported that when it
-// loaded it), and returns the record to write and whether to write it. The
-// lock file it creates marks that a record was written (LastScanWritten):
-// its callers write one whenever there is none.
+// loaded it), and returns the record to write and whether to write it. Once
+// the record is saved, it marks the lock file, which marks that a record was
+// written (LastScanWritten); the lock alone doesn't.
 func (s *Store) UpdateLastScan(k Key, update func(cur LastScan, ok bool) (LastScan, bool)) (err error) {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return fmt.Errorf("manifestcache: create cache dir: %w", err)
@@ -166,7 +216,13 @@ func (s *Store) UpdateLastScan(k Key, update func(cur LastScan, ok bool) (LastSc
 		return nil
 	}
 	next.Key = k
-	return s.SaveLastScan(next)
+	if err := s.SaveLastScan(next); err != nil {
+		return err
+	}
+	if err := markLastScanWritten(lock, s.lastScanLockPath(k)); err != nil {
+		return fmt.Errorf("manifestcache: mark last scan written: %w", err)
+	}
+	return nil
 }
 
 // SaveLastScan records ls as its key's LastScan. It writes a new file, 0600
