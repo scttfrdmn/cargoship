@@ -23,6 +23,14 @@ import (
 // which names the chunk at its old key.
 func rebalancedVersion(t *testing.T, e *uploadEmulator, prefix string) (src string, want map[string]string, id, prev string) {
 	t.Helper()
+	return rebalancedVersionWith(t, e, prefix, nil)
+}
+
+// rebalancedVersionWith is rebalancedVersion that runs beforeBalance, if not
+// nil, on the upload just before the rebalance.
+func rebalancedVersionWith(t *testing.T, e *uploadEmulator, prefix string, beforeBalance func(id string)) (src string,
+	want map[string]string, id, prev string) {
+	t.Helper()
 	want = map[string]string{}
 	for i := range 2 {
 		buf := make([]byte, 16*1024)
@@ -38,6 +46,9 @@ func rebalancedVersion(t *testing.T, e *uploadEmulator, prefix string) (src stri
 	saved, err := manifest.LoadManifestFromFile(prev)
 	require.NoError(t, err)
 	require.Len(t, saved.Chunks, 1, "2 files over 4 shards is one chunk, which the rebalance moves")
+	if beforeBalance != nil {
+		beforeBalance(id)
+	}
 
 	out, err := e.balance(t, prefix, id, nil, "--execute")
 	require.NoError(t, err, out)
