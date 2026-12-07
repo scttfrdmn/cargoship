@@ -473,6 +473,62 @@ func TestPlanReconcile_DoesntAdoptWhatClosedRecently(t *testing.T) {
 	assert.Equal(t, []ReconcileCode{ReconcileAdopted}, codesOf(rep))
 }
 
+// TestPlanReconcile_DoesntAdoptWhatClosedRecentlyElsewhere (#1903 N1): an
+// entry of the upload closed, whole or in part, within --min-age, or closed
+// and recorded within it, keeps its data from being adopted whatever its
+// location: also when it has none, or another, and isn't grouped under the
+// location listed. The listing may predate the delete, prune or scuttle that
+// closed it, and that entry may be the one that stood for this data. Closed
+// before --min-age, it is adopted.
+func TestPlanReconcile_DoesntAdoptWhatClosedRecentlyElsewhere(t *testing.T) {
+	within, before := reconcileAt.Add(-time.Minute), reconcileAt.Add(-time.Hour)
+	whole := func(at time.Time) AccrualClose {
+		return AccrualClose{ID: "del", At: at, Whole: true, Reason: CloseDelete}
+	}
+	for _, tc := range []struct {
+		name     string
+		location string
+		close    AccrualClose
+		adopted  bool
+	}{
+		{"no location, closed within --min-age", "", whole(within), false},
+		{"another location, closed within --min-age", "s3://other/p", whole(within), false},
+		{"a bad location, closed within --min-age", "other/p", whole(within), false},
+		{"another location, partly closed within --min-age", "s3://other/p",
+			AccrualClose{ID: "prune", At: within, RemainingBytes: gib / 2, RemainingObjects: 1, Reason: ClosePrune}, false},
+		// Recorded within --min-age, and closed by a writer whose clock was
+		// behind: closed at its start, which is recent.
+		{"no location, recorded within --min-age, closed before it", "", whole(before.Add(-time.Hour)), false},
+		{"no location, closed before --min-age", "", whole(before), true},
+		{"another location, closed before --min-age", "s3://other/p", whole(before), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := locatedEntry("a", "p", config.StorageClassGlacierIR, gib, gib, 1)
+			e.Location, e.Closes = tc.location, []AccrualClose{tc.close}
+			if tc.close.At.Before(before) {
+				e.Start, e.AccrueFrom = within, within
+			}
+			// Another open entry's location is listed, without --location, and
+			// up-a's data is under it.
+			other := locatedEntry("b", "p", config.StorageClassStandard, gib, gib, 1)
+			listing := []ReconcileListing{listingAt(testLocation, map[string]ListedUpload{
+				e.UploadID:     storedUpload(dataIn("GLACIER_IR", gib, 1)),
+				other.UploadID: storedUpload(dataIn("STANDARD", gib, 1)),
+			})}
+			out, rep := planOf(t, ReconcileRequest{MinAge: DefaultReconcileMinAge, Listings: listing, Project: "p", Adopt: true}, e, other)
+			if tc.adopted {
+				assert.Equal(t, []ReconcileCode{ReconcileAdopted}, codesOf(rep), "closed long ago, its data is adopted")
+				return
+			}
+			assert.Empty(t, rep.Changes, "nothing adopted")
+			assert.Len(t, out.Entries, 2)
+			require.Len(t, rep.Untracked, 1)
+			assert.Equal(t, ReconcileRecent, rep.Untracked[0].Code)
+			assert.Equal(t, e.UploadID, rep.Untracked[0].UploadID)
+		})
+	}
+}
+
 // TestPlanReconcile_ProjectScope: with a project, only its entries change,
 // and another project's upload isn't untracked.
 func TestPlanReconcile_ProjectScope(t *testing.T) {

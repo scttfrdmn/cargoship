@@ -515,8 +515,9 @@ func (mq *ManifestQuery) ListFiles(pattern string) []FileEntry {
 	}
 
 	var matches []FileEntry
+	rd := readingOf(mq.manifest.SourcePath, mq.manifest.Files)
 	for _, file := range mq.manifest.Files {
-		if mq.matchesPattern(pattern, file.Path) {
+		if mq.matchesPattern(rd, pattern, file.Path) {
 			matches = append(matches, file)
 		}
 	}
@@ -524,8 +525,8 @@ func (mq *ManifestQuery) ListFiles(pattern string) []FileEntry {
 }
 
 // matchesPattern reports whether p, a recorded path, matches pattern as
-// ListFiles matches it.
-func (mq *ManifestQuery) matchesPattern(pattern, p string) bool {
+// ListFiles matches it. rd is how the manifest's paths are read (readingOf).
+func (mq *ManifestQuery) matchesPattern(rd pathReading, pattern, p string) bool {
 	if ok, err := filepath.Match(pattern, p); err == nil && ok {
 		return true
 	}
@@ -534,9 +535,10 @@ func (mq *ManifestQuery) matchesPattern(pattern, p string) bool {
 		return true
 	}
 	// The path relative to the source, in slash form. A Windows source's
-	// paths are slashed first, as restore lays them out (#1047).
+	// paths are slashed first, as restore lays them out (#1047), judged as
+	// restore judges them (pathReading, #1836).
 	src, entry := mq.manifest.SourcePath, p
-	if windowsSourcePath(src) || (src == "" && windowsSourcePath(p)) {
+	if rd.windowsFile(p) {
 		src, entry = strings.ReplaceAll(src, `\`, "/"), strings.ReplaceAll(p, `\`, "/")
 	}
 	rel := filepath.ToSlash(RelativeToSource(src, entry))

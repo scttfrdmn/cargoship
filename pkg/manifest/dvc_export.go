@@ -115,12 +115,13 @@ func (m *Manifest) GenerateDVCFiles(outputDir string, opts *DVCGenerateOptions) 
 	defer func() { _ = root.Close() }()
 
 	written := 0
+	rd := readingOf(m.SourcePath, m.Files)
 	for _, entry := range m.Files {
 		if entry.ContentHash == "" {
 			continue // no MD5 → skip; dvc status would be useless
 		}
 
-		rel, err := dvcRelPath(m.SourcePath, entry.Path)
+		rel, err := dvcRelPath(rd, entry.Path)
 		if err != nil {
 			return written, err
 		}
@@ -137,9 +138,18 @@ func (m *Manifest) GenerateDVCFiles(outputDir string, opts *DVCGenerateOptions) 
 // directory: the entry's path relative to the upload's source, slash-separated.
 // An entry with a ".." segment, or nothing left after cleaning, is refused
 // rather than remapped (#916).
-func dvcRelPath(sourcePath, entryPath string) (string, error) {
-	rel := filepath.ToSlash(RelativeToSource(sourcePath, entryPath))
+//
+// A Windows writer's path, as restore judges one (rd, the version's
+// pathReading), has its `\` read as a separator on any OS and its drive
+// dropped, as restore lays it out (#1836). On POSIX, `C:\data\x.txt` was one
+// name.
+func dvcRelPath(rd pathReading, entryPath string) (string, error) {
+	win := rd.windowsFile(entryPath)
+	rel := filepath.ToSlash(RelativeToSource(slashed(win, rd.root), slashed(win, entryPath)))
 	rel = strings.TrimPrefix(rel, filepath.ToSlash(filepath.VolumeName(rel)))
+	if win {
+		rel = trimDrive(rel)
+	}
 	rel = strings.TrimLeft(rel, "/")
 	var clean []string
 	for _, seg := range strings.Split(rel, "/") {
@@ -157,18 +167,29 @@ func dvcRelPath(sourcePath, entryPath string) (string, error) {
 	return strings.Join(clean, "/"), nil
 }
 
-// DVCLocalPath returns where the local copy of the entry at entryPath lies under
-// localRoot: at the entry's path relative to the upload's source, as dvc export
-// places its .dvc file (#984). Entries record the absolute path walked at
-// upload, so joining one onto localRoot named a file that never exists. An
-// entry dvc export would refuse (a ".." segment, or no usable path) is refused
-// here too.
-func DVCLocalPath(sourcePath, localRoot, entryPath string) (string, error) {
-	rel, err := dvcRelPath(sourcePath, entryPath)
-	if err != nil {
-		return "", err
+// DVCLocalPath returns where the local copy of the entry of m at entryPath
+// lies under localRoot: at the entry's path relative to the upload's source,
+// as dvc export places its .dvc file (#984). Entries record the absolute path
+// walked at upload, so joining one onto localRoot named a file that never
+// exists. An entry dvc export would refuse (a ".." segment, or no usable
+// path) is refused here too. It reads every path m records to judge one
+// under a root of "." or none, as dvc export does (#1886 review round 2), so
+// for many paths use DVCLocalPathFunc.
+func DVCLocalPath(m *Manifest, localRoot, entryPath string) (string, error) {
+	return DVCLocalPathFunc(m, localRoot)(entryPath)
+}
+
+// DVCLocalPathFunc returns DVCLocalPath for m and localRoot, judging how m's
+// paths are read once, for each path of m it is called with.
+func DVCLocalPathFunc(m *Manifest, localRoot string) func(entryPath string) (string, error) {
+	rd := readingOf(m.SourcePath, m.Files)
+	return func(entryPath string) (string, error) {
+		rel, err := dvcRelPath(rd, entryPath)
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(localRoot, filepath.FromSlash(rel)), nil
 	}
-	return filepath.Join(localRoot, filepath.FromSlash(rel)), nil
 }
 
 // writeDVCFile creates the .dvc sidecar for one FileEntry at rel+".dvc" inside
