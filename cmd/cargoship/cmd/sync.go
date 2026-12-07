@@ -2001,17 +2001,77 @@ func previousManifestReadError(bucket, prefix string, err error) error {
 // them (#1849). A full version doesn't get past them: `sync --force` goes through once,
 // starting a new dataset, but the next run lists the manifests again and is
 // refused the same way, since an unreadable one may be the newest version.
-// Both sync and a ghostship cycle named that full version. The way is to make
-// each manifest readable, or to remove one that can't be repaired, which
-// gives up its version; `cargoship delete` then finds the rest of that
-// upload's objects by listing (#1563).
+// Both sync and a ghostship cycle named that full version.
+//
+// The way is to make each manifest readable. One a newer cargoship wrote
+// (manifest.ErrNeedsNewerCargoship) isn't damaged, so its way is that
+// cargoship, not its removal (#1849 review). One that can't be repaired can
+// be removed by hand. That gives up its version and, as the review found,
+// every later version that builds on it, since none of them restores
+// without it. Those are named, from the manifests that could be read. The
+// next run is then refused on their broken chain and names a full version,
+// which clears it. `cargoship delete` finds the rest of an upload's objects
+// by listing (#1563), and refuses one that a later version builds on, so
+// the versions given up go first, newest first.
 func unreadableManifestsWay(u *manifest.UnreadableManifestsError, every string) string {
-	return fmt.Sprintf("A full version doesn't get past this: every %s lists the manifests under s3://%s/%s and is "+
-		"refused while one can't be read, since it may be the newest version. Make each one readable: fix what refuses "+
-		"the read, as the error above says, or put back a readable copy of a damaged one, such as an earlier object "+
-		"version if the bucket keeps them. A manifest that can't be repaired can be removed by hand, which gives up its "+
-		"version; `cargoship delete s3://%s/%s<upload-id>` then removes the rest of that upload's objects, found by "+
-		"listing them", every, u.Bucket, u.ListPrefix, u.Bucket, u.ListPrefix)
+	var newer, other, givesUp []string
+	for _, m := range u.Manifests {
+		if errors.Is(m.Err, manifest.ErrNeedsNewerCargoship) {
+			newer = append(newer, m.UploadID)
+			continue
+		}
+		other = append(other, m.UploadID)
+		if len(m.Dependents) > 0 {
+			givesUp = append(givesUp, fmt.Sprintf("removing upload %s's gives up %s", m.UploadID,
+				uploadsNamed(m.Dependents)))
+		}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "A full version doesn't get past this: every %s lists the manifests under s3://%s/%s and is "+
+		"refused while one can't be read, since it may be the newest version.", every, u.Bucket, u.ListPrefix)
+	if len(newer) > 0 {
+		it, its, isnt := "it", "manifest", "it isn't"
+		if len(newer) > 1 {
+			it, its, isnt = "them", "manifests", "they aren't"
+		}
+		fmt.Fprintf(&b, " A newer cargoship wrote the %s of %s, as the error above says: run that cargoship, or a "+
+			"later one, to read %s. %s damaged, so don't remove %s.", its, uploadsNamed(newer), it,
+			strings.ToUpper(isnt[:1])+isnt[1:], it)
+	}
+	if len(other) == 0 {
+		return strings.TrimSuffix(b.String(), ".")
+	}
+	each := "each one"
+	if len(newer) > 0 {
+		each = "each of the others"
+	}
+	fmt.Fprintf(&b, " Make %s readable: fix what refuses the read, as the error above says, or put back a readable "+
+		"copy of a damaged one, such as an earlier object version if the bucket keeps them. A manifest that can't be "+
+		"repaired can be removed by hand, which gives up its version", each)
+	del := fmt.Sprintf("`cargoship delete s3://%s/%s<upload-id>`", u.Bucket, u.ListPrefix)
+	if len(givesUp) == 0 {
+		fmt.Fprintf(&b, "; %s then removes the rest of that upload's objects, found by listing them", del)
+		return b.String()
+	}
+	const show = 5
+	if len(givesUp) > show {
+		givesUp = append(givesUp[:show], fmt.Sprintf("and %d more", len(givesUp)-show))
+	}
+	fmt.Fprintf(&b, " and every later version that builds on it, since none of them restores without it: %s. "+
+		"The next %s is then refused on the broken chain of those versions, and names a full version, which clears "+
+		"it. %s removes the rest of an upload's objects, found by listing them, and refuses one that a later version "+
+		"builds on: delete the versions given up first, newest first, or pass --allow-dependents, which makes each "+
+		"upload its refusal names unrestorable", strings.Join(givesUp, "; "), every, del)
+	return b.String()
+}
+
+// uploadsNamed is uploadList that names at most manifest.MaxNamedSkipped of
+// ids, then a count of the rest.
+func uploadsNamed(ids []string) string {
+	if len(ids) == 1 {
+		return "upload " + ids[0]
+	}
+	return "uploads " + namedList(ids)
 }
 
 // syncResultError turns a pipeline run that returned no error but did not succeed

@@ -138,8 +138,13 @@ func TestSync_AFullVersionThatDropsExcludedFilesIsGuarded(t *testing.T) {
 	require.ErrorAs(t, err, &capErr)
 	assert.Contains(t, err.Error(), "new excludes")
 	assert.Contains(t, err.Error(), "raise the cap with --max-delete-percent")
+	assert.Contains(t, err.Error(), "75%, over the 50% cap")
 
-	require.NoError(t, e.sync(t, src, prefix, "--force", "--exclude", "*.tmp", "--max-delete-percent", "100"))
+	// #1849 review round 2: ghost-ship.md says to raise the cap a little
+	// above the percent reported, not to 100, which turns the check off.
+	require.Error(t, e.sync(t, src, prefix, "--force", "--exclude", "*.tmp", "--max-delete-percent", "74"),
+		"a cap below the percent reported still refuses it")
+	require.NoError(t, e.sync(t, src, prefix, "--force", "--exclude", "*.tmp", "--max-delete-percent", "80"))
 	vs := deletionTestVersions(t, e, prefix)
 	require.Len(t, vs, 2)
 	assert.Equal(t, []string{"a.txt"}, syncedPaths(t, e, prefix, vs[1]), "the full version leaves the excluded files out")

@@ -337,17 +337,27 @@ of the watch path's patterns as an `--exclude`, and its encryption
 which backed up the excluded files. If you ran that bare sync, its full version holds
 the files the patterns keep out, and the command now named leaves them out. When they
 are most of the dataset, the deletion guard refuses that full version (`refusing to
-upload a full version of … over the 50% cap`), and names new excludes as a cause: add
-`--max-delete-percent 100` to the command, once.
+upload a full version of … without N of the M files … (upload …; P%, over the 50%
+cap)`), and names new excludes as a cause. Check that the files it leaves out are the
+ones the patterns keep out, then add `--max-delete-percent` to the command, once, a
+little above the `P%` it reports: for 64%, `--max-delete-percent 70`. The guard still
+refuses a run whose source is missing more than that, which `--max-delete-percent 100`
+would let through, since 100 turns the check off.
 
 A manifest under the writer's prefix that can't be read is the exception: since v0.52.0
 the `cannot read the previous backup state` refusal for it names no full version
 ([#1849](https://github.com/scttfrdmn/cargoship/issues/1849)). Every cycle lists the
 manifests there and is refused while one can't be read, since it may be the newest
 version, so the full version went through and the next cycle failed the same way. Make
-the manifest readable, or remove one that can't be repaired, which gives up its
-version; `cargoship delete s3://…/uploads/<id>` then removes the rest of that upload's
-objects.
+the manifest readable. A manifest a newer cargoship wrote (`this archive needs a newer
+cargoship`) isn't damaged: run that cargoship, or a later one, and don't remove it. A
+damaged one that can't be repaired can be removed by hand, which gives up its version
+and every later version that builds on it, since none of them restores without it; the
+refusal names those versions. The next cycle is then refused on their broken chain, and
+names the full version, which clears it. `cargoship delete s3://…/uploads/<id>` removes
+the rest of an upload's objects, and refuses one that a later version builds on, so
+delete the versions given up first, newest first, or pass `--allow-dependents`, which
+makes the uploads its refusal names unrestorable.
 
 Changing `exclude_patterns` for a path that is already backed up stops those files
 being uploaded. If the agent runs with `ghostship run --track-deletes`, the next

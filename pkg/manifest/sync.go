@@ -711,6 +711,10 @@ func samePath(a, b string) bool {
 type UnreadableManifest struct {
 	UploadID string
 	Err      error
+	// Dependents are the uploads, among the manifests that could be read,
+	// whose chain runs through this one (DependentUploads): later versions
+	// that don't restore without it (#1849 review).
+	Dependents []string
 }
 
 // UnreadableManifestsError reports manifests that ListAllManifests listed but
@@ -856,6 +860,9 @@ func listAllManifests(ctx context.Context, s3Client *s3.Client, bucket, prefix s
 	}
 
 	if len(unreadable) > 0 {
+		for i := range unreadable {
+			unreadable[i].Dependents = DependentUploads(unreadable[i].UploadID, manifests)
+		}
 		return manifests, &UnreadableManifestsError{Bucket: bucket, ListPrefix: listPrefixes[0], Manifests: unreadable}
 	}
 	return manifests, nil
