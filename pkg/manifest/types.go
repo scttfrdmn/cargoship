@@ -78,14 +78,17 @@ type Manifest struct {
 	// builds on nothing, so this says which line of the dataset it continues:
 	// `dataset prune` judges a file it would drop by the versions that build
 	// on each copy (UnrecordedDrops), and a tombstone after this version says
-	// nothing of another fork's copy. `sync --force` records the HEAD it
-	// replaced only when that is the dataset's only head (OnlyHead); a fleet
-	// cycle's full version records the writer's own last version, as its
-	// manifest cache entry names it. Empty on any other version, when the
-	// version isn't known (a forked dataset, an entry at an older schema),
-	// and on every manifest written before v0.52.0. A full version that a
-	// sync wrote since v0.52.0 (TrackDeletes set) and records none continues
-	// nothing. Omitempty and inert; a reader that doesn't know it ignores it.
+	// nothing of another fork's copy. A sync records the HEAD it replaced
+	// (`sync --force`, or a chain of two roots or of legacy chunks) only when
+	// that is the dataset's only head (OnlyHead); a fleet cycle's full
+	// version records the writer's own last version, as its manifest cache
+	// names it, or, when the cycle read its versions from S3, the version it
+	// replaced only when that is the dataset's only head. Empty on any other
+	// version, when the version isn't known (a forked dataset, a cache entry
+	// at an older schema), and on every manifest written before v0.52.0. A
+	// full version that a sync wrote since v0.52.0 (TrackDeletes set) and
+	// records none continues nothing. Omitempty and inert; a reader that
+	// doesn't know it ignores it.
 	ReplacesManifestID string `json:"replaces_manifest_id,omitempty"`
 
 	// S3 location

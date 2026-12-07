@@ -365,6 +365,7 @@ version instead.
 				}
 				syncType = manifest.SyncTypeFull
 				replaced, stored = forcedPredecessor(ctx, store, root)
+				listed = stored // #1890 review round 4: every manifest, for manifest.OnlyHead
 				var fdErr error
 				if replacedDataset, fdErr = forcedDataset(ctx, replaced, stored, maxDeletePercent >= 100); fdErr != nil { // #1639
 					return fdErr
@@ -595,13 +596,14 @@ version instead.
 			// #1890 review round 3: it records the HEAD it replaced, so a
 			// prune knows which line of the dataset it continues. Round 4:
 			// only when that is the dataset's only head among every manifest
-			// listed. In a fork it may be another writer's tip, so the full
-			// version records none and continues nothing. A sync of a legacy
-			// chain (#1642) holds only that chain, and records none either.
+			// listed, for --force and for a full version in place of a chain
+			// of two roots (#1870) or of legacy chunks (#1642) alike. In a
+			// fork it may be another writer's tip, so the full version
+			// records none and continues nothing.
 			var replaces string
 			if id, ord, ok := manifest.NextFullVersion(ctx, replaced, stored); ok {
 				datasetID, versionOrdinal = id, ord
-				if force && manifest.OnlyHead(ctx, replaced, stored) {
+				if listed != nil && manifest.OnlyHead(ctx, replaced, listed) {
 					replaces = replaced.UploadID
 				}
 			}

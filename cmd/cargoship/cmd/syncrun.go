@@ -219,7 +219,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 			// it: diffed against, it would leave out what only that version
 			// stored. It names the dataset and the version, so the full
 			// version continues it (manifest.NextFullVersion, #1454).
-			prev.identity = previousManifest
+			prev.identity, prev.own = previousManifest, true
 			previousManifest = nil
 			syncType = manifest.SyncTypeFull
 			deltaSource = deltaSourceNone
@@ -343,7 +343,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	}
 	if rootWarning != "" {
 		parentWarning = joinWarnings(parentWarning, rootWarning)
-		prev.identity, previousManifest, parent = previousManifest, nil, nil
+		prev.identity, prev.own, previousManifest, parent = previousManifest, deltaSource == deltaSourceCache, nil, nil
 		syncType, deltaSource = manifest.SyncTypeFull, deltaSourceNone
 		if delta, err = manifest.ComputeDelta(localFiles, nil, opts); err != nil {
 			return nil, fmt.Errorf("compute delta: %w", err)
@@ -427,14 +427,21 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	// every version of the dataset stored, as `sync --force` does (#1454), so
 	// a full version in place of one of another root, or of a chain of two,
 	// isn't numbered as a version of a fork already is.
-	// #1890 review round 3: it records the version it replaced, the entry's,
-	// so a prune knows which line of the dataset it continues: this writer's
-	// own last version. An entry at an older schema gives only the dataset's
-	// identity, and records none, so the full version continues nothing
-	// (round 4).
+	// #1890 review round 3: it records the version it replaced, so a prune
+	// knows which line of the dataset it continues. Round 4: only when that
+	// is known to be this writer's line: its own last version, as its
+	// manifest cache names it, or, when the cycle read its versions from S3,
+	// the dataset's only head among every manifest listed (as for `sync
+	// --force`), since in a fork it may be another writer's tip. An entry at
+	// an older schema gives only the dataset's identity, and a cycle of a
+	// chain with legacy chunks lists none, so either records none, and the
+	// full version continues nothing.
 	var replaces string
 	if id, ord, ok := manifest.NextFullVersion(ctx, prev.identity, listed); previousManifest == nil && ok {
-		datasetID, versionOrdinal, replaces = id, ord, prev.identity.UploadID
+		datasetID, versionOrdinal = id, ord
+		if prev.own || listed != nil && manifest.OnlyHead(ctx, prev.identity, listed) {
+			replaces = prev.identity.UploadID
+		}
 	}
 
 	pp := ghostshipPipelineParams(p, includeFiles, syncType, previousUploadID, delta.Deleted, datasetID, versionOrdinal)
@@ -2064,6 +2071,11 @@ type previousManifestResolution struct {
 	// unreachable legacy chunks, which gets a full version too (#1642). nil
 	// otherwise.
 	identity *manifest.Manifest
+	// own is set when identity is this writer's own last version, as its
+	// manifest cache names it (#1890 review round 4): the full version
+	// continues it. One read from S3 may be another writer's, where two
+	// share a writer id.
+	own bool
 	// expired is an entry refused only for its age, read whole, and the
 	// chain of versions it records (#1757): revalidateExpired lists what it
 	// names before the cycle diffs against it. nil otherwise.
@@ -2156,7 +2168,7 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 		// does an entry at an older schema (#1586).
 		id, idErr := p.manifestCache.LoadIdentity(cacheKeyFor(p))
 		if idErr == nil {
-			res.identity = id
+			res.identity, res.own = id, true
 		}
 		// #1757: an entry refused only for its age is re-validated.
 		if errors.Is(err, manifestcache.ErrExpired) {
