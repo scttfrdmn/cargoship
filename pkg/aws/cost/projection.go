@@ -46,8 +46,11 @@ type NewUpload struct {
 	Class config.StorageClass
 	// Bytes is the size its storage is priced on: its raw bytes, with the
 	// caller's allowance for the archive's own overhead (the tar headers and
-	// padding), since what S3 will store isn't known before the upload. It
-	// must be positive.
+	// padding), since what S3 will store isn't known before the upload. 0 is
+	// an upload of empty objects (a direct upload of empty files, an empty
+	// sync): no bytes, but its objects' charges, as an entry of 0 bytes
+	// accrues them (a class's minimum billable object size, an archive
+	// class's overhead an object). It must not be negative.
 	Bytes int64
 	// Objects is how many data objects it is stored as (the gate's
 	// gateObjects, #1294); 0 is not known, and it is priced as
@@ -119,8 +122,12 @@ func (p Projection) WithoutUpload() pricelist.Amount {
 //   - an at w doesn't hold, [Start, End): ErrOutsideWindow;
 //   - an upload in a class CargoShip doesn't model, at a rate that isn't a
 //     price or prices part of its storage at $0 (AccrualEntry.Validate's
-//     rules), with requests that aren't a cost, or of a size that isn't
-//     positive, or a negative object count.
+//     rules), with requests that aren't a cost, or of a negative size or
+//     object count.
+//
+// The upload is priced as the entry its record makes accrues
+// (AccrualEntry.Cost), so what is projected for it is what the ledger then
+// accrues for it.
 //
 // A digest settled past at, by a clock ahead, puts at's day in both Accrued
 // and Existing: that errs high.
@@ -190,9 +197,6 @@ func projectionEnd(w Window, at time.Time) (time.Time, error) {
 // entry is u as an entry recorded at at, with its class's minimum storage
 // duration, or why it can't be priced.
 func (u NewUpload) entry(at time.Time) (AccrualEntry, error) {
-	if u.Bytes <= 0 {
-		return AccrualEntry{}, fmt.Errorf("a size of %d bytes stores nothing to price", u.Bytes)
-	}
 	e := AccrualEntry{
 		ID: "upload", Class: u.Class, RawBytes: u.Bytes, Objects: u.Objects, Rate: u.Rate, OneTime: u.OneTime,
 		MinDays: pricingfallback.MinStorageDays(u.Class), Start: at, AccrueFrom: at, Origin: AccrualFromRecord,

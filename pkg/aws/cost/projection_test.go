@@ -2,6 +2,7 @@ package cost
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -57,6 +58,10 @@ func TestProjectWindow(t *testing.T) {
 
 	deleted := minEntry("deleted", "p1", ir, 100*gib, 1000, day(2027, 1, 1))
 	deleted.Closes = []AccrualClose{{ID: "d1", At: day(2027, 1, 10), Whole: true, Reason: CloseDelete}}
+	// 2,000 empty objects in STANDARD_IA are billed at its 128 KB minimum
+	// each, at the table's rate, net at 80% of list.
+	iaEmpty := 2000 * 128.0 / (1 << 20) * pricingfallback.StoragePrice(config.StorageClassStandardIA)
+	iaEmptyMonth := pricelist.NewAmount(iaEmpty, 0.8*iaEmpty)
 	ahead := testEntry("ahead", "p1", std, 100*gib, 1000, day(2027, 1, 16))
 	ahead.OneTime = pricelist.NewAmount(0.02, 0.016)
 	fixedToTomorrow := Window{Type: WindowFixed, Start: day(2027, 1, 1), End: day(2027, 1, 17)} // its last day is the 16th
@@ -152,6 +157,25 @@ func TestProjectWindow(t *testing.T) {
 			end: january.End, newEnd: january.End,
 		},
 		{
+			name:    "an upload of empty objects in STANDARD is only its requests",
+			entries: nil,
+			w:       january, at: projectedAt, upload: gatedUpload(std, 0, 2000), budget: 3.00,
+			over:    [3]bool{false, false, false},
+			accrued: none, existing: none, existCom: none,
+			newer: none, newCom: none,
+			end: january.End, newEnd: january.End,
+		},
+		{
+			// Its 30 days run past the window, so it is committed to the end.
+			name:    "an upload of empty objects in STANDARD_IA is billed its objects' 128 KB minimum",
+			entries: nil,
+			w:       january, at: projectedAt, upload: gatedUpload(config.StorageClassStandardIA, 0, 2000), budget: 3.00,
+			over:    [3]bool{false, false, false},
+			accrued: none, existing: none, existCom: none,
+			newer: iaEmptyMonth.Times(16.5 / 31), newCom: iaEmptyMonth.Times(16.5 / 31),
+			end: january.End, newEnd: january.End,
+		},
+		{
 			name:    "an upload whose object count isn't known is priced as an entry's is",
 			entries: nil,
 			w:       january, at: projectedAt, upload: gatedUpload(std, 50*gib, 0), budget: 3.00,
@@ -209,6 +233,44 @@ func TestProjectWindow(t *testing.T) {
 	}
 }
 
+// TestProjectWindow_AgreesWithTheAccrual: the new upload is projected as the
+// entry its record makes accrues, in every class, for empty objects and
+// small ones too. The per-object charges (a minimum billable object size,
+// an archive class's overhead an object, Intelligent-Tiering's monitoring)
+// are the accrual's, so what the gate projects for an upload is what the
+// ledger then accrues for it (#1925 review).
+func TestProjectWindow_AgreesWithTheAccrual(t *testing.T) {
+	sizes := []struct {
+		name           string
+		bytes, objects int64
+	}{
+		{"empty objects", 0, 2000},
+		{"1 KB objects", 2000 * 1024, 2000},
+		{"200 KB objects", 2000 * 200 * 1024, 2000},
+		{"large objects", 10 * gib, 100},
+		{"objects not counted", 10 * gib, 0},
+		{"nothing", 0, 0},
+	}
+	for _, w := range []Window{january, {Type: WindowLifetime}} {
+		for _, class := range pricingfallback.Classes() {
+			for _, s := range sizes {
+				t.Run(fmt.Sprintf("%s/%s/%s", w.Type, class, s.name), func(t *testing.T) {
+					u := gatedUpload(class, s.bytes, s.objects)
+					p, err := AccrualLedger{}.ProjectWindow(w, "p1", false, projectedAt, u)
+					require.NoError(t, err)
+
+					r := CostRecord{Timestamp: projectedAt, StorageClass: string(class), SizeBytes: s.bytes, JobID: "up", ProjectID: "p1"}
+					e := NewAccrualEntry(r, s.objects, u.Rate, u.OneTime, AccrualFromRecord)
+					require.NoError(t, e.Validate())
+					got := AccrualLedger{Entries: []AccrualEntry{e}}.ProjectCost("p1", projectedAt, p.NewEnd)
+					assertAmount(t, got.Storage.ListCost, got.Storage.NetCost, p.New, "storage")
+					assertAmount(t, got.Requests.ListCost, got.Requests.NetCost, p.NewOneTime, "requests")
+				})
+			}
+		}
+	}
+}
+
 // TestProjectWindow_Scope: a project's projection counts its own entries
 // and digest, the global one every project's, and an entry id the ledger
 // holds twice once (live).
@@ -254,8 +316,8 @@ func TestProjectWindow_Scope(t *testing.T) {
 
 // TestProjectWindow_Refuses: a window that is empty, isn't known, or
 // doesn't hold t, and an upload in a class or at a price CargoShip can't
-// price, or of no size, can't be projected. A time outside the window is
-// ErrOutsideWindow, for the gate to tell apart.
+// price, or of a negative size, can't be projected. A time outside the
+// window is ErrOutsideWindow, for the gate to tell apart.
 func TestProjectWindow_Refuses(t *testing.T) {
 	l := AccrualLedger{Entries: []AccrualEntry{testEntry("old", "p1", config.StorageClassStandard, gib, 10, day(2027, 1, 1))}}
 	fixed := func(start, end time.Time) Window { return Window{Type: WindowFixed, Start: start, End: end} }
@@ -299,10 +361,8 @@ func TestProjectWindow_Refuses(t *testing.T) {
 			}, want: "monitoring_list"},
 		{name: "requests that aren't a cost", w: january, at: projectedAt,
 			upload: func(u *NewUpload) { u.OneTime = pricelist.NewAmount(-0.05, -0.04) }, want: "one-time cost"},
-		{name: "no bytes", w: january, at: projectedAt,
-			upload: func(u *NewUpload) { u.Bytes = 0 }, want: "a size of 0 bytes"},
 		{name: "a negative size", w: january, at: projectedAt,
-			upload: func(u *NewUpload) { u.Bytes = -1 }, want: "a size of -1 bytes"},
+			upload: func(u *NewUpload) { u.Bytes = -1 }, want: "negative size"},
 		{name: "a negative object count", w: january, at: projectedAt,
 			upload: func(u *NewUpload) { u.Objects = -1 }, want: "negative size"},
 	}
