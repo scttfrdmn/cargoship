@@ -457,8 +457,14 @@ one, at its next change, when the version it would build on records another root
 versions already record another root, as an `upload --incremental --prev-manifest` of another
 directory recorded before v0.52.0
 ([#1870](https://github.com/scttfrdmn/cargoship/issues/1870)). Restore refuses a version built on
-either. That full version is checked as a version built on the old one would have been, and
-against the count as well. A full version builds on
+either. The one in place of a version of another root is checked as a version built on it would
+have been, and against the count as well. The one in place of a chain of two roots is checked
+against the count only, and the cycle diffs against the files of its own root, so
+`track_deletes` doesn't record the other root's files deleted; the heartbeat names them apart.
+With `allow_empty_source` and `track_deletes`, an empty source on such a chain fails the cycle,
+since a full version of no files records nothing.
+A writer that reads its manifests numbers either after every version of the dataset stored. A
+full version builds on
 no earlier one, so every file its scan doesn't find drops out of the dataset, with or
 without `--track-deletes`, and a later `dataset prune` deletes its data. Since v0.52.0
 ([#1639](https://github.com/scttfrdmn/cargoship/issues/1639)) the agent checks that full
