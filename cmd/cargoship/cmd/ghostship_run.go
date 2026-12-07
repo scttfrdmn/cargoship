@@ -1269,13 +1269,15 @@ func (s *orphanSnapshotSweep) due(now time.Time) bool {
 // sweepOrphanedSnapshots removes the parent snapshots no resume state is
 // left for, orphanSnapshotAge old, and logs what it did. Resume states are
 // left alone: one is an interrupted cycle's, which `cargoship resume`
-// continues.
+// continues. #1906: a snapshot it can't remove is logged at warn, as the
+// state directory it can't read is; it was printed raw on stderr, outside
+// the agent's log. The ones it removed are logged too.
 func sweepOrphanedSnapshots(logger *slog.Logger) {
 	n, err := resume.CleanupOrphanedParentSnapshots(orphanSnapshotAge)
-	switch {
-	case err != nil:
+	if err != nil {
 		logger.Warn("parent snapshots: couldn't remove those no resume state is left for", "err", err)
-	case n > 0:
+	}
+	if n > 0 {
 		logger.Info("removed the parent snapshots no resume state is left for", "removed", n,
 			"older_than", orphanSnapshotAge.String())
 	}

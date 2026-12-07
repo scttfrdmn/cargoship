@@ -2,6 +2,8 @@ package tui
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -76,6 +78,42 @@ func TestDashboard_UpdateDataMsg(t *testing.T) {
 	}
 	if got := len(d.uploadTable.Rows()); got != 1 {
 		t.Errorf("upload rows = %d, want 1", got)
+	}
+}
+
+// TestDashboard_CountsTheStatesItCantRead pins #1936's review, N1: a resume
+// state file that can't be read isn't one of the dashboard's uploads, and
+// ListStates no longer prints it over the screen (#1906), so the Uploads
+// view counts it, and names the command that lists it.
+func TestDashboard_CountsTheStatesItCantRead(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	if err := resume.SaveState(&resume.UploadState{UploadID: "dash-1906-good", Bucket: "b", StartTime: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := resume.GetStateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "dash-1906-bad"+resume.StateFileExtension), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	d := newTestDashboard()
+	d.Update(d.fetch()())
+	d.currentView = DashboardUploads
+	out := d.View()
+	if !strings.Contains(out, "1 unreadable resume state; see `cargoship resume list`") {
+		t.Errorf("the Uploads view counts the state it can't read:\n%s", out)
+	}
+	if got := len(d.uploadTable.Rows()); got != 1 {
+		t.Errorf("upload rows = %d, want the one it can read", got)
+	}
+
+	d.Update(dataMsg{})
+	if strings.Contains(d.View(), "unreadable") {
+		t.Error("with none, it says nothing of them")
 	}
 }
 

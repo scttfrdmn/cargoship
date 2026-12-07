@@ -76,7 +76,7 @@ func (e *uploadEmulator) interruptedCycleVia(t *testing.T, prefix string, next h
 	done := make(chan error, 1)
 	go func() { done <- run(ctx, endpoint) }()
 	stateOf := func() string {
-		states, err := resume.ListStates()
+		states, _, err := resume.ListStates()
 		if err != nil {
 			return ""
 		}
