@@ -204,7 +204,10 @@ func checkRecordedChecksum(m *manifest.Manifest, key string, ef extractedFile) e
 	sum := sha256.Sum256(ef.Data)
 	if hex.EncodeToString(sum[:]) != ef.Entry.Checksum {
 		return fmt.Errorf("file %s read from chunk %s doesn't match the checksum its manifest records, so it isn't "+
-			"moved and nothing is written", ef.Entry.Path, key)
+			"moved and nothing is written. A balance by a release from v0.31.0 to v0.51.1 of a version prune compacted "+
+			"may have stored another version's bytes as the file: run `verify --deep` on the version, and don't run "+
+			"`dataset prune` on its dataset or `delete` it until it is repaired "+
+			"(https://github.com/scttfrdmn/cargoship/issues/1940)", ef.Entry.Path, key)
 	}
 	return nil
 }

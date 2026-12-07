@@ -192,6 +192,8 @@ func TestExecuteRebalancing_RefusesAFileThatDoesntMatchItsChecksum(t *testing.T)
 	assert.Contains(t, err.Error(), "a.txt")
 	assert.Contains(t, err.Error(), "p/uploads/v2/shard-0/chunk-0.tar")
 	assert.Contains(t, err.Error(), "checksum")
+	assert.Contains(t, err.Error(), "run `verify --deep` on the version", "the refusal names a next step")
+	assert.Contains(t, err.Error(), "cargoship/issues/1940")
 	assert.Empty(t, store.put, "nothing is written")
 }
 
