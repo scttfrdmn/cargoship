@@ -63,17 +63,19 @@ watch_paths:
 // review round 2's N1 for sync and ghostship run: --encrypt-manifest on an
 // incremental of a direct dataset must pack it into chunks (#1037), the one
 // way, with a file over 5 GiB, an incremental leaves its dataset's mode. It
-// did so silently; it says so now, and that a full version makes the whole
-// dataset chunked. A ghostship run's cycle logs it (#1844, mutant R7: the
-// cycle's note was built without --encrypt-manifest, and no test saw it).
+// did so silently; it says so now. A ghostship run's cycle logs it (#1844,
+// mutant R7: the cycle's note was built without --encrypt-manifest, and no
+// test saw it). #1845 review, I1: it said a full version would help prune,
+// which refuses a dataset with an encrypted-manifest version whatever it
+// keeps; it says that now, and a prune after a full version shows it.
 func TestWriters_EncryptManifestOnADirectDatasetSaysItMixes(t *testing.T) {
 	e := newUploadEmulator(t)
 	key := e.newKey(t)
 	for _, tt := range []struct {
-		writer, dataset, how string
+		writer, dataset string
 	}{
-		{"sync", "sync-enc-mix", " (sync --force)"},
-		{"ghostship run", "ghostship-enc-mix", ""},
+		{"sync", "sync-enc-mix"},
+		{"ghostship run", "ghostship-enc-mix"},
 	} {
 		t.Run(tt.writer, func(t *testing.T) {
 			src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1798 enc a\n", "b.txt": "cargoship-test 1798 enc b\n"})
@@ -92,7 +94,12 @@ func TestWriters_EncryptManifestOnADirectDatasetSaysItMixes(t *testing.T) {
 			}
 			assert.Positive(t, chunks, "--encrypt-manifest packs into chunks (#1037)")
 			assert.Contains(t, out, encryptManifestModeNoticeText)
-			assert.Contains(t, out, "Upload a full version"+tt.how+" to store the whole dataset in chunks")
+			assert.Contains(t, out, "from this version on this dataset can't be pruned")
+			if tt.writer == "sync" {
+				// #1845 review, I1: no full version makes it prunable.
+				_, _ = e.writeOnce(t, tt.writer, src, tt.dataset, "--force", "--kms-key-id", key, "--encrypt-manifest")
+				pruneRefusesEncrypted1845(t, e, prefix, ms[0].DatasetID, "1")
+			}
 		})
 	}
 }

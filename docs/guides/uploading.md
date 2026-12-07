@@ -249,16 +249,28 @@ Since v0.52.0 an incremental keeps its dataset's
 dataset whose versions store each file as its own object is stored that way too,
 and a version of a chunked dataset is packed into chunks, whatever the tree's
 size now. A chunk-only flag such as `--shard-count` on an incremental of a
-direct dataset applies from the next full version, and the upload says so.
-Two things still pack an incremental of a direct dataset into chunks: a file
-over 5 GiB, which no single object holds, and `--encrypt-manifest`, which
-direct mode can't use. The dataset then mixes the two modes, which
-[`dataset prune`](/guides/inspecting#datasets-and-versions) can't compact until a
-full version, and with `--encrypt-manifest` the upload says so.
-`--direct-upload`, `--direct-upload=false` and `--direct-upload-threshold-mb 0`
-still choose the mode outright. Before, each incremental chose afresh from the
-tree, so one after the tree grew past a direct-mode threshold, or with a
-chunk-only flag, mixed the dataset's modes.
+direct dataset applies from the next full version, and the upload says so. An
+upload without `--incremental` is no full version of the dataset: it starts a
+dataset of its own. `cargoship sync --force` of the same directory to the same
+destination writes one, numbered after the dataset's newest version.
+
+A file over 5 GiB, which no single object holds, still packs an incremental of
+a direct dataset into chunks. `--direct-upload`, `--force-direct-upload`,
+`--direct-upload=false` and `--direct-upload-threshold-mb 0` still choose the
+mode outright, on an incremental too, and the upload says so when one stores the
+version the other way from the dataset's:
+
+```text
+📦 --direct-upload=false packs every file into chunks, but this dataset's versions store each file as its own object, so from this version it mixes the two, and `dataset prune` can't compact a version with the other mode's before it. Prune with a --keep-last that keeps the dataset's full version, or write a full version (sync --force of this directory to this destination; an upload without --incremental starts a dataset of its own) and prune to it
+```
+
+`--encrypt-manifest`, which direct mode can't use, packs an incremental of a
+direct dataset into chunks too, and the upload says so. No full version helps
+there: [`dataset prune`](/guides/inspecting#datasets-and-versions) refuses a
+dataset that holds any version with an encrypted manifest, whatever it would
+keep. Before, each incremental chose afresh from the tree, so one after the
+tree grew past a direct-mode threshold, or with a chunk-only flag, mixed the
+dataset's modes.
 
 An interrupted `--incremental` upload resumes with the same `--incremental
 --prev-manifest` and `--resume`, or with `cargoship resume <upload-id>`. Since

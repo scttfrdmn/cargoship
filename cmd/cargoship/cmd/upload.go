@@ -1025,16 +1025,33 @@ Examples:
 			pipelineConfig.DirectUploadThresholdMB = directThresholdMB
 			pipelineConfig.DirectUploadWorkers = func() int { v, _ := cmd.Flags().GetInt("direct-upload-workers"); return v }()
 			// #1243: an explicit --direct-upload=false never uses direct mode, and
-			// threshold 0 turns only the automatic choice off.
+			// threshold 0 turns only the automatic choice off. #1845 review: on
+			// an incremental, these and --direct-upload or --force-direct-upload
+			// choose the mode outright, so one that differs from the dataset's
+			// mixes it, and says so.
 			switch {
 			case noDirectUpload:
 				pipeline.RequireChunkedUpload(pipelineConfig)
-				if !quiet {
+				switch {
+				case quiet:
+				case parentMode == resume.TransferModeDirect:
+					_, _ = fmt.Fprint(cmd.OutOrStdout(), incrementalModeMixNotice("--direct-upload=false", parentMode, uploadFullVersionHow))
+				default:
 					fmt.Println("📦 --direct-upload=false: packing every file into chunks")
 				}
 			case directThresholdMB == 0:
 				pipeline.DisableAutoDirectUpload(pipelineConfig)
+				if !quiet && parentMode == resume.TransferModeDirect {
+					_, _ = fmt.Fprint(cmd.OutOrStdout(), incrementalModeMixNotice("--direct-upload-threshold-mb 0", parentMode, uploadFullVersionHow))
+				}
 			case forceDirectUpload || directUpload:
+				if !quiet && parentMode == resume.TransferModeChunked {
+					flag := "--direct-upload"
+					if forceDirectUpload {
+						flag = "--force-direct-upload"
+					}
+					_, _ = fmt.Fprint(cmd.OutOrStdout(), incrementalModeMixNotice(flag, parentMode, uploadFullVersionHow))
+				}
 			case parentMode == resume.TransferModeChunked:
 				// #1798 review round 2: an incremental keeps the transfer mode of
 				// the dataset it builds on, so a dataset's mode changes only at a
@@ -1048,9 +1065,9 @@ Examples:
 				if !quiet {
 					switch {
 					case encryptManifest:
-						_, _ = fmt.Fprint(cmd.OutOrStdout(), encryptManifestModeNotice(" (upload without --incremental)"))
+						_, _ = fmt.Fprint(cmd.OutOrStdout(), encryptManifestModeNotice())
 					case len(chunkFlags) > 0:
-						_, _ = fmt.Fprint(cmd.OutOrStdout(), chunkFlagsDeferredNotice(chunkFlags, " (upload without --incremental)"))
+						_, _ = fmt.Fprint(cmd.OutOrStdout(), chunkFlagsDeferredNotice(chunkFlags, uploadFullVersionHow))
 					}
 				}
 			case len(chunkFlags) > 0:
@@ -1518,7 +1535,7 @@ Examples:
 	cmd.Flags().String("fail-on", "none", "With --check-access, abort if the worst finding is at least this severe: none, unknown, warn, critical (warn/critical do NOT trip on checks that couldn't be evaluated — use 'unknown' to also fail when a check was denied)")
 
 	// Issue #166: Direct upload optimization (fast path for small files)
-	cmd.Flags().Bool("direct-upload", false, "Store each file as its own object, without archiving or compression. Unset: chosen automatically for small trees; --direct-upload=false: never, pack every file into chunks")
+	cmd.Flags().Bool("direct-upload", false, "Store each file as its own object, without archiving or compression. Unset: chosen automatically for small trees, and an incremental keeps its dataset's mode; --direct-upload=false: never, pack every file into chunks")
 	cmd.Flags().Bool("force-direct-upload", false, "Force direct upload regardless of thresholds (for benchmarking)")
 	cmd.Flags().Int("direct-upload-threshold-mb", 500, "Max total size in MB for automatic direct upload; 0 turns automatic direct upload off")
 	cmd.Flags().Int("direct-upload-workers", 256, "Worker count for direct upload; 0 means the default")

@@ -71,20 +71,29 @@ its flags (above).
 
 Since v0.52.0, an incremental of `sync`, `ghostship run` or
 `upload --incremental` keeps the mode of the dataset it builds on, whatever
-the tree's size now, so a dataset's mode changes only at a full version
-(`sync --force`, `upload` without `--incremental`, or a `ghostship run`
-cycle with no previous version to build on). On a dataset whose versions are
-direct, a chunk-only flag applies from the next full version, and the command
-says so: `📦 --shard-count shapes chunks, but this dataset's versions store each
-file as its own object, and an incremental keeps its dataset's transfer mode:
---shard-count applies from the next full version (sync --force)`. An
-incremental of a direct dataset still packs into chunks when a file is over the
-5 GiB one PutObject stores, or with `--encrypt-manifest`, which direct mode
-can't use; for `--encrypt-manifest` the command says the dataset now mixes the
-two modes. `upload`'s `--direct-upload`, `--direct-upload=false` and
-`--direct-upload-threshold-mb 0` still choose the mode outright. Before
-v0.52.0, each version chose afresh from the whole tree, and a dataset whose
-tree crossed a threshold mixed the two modes, which `dataset prune` refuses.
+the tree's size now, so a dataset's mode changes only at a full version:
+`sync --force`, or a `ghostship run` cycle with no previous version to build
+on. `sync --force` of the same directory to the same destination also writes a
+full version of an `upload` dataset. A plain `upload` is no full version of
+one: it starts a dataset of its own. On a dataset whose versions are direct, a
+chunk-only flag applies from the next full version, and the command says so:
+`📦 --shard-count shapes chunks, but this dataset's versions store each file as
+its own object, and an incremental keeps its dataset's transfer mode:
+--shard-count applies from the next full version (sync --force)`.
+
+Two things still mix a dataset's modes at an incremental. A file over the 5 GiB
+one PutObject stores packs an incremental of a direct dataset into chunks, and
+`upload`'s `--direct-upload`, `--force-direct-upload`, `--direct-upload=false`
+and `--direct-upload-threshold-mb 0` choose the mode outright, on an
+incremental too; `upload` says so when one stores the version the other way
+from the dataset's. `dataset prune` can't compact a mixed chain: prune with a
+`--keep-last` that keeps the dataset's full version, or write a full version
+and prune to it. `--encrypt-manifest`, which direct mode can't use, also packs
+an incremental of a direct dataset into chunks, and the command says so, but
+no full version helps there: `dataset prune` refuses a dataset that holds any
+version with an encrypted manifest, whatever it would keep. Before v0.52.0,
+each version chose afresh from the whole tree, and a dataset whose tree crossed
+a threshold mixed the two modes, which `dataset prune` refuses.
 
 ## What lands in S3
 

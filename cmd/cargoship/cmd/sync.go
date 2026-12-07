@@ -925,7 +925,7 @@ func parentTransferMode(m *manifest.Manifest) string {
 func syncModeNotice(chunkFlags []string, parentMode string, encryptManifest bool, how string) string {
 	switch {
 	case parentMode == resume.TransferModeDirect && encryptManifest:
-		return encryptManifestModeNotice(how)
+		return encryptManifestModeNotice()
 	case len(chunkFlags) == 0:
 		return ""
 	case parentMode == resume.TransferModeDirect:

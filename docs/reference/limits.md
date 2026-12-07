@@ -38,8 +38,13 @@ is sent.
 `--direct-upload=false` never uses direct mode, and `--encrypt-manifest` never
 does either, so that object keys don't name files. `--direct-upload` uses it
 whatever the thresholds say. Direct mode sends with 256 workers
-(`--direct-upload-workers`). `sync` and `ghostship run` choose the same way, with
-no flags to change it. See
+(`--direct-upload-workers`). A full version of `sync` or `ghostship run`
+chooses the same way, and its chunk-only flags (`--shard-count`,
+`--shard-strategy`, a `--compression-level` other than `0`, `--enable-dedup`,
+`--frame-size`) pack a small tree into chunks, as `upload`'s do. Since v0.52.0
+an incremental of any of the three keeps its dataset's mode instead, but for a
+file over 5 GiB, which packs it into chunks, and `upload`'s four mode flags
+above, which choose it outright. See
 [direct-upload mode](/guides/features/optimization#direct-upload-mode-for-small-trees).
 
 ## Chunks and frames
