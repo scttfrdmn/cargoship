@@ -109,9 +109,12 @@ cargoship upload ./data s3://my-bucket/data/ --force-direct-upload
   means the default, and a negative count is refused since v0.52.0).
 
 `--encrypt-manifest` always packs. So does setting a flag that shapes chunks:
-`--compression-level`, `--shard-count`, `--shard-strategy`, `--enable-dedup` or
-`--frame-size`. Direct mode makes no chunks, so before v0.51.0 automatic direct
-mode dropped those flags with no warning. With `--direct-upload` or
+a `--compression-level` other than `0`, `--shard-count`, `--shard-strategy`,
+`--enable-dedup` or `--frame-size`. Direct mode makes no chunks, so before
+v0.51.0 automatic direct mode dropped those flags with no warning.
+`--compression-level 0` is the default, content-aware selection, so since
+v0.52.0 it doesn't pack, nor conflict with `--direct-upload`; in v0.51.0 it did
+both. With `--direct-upload` or
 `--force-direct-upload`, or on the resume of a direct-mode upload, those flags
 are a usage error (exit 2).
 
