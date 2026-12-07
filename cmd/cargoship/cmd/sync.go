@@ -21,6 +21,7 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // NewSyncCmd creates the 'sync' command for incremental uploads (Issue #148)
@@ -668,6 +669,9 @@ type syncPipelineParams struct {
 	// (fleet.WriterIAMPolicy), so its cycles leave them for the operator's
 	// `cargoship delete`.
 	cleanupOnFailure bool
+	// ghostship is set for a `cargoship ghostship run` agent's cycle, which
+	// its resume state records (#1625 review round 3).
+	ghostship bool
 }
 
 // syncEncryption is how a sync stores a version (#990): data objects SSE-KMS
@@ -800,6 +804,12 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	// #521: dataset-versioning identity, inherited from the predecessor.
 	cfg.DatasetID = p.datasetID
 	cfg.VersionOrdinal = p.versionOrdinal
+	// #1625 review: so a resume of the cycle says what it is, and whose
+	// (round 3).
+	cfg.SyncCycle = resume.CycleSync
+	if p.ghostship {
+		cfg.SyncCycle = resume.CycleGhostship
+	}
 
 	// #990: sync used to set no KMS field, so every sync and ghostship version
 	// was stored under the bucket's default encryption.
@@ -1013,6 +1023,15 @@ func (p *syncParent) verify(ctx context.Context) error {
 	if err != nil {
 		return &parentChangedError{uploadID: p.uploadID, what: "couldn't be checked", err: err}
 	}
+	if changed := p.compare(now); changed != nil {
+		return changed
+	}
+	return nil
+}
+
+// compare returns nil when now, the parent's objects as listed again, holds
+// every object the snapshot recorded, unchanged, and what changed otherwise.
+func (p *syncParent) compare(now map[string]string) *parentChangedError {
 	if !hasFinalManifest(now) {
 		return &parentChangedError{uploadID: p.uploadID, what: "was deleted"}
 	}

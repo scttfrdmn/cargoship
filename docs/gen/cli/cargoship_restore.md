@@ -27,6 +27,7 @@ Glacier/Deep Archive support:
 
 Budget controls:
   --max-restore-cost : Abort if estimated retrieval cost exceeds this USD limit
+                       (above 0; leave it out for no cap)
 
 A plaintext manifest beside data stored under a KMS key must itself be stored
 under that key, as CargoShip has stored it since v0.44.0. One stored without it
@@ -80,12 +81,12 @@ cargoship restore S3_URL OUTPUT_DIR [flags]
       --hash string                MD5 content hash of the file to restore
   -h, --help                       help for restore
       --json                       Output restore statistics as JSON
-      --max-restore-cost float     Abort if estimated retrieval cost exceeds this USD amount
+      --max-restore-cost float     Abort if the estimated retrieval cost exceeds this USD amount (more than 0; default: no cap)
       --newest-name-wins           When names from different versions differ only in case or Unicode normalization and the destination can't tell them apart, restore the newer version's file and leave the older out (a rename, or two files; by default the restore is refused)
       --no-verify                  Skip restore-time checksum verification (faster, but won't detect corrupted stored data)
       --overwrite                  Replace files that already exist at the destination (by default the restore is refused)
   -r, --region string              AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
-      --restore-days int32         Days to keep Glacier restored copy available (default 7)
+      --restore-days int32         Days to keep a Glacier restored copy available (1 or more) (default 7)
       --skip-existing              Keep files that already exist at the destination and restore the rest
       --tier string                Glacier retrieval tier: expedited (1-5 min; not for DEEP_ARCHIVE), standard (default; 3-5 h, Deep Archive within 12 h), bulk (5-12 h, Deep Archive within 48 h)
       --trust-plaintext-manifest   Accept a plaintext manifest that isn't stored under the KMS key of its upload's data (written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest
