@@ -160,6 +160,8 @@ func TestSync_AChainOfTwoRootsGetsAFullVersion(t *testing.T) {
 	m3 := vs[2]
 	assertFullVersionOf1870(t, a, b, m1, m2, m3, out)
 	assertOtherRootNamed(t, out, a, b, filesA1870)
+	assert.Equal(t, m2.UploadID, m3.ReplacesManifestID,
+		"#1890 review round 4: it records the version it replaced, the dataset's only head")
 
 	want := map[string]string{"x.txt": files1870["x.txt"], "y.txt": "cargoship-test 1870 y, v3\n"}
 	assert.Equal(t, want, restoredTree(t, e, prefix, m3.UploadID), "the newest version restores")
@@ -255,6 +257,8 @@ func TestRunOneSync_AChainOfTwoRootsGetsAFullVersion(t *testing.T) {
 				assertFullVersionOf1870(t, a, b, m1, m2, m3, res.ParentWarning)
 			}
 			assertOtherRootNamed(t, res.ParentWarning, a, b, filesA1870)
+			assert.Equal(t, m2.UploadID, m3.ReplacesManifestID, "#1890 review round 4: it records the version it "+
+				"replaced: the writer's own last version, as its cache names it, or the dataset's only head")
 
 			want := map[string]string{"x.txt": files1870["x.txt"], "y.txt": "cargoship-test 1870 y, v3\n"}
 			assert.Equal(t, want, restoredTree(t, e, p.prefix, m3.UploadID), "the newest version restores")
@@ -565,6 +569,7 @@ func TestSync_AFullVersionInPlaceOfAChainOfTwoRootsIsNumberedAfterEveryVersion(t
 	assert.Equal(t, manifest.SyncTypeFull, m4.SyncType)
 	assert.Equal(t, m1.DatasetID, m4.DatasetID)
 	assert.Equal(t, 4, m4.VersionOrdinal, "after version 3, of A")
+	assert.Empty(t, m4.ReplacesManifestID, "#1890 review round 4: the dataset forks, so it records neither head")
 }
 
 // TestRunOneSync_AFullVersionInPlaceOfAnotherRootIsNumberedAfterEveryVersion
@@ -590,6 +595,7 @@ func TestRunOneSync_AFullVersionInPlaceOfAnotherRootIsNumberedAfterEveryVersion(
 		assert.Equal(t, manifest.SyncTypeFull, m4.SyncType)
 		assert.Equal(t, m1.DatasetID, m4.DatasetID)
 		assert.Equal(t, 4, m4.VersionOrdinal, "after version 3, of A")
+		assert.Empty(t, m4.ReplacesManifestID, "#1890 review round 4: the dataset forks, so it records neither head")
 	})
 	t.Run("a version of another root", func(t *testing.T) {
 		e := newUploadEmulator(t)
@@ -624,6 +630,8 @@ func TestRunOneSync_AFullVersionInPlaceOfAnotherRootIsNumberedAfterEveryVersion(
 		assert.Equal(t, manifest.SyncTypeFull, m3.SyncType)
 		assert.Equal(t, m1.DatasetID, m3.DatasetID)
 		assert.Equal(t, 3, m3.VersionOrdinal, "after version 2, of C")
+		assert.Empty(t, m3.ReplacesManifestID,
+			"#1890 review round 4: C's version builds on v1, so v1 isn't the dataset's only head, and it records none")
 	})
 }
 

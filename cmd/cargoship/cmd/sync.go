@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -365,6 +366,7 @@ version instead.
 				}
 				syncType = manifest.SyncTypeFull
 				replaced, stored = forcedPredecessor(ctx, store, root)
+				listed = stored // #1890 review round 4: every manifest, for manifest.OnlyHead
 				var fdErr error
 				if replacedDataset, fdErr = forcedDataset(ctx, replaced, stored, maxDeletePercent >= 100); fdErr != nil { // #1639
 					return fdErr
@@ -598,8 +600,19 @@ version instead.
 			// empty and the pipeline starts a new dataset (this upload = root, v1).
 			datasetID, versionOrdinal := manifest.NextVersion(ctx, previousManifest, store.fetcherFor(previousManifest))
 			// #1454: a --force version is full, but stays in the dataset.
+			// #1890 review round 3: it records the HEAD it replaced, so a
+			// prune knows which line of the dataset it continues. Round 4:
+			// only when that is the dataset's only head among every manifest
+			// listed, for --force and for a full version in place of a chain
+			// of two roots (#1870) or of legacy chunks (#1642) alike. In a
+			// fork it may be another writer's tip, so the full version
+			// records none and continues nothing.
+			var replaces string
 			if id, ord, ok := manifest.NextFullVersion(ctx, replaced, stored); ok {
 				datasetID, versionOrdinal = id, ord
+				if listed != nil && manifest.OnlyHead(ctx, replaced, listed) {
+					replaces = replaced.UploadID
+				}
 			}
 
 			pipelineConfig := newSyncPipelineConfig(syncPipelineParams{
@@ -623,6 +636,7 @@ version instead.
 				deletedPaths:     delta.Deleted,  // #555: persist deletions (empty unless --track-deletes)
 				datasetID:        datasetID,      // #521
 				versionOrdinal:   versionOrdinal, // #521
+				replaces:         replaces,       // #1890 review round 3
 				s3Client:         writeClient,    // #1506
 				enc:              enc,            // #990
 				cleanupOnFailure: true,           // #1563
@@ -699,6 +713,7 @@ version instead.
 			recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 				projectID: projectID, storageClass: storageClass, region: cargoconfig.ClientBucketRegion(s3Client, bucket),
 				uploadID: result.UploadID, bytes: result.TotalBytes, objects: result.StoredObjects(),
+				location: cost.UploadLocation(bucket, prefix),
 			})
 
 			// Success summary
@@ -809,6 +824,7 @@ type syncPipelineParams struct {
 	trackDeletes   bool
 	datasetID      string // #521: inherited dataset chain identity ("" = new dataset)
 	versionOrdinal int    // #521: this version's position in the chain
+	replaces       string // #1890 review rounds 3, 4: the version a full version continues (Manifest.ReplacesManifestID); "" for any other version, or when it isn't known
 	s3Client       *s3.Client
 	enc            syncEncryption // #990
 	// sourceLink is the symbolic link the source was given as, when the sync
@@ -964,6 +980,7 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	// #521: dataset-versioning identity, inherited from the predecessor.
 	cfg.DatasetID = p.datasetID
 	cfg.VersionOrdinal = p.versionOrdinal
+	cfg.Replaces = p.replaces // #1890 review round 3
 	// #1625 review: so a resume of the cycle says what it is, and whose
 	// (round 3).
 	cfg.SyncCycle = resume.CycleSync
@@ -1053,6 +1070,10 @@ type completedCost struct {
 	// records bytes and objects in storageClass.
 	usage []cost.ClassUsage
 	tags  map[string]string // the upload's --tag values
+	// location is where the upload is stored, cost.UploadLocation(bucket,
+	// prefix), which each class's accrual entry records (#1472), so a delete
+	// there closes it and reconcile checks it unasked.
+	location string
 }
 
 // recordCompletedCost records c against its project and the global ceiling
@@ -1077,9 +1098,19 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 	if len(usage) == 0 {
 		usage = []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(c.storageClass), SizeBytes: c.bytes, Objects: c.objects}}
 	}
-	if err := mgr.RecordCompletedUploadByClass(ctx, c.uploadID, usage, c.region, c.uploadID, c.projectID, c.tags); err != nil {
+	if err := mgr.RecordCompletedUploadByClass(ctx, c.uploadID, locatedUsage(usage, c.location), c.region, c.uploadID, c.projectID, c.tags); err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking failed: %v\n", err)
 	}
+}
+
+// locatedUsage is a copy of usage with each class's Location set to
+// location, where the upload is stored (#1472).
+func locatedUsage(usage []cost.ClassUsage, location string) []cost.ClassUsage {
+	out := slices.Clone(usage)
+	for i := range out {
+		out[i].Location = location
+	}
+	return out
 }
 
 // syncParent is the version a sync builds on as it was stored when the sync

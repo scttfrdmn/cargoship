@@ -10,14 +10,17 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 )
 
 // TestUpload_UnconfirmedManifestSaysSo pins how upload reports a final
 // manifest that may or may not be stored (#1622): its write failed, and the
 // key couldn't be read back. It isn't headed "❌ Upload failed" (#1651 item
 // 11): nothing was deleted, and --resume finishes the upload, which is what
-// the error says to run. Here the manifest is stored, so the resume refuses
-// with "already completed", and the upload restores.
+// the error says to run. Here the manifest is stored, so the resume says
+// "already completed" and succeeds (#1786 review round 2), and the upload
+// restores.
 func TestUpload_UnconfirmedManifestSaysSo(t *testing.T) {
 	e := newUploadEmulator(t)
 	prefix := "unconfirmed-upload-1622"
@@ -44,11 +47,15 @@ func TestUpload_UnconfirmedManifestSaysSo(t *testing.T) {
 	assert.Contains(t, err.Error(), "--resume", "the error says how to finish the upload")
 	assert.Equal(t, 1, strings.Count(out, "may or may not be stored"), "the message is reported once:\n%s", out)
 
-	// On a working network, --resume finds the manifest stored.
+	// On a working network, --resume finds the manifest stored. The S3
+	// client is cached by bucket and region, not endpoint, so without the
+	// clear the resume kept the proxy's, whose HEAD of the manifest failed,
+	// and "check whether upload … already completed" passed for the finding.
 	t.Setenv("AWS_ENDPOINT_URL", substrateURL)
+	cargoconfig.ClearGlobalCache()
 	out, err = e.upload(t, src, prefix, "--resume")
-	require.Error(t, err, out)
-	assert.Contains(t, err.Error(), "already completed")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Upload "+id+" already completed — nothing to resume")
 
 	dest := t.TempDir()
 	out, err = runOut(t, NewRestoreCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+id, dest, "--region", testRegion, "--all")

@@ -61,14 +61,15 @@ func (f *recordingS3) seen() []recordedReq {
 	return append([]recordedReq(nil), f.reqs...)
 }
 
-// configHome isolates HOME and the working directory, writes ~/.cargoship.yaml
-// with yamlText, and points the SDK at a fresh recordingS3 with every region
-// source cleared.
+// configHome isolates HOME, the data directory (and so the default budget
+// store) and the working directory, writes ~/.cargoship.yaml with yamlText,
+// and points the SDK at a fresh recordingS3 with every region source cleared.
 func configHome(t *testing.T, yamlText string) *recordingS3 {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
 	t.Chdir(t.TempDir())
 	require.NoError(t, os.WriteFile(filepath.Join(home, ".cargoship.yaml"), []byte(yamlText), 0o600))
 
@@ -87,6 +88,27 @@ func configHome(t *testing.T, yamlText string) *recordingS3 {
 	cargoconfig.ClearGlobalCache()
 	t.Cleanup(cargoconfig.ClearGlobalCache)
 	return fake
+}
+
+// TestConfigHome_IsolatesTheBudgetStore: a test under configHome has its own
+// default budget store. The store is under XDG_DATA_HOME, which the test
+// binary sets once for every test (internal/testenv), so isolating HOME alone
+// left each test reading the budgets and uploads of every test before it.
+// `budget reconcile` then listed other tests' uploads against this test's
+// fake S3 (#1931).
+func TestConfigHome_IsolatesTheBudgetStore(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir()) // as the test binary sets it, for every test
+	t.Setenv(budgetStoreEnv, "")
+	out, err := runWithConfig(t, "budget", "set", "an-earlier-test", "--cost", "5")
+	require.NoError(t, err, out)
+	require.True(t, budgetStoreExists())
+
+	configHome(t, "")
+	assert.False(t, budgetStoreExists(), "the store is an earlier test's")
+	stdout, stderr, err := runSplit(t, "budget", "list")
+	require.NoError(t, err, stderr)
+	assert.Contains(t, stdout, "No project budgets")
+	assert.NotContains(t, stdout, "an-earlier-test")
 }
 
 func runWithConfig(t *testing.T, args ...string) (string, error) {

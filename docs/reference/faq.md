@@ -91,7 +91,10 @@ Yes, with two things to know:
   so it never overwrites an earlier upload, but it stores a second copy. After a
   failed chunk, `upload` deletes what that run stored, so a re-run starts clean.
 - **Add `--resume` to a retry loop.** It continues an interrupted upload, and
-  starts a new one when there is nothing to resume.
+  starts a new one when there is nothing to resume. If the upload it would
+  resume already completed, it does nothing while the source is unchanged since
+  that upload, and starts a new upload once the source changes. See
+  [Recovery](/reference/recovery#already-completed-nothing-to-resume).
 
 The AWS SDK retries individual failed requests. CargoShip doesn't retry a chunk
 whose stream it has already started sending, because a retry could store only the
