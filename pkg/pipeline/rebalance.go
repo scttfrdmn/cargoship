@@ -132,6 +132,14 @@ type RebalanceResult struct {
 	// deletes them (#1691).
 	KeptPriorKeys []string
 
+	// NewChunkKeys are the object keys of the chunks the rebalance wrote,
+	// and of one whose write failed, which S3 may have stored all the same
+	// (#1781). Each is new: its chunk ID is above every one the manifest
+	// records. Nothing names them until the updated manifest is stored, so a
+	// caller whose later step fails before then deletes them
+	// (RemoveNewChunks). RebalanceShards does so itself when it fails.
+	NewChunkKeys []string
+
 	// StorageClass is the class the new chunks were written in: the one every
 	// source chunk is in (#1531). SourceChunks are those chunks. Both are set
 	// on execution only.
@@ -505,17 +513,20 @@ func RebalanceShards(ctx context.Context, m *manifest.Manifest, config *Rebalanc
 		}
 	}
 
-	// Execute rebalancing
+	// Execute rebalancing. #1781: a failure deletes the chunks it wrote; they
+	// were left, billed, with nothing naming them.
 	err = executeRebalancing(ctx, m, plan, result, config, class)
 	if err != nil {
 		result.Error = err
-		return result, fmt.Errorf("rebalancing execution failed: %w", err)
+		return result, RemoveNewChunks(ctx, config.S3Client, config.Bucket, result.NewChunkKeys,
+			fmt.Errorf("rebalancing execution failed: %w", err))
 	}
 
 	// Analyze final balance
 	finalBalance, err := AnalyzeShardBalance(m, config.ImbalanceThreshold)
 	if err != nil {
-		return result, fmt.Errorf("failed to analyze final balance: %w", err)
+		return result, RemoveNewChunks(ctx, config.S3Client, config.Bucket, result.NewChunkKeys,
+			fmt.Errorf("failed to analyze final balance: %w", err))
 	}
 
 	result.Success = true
@@ -1050,10 +1061,14 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 		chunkID := nextID
 		nextID++
 		relKey := fmt.Sprintf("uploads/%s/shard-%d/chunk-rebalance-%d%s", m.UploadID, targetShardID, chunkID, ext)
+		key := manifest.ResolveObjectKey(m.Prefix, m.Bucket, relKey)
+		// #1781: noted before the write, so a failure deletes this chunk too:
+		// S3 can store a write whose response is lost.
+		result.NewChunkKeys = append(result.NewChunkKeys, key)
 
 		// Create chunk with extracted files
 		chunk, err := createAndUploadChunk(ctx, config.S3Client, config.Bucket,
-			manifest.ResolveObjectKey(m.Prefix, m.Bucket, relKey), files, config.CompressionType, class, config.TagChunks)
+			key, files, config.CompressionType, class, config.TagChunks)
 		if err != nil {
 			return fmt.Errorf("failed to create chunk for shard %d: %w", targetShardID, err)
 		}
@@ -1214,3 +1229,68 @@ func DeleteObsoleteChunks(ctx context.Context, s3Client *s3.Client, bucket strin
 	}
 	return deleted, errs
 }
+
+// newChunkCleanupTimeout bounds the deletes of RemoveNewChunks, which run on a
+// context the caller's cancel doesn't reach.
+const newChunkCleanupTimeout = time.Minute
+
+// RemoveNewChunks deletes the chunks a rebalance wrote, at keys
+// (RebalanceResult.NewChunkKeys), after a step before its updated manifest
+// was stored failed with cause (#1781). Nothing names them: each key is new,
+// and the manifest that would name it wasn't stored. They used to be left,
+// billed, with nothing to restore them by. Pass only keys the stored manifest
+// doesn't name: a caller whose manifest write failed reads it back first,
+// since S3 can store a write whose response is lost.
+//
+// It returns cause, saying the new chunks were deleted, or, when a delete
+// fails, cause and a *NewChunksLeftError naming each chunk left in place. It
+// returns cause as it is when keys is empty. The deletes run on a context
+// cancelling ctx doesn't reach, so an interrupted rebalance cleans up too.
+func RemoveNewChunks(ctx context.Context, s3Client *s3.Client, bucket string, keys []string, cause error) error {
+	if len(keys) == 0 {
+		return cause
+	}
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), newChunkCleanupTimeout)
+	defer cancel()
+	left := &NewChunksLeftError{Bucket: bucket}
+	for _, key := range keys {
+		if _, err := s3Client.DeleteObject(dctx, &s3.DeleteObjectInput{
+			Bucket: aws.String(bucket),
+			Key:    aws.String(key),
+		}); err != nil {
+			left.Keys = append(left.Keys, key)
+			left.Errs = append(left.Errs, err)
+		}
+	}
+	if len(left.Keys) == 0 {
+		return fmt.Errorf("%w (the new chunks it wrote are deleted)", cause)
+	}
+	return fmt.Errorf("%w; %w", cause, left)
+}
+
+// NewChunksLeftError names the keys of the new chunks a failed rebalance wrote,
+// or tried to, that it couldn't delete (#1781). Nothing names them, so an
+// object at one stays, billed, until deleted by hand.
+type NewChunksLeftError struct {
+	Bucket string
+	Keys   []string // the keys left as they are
+	Errs   []error  // Errs[i] is why Keys[i] couldn't be deleted
+}
+
+// Error says how many new chunks' keys are left, and lists each with why.
+func (e *NewChunksLeftError) Error() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "couldn't delete the new chunks at %d key(s) it wrote to; nothing names them, so a chunk "+
+		"there stays, billed, until you delete it:", len(e.Keys))
+	for i, key := range e.Keys {
+		sep := ";"
+		if i == len(e.Keys)-1 {
+			sep = ""
+		}
+		fmt.Fprintf(&b, " s3://%s/%s (%v)%s", e.Bucket, key, e.Errs[i], sep)
+	}
+	return b.String()
+}
+
+// Unwrap returns why each delete failed.
+func (e *NewChunksLeftError) Unwrap() []error { return e.Errs }

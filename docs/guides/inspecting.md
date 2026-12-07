@@ -204,6 +204,15 @@ copied or moved one. `--tag-chunks` tags the chunks it writes for lifecycle
 templates. `balance` also supports `--format json` for scripting.
 :::
 
+When a step fails before the updated manifest is stored, such as writing a
+new chunk or the manifest itself, `--execute` deletes the new chunks it wrote,
+and the previous manifest stays as it was. A new chunk it can't delete is named
+in the error, so you can delete it by hand. When the manifest's write fails
+but S3 stored it anyway (the response was lost), the balance completes. When
+the manifest can't be read back to tell, every new chunk is kept and named in
+the error. Before v0.52.0, the new chunks were left in place, billed, with
+nothing naming them.
+
 A chunk an earlier release stored at another key
 ([archive layout](/reference/format/archive-layout)) is read there. When that
 key is in the folder of an upload stored there, such as the same upload

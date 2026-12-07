@@ -58,6 +58,10 @@ duration (30 days for STANDARD_IA and ONEZONE_IA, 90 for GLACIER_IR) for the
 days remaining: --dry-run estimates that charge, and --execute asks before it
 (--yes skips the question; with no terminal to ask on, it refuses, exit 2).
 
+When --execute fails before the updated manifest is stored, it deletes the
+new chunks it wrote, and the previous manifest stays as it was. A new chunk it
+can't delete is named in the error.
+
 Examples:
   # Analyze shard balance only (read-only)
   cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4
@@ -273,7 +277,8 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 
 	// Execution mode
 	if !result.Success {
-		return fmt.Errorf("rebalancing execution failed: %v", result.Error)
+		return pipeline.RemoveNewChunks(ctx, s3Client, bucket, result.NewChunkKeys, // #1781
+			fmt.Errorf("rebalancing execution failed: %v", result.Error))
 	}
 
 	p("\n✅ Final Balance:\n")
@@ -293,8 +298,11 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 
 	// Upload updated manifest
 	p("📤 Uploading updated manifest...\n")
-	if err := m.UploadToS3(ctx, s3Client, true); err != nil {
-		return fmt.Errorf("failed to upload manifest (no chunks were deleted; the previous manifest is intact): %w", err)
+	if werr := m.UploadToS3(ctx, s3Client, true); werr != nil {
+		if err := rebalancedManifestWriteFailed(ctx, s3Client, kmsClient, bucket, prefix, uploadID, result.NewChunkKeys, werr); err != nil {
+			return err
+		}
+		p("✅ The updated manifest is stored (the response to its write was lost)\n")
 	}
 
 	// #1171: a pre-#1012 archive also has the old manifest at the legacy
@@ -349,6 +357,41 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 
 	p("✅ Rebalancing complete!\n")
 	return nil
+}
+
+// rebalancedManifestWriteFailed settles a balance whose write of the updated
+// manifest failed with werr (#1781). Only that manifest names the chunks the
+// rebalance wrote, newKeys, and S3 can store a write whose response, and every
+// retry's, was lost, so the manifest at the upload's key is read back first:
+//
+//   - It names every new chunk: the write was stored. It returns nil, and the
+//     balance goes on.
+//   - It can't be read: it may name them, so each stays, and the error lists
+//     them.
+//   - Otherwise the new chunks it doesn't name are deleted
+//     (pipeline.RemoveNewChunks). They used to be left, billed, with nothing
+//     naming them.
+func rebalancedManifestWriteFailed(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client,
+	bucket, prefix, uploadID string, newKeys []string, werr error) error {
+	stored, rerr := manifest.DownloadFromS3WithDecryption(ctx, s3Client, kmsClient, bucket, prefix, uploadID)
+	if rerr != nil && !manifest.IsNotFound(rerr) {
+		urls := make([]string, len(newKeys))
+		for i, key := range newKeys {
+			urls[i] = "s3://" + bucket + "/" + key
+		}
+		return fmt.Errorf("failed to upload manifest (no vacated chunk was deleted): %w; and reading it back failed (%v), "+
+			"so it may be stored and name the %d new chunk(s) the rebalance wrote, which are kept: %s",
+			werr, rerr, len(newKeys), strings.Join(urls, ", "))
+	}
+	unnamed := newKeys
+	if rerr == nil {
+		unnamed = keysNotNamedBy(newKeys, []*manifest.Manifest{stored}, nil, prefix)
+	}
+	if len(unnamed) == 0 && len(newKeys) > 0 {
+		return nil
+	}
+	return pipeline.RemoveNewChunks(ctx, s3Client, bucket, unnamed,
+		fmt.Errorf("failed to upload manifest (no vacated chunk was deleted; the previous manifest is intact): %w", werr))
 }
 
 // vacatedChunksToDelete returns the chunk keys a rebalance of upload self
