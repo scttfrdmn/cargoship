@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -79,4 +80,78 @@ func TestIncrementalParent_AnUnchangedRunsWarning(t *testing.T) {
 	assert.Contains(t, warn.String(), "the version this upload builds on (upload u1, --prev-manifest) can't be listed (")
 	assert.Contains(t, warn.String(), "), so it isn't checked for data objects a `cargoship delete` removed\n")
 	assert.NotContains(t, warn.String(), "before this version is recorded")
+}
+
+// TestChainObjectsMissingError_CountsTheRest pins #1889 item 2: the error names
+// the first object that isn't stored and counts the files whose objects
+// aren't stored after it, so a warning that quotes it doesn't take one missing
+// object for the lot.
+func TestChainObjectsMissingError_CountsTheRest(t *testing.T) {
+	const first = "s3://b/p/k0, the data object of /src/f0, isn't stored, as a `cargoship delete` interrupted " +
+		"before it removed the manifest leaves it"
+	for _, tc := range []struct {
+		n    int
+		want string
+	}{
+		{1, first},
+		{2, first + ", and neither are the data objects of 1 more file(s)"},
+		{3, first + ", and neither are the data objects of 2 more file(s)"},
+	} {
+		t.Run(fmt.Sprint(tc.n), func(t *testing.T) {
+			e := &chainObjectsMissingError{bucket: "b"}
+			for i := range tc.n {
+				e.keys = append(e.keys, fmt.Sprintf("p/k%d", i))
+				e.files = append(e.files, fmt.Sprintf("/src/f%d", i))
+			}
+			assert.Equal(t, tc.want, e.Error())
+		})
+	}
+}
+
+// TestNoteNotRegular_NamesAtMostTwentyEntries pins #1889 item 2: the note names
+// the first manifest.MaxNamedSkipped (20) entries an incremental plan kept out
+// for not being regular files, one line each, as the scan names those it
+// skips; past them it counts them all on one line. Every entry is counted in
+// the result.
+func TestNoteNotRegular_NamesAtMostTwentyEntries(t *testing.T) {
+	const summary = " entries in all are not regular files (symbolic links, FIFOs, sockets or devices): none is " +
+		"stored, and where the previous version has a file, its copy stands\n"
+	entries := func(n int) []pipeline.NotRegularEntry {
+		var es []pipeline.NotRegularEntry
+		for i := range n {
+			mode := os.ModeSymlink
+			if i%2 == 1 {
+				mode = os.ModeNamedPipe
+			}
+			es = append(es, pipeline.NotRegularEntry{Path: fmt.Sprintf("/src/e-%02d", i), Mode: mode})
+		}
+		return es
+	}
+	for _, tc := range []struct {
+		n, named int
+		summary  bool
+	}{
+		{1, 1, false},
+		{manifest.MaxNamedSkipped, manifest.MaxNamedSkipped, false},
+		{manifest.MaxNamedSkipped + 1, manifest.MaxNamedSkipped, true},
+		{manifest.MaxNamedSkipped + 5, manifest.MaxNamedSkipped, true},
+	} {
+		t.Run(fmt.Sprint(tc.n), func(t *testing.T) {
+			var w bytes.Buffer
+			got := noteNotRegular(&w, entries(tc.n))
+			assert.EqualValues(t, (tc.n+1)/2, got.Symlinks)
+			assert.EqualValues(t, tc.n/2, got.Special)
+			out := w.String()
+			assert.Equal(t, tc.named, strings.Count(out, "⚠️  Skipping "), "one line for each of the first named")
+			assert.Contains(t, out, strconv.Quote(fmt.Sprintf("/src/e-%02d", tc.named-1)))
+			assert.NotContains(t, out, strconv.Quote(fmt.Sprintf("/src/e-%02d", tc.named)))
+			if tc.summary {
+				assert.Contains(t, out, fmt.Sprintf("⚠️  %d%s", tc.n, summary))
+				assert.Equal(t, tc.named+1, strings.Count(out, "\n"))
+			} else {
+				assert.NotContains(t, out, "entries in all")
+				assert.Equal(t, tc.named, strings.Count(out, "\n"))
+			}
+		})
+	}
 }

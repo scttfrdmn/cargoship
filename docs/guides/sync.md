@@ -435,7 +435,11 @@ them:
   mode, so a dataset's mode changes only at a full version, but for two
   exceptions that pack an incremental of a direct dataset into chunks: a file
   over 5 GiB, which no single object holds, and `--encrypt-manifest`, which
-  direct mode can't use. Before, each sync decided afresh, so a dataset that
+  direct mode can't use. The sync that packs a direct dataset's incremental
+  into chunks for `--encrypt-manifest` warns, on stderr even under `--quiet`,
+  that the dataset mixes the two from that version, and that `dataset prune`
+  refuses it from then on ([#1854](https://github.com/scttfrdmn/cargoship/issues/1854)).
+  Before, each sync decided afresh, so a dataset that
   started small (direct versions) and later grew past the thresholds (chunked
   versions), or the reverse, mixed the two. `prune` compacts the oldest
   version it keeps with the versions it builds on, back to its full version,

@@ -948,9 +948,6 @@ Examples:
 				})
 				parentVersion = plan.prev
 				noChanges := len(includeOnlyFiles) == 0
-				if noChanges && resumeUploadID != "" { // #1623 review
-					return nothingToResume(bucket, prefix, resumeUploadID, prevUploadID)
-				}
 				// #1562, #1652 review: its stored state is recorded before it's
 				// judged, so a change after the judgment is seen when the new
 				// version is written, not taken as the baseline. The judgment
@@ -1003,6 +1000,11 @@ Examples:
 						fmt.Printf("   Not regular files: %d (not stored)\n", stats.NotRegular)
 					}
 					fmt.Printf("   Changed (upload):  %d\n\n", stats.FilesUploaded)
+				}
+				// #1623 review; #1889: after the counts and notes, as a run with
+				// no changes prints them.
+				if noChanges && resumeUploadID != "" {
+					return nothingToResume(bucket, prefix, resumeUploadID, prevUploadID)
 				}
 				// #1002: an empty change set means there is nothing to upload. It
 				// reached the pipeline as an empty IncludeOnlyFiles, which the
@@ -2748,8 +2750,10 @@ type incrementalParentDataError struct {
 // builds on, with the paths plan kept out for not being regular files whose
 // copy that version records is among the data objects it found missing
 // (#1818 review round 4). Such a path can't be uploaded again, so no stored
-// copy of it remains, and the refusal names it. Any other err is returned as
-// it is.
+// copy of it remains, and the refusal names it. checkData records a missing
+// object by the key a read finds it at, having found it at none of that key's
+// alternates, so the copy's key is looked up alone (#1889). Any other err is
+// returned as it is.
 func lostNotRegular(err error, plan *incrementalPlan, prefix string) error {
 	var de *incrementalParentDataError
 	if !errors.As(err, &de) {
@@ -2761,15 +2765,7 @@ func lostNotRegular(err error, plan *incrementalPlan, prefix string) error {
 	}
 	at := manifest.NewObjectKeys(plan.prev, prefix)
 	for _, e := range plan.notRegular {
-		if !e.Tracked || e.Previous.S3Key == "" {
-			continue
-		}
-		k := at.Key(e.Previous.S3Key)
-		gone := lost[k]
-		for _, alt := range at.Alternates(k) {
-			gone = gone || lost[alt]
-		}
-		if gone {
+		if e.Tracked && e.Previous.S3Key != "" && lost[at.Key(e.Previous.S3Key)] {
 			de.notRegular = append(de.notRegular, e.Path)
 		}
 	}
