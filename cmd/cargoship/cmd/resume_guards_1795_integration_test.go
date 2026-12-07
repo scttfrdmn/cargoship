@@ -6,9 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -44,7 +47,8 @@ var resumePaths = []resumePath{
 // interrupts a plaintext `upload --incremental` on version 1 numbered 3, as
 // v0.51.1 started one: it numbered the version after HEAD but held its
 // encryption only to version 1's. u.parent is version 1, and u.root version 2.
-func newInterruptedBelowEncryptedHead(t *testing.T, e *uploadEmulator, prefix string) interruptedIncremental {
+// Version 2's upload takes flags as well.
+func newInterruptedBelowEncryptedHead(t *testing.T, e *uploadEmulator, prefix string, flags ...string) interruptedIncremental {
 	t.Helper()
 	ctx := context.Background()
 	src := interruptedSource(t)
@@ -54,8 +58,8 @@ func newInterruptedBelowEncryptedHead(t *testing.T, e *uploadEmulator, prefix st
 	first, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, v1)
 	require.NoError(t, err)
 	rewriteVersion(t, src, "v2")
-	_, err = e.upload(t, src, prefix, "--incremental", "--prev-manifest", e.prevManifestFile(t, prefix, v1),
-		"--kms-key-id", e.newKey(t), "--direct-upload=false")
+	_, err = e.upload(t, src, prefix, append([]string{"--incremental", "--prev-manifest", e.prevManifestFile(t, prefix, v1),
+		"--kms-key-id", e.newKey(t), "--direct-upload=false"}, flags...)...)
 	require.NoError(t, err)
 	v2 := e.newUploadID(t, prefix, v1)
 	changed := rewriteVersion(t, src, "v3")
@@ -89,6 +93,40 @@ func TestResumes_HoldTheVersionToTheDatasetsNewerOnes(t *testing.T) {
 			assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
 			assert.ErrorContains(t, err, u.root, "the refusal names the encrypted version")
 			assert.ErrorContains(t, err, "KMS key")
+			assert.NotContains(t, versionsUnder(t, e, u.prefix), u.id, "no version is recorded")
+			assert.ElementsMatch(t, before, e.keys(t, u.prefix+"/uploads/"+u.id), "nothing is uploaded or deleted")
+			_, serr := resume.LoadState(u.id)
+			assert.NoError(t, serr, "a refusal before anything is written keeps the local state")
+		})
+	}
+}
+
+// TestResumes_HoldTheVersionToAnUnreadableHead pins #1795 review round 3,
+// first nit: the dataset's newer version is an --encrypt-manifest one whose
+// manifest can't be read, so it isn't among the versions read
+// (refuseHeadDowngrade), but it may be the dataset's newest. Each resume
+// holds the interrupted plaintext version to the encryption it is stored
+// with, as `upload --incremental` does (refuseUnreadHeadDowngrade, #1652
+// review), and refuses it before it uploads anything, keeping the local
+// state. With that check gone from the resumes' composition, all three
+// recorded the plaintext version as HEAD above it.
+func TestResumes_HoldTheVersionToAnUnreadableHead(t *testing.T) {
+	for i, p := range resumePaths {
+		t.Run(p.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			u := newInterruptedBelowEncryptedHead(t, e, fmt.Sprintf("resume-unreadhead-1795-%d", i), "--encrypt-manifest")
+			_, err := e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+				Key:  aws.String(manifest.UploadKey(u.prefix, u.root, manifest.EncryptedManifestFileNameGZ)),
+				Body: strings.NewReader("cargoship-test 1795 not a manifest")})
+			require.NoError(t, err)
+			before := e.keys(t, u.prefix+"/uploads/"+u.id)
+
+			out, err := p.resume(t, e, u)
+			require.Error(t, err, "a plaintext version must not become HEAD above an unreadable encrypted one: %s", out)
+			assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+			assert.ErrorContains(t, err, u.root, "the refusal names the manifest that can't be read")
+			assert.ErrorContains(t, err, "can't be read")
+			assert.ErrorContains(t, err, "--encrypt-manifest")
 			assert.NotContains(t, versionsUnder(t, e, u.prefix), u.id, "no version is recorded")
 			assert.ElementsMatch(t, before, e.keys(t, u.prefix+"/uploads/"+u.id), "nothing is uploaded or deleted")
 			_, serr := resume.LoadState(u.id)

@@ -4,7 +4,40 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
+
+// TestCreateResumeFound_TransferMode pins #1844 item 5: `create upload
+// --resume` takes the mode the upload resumes in from what findCreateResume
+// read, under #1798's rule, its local state's first, then the one its partial
+// manifest shows, and "" when neither tells.
+func TestCreateResumeFound_TransferMode(t *testing.T) {
+	direct := &manifest.Manifest{Files: []manifest.FileEntry{{Path: "a"}}}
+	chunked := &manifest.Manifest{Files: []manifest.FileEntry{{Path: "a"}}, Chunks: []manifest.ChunkEntry{{ID: 1}}, TotalChunks: 1}
+	state := func(mode string) *resume.UploadState {
+		return &resume.UploadState{Settings: &resume.UploadSettings{TransferMode: mode}}
+	}
+	for _, tc := range []struct {
+		name  string
+		found createResumeFound
+		want  string
+	}{
+		{"the local state's", createResumeFound{local: state(resume.TransferModeChunked), partial: direct}, resume.TransferModeChunked},
+		{"the local state's, direct", createResumeFound{local: state(resume.TransferModeDirect), partial: chunked}, resume.TransferModeDirect},
+		{"a state recording none: the partial manifest's", createResumeFound{local: state(""), partial: direct}, resume.TransferModeDirect},
+		{"a state with no settings: the partial manifest's", createResumeFound{local: &resume.UploadState{}, partial: chunked},
+			resume.TransferModeChunked},
+		{"no state: the partial manifest's", createResumeFound{partial: direct}, resume.TransferModeDirect},
+		{"neither tells", createResumeFound{local: state("")}, ""},
+		{"nothing found", createResumeFound{}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, tc.found.transferMode())
+		})
+	}
+}
 
 // TestIncrementalWay_NamesTheResumingCommand pins what the chain judgment's
 // refusals say for each command that resumes an incremental upload (#1740).

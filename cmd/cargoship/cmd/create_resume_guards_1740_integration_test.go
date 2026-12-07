@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
@@ -152,6 +153,41 @@ func TestResumes_JudgeTheChainAnIncrementalBuildsOn(t *testing.T) {
 			assert.ElementsMatch(t, before, e.keys(t, u.prefix+"/uploads/"+u.id), "nothing is uploaded or deleted")
 			_, serr := resume.LoadState(u.id)
 			assert.NoError(t, serr, "a chain that can be fixed keeps the upload resumable")
+		})
+	}
+}
+
+// TestCreateUpload_ResumeChunkedWithChunkFlags pins #1844 item 3, beside
+// TestCreateUpload_ResumeDirectWithChunkFlags: `create upload --resume` of an
+// upload started in chunks takes --shards and --chunk-size-mb, as they shape
+// the chunks it resumes into, says it packs every file into chunks, and
+// completes the upload in chunks. Only a direct upload refuses them (#1798
+// review round 2); a refusal of any mode the resume knows refused this with
+// "stores each file as its own object", which isn't so.
+func TestCreateUpload_ResumeChunkedWithChunkFlags(t *testing.T) {
+	e := newUploadEmulator(t)
+	src := smallTree(t) // automatic mode would go direct
+	for i, args := range [][]string{{"--shards", "4"}, {"--chunk-size-mb", "5"}} {
+		t.Run(args[0], func(t *testing.T) {
+			prefix := "create-resume-chunked-chunkflag-" + string(rune('a'+i))
+			id := "20261207-createck" + string(rune('a'+i))
+			e.saveInterruptedState(t, src, prefix, id, resume.TransferModeChunked)
+			// Without --quiet (e.createUpload's), which keeps the notice back.
+			var buf bytes.Buffer
+			c := NewCreatePipelineCmd()
+			c.SetOut(&buf)
+			c.SetErr(&buf)
+			c.SilenceUsage = true
+			c.SetArgs(append([]string{src, "--prefix", prefix, "--resume", "--upload-id", id, "--bucket", e.bucket,
+				"--region", testRegion, "--progress-format", "text", "--workers", "2"}, args...))
+			err := c.Execute()
+			out := buf.String()
+			require.NoError(t, err, out)
+			assert.Contains(t, out, args[0]+" shapes "+chunkFlagNotice, "it says the flag packs into chunks")
+			ms := e.manifestsUnder(t, prefix)
+			require.Len(t, ms, 1)
+			assert.Equal(t, id, ms[0].UploadID)
+			assert.Positive(t, ms[0].TotalChunks, "a chunked upload resumes into chunks")
 		})
 	}
 }
