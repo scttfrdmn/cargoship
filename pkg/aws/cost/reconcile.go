@@ -797,44 +797,32 @@ func (p accrualPricer) reconciled(e *AccrualEntry, prem premiums, at time.Time) 
 	e.OneTime = pricelist.Amount{}
 }
 
-// errNothingToReconcile ends a reconcile's save that has nothing to change:
-// it writes nothing.
-var errNothingToReconcile = errors.New("nothing to reconcile")
+// errNothingPlanned ends a planned save (savePlannedLocked) whose plan has
+// nothing to change: it writes nothing.
+var errNothingPlanned = errors.New("nothing planned")
 
-// reconcile plans req against the ledger and, with apply, writes it: the
-// plan, made again on each fresh read of the store (saveAccrualMerged) with
-// the legacy ledger adopted, as every save adopts it, and settled. Without
-// apply it plans against the view, and writes nothing. It refuses a ledger
-// that can't be used (usable). A plan with no change writes nothing.
-func (b *accrualBook) reconcile(ctx context.Context, req ReconcileRequest, apply bool) (ReconcileReport, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if err := b.unusableLocked(); err != nil {
-		return ReconcileReport{}, fmt.Errorf("the accrual ledger can't be reconciled: %w", err)
+// savePlannedLocked writes what plan makes of the store's ledger, as a
+// reconcile is written (#1477): plan is applied to each fresh read of the
+// store (saveAccrualMerged), after the entries this book recorded and the
+// legacy ledger are adopted into it at live prices, as every save adopts
+// them, and the result is settled. So a change another writer saved in
+// between is seen, and nothing is applied twice. plan returns false when it
+// has nothing to change, and then nothing is written. With no store, plan
+// is applied to the view. savePlannedLocked returns whether it wrote, and
+// how many legacy records the save adopted. b.mu must be held.
+func (b *accrualBook) savePlannedLocked(ctx context.Context, plan func(AccrualLedger) (AccrualLedger, bool, error)) (bool, int, error) {
+	if b.store == nil {
+		l, changed, err := plan(b.view)
+		if err != nil || !changed {
+			return false, 0, err
+		}
+		b.stored, b.pending = l, nil
+		b.refreshLocked(b.now())
+		return true, 0, nil
 	}
 	pricer := b.pricer
 	pricer.live = b.lookup.at(ctx)
-	plan := func(l AccrualLedger) (AccrualLedger, ReconcileReport, error) {
-		prem := observedPremiums(l.Entries)
-		return planReconcile(l, req, func(e *AccrualEntry) { pricer.reconciled(e, prem, req.At) })
-	}
-	if !apply {
-		_, rep, err := plan(b.view)
-		return rep, err
-	}
-	if b.store == nil {
-		l, rep, err := plan(b.view)
-		if err != nil {
-			return ReconcileReport{}, err
-		}
-		rep.Apply = true
-		if len(rep.Changes) > 0 {
-			b.stored, b.pending, rep.Written = l, nil, true
-			b.refreshLocked(b.now())
-		}
-		return rep, nil
-	}
-	var rep ReconcileReport
+	var adopted int
 	written, err := saveAccrualMerged(b.store, nil, func(r accrualRead, _ int) (AccrualLedger, error) {
 		if r.mirror || b.readLegacy == nil {
 			return AccrualLedger{}, errAccrualFromMirror
@@ -856,40 +844,71 @@ func (b *accrualBook) reconcile(ctx context.Context, req ReconcileRequest, apply
 		for _, e := range r.ledger.Entries {
 			stored[e.ID] = true
 		}
-		adopted := 0
+		adopted = 0
 		for _, e := range l.Entries {
 			if !stored[e.ID] && (e.Origin == AccrualAdopted || e.Origin == AccrualCarried) {
 				adopted++
 			}
 		}
-		planned, planRep, err := plan(l)
-		if err != nil {
+		planned, changed, err := plan(l)
+		switch {
+		case err != nil:
 			return AccrualLedger{}, err
-		}
-		rep = planRep
-		if len(rep.Changes) == 0 {
-			return AccrualLedger{}, errNothingToReconcile
-		}
-		rep.AdoptionsSaved = adopted
-		if r.now.IsZero() {
+		case !changed:
+			return AccrualLedger{}, errNothingPlanned
+		case r.now.IsZero():
 			return planned, planned.Validate()
 		}
 		return planned.Settle(SettlementBoundary(r.now), r.now)
 	}, b.wait)
-	rep.Apply = true
 	switch {
-	case errors.Is(err, errNothingToReconcile):
-		return rep, nil
+	case errors.Is(err, errNothingPlanned):
+		return false, 0, nil
 	case err != nil:
 		if isAccrualProblem(err) {
 			b.problem = err
 		}
 		b.refreshLocked(b.now())
-		return ReconcileReport{}, fmt.Errorf("reconcile: save the accrual ledger: %w", err)
+		return false, 0, fmt.Errorf("save the accrual ledger: %w", err)
 	}
 	b.stored, b.pending, b.problem, b.mirror = written, nil, nil, false
 	b.refreshLocked(b.now())
-	rep.Written = true
+	return true, adopted, nil
+}
+
+// reconcile plans req against the ledger and, with apply, writes it
+// (savePlannedLocked), the plan made again on each fresh read of the store.
+// Without apply it plans against the view, and writes nothing. It refuses a
+// ledger that can't be used (usable). A plan with no change writes nothing.
+func (b *accrualBook) reconcile(ctx context.Context, req ReconcileRequest, apply bool) (ReconcileReport, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.unusableLocked(); err != nil {
+		return ReconcileReport{}, fmt.Errorf("the accrual ledger can't be reconciled: %w", err)
+	}
+	pricer := b.pricer
+	pricer.live = b.lookup.at(ctx)
+	var rep ReconcileReport
+	plan := func(l AccrualLedger) (AccrualLedger, bool, error) {
+		prem := observedPremiums(l.Entries)
+		planned, r, err := planReconcile(l, req, func(e *AccrualEntry) { pricer.reconciled(e, prem, req.At) })
+		rep = r
+		return planned, len(r.Changes) > 0, err
+	}
+	if !apply {
+		if _, _, err := plan(b.view); err != nil {
+			return ReconcileReport{}, err
+		}
+		return rep, nil
+	}
+	wrote, adopted, err := b.savePlannedLocked(ctx, plan)
+	if err != nil {
+		return ReconcileReport{}, fmt.Errorf("reconcile: %w", err)
+	}
+	rep.Apply, rep.Written = true, wrote
+	if wrote {
+		rep.AdoptionsSaved = adopted
+	}
 	return rep, nil
 }
 
