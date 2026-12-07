@@ -409,7 +409,8 @@ func TestRunOneSync_AnExpiredEntryOverABalancedVersionIsRefreshed(t *testing.T) 
 // TestRunOneSync_AnExpiredEntryWarnsOnlyOfAFullVersionItWrites pins #1757's
 // round-1 review, N2. The warning said "This cycle uploads every file again
 // as a full version" when nothing was written: an emptied source with
-// allow_empty_source has no changes, and a dry run writes nothing.
+// allow_empty_source has no changes, and a dry run writes nothing. #1894:
+// the emptied source's warning says the cycle writes nothing, and why.
 func TestRunOneSync_AnExpiredEntryWarnsOnlyOfAFullVersionItWrites(t *testing.T) {
 	t.Run("an emptied source", func(t *testing.T) {
 		e := newUploadEmulator(t)
@@ -422,7 +423,11 @@ func TestRunOneSync_AnExpiredEntryWarnsOnlyOfAFullVersionItWrites(t *testing.T) 
 		w := heartbeatWarning(res)
 		t.Logf("warning: %s", w)
 		require.True(t, res.NoChanges, "a full version of no files has no changes")
-		assert.NotContains(t, w, "full version", "nothing was written")
+		assert.NotContains(t, w, "uploads every file again", "nothing was written")
+		// #1929 review round 3: why it couldn't be re-validated.
+		assert.Contains(t, w, "had expired, and 1 of the ")
+		assert.Contains(t, w, "data objects it names is no longer in s3://"+e.bucket+"/"+p.prefix)
+		assert.Contains(t, w, "the cycle writes nothing, and the dataset still holds every file it holds now")
 		assert.Len(t, deletionTestVersions(t, e, p.prefix), 2)
 	})
 	t.Run("a dry run", func(t *testing.T) {

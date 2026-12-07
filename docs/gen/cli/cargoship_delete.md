@@ -19,6 +19,13 @@ The delete command removes an entire upload from S3:
 6. Deletes the manifest file
 7. Shows summary of deleted objects and the space freed
 
+When a budget store exists, what S3 confirms it deleted closes the upload's
+entries in the accrual ledger, and those of any upload whose objects its
+manifest names, booking the rest of a storage class's minimum storage
+duration for data deleted before it ends. What is still stored after the
+delete, by a listing made then, stays open. If that early deletion takes or
+keeps a cost budget over its limit, delete warns; it doesn't refuse.
+
 A multipart upload there that received a part in the last 15 minutes is a
 run still storing a chunk, so delete refuses until none has. If S3 refuses to
 abort one, delete stops before deleting anything, so the upload is as it was,

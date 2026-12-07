@@ -81,6 +81,11 @@ func run(buckets []string) error {
 // launchSubstrate (tests/e2e/quickstart_test.go).
 func serve(ctx context.Context) (string, error) {
 	cfg := substrate.DefaultConfig()
+	// #1946: no read or write timeout. Substrate's 30s defaults cut off the
+	// response of a request its handler took longer to answer, as a large
+	// CompleteMultipartUpload under load: the SDK retried it, and the retry
+	// found the upload completed (NoSuchUpload).
+	cfg.Server.ReadTimeout, cfg.Server.WriteTimeout = "0", "0"
 	cfg.EventStore.Enabled = false
 	cfg.Log.Level = "error"
 
