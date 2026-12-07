@@ -72,7 +72,8 @@ func rewriteVersion(t *testing.T, src, version string) []string {
 // upload of them on the second version once its first chunk is stored, with
 // one to go. It runs the pipeline as `upload --incremental` does, so its state
 // is one saved before #1625 recorded the snapshot of the version an upload
-// builds on.
+// builds on. It records --allow-mixed-roots, as `upload --incremental` does
+// since v0.52.0, so it reads as an upload's (#1848 item 1).
 func newInterruptedIncremental(t *testing.T, e *uploadEmulator, prefix string) interruptedIncremental {
 	t.Helper()
 	v := newTwoVersions(t, e, prefix)
@@ -82,6 +83,7 @@ func newInterruptedIncremental(t *testing.T, e *uploadEmulator, prefix string) i
 		cfg.SyncType, cfg.PreviousUploadID = manifest.SyncTypeIncremental, v.parent
 		cfg.IncludeOnlyFiles = changed
 		cfg.DatasetID, cfg.VersionOrdinal = v.datasetID, 3
+		cfg.AllowMixedRoots = new(bool)
 	})
 	return interruptedIncremental{src: v.src, prefix: prefix, root: v.root, parent: v.parent, id: id}
 }
