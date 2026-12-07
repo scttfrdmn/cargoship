@@ -368,6 +368,12 @@ func mixedCompactions(ctx context.Context, out io.Writer, plan *manifest.PrunePl
 		"same flag", strings.Join(mixed, "; "))
 }
 
+// preCompactBackupSuffix names the copy compactVersion keeps of a manifest
+// it rewrites, beside it. A writer that can't read its manifests takes one
+// for a compaction when it re-validates its expired cache entry (#1757
+// round 2, expiredListing.throughCompaction).
+const preCompactBackupSuffix = ".pre-compact.bak"
+
 // compactVersion rewrites the upload's manifest as a self-contained (full)
 // manifest — the merged effective view of its chain — so pruning its ancestors
 // won't strand it. The original manifest object is copied to a
@@ -411,7 +417,7 @@ func compactVersion(ctx context.Context, s3Client *s3.Client, bucket, prefix, up
 	if err != nil {
 		return err
 	}
-	bakKey := origKey + ".pre-compact.bak"
+	bakKey := origKey + preCompactBackupSuffix
 	backup := &s3.CopyObjectInput{
 		Bucket:     aws.String(bucket),
 		CopySource: aws.String(bucket + "/" + origKey),

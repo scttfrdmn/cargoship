@@ -34,9 +34,11 @@ Two things to know:
   heartbeat shows the error. Before v0.44.0 the agent fell back to the cache and kept
   writing versions on top of a chain it couldn't restore.
 - **It is trusted for 30 days.** The cache cannot tell that objects it vouches for were
-  deleted or expired by a lifecycle rule, so it expires and forces a periodic full sync
-  that re-establishes what is really there. A quiescent dataset therefore does one full
-  cycle a month by design.
+  deleted or expired by a lifecycle rule, so it expires. Since v0.52.0 the cycle then
+  lists what the entry names, and refreshes the entry when all of it is still stored. It
+  uploads a full version only when something is missing, or when its role may not list
+  its prefix ([Ghost Ship](/enterprise/ghost-ship#an-expired-cache-entry-is-re-validated)).
+  Before v0.52.0 a quiescent dataset did one full cycle a month.
 
 Use `--no-manifest-cache` to switch it off (every cycle becomes a full sync). If you
 ever suspect the cache, stop the agent and delete `manifest-cache/` from the
