@@ -25,22 +25,27 @@ version prune would remove, or names an object it would delete, stops the
 prune, in a dry run too: resume it, or delete it, first. So does one whose
 partial manifest can't be read; the refusal names the delete that removes it.
 
-WARNING: deletion is IRREVERSIBLE. Use --dry-run to preview. Encrypted-manifest
-datasets are not yet supported, and neither is compacting a mixed chain: one
+WARNING: deletion is IRREVERSIBLE. Use --dry-run to preview. A dataset that
+holds any version with an encrypted manifest (--encrypt-manifest) isn't
+supported, whatever --keep-last would keep. Nor is compacting a mixed chain: one
 whose versions, from the kept version back to its full version, were partly
-stored as direct uploads and partly packed into chunks. The mode follows the
-whole source tree's file count and size at each version, and --direct-upload,
---force-direct-upload and --encrypt-manifest
-(https://github.com/scttfrdmn/cargoship/issues/1269). A flag that only shapes
-chunks (--shard-count, --shard-strategy, a --compression-level other than 0,
+stored as direct uploads and partly packed into chunks
+(https://github.com/scttfrdmn/cargoship/issues/1269). A full version's mode
+follows the whole source tree's file count and size, unless upload's
+--direct-upload, --force-direct-upload, --direct-upload=false or
+--direct-upload-threshold-mb 0 chooses it. A flag that only shapes chunks
+(--shard-count, --shard-strategy, a --compression-level other than 0,
 --enable-dedup, --frame-size) packs a small tree into chunks too: in upload
 since v0.51.0, and in a full version of sync or ghostship run since v0.52.0.
 Since v0.52.0 an incremental of upload, sync or ghostship run keeps its
-dataset's mode, so a dataset's mode changes only at a full version, but for two
-exceptions that pack an incremental of a direct dataset into chunks: a file over
-5 GiB, which no single object holds, and --encrypt-manifest, which direct mode
-can't use. Such a prune is refused. A kept range that starts at a full version
-compacts nothing, so it prunes whatever mode the older versions were stored in.
+dataset's mode, so a dataset's mode changes only at a full version, except that
+a file over 5 GiB, which no single object holds, packs an incremental of a
+direct dataset into chunks, and upload's four flags above choose an
+incremental's mode outright too. Such a prune is refused. A kept range that
+starts at a full version compacts nothing, so it prunes whatever mode the older
+versions were stored in. A plain upload starts a dataset of its own, so it is
+no full version of an upload --incremental chain's dataset; sync --force of the
+same directory to the same destination writes one.
 
 A kept version whose chain's versions were uploaded from different source
 directories (an upload --incremental --prev-manifest of a parent from another

@@ -74,11 +74,18 @@ recorded after each upload. That is the size of the files before compression,
 for a chunked upload and a direct upload alike; a chunked upload adds any
 archive padding to it. The check before an upload counts the source's size, the
 same measure. That check, like `cargoship estimate`, can only count each file
-at the size the scan found; the volume recorded, and the stored bytes the
-upload reports, are the bytes read, so a file that changed size between the
-scan and its read is recorded at the size it was read (since v0.52.0,
-[#1820](https://github.com/scttfrdmn/cargoship/issues/1820)). Alerts by default
-at 75% of the limit.
+at the size the scan found; the volume recorded, and the `Total Size` line of
+the upload's summary, are the bytes read, so a file that changed size between
+the scan and its read is recorded at the size it was read (since v0.52.0,
+[#1820](https://github.com/scttfrdmn/cargoship/issues/1820)). `cargoship resume
+list` still shows the scan's sizes. With `--enable-dedup`, a file whose content
+another file has is stored once and recorded once. The `--json` result's
+`bytes` is the manifest's total, which counts every file, duplicates included.
+Since v0.52.0 a resumed upload records what the same upload, uninterrupted,
+records; before, it recorded the manifest's total, so a resumed
+`--enable-dedup` upload counted its duplicates
+([#1837](https://github.com/scttfrdmn/cargoship/issues/1837)). Alerts by
+default at 75% of the limit.
 
 Both limits are **cumulative**: they are compared with everything recorded for
 the project since its first record, and they never reset. `budget status`
@@ -194,6 +201,8 @@ cargoship budget set [project-id] [flags]   # a project ID, or --global for the 
 | `--volume` | Max volume quota in GB (0 = unlimited) | 0 |
 | `--cost-alert` | Cost alert threshold, 0.0–1.0 (0 = no threshold alert) | 0.8 |
 | `--volume-alert` | Volume alert threshold, 0.0–1.0 (0 = no threshold alert) | 0.75 |
+| `--period` | The budget's window: `monthly`, `quarterly`, `yearly` (or `annual`), `fixed` or `lifetime` ([Budget windows](#budget-windows)) | `monthly` for a new budget |
+| `--start`, `--end` | A `fixed` window's first and last days, `YYYY-MM-DD` (UTC), both counted | none |
 
 Only the flags you pass change. On an existing budget, every limit and threshold
 you leave out keeps its value; the defaults apply to a new budget. To remove a
@@ -226,10 +235,113 @@ One exception, which no command creates: a project's cost alert threshold of 0
 takes the `alert_threshold` of a budget period that applies to the project, if
 there is one. That is a `budget_period` stored with the project's budget, or the
 active `cost_control.budget_periods` entry of a program that configures
-CargoShip's Go library with one. `budget set` writes no budget period, and
+CargoShip's Go library with one. The `budget_period` that `budget set --period`
+writes (the budget's [window](#budget-windows)) has an `alert_threshold` of 0,
+and a window's change keeps the threshold of a period stored by hand.
 `cargoship` reads no budget periods from the config file, so for a budget you
 set with `--cost-alert 0` there is no cost threshold alert. The volume threshold
 has no such fallback.
+
+### Budget windows
+
+Since v0.52.0 a budget has a window: the span of time its cost is counted
+over, from the [accrual ledger](#the-accrual-ledger)
+([#1474](https://github.com/scttfrdmn/cargoship/issues/1474)). **Windows aren't
+enforced yet.** Until a later release, every limit is checked as before, on the
+spend recorded since the project's first record, cumulative. `budget set`,
+`budget status` and `budget list` say so beside each window.
+
+| `--period` | Window |
+|---|---|
+| `monthly` | The calendar month that holds now. A new budget gets this. |
+| `quarterly` | The calendar quarter that holds now: from January, April, July or October 1 to the end of its third month. |
+| `yearly` (or `annual`) | The calendar year that holds now. |
+| `fixed`, with `--start` and `--end` | The days from `--start` to `--end`, both counted, such as a grant's period. |
+| `lifetime` | Everything recorded, open-ended. |
+
+Every bound is a UTC midnight: a month runs from 00:00 UTC on its first day
+to 00:00 UTC on the next month's. The window that holds now is picked on the
+store's clock (S3's `Date` for an S3 store), so every machine picks the same
+one at a boundary. A window counts cost; the volume quota counts everything
+recorded, as before.
+
+Without `--period`, a budget that exists keeps its window, and only a new
+budget gets `monthly`. A budget set before v0.52.0 has no window, which is
+lifetime: it counts everything accrued since its first record, and stays
+lifetime until you pass `--period`. Nothing is migrated or written for it, and
+`budget status` and `budget list` say so on each of its lines: "lifetime, since
+2026-03-04 (UTC); `budget set P --period monthly` to cap a month".
+
+```bash
+# A cost budget per calendar quarter
+cargoship budget set genomics-2026 --cost 3000 --period quarterly
+
+# A grant's budget, for its fixed period
+cargoship budget set clinical-2026 --cost 50000 --period fixed --start 2026-07-01 --end 2027-06-30
+
+# Cap everything recorded, open-ended
+cargoship budget set clinical-2026 --period lifetime
+```
+
+`budget set` prints the window it applied:
+
+```
+   Window:           $50000.00 for 2026-07-01 to 2027-06-30 inclusive (UTC)
+                     (not enforced yet: this budget caps recorded spend since 2026-03-04, as before)
+```
+
+These are usage errors (exit 2), and nothing is written: a `--period` it
+doesn't know; `daily`, `weekly`, `fiscal_year` and `grant`, which a stored
+budget can hold but this release doesn't support; `custom`, which is how a
+fixed window is stored; `--start` or `--end` without `--period fixed`; `fixed`
+without both; a date that isn't `YYYY-MM-DD`; and a `--start` after `--end`.
+Both days are counted, so `--start 2027-06-30 --end 2027-06-30` is a one-day
+window.
+
+A project's window is kept in its budget, as `budget_period`, in the store's
+file or the project's S3 object: a field every release since v0.14.0 keeps as
+it read it when it uploads, trims or sets another project's budget. Its
+`alert_threshold` is 0, so no release's threshold fallback changes. Its
+`max_budget` is the budget's cost limit (0 for none), and every `budget set`
+of the project keeps it in step. A release before v0.47.0 projects a
+project's spend against that figure, not the budget's own, so its
+`budget status` and `fleet monitor` project the budget as one it created
+itself; with a 0 there, they reported "WILL EXCEED" for any spend. A release
+from v0.47.0 that changes the project's cost limit leaves the window's
+`max_budget` as it was until this release next sets the budget, so a release
+before v0.47.0 reading the store meanwhile projects against the old limit.
+A release before v0.47.0 rebuilds a budget it sets from its flags, so its
+`budget set` of the project drops the window, which is then lifetime.
+`--period lifetime` stores no period, since none says lifetime to a release
+before v0.52.0, so it drops a hand-stored period's `grant_name` and
+`alert_threshold`, and `budget set` names what it dropped. The
+global budget's window is the accrual ledger's `global_period`, in
+`accrual/v1/meta.json`, or at the top of a local store's `budgets.accrual.json`;
+one with no global budget is ignored, and a new global budget replaces it. A
+stored period this release doesn't support (a hand edit, or a later release's)
+counts as lifetime, which counts the most, and is kept as found; the status
+says why.
+
+`budget set --global` writes the global budget's limits first and then its
+window. When the window can't be written, the command exits 1. It says which
+limits were saved, which window wasn't and the window the budget has
+meanwhile, and gives the command that retries, with the same arguments:
+
+```
+Error: the global budget's limits were saved (cost $10000.00, unlimited volume), but its window, monthly, wasn't: … Until it is, the global budget's window is lifetime. Retry with: cargoship budget set --global --period monthly --cost 10000
+```
+
+With `--period` and an accrual ledger cargoship can't use (the three cases in
+[The accrual ledger](#the-accrual-ledger)), `budget set --global` exits 1
+before it writes anything. A new global budget without `--period` on such a
+ledger is saved, and its window shows as unknown until the ledger can be read.
+
+What a window has accrued is the accrual ledger's cost in it: from its start
+to now, or to its end for a fixed window that has ended, which is its final
+total; nothing for one that hasn't started; and for a lifetime window,
+everything since the first record. It books storage for each month it is
+kept, where the recorded spend counts one month per upload, so for data kept
+longer than a month it is the higher figure.
 
 For such a program, a budget period's volume quota (`max_volume_gb`) alerts as
 a project's does: past its `volume_alert_threshold` (0 is no threshold alert),
@@ -247,6 +359,7 @@ cargoship budget status genomics-2026
 Budget Status for Project: genomics-2026
 
 History: since 2026-10-12 (50 days). Budgets are cumulative and never reset.
+Window: calendar month, 2026-12-01 to 2026-12-31 (UTC): $310.20 accrued so far (not enforced yet: this budget caps recorded spend since 2026-10-12, as before)
 
 === Cost Budget ===
   Maximum Budget:    $5000.00
@@ -297,10 +410,23 @@ the savings (`list_cost`, `net_cost`, `savings`). `projected_eop_spend` and
 `projected_eop_volume` are the totals `projection_days` (30) from today, and
 `target_daily_rate` is the daily spend that would reach the budget at that point.
 
+The **Window** line is the budget's [window](#budget-windows) and what the
+accrual ledger accrued in it so far, which isn't enforced yet. In the JSON,
+`window` has its `type` (`monthly`, `quarterly`, `yearly`, `fixed` or
+`lifetime`), its first and last days, `start` and `end` (`YYYY-MM-DD`, the end
+counted: `end_inclusive`), `timezone` (`UTC`), and `enforced`, `false` until
+windows are enforced. A lifetime window's `start` is its first record's day,
+and it has no `end`. `unsupported` says why a stored period counts as
+lifetime, and `unavailable` why the accrual ledger can't give the window's
+total. `window_accrued` is that total (`list_cost`, `net_cost`, `savings`),
+absent when the ledger can't be read; the global budget's window is then
+`unknown`, since the ledger holds it. `budget status --global` has the same
+line and fields.
+
 ## Listing and removing
 
 ```bash
-# List every configured project budget
+# List every configured project budget, with its window
 cargoship budget list
 
 # Remove a project's budget — it falls back to global limits
@@ -417,7 +543,7 @@ can enforce on accrued cost with the history in place.
 | Store | The accrual ledger |
 |---|---|
 | a local file, `budgets.json` | `budgets.accrual.json` beside it (a store file of another name gets `.accrual.json` added to its name) |
-| `s3://bucket/prefix` | `prefix/accrual/v1/meta.json` and up to 16 shards, `prefix/accrual/v1/shard-NN.json`; the local copy of an S3 store is a `budgets.accrual.json` beside the local copy of its records, which names the S3 location it copies. It is read only while S3 can't be reached, only for that location, and nothing is saved from it |
+| `s3://bucket/prefix` | `prefix/accrual/v1/meta.json`, which also holds the global budget's [window](#budget-windows), and up to 16 shards, `prefix/accrual/v1/shard-NN.json`; the local copy of an S3 store is a `budgets.accrual.json` beside the local copy of its records, which names the S3 location it copies. It is read only while S3 can't be reached, only for that location, and nothing is saved from it |
 
 No cargoship before v0.52.0 reads or writes these, and the store's own files
 keep the format they have always had, so a machine that hasn't been updated

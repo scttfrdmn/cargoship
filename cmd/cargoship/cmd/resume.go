@@ -148,12 +148,12 @@ Each state file contains upload progress, configuration, and file hashes.
 			// the manifest is written. resume checked neither, so it recorded a
 			// version chained to one that was gone. Nor may another version
 			// have taken its number since.
+			// #1740: and the version chain it builds on is judged, as upload
+			// --resume judges its --prev-manifest's (#1652).
 			role := parentRole{resumed: state.UploadID, cycle: cycleOf(state),
 				again: fmt.Sprintf("run `cargoship resume %s` again", state.UploadID)}
-			if err := refuseCompletedResume(ctx, s3Client, state); err != nil { // #1625 review round 3
-				return err
-			}
-			parent, numbered, err := resumeChecks(ctx, cmd.ErrOrStderr(), s3Client, readKMS, state, role, nil)
+			parent, numbered, err := resumeGuards(ctx, cmd.ErrOrStderr(), s3Client, readKMS, state, role,
+				incrementalWay{resumed: state.UploadID, by: resumeByCommand}, prevFile{})
 			if err != nil {
 				return err
 			}
@@ -163,25 +163,30 @@ Each state file contains upload progress, configuration, and file hashes.
 			if err != nil {
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}
-			result, err := pipe.Run(ctx, state.SourceDir)
+			// #1628: SIGINT or SIGTERM stops the run as it stops upload's (#1244):
+			// it keeps what it stored and saves the partial manifest. It ran on a
+			// context nothing cancelled, so a signal killed it mid-run.
+			runCtx, caughtSignal, stopSignals := cancelOnSignal(ctx)
+			result, err := pipe.Run(runCtx, state.SourceDir)
+			stopSignals()
+			sig := caughtSignal()
+			if interruptedRun(sig, result, err) {
+				return &resumeInterruptedError{&InterruptedError{Signal: sig, UploadID: state.UploadID}}
+			}
+			if sig != nil {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  %s arrived after upload %s completed; the upload is complete\n",
+					signalName(sig), state.UploadID)
+			}
 			if err != nil {
 				return fmt.Errorf("resume failed: %w", err)
 			}
 			if !result.Success {
 				// #1625: the version it builds on changed while it ran, so this
 				// one wasn't recorded, and what it stored is removed, as upload
-				// does.
-				if refused := refusedIncremental(ctx, s3Client, state.Bucket, state.Prefix, state.UploadID, result.Errors, role); refused != nil {
+				// does. Or another upload took its version number while it ran,
+				// or that couldn't be checked.
+				if refused := refusedRun(ctx, s3Client, state.Bucket, state.Prefix, state.UploadID, result.Errors, role, state); refused != nil {
 					return refused
-				}
-				// #1625 review: or another upload took its version number while
-				// it ran.
-				if taken := numberTaken(result.Errors); taken != nil {
-					return abandonResume(taken, state)
-				}
-				// #1625 review round 3: or couldn't check it, which keeps the state.
-				if unchecked := numberUnchecked(result.Errors); unchecked != nil {
-					return unchecked
 				}
 				// #1622: the pipeline doesn't print an unconfirmed manifest's
 				// error, so this one isn't hidden behind the line below.
@@ -189,7 +194,7 @@ Each state file contains upload progress, configuration, and file hashes.
 					return fmt.Errorf("%w. Run cargoship resume %s again: it writes the manifest if it isn't stored, "+
 						"and refuses with \"already completed\" if it is, and the upload is then complete", u, uploadID)
 				}
-				return fmt.Errorf("resume did not complete successfully")
+				return resumeFailure(cmd.ErrOrStderr(), uploadID, result) // #1628
 			}
 			// #991: an interrupted upload records no cost, so the completed upload
 			// is recorded whole, as upload would have. #1607: per class, as upload
@@ -271,14 +276,16 @@ func newResumeCleanCmd() *cobra.Command {
 	)
 
 	cmd := &cobra.Command{
-		Use:   "clean",
-		Args:  cobra.NoArgs,
+		Use:   "clean [upload-id]",
+		Args:  cobra.MaximumNArgs(1),
 		Short: "Clean up old or completed upload states",
 		Long: `Remove old state files to free up disk space.
 
 By default, cleans up state files older than 24 hours.
 Use --completed to remove only fully completed uploads, whatever their age.
 Use --older-than to specify a custom age threshold. Give one or the other.
+Give an upload ID to remove that upload's state alone, whatever its age, as
+a refused resume says to.
 
 Examples:
   # Clean states older than 24 hours (default)
@@ -289,6 +296,9 @@ Examples:
 
   # Clean only completed uploads
   cargoship resume clean --completed
+
+  # Remove one upload's state
+  cargoship resume clean 20260721-a1b2c3d4
 
 State files are stored in ~/.cargoship/state/
 Each file is typically 10-50 KB.
@@ -301,6 +311,9 @@ Each file is typically 10-50 KB.
 			// age, so --older-than was ignored with it.
 			if cleanCompleted && olderThan != "" {
 				return fmt.Errorf("%w: --completed and --older-than each choose which states to remove; give one", ErrUsage)
+			}
+			if len(args) == 1 {
+				return cleanUploadState(cmd.OutOrStdout(), args[0], cleanCompleted || olderThan != "")
 			}
 			if olderThan != "" {
 				maxAge, err = parseAge(olderThan)
@@ -345,6 +358,67 @@ Each file is typically 10-50 KB.
 	return cmd
 }
 
+// cleanUploadState is `resume clean UPLOAD_ID`: it removes upload id's local
+// resume state, and the snapshot saved beside it, whatever its age (#1795
+// review round 2). A resume refused before it writes anything keeps the
+// state, and says to remove it with this once what the upload stored is
+// deleted; `resume clean` removed only states of an age, so it removed every
+// other one that old too, or none. filtered is set when --completed or
+// --older-than was given as well, which choose states another way.
+func cleanUploadState(w io.Writer, id string, filtered bool) error {
+	if filtered {
+		return fmt.Errorf("%w: an upload ID names the one state to remove, and --completed and --older-than choose "+
+			"states another way; give one", ErrUsage)
+	}
+	if err := resume.ValidateUploadID(id); err != nil {
+		return fmt.Errorf("%w: %w", ErrUsage, err)
+	}
+	if _, err := resume.LoadState(id); err != nil {
+		return fmt.Errorf("remove the resume state of upload %s: %w", id, err)
+	}
+	if err := resume.DeleteState(id); err != nil {
+		return fmt.Errorf("remove the resume state of upload %s: %w", id, err)
+	}
+	_, _ = fmt.Fprintf(w, "✅ Removed the resume state of upload %s\n", id)
+	return nil
+}
+
+// resumeFailure is the error of a resume whose upload failed (#1628): it said
+// only "resume did not complete successfully", and dropped the errors that
+// said why. The first five are listed on warn, as upload lists them, and the
+// error carries the first. A failed resume keeps what it stored and its
+// state, so running it again continues it.
+func resumeFailure(warn io.Writer, uploadID string, result *pipeline.Result) error {
+	if len(result.Errors) == 0 {
+		return fmt.Errorf("resume of upload %s did not complete, and reported no error", uploadID)
+	}
+	_, _ = fmt.Fprintf(warn, "\n❌ Resume failed\n   Errors: %d\n", len(result.Errors))
+	for i, err := range result.Errors {
+		if i == 5 {
+			_, _ = fmt.Fprintf(warn, "   ... and %d more errors\n", len(result.Errors)-5)
+			break
+		}
+		_, _ = fmt.Fprintf(warn, "   • %v\n", err)
+	}
+	return fmt.Errorf("resume of upload %s failed with %d error(s), the first: %w. What it stored and its state are kept: "+
+		"fix the cause and run `cargoship resume %s` again", uploadID, len(result.Errors), result.Errors[0], uploadID)
+}
+
+// resumeInterruptedError is a `cargoship resume` that SIGINT or SIGTERM
+// stopped (#1628). It unwraps to the *InterruptedError, so it exits 130 or
+// 143, and names the command that continues it.
+type resumeInterruptedError struct{ *InterruptedError }
+
+// Error names the signal, and the command that continues the resume.
+func (e *resumeInterruptedError) Error() string {
+	return fmt.Sprintf("resume of upload %s interrupted by %s: the chunks stored so far and the resume state are kept; "+
+		"run `cargoship resume %s` to continue it", e.UploadID, signalName(e.Signal), e.UploadID)
+}
+
+// Unwrap returns the *InterruptedError, whose exit code is 130 for SIGINT and
+// 143 for SIGTERM.
+func (e *resumeInterruptedError) Unwrap() error { return e.InterruptedError }
+
 // requireResumeEncryption enforces the config file's security.require_encryption
 // for `resume` (#1459). A resume stores the rest of the upload under the key the
 // upload started with, which the saved state records; it can't take a new one,
@@ -370,45 +444,81 @@ func requireStartedEncryption(s *config.FileSettings, state *resume.UploadState,
 		"so resuming it would store the rest unencrypted too; %s", ErrUsage, s.Path, state.UploadID, restart)
 }
 
+// settleResume returns what an `upload --resume` of state keeps (keptOnResume),
+// after security.require_encryption is checked against the key the resume
+// takes (requireStartedEncryption, #1624 review round 3). That check is first,
+// since only a new upload can take a key the upload started without.
+// answered is set when the user answered "yes" at the prompt: either refusal
+// then says that answering no starts a new upload, as resuming.md promises
+// (#1628 review). #1684 review: the encryption refusal didn't say it.
+func settleResume(settings *config.FileSettings, state *resume.UploadState, asked resumeAsked, answered bool) (resumeKept, error) {
+	err := requireStartedEncryption(settings, state, "upload",
+		"use --force-restart, with --kms-key-id or storage.kms_key_id, to start a new upload with a key")
+	var kept resumeKept
+	if err == nil {
+		kept, err = keptOnResume(state, asked)
+	}
+	if err != nil && answered {
+		return resumeKept{}, fmt.Errorf("%w. Answering no to the prompt starts a new upload instead", err)
+	}
+	return kept, err
+}
+
 // resumeParentRefusal is err, the refusal of a resume whose interrupted
 // incremental upload builds on a version that is gone or was rewritten
-// (#1625): the upload can't be completed, so its local resume state is
-// removed, as when the check refuses the manifest's write (refusedIncremental),
-// and the refusal says how to delete the objects it stored, which nothing
-// else removes. So is one on a version missing data objects of its own (#1761
-// review round 2), after which the version's delete, if one was interrupted,
-// is said (round 3): it is refused while the upload's partial manifest names
-// the version, so it goes second. Any other err (the version couldn't be
-// listed, or the --prev-manifest file was judged because the stored manifest
-// couldn't be read, which can't tell a rebalance from a delete) is returned
-// as it is, and the state kept.
+// (#1625): the upload can't be completed, so the refusal says how to delete
+// the objects it stored, which nothing else removes, and its local resume
+// state (keptResume). So is one on a version missing data objects of its own
+// (#1761 review round 2), after which the version's delete, if one was
+// interrupted, is said (round 3): it is refused while the upload's partial
+// manifest names the version, so it goes second. Any other err (the version
+// couldn't be listed, or the --prev-manifest file was judged because the
+// stored manifest couldn't be read, which can't tell a rebalance from a
+// delete) is returned as it is.
+//
+// #1795 review round 2: the state is kept. The refusal comes before the
+// resume writes anything, and removed it, so `cargoship resume` and `create
+// upload --resume` dropped the record of what the upload stored, where
+// `upload --resume`, which refused a deleted version sooner, kept it.
 func resumeParentRefusal(state *resume.UploadState, err error) error {
 	var changed *parentChangedError
 	if errors.As(err, &changed) {
-		return abandonResume(err, state)
+		return keptResume(err, state, "")
 	}
 	var lost *incrementalParentDataError
 	if errors.As(err, &lost) && lost.unread == nil {
-		return abandonResumeThen(err, state, lost.then())
+		return keptResume(err, state, lost.then())
 	}
 	return err
 }
 
-// abandonResume is err, the refusal of a resume of state's upload, which
-// can't be completed (#1625), after removing the upload's local resume
-// state, with the command that deletes what the upload stored.
-func abandonResume(err error, state *resume.UploadState) error {
-	return abandonResumeThen(err, state, "")
-}
-
-// abandonResumeThen is abandonResume, saying then, if not "", as what to run
-// once what the upload stored is deleted (#1761 review round 3).
-func abandonResumeThen(err error, state *resume.UploadState, then string) error {
+// keptResume is err, the refusal of a resume of state's upload before it
+// writes anything, when the upload can't be completed (#1795 review round 2),
+// with the commands that delete what the upload stored and its local resume
+// state, which is kept: nothing removes either by itself before the resume
+// writes something. then, if not "", is what to run once what the upload
+// stored is deleted (#1761 review round 3).
+func keptResume(err error, state *resume.UploadState, then string) error {
 	del := fmt.Sprintf("delete what it stored with `cargoship delete s3://%s/%s%s`",
 		state.Bucket, manifest.UploadsPrefix(state.Prefix), state.UploadID)
-	if then != "" {
-		del += " first. " + then
+	clean := "its local resume state with `cargoship resume clean " + state.UploadID + "`"
+	if then == "" {
+		return fmt.Errorf("%w. Upload %s can't be resumed. Nothing was written, and its local resume state is kept; "+
+			"%s, and %s", err, state.UploadID, del, clean)
 	}
+	// What the upload stored goes first, as then says.
+	return fmt.Errorf("%w. Upload %s can't be resumed. Nothing was written, and its local resume state is kept; "+
+		"remove %s, and %s first. %s", err, state.UploadID, clean, del, then)
+}
+
+// abandonResume is err, the refusal of a resume of state's upload, which
+// can't be completed (#1625), after removing the upload's local resume
+// state, with the command that deletes what the upload stored. Only a
+// refusal once the resume has written something removes the state (#1795
+// review round 2); one before then keeps it (keptResume).
+func abandonResume(err error, state *resume.UploadState) error {
+	del := fmt.Sprintf("delete what it stored with `cargoship delete s3://%s/%s%s`",
+		state.Bucket, manifest.UploadsPrefix(state.Prefix), state.UploadID)
 	if derr := resume.DeleteState(state.UploadID); derr != nil {
 		return fmt.Errorf("%w. Upload %s can't be resumed, and its local resume state couldn't be removed (%w); %s",
 			err, state.UploadID, derr, del)
@@ -449,9 +559,10 @@ func refuseCompletedResume(ctx context.Context, client manifest.S3ObjectReader, 
 // saved when it started (resumedParent), and its version number
 // (versionCheck). It returns that version's check and the number's, to
 // run again just before the manifest is written (incrementalGuard); each is
-// nil when there is nothing to check. A refusal removes the local state,
-// which can't be resumed (abandonResume). The caller runs
-// refuseCompletedResume first: these checks judge an interrupted upload.
+// nil when there is nothing to check. A refusal keeps the local state, as
+// any refusal before the resume writes anything does (keptResume, #1795
+// review round 2). resumeGuards runs it after refuseCompletedResume: these
+// checks judge an interrupted upload.
 //
 // readKMS reads the destination's versions, also when the resumed upload
 // isn't encrypted (#1625 review): one that is may hold its version number.
@@ -478,19 +589,145 @@ func resumeChecks(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 
 // beforeRefusal is resumeChecks' refusal when err, the version check before
 // the resume uploads anything, refuses it. Only a number another upload holds
-// (*versionTakenError) shows the resume can't complete, so only it abandons
-// the resume: the local state is removed, and the refusal says to delete what
-// the upload stored. Any other refusal is returned as it is, and the state is
-// kept: a denied listing (*versionUnlistedError, #1759 review round 4) shows
-// nothing about the upload, and with the permission the resume can complete.
-// #1778: every refusal but that one was abandoned, so one the check gave later
-// would have removed the state of a resume that could still complete.
+// (*versionTakenError) shows the resume can't complete, so only its refusal
+// says to delete what the upload stored and its local state (keptResume).
+// Any other refusal is returned as it is: a denied listing
+// (*versionUnlistedError, #1759 review round 4) shows nothing about the
+// upload, and with the permission the resume can complete. #1778: every
+// refusal but that one was abandoned. #1795 review round 2: none removes the
+// state now, since the resume has written nothing.
 func beforeRefusal(err error, state *resume.UploadState) error {
 	var taken *versionTakenError
 	if errors.As(err, &taken) {
-		return abandonResume(err, state)
+		return keptResume(err, state, "")
 	}
 	return err
+}
+
+// prevFile is what `upload --resume` takes of the version the upload builds
+// on, and the other resumes take none of (#1795 review round 2): its
+// --prev-manifest file, m, and --trust-plaintext-manifest, trust. The zero
+// value is theirs.
+type prevFile struct {
+	m     *manifest.Manifest
+	trust bool
+}
+
+// resumeGuards runs the checks every resume of state's interrupted upload
+// makes before it uploads anything: `upload --resume`, `cargoship resume` and
+// `create upload --resume` (#1740). They are that the upload hasn't completed
+// (refuseCompletedResume), resumeChecks, and the judgment of the version the
+// upload builds on and of the dataset's versions it would follow as HEAD
+// (judgeResumedVersion). It returns resumeChecks' checks, to run again just
+// before the manifest is written (incrementalGuard). way says how past the
+// judgment's refusals; given is upload's --prev-manifest, the zero prevFile
+// for the others.
+//
+// #1795 review round 2: one composition, for all three. upload ran its own
+// sequence, its --incremental checks and then resumeChecks, and this one, the
+// other two's, lacked its checks of the dataset's newer versions
+// (refuseHeadDowngrade, refuseUnreadHeadDowngrade). So an interrupted
+// plaintext version numbered after an encrypted one was refused by `upload
+// --resume`, and recorded as HEAD above it by `cargoship resume` and `create
+// upload --resume`.
+//
+// The version is judged after resumeChecks, so one that is gone or was
+// rewritten is refused as resumeChecks refuses it. Every refusal keeps the
+// local state: nothing has been written.
+func resumeGuards(ctx context.Context, warn io.Writer, client *s3.Client, readKMS *kms.Client,
+	state *resume.UploadState, role parentRole, way incrementalWay, given prevFile) (*syncParent, *numberCheck, error) {
+	if err := refuseCompletedResume(ctx, client, state); err != nil { // #1625 review round 3
+		return nil, nil, err
+	}
+	parent, numbered, err := resumeChecks(ctx, warn, client, readKMS, state, role, given.m)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := judgeResumedVersion(ctx, warn, client, readKMS, state, way, given); err != nil {
+		return nil, nil, err
+	}
+	return parent, numbered, nil
+}
+
+// judgeResumedVersion judges the version state's interrupted incremental
+// upload builds on as `upload --incremental` judges its --prev-manifest when
+// it starts (#1652): no weaker encryption than it (refuseIncrementalDowngrade),
+// a chain a restore trusts (judgeIncrementalParent), and no weaker encryption
+// than any version of the dataset the upload would follow as HEAD
+// (refuseHeadDowngrade, refuseUnreadHeadDowngrade, #1652 review). The
+// upload's encryption is the one it started with, which every resume keeps.
+//
+// The version is given.m, upload's --prev-manifest, which upload judged, or
+// for a resume that takes none, the version read from the destination as a
+// restore reads it (#1740). A role that can't read that gets a warning and no
+// judgment, as upload's chain role does (incrementalRole). way says how past
+// a refusal.
+func judgeResumedVersion(ctx context.Context, warn io.Writer, client *s3.Client, readKMS *kms.Client,
+	state *resume.UploadState, way incrementalWay, given prevFile) error {
+	if state.Settings == nil || state.Settings.PreviousUploadID == "" {
+		return nil
+	}
+	id, role := state.Settings.PreviousUploadID, way.chain()
+	store := syncManifestStore{s3: client, kms: readKMS, bucket: state.Bucket, prefix: state.Prefix,
+		parent: parentCheck{trust: given.trust, notes: warn}}
+	prev := given.m
+	if prev == nil || prev.UploadID != id {
+		var err error
+		prev, _, err = store.readVersion(ctx, id, state.EncryptManifest)
+		switch {
+		case isAccessDenied(err):
+			_, _ = fmt.Fprintf(warn, "⚠️  the manifest of upload %s, %s, can't be read (%v), so its version chain isn't "+
+				"checked as a restore would check it, nor its encryption and the dataset's newer versions' against "+
+				"this upload's\n", id, role.name, err)
+			return nil
+		case err != nil:
+			return fmt.Errorf("upload refused: read the manifest of upload %s, %s: %w. Until it can be read, a version "+
+				"built on it might not restore the files it doesn't change; fix it and retry, or %s", id, role.name, err, way.full())
+		}
+	}
+	if err := refuseIncrementalDowngrade(prev, state.KMSKeyID, state.EncryptManifest, way); err != nil {
+		return err
+	}
+	if err := judgeIncrementalParent(ctx, store, prev, way); err != nil {
+		return err
+	}
+	heads := resumedHeads(ctx, warn, store, prev, state)
+	if err := refuseHeadDowngrade(heads.versions, id, state.KMSKeyID, state.EncryptManifest, way); err != nil {
+		return err
+	}
+	return refuseUnreadHeadDowngrade(ctx, client, state.Bucket, state.Prefix, heads.unread, state.KMSKeyID,
+		state.EncryptManifest, way)
+}
+
+// resumedHeads returns the versions of prev's dataset that state's upload, a
+// version built on prev, would follow as HEAD, as versionFromHead finds them
+// for `upload --incremental` (#1795 review round 2): those numbered at or
+// after prev, and the manifests under the destination that can't be read,
+// any of which may be one. When the destination can't be listed, it warns
+// and returns none.
+func resumedHeads(ctx context.Context, warn io.Writer, store syncManifestStore, prev *manifest.Manifest,
+	state *resume.UploadState) datasetHeads {
+	var heads datasetHeads
+	all, err := manifest.ListAllManifestsWithDecryption(ctx, store.s3, store.kmsClient(), store.bucket, store.prefix)
+	var unreadable *manifest.UnreadableManifestsError
+	switch {
+	case errors.As(err, &unreadable):
+		for _, u := range unreadable.Manifests {
+			if u.UploadID != prev.UploadID && u.UploadID != state.UploadID {
+				heads.unread = append(heads.unread, u)
+			}
+		}
+	case err != nil:
+		_, _ = fmt.Fprintf(warn, "⚠️  the destination's versions can't be listed (%v), so upload %s's encryption isn't "+
+			"checked against the dataset's versions numbered after upload %s\n", err, state.UploadID, prev.UploadID)
+		return heads
+	}
+	datasetID, _, ok := manifest.NextFullVersion(ctx, prev, all)
+	if !ok || (state.Settings.DatasetID != "" && datasetID != state.Settings.DatasetID) {
+		return heads
+	}
+	heads.versions = datasetVersions(ctx, all, prev, datasetID, max(prev.VersionOrdinal, 1))
+	return heads
 }
 
 // resumedParent returns the check of the version state's interrupted
@@ -979,14 +1216,24 @@ func displayUploadInfo(state *resume.UploadState) {
 }
 
 // resumedUploadBytes is the size a completed resume records in the budget:
-// the whole upload's, its final manifest's TotalBytes, since the interrupted
-// run recorded nothing (#991, #1438). A resumed run's own result counts only
-// the chunks it sent. Without a manifest it is fallback.
+// the whole upload's, since the interrupted run recorded nothing (#991,
+// #1438). A resumed run's own result counts only the chunks it sent. It is
+// what the upload's objects hold, as an uninterrupted run records it: each
+// stored file entry's size, once. #1837: it was the final manifest's
+// TotalBytes, which counts every file an --enable-dedup upload recorded as a
+// duplicate of another, though no object holds it again. Without a manifest
+// it is fallback.
 func resumedUploadBytes(m *manifest.Manifest, fallback int64) int64 {
-	if m != nil && m.TotalBytes > 0 {
-		return m.TotalBytes
+	if m == nil || m.TotalBytes <= 0 {
+		return fallback
 	}
-	return fallback
+	var stored int64
+	for _, f := range m.Files {
+		if !f.IsDuplicate {
+			stored += f.Size
+		}
+	}
+	return stored
 }
 
 // makeProgressBar creates a text-based progress bar

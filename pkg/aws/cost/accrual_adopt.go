@@ -679,7 +679,7 @@ func carriedBytes(c CarriedTotals) int64 {
 
 // clone is a copy of l that shares nothing with it.
 func (l AccrualLedger) clone() AccrualLedger {
-	out := AccrualLedger{Entries: make([]AccrualEntry, len(l.Entries))}
+	out := AccrualLedger{Entries: make([]AccrualEntry, len(l.Entries)), GlobalPeriod: clonePeriod(l.GlobalPeriod)}
 	for i, e := range l.Entries {
 		e.Closes = slices.Clone(e.Closes)
 		e.Rate.Discounts = slices.Clone(e.Rate.Discounts)
@@ -1004,6 +1004,14 @@ type accrualBook struct {
 	// view is stored with pending applied and the legacy ledger adopted.
 	view AccrualLedger
 
+	// mirror is whether the last read was the local mirror's, S3 being
+	// unreachable: a view, which no save is made from.
+	mirror bool
+	// skew is the store's clock less this host's at the last read that gave
+	// the store's time (S3's Date header), so the window that holds now is
+	// the same on every host (storeNowLocked); zero before one.
+	skew time.Duration
+
 	// problem is why the store's ledger couldn't be read, at the last read,
 	// or nil. Nothing reads it yet: PR 7 (#1475), which enforces the ledger,
 	// refuses while it is set, as isAccrualProblem tells.
@@ -1053,11 +1061,12 @@ func (b *accrualBook) loadFrom(r accrualRead, err error, legacy LedgerState) {
 	now := b.now()
 	if b.store != nil {
 		if err != nil {
-			b.problem, b.stored = err, AccrualLedger{}
+			b.problem, b.stored, b.mirror = err, AccrualLedger{}, false
 			b.warn(err)
 		} else {
-			b.problem, b.stored = nil, r.ledger
+			b.problem, b.stored, b.mirror = nil, r.ledger, r.mirror
 			if !r.now.IsZero() {
+				b.skew = r.now.Sub(now)
 				now = r.now
 			}
 		}
@@ -1166,9 +1175,99 @@ func (b *accrualBook) save(ctx context.Context, first accrualRead, readErr error
 	if err != nil {
 		return b.failed(err)
 	}
-	b.stored, b.pending, b.problem = written, nil, nil
+	b.stored, b.pending, b.problem, b.mirror = written, nil, nil, false
 	b.refreshLocked(b.now())
 	return nil
+}
+
+// storeNowLocked is the store's time now: this host's clock, corrected by
+// the store's at the last read that gave it (skew). The caller holds b.mu.
+func (b *accrualBook) storeNowLocked() time.Time {
+	return b.now().Add(b.skew)
+}
+
+// usable is why the store's ledger can't be written now, or nil: a ledger
+// the last read couldn't use (denied it, a newer format's, or unreadable),
+// or one the local mirror served. A book with no store is usable: it is the
+// view alone (a test's).
+func (b *accrualBook) usable() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.unusableLocked()
+}
+
+func (b *accrualBook) unusableLocked() error {
+	switch {
+	case b.store == nil:
+		return nil
+	case b.problem != nil:
+		return b.problem
+	case b.mirror:
+		return errAccrualFromMirror
+	}
+	return nil
+}
+
+// setGlobalPeriod writes p, the global budget's window (nil for lifetime),
+// to the store's ledger, applied to a fresh read with a compare-and-swap, as
+// every save is: nothing else in the ledger changes. It writes nothing, and
+// says why, when the ledger can't be used (usable); a save that fails is
+// warned of and returned, as a record save's is (failed).
+func (b *accrualBook) setGlobalPeriod(p *config.BudgetPeriod) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.unusableLocked(); err != nil {
+		return err
+	}
+	if b.store == nil {
+		b.stored = b.stored.clone()
+		b.stored.GlobalPeriod = clonePeriod(p)
+		b.refreshLocked(b.now())
+		return nil
+	}
+	written, err := saveAccrualMerged(b.store, nil, func(r accrualRead, _ int) (AccrualLedger, error) {
+		if r.mirror {
+			return AccrualLedger{}, errAccrualFromMirror
+		}
+		l := r.ledger.clone()
+		l.GlobalPeriod = clonePeriod(p)
+		return l, l.Validate()
+	}, b.wait)
+	if err != nil {
+		return b.failed(err)
+	}
+	b.stored = written
+	b.refreshLocked(b.now())
+	return nil
+}
+
+// windowOf is the window p sets now on the store's clock (storeNowLocked), for
+// project or, when global, for every project, as a status gives it, with
+// what the view accrued in it so far, or why it can't say. global takes p
+// from the view (the ledger's global_period): with a ledger that can't be
+// read, the window is unknown.
+func (b *accrualBook) windowOf(p *config.BudgetPeriod, project string, global bool) (*BudgetWindowStatus, *pricelist.Amount) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := b.storeNowLocked()
+	if global {
+		p = b.view.GlobalPeriod
+	}
+	w, unsupported := WindowOf(p, now)
+	problem := b.problem
+	if b.store == nil {
+		problem = nil
+	}
+	if global && problem != nil {
+		w, unsupported = Window{Type: WindowUnknown}, ""
+	}
+	status := windowStatus(w, b.view.firstDay(project, global), unsupported)
+	if problem != nil {
+		status.Unavailable = problem.Error()
+		return status, nil
+	}
+	accrued := b.view.accruedIn(w, project, global, now)
+	return status, &accrued
 }
 
 // failed is a save that failed with err: warned of, and kept as the problem

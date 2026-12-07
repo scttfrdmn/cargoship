@@ -20,7 +20,7 @@ same script.
 | `lifecycle --template` | Objects, later, through S3: `compliance-retention` **expires every object** under the prefix after 2555 days. | `--list-templates`; `--estimate-size` (estimates the savings, writes nothing) | Merges into the bucket's rules; rules with other IDs are kept. |
 | `lifecycle --remove` | CargoShip's lifecycle rules (IDs starting `cargoship-`). | none | Other rules are kept. If the current rules can't be read, nothing is written. |
 | `restore --overwrite`, `download --overwrite`, `browse --overwrite`, `restore jobs download --overwrite`, shell `get -f` | Local files at the destination, replaced by the archived copy. | `restore --dry-run` | Without the flag, a restore that would replace a file is refused before anything is written. Each file is replaced atomically. |
-| `resume clean` | Local resume state. Without `--completed`, every state older than 24 hours (or `--older-than`), including that of **interrupted** uploads, whose objects then stay in S3 with nothing pointing at them. With `--completed`, only finished uploads' states, whatever their age (`--completed` with `--older-than` is refused). | none | |
+| `resume clean` | Local resume state. Without `--completed`, every state older than 24 hours (or `--older-than`), including that of **interrupted** uploads, whose objects then stay in S3 with nothing pointing at them. With `--completed`, only finished uploads' states, whatever their age (`--completed` with `--older-than` is refused). With an upload ID, that upload's state alone. | none | |
 | `restore jobs clean` | Local records of deferred restore jobs. | none | |
 
 - **`delete` in detail.** It refuses to delete an upload that is still needed:

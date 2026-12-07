@@ -49,7 +49,8 @@ func TestResume_NoSnapshotParentWithLostDataNamesTheResumedUploadsDeleteFirst(t 
 			require.Contains(t, msg, parent)
 			assert.Less(t, strings.Index(msg, own), strings.Index(msg, parent), "the resumed upload's delete comes first")
 			assert.NotContains(t, msg, "Finish the delete", "a delete isn't said to have happened")
-			assert.False(t, resume.StateExists(u.id))
+			assert.True(t, resume.StateExists(u.id), "#1795 review round 2: a refusal before anything is written keeps the state")
+			assert.Contains(t, msg, "`cargoship resume clean "+u.id+"`")
 		})
 	}
 }

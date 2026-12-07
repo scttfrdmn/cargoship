@@ -19,10 +19,10 @@ import (
 )
 
 // TestResumeParentRefusal pins #1625's refusal: a resume whose parent is gone
-// removes the upload's local resume state and its parent snapshot, as the
-// check at the manifest's write does, says so, and names the delete of what
-// the interrupted upload stored, which nothing else removes. Any other
-// failure is returned as it is, and the state kept.
+// names the delete of what the interrupted upload stored, which nothing else
+// removes, and of its local resume state. #1795 review round 2: the state
+// and its parent snapshot are kept, since the resume has written nothing;
+// they were removed. Any other failure is returned as it is.
 func TestResumeParentRefusal(t *testing.T) {
 	state := &resume.UploadState{UploadID: "20261205-child", Bucket: "b", Prefix: "p", SourceDir: t.TempDir()}
 	require.NoError(t, resume.SaveState(state))
@@ -38,12 +38,13 @@ func TestResumeParentRefusal(t *testing.T) {
 	var changed *parentChangedError
 	assert.True(t, errors.As(err, &changed))
 	assert.ErrorContains(t, err, "20261205-parent")
-	assert.ErrorContains(t, err, "local resume state was removed")
+	assert.ErrorContains(t, err, "its local resume state is kept")
 	assert.ErrorContains(t, err, "`cargoship delete s3://b/p/uploads/20261205-child`")
-	assert.False(t, resume.StateExists(state.UploadID), "the upload can't be resumed, so its state goes")
+	assert.ErrorContains(t, err, "`cargoship resume clean 20261205-child`")
+	assert.True(t, resume.StateExists(state.UploadID), "nothing was written, so the state stays")
 	snap, serr := resume.LoadParentSnapshot(state.UploadID)
 	require.NoError(t, serr)
-	assert.Nil(t, snap, "and its parent snapshot with it")
+	assert.NotNil(t, snap, "and its parent snapshot with it")
 }
 
 // TestTakenVersion: the newest other upload of the dataset at the resumed

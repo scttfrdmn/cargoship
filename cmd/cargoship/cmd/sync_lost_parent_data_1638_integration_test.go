@@ -67,7 +67,8 @@ func TestSync_ParentWithLostDataIsRefused(t *testing.T) {
 		t.Log(err)
 		assert.Contains(t, err.Error(), v1)
 		assert.Contains(t, err.Error(), "cargoship delete "+url+"/uploads/"+v1, "it says how to finish the delete")
-		assert.Contains(t, err.Error(), "--force")
+		assert.Contains(t, err.Error(), lostDataBareForce, "a plain sync names its own --force")
+		assert.NotContains(t, err.Error(), composeExec, "a plain sync isn't an agent's cycle (#1828 review)")
 		assert.Equal(t, ExitError, ExitCode(err))
 	}
 	assert.Equal(t, []string{v1}, syncUploadIDs(t, e, prefix), "nothing is recorded on it")
@@ -92,15 +93,25 @@ func TestSync_ParentWithLostDataIsRefused(t *testing.T) {
 	assert.Contains(t, out, "No changes detected")
 }
 
+// lostDataBareForce is the way to a full version a plain sync's #1638
+// refusal names: a `cargoship sync --force` of its own source and flags.
+const lostDataBareForce = "Or run `cargoship sync --force` to upload every file as a full version of the dataset"
+
 // TestRunOneSync_ParentWithLostDataIsRefused: a fleet cycle that reads its
 // manifests from S3 refuses the same parent, every cycle, until it is
-// deleted or a --force sync starts a full version (#1638).
+// deleted or a --force sync starts a full version (#1638). #1828 review: the
+// refusal named a bare `cargoship sync --force`, which scans with no
+// excludes, so its full version backed up what the watch path's
+// exclude_patterns keep out. It names the sync that keeps them (#1784), as
+// the cycle's other refusals do, and that the next cycle, not a sync,
+// builds on the version before it once the delete is finished.
 func TestRunOneSync_ParentWithLostDataIsRefused(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
 	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test a\n", "b.txt": "cargoship-test b\n"})
 	p := fleetCycleParams(t, e, src, e.s3)
 	p.manifestCache = nil
+	p.excludePatterns = []string{"*.tmp", "scratch/"} // as a watch path sets them
 	first, err := runOneSync(ctx, p)
 	require.NoError(t, err)
 	v1 := first.Result.UploadID
@@ -114,8 +125,13 @@ func TestRunOneSync_ParentWithLostDataIsRefused(t *testing.T) {
 		if assert.Error(t, err, "changed=%v: a cycle must not build on a version whose data is gone", change) {
 			t.Log(err)
 			assert.Contains(t, err.Error(), v1)
-			assert.Contains(t, err.Error(), "cargoship sync --force")
 			assert.Contains(t, err.Error(), "missing 1 of the 2 data objects")
+			assert.NotContains(t, err.Error(), lostDataBareForce,
+				"the refusal names a bare sync --force, which ignores the watch path's excludes")
+			assert.Contains(t, err.Error(), "--exclude '*.tmp' --exclude 'scratch/'")
+			assert.Contains(t, err.Error(), "`"+composeExec+" "+fleetForceSyncCommand(p)+"`",
+				"it names the sync that keeps the watch path's settings")
+			assert.Contains(t, err.Error(), "the next cycle builds on the version before it")
 		} else {
 			t.Logf("changed=%v: NoChanges=%v DeltaSource=%s", change, res.NoChanges, res.DeltaSource)
 		}
