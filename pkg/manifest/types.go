@@ -73,6 +73,24 @@ type Manifest struct {
 	// ignores it.
 	TrackDeletes *bool `json:"track_deletes,omitempty"`
 
+	// ReplacesManifestID is the version a full version written in place of
+	// an incremental one continues (#1890 review rounds 3, 4). Such a version
+	// builds on nothing, so this says which line of the dataset it continues:
+	// `dataset prune` judges a file it would drop by the versions that build
+	// on each copy (UnrecordedDrops), and a tombstone after this version says
+	// nothing of another fork's copy. A sync records the HEAD it replaced
+	// (`sync --force`, or a chain of two roots or of legacy chunks) only when
+	// that is the dataset's only head (OnlyHead); a fleet cycle's full
+	// version records the writer's own last version, as its manifest cache
+	// names it, or, when the cycle read its versions from S3, the version it
+	// replaced only when that is the dataset's only head. Empty on any other
+	// version, when the version isn't known (a forked dataset, a cache entry
+	// at an older schema), and on every manifest written before v0.52.0. A
+	// full version that a sync wrote since v0.52.0 (TrackDeletes set) and
+	// records none continues nothing. Omitempty and inert; a reader that
+	// doesn't know it ignores it.
+	ReplacesManifestID string `json:"replaces_manifest_id,omitempty"`
+
 	// S3 location
 	Bucket string `json:"bucket"` // S3 bucket name
 	Prefix string `json:"prefix"` // S3 prefix (key prefix)
@@ -504,8 +522,9 @@ func (mq *ManifestQuery) ListFiles(pattern string) []FileEntry {
 	}
 
 	var matches []FileEntry
+	rd := readingOf(mq.manifest.SourcePath, mq.manifest.Files)
 	for _, file := range mq.manifest.Files {
-		if mq.matchesPattern(pattern, file.Path) {
+		if mq.matchesPattern(rd, pattern, file.Path) {
 			matches = append(matches, file)
 		}
 	}
@@ -513,8 +532,8 @@ func (mq *ManifestQuery) ListFiles(pattern string) []FileEntry {
 }
 
 // matchesPattern reports whether p, a recorded path, matches pattern as
-// ListFiles matches it.
-func (mq *ManifestQuery) matchesPattern(pattern, p string) bool {
+// ListFiles matches it. rd is how the manifest's paths are read (readingOf).
+func (mq *ManifestQuery) matchesPattern(rd pathReading, pattern, p string) bool {
 	if ok, err := filepath.Match(pattern, p); err == nil && ok {
 		return true
 	}
@@ -523,9 +542,10 @@ func (mq *ManifestQuery) matchesPattern(pattern, p string) bool {
 		return true
 	}
 	// The path relative to the source, in slash form. A Windows source's
-	// paths are slashed first, as restore lays them out (#1047).
+	// paths are slashed first, as restore lays them out (#1047), judged as
+	// restore judges them (pathReading, #1836).
 	src, entry := mq.manifest.SourcePath, p
-	if windowsSourcePath(src) || (src == "" && windowsSourcePath(p)) {
+	if rd.windowsFile(p) {
 		src, entry = strings.ReplaceAll(src, `\`, "/"), strings.ReplaceAll(p, `\`, "/")
 	}
 	rel := filepath.ToSlash(RelativeToSource(src, entry))

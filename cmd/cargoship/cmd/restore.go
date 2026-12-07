@@ -285,6 +285,11 @@ Examples:
 			}
 
 			if dryRun {
+				// #1886 review round 3: a dry run says which file it took a
+				// `\` target for, as the restore says (printSlashed).
+				if !all {
+					printSlashed(cmd.ErrOrStderr(), "Would restore", se.SlashedTargets(filePaths, outputDir))
+				}
 				// #1119: chunkKeys are resolved keys; StoredBytes resolves the
 				// manifest's own keys to match, and counts direct objects too.
 				totalBytes := se.StoredBytes(chunkKeys)
@@ -411,6 +416,7 @@ Examples:
 			for _, n := range storage.Notes() {
 				_, _ = fmt.Fprintf(progress, "⚠️  %s\n", n)
 			}
+			printSlashed(cmd.ErrOrStderr(), "Restored", stats.Slashed)
 			if serr := storage.Err(); serr != nil {
 				written := ""
 				if stats.Restored > 0 {
@@ -521,6 +527,19 @@ func parseVersionFlags(datasetID string, version int, asOfStr string) (time.Time
 		return time.Time{}, fmt.Errorf("%w: %w", ErrUsage, err)
 	}
 	return asOf, nil
+}
+
+// printSlashed says, on w, which file a restore took each target for that
+// no file is named as written, found with its `\` read as separators (#1886
+// review round 2): on POSIX a name may hold a `\`, so a target copied from a
+// Windows writer's listing could name another file than the one it meant.
+// slashed is RestoreStats.Slashed, or SlashedTargets for a dry run or a
+// selection resolved before the restore (round 3), and did is what was done
+// with the file, as "Restored" or "Would restore".
+func printSlashed(w io.Writer, did string, slashed []string) {
+	for _, s := range slashed {
+		_, _ = fmt.Fprintf(w, "⚠️  %s %s: no file is named so as written, so its \\ was read as a separator\n", did, s)
+	}
 }
 
 // printSuperseded reports files a restore didn't write because a newer

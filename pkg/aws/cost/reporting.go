@@ -318,7 +318,8 @@ func (cr *CostReporter) RecordArchivalCost(ctx context.Context, fileName string,
 // under, in UploadLocation's form, which its accrual entry keeps (#1472, the
 // #1444 plan's PR 4): a delete there closes the entry (#1473), and reconcile
 // lists it (#1477). The legacy record doesn't carry it. "" is not known, as
-// for an adopted entry: reconcile then needs --location to find the data.
+// for an adopted entry: reconcile then needs --location to find the data,
+// and recording it warns, since every CLI record site gives one.
 type ClassUsage struct {
 	StorageClass config.StorageClass
 	SizeBytes    int64

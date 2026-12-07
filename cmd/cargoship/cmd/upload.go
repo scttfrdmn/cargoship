@@ -468,6 +468,7 @@ Examples:
 			// #1623 review: --prev-manifest is read once, for the resume's check
 			// and the plan, so both see the same manifest.
 			var prevLoaded *manifest.Manifest
+			var parentVersion *manifest.Manifest // #1888: the version --incremental's builds on
 			if incrementalMode {
 				var lerr error
 				if prevLoaded, lerr = loadPrevManifest(prevManifest); lerr != nil {
@@ -476,31 +477,100 @@ Examples:
 			}
 			if !forceRestart {
 				detectedState, derr := resume.DetectInterruptedUpload(absPath, bucket, prefix)
+				// #1786 review round 3: the upload's final manifest, to compare
+				// the source with when a resume finds the upload completed.
+				completedStore := syncManifestStore{s3: s3Client, kms: newKMSClient(awsCfg, s3Client, bucket), bucket: bucket, prefix: prefix}
+				superseded := false // a completed upload's state, removed for this new upload
+				// #1628 review: with --resume, what a resume keeps is settled
+				// before anything else. In a terminal the prompt comes first,
+				// so a "no" starts a new upload whatever the flags, and a "yes"
+				// the flags can't resume is refused, saying a "no" starts fresh.
+				asked := resumeAsked{
+					encryption: encryptionFlags{
+						kmsKeyID: kmsKeyID, encryptManifest: encryptManifest,
+						keySet: cmd.Flags().Changed("kms-key-id"), manifestSet: cmd.Flags().Changed("encrypt-manifest"),
+						configKeyID: settings.KMSKeyID,
+					},
+					storageClass: storageClass, autoTier: autoTier,
+					tiers: tierSettings{hotDays: hotDays, coldDays: coldDays, archiveDays: archiveDays,
+						max: tierMax, strategy: tierStrategy},
+					changed:      cmd.Flags().Changed,
+					directUpload: directUpload, forceDirectUpload: forceDirectUpload, noDirectUpload: noDirectUpload,
+					chunkFlags: chunkFlags, shardCount: shardCount,
+					incremental: incrementalMode, prev: prevLoaded,
+				}
 				if derr != nil {
 					fmt.Printf("⚠️  Warning: Failed to check for interrupted uploads: %v\n", derr)
-				} else if detectedState != nil && !detectedState.IsComplete() {
-					// #1628 review: with --resume, what a resume keeps is settled
-					// before anything else. In a terminal the prompt comes first,
-					// so a "no" starts a new upload whatever the flags, and a "yes"
-					// the flags can't resume is refused, saying a "no" starts fresh.
-					asked := resumeAsked{
-						encryption: encryptionFlags{
-							kmsKeyID: kmsKeyID, encryptManifest: encryptManifest,
-							keySet: cmd.Flags().Changed("kms-key-id"), manifestSet: cmd.Flags().Changed("encrypt-manifest"),
-							configKeyID: settings.KMSKeyID,
-						},
-						storageClass: storageClass, autoTier: autoTier,
-						tiers: tierSettings{hotDays: hotDays, coldDays: coldDays, archiveDays: archiveDays,
-							max: tierMax, strategy: tierStrategy},
-						changed:      cmd.Flags().Changed,
-						directUpload: directUpload, forceDirectUpload: forceDirectUpload, noDirectUpload: noDirectUpload,
-						chunkFlags: chunkFlags, shardCount: shardCount,
-						incremental: incrementalMode, prev: prevLoaded,
+				} else if resumeFlag && detectedState != nil && detectedState.IsComplete() {
+					// #1786 review round 2: the upload --resume would resume, by
+					// a state marked completed, as a resume that found its
+					// manifest marks it. A second --resume started a new upload
+					// of the source; it finds the upload complete, as the first
+					// did, while its manifest is stored. A state whose manifest
+					// is gone is no upload to resume. Round 3: one whose
+					// manifest can't be checked fails, as the resume of a state
+					// not marked does; it started a second upload of the source,
+					// under a new ID. And the upload is done only while the
+					// source is unchanged since (settleCompleted). Round 4: and
+					// while this run asks for the encryption it was uploaded
+					// with, and round 5, its storage class and --tier-*
+					// settings (completedKept).
+					cerr := refuseCompletedResume(ctx, s3Client, detectedState)
+					var done *pipeline.CompletedUploadError
+					switch {
+					case errors.As(cerr, &done):
+						nothing, serr := settleCompleted(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(), completedStore, done, detectedState, absPath,
+							uploadCompletedHolds(settings, done, detectedState, asked, prefix, absPath, false))
+						if serr != nil {
+							return serr
+						}
+						if nothing {
+							_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   To upload %s again, as a new upload, run the command "+
+								"without --resume.\n", absPath)
+							jsonRes.setCompleted(done)
+							return nil
+						}
+						superseded = true
+					case cerr != nil:
+						return fmt.Errorf("upload %s's local resume state is marked completed, and whether it is can't be "+
+							"told: %w. Use --force-restart to start a new upload of %s", detectedState.UploadID, cerr, absPath)
 					}
+				} else if detectedState != nil && !detectedState.IsComplete() {
 					shouldPrompt := resume.ShouldPromptForResume(detectedState)
 					resumeThis := resumeFlag // explicit --resume: no prompt
 					if !resumeFlag && shouldPrompt {
 						resumeThis = promptForResume(detectedState)
+					}
+					// #1625 review round 3: a completed upload is found before
+					// anything judges it as an interrupted one (resumeChecks, and
+					// nothingToResume), which said to delete a complete version.
+					// #1786 review round 2: and there is nothing to resume, so
+					// the run succeeds. Round 3: while the source is unchanged
+					// since; otherwise the run is a new upload, as with no state
+					// (settleCompleted), so this comes before the checks that
+					// hold the run to the upload's settings (settleResume), and
+					// the new upload takes this run's flags. Round 4: but an
+					// unchanged one is done only while this run asks for the
+					// encryption it was uploaded with, and round 5, its storage
+					// class and --tier-* settings (completedKept). Its layout
+					// flags write nothing, so they don't matter.
+					if resumeThis {
+						if cerr := refuseCompletedResume(ctx, s3Client, detectedState); cerr != nil {
+							var done *pipeline.CompletedUploadError
+							if !errors.As(cerr, &done) {
+								return cerr
+							}
+							nothing, serr := settleCompleted(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(), completedStore, done, detectedState, absPath,
+								uploadCompletedHolds(settings, done, detectedState, asked, prefix, absPath, !resumeFlag))
+							if serr != nil {
+								return serr
+							}
+							if nothing {
+								jsonRes.setCompleted(done)
+								return nil
+							}
+							resumeThis, superseded = false, true
+						}
 					}
 					if resumeThis {
 						kept, aerr := settleResume(settings, detectedState, asked, !resumeFlag)
@@ -514,22 +584,17 @@ Examples:
 						if !autoTier {
 							jsonRes.StorageClass = storageClass
 						}
-						// #1625 review round 3: a completed upload is refused before
-						// anything judges it as an interrupted one (resumeChecks, and
-						// nothingToResume), which said to delete a complete version.
-						if aerr = refuseCompletedResume(ctx, s3Client, detectedState); aerr != nil {
-							return aerr
-						}
 						resumeUploadID, resumed = detectedState.UploadID, detectedState
 						fmt.Printf("🔄 Resuming upload %s — already-uploaded chunks will be skipped.\n\n", resumeUploadID)
-					} else if !resumeFlag && shouldPrompt {
+					} else if !resumeFlag && shouldPrompt && !superseded {
 						fmt.Println("Starting fresh upload...")
 					}
 				}
 				// #1439: with nothing to resume, --resume starts a new upload, so
 				// it is safe in a retry loop (docs/reference/recovery.md). It used
-				// to do that without a word.
-				if resumeFlag && resumeUploadID == "" && derr == nil {
+				// to do that without a word. supersedeCompleted said why for a
+				// completed upload's state.
+				if resumeFlag && resumeUploadID == "" && derr == nil && !superseded {
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "--resume: no interrupted upload of %s to s3://%s/%s to resume; "+
 						"starting a new upload\n", absPath, bucket, prefix)
 				}
@@ -825,6 +890,18 @@ Examples:
 				given := prevFile{m: prevLoaded, trust: trustPlaintext, allowMixed: allowMixedRoots}
 				if parent, numbered, err = resumeGuards(ctx, cmd.ErrOrStderr(), s3Client, readKMS, resumed, role,
 					incrementalWay{resumed: resumeUploadID}, given); err != nil {
+					// #1786 review round 4: the upload completed after the check
+					// above, which resumeGuards makes again first, as another run
+					// of it can complete it. The run is set up as the resume, so
+					// a source changed since is an error (completedSinceCheck).
+					if done := (*pipeline.CompletedUploadError)(nil); errors.As(err, &done) {
+						store := syncManifestStore{s3: s3Client, kms: readKMS, bucket: bucket, prefix: prefix}
+						if err := completedSinceCheck(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(), store, done, resumed, absPath); err != nil {
+							return err
+						}
+						jsonRes.setCompleted(done)
+						return nil
+					}
 					return err
 				}
 			}
@@ -869,10 +946,8 @@ Examples:
 				parentMode = incrementalParentMode(ctx, plan, func(fctx context.Context, id string) (*manifest.Manifest, error) {
 					return manifest.DownloadFromS3(fctx, s3Client, bucket, prefix, id)
 				})
+				parentVersion = plan.prev
 				noChanges := len(includeOnlyFiles) == 0
-				if noChanges && resumeUploadID != "" { // #1623 review
-					return nothingToResume(bucket, prefix, resumeUploadID, prevUploadID)
-				}
 				// #1562, #1652 review: its stored state is recorded before it's
 				// judged, so a change after the judgment is seen when the new
 				// version is written, not taken as the baseline. The judgment
@@ -925,6 +1000,11 @@ Examples:
 						fmt.Printf("   Not regular files: %d (not stored)\n", stats.NotRegular)
 					}
 					fmt.Printf("   Changed (upload):  %d\n\n", stats.FilesUploaded)
+				}
+				// #1623 review; #1889: after the counts and notes, as a run with
+				// no changes prints them.
+				if noChanges && resumeUploadID != "" {
+					return nothingToResume(bucket, prefix, resumeUploadID, prevUploadID)
 				}
 				// #1002: an empty change set means there is nothing to upload. It
 				// reached the pipeline as an empty IncludeOnlyFiles, which the
@@ -1076,12 +1156,16 @@ Examples:
 			// choose the mode outright, so one that differs from the dataset's
 			// mixes it, and says so. #1854: a warning that a version mixes its
 			// dataset changes what prune can do, so it goes to stderr even
-			// under --quiet.
+			// under --quiet. #1888: so does one that gives the dataset an
+			// encrypted manifest, which prune refuses whatever it would keep,
+			// so a mix with --encrypt-manifest says that, not how to prune.
 			warn := cmd.ErrOrStderr()
 			switch {
 			case noDirectUpload:
 				pipeline.RequireChunkedUpload(pipelineConfig)
 				switch {
+				case parentMode == resume.TransferModeDirect && encryptManifest:
+					_, _ = fmt.Fprint(warn, encryptManifestModeNotice())
 				case parentMode == resume.TransferModeDirect:
 					_, _ = fmt.Fprint(warn, incrementalModeMixNotice("--direct-upload=false", parentMode, uploadFullVersionHow))
 				case !quiet:
@@ -1089,7 +1173,10 @@ Examples:
 				}
 			case directThresholdMB == 0:
 				pipeline.DisableAutoDirectUpload(pipelineConfig)
-				if parentMode == resume.TransferModeDirect {
+				switch {
+				case parentMode == resume.TransferModeDirect && encryptManifest:
+					_, _ = fmt.Fprint(warn, encryptManifestModeNotice())
+				case parentMode == resume.TransferModeDirect:
 					_, _ = fmt.Fprint(warn, incrementalModeMixNotice("--direct-upload-threshold-mb 0", parentMode, uploadFullVersionHow))
 				}
 			case forceDirectUpload || directUpload:
@@ -1124,6 +1211,10 @@ Examples:
 					fmt.Printf("📦 %s %s chunks: packing every file into chunks, not direct objects\n",
 						strings.Join(chunkFlags, ", "), shapesVerb(chunkFlags))
 				}
+			}
+			// #1888: of a dataset that isn't direct, which the switch warned of.
+			if line := addedEncryptionNotice(parentVersion, encryptManifest, parentMode == resume.TransferModeDirect); line != "" {
+				_, _ = fmt.Fprint(warn, line)
 			}
 			pipeline.KeepTransferMode(pipelineConfig, resumeMode) // #1282
 
@@ -1237,6 +1328,15 @@ Examples:
 			// Create pipeline
 			pipe, err := pipeline.NewPipeline(pipelineConfig)
 			if err != nil {
+				// Completed since the check above (#1786 review round 3).
+				if done := (*pipeline.CompletedUploadError)(nil); errors.As(err, &done) {
+					store := syncManifestStore{s3: s3Client, kms: newKMSClient(awsCfg, s3Client, bucket), bucket: bucket, prefix: prefix}
+					if err := completedSinceCheck(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(), store, done, resumed, absPath); err != nil {
+						return err
+					}
+					jsonRes.setCompleted(done)
+					return nil
+				}
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}
 			jsonRes.UploadID = pipelineConfig.UploadID // #1279: a failure can name it
@@ -1333,7 +1433,7 @@ Examples:
 				if u := unconfirmedManifest(result); u != nil {
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "\n⚠️  Upload %s: the final manifest is unconfirmed\n", result.UploadID)
 					return fmt.Errorf("%w. Run the same command with --resume: it writes the manifest if it isn't stored, "+
-						"and refuses with \"already completed\" if it is, and the upload is then complete", u)
+						"and if it is, says the upload already completed, which it then is", u)
 				}
 
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "\n❌ Upload failed\n")
@@ -1366,10 +1466,11 @@ Examples:
 			if resumeUploadID != "" {
 				uploadedBytes = resumedUploadBytes(pipe.GetManifest(), uploadedBytes)
 			}
+			location := cost.UploadLocation(bucket, prefix)
 			if dvcProject != "" {
-				recordUploadCost(ctx, cmd, dvcProject, storageClass, region, result, uploadedBytes, uploadTagMap)
+				recordUploadCost(ctx, cmd, dvcProject, storageClass, region, location, result, uploadedBytes, uploadTagMap)
 			} else if budgetStoreExists() {
-				recordUploadCost(ctx, cmd, "", storageClass, region, result, uploadedBytes, nil)
+				recordUploadCost(ctx, cmd, "", storageClass, region, location, result, uploadedBytes, nil)
 			}
 
 			// v0.13.0: DVC auto-annotation — annotate each FileEntry with its DVC stage
@@ -1625,11 +1726,24 @@ Examples:
 // --auto-tier upload recorded STANDARD, the flag's default, so one in another
 // class wasn't tiered, and --auto-tier on it exits 2 too (#1628 review).
 func resumeStorageClass(state *resume.UploadState, storageClass string, classSet, autoTier bool) (string, error) {
-	const restart = "or use --force-restart to start a new upload"
+	return resumeStorageClassOr(state, storageClass, classSet, autoTier, "or use --force-restart to start a new upload")
+}
+
+// resumeStorageClassOr is resumeStorageClass for a command whose refusals name
+// restart, how it starts a new upload instead (create upload has no
+// --force-restart). #1786 review round 7: create upload --resume of an upload
+// that completed checks the class with it. A --storage-class on an --auto-tier
+// upload exits 2 as well: the tier selector picks each chunk's class, so the
+// flag would be taken and not used. upload refuses --auto-tier with
+// --storage-class before it gets here; create upload takes no --auto-tier, and
+// keeps a tiered upload's tiers.
+func resumeStorageClassOr(state *resume.UploadState, storageClass string, classSet, autoTier bool, restart string) (string, error) {
 	if state.Settings == nil && autoTier && state.StorageClass != "" &&
 		!strings.EqualFold(state.StorageClass, string(cargoconfig.StorageClassStandard)) {
-		return "", fmt.Errorf("%w: upload %s was started in %s, so not with --auto-tier, which would store the rest "+
-			"of it in other classes; resume it without --auto-tier, %s", ErrUsage, state.UploadID, state.StorageClass, restart)
+		// #1786 review round 6: in words that fit an upload that completed,
+		// which completedKept checks too, and one with chunks left to store.
+		return "", fmt.Errorf("%w: upload %s was started in %s, so not with --auto-tier, which picks other classes "+
+			"for its chunks; resume it without --auto-tier, %s", ErrUsage, state.UploadID, state.StorageClass, restart)
 	}
 	if state.Settings != nil {
 		switch tiered := state.Settings.Tier != nil; {
@@ -1644,6 +1758,10 @@ func resumeStorageClass(state *resume.UploadState, storageClass string, classSet
 			}
 			return "", fmt.Errorf("%w: upload %s was started without --auto-tier, and stores its chunks in %s; "+
 				"resume it without --auto-tier, %s", ErrUsage, state.UploadID, started, restart)
+		case tiered && classSet:
+			return "", fmt.Errorf("%w: upload %s was started with --auto-tier, which picks each chunk's storage class, "+
+				"so --storage-class %s would not be used; resume it without --storage-class, %s",
+				ErrUsage, state.UploadID, storageClass, restart)
 		}
 	}
 	if autoTier || state.StorageClass == "" {
@@ -2257,8 +2375,8 @@ func datasetVersions(ctx context.Context, all []*manifest.Manifest, prev *manife
 type parentRole struct {
 	resumed string
 	// cycle is the command whose cycle the upload resumed is (cycleOf, #1625
-	// review): resume.CycleSync, resume.CycleGhostship, cycleUnknown, or ""
-	// for an upload.
+	// review): resume.CycleSync, resume.CycleGhostship, cycleUnknown,
+	// cycleUnrecorded (#1848), or "" for an upload.
 	cycle string
 	// again is what to run to resume the upload again, once a check that
 	// couldn't run can (#1625 review); a resume's only.
@@ -2306,6 +2424,12 @@ func (r parentRole) remedy() string {
 		"upload doesn't"
 	switch r.cycle {
 	case "":
+	case cycleUnrecorded: // #1848 item 1
+		return "Redo it with the command that started it, as a state saved before v0.52.0 doesn't record which command " +
+			"that was: run the same `cargoship sync` again, or let the `cargoship ghostship run` agent run its next cycle, " +
+			"either of which builds on the dataset's current version and records the files the source no longer has; or, " +
+			"for an upload, upload the source again with `cargoship upload --incremental` and the manifest of the " +
+			"dataset's current version as --prev-manifest"
 	case resume.CycleSync:
 		return "Run the same `cargoship sync` again: " + redo
 	case resume.CycleGhostship:
@@ -2626,8 +2750,10 @@ type incrementalParentDataError struct {
 // builds on, with the paths plan kept out for not being regular files whose
 // copy that version records is among the data objects it found missing
 // (#1818 review round 4). Such a path can't be uploaded again, so no stored
-// copy of it remains, and the refusal names it. Any other err is returned as
-// it is.
+// copy of it remains, and the refusal names it. checkData records a missing
+// object by the key a read finds it at, having found it at none of that key's
+// alternates, so the copy's key is looked up alone (#1889). Any other err is
+// returned as it is.
 func lostNotRegular(err error, plan *incrementalPlan, prefix string) error {
 	var de *incrementalParentDataError
 	if !errors.As(err, &de) {
@@ -2639,15 +2765,7 @@ func lostNotRegular(err error, plan *incrementalPlan, prefix string) error {
 	}
 	at := manifest.NewObjectKeys(plan.prev, prefix)
 	for _, e := range plan.notRegular {
-		if !e.Tracked || e.Previous.S3Key == "" {
-			continue
-		}
-		k := at.Key(e.Previous.S3Key)
-		gone := lost[k]
-		for _, alt := range at.Alternates(k) {
-			gone = gone || lost[alt]
-		}
-		if gone {
+		if e.Tracked && e.Previous.S3Key != "" && lost[at.Key(e.Previous.S3Key)] {
 			de.notRegular = append(de.notRegular, e.Path)
 		}
 	}
@@ -3041,8 +3159,10 @@ func uploadManifestExists(ctx context.Context, s3Client *s3.Client, bucket, pref
 // command error — the upload has already succeeded. bytes is the upload's size:
 // result.TotalBytes, or the whole upload's for a resume (#1438). An upload
 // whose objects are in several storage classes (--auto-tier) is recorded per
-// class (#1497; see uploadClassUsage).
-func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storageClass, region string, result *pipeline.Result, bytes int64, tags map[string]string) {
+// class (#1497; see uploadClassUsage). location is where it is stored,
+// cost.UploadLocation(bucket, prefix), which each class's accrual entry
+// records (#1472).
+func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storageClass, region, location string, result *pipeline.Result, bytes int64, tags map[string]string) {
 	mgr, err := loadCostManager(ctx)
 	if err != nil {
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  cost tracking skipped: %v\n", err)
@@ -3051,7 +3171,7 @@ func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storag
 	if err := mgr.RecordCompletedUploadByClass(
 		ctx,
 		result.UploadID,
-		uploadClassUsage(storageClass, result, bytes),
+		locatedUsage(uploadClassUsage(storageClass, result, bytes), location),
 		region,
 		result.UploadID,
 		projectID,

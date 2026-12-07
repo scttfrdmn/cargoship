@@ -42,7 +42,10 @@ one of those refusals.
   upload starts under a new ID, and the partial upload stays in S3, billed.
 - **`--resume`** resumes the interrupted upload of the same source and
   destination without asking, whatever its age. With nothing to resume it starts
-  a new upload, so it is safe in a retry loop.
+  a new upload, so it is safe in a retry loop. If the upload it would resume
+  already completed, it says so and exits `0`, uploading nothing, while the
+  source is unchanged since that upload. Once the source changes, it starts a
+  new upload ([below](#already-completed-nothing-to-resume)).
 - **`--force-restart`** ignores the saved state and starts a new upload.
 :::
 
@@ -88,16 +91,127 @@ resumes one without retyping the source and destination. See
   than 5 minutes old, since the upload may still be running. See
   [Deleting an interrupted upload](/guides/resuming#deleting-an-interrupted-upload).
 
-### "refusing to resume it": the upload already completed
+### "already completed": nothing to resume
 
 ```
-upload 20260721-a1b2c3d4 already completed (s3://…/manifest.json.gz exists); refusing to resume it, …
+✅ Upload 20260721-a1b2c3d4 already completed — nothing to resume: its final manifest s3://…/manifest.json.gz is stored.
+   Its local resume state is marked completed now, so nothing offers to resume it again, and `cargoship resume clean --completed` removes it.
+   /data/projects is unchanged since, so there is nothing to upload.
 ```
 
-A finished upload can't be resumed: the resumed run would overwrite its chunks
-and manifest ([#904](https://github.com/scttfrdmn/cargoship/issues/904)). Clear
-the stale state with `cargoship resume clean --completed`, or start a new upload
-with `--force-restart`.
+A finished upload isn't resumed: the resumed run would overwrite its chunks and
+manifest ([#904](https://github.com/scttfrdmn/cargoship/issues/904)). Its local
+resume state was left by a run that stopped after it stored the manifest and
+before it removed the state (`kill -9`, the OOM killer, a crash, a closed SSH
+session). Since v0.52.0 the resume marks that state completed and says so, so
+nothing offers to resume the upload again
+([#1756](https://github.com/scttfrdmn/cargoship/issues/1756)), and exits `0`:
+there is nothing to resume, so a retry loop around `upload --resume` ends
+([#1786](https://github.com/scttfrdmn/cargoship/pull/1786)). `upload --json`
+prints the upload's `upload_id` and `manifest_key`, with
+`"already_completed": true`, and `create upload --resume --progress-format json`
+prints the directory's line with them.
+
+`upload --resume` and `create upload --resume` do nothing only while the source
+is unchanged since that upload: no file new, changed or gone, by size and
+modification time, as an incremental upload compares a file. The upload's
+exclude patterns apply. An incremental upload records only what changed in it,
+so the source is compared with the files of its whole chain, and a file gone
+doesn't count, since `upload --incremental` records none. Once the source has
+changed, the run is a new upload, as with no state, and removes the completed
+upload's state, which it supersedes:
+
+```
+--resume: upload 20260721-a1b2c3d4 already completed, and /data/projects changed since (1 new, 0 changed and 0 gone): starting a new upload. The completed upload's local resume state is removed.
+```
+
+Before v0.52.0 it exited `1`, `already completed … refusing to resume it`,
+changed source or not, until the state was removed, so a retry or cron loop
+around `upload --resume` never ended, and stored none of the source's changes
+([#1786](https://github.com/scttfrdmn/cargoship/pull/1786)). If the
+completed upload's manifest, or the versions it builds on, can't be read, the
+run exits `1`: whether the source changed can't be told. `cargoship resume
+<upload-id>` names its upload, and never starts another, so it says "already
+completed" without comparing.
+
+Nothing is done only under the encryption, storage class and tiers the upload
+was stored with, too. These exit `2` and keep the state, as the resume of an
+interrupted upload is refused for them
+([#1786](https://github.com/scttfrdmn/cargoship/pull/1786)):
+
+- `upload --resume` with a `--kms-key-id` or `--encrypt-manifest` the upload
+  wasn't started with, or `create upload --resume` with such a `--kms-key-id`,
+  or either under `security.require_encryption` when it was started without a
+  key;
+- a `--storage-class` that names another class, or, on `create upload
+  --resume`, any `--storage-class` on an upload stored with `--auto-tier`,
+  whose tiers it keeps;
+- `--auto-tier` added to an upload started without it, or left off one started
+  with it;
+- a `--tier-*` flag with another value.
+
+Flags that only shape how a run writes, such as `--shard-count`, the chunk
+flags or `--direct-upload`, don't matter: nothing is written. Once the source
+has changed, the new upload takes the run's own flags, a `--kms-key-id`
+included.
+
+A resume keeps the encryption an upload was started with, so the new upload
+doesn't silently drop the completed one's
+([#1786](https://github.com/scttfrdmn/cargoship/pull/1786)). When that upload
+was stored under a KMS key, or with `--encrypt-manifest`, and the run names no
+encryption (no `--kms-key-id`, no `--encrypt-manifest`, no `storage.kms_key_id`
+in the config file), it exits `2`, names what the upload was stored with, and
+keeps the state. So does every other run that would store less encryption
+than the completed upload has, the data with no key or the manifest in
+plaintext, whatever it passes: a key and not `--encrypt-manifest`, of an
+upload stored with `--encrypt-manifest`; `--kms-key-id ""`;
+`--encrypt-manifest=false`. Another key, with `--encrypt-manifest` kept, is
+taken. Pass `--kms-key-id` (and `--encrypt-manifest`) to store the new upload
+encrypted, or run without `--resume`, the way to store less, to store it
+unencrypted.
+`create upload` takes no `--encrypt-manifest`, so for an upload stored with it
+`create upload --resume` always exits `2`, and names the `cargoship upload …
+--encrypt-manifest` command that stores the new upload as the completed one is.
+
+`create upload --resume --upload-id ID` of a completed upload this machine has
+no local resume state of (it ran on another host, or `cargoship resume clean`
+removed the state) compares the directory with the upload's final manifest
+too. Unchanged, there is nothing to do; a `--kms-key-id` the manifest doesn't
+record exits `2`, and so does any `--storage-class`, which the manifest doesn't
+record, so it can't be checked: run without it. Changed, the run is a new
+upload, held to the encryption as above.
+
+The completed upload stays changed since, so each later `create upload
+--resume --upload-id ID` of the changed directory starts another new upload.
+The run that starts one names it on stderr:
+
+```
+⚠️  --resume: upload 20260721-a1b2c3d4 is complete, and /data/projects changed since it, so this run starts new upload 20260722-9f3a6c2e1b0d4f57. A later run with --upload-id 20260721-a1b2c3d4 starts another new upload, every time: run it with --upload-id 20260722-9f3a6c2e1b0d4f57 instead.
+```
+
+A script that resumes by `--upload-id` passes the new ID from then on.
+
+A state marked completed whose final manifest S3 refuses to check (a `HeadObject`
+that fails other than with 404) exits `1`, as the resume of a state not marked
+does. Before, the run started a new upload of the source, under a new ID. Use
+`--force-restart` to start a new upload regardless.
+
+1. An upload is killed after its final manifest is stored.
+2. A later run offers to resume it, from the state it left.
+3. The resume finds the upload complete, as above, marks the state completed
+   and exits `0`. `cargoship resume <upload-id>` and `create upload --resume`
+   do the same.
+4. Another `upload --resume` says the same while the state is kept and the
+   source is unchanged. It doesn't start a new upload of the source until the
+   source changes.
+5. `cargoship resume clean --completed` removes the state.
+
+Before v0.52.0 the state wasn't marked, so `resume clean --completed` didn't
+remove it, and the resume was refused with "refusing to resume it" and exit
+`1`. If the run warns that the state couldn't be marked, delete the files it
+names: the state file, and the parent snapshot beside it if there is one. To
+upload the source again as a new upload, run the command without `--resume`,
+or with `--force-restart`.
 
 ### "cleanup incomplete": a failed upload left objects behind
 
@@ -136,7 +250,7 @@ then run it again without `--dry-run`.
 
 ```
 ⚠️  Upload 20260721-a1b2c3d4: the final manifest is unconfirmed
-Error: the final manifest s3://my-bucket/archives/uploads/20260721-a1b2c3d4/manifest.json.gz may or may not be stored: its write failed (…), and reading it back failed (…). Nothing was deleted, so every object it would name is kept. Run the same command with --resume: it writes the manifest if it isn't stored, and refuses with "already completed" if it is, and the upload is then complete
+Error: the final manifest s3://my-bucket/archives/uploads/20260721-a1b2c3d4/manifest.json.gz may or may not be stored: its write failed (…), and reading it back failed (…). Nothing was deleted, so every object it would name is kept. Run the same command with --resume: it writes the manifest if it isn't stored, and if it is, says the upload already completed, which it then is
 ```
 
 A write can fail after S3 stored it: the response, and the response to every
@@ -150,13 +264,25 @@ or the write's own check found another upload's manifest at the key.
 - **The manifest stored there is this run's**, byte for byte: the upload is
   complete, and the run says
   `✅ Manifest uploaded: … (stored; the response to its write was lost)`.
-- **Nothing is stored there**, or another upload's manifest is: the run failed,
-  as above.
+- **Another upload's manifest is stored there**: the run failed, as above.
+- **Nothing is stored there**: the run failed. With cleanup on, as in a
+  default `upload` or `sync`, it deletes what it stored, as above, and says
+  `Upload incomplete: every file was stored, but the final manifest was not written, so the next run uploads them again`.
+  Since v0.52.0 a run with cleanup off (`create upload --cleanup-on-failure=false`,
+  or a [`ghostship`](/enterprise/ghost-ship) cycle) and a resumed run keep
+  their partial manifest and resume state instead, and say
+  `…; resuming the upload writes it`
+  ([#1899](https://github.com/scttfrdmn/cargoship/issues/1899)). Fix the
+  cause, for example grant `s3:PutObject` on
+  `uploads/<upload-id>/manifest.json.gz` after an `AccessDenied`, then run
+  `cargoship resume <upload-id>`.
 - **The key can't be read back either**: the run deletes nothing, keeps its
   resume state, prints the message above on stderr and exits `1`. After
   `upload` (or `create upload`), run the same command with `--resume`. It
-  writes the manifest if it isn't stored, and refuses with "already completed"
-  if it is: the upload is then complete. After `cargoship resume <upload-id>`,
+  writes the manifest if it isn't stored, and if it is, says "already
+  completed — nothing to resume" and exits `0`: the upload is then complete. If
+  the source changed since, it starts a new upload instead (as
+  [above](#already-completed-nothing-to-resume)). After `cargoship resume <upload-id>`,
   run it again. After `sync`, run `sync` again. If the manifest is stored, it
   finds that version; if not, it uploads the changes again, and the first run's
   objects stay under `uploads/<upload-id>/` with no manifest, for
@@ -210,7 +336,10 @@ it, the error says which case you're in:
   than this cargoship reads".** The manifest has a newer major format version.
   Install a newer CargoShip. Before v0.51.0 this message began
   `manifest format version …`
-  ([#1582](https://github.com/scttfrdmn/cargoship/issues/1582)).
+  ([#1582](https://github.com/scttfrdmn/cargoship/issues/1582)). Since v0.52.0
+  a newer format that changes the type of another field gets it too: such a
+  manifest failed to parse, and read as damaged
+  ([#1849](https://github.com/scttfrdmn/cargoship/issues/1849)).
 - **"this archive needs a newer cargoship: its manifest requires the format
   feature(s) …".** The manifest requires a
   [format feature](/reference/format/#format-features) this version doesn't
@@ -389,7 +518,36 @@ prune again. See [Destructive operations](/reference/commands/destructive).
   manifest, or a broken chain. Since v0.44.0, `sync` refuses rather than quietly
   re-uploading everything as a new chain
   ([#992](https://github.com/scttfrdmn/cargoship/issues/992)). Fix the access, or
-  run with `--force` for a deliberate full sync.
+  run with `--force` for a deliberate full sync. When the error says `N manifest(s)
+  under … exist but could not be read`, `--force` doesn't get past it: every sync
+  lists the manifests under the prefix and is refused while one can't be read, so
+  the next sync fails the same way. Make each one readable: fix what refuses the
+  read, or put back a readable copy of a damaged one, such as an earlier object
+  version if the bucket keeps them. A manifest a newer cargoship wrote (`this
+  archive needs a newer cargoship`) isn't damaged: run that cargoship, or a
+  later one, and don't remove it. A damaged one that can't be repaired can be
+  removed by hand. That gives up its version and every later version that
+  builds on it, since none of them restores without it; the error names those
+  versions. The next sync is then refused on their broken chain, and names
+  `--force`, which clears it. `cargoship delete s3://…/uploads/<id>` removes
+  the rest of an upload's objects, found by listing them, once nothing under
+  the upload was written in the last 15 minutes, since a run with no manifest
+  may still be storing them. It refuses one that a later version builds on:
+  delete the versions given up first, in the order the error names them (the
+  furthest down the chain first, so none builds on one before it), or pass `--allow-dependents`, which makes the uploads its
+  refusal names unrestorable. While another manifest under the prefix can't
+  be read, whether it, or a version whose chain runs through it, builds on the
+  one removed is unknown, so the error names those as what the removal may
+  also give up, and delete refuses on the same grounds. Pass
+  `--allow-unreadable` only once you know none of them builds on the upload.
+  A newer cargoship reads its own manifests, so when one of them sits beside a
+  damaged one, run it first: it names every version the removal gives up, or,
+  beside a second damaged one, more of them, and those it may also give up.
+  If delete names other uploads that use the
+  upload's objects (a compacted version or a copy that names them, or an
+  interrupted upload), leave those objects in place rather than pass
+  `--allow-dependents`. Since v0.52.0 the error says so, and names no
+  `--force` ([#1849](https://github.com/scttfrdmn/cargoship/issues/1849)).
 - **"source directory … holds no files"** (since v0.51.0,
   [#1450](https://github.com/scttfrdmn/cargoship/issues/1450)). An unmounted
   share, or a container bind mount whose source is missing, looks empty, and with

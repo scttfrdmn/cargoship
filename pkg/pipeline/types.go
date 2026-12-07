@@ -316,6 +316,11 @@ type Pipeline struct {
 	// partial-manifest save that last took them, which the next save to
 	// succeed drops (#1851). accessRecordsMu guards it.
 	storedUnsaved []string
+	// droppedRecords are the accessRecords keys the partial-manifest saves
+	// dropped since the last local-state save, which drops them from the
+	// state's records too, since it merges accessRecords over them (#1851,
+	// #1729 review). accessRecordsMu guards it.
+	droppedRecords []string
 	// saveUnsure is set once a partial-manifest save failed after its request
 	// was sent. S3 may still store it, as one abandoned at the interrupt
 	// (periodicSave), after a later save: an older snapshot, which records
@@ -477,6 +482,7 @@ type PipelineConfig struct {
 	PreviousUploadID string   // Previous upload ID (for manifest chaining)
 	DeletedPaths     []string // Paths removed in this incremental version (Issue #555; recorded in the manifest for the chain-merge tombstone set)
 	TrackDeletes     *bool    // Whether the sync writing this version records deletions (#1757, Manifest.TrackDeletes); nil for an upload that isn't a sync
+	Replaces         string   // The upload a full version written in place of an incremental one replaced as HEAD (#1890 review round 3, Manifest.ReplacesManifestID); "" for any other upload
 	DatasetID        string   // Dataset chain identity (Issue #521); empty → this upload starts a new dataset (its own root)
 	VersionOrdinal   int      // 1-based position of this version in the dataset chain (Issue #521)
 	SyncCycle        string   // The command whose cycle this is (resume.CycleSync, resume.CycleGhostship), recorded in its resume state; "" for an upload (#1625 review)

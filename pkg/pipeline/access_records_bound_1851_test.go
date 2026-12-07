@@ -209,9 +209,45 @@ func TestSavePartialManifest_DropsTheRecordsOnceS3StoresIt(t *testing.T) {
 	}
 }
 
+// TestResumedRunState_DropsTheRecordsOfTheFilesItStores is #1851 over #1729
+// review F1, under which a state save merges the run's records over the ones
+// its state holds: a resumed run continues its upload's state (#1722), which
+// records the files an earlier run hadn't stored, and its scan makes their
+// records again only as it goes. A record a partial-manifest save drops has
+// to leave the state's records as well. Merged back, every record an earlier
+// run made stayed, and the scan's made the rest again, so a chain of resumes
+// recorded the whole source again. The state still records the files this
+// run's scan hasn't reached (x.dat).
+func TestResumedRunState_DropsTheRecordsOfTheFilesItStores(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "src")
+	p := recordingPipeline(t, root)
+	state := p.uploadState.(*resume.UploadState)
+	r := RecordedAccess{AccessTime: time.Unix(1_600_000_000, 0), ModTime: time.Unix(1_500_000_000, 0), Size: 10, ID: "1:3"}
+	state.Settings.Tier.AccessRecords = map[string]string{"a.dat": r.String(), "b.dat": r.String(), "x.dat": r.String()}
+	p.accessRecords = nil
+	st := scanStat{id: "1:2", size: 10, mtime: time.Unix(1_500_000_000, 0)}
+	p.recordAccessTime("a.dat", time.Unix(1_600_000_000, 0), st)
+	p.recordAccessTime("b.dat", time.Unix(1_600_000_000, 0), st)
+
+	p.noteStored(storedJob(root, "a.dat"))
+	save(p, true, true)
+	assert.Equal(t, []string{"b.dat", "x.dat"}, savedRecords(t, p))
+	assert.Empty(t, p.droppedRecords, "the state save took them")
+
+	p.recordAccessTime("d/c.dat", time.Unix(1_600_000_000, 0), st)
+	p.noteStored(storedJob(root, "b.dat", "d/c.dat"))
+	save(p, true, true)
+	assert.Equal(t, []string{"x.dat"}, savedRecords(t, p), "a later save drops the files it stores")
+	assert.Empty(t, p.accessRecords)
+
+	p.noteStored(storedJob(root, "x.dat"))
+	save(p, true, false) // may land late: none goes from then on
+	assert.Equal(t, []string{"x.dat"}, savedRecords(t, p))
+}
+
 // TestNoteStored_NotesNothingForARunThatRecordsNothing: a run that records no
-// access times (no --auto-tier, or a resumed run, which keeps no state of its
-// own) notes no stored files, so nothing grows for it.
+// access times (no --auto-tier) notes no stored files, so nothing grows for
+// it.
 func TestNoteStored_NotesNothingForARunThatRecordsNothing(t *testing.T) {
 	root := t.TempDir()
 	p := &Pipeline{config: &PipelineConfig{UseRealS3: true, EnablePartialManifest: true},
@@ -220,5 +256,6 @@ func TestNoteStored_NotesNothingForARunThatRecordsNothing(t *testing.T) {
 	assert.Empty(t, p.storedUnsaved)
 	save(p, true, true)
 	assert.Nil(t, p.accessRecords)
+	assert.Empty(t, p.droppedRecords)
 	assert.NotPanics(t, func() { p.noteStored(nil) })
 }

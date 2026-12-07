@@ -122,7 +122,10 @@ The resume state keeps a file's record only until a saved partial manifest
 records the file as stored, since a resume uploads only the files that
 manifest doesn't record. So the records are of the files scanned but not yet
 saved as stored, not of every file in the source
-([#1851](https://github.com/scttfrdmn/cargoship/issues/1851)). A file split
+([#1851](https://github.com/scttfrdmn/cargoship/issues/1851)). That holds
+across a chain of resumes: each keeps the records of the files its scan hasn't
+reached yet, and drops those of the files it saves as stored, the chunks it
+finds already stored included. A file split
 across chunks keeps its record until the upload ends. Once a partial-manifest
 save fails after its request was sent, the run drops no more records, since
 S3 can still store that older snapshot after a later one.

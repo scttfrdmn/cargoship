@@ -1,6 +1,7 @@
 package cost
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -388,6 +389,62 @@ func TestPlanReconcile_NoLocation(t *testing.T) {
 	})
 }
 
+// TestPlanReconcile_ClosesAGoneUploadInTwoProjects: an upload whose open
+// entries are in two projects is closed once none of it is stored, or its
+// bucket is confirmed gone: each entry is closed whole, whichever stands for
+// what. It used to be left as mixed_projects, and accrue for ever (#1913
+// review). With a project, only its entries are closed.
+func TestPlanReconcile_ClosesAGoneUploadInTwoProjects(t *testing.T) {
+	entries := func() []AccrualEntry {
+		a := locatedEntry("a", "p", config.StorageClassStandard, gib, gib, 1)
+		b := locatedEntry("b", "q", config.StorageClassGlacier, gib, gib, 1)
+		b.UploadID = a.UploadID
+		return []AccrualEntry{a, b}
+	}
+	gone := []ReconcileListing{listingAt(testLocation, nil)}
+	bucketGone := []ReconcileListing{{Location: testLocation, Region: "us-east-1", BucketMissing: true}}
+	manifestOnly := []ReconcileListing{listingAt(testLocation, map[string]ListedUpload{"up-a": {Manifest: true, Newest: recordedAt}})}
+	for _, tc := range []struct {
+		name string
+		req  ReconcileRequest
+		code ReconcileCode
+		// closed and skipped are the entries closed and left with code.
+		closed, skipped []string
+	}{
+		{"gone", ReconcileRequest{Listings: gone}, ReconcileGone, []string{"a", "b"}, nil},
+		{"gone, one project's", ReconcileRequest{Listings: gone, Project: "q"}, ReconcileGone, []string{"b"}, nil},
+		{"its bucket gone", ReconcileRequest{Listings: bucketGone, BucketsGone: []string{"b"}}, ReconcileBucketGone, []string{"a", "b"}, nil},
+		{"its bucket gone, one project's", ReconcileRequest{Listings: bucketGone, BucketsGone: []string{"b"}, Project: "q"}, ReconcileBucketGone, []string{"b"}, nil},
+		{"its bucket not found", ReconcileRequest{Listings: bucketGone}, ReconcileBucketNotFound, nil, []string{"a", "b"}},
+		{"its bucket not found, one project's", ReconcileRequest{Listings: bucketGone, Project: "q"}, ReconcileBucketNotFound, nil, []string{"b"}},
+		{"only its manifest", ReconcileRequest{Listings: manifestOnly}, ReconcileManifestOnly, nil, []string{"a", "b"}},
+		{"only its manifest, one project's", ReconcileRequest{Listings: manifestOnly, Project: "q"}, ReconcileManifestOnly, nil, []string{"b"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, rep := planOf(t, tc.req, entries()...)
+			var closed, skipped []string
+			for _, c := range rep.Changes {
+				assert.Equal(t, tc.code, c.Code)
+				closed = append(closed, c.EntryID)
+			}
+			for _, s := range rep.Skipped {
+				assert.Equal(t, tc.code, s.Code)
+				skipped = append(skipped, s.EntryID)
+			}
+			assert.Equal(t, tc.closed, closed, "closed")
+			assert.Equal(t, tc.skipped, skipped, "skipped")
+			if tc.code == ReconcileBucketNotFound {
+				assert.Equal(t, len(tc.skipped), rep.Unreconciled, "unreconciled")
+			} else {
+				assert.Zero(t, rep.Unreconciled, "unreconciled")
+			}
+			for _, e := range entries() {
+				assert.Equal(t, !slices.Contains(tc.closed, e.ID), isOpen(t, out, e.ID), e.ID)
+			}
+		})
+	}
+}
+
 // TestPlanReconcile_UploadsItCantSplit: an upload whose open entries are in
 // two projects, or two in one class, is left as it is.
 func TestPlanReconcile_UploadsItCantSplit(t *testing.T) {
@@ -398,6 +455,20 @@ func TestPlanReconcile_UploadsItCantSplit(t *testing.T) {
 	_, rep := planOf(t, ReconcileRequest{Listings: listing}, a, b)
 	assert.Empty(t, rep.Changes)
 	assert.Equal(t, []ReconcileCode{ReconcileMixedProjects, ReconcileMixedProjects}, skipCodes(rep))
+
+	// An entry with no location that a --location finds by its upload ID is
+	// given it before the upload is left as mixed_projects: where it is
+	// stored doesn't depend on whose the data is, and later runs then check
+	// it unasked (#1913 review, round 3).
+	unlocated := a
+	unlocated.Location = ""
+	out, rep := planOf(t, ReconcileRequest{Listings: listing, Given: []string{testLocation}}, unlocated, b)
+	require.Equal(t, []ReconcileCode{ReconcileLocated}, codesOf(rep))
+	assert.Equal(t, unlocated.ID, rep.Changes[0].EntryID)
+	assert.Equal(t, []ReconcileCode{ReconcileMixedProjects, ReconcileMixedProjects}, skipCodes(rep))
+	assert.Equal(t, testLocation, entryByID(t, out, unlocated.ID).Location)
+	assert.True(t, isOpen(t, out, unlocated.ID))
+	assert.True(t, isOpen(t, out, b.ID))
 
 	b.Project, b.Class = "p", config.StorageClassStandard
 	_, rep = planOf(t, ReconcileRequest{Listings: listing}, a, b)
@@ -471,6 +542,62 @@ func TestPlanReconcile_DoesntAdoptWhatClosedRecently(t *testing.T) {
 	listing := []ReconcileListing{listingAt(testLocation, map[string]ListedUpload{e.UploadID: storedUpload(dataIn("GLACIER_IR", gib, 1))})}
 	_, rep := planOf(t, ReconcileRequest{MinAge: DefaultReconcileMinAge, Listings: listing, Project: "p", Adopt: true}, e)
 	assert.Equal(t, []ReconcileCode{ReconcileAdopted}, codesOf(rep))
+}
+
+// TestPlanReconcile_DoesntAdoptWhatClosedRecentlyElsewhere (#1903 N1): an
+// entry of the upload closed, whole or in part, within --min-age, or closed
+// and recorded within it, keeps its data from being adopted whatever its
+// location: also when it has none, or another, and isn't grouped under the
+// location listed. The listing may predate the delete, prune or scuttle that
+// closed it, and that entry may be the one that stood for this data. Closed
+// before --min-age, it is adopted.
+func TestPlanReconcile_DoesntAdoptWhatClosedRecentlyElsewhere(t *testing.T) {
+	within, before := reconcileAt.Add(-time.Minute), reconcileAt.Add(-time.Hour)
+	whole := func(at time.Time) AccrualClose {
+		return AccrualClose{ID: "del", At: at, Whole: true, Reason: CloseDelete}
+	}
+	for _, tc := range []struct {
+		name     string
+		location string
+		close    AccrualClose
+		adopted  bool
+	}{
+		{"no location, closed within --min-age", "", whole(within), false},
+		{"another location, closed within --min-age", "s3://other/p", whole(within), false},
+		{"a bad location, closed within --min-age", "other/p", whole(within), false},
+		{"another location, partly closed within --min-age", "s3://other/p",
+			AccrualClose{ID: "prune", At: within, RemainingBytes: gib / 2, RemainingObjects: 1, Reason: ClosePrune}, false},
+		// Recorded within --min-age, and closed by a writer whose clock was
+		// behind: closed at its start, which is recent.
+		{"no location, recorded within --min-age, closed before it", "", whole(before.Add(-time.Hour)), false},
+		{"no location, closed before --min-age", "", whole(before), true},
+		{"another location, closed before --min-age", "s3://other/p", whole(before), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := locatedEntry("a", "p", config.StorageClassGlacierIR, gib, gib, 1)
+			e.Location, e.Closes = tc.location, []AccrualClose{tc.close}
+			if tc.close.At.Before(before) {
+				e.Start, e.AccrueFrom = within, within
+			}
+			// Another open entry's location is listed, without --location, and
+			// up-a's data is under it.
+			other := locatedEntry("b", "p", config.StorageClassStandard, gib, gib, 1)
+			listing := []ReconcileListing{listingAt(testLocation, map[string]ListedUpload{
+				e.UploadID:     storedUpload(dataIn("GLACIER_IR", gib, 1)),
+				other.UploadID: storedUpload(dataIn("STANDARD", gib, 1)),
+			})}
+			out, rep := planOf(t, ReconcileRequest{MinAge: DefaultReconcileMinAge, Listings: listing, Project: "p", Adopt: true}, e, other)
+			if tc.adopted {
+				assert.Equal(t, []ReconcileCode{ReconcileAdopted}, codesOf(rep), "closed long ago, its data is adopted")
+				return
+			}
+			assert.Empty(t, rep.Changes, "nothing adopted")
+			assert.Len(t, out.Entries, 2)
+			require.Len(t, rep.Untracked, 1)
+			assert.Equal(t, ReconcileRecent, rep.Untracked[0].Code)
+			assert.Equal(t, e.UploadID, rep.Untracked[0].UploadID)
+		})
+	}
 }
 
 // TestPlanReconcile_ProjectScope: with a project, only its entries change,
