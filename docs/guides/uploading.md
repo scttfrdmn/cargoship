@@ -265,8 +265,12 @@ first, as described above.
   stored, the upload exits `1` without uploading anything
   ([#1746](https://github.com/scttfrdmn/cargoship/issues/1746)), as `sync`
   does. Since v0.52.0 a run with no changes checks this too, before it says
-  "No changes", at the cost of one listing of the version's `uploads/<id>/`
-  each run. Before, it exited 0, every run, on a version no restore can read
+  "No changes". Each run then reads the version's manifest and lists its
+  `uploads/<id>/`, which takes one LIST request per 1,000 objects there,
+  since S3 lists at most 1,000 a request. A direct upload stores an object
+  for each file, so a no-change run on a direct-upload version of 1,000,000
+  files costs 1,000 LIST requests; a chunked version has an object for each
+  chunk. Before, it exited 0, every run, on a version no restore can read
   in full ([#1818](https://github.com/scttfrdmn/cargoship/issues/1818)). If a
   delete of the version was interrupted, the message names the
   `cargoship delete` that finishes it.

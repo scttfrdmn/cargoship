@@ -1033,7 +1033,10 @@ version its next cycle builds on. A cycle that worked around a problem without f
 leaves a `warning`, which the table shows as the last error (`warning: …`) while the writer
 stays healthy and `fleet monitor` logs: the version the cache names was deleted, so the cycle
 uploaded a full version, or the agent couldn't list its own prefix to check
-([#1561](https://github.com/scttfrdmn/cargoship/issues/1561)). Given a prefix below the bucket root,
+([#1561](https://github.com/scttfrdmn/cargoship/issues/1561)). The `warning` is the latest
+cycle's. Since v0.52.0 a failed cycle clears the one a cycle before it left, and leaves only
+the transfer-mode warning of a version it may have stored
+([#1889](https://github.com/scttfrdmn/cargoship/issues/1889)). Given a prefix below the bucket root,
 `fleet status` that finds no writers says to try the bucket root, where signed-config agents
 report (on stderr with `--json`). A heartbeat that exists but
 can't be read, usually for lack of `kms:Decrypt`, is reported after the others, and
