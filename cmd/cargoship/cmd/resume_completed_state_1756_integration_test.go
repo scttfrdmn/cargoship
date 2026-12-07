@@ -5,7 +5,6 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -32,24 +31,6 @@ func completedWithLeftState(t *testing.T, e *uploadEmulator, prefix string) (str
 	require.False(t, resume.StateExists(id), "and removes its state")
 	require.NoError(t, resume.SaveState(state))
 	return src, id
-}
-
-// uploadIDsUnder returns the IDs of every upload with an object under
-// prefix/uploads/, finished or not.
-func uploadIDsUnder(t *testing.T, e *uploadEmulator, prefix string) []string {
-	t.Helper()
-	seen := map[string]bool{}
-	for _, k := range e.keys(t, prefix) {
-		if id, _, ok := strings.Cut(strings.TrimPrefix(k, prefix+"/uploads/"), "/"); ok {
-			seen[id] = true
-		}
-	}
-	ids := make([]string, 0, len(seen))
-	for id := range seen {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	return ids
 }
 
 // TestResume_ACompletedUploadsLeftStateCanBeCleaned pins #1756. An upload
@@ -133,7 +114,7 @@ func TestUpload_ResumingACompletedUploadTwice(t *testing.T) {
 	assert.True(t, res.AlreadyCompleted)
 	assert.Equal(t, prefix+"/uploads/"+id+"/manifest.json.gz", res.ManifestKey)
 
-	assert.Equal(t, []string{id}, uploadIDsUnder(t, e, prefix), "the prefix holds the one upload")
+	assert.Equal(t, []string{id}, uploadIDs(e.keys(t, prefix), prefix), "the prefix holds the one upload")
 	kept, lerr := resume.LoadState(id)
 	require.NoError(t, lerr)
 	assert.True(t, kept.IsComplete())
