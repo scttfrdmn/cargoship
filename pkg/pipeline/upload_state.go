@@ -133,6 +133,26 @@ func ApplyUploadSettings(config *PipelineConfig, s *resume.UploadSettings) {
 	}
 }
 
+// KeepRecordedAccesses makes sel, the tier selector of a resume of state's
+// upload, tier each file the upload's first run tiered by the access time that
+// run recorded for it (#1825), while the file is the one the record was made
+// of and wasn't modified after that run started (#1835 review). It sets the
+// records and their bound together, from state, so that no resume path loads
+// one without the other: create upload --resume loaded the records with no
+// bound, and a record with no bound applies to no file (#1835 review round 4).
+// A state that records none leaves sel with none. sel and state may be nil.
+func KeepRecordedAccesses(sel *StorageTierSelector, state *resume.UploadState) {
+	if sel == nil {
+		return
+	}
+	sel.RecordedAccessTimes, sel.RecordedSince = nil, time.Time{}
+	if state == nil || state.Settings == nil || state.Settings.Tier == nil {
+		return
+	}
+	sel.RecordedAccessTimes = RecordedAccessesFrom(state.Settings.Tier.AccessRecords)
+	sel.RecordedSince = state.StartTime
+}
+
 // keepStoredTransferMode makes a resumed upload store its files the way the
 // objects its partial manifest m records were stored: in chunks when m records
 // a chunk, directly when it records a stored file and no chunk (#1338). A
