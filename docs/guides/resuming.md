@@ -198,9 +198,15 @@ check it the same way
   none, and the warning names the command. A snapshot that can't be read, or
   that is of another version, counts as none. For those the resume takes a
   snapshot when it starts, saves it for a resume after this one, and warns
-  that it can't see changes made before then. A later resume that compares
+  that it can't see a rewrite made before then. A later resume that compares
   with that snapshot repeats the warning. It still sees a version whose
-  manifest is gone, and any change after the resume starts.
+  manifest is gone, and any change after the resume starts. Since v0.52.0 it
+  also sees a version whose data objects a `cargoship delete` removed: it
+  checks the version's manifest in the destination against the objects it
+  lists, as `upload --incremental` does when it starts
+  ([#1746](https://github.com/scttfrdmn/cargoship/issues/1746)). A version
+  built on it would record files as stored that don't restore. A role that
+  can't read the manifest gets a warning, and no check.
 - **Changed before the resume.** If the version was deleted, lost objects, or
   was rewritten by `dataset prune`, the resume exits `1` without uploading
   anything. The interrupted upload can't be completed, so its local state is

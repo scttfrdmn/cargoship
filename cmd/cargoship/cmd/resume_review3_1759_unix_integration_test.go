@@ -205,16 +205,16 @@ func TestResumedParent_ASnapshotAResumeTook(t *testing.T) {
 		state, err := resume.LoadState(u.id)
 		require.NoError(t, err)
 		var warn bytes.Buffer
-		_, err = resumedParent(ctx, &warn, e.s3, state)
+		_, err = resumedParent(ctx, &warn, e.s3, nil, state)
 		require.NoError(t, err)
 		require.Contains(t, warn.String(), "records no snapshot of the version it builds on")
 
 		warn.Reset()
-		p, err := resumedParent(ctx, &warn, e.s3, state)
+		p, err := resumedParent(ctx, &warn, e.s3, nil, state)
 		require.NoError(t, err)
 		require.NotNil(t, p)
-		assert.Contains(t, warn.String(), "was taken by an earlier resume, not when the upload started, so a delete or rewrite of "+
-			"it before that resume isn't seen")
+		assert.Contains(t, warn.String(), "was taken by an earlier resume, not when the upload started, so a rewrite of it before "+
+			"that resume isn't seen, though a delete is")
 	})
 	t.Run("taken when the upload started", func(t *testing.T) {
 		e := newUploadEmulator(t)
@@ -222,7 +222,7 @@ func TestResumedParent_ASnapshotAResumeTook(t *testing.T) {
 		state, err := resume.LoadState(u.id)
 		require.NoError(t, err)
 		var warn bytes.Buffer
-		p, err := resumedParent(ctx, &warn, e.s3, state)
+		p, err := resumedParent(ctx, &warn, e.s3, nil, state)
 		require.NoError(t, err)
 		require.NotNil(t, p)
 		assert.Empty(t, warn.String(), "the upload's own snapshot needs no warning")

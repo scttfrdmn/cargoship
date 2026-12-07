@@ -184,7 +184,7 @@ func TestResumedParent_SavesTheSnapshotItTakes(t *testing.T) {
 	require.Nil(t, none, "a state saved as before #1625 recorded the snapshot")
 
 	var warn bytes.Buffer
-	p, err := resumedParent(ctx, &warn, e.s3, state)
+	p, err := resumedParent(ctx, &warn, e.s3, nil, state)
 	require.NoError(t, err)
 	require.NotNil(t, p)
 	require.Contains(t, warn.String(), "records no snapshot of the version it builds on")
@@ -198,7 +198,7 @@ func TestResumedParent_SavesTheSnapshotItTakes(t *testing.T) {
 	// next one.
 	require.NoError(t, parentChanges[2].act(t, e, u.prefix, u.parent)())
 	warn.Reset()
-	_, err = resumedParent(ctx, &warn, e.s3, state)
+	_, err = resumedParent(ctx, &warn, e.s3, nil, state)
 	require.Error(t, err, "the next resume compares the version with the snapshot the first one took")
 	assert.ErrorContains(t, err, "rewritten")
 	assert.NotContains(t, warn.String(), "records no snapshot")

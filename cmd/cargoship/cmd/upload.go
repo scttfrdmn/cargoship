@@ -852,8 +852,13 @@ Examples:
 				if err := judgeIncrementalParent(ctx, guarded, plan.prev, way); err != nil {
 					return err
 				}
-				// #1746: nor one an interrupted delete left without its data, as sync refuses since #1638.
-				if err := checkIncrementalParentData(parent, plan.prev); err != nil {
+				// #1746: nor one an interrupted delete left without its data, as
+				// sync refuses since #1638. #1761 review round 2: judged by the
+				// manifest the destination holds, which `cargoship balance`
+				// rewrites, not by the --prev-manifest file.
+				prevEncrypted := plan.prev.Encryption != nil && plan.prev.Encryption.ManifestEncrypted
+				if err := checkIncrementalParentData(ctx, cmd.ErrOrStderr(), parent, role, plan.prev,
+					storedVersion(guarded, prevUploadID, prevEncrypted)); err != nil {
 					return err
 				}
 				// #1562: numbered after the dataset's HEAD, not after --prev-manifest.
@@ -1965,38 +1970,111 @@ func (e *incrementalParentChangedError) Error() string {
 // Unwrap returns the shared check's *parentChangedError.
 func (e *incrementalParentChangedError) Unwrap() error { return e.changed }
 
-// checkIncrementalParentData returns an *incrementalParentDataError when m,
-// the manifest of the version an `upload --incremental` builds on, names data
-// objects under the version's own uploads/<id>/ that p, the snapshot of it,
-// doesn't hold (#1746; syncParent.checkData, #1638). The new version would
-// record the files it doesn't change as stored, at objects that are gone. A
-// nil p (a role that can't list the destination) has nothing to check against.
-func checkIncrementalParentData(p *syncParent, m *manifest.Manifest) error {
+// storedVersion returns the read of upload id's final manifest in store's
+// destination, as a restore reads it (readVersion), the encrypted form first
+// when encrypted.
+func storedVersion(store syncManifestStore, id string, encrypted bool) func(context.Context) (*manifest.Manifest, error) {
+	return func(ctx context.Context) (*manifest.Manifest, error) {
+		m, _, err := store.readVersion(ctx, id, encrypted)
+		return m, err
+	}
+}
+
+// checkIncrementalParentData returns an *incrementalParentDataError when the
+// version an incremental upload builds on, p's, is missing data objects of
+// its own: ones its manifest names under its own uploads/<id>/ that aren't
+// stored (#1746; syncParent.checkData, #1638). The new version would record
+// the files it doesn't change as stored, at objects that are gone. role says
+// whose upload it is: an `upload --incremental`'s, or a resume's.
+//
+// #1761 review round 2: the manifest judged is the one the destination holds,
+// which stored reads, not local, the --prev-manifest file. `cargoship balance
+// --execute` moves an upload's chunks and rewrites its manifest, so a copy
+// saved before it names chunks that are gone, and the refusal said to finish
+// the delete of a healthy version. The version is listed again before it is
+// refused, since p was listed before the manifest was read. A manifest S3 or
+// KMS refuses to read (a write-only role) is judged by local instead, and a
+// refusal then says it can't tell a rebalance from a delete; with no local (a
+// resume), it gets a warning and no check. A nil p (a role that can't list
+// the destination) has nothing to check against.
+func checkIncrementalParentData(ctx context.Context, warn io.Writer, p *syncParent, role parentRole,
+	local *manifest.Manifest, stored func(context.Context) (*manifest.Manifest, error)) error {
 	if p == nil {
 		return nil
 	}
-	if err := p.checkData(m); err != nil {
-		var lost *parentDataLostError
-		if errors.As(err, &lost) {
-			return &incrementalParentDataError{lost: lost}
+	m, err := stored(ctx)
+	var unread error
+	switch {
+	case isAccessDenied(err) && local == nil:
+		_, _ = fmt.Fprintf(warn, "⚠️  the manifest of %s can't be read (%v), so it isn't checked for data objects a "+
+			"`cargoship delete` removed\n", role.version(p.uploadID), err)
+		return nil
+	case isAccessDenied(err):
+		m, unread = local, err
+	case err != nil:
+		return fmt.Errorf("read the manifest of %s, to check that its data objects are stored: %w",
+			role.version(p.uploadID), err)
+	}
+	var lost *parentDataLostError
+	if err := p.checkData(m); !errors.As(err, &lost) {
+		if err == nil && unread != nil {
+			_, _ = fmt.Fprintf(warn, "⚠️  the manifest of %s can't be read (%v), so its data objects were checked against "+
+				"the --prev-manifest file, which names them as they were when it was saved\n", role.version(p.uploadID), unread)
 		}
 		return err
 	}
-	return nil
+	if unread == nil {
+		// p was listed before m was read, so a rebalance between the two
+		// may have left m naming chunks written after the listing. Each
+		// object m names was written before m was read, so a listing after
+		// that holds them all unless some were deleted.
+		now, err := p.list(ctx)
+		if err != nil {
+			return fmt.Errorf("list %s again, to check that its data objects are stored: %w", role.version(p.uploadID), err)
+		}
+		again := &syncParent{bucket: p.bucket, prefix: p.prefix, uploadID: p.uploadID, objects: now}
+		if err := again.checkData(m); !errors.As(err, &lost) {
+			return err
+		}
+	}
+	return &incrementalParentDataError{role: role, lost: lost, unread: unread}
 }
 
-// incrementalParentDataError is an `upload --incremental` refusing to build on
-// a version missing data objects of its own (#1746), as sync refuses one
-// (#1638). It unwraps to the *parentDataLostError.
+// incrementalParentDataError is an incremental upload refusing to build on a
+// version missing data objects of its own (#1746), as sync refuses one
+// (#1638), said for role. unread is why the version's stored manifest
+// couldn't be read, when the --prev-manifest file was judged instead (#1761
+// review round 2). It unwraps to the *parentDataLostError.
 type incrementalParentDataError struct {
-	lost *parentDataLostError
+	role   parentRole
+	lost   *parentDataLostError
+	unread error
 }
 
 func (e *incrementalParentDataError) Error() string {
+	l := e.lost
+	switch {
+	case e.unread != nil:
+		// #1761 review round 2: the file may predate a rebalance, so this
+		// can't say the version was deleted, nor to delete it.
+		return fmt.Sprintf("upload %s, the version this upload builds on (--prev-manifest), doesn't hold %d of the %d "+
+			"data objects the --prev-manifest file names under its own uploads/%s/ (%s among them), and its manifest "+
+			"in the destination can't be read (%v) to tell why: `cargoship balance --execute` moves an upload's "+
+			"chunks and rewrites its manifest, so a copy saved before it names chunks that are gone, and a "+
+			"`cargoship delete` interrupted before it removed the manifest leaves the version without its data. A "+
+			"version built on it might record files as stored that wouldn't restore, so nothing was uploaded. If it "+
+			"was rebalanced, download its manifest again with a role that can read it and pass that as "+
+			"--prev-manifest; otherwise upload without --incremental to store every file",
+			l.uploadID, len(l.lost), l.named, l.uploadID, l.lost[0], e.unread)
+	case e.role.resumed != "":
+		return fmt.Sprintf("upload %s, the version upload %s builds on, %s. A version built on it would record its "+
+			"files as stored, and they wouldn't restore, so the resume uploaded nothing. Finish the delete with "+
+			"`cargoship delete %s`. %s", l.uploadID, e.role.resumed, l.what(), l.url(), e.role.remedy())
+	}
 	return fmt.Sprintf("upload %s, the version this upload builds on (--prev-manifest), %s. A version built on it "+
 		"would record its files as stored, and they wouldn't restore, so nothing was uploaded. Finish the delete "+
 		"with `cargoship delete %s`, then upload again with --prev-manifest naming another version of the "+
-		"dataset, or upload without --incremental to store every file", e.lost.uploadID, e.lost.what(), e.lost.url())
+		"dataset, or upload without --incremental to store every file", l.uploadID, l.what(), l.url())
 }
 
 func (e *incrementalParentDataError) Unwrap() error { return e.lost }

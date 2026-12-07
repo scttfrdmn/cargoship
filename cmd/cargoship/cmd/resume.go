@@ -373,14 +373,16 @@ func requireStartedEncryption(s *config.FileSettings, state *resume.UploadState,
 // (#1625): the upload can't be completed, so its local resume state is
 // removed, as when the check refuses the manifest's write (refusedIncremental),
 // and the refusal says how to delete the objects it stored, which nothing
-// else removes. Any other err (the version couldn't be listed) is returned as
-// it is, and the state kept.
+// else removes. So is one on a version missing data objects of its own (#1761
+// review round 2). Any other err (the version couldn't be listed) is returned
+// as it is, and the state kept.
 func resumeParentRefusal(state *resume.UploadState, err error) error {
 	var changed *parentChangedError
-	if !errors.As(err, &changed) {
-		return err
+	var lost *incrementalParentDataError
+	if errors.As(err, &changed) || (errors.As(err, &lost) && lost.unread == nil) {
+		return abandonResume(err, state)
 	}
-	return abandonResume(err, state)
+	return err
 }
 
 // abandonResume is err, the refusal of a resume of state's upload, which
@@ -440,7 +442,7 @@ func refuseCompletedResume(ctx context.Context, client manifest.S3ObjectReader, 
 func resumeChecks(ctx context.Context, warn io.Writer, client *s3.Client, readKMS *kms.Client,
 	state *resume.UploadState, role parentRole) (parent *syncParent, numbered *numberCheck, err error) {
 	if state.Settings != nil && state.Settings.PreviousUploadID != "" {
-		if parent, err = resumedParent(ctx, warn, client, state); err != nil {
+		if parent, err = resumedParent(ctx, warn, client, readKMS, state); err != nil {
 			return nil, nil, resumeParentRefusal(state, err)
 		}
 	}
@@ -463,10 +465,17 @@ func resumeChecks(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 // v0.52.0, by an upload that couldn't list the version, or by a `cargoship
 // sync` cycle, which saves none), or with one the resume can't use (it can't
 // be read, or it is of another version), gets one taken now, and saved for a
-// resume after this one (#1625 review), and a warning that a change made
+// resume after this one (#1625 review), and a warning that a rewrite made
 // before the resume isn't seen. A role that can't list the destination gets a
 // warning and no check, as upload does (#1562).
-func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, state *resume.UploadState) (*syncParent, error) {
+//
+// #1761 review round 2: with no snapshot, the version is checked for data
+// objects a `cargoship delete` removed, against its stored manifest (read
+// with readKMS), as `upload --incremental` checks it when it starts (#1746).
+// The snapshot stood for that check, so a resume without one built on a
+// version whose data was gone.
+func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, readKMS *kms.Client,
+	state *resume.UploadState) (*syncParent, error) {
 	id, role := state.Settings.PreviousUploadID, parentRole{resumed: state.UploadID, cycle: cycleOf(state)}
 	saved, err := resume.LoadParentSnapshot(state.UploadID)
 	var why string
@@ -487,11 +496,15 @@ func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, state
 			"was when the upload started (a state saved before v0.52.0, or by an upload that couldn't list it)", state.UploadID, id)
 	}
 	if why != "" {
-		_, _ = fmt.Fprintf(warn, "⚠️  %s, so a delete or rewrite of it before this resume isn't seen; one from now until the "+
-			"manifest is written is\n", why)
+		_, _ = fmt.Fprintf(warn, "⚠️  %s, so a rewrite of it before this resume isn't seen, though a delete is; one from "+
+			"now until the manifest is written is\n", why)
 		p, err := incrementalParent(ctx, warn, client, state.Bucket, state.Prefix, id, role)
 		if err != nil || p == nil {
 			return p, err
+		}
+		store := syncManifestStore{s3: client, kms: readKMS, bucket: state.Bucket, prefix: state.Prefix}
+		if err := checkIncrementalParentData(ctx, warn, p, role, nil, storedVersion(store, id, state.EncryptManifest)); err != nil {
+			return nil, err
 		}
 		// #1625 review: saved, so a resume interrupted too compares the
 		// version with how this one found it. It started with none again.
@@ -506,8 +519,8 @@ func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, state
 		// #1625 review round 3: it compared without a word, as if the upload
 		// had taken the snapshot when it started.
 		_, _ = fmt.Fprintf(warn, "⚠️  upload %s's snapshot of the version it builds on (upload %s) was taken by an earlier "+
-			"resume, not when the upload started, so a delete or rewrite of it before that resume isn't seen; one since "+
-			"then is\n", state.UploadID, id)
+			"resume, not when the upload started, so a rewrite of it before that resume isn't seen, though a delete is; "+
+			"one since then is\n", state.UploadID, id)
 	}
 	p := &syncParent{client: client, bucket: state.Bucket, prefix: state.Prefix, uploadID: id, objects: saved.Objects}
 	now, err := p.list(ctx)
