@@ -172,16 +172,7 @@ func TestCreateUpload_ResumeChunkedWithChunkFlags(t *testing.T) {
 			prefix := "create-resume-chunked-chunkflag-" + string(rune('a'+i))
 			id := "20261207-createck" + string(rune('a'+i))
 			e.saveInterruptedState(t, src, prefix, id, resume.TransferModeChunked)
-			// Without --quiet (e.createUpload's), which keeps the notice back.
-			var buf bytes.Buffer
-			c := NewCreatePipelineCmd()
-			c.SetOut(&buf)
-			c.SetErr(&buf)
-			c.SilenceUsage = true
-			c.SetArgs(append([]string{src, "--prefix", prefix, "--resume", "--upload-id", id, "--bucket", e.bucket,
-				"--region", testRegion, "--progress-format", "text", "--workers", "2"}, args...))
-			err := c.Execute()
-			out := buf.String()
+			out, err := e.createUploadLoud(t, append([]string{src, "--prefix", prefix, "--resume", "--upload-id", id}, args...)...)
 			require.NoError(t, err, out)
 			assert.Contains(t, out, args[0]+" shapes "+chunkFlagNotice, "it says the flag packs into chunks")
 			ms := e.manifestsUnder(t, prefix)
@@ -190,4 +181,36 @@ func TestCreateUpload_ResumeChunkedWithChunkFlags(t *testing.T) {
 			assert.Positive(t, ms[0].TotalChunks, "a chunked upload resumes into chunks")
 		})
 	}
+}
+
+// createUploadLoud is e.createUpload without --quiet, which keeps notices
+// such as the chunk-flag one (chunkFlagsNotice) back.
+func (e *uploadEmulator) createUploadLoud(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	var buf bytes.Buffer
+	c := NewCreatePipelineCmd()
+	c.SetOut(&buf)
+	c.SetErr(&buf)
+	c.SilenceUsage = true
+	c.SetArgs(append(args, "--bucket", e.bucket, "--region", testRegion, "--progress-format", "text", "--workers", "2"))
+	err := c.Execute()
+	return buf.String(), err
+}
+
+// TestCreateUploadResume_ARefusalPrintsNoChunkNotice pins #1795 review round
+// 4, N2: create upload prints its chunk-flag notice only once the resume
+// guards pass, so a resume they refuse doesn't say it packs every file into
+// chunks first. Every refusal test ran with --quiet (e.createUpload), which
+// keeps the notice back, so printing it before resumeGuards passed them all.
+// Here a chunked upload's parent is deleted, and its resume, with --shards,
+// is refused without --quiet.
+func TestCreateUploadResume_ARefusalPrintsNoChunkNotice(t *testing.T) {
+	e := newUploadEmulator(t)
+	u := newInterruptedIncremental(t, e, "create-resume-refused-notice-1795")
+	e.deleteKeys(t, e.keys(t, u.prefix+"/uploads/"+u.parent)...)
+
+	out, err := e.createUploadLoud(t, u.src, "--prefix", u.prefix, "--resume", "--upload-id", u.id, "--shards", "4")
+	require.Error(t, err, "a resume must not record a version on a deleted parent: %s", out)
+	assert.ErrorContains(t, err, u.parent)
+	assert.NotContains(t, out, chunkFlagNotice, "a refused resume says nothing of packing into chunks")
 }

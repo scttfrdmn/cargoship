@@ -11,11 +11,14 @@ import (
 
 // TestCreateResumeFound_TransferMode pins #1844 item 5: `create upload
 // --resume` takes the mode the upload resumes in from what findCreateResume
-// read, under #1798's rule, its local state's first, then the one its partial
-// manifest shows, and "" when neither tells.
+// read, and "" when neither tells. #1795 review round 4: in the pipeline's
+// order (keepStoredTransferMode), so what the partial manifest shows stored
+// wins over the local state, and the CLI's refusal of --shards and
+// --chunk-size-mb judges the mode the upload then resumes in.
 func TestCreateResumeFound_TransferMode(t *testing.T) {
-	direct := &manifest.Manifest{Files: []manifest.FileEntry{{Path: "a"}}}
+	direct := &manifest.Manifest{Files: []manifest.FileEntry{{Path: "a", S3Key: "k"}}}
 	chunked := &manifest.Manifest{Files: []manifest.FileEntry{{Path: "a"}}, Chunks: []manifest.ChunkEntry{{ID: 1}}, TotalChunks: 1}
+	unstored := &manifest.Manifest{Files: []manifest.FileEntry{{Path: "a"}}} // a file, no object yet
 	state := func(mode string) *resume.UploadState {
 		return &resume.UploadState{Settings: &resume.UploadSettings{TransferMode: mode}}
 	}
@@ -24,13 +27,18 @@ func TestCreateResumeFound_TransferMode(t *testing.T) {
 		found createResumeFound
 		want  string
 	}{
-		{"the local state's", createResumeFound{local: state(resume.TransferModeChunked), partial: direct}, resume.TransferModeChunked},
-		{"the local state's, direct", createResumeFound{local: state(resume.TransferModeDirect), partial: chunked}, resume.TransferModeDirect},
+		{"stored direct files over a state saying chunked", createResumeFound{local: state(resume.TransferModeChunked), partial: direct},
+			resume.TransferModeDirect},
+		{"a stored chunk over a state saying direct", createResumeFound{local: state(resume.TransferModeDirect), partial: chunked},
+			resume.TransferModeChunked},
+		{"nothing stored: the local state's", createResumeFound{local: state(resume.TransferModeChunked), partial: unstored},
+			resume.TransferModeChunked},
+		{"no partial manifest: the local state's", createResumeFound{local: state(resume.TransferModeDirect)}, resume.TransferModeDirect},
 		{"a state recording none: the partial manifest's", createResumeFound{local: state(""), partial: direct}, resume.TransferModeDirect},
 		{"a state with no settings: the partial manifest's", createResumeFound{local: &resume.UploadState{}, partial: chunked},
 			resume.TransferModeChunked},
 		{"no state: the partial manifest's", createResumeFound{partial: direct}, resume.TransferModeDirect},
-		{"neither tells", createResumeFound{local: state("")}, ""},
+		{"neither tells", createResumeFound{local: state(""), partial: unstored}, ""},
 		{"nothing found", createResumeFound{}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

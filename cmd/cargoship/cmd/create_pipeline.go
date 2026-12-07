@@ -937,18 +937,29 @@ func (f *createResumeFound) state() (*resume.UploadState, error) {
 }
 
 // transferMode is the transfer mode upload f.id resumes in (#1798 review
-// round 2): its local state's, or, when that records none, the one its
-// partial manifest shows, as the pipeline keeps it (keepStoredTransferMode).
-// It is "" when neither tells, and the resume then chooses. #1844 item 5:
-// from what findCreateResume read; it read both again.
+// round 2), in the pipeline's order, so the two can't disagree: what its
+// partial manifest shows stored, chunked for a chunk and direct for a stored
+// file, as the pipeline keeps it (keepStoredTransferMode), or else its local
+// state's (pipeline.KeepTransferMode). It is "" when neither tells, and the
+// resume then chooses. #1844 item 5: from what findCreateResume read; it read
+// both again. #1795 review round 4: the state came first, so a state saying
+// chunked beside a partial manifest of direct files took --shards, said it
+// packed every file into chunks, and resumed direct.
 func (f *createResumeFound) transferMode() string {
-	if f.local != nil && f.local.Settings != nil && f.local.Settings.TransferMode != "" {
+	if m := f.partial; m != nil {
+		if len(m.Chunks) > 0 {
+			return resume.TransferModeChunked
+		}
+		for _, e := range m.Files {
+			if e.S3Key != "" {
+				return resume.TransferModeDirect
+			}
+		}
+	}
+	if f.local != nil && f.local.Settings != nil {
 		return f.local.Settings.TransferMode
 	}
-	if f.partial == nil {
-		return ""
-	}
-	return parentTransferMode(f.partial)
+	return ""
 }
 
 // localResumeState returns upload id's local resume state, nil when none is
