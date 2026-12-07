@@ -114,13 +114,13 @@ func TestJudgeIncrementalParent_APlaintextChainWithoutListBucket(t *testing.T) {
 			}
 			return next.HandleInitialize(ctx, in)
 		})
-		require.NoError(t, judgeIncrementalParent(ctx, store(counted), prev, incrementalWay{}))
+		require.NoError(t, judgeParent(ctx, store(counted), prev, incrementalWay{}))
 		assert.Zero(t, encryptedGets.Load(), "a plaintext chain is read plaintext")
 	})
 
 	e.reputWithoutSSE(t, manifest.UploadKey(prefix, ids[0], manifest.ManifestFileNameGZ))
 	t.Run("a planted ancestor, for a role without s3:ListBucket", func(t *testing.T) {
-		err := judgeIncrementalParent(ctx, store(noListBucket(e.s3)), prev, incrementalWay{})
+		err := judgeParent(ctx, store(noListBucket(e.s3)), prev, incrementalWay{})
 		require.Error(t, err, "the ancestor is read, so it is judged")
 		assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
 		assert.ErrorContains(t, err, ids[0])
@@ -145,7 +145,7 @@ func TestJudgeIncrementalParent_AnUnreadableAncestor(t *testing.T) {
 	role := fleetRoleS3(e.s3, prefix, func(key string) bool { return !strings.HasPrefix(key, oldest) })
 
 	var notes bytes.Buffer
-	err = judgeIncrementalParent(ctx, syncManifestStore{s3: role, kms: e.kms, bucket: e.bucket, prefix: prefix,
+	err = judgeParent(ctx, syncManifestStore{s3: role, kms: e.kms, bucket: e.bucket, prefix: prefix,
 		parent: parentCheck{notes: &notes}}, prev, incrementalWay{})
 	require.Error(t, err, "the planted version it can read is judged: %s", notes.String())
 	assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
@@ -188,7 +188,7 @@ func TestJudgeIncrementalParent_AnEncryptedManifestThatCantBeHeaded(t *testing.T
 		}
 		return next.HandleInitialize(ctx, in)
 	})
-	err = judgeIncrementalParent(ctx, syncManifestStore{s3: failing, kms: e.kms, bucket: e.bucket, prefix: prefix,
+	err = judgeParent(ctx, syncManifestStore{s3: failing, kms: e.kms, bucket: e.bucket, prefix: prefix,
 		parent: parentCheck{notes: &bytes.Buffer{}}}, prev, incrementalWay{})
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, manifest.ErrManifestDowngrade, "a HEAD that failed doesn't show the manifest is gone: %v", err)
@@ -335,9 +335,9 @@ func TestJudgeIncrementalParent_AReplacedEncryptedManifestWithoutListBucket(t *t
 	store := syncManifestStore{s3: noListBucket(e.s3), kms: e.kms, bucket: e.bucket, prefix: prefix,
 		parent: parentCheck{notes: &notes}}
 
-	require.NoError(t, judgeIncrementalParent(ctx, store, prev, incrementalWay{}), "the encrypted manifest is there")
+	require.NoError(t, judgeParent(ctx, store, prev, incrementalWay{}), "the encrypted manifest is there")
 	e.replaceEncryptedManifest(t, prefix, v1)
-	err = judgeIncrementalParent(ctx, store, prev, incrementalWay{})
+	err = judgeParent(ctx, store, prev, incrementalWay{})
 	require.Error(t, err, "a refused HEAD of the encrypted manifest doesn't skip the check: %s", notes.String())
 	assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
 	assert.ErrorContains(t, err, "holds only a plaintext one")

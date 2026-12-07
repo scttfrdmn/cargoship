@@ -1,0 +1,980 @@
+package cost
+
+// `budget reconcile` (#1477, #1444 §4.2): the accrual ledger checked against
+// an S3 listing of where its uploads are stored, so deletions, lifecycle
+// transitions and stored sizes that changed outside CargoShip show up in it.
+// It writes what it finds at T, the snapshot (the store's time before the
+// listing began), as closes and new entries, never as a rewrite of history:
+//   - an upload whose objects are all gone is closed whole at T. It left at
+//     some time before T, so closing at T counts its storage to T, erring
+//     high; before its class's minimum it makes no difference (§1.3);
+//   - an entry none of whose upload is in its class now is closed whole at T,
+//     which books the rest of the class's minimum, as S3 bills a transition;
+//     and the upload's data in a class no entry of it has opens a reconcile
+//     entry there at T, at the current price;
+//   - an entry whose upload stores another size in its class is corrected to
+//     the size listed (a partial close at T): a measured entry's shrink is
+//     booked as deleted, early deletion with it; a raw-basis entry (#1702)
+//     is measured from T on, its past left as recorded;
+//   - an entry with no location that is found under a location given by
+//     hand, by its upload ID, is given that location.
+//
+// The plan is a pure function of the ledger and the listings (planReconcile),
+// so a save re-plans on each fresh read of the store: a concurrent reconcile
+// or delete is seen, never counted twice.
+//
+// Re-pricing an entry whose data didn't change is #1883: closing and
+// reopening it before its minimum ends would charge the minimum twice.
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"maps"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/scttfrdmn/cargoship/pkg/aws/config"
+	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
+)
+
+// DefaultReconcileMinAge is how long before the snapshot an upload must have
+// been recorded, and its entries closed, for reconcile to judge it: another
+// writer's clock can be behind the store's, and an upload recorded since the
+// listing began may have been stored while it ran, so the listing can miss
+// some or all of it.
+const DefaultReconcileMinAge = 15 * time.Minute
+
+// ListedClass is what a listing found of an upload in one storage class: the
+// bytes and the number of its data objects.
+type ListedClass struct {
+	Bytes   int64 `json:"bytes"`
+	Objects int64 `json:"objects"`
+}
+
+// ListedUpload is what a listing of a location found under one upload's
+// roots (<prefix>/uploads/<id>/, and the form a writer before #1012 used).
+type ListedUpload struct {
+	// Data is its data objects, every object under its roots but its
+	// manifests, partial manifests and compaction backups, by the storage
+	// class S3 lists them in, STANDARD for an object it lists with none.
+	Data map[string]ListedClass `json:"data,omitempty"`
+	// Manifest is whether a final manifest of it is stored.
+	Manifest bool `json:"manifest,omitempty"`
+	// Other counts its objects that are neither data nor a final manifest (a
+	// partial manifest).
+	Other int64 `json:"other,omitempty"`
+	// Newest is the latest LastModified of its objects.
+	Newest time.Time `json:"newest,omitzero"`
+}
+
+// ReconcileListing is what a listing of one location found.
+type ReconcileListing struct {
+	// Location is the location listed, s3://bucket[/prefix].
+	Location string `json:"location"`
+	// Region is the bucket's region, which an entry reconcile opens there is
+	// priced in when no entry of its upload names one.
+	Region string `json:"region,omitempty"`
+	// BucketMissing is S3 answering that the bucket doesn't exist
+	// (NoSuchBucket). That alone never closes anything: a wrong endpoint can
+	// answer it for a bucket that exists (ReconcileRequest.BucketsGone).
+	BucketMissing bool `json:"bucket_missing,omitempty"`
+	// Uploads is what it found, by upload ID.
+	Uploads map[string]ListedUpload `json:"-"`
+}
+
+// ReconcileRequest is what a reconcile checks the ledger against.
+type ReconcileRequest struct {
+	// Project limits it to one project's entries; "" is every project's.
+	Project string
+	// At is the snapshot: the store's time before the listings began.
+	At time.Time
+	// MinAge is how long before At an upload must have been recorded, and its
+	// entries closed, to be judged (DefaultReconcileMinAge).
+	MinAge time.Duration
+	// Listings is each location listed, the entries' locations and Given.
+	Listings []ReconcileListing
+	// Given is the locations named by hand (--location): an entry with no
+	// location is matched to one of them by its upload ID, and given it.
+	Given []string
+	// BucketsGone names the buckets the user confirmed are gone
+	// (--bucket-gone): only then is an entry in a bucket S3 says doesn't
+	// exist closed.
+	BucketsGone []string
+	// Adopt opens entries in Project for the data found under a location
+	// that no open entry stands for (P9). It needs Project.
+	Adopt bool
+}
+
+// ReconcileCode says what reconcile did, or would do, with an entry or an
+// upload, for scripts (--json). The codes are stable.
+type ReconcileCode string
+
+// What reconcile changes.
+const (
+	// ReconcileGone is an entry closed whole because none of its upload's
+	// objects is stored.
+	ReconcileGone ReconcileCode = "gone"
+	// ReconcileBucketGone is an entry closed whole in a bucket S3 says
+	// doesn't exist, which the user confirmed (BucketsGone).
+	ReconcileBucketGone ReconcileCode = "bucket_gone"
+	// ReconcileClassClosed is an entry closed whole because none of its
+	// upload's data is in its class now (a lifecycle transition).
+	ReconcileClassClosed ReconcileCode = "class_closed"
+	// ReconcileClassOpened is an entry opened for an upload's data in a class
+	// none of its entries has.
+	ReconcileClassOpened ReconcileCode = "class_opened"
+	// ReconcileResized is an entry corrected to the size its upload stores
+	// in its class.
+	ReconcileResized ReconcileCode = "resized"
+	// ReconcileLocated is an entry with no location given the location it
+	// was found under by its upload ID.
+	ReconcileLocated ReconcileCode = "located"
+	// ReconcileAdopted is an entry opened for data no open entry stood for
+	// (Adopt).
+	ReconcileAdopted ReconcileCode = "adopted"
+)
+
+// Why reconcile leaves an entry, or an upload, as it is.
+const (
+	// ReconcileBucketNotFound is an entry in a bucket S3 says doesn't exist,
+	// which BucketsGone doesn't name: left open, and unreconciled.
+	ReconcileBucketNotFound ReconcileCode = "bucket_not_found"
+	// ReconcileRecent is an upload recorded, or an entry of it closed, within
+	// MinAge of the snapshot.
+	ReconcileRecent ReconcileCode = "recent"
+	// ReconcileManifestOnly is an upload whose manifest is stored with
+	// nothing but CargoShip's manifests under its roots: a direct upload
+	// before v0.31.0 stored its files at <prefix>/<path>, outside them, so
+	// its data may be there still. (From v0.31.0 to v0.43.x a direct upload
+	// stored them at uploads/<id>/<path>, and from v0.44.0 under
+	// uploads/<id>/files/: both are listed as data.)
+	ReconcileManifestOnly ReconcileCode = "manifest_only"
+	// ReconcileNotFound is an entry with no location whose upload isn't under
+	// any location given.
+	ReconcileNotFound ReconcileCode = "not_found"
+	// ReconcileAmbiguous is an entry with no location whose upload is under
+	// more than one location given.
+	ReconcileAmbiguous ReconcileCode = "ambiguous"
+	// ReconcileMixedProjects is an upload whose open entries are in more than
+	// one project.
+	ReconcileMixedProjects ReconcileCode = "mixed_projects"
+	// ReconcileSharedClass is an entry with another open entry of its upload
+	// in its class: which of the data listed is whose can't be told.
+	ReconcileSharedClass ReconcileCode = "shared_class"
+	// ReconcileEmptyObjects is a raw-basis entry whose upload's objects in
+	// its class are all empty, which a correction can't say.
+	ReconcileEmptyObjects ReconcileCode = "empty_objects"
+	// ReconcileBadLocation is an entry whose location isn't an s3://
+	// location.
+	ReconcileBadLocation ReconcileCode = "bad_location"
+	// ReconcileUntracked is data no open entry stands for, not adopted.
+	ReconcileUntracked ReconcileCode = "untracked"
+	// ReconcileNoFinalManifest is untracked data with no final manifest (an
+	// upload still running, or interrupted), which Adopt doesn't open.
+	ReconcileNoFinalManifest ReconcileCode = "no_final_manifest"
+)
+
+// ReconcileChange is one change reconcile makes, or would make, to the
+// ledger.
+type ReconcileChange struct {
+	Code     ReconcileCode       `json:"code"`
+	Project  string              `json:"project"`
+	UploadID string              `json:"upload_id"`
+	Location string              `json:"location"`
+	Class    config.StorageClass `json:"class"`
+	// RecordedClass is the class listed when CargoShip doesn't model it
+	// (AccrualEntry.RecordedClass).
+	RecordedClass string `json:"recorded_class,omitempty"`
+	// EntryID is the entry closed, corrected, located or opened.
+	EntryID string `json:"entry_id"`
+	// CloseID is the close written, for a close or a correction.
+	CloseID string `json:"close_id,omitempty"`
+	// FromBytes and FromObjects are what the entry stored before; ToBytes
+	// and ToObjects what it stores after (0 for a whole close).
+	FromBytes   int64 `json:"from_bytes"`
+	FromObjects int64 `json:"from_objects"`
+	ToBytes     int64 `json:"to_bytes"`
+	ToObjects   int64 `json:"to_objects"`
+	// DeletedBytes and DeletedObjects are what a correction books as
+	// deleted.
+	DeletedBytes   int64 `json:"deleted_bytes,omitempty"`
+	DeletedObjects int64 `json:"deleted_objects,omitempty"`
+	// EarlyDeletion is the early-deletion charge a close books at the
+	// snapshot.
+	EarlyDeletion pricelist.Amount `json:"early_deletion,omitzero"`
+	// SeenAt is, for a whole close, the last time the ledger knows the data
+	// was stored: its record, or a correction's listing. It left between
+	// SeenAt and the snapshot, where it is closed, which counts its storage
+	// to the snapshot.
+	SeenAt time.Time `json:"seen_at,omitzero"`
+	// Rate is what an entry opened is priced at.
+	Rate *AccrualRate `json:"rate,omitempty"`
+	// Detail says more, in words.
+	Detail string `json:"detail,omitempty"`
+}
+
+// ReconcileSkip is an entry reconcile leaves as it is, and why.
+type ReconcileSkip struct {
+	Code     ReconcileCode `json:"code"`
+	Project  string        `json:"project"`
+	UploadID string        `json:"upload_id"`
+	Location string        `json:"location,omitempty"`
+	Class    string        `json:"class"`
+	EntryID  string        `json:"entry_id"`
+	Reason   string        `json:"reason"`
+}
+
+// ReconcileUntrackedData is data found under a location that no open entry
+// stands for, not adopted.
+type ReconcileUntrackedData struct {
+	Code     ReconcileCode          `json:"code"`
+	Location string                 `json:"location"`
+	UploadID string                 `json:"upload_id"`
+	Data     map[string]ListedClass `json:"data"`
+	Bytes    int64                  `json:"bytes"`
+	Objects  int64                  `json:"objects"`
+	Reason   string                 `json:"reason"`
+}
+
+// ReconcileListed is a summary of one location's listing.
+type ReconcileListed struct {
+	Location      string `json:"location"`
+	Uploads       int    `json:"uploads"`
+	BucketMissing bool   `json:"bucket_missing,omitempty"`
+}
+
+// ReconcileReport is what a reconcile found, and what it changed or would
+// change.
+type ReconcileReport struct {
+	// At is the snapshot every close and entry is dated at.
+	At time.Time `json:"snapshot"`
+	// Apply is whether the ledger was to be written; Written whether it was
+	// (nothing to change writes nothing).
+	Apply   bool `json:"apply"`
+	Written bool `json:"written"`
+	// Listed is each location listed.
+	Listed []ReconcileListed `json:"listed"`
+	// Changes is what it changed, or would change.
+	Changes []ReconcileChange `json:"changes"`
+	// Unchanged counts the entries the listing agrees with.
+	Unchanged int `json:"unchanged"`
+	// Skipped is the entries left as they are, and why.
+	Skipped []ReconcileSkip `json:"skipped"`
+	// Untracked is the data no open entry stands for, not adopted.
+	Untracked []ReconcileUntrackedData `json:"untracked"`
+	// Unlocated counts the open entries (in scope) with no location that no
+	// location was given for, which aren't checked.
+	Unlocated int `json:"unlocated"`
+	// Unreconciled counts the entries left open in a bucket S3 says doesn't
+	// exist (ReconcileBucketNotFound): the command fails on them.
+	Unreconciled int `json:"unreconciled"`
+	// AdoptionsSaved counts the legacy records whose adoption the write saved
+	// with it, as every save of the ledger does.
+	AdoptionsSaved int `json:"adoptions_saved,omitempty"`
+}
+
+// validate reports why r can't be planned, or nil.
+func (r ReconcileRequest) validate() error {
+	switch {
+	case r.At.IsZero():
+		return errors.New("reconcile: no snapshot time")
+	case r.MinAge < 0:
+		return fmt.Errorf("reconcile: a negative minimum age (%s)", r.MinAge)
+	case r.Adopt && r.Project == "":
+		return errors.New("reconcile: adopting untracked data needs the project to open it in")
+	}
+	listed := make(map[string]ReconcileListing, len(r.Listings))
+	for _, l := range r.Listings {
+		key, err := canonicalLocation(l.Location)
+		switch {
+		case err != nil:
+			return fmt.Errorf("reconcile: %w", err)
+		case key == "":
+			return errors.New("reconcile: a listing names no location")
+		}
+		if _, dup := listed[key]; dup {
+			return fmt.Errorf("reconcile: location %q is listed twice", key)
+		}
+		listed[key] = l
+	}
+	for _, g := range r.Given {
+		key, err := canonicalLocation(g)
+		switch {
+		case err != nil:
+			return fmt.Errorf("reconcile: %w", err)
+		case key == "":
+			return errors.New("reconcile: a location given is empty")
+		}
+		if _, ok := listed[key]; !ok {
+			return fmt.Errorf("reconcile: location %q was given but not listed", key)
+		}
+	}
+	for _, b := range r.BucketsGone {
+		var inBucket, missing bool
+		for key, l := range listed {
+			if bucket, _, _ := ParseLocation(key); bucket == b {
+				inBucket, missing = true, missing || l.BucketMissing
+			}
+		}
+		switch {
+		case !inBucket:
+			return fmt.Errorf("reconcile: bucket %q is named gone, but no location listed is in it", b)
+		case !missing:
+			return fmt.Errorf("reconcile: bucket %q is named gone, but S3 listed it", b)
+		}
+	}
+	return nil
+}
+
+// quoted is each of ss quoted (%q), as reconcile names what a listing or a
+// ledger gave it.
+func quoted(ss []string) []string {
+	out := make([]string, len(ss))
+	for i, s := range ss {
+		out[i] = strconv.Quote(s)
+	}
+	return out
+}
+
+// reconcileID is the id of a close or an entry reconcile writes: a hash of
+// what it is of and the snapshot, so a re-plan of the same snapshot writes
+// the same ids.
+func reconcileID(parts ...string) string {
+	sum := sha256.Sum256([]byte(strings.Join(append([]string{"reconcile"}, parts...), "\x00")))
+	return hex.EncodeToString(sum[:16])
+}
+
+// normClass is a storage class's name as S3 lists it: upper case, '_' for
+// '-', STANDARD for none.
+func normClass(s string) string {
+	if s = strings.ReplaceAll(strings.ToUpper(strings.TrimSpace(s)), "-", "_"); s != "" {
+		return s
+	}
+	return string(config.StorageClassStandard)
+}
+
+// listedClass is the class e's data is listed in: its recorded class when
+// CargoShip doesn't model it, else its class.
+func (e *AccrualEntry) listedClass() string {
+	return normClass(cmp.Or(e.RecordedClass, string(e.Class)))
+}
+
+// openSize is what e stores once its closes apply, and whether any of it is
+// still stored.
+func (e *AccrualEntry) openSize() (bytes, objects int64, open bool) {
+	spans, _ := e.timeline()
+	if len(spans) == 0 {
+		return 0, 0, false
+	}
+	last := spans[len(spans)-1]
+	if !last.to.IsZero() {
+		return 0, 0, false
+	}
+	return last.bytes, last.objects, true
+}
+
+// measured reports whether e's open size is in stored bytes, as a listing
+// measures them: its stored size was measured (#1702), or a partial close
+// (whose listing it then accrues on) has applied. A raw-basis entry's isn't.
+func (e *AccrualEntry) measured() bool {
+	return e.StoredBytes > 0 || slices.ContainsFunc(e.Closes, func(c AccrualClose) bool { return !c.Whole })
+}
+
+// lastSeen is the last time the ledger knows e's data was stored: its start,
+// or a partial close's listing.
+func (e *AccrualEntry) lastSeen() time.Time {
+	seen := e.Start.UTC()
+	for _, c := range e.Closes {
+		if !c.Whole && c.At.After(seen) {
+			seen = c.At.UTC()
+		}
+	}
+	return seen
+}
+
+// recentAt reports whether e was recorded, or closed, at or after cutoff.
+func (e *AccrualEntry) recentAt(cutoff time.Time) bool {
+	return !e.Start.Before(cutoff) || slices.ContainsFunc(e.Closes, func(c AccrualClose) bool { return !c.At.Before(cutoff) })
+}
+
+// earlyDeletionAt is the early-deletion charge e books at at.
+func (e *AccrualEntry) earlyDeletionAt(at time.Time) pricelist.Amount {
+	_, charges := e.timeline()
+	var a pricelist.Amount
+	for _, c := range charges {
+		if c.at.Equal(at) {
+			a = a.Plus(c.amount)
+		}
+	}
+	return a
+}
+
+// reconcileGroup is the live entries of one upload under one location
+// listed.
+type reconcileGroup struct {
+	listing int
+	upload  string
+	entries []int
+	// byID marks the entries matched by upload ID, with no location.
+	byID map[int]bool
+}
+
+// reconcilePlan is planReconcile's state.
+type reconcilePlan struct {
+	req    ReconcileRequest
+	at     time.Time
+	cutoff time.Time
+	out    AccrualLedger
+	rep    ReconcileReport
+	open   func(*AccrualEntry)
+	keys   []string // each listing's canonical location
+	gone   map[string]bool
+	// tracked is the uploads under each listing an open entry stands for,
+	// or that are left for a later run.
+	tracked map[[2]string]bool
+	// named is the uploads an open entry with no location names.
+	named map[string]bool
+	// closedRecent is the uploads under each listing none of whose entries is
+	// open, one of which was recorded or closed within MinAge of the
+	// snapshot: its data isn't adopted (untracked).
+	closedRecent map[[2]string]bool
+}
+
+// planReconcile returns l with req's listings reconciled into it at req.At,
+// and the report of what changed. open prices an entry reconcile opens
+// (accrualPricer.reconciled). It changes nothing in l.
+func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntry)) (AccrualLedger, ReconcileReport, error) {
+	if err := req.validate(); err != nil {
+		return AccrualLedger{}, ReconcileReport{}, err
+	}
+	at := req.At.UTC()
+	p := &reconcilePlan{
+		req: req, at: at, cutoff: at.Add(-req.MinAge), out: l.clone(), open: open,
+		rep: ReconcileReport{At: at, Listed: []ReconcileListed{}, Changes: []ReconcileChange{},
+			Skipped: []ReconcileSkip{}, Untracked: []ReconcileUntrackedData{}},
+		gone:         map[string]bool{},
+		tracked:      map[[2]string]bool{},
+		named:        map[string]bool{},
+		closedRecent: map[[2]string]bool{},
+	}
+	for _, b := range req.BucketsGone {
+		p.gone[b] = true
+	}
+	byKey := make(map[string]int, len(req.Listings))
+	for i, ls := range req.Listings {
+		key, _ := canonicalLocation(ls.Location) // validate parsed it
+		p.keys = append(p.keys, key)
+		byKey[key] = i
+		p.rep.Listed = append(p.rep.Listed, ReconcileListed{Location: key, Uploads: len(ls.Uploads), BucketMissing: ls.BucketMissing})
+	}
+	var given []int
+	for _, g := range req.Given {
+		key, _ := canonicalLocation(g)
+		given = append(given, byKey[key])
+	}
+	slices.Sort(given)
+	given = slices.Compact(given)
+
+	groups := map[[2]string]*reconcileGroup{}
+	group := func(li int, upload string) *reconcileGroup {
+		k := [2]string{p.keys[li], upload}
+		if g, ok := groups[k]; ok {
+			return g
+		}
+		g := &reconcileGroup{listing: li, upload: upload, byID: map[int]bool{}}
+		groups[k] = g
+		return g
+	}
+	for _, i := range p.out.live() {
+		e := &p.out.Entries[i]
+		if e.Origin == AccrualCarried {
+			continue // stands for trimmed records, not an upload
+		}
+		_, _, isOpen := e.openSize()
+		inScope := req.Project == "" || e.Project == req.Project
+		if e.Location != "" {
+			key, err := canonicalLocation(e.Location)
+			if err != nil {
+				if isOpen && inScope {
+					p.skip(e, "", ReconcileBadLocation, err.Error())
+				}
+				continue
+			}
+			if li, ok := byKey[key]; ok {
+				g := group(li, e.UploadID)
+				g.entries = append(g.entries, i)
+			}
+			continue
+		}
+		if isOpen {
+			p.named[e.UploadID] = true
+		}
+		var found []int
+		for _, li := range given {
+			if _, ok := req.Listings[li].Uploads[e.UploadID]; ok {
+				found = append(found, li)
+			}
+		}
+		switch {
+		case len(found) == 1:
+			g := group(found[0], e.UploadID)
+			g.entries = append(g.entries, i)
+			g.byID[i] = true
+		case !isOpen || !inScope:
+		case len(given) == 0:
+			p.rep.Unlocated++
+		case len(found) == 0:
+			p.skip(e, "", ReconcileNotFound, "it has no location, and its upload isn't under any location given; it stays open")
+		default:
+			var where []string
+			for _, li := range found {
+				where = append(where, p.keys[li])
+			}
+			p.skip(e, "", ReconcileAmbiguous, "it has no location, and its upload is under each of "+strings.Join(quoted(where), ", ")+"; it stays open")
+		}
+	}
+	keys := slices.SortedFunc(maps.Keys(groups), func(a, b [2]string) int {
+		return cmp.Or(cmp.Compare(byKey[a[0]], byKey[b[0]]), strings.Compare(a[1], b[1]))
+	})
+	for _, k := range keys {
+		if err := p.reconcileUpload(groups[k]); err != nil {
+			return AccrualLedger{}, ReconcileReport{}, err
+		}
+	}
+	if err := p.untracked(); err != nil {
+		return AccrualLedger{}, ReconcileReport{}, err
+	}
+	if err := p.out.Validate(); err != nil {
+		return AccrualLedger{}, ReconcileReport{}, fmt.Errorf("reconcile: %w", err)
+	}
+	return p.out, p.rep, nil
+}
+
+// skip reports e left as it is under location (its own when ""), for code's
+// reason.
+func (p *reconcilePlan) skip(e *AccrualEntry, location string, code ReconcileCode, reason string) {
+	p.rep.Skipped = append(p.rep.Skipped, ReconcileSkip{
+		Code: code, Project: e.Project, UploadID: e.UploadID, Location: cmp.Or(location, e.Location),
+		Class: e.listedClass(), EntryID: e.ID, Reason: reason,
+	})
+}
+
+// reconcileUpload reconciles g's entries with what its listing found of its
+// upload.
+func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
+	ls := p.req.Listings[g.listing]
+	key := p.keys[g.listing]
+	u, listed := ls.Uploads[g.upload]
+	var open []int
+	projects := map[string]bool{}
+	recent := false
+	for _, i := range g.entries {
+		e := &p.out.Entries[i]
+		recent = recent || e.recentAt(p.cutoff)
+		if _, _, ok := e.openSize(); ok {
+			open = append(open, i)
+			projects[e.Project] = true
+		}
+	}
+	if len(open) == 0 {
+		// What is listed is untracked, unless an entry of it was recorded or
+		// closed within MinAge: the listing may predate the delete that closed
+		// it, and adopting it would book its minimum again (#1892 review).
+		if recent {
+			p.closedRecent[[2]string{key, g.upload}] = true
+		}
+		return nil
+	}
+	p.tracked[[2]string{key, g.upload}] = true
+	if p.req.Project != "" && !projects[p.req.Project] {
+		return nil
+	}
+	if recent {
+		for _, i := range open {
+			p.skip(&p.out.Entries[i], key, ReconcileRecent, fmt.Sprintf(
+				"its upload was recorded, or an entry of it closed, within %s of the snapshot; reconcile it again later", p.req.MinAge))
+		}
+		return nil
+	}
+	if len(projects) > 1 {
+		names := slices.Sorted(maps.Keys(projects))
+		for _, i := range open {
+			p.skip(&p.out.Entries[i], key, ReconcileMixedProjects, "its upload's open entries are in more than one project ("+strings.Join(quoted(names), ", ")+")")
+		}
+		return nil
+	}
+	project := slices.Collect(maps.Keys(projects))[0]
+	for _, i := range open {
+		if g.byID[i] {
+			e := &p.out.Entries[i]
+			e.Location = key
+			p.change(e, ReconcileLocated, nil, fmt.Sprintf("its upload was found under %q by its upload ID", key))
+		}
+	}
+	bucket, _, _ := ParseLocation(key)
+	switch {
+	case ls.BucketMissing && p.gone[bucket]:
+		for _, i := range open {
+			p.closeWhole(i, ReconcileBucketGone, fmt.Sprintf("bucket %q is gone, as S3 answered and you confirmed (--bucket-gone)", bucket))
+		}
+		return nil
+	case ls.BucketMissing:
+		for _, i := range open {
+			p.rep.Unreconciled++
+			p.skip(&p.out.Entries[i], key, ReconcileBucketNotFound, fmt.Sprintf(
+				"S3 says bucket %q doesn't exist, which a wrong endpoint also answers; it stays open, unless --bucket-gone %q confirms the bucket is gone", bucket, bucket))
+		}
+		return nil
+	case !listed || len(u.Data) == 0:
+		if listed && (u.Manifest || u.Other > 0) {
+			for _, i := range open {
+				p.skip(&p.out.Entries[i], key, ReconcileManifestOnly,
+					fmt.Sprintf("its manifest is stored but nothing else is under %q: a direct upload before v0.31.0 stored its files at <prefix>/<path>, outside it, so reconcile can't tell whether its data is gone", "uploads/"+g.upload+"/"))
+			}
+			return nil
+		}
+		for _, i := range open {
+			p.closeWhole(i, ReconcileGone, fmt.Sprintf("none of its upload's objects is stored under %q", key))
+		}
+		return nil
+	}
+	byClass := map[string][]int{}
+	for _, i := range open {
+		c := p.out.Entries[i].listedClass()
+		byClass[c] = append(byClass[c], i)
+	}
+	for _, i := range open {
+		e := &p.out.Entries[i]
+		class := e.listedClass()
+		if len(byClass[class]) > 1 {
+			p.skip(e, key, ReconcileSharedClass, fmt.Sprintf("another open entry of its upload is in %q, so which of the data listed there is whose can't be told", class))
+			continue
+		}
+		m, ok := u.Data[class]
+		if !ok {
+			p.closeWhole(i, ReconcileClassClosed, fmt.Sprintf("none of its upload is in %q now; it is in %s", class, strings.Join(quoted(slices.Sorted(maps.Keys(u.Data))), ", ")))
+			continue
+		}
+		p.resize(i, m)
+	}
+	region := cmp.Or(p.out.Entries[open[0]].Region, ls.Region)
+	for _, class := range slices.Sorted(maps.Keys(u.Data)) {
+		if _, ok := byClass[class]; ok {
+			continue
+		}
+		if err := p.openEntry(project, g.upload, key, region, class, u.Data[class], ReconcileClassOpened,
+			fmt.Sprintf("its upload's data in %q, which none of its entries is in", class)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// closeWhole closes entry i whole at the snapshot.
+func (p *reconcilePlan) closeWhole(i int, code ReconcileCode, detail string) {
+	e := &p.out.Entries[i]
+	bytes, objects, _ := e.openSize()
+	c := AccrualClose{ID: reconcileID("close", e.ID, p.at.Format(time.RFC3339Nano)), At: p.at, Whole: true, Reason: CloseReconcile}
+	e.Closes = append(e.Closes, c)
+	ch := ReconcileChange{FromBytes: bytes, FromObjects: objects, CloseID: c.ID, EarlyDeletion: e.earlyDeletionAt(p.at), SeenAt: e.lastSeen()}
+	p.change(e, code, &ch, detail)
+}
+
+// resize corrects entry i to m, what its upload stores in its class, or
+// counts it unchanged.
+//
+// A measured entry's shrink is booked as deleted, with any early deletion;
+// so is a fall in its object count, at the average size of the objects
+// left for a raw-basis entry, whose bytes a listing can't compare. A
+// raw-basis entry is otherwise measured from the snapshot on, nothing
+// deleted. A rise is a correction too.
+func (p *reconcilePlan) resize(i int, m ListedClass) {
+	e := &p.out.Entries[i]
+	bytes, objects, _ := e.openSize()
+	if bytes == m.Bytes && objects == m.Objects {
+		p.rep.Unchanged++
+		return
+	}
+	var dBytes, dObjects int64
+	if objects > 0 && m.Objects < objects {
+		dObjects = objects - m.Objects
+	}
+	switch {
+	case e.measured() && m.Bytes < bytes:
+		dBytes = bytes - m.Bytes
+	case !e.measured() && dObjects > 0 && m.Objects > 0:
+		dBytes = int64(math.Round(float64(m.Bytes) * float64(dObjects) / float64(m.Objects)))
+	}
+	if dBytes+m.Bytes <= 0 && bytes > 0 {
+		p.skip(e, "", ReconcileEmptyObjects, fmt.Sprintf("its upload's objects in %q are all empty, and it is priced on its raw size, which a correction can't say", e.listedClass()))
+		return
+	}
+	c := AccrualClose{
+		ID: reconcileID("close", e.ID, p.at.Format(time.RFC3339Nano)), At: p.at,
+		StoredBytes: dBytes, Objects: dObjects, RemainingBytes: m.Bytes, RemainingObjects: m.Objects, Reason: CloseReconcile,
+	}
+	detail := "corrected to the size listed"
+	if !e.measured() {
+		detail = "measured: it was priced on its raw size (its past stays as recorded)"
+	}
+	e.Closes = append(e.Closes, c)
+	p.change(e, ReconcileResized, &ReconcileChange{
+		FromBytes: bytes, FromObjects: objects, ToBytes: m.Bytes, ToObjects: m.Objects,
+		DeletedBytes: dBytes, DeletedObjects: dObjects, CloseID: c.ID, EarlyDeletion: e.earlyDeletionAt(p.at),
+	}, detail)
+}
+
+// openEntry opens an entry of upload's data m in class (as S3 lists it) at
+// location, in project, at the snapshot.
+func (p *reconcilePlan) openEntry(project, upload, location, region, class string, m ListedClass, code ReconcileCode, detail string) error {
+	c, recorded := config.StorageClassStandard, ""
+	if parsed, err := pricingfallback.ParseStorageClass(class); err == nil {
+		c = parsed
+	} else {
+		recorded = class
+	}
+	e := AccrualEntry{
+		ID:      reconcileID("entry", location, upload, class, p.at.Format(time.RFC3339Nano)),
+		Project: project, UploadID: upload, Location: location,
+		Class: c, RecordedClass: recorded, Region: region,
+		StoredBytes: m.Bytes, Objects: m.Objects,
+		MinDays: pricingfallback.MinStorageDays(c),
+		Start:   p.at, AccrueFrom: p.at, Origin: AccrualReconciled,
+	}
+	p.open(&e)
+	if err := e.Validate(); err != nil {
+		return fmt.Errorf("reconcile: open an entry for upload %q in %q: %w", upload, class, err)
+	}
+	p.out.Entries = append(p.out.Entries, e)
+	rate := e.Rate
+	p.change(&e, code, &ReconcileChange{ToBytes: m.Bytes, ToObjects: m.Objects, Rate: &rate}, detail)
+	return nil
+}
+
+// change reports a change to e; ch holds its figures (nil for none).
+func (p *reconcilePlan) change(e *AccrualEntry, code ReconcileCode, ch *ReconcileChange, detail string) {
+	var c ReconcileChange
+	if ch != nil {
+		c = *ch
+	}
+	c.Code, c.Project, c.UploadID, c.Location = code, e.Project, e.UploadID, e.Location
+	c.Class, c.RecordedClass, c.EntryID, c.Detail = e.Class, e.RecordedClass, e.ID, detail
+	p.rep.Changes = append(p.rep.Changes, c)
+}
+
+// untracked reports, or with Adopt opens entries for, the data under each
+// location listed that no open entry stands for.
+func (p *reconcilePlan) untracked() error {
+	for li, ls := range p.req.Listings {
+		if ls.BucketMissing {
+			continue
+		}
+		key := p.keys[li]
+		for _, upload := range slices.Sorted(maps.Keys(ls.Uploads)) {
+			u := ls.Uploads[upload]
+			if len(u.Data) == 0 || p.tracked[[2]string{key, upload}] || p.named[upload] {
+				continue
+			}
+			var bytes, objects int64
+			for _, m := range u.Data {
+				bytes, objects = bytes+m.Bytes, objects+m.Objects
+			}
+			x := ReconcileUntrackedData{Location: key, UploadID: upload, Data: u.Data, Bytes: bytes, Objects: objects}
+			switch {
+			case p.closedRecent[[2]string{key, upload}]:
+				x.Code, x.Reason = ReconcileRecent, fmt.Sprintf("an entry of its upload was recorded or closed within %s of the snapshot, so the listing may not show the change yet; it isn't adopted; reconcile it again later", p.req.MinAge)
+			case !p.req.Adopt:
+				x.Code, x.Reason = ReconcileUntracked, "no open entry stands for it; --adopt with a project opens it there"
+			case !u.Manifest:
+				x.Code, x.Reason = ReconcileNoFinalManifest, "it has no final manifest: an upload still running, or interrupted, records itself when it completes"
+			case !u.Newest.Before(p.cutoff):
+				x.Code, x.Reason = ReconcileRecent, fmt.Sprintf("it was stored within %s of the snapshot, and its upload may be recording it now; reconcile it again later", p.req.MinAge)
+			default:
+				for _, class := range slices.Sorted(maps.Keys(u.Data)) {
+					if err := p.openEntry(p.req.Project, upload, key, ls.Region, class, u.Data[class], ReconcileAdopted,
+						fmt.Sprintf("data no open entry stood for, adopted into project %q", p.req.Project)); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+			p.rep.Untracked = append(p.rep.Untracked, x)
+		}
+	}
+	return nil
+}
+
+// reconciled prices e, an entry reconcile opens, at at: as adoption prices a
+// record (adopt), the AWS Price List's price where it answers, else the
+// fallback table's, raised to the ledger's evidence of e's region (prem).
+// It books no requests: the data was stored before, by something the
+// ledger has no record of, or moved by a lifecycle rule, whose requests
+// aren't counted (#1444 §4.3).
+func (p accrualPricer) reconciled(e *AccrualEntry, prem premiums, at time.Time) {
+	p.adopt(e, 0, prem, at)
+	e.OneTime = pricelist.Amount{}
+}
+
+// errNothingPlanned ends a planned save (savePlannedLocked) whose plan has
+// nothing to change: it writes nothing.
+var errNothingPlanned = errors.New("nothing planned")
+
+// savePlannedLocked writes what plan makes of the store's ledger, as a
+// reconcile is written (#1477): plan is applied to each fresh read of the
+// store (saveAccrualMerged), after the entries this book recorded and the
+// legacy ledger are adopted into it at live prices, as every save adopts
+// them, and the result is settled. So a change another writer saved in
+// between is seen, and nothing is applied twice. plan returns false when it
+// has nothing to change, and then nothing is written. With no store, plan
+// is applied to the view. savePlannedLocked returns whether it wrote, and
+// how many legacy records the save adopted. b.mu must be held.
+func (b *accrualBook) savePlannedLocked(ctx context.Context, plan func(AccrualLedger) (AccrualLedger, bool, error)) (bool, int, error) {
+	if b.store == nil {
+		l, changed, err := plan(b.view)
+		if err != nil || !changed {
+			return false, 0, err
+		}
+		b.stored, b.pending = l, nil
+		b.refreshLocked(b.now())
+		return true, 0, nil
+	}
+	pricer := b.pricer
+	pricer.live = b.lookup.at(ctx)
+	var adopted int
+	written, err := saveAccrualMerged(b.store, nil, func(r accrualRead, _ int) (AccrualLedger, error) {
+		if r.mirror || b.readLegacy == nil {
+			return AccrualLedger{}, errAccrualFromMirror
+		}
+		legacy, tok, err := b.readLegacy()
+		switch {
+		case err != nil:
+			return AccrualLedger{}, fmt.Errorf("read the budget store, to adopt it into the accrual ledger: %w", err)
+		case tok == "":
+			return AccrualLedger{}, errAccrualFromMirror
+		}
+		b.legacy = legacy
+		l, err := applyOwnEntries(r.ledger, b.pending, legacy)
+		if err != nil {
+			return AccrualLedger{}, err
+		}
+		l, _ = adoptLegacy(l, legacy, pricer, cmp.Or(r.now, b.now()))
+		stored := make(map[string]bool, len(r.ledger.Entries))
+		for _, e := range r.ledger.Entries {
+			stored[e.ID] = true
+		}
+		adopted = 0
+		for _, e := range l.Entries {
+			if !stored[e.ID] && (e.Origin == AccrualAdopted || e.Origin == AccrualCarried) {
+				adopted++
+			}
+		}
+		planned, changed, err := plan(l)
+		switch {
+		case err != nil:
+			return AccrualLedger{}, err
+		case !changed:
+			return AccrualLedger{}, errNothingPlanned
+		case r.now.IsZero():
+			return planned, planned.Validate()
+		}
+		return planned.Settle(SettlementBoundary(r.now), r.now)
+	}, b.wait)
+	switch {
+	case errors.Is(err, errNothingPlanned):
+		return false, 0, nil
+	case err != nil:
+		if isAccrualProblem(err) {
+			b.problem = err
+		}
+		b.refreshLocked(b.now())
+		return false, 0, fmt.Errorf("save the accrual ledger: %w", err)
+	}
+	b.stored, b.pending, b.problem, b.mirror = written, nil, nil, false
+	b.refreshLocked(b.now())
+	return true, adopted, nil
+}
+
+// reconcile plans req against the ledger and, with apply, writes it
+// (savePlannedLocked), the plan made again on each fresh read of the store.
+// Without apply it plans against the view, and writes nothing. It refuses a
+// ledger that can't be used (usable). A plan with no change writes nothing.
+func (b *accrualBook) reconcile(ctx context.Context, req ReconcileRequest, apply bool) (ReconcileReport, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.unusableLocked(); err != nil {
+		return ReconcileReport{}, fmt.Errorf("the accrual ledger can't be reconciled: %w", err)
+	}
+	pricer := b.pricer
+	pricer.live = b.lookup.at(ctx)
+	var rep ReconcileReport
+	plan := func(l AccrualLedger) (AccrualLedger, bool, error) {
+		prem := observedPremiums(l.Entries)
+		planned, r, err := planReconcile(l, req, func(e *AccrualEntry) { pricer.reconciled(e, prem, req.At) })
+		rep = r
+		return planned, len(r.Changes) > 0, err
+	}
+	if !apply {
+		if _, _, err := plan(b.view); err != nil {
+			return ReconcileReport{}, err
+		}
+		return rep, nil
+	}
+	wrote, adopted, err := b.savePlannedLocked(ctx, plan)
+	if err != nil {
+		return ReconcileReport{}, fmt.Errorf("reconcile: %w", err)
+	}
+	rep.Apply, rep.Written = true, wrote
+	if wrote {
+		rep.AdoptionsSaved = adopted
+	}
+	return rep, nil
+}
+
+// Reconcile checks the accrual ledger against req's listings (#1477): what
+// S3 stores of each upload, where its entries say it is. With apply it
+// writes what it found, at req.At, as closes and new entries, applied to a
+// fresh read of the store with a compare-and-swap, as every save is;
+// without, it writes nothing. The report says what it changed, or would
+// change, and what it left as it is, and why.
+func (m *Manager) Reconcile(ctx context.Context, req ReconcileRequest, apply bool) (ReconcileReport, error) {
+	return m.accrualBook().reconcile(ctx, req, apply)
+}
+
+// ReconcileSnapshot is now on the budget store's clock (S3's, at the last
+// read that gave it), which a reconcile whose listings start now is dated
+// at.
+func (m *Manager) ReconcileSnapshot() time.Time {
+	b := m.accrualBook()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.storeNowLocked()
+}
+
+// ReconcileLocations is the locations of project's open entries (every
+// project's for ""), each once, sorted, in s3://bucket[/prefix] form. An
+// entry whose location isn't one is left out; a reconcile reports it.
+func (m *Manager) ReconcileLocations(project string) []string {
+	l := m.AccrualLedger()
+	set := map[string]bool{}
+	for _, i := range l.live() {
+		e := &l.Entries[i]
+		if e.Location == "" || project != "" && e.Project != project {
+			continue
+		}
+		if _, _, open := e.openSize(); !open {
+			continue
+		}
+		if key, err := canonicalLocation(e.Location); err == nil {
+			set[key] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(set))
+}
