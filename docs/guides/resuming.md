@@ -48,6 +48,14 @@ fails lists the errors that failed it, and keeps what it stored. Before v0.52.0
 a signal killed it mid-run, and a failure said only `resume did not complete
 successfully`.
 
+Since v0.52.0, `create upload` stops on Ctrl-C or `SIGTERM` as `upload` does,
+and `create upload --resume` continues it. Each directory of a run of several is
+its own upload, and `--resume` takes one, so the message names the directory to
+resume alone, the ones that completed, and the ones not started, which a run
+without `--resume` uploads. Before v0.52.0 a signal killed `create upload`
+mid-run without saving either checkpoint, so its resume started from the last
+periodic save.
+
 Resuming reads the partial manifest, skips those chunks, and uploads the rest.
 After a crash or `kill -9`, up to 30 seconds of work is done again. When the upload
 completes, the partial manifest and the local state are removed.

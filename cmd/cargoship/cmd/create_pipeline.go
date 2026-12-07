@@ -227,7 +227,12 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 // runCreateUpload is create upload, writing each directory's JSON result
 // line, under --progress-format json, to results.
 func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error {
-	ctx := context.Background()
+	// #1898: the command's context, which each directory's run (below) is
+	// cancelled through. It was context.Background(), with no signal handling.
+	ctx := cmd.Context()
+	if ctx == nil { // the command was not run through Execute
+		ctx = context.Background()
+	}
 
 	// Get flags
 	bucket, _ := cmd.Flags().GetString("bucket")
@@ -602,7 +607,22 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			pipe.SetProgressCallback(progressCallback)
 		}
 
-		result, err := pipe.Run(ctx, sourceDir)
+		// #1898: SIGINT or SIGTERM stops the run as it stops upload's (#1244):
+		// it keeps what it stored, saves the partial manifest and the resume
+		// state, and exits 130 or 143. It ran on a context nothing cancelled,
+		// so a signal killed it mid-run and saved nothing.
+		runCtx, caughtSignal, stopSignals := cancelOnSignal(ctx)
+		result, err := pipe.Run(runCtx, sourceDir)
+		stopSignals()
+		sig := caughtSignal()
+		if interruptedRun(sig, result, err) {
+			return interruptedDir(&InterruptedError{Signal: sig, UploadID: dirConfig.UploadID}, args, i)
+		}
+		if sig != nil {
+			// The run had already completed: the upload stands.
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  %s arrived after upload %s completed; the upload is complete\n",
+				signalName(sig), dirConfig.UploadID)
+		}
 		if err != nil {
 			return fmt.Errorf("pipeline failed for %s: %w", sourceDir, err)
 		}
@@ -748,6 +768,46 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 
 	return nil
 }
+
+// interruptedDir is the error for a run of args[i], one of create upload's
+// SOURCE_DIRs, that a signal stopped (#1898).
+func interruptedDir(stopped *InterruptedError, args []string, i int) error {
+	if len(args) == 1 {
+		return stopped
+	}
+	return &createInterruptedError{InterruptedError: stopped, dir: args[i], done: args[:i], left: args[i+1:]}
+}
+
+// createInterruptedError is a create upload of several directories that
+// SIGINT or SIGTERM stopped (#1898). Each directory is its own upload, and
+// --resume takes one SOURCE_DIR, so "run the same command with --resume" is
+// refused: it names the directory to resume alone, and the directories the
+// run completed and didn't start. It unwraps to the *InterruptedError, so it
+// exits 130 or 143.
+type createInterruptedError struct {
+	*InterruptedError
+	dir        string   // the SOURCE_DIR whose upload was stopped
+	done, left []string // the SOURCE_DIRs uploaded before it, and not started
+}
+
+// Error names the signal, the command that continues the stopped upload, and
+// the other directories.
+func (e *createInterruptedError) Error() string {
+	msg := fmt.Sprintf("upload %s of %s interrupted by %s: the chunks stored so far and the resume state are kept; "+
+		"run the same command with --resume and %s as its only SOURCE_DIR to continue it",
+		e.UploadID, e.dir, signalName(e.Signal), e.dir)
+	if len(e.done) > 0 {
+		msg += ". Completed: " + strings.Join(e.done, ", ")
+	}
+	if len(e.left) > 0 {
+		msg += ". Not started (upload without --resume): " + strings.Join(e.left, ", ")
+	}
+	return msg
+}
+
+// Unwrap returns the *InterruptedError, whose exit code is 130 for SIGINT and
+// 143 for SIGTERM.
+func (e *createInterruptedError) Unwrap() error { return e.InterruptedError }
 
 // createUploadJSON is the line `create upload --progress-format json` prints
 // for each directory it uploaded.
