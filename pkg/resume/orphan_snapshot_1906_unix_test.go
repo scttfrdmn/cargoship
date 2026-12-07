@@ -3,8 +3,10 @@
 package resume
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -43,4 +45,36 @@ func TestCleanupOrphanedParentSnapshots_ReturnsTheOnesItCantRemove(t *testing.T)
 	n, err = CleanupOrphanedParentSnapshots(24 * time.Hour)
 	require.NoError(t, err)
 	assert.Equal(t, 1, n, "removed once it can be")
+}
+
+// TestCleanupOldStates_WarnsOfEachSnapshotItCantRemove pins #1936's review,
+// N3: the snapshots that couldn't be removed are one error, joined, and
+// CleanupOldStates wrote it with one "Warning:" before its first line only.
+// Each is its own warning line now.
+func TestCleanupOldStates_WarnsOfEachSnapshotItCantRemove(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root removes a file from a read-only directory")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dir, err := GetStateDir()
+	require.NoError(t, err)
+	old := time.Now().Add(-48 * time.Hour)
+	ids := []string{"orphan-1906-a", "orphan-1906-b"}
+	for _, id := range ids {
+		require.NoError(t, SaveParentSnapshot(id, &ParentSnapshot{UploadID: "parent-1906"}))
+		require.NoError(t, os.Chtimes(filepath.Join(dir, id+ParentSnapshotExtension), old, old))
+	}
+	require.NoError(t, os.Chmod(dir, 0o500)) // its entries can't be removed
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	var warn bytes.Buffer
+	_, err = CleanupOldStates(24*time.Hour, &warn)
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimSpace(warn.String()), "\n")
+	require.Len(t, lines, len(ids), "a line for each:\n%s", warn.String())
+	for i, id := range ids {
+		assert.True(t, strings.HasPrefix(lines[i], "Warning: failed to delete orphaned parent snapshot "+id), "%q", lines[i])
+	}
 }

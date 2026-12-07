@@ -23,6 +23,13 @@ func stateDirWithACorruptState(t *testing.T) string {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	return writeACorruptState(t)
+}
+
+// writeACorruptState is stateDirWithACorruptState in the state directory of
+// the HOME the test already set.
+func writeACorruptState(t *testing.T) string {
+	t.Helper()
 	require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: "skipped-1906-good", StartTime: time.Now(),
 		TotalFiles: 2, CompletedFiles: 1}))
 	dir, err := resume.GetStateDir()

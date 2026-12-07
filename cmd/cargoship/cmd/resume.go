@@ -1385,7 +1385,10 @@ func cleanCompletedStates(warn io.Writer) (int, error) {
 	// #1625: and the parent snapshots no state is left for. A day old, since a
 	// running upload saves its state only once its first chunk is stored.
 	if _, err := resume.CleanupOrphanedParentSnapshots(24 * time.Hour); err != nil {
-		_, _ = fmt.Fprintf(warn, "⚠️  Warning: %v\n", err)
+		// #1936 review: a line for each snapshot it couldn't remove.
+		for _, e := range joinedErrors(err) {
+			_, _ = fmt.Fprintf(warn, "⚠️  Warning: %v\n", e)
+		}
 	}
 
 	return count, nil
@@ -1397,6 +1400,14 @@ func warnSkippedStates(w io.Writer, skipped []resume.SkippedState) {
 	for _, s := range skipped {
 		_, _ = fmt.Fprintf(w, "⚠️  Warning: %s\n", s)
 	}
+}
+
+// joinedErrors returns the errors err joins (errors.Join), or err alone.
+func joinedErrors(err error) []error {
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		return j.Unwrap()
+	}
+	return []error{err}
 }
 
 // truncateKey shortens a KMS key ID or ARN for display.

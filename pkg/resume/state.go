@@ -416,7 +416,14 @@ func CleanupOldStates(maxAge time.Duration, warn io.Writer) (int, error) {
 	}
 	// #1625: and the parent snapshots no state is left for.
 	if _, err := CleanupOrphanedParentSnapshots(maxAge); err != nil {
-		_, _ = fmt.Fprintf(warn, "Warning: %v\n", err)
+		// #1936 review: a line for each snapshot it couldn't remove.
+		errs := []error{err}
+		if j, ok := err.(interface{ Unwrap() []error }); ok {
+			errs = j.Unwrap()
+		}
+		for _, e := range errs {
+			_, _ = fmt.Fprintf(warn, "Warning: %v\n", e)
+		}
 	}
 
 	return deletedCount, nil
