@@ -75,6 +75,10 @@ type Job struct {
 	// modification time actually archived when they differ from the scan's (#910).
 	archived   map[string]archivedFile
 	archivedMu sync.Mutex
+	// archivedBytes is the file bytes the archiver wrote to the chunk, once
+	// archivedBytesSet (#1820). Guarded by archivedMu; read by uncompressedSize.
+	archivedBytes    int64
+	archivedBytesSet bool
 
 	// #436: per-file data offset within the chunk's uncompressed tar stream,
 	// captured by the archiver's framer, keyed like fileChecksums (path, or
@@ -259,6 +263,11 @@ type Pipeline struct {
 	s3Uploader     *S3UploaderStage     // Real AWS S3 uploader (single-prefix)
 	directUploader *DirectUploaderStage // Issue #166: Direct uploader (fast path for small files)
 
+	// scanVisited, when set, is the scanner's visited hook
+	// (ScannerStage.visited) for the run: a hook for tests to change the tree
+	// after the scan has read a file and before it is archived (#1741).
+	scanVisited func(path string)
+
 	// Phase 3: Multi-prefix parallel upload stages
 	router              *PrefixRouter               // Routes jobs to per-prefix channels
 	multiPrefixUploader *S3MultiPrefixUploaderStage // Per-prefix worker pools
@@ -304,6 +313,10 @@ type Pipeline struct {
 	saversStop     chan struct{}
 	saversStopOnce sync.Once
 	saversWG       sync.WaitGroup
+	// saveBound is how long a resume-state save may run once the run is
+	// cancelled; zero is interruptSaveTimeout. Tests shorten it (#1779 review
+	// round 2).
+	saveBound time.Duration
 
 	// Cleanup tracking (Issue #158)
 	resumeIdx      *resumeIndex // #904: stored state of a resumed upload (nil unless ResumeMode)
@@ -439,6 +452,7 @@ type PipelineConfig struct {
 	SyncType         string   // "full" or "incremental" (for manifest)
 	PreviousUploadID string   // Previous upload ID (for manifest chaining)
 	DeletedPaths     []string // Paths removed in this incremental version (Issue #555; recorded in the manifest for the chain-merge tombstone set)
+	TrackDeletes     *bool    // Whether the sync writing this version records deletions (#1757, Manifest.TrackDeletes); nil for an upload that isn't a sync
 	DatasetID        string   // Dataset chain identity (Issue #521); empty → this upload starts a new dataset (its own root)
 	VersionOrdinal   int      // 1-based position of this version in the dataset chain (Issue #521)
 	SyncCycle        string   // The command whose cycle this is (resume.CycleSync, resume.CycleGhostship), recorded in its resume state; "" for an upload (#1625 review)

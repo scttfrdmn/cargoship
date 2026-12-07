@@ -282,7 +282,7 @@ CargoShip attaches user-metadata headers to each chunk object:
 |--------------|---------|---------|
 | `cargoship-chunk-id` | `42` | The chunk's `ID`. |
 | `cargoship-file-count` | `150` | Number of files in the chunk. |
-| `cargoship-chunk-size` | `524288000` | Uncompressed total size of the chunk's files, in bytes. |
+| `cargoship-chunk-size` | `524288000` | Uncompressed total size of the chunk's files, in bytes, as the scan found them. It is sent when the chunk's upload starts, before its files are read, so it differs from the manifest's `uncompressed_size` (the bytes archived, [#1820](https://github.com/scttfrdmn/cargoship/issues/1820)) when a file changed size in between. The manifest is the record. |
 | `cargoship-compression` | `zstd` | Compression label — **see caveat**. |
 | `cargoship-archive` | `tar` | Archive format label. |
 

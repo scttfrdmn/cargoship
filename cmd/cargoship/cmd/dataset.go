@@ -44,7 +44,7 @@ read-only; 'prune' performs destructive, irreversible garbage collection.`,
 func newDatasetPruneCmd() *cobra.Command {
 	var region, datasetID string
 	var keepLast int
-	var dryRun, force, allowMixed bool
+	var dryRun, force, allowMixed, allowDropping bool
 	cmd := &cobra.Command{
 		Use:   "prune S3_URL --dataset-id ID --keep-last N",
 		Short: "Delete old versions of a dataset, keeping the newest N (garbage collection)",
@@ -63,11 +63,14 @@ prune, in a dry run too: resume it, or delete it, first. So does one whose
 partial manifest can't be read; the refusal names the delete that removes it.
 
 WARNING: deletion is IRREVERSIBLE. Use --dry-run to preview. Encrypted-manifest
-datasets and mixed direct/chunked chains are not yet supported. A chain is mixed
-when some versions were stored as direct uploads and others packed into chunks:
-the mode follows the whole source tree's file count and size at each version,
-and --direct-upload, --force-direct-upload and --encrypt-manifest
-(https://github.com/scttfrdmn/cargoship/issues/1269).
+datasets are not yet supported, and neither is compacting a mixed chain: one
+whose versions, from the kept version back to its full version, were partly
+stored as direct uploads and partly packed into chunks. The mode follows the
+whole source tree's file count and size at each version, and --direct-upload,
+--force-direct-upload and --encrypt-manifest
+(https://github.com/scttfrdmn/cargoship/issues/1269). Such a prune is refused.
+A kept range that starts at a full version compacts nothing, so it prunes
+whatever mode the older versions were stored in.
 
 A kept version whose chain's versions were uploaded from different source
 directories (an upload --incremental --prev-manifest of a parent from another
@@ -75,7 +78,16 @@ directory) isn't compacted, so the prune is refused, in a dry run too: the
 compacted manifest would merge both into one, with one root. Restore refuses
 such a chain, and --allow-mixed-roots compacts it anyway; readers still name
 the files outside the root it records, and restore refuses it without the
-same flag.`,
+same flag.
+
+A file that a pruned version holds and no kept version does leaves the backup
+with the prune, which names each one, in a dry run too: a file a version
+recorded deleted (sync --track-deletes), or one a full version left out. When
+every kept version records that its sync doesn't track deletes, the dataset
+promises that a file deleted from the source stays in the backup, so a prune
+that drops a file no version recorded deleted is refused, in a dry run too;
+--allow-dropping-files prunes it anyway. A version written before v0.52.0
+records neither, so it only warns.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
@@ -151,6 +163,10 @@ same flag.`,
 			// #1713 review: compaction bakes a chain's roots into one
 			// manifest, where readers can't tell its versions apart.
 			if err := mixedCompactions(ctx, out, plan, fetch, allowMixed); err != nil {
+				return err
+			}
+			// #1757: and the files it drops from the backup.
+			if err := droppedFiles(ctx, out, plan, fetch, allowDropping); err != nil {
 				return err
 			}
 			// #1637: an object a balance before #1637 wrote is at its prior
@@ -253,6 +269,9 @@ same flag.`,
 	cmd.Flags().IntVar(&keepLast, "keep-last", 0, "Keep the newest N versions; delete older ones (required, >= 1)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Preview what would be pruned without deleting")
 	cmd.Flags().BoolVar(&force, "force", false, "Skip the confirmation prompt")
+	cmd.Flags().BoolVar(&allowDropping, "allow-dropping-files", false,
+		"Prune a dataset whose kept versions don't track deletes even though files that only the pruned versions hold "+
+			"leave the backup")
 	cmd.Flags().BoolVar(&allowMixed, "allow-mixed-roots", false,
 		"Compact a kept version whose chain's versions were uploaded from different source directories into one manifest "+
 			"(restore then refuses it, and readers warn, without the same flag)")
@@ -321,6 +340,43 @@ func prunedManifestKeys(prefix string, plan *manifest.PrunePlan) []string {
 	return keys
 }
 
+// droppedFiles names the files a prune of plan drops from the backup: those
+// a pruned version holds and no kept version does (#1757), the first
+// manifest.MaxNamedSkipped of them. When every kept version records that its
+// sync doesn't track deletes, the dataset promises to keep a file deleted
+// from the source, so a prune that drops one no version recorded deleted is
+// refused unless allow. A full version left those files out: sync --force, or
+// a ghostship cycle whose cached version was deleted, or whose expired
+// manifest cache entry couldn't be re-validated (before v0.52.0, every
+// expiry, every 30 days). A file a version recorded deleted while the syncs
+// tracked deletes isn't refused (#1757 review).
+func droppedFiles(ctx context.Context, out io.Writer, plan *manifest.PrunePlan, fetch manifest.ChainFetcher, allow bool) error {
+	dropped, err := plan.DroppedPaths(ctx, fetch)
+	if err != nil {
+		return err
+	}
+	if len(dropped) == 0 {
+		return nil
+	}
+	if plan.KeepsDeletedFiles() && !allow {
+		if kept := plan.UnrecordedDrops(dropped); len(kept) > 0 {
+			return fmt.Errorf("refusing to prune: the kept versions record that this dataset's syncs don't track deletes "+
+				"(sync, or ghostship run, without --track-deletes), so a file deleted from the source stays in the "+
+				"backup. This prune would remove the last versions that hold %d file(s) that no kept version does and "+
+				"no version recorded deleted: %s. A full version leaves out the files deleted locally. sync --force "+
+				"uploads one, and so does a ghostship cycle whose cached version was deleted, or whose manifest cache "+
+				"entry expired: before v0.52.0 at every expiry, every 30 days, and since then when the entry can't be "+
+				"re-validated, because a data object or a manifest it needs is gone, the entry records no chain and the "+
+				"writer can't read its manifests, or listing the writer's uploads/ was denied. Restore them from a version "+
+				"this prune removes if they matter, or keep more versions; pass --allow-dropping-files to prune them anyway",
+				len(kept), namedList(kept))
+		}
+	}
+	_, _ = fmt.Fprintf(out, "  ⚠️  Drop: %d file(s) no kept version holds leave the backup with the pruned versions: %s.\n",
+		len(dropped), namedList(dropped))
+	return nil
+}
+
 // mixedCompactions refuses a prune of plan whose compaction would merge a
 // kept version's chain of different source roots into one manifest, unless
 // allow (#1713 review). compactVersion writes MergeChain(chain) with no
@@ -368,6 +424,12 @@ func mixedCompactions(ctx context.Context, out io.Writer, plan *manifest.PrunePl
 		"same flag", strings.Join(mixed, "; "))
 }
 
+// preCompactBackupSuffix names the copy compactVersion keeps of a manifest
+// it rewrites, beside it. A writer that can't read its manifests takes one
+// for a compaction when it re-validates its expired cache entry (#1757
+// round 2, expiredListing.throughCompaction).
+const preCompactBackupSuffix = ".pre-compact.bak"
+
 // compactVersion rewrites the upload's manifest as a self-contained (full)
 // manifest — the merged effective view of its chain — so pruning its ancestors
 // won't strand it. The original manifest object is copied to a
@@ -411,7 +473,7 @@ func compactVersion(ctx context.Context, s3Client *s3.Client, bucket, prefix, up
 	if err != nil {
 		return err
 	}
-	bakKey := origKey + ".pre-compact.bak"
+	bakKey := origKey + preCompactBackupSuffix
 	backup := &s3.CopyObjectInput{
 		Bucket:     aws.String(bucket),
 		CopySource: aws.String(bucket + "/" + origKey),

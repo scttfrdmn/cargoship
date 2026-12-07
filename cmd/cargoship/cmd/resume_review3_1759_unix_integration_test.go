@@ -177,7 +177,7 @@ func TestUploadResume_AnEncryptedVersionHoldsAFullVersionsNumber(t *testing.T) {
 		cfg.DatasetID, cfg.VersionOrdinal = v.datasetID, 3
 	})
 	_, err = e.upload(t, copySource(t, src), v.prefix, "--incremental", "--prev-manifest", e.prevManifestFile(t, v.prefix, v.parent),
-		"--direct-upload=false", "--kms-key-id", e.newKey(t), "--encrypt-manifest")
+		"--direct-upload=false", "--kms-key-id", e.newKey(t), "--encrypt-manifest", "--allow-mixed-roots")
 	require.NoError(t, err)
 	taken := e.newUploadID(t, v.prefix, v.root, v.parent, id)
 	m, err := manifest.DownloadFromS3WithDecryption(ctx, e.s3, e.kms, e.bucket, v.prefix, taken)

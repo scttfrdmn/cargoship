@@ -65,7 +65,7 @@ func TestRunOneSync_LastScanIsAnchored(t *testing.T) {
 		assert.Contains(t, w, "found 3 files, 7 fewer than the 10", "cycle %d warns: the drop is from the anchor", cycle)
 	}
 
-	backdateCacheEntry(t, p.manifestCache, manifestcache.DefaultMaxAge+24*time.Hour)
+	expireToAFullVersion(t, e, p)
 	_, err = runOneSync(ctx, p)
 	require.Error(t, err, "the full version at expiry must not drop the 7 files the share lost in steps")
 	t.Log(err)
@@ -92,7 +92,7 @@ func TestRunOneSync_LastScanAnchorRisesWithTheSource(t *testing.T) {
 	res, err := runOneSync(ctx, p)
 	require.NoError(t, err)
 	assert.Contains(t, heartbeatWarning(res), "found 10 files, 20 fewer than the 30")
-	backdateCacheEntry(t, p.manifestCache, manifestcache.DefaultMaxAge+24*time.Hour)
+	expireToAFullVersion(t, e, p)
 	_, err = runOneSync(ctx, p)
 	require.Error(t, err, "the full version must not drop the 20 files")
 	assert.Contains(t, err.Error(), "20 fewer than the 30")
@@ -120,7 +120,7 @@ func TestRunOneSync_AllowedEmptyScanKeepsTheLastScan(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, heartbeatWarning(res), "found 4 files, 6 fewer than the 10", "the record is still 10")
 
-	backdateCacheEntry(t, p.manifestCache, manifestcache.DefaultMaxAge+24*time.Hour)
+	expireToAFullVersion(t, e, p)
 	_, err = runOneSync(ctx, p)
 	require.Error(t, err, "the full version at expiry must not drop the 6 files")
 	t.Log(err)
@@ -178,7 +178,7 @@ func TestRunOneSync_LastScanResetNamesTheComposeCommand(t *testing.T) {
 	assert.Contains(t, w, "`docker compose exec ghostship rm '"+record+"'`")
 	assert.Contains(t, w, "`rm '"+record+"'` on a host")
 
-	backdateCacheEntry(t, p.manifestCache, manifestcache.DefaultMaxAge+24*time.Hour)
+	expireToAFullVersion(t, e, p)
 	_, err = runOneSync(ctx, p)
 	require.Error(t, err)
 	t.Log(err)

@@ -47,6 +47,10 @@ func TestGhostshipPolicy_InvalidRegionSaysWhatSetIt(t *testing.T) {
 		{name: "AWS_REGION", env: map[string]string{"AWS_REGION": "CN-NORTH-1"}, want: "AWS_REGION sets the region: not an AWS region name"},
 		{name: "AWS_DEFAULT_REGION", env: map[string]string{"AWS_DEFAULT_REGION": "us-gov-west-1 "},
 			want: "AWS_DEFAULT_REGION sets the region: not an AWS region name"},
+		// #1792: the SDK reads AWS_REGION first, so with both set it is the one
+		// named. Nothing set both, so the other order passed.
+		{name: "AWS_REGION over AWS_DEFAULT_REGION", env: map[string]string{"AWS_REGION": "CN-NORTH-1", "AWS_DEFAULT_REGION": "us-west-2"},
+			want: `AWS_REGION sets the region: not an AWS region name: "CN-NORTH-1"`},
 		{name: "the profile", env: map[string]string{"AWS_PROFILE": "p1"}, profile: "Us-Gov-West-1",
 			want: `the AWS profile sets the region: not an AWS region name: "Us-Gov-West-1"`},
 		{name: "aws.region", config: "aws:\n  region: CN-NORTH-1\n", want: "aws.region in "},

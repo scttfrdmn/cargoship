@@ -185,6 +185,7 @@ func NewBuilderFromExisting(existing *Manifest) (*Builder, error) {
 		WriterID:           existing.WriterID,
 		SourceLink:         existing.SourceLink, // #1359
 		DeletedPaths:       append([]string(nil), existing.DeletedPaths...),
+		TrackDeletes:       cloneBool(existing.TrackDeletes), // #1757
 		Encryption:         cloneEncryption(existing.Encryption),
 		Deduplication:      existing.Deduplication,
 	}
@@ -219,6 +220,15 @@ func NewBuilderFromExisting(existing *Manifest) (*Builder, error) {
 		}
 	}
 	return b, nil
+}
+
+// cloneBool copies p, so a resumed builder can't alias the source manifest.
+func cloneBool(p *bool) *bool {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }
 
 // cloneEncryption copies e so a resumed builder can't alias the source manifest.
@@ -507,6 +517,15 @@ func (b *Builder) SetDeletedPaths(paths []string) {
 	defer b.mu.Unlock()
 
 	b.manifest.DeletedPaths = paths
+}
+
+// SetTrackDeletes records whether the sync writing this version records the
+// files deleted from its source (#1757, Manifest.TrackDeletes).
+func (b *Builder) SetTrackDeletes(on bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.manifest.TrackDeletes = &on
 }
 
 // SetDatasetInfo records the dataset-versioning identity (Issue #521): the

@@ -68,15 +68,20 @@ type MigrateResult struct {
 	// BytesUploaded is the total bytes uploaded (compressed)
 	BytesUploaded int64
 
-	// ShardsCreated is the number of shards created
+	// ShardsCreated is the number of shards the upload's chunks are in, which
+	// is fewer than ShardCount when there are fewer chunks (#1798 review
+	// round 1). It used to be ShardCount, whatever the upload made.
 	ShardsCreated int
+
+	// ShardIDs are the shards the upload's chunks are in, ascending.
+	ShardIDs []int
 
 	// ChunksCreated is the number of chunks created
 	ChunksCreated int
 
-	// ObjectsStored is the number of data objects the upload stored: one per
-	// file in direct mode, one per chunk otherwise (#1294). The budget recorder
-	// prices each one.
+	// ObjectsStored is the number of data objects the upload stored (#1294):
+	// one per chunk, as migrate always packs into chunks (#1811). The budget
+	// recorder prices each one.
 	ObjectsStored int64
 
 	// CompressionRatio is the achieved compression ratio
