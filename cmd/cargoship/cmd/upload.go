@@ -1667,8 +1667,10 @@ func resumeStorageClass(state *resume.UploadState, storageClass string, classSet
 	const restart = "or use --force-restart to start a new upload"
 	if state.Settings == nil && autoTier && state.StorageClass != "" &&
 		!strings.EqualFold(state.StorageClass, string(cargoconfig.StorageClassStandard)) {
-		return "", fmt.Errorf("%w: upload %s was started in %s, so not with --auto-tier, which would store the rest "+
-			"of it in other classes; resume it without --auto-tier, %s", ErrUsage, state.UploadID, state.StorageClass, restart)
+		// #1786 review round 6: in words that fit an upload that completed,
+		// which completedKept checks too, and one with chunks left to store.
+		return "", fmt.Errorf("%w: upload %s was started in %s, so not with --auto-tier, which picks other classes "+
+			"for its chunks; resume it without --auto-tier, %s", ErrUsage, state.UploadID, state.StorageClass, restart)
 	}
 	if state.Settings != nil {
 		switch tiered := state.Settings.Tier != nil; {

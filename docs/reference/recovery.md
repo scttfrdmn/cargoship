@@ -125,9 +125,10 @@ upload's state, which it supersedes:
 --resume: upload 20260721-a1b2c3d4 already completed, and /data/projects changed since (1 new, 0 changed and 0 gone): starting a new upload. The completed upload's local resume state is removed.
 ```
 
-Before, it did nothing, and exited `0`, until the state was removed, so a retry
-or cron loop around `upload --resume` silently stopped storing the source's
-changes ([#1786](https://github.com/scttfrdmn/cargoship/pull/1786)). If the
+Before v0.52.0 it exited `1`, `already completed … refusing to resume it`,
+changed source or not, until the state was removed, so a retry or cron loop
+around `upload --resume` never ended, and stored none of the source's changes
+([#1786](https://github.com/scttfrdmn/cargoship/pull/1786)). If the
 completed upload's manifest, or the versions it builds on, can't be read, the
 run exits `1`: whether the source changed can't be told. `cargoship resume
 <upload-id>` names its upload, and never starts another, so it says "already
@@ -139,8 +140,9 @@ interrupted upload is refused for them
 ([#1786](https://github.com/scttfrdmn/cargoship/pull/1786)):
 
 - `upload --resume` with a `--kms-key-id` or `--encrypt-manifest` the upload
-  wasn't started with, or under `security.require_encryption` when it was
-  started without a key;
+  wasn't started with, or `create upload --resume` with such a `--kms-key-id`,
+  or either under `security.require_encryption` when it was started without a
+  key;
 - a `--storage-class` that names another class;
 - `--auto-tier` added to an upload started without it, or left off one started
   with it;
@@ -148,7 +150,8 @@ interrupted upload is refused for them
 
 Flags that only shape how a run writes, such as `--shard-count`, the chunk
 flags or `--direct-upload`, don't matter: nothing is written. Once the source
-has changed, the new upload takes the run's own flags.
+has changed, the new upload takes the run's own flags, a `--kms-key-id`
+included.
 
 A state marked completed whose final manifest S3 refuses to check (a `HeadObject`
 that fails other than with 404) exits `1`, as the resume of a state not marked

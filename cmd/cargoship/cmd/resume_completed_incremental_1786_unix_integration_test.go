@@ -4,6 +4,8 @@ package cmd
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,36 +23,51 @@ import (
 // the files that changed in it, so the source is compared with the files of
 // its whole chain. Against its own files, every file unchanged since the
 // version it builds on looked new, so a retry of the completed upload, with
-// nothing changed, started a new upload.
+// nothing changed, started a new upload. #1786 review round 6: a file gone
+// since doesn't count either, since `upload --incremental` records no file
+// gone, so a new upload would store nothing for it.
 func TestUploadResume_ACompletedIncrementalOfAnUnchangedSourceDoesNothing(t *testing.T) {
-	e := newUploadEmulator(t)
-	const prefix = "completed-incremental-1786-r3"
-	src := interruptedSource(t)
-	_, err := e.upload(t, src, prefix, "--direct-upload=false")
-	require.NoError(t, err)
-	root := e.newUploadID(t, prefix)
-	rewriteVersion(t, src, "v2")
-	prev := e.prevManifestFile(t, prefix, root)
-	id := e.interruptedUploadCmd(t, src, prefix, "--incremental", "--prev-manifest", prev, "--direct-upload=false")
-	state, err := resume.LoadState(id)
-	require.NoError(t, err)
-	out, err := runResumeCmd(t, id)
-	require.NoError(t, err, "the resume completes the upload: %s", out)
-	m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
-	require.NoError(t, err)
-	require.Less(t, len(m.Files), interruptedFiles, "the version records only what changed in it")
-	require.NoError(t, resume.SaveState(state), "as a run killed before it removed its state leaves it")
-	before := e.keys(t, prefix)
+	for i, c := range []struct {
+		name   string
+		change func(t *testing.T, src string) // what changes in the source after the upload completed
+	}{
+		{"nothing changed", func(*testing.T, string) {}},
+		{"a file gone", func(t *testing.T, src string) {
+			require.NoError(t, os.Remove(filepath.Join(src, fmt.Sprintf("f%04d.dat", interruptedFiles-1))))
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			prefix := fmt.Sprintf("completed-incremental-1786-r3-%d", i)
+			src := interruptedSource(t)
+			_, err := e.upload(t, src, prefix, "--direct-upload=false")
+			require.NoError(t, err)
+			root := e.newUploadID(t, prefix)
+			rewriteVersion(t, src, "v2")
+			prev := e.prevManifestFile(t, prefix, root)
+			id := e.interruptedUploadCmd(t, src, prefix, "--incremental", "--prev-manifest", prev, "--direct-upload=false")
+			state, err := resume.LoadState(id)
+			require.NoError(t, err)
+			out, err := runResumeCmd(t, id)
+			require.NoError(t, err, "the resume completes the upload: %s", out)
+			m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
+			require.NoError(t, err)
+			require.Less(t, len(m.Files), interruptedFiles, "the version records only what changed in it")
+			require.NoError(t, resume.SaveState(state), "as a run killed before it removed its state leaves it")
+			c.change(t, src)
+			before := e.keys(t, prefix)
 
-	out, err = e.upload(t, src, prefix, "--resume", "--incremental", "--prev-manifest", prev, "--direct-upload=false")
-	require.NoError(t, err, out)
-	assert.Contains(t, out, "Upload "+id+" already completed — nothing to resume")
-	assert.Contains(t, out, "is unchanged since")
-	assert.NotContains(t, out, "changed since (")
-	assert.ElementsMatch(t, before, e.keys(t, prefix), "nothing is uploaded")
-	kept, lerr := resume.LoadState(id)
-	require.NoError(t, lerr)
-	assert.True(t, kept.IsComplete())
+			out, err = e.upload(t, src, prefix, "--resume", "--incremental", "--prev-manifest", prev, "--direct-upload=false")
+			require.NoError(t, err, out)
+			assert.Contains(t, out, "Upload "+id+" already completed — nothing to resume")
+			assert.Contains(t, out, "is unchanged since")
+			assert.NotContains(t, out, "changed since (")
+			assert.ElementsMatch(t, before, e.keys(t, prefix), "nothing is uploaded")
+			kept, lerr := resume.LoadState(id)
+			require.NoError(t, lerr)
+			assert.True(t, kept.IsComplete())
+		})
+	}
 }
 
 // TestCreateUploadResume_AChangedCompletedIncrementalIsANewUpload pins #1786

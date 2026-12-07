@@ -479,10 +479,71 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 	// #1795 review round 2: the upload's local state and partial manifest are
 	// read once, for its encryption and for the state it resumes with.
 	var found *createResumeFound
+	// The destination's versions are read with KMS, since an encrypted one may
+	// hold the version's number (building the client makes no request).
+	readKMS := newKMSClient(awsCfg, s3Client, bucket)
+	// resumeKey returns the KMS key a resume of the upload, started with
+	// started's encryption, takes. #1459, #1624 review round 3: it is checked
+	// against security.require_encryption first, since only a new upload can
+	// take a key the upload started without. It said to pass --kms-key-id or
+	// set storage.kms_key_id, which the resume then refused.
+	resumeKey := func(started *resume.UploadState) (string, error) {
+		if err := requireStartedEncryption(settings, started, "create upload",
+			"run it without --resume, with --kms-key-id or storage.kms_key_id, to start a new upload with a key"); err != nil {
+			return "", err
+		}
+		key, _, err := resumeEncryptionOr(started, encryptionFlags{kmsKeyID: kmsKeyID,
+			keySet: cmd.Flags().Changed("kms-key-id"), configKeyID: settings.KMSKeyID},
+			"or run it without --resume to start a new upload")
+		return key, err
+	}
 	if resumeMode {
 		if found, err = findCreateResume(ctx, s3Client, bucket, prefix, sourceDirs[0], pipelineConfig.ResumeUploadID); err != nil {
 			return err
 		}
+		// #1786 review round 6: an upload that already completed is settled
+		// first, as `upload --resume` settles it, before the checks that hold
+		// a resume to the upload's settings. Once its directory changed, the
+		// run is a new upload, which takes the run's own flags: a --kms-key-id
+		// the upload was stored without exited 2 here. While it is unchanged,
+		// there is nothing to do, under the encryption it was stored with.
+		if found.local != nil {
+			if cerr := refuseCompletedResume(ctx, s3Client, found.local); cerr != nil {
+				var done *pipeline.CompletedUploadError
+				if !errors.As(cerr, &done) {
+					return cerr
+				}
+				store := syncManifestStore{s3: s3Client, kms: readKMS, bucket: bucket, prefix: prefix}
+				nothing, serr := settleCompleted(ctx, out, cmd.ErrOrStderr(), store, done, found.local, sourceDirs[0],
+					func() error {
+						started, _, err := found.encryption(ctx, s3Client, bucket, prefix)
+						if err != nil {
+							return err
+						}
+						_, err = resumeKey(started)
+						return err
+					})
+				if serr != nil {
+					return serr
+				}
+				if nothing {
+					// --resume takes one directory (createPipelinePreRunE).
+					return printCompletedJSON(results, progressFormat, sourceDirs[0], done)
+				}
+				// A new upload, as with no state: not the superseded state's
+				// resume, so none of its settings, nor its checks just before
+				// the manifest is written. Applying them recorded the old
+				// change set as a second version on the same parent, a fork,
+				// and stored nothing new. A key it has was checked above.
+				resumeMode, found = false, nil
+				pipelineConfig.ResumeMode, pipelineConfig.ResumeUploadID = false, ""
+				if err := requireEncryption(settings, kmsKeyID, "create upload"); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if resumeMode {
 		started, partialOnly, err := found.encryption(ctx, s3Client, bucket, prefix)
 		if err != nil {
 			return err
@@ -509,17 +570,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 				return fmt.Errorf("%w: upload %s was started with --encrypt-manifest, which create upload doesn't take; "+
 					"resume it with `cargoship resume %s`%s", ErrUsage, started.UploadID, started.UploadID, where)
 			}
-			// #1459, #1624 review round 3: against the key the resume takes,
-			// first, since only a new upload can take a key the upload started
-			// without. It said to pass --kms-key-id or set storage.kms_key_id,
-			// which the resume then refused.
-			if err := requireStartedEncryption(settings, started, "create upload",
-				"run it without --resume, with --kms-key-id or storage.kms_key_id, to start a new upload with a key"); err != nil {
-				return err
-			}
-			if kmsKeyID, _, err = resumeEncryptionOr(started, encryptionFlags{kmsKeyID: kmsKeyID,
-				keySet: cmd.Flags().Changed("kms-key-id"), configKeyID: settings.KMSKeyID},
-				"or run it without --resume to start a new upload"); err != nil {
+			if kmsKeyID, err = resumeKey(started); err != nil {
 				return err
 			}
 			pipelineConfig.KMSKeyID = kmsKeyID
@@ -545,37 +596,22 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		}
 		if resumed != nil {
 			role = parentRole{resumed: id, cycle: cycleOf(resumed), again: "run the same command again"}
-			// The destination's versions are read with KMS, since an encrypted
-			// one may hold the version's number (building the client makes no
-			// request).
-			readKMS := newKMSClient(awsCfg, s3Client, bucket)
 			parent, numbered, err := resumeGuards(ctx, cmd.ErrOrStderr(), s3Client, readKMS,
 				resumed, role, incrementalWay{resumed: id, by: resumeByCreate}, prevFile{})
 			var done *pipeline.CompletedUploadError
 			switch {
 			case errors.As(err, &done):
-				// #1786 review round 2: a resume of an upload that already
-				// completed has nothing to do. Round 3: while the directory is
-				// unchanged since; otherwise the run is a new upload of it, as
-				// with no state (settleCompleted). Round 4: resumeGuards finds
-				// it first, since #1795, so the run is settled here, before it
-				// is set up as the resume. The encryption was checked above.
+				// #1786 review round 6: the upload completed after the check
+				// above, which resumeGuards makes again first, as another run
+				// of it can complete it. The run is set up as the resume, so a
+				// directory changed since is an error that says to run the
+				// command again (completedSinceCheck), as for `upload --resume`.
 				store := syncManifestStore{s3: s3Client, kms: readKMS, bucket: bucket, prefix: prefix}
-				nothing, serr := settleCompleted(ctx, out, cmd.ErrOrStderr(), store, done, resumed, sourceDirs[0], nil)
-				if serr != nil {
+				if serr := completedSinceCheck(ctx, out, cmd.ErrOrStderr(), store, done, resumed, sourceDirs[0]); serr != nil {
 					return serr
 				}
-				if nothing {
-					// --resume takes one directory (createPipelinePreRunE).
-					return printCompletedJSON(results, progressFormat, sourceDirs[0], done)
-				}
-				// A new upload, as with no state: not the superseded state's
-				// resume, so none of its settings, nor its checks just before
-				// the manifest is written. Applying them recorded the old
-				// change set as a second version on the same parent, a fork,
-				// and stored nothing new.
-				resumeMode, resumed, role = false, nil, parentRole{}
-				pipelineConfig.ResumeMode, pipelineConfig.ResumeUploadID = false, ""
+				// --resume takes one directory (createPipelinePreRunE).
+				return printCompletedJSON(results, progressFormat, sourceDirs[0], done)
 			case err != nil:
 				return err
 			default:
