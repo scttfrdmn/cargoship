@@ -7,7 +7,7 @@ files from a large archive never requires downloading the whole thing. The full
 flag list lives in the [command reference](/reference/commands/inspect).
 
 ```bash
-cargoship download S3_URL OUTPUT_DIR
+cargoship download S3_URL [OUTPUT_DIR]   # OUTPUT_DIR is required unless --dry-run
 ```
 
 `S3_URL` is the upload's URL as `upload` prints it:

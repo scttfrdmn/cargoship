@@ -56,7 +56,7 @@ Examples:
 
 
 ```
-cargoship download S3_URL OUTPUT_DIR [flags]
+cargoship download S3_URL [OUTPUT_DIR] [flags]
 ```
 
 ### Options

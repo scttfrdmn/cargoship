@@ -44,6 +44,7 @@ func checkKeyBits(keyType gpg.KeyType, bits int, set bool) error {
 func NewCreateKeysCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "keys",
+		Args:  cobra.NoArgs,
 		Short: "Create a new private and public key pair",
 		Long: `Create a new GPG private and public key pair.
 

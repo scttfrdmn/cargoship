@@ -43,7 +43,7 @@ var (
 // NewEstimateCmd creates the estimate command for cost calculation
 func NewEstimateCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "estimate [path]",
+		Use:   "estimate <path>",
 		Short: "Estimate AWS costs for archiving data",
 		Long: `Estimate the cost of archiving data to AWS S3.
 
