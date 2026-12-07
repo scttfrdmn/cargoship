@@ -451,7 +451,9 @@ likewise for the other partitions. `init` and `iam-policy` take the partition fr
 `--kms-key-arn` when one is given, else from `--region`, else from the region the AWS SDK
 finds (`AWS_REGION`, the profile, the config file's `aws.region`), else from `us-east-1`,
 which is in `aws`. The `aws-*-global` pseudo-regions are in their own partitions, as the
-SDK has them. Neither command makes an AWS call for it, and a profile it can't load is an
+SDK has them. A FIPS pseudo-region (`fips-us-gov-west-1`, `us-gov-west-1-fips`) is in
+the partition of the region it names, since the S3 client sends its requests there with
+FIPS endpoints. Neither command makes an AWS call for it, and a profile it can't load is an
 error. With `--write-only`, `kms:Decrypt` is granted only through S3: `kms:ViaService`
 is `s3.*.amazonaws.com` in every partition, China's included, as the AWS KMS guide
 specifies. These exit `2`:
@@ -459,7 +461,9 @@ specifies. These exit `2`:
 - a `--region` and a `--kms-key-arn` in different partitions;
 - a key ARN whose region isn't in its own partition, or whose partition isn't an AWS
   partition (such as `aws-gov` for `aws-us-gov`);
-- a `--region` that isn't written in lower case with no spaces, such as `CN-NORTH-1`.
+- a region that isn't written in lower case with no spaces, such as `CN-NORTH-1`. The
+  refusal names what set it: `--region`, `AWS_REGION`, `AWS_DEFAULT_REGION`, the AWS
+  profile, or `aws.region` in the config file.
 
 Before v0.52.0 every S3 ARN named the `aws` partition. In another partition the policy
 granted no S3 access, so every write was denied

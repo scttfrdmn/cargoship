@@ -60,10 +60,12 @@ var awsPartitions = []awsPartition{
 }
 
 // PartitionOfRegion returns the AWS partition region is in: aws-cn for
-// cn-north-1 or aws-cn-global, aws-us-gov for us-gov-west-1, and so on. As
-// the AWS SDK finds it: a region the SDK names first, then the partitions'
-// patterns, and a region that matches none is taken to be in aws.
+// cn-north-1 or aws-cn-global, aws-us-gov for us-gov-west-1 or its FIPS
+// forms, and so on. As the AWS SDK finds it: a region the SDK names first,
+// then the partitions' patterns, and a region that matches none is taken to
+// be in aws.
 func PartitionOfRegion(region string) string {
+	region = withoutFIPS(region)
 	for _, p := range awsPartitions {
 		if slices.Contains(p.named, region) {
 			return p.id
@@ -75,6 +77,31 @@ func PartitionOfRegion(region string) string {
 		}
 	}
 	return "aws"
+}
+
+// withoutFIPS is the region a FIPS pseudo-region names, as the S3 client
+// finds it (#1770 review round 2): fips-us-gov-west-1, us-gov-west-1-fips and
+// us-gov-fips-west-1 are us-gov-west-1, with FIPS endpoints. They match no
+// region name or pattern, so they were taken to be in aws while the requests
+// went to GovCloud. The steps are the SDK's (service/s3 v1.116.0,
+// endpoints.go finalizeClientEndpointResolverOptions): "-fips-" becomes "-",
+// then "fips-" and "-fips" are dropped.
+func withoutFIPS(region string) string {
+	region = strings.ReplaceAll(region, "-fips-", "-")
+	region = strings.ReplaceAll(region, "fips-", "")
+	return strings.ReplaceAll(region, "-fips", "")
+}
+
+// CheckRegionName refuses a region not written as an AWS region is, lower
+// case with no spaces, with an error wrapping ErrInvalidRegion (#1770
+// review): the SDK finds no partition for CN-NORTH-1 or "cn-north-1 ", and
+// such a region was taken to be in aws.
+func CheckRegionName(region string) error {
+	if regionName.MatchString(region) {
+		return nil
+	}
+	return fmt.Errorf("%w: %q: a region is written in lower case with no spaces, such as us-east-1 or cn-north-1",
+		ErrInvalidRegion, region)
 }
 
 // partitionByID returns the partition named id.
@@ -94,9 +121,8 @@ func partitionByID(id string) (awsPartition, bool) {
 func policyPartition(region, kmsKeyARN string) (awsPartition, error) {
 	id := "aws"
 	if region != "" {
-		if !regionName.MatchString(region) {
-			return awsPartition{}, fmt.Errorf("%w: %q: a region is written in lower case with no spaces, such as us-east-1 or cn-north-1",
-				ErrInvalidRegion, region)
+		if err := CheckRegionName(region); err != nil {
+			return awsPartition{}, err
 		}
 		id = PartitionOfRegion(region)
 	}
