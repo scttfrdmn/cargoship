@@ -143,7 +143,9 @@ interrupted upload is refused for them
   wasn't started with, or `create upload --resume` with such a `--kms-key-id`,
   or either under `security.require_encryption` when it was started without a
   key;
-- a `--storage-class` that names another class;
+- a `--storage-class` that names another class, or, on `create upload
+  --resume`, any `--storage-class` on an upload stored with `--auto-tier`,
+  whose tiers it keeps;
 - `--auto-tier` added to an upload started without it, or left off one started
   with it;
 - a `--tier-*` flag with another value.
@@ -152,6 +154,26 @@ Flags that only shape how a run writes, such as `--shard-count`, the chunk
 flags or `--direct-upload`, don't matter: nothing is written. Once the source
 has changed, the new upload takes the run's own flags, a `--kms-key-id`
 included.
+
+A resume keeps the encryption an upload was started with, so the new upload
+doesn't silently drop the completed one's
+([#1786](https://github.com/scttfrdmn/cargoship/pull/1786)). When that upload
+was stored under a KMS key, or with `--encrypt-manifest`, and the run names no
+encryption (no `--kms-key-id`, no `--encrypt-manifest`, no `storage.kms_key_id`
+in the config file), it exits `2`, names what the upload was stored with, and
+keeps the state. Pass `--kms-key-id` (and `--encrypt-manifest`) to store the
+new upload encrypted, or run without `--resume` to store it unencrypted.
+`create upload` takes no `--encrypt-manifest`, so for an upload stored with it
+`create upload --resume` always exits `2`, and names the `cargoship upload …
+--encrypt-manifest` command that stores the new upload as the completed one is.
+
+`create upload --resume --upload-id ID` of a completed upload this machine has
+no local resume state of (it ran on another host, or `cargoship resume clean`
+removed the state) compares the directory with the upload's final manifest
+too. Unchanged, there is nothing to do; a `--kms-key-id` the manifest doesn't
+record exits `2`, and so does any `--storage-class`, which the manifest doesn't
+record, so it can't be checked: run without it. Changed, the run is a new
+upload, held to the encryption as above.
 
 A state marked completed whose final manifest S3 refuses to check (a `HeadObject`
 that fails other than with 404) exits `1`, as the resume of a state not marked

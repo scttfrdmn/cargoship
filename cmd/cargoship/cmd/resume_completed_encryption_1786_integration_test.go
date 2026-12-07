@@ -256,6 +256,14 @@ func TestUploadResume_ACompletedUploadKeepsItsClassAndTiers(t *testing.T) {
 // or, for usage "", 0 with nothing to upload.
 func classResumeOfCompleted(t *testing.T, e *uploadEmulator, src, prefix, id string, tiered, marked bool, args []string, usage string) {
 	t.Helper()
+	classResumeOfCompletedBy(t, e, src, prefix, id, tiered, marked, false, args, usage)
+}
+
+// classResumeOfCompletedBy is classResumeOfCompleted, by `create upload
+// --resume --upload-id id` when create (#1786 review round 7).
+func classResumeOfCompletedBy(t *testing.T, e *uploadEmulator, src, prefix, id string, tiered, marked, create bool,
+	args []string, usage string) {
+	t.Helper()
 	st, err := resume.LoadState(id)
 	require.NoError(t, err)
 	require.Equal(t, marked, st.IsComplete())
@@ -264,7 +272,12 @@ func classResumeOfCompleted(t *testing.T, e *uploadEmulator, src, prefix, id str
 	require.Equal(t, tiered, st.Settings.Tier != nil, "the state records the upload's --auto-tier")
 	before := e.keys(t, prefix)
 
-	out, err := e.upload(t, src, prefix, append([]string{"--resume", "--direct-upload=false"}, args...)...)
+	var out string
+	if create {
+		out, err = e.createUpload(t, append([]string{src, "--prefix", prefix, "--resume", "--upload-id", id}, args...)...)
+	} else {
+		out, err = e.upload(t, src, prefix, append([]string{"--resume", "--direct-upload=false"}, args...)...)
+	}
 	assert.ElementsMatch(t, before, e.keys(t, prefix), "nothing is uploaded")
 	kept, lerr := resume.LoadState(id)
 	require.NoError(t, lerr, "the state is kept")

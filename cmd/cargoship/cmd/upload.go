@@ -519,7 +519,7 @@ Examples:
 					switch {
 					case errors.As(cerr, &done):
 						nothing, serr := settleCompleted(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(), completedStore, done, detectedState, absPath,
-							func() error { return completedKept(settings, detectedState, asked, false) })
+							uploadCompletedHolds(settings, done, detectedState, asked, prefix, absPath, false))
 						if serr != nil {
 							return serr
 						}
@@ -560,7 +560,7 @@ Examples:
 								return cerr
 							}
 							nothing, serr := settleCompleted(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(), completedStore, done, detectedState, absPath,
-								func() error { return completedKept(settings, detectedState, asked, !resumeFlag) })
+								uploadCompletedHolds(settings, done, detectedState, asked, prefix, absPath, !resumeFlag))
 							if serr != nil {
 								return serr
 							}
@@ -1710,7 +1710,18 @@ Examples:
 // --auto-tier upload recorded STANDARD, the flag's default, so one in another
 // class wasn't tiered, and --auto-tier on it exits 2 too (#1628 review).
 func resumeStorageClass(state *resume.UploadState, storageClass string, classSet, autoTier bool) (string, error) {
-	const restart = "or use --force-restart to start a new upload"
+	return resumeStorageClassOr(state, storageClass, classSet, autoTier, "or use --force-restart to start a new upload")
+}
+
+// resumeStorageClassOr is resumeStorageClass for a command whose refusals name
+// restart, how it starts a new upload instead (create upload has no
+// --force-restart). #1786 review round 7: create upload --resume of an upload
+// that completed checks the class with it. A --storage-class on an --auto-tier
+// upload exits 2 as well: the tier selector picks each chunk's class, so the
+// flag would be taken and not used. upload refuses --auto-tier with
+// --storage-class before it gets here; create upload takes no --auto-tier, and
+// keeps a tiered upload's tiers.
+func resumeStorageClassOr(state *resume.UploadState, storageClass string, classSet, autoTier bool, restart string) (string, error) {
 	if state.Settings == nil && autoTier && state.StorageClass != "" &&
 		!strings.EqualFold(state.StorageClass, string(cargoconfig.StorageClassStandard)) {
 		// #1786 review round 6: in words that fit an upload that completed,
@@ -1731,6 +1742,10 @@ func resumeStorageClass(state *resume.UploadState, storageClass string, classSet
 			}
 			return "", fmt.Errorf("%w: upload %s was started without --auto-tier, and stores its chunks in %s; "+
 				"resume it without --auto-tier, %s", ErrUsage, state.UploadID, started, restart)
+		case tiered && classSet:
+			return "", fmt.Errorf("%w: upload %s was started with --auto-tier, which picks each chunk's storage class, "+
+				"so --storage-class %s would not be used; resume it without --storage-class, %s",
+				ErrUsage, state.UploadID, storageClass, restart)
 		}
 	}
 	if autoTier || state.StorageClass == "" {

@@ -49,20 +49,22 @@ func changeSince(m *manifest.Manifest, absPath string, excludes []string, countG
 // is compared with the files of its whole chain, merged as restore merges
 // them. A file gone isn't counted for one: `upload --incremental` records no
 // file gone, so a new one would store nothing for it. state is the upload's
-// local resume state, for its exclude patterns; nil without one.
+// local resume state, for its exclude patterns; nil without one. It returns
+// the final manifest too, as stored, for what the upload was stored with.
 func completedChange(ctx context.Context, store syncManifestStore, done *pipeline.CompletedUploadError,
-	state *resume.UploadState, absPath string) (sourceChange, error) {
+	state *resume.UploadState, absPath string) (sourceChange, *manifest.Manifest, error) {
 	encrypted := strings.HasPrefix(path.Base(done.Key), "manifest.encrypted.")
-	m, _, err := store.readVersion(ctx, done.UploadID, encrypted)
+	stored, _, err := store.readVersion(ctx, done.UploadID, encrypted)
 	if err != nil {
-		return sourceChange{}, fmt.Errorf("whether %s changed since upload %s completed can't be told: its final manifest "+
-			"can't be read: %w", absPath, done.UploadID, err)
+		return sourceChange{}, nil, fmt.Errorf("whether %s changed since upload %s completed can't be told: its final "+
+			"manifest can't be read: %w", absPath, done.UploadID, err)
 	}
+	m := stored
 	incremental := m.PreviousManifestID != ""
 	if incremental {
 		if m, err = manifest.ResolveEffective(ctx, m, store.fetcherFor(m)); err != nil {
-			return sourceChange{}, fmt.Errorf("whether %s changed since upload %s completed can't be told: the versions it "+
-				"builds on can't be read: %w", absPath, done.UploadID, err)
+			return sourceChange{}, nil, fmt.Errorf("whether %s changed since upload %s completed can't be told: the "+
+				"versions it builds on can't be read: %w", absPath, done.UploadID, err)
 		}
 	}
 	var excludes []string
@@ -71,10 +73,25 @@ func completedChange(ctx context.Context, store syncManifestStore, done *pipelin
 	}
 	change, err := changeSince(m, absPath, excludes, !incremental)
 	if err != nil {
-		return sourceChange{}, fmt.Errorf("whether %s changed since upload %s completed can't be told: %w", absPath,
+		return sourceChange{}, nil, fmt.Errorf("whether %s changed since upload %s completed can't be told: %w", absPath,
 			done.UploadID, err)
 	}
-	return change, nil
+	return change, stored, nil
+}
+
+// completedHolds are the checks settleCompleted makes of a run that found its
+// upload completed, given the upload's final manifest as stored. Either may
+// be nil.
+type completedHolds struct {
+	// unchanged holds a run whose source is unchanged since, which has
+	// nothing to do, to what the upload was stored with (completedKept,
+	// #1786 review round 4).
+	unchanged func(stored *manifest.Manifest) error
+	// superseding holds the new upload a run whose source changed since
+	// starts to the encryption the upload was stored with (supersedeEncryption,
+	// round 7). It runs before the upload's local resume state is removed, so
+	// a refusal leaves the state, and the same command is refused again.
+	superseding func(stored *manifest.Manifest) error
 }
 
 // settleCompleted settles a resume of state's upload that a resume found
@@ -91,21 +108,33 @@ func completedChange(ctx context.Context, store syncManifestStore, done *pipelin
 // other, so it doesn't compare.
 //
 // #1786 review round 4: before it says there is nothing to do, it runs
-// unchanged, when given: the checks that hold the run to the upload as it
-// was stored (completedKept). A refusal from it is returned, and the
-// state stays marked completed. A new upload, once the source changed, takes
-// the run's own flags, so it doesn't run then.
+// holds.unchanged: the checks that hold the run to the upload as it was
+// stored (completedKept). A refusal from it is returned, and the state stays
+// marked completed. A new upload, once the source changed, takes the run's
+// own flags, so it doesn't run then. Round 7: but before the state goes, the
+// new upload is held to the upload's encryption (holds.superseding).
+//
+// state is nil when this machine has no local resume state of the upload
+// (#1786 review round 7, I3): create upload --resume of an upload another
+// host ran, or after `resume clean`. A changed source is then a new upload
+// too. It was an error that said to run the command again, which failed the
+// same way every time.
 func settleCompleted(ctx context.Context, out, warn io.Writer, store syncManifestStore, done *pipeline.CompletedUploadError,
-	state *resume.UploadState, absPath string, unchanged func() error) (bool, error) {
-	change, err := completedChange(ctx, store, done, state, absPath)
+	state *resume.UploadState, absPath string, holds completedHolds) (bool, error) {
+	change, stored, err := completedChange(ctx, store, done, state, absPath)
 	if err != nil {
 		return false, err
 	}
 	if change.any() {
-		return false, supersedeCompleted(warn, done, absPath, change)
+		if holds.superseding != nil {
+			if err := holds.superseding(stored); err != nil {
+				return false, err
+			}
+		}
+		return false, supersedeCompleted(warn, done, absPath, change, state != nil)
 	}
-	if unchanged != nil {
-		if err := unchanged(); err != nil {
+	if holds.unchanged != nil {
+		if err := holds.unchanged(stored); err != nil {
 			return false, err
 		}
 	}
@@ -149,6 +178,27 @@ func completedKept(settings *config.FileSettings, state *resume.UploadState, ask
 	return err
 }
 
+// uploadCompletedHolds are the checks of an `upload --resume` of state's
+// upload, which a resume found completed (done) under prefix, asked being the
+// run's flags: completedKept while absPath is unchanged since, and the
+// encryption the upload was stored with for the new upload once it changed
+// (supersedeEncryption, #1786 review round 7). answered is as for
+// completedKept.
+func uploadCompletedHolds(settings *config.FileSettings, done *pipeline.CompletedUploadError, state *resume.UploadState,
+	asked resumeAsked, prefix, absPath string, answered bool) completedHolds {
+	return completedHolds{
+		unchanged: func(*manifest.Manifest) error { return completedKept(settings, state, asked, answered) },
+		superseding: func(stored *manifest.Manifest) error {
+			err := supersedeEncryption(storedEncryption(done, prefix, stored, state), asked.encryption, "", absPath)
+			if err != nil && answered {
+				return fmt.Errorf("%w. Answering no to the prompt starts a new upload instead, which takes only this "+
+					"run's flags", err)
+			}
+			return err
+		},
+	}
+}
+
 // completedSinceCheck is settleCompleted for an upload that completed after
 // the resume's own check (refuseCompletedResume) and before the pipeline found
 // it (done), as another run of it can complete it. The run is set up as the
@@ -158,7 +208,7 @@ func completedKept(settings *config.FileSettings, state *resume.UploadState, ask
 // (#1786 review round 3).
 func completedSinceCheck(ctx context.Context, out, warn io.Writer, store syncManifestStore, done *pipeline.CompletedUploadError,
 	state *resume.UploadState, absPath string) error {
-	change, err := completedChange(ctx, store, done, state, absPath)
+	change, _, err := completedChange(ctx, store, done, state, absPath)
 	if err != nil {
 		return err
 	}
@@ -175,8 +225,15 @@ func completedSinceCheck(ctx context.Context, out, warn io.Writer, store syncMan
 // a resume found completed while the source at absPath changed since (change),
 // and says on warn that the run is a new upload, which supersedes it (#1786
 // review round 3). The state would otherwise make every later --resume of the
-// source find the upload completed again.
-func supersedeCompleted(warn io.Writer, done *pipeline.CompletedUploadError, absPath string, change sourceChange) error {
+// source find the upload completed again. hadState is false when this machine
+// had none (#1786 review round 7, I3).
+func supersedeCompleted(warn io.Writer, done *pipeline.CompletedUploadError, absPath string, change sourceChange,
+	hadState bool) error {
+	if !hadState {
+		_, _ = fmt.Fprintf(warn, "--resume: upload %s already completed, and %s changed since (%s): starting a new "+
+			"upload.\n", done.UploadID, absPath, change)
+		return nil
+	}
 	if err := resume.DeleteState(done.UploadID); err != nil {
 		return fmt.Errorf("upload %s already completed, and %s changed since (%s), but its local resume state couldn't "+
 			"be removed to start a new upload: %w. Run the command without --resume to start one", done.UploadID, absPath,
@@ -185,4 +242,94 @@ func supersedeCompleted(warn io.Writer, done *pipeline.CompletedUploadError, abs
 	_, _ = fmt.Fprintf(warn, "--resume: upload %s already completed, and %s changed since (%s): starting a new upload. "+
 		"The completed upload's local resume state is removed.\n", done.UploadID, absPath, change)
 	return nil
+}
+
+// storedEncryption is the encryption done's upload, which a resume found
+// completed under prefix, was stored with: what its final manifest, stored,
+// records, and what its local resume state records, nil without one. Either
+// saying it is encrypted is taken, so a record the other lacks never reads as
+// plaintext.
+func storedEncryption(done *pipeline.CompletedUploadError, prefix string, stored *manifest.Manifest,
+	state *resume.UploadState) *resume.UploadState {
+	was := &resume.UploadState{UploadID: done.UploadID, Bucket: done.Bucket, Prefix: prefix,
+		EncryptManifest: strings.HasPrefix(path.Base(done.Key), "manifest.encrypted.")}
+	if stored != nil && stored.Encryption != nil {
+		was.KMSKeyID = stored.Encryption.DataKMSKeyID
+		was.EncryptManifest = was.EncryptManifest || stored.Encryption.ManifestEncrypted
+	}
+	if state != nil {
+		if was.KMSKeyID == "" {
+			was.KMSKeyID = state.KMSKeyID
+		}
+		was.EncryptManifest = was.EncryptManifest || state.EncryptManifest
+	}
+	return was
+}
+
+// supersedeEncryption holds the new upload that a resume of was's upload
+// starts, having found it completed with absPath changed since
+// (settleCompleted), to the encryption was records (#1786 review round 7,
+// I2). A resume of an unfinished upload takes the key and --encrypt-manifest
+// it started with (#913, #1527), so --resume is relied on to keep them. The
+// new upload took only this run's flags, so a run that named none stored the
+// changed source, and a manifest that lists every file's path, in plaintext,
+// and said only that it started a new upload. It is refused with exit 2 now
+// when was had a KMS key or --encrypt-manifest and the run names no
+// encryption: --kms-key-id and --encrypt-manifest are the run's own choice,
+// and so is a run without --resume. storage.kms_key_id in the config file
+// keeps the data under a key, all an upload with a key and no
+// --encrypt-manifest had. f are the run's encryption flags; by is
+// resumeByCreate for create upload, which takes no --encrypt-manifest, so its
+// new upload of an --encrypt-manifest upload would always write the manifest
+// in plaintext, and is refused whatever the flags. The refusal names
+// `cargoship upload`, which takes it.
+func supersedeEncryption(was *resume.UploadState, f encryptionFlags, by, absPath string) error {
+	if was.KMSKeyID == "" && !was.EncryptManifest {
+		return nil
+	}
+	what := fmt.Sprintf("upload %s already completed, stored with %s, and %s changed since, so --resume starts a new "+
+		"upload", was.UploadID, describeEncryption(was), absPath)
+	if by == resumeByCreate {
+		switch {
+		case was.EncryptManifest:
+			return fmt.Errorf("%w: %s, whose manifest, which lists every file's path, create upload would write in "+
+				"plaintext: it takes no --encrypt-manifest. Run `cargoship upload %s s3://%s/%s --kms-key-id %s "+
+				"--encrypt-manifest` to store it encrypted as the completed upload is, or create upload without --resume "+
+				"to start a new upload with a plaintext manifest", ErrUsage, what, absPath, was.Bucket, was.Prefix,
+				keyOrPlaceholder(was.KMSKeyID))
+		case f.keySet || f.kmsKeyID != "":
+			return nil
+		}
+		return fmt.Errorf("%w: %s, and this run names no KMS key for it, so it would be stored without one. Pass "+
+			"--kms-key-id %s to store it encrypted as before, or run the command without --resume to start an "+
+			"unencrypted new upload", ErrUsage, what, was.KMSKeyID)
+	}
+	if f.keySet || f.manifestSet {
+		return nil
+	}
+	var dropped []string
+	if was.KMSKeyID != "" && f.kmsKeyID == "" {
+		dropped = append(dropped, "without a KMS key")
+	}
+	if was.EncryptManifest && !f.encryptManifest {
+		dropped = append(dropped, "with its manifest, which lists every file's path, in plaintext")
+	}
+	if len(dropped) == 0 {
+		return nil
+	}
+	flags := "--kms-key-id " + keyOrPlaceholder(was.KMSKeyID)
+	if was.EncryptManifest {
+		flags += " --encrypt-manifest"
+	}
+	return fmt.Errorf("%w: %s, and this run names no encryption for it, so it would be stored %s. Pass %s to store "+
+		"it encrypted as before, or run the command without --resume to start an unencrypted new upload",
+		ErrUsage, what, strings.Join(dropped, " and "), flags)
+}
+
+// keyOrPlaceholder is key, or KEY when it is empty, for a command to suggest.
+func keyOrPlaceholder(key string) string {
+	if key == "" {
+		return "KEY"
+	}
+	return key
 }

@@ -158,7 +158,8 @@ func TestUploadResume_AMarkedStateWhoseManifestCantBeCheckedFails(t *testing.T) 
 // pipeline finds before it uploads anything, does nothing and succeeds, as
 // one the check finds. Here the check's HEAD gets 404 and the pipeline's
 // finds the manifest. When the source has changed since, `upload --resume`
-// fails instead, and says to run it again, which starts a new upload.
+// fails instead, and says to run it again, which starts a new upload. Round
+// 7, N1: and `create upload --resume`, which resumeGuards finds it for.
 func TestResume_CompletedAfterTheCheck(t *testing.T) {
 	for i, c := range []struct {
 		name    string
@@ -173,6 +174,14 @@ func TestResume_CompletedAfterTheCheck(t *testing.T) {
 		}},
 		{"upload --resume, the source changed", true, func(t *testing.T, e *uploadEmulator, src, prefix, _ string) (string, error) {
 			return e.upload(t, src, prefix, "--resume", "--direct-upload=false")
+		}},
+		// #1786 review round 7, N1: create upload's own check, settled first
+		// (round 6), gets the 404, and resumeGuards finds the manifest.
+		{"create upload --resume", false, func(t *testing.T, e *uploadEmulator, src, prefix, id string) (string, error) {
+			return e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id)
+		}},
+		{"create upload --resume, the directory changed", true, func(t *testing.T, e *uploadEmulator, src, prefix, id string) (string, error) {
+			return e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id)
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
