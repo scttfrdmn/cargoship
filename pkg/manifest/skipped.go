@@ -44,6 +44,12 @@ type LocalTree struct {
 	// NonRegular counts the FIFOs, sockets and device nodes the scan skipped
 	// (#693).
 	NonRegular int64
+	// SkippedPaths holds every entry under the root the scan skipped, past
+	// the MaxNamedSkipped that Skipped names, by its path relative to the
+	// root in slash form (#1864). Pass it to ComputeDelta as
+	// SyncOptions.SkippedPaths, so a file the previous version records that
+	// is now a link or a special file isn't taken for a deleted one.
+	SkippedPaths map[string]SkippedEntry
 
 	// rootTarget is where the source root points when it is a symbolic link
 	// the scan skipped (#1359).
@@ -60,6 +66,41 @@ func (t *LocalTree) skip(path string, mode fs.FileMode) {
 	if len(t.Skipped) < MaxNamedSkipped {
 		t.Skipped = append(t.Skipped, SkippedEntry{Path: path, Type: mode.Type()})
 	}
+}
+
+// skipUnder records an entry under the root the scan left out, at rel, its
+// path relative to the root.
+func (t *LocalTree) skipUnder(path, rel string, mode fs.FileMode) {
+	t.skip(path, mode)
+	if t.SkippedPaths == nil {
+		t.SkippedPaths = make(map[string]SkippedEntry)
+	}
+	t.SkippedPaths[deltaKey(rel)] = SkippedEntry{Path: path, Type: mode.Type()}
+}
+
+// NotRegularFile is a file the previous version records at a path the scan
+// now finds as a symbolic link, a FIFO, a socket or a device node (#1864).
+// It isn't stored, since an upload stores regular files only and never
+// follows a link, so a version records nothing at the path, and the
+// previous version's copy stands, as `upload --incremental` keeps it
+// (#1818). It isn't recorded deleted, with delete tracking or without.
+type NotRegularFile struct {
+	// SkippedEntry is what the scan found at the path: its Path, the
+	// absolute path the walk found, and its Type.
+	SkippedEntry
+	// Previous is the previous version's file at the path, whose copy
+	// stands.
+	Previous FileEntry
+}
+
+// Note is the line a run prints about f, worded as `upload --incremental`
+// words a tracked path that is now a link or a special file (#1818).
+func (f NotRegularFile) Note() string {
+	kind := "a symbolic link"
+	if f.Type&fs.ModeSymlink == 0 {
+		kind = fmt.Sprintf("not a regular file (%s)", f.Type)
+	}
+	return fmt.Sprintf("⚠️  %q is now %s: not stored; the previous version's copy stands\n", f.Path, kind)
 }
 
 // NothingToUpload returns a *NothingToUploadError when the scan found entries

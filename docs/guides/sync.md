@@ -225,6 +225,26 @@ still records a version, one that uploads nothing. Before v0.44.0 such a run
 recorded nothing, so the latest version still restored the deleted files.
 :::
 
+A file the previous version holds that is now a symbolic link or a special file
+(a FIFO, a socket, a device) isn't recorded deleted. Sync stores regular files
+only and never follows a link, so the new version records nothing at that path,
+and the previous version's copy stands, as it does for an incremental upload
+(see [Uploading](/guides/uploading#incremental-sync)). Sync names each such file
+on stderr, with or without `--track-deletes`:
+
+```text
+⚠️  "/data/project/b.txt" is now a symbolic link: not stored; the previous version's copy stands
+```
+
+With nothing else changed, the run is "No changes". A `ghostship run` cycle puts
+the paths in its heartbeat warning. To drop the file from the dataset, remove
+the link as well: with `--track-deletes`, a path that holds nothing is recorded
+deleted. Before v0.52.0
+([#1864](https://github.com/scttfrdmn/cargoship/issues/1864)), `--track-deletes`
+recorded such a file deleted, so the latest version no longer restored it and a
+later `dataset prune` could delete its data, while an additive sync kept it and
+said only `Skipping "…": symbolic link (not followed)`.
+
 Since v0.52.0 each version records whether its sync tracks deletes
 ([#1757](https://github.com/scttfrdmn/cargoship/issues/1757)), and `dataset
 prune` names each file a pruned version holds that no kept version does, since

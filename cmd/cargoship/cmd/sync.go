@@ -363,32 +363,30 @@ version instead.
 			if err != nil {
 				return fmt.Errorf("failed to scan local files: %w", err)
 			}
+			localFiles := tree.Files
+			// Step 3: Compute delta. #1864: before the scan's warnings, so
+			// they name a file the previous version holds that is now a link
+			// or a special file as upload names it, and with the entries the
+			// scan skipped, so no version records such a file deleted.
+			delta, err := manifest.ComputeDelta(localFiles, previousManifest, &manifest.SyncOptions{
+				UseChecksum:  useChecksum,
+				TrackDeletes: trackDeletes,
+				SkippedPaths: tree.SkippedPaths,
+			})
+			if err != nil {
+				return fmt.Errorf("failed to compute delta: %w", err)
+			}
 			// #1239: name what the scan skipped, and refuse a tree with nothing
 			// else in it; it printed "No changes detected" and exited 0.
-			warnSkipped(os.Stderr, tree)
+			warnSkipped(os.Stderr, tree, delta.NotRegular)
 			if err := tree.NothingToUpload(absPath); err != nil {
 				return err
 			}
-			localFiles := tree.Files
 			jsonRes.Skipped = skippedEntries{Symlinks: tree.Symlinks, Special: tree.NonRegular}
 
 			if !quiet {
 				fmt.Printf("✅ Scanned %d files\n", len(localFiles))
-			}
-
-			// Step 3: Compute delta
-			if !quiet {
 				fmt.Println("\n📊 Computing delta...")
-			}
-
-			opts := &manifest.SyncOptions{
-				UseChecksum:  useChecksum,
-				TrackDeletes: trackDeletes,
-			}
-
-			delta, err := manifest.ComputeDelta(localFiles, previousManifest, opts)
-			if err != nil {
-				return fmt.Errorf("failed to compute delta: %w", err)
 			}
 
 			if !quiet {
@@ -1749,15 +1747,54 @@ func (e *legacyChunksError) Unwrap() error { return errNoPreviousManifest }
 
 // warnSkipped names, on w, the entries a delta scan skipped, as the upload
 // scanner does (#1010, #1239): the first manifest.MaxNamedSkipped one by one,
-// then a count.
-func warnSkipped(w io.Writer, tree *manifest.LocalTree) {
+// then a count. #1864: kept are the delta's files the previous version holds
+// at a path that is now one of those entries. Each is named as `upload
+// --incremental` names it (#1818), since its copy stands, rather than as a
+// new link: "Skipping …" didn't say that a sync keeps the previous version's
+// file there, and with --track-deletes it recorded the file deleted.
+func warnSkipped(w io.Writer, tree *manifest.LocalTree, kept []manifest.NotRegularFile) {
+	notes := make(map[string]string, len(kept))
+	for _, f := range kept {
+		notes[f.Path] = f.Note()
+	}
 	for _, e := range tree.Skipped {
+		if note, ok := notes[e.Path]; ok {
+			_, _ = fmt.Fprint(w, note)
+			continue
+		}
 		_, _ = fmt.Fprintf(w, "⚠️  Skipping %q: %s\n", e.Path, e.Reason())
 	}
 	if total := tree.Symlinks + tree.NonRegular; total > int64(len(tree.Skipped)) {
 		_, _ = fmt.Fprintf(w, "⚠️  Skipped %d entries in all: %d symbolic links (not followed) and %d "+
-			"other files that are not regular files (FIFOs, sockets, devices)\n", total, tree.Symlinks, tree.NonRegular)
+			"other files that are not regular files (FIFOs, sockets, devices)", total, tree.Symlinks, tree.NonRegular)
+		if len(kept) > 0 {
+			_, _ = fmt.Fprintf(w, "; at %d of them the previous version has a file, and its copy stands", len(kept))
+		}
+		_, _ = fmt.Fprintln(w)
 	}
+}
+
+// maxNamedKeptPaths caps how many paths notRegularWarning names.
+const maxNamedKeptPaths = 5
+
+// notRegularWarning says, for a ghostship cycle's heartbeat, which files of
+// the version it builds on are now symbolic links or special files, whose
+// copies stand (#1864): the first maxNamedKeptPaths, then a count. "" for
+// none. The agent names no skipped entry otherwise.
+func notRegularWarning(kept []manifest.NotRegularFile) string {
+	if len(kept) == 0 {
+		return ""
+	}
+	named := make([]string, 0, min(len(kept), maxNamedKeptPaths))
+	for _, f := range kept[:min(len(kept), maxNamedKeptPaths)] {
+		named = append(named, strconv.Quote(f.Path))
+	}
+	list := strings.Join(named, ", ")
+	if n := len(kept) - len(named); n > 0 {
+		list += fmt.Sprintf(", and %d more", n)
+	}
+	return fmt.Sprintf("%d file(s) the previous version holds are now symbolic links or special files, which aren't "+
+		"stored, so no deletion is recorded and the previous version's copy of each stands: %s", len(kept), list)
 }
 
 // retargetWarning tells a sync of root that its path resolved to another

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -37,6 +38,14 @@ type DeltaResult struct {
 	Modified []FileInfo // Files that changed (size or mtime)
 	Deleted  []string   // Files in manifest but not in local filesystem
 	Same     []FileInfo // Files that haven't changed
+	// NotRegular are the previous manifest's files at a path the scan now
+	// finds as a symbolic link or a special file (SyncOptions.SkippedPaths),
+	// sorted by path (#1864). They are no change: a version records nothing
+	// at the path, so the previous version's copy stands, as `upload
+	// --incremental` keeps it (#1818). `sync --track-deletes` recorded them
+	// deleted, so the dataset no longer restored them, while upload kept
+	// them. A caller warns of each (NotRegularFile.Note).
+	NotRegular []NotRegularFile
 }
 
 // SyncOptions configures delta detection behavior (Issue #148)
@@ -55,6 +64,13 @@ type SyncOptions struct {
 	// and then discarding. This field exists for callers that supply their own file
 	// list. It was inert until #716.
 	IgnorePatterns []string
+
+	// SkippedPaths are the entries the scan skipped for not being regular
+	// files, as LocalTree.SkippedPaths holds them (#1864). A previous file at
+	// one of their paths is reported in DeltaResult.NotRegular, and never as
+	// deleted. nil, as from a caller with only a file list, judges no path
+	// that way: such a file is deleted, as before.
+	SkippedPaths map[string]SkippedEntry
 }
 
 // RelativeToSource returns entryPath relative to sourcePath when it sits under it,
@@ -160,6 +176,18 @@ func ComputeDelta(localFiles []FileInfo, previousManifest *Manifest, opts *SyncO
 			delete(manifestFiles, key)
 		}
 	}
+
+	// #1864: a previous file whose path is now a link or a special file isn't
+	// stored, and its copy stands, as upload keeps it (#1818), so it is no
+	// deletion. With delete tracking or without, it is reported, so a caller
+	// warns of it.
+	for key, file := range manifestFiles {
+		if entry, ok := opts.SkippedPaths[key]; ok {
+			result.NotRegular = append(result.NotRegular, NotRegularFile{SkippedEntry: entry, Previous: file})
+			delete(manifestFiles, key)
+		}
+	}
+	sort.Slice(result.NotRegular, func(i, j int) bool { return result.NotRegular[i].Path < result.NotRegular[j].Path })
 
 	// Track deleted files if requested
 	if opts.TrackDeletes {
@@ -392,7 +420,7 @@ func ScanLocalTree(rootPath string, excludePatterns []string) (*LocalTree, error
 			return nil
 		}
 		if !info.Mode().IsRegular() {
-			tree.skip(path, info.Mode())
+			tree.skipUnder(path, relPath, info.Mode())
 			return nil
 		}
 
@@ -1166,13 +1194,19 @@ func PrepareSyncPlan(ctx context.Context, s3Client *s3.Client, bucket, prefix, s
 	}
 
 	// Scan local filesystem
-	localFiles, err := ScanLocalFiles(sourcePath)
+	tree, err := ScanLocalTree(sourcePath, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to scan local files: %w", err)
 	}
 
-	// Compute delta against previous manifest
-	delta, err := ComputeDelta(localFiles, previousManifest, opts)
+	// Compute delta against previous manifest. #1864: with the entries the
+	// scan skipped, as sync and ghostship run compute it, so a file that is
+	// now a link isn't taken for a deleted one.
+	deltaOpts := *opts
+	if deltaOpts.SkippedPaths == nil {
+		deltaOpts.SkippedPaths = tree.SkippedPaths
+	}
+	delta, err := ComputeDelta(tree.Files, previousManifest, &deltaOpts)
 	if err != nil {
 		return nil, fmt.Errorf("failed to compute delta: %w", err)
 	}
