@@ -34,16 +34,6 @@ func isBackupMark(r *http.Request) bool {
 	return isBackupCopy(r) && strings.EqualFold(r.Header.Get("X-Amz-Metadata-Directive"), "REPLACE")
 }
 
-// isBackupGet picks the nth GET (from 1) of upload id's .pre-compact.bak.
-func isBackupGet(id string, n int32) func(*http.Request) bool {
-	var seen atomic.Int32
-	return func(r *http.Request) bool {
-		return r.Method == http.MethodGet &&
-			strings.HasSuffix(r.URL.Path, "/uploads/"+id+"/"+manifest.ManifestFileNameGZ+preCompactBackupSuffix) &&
-			seen.Add(1) == n
-	}
-}
-
 // isManifestGet picks a GET of upload id's manifest.json.gz.
 func isManifestGet(id string) func(*http.Request) bool {
 	return func(r *http.Request) bool {
@@ -163,7 +153,8 @@ func TestPrune_APruneJustBeforeTheUndoKeepsTheVersionItBuildsOn(t *testing.T) {
 
 	out, err := e.pruneKeeping(t, prefix, dataset, 1)
 	require.NoError(t, balanceErr, balanceOut)
-	require.NoError(t, secondErr, "the second prune keeps v1:\n%s", secondOut)
+	require.Error(t, secondErr, "the second prune keeps v1, and exits 1:\n%s", secondOut)
+	assert.Equal(t, ExitError, ExitCode(secondErr), "%v", secondErr)
 	assert.Contains(t, secondOut, "Nothing to prune")
 	assert.Contains(t, secondOut, "Keep: version "+pruned)
 	assert.Contains(t, secondOut, "/uploads/"+kept+"/"+manifest.ManifestFileNameGZ+preCompactBackupSuffix)
@@ -242,11 +233,13 @@ func TestPrune_KeepsWhatAnInterruptedCompactionsBackupBuildsOn(t *testing.T) {
 	require.Len(t, bak, 1)
 
 	out, err = e.pruneKeeping(t, prefix, dataset, 1)
-	require.NoError(t, err, out)
+	require.Error(t, err, out)
+	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
 	assert.Contains(t, out, "Nothing to prune")
 	assert.Contains(t, out, "Keep: version "+pruned)
 	assert.Contains(t, out, "s3://"+e.bucket+"/"+bak[0])
-	assert.Contains(t, out, "copy that backup elsewhere and delete it")
+	assert.Contains(t, out, "copy the backup elsewhere and delete it")
+	assert.Contains(t, out, "store the copy at s3://"+e.bucket+"/"+strings.TrimSuffix(bak[0], preCompactBackupSuffix)+" again")
 	require.Contains(t, versionsUnder(t, e, prefix), pruned, "v1 is kept")
 
 	// The undo the stopped prune may have been about to store.
@@ -336,7 +329,9 @@ func TestPrune_DeletesNothingWhenAKeptVersionChangesWhileItIsChecked(t *testing.
 	pruned, kept := ids[0], ids[1]
 	original := e.manifestOf(t, prefix, kept)
 	e.compactAndStop(t, prefix, dataset, kept)
-	raceProxy(t, &raceStep{match: isBackupGet(kept, 2), run: func(*http.Request) {
+	// The LIST of v1's objects comes between the plan and the check again.
+	list := &raceStep{match: isListOf(prefix + "/uploads/" + pruned + "/"), run: func(*http.Request) {}}
+	raceProxy(t, list, &raceStep{match: afterStep(list, isBackupRead(kept)), run: func(*http.Request) {
 		require.NoError(t, original.UploadToS3(context.Background(), e.s3, true))
 	}})
 
@@ -454,7 +449,7 @@ func TestPrune_AVersionRemovedWhileAnotherIsntKnownKeepsTheBackup(t *testing.T) 
 			assert.NotContains(t, err.Error(), "so the compaction stands")
 			assert.NotContains(t, err.Error(), "undone")
 			assert.Empty(t, e.manifestOf(t, prefix, ids[2]).PreviousManifestID, "the compaction is kept")
-			require.Len(t, e.backups(t, prefix), 1, "and its backup")
+			e.requireBackupPending(t, prefix)
 			restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+ids[2], want)
 		})
 	}
@@ -560,7 +555,8 @@ func TestPrune_KeepsWhatTheBackupsOfAChainBuildOn(t *testing.T) {
 	require.Len(t, e.backups(t, prefix), 2)
 
 	out, err := e.pruneKeeping(t, prefix, dataset, 1)
-	require.NoError(t, err, out)
+	require.Error(t, err, out)
+	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
 	assert.Contains(t, out, "Keep: version "+ids[1])
 	assert.Contains(t, out, "Keep: version "+ids[0])
 	assert.Contains(t, out, "Nothing to prune")

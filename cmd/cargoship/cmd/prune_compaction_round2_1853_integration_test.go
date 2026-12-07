@@ -191,7 +191,8 @@ func TestPrune_APruneDuringTheCompactionLeavesItsVersionRestorable(t *testing.T)
 	}})
 
 	out, err := e.pruneKeeping(t, prefix, dataset, 1)
-	require.NoError(t, secondErr, "the second prune keeps v1:\n%s", secondOut)
+	require.Error(t, secondErr, "the second prune keeps v1, and exits 1:\n%s", secondOut)
+	assert.Equal(t, ExitError, ExitCode(secondErr), "%v", secondErr)
 	assert.Contains(t, secondOut, "Keep: version "+pruned)
 	assert.Contains(t, secondOut, "Nothing to prune")
 	require.NoError(t, err, "the first prune prunes v1:\n%s", out)
@@ -255,6 +256,10 @@ func TestPrune_AVersionRemovedDuringTheCompactionKeepsIt(t *testing.T) {
 			assert.Contains(t, err.Error(), "so the compaction stands")
 			assert.Contains(t, err.Error(), "nothing is deleted")
 			assert.Empty(t, e.manifestOf(t, prefix, kept).PreviousManifestID, "the compaction stands")
+			bak := e.backups(t, prefix)
+			require.Len(t, bak, 1)
+			assert.Equal(t, compactionChecked, e.backupHead(t, bak[0]).Metadata[compactionMetaKey],
+				"and its backup records that: it won't be undone")
 			if !tc.objects {
 				assert.Contains(t, err.Error(), "every object it names is stored")
 				restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
@@ -311,9 +316,8 @@ func TestPrune_AnUncheckedCompactionKeepsItsBackup(t *testing.T) {
 			step.off.Store(true)
 			require.Error(t, err, out)
 			assert.Equal(t, ExitError, ExitCode(err), "%v", err)
-			bak := e.backups(t, prefix)
-			require.Len(t, bak, 1, "the backup is kept")
-			assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+bak[0])
+			bak := e.requireBackupPending(t, prefix)
+			assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+bak)
 			assert.Contains(t, err.Error(), tc.why)
 			assert.Contains(t, err.Error(), "the compaction and its backup")
 			assert.Contains(t, err.Error(), "are kept")
@@ -325,6 +329,15 @@ func TestPrune_AnUncheckedCompactionKeepsItsBackup(t *testing.T) {
 			}
 			restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
 
+			// The backup is the version as it was, so a prune keeps v1, which
+			// it builds on, until it is copied elsewhere and deleted.
+			out, err = e.pruneKeeping(t, prefix, dataset, 1)
+			require.Error(t, err, out)
+			assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+			assert.Contains(t, out, "Keep: version "+pruned)
+			require.Contains(t, versionsUnder(t, e, prefix), pruned)
+
+			e.removeBackups(t, prefix)
 			out, err = e.pruneKeeping(t, prefix, dataset, 1)
 			require.NoError(t, err, out)
 			assert.Contains(t, out, "Pruned 1 version(s)")
@@ -390,7 +403,8 @@ func TestPrune_ABalanceAndAnotherPruneDuringTheCompaction(t *testing.T) {
 	require.NoError(t, balanceErr, balanceOut)
 	require.Contains(t, balanceOut, "Deleted 1 of 1 vacated chunk(s)")
 
-	require.NoError(t, secondErr, "the second prune keeps v1:\n%s", secondOut)
+	require.Error(t, secondErr, "the second prune keeps v1, and exits 1:\n%s", secondOut)
+	assert.Equal(t, ExitError, ExitCode(secondErr), "%v", secondErr)
 	assert.Contains(t, secondOut, "Keep: version "+pruned)
 	assert.Contains(t, secondOut, "Nothing to prune")
 	require.Error(t, err, out)
@@ -489,10 +503,13 @@ func TestUndoIfAncestorChanged_KeepsAManifestRewrittenBeforeItsWrite(t *testing.
 		Key: manifest.UploadKey(prefix, "u-anc", manifest.ManifestFileNameGZ), ETag: `"0123456789abcdef0123456789abcdef"`}}
 	bakKey := sent.Key + preCompactBackupSuffix
 	var warn strings.Builder
-	err = undoIfAncestorChanged(ctx, &warn, client, e.bucket, prefix, bakKey, "u-tgt", []*manifest.Manifest{ancestor}, reads, &sent, original, &compacted, nil)
+	marked := false
+	err = undoIfAncestorChanged(ctx, &warn, client, e.bucket, prefix, bakKey, "u-tgt", []*manifest.Manifest{ancestor}, reads, &sent,
+		original, &compacted, func() { marked = true })
 	require.True(t, hook.done.Load(), "the undo writes")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "undoing the compaction failed")
+	assert.False(t, marked, "the backup, the version as it was, doesn't record a check: another prune keeps what it builds on")
 	assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+bakKey)
 	assert.Equal(t, other.SourcePath, e.manifestOf(t, prefix, "u-tgt").SourcePath, "the other command's manifest stays")
 }

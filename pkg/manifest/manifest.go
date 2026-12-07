@@ -1138,7 +1138,7 @@ func parseManifestJSON(data []byte) (*Manifest, error) {
 // UploadToS3 uploads the manifest to S3 in plaintext. It refuses a manifest
 // marked ManifestEncrypted (--encrypt-manifest): that one must go through
 // UploadToS3WithEncryption, or not be written at all (#1001). opts change how
-// it is stored (CreateOnly, #1436).
+// and where it is stored (CreateOnly, #1436; AtKey).
 func (m *Manifest) UploadToS3(ctx context.Context, s3Client *s3.Client, compress bool, opts ...WriteOption) error {
 	if m.Encryption != nil && m.Encryption.ManifestEncrypted {
 		return fmt.Errorf("refusing to write manifest %s in plaintext: it is marked encrypted (--encrypt-manifest)", m.UploadID)
@@ -1156,14 +1156,18 @@ func (m *Manifest) UploadToS3(ctx context.Context, s3Client *s3.Client, compress
 	if err := checkWriteJSON(what, m.UploadID, len(data)); err != nil {
 		return err
 	}
-	key := UploadKey(m.Prefix, m.UploadID, ManifestFileName)
+	name := ManifestFileName
 	var contentEncoding string
 	if compress {
 		if data, err = gzipBytes(data); err != nil {
 			return fmt.Errorf("failed to serialize manifest: %w", err)
 		}
-		key = UploadKey(m.Prefix, m.UploadID, ManifestFileNameGZ)
+		name = ManifestFileNameGZ
 		contentEncoding = "gzip"
+	}
+	key, err := writeKey(m.Prefix, m.UploadID, name, opts)
+	if err != nil {
+		return err
 	}
 	if err := checkWriteObject(what, m.UploadID, len(data)); err != nil {
 		return err
@@ -1217,6 +1221,14 @@ func (m *Manifest) UploadToS3WithEncryption(ctx context.Context, s3Client *s3.Cl
 	if kmsClient == nil {
 		return fmt.Errorf("refusing to write manifest %s in plaintext: it is marked encrypted but no KMS client was given", m.UploadID)
 	}
+	name := EncryptedManifestFileName
+	if compress {
+		name = EncryptedManifestFileNameGZ
+	}
+	key, err := writeKey(m.Prefix, m.UploadID, name, opts)
+	if err != nil {
+		return err
+	}
 
 	// Serialize manifest to JSON. #1035: refuse one the readers would reject.
 	const what = "encrypted manifest"
@@ -1258,10 +1270,7 @@ func (m *Manifest) UploadToS3WithEncryption(ctx context.Context, s3Client *s3.Cl
 		return err
 	}
 
-	// Determine S3 key for encrypted manifest
-	key := UploadKey(m.Prefix, m.UploadID, EncryptedManifestFileName)
 	if compress {
-		key = UploadKey(m.Prefix, m.UploadID, EncryptedManifestFileNameGZ)
 		if encryptedJSON, err = gzipBytes(encryptedJSON); err != nil {
 			return fmt.Errorf("failed to compress encrypted manifest: %w", err)
 		}

@@ -2,13 +2,15 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
-	"path"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -40,12 +42,15 @@ func setBackupSSE(ctx context.Context, s3Client *s3.Client, bucket, key string, 
 }
 
 // compactionMetaKey is the metadata key by which a .pre-compact.bak records,
-// with the value compactionChecked, that the prune that made it is done
-// checking its compaction (#1858 review round 3). Until then that prune may
-// undo the compaction, which chains the version to the versions the backup
-// builds on again, so another prune keeps them (backupChains). A backup a
-// release before v0.52.0 made records nothing, and counts as one whose
-// compaction may still be undone.
+// with the value compactionChecked, that the prune that made it checked its
+// compaction, and found it good (#1858 review round 3): the compaction
+// stands, and the backup is no longer the version's way back. Until then
+// that prune may undo the compaction, which chains the version to the
+// versions the backup builds on again, so another prune keeps them
+// (backupChains). #1858 review round 4: so does a backup whose compaction
+// couldn't be checked, or couldn't be undone: it may be the only manifest of
+// the version as it was, and the error that left it says to store it
+// again. A backup a release before v0.52.0 made records nothing.
 const (
 	compactionMetaKey = "cargoship-compaction"
 	compactionChecked = "checked"
@@ -80,33 +85,76 @@ func markCompactionChecked(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 	}
 }
 
-// pendingBackupOf returns the manifest backed up at the .pre-compact.bak
-// beside the manifest of version id, read from src, and the backup's key,
-// when the backup doesn't record that its compaction is checked
-// (compactionMetaKey), or nil when there is none or it does. A compaction
-// backs up a manifest.json.gz only.
-func pendingBackupOf(ctx context.Context, s3Client *s3.Client, bucket, prefix, id string, src manifest.ManifestSource) (*manifest.Manifest, string, error) {
-	key := src.Key
-	if key == "" {
-		key = manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ)
+// pendingBackup is a .pre-compact.bak that doesn't record that its
+// compaction is checked: the manifest it is a copy of, its key, and when it
+// was stored, which is when its compaction began.
+type pendingBackup struct {
+	m      *manifest.Manifest
+	key    string
+	stored time.Time
+}
+
+// pendingBackupsOf returns the backups beside the manifest of version id
+// under prefix that don't record that their compaction is checked
+// (compactionMetaKey). A compaction backs up a manifest.json.gz only.
+//
+// #1858 review round 4: it looks beside both of the keys a version's
+// manifest may have, the normalized one and the one a release before #1012
+// used ("<prefix>//uploads/…"): a release before v0.52.0 stored the
+// compaction of a version read from the latter at the former, and left its
+// backup beside the original. Each backup's HEAD is read first, as its
+// metadata is there, and its GET only when it doesn't record the check: a
+// backup a lifecycle rule moved to an archive storage class can't be read by
+// a GET until it is restored, and stopped every prune. One that doesn't
+// record it, and can't be read, still stops the prune: the error says how to
+// get past it.
+func pendingBackupsOf(ctx context.Context, s3Client *s3.Client, bucket, prefix, id string) ([]pendingBackup, error) {
+	var out []pendingBackup
+	for _, base := range manifest.UploadsPrefixes(prefix) {
+		key := base + id + "/" + manifest.ManifestFileNameGZ + preCompactBackupSuffix
+		head, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+		switch {
+		case manifest.IsNotFound(err):
+			continue
+		case err != nil:
+			return nil, fmt.Errorf("read s3://%s/%s: %w", bucket, key, err)
+		case head.Metadata[compactionMetaKey] == compactionChecked:
+			continue
+		}
+		m, err := readPendingBackup(ctx, s3Client, bucket, key, head)
+		if err != nil {
+			return nil, err
+		}
+		if m != nil {
+			out = append(out, pendingBackup{m: m, key: key, stored: aws.ToTime(head.LastModified)})
+		}
 	}
-	if path.Base(key) != manifest.ManifestFileNameGZ {
-		return nil, "", nil
+	return out, nil
+}
+
+// readPendingBackup reads the manifest the backup at key, whose HEAD is
+// head, is a copy of, or nil when the backup records by then that its
+// compaction is checked.
+func readPendingBackup(ctx context.Context, s3Client *s3.Client, bucket, key string, head *s3.HeadObjectOutput) (*manifest.Manifest, error) {
+	got, err := s3Client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	if err != nil {
+		if class, ok := archivedBackup(head, err); ok {
+			return nil, fmt.Errorf("read s3://%s/%s: %w. The backup is in %s, which S3 serves no GET of until it is "+
+				"restored, and it doesn't record that its compaction is checked, so prune can't tell which versions it "+
+				"builds on: restore it (S3 RestoreObject), or copy it elsewhere and delete it, then run prune again",
+				bucket, key, err, class)
+		}
+		return nil, fmt.Errorf("read s3://%s/%s: %w", bucket, key, err)
 	}
-	key += preCompactBackupSuffix
-	out, err := s3Client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
-	switch {
-	case manifest.IsNotFound(err):
-		return nil, "", nil
-	case err != nil:
-		return nil, "", fmt.Errorf("read s3://%s/%s: %w", bucket, key, err)
+	defer func() { _ = got.Body.Close() }()
+	if got.Metadata[compactionMetaKey] == compactionChecked {
+		return nil, nil // the prune that made it recorded its check since the HEAD
 	}
-	defer func() { _ = out.Body.Close() }()
-	if out.Metadata[compactionMetaKey] == compactionChecked {
-		return nil, "", nil
+	data, err := io.ReadAll(io.LimitReader(got.Body, manifest.MaxManifestObjectBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read s3://%s/%s: %w", bucket, key, err)
 	}
-	data, err := io.ReadAll(io.LimitReader(out.Body, manifest.MaxManifestObjectBytes+1))
-	if err == nil && int64(len(data)) > manifest.MaxManifestObjectBytes {
+	if int64(len(data)) > manifest.MaxManifestObjectBytes {
 		err = fmt.Errorf("it exceeds %d bytes", manifest.MaxManifestObjectBytes)
 	}
 	var m *manifest.Manifest
@@ -114,33 +162,65 @@ func pendingBackupOf(ctx context.Context, s3Client *s3.Client, bucket, prefix, i
 		m, err = manifest.FromJSONAuto(data)
 	}
 	if err != nil {
-		return nil, "", fmt.Errorf("read s3://%s/%s: %w", bucket, key, err)
+		return nil, fmt.Errorf("s3://%s/%s, which a prune leaves beside a version it compacts, isn't a manifest prune can "+
+			"read (%w), so which versions it builds on can't be told: copy it elsewhere and delete it, then run prune again",
+			bucket, key, err)
 	}
-	return m, key, nil
+	return m, nil
 }
 
-// interruptedCompactionAdvice says what to do with the backup that doesn't
-// record its check, beside version id, when no prune is running. The
-// compaction is good when every object it names is stored, which the run
-// that follows checks before it deletes anything; when one isn't, a
-// version it merged was rewritten, and the backup is the version as it was.
-func interruptedCompactionAdvice(id string) string {
-	return fmt.Sprintf("If no prune is running, one was interrupted: copy that backup elsewhere and delete it, then run "+
-		"prune again; if prune then finds that version %s names an object that isn't stored, store the copy as its "+
-		"manifest again.", id)
+// archivedBackup reports whether err, the error of a GET of a backup whose
+// HEAD is head, is S3's answer for an object in an archive storage class
+// that isn't restored (403 InvalidObjectState), and names where the backup
+// is, from head.
+func archivedBackup(head *s3.HeadObjectOutput, err error) (string, bool) {
+	var apiErr smithy.APIError
+	if !errors.As(err, &apiErr) || apiErr.ErrorCode() != "InvalidObjectState" {
+		return "", false
+	}
+	switch {
+	case head.ArchiveStatus != "":
+		return fmt.Sprintf("the %s tier of the %s storage class", head.ArchiveStatus, head.StorageClass), true
+	case head.StorageClass != "":
+		return fmt.Sprintf("the %s storage class", head.StorageClass), true
+	}
+	return "an archive storage class", true
 }
 
-// backupPin is a version that the backup at key, of a compaction of version
-// of that may still be undone, builds on.
-type backupPin struct{ of, key string }
+// backupPin is a version that the backup at key, stored at stored, of a
+// compaction of version of that may still be undone, builds on. manifestKey
+// is where of's manifest is read from.
+type backupPin struct {
+	of, key, manifestKey string
+	stored               time.Time
+}
 
-// backupChains returns, by upload ID, the versions among byID that the
-// pending backup (pendingBackupOf) beside any of from, self-contained
+// String says which backup p is, and when it was stored.
+func (p backupPin) String(bucket string) string {
+	return fmt.Sprintf("s3://%s/%s (LastModified %s)", bucket, p.key, p.stored.UTC().Format(time.RFC3339))
+}
+
+// interruptedCompactionAdvice says when a prune leaves the backup of pin
+// that doesn't record its check, and what to do with it when no prune is
+// running (#1858 review round 4). The compaction is good when every object
+// it names is stored, which the run that follows checks before it deletes
+// anything; when one isn't, the backup is the version as it was.
+func interruptedCompactionAdvice(bucket string, pin backupPin) string {
+	return fmt.Sprintf("A prune leaves such a backup while it runs, and for good when it is interrupted, when it can't "+
+		"check its compaction or record that it did, or when it can't undo it (that prune says so); a release before "+
+		"v0.52.0 records no check. If no prune is running (the backup's LastModified is when its compaction began), "+
+		"copy the backup elsewhere and delete it, then run prune again. If prune then finds that version %s names a "+
+		"data object that isn't stored, store the copy at s3://%s/%s again: it is that version's manifest from before "+
+		"the compaction.", pin.of, bucket, pin.manifestKey)
+}
+
+// backupChains returns, by upload ID, the versions among byID that a
+// pending backup (pendingBackupsOf) beside any of from, self-contained
 // versions, builds on (#1858 review round 3). A version with a pending
 // backup builds on the backup's chain too: the prune that compacted it may
 // still undo the compaction, and chain it to those versions again. The
 // chain is followed through byID, and at each self-contained version on it,
-// through that version's pending backup too. A version in skip, compacted
+// through that version's pending backups too. A version in skip, compacted
 // and checked by the prune asking, has none. sources are where byID was
 // read from, by upload ID. Backups are read after the manifests they are
 // beside: a compaction makes its backup before it writes, and removes it
@@ -162,23 +242,26 @@ func backupChains(ctx context.Context, s3Client *s3.Client, bucket, prefix strin
 			continue
 		}
 		read[id] = true
-		bak, key, err := pendingBackupOf(ctx, s3Client, bucket, prefix, id, sources[id])
+		baks, err := pendingBackupsOf(ctx, s3Client, bucket, prefix, id)
 		if err != nil {
 			return nil, err
 		}
-		if bak == nil {
-			continue
+		manifestKey := sources[id].Key
+		if manifestKey == "" {
+			manifestKey = manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ)
 		}
-		for cur := bak.PreviousManifestID; cur != ""; {
-			m, listed := byID[cur]
-			if _, seen := pins[cur]; seen || !listed {
-				break
+		for _, bak := range baks {
+			for cur := bak.m.PreviousManifestID; cur != ""; {
+				m, listed := byID[cur]
+				if _, seen := pins[cur]; seen || !listed {
+					break
+				}
+				pins[cur] = backupPin{of: id, key: bak.key, manifestKey: manifestKey, stored: bak.stored}
+				if m.PreviousManifestID == "" {
+					queue = append(queue, cur)
+				}
+				cur = m.PreviousManifestID
 			}
-			pins[cur] = backupPin{of: id, key: key}
-			if m.PreviousManifestID == "" {
-				queue = append(queue, cur)
-			}
-			cur = m.PreviousManifestID
 		}
 	}
 	return pins, nil
@@ -253,9 +336,9 @@ func keptChainsRefusal(ctx context.Context, s3Client *s3.Client, bucket, prefix 
 		p := ps[0]
 		pin := pins[p.UploadID]
 		return fmt.Errorf("refusing to delete anything: version %s, which this prune removes, is one that the compaction of "+
-			"version %s, which it keeps, may still be undone onto: the backup s3://%s/%s, which a prune leaves beside the "+
-			"version it compacts until it is done checking the compaction, builds on it. Nothing was deleted. Run prune "+
-			"again once that prune is done. %s", p.UploadID, pin.of, bucket, pin.key, interruptedCompactionAdvice(pin.of))
+			"version %s, which it keeps, may still be undone onto: the backup %s, which a prune leaves beside the "+
+			"version it compacts until it has checked the compaction, builds on it. Nothing was deleted. Run prune "+
+			"again once that prune is done. %s", p.UploadID, pin.of, pin.String(bucket), interruptedCompactionAdvice(bucket, pin))
 	}
 	for _, m := range self {
 		src := sources[m.UploadID]

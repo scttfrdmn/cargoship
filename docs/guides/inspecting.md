@@ -183,20 +183,45 @@ prune deletes nothing and exits `1`, saying to run it again. Before, it stored
 a manifest that named the chunks the balance had deleted, so the version's
 files no longer restored, and it said the version was compacted.
 
-Once its check is done, the compaction records that on its `.pre-compact.bak`,
-as the user metadata `cargoship-compaction: checked`. Until then, the prune that
-made the backup may still undo the compaction, which builds the version on the
-versions the backup builds on again. So a version whose backup doesn't record
-its check builds on those versions too: another prune keeps them, prints a
-`Keep: version …` line that names the backup, and says `Nothing to prune` when
-nothing else is left to prune. A backup a release before v0.52.0 made records
-nothing, so it counts as one whose compaction may still be undone. If no prune
-is running, one was interrupted: copy the backup elsewhere and delete it, then
-run prune again. The compaction is good when every object it names is stored,
-which that run checks before it deletes anything; if it finds one missing, a
-version the compaction merged was rewritten, and the copy, stored as the
-version's manifest again, is the version as it was. A version another prune
-compacted while this one ran isn't compacted again.
+The compaction is stored where the version's manifest was, at
+`<prefix>/uploads/<id>/` or at the legacy `<prefix>//uploads/<id>/` a release
+before v0.44.0 used for a prefix given with a trailing slash, so the version
+keeps one manifest, with its `.pre-compact.bak` beside it. Before v0.52.0 the
+compaction of a legacy version was stored at `<prefix>/uploads/<id>/`, and the
+original stayed at the legacy key with its backup beside it. Readers read the
+compacted one, which they look for first.
+
+Once its check finds the compaction good, or standing, the compaction records
+that on its `.pre-compact.bak`, as the user metadata
+`cargoship-compaction: checked`. Until then, the prune that made the backup may
+still undo the compaction, which builds the version on the versions the backup
+builds on again. When the check fails, or the undo does, the backup may be the
+only manifest of the version as it was, and the error says to store it again.
+So a version whose backup doesn't record its check builds on those versions
+too. Another prune keeps them, and prints a `⚠️ Keep: version …` line on stderr
+that names the backup and its LastModified, which is when its compaction began.
+It prunes whatever else it would, says `Nothing to prune` when nothing else is
+left, and exits `1`, in a dry run too. A backup a release before v0.52.0 made
+records nothing, so it counts as one whose compaction may still be undone.
+
+Prune reads the HEAD of the backup beside each self-contained kept version, at
+both keys its manifest may have, and its GET only when the HEAD records no
+check. A backup that a lifecycle rule moved to an archive storage class
+(GLACIER, DEEP_ARCHIVE, or an Intelligent-Tiering archive tier) can't be read
+until it is restored. When such a backup records no check, prune stops with an
+error that says to restore it, or to copy it elsewhere and delete it.
+
+A prune leaves such a backup while it runs. It leaves it for good when it is
+interrupted, when it can't check its compaction or record that it did, or when
+it can't undo the compaction; in each case that prune says so. If no prune is
+running (compare the backup's LastModified with when the last one ran), copy
+the backup elsewhere and delete it, then run prune again. Before it deletes
+anything, that run checks that every object the kept versions name is stored.
+If it finds an object the compacted version names missing, the compaction named
+an object that another command deleted, such as a `balance` of a version it
+merged. Store the copy at the key the warning names, where the version's
+manifest is read from, and the version is as it was before the compaction. A
+version another prune compacted while this one ran isn't compacted again.
 
 Before it deletes anything, prune lists the versions again. It deletes nothing
 and exits `1` when a kept version builds on one it removes: through its
@@ -204,9 +229,10 @@ manifest as stored then, such as one an undo stored again, or through a backup
 that doesn't record its check. It also checks that every object the kept
 versions name is stored. It lists the objects of each upload a kept version
 names an object in, one LIST request per 1,000 objects there, as `delete` lists
-what it deletes, and lists the upload's legacy `<prefix>//uploads/<id>/`
-location as well only when a release before v0.44.0 stored the upload under a
-prefix given with a trailing slash. When one isn't stored (another command
+what it deletes. For an upload with an object it doesn't find there, it lists
+the upload's legacy `<prefix>//uploads/<id>/` location as well, where a release
+before v0.44.0 stored the objects of a prefix given with a trailing slash. When
+one isn't stored (another command
 deleted it while prune ran, or an interrupted `delete` did), prune deletes
 nothing, exits `1`, and names the version and the objects. Without these
 checks, a second `prune` during a compaction removed the version the

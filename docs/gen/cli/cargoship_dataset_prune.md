@@ -25,22 +25,27 @@ names what that version stored. When the check fails, the compaction and its
 backup are kept, and the error names the backup to store again if one was
 rewritten. Each way prune deletes nothing and exits 1, saying to run it again.
 
-Once its check is done, the compaction records that on its backup. Until then
-the prune that made it may still undo the compaction, so a version whose
-backup doesn't record it builds on the backup's versions too: another prune
-keeps them, and names the backup. A backup a release before v0.52.0 made
-records nothing. A version another prune compacted meanwhile isn't compacted
-again.
+The compaction is stored where the version's manifest was, with its backup
+beside it. Once its check finds the compaction good, it records that on the
+backup. Until then the prune that made it may still undo the compaction, and
+when the check or the undo fails the backup may be the version as it was. So
+a version whose backup doesn't record its check builds on the backup's
+versions too: another prune keeps them, warns on stderr with the backup and
+its LastModified, and exits 1 once it is done. A backup a release before
+v0.52.0 made records nothing. Prune reads the HEAD of the backup at each of
+the two keys a self-contained kept version's manifest may have, and its GET
+only when it records no check. A version another prune compacted meanwhile
+isn't compacted again.
 
 Before it deletes anything, prune lists the versions again, and deletes
 nothing and exits 1 when a kept version builds on one it removes, through its
 manifest as stored then or through such a backup. It also checks that every
 object the kept versions name is stored, with one LIST request per 1,000
-objects under each upload they are in (and one more under the upload's legacy
-location when a release before v0.44.0 stored it under the prefix given with
-a trailing slash). When one isn't (another command deleted it while prune
-ran, or an interrupted delete did), prune deletes nothing, exits 1, and names
-the version and the objects.
+objects under each upload they are in, and, for an upload with an object not
+found there, one more under its legacy location, where a release before
+v0.44.0 given the prefix with a trailing slash stored it. When one isn't
+(another command deleted it while prune ran, or an interrupted delete did),
+prune deletes nothing, exits 1, and names the version and the objects.
 
 An interrupted upload (one with a partial manifest only) that builds on a
 version prune would remove, or names an object it would delete, stops the
