@@ -130,10 +130,21 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	if prev.err != nil {
 		return nil, prev.err
 	}
+	// #1757: an entry refused only for its age is listed against what is
+	// stored. When everything it names is, it is refreshed and the cycle
+	// chains on as before; otherwise the cycle uploads a full version, as it
+	// did at every expiry, and says what that version leaves out.
+	var expiry expiredCheck
+	if prev.expired != nil {
+		var err error
+		if prev, expiry, err = revalidateExpired(ctx, p, prev); err != nil {
+			return nil, err
+		}
+	}
 	// #1641: as `cargoship sync` refuses (#990), a cycle doesn't write the next
 	// version of an encrypted dataset with weaker encryption than the version
 	// it builds on, read from S3 or from the cache, nor the full version that
-	// continues it when the cache entry expired. A config that dropped
+	// continues it when the cache entry expired and couldn't be re-validated. A config that dropped
 	// encrypt_manifest, or its KMS key, put the changed files' names in a
 	// plaintext manifest, or their data under the bucket's default encryption.
 	// drop_encryption says it is meant: the cycle starts a new dataset.
@@ -144,6 +155,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		}
 		dropWarning = droppedEncryptionWarning(prev)
 		prev = previousManifestResolution{source: deltaSourceNone, note: prev.note}
+		expiry = expiredCheck{} // a new dataset: it leaves nothing of the old one out
 	}
 	previousManifest := prev.manifest
 	datasetFetch := store.fetcherFor(previousManifest) // for NextVersion below
@@ -217,6 +229,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		guard.MaxDeleteOptIn = "max_delete_percent on this watch path in the config"
 	}
 	scan := loadWriterScan(p)
+	scan.refreshed = prev.refreshed
 	var guardErr error
 	switch {
 	case previousManifest != nil:
@@ -234,6 +247,11 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	if guardErr != nil {
 		return nil, guardErr
 	}
+	if w := expiry.warning(p, localFiles); w != "" && parentWarning != "" {
+		parentWarning += "; " + w
+	} else if w != "" {
+		parentWarning = w
+	}
 	// #1639 round 4: the anchor rises before the version is written, so an
 	// agent that dies after writing it doesn't lose the rise.
 	if !p.dryRun {
@@ -249,7 +267,8 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		// proves the local tree still matches the cached manifest; it proves nothing about
 		// whether the objects are still in S3, which is exactly what the trust window
 		// exists to bound. Letting a quiescent dataset's entry expire forces a periodic
-		// full re-establish, which is the intended cost.
+		// re-establish, which is the intended cost: a listing of what it names, and a
+		// full version only when that isn't all stored (#1757).
 		res := &syncRunResult{NoChanges: true, Delta: delta, SyncType: syncType, PrevUploadID: prevUploadID(previousManifest),
 			DeltaSource: deltaSource, CacheNote: cacheNote, ParentWarning: parentWarning}
 		if !p.dryRun {
@@ -372,14 +391,17 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 
 // writerScan is a writer's LastScan record as a cycle found it (#1639
 // review): how many files its cycles found, and the anchor the full version
-// it uploads when its manifest cache entry expires, or when the version it
-// cached was deleted, is checked against.
+// it uploads when its expired manifest cache entry can't be re-validated, or
+// when the version it cached was deleted, is checked against.
 type writerScan struct {
 	store *manifestcache.Store // nil without a manifest cache, so no record
 	key   manifestcache.Key
 	last  manifestcache.LastScan
 	ok    bool   // last is recorded
 	note  string // the record is there but can't be used
+	// refreshed is set when the cycle refreshed an expired manifest cache
+	// entry (#1757): it vouches for the dataset as a full version does.
+	refreshed bool
 }
 
 // loadWriterScan reads p's LastScan record. One that can't be used is no
@@ -444,8 +466,12 @@ func (ws writerScan) raise(scanned int, now time.Time) string {
 //
 // The record is anchored. A full version, or a cycle with no usable record,
 // sets the anchor, the count the next full version is checked against, to
-// the count it found. Any other cycle raises the anchor to a count above it,
-// lowers it by the deletions it records (round 4: those files are out of the
+// the count it found. So does a cycle that refreshed an expired manifest
+// cache entry (#1757), which vouches for the dataset in place of that full
+// version, when its count is within the cap of the anchor: one further below
+// it, as a half-mounted share's, would let the full version a later cycle
+// needs drop what the anchor guards. Any other cycle raises the anchor to a
+// count above it, lowers it by the deletions it records (round 4: those files are out of the
 // dataset, so a full version without them leaves nothing out), and moves the
 // record only when its count is within the cap of the anchor. A bigger drop
 // from the anchor, such as a half-mounted share that a cycle recording no
@@ -485,6 +511,8 @@ func (res *syncRunResult) recordScan(ws writerScan, g manifest.DeletionGuard, ro
 			// Another cycle raised it since this one loaded it: it stands.
 		case full:
 			next.Anchor, next.AnchorAt = scanned, now
+		case ws.refreshed && g.WithinCap(scanned, cur.Anchor):
+			next.Anchor, next.AnchorAt = scanned, now
 		default:
 			next.Anchor -= min(deleted, next.Anchor)
 			if scanned >= next.Anchor {
@@ -520,8 +548,8 @@ func scanDropWarning(e *manifest.DeletionCapError) string {
 		found = "1 file"
 	}
 	return fmt.Sprintf("the scan of %s found %s, %d fewer than the %d this writer's cycles found at %s (%d%%, over the "+
-		"%d%% cap). The full version this writer uploads when its manifest cache entry expires, or when the version it "+
-		"cached is deleted, is checked against %d, so it is refused until the files are back, and this warning repeats "+
+		"%d%% cap). The full version this writer uploads when its expired manifest cache entry can't be re-validated, "+
+		"or when the version it cached is deleted, is checked against %d, so it is refused until the files are back, and this warning repeats "+
 		"each cycle until then. Check that %s is fully mounted (in a container, that every bind mount's source exists), "+
 		"and whether new exclude_patterns leave the files out. If they are really gone, %s. Or raise the cap with %s",
 		e.Root, found, e.Deleted, e.PreviousFiles, e.LastScanAt.UTC().Format(time.RFC3339), e.Percent(),
@@ -685,6 +713,197 @@ func goneUploads(ctx context.Context, client s3ListObjectsAPI, bucket, prefix st
 	return gone, nil
 }
 
+// expiredCheck is what a cycle found when it couldn't re-validate its
+// expired manifest cache entry (#1757), for the warning of the full version
+// it uploads instead. The zero value is an entry re-validated, or none.
+type expiredCheck struct {
+	entry   *manifest.Manifest // the expired entry; nil when there is nothing to say
+	named   int                // how many data objects it names
+	missing []string           // those listed nowhere, sorted
+	gone    []string           // versions in its chain whose manifest is gone, sorted
+	denied  error              // the listing S3 denied
+}
+
+// revalidateExpired lists what prev.expired, the manifest cache entry Load
+// refused only for its age, names (#1757). The entry expires because the
+// cache can't see a version's objects deleted, expired by a lifecycle rule
+// or lost, and the full version every expiry uploaded instead left out
+// every file deleted locally since the one before, which a writer without
+// track_deletes is configured to keep: once `dataset prune` removed the
+// older versions, the backup no longer held them.
+//
+// One flat listing of the writer's uploads/ roots, current and pre-#1012,
+// shows whether every data object the entry names, at its key or at one of
+// its alternates, is still stored, and the manifest of every version its
+// chain records (Entry.Chain). Keys are matched, not sizes. An entry that
+// records no chain, as one written before v0.52.0 doesn't, checks its own
+// version's manifest and its previous version's only, and says so. When all of it is stored,
+// the entry is refreshed (except in a dry run) and the cycle diffs against
+// it from the cache, as before it expired. Otherwise, or when S3 denies the
+// listing, the cycle uploads the full version it always did, and
+// expiredCheck.warning says why and what that version leaves out. Any other
+// failure to list fails the cycle, as a failure to list the parent does.
+func revalidateExpired(ctx context.Context, p syncRunParams, prev previousManifestResolution) (previousManifestResolution, expiredCheck, error) {
+	entry := prev.expired
+	chain := prev.expiredChain
+	chained := len(chain) > 0
+	if !chained {
+		chain = []string{entry.UploadID}
+		if entry.PreviousManifestID != "" {
+			chain = append(chain, entry.PreviousManifestID)
+		}
+	}
+	chk := expiredCheck{entry: entry}
+	var err error
+	chk.named, chk.missing, chk.gone, err = listExpired(ctx, p.s3Client, p.bucket, p.prefix, entry, chain)
+	switch {
+	case isAccessDenied(err):
+		chk.denied = err
+		return prev, chk, nil
+	case err != nil:
+		return prev, expiredCheck{}, fmt.Errorf("check the expired manifest cache entry for upload %s against s3://%s/%s: %w",
+			entry.UploadID, p.bucket, p.prefix, err)
+	case len(chk.missing) > 0 || len(chk.gone) > 0:
+		return prev, chk, nil
+	}
+	note := fmt.Sprintf("the manifest cache entry for upload %s had expired; every data object it names, and the "+
+		"manifest of each version it chains through, is still in s3://%s/%s, so it was refreshed", entry.UploadID,
+		p.bucket, p.prefix)
+	if !chained {
+		note += fmt.Sprintf(". It records no chain of versions, as an entry written before v0.52.0 doesn't until "+
+			"this writer's next full version, so only the manifests of upload %s and the version before it were "+
+			"checked, not those of the versions before that", entry.UploadID)
+	}
+	if !p.dryRun {
+		if err := p.manifestCache.Refresh(cacheKeyFor(p), entry.UploadID); err != nil {
+			note += fmt.Sprintf("; it couldn't be saved refreshed (%v), so the next cycle lists it again", err)
+		}
+	}
+	return previousManifestResolution{manifest: entry, source: deltaSourceCache, note: note, refreshed: true},
+		expiredCheck{}, nil
+}
+
+// listExpired lists every object under the writer's uploads/ roots, with no
+// delimiter: one request per 1,000 objects (#1757). It returns how many
+// data objects entry names, those it names that are stored at none of the
+// keys a read of entry finds them at, and the versions in chain with no
+// final manifest. An object whose key, or an alternate, is outside those
+// roots isn't counted missing: it may be stored where the listing doesn't
+// look. Only the keys entry names and the chain's manifests are kept, so
+// memory is bounded by the entry, not by the listing.
+func listExpired(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, entry *manifest.Manifest,
+	chain []string) (named int, missing, gone []string, err error) {
+	lps := manifest.UploadsPrefixes(prefix)
+	under := func(k string) bool {
+		for _, lp := range lps {
+			if strings.HasPrefix(k, lp) {
+				return true
+			}
+		}
+		return false
+	}
+	at := manifest.NewObjectKeys(entry, prefix)
+	keys := manifest.OwnObjectKeys(entry, prefix)
+	want := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		want[k] = true
+		for _, alt := range at.Alternates(k) {
+			want[alt] = true
+		}
+	}
+	inChain := make(map[string]bool, len(chain))
+	for _, id := range chain {
+		inChain[id] = true
+	}
+	stored := make(map[string]bool, len(want))
+	manifests := make(map[string]bool, len(chain))
+	for _, lp := range lps {
+		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(lp)})
+		for pages.HasMorePages() {
+			page, err := pages.NextPage(ctx)
+			if err != nil {
+				return 0, nil, nil, fmt.Errorf("list s3://%s/%s: %w", bucket, lp, err)
+			}
+			for _, o := range page.Contents {
+				k := aws.ToString(o.Key)
+				if want[k] {
+					stored[k] = true
+				}
+				if id, name, ok := strings.Cut(strings.TrimPrefix(k, lp), "/"); ok && inChain[id] && isFinalManifestName(name) {
+					manifests[id] = true
+				}
+			}
+		}
+	}
+	for _, k := range keys {
+		if stored[k] {
+			continue
+		}
+		found, listed := false, under(k)
+		for _, alt := range at.Alternates(k) {
+			found = found || stored[alt]
+			listed = listed && under(alt)
+		}
+		if !found && listed {
+			missing = append(missing, k)
+		}
+	}
+	for _, id := range chain {
+		if !manifests[id] {
+			gone = append(gone, id)
+		}
+	}
+	sort.Strings(missing)
+	sort.Strings(gone)
+	return len(keys), missing, gone, nil
+}
+
+// warning is the heartbeat warning of the full version a cycle uploads when
+// it couldn't re-validate its expired entry (#1757): why, and every file of
+// the dataset the full version leaves out, which local, the scan, doesn't
+// hold. Those stay in the versions before it only until they are pruned. ""
+// when there is nothing to say.
+func (c expiredCheck) warning(p syncRunParams, local []manifest.FileInfo) string {
+	if c.entry == nil {
+		return ""
+	}
+	var why string
+	if c.denied != nil {
+		why = fmt.Sprintf("listing s3://%s/%s to check it was denied (%v). Give this writer's role the policy "+
+			"`cargoship ghostship iam-policy --write-only` prints, as `ghostship init --mint` does, which lists its own "+
+			"prefix", p.bucket, manifest.UploadsPrefix(p.prefix), c.denied)
+	} else {
+		var lost []string
+		if len(c.missing) > 0 {
+			lost = append(lost, fmt.Sprintf("%d of the %d data objects it names %s no longer in s3://%s/%s (%s)",
+				len(c.missing), c.named, isAre(len(c.missing)), p.bucket, p.prefix, namedList(c.missing)))
+		}
+		if len(c.gone) > 0 {
+			lost = append(lost, fmt.Sprintf("the manifest of %s, which it chains through, %s gone", uploadList(c.gone),
+				isAre(len(c.gone))))
+		}
+		why = strings.Join(lost, ", and ")
+	}
+	drops := "It leaves out none of the dataset's files."
+	if left := manifest.LeftOut(local, c.entry); len(left) > 0 {
+		drops = fmt.Sprintf("It leaves out %d of the dataset's files, which the scan doesn't find and which stay only in "+
+			"the versions before it, until they are pruned: %s", len(left), namedList(left))
+	}
+	return fmt.Sprintf("the manifest cache entry for this source, as of upload %s, had expired, and %s. This cycle "+
+		"uploads every file again as a full version of the dataset instead of chaining to it. %s", c.entry.UploadID,
+		why, drops)
+}
+
+// namedList names the first manifest.MaxNamedSkipped of items, then a
+// count of the rest.
+func namedList(items []string) string {
+	if len(items) <= manifest.MaxNamedSkipped {
+		return strings.Join(items, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(items[:manifest.MaxNamedSkipped], ", "),
+		len(items)-manifest.MaxNamedSkipped)
+}
+
 // uploadList names ids, "upload X" or "uploads X, Y".
 func uploadList(ids []string) string {
 	if len(ids) == 1 {
@@ -717,8 +936,18 @@ type previousManifestResolution struct {
 	// identity is a cache entry refused only for its age, read for the dataset
 	// it names and never diffed against: the full version this cycle uploads
 	// continues that dataset (#1454), and is checked against the writer's
-	// LastScan (#1639). nil otherwise.
+	// LastScan (#1639). It is also the dataset of a chain read from S3 with
+	// unreachable legacy chunks, which gets a full version too (#1642). nil
+	// otherwise.
 	identity *manifest.Manifest
+	// expired is an entry refused only for its age, read whole, and the
+	// chain of versions it records (#1757): revalidateExpired lists what it
+	// names before the cycle diffs against it. nil otherwise.
+	expired      *manifest.Manifest
+	expiredChain []string
+	// refreshed is set when expired was listed as stored and is the manifest
+	// diffed against (#1757).
+	refreshed bool
 }
 
 func (r previousManifestResolution) syncType() string {
@@ -759,6 +988,12 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 	case err == nil && pm != nil:
 		return previousManifestResolution{manifest: pm, source: deltaSourceS3}
 	case err == nil || errors.Is(err, errNoPreviousManifest):
+		// #1642: a chain with unreachable legacy chunks gets a full version
+		// (#1012), which continues the chain's dataset (#1454).
+		var legacy *legacyChunksError
+		if errors.As(err, &legacy) {
+			return previousManifestResolution{source: deltaSourceNone, identity: legacy.dataset}
+		}
 		return previousManifestResolution{source: deltaSourceNone}
 	case errors.Is(err, manifest.ErrManifestDowngrade):
 		// #1629: a manifest of the chain is refused as a read refuses it, so
@@ -791,6 +1026,12 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 		if idErr == nil {
 			res.identity = id
 		}
+		// #1757: an entry refused only for its age is re-validated.
+		if errors.Is(err, manifestcache.ErrExpired) {
+			if m, chain, xErr := p.manifestCache.LoadExpired(cacheKeyFor(p)); xErr == nil {
+				res.expired, res.expiredChain = m, chain
+			}
+		}
 		// #1582: so does an entry a newer cargoship wrote, but this build can't
 		// read it, nor the dataset in S3, so the full sync would start a new
 		// dataset beside it. LoadIdentity also finds an expired entry too new.
@@ -818,8 +1059,8 @@ func parentRefusedError(p syncRunParams, err error) error {
 // cycle (#1641), worded for a fleet writer: its encryption is the signed
 // config's s3_config.kms_key_id and encrypt_manifest (in flag mode,
 // --kms-key-id and --encrypt-manifest), and the agent has no --force. It
-// checks the version the cycle builds on, or, when the cache entry expired,
-// the dataset the entry names, which the cycle's full version continues
+// checks the version the cycle builds on, or, when the cache entry expired
+// and couldn't be re-validated, the dataset the entry names, which the cycle's full version continues
 // (#1454). An entry at an older schema names no encryption, so its full
 // version isn't checked.
 func refuseFleetEncryptionDowngrade(p syncRunParams, prev previousManifestResolution) error {

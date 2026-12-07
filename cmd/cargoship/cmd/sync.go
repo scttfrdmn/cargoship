@@ -287,6 +287,10 @@ version instead.
 					var legacy *legacyChunksError
 					if errors.As(err, &legacy) {
 						_, _ = fmt.Fprintf(os.Stderr, "⚠️  %v\n", legacy)
+						// #1642: the full version continues the chain's dataset, as
+						// a --force version does (#1454), and is guarded as one is
+						// against what it leaves out of it (#1639).
+						replaced, stored, replacedDataset = legacy.chain[0], legacy.chain, legacy.dataset
 					} else if !quiet {
 						fmt.Println("📝 No previous manifest found - performing full sync")
 					}
@@ -386,6 +390,9 @@ version instead.
 				err = guard.CheckFull(absPath, localFiles, replacedDataset)
 			}
 			if err != nil {
+				return err
+			}
+			if err := refuseEmptyForce(force, absPath, localFiles, replaced, replacedDataset); err != nil {
 				return err
 			}
 
@@ -1329,9 +1336,14 @@ func resolveSyncChain(ctx context.Context, s syncManifestStore, latest *manifest
 	}
 	for _, m := range chain {
 		if manifest.HasUnreachableLegacyChunks(m) {
-			return nil, &legacyChunksError{uploadID: m.UploadID, prefix: m.Prefix}
+			return nil, &legacyChunksError{uploadID: m.UploadID, prefix: m.Prefix, chain: chain, dataset: mergedDataset(chain)}
 		}
 	}
+	return mergedDataset(chain), nil
+}
+
+// mergedDataset merges chain, newest first, into the dataset it describes.
+func mergedDataset(chain []*manifest.Manifest) *manifest.Manifest {
 	merged := manifest.MergeChain(chain)
 	// #1455: a chain written before #521 records no dataset ID; it is its
 	// root's upload ID (manifest.DatasetIDOf). NextVersion derived it by
@@ -1342,7 +1354,26 @@ func resolveSyncChain(ctx context.Context, s syncManifestStore, latest *manifest
 	if merged.DatasetID == "" && len(chain) > 1 {
 		merged.DatasetID = chain[len(chain)-1].UploadID
 	}
-	return merged, nil
+	return merged
+}
+
+// refuseEmptyForce refuses a --force sync of root whose scan, local, is
+// empty, in place of a dataset that holds files (#1642). A full version of
+// no files has no changes, so nothing was recorded: the dataset's newest
+// version still held every file, and the sync reported it unchanged.
+// --allow-empty-source --track-deletes without --force records them deleted.
+// dataset is the dataset replaced, its HEAD, replaces; nil when it couldn't
+// be resolved.
+func refuseEmptyForce(force bool, root string, local []manifest.FileInfo, replaced, dataset *manifest.Manifest) error {
+	if dataset == nil {
+		dataset = replaced
+	}
+	if !force || len(local) > 0 || dataset == nil || len(dataset.Files) == 0 {
+		return nil
+	}
+	return fmt.Errorf("refusing to upload a full version of %s in place of upload %s: the source holds no files, and a "+
+		"full version of none records nothing, so the dataset would still hold every file it holds now. To record them "+
+		"deleted, run sync without --force, with --allow-empty-source --track-deletes", root, replaced.UploadID)
 }
 
 // legacyChunksError means a version in the chain stored its chunks at keys a
@@ -1352,6 +1383,11 @@ func resolveSyncChain(ctx context.Context, s syncManifestStore, latest *manifest
 // errNoPreviousManifest for that reason.
 type legacyChunksError struct {
 	uploadID, prefix string
+	// chain is the chain, newest first, and dataset the dataset it
+	// describes, which the full version continues and is guarded against
+	// (#1642).
+	chain   []*manifest.Manifest
+	dataset *manifest.Manifest
 }
 
 func (e *legacyChunksError) Error() string {

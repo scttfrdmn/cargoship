@@ -223,12 +223,13 @@ records anything, `--dry-run` included, and exits `1` when:
   `--track-deletes`.
 - **A full version would leave out more than half of the files**
   (since v0.52.0, [#1639](https://github.com/scttfrdmn/cargoship/issues/1639)).
-  A `--force` sync, and a `ghostship` cycle whose manifest cache entry expired
-  or whose cached version was deleted, upload a full version that builds on no
-  earlier one. It records only the files the scan finds, so the files it leaves
-  out drop out of the dataset from it on, with or without `--track-deletes`, and
-  a later prune deletes their data. Before v0.52.0 these full versions weren't
-  checked, so a partly mounted source became the dataset's newest version.
+  A `--force` sync, and a `ghostship` cycle whose expired manifest cache entry
+  can't be re-validated or whose cached version was deleted, upload a full
+  version that builds on no earlier one. It records only the files the scan
+  finds, so the files it leaves out drop out of the dataset from it on, with or
+  without `--track-deletes`, and a later prune deletes their data. Before
+  v0.52.0 these full versions weren't checked, so a partly mounted source
+  became the dataset's newest version.
   - `sync --force` counts the files of the dataset it leaves out, the dataset as
     of the version it replaces, merged through that version's chain. When the
     chain can't be resolved, as when a version of it was deleted with
@@ -327,9 +328,20 @@ the forced sync. If the earlier versions can't be read, a forced sync still
 uploads everything, as a new dataset, and says so on stderr.
 
 A [`ghostship`](/enterprise/ghost-ship) writer whose local manifest cache
-expired (it is trusted for 30 days), or was written by an earlier CargoShip in
-an older cache format, uploads a full version the same way, and since v0.51.0
-that version also stays in the dataset.
+entry was written by an earlier CargoShip in an older cache format uploads a
+full version the same way, and since v0.51.0 that version also stays in the
+dataset. So does one whose entry expired (it is trusted for 30 days) when the
+entry can't be re-validated. Since v0.52.0 the cycle lists what an expired
+entry names, and refreshes it when all of it is still stored
+([#1757](https://github.com/scttfrdmn/cargoship/issues/1757)). The full
+version's heartbeat warning names each file it leaves out.
+
+A `--force` sync of an empty source with `--allow-empty-source` is refused
+when the dataset holds files (since v0.52.0,
+[#1642](https://github.com/scttfrdmn/cargoship/issues/1642)): a full version
+of no files records nothing, so the dataset kept every file while the sync
+said it was unchanged. To record the files deleted, sync without `--force`,
+with `--allow-empty-source --track-deletes`.
 
 Such a writer can't read S3, so its cache entry is its only record of the
 dataset. If a newer CargoShip wrote that entry, so that it has a newer schema
@@ -337,8 +349,8 @@ or needs a manifest format feature this version doesn't know (after a
 downgrade, say), the sync fails and names the feature or schema. Run the
 CargoShip that wrote the entry, or pass `--force` once to start a new dataset
 on purpose. Before v0.51.0 the sync uploaded a full version as a new dataset
-beside the existing one. A corrupt or expired entry still costs one full
-upload.
+beside the existing one. A corrupt entry, or an expired one that can't be
+re-validated, still costs one full upload.
 
 ::: warning An unreadable previous manifest fails the sync
 Only a prefix that holds no manifest for the source is a first sync. If a

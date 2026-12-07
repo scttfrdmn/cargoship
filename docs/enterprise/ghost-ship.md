@@ -152,7 +152,7 @@ Each entry names one directory to back up. Only `path` is required.
 | `follow_root_symlink` | **works** (since v0.48.0) | `true` lets the agent back up a `path` that is a symbolic link to a directory, or has one in a directory above it, pinned to the directory it first resolves to. See [A watch path that is a symbolic link](#a-watch-path-that-is-a-symbolic-link). |
 | `drop_encryption` | **works** (since v0.52.0) | `true` says the config drops this path's encryption on purpose. The next cycle with weaker encryption than the dataset it would continue starts a new dataset with a full version, and leaves the encrypted one as it is. Without it that cycle fails. See [Encryption](#encryption). |
 | `allow_empty_source` | **works** (since v0.51.0) | `true` lets a cycle go ahead when `path` holds no files. Without it the cycle fails: an unmounted share, or the directory Docker creates for a missing bind-mount source, is empty, and with `--track-deletes` the cycle would record every file deleted. See [An empty or shrinking source is refused](/guides/sync#an-empty-or-shrinking-source-is-refused). |
-| `max_delete_percent` | **works** (since v0.51.0) | The largest share (`1`-`100`) of the previous version's files one cycle may record deleted, and, since v0.52.0, of the files the writer's last full version found, or the most a cycle found since, that a full version (after the manifest cache entry expired, or its cached version was deleted) may be without. See [A full version is checked against the writer's last count](#a-full-version-is-checked-against-the-writer-s-last-count). Omitted means `50`; `100` turns the cap off. A cycle over the cap fails. |
+| `max_delete_percent` | **works** (since v0.51.0) | The largest share (`1`-`100`) of the previous version's files one cycle may record deleted, and, since v0.52.0, of the files the writer's last full version found, or the most a cycle found since, that a full version (after an expired manifest cache entry couldn't be re-validated, or its cached version was deleted) may be without. See [A full version is checked against the writer's last count](#a-full-version-is-checked-against-the-writer-s-last-count). Omitted means `50`; `100` turns the cap off. A cycle over the cap fails. |
 | `include_patterns` | **not implemented; refused** | The agent ignores it and backs up every file under `path` ([#710](https://github.com/scttfrdmn/cargoship/issues/710)). |
 | `min_age` | **not implemented; refused** | The agent backs up files whatever their age. |
 | `recursive` | **not implemented; refused** | The agent always walks `path` recursively. |
@@ -352,10 +352,38 @@ v0.47.0 such keys are reported rather than silently dropped (#1306):
 
 See also [Signed config over S3](#signed-config-over-s3-pull-mode) below.
 
+### An expired cache entry is re-validated
+
+A writer that diffs against its manifest cache trusts the entry for 30 days, because the
+cache can't see that an object it names was deleted, expired by a lifecycle rule, or lost.
+Before v0.52.0 the writer then uploaded a full version. Without `--track-deletes`, that
+version left out every file deleted locally since the last one, and once `dataset prune`
+removed the versions before it, the backup no longer held those files, though the writer
+was configured not to record deletes.
+
+Since v0.52.0 ([#1757](https://github.com/scttfrdmn/cargoship/issues/1757)) the cycle
+lists the writer's `uploads/` prefix instead, in its current and pre-v0.44.0 forms, with no
+delimiter. That is one request per 1,000 objects, once every 30 days. The entry is
+refreshed, and the cycle chains on as before it expired, when both of these are still
+stored:
+
+- every data object the entry names, at its key or at one a read finds it at;
+- the manifest of every version the entry chains through.
+
+Only keys are compared, not sizes. When something is missing, or the role may not list the
+prefix, the cycle uploads a full version as before. Its heartbeat warning says why, and
+names each file of the dataset that version leaves out: the first 20, then a count. Those
+files stay only in the older versions, until they are pruned.
+
+The entry records the chain of versions since v0.52.0, starting at the writer's next full
+version. Until then, an entry written before v0.52.0 checks only the manifests of its own
+version and the version before it, and the refresh's log line says so.
+
 ### A full version is checked against the writer's last count
 
-A writer that diffs against its manifest cache uploads a full version when the entry
-expires (every 30 days) or when the version it names was deleted. A full version builds on
+A writer that diffs against its manifest cache uploads a full version when the version its
+entry names was deleted, and when an expired entry can't be
+[re-validated](#an-expired-cache-entry-is-re-validated). A full version builds on
 no earlier one, so every file its scan doesn't find drops out of the dataset, with or
 without `--track-deletes`, and a later `dataset prune` deletes its data. Since v0.52.0
 ([#1639](https://github.com/scttfrdmn/cargoship/issues/1639)) the agent checks that full
@@ -371,7 +399,10 @@ The record is anchored:
   more raises it, before it uploads anything, so an agent that stops after the upload
   keeps the rise. A version that records deletions (with `--track-deletes`, which the
   cap accepted) lowers it by those deletions: those files are out of the dataset, so a
-  full version without them leaves nothing out. Nothing else lowers it.
+  full version without them leaves nothing out. A
+  [refresh](#an-expired-cache-entry-is-re-validated) of an expired cache entry vouches for
+  the dataset as a full version does, so it resets the anchor to its count, but only when
+  that count is within the cap of the anchor. Nothing else lowers it.
 - **A full version is checked against the anchor.** It may be at most `max_delete_percent`
   (default `50`) below it.
 - **A cycle within the cap of the anchor** records its count.
@@ -387,11 +418,14 @@ The record is anchored:
 - **Two agents that share the cache directory** don't write over each other's count:
   each cycle re-reads the record under an exclusive lock on `<hash>.lastscan.lock` beside
   it, so a rise one agent recorded stands. The lock file stays behind; it holds nothing.
+  Two agents for one writer with local configs that share a cache can still race the
+  guard's check before an upload, while an agent in pull mode can't, because the
+  [baseline lock](#signed-config-over-s3-pull-mode) ([#1614](https://github.com/scttfrdmn/cargoship/issues/1614)) lets only one run per writer.
 
 The warning looks like this:
 
 ```text
-warning: the scan of /data found 40 files, 60 fewer than the 100 this writer's cycles found at 2026-12-01T09:30:00Z (60%, over the 50% cap). The full version this writer uploads when its manifest cache entry expires, or when the version it cached is deleted, is checked against 100, so it is refused until the files are back, and this warning repeats each cycle until then. …
+warning: the scan of /data found 40 files, 60 fewer than the 100 this writer's cycles found at 2026-12-01T09:30:00Z (60%, over the 50% cap). The full version this writer uploads when its expired manifest cache entry can't be re-validated, or when the version it cached is deleted, is checked against 100, so it is refused until the files are back, and this warning repeats each cycle until then. …
 ```
 
 The full version is then refused until the files are back, and the cycle fails each
@@ -831,8 +865,8 @@ s3_config:
   ([#1641](https://github.com/scttfrdmn/cargoship/issues/1641)). That covers a config
   accepted with `allow_scope_expansion: true`, one signed before that check, and a
   flag-mode agent run without `--kms-key-id` or `--encrypt-manifest`. It also covers the
-  full version a write-only writer uploads when its manifest cache entry expires, which
-  continues the same dataset. The cycle fails each interval, with the error in the
+  full version a write-only writer uploads when its expired manifest cache entry can't be
+  re-validated, which continues the same dataset. The cycle fails each interval, with the error in the
   heartbeat, until the setting is back. Before v0.52.0 the cycle wrote a version with a
   plaintext manifest listing the changed files, or its data under the bucket's default
   encryption.
