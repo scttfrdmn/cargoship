@@ -652,6 +652,7 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string, mounts *smb
 	if err != nil {
 		return fmt.Errorf("failed to create scanner: %w", err)
 	}
+	p.scanner.visited = p.scanVisited // #1741: nil but in tests
 	if p.resumeIdx != nil {
 		// #904: number this run's chunks above every stored one, so a re-uploaded
 		// chunk's key can't overwrite a stored chunk that other entries still use.
