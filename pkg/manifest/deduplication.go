@@ -121,16 +121,6 @@ func (d *FileDeduplicationIndex) FindFile(hash string) *FileLocation {
 	return d.contentHash[hash]
 }
 
-// FindFileByPath attempts to find a file by computing its hash
-// This is useful for incremental uploads to check if a file has already been uploaded
-func (d *FileDeduplicationIndex) FindFileByPath(filePath string) (*FileLocation, error) {
-	hash, _, _, err := d.computeFileHash(filePath)
-	if err != nil {
-		return nil, err
-	}
-	return d.FindFile(hash), nil
-}
-
 // GetStats returns a copy of the current deduplication statistics
 func (d *FileDeduplicationIndex) GetStats() DeduplicationStats {
 	return DeduplicationStats{
@@ -183,16 +173,6 @@ func (d *FileDeduplicationIndex) UpdateFileLocation(hash string, shardID, chunkI
 	location.S3Key = s3Key
 
 	return nil
-}
-
-// UpdateFileLocationByPath updates the location for a file by computing its hash (Issue #108 Phase 2c)
-// Convenience method when you have the file path instead of the hash.
-func (d *FileDeduplicationIndex) UpdateFileLocationByPath(filePath string, shardID, chunkID int, s3Key string) error {
-	hash, _, _, err := d.computeFileHash(filePath)
-	if err != nil {
-		return fmt.Errorf("failed to compute hash for %s: %w", filePath, err)
-	}
-	return d.UpdateFileLocation(hash, shardID, chunkID, s3Key)
 }
 
 // computeFileHash computes the SHA-256 hash of a file

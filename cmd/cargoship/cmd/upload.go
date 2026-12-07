@@ -75,6 +75,7 @@ func NewUploadCmd() *cobra.Command {
 		incrementalMode bool
 		prevManifest    string
 		trustPlaintext  bool // #1652: --trust-plaintext-manifest, for the chain --incremental builds on
+		allowMixedRoots bool // #1713: --allow-mixed-roots, a version of another root than --prev-manifest's
 
 		// Issue #180: DVC .dvc file generation
 		generateDVCFiles bool
@@ -285,7 +286,7 @@ Examples:
 				return fmt.Errorf("%w: --prev-manifest is only used with --incremental", ErrUsage)
 			}
 			if !incrementalMode {
-				if err := flagsApplyOnly(cmd, "with --incremental", "trust-plaintext-manifest"); err != nil { // #1652
+				if err := flagsApplyOnly(cmd, "with --incremental", "trust-plaintext-manifest", "allow-mixed-roots"); err != nil { // #1652, #1713
 					return err
 				}
 			}
@@ -473,6 +474,9 @@ Examples:
 			if incrementalMode {
 				var lerr error
 				if prevLoaded, lerr = loadPrevManifest(prevManifest); lerr != nil {
+					return lerr
+				}
+				if lerr = refuseMixedRoot(cmd.ErrOrStderr(), prevLoaded, absPath, allowMixedRoots); lerr != nil {
 					return lerr
 				}
 			}
@@ -1496,6 +1500,9 @@ Examples:
 	cmd.Flags().BoolVar(&incrementalMode, "incremental", false, "Enable incremental sync: only upload new or changed files")
 	cmd.Flags().StringVar(&prevManifest, "prev-manifest", "", "Path to previous manifest JSON (or .json.gz) for incremental sync")
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext) // #1652: for the version chain --incremental builds on
+	cmd.Flags().BoolVar(&allowMixedRoots, "allow-mixed-roots", false,
+		"With --incremental, record a version of another directory than --prev-manifest's upload: the chain then has two "+
+			"source roots, which restore refuses without --allow-mixed-roots, and a file the new version replaced stays in it")
 
 	// Issue #180: DVC .dvc file generation
 	cmd.Flags().BoolVar(&generateDVCFiles, "generate-dvc-files", false, "Generate DVC sidecar .dvc files after upload")
@@ -1633,6 +1640,33 @@ func planIncremental(ctx context.Context, prevManifestPath, absPath string, fetc
 		return nil, err
 	}
 	return planIncrementalFrom(ctx, io.Discard, prev, absPath, fetch, located)
+}
+
+// refuseMixedRoot refuses `upload --incremental` of the directory absPath
+// (the source root, resolved) on prev, a version uploaded from another root
+// (#1713). The chain merges files by their whole path, so a version of
+// directory B on a version of directory A kept A's files B replaced, and a
+// restore wrote A's files under their whole path; the upload exited 0. Its
+// rule is the readers', manifest.MixedSourceRoots, so it refuses the chain
+// they warn about and restore refuses, and a link to the same directory is
+// the same root. allow records the chain anyway, with a warning on w.
+func refuseMixedRoot(w io.Writer, prev *manifest.Manifest, absPath string, allow bool) error {
+	here := &manifest.Manifest{UploadID: "this upload", SourcePath: filepath.ToSlash(absPath)}
+	roots := manifest.MixedSourceRoots([]*manifest.Manifest{prev, here})
+	if roots == nil {
+		return nil
+	}
+	if !allow {
+		return fmt.Errorf("%w: --prev-manifest is upload %s, of %s, and this upload is of %s: a version of one directory "+
+			"built on a version of another keeps the files it replaced, and a restore refuses the chain without "+
+			"--allow-mixed-roots (#1713). Upload %s without --incremental to start its own chain, or give the manifest of "+
+			"an upload of it; --allow-mixed-roots records the chain anyway", ErrUsage, prev.UploadID, prev.SourcePath,
+			roots[1].SourcePath, roots[1].SourcePath)
+	}
+	_, _ = fmt.Fprintf(w, "⚠️  --allow-mixed-roots: this upload, of %s, is recorded as a version of upload %s, of %s. Its chain "+
+		"has two source roots: a file this version replaced under the other root stays in the dataset, and restore "+
+		"refuses the chain without --allow-mixed-roots\n", roots[1].SourcePath, prev.UploadID, prev.SourcePath)
+	return nil
 }
 
 // loadPrevManifest reads --prev-manifest's file.
@@ -2175,9 +2209,8 @@ func (e *incrementalParentDataError) Error() string {
 		why := fmt.Sprintf("doesn't hold %d of the %d data objects the --prev-manifest file names under its own "+
 			"uploads/%s/ (%s among them), and its manifest in the destination can't be read (%v) to tell why: "+
 			"`cargoship balance --execute` moves an upload's chunks and rewrites its manifest, so a copy saved "+
-			"before it names chunks that are gone, and a `cargoship delete` interrupted before it removed the "+
-			"manifest leaves the version without its data. A version built on it might record files as stored "+
-			"that wouldn't restore", len(l.lost), l.named, l.uploadID, l.lost[0], e.unread)
+			"before it names chunks that are gone. %s A version built on it might record files as stored "+
+			"that wouldn't restore", len(l.lost), l.named, l.uploadID, l.lost[0], e.unread, lostDataCauses)
 		if e.role.resumed != "" {
 			// Round 3: `upload --resume` judges the file too, when the
 			// stored manifest can't be read. Which it is isn't known, so
@@ -2186,22 +2219,21 @@ func (e *incrementalParentDataError) Error() string {
 				"Nothing was deleted, and upload %s's local resume state is kept. If the version was rebalanced, "+
 				"download its manifest again with a role that can read it, and run the same command with --resume "+
 				"and that file as --prev-manifest. Otherwise delete what upload %s stored with `cargoship delete "+
-				"%s`, then, if a delete of upload %s was interrupted, finish it with `cargoship delete %s`",
-				l.uploadID, e.role.resumed, why, e.role.resumed, e.role.resumed, e.resumedURL(), l.uploadID, l.url())
+				"%s`, then, %s", l.uploadID, e.role.resumed, why, e.role.resumed, e.role.resumed, e.resumedURL(),
+				l.ifInterrupted())
 		}
 		return fmt.Sprintf("upload %s, the version this upload builds on (--prev-manifest), %s, so nothing was "+
 			"uploaded. If it was rebalanced, download its manifest again with a role that can read it and pass "+
 			"that as --prev-manifest; otherwise upload without --incremental to store every file", l.uploadID, why)
 	case e.role.resumed != "":
-		return fmt.Sprintf("upload %s, the version upload %s builds on, %s. A version built on it would record its "+
-			"files as stored, and they wouldn't restore, so the resume uploaded nothing", l.uploadID,
-			e.role.resumed, l.what())
+		return fmt.Sprintf("upload %s, the version upload %s builds on, %s. %s A version built on it would record "+
+			"its files as stored, and they wouldn't restore, so the resume uploaded nothing", l.uploadID,
+			e.role.resumed, l.what(), lostDataCauses)
 	}
-	return fmt.Sprintf("upload %s, the version this upload builds on (--prev-manifest), %s. A version built on it "+
-		"would record its files as stored, and they wouldn't restore, so nothing was uploaded. If a delete of it "+
-		"was interrupted, finish it with `cargoship delete %s`. Then upload again with --prev-manifest naming "+
-		"another version of the dataset, or upload without --incremental to store every file", l.uploadID,
-		l.what(), l.url())
+	return fmt.Sprintf("upload %s, the version this upload builds on (--prev-manifest), %s. %s A version built on "+
+		"it would record its files as stored, and they wouldn't restore, so nothing was uploaded. %s. Then upload "+
+		"again with --prev-manifest naming another version of the dataset, or upload without --incremental to "+
+		"store every file", l.uploadID, l.what(), lostDataCauses, sentence(l.ifInterrupted()))
 }
 
 // then is what a resume's refusal says to run once what the resumed upload
@@ -2210,9 +2242,8 @@ func (e *incrementalParentDataError) Error() string {
 // way on.
 func (e *incrementalParentDataError) then() string {
 	l := e.lost
-	return fmt.Sprintf("Then, if a delete of upload %s was interrupted, finish it with `cargoship delete %s`: while "+
-		"upload %s's partial manifest names it as the version it builds on, that delete is refused. %s",
-		l.uploadID, l.url(), e.role.resumed, e.role.remedy())
+	return fmt.Sprintf("Then, %s: while upload %s's partial manifest names it as the version it builds on, that "+
+		"delete is refused. %s", l.ifInterrupted(), e.role.resumed, e.role.remedy())
 }
 
 // resumedURL is the S3 URL of the resumed upload, as `cargoship delete`

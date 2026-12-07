@@ -38,6 +38,11 @@ type CongestionController interface {
 	// AllocateResources allocates bandwidth and congestion window for an upload
 	AllocateResources(upload *ScheduledUpload) (*PrefixAllocation, error)
 
+	// ReleaseResources gives back an allocation AllocateResources made for an
+	// upload that won't be sent, such as one its prefix's full queue refused
+	// (#1695)
+	ReleaseResources(upload *ScheduledUpload)
+
 	// UpdatePrefixPerformance updates performance metrics for a prefix
 	UpdatePrefixPerformance(prefixID string, metrics *PrefixPerformanceMetrics)
 
