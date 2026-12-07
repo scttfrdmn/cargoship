@@ -100,6 +100,22 @@ func (gcc *GlobalCongestionController) AllocateResources(upload *ScheduledUpload
 	return &snapshot, nil
 }
 
+// ReleaseResources gives back an allocation AllocateResources made for upload,
+// which won't be sent: its in-flight slot, and the priority multiplier applied
+// to its prefix's bandwidth (#1695). A prefix that isn't registered, or has
+// nothing in flight, is left as it is.
+func (gcc *GlobalCongestionController) ReleaseResources(upload *ScheduledUpload) {
+	gcc.mu.Lock()
+	defer gcc.mu.Unlock()
+
+	allocation, exists := gcc.prefixAllocation[upload.PrefixID]
+	if !exists || allocation.InFlight == 0 {
+		return
+	}
+	allocation.InFlight--
+	allocation.AllocatedBandwidthMBps /= gcc.calculatePriorityMultiplier(upload.Priority)
+}
+
 // UpdatePrefixPerformance updates performance metrics for congestion control decisions.
 func (gcc *GlobalCongestionController) UpdatePrefixPerformance(prefixID string, metrics *PrefixPerformanceMetrics) {
 	gcc.mu.Lock()
