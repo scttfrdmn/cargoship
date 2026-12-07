@@ -531,6 +531,11 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		dirConfig.SourceLink = sourceLinks[i]
 		pipe, err := pipeline.NewPipeline(&dirConfig)
 		if err != nil {
+			// #1786 review round 2: a resume of an upload that already
+			// completed has nothing to do.
+			if completedResume(out, cmd.ErrOrStderr(), err) != nil {
+				continue
+			}
 			return fmt.Errorf("failed to create pipeline for %s: %w", sourceDir, err)
 		}
 		if progressCallback != nil {
@@ -548,7 +553,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			if u := unconfirmedManifest(result); u != nil {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "\n⚠️  Upload %s of %s: the final manifest is unconfirmed\n", result.UploadID, sourceDir)
 				return fmt.Errorf("%w. Run the same command with --resume: it writes the manifest if it isn't stored, "+
-					"and refuses with \"already completed\" if it is, and the upload is then complete", u)
+					"and if it is, says the upload already completed, which it then is", u)
 			}
 			// Issue #103 Phase 2: Display detailed per-shard error breakdown with classification
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "\n❌ Upload failed for %s\n\n", sourceDir)

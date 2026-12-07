@@ -480,6 +480,24 @@ Examples:
 				detectedState, derr := resume.DetectInterruptedUpload(absPath, bucket, prefix)
 				if derr != nil {
 					fmt.Printf("⚠️  Warning: Failed to check for interrupted uploads: %v\n", derr)
+				} else if resumeFlag && detectedState != nil && detectedState.IsComplete() {
+					// #1786 review round 2: the upload --resume would resume, by
+					// a state marked completed, as a resume that found its
+					// manifest marks it. A second --resume started a new upload
+					// of the source; it finds the upload complete, as the first
+					// did, while its manifest is stored. A state whose manifest
+					// is gone, or can't be checked, is no upload to resume.
+					cerr := refuseCompletedResume(ctx, s3Client, detectedState)
+					if done := completedResume(cmd.OutOrStdout(), cmd.ErrOrStderr(), cerr); done != nil {
+						_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   To upload %s again, as a new upload, run the command "+
+							"without --resume.\n", absPath)
+						jsonRes.setCompleted(done)
+						return nil
+					}
+					if cerr != nil {
+						_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  The local resume state of upload %s is marked completed, "+
+							"and whether its final manifest is stored couldn't be checked: %v\n", detectedState.UploadID, cerr)
+					}
 				} else if detectedState != nil && !detectedState.IsComplete() {
 					resumeThis := false
 					switch {
@@ -523,10 +541,16 @@ Examples:
 						if aerr = resumeIncremental(detectedState, incrementalMode, prevLoaded); aerr != nil {
 							return aerr
 						}
-						// #1625 review round 3: a completed upload is refused before
+						// #1625 review round 3: a completed upload is found before
 						// anything judges it as an interrupted one (resumeChecks, and
 						// nothingToResume), which said to delete a complete version.
+						// #1786 review round 2: and there is nothing to resume, so
+						// the run succeeds.
 						if aerr = refuseCompletedResume(ctx, s3Client, detectedState); aerr != nil {
+							if done := completedResume(cmd.OutOrStdout(), cmd.ErrOrStderr(), aerr); done != nil {
+								jsonRes.setCompleted(done)
+								return nil
+							}
 							return aerr
 						}
 						resumeUploadID, resumed = detectedState.UploadID, detectedState
@@ -1130,6 +1154,10 @@ Examples:
 			// Create pipeline
 			pipe, err := pipeline.NewPipeline(pipelineConfig)
 			if err != nil {
+				if done := completedResume(cmd.OutOrStdout(), cmd.ErrOrStderr(), err); done != nil {
+					jsonRes.setCompleted(done) // completed since the check above
+					return nil
+				}
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}
 			jsonRes.UploadID = pipelineConfig.UploadID // #1279: a failure can name it
@@ -1232,7 +1260,7 @@ Examples:
 				if u := unconfirmedManifest(result); u != nil {
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "\n⚠️  Upload %s: the final manifest is unconfirmed\n", result.UploadID)
 					return fmt.Errorf("%w. Run the same command with --resume: it writes the manifest if it isn't stored, "+
-						"and refuses with \"already completed\" if it is, and the upload is then complete", u)
+						"and if it is, says the upload already completed, which it then is", u)
 				}
 
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "\n❌ Upload failed\n")

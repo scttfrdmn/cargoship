@@ -70,8 +70,10 @@ JSON output (--json):
   (empty with auto_tier), skipped {symlinks, special}, and previous_upload_id
   for an incremental run. sync adds dataset_id and version, and deleted with
   --track-deletes. When there is nothing to upload, upload_id is empty and
-  unchanged is true. A sync --dry-run sets dry_run, with files and bytes the
-  changes it would upload. On failure the object is {"error", "exit_code",
+  unchanged is true. When the upload --resume would resume already completed,
+  already_completed is true, upload_id and manifest_key are that upload's, and
+  files, bytes and chunks are 0: nothing was uploaded. A sync --dry-run sets
+  dry_run, with files and bytes the changes it would upload. On failure the object is {"error", "exit_code",
   "upload_id" once the run has one}, and the exit code is the same as without
   --json.
 

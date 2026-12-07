@@ -157,10 +157,12 @@ func TestRefuseCompletedResume(t *testing.T) {
 	assert.True(t, strings.Contains(err.Error(), "s3:ListBucket"), err.Error())
 }
 
-// TestRefuseCompletedResume_MarksTheKeptState pins #1756: the refusal of a
-// completed upload's resume marks the local state a killed run left
-// completed, so `resume clean --completed` removes it, and says so. A
-// resume that isn't refused, or whose check failed, leaves the state as it is.
+// TestRefuseCompletedResume_MarksTheKeptState pins #1756: a resume that finds
+// its upload completed marks the local state a killed run left completed, so
+// `resume clean --completed` removes it, and says so. A resume that isn't
+// stopped, or whose check failed, leaves the state as it is. #1786 review
+// round 2: the finding is a CompletedUploadError (ErrUploadCompleted), which a
+// command reports and succeeds on; a failed check is no such error.
 func TestRefuseCompletedResume_MarksTheKeptState(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
@@ -187,17 +189,25 @@ func TestRefuseCompletedResume_MarksTheKeptState(t *testing.T) {
 			st, lerr := resume.LoadState(id)
 			require.NoError(t, lerr, "the state is kept")
 			assert.Equal(t, tc.marked, st.IsComplete())
+			var done *CompletedUploadError
+			assert.Equal(t, tc.marked, errors.As(err, &done), "only a stored manifest is a completed upload")
+			assert.Equal(t, tc.marked, errors.Is(err, ErrUploadCompleted))
 			if tc.marked {
-				assert.ErrorContains(t, err, "`cargoship resume clean --completed` removes it")
+				assert.Contains(t, done.Note, "`cargoship resume clean --completed` removes it")
+				assert.NoError(t, done.MarkErr)
+				assert.Equal(t, "p/uploads/"+id+"/manifest.json.gz", done.Key)
 			} else if err != nil {
 				assert.NotContains(t, err.Error(), "clean --completed")
 			}
 		})
 	}
 
-	// With no state on this machine the refusal says nothing of one.
+	// With no state on this machine the finding says nothing of one.
 	err := refuseCompletedResume(ctx, &fakeHead{}, "b", "p", "refuse-1756-none")
-	require.Error(t, err)
+	var done *CompletedUploadError
+	require.ErrorAs(t, err, &done)
+	assert.Empty(t, done.Note)
+	assert.NoError(t, done.MarkErr)
 	assert.NotContains(t, err.Error(), "resume state")
 	assert.False(t, resume.StateExists("refuse-1756-none"))
 }

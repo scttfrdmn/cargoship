@@ -42,7 +42,10 @@ one of those refusals.
   upload starts under a new ID, and the partial upload stays in S3, billed.
 - **`--resume`** resumes the interrupted upload of the same source and
   destination without asking, whatever its age. With nothing to resume it starts
-  a new upload, so it is safe in a retry loop.
+  a new upload, so it is safe in a retry loop. If the upload it would resume
+  already completed, it says so and exits `0`, uploading nothing, as long as the
+  upload's local state is kept
+  ([below](#already-completed-nothing-to-resume)).
 - **`--force-restart`** ignores the saved state and starts a new upload.
 :::
 
@@ -88,29 +91,40 @@ resumes one without retyping the source and destination. See
   than 5 minutes old, since the upload may still be running. See
   [Deleting an interrupted upload](/guides/resuming#deleting-an-interrupted-upload).
 
-### "refusing to resume it": the upload already completed
+### "already completed": nothing to resume
 
 ```
-upload 20260721-a1b2c3d4 already completed (s3://…/manifest.json.gz exists); refusing to resume it, …
+✅ Upload 20260721-a1b2c3d4 already completed — nothing to resume: its final manifest s3://…/manifest.json.gz is stored.
+   Its local resume state is marked completed now, so nothing offers to resume it again, and `cargoship resume clean --completed` removes it.
 ```
 
-A finished upload can't be resumed: the resumed run would overwrite its chunks
-and manifest ([#904](https://github.com/scttfrdmn/cargoship/issues/904)). Its
-local resume state was left by a run that stopped after it stored the manifest
-and before it removed the state (`kill -9`, the OOM killer, a crash, a closed SSH
-session). Since v0.52.0 the refusal marks that state completed and says so, so
+A finished upload isn't resumed: the resumed run would overwrite its chunks and
+manifest ([#904](https://github.com/scttfrdmn/cargoship/issues/904)). Its local
+resume state was left by a run that stopped after it stored the manifest and
+before it removed the state (`kill -9`, the OOM killer, a crash, a closed SSH
+session). Since v0.52.0 the resume marks that state completed and says so, so
 nothing offers to resume the upload again
-([#1756](https://github.com/scttfrdmn/cargoship/issues/1756)):
+([#1756](https://github.com/scttfrdmn/cargoship/issues/1756)), and exits `0`:
+there is nothing to resume, so a retry loop around `upload --resume` ends
+([#1786](https://github.com/scttfrdmn/cargoship/pull/1786)). `upload --json`
+prints the upload's `upload_id` and `manifest_key`, with
+`"already_completed": true`.
 
 1. An upload is killed after its final manifest is stored.
 2. A later run offers to resume it, from the state it left.
-3. The resume is refused as above, and the state is marked completed.
-4. `cargoship resume clean --completed` removes the state.
+3. The resume finds the upload complete, as above, marks the state completed
+   and exits `0`. `cargoship resume <upload-id>` and `create upload --resume`
+   do the same.
+4. Another `upload --resume` says the same while the state is kept. It doesn't
+   start a new upload of the source.
+5. `cargoship resume clean --completed` removes the state.
 
 Before v0.52.0 the state wasn't marked, so `resume clean --completed` didn't
-remove it. If the refusal says the state couldn't be marked, delete the state
-file it names. To upload the source again as a new version, use
-`--force-restart`.
+remove it, and the resume was refused with "refusing to resume it" and exit
+`1`. If the run warns that the state couldn't be marked, delete the files it
+names: the state file, and the parent snapshot beside it if there is one. To
+upload the source again as a new upload, run the command without `--resume`,
+or with `--force-restart`.
 
 ### "cleanup incomplete": a failed upload left objects behind
 
@@ -149,7 +163,7 @@ then run it again without `--dry-run`.
 
 ```
 ⚠️  Upload 20260721-a1b2c3d4: the final manifest is unconfirmed
-Error: the final manifest s3://my-bucket/archives/uploads/20260721-a1b2c3d4/manifest.json.gz may or may not be stored: its write failed (…), and reading it back failed (…). Nothing was deleted, so every object it would name is kept. Run the same command with --resume: it writes the manifest if it isn't stored, and refuses with "already completed" if it is, and the upload is then complete
+Error: the final manifest s3://my-bucket/archives/uploads/20260721-a1b2c3d4/manifest.json.gz may or may not be stored: its write failed (…), and reading it back failed (…). Nothing was deleted, so every object it would name is kept. Run the same command with --resume: it writes the manifest if it isn't stored, and if it is, says the upload already completed, which it then is
 ```
 
 A write can fail after S3 stored it: the response, and the response to every
@@ -168,8 +182,8 @@ or the write's own check found another upload's manifest at the key.
 - **The key can't be read back either**: the run deletes nothing, keeps its
   resume state, prints the message above on stderr and exits `1`. After
   `upload` (or `create upload`), run the same command with `--resume`. It
-  writes the manifest if it isn't stored, and refuses with "already completed"
-  if it is: the upload is then complete. After `cargoship resume <upload-id>`,
+  writes the manifest if it isn't stored, and if it is, says "already
+  completed — nothing to resume" and exits `0`: the upload is then complete. After `cargoship resume <upload-id>`,
   run it again. After `sync`, run `sync` again. If the manifest is stored, it
   finds that version; if not, it uploads the changes again, and the first run's
   objects stay under `uploads/<upload-id>/` with no manifest, for

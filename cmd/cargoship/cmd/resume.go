@@ -151,6 +151,9 @@ Each state file contains upload progress, configuration, and file hashes.
 			role := parentRole{resumed: state.UploadID, cycle: cycleOf(state),
 				again: fmt.Sprintf("run `cargoship resume %s` again", state.UploadID)}
 			if err := refuseCompletedResume(ctx, s3Client, state); err != nil { // #1625 review round 3
+				if completedResume(cmd.OutOrStdout(), cmd.ErrOrStderr(), err) != nil {
+					return nil // #1786 review round 2
+				}
 				return err
 			}
 			parent, numbered, err := resumeChecks(ctx, cmd.ErrOrStderr(), s3Client, readKMS, state, role, nil)
@@ -161,6 +164,9 @@ Each state file contains upload progress, configuration, and file hashes.
 			fmt.Printf("\n🔄 Resuming — already-uploaded chunks will be skipped.\n\n")
 			pipe, err := pipeline.NewPipeline(newResumePipelineConfig(state, incrementalGuard(parent, s3Client, role, numbered), kmsClient))
 			if err != nil {
+				if completedResume(cmd.OutOrStdout(), cmd.ErrOrStderr(), err) != nil {
+					return nil // completed since the check above
+				}
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}
 			result, err := pipe.Run(ctx, state.SourceDir)
@@ -187,7 +193,7 @@ Each state file contains upload progress, configuration, and file hashes.
 				// error, so this one isn't hidden behind the line below.
 				if u := unconfirmedManifest(result); u != nil {
 					return fmt.Errorf("%w. Run cargoship resume %s again: it writes the manifest if it isn't stored, "+
-						"and refuses with \"already completed\" if it is, and the upload is then complete", u, uploadID)
+						"and if it is, says the upload already completed, which it then is", u, uploadID)
 				}
 				return fmt.Errorf("resume did not complete successfully")
 			}
@@ -416,11 +422,13 @@ func abandonResumeThen(err error, state *resume.UploadState, then string) error 
 	return fmt.Errorf("%w. Upload %s can't be resumed, so its local resume state was removed; %s", err, state.UploadID, del)
 }
 
-// refuseCompletedResume refuses a resume of state's upload when it already
-// completed, its final manifest stored, as the pipeline refuses it (#904):
-// a resumed run would overwrite its chunks and manifest. A HEAD that fails
-// other than with NotFound refuses it too, as the pipeline's does, since it
-// can't rule that out.
+// refuseCompletedResume returns a *pipeline.CompletedUploadError when state's
+// upload already completed, its final manifest stored, as the pipeline does
+// (#904): a resumed run would overwrite its chunks and manifest, and there is
+// nothing to resume. A HEAD that fails other than with NotFound returns its
+// error, as the pipeline's does, since it can't rule that out, and marks
+// nothing (#1786 review round 2). The caller reports the upload complete and
+// succeeds (completedResume).
 //
 // #1625 review round 3: both resumes run it before resumeChecks, which judge
 // the upload as an interrupted one. A complete upload whose resume state was
@@ -429,21 +437,14 @@ func abandonResumeThen(err error, state *resume.UploadState, then string) error 
 // the version it builds on, and the refusal removed its state and said to
 // delete what it stored: `cargoship delete` then removed a complete version.
 //
-// #1756: a refusal marks the upload's local resume state completed
+// #1756: the upload's local resume state is marked completed
 // (resume.MarkFoundCompleted), so `resume clean --completed` removes it.
 func refuseCompletedResume(ctx context.Context, client manifest.S3ObjectReader, state *resume.UploadState) error {
 	for _, key := range manifest.ManifestObjectKeys(state.Prefix, state.UploadID) {
 		_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(state.Bucket), Key: aws.String(key)})
 		switch {
 		case err == nil:
-			refusal := fmt.Sprintf("upload %s already completed (s3://%s/%s exists); refusing to resume it, since a "+
-				"resumed run would overwrite its chunks and manifest", state.UploadID, state.Bucket, key)
-			// #1756: and its local state, which a run killed before it
-			// removed it left, is marked completed.
-			if note := resume.MarkFoundCompleted(state.UploadID); note != "" {
-				refusal += ". " + note
-			}
-			return errors.New(refusal)
+			return pipeline.FoundCompleted(state.UploadID, state.Bucket, key, state.IsComplete())
 		case !manifest.IsNotFound(err):
 			return fmt.Errorf("check whether upload %s already completed (s3://%s/%s; HeadObject on a missing key "+
 				"returns 403 without s3:ListBucket): %w", state.UploadID, state.Bucket, key, err)
@@ -452,15 +453,41 @@ func refuseCompletedResume(ctx context.Context, client manifest.S3ObjectReader, 
 	return nil
 }
 
+// completedResume reports err when it is a resume's finding that its upload
+// already completed (pipeline.CompletedUploadError), and returns it: there is
+// nothing to resume, so the command succeeds (#1786 review round 2), as
+// `cargoship resume ID` does for a state marked completed. It refused with
+// exit 1, so a retry loop around `upload --resume` never ended. A state that
+// couldn't be marked completed is a warning, on stderr, with the files to
+// delete. It returns nil for any other err.
+func completedResume(out, warn io.Writer, err error) *pipeline.CompletedUploadError {
+	var done *pipeline.CompletedUploadError
+	if !errors.As(err, &done) {
+		return nil
+	}
+	_, _ = fmt.Fprintf(out, "\n✅ Upload %s already completed — nothing to resume: its final manifest s3://%s/%s is stored.\n",
+		done.UploadID, done.Bucket, done.Key)
+	if done.Note != "" {
+		_, _ = fmt.Fprintf(out, "   %s.\n", done.Note)
+	}
+	if done.MarkErr != nil {
+		_, _ = fmt.Fprintf(warn, "⚠️  Warning: %v\n", done.MarkErr)
+	}
+	return done
+}
+
 // resumeChecks runs the checks a resume of state's interrupted upload makes
 // before it uploads anything, for `cargoship resume` and `upload --resume`
 // alike (#1625): the version it builds on, against the snapshot the upload
 // saved when it started (resumedParent), and its version number
 // (versionCheck). It returns that version's check and the number's, to
 // run again just before the manifest is written (incrementalGuard); each is
-// nil when there is nothing to check. A refusal removes the local state,
-// which can't be resumed (abandonResume). The caller runs
-// refuseCompletedResume first: these checks judge an interrupted upload.
+// nil when there is nothing to check. Only a refusal that shows the resume
+// can't complete removes the local state (abandonResume): the version it
+// builds on changed, or lost data to a delete (resumeParentRefusal), or
+// another upload holds its version number. Any other refusal keeps the state,
+// to resume once the check can run. The caller runs refuseCompletedResume
+// first: these checks judge an interrupted upload.
 //
 // readKMS reads the destination's versions, also when the resumed upload
 // isn't encrypted (#1625 review): one that is may hold its version number.

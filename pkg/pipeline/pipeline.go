@@ -581,10 +581,56 @@ func (p *Pipeline) directForWorkload(rootPath string, fileCount, totalSize int64
 	return true, nil
 }
 
-// refuseCompletedResume returns an error if uploadID already has a final manifest
-// (#904). An error other than not-found also stops the resume, since it means the
-// check could not rule out overwriting a completed upload. #1756: a refusal
-// marks the upload's local resume state completed (resume.MarkFoundCompleted).
+// ErrUploadCompleted is what a resume of an upload that already completed,
+// its final manifest stored, returns as a *CompletedUploadError: NewPipeline,
+// and the CLI's own check before it. A resumed run would overwrite its chunks
+// and manifest (#904), and there is nothing to resume, so a command reports it
+// and succeeds (#1786 review round 2). It was a refusal, exit 1.
+var ErrUploadCompleted = errors.New("already completed — nothing to resume")
+
+// CompletedUploadError is ErrUploadCompleted for one upload.
+type CompletedUploadError struct {
+	UploadID string
+	// Bucket and Key are where the upload's final manifest is stored.
+	Bucket, Key string
+	// Note is what to say of the upload's local resume state (#1756): it is
+	// marked completed now, or "" with none on this machine. MarkErr is set
+	// instead when the state couldn't be marked, and names the files to
+	// delete.
+	Note    string
+	MarkErr error
+}
+
+// Error says the upload is complete, and what was found of its state.
+func (e *CompletedUploadError) Error() string {
+	msg := fmt.Sprintf("upload %s %s (s3://%s/%s exists)", e.UploadID, ErrUploadCompleted, e.Bucket, e.Key)
+	if e.MarkErr != nil {
+		msg += "; " + e.MarkErr.Error()
+	}
+	return msg
+}
+
+// Unwrap returns ErrUploadCompleted.
+func (e *CompletedUploadError) Unwrap() error { return ErrUploadCompleted }
+
+// FoundCompleted is the CompletedUploadError of uploadID, whose final manifest
+// is stored at s3://bucket/key, after marking the upload's local resume state
+// completed (resume.MarkFoundCompleted, #1756): a run killed before it removed
+// the state left it. A state already marked is said to be.
+func FoundCompleted(uploadID, bucket, key string, marked bool) *CompletedUploadError {
+	done := &CompletedUploadError{UploadID: uploadID, Bucket: bucket, Key: key}
+	if marked {
+		done.Note = "Its local resume state is marked completed, and `cargoship resume clean --completed` removes it"
+		return done
+	}
+	done.Note, done.MarkErr = resume.MarkFoundCompleted(uploadID)
+	return done
+}
+
+// refuseCompletedResume returns a *CompletedUploadError if uploadID already has
+// a final manifest (#904). An error other than not-found also stops the resume,
+// since it means the check could not rule out overwriting a completed upload,
+// and marks nothing.
 func refuseCompletedResume(ctx context.Context, client headObjectAPI, bucket, prefix, uploadID string) error {
 	// #1012: every location a final manifest may have, current and legacy. The
 	// keys were built from the prefix as given, so at a bucket root this checked
@@ -592,14 +638,7 @@ func refuseCompletedResume(ctx context.Context, client headObjectAPI, bucket, pr
 	for _, key := range manifest.ManifestObjectKeys(prefix, uploadID) {
 		_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
 		if err == nil {
-			refusal := fmt.Sprintf("upload %s already completed (s3://%s/%s exists); refusing to resume it, "+
-				"since a resumed run would overwrite its chunks and manifest", uploadID, bucket, key)
-			// #1756: and its local state, which a run killed before it
-			// removed it left, is marked completed.
-			if note := resume.MarkFoundCompleted(uploadID); note != "" {
-				refusal += ". " + note
-			}
-			return errors.New(refusal)
+			return FoundCompleted(uploadID, bucket, key, false)
 		}
 		if !isNoSuchKeyErr(err) {
 			return fmt.Errorf("check whether upload %s already completed (s3://%s/%s; HeadObject on a missing key "+
