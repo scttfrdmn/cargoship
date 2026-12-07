@@ -133,10 +133,20 @@ func TestCycleOf(t *testing.T) {
 		want     string
 	}{
 		{"no settings", nil, ""},
-		{"an upload --incremental", &resume.UploadSettings{PreviousUploadID: "p"}, ""},
+		{"an upload --incremental", &resume.UploadSettings{PreviousUploadID: "p", AllowMixedRoots: new(bool)}, ""},
+		{"an upload that builds on no version", &resume.UploadSettings{}, ""},
+		// #1848 item 1: an upload's or a cycle's, which a state of then doesn't say.
+		{"a state saved before v0.52.0 with no deletions", &resume.UploadSettings{PreviousUploadID: "p"}, cycleUnrecorded},
 		{"a sync cycle", &resume.UploadSettings{PreviousUploadID: "p", Cycle: resume.CycleSync}, resume.CycleSync},
 		{"a ghostship cycle", &resume.UploadSettings{PreviousUploadID: "p", Cycle: resume.CycleGhostship}, resume.CycleGhostship},
 		{"a cycle saved before the cycle was recorded", &resume.UploadSettings{DeletedPaths: []string{"d"}}, cycleUnknown},
+		// #1910 review round 2: a full version of a dataset, which only a
+		// cycle saved before v0.52.0 (`sync --force`, or a ghostship full
+		// re-upload): an upload numbers a version only on a parent.
+		{"a full version of a dataset saved before v0.52.0",
+			&resume.UploadSettings{DatasetID: "d", VersionOrdinal: 3}, cycleUnknown},
+		{"the first version of a dataset", &resume.UploadSettings{DatasetID: "d", VersionOrdinal: 1}, ""},
+		{"a full version with no dataset", &resume.UploadSettings{VersionOrdinal: 3}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, cycleOf(&resume.UploadState{Settings: tc.settings}))

@@ -9,6 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -560,52 +564,96 @@ func TestShowCurrentPolicyLogic(t *testing.T) {
 	assert.Contains(t, expirationMsg, "Expiration: After 365 days")
 }
 
-// Test actual function execution to improve coverage
+// deniedLifecycleBucket is a bucket whose lifecycle configuration this
+// identity may not read or write.
+type deniedLifecycleBucket struct{}
+
+var errLifecycleDenied = &smithy.GenericAPIError{Code: "AccessDenied", Message: "cargoship-test access denied"}
+
+func (deniedLifecycleBucket) PutBucketLifecycleConfiguration(context.Context, *s3.PutBucketLifecycleConfigurationInput, ...func(*s3.Options)) (*s3.PutBucketLifecycleConfigurationOutput, error) {
+	return nil, errLifecycleDenied
+}
+
+func (deniedLifecycleBucket) GetBucketLifecycleConfiguration(context.Context, *s3.GetBucketLifecycleConfigurationInput, ...func(*s3.Options)) (*s3.GetBucketLifecycleConfigurationOutput, error) {
+	return nil, errLifecycleDenied
+}
+
+func (deniedLifecycleBucket) DeleteBucketLifecycle(context.Context, *s3.DeleteBucketLifecycleInput, ...func(*s3.Options)) (*s3.DeleteBucketLifecycleOutput, error) {
+	return nil, errLifecycleDenied
+}
+
+// TestShowCurrentPolicyExecution: `lifecycle` with no other flag shows the
+// bucket's rules, says when it has none, and fails when it can't read them.
+// #870: it used a nil client and recovered the panic, which on Windows is an
+// access violation recovered mid-run.
 func TestShowCurrentPolicyExecution(t *testing.T) {
-	// Create a manager with nil client - this will cause a panic that we need to catch
-	manager := lifecycle.NewManager(nil, "test-bucket")
-	ctx := context.Background()
-
-	// Use defer/recover to catch panic from nil client
-	defer func() {
-		if r := recover(); r != nil {
-			// Expected panic due to nil client - this means we exercised the showCurrentPolicy function
-			t.Logf("Caught expected panic: %v", r)
-		}
-	}()
-
-	// Test the function - this will panic due to nil client, but will exercise the code path
-	err := showCurrentPolicy(ctx, manager)
-
-	// If we get here without panic, expect an error
-	if err == nil {
-		t.Error("Expected error when using nil client")
+	orig := lifecycleBucket
+	lifecycleBucket = "test-bucket"
+	t.Cleanup(func() { lifecycleBucket = orig })
+	rules := []types.LifecycleRule{
+		{
+			ID: aws.String("cargoship-archive"), Status: types.ExpirationStatusEnabled,
+			Filter:      &types.LifecycleRuleFilter{Prefix: aws.String("backup/")},
+			Transitions: []types.Transition{{Days: aws.Int32(30), StorageClass: types.TransitionStorageClassGlacierIr}},
+			Expiration:  &types.LifecycleExpiration{Days: aws.Int32(365)},
+		},
+		{
+			ID: aws.String("team-logs"), Status: types.ExpirationStatusDisabled,
+			Filter: &types.LifecycleRuleFilter{And: &types.LifecycleRuleAndOperator{
+				Prefix: aws.String("logs/"),
+				Tags:   []types.Tag{{Key: aws.String("team"), Value: aws.String("finance")}},
+			}},
+		},
+	}
+	for _, tc := range []struct {
+		name   string
+		client lifecycle.S3Client
+		says   []string
+		err    string
+	}{
+		{name: "no configuration", client: &fakeLifecycleBucket{},
+			says: []string{"No lifecycle policy configured for this bucket."}},
+		{name: "its rules", client: &fakeLifecycleBucket{has: true, rules: rules}, says: []string{
+			"Active lifecycle policy found", "Rules: 2",
+			"🔧 Rule 1: cargoship-archive", "Status: Enabled", "Prefix: backup/",
+			"After 30 days → GLACIER_IR", "Expiration: After 365 days",
+			"🔧 Rule 2: team-logs", "Status: Disabled", "Prefix: logs/", "Tag: team = finance",
+		}},
+		{name: "the read is denied", client: deniedLifecycleBucket{}, err: "failed to get current policy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var err error
+			out := captureStdout(t, func() { err = showCurrentPolicy(context.Background(), lifecycle.NewManager(tc.client, "test-bucket")) })
+			assert.Contains(t, out, "Current lifecycle policy for bucket: test-bucket")
+			if tc.err != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.err)
+				assert.ErrorIs(t, err, errLifecycleDenied)
+				assert.NotContains(t, out, "No lifecycle policy configured", "a denied read isn't a bucket without rules")
+				return
+			}
+			require.NoError(t, err)
+			for _, s := range tc.says {
+				assert.Contains(t, out, s)
+			}
+		})
 	}
 }
 
+// TestExportLifecyclePolicyExecution: an export whose read of the bucket's
+// rules is denied fails, and writes no file. #870: it used a nil client and
+// recovered the panic. The export itself is TestLifecycleExport_RoundTrips'.
 func TestExportLifecyclePolicyExecution(t *testing.T) {
-	// Create a manager with nil client
-	manager := lifecycle.NewManager(nil, "test-bucket")
-	ctx := context.Background()
-
-	// Create temp file for export
-	tmpFile := filepath.Join(t.TempDir(), "exported-policy.json")
-
-	// Use defer/recover to catch panic from nil client
-	defer func() {
-		if r := recover(); r != nil {
-			// Expected panic due to nil client - this means we exercised the exportLifecyclePolicy function
-			t.Logf("Caught expected panic: %v", r)
-		}
-	}()
-
-	// Test the function - this will panic with the nil client, but will exercise the code path
-	err := exportLifecyclePolicy(ctx, manager, tmpFile)
-
-	// If we get here without panic, expect an error
-	if err == nil {
-		t.Error("Expected error when using nil client")
-	}
+	file := filepath.Join(t.TempDir(), "exported-policy.json")
+	var err error
+	_ = captureStdout(t, func() {
+		err = exportLifecyclePolicy(context.Background(), lifecycle.NewManager(deniedLifecycleBucket{}, "test-bucket"), file)
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to export policy")
+	assert.ErrorIs(t, err, errLifecycleDenied)
+	_, serr := os.Stat(file)
+	assert.True(t, os.IsNotExist(serr), "no file is written: %v", serr)
 }
 
 func TestImportLifecyclePolicyExecution(t *testing.T) {
