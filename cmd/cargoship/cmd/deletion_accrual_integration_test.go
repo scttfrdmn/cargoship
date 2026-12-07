@@ -283,6 +283,85 @@ func TestGhostshipPurge_ClosesAnUploadRecordedWithNoLocation(t *testing.T) {
 	assertReconciled(t)
 }
 
+// mirroredUpload records y, an upload under other/ recorded as releases
+// before #1472 recorded uploads, with no location, and x, a direct upload to
+// prefix in project p of a tree that holds a copy of y's root, as a backup
+// of a local mirror of a bucket does: x stores
+// <prefix>/uploads/<x>/files/uploads/<y>/f.txt (#1941 review r3, F1).
+func (e *uploadEmulator) mirroredUpload(t *testing.T, prefix string) (x, y string) {
+	t.Helper()
+	t.Setenv("AWS_ENDPOINT_URL_PRICING", "http://127.0.0.1:1") // the table's prices
+	y = e.unlocatedUpload(t, writeSourceTree(t, map[string]string{"f.txt": "cargoship-test 1941 r3 y\n"}), "other", "other")
+	src := writeSourceTree(t, map[string]string{"uploads/" + y + "/f.txt": "cargoship-test 1941 r3 a mirror of y\n"})
+	x = e.uploadedIDWith(t, src, prefix, "--project", "p")
+	require.Contains(t, e.keys(t, prefix), prefix+"/uploads/"+x+"/files/uploads/"+y+"/f.txt", "a direct upload")
+	require.Len(t, openEntriesOf(t, x), 1)
+	require.Len(t, openEntriesOf(t, y), 1)
+	return x, y
+}
+
+// TestDeletions_AKeyUnderAnUploadsRootIsThatUploads: a key under x's root is
+// x's object, whatever its name holds below it. A scuttle or a delete of x
+// that deletes x's copy of y's root, uploads/<y>/ among x's files, closes x
+// and leaves y, whose own objects are still stored, open (#1941 review r3,
+// F1).
+func TestDeletions_AKeyUnderAnUploadsRootIsThatUploads(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  func(e *uploadEmulator, x string) (string, error)
+	}{
+		{"scuttle", func(e *uploadEmulator, _ string) (string, error) {
+			return runOut(t, NewScuttleCmd(), "--bucket", e.bucket, "--prefix", "sc", "--force", "--region", testRegion)
+		}},
+		{"delete", func(e *uploadEmulator, x string) (string, error) {
+			return runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/sc/uploads/"+x, "--yes", "--region", testRegion)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			x, y := e.mirroredUpload(t, "sc")
+			out, err := tc.run(e, x)
+			require.NoError(t, err, out)
+			assert.Contains(t, out, "Budget store: closed 1 accrual entry of what was deleted")
+			assert.Empty(t, openEntriesOf(t, x))
+			assert.Len(t, openEntriesOf(t, y), 1, "y's own objects are stored under other/")
+			assert.Empty(t, closesOf(t, y)[cargoconfig.StorageClassStandard])
+			assert.NotEmpty(t, e.keys(t, "other"))
+		})
+	}
+}
+
+// TestDeletions_AnUploadUnderAPrefixNamedUploads: a prefix may hold a
+// segment named uploads (uploads/2024/), which isn't an upload's root, so a
+// key's first uploads/<id>/ isn't always its upload's: a scuttle or a delete
+// of x under uploads/2024 closes x (#1941 review r3, F1).
+func TestDeletions_AnUploadUnderAPrefixNamedUploads(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  func(e *uploadEmulator, x string) (string, error)
+	}{
+		{"scuttle", func(e *uploadEmulator, _ string) (string, error) {
+			return runOut(t, NewScuttleCmd(), "--bucket", e.bucket, "--prefix", "uploads/2024", "--force", "--region", testRegion)
+		}},
+		{"delete", func(e *uploadEmulator, x string) (string, error) {
+			return runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/uploads/2024/uploads/"+x, "--yes", "--region", testRegion)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			deletionStore(t)
+			src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1941 r3 uploads/2024\n"})
+			x := e.uploadedIDWith(t, src, "uploads/2024", "--project", "p")
+			require.Len(t, openEntriesOf(t, x), 1)
+			out, err := tc.run(e, x)
+			require.NoError(t, err, out)
+			assert.Contains(t, out, "Budget store: closed 1 accrual entry of what was deleted")
+			assert.Empty(t, openEntriesOf(t, x))
+			assertReconciled(t)
+		})
+	}
+}
+
 // TestDelete_WarnsOfTheBudgetsItsEarlyDeletionTakesOver: a delete whose
 // early deletion takes the project's cost budget, and the global one, over
 // their limits says so, naming each, its limit and the total it is at; and

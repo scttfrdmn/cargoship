@@ -711,18 +711,28 @@ stops accruing there:
   whose data is left is closed in full.
 - Data deleted before its storage class's minimum storage duration ends books
   the rest of the minimum at the deletion, as S3 charges it. For example,
-  STANDARD_IA has 30 days and GLACIER_IR 90. The `Budget store:` line gives
-  it net, as budgets count it, with list and savings beside it when contract
-  pricing is configured.
+  STANDARD_IA and ONEZONE_IA have 30 days and GLACIER_IR 90. The
+  `Budget store:` line gives it net, as budgets count it, with list and
+  savings beside it when contract pricing is configured.
 - When that early deletion takes a project's cost budget, or the global one,
   over its limit, the command warns, naming the budget, its limit and what
   its window has accrued, as `budget status` gives it. It never refuses the
-  deletion.
+  deletion. Only a budget whose window holds the deletion is judged: a fixed
+  window that has ended, or hasn't started, doesn't count it.
 - The uploads it closes are those the deleted objects belong to, not only
   the ones it set out to delete. A version's compacted manifest names objects
   of the versions an earlier prune deleted, so a prune or delete of it closes
   what it deletes of theirs too. `scuttle` and the purge close every upload
   under the prefix they delete.
+- An object belongs to the upload whose root it is under, the outermost
+  `uploads/<id>/` in its key that is an upload: one with an open entry, or
+  whose manifest is listed. A direct upload of a local copy of a CargoShip
+  bucket stores `uploads/<x>/files/uploads/<y>/f.txt`, which is x's: deleting
+  it closes x, and leaves y open. A prefix may hold a segment named
+  `uploads` (`uploads/2024/uploads/<x>/`), which isn't an upload. The one
+  case it can't tell is an upload with neither an entry nor a listed
+  manifest that holds such a copy; deleting the copy then closes the copied
+  upload's entry.
 - An entry is matched by its upload ID and its location. One recorded under
   another location stands for another copy, and is left. An entry recorded
   with no location, as uploads were before v0.52.0, is matched by its upload

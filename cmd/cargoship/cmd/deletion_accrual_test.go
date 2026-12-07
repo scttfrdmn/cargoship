@@ -209,9 +209,10 @@ func TestConfirmedKeys(t *testing.T) {
 	}
 }
 
-// TestUploadsOfKey: a deletion records the uploads the keys it deleted are
-// objects of (#1941 review), at any depth under what it deletes, and a
-// writer's before #1012 as its prefix's.
+// TestUploadsOfKey: the uploads a key may be an object of (#1941 review),
+// at any depth under what a deletion deletes, outermost first, and a
+// writer's before #1012 as its prefix's. Which one it is an object of is
+// uploadOwners' (TestUploadOwners).
 func TestUploadsOfKey(t *testing.T) {
 	tests := []struct {
 		key  string
@@ -222,9 +223,10 @@ func TestUploadsOfKey(t *testing.T) {
 		{"uploads/u1/manifest.json.gz", []uploadAt{{"", "u1"}}},
 		{"/uploads/u1/manifest.json.gz", []uploadAt{{"", "u1"}}},
 		{"nas/writers/w1/uploads/u2/files/a.txt", []uploadAt{{"nas/writers/w1", "u2"}}},
-		// A segment named uploads in an object's name: each reading, the one
-		// that isn't an upload matching no entry.
+		// A segment named uploads in an object's name, or in a prefix: each
+		// candidate, outermost first.
 		{"p/uploads/u1/files/uploads/2024/a.txt", []uploadAt{{"p", "u1"}, {"p/uploads/u1/files", "2024"}}},
+		{"uploads/2024/uploads/u1/files/a.txt", []uploadAt{{"", "2024"}, {"uploads/2024", "u1"}}},
 		{"p/myuploads/u1/a.txt", nil},
 		{"p/uploads/u1", nil},
 		{"p/uploads/u1/", nil},
@@ -251,16 +253,65 @@ func TestWithUploadsOf(t *testing.T) {
 	assert.Equal(t, []uploadAt{{"p", "u3"}, {"p", "u1"}, {"p", "u2"}}, got)
 }
 
-// TestByUpload: a listing divided by the uploads its objects are objects of.
+// TestByUpload: a listing divided by the upload each object is an object
+// of, each in one, and an object that is none's left out.
 func TestByUpload(t *testing.T) {
 	a := listedObject{"STANDARD", 1}
+	owners := newUploadOwners(map[string]bool{"u1": true, "u10": true, "y": true})
 	got := byUpload(map[string]listedObject{
 		"p/uploads/u1/files/a.txt": a, "p//uploads/u1/files/b.txt": a, "p/uploads/u10/files/a.txt": a, "p/notes.txt": a,
-	})
+		"p/uploads/u1/files/uploads/y/f.txt": a, "p/uploads/u9/files/a.txt": a,
+	}, owners)
 	assert.Equal(t, map[uploadAt]map[string]listedObject{
-		{"p", "u1"}:  {"p/uploads/u1/files/a.txt": a, "p//uploads/u1/files/b.txt": a},
+		{"p", "u1"}:  {"p/uploads/u1/files/a.txt": a, "p//uploads/u1/files/b.txt": a, "p/uploads/u1/files/uploads/y/f.txt": a},
 		{"p", "u10"}: {"p/uploads/u10/files/a.txt": a},
 	}, got)
+}
+
+// TestUploadOwners: a key is the object of the outermost upload it may be
+// one of that has an open entry, or whose final manifest is listed; a key
+// under an upload's root is that upload's, whatever its name holds below it
+// (#1941 review r3).
+func TestUploadOwners(t *testing.T) {
+	a := listedObject{"STANDARD", 1}
+	tests := []struct {
+		name    string
+		tracked []string
+		listed  []string
+		key     string
+		want    uploadAt
+		none    bool
+	}{
+		{"a mirror of y's root in x's files is x's", []string{"x", "y"}, nil,
+			"sc/uploads/x/files/uploads/y/f.txt", uploadAt{"sc", "x"}, false},
+		{"and x's with no entry, by its manifest", []string{"y"}, []string{"sc/uploads/x/manifest.json.gz"},
+			"sc/uploads/x/files/uploads/y/f.txt", uploadAt{"sc", "x"}, false},
+		{"an encrypted manifest is one", []string{"y"}, []string{"sc/uploads/x/manifest.encrypted.json.gz"},
+			"sc/uploads/x/files/uploads/y/f.txt", uploadAt{"sc", "x"}, false},
+		{"a prefix named uploads/2024/ isn't an upload", []string{"x"}, nil,
+			"uploads/2024/uploads/x/files/a.txt", uploadAt{"uploads/2024", "x"}, false},
+		{"a manifest named in a file's path isn't x's", []string{"y"}, []string{"sc/uploads/x/files/manifest.json.gz"},
+			"sc/uploads/x/files/uploads/y/f.txt", uploadAt{"sc/uploads/x/files", "y"}, false},
+		{"an upload with neither entry nor manifest is taken for a prefix", []string{"y"}, nil,
+			"sc/uploads/x/files/uploads/y/f.txt", uploadAt{"sc/uploads/x/files", "y"}, false},
+		{"none of them an upload", nil, nil, "sc/uploads/x/files/a.txt", uploadAt{}, true},
+		{"no candidate", []string{"x"}, nil, "sc/notes.txt", uploadAt{}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tracked := map[string]bool{}
+			for _, id := range tt.tracked {
+				tracked[id] = true
+			}
+			listed := map[string]listedObject{}
+			for _, k := range tt.listed {
+				listed[k] = a
+			}
+			got, ok := newUploadOwners(tracked, listed).of(tt.key)
+			assert.Equal(t, !tt.none, ok)
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
 
 // TestUploadsWithOpenEntries: a deletion records the uploads the ledger has

@@ -153,16 +153,10 @@ func TestManager_BudgetOverruns(t *testing.T) {
 	}
 	require.NoError(t, m.SetProjectBudget("r", 0, 1, 0, 0)) // a volume quota, no cost limit
 	require.NoError(t, m.SetGlobalBudget(1000, 0, 0, 0))
-	accrued := func(p string) float64 {
-		t.Helper()
-		st, err := m.GetProjectBudgetStatus(p)
-		require.NoError(t, err)
-		require.NotNil(t, st.WindowAccrued)
-		return st.WindowAccrued.NetCost
-	}
-	was := accrued("p")
+	was := windowAccrued(t, m, "p").NetCost
 	require.Positive(t, was, "ten days of GLACIER_IR")
 
+	var bookings []Booking
 	booked := map[string]pricelist.Amount{}
 	for _, up := range []string{"up-a", "up-c"} {
 		rep, err := m.RecordDeletion(context.Background(), wholeDeletion(up))
@@ -170,23 +164,24 @@ func TestManager_BudgetOverruns(t *testing.T) {
 		require.Len(t, rep.Closed, 1)
 		c := rep.Closed[0]
 		require.Positive(t, c.EarlyDeletion.NetCost, "within GLACIER_IR's 90 days")
+		bookings = append(bookings, Booking{Project: c.Project, At: rep.At, Amount: c.EarlyDeletion})
 		booked[c.Project] = c.EarlyDeletion
 	}
 	early := booked["p"]
-	assert.Empty(t, m.BudgetOverruns(booked), "within every limit")
+	assert.Empty(t, m.BudgetOverruns(bookings), "within every limit")
 
 	// p's limit is between what it had accrued and what it has now; q's, which
 	// was booked nothing, and the global one are under what they had.
 	require.NoError(t, m.SetProjectBudget("p", was+early.NetCost/2, 0, 0, 0))
 	require.NoError(t, m.SetProjectBudget("q", 0.000001, 0, 0, 0))
 	require.NoError(t, m.SetGlobalBudget(0.000001, 0, 0, 0))
-	got := m.BudgetOverruns(booked)
+	got := m.BudgetOverruns(bookings)
 	require.Len(t, got, 2)
 	p, global := got[0], got[1]
 	assert.Equal(t, "p", p.Project)
 	assert.Equal(t, was+early.NetCost/2, p.Limit)
 	assert.Equal(t, early, p.Booked)
-	assert.InDelta(t, accrued("p"), p.Accrued.NetCost, 1e-9, "what budget status gives")
+	assert.InDelta(t, windowAccrued(t, m, "p").NetCost, p.Accrued.NetCost, 1e-9, "what budget status gives")
 	assert.True(t, p.Crossed, "it took p over")
 	st, err := m.GetProjectBudgetStatus("p")
 	require.NoError(t, err)
@@ -197,5 +192,103 @@ func TestManager_BudgetOverruns(t *testing.T) {
 	assert.InDelta(t, m.GetGlobalTeamBudgetStatus().WindowAccrued.NetCost, global.Accrued.NetCost, 1e-9)
 	assert.False(t, global.Crossed, "it was over before")
 
-	assert.Empty(t, m.BudgetOverruns(map[string]pricelist.Amount{"q": {}}), "booked nothing")
+	assert.Empty(t, m.BudgetOverruns([]Booking{{Project: "q", At: time.Now()}}), "booked nothing")
+}
+
+// windowAccrued is what project's budget window has accrued, as `budget
+// status` gives it.
+func windowAccrued(t *testing.T, m *Manager, project string) pricelist.Amount {
+	t.Helper()
+	st, err := m.GetProjectBudgetStatus(project)
+	require.NoError(t, err)
+	require.NotNil(t, st.WindowAccrued)
+	return *st.WindowAccrued
+}
+
+// TestManager_BudgetOverrunsInTheWindowOnly: an amount booked outside a
+// budget's window isn't in its window's total, so a fixed window that has
+// ended, or hasn't started, isn't judged by it (#1941 review r3, F2). The
+// window that ended had accrued over the limit, which the booking didn't do.
+func TestManager_BudgetOverrunsInTheWindowOnly(t *testing.T) {
+	now := time.Now().UTC()
+	day := func(d int) time.Time { return utcDay(now).AddDate(0, 0, d) }
+	for _, tc := range []struct {
+		name string
+		w    WindowSpec
+	}{
+		{"ended", WindowSpec{Type: WindowFixed, First: day(-10), Last: day(-3)}},
+		{"not started", WindowSpec{Type: WindowFixed, First: day(3), Last: day(20)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := locatedEntry("a", "p", config.StorageClassGlacierIR, gib, gib, 1)
+			e.Start, e.AccrueFrom = now.AddDate(0, 0, -10).Truncate(time.Second), now.AddDate(0, 0, -10).Truncate(time.Second)
+			store, _ := localTestStore(t)
+			seedAccrual(t, store, e)
+			m := testManager(t, store, nil)
+			big := 1000.0
+			_, err := m.UpdateProjectBudget("p", BudgetLimitsUpdate{MaxBudget: &big, Window: &tc.w})
+			require.NoError(t, err)
+			_, err = m.UpdateGlobalBudget(BudgetLimitsUpdate{MaxBudget: &big, Window: &tc.w})
+			require.NoError(t, err)
+			limit := max(windowAccrued(t, m, "p").NetCost/2, 0.000001)
+			_, err = m.UpdateProjectBudget("p", BudgetLimitsUpdate{MaxBudget: &limit})
+			require.NoError(t, err)
+			_, err = m.UpdateGlobalBudget(BudgetLimitsUpdate{MaxBudget: &limit})
+			require.NoError(t, err)
+
+			rep, err := m.RecordDeletion(context.Background(), wholeDeletion("up-a"))
+			require.NoError(t, err)
+			require.Len(t, rep.Closed, 1)
+			b := []Booking{{Project: "p", At: rep.At, Amount: rep.Closed[0].EarlyDeletion}}
+			require.Positive(t, b[0].Amount.NetCost)
+			assert.Empty(t, m.BudgetOverruns(b), "booked at %s, outside the window", rep.At)
+
+			// The same booking in a window that holds it is judged.
+			month := WindowSpec{Type: WindowMonthly}
+			_, err = m.UpdateProjectBudget("p", BudgetLimitsUpdate{Window: &month})
+			require.NoError(t, err)
+			tiny := 0.000001
+			_, err = m.UpdateProjectBudget("p", BudgetLimitsUpdate{MaxBudget: &tiny})
+			require.NoError(t, err)
+			got := m.BudgetOverruns(b)
+			require.Len(t, got, 1, "the global window still doesn't hold it")
+			assert.Equal(t, "p", got[0].Project)
+		})
+	}
+}
+
+// TestManager_BudgetOverrunsOnNet: a budget is judged on net cost, as
+// budgets count it, never on list (#1941 review r3): with contract savings,
+// a limit between the window's net and list totals isn't overrun, and a
+// booking that takes the net total over a limit the list total was already
+// over has crossed it.
+func TestManager_BudgetOverrunsOnNet(t *testing.T) {
+	start := time.Now().UTC().AddDate(0, 0, -10).Truncate(time.Second)
+	e := locatedEntry("a", "p", config.StorageClassGlacierIR, gib, gib, 1)
+	e.Start, e.AccrueFrom = start, start
+	require.Less(t, e.Rate.Net, e.Rate.List, "contract savings")
+	store, _ := localTestStore(t)
+	seedAccrual(t, store, e)
+	m := testManager(t, store, nil)
+	require.NoError(t, m.SetProjectBudget("p", 1000, 0, 0, 0))
+	before := windowAccrued(t, m, "p")
+	rep, err := m.RecordDeletion(context.Background(), wholeDeletion("up-a"))
+	require.NoError(t, err)
+	require.Len(t, rep.Closed, 1)
+	b := []Booking{{Project: "p", At: rep.At, Amount: rep.Closed[0].EarlyDeletion}}
+	after := windowAccrued(t, m, "p")
+	require.Less(t, after.NetCost, after.ListCost)
+
+	between := (after.NetCost + after.ListCost) / 2
+	require.NoError(t, m.SetProjectBudget("p", between, 0, 0, 0))
+	assert.Empty(t, m.BudgetOverruns(b), "under its limit on net, over it on list")
+
+	// Before the booking the window was under the limit on net and over it
+	// on list; after it, over on both.
+	crossed := (before.NetCost + before.ListCost) / 2
+	require.Less(t, crossed, after.NetCost)
+	require.NoError(t, m.SetProjectBudget("p", crossed, 0, 0, 0))
+	got := m.BudgetOverruns(b)
+	require.Len(t, got, 1)
+	assert.True(t, got[0].Crossed, "the booking took its net total over")
 }

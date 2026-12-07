@@ -5,12 +5,13 @@ package cmd
 // of its accrual entries (#1473), so deleted data stops accruing.
 //
 // The uploads recorded are those the keys it deletes are objects of
-// (uploadsOfKey), not only those it set out to delete (#1941 review): a
+// (uploadOwners), not only those it set out to delete (#1941 review): a
 // compacted manifest names objects under the roots of the versions an
 // earlier prune deleted, which a later prune or delete deletes through it,
 // and a scuttle deletes whatever is under its prefix, entries with no
 // location among them (recorded before v0.52.0), which the budget store
-// matches by upload ID. Each lists the uploads' roots just before it
+// matches by upload ID. A key is one upload's object, the one whose root it
+// is under (#1941 review r3). Each lists the uploads' roots just before it
 // deletes, and again after:
 //   - what it deleted of the upload is the data objects the listing before
 //     found that S3 confirmed deleted and the listing after doesn't find (one
@@ -64,15 +65,32 @@ func (u uploadAt) owns(key string) (under, data bool) {
 	return false, false
 }
 
-// uploadsOfKey is the uploads key may be an object of: for each uploads/<id>/
-// in it that starts a path segment and has a name after it, upload <id> at
-// the prefix before it, normalized, so that a writer's before #1012
-// (p//uploads/) is p's, as owns finds it. A prefix or an object's name with
-// a segment named uploads gives more than one; a deletion of one that isn't
-// an upload closes nothing, since no entry is of it.
+// uploadsOfKey is the uploads key may be an object of, outermost first: for
+// each uploads/<id>/ in it that starts a path segment and has a name after
+// it, upload <id> at the prefix before it, normalized, so that a writer's
+// before #1012 (p//uploads/) is p's, as owns finds it. A prefix or an
+// object's name with a segment named uploads gives more than one, of which
+// the key is one's object (uploadOwners): uploads/2024/uploads/<x>/a.txt is
+// x's, and so is <x>'s files/uploads/<y>/f.txt, not y's.
 func uploadsOfKey(key string) []uploadAt {
-	const seg = "uploads/"
 	var out []uploadAt
+	for _, c := range candidatesOfKey(key) {
+		out = append(out, c.upload)
+	}
+	return out
+}
+
+// keyCandidate is an upload a key may be an object of, and the key's name
+// under its root.
+type keyCandidate struct {
+	upload uploadAt
+	name   string
+}
+
+// candidatesOfKey is uploadsOfKey, with the key's name under each.
+func candidatesOfKey(key string) []keyCandidate {
+	const seg = "uploads/"
+	var out []keyCandidate
 	for i := 0; i < len(key); {
 		j := strings.Index(key[i:], seg)
 		if j < 0 {
@@ -80,13 +98,58 @@ func uploadsOfKey(key string) []uploadAt {
 		}
 		at := i + j
 		if at == 0 || key[at-1] == '/' {
-			if id, _, ok := manifest.UploadIDFromKey(key[:at+len(seg)], key); ok {
-				out = append(out, uploadAt{prefix: manifest.NormalizePrefix(key[:at]), id: id})
+			if id, name, ok := manifest.UploadIDFromKey(key[:at+len(seg)], key); ok {
+				out = append(out, keyCandidate{upload: uploadAt{prefix: manifest.NormalizePrefix(key[:at]), id: id}, name: name})
 			}
 		}
 		i = at + 1
 	}
 	return out
+}
+
+// uploadOwners says which upload a listed key is an object of: of those it
+// may be (uploadsOfKey), the outermost that is an upload, one the budget
+// store has an open entry of (tracked, by ID) or whose final manifest a
+// listing found. A key under an upload's root is that upload's object,
+// whatever its name holds below it: a direct upload of a local mirror of a
+// bucket stores <x>/files/uploads/<y>/f.txt, which is x's, and deleting it
+// leaves y, stored elsewhere, open (#1941 review r3). The first candidate
+// isn't always the upload, since a prefix may hold a segment named uploads
+// (uploads/2024/), and an upload ID's shape isn't checked. A key with no
+// candidate that is an upload is none's. A candidate with neither an entry
+// nor a manifest listed is taken for a prefix, so the one case it errs in is
+// an upload with neither (its manifest deleted, or not stored yet) holding a
+// copy of the root of an upload that has an open entry: a deletion of the
+// copy closes that entry.
+type uploadOwners struct {
+	tracked   map[string]bool
+	manifests map[uploadAt]bool
+}
+
+// newUploadOwners is the uploadOwners of tracked, and of the final manifests
+// listings found.
+func newUploadOwners(tracked map[string]bool, listings ...map[string]listedObject) uploadOwners {
+	o := uploadOwners{tracked: tracked, manifests: map[uploadAt]bool{}}
+	for _, l := range listings {
+		for k := range l {
+			for _, c := range candidatesOfKey(k) {
+				if isFinalManifestName(c.name) {
+					o.manifests[c.upload] = true
+				}
+			}
+		}
+	}
+	return o
+}
+
+// of is the upload key is an object of, and false when it is none's.
+func (o uploadOwners) of(key string) (uploadAt, bool) {
+	for _, u := range uploadsOfKey(key) {
+		if o.tracked[u.id] || o.manifests[u] {
+			return u, true
+		}
+	}
+	return uploadAt{}, false
 }
 
 // withUploadsOf is uploads, then every other upload keys are objects of
@@ -116,17 +179,19 @@ func withUploadsOf(uploads []uploadAt, keys []string) []uploadAt {
 	return append(out, more...)
 }
 
-// byUpload is objects divided by the uploads each is an object of
-// (uploadsOfKey).
-func byUpload(objects map[string]listedObject) map[uploadAt]map[string]listedObject {
+// byUpload is objects divided by the upload each is an object of (owners),
+// each in one; an object that is none's is left out.
+func byUpload(objects map[string]listedObject, owners uploadOwners) map[uploadAt]map[string]listedObject {
 	out := map[uploadAt]map[string]listedObject{}
 	for k, o := range objects {
-		for _, u := range uploadsOfKey(k) {
-			if out[u] == nil {
-				out[u] = map[string]listedObject{}
-			}
-			out[u][k] = o
+		u, ok := owners.of(k)
+		if !ok {
+			continue
 		}
+		if out[u] == nil {
+			out[u] = map[string]listedObject{}
+		}
+		out[u][k] = o
 	}
 	return out
 }
@@ -309,7 +374,8 @@ func (r *deletionRecord) record(ctx context.Context, w, errW io.Writer, confirme
 		done[k] = true
 	}
 	tracked := uploadsWithOpenEntries(mgr.AccrualLedger())
-	before, left := byUpload(r.before), byUpload(after)
+	owners := newUploadOwners(tracked, r.before, after)
+	before, left := byUpload(r.before, owners), byUpload(after, owners)
 	var ds []cost.AccrualDeletion
 	for _, u := range r.uploads {
 		if !tracked[u.id] {
@@ -348,7 +414,7 @@ func recordDeletionsWith(ctx context.Context, mgr *cost.Manager, w, errW io.Writ
 		reps = append(reps, rep)
 	}
 	printDeletions(w, errW, reps, "what was deleted", "the deleted uploads")
-	printOverruns(errW, mgr.BudgetOverruns(earlyDeletionByProject(reps)), "the early deletion it booked")
+	printOverruns(errW, mgr.BudgetOverruns(earlyDeletionBookings(reps)), "the early deletion it booked")
 }
 
 // printDeletions says on w what reps closed, of what (what was deleted),
@@ -389,12 +455,13 @@ func printDeletions(w, errW io.Writer, reps []cost.DeletionReport, what, whose s
 	}
 }
 
-// earlyDeletionByProject is the early deletion reps booked, by project.
-func earlyDeletionByProject(reps []cost.DeletionReport) map[string]pricelist.Amount {
-	out := map[string]pricelist.Amount{}
+// earlyDeletionBookings is the early deletion reps booked, by project, each
+// at its deletion's time, which a budget's window holds or doesn't.
+func earlyDeletionBookings(reps []cost.DeletionReport) []cost.Booking {
+	var out []cost.Booking
 	for _, rep := range reps {
 		for _, c := range rep.Closed {
-			out[c.Project] = out[c.Project].Plus(c.EarlyDeletion)
+			out = append(out, cost.Booking{Project: c.Project, At: rep.At, Amount: c.EarlyDeletion})
 		}
 	}
 	return out
