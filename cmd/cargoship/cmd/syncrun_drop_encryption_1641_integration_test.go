@@ -45,7 +45,9 @@ func TestRunOneSync_EncryptionDowngradeIsRefusedAtExpiry(t *testing.T) {
 	require.Error(t, err, "the full version at expiry continues the encrypted dataset, so it is refused too")
 	t.Log(err)
 	assert.ErrorIs(t, err, ErrUsage)
-	assert.Contains(t, err.Error(), "upload "+first.Result.UploadID)
+	assert.Contains(t, err.Error(), "upload "+first.Result.UploadID+", the newest version of the dataset this cycle's "+
+		"full version continues,", "it names the version as the dataset's newest, not as the one the cycle builds on")
+	assert.NotContains(t, err.Error(), "the version this cycle builds on")
 	assert.Contains(t, err.Error(), "drop_encryption: true")
 	assert.Equal(t, before, e.keys(t, p.prefix), "nothing is written")
 }
@@ -61,12 +63,11 @@ func TestRunOneSync_EncryptionDowngradeIsRefusedAtExpiry(t *testing.T) {
 // plaintext never extends the encrypted dataset, which stays as it was.
 func TestGhostshipRun_DropEncryptionStartsANewDataset(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		client   func(e *uploadEmulator) *s3.Client
-		readable bool
+		name   string
+		client func(e *uploadEmulator) *s3.Client
 	}{
 		{name: "write-only", client: func(e *uploadEmulator) *s3.Client { return fleetRoleS3(e.s3, "writers/w1", nil) }},
-		{name: "reads its manifests", client: func(e *uploadEmulator) *s3.Client { return e.s3 }, readable: true},
+		{name: "reads its manifests", client: func(e *uploadEmulator) *s3.Client { return e.s3 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
@@ -109,12 +110,11 @@ func TestGhostshipRun_DropEncryptionStartsANewDataset(t *testing.T) {
 			require.Error(t, err)
 			t.Log(err)
 			assert.Contains(t, err.Error(), "drop_encryption: true on this watch path")
-			if tc.readable {
-				assert.Contains(t, err.Error(), "cargoship sync --force --writer-id w1 "+shellWord(abs)+" s3://"+e.bucket+"/",
-					"a writer that reads its manifests is given the exact command")
-			} else {
-				assert.NotContains(t, err.Error(), "cargoship sync --force", "it doesn't help a writer that can't read them")
-			}
+			// #1762 round 4: drop_encryption is the one remedy. `sync --force`
+			// doesn't help a writer that can't read its manifests, and one
+			// that can would extend the encrypted dataset with a plaintext
+			// full version.
+			assert.NotContains(t, err.Error(), "--force", "drop_encryption is the remedy, for every writer")
 
 			// It says so: a new dataset, with a plaintext full version.
 			res, err := cycle(false, "    drop_encryption: true\n")
