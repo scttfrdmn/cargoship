@@ -151,6 +151,8 @@ func TestRunOneSync_DeletedHeadGivesAFullVersion(t *testing.T) {
 	assert.Equal(t, ds, full.DatasetID, "it stays in the dataset")
 	assert.Equal(t, head.VersionOrdinal+1, full.VersionOrdinal, "numbered after the deleted HEAD")
 	assert.Len(t, full.Files, 2, "every file is uploaded again")
+	assert.Equal(t, head.UploadID, full.ReplacesManifestID,
+		"#1890: it records the writer's own last version, as the cache names it, though it is gone")
 
 	// The dataset restores, with what the deleted version held.
 	dest := t.TempDir()
