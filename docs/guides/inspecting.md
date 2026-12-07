@@ -170,8 +170,12 @@ checks the versions it builds on again. When another command rewrote one of
 them meanwhile, such as a `balance` that stored its rebalanced manifest and
 deleted the chunks it vacated, the compaction isn't stored, or is undone, and
 its `.pre-compact.bak` is removed. Once an undo is stored, the versions are
-checked once more: when one was removed meanwhile, the error names it, says a
-restore of the version can't get past it, and keeps the backup. When another
+checked once more. When one was removed meanwhile, the compaction is the only
+manifest that names what that version stored: when every object it names is
+stored, prune stores it again, on condition that the undo is still there, and
+the version restores. Otherwise the error names the version, says a restore
+can't get past it, and why the compaction isn't stored again, and the backup
+is kept. When another
 command removed one before the check, such as a `delete`, or a `prune` of a
 release before v0.52.0, the compaction stands: it is then the only manifest
 that names what that version stored, and the error says whether every object
@@ -221,6 +225,15 @@ check. A backup that a lifecycle rule moved to an archive storage class
 (GLACIER, DEEP_ARCHIVE, or an Intelligent-Tiering archive tier) can't be read
 until it is restored. When such a backup records no check, prune stops with an
 error that says to restore it, or to copy it elsewhere and delete it.
+
+The backup is stored only where there is none (`If-None-Match` on its copy),
+and records which compaction stored it, so a prune removes only a backup it
+stored. A prune that finds a backup beside a version it compacts doesn't
+compact that version, deletes nothing, and exits `1`: another prune is
+compacting it, or a backup was left. Before v0.52.0 it stored its own backup
+over that one, and of two prunes compacting one version at once, the one whose
+write failed removed the other's backup while that one could still undo its
+compaction.
 
 A prune leaves such a backup while it runs. It leaves it for good when it is
 interrupted, when it can't check its compaction or record that it did, or when
