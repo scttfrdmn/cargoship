@@ -42,8 +42,8 @@ func TestAddOpenedFile(t *testing.T) {
 
 // TestHashCache_GetOrComputeFrom pins #1755's GetOrComputeFrom: open's error
 // is returned even when the path has a cached hash, a cached hash is used
-// while the opened file's size and time are the entry's, and a stale one is
-// computed again.
+// while the opened file's size and time are the entry's, and a stale one, of
+// another size or another time, is computed again.
 func TestHashCache_GetOrComputeFrom(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "f")
 	require.NoError(t, os.WriteFile(p, []byte("cargoship-test 1755 v1"), 0o600))
@@ -72,6 +72,13 @@ func TestHashCache_GetOrComputeFrom(t *testing.T) {
 	want, err = ComputeContentHash(p)
 	require.NoError(t, err)
 	assert.Equal(t, want, h, "a stale entry is computed again")
+
+	// #1889: an entry of the opened file's size is stale too when its time
+	// isn't the file's, as when a file is rewritten in place at the same size.
+	c.Set(p, "cached", int64(len("cargoship-test 1755 v2, longer")), mtime(t, p).Add(-time.Second))
+	h, err = c.GetOrComputeFrom(p, open)
+	require.NoError(t, err)
+	assert.Equal(t, want, h, "an entry of the file's size but another time is computed again")
 }
 
 func mtime(t *testing.T, p string) time.Time {

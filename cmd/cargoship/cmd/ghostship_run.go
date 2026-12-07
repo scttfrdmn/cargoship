@@ -741,13 +741,11 @@ Examples:
 					}
 					if rerr != nil {
 						srcLog.Error("sync cycle failed", "err", rerr)
-						ss.OK = false
-						ss.LastError = rerr.Error()
+						recordCycleFailure(ss, res, rerr)
 						if res != nil && res.ModeWarning != "" {
 							// #1854: the cycle's manifest may be stored (#1622),
 							// and with it a version that mixes the dataset.
 							srcLog.Warn("transfer mode", "warning", res.ModeWarning)
-							ss.Warning = res.ModeWarning
 						}
 						if firstErr == nil {
 							firstErr = rerr
@@ -1190,6 +1188,23 @@ func watchPathProblem(p string) string {
 		}
 	}
 	return ""
+}
+
+// recordCycleFailure updates ss, a source's heartbeat entry, after a cycle of
+// it that failed with err; res is what the cycle returned with it, if
+// anything. The warning is the latest cycle's, as recordCycleResult's is
+// (#1889 item 7): a failed cycle kept the one before it, which no longer
+// applies. It is the cycle's ModeWarning alone, since its manifest may be
+// stored (#1622), and with it a version that mixes the dataset (#1854);
+// last_error says why the cycle failed, so the cycle's other warnings aren't
+// joined to it.
+func recordCycleFailure(ss *fleet.SourceStatus, res *syncRunResult, err error) {
+	ss.OK = false
+	ss.LastError = err.Error()
+	ss.Warning = ""
+	if res != nil {
+		ss.Warning = res.ModeWarning
+	}
 }
 
 // recordCycleResult updates ss, a source's heartbeat entry, after a cycle of
