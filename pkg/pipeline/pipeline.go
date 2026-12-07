@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -1804,6 +1805,14 @@ func (p *Pipeline) saveLocalState() error {
 	state.CompletedFiles = p.progress.progress.StoredFiles
 	state.CompletedBytes = p.progress.progress.StoredBytes
 	p.progress.mu.RUnlock()
+	// #1825: and the access times the scan has tiered the files by so far.
+	if s := state.Settings; s != nil && s.Tier != nil {
+		p.accessTimesMu.Lock()
+		if len(p.accessTimes) > 0 {
+			s.Tier.AccessTimes = maps.Clone(p.accessTimes)
+		}
+		p.accessTimesMu.Unlock()
+	}
 
 	// Save to disk with atomic write
 	err := resume.SaveState(state)
@@ -1814,6 +1823,24 @@ func (p *Pipeline) saveLocalState() error {
 	}
 
 	return nil
+}
+
+// recordAccessTime records atime, the access time the scan tiered the file
+// at rel (its slash-separated path relative to the source) by, for the local
+// resume state, which a resume tiers the file by (#1825). Only a tier-aware
+// run that keeps a state records them: a resumed run keeps none of its own,
+// so its upload's first run's stay. p may be nil.
+func (p *Pipeline) recordAccessTime(rel string, atime time.Time) {
+	if p == nil || p.uploadState == nil || rel == "" || atime.IsZero() ||
+		p.config.TierSelector == nil || !p.config.TierSelector.Enabled {
+		return
+	}
+	p.accessTimesMu.Lock()
+	if p.accessTimes == nil {
+		p.accessTimes = map[string]int64{}
+	}
+	p.accessTimes[rel] = atime.Unix()
+	p.accessTimesMu.Unlock()
 }
 
 // deleteLocalState removes the local state file after successful completion (Issue #119)

@@ -134,6 +134,17 @@ type TierSettings struct {
 	MaxTier         string `json:"max_tier,omitempty"`
 	DefaultClass    string `json:"default_class,omitempty"`
 	FallbackToMtime bool   `json:"fallback_to_mtime"`
+
+	// AccessTimes are the access times the upload's first run tiered its
+	// files by, in Unix seconds, keyed by each file's slash-separated path
+	// relative to SourceDir (#1825). A read between the interrupted run and
+	// the resume (Spotlight, a backup tool, an antivirus scan) can refresh a
+	// file's access time, and a resume that tiered the files it hadn't stored
+	// by their access times then stored cold files as STANDARD, which the
+	// first run's tier plan didn't. A resume tiers a file recorded here by its
+	// recorded time, and a file new since by its own. Nil in a state saved
+	// before they were recorded, or before the scan reached any file.
+	AccessTimes map[string]int64 `json:"access_times,omitempty"`
 }
 
 // ShardState tracks the state of a single shard during upload

@@ -143,7 +143,9 @@ func TestUpload_ResultCountsEachClass(t *testing.T) {
 // stored in (#1497). Reading a file to upload it can update its access time,
 // so the class --auto-tier picks for it on the resume can be another one: here
 // every file is past --tier-archive-days for the first run and accessed just
-// now for the resume, as a read leaves it. The class comes from one listing.
+// now for the resume, as a read leaves it, and the resume state records no
+// access times, as one saved before v0.52.0 doesn't (#1825). The class comes
+// from one listing.
 func TestResume_CountsSkippedObjectsInTheirStoredClass(t *testing.T) {
 	const files, storedFirst = 6, 2
 	f := newModeFixture(t)
@@ -209,6 +211,12 @@ func TestResume_CountsSkippedObjectsInTheirStoredClass(t *testing.T) {
 		require.NoError(t, os.Chtimes(filepath.Join(src, e.Name()), now, old))
 	}
 	cfg := resumeConfig(t, base, uploadID)
+	// #1825: the state records the access times the first run tiered by, and
+	// the resume tiers its files by them, so they'd all be DEEP_ARCHIVE.
+	// Without them the resume picks STANDARD, another class than the stored
+	// files', which is what this test needs.
+	require.NotEmpty(t, cfg.TierSelector.RecordedAccessTimes)
+	cfg.TierSelector.RecordedAccessTimes = nil
 	cfg.S3Client = f.plain
 	p, err = NewPipeline(cfg)
 	require.NoError(t, err)

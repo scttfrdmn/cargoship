@@ -297,6 +297,11 @@ type Pipeline struct {
 	// Local state tracking (Issue #119: Enhanced resume)
 	uploadState   interface{} // *resume.UploadState for local state persistence (type: *github.com/scttfrdmn/cargoship/pkg/resume.UploadState)
 	uploadStateMu sync.Mutex  // Protects uploadState updates
+	// accessTimes are the access times the scan tiered the source's files by,
+	// in Unix seconds by slash-separated relative path, for the local resume
+	// state to record (#1825). Only a run that keeps a state records them.
+	accessTimes   map[string]int64
+	accessTimesMu sync.Mutex
 
 	// firstStored closes when the first chunk (or direct file) is stored, so the
 	// resume state is saved then, not first at the 30 s tick (#1244).

@@ -50,10 +50,46 @@ type StorageTierSelector struct {
 	// time instead. Nil means none. A resume doesn't record them: they are this
 	// run's.
 	PriorAccessTimes AccessTimes
+
+	// RecordedAccessTimes are the access times the first run of the upload a
+	// resume continues tiered its files by, keyed by each file's
+	// slash-separated path relative to the source, as its local resume state
+	// records them (resume.TierSettings.AccessTimes, #1825). The scan tiers a
+	// file recorded here by its recorded time, before PriorAccessTimes and
+	// its own stat: a read between the runs can have refreshed it. A file new
+	// since the first run is tiered by its own. Nil means none.
+	RecordedAccessTimes AccessTimes
 }
 
-// AccessTimes maps a source file, by the path the scan walks it at, to its
-// access time as CargoShip found it before reading the file (#1539).
+// RecordedAccessTime returns the access time RecordedAccessTimes records for
+// the file at rel, its slash-separated path relative to the source, and
+// whether it records one. s may be nil.
+func (s *StorageTierSelector) RecordedAccessTime(rel string) (time.Time, bool) {
+	if s == nil || len(s.RecordedAccessTimes) == 0 {
+		return time.Time{}, false
+	}
+	t, ok := s.RecordedAccessTimes[rel]
+	return t, ok
+}
+
+// RecordedAccessTimesFrom returns the access times a resume state records
+// (resume.TierSettings.AccessTimes, in Unix seconds) as the selector's
+// RecordedAccessTimes, nil for none.
+func RecordedAccessTimesFrom(record map[string]int64) AccessTimes {
+	if len(record) == 0 {
+		return nil
+	}
+	a := make(AccessTimes, len(record))
+	for rel, sec := range record {
+		a[rel] = time.Unix(sec, 0)
+	}
+	return a
+}
+
+// AccessTimes maps a source file to its access time as CargoShip found it
+// before reading the file (#1539): by the path the scan walks it at in
+// PriorAccessTimes, and by its slash-separated path relative to the source in
+// RecordedAccessTimes (#1825).
 type AccessTimes map[string]time.Time
 
 // record adds path's access time from info, a stat taken before any read. A

@@ -127,6 +127,8 @@ func ApplyUploadSettings(config *PipelineConfig, s *resume.UploadSettings) {
 			MaxTier:         types.StorageClass(t.MaxTier),
 			DefaultClass:    types.StorageClass(t.DefaultClass),
 			FallbackToMtime: t.FallbackToMtime,
+			// #1825: the files' access times as the first run tiered them.
+			RecordedAccessTimes: RecordedAccessTimesFrom(t.AccessTimes),
 		}
 	}
 }
