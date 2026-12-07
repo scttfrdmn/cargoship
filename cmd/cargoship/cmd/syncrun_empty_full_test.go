@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +18,7 @@ import (
 // holding files. Any other cycle keeps its warning as it is.
 func TestEmptyFullVersion(t *testing.T) {
 	dataset := &manifest.Manifest{UploadID: "u-1894", Files: []manifest.FileEntry{{Path: "/src/a.txt"}}}
-	cached := previousManifestResolution{source: deltaSourceNone, identity: dataset, note: "entry at an older schema"}
+	cached := previousManifestResolution{source: deltaSourceNone, identity: dataset}
 	local := []manifest.FileInfo{{Path: "/src/a.txt"}}
 	for _, tc := range []struct {
 		name     string
@@ -39,19 +40,26 @@ func TestEmptyFullVersion(t *testing.T) {
 		})
 	}
 
+	// #1929 review round 3: an entry at an older schema names the dataset
+	// alone (#1586), with no upload and no files, so whether the dataset
+	// holds files isn't known. It isn't left alone as a dataset of none.
+	older := previousManifestResolution{source: deltaSourceNone, identity: &manifest.Manifest{DatasetID: "ds-1894",
+		VersionOrdinal: 2}, note: "manifestcache: entry schema 3, want 4 (ignoring)"}
 	p := syncRunParams{sourcePath: "/src"}
-	got, err := emptyFullVersion(p, cached, expiredCheck{}, false, nil, nil, "a full version's claim")
+	got, err := emptyFullVersion(p, older, expiredCheck{}, false, nil, nil, "a full version's claim")
 	require.NoError(t, err)
-	assert.Equal(t, "this cycle would upload a full version of the dataset since this source's manifest cache entry, "+
-		"as of upload u-1894, couldn't be used (entry at an older schema), but the source holds no files, and a full "+
-		"version of none records nothing, so the cycle writes nothing, and the dataset still holds every file it holds "+
-		"now", got, "without track_deletes, a warning in place of the claim")
+	assert.Equal(t, "this cycle would upload a full version of the dataset since this source's manifest cache entry "+
+		"is at an older schema, so it names only dataset ds-1894, and not its files (manifestcache: entry schema 3, "+
+		"want 4 (ignoring)), but the source holds no files, and a full version of none records nothing, so the cycle "+
+		"writes nothing, and the dataset still holds every file it holds now", got,
+		"without track_deletes, a warning in place of the claim")
 
 	p.trackDeletes = true
-	_, err = emptyFullVersion(p, cached, expiredCheck{}, false, nil, nil, "")
-	assert.ErrorContains(t, err, "refusing to upload a full version of /src in place of upload u-1894: the source "+
-		"holds no files")
-	assert.ErrorContains(t, err, "couldn't be used (entry at an older schema)")
+	_, err = emptyFullVersion(p, older, expiredCheck{}, false, nil, nil, "")
+	assert.ErrorContains(t, err, "refusing to upload a full version of /src that continues dataset ds-1894: the "+
+		"source holds no files")
+	assert.ErrorContains(t, err, "is at an older schema, so it names only dataset ds-1894")
+	assert.ErrorContains(t, err, "delete the dataset's versions with `cargoship delete`")
 
 	// #1929 review: a version the cache builds on that can't be built on is
 	// said as checkCachedParent says it, not as one fixed cause.
@@ -61,6 +69,36 @@ func TestEmptyFullVersion(t *testing.T) {
 	assert.ErrorContains(t, err, "The cycle would upload a full version since the record of the versions this writer "+
 		"found rewritten can't be used. Check")
 	assert.NotContains(t, err.Error(), "was deleted")
+
+	// #1929 review round 3: an expired entry's cause is why it couldn't be
+	// re-validated, as expiredCheck.warning says it. A listing S3 denied is
+	// fixed with the policy that lets the writer list its prefix, and a later
+	// cycle then builds on the entry: a delete is not the way.
+	expired := cached
+	expiry := expiredCheck{entry: dataset, denied: errors.New("api error AccessDenied: cargoship-test 1929")}
+	got, err = emptyFullVersion(syncRunParams{sourcePath: "/src", bucket: "b", prefix: "p"}, expired, expiry, false,
+		nil, nil, "")
+	require.NoError(t, err)
+	assert.Contains(t, got, "since the manifest cache entry for this source, as of upload u-1894, had expired, and "+
+		"listing s3://b/p/uploads/ to check it was denied (api error AccessDenied: cargoship-test 1929). Give this "+
+		"writer's role the policy `cargoship ghostship iam-policy --write-only` prints")
+	_, err = emptyFullVersion(syncRunParams{sourcePath: "/src", bucket: "b", prefix: "p", trackDeletes: true}, expired,
+		expiry, false, nil, nil, "")
+	assert.ErrorContains(t, err, "Give this writer's role the policy `cargoship ghostship iam-policy --write-only` "+
+		"prints")
+	assert.NotContains(t, err.Error(), "cargoship delete", "the policy is the way, not a delete")
+
+	// Data objects gone are named. The full version that would record them
+	// isn't written, so nothing says what it does.
+	expiry = expiredCheck{entry: dataset, named: 2, missing: []string{"p/uploads/u-1894/k"},
+		unstamped: []string{"u-1893"}}
+	_, err = emptyFullVersion(syncRunParams{sourcePath: "/src", bucket: "b", prefix: "p", trackDeletes: true}, expired,
+		expiry, false, nil, nil, "")
+	assert.ErrorContains(t, err, "had expired, and 1 of the 2 data objects it names is no longer in s3://b/p "+
+		"(p/uploads/u-1894/k)")
+	assert.ErrorContains(t, err, "delete the dataset's versions with `cargoship delete`")
+	assert.NotContains(t, err.Error(), "The full version records them", "it records nothing")
+	assert.NotContains(t, err.Error(), "couldn't be re-validated", "it says why")
 }
 
 // TestRewriteLostCause_IsWhatTheWarningsSayFirst keeps #1929's cause of a

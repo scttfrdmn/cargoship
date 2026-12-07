@@ -1798,46 +1798,9 @@ func (c expiredCheck) warning(p syncRunParams, local []manifest.FileInfo) string
 	if c.entry == nil {
 		return ""
 	}
-	var why string
-	switch {
-	case c.denied != nil:
-		why = fmt.Sprintf("listing s3://%s/%s to check it was denied (%v). Give this writer's role the policy "+
-			"`cargoship ghostship iam-policy --write-only` prints, as `ghostship init --mint` does, which lists its own "+
-			"prefix", p.bucket, manifest.UploadsPrefix(p.prefix), c.denied)
-	case c.unread != nil:
-		why = fmt.Sprintf("this writer can't read the manifests of its versions to check that the dataset restores "+
-			"(%v), and the entry records no chain of them to check from a listing, as one written before v0.52.0 "+
-			"doesn't. The full version starts one, so the next expiry can be checked", c.unread)
-	default:
-		var lost []string
-		if len(c.missing) > 0 {
-			gone := fmt.Sprintf("%d of the %d data objects it names %s no longer in s3://%s/%s (%s)",
-				len(c.missing), c.named, isAre(len(c.missing)), p.bucket, p.prefix, namedList(c.missing))
-			if len(c.unjudged) > 0 {
-				// #1830: a balance replaces the chunks it moves, and a prune
-				// then removes the manifest that says so.
-				gone += fmt.Sprintf("; the manifest of %s, which held them, %s gone too, as when a `dataset prune` "+
-					"removed it, so this writer can't tell whether a `cargoship balance --execute` replaced them "+
-					"before then, or they are lost", uploadList(c.unjudged), isAre(len(c.unjudged)))
-			}
-			lost = append(lost, gone)
-		}
-		if len(c.gone) > 0 {
-			lost = append(lost, fmt.Sprintf("the manifest of %s, which a restore of it reads, %s gone",
-				uploadList(c.gone), isAre(len(c.gone))))
-		}
-		if len(c.replaced) > 0 {
-			lost = append(lost, fmt.Sprintf("the manifest of %s, which a restore of it reads, %s been replaced since "+
-				"this writer recorded it: another object, by size or ETag, is at its key, such as one written over it "+
-				"or a copy of another version's manifest", uploadList(c.replaced), hasHave(len(c.replaced))))
-		}
-		if len(c.unstamped) > 0 {
-			lost = append(lost, fmt.Sprintf("the entry records no size and ETag of the manifest of %s, which a "+
-				"restore of it reads and this writer can't read, so a listing can't show that one was replaced "+
-				"(the write that stored it didn't report them, or a build that doesn't record them wrote the entry). "+
-				"The full version records them, so the next expiry can be checked", uploadList(c.unstamped)))
-		}
-		why = strings.Join(lost, ", and ")
+	why, next := c.why(p)
+	if next != "" {
+		why += ". " + next
 	}
 	uploads, leaves := "This cycle uploads", "It leaves out"
 	if p.dryRun {
@@ -1846,6 +1809,53 @@ func (c expiredCheck) warning(p syncRunParams, local []manifest.FileInfo) string
 	return fmt.Sprintf("the manifest cache entry for this source, as of upload %s, had expired, and %s. %s every file "+
 		"again as a full version of the dataset instead of chaining to it. %s", c.entry.UploadID, why, uploads,
 		c.leftOut(p, local, leaves))
+}
+
+// why says why c's entry couldn't be re-validated, as the clause after "had
+// expired, and", and, as next, what the full version a cycle uploads then does
+// about it, or "". #1929 review round 3: emptyFullCause says it of a cycle
+// that writes nothing, so without next.
+func (c expiredCheck) why(p syncRunParams) (why, next string) {
+	switch {
+	case c.denied != nil:
+		return fmt.Sprintf("listing s3://%s/%s to check it was denied (%v). Give this writer's role the policy "+
+			"`cargoship ghostship iam-policy --write-only` prints, as `ghostship init --mint` does, which lists its own "+
+			"prefix", p.bucket, manifest.UploadsPrefix(p.prefix), c.denied), ""
+	case c.unread != nil:
+		return fmt.Sprintf("this writer can't read the manifests of its versions to check that the dataset restores "+
+			"(%v), and the entry records no chain of them to check from a listing, as one written before v0.52.0 "+
+			"doesn't", c.unread), "The full version starts one, so the next expiry can be checked"
+	}
+	var lost []string
+	if len(c.missing) > 0 {
+		gone := fmt.Sprintf("%d of the %d data objects it names %s no longer in s3://%s/%s (%s)",
+			len(c.missing), c.named, isAre(len(c.missing)), p.bucket, p.prefix, namedList(c.missing))
+		if len(c.unjudged) > 0 {
+			// #1830: a balance replaces the chunks it moves, and a prune
+			// then removes the manifest that says so.
+			gone += fmt.Sprintf("; the manifest of %s, which held them, %s gone too, as when a `dataset prune` "+
+				"removed it, so this writer can't tell whether a `cargoship balance --execute` replaced them "+
+				"before then, or they are lost", uploadList(c.unjudged), isAre(len(c.unjudged)))
+		}
+		lost = append(lost, gone)
+	}
+	if len(c.gone) > 0 {
+		lost = append(lost, fmt.Sprintf("the manifest of %s, which a restore of it reads, %s gone",
+			uploadList(c.gone), isAre(len(c.gone))))
+	}
+	if len(c.replaced) > 0 {
+		lost = append(lost, fmt.Sprintf("the manifest of %s, which a restore of it reads, %s been replaced since "+
+			"this writer recorded it: another object, by size or ETag, is at its key, such as one written over it "+
+			"or a copy of another version's manifest", uploadList(c.replaced), hasHave(len(c.replaced))))
+	}
+	if len(c.unstamped) > 0 {
+		lost = append(lost, fmt.Sprintf("the entry records no size and ETag of the manifest of %s, which a "+
+			"restore of it reads and this writer can't read, so a listing can't show that one was replaced "+
+			"(the write that stored it didn't report them, or a build that doesn't record them wrote the entry)",
+			uploadList(c.unstamped)))
+		next = "The full version records them, so the next expiry can be checked"
+	}
+	return strings.Join(lost, ", and "), next
 }
 
 // leftOut says which files of the dataset the full version leaves out

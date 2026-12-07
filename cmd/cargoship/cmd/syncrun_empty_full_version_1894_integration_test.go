@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 )
 
 // emptyFull1894 is a writer whose next cycle would upload a full version
@@ -154,6 +155,25 @@ func drop1894(t *testing.T, e *uploadEmulator) emptyFull1894 {
 		wrong: "started a new dataset"}
 }
 
+// olderSchema1894: a write-only writer whose manifest cache entry is at an
+// older schema, as after a SchemaVersion bump, which names the dataset alone
+// (#1586). #1929 review round 3: with no files to go by, the cycle was taken
+// for one of a dataset of none, and said nothing.
+func olderSchema1894(t *testing.T, e *uploadEmulator) emptyFull1894 {
+	t.Helper()
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1894 a\n", "b.txt": "cargoship-test 1894 b\n"})
+	p := fleetCycleParams(t, e, src, fleetRoleS3(e.s3, "writers/w1", nil))
+	res, err := runOneSync(context.Background(), p)
+	require.NoError(t, err)
+	vs := deletionTestVersions(t, e, p.prefix)
+	require.Len(t, vs, 1)
+	rewriteCacheEntryField(t, p.manifestCache, "schema_version", manifestcache.SchemaVersion-1)
+	emptySource1894(t, src)
+	return emptyFull1894{p: p, root: p.sourcePath, replaced: res.Result.UploadID,
+		refusal: "refusing to upload a full version of " + src + " that continues dataset " + vs[0].DatasetID,
+		cause:   "this source's manifest cache entry is at an older schema, so it names only dataset " + vs[0].DatasetID}
+}
+
 // expired1894: a write-only writer whose manifest cache entry expired and
 // can't be re-validated, as a data object it names is gone (#1757).
 func expired1894(t *testing.T, e *uploadEmulator) emptyFull1894 {
@@ -165,7 +185,10 @@ func expired1894(t *testing.T, e *uploadEmulator) emptyFull1894 {
 	expireToAFullVersion(t, e, p)
 	emptySource1894(t, src)
 	return emptyFull1894{p: p, root: p.sourcePath, replaced: res.Result.UploadID,
-		cause: "had expired, and couldn't be re-validated"}
+		// #1929 review round 3: why it couldn't be, as the warning of a
+		// cycle that uploads the full version says it.
+		cause: "data objects it names is no longer in s3://" + e.bucket + "/" + p.prefix,
+		wrong: "couldn't be re-validated"}
 }
 
 // TestRunOneSync_AnEmptySourceOnAFullVersionPath pins #1894. A cycle uploads
@@ -211,6 +234,8 @@ func TestRunOneSync_AnEmptySourceOnAFullVersionPath(t *testing.T) {
 		{name: "an expired entry, track_deletes", setup: expired1894, trackDeletes: true},
 		{name: "an expired entry, track_deletes, dry run", setup: expired1894, trackDeletes: true, dryRun: true},
 		{name: "an expired entry", setup: expired1894},
+		{name: "an entry at an older schema, track_deletes", setup: olderSchema1894, trackDeletes: true},
+		{name: "an entry at an older schema", setup: olderSchema1894},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
