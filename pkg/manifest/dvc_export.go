@@ -137,9 +137,17 @@ func (m *Manifest) GenerateDVCFiles(outputDir string, opts *DVCGenerateOptions) 
 // directory: the entry's path relative to the upload's source, slash-separated.
 // An entry with a ".." segment, or nothing left after cleaning, is refused
 // rather than remapped (#916).
+//
+// A Windows writer's path, as restore judges one (windowsFile), has its `\`
+// read as a separator on any OS and its drive dropped, as restore lays it out
+// (#1836). On POSIX, `C:\data\x.txt` was one name.
 func dvcRelPath(sourcePath, entryPath string) (string, error) {
-	rel := filepath.ToSlash(RelativeToSource(sourcePath, entryPath))
+	win := windowsFile(sourcePath, entryPath)
+	rel := filepath.ToSlash(RelativeToSource(slashed(win, sourcePath), slashed(win, entryPath)))
 	rel = strings.TrimPrefix(rel, filepath.ToSlash(filepath.VolumeName(rel)))
+	if win {
+		rel = trimDrive(rel)
+	}
 	rel = strings.TrimLeft(rel, "/")
 	var clean []string
 	for _, seg := range strings.Split(rel, "/") {

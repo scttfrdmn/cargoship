@@ -703,8 +703,12 @@ func writeContained(root *os.Root, relPath string, data []byte, mode os.FileMode
 // returns entryPath in slash form (the sanitizer in restorePath still makes it
 // destDir-safe). This is what makes the default layout dataset-relative rather
 // than rooted at "/".
+//
+// The root is slashed as the path is: a Windows writer's relative root,
+// "data", says nothing of its OS, but `data\sub\y.txt` under it does (#1836).
 func (se *SelectiveExtractor) relativeEntryPath(entryPath string) string {
-	return RelativeToSource(se.slashPath(se.manifest.SourcePath), se.slashPath(entryPath))
+	win := se.windowsSource(entryPath)
+	return RelativeToSource(slashed(win, se.manifest.SourcePath), slashed(win, entryPath))
 }
 
 // windowsSourcePath reports whether p is an absolute Windows path: a drive
@@ -718,14 +722,12 @@ func hasDrive(p string) bool {
 	return len(p) >= 2 && p[1] == ':' && ('a' <= p[0] && p[0] <= 'z' || 'A' <= p[0] && p[0] <= 'Z')
 }
 
-// windowsSource reports whether the archive was written from a Windows source,
-// judged by the manifest's SourcePath, or by entryPath itself when the manifest
-// records none.
+// windowsSource reports whether entryPath was written from a Windows source,
+// as the root rule judges it (windowsFile): by the manifest's SourcePath, or
+// by entryPath itself (#1836). Only an absolute Windows root counted, so a
+// Windows writer's relative root's `\` paths restored flat on POSIX.
 func (se *SelectiveExtractor) windowsSource(entryPath string) bool {
-	if se.manifest.SourcePath != "" {
-		return windowsSourcePath(se.manifest.SourcePath)
-	}
-	return windowsSourcePath(entryPath)
+	return windowsFile(se.manifest.SourcePath, entryPath)
 }
 
 // slashPath returns a manifest path in slash form (#1047). An archive written
@@ -1494,6 +1496,12 @@ func (se *SelectiveExtractor) resolveEntryErr(target string) (*FileEntry, error)
 	}
 	switch len(matches) {
 	case 0:
+		// #1836: a target spelled as a Windows path, as `sub\y.txt` copied
+		// from a Windows writer, names the file a POSIX shell's `\` doesn't.
+		// It is read as written first, since a POSIX name may hold a `\`.
+		if windowsPath(target) {
+			return se.resolveEntryErr(strings.ReplaceAll(target, `\`, "/"))
+		}
 		return nil, nil
 	case 1:
 		return matches[0], nil

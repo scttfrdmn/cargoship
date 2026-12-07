@@ -523,9 +523,10 @@ func (mq *ManifestQuery) matchesPattern(pattern, p string) bool {
 		return true
 	}
 	// The path relative to the source, in slash form. A Windows source's
-	// paths are slashed first, as restore lays them out (#1047).
+	// paths are slashed first, as restore lays them out (#1047), judged as
+	// restore judges them (windowsFile, #1836).
 	src, entry := mq.manifest.SourcePath, p
-	if windowsSourcePath(src) || (src == "" && windowsSourcePath(p)) {
+	if windowsFile(src, p) {
 		src, entry = strings.ReplaceAll(src, `\`, "/"), strings.ReplaceAll(p, `\`, "/")
 	}
 	rel := filepath.ToSlash(RelativeToSource(src, entry))
