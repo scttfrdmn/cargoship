@@ -164,7 +164,9 @@ const (
 	// more than one location given.
 	ReconcileAmbiguous ReconcileCode = "ambiguous"
 	// ReconcileMixedProjects is an upload whose open entries are in more than
-	// one project.
+	// one project, with data listed, which can't be divided among them. One
+	// none of whose data is stored is closed all the same (ReconcileGone,
+	// ReconcileBucketGone).
 	ReconcileMixedProjects ReconcileCode = "mixed_projects"
 	// ReconcileSharedClass is an entry with another open entry of its upload
 	// in its class: which of the data listed is whose can't be told.
@@ -613,6 +615,50 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 		}
 		return nil
 	}
+	// The entries this run may change: with a project, only its entries.
+	scoped := open
+	if p.req.Project != "" {
+		scoped = slices.DeleteFunc(slices.Clone(open), func(i int) bool { return p.out.Entries[i].Project != p.req.Project })
+	}
+	for _, i := range scoped {
+		if g.byID[i] {
+			e := &p.out.Entries[i]
+			e.Location = key
+			p.change(e, ReconcileLocated, nil, fmt.Sprintf("its upload was found under %q by its upload ID", key))
+		}
+	}
+	// An upload none of which is stored is closed whole, entry by entry,
+	// whichever stands for what: so also when its entries are in more than one
+	// project, which would otherwise accrue for ever (#1913 review).
+	bucket, _, _ := ParseLocation(key)
+	switch {
+	case ls.BucketMissing && p.gone[bucket]:
+		for _, i := range scoped {
+			p.closeWhole(i, ReconcileBucketGone, fmt.Sprintf("bucket %q is gone, as S3 answered and you confirmed (--bucket-gone)", bucket))
+		}
+		return nil
+	case ls.BucketMissing:
+		for _, i := range scoped {
+			p.rep.Unreconciled++
+			p.skip(&p.out.Entries[i], key, ReconcileBucketNotFound, fmt.Sprintf(
+				"S3 says bucket %q doesn't exist, which a wrong endpoint also answers; it stays open, unless --bucket-gone %q confirms the bucket is gone", bucket, bucket))
+		}
+		return nil
+	case !listed || len(u.Data) == 0:
+		if listed && (u.Manifest || u.Other > 0) {
+			for _, i := range scoped {
+				p.skip(&p.out.Entries[i], key, ReconcileManifestOnly,
+					fmt.Sprintf("its manifest is stored but nothing else is under %q: a direct upload before v0.31.0 stored its files at <prefix>/<path>, outside it, so reconcile can't tell whether its data is gone", "uploads/"+g.upload+"/"))
+			}
+			return nil
+		}
+		for _, i := range scoped {
+			p.closeWhole(i, ReconcileGone, fmt.Sprintf("none of its upload's objects is stored under %q", key))
+		}
+		return nil
+	}
+	// What is listed is divided among the entries by class, which can't be
+	// done across projects.
 	if len(projects) > 1 {
 		names := slices.Sorted(maps.Keys(projects))
 		for _, i := range open {
@@ -621,40 +667,6 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 		return nil
 	}
 	project := slices.Collect(maps.Keys(projects))[0]
-	for _, i := range open {
-		if g.byID[i] {
-			e := &p.out.Entries[i]
-			e.Location = key
-			p.change(e, ReconcileLocated, nil, fmt.Sprintf("its upload was found under %q by its upload ID", key))
-		}
-	}
-	bucket, _, _ := ParseLocation(key)
-	switch {
-	case ls.BucketMissing && p.gone[bucket]:
-		for _, i := range open {
-			p.closeWhole(i, ReconcileBucketGone, fmt.Sprintf("bucket %q is gone, as S3 answered and you confirmed (--bucket-gone)", bucket))
-		}
-		return nil
-	case ls.BucketMissing:
-		for _, i := range open {
-			p.rep.Unreconciled++
-			p.skip(&p.out.Entries[i], key, ReconcileBucketNotFound, fmt.Sprintf(
-				"S3 says bucket %q doesn't exist, which a wrong endpoint also answers; it stays open, unless --bucket-gone %q confirms the bucket is gone", bucket, bucket))
-		}
-		return nil
-	case !listed || len(u.Data) == 0:
-		if listed && (u.Manifest || u.Other > 0) {
-			for _, i := range open {
-				p.skip(&p.out.Entries[i], key, ReconcileManifestOnly,
-					fmt.Sprintf("its manifest is stored but nothing else is under %q: a direct upload before v0.31.0 stored its files at <prefix>/<path>, outside it, so reconcile can't tell whether its data is gone", "uploads/"+g.upload+"/"))
-			}
-			return nil
-		}
-		for _, i := range open {
-			p.closeWhole(i, ReconcileGone, fmt.Sprintf("none of its upload's objects is stored under %q", key))
-		}
-		return nil
-	}
 	byClass := map[string][]int{}
 	for _, i := range open {
 		c := p.out.Entries[i].listedClass()
