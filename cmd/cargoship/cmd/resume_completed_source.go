@@ -150,9 +150,10 @@ func settleCompleted(ctx context.Context, out, warn io.Writer, store syncManifes
 // against security.require_encryption (requireStartedEncryption), and the
 // encryption the flags ask for (resumeEncryption, #1786 review round 4). It
 // also checks the storage class and the --tier-* settings, --auto-tier
-// included (resumeStorageClass, resumeTierSettings, round 5), and #1896, the
-// project (resumeProject). Each refuses with exit 2, in the words a resume of
-// an unfinished upload gets.
+// included (resumeStorageClass, resumeTierSettings, round 5), #1896, the
+// project (resumeProject), and #1957 review round 3, the --tag values
+// (resumeTags). Each refuses with exit 2, in the words a resume of an
+// unfinished upload gets.
 //
 // Round 3 checked none of them before it said there was nothing to upload. So
 // `--kms-key-id K` on a completed plaintext upload, or `--storage-class
@@ -177,6 +178,11 @@ func completedKept(settings *config.FileSettings, state *resume.UploadState, ask
 		// #1896: and the project the upload was started under, which its cost
 		// is recorded under, as a resume of an unfinished upload keeps it.
 		_, err = resumeProject(state, asked.project, asked.changed("project"), asked.restart())
+	}
+	if err == nil {
+		// #1957 review round 3: and the --tag values it was started with,
+		// which label that record.
+		_, err = resumeTags(state, asked.tags, asked.changed("tag"), asked.restart())
 	}
 	if err != nil && answered {
 		return fmt.Errorf("%w. Answering no to the prompt starts a new upload instead", err)

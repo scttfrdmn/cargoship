@@ -614,7 +614,8 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			// upload was stored in STANDARD and priced there, and the shard
 			// count. Its tiers and transfer mode are the state's settings,
 			// applied below (ApplyUploadSettings). #1896: and the project.
-			from, kerr := found.keptFrom(ctx, s3Client, bucket, prefix, started, cmd.Flags().Changed("storage-class"), cmd.ErrOrStderr())
+			from, kerr := found.keptFrom(ctx, s3Client, bucket, prefix, started, storageClass,
+				cmd.Flags().Changed("storage-class"), cmd.ErrOrStderr())
 			if kerr != nil {
 				return kerr
 			}
@@ -671,6 +672,12 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 				return err
 			default:
 				pipeline.ApplyUploadSettings(pipelineConfig, resumed.Settings)
+				// #1957 review round 3: the project the resume kept, the state's
+				// or, for a state that records none, --project's. It gates and
+				// records the upload, and ApplyUploadSettings put the state's,
+				// "", back, so the re-saved state recorded none, and the next
+				// resume took its own --project, or none.
+				pipelineConfig.ProjectID = projectID
 				pipeline.KeepRecordedAccesses(pipelineConfig.TierSelector, resumed) // #1825, #1835 review round 4
 				pipelineConfig.S3Client = incrementalGuard(parent, s3Client, role, numbered)
 			}
@@ -1194,10 +1201,10 @@ func (f *createResumeFound) transferMode() string {
 // was accepted, and ignored. #1896: and the class is the one the objects the
 // upload stored are in (listedClasses, partialOnlyClass), since no manifest
 // records it. It was --storage-class's, so the rest of a GLACIER upload went
-// to STANDARD, as on another host. classSet is whether --storage-class was
-// passed, and warn takes the warning when the objects can't be listed.
+// to STANDARD, as on another host. storageClass is --storage-class's, and
+// classSet whether it was passed; warn takes partialOnlyClass's warnings.
 func (f *createResumeFound) keptFrom(ctx context.Context, client s3.ListObjectsV2APIClient, bucket, prefix string,
-	started *resume.UploadState, classSet bool, warn io.Writer) (*resume.UploadState, error) {
+	started *resume.UploadState, storageClass string, classSet bool, warn io.Writer) (*resume.UploadState, error) {
 	if f.local != nil {
 		return f.local, nil
 	}
@@ -1205,7 +1212,7 @@ func (f *createResumeFound) keptFrom(ctx context.Context, client s3.ListObjectsV
 		return started, nil
 	}
 	classes, err := listedClasses(ctx, client, bucket, prefix, f.id)
-	kept, err := partialOnlyClass(started, classes, err, classSet, warn)
+	kept, err := partialOnlyClass(started, classes, err, storageClass, classSet, warn)
 	if err != nil {
 		return nil, err
 	}
@@ -1250,20 +1257,39 @@ func listedClasses(ctx context.Context, client s3.ListObjectsV2APIClient, bucket
 // found upload started.UploadID with by its partial manifest alone, with the
 // storage class the objects it stored are in (classes, listed with listErr),
 // for keptOnResume to keep, and to refuse a --storage-class that names another
-// (#1896). It is never guessed:
+// (#1896). storageClass is --storage-class's, and classSet whether it was
+// passed. It is never guessed:
 //   - Nothing stored yet: there is nothing to keep, so the state records none
 //     and --storage-class's is taken.
-//   - Objects in more than one class: the upload was started with
-//     --auto-tier, which create upload doesn't take, and its tiers aren't
-//     known without its state. That exits 2, naming `cargoship resume` on the
-//     host that has the state.
-//   - A listing that fails: with --storage-class (classSet), which then names
-//     the class, a warning on warn; without it, an error (exit 1).
+//   - A listing that fails: with --storage-class, which then names the class,
+//     a warning on warn; without it, an error (exit 1).
+//
+// #1957 review round 3 (I1): the listing shows the class each object is in
+// now, and a lifecycle rule moves objects to colder classes (CargoShip's own
+// templates move chunks to GLACIER_IR at 30 days and DEEP_ARCHIVE at 180). No
+// manifest records the class each chunk was written in, so a stalled upload's
+// listing can show classes it wasn't written in. It exited 2 blaming
+// --auto-tier, or refused the --storage-class it was started with. Now:
+//   - A --storage-class whose objects lifecycle can have moved into every
+//     class listed (lifecycleMoves) is kept: the rest is stored in it. A
+//     listed class other than it gets a warning that lifecycle may have moved
+//     those objects, or the upload was --auto-tier.
+//   - Without --storage-class, one class is kept, with a warning when it is
+//     one a lifecycle rule moves objects into (any but STANDARD).
+//   - Objects in more than one class, without --storage-class, or with one
+//     that no lifecycle rule moves objects from into all of them, exit 2: an
+//     --auto-tier upload's tiers are recorded only in its local state, and
+//     the class is never guessed. The message names both causes.
 //
 // A tiered upload whose stored objects are all in one class so far can't be
 // told from an untiered one: the rest goes to that class.
-func partialOnlyClass(started *resume.UploadState, classes []string, listErr error, classSet bool, warn io.Writer) (*resume.UploadState, error) {
+func partialOnlyClass(started *resume.UploadState, classes []string, listErr error, storageClass string, classSet bool,
+	warn io.Writer) (*resume.UploadState, error) {
 	id := started.UploadID
+	kept := func(class string) *resume.UploadState {
+		return &resume.UploadState{UploadID: id, KMSKeyID: started.KMSKeyID, EncryptManifest: started.EncryptManifest,
+			StorageClass: class}
+	}
 	switch {
 	case listErr != nil && classSet:
 		_, _ = fmt.Fprintf(warn, "⚠️  Upload %s has no local resume state here, and its storage class couldn't be checked (%v): "+
@@ -1273,16 +1299,62 @@ func partialOnlyClass(started *resume.UploadState, classes []string, listErr err
 		return nil, fmt.Errorf("upload %s has no local resume state here, and its stored objects couldn't be listed to find "+
 			"the storage class it was started in: %w. Pass --storage-class CLASS naming that class, or run it without "+
 			"--resume to start a new upload", id, listErr)
-	case len(classes) > 1:
-		return nil, fmt.Errorf("%w: upload %s stores its objects in %s, so it was started with --auto-tier, which picks "+
-			"each one's class. create upload takes no --auto-tier, and the upload's tiers are recorded only in its local "+
-			"resume state; resume it with `cargoship resume %s` on the host that started it, or run it without --resume "+
-			"to start a new upload", ErrUsage, id, joinAnd(classes), id)
 	case len(classes) == 0:
 		return started, nil
+	case classSet && lifecycleMovesAll(storageClass, classes):
+		if moved := slices.DeleteFunc(slices.Clone(classes), func(c string) bool { return c == storageClass }); len(moved) > 0 {
+			_, _ = fmt.Fprintf(warn, "⚠️  Upload %s has no local resume state here, and some of its stored objects are in %s, "+
+				"not --storage-class %s: a lifecycle rule may have moved them, or it was started with --auto-tier, which "+
+				"create upload doesn't take. The rest is stored in %s\n", id, joinAnd(moved), storageClass, storageClass)
+		}
+		return kept(storageClass), nil
+	case len(classes) == 1 && !classSet:
+		if classes[0] != string(types.StorageClassStandard) {
+			_, _ = fmt.Fprintf(warn, "⚠️  Upload %s has no local resume state here, and its stored objects are all in %s, so "+
+				"the rest is stored in %s. A lifecycle rule may have moved them there from the class the upload was started "+
+				"in; if so, pass --storage-class naming that class\n", id, classes[0], classes[0])
+		}
+		return kept(classes[0]), nil
+	case len(classes) == 1:
+		// keptOnResume refuses the --storage-class, naming the listed class.
+		return kept(classes[0]), nil
+	case classSet:
+		return nil, fmt.Errorf("%w: upload %s stores its objects in %s, and a lifecycle rule moves no object stored in "+
+			"--storage-class %s to all of them, so it wasn't started in %s: it was started in another class, or with "+
+			"--auto-tier, which create upload doesn't take. Pass --storage-class naming the class it was started in; an "+
+			"--auto-tier upload's tiers are recorded only in its local resume state, so resume one with `cargoship resume "+
+			"%s` on the host that started it. Or run it without --resume to start a new upload", ErrUsage, id,
+			joinAnd(classes), storageClass, storageClass, id)
 	}
-	return &resume.UploadState{UploadID: id, KMSKeyID: started.KMSKeyID, EncryptManifest: started.EncryptManifest,
-		StorageClass: classes[0]}, nil
+	return nil, fmt.Errorf("%w: upload %s stores its objects in %s: it was started with --auto-tier, which picks each "+
+		"one's class, or a lifecycle rule moved some of them. Pass --storage-class naming the class it was started in; "+
+		"an --auto-tier upload's tiers are recorded only in its local resume state, so resume one with `cargoship resume "+
+		"%s` on the host that started it. Or run it without --resume to start a new upload", ErrUsage, id,
+		joinAnd(classes), id)
+}
+
+// lifecycleOrder is S3's lifecycle transition order: a rule moves an object
+// only to a class after its own (#1957 review round 3).
+var lifecycleOrder = []string{
+	string(types.StorageClassStandard), string(types.StorageClassStandardIa),
+	string(types.StorageClassIntelligentTiering), string(types.StorageClassOnezoneIa),
+	string(types.StorageClassGlacierIr), string(types.StorageClassGlacier), string(types.StorageClassDeepArchive),
+}
+
+// lifecycleMovesAll reports whether every class in classes is from, or one a
+// lifecycle rule can move an object stored in from to (lifecycleOrder). A
+// class outside the order is only itself.
+func lifecycleMovesAll(from string, classes []string) bool {
+	i := slices.Index(lifecycleOrder, from)
+	for _, c := range classes {
+		if c == from {
+			continue
+		}
+		if j := slices.Index(lifecycleOrder, c); i < 0 || j <= i {
+			return false
+		}
+	}
+	return true
 }
 
 // joinAnd joins items as a list in a sentence: "a", "a and b", "a, b and c".

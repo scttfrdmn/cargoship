@@ -121,7 +121,11 @@ func TestResumeProject(t *testing.T) {
 // TestPartialOnlyClass pins #1896's rule for the storage class of a `create
 // upload --resume` that finds the upload by its partial manifest alone: the
 // class its stored objects are listed in, the flag's when none is stored, and
-// never a guess.
+// never a guess. #1957 review round 3 (I1): the listing shows the classes a
+// lifecycle rule moved objects into, so a --storage-class from which
+// lifecycle can have moved objects into every listed class is kept, with a
+// warning, and a refusal of several classes names lifecycle as well as
+// --auto-tier.
 func TestPartialOnlyClass(t *testing.T) {
 	started := &resume.UploadState{UploadID: "u", KMSKeyID: "alias/k"}
 	denied := errors.New("AccessDenied")
@@ -129,24 +133,41 @@ func TestPartialOnlyClass(t *testing.T) {
 		name     string
 		classes  []string
 		listErr  error
+		class    string // --storage-class
 		classSet bool
 		want     string // the state's class; "" keeps none
 		refused  string
 		exit     int
 		warned   string
 	}{
-		{"one class", []string{"GLACIER"}, nil, false, "GLACIER", "", 0, ""},
-		{"nothing stored", nil, nil, false, "", "", 0, ""},
-		{"two classes", []string{"GLACIER", "STANDARD"}, nil, false, "",
-			"stores its objects in GLACIER and STANDARD, so it was started with --auto-tier", ExitUsage, ""},
-		{"a listing that fails, without --storage-class", nil, denied, false, "",
+		{"one class", []string{"STANDARD"}, nil, "STANDARD", false, "STANDARD", "", 0, ""},
+		{"one class lifecycle can move objects into", []string{"GLACIER"}, nil, "STANDARD", false, "GLACIER", "", 0,
+			"its stored objects are all in GLACIER, so the rest is stored in GLACIER. A lifecycle rule may have moved them " +
+				"there from the class the upload was started in; if so, pass --storage-class naming that class"},
+		{"nothing stored", nil, nil, "STANDARD", false, "", "", 0, ""},
+		{"one class, and its own --storage-class", []string{"GLACIER"}, nil, "GLACIER", true, "GLACIER", "", 0, ""},
+		{"one class lifecycle moved --storage-class's objects to", []string{"GLACIER_IR"}, nil, "STANDARD", true, "STANDARD",
+			"", 0, "some of its stored objects are in GLACIER_IR, not --storage-class STANDARD: a lifecycle rule may have " +
+				"moved them, or it was started with --auto-tier, which create upload doesn't take. The rest is stored in STANDARD"},
+		{"one class no lifecycle rule moves --storage-class's objects to", []string{"STANDARD"}, nil, "GLACIER", true,
+			"STANDARD", "", 0, ""}, // keptOnResume refuses the flag
+		{"two classes", []string{"GLACIER", "STANDARD"}, nil, "STANDARD", false, "",
+			"stores its objects in GLACIER and STANDARD: it was started with --auto-tier, which picks each one's class, or " +
+				"a lifecycle rule moved some of them. Pass --storage-class naming the class it was started in", ExitUsage, ""},
+		{"two classes, with the warmer as --storage-class", []string{"GLACIER_IR", "STANDARD"}, nil, "STANDARD", true,
+			"STANDARD", "", 0, "some of its stored objects are in GLACIER_IR, not --storage-class STANDARD"},
+		{"two classes, with the colder as --storage-class", []string{"GLACIER_IR", "STANDARD"}, nil, "GLACIER_IR", true, "",
+			"stores its objects in GLACIER_IR and STANDARD, and a lifecycle rule moves no object stored in --storage-class " +
+				"GLACIER_IR to all of them, so it wasn't started in GLACIER_IR", ExitUsage, ""},
+		{"a class outside lifecycle's order", []string{"GLACIER"}, nil, "REDUCED_REDUNDANCY", true, "GLACIER", "", 0, ""},
+		{"a listing that fails, without --storage-class", nil, denied, "STANDARD", false, "",
 			"couldn't be listed to find the storage class it was started in: AccessDenied. Pass --storage-class CLASS", ExitError, ""},
-		{"a listing that fails, with --storage-class", nil, denied, true, "", "", 0,
+		{"a listing that fails, with --storage-class", nil, denied, "GLACIER", true, "", "", 0,
 			"couldn't be checked (AccessDenied)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var warn bytes.Buffer
-			got, err := partialOnlyClass(started, tc.classes, tc.listErr, tc.classSet, &warn)
+			got, err := partialOnlyClass(started, tc.classes, tc.listErr, tc.class, tc.classSet, &warn)
 			if tc.refused != "" {
 				require.Error(t, err)
 				assert.Equal(t, tc.exit, ExitCode(err), "%v", err)
@@ -164,4 +185,84 @@ func TestPartialOnlyClass(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestLifecycleMovesAll covers S3's lifecycle transition order: a rule moves
+// an object only to a colder class.
+func TestLifecycleMovesAll(t *testing.T) {
+	for _, tc := range []struct {
+		from    string
+		classes []string
+		want    bool
+	}{
+		{"STANDARD", []string{"STANDARD"}, true},
+		{"STANDARD", []string{"STANDARD", "GLACIER_IR", "DEEP_ARCHIVE"}, true},
+		{"STANDARD_IA", []string{"GLACIER"}, true},
+		{"GLACIER", []string{"GLACIER_IR"}, false},
+		{"GLACIER_IR", []string{"STANDARD"}, false},
+		{"DEEP_ARCHIVE", []string{"DEEP_ARCHIVE"}, true},
+		{"REDUCED_REDUNDANCY", []string{"REDUCED_REDUNDANCY"}, true},
+		{"REDUCED_REDUNDANCY", []string{"GLACIER"}, false},
+		{"STANDARD", []string{"EXPRESS_ONEZONE"}, false},
+	} {
+		assert.Equal(t, tc.want, lifecycleMovesAll(tc.from, tc.classes), "%s to %v", tc.from, tc.classes)
+	}
+}
+
+// TestResumeTags pins #1957 review round 3's rule for the --tag values a
+// resume records the upload's cost with: while the state records the project
+// they label, the ones it records, which a --tag that names others can't
+// change, as resumeProject keeps the project. A state that records no project
+// takes the run's.
+func TestResumeTags(t *testing.T) {
+	x := map[string]string{"env": "x"}
+	tagged := &resume.UploadState{UploadID: "u", Settings: &resume.UploadSettings{ProjectID: "p1", Tags: x}}
+	untagged := &resume.UploadState{UploadID: "u", Settings: &resume.UploadSettings{ProjectID: "p1"}}
+	unprojected := &resume.UploadState{UploadID: "u", Settings: &resume.UploadSettings{Tags: x}}
+	old := &resume.UploadState{UploadID: "u"}
+	const restart = "or use --force-restart to start a new upload"
+	for _, tc := range []struct {
+		name    string
+		state   *resume.UploadState
+		tags    map[string]string
+		set     bool
+		want    map[string]string
+		refused string
+	}{
+		{"the state's, without --tag", tagged, nil, false, x, ""},
+		{"its own --tag", tagged, map[string]string{"env": "x"}, true, x, ""},
+		{"another --tag", tagged, map[string]string{"env": "y", "a": "b"}, true, nil,
+			"was started with --tag env=x, and --tag is a=b, env=y; resume it without --tag, or with --tag env=x, " + restart},
+		{"a --tag on an upload started with none", untagged, map[string]string{"env": "y"}, true, nil,
+			"was started with no --tag, and --tag is env=y; resume it without --tag, " + restart},
+		{"none, without --tag", untagged, nil, false, map[string]string{}, ""},
+		{"a state that records no project", unprojected, map[string]string{"env": "y"}, true, map[string]string{"env": "y"}, ""},
+		{"a state with no settings", old, map[string]string{"env": "y"}, true, map[string]string{"env": "y"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resumeTags(tc.state, tc.tags, tc.set, restart)
+			if tc.refused == "" {
+				require.NoError(t, err)
+				assert.Equal(t, len(tc.want), len(got))
+				for k, v := range tc.want {
+					assert.Equal(t, v, got[k])
+				}
+				return
+			}
+			require.Error(t, err)
+			assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+			assert.ErrorContains(t, err, tc.refused)
+		})
+	}
+
+	k, err := keptOnResume(tagged, resumeAsked{storageClass: "STANDARD", changed: func(string) bool { return false }})
+	require.NoError(t, err)
+	assert.Equal(t, x, k.tags, "keptOnResume keeps them")
+	err = completedKept(&config.FileSettings{}, &resume.UploadState{UploadID: "u", StorageClass: "STANDARD",
+		Settings: &resume.UploadSettings{ProjectID: "p1", Tags: x}}, resumeAsked{storageClass: "STANDARD",
+		tags:    map[string]string{"env": "y"},
+		tiers:   tierSettings{hotDays: 30, coldDays: 90, archiveDays: 180, strategy: "youngest-file"},
+		changed: func(f string) bool { return f == "tag" }}, false)
+	require.Error(t, err, "completedKept checks them too")
+	assert.ErrorContains(t, err, "was started with --tag env=x, and --tag is env=y")
 }

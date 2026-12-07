@@ -6,11 +6,13 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -83,18 +85,24 @@ func TestCreateUploadResume_FromThePartialManifestKeepsTheClass(t *testing.T) {
 		stored := e.storedByClass(t, prefix)
 		assert.Equal(t, []cargoconfig.StorageClass{cargoconfig.StorageClassGlacier}, keysOf(stored),
 			"every object in the class the upload's stored objects are in: %v", stored)
+		// #1957 review round 3: a lifecycle rule can have moved them there.
+		assert.Contains(t, out, "its stored objects are all in GLACIER, so the rest is stored in GLACIER. A lifecycle rule "+
+			"may have moved them there from the class the upload was started in")
 	})
 
+	// #1957 review round 3: a lifecycle rule moves objects only to colder
+	// classes, so --storage-class GLACIER can't be the class of an upload
+	// whose objects are in STANDARD.
 	t.Run("another --storage-class", func(t *testing.T) {
 		e := newUploadEmulator(t)
 		const prefix = "create-partial-class-1896-another"
 		src := interruptedSource(t)
-		id := e.partialOnlyUpload(t, src, prefix, glacier)
+		id := e.partialOnlyUpload(t, src, prefix, func(*pipeline.PipelineConfig) {})
 		before := e.keys(t, prefix)
-		out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id, "--storage-class", "STANDARD")
+		out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id, "--storage-class", "GLACIER")
 		require.Error(t, err, out)
 		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
-		assert.ErrorContains(t, err, "upload "+id+" was started with --storage-class GLACIER, and --storage-class is STANDARD")
+		assert.ErrorContains(t, err, "upload "+id+" was started with --storage-class STANDARD, and --storage-class is GLACIER")
 		assert.ErrorContains(t, err, "or run it without --resume to start a new upload")
 		assert.ElementsMatch(t, before, e.keys(t, prefix), "nothing is uploaded")
 	})
@@ -114,7 +122,10 @@ func TestCreateUploadResume_FromThePartialManifestKeepsTheClass(t *testing.T) {
 		out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id)
 		require.Error(t, err, out)
 		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
-		assert.ErrorContains(t, err, "stores its objects in GLACIER and STANDARD_IA, so it was started with --auto-tier")
+		// #1957 review round 3: or a lifecycle rule moved some.
+		assert.ErrorContains(t, err, "stores its objects in GLACIER and STANDARD_IA: it was started with --auto-tier, which "+
+			"picks each one's class, or a lifecycle rule moved some of them. Pass --storage-class naming the class it was "+
+			"started in")
 		assert.ErrorContains(t, err, "`cargoship resume "+id+"` on the host that started it")
 		assert.ElementsMatch(t, before, e.keys(t, prefix), "nothing is uploaded")
 	})
@@ -140,6 +151,98 @@ func TestCreateUploadResume_FromThePartialManifestKeepsTheClass(t *testing.T) {
 		require.NoError(t, err, out)
 		assert.Contains(t, out, "couldn't be checked")
 		assert.Equal(t, []cargoconfig.StorageClass{cargoconfig.StorageClassGlacier}, keysOf(e.storedByClass(t, prefix)))
+	})
+}
+
+// transitionTo moves every data object upload id stored under prefix to
+// class, as a lifecycle rule does.
+func (e *uploadEmulator) transitionTo(t *testing.T, prefix, id string, class types.StorageClass) {
+	t.Helper()
+	ctx := context.Background()
+	base := manifest.UploadKey(prefix, id, "")
+	moved := 0
+	for _, k := range e.keys(t, prefix) {
+		if rel := strings.TrimPrefix(k, base); rel == k || (!strings.HasPrefix(rel, "shard-") && !strings.HasPrefix(rel, "files/")) {
+			continue
+		}
+		obj, err := e.s3.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(k)})
+		require.NoError(t, err, k)
+		body, err := io.ReadAll(obj.Body)
+		_ = obj.Body.Close()
+		require.NoError(t, err, k)
+		_, err = e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(k),
+			Body: bytes.NewReader(body), StorageClass: class})
+		require.NoError(t, err, k)
+		moved++
+	}
+	require.Positive(t, moved, "the upload stored data objects to move")
+}
+
+// TestCreateUploadResume_ALifecycleMoveIsNotAnotherClass pins #1957 review
+// round 3, I1. Without the upload's local state, `create upload --resume`
+// judges its class from the classes S3 lists its objects in, and a lifecycle
+// rule moves objects to colder ones: CargoShip's own templates move chunks to
+// GLACIER_IR at 30 days. So a STANDARD upload that stalled was refused its own
+// --storage-class STANDARD once its chunks moved, and one with a chunk moved
+// exited 2, blaming --auto-tier. A --storage-class from which lifecycle can
+// have moved objects into the listed classes is kept now, with a warning.
+func TestCreateUploadResume_ALifecycleMoveIsNotAnotherClass(t *testing.T) {
+	t.Run("every stored object moved, with its --storage-class", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		const prefix = "create-partial-lifecycle-1957"
+		src := interruptedSource(t)
+		id := e.partialOnlyUpload(t, src, prefix, func(*pipeline.PipelineConfig) {})
+		e.transitionTo(t, prefix, id, types.StorageClassGlacierIr)
+		moved := e.storedByClass(t, prefix)
+		require.Equal(t, []cargoconfig.StorageClass{cargoconfig.StorageClassGlacierIR}, keysOf(moved))
+
+		out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id, "--storage-class", "STANDARD")
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "some of its stored objects are in GLACIER_IR, not --storage-class STANDARD: a lifecycle "+
+			"rule may have moved them")
+		m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
+		require.NoError(t, err)
+		require.Len(t, m.Files, interruptedFiles)
+		stored := e.storedByClass(t, prefix)
+		assert.Equal(t, moved[cargoconfig.StorageClassGlacierIR], stored[cargoconfig.StorageClassGlacierIR],
+			"the moved objects stay as they are")
+		assert.Positive(t, stored[cargoconfig.StorageClassStandard].objects, "the rest is stored in STANDARD: %v", stored)
+	})
+
+	t.Run("every stored object moved, without --storage-class", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		const prefix = "create-partial-lifecycle-1957-noflag"
+		src := interruptedSource(t)
+		id := e.partialOnlyUpload(t, src, prefix, func(*pipeline.PipelineConfig) {})
+		e.transitionTo(t, prefix, id, types.StorageClassGlacierIr)
+
+		out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id)
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "its stored objects are all in GLACIER_IR, so the rest is stored in GLACIER_IR. A "+
+			"lifecycle rule may have moved them there from the class the upload was started in; if so, pass "+
+			"--storage-class naming that class")
+		assert.Equal(t, []cargoconfig.StorageClass{cargoconfig.StorageClassGlacierIR}, keysOf(e.storedByClass(t, prefix)))
+	})
+
+	t.Run("one object moved, with its --storage-class", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		const prefix = "create-partial-lifecycle-1957-mixed"
+		src := interruptedSource(t)
+		id := e.partialOnlyUpload(t, src, prefix, func(*pipeline.PipelineConfig) {})
+		// Another chunk, which a lifecycle rule moved.
+		_, err := e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+			Key:          aws.String(manifest.UploadKey(prefix, id, "shard-1/chunk-999.tar.zst")),
+			Body:         bytes.NewReader([]byte("cargoship-test a moved chunk")),
+			StorageClass: types.StorageClassGlacierIr})
+		require.NoError(t, err)
+
+		out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id, "--storage-class", "STANDARD")
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "some of its stored objects are in GLACIER_IR, not --storage-class STANDARD: a lifecycle "+
+			"rule may have moved them, or it was started with --auto-tier")
+		m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
+		require.NoError(t, err)
+		require.Len(t, m.Files, interruptedFiles)
 	})
 }
 
@@ -276,4 +379,104 @@ func TestResumes_KeepTheProject(t *testing.T) {
 			e.assertRecordedWhole(t, prefix, id, project)
 		})
 	}
+}
+
+// TestUploadResume_KeepsTheUploadsTags pins #1957 review round 3, I2: the
+// --tag values follow the project. An upload started with `--project p --tag
+// env=x` and resumed with `upload --resume` was recorded under p, the
+// project its state records (#1896), but with the resume's own --tag values,
+// none here. It is recorded with env=x now. A --tag that names others exits 2,
+// as another --project does, and one that names the upload's own doesn't
+// warn that --tag has no effect without --project: the project is the
+// state's.
+func TestUploadResume_KeepsTheUploadsTags(t *testing.T) {
+	tags := map[string]string{"env": "x"}
+	started := func(project string) func(*pipeline.PipelineConfig) {
+		return func(cfg *pipeline.PipelineConfig) { cfg.ProjectID, cfg.Tags = project, tags }
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"without --tag", nil},
+		{"with its own --tag", []string{"--tag", "env=x"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			useBudgetStore(t)
+			project := "keep-tags-1957-" + strings.ReplaceAll(tc.name, " ", "-")
+			prefix := strings.ReplaceAll(project, "--", "")
+			src := interruptedSource(t)
+			id := fmt.Sprintf("20261207-%016x", time.Now().UnixNano())
+			e.interruptedUploadWith(t, src, prefix, id, started(project))
+			runBudgetCmd(t, "set", project, "--cost", "1000")
+
+			out, err := e.upload(t, src, prefix, append([]string{"--resume"}, tc.args...)...)
+			require.NoError(t, err, out)
+			assert.NotContains(t, out, "--tag has no effect without --project", "the project is the state's")
+			e.assertRecordedWhole(t, prefix, id, project)
+			recorded := recordedByClass(t, project)
+			require.Len(t, recorded, 1, "%v", recorded)
+			for _, r := range recorded {
+				assert.Equal(t, tags, r.Tags, "the upload's --tag values")
+			}
+		})
+	}
+
+	t.Run("another --tag", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		const project = "keep-tags-1957-another"
+		prefix := project
+		src := interruptedSource(t)
+		id := fmt.Sprintf("20261207-%016x", time.Now().UnixNano())
+		e.interruptedUploadWith(t, src, prefix, id, started(project))
+		before := e.keys(t, prefix)
+		out, err := e.upload(t, src, prefix, "--resume", "--tag", "env=y")
+		require.Error(t, err, out)
+		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+		assert.ErrorContains(t, err, "upload "+id+" was started with --tag env=x, and --tag is env=y; resume it without "+
+			"--tag, or with --tag env=x, or use --force-restart to start a new upload")
+		assert.ElementsMatch(t, before, e.keys(t, prefix), "nothing is uploaded")
+	})
+}
+
+// TestCreateUploadResume_RecordsItsProjectInTheState pins #1957 review round
+// 3's nit: `create upload --resume --project Q` of an upload whose state
+// records no project gated and recorded the upload under Q, but saved the
+// state with none: ApplyUploadSettings put the state's "" back. A resume of
+// that state then took its own --project, or none. The state the resume
+// saves records Q now. The resume is stopped by refusing its second chunk
+// PUT under --no-cleanup, which keeps the state.
+func TestCreateUploadResume_RecordsItsProjectInTheState(t *testing.T) {
+	e := newUploadEmulator(t)
+	useBudgetStore(t)
+	const prefix, project = "create-resume-project-state-1957", "create-resume-project-state-1957"
+	src := interruptedSource(t)
+	id := fmt.Sprintf("20261207-%016x", time.Now().UnixNano())
+	e.interruptedUploadWith(t, src, prefix, id, func(*pipeline.PipelineConfig) {})
+	state, err := resume.LoadState(id)
+	require.NoError(t, err)
+	require.NotNil(t, state.Settings)
+	require.Empty(t, state.Settings.ProjectID, "the interrupted upload records no project")
+	runBudgetCmd(t, "set", project, "--cost", "1000")
+
+	var puts atomic.Int64
+	useEndpoint(t, chunkProxy(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPut || puts.Add(1) == 1 {
+			return false
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>`)
+		return true
+	}))
+	out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id, "--project", project, "--no-cleanup")
+	require.Error(t, err, out)
+	require.GreaterOrEqual(t, puts.Load(), int64(2), "the resume stored a chunk, and was refused the next: %s", out)
+	useEndpoint(t, substrateURL)
+
+	state, err = resume.LoadState(id)
+	require.NoError(t, err, out)
+	require.NotNil(t, state.Settings)
+	assert.Equal(t, project, state.Settings.ProjectID, "the state the resume saved records its --project")
 }

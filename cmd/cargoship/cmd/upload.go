@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -226,19 +228,6 @@ Examples:
 			// message said 4-32 while 1-3 were accepted, and a bad value exited 1.
 			if shardCount < 0 || shardCount > 32 {
 				return fmt.Errorf("%w: --shard-count must be 0 (automatic) or 1-32, got %d", ErrUsage, shardCount)
-			}
-
-			// #1044: --tag labels the cost record --project writes, and nothing
-			// else; without --project it was accepted and silently dropped. It
-			// warns rather than refuses (#1191): the tags are only a label, so
-			// the upload still stores everything it was asked to, and refusing
-			// would fail that upload over a label. dvc-cargoship passes --tag
-			// only with a project since #1181, but it is installed from a
-			// checkout, so an older copy that tags every push can outlive a CLI
-			// upgrade.
-			if len(uploadTags) > 0 && dvcProject == "" {
-				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "⚠️  --tag has no effect without --project: tags label the project's cost "+
-					"record, and are not stored in the manifest or on the objects")
 			}
 
 			// #1044: --bucket is deprecated, since DESTINATION names the bucket; one
@@ -509,7 +498,7 @@ Examples:
 						max: tierMax, strategy: tierStrategy},
 					changed:      cmd.Flags().Changed,
 					directUpload: directUpload, forceDirectUpload: forceDirectUpload, noDirectUpload: noDirectUpload,
-					chunkFlags: chunkFlags, shardCount: shardCount, project: dvcProject,
+					chunkFlags: chunkFlags, shardCount: shardCount, project: dvcProject, tags: uploadTagMap,
 					incremental: incrementalMode, prev: prevLoaded,
 				}
 				if derr != nil {
@@ -594,6 +583,7 @@ Examples:
 						hotDays, coldDays, archiveDays = kept.tiers.hotDays, kept.tiers.coldDays, kept.tiers.archiveDays
 						tierMax, tierStrategy = kept.tiers.max, kept.tiers.strategy
 						resumeMode, shardCount, dvcProject = kept.mode, kept.shardCount, kept.project
+						uploadTagMap = kept.tags // #1957 review round 3
 						if !autoTier {
 							jsonRes.StorageClass = storageClass
 						}
@@ -611,6 +601,20 @@ Examples:
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "--resume: no interrupted upload of %s to s3://%s/%s to resume; "+
 						"starting a new upload\n", absPath, bucket, prefix)
 				}
+			}
+			// #1044: --tag labels the cost record --project writes, and nothing
+			// else; without --project it was accepted and silently dropped. It
+			// warns rather than refuses (#1191): the tags are only a label, so
+			// the upload still stores everything it was asked to, and refusing
+			// would fail that upload over a label. dvc-cargoship passes --tag
+			// only with a project since #1181, but it is installed from a
+			// checkout, so an older copy that tags every push can outlive a CLI
+			// upgrade. #1957 review round 3: after the resume is settled, since
+			// a resume records under the project its state records (#1896),
+			// which --project needn't name.
+			if len(uploadTags) > 0 && dvcProject == "" {
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "⚠️  --tag has no effect without --project: tags label the project's cost "+
+					"record, and are not stored in the manifest or on the objects")
 			}
 			// #1624 review round 3: a new upload, with its own key. The check
 			// above was skipped if an interrupted upload could be resumed.
@@ -1866,6 +1870,7 @@ type resumeAsked struct {
 	incremental                                     bool               // --incremental
 	prev                                            *manifest.Manifest // --prev-manifest, read; nil without --incremental
 	project                                         string             // --project
+	tags                                            map[string]string  // --tag, parsed
 }
 
 // resumeKept is what a resume keeps from the upload it continues.
@@ -1876,7 +1881,8 @@ type resumeKept struct {
 	tiers           tierSettings
 	mode            string // the transfer mode, "" when the state records none
 	shardCount      int
-	project         string // the project its cost is recorded under
+	project         string            // the project its cost is recorded under
+	tags            map[string]string // the --tag values recorded with it
 }
 
 // restart is how the command of a resume asked of starts a new upload instead,
@@ -1930,8 +1936,12 @@ func keptOnResume(state *resume.UploadState, asked resumeAsked) (resumeKept, err
 	if k.shardCount, err = resumeShardCount(state, asked.shardCount, asked.shardFlag(), restart); err != nil {
 		return resumeKept{}, err
 	}
-	// #1896: and under the project it started under.
+	// #1896: and under the project it started under. #1957 review round 3:
+	// with the --tag values it started with.
 	if k.project, err = resumeProject(state, asked.project, asked.changed("project"), restart); err != nil {
+		return resumeKept{}, err
+	}
+	if k.tags, err = resumeTags(state, asked.tags, asked.changed("tag"), restart); err != nil {
 		return resumeKept{}, err
 	}
 	// #1623: and as the version it started as. create upload resumes it so
@@ -1952,8 +1962,9 @@ func keptOnResume(state *resume.UploadState, asked resumeAsked) (resumeKept, err
 // is recorded once, whole, by the run that completes it (#991, #1438), so a
 // resume under another project, or none, recorded all of it there. A
 // --project that names another exits 2. A state that records none can't be
-// told apart: an upload started without --project, or one a `create upload`
-// or `sync` saved before they recorded it. So the flag's is taken.
+// told apart: an upload started without --project, one a `create upload`
+// saved before it recorded it, or a `sync` cycle's, which records none until
+// #1897. So the flag's is taken.
 func resumeProject(state *resume.UploadState, project string, projectSet bool, restart string) (string, error) {
 	if state.Settings == nil || state.Settings.ProjectID == "" {
 		return project, nil
@@ -1968,6 +1979,46 @@ func resumeProject(state *resume.UploadState, project string, projectSet bool, r
 			"resume it without --project, or with %s, %s", ErrUsage, state.UploadID, started, is, started, restart)
 	}
 	return started, nil
+}
+
+// resumeTags returns the --tag values a resume of state records the upload's
+// cost with (#1957 review round 3): the ones the upload was started with,
+// which its state records, while the state records the project they label,
+// as resumeProject keeps the project. tags are the run's --tag values, and
+// tagsSet whether --tag was passed. Values that differ exit 2, as another
+// --project does: the upload is recorded once, whole, so they would label all
+// of it. A state that records no project takes the run's, as resumeProject
+// takes its --project.
+func resumeTags(state *resume.UploadState, tags map[string]string, tagsSet bool, restart string) (map[string]string, error) {
+	if state.Settings == nil || state.Settings.ProjectID == "" {
+		return tags, nil
+	}
+	started := state.Settings.Tags
+	if tagsSet && !maps.Equal(tags, started) {
+		was, keep := "no --tag", ""
+		if len(started) > 0 {
+			was = tagFlags(started)
+			keep = ", or with " + was
+		}
+		return nil, fmt.Errorf("%w: upload %s was started with %s, and --tag is %s; resume it without --tag%s, %s",
+			ErrUsage, state.UploadID, was, strings.Join(tagPairs(tags), ", "), keep, restart)
+	}
+	return maps.Clone(started), nil
+}
+
+// tagPairs returns tags as "key=value" pairs, sorted.
+func tagPairs(tags map[string]string) []string {
+	pairs := make([]string, 0, len(tags))
+	for k, v := range tags {
+		pairs = append(pairs, k+"="+v)
+	}
+	slices.Sort(pairs)
+	return pairs
+}
+
+// tagFlags returns tags as the --tag flags that give them: "--tag a=1 --tag b=2".
+func tagFlags(tags map[string]string) string {
+	return "--tag " + strings.Join(tagPairs(tags), " --tag ")
 }
 
 // transporterS3Config is the S3 config the --transporter is built with. It

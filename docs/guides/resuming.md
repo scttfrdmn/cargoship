@@ -168,11 +168,28 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   Without the local state (on another host), `create upload --resume` finds the
   upload by its partial manifest, which records no class. So it lists the
   objects the upload stored, one request per 1,000 objects, and keeps the class
-  they are in ([#1896](https://github.com/scttfrdmn/cargoship/issues/1896)):
-  - A `--storage-class` that names another class exits `2`.
-  - Objects in more than one class are an `--auto-tier` upload's. `create
-    upload` takes no `--auto-tier`, and only the local state records the
-    upload's tiers, so the resume exits `2`. Resume it with `cargoship resume
+  they are in ([#1896](https://github.com/scttfrdmn/cargoship/issues/1896)).
+  The listing shows the class each object is in now, though, and a lifecycle
+  rule moves objects to colder classes: CargoShip's own templates move chunks
+  to `GLACIER_IR` at 30 days and `DEEP_ARCHIVE` at 180. So a stalled upload's
+  objects can be in classes it wasn't started in:
+  - Without `--storage-class`, objects in one class are kept in it. If that
+    class isn't `STANDARD`, the resume warns that a lifecycle rule may have
+    moved them there, and to pass `--storage-class` naming the class the upload
+    was started in.
+  - A `--storage-class` from which a lifecycle rule can have moved objects
+    into every class listed is kept, so the rest is stored in it. S3's rules
+    move objects only along `STANDARD`, `STANDARD_IA`, `INTELLIGENT_TIERING`,
+    `ONEZONE_IA`, `GLACIER_IR`, `GLACIER`, `DEEP_ARCHIVE`. The resume warns of
+    each listed class that isn't `--storage-class`'s: a lifecycle rule may have
+    moved those objects, or the upload was started with `--auto-tier`.
+  - A `--storage-class` that no lifecycle rule moves objects from into the
+    listed class, such as `GLACIER` for objects in `STANDARD`, exits `2`.
+  - Objects in more than one class, without a `--storage-class` that explains
+    them, exit `2`. They are an `--auto-tier` upload's, or lifecycle moved some
+    of them. Pass `--storage-class` naming the class the upload was started in.
+    `create upload` takes no `--auto-tier`, and only the local state records an
+    `--auto-tier` upload's tiers, so resume one with `cargoship resume
     <upload-id>` on the host that started it, or start a new upload.
   - With nothing stored yet, the rest goes to `--storage-class`'s class.
   - If the listing fails (no `s3:ListBucket`), the resume exits `1`, unless
@@ -223,16 +240,25 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   - an upload started without `--project`;
   - a resume without the local state (`create upload --resume` on another
     host);
-  - a state that `create upload` or `sync` saved, which didn't record it before
-    v0.52.0.
+  - a state that `create upload` saved before v0.52.0, which didn't record it;
+  - a `sync` cycle's state, which records no project yet
+    ([#1897](https://github.com/scttfrdmn/cargoship/issues/1897)). So
+    `cargoship resume` of an interrupted `sync --project P` records under no
+    project.
 
-  `create upload` now records its `--project`. `create upload --resume` also
-  records the upload's `--tag` values with the cost, as `cargoship resume` does,
-  from the local state. A resume without the state records none. Before
-  v0.52.0, `upload --resume` and `create upload --resume` recorded the whole
-  upload under the resume's `--project`, or none. `create upload --resume`
-  recorded no tags, and `cargoship resume` of an interrupted `create upload`
-  recorded under no project.
+  The `--tag` values follow the project. A resume of a state that records a
+  project records the cost with the `--tag` values the upload was started
+  with, and a `--tag` that names others exits `2`. With no project in the
+  state, the resume's own `--tag` values are taken. `create upload` takes no
+  `--tag`, and records the state's.
+
+  `create upload` now records its `--project`. `create upload --resume` of a
+  state that records none records the resume's `--project` in the state it
+  saves, so the next resume keeps it. A resume without the state records no
+  tags. Before v0.52.0, `upload --resume` and `create upload --resume` recorded
+  the whole upload under the resume's `--project`, or none, and with the
+  resume's `--tag` values, or none. `cargoship resume` of an interrupted
+  `create upload` recorded under no project.
 - **Transfer mode** (since v0.47.0). An upload that started as
   [direct objects](/intro/concepts#direct-upload) resumes as direct objects, and
   one packed into chunks resumes into chunks, whatever the tree or the flags would
