@@ -133,14 +133,22 @@ run exits `1`: whether the source changed can't be told. `cargoship resume
 <upload-id>` names its upload, and never starts another, so it says "already
 completed" without comparing.
 
-Nothing is done only under the encryption the upload was stored with, too.
-`upload --resume` with a `--kms-key-id` or `--encrypt-manifest` the upload
-wasn't started with, or under `security.require_encryption` when it was
-started without a key, exits `2` and keeps the state, as the resume of an
-interrupted upload is refused for it
-([#1786](https://github.com/scttfrdmn/cargoship/pull/1786)). Flags that only
-shape what a run writes, such as `--shard-count`, don't matter: nothing is
-written. Once the source has changed, the new upload takes the run's own flags.
+Nothing is done only under the encryption, storage class and tiers the upload
+was stored with, too. These exit `2` and keep the state, as the resume of an
+interrupted upload is refused for them
+([#1786](https://github.com/scttfrdmn/cargoship/pull/1786)):
+
+- `upload --resume` with a `--kms-key-id` or `--encrypt-manifest` the upload
+  wasn't started with, or under `security.require_encryption` when it was
+  started without a key;
+- a `--storage-class` that names another class;
+- `--auto-tier` added to an upload started without it, or left off one started
+  with it;
+- a `--tier-*` flag with another value.
+
+Flags that only shape how a run writes, such as `--shard-count`, the chunk
+flags or `--direct-upload`, don't matter: nothing is written. Once the source
+has changed, the new upload takes the run's own flags.
 
 A state marked completed whose final manifest S3 refuses to check (a `HeadObject`
 that fails other than with 404) exits `1`, as the resume of a state not marked

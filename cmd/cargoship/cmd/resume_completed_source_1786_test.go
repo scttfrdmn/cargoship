@@ -78,39 +78,78 @@ func TestChangeSince(t *testing.T) {
 	assert.Equal(t, "1 new, 2 changed and 3 gone", sourceChange{added: 1, changed: 2, gone: 3}.String())
 }
 
-// TestCompletedEncryption pins the check #1786's review round 4 makes before
-// a resume of a completed, unchanged upload says there is nothing to upload:
-// the encryption the run asks for, and security.require_encryption, against
-// the upload's, as a resume of it is checked (settleResume). Each mismatch is
-// a usage error, with the prompt's suffix after a "yes".
-func TestCompletedEncryption(t *testing.T) {
+// TestCompletedKept pins the checks #1786's review rounds 4 and 5 make before
+// a resume of a completed, unchanged upload says there is nothing to upload,
+// as a resume of an unfinished one is checked (settleResume): the encryption
+// the run asks for, and security.require_encryption, against the upload's
+// (round 4), and its storage class and --tier-* settings (round 5). Each
+// mismatch is a usage error, with the prompt's suffix after a "yes". A
+// layout flag, --shard-count, isn't checked.
+func TestCompletedKept(t *testing.T) {
 	const key = "alias/cargoship-test-1786-r4"
-	plain := &resume.UploadState{UploadID: "u-plain"}
+	plain := &resume.UploadState{UploadID: "u-plain", StorageClass: "STANDARD", Settings: &resume.UploadSettings{}}
 	keyed := &resume.UploadState{UploadID: "u-keyed", KMSKeyID: key}
+	tiered := &resume.UploadState{UploadID: "u-tiered", StorageClass: "STANDARD", Settings: &resume.UploadSettings{
+		Tier: &resume.TierSettings{HotDays: 30, ColdDays: 90, ArchiveDays: 180, DefaultClass: "STANDARD"}}}
 	none := &config.FileSettings{}
 	required := &config.FileSettings{Path: "/home/u/.cargoship.yaml", RequireEncryption: true}
+	// asked is the run's flags: f, and the flags passed, with their values.
+	asked := func(f encryptionFlags, passed ...string) resumeAsked {
+		a := resumeAsked{encryption: f, storageClass: "STANDARD",
+			tiers: tierSettings{hotDays: 30, coldDays: 90, archiveDays: 180, strategy: "youngest-file"}}
+		set := map[string]bool{}
+		for _, p := range passed {
+			set[p] = true
+			switch p {
+			case "storage-class":
+				a.storageClass = "GLACIER"
+			case "auto-tier":
+				a.autoTier = true
+			case "tier-hot-days":
+				a.tiers.hotDays = 7
+			case "shard-count":
+				a.shardCount = 99
+			}
+		}
+		a.changed = func(flag string) bool { return set[flag] }
+		return a
+	}
 	for _, tc := range []struct {
 		name     string
 		settings *config.FileSettings
 		state    *resume.UploadState
-		f        encryptionFlags
+		asked    resumeAsked
 		answered bool
 		want     string // in the error; "" for none
 	}{
-		{"plaintext, no flags", none, plain, encryptionFlags{}, false, ""},
-		{"keyed, its own key", none, keyed, encryptionFlags{kmsKeyID: key, keySet: true}, false, ""},
-		{"keyed, no flags", none, keyed, encryptionFlags{}, false, ""},
-		{"plaintext, --kms-key-id", none, plain, encryptionFlags{kmsKeyID: key, keySet: true}, false, "was started without a KMS key"},
-		{"keyed, another key", none, keyed, encryptionFlags{kmsKeyID: "alias/other", keySet: true}, false, "not --kms-key-id alias/other"},
-		{"plaintext, --encrypt-manifest", none, plain, encryptionFlags{encryptManifest: true, manifestSet: true}, false,
+		{"plaintext, no flags", none, plain, asked(encryptionFlags{}), false, ""},
+		{"keyed, its own key", none, keyed, asked(encryptionFlags{kmsKeyID: key, keySet: true}, "kms-key-id"), false, ""},
+		{"keyed, no flags", none, keyed, asked(encryptionFlags{}), false, ""},
+		{"plaintext, --kms-key-id", none, plain, asked(encryptionFlags{kmsKeyID: key, keySet: true}, "kms-key-id"), false,
+			"was started without a KMS key"},
+		{"keyed, another key", none, keyed, asked(encryptionFlags{kmsKeyID: "alias/other", keySet: true}, "kms-key-id"), false,
+			"not --kms-key-id alias/other"},
+		{"plaintext, --encrypt-manifest", none, plain,
+			asked(encryptionFlags{encryptManifest: true, manifestSet: true}, "encrypt-manifest"), false,
 			"was started without --encrypt-manifest"},
-		{"plaintext, require_encryption", required, plain, encryptionFlags{}, false, "sets security.require_encryption"},
-		{"keyed, require_encryption", required, keyed, encryptionFlags{}, false, ""},
-		{"plaintext, --kms-key-id, after a yes", none, plain, encryptionFlags{kmsKeyID: key, keySet: true}, true,
+		{"plaintext, require_encryption", required, plain, asked(encryptionFlags{}), false, "sets security.require_encryption"},
+		{"keyed, require_encryption", required, keyed, asked(encryptionFlags{}), false, ""},
+		{"plaintext, --kms-key-id, after a yes", none, plain, asked(encryptionFlags{kmsKeyID: key, keySet: true}, "kms-key-id"),
+			true, "Answering no to the prompt starts a new upload instead"},
+		// Round 5: the storage class and the tiers, as keptOnResume checks them.
+		{"STANDARD, --storage-class GLACIER", none, plain, asked(encryptionFlags{}, "storage-class"), false,
+			"was started with --storage-class STANDARD, and --storage-class is GLACIER"},
+		{"untiered, --auto-tier", none, plain, asked(encryptionFlags{}, "auto-tier"), false, "was started without --auto-tier"},
+		{"tiered, without --auto-tier", none, tiered, asked(encryptionFlags{}), false, "was started with --auto-tier"},
+		{"tiered, --auto-tier", none, tiered, asked(encryptionFlags{}, "auto-tier"), false, ""},
+		{"tiered, --tier-hot-days 7", none, tiered, asked(encryptionFlags{}, "auto-tier", "tier-hot-days"), false,
+			"was started with --tier-hot-days 30, and --tier-hot-days is 7"},
+		{"STANDARD, --storage-class GLACIER, after a yes", none, plain, asked(encryptionFlags{}, "storage-class"), true,
 			"Answering no to the prompt starts a new upload instead"},
+		{"--shard-count, a layout flag", none, plain, asked(encryptionFlags{}, "shard-count"), false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := completedEncryption(tc.settings, tc.state, tc.f, tc.answered)
+			err := completedKept(tc.settings, tc.state, tc.asked, tc.answered)
 			if tc.want == "" {
 				assert.NoError(t, err)
 				return

@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
@@ -110,4 +111,61 @@ func TestUploadResume_AChangedCompletedUploadTakesTheRunsFlags(t *testing.T) {
 	assert.Contains(t, out, "changed since")
 	other, holds := e.otherUpload(t, prefix, id, "new-tonight.dat")
 	assert.True(t, holds, "new upload %s stores new-tonight.dat", other)
+}
+
+// TestUploadResume_ACompletedUploadKeepsItsClassAndTiers pins #1786 review
+// round 5. A resume of an unfinished upload refuses a --storage-class or
+// --tier-* setting other than the upload's, and --auto-tier turned on or off
+// (keptOnResume), but round 4 checked only the encryption before it said a
+// completed, unchanged upload had nothing to upload. So `upload --resume
+// --storage-class GLACIER` of a completed STANDARD upload exited 0, and
+// nothing said its data isn't in GLACIER. Each now exits 2, as the resume of
+// an unfinished upload does, with the state kept, marked completed.
+func TestUploadResume_ACompletedUploadKeepsItsClassAndTiers(t *testing.T) {
+	tiered := func(cfg *pipeline.PipelineConfig) {
+		cfg.TierSelector = &pipeline.StorageTierSelector{Enabled: true, DefaultClass: "STANDARD",
+			HotDays: 30, ColdDays: 90, ArchiveDays: 180, FallbackToMtime: true}
+	}
+	for i, c := range []struct {
+		name  string
+		set   func(*pipeline.PipelineConfig) // the upload's settings; nil for none
+		args  []string
+		usage string // in the exit-2 refusal; "" when the run exits 0
+	}{
+		{"--storage-class GLACIER on a STANDARD upload", nil, []string{"--storage-class", "GLACIER"},
+			"was started with --storage-class STANDARD, and --storage-class is GLACIER"},
+		{"--auto-tier on an upload started without it", nil, []string{"--auto-tier"}, "was started without --auto-tier"},
+		{"no --auto-tier on an --auto-tier upload", tiered, nil, "was started with --auto-tier"},
+		{"--tier-hot-days 7 on an --auto-tier upload of 30", tiered, []string{"--auto-tier", "--tier-hot-days", "7"},
+			"was started with --tier-hot-days 30, and --tier-hot-days is 7"},
+		{"--auto-tier on an --auto-tier upload", tiered, []string{"--auto-tier"}, ""},
+		{"its own --storage-class", nil, []string{"--storage-class", "STANDARD"}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			prefix := fmt.Sprintf("completed-class-1786-r5-%d", i)
+			src, id := completedWithLeftStateWith(t, e, prefix, c.set)
+			st, err := resume.LoadState(id)
+			require.NoError(t, err)
+			require.Equal(t, "STANDARD", st.StorageClass)
+			require.NotNil(t, st.Settings)
+			require.Equal(t, c.set != nil, st.Settings.Tier != nil, "the state records the upload's --auto-tier")
+			before := e.keys(t, prefix)
+
+			out, err := e.upload(t, src, prefix, append([]string{"--resume", "--direct-upload=false"}, c.args...)...)
+			assert.ElementsMatch(t, before, e.keys(t, prefix), "nothing is uploaded")
+			kept, lerr := resume.LoadState(id)
+			require.NoError(t, lerr, "the state is kept")
+			assert.True(t, kept.IsComplete(), "marked completed")
+			if c.usage == "" {
+				require.NoError(t, err, out)
+				assert.Contains(t, out, "Upload "+id+" already completed — nothing to resume")
+				return
+			}
+			require.Error(t, err, "a completed upload isn't done in a class or tiers it wasn't stored in:\n%s", out)
+			assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+			assert.ErrorContains(t, err, c.usage)
+			assert.NotContains(t, out, "nothing to resume", "it doesn't say there is nothing to upload")
+		})
+	}
 }

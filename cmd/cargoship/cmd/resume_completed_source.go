@@ -92,7 +92,7 @@ func completedChange(ctx context.Context, store syncManifestStore, done *pipelin
 //
 // #1786 review round 4: before it says there is nothing to do, it runs
 // unchanged, when given: the checks that hold the run to the upload as it
-// was stored (completedEncryption). A refusal from it is returned, and the
+// was stored (completedKept). A refusal from it is returned, and the
 // state stays marked completed. A new upload, once the source changed, takes
 // the run's own flags, so it doesn't run then.
 func settleCompleted(ctx context.Context, out, warn io.Writer, store syncManifestStore, done *pipeline.CompletedUploadError,
@@ -114,22 +114,34 @@ func settleCompleted(ctx context.Context, out, warn io.Writer, store syncManifes
 	return true, nil
 }
 
-// completedEncryption holds an `upload --resume` of state's upload, which a
-// resume found completed with its source unchanged since, to the encryption
-// the upload was stored with, as a resume of it is held (settleResume): the
-// key it was started with against security.require_encryption
-// (requireStartedEncryption), and the encryption f, the run's flags, asks for
-// (resumeEncryption). Each refuses with exit 2 (#1786 review round 4). Round
-// 3 checked neither before it said there was nothing to upload, so
-// `--kms-key-id K` on a completed plaintext upload exited 0, and nothing said
-// its data isn't under K. Before, the resume was refused for it. The flags
-// that shape what a run writes (shards, chunk sizes, the storage class)
-// aren't checked: there is nothing to write. answered is set when the user
-// answered "yes" at the prompt, as for settleResume.
-func completedEncryption(settings *config.FileSettings, state *resume.UploadState, f encryptionFlags, answered bool) error {
+// completedKept holds an `upload --resume` of state's upload, which a resume
+// found completed with its source unchanged since, to what the upload was
+// stored with, as a resume of it is held (settleResume, keptOnResume), asked
+// being the run's flags. It checks the key the upload was started with
+// against security.require_encryption (requireStartedEncryption), and the
+// encryption the flags ask for (resumeEncryption, #1786 review round 4). It
+// also checks the storage class and the --tier-* settings, --auto-tier
+// included (resumeStorageClass, resumeTierSettings, round 5). Each refuses
+// with exit 2, in the words a resume of an unfinished upload gets.
+//
+// Round 3 checked none of them before it said there was nothing to upload. So
+// `--kms-key-id K` on a completed plaintext upload, or `--storage-class
+// GLACIER` on a STANDARD one, exited 0, and nothing said its data isn't under
+// K or in GLACIER. Before round 3 the resume was refused for each. The flags
+// that only shape how a run writes (the transfer mode, the shard count, the
+// chunk flags) aren't checked: there is nothing to write, and they don't
+// change what the completed upload holds for the user. answered is set when
+// the user answered "yes" at the prompt, as for settleResume.
+func completedKept(settings *config.FileSettings, state *resume.UploadState, asked resumeAsked, answered bool) error {
 	err := requireStartedEncryption(settings, state, "upload", restartWithKey)
 	if err == nil {
-		_, _, err = resumeEncryption(state, f)
+		_, _, err = resumeEncryption(state, asked.encryption)
+	}
+	if err == nil {
+		_, err = resumeStorageClass(state, asked.storageClass, asked.changed("storage-class"), asked.autoTier)
+	}
+	if err == nil {
+		_, err = resumeTierSettings(state, asked.tiers, asked.changed)
 	}
 	if err != nil && answered {
 		return fmt.Errorf("%w. Answering no to the prompt starts a new upload instead", err)

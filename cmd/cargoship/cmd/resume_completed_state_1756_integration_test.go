@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
@@ -21,9 +22,21 @@ import (
 // leaves: not marked completed. It returns the source and the upload's ID.
 func completedWithLeftState(t *testing.T, e *uploadEmulator, prefix string) (string, string) {
 	t.Helper()
+	return completedWithLeftStateWith(t, e, prefix, nil)
+}
+
+// completedWithLeftStateWith is completedWithLeftState of an upload with set
+// applied to its pipeline config (nil: none), for one with other settings,
+// such as --auto-tier's (#1786 review round 5).
+func completedWithLeftStateWith(t *testing.T, e *uploadEmulator, prefix string, set func(*pipeline.PipelineConfig)) (string, string) {
+	t.Helper()
 	src := interruptedSource(t)
 	id := fmt.Sprintf("20261207-%016x", time.Now().UnixNano())
-	e.interruptedPipelineUpload(t, src, prefix, id, "")
+	e.interruptedUploadWith(t, src, prefix, id, func(cfg *pipeline.PipelineConfig) {
+		if set != nil {
+			set(cfg)
+		}
+	})
 	state, err := resume.LoadState(id)
 	require.NoError(t, err)
 	out, err := runResumeCmd(t, id)

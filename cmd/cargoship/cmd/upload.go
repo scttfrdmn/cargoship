@@ -514,13 +514,14 @@ Examples:
 					// under a new ID. And the upload is done only while the
 					// source is unchanged since (settleCompleted). Round 4: and
 					// while this run asks for the encryption it was uploaded
-					// with (completedEncryption).
+					// with, and round 5, its storage class and --tier-*
+					// settings (completedKept).
 					cerr := refuseCompletedResume(ctx, s3Client, detectedState)
 					var done *pipeline.CompletedUploadError
 					switch {
 					case errors.As(cerr, &done):
 						nothing, serr := settleCompleted(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(), completedStore, done, detectedState, absPath,
-							func() error { return completedEncryption(settings, detectedState, asked.encryption, false) })
+							func() error { return completedKept(settings, detectedState, asked, false) })
 						if serr != nil {
 							return serr
 						}
@@ -551,8 +552,9 @@ Examples:
 					// hold the run to the upload's settings (settleResume), and
 					// the new upload takes this run's flags. Round 4: but an
 					// unchanged one is done only while this run asks for the
-					// encryption it was uploaded with (completedEncryption).
-					// Its layout flags write nothing, so they don't matter.
+					// encryption it was uploaded with, and round 5, its storage
+					// class and --tier-* settings (completedKept). Its layout
+					// flags write nothing, so they don't matter.
 					if resumeThis {
 						if cerr := refuseCompletedResume(ctx, s3Client, detectedState); cerr != nil {
 							var done *pipeline.CompletedUploadError
@@ -560,7 +562,7 @@ Examples:
 								return cerr
 							}
 							nothing, serr := settleCompleted(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(), completedStore, done, detectedState, absPath,
-								func() error { return completedEncryption(settings, detectedState, asked.encryption, !resumeFlag) })
+								func() error { return completedKept(settings, detectedState, asked, !resumeFlag) })
 							if serr != nil {
 								return serr
 							}
