@@ -203,13 +203,14 @@ func (e *uploadEmulator) createUploadLoud(t *testing.T, args ...string) (string,
 // chunks first. Every refusal test ran with --quiet (e.createUpload), which
 // keeps the notice back, so printing it before resumeGuards passed them all.
 // Here a chunked upload's parent is deleted, and its resume, with --shards,
-// is refused without --quiet.
+// is refused without --quiet. #1887: --shards is the upload's own count (2,
+// interruptedUploadWith's), since another exits 2 before the guards run.
 func TestCreateUploadResume_ARefusalPrintsNoChunkNotice(t *testing.T) {
 	e := newUploadEmulator(t)
 	u := newInterruptedIncremental(t, e, "create-resume-refused-notice-1795")
 	e.deleteKeys(t, e.keys(t, u.prefix+"/uploads/"+u.parent)...)
 
-	out, err := e.createUploadLoud(t, u.src, "--prefix", u.prefix, "--resume", "--upload-id", u.id, "--shards", "4")
+	out, err := e.createUploadLoud(t, u.src, "--prefix", u.prefix, "--resume", "--upload-id", u.id, "--shards", "2")
 	require.Error(t, err, "a resume must not record a version on a deleted parent: %s", out)
 	assert.ErrorContains(t, err, u.parent)
 	assert.NotContains(t, out, chunkFlagNotice, "a refused resume says nothing of packing into chunks")

@@ -1579,7 +1579,17 @@ Examples:
 // --auto-tier upload recorded STANDARD, the flag's default, so one in another
 // class wasn't tiered, and --auto-tier on it exits 2 too (#1628 review).
 func resumeStorageClass(state *resume.UploadState, storageClass string, classSet, autoTier bool) (string, error) {
-	const restart = "or use --force-restart to start a new upload"
+	return resumeStorageClassOr(state, storageClass, classSet, autoTier, "or use --force-restart to start a new upload")
+}
+
+// resumeStorageClassOr is resumeStorageClass for a command whose refusals name
+// restart, how it starts a new upload instead (#1887: create upload has no
+// --force-restart). A --storage-class on a resume of an --auto-tier upload
+// exits 2 as well: the tier selector picks each chunk's class, so the flag
+// would be taken and not used. upload refuses --auto-tier with
+// --storage-class before it gets here; create upload takes no --auto-tier, and
+// resumes a tiered upload tiered.
+func resumeStorageClassOr(state *resume.UploadState, storageClass string, classSet, autoTier bool, restart string) (string, error) {
 	if state.Settings == nil && autoTier && state.StorageClass != "" &&
 		!strings.EqualFold(state.StorageClass, string(cargoconfig.StorageClassStandard)) {
 		return "", fmt.Errorf("%w: upload %s was started in %s, so not with --auto-tier, which would store the rest "+
@@ -1598,6 +1608,10 @@ func resumeStorageClass(state *resume.UploadState, storageClass string, classSet
 			}
 			return "", fmt.Errorf("%w: upload %s was started without --auto-tier, and stores its chunks in %s; "+
 				"resume it without --auto-tier, %s", ErrUsage, state.UploadID, started, restart)
+		case tiered && classSet:
+			return "", fmt.Errorf("%w: upload %s was started with --auto-tier, which picks each chunk's storage class, "+
+				"so --storage-class %s would not be used; resume it without --storage-class, %s",
+				ErrUsage, state.UploadID, storageClass, restart)
 		}
 	}
 	if autoTier || state.StorageClass == "" {
@@ -1660,8 +1674,14 @@ func resumeTierSettings(state *resume.UploadState, tiers tierSettings, changed f
 	return started, nil
 }
 
-// resumeAsked is what the flags of an `upload --resume` ask for.
+// resumeAsked is what the flags of an `upload --resume` ask for, or those of
+// a `create upload --resume` (by).
 type resumeAsked struct {
+	// by is resumeByCreate for `create upload --resume` (#1887), "" for
+	// upload. create upload has no --force-restart, names the shard count
+	// --shards, and resumes the version an upload started as from its state's
+	// settings (#1740), with no --incremental to check.
+	by           string
 	encryption   encryptionFlags
 	storageClass string // --storage-class, or the config file's default
 	autoTier     bool
@@ -1686,20 +1706,40 @@ type resumeKept struct {
 	shardCount      int
 }
 
+// restart is how the command of a resume asked of starts a new upload instead,
+// for its refusals: upload's --force-restart, or a run without --resume for
+// create upload, which has none (#1624, #1887).
+func (a resumeAsked) restart() string {
+	if a.by == resumeByCreate {
+		return "or run it without --resume to start a new upload"
+	}
+	return "or use --force-restart to start a new upload"
+}
+
+// shardFlag is the shard-count flag of the command of a resume asked of.
+func (a resumeAsked) shardFlag() string {
+	if a.by == resumeByCreate {
+		return "--shards"
+	}
+	return "--shard-count"
+}
+
 // keptOnResume returns what a resume of state keeps from the upload it
 // continues, asked being its flags: the encryption (#913, #1527), the storage
 // class and --tier-* settings (#1628), the transfer mode (#1282), the shard
 // count (#1439) and the version (#1623) the upload started with. Flags that
 // ask for others exit 2. upload settles this once the resume is decided: with
 // --resume before anything else, and in a terminal after a "yes", so a "no"
-// starts a new upload whatever the flags (#1628 review).
+// starts a new upload whatever the flags (#1628 review). create upload
+// settles it once it has found the upload it resumes (#1887).
 func keptOnResume(state *resume.UploadState, asked resumeAsked) (resumeKept, error) {
 	var k resumeKept
 	var err error
-	if k.kmsKeyID, k.encryptManifest, err = resumeEncryption(state, asked.encryption); err != nil {
+	restart := asked.restart()
+	if k.kmsKeyID, k.encryptManifest, err = resumeEncryptionOr(state, asked.encryption, restart); err != nil {
 		return resumeKept{}, err
 	}
-	if k.storageClass, err = resumeStorageClass(state, asked.storageClass, asked.changed("storage-class"), asked.autoTier); err != nil {
+	if k.storageClass, err = resumeStorageClassOr(state, asked.storageClass, asked.changed("storage-class"), asked.autoTier, restart); err != nil {
 		return resumeKept{}, err
 	}
 	if k.tiers, err = resumeTierSettings(state, asked.tiers, asked.changed); err != nil {
@@ -1710,13 +1750,17 @@ func keptOnResume(state *resume.UploadState, asked resumeAsked) (resumeKept, err
 	}
 	if k.mode == resume.TransferModeDirect && len(asked.chunkFlags) > 0 { // #1461
 		return resumeKept{}, fmt.Errorf("%w: upload %s stores each file as its own object, in no chunk, and %s %s chunks; "+
-			"resume it without them, or use --force-restart to start a new upload",
-			ErrUsage, state.UploadID, strings.Join(asked.chunkFlags, ", "), shapesVerb(asked.chunkFlags))
+			"resume it without them, %s",
+			ErrUsage, state.UploadID, strings.Join(asked.chunkFlags, ", "), shapesVerb(asked.chunkFlags), restart)
 	}
-	if k.shardCount, err = resumeShardCount(state, asked.shardCount); err != nil {
+	if k.shardCount, err = resumeShardCount(state, asked.shardCount, asked.shardFlag(), restart); err != nil {
 		return resumeKept{}, err
 	}
-	// #1623: and as the version it started as.
+	// #1623: and as the version it started as. create upload resumes it so
+	// from the state's settings (#1740), and takes no --incremental.
+	if asked.by == resumeByCreate {
+		return k, nil
+	}
 	if err := resumeIncremental(state, asked.incremental, asked.prev); err != nil {
 		return resumeKept{}, err
 	}

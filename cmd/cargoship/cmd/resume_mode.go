@@ -39,14 +39,18 @@ func resumeTransferMode(st *resume.UploadState, directUpload, forceDirect, noDir
 // shard ID". A --shard-count (non-zero) that disagrees is a usage error. A
 // state that records no shard count returns flag; the pipeline then keeps the
 // count the partial manifest records.
-func resumeShardCount(st *resume.UploadState, flag int) (int, error) {
+//
+// #1887: name is the command's shard-count flag, and restart how it starts a
+// new upload instead, for the refusal: upload's --shard-count and
+// --force-restart, or create upload's --shards and a run without --resume.
+func resumeShardCount(st *resume.UploadState, flag int, name, restart string) (int, error) {
 	if st == nil || st.ShardCount <= 0 {
 		return flag, nil
 	}
 	if flag != 0 && flag != st.ShardCount {
-		return 0, fmt.Errorf("%w: upload %s stores its chunks over %d shards, and --shard-count %d would resume it "+
-			"over %d; resume it without --shard-count, or use --force-restart to start a new upload",
-			ErrUsage, st.UploadID, st.ShardCount, flag, flag)
+		return 0, fmt.Errorf("%w: upload %s stores its chunks over %d shards, and %s %d would resume it "+
+			"over %d; resume it without %s, %s",
+			ErrUsage, st.UploadID, st.ShardCount, name, flag, flag, name, restart)
 	}
 	return st.ShardCount, nil
 }
