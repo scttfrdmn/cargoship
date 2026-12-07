@@ -668,6 +668,7 @@ Examples:
 					}
 					logger.Info("pinned a symbolic-link watch path to its directory", "source", p.sourcePath, "directory", dir)
 				}
+				asWritten := cacheKeyPathAsWritten(p.sourcePath, dir) // #1939
 				if dir != p.sourcePath {
 					// Followed: the manifest records the watch path as source_link
 					// and the directory as source_path, as sync does.
@@ -697,6 +698,9 @@ Examples:
 					}
 				}
 				p.sourcePath = dir
+				if asWritten != dir {
+					p.cacheKeyAsWritten = asWritten // the cycle moves that entry to dir's key
+				}
 				return p, nil
 			}
 

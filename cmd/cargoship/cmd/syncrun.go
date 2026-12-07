@@ -87,6 +87,11 @@ type syncRunParams struct {
 	// cycle re-uploads the whole source. nil disables the cache entirely.
 	manifestCache       *manifestcache.Store
 	manifestCacheMaxAge time.Duration // 0 = manifestcache.DefaultMaxAge
+	// cacheKeyAsWritten is the source path an agent before v0.52.0 keyed the
+	// watch path's manifest cache entry by, when it isn't sourcePath: the
+	// path as written, for one given relative (#1939). The cycle moves that
+	// entry to its own key (adoptCacheEntryAsWritten). "" otherwise.
+	cacheKeyAsWritten string
 }
 
 // syncRunResult reports what one sync cycle did, for the caller to log.
@@ -147,6 +152,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	// prefix, which a full version is numbered among (#1870 review round 2).
 	// Both are nil unless the cycle read S3.
 	var chain, listed []*manifest.Manifest
+	adoptErr := adoptCacheEntryAsWritten(p) // #1939
 	prev := resolvePreviousManifest(p, func() (*manifest.Manifest, error) {
 		// #691: the newest manifest lists only ITS OWN increment, so diffing against it
 		// marks everything stored by earlier versions as New and re-uploads the dataset.
@@ -158,6 +164,16 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	})
 	if prev.err != nil {
 		return nil, prev.err
+	}
+	// #1939: an entry that couldn't be moved is the dataset the cycle would
+	// otherwise not continue; one that isn't an entry is only named.
+	if adoptErr != nil && prev.newDataset != "" && !errors.Is(adoptErr, manifestcache.ErrNotAnEntry) {
+		return nil, fmt.Errorf("%w. Without it this cycle would start a new dataset, as this writer can't read its "+
+			"manifests, so it is refused until the entry can be moved. Make %s writable by the agent's user",
+			adoptErr, p.manifestCache.Dir())
+	}
+	if adoptErr != nil {
+		prev.note = joinWarnings(prev.note, adoptErr.Error())
 	}
 	// #1757: an entry refused only for its age is listed against what is
 	// stored. When everything it names is, it is refreshed and the cycle
@@ -388,6 +404,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	// an emptied source's with allow_empty_source is, writes nothing.
 	if delta.HasChanges() {
 		parentWarning = joinWarnings(parentWarning, expiry.warning(p, localFiles))
+		parentWarning = joinWarnings(parentWarning, newDatasetWarning(p, prev.newDataset)) // #1939
 	}
 	// #1864: the agent names no skipped entry, so the heartbeat says which
 	// paths where the version this cycle builds on holds files are now links
@@ -926,7 +943,7 @@ func cacheEffective(p syncRunParams, res *syncRunResult, m, previous *manifest.M
 		opts = append(opts, manifestcache.WithStamp(*stamp))
 	}
 	if sErr := p.manifestCache.Save(cacheKeyFor(p), effective, versionpkg.Version, opts...); sErr != nil {
-		res.CacheNote = sErr.Error()
+		res.CacheNote = joinWarnings(res.CacheNote, sErr.Error()) // #1939: after the cycle's own notes, not over them
 	}
 	// #1758 round 4: a full version builds on no earlier one, so the
 	// versions this writer found rewritten are out of its chain. A record
@@ -2277,6 +2294,11 @@ type previousManifestResolution struct {
 	// continues it. One read from S3 may be another writer's, where two
 	// share a writer id.
 	own bool
+	// newDataset says why a writer that can't read its manifests has no
+	// record of the watch path's dataset, so the cycle starts a new one
+	// (#1939): its manifest cache has no entry for it, or none it can read
+	// the dataset from, or it keeps none. "" otherwise.
+	newDataset string
 	// expired is an entry refused only for its age, read whole, and the
 	// chain of versions it records (#1757): revalidateExpired lists what it
 	// names before the cycle diffs against it. nil otherwise.
@@ -2358,7 +2380,8 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 				"(the manifest cache stands in only when S3 denies access). %s", p.bucket, p.prefix, err, way)}
 	}
 	if p.manifestCache == nil {
-		return previousManifestResolution{source: deltaSourceNone}
+		return previousManifestResolution{source: deltaSourceNone,
+			newDataset: "it keeps no manifest cache (--no-manifest-cache)"}
 	}
 	pm, err = p.manifestCache.Load(cacheKeyFor(p), p.manifestCacheMaxAge)
 	switch {
@@ -2366,7 +2389,10 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 		return previousManifestResolution{manifest: pm, source: deltaSourceCache}
 	case errors.Is(err, manifestcache.ErrNotFound):
 		// First cycle for this source: a full sync is correct, not a problem.
-		return previousManifestResolution{source: deltaSourceNone}
+		// #1939: but after one the entry was lost, and the new dataset forks
+		// the path's, so the heartbeat says so.
+		return previousManifestResolution{source: deltaSourceNone,
+			newDataset: "its manifest cache has no entry for this watch path"}
 	default:
 		res := previousManifestResolution{source: deltaSourceNone, note: err.Error()}
 		// #1454: an entry refused only for its age still names the dataset, so
@@ -2375,6 +2401,8 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 		id, idErr := p.manifestCache.LoadIdentity(cacheKeyFor(p))
 		if idErr == nil {
 			res.identity, res.own = id, true
+		} else {
+			res.newDataset = "its manifest cache entry for this watch path can't be used, nor read for the dataset it names"
 		}
 		// #1757: an entry refused only for its age is re-validated.
 		if errors.Is(err, manifestcache.ErrExpired) {
@@ -2740,6 +2768,42 @@ func cacheKeyFor(p syncRunParams) manifestcache.Key {
 		SourcePath: p.sourcePath,
 		WriterID:   p.writerID,
 	}
+}
+
+// adoptCacheEntryAsWritten moves the manifest cache entry an agent before
+// v0.52.0 kept of the watch path, keyed by the path as written
+// (p.cacheKeyAsWritten), to the key of the absolute path the cycle backs up
+// (#1939). That agent, run from this working directory, would have found it,
+// as a writer that reads its manifests finds the dataset in S3 by the root
+// they record made absolute from here. A file there that isn't an entry is
+// left, and the error wraps manifestcache.ErrNotAnEntry.
+func adoptCacheEntryAsWritten(p syncRunParams) error {
+	if p.manifestCache == nil || p.cacheKeyAsWritten == "" {
+		return nil
+	}
+	from := cacheKeyFor(p)
+	from.SourcePath = p.cacheKeyAsWritten
+	if _, err := p.manifestCache.Adopt(from, cacheKeyFor(p)); err != nil {
+		return fmt.Errorf("could not move the manifest cache entry of watch path %s, which an agent before v0.52.0 "+
+			"keyed by the path as written, to the key of %s, the path it backs up now (#1939): %w",
+			p.cacheKeyAsWritten, p.sourcePath, err)
+	}
+	return nil
+}
+
+// newDatasetWarning says, for the heartbeat, that a cycle of a writer that
+// can't read its manifests starts a new dataset of the watch path, and why
+// (#1939); "" when why is. Right on the path's first cycle, it forks the
+// dataset after one, as when the writer's manifest cache entry is lost, and
+// the cycle said nothing of it.
+func newDatasetWarning(p syncRunParams, why string) string {
+	if why == "" {
+		return ""
+	}
+	return fmt.Sprintf("this writer can't read its manifests under s3://%s/%s, and %s, so this cycle starts a new "+
+		"dataset of the watch path, with a full version. That is right on the path's first cycle. After one, the "+
+		"versions before are in another dataset, which this one doesn't build on, and a restore of this one has only "+
+		"the files this cycle found (#1939)", p.bucket, p.prefix, why)
 }
 
 func prevUploadID(m *manifest.Manifest) string {

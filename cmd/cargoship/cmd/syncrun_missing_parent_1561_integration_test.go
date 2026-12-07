@@ -218,7 +218,10 @@ func TestRunOneSync_UnlistableParentWarns(t *testing.T) {
 
 	first, err := runOneSync(ctx, p)
 	require.NoError(t, err)
-	assert.Empty(t, first.ParentWarning, "a first cycle builds on nothing")
+	// A first cycle builds on nothing. #1939: a writer that can't list its
+	// prefix can't tell it from a cycle whose manifest cache entry was lost,
+	// so it says that it starts a new dataset, and why.
+	assert.Equal(t, newDatasetWarning(p, "its manifest cache has no entry for this watch path"), first.ParentWarning)
 	touchFile(t, src, "a.txt", "cargoship-test a, v2\n", time.Now().Add(-time.Hour))
 	res, err := runOneSync(ctx, p)
 	require.NoError(t, err, "a parent that can't be confirmed doesn't fail the cycle")
