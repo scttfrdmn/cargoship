@@ -22,6 +22,7 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // NewSyncCmd creates the 'sync' command for incremental uploads (Issue #148)
@@ -669,6 +670,9 @@ type syncPipelineParams struct {
 	// (fleet.WriterIAMPolicy), so its cycles leave them for the operator's
 	// `cargoship delete`.
 	cleanupOnFailure bool
+	// ghostship is set for a `cargoship ghostship run` agent's cycle, which
+	// its resume state records (#1625 review round 3).
+	ghostship bool
 }
 
 // syncEncryption is how a sync stores a version (#990): data objects SSE-KMS
@@ -711,20 +715,44 @@ func (e syncEncryption) manifestKMS() encryption.KMSClient {
 // (#990). A different key is allowed (rotation). --force starts a new full
 // version instead, which is how to drop encryption deliberately.
 func refuseEncryptionDowngrade(prev *manifest.Manifest, kmsKeyID string, encryptManifest bool) error {
+	if prev == nil {
+		return nil
+	}
+	return refuseWeakerEncryption(prev, "the previous version (upload "+prev.UploadID+")",
+		passOr("--force to start a new full version"), kmsKeyID, encryptManifest)
+}
+
+// refuseWeakerEncryption fails a write of the next version of an encrypted
+// dataset with weaker encryption than prev's: its data under the bucket's
+// default encryption, or a plaintext manifest listing the changed files
+// (#990; `upload --incremental` too since #1652). A different key is
+// allowed (rotation). version names prev in the usage error, and way says
+// how past it, given pass, the flag that keeps the encryption, and keep,
+// what it keeps (passOr; #1652 review round 3: a resumed upload can't pass
+// it).
+func refuseWeakerEncryption(prev *manifest.Manifest, version string, way func(pass, keep string) string,
+	kmsKeyID string, encryptManifest bool) error {
 	if prev == nil || prev.Encryption == nil {
 		return nil
 	}
 	if prev.Encryption.DataKMSKeyID != "" && kmsKeyID == "" {
-		return fmt.Errorf("%w: the previous version (upload %s) stored its data under KMS key %s; "+
-			"pass --kms-key-id to keep encrypting this dataset, or --force to start a new full version without it",
-			ErrUsage, prev.UploadID, prev.Encryption.DataKMSKeyID)
+		return fmt.Errorf("%w: %s stored its data under KMS key %s; %s",
+			ErrUsage, version, prev.Encryption.DataKMSKeyID, way("--kms-key-id", "to keep encrypting this dataset"))
 	}
 	if prev.Encryption.ManifestEncrypted && !encryptManifest {
-		return fmt.Errorf("%w: the previous version (upload %s) has an encrypted manifest; "+
-			"pass --encrypt-manifest to keep its file names encrypted, or --force to start a new full version without it",
-			ErrUsage, prev.UploadID)
+		return fmt.Errorf("%w: %s has an encrypted manifest; %s",
+			ErrUsage, version, way("--encrypt-manifest", "to keep its file names encrypted"))
 	}
 	return nil
+}
+
+// passOr is refuseWeakerEncryption's way past for a writer that may pass the
+// flag: pass it, or remedy, the way to write a version without that
+// encryption deliberately, one that doesn't build on the version refused.
+func passOr(remedy string) func(pass, keep string) string {
+	return func(pass, keep string) string {
+		return fmt.Sprintf("pass %s %s, or %s without it", pass, keep, remedy)
+	}
 }
 
 // newSyncPipelineConfig builds the pipeline config for `cargoship sync`.
@@ -777,6 +805,12 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	// #521: dataset-versioning identity, inherited from the predecessor.
 	cfg.DatasetID = p.datasetID
 	cfg.VersionOrdinal = p.versionOrdinal
+	// #1625 review: so a resume of the cycle says what it is, and whose
+	// (round 3).
+	cfg.SyncCycle = resume.CycleSync
+	if p.ghostship {
+		cfg.SyncCycle = resume.CycleGhostship
+	}
 
 	// #990: sync used to set no KMS field, so every sync and ghostship version
 	// was stored under the bucket's default encryption.
@@ -1185,6 +1219,15 @@ func (p *syncParent) verify(ctx context.Context) error {
 	if err != nil {
 		return &parentChangedError{uploadID: p.uploadID, what: "couldn't be checked", err: err}
 	}
+	if changed := p.compare(now); changed != nil {
+		return changed
+	}
+	return nil
+}
+
+// compare returns nil when now, the parent's objects as listed again, holds
+// every object the snapshot recorded, unchanged, and what changed otherwise.
+func (p *syncParent) compare(now map[string]string) *parentChangedError {
 	if !hasFinalManifest(now) {
 		return &parentChangedError{uploadID: p.uploadID, what: "was deleted"}
 	}
@@ -1385,7 +1428,7 @@ func resolveSyncChain(ctx context.Context, s syncManifestStore, latest *manifest
 	if latest == nil {
 		return nil, fmt.Errorf("%w: %s", errNoPreviousManifest, sourcePath)
 	}
-	chain, err := s.guardedChain(ctx, latest) // #1629: judged as a read judges it
+	chain, err := s.guardedChain(ctx, latest, syncBuildsOn) // #1629: judged as a read judges it
 	if err != nil {
 		return nil, err
 	}

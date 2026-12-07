@@ -240,6 +240,14 @@ func IsValidStorageClass(class StorageClass) bool {
 	return false
 }
 
+// NormalizeStorageClass returns name in S3's spelling of a storage class:
+// trimmed, upper-cased, and with '-' for '_', so "glacier-ir" is GLACIER_IR.
+// Every writer reads a class this way (#1651). It doesn't check the class;
+// IsValidStorageClass does.
+func NormalizeStorageClass(name string) StorageClass {
+	return StorageClass(strings.ReplaceAll(strings.ToUpper(strings.TrimSpace(name)), "-", "_"))
+}
+
 // validateStorageClass validates the storage class value
 func validateStorageClass(class StorageClass) error {
 	if class == "" {

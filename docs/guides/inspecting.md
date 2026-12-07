@@ -161,7 +161,9 @@ deletions, though it restored and synced correctly.
 Adaptive sharding usually spreads data evenly, but skewed file-size
 distributions can leave one shard much larger than the rest. `cargoship balance`
 reports the imbalance ratio (largest shard ÷ average). An upload is flagged
-imbalanced when that ratio exceeds the `--threshold` (default `2.0`).
+imbalanced when that ratio exceeds the `--threshold` (default `2.0`). The ratio is
+never below 1, so a `--threshold` below 1 is a usage error (exit `2`); before
+v0.52.0 it flagged every upload.
 
 ```bash
 # Read-only analysis

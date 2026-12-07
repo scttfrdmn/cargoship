@@ -31,7 +31,7 @@ func TestBaselineStore(t *testing.T) {
 	if _, err := s.Load(control, "w1", pub); !errors.Is(err, ErrNoBaseline) {
 		t.Fatalf("empty store: err = %v, want ErrNoBaseline", err)
 	}
-	if err := s.Save(b); err != nil {
+	if err := s.Save(b, pub); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 	got, err := s.Load(control, "w1", pub)
@@ -90,7 +90,7 @@ func TestBaselineStore_RefusesAFileForAnotherWriter(t *testing.T) {
 	c1 := ControlLocation("bucket", ControlPrefix("nas", "w1"))
 	c2 := ControlLocation("bucket", ControlPrefix("nas", "w2"))
 	raw := []byte("id: box\n")
-	if err := s.Save(Baseline{Control: c2, WriterID: "w2", Config: raw, Signature: SignBoundConfig(priv, raw, "w2", c2)}); err != nil {
+	if err := s.Save(Baseline{Control: c2, WriterID: "w2", Config: raw, Signature: SignBoundConfig(priv, raw, "w2", c2)}, pub); err != nil {
 		t.Fatal(err)
 	}
 	// w2's file placed where w1's belongs.

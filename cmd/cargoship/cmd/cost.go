@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"math"
 	"os"
 	"slices"
 	"strconv"
@@ -271,6 +272,11 @@ Examples:
 			}
 
 			if formatFlag == "compliance" || budgetFlag != "" {
+				// #1651: the report was JSON, and --text was dropped.
+				if textFlag && jsonOutput {
+					return fmt.Errorf("%w: --text and --json both set the compliance report's format "+
+						"(--text renders it as text; JSON is the default): pass one", ErrUsage)
+				}
 				return runComplianceReport(cmd.Context(), resolveRegion(cmd.Context(), region), budgetFlag, grantFlag, agencyFlag, outputFile, jsonOutput || !textFlag)
 			}
 			return runReport(cmd.Context(), resolveRegion(cmd.Context(), region), reportPeriod, outputFile, jsonOutput)
@@ -467,8 +473,13 @@ Examples:
 			}
 			budget, _ := cmd.Flags().GetFloat64("budget")
 			spent, _ := cmd.Flags().GetFloat64("spent")
-			if budget <= 0 {
-				return fmt.Errorf("%w: --budget is required and must be > 0", ErrUsage) // #1348
+			// #1348. #1651: an infinite or NaN one was taken too, and so was a
+			// negative --spent.
+			if !(budget > 0) || math.IsInf(budget, 1) {
+				return fmt.Errorf("%w: --budget is required and must be > 0, got %v", ErrUsage, budget)
+			}
+			if !(spent >= 0) || math.IsInf(spent, 1) {
+				return fmt.Errorf("%w: --spent must be 0 or more (0: from the cost records), got %v", ErrUsage, spent)
 			}
 			return runExhaustion(cmd.Context(), resolveRegion(cmd.Context(), region), projectID, budget, spent, jsonOutput)
 		},
@@ -494,7 +505,8 @@ The ratios are your inputs, not measurements: measure them on a sample of your
 data. Prices are AWS's (the Price List, else CargoShip's built-in table), less
 any contract pricing set under cost_control.pricing.
 
-Output format is JSON for easy integration with benchmark scripts.
+Output format is JSON for easy integration with benchmark scripts. --chart
+prints text charts instead, so it can't go with --json (exit 2).
 
 Examples:
   # Compare CargoShip (3:1 compression) vs competitor (no compression)
@@ -516,11 +528,29 @@ Examples:
 			dedupRatio, _ := cmd.Flags().GetFloat64("dedup-ratio")
 			storageClassStr, _ := cmd.Flags().GetString("storage-class")
 			showChart, _ := cmd.Flags().GetBool("chart")
+			// #1649: --chart prints text charts instead of the document, so
+			// with --json stdout wasn't JSON.
+			if showChart && jsonOutput {
+				return fmt.Errorf("%w: --chart draws text charts and --json asks for the JSON document; pass one (the document is the default output)", ErrUsage)
+			}
 
 			// Parse storage class
 			storageClass, err := parseStorageClass(storageClassStr)
 			if err != nil {
 				return fmt.Errorf("%w: invalid --storage-class: %w", ErrUsage, err) // #1348
+			}
+			// #1651: none was checked, so a negative size or count was priced,
+			// a ratio of 0 divided by it, and NaN failed in the JSON encoder.
+			for _, v := range []struct {
+				flag  string
+				value float64
+			}{{"size-gb", sizeGB}, {"compression-ratio", compressionRatio}, {"dedup-ratio", dedupRatio}} {
+				if !(v.value > 0) || math.IsInf(v.value, 1) {
+					return fmt.Errorf("%w: --%s must be above 0, got %v", ErrUsage, v.flag, v.value)
+				}
+			}
+			if fileCount < 1 {
+				return fmt.Errorf("%w: --files must be 1 or more, got %d", ErrUsage, fileCount)
 			}
 
 			return runBenchmarkCompare(cmd.Context(), resolveRegion(cmd.Context(), region), tool, sizeGB, fileCount,
@@ -592,6 +622,9 @@ Examples:
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			limit, _ := cmd.Flags().GetInt("limit")
+			if limit < 0 { // #1651: it showed them all, as 0 does
+				return fmt.Errorf("%w: --limit must be 0 (all) or more, got %d", ErrUsage, limit)
+			}
 			return runCostHistory(cmd, limit, jsonOutput)
 		},
 	}

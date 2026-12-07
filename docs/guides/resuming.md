@@ -90,7 +90,37 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   one, or `--kms-key-id ""` or `--encrypt-manifest=false` on one that started
   with it. Use `--force-restart` to start a new upload instead. Before v0.51.0 a
   key or `--encrypt-manifest` added at resume was taken, so the chunks stored
-  before the resume and after it were encrypted differently.
+  before the resume and after it were encrypted differently. `create upload
+  --resume` follows the same rules for `--kms-key-id`, against the key the
+  upload's partial manifest records; run it without `--resume` to start a new
+  upload instead. Before v0.52.0 it stored the rest of the chunks without the
+  key when `--kms-key-id` wasn't repeated, while the manifest recorded the key.
+  The key is compared as written: an alias, key ID or ARN of the same key counts
+  as another, so leave `--kms-key-id` out to take the upload's own, unless
+  `storage.kms_key_id` names another key. A key from
+  `storage.kms_key_id` isn't dropped by leaving the flag out, so that refusal
+  names `--kms-key-id <the upload's key>` (or `--kms-key-id ""` for an upload
+  started without one), which overrides the config file.
+  `security.require_encryption` is checked against the key the resume takes,
+  by `upload --resume`, `create upload --resume` and `cargoship resume` alike.
+  So a resume without `--kms-key-id` of an upload that has a key isn't
+  refused. A resume of an upload started without a key exits `2`, since a
+  resume can't add one, and the message names how to start a new upload with
+  a key. Before v0.52.0 `upload --resume` checked the key its flags gave: it
+  refused the first, and told the second to pass a key that the resume then
+  refused.
+  A resume of another source's upload is refused for that first, whether the
+  partial manifest or the local resume state records the source. A partial
+  manifest that records no encryption is resumed with the key the local resume
+  state records, and one whose encryption the local state contradicts is
+  refused (exit `1`). An upload started with `--encrypt-manifest` is refused
+  (exit `2`), naming `cargoship resume <upload-id>`, on the host that started it
+  when only its encrypted partial manifest is there. A local resume state that
+  can't be read (a corrupt file), or a HEAD of the encrypted partial manifest
+  that S3 refuses, fails the resume (exit `1`) rather than counting as none:
+  for the state, remove the file under `~/.cargoship/state/`, or run without
+  `--resume`. An `--upload-id` that can't name an upload (`..` or a `/` in
+  it) exits `2` before any request.
 - **Settings.** `cargoship resume <upload-id>` rebuilds every upload setting from the
   saved state, including per-file checksums, exclude patterns and `--tag-chunks`.
 - **Budgets.** `cargoship resume` checks the upload's project budget for what is
@@ -146,7 +176,69 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   `--resume` refused the completed upload).
 
 A completed upload can't be resumed: CargoShip checks for its final manifest and
-refuses, because a resumed run would overwrite its chunks and manifest.
+refuses, because a resumed run would overwrite its chunks and manifest. Since
+v0.52.0 that check comes before the checks below. So a completed upload whose
+local state was left behind (the run stopped just after its manifest was
+stored) is refused as completed, and its state is kept. The checks below no
+longer judge it as an interrupted upload, and none of them tells you to delete
+it.
+
+An upload started with `--incremental` builds on another version, and its resume
+checks that version as the upload did. Since v0.52.0 that includes
+`cargoship resume <upload-id>`, and `cargoship resume` and `upload --resume`
+check it the same way
+([#1625](https://github.com/scttfrdmn/cargoship/issues/1625)):
+
+- **Compared with the version as the upload found it.** When it starts, the
+  upload saves a snapshot of that version (its manifest and data objects, by
+  ETag) beside its local state, and the resume compares the version with it.
+  A state saved before v0.52.0 has no snapshot, and neither has one whose
+  upload couldn't list the version, nor an interrupted cycle of
+  `cargoship sync` or of a `cargoship ghostship run` agent: a cycle saves
+  none, and the warning names the command. A snapshot that can't be read, or
+  that is of another version, counts as none. For those the resume takes a
+  snapshot when it starts, saves it for a resume after this one, and warns
+  that it can't see changes made before then. A later resume that compares
+  with that snapshot repeats the warning. It still sees a version whose
+  manifest is gone, and any change after the resume starts.
+- **Changed before the resume.** If the version was deleted, lost objects, or
+  was rewritten by `dataset prune`, the resume exits `1` without uploading
+  anything. The interrupted upload can't be completed, so its local state is
+  removed. Delete what it stored with `cargoship delete`, as the message
+  says. Then upload again with `cargoship upload --incremental`, passing the
+  dataset's current manifest as `--prev-manifest`. For a `cargoship sync`
+  cycle, run the same sync again instead, and for a `cargoship ghostship run`
+  agent's, let the agent run its next cycle: a cycle builds on the dataset's
+  current version and records the files the source no longer has, which an
+  upload doesn't, so a restore would bring them back. A cycle's state saved
+  before v0.52.0 doesn't record which command started it, so the message
+  names both; one that recorded no deleted files reads as an upload's.
+- **Changed while the resume runs.** The new version isn't recorded. What the
+  upload stored is deleted, and so is its local state.
+- **Couldn't be checked.** If listing the version fails just before the
+  manifest is written (a `503 SlowDown`, a timeout), nothing shows it changed.
+  The version isn't recorded, but nothing is deleted and the local state is
+  kept: run the resume again.
+- **Its version number taken.** Another upload may have become the version
+  this one would be, or a later one, since it started. The resume would then
+  give the dataset two versions with one number, so it exits `2`, and the
+  local state is removed. Delete what the upload stored and upload again, as
+  above. The check runs before the resume uploads anything, and again just
+  before its manifest is written. A version whose dataset can't be determined
+  (a legacy chain with a missing ancestor) is taken as its own dataset's, as
+  numbering a new version takes it, and the resume names it in a warning. The
+  versions are read with KMS, so an encrypted version holds its number whether
+  or not the upload resumed is encrypted. If the versions can't be listed, or
+  some can't be read, before the resume uploads anything, it warns and goes
+  on. If that happens just before the manifest is written (a list that fails,
+  or a manifest stored since the resume started that can't be read), the
+  version isn't recorded, nothing is deleted, and the local state is kept, as
+  under **Couldn't be checked**: run the resume again.
+
+Before v0.52.0, `cargoship resume` recorded the version chained to one that was
+gone, or numbered as another version already was, and exited 0, and
+`upload --resume` took a new snapshot of the version, so it missed a change made
+before the resume.
 
 ## Managing saved states
 
@@ -191,6 +283,12 @@ cargoship resume clean --completed
 
 Give one of the two. Since v0.51.0, `--completed` with `--older-than` is refused
 (exit `2`); `--older-than` used to be ignored with it.
+
+Since v0.52.0 both also remove an `--incremental` upload's parent snapshot
+(`<upload-id>.parent`) whose state is gone, as when the upload was killed before
+its first save. `--older-than` removes one older than its threshold, and
+`--completed` one older than a day. A newer one may be a running upload's, which
+saves its state only once its first chunk is stored.
 
 ::: warning `resume clean` can orphan a partial upload
 Without `--completed`, `resume clean` also removes the state of **interrupted**

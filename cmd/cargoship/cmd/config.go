@@ -16,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/dustin/go-humanize"
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/config"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/spf13/cobra"
@@ -99,8 +100,19 @@ func configArgs(cmd *cobra.Command, args []string) error {
 func runConfig(cmd *cobra.Command, args []string) error {
 	manager := config.NewManager()
 
-	// Handle generate flag
+	// Handle generate flag. #1651: it prints the example and reads no file,
+	// so another mode or --file given with it was dropped without a word.
 	if configGenerate {
+		var set []string
+		for _, f := range []string{"file", "validate", "validate-detailed", "show", "edit", "format"} {
+			if cmd.Flags().Changed(f) {
+				set = append(set, "--"+f)
+			}
+		}
+		if len(set) > 0 {
+			return fmt.Errorf("%w: --generate prints the example configuration and reads no file, so it can't be combined with %s; "+
+				"run them separately", ErrUsage, strings.Join(set, ", "))
+		}
 		return generateConfig()
 	}
 
@@ -215,20 +227,16 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 		}
 	}
 
-	validStorageClasses := []string{"STANDARD", "REDUCED_REDUNDANCY", "STANDARD_IA", "ONEZONE_IA",
-		"INTELLIGENT_TIERING", "GLACIER", "DEEP_ARCHIVE", "GLACIER_IR"}
-	storageClassValid := false
-	for _, sc := range validStorageClasses {
-		if cfg.Storage.DefaultStorageClass == sc {
-			storageClassValid = true
-			break
+	// #1651: LoadConfig has refused a class the writers refuse
+	// (validateStorageClassFlag) before this runs, so the class is shown as
+	// the writers use it. This had its own list, with REDUCED_REDUNDANCY,
+	// which every writer refuses.
+	if sc := cfg.Storage.DefaultStorageClass; sc != "" {
+		if class := cargoconfig.NormalizeStorageClass(sc); string(class) != sc {
+			fmt.Printf("  ✅ Storage Class: %s (%s)\n", sc, class)
+		} else {
+			fmt.Printf("  ✅ Storage Class: %s\n", sc)
 		}
-	}
-	if !storageClassValid && cfg.Storage.DefaultStorageClass != "" {
-		errors = append(errors, fmt.Sprintf("Invalid storage class: %s", cfg.Storage.DefaultStorageClass))
-		fmt.Printf("  ❌ Storage Class: %s (invalid)\n", cfg.Storage.DefaultStorageClass)
-	} else if cfg.Storage.DefaultStorageClass != "" {
-		fmt.Printf("  ✅ Storage Class: %s\n", cfg.Storage.DefaultStorageClass)
 	}
 
 	fmt.Printf("  ✅ SSE Encryption: %t\n", cfg.Storage.SSEEncryption)

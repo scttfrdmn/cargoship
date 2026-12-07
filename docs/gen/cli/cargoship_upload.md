@@ -80,7 +80,7 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
       --congestion-control string        TCP congestion control for S3 sockets (Linux): bbr, cubic, or auto (bbr when the kernel allows it, else the kernel default) (default "auto")
       --direct-upload                    Store each file as its own object, without archiving or compression. Unset: chosen automatically for small trees; --direct-upload=false: never, pack every file into chunks
       --direct-upload-threshold-mb int   Max total size in MB for automatic direct upload; 0 turns automatic direct upload off (default 500)
-      --direct-upload-workers int        Worker count for direct upload (default: 256) (default 256)
+      --direct-upload-workers int        Worker count for direct upload; 0 means the default (default 256)
       --dvc-auto                         Auto-discover DVC stages from dvc.yaml and annotate each file entry with its stage name
       --dvc-output-dir string            Directory to write .dvc files (default: source directory)
       --dvc-stage string                 DVC pipeline stage name to extract provenance from (reads dvc.yaml + dvc.lock)
@@ -131,6 +131,7 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
       --tracing-exporter string          Tracing exporter: stdout, otlp, none (default "stdout")
       --tracing-sample-rate float        Trace sampling rate (0.0-1.0, default: 1.0 = 100%) (default 1)
       --transporter string               S3 transporter type: basic, optimized, none (staging and adaptive are deprecated aliases of basic) (default "basic")
+      --trust-plaintext-manifest         Accept a plaintext manifest that isn't stored under the KMS key of its upload's data (written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest
       --writer-id string                 Writer identity for fleet isolation: objects go under writers/<id>/. 'auto' derives a stable per-host id; empty = single-writer layout (default)
   -y, --yes                              Skip confirmation prompts (auto-accept warnings)
 ```

@@ -6,6 +6,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // TestUploadSettings_RoundTrip pins #1011 at the package boundary: what
@@ -19,7 +21,7 @@ func TestUploadSettings_RoundTrip(t *testing.T) {
 		ExcludePatterns: []string{"x"}, IncludeOnlyFiles: []string{"/s/a"}, SyncType: "incremental",
 		PreviousUploadID: "prev", DeletedPaths: []string{"/s/d"}, DatasetID: "ds", VersionOrdinal: 2,
 		WriterID: "w", SourceLink: "/link", ProjectID: "proj", Tags: map[string]string{"a": "b"}, EnableDeduplication: true,
-		TierChunkingStrategy: "youngest-file",
+		TierChunkingStrategy: "youngest-file", SyncCycle: resume.CycleGhostship,
 		TierSelector: &StorageTierSelector{Enabled: true, HotDays: 1, ColdDays: 2, ArchiveDays: 3,
 			MaxTier: types.StorageClassDeepArchive, DefaultClass: types.StorageClassStandard},
 	}
@@ -50,6 +52,7 @@ func TestUploadSettings_RoundTrip(t *testing.T) {
 	assert.True(t, got.EnableDeduplication)
 	assert.Equal(t, orig.TierChunkingStrategy, got.TierChunkingStrategy)
 	assert.Equal(t, orig.TierSelector, got.TierSelector)
+	assert.Equal(t, resume.CycleGhostship, got.SyncCycle, "#1625 review: a resumed cycle is still one, and its command's")
 
 	// Copies, not aliases: editing the restored config leaves the record alone.
 	got.ExcludePatterns[0] = "changed"

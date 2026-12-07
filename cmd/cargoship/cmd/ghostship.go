@@ -104,7 +104,7 @@ Examples:
 			}
 			resolvedWriterID, err := pipeline.ResolveWriterID(writerID)
 			if err != nil {
-				return fmt.Errorf("invalid --writer-id: %w", err)
+				return fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err) // #1651: it exited 1
 			}
 			eff := iamPolicyDataPrefix(prefix, resolvedWriterID, underBase)
 			var ctrl string
@@ -119,7 +119,9 @@ Examples:
 			policy, err := fleet.WriterIAMPolicy(fleet.WriterPolicyOptions{
 				Bucket: bucket, DataPrefix: eff, ControlPrefix: ctrl, KMSKeyARN: kmsKeyARN, WriteOnly: writeOnly,
 			})
-			if errors.Is(err, fleet.ErrIAMMetacharacter) { // #1613: a base with no writer id isn't ValidateBase'd
+			// #1613: a base with no writer id isn't ValidateBase'd. #1651: a
+			// --kms-key-arn that isn't a key ARN went into the policy.
+			if errors.Is(err, fleet.ErrIAMMetacharacter) || errors.Is(err, fleet.ErrInvalidKMSKeyARN) {
 				return fmt.Errorf("%w: %w", ErrUsage, err)
 			}
 			if err != nil {
@@ -151,7 +153,8 @@ Examples:
 		"Scope data to PREFIX/writers/<id>/, where 'cargoship sync --writer-id' and 'ghostship run SOURCE_DIR S3_URL' write, "+
 			"instead of the bucket-root writers/<id>/ a --config-url agent writes to")
 	cmd.Flags().StringVar(&writerID, "writer-id", "", "Writer identity to scope the policy to (writers/<id>/). 'auto' derives a stable per-host id; empty scopes to the base prefix")
-	cmd.Flags().StringVar(&kmsKeyARN, "kms-key-arn", "", "KMS key ARN for encrypted uploads; adds kms:GenerateDataKey and kms:Decrypt (only through S3 with --write-only) scoped to that key")
+	cmd.Flags().StringVar(&kmsKeyARN, "kms-key-arn", "", "KMS key ARN for encrypted uploads (arn:aws:kms:REGION:ACCOUNT:key/KEY-ID, not an alias); "+
+		"adds kms:GenerateDataKey and kms:Decrypt (only through S3 with --write-only) scoped to that key")
 	cmd.Flags().StringVarP(&output, "output", "o", "", "Write the policy JSON to this file instead of stdout")
 	cmd.Flags().BoolVar(&writeOnly, "write-only", false, "Emit the strict write-only policy: only PutObject and PutObjectTagging on data, GetObject only on its own manifests, and kms:Decrypt only through S3")
 	return cmd
