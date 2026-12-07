@@ -77,6 +77,7 @@ func newAlertsConfigCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "config",
+		Args:  cobra.NoArgs,
 		Short: "Show current alert configuration",
 		Long: `Display the current alert notification configuration.
 
@@ -105,7 +106,7 @@ Examples:
 
 func newAlertsConfigureCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "configure [channel]",
+		Use:   "configure <channel>",
 		Short: "Configure alert notification channels",
 		Long: `Configure specific alert notification channels.
 
@@ -179,6 +180,7 @@ func newAlertsTestCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "test",
+		Args:  cobra.NoArgs,
 		Short: "Test alert notification delivery",
 		Long: `Send a test alert to verify notification configuration.
 
@@ -213,7 +215,7 @@ Examples:
 
 func newAlertsEnableCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "enable [channel]",
+		Use:   "enable <channel>",
 		Short: "Enable alert notification channel",
 		Long: `Enable a specific alert notification channel.
 
@@ -245,7 +247,7 @@ Examples:
 
 func newAlertsDisableCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "disable [channel]",
+		Use:   "disable <channel>",
 		Short: "Disable alert notification channel",
 		Long: `Disable a specific alert notification channel.
 

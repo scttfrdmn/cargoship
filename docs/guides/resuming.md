@@ -198,9 +198,23 @@ check it the same way
   none, and the warning names the command. A snapshot that can't be read, or
   that is of another version, counts as none. For those the resume takes a
   snapshot when it starts, saves it for a resume after this one, and warns
-  that it can't see changes made before then. A later resume that compares
+  that it can't see a rewrite made before then. A later resume that compares
   with that snapshot repeats the warning. It still sees a version whose
-  manifest is gone, and any change after the resume starts.
+  manifest is gone, and any change after the resume starts. Since v0.52.0 it
+  also sees a version whose data objects a `cargoship delete` removed: it
+  checks the version's manifest in the destination against the objects it
+  lists, as `upload --incremental` does when it starts
+  ([#1746](https://github.com/scttfrdmn/cargoship/issues/1746)). A version
+  built on it would record files as stored that don't restore. If S3 or KMS
+  refuses to read the manifest, `upload --resume` checks the `--prev-manifest`
+  file it was given instead, as `upload --incremental` does; a refusal then
+  can't tell a rebalance from a delete, so it keeps the local state and
+  deletes nothing. `cargoship resume`, which takes no file, gets a warning
+  and no check. A refusal of a version missing its data removes the local
+  state, and names two deletes, in order: first what the interrupted upload
+  stored, since a delete of the version is refused while that upload's
+  partial manifest names it; then, if a delete of the version was
+  interrupted, the version.
 - **Changed before the resume.** If the version was deleted, lost objects, or
   was rewritten by `dataset prune`, the resume exits `1` without uploading
   anything. The interrupted upload can't be completed, so its local state is
@@ -231,8 +245,9 @@ check it the same way
   or not the upload resumed is encrypted. Before the resume uploads anything:
   - if listing the versions is denied, the resume exits `1` without uploading
     anything, names the permission the check needs (`s3:ListBucket` on the
-    destination's `uploads/`), and keeps the local state: grant it, then run
-    the resume again;
+    destination's `<prefix>/uploads/` and on the legacy `<prefix>//uploads/`,
+    where versions before v0.44.0 stored some manifests), and
+    keeps the local state: grant it, then run the resume again;
   - if the listing fails otherwise (a `503 SlowDown`, a timeout), or some
     versions can't be read, it warns and goes on.
 

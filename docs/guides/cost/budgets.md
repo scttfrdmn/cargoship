@@ -180,7 +180,7 @@ If an upload proceeds past a limit you thought you set, confirm that the
 ## Setting and adjusting budgets
 
 ```bash
-cargoship budget set <project-id> [flags]
+cargoship budget set [project-id] [flags]   # a project ID, or --global for the org-wide budget
 ```
 
 | Flag | Meaning | Default |

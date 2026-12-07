@@ -44,7 +44,7 @@ Examples:
 
 
 ```
-cargoship cost budget set <project-id> [flags]
+cargoship cost budget set [project-id] [flags]
 ```
 
 ### Options

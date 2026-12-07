@@ -208,6 +208,19 @@ upload by its S3 URL or by `--bucket`/`--prefix`/`--upload-id`. `-r`/`--region` 
 rarely needed: the region comes from `AWS_REGION` or your profile, else the
 bucket's own.
 
+Give several URLs to verify several uploads in one run. `verify` checks each of
+them in turn, all of them whatever any one finds, and exits `1` if any fails. It
+logs each failure, and then which uploads failed, as it logs any command's
+error. An upload given twice is verified once, with a warning. It parses every
+URL before it reads any upload, so a malformed one exits `2` with nothing
+checked. The flags apply to each URL, and a flag that disagrees with one is a
+usage error.
+
+```bash
+cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4 \
+  s3://my-bucket/archives/uploads/20260722-e5f6a7b8 --deep
+```
+
 ## Exit codes & CI
 
 `verify` is designed to gate automation. It sets a clear exit code:
@@ -215,7 +228,7 @@ bucket's own.
 | Code | Meaning |
 |------|---------|
 | `0`  | All checks passed |
-| `1`  | Verification failed (errors found) |
+| `1`  | Verification failed (errors found, in any upload given) |
 | `2`  | Bad invocation — unknown flag, no bucket or upload ID, an invalid S3 URL |
 
 A failed check is `1`, not `2`: the command ran correctly and the answer was

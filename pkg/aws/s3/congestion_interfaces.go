@@ -20,6 +20,7 @@ type CongestionControlCore interface {
 	// Resource allocation
 	RegisterPrefix(prefixID string, capacity float64)
 	AllocateResources(upload *ScheduledUpload) (*PrefixAllocation, error)
+	ReleaseResources(upload *ScheduledUpload) // #1695
 	UpdatePrefixPerformance(prefixID string, metrics *PrefixPerformanceMetrics)
 }
 
