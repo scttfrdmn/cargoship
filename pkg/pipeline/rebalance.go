@@ -216,6 +216,10 @@ func checkRecordedChecksum(m *manifest.Manifest, key string, ef extractedFile) e
 type extractedFile struct {
 	Entry manifest.FileEntry // File metadata
 	Data  []byte             // File contents
+	// Header is the file's tar header in the chunk it was read from (#1954),
+	// whose mode, owner and group the new chunk records for it. nil writes
+	// the defaults of rebalancedHeader.
+	Header *tar.Header
 }
 
 // AnalyzeShardBalance analyzes the current shard distribution for imbalance
@@ -876,8 +880,9 @@ func downloadAndExtractFiles(ctx context.Context, s3Client *s3.Client, bucket, c
 		}
 
 		extracted = append(extracted, extractedFile{
-			Entry: fileEntry,
-			Data:  data,
+			Entry:  fileEntry,
+			Data:   data,
+			Header: header,
 		})
 
 		// Remove from map to track what's been found
@@ -936,15 +941,7 @@ func createAndUploadChunk(ctx context.Context, s3Client *s3.Client, bucket strin
 
 	// Add files to archive
 	for _, file := range files {
-		// Create tar header
-		header := &tar.Header{
-			Name:    file.Entry.Path,
-			Mode:    0644,
-			Size:    int64(len(file.Data)),
-			ModTime: file.Entry.ModTime,
-		}
-
-		// Write header
+		header := rebalancedHeader(file)
 		if err := tarWriter.WriteHeader(header); err != nil {
 			return nil, fmt.Errorf("failed to write tar header for %s: %w", file.Entry.Path, err)
 		}
@@ -1260,6 +1257,28 @@ func obsoleteAt(ctx context.Context, stored *manifest.StoredUploads, found strin
 		return false, fmt.Errorf("check whether another upload stores %s: %w", found, err)
 	}
 	return root == "", nil
+}
+
+// rebalancedHeader is the tar header f is written with in the chunk a
+// rebalance moves it to: its entry's path, size and modification time, and
+// the mode, owner and group its source chunk records for it (#1954). Restore
+// applies a chunked file's mode from its tar header, and balance wrote every
+// file it moved with 0644: a 0600 file came back readable by every user, and
+// an executable lost its execute bits. A recorded mode of 0 is kept, as
+// restore keeps it (#1342). PAX records aren't carried: a split file's part,
+// the only member the archiver writes them for, isn't moved.
+func rebalancedHeader(f extractedFile) *tar.Header {
+	h := &tar.Header{
+		Typeflag: tar.TypeReg,
+		Name:     f.Entry.Path,
+		Mode:     0o644,
+		Size:     int64(len(f.Data)),
+		ModTime:  f.Entry.ModTime,
+	}
+	if src := f.Header; src != nil {
+		h.Mode, h.Uid, h.Gid, h.Uname, h.Gname = src.Mode, src.Uid, src.Gid, src.Uname, src.Gname
+	}
+	return h
 }
 
 // sortedShardIDs returns the keys of byShard in ascending order, so new chunk IDs
