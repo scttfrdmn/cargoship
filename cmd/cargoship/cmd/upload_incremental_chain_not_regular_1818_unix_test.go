@@ -129,3 +129,37 @@ func TestTrustChainPlan_ANewLinkInAChainedPlan(t *testing.T) {
 	assert.Same(t, plan, got, "v1's object of older.txt is stored, so the plan stands")
 	assert.Empty(t, warn.String())
 }
+
+// TestTrustChainPlan_ALinkOnPrevsOwnCopy pins the other half of planWith's
+// guard (#1889 item 1): a link at a path prev itself records stands on prev's
+// copy, which #1746's check of prev's own data objects covers. It isn't
+// checked with the files skipped on the chain's word. Checked, it costs a
+// check of the chain, and with the copy's object not listed the plan falls
+// back with a false warning that a version before prev records it.
+func TestTrustChainPlan_ALinkOnPrevsOwnCopy(t *testing.T) {
+	src, v1, v2, fetch := chainOf1805(t)
+	same := filepath.Join(src, "same.txt")
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	require.NoError(t, os.WriteFile(outside, []byte("cargoship-test 1889 own link"), 0o600))
+	require.NoError(t, os.Remove(same))
+	require.NoError(t, os.Symlink(outside, same))
+
+	ctx := context.Background()
+	plan, err := planIncrementalFrom(ctx, &bytes.Buffer{}, v2, src, fetch, anyLocation)
+	require.NoError(t, err)
+	require.Empty(t, plan.files)
+	require.Len(t, plan.notRegular, 1, "same.txt is kept out")
+	require.True(t, plan.notRegular[0].Tracked)
+	assert.Empty(t, plan.fromChainNotRegular, "same.txt's copy is v2's own")
+	assert.Len(t, plan.fromChain, 1, "only older.txt is skipped on v1's word")
+	assert.Equal(t, filepath.Join(src, "older.txt"), plan.fromChain[0].Path)
+
+	olderKey := manifest.NewObjectKeys(plan.effective, "p").Key(v1.Files[0].S3Key)
+	var warn bytes.Buffer
+	got, err := trustChainPlan(ctx, &warn, plan, src, fetch, func(ctx context.Context, p *incrementalPlan) error {
+		return chainSkipsStored(ctx, &listedRoots{objects: []string{olderKey}}, "b", "p", p)
+	})
+	require.NoError(t, err)
+	assert.Same(t, plan, got, "v1's object of older.txt is stored, so the plan stands")
+	assert.Empty(t, warn.String())
+}

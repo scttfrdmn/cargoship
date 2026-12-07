@@ -468,6 +468,7 @@ Examples:
 			// #1623 review: --prev-manifest is read once, for the resume's check
 			// and the plan, so both see the same manifest.
 			var prevLoaded *manifest.Manifest
+			var parentVersion *manifest.Manifest // #1888: the version --incremental's builds on
 			if incrementalMode {
 				var lerr error
 				if prevLoaded, lerr = loadPrevManifest(prevManifest); lerr != nil {
@@ -956,10 +957,8 @@ Examples:
 				parentMode = incrementalParentMode(ctx, plan, func(fctx context.Context, id string) (*manifest.Manifest, error) {
 					return manifest.DownloadFromS3(fctx, s3Client, bucket, prefix, id)
 				})
+				parentVersion = plan.prev
 				noChanges := len(includeOnlyFiles) == 0
-				if noChanges && resumeUploadID != "" { // #1623 review
-					return nothingToResume(bucket, prefix, resumeUploadID, prevUploadID)
-				}
 				// #1562, #1652 review: its stored state is recorded before it's
 				// judged, so a change after the judgment is seen when the new
 				// version is written, not taken as the baseline. The judgment
@@ -1012,6 +1011,11 @@ Examples:
 						fmt.Printf("   Not regular files: %d (not stored)\n", stats.NotRegular)
 					}
 					fmt.Printf("   Changed (upload):  %d\n\n", stats.FilesUploaded)
+				}
+				// #1623 review; #1889: after the counts and notes, as a run with
+				// no changes prints them.
+				if noChanges && resumeUploadID != "" {
+					return nothingToResume(bucket, prefix, resumeUploadID, prevUploadID)
 				}
 				// #1002: an empty change set means there is nothing to upload. It
 				// reached the pipeline as an empty IncludeOnlyFiles, which the
@@ -1163,12 +1167,16 @@ Examples:
 			// choose the mode outright, so one that differs from the dataset's
 			// mixes it, and says so. #1854: a warning that a version mixes its
 			// dataset changes what prune can do, so it goes to stderr even
-			// under --quiet.
+			// under --quiet. #1888: so does one that gives the dataset an
+			// encrypted manifest, which prune refuses whatever it would keep,
+			// so a mix with --encrypt-manifest says that, not how to prune.
 			warn := cmd.ErrOrStderr()
 			switch {
 			case noDirectUpload:
 				pipeline.RequireChunkedUpload(pipelineConfig)
 				switch {
+				case parentMode == resume.TransferModeDirect && encryptManifest:
+					_, _ = fmt.Fprint(warn, encryptManifestModeNotice())
 				case parentMode == resume.TransferModeDirect:
 					_, _ = fmt.Fprint(warn, incrementalModeMixNotice("--direct-upload=false", parentMode, uploadFullVersionHow))
 				case !quiet:
@@ -1176,7 +1184,10 @@ Examples:
 				}
 			case directThresholdMB == 0:
 				pipeline.DisableAutoDirectUpload(pipelineConfig)
-				if parentMode == resume.TransferModeDirect {
+				switch {
+				case parentMode == resume.TransferModeDirect && encryptManifest:
+					_, _ = fmt.Fprint(warn, encryptManifestModeNotice())
+				case parentMode == resume.TransferModeDirect:
 					_, _ = fmt.Fprint(warn, incrementalModeMixNotice("--direct-upload-threshold-mb 0", parentMode, uploadFullVersionHow))
 				}
 			case forceDirectUpload || directUpload:
@@ -1211,6 +1222,10 @@ Examples:
 					fmt.Printf("📦 %s %s chunks: packing every file into chunks, not direct objects\n",
 						strings.Join(chunkFlags, ", "), shapesVerb(chunkFlags))
 				}
+			}
+			// #1888: of a dataset that isn't direct, which the switch warned of.
+			if line := addedEncryptionNotice(parentVersion, encryptManifest, parentMode == resume.TransferModeDirect); line != "" {
+				_, _ = fmt.Fprint(warn, line)
 			}
 			pipeline.KeepTransferMode(pipelineConfig, resumeMode) // #1282
 
@@ -2746,8 +2761,10 @@ type incrementalParentDataError struct {
 // builds on, with the paths plan kept out for not being regular files whose
 // copy that version records is among the data objects it found missing
 // (#1818 review round 4). Such a path can't be uploaded again, so no stored
-// copy of it remains, and the refusal names it. Any other err is returned as
-// it is.
+// copy of it remains, and the refusal names it. checkData records a missing
+// object by the key a read finds it at, having found it at none of that key's
+// alternates, so the copy's key is looked up alone (#1889). Any other err is
+// returned as it is.
 func lostNotRegular(err error, plan *incrementalPlan, prefix string) error {
 	var de *incrementalParentDataError
 	if !errors.As(err, &de) {
@@ -2759,15 +2776,7 @@ func lostNotRegular(err error, plan *incrementalPlan, prefix string) error {
 	}
 	at := manifest.NewObjectKeys(plan.prev, prefix)
 	for _, e := range plan.notRegular {
-		if !e.Tracked || e.Previous.S3Key == "" {
-			continue
-		}
-		k := at.Key(e.Previous.S3Key)
-		gone := lost[k]
-		for _, alt := range at.Alternates(k) {
-			gone = gone || lost[alt]
-		}
-		if gone {
+		if e.Tracked && e.Previous.S3Key != "" && lost[at.Key(e.Previous.S3Key)] {
 			de.notRegular = append(de.notRegular, e.Path)
 		}
 	}
