@@ -251,6 +251,26 @@ func (r pathReading) relative(entryPath string) string {
 	return relativeTo(slashed(win, r.root), slashed(win, entryPath), r.folds(entryPath))
 }
 
+// SourceRelative returns how each path of m relates to m's source root, as a
+// restore of m places it (pathReading.relative): the path relative to the
+// root, in slash form, and whether it is under the root. A path that isn't
+// under it comes back whole, in slash form. With no root recorded, none is.
+//
+// #1943: the sync delta (ComputeDelta), upload --incremental's index
+// (pipeline.NewIncrementalScanner) and sync's split of a dataset by its root
+// related each path as RelativeToSource does, which can't tell a UNC root in
+// slash form, `//srv/share`, as a Windows writer has recorded one since
+// v0.45.0, from a POSIX root, so it kept the root's case. A file the older
+// version stored under `//srv/share` was new to a scan of `//SRV/share`, and
+// uploaded again.
+func SourceRelative(m *Manifest) func(entryPath string) (rel string, under bool) {
+	rd := readingOf(m.SourcePath, m.Files)
+	return func(entryPath string) (string, bool) {
+		rel := rd.relative(entryPath)
+		return rel, rel != slashed(rd.windowsFile(entryPath), entryPath)
+	}
+}
+
 // windowsVersion reports whether m is a Windows writer's version, whose
 // root's case names no other directory (#1826): its root is a Windows one
 // (windowsRoot) or a UNC one (uncRoot), or a stored path of it is a Windows

@@ -213,7 +213,9 @@ the case you type, so such an upload builds on the version
 newer version stores replaces the older version's. The names under the root
 keep their case, so `Foo.txt` and `foo.txt` are still two files. A macOS or
 Linux root is compared with its case, even on a case-insensitive volume such as
-macOS's default, so spell it as the version records it.
+macOS's default, so spell it as the version records it. When the two spellings
+are one directory on such a volume, the refusal says so, and names the spelling
+to give ([#1943](https://github.com/scttfrdmn/cargoship/issues/1943)).
 
 Since v0.52.0 the same holds for a `--prev-manifest` whose chain already doesn't
 share one root, even when it is a version of the directory being uploaded

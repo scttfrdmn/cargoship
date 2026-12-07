@@ -2109,7 +2109,7 @@ func otherRootWarning(p syncRunParams, parent *manifest.Manifest, local []manife
 
 // rootSplit is a dataset split by the source root it records (#1870 review
 // round 2). own is the dataset with only the files a scan of that root
-// relates to (manifest.RelativeToSource): the ones a delta matches with the
+// relates to (manifest.SourceRelative, #1943): the ones a delta matches with the
 // scan, and so the ones the deletion guard counts. other names the stored
 // files of other roots, as a chain of two roots holds (#1713), sorted: a
 // scan of the root never holds them, so a guard that counted them refused
@@ -2126,9 +2126,11 @@ func splitByRoot(dataset *manifest.Manifest) rootSplit {
 	own.Files = make([]manifest.FileEntry, 0, len(dataset.Files))
 	seen := make(map[string]bool)
 	var other []string
+	place := manifest.SourceRelative(dataset) // #1943: as the delta places them
 	for _, f := range dataset.Files {
+		_, under := place(f.Path)
 		switch {
-		case dataset.SourcePath == "" || manifest.RelativeToSource(dataset.SourcePath, f.Path) != f.Path:
+		case dataset.SourcePath == "" || under:
 			own.Files = append(own.Files, f)
 		case f.S3Key != "" && !seen[f.Path]: // a split file once; one never stored is never restored (#902)
 			seen[f.Path] = true

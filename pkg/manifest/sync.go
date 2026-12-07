@@ -80,8 +80,9 @@ type SyncOptions struct {
 // RelativeToSource returns entryPath relative to sourcePath when it sits under it,
 // otherwise entryPath unchanged. Manifests store FileEntry.Path as the full
 // (source-prefixed) walked path; readers that compare against source-relative paths
-// — incremental delta detection (ComputeDelta) and restore layout — normalize
-// through this. Comparison is in slash form and requires a path-segment boundary so
+// normalize through this, or, with the version's files to judge its OS by, through
+// SourceRelative, as incremental delta detection (ComputeDelta) and restore layout
+// do (#1943). Comparison is in slash form and requires a path-segment boundary so
 // "/a/bc" is not treated as under "/a/b" (Issue #624).
 //
 // #1782: a path that isn't under the root as recorded is compared again with
@@ -162,10 +163,13 @@ func ComputeDelta(localFiles []FileInfo, previousManifest *Manifest, opts *SyncO
 	// Build index of previous manifest files for O(1) lookups
 	manifestFiles := make(map[string]FileEntry)
 	if previousManifest != nil {
+		// #1943: as a restore of it places them (SourceRelative).
+		place := SourceRelative(previousManifest)
 		for _, file := range previousManifest.Files {
 			// Key by the source-relative path so it matches ScanLocalFiles output;
 			// FileEntry.Path is stored as the full (source-prefixed) walked path (#624).
-			manifestFiles[deltaKey(RelativeToSource(previousManifest.SourcePath, file.Path))] = file
+			rel, _ := place(file.Path)
+			manifestFiles[deltaKey(rel)] = file
 		}
 	}
 
@@ -250,7 +254,7 @@ func ComputeDelta(localFiles []FileInfo, previousManifest *Manifest, opts *SyncO
 }
 
 // deltaKey is the form ComputeDelta matches a path in: slash-separated. The
-// previous manifest's side comes from RelativeToSource, in slash form; the local
+// previous manifest's side comes from SourceRelative, in slash form; the local
 // scan's from filepath.Rel, in OS separators. Matching them raw made every file
 // below the top level New on every Windows sync (a full re-upload) and, with
 // --track-deletes, Deleted too (#1004). The delta still reports the OS form,
@@ -1158,9 +1162,11 @@ func leftOut(local []FileInfo, replaced *Manifest) []string {
 	}
 	seen := make(map[string]bool, len(replaced.Files))
 	var out []string
+	place := SourceRelative(replaced)
 	for i := range replaced.Files {
 		f := &replaced.Files[i]
-		k := deltaKey(RelativeToSource(replaced.SourcePath, f.Path))
+		rel, _ := place(f.Path)
+		k := deltaKey(rel)
 		if have[k] || seen[k] {
 			continue
 		}
