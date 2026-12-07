@@ -112,6 +112,49 @@ dataset.
 [`ghostship`](/enterprise/ghost-ship) watch path has rules of its own: see that
 page.
 
+### A chain of two source roots gets a full version
+
+Before v0.52.0, `upload --incremental --prev-manifest` of a version uploaded
+from another directory recorded a version of one root on a version of another
+([#1713](https://github.com/scttfrdmn/cargoship/issues/1713)); since then it
+needs `--allow-mixed-roots`. `restore` and a `prune` that compacts such a chain
+refuse it without `--allow-mixed-roots`, and so they refuse any version built
+on it.
+
+Before v0.52.0 a sync of the newer root built its next version on that chain,
+exited 0 and said nothing, and that version didn't restore either
+([#1870](https://github.com/scttfrdmn/cargoship/issues/1870)). Now a sync with
+changes uploads a full version of the dataset instead, which restores. It
+warns on stderr, even under `--quiet`, naming each root and the versions that
+record it, the files of its own root it leaves out, and apart from them the
+files of the other root:
+
+```text
+⚠️  upload 20261207-…, the version this sync would build on, is of a version chain that records 2 source roots (/data/b in 20261207-…; /data/a in 20261207-…). A restore refuses that without --allow-mixed-roots, and so it would refuse a version built on it (#1713). This sync uploads every file again as a full version of the dataset instead of chaining to it. It leaves out none of the dataset's files under /data/b. It also leaves out the 2 files of the dataset outside /data/b, which uploads of another directory recorded: /data/a/x.txt, /data/a/y.txt. The deletion guard doesn't count them, since this sync's source doesn't hold them. They stay only in the versions before it, until those are pruned.
+```
+
+The sync decides this before it computes the delta, and diffs against the
+files of its own root only, so `--track-deletes` doesn't record the other
+root's files deleted. The full version stays in the dataset, numbered after
+every version of it stored, and is checked as a `--force` one is (see
+[An empty or shrinking source is refused](#an-empty-or-shrinking-source-is-refused)),
+against the files of its own root: a scan of it never holds the other root's.
+The warning prints once that check passes. A refused sync prints no warning,
+and its refusal says why the version was a full one. The sync's delta against
+the version it would build on is labelled `Delta against upload …`, apart
+from the full version's.
+A `sync --force` is checked the same way. A sync with no changes writes
+nothing, and warns that the newest version restores only with
+`--allow-mixed-roots`; the next sync with a change, or a `sync --force`,
+uploads a full version that restores without it.
+`--allow-empty-source --track-deletes` of an empty source is refused, because
+a full version of no files records nothing, and so is `--force
+--allow-empty-source` of one. Neither refusal advises the other. A full version keeps no copy of
+the version it doesn't build on, so a file or directory of the root that is
+now a symbolic link has no copies that stand: its files are among those the
+warning says it leaves out. A `ghostship` cycle uploads the same full version,
+and says so in its heartbeat.
+
 ## How change detection works
 
 A file is re-uploaded when either
@@ -298,15 +341,19 @@ records anything, `--dry-run` included, and exits `1` when:
   `--track-deletes`.
 - **A full version would leave out more than half of the files**
   (since v0.52.0, [#1639](https://github.com/scttfrdmn/cargoship/issues/1639)).
-  A `--force` sync, and a `ghostship` cycle whose expired manifest cache entry
-  can't be re-validated or whose cached version was deleted, upload a full
-  version that builds on no earlier one. It records only the files the scan
+  A `--force` sync, a sync of a [chain of two source roots](#a-chain-of-two-source-roots-gets-a-full-version),
+  and a `ghostship` cycle whose expired manifest cache entry can't be
+  re-validated or whose cached version was deleted, upload a full version that
+  builds on no earlier one. It records only the files the scan
   finds, so the files it leaves out drop out of the dataset from it on, with or
   without `--track-deletes`, and a later prune deletes their data. Before
   v0.52.0 these full versions weren't checked, so a partly mounted source
   became the dataset's newest version.
-  - `sync --force` counts the files of the dataset it leaves out, the dataset as
-    of the version it replaces, merged through that version's chain. When the
+  - `sync --force`, and a sync of a chain of two roots, count the files of the
+    dataset they leave out, the dataset as of the version they replace, merged
+    through that version's chain, under the source root it records: the files
+    of another root, which a [chain of two roots](#a-chain-of-two-source-roots-gets-a-full-version)
+    holds, aren't counted, and the sync names them on stderr. When the
     chain can't be resolved, as when a version of it was deleted with
     `--allow-dependents` (a plain sync then refuses and names `--force`), it
     counts against the versions of the dataset still stored, merged newest-wins

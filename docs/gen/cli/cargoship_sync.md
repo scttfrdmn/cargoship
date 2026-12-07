@@ -33,6 +33,14 @@ not detected. Use --force for a full re-upload when you need certainty.
 before. It stays in the source's dataset as its newest version, so restore and
 prune see one history; earlier versions are kept until you prune them.
 
+A previous version of a chain that records two source roots, as an
+upload --incremental of another directory recorded before v0.52.0, isn't built
+on: restore refuses that chain, and any version built on it. A sync with
+changes to the files of its own root uploads a full version of the dataset
+instead, as --force does, and says why on stderr, even under --quiet. One with
+no changes writes nothing, and says that the newest version restores only
+with --allow-mixed-roots.
+
 --exclude leaves out the paths a pattern matches, as a ghostship watch path's
 exclude_patterns does. Pass the same patterns on every sync of a source: a sync
 without one backs up what it left out as new files.
@@ -43,8 +51,11 @@ would store nothing, and a later one would record every file deleted (with
 --track-deletes) or report no changes. Pass --allow-empty-source when an empty
 directory is expected. A sync that would record more than --max-delete-percent
 (default 50) of the previous version's files deleted is refused too, and so is
-a --force version that would leave out more than that share of the dataset's
-files: they drop out of the dataset whether or not deletes are tracked.
+a full version (--force, or in place of a chain of two roots) that would leave
+out more than that share of the dataset's files under its source root: they
+drop out of the dataset whether or not deletes are tracked. The files of
+another root, which a scan of this one never holds, aren't counted; the sync
+names them on stderr.
 
 Examples:
   # First sync: uploads all files
