@@ -122,6 +122,13 @@ type syncRunResult struct {
 	// keeps that until the dataset's next full version (#1798 review round
 	// 1). Empty otherwise.
 	ModeNote string
+	// ModeWarning says that the cycle's version mixes its dataset's transfer
+	// modes: --encrypt-manifest packed an incremental of a dataset whose
+	// versions are direct objects into chunks, and from then on `dataset
+	// prune` refuses the dataset (#1854). The agent logs it at WARN and puts
+	// it in the heartbeat. A failed cycle records no version, so it has one
+	// only when its manifest may be stored (#1622). Empty otherwise.
+	ModeWarning string
 }
 
 // runOneSync performs exactly one incremental-sync cycle headlessly (no prints, no
@@ -357,10 +364,17 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	pp := ghostshipPipelineParams(p, includeFiles, syncType, previousUploadID, delta.Deleted, datasetID, versionOrdinal)
 	pp.parentMode = parentTransferMode(previousManifest) // #1798 review round 1: kept
 	// The run said what the chunk-only flags do before any cycle; a cycle on a
-	// direct dataset says how its version differs (#1798 review rounds 1, 2).
-	var modeNote string
+	// direct dataset says how its version differs (#1798 review rounds 1, 2):
+	// a note that its chunk-only flags wait for a full version, or a warning
+	// that --encrypt-manifest mixes the dataset (#1854).
+	var modeNote, modeWarning string
 	if pp.parentMode == resume.TransferModeDirect {
-		modeNote = strings.TrimSpace(strings.TrimPrefix(syncModeNotice(p.chunkFlags, pp.parentMode, p.enc.encryptManifest, ""), "📦 "))
+		switch line, mixes := syncModeNotice(p.chunkFlags, pp.parentMode, p.enc.encryptManifest, fleetChunkFlagsWay(p, deltaSource)); {
+		case mixes:
+			modeWarning = strings.TrimSpace(strings.TrimPrefix(line, modeMixWarningPrefix))
+		default:
+			modeNote = strings.TrimSpace(strings.TrimPrefix(line, "📦 "))
+		}
 	}
 	pc := newSyncPipelineConfig(pp)
 	pc.S3Client = writeClient // #1506
@@ -397,8 +411,16 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		return nil, fmt.Errorf("sync run: %w", err)
 	}
 	res := &syncRunResult{Delta: delta, Result: result, SyncType: syncType, PrevUploadID: previousUploadID,
-		DeltaSource: deltaSource, CacheNote: cacheNote, ParentWarning: parentWarning, ModeNote: modeNote}
+		DeltaSource: deltaSource, CacheNote: cacheNote, ParentWarning: parentWarning, ModeNote: modeNote,
+		ModeWarning: modeWarning}
 	if !result.Success {
+		// #1854: a failed cycle records no version, so it mixes nothing,
+		// unless its manifest may be stored (#1622). The next cycle may then
+		// build on that chunked version and say nothing, so the warning
+		// stands, and the agent logs it with the failure.
+		if unconfirmedManifest(result) == nil {
+			res.ModeWarning = ""
+		}
 		// Do NOT cache a partial upload. Its manifest would list files as stored that
 		// never landed, and the next delta would skip them forever — the one failure mode
 		// of this feature that loses data rather than wasting bandwidth.

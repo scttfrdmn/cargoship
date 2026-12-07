@@ -138,12 +138,37 @@ func fleetDataLost(p syncRunParams, err error) error {
 // container the compose.yaml `ghostship init` writes runs, the entry is in
 // the cargoship-state volume, so it is removed through `docker compose exec`.
 func removeCacheEntry(p syncRunParams) string {
+	return removeCacheEntryFor(p, "end the refusals")
+}
+
+// removeCacheEntryFor is removeCacheEntry, saying that a `cargoship sync
+// --force` doesn't do what: end a refusal, or make the cycles build on a full
+// version (#1854).
+func removeCacheEntryFor(p syncRunParams, what string) string {
 	q := shellWord(agentPath(p.manifestCache.EntryPath(cacheKeyFor(p))))
 	return fmt.Sprintf("remove this source's manifest cache entry, with `%s rm %s` from the directory that holds the "+
 		"compose.yaml `ghostship init` wrote, or with `rm %s` on a host that runs the agent without compose. The next "+
 		"cycle then uploads every file as a full version of a new dataset, with the watch path's exclude_patterns and "+
-		"encryption. A `cargoship sync --force` doesn't end the refusals: this writer can't read its manifests, so its "+
-		"cycles stay on the entry", composeExec, q, q)
+		"encryption. A `cargoship sync --force` doesn't %s: this writer can't read its manifests, so its cycles stay "+
+		"on the entry", composeExec, q, q, what)
+}
+
+// fleetChunkFlagsWay is how an agent cycle's note that its chunk-only flags
+// wait for its dataset's next full version (chunkFlagsDeferredNotice) says
+// to write one (#1854). It named no command. For a cycle that read S3 it is
+// fleetForceSync, whose `cargoship sync --force` takes those flags, so its
+// full version packs into chunks, in the dataset. For a cycle on its
+// manifest cache it is removing the entry, since that writer's cycles don't
+// build on a `cargoship sync --force` (#1784). It is "" for a cycle on
+// neither, which writes a full version itself.
+func fleetChunkFlagsWay(p syncRunParams, deltaSource string) string {
+	switch {
+	case deltaSource == deltaSourceS3:
+		return "; " + fleetForceSync(p, "to write it now")
+	case deltaSource == deltaSourceCache && p.manifestCache != nil:
+		return "; to write it, " + removeCacheEntryFor(p, "make this writer's cycles build on one")
+	}
+	return ""
 }
 
 // agentPath is path as absolute, since the commands that name it run from

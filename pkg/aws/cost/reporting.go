@@ -313,11 +313,18 @@ func (cr *CostReporter) RecordArchivalCost(ctx context.Context, fileName string,
 // (#1702): a chunked upload's compressed chunk objects, a direct upload's
 // files. 0 is not measured, and the record is priced on SizeBytes, which
 // overstates the cost of compressible data rather than understating it.
+//
+// Location is the s3://bucket/prefix the upload stored the class's objects
+// under, in UploadLocation's form, which its accrual entry keeps (#1472, the
+// #1444 plan's PR 4): a delete there closes the entry (#1473), and reconcile
+// lists it (#1477). The legacy record doesn't carry it. "" is not known, as
+// for an adopted entry: reconcile then needs --location to find the data.
 type ClassUsage struct {
 	StorageClass config.StorageClass
 	SizeBytes    int64
 	StoredBytes  int64
 	Objects      int64
+	Location     string
 }
 
 // RecordArchivalCosts records an archival operation that stored data in one
@@ -333,10 +340,12 @@ func (cr *CostReporter) RecordArchivalCosts(ctx context.Context, fileName string
 }
 
 // pricedRecord is a record RecordArchivalCosts recorded, with the estimate
-// it was priced from, which its accrual entry is made from (#1472).
+// it was priced from and the location its usage gave, which its accrual
+// entry is made from (#1472).
 type pricedRecord struct {
 	record   CostRecord
 	estimate *CostEstimate
+	location string
 }
 
 // recordArchivalCosts is RecordArchivalCosts, returning what it recorded.
@@ -353,7 +362,7 @@ func (cr *CostReporter) recordArchivalCosts(ctx context.Context, fileName string
 			return nil, err
 		}
 		record.OperationID = opID
-		records = append(records, pricedRecord{record: record, estimate: estimate})
+		records = append(records, pricedRecord{record: record, estimate: estimate, location: u.Location})
 	}
 	for _, r := range records {
 		cr.RecordCost(r.record) // keeps its identity: it has a time

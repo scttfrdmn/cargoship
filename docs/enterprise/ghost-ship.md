@@ -920,7 +920,12 @@ s3_config:
   without a key is refused, and the agent keeps its last-good config.
 - `encrypt_manifest: true` also envelope-encrypts each manifest (like
   `--encrypt-manifest`) and packs every file into chunks, so no object key or manifest
-  readable without the key names a file.
+  readable without the key names a file. Turned on for a dataset whose versions store
+  each file as its own object, it packs the next cycle's version into chunks, so the
+  dataset mixes the two modes, and from then on `dataset prune` refuses the dataset.
+  Since v0.52.0 ([#1854](https://github.com/scttfrdmn/cargoship/issues/1854)) that
+  cycle logs it at WARN (`msg="transfer mode"`) and puts it in the source's heartbeat
+  `warning`, as does a failed cycle whose manifest may still be stored.
 - A pulled config that drops `kms_key_id` or `encrypt_manifest` is refused unless it sets
   `allow_scope_expansion: true`, like a scope widening.
 - Since v0.52.0 a cycle doesn't write the next version of an encrypted dataset with

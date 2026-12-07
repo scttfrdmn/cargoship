@@ -40,6 +40,23 @@ func NewCompressionEstimator() (*CompressionEstimator, error) {
 // EstimateCompressionRatio estimates compression ratio for a file
 // Returns ratio (0.0-1.0) where 0.3 means 70% compression (compressed = 30% of original)
 func (ce *CompressionEstimator) EstimateCompressionRatio(filePath string) (float64, error) {
+	// #1539: without updating its access time where the OS allows it, since
+	// --auto-tier tiers the file from that time.
+	return ce.EstimateCompressionRatioFrom(filePath, func() (io.ReadCloser, error) {
+		f, err := noatime.Open(filePath)
+		if err != nil {
+			return nil, err
+		}
+		return f, nil
+	})
+}
+
+// EstimateCompressionRatioFrom is EstimateCompressionRatio reading the sample
+// from the file open opens, for filePath (#1755). EstimateCompressionRatio
+// opens filePath by path, which follows a link and blocks on a FIFO; the
+// upload pipeline opens a source file as its archiver does instead. A ratio
+// cached for filePath's extension is returned without opening it.
+func (ce *CompressionEstimator) EstimateCompressionRatioFrom(filePath string, open func() (io.ReadCloser, error)) (float64, error) {
 	// Check cache by extension
 	ext := filepath.Ext(filePath)
 	if ext != "" {
@@ -51,9 +68,7 @@ func (ce *CompressionEstimator) EstimateCompressionRatio(filePath string) (float
 		ce.cacheMu.RUnlock()
 	}
 
-	// Open file and read sample. #1539: without updating its access time where
-	// the OS allows it, since --auto-tier tiers the file from that time.
-	file, err := noatime.Open(filePath)
+	file, err := open()
 	if err != nil {
 		return 1.0, fmt.Errorf("failed to open file: %w", err) // Assume no compression on error
 	}
