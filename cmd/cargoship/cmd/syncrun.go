@@ -133,12 +133,17 @@ type syncRunResult struct {
 // fails is surfaced rather than silently logged as done.
 func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	store := syncManifestStore{s3: p.s3Client, kms: p.enc.kmsClient, bucket: p.bucket, prefix: p.prefix}
+	// chain is the version chain read from S3, newest first, for the source
+	// roots it records (#1870).
+	var chain []*manifest.Manifest
 	prev := resolvePreviousManifest(p, func() (*manifest.Manifest, error) {
 		// #691: the newest manifest lists only ITS OWN increment, so diffing against it
 		// marks everything stored by earlier versions as New and re-uploads the dataset.
 		// Resolve the chain to the effective dataset first — the same view restore and
 		// verify already use, and the same lookup `cargoship sync` makes (#992).
-		return resolveSyncPredecessor(ctx, store, p.sourcePath)
+		m, c, err := resolveSyncPredecessor(ctx, store, p.sourcePath)
+		chain = c
+		return m, err
 	})
 	if prev.err != nil {
 		return nil, prev.err
@@ -267,11 +272,25 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	// dataset instead, as a write-only writer does once its cached version is
 	// gone. It is guarded both as the version it replaces was, above, and as
 	// that full version is (#1639). One with no changes writes nothing.
-	if previousManifest != nil && delta.HasChanges() && otherRoot(previousManifest, p.sourcePath) {
+	//
+	// #1870: so does one whose version records this cycle's root, of a chain
+	// whose older versions already record another, as an `upload --incremental
+	// --prev-manifest` of another directory recorded before v0.52.0 (#1713):
+	// otherRoot looked at the version alone, so the cycle extended the chain,
+	// and the heartbeat said nothing.
+	var rootWarning string
+	if previousManifest != nil && delta.HasChanges() {
+		if otherRoot(previousManifest, p.sourcePath) {
+			rootWarning = otherRootWarning(p, previousManifest, localFiles)
+		} else if mixed := mixedRootsOf(cycleChain(deltaSource, chain, previousManifest), previousManifest); mixed.any() {
+			rootWarning = mixedChainWarning("cycle", p.dryRun, p.prefix, previousManifest, mixed, localFiles)
+		}
+	}
+	if rootWarning != "" {
 		if err := scan.checkFull(guard, p.sourcePath, len(localFiles)); err != nil {
 			return nil, err
 		}
-		parentWarning = joinWarnings(parentWarning, otherRootWarning(p, previousManifest, localFiles))
+		parentWarning = joinWarnings(parentWarning, rootWarning)
 		prev.identity, previousManifest, parent = previousManifest, nil, nil
 		syncType, deltaSource = manifest.SyncTypeFull, deltaSourceNone
 		if delta, err = manifest.ComputeDelta(localFiles, nil, &manifest.SyncOptions{
@@ -1395,6 +1414,50 @@ func otherRootWarning(p syncRunParams, parent *manifest.Manifest, local []manife
 		"refuse a chain of two. An agent before v0.52.0 recorded a root it was given relative as written (#1782). "+
 		"%s every file again as a full version of the dataset instead of chaining to it. %s", parent.UploadID,
 		parent.SourcePath, recordedRoot(p.sourcePath), uploads, expiredCheck{entry: parent}.leftOut(p, local, leaves))
+}
+
+// cycleChain is the version chain, newest first, that dataset, the dataset
+// a cycle diffs against, merges, for the source roots it records (#1870):
+// chain, as read from S3 (deltaSourceS3), or dataset alone. A manifest cache
+// entry is the dataset merged, and records no chain, so the roots are judged
+// by its files: those of another root are outside the one it records
+// (manifest.OutsideSourceRoot), unless the other root is inside it.
+func cycleChain(deltaSource string, chain []*manifest.Manifest, dataset *manifest.Manifest) []*manifest.Manifest {
+	if deltaSource == deltaSourceS3 && len(chain) > 0 {
+		return chain
+	}
+	return []*manifest.Manifest{dataset}
+}
+
+// mixedChainWarning says why a sync (who: "sync", or "cycle" for an agent
+// cycle) uploads a full version of the dataset in place of a version built
+// on dataset, whose version chain already records two source roots, or whose
+// files aren't all under the root it records (mixed, #1870), and which of
+// the dataset's files the full version leaves out. A restore refuses a
+// version built on it, as it refuses the chain.
+func mixedChainWarning(who string, dryRun bool, prefix string, dataset *manifest.Manifest, mixed mixedRoots,
+	local []manifest.FileInfo) string {
+	uploads, leaves := "This "+who+" uploads", "It leaves out"
+	if dryRun {
+		uploads, leaves = "This dry run would upload", "It would leave out"
+	}
+	return fmt.Sprintf("upload %s, the version this %s would build on, %s. A restore refuses that without "+
+		"--allow-mixed-roots, and so it would refuse a version built on it (#1713). %s every file again as a full "+
+		"version of the dataset instead of chaining to it. %s", dataset.UploadID, who, mixed.ofChain(), uploads,
+		expiredCheck{entry: dataset}.leftOut(syncRunParams{prefix: prefix}, local, leaves))
+}
+
+// ofChain says, of the version a sync would build on, how the files of its
+// dataset don't share one source root (#1870): the roots its chain records,
+// or, of a dataset merged into one manifest, the root it records and a file
+// outside it.
+func (mr mixedRoots) ofChain() string {
+	if len(mr.roots) > 0 {
+		return fmt.Sprintf("is of a version chain that records %d source roots (%s)", len(mr.roots), mr.named())
+	}
+	return fmt.Sprintf("records its source root as %s, but %s of the dataset as of it %s outside it, such as %s, "+
+		"since its versions were uploaded from different directories", mr.outside.SourcePath,
+		filesCount(mr.outside.Files), isAre(mr.outside.Files), mr.outside.First)
 }
 
 // ofThem is "1 of them one", or "n of them many".

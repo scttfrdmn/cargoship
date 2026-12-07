@@ -112,6 +112,32 @@ dataset.
 [`ghostship`](/enterprise/ghost-ship) watch path has rules of its own: see that
 page.
 
+### A chain of two source roots gets a full version
+
+Before v0.52.0, `upload --incremental --prev-manifest` of a version uploaded
+from another directory recorded a version of one root on a version of another
+([#1713](https://github.com/scttfrdmn/cargoship/issues/1713)); since then it
+needs `--allow-mixed-roots`. `restore` and a `prune` that compacts such a chain
+refuse it without `--allow-mixed-roots`, and so they refuse any version built
+on it.
+
+Before v0.52.0 a sync of the newer root built its next version on that chain,
+exited 0 and said nothing, and that version didn't restore either
+([#1870](https://github.com/scttfrdmn/cargoship/issues/1870)). Now a sync with
+changes uploads a full version of the dataset instead, which restores. It
+warns on stderr, naming each root and the versions that record it:
+
+```text
+⚠️  upload 20261207-…, the version this sync would build on, is of a version chain that records 2 source roots (/data/b in 20261207-…; /data/a in 20261207-…). A restore refuses that without --allow-mixed-roots, and so it would refuse a version built on it (#1713). This sync uploads every file again as a full version of the dataset instead of chaining to it. It leaves out 2 of the dataset's files, which the scan doesn't find. 2 of them stay only in the versions before it, until they are pruned: /data/a/x.txt, /data/a/y.txt.
+```
+
+The full version stays in the dataset and is checked as a `--force` one is
+(see [An empty or shrinking source is refused](#an-empty-or-shrinking-source-is-refused)):
+the other root's files count among those it leaves out. A sync with no changes
+writes nothing. `--allow-empty-source --track-deletes` of an empty source is
+refused, because a full version of no files records nothing. A `ghostship`
+cycle uploads the same full version, and says so in its heartbeat.
+
 ## How change detection works
 
 A file is re-uploaded when either
@@ -269,15 +295,17 @@ records anything, `--dry-run` included, and exits `1` when:
   `--track-deletes`.
 - **A full version would leave out more than half of the files**
   (since v0.52.0, [#1639](https://github.com/scttfrdmn/cargoship/issues/1639)).
-  A `--force` sync, and a `ghostship` cycle whose expired manifest cache entry
-  can't be re-validated or whose cached version was deleted, upload a full
-  version that builds on no earlier one. It records only the files the scan
+  A `--force` sync, a sync of a [chain of two source roots](#a-chain-of-two-source-roots-gets-a-full-version),
+  and a `ghostship` cycle whose expired manifest cache entry can't be
+  re-validated or whose cached version was deleted, upload a full version that
+  builds on no earlier one. It records only the files the scan
   finds, so the files it leaves out drop out of the dataset from it on, with or
   without `--track-deletes`, and a later prune deletes their data. Before
   v0.52.0 these full versions weren't checked, so a partly mounted source
   became the dataset's newest version.
-  - `sync --force` counts the files of the dataset it leaves out, the dataset as
-    of the version it replaces, merged through that version's chain. When the
+  - `sync --force`, and a sync of a chain of two roots, count the files of the
+    dataset they leave out, the dataset as of the version they replace, merged
+    through that version's chain. When the
     chain can't be resolved, as when a version of it was deleted with
     `--allow-dependents` (a plain sync then refuses and names `--force`), it
     counts against the versions of the dataset still stored, merged newest-wins

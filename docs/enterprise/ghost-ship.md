@@ -422,8 +422,12 @@ A writer that diffs against its manifest cache uploads a full version when the v
 entry names was deleted, and when an expired entry can't be
 [re-validated](#an-expired-cache-entry-is-re-validated). Since v0.52.0 any writer uploads
 one, at its next change, when the version it would build on records another root than its own
-([#1782](https://github.com/scttfrdmn/cargoship/issues/1782)). That one is checked as a version
-built on the old one would have been, and against the count as well. A full version builds on
+([#1782](https://github.com/scttfrdmn/cargoship/issues/1782)), or is of a chain whose older
+versions already record another root, as an `upload --incremental --prev-manifest` of another
+directory recorded before v0.52.0
+([#1870](https://github.com/scttfrdmn/cargoship/issues/1870)). Restore refuses a version built on
+either. That full version is checked as a version built on the old one would have been, and
+against the count as well. A full version builds on
 no earlier one, so every file its scan doesn't find drops out of the dataset, with or
 without `--track-deletes`, and a later `dataset prune` deletes its data. Since v0.52.0
 ([#1639](https://github.com/scttfrdmn/cargoship/issues/1639)) the agent checks that full
