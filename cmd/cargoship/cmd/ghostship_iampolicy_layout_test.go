@@ -55,6 +55,7 @@ func iamPolicyStdout(t *testing.T, args ...string) []byte {
 // iam-policy denied every data write such an agent made, and the fleet docs
 // tell users to run exactly that.
 func TestGhostshipIAMPolicy_MatchesInit(t *testing.T) {
+	pinShellRegion(t) // the ARNs below are aws's
 	keyDir := t.TempDir()
 	_, err := runGhostship(t, "config-keygen", "--out", keyDir)
 	require.NoError(t, err)
@@ -79,6 +80,7 @@ func TestGhostshipIAMPolicy_MatchesInit(t *testing.T) {
 
 // TestIAMPolicyDataPrefix covers the layouts iam-policy can scope (#997).
 func TestIAMPolicyDataPrefix(t *testing.T) {
+	pinShellRegion(t) // the ARNs below are aws's
 	for _, tc := range []struct {
 		name, prefix, writer string
 		underBase            bool
