@@ -41,6 +41,9 @@ func TestRunOneSync_DropEncryptionAtExpiryStartsANewDataset(t *testing.T) {
 	assert.Equal(t, manifest.SyncTypeFull, res.SyncType)
 	assert.Contains(t, res.ParentWarning, "new dataset")
 	assert.Contains(t, res.ParentWarning, first.Result.UploadID)
+	// #1757 round 1, M16: the entry couldn't be re-validated, but the new
+	// dataset leaves nothing of the old one out, so there is no word of it.
+	assert.NotContains(t, res.ParentWarning, "had expired")
 
 	fresh, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, p.prefix, res.Result.UploadID)
 	require.NoError(t, err, "a plaintext manifest")
