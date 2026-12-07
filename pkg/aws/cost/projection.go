@@ -1,0 +1,231 @@
+package cost
+
+// The projected window total (#1475, #1444 §3.2): what a budget's window
+// comes to if an upload goes ahead and nothing more is deleted. For a window
+// [S, E) at t, in list and net (budgets are enforced on net):
+//
+//	projected = accrued[S, t)              the digest, entries, requests and early deletions
+//	          + existing[t, E)             every entry open at t, at its own stored rate
+//	          + new[t, E) + new one-time   the upload being gated, and its requests
+//
+// Each projection term has a sub-term, "of which committed": the part a
+// delete at t can't avoid, through the minimum storage duration's end or E,
+// whichever is first. A minimum that runs past E isn't in the window. A
+// delete at t books all the rest of the minimum at t, as S3 bills early
+// deletion, past E too, so deleting data still in its minimum never takes
+// the window below its committed part, and can take it above its projection.
+//
+// A lifetime window has no end, so it projects to a horizon (P3): existing
+// data a month past t, and the new upload a month past t or to its minimum's
+// end, whichever is later. The month is one of storage as S3 bills it
+// (monthAfter), so a new upload's projection in a lifetime window is what
+// the gate charged before windows: a month of storage and its requests.
+//
+// Nothing gates on it yet: #1475 wires it into the gate and flips
+// WindowsEnforced.
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"time"
+
+	"github.com/scttfrdmn/cargoship/pkg/aws/config"
+	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
+)
+
+// ErrOutsideWindow is ProjectWindow's error for a time its window doesn't
+// hold: a fixed window that hasn't started or has ended.
+var ErrOutsideWindow = errors.New("outside the budget window")
+
+// NewUpload is the upload a projection gates.
+type NewUpload struct {
+	// Class is the storage class it is priced in: the dearest one it can land
+	// in (#1443). It must be one CargoShip models (pricingfallback.Classes).
+	Class config.StorageClass
+	// Bytes is the size its storage is priced on: its raw bytes, with the
+	// caller's allowance for the archive's own overhead (the tar headers and
+	// padding), since what S3 will store isn't known before the upload. 0 is
+	// an upload of empty objects (a direct upload of empty files, an empty
+	// sync): no bytes, but its objects' charges, as an entry of 0 bytes
+	// accrues them (a class's minimum billable object size, an archive
+	// class's overhead an object). It must not be negative.
+	Bytes int64
+	// Objects is how many data objects it is stored as (the gate's
+	// gateObjects, #1294); 0 is not known, and it is priced as
+	// AssumedObjects of its size, as an entry is.
+	Objects int64
+	// Rate is its class's prices, as an entry's (AccrualEntry.Rate).
+	Rate AccrualRate
+	// OneTime is its requests.
+	OneTime pricelist.Amount
+}
+
+// Projection is a budget window's projected total at At, by term, each in
+// list and net (#1475).
+type Projection struct {
+	// Window is the window projected.
+	Window Window
+	// At is when it was projected, in UTC: where accrual ends and the
+	// projection starts.
+	At time.Time
+	// End is where existing data is projected to: the window's End, or, for
+	// a lifetime window, a month of storage past At (monthAfter).
+	End time.Time
+	// NewEnd is where the new upload is projected to: End, or, for a
+	// lifetime window, End or its minimum storage duration's end, whichever
+	// is later.
+	NewEnd time.Time
+	// Accrued is what the window accrued in [Start, At): the digest's days,
+	// the entries' storage, requests and early deletions. A lifetime window
+	// accrues from the first accrual.
+	Accrued pricelist.Amount
+	// Existing is what the ledger accrues in [At, End), with the data open
+	// at At kept to End: storage, at each entry's own stored rate, and any
+	// requests and early deletion booked then.
+	Existing pricelist.Amount
+	// ExistingCommitted is the part of Existing's storage a delete at At
+	// can't avoid: each open entry's to its minimum's end or End, whichever
+	// is first. A delete at At books more, the rest of the minimum past End
+	// too, as S3 bills early deletion.
+	ExistingCommitted pricelist.Amount
+	// New is the new upload's storage in [At, NewEnd).
+	New pricelist.Amount
+	// NewCommitted is the part of New a delete can't avoid: to its
+	// minimum's end or NewEnd, whichever is first.
+	NewCommitted pricelist.Amount
+	// NewOneTime is the new upload's requests.
+	NewOneTime pricelist.Amount
+}
+
+// Total is the projected window total: Accrued, Existing, New and
+// NewOneTime. The committed sub-terms are in Existing and New already.
+func (p Projection) Total() pricelist.Amount {
+	return p.WithoutUpload().Plus(p.New).Plus(p.NewOneTime)
+}
+
+// WithoutUpload is what the window comes to with no upload: Accrued and
+// Existing. When it alone is over a budget, every upload is refused,
+// however small, until data past its minimum storage duration is deleted,
+// the budget raised, or the window ends.
+func (p Projection) WithoutUpload() pricelist.Amount {
+	return p.Accrued.Plus(p.Existing)
+}
+
+// ProjectWindow is w's projected total at at if upload u goes ahead at at,
+// for project, or for every project when global (the global ceiling). It
+// refuses:
+//   - a zero at;
+//   - a window that isn't known, is lifetime but has a bound, or isn't
+//     lifetime but lacks one, or is empty;
+//   - an at w doesn't hold, [Start, End): ErrOutsideWindow;
+//   - an upload in a class CargoShip doesn't model, at a rate that isn't a
+//     price or prices part of its storage at $0 (AccrualEntry.Validate's
+//     rules), with requests that aren't a cost, or of a negative size or
+//     object count.
+//
+// The upload is priced as the entry its record makes accrues
+// (AccrualEntry.Cost), so what is projected for it is what the ledger then
+// accrues for it.
+//
+// A digest settled past at, by a clock ahead, puts at's day in both Accrued
+// and Existing: that errs high.
+func (l AccrualLedger) ProjectWindow(w Window, project string, global bool, at time.Time, u NewUpload) (Projection, error) {
+	at = at.UTC()
+	end, err := projectionEnd(w, at)
+	if err != nil {
+		return Projection{}, fmt.Errorf("budget projection: %w", err)
+	}
+	n, err := u.entry(at)
+	if err != nil {
+		return Projection{}, fmt.Errorf("budget projection: the upload: %w", err)
+	}
+	cost := func(from, to time.Time) AccrualCost {
+		if global {
+			return l.TotalCost(from, to)
+		}
+		return l.ProjectCost(project, from, to)
+	}
+	p := Projection{Window: w, At: at, End: end, NewEnd: end}
+	if w.End.IsZero() {
+		p.NewEnd = latest(end, n.minimumEnd())
+	}
+	p.Accrued = cost(w.Start, at).Total()
+	p.Existing = cost(at, end).Total()
+	for _, i := range l.live() {
+		if e := &l.Entries[i]; global || e.Project == project {
+			p.ExistingCommitted = p.ExistingCommitted.Plus(e.committed(at, end))
+		}
+	}
+	c := n.Cost(at, p.NewEnd)
+	p.New, p.NewOneTime = c.Storage, c.Requests
+	p.NewCommitted = n.committed(at, p.NewEnd)
+	return p, nil
+}
+
+// projectionEnd is where a projection of w at at runs to: w's End, or a
+// month past at for a lifetime window; an error for a window it can't
+// project, or an at w doesn't hold.
+func projectionEnd(w Window, at time.Time) (time.Time, error) {
+	bounds := func() string {
+		return fmt.Sprintf("%s to %s", w.Start.UTC().Format(time.RFC3339), w.End.UTC().Format(time.RFC3339))
+	}
+	switch {
+	case at.IsZero():
+		return time.Time{}, errors.New("no time to project from")
+	case w.Type == WindowUnknown:
+		return time.Time{}, errors.New("the budget window isn't known")
+	case w.Type == WindowLifetime:
+		if !w.Start.IsZero() || !w.End.IsZero() {
+			return time.Time{}, fmt.Errorf("a lifetime window has no bounds, but this one has %s", bounds())
+		}
+		return monthAfter(at), nil
+	case w.End.IsZero():
+		return time.Time{}, fmt.Errorf("a %s window with no end", w.Type)
+	case w.Start.IsZero():
+		return time.Time{}, fmt.Errorf("a %s window with no start", w.Type)
+	case !w.End.After(w.Start):
+		return time.Time{}, fmt.Errorf("the %s window %s is empty", w.Type, bounds())
+	case at.Before(w.Start) || !at.Before(w.End):
+		return time.Time{}, fmt.Errorf("%s is %w, %s to %s (%s)", at.Format(time.RFC3339), ErrOutsideWindow,
+			w.Start.UTC().Format(time.DateOnly), w.Last().UTC().Format(time.DateOnly), w.Type)
+	}
+	return w.End, nil
+}
+
+// entry is u as an entry recorded at at, with its class's minimum storage
+// duration, or why it can't be priced.
+func (u NewUpload) entry(at time.Time) (AccrualEntry, error) {
+	e := AccrualEntry{
+		ID: "upload", Class: u.Class, RawBytes: u.Bytes, Objects: u.Objects, Rate: u.Rate, OneTime: u.OneTime,
+		MinDays: pricingfallback.MinStorageDays(u.Class), Start: at, AccrueFrom: at, Origin: AccrualFromRecord,
+	}
+	if err := e.validate(); err != nil {
+		return AccrualEntry{}, err
+	}
+	return e, nil
+}
+
+// committed is e's storage in [from, to) that a delete at from can't avoid:
+// to its minimum storage duration's end, or to, whichever is first.
+func (e *AccrualEntry) committed(from, to time.Time) pricelist.Amount {
+	if m := e.minimumEnd(); m.Before(to) {
+		to = m
+	}
+	return e.Cost(from, to).Storage
+}
+
+// monthAfter is a month of storage past t as S3 bills it (storageMonths): as
+// far into the next UTC calendar month as t is into its own, rounded up to
+// the nanosecond, so storageMonths(t, monthAfter(t)) is 1, or a hair over.
+// 1 March is followed by 1 April, and 31 January at noon by 28 February at
+// 13:09. A calendar month (AddDate) isn't one: 31 January is followed by 3
+// March, 1.10 months, and 15 June by 15 July, 0.98.
+func monthAfter(t time.Time) time.Time {
+	t = t.UTC()
+	start := time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC)
+	next := start.AddDate(0, 1, 0)
+	into := float64(t.Sub(start)) / float64(next.Sub(start))
+	return next.Add(time.Duration(math.Ceil(into * float64(next.AddDate(0, 1, 0).Sub(next)))))
+}
