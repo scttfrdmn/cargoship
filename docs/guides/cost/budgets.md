@@ -784,10 +784,10 @@ with its code and the reason:
 Any other listing failure, such as access denied, stops the reconcile before
 it writes anything.
 
-**Entries with no location.** Entries adopted from an older release's records,
-and entries recorded before uploads recorded their location, have none.
-`--location s3://bucket/prefix` lists that location too, and matches those
-entries to it by their upload ID:
+**Entries with no location.** An entry adopted from a release before v0.52.0
+has none: that release's records don't say where an upload is stored.
+`--location s3://bucket/prefix` lists that location too, and matches each such
+entry to it by its upload ID:
 
 ```bash
 cargoship budget reconcile project1 --location s3://research-data/backups --apply

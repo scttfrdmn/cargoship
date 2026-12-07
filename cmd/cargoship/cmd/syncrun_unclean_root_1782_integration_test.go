@@ -269,6 +269,8 @@ func TestRunOneSync_AChangeOnAVersionOfAnotherRootIsAFullVersion(t *testing.T) {
 				assert.Contains(t, res.ParentWarning, v1)
 				assert.Contains(t, res.ParentWarning, m1.SourcePath, "the warning names the root the version records")
 				assert.Contains(t, res.ParentWarning, "full version")
+				assert.Equal(t, v1, m3.ReplacesManifestID, "#1890 review round 4: it records the version it replaced, "+
+					"the writer's own, as its cache names it, or the dataset's only head")
 				t.Log(res.ParentWarning)
 			} else {
 				assert.Equal(t, manifest.SyncTypeIncremental, m3.SyncType, "one root, so the cycle chains")

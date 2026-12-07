@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -711,6 +713,19 @@ func samePath(a, b string) bool {
 type UnreadableManifest struct {
 	UploadID string
 	Err      error
+	// Dependents are the uploads, among the manifests that could be read,
+	// whose chain runs through this one (DependentUploads): later versions
+	// that don't restore without it (#1849 review). The furthest down the
+	// chain first, then the latest created, then by ID (round 3): an order
+	// `cargoship delete` takes them in, since none builds on one before it.
+	Dependents []string
+	// MaybeDependents are the uploads, among the manifests that could be
+	// read, whose chain runs into another manifest that can't be read before
+	// it ends, so whether it runs through this one is unknown (#1849 review
+	// round 3). In Dependents' order, at most MaxNamedSkipped of them
+	// (round 4): MaybeDependentCount is how many there are.
+	MaybeDependents     []string
+	MaybeDependentCount int
 }
 
 // UnreadableManifestsError reports manifests that ListAllManifests listed but
@@ -856,9 +871,143 @@ func listAllManifests(ctx context.Context, s3Client *s3.Client, bucket, prefix s
 	}
 
 	if len(unreadable) > 0 {
+		dependentsOfUnreadable(unreadable, manifests)
 		return manifests, &UnreadableManifestsError{Bucket: bucket, ListPrefix: listPrefixes[0], Manifests: unreadable}
 	}
 	return manifests, nil
+}
+
+// chainStop is where the walk of a readable manifest's chain stopped at a
+// manifest that can't be read: that upload, and how many versions back.
+type chainStop struct {
+	m    *Manifest
+	at   string
+	back int
+}
+
+// stopAt is where the walk back from a version's parent stopped: at at, the
+// upload that can't be read, back versions back, or nowhere when at is "".
+type stopAt struct {
+	at   string
+	back int
+}
+
+// next is s for the version one further down the chain.
+func (s stopAt) next() stopAt {
+	if s.at == "" {
+		return s
+	}
+	return stopAt{at: s.at, back: s.back + 1}
+}
+
+// dependentsOfUnreadable sets the Dependents and MaybeDependents of each
+// unreadable manifest, from the chains of the readable ones (#1849 review
+// round 3). A chain is walked back to the first manifest it can't read: its
+// version builds on that one, and on none or any of the others, which can't
+// be told. A chain that ends, or reaches a manifest that isn't listed, runs
+// through none of them. As DependentUploads, the walk guards against a cycle.
+//
+// Round 4: each version's chain was walked back on its own, and every
+// unreadable manifest held every other one's possible dependents, so at
+// 10000 manifests of each it took 5.8 s and 10.7 GiB, and a NAS container
+// was OOM-killed instead of printing the refusal. A version's stop is now
+// its parent's, one further back, so each chain is walked once, and
+// MaybeDependents names at most MaxNamedSkipped.
+func dependentsOfUnreadable(unreadable []UnreadableManifest, readable []*Manifest) {
+	byID := make(map[string]*Manifest, len(readable))
+	for _, m := range readable {
+		if m != nil && m.UploadID != "" {
+			byID[m.UploadID] = m
+		}
+	}
+	isUnreadable := make(map[string]bool, len(unreadable))
+	for _, u := range unreadable {
+		isUnreadable[u.UploadID] = true
+	}
+	// stopOf is the stop of each listed version, once its chain is walked.
+	stopOf := make(map[string]stopAt, len(byID))
+	visited := map[string]bool{}
+	var path []*Manifest
+	walk := func(m *Manifest) stopAt {
+		if s, ok := stopOf[m.UploadID]; ok && byID[m.UploadID] == m {
+			return s
+		}
+		path = path[:0]
+		clear(visited)
+		var s stopAt // of the last version on path
+		for cur := m; ; {
+			path = append(path, cur)
+			prev := cur.PreviousManifestID
+			if prev == "" {
+				break
+			}
+			if isUnreadable[prev] {
+				s = stopAt{at: prev, back: 1}
+				break
+			}
+			parent, ok := byID[prev]
+			if !ok {
+				break
+			}
+			if done, ok := stopOf[prev]; ok {
+				s = done.next()
+				break
+			}
+			if visited[prev] {
+				break // a cycle, which runs through none
+			}
+			visited[prev] = true
+			cur = parent
+		}
+		for i := len(path) - 1; i >= 0; i-- {
+			if v := path[i]; byID[v.UploadID] == v {
+				stopOf[v.UploadID] = s
+			}
+			if i > 0 {
+				s = s.next()
+			}
+		}
+		return s
+	}
+	var stops []chainStop
+	for _, m := range readable {
+		if m == nil {
+			continue
+		}
+		if s := walk(m); s.at != "" {
+			stops = append(stops, chainStop{m: m, at: s.at, back: s.back})
+		}
+	}
+	// The furthest down a chain first, which a delete of the versions given
+	// up must go in, then the latest created, then by ID.
+	slices.SortStableFunc(stops, func(a, b chainStop) int {
+		if c := cmp.Compare(b.back, a.back); c != 0 {
+			return c
+		}
+		if c := b.m.CreatedAt.Compare(a.m.CreatedAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(b.m.UploadID, a.m.UploadID)
+	})
+	dependents := make(map[string][]string, len(unreadable))
+	for _, s := range stops {
+		dependents[s.at] = append(dependents[s.at], s.m.UploadID)
+	}
+	for i := range unreadable {
+		id := unreadable[i].UploadID
+		unreadable[i].Dependents = dependents[id]
+		unreadable[i].MaybeDependentCount = len(stops) - len(dependents[id])
+		// The stops at id before MaxNamedSkipped others are found are at
+		// most id's own, so the scans together read each stop about once.
+		for _, s := range stops {
+			if len(unreadable[i].MaybeDependents) == MaxNamedSkipped {
+				break
+			}
+			if s.at != id {
+				unreadable[i].MaybeDependents = append(unreadable[i].MaybeDependents, s.m.UploadID)
+			}
+		}
+	}
 }
 
 // SummaryString returns a human-readable summary of delta results

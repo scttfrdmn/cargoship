@@ -112,7 +112,7 @@ Examples:
 			// Load AWS configuration (#986: --region, else AWS_REGION / the
 			// profile, else the destination bucket's region).
 			ctx := context.Background()
-			destBucket, _, _ := parseS3URL(destination)
+			destBucket, destPrefix, _ := parseS3URL(destination)
 			cfg, err := loadAWSConfig(ctx, region, destBucket)
 			if err != nil {
 				return fmt.Errorf("failed to load AWS config: %w", err)
@@ -202,6 +202,7 @@ Examples:
 				recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 					projectID: projectID, storageClass: storageClass, region: cfg.Region,
 					uploadID: result.UploadID, bytes: result.BytesUploaded, objects: result.ObjectsStored,
+					location: cost.UploadLocation(destBucket, destPrefix),
 				})
 			}
 
