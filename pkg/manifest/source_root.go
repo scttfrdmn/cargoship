@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -23,28 +24,33 @@ type OutsideRoot struct {
 // versions share one. Files outside it are what's left of a chain whose
 // versions were uploaded from different directories once it is merged into
 // one manifest, as a prune that compacts it does: MixedSourceRoots sees one
-// version then. Paths are compared as restore lays them out
-// (SelectiveExtractor.relativeEntryPath): in slash form, with a Windows
-// source's `\` a separator too.
+// version then.
 func OutsideSourceRoot(m *Manifest) OutsideRoot {
-	if m == nil || m.SourcePath == "" {
+	if m == nil {
 		return OutsideRoot{}
 	}
-	win := windowsSourcePath(m.SourcePath)
-	slash := func(p string) string {
-		if win {
-			return strings.ReplaceAll(p, `\`, "/")
-		}
-		return filepath.ToSlash(p)
+	return FilesOutsideRoot(m.SourcePath, m.Files)
+}
+
+// FilesOutsideRoot is OutsideSourceRoot for files, chosen from a manifest
+// whose source root is sourcePath: the stored ones that aren't under it. A
+// reader that writes some of a version's files checks the ones it writes
+// (#1735 review).
+//
+// Paths are compared in clean slash form (cleanSlash), so a root recorded
+// relative or unclean holds the paths the scanner walked under it.
+func FilesOutsideRoot(sourcePath string, files []FileEntry) OutsideRoot {
+	if sourcePath == "" {
+		return OutsideRoot{}
 	}
-	root := slash(m.SourcePath)
-	out := OutsideRoot{SourcePath: m.SourcePath}
-	for _, f := range m.Files {
+	win := windowsSourcePath(sourcePath)
+	root := cleanSlash(win, sourcePath)
+	out := OutsideRoot{SourcePath: sourcePath}
+	for _, f := range files {
 		if f.S3Key == "" {
 			continue // never stored, so never restored (#902)
 		}
-		e := slash(f.Path)
-		if RelativeToSource(root, e) != e || e == strings.TrimRight(root, "/") {
+		if underRoot(root, cleanSlash(win, f.Path)) {
 			continue
 		}
 		out.Files++
@@ -53,4 +59,32 @@ func OutsideSourceRoot(m *Manifest) OutsideRoot {
 		}
 	}
 	return out
+}
+
+// cleanSlash is p, a source root or a path under one, in clean slash form,
+// for comparing the two: slashed as restore slashes it
+// (SelectiveExtractor.relativeEntryPath), with a Windows source's (win) `\`
+// a separator on any OS, then cleaned. A root recorded relative or unclean,
+// as `ghostship run ./my-data` records "./my-data" with files under
+// "my-data/", or "/srv/./data" with files under "/srv/data/", is then equal
+// to the paths walked under it (#1735 review).
+func cleanSlash(win bool, p string) string {
+	if win {
+		p = strings.ReplaceAll(p, `\`, "/")
+	} else {
+		p = filepath.ToSlash(p)
+	}
+	return path.Clean(p)
+}
+
+// underRoot reports whether p is root or under it, both in cleanSlash form.
+// A root of "." holds every relative path that doesn't leave it.
+func underRoot(root, p string) bool {
+	switch root {
+	case ".":
+		return !path.IsAbs(p) && p != ".." && !strings.HasPrefix(p, "../")
+	case "/":
+		return path.IsAbs(p)
+	}
+	return p == root || strings.HasPrefix(p, root+"/")
 }

@@ -39,6 +39,23 @@ func TestOutsideSourceRoot(t *testing.T) {
 			OutsideRoot{SourcePath: "/B", Files: 2, First: "/A/x.txt"}},
 		{"an entry never stored", &Manifest{SourcePath: "/B", Files: []FileEntry{{Path: "/A/x.txt"}}},
 			OutsideRoot{SourcePath: "/B"}},
+		// #1735 review: a root recorded relative or unclean, as `ghostship
+		// run ./my-data` records it, holds the paths the scanner walked
+		// under it.
+		{"a relative root", &Manifest{SourcePath: "./src", Files: stored("src/a.txt", "src/sub/b.txt")},
+			OutsideRoot{SourcePath: "./src"}},
+		{"a relative source that is one file", &Manifest{SourcePath: "src", Files: stored("src")},
+			OutsideRoot{SourcePath: "src"}},
+		{"the working directory", &Manifest{SourcePath: ".", Files: stored("a.txt", "sub/b.txt", "./c.txt")},
+			OutsideRoot{SourcePath: "."}},
+		{"the working directory, and paths that leave it", &Manifest{SourcePath: ".",
+			Files: stored("a.txt", "../b.txt", "..", "/etc/c")}, OutsideRoot{SourcePath: ".", Files: 3, First: ".."}},
+		{"an unclean root", &Manifest{SourcePath: "/srv/./data", Files: stored("/srv/data/a.txt")},
+			OutsideRoot{SourcePath: "/srv/./data"}},
+		{"a path that leaves the root", &Manifest{SourcePath: "/srv/data", Files: stored("/srv/data/../other/a.txt")},
+			OutsideRoot{SourcePath: "/srv/data", Files: 1, First: "/srv/data/../other/a.txt"}},
+		{"an unclean Windows root", &Manifest{SourcePath: `C:\src\.\`, Files: stored(`C:\src\a.txt`)},
+			OutsideRoot{SourcePath: `C:\src\.\`}},
 		{"no root recorded", &Manifest{Files: stored("/A/x.txt")}, OutsideRoot{}},
 		{"no manifest", nil, OutsideRoot{}},
 	}

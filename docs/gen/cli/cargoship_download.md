@@ -27,11 +27,12 @@ refuses it and writes nothing from it; --trust-plaintext-manifest accepts one
 you know is genuine. One written before v0.44.0 gets a warning.
 
 A version whose files don't share one source root (a chain uploaded from
-different directories, or such a chain a prune compacted) gets a warning. With
-no selector, which writes every file as restore --all does, download refuses
-it, as restore does: a file a newer version replaced would come back, and an
-older directory's files would be written under their whole path.
---allow-mixed-roots downloads them anyway.
+different directories, or such a chain a prune compacted) gets a warning. A
+download that would write a file outside the version's source root is
+refused, as restore is, with no selector or with one (--pattern '*' selects
+every file): such a file may be one a newer version replaced, and it would be
+written under its whole path. A selection under the root gets the warning
+only. --allow-mixed-roots downloads them anyway.
 
 Examples:
   # Download all files from an upload

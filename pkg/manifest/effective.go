@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -424,7 +423,8 @@ type ChainRoot struct {
 // restore writes the older root's files under their whole path. That keying
 // is shared with sync, whose chains share one root, so it stays. Readers use
 // this to say so instead. A version that records no SourcePath is left out,
-// and roots are compared in clean slash form, as MergeChain compares paths.
+// and roots are compared as OutsideSourceRoot compares paths (cleanSlash):
+// `C:\data\` and `C:\data` are one root on any OS (#1735 review).
 func MixedSourceRoots(chain []*Manifest) []ChainRoot {
 	var roots []ChainRoot
 	at := make(map[string]int)
@@ -432,7 +432,7 @@ func MixedSourceRoots(chain []*Manifest) []ChainRoot {
 		if m == nil || m.SourcePath == "" {
 			continue
 		}
-		k := path.Clean(filepath.ToSlash(m.SourcePath))
+		k := cleanSlash(windowsSourcePath(m.SourcePath), m.SourcePath)
 		i, ok := at[k]
 		if !ok {
 			i = len(roots)

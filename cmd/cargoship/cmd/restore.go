@@ -673,13 +673,38 @@ func (mr mixedRoots) refusal(verb, uploadID, hint string) error {
 			"so a %s would bring back files a newer version replaced and write those files under their whole path; %s",
 			verb, uploadID, mr.outside.SourcePath, filesCount(mr.outside.Files), mr.outside.First, verb, hint)
 	}
+	return fmt.Errorf("refusing to %s upload %s: its version chain records %d source roots (%s), so a %s would "+
+		"bring back files a newer version replaced and write an older root's files under their whole path; %s",
+		verb, uploadID, len(mr.roots), mr.named(), verb, hint)
+}
+
+// named is each root and the versions that record it, for a refusal.
+func (mr mixedRoots) named() string {
 	named := make([]string, len(mr.roots))
 	for i, r := range mr.roots {
 		named[i] = fmt.Sprintf("%s in %s", r.SourcePath, strings.Join(r.UploadIDs, ", "))
 	}
-	return fmt.Errorf("refusing to %s upload %s: its version chain records %d source roots (%s), so a %s would "+
-		"bring back files a newer version replaced and write an older root's files under their whole path; %s",
-		verb, uploadID, len(mr.roots), strings.Join(named, "; "), verb, hint)
+	return strings.Join(named, "; ")
+}
+
+// outsideRefusal is the refusal to verb (download, export) upload uploadID
+// without --allow-mixed-roots when sel, the files it would write (what:
+// "the files selected"), holds some outside the source root its version
+// records (#1735 review). Such a file may be a copy a newer version replaced,
+// and is placed (its .dvc file, for export) under its whole path. hint says
+// how to go ahead.
+func (mr mixedRoots) outsideRefusal(verb, uploadID, what string, sel manifest.OutsideRoot, hint string) error {
+	count := fmt.Sprintf("%d of %s are", sel.Files, what)
+	if sel.Files == 1 {
+		count = "1 of " + what + " is"
+	}
+	why := "its versions were uploaded from different directories and merged into one manifest"
+	if len(mr.roots) > 0 {
+		why = fmt.Sprintf("its version chain records %d source roots (%s)", len(mr.roots), mr.named())
+	}
+	return fmt.Errorf("refusing to %s upload %s: %s outside the source root its version records (%s), such as %s, as %s. "+
+		"Files are matched by their whole path, so such a file may be a copy a newer version replaced, and is placed "+
+		"under its whole path; %s", verb, uploadID, count, sel.SourcePath, sel.First, why, hint)
 }
 
 // readGuard returns the guard a reader reads the upload's data through

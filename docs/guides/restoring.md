@@ -171,10 +171,16 @@ The manifest is checked too, before anything is written. Since v0.51.0:
     with one root, so readers judge it by its files instead: restore refuses one
     whose files aren't all under the root it records, and `list` and `verify`
     name that root and a file outside it. That covers one compacted before
-    v0.52.0.
-  - **`download`.** With no `--files`, `--pattern` or `--shard-ids` it writes
-    every file, as `restore --all` does, so it refuses too. A selector only gets
-    the warning.
+    v0.52.0. A root recorded relative or unclean (`ghostship run ./my-data`
+    records `./my-data`) is compared clean, so it holds the files walked under
+    it.
+  - **`download`.** It refuses to write a file outside the version's source
+    root, whether no selector chose the files or one did (`--pattern '*'`
+    selects every file). A selection of files under that root only gets the
+    warning.
+  - **The `dvc` commands.** `dvc export` refuses, as `download` does, since it
+    would write `.dvc` files for the copies a newer version replaced. `dvc
+    stages` and `dvc status` warn, on stderr, so `--json` output stays clean.
   - **`restore jobs download`.** A job keeps the restore's `--allow-mixed-roots`.
     One saved without it, as every job before v0.52.0 was, is refused and stays
     ready for a run with the flag.
