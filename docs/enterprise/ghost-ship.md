@@ -349,7 +349,12 @@ the version its cache entry names was deleted, or when the entry expires: every 
 before v0.52.0, and since then only when the entry
 [can't be re-validated](#an-expired-cache-entry-is-re-validated). Since v0.52.0 a cycle
 with a change also uploads one when the version it would build on records a relative root, as
-an agent before then recorded one (see the [`path` row](#watch-paths-reference)). A file a cycle recorded
+an agent before then recorded one (see the [`path` row](#watch-paths-reference)), and in place of
+a chain of two source roots ([#1870](https://github.com/scttfrdmn/cargoship/issues/1870)) or of a
+chain with legacy chunks ([#1642](https://github.com/scttfrdmn/cargoship/issues/1642)). A cycle in
+place of a legacy-chunk chain lists no versions, so its full version records no
+`replaces_manifest_id` and continues nothing: a prune may refuse to drop a file only that chain's
+versions hold until they are deleted. A file a cycle recorded
 deleted while the agent ran with `--track-deletes` doesn't count: the prune names it and
 goes ahead. See [Tracking deletions](/guides/sync#tracking-deletions).
 
