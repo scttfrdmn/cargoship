@@ -48,6 +48,10 @@ The migrate command:
 4. Generates a manifest for selective extraction
 5. Optionally deletes the original archive
 
+It always packs into chunks, whatever the archive's size. upload and sync
+store a small tree's files as one object each (direct mode); migrate re-packs
+an archive, so it never does.
+
 Examples:
   # Migrate archive with default settings
   cargoship migrate s3://bucket/archive.tar.zst s3://bucket/dataset-sharded

@@ -381,6 +381,10 @@ func (m *Migrator) extractArchive(ctx context.Context, req *MigrateRequest, sour
 // content-aware compression; 1-22 pins every chunk to it (#316).
 func (m *Migrator) pipelineConfig(req *MigrateRequest, dest *S3Location, sourcePath string) *pipeline.PipelineConfig {
 	cfg := pipeline.DefaultUploadConfig()
+	// #1811: migrate re-packs an archive into compressed, sharded chunks, as
+	// its help says, whatever its size. Automatic direct mode stored a small
+	// archive's files as one object each, uncompressed and in no shard.
+	pipeline.DisableAutoDirectUpload(cfg)
 	cfg.ScannerWorkers = 4
 	cfg.ArchiverWorkers = 4
 	cfg.UploaderWorkers = 4
