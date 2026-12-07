@@ -197,6 +197,20 @@ still records a version, one that uploads nothing. Before v0.44.0 such a run
 recorded nothing, so the latest version still restored the deleted files.
 :::
 
+Since v0.52.0 each version records whether its sync tracks deletes
+([#1757](https://github.com/scttfrdmn/cargoship/issues/1757)), and `dataset
+prune` names each file a pruned version holds that no kept version does, since
+the prune removes it from the backup. Without `--track-deletes` the dataset
+promises to keep a deleted file, but a full version (`sync --force`, or one a
+[ghostship cycle](/enterprise/ghost-ship#an-expired-cache-entry-is-re-validated)
+uploads) leaves it out. So when every version a prune keeps records that its
+sync doesn't track deletes, a prune that would drop a file no version recorded
+deleted is refused, in a dry run too. Restore the files from an older version
+first if they matter, keep more versions, or pass `--allow-dropping-files`. A
+file a version recorded deleted, while the syncs still tracked deletes, isn't
+one: the prune names it and goes ahead. A version written before v0.52.0
+records nothing, so for it the prune only warns.
+
 ### An empty or shrinking source is refused
 
 An unmounted share's mount point is an empty directory, and so is the directory
@@ -290,12 +304,19 @@ cargoship dataset prune s3://my-bucket/backups/ --dataset-id <id> --keep-last 5
 It doesn't yet handle two kinds of dataset, and refuses them rather than risk
 them:
 
-- **Mixed chains.** Each sync decides between [direct upload](/intro/how-it-works#small-uploads-direct-mode)
-  and chunks from the size of the whole source tree. A dataset that starts small
-  (direct versions) and later grows past the thresholds (chunked versions), or the
-  reverse, mixes the two. `prune` compacts the oldest version it keeps with the
-  versions it builds on, back to its full version, and refuses when those mix
-  the two. Since v0.52.0 that chain is all it checks
+- **Mixed chains.** A full version decides between [direct upload](/intro/how-it-works#small-uploads-direct-mode)
+  and chunks from the size of the whole source tree, and since v0.52.0 packs
+  into chunks when `--shard-count`, `--shard-strategy` or a
+  `--compression-level` other than `0` is set. Since v0.52.0 an incremental
+  (`sync`, `ghostship run` or `upload --incremental`) keeps its dataset's
+  mode, so a dataset's mode changes only at a full version, but for two
+  exceptions that pack an incremental of a direct dataset into chunks: a file
+  over 5 GiB, which no single object holds, and `--encrypt-manifest`, which
+  direct mode can't use. Before, each sync decided afresh, so a dataset that
+  started small (direct versions) and later grew past the thresholds (chunked
+  versions), or the reverse, mixed the two. `prune` compacts the oldest
+  version it keeps with the versions it builds on, back to its full version,
+  and refuses when those mix the two. Since v0.52.0 that chain is all it checks
   ([#1817](https://github.com/scttfrdmn/cargoship/issues/1817)): a kept range
   that starts at a full version compacts nothing, so `prune` deletes the older
   versions whatever their mode, and the refusal names the `--keep-last` that
@@ -526,8 +547,10 @@ as long as it has the shape above. So when, in that window, an interrupted
 the balance stored or kept but leaves at least one balance chunk and no other
 data object the cache names, the cycle records the lost files as stored. The
 same goes for a cached chunk lost after a balance that failed once it had
-stored some of its chunks: `balance` doesn't remove those, and they look like
-a finished balance's. To close the window, run a cycle soon after a balance, and
+stored some of its chunks. Since v0.52.0, `balance` deletes those, unless it
+couldn't delete them, or kept them because its manifest's write may still be
+stored, and then it names them. Until they are deleted, they look like a
+finished balance's. To close the window, run a cycle soon after a balance, and
 check a version a delete or a failed balance may have touched with
 `cargoship verify --deep` from a role that can read it.
 

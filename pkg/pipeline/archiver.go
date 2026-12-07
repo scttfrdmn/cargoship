@@ -288,6 +288,9 @@ type ArchiverStage struct {
 	// Phase 3.3: Archive padding for uniform compressed chunk sizes
 	padder *chunking.ArchivePadder // Archive padder for adding zero-byte padding
 
+	// warnedSize holds the paths warnChangedSize has warned of (#1820).
+	warnedSize sync.Map
+
 	// Atomic counters
 	jobsProcessed        int64
 	jobsFailed           int64
@@ -822,6 +825,9 @@ func (s *ArchiverStage) Process(ctx context.Context, job *Job) error {
 			_ = pw.CloseWithError(err)
 			return
 		}
+		// #1820: the file bytes written, for the chunk's manifest entry. Before
+		// the pipe closes (deferred above), so the uploader sees it at EOF.
+		job.setArchivedBytes(totalSize)
 
 		// Phase 3.3: Add padding if enabled and target size is set
 		if s.padder != nil && job.TargetCompressedSize > 0 {
@@ -1020,10 +1026,11 @@ func (s *ArchiverStage) addFilesWithParallelIO(ctx context.Context, tw *tar.Writ
 	// For very small file counts, parallel I/O overhead isn't worth it
 	if len(files) < 3 {
 		for _, file := range files {
-			if err := s.addFileToArchiveWithMetadata(ctx, tw, fr, job, file); err != nil {
+			n, err := s.addFileToArchiveWithMetadata(ctx, tw, fr, job, file)
+			if err != nil {
 				return err
 			}
-			*totalSize += file.Size
+			*totalSize += n // #1820: what was written, not the scan's size
 		}
 		return nil
 	}
@@ -1174,7 +1181,7 @@ func (s *ArchiverStage) addFilesWithParallelIO(ctx context.Context, tw *tar.Writ
 			return err
 		}
 
-		*totalSize += file.Size
+		*totalSize += int64(len(fd.Data)) // #1820: what was written, not the scan's size
 	}
 
 	// Close file channel to signal workers to exit
@@ -1204,12 +1211,13 @@ func archiveMemberPath(path string) string {
 }
 
 // addFileToArchiveWithMetadata adds a file to archive with full metadata support (Phase 5)
-// Supports partial file reads with offset/length for split files
-func (s *ArchiverStage) addFileToArchiveWithMetadata(ctx context.Context, tw *tar.Writer, fr *framer, job *Job, file chunking.File) error {
+// Supports partial file reads with offset/length for split files. It returns
+// the bytes of the file it wrote (#1820).
+func (s *ArchiverStage) addFileToArchiveWithMetadata(ctx context.Context, tw *tar.Writer, fr *framer, job *Job, file chunking.File) (int64, error) {
 	// Open through a root anchored at the source dir (CSH-SEC-001).
 	f, err := openContainedSourceFile(ctx, s.config.SourcePath, file.Path, scannedID(file), s.config.mounts)
 	if err != nil {
-		return fmt.Errorf("failed to open file: %w", err)
+		return 0, fmt.Errorf("failed to open file: %w", err)
 	}
 	defer func() {
 		_ = f.Close()
@@ -1218,14 +1226,14 @@ func (s *ArchiverStage) addFileToArchiveWithMetadata(ctx context.Context, tw *ta
 	// Seek to offset for partial reads
 	if file.Offset > 0 {
 		if _, err := f.Seek(file.Offset, io.SeekStart); err != nil {
-			return fmt.Errorf("failed to seek to offset %d: %w", file.Offset, err)
+			return 0, fmt.Errorf("failed to seek to offset %d: %w", file.Offset, err)
 		}
 	}
 
 	// Get file info for tar header
 	info, err := f.Stat()
 	if err != nil {
-		return fmt.Errorf("failed to stat file: %w", err)
+		return 0, fmt.Errorf("failed to stat file: %w", err)
 	}
 
 	// Determine read length. #910: a whole file is archived at its size NOW, not
@@ -1239,7 +1247,7 @@ func (s *ArchiverStage) addFileToArchiveWithMetadata(ctx context.Context, tw *ta
 	}
 	if file.TotalParts > 1 {
 		if info.Size() != file.Size {
-			return fmt.Errorf("%s changed size since the scan (%d to %d bytes); upload it again", file.Path, file.Size, info.Size())
+			return 0, fmt.Errorf("%s changed size since the scan (%d to %d bytes); upload it again", file.Path, file.Size, info.Size())
 		}
 	} else {
 		length = info.Size()
@@ -1249,7 +1257,7 @@ func (s *ArchiverStage) addFileToArchiveWithMetadata(ctx context.Context, tw *ta
 	// Create tar header
 	header, err := tar.FileInfoHeader(info, "")
 	if err != nil {
-		return fmt.Errorf("failed to create tar header: %w", err)
+		return 0, fmt.Errorf("failed to create tar header: %w", err)
 	}
 	header.Mode = int64(manifest.UnixModeBits(info.Mode())) // #1439: no 0666 from Windows
 
@@ -1274,7 +1282,7 @@ func (s *ArchiverStage) addFileToArchiveWithMetadata(ctx context.Context, tw *ta
 
 	// Write header
 	if err := tw.WriteHeader(header); err != nil {
-		return fmt.Errorf("failed to write tar header: %w", err)
+		return 0, fmt.Errorf("failed to write tar header: %w", err)
 	}
 
 	// #436: the file's data starts at the current uncompressed tar offset.
@@ -1299,18 +1307,18 @@ func (s *ArchiverStage) addFileToArchiveWithMetadata(ctx context.Context, tw *ta
 	switch {
 	case fr.active():
 		if err := s.copyFileFramed(tw, fr, src); err != nil {
-			return fmt.Errorf("failed to write file content: %w", err)
+			return 0, fmt.Errorf("failed to write file content: %w", err)
 		}
 		copied = counted.n
 	case hasher != nil:
 		if err := s.copyFileToArchivePlain(tw, src); err != nil {
-			return fmt.Errorf("failed to write file content: %w", err)
+			return 0, fmt.Errorf("failed to write file content: %w", err)
 		}
 		copied = counted.n
 	default:
 		n, err := s.copyFileToArchive(tw, f, length)
 		if err != nil {
-			return fmt.Errorf("failed to write file content: %w", err)
+			return 0, fmt.Errorf("failed to write file content: %w", err)
 		}
 		copied = n
 	}
@@ -1318,15 +1326,16 @@ func (s *ArchiverStage) addFileToArchiveWithMetadata(ctx context.Context, tw *ta
 	// short (a truncated archive that only file-level checks catch), so fail the
 	// chunk loudly; the next run archives the file as it is then.
 	if copied != length {
-		return fmt.Errorf("%s changed while being archived: copied %d of %d bytes; upload it again", file.Path, copied, length)
+		return 0, fmt.Errorf("%s changed while being archived: copied %d of %d bytes; upload it again", file.Path, copied, length)
 	}
 	if hasher != nil {
 		hasher.record(job, file)
 	}
+	s.warnChangedSize(file, copied)
 
 	// #436: at this file boundary, cut a new zstd frame if the current one is full
 	// (catches the tail of a large file and batches of small files).
-	return fr.maybeCut()
+	return copied, fr.maybeCut()
 }
 
 // copyFileToArchivePlain copies from an arbitrary reader (e.g. a TeeReader used
@@ -1482,6 +1491,7 @@ func (s *ArchiverStage) addFileToArchiveFromMemoryWithMetadata(tw *tar.Writer, f
 	if job != nil && hashes != nil {
 		hashes.record(job, file)
 	}
+	s.warnChangedSize(file, int64(len(data)))
 
 	// #436: at this file boundary, cut a new zstd frame if the current one is full.
 	return fr.maybeCut()

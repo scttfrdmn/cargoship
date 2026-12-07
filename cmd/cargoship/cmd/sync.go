@@ -152,7 +152,12 @@ version instead.
 				return fmt.Errorf("%w: --encrypt-manifest requires --kms-key-id (or storage.kms_key_id in the config file) to be set", ErrUsage)
 			}
 
-			ctx := context.Background()
+			// #1773: the command's, as `cargoship ghostship run` runs its
+			// cycles, so a caller can cancel the run (main's is Background).
+			ctx := cmd.Context()
+			if ctx == nil {
+				ctx = context.Background()
+			}
 
 			// Parse arguments
 			sourcePath := args[0]
@@ -215,6 +220,10 @@ version instead.
 			if err := validateCompressionLevel(compressionLevel); err != nil {
 				return err
 			}
+			// #1647: these shape chunks, and automatic direct mode makes none,
+			// so a small tree dropped them without a word. Setting one packs
+			// the tree into chunks, as upload does (#1461).
+			chunkFlags := chunkFlagsSet(cmd)
 			// #989: the config file's storage.default_storage_class is the
 			// --storage-class default, and security.require_encryption refuses a
 			// sync with no KMS key, from --kms-key-id or the file (above).
@@ -507,6 +516,7 @@ version instead.
 				storageClass:     storageClass,
 				tagChunks:        tagChunks, // #1077
 				shardCount:       shardCount,
+				trackDeletes:     trackDeletes,
 				shardStrategy:    shardStrategy,
 				compressionLevel: effectiveCompression,
 				sourcePath:       absPath,
@@ -521,7 +531,13 @@ version instead.
 				s3Client:         writeClient,    // #1506
 				enc:              enc,            // #990
 				cleanupOnFailure: true,           // #1563
+				chunkFlags:       chunkFlags,     // #1647
+				// #1798 review round 1: an incremental keeps its dataset's mode.
+				parentMode: parentTransferMode(previousManifest),
 			})
+			if notice := syncModeNotice(chunkFlags, parentTransferMode(previousManifest), encryptManifest, " (sync --force)"); notice != "" && !quiet {
+				_, _ = fmt.Fprint(cmd.OutOrStdout(), notice)
+			}
 			// Issue #30: AI file-type detection, if configured.
 			pipelineConfig.MagikaConfig = magikaConfigFromViper()
 			pipelineConfig.Quiet = quiet // #1254: the pipeline's own lines too
@@ -551,6 +567,11 @@ version instead.
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}
 			jsonRes.UploadID = pipelineConfig.UploadID // #1279: a failure can name it
+			// #1773: the version this sync builds on, as it is stored now, beside
+			// the resume state, as `upload --incremental` saves it (#1625): a
+			// `cargoship resume` of an interrupted sync compares the version with
+			// how the sync found it. Kept only while a state to resume is.
+			defer saveParentSnapshot(cmd.ErrOrStderr(), pipelineConfig.UploadID, parent)()
 
 			// Inform user about filtered upload
 			if !quiet {
@@ -681,6 +702,7 @@ type syncPipelineParams struct {
 	// (CSH-SEC-002); only `sync --no-file-checksums` turns it off.
 	fileChecksums  bool
 	deletedPaths   []string
+	trackDeletes   bool
 	datasetID      string // #521: inherited dataset chain identity ("" = new dataset)
 	versionOrdinal int    // #521: this version's position in the chain
 	s3Client       *s3.Client
@@ -697,6 +719,14 @@ type syncPipelineParams struct {
 	// ghostship is set for a `cargoship ghostship run` agent's cycle, which
 	// its resume state records (#1625 review round 3).
 	ghostship bool
+	// chunkFlags are the chunk-only flags set on the command line
+	// (chunkShapingFlags). Any packs the tree into chunks (#1647): automatic
+	// direct mode makes none, and dropped them without a word.
+	chunkFlags []string
+	// parentMode is how the dataset an incremental builds on stores its
+	// files (parentTransferMode), which the incremental keeps; "" for a full
+	// version, which chooses afresh (#1798 review round 1).
+	parentMode string
 }
 
 // syncEncryption is how a sync stores a version (#990): data objects SSE-KMS
@@ -825,6 +855,7 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	cfg.SyncType = p.syncType
 	cfg.PreviousUploadID = p.previousUploadID
 	cfg.DeletedPaths = p.deletedPaths
+	cfg.TrackDeletes = &p.trackDeletes // #1757
 
 	// #521: dataset-versioning identity, inherited from the predecessor.
 	cfg.DatasetID = p.datasetID
@@ -846,7 +877,61 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	// interrupted run is not cleaned up (its deletes would be cancelled too);
 	// delete removes it.
 	cfg.CleanupOnFailure = p.cleanupOnFailure
+
+	// #1647: a chunk-only flag packs the tree into chunks. #1798 review
+	// round 1: but an incremental keeps the transfer mode of the dataset it
+	// builds on, so a dataset's mode changes only at a full version. A
+	// chunk-only flag on a small tree mixed a direct dataset, and prune
+	// refuses a mixed one. On a direct dataset the flags apply from its next
+	// full version.
+	switch p.parentMode {
+	case resume.TransferModeChunked:
+		pipeline.DisableAutoDirectUpload(cfg)
+	case resume.TransferModeDirect:
+		pipeline.KeepDirectUpload(cfg)
+	default:
+		if len(p.chunkFlags) > 0 {
+			pipeline.DisableAutoDirectUpload(cfg)
+		}
+	}
 	return cfg
+}
+
+// parentTransferMode is how m, the dataset an incremental sync builds on with
+// its chain merged, stores its files (#1798 review round 1):
+// resume.TransferModeDirect when each file is its own object, and
+// resume.TransferModeChunked when it has chunks, as a mixed one does too,
+// since chunks store any file. It is "" when m is nil, as for a full
+// version, or stores neither, as a dataset of deletions only.
+func parentTransferMode(m *manifest.Manifest) string {
+	switch {
+	case m == nil:
+		return ""
+	case m.IsDirectUpload():
+		return resume.TransferModeDirect
+	case len(m.Chunks) > 0:
+		return resume.TransferModeChunked
+	}
+	return ""
+}
+
+// syncModeNotice is the line sync (and a ghostship run cycle, with how "")
+// prints about the transfer mode a version takes, or "" for none: a version
+// with chunk-only flags packs into chunks (chunkFlagsNotice), but an
+// incremental of a dataset whose versions are direct objects (parentMode)
+// keeps that, and the flags wait for a full version (#1798 review round 1),
+// unless --encrypt-manifest packs it into chunks anyway, which mixes the
+// dataset (round 2).
+func syncModeNotice(chunkFlags []string, parentMode string, encryptManifest bool, how string) string {
+	switch {
+	case parentMode == resume.TransferModeDirect && encryptManifest:
+		return encryptManifestModeNotice(how)
+	case len(chunkFlags) == 0:
+		return ""
+	case parentMode == resume.TransferModeDirect:
+		return chunkFlagsDeferredNotice(chunkFlags, how)
+	}
+	return chunkFlagsNotice(chunkFlags)
 }
 
 // completedCost is one finished upload or sync to record against a budget.

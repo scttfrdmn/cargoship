@@ -206,6 +206,46 @@ copied or moved one. `--tag-chunks` tags the chunks it writes for lifecycle
 templates. `balance` also supports `--format json` for scripting.
 :::
 
+When a step fails before the updated manifest is stored, such as writing a
+new chunk or the manifest itself, `--execute` deletes the new chunks it wrote,
+and the previous manifest stays as it was. So does an interrupt (Ctrl-C) while
+it writes chunks. A new chunk it can't delete is named in the error, so you can
+delete it by hand. Each run's new chunks have keys of their own, so the cleanup
+of a run that fails can't delete the chunks of another run of the same upload,
+such as an overlapping cron run, and a retry writes new keys rather than
+reusing the old ones.
+
+When the manifest's write fails, `balance` reads the manifest back first:
+
+- **It names the new chunks:** S3 stored the write and the response was lost,
+  so the balance completes.
+- **It can't be read:** every new chunk is kept and named in the error.
+- **S3 refused the write:** it answered every attempt with a 4xx, or the write
+  was refused before it was sent. Nothing was stored, so the new chunks the
+  manifest as read back doesn't name are deleted.
+- **The write got no answer, timed out or got a 5xx:** S3 may still store it,
+  so every new chunk is kept and named in the error. Once the upload's manifest
+  doesn't name one, delete it.
+
+Before v0.52.0, the new chunks were left in place, billed, with nothing naming
+them.
+
+Since v0.52.0, `--execute` stores the updated manifest only if it is still the
+one the run read, with an S3 conditional write (`If-Match` on the ETag it
+read). So when two runs on one upload overlap, such as two cron runs, only the
+first to store its manifest succeeds. The other finds the manifest changed,
+deletes the new chunks it wrote, deletes no vacated chunk, and exits `1`:
+
+```text
+Error: another balance, or another writer, changed the manifest of 20261203-9f3a6c2e1b0d4f57 while this balance ran, so this rebalance isn't stored: the manifest is as that one left it, and no vacated chunk was deleted. Run balance again to rebalance the upload as it is now: … (the new chunks it wrote are deleted)
+```
+
+Run `balance` again to rebalance the upload as the other run left it. Before,
+both runs stored their manifest, and the one stored last named none of the
+other run's new chunks, which were left in place, billed, with nothing naming
+them, and neither run said so. An S3-compatible store that doesn't implement
+conditional writes gets a plain write, as before.
+
 A chunk an earlier release stored at another key
 ([archive layout](/reference/format/archive-layout)) is read there. When that
 key is in the folder of an upload stored there, such as the same upload

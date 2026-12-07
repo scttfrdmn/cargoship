@@ -55,6 +55,37 @@ does `--direct-upload-threshold-mb 0` for the automatic choice.
 `--encrypt-manifest` never uses direct mode, because direct object keys name your
 files.
 
+A flag that only shapes chunks also packs every file, since direct mode makes
+no chunk for it to shape. These flags are `upload`'s, `sync`'s and
+`ghostship run`'s `--shard-count`, `--shard-strategy` and a
+`--compression-level` other than `0` (with `upload`'s `--enable-dedup` and
+`--frame-size`), and `create upload`'s `--shards` and `--chunk-size-mb`. The
+command says so: `📦 --shard-count shapes chunks: packing every file into
+chunks, not direct objects`. `upload` has done this since v0.51.0, as has
+`create upload` for `--chunk-size-mb`, though silently. `sync`,
+`ghostship run` and `create upload --shards` have done it since v0.52.0.
+Before then they dropped those flags on a small tree, without a word.
+`--compression-level 0` is the default, content-aware selection, so since
+v0.52.0 it doesn't count; in `upload` it used to. `migrate` packs whatever
+its flags (above).
+
+Since v0.52.0, an incremental of `sync`, `ghostship run` or
+`upload --incremental` keeps the mode of the dataset it builds on, whatever
+the tree's size now, so a dataset's mode changes only at a full version
+(`sync --force`, `upload` without `--incremental`, or a `ghostship run`
+cycle with no previous version to build on). On a dataset whose versions are
+direct, a chunk-only flag applies from the next full version, and the command
+says so: `📦 --shard-count shapes chunks, but this dataset's versions store each
+file as its own object, and an incremental keeps its dataset's transfer mode:
+--shard-count applies from the next full version (sync --force)`. An
+incremental of a direct dataset still packs into chunks when a file is over the
+5 GiB one PutObject stores, or with `--encrypt-manifest`, which direct mode
+can't use; for `--encrypt-manifest` the command says the dataset now mixes the
+two modes. `upload`'s `--direct-upload`, `--direct-upload=false` and
+`--direct-threshold-mb 0` still choose the mode outright. Before
+v0.52.0, each version chose afresh from the whole tree, and a dataset whose
+tree crossed a threshold mixed the two modes, which `dataset prune` refuses.
+
 ## What lands in S3
 
 A completed upload has a predictable layout under a single **upload ID**, the

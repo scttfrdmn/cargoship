@@ -30,6 +30,8 @@ func TestUpload_ChunkFlagsPackIntoChunks(t *testing.T) {
 		{"--enable-dedup", []string{"--enable-dedup"}, false},
 		{"--frame-size", []string{"--frame-size", "8MiB"}, false},
 		{"--enable-dedup=false asks for nothing", []string{"--enable-dedup=false"}, true},
+		// #1798 review round 1 (N4): 0 is the default, content-aware selection.
+		{"--compression-level 0 asks for nothing", []string{"--compression-level", "0"}, true},
 	}
 	for i, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -61,6 +63,17 @@ func TestUpload_ChunkFlagsWithForcedDirectMode(t *testing.T) {
 		})
 	}
 	assert.Empty(t, e.keys(t, "forced"))
+}
+
+// TestUpload_CompressionLevelZeroWithForcedDirectMode pins the #1798
+// review's N4: --compression-level 0 is the default, content-aware
+// selection, so it shapes nothing and doesn't contradict --direct-upload. It
+// was a usage error with it, and packed a small tree into chunks without it.
+func TestUpload_CompressionLevelZeroWithForcedDirectMode(t *testing.T) {
+	e := newUploadEmulator(t)
+	src := smallTree(t)
+	assert.True(t, e.uploadMode(t, src, "level0", "--direct-upload", "--compression-level", "0"),
+		"--direct-upload stores each file as its own object")
 }
 
 // TestUpload_ResumeDirectWithChunkFlags: a direct-mode upload resumes direct

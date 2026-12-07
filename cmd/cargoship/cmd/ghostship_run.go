@@ -205,9 +205,18 @@ Examples:
 				return fmt.Errorf("%w: --drop-encryption applies only with SOURCE_DIR S3_URL: a config sets drop_encryption: "+
 					"true on each watch path, where it is signed", ErrUsage)
 			}
+			// #1647: these shape chunks, and automatic direct mode makes none,
+			// so a small tree dropped them without a word. Setting one packs
+			// every cycle into chunks, as upload does (#1461). #1798 review
+			// round 1: except an incremental of a dataset whose versions are
+			// direct objects, which keeps that until its next full version.
+			chunkFlags := chunkFlagsSet(cmd)
+			if len(chunkFlags) > 0 {
+				_, _ = fmt.Fprint(cmd.OutOrStdout(), chunkFlagsFleetNotice(chunkFlags))
+			}
 			d := runDefaults{
 				region: region, storageClass: storageClass, shardCount: shardCount,
-				shardStrategy: shardStrategy, compression: compression, trackDeletes: trackDeletes,
+				shardStrategy: shardStrategy, compression: compression, chunkFlags: chunkFlags, trackDeletes: trackDeletes,
 				tagChunks: tagChunks, kmsKeyID: kmsKeyID, encryptManifest: encryptMan,
 				fileKMSKeyID: fileKMSKeyID, settings: settings,
 			}
@@ -460,7 +469,7 @@ Examples:
 				sources = []syncRunParams{{
 					bucket: bucket, prefix: pipeline.WriterPrefix(prefix, writerID), sourcePath: sourceDir,
 					region: region, writerID: writerID, projectID: writerID, storageClass: storageClass, shardCount: shardCount,
-					shardStrategy: shardStrategy, compressionLevel: compression, trackDeletes: trackDeletes,
+					shardStrategy: shardStrategy, compressionLevel: compression, chunkFlags: chunkFlags, trackDeletes: trackDeletes,
 					tagChunks: tagChunks, enc: syncEncryption{kmsKeyID: kmsKeyID, encryptManifest: encryptMan},
 					allowEmptySource: allowEmptySource, maxDeletePercent: maxDeletePercent, guardFlagOptIns: true, // #1632
 				}}
@@ -749,6 +758,10 @@ Examples:
 						// or the next cycle re-uploads everything, so it must be visible.
 						srcLog.Warn("manifest cache", "note", res.CacheNote, "delta_source", res.DeltaSource)
 					}
+					if res.ModeNote != "" {
+						// #1798 review round 1: the chunk flags wait for a full version.
+						srcLog.Info("chunk flags", "note", res.ModeNote)
+					}
 					if res.CostNote != "" {
 						// #991: the writer's quota won't count this cycle.
 						srcLog.Warn("cost tracking failed", "err", res.CostNote)
@@ -865,6 +878,7 @@ type runDefaults struct {
 	shardCount    int
 	shardStrategy string
 	compression   int
+	chunkFlags    []string // #1647: the chunk-only flags set; any packs into chunks
 	trackDeletes  bool
 	tagChunks     bool // #1077: --tag-chunks; a config's tag_chunks also turns it on
 	// #990: --kms-key-id and --encrypt-manifest. A config's s3_config.kms_key_id
@@ -961,6 +975,7 @@ func buildRunPlan(cfg *launch.GhostShipConfig, flagWriterID string, d runDefault
 			shardCount:       d.shardCount,
 			shardStrategy:    d.shardStrategy,
 			compressionLevel: d.compression,
+			chunkFlags:       d.chunkFlags, // #1647
 			trackDeletes:     d.trackDeletes,
 			// #1077: opt-in lifecycle tag, from --tag-chunks or the signed config.
 			tagChunks: d.tagChunks || cfg.TagChunks,
