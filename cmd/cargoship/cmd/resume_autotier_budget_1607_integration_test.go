@@ -28,13 +28,15 @@ import (
 )
 
 // autoTierDiagnosis says, for a failed check of an --auto-tier upload id of
-// src under prefix (#1771): each data object's storage class, the files each
-// of the manifest's chunks holds, and each source file's access and
-// modification times with the class sel picks for them now.
-func (e *uploadEmulator) autoTierDiagnosis(t *testing.T, prefix, id, src string, sel *pipeline.StorageTierSelector) string {
+// src under prefix (#1771): before, what was said before the resume; each
+// data object's storage class; the files each of the manifest's chunks holds;
+// and each source file's access and modification times now, with the class
+// sel picks for them.
+func (e *uploadEmulator) autoTierDiagnosis(t *testing.T, prefix, id, src, before string, sel *pipeline.StorageTierSelector) string {
 	t.Helper()
 	ctx := context.Background()
 	var b strings.Builder
+	_, _ = fmt.Fprintf(&b, "before the resume:\n%safter it:\n", before)
 	_, data := splitKeys(e.keys(t, prefix))
 	sort.Strings(data)
 	for _, k := range data {
@@ -55,6 +57,15 @@ func (e *uploadEmulator) autoTierDiagnosis(t *testing.T, prefix, id, src string,
 			_, _ = fmt.Fprintf(&b, "file %s: in %s\n", filepath.Base(f.Path), f.S3Key)
 		}
 	}
+	b.WriteString(sourceTimes(t, src, sel))
+	return b.String()
+}
+
+// sourceTimes says each file of src's access and modification times, and
+// the class sel picks for them (#1771).
+func sourceTimes(t *testing.T, src string, sel *pipeline.StorageTierSelector) string {
+	t.Helper()
+	var b strings.Builder
 	entries, err := os.ReadDir(src)
 	require.NoError(t, err)
 	for _, de := range entries {
@@ -62,10 +73,52 @@ func (e *uploadEmulator) autoTierDiagnosis(t *testing.T, prefix, id, src string,
 		require.NoError(t, err)
 		atime, mtime, _, err := pipeline.GetFileTimes(info)
 		require.NoError(t, err)
-		_, _ = fmt.Fprintf(&b, "source %s: atime %s ago, mtime %s ago, tiers now as %s\n", de.Name(),
+		_, _ = fmt.Fprintf(&b, "source %s: atime %s ago, mtime %s ago, tiers as %s\n", de.Name(),
 			time.Since(atime).Round(time.Second), time.Since(mtime).Round(time.Second), sel.SelectTier(atime, mtime))
 	}
 	return b.String()
+}
+
+// reapplySetupTimes gives each file of src the access time tieredSourceTree
+// gave it, which it gave as the file's modification time too (#1771).
+// Something that reads the files between the runs, such as Spotlight's
+// mdimport on macOS, refreshes their access times, and a resume tiers each
+// file it has yet to store by its access time when it scans (#1825). It
+// returns the class each file's age implies, by name.
+func reapplySetupTimes(t *testing.T, src string, sel *pipeline.StorageTierSelector) map[string]cargoconfig.StorageClass {
+	t.Helper()
+	want := map[string]cargoconfig.StorageClass{}
+	entries, err := os.ReadDir(src)
+	require.NoError(t, err)
+	for _, de := range entries {
+		p := filepath.Join(src, de.Name())
+		info, err := os.Stat(p)
+		require.NoError(t, err)
+		mtime := info.ModTime()
+		require.NoError(t, os.Chtimes(p, mtime, mtime))
+		want[de.Name()] = cargoconfig.StorageClass(sel.SelectTier(mtime, mtime))
+	}
+	return want
+}
+
+// fileClasses returns the storage class of the chunk each file of upload id
+// under prefix is stored in, by file name.
+func (e *uploadEmulator) fileClasses(t *testing.T, prefix, id string) map[string]cargoconfig.StorageClass {
+	t.Helper()
+	ctx := context.Background()
+	m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, id)
+	require.NoError(t, err)
+	out := map[string]cargoconfig.StorageClass{}
+	for _, f := range m.Files {
+		h, err := e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(prefix + "/" + f.S3Key)})
+		require.NoError(t, err, f.S3Key)
+		class := cargoconfig.StorageClass(h.StorageClass)
+		if class == "" {
+			class = cargoconfig.StorageClassStandard // S3 omits the header for STANDARD
+		}
+		out[filepath.Base(f.Path)] = class
+	}
+	return out
 }
 
 // TestResume_AutoTierGatesAndRecordsEachClass pins #1607, #1443 and #1497
@@ -127,18 +180,28 @@ func TestResume_AutoTierGatesAndRecordsEachClass(t *testing.T) {
 		const project = "resume-autotier-1607-ledger"
 		id, src := interrupted(t, project, project)
 		runBudgetCmd(t, "set", project, "--cost", "1000")
+		// #1771: the files' access times, put back to the setup's just
+		// before the resume, and what the interrupted run stored, for the
+		// diagnosis.
+		interruptedStored := e.storedByClass(t, project)
+		tiers := reapplySetupTimes(t, src, selector)
+		before := fmt.Sprintf("the interrupted run stored: %v\n%s", interruptedStored, sourceTimes(t, src, selector))
 		out, err := runResumeCmd(t, id)
 		require.NoError(t, err, out)
 
-		// Against the classes S3 holds, not the files' ages: a read can
-		// refresh a file's access time (see TestUpload_AutoTierRecordsEachClass).
+		// #1771: each file in the class its age implies, so every class the
+		// setup's ages reach. Checking only for more than one class passed
+		// with two resumed files of three in the wrong class.
 		stored := e.storedByClass(t, project)
-		if len(stored) <= 1 {
-			// #1771: this failed once and the output wasn't kept. Say what
-			// was stored where, and how the files would tier now.
-			require.Greater(t, len(stored), 1, "--auto-tier must have stored the files in several classes: %v\n%s\n%s",
-				stored, e.autoTierDiagnosis(t, project, id, src, selector), out)
+		wantClasses := map[cargoconfig.StorageClass]bool{}
+		for _, c := range tiers {
+			wantClasses[c] = true
 		}
+		require.Len(t, wantClasses, 4, "the setup's ages reach four classes: %v", tiers)
+		if got := e.fileClasses(t, project, id); !assert.Equal(t, tiers, got, "--auto-tier must store each file in the class its age implies") {
+			t.Fatalf("stored: %v\n%s\nresume output:\n%s", stored, e.autoTierDiagnosis(t, project, id, src, before, selector), out)
+		}
+		require.Len(t, stored, len(wantClasses), "S3 holds a class for each tier: %v", stored)
 		mgr, err := loadCostManager(ctx)
 		require.NoError(t, err)
 		got := map[cargoconfig.StorageClass]cost.CostRecord{}
