@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -296,4 +297,46 @@ func TestGhostshipRun_ADeletionOnlyVersionThatMayBeStoredIsInTheHeartbeat(t *tes
 	require.Len(t, st.Sources, 1)
 	assert.False(t, st.Sources[0].OK)
 	assert.Contains(t, st.Sources[0].LastError, "may or may not be stored")
+}
+
+// TestGhostshipRun_ADeletionOnlyVersionThatMayBeStoredKeepsItsModeWarning
+// pins #1933's test 3. A deletion-only cycle with --encrypt-manifest on a
+// dataset whose manifests are plaintext gives the dataset an encrypted
+// manifest, which prune refuses from then on, and says so (#1888). When its
+// manifest may be stored, the version may exist, so the cycle logs the
+// warning at WARN with its failure, and the heartbeat carries it (#1854),
+// as the latest cycle's alone (#1889 item 7). A cycle that returned no
+// result lost it.
+func TestGhostshipRun_ADeletionOnlyVersionThatMayBeStoredKeepsItsModeWarning(t *testing.T) {
+	e := newUploadEmulator(t)
+	key := e.newKey(t)
+	const name = "deletion-only-modewarn-1933"
+	src, _ := deletionTree1933(t)
+	out, err := ghostshipCycle1854(t, e, src, name, "--track-deletes")
+	require.NoError(t, err, out)
+	prefix := pipeline.WriterPrefix(name, "w1")
+	vs := deletionTestVersions(t, e, prefix)
+	require.Len(t, vs, 1)
+	require.NoError(t, os.Remove(filepath.Join(src, "b.txt")))
+
+	lp := newLostManifestProxy(t, e, prefix, true, vs[0].UploadID)
+	t.Setenv("AWS_ENDPOINT_URL", lp.url)
+	out, err = ghostshipCycle1854(t, e, src, name, "--track-deletes", "--kms-key-id", key, "--encrypt-manifest")
+	require.Error(t, err, out)
+	_, _, stored, reads := lp.counts()
+	require.True(t, stored, "the proxy must have stored the version's encrypted manifest:\n%s", out)
+	require.Positive(t, reads, "the cycle must have tried to read its manifest back")
+	require.Contains(t, out, "may or may not be stored")
+	if line := logLine1854(out, "transfer mode"); assert.NotEmpty(t, line, "the failed cycle must log the warning:\n%s", out) {
+		assert.Contains(t, line, "level=WARN")
+		assert.Contains(t, line, "warning="+strconv.Quote(encryptPruneText1888))
+	}
+	t.Setenv("AWS_ENDPOINT_URL", substrateURL)
+	st, found, err := fleet.ReadWriterStatus(context.Background(), e.s3, e.bucket, prefix)
+	require.NoError(t, err)
+	require.True(t, found, "the cycle must write a heartbeat")
+	require.Len(t, st.Sources, 1)
+	assert.False(t, st.Sources[0].OK)
+	assert.Contains(t, st.Sources[0].LastError, "may or may not be stored")
+	assert.Equal(t, encryptPruneText1888, st.Sources[0].Warning, "the heartbeat must carry it, alone")
 }
