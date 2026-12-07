@@ -313,7 +313,17 @@ direct dataset into chunks too, and the upload warns of it the same way. No
 full version helps there:
 [`dataset prune`](/guides/inspecting#datasets-and-versions) refuses a
 dataset that holds any version with an encrypted manifest, whatever it would
-keep. Before, each incremental chose afresh from the tree, so one after the
+keep. That warning replaces the advice above when `--direct-upload=false` or
+`--direct-upload-threshold-mb 0` is set with `--encrypt-manifest`. Since
+v0.52.0 an `--encrypt-manifest` incremental of a chunked dataset whose
+versions have plaintext manifests warns too
+([#1888](https://github.com/scttfrdmn/cargoship/issues/1888)):
+
+```text
+⚠️  --encrypt-manifest gives this dataset a version with an encrypted manifest, and `dataset prune` refuses a dataset that holds one, whatever it would keep, so from this version on this dataset can't be pruned
+```
+
+Before, each incremental chose afresh from the tree, so one after the
 tree grew past a direct-mode threshold, or with a chunk-only flag, mixed the
 dataset's modes.
 

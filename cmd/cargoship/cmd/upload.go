@@ -468,6 +468,7 @@ Examples:
 			// #1623 review: --prev-manifest is read once, for the resume's check
 			// and the plan, so both see the same manifest.
 			var prevLoaded *manifest.Manifest
+			var parentVersion *manifest.Manifest // #1888: the version --incremental's builds on
 			if incrementalMode {
 				var lerr error
 				if prevLoaded, lerr = loadPrevManifest(prevManifest); lerr != nil {
@@ -945,6 +946,7 @@ Examples:
 				parentMode = incrementalParentMode(ctx, plan, func(fctx context.Context, id string) (*manifest.Manifest, error) {
 					return manifest.DownloadFromS3(fctx, s3Client, bucket, prefix, id)
 				})
+				parentVersion = plan.prev
 				noChanges := len(includeOnlyFiles) == 0
 				if noChanges && resumeUploadID != "" { // #1623 review
 					return nothingToResume(bucket, prefix, resumeUploadID, prevUploadID)
@@ -1152,12 +1154,16 @@ Examples:
 			// choose the mode outright, so one that differs from the dataset's
 			// mixes it, and says so. #1854: a warning that a version mixes its
 			// dataset changes what prune can do, so it goes to stderr even
-			// under --quiet.
+			// under --quiet. #1888: so does one that gives the dataset an
+			// encrypted manifest, which prune refuses whatever it would keep,
+			// so a mix with --encrypt-manifest says that, not how to prune.
 			warn := cmd.ErrOrStderr()
 			switch {
 			case noDirectUpload:
 				pipeline.RequireChunkedUpload(pipelineConfig)
 				switch {
+				case parentMode == resume.TransferModeDirect && encryptManifest:
+					_, _ = fmt.Fprint(warn, encryptManifestModeNotice())
 				case parentMode == resume.TransferModeDirect:
 					_, _ = fmt.Fprint(warn, incrementalModeMixNotice("--direct-upload=false", parentMode, uploadFullVersionHow))
 				case !quiet:
@@ -1165,7 +1171,10 @@ Examples:
 				}
 			case directThresholdMB == 0:
 				pipeline.DisableAutoDirectUpload(pipelineConfig)
-				if parentMode == resume.TransferModeDirect {
+				switch {
+				case parentMode == resume.TransferModeDirect && encryptManifest:
+					_, _ = fmt.Fprint(warn, encryptManifestModeNotice())
+				case parentMode == resume.TransferModeDirect:
 					_, _ = fmt.Fprint(warn, incrementalModeMixNotice("--direct-upload-threshold-mb 0", parentMode, uploadFullVersionHow))
 				}
 			case forceDirectUpload || directUpload:
@@ -1200,6 +1209,10 @@ Examples:
 					fmt.Printf("📦 %s %s chunks: packing every file into chunks, not direct objects\n",
 						strings.Join(chunkFlags, ", "), shapesVerb(chunkFlags))
 				}
+			}
+			// #1888: of a dataset that isn't direct, which the switch warned of.
+			if line := addedEncryptionNotice(parentVersion, encryptManifest, parentMode == resume.TransferModeDirect); line != "" {
+				_, _ = fmt.Fprint(warn, line)
 			}
 			pipeline.KeepTransferMode(pipelineConfig, resumeMode) // #1282
 
