@@ -420,6 +420,8 @@ func TestAdoptLegacy_FloorsTheFirstMonth(t *testing.T) {
 	recordedAs.RecordedClass = "reduced-redundancy"
 	atTable := record("sa-east-1", "STANDARD", month) // priced as the table prices it
 	dear := record("us-east-1", "STANDARD", 0.5)      // priced at the table's, and dearer: evidence can raise it
+	atTableUSE1 := record("us-east-1", "STANDARD", month)
+	littleDear := record("us-east-1", "STANDARD", 1.04*month)
 
 	// dearer is a k that scales r's table prices to its own cost.
 	const dearer = -1
@@ -440,12 +442,18 @@ func TestAdoptLegacy_FloorsTheFirstMonth(t *testing.T) {
 			liveEntry("e1", "us-east-1", config.StorageClassStandard, 1.08),
 			liveEntry("e2", "us-east-1", config.StorageClassStandard, 1.03),
 		}, 1.08, RateRegional},
-		// Evidence raises a price no further than ×1.10 in us-east-1, whatever
-		// the record cost, and than maxRegionalPremium elsewhere (the #1768
-		// review, round 4: evidence priced ×50 made a record accrue ×28 its
-		// cost a year; round 8, in us-east-1).
+		// Evidence raises a price no further than ×1.10 in us-east-1, however
+		// much dearer the record was, and than maxRegionalPremium elsewhere
+		// (the #1768 review, round 4: evidence priced ×50 made a record
+		// accrue ×28 its cost a year; round 8, in us-east-1).
 		{"evidence no dearer than ×1.10", dear, []AccrualEntry{liveEntry("e", "us-east-1", config.StorageClassStandard, 1.5)}, tablePremium, RateRegional},
 		{"evidence ×50, no dearer than ×1.10", dear, []AccrualEntry{liveEntry("e", "us-east-1", config.StorageClassStandard, 50)}, tablePremium, RateRegional},
+		// ×1.10 bounds the record's cost over the table's, never loosens it:
+		// in us-east-1 a record priced as the table prices it (k = 1) keeps
+		// the table's prices, and one a little dearer is raised no further
+		// than its own cost (the #1768 review, round 8).
+		{"us-east-1, evidence of a record at the table's price", atTableUSE1, []AccrualEntry{liveEntry("e", "us-east-1", config.StorageClassStandard, 1.05)}, 1, RateTable},
+		{"us-east-1, evidence past the record's cost", littleDear, []AccrualEntry{liveEntry("e", "us-east-1", config.StorageClassStandard, 1.08)}, dearer, RateRegional},
 		{"elsewhere, evidence below the record's cost", record("sa-east-1", "STANDARD", 0.5),
 			[]AccrualEntry{liveEntry("e", "sa-east-1", config.StorageClassStandard, 50)}, dearer, RateRegional},
 		{"elsewhere, evidence past the ceiling", atTable, []AccrualEntry{liveEntry("e", "sa-east-1", config.StorageClassStandard, 50)}, maxRegionalPremium(config.StorageClassStandard), RateRegional},
@@ -519,6 +527,20 @@ func TestAdoptLegacy_FloorsTheFirstMonth(t *testing.T) {
 			assert.InDelta(t, plain.Rate.List, e.Rate.List, 1e-15, "%s: its storage, the table's", tt.name)
 			assert.Equal(t, RateTable, e.Rate.Source, tt.name)
 		}
+	})
+	t.Run("the overhead's STANDARD evidence, a record at the table's price", func(t *testing.T) {
+		// In us-east-1, k = 1 bounds the overhead as it does the storage
+		// price: STANDARD's evidence doesn't raise it.
+		r := record("us-east-1", "DEEP_ARCHIVE", 0)
+		plain := table(r)
+		r.Cost = firstMonthList(plain) // priced as the table prices it: k = 1
+		r.OriginalCost = r.Cost
+		got, _ := adoptLegacy(AccrualLedger{Entries: []AccrualEntry{liveEntry("e", "us-east-1", config.StorageClassStandard, 1.05)}},
+			LedgerState{Records: []CostRecord{r}}, p, adoptNow)
+		e := entriesByID(t, got)[AccrualID(r)]
+		assert.InDelta(t, plain.Rate.StandardList, e.Rate.StandardList, 1e-15, "the overhead, the table's")
+		assert.InDelta(t, plain.Rate.List, e.Rate.List, 1e-15, "its storage, the table's")
+		assert.Equal(t, RateTable, e.Rate.Source)
 	})
 	t.Run("the overhead's STANDARD evidence, elsewhere", func(t *testing.T) {
 		// Outside us-east-1, STANDARD's evidence raises the overhead past the
@@ -903,7 +925,8 @@ func TestAccrualMerge_Commutes(t *testing.T) {
 //     classes' (round 8: REDUCED_REDUNDANCY spelled as an old config could
 //     spell it, EXPRESS_ONEZONE and a class no table holds took ×3.56, the
 //     highest).
-//   - In us-east-1, whose prices the table holds, ×1.10 (round 8: there the
+//   - In us-east-1, whose prices the table holds, ×1.10, or the record's
+//     cost over the table's where that is lower (round 8: there the
 //     evidence was capped only at k).
 func TestAdoptLegacy_RaisesToEachClassesCeiling(t *testing.T) {
 	p := accrualPricer{contract: pricelist.NewContract(nil)}
@@ -940,7 +963,13 @@ func TestAdoptLegacy_RaisesToEachClassesCeiling(t *testing.T) {
 			r.Region = tt.region
 			plain := NewAccrualEntry(r, 0, AccrualRate{}, pricelist.Amount{}, AccrualAdopted)
 			p.price(&plain, even(1), adoptNow)
-			r.Cost = firstMonthList(plain) // priced as the table prices it: k = 1
+			// Priced as the table prices it, k = 1, so k doesn't raise it
+			// outside us-east-1; in us-east-1, where k bounds the evidence
+			// too, ×2, so the ceiling bounds it.
+			r.Cost = firstMonthList(plain)
+			if tt.region == tableRegion {
+				r.Cost *= 2
+			}
 			r.OriginalCost = r.Cost
 			got, _ := adoptLegacy(AccrualLedger{Entries: []AccrualEntry{liveEntry("e", tt.region, plain.Class, tt.evidence)}},
 				LedgerState{Records: []CostRecord{r}}, p, adoptNow)

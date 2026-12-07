@@ -455,7 +455,7 @@ stored, and they are priced in the first of these ways that applies:
   | `GLACIER` | 2.34 |
   | `DEEP_ARCHIVE` | 3.56 |
   | `REDUCED_REDUNDANCY` | 1.50 |
-  | `EXPRESS_ONEZONE` | 1.94 (`STANDARD`'s; not measured) |
+  | `EXPRESS_ONEZONE` | 1.94 (19 regions; `sa-east-1` ×1.764) |
 
   A record of a class cargoship doesn't upload to (`REDUCED_REDUNDANCY`,
   `EXPRESS_ONEZONE`, or one it doesn't know) is priced as its own class
@@ -475,6 +475,8 @@ stored, and they are priced in the first of these ways that applies:
   The ledger's own entries can raise them, no further than 1.10 times the
   table's, since the table holds `us-east-1`'s prices: evidence above that
   is a price raised since the table was verified, or an entry priced wrongly.
+  Nor further than the record's own cost over the table's, so a record that
+  cost what the table prices it keeps the table's prices.
 
 In every case the entry's first calendar month costs at least what the
 record cost, at list prices: what the monthly prices and the requests don't

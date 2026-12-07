@@ -228,7 +228,8 @@ func (p accrualPricer) adoptedEntry(r CostRecord, prem premiums, now time.Time) 
 //     and the storage prices raised to the evidence, as far as each class's
 //     ceiling (regional).
 //   - Else, in us-east-1, whose prices the table holds, the table's, raised
-//     to the evidence no further than ×tablePremium (raise).
+//     to the evidence no further than the lower of k and ×tablePremium
+//     (raise).
 //
 // The record's own list cost floors its first month (floor), so an entry
 // never accrues less for it than the legacy ledger counted.
@@ -241,7 +242,7 @@ func (p accrualPricer) adopt(e *AccrualEntry, recorded float64, prem premiums, n
 	case e.Region != tableRegion:
 		s = regional(e, prem, k)
 	default:
-		s = raise(even(1), e, prem)
+		s = raise(even(1), e, prem, k)
 	}
 	p.price(e, s, now)
 	p.floor(e, recorded)
@@ -426,7 +427,9 @@ func (p accrualPricer) liveScale(e *AccrualEntry) (scale, liveAnswer) {
 //   - REDUCED_REDUNDANCY ×1.358 (0.0326 against 0.024).
 //
 // EXPRESS_ONEZONE, which the table prices for an old record that names it,
-// wasn't measured; it takes STANDARD's figure.
+// was measured on the same day, in round 8, for the 19 regions that price it
+// (TimedStorage-XZ-ByteHrs, the first tier): sa-east-1 again, ×1.764 (0.194
+// against 0.11), so the same 1.94 as STANDARD's.
 //
 // A region added since, or a price raised since, can be dearer than these.
 // An adoption there with no Price List answer then errs low by that region's
@@ -450,7 +453,9 @@ var regionalPremiums = map[config.StorageClass]float64{
 // verified, or an entry priced wrongly (the #1768 review, round 8: capped
 // only at the record's cost over the table's, an entry priced ×50 raised
 // GLACIER of 1 GiB in 1000 objects to ×6.88 the table's rate, and
-// DEEP_ARCHIVE to ×30, for good).
+// DEEP_ARCHIVE to ×30, for good). raise takes the lower of it and the
+// record's cost over the table's, so it tightens that bound, never loosens
+// it.
 const tablePremium = 1.10
 
 // maxRegionalPremium is class's figure in regionalPremiums, in any spelling
@@ -504,20 +509,24 @@ func regional(e *AccrualEntry, prem premiums, k float64) scale {
 
 // raise is s with e's storage price, and STANDARD's for the archive
 // overhead, raised to the ledger's evidence of e's region (prem) where that
-// is dearer, never lowered, and raised no further than tablePremium. It
-// prices a record in us-east-1, whose prices the table holds, so evidence
-// above them is a price change since the table was verified, or an entry
-// priced wrongly: one such entry would otherwise price every adoption in
-// the region and class, for good. The record's cost over the table's
-// doesn't bound it: that is mostly requests for objects beyond the count
-// adoption assumes, which its first month books (floor). A storage price
-// the evidence raised is named so: RateRegional.
-func raise(s scale, e *AccrualEntry, prem premiums) scale {
-	if ev := min(prem.of(e.Region, e.Class), tablePremium); ev > s.storage {
+// is dearer, never lowered, and raised no further than the lower of k, the
+// record's cost over the table's (dearer), and tablePremium. It prices a
+// record in us-east-1, whose prices the table holds, so evidence above them
+// is a price change since the table was verified, or an entry priced
+// wrongly: one such entry would otherwise price every adoption in the
+// region and class, for good. k bounds it because the record is the only
+// evidence of what its own upload paid: a record priced as the table prices
+// it (k = 1) keeps the table's prices. But k is mostly requests for objects
+// beyond the count adoption assumes, which its first month books (floor),
+// so k alone doesn't bound it: tablePremium does (the #1768 review, round
+// 8). A storage price the evidence raised is named so: RateRegional.
+func raise(s scale, e *AccrualEntry, prem premiums, k float64) scale {
+	most := min(k, tablePremium)
+	if ev := min(prem.of(e.Region, e.Class), max(s.storage, most)); ev > s.storage {
 		s.storage, s.source = ev, RateRegional
 	}
 	if hasStandardOverhead(e.Class) {
-		s.standard = max(s.standard, min(prem.of(e.Region, config.StorageClassStandard), tablePremium))
+		s.standard = max(s.standard, min(prem.of(e.Region, config.StorageClassStandard), max(s.standard, most)))
 	}
 	return s
 }
