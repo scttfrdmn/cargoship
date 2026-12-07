@@ -564,6 +564,12 @@ version instead.
 					if refused := refusedVersion(ctx, s3Client, bucket, prefix, "", []error{err}); refused != nil {
 						return refused
 					}
+					// #1933: its manifest may be stored, as a pipeline version's
+					// may (#1622), and then the next sync builds on it.
+					if errors.As(err, new(*pipeline.ManifestUnconfirmedError)) {
+						return fmt.Errorf("sync failed: %w. Run sync again: if the manifest is stored, it finds upload %s as "+
+							"the newest version; if not, it records the deletions again", err, m.UploadID)
+					}
 					return fmt.Errorf("sync failed: %w", err)
 				}
 				if !quiet {

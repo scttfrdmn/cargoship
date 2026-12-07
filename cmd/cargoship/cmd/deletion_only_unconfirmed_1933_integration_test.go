@@ -171,12 +171,16 @@ func TestSync_ADeletionOnlyVersionWhoseWriteFailedSaysWhatIsStored(t *testing.T)
 				require.Error(t, err, "a sync that can't tell whether its version is recorded must fail")
 				t.Log(err)
 				assert.Positive(t, reads, "the sync must have tried to read its manifest back")
+				require.Len(t, after, 2)
+				v2 := after[0]
+				if v2 == v1 {
+					v2 = after[1]
+				}
 				assert.Contains(t, err.Error(), "may or may not be stored")
 				assert.Contains(t, err.Error(), "Run sync again: if the manifest is stored, it finds upload "+
-					after[len(after)-1]+" as the newest version; if not, it records the deletions again")
+					v2+" as the newest version; if not, it records the deletions again")
 				assert.NotContains(t, err.Error(), "no manifest was written", "the manifest may be stored")
 				assert.Equal(t, ExitError, ExitCode(err))
-				require.Len(t, after, 2)
 			case none:
 				require.Error(t, err)
 				t.Log(err)

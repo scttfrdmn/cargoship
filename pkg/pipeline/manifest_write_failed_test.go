@@ -196,7 +196,7 @@ func TestWriteRefused(t *testing.T) {
 		{"503", responseError(http.StatusServiceUnavailable, "SlowDown"), false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			assert.Equal(t, c.want, writeRefused(c.err))
+			assert.Equal(t, c.want, WriteRefused(c.err))
 		})
 	}
 }

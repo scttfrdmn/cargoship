@@ -289,6 +289,18 @@ or the write's own check found another upload's manifest at the key.
   `cargoship delete` to remove. A [`ghostship`](/enterprise/ghost-ship) agent
   logs the error, and its next cycle is the rerun.
 
+A `sync` or `ghostship` cycle whose only change is deletions writes its
+manifest itself: the version stores nothing else. Since v0.52.0 it settles a
+failed write the same way
+([#1933](https://github.com/scttfrdmn/cargoship/issues/1933)). Its own manifest
+at the key is the version recorded. A key that can't be read back fails with
+the message above, and `sync` adds
+`Run sync again: if the manifest is stored, it finds upload <upload-id> as the newest version; if not, it records the deletions again`.
+Nothing at the key fails with
+`record deletions: no manifest was written, so the deletions aren't recorded: …`.
+In v0.51.1 each failed with only `record deletions: …`, so a version S3 had
+stored failed its sync, and nothing said a version might exist.
+
 Releases up to v0.51.1 counted every failed manifest write as a failed run, and
 its cleanup deleted the objects a stored manifest names. In a `sync` (v0.51.0 and
 v0.51.1) that was silent: the next sync found the stored version, which matched
