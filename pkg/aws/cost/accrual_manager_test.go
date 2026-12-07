@@ -999,6 +999,20 @@ func TestPricingManager_StopsAskingAfterASharedFailure(t *testing.T) {
 		assert.Equal(t, 2, c.askedIn("us-east-1", "sa-east-1", "eu-west-1"), "the cached price isn't asked again")
 	})
 
+	t.Run("a price of 0 or below cached from the Price List is no price", func(t *testing.T) {
+		// A price of 0 would make the entry free, erring low (the #1768
+		// review, round 9: L3).
+		for _, cached := range []float64{0, -0.01} {
+			c := &countingPricingClient{listed: listed}
+			pm := newPM(c)
+			pm.setCachedPrice(storageCacheKey(config.StorageClassStandard, "sa-east-1"), cached, "aws_api")
+			price, answer := pm.liveStoragePrice(ctx, config.StorageClassStandard, "sa-east-1")
+			assert.Equal(t, liveNone, answer, "cached %g", cached)
+			assert.Zero(t, price, "cached %g", cached)
+			assert.Zero(t, c.askedIn("sa-east-1"), "cached %g: not asked", cached)
+		}
+	})
+
 	t.Run("denied", func(t *testing.T) {
 		c := &countingPricingClient{err: &smithy.GenericAPIError{Code: "AccessDeniedException"}}
 		pm := newPM(c)

@@ -428,8 +428,8 @@ func (p accrualPricer) liveScale(e *AccrualEntry) (scale, liveAnswer) {
 //
 // EXPRESS_ONEZONE, which the table prices for an old record that names it,
 // was measured on the same day, in round 8, for the 19 regions that price it
-// (TimedStorage-XZ-ByteHrs, the first tier): sa-east-1 again, ×1.764 (0.194
-// against 0.11), so the same 1.94 as STANDARD's.
+// (TimedStorage-XZ-ByteHrs, the first tier): sa-east-1 again, 0.194 against
+// 0.11, ×1.7636, and ×1.1 that is 1.93996, so the same 1.94 as STANDARD's.
 //
 // A region added since, or a price raised since, can be dearer than these.
 // An adoption there with no Price List answer then errs low by that region's

@@ -34,45 +34,37 @@ func TestAccrualLedger_SettleValidatesFirst(t *testing.T) {
 	assert.ErrorContains(t, err, "twice", "Settle refuses what Validate refuses")
 }
 
-// TestMergeAccrualClose: two copies of a close differ only in whether it is
-// settled; a copy that says it is wins, so its early deletion isn't booked
-// again. Copies that differ in anything else are refused.
+// TestMergeAccrualClose: two copies of a close differ only in whether, and
+// from where, it is settled; the fresh read's copy's is kept, since its
+// digest is the one kept and a re-price replays the close as that digest
+// folded it (the #1768 review, round 9: a writer's copy settled, or settled
+// from earlier, won, so the replay wasn't the digest's). Copies that differ
+// in anything else are refused.
 func TestMergeAccrualClose(t *testing.T) {
 	c := AccrualClose{ID: "c", At: day(2027, 1, 20), Reason: ClosePrune, StoredBytes: 1, Objects: 1, RemainingBytes: 2, RemainingObjects: 2}
-	settled := c
-	settled.Settled = true
-	for _, pair := range [][2]AccrualClose{{c, settled}, {settled, c}, {settled, settled}} {
-		got, err := mergeClose(pair[0], pair[1])
-		require.NoError(t, err)
-		assert.Equal(t, settled, got)
+	from := c
+	from.Settled, from.SettledFrom = true, day(2027, 1, 1)
+	later := from
+	later.SettledFrom = day(2027, 2, 1)
+	for _, tt := range []struct {
+		name         string
+		fresh, other AccrualClose
+	}{
+		{"unsettled, a settled copy", c, from},
+		{"settled, an unsettled copy", from, c},
+		{"settled, a copy settled from earlier", later, from},
+		{"settled, a copy settled from later", from, later},
+		{"the same", c, c},
+	} {
+		got, err := mergeClose(tt.fresh, tt.other)
+		require.NoError(t, err, tt.name)
+		assert.Equal(t, tt.fresh, got, tt.name)
 	}
-	got, err := mergeClose(c, c)
-	require.NoError(t, err)
-	assert.Equal(t, c, got)
 
 	other := c
 	other.At = day(2027, 1, 21)
-	_, err = mergeClose(c, other)
+	_, err := mergeClose(c, other)
 	assert.ErrorContains(t, err, "differ")
-
-	// Where it was settled from is the settled copy's; of two, the earlier,
-	// in either order.
-	from := settled
-	from.SettledFrom = day(2027, 1, 1)
-	later := settled
-	later.SettledFrom = day(2027, 2, 1)
-	for _, tt := range []struct {
-		a, b, want AccrualClose
-	}{
-		{c, from, from},
-		{from, c, from},
-		{from, later, from},
-		{later, from, from},
-	} {
-		got, err := mergeClose(tt.a, tt.b)
-		require.NoError(t, err)
-		assert.Equal(t, tt.want, got)
-	}
 }
 
 // TestAccrualLedger_SettleRecordsWhereEachCloseWasSettledFrom: Settle marks
@@ -102,10 +94,12 @@ func TestAccrualLedger_SettleRecordsWhereEachCloseWasSettledFrom(t *testing.T) {
 
 // TestMergeAccrualEntry: a union-by-id merge that keeps a stale copy of an
 // entry counts its settled stretch again (AccrueFrom back at Start), and one
-// that keeps a stale close books its early deletion again. Two copies merge
-// to the latest AccrueFrom and the union of their closes, each merged by id,
-// in either order. The store applies each writer's changes to a fresh read
-// and settles again (#1472's second half); this is the safety net.
+// that keeps a stale close books its early deletion again. A writer's copy
+// merges into the fresh read's with the fresh copy's settlement, its
+// AccrueFrom and its closes', and the union of their closes, each merged by
+// id, a close only the writer's copy holds unsettled. The store applies
+// each writer's changes to a fresh read and settles again (#1472's second
+// half); this is the safety net.
 func TestMergeAccrualEntry(t *testing.T) {
 	e := testEntry("e", "p", config.StorageClassStandardIA, 10*gib, 100, day(2027, 1, 1))
 	e.MinDays = 30
@@ -123,19 +117,34 @@ func TestMergeAccrualEntry(t *testing.T) {
 	want := fresh
 	want.Entries = []AccrualEntry{later}
 	want.Entries[0].Closes = append(slices.Clone(later.Closes), stale.Closes[1])
-	for name, pair := range map[string][2]AccrualEntry{"stale, then fresh": {stale, later}, "fresh, then stale": {later, stale}} {
-		got, err := mergeEntry(pair[0], pair[1])
-		require.NoError(t, err, name)
-		assert.Equal(t, later.AccrueFrom, got.AccrueFrom, "%s: the latest AccrueFrom", name)
-		require.Len(t, got.Closes, 2, name)
-		assert.True(t, got.Closes[0].Settled, "%s: the prune stays settled", name)
-		merged := fresh
-		merged.Entries = []AccrualEntry{got}
-		require.NoError(t, merged.Validate(), name)
-		for _, w := range [][2]time.Time{{day(2027, 1, 1), day(2027, 3, 1)}, {day(2027, 3, 1), day(2027, 6, 1)}, lifetime} {
-			assertSameCost(t, want.TotalCost(w[0], w[1]), merged.TotalCost(w[0], w[1]), name+" "+w[0].Format(time.DateOnly))
-		}
+	got, err := mergeEntry(later, stale)
+	require.NoError(t, err)
+	assert.Equal(t, later.AccrueFrom, got.AccrueFrom, "the fresh copy's AccrueFrom")
+	require.Len(t, got.Closes, 2)
+	assert.Equal(t, later.Closes[0], got.Closes[0], "the prune stays settled, from where it was")
+	merged := fresh
+	merged.Entries = []AccrualEntry{got}
+	require.NoError(t, merged.Validate())
+	for _, w := range [][2]time.Time{{day(2027, 1, 1), day(2027, 3, 1)}, {day(2027, 3, 1), day(2027, 6, 1)}, lifetime} {
+		assertSameCost(t, want.TotalCost(w[0], w[1]), merged.TotalCost(w[0], w[1]), w[0].Format(time.DateOnly))
 	}
+
+	// A writer's copy settled further than the fresh read's was settled into
+	// a digest that isn't kept: the fresh copy's settlement is kept, so the
+	// next settlement books what the kept digest hasn't (the #1768 review,
+	// round 9).
+	ahead := later
+	ahead.Closes = append(slices.Clone(later.Closes), AccrualClose{ID: "late", At: day(2027, 2, 10), StoredBytes: gib, Objects: 10,
+		RemainingBytes: 5 * gib, RemainingObjects: 50, Reason: ClosePrune, Settled: true, SettledFrom: day(2027, 3, 1)})
+	ahead.AccrueFrom = day(2027, 4, 1)
+	got, err = mergeEntry(e, ahead)
+	require.NoError(t, err)
+	assert.Equal(t, e.AccrueFrom, got.AccrueFrom, "the fresh copy's AccrueFrom")
+	require.Len(t, got.Closes, 2)
+	assert.Equal(t, e.Closes[0], got.Closes[0], "the fresh copy's prune, unsettled")
+	assert.False(t, got.Closes[1].Settled, "a close the fresh copy doesn't hold, unsettled")
+	assert.True(t, got.Closes[1].SettledFrom.IsZero())
+	require.NoError(t, AccrualLedger{Entries: []AccrualEntry{got}}.Validate())
 
 	// Two adoptions of one record can price it differently: the higher net
 	// rate wins (errs high), whichever copy is first.
@@ -178,7 +187,7 @@ func TestMergeAccrualEntry(t *testing.T) {
 	}
 	gone := recorded
 	gone.Left = AccrualLeftGone
-	_, err := mergeEntry(carried, gone)
+	_, err = mergeEntry(carried, gone)
 	assert.ErrorContains(t, err, "what became of its record")
 
 	conflict := stale

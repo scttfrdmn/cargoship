@@ -1163,37 +1163,34 @@ func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 	return out
 }
 
-// mergeClose merges two copies of one close. A close is written once, by the
-// writer that deleted the data, and only Settled and SettledFrom change
-// after: a copy that says it is settled wins, so its early deletion isn't
-// booked again, with where it was settled from. Two settled copies that
-// differ there come of two histories of the store (a backup restored); the
-// earlier is kept, so the merge doesn't depend on their order. Copies that
-// differ in anything else are refused.
-func mergeClose(a, b AccrualClose) (AccrualClose, error) {
-	x, y := a, b
+// mergeClose merges other, a copy of a close, into fresh, the fresh read's
+// copy of it (mergeEntry). A close is written once, by the writer that
+// deleted the data, and only Settled and SettledFrom change after, as a
+// settlement folds it into the digest that holds its entry. The digest
+// kept is the fresh read's, so fresh's are kept: a re-price replays each
+// close as that digest folded it (refold), and a copy settled into a digest
+// that isn't kept would leave its early deletion booked nowhere, or replay
+// it from where that one was settled (the #1768 review, round 9). Copies
+// that differ in anything else are refused.
+func mergeClose(fresh, other AccrualClose) (AccrualClose, error) {
+	x, y := fresh, other
 	x.At, y.At, x.Settled, y.Settled, x.SettledFrom, y.SettledFrom = time.Time{}, time.Time{}, false, false, time.Time{}, time.Time{}
-	if x != y || !a.At.Equal(b.At) {
-		return AccrualClose{}, fmt.Errorf("two copies of close %q differ: %+v and %+v", a.ID, a, b)
+	if x != y || !fresh.At.Equal(other.At) {
+		return AccrualClose{}, fmt.Errorf("two copies of close %q differ: %+v and %+v", fresh.ID, fresh, other)
 	}
-	switch {
-	case !b.Settled:
-	case !a.Settled, b.SettledFrom.Before(a.SettledFrom):
-		a.Settled, a.SettledFrom = true, b.SettledFrom
-	}
-	return a, nil
+	return fresh, nil
 }
 
-// mergeEntry merges two copies of one entry, as two writers' reads of the
-// store can hold them: the later settlement's AccrueFrom (a stale copy's
-// would count the settled stretch again), and the union of their closes,
-// each id merged by mergeClose (a stale copy's unsettled close would book
-// its early deletion again). The merge doesn't depend on the order of a and
-// b.
-//
-// The store applies each writer's changes to a fresh read of the ledger and
-// settles again (applyOwnEntries); mergeEntry merges a writer's entry into
-// the copy the fresh read holds.
+// mergeEntry merges other, a writer's copy of an entry, into fresh, the copy
+// a fresh read of the store holds, whose project's digest is the one kept:
+// the store applies each writer's changes to a fresh read of the ledger and
+// settles again (applyOwnEntries). What was settled is fresh's, since that
+// digest folded it: its AccrueFrom, and its closes' Settled and SettledFrom
+// (mergeClose). A close only other holds was folded into no digest kept,
+// and is taken unsettled, for the next settlement to book. A stale copy's
+// AccrueFrom would count the settled stretch again, and its unsettled close
+// book its early deletion again; a copy settled further than fresh was
+// settled into a digest that isn't kept.
 //
 // What an entry was recorded with doesn't change, except that a record can
 // be adopted by a writer that loaded the store between the record's save and
@@ -1201,48 +1198,53 @@ func mergeClose(a, b AccrualClose) (AccrualClose, error) {
 // record wins over an adoption, at any rate (its rate is the upload's, P11),
 // with its object count, stored size and minimum, which an adoption can't
 // know. Between adoptions, the copy at the higher net rate, then list rate,
-// wins (errs high), and then the one that sorts last, so the choice is the
-// same either way round. Copies of different recordings (project, size,
-// class, start) are refused.
-func mergeEntry(a, b AccrualEntry) (AccrualEntry, error) {
-	if a.ID != b.ID {
-		return AccrualEntry{}, fmt.Errorf("merge accrual entries: ids %q and %q differ", a.ID, b.ID)
+// wins (errs high), and then the one that sorts last, so the recording kept
+// is the same either way round. Copies of different recordings (project,
+// size, class, start) are refused.
+func mergeEntry(fresh, other AccrualEntry) (AccrualEntry, error) {
+	if fresh.ID != other.ID {
+		return AccrualEntry{}, fmt.Errorf("merge accrual entries: ids %q and %q differ", fresh.ID, other.ID)
 	}
-	keep, err := preferRecording(a, b)
+	keep, err := preferRecording(fresh, other)
 	if err != nil {
 		return AccrualEntry{}, err
 	}
-	other := b
+	a, b := fresh, other
 	if keep {
-		a, other = b, a
+		a, b = other, fresh
 	}
-	// a is the copy kept; other is the one merged into it. An adoption can't
-	// know what the upload measured: it has no object count, a release before
-	// #1702 dropped the record's stored size when it rewrote the record (R5),
-	// and its minimum is the adopting binary's table. So against the copy
-	// written with the record, those are the record's copy's.
-	adoption := (a.Origin == AccrualFromRecord) != (other.Origin == AccrualFromRecord)
-	if a.Project != other.Project || a.UploadID != other.UploadID || a.Class != other.Class ||
-		a.RecordedClass != other.RecordedClass || a.Region != other.Region || a.RawBytes != other.RawBytes ||
-		!a.Start.Equal(other.Start) ||
-		!adoption && (a.StoredBytes != other.StoredBytes || a.Objects != other.Objects || a.MinDays != other.MinDays) {
+	// a is the copy whose recording is kept; b is the other. An adoption
+	// can't know what the upload measured: it has no object count, a release
+	// before #1702 dropped the record's stored size when it rewrote the
+	// record (R5), and its minimum is the adopting binary's table. So against
+	// the copy written with the record, those are the record's copy's.
+	adoption := (a.Origin == AccrualFromRecord) != (b.Origin == AccrualFromRecord)
+	if a.Project != b.Project || a.UploadID != b.UploadID || a.Class != b.Class ||
+		a.RecordedClass != b.RecordedClass || a.Region != b.Region || a.RawBytes != b.RawBytes ||
+		!a.Start.Equal(b.Start) ||
+		!adoption && (a.StoredBytes != b.StoredBytes || a.Objects != b.Objects || a.MinDays != b.MinDays) {
 		return AccrualEntry{}, fmt.Errorf("two copies of accrual entry %q differ in what was recorded", a.ID)
 	}
 	// What became of the record is the ledger's, which adoption sets: a copy
 	// that says wins over one that doesn't (a writer's own, which never
 	// does), and the next adoption corrects it. Two that say differently are
 	// two adoptions' of one ledger, which no save makes.
-	if a.Left != "" && other.Left != "" && a.Left != other.Left {
-		return AccrualEntry{}, fmt.Errorf("two copies of accrual entry %q differ in what became of its record (%q, %q)", a.ID, a.Left, other.Left)
+	if a.Left != "" && b.Left != "" && a.Left != b.Left {
+		return AccrualEntry{}, fmt.Errorf("two copies of accrual entry %q differ in what became of its record (%q, %q)", a.ID, a.Left, b.Left)
 	}
-	a.Left = cmp.Or(a.Left, other.Left)
-	a.AccrueFrom = latest(a.AccrueFrom, other.AccrueFrom)
-	byID := make(map[string]AccrualClose, len(a.Closes)+len(other.Closes))
-	for _, c := range slices.Concat(a.Closes, other.Closes) {
-		if was, ok := byID[c.ID]; ok {
-			if c, err = mergeClose(was, c); err != nil {
+	a.Left = cmp.Or(a.Left, b.Left)
+	a.AccrueFrom = fresh.AccrueFrom
+	byID := make(map[string]AccrualClose, len(fresh.Closes)+len(other.Closes))
+	for _, c := range fresh.Closes {
+		byID[c.ID] = c
+	}
+	for _, c := range other.Closes {
+		if f, ok := byID[c.ID]; ok {
+			if c, err = mergeClose(f, c); err != nil {
 				return AccrualEntry{}, fmt.Errorf("accrual entry %q: %w", a.ID, err)
 			}
+		} else {
+			c.Settled, c.SettledFrom = false, time.Time{}
 		}
 		byID[c.ID] = c
 	}

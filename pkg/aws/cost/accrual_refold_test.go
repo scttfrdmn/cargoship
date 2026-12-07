@@ -134,6 +134,69 @@ func TestAdoptLegacy_RepricesExactlyAroundCloses(t *testing.T) {
 	}
 }
 
+// TestAdoptLegacy_RepricesExactlyAfterTwoSettlements: a provisional
+// adoption with a prune settled by each of two settlements, both inside
+// GLACIER's minimum, re-priced once the Price List answers, is the ledger a
+// save the Price List answered from the first would have made. The second
+// settlement accrued the entry from the first's boundary with the first
+// prune settled, so its replay holds that prune settled; held unsettled, it
+// books the first prune's early deletion again on the boundary's day (the
+// #1768 review, round 9: M4, September +0.005849 in the reviewer's seed 51).
+func TestAdoptLegacy_RepricesExactlyAfterTwoSettlements(t *testing.T) {
+	r := legacyRecord("r", "p", "GLACIER", 10*gib, time.Date(2026, 8, 15, 10, 0, 0, 0, time.UTC))
+	r.Region, r.Cost, r.OriginalCost = "sa-east-1", 0.5, 0.5
+	held := LedgerState{Records: []CostRecord{r}}
+	first := closeAt(false, time.Date(2026, 8, 25, 12, 0, 0, 0, time.UTC))
+	second := AccrualClose{ID: "prune 2", At: time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC), StoredBytes: 2 * gib, RemainingBytes: 4 * gib,
+		Objects: 32, RemainingObjects: 64, Reason: ClosePrune, By: "other"}
+	settle := func(l AccrualLedger, now time.Time) AccrualLedger {
+		t.Helper()
+		out, err := l.Settle(SettlementBoundary(now), now)
+		require.NoError(t, err)
+		return out
+	}
+	adopt := func(l AccrualLedger, p accrualPricer) AccrualLedger {
+		t.Helper()
+		out, skipped := adoptLegacy(l, held, p, adoptNow)
+		require.Empty(t, skipped)
+		return out
+	}
+	addClose := func(l AccrualLedger, c AccrualClose) AccrualLedger {
+		t.Helper()
+		require.Len(t, l.Entries, 1)
+		l = l.clone()
+		l.Entries[0].Closes = append(l.Entries[0].Closes, c)
+		require.NoError(t, l.Validate())
+		return l
+	}
+	steps := func(p accrualPricer) AccrualLedger {
+		t.Helper()
+		l := settle(addClose(adopt(AccrualLedger{}, p), first), day(2026, 10, 2)) // through 1 September
+		l = settle(addClose(adopt(l, p), second), day(2026, 11, 2))               // through 1 October
+		require.Len(t, l.Entries, 1)
+		for _, c := range l.Entries[0].Closes {
+			require.True(t, c.Settled, "%s settled, or the test tests less", c.ID)
+		}
+		require.True(t, l.Entries[0].Closes[0].SettledFrom.Before(l.Entries[0].Closes[1].SettledFrom), "settled by two settlements")
+		l = settle(adopt(l, saEast1(livePriced)), day(2026, 12, 2))
+		return settle(l, day(2027, 3, 2))
+	}
+	want, got := steps(saEast1(livePriced)), steps(saEast1(liveLater))
+	require.Len(t, got.Entries, 1)
+	assert.False(t, isProvisional(got.Entries[0]), "re-priced")
+	assert.Equal(t, want.Entries[0], got.Entries[0])
+	assertSameDays(t, want.Digests["p"], got.Digests["p"])
+	for _, w := range [][2]time.Time{
+		{day(2026, 8, 1), day(2026, 9, 1)},
+		{day(2026, 9, 1), day(2026, 10, 1)},
+		{day(2026, 8, 1), day(2027, 8, 1)},
+	} {
+		g, exact := got.TotalCost(w[0], w[1]).Total(), want.TotalCost(w[0], w[1]).Total()
+		assert.InDelta(t, exact.NetCost, g.NetCost, 1e-12, "%s to %s: %+.6f on %.6f", w[0].Format(time.DateOnly), w[1].Format(time.DateOnly),
+			g.NetCost-exact.NetCost, exact.NetCost)
+	}
+}
+
 // TestAdoptLegacy_ADroppedProvisionalAdoptionKeepsItsPrices: a provisional
 // adoption fully closed and settled before the Price List answers is
 // dropped from the ledger, its accrual all in its digest, and so isn't
@@ -217,5 +280,141 @@ func TestApplyOwnEntries_ATakeoverReprices(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestApplyOwnEntries_ATakeoverRepricesWhatTheUploadMeasured: a record's
+// own entry priced as its adoption, but for what the upload measured and
+// an adoption can't know (its minimum, its stored size), re-prices the
+// stretch settled at the adoption's in the digest too (the #1768 review,
+// round 9: T5, T8 and T9, pricedAs and pricedAlike without the minimum or
+// the size).
+func TestApplyOwnEntries_ATakeoverRepricesWhatTheUploadMeasured(t *testing.T) {
+	r := legacyRecord("r", "p", "GLACIER", 10*gib, time.Date(2026, 8, 15, 10, 0, 0, 0, time.UTC))
+	r.Region, r.Cost, r.OriginalCost = "sa-east-1", 0.5, 0.5
+	held := LedgerState{Records: []CostRecord{r}}
+	settle := func(l AccrualLedger, now time.Time) AccrualLedger {
+		t.Helper()
+		out, err := l.Settle(SettlementBoundary(now), now)
+		require.NoError(t, err)
+		return out
+	}
+	prune := closeAt(false, day(2026, 9, 20))
+	for _, tt := range []struct {
+		name    string
+		measure func(*AccrualEntry)
+	}{
+		{"its minimum", func(e *AccrualEntry) { e.MinDays = 180 }},
+		{"its stored size", func(e *AccrualEntry) { e.StoredBytes = 9 * gib }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			adopted, _ := adoptLegacy(AccrualLedger{}, held, saEast1(livePriced), adoptNow)
+			require.Len(t, adopted.Entries, 1)
+			own := adopted.Entries[0]
+			own.Origin = AccrualFromRecord
+			tt.measure(&own)
+			require.False(t, pricedAlike(adopted.Entries[0], own), "priced otherwise, or the test tests nothing")
+			adopted = adopted.clone()
+			adopted.Entries[0].Closes = []AccrualClose{prune}
+			adopted = settle(adopted, day(2026, 11, 2)) // through 1 October
+			got, err := applyOwnEntries(adopted, []AccrualEntry{own}, held)
+			require.NoError(t, err)
+			require.Len(t, got.Entries, 1)
+
+			want := own
+			want.Closes = []AccrualClose{prune}
+			wantLedger := settle(AccrualLedger{Entries: []AccrualEntry{want}}, day(2026, 11, 2))
+			assert.Equal(t, wantLedger.Entries[0], got.Entries[0])
+			for _, now := range []time.Time{day(2026, 11, 2), day(2027, 3, 2)} {
+				got, wantLedger := settle(got, now), settle(wantLedger, now)
+				assertSameDays(t, wantLedger.Digests["p"], got.Digests["p"])
+				for _, w := range [][2]time.Time{
+					{day(2026, 8, 1), day(2026, 9, 1)},
+					{day(2026, 9, 1), day(2026, 10, 1)},
+					{day(2026, 8, 1), day(2027, 8, 1)},
+				} {
+					g, exact := got.TotalCost(w[0], w[1]).Total(), wantLedger.TotalCost(w[0], w[1]).Total()
+					assert.InDelta(t, exact.NetCost, g.NetCost, 1e-12, "%s to %s: %+.6f on %.6f", w[0].Format(time.DateOnly), w[1].Format(time.DateOnly),
+						g.NetCost-exact.NetCost, exact.NetCost)
+				}
+			}
+		})
+	}
+}
+
+// TestApplyOwnEntries_ADroppedAdoptionKeepsItsPrices: a record's own entry
+// whose adoption was deleted in full and settled before the entry's save
+// doesn't take it over: the digest holds the adoption's accrual, at its
+// prices, and the entry is left out (limit 14).
+func TestApplyOwnEntries_ADroppedAdoptionKeepsItsPrices(t *testing.T) {
+	r := legacyRecord("r", "p", "GLACIER", 10*gib, time.Date(2026, 8, 15, 10, 0, 0, 0, time.UTC))
+	r.Region, r.Cost, r.OriginalCost = "sa-east-1", 0.5, 0.5
+	held := LedgerState{Records: []CostRecord{r}}
+	for _, tt := range []struct {
+		name string
+		p    accrualPricer
+	}{
+		{"a provisional adoption", saEast1(liveLater)},
+		{"an adoption by the table's rules", accrualPricer{contract: pricelist.NewContract(nil)}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			adopted, _ := adoptLegacy(AccrualLedger{}, held, tt.p, adoptNow)
+			require.Len(t, adopted.Entries, 1)
+			own := adopted.Entries[0]
+			own.Origin, own.Provisional = AccrualFromRecord, nil
+			own.Rate = AccrualRate{List: 0.00765, Net: 0.00765, Source: RateLive, PricedAt: r.Timestamp}
+			require.False(t, pricedAlike(adopted.Entries[0], own), "priced otherwise, or the test tests nothing")
+			adopted = adopted.clone()
+			adopted.Entries[0].Closes = []AccrualClose{closeAt(true, time.Date(2026, 8, 25, 12, 0, 0, 0, time.UTC))}
+			adopted, err := adopted.Settle(SettlementBoundary(day(2026, 10, 2)), day(2026, 10, 2))
+			require.NoError(t, err)
+			require.Empty(t, adopted.Entries, "dropped, or the test tests nothing")
+			got, err := applyOwnEntries(adopted, []AccrualEntry{own}, held)
+			require.NoError(t, err)
+			assert.Empty(t, got.Entries, "the entry is left out")
+			assert.Equal(t, adopted.Digests["p"], got.Digests["p"], "the digest keeps the adoption's prices")
+		})
+	}
+}
+
+// TestPricedAlike: two copies of an entry accrue alike when their rates,
+// one-time cost, stored size, object count and minimum are the same,
+// whatever their closes and settlement; pricedAs gives e those of o, and
+// keeps e's closes and settlement (the #1768 review, round 9: T5, T8, T9).
+func TestPricedAlike(t *testing.T) {
+	e := testEntry("e", "p", config.StorageClassDeepArchive, 10*gib, 100, day(2027, 1, 1))
+	e.StoredBytes, e.MinDays = 9*gib, 180
+	e.Rate = AccrualRate{List: 1, Net: 2, StandardList: 3, StandardNet: 4, MonitoringList: 5, MonitoringNet: 6, Source: RateLive, PricedAt: day(2027, 1, 1)}
+	e.OneTime = pricelist.NewAmount(0.01, 0.02)
+	assert.True(t, pricedAlike(e, e))
+	for _, tt := range []struct {
+		name  string
+		alike bool
+		other func(*AccrualEntry)
+	}{
+		{"its list rate", false, func(o *AccrualEntry) { o.Rate.List++ }},
+		{"its net rate", false, func(o *AccrualEntry) { o.Rate.Net++ }},
+		{"the overhead's list rate", false, func(o *AccrualEntry) { o.Rate.StandardList++ }},
+		{"the overhead's net rate", false, func(o *AccrualEntry) { o.Rate.StandardNet++ }},
+		{"the monitoring fee's list", false, func(o *AccrualEntry) { o.Rate.MonitoringList++ }},
+		{"the monitoring fee's net", false, func(o *AccrualEntry) { o.Rate.MonitoringNet++ }},
+		{"its one-time cost", false, func(o *AccrualEntry) { o.OneTime = pricelist.NewAmount(0.01, 0.03) }},
+		{"its stored size", false, func(o *AccrualEntry) { o.StoredBytes-- }},
+		{"its object count", false, func(o *AccrualEntry) { o.Objects-- }},
+		{"its minimum", false, func(o *AccrualEntry) { o.MinDays-- }},
+		{"its rate's source and time", true, func(o *AccrualEntry) { o.Rate.Source, o.Rate.PricedAt = RateTable, day(2027, 2, 1) }},
+		{"its closes and settlement", true, func(o *AccrualEntry) {
+			o.AccrueFrom = day(2027, 2, 1)
+			o.Closes = []AccrualClose{{ID: "c", At: day(2027, 1, 20), Whole: true, Reason: CloseDelete, Settled: true, SettledFrom: day(2027, 1, 1)}}
+		}},
+	} {
+		o := e
+		tt.other(&o)
+		assert.Equal(t, tt.alike, pricedAlike(e, o), tt.name)
+		assert.Equal(t, tt.alike, pricedAlike(o, e), tt.name)
+		as := e.pricedAs(o)
+		assert.True(t, pricedAlike(as, o), "%s: pricedAs takes it", tt.name)
+		assert.Equal(t, e.Closes, as.Closes, "%s: e's closes", tt.name)
+		assert.Equal(t, e.AccrueFrom, as.AccrueFrom, "%s: e's settlement", tt.name)
 	}
 }

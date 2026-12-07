@@ -455,7 +455,7 @@ stored, and they are priced in the first of these ways that applies:
   | `GLACIER` | 2.34 |
   | `DEEP_ARCHIVE` | 3.56 |
   | `REDUCED_REDUNDANCY` | 1.50 |
-  | `EXPRESS_ONEZONE` | 1.94 (19 regions; `sa-east-1` ×1.764) |
+  | `EXPRESS_ONEZONE` | 1.94 (19 regions; `sa-east-1`, 0.194 against 0.11: ×1.7636, ×1.1 = 1.94) |
 
   A record of a class cargoship doesn't upload to (`REDUCED_REDUNDANCY`,
   `EXPRESS_ONEZONE`, or one it doesn't know) is priced as its own class
@@ -493,12 +493,13 @@ rejects stops only that lookup.
 | The Price List | The record's entry |
 |---|---|
 | doesn't answer (no network, a timeout, a reset connection, throttling, a server error), doesn't take the credentials (expired or not recognized), or the command was cancelled | Stored now, priced from the table as above, and marked provisional. The first later save the Price List answers re-prices it at the Price List's prices, from the record's time, the months already settled included, and clears the mark. It is re-priced once. One exception: an entry deleted in full, and settled into its project's history, before then is no longer in the ledger, and keeps its provisional prices. A cancelled command still takes a price the Price List gave earlier in the same run. |
-
-The same holds when the upload's own entry, which failed to save, later
-takes over another machine's adoption of its record. The upload's prices
-replace the adoption's from the record's time, the months already settled
-included, unless the adoption was deleted in full and settled first.
 | refuses the credentials (no `pricing:GetProducts`), is turned off (`use_aws_pricing_api: false`), lists no price for the region and class, or rejects the query | Stored now, priced from the table as above, for good, since a later save would get the same answer. |
+
+When the upload's own entry, which failed to save, later takes over
+another machine's adoption of its record, whichever row priced the
+adoption, the upload's prices replace the adoption's from the record's
+time, the months already settled included, unless the adoption was deleted
+in full and settled first.
 
 The warning says which: "couldn't be reached" (no response), "throttled or
 failed the request", "credentials were expired or not recognized", "refused
