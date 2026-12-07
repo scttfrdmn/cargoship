@@ -301,8 +301,12 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		// `cargoship sync` refused the same source. The cycle holds the
 		// dataset, so it is checked as sync checks it too, against the
 		// dataset's files of its own root: a scan never holds the other's.
-		guardErr = scan.checkFull(guard, p.sourcePath, len(localFiles))
-		if guardErr == nil && !scan.ok {
+		// #1923: that holds whatever the reason there is no count, so the
+		// refusal for a record that can't be used doesn't name its removal,
+		// which leaves this check as it is.
+		if scan.ok {
+			guardErr = scan.checkFull(guard, p.sourcePath, localFiles, split.own)
+		} else {
 			guardErr = guard.CheckFull(p.sourcePath, localFiles, split.own)
 		}
 		if guardErr != nil {
@@ -316,7 +320,8 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		// the scan doesn't find. It is checked against the anchor of what
 		// this writer's cycles found, not against the dataset, which keeps
 		// every path it ever saw when the writer doesn't track deletes.
-		guardErr = scan.checkFull(guard, p.sourcePath, len(localFiles))
+		// #1923: against the dataset when that record can't be used.
+		guardErr = scan.checkFull(guard, p.sourcePath, localFiles, prev.identity)
 	default:
 		guardErr = guard.Check(p.sourcePath, len(localFiles), nil, nil)
 	}
@@ -336,7 +341,11 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	case mixedFull:
 		rootWarning = mixedChainWarning("cycle", p.dryRun, p.prefix, previousManifest, mixed, localFiles)
 	case previousManifest != nil && delta.HasChanges() && otherRoot(previousManifest, p.sourcePath):
-		if err := scan.checkFull(guard, p.sourcePath, len(localFiles)); err != nil {
+		// #1923: a writer with no manifest cache keeps no count, so the full
+		// version was checked only for an empty source, and the guard on the
+		// version it would have built on counts no deletions without
+		// track_deletes. It is checked against the dataset it replaces.
+		if err := scan.checkFull(guard, p.sourcePath, localFiles, previousManifest); err != nil {
 			return nil, err
 		}
 		rootWarning = otherRootWarning(p, previousManifest, localFiles)
@@ -553,13 +562,16 @@ type writerScan struct {
 	last  manifestcache.LastScan
 	ok    bool   // last is recorded
 	note  string // the record is there but can't be used
+	// unusable is set when the record is there but can't be used (#1923).
+	unusable bool
 	// refreshed is set when the cycle refreshed an expired manifest cache
 	// entry (#1757): it vouches for the dataset as a full version does.
 	refreshed bool
 }
 
 // loadWriterScan reads p's LastScan record. One that can't be used is no
-// record, with a note for the heartbeat, never a count of 0.
+// count, with a note for the heartbeat, never a count of 0; a full version
+// is checked against the dataset while it is there (#1923).
 func loadWriterScan(p syncRunParams) writerScan {
 	if p.manifestCache == nil {
 		return writerScan{}
@@ -567,22 +579,47 @@ func loadWriterScan(p syncRunParams) writerScan {
 	ws := writerScan{store: p.manifestCache, key: cacheKeyFor(p)}
 	last, ok, err := p.manifestCache.LoadLastScan(ws.key)
 	if err != nil {
-		ws.note = fmt.Sprintf("the record of how many files this writer's cycles found can't be used, so it was "+
-			"taken as no record, which checks a full version only for an empty source, and the next cycle that "+
-			"finds files records a new one: %v", err)
+		ws.note = fmt.Sprintf("the record of how many files this writer's cycles found can't be used, so a full "+
+			"version is checked against the dataset, not against a count, until a cycle that goes ahead records a "+
+			"new one: %v", err)
+		ws.unusable = true
 		return ws
 	}
 	ws.last, ws.ok = last, ok
 	return ws
 }
 
-// checkFull guards a full version that continues the dataset (#1639): against
-// the record's anchor, or, with no record, for an empty source only.
-func (ws writerScan) checkFull(g manifest.DeletionGuard, root string, scanned int) error {
-	if !ws.ok {
-		return g.Check(root, scanned, nil, nil)
+// checkFull guards local, the scan of root, as a full version that takes the
+// place of dataset, the dataset as of its newest version, and continues it
+// (#1639): against the record's anchor, not against dataset, which keeps
+// every path a writer that doesn't track deletes ever saw.
+//
+// #1923: a full version with no count to check against was checked only for
+// an empty source, so a source that lost most of its files got a full
+// version of what was left. Without a manifest cache, no count is ever kept,
+// and a record that can't be used wasn't the operator's choice: those are
+// checked against dataset, as `cargoship sync --force` checks a full
+// version, and the refusal for an unusable record names its removal. With a
+// manifest cache and no record, the operator removed it, the way past a real
+// loss a refusal against the count names, or none was written yet, which a
+// writer's cycles do from their first: that is checked for an empty source
+// only.
+func (ws writerScan) checkFull(g manifest.DeletionGuard, root string, local []manifest.FileInfo,
+	dataset *manifest.Manifest) error {
+	switch {
+	case ws.ok:
+		return g.CheckScan(root, len(local), ws.last.Anchor, ws.last.AnchorAt, ws.store.LastScanPath(ws.key))
+	case ws.store == nil:
+		return g.CheckFull(root, local, dataset)
+	case ws.unusable:
+		err := g.CheckFull(root, local, dataset)
+		var capErr *manifest.DeletionCapError
+		if errors.As(err, &capErr) {
+			capErr.UnusableRecord = ws.store.LastScanPath(ws.key)
+		}
+		return err
 	}
-	return g.CheckScan(root, scanned, ws.last.Anchor, ws.last.AnchorAt, ws.store.LastScanPath(ws.key))
+	return g.Check(root, len(local), nil, nil)
 }
 
 // raise records, before the cycle writes its version, that its scan of root

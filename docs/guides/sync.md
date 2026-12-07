@@ -379,11 +379,13 @@ records anything, `--dry-run` included, and exits `1` when:
     [A full version is checked against the writer's last count](/enterprise/ghost-ship#a-full-version-is-checked-against-the-writer-s-last-count)
     for the record and how to reset it. The count doesn't depend on the cache
     entry, so it also covers the full version after a cache format change, whose
-    older entry names only the dataset and not its files. With no count
-    recorded, as for the first full version after an upgrade from a release
-    before v0.52.0 when the entry expires before a cycle records one, or with a
-    record that can't be read, the full version is checked only for an empty
-    source.
+    older entry names only the dataset and not its files. With a record that
+    can't be read, the full version is checked against the dataset instead,
+    as `sync --force` checks one, and a refusal names the record to delete
+    ([#1923](https://github.com/scttfrdmn/cargoship/issues/1923)). With the
+    record deleted, or none recorded yet, as for the first full version after
+    an upgrade from a release before v0.52.0 when the entry expires before a
+    cycle records one, it is checked only for an empty source.
 
 ```text
 Error: refusing to record 3 of the 4 files in the previous version of /mnt/share deleted (75%, over the 50% cap). A source that is partly missing, such as a share with a sub-mount gone, looks like a mass deletion, and a later dataset prune turns recorded deletions into deleted data. Check the source; if the deletions are real, raise the cap with --max-delete-percent (100 turns it off)

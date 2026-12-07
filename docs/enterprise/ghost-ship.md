@@ -458,7 +458,9 @@ versions already record another root, as an `upload --incremental --prev-manifes
 directory recorded before v0.52.0
 ([#1870](https://github.com/scttfrdmn/cargoship/issues/1870)). Restore refuses a version built on
 either. The one in place of a version of another root is checked as a version built on it would
-have been, and against the count as well. The one in place of a chain of two roots is checked
+have been, and against the count as well. With no manifest cache, or a record that can't be
+used, it is checked against the dataset it replaces instead of the count
+([#1923](https://github.com/scttfrdmn/cargoship/issues/1923)). The one in place of a chain of two roots is checked
 against the count, not as a version built on the chain would have been. With no count to
 check against (no manifest cache, a fresh one, or a record that can't be used), it is checked
 as `cargoship sync` checks it, against the dataset's files of its own root. Either way the cycle
@@ -523,13 +525,23 @@ docker compose exec ghostship rm '/home/cargoship/.cargoship/manifest-cache/<has
 
 For an agent run without compose, `rm` the path the error names on the host that runs it.
 The next cycle uploads the full version and records the count it finds. Or raise the watch
-path's `max_delete_percent` (`100` turns the check off) and re-sign the config. With no
-count recorded, as for the first full version after upgrading from a release before v0.52.0
-when the entry expires before any cycle records one, or with a record that can't be read
-(which the heartbeat warns about, and the next cycle replaces), the full version is checked
-only for an empty source, unless it replaces a
-[chain of two roots](#a-full-version-is-checked-against-the-writer-s-last-count). A link at the
-record's path is never followed.
+path's `max_delete_percent` (`100` turns the check off) and re-sign the config.
+
+A record that can't be read, which the heartbeat warns about, isn't taken as no count. Until a
+cycle that goes ahead replaces it, the full version is checked against the dataset it
+replaces, as `cargoship sync --force` checks one, and a refusal names the record and how to
+delete it, after which the next cycle uploads the full version
+([#1923](https://github.com/scttfrdmn/cargoship/issues/1923)). With the record deleted, the full
+version is checked only for an empty source. The exception is the one in place of a
+[chain of two roots](#a-full-version-is-checked-against-the-writer-s-last-count): with no
+usable count it is always checked against the dataset, so its refusal doesn't name the record.
+A link at the record's path is never followed.
+
+**A known limit.** From the first cycle after upgrading on, each cycle records its count. When
+the first cycle after upgrading from a release before v0.52.0 is itself the full version of an
+expired entry, no count is recorded yet, and the agent can't tell that from a record you
+deleted: that full version is checked only for an empty source. Check that the source is fully
+mounted before you start the upgraded agent.
 
 ## Provisioning a writer (`init`)
 

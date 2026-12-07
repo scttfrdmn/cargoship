@@ -696,13 +696,17 @@ func TestRunOneSync_AFullVersionInPlaceOfAChainOfTwoRootsIsCheckedAgainstTheCoun
 // written, with a warning, and the dataset lost them, while `cargoship sync`
 // of the same source refused it. The cycle now checks it as sync does,
 // against the dataset's files of its own root: the other root's don't count.
+// #1923: with a record that can't be used, the refusal doesn't name its
+// removal, which leaves the check as it is.
 func TestRunOneSync_AFullVersionInPlaceOfAChainOfTwoRootsWithNoCountIsGuarded(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		cache bool
+		name     string
+		cache    bool
+		unusable bool
 	}{
-		{"no manifest cache", false},
-		{"a fresh manifest cache", true},
+		{"no manifest cache", false, false},
+		{"a fresh manifest cache", true, false},
+		{"a record that can't be used", true, true},
 	} {
 		t.Run(tc.name+": a source that lost most of its own files", func(t *testing.T) {
 			e := newUploadEmulator(t)
@@ -711,6 +715,10 @@ func TestRunOneSync_AFullVersionInPlaceOfAChainOfTwoRootsWithNoCountIsGuarded(t 
 			p := fleetCycleParams(t, e, b, e.s3)
 			if !tc.cache {
 				p.manifestCache = nil
+			}
+			if tc.unusable {
+				require.NoError(t, os.MkdirAll(p.manifestCache.Dir(), 0o700))
+				require.NoError(t, os.WriteFile(p.manifestCache.LastScanPath(cacheKeyFor(p)), []byte("{cargoship-test 1923"), 0o600))
 			}
 			for _, rel := range []string{"w.txt", "x.txt", "z.txt"} {
 				require.NoError(t, os.Remove(filepath.Join(b, rel)))
@@ -725,6 +733,8 @@ func TestRunOneSync_AFullVersionInPlaceOfAChainOfTwoRootsWithNoCountIsGuarded(t 
 			assert.Equal(t, 3, capErr.Deleted, "B's files only")
 			assert.Equal(t, 4, capErr.PreviousFiles, "B's files only")
 			assert.Empty(t, capErr.LastScanRecord, "there is no count to check against")
+			assert.Empty(t, capErr.UnusableRecord, "deleting a record leaves this check as it is")
+			assert.NotContains(t, err.Error(), "which can't be used")
 			assert.ErrorContains(t, err, "The cycle would upload a full version since upload "+m2.UploadID+", the version "+
 				"it would build on, is of a version chain that records 2 source roots")
 			assert.Len(t, deletionTestVersions(t, e, p.prefix), 2, "no version is written")

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,6 +14,15 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 )
+
+// scannedFiles is a scan that found n files, for checkFull.
+func scannedFiles(n int) []manifest.FileInfo {
+	files := make([]manifest.FileInfo, n)
+	for i := range files {
+		files[i] = manifest.FileInfo{Path: fmt.Sprintf("f%d.txt", i)}
+	}
+	return files
+}
 
 func writerScanParams(t *testing.T) syncRunParams {
 	t.Helper()
@@ -45,7 +55,7 @@ func TestWriterScan_IsAnchored(t *testing.T) {
 	refusedAgainst := func(scanned int) int {
 		t.Helper()
 		var capErr *manifest.DeletionCapError
-		err := loadWriterScan(p).checkFull(g, p.sourcePath, scanned)
+		err := loadWriterScan(p).checkFull(g, p.sourcePath, scannedFiles(scanned), nil)
 		require.True(t, errors.As(err, &capErr), "a full version of %d files is refused: %v", scanned, err)
 		return capErr.PreviousFiles
 	}
@@ -75,7 +85,7 @@ func TestWriterScan_IsAnchored(t *testing.T) {
 	// A full version that went ahead, say after the record was reset.
 	assert.Empty(t, cycle(55, true).ScanWarning, "a full version resets the anchor")
 	assert.Equal(t, [2]int{55, 55}, last())
-	assert.NoError(t, loadWriterScan(p).checkFull(g, p.sourcePath, 30))
+	assert.NoError(t, loadWriterScan(p).checkFull(g, p.sourcePath, scannedFiles(30), nil))
 
 	assert.Empty(t, cycle(0, false).ScanWarning)
 	assert.Empty(t, cycle(0, true).ScanWarning)
@@ -87,10 +97,18 @@ func TestWriterScan_IsAnchored(t *testing.T) {
 }
 
 // TestWriterScan_UnusableRecordIsNoRecord: a record that can't be used reads
-// as no record, with a heartbeat warning, never as a count of 0, and a cycle
-// replaces it. One that can't be replaced is a cache note.
+// as no count, with a heartbeat warning, never as a count of 0, and a cycle
+// replaces it. One that can't be replaced is a cache note. #1923: while it
+// is there, a full version is checked against the dataset, failing closed,
+// and the refusal names the record's removal; so is one of a writer with no
+// manifest cache, which keeps no count. One whose record was removed, the
+// way past a real loss, is checked for an empty source only.
 func TestWriterScan_UnusableRecordIsNoRecord(t *testing.T) {
-	g := manifest.DeletionGuard{}
+	g := manifest.DeletionGuard{MaxDeleteOptIn: "max_delete_percent on this watch path in the config"}
+	dataset := &manifest.Manifest{UploadID: "v1", SourcePath: "/data", Files: make([]manifest.FileEntry, 10)}
+	for i := range dataset.Files {
+		dataset.Files[i].Path = fmt.Sprintf("/data/f%d.txt", i)
+	}
 	t.Run("corrupt", func(t *testing.T) {
 		p := writerScanParams(t)
 		key := cacheKeyFor(p)
@@ -99,13 +117,23 @@ func TestWriterScan_UnusableRecordIsNoRecord(t *testing.T) {
 
 		ws := loadWriterScan(p)
 		assert.False(t, ws.ok)
-		assert.NoError(t, ws.checkFull(g, p.sourcePath, 3), "no record checks a full version only for an empty source")
+		assert.NoError(t, ws.checkFull(g, p.sourcePath, scannedFiles(6), dataset), "6 of the dataset's 10, under the cap")
+		var capErr *manifest.DeletionCapError
+		err := ws.checkFull(g, p.sourcePath, scannedFiles(4), dataset)
+		require.True(t, errors.As(err, &capErr), "4 of the dataset's 10, over the cap: %v", err)
+		assert.Equal(t, 10, capErr.PreviousFiles, "checked against the dataset")
+		record := p.manifestCache.LastScanPath(key)
+		assert.Equal(t, record, capErr.UnusableRecord)
+		assert.ErrorContains(t, err, "delete the record of how many files this writer's cycles found, which can't be "+
+			"used, with `docker compose exec ghostship rm '"+record+"'`")
+		assert.ErrorContains(t, err, "the next cycle uploads the full version and records the count it finds. Or raise "+
+			"the cap with max_delete_percent on this watch path in the config")
 		var empty *manifest.EmptySourceError
-		assert.True(t, errors.As(ws.checkFull(g, p.sourcePath, 0), &empty))
+		assert.True(t, errors.As(ws.checkFull(g, p.sourcePath, nil, dataset), &empty))
 
 		res := &syncRunResult{DeltaSource: deltaSourceCache}
 		res.recordScan(ws, g, p.sourcePath, 3, false, 0, time.Now())
-		assert.Contains(t, res.ScanWarning, "can't be used")
+		assert.Contains(t, res.ScanWarning, "can't be used, so a full version is checked against the dataset")
 		assert.Contains(t, res.ScanWarning, "corrupt")
 		assert.Empty(t, res.CacheNote)
 		ls, ok, err := p.manifestCache.LoadLastScan(key)
@@ -123,9 +151,22 @@ func TestWriterScan_UnusableRecordIsNoRecord(t *testing.T) {
 		assert.Contains(t, res.ScanWarning, "not a regular file")
 		assert.Contains(t, res.CacheNote, "earlier note; save the count of files this cycle found")
 	})
+	t.Run("a record removed", func(t *testing.T) {
+		ws := loadWriterScan(writerScanParams(t))
+		assert.False(t, ws.ok)
+		assert.NoError(t, ws.checkFull(g, "/data", scannedFiles(1), dataset), "the way past a real loss (#1639)")
+		var empty *manifest.EmptySourceError
+		assert.True(t, errors.As(ws.checkFull(g, "/data", nil, dataset), &empty))
+	})
 	t.Run("no manifest cache", func(t *testing.T) {
 		ws := loadWriterScan(syncRunParams{})
-		assert.NoError(t, ws.checkFull(g, "/data", 1))
+		var capErr *manifest.DeletionCapError
+		err := ws.checkFull(g, "/data", scannedFiles(1), dataset)
+		require.True(t, errors.As(err, &capErr), "no count is kept, so it is checked against the dataset: %v", err)
+		assert.Equal(t, 10, capErr.PreviousFiles)
+		assert.Empty(t, capErr.UnusableRecord)
+		assert.NotContains(t, err.Error(), "docker compose exec", "there is no record to delete")
+		assert.NoError(t, ws.checkFull(g, "/data", scannedFiles(1), nil), "a first version")
 		res := &syncRunResult{DeltaSource: deltaSourceCache}
 		res.recordScan(ws, g, "/data", 1, false, 0, time.Now())
 		assert.Empty(t, res.ScanWarning)
