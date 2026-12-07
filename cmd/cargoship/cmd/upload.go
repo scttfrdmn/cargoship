@@ -75,6 +75,7 @@ func NewUploadCmd() *cobra.Command {
 		incrementalMode bool
 		prevManifest    string
 		trustPlaintext  bool // #1652: --trust-plaintext-manifest, for the chain --incremental builds on
+		allowMixedRoots bool // #1713: --allow-mixed-roots, a version of another root than --prev-manifest's
 
 		// Issue #180: DVC .dvc file generation
 		generateDVCFiles bool
@@ -285,7 +286,7 @@ Examples:
 				return fmt.Errorf("%w: --prev-manifest is only used with --incremental", ErrUsage)
 			}
 			if !incrementalMode {
-				if err := flagsApplyOnly(cmd, "with --incremental", "trust-plaintext-manifest"); err != nil { // #1652
+				if err := flagsApplyOnly(cmd, "with --incremental", "trust-plaintext-manifest", "allow-mixed-roots"); err != nil { // #1652, #1713
 					return err
 				}
 			}
@@ -473,6 +474,9 @@ Examples:
 			if incrementalMode {
 				var lerr error
 				if prevLoaded, lerr = loadPrevManifest(prevManifest); lerr != nil {
+					return lerr
+				}
+				if lerr = refuseMixedRoot(cmd.ErrOrStderr(), prevLoaded, absPath, allowMixedRoots); lerr != nil {
 					return lerr
 				}
 			}
@@ -1546,6 +1550,9 @@ Examples:
 	cmd.Flags().BoolVar(&incrementalMode, "incremental", false, "Enable incremental sync: only upload new or changed files")
 	cmd.Flags().StringVar(&prevManifest, "prev-manifest", "", "Path to previous manifest JSON (or .json.gz) for incremental sync")
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext) // #1652: for the version chain --incremental builds on
+	cmd.Flags().BoolVar(&allowMixedRoots, "allow-mixed-roots", false,
+		"With --incremental, record a version of another directory than --prev-manifest's upload: the chain then has two "+
+			"source roots, which restore refuses without --allow-mixed-roots, and a file the new version replaced stays in it")
 
 	// Issue #180: DVC .dvc file generation
 	cmd.Flags().BoolVar(&generateDVCFiles, "generate-dvc-files", false, "Generate DVC sidecar .dvc files after upload")
@@ -1676,6 +1683,33 @@ func planIncremental(ctx context.Context, prevManifestPath, absPath string, fetc
 		return nil, err
 	}
 	return planIncrementalFrom(ctx, prev, absPath, fetch, located)
+}
+
+// refuseMixedRoot refuses `upload --incremental` of the directory absPath
+// (the source root, resolved) on prev, a version uploaded from another root
+// (#1713). The chain merges files by their whole path, so a version of
+// directory B on a version of directory A kept A's files B replaced, and a
+// restore wrote A's files under their whole path; the upload exited 0. Its
+// rule is the readers', manifest.MixedSourceRoots, so it refuses the chain
+// they warn about and restore refuses, and a link to the same directory is
+// the same root. allow records the chain anyway, with a warning on w.
+func refuseMixedRoot(w io.Writer, prev *manifest.Manifest, absPath string, allow bool) error {
+	here := &manifest.Manifest{UploadID: "this upload", SourcePath: filepath.ToSlash(absPath)}
+	roots := manifest.MixedSourceRoots([]*manifest.Manifest{prev, here})
+	if roots == nil {
+		return nil
+	}
+	if !allow {
+		return fmt.Errorf("%w: --prev-manifest is upload %s, of %s, and this upload is of %s: a version of one directory "+
+			"built on a version of another keeps the files it replaced, and a restore refuses the chain without "+
+			"--allow-mixed-roots (#1713). Upload %s without --incremental to start its own chain, or give the manifest of "+
+			"an upload of it; --allow-mixed-roots records the chain anyway", ErrUsage, prev.UploadID, prev.SourcePath,
+			roots[1].SourcePath, roots[1].SourcePath)
+	}
+	_, _ = fmt.Fprintf(w, "⚠️  --allow-mixed-roots: this upload, of %s, is recorded as a version of upload %s, of %s. Its chain "+
+		"has two source roots: a file this version replaced under the other root stays in the dataset, and restore "+
+		"refuses the chain without --allow-mixed-roots\n", roots[1].SourcePath, prev.UploadID, prev.SourcePath)
+	return nil
 }
 
 // loadPrevManifest reads --prev-manifest's file.
