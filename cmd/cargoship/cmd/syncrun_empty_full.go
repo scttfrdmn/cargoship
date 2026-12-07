@@ -33,17 +33,24 @@ import (
 // (#1586), with no upload and no files, so whether the dataset holds files
 // isn't known. It is checked as one that does: with track_deletes, the
 // dataset would still hold every file it holds now, whatever those are.
+//
+// #1929 review round 4: for a dataset of no files the cycle writes nothing
+// and changes nothing, so it returns "". warning said it uploads a full
+// version, of a new dataset or of every file again.
 func emptyFullVersion(p syncRunParams, prev previousManifestResolution, expiry expiredCheck, otherRoot bool,
 	previous *manifest.Manifest, local []manifest.FileInfo, warning string) (string, error) {
 	if previous != nil || len(local) > 0 {
 		return warning, nil
 	}
 	if m := prev.dropped; m != nil {
-		return emptyDroppedVersion(p, m, warning)
+		return emptyDroppedVersion(p, m)
 	}
 	dataset := prev.identity
-	if dataset == nil || len(dataset.Files) == 0 && !identityOnly(dataset) {
+	if dataset == nil {
 		return warning, nil
+	}
+	if len(dataset.Files) == 0 && !identityOnly(dataset) {
+		return "", nil
 	}
 	why, deleteWay := emptyFullCause(p, prev, expiry, otherRoot)
 	if p.trackDeletes {
@@ -71,11 +78,12 @@ func emptyFullVersion(p syncRunParams, prev previousManifestResolution, expiry e
 // emptyDroppedVersion is emptyFullVersion of a cycle whose full version would
 // start a new dataset, as drop_encryption asks, with weaker encryption than
 // m, the newest version of the dataset it leaves as it is
-// (droppedEncryptionWarning, #1641). A dataset of no files returns warning
-// as it is (#1929 review round 3).
-func emptyDroppedVersion(p syncRunParams, m *manifest.Manifest, warning string) (string, error) {
+// (droppedEncryptionWarning, #1641). For a dataset of no files the cycle
+// writes nothing, and starts no dataset, so it returns "" (#1929 review
+// round 4).
+func emptyDroppedVersion(p syncRunParams, m *manifest.Manifest) (string, error) {
 	if len(m.Files) == 0 {
-		return warning, nil
+		return "", nil
 	}
 	if p.trackDeletes {
 		return "", fmt.Errorf("refusing to start a new dataset of %s with a full version, as drop_encryption on this "+

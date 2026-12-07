@@ -28,8 +28,6 @@ func TestEmptyFullVersion(t *testing.T) {
 	}{
 		{name: "an incremental", prev: cached, previous: dataset},
 		{name: "a first version", prev: previousManifestResolution{source: deltaSourceNone}},
-		{name: "a dataset of no files", prev: previousManifestResolution{source: deltaSourceNone,
-			identity: &manifest.Manifest{UploadID: "u-empty"}}},
 		{name: "a source with files", prev: cached, local: local},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -38,6 +36,29 @@ func TestEmptyFullVersion(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "the warning as it was", got)
 		})
+	}
+
+	// #1929 review round 4: a dataset of no files, emptied, gets a full
+	// version of none, which records nothing, so the cycle writes nothing.
+	// Its warning said the cycle starts a new dataset, or uploads every file
+	// again, so it says nothing, and refuses nothing.
+	none := &manifest.Manifest{UploadID: "u-empty", DatasetID: "ds-empty"}
+	for _, tc := range []struct {
+		name string
+		prev previousManifestResolution
+	}{
+		{name: "continued", prev: previousManifestResolution{source: deltaSourceNone, identity: none}},
+		{name: "a gone cached version", prev: previousManifestResolution{source: deltaSourceCache, identity: none,
+			gone: "upload u-empty, the version the cache builds on, was deleted"}},
+		{name: "left by drop_encryption", prev: previousManifestResolution{source: deltaSourceNone, identity: none,
+			dropped: none}},
+	} {
+		for _, trackDeletes := range []bool{false, true} {
+			got, err := emptyFullVersion(syncRunParams{sourcePath: "/src", trackDeletes: trackDeletes}, tc.prev,
+				expiredCheck{}, false, nil, nil, "a full version's claim")
+			require.NoError(t, err, "%s, track_deletes %t", tc.name, trackDeletes)
+			assert.Empty(t, got, "%s, track_deletes %t: the cycle writes nothing", tc.name, trackDeletes)
+		}
 	}
 
 	// #1929 review round 3: an entry at an older schema names the dataset
@@ -113,4 +134,81 @@ func TestRewriteLostCause_IsWhatTheWarningsSayFirst(t *testing.T) {
 	assert.True(t, strings.HasPrefix(rewriteLostWarning(p, r, gone), cause+". "), "rewriteLostWarning")
 	assert.True(t, strings.HasPrefix(prunedRewriteLostWarning(p, r, gone), cause+", and its manifest is gone"),
 		"prunedRewriteLostWarning")
+}
+
+// TestEmptyFullCause pins what #1894's refusal says of each other cause of a
+// full version, and what drop_encryption's says of a dataset that holds
+// files (#1929 review round 4).
+func TestEmptyFullCause(t *testing.T) {
+	dataset := &manifest.Manifest{UploadID: "u-1894", DatasetID: "ds-1894", SourcePath: "/elsewhere",
+		Files: []manifest.FileEntry{{Path: "/src/a.txt"}}}
+	p := syncRunParams{sourcePath: "/src", trackDeletes: true}
+	for _, tc := range []struct {
+		name      string
+		prev      previousManifestResolution
+		otherRoot bool
+		want      string
+	}{
+		{"another root", previousManifestResolution{identity: dataset}, true, "upload u-1894, the version it would " +
+			"build on, records its source root as /elsewhere, and this cycle records /src, so a version built on it " +
+			"would record two roots"},
+		{"legacy chunks", previousManifestResolution{identity: dataset, legacy: true}, false, "the version chain " +
+			"of upload u-1894 has chunks at the \"//\" keys cargoship wrote before #1012"},
+		{"an entry changed between reads", previousManifestResolution{identity: dataset, note: "cargoship-test 1929"},
+			false, "this source's manifest cache entry, as of upload u-1894, couldn't be used (cargoship-test 1929)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := emptyFullVersion(p, tc.prev, expiredCheck{}, tc.otherRoot, nil, nil, "")
+			assert.ErrorContains(t, err, "refusing to upload a full version of /src in place of upload u-1894")
+			assert.ErrorContains(t, err, "The cycle would upload a full version since "+tc.want)
+			assert.ErrorContains(t, err, "delete the dataset's versions with `cargoship delete`")
+		})
+	}
+
+	dropped := previousManifestResolution{dropped: dataset}
+	_, err := emptyFullVersion(p, dropped, expiredCheck{}, false, nil, nil, "")
+	assert.ErrorContains(t, err, "refusing to start a new dataset of /src with a full version, as drop_encryption "+
+		"on this watch path asks, with weaker encryption than upload u-1894, the newest version of dataset ds-1894")
+	p.trackDeletes = false
+	got, err := emptyFullVersion(p, dropped, expiredCheck{}, false, nil, nil, "it started a new dataset")
+	require.NoError(t, err)
+	assert.Contains(t, got, "so the cycle writes nothing, and dataset ds-1894, which drop_encryption leaves as it "+
+		"is, still holds every file it holds now")
+	assert.NotContains(t, got, "started")
+}
+
+// TestExpiredCheckWhy pins each cause expiredCheck.why gives of an entry
+// that couldn't be re-validated, and the one it says the full version fixes
+// (#1929 review round 3).
+func TestExpiredCheckWhy(t *testing.T) {
+	p := syncRunParams{bucket: "b", prefix: "p"}
+	for _, tc := range []struct {
+		name      string
+		c         expiredCheck
+		why, next string
+	}{
+		{"denied", expiredCheck{denied: errors.New("AccessDenied")},
+			"listing s3://b/p/uploads/ to check it was denied (AccessDenied)", ""},
+		{"unread", expiredCheck{unread: errors.New("kms:Decrypt")},
+			"this writer can't read the manifests of its versions to check that the dataset restores (kms:Decrypt)",
+			"The full version starts one, so the next expiry can be checked"},
+		{"missing, unjudged", expiredCheck{named: 3, missing: []string{"k1", "k2"}, unjudged: []string{"u-1"}},
+			"2 of the 3 data objects it names are no longer in s3://b/p (k1, k2); the manifest of upload u-1, which " +
+				"held them, is gone too", ""},
+		{"gone", expiredCheck{gone: []string{"u-1", "u-2"}},
+			"the manifest of uploads u-1, u-2, which a restore of it reads, are gone", ""},
+		{"replaced", expiredCheck{replaced: []string{"u-1"}},
+			"the manifest of upload u-1, which a restore of it reads, has been replaced since this writer recorded it", ""},
+		{"unstamped", expiredCheck{unstamped: []string{"u-1"}},
+			"the entry records no size and ETag of the manifest of upload u-1",
+			"The full version records them, so the next expiry can be checked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			why, next := tc.c.why(p)
+			assert.Contains(t, why, tc.why)
+			assert.Equal(t, tc.next, next)
+		})
+	}
+	why, _ := expiredCheck{gone: []string{"u-1"}, replaced: []string{"u-2"}}.why(p)
+	assert.Contains(t, why, "is gone, and the manifest of upload u-2", "the causes are joined")
 }
