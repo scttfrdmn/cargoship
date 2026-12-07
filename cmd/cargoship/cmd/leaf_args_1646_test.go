@@ -62,7 +62,7 @@ func TestCommands_RefuseArgumentsTheyIgnore(t *testing.T) {
 		{"restore jobs check", []string{"job1", "job2"}},
 		{"restore jobs clean", []string{"job1"}},
 		{"restore jobs list", []string{"extra"}},
-		{"resume clean", []string{"20261206-a1b2c3d4"}},
+		{"resume clean", []string{"20261206-a1b2c3d4", "20261206-e5f6a7b8"}}, // #1795 review round 2: one ID
 		{"resume list", []string{"extra"}},
 		{"setup", []string{"extra"}},
 	} {

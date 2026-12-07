@@ -43,7 +43,8 @@ func writeDeletionOnlyVersion(ctx context.Context, client *s3.Client, v deletion
 	if err := manifest.RefuseUsedUploadID(ctx, client, v.bucket, v.prefix, id); err != nil {
 		return nil, nil, fmt.Errorf("record deletions: %w", err)
 	}
-	b, err := manifest.NewBuilder(id, v.sourcePath, v.bucket, v.prefix, v.region)
+	// #1803 review round 2: the root recorded as the pipeline records it.
+	b, err := manifest.NewBuilder(id, recordedRoot(v.sourcePath), v.bucket, v.prefix, v.region)
 	if err != nil {
 		return nil, nil, fmt.Errorf("record deletions: %w", err)
 	}
