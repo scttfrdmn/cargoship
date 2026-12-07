@@ -1913,10 +1913,20 @@ func (p *Pipeline) saveLocalState() error {
 	atLeast(&state.CompletedBytes, p.progress.progress.StoredBytes)
 	p.progress.mu.RUnlock()
 	// #1825: and the access times the scan has tiered the files by so far.
+	// #1729 review, F1: over the ones the state records. A resumed run
+	// continues its upload's state (#1722), and its scan makes the records
+	// again only as it goes, so replacing them dropped those of every file it
+	// hadn't reached yet. The next resume tiered those by their current access
+	// times, which the earlier runs' reads refreshed: it chunked them otherwise
+	// and stored them again in other classes. The run's record of a file it
+	// has scanned replaces the state's, as of one that changed since.
 	if s := state.Settings; s != nil && s.Tier != nil {
 		p.accessRecordsMu.Lock()
 		if len(p.accessRecords) > 0 {
-			s.Tier.AccessRecords = maps.Clone(p.accessRecords)
+			merged := make(map[string]string, len(s.Tier.AccessRecords)+len(p.accessRecords))
+			maps.Copy(merged, s.Tier.AccessRecords)
+			maps.Copy(merged, p.accessRecords)
+			s.Tier.AccessRecords = merged
 		}
 		p.accessRecordsMu.Unlock()
 	}
@@ -1963,11 +1973,13 @@ func (p *Pipeline) deleteLocalState() {
 		uploadID = p.uploadState.(*resume.UploadState).UploadID
 		p.uploadStateMu.Unlock()
 	case p.config.ResumeUploadID != "" && p.config.UploadID == p.config.ResumeUploadID:
-		// #1244: a resumed run keeps no state of its own; the file is the
-		// interrupted run's. Left behind once the upload completed, it made the
-		// next `upload --resume` refuse the completed upload. #1439: also when
-		// the resume found no saved progress and ran as a fresh upload under the
-		// ID, which turns ResumeMode off; it keyed on ResumeMode.
+		// #1244: a run under its upload's ID with no state of its own
+		// (EnableLocalState off): the file is the interrupted run's. Left behind
+		// once the upload completed, it made the next `upload --resume` refuse
+		// the completed upload. #1439: also when the resume found no saved
+		// progress and ran as a fresh upload under the ID, which turns
+		// ResumeMode off; it keyed on ResumeMode. #1722: a resumed run with
+		// local state on continues that state, so the case above removes it.
 		uploadID = p.config.ResumeUploadID
 	}
 	if uploadID == "" {

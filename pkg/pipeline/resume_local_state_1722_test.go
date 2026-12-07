@@ -137,3 +137,30 @@ func TestRecordTransferMode_LeavesAnOldStatesSettingsUnrecorded(t *testing.T) {
 	assert.Equal(t, resume.TransferModeDirect, recorded.Settings.TransferMode)
 	assert.Equal(t, 3, recorded.Settings.CompressionLevel)
 }
+
+// TestSaveLocalState_KeepsTheContinuedStatesAccessRecords pins #1729's
+// review, F1: a resumed run continues the state its upload saved (#1722),
+// whose access records (#1825) are every file an earlier run scanned. The
+// run's own records fill as its scan goes, so a save before the scan finished
+// (the periodic save, an interrupt, a failure) replaced the state's records
+// with the files scanned so far. The next resume tiered the others by their
+// current access times, which the earlier runs' reads refreshed, so it chunked
+// them otherwise and stored them again, in other classes, orphaning the billed
+// chunks. A save keeps the records the run hasn't made again, and takes the
+// run's for the files it has.
+func TestSaveLocalState_KeepsTheContinuedStatesAccessRecords(t *testing.T) {
+	id := fmt.Sprintf("u-1729-f1-%d", time.Now().UnixNano())
+	t.Cleanup(func() { _ = resume.DeleteState(id) })
+	st := &resume.UploadState{UploadID: id, StartTime: time.Now(), Settings: &resume.UploadSettings{
+		Tier: &resume.TierSettings{HotDays: 30, AccessRecords: map[string]string{"a": "a-recorded", "b": "b-recorded"}}}}
+	p := &Pipeline{config: &PipelineConfig{}, uploadState: st, progress: &ProgressTracker{},
+		accessRecords: map[string]string{"a": "a-modified"}} // the scan has reached a, which changed since
+
+	require.NoError(t, p.saveLocalState())
+	saved, err := resume.LoadState(id)
+	require.NoError(t, err)
+	require.NotNil(t, saved.Settings)
+	require.NotNil(t, saved.Settings.Tier)
+	assert.Equal(t, map[string]string{"a": "a-modified", "b": "b-recorded"}, saved.Settings.Tier.AccessRecords,
+		"b, which the scan hasn't reached, keeps its record, and a takes the run's")
+}
