@@ -39,12 +39,64 @@ type PricingManager struct {
 
 	// queryTimeout bounds each Price List lookup (pricelist.FetchTimeout).
 	queryTimeout time.Duration
+
+	// failure is the last lookup that failed for a reason every other lookup
+	// shares, whatever it looked up: a save's adoption asks nothing while it
+	// is recent (liveStoragePrice).
+	failure priceListFailure
+}
+
+// priceListFailure is when a Price List lookup last failed for a reason
+// every other lookup shares (sharedFailure), and why; zero once a lookup
+// has succeeded since.
+type priceListFailure struct {
+	mu  sync.Mutex
+	at  time.Time
+	why pricingfallback.Reason
+}
+
+// sharedFailure reports whether a lookup that failed for why says every
+// other lookup would fail too: the Price List unreachable, or its
+// credentials denied it.
+func sharedFailure(why pricingfallback.Reason) bool {
+	return why == pricingfallback.ReasonUnreachable || why == pricingfallback.ReasonNoPermission
+}
+
+// note records a lookup that failed for why, at, its failure's time.
+func (f *priceListFailure) note(why pricingfallback.Reason, at time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.at, f.why = at, why
+}
+
+// clear records a lookup that succeeded: the Price List answers again.
+func (f *priceListFailure) clear() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.at, f.why = time.Time{}, ""
+}
+
+// recent is why the last shared failure failed, and whether it is recent
+// at now: less than pricelist.FailureRetryAfter before it, as long as a
+// failed lookup's price stays cached (cacheTTL).
+func (f *priceListFailure) recent(now time.Time) (pricingfallback.Reason, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.at.IsZero() || now.Sub(f.at) >= pricelist.FailureRetryAfter {
+		return "", false
+	}
+	return f.why, true
 }
 
 // fallBack caches price as key's, from the fallback table for f's reason, and
-// says so.
-func (pm *PricingManager) fallBack(cacheKey string, price float64, f pricingfallback.Fallback) {
+// says so. A failure every other lookup shares is noted (failure), unless
+// ctx, the lookup's, had ended: a cancelled command isn't a Price List that
+// fails.
+func (pm *PricingManager) fallBack(ctx context.Context, cacheKey string, price float64, f pricingfallback.Fallback) {
 	pm.logger.Debug("price from the fallback table", "class", f.Class, "component", f.Component, "reason", f.Reason, "error", f.Err)
+	if f.Err != nil && ctx.Err() == nil && sharedFailure(f.Reason) {
+		pm.failure.note(f.Reason, time.Now())
+	}
 	pm.warn(f)
 	pm.cache.mu.Lock()
 	defer pm.cache.mu.Unlock()
@@ -440,45 +492,66 @@ func (pm *PricingManager) getStoragePrice(ctx context.Context, storageClass conf
 	// Cache the fallback so a failing or unauthorized pricing API is not
 	// re-called on every single lookup (#657).
 	price = pm.getFallbackStoragePrice(storageClass)
-	pm.fallBack(cacheKey, price, f)
+	pm.fallBack(ctx, cacheKey, price, f)
 	return price, nil
 }
 
 // liveStoragePrice is class's storage price in region from the AWS Price
-// List, at list prices, asked under ctx, and whether the Price List gave one
-// above 0 (a price of 0 would make an entry free, erring low): false with
-// the API off, or when the lookup fails, which getStoragePrice warns of and
-// caches, so a failing Price List isn't asked again for each record (#657,
-// #1443). shared is whether it failed for a reason every other lookup shares:
-// the Price List unreachable (or ctx ended), or the credentials denied it.
-// A save's adoption prices a legacy record's rate with it (#1472, livePrices),
-// as an upload's own entry is priced.
-func (pm *PricingManager) liveStoragePrice(ctx context.Context, class config.StorageClass, region string) (price float64, ok, shared bool) {
+// List, at list prices, asked under ctx, and what the Price List answered
+// (liveAnswer): a save's adoption prices a legacy record's rate with it
+// (#1472, liveLookup), as an upload's own entry is priced.
+//   - livePriced: a price above 0 (a price of 0 would make an entry free,
+//     erring low), from the cache when it holds one.
+//   - liveLater: the Price List couldn't be reached (a network failure, a
+//     timeout, or ctx ending), which a later save may not meet.
+//   - liveNone, for good: the API is off, the credentials are denied it, or
+//     it lists no price for the region and class.
+//
+// A failed lookup's price is cached (getStoragePrice), so a failing Price
+// List isn't asked again for each record (#657, #1443), and once any lookup
+// has failed for a reason every other one shares (pm.failure), whatever it
+// looked up, nothing is asked until pricelist.FailureRetryAfter has passed
+// since that failure, or a lookup has succeeded.
+func (pm *PricingManager) liveStoragePrice(ctx context.Context, class config.StorageClass, region string) (float64, liveAnswer) {
 	if !pm.apiOn() {
-		return 0, false, false
+		return 0, liveNone
+	}
+	if cached, ok := pm.getCachedPrice(storageCacheKey(class, region)); !ok || cached.Source != "aws_api" {
+		if why, failing := pm.failure.recent(time.Now()); failing {
+			return 0, answerFor(why)
+		}
 	}
 	price, err := pm.getStoragePrice(ctx, class, region)
 	if err != nil { // getStoragePrice falls back rather than fail; an error is no live price either
-		return 0, false, false
+		return 0, liveNone
 	}
-	if pm.storagePriceSource(class, region) == "aws_api" && price > 0 {
-		return price, true, false
+	if pm.storagePriceSource(class, region) == "aws_api" {
+		if price > 0 {
+			return price, livePriced
+		}
+		return 0, liveNone
 	}
-	f := pm.cachedFallback(storageCacheKey(class, region))
-	shared = f != nil && f.Err != nil && (f.Reason == pricingfallback.ReasonUnreachable || f.Reason == pricingfallback.ReasonNoPermission)
-	return 0, false, shared
+	if f := pm.cachedFallback(storageCacheKey(class, region)); f != nil && f.Err != nil {
+		return 0, answerFor(f.Reason)
+	}
+	return 0, liveNone
+}
+
+// answerFor is what a lookup that failed for why answers adoption: liveLater
+// for a Price List that couldn't be reached, which may answer a later save,
+// and liveNone, for good, for every other reason (denied, or not listed).
+func answerFor(why pricingfallback.Reason) liveAnswer {
+	if why == pricingfallback.ReasonUnreachable {
+		return liveLater
+	}
+	return liveNone
 }
 
 // accrualPricer is the pricer adoption prices legacy records with, under
-// pm's contract, from the table; a save's adoption adds livePrices.
+// pm's contract, from the table; a save's adoption adds liveStoragePrice
+// (liveLookup).
 func (pm *PricingManager) accrualPricer() accrualPricer {
 	return accrualPricer{contract: pm.contract}
-}
-
-// livePrices is a save's adoption's source of live storage prices: the
-// Price List, through liveStoragePrice.
-func (pm *PricingManager) livePrices() *livePrices {
-	return &livePrices{lookup: pm.liveStoragePrice}
 }
 
 // storageCacheKey is getStoragePrice's cache key.
@@ -519,7 +592,7 @@ func (pm *PricingManager) getRequestPrice(ctx context.Context, requestType strin
 		f.Reason, f.Err = pricelist.FallbackReason(err), err
 	}
 	price = pm.getFallbackRequestPrice(requestType, storageClass)
-	pm.fallBack(cacheKey, price, f)
+	pm.fallBack(ctx, cacheKey, price, f)
 	return price, nil
 }
 
@@ -548,7 +621,7 @@ func (pm *PricingManager) getDataTransferPrice(ctx context.Context, transferType
 			f.Reason, f.Err = pricelist.FallbackReason(err), err
 		}
 		price = pricingfallback.InternetEgressUSDPerGB
-		pm.fallBack(cacheKey, price, f)
+		pm.fallBack(ctx, cacheKey, price, f)
 		return price, nil
 	default:
 		price = 0 // Uploads are free
@@ -648,7 +721,12 @@ func (pm *PricingManager) cacheTTL(price CachedPrice) time.Duration {
 	return pm.cache.duration
 }
 
+// setCachedPrice caches price as key's, from source. A live price ("aws_api")
+// is a lookup that succeeded: the Price List answers again (failure).
 func (pm *PricingManager) setCachedPrice(key string, price float64, source string) {
+	if source == "aws_api" {
+		pm.failure.clear()
+	}
 	pm.cache.mu.Lock()
 	defer pm.cache.mu.Unlock()
 

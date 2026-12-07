@@ -8,11 +8,12 @@ package cost
 //     legacy record first, then the entry.
 //   - A legacy record with no entry, which an older binary wrote, or whose
 //     entry's save failed, is adopted (adoptLegacy): on every load, in
-//     memory, priced from the fallback table (scaleFor), so a command that
-//     only reads asks the AWS Price List nothing; and with the next upload's
-//     save, which the store keeps, priced from the Price List where it
-//     prices the record's region and class (livePrices), else from the
-//     table.
+//     memory, priced from the fallback table (adoptedEntry), so a command
+//     that only reads asks the AWS Price List nothing; and with the next
+//     upload's save, which the store keeps, priced from the Price List where
+//     it prices the record's region and class (liveLookup), else from the
+//     table. A record the Price List can't price yet, as it can't be reached,
+//     is left for a later save (liveLater).
 //   - A record that leaves the legacy ledger keeps its entry, which is marked
 //     with what became of it (AccrualEntry.Left): trimmed into its project's
 //     carried totals (#1275), or gone uncarried (a release before v0.47.0
@@ -67,11 +68,28 @@ import (
 type accrualPricer struct {
 	contract *pricelist.Contract
 	// live is class's storage price in region from the AWS Price List, at
-	// list prices, and whether the Price List gave it: the source an upload's
-	// own entry is priced from (livePrices). nil prices from the table alone,
+	// list prices, and what the Price List answered: the source an upload's
+	// own entry is priced from (liveLookup). nil prices from the table alone,
 	// as a load's adoption does: only a save's asks the Price List.
-	live func(class config.StorageClass, region string) (float64, bool)
+	live func(class config.StorageClass, region string) (float64, liveAnswer)
 }
+
+// liveAnswer is what the AWS Price List answered a save's adoption, for a
+// region and class.
+type liveAnswer int
+
+const (
+	// liveNone is no price, for good: the Price List is off, its credentials
+	// are denied it, or it lists no price there. The record is adopted now,
+	// by the table's rules.
+	liveNone liveAnswer = iota
+	// livePriced is a price.
+	livePriced
+	// liveLater is no answer yet: the Price List couldn't be reached, or the
+	// save's context ended. The record is left for a later save to adopt,
+	// and the view prices it by the table's rules meanwhile, as a load does.
+	liveLater
+)
 
 // scale is how far adoption scales the table's prices for an entry: its
 // class's storage price, STANDARD's for the archive classes' overhead,
@@ -173,22 +191,48 @@ func (p accrualPricer) price(e *AccrualEntry, s scale, now time.Time) {
 // tableRegion is the region whose prices the fallback table holds.
 const tableRegion = "us-east-1"
 
-// adoptedEntry is the entry adoption makes for legacy record r at now: the
-// record's class, size and time (NewAccrualEntry), no object count (priced
-// as AssumedObjects), and its requests as RequestsToUpload counts them,
-// priced as scaleFor finds, and raised to the ledger's observed premiums
-// (prem, observedPremiums) where they show the record's region dearer, as
-// far as raise allows. The record's own list cost floors its first month
-// (floor), so an entry never accrues less for it than the legacy ledger
-// counted.
-func (p accrualPricer) adoptedEntry(r CostRecord, prem premiums, now time.Time) AccrualEntry {
+// adoptedEntry is the entry adoption makes for legacy record r at now, and
+// whether it makes one now: the record's class, size and time
+// (NewAccrualEntry), no object count (priced as AssumedObjects), and its
+// requests as RequestsToUpload counts them, at the table's prices. Its
+// monthly prices are then the first of these that applies, with k how much
+// dearer than the table the record was (dearer), and prem the ledger's
+// evidence of its region's prices (observedPremiums):
+//   - Where the Price List prices the record's region and class (liveScale),
+//     its storage prices, exactly, as an upload's own entry is priced: the
+//     evidence and k are left out of them, so no entry priced wrongly, and
+//     no request for objects beyond the count adoption assumes, raises them
+//     (the #1768 review, round 5). The requests are the table's (an
+//     upload's are the Price List's), and the monitoring fee is the table's,
+//     as an upload's is.
+//   - Where the Price List can't answer yet (liveLater), no entry: a later
+//     save adopts the record.
+//   - Else, outside us-east-1 (or with no region), every price scaled by k,
+//     and the storage prices raised to the evidence, as far as
+//     maxRegionalPremium (regional).
+//   - Else, in us-east-1, whose prices the table holds, the table's, raised
+//     to the evidence no further than k (raise).
+//
+// The record's own list cost floors its first month (floor), so an entry
+// never accrues less for it than the legacy ledger counted.
+func (p accrualPricer) adoptedEntry(r CostRecord, prem premiums, now time.Time) (AccrualEntry, bool) {
 	e := NewAccrualEntry(r, 0, AccrualRate{}, pricelist.Amount{}, AccrualAdopted)
 	p.price(&e, even(1), now)
 	recorded := recordedList(r)
 	k := dearer(&e, recorded)
-	p.price(&e, raise(p.scaleFor(&e, k), &e, prem, k), now)
+	s, answer := p.liveScale(&e)
+	switch {
+	case answer == liveLater:
+		return AccrualEntry{}, false
+	case answer == livePriced:
+	case e.Region != tableRegion:
+		s = regional(&e, prem, k)
+	default:
+		s = raise(even(1), &e, prem, k)
+	}
+	p.price(&e, s, now)
 	p.floor(&e, recorded)
-	return e
+	return e, true
 }
 
 // dearer is how much dearer than e's first month (firstMonth), priced from
@@ -201,71 +245,92 @@ func dearer(e *AccrualEntry, recorded float64) float64 {
 	return 1
 }
 
-// scaleFor is how far adoption scales the table's prices for e, priced from
-// the table, whose record was k times dearer than that (dearer):
-//   - Where the Price List prices e's region and class (live), its prices:
-//     the rate is exact, as an upload's own entry's is. Its requests are
-//     the table's (an upload's are the Price List's), and floor books what
-//     the record cost beyond; the monitoring fee is the table's, as an
-//     upload's is.
-//   - Else, for a record outside us-east-1 (or of no region), every price is
-//     scaled by k, so its first month is the record's. The table is
-//     us-east-1's, and nothing tells how much of that is the region's prices
-//     and how much requests for objects beyond the count adoption assumes, so
-//     this errs high: by about the region's premium at the default chunk
-//     size, and further with a small --chunk-size-mb, which makes many. A
-//     record a release priced from the table itself (its credentials had no
-//     pricing:GetProducts) is k = 1, at the table's prices, which can be
-//     below the region's.
-//   - Else (us-east-1) the table's.
-func (p accrualPricer) scaleFor(e *AccrualEntry, k float64) scale {
-	if s, ok := p.liveScale(e); ok {
-		return s
-	}
-	if e.Region != tableRegion {
-		return scaledTo(k)
-	}
-	return even(1)
-}
-
 // liveScale is the scale that prices e's storage at the Price List's prices
-// for its region, and whether the Price List gives them: its class's, and
+// for its region, and what the Price List answered: its class's, and
 // STANDARD's where the class has the overhead, each above 0 (a price of 0
-// would make the entry free, erring low). A class recorded as one CargoShip
-// doesn't model is priced from the table, erring high.
-func (p accrualPricer) liveScale(e *AccrualEntry) (scale, bool) {
+// would make the entry free, erring low, so it is no price). A record with no
+// region, or of a class recorded as one CargoShip doesn't model, asks nothing
+// and is priced from the table, erring high.
+func (p accrualPricer) liveScale(e *AccrualEntry) (scale, liveAnswer) {
 	if p.live == nil || e.RecordedClass != "" || e.Region == "" {
-		return scale{}, false
+		return scale{}, liveNone
 	}
-	ratio := func(class config.StorageClass) (float64, bool) {
+	ratio := func(class config.StorageClass) (float64, liveAnswer) {
 		table, _ := pricingfallback.StoragePriceErringHigh(class) // e.Class is a class the table models
-		price, ok := p.live(class, e.Region)
+		price, answer := p.live(class, e.Region)
+		switch {
+		case answer != livePriced:
+			return 0, answer
 		// table > 0 guards the division: the table prices every class above 0.
-		if !ok || !(price > 0) || table <= 0 {
-			return 0, false
+		case !(price > 0) || table <= 0:
+			return 0, liveNone
 		}
-		return price / table, true
+		return price / table, livePriced
 	}
-	storage, ok := ratio(e.Class)
-	if !ok {
-		return scale{}, false
+	storage, answer := ratio(e.Class)
+	if answer != livePriced {
+		return scale{}, answer
 	}
 	s := scale{storage: storage, standard: 1, monitoring: 1, requests: 1, source: RateLive}
 	if hasStandardOverhead(e.Class) {
-		if s.standard, ok = ratio(config.StorageClassStandard); !ok {
-			return scale{}, false
+		if s.standard, answer = ratio(config.StorageClassStandard); answer != livePriced {
+			return scale{}, answer
 		}
 	}
-	return s, true
+	return s, livePriced
+}
+
+// maxRegionalPremium is as far over the table's (us-east-1's) price the
+// ledger's evidence raises a storage price, in a region the Price List
+// doesn't price at adoption (regional): a bound on what any region charges
+// for any class, so one entry priced wrongly can't price every adoption in
+// its region and class many times over, for good (the #1768 review, round
+// 4: an entry priced ×50 made a record accrue ×28 its cost a year). This
+// repo's recorded Price List data is us-east-1's alone, so it is a constant,
+// one for every class, set on 2026-12-06 from AWS's published S3 storage
+// prices: the dearest commercial region, sa-east-1, charges about ×1.76
+// us-east-1's price for STANDARD ($0.0405 a GB-month against $0.023), and
+// the archive classes' premiums there are about as much (×1.75 GLACIER and
+// ×1.82 DEEP_ARCHIVE, the figures this package's tests use). ×2 bounds them
+// with room to spare. It hasn't been checked against the live Price List,
+// which no test here reaches; a region dearer than ×2 errs low by the rest.
+const maxRegionalPremium = 2.0
+
+// regional is the scale for e, outside us-east-1 (or of no region), when
+// the Price List doesn't price its region and class: every price scaled by
+// k, the record's cost over the table's (dearer), so its first month is the
+// record's, and its storage price, and STANDARD's for the archive overhead,
+// raised to the ledger's evidence of its region (prem) where that is
+// dearer, as far as maxRegionalPremium, never lowered. The table is
+// us-east-1's, and nothing tells how much of k is the region's prices and
+// how much requests for objects beyond the count adoption assumes, so k
+// errs high: by about the region's premium at the default chunk size, and
+// further with a small --chunk-size-mb, which makes many. And with requests
+// a small part of the record's cost (large objects), k is below the
+// region's premium, which the evidence makes up: a record a release priced
+// from the table itself (its credentials had no pricing:GetProducts) is k =
+// 1, and with no evidence keeps the table's prices, below the region's. A
+// storage price the evidence raised is named so: RateRegional.
+func regional(e *AccrualEntry, prem premiums, k float64) scale {
+	s := scaledTo(k)
+	if ev := min(prem.of(e.Region, e.Class), maxRegionalPremium); ev > s.storage {
+		s.storage, s.source = ev, RateRegional
+	}
+	if hasStandardOverhead(e.Class) {
+		s.standard = max(s.standard, min(prem.of(e.Region, config.StorageClassStandard), maxRegionalPremium))
+	}
+	return s
 }
 
 // raise is s with e's storage price, and STANDARD's for the archive
 // overhead, raised to the ledger's evidence of e's region (prem) where that
 // is dearer, never lowered, and raised no further than the most of s's own
-// price and k, the record's cost over the table's (dearer): one entry priced
-// wrongly would otherwise price every adoption in its region and class, for
-// good (the #1768 review, round 4: ×28 a year for evidence priced ×50). A
-// storage price the evidence raised is named so: RateRegional.
+// price and k, the record's cost over the table's (dearer). It prices a
+// record in us-east-1, whose prices the table holds, so evidence above them
+// is a price change since the table was verified, or an entry priced
+// wrongly: one such entry would otherwise price every adoption in the
+// region and class, for good. A storage price the evidence raised is named
+// so: RateRegional.
 func raise(s scale, e *AccrualEntry, prem premiums, k float64) scale {
 	if ev := min(prem.of(e.Region, e.Class), max(s.storage, k)); ev > s.storage {
 		s.storage, s.source = ev, RateRegional
@@ -349,7 +414,7 @@ func recordedList(r CostRecord) float64 {
 // at most. It errs high (§2.4): STANDARD, the dearest class CargoShip
 // uploads to, on the records' raw bytes, all of it from the first carried
 // record's time, as one object a record. The totals keep no region, so, as
-// for a record of none (scaleFor), every price is scaled by as much as the
+// for a record of none (regional), every price is scaled by as much as the
 // carried records were recorded dearer than that (carriedFloor), erring
 // high. Its id is the project's and the totals it was made between, so
 // every writer makes the same one.
@@ -441,7 +506,9 @@ func (l AccrualLedger) clone() AccrualLedger {
 
 // adoptLegacy returns l with the legacy ledger legacy adopted (§2.4), at now:
 //   - each record with no entry, and none its project's digest dropped, gets
-//     one (adoptedEntry);
+//     one (adoptedEntry), unless the Price List can't price it yet
+//     (liveLater): it is left for a later adoption, as a record written
+//     after the read would be;
 //   - an entry whose record is back in the legacy ledger is marked as there
 //     (Left cleared);
 //   - each project's records that have left the legacy ledger since adoption
@@ -469,7 +536,10 @@ func adoptLegacy(l AccrualLedger, legacy LedgerState, p accrualPricer, now time.
 		if have[id] || out.Digests[r.ProjectID].dropped(id) {
 			continue
 		}
-		e := p.adoptedEntry(r, prem, now)
+		e, ok := p.adoptedEntry(r, prem, now)
+		if !ok {
+			continue // the Price List can't price it yet: a later save adopts it
+		}
 		if e.Validate() != nil {
 			skipped = append(skipped, id)
 			continue
@@ -656,43 +726,36 @@ func applyOwnEntries(fresh AccrualLedger, own []AccrualEntry, legacy LedgerState
 	return out, nil
 }
 
-// livePrices is where a save's adoption takes live storage prices from: the
-// AWS Price List (lookup, PricingManager.liveStoragePrice), as an upload's
-// own entry is priced. A load's adoption takes none, so a command that only
-// reads asks nothing (the #1768 review, round 4: each region and class could
-// cost a load the Price List's timeout, every run). Once a lookup fails for
-// a reason every other one would share (the Price List unreachable, or its
+// liveLookup is where a save's adoption takes live storage prices from:
+// class's price in region from the AWS Price List, asked under ctx, and what
+// it answered (PricingManager.liveStoragePrice), as an upload's own entry is
+// priced. A load's adoption takes none, so a command that only reads asks
+// nothing (the #1768 review, round 4: each region and class could cost a
+// load the Price List's timeout, every run). Once any lookup of the
+// manager's, an upload's estimate's or an adoption's, has failed for a
+// reason every other one shares (the Price List unreachable, or its
 // credentials denied it), it asks nothing more until
-// pricelist.FailureRetryAfter has passed: a save that can't reach the Price List costs
-// one lookup and one warning, not one of each per region and class, and a
-// long-running process asks again later, as getStoragePrice does.
-type livePrices struct {
-	// lookup is class's storage price in region, asked under ctx, whether it
-	// was had, and whether it failed for a reason every lookup shares.
-	lookup func(ctx context.Context, class config.StorageClass, region string) (price float64, ok, shared bool)
+// pricelist.FailureRetryAfter has passed since that failure: a save that
+// can't reach the Price List costs no more lookups, and a long-running
+// process asks again later, as getStoragePrice does.
+type liveLookup func(ctx context.Context, class config.StorageClass, region string) (float64, liveAnswer)
 
-	mu    sync.Mutex
-	until time.Time // nothing is asked before it
-}
-
-// at is l's lookup under ctx, the save's context (the command's, which
-// Ctrl-C ends), as accrualPricer.live; nil, with no lookup, prices from the
-// table alone.
-func (l *livePrices) at(ctx context.Context) func(config.StorageClass, string) (float64, bool) {
-	if l == nil || l.lookup == nil {
+// at is l under ctx, the save's context, as accrualPricer.live: the
+// command's, which the agent's and a library caller's signal or deadline
+// ends (the CLI's upload covers only its run with its signal handler, so a
+// Ctrl-C during the save ends the process). Once ctx has ended it asks
+// nothing, and answers liveLater: a save cut short adopts nothing that
+// needs the Price List, and a later save does. nil, with no lookup, prices
+// from the table alone.
+func (l liveLookup) at(ctx context.Context) func(config.StorageClass, string) (float64, liveAnswer) {
+	if l == nil {
 		return nil
 	}
-	return func(class config.StorageClass, region string) (float64, bool) {
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		if time.Now().Before(l.until) {
-			return 0, false
+	return func(class config.StorageClass, region string) (float64, liveAnswer) {
+		if ctx.Err() != nil {
+			return 0, liveLater
 		}
-		price, ok, shared := l.lookup(ctx, class, region)
-		if shared {
-			l.until = time.Now().Add(pricelist.FailureRetryAfter)
-		}
-		return price, ok
+		return l(ctx, class, region)
 	}
 }
 
@@ -716,9 +779,9 @@ type accrualBook struct {
 	readLegacy func() (LedgerState, Token, error)
 	// pricer prices adoption from the table, with no live prices: a load's,
 	// and the view's. A save's adoption, which the store keeps, also takes
-	// live prices, from live under the save's context.
+	// live prices, from lookup under the save's context.
 	pricer accrualPricer
-	live   *livePrices
+	lookup liveLookup
 	logger *slog.Logger
 	// wait backs off between save attempts; nil is a backoff that stops at
 	// the store's context's end.
@@ -853,7 +916,8 @@ func (b *accrualBook) record(entries ...AccrualEntry) {
 // (errAccrualFromMirror). A save that fails is warned of (warn) and
 // returned, and the pending entries are kept for the next save; their
 // records are saved, and a later load adopts them meanwhile. Its adoption,
-// which the store keeps, takes live prices (b.live) under ctx.
+// which the store keeps, takes live prices (b.lookup) under ctx, and leaves a
+// record the Price List can't price yet for a later save (liveLater).
 func (b *accrualBook) save(ctx context.Context, first accrualRead, readErr error, saved *LedgerState) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -866,7 +930,7 @@ func (b *accrualBook) save(ctx context.Context, first accrualRead, readErr error
 		return b.failed(readErr)
 	}
 	pricer := b.pricer
-	pricer.live = b.live.at(ctx)
+	pricer.live = b.lookup.at(ctx)
 	written, err := saveAccrualMerged(b.store, &first, func(r accrualRead, attempt int) (AccrualLedger, error) {
 		if r.mirror {
 			return AccrualLedger{}, errAccrualFromMirror

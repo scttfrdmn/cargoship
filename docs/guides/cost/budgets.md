@@ -431,10 +431,8 @@ stored, and they are priced in the first of these ways that applies:
 - **The AWS Price List prices the record's region and class.** The monthly
   prices are the Price List's, as an upload's own entry is priced
   (`use_aws_pricing_api`, and `pricing:GetProducts` for the credentials), so
-  they are exact. The monitoring fee is cargoship's built-in table's, as it is
-  for an upload. Without `pricing:GetProducts`, or with the Price List out of
-  reach, the save warns once, asks nothing more for 15 minutes, and prices
-  each record in one of the ways below.
+  they are exact. Nothing else changes them. The monitoring fee is
+  cargoship's built-in table's, as it is for an upload.
 - **It doesn't, and the record is outside `us-east-1`** (or names no region).
   The built-in table holds only `us-east-1`'s prices. So when the record cost
   more than the table prices a month of its storage and its upload
@@ -442,19 +440,33 @@ stored, and they are priced in the first of these ways that applies:
   usually errs high: nothing tells how much of the difference was the
   region's prices and how much was requests for more objects than the table
   assumes. At the default chunk size that is about the region's premium; a
-  small `--chunk-size-mb` makes many objects, and raises it further. But a
-  record that its own machine priced from the table, because that machine
-  couldn't reach the Price List either, cost what the table prices it at.
-  Its entry keeps the table's prices, which can be below the region's.
+  small `--chunk-size-mb` makes many objects, and raises it further.
+  Where the ledger holds entries of the same region and class that an
+  upload priced from the Price List, the storage prices are raised to
+  theirs if that is more, up to twice the table's: no region charges more
+  than that. So a record that cost little more than the table prices it
+  (large objects, or a machine that priced it from the table because it
+  couldn't reach the Price List either) still gets its region's price. With
+  no such entry, it keeps the table's prices, which can be below the
+  region's.
 - **It doesn't, and the record is in `us-east-1`.** The monthly prices are
   the table's, erring high where the table can't price the class exactly.
+  The ledger's own entries can raise them, no further than what the record
+  cost scales them.
 
-The ledger's own entries, priced from the Price List in the record's region
-and class, can raise the monthly prices to theirs. They never lower them, and
-never raise them further than what the record cost scales them. In every
-case the entry's first calendar month costs at least what the record cost, at
-list prices: what the monthly prices and the requests don't reach is booked
-once, at the upload, as requests, so no later month books it again.
+In every case the entry's first calendar month costs at least what the
+record cost, at list prices: what the monthly prices and the requests don't
+reach is booked once, at the upload, as requests, so no later month books it
+again.
+
+When the save can't get an answer from the Price List, what happens depends
+on why. The save warns once either way, and asks nothing more for 15
+minutes after the failure.
+
+| The Price List | The record's entry |
+|---|---|
+| can't be reached (no network, a timeout, a reset connection), or the command was cancelled | Not stored yet: a later save stores it, when the Price List answers. Until then, every load counts the record as if it were priced from the table, as above. |
+| refuses the credentials (no `pricing:GetProducts`), is turned off (`use_aws_pricing_api: false`), or lists no price for the region and class | Made now, priced from the table as above, since a later save would get the same answer. |
 
 Records already folded into a carried-forward total become one entry for their
 project, priced as `STANDARD`. The totals keep no region, so, as for a record

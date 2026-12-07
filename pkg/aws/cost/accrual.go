@@ -89,15 +89,15 @@ const (
 	// it has no price for (pricingfallback.StoragePriceErringHigh), which
 	// errs high.
 	RateHighest = "highest"
-	// RateRegional is an adopted record's price scaled from its record's
-	// cost or the ledger's evidence, not taken from the AWS Price List or
-	// the table as it is. A record outside us-east-1 (the table's region)
-	// that the Price List didn't price, and that cost more than the table
-	// prices it at, is scaled as far as it was dearer, erring high. And a
-	// price is raised as far as the ledger's entries priced from the Price
-	// List show its region's dearer (observedPremiums), no further than its
-	// record's cost scales the table's, whether that ends above the table's
-	// price or below it.
+	// RateRegional is the price of an adopted record the AWS Price List
+	// didn't price, scaled from the table's by its record's cost or the
+	// ledger's evidence. A record outside us-east-1 (the table's region)
+	// that cost more than the table prices it at is scaled as far as it was
+	// dearer, erring high, and its storage price raised as far as the
+	// ledger's entries priced from the Price List show its region's dearer
+	// (observedPremiums), up to maxRegionalPremium. A record in us-east-1 is
+	// raised by them no further than its record's cost scales the table's.
+	// A price the Price List gives is RateLive, whatever the evidence.
 	RateRegional = "regional"
 )
 

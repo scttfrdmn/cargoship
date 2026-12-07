@@ -193,7 +193,13 @@ func filterValue(in *pricing.GetProductsInput, field string) string {
 //     scaled-up storage rate (the #1768 review, round 2: ×1.19 to ×5.88 over
 //     a year).
 //   - Where it doesn't, every price is scaled up to the record's cost, which
-//     errs high, and never below the evidence (round 3).
+//     errs high, and the storage prices are never below the evidence (round
+//     3), however small a part of the record's cost its requests were (the
+//     #1768 review, round 5: capped at the record's cost, sa-east-1 GLACIER
+//     and DEEP_ARCHIVE accrued ×0.62 to ×0.92 with their price in the
+//     ledger).
+//   - The evidence is left out of a price the Price List gives: an entry
+//     priced ×50 leaves the rate the Price List's (round 5).
 func TestAdoptLegacy_KeepsTheRecurringRate(t *testing.T) {
 	t.Cleanup(pricingfallback.SetWarningOutput(io.Discard))
 	listed := regionalPricingClient{
@@ -203,18 +209,26 @@ func TestAdoptLegacy_KeepsTheRecurringRate(t *testing.T) {
 	for _, region := range []string{"us-west-2", "sa-east-1"} {
 		for _, tt := range []struct {
 			class   config.StorageClass
+			size    int64
 			objects int64
 		}{
-			{config.StorageClassStandard, 1000},
-			{config.StorageClassGlacier, 1000},
-			{config.StorageClassDeepArchive, 100},
-			{config.StorageClassDeepArchive, 1000},
+			{config.StorageClassStandard, gib, 1000},
+			{config.StorageClassGlacier, gib, 1000},
+			{config.StorageClassDeepArchive, gib, 100},
+			{config.StorageClassDeepArchive, gib, 1000},
+			// The default chunking (64 MiB parts: 1600 objects for 100 GiB),
+			// and the objects adoption assumes (AssumedObjects: 1024), where
+			// requests are a small part of the cost. Fewer objects than it
+			// assumes err high, by the requests and overhead it assumes.
+			{config.StorageClassGlacier, 100 * gib, 1600},
+			{config.StorageClassDeepArchive, 100 * gib, 1600},
+			{config.StorageClassDeepArchive, 100 * gib, 1024},
 		} {
-			t.Run(fmt.Sprintf("%s/%s/%d", region, tt.class, tt.objects), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/%s/%dGiB/%d", region, tt.class, tt.size/gib, tt.objects), func(t *testing.T) {
 				store, sibling := localTestStore(t)
 				m := testManager(t, store, nil)
 				m.pricingMgr.config.UseAWSPricingAPI, m.pricingMgr.pricingAPI = true, listed
-				usage := []ClassUsage{{StorageClass: tt.class, SizeBytes: gib, Objects: tt.objects}}
+				usage := []ClassUsage{{StorageClass: tt.class, SizeBytes: tt.size, Objects: tt.objects}}
 				require.NoError(t, m.RecordCompletedUploadByClass(context.Background(), "up", usage, region, "up", "p", nil))
 				records := m.reporter.SnapshotRecords()
 				require.Len(t, records, 1)
@@ -224,31 +238,47 @@ func TestAdoptLegacy_KeepsTheRecurringRate(t *testing.T) {
 				evidence := own
 				evidence.ID, evidence.UploadID = "evidence", "evidence"
 				year := func(e AccrualEntry) float64 { return e.Cost(e.Start, e.Start.AddDate(1, 0, 0)).Total().ListCost }
-				adopt := func(p accrualPricer) AccrualEntry {
+				adopt := func(p accrualPricer, evidence AccrualEntry) AccrualEntry {
 					got, _ := adoptLegacy(AccrualLedger{Entries: []AccrualEntry{evidence}}, LedgerState{Records: records}, p, adoptNow)
 					e := entriesByID(t, got)[AccrualID(records[0])]
 					require.Equal(t, AccrualAdopted, e.Origin)
-					assert.InDelta(t, records[0].Amount().ListCost, firstMonthList(e), 1e-12, "its first month books what the record cost")
+					assert.GreaterOrEqual(t, firstMonthList(e), records[0].Amount().ListCost-1e-12, "its first month books what the record cost at least")
 					return e
 				}
+				live := accrualPricer{contract: m.pricingMgr.contract, live: m.accrual.lookup.at(context.Background())}
 
 				t.Run("the Price List answers", func(t *testing.T) {
-					adopted := adopt(accrualPricer{contract: m.pricingMgr.contract, live: m.accrual.live.at(context.Background())})
+					adopted := adopt(live, evidence)
 					ratio := year(adopted) / year(own)
 					t.Logf("a year: adopted %.6f, from the record %.6f (×%.3f)", year(adopted), year(own), ratio)
 					assert.Equal(t, RateLive, adopted.Rate.Source)
+					assert.InDelta(t, records[0].Amount().ListCost, firstMonthList(adopted), 1e-12, "its first month books what the record cost")
 					assert.InDelta(t, own.Rate.List, adopted.Rate.List, 1e-15, "the storage rate the record was priced at, not scaled up")
 					assert.InDelta(t, own.Rate.StandardList, adopted.Rate.StandardList, 1e-15, "and the overhead's")
 					assert.LessOrEqual(t, ratio, 1+1e-9, "no more than the entry recorded with it")
 					assert.GreaterOrEqual(t, ratio, 0.94, "the archive overhead of the objects beyond the assumed count is booked in the first month only")
 				})
+				t.Run("the Price List answers, and an entry priced ×50", func(t *testing.T) {
+					bogus := evidence
+					bogus.Rate.List = 50 * pricingfallback.StoragePrice(tt.class)
+					adopted := adopt(live, bogus)
+					assert.Equal(t, own.Rate.List, adopted.Rate.List, "the Price List's price, exactly")
+					assert.Equal(t, own.Rate.StandardList, adopted.Rate.StandardList)
+					assert.Equal(t, RateLive, adopted.Rate.Source)
+					assert.LessOrEqual(t, year(adopted)/year(own), 1+1e-9)
+				})
 				t.Run("it doesn't", func(t *testing.T) {
-					adopted := adopt(accrualPricer{contract: m.pricingMgr.contract})
+					adopted := adopt(accrualPricer{contract: m.pricingMgr.contract}, evidence)
 					ratio := year(adopted) / year(own)
 					t.Logf("a year: adopted %.6f, from the record %.6f (×%.3f)", year(adopted), year(own), ratio)
-					assert.Equal(t, RateRegional, adopted.Rate.Source)
-					assert.GreaterOrEqual(t, adopted.Rate.List, own.Rate.List, "never below the evidence")
-					assert.GreaterOrEqual(t, ratio, 1.0, "errs high")
+					source := RateTable // us-west-2's prices are the table's: a record that cost no more is priced so
+					if adopted.Rate.List > pricingfallback.StoragePrice(tt.class) {
+						source = RateRegional
+					}
+					assert.Equal(t, source, adopted.Rate.Source)
+					assert.Equal(t, region == "sa-east-1" || ratio > 1, source == RateRegional, "scaled or raised, or the test tests nothing")
+					assert.GreaterOrEqual(t, adopted.Rate.List, own.Rate.List-1e-15, "never below the evidence")
+					assert.GreaterOrEqual(t, ratio, 0.99, "the region's price, or the record's cost over the table's where that is more")
 				})
 			})
 		}
