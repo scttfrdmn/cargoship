@@ -498,7 +498,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		return key, err
 	}
 	if resumeMode {
-		if found, err = findCreateResume(ctx, s3Client, bucket, prefix, sourceDirs[0], pipelineConfig.ResumeUploadID); err != nil {
+		if found, err = findCreateResume(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, sourceDirs[0], pipelineConfig.ResumeUploadID); err != nil {
 			return err
 		}
 		// #1786 review round 6: an upload that already completed is settled
@@ -1003,11 +1003,15 @@ type createResumeFound struct {
 // manifest under bucket/prefix. Either of another source or destination than
 // source to bucket/prefix is refused, as the pipeline would refuse it
 // (pipeline.ResumeTargetMismatch, #1435); either that can't be read is an
-// error, not "none".
-func findCreateResume(ctx context.Context, client *s3.Client, bucket, prefix, source, id string) (*createResumeFound, error) {
+// error, not "none". The local state is saved at once (keepResumedState),
+// with a failure warned of on warn.
+func findCreateResume(ctx context.Context, warn io.Writer, client *s3.Client, bucket, prefix, source, id string) (*createResumeFound, error) {
 	local, err := localResumeState(id, source, bucket, prefix)
 	if err != nil {
 		return nil, err
+	}
+	if local != nil && !local.IsComplete() {
+		keepResumedState(warn, local) // #1924 review round 3
 	}
 	m, err := manifest.DownloadPartialManifestFromS3(ctx, client, bucket, prefix, id)
 	switch {

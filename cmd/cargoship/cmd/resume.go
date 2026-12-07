@@ -75,6 +75,7 @@ Each state file contains upload progress, configuration, and file hashes.
 				fmt.Println("\n✅ This upload already completed — nothing to resume.")
 				return nil
 			}
+			keepResumedState(cmd.ErrOrStderr(), state)
 
 			// #1459: security.require_encryption, which upload and sync enforce
 			// (#989), was ignored here, so an upload started without a key was
@@ -1261,6 +1262,21 @@ func newResumePipelineConfig(state *resume.UploadState, s3Client *s3.Client, kms
 	// #1825: the access times the first run tiered its files by.
 	pipeline.KeepRecordedAccesses(cfg.TierSelector, state)
 	return cfg
+}
+
+// keepResumedState saves st, the state of the upload a resume has just
+// loaded, so its last save is the resume's start (#1924 review round 3). A
+// ghostship agent leaves alone a failed cycle's state saved within
+// retireQuietPeriod. A resume saves its state next only at its pipeline's
+// first stored chunk or 30-second tick, after its checks, its budget gate and
+// the download of its partial manifest, so an agent cycle that completed in
+// between removed the state, and its parent snapshot, under the resume. A
+// save that fails is a warning on w, as the pipeline's are.
+func keepResumedState(w io.Writer, st *resume.UploadState) {
+	if err := resume.SaveState(st); err != nil {
+		_, _ = fmt.Fprintf(w, "⚠️  Warning: could not save upload %s's resume state as the resume starts: %v\n",
+			st.UploadID, err)
+	}
 }
 
 func displayUploadInfo(state *resume.UploadState) {

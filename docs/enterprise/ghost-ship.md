@@ -1184,27 +1184,40 @@ states itself ([#1907](https://github.com/scttfrdmn/cargoship/issues/1907)):
 - **Cycles keep failing.** The agent keeps the states of the newest 3 and removes the
   older ones. At the default 5-minute interval, a failed cycle's state goes about 15
   minutes later, after 3 newer failures, or at the next cycle that completes.
-- **A state saved in the last 15 minutes is kept** either way. A resume that is running
-  saves its state every 30 seconds, so the agent never removes a state under it.
+- **A state saved in the last 15 minutes is kept** either way. A resume saves the state as
+  soon as it loads it, then again as its upload goes, at least every 30 seconds, so an
+  agent that keeps running leaves it alone. That is no lock. The save time is the host's
+  wall clock, so a clock that steps forward by more than 15 minutes (an NTP correction, or
+  a NAS that boots with a stale clock and then sets it) makes a fresh save look old. Stop
+  the agent while you list or resume its states, as below.
+- **A watch path whose cycles no longer run keeps its states.** The agent retires a watch
+  path's states only after that path's own cycles. A state stays held until you remove it
+  with `cargoship resume clean <upload-id>` when its watch path:
+  - was removed from the config, or moved;
+  - can't start a cycle, such as a `follow_root_symlink` link that no longer resolves to
+    its pinned directory.
+
+  That is up to about 3 states a path, the ones the bound left.
 
 `fleet status` counts the states the agent holds under `HELD`, and `--json` has the count
 as `failed_cycle_states`.
 
 To resume a failed cycle, do it before a later cycle of its watch path completes. Stop the
-agent while you resume, so that no cycle of that watch path runs meanwhile. From the
-directory with the bundle's `compose.yaml`:
+agent before you list the states, so that none is removed, and no cycle of that watch path
+runs, until you have resumed. From the directory with the bundle's `compose.yaml`:
 
 ```bash
 docker compose stop ghostship
+docker compose run --rm ghostship resume list
 docker compose run --rm ghostship resume <upload-id>
 docker compose start ghostship
 ```
 
 The image's entrypoint is `cargoship`, so `docker compose run --rm ghostship resume <id>`
-runs `cargoship resume <id>`. It runs with the service's volumes and credentials. Restart
-the agent with `start`: the service has `restart: unless-stopped`, so a stopped agent stays
-stopped. List the states the agent holds with
-`docker compose run --rm ghostship resume list`.
+runs `cargoship resume <id>`. It runs with the service's volumes and credentials.
+`resume list` shows the states the agent holds, with each one's upload ID. Restart the
+agent with `start`: the service has `restart: unless-stopped`, so a stopped agent stays
+stopped.
 
 The uploads whose states it removed are **unfinished**. They have no final manifest, and
 their objects stay billed until they are deleted. The heartbeat reports them:
