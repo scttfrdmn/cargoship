@@ -189,12 +189,7 @@ func uploadCompletedHolds(settings *config.FileSettings, done *pipeline.Complete
 	return completedHolds{
 		unchanged: func(*manifest.Manifest) error { return completedKept(settings, state, asked, answered) },
 		superseding: func(stored *manifest.Manifest) error {
-			err := supersedeEncryption(storedEncryption(done, prefix, stored, state), asked.encryption, "", absPath)
-			if err != nil && answered {
-				return fmt.Errorf("%w. Answering no to the prompt starts a new upload instead, which takes only this "+
-					"run's flags", err)
-			}
-			return err
+			return supersedeEncryption(storedEncryption(done, prefix, stored, state), asked.encryption, "", absPath, answered)
 		},
 	}
 }
@@ -283,12 +278,23 @@ func storedEncryption(done *pipeline.CompletedUploadError, prefix string, stored
 // new upload of an --encrypt-manifest upload would always write the manifest
 // in plaintext, and is refused whatever the flags. The refusal names
 // `cargoship upload`, which takes it.
-func supersedeEncryption(was *resume.UploadState, f encryptionFlags, by, absPath string) error {
+//
+// Round 7b: a run that names a key and not --encrypt-manifest, of an
+// --encrypt-manifest upload, would write the manifest in plaintext too, so it
+// is refused, naming the flag; --encrypt-manifest=false is the run's own
+// choice. answered is set when the user answered "yes" at the resume prompt,
+// passing no --resume: the refusal says "resuming", and that answering no
+// starts the new upload.
+func supersedeEncryption(was *resume.UploadState, f encryptionFlags, by, absPath string, answered bool) error {
 	if was.KMSKeyID == "" && !was.EncryptManifest {
 		return nil
 	}
-	what := fmt.Sprintf("upload %s already completed, stored with %s, and %s changed since, so --resume starts a new "+
-		"upload", was.UploadID, describeEncryption(was), absPath)
+	starts, without := "--resume starts", "run the command without --resume"
+	if answered {
+		starts, without = "resuming it starts", "answer no to the prompt"
+	}
+	what := fmt.Sprintf("upload %s already completed, stored with %s, and %s changed since, so %s a new upload",
+		was.UploadID, describeEncryption(was), absPath, starts)
 	if by == resumeByCreate {
 		switch {
 		case was.EncryptManifest:
@@ -301,29 +307,31 @@ func supersedeEncryption(was *resume.UploadState, f encryptionFlags, by, absPath
 			return nil
 		}
 		return fmt.Errorf("%w: %s, and this run names no KMS key for it, so it would be stored without one. Pass "+
-			"--kms-key-id %s to store it encrypted as before, or run the command without --resume to start an "+
-			"unencrypted new upload", ErrUsage, what, was.KMSKeyID)
+			"--kms-key-id %s to store it encrypted as before, or %s to start an unencrypted new upload",
+			ErrUsage, what, was.KMSKeyID, without)
 	}
-	if f.keySet || f.manifestSet {
-		return nil
+	named := f.keySet || f.kmsKeyID != "" // a key, --kms-key-id "" included
+	var dropped, pass []string
+	if was.KMSKeyID != "" && !named && !f.manifestSet {
+		dropped, pass = append(dropped, "without a KMS key"), append(pass, "--kms-key-id "+was.KMSKeyID)
 	}
-	var dropped []string
-	if was.KMSKeyID != "" && f.kmsKeyID == "" {
-		dropped = append(dropped, "without a KMS key")
-	}
-	if was.EncryptManifest && !f.encryptManifest {
+	if was.EncryptManifest && !f.manifestSet {
 		dropped = append(dropped, "with its manifest, which lists every file's path, in plaintext")
+		if len(pass) == 0 && !named {
+			pass = append(pass, "--kms-key-id "+keyOrPlaceholder(was.KMSKeyID))
+		}
+		pass = append(pass, "--encrypt-manifest")
 	}
 	if len(dropped) == 0 {
 		return nil
 	}
-	flags := "--kms-key-id " + keyOrPlaceholder(was.KMSKeyID)
-	if was.EncryptManifest {
-		flags += " --encrypt-manifest"
+	names := "no encryption for it"
+	if named {
+		names = "no --encrypt-manifest"
 	}
-	return fmt.Errorf("%w: %s, and this run names no encryption for it, so it would be stored %s. Pass %s to store "+
-		"it encrypted as before, or run the command without --resume to start an unencrypted new upload",
-		ErrUsage, what, strings.Join(dropped, " and "), flags)
+	return fmt.Errorf("%w: %s, and this run names %s, so it would be stored %s. Pass %s to store it "+
+		"encrypted as before, or %s to start an unencrypted new upload",
+		ErrUsage, what, names, strings.Join(dropped, " and "), strings.Join(pass, " "), without)
 }
 
 // keyOrPlaceholder is key, or KEY when it is empty, for a command to suggest.

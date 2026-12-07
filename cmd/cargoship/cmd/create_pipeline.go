@@ -534,7 +534,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 				superseding: func(stored *manifest.Manifest) error {
 					return supersedeEncryption(storedEncryption(done, prefix, stored, local), encryptionFlags{
 						kmsKeyID: kmsKeyID, keySet: cmd.Flags().Changed("kms-key-id"), configKeyID: settings.KMSKeyID,
-					}, resumeByCreate, sourceDirs[0])
+					}, resumeByCreate, sourceDirs[0], false)
 				},
 			})
 			if serr != nil {
@@ -554,6 +554,17 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			if err := requireEncryption(settings, kmsKeyID, "create upload"); err != nil {
 				return err
 			}
+			// Round 7b (c): the completed upload stays changed since, so a
+			// later run that names it starts another new upload, every time.
+			// The new upload's ID is chosen here, so it can be named first.
+			newID, err := manifest.NewUploadID(time.Now())
+			if err != nil {
+				return err
+			}
+			pipelineConfig.UploadID = newID
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  --resume: upload %s is complete, and %s changed since it, so this "+
+				"run stores it as new upload %s. A later run with --upload-id %s starts another new upload, every time: "+
+				"run it with --upload-id %s instead.\n", done.UploadID, sourceDirs[0], newID, done.UploadID, newID)
 		}
 	}
 	if resumeMode {

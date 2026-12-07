@@ -59,6 +59,9 @@ func TestResume_AChangedCompletedEncryptedUploadKeepsItsEncryption(t *testing.T)
 			usage: "create upload would write in plaintext: it takes no --encrypt-manifest. Run `cargoship upload"},
 		{name: "create upload --resume --kms-key-id, --encrypt-manifest", create: true, encryptManifest: true, withKey: true,
 			usage: "it takes no --encrypt-manifest"},
+		// Round 7b (a): a key named without --encrypt-manifest.
+		{name: "upload --resume --kms-key-id, a KMS key and --encrypt-manifest", encryptManifest: true, withKey: true,
+			usage: "names no --encrypt-manifest, so it would be stored with its manifest, which lists every file's path, in plaintext"},
 		{name: "upload --resume --kms-key-id", withKey: true},
 		{name: "create upload --resume --kms-key-id", create: true, withKey: true},
 		{name: "upload --resume, storage.kms_key_id", configKey: true},
@@ -217,6 +220,24 @@ func TestCreateUploadResume_ACompletedUploadWithNoLocalState(t *testing.T) {
 			assert.NotContains(t, out, "local resume state is removed", "there was none")
 			other, holds := e.otherUpload(t, prefix, id, "new-tonight.dat")
 			assert.True(t, holds, "new upload %s stores new-tonight.dat", other)
+			newUploadNamed(t, e, src, prefix, id, other, out)
 		})
 	}
+}
+
+// newUploadNamed pins #1786 review round 7b (c): `create upload --resume
+// --upload-id id` that started new upload other, since its directory changed
+// since id completed, says so, loudly: id stays changed, so a later run with
+// --upload-id id starts another new upload, every time. It names other, and a
+// run with --upload-id other finds it completed, with nothing to do.
+func newUploadNamed(t *testing.T, e *uploadEmulator, src, prefix, id, other, out string) {
+	t.Helper()
+	// src as named: macOS's temp dir is under a link the run may resolve.
+	assert.Contains(t, out, "upload "+id+" is complete, and ")
+	assert.Contains(t, out, " changed since it, so this run stores it as new upload "+other)
+	assert.Contains(t, out, "A later run with --upload-id "+id+" starts another new upload, every time: run it with "+
+		"--upload-id "+other+" instead")
+	again, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", other)
+	require.NoError(t, err, again)
+	assert.Contains(t, again, "Upload "+other+" already completed — nothing to resume")
 }

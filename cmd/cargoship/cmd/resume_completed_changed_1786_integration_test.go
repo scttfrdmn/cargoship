@@ -97,6 +97,9 @@ func TestResume_ACompletedUploadOfAChangedSourceIsUploadedAgain(t *testing.T) {
 			other, holds := e.otherUpload(t, prefix, id, "new-tonight.dat")
 			assert.True(t, holds, "new upload %s stores new-tonight.dat", other)
 			assert.False(t, resume.StateExists(id), "the new upload supersedes the completed one's state")
+			if strings.HasPrefix(c.name, "create") {
+				newUploadNamed(t, e, src, prefix, id, other, out) // #1786 review round 7b (c)
+			}
 		})
 	}
 }

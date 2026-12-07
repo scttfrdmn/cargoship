@@ -39,7 +39,13 @@ func TestSupersedeEncryption(t *testing.T) {
 		{"--encrypt-manifest, the config file's key", sealed, encryptionFlags{kmsKeyID: "alias/file", configKeyID: "alias/file"}, "",
 			[]string{"it would be stored with its manifest, which lists every file's path, in plaintext"}},
 		{"--encrypt-manifest, --encrypt-manifest", sealed, encryptionFlags{encryptManifest: true, manifestSet: true}, "", nil},
-		{"--encrypt-manifest, --kms-key-id", sealed, encryptionFlags{kmsKeyID: k, keySet: true}, "", nil},
+		// Round 7b (a): a key named without --encrypt-manifest would write the
+		// manifest in plaintext.
+		{"--encrypt-manifest, --kms-key-id", sealed, encryptionFlags{kmsKeyID: k, keySet: true}, "",
+			[]string{"this run names no --encrypt-manifest, so it would be stored with its manifest, which lists every " +
+				"file's path, in plaintext. Pass --encrypt-manifest to store"}},
+		{"--encrypt-manifest, --kms-key-id --encrypt-manifest=false", sealed,
+			encryptionFlags{kmsKeyID: k, keySet: true, manifestSet: true}, "", nil},
 		{"create, a KMS key, no flags", keyed, encryptionFlags{}, resumeByCreate,
 			[]string{"names no KMS key for it, so it would be stored without one. Pass --kms-key-id " + k}},
 		{"create, a KMS key, --kms-key-id", keyed, encryptionFlags{kmsKeyID: "alias/other", keySet: true}, resumeByCreate, nil},
@@ -50,7 +56,7 @@ func TestSupersedeEncryption(t *testing.T) {
 				"Run `cargoship upload /src s3://b/p --kms-key-id " + k + " --encrypt-manifest`"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := supersedeEncryption(tc.was, tc.f, tc.by, "/src")
+			err := supersedeEncryption(tc.was, tc.f, tc.by, "/src", false)
 			if tc.want == nil {
 				assert.NoError(t, err)
 				return
@@ -64,6 +70,28 @@ func TestSupersedeEncryption(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestUploadCompletedHolds_AnAnsweredPromptIsNoResumeFlag pins #1786 review
+// round 7b (d): a run that answered "yes" at the resume prompt passed no
+// --resume, so its refusal says "resuming", and that answering no starts the
+// unencrypted new upload. It said "--resume starts a new upload", and to run
+// without --resume.
+func TestUploadCompletedHolds_AnAnsweredPromptIsNoResumeFlag(t *testing.T) {
+	done := &pipeline.CompletedUploadError{UploadID: "u", Bucket: "b", Key: "p/uploads/u/manifest.json.gz"}
+	keyed := &resume.UploadState{UploadID: "u", Bucket: "b", Prefix: "p", KMSKeyID: "alias/stored"}
+	asked := resumeAsked{changed: func(string) bool { return false }}
+	err := uploadCompletedHolds(nil, done, keyed, asked, "p", "/src", true).superseding(&manifest.Manifest{})
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrUsage), "exit 2: %v", err)
+	assert.ErrorContains(t, err, "/src changed since, so resuming it starts a new upload")
+	assert.ErrorContains(t, err, "or answer no to the prompt to start an unencrypted new upload")
+	assert.NotContains(t, err.Error(), "--resume")
+
+	err = uploadCompletedHolds(nil, done, keyed, asked, "p", "/src", false).superseding(&manifest.Manifest{})
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "/src changed since, so --resume starts a new upload")
+	assert.ErrorContains(t, err, "or run the command without --resume to start an unencrypted new upload")
 }
 
 // TestStoredEncryption: what a completed upload was stored with is what its
