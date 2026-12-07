@@ -10,6 +10,7 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -91,7 +92,55 @@ func TestRestore_SaysOnStderrWhenItReadsATargetsBackslashAsASeparator(t *testing
 	data, err := os.ReadFile(filepath.Join(dest, "sub", "y.txt"))
 	require.NoError(t, err)
 	assert.Equal(t, "cargoship-test 1836 y\n", string(data))
-	assert.Contains(t, stderr.String(), `Restored sub\y.txt as `)
-	assert.Contains(t, stderr.String(), "sub/y.txt: no file is named so as written, so its \\ was read as a separator")
+	// Round 3: by the path it was written at here, not the uploading host's.
+	assert.Contains(t, stderr.String(), `Restored sub\y.txt as `+filepath.Join(dest, "sub", "y.txt")+
+		": no file is named so as written, so its \\ was read as a separator")
 	assert.NotContains(t, stdout, "no file is named so as written", "on stderr, not stdout")
+}
+
+// TestRestoreAndDownload_SayWhenTheyReadATargetsBackslashAsASeparator
+// (#1886 review round 3): `restore --dry-run` returned before it said which
+// file it took a `\` target for, and `download --files` resolves its targets
+// before it restores them by their recorded paths, so neither said it. Each
+// now says so on stderr, by the path under the output directory.
+func TestRestoreAndDownload_SayWhenTheyReadATargetsBackslashAsASeparator(t *testing.T) {
+	if filepath.Separator != '/' {
+		t.Skip(`on Windows, \ is a separator`)
+	}
+	e := newUploadEmulator(t)
+	src := writeSourceTree(t, map[string]string{"top.txt": "cargoship-test 1886 top\n", "sub/y.txt": "cargoship-test 1886 y\n"})
+	out, err := e.upload(t, src, "slashed")
+	require.NoError(t, err, out)
+	id := uploadIDFromKeys(t, "slashed", e.keys(t, "slashed"))
+	url := "s3://" + e.bucket + "/slashed/uploads/" + id + "/"
+	run := func(t *testing.T, c *cobra.Command, args ...string) (stdout, stderr string) {
+		t.Helper()
+		var errw bytes.Buffer
+		c.SetArgs(append(args, "--region", testRegion))
+		c.SetErr(&errw)
+		c.SilenceUsage = true
+		var err error
+		stdout = captureStdout(t, func() { err = c.Execute() })
+		require.NoError(t, err, "%s\n%s", stdout, errw.String())
+		return stdout, errw.String()
+	}
+	const note = ": no file is named so as written, so its \\ was read as a separator"
+
+	dest := t.TempDir()
+	stdout, stderr := run(t, NewRestoreCmd(), url, dest, "--file", `sub\y.txt`, "--dry-run")
+	assert.Contains(t, stderr, `Would restore sub\y.txt as `+filepath.Join(dest, "sub", "y.txt")+note)
+	assert.NotContains(t, stdout, "no file is named so as written")
+	assert.NoFileExists(t, filepath.Join(dest, "sub", "y.txt"), "a dry run")
+
+	stdout, stderr = run(t, NewDownloadCmd(), url, dest, "--files", `sub\y.txt`, "--dry-run")
+	assert.Contains(t, stderr, `Would download sub\y.txt as `+filepath.Join(dest, "sub", "y.txt")+note)
+	assert.NotContains(t, stdout, "no file is named so as written")
+
+	stdout, stderr = run(t, NewDownloadCmd(), url, dest, "--files", `sub\y.txt,top.txt`)
+	data, err := os.ReadFile(filepath.Join(dest, "sub", "y.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "cargoship-test 1886 y\n", string(data))
+	assert.Contains(t, stderr, `Downloaded sub\y.txt as `+filepath.Join(dest, "sub", "y.txt")+note)
+	assert.NotContains(t, stderr, "top.txt", "only the target read slashed")
+	assert.NotContains(t, stdout, "no file is named so as written")
 }
