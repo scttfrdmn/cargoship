@@ -54,8 +54,9 @@ func TestMigrate_BeforeUploadGatesTheUpload(t *testing.T) {
 				SkipValidation: true, Quiet: true,
 			})
 			assert.EqualValues(t, len("cargoship-test aaaa")+len("cargoship-test bbbbbbbb"), got, "the hook gets the extracted bytes")
-			// #1294: two small files are stored directly, one object each.
-			assert.EqualValues(t, 2, gotObjects, "the hook gets the objects a direct upload stores")
+			// #1294 counted the objects a direct upload stores, one a file.
+			// #1811: migrate always packs into chunks, so it stores none.
+			assert.EqualValues(t, 0, gotObjects, "the hook gets no object count: a chunk count is not known before the upload")
 
 			out, lerr := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(migrateBucket), Prefix: aws.String(prefix + "/")})
 			require.NoError(t, lerr)
@@ -68,7 +69,8 @@ func TestMigrate_BeforeUploadGatesTheUpload(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, res.Success, "errors: %v", res.Errors)
 			assert.NotEmpty(t, out.Contents)
-			assert.EqualValues(t, 2, res.ObjectsStored, "the result counts the objects stored, for the budget recorder")
+			assert.Positive(t, res.ChunksCreated)
+			assert.EqualValues(t, res.ChunksCreated, res.ObjectsStored, "the result counts the objects stored, for the budget recorder")
 		})
 	}
 }
