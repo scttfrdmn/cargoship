@@ -27,19 +27,24 @@ func TestDownloadAllowMixedRoots_CoversASelection(t *testing.T) {
 // TestRefuseMixedRoot_AUNCRootInEitherSpelling (#1833 review): a Windows
 // writer has recorded a UNC root in slash form since v0.45.0 (#1047), so an
 // `upload --incremental --prev-manifest` of a manifest from before then
-// builds `//srv/share/data` on `\\srv\share\data`, one root. A POSIX root
-// of the same letters is another.
+// builds on `\\srv\share\data` or `//srv/share/data`, one root. A POSIX
+// root of the same letters is another. A ghostship writer on POSIX recorded
+// a root configured as `//srv/share/data` so before v0.52.0, with its files
+// cleaned, and that is /srv/share/data (#1833 round 3). here is the upload's
+// root as filepath.Abs gives it: a Windows UNC root spelled with `\`.
 func TestRefuseMixedRoot_AUNCRootInEitherSpelling(t *testing.T) {
 	for _, c := range []struct {
-		prev, here string
-		mixed      bool
+		prev, file, here string
+		mixed            bool
 	}{
-		{`\\srv\share\data`, "//srv/share/data", false},
-		{"//srv/share/data", "//srv/share/data", false},
-		{"/srv/share/data", "//srv/share/data", true},
-		{"//srv/share/data", "/srv/share/data", true},
+		{`\\srv\share\data`, `\\srv\share\data\x.txt`, `\\srv\share\data`, false},
+		{"//srv/share/data", "//srv/share/data/x.txt", `\\srv\share\data`, false},
+		{"/srv/share/data", "/srv/share/data/x.txt", `\\srv\share\data`, true},
+		{"//srv/share/data", "//srv/share/data/x.txt", "/srv/share/data", true},
+		{"//srv/share/data", "/srv/share/data/x.txt", "/srv/share/data", false},
 	} {
-		prev := &manifest.Manifest{UploadID: "u1", SourcePath: c.prev}
+		prev := &manifest.Manifest{UploadID: "u1", SourcePath: c.prev,
+			Files: []manifest.FileEntry{{Path: c.file, S3Key: "uploads/u1/files/x.txt"}}}
 		err := refuseMixedRoot(io.Discard, prev, c.here, false)
 		if c.mixed {
 			assert.True(t, errors.Is(err, ErrUsage), "%q on %q: %v", c.here, c.prev, err)

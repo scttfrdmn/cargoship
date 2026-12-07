@@ -428,15 +428,26 @@ type ChainRoot struct {
 // are a Windows writer's relative "C:foo" and `C:foo\`, or "data" and
 // `.\data`, while `\\srv\share` isn't /srv/share (#1785). Nor is
 // `//srv/share`, as a Windows writer has recorded that root since v0.45.0,
-// and it is `\\srv\share` (#1833 review).
+// with its files spelled so, and it is `\\srv\share`; but one no version of
+// which records a file so is /srv/share, as a ghostship writer on POSIX
+// recorded a root configured so (uncRoot, #1833 review).
 func MixedSourceRoots(chain []*Manifest) []ChainRoot {
+	// The UNC roots of chain, by key. A version whose files say its root is
+	// one says it of every version that records the root spelled as one,
+	// including one that records no file, as a deletion-only version.
+	unc := make(map[string]bool)
+	for _, m := range chain {
+		if m != nil && m.SourcePath != "" && uncRoot(m.SourcePath, m.Files) {
+			unc[rootKey(m.SourcePath, true)] = true
+		}
+	}
 	var roots []ChainRoot
 	at := make(map[string]int)
 	for _, m := range chain {
 		if m == nil || m.SourcePath == "" {
 			continue
 		}
-		k := cleanSlash(windowsRoot(m.SourcePath), m.SourcePath)
+		k := rootKey(m.SourcePath, unc[rootKey(m.SourcePath, true)])
 		i, ok := at[k]
 		if !ok {
 			i = len(roots)

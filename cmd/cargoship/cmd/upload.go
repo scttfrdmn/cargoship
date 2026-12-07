@@ -1658,7 +1658,9 @@ func planIncremental(ctx context.Context, prevManifestPath, absPath string, fetc
 // they warn about and restore refuses, and a link to the same directory is
 // the same root. allow records the chain anyway, with a warning on w.
 func refuseMixedRoot(w io.Writer, prev *manifest.Manifest, absPath string, allow bool) error {
-	here := &manifest.Manifest{UploadID: "this upload", SourcePath: filepath.ToSlash(absPath)}
+	// absPath as the OS spells it: a Windows UNC root, `\\srv\share`, is
+	// one whatever its files (#1833 review).
+	here := &manifest.Manifest{UploadID: "this upload", SourcePath: absPath}
 	roots := manifest.MixedSourceRoots([]*manifest.Manifest{prev, here})
 	if roots == nil {
 		return nil
