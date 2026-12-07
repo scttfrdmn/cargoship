@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 )
 
 // PrunePlan is a garbage-collection plan for one dataset (#521 phase 3): which
@@ -64,14 +65,26 @@ func mixedChainError(a, b *Manifest) error {
 
 // mixedCompactionError is prune's refusal to compact kept version k, whose
 // chain back to its full version, full, mixes modes (#1817). Only that chain
-// is merged, so the refusal names k and full, and the --keep-last that keeps
-// full (keep): a kept range that starts at a full version compacts nothing.
-func mixedCompactionError(k, full *Manifest, keep int, mixed error) error {
+// is merged, so the refusal names k and full, and the --keep-last values that
+// compact no chain that mixes modes: keep, the one that keeps full, as long
+// as it prunes something (#1831), and fewer, the largest below the one asked
+// for, or 0 when there is none. A kept range that starts at a full version
+// compacts nothing. keep names a value that prunes nothing when full is the
+// oldest version: it kept every version.
+func mixedCompactionError(k, full *Manifest, keep, fewer, total int, mixed error) error {
+	var ways []string
+	if keep < total {
+		ways = append(ways, fmt.Sprintf("--keep-last %d keeps version %d, so the range kept starts at a full version", keep,
+			full.VersionOrdinal))
+	}
+	if fewer > 0 {
+		ways = append(ways, fmt.Sprintf("--keep-last %d keeps fewer versions, and compacts none whose chain mixes modes", fewer))
+	}
+	ways = append(ways, "upload a full version (sync --force) and prune to it")
 	return fmt.Errorf("prune would compact version %d (upload %s), the oldest version it keeps of its branch, "+
 		"with the versions it builds on back to its full version %d (upload %s): %w. Deleting whole versions "+
-		"needs no compaction, whatever their mode: --keep-last %d keeps version %d, so the range kept starts at a "+
-		"full version; or upload a full version (sync --force) and prune to it",
-		k.VersionOrdinal, k.UploadID, full.VersionOrdinal, full.UploadID, mixed, keep, full.VersionOrdinal)
+		"needs no compaction, whatever their mode: %s",
+		k.VersionOrdinal, k.UploadID, full.VersionOrdinal, full.UploadID, mixed, strings.Join(ways, "; or "))
 }
 
 // mixedModes returns the first two versions of chain (newest first, as
@@ -140,26 +153,25 @@ func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFe
 	// compact it so it no longer depends on a pruned manifest. A kept version
 	// whose parent is kept needs nothing: its chain reaches a compacted or root
 	// version before it reaches a pruned one.
-	pruned := make(map[string]bool, len(plan.Prune))
-	for _, m := range plan.Prune {
-		pruned[m.UploadID] = true
+	compact, mixed, err := compactions(ctx, sorted, n, fetch)
+	if err != nil {
+		return nil, err
 	}
-	for _, k := range plan.Keep {
-		if k.PreviousManifestID == "" || !pruned[k.PreviousManifestID] {
-			continue
+	if mixed != nil {
+		fewer := 0
+		for m := n - 1; m >= 1 && fewer == 0; m-- {
+			_, other, err := compactions(ctx, sorted, m, fetch)
+			if err != nil {
+				return nil, err
+			}
+			if other == nil {
+				fewer = m
+			}
 		}
-		plan.CompactIDs = append(plan.CompactIDs, k.UploadID)
-		// #1817: compaction merges k's chain back to its full version, so
-		// that chain alone must have one mode.
-		chain, err := ResolveChain(ctx, k, fetch)
-		if err != nil {
-			return nil, fmt.Errorf("resolve chain of kept version %s: %w", k.UploadID, err)
-		}
-		if a, b := mixedModes(chain); a != nil {
-			full := chain[len(chain)-1]
-			return nil, mixedCompactionError(k, full, keepThrough(sorted, full), mixedChainError(a, b))
-		}
+		return nil, mixedCompactionError(mixed.k, mixed.full, keepThrough(sorted, mixed.full), fewer, len(sorted),
+			mixedChainError(mixed.a, mixed.b))
 	}
+	plan.CompactIDs = compact
 
 	// Protect every object a kept version's effective view references, at
 	// every key it may be stored at: restore reads it from the first of them
@@ -191,6 +203,42 @@ func keepThrough(sorted []*Manifest, v *Manifest) int {
 		}
 	}
 	return len(sorted)
+}
+
+// mixedCompaction is a kept version, k, that a prune would compact with the
+// versions back to its full version, full, of which a and b were stored in
+// different modes (mixedModes).
+type mixedCompaction struct {
+	k, full, a, b *Manifest
+}
+
+// compactions returns the versions a prune that keeps the newest n of sorted
+// (newest first, n < len(sorted)) compacts: each kept version whose parent
+// it prunes, which chains through pruned ancestors. The first of them whose
+// chain back to its full version mixes modes (#1817), which compaction can't
+// merge, is returned as mixed. A kept version whose parent is kept needs
+// nothing: its chain reaches a compacted or root version before it reaches a
+// pruned one.
+func compactions(ctx context.Context, sorted []*Manifest, n int, fetch ChainFetcher) ([]string, *mixedCompaction, error) {
+	pruned := make(map[string]bool, len(sorted)-n)
+	for _, m := range sorted[n:] {
+		pruned[m.UploadID] = true
+	}
+	var ids []string
+	for _, k := range sorted[:n] {
+		if k.PreviousManifestID == "" || !pruned[k.PreviousManifestID] {
+			continue
+		}
+		ids = append(ids, k.UploadID)
+		chain, err := ResolveChain(ctx, k, fetch)
+		if err != nil {
+			return nil, nil, fmt.Errorf("resolve chain of kept version %s: %w", k.UploadID, err)
+		}
+		if a, b := mixedModes(chain); a != nil {
+			return ids, &mixedCompaction{k: k, full: chain[len(chain)-1], a: a, b: b}, nil
+		}
+	}
+	return ids, nil, nil
 }
 
 // deletionOnly reports whether m stores nothing: no files and no chunks, only

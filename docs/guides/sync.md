@@ -351,9 +351,11 @@ them:
   and refuses when those mix the two. Since v0.52.0 that chain is all it checks
   ([#1817](https://github.com/scttfrdmn/cargoship/issues/1817)): a kept range
   that starts at a full version compacts nothing, so `prune` deletes the older
-  versions whatever their mode, and the refusal names the `--keep-last` that
-  keeps the chain's full version. Before, it refused a dataset that had ever
-  mixed, for good. The data stays fully restorable. A version that only records
+  versions whatever their mode. The refusal names the `--keep-last` that keeps
+  the chain's full version, when that prunes anything, and the largest smaller
+  one that compacts no chain that mixes, when there is one
+  ([#1831](https://github.com/scttfrdmn/cargoship/issues/1831)). Before, it
+  refused a dataset that had ever mixed, for good. The data stays fully restorable. A version that only records
   deletions stores neither, so it doesn't make a chain mixed. Before v0.51.0 it
   counted as direct, and `prune` refused every chunked dataset that had one.
 - **Encrypted manifests** (`--encrypt-manifest`).
