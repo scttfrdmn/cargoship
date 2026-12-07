@@ -140,7 +140,7 @@ func TestResume_RebuiltConfigEqualsOriginal(t *testing.T) {
 		SourcePath: "/data", FileChecksums: false, EnableDeduplication: true,
 		IncludeOnlyFiles: []string{"/data/a"}, ExcludePatterns: []string{"#recycle"},
 		SyncType: "incremental", PreviousUploadID: "20251231-prev", DeletedPaths: []string{"/data/gone"},
-		DatasetID: "20251201-root", VersionOrdinal: 3, ProjectID: "proj", Tags: map[string]string{"k": "v"},
+		DatasetID: "20251201-root", VersionOrdinal: 3, ProjectID: "proj", Tags: map[string]string{"k": "v"}, Replaces: "20251230-head",
 		TierChunkingStrategy: "tier-aware", TagChunks: true, AllowMixedRoots: new(true), // #1827
 		TierSelector: &pipeline.StorageTierSelector{Enabled: true, DefaultClass: types.StorageClassStandard,
 			HotDays: 5, ColdDays: 50, ArchiveDays: 500, MaxTier: types.StorageClassGlacier, FallbackToMtime: true},

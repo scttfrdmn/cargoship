@@ -129,6 +129,7 @@ blocks are:
 - `version_info`, `git_metadata`, `dvc_compatibility`, `dvc_pipeline` — dataset and pipeline provenance
 - `previous_manifest_id`, `sync_type`, `deleted_paths` — incremental sync chaining
 - `track_deletes` — whether the sync records deletions (since v0.52.0; `dataset prune` reads it)
+- `replaces_manifest_id` — the version a full version continues, when it is known (since v0.52.0; `dataset prune` reads it)
 - `dataset_id`, `version_ordinal` — dataset versioning (2.2; see [dataset versioning](/guides/inspecting))
 - `writer_id` — writer isolation (the `writers` feature; see [Writer segment](/reference/format/archive-layout#writer-segment))
 - `checksum_algorithm` — the hash used for chunk and per-file checksums (`sha256`)
@@ -150,7 +151,10 @@ A conformant reader **must** follow these rules to remain forward-compatible.
    additive. A future `3.0` would signal a breaking change and warrant explicit
    handling. CargoShip itself refuses a manifest whose major version is newer
    than it reads (since v0.43.0), with "upgrade cargoship", instead of misreading
-   it.
+   it. A manifest that doesn't decode as `2.x` is judged by its `version` and
+   `required_features` alone, so a newer format may change the type of any
+   other field and still get that refusal, not a parse error (since v0.52.0,
+   [#1849](https://github.com/scttfrdmn/cargoship/issues/1849)).
 4. **Do not assume compression from the manifest alone.** A chunk may be a plain
    `.tar` even when the manifest's top-level `compression_type` is `zstd`. See
    [Compression](/reference/format/compression) for the authoritative per-chunk

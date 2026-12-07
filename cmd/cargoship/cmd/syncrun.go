@@ -219,7 +219,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 			// it: diffed against, it would leave out what only that version
 			// stored. It names the dataset and the version, so the full
 			// version continues it (manifest.NextFullVersion, #1454).
-			prev.identity = previousManifest
+			prev.identity, prev.own = previousManifest, true
 			previousManifest = nil
 			syncType = manifest.SyncTypeFull
 			deltaSource = deltaSourceNone
@@ -343,7 +343,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	}
 	if rootWarning != "" {
 		parentWarning = joinWarnings(parentWarning, rootWarning)
-		prev.identity, previousManifest, parent = previousManifest, nil, nil
+		prev.identity, prev.own, previousManifest, parent = previousManifest, deltaSource == deltaSourceCache, nil, nil
 		syncType, deltaSource = manifest.SyncTypeFull, deltaSourceNone
 		if delta, err = manifest.ComputeDelta(localFiles, nil, opts); err != nil {
 			return nil, fmt.Errorf("compute delta: %w", err)
@@ -427,11 +427,25 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	// every version of the dataset stored, as `sync --force` does (#1454), so
 	// a full version in place of one of another root, or of a chain of two,
 	// isn't numbered as a version of a fork already is.
+	// #1890 review round 3: it records the version it replaced, so a prune
+	// knows which line of the dataset it continues. Round 4: only when that
+	// is known to be this writer's line: its own last version, as its
+	// manifest cache names it, or, when the cycle read its versions from S3,
+	// the dataset's only head among every manifest listed (as for `sync
+	// --force`), since in a fork it may be another writer's tip. An entry at
+	// an older schema gives only the dataset's identity, and a cycle of a
+	// chain with legacy chunks lists none, so either records none, and the
+	// full version continues nothing.
+	var replaces string
 	if id, ord, ok := manifest.NextFullVersion(ctx, prev.identity, listed); previousManifest == nil && ok {
 		datasetID, versionOrdinal = id, ord
+		if prev.own || listed != nil && manifest.OnlyHead(ctx, prev.identity, listed) {
+			replaces = prev.identity.UploadID
+		}
 	}
 
 	pp := ghostshipPipelineParams(p, includeFiles, syncType, previousUploadID, delta.Deleted, datasetID, versionOrdinal)
+	pp.replaces = replaces
 	pp.parentMode = parentTransferMode(previousManifest) // #1798 review round 1: kept
 	// The run said what the chunk-only flags do before any cycle; a cycle on a
 	// direct dataset says how its version differs (#1798 review rounds 1, 2):
@@ -521,10 +535,12 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	// #991: record what this cycle stored against the writer, so its quota
 	// fills. The gate above used to be the only budget call, so a per-writer
 	// quota never filled. Only into an existing budget store: an agent with no
-	// budget doesn't start writing one.
+	// budget doesn't start writing one. Its accrual entry records where the
+	// cycle is stored (#1472).
 	if p.costMgr != nil && budgetStoreExists() {
-		if err := p.costMgr.RecordCompletedUpload(ctx, result.UploadID, result.TotalBytes, result.StoredObjects(),
-			cargoconfig.StorageClass(p.storageClass), p.region, result.UploadID, p.projectID, nil); err != nil {
+		usage := []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(p.storageClass), SizeBytes: result.TotalBytes,
+			Objects: result.StoredObjects(), Location: cost.UploadLocation(p.bucket, p.prefix)}}
+		if err := p.costMgr.RecordCompletedUploadByClass(ctx, result.UploadID, usage, p.region, result.UploadID, p.projectID, nil); err != nil {
 			res.CostNote = err.Error()
 		}
 	}
@@ -2019,11 +2035,19 @@ func ofThem(n int, one, many string) string {
 // namedList names the first manifest.MaxNamedSkipped of items, then a
 // count of the rest.
 func namedList(items []string) string {
-	if len(items) <= manifest.MaxNamedSkipped {
+	return namedListOf(items, len(items))
+}
+
+// namedListOf is namedList of total items, of which items are the first
+// (#1849 review round 4).
+func namedListOf(items []string, total int) string {
+	if len(items) > manifest.MaxNamedSkipped {
+		items = items[:manifest.MaxNamedSkipped]
+	}
+	if total <= len(items) {
 		return strings.Join(items, ", ")
 	}
-	return fmt.Sprintf("%s and %d more", strings.Join(items[:manifest.MaxNamedSkipped], ", "),
-		len(items)-manifest.MaxNamedSkipped)
+	return fmt.Sprintf("%s and %d more", strings.Join(items, ", "), total-len(items))
 }
 
 // uploadList names ids, "upload X" or "uploads X, Y".
@@ -2070,6 +2094,11 @@ type previousManifestResolution struct {
 	// unreachable legacy chunks, which gets a full version too (#1642). nil
 	// otherwise.
 	identity *manifest.Manifest
+	// own is set when identity is this writer's own last version, as its
+	// manifest cache names it (#1890 review round 4): the full version
+	// continues it. One read from S3 may be another writer's, where two
+	// share a writer id.
+	own bool
 	// expired is an entry refused only for its age, read whole, and the
 	// chain of versions it records (#1757): revalidateExpired lists what it
 	// names before the cycle diffs against it. nil otherwise.
@@ -2139,11 +2168,16 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 			fleetForceSync(p, "to start a new full version that doesn't build on it"))}
 	case !isAccessDenied(err):
 		// #1784: the full version the refusal names keeps the watch path's
-		// excludes and encryption.
+		// excludes and encryption. #1849: none gets past a manifest under the
+		// prefix that can't be read, since every cycle lists them all, so
+		// that refusal names the way that does.
+		way := "Fix the cause, or " + fleetForceSync(p, "to start a new full version")
+		if u := (*manifest.UnreadableManifestsError)(nil); errors.As(err, &u) {
+			way = unreadableManifestsWay(u, "cycle of this writer")
+		}
 		return previousManifestResolution{source: deltaSourceNone, err: fmt.Errorf(
 			"cannot read the previous backup state under s3://%s/%s: %w; refusing to back up on top of it "+
-				"(the manifest cache stands in only when S3 denies access). Fix the cause, or %s",
-			p.bucket, p.prefix, err, fleetForceSync(p, "to start a new full version"))}
+				"(the manifest cache stands in only when S3 denies access). %s", p.bucket, p.prefix, err, way)}
 	}
 	if p.manifestCache == nil {
 		return previousManifestResolution{source: deltaSourceNone}
@@ -2162,7 +2196,7 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 		// does an entry at an older schema (#1586).
 		id, idErr := p.manifestCache.LoadIdentity(cacheKeyFor(p))
 		if idErr == nil {
-			res.identity = id
+			res.identity, res.own = id, true
 		}
 		// #1757: an entry refused only for its age is re-validated.
 		if errors.Is(err, manifestcache.ErrExpired) {

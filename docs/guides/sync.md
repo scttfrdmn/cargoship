@@ -313,7 +313,22 @@ deleted is refused, in a dry run too. Restore the files from an older version
 first if they matter, keep more versions, or pass `--allow-dropping-files`. A
 file a version recorded deleted, while the syncs still tracked deletes, isn't
 one: the prune names it and goes ahead. A version written before v0.52.0
-records nothing, so for it the prune only warns.
+records nothing, so for it the prune only warns. Each copy of a file the prune
+drops is judged along the versions that build on the one holding it, branch by
+branch: where the dataset forks, as when two agents shared one writer id, a
+delete one branch recorded says nothing of a copy the other still reads
+([#1842](https://github.com/scttfrdmn/cargoship/issues/1842)). A full version
+builds on nothing, so since v0.52.0 it records the version it continues when
+that is known ([#1890](https://github.com/scttfrdmn/cargoship/issues/1890)):
+the HEAD it replaced, when that is the dataset's only head, or, for a
+ghostship cycle that builds on its manifest cache, the writer's own last
+version. A delete recorded after it excuses only a copy on that line, so it
+says nothing of another agent's fork. A full version that records none, as in
+a forked dataset, continues nothing, and nor does a version whose parent was
+deleted with `delete --allow-dependents`. A full version written before
+v0.52.0 records none, and continues the versions below it only when they form
+one line, with no fork. In each case a copy whose branch isn't known is taken
+for unrecorded, and the prune is refused.
 
 ### An empty or shrinking source is refused
 
@@ -427,9 +442,12 @@ them:
   and refuses when those mix the two. Since v0.52.0 that chain is all it checks
   ([#1817](https://github.com/scttfrdmn/cargoship/issues/1817)): a kept range
   that starts at a full version compacts nothing, so `prune` deletes the older
-  versions whatever their mode, and the refusal names the `--keep-last` that
-  keeps the chain's full version. Before, it refused a dataset that had ever
-  mixed, for good. The data stays fully restorable. A version that only records
+  versions whatever their mode. The refusal names the `--keep-last` that keeps
+  the chain's full version, and the largest smaller one, each only when it
+  prunes anything and compacts no chain that mixes: keeping one branch's full
+  version can still compact another branch's mixed chain
+  ([#1831](https://github.com/scttfrdmn/cargoship/issues/1831)). Before, it
+  refused a dataset that had ever mixed, for good. The data stays fully restorable. A version that only records
   deletions stores neither, so it doesn't make a chain mixed. Before v0.51.0 it
   counted as direct, and `prune` refused every chunked dataset that had one.
 - **Encrypted manifests** (`--encrypt-manifest`).
@@ -453,7 +471,14 @@ cargoship sync ./my-data s3://my-bucket/backups/ --force
 
 The full version reuses nothing stored before, but it stays in the source's
 dataset. It is numbered after the dataset's highest version, and it has no
-previous version of its own. `restore --dataset-id` reaches it as HEAD, the
+previous version of its own. Since v0.52.0 it records the version it replaced
+as HEAD when that is the dataset's only head (`replaces_manifest_id`,
+[#1890](https://github.com/scttfrdmn/cargoship/issues/1890)), so `dataset
+prune` knows which line of the dataset it continues. In a forked dataset, as
+when two agents shared one writer id, HEAD may be the other agent's version,
+so the full version records none and continues no line: a delete recorded
+after it excuses no copy in the versions before it (see
+[Tracking deletions](#tracking-deletions)). `restore --dataset-id` reaches it as HEAD, the
 next sync builds on it, and the earlier versions are kept until you
 [prune](#tracking-deletions) them (`--keep-last 1` keeps only the full
 version). Before v0.51.0, `--force`

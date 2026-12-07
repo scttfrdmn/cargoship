@@ -28,7 +28,7 @@ func TestRecordUploadCost_PersistsAcrossManagers(t *testing.T) {
 		TotalFiles: 3,
 		Success:    true,
 	}
-	recordUploadCost(ctx, cmd, "proj-record", "STANDARD", "us-east-1", result, result.TotalBytes, nil)
+	recordUploadCost(ctx, cmd, "proj-record", "STANDARD", "us-east-1", "s3://bkt/backups/", result, result.TotalBytes, nil)
 
 	// A fresh cost manager must see the persisted spend.
 	mgr, err := loadCostManager(ctx)
@@ -36,6 +36,10 @@ func TestRecordUploadCost_PersistsAcrossManagers(t *testing.T) {
 	spend := mgr.GetReporter().GetProjectCosts("proj-record")
 	assert.Greater(t, spend, 0.0, "recorded upload spend must persist and reload")
 	assert.InDelta(t, 10.0, mgr.GetReporter().GetProjectVolume("proj-record"), 1e-6)
+	// And its accrual entry, where the upload is stored (#1472), in one form.
+	entries := mgr.AccrualLedger().Entries
+	require.Len(t, entries, 1)
+	assert.Equal(t, "s3://bkt/backups", entries[0].Location)
 }
 
 // smallObjectBytes is the size of each file the small-file tests write.
