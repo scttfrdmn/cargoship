@@ -144,6 +144,42 @@ func TestWriters_AVersionThatEncryptsItsDatasetsManifestWarns(t *testing.T) {
 		require.NoError(t, err, stdout+stderr)
 		assert.NotContains(t, stdout+stderr, "dataset can't be pruned")
 	})
+
+	// Review round 2: --force is the way past refuseEncryptionDowngrade, and
+	// its plaintext full version continues the dataset (#1454), which still
+	// holds the encrypted version, so prune still refuses it. It said nothing.
+	for _, tc := range []struct {
+		name, prefix string
+		v1           []string
+		warns        bool
+	}{
+		{"sync --force without --encrypt-manifest of an encrypted dataset", "encprune-force-plain", encrypt, true},
+		{"sync --force of a plaintext dataset", "encprune-force-plaintext", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := pruneTree1888(t)
+			require.NoError(t, e.sync(t, src, tc.prefix, tc.v1...))
+			var v1 string
+			for _, k := range e.keys(t, tc.prefix) {
+				if rest, ok := strings.CutPrefix(k, tc.prefix+"/uploads/"); ok { // v1 is the only upload
+					v1, _, _ = strings.Cut(rest, "/")
+				}
+			}
+			require.NotEmpty(t, v1)
+			stdout, stderr, err := runStreams1854(t, NewSyncCmd(), src, dest(tc.prefix), "--region", testRegion,
+				"--ignore-budget", "--quiet", "--force")
+			require.NoError(t, err, stdout+stderr)
+			require.Equal(t, 2, versions1888(t, e, tc.prefix), "the sync writes a version: %s", stdout+stderr)
+			if !tc.warns {
+				assert.NotContains(t, stdout+stderr, "encrypted manifest")
+				return
+			}
+			assert.Contains(t, stderr, modeMixWarningPrefix+"this full version has a plaintext manifest, but the dataset "+
+				"it continues still holds 1 version(s) with an encrypted manifest (upload "+v1+"), so `dataset prune` "+
+				"refuses the dataset until you `cargoship delete` them", "on stderr, under --quiet")
+			assert.NotContains(t, stdout, "encrypted manifest")
+		})
+	}
 }
 
 // TestRunOneSync_AVersionThatEncryptsItsDatasetsManifestWarns is #1888 for
@@ -156,6 +192,29 @@ func TestRunOneSync_AVersionThatEncryptsItsDatasetsManifestWarns(t *testing.T) {
 	e := newUploadEmulator(t)
 	key := e.newKey(t)
 	enc := syncEncryption{kmsKeyID: key, encryptManifest: true, kmsClient: e.kms}
+
+	// Review round 2: a cycle whose version is a full version that continues
+	// the dataset (#1454), as after an expired entry that couldn't be
+	// re-validated (#1757), builds on no version, so it is judged against
+	// the dataset it continues (prev.identity).
+	t.Run("a cycle's full version that continues the dataset", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		p, _, _ := expiredWriter(t, e)
+		v := deletionTestVersions(t, e, p.prefix)
+		expireToAFullVersion(t, e, p)
+		p.enc = syncEncryption{kmsKeyID: e.newKey(t), encryptManifest: true, kmsClient: e.kms}
+		res, err := runOneSync(ctx, p)
+		require.NoError(t, err)
+		require.NotNil(t, res.Result)
+		require.True(t, res.Result.Success)
+		require.Equal(t, manifest.SyncTypeFull, res.SyncType)
+		m, err := manifest.DownloadFromS3WithDecryption(ctx, e.s3, e.kms, e.bucket, p.prefix, res.Result.UploadID)
+		require.NoError(t, err)
+		dataset, err := manifest.DatasetIDOf(ctx, v[0], nil)
+		require.NoError(t, err)
+		require.Equal(t, dataset, m.DatasetID, "the full version continues the dataset")
+		assert.Equal(t, encryptPruneText1888, res.ModeWarning)
+	})
 
 	t.Run("a cycle of a chunked dataset", func(t *testing.T) {
 		src := pruneTree1888(t)

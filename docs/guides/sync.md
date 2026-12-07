@@ -788,7 +788,11 @@ cargoship sync ./my-data s3://my-bucket/backups/ \
   only deletions and a `--force` full version too
   ([#1888](https://github.com/scttfrdmn/cargoship/issues/1888)).
 - Once a dataset is encrypted, a sync without the same options fails rather than writing
-  the next version under weaker encryption. `--force` starts a new full version instead.
+  the next version under weaker encryption. `--force` writes a full version instead. It
+  continues the dataset ([#1454](https://github.com/scttfrdmn/cargoship/issues/1454)),
+  so while the dataset holds a version with an encrypted manifest, `dataset prune` still
+  refuses it. Since v0.52.0 a `--force` full version with a plaintext manifest warns of
+  that on stderr, naming those versions, which you can `cargoship delete`, newest first.
   A [`ghostship`](/enterprise/ghost-ship#encryption) cycle refuses the same since v0.52.0
   ([#1641](https://github.com/scttfrdmn/cargoship/issues/1641)); its watch path's
   `drop_encryption: true` starts a new dataset instead.

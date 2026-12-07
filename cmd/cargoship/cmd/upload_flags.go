@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -184,6 +186,45 @@ func syncEncryptionNotice(previous, replaced *manifest.Manifest, encryptManifest
 	}
 	return addedEncryptionNotice(prior, encryptManifest,
 		!deletionOnly && parentTransferMode(previous) == resume.TransferModeDirect)
+}
+
+// keptEncryptionNotice is the warning of a sync's full version with a
+// plaintext manifest that continues the dataset of replaced (#1454), among
+// all, while the dataset holds a version with an encrypted manifest (#1888
+// review round 2). `sync --force` is the way past refuseEncryptionDowngrade,
+// but its version doesn't make the dataset prunable. Delete refuses a version
+// a newer one builds on, so they go newest first. "" otherwise.
+func keptEncryptionNotice(ctx context.Context, previous, replaced *manifest.Manifest, all []*manifest.Manifest,
+	encryptManifest bool) string {
+	if encryptManifest || previous != nil {
+		return ""
+	}
+	dataset, _, ok := manifest.NextFullVersion(ctx, replaced, all)
+	if !ok {
+		return ""
+	}
+	fetch := inMemoryFetch(all)
+	var encrypted []string
+	for _, m := range all {
+		if m.Encryption == nil || !m.Encryption.ManifestEncrypted {
+			continue
+		}
+		if id, err := manifest.DatasetIDOf(ctx, m, fetch); err == nil && id == dataset {
+			encrypted = append(encrypted, "upload "+m.UploadID)
+		}
+	}
+	if len(encrypted) == 0 {
+		return ""
+	}
+	slices.Sort(encrypted)
+	named := strings.Join(encrypted[:min(len(encrypted), 3)], ", ")
+	if n := len(encrypted) - 3; n > 0 {
+		named += fmt.Sprintf(", and %d more", n)
+	}
+	return fmt.Sprintf(modeMixWarningPrefix+"this full version has a plaintext manifest, but the dataset it continues "+
+		"still holds %d version(s) with an encrypted manifest (%s), so `dataset prune` refuses the dataset until you "+
+		"`cargoship delete` them, newest first, since delete refuses a version a newer one builds on\n",
+		len(encrypted), named)
 }
 
 // uploadFullVersionHow is how an `upload --incremental` notice says to write a

@@ -544,9 +544,11 @@ version instead.
 				return nil
 			}
 			// #1888: a version that gives its dataset an encrypted manifest says
-			// prune refuses the dataset from then on, under --quiet too.
+			// prune refuses the dataset from then on, under --quiet too, and a
+			// plaintext full version of such a dataset says prune still does.
 			if line := syncEncryptionNotice(previousManifest, replaced, encryptManifest,
-				len(changedFiles) == 0 && previousManifest != nil); line != "" {
+				len(changedFiles) == 0 && previousManifest != nil) +
+				keptEncryptionNotice(ctx, previousManifest, replaced, stored, encryptManifest); line != "" {
 				_, _ = fmt.Fprint(cmd.ErrOrStderr(), line)
 			}
 

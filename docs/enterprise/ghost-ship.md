@@ -972,9 +972,10 @@ s3_config:
   Since v0.52.0 ([#1854](https://github.com/scttfrdmn/cargoship/issues/1854)) that
   cycle logs it at WARN (`msg="transfer mode"`) and puts it in the source's heartbeat
   `warning`, as does a failed cycle whose manifest may still be stored. Turned on for
-  a dataset whose versions are packed into chunks, or for a cycle that records only
-  deletions, it mixes no modes, but `dataset prune` refuses the dataset from then on
-  all the same. Since v0.52.0 ([#1888](https://github.com/scttfrdmn/cargoship/issues/1888))
+  a dataset whose versions are packed into chunks, for a cycle that records only
+  deletions, or for a cycle whose version is a full version that continues the dataset
+  (as after an expired manifest cache entry that couldn't be re-validated), it mixes no
+  modes, but `dataset prune` refuses the dataset from then on all the same. Since v0.52.0 ([#1888](https://github.com/scttfrdmn/cargoship/issues/1888))
   that cycle warns of it the same way.
 - A pulled config that drops `kms_key_id` or `encrypt_manifest` is refused unless it sets
   `allow_scope_expansion: true`, like a scope widening.
