@@ -131,26 +131,42 @@ func TestRealTimeNetworkMonitorWithRealMonitoring(t *testing.T) {
 
 	// Directly trigger monitoring cycle instead of waiting for 10-second timer
 	// This makes the test deterministic and fast
+	start := time.Now()
 	nm.performMonitoringCycle()
-
-	// Give workers time to complete (they run in goroutines)
-	time.Sleep(time.Millisecond * 100)
 
 	// Check that conditions are being updated
 	conditions := nm.GetCurrentConditions()
 	assert.NotNil(t, conditions)
 	assert.NotZero(t, conditions.Timestamp)
 
-	// Check worker statistics - workers should have executed at least once
+	// #1692: the workers run in goroutines, so wait until each has run,
+	// within a bound. A fixed 100 ms sleep before asserting wasn't always
+	// enough on a loaded Windows runner. Each worker counts its run before
+	// it does any work, so this waits on scheduling alone. The last worker
+	// ran 78 µs after the cycle at most in 500 runs, and 1.5 ms at most with
+	// -race -cpu 1 (median 0.29 ms), so the bound is over 3000 times that.
+	const bound = 5 * time.Second
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		for i := range nm.monitoringWorkers {
+			worker := &nm.monitoringWorkers[i]
+			worker.mu.Lock()
+			execCount := worker.ExecutionCount
+			lastExec := worker.LastExecution
+			worker.mu.Unlock()
+			assert.GreaterOrEqual(c, execCount, int64(1), "worker %d (%s) hasn't run", i, worker.ID)
+			assert.NotZero(c, lastExec, "worker %d (%s) has no LastExecution", i, worker.ID)
+		}
+	}, bound, time.Millisecond, "every monitoring worker should run within %v of the cycle", bound)
+	var last time.Time
 	for i := range nm.monitoringWorkers {
 		worker := &nm.monitoringWorkers[i]
 		worker.mu.Lock()
-		execCount := worker.ExecutionCount
-		lastExec := worker.LastExecution
+		if worker.LastExecution.After(last) {
+			last = worker.LastExecution
+		}
 		worker.mu.Unlock()
-		assert.GreaterOrEqual(t, execCount, int64(1), "worker %d should have executed", i)
-		assert.NotZero(t, lastExec, "worker %d should have LastExecution set", i)
 	}
+	t.Logf("the last monitoring worker ran %v after the cycle started (bound %v)", last.Sub(start), bound)
 
 	// Stop monitoring
 	err = nm.StopMonitoring()
