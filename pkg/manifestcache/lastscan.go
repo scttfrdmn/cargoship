@@ -58,15 +58,32 @@ const lastScanSuffix = ".lastscan"
 // LastScanPath is the file the store keeps k's LastScan in. Deleting it is
 // the way past a refusal for a source whose files really are gone: the next
 // full version is checked only for an empty source, and records the count it
-// finds.
+// finds. That holds while the record's lock file stays (LastScanWritten).
 func (s *Store) LastScanPath(k Key) string {
 	return filepath.Join(s.dir, strings.TrimSuffix(k.filename(), ".json")+lastScanSuffix)
 }
 
 // lastScanLockSuffix names the file a LastScan's writes lock (lockRecord).
 // It stays behind: removing it while a cycle holds it would let the next
-// cycle lock a new file beside it.
+// cycle lock a new file beside it. It is also the mark that a record was
+// written for its key here (LastScanWritten, #1928 review round 2), so
+// nothing but Delete, for a source no cycle runs for, removes it.
 const lastScanLockSuffix = ".lastscan.lock"
+
+// LastScanWritten reports whether a LastScan was ever written for k in this
+// store (#1928 review round 2). UpdateLastScan, which every cycle's write
+// goes through, creates the record's lock file before it writes, and the
+// lock stays, so a record that is missing beside it was removed, as the
+// reset a refusal names removes it. A record missing with no lock beside it
+// was never written here: as on the first cycle after an upgrade from a
+// release before v0.52.0, after the cache volume was recreated, or for a
+// watch path whose spelling, and so its key, changed (#1717). A lock that
+// can't be checked counts as none, so the full version is checked against
+// the dataset, failing closed.
+func (s *Store) LastScanWritten(k Key) bool {
+	_, err := os.Lstat(s.lastScanLockPath(k))
+	return err == nil
+}
 
 // maxLastScanBytes bounds what a record's read takes in. A record is a few
 // hundred bytes.
@@ -124,7 +141,9 @@ func (s *Store) LoadLastScan(k Key) (LastScan, bool, error) {
 // directory, as two agents for one writer would, can't write over each
 // other's change (#1639 round 4). update gets the record on disk, and false
 // when there is none or it can't be used (the cycle reported that when it
-// loaded it), and returns the record to write and whether to write it.
+// loaded it), and returns the record to write and whether to write it. The
+// lock file it creates marks that a record was written (LastScanWritten):
+// its callers write one whenever there is none.
 func (s *Store) UpdateLastScan(k Key, update func(cur LastScan, ok bool) (LastScan, bool)) (err error) {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return fmt.Errorf("manifestcache: create cache dir: %w", err)

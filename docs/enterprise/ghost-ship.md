@@ -458,12 +458,14 @@ versions already record another root, as an `upload --incremental --prev-manifes
 directory recorded before v0.52.0
 ([#1870](https://github.com/scttfrdmn/cargoship/issues/1870)). Restore refuses a version built on
 either. The one in place of a version of another root is checked as a version built on it would
-have been, and against the count as well. With no manifest cache, or a record that can't be
-used, it is checked against the dataset it replaces instead of the count
-([#1923](https://github.com/scttfrdmn/cargoship/issues/1923)). The one in place of a chain of two roots is checked
-against the count, not as a version built on the chain would have been. With no count to
-check against (no manifest cache, a fresh one, or a record that can't be used), it is checked
-as `cargoship sync` checks it, against the dataset's files of its own root. Either way the cycle
+have been, and against the count as well. With no count recorded, or a record that can't be
+used, it is checked against the dataset it replaces instead
+([#1923](https://github.com/scttfrdmn/cargoship/issues/1923), and [below](#no-count-recorded)).
+The one in place of a chain of two roots is checked against the count, not as a version
+built on the chain would have been. With no count to check against (no manifest cache, a
+fresh one, a record you deleted, or one that can't be used), it is checked as `cargoship sync`
+checks it, against the dataset's files of its own root. Deleting the record doesn't get past a
+refusal of it, so the refusal says to raise `max_delete_percent` for one cycle. Either way the cycle
 diffs against the files of its own root, so `track_deletes` doesn't record the other root's
 files deleted; the heartbeat names them apart. A refused cycle says why its version was a full one.
 With `allow_empty_source` and `track_deletes`, an empty source on such a chain fails the cycle,
@@ -503,7 +505,10 @@ The record is anchored:
   the record.
 - **Two agents that share the cache directory** don't write over each other's count:
   each cycle re-reads the record under an exclusive lock on `<hash>.lastscan.lock` beside
-  it, so a rise one agent recorded stands. The lock file stays behind; it holds nothing.
+  it, so a rise one agent recorded stands. The lock file stays behind. It holds nothing,
+  but it marks that a record was written for the watch path here, so don't delete it: a
+  record missing beside it is one you deleted, and one missing without it was
+  [never recorded](#no-count-recorded).
   Two agents for one writer with local configs that share a cache can still race the
   guard's check before an upload, while an agent in pull mode can't, because the
   [baseline lock](#signed-config-over-s3-pull-mode) ([#1614](https://github.com/scttfrdmn/cargoship/issues/1614)) lets only one run per writer.
@@ -537,11 +542,22 @@ version is checked only for an empty source. The exception is the one in place o
 usable count it is always checked against the dataset, so its refusal doesn't name the record.
 A link at the record's path is never followed.
 
-**A known limit.** From the first cycle after upgrading on, each cycle records its count. When
-the first cycle after upgrading from a release before v0.52.0 is itself the full version of an
-expired entry, no count is recorded yet, and the agent can't tell that from a record you
-deleted: that full version is checked only for an empty source. Check that the source is fully
-mounted before you start the upgraded agent.
+<a id="no-count-recorded"></a>**No count recorded.** A record missing with no
+`<hash>.lastscan.lock` beside it was never written here
+([#1928](https://github.com/scttfrdmn/cargoship/pull/1928)). That is the case:
+
+- on the first cycle with a change after an upgrade from a release before v0.52.0, which
+  recorded no count;
+- after the `cargoship-state` volume was recreated;
+- for a watch path whose spelling changed, as a relative one's does once the agent backs up
+  its absolute path ([#1717](https://github.com/scttfrdmn/cargoship/issues/1717)), since
+  `<hash>` is of the path.
+
+The full version is then checked against the dataset it replaces, as with no manifest cache.
+If its files are really gone, raise the watch path's `max_delete_percent` for that one cycle,
+and put it back once the full version is written: there is no record to delete. A cycle the
+check refuses records nothing, so the next one is refused too, rather than passing against
+the count of what is left.
 
 ## Provisioning a writer (`init`)
 

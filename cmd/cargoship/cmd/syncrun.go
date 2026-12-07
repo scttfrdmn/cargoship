@@ -303,9 +303,15 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		// dataset's files of its own root: a scan never holds the other's.
 		// #1923: that holds whatever the reason there is no count, so the
 		// refusal for a record that can't be used doesn't name its removal,
-		// which leaves this check as it is.
+		// which leaves this check as it is. #1928 review round 2: nor does
+		// the refusal against a count, which named the record's removal: the
+		// next cycle was then refused against the dataset.
 		if scan.ok {
 			guardErr = scan.checkFull(guard, p.sourcePath, localFiles, split.own)
+			if capErr := (*manifest.DeletionCapError)(nil); errors.As(guardErr, &capErr) {
+				capErr.CapOnce = "deleting the record of that count doesn't get past this refusal, since a full " +
+					"version in place of a chain of two roots is checked against the dataset without one"
+			}
 		} else {
 			guardErr = guard.CheckFull(p.sourcePath, localFiles, split.own)
 		}
@@ -564,6 +570,11 @@ type writerScan struct {
 	note  string // the record is there but can't be used
 	// unusable is set when the record is there but can't be used (#1923).
 	unusable bool
+	// reset is set when there is no record, but one was written here
+	// (manifestcache.Store.LastScanWritten): an operator removed it, the
+	// way past a refusal for files that are really gone (#1928 review
+	// round 2).
+	reset bool
 	// refreshed is set when the cycle refreshed an expired manifest cache
 	// entry (#1757): it vouches for the dataset as a full version does.
 	refreshed bool
@@ -586,6 +597,7 @@ func loadWriterScan(p syncRunParams) writerScan {
 		return ws
 	}
 	ws.last, ws.ok = last, ok
+	ws.reset = !ok && p.manifestCache.LastScanWritten(ws.key)
 	return ws
 }
 
@@ -599,28 +611,51 @@ func loadWriterScan(p syncRunParams) writerScan {
 // version of what was left. Without a manifest cache, no count is ever kept,
 // and a record that can't be used wasn't the operator's choice: those are
 // checked against dataset, as `cargoship sync --force` checks a full
-// version, and the refusal for an unusable record names its removal. With a
-// manifest cache and no record, the operator removed it, the way past a real
-// loss a refusal against the count names, or none was written yet, which a
-// writer's cycles do from their first: that is checked for an empty source
-// only.
+// version, and the refusal for an unusable record names its removal.
+//
+// #1928 review round 2: with a manifest cache and no record, the operator
+// removed it, the way past a real loss a refusal against the count names,
+// which is checked for an empty source only. Or no record was ever written
+// here: on the first cycle with a change after an upgrade from a release
+// before v0.52.0, after the cache volume was recreated, or for a watch path
+// whose spelling, and so its cache key, changed (#1717). That was taken for
+// a reset too, and #1923's repro went through on a cache. The record's lock
+// file tells them apart (manifestcache.Store.LastScanWritten): a record
+// never written here is checked against dataset, as with no manifest cache.
+// Its refusal says to raise the cap for one cycle, since there is no record
+// to delete.
 func (ws writerScan) checkFull(g manifest.DeletionGuard, root string, local []manifest.FileInfo,
 	dataset *manifest.Manifest) error {
+	var capErr *manifest.DeletionCapError
 	switch {
 	case ws.ok:
 		return g.CheckScan(root, len(local), ws.last.Anchor, ws.last.AnchorAt, ws.store.LastScanPath(ws.key))
-	case ws.store == nil:
-		return g.CheckFull(root, local, dataset)
 	case ws.unusable:
 		err := g.CheckFull(root, local, dataset)
-		var capErr *manifest.DeletionCapError
 		if errors.As(err, &capErr) {
 			capErr.UnusableRecord = ws.store.LastScanPath(ws.key)
 		}
 		return err
+	case ws.reset:
+		return g.Check(root, len(local), nil, nil)
 	}
-	return g.Check(root, len(local), nil, nil)
+	err := g.CheckFull(root, local, dataset)
+	if errors.As(err, &capErr) {
+		capErr.CapOnce = noCountRecorded
+		if ws.store == nil {
+			capErr.CapOnce = "a writer with no manifest cache records no count of the files its cycles found, so there " +
+				"is no record to delete"
+		}
+	}
+	return err
 }
+
+// noCountRecorded is why a refusal against the dataset of a writer with a
+// manifest cache, but no record of its count, names no record to delete
+// (#1928 review round 2).
+const noCountRecorded = "this writer has recorded no count of the files its cycles found here, as on the first " +
+	"cycle after an upgrade from a release before v0.52.0, after the cache volume was recreated, or once the watch " +
+	"path's spelling changed, so there is no record to delete"
 
 // raise records, before the cycle writes its version, that its scan of root
 // found scanned files, when that is more than the record's anchor (#1639

@@ -1123,6 +1123,17 @@ type DeletionCapError struct {
 	// the dataset (#1923). Deleting it is the way past for a source whose
 	// files are really gone, as it is for LastScanRecord.
 	UnusableRecord string
+	// CapOnce, when set, says why the way past the refusal is to raise the
+	// cap for one cycle and not to delete a record (#1928 review round 2):
+	// there is none to delete, or deleting it leaves the check as it is.
+	CapOnce string
+}
+
+// capOnceWay is the way past a refusal whose cap is to be raised for one
+// cycle, for why (DeletionCapError.CapOnce).
+func (e *DeletionCapError) capOnceWay() string {
+	return fmt.Sprintf("raise the cap with %s for this one cycle (100 turns it off), and put it back once the full "+
+		"version is written: %s", e.OptIn, e.CapOnce)
 }
 
 // LastScanReset says how to delete LastScanRecord, the way past a refusal
@@ -1173,18 +1184,25 @@ func shellQuote(s string) string {
 
 func (e *DeletionCapError) Error() string {
 	if e.LastScanRecord != "" {
+		way := fmt.Sprintf("%s: the next cycle uploads the full version and records the count it finds. Or raise the "+
+			"cap with %s (100 turns it off)", e.LastScanReset(), e.OptIn)
+		if e.CapOnce != "" {
+			way = e.capOnceWay()
+		}
 		return fmt.Sprintf("refusing to upload a full version of %s: its scan found %s, %d fewer than the %d this "+
 			"writer's cycles found at %s (%d%%, over the %d%% cap). A full version builds on no earlier version, so the "+
 			"files it leaves out drop out of the dataset from it on, and a later dataset prune deletes their data. Check "+
 			"that %s is fully mounted (in a container, that every bind mount's source exists), and whether new "+
-			"exclude_patterns leave the files out. If they are really gone, %s: the next cycle uploads the full version "+
-			"and records the count it finds. Or raise the cap with %s (100 turns it off)",
+			"exclude_patterns leave the files out. If they are really gone, %s",
 			e.Root, countNoun(int64(e.PreviousFiles-e.Deleted), "file", "files"), e.Deleted, e.PreviousFiles,
 			e.LastScanAt.UTC().Format(time.RFC3339),
-			e.Percent(), e.MaxPercent, e.Root, e.LastScanReset(), e.OptIn)
+			e.Percent(), e.MaxPercent, e.Root, way)
 	}
 	if e.Full {
 		way := fmt.Sprintf("raise the cap with %s (100 turns it off)", e.OptIn)
+		if e.CapOnce != "" {
+			way = e.capOnceWay()
+		}
 		if e.UnusableRecord != "" {
 			// #1923: the dataset stood in for a count that can't be used.
 			way = fmt.Sprintf("%s: it was checked against the dataset for want of that count, and the next cycle "+

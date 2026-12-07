@@ -152,11 +152,33 @@ func TestWriterScan_UnusableRecordIsNoRecord(t *testing.T) {
 		assert.Contains(t, res.CacheNote, "earlier note; save the count of files this cycle found")
 	})
 	t.Run("a record removed", func(t *testing.T) {
-		ws := loadWriterScan(writerScanParams(t))
+		p := writerScanParams(t)
+		res := &syncRunResult{DeltaSource: deltaSourceCache}
+		res.recordScan(loadWriterScan(p), g, p.sourcePath, 10, true, 0, time.Now())
+		require.NoError(t, os.Remove(p.manifestCache.LastScanPath(cacheKeyFor(p))), "the reset a refusal names")
+		ws := loadWriterScan(p)
 		assert.False(t, ws.ok)
+		assert.True(t, ws.reset, "the record's lock stays")
 		assert.NoError(t, ws.checkFull(g, "/data", scannedFiles(1), dataset), "the way past a real loss (#1639)")
 		var empty *manifest.EmptySourceError
 		assert.True(t, errors.As(ws.checkFull(g, "/data", nil, dataset), &empty))
+	})
+	// #1928 review round 2: no record and no lock is a count never recorded
+	// here, as after an upgrade, which isn't a reset.
+	t.Run("never recorded", func(t *testing.T) {
+		ws := loadWriterScan(writerScanParams(t))
+		assert.False(t, ws.ok)
+		assert.False(t, ws.reset)
+		var capErr *manifest.DeletionCapError
+		err := ws.checkFull(g, "/data", scannedFiles(1), dataset)
+		require.True(t, errors.As(err, &capErr), "checked against the dataset: %v", err)
+		assert.Equal(t, 10, capErr.PreviousFiles)
+		assert.Empty(t, capErr.UnusableRecord)
+		assert.NotContains(t, err.Error(), "docker compose exec", "there is no record to delete")
+		assert.ErrorContains(t, err, "raise the cap with max_delete_percent on this watch path in the config for this "+
+			"one cycle (100 turns it off), and put it back once the full version is written: this writer has recorded "+
+			"no count of the files its cycles found here, as on the first cycle after an upgrade")
+		assert.NoError(t, ws.checkFull(g, "/data", scannedFiles(6), dataset), "6 of 10, under the cap")
 	})
 	t.Run("no manifest cache", func(t *testing.T) {
 		ws := loadWriterScan(syncRunParams{})
@@ -166,6 +188,8 @@ func TestWriterScan_UnusableRecordIsNoRecord(t *testing.T) {
 		assert.Equal(t, 10, capErr.PreviousFiles)
 		assert.Empty(t, capErr.UnusableRecord)
 		assert.NotContains(t, err.Error(), "docker compose exec", "there is no record to delete")
+		assert.ErrorContains(t, err, "for this one cycle (100 turns it off), and put it back once the full version is "+
+			"written: a writer with no manifest cache records no count")
 		assert.NoError(t, ws.checkFull(g, "/data", scannedFiles(1), nil), "a first version")
 		res := &syncRunResult{DeltaSource: deltaSourceCache}
 		res.recordScan(ws, g, "/data", 1, false, 0, time.Now())
