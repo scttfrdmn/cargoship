@@ -51,6 +51,12 @@ func TestResume_DedupRecordsWhatAnUninterruptedRunDoes(t *testing.T) {
 		{"upload --resume", func(t *testing.T, e *uploadEmulator, src, prefix, _, project string) (string, error) {
 			return e.upload(t, src, prefix, "--resume", "--enable-dedup", "--project", project)
 		}},
+		// #1795 has create upload --resume take the state's settings, dedup
+		// among them, so it records what the other two do.
+		{"create upload --resume", func(t *testing.T, e *uploadEmulator, src, prefix, id, project string) (string, error) {
+			return e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id,
+				"--project", project, "--ignore-budget")
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
