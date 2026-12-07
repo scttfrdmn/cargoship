@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"runtime"
 	"testing"
 	"time"
 
@@ -38,6 +39,28 @@ func TestRelativeToSource_ComparesCleanPaths(t *testing.T) {
 		{"./src", "other/a.txt", "other/a.txt"},
 		{"/srv/./data", "/srv/database/a.txt", "/srv/database/a.txt"},
 	} {
+		assert.Equal(t, tc.want, RelativeToSource(tc.root, tc.entry), "%q under %q", tc.entry, tc.root)
+	}
+}
+
+// TestRelativeToSource_AnUncleanUNCRootMatchesOnlyCleaned pins #1803's
+// review round 2 (N1): a UNC root a Windows agent recorded unclean holds
+// files whose path is unclean too, since cleaning a UNC path in slash form
+// takes one of its two leading slashes. Each matches the root only once both
+// are cleaned, so cleaning only the root would leave every file outside it.
+// Since v0.45.0 the root and its files are recorded in slash form (#1047);
+// before, with `\`, which is a separator only on Windows.
+func TestRelativeToSource_AnUncleanUNCRootMatchesOnlyCleaned(t *testing.T) {
+	cases := []struct{ root, entry, want string }{
+		{"//srv/share/./data", "//srv/share/data/a.txt", "a.txt"},
+		{"//srv/share/./data", "//srv/share/data/sub/b.txt", "sub/b.txt"},
+	}
+	if runtime.GOOS == "windows" {
+		cases = append(cases,
+			struct{ root, entry, want string }{`\\srv\share\.\data`, `\\srv\share\data\a.txt`, "a.txt"},
+			struct{ root, entry, want string }{`\\srv\share\.\data`, `\\srv\share\data\sub\b.txt`, "sub/b.txt"})
+	}
+	for _, tc := range cases {
 		assert.Equal(t, tc.want, RelativeToSource(tc.root, tc.entry), "%q under %q", tc.entry, tc.root)
 	}
 }
