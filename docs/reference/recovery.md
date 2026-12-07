@@ -74,7 +74,11 @@ resumes one without retyping the source and destination. See
 - **`create upload --resume` keeps the upload's storage class and shard count**
   (since v0.52.0), from its local resume state. Another `--storage-class`, or a
   `--shards` that disagrees, exits `2`: resume without the flag, or run it without
-  `--resume` to start a new upload.
+  `--resume` to start a new upload. Without the local state, it keeps the class
+  the upload's stored objects are listed in.
+- **The resume keeps the upload's project** (since v0.52.0). Every resume records
+  the cost under the project the upload's local state records, and a `--project`
+  that names another exits `2`.
 - **A resume refuses another source's upload** (since v0.51.0): `refusing to
   resume: upload … is an upload of source … (this run: …)`, or of another bucket
   or prefix. Resuming it would add this run's files to that upload. Resume it with

@@ -161,10 +161,27 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   `--storage-class` that names another class exits `2`; run it without
   `--resume` to start a new upload instead. It resumes an `--auto-tier` upload
   tiered, and `--storage-class` on one exits `2`. It checks that upload's budget
-  at the dearest class the tiers can reach, and records the cost per class. Without
-  the local state (another host), the class isn't known, so the rest goes to
-  `--storage-class`'s class. Before v0.52.0 the rest went to `--storage-class`'s
-  class, `STANDARD` by default, and the budget and the ledger priced it there.
+  at the dearest class the tiers can reach, and records the cost per class.
+  Before v0.52.0 the rest went to `--storage-class`'s class, `STANDARD` by
+  default, and the budget and the ledger priced it there.
+
+  Without the local state (on another host), `create upload --resume` finds the
+  upload by its partial manifest, which records no class. So it lists the
+  objects the upload stored, one request per 1,000 objects, and keeps the class
+  they are in ([#1896](https://github.com/scttfrdmn/cargoship/issues/1896)):
+  - A `--storage-class` that names another class exits `2`.
+  - Objects in more than one class are an `--auto-tier` upload's. `create
+    upload` takes no `--auto-tier`, and only the local state records the
+    upload's tiers, so the resume exits `2`. Resume it with `cargoship resume
+    <upload-id>` on the host that started it, or start a new upload.
+  - With nothing stored yet, the rest goes to `--storage-class`'s class.
+  - If the listing fails (no `s3:ListBucket`), the resume exits `1`, unless
+    `--storage-class` names the class. Then it goes on in that class and warns
+    that the class wasn't checked.
+
+  A tiered upload whose stored objects are all in one class so far can't be told
+  from an untiered one, and the rest goes to that class. Before v0.52.0 the rest
+  went to `--storage-class`'s class.
 
   A config file whose `storage.default_storage_class` isn't a storage class
   still stops `upload --resume` (exit `2`), though the resume doesn't use it.
@@ -196,6 +213,26 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   recorded at the size of the files its chunks hold, including the chunks
   stored before the interruption. Before v0.52.0 it priced the whole upload at
   the upload's one storage class.
+
+  Since v0.52.0 every resume checks the budget of, and records the cost under,
+  the project the upload was started under, which its local resume state
+  records ([#1896](https://github.com/scttfrdmn/cargoship/issues/1896)). That
+  holds for `cargoship resume`, `upload --resume` and `create upload --resume`.
+  A `--project` that names another exits `2`. Resume without `--project`, or
+  with the upload's own. A state that records no project takes `--project`'s:
+  - an upload started without `--project`;
+  - a resume without the local state (`create upload --resume` on another
+    host);
+  - a state that `create upload` or `sync` saved, which didn't record it before
+    v0.52.0.
+
+  `create upload` now records its `--project`. `create upload --resume` also
+  records the upload's `--tag` values with the cost, as `cargoship resume` does,
+  from the local state. A resume without the state records none. Before
+  v0.52.0, `upload --resume` and `create upload --resume` recorded the whole
+  upload under the resume's `--project`, or none. `create upload --resume`
+  recorded no tags, and `cargoship resume` of an interrupted `create upload`
+  recorded under no project.
 - **Transfer mode** (since v0.47.0). An upload that started as
   [direct objects](/intro/concepts#direct-upload) resumes as direct objects, and
   one packed into chunks resumes into chunks, whatever the tree or the flags would

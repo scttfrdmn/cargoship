@@ -496,7 +496,7 @@ Examples:
 							max: tierMax, strategy: tierStrategy},
 						changed:      cmd.Flags().Changed,
 						directUpload: directUpload, forceDirectUpload: forceDirectUpload, noDirectUpload: noDirectUpload,
-						chunkFlags: chunkFlags, shardCount: shardCount,
+						chunkFlags: chunkFlags, shardCount: shardCount, project: dvcProject,
 						incremental: incrementalMode, prev: prevLoaded,
 					}
 					shouldPrompt := resume.ShouldPromptForResume(detectedState)
@@ -512,7 +512,7 @@ Examples:
 						kmsKeyID, encryptManifest, storageClass = kept.kmsKeyID, kept.encryptManifest, kept.storageClass
 						hotDays, coldDays, archiveDays = kept.tiers.hotDays, kept.tiers.coldDays, kept.tiers.archiveDays
 						tierMax, tierStrategy = kept.tiers.max, kept.tiers.strategy
-						resumeMode, shardCount = kept.mode, kept.shardCount
+						resumeMode, shardCount, dvcProject = kept.mode, kept.shardCount, kept.project
 						if !autoTier {
 							jsonRes.StorageClass = storageClass
 						}
@@ -1694,6 +1694,7 @@ type resumeAsked struct {
 	shardCount                                      int                // --shard-count, 0 for automatic
 	incremental                                     bool               // --incremental
 	prev                                            *manifest.Manifest // --prev-manifest, read; nil without --incremental
+	project                                         string             // --project
 }
 
 // resumeKept is what a resume keeps from the upload it continues.
@@ -1704,6 +1705,7 @@ type resumeKept struct {
 	tiers           tierSettings
 	mode            string // the transfer mode, "" when the state records none
 	shardCount      int
+	project         string // the project its cost is recorded under
 }
 
 // restart is how the command of a resume asked of starts a new upload instead,
@@ -1756,6 +1758,10 @@ func keptOnResume(state *resume.UploadState, asked resumeAsked) (resumeKept, err
 	if k.shardCount, err = resumeShardCount(state, asked.shardCount, asked.shardFlag(), restart); err != nil {
 		return resumeKept{}, err
 	}
+	// #1896: and under the project it started under.
+	if k.project, err = resumeProject(state, asked.project, asked.changed("project"), restart); err != nil {
+		return resumeKept{}, err
+	}
 	// #1623: and as the version it started as. create upload resumes it so
 	// from the state's settings (#1740), and takes no --incremental.
 	if asked.by == resumeByCreate {
@@ -1765,6 +1771,31 @@ func keptOnResume(state *resume.UploadState, asked resumeAsked) (resumeKept, err
 		return resumeKept{}, err
 	}
 	return k, nil
+}
+
+// resumeProject returns the project a resume of state records the upload's
+// cost under, and checks its budget against (#1896): the one the upload was
+// started under, which its state records, as `cargoship resume` takes it.
+// project is --project, and projectSet whether it was passed. An upload's cost
+// is recorded once, whole, by the run that completes it (#991, #1438), so a
+// resume under another project, or none, recorded all of it there. A
+// --project that names another exits 2. A state that records none can't be
+// told apart: an upload started without --project, or one a `create upload`
+// or `sync` saved before they recorded it. So the flag's is taken.
+func resumeProject(state *resume.UploadState, project string, projectSet bool, restart string) (string, error) {
+	if state.Settings == nil || state.Settings.ProjectID == "" {
+		return project, nil
+	}
+	started := state.Settings.ProjectID
+	if projectSet && project != started {
+		is := project
+		if is == "" {
+			is = "empty"
+		}
+		return "", fmt.Errorf("%w: upload %s was started with --project %s, and --project is %s; "+
+			"resume it without --project, or with %s, %s", ErrUsage, state.UploadID, started, is, started, restart)
+	}
+	return started, nil
 }
 
 // transporterS3Config is the S3 config the --transporter is built with. It
