@@ -1862,6 +1862,12 @@ func (p *Pipeline) savePartialManifest(ctx context.Context) error {
 	// snapshot records: the uploader recorded each in the builder before
 	// waitForCompletion noted it, so taking them before the snapshot leaves
 	// none out. Once the snapshot is stored, their access records go.
+	//
+	// Keep the take before SnapshotJSON (#1955 review round 2, N1; no test
+	// pins the order). Taken after it, a file noted between the two isn't in
+	// the snapshot, and its record would go with the snapshot stored, though
+	// that partial manifest doesn't record the file. A resume would then tier
+	// it by its access time now.
 	stored := p.takeStoredUnsaved()
 	var sent, saved bool
 	defer func() { p.settleStoredUnsaved(stored, sent, saved) }()
@@ -2011,8 +2017,8 @@ func (p *Pipeline) saveLocalState() error {
 	// times, which the earlier runs' reads refreshed: it chunked them otherwise
 	// and stored them again in other classes. The run's record of a file it
 	// has scanned replaces the state's, as of one that changed since.
+	p.accessRecordsMu.Lock()
 	if s := state.Settings; s != nil && s.Tier != nil {
-		p.accessRecordsMu.Lock()
 		//
 		// #1851: and without the records a partial-manifest save dropped
 		// since the last state save. The state's own record of such a file
@@ -2027,14 +2033,17 @@ func (p *Pipeline) saveLocalState() error {
 			for _, rel := range p.droppedRecords {
 				delete(merged, rel)
 			}
-			p.droppedRecords = nil
 			s.Tier.AccessRecords = nil
 			if len(merged) > 0 {
 				s.Tier.AccessRecords = merged
 			}
 		}
-		p.accessRecordsMu.Unlock()
 	}
+	// #1955 review round 2 (L1): every save takes the dropped records, a
+	// state with no tier settings too (one saved before #1011, resumed with
+	// --auto-tier), which records none. They grew for the whole run there.
+	p.droppedRecords = nil
+	p.accessRecordsMu.Unlock()
 
 	// Save to disk with atomic write
 	err := resume.SaveState(state)
@@ -2071,12 +2080,14 @@ func (p *Pipeline) recordAccessTime(rel string, atime time.Time, st scanStat) {
 
 // noteStored notes the files of job, which is stored, for the next
 // partial-manifest save to drop the access records of once it is stored
-// (#1851): a resume uploads only the files the partial manifest doesn't
-// record, so it needs only their records. A file split across chunks keeps
-// its record, since its other parts can be in a chunk not yet stored. Only a
-// run whose partial manifests record what it stores notes any: one with the
-// multi-prefix or the direct uploader, not the single-prefix uploader, whose
-// chunks the manifest builder never records.
+// (#1851). A resume skips such a file's stored chunk, and when a change to
+// the source makes it upload the file again, tiers it in the class it was
+// stored in (storedTier, #1955 review round 2), so it needs no record of the
+// file. A file split across chunks keeps its record, since its other parts
+// can be in a chunk not yet stored. Only a run whose partial manifests
+// record what it stores notes any: one with the multi-prefix or the direct
+// uploader, not the single-prefix uploader, whose chunks the manifest builder
+// never records.
 func (p *Pipeline) noteStored(job *Job) {
 	if job == nil || !p.config.EnablePartialManifest || !p.config.UseRealS3 ||
 		p.manifestBuilder == nil || (p.multiPrefixUploader == nil && p.directUploader == nil) {

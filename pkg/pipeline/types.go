@@ -308,8 +308,10 @@ type Pipeline struct {
 	// them.
 	//
 	// #1851: a record goes once a partial manifest that records its file as
-	// stored is saved, since a resume uploads only what that manifest doesn't
-	// record. They grew with the source, and every state save wrote them all.
+	// stored is saved. They grew with the source, and every state save wrote
+	// them all. A resume that uploads such a file again, once a change to the
+	// source breaks its stored chunk, tiers it in the class it was stored in
+	// (storedTier, #1955 review round 2).
 	accessRecords   map[string]string
 	accessRecordsMu sync.Mutex
 	// storedUnsaved are the accessRecords keys of the files stored since the
@@ -319,7 +321,8 @@ type Pipeline struct {
 	// droppedRecords are the accessRecords keys the partial-manifest saves
 	// dropped since the last local-state save, which drops them from the
 	// state's records too, since it merges accessRecords over them (#1851,
-	// #1729 review). accessRecordsMu guards it.
+	// #1729 review). Every local-state save takes them (#1955 review round 2,
+	// L1). accessRecordsMu guards it.
 	droppedRecords []string
 	// saveUnsure is set once a partial-manifest save failed after its request
 	// was sent. S3 may still store it, as one abandoned at the interrupt

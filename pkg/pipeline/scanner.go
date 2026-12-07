@@ -672,7 +672,8 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 			// estimate) is tiered from its access time before that read, which
 			// the read can have updated.
 			rel := scanRelPath(rootPath, path)
-			if recorded, ok := s.config.TierSelector.RecordedAccessTime(rel, mtime, st.size, st.id); ok {
+			recorded, hasRecord := s.config.TierSelector.RecordedAccessTime(rel, mtime, st.size, st.id)
+			if hasRecord {
 				atime = recorded
 			} else if prior, ok := s.config.TierSelector.PriorAccessTime(path); ok {
 				atime = prior
@@ -691,8 +692,9 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 			}
 			// #1516: a file the resumed upload already stored is grouped in the
 			// class it was stored in, not by an access time its read can have
-			// updated.
-			if class, ok := s.storedTier(ctx, filepath.ToSlash(path), st.size, mtime); ok {
+			// updated. #1955 review round 2: under youngest-file too, when it
+			// has no record.
+			if class, ok := s.storedTier(ctx, filepath.ToSlash(path), st.size, mtime, hasRecord); ok {
 				metadata[chunking.StoredTierKey] = string(class)
 			}
 

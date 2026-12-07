@@ -32,6 +32,7 @@ type boundUpload struct {
 	uploadID string
 	old      time.Time
 	base     PipelineConfig
+	removed  bool // a stored file was removed from src (removeStored)
 }
 
 func newBoundUpload(t *testing.T, files int) *boundUpload {
@@ -160,7 +161,19 @@ func (u *boundUpload) assertDeepArchive(t *testing.T, st *resume.UploadState) {
 	}
 	final, err := manifest.DownloadFromS3(u.f.ctx, u.f.plain, u.f.bucket, u.prefix, u.uploadID)
 	require.NoError(t, err)
-	assert.Len(t, final.Files, len(u.entries))
+	if !u.removed {
+		assert.Len(t, final.Files, len(u.entries))
+		return
+	}
+	// A file removed since keeps its entry, in the stored chunk the resume
+	// left (a finding outside #1851); every other file is recorded.
+	recorded := map[string]bool{}
+	for _, f := range final.Files {
+		recorded[scanRelPath(u.src, filepath.FromSlash(f.Path))] = true
+	}
+	for _, e := range u.entries {
+		assert.True(t, recorded[e.Name()], "the final manifest records %s", e.Name())
+	}
 }
 
 // interruptFirst runs the upload's first run until it has stored its first
@@ -193,8 +206,7 @@ func (u *boundUpload) interruptFirst(t *testing.T) map[string]bool {
 // chunk is stored and recorded in a saved partial manifest. Its local resume
 // state recorded the access time of every file the scan reached, the stored
 // ones too, so on a large source it grew without bound. It now records only
-// the files the partial manifest doesn't record as stored, which are what a
-// resume uploads.
+// the files the partial manifest doesn't record as stored.
 //
 // The resume, which loads the records as `cargoship resume` does, then tiers
 // every file it uploads by the first run's access times, though each was read
@@ -205,6 +217,46 @@ func TestInterruptedUpload_StateRecordsTheAccessTimesOfUnstoredFilesOnly(t *test
 	st := u.assertRecordsUnstoredOnly(t, stored)
 	u.readSince(t)
 	u.assertDeepArchive(t, st)
+}
+
+// removeStored removes the first file, by name, that stored holds from the
+// source, as a source can change between the runs.
+func (u *boundUpload) removeStored(t *testing.T, stored map[string]bool) {
+	t.Helper()
+	for i, e := range u.entries {
+		if stored[e.Name()] {
+			require.NoError(t, os.Remove(filepath.Join(u.src, e.Name())))
+			u.entries = append(u.entries[:i:i], u.entries[i+1:]...)
+			u.removed = true
+			return
+		}
+	}
+	t.Fatal("no stored file to remove")
+}
+
+// TestResume_KeepsTheStoredClassOfAStoredFileItUploadsAgain pins #1955
+// review round 2, F1. A resume uploads more than the files its state records:
+// it chunks the whole source again, and skips a stored chunk only when one of
+// its own chunks holds exactly that chunk's files (storedChunkFor). Once the
+// source changed, here by one stored file removed, the other files of that
+// chunk are uploaded again, and #1851 dropped their records. Under
+// youngest-file they were then tiered by their access times now, which the
+// read since refreshed, so they went to STANDARD. Each now takes the class
+// its stored chunk is in, as tier-aware's #1516 did. Under youngest-file a
+// chunk's class is its warmest file's, so that class is never colder than
+// the file's own.
+func TestResume_KeepsTheStoredClassOfAStoredFileItUploadsAgain(t *testing.T) {
+	for _, strategy := range []string{"youngest-file", "tier-aware"} {
+		t.Run(strategy, func(t *testing.T) {
+			u := newBoundUpload(t, 200)
+			u.base.TierChunkingStrategy = strategy
+			stored := u.interruptFirst(t)
+			st := u.assertRecordsUnstoredOnly(t, stored)
+			u.removeStored(t, stored)
+			u.readSince(t)
+			u.assertDeepArchive(t, st)
+		})
+	}
 }
 
 // TestResumeChain_StateRecordsTheAccessTimesOfUnstoredFilesOnly pins #1851's

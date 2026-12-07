@@ -83,8 +83,7 @@ func save(p *Pipeline, sent, saved bool) {
 // TestPartialManifestSave_DropsTheAccessRecordsOfStoredFiles pins #1851: the
 // local resume state recorded the access time of every file the scan reached,
 // and every save wrote them all, so a source of 10M files rewrote some 800 MB
-// every 30 s. A resume uploads only the files its partial manifest doesn't
-// record, so a record goes once a partial manifest that records its file is
+// every 30 s. A record goes once a partial manifest that records its file is
 // stored. left is what the next save would take.
 func TestPartialManifestSave_DropsTheAccessRecordsOfStoredFiles(t *testing.T) {
 	all := []string{"a.dat", "b.dat", "big.dat", "d/c.dat"}
@@ -243,6 +242,26 @@ func TestResumedRunState_DropsTheRecordsOfTheFilesItStores(t *testing.T) {
 	p.noteStored(storedJob(root, "x.dat"))
 	save(p, true, false) // may land late: none goes from then on
 	assert.Equal(t, []string{"x.dat"}, savedRecords(t, p))
+}
+
+// TestSaveLocalState_TakesTheDroppedRecordsOfAStateWithNoTierSettings pins
+// #1955 review round 2, L1. A state with no tier settings, one saved before
+// #1011 and resumed with --auto-tier, records no access times. Only the merge
+// that a state with tier settings makes took the dropped records, so for such
+// a state they grew for the whole run. Every state save takes them now.
+func TestSaveLocalState_TakesTheDroppedRecordsOfAStateWithNoTierSettings(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "src")
+	p := recordingPipeline(t, root)
+	p.uploadState.(*resume.UploadState).Settings.Tier = nil
+	p.noteStored(storedJob(root, "a.dat", "b.dat"))
+	save(p, true, true)
+	require.ElementsMatch(t, []string{"a.dat", "b.dat"}, p.droppedRecords)
+	require.NoError(t, p.saveLocalState())
+	assert.Empty(t, p.droppedRecords)
+	st, err := resume.LoadState(p.config.UploadID)
+	require.NoError(t, err)
+	require.NotNil(t, st.Settings)
+	assert.Nil(t, st.Settings.Tier, "and the state records none")
 }
 
 // TestNoteStored_NotesNothingForARunThatRecordsNothing: a run that records no
