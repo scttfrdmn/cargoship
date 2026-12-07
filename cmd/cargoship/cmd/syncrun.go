@@ -1543,7 +1543,8 @@ func (l *expiredListing) stamps(chain []string, recorded map[string]manifest.Obj
 // #1843 review round 3: entry is the dataset as of its head, so a version's
 // own chunks whose files a later version replaced are unnamed too. They are
 // judged against recorded, what checkRewrites recorded of each version
-// (recordedObjects), or by name (syncParent.supersededChunk).
+// (recordedObjects), or by name (syncParent.supersededChunk). The head has
+// none (ownChunks).
 func rewrittenOrLost(ctx context.Context, p syncRunParams, entry *manifest.Manifest,
 	missing []string, recorded map[string][]string) (lost, unjudged []string, found []*syncParent, err error) {
 	byUpload := make(map[string][]string)
@@ -1577,7 +1578,7 @@ func rewrittenOrLost(ctx context.Context, p syncRunParams, entry *manifest.Manif
 		switch {
 		case !errors.As(v.checkData(entry), &dl):
 			// stored since the listing
-		case v.balanced(entry, dl.lost, v.unnamedData(entry), v.supersededChunk(recorded[id])):
+		case v.balanced(entry, dl.lost, v.unnamedData(entry), ownChunks(v, entry, recorded)):
 			found = append(found, v)
 		default:
 			lost = append(lost, byUpload[id]...)
@@ -1599,7 +1600,7 @@ func rewrittenOrLost(ctx context.Context, p syncRunParams, entry *manifest.Manif
 // balance, and is returned in found, as listed, for checkRewrites to record.
 // The rest are returned in still, in order, as is one whose manifest is gone
 // since the listing. The version's own chunks are judged as rewrittenOrLost
-// judges them (#1843 review round 3).
+// judges them (#1843 review round 3, ownChunks).
 func balancedReplacements(ctx context.Context, p syncRunParams, entry *manifest.Manifest,
 	replaced []string, recorded map[string][]string) (still []string, found []*syncParent, err error) {
 	for _, id := range replaced {
@@ -1617,13 +1618,27 @@ func balancedReplacements(ctx context.Context, p syncRunParams, entry *manifest.
 		if errors.As(v.checkData(entry), &dl) {
 			lost = dl.lost
 		}
-		if v.balanced(entry, lost, v.unnamedData(entry), v.supersededChunk(recorded[id])) {
+		if v.balanced(entry, lost, v.unnamedData(entry), ownChunks(v, entry, recorded)) {
 			found = append(found, v)
 			continue
 		}
 		still = append(still, id)
 	}
 	return still, found, nil
+}
+
+// ownChunks is what balanced takes for an object v itself stored, as
+// rewrittenOrLost and balancedReplacements judge v, a version of entry's
+// chain (#1843 review round 3): supersededChunk, by recorded's record of v.
+// For entry's head it is nil, as checkCachedParent judges the parent. entry
+// is the dataset as of its head, so it names every chunk the head stored;
+// only an older version's chunks go unnamed, when a later version replaced
+// the files in them.
+func ownChunks(v *syncParent, entry *manifest.Manifest, recorded map[string][]string) func(string) bool {
+	if v.uploadID == entry.UploadID {
+		return nil
+	}
+	return v.supersededChunk(recorded[v.uploadID])
 }
 
 // recordedObjects returns, by upload ID, the objects checkRewrites recorded
