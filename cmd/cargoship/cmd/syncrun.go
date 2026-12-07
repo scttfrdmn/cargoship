@@ -979,7 +979,7 @@ func checkRewrites(ctx context.Context, p syncRunParams, cached *manifest.Manife
 				}
 				return cachedParentCheck{gone: true, warning: prunedRewriteLostWarning(p, r, gone)}, nil
 			}
-			return cachedParentCheck{gone: true, warning: rewriteLostWarning(p, r, gone)}, nil
+			return cachedParentCheck{gone: true, warning: rewriteLostWarning(p, r, gone, r.UploadID != cp.parent.uploadID)}, nil
 		}
 		if listed[r.UploadID] != nil {
 			continue // listed again below
@@ -1103,15 +1103,28 @@ func missingObjects(stored map[string]string, keys []string) []string {
 
 // rewriteLostWarning is the heartbeat warning of a cycle that uploads a full
 // version because objects gone were listed under r's version, which this
-// writer found rewritten and built on (checkRewrites).
-func rewriteLostWarning(p syncRunParams, r manifestcache.Rewrite, gone []string) string {
+// writer found rewritten and built on (checkRewrites). #1802: when r's
+// version is an ancestor, not the version the cycle built on (ancestor),
+// versions build on it, and a delete of it is refused, naming them, so the
+// warning says what to do about them, and gives --allow-dependents only with
+// what it does.
+func rewriteLostWarning(p syncRunParams, r manifestcache.Rewrite, gone []string, ancestor bool) string {
+	lost := &parentDataLostError{bucket: p.bucket, prefix: p.prefix, uploadID: r.UploadID}
+	then := sentence(lost.ifInterrupted())
+	if ancestor {
+		then = fmt.Sprintf("If a delete of upload %[1]s was interrupted, `cargoship delete %[2]s` refuses while "+
+			"versions build on upload %[1]s, and names them. They chain through its objects that are gone, so they "+
+			"may not fully restore now, and this cycle's full version doesn't build on them. Check them (`cargoship "+
+			"verify --deep`, or restore one), then delete those you don't need, in the order the refusal names "+
+			"them, before upload %[1]s. Pass --allow-dependents only once you accept that it makes each upload its "+
+			"refusal names unrestorable", r.UploadID, lost.url())
+	}
 	return fmt.Sprintf("upload %s, a version this writer found rewritten since it cached it, and built on, at %s, is "+
 		"missing %d of the %d data objects it listed under its uploads/%s/ then (%s among them). %s So does a "+
 		"second `cargoship balance --execute` of it. The dataset in s3://%s/%s chains through it, and this writer "+
 		"can't read its stored manifest to check, so this cycle uploads every file again as a full version of the "+
 		"dataset instead of chaining to it. %s", r.UploadID, r.At.UTC().Format(time.RFC3339), len(gone),
-		len(r.Objects), r.UploadID, gone[0], lostDataCauses, p.bucket, p.prefix,
-		sentence((&parentDataLostError{bucket: p.bucket, prefix: p.prefix, uploadID: r.UploadID}).ifInterrupted()))
+		len(r.Objects), r.UploadID, gone[0], lostDataCauses, p.bucket, p.prefix, then)
 }
 
 // prunedRewriteLostWarning is rewriteLostWarning for r's version when its
