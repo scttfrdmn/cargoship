@@ -118,6 +118,17 @@ both. With `--direct-upload` or
 `--force-direct-upload`, or on the resume of a direct-mode upload, those flags
 are a usage error (exit 2).
 
+Since v0.52.0 these thresholds choose the mode of a full version only. An
+incremental of `upload`, `sync` or `ghostship run` keeps the mode of the
+dataset it builds on, whatever the tree's size now, so a chunk-only flag on an
+incremental of a direct dataset applies from the next full version, and the
+command says so. A file over 5 GiB still packs an incremental of a direct
+dataset into chunks, and `upload`'s `--direct-upload`, `--force-direct-upload`,
+`--direct-upload=false` and `--direct-upload-threshold-mb 0` still choose an
+incremental's mode outright. Either mixes the dataset's modes, which
+`dataset prune` can't compact; see
+[how it works](/intro/how-it-works#small-uploads-direct-mode).
+
 ## Transporter and memory
 
 The `--transporter` flag selects the upload engine: `basic` (the default),

@@ -43,7 +43,8 @@ func TestResume_NoSnapshotParentWithLostDataIsRefused(t *testing.T) {
 				"and how to delete what the upload stored")
 			assert.NotContains(t, err.Error(), "--prev-manifest)", "it is said of the resume")
 			assert.Equal(t, ExitError, ExitCode(err))
-			assert.False(t, resume.StateExists(u.id), "the upload can't be resumed, so its state is removed")
+			assert.True(t, resume.StateExists(u.id), "#1795 review round 2: a refusal before anything is written keeps the local state")
+			assert.ErrorContains(t, err, "cargoship resume clean "+u.id)
 		})
 	}
 }
