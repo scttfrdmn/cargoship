@@ -452,6 +452,7 @@ type PipelineConfig struct {
 	SyncType         string   // "full" or "incremental" (for manifest)
 	PreviousUploadID string   // Previous upload ID (for manifest chaining)
 	DeletedPaths     []string // Paths removed in this incremental version (Issue #555; recorded in the manifest for the chain-merge tombstone set)
+	TrackDeletes     *bool    // Whether the sync writing this version records deletions (#1757, Manifest.TrackDeletes); nil for an upload that isn't a sync
 	DatasetID        string   // Dataset chain identity (Issue #521); empty → this upload starts a new dataset (its own root)
 	VersionOrdinal   int      // 1-based position of this version in the dataset chain (Issue #521)
 	SyncCycle        string   // The command whose cycle this is (resume.CycleSync, resume.CycleGhostship), recorded in its resume state; "" for an upload (#1625 review)
@@ -474,6 +475,9 @@ type PipelineConfig struct {
 	// transferModeKept is set by KeepTransferMode: the resume state or the
 	// partial manifest said how the upload stores its files (#1359).
 	transferModeKept bool
+	// directKept is set by KeepDirectUpload: the version an incremental
+	// builds on stores each file as its own object, so this one does too.
+	directKept bool
 
 	// Partial manifest saving (Issue #157: Resume capability)
 	EnablePartialManifest       bool          // Enable periodic manifest saves (default: true for real S3)

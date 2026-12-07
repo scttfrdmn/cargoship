@@ -44,10 +44,15 @@ func mixedChainError(a, b *Manifest) error {
 	}
 	return fmt.Errorf("the chain mixes direct-upload and chunked versions (version %d (upload %s) is %s, "+
 		"version %d (upload %s) is %s), which prune can't compact yet; refusing to prune. The mode is chosen "+
-		"for each version from the whole source tree, not from its delta, so a chain mixes when the tree crosses "+
-		"a direct-mode threshold between versions (1,000 files, 500 MB in total, or a 5 MB average file size), or "+
-		"when a version was uploaded with --direct-upload, --force-direct-upload or --encrypt-manifest. Every "+
-		"version is still fully restorable. Pruning a mixed chain is tracked in %s",
+		"for each version from the whole source tree, not from its delta (since v0.52.0, an incremental of upload, "+
+		"sync or ghostship run keeps its dataset's mode instead, unless a file over 5 GiB, which no single object "+
+		"holds, or --encrypt-manifest packs it into chunks), so a chain mixes when the tree crosses a "+
+		"direct-mode threshold between versions (1,000 files, 500 MB in total, or a 5 MB average file size), "+
+		"when a version was uploaded with --direct-upload, --force-direct-upload or --encrypt-manifest, or when "+
+		"one was uploaded with a flag that only shapes chunks (--shard-count, --shard-strategy, a "+
+		"--compression-level other than 0, --enable-dedup or --frame-size), which packs a small tree into "+
+		"chunks: in upload since v0.51.0, and in a full version of sync or ghostship run since v0.52.0. "+
+		"Every version is still fully restorable. Pruning a mixed chain is tracked in %s",
 		a.VersionOrdinal, a.UploadID, mode(a), b.VersionOrdinal, b.UploadID, mode(b), mixedChainIssue)
 }
 

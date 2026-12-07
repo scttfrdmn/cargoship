@@ -63,6 +63,7 @@ func UploadSettingsFromConfig(config *PipelineConfig) *resume.UploadSettings {
 		SyncType:             config.SyncType,
 		PreviousUploadID:     config.PreviousUploadID,
 		DeletedPaths:         slices.Clone(config.DeletedPaths),
+		TrackDeletes:         cloneBool(config.TrackDeletes), // #1757
 		DatasetID:            config.DatasetID,
 		VersionOrdinal:       config.VersionOrdinal,
 		Cycle:                config.SyncCycle,
@@ -106,6 +107,7 @@ func ApplyUploadSettings(config *PipelineConfig, s *resume.UploadSettings) {
 	config.SyncType = s.SyncType
 	config.PreviousUploadID = s.PreviousUploadID
 	config.DeletedPaths = slices.Clone(s.DeletedPaths)
+	config.TrackDeletes = cloneBool(s.TrackDeletes) // #1757
 	config.DatasetID = s.DatasetID
 	config.VersionOrdinal = s.VersionOrdinal
 	config.SyncCycle = s.Cycle
@@ -222,4 +224,13 @@ func keepListedTransferMode(ctx context.Context, client listObjectsAPI, config *
 	if how != "" && !config.Quiet {
 		fmt.Printf("📦 Upload %s %s; the resume keeps that\n", uploadID, how)
 	}
+}
+
+// cloneBool copies p, so the state and the config don't share it.
+func cloneBool(p *bool) *bool {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }

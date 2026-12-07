@@ -294,6 +294,10 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 			if len(config.DeletedPaths) > 0 {
 				builder.SetDeletedPaths(config.DeletedPaths)
 			}
+			// #1757: so prune knows whether the dataset drops deleted files.
+			if config.TrackDeletes != nil {
+				builder.SetTrackDeletes(*config.TrackDeletes)
+			}
 
 			// #521: dataset-versioning identity. An explicit DatasetID (threaded
 			// from sync, inherited from the predecessor) is used as-is; otherwise
@@ -492,6 +496,13 @@ func (p *Pipeline) shouldUseDirectUpload(fileCount int64, totalSize int64) bool 
 	// Don't use direct upload if no files
 	if fileCount == 0 {
 		return false
+	}
+
+	// #1798 review round 1: an incremental keeps the transfer mode of the
+	// version it builds on, whatever the thresholds say of the tree now. A
+	// negative file limit is RequireChunkedUpload's or DisableAutoDirectUpload's.
+	if p.config.directKept && !p.config.EncryptManifest && p.config.DirectUploadMaxFiles >= 0 {
+		return true
 	}
 
 	// Calculate average file size in MB

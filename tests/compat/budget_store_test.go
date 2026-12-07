@@ -50,6 +50,8 @@ type budgetStore struct {
 	home, work string
 	// uploads counts the uploads, for a distinct destination each.
 	uploads int
+	// extraEnv is set in the binaries' environment beside env's own.
+	extraEnv map[string]string
 }
 
 // bucketSeq names each test's buckets apart.
@@ -98,6 +100,7 @@ func (s *budgetStore) env() []string {
 		"XDG_CACHE_HOME":         filepath.Join(s.home, ".cache"),
 		"XDG_STATE_HOME":         filepath.Join(s.home, ".local", "state"),
 	}
+	maps.Copy(set, s.extraEnv)
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		k, _, _ := strings.Cut(kv, "=")
 		_, ok := set[k]
@@ -129,8 +132,8 @@ func binName(bin string) string { return filepath.Base(filepath.Dir(bin)) }
 
 // upload uploads a small directory with bin, recorded against project, and
 // fails t if the binary says it couldn't record the cost: every release only
-// warns about that and exits 0.
-func (s *budgetStore) upload(t *testing.T, bin, project string) {
+// warns about that and exits 0. It returns the binary's output.
+func (s *budgetStore) upload(t *testing.T, bin, project string) string {
 	t.Helper()
 	s.uploads++
 	src := filepath.Join(s.work, fmt.Sprintf("src-%d", s.uploads))
@@ -141,6 +144,7 @@ func (s *budgetStore) upload(t *testing.T, bin, project string) {
 	dest := fmt.Sprintf("s3://%s/up-%d", s.data, s.uploads)
 	out := s.run(t, bin, "upload", src, dest, "--region", "us-east-1", "--project", project)
 	require.NotContains(t, out, "cost tracking", "%s recorded its upload's cost:\n%s", binName(bin), out)
+	return out
 }
 
 // awsConfig is an SDK config for the emulator.

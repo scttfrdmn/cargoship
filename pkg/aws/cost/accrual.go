@@ -3,8 +3,9 @@ package cost
 // The accrual ledger (#1444, #1472): what CargoShip's stored data costs over
 // time, as S3 bills it, in place of one month of storage recorded once per
 // upload. This file is the model and its arithmetic only, with no I/O. The
-// store, adoption of legacy records and the Manager's writes come later
-// (#1472's second half); the legacy ledger, and every limit, are unchanged.
+// store is accrual_store.go; adoption of legacy records, and the Manager's
+// writes of an entry with each record, are accrual_adopt.go. The legacy
+// ledger is written as before, and every limit is still enforced on it.
 //
 // An entry is one upload's data in one storage class. Its storage accrues
 // from its start at the rate frozen when it was recorded (P11) until closes
@@ -88,6 +89,18 @@ const (
 	// it has no price for (pricingfallback.StoragePriceErringHigh), which
 	// errs high.
 	RateHighest = "highest"
+	// RateRegional is the price of an adopted record the AWS Price List
+	// didn't price, scaled from the table's by its record's cost or the
+	// ledger's evidence. A record outside us-east-1 (the table's region)
+	// that cost more than the table prices it at is scaled as far as it was
+	// dearer, erring high, and its storage price raised as far as the
+	// ledger's entries priced from the Price List show its region's dearer
+	// (observedPremiums), up to its class's maxRegionalPremium. A record in
+	// us-east-1 is raised by them no further than its record's cost scales
+	// the table's. A price the Price List gives is RateLive, whatever the
+	// evidence. A provisional adoption (AccrualEntry.Provisional) is priced
+	// so until the Price List answers a save for it.
+	RateRegional = "regional"
 )
 
 // AccrualRate is the prices an entry accrues at, frozen when it was recorded
@@ -105,8 +118,8 @@ type AccrualRate struct {
 	// fee, per 1,000 objects a month.
 	MonitoringList float64 `json:"monitoring_list,omitempty"`
 	MonitoringNet  float64 `json:"monitoring_net,omitempty"`
-	// Source is where the storage price came from: RateLive, RateTable or
-	// RateCustom.
+	// Source is where the storage price came from: RateLive, RateTable,
+	// RateCustom, RateHighest or RateRegional.
 	Source string `json:"source"`
 	// PricedAt is when the prices were taken.
 	PricedAt time.Time `json:"priced_at"`
@@ -159,6 +172,12 @@ type AccrualClose struct {
 	// Settled marks a close whose effect, its early deletion with it, is in
 	// its project's digest.
 	Settled bool `json:"settled,omitempty"`
+	// SettledFrom is where the entry's unsettled accrual started (its
+	// accrueFrom) when Settle folded the close: the close took effect there
+	// if it was dated before it (timeline), and its early deletion was
+	// booked there. Zero on a close not settled. A re-price replays each
+	// settlement from it (AccrualEntry.folded).
+	SettledFrom time.Time `json:"settled_from,omitzero"`
 }
 
 // AccrualEntry is one upload's data in one storage class, accruing over time
@@ -208,7 +227,41 @@ type AccrualEntry struct {
 	AccrueFrom time.Time      `json:"accrue_from"`
 	Closes     []AccrualClose `json:"closes,omitempty"`
 	Origin     AccrualOrigin  `json:"origin"`
+	// Left is what became of the entry's legacy record once it left the
+	// legacy ledger, as adoption found it: empty while the record is there,
+	// and again once it is back (a v0.14.0 save, or a backup of the store
+	// restored, brings back records trimmed since). The entry stands for its
+	// record either way.
+	Left AccrualLeft `json:"left,omitempty"`
+	// Provisional marks an adoption the AWS Price List didn't answer the
+	// save for: stored all the same, so the ledger stands for its record
+	// whatever becomes of the record, at the prices of an adoption the Price
+	// List won't answer (regional). The first save the Price List prices its
+	// region and class for re-prices it once, from Start, and clears it
+	// (reprice). nil on every other entry.
+	Provisional *AccrualProvisional `json:"provisional,omitempty"`
 }
+
+// AccrualProvisional is what a provisional adoption is re-priced with: its
+// record's list cost in USD (0 for another currency), which floors its
+// first month, as adoption's does (accrualPricer.floor). The record may have
+// left the legacy ledger by then.
+type AccrualProvisional struct {
+	RecordedList float64 `json:"recorded_list"`
+}
+
+// AccrualLeft is what became of an entry's legacy record when it left the
+// legacy ledger (adoptLegacy).
+type AccrualLeft string
+
+const (
+	// AccrualLeftCarried is a record trimmed into its project's carried
+	// totals (#1275), which its digest's Carried counts.
+	AccrualLeftCarried AccrualLeft = "carried"
+	// AccrualLeftGone is a record that left uncarried: a release before
+	// v0.47.0 trimmed it by dropping it, or the store was wiped.
+	AccrualLeftGone AccrualLeft = "gone"
+)
 
 // AccrualCost is what accrued over a window, at list prices and net.
 type AccrualCost struct {
@@ -243,16 +296,139 @@ func (c AccrualCost) Plus(o AccrualCost) AccrualCost {
 type AccrualDigest struct {
 	SettledThrough time.Time              `json:"settled_through"`
 	Days           map[string]AccrualCost `json:"days,omitempty"`
-	// Dropped is the ids of the entries settlement dropped, sorted and each
-	// once, so a legacy record whose entry is gone isn't adopted a second
-	// time, and a stale copy of the entry isn't counted.
-	Dropped []string `json:"dropped,omitempty"`
+	// Dropped is the entries settlement dropped, sorted by id and each once,
+	// so a legacy record whose entry is gone isn't adopted a second time, and
+	// a stale copy of the entry isn't counted. Adoption prunes one once its
+	// record has left the legacy ledger, counting it in Carried when it was
+	// carried; settlement keeps none whose record had already left (Left),
+	// which adoption has counted.
+	Dropped []AccrualDropped `json:"dropped,omitempty"`
+	// Carried is the project's legacy carried totals (#1275) as adoption
+	// last saw them, every record of which the ledger stands for: by an
+	// entry whose record was trimmed into them (Left carried), a dropped one,
+	// or a carried entry for the records no entry stood for (adoptLegacy).
+	Carried AccrualSeen `json:"carried,omitzero"`
+	// CarriedPeak is the most the carried totals have held since they last
+	// started again, when that is more than Carried. Totals that shrink and
+	// keep their first record were rolled back (a backup of the store
+	// restored): the ledger stands for every record CarriedPeak counts, so
+	// the records carried again up to it are counted already.
+	CarriedPeak AccrualSeen `json:"carried_peak,omitzero"`
+}
+
+// peak is the most d's carried totals have held since they last started
+// again: CarriedPeak, widened by Carried.
+func (d AccrualDigest) peak() AccrualSeen {
+	return d.CarriedPeak.widen(d.Carried)
+}
+
+// AccrualSeen is a project's legacy carried totals as adoption saw them: how
+// many records they hold, their raw bytes, and their first and last records'
+// times.
+type AccrualSeen struct {
+	Records int       `json:"records"`
+	Bytes   int64     `json:"bytes"`
+	First   time.Time `json:"first"`
+	Last    time.Time `json:"last"`
+}
+
+// seenOf is c as adoption sees it: zero when c carries no record.
+func seenOf(c CarriedTotals) AccrualSeen {
+	if c.Records <= 0 {
+		return AccrualSeen{}
+	}
+	return AccrualSeen{Records: c.Records, Bytes: carriedBytes(c), First: c.First.UTC(), Last: c.Last.UTC()}
+}
+
+// restarts reports whether s, the carried totals now, started again since
+// peak, the most they held: they hold no record (a release before v0.47.0
+// saved, which drops them, or a v0.14.0 save), or their first record is
+// later than peak's (a trim folded only records newer than any peak holds).
+// Totals that shrink and keep their first record, or start earlier, were
+// rolled back, not started again.
+func (s AccrualSeen) restarts(peak AccrualSeen) bool {
+	return s.Records == 0 || s.First.After(peak.First)
+}
+
+// less is the records and bytes s holds beyond r, each at least 0.
+func (s AccrualSeen) less(r AccrualSeen) recordCount {
+	return recordCount{records: max(s.Records-r.Records, 0), bytes: max(s.Bytes-r.Bytes, 0)}
+}
+
+// widen is the most of s and r: the more records and bytes, the earlier
+// first record and the later last. Totals that hold no record are none.
+func (s AccrualSeen) widen(r AccrualSeen) AccrualSeen {
+	switch {
+	case s.Records <= 0:
+		return r
+	case r.Records <= 0:
+		return s
+	}
+	first := s.First
+	if r.First.Before(first) {
+		first = r.First
+	}
+	return AccrualSeen{Records: max(s.Records, r.Records), Bytes: max(s.Bytes, r.Bytes), First: first, Last: latest(s.Last, r.Last)}
+}
+
+// spans reports whether a record at t is one s could carry: t is within
+// [First, Last], both ends included.
+func (s AccrualSeen) spans(t time.Time) bool {
+	return s.Records > 0 && !t.Before(s.First) && !t.After(s.Last)
+}
+
+// validate reports why s aren't totals: a negative count, or records with no
+// first time or a last before it.
+func (s AccrualSeen) validate() error {
+	if s.Records < 0 || s.Bytes < 0 || (s.Records > 0 && (s.First.IsZero() || s.Last.Before(s.First))) {
+		return fmt.Errorf("%d records of %d bytes, %s to %s, aren't totals",
+			s.Records, s.Bytes, s.First.UTC().Format(time.RFC3339), s.Last.UTC().Format(time.RFC3339))
+	}
+	return nil
+}
+
+// AccrualDropped is an entry settlement dropped, as its project's digest
+// keeps it: what adoption needs to tell whether the entry's legacy record has
+// been trimmed (Start), and to count it then (RawBytes).
+type AccrualDropped struct {
+	ID       string        `json:"id"`
+	Origin   AccrualOrigin `json:"origin"`
+	RawBytes int64         `json:"raw_bytes"`
+	Start    time.Time     `json:"start"`
+}
+
+// recordCount is a number of legacy records and their raw bytes.
+type recordCount struct {
+	records int
+	bytes   int64
+}
+
+// plus is c with a record of bytes added.
+func (c recordCount) plus(bytes int64) recordCount {
+	return recordCount{records: c.records + 1, bytes: c.bytes + bytes}
+}
+
+// minus is c with a record of bytes taken away.
+func (c recordCount) minus(bytes int64) recordCount {
+	return recordCount{records: c.records - 1, bytes: c.bytes - bytes}
 }
 
 // dropped reports whether d dropped the entry id.
 func (d AccrualDigest) dropped(id string) bool {
-	_, found := slices.BinarySearch(d.Dropped, id)
+	_, found := d.droppedAt(id)
 	return found
+}
+
+// droppedAt is where id is, or would go, in d.Dropped, and whether it is
+// there.
+func (d AccrualDigest) droppedAt(id string) (int, bool) {
+	return slices.BinarySearchFunc(d.Dropped, id, func(x AccrualDropped, id string) int { return strings.Compare(x.ID, id) })
+}
+
+// clone is a copy of d that shares nothing with it.
+func (d AccrualDigest) clone() AccrualDigest {
+	d.Days, d.Dropped = maps.Clone(d.Days), slices.Clone(d.Dropped)
+	return d
 }
 
 // MaxMinDays is the longest minimum storage duration an entry may have: ten
@@ -337,6 +513,13 @@ func (e *AccrualEntry) PricedBytes() int64 {
 // outside it).
 func (e *AccrualEntry) minimumEnd() time.Time {
 	return e.Start.UTC().AddDate(0, 0, min(max(e.MinDays, 0), MaxMinDays))
+}
+
+// standsForARecord reports whether e is the entry of one legacy record (its
+// id the record's AccrualID): one written with its record or adopted from
+// it, not a carried or reconciled one.
+func (e *AccrualEntry) standsForARecord() bool {
+	return e.Origin == AccrualFromRecord || e.Origin == AccrualAdopted
 }
 
 // accrueFrom is where e's unsettled accrual starts: AccrueFrom, but never
@@ -511,6 +694,12 @@ func (e *AccrualEntry) monthly(bytes, objects int64) pricelist.Amount {
 	return m
 }
 
+// firstMonth is what e books at list prices in its first calendar month,
+// with nothing closed: a month of its storage, and its requests.
+func (e *AccrualEntry) firstMonth() float64 {
+	return e.monthly(e.PricedBytes(), e.Objects).ListCost + e.OneTime.ListCost
+}
+
 // ClosedAt returns when e was fully closed, and false while any of it is
 // still stored.
 func (e *AccrualEntry) ClosedAt() (time.Time, bool) {
@@ -629,6 +818,23 @@ func (e *AccrualEntry) validate() error {
 	default:
 		return fmt.Errorf("unknown origin %q", e.Origin)
 	}
+	switch e.Left {
+	case "":
+	case AccrualLeftCarried, AccrualLeftGone:
+		if !e.standsForARecord() {
+			return fmt.Errorf("it is marked as its record having left the legacy ledger (%q), but a %s entry has no record", e.Left, e.Origin)
+		}
+	default:
+		return fmt.Errorf("unknown left %q", e.Left)
+	}
+	if p := e.Provisional; p != nil {
+		switch {
+		case e.Origin != AccrualAdopted:
+			return fmt.Errorf("it is marked provisional, but only an adoption is (it is %s)", e.Origin)
+		case math.IsNaN(p.RecordedList) || math.IsInf(p.RecordedList, 0) || p.RecordedList < 0:
+			return fmt.Errorf("its provisional record cost %v isn't a cost", p.RecordedList)
+		}
+	}
 	if err := e.validateRate(); err != nil {
 		return err
 	}
@@ -646,6 +852,10 @@ func (e *AccrualEntry) validate() error {
 		seen[c.ID] = true
 		if c.Settled && !c.At.Before(e.accrueFrom()) {
 			return fmt.Errorf("close %q is marked settled, but isn't before the entry's settled accrual (%s)", c.ID, e.accrueFrom().UTC().Format(time.RFC3339))
+		}
+		if !c.SettledFrom.IsZero() && (c.SettledFrom.Before(e.Start) || !c.SettledFrom.Before(e.accrueFrom())) {
+			return fmt.Errorf("close %q was settled from %s, outside the entry's settled accrual (%s to %s)", c.ID,
+				c.SettledFrom.UTC().Format(time.RFC3339), e.Start.UTC().Format(time.RFC3339), e.accrueFrom().UTC().Format(time.RFC3339))
 		}
 	}
 	return e.validateListings()
@@ -727,6 +937,8 @@ func (c AccrualClose) validate() error {
 		return errors.New("the close has a negative size")
 	case !c.Whole && c.StoredBytes+c.RemainingBytes <= 0 && c.Objects+c.RemainingObjects <= 0:
 		return errors.New("a partial close that lists nothing can't say what it deleted")
+	case !c.Settled && !c.SettledFrom.IsZero():
+		return errors.New("the close says where it was settled from, but isn't settled")
 	}
 	switch c.Reason {
 	case CloseDelete, ClosePrune, CloseScuttle, CloseReconcile:
@@ -830,10 +1042,19 @@ func (l AccrualLedger) Validate() error {
 		if err := d.Validate(); err != nil {
 			return fmt.Errorf("project %q: %w", p, err)
 		}
-		for i := 1; i < len(d.Dropped); i++ {
-			if d.Dropped[i-1] >= d.Dropped[i] {
-				return fmt.Errorf("project %q: accrual digest's dropped ids aren't sorted, each once (%q, then %q)", p, d.Dropped[i-1], d.Dropped[i])
+		for i, x := range d.Dropped {
+			if x.ID == "" || x.RawBytes < 0 {
+				return fmt.Errorf("project %q: accrual digest drops an entry with no id or a negative size", p)
 			}
+			if i > 0 && d.Dropped[i-1].ID >= x.ID {
+				return fmt.Errorf("project %q: accrual digest's dropped ids aren't sorted, each once (%q, then %q)", p, d.Dropped[i-1].ID, x.ID)
+			}
+		}
+		if err := d.Carried.validate(); err != nil {
+			return fmt.Errorf("project %q: accrual digest's carried totals: %w", p, err)
+		}
+		if err := d.CarriedPeak.validate(); err != nil {
+			return fmt.Errorf("project %q: accrual digest's most carried: %w", p, err)
 		}
 	}
 	seen := make(map[string]bool, len(l.Entries))
@@ -874,7 +1095,8 @@ func SettlementBoundary(now time.Time) time.Time {
 // bounded by UTC midnights changes its total.
 //
 // Each close folded is marked Settled, so the entry doesn't book its early
-// deletion again.
+// deletion again, with where the entry's accrual was settled from then
+// (SettledFrom).
 //
 // Settle is a pure function of l and boundary: it doesn't change l, and
 // settling again at the same boundary changes nothing. It refuses a ledger
@@ -897,7 +1119,7 @@ func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 	boundary = time.Date(b.Year(), b.Month(), b.Day(), 0, 0, 0, 0, time.UTC)
 	out := AccrualLedger{Digests: make(map[string]AccrualDigest, len(l.Digests))}
 	for p, d := range l.Digests {
-		out.Digests[p] = AccrualDigest{SettledThrough: d.SettledThrough, Days: maps.Clone(d.Days), Dropped: slices.Clone(d.Dropped)}
+		out.Digests[p] = d.clone()
 	}
 	for _, e := range l.Entries { // Validate: each id once, none dropped
 		e.Closes = slices.Clone(e.Closes)
@@ -922,13 +1144,15 @@ func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 			d.SettledThrough = boundary
 		}
 		if end, closed := e.ClosedAt(); closed && end.Before(boundary) {
-			if i, found := slices.BinarySearch(d.Dropped, e.ID); !found {
-				d.Dropped = slices.Insert(d.Dropped, i, e.ID)
+			// One whose record has left the legacy ledger, which adoption has
+			// counted, isn't kept: no adoption can find the record again.
+			if i, found := d.droppedAt(e.ID); !found && e.Left == "" {
+				d.Dropped = slices.Insert(d.Dropped, i, AccrualDropped{ID: e.ID, Origin: e.Origin, RawBytes: e.RawBytes, Start: e.Start.UTC()})
 			}
 		} else {
 			for j := range e.Closes {
-				if e.Closes[j].At.Before(boundary) {
-					e.Closes[j].Settled = true // takes effect before the boundary (timeline)
+				if c := &e.Closes[j]; c.At.Before(boundary) && !c.Settled {
+					c.Settled, c.SettledFrom = true, lo.UTC() // takes effect before the boundary (timeline)
 				}
 			}
 			e.AccrueFrom = boundary
@@ -939,65 +1163,88 @@ func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 	return out
 }
 
-// mergeClose merges two copies of one close. A close is written once, by the
-// writer that deleted the data, and only Settled changes after: a copy that
-// says it is settled wins, so its early deletion isn't booked again. Copies
+// mergeClose merges other, a copy of a close, into fresh, the fresh read's
+// copy of it (mergeEntry). A close is written once, by the writer that
+// deleted the data, and only Settled and SettledFrom change after, as a
+// settlement folds it into the digest that holds its entry. The digest
+// kept is the fresh read's, so fresh's are kept: a re-price replays each
+// close as that digest folded it (refold), and a copy settled into a digest
+// that isn't kept would leave its early deletion booked nowhere, or replay
+// it from where that one was settled (the #1768 review, round 9). Copies
 // that differ in anything else are refused.
-func mergeClose(a, b AccrualClose) (AccrualClose, error) {
-	x, y := a, b
-	x.At, y.At, x.Settled, y.Settled = time.Time{}, time.Time{}, false, false
-	if x != y || !a.At.Equal(b.At) {
-		return AccrualClose{}, fmt.Errorf("two copies of close %q differ: %+v and %+v", a.ID, a, b)
+func mergeClose(fresh, other AccrualClose) (AccrualClose, error) {
+	x, y := fresh, other
+	x.At, y.At, x.Settled, y.Settled, x.SettledFrom, y.SettledFrom = time.Time{}, time.Time{}, false, false, time.Time{}, time.Time{}
+	if x != y || !fresh.At.Equal(other.At) {
+		return AccrualClose{}, fmt.Errorf("two copies of close %q differ: %+v and %+v", fresh.ID, fresh, other)
 	}
-	a.Settled = a.Settled || b.Settled
-	return a, nil
+	return fresh, nil
 }
 
-// mergeEntry merges two copies of one entry, as two writers' reads of the
-// store can hold them: the later settlement's AccrueFrom (a stale copy's
-// would count the settled stretch again), and the union of their closes,
-// each id merged by mergeClose (a stale copy's unsettled close would book
-// its early deletion again). The merge doesn't depend on the order of a and
-// b.
-//
-// The store applies each writer's changes to a fresh read of the ledger and
-// settles again (#1472's second half); mergeEntry is the safety net for two
-// copies of an entry, not that path.
+// mergeEntry merges other, a writer's copy of an entry, into fresh, the copy
+// a fresh read of the store holds, whose project's digest is the one kept:
+// the store applies each writer's changes to a fresh read of the ledger and
+// settles again (applyOwnEntries). What was settled is fresh's, since that
+// digest folded it: its AccrueFrom, and its closes' Settled and SettledFrom
+// (mergeClose). A close only other holds was folded into no digest kept,
+// and is taken unsettled, for the next settlement to book. A stale copy's
+// AccrueFrom would count the settled stretch again, and its unsettled close
+// book its early deletion again; a copy settled further than fresh was
+// settled into a digest that isn't kept.
 //
 // What an entry was recorded with doesn't change, except that a record can
 // be adopted by a writer that loaded the store between the record's save and
 // its entry's, or by two writers, each pricing it. The copy written with the
-// record wins over an adoption, at any rate (its rate is the upload's, P11).
-// Between adoptions, the copy at the higher net rate, then list rate, wins
-// (errs high), and then the one that sorts last, so the choice is the same
-// either way round. Copies of different recordings (size, class, start) are
-// refused.
-func mergeEntry(a, b AccrualEntry) (AccrualEntry, error) {
-	if a.ID != b.ID {
-		return AccrualEntry{}, fmt.Errorf("merge accrual entries: ids %q and %q differ", a.ID, b.ID)
+// record wins over an adoption, at any rate (its rate is the upload's, P11),
+// with its object count, stored size and minimum, which an adoption can't
+// know. Between adoptions, the copy at the higher net rate, then list rate,
+// wins (errs high), and then the one that sorts last, so the recording kept
+// is the same either way round. Copies of different recordings (project,
+// size, class, start) are refused.
+func mergeEntry(fresh, other AccrualEntry) (AccrualEntry, error) {
+	if fresh.ID != other.ID {
+		return AccrualEntry{}, fmt.Errorf("merge accrual entries: ids %q and %q differ", fresh.ID, other.ID)
 	}
-	keep, err := preferRecording(a, b)
+	keep, err := preferRecording(fresh, other)
 	if err != nil {
 		return AccrualEntry{}, err
 	}
-	other := b
+	a, b := fresh, other
 	if keep {
-		a, other = b, a
+		a, b = other, fresh
 	}
-	// a is the copy kept; other is the one merged into it.
-	if a.Project != other.Project || a.UploadID != other.UploadID || a.Class != other.Class ||
-		a.RecordedClass != other.RecordedClass || a.Region != other.Region || a.RawBytes != other.RawBytes ||
-		a.StoredBytes != other.StoredBytes || a.Objects != other.Objects || a.MinDays != other.MinDays ||
-		!a.Start.Equal(other.Start) {
+	// a is the copy whose recording is kept; b is the other. An adoption
+	// can't know what the upload measured: it has no object count, a release
+	// before #1702 dropped the record's stored size when it rewrote the
+	// record (R5), and its minimum is the adopting binary's table. So against
+	// the copy written with the record, those are the record's copy's.
+	adoption := (a.Origin == AccrualFromRecord) != (b.Origin == AccrualFromRecord)
+	if a.Project != b.Project || a.UploadID != b.UploadID || a.Class != b.Class ||
+		a.RecordedClass != b.RecordedClass || a.Region != b.Region || a.RawBytes != b.RawBytes ||
+		!a.Start.Equal(b.Start) ||
+		!adoption && (a.StoredBytes != b.StoredBytes || a.Objects != b.Objects || a.MinDays != b.MinDays) {
 		return AccrualEntry{}, fmt.Errorf("two copies of accrual entry %q differ in what was recorded", a.ID)
 	}
-	a.AccrueFrom = latest(a.AccrueFrom, other.AccrueFrom)
-	byID := make(map[string]AccrualClose, len(a.Closes)+len(other.Closes))
-	for _, c := range slices.Concat(a.Closes, other.Closes) {
-		if was, ok := byID[c.ID]; ok {
-			if c, err = mergeClose(was, c); err != nil {
+	// What became of the record is the ledger's, which adoption sets: a copy
+	// that says wins over one that doesn't (a writer's own, which never
+	// does), and the next adoption corrects it. Two that say differently are
+	// two adoptions' of one ledger, which no save makes.
+	if a.Left != "" && b.Left != "" && a.Left != b.Left {
+		return AccrualEntry{}, fmt.Errorf("two copies of accrual entry %q differ in what became of its record (%q, %q)", a.ID, a.Left, b.Left)
+	}
+	a.Left = cmp.Or(a.Left, b.Left)
+	a.AccrueFrom = fresh.AccrueFrom
+	byID := make(map[string]AccrualClose, len(fresh.Closes)+len(other.Closes))
+	for _, c := range fresh.Closes {
+		byID[c.ID] = c
+	}
+	for _, c := range other.Closes {
+		if f, ok := byID[c.ID]; ok {
+			if c, err = mergeClose(f, c); err != nil {
 				return AccrualEntry{}, fmt.Errorf("accrual entry %q: %w", a.ID, err)
 			}
+		} else {
+			c.Settled, c.SettledFrom = false, time.Time{}
 		}
 		byID[c.ID] = c
 	}
@@ -1030,7 +1277,7 @@ func preferRecording(a, b AccrualEntry) (bool, error) {
 		return c > 0, nil
 	}
 	recording := func(e AccrualEntry) ([]byte, error) {
-		e.AccrueFrom, e.Closes = time.Time{}, nil
+		e.AccrueFrom, e.Closes, e.Left = time.Time{}, nil, ""
 		return json.Marshal(e)
 	}
 	x, err := recording(a)

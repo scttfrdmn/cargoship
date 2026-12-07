@@ -62,6 +62,17 @@ type Manifest struct {
 	// Absent on pre-#555 manifests (treated as "no deletes").
 	DeletedPaths []string `json:"deleted_paths,omitempty"`
 
+	// TrackDeletes records whether the sync that wrote this version records
+	// the files deleted from its source (#1757): true for `sync
+	// --track-deletes` and `ghostship run --track-deletes`, false for one
+	// without. A dataset whose versions record false promises that a
+	// file deleted locally stays in the backup, so `dataset prune` refuses to
+	// remove the last version that holds one the kept versions don't. Nil on
+	// an upload that isn't a sync and on every manifest written before
+	// v0.52.0: not known. Omitempty and inert; a reader that doesn't know it
+	// ignores it.
+	TrackDeletes *bool `json:"track_deletes,omitempty"`
+
 	// S3 location
 	Bucket string `json:"bucket"` // S3 bucket name
 	Prefix string `json:"prefix"` // S3 prefix (key prefix)
