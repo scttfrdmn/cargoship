@@ -1,6 +1,7 @@
 package cost
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -386,6 +387,46 @@ func TestPlanReconcile_NoLocation(t *testing.T) {
 		assert.Empty(t, rep.Changes)
 		assert.Equal(t, 1, rep.Unlocated)
 	})
+}
+
+// TestPlanReconcile_ClosesAGoneUploadInTwoProjects: an upload whose open
+// entries are in two projects is closed once none of it is stored, or its
+// bucket is confirmed gone: each entry is closed whole, whichever stands for
+// what. It used to be left as mixed_projects, and accrue for ever (#1913
+// review). With a project, only its entries are closed.
+func TestPlanReconcile_ClosesAGoneUploadInTwoProjects(t *testing.T) {
+	entries := func() []AccrualEntry {
+		a := locatedEntry("a", "p", config.StorageClassStandard, gib, gib, 1)
+		b := locatedEntry("b", "q", config.StorageClassGlacier, gib, gib, 1)
+		b.UploadID = a.UploadID
+		return []AccrualEntry{a, b}
+	}
+	gone := []ReconcileListing{listingAt(testLocation, nil)}
+	bucketGone := []ReconcileListing{{Location: testLocation, Region: "us-east-1", BucketMissing: true}}
+	for _, tc := range []struct {
+		name   string
+		req    ReconcileRequest
+		code   ReconcileCode
+		closed []string
+	}{
+		{"gone", ReconcileRequest{Listings: gone}, ReconcileGone, []string{"a", "b"}},
+		{"its bucket gone", ReconcileRequest{Listings: bucketGone, BucketsGone: []string{"b"}}, ReconcileBucketGone, []string{"a", "b"}},
+		{"gone, one project's", ReconcileRequest{Listings: gone, Project: "q"}, ReconcileGone, []string{"b"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, rep := planOf(t, tc.req, entries()...)
+			assert.Empty(t, rep.Skipped)
+			var closed []string
+			for _, c := range rep.Changes {
+				assert.Equal(t, tc.code, c.Code)
+				closed = append(closed, c.EntryID)
+			}
+			assert.Equal(t, tc.closed, closed)
+			for _, e := range entries() {
+				assert.Equal(t, !slices.Contains(tc.closed, e.ID), isOpen(t, out, e.ID), e.ID)
+			}
+		})
+	}
 }
 
 // TestPlanReconcile_UploadsItCantSplit: an upload whose open entries are in

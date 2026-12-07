@@ -3,30 +3,38 @@ package cost
 // A delete's closes (#1473, #1444 §1.3): `delete`, `dataset prune` and
 // `ghostship scuttle` record what S3 confirmed they deleted of an upload as
 // closes of the upload's accrual entries, dated at the store's clock:
-//   - a deletion S3 confirmed of every object of the upload closes each of
-//     its open entries whole;
+//   - a deletion S3 confirmed of every object of the upload under its
+//     location closes each of the upload's open entries there whole, in any
+//     class or project, whatever a reconcile measured of them: nothing of
+//     the upload is left there;
 //   - one that deleted only some (a prune, or a delete that failed part-way)
-//     closes, in each class, what it deleted, given with what is still
-//     stored there, and the entry accrues on the rest. Data S3 didn't confirm
-//     deleted is never closed.
+//     closes, in each class, what is open of the entry beyond what the
+//     deletion says is still stored there, and the entry accrues on that.
+//     Data S3 didn't confirm deleted is never closed.
 //
 // Deleting data before its class's minimum storage duration books the rest
 // of the minimum at the deletion, at the entry's frozen rates (timeline).
 //
-// A reconcile's correction of an entry closes what it found missing from
-// the ledger's size, deletions not yet recorded with it. So an entry a
-// reconcile measured at or after the deletion already holds it, and isn't
-// closed again (measured): that would count the deletion twice, booking its
-// early deletion again.
+// A partial deletion closes by content, not by time (#1913 review). An entry
+// whose open size is measured, as a listing measures it, is closed down to
+// what the deletion left, and not at all when it is already no more than
+// that: a reconcile that listed what the deletion left already corrected it,
+// or another deletion of the same objects already closed them (two prunes
+// at once each report the objects deleted, since S3's DeleteObjects reports
+// a key already gone as deleted). Closing what the deletion gives as deleted
+// again would count it twice, booking its early deletion again. An entry a
+// reconcile opened at or after the deletion is left too: the listing it was
+// opened from saw what the deletion left. An entry on its raw size, which no
+// listing or deletion has measured yet, is closed as the deletion gives.
 //
-// Entries are matched by the upload's ID only, and only entries it can tell
-// apart are closed. An entry recorded under another location is another
-// copy's, and is left, and then so is an entry that records no location,
-// since which copy it stands for can't be told. When two open entries of the
-// upload are in one class, or its open entries are in more than one
-// project, which of them stands for the data deleted can't be told, so none
-// of them is closed. An entry left open errs high, which a later `budget
-// reconcile` can correct.
+// Entries are matched by the upload's ID only. An entry recorded under
+// another location is another copy's, and is left, and then so is an entry
+// that records no location, since which copy it stands for can't be told.
+// A partial deletion closes only entries it can tell apart: when two open
+// entries of the upload are in one class, or its open entries are in more
+// than one project, which of them stands for the data deleted can't be told,
+// so none of them is closed. An entry left open errs high, which a later
+// `budget reconcile` can correct.
 
 import (
 	"context"
@@ -56,17 +64,24 @@ type AccrualDeletion struct {
 	// By names the writer that deleted it.
 	By string `json:"by,omitempty"`
 	// Whole is S3 confirming every one of the upload's objects under
-	// Location deleted. Each of its open entries is closed whole.
+	// Location deleted. Each of its open entries there is closed whole.
 	Whole bool `json:"whole,omitempty"`
 	// Classes is what a deletion that isn't whole confirmed deleted, and what
 	// is still stored, by the storage class S3 lists the objects in
 	// (STANDARD for none). A class it deleted nothing in is left out.
+	//
+	// It counts the upload's data objects only, as a reconcile's listing
+	// does (ListedUpload.Data): not its final manifest, a partial manifest
+	// (manifest.partial*) or a compaction's copy of a manifest
+	// (*.pre-compact.bak), at the upload's root. A count with them in would
+	// leave the entry open on objects its listing doesn't count.
 	Classes map[string]DeletedClass `json:"classes,omitempty"`
 }
 
-// DeletedClass is what a deletion confirmed deleted of an upload's objects
-// in one storage class, and what is still stored there, as a listing, or
-// the deletion's own count of what it didn't delete, gives them.
+// DeletedClass is what a deletion confirmed deleted of an upload's data
+// objects in one storage class, and what is still stored there, as a
+// listing, or the deletion's own count of what it didn't delete, gives
+// them.
 type DeletedClass struct {
 	DeletedBytes     int64 `json:"deleted_bytes"`
 	DeletedObjects   int64 `json:"deleted_objects"`
@@ -86,20 +101,22 @@ const (
 	DeletionPartial DeletionCode = "partial"
 	// DeletionElsewhere leaves an entry recorded under another location.
 	DeletionElsewhere DeletionCode = "elsewhere"
-	// DeletionAmbiguous leaves the entries of a class two open entries of the
-	// upload are in.
+	// DeletionAmbiguous leaves, for a partial deletion, the entries of a class
+	// two open entries of the upload are in; and, for any deletion, an entry
+	// with no location when the upload is also recorded under another.
 	DeletionAmbiguous DeletionCode = "ambiguous"
-	// DeletionMixedProjects leaves the upload's open entries when they are in
-	// more than one project.
+	// DeletionMixedProjects leaves, for a partial deletion, the upload's open
+	// entries when they are in more than one project.
 	DeletionMixedProjects DeletionCode = "mixed_projects"
 	// DeletionBadLocation leaves an entry whose location isn't an
 	// s3://bucket/prefix, which can't be compared.
 	DeletionBadLocation DeletionCode = "bad_location"
-	// DeletionMeasured leaves an entry a reconcile measured at or after the
-	// deletion (a reconcile close of it, or its start as a reconcile
-	// entry): the listing saw what the deletion left, so the entry's size
-	// holds the deletion already, and closing it again would count it
-	// twice (#1892 review).
+	// DeletionMeasured leaves, for a partial deletion, an entry whose size
+	// already holds the deletion: what is open of it is measured and no more
+	// than what the deletion left (a reconcile listed it after, or another
+	// deletion of the same objects closed them), or a reconcile opened it at
+	// or after the deletion. Closing it again would count the deletion twice
+	// (#1892 and #1913 reviews).
 	DeletionMeasured DeletionCode = "measured"
 )
 
@@ -197,20 +214,27 @@ func deletionID(parts ...string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-// measuredSince is when a reconcile last measured e at or after at: the
-// latest reconcile close of it dated then or later, or its start when a
-// reconcile opened it then or later. ok is false when none did.
-func (e *AccrualEntry) measuredSince(at time.Time) (time.Time, bool) {
-	var last time.Time
-	if e.Origin == AccrualReconciled && !e.Start.Before(at) {
-		last = e.Start.UTC()
+// openedSince reports whether a reconcile opened e at or after at.
+func (e *AccrualEntry) openedSince(at time.Time) bool {
+	return e.Origin == AccrualReconciled && !e.Start.Before(at)
+}
+
+// deletedOf is what a partial deletion that says c of e's class closes of
+// e, as it is open: for an entry measured as a listing measures it, what is
+// open of it beyond what c leaves, in each dimension, with what c leaves no
+// more than what is open; for one on its raw size, which nothing has measured
+// yet, c as given. none is true when nothing of e is beyond what c leaves:
+// a reconcile or another deletion already closed it (#1913 review).
+func (e *AccrualEntry) deletedOf(c DeletedClass) (d DeletedClass, none bool) {
+	if !e.measured() {
+		return c, false
 	}
-	for _, c := range e.Closes {
-		if c.Reason == CloseReconcile && !c.At.Before(at) && c.At.After(last) {
-			last = c.At.UTC()
-		}
+	bytes, objects, _ := e.openSize()
+	d = DeletedClass{
+		DeletedBytes: max(bytes-c.RemainingBytes, 0), DeletedObjects: max(objects-c.RemainingObjects, 0),
+		RemainingBytes: min(c.RemainingBytes, bytes), RemainingObjects: min(c.RemainingObjects, objects),
 	}
-	return last, !last.IsZero()
+	return d, d.DeletedBytes == 0 && d.DeletedObjects == 0
 }
 
 // earlyDeletionBooked is every early-deletion charge e books.
@@ -273,6 +297,21 @@ func planDeletion(l AccrualLedger, d AccrualDeletion, at time.Time) (AccrualLedg
 	} else {
 		matched = append(matched, unlocated...)
 	}
+	if d.Whole {
+		// S3 confirmed nothing of the upload is left under loc, so every entry
+		// standing for it there is closed, whichever stands for what, in any
+		// class or project: left open, they would accrue for ever, since a
+		// reconcile can't tell them apart either (#1913 review, I-2).
+		for _, i := range matched {
+			e := &out.Entries[i]
+			bytes, objects, _ := e.openSize()
+			closeEntry(e, d, loc, at, AccrualClose{Whole: true}, &rep, DeletionClose{Code: DeletionClosed, DeletedBytes: bytes, DeletedObjects: objects})
+		}
+		if err := out.Validate(); err != nil {
+			return AccrualLedger{}, DeletionReport{}, fmt.Errorf("record the deletion of upload %q: %w", d.UploadID, err)
+		}
+		return out, rep, nil
+	}
 	projects := map[string]bool{}
 	for _, i := range matched {
 		projects[out.Entries[i].Project] = true
@@ -299,16 +338,19 @@ func planDeletion(l AccrualLedger, d AccrualDeletion, at time.Time) (AccrualLedg
 			continue
 		}
 		e := &out.Entries[is[0]]
-		c, deleted := classes[class]
-		if seen, ok := e.measuredSince(at); ok && (d.Whole || deleted) {
-			skip(e, DeletionMeasured, fmt.Sprintf("a reconcile listed it at %s, at or after this deletion, so its size already holds what the deletion left", seen.Format(time.RFC3339)))
+		given, deleted := classes[class]
+		if !deleted {
 			continue
 		}
+		if e.openedSince(at) {
+			skip(e, DeletionMeasured, fmt.Sprintf("a reconcile opened it at %s, at or after this deletion, from a listing that saw what the deletion left", e.Start.UTC().Format(time.RFC3339)))
+			continue
+		}
+		c, none := e.deletedOf(given)
 		switch {
-		case d.Whole:
+		case none:
 			bytes, objects, _ := e.openSize()
-			closeEntry(e, d, loc, at, AccrualClose{Whole: true}, &rep, DeletionClose{Code: DeletionClosed, DeletedBytes: bytes, DeletedObjects: objects})
-		case !deleted:
+			skip(e, DeletionMeasured, fmt.Sprintf("what is open of it, %d bytes in %d objects, is no more than the deletion left, so a reconcile or another deletion already closed what it deleted", bytes, objects))
 		case c.RemainingBytes <= 0 && c.RemainingObjects <= 0:
 			closeEntry(e, d, loc, at, AccrualClose{Whole: true}, &rep, DeletionClose{Code: DeletionClosed, DeletedBytes: c.DeletedBytes, DeletedObjects: c.DeletedObjects})
 		default:

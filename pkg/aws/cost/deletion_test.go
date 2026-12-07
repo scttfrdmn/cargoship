@@ -204,10 +204,20 @@ func TestPlanDeletion_TellsEntriesApart(t *testing.T) {
 			d: wholeDeletion("up-1"), left: []DeletionCode{DeletionElsewhere}},
 		{name: "a location that isn't one", entries: []AccrualEntry{located("a", config.StorageClassStandard, "b/p")},
 			d: wholeDeletion("up-1"), left: []DeletionCode{DeletionBadLocation}},
+		// S3 confirmed nothing of the upload is left there, so a whole
+		// deletion closes every entry there, whichever is whose (#1913 review,
+		// I-2); a partial one can't tell which holds what it deleted.
 		{name: "two in one class", entries: []AccrualEntry{
 			located("a", config.StorageClassStandard, testLocation), located("b", config.StorageClassStandard, ""),
 			located("c", config.StorageClassGlacier, testLocation),
-		}, d: wholeDeletion("up-1"), closed: []string{"c"}, left: []DeletionCode{DeletionAmbiguous, DeletionAmbiguous}},
+		}, d: wholeDeletion("up-1"), closed: []string{"a", "c", "b"}},
+		{name: "two in one class, a partial deletion", entries: []AccrualEntry{
+			located("a", config.StorageClassStandard, testLocation), located("b", config.StorageClassStandard, ""),
+			located("c", config.StorageClassGlacier, testLocation),
+		}, d: partialDeletion("up-1", ClosePrune, map[string]DeletedClass{
+			"STANDARD": {DeletedBytes: gib / 2, DeletedObjects: 1, RemainingBytes: gib / 2, RemainingObjects: 1},
+			"GLACIER":  {DeletedBytes: gib / 2, DeletedObjects: 1, RemainingBytes: gib / 2, RemainingObjects: 1},
+		}), closed: []string{"c"}, left: []DeletionCode{DeletionAmbiguous, DeletionAmbiguous}},
 		{name: "two in one class, one elsewhere", entries: []AccrualEntry{
 			located("a", config.StorageClassStandard, testLocation), located("b", config.StorageClassStandard, "s3://b/other"),
 		}, d: wholeDeletion("up-1"), closed: []string{"a"}, left: []DeletionCode{DeletionElsewhere}},
@@ -218,7 +228,14 @@ func TestPlanDeletion_TellsEntriesApart(t *testing.T) {
 			a, b := located("a", config.StorageClassStandard, testLocation), located("b", config.StorageClassGlacier, testLocation)
 			b.Project = "q"
 			return []AccrualEntry{a, b}
-		}(), d: wholeDeletion("up-1"), left: []DeletionCode{DeletionMixedProjects, DeletionMixedProjects}},
+		}(), d: wholeDeletion("up-1"), closed: []string{"a", "b"}},
+		{name: "two projects, a partial deletion", entries: func() []AccrualEntry {
+			a, b := located("a", config.StorageClassStandard, testLocation), located("b", config.StorageClassGlacier, testLocation)
+			b.Project = "q"
+			return []AccrualEntry{a, b}
+		}(), d: partialDeletion("up-1", ClosePrune, map[string]DeletedClass{
+			"STANDARD": {DeletedBytes: gib / 2, DeletedObjects: 1, RemainingBytes: gib / 2, RemainingObjects: 1},
+		}), left: []DeletionCode{DeletionMixedProjects, DeletionMixedProjects}},
 		{name: "another upload", entries: []AccrualEntry{located("a", config.StorageClassStandard, testLocation)},
 			d: wholeDeletion("up-2")},
 		{name: "already closed", entries: func() []AccrualEntry {
@@ -249,11 +266,12 @@ func TestPlanDeletion_TellsEntriesApart(t *testing.T) {
 	}
 }
 
-// TestPlanDeletion_AfterAReconcile: a prune recorded after a reconcile
-// listed what it left isn't closed again: the reconcile's correction
-// already closed it. Closed twice, 4 GiB of GLACIER_IR would book its early
-// deletion for 6.4 GiB (#1892 review). A reconcile dated before the deletion didn't see it, and
-// the deletion closes as usual.
+// TestPlanDeletion_AfterAReconcile: a prune whose result a reconcile listed
+// isn't closed again, whenever it is dated: what is open of the entry is
+// already what the prune left, since the reconcile's correction closed it.
+// Closed twice, 4 GiB of GLACIER_IR would book its early deletion for 6.4
+// GiB (#1892 and #1913 reviews). A later prune of more closes what is open
+// beyond what it left.
 func TestPlanDeletion_AfterAReconcile(t *testing.T) {
 	prune := partialDeletion("up-a", ClosePrune, map[string]DeletedClass{
 		"GLACIER_IR": {DeletedBytes: 4 * gib, DeletedObjects: 4, RemainingBytes: 6 * gib, RemainingObjects: 6},
@@ -280,7 +298,7 @@ func TestPlanDeletion_AfterAReconcile(t *testing.T) {
 		})
 	}
 
-	t.Run("a reconcile before the deletion", func(t *testing.T) {
+	t.Run("a later prune of more", func(t *testing.T) {
 		e := corrected(deletionAt.Add(-time.Hour))
 		out, rep := deletionOf(t, partialDeletion("up-a", ClosePrune, map[string]DeletedClass{
 			"GLACIER_IR": {DeletedBytes: 2 * gib, DeletedObjects: 2, RemainingBytes: 4 * gib, RemainingObjects: 4},
@@ -324,6 +342,163 @@ func TestPlanDeletion_IsTheSameOnAReplan(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, rep.Closed)
 	assert.Empty(t, rep.Skipped)
+
+	// A partial deletion planned again on its own result finds what is open
+	// already what it left, and closes nothing more (#1913 review, N1).
+	e = locatedEntry("a", "p", config.StorageClassGlacierIR, 10*gib, 10*gib, 10)
+	d = partialDeletion(e.UploadID, ClosePrune, map[string]DeletedClass{
+		"GLACIER_IR": {DeletedBytes: 4 * gib, DeletedObjects: 4, RemainingBytes: 6 * gib, RemainingObjects: 6},
+	})
+	out, first = deletionOf(t, d, deletionAt, e)
+	_, again = deletionOf(t, d, deletionAt, e)
+	assert.Equal(t, first, again)
+	replayed, rep, err := planDeletion(out, d, deletionAt)
+	require.NoError(t, err)
+	assert.Empty(t, rep.Closed)
+	assert.Equal(t, out, replayed)
+}
+
+// earlyDeletionOf is the early deletion booked for bytes in objects of e's
+// class deleted at at.
+func earlyDeletionOf(e AccrualEntry, bytes, objects int64, at time.Time) pricelist.Amount {
+	return e.monthly(bytes, objects).Times(storageMonths(at, e.Start.AddDate(0, 0, e.MinDays)))
+}
+
+// TestPlanDeletion_TwoPrunesRacing: two prunes of one upload that ran at
+// once each report the same 4 objects deleted and 6 left, since S3's
+// DeleteObjects reports a key already gone as deleted. The second finds
+// what is open already what it left, and closes nothing: the 4 GiB's
+// minimum is booked once (#1913 review, I-1).
+func TestPlanDeletion_TwoPrunesRacing(t *testing.T) {
+	e := locatedEntry("a", "p", config.StorageClassGlacierIR, 10*gib, 10*gib, 10)
+	prune := partialDeletion(e.UploadID, ClosePrune, map[string]DeletedClass{
+		"GLACIER_IR": {DeletedBytes: 4 * gib, DeletedObjects: 4, RemainingBytes: 6 * gib, RemainingObjects: 6},
+	})
+	out, rep := deletionOf(t, prune, deletionAt, e)
+	require.Equal(t, []DeletionCode{DeletionPartial}, closedCodes(rep))
+	out, rep, err := planDeletion(out, prune, deletionAt.Add(time.Minute))
+	require.NoError(t, err)
+	assert.Empty(t, rep.Closed)
+	assert.Equal(t, []DeletionCode{DeletionMeasured}, leftCodes(rep))
+	got := entryByID(t, out, e.ID)
+	bytes, objects, _ := got.openSize()
+	assert.Equal(t, [2]int64{6 * gib, 6}, [2]int64{bytes, objects})
+	want := earlyDeletionOf(e, 4*gib, 4, deletionAt)
+	assertAmount(t, want.ListCost, want.NetCost, got.earlyDeletionBooked(), "the 4 GiB's rest of the minimum, once")
+}
+
+// TestPlanDeletion_AfterAReconcileThatSawPart: a reconcile that listed the
+// upload while a prune ran saw only part of it deleted, and corrected the
+// entry to 8 GiB. The prune, recorded after, closes only the rest it
+// deleted, 2 GiB, so the 4 GiB's minimum is booked once, in two parts
+// (#1913 review, I-1).
+func TestPlanDeletion_AfterAReconcileThatSawPart(t *testing.T) {
+	e := locatedEntry("a", "p", config.StorageClassGlacierIR, 10*gib, 10*gib, 10)
+	reconciledAt := deletionAt.Add(-time.Minute)
+	e.Closes = []AccrualClose{{ID: "rec", At: reconciledAt, StoredBytes: 2 * gib, Objects: 2, RemainingBytes: 8 * gib, RemainingObjects: 8, Reason: CloseReconcile}}
+	out, rep := deletionOf(t, partialDeletion(e.UploadID, ClosePrune, map[string]DeletedClass{
+		"GLACIER_IR": {DeletedBytes: 4 * gib, DeletedObjects: 4, RemainingBytes: 6 * gib, RemainingObjects: 6},
+	}), deletionAt, e)
+	require.Equal(t, []DeletionCode{DeletionPartial}, closedCodes(rep))
+	c := rep.Closed[0]
+	assert.Equal(t, [4]int64{2 * gib, 2, 6 * gib, 6}, [4]int64{c.DeletedBytes, c.DeletedObjects, c.RemainingBytes, c.RemainingObjects}, "the rest the reconcile didn't see")
+	got := entryByID(t, out, e.ID)
+	bytes, objects, _ := got.openSize()
+	assert.Equal(t, [2]int64{6 * gib, 6}, [2]int64{bytes, objects})
+	want := earlyDeletionOf(e, 2*gib, 2, reconciledAt).Plus(earlyDeletionOf(e, 2*gib, 2, deletionAt))
+	assertAmount(t, want.ListCost, want.NetCost, got.earlyDeletionBooked(), "4 GiB's rest of the minimum, once")
+}
+
+// TestPlanDeletion_WholeAfterAReconcile: a whole deletion is S3 confirming
+// nothing of the upload is left there, so it closes the entry whole
+// whatever a reconcile measured, before or after it, or opened (#1913
+// review, N3).
+func TestPlanDeletion_WholeAfterAReconcile(t *testing.T) {
+	for name, reconciledAt := range map[string]time.Time{
+		"before": deletionAt.Add(-time.Minute), "at": deletionAt, "after": deletionAt.Add(time.Hour),
+	} {
+		t.Run("a reconcile "+name+" the deletion", func(t *testing.T) {
+			e := locatedEntry("a", "p", config.StorageClassGlacierIR, 10*gib, 10*gib, 10)
+			e.Closes = []AccrualClose{{ID: "rec", At: reconciledAt, StoredBytes: 4 * gib, Objects: 4, RemainingBytes: 6 * gib, RemainingObjects: 6, Reason: CloseReconcile}}
+			out, rep := deletionOf(t, wholeDeletion(e.UploadID), deletionAt, e)
+			require.Equal(t, []DeletionCode{DeletionClosed}, closedCodes(rep))
+			assert.False(t, isOpen(t, out, e.ID))
+		})
+	}
+	t.Run("an entry a reconcile opened after the deletion", func(t *testing.T) {
+		e := locatedEntry("a", "p", config.StorageClassGlacierIR, 0, 6*gib, 6)
+		e.Origin, e.Start, e.AccrueFrom = AccrualReconciled, deletionAt.Add(time.Hour), deletionAt.Add(time.Hour)
+		out, rep := deletionOf(t, wholeDeletion(e.UploadID), deletionAt, e)
+		require.Equal(t, []DeletionCode{DeletionClosed}, closedCodes(rep))
+		assert.False(t, isOpen(t, out, e.ID))
+	})
+}
+
+// TestPlanDeletion_NeverRaisesAnEntry: a deletion closes, in each
+// dimension, what is open beyond what it left, and never raises what is
+// open: a deletion that says more objects are left than the entry has open
+// closes bytes only, and leaves the object count as it is. A rise is a
+// reconcile's to correct.
+func TestPlanDeletion_NeverRaisesAnEntry(t *testing.T) {
+	e := locatedEntry("a", "p", config.StorageClassStandard, 6*gib, 6*gib, 6)
+	out, rep := deletionOf(t, partialDeletion(e.UploadID, ClosePrune, map[string]DeletedClass{
+		"STANDARD": {DeletedBytes: gib, DeletedObjects: 1, RemainingBytes: 5 * gib, RemainingObjects: 7},
+	}), deletionAt, e)
+	require.Equal(t, []DeletionCode{DeletionPartial}, closedCodes(rep))
+	c := rep.Closed[0]
+	assert.Equal(t, [4]int64{gib, 0, 5 * gib, 6}, [4]int64{c.DeletedBytes, c.DeletedObjects, c.RemainingBytes, c.RemainingObjects})
+	got := entryByID(t, out, e.ID)
+	bytes, objects, _ := got.openSize()
+	assert.Equal(t, [2]int64{5 * gib, 6}, [2]int64{bytes, objects})
+}
+
+// TestPlanDeletion_ARawBasisEntry: an entry on its raw size (#1702), which
+// no listing or deletion has measured, can't be compared with what a
+// deletion gives in stored bytes, so it is closed as the deletion gives:
+// the share of it deleted, and it accrues on what is left, measured.
+// Compared, 10 GiB raw less 2 GiB stored left would close 8 GiB.
+func TestPlanDeletion_ARawBasisEntry(t *testing.T) {
+	e := locatedEntry("a", "p", config.StorageClassGlacierIR, 10*gib, 0, 10)
+	require.False(t, e.measured())
+	out, rep := deletionOf(t, partialDeletion(e.UploadID, ClosePrune, map[string]DeletedClass{
+		"GLACIER_IR": {DeletedBytes: gib, DeletedObjects: 1, RemainingBytes: 2 * gib, RemainingObjects: 9},
+	}), deletionAt, e)
+	require.Equal(t, []DeletionCode{DeletionPartial}, closedCodes(rep))
+	c := rep.Closed[0]
+	assert.Equal(t, [4]int64{gib, 1, 2 * gib, 9}, [4]int64{c.DeletedBytes, c.DeletedObjects, c.RemainingBytes, c.RemainingObjects}, "as the deletion gives it")
+	got := entryByID(t, out, e.ID)
+	bytes, objects, _ := got.openSize()
+	assert.Equal(t, [2]int64{2 * gib, 9}, [2]int64{bytes, objects}, "measured from the deletion on")
+}
+
+// TestPlanDeletion_LeavesWhatAReconcileOpenedAfter: an entry a reconcile
+// opened at or after a partial deletion was measured from a listing that saw
+// what the deletion left, so the deletion leaves it, even when the listing
+// counted an object the deletion's count doesn't.
+func TestPlanDeletion_LeavesWhatAReconcileOpenedAfter(t *testing.T) {
+	e := locatedEntry("a", "p", config.StorageClassGlacierIR, 0, 6*gib, 7)
+	e.Origin, e.Start, e.AccrueFrom = AccrualReconciled, deletionAt.Add(time.Hour), deletionAt.Add(time.Hour)
+	out, rep := deletionOf(t, partialDeletion(e.UploadID, ClosePrune, map[string]DeletedClass{
+		"GLACIER_IR": {DeletedBytes: 4 * gib, DeletedObjects: 4, RemainingBytes: 6 * gib, RemainingObjects: 6},
+	}), deletionAt, e)
+	assert.Empty(t, rep.Closed)
+	assert.Equal(t, []DeletionCode{DeletionMeasured}, leftCodes(rep))
+	assert.Empty(t, entryByID(t, out, e.ID).Closes)
+}
+
+// TestPlanDeletion_ZeroByteObjectsRemain: a prune that leaves only empty
+// objects leaves the entry open on them, not closed whole (#1913 review,
+// N2).
+func TestPlanDeletion_ZeroByteObjectsRemain(t *testing.T) {
+	e := locatedEntry("a", "p", config.StorageClassStandard, gib, gib, 3)
+	out, rep := deletionOf(t, partialDeletion(e.UploadID, ClosePrune, map[string]DeletedClass{
+		"STANDARD": {DeletedBytes: gib, DeletedObjects: 1, RemainingBytes: 0, RemainingObjects: 2},
+	}), deletionAt, e)
+	require.Equal(t, []DeletionCode{DeletionPartial}, closedCodes(rep))
+	got := entryByID(t, out, e.ID)
+	bytes, objects, open := got.openSize()
+	require.True(t, open, "two empty objects are still stored")
+	assert.Equal(t, [2]int64{0, 2}, [2]int64{bytes, objects})
 }
 
 // TestPlanDeletion_Refuses: what a deletion must give, refused before it

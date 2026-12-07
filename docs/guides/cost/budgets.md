@@ -777,7 +777,9 @@ with its code and the reason:
   `--location` given, or is under more than one. It is never closed for
   that, since it may be stored anywhere.
 - `mixed_projects`, `shared_class`, `empty_objects`, `bad_location`: its
-  upload can't be matched to one entry, or its location can't be listed.
+  upload can't be matched to one entry, or its location can't be listed. An
+  upload whose entries are in more than one project is still closed, `gone`
+  or `bucket_gone`, when none of it is stored.
 
 Any other listing failure, such as access denied, stops the reconcile before
 it writes anything.
@@ -793,8 +795,9 @@ cargoship budget reconcile project1 --location s3://research-data/backups --appl
 
 **Untracked data.** An upload under a listed location that no open entry
 stands for is reported as untracked. `--adopt` opens entries for it in the
-project named, from the snapshot, once it has a final manifest and was stored
-before `--min-age`:
+project named, from the snapshot, once it has a final manifest, was stored
+before `--min-age`, and no entry of its upload, under any location or
+project, was closed within it:
 
 ```bash
 cargoship budget reconcile project1 --location s3://research-data/backups --adopt --apply
@@ -827,6 +830,14 @@ cargoship budget reconcile project1 --location s3://research-data/backups --adop
   `manifest.partial…` or `<final manifest>.pre-compact.bak` stored it at the
   upload's root. Reconcile takes it for a control object, so that file's
   size isn't counted.
+- **Deleting a copy CargoShip didn't record errs low.** Once `delete`,
+  `dataset prune` and `ghostship scuttle` record their deletions in the
+  ledger ([#1473](https://github.com/scttfrdmn/cargoship/issues/1473)), a
+  deletion matches an entry with no location by its upload ID alone. Say you
+  copied an upload elsewhere outside CargoShip, with `aws s3 sync`, and then
+  deleted the copy. The deletion closes the entry, which stood for the
+  original, still stored. Once `--min-age` has passed, `budget reconcile
+  --location <original> --adopt` opens it again.
 - It doesn't see incomplete multipart uploads.
 
 It doesn't re-price an entry whose data didn't change

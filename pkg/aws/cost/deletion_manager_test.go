@@ -79,6 +79,40 @@ func TestManager_RecordDeletionReplansOnAFreshRead(t *testing.T) {
 	assert.Equal(t, []AccrualClose{other}, storedEntry(t, store, e.ID).Closes, "closed once, by the other writer")
 }
 
+// TestManager_RecordDeletionAfterAReconcile: a prune deletes 4 of 10 GiB of
+// GLACIER_IR, a reconcile lists what it left and corrects the entry to 6
+// GiB, and then the prune records itself, as a call site does. The entry
+// is already what the prune left, so the deletion closes nothing, and the 4
+// GiB's minimum is booked once, by the reconcile (#1913 review, I-1).
+func TestManager_RecordDeletionAfterAReconcile(t *testing.T) {
+	ctx := context.Background()
+	start := time.Now().UTC().AddDate(0, 0, -10).Truncate(time.Second)
+	e := locatedEntry("a", "p", config.StorageClassGlacierIR, 10*gib, 10*gib, 10)
+	e.Start, e.AccrueFrom = start, start
+	store, _ := localTestStore(t)
+	seedAccrual(t, store, e)
+	m := testManager(t, store, nil)
+
+	at := m.ReconcileSnapshot()
+	rec, err := m.Reconcile(ctx, ReconcileRequest{At: at, MinAge: DefaultReconcileMinAge, Listings: []ReconcileListing{
+		listingAt(testLocation, map[string]ListedUpload{e.UploadID: storedUpload(dataIn("GLACIER_IR", 6*gib, 6))}),
+	}}, true)
+	require.NoError(t, err)
+	require.Equal(t, []ReconcileCode{ReconcileResized}, codesOf(rec))
+
+	rep, err := m.RecordDeletion(ctx, partialDeletion(e.UploadID, ClosePrune, map[string]DeletedClass{
+		"GLACIER_IR": {DeletedBytes: 4 * gib, DeletedObjects: 4, RemainingBytes: 6 * gib, RemainingObjects: 6},
+	}))
+	require.NoError(t, err)
+	assert.Empty(t, rep.Closed)
+	assert.Equal(t, []DeletionCode{DeletionMeasured}, leftCodes(rep))
+	assert.False(t, rep.Written)
+	got := storedEntry(t, store, e.ID)
+	require.Len(t, got.Closes, 1, "the reconcile's correction only")
+	want := earlyDeletionOf(e, 4*gib, 4, at)
+	assertAmount(t, want.ListCost, want.NetCost, got.earlyDeletionBooked(), "the 4 GiB's rest of the minimum, once")
+}
+
 // TestManager_RecordDeletionRefuses: a ledger this build can't read is
 // neither planned nor written, and a deletion that doesn't say what it
 // deleted is refused before the store is read.
