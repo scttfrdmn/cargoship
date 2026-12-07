@@ -3,7 +3,8 @@ package cmd
 import (
 	"errors"
 	"fmt"
-	"io"
+	"log/slog"
+	"slices"
 	"strings"
 
 	s3pkg "github.com/scttfrdmn/cargoship/pkg/aws/s3"
@@ -106,10 +107,12 @@ func targetError(n int, url string, err error) error {
 
 // eachTarget runs check for each target, names naming them, all of them
 // whatever any one returns (#1646). With one target it returns check's error
-// as it is. With several, it writes each error check didn't report itself to
-// errw, with the target's name, then which targets failed ("2 of 3 <failed>:
-// ..."), and returns a silent error that keeps each one's exit code.
-func eachTarget(errw io.Writer, names []string, failed string, check func(i int) error) error {
+// as it is, for main to log. With several, it logs through logger each error
+// check didn't report itself, with the target's name, then which targets
+// failed ("2 of 3 <failed>"), and returns a silent error that keeps each
+// one's exit code. The errors are logged as main logs one target's (#1774
+// review: they were "Error: ..." lines of their own format).
+func eachTarget(logger *slog.Logger, names []string, failed string, check func(i int) error) error {
 	if len(names) == 1 {
 		return check(0)
 	}
@@ -121,7 +124,7 @@ func eachTarget(errw io.Writer, names []string, failed string, check func(i int)
 			continue
 		}
 		if !IsSilent(err) {
-			_, _ = fmt.Fprintf(errw, "Error: %s: %v\n", name, err)
+			logger.Error("check failed", "target", name, "error", err)
 		}
 		errs = append(errs, err)
 		which = append(which, name)
@@ -129,6 +132,38 @@ func eachTarget(errw io.Writer, names []string, failed string, check func(i int)
 	if len(which) == 0 {
 		return nil
 	}
-	_, _ = fmt.Fprintf(errw, "Error: %d of %d %s: %s\n", len(which), len(names), failed, strings.Join(which, ", "))
+	logger.Error(fmt.Sprintf("%d of %d %s", len(which), len(names), failed), "targets", strings.Join(which, ", "))
 	return errors.Join(errs...)
 }
+
+// onceEach returns targets without any whose key is an earlier one's (#1774
+// review: verify A A verified A twice), and warns once, through logger, of
+// the ones given more than once, by name.
+func onceEach[T any](logger *slog.Logger, targets []T, key, name func(T) string) []T {
+	seen := make(map[string]bool, len(targets))
+	kept := targets[:0:0]
+	var repeated []string
+	for _, t := range targets {
+		k := key(t)
+		if seen[k] {
+			if !slices.Contains(repeated, name(t)) {
+				repeated = append(repeated, name(t))
+			}
+			continue
+		}
+		seen[k] = true
+		kept = append(kept, t)
+	}
+	if len(repeated) > 0 {
+		logger.Warn("given more than once, checked once", "targets", strings.Join(repeated, ", "))
+	}
+	return kept
+}
+
+// uploadKey is the upload an uploadTarget names, for onceEach.
+func uploadKey(t uploadTarget) string {
+	return t.bucket + "\x00" + strings.Trim(t.prefix, "/") + "\x00" + t.uploadID
+}
+
+// bucketKey is the bucket and prefix a bucketTarget names, for onceEach.
+func bucketKey(t bucketTarget) string { return t.bucket + "\x00" + strings.Trim(t.prefix, "/") }

@@ -6,8 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"io"
 	"strings"
 	"testing"
 
@@ -54,11 +52,12 @@ func TestVerify_ChecksEveryURL(t *testing.T) {
 		assert.Contains(t, out, downloaded(b))
 	})
 	t.Run("the second fails", func(t *testing.T) {
+		logs := captureSlog(t)
 		out, err := run(a, missing)
 		require.Error(t, err, out)
 		assert.Equal(t, ExitError, ExitCode(err), "%v", err)
 		assert.Contains(t, out, downloaded(missing))
-		assert.Contains(t, out, "1 of 2 uploads failed verification: "+missing)
+		assert.Contains(t, logs.String(), `msg="1 of 2 uploads failed verification" targets=`+missing)
 	})
 	t.Run("the first fails, and the second is still checked", func(t *testing.T) {
 		out, err := run(missing, a)
@@ -111,15 +110,10 @@ func TestAccessCheck_ChecksEveryURL(t *testing.T) {
 	t.Run("json, a report per URL", func(t *testing.T) {
 		out, errOut, err := run(first, second, "--format", "json")
 		require.NoError(t, err, errOut)
+		var reports []access.Report // #1774 review: one array
+		require.NoError(t, json.Unmarshal([]byte(out), &reports), out)
 		var got []string
-		d := json.NewDecoder(strings.NewReader(out))
-		for {
-			var r access.Report
-			err := d.Decode(&r)
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			require.NoError(t, err, out)
+		for _, r := range reports {
 			got = append(got, "s3://"+r.Bucket+"/"+r.Prefix)
 		}
 		assert.Equal(t, []string{first, second}, got)

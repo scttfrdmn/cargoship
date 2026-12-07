@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 
 	"github.com/dustin/go-humanize"
@@ -74,9 +75,10 @@ verify reads no data, so it can't refuse the manifest; it reads how one data
 object is stored, and warns when --deep would refuse the manifest read.
 
 Give several upload URLs and verify checks each of them in turn, all of them
-whatever any one finds, and fails if any does. Every URL is parsed before any
-upload is read. --bucket, --prefix and --upload-id apply to each URL, and one
-that disagrees with a URL is a usage error.
+whatever any one finds, and fails if any does. An upload given twice is
+verified once, with a warning. Every URL is parsed before any upload is read.
+--bucket, --prefix and --upload-id apply to each URL, and one that disagrees
+with a URL is a usage error.
 
 Examples:
   # Check the manifest (fast: reads no stored data)
@@ -112,6 +114,7 @@ Exit Codes:
 			if err != nil {
 				return err
 			}
+			targets = onceEach(slog.Default(), targets, uploadKey, func(t uploadTarget) string { return t.url })
 
 			// verifyOne verifies one upload. Its parameters stand in for the
 			// flags of the same names, which resolveUploadTargets applied.
@@ -309,7 +312,7 @@ Exit Codes:
 				return ErrSilent
 			}
 
-			return eachTarget(cmd.ErrOrStderr(), uploadTargetNames(targets), "uploads failed verification", func(i int) error {
+			return eachTarget(slog.Default(), uploadTargetNames(targets), "uploads failed verification", func(i int) error {
 				t := targets[i]
 				if len(targets) > 1 {
 					if i > 0 {

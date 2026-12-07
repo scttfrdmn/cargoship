@@ -46,9 +46,10 @@ verify reads no data, so it can't refuse the manifest; it reads how one data
 object is stored, and warns when --deep would refuse the manifest read.
 
 Give several upload URLs and verify checks each of them in turn, all of them
-whatever any one finds, and fails if any does. Every URL is parsed before any
-upload is read. --bucket, --prefix and --upload-id apply to each URL, and one
-that disagrees with a URL is a usage error.
+whatever any one finds, and fails if any does. An upload given twice is
+verified once, with a warning. Every URL is parsed before any upload is read.
+--bucket, --prefix and --upload-id apply to each URL, and one that disagrees
+with a URL is a usage error.
 
 Examples:
   # Check the manifest (fast: reads no stored data)

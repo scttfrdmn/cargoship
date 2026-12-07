@@ -210,9 +210,11 @@ bucket's own.
 
 Give several URLs to verify several uploads in one run. `verify` checks each of
 them in turn, all of them whatever any one finds, and exits `1` if any fails. It
-then lists the uploads that failed. It parses every URL before it reads any
-upload, so a malformed one exits `2` with nothing checked. The flags apply to
-each URL, and a flag that disagrees with one is a usage error.
+logs each failure, and then which uploads failed, as it logs any command's
+error. An upload given twice is verified once, with a warning. It parses every
+URL before it reads any upload, so a malformed one exits `2` with nothing
+checked. The flags apply to each URL, and a flag that disagrees with one is a
+usage error.
 
 ```bash
 cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4 \

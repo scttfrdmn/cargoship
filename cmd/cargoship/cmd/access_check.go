@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 
@@ -44,11 +45,14 @@ check, that check reports "unknown" with the IAM action it needs, and the rest
 of the report still runs. Checks are bucket-level (a prefix is recorded for
 context but S3 policy/ACL/BPA/ownership apply to the whole bucket).
 
-Give several URLs and access-check reports on each in turn; with --format json
-it writes one JSON report per URL, one after another. Every URL is parsed
-before any bucket is checked. --bucket and --prefix apply to each URL: a
---prefix gives a URL with no prefix its own, and a flag that disagrees with a
-URL is a usage error.
+Give several URLs and access-check reports on each in turn, once each: a URL
+given twice is checked once, with a warning. With --format json and several
+URLs it writes one JSON array of the reports, in the order given; a bucket it
+can't reach has no report there, and its error is logged on stderr. With one
+URL it writes the one JSON object. Every URL is parsed before any bucket is
+checked. --bucket, --prefix and --kms-key-id apply to each URL: a --prefix
+gives a URL with no prefix its own, and a flag that disagrees with a URL is a
+usage error.
 
 Examples:
   # Report on a bucket/prefix
@@ -80,9 +84,13 @@ Exit Codes:
 			if err != nil {
 				return err
 			}
+			targets = onceEach(slog.Default(), targets, bucketKey, func(t bucketTarget) string { return t.url })
 			if format != "table" && format != "json" {
 				return fmt.Errorf("%w: unsupported --format %q (want table or json)", ErrUsage, format)
 			}
+
+			// reports are the reports of several URLs, for --format json.
+			reports := []*access.Report{}
 
 			// checkOne checks one bucket. Its parameters stand in for the
 			// flags of the same names, which resolveBucketTargets applied.
@@ -108,13 +116,14 @@ Exit Codes:
 				}
 				report.Region = cargoconfig.ClientBucketRegion(s3Client, bucket)
 
-				// With several URLs, the JSON is a report per URL, one after another.
-				if format == "json" {
-					enc := json.NewEncoder(os.Stdout)
-					enc.SetIndent("", "  ")
-					return enc.Encode(report)
+				switch {
+				case format == "json" && len(targets) > 1:
+					reports = append(reports, report) // written once all are checked
+				case format == "json":
+					return writeJSONReport(report)
+				default:
+					printAccessReport(report)
 				}
-				printAccessReport(report)
 				return nil
 			}
 
@@ -122,12 +131,24 @@ Exit Codes:
 			for i, t := range targets {
 				names[i] = t.url
 			}
-			return eachTarget(cmd.ErrOrStderr(), names, "access checks failed", func(i int) error {
+			err = eachTarget(slog.Default(), names, "access checks failed", func(i int) error {
 				if i > 0 && format == "table" {
 					fmt.Println()
 				}
 				return checkOne(targets[i].bucket, targets[i].prefix)
 			})
+			// #1774 review: several reports are one JSON document, an array,
+			// not one object after another.
+			if format == "json" && len(targets) > 1 {
+				if werr := writeJSONReport(reports); werr != nil {
+					if err == nil {
+						return fmt.Errorf("write the access reports: %w", werr)
+					}
+					// err is silent: its failures are logged, and so is this.
+					slog.Error("write the access reports", "error", werr)
+				}
+			}
+			return err
 		},
 	}
 
@@ -135,10 +156,20 @@ Exit Codes:
 	cmd.Flags().StringVarP(&prefix, "prefix", "p", "", "S3 prefix (for context; checks are bucket-level)")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().StringVar(&profile, "profile", "", "AWS profile")
-	cmd.Flags().StringVar(&kmsKeyID, "kms-key-id", "", "KMS key ID/ARN/alias to inspect (default: the bucket's SSE-KMS key)")
-	cmd.Flags().StringVar(&format, "format", "table", "output format: table or json")
+	cmd.Flags().StringVar(&kmsKeyID, "kms-key-id", "",
+		"KMS key ID/ARN/alias to inspect, for every bucket given (default: each bucket's SSE-KMS key)")
+	cmd.Flags().StringVar(&format, "format", "table",
+		"output format: table or json (one JSON object, or with several URLs one array)")
 
 	return cmd
+}
+
+// writeJSONReport writes v, an access report or an array of them, to stdout
+// as indented JSON.
+func writeJSONReport(v any) error {
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
 }
 
 // runAccessPreflight builds a checker from an already-constructed S3 client

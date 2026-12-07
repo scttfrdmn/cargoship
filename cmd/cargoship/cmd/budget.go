@@ -95,7 +95,7 @@ func newBudgetStatusCmd(store *string) *cobra.Command {
 	)
 
 	cmd := &cobra.Command{
-		Use:   "status <project-id>",
+		Use:   "status [project-id]",
 		Short: "Show budget status for a project",
 		Long: `Display detailed budget status for a specific project.
 
@@ -153,7 +153,7 @@ func newBudgetSetCmd(store *string) *cobra.Command {
 	)
 
 	cmd := &cobra.Command{
-		Use:   "set <project-id>",
+		Use:   "set [project-id]",
 		Short: "Set budget and quota for a project",
 		Long: `Set cost budget and/or volume quota for a specific project.
 

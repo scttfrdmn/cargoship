@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -73,18 +74,30 @@ func TestResolveUploadTargets(t *testing.T) {
 	assert.Equal(t, want.Error(), err.Error())
 }
 
+// bufLogger returns a logger that writes text records, without times, to a
+// buffer.
+func bufLogger() (*slog.Logger, *bytes.Buffer) {
+	var buf bytes.Buffer
+	return slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+		if a.Key == slog.TimeKey {
+			return slog.Attr{}
+		}
+		return a
+	}})), &buf
+}
+
 func TestEachTarget(t *testing.T) {
 	t.Run("one target's error is returned as it is", func(t *testing.T) {
-		var errw bytes.Buffer
+		logger, errw := bufLogger()
 		want := fmt.Errorf("boom")
-		err := eachTarget(&errw, []string{"a"}, "failed", func(int) error { return want })
+		err := eachTarget(logger, []string{"a"}, "failed", func(int) error { return want })
 		assert.Same(t, want, err)
 		assert.Empty(t, errw.String())
 	})
 	t.Run("every target runs, whatever one returns", func(t *testing.T) {
-		var errw bytes.Buffer
+		logger, errw := bufLogger()
 		var ran []int
-		err := eachTarget(&errw, []string{"a", "b", "c", "d"}, "things failed", func(i int) error {
+		err := eachTarget(logger, []string{"a", "b", "c", "d"}, "things failed", func(i int) error {
 			ran = append(ran, i)
 			switch i {
 			case 0:
@@ -96,12 +109,27 @@ func TestEachTarget(t *testing.T) {
 		})
 		assert.Equal(t, []int{0, 1, 2, 3}, ran)
 		require.Error(t, err)
-		assert.True(t, IsSilent(err), "the failures are written to errw, not again by main")
+		assert.True(t, IsSilent(err), "the failures are logged here, not again by main")
 		assert.Equal(t, ExitError, ExitCode(err))
-		assert.Equal(t, "Error: c: boom\nError: 2 of 4 things failed: a, c\n", errw.String())
+		assert.Equal(t, "level=ERROR msg=\"check failed\" target=c error=boom\n"+
+			"level=ERROR msg=\"2 of 4 things failed\" targets=\"a, c\"\n", errw.String())
+	})
+	// #1774 review: dropping ErrSilent from the joined error passed every
+	// case, as each had a silent failure among them. Without it, main logs
+	// the joined error again.
+	t.Run("every failure logged here, none silent, is silent to main", func(t *testing.T) {
+		logger, errw := bufLogger()
+		err := eachTarget(logger, []string{"a", "b"}, "things failed", func(i int) error {
+			return fmt.Errorf("boom %d", i)
+		})
+		require.Error(t, err)
+		assert.True(t, IsSilent(err), "main would log %q again", err)
+		assert.Equal(t, ExitError, ExitCode(err))
+		assert.Equal(t, 3, strings.Count(errw.String(), "level=ERROR"), errw.String())
 	})
 	t.Run("a usage error in any keeps exit 2", func(t *testing.T) {
-		err := eachTarget(&bytes.Buffer{}, []string{"a", "b"}, "failed", func(i int) error {
+		logger, _ := bufLogger()
+		err := eachTarget(logger, []string{"a", "b"}, "failed", func(i int) error {
 			if i == 1 {
 				return fmt.Errorf("%w: bad", ErrUsage)
 			}
@@ -110,8 +138,27 @@ func TestEachTarget(t *testing.T) {
 		assert.Equal(t, ExitUsage, ExitCode(err))
 	})
 	t.Run("all pass", func(t *testing.T) {
-		var errw bytes.Buffer
-		require.NoError(t, eachTarget(&errw, []string{"a", "b"}, "failed", func(int) error { return nil }))
+		logger, errw := bufLogger()
+		require.NoError(t, eachTarget(logger, []string{"a", "b"}, "failed", func(int) error { return nil }))
 		assert.Empty(t, errw.String())
 	})
+}
+
+// TestOnceEach pins the #1774 review: a target given more than once is
+// checked once, the first time, with one warning that names each repeat.
+func TestOnceEach(t *testing.T) {
+	a, b := "s3://b/p/uploads/20261201-a1b2c3d4", "s3://b/q/uploads/20261201-a1b2c3d4"
+	targets, err := resolveUploadTargets([]string{a, b, a, a, "s3://b/p/" + "/uploads/20261201-a1b2c3d4"}, "", "", "")
+	require.NoError(t, err)
+	logger, logs := bufLogger()
+	kept := onceEach(logger, targets, uploadKey, func(t uploadTarget) string { return t.url })
+	assert.Equal(t, []string{a, b}, uploadTargetNames(kept))
+	assert.Equal(t, 1, strings.Count(logs.String(), "given more than once"), logs.String())
+	assert.Equal(t, 1, strings.Count(logs.String(), a), "each repeat named once: %s", logs.String())
+
+	buckets, err := resolveBucketTargets([]string{"s3://b/p", "s3://b/p/", "s3://b/q"}, "", "")
+	require.NoError(t, err)
+	logger, _ = bufLogger()
+	assert.Len(t, onceEach(logger, buckets, bucketKey, func(t bucketTarget) string { return t.url }), 2,
+		"s3://b/p and s3://b/p/ are one target; s3://b/q is another")
 }

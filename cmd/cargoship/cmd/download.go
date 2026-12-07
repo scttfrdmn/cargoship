@@ -34,7 +34,7 @@ func NewDownloadCmd() *cobra.Command {
 	)
 
 	cmd := &cobra.Command{
-		Use:   "download S3_URL OUTPUT_DIR",
+		Use:   "download S3_URL [OUTPUT_DIR]",
 		Short: "Download and extract files from a CargoShip upload",
 		Long: `Download and selectively extract files from a CargoShip upload using the manifest.
 
