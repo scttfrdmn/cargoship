@@ -460,13 +460,14 @@ reach is booked once, at the upload, as requests, so no later month books it
 again.
 
 When the save can't get an answer from the Price List, what happens depends
-on why. The save warns once either way, and asks nothing more for 15
-minutes after the failure.
+on why. The save warns once either way. After a failure that every other
+lookup would meet too (no answer, or refused credentials) it asks nothing
+more for 15 minutes; a query the Price List rejects stops only that lookup.
 
 | The Price List | The record's entry |
 |---|---|
-| can't be reached (no network, a timeout, a reset connection), or the command was cancelled | Not stored yet: a later save stores it, when the Price List answers. Until then, every load counts the record as if it were priced from the table, as above. |
-| refuses the credentials (no `pricing:GetProducts`), is turned off (`use_aws_pricing_api: false`), or lists no price for the region and class | Made now, priced from the table as above, since a later save would get the same answer. |
+| doesn't answer (no network, a timeout, a reset connection, throttling, a server error), or the command was cancelled | Not stored yet: a later save stores it, when the Price List answers. Until then, every load counts the record as if it were priced from the table, as above. |
+| refuses the credentials (no `pricing:GetProducts`), is turned off (`use_aws_pricing_api: false`), lists no price for the region and class, or rejects the query | Made now, priced from the table as above, since a later save would get the same answer. |
 
 Records already folded into a carried-forward total become one entry for their
 project, priced as `STANDARD`. The totals keep no region, so, as for a record

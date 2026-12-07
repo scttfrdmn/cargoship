@@ -12,7 +12,7 @@ package cost
 //     that only reads asks the AWS Price List nothing; and with the next
 //     upload's save, which the store keeps, priced from the Price List where
 //     it prices the record's region and class (liveLookup), else from the
-//     table. A record the Price List can't price yet, as it can't be reached,
+//     table. A record the Price List can't price yet, as it didn't answer,
 //     is left for a later save (liveLater).
 //   - A record that leaves the legacy ledger keeps its entry, which is marked
 //     with what became of it (AccrualEntry.Left): trimmed into its project's
@@ -80,14 +80,15 @@ type liveAnswer int
 
 const (
 	// liveNone is no price, for good: the Price List is off, its credentials
-	// are denied it, or it lists no price there. The record is adopted now,
-	// by the table's rules.
+	// are denied it, it lists no price there, or it rejects the query. The
+	// record is adopted now, by the table's rules.
 	liveNone liveAnswer = iota
 	// livePriced is a price.
 	livePriced
-	// liveLater is no answer yet: the Price List couldn't be reached, or the
-	// save's context ended. The record is left for a later save to adopt,
-	// and the view prices it by the table's rules meanwhile, as a load does.
+	// liveLater is no answer yet: the Price List couldn't be reached, it
+	// throttled or failed the request (failureAnswer), or the save's context
+	// ended. The record is left for a later save to adopt, and the view
+	// prices it by the table's rules meanwhile, as a load does.
 	liveLater
 )
 

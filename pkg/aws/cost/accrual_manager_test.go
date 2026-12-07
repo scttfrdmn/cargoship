@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,9 +21,11 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/pricing"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -757,6 +760,15 @@ func (c *countingPricingClient) GetProducts(ctx context.Context, in *pricing.Get
 	return c.listed.GetProducts(ctx, in, opts...)
 }
 
+// serverError is the error the SDK returns for a response with status and
+// an error body of code.
+func serverError(status int, code string) error {
+	return &awshttp.ResponseError{ResponseError: &smithyhttp.ResponseError{
+		Response: &smithyhttp.Response{Response: &http.Response{StatusCode: status}},
+		Err:      &smithy.GenericAPIError{Code: code, Fault: smithy.FaultServer},
+	}}
+}
+
 // sinceTheFailure makes pm's clock as far past its last failed lookup as
 // after: the failure, and every price cached since, that much older.
 func sinceTheFailure(pm *PricingManager, after time.Duration) {
@@ -843,10 +855,14 @@ func TestManager_AdoptsAtThePriceListsRate(t *testing.T) {
 // more (the #1768 review, round 5: the breaker learnt only from adoption's
 // own lookups, so a save against a black-holed Price List waited one more
 // timeout after the upload's estimate had). A Price List that can't be
-// reached leaves the records for a later save; one that denies the
-// credentials won't answer a later save either, so they are adopted now, as
-// the table prices them. A region the Price List doesn't list fails for
-// that region alone: the others are still asked.
+// reached, or that throttles or fails the request (5xx), leaves the records
+// for a later save; one that denies the credentials won't answer a later
+// save either, so they are adopted now, as the table prices them. A region
+// the Price List doesn't list, or a query it rejects, fails for that lookup
+// alone: the others are still asked, and adopted now (the compat lane, at
+// ee811fad: the emulator's NotFoundException for DEEP_ARCHIVE's service code
+// was taken for a Price List that can't be reached, so no save stored those
+// records' entries).
 func TestManager_StopsAskingAPriceListThatFails(t *testing.T) {
 	t.Cleanup(pricingfallback.SetWarningOutput(io.Discard))
 	record := func(job, region, class string) CostRecord {
@@ -868,8 +884,14 @@ func TestManager_StopsAskingAPriceListThatFails(t *testing.T) {
 			0, []string{"", ""}},
 		{"unreachable: adoption's first lookup failed", twoRegions, &countingPricingClient{listed: listed, failOnce: map[string]error{"sa-east-1": reset}},
 			1, []string{"", ""}},
+		{"unreachable: throttled", twoRegions, &countingPricingClient{err: &smithy.GenericAPIError{Code: "ThrottlingException", Message: "Rate exceeded"}},
+			0, []string{"", ""}},
+		{"unreachable: a server error", twoRegions, &countingPricingClient{err: serverError(503, "ServiceUnavailableException")},
+			0, []string{"", ""}},
 		{"denied", twoRegions, &countingPricingClient{err: &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "not authorized to perform: pricing:GetProducts"}},
 			0, []string{RateRegional, RateRegional}},
+		{"a query it rejects", twoRegions, &countingPricingClient{err: &smithy.GenericAPIError{Code: "NotFoundException", Message: "unknown ServiceCode AmazonS3"}},
+			2, []string{RateRegional, RateRegional}},
 		{"a region it doesn't list", []CostRecord{record("a", "ap-south-2", "STANDARD"), record("b", "sa-east-1", "STANDARD")},
 			&countingPricingClient{listed: listed},
 			2, []string{RateRegional, RateLive}},
@@ -970,6 +992,34 @@ func TestPricingManager_StopsAskingAfterASharedFailure(t *testing.T) {
 		_, answer := pm.liveStoragePrice(ctx, config.StorageClassStandard, "sa-east-1")
 		assert.Equal(t, livePriced, answer)
 	})
+
+	for _, tt := range []struct {
+		name string
+		err  error
+		want liveAnswer
+	}{
+		{"a query it rejects stops nothing", &smithy.GenericAPIError{Code: "NotFoundException", Message: "unknown ServiceCode"}, liveNone},
+		{"a bad parameter stops nothing", &smithy.GenericAPIError{Code: "InvalidParameterException"}, liveNone},
+		{"throttled stops the rest", &smithy.GenericAPIError{Code: "ThrottlingException"}, liveLater},
+		{"a 5xx stops the rest", serverError(500, "InternalErrorException"), liveLater},
+		{"a 429 stops the rest", serverError(429, "TooManyRequests"), liveLater},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &countingPricingClient{listed: listed, failOnce: map[string]error{"sa-east-1": tt.err}}
+			pm := newPM(c)
+			_, answer := pm.liveStoragePrice(ctx, config.StorageClassStandard, "sa-east-1")
+			assert.Equal(t, tt.want, answer, "the failed lookup")
+			price, answer := pm.liveStoragePrice(ctx, config.StorageClassStandard, "eu-west-1")
+			if tt.want == liveLater {
+				assert.Equal(t, liveLater, answer, "stopped by a failure every lookup shares")
+				assert.Equal(t, 1, c.askedIn("sa-east-1", "eu-west-1"))
+				return
+			}
+			assert.Equal(t, livePriced, answer, "another lookup, asked")
+			assert.InDelta(t, 0.023, price, 1e-12)
+			assert.Equal(t, 2, c.askedIn("sa-east-1", "eu-west-1"))
+		})
+	}
 
 	t.Run("the API off", func(t *testing.T) {
 		c := &countingPricingClient{listed: listed}
