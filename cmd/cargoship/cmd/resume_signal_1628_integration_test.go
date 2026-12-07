@@ -86,10 +86,12 @@ func TestResumeCmd_StopsOnASignal(t *testing.T) {
 // review asked about: a state saved before #1011 recorded the settings (no
 // Settings), resumed once with `upload --resume --auto-tier` and interrupted
 // again, then resumed with --auto-tier once more. The second resume must
-// not read the state as an upload started without --auto-tier. It doesn't:
-// a resumed run saves no local state of its own (ResumeMode leaves
-// EnableLocalState off), so the state stays as the upload saved it, with no
-// settings, which isn't checked for --auto-tier.
+// not read the state as an upload started without --auto-tier. #1722: a
+// resumed run continues the state its upload saved, and saves its progress
+// in it; the settings stay as the upload saved them, none, which aren't
+// checked for --auto-tier. Recording the transfer mode in it made them
+// Settings{TransferMode: "chunked"}, read as an upload started without
+// --auto-tier, and the second resume was refused.
 func TestUploadResume_AutoTierAfterAResumeOfAnOldState(t *testing.T) {
 	e := newUploadEmulator(t)
 	src := interruptedSource(t)
@@ -103,6 +105,8 @@ func TestUploadResume_AutoTierAfterAResumeOfAnOldState(t *testing.T) {
 	require.NoError(t, err)
 	old.Settings = nil // as saved before #1011
 	require.NoError(t, resume.SaveState(old))
+	old, err = resume.LoadState(id)
+	require.NoError(t, err)
 
 	// Resume it once and stop that run with SIGTERM at its first chunk write.
 	held := make(chan struct{}, 1)
@@ -151,7 +155,9 @@ func TestUploadResume_AutoTierAfterAResumeOfAnOldState(t *testing.T) {
 
 	st, err := resume.LoadState(id)
 	require.NoError(t, err)
-	assert.Nil(t, st.Settings, "a resumed run keeps the state it resumed as it was: no settings, not empty ones")
+	assert.True(t, st.LastSave.After(old.LastSave), "the resumed run saves the state it continues (#1722)")
+	assert.True(t, st.StartTime.Equal(old.StartTime), "the upload's state, continued: started %v, not %v", old.StartTime, st.StartTime)
+	assert.Nil(t, st.Settings, "a resumed run keeps the state's settings as it was: none, not empty ones")
 
 	useEndpoint(t, substrateURL)
 	out, err := e.upload(t, src, prefix, args...)
