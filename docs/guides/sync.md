@@ -200,7 +200,11 @@ recorded nothing, so the latest version still restored the deleted files.
 Since v0.52.0 each version records whether its sync tracks deletes
 ([#1757](https://github.com/scttfrdmn/cargoship/issues/1757)), and `dataset
 prune` names each file a pruned version holds that no kept version does, since
-the prune removes it from the backup. Without `--track-deletes` the dataset
+the prune removes it from the backup. A file is matched by the path a restore
+writes it at, under its version's root, so a version that records the root
+another way, as a `ghostship run` agent before v0.52.0 recorded a relative one,
+holds the same files as one of the absolute path
+([#1782](https://github.com/scttfrdmn/cargoship/issues/1782)). Without `--track-deletes` the dataset
 promises to keep a deleted file, but a full version (`sync --force`, or one a
 [ghostship cycle](/enterprise/ghost-ship#an-expired-cache-entry-is-re-validated)
 uploads) leaves it out. So when every version a prune keeps records that its

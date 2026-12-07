@@ -41,6 +41,13 @@ was stored before the signal, the upload is complete. Before v0.51.0 such a sign
 ran the failed-upload cleanup and removed the local state, so `--resume` started
 over.
 
+Since v0.52.0, `cargoship resume <upload-id>` stops on Ctrl-C or `SIGTERM` as an
+upload does. It saves the partial manifest, keeps the upload's local resume state,
+exits `130` or `143`, and names the command that continues it. A resume that
+fails lists the errors that failed it, and keeps what it stored. Before v0.52.0
+a signal killed it mid-run, and a failure said only `resume did not complete
+successfully`.
+
 Resuming reads the partial manifest, skips those chunks, and uploads the rest.
 After a crash or `kill -9`, up to 30 seconds of work is done again. When the upload
 completes, the partial manifest and the local state are removed.
@@ -51,7 +58,12 @@ Run the **same** `cargoship upload` command again (same source, same destination
 What happens next depends on where it runs:
 
 - **In a terminal**, CargoShip shows the interrupted upload and asks
-  `Resume this upload? [Y/n]`.
+  `Resume this upload? [Y/n]`. A "no" starts a new upload, whatever the
+  command's flags. After a "yes", the flags are checked against what the
+  resume keeps (see [What a resume keeps](#what-a-resume-keeps)). If they
+  can't resume it, it exits `2`, and since v0.52.0 the message says that
+  answering no starts a new upload instead. With `--resume` there is no
+  prompt, and the flags are checked at once.
 - **In a script, cron job or CI** (no terminal on stdin), it doesn't ask and
   doesn't resume. It prints `Non-interactive terminal detected - skipping resume
   prompt and starting a fresh upload`, names `--resume`, and starts a **new**
@@ -130,6 +142,23 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   ([#1648](https://github.com/scttfrdmn/cargoship/issues/1648)). A
   `--skip-existing=false` or an empty `--upload-id` asks for nothing, so it
   is accepted ([#1834](https://github.com/scttfrdmn/cargoship/issues/1834)).
+- **Storage class** (since v0.52.0). `upload --resume` stores the rest of the
+  upload in the storage class it started with, as `cargoship resume` does,
+  whatever `--storage-class` or the config file defaults to now. An
+  `--auto-tier` upload resumes with `--auto-tier`, and tiers the rest by the
+  `--tier-hot-days`, `--tier-cold-days`, `--tier-archive-days`, `--tier-max`
+  and `--tier-strategy` it started with, not by the flags' defaults. These
+  exit `2`: a `--storage-class` that names another class, a `--tier-*` flag
+  with another value, `--auto-tier` added to an upload that started without
+  it, and `--auto-tier` left off one that started with it. Use
+  `--force-restart` to start a new upload instead. Before v0.52.0 the rest went
+  to the flag's default class, beside chunks stored in another, and an
+  `--auto-tier` resume tiered by the flags as given.
+
+  A config file whose `storage.default_storage_class` isn't a storage class
+  still stops `upload --resume` (exit `2`), though the resume doesn't use it.
+  Fix the file, pass the upload's own `--storage-class`, or resume it with
+  `cargoship resume <upload-id>`, which doesn't read that setting.
 - **Settings.** `cargoship resume <upload-id>` rebuilds every upload setting from the
   saved state, including per-file checksums, exclude patterns and `--tag-chunks`.
   Since v0.52.0 `create upload --resume` does too, from the upload's local state

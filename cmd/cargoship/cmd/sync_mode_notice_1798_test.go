@@ -24,8 +24,8 @@ func TestSyncModeNotice(t *testing.T) {
 		{"a full version with a flag", flags, "", false, chunkFlagsNotice(flags)},
 		{"a chunked parent with a flag", flags, resume.TransferModeChunked, false, chunkFlagsNotice(flags)},
 		{"a direct parent with a flag", flags, resume.TransferModeDirect, false, chunkFlagsDeferredNotice(flags, " (x)")},
-		{"a direct parent, encrypted", nil, resume.TransferModeDirect, true, encryptManifestModeNotice(" (x)")},
-		{"a direct parent, encrypted, with a flag", flags, resume.TransferModeDirect, true, encryptManifestModeNotice(" (x)")},
+		{"a direct parent, encrypted", nil, resume.TransferModeDirect, true, encryptManifestModeNotice()},
+		{"a direct parent, encrypted, with a flag", flags, resume.TransferModeDirect, true, encryptManifestModeNotice()},
 		{"a chunked parent, encrypted", nil, resume.TransferModeChunked, true, ""},
 		{"a full version, encrypted", nil, "", true, ""},
 	}
