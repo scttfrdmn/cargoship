@@ -40,10 +40,12 @@ func TestApplyUploadSettings_TransferMode(t *testing.T) {
 	}
 }
 
-// TestRecordTransferMode: the mode lands in the local state's settings.
+// TestRecordTransferMode: the mode lands in the local state's settings. A
+// state with none, saved before #1011, records none (#1722,
+// TestRecordTransferMode_LeavesAnOldStatesSettingsUnrecorded).
 func TestRecordTransferMode(t *testing.T) {
 	for _, direct := range []bool{true, false} {
-		p := &Pipeline{uploadState: &resume.UploadState{}}
+		p := &Pipeline{uploadState: &resume.UploadState{Settings: &resume.UploadSettings{}}}
 		p.recordTransferMode(direct)
 		want := resume.TransferModeChunked
 		if direct {
