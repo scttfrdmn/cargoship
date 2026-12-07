@@ -698,6 +698,60 @@ commands will refuse in these three cases instead of warning, as they refuse a
 store they can't load. Grant the `accrual/*` permissions now.
 :::
 
+### Deleting data closes its entries
+
+`delete`, `dataset prune`, `scuttle` and `ghostship scuttle --purge-data`
+record what they delete in the ledger
+([#1473](https://github.com/scttfrdmn/cargoship/issues/1473)), so deleted data
+stops accruing there:
+
+- Each lists the upload's objects just before it deletes them, and again
+  after. What S3 confirmed deleted closes the upload's entries. What the
+  listing after still finds stays open, at the size listed. An upload none of
+  whose data is left is closed in full.
+- Data deleted before its storage class's minimum storage duration ends books
+  the rest of the minimum at the deletion, as S3 charges it. For example,
+  STANDARD_IA and ONEZONE_IA have 30 days and GLACIER_IR 90. The
+  `Budget store:` line gives it net, as budgets count it, with list and
+  savings beside it when contract pricing is configured.
+- When that early deletion takes or keeps a project's cost budget, or the
+  global one, over its limit, the command warns, naming the budget, its limit
+  and what its window has accrued, as `budget status` gives it. It says the
+  deletion "takes" the budget over when it crossed the limit, and "adds to"
+  it when the budget was already over. It never refuses the
+  deletion. Only a budget whose window holds the deletion is judged: a fixed
+  window that has ended, or hasn't started, doesn't count it.
+- The uploads it closes are those the deleted objects belong to, not only
+  the ones it set out to delete. A version's compacted manifest names objects
+  of the versions an earlier prune deleted, so a prune or delete of it closes
+  what it deletes of theirs too. `scuttle` and the purge close every upload
+  under the prefix they delete.
+- An object belongs to the upload whose root it is under, the outermost
+  `uploads/<id>/` in its key that is an upload: one with an open entry, or
+  whose manifest is listed, final or partial (an interrupted upload's). A
+  direct upload of a local copy of a CargoShip bucket stores
+  `uploads/<x>/files/uploads/<y>/f.txt`, which is x's: deleting it closes x,
+  and leaves y open. A prefix may hold a segment named `uploads`
+  (`uploads/2024/uploads/<x>/`), which isn't an upload. The one case it
+  can't tell is an upload with no entry and no final or partial manifest
+  that holds such a copy of an upload recorded with no location (before
+  v0.52.0). Deleting the copy then closes the copied upload's entry. An
+  entry recorded with a location isn't closed this way, since one recorded
+  under another location is left (below).
+- An entry is matched by its upload ID and its location. One recorded under
+  another location stands for another copy, and is left. An entry recorded
+  with no location, as uploads were before v0.52.0, is matched by its upload
+  ID alone, unless the upload is also recorded under another location.
+  Entries the deletion can't tell apart stay open, which errs high, and the
+  command says so. A later `budget reconcile --apply` closes them once none
+  of the upload's data is listed.
+
+It is recorded only when a budget store exists, and it needs the store's
+`accrual/*` permissions, and `s3:ListBucket`, which these commands already
+use. It never stops a deletion. If a listing or the store fails, the objects
+are deleted anyway, the command warns, and the data accrues in the ledger
+until `budget reconcile --apply` finds it gone.
+
 ### Reconciling the ledger with S3
 
 The ledger knows what cargoship recorded. Data deleted outside cargoship, moved
@@ -830,13 +884,11 @@ cargoship budget reconcile project1 --location s3://research-data/backups --adop
   `manifest.partial…` or `<final manifest>.pre-compact.bak` stored it at the
   upload's root. Reconcile takes it for a control object, so that file's
   size isn't counted.
-- **Deleting a copy CargoShip didn't record errs low.** Once `delete`,
-  `dataset prune` and `ghostship scuttle` record their deletions in the
-  ledger ([#1473](https://github.com/scttfrdmn/cargoship/issues/1473)), a
-  deletion matches an entry with no location by its upload ID alone. Say you
-  copied an upload elsewhere outside CargoShip, with `aws s3 sync`, and then
-  deleted the copy. The deletion closes the entry, which stood for the
-  original, still stored. Once `--min-age` has passed, `budget reconcile
+- **Deleting a copy CargoShip didn't record errs low.** A deletion
+  ([above](#deleting-data-closes-its-entries)) matches an entry with no
+  location by its upload ID alone. Say you copied an upload elsewhere outside
+  CargoShip, with `aws s3 sync`, and then deleted the copy. The deletion
+  closes the entry, which stood for the original, still stored. Once `--min-age` has passed, `budget reconcile
   <project> --location <original> --adopt --apply` opens it again.
 - It doesn't see incomplete multipart uploads.
 

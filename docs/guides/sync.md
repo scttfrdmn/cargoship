@@ -394,11 +394,18 @@ records anything, `--dry-run` included, and exits `1` when:
     [A full version is checked against the writer's last count](/enterprise/ghost-ship#a-full-version-is-checked-against-the-writer-s-last-count)
     for the record and how to reset it. The count doesn't depend on the cache
     entry, so it also covers the full version after a cache format change, whose
-    older entry names only the dataset and not its files. With no count
-    recorded, as for the first full version after an upgrade from a release
-    before v0.52.0 when the entry expires before a cycle records one, or with a
-    record that can't be read, the full version is checked only for an empty
-    source.
+    older entry names only the dataset and not its files. With a record that
+    can't be read, the full version is checked against the dataset instead,
+    as `sync --force` checks one, and a refusal names the record to delete
+    ([#1923](https://github.com/scttfrdmn/cargoship/issues/1923)). So is one
+    with no count ever recorded, as on the first cycle of any kind after an
+    upgrade from a release before v0.52.0, and its refusal says to raise the
+    cap for one cycle, since there is no record to delete. Until a count is
+    recorded, a cycle whose scan the dataset would refuse as a full version,
+    such as a partly mounted source's with no changes, records none, and its
+    heartbeat warns. Only a record you deleted leaves the full version checked
+    for an empty source alone
+    ([No count recorded](/enterprise/ghost-ship#no-count-recorded)).
 
 ```text
 Error: refusing to record 3 of the 4 files in the previous version of /mnt/share deleted (75%, over the 50% cap). A source that is partly missing, such as a share with a sub-mount gone, looks like a mass deletion, and a later dataset prune turns recorded deletions into deleted data. Check the source; if the deletions are real, raise the cap with --max-delete-percent (100 turns it off)

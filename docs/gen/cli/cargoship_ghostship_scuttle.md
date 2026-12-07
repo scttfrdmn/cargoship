@@ -21,7 +21,12 @@ prefix keeps its data and configs there. The refusal names them; the identity
 can still be revoked alone, without --purge-data. The base is required, so one
 fleet's purge can't reach another's data. Data an agent wrote from a signed
 config, at writers/&lt;id&gt;/ in the bucket root, is shared by every fleet with that
-writer name; it is reported, not deleted.
+writer name; it is reported, not deleted. When a budget store exists, what
+S3 confirms the purge deleted closes the accrual ledger's entries of the
+writer's uploads, those recorded with no location (before v0.52.0) by upload
+ID, booking the rest of a storage class's minimum storage duration for data
+deleted before it ends, and warns if that takes or keeps a cost budget over
+its limit.
 
 This is the fleet-writer counterpart to 'cargoship scuttle' (which wipes bucket data).
 

@@ -31,6 +31,14 @@ Safety features:
 - Shows detailed preview of what will be deleted
 - --dry-run to preview without deleting
 
+When a budget store exists, what S3 confirms it deleted closes the accrual
+ledger's entries of the uploads under the prefix, booking the rest of a
+storage class's minimum storage duration for data deleted before it ends. An
+entry recorded with no location, as before v0.52.0, is closed by its upload
+ID, unless the upload is also recorded under another location. If that early
+deletion takes or keeps a cost budget over its limit, scuttle warns; it
+doesn't refuse.
+
 Examples:
   # Scuttle all data in a bucket (with triple confirmation)
   cargoship scuttle --bucket my-test-bucket

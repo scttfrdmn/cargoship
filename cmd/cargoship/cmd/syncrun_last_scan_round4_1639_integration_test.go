@@ -120,7 +120,7 @@ func TestWriterScan_TwoAgentsKeepTheRise(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, 30, ls.Anchor, "B wrote over A's rise")
-	assert.Error(t, loadWriterScan(p).checkFull(g, p.sourcePath, 10), "a full version of 10 drops 20 of the 30")
+	assert.Error(t, loadWriterScan(p).checkFull(g, p.sourcePath, scannedFiles(10), nil), "a full version of 10 drops 20 of the 30")
 }
 
 // TestWriterScan_ConcurrentCyclesKeepTheMost: cycles that load the record

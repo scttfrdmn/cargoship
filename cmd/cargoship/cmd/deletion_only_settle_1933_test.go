@@ -1,0 +1,137 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
+)
+
+// deletionManifestGetter answers GetObject with body and etag, or with err,
+// and fails as a cancelled read does when its context is done.
+type deletionManifestGetter struct {
+	body []byte
+	etag string
+	err  error
+	gets int
+	key  string
+}
+
+func (g *deletionManifestGetter) GetObject(ctx context.Context, in *s3.GetObjectInput,
+	_ ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
+	g.gets++
+	g.key = aws.ToString(in.Key)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if g.err != nil {
+		return nil, g.err
+	}
+	return &s3.GetObjectOutput{Body: io.NopCloser(bytes.NewReader(g.body)), ETag: aws.String(g.etag)}, nil
+}
+
+// putResponseError is a PutObject that S3 answered with status and code.
+func putResponseError(status int, code string) error {
+	return &smithy.OperationError{ServiceID: "S3", OperationName: "PutObject", Err: &awshttp.ResponseError{
+		ResponseError: &smithyhttp.ResponseError{
+			Response: &smithyhttp.Response{Response: &http.Response{StatusCode: status}},
+			Err:      &smithy.GenericAPIError{Code: code, Message: "cargoship-test 1933"},
+		},
+	}}
+}
+
+// TestSettleDeletionOnlyWrite pins #1933's outcomes: a deletion-only
+// version's failed manifest write is settled by what is at its key, as the
+// pipeline's final manifest is (#1622). A write that settled it isn't read
+// back, and the key is read on a context the caller's cancel didn't reach.
+func TestSettleDeletionOnlyWrite(t *testing.T) {
+	sentObject := manifest.SentObject{Bucket: "b", Key: "p/uploads/u/manifest.json.gz", Body: []byte("cargoship-test 1933 manifest")}
+	lost := errors.New("failed to upload manifest to S3: request send failed: EOF")
+	const (
+		recorded  = "recorded"
+		unknown   = "may be stored"
+		notStored = "not stored"
+		other     = "another upload's"
+	)
+	for _, c := range []struct {
+		name   string
+		sent   manifest.SentObject
+		werr   error
+		getter *deletionManifestGetter
+		cancel bool // the caller's context is cancelled
+		want   string
+		reads  bool
+	}{
+		{"the write sent nothing", manifest.SentObject{}, lost, &deletionManifestGetter{body: sentObject.Body}, false, notStored, false},
+		{"its own check found another upload's manifest", func() manifest.SentObject { s := sentObject; s.Taken = true; return s }(),
+			manifest.ErrManifestExists, &deletionManifestGetter{body: sentObject.Body}, false, notStored, false},
+		{"S3 refused it", sentObject, putResponseError(http.StatusForbidden, "AccessDenied"),
+			&deletionManifestGetter{err: errors.New("dial tcp: i/o timeout")}, false, notStored, false},
+		{"a 412 is read back", sentObject, putResponseError(http.StatusPreconditionFailed, "PreconditionFailed"),
+			&deletionManifestGetter{body: sentObject.Body, etag: `"e1933"`}, false, recorded, true},
+		{"this version's bytes", sentObject, lost, &deletionManifestGetter{body: sentObject.Body, etag: `"e1933"`}, false, recorded, true},
+		{"this version's bytes, the caller cancelled", sentObject, context.Canceled,
+			&deletionManifestGetter{body: sentObject.Body, etag: `"e1933"`}, true, recorded, true},
+		{"other bytes", sentObject, lost, &deletionManifestGetter{body: []byte("cargoship-test another upload")}, false, other, true},
+		{"no object at the key", sentObject, lost, &deletionManifestGetter{err: &types.NoSuchKey{}}, false, notStored, true},
+		{"the read fails", sentObject, lost, &deletionManifestGetter{err: errors.New("dial tcp: i/o timeout")}, false, unknown, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if c.cancel {
+				cancel()
+			}
+			sent := c.sent
+			err := settleDeletionOnlyWrite(ctx, c.getter, &sent, c.werr)
+			if c.reads {
+				assert.Equal(t, 1, c.getter.gets, "it reads the key back once")
+				assert.Equal(t, sentObject.Key, c.getter.key, "it reads the key the write sent to")
+			} else {
+				assert.Zero(t, c.getter.gets, "a write that settled it isn't read back")
+			}
+			var u *pipeline.ManifestUnconfirmedError
+			switch c.want {
+			case recorded:
+				require.NoError(t, err)
+				stamp, ok := sent.Stamp()
+				require.True(t, ok, "the version recorded has a stamp")
+				assert.Equal(t, `"e1933"`, stamp.ETag)
+				return
+			case unknown:
+				require.ErrorAs(t, err, &u)
+				assert.Equal(t, sentObject.Key, u.Key)
+				assert.ErrorIs(t, err, c.werr)
+				assert.Contains(t, err.Error(), "record deletions: ")
+				assert.Contains(t, err.Error(), "may or may not be stored")
+				assert.Contains(t, err.Error(), "i/o timeout")
+				return
+			}
+			require.Error(t, err)
+			assert.False(t, errors.As(err, &u), "it says what is stored: %v", err)
+			assert.ErrorIs(t, err, c.werr, "it keeps the write's error")
+			assert.NotContains(t, err.Error(), "may or may not be stored")
+			switch c.want {
+			case notStored:
+				assert.Contains(t, err.Error(), "record deletions: no manifest was written, so the deletions aren't recorded")
+			case other:
+				assert.ErrorIs(t, err, manifest.ErrManifestExists)
+				assert.Contains(t, err.Error(), "s3://b/"+sentObject.Key)
+			}
+		})
+	}
+}

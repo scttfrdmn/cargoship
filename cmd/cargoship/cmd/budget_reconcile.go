@@ -264,68 +264,88 @@ func setOf(ss []string) map[string]bool {
 // chunked upload's shard-N/ chunks, a direct upload's files/ (v0.44.0 on,
 // #1020), and a direct upload's files from v0.31.0 to v0.43.x, which sat at
 // uploads/<id>/<path>. missing is S3 answering that the bucket doesn't
-// exist; any other failure is an error, and so is a page that is truncated
-// with no token to go on, or with a token it was already asked for (the
-// last, or an earlier one), or one not marked truncated with a token to go
-// on: the listing would end early, or never, and one cut short would close
-// what it didn't reach as gone.
+// exist; any other failure is an error, and so is a listing cut short
+// (listEveryObject).
 func listReconcileLocation(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string) (map[string]cost.ListedUpload, bool, error) {
 	uploads := map[string]cost.ListedUpload{}
 	for _, lp := range manifest.UploadsPrefixes(prefix) {
-		where := "s3://" + bucket + "/" + lp
-		pages := s3.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(lp)})
-		sent := map[string]bool{}
-		for pages.HasMorePages() {
-			page, err := pages.NextPage(ctx)
-			if err != nil {
-				if isNoSuchBucket(err) {
-					return nil, true, nil
-				}
-				return nil, false, fmt.Errorf("list %q: %w", where, err)
+		missing, err := listEveryObject(ctx, c, bucket, lp, func(o s3types.Object) {
+			id, name, ok := manifest.UploadIDFromKey(lp, aws.ToString(o.Key))
+			if !ok {
+				return
 			}
-			next := aws.ToString(page.NextContinuationToken)
-			switch truncated := aws.ToBool(page.IsTruncated); {
-			case !truncated && next != "":
-				return nil, false, fmt.Errorf("list %q: S3 answered a page not marked truncated with a token to go on, so the listing may be cut short", where)
-			case truncated && next == "":
-				return nil, false, fmt.Errorf("list %q: S3 answered a truncated page with no token to go on, so the listing would be cut short", where)
-			case truncated && sent[next]:
-				return nil, false, fmt.Errorf("list %q: S3 answered a truncated page with a token it was already asked for, so the listing would never end", where)
-			case truncated:
-				sent[next] = true
+			u := uploads[id]
+			switch {
+			case isFinalManifestName(name):
+				u.Manifest = true
+			case isUploadControlObject(name):
+				u.Other++
+			default:
+				class := listedClassOf(o)
+				if u.Data == nil {
+					u.Data = map[string]cost.ListedClass{}
+				}
+				d := u.Data[class]
+				d.Bytes += aws.ToInt64(o.Size)
+				d.Objects++
+				u.Data[class] = d
 			}
-			for _, o := range page.Contents {
-				id, name, ok := manifest.UploadIDFromKey(lp, aws.ToString(o.Key))
-				if !ok {
-					continue
-				}
-				u := uploads[id]
-				switch {
-				case isFinalManifestName(name):
-					u.Manifest = true
-				case isUploadControlObject(name):
-					u.Other++
-				default:
-					class := string(o.StorageClass)
-					if class == "" {
-						class = string(s3types.ObjectStorageClassStandard)
-					}
-					if u.Data == nil {
-						u.Data = map[string]cost.ListedClass{}
-					}
-					d := u.Data[class]
-					d.Bytes += aws.ToInt64(o.Size)
-					d.Objects++
-					u.Data[class] = d
-				}
-				if t := aws.ToTime(o.LastModified); t.After(u.Newest) {
-					u.Newest = t.UTC()
-				}
-				uploads[id] = u
+			if t := aws.ToTime(o.LastModified); t.After(u.Newest) {
+				u.Newest = t.UTC()
 			}
+			uploads[id] = u
+		})
+		if missing || err != nil {
+			return nil, missing, err
 		}
 	}
 	return uploads, false, nil
+}
+
+// listEveryObject calls each with every object under prefix in bucket,
+// paginated. missing is S3 answering that the bucket doesn't exist; any
+// other failure is an error, and so is a page that is truncated with no
+// token to go on, or with a token it was already asked for (the last, or an
+// earlier one), or one not marked truncated with a token to go on: the
+// listing would end early, or never, and one cut short would read what it
+// didn't reach as gone.
+func listEveryObject(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string, each func(s3types.Object)) (missing bool, err error) {
+	where := "s3://" + bucket + "/" + prefix
+	pages := s3.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(prefix)})
+	sent := map[string]bool{}
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			if isNoSuchBucket(err) {
+				return true, nil
+			}
+			return false, fmt.Errorf("list %q: %w", where, err)
+		}
+		next := aws.ToString(page.NextContinuationToken)
+		switch truncated := aws.ToBool(page.IsTruncated); {
+		case !truncated && next != "":
+			return false, fmt.Errorf("list %q: S3 answered a page not marked truncated with a token to go on, so the listing may be cut short", where)
+		case truncated && next == "":
+			return false, fmt.Errorf("list %q: S3 answered a truncated page with no token to go on, so the listing would be cut short", where)
+		case truncated && sent[next]:
+			return false, fmt.Errorf("list %q: S3 answered a truncated page with a token it was already asked for, so the listing would never end", where)
+		case truncated:
+			sent[next] = true
+		}
+		for _, o := range page.Contents {
+			each(o)
+		}
+	}
+	return false, nil
+}
+
+// listedClassOf is the storage class S3 lists o in, STANDARD for one it
+// lists with none.
+func listedClassOf(o s3types.Object) string {
+	if o.StorageClass == "" {
+		return string(s3types.ObjectStorageClassStandard)
+	}
+	return string(o.StorageClass)
 }
 
 // isUploadControlObject reports whether name, an object's key under

@@ -27,7 +27,7 @@ import (
 // holds it spells it.
 //
 // A file is compared by the path a restore writes it at, under its version's
-// root (RelativeToSource), so one recorded under two spellings of a root is
+// root (restoredAt), so one recorded under two spellings of a root is
 // one (#1803 review round 2): a ghostship agent before v0.52.0 recorded a
 // root it was given relative ("./src", with its files under "src/"), and the
 // full version its first changed cycle since uploads of "/abs/src" holds the
@@ -38,7 +38,7 @@ func (p *PrunePlan) DroppedPaths(ctx context.Context, fetch ChainFetcher) ([]str
 	if len(p.Prune) == 0 {
 		return nil, nil
 	}
-	kept := map[string]bool{}
+	kept, at := map[string]bool{}, restoredAt{}
 	for _, k := range p.Keep {
 		eff, err := ResolveEffective(ctx, k, fetch)
 		if err != nil {
@@ -46,7 +46,7 @@ func (p *PrunePlan) DroppedPaths(ctx context.Context, fetch ChainFetcher) ([]str
 		}
 		for i := range eff.Files {
 			if f := &eff.Files[i]; f.S3Key != "" {
-				kept[restoredAt(eff, f.Path)] = true
+				kept[at.of(eff, f.Path)] = true
 			}
 		}
 	}
@@ -56,7 +56,7 @@ func (p *PrunePlan) DroppedPaths(ctx context.Context, fetch ChainFetcher) ([]str
 	for _, m := range p.Prune {
 		for i := range m.Files {
 			f := &m.Files[i]
-			k := restoredAt(m, f.Path)
+			k := at.of(m, f.Path)
 			if f.S3Key == "" || kept[k] || seen[k] {
 				continue
 			}
@@ -70,10 +70,27 @@ func (p *PrunePlan) DroppedPaths(ctx context.Context, fetch ChainFetcher) ([]str
 	return slices.Compact(out), nil
 }
 
-// restoredAt is path, a file of m, in slash form, as a restore of m writes it:
-// relative to m's root when it is under it, and whole otherwise.
-func restoredAt(m *Manifest, path string) string {
-	return filepath.ToSlash(RelativeToSource(m.SourcePath, path))
+// restoredAt places each path of a version as a restore of the version
+// writes it (pathReading.relative): in slash form, relative to the
+// version's root when it is under it, and whole otherwise. It reads each
+// version's paths once (readingOf).
+//
+// #1826 review round 2: it placed them as RelativeToSource does, which takes
+// `\` for a separator only on Windows and folds no UNC root in slash form,
+// as a Windows writer has recorded one since v0.45.0. With a root spelled two
+// ways, the kept view, which keeps an older version's spelling of a file it
+// keeps, and a pruned version placed one file at two places, so a prune named
+// a replaced copy, or a kept file, as dropped.
+type restoredAt map[*Manifest]pathReading
+
+// of is where a restore of m writes path, a path m records.
+func (r restoredAt) of(m *Manifest, path string) string {
+	rd, ok := r[m]
+	if !ok {
+		rd = readingOf(m.SourcePath, m.Files)
+		r[m] = rd
+	}
+	return rd.relative(path)
 }
 
 // UnrecordedDrops returns, in order, those of dropped (from DroppedPaths) that
@@ -123,7 +140,7 @@ func (p *PrunePlan) UnrecordedDrops(dropped []string) []string {
 	}
 	// places[d] are the places of dropped path d: where a restore of each
 	// pruned version that stores it so writes it, other than a kept one.
-	keys := make(map[string]int)
+	keys, where := make(map[string]int), restoredAt{}
 	places := make(map[string][]int, len(dropped))
 	place := func(k string) int {
 		if j, ok := keys[k]; ok {
@@ -135,7 +152,7 @@ func (p *PrunePlan) UnrecordedDrops(dropped []string) []string {
 	for _, m := range p.Prune {
 		for j := range m.Files {
 			f := &m.Files[j]
-			d, at := filepath.ToSlash(f.Path), restoredAt(m, f.Path)
+			d, at := filepath.ToSlash(f.Path), where.of(m, f.Path)
 			if f.S3Key == "" || !spelled[d] || p.keptAt[at] {
 				continue
 			}
@@ -159,11 +176,11 @@ func (p *PrunePlan) UnrecordedDrops(dropped []string) []string {
 	for i, m := range order {
 		for j := range m.Files {
 			if f := &m.Files[j]; f.S3Key != "" {
-				note(i, restoredAt(m, f.Path), mentionStores)
+				note(i, where.of(m, f.Path), mentionStores)
 			}
 		}
 		for _, d := range m.DeletedPaths {
-			note(i, restoredAt(m, d), mentionDeletes)
+			note(i, where.of(m, d), mentionDeletes)
 		}
 	}
 	children, topo := descendantIndex(order)
