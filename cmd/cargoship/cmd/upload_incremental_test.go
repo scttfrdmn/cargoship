@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -64,6 +65,48 @@ func TestPlanIncremental(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "u-prev", plan.datasetID)
 	assert.Equal(t, 2, plan.versionOrdinal)
+}
+
+// TestPlanIncremental_ComparesTheChain pins #1723 in the plan: the tree is
+// compared with the files of --prev-manifest's whole chain, so a file only an
+// earlier version holds is unchanged. When the chain can't be read, the plan
+// compares with --prev-manifest's own files and warns: it uploads that file
+// again rather than fail.
+func TestPlanIncremental_ComparesTheChain(t *testing.T) {
+	src := t.TempDir()
+	entry := func(name, body string) manifest.FileEntry {
+		t.Helper()
+		p := filepath.Join(src, name)
+		require.NoError(t, os.WriteFile(p, []byte(body), 0o600))
+		fi, err := os.Stat(p)
+		require.NoError(t, err)
+		// A stored entry: the chain's merge drops one with no S3Key (#902).
+		return manifest.FileEntry{Path: p, Size: fi.Size(), ModTime: fi.ModTime(), S3Key: "chunks/" + name}
+	}
+	v1 := &manifest.Manifest{UploadID: "u-v1", SourcePath: src, DatasetID: "u-v1", VersionOrdinal: 1,
+		Files: []manifest.FileEntry{entry("older.txt", "cargoship-test older")}}
+	v2 := &manifest.Manifest{UploadID: "u-v2", SourcePath: src, DatasetID: "u-v1", VersionOrdinal: 2,
+		PreviousManifestID: "u-v1", Files: []manifest.FileEntry{entry("same.txt", "cargoship-test same")}}
+	fetchV1 := func(_ context.Context, id string) (*manifest.Manifest, error) {
+		if id == v1.UploadID {
+			return v1, nil
+		}
+		return nil, os.ErrNotExist
+	}
+
+	var warn bytes.Buffer
+	plan, err := planIncrementalFrom(context.Background(), &warn, v2, src, fetchV1, anyLocation)
+	require.NoError(t, err)
+	assert.Empty(t, plan.files, "older.txt is unchanged since v1")
+	assert.Empty(t, warn.String())
+
+	plan, err = planIncrementalFrom(context.Background(), &warn, v2, src, noFetch, anyLocation)
+	require.NoError(t, err, "a chain that can't be read is no failure")
+	assert.Equal(t, []string{"older.txt"}, plan.files, "compared with v2's own files")
+	assert.Contains(t, warn.String(), "read the versions upload u-v2 builds on")
+	assert.Contains(t, warn.String(), "Comparing with the files upload u-v2 itself records instead")
+	assert.Equal(t, "u-v1", plan.datasetID)
+	assert.Equal(t, 3, plan.versionOrdinal)
 }
 
 // TestPlanIncremental_ScanErrorFails pins #1002: a scan that fails part-way

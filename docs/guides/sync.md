@@ -200,7 +200,11 @@ recorded nothing, so the latest version still restored the deleted files.
 Since v0.52.0 each version records whether its sync tracks deletes
 ([#1757](https://github.com/scttfrdmn/cargoship/issues/1757)), and `dataset
 prune` names each file a pruned version holds that no kept version does, since
-the prune removes it from the backup. Without `--track-deletes` the dataset
+the prune removes it from the backup. A file is matched by the path a restore
+writes it at, under its version's root, so a version that records the root
+another way, as a `ghostship run` agent before v0.52.0 recorded a relative one,
+holds the same files as one of the absolute path
+([#1782](https://github.com/scttfrdmn/cargoship/issues/1782)). Without `--track-deletes` the dataset
 promises to keep a deleted file, but a full version (`sync --force`, or one a
 [ghostship cycle](/enterprise/ghost-ship#an-expired-cache-entry-is-re-validated)
 uploads) leaves it out. So when every version a prune keeps records that its
@@ -547,8 +551,10 @@ as long as it has the shape above. So when, in that window, an interrupted
 the balance stored or kept but leaves at least one balance chunk and no other
 data object the cache names, the cycle records the lost files as stored. The
 same goes for a cached chunk lost after a balance that failed once it had
-stored some of its chunks: `balance` doesn't remove those, and they look like
-a finished balance's. To close the window, run a cycle soon after a balance, and
+stored some of its chunks. Since v0.52.0, `balance` deletes those, unless it
+couldn't delete them, or kept them because its manifest's write may still be
+stored, and then it names them. Until they are deleted, they look like a
+finished balance's. To close the window, run a cycle soon after a balance, and
 check a version a delete or a failed balance may have touched with
 `cargoship verify --deep` from a role that can read it.
 

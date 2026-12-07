@@ -40,9 +40,12 @@ func TestReadFileSettings_DiscountListAliasesAreBounded(t *testing.T) {
 			if len(text) < 800_000 {
 				t.Fatalf("the file is %d bytes, want some 1 MB", len(text))
 			}
-			// 100 ms more than twice the parse, which is most of it under
-			// the race detector.
-			limit := walkLimit(t, text) - time.Second + 100*time.Millisecond
+			// #1839: walkLimit, as the other alias tests use. The limit only
+			// catches a walk that doesn't return (the bug took 11 s); the
+			// allocation bound below is what tells bounded work from it. With
+			// only 100 ms over twice one timed parse, a loaded macOS runner
+			// ran past it with the right refusal.
+			limit := walkLimit(t, text)
 			var before, after runtime.MemStats
 			runtime.GC()
 			runtime.ReadMemStats(&before)

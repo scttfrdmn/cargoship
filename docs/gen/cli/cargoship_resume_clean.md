@@ -9,6 +9,8 @@ Remove old state files to free up disk space.
 By default, cleans up state files older than 24 hours.
 Use --completed to remove only fully completed uploads, whatever their age.
 Use --older-than to specify a custom age threshold. Give one or the other.
+Give an upload ID to remove that upload's state alone, whatever its age, as
+a refused resume says to.
 
 Examples:
   # Clean states older than 24 hours (default)
@@ -20,12 +22,15 @@ Examples:
   # Clean only completed uploads
   cargoship resume clean --completed
 
+  # Remove one upload's state
+  cargoship resume clean 20260721-a1b2c3d4
+
 State files are stored in ~/.cargoship/state/
 Each file is typically 10-50 KB.
 
 
 ```
-cargoship resume clean [flags]
+cargoship resume clean [upload-id] [flags]
 ```
 
 ### Options

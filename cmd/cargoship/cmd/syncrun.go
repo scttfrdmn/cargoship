@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -210,7 +211,6 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 			deltaSource = deltaSourceNone
 		}
 	}
-	writeClient := parent.guard(p.s3Client)
 
 	// #716: the delta must see the same tree the uploader will, or excluded files are
 	// reported New forever and every cycle writes an empty manifest version.
@@ -259,6 +259,29 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	if guardErr != nil {
 		return nil, guardErr
 	}
+	// #1803 review round 2: a version that records another root than this
+	// cycle's, as one an agent before v0.52.0 recorded of "./src" while the
+	// agent now backs up "/abs/src", diffs as the same files (#1782), but a
+	// version built on it would record a second root, and restore and prune
+	// refuse such a chain. A cycle with changes uploads a full version of the
+	// dataset instead, as a write-only writer does once its cached version is
+	// gone. It is guarded both as the version it replaces was, above, and as
+	// that full version is (#1639). One with no changes writes nothing.
+	if previousManifest != nil && delta.HasChanges() && otherRoot(previousManifest, p.sourcePath) {
+		if err := scan.checkFull(guard, p.sourcePath, len(localFiles)); err != nil {
+			return nil, err
+		}
+		parentWarning = joinWarnings(parentWarning, otherRootWarning(p, previousManifest, localFiles))
+		prev.identity, previousManifest, parent = previousManifest, nil, nil
+		syncType, deltaSource = manifest.SyncTypeFull, deltaSourceNone
+		if delta, err = manifest.ComputeDelta(localFiles, nil, &manifest.SyncOptions{
+			UseChecksum:  p.useChecksum,
+			TrackDeletes: p.trackDeletes,
+		}); err != nil {
+			return nil, fmt.Errorf("compute delta: %w", err)
+		}
+	}
+	writeClient := parent.guard(p.s3Client)
 	// #1757 round 2: only a cycle that uploads the full version says what it
 	// leaves out, and a dry run says what it would. One with no changes, as
 	// an emptied source's with allow_empty_source is, writes nothing.
@@ -362,7 +385,14 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create pipeline: %w", err)
 	}
+	// #1773: as `cargoship sync` saves it, so a `cargoship resume` of an
+	// interrupted cycle compares the version it builds on with how the cycle
+	// found it. What couldn't be saved or removed goes to the heartbeat.
+	var snapNote strings.Builder
+	dropSnapshot := saveParentSnapshot(&snapNote, pc.UploadID, parent)
 	result, err := pipe.Run(ctx, p.sourcePath)
+	dropSnapshot()
+	parentWarning = joinWarnings(parentWarning, strings.TrimSpace(strings.TrimPrefix(snapNote.String(), "⚠️  ")))
 	if err != nil {
 		return nil, fmt.Errorf("sync run: %w", err)
 	}
@@ -1335,6 +1365,36 @@ func (c expiredCheck) leftOut(p syncRunParams, local []manifest.FileInfo, leaves
 			namedList(lost))
 	}
 	return out
+}
+
+// recordedRoot is sourcePath as a version of it records its root: in slash
+// form and cleaned, as the pipeline records it (#1047, #1782).
+func recordedRoot(sourcePath string) string {
+	return filepath.ToSlash(filepath.Clean(sourcePath))
+}
+
+// otherRoot reports whether parent, the dataset a cycle of sourcePath would
+// build on, records a source root that readers judge another than the one
+// this cycle's version records (manifest.MixedSourceRoots), so the chain
+// would record two (#1803 review round 2).
+func otherRoot(parent *manifest.Manifest, sourcePath string) bool {
+	here := &manifest.Manifest{UploadID: "this cycle", SourcePath: recordedRoot(sourcePath)}
+	return manifest.MixedSourceRoots([]*manifest.Manifest{parent, here}) != nil
+}
+
+// otherRootWarning says why the cycle uploads a full version of the dataset
+// in place of one built on parent, which records another root (otherRoot),
+// and which of the dataset's files the full version leaves out.
+func otherRootWarning(p syncRunParams, parent *manifest.Manifest, local []manifest.FileInfo) string {
+	uploads, leaves := "This cycle uploads", "It leaves out"
+	if p.dryRun {
+		uploads, leaves = "This dry run would upload", "It would leave out"
+	}
+	return fmt.Sprintf("upload %s, the version this cycle would build on, records its source root as %s, and this "+
+		"cycle records %s, so a version built on it would record two roots, and restore and `cargoship dataset prune` "+
+		"refuse a chain of two. An agent before v0.52.0 recorded a root it was given relative as written (#1782). "+
+		"%s every file again as a full version of the dataset instead of chaining to it. %s", parent.UploadID,
+		parent.SourcePath, recordedRoot(p.sourcePath), uploads, expiredCheck{entry: parent}.leftOut(p, local, leaves))
 }
 
 // ofThem is "1 of them one", or "n of them many".
