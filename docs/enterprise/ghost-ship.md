@@ -389,7 +389,11 @@ as before it expired, when both of these hold:
   whose objects are gone because `cargoship balance --execute` rewrote it, with only the
   chunks a balance stores in their place, counts as stored. The cycle builds on it as
   stored, and records what it listed of it, as it does for the version it builds on
-  ([#1751](https://github.com/scttfrdmn/cargoship/issues/1751)).
+  ([#1751](https://github.com/scttfrdmn/cargoship/issues/1751)). The entry is the dataset
+  as of its version, so it doesn't name an older version's own `chunk-N` chunks once a
+  later version replaced their files. Those count neither way: what the cycle recorded of
+  the version says which are its own, or, with no record, their names do. A
+  `chunk-rebalance-*` chunk must still be there.
 - **The chain a restore of the entry's version reads is stored.** When the cycle can read
   the manifests, it reads them as a restore does, from the entry's version along each
   version's previous one, and needs exactly those. A version that `dataset prune`
@@ -424,10 +428,15 @@ manifest's size and ETag show that its bytes changed, not that the new bytes are
 Some copies give the same bytes a new ETag, so the manifest gets a full version, which
 records the new one: a copy of an SSE-KMS object onto its own key, as S3 Batch Operations
 re-encryption or `aws s3 cp` of an object onto itself makes, and any multipart copy. A
-lifecycle transition and replication keep the ETag.
+lifecycle transition keeps the ETag. Replication does too, except of an SSE-KMS object:
+S3 gives its replica another ETag, so a manifest that replication writes over the
+writer's from another bucket, as two-way replication can, gets a full version too.
 So a manifest replaced after a compaction or a balance rewrote it, before the writer
-listed it, passes as that rewrite. A writer that can read its manifests reads each one
-instead.
+listed it, passes as that rewrite. So does a manifest written over beside the
+`chunk-rebalance-*` chunks of a balance killed before it wrote the manifest: nothing in
+a listing tells them from a finished balance's
+([#1859](https://github.com/scttfrdmn/cargoship/issues/1859)). A writer that can read
+its manifests reads each one instead.
 
 When something is missing, the role may not list the prefix, or the chain can't be
 judged, the cycle uploads a full version as before. A dry run uploads nothing and says it

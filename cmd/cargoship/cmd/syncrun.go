@@ -1053,7 +1053,8 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 		sort.Strings(chk.gone)
 	}
 	var found []*syncParent
-	if chk.missing, chk.unjudged, found, err = rewrittenOrLost(ctx, p, entry, listed.missing); err != nil {
+	recorded := recordedObjects(p)
+	if chk.missing, chk.unjudged, found, err = rewrittenOrLost(ctx, p, entry, listed.missing, recorded); err != nil {
 		return fail(err)
 	}
 	if walk.denied != nil {
@@ -1072,7 +1073,7 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 		// keeps, or whose delete of a vacated chunk failed, leaves every data
 		// object the entry names, so rewrittenOrLost didn't judge it.
 		var balanced []*syncParent
-		if chk.replaced, balanced, err = balancedReplacements(ctx, p, entry, chk.replaced); err != nil {
+		if chk.replaced, balanced, err = balancedReplacements(ctx, p, entry, chk.replaced, recorded); err != nil {
 			return fail(err)
 		}
 		found = append(found, balanced...)
@@ -1356,8 +1357,13 @@ func (l *expiredListing) stamps(chain []string, recorded map[string]manifest.Obj
 // gone too, as a prune that compacted the version after it removes it:
 // nothing then says what stands in for them. One outside the uploads/ roots
 // is lost.
+//
+// #1843 review round 3: entry is the dataset as of its head, so a version's
+// own chunks whose files a later version replaced are unnamed too. They are
+// judged against recorded, what checkRewrites recorded of each version
+// (recordedObjects), or by name (syncParent.supersededChunk).
 func rewrittenOrLost(ctx context.Context, p syncRunParams, entry *manifest.Manifest,
-	missing []string) (lost, unjudged []string, found []*syncParent, err error) {
+	missing []string, recorded map[string][]string) (lost, unjudged []string, found []*syncParent, err error) {
 	byUpload := make(map[string][]string)
 	lps := manifest.UploadsPrefixes(p.prefix)
 	for _, k := range missing {
@@ -1389,7 +1395,7 @@ func rewrittenOrLost(ctx context.Context, p syncRunParams, entry *manifest.Manif
 		switch {
 		case !errors.As(v.checkData(entry), &dl):
 			// stored since the listing
-		case v.balanced(entry, dl.lost, v.unnamedData(entry)):
+		case v.balanced(entry, dl.lost, v.unnamedData(entry), v.supersededChunk(recorded[id])):
 			found = append(found, v)
 		default:
 			lost = append(lost, byUpload[id]...)
@@ -1410,9 +1416,10 @@ func rewrittenOrLost(ctx context.Context, p syncRunParams, entry *manifest.Manif
 // beside those the entry names (syncParent.balanced), was rewritten by a
 // balance, and is returned in found, as listed, for checkRewrites to record.
 // The rest are returned in still, in order, as is one whose manifest is gone
-// since the listing.
+// since the listing. The version's own chunks are judged as rewrittenOrLost
+// judges them (#1843 review round 3).
 func balancedReplacements(ctx context.Context, p syncRunParams, entry *manifest.Manifest,
-	replaced []string) (still []string, found []*syncParent, err error) {
+	replaced []string, recorded map[string][]string) (still []string, found []*syncParent, err error) {
 	for _, id := range replaced {
 		v, err := snapshotSyncParent(ctx, p.s3Client, p.bucket, p.prefix, id)
 		var changed *parentChangedError
@@ -1428,13 +1435,32 @@ func balancedReplacements(ctx context.Context, p syncRunParams, entry *manifest.
 		if errors.As(v.checkData(entry), &dl) {
 			lost = dl.lost
 		}
-		if v.balanced(entry, lost, v.unnamedData(entry)) {
+		if v.balanced(entry, lost, v.unnamedData(entry), v.supersededChunk(recorded[id])) {
 			found = append(found, v)
 			continue
 		}
 		still = append(still, id)
 	}
 	return still, found, nil
+}
+
+// recordedObjects returns, by upload ID, the objects checkRewrites recorded
+// under the roots of each version the writer found rewritten (#1843 review
+// round 3). None when nothing is recorded, or the record can't be used:
+// checkRewrites says so, and the cycle uploads a full version.
+func recordedObjects(p syncRunParams) map[string][]string {
+	if p.manifestCache == nil {
+		return nil
+	}
+	rewrites, err := p.manifestCache.LoadRewrites(cacheKeyFor(p))
+	if err != nil {
+		return nil
+	}
+	out := make(map[string][]string, len(rewrites))
+	for _, r := range rewrites {
+		out[r.UploadID] = r.Objects
+	}
+	return out
 }
 
 // warning is the heartbeat warning of the full version a cycle uploads when
