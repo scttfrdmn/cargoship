@@ -256,6 +256,14 @@ func TestBudgetStatus_WindowOnTheStoresClock(t *testing.T) {
 // TestBudgetStatus_WindowAccrued: a project's status gives what the
 // accrual ledger accrued in its window, beside the cumulative figures it
 // is enforced on, unchanged; with the ledger unreadable, why it can't.
+//
+// What accrued is read at the status's own now, which the test can't read at
+// the same instant: 100 GiB of STANDARD accrues about 9e-7 USD a second, so
+// a millisecond apart is 1e-9 (#1904). That now is the store's clock, which
+// for a local store is this host's as its read stamped it, while building the
+// manager: up to milliseconds behind this host's when the status reads it. So
+// it lies between t0, before the manager is built, and t1, after the status,
+// and so does what accrued to it, in the one window both are in.
 func TestBudgetStatus_WindowAccrued(t *testing.T) {
 	store, sibling := localTestStore(t)
 	old := legacyRecord("old", "p", "STANDARD", 100*gib, time.Now().AddDate(0, -3, 0))
@@ -263,15 +271,24 @@ func TestBudgetStatus_WindowAccrued(t *testing.T) {
 		ProjectBudgets: map[string]config.ProjectBudget{"p": {ProjectID: "p", MaxBudget: 1000, BudgetPeriod: monthlyPeriod()}},
 		Records:        []CostRecord{old},
 	})
+	t0 := time.Now()
 	m := testManager(t, store, nil)
 	st, err := m.GetProjectBudgetStatus("p")
 	require.NoError(t, err)
+	t1 := time.Now()
 	assert.Equal(t, periodCumulative, st.PeriodType, "what is enforced is unchanged")
 	assert.InDelta(t, old.Cost, st.CurrentSpend, 1e-12)
 	require.NotNil(t, st.WindowAccrued)
-	w, _ := WindowOf(monthlyPeriod(), time.Now())
-	want := m.AccrualLedger().ProjectCost("p", w.Start, time.Now()).Total()
-	assert.InDelta(t, want.NetCost, st.WindowAccrued.NetCost, 1e-9, "the ledger's cost in the month so far")
+	w, _ := WindowOf(monthlyPeriod(), t0)
+	if w1, _ := WindowOf(monthlyPeriod(), t1); !w1.Start.Equal(w.Start) {
+		t.Skipf("the month turned during the test, from %s to %s", w.Start, w1.Start)
+	}
+	assert.Equal(t, w.Start.Format(time.DateOnly), st.Window.Start, "the window the bounds are in")
+	l := m.AccrualLedger()
+	lo, hi := l.ProjectCost("p", w.Start, t0).Total(), l.ProjectCost("p", w.Start, t1).Total()
+	got := st.WindowAccrued.NetCost
+	assert.True(t, lo.NetCost <= got && got <= hi.NetCost,
+		"the ledger's cost in the month so far: %.15g, between %.15g at t0 and %.15g at t1", got, lo.NetCost, hi.NetCost)
 	assert.Positive(t, st.WindowAccrued.NetCost)
 	assert.False(t, st.Window.Enforced, "not enforced yet")
 
