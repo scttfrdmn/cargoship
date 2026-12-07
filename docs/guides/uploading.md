@@ -205,6 +205,16 @@ A link to the same directory counts as the same directory. Upload without
 to record the chain anyway, with a warning. `restore` then refuses it without
 `--allow-mixed-roots`, and `list` and `info` name its roots.
 
+A Windows directory spelled with other case is the same directory: `C:\data`
+and `c:\data`, `C:\Data` and `C:\data`, or `\\server\share` and
+`\\SERVER\share`. NTFS and SMB compare names without case, and Windows keeps
+the case you type, so such an upload builds on the version
+([#1826](https://github.com/scttfrdmn/cargoship/issues/1826)), and each file the
+newer version stores replaces the older version's. The names under the root
+keep their case, so `Foo.txt` and `foo.txt` are still two files. A macOS or
+Linux root is compared with its case, even on a case-insensitive volume such as
+macOS's default, so spell it as the version records it.
+
 Since v0.52.0 the same holds for a `--prev-manifest` whose chain already doesn't
 share one root, even when it is a version of the directory being uploaded
 ([#1827](https://github.com/scttfrdmn/cargoship/issues/1827)). There are two such

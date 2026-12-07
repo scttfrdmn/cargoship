@@ -145,7 +145,7 @@ func (m *Manifest) GenerateDVCFiles(outputDir string, opts *DVCGenerateOptions) 
 // name.
 func dvcRelPath(rd pathReading, entryPath string) (string, error) {
 	win := rd.windowsFile(entryPath)
-	rel := filepath.ToSlash(RelativeToSource(slashed(win, rd.root), slashed(win, entryPath)))
+	rel := rd.relative(entryPath) // #1826
 	rel = strings.TrimPrefix(rel, filepath.ToSlash(filepath.VolumeName(rel)))
 	if win {
 		rel = trimDrive(rel)
